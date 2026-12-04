@@ -1,13 +1,10 @@
 # Private retail animation timing fixture
 
-`tests/test_native_animation_timing.py` is opt-in. Set `AT1_ELF` to the
-supported JP SLPS_256.04, `AT1_SYSTEM_MENU_GENERATED` to its original generated
-AOT directory, and `AT1_ANIMATION_PAK` to a privately owned disc.at1pak.
-Run with pytest and g++. No game files, generated AOT bodies, screenshots or
-save data belong in the repository. Without all inputs the test skips.
-
-The fixture validates the resource profile's exact ELF, embedded boot ELF,
-logical disc identity, block CRCs read by PakReader, and B01 pack digest.
+Set `AT1_INSTALLED_GAME_DATA` to the imported game directory and
+`AT1_SYSTEM_MENU_GENERATED` to the original AOT output for SLPS-25604.
+Run `python -m pytest tests/test_native_animation_timing.py` with a C++20 compiler.
+The fixture validates the installed boot ELF and the size and SHA-256 of
+`assets/rpk/fpack/B01.fp` before running the timing checks.
 It follows the ELF FP descriptors to extract 18 bounded HSE members into the
 temporary test directory, then executes digest-pinned original parser, reset
 and forward-update statements. Allocation/file/memcpy boundaries are isolated;

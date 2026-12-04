@@ -27,7 +27,7 @@ inline transport::Publish offer(transport::Stamp stamp, ::at1::effect_author::Gr
     if (queue::role()!=queue::Role::Emulation || !queue::active()) return transport::Publish::bus_refused;
     return commands.try_publish(stamp,std::move(group),[=](transport::Ticket ticket) noexcept {
         const Command packet{ticket,requires_receipt};
-        return queue::render().try_post(queue::kAuthoredScene,0,0,&packet,sizeof packet);
+        return queue::render().try_post({queue::kAuthoredScene, 0, 0, packet});
     });
 }
 template<class Stage>

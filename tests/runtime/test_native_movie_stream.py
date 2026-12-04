@@ -15,7 +15,7 @@ from test_native_file_io import ROOT, RUNTIME, compile_fixture
 
 sys.path.insert(0, str(ROOT / 'tools'))
 from build_component_data import _disc_plan
-from build_game_data import ISO_BYTES, ISO_SHA256
+from at1_iso_root import ISO_BYTES, ISO_SHA256
 
 # Original opening CDVDFSV trace, now replayed as DVCI file reads in the same decoder buffers.
 OPENING = 'movies/AT_OP01.SFD'

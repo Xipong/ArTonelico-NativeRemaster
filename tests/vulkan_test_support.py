@@ -1,4 +1,4 @@
-"""Shared shader sources and direct HAL fixture SDK discovery."""
+"""Shared shader sources and Vulkan renderer fixture SDK discovery."""
 from pathlib import Path
 import hashlib
 import os
@@ -12,16 +12,16 @@ sys.path.insert(0, str(ROOT / 'tools'))
 from windows_toolchain import DEFAULT_CXX as COMPILER, SDK_ROOT, powershell_command, require_compiler
 from windows_toolchain import winpath as _winpath
 
-VULKAN = Path(os.environ.get('AT1_VULKAN_ROOT', SDK_ROOT / 'ps2-native-deps/windows-x64/at1-vulkan-hal')).expanduser().resolve()
+VULKAN = Path(os.environ.get('AT1_VULKAN_ROOT', SDK_ROOT / 'ps2-native-deps/windows-x64/at1-vulkan')).expanduser().resolve()
 
 
 def require_windows_fixture() -> str:
     """Validate only when a Windows lane runs; Linux imports need no Windows SDK."""
     require_compiler(COMPILER)
-    for name in ('include/at1/hal.h', 'lib/at1_vulkan_hal.dll', 'lib/libat1_vulkan_hal.dll.a'):
+    for name in ('include/at1/vulkan.h', 'lib/at1_vulkan.dll', 'lib/libat1_vulkan.dll.a'):
         if not (VULKAN / name).is_file():
-            raise RuntimeError(f'Windows HAL fixture SDK is missing {name} in {VULKAN}; '
-                               'set AT1_VULKAN_ROOT to a Windows SDK built by tools/build_vulkan_hal.py')
+            raise RuntimeError(f'Windows Vulkan fixture SDK is missing {name} in {VULKAN}; '
+                               'set AT1_VULKAN_ROOT to a Windows SDK built by tools/build_vulkan.py')
     return powershell_command()
 
 

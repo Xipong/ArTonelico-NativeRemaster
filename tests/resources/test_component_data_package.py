@@ -23,7 +23,7 @@ import test_package_port as base
 disc = importer_fixture.disc
 port = base.port
 TOOLS = ('tools/build_component_data.py', 'tools/asset_filesystem.py',
-         'tools/at1_pak.py', 'tools/build_game_data.py', 'tools/install_stream_audio.py', 'tools/install_rpk_assets.py')
+         'tools/at1_iso_root.py', 'tools/install_stream_audio.py', 'tools/install_rpk_assets.py')
 READERS = ('native/at1_game_data_layout.hpp', 'native/at1_game_data_layout.cpp',
            'native/at1_installed_stream.hpp', 'native/at1_installed_rpk.hpp')
 
@@ -40,11 +40,12 @@ def component(disc, monkeypatch):
 
         for name in TOOLS:
             source = (base.PROJECT / name).read_text()
-            if name == 'tools/build_game_data.py':
+            if name == 'tools/at1_iso_root.py':
                 # The exporter is a subprocess: point its bound producer at the
                 # same synthetic identity as the in-process producer fixture.
                 identity = {'ISO_BYTES': len(logical_bytes),
                             'ISO_SHA256': hashlib.sha256(logical_bytes).hexdigest(),
+                            'SOURCE_INDEX_SHA256': importer_fixture.cd.SOURCE_INDEX_SHA256,
                             'ELF_SHA256': hashlib.sha256(sources['boot.elf'][1]).hexdigest()}
                 for key, value in identity.items():
                     source, count = re.subn(rf'^{key} = .+$', f'{key} = {value!r}', source, flags=re.M)
@@ -77,6 +78,8 @@ def component(disc, monkeypatch):
         # All policy and hash checks stay live; only the exact retail identity
         # is replaced at this component-format seam with the invented input.
         monkeypatch.setattr(port, 'RESOURCE_ELF_SHA', elf)
+        monkeypatch.setattr(port, 'component_disc_identity', lambda: (importer_fixture.cd.ISO_BYTES,
+            importer_fixture.cd.ISO_SHA256, importer_fixture.cd.SOURCE_INDEX_SHA256))
         monkeypatch.setattr(case, 'call', lambda *a, **kw: component_call(case, *a, **kw))
         yield case, input_dir, {'game-data/' + row['path']: {'size': row['size'], 'sha256': row['sha256']}
                                 for row in produced['files']}
@@ -106,7 +109,6 @@ def export_data(case, data, *extra, **kwargs):
 def test_player_exports_exact_component_inventory_and_native_defaults(component, monkeypatch):
     case, data, files = component
     base.put(data, 'fonts.at1res', b'separately gated, must not leak into this PLAYER')
-    base.put(data, 'fonts.at1res.d/private.bin', b'not implicitly exported')
     bind = port.binding
     def no_second_input_hash(path):
         assert not path.is_relative_to(data), f'importer already hashed {path}'
@@ -190,24 +192,20 @@ def test_source_binds_tools_and_readers_without_including_component_tree(compone
         assert {*TOOLS, *READERS} <= names
         assert 'upstream/runtime/runtime/src/at1_game_data_layout.cpp' not in names
         assert all('upstream/runtime/runtime/include/' + Path(n).name not in names for n in READERS if n.endswith('.hpp'))
-        assert not any(Path(n).name.startswith('at1_game_data_pak.') for n in names)
         assert not any(n.startswith(('docs/import scratch/', 'docs/old import/')) for n in names)
         assert {n for n in names if n.startswith('game-data/')} == {'game-data/AGENTS.md'}
         extracted = case.root / 'relocated SOURCE'
         archive.extractall(extracted)
     _, logical, _ = disc
     iso = base.put(case.root, 'offline input.iso', logical)
-    pak = case.root / 'offline input.at1pak'
-    importer_fixture.write_pak(iso, pak)
-    for source in (iso, pak):
-        before = port.binding(source)
-        converted = case.root / (source.suffix + ' converted')
-        imported = json.loads(subprocess.check_output([
-            sys.executable, '-B', 'tools/build_component_data.py', '--source', str(source),
-            '--destination', str(converted)], cwd=extracted, text=True))
-        assert {f'game-data/{row["path"]}': {'size': row['size'], 'sha256': row['sha256']}
-                for row in imported['files']} == files
-        assert port.binding(source) == before
+    before = port.binding(iso)
+    converted = case.root / (iso.suffix + ' converted')
+    imported = json.loads(subprocess.check_output([
+        sys.executable, '-B', 'tools/build_component_data.py', '--source', str(iso),
+        '--destination', str(converted)], cwd=extracted, text=True))
+    assert {f'game-data/{row["path"]}': {'size': row['size'], 'sha256': row['sha256']}
+            for row in imported['files']} == files
+    assert port.binding(iso) == before
     for member in ('tools/asset_filesystem.py', 'tools/install_stream_audio.py', 'tools/install_rpk_assets.py',
                    'native/at1_game_data_layout.hpp', 'native/at1_installed_rpk.hpp',
                    'native/at1_game_data_layout.cpp'):
@@ -278,7 +276,7 @@ def test_archive_rehash_of_all_file_bindings_does_not_bypass_logical_sha(compone
         for name in changes:
             manifest['provenance']['game_data']['files'][name] = manifest['files'][name]
 
-    with pytest.raises(ValueError, match='logical SHA-256 mismatch'):
+    with pytest.raises(ValueError, match='pinned retail file catalog'):
         port.verify_archive(case.rewrite_archive(changes, rebind))
 
 
@@ -289,22 +287,18 @@ def test_native_player_writes_split_stream_and_verifies_physical_and_logical_byt
     monkeypatch.setattr(port, 'installed_stream_helper', lambda: streams)
     raw, tracks, compat = importer_fixture.invented_stream()
     stream_name = 'game-data/' + streams.COMPONENT_PATH
-    expected = {f'{stream_name}/{name}': content for name, content in (tracks | {streams.COMPAT_FILE: compat}).items()}
+    index = streams.track_catalog(streams.from_complement(compat))
+    expected = {f'{stream_name}/{name}': content for name, content in
+                (tracks | {streams.COMPAT_FILE: compat, streams.TRACK_CATALOG: index}).items()}
     archive = data / streams.COMPONENT_PATH
-    before = archive.stat()
+    before = {p.name: p.read_bytes() for p in archive.iterdir()}
     args = ['--player', '--project', case.project, '--runtime-source', case.runtime,
             '--runtime-binding', case.project / 'config/runtime-text-binding.json',
             '--runtime-build', case.nb, '--mingw-root', case.mingw,
             '--sdl-root', case.sdl, '--vulkan-notices', case.notices, '--game-data', data, '--destination', case.destination]
     args = [str(value) for value in args]
-    original_binding = case.native_receipt['canonical_native_sources'].pop('native/at1_installed_stream.hpp')
-    base.json_put(case.nb, 'build-receipt.json', case.native_receipt)
-    assert port.main([*args, '--check']) == 2
-    assert not case.destination.exists()
-    case.native_receipt['canonical_native_sources']['native/at1_installed_stream.hpp'] = original_binding
-    base.json_put(case.nb, 'build-receipt.json', case.native_receipt)
     assert port.main(args) == 0
-    assert (archive.stat().st_mtime_ns, archive.read_bytes()) == (before.st_mtime_ns, raw)
+    assert {p.name: p.read_bytes() for p in archive.iterdir()} == before
 
     extracted = case.root / 'relocated install'
     with zipfile.ZipFile(case.destination) as zipped:
@@ -339,6 +333,7 @@ def test_native_player_writes_split_stream_and_verifies_physical_and_logical_byt
         ({stream_name: raw}, 'split STREAM.AFS binding mismatch'),
         ({stream_name: raw, **dict.fromkeys(expected)}, 'must ship split STREAM.AFS'),
         ({first: None}, 'split STREAM.AFS inventory mismatch'),
+        ({stream_name + '/' + streams.TRACK_CATALOG: index[::-1]}, 'track catalog differs'),
         ({compat_name: b'!' + compat[1:]}, 'complement SHA-256 mismatch'),
         ({first: b'!' + expected[first][1:]}, 'do not reconstruct the retail STREAM.AFS digest'),
     ):
@@ -352,44 +347,51 @@ def test_native_player_writes_split_stream_and_verifies_physical_and_logical_byt
 
 
 @pytest.mark.parametrize('disc', ['split-both'], indirect=True)
+def test_player_upgrades_an_older_import_without_mutating_input(component, monkeypatch):
+    case, data, _ = component
+    streams, rpk = importer_fixture.cd.streams, importer_fixture.cd.rpk
+    monkeypatch.setattr(port, 'installed_stream_helper', lambda: streams)
+    monkeypatch.setattr(port, 'installed_rpk_helper', lambda: rpk)
+    name = streams.COMPONENT_PATH + '/' + streams.TRACK_CATALOG
+    catalog = data / name
+    expected = catalog.read_bytes()
+    catalog.unlink()
+    obsolete = rpk.PHYSICAL_PATH + '/rpk.layout.bin'
+    (data / obsolete).write_bytes(b'old import metadata')
+    result = export_data(case, data)
+    assert result['membership_crc_sha256_verified']
+    assert not catalog.exists()
+    with zipfile.ZipFile(case.destination) as player:
+        assert player.read('game-data/' + name) == expected
+        assert 'game-data/' + obsolete not in player.namelist()
+    assert port.verify_archive(case.destination)['membership_crc_sha256_verified']
+
+
+@pytest.mark.parametrize('disc', ['split-both'], indirect=True)
 def test_player_exports_both_virtual_extents_and_verifies_rpk(component, disc, monkeypatch):
     case, data, original_files = component
     cd = importer_fixture.cd
     streams, rpk = cd.streams, cd.rpk
     monkeypatch.setattr(port, 'installed_stream_helper', lambda: streams)
     monkeypatch.setattr(port, 'installed_rpk_helper', lambda: rpk)
-    monkeypatch.setattr(port, 'component_disc_identity', lambda: (cd.ISO_BYTES, cd.ISO_SHA256))
-    _, raw, members, compat, _ = importer_fixture.invented_rpk(disc[2]['boot.elf'][1][:96])
+    _, raw, members, _ = importer_fixture.invented_rpk(disc[2]['boot.elf'][1][:96])
     original_rpk = 'game-data/' + rpk.COMPONENT_PATH
     prefix = 'game-data/' + rpk.PHYSICAL_PATH + '/'
-    expected = {prefix + name: body for name, body in (members | {rpk.COMPAT_FILE: compat}).items()}
+    expected = {prefix + name: body for name, body in members.items()}
     first = prefix + 'Event/open.evd'
     absent = {original_rpk, 'game-data/' + streams.COMPONENT_PATH}
-    state = (data / rpk.COMPONENT_PATH).stat()
+    source_member = data / rpk.PHYSICAL_PATH / "Event/open.evd"
+    state = source_member.stat()
     args = port.parser().parse_args(list(map(str, [
         '--player', '--project', case.project, '--runtime-source', case.runtime,
         '--runtime-binding', case.project / 'config/runtime-text-binding.json',
         '--runtime-build', case.nb, '--mingw-root', case.mingw,
         '--sdl-root', case.sdl, '--vulkan-notices', case.notices, '--game-data', data, '--destination', case.destination,
     ])))
-    # A staged/bound header alone does not prove that this build mounts RPK.
-    public = 'native/at1_game_data_layout.cpp'
-    layout = (case.project / public).read_bytes()
-    unmounted = layout.replace(b'installed_rpk::Bank<', b'no_rpk_reader::Bank<')
-    assert unmounted != layout
-    for source in (unmounted, layout):
-        base.put(case.project, public, source)
-        case.native_receipt['canonical_native_sources'][public] = hashlib.sha256(source).hexdigest()
-        case.rebind_runtime_receipt()
-        if source == unmounted:
-            with pytest.raises(ValueError, match='split RPK.BIN requires a bound installed runtime consumer'):
-                port.prepare(args)
-    assert not case.destination.exists()
     receipt = port.export(args)
     assert receipt['membership_crc_sha256_verified']
-    assert (data / rpk.COMPONENT_PATH).stat().st_mtime_ns == state.st_mtime_ns
-    assert (data / rpk.COMPONENT_PATH).read_bytes() == raw
-    assert not (data / rpk.PHYSICAL_PATH).exists()
+    assert source_member.stat().st_mtime_ns == state.st_mtime_ns
+    assert not (data / rpk.COMPONENT_PATH).exists()
 
     extracted = case.root / 'relocated split install'
     with zipfile.ZipFile(case.destination) as zipped:
@@ -403,7 +405,7 @@ def test_player_exports_both_virtual_extents_and_verifies_rpk(component, disc, m
     record = receipt['provenance']['game_data']['files']
     assert record == {'game-data/' + r['path']: {'size': r['size'], 'sha256': r['sha256']} for r in local['files']}
     _, tracks, _ = importer_fixture.invented_stream()
-    stream_names = {'game-data/' + streams.COMPONENT_PATH + '/' + name for name in (*tracks, streams.COMPAT_FILE)}
+    stream_names = {'game-data/' + streams.COMPONENT_PATH + '/' + name for name in (*tracks, streams.COMPAT_FILE, streams.TRACK_CATALOG)}
     assert set(record) == (original_files.keys() - absent) | expected.keys() | stream_names
     args.game_data = extracted / 'game-data'
     assert port.prepare(args)[1]['provenance']['game_data']['files'] == record
@@ -427,10 +429,9 @@ def test_player_exports_both_virtual_extents_and_verifies_rpk(component, disc, m
         ({original_rpk: raw, **dict.fromkeys(expected)}, 'must ship split RPK.BIN'),
         ({first: None}, 'split RPK.BIN inventory mismatch'),
         ({prefix + 'foreign.bin': b'extra'}, 'split RPK.BIN inventory mismatch'),
-        ({prefix + rpk.COMPAT_FILE: b'!' + compat[1:]}, 'compatibility size or SHA-256'),
         ({first: b'!' + expected[first][1:]}, 'do not reconstruct the retail archive digest'),
         ({'game-data/disc.at1layout': (data / 'disc.at1layout').read_bytes().replace(cd.ISO_SHA256.encode(), b'1' * 64)},
-         'split RPK.BIN logical source binding mismatch'),
+         'pinned retail file catalog'),
     ):
         with pytest.raises(ValueError, match=message):
             port.verify_archive(case.rewrite_archive(changes, rebind))
@@ -445,7 +446,7 @@ def test_player_exports_both_virtual_extents_and_verifies_rpk(component, disc, m
     with pytest.raises(ValueError, match='canonical native source binding mismatch: native/at1_installed_rpk.hpp'):
         port.verify_archive(case.rewrite_archive({}, unbound_reader))
 
-    shutil.copyfile(data / rpk.COMPONENT_PATH, extracted / original_rpk)
+    (extracted / original_rpk).write_bytes(raw)
     with pytest.raises(ValueError, match='unexpected component tree roster'):
         cd.validate_component_data_dir(extracted / 'game-data')
     (extracted / original_rpk).unlink()

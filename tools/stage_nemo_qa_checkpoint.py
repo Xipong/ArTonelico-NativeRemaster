@@ -13,7 +13,7 @@ import zipfile
 from probe_portable import read_qa_card
 
 CARD_SHA256 = '7c39b9ee880572b71e46bd848b019101a910aaa427f0b5d95a4e60ff6e93e30e'
-PACK_SHA256 = '9228a1c25d1b9adcf929d88595ecbedb386e7f5ffb2a7a5f4d1c0985e6d166b7'
+PACK_SHA256 = '7a79bf62c92ad0671e7d0be70da471f2635e815420635f55d8c00a49b0c32c0a'
 PACK = Path(__file__).resolve().parents[1] / 'localization/ru-opening/opening.at1ru'
 
 

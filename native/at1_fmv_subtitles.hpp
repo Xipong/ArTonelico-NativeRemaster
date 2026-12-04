@@ -32,7 +32,7 @@ inline unsigned source_picture(std::uint32_t time, unsigned scale) {
 struct Patch {
     unsigned first, end, x, y, w, h; // [first,end), decoded lattice coordinates
     std::vector<std::uint8_t> la; // V1 gray/coverage; V2 erase mask/target ink
-    std::vector<std::uint8_t> opacity; // composed CRI picture curve; empty only for V1
+    std::vector<std::uint8_t> opacity; // opacity at each decoded picture
     // V3 ticker only: one checked signed horizontal origin per CRI frame.
     std::vector<std::int16_t> origin;
     // V4 AVAN history only: coverage of the dark keyline, before white ink.
@@ -449,7 +449,7 @@ struct Movie {
 
 inline std::optional<std::vector<Movie>> parse(std::span<const std::uint8_t> input) {
     if (input.size() > max_pack_size || input.size() < 44) return {};
-    constexpr std::array<std::uint8_t,8> magic{'A','T','1','F','M','V','0','1'};
+    constexpr std::array<std::uint8_t,8> magic{'A','T','1','F','M','V','0','9'};
     const auto get_array = [&]<std::size_t N>(std::array<std::uint8_t,N> &out) {
         if (input.size() < N) return false;
         for (auto &byte : out) { byte = input.front(); input = input.subspan(1); }
@@ -457,14 +457,7 @@ inline std::optional<std::vector<Movie>> parse(std::span<const std::uint8_t> inp
     };
     auto header = magic;
     Hash elf{};
-    if (!get_array(header)) return {};
-    const bool credit_rolls = header.back() == '9';
-    const bool staff_wire = credit_rolls || header.back() == '6';
-    const bool mixed_wire = staff_wire || header.back() == '4';
-    const bool ticker_wire = mixed_wire || header.back() == '3';
-    const bool composed = ticker_wire || header.back() == '2';
-    if (composed) header.back() = '1';
-    if (header != magic || !get_array(elf) || elf != retail_elf) return {};
+    if (!get_array(header) || header != magic || !get_array(elf) || elf != retail_elf) return {};
     const auto get = [&]<class... Words>(Words &...value) {
         if (input.size() < sizeof...(Words)*4) return false;
         for (auto p : {&value...}) {
@@ -477,8 +470,6 @@ inline std::optional<std::vector<Movie>> parse(std::span<const std::uint8_t> inp
     if (!get(count) || !count || count > 104) return {};
     std::vector<Movie> result;
     result.reserve(count);
-    bool found_ticker = false, found_extension = false, found_staff = false;
-    bool found_ending31 = false, found_shurelia = false;
     constexpr unsigned cast_marker = 0x40000000u;
     constexpr unsigned high_bit = 0x80000000u;
     for (unsigned i = 0; i < count; ++i) {
@@ -486,49 +477,41 @@ inline std::optional<std::vector<Movie>> parse(std::span<const std::uint8_t> inp
         unsigned patches{};
         if (!get(m.record,m.rate,m.frames,m.bytes,m.width,m.height) || !get_array(m.sha) || !get(patches)) return {};
         if (i && result.back().record >= m.record) return {};
-        // A V4 Movie/94 record has exactly the cast body followed by the
-        // vocal body. V6 requires one STAFF body immediately after vocal.
-        // Legacy and mixed V4 containers never admit that suffix.
-        if (mixed_wire && m.record == 94) {
+        if (m.record == 94) {
             if (patches != cast_marker || m.rate != 30000 || m.frames != 5760 ||
                 m.bytes != 74960896 || m.sha != ending94::sfd_sha ||
                 m.width != ending94::width || m.height != ending94::height ||
                 !ending94::read(m.cast.emplace(),input) ||
                 !ending94::vocal::read(m.vocal.emplace(),input) ||
-                (staff_wire && !ending94::staff::read(m.staff.emplace(),input))) return {};
-            found_staff=staff_wire;
-            found_extension = true;
+                !ending94::staff::read(m.staff.emplace(),input)) return {};
             result.push_back(std::move(m));
             continue;
         }
-        if (credit_rolls && m.record == 95) {
+        if (m.record == 95) {
             if (patches != 0x20000000u || m.rate != ending95::rate || m.frames != ending95::frames ||
                 m.bytes != ending95::bytes || m.sha != ending95::sfd_sha ||
                 m.width != ending95::width || m.height != ending95::height ||
                 !ending95::read(m.ending31.emplace(),input)) return {};
-            found_ending31 = true;
             result.push_back(std::move(m));
             continue;
         }
         // A separate cast roll, with no writes to the following Japanese staff.
-        if (credit_rolls && m.record == 99) {
+        if (m.record == 99) {
             if (patches != 0x10000000u || m.rate != 30000 || m.frames != ending99::frames ||
                 m.bytes != 34545664 || m.sha != ending99::sfd_sha ||
                 m.width != ending99::width || m.height != ending99::height ||
                 !ending99::read(m.shurelia.emplace(),input)) return {};
-            found_shurelia = true;
             result.push_back(std::move(m));
             continue;
         }
         if (patches & cast_marker) return {};
-        const bool ticker = ticker_wire && (patches & high_bit);
+        const bool ticker = (patches & high_bit) != 0;
         if (ticker) {
             patches &= 0x7fffffffu;
             // Narrow layout for the subtitled retail completion cards. Merely
             // parsing a record does not admit its SFD or its runtime profile.
             if (m.record < 42 || m.record > 62 || m.rate != 30000 || m.frames != 480 ||
                 m.width != 640 || m.height != 448 || patches > 2) return {};
-            found_ticker = true;
         }
         if (m.record >= 104 || m.record == 92 ||
             (m.rate != 24000 && m.rate != 30000) || !m.frames || m.frames > 100000 ||
@@ -540,7 +523,7 @@ inline std::optional<std::vector<Movie>> parse(std::span<const std::uint8_t> inp
             Patch p{};
             if (!get(p.first,p.end,p.x,p.y,p.w,p.h)) return {};
             const bool light = (p.first & high_bit) != 0;
-            if (light && (!mixed_wire || ticker || m.record != 93 || m.rate != 30000 ||
+            if (light && (ticker || m.record != 93 || m.rate != 30000 ||
                           m.frames != 4110 || m.bytes != 69478400 || m.sha != avan93::sfd_sha ||
                           m.width != 640 || m.height != 448)) return {};
             if (light) p.first &= 0x7fffffffu;
@@ -568,35 +551,30 @@ inline std::optional<std::vector<Movie>> parse(std::span<const std::uint8_t> inp
                 p.outline.assign(coverage.begin(),coverage.end());
                 input = input.subspan(size/2);
             }
-            if (composed) {
-                const auto frames = p.end-p.first;
-                if (input.size() < frames || !input.front() || !input[frames-1]) return {};
-                p.opacity.assign(input.begin(),input.begin()+frames);
-                input = input.subspan(frames);
-                if (ticker) {
-                    if (input.size() < frames*2 ||
-                        std::none_of(p.la.begin(),p.la.end(),[](std::uint8_t v) { return v != 0; })) return {};
-                    p.origin.reserve(frames);
-                    for (unsigned n=0;n<frames;++n) {
-                        const unsigned bits = input[0] | (unsigned(input[1])<<8);
-                        const auto x = bits < 0x8000u ? int(bits) : int(bits)-0x10000;
-                        if (x <= -int(p.w) || x >= int(m.width) ||
-                            (n && (x > p.origin.back() || p.origin.back()-x > 16))) return {};
-                        p.origin.push_back(static_cast<std::int16_t>(x));
-                        input = input.subspan(2);
-                    }
-                    if (p.origin.front() == p.origin.back()) return {};
+            const auto frames = p.end-p.first;
+            if (input.size() < frames || !input.front() || !input[frames-1]) return {};
+            p.opacity.assign(input.begin(),input.begin()+frames);
+            input = input.subspan(frames);
+            if (ticker) {
+                if (input.size() < frames*2 ||
+                    std::none_of(p.la.begin(),p.la.end(),[](std::uint8_t v) { return v != 0; })) return {};
+                p.origin.reserve(frames);
+                for (unsigned n=0;n<frames;++n) {
+                    const unsigned bits = input[0] | (unsigned(input[1])<<8);
+                    const auto x = bits < 0x8000u ? int(bits) : int(bits)-0x10000;
+                    if (x <= -int(p.w) || x >= int(m.width) ||
+                        (n && (x > p.origin.back() || p.origin.back()-x > 16))) return {};
+                    p.origin.push_back(static_cast<std::int16_t>(x));
+                    input = input.subspan(2);
                 }
+                if (p.origin.front() == p.origin.back()) return {};
             }
             m.patches.push_back(std::move(p));
         }
         if (light_parts && light_parts != 7) return {};
-        found_extension = found_extension || light_parts != 0;
         result.push_back(std::move(m));
     }
-    if (!input.empty() || (credit_rolls && (!found_ending31 || !found_shurelia)) || (staff_wire && !found_staff) ||
-        (mixed_wire && !found_extension) ||
-        (!mixed_wire && ticker_wire && !found_ticker)) return {};
+    if (!input.empty()) return {};
     return result;
 }
 
@@ -859,84 +837,68 @@ inline bool apply(const Movie &movie, unsigned record, unsigned picture, unsigne
         const bool vocal=movie.vocal && ending94::vocal::apply(*movie.vocal,*movie.cast,picture,pixels);
         return cast || vocal || staff;
     }
-    if (!movie.patches.empty() && !movie.patches.front().opacity.empty()) {
-        // Location-card outlines are not a ticker rendering option.
-        if (card_outline && !movie.patches.front().origin.empty()) return false;
-        std::vector<std::uint8_t> mask, light_mask;
-        unsigned minx=width,miny=height,maxx=0,maxy=0;
-        for (const auto &p : movie.patches) {
-            if (p.first>picture) break;
-            if (picture>=p.end || !p.opacity[picture-p.first]) continue;
-            const auto at=placement(p,picture,width);
-            if (at.begin==at.end) continue;
-            const auto recovery=std::min(255u,4u*p.opacity[picture-p.first]);
-            if (mask.empty()) mask.resize(pixels.size());
-            if (!p.outline.empty() && light_mask.empty()) light_mask.resize(pixels.size());
-            minx=std::min(minx,at.x); miny=std::min(miny,p.y);
-            maxx=std::max(maxx,at.x+at.end-at.begin); maxy=std::max(maxy,p.y+p.h);
-            for (unsigned y=0;y<p.h;++y) for (unsigned x=at.begin;x<at.end;++x) {
-                const auto i=(p.y+y)*width+at.x+(x-at.begin);
-                auto &m=mask[i];
-                const auto source=p.la[(y*p.w+x)*2];
-                // Max coverage is certified hard replacement. Lesser coverage
-                // is confidence-weighted and ramps with the measured fade.
-                const auto a=std::uint8_t(source==255 ? 255 : (source*recovery+127)/255);
-                m=std::max(m,a);
-                if (a && !p.outline.empty()) light_mask[i]=1;
-            }
-        }
-        if (mask.empty()) return false;
-        // In a crossfade mask both glyph fields before recovering either.
-        for (unsigned y=miny;y<maxy;++y) for (unsigned x=minx;x<maxx;++x) {
-            const auto i=y*width+x;
-            if (!mask[i]) continue;
-            if (!light_mask.empty() && light_mask[i]) recover_light(pixels,mask,width,height,x,y);
-            else recover(pixels,mask,width,height,x,y);
-        }
-        for (const auto &p : movie.patches) {
-            if (p.first>picture) break;
-            if (picture>=p.end) continue;
-            const unsigned opacity=p.opacity[picture-p.first];
-            if (!opacity) continue;
-            const auto at=placement(p,picture,width);
-            for (unsigned y=0;y<p.h;++y) for (unsigned x=at.begin;x<at.end;++x) {
-                const unsigned a=(p.la[(y*p.w+x)*2+1]*opacity+127)/255;
-                auto &pixel=pixels[(p.y+y)*width+at.x+(x-at.begin)];
-                // 320x224 location cards have compact native letterforms and
-                // high-contrast outlines. Derive a one-source-pixel outline
-                // from the existing ink channel, clipped to the authored cell.
-                if (card_outline && a<opacity) {
-                    unsigned border=0;
-                    for (unsigned j=y-(y>0);j<=std::min(y+1,p.h-1);++j)
-                        for (unsigned i=x-(x>0);i<=std::min(x+1,p.w-1);++i)
-                            border=std::max(border,unsigned(p.la[(j*p.w+i)*2+1]));
-                    const auto dark=(border*opacity+127)/255;
-                    if (dark) pixel=blend(pixel,36,dark);
-                }
-                if (!p.outline.empty()) {
-                    const unsigned dark=(p.outline[y*p.w+x]*opacity+127)/255;
-                    if (dark) pixel=blend(pixel,24,dark);
-                }
-                if (a) pixel=blend(pixel,255,a);
-            }
-        }
-        return true;
-    }
-    bool changed = false;
+    if (movie.patches.empty()) return false;
+    // Location-card outlines are not a ticker rendering option.
+    if (card_outline && !movie.patches.front().origin.empty()) return false;
+    std::vector<std::uint8_t> mask, light_mask;
+    unsigned minx=width,miny=height,maxx=0,maxy=0;
     for (const auto &p : movie.patches) {
-        if (p.first > picture) break;
-        if (picture >= p.end) continue;
-        for (unsigned y = 0; y < p.h; ++y) for (unsigned x = 0; x < p.w; ++x) {
-            const auto i = (y*p.w+x)*2;
-            const unsigned gray = p.la[i], a = p.la[i+1];
-            if (!a) continue;
-            auto &pixel = pixels[(p.y+y)*width+p.x+x];
-            const auto out = blend(pixel,gray,a);
-            changed |= pixel != out;
-            pixel = out;
+        if (p.first>picture) break;
+        if (picture>=p.end || !p.opacity[picture-p.first]) continue;
+        const auto at=placement(p,picture,width);
+        if (at.begin==at.end) continue;
+        const auto recovery=std::min(255u,4u*p.opacity[picture-p.first]);
+        if (mask.empty()) mask.resize(pixels.size());
+        if (!p.outline.empty() && light_mask.empty()) light_mask.resize(pixels.size());
+        minx=std::min(minx,at.x); miny=std::min(miny,p.y);
+        maxx=std::max(maxx,at.x+at.end-at.begin); maxy=std::max(maxy,p.y+p.h);
+        for (unsigned y=0;y<p.h;++y) for (unsigned x=at.begin;x<at.end;++x) {
+            const auto i=(p.y+y)*width+at.x+(x-at.begin);
+            auto &m=mask[i];
+            const auto source=p.la[(y*p.w+x)*2];
+            // Max coverage is certified hard replacement. Lesser coverage
+            // is confidence-weighted and ramps with the measured fade.
+            const auto a=std::uint8_t(source==255 ? 255 : (source*recovery+127)/255);
+            m=std::max(m,a);
+            if (a && !p.outline.empty()) light_mask[i]=1;
         }
     }
-    return changed;
+    if (mask.empty()) return false;
+    // In a crossfade mask both glyph fields before recovering either.
+    for (unsigned y=miny;y<maxy;++y) for (unsigned x=minx;x<maxx;++x) {
+        const auto i=y*width+x;
+        if (!mask[i]) continue;
+        if (!light_mask.empty() && light_mask[i]) recover_light(pixels,mask,width,height,x,y);
+        else recover(pixels,mask,width,height,x,y);
+    }
+    for (const auto &p : movie.patches) {
+        if (p.first>picture) break;
+        if (picture>=p.end) continue;
+        const unsigned opacity=p.opacity[picture-p.first];
+        if (!opacity) continue;
+        const auto at=placement(p,picture,width);
+        for (unsigned y=0;y<p.h;++y) for (unsigned x=at.begin;x<at.end;++x) {
+            const unsigned a=(p.la[(y*p.w+x)*2+1]*opacity+127)/255;
+            auto &pixel=pixels[(p.y+y)*width+at.x+(x-at.begin)];
+            // 320x224 location cards have compact native letterforms and
+            // high-contrast outlines. Derive a one-source-pixel outline
+            // from the existing ink channel, clipped to the authored cell.
+            if (card_outline && a<opacity) {
+                unsigned border=0;
+                for (unsigned j=y-(y>0);j<=std::min(y+1,p.h-1);++j)
+                    for (unsigned i=x-(x>0);i<=std::min(x+1,p.w-1);++i)
+                        border=std::max(border,unsigned(p.la[(j*p.w+i)*2+1]));
+                const auto dark=(border*opacity+127)/255;
+                if (dark) pixel=blend(pixel,36,dark);
+            }
+            if (!p.outline.empty()) {
+                const unsigned dark=(p.outline[y*p.w+x]*opacity+127)/255;
+                if (dark) pixel=blend(pixel,24,dark);
+            }
+            if (a) pixel=blend(pixel,255,a);
+        }
+    }
+    return true;
 } catch (const std::bad_alloc &) { return false; } // allocation precedes pixel edits
 
 } // namespace ps2::renderer::at1_fmv::subtitles

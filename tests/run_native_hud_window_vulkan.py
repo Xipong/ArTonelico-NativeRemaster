@@ -7,7 +7,7 @@ import os
 import subprocess
 from tempfile import TemporaryDirectory
 
-from hal_test_support import sdk_root
+from vulkan_fixture import sdk_root
 from native_renderer_build import build_native_renderer
 from run_window_ui_vulkan import reference
 
@@ -24,7 +24,7 @@ def main():
     source = args.source_root.resolve()
     import numpy as np
     binary = build_native_renderer(source, work, 'native_hud_window_vulkan.cpp', sdk_root(),
-                                   ['-Wl,--wrap=at1HalCreateDevice'])
+                                   ['-Wl,--wrap=at1VkCreateDevice'])
     width, height = 2560, 1440
     fits = [('wide', (0, 0, width, height), 11, 11),
                 ('classic', (320, 0, 1920, 1440), 12, 12),
@@ -39,7 +39,7 @@ def main():
     with TemporaryDirectory(dir=work) as temporary:
         frames = Path(temporary)
         env = {**os.environ, 'AT1_TEST_SOFTWARE_ADAPTER': '1', 'PS2_SCALE': '1',
-               'XDG_RUNTIME_DIR': str(frames), 'PS2_GPU_BACKEND': 'vulkan'}
+               'XDG_RUNTIME_DIR': str(frames)}
         subprocess.run([binary, frames], input=requests, text=True, env=env, check=True, timeout=150)
         subprocess.run([binary, "--battle-numbers"], env=env, check=True, timeout=90)
         for boundary in ('--loss-on-idle', '--loss-on-resize'):

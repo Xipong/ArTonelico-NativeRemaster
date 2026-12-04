@@ -10,9 +10,13 @@
 #include <string_view>
 
 namespace ps2::at1_system_menu {
-// Value 34 was the retired PC volume command; never reinterpret it on restore.
+enum class Section { main, display, game, audio, controls, packs };
 enum class Command : std::uint32_t {
-    begin, resolution, fullscreen, fps, cursor, render_percent, apply, cancel, advanced, basic, present_mode, frame_latency, audio_mode, audio, background_audio, audio_buffer, audio_output, display, aspect, language, wall_textures, soundtrack, controls, key_edit, key_page, key_save, controls_back, packs, packs_back, choose_textures, clear_textures, choose_music, clear_music, audio_levels, finish=35
+    begin, resolution, fullscreen, fps, cursor, render_percent, apply, cancel,
+    advanced, basic, audio, background_audio, audio_output, display, aspect,
+    language, wall_textures, soundtrack, controls, key_edit, key_page, key_save,
+    controls_back, packs, packs_back, choose_textures, clear_textures, choose_music,
+    clear_music, finish
 };
 struct HostView {
     bool available = false, preview = false, recovery = false;
@@ -27,15 +31,14 @@ struct HostView {
     // Display locale is a cold-start property, not the pending Language choice.
     bool japanese = false;
     bool walls_available = false, next_installed_walls = false, walls_pending = false;
-    bool packs=false, packs_available=false, texture_pack_set=false, music_pack_set=false, texture_pack_pending=false, music_pack_pending=false;
+    bool packs_available=false, texture_pack_set=false, music_pack_set=false, texture_pack_pending=false, music_pack_pending=false;
     bool soundtrack_available = false, next_installed_soundtrack = false, soundtrack_pending = false;
     bool fullscreen = false;
-    bool advanced = false, audio = false, audio_levels = false, controls = false, key_capture = false;
+    Section section = Section::main;
+    bool key_capture = false;
     unsigned controls_page = 0;
     std::array<std::array<char,61>,4> key_rows{};
-    int present_mode = 0, frame_latency = 0;
-    int audio_mode = -1; // 0 adaptive, 1 direct, -1 unknown
-    int audio_background = -1, audio_buffer = 1024;
+    int audio_background = -1;
     bool audio_output_default=true;
     std::array<char,31> audio_output_name{}; // printable ASCII preview, exact UTF-8 stays host-owned
     // Active game aspect, independent of the next-boot request above. The
@@ -49,7 +52,7 @@ struct HostView {
 }
 
 namespace at1::pc_settings {
-// Keep the existing host transport's name/layout; this alias adds no ABI layer.
+using ::ps2::at1_system_menu::Section;
 using View=::ps2::at1_system_menu::HostView;
 inline constexpr unsigned row_count=7,source_line_glyphs=30;
 struct Page {
@@ -73,26 +76,26 @@ struct BackAction { Command command; const char *label, *hint; };
 inline constexpr BackAction back_action(const View &v) {
     if(v.recovery)return {Command::cancel,"Back / retry restore","Retry restore; back on success"};
     if(v.preview)return {Command::cancel,"Cancel / restore","Restore previous settings"};
-    if(v.controls)return {Command::controls_back,"Back to basic","Return to basic settings"};
-    if(v.packs)return {Command::packs_back,"Back to basic","Return to basic settings"};
-    if(v.advanced||v.audio)return {Command::basic,"Back to basic","Return to basic settings"};
+    if(v.section == Section::controls)return {Command::controls_back,"Back to basic","Return to basic settings"};
+    if(v.section == Section::packs)return {Command::packs_back,"Back to basic","Return to basic settings"};
+    if(v.section != Section::main)return {Command::basic,"Back to basic","Return to basic settings"};
     return {Command::cancel,"Back / cancel","Back; discard unapplied edits"};
 }
 inline constexpr Layout layout(const View &v) {
     Layout p;
-    if(v.controls) {
+    if(v.section == Section::controls) {
         for(int i=0;i<4;++i)p.add(Command::key_edit);
         p.add(Command::key_page);p.add(Command::key_save);
     } else {
-        if(v.packs) {
+        if(v.section == Section::packs) {
             for(auto c:{Command::choose_textures,Command::clear_textures,Command::choose_music,Command::clear_music})p.add(c);
             if(v.walls_available)p.add(Command::wall_textures);
-        } else if(v.advanced&&v.audio) {
+        } else if(v.section == Section::display) {
             for(auto c:{Command::resolution,Command::fullscreen,Command::render_percent,Command::fps})p.add(c);
-        } else if(v.audio) {
+        } else if(v.section == Section::audio) {
             p.add(Command::audio_output);p.add(Command::background_audio);
             if(v.soundtrack_available)p.add(Command::soundtrack);
-        } else if(v.advanced) {
+        } else if(v.section == Section::game) {
             for(auto c:{Command::aspect,Command::language,Command::cursor})p.add(c);
         } else {
             for(auto c:{Command::display,Command::audio,Command::controls,Command::advanced})p.add(c);
@@ -104,8 +107,8 @@ inline constexpr Layout layout(const View &v) {
     return p;
 }
 inline constexpr const char *heading(const View &v) {
-    return v.controls?"Controls":v.packs?"Content packs":v.advanced&&v.audio?"Screen":
-           v.audio?"Audio settings":v.advanced?"Game":"PC SETTINGS";
+    return v.section == Section::controls?"Controls":v.section == Section::packs?"Content packs":v.section == Section::display?"Screen":
+           v.section == Section::audio?"Audio settings":v.section == Section::game?"Game":"PC SETTINGS";
 }
 inline std::string context_note(const View &v,unsigned selected) {
     const auto p=layout(v);
@@ -202,9 +205,6 @@ struct Message {
 inline constexpr Message note_translations[]{
     {"Resolution, scale and motion","menu.screen_hint",U"Разрешение, масштаб и движение",U"画面の大きさと動きの設定"},
     {"Aspect, language and cursor","menu.game_hint",U"Формат экрана, язык и курсор",U"画面比率と言語とカーソル"},
-    {"Open More audio settings.","audio.levels.open",U"Откройте другие настройки", U"詳細な音声設定を開きます"},
-    {"Buffer and soundtrack","audio.levels.hint",U"Буфер и музыка", U"バッファと曲の設定"},
-    {"Return to Audio settings","audio.levels.back",U"Назад к настройкам звука", U"音声設定へ戻ります"},
     {"Texture change: next launch","packs.texture_pending",U"Текстуры: после перезапуска", U"次回起動時に絵柄を変更"},
     {"Music change: next launch","packs.music_pending",U"Музыка: после перезапуска", U"次回起動時に曲を変更"},
     {"Custom texture folder saved","packs.texture_saved",U"Папка текстур сохранена", U"画像フォルダを保存しました"},
@@ -231,27 +231,17 @@ inline constexpr Message note_translations[]{
     {"Keep saves; cancel restores", "preview.keep_or_cancel", U"Сохранить или вернуть прежнее", U"保存するか、元に戻します"},
     {"15 s to keep; else restore", "preview.timeout", U"Сохраните за 15 с, иначе откат", U"15秒以内に保存しないと元に戻ります"},
     {"Applies on next launch", "save.next_launch", U"Применится при новом запуске", U"次回起動時に適用"},
-    {"Edit a setting first", "save.edit_first", U"Сначала измените настройку", U"先に設定を変更してください"},
     {"Back; discard unapplied edits", "cancel.discard", U"Назад без применения правок", U"変更を適用せずに戻ります"},
     {"Mute: source keeps running", "audio.background.hint_mute", U"Без звука, игра не на паузе", U"無音でもゲームは進みます"},
     {"Play: sound while unfocused", "audio.background.hint_play", U"Звук и в фоновом режиме", U"他の画面を操作中も再生"},
-    {"Buffer: smaller may underrun", "audio.buffer.hint", U"Меньше буфер: риск прерываний", U"小さくすると音が途切れやすくなります"},
-    {"Direct: no stretch, may gap", "audio.mode.hint_direct", U"Без растяжения, возможны паузы", U"時間補正なし。音が途切れることがあります"},
-    {"Adaptive: smooth slowdowns", "audio.mode.hint_adaptive", U"Сглаживание замедлений", U"処理が遅い時の音を補正"},
     {"System default on next launch", "audio.output.hint_default", U"Системный выход при запуске", U"次回起動時に標準出力を使用"},
-    {"Device name is shortened", "audio.output.hint_name", U"Имя устройства сокращено", U"機器名を一部省略"},
-    {"Return to display settings", "menu.return_to_display", U"К параметрам изображения", U"画面設定へ戻ります"},
     {"Return to basic settings", "menu.return_to_basic", U"К основным настройкам", U"基本設定へ戻ります"},
     {"Match window; restart only", "display.aspect.hint_wide", U"По окну; перезапуск", U"ウィンドウに合わせる。再起動が必要"},
     {"Original 4:3; restart only", "display.aspect.hint_classic", U"Исходное 4:3; перезапуск", U"元の4:3。再起動が必要"},
     {"Larger image, scaled down", "display.render.hint_supersample", U"Кадр крупнее, затем уменьшение", U"大きく描画してから縮小"},
     {"Smaller image, scaled up", "display.render.hint_upscale", U"Кадр мельче, затем увеличение", U"小さく描画してから拡大"},
     {"Matches the game view", "display.render.hint_target", U"По размеру области игры", U"ゲーム画面と同じ大きさ"},
-    {"Cursor, present mode and queue", "menu.advanced_hint", U"Курсор, режим и очередь", U"カーソルと画面出力の設定"},
-    {"Aspect and render target", "display.aspect_and_render", U"Формат и масштаб рендера", U"画面比率と描画サイズ"},
-    {"Display and language", "menu.game_display_hint", U"Настройки экрана и языка", U"画面と言語の設定"},
     {"Language unavailable", "language.unavailable_hint", U"Выбор языка недоступен", U"言語を変更できません"},
-    {"Open game and display first.", "language.open_display", U"Откройте настройки игры", U"ゲームと画面の設定を先に開きます"},
     {"Language: next launch", "language.next_launch", U"Язык меняется при запуске", U"次回起動時に言語を変更"},
     {"Open Content packs first.", "walls.open_packs", U"Откройте пакеты ресурсов", U"追加データ設定を開く"},
     {"Wall textures: next launch", "walls.next_launch", U"Стены меняются при запуске", U"次回起動時に壁の絵柄を変更"},
@@ -259,7 +249,6 @@ inline constexpr Message note_translations[]{
     {"Soundtrack pack unavailable", "soundtrack.unavailable", U"Музыкальный пакет недоступен", U"追加曲を使用できません"},
     {"Open Audio settings first.", "soundtrack.open_audio", U"Откройте настройки звука", U"先に音声設定を開きます"},
     {"Wall textures unavailable", "walls.unavailable", U"Текстуры стен недоступны", U"追加画像を使用できません"},
-    {"Open Advanced display first.", "walls.open_advanced", U"Откройте расширенные настройки", U"先に画面の詳細設定を開きます"},
     {"Russian package unavailable", "language.package_unavailable", U"Русский пакет недоступен", U"ロシア語データを使用できません"},
     {"Sets the window size", "display.resolution.window_hint", U"Задаёт размер окна", U"ウィンドウの大きさを変更"},
     {"Saved. Restart to apply.", "save.restart_done", U"Сохранено. Нужен перезапуск.", U"保存しました。再起動で適用"},
@@ -270,22 +259,11 @@ inline constexpr Message note_translations[]{
     {"Previous settings restored", "restore.done", U"Прежние настройки возвращены", U"以前の設定に戻しました"},
     {"Size also follows display DPI", "cursor.dpi", U"Размер с поправкой на DPI", U"画面のDPIにも合わせます"},
     {"Auto: window size and DPI", "cursor.auto_hint", U"Авто: размер окна и DPI", U"ウィンドウの大きさとDPIに合わせます"},
-    {"Picture detail; needs restart", "display.detail_hint", U"Четкость; после перезапуска", U"描画の細かさ。再起動が必要"},
-    {"Auto: choose a supported mode", "display.mode.hint_auto", U"Авто: доступный режим вывода", U"使用できる出力方式を自動選択"},
-    {"FIFO: wait for display sync", "display.mode.hint_fifo", U"FIFO: синхронизация с экраном", U"画面と同期します"},
-    {"Mailbox: keep the latest frame", "display.mode.hint_mailbox", U"Mailbox: самый свежий кадр", U"最新の画像を表示"},
-    {"Immediate: tearing possible", "display.mode.hint_immediate", U"Immediate: возможны разрывы", U"同期なし。画像がずれる場合あり"},
-    {"Relaxed: late frames may tear", "display.mode.hint_relaxed", U"Relaxed: риск разрывов", U"遅い時は画像がずれる場合あり"},
-    {"Unknown mode; review settings", "display.mode.hint_unknown", U"Неизвестный режим вывода", U"出力方式を確認してください"},
-    {"Lower may reduce input delay", "display.queue.hint_lower", U"Меньше: короче задержка ввода", U"少ないほど操作の遅れを軽減"},
-    {"Auto: backend queue depth", "display.queue.hint_auto", U"Авто: глубина очереди вывода", U"出力側の標準値を使用"},
     {"Turn off fullscreen to resize", "display.resolution.fullscreen_hint", U"Выключите полный экран", U"サイズ変更はウィンドウで"},
-    {"Client size; aspect preserved", "display.resolution.client_hint", U"Размер окна; без искажений", U"ウィンドウの大きさ。比率は維持"},
     {"Borderless desktop fullscreen", "display.fullscreen.hint_borderless", U"Полный экран без рамки окна", U"枠なしの全画面表示"},
     {"Windowed; size is adjustable", "display.fullscreen.hint_windowed", U"Размер окна можно менять", U"大きさを変えられるウィンドウ"},
     {"Output cap; game speed fixed", "display.fps.hint_capped", U"Скорость игры не меняется", U"ゲームの速さは変わりません"},
     {"No cap; game speed unchanged", "display.fps.hint_unlimited", U"Вывод без лимита; темп прежний", U"表示上限なし。ゲームの速さは同じ"},
-    {"Cursor, detail, mode and queue", "menu.cursor_detail_hint", U"Курсор, четкость, вывод кадров", U"カーソル、描画、画面出力の設定"},
     {"Playback and output settings", "menu.audio_hint", U"Воспроизведение и вывод звука", U"音声の再生と出力"},
     {"Waiting for host...", "host.waiting", U"Ожидание ответа...", U"処理中…"},
 };
@@ -302,38 +280,21 @@ inline constexpr Message settings_labels[]{
     {"Game","menu.game",U"Игра",U"ゲーム設定"},
     {"Output (restart): Default", "audio.output.default", U"Выход (рестарт): системный", U"出力（要再起動）: 標準"},
     {"Output (restart): Named", "audio.output.named", U"Выход (рестарт): выбранный", U"出力（要再起動）: 指定機器"},
-    {"More audio settings","audio.levels",U"Другие настройки звука", U"音声の詳細設定"},
-    {"Back to audio", "menu.back_to_audio", U"Назад к звуку", U"音声設定へ戻る"},
     {"Audio settings", "menu.audio", U"Настройки звука", U"音声設定"},
     {"Background: Mute", "audio.background.mute", U"В фоне: без звука", U"非操作時: 無音"},
     {"Background: Play", "audio.background.play", U"В фоне: со звуком", U"非操作時: 再生"},
-    {"Audio: Adaptive", "audio.mode.adaptive", U"Звук: адаптивный", U"音声方式: 自動補正"},
-    {"Audio: Direct", "audio.mode.direct", U"Звук: прямой", U"音声方式: 補正なし"},
-    {"Audio: Unknown", "audio.mode.unknown", U"Звук: неизвестно", U"音声方式: 不明"},
     {"Content packs","packs.entry",U"Пакеты ресурсов", U"追加データ"},
     {"Use original textures","packs.texture_reset",U"Исходные текстуры", U"元の絵柄に戻す"},
     {"Use original soundtrack","packs.music_reset",U"Исходная музыка", U"元の曲に戻す"},
-    {"Game & display settings", "menu.game_display", U"Настройки игры и экрана", U"ゲームと画面の設定"},
-    {"Advanced display", "menu.advanced_display", U"Расширенные параметры", U"画面の詳細設定"},
-    {"Basic settings", "menu.basic", U"Основные настройки", U"基本設定"},
     {"Cursor size: Auto", "cursor.size.auto", U"Размер курсора: авто", U"カーソルの大きさ: 自動"},
-    {"Mode: Auto", "display.mode.auto", U"Вывод: авто", U"画面出力: 自動"},
-    {"Mode: FIFO", "display.mode.fifo", U"Вывод: FIFO", U"画面出力: FIFO"},
-    {"Mode: Mailbox", "display.mode.mailbox", U"Вывод: Mailbox", U"画面出力: Mailbox"},
-    {"Mode: Immediate", "display.mode.immediate", U"Вывод: Immediate", U"画面出力: Immediate"},
-    {"Mode: Relaxed", "display.mode.relaxed", U"Вывод: Relaxed", U"画面出力: Relaxed"},
-    {"Mode: INVALID", "display.mode.invalid", U"Вывод: INVALID", U"画面出力: 無効"},
-    {"Queue: Auto", "display.queue.auto", U"Очередь: авто", U"待ち画像数: 自動"},
     {"Desktop: Auto", "display.resolution.desktop_auto", U"Экран: авто", U"画面: 自動"},
     {"Fullscreen: ON", "display.fullscreen.on", U"Полный экран: вкл.", U"全画面: ON"},
     {"Fullscreen: OFF", "display.fullscreen.off", U"Полный экран: выкл.", U"全画面: OFF"},
     {"Present cap: Unlimited", "display.fps.unlimited", U"Лимит FPS: выкл.", U"表示上限: なし"},
     {"Retry restore", "action.retry_restore", U"Повторить восстановление", U"復元を再試行"},
     {"Keep / save changes", "action.keep", U"Сохранить изменения", U"変更を保存"},
-    {"Keep changes", "action.keep", U"Сохранить изменения", U"変更を保存"},
     {"Preview for 15 s", "action.preview", U"Проверить на 15 секунд", U"15秒間試す"},
     {"Save for restart", "action.save_restart", U"Сохранить для перезапуска", U"保存して次回適用"},
-    {"No changes to save", "action.unchanged", U"Нет изменений", U"変更なし"},
     {"Back / retry restore", "action.back_retry", U"Назад / повторить отмену", U"元に戻して終了"},
     {"Cancel / restore", "action.cancel_restore", U"Отменить / восстановить", U"取消して元に戻す"},
     {"Back / cancel", "action.back_cancel", U"Назад / отмена", U"戻る／取消"},
@@ -347,14 +308,13 @@ inline constexpr std::array percent_fields{"percent"sv};
 inline constexpr std::array render_fields{"percent"sv, "pending"sv};
 inline constexpr std::array pending_fields{"pending"sv};
 inline constexpr std::array fps_fields{"fps"sv};
-inline constexpr std::array frames_fields{"frames"sv};
 inline constexpr std::array seconds_fields{"seconds"sv};
 inline constexpr std::array value_fields{"value"sv};
 
 inline std::optional<at1::pc_settings_text::Fields> text_fields(std::string_view key) {
     using at1::pc_settings_text::Fields;
     if(key=="controls.page")return Fields(value_fields);
-    if(key=="controls.title"||key=="controls.save"||key=="controls.back"||key=="controls.basic")return Fields{};
+    if(key=="controls.title"||key=="controls.save"||key=="controls.basic")return Fields{};
     if (key == "display.resolution" || key == "display.resolution.desktop") return Fields(resolution_fields);
     if (key == "display.render.supersample" || key == "display.render.upscale" ||
         key == "display.render.output") return Fields(render_fields);
@@ -363,11 +323,8 @@ inline std::optional<at1::pc_settings_text::Fields> text_fields(std::string_view
         key == "walls.original" || key == "walls.installed" ||
         key == "soundtrack.original" || key == "soundtrack.installed" || key == "packs.texture_choose" || key == "packs.music_choose") return Fields(pending_fields);
     if (key == "display.fps.cap") return Fields(fps_fields);
-    if (key == "audio.buffer.frames" || key == "display.queue.frames") return Fields(frames_fields);
     if (key == "cursor.size.percent") return Fields(percent_fields);
     if (key == "preview.countdown") return Fields(seconds_fields);
-    if (key == "display.mode.value" || key == "display.queue.value")
-        return Fields(value_fields);
     for (const auto &message : note_translations) if (message.key == key) return Fields{};
     for (const auto &message : settings_labels) if (message.key == key) return Fields{};
     return std::nullopt;
@@ -429,7 +386,6 @@ inline bool localized_line(unsigned index, std::string_view source, std::u32stri
     if(body=="Back to basic")return append("controls.basic",U"Назад",U"基本設定へ戻る");
     if(body=="Controls")return append("controls.title",U"Управление",U"操作設定");
     if(body=="Save bindings")return append("controls.save",U"Сохранить кнопки",U"キー設定を保存");
-    if(body=="Back to display")return append("controls.back",U"Назад к экрану",U"画面設定へ戻る");
     if(body.starts_with("Keys page: "))return append("controls.page",U"Кнопки: "+ascii(body.substr(11)),U"キーページ: "+ascii(body.substr(11)),{ascii(body.substr(11))});
     // Action labels are bounded host identifiers; SDL key names remain physical
     // keyboard labels, not strings interpreted as resource/control syntax.
@@ -439,11 +395,6 @@ inline bool localized_line(unsigned index, std::string_view source, std::u32stri
     for(unsigned i=0;i<names.size();++i)if(body.starts_with(std::string(names[i])+": ")) {
         out+=japanese?jp[i]:ru[i];out+=U": ";out+=ascii(body.substr(names[i].size()+2));return true;
     }
-    const auto value = [&](std::string_view prefix, std::string_view key, std::u32string_view label, std::u32string_view jp_label) {
-        if (!body.starts_with(prefix)) return false;
-        const auto translated = ascii(body.substr(prefix.size()));
-        return append(key, std::u32string(label) + translated, std::u32string(jp_label) + translated, {translated});
-    };
     const auto pending = body.ends_with(" *") ? U" *"sv : U""sv;
     const auto displayed = pending.empty() ? body : body.substr(0, body.size() - 2);
     const auto pending_label = [&](std::string_view key, std::u32string_view label, std::u32string_view jp_label) {
@@ -493,23 +444,11 @@ inline bool localized_line(unsigned index, std::string_view source, std::u32stri
         const auto fps = ascii(body.substr(13, body.size() - 17));
         return append("display.fps.cap", U"Лимит FPS: " + fps, U"表示上限: " + fps + U" FPS", {fps});
     }
-    constexpr auto queue_prefix = "Queue: "sv, queue_units = " frames"sv;
-    if (body.starts_with(queue_prefix) && body.ends_with(queue_units) && body.size() > queue_prefix.size() + queue_units.size()) {
-        const auto frames = ascii(body.substr(queue_prefix.size(), body.size() - queue_prefix.size() - queue_units.size()));
-        return append("display.queue.frames", U"Очередь: " + frames + U" кадр.", U"待ち画像数: " + frames + U"枚", {frames});
-    }
-    constexpr auto cursor_prefix = "Cursor size: "sv;
-    const auto cursor_value = [&](std::string_view prefix, std::string_view key, std::u32string_view label, std::u32string_view jp_label) {
-        if (!body.starts_with(prefix)) return false;
-        const auto suffix = body.substr(prefix.size());
-        const auto original = ascii(suffix);
-        const auto percent = ascii(suffix.ends_with('%') ? suffix.substr(0, suffix.size() - 1) : suffix);
-        return append(key, std::u32string(label) + original, std::u32string(jp_label) + original, {percent});
-    };
-    return cursor_value(cursor_prefix, "cursor.size.percent", U"Размер курсора: ", U"カーソルの大きさ: ") ||
-           value("Buffer (restart): ", "audio.buffer.frames", U"Буфер (перезапуск): ", U"バッファ（要再起動）: ") ||
-           value("Mode: ", "display.mode.value", U"Вывод: ", U"画面出力: ") ||
-           value("Queue: ", "display.queue.value", U"Очередь: ", U"待ち画像数: ");
+    constexpr auto prefix = "Cursor size: "sv;
+    if (!body.starts_with(prefix) || !body.ends_with('%')) return false;
+    const auto percent = ascii(body.substr(prefix.size(), body.size() - prefix.size() - 1));
+    return append("cursor.size.percent", U"Размер курсора: " + percent + U"%",
+                  U"カーソルの大きさ: " + percent + U"%", {percent});
 }
 inline bool russian_line(unsigned index, std::string_view source, std::u32string &out,
                          const at1::pc_settings_text::Catalog *catalog = nullptr) {

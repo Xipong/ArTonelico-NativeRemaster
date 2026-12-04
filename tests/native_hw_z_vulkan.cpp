@@ -64,37 +64,37 @@ void record(const Draw &s,unsigned at,bool z16) {
 }
 
 struct ScopedDepthWrite {
-    At1HalTextureView depth{};
-    At1HalRenderPipeline pipeline{};
-    ~ScopedDepthWrite() { if(pipeline) at1HalRenderPipelineRelease(pipeline); }
+    At1VkTexture depth{};
+    At1VkRenderPipeline pipeline{};
+    ~ScopedDepthWrite() { if(pipeline) at1VkRenderPipelineRelease(pipeline); }
 };
-std::shared_ptr<ScopedDepthWrite> authored_write(At1HalTextureView depth) {
+std::shared_ptr<ScopedDepthWrite> authored_write(At1VkTexture depth) {
     auto work=std::make_shared<ScopedDepthWrite>();
     work->depth=depth;
-    auto shader=AT1_HAL_SHADER_MODULE_DESCRIPTOR_INIT;
+    auto shader=AT1_VK_SHADER_MODULE_DESCRIPTOR_INIT;
     shader.code ={R"WGSL(
 @vertex fn vs(@builtin(vertex_index) i:u32)->@builtin(position) vec4<f32> {
     let p=array<vec2<f32>,3>(vec2<f32>(-1.,-1.),vec2<f32>(3.,-1.),vec2<f32>(-1.,3.));
     return vec4<f32>(p[i],0.,1.);
 }
 @fragment fn fs()->@builtin(frag_depth) f32 { return bitcast<f32>(0x3e000001u); }
-)WGSL",AT1_HAL_STRLEN};
-    const auto module=at1HalCompileShader(g_device,&shader);
-    auto pipeline=AT1_HAL_RENDER_PIPELINE_DESCRIPTOR_INIT;
+)WGSL",AT1_VK_STRLEN};
+    const auto module=at1VkCompileShader(g_device,&shader);
+    auto pipeline=AT1_VK_RENDER_PIPELINE_DESCRIPTOR_INIT;
     pipeline.vertex.module=module;
     pipeline.vertex.entryPoint={"vs",2};
-    auto fragment=AT1_HAL_FRAGMENT_STATE_INIT;
+    auto fragment=AT1_VK_FRAGMENT_STATE_INIT;
     fragment.module=module;
     fragment.entryPoint={"fs",2};
     pipeline.fragment=&fragment;
-    auto z=AT1_HAL_DEPTH_STENCIL_STATE_INIT;
-    z.format=At1HalTextureFormat_Depth32Float;
-    z.depthCompare=At1HalCompareFunction_Always;
-    z.depthWriteEnabled=AT1_HAL_TRUE;
+    auto z=AT1_VK_DEPTH_STENCIL_STATE_INIT;
+    z.format=At1VkTextureFormat_Depth32Float;
+    z.depthCompare=At1VkCompareFunction_Always;
+    z.depthWriteEnabled=AT1_VK_TRUE;
     pipeline.depthStencil=&z;
-    const hal_test::NativePipelineLayout layout(g_device,{});pipeline.layout=layout.value;
-    work->pipeline=at1HalDeviceCreateRenderPipeline(g_device,&pipeline);
-    at1HalShaderModuleRelease(module);
+    const vulkan_test::NativePipelineLayout layout(g_device,{});pipeline.layout=layout.value;
+    work->pipeline=at1VkDeviceCreateRenderPipeline(g_device,&pipeline);
+    at1VkShaderModuleRelease(module);
     need(work->pipeline,"scoped authored depth pipeline");
     return work;
 }
@@ -144,16 +144,16 @@ void run_paired_depth(const char *output,bool paired,bool saturated,bool mesh_on
     need(attachment.generation && attachment.depth,"paired depth target opened");
     if(mesh_only) {
         hw::scene_prepare({});
-        const auto enc=at1HalBeginEncoding(g_device);
+        const auto enc=at1VkBeginEncoding(g_device);
         std::array<unsigned,plane_count*w*h> pixels{};
-        auto buf=make_buffer(sizeof pixels,At1HalBufferUsage_CopySrc|At1HalBufferUsage_CopyDst);
-        hw::scene_encode(enc,~0u,nullptr);
+        auto buf=make_buffer(sizeof pixels,At1VkBufferUsage_CopySrc|At1VkBufferUsage_CopyDst);
+        hw::scene_encode(enc,~0u);
         copy_native_planes(enc,buf,0);
-        const auto commands=at1HalEncoderFinish(enc);
-        at1HalSubmit(g_device,1,&commands);hw::scene_submitted();
-        at1HalCommandBufferRelease(commands);at1HalEncoderRelease(enc);
+        const auto commands=at1VkEncoderFinish(enc);
+        at1VkSubmit(g_device,1,&commands);hw::scene_submitted();
+        at1VkCommandBufferRelease(commands);at1VkEncoderRelease(enc);
         need(read_replay_buffer(buf,sizeof pixels,pixels.data()),"cold World source readback");
-        at1HalBufferRelease(buf);
+        at1VkBufferRelease(buf);
         unsigned painted=0;
         for(unsigned y=0;y<h;++y)for(unsigned x=0;x<w;++x) {
             const auto i=y*w+x;
@@ -202,21 +202,21 @@ void run_paired_depth(const char *output,bool paired,bool saturated,bool mesh_on
 
     hw::scene_prepare({});
     ps2::tail_trace::source_frame=1;
-    const auto enc=at1HalBeginEncoding(g_device);
+    const auto enc=at1VkBeginEncoding(g_device);
     constexpr std::size_t bytes=w*h*sizeof(unsigned);
-    auto buf=make_buffer(3*bytes*plane_count,At1HalBufferUsage_CopySrc|At1HalBufferUsage_CopyDst);
-    hw::scene_encode(enc,2,nullptr);
+    auto buf=make_buffer(3*bytes*plane_count,At1VkBufferUsage_CopySrc|At1VkBufferUsage_CopyDst);
+    hw::scene_encode(enc,2);
     copy_native_planes(enc,buf,0);
-    hw::scene_encode(enc,3,nullptr);
+    hw::scene_encode(enc,3);
     copy_native_planes(enc,buf,bytes*plane_count);
-    hw::scene_encode(enc,5,nullptr);
+    hw::scene_encode(enc,5);
     copy_native_planes(enc,buf,2*bytes*plane_count);
-    const auto commands=at1HalEncoderFinish(enc);
-    at1HalSubmit(g_device,1,&commands);hw::scene_submitted();
-    at1HalCommandBufferRelease(commands);at1HalEncoderRelease(enc);
+    const auto commands=at1VkEncoderFinish(enc);
+    at1VkSubmit(g_device,1,&commands);hw::scene_submitted();
+    at1VkCommandBufferRelease(commands);at1VkEncoderRelease(enc);
     std::array<unsigned,3*plane_count*w*h> actual{};
     need(read_replay_buffer(buf,sizeof actual,actual.data()),"paired depth readback");
-    at1HalBufferRelease(buf);
+    at1VkBufferRelease(buf);
     for (unsigned y=0;y<h;++y) for (unsigned x=0;x<w;++x) {
         const auto i=y*w+x;
         const auto raw=actual[w*h+i],float_bits=actual[2*w*h+i];
@@ -269,39 +269,39 @@ void run_z(const char *output,bool z16) {
             // synchronization rounds integer Z but does not rewrite that float.
             hw::scene_position(i);
             const auto owner=authored_write(attachment.depth);
-            need(hw::scene_append(attachment.generation,owner,+[](At1HalEncoder enc,std::span<const void *const> work) noexcept {
+            need(hw::scene_append(attachment.generation,owner,+[](At1VkEncoder enc,std::span<const void *const> work) noexcept {
                 const auto &author=*static_cast<const ScopedDepthWrite *>(work.front());
-                auto depth=AT1_HAL_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
+                auto depth=AT1_VK_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
                 depth.view=author.depth;
-                depth.depthLoadOp=At1HalLoadOp_Load; depth.depthStoreOp=At1HalStoreOp_Store;
-                auto desc=AT1_HAL_RENDER_PASS_DESCRIPTOR_INIT; desc.depthStencilAttachment=&depth;
-                const auto pass=at1HalEncoderBeginRenderPass(enc,&desc);
-                at1HalRenderPassSetScissorRect(pass,0,0,w,24); // preserve saturated raw Z below the cut
-                at1HalRenderPassSetPipeline(pass,author.pipeline);
-                at1HalRenderPassDraw(pass,3,1,0,0);
-                at1HalRenderPassEnd(pass); at1HalRenderPassRelease(pass);
+                depth.depthLoadOp=At1VkLoadOp_Load; depth.depthStoreOp=At1VkStoreOp_Store;
+                auto desc=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT; desc.depthStencilAttachment=&depth;
+                const auto pass=at1VkEncoderBeginRenderPass(enc,&desc);
+                at1VkRenderPassSetScissorRect(pass,0,0,w,24); // preserve saturated raw Z below the cut
+                at1VkRenderPassSetPipeline(pass,author.pipeline);
+                at1VkRenderPassDraw(pass,3,1,0,0);
+                at1VkRenderPassEnd(pass);
             },hw::SceneDepthAccess::may_write),"ordered off-grid authored depth");
         }
         record(sequence[i],i,z16);
     }
     hw::scene_prepare();
-    auto enc=at1HalBeginEncoding(g_device);
+    auto enc=at1VkBeginEncoding(g_device);
     constexpr std::size_t bytes=w*h*sizeof(unsigned);
-    auto buf=make_buffer(2*bytes*plane_count,At1HalBufferUsage_CopySrc|At1HalBufferUsage_CopyDst);
+    auto buf=make_buffer(2*bytes*plane_count,At1VkBufferUsage_CopySrc|At1VkBufferUsage_CopyDst);
     const auto snapshot=[&](unsigned checkpoint) {
         copy_native_planes(enc,buf,bytes*checkpoint*plane_count);
     };
     for (unsigned i=0;i<sequence.size();++i) {
         if (i==authored_at) snapshot(0);
-        hw::scene_encode(enc,i,nullptr);
+        hw::scene_encode(enc,i);
     }
     snapshot(1);
-    auto commands=at1HalEncoderFinish(enc);
-    at1HalSubmit(g_device,1,&commands); hw::scene_submitted();
-    at1HalCommandBufferRelease(commands);at1HalEncoderRelease(enc);
+    auto commands=at1VkEncoderFinish(enc);
+    at1VkSubmit(g_device,1,&commands); hw::scene_submitted();
+    at1VkCommandBufferRelease(commands);at1VkEncoderRelease(enc);
     std::array<unsigned,2*3*w*h> actual{};
     need(read_replay_buffer(buf,sizeof actual,actual.data()),"three attachment readback");
-    at1HalBufferRelease(buf);
+    at1VkBufferRelease(buf);
     std::ofstream file(output,std::ios::binary);
     file.write(reinterpret_cast<const char *>(actual.data()),sizeof actual); file.close();
     need(bool(file),"write three-plane depth oracle evidence");

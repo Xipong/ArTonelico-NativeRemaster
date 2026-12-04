@@ -25,7 +25,6 @@ std::uint32_t u32(const Bytes &b,std::size_t p) { return u16(b,p)|(u16(b,p+2)<<1
 Bytes guest_copy(Session &session,const Asset &asset) {
     constexpr std::uint32_t name=0x200000,out=0x200100,sp=0x1800000,dest=0x1000000,caller=0x102000;
     std::memcpy(ps2::g_ram+name,asset.logical_name.c_str(),asset.logical_name.size()+1);
-    for (const auto &w:kResourceLoader.words) ps2::st32(w.address,w.instruction);
     ps2::Cpu cpu{}; cpu.r[4].w[0]=name;cpu.r[5].w[0]=out;cpu.r[29].w[0]=sp;cpu.r[31].w[0]=caller;
     check(session.prepare(cpu)==asset.decoded_size,"source loader prepare");
     cpu.r[29].w[0]-=kResourceLoader.frame_bytes;
@@ -122,7 +121,7 @@ void published_source_key(const std::filesystem::path &directory) {
 }
 void direct_color(const std::filesystem::path &directory) {
     const auto &test=source_cases[0];Package package;Session session;std::string error;
-    check(package.load_owned(read(directory/test.file),error,test.binding),"owned package load failed");
+    check(package.load(read(directory/test.file),error,test.binding),"owned package load failed");
     const auto catalog=package.source_catalog();
     check(catalog && catalog->assets.size()==package.assets().size(),"admitted catalog lost assets");
     check(session.configure(directory/test.file,kElfSha256,error,test.binding),"direct color session failed");bind();
@@ -167,7 +166,7 @@ void direct_color(const std::filesystem::path &directory) {
         std::cout<<"DIRECT_COLOR psm="<<format<<" source_key=exact public_filename="<<(format==0?"supported":"unsupported")<<'\n';
     }
     auto bad=read(directory/test.file);bad.back()^=1;
-    check(!package.load_owned(std::move(bad),error,test.binding) && !package.ready() && !package.source_catalog(),
+    check(!package.load(std::move(bad),error,test.binding) && !package.ready() && !package.source_catalog(),
           "failed package admission retained a catalog");
     check(catalog->assets[0].tim2.size()>64,"retained package snapshot was mutated by reload");
     std::cout<<"DIRECT_COLOR_SOURCE PASS checks="<<checks<<" gpu=NOT_RUN\n";

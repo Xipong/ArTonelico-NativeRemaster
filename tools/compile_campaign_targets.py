@@ -45,7 +45,7 @@ def validate_authored_targets(story_doc, ui_doc):
     story.exact_keys(story_doc, ('format', 'binding', 'targets'), 'story targets')
     if story_doc['format'] != STORY_FORMAT or story_doc['binding'] != story.BINDING:
         raise ValueError('story target format or retail binding drift')
-    if not isinstance(story_doc['targets'], dict) or not 0 < len(story_doc['targets']) <= story.MAX_V4_TARGETS:
+    if not isinstance(story_doc['targets'], dict) or not 0 < len(story_doc['targets']) <= story.MAX_TARGETS:
         raise ValueError('story target map/count bound')
     for key, row in story_doc['targets'].items():
         parts = _target_row(key, row)
@@ -281,7 +281,7 @@ def main():
         elf = source.executable.read_bytes()
         observed_report = []
         ui_input = ui_catalog(elf, ui_doc, observed_report=observed_report)
-        story_payload = story.compile_package(source, catalog, overlay, 4)
+        story_payload = story.compile_package(source, catalog, overlay)
         ui_payload, report = ui.compile_package(elf, ui_input)
         for path, payload in ((story_path, story_payload), (ui_path, ui_payload)):
             if a.check:

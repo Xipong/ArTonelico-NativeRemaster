@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Offscreen production blit WGSL regression on the game's HAL SDK.
+"""Offscreen production blit WGSL regression on the game's Vulkan SDK.
 Optional --names DIR consumes private 256x72 RGBA GS-alpha (0..128) captures.
 """
 import argparse
@@ -11,7 +11,7 @@ from pathlib import Path
 import shlex
 import subprocess
 
-from hal_test_support import HEADERS, ROOT, library_path
+from vulkan_fixture import HEADERS, ROOT, library_path
 
 os.environ.setdefault('XDG_RUNTIME_DIR', '/tmp')
 os.environ.setdefault('MESA_SHADER_CACHE_DIR', '/tmp/at1-mesa-cache')
@@ -81,18 +81,18 @@ def fixture(w,h,names):
     return a
 
 
-class HalBlit:
+class VulkanBlit:
     Params = ctypes.c_uint32 * 8
     Scissor = ctypes.c_uint32 * 4
 
     def __init__(self, out, shader):
-        hal = library_path()
+        vulkan = library_path()
         fixture_library = out / 'native-blit.so'
-        source = ROOT / 'tests/native_blit_hal.cpp'
+        source = ROOT / 'tests/native_blit_vulkan.cpp'
         subprocess.run([
             *shlex.split(os.environ.get('CXX', 'c++')), '-std=c++20', '-O2',
             '-Wall', '-Wextra', '-Werror', '-shared', '-fPIC',
-            '-I', str(HEADERS), str(source), str(hal), f'-Wl,-rpath,{hal.parent}',
+            '-I', str(HEADERS), str(source), str(vulkan), f'-Wl,-rpath,{vulkan.parent}',
             '-o', str(fixture_library),
         ], check=True, timeout=90)
         lib = ctypes.CDLL(str(fixture_library))
@@ -168,7 +168,7 @@ def main():
     args.out = args.out.resolve()
     args.out.mkdir(parents=True, exist_ok=True)
     shader = (ROOT / 'upstream/runtime/runtime/src/render/gpu/blit.wgsl').read_text()
-    render = HalBlit(args.out, shader)
+    render = VulkanBlit(args.out, shader)
     try:
         records = check_pixels(render, args)
     finally:

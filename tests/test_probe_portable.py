@@ -11,7 +11,7 @@ spec=importlib.util.spec_from_file_location('probe_portable',TOOLS/'probe_portab
 module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
 
 BASE='[ee] halted: frame limit reached\n[ee] stopped after 1200 frames\n[pace] 1077 new pictures; held 0 times (pace: off)\n'
-NATIVE='[gpu] graphics API: Vulkan 1.4\n[window] presenting through the native HAL renderer\n'
+NATIVE='[gpu] graphics API: Vulkan 1.4\n[window] presenting through the native Vulkan renderer\n'
 
 
 @pytest.mark.parametrize('stdout,stderr,retried', [
@@ -62,13 +62,13 @@ def test_packaged_pe_without_posix_exec_bit_keeps_dry_run(monkeypatch, interop):
 
 def test_receipt_keeps_device_loss_separate_from_capture_failure():
     startup = '[gpu] adapter request failed (3): Validation Error\n'
-    fault = ('Error in at1HalTextureRelease: Validation Error\n\n'
+    fault = ('Error in at1VkTextureRelease: Validation Error\n\n'
              'Caused by:\n  Parent device is lost\n\n'
-             'stack backtrace:\n  13: 0x1 - at1HalTextureRelease\n')
+             'stack backtrace:\n  13: 0x1 - at1VkTextureRelease\n')
     assert module.native_failure_lines(startup + BASE) == []
     assert module.native_failure_lines(startup + fault) == [
-        'Error in at1HalTextureRelease: Validation Error', 'Parent device is lost']
-    assert module.native_failure_lines('Error in at1HalSubmit: Validation Error\r\n'
+        'Error in at1VkTextureRelease: Validation Error', 'Parent device is lost']
+    assert module.native_failure_lines('Error in at1VkSubmit: Validation Error\r\n'
                                        '  Not enough memory left.\r\n')[-1] == 'Not enough memory left.'
     terminal = '[gpu] terminal surface present failure: route=retained frame=39645 status=2; refusing further native GPU work'
     assert module.native_failure_lines(terminal + '\n') == [terminal]
@@ -204,7 +204,7 @@ def test_deadline_stats_do_not_replace_completed_present_statistics():
     assert module.presentation_deadline(base+row.replace('0.105','1.105')) is None
 
 @pytest.mark.parametrize('backend,expected',[
-    ('the native HAL renderer', True), ('the native WebGPU renderer', False),
+    ('the native Vulkan renderer', True), ('the native WebGPU renderer', False),
     ('WebGPU', False), ('SDL', False), ('standalone PCSX2 GS', False)])
 def test_native_public_entrypoint_must_execute_native_gpu_owner(backend,expected):
     assert module.accepted({'child_exit_code':0,'timed_out':False}, {'ok':True,'launched':True,'child_exit_code':0},

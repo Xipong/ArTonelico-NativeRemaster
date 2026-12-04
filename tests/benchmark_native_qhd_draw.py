@@ -2,7 +2,7 @@
 """Build/run the native QHD draw component from Git snapshots (WSL driver).
 
 Use isolated AGENT_OBJ_DIR and AGENT_OUT_DIR. Windows/Vulkan refuses all hardware besides
-RX 6800 XT. --platform linux --backend vulkan is an explicit, noncomparable
+RX 6800 XT. --platform linux is an explicit, noncomparable
 software adapter run. No client, SDL, game data, surface or window.
 --compare REF alternates fresh baseline and candidate processes on one adapter.
 """
@@ -82,8 +82,8 @@ def build(ref, data, args, work, bench, boundary):
     path = win if windows else str
     sdk = args.sdk
     compiler = shlex.split(args.cxx)
-    lib = sdk / ('lib/libat1_vulkan_hal.dll.a' if windows else 'lib/libat1_vulkan_hal.so')
-    flags = ['-std=c++20', '-DPS2_GPU', '-DAT1_NATIVE_VULKAN_WITH_RENDERER', '-O2', '-DNDEBUG', '-ffp-contract=off', '-ffunction-sections', '-fdata-sections',
+    lib = sdk / ('lib/libat1_vulkan.dll.a' if windows else 'lib/libat1_vulkan.so')
+    flags = ['-std=c++20', '-DAT1_NATIVE_VULKAN_WITH_RENDERER', '-O2', '-DNDEBUG', '-ffp-contract=off', '-ffunction-sections', '-fdata-sections',
              *['-I' + path(p) for p in (runtime / 'src', runtime / 'include', engine / 'include',
                                        bound / 'native', sdk / 'include')]]
     env = clean_env()
@@ -111,13 +111,12 @@ def build(ref, data, args, work, bench, boundary):
     subprocess.run([*compiler, *runtime_flags, '-Wl,--gc-sections', *[path(obj) for _, obj in jobs],
                     path(lib), *link_flags, '-o', path(binary)], cwd=work, env=env, timeout=120, check=True)
     if windows:
-        shutil.copyfile(lib.parent / 'at1_vulkan_hal.dll', work / 'at1_vulkan_hal.dll')
+        shutil.copyfile(lib.parent / 'at1_vulkan.dll', work / 'at1_vulkan.dll')
     return binary
 
 
 def run(binary, args, workload):
-    settings = SETTINGS | {'PS2_GPU_BACKEND': args.backend}
-    argv = [args.backend, workload, str(args.warmup), str(args.samples)]
+    argv = [workload, str(args.warmup), str(args.samples)]
     env = clean_env()
     runtime = binary.parent / 'runtime'
     runtime.mkdir(mode=0o700, exist_ok=True)
@@ -125,14 +124,14 @@ def run(binary, args, workload):
         # Native env can contain PS2 knobs which WSL cannot see. Clear them
         # locally and avoid direct UNC EXE dispatch; neither needs host edits.
         clear = "Get-ChildItem Env: | Where-Object { $_.Name -match '^(PS2_|AT1_|VK_)' } | Remove-Item"
-        local = settings | {'TEMP': win(runtime), 'TMP': win(runtime)}
+        local = SETTINGS | {'TEMP': win(runtime), 'TMP': win(runtime)}
         script = '; '.join(["$ErrorActionPreference='Stop'", clear, *[f'$env:{k}={ps_quote(v)}' for k, v in local.items()],
                             'Set-Location -LiteralPath ' + ps_quote(win(binary.parent)),
                             '& ' + ' '.join(map(ps_quote, [win(binary), *argv])), 'exit $LASTEXITCODE'])
         command = [args.powershell, '-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand',
                    base64.b64encode(script.encode('utf-16le')).decode()]
     else:
-        env.update(settings, XDG_RUNTIME_DIR=str(runtime), XDG_CACHE_HOME=str(runtime / 'cache'))
+        env.update(SETTINGS, XDG_RUNTIME_DIR=str(runtime), XDG_CACHE_HOME=str(runtime / 'cache'))
         if args.software_vulkan:
             env['AT1_TEST_SOFTWARE_ADAPTER'] = '1'
         if args.vulkan_icd:
@@ -172,8 +171,7 @@ def main():
     p.add_argument('--compare', metavar='REF', help='alternate --ref and this native candidate revision')
 
     p.add_argument('--platform', choices=('windows', 'linux'), default='windows')
-    p.add_argument('--backend', choices=('vulkan',), default='vulkan')
-    p.add_argument('--sdk', type=Path, help='HAL SDK (or AT1_VULKAN_ROOT / AT1_LINUX_VULKAN_ROOT)')
+    p.add_argument('--sdk', type=Path, help='Vulkan SDK (or AT1_VULKAN_ROOT / AT1_LINUX_VULKAN_ROOT)')
     p.add_argument('--cxx', help='compiler command (or AT1_WINDOWS_CXX / CXX)')
     p.add_argument('--software-vulkan', action='store_true', help='explicit Linux software adapter run')
     p.add_argument('--vulkan-icd', default=os.environ.get('VK_ICD_FILENAMES'), help='explicit Vulkan driver manifest')
@@ -191,9 +189,9 @@ def main():
         p.error('set AGENT_OBJ_DIR and AGENT_OUT_DIR to isolated work directories')
     sdk_variable = 'AT1_VULKAN_ROOT' if windows else 'AT1_LINUX_VULKAN_ROOT'
     args.sdk = Path(args.sdk or os.environ.get(sdk_variable) or SDK_ROOT / 'ps2-native-deps' /
-                    ('windows-x64/at1-vulkan-hal' if windows else 'linux-x64/at1-vulkan-hal')).expanduser().resolve()
+                    ('windows-x64/at1-vulkan' if windows else 'linux-x64/at1-vulkan')).expanduser().resolve()
     if not args.sdk.is_dir():
-        p.error(f'HAL SDK is unavailable; supply --sdk, {sdk_variable} or AT1_SDK_ROOT')
+        p.error(f'Vulkan SDK is unavailable; supply --sdk, {sdk_variable} or AT1_SDK_ROOT')
     try:
         if not args.cxx:
             args.cxx = shlex.quote(str(require_compiler())) if windows else os.environ.get('CXX') or 'g++'
@@ -210,12 +208,12 @@ def main():
 
     bench = PROGRAM.read_bytes()
     boundary = (ROOT / 'tests/native_vulkan_boundaries.cpp').read_bytes()
-    report: dict[str, Any] = dict(revisions=revisions, platform=args.platform, backend=args.backend, settings=SETTINGS,
+    report: dict[str, Any] = dict(revisions=revisions, platform=args.platform, backend='vulkan', settings=SETTINGS,
                   software_requested=args.software_vulkan, warmup_batches=args.warmup, timed_batches=args.samples,
                   benchmark_sha256=sha(bench), runner_sha256=sha(Path(__file__).read_bytes()),
                   boundary_sha256=sha(boundary), source_archives_sha256={ref: sha(data) for ref, data in archives.items()},
                   compiler=read_cmd(*shlex.split(args.cxx), '--version').decode(),
-                  vulkan_sha256=sha((args.sdk / ('lib/at1_vulkan_hal.dll' if windows else 'lib/libat1_vulkan_hal.so')).read_bytes()),
+                  vulkan_sha256=sha((args.sdk / ('lib/at1_vulkan.dll' if windows else 'lib/libat1_vulkan.so')).read_bytes()),
                   measurements=[])
     binaries = {ref: build(ref, archives[ref], args, Path(os.environ['AGENT_OBJ_DIR']) / ref[:12], bench, boundary)
                 for ref in revisions}

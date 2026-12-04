@@ -9,11 +9,11 @@
 #include <thread>
 
 // Save the callback the renderer registers on its real device.
-static At1HalDeviceLostCallbackInfo lost_callback{};
-extern "C" At1HalDevice __real_at1HalCreateDevice(At1HalInstance, const At1HalDeviceDescriptor *);
-extern "C" At1HalDevice __wrap_at1HalCreateDevice(At1HalInstance instance, const At1HalDeviceDescriptor *descriptor) {
+static At1VkDeviceLostCallbackInfo lost_callback{};
+extern "C" At1VkDevice __real_at1VkCreateDevice(At1VkInstance, const At1VkDeviceDescriptor *);
+extern "C" At1VkDevice __wrap_at1VkCreateDevice(At1VkInstance instance, const At1VkDeviceDescriptor *descriptor) {
     lost_callback=descriptor->deviceLostCallbackInfo;
-    return __real_at1HalCreateDevice(instance,descriptor);
+    return __real_at1VkCreateDevice(instance,descriptor);
 }
 
 namespace {
@@ -47,14 +47,14 @@ void reference(const char *directory) {
 }
 
 bool draw(const ps2::renderer::State &state,const std::array<ps2::renderer::Vertex,2> &vertices,
-          const fixture::Pair &pair) {
+          const fixture::Pair &pair,const at1::hud_source::TextureSource &sample={}) {
     at1::hud_source::Scope owner(&pair);
-    return draw_original_hud(state,vertices.data(),vertices.size());
+    return draw_original_hud(state,vertices.data(),vertices.size(),sample);
 }
 
 bool caption(const ps2::renderer::State &state,const at1::native_ui::Canvas &canvas,const fixture::Pair &pair) {
     at1::hud_source::Scope owner(&pair);
-    return draw_native_ui(state,canvas,nullptr);
+    return draw_native_ui(ps2::renderer::gpu::canvas_target(state.ctx[0]),canvas,nullptr);
 }
 
 void stage_samples(const char *directory) {
@@ -75,8 +75,8 @@ void stage_samples(const char *directory) {
         {reinterpret_cast<const std::uint8_t *>(texels.data()),texels.size()*sizeof texels[0]})),
         "native dialogue indicator publication refused");
     auto state=fixture::state();state.ctx[0].tex0=fixture::tex0(ps2::renderer::PSMCT32,5,6);
-    image.first.texture=image.second.texture={state.ctx[0].tex0,{image_id,0,0},{}};
-    fixture::check(draw(state,fixture::vertices(image,.5,.5,32.5,39.5),image),
+    const at1::hud_source::TextureSource sample{state.ctx[0].tex0,{image_id,0,0},{}};
+    fixture::check(draw(state,fixture::vertices(image,.5,.5,32.5,39.5),image,sample),
                    "real window stage rejected source-owned image without packed upload");
     const auto bar=owner(500.25,110.25,564.25,116.25);
     fixture::check(draw(fixture::state(false),fixture::vertices(bar,.5,.5,8.5,4.5,0x401234e7),bar),
@@ -116,59 +116,59 @@ std::uint64_t render(std::uint64_t frame,int x,int y,int w,int h,bool &replaced,
     pictures.seal(frame);
     const auto display=at1::window_ui::display();
     const WindowPicture window{display,pictures.shown(display),{}};
-    auto td=AT1_HAL_TEXTURE_DESCRIPTOR_INIT;
+    auto td=AT1_VK_TEXTURE_DESCRIPTOR_INIT;
     td.format=g_surface_format;
     td.size={width,height,1};
-    td.usage=At1HalTextureUsage_RenderAttachment|At1HalTextureUsage_CopySrc;
-    auto target=own<at1HalTextureRelease>(at1HalDeviceCreateTexture(g_device,&td));
+    td.usage=At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_CopySrc;
+    auto target=own<at1VkTextureRelease>(at1VkDeviceCreateTexture(g_device,&td));
     fixture::check(bool(target),"offscreen target");
-    auto view=own<at1HalTextureViewRelease>(at1HalTextureCreateView(target.get(),nullptr));
-    auto encoder=own<at1HalEncoderRelease>(at1HalBeginEncoding(g_device));
+    auto view=own<at1VkTextureRelease>(at1VkTextureAddRef(target.get()));
+    auto encoder=own<at1VkEncoderRelease>(at1VkBeginEncoding(g_device));
     fixture::check(view && encoder,"offscreen view or encoder");
-    auto attachment=AT1_HAL_RENDER_PASS_COLOR_ATTACHMENT_INIT;
+    auto attachment=AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT;
     attachment.view=view.get();
-    attachment.loadOp=At1HalLoadOp_Clear;
-    attachment.storeOp=At1HalStoreOp_Store;
+    attachment.loadOp=At1VkLoadOp_Clear;
+    attachment.storeOp=At1VkStoreOp_Store;
     attachment.clearValue={0,0,0,0};
-    auto rd=AT1_HAL_RENDER_PASS_DESCRIPTOR_INIT;
+    auto rd=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;
     rd.colorAttachmentCount=1;
     rd.colorAttachments=&attachment;
     {
-        auto pass=own<at1HalRenderPassRelease>(at1HalEncoderBeginRenderPass(encoder.get(),&rd));
+        const auto pass=at1VkEncoderBeginRenderPass(encoder.get(),&rd);
         fixture::check(bool(pass),"offscreen pass");
-        const auto receipts=encode_window_ui(pass.get(),window,{x,y,w,h},nullptr);
-        at1HalRenderPassEnd(pass.get());
+        const auto receipts=encode_window_ui(pass,window,{x,y,w,h},nullptr);
+        at1VkRenderPassEnd(pass);
         const auto &hud=receipts[unsigned(at1::window_ui::Layer::hud)];
         fixture::check(!at1::window_ui::presented(11,41,7,at1::window_ui::Layer::hud),"encode forged a surface receipt");
         if(hud.frame)fixture::check(hud.frame==frame && hud.revision==41 && hud.owner_epoch==(frame==12?8u:7u) &&
                                   hud.layer==at1::window_ui::Layer::hud,"encoded layer ticket lost source owner");
         frame=hud.frame;
     }
-    auto bd=AT1_HAL_BUFFER_DESCRIPTOR_INIT;
+    auto bd=AT1_VK_BUFFER_DESCRIPTOR_INIT;
     bd.size=pitch*height;
-    bd.usage=At1HalBufferUsage_CopyDst;bd.memory=At1HalMemory_Readback;
-    auto readback=own<at1HalBufferRelease>(at1HalDeviceCreateBuffer(g_device,&bd));
+    bd.usage=At1VkBufferUsage_CopyDst;bd.memory=At1VkMemory_Readback;
+    auto readback=own<at1VkBufferRelease>(at1VkDeviceCreateBuffer(g_device,&bd));
     fixture::check(bool(readback),"offscreen readback buffer");
-    auto src=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;
+    auto src=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;
     src.texture=target.get();
-    auto dst=AT1_HAL_TEXEL_COPY_BUFFER_INFO_INIT;
+    auto dst=AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT;
     dst.buffer=readback.get();
     dst.layout.bytesPerRow=pitch;
     dst.layout.rowsPerImage=height;
-    at1HalEncoderCopyTextureToBuffer(encoder.get(),&src,&dst,&td.size);
-    auto commands=own<at1HalCommandBufferRelease>(at1HalEncoderFinish(encoder.get()));
+    at1VkEncoderCopyTextureToBuffer(encoder.get(),&src,&dst,&td.size);
+    auto commands=own<at1VkCommandBufferRelease>(at1VkEncoderFinish(encoder.get()));
     fixture::check(bool(commands),"finish HUD frame");
     auto recorded=commands.get();
-    const auto fence=at1HalSubmit(g_device,1,&recorded);
+    const auto fence=at1VkSubmit(g_device,1,&recorded);
     fixture::check(fence!=0,"submit HUD frame");
     g_window_payload_pool.submitted(fence);
-    at1HalDevicePoll(g_device,true,&fence);
-    fixture::check(at1HalBufferInvalidate(readback.get(),0,bd.size),"invalidate HUD pixels");
-    const auto *data=static_cast<const std::uint8_t *>(at1HalBufferHostPointer(readback.get()));
+    at1VkDevicePoll(g_device,true,&fence);
+    fixture::check(at1VkBufferInvalidate(readback.get(),0,bd.size),"invalidate HUD pixels");
+    const auto *data=static_cast<const std::uint8_t *>(at1VkBufferHostPointer(readback.get()));
     fixture::check(data,"read mapped HUD pixels");
     std::vector<std::uint8_t> pixels(row*height);
     for(unsigned y=0;y<height;++y)std::memcpy(pixels.data()+y*row,data+y*pitch,row);
-    if(g_surface_format==At1HalTextureFormat_BGRA8Unorm)
+    if(g_surface_format==At1VkTextureFormat_BGRA8Unorm)
         for(std::size_t pixel=0;pixel<std::size_t(width)*height;++pixel)std::swap(pixels[4*pixel],pixels[4*pixel+2]);
     std::ofstream out(path,std::ios::binary);
     out.write(reinterpret_cast<const char *>(pixels.data()),pixels.size());
@@ -178,7 +178,7 @@ std::uint64_t render(std::uint64_t frame,int x,int y,int w,int h,bool &replaced,
 
 struct OffscreenRenderer {
     ~OffscreenRenderer() {
-        // The sentinel acknowledges window input only. All rendering uses real HAL handles.
+        // The sentinel acknowledges window input only. All rendering uses real Vulkan handles.
         g_surface=nullptr;
         shutdown();
     }
@@ -192,11 +192,11 @@ int main(int argc,char **argv) {
         fixture::check(init(Mode::primary),"initialize native Vulkan renderer");
         const std::string_view mode=argv[1];
         if (mode=="--battle-numbers") {number_pixels::verify();return 0;}
-        g_surface=reinterpret_cast<At1HalSurface>(1);
+        g_surface=reinterpret_cast<At1VkSurface>(1);
         if (mode=="--loss-on-idle" || mode=="--loss-on-resize") {
             fixture::check(lost_callback.callback,"renderer omitted its device loss callback");
             std::thread driver([] {
-                lost_callback.callback(g_device,{"fixture driver loss",AT1_HAL_STRLEN},lost_callback.userdata1);
+                lost_callback.callback(g_device,{"fixture driver loss",AT1_VK_STRLEN},lost_callback.userdata1);
             });
             driver.join();
             if (mode=="--loss-on-idle") wait_idle();
@@ -205,11 +205,11 @@ int main(int argc,char **argv) {
         }
 
         g_surface_width=width;g_surface_height=height;
-        g_surface_programs={{At1HalTextureFormat_RGBA8Unorm},{At1HalTextureFormat_BGRA8Unorm}};
+        g_surface_programs={{At1VkTextureFormat_RGBA8Unorm},{At1VkTextureFormat_BGRA8Unorm}};
         fixture::check(prepare_window_ui_programs(g_surface_programs),"prepare window compositor");
         g_window_pipeline=g_surface_programs.front().window;
-        auto info=AT1_HAL_DEVICE_INFO_INIT;
-        fixture::check(at1HalDeviceGetInfo(g_device,&info)==At1HalStatus_Success,"read GPU adapter");
+        auto info=AT1_VK_DEVICE_INFO_INIT;
+        fixture::check(at1VkDeviceGetInfo(g_device,&info)==At1VkStatus_Success,"read GPU adapter");
         const std::filesystem::path directory=argv[1];
         std::ofstream(directory/"adapter.txt").write(info.device.data,info.device.length);
         stage_samples(argv[1]);

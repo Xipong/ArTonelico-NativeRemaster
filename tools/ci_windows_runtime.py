@@ -64,7 +64,7 @@ def dependency_key():
 def notice_key():
     names = ('ci_vulkan_notices.py', 'ci_vulkan_legal_pins.json')
     files={name:digest(Path(__file__).with_name(name)) for name in names}
-    files['Cargo.lock']=digest(Path(__file__).resolve().parents[1]/'native/hal/Cargo.lock')
+    files['Cargo.lock']=digest(Path(__file__).resolve().parents[1]/'upstream/runtime/engine/vulkan/Cargo.lock')
     return hashlib.sha256(json.dumps(files,sort_keys=True).encode()).hexdigest()[:20]
 
 
@@ -130,8 +130,8 @@ def prepare_notices(root, output, prepare):
 
 def compile_and_package(src, work, out, elf, head, sdk, workspace, jobs, timings, cache, optimization=None):
     helpers=build_helpers()
-    from build_windows import bootstrap_entries,retail_aot_args,run_native_stage,NATIVE_TRANSFORMS,NATIVE_API_TRANSFORMS,font_profile_tools,build_optimization_tools
-    from native_sources import direct_native_source
+    from build_windows import bootstrap_entries,retail_aot_args,native_stage_paths,run_native_stage,NATIVE_TRANSFORMS,NATIVE_API_TRANSFORMS,font_profile_tools,build_optimization_tools
+    from native_sources import source_file
     from source_tree_binding import capture
     optimization=optimization or build_optimization_tools().Optimization()
     llvm,cc,cmake,ninja,sdl=(sdk[name] for name in ('llvm','cc','cmake','ninja','sdl'))
@@ -144,8 +144,7 @@ def compile_and_package(src, work, out, elf, head, sdk, workspace, jobs, timings
     font_reader=Path(font_tools.READER).name
     reader_sha=native_binding['files'].get(font_reader)
     if reader_sha:
-        cmake_source=(runtime_source/'CMakeLists.txt').read_text(encoding='utf-8')
-        reader=direct_native_source(src,runtime_source,cmake_source,font_tools.READER)
+        reader=source_file(src,font_tools.READER)
         if digest(reader)!=reader_sha:
             raise ValueError('font profile canonical source binding mismatch')
     font_assets=font_tools.admit(src) if reader_sha else None
@@ -156,18 +155,17 @@ def compile_and_package(src, work, out, elf, head, sdk, workspace, jobs, timings
     cache['workspace']=str(workspace.root)
     cache['workspace_reused']=workspace.reused
     timings['source_sync']=round(time.perf_counter()-started,3)
-    from build_vulkan_hal import build as build_hal, source_binding as hal_source_binding, WINDOWS_TARGET
+    from build_vulkan import build as build_vulkan, source_binding as vulkan_source_binding, WINDOWS_TARGET
     started=time.perf_counter()
-    hal_library=build_hal(project=src,target=WINDOWS_TARGET,
-                          target_dir=workspace.root/'hal-target',linker=cc,jobs=jobs)
-    timings['hal']=round(time.perf_counter()-started,3)
+    vulkan_library=build_vulkan(project=src,target=WINDOWS_TARGET,
+                          target_dir=workspace.root/'vulkan-target',linker=cc,jobs=jobs)
+    timings['vulkan']=round(time.perf_counter()-started,3)
     configure=[cmake,'-S',runtime,'-B',build,'-G','Ninja','-DCMAKE_BUILD_TYPE=Release',
                '-DCMAKE_OBJECT_PATH_MAX=160',
-               '-DCMAKE_CXX_FLAGS=-ffp-contract=off','-DCMAKE_EXPORT_COMPILE_COMMANDS=ON',
+               '-DCMAKE_CXX_FLAGS=-ffp-contract=off',
                f'-DCMAKE_CXX_COMPILER={cc}',f'-DCMAKE_MAKE_PROGRAM={ninja}',
-               f'-DSDL2_DIR={sdl}/lib/cmake/SDL2',f'-DAT1_HAL_LIBRARY={hal_library}',
-               f'-DAT1_NATIVE_SOURCE_DIR={native}',f'-DPS2_EMBEDDED_PLAYER_SOURCE={native / "port_launcher.cpp"}',
-               '-DPS2_GAME_LIB=','-DPS2_RUNTIME_LIB=']
+               f'-DSDL2_DIR={sdl}/lib/cmake/SDL2',f'-DAT1_VULKAN_LIBRARY={vulkan_library}',
+               f'-DAT1_NATIVE_SOURCE_DIR={native}']
     started=time.perf_counter()
     # Keep separate retained graphs: removing game targets from the player
     # graph can make Ninja's log compaction discard their dependency history.
@@ -188,11 +186,10 @@ def compile_and_package(src, work, out, elf, head, sdk, workspace, jobs, timings
         cache=workspace.root/'raw-translation' if cache.get('enabled',True) else None)
     stage_cache = (helpers.TransformCache(workspace.root/'native-stages', src, runtime_source, elf)
                    if cache.get('enabled', True) and NATIVE_TRANSFORMS else None)
-    for stage, receipt_name in NATIVE_TRANSFORMS:
-        nxt = work / ('generated-' + stage)
+    for stage, receipt_name, prior, nxt in native_stage_paths(current, work / 'generated', NATIVE_TRANSFORMS):
         binding = None if stage in NATIVE_API_TRANSFORMS else work / (stage + '.json')
-        run_native_stage(stage, src / f'tools/instrument_{stage}_units.py', current, nxt,
-                         elf, receipt_name, binding, lambda command: run(*command), cache=stage_cache)
+        run_native_stage(stage, src / f'tools/instrument_{stage}_units.py', prior, nxt,
+                         elf, receipt_name, binding, lambda command: run(*command), runtime=runtime_source, cache=stage_cache)
         current = nxt
     if stage_cache is not None:
         stage_cache.verify()
@@ -213,10 +210,6 @@ def compile_and_package(src, work, out, elf, head, sdk, workspace, jobs, timings
             if not (cc.parent/name).is_file():raise ValueError('ThinLTO requires the matching LLVM archive tool: '+name)
         configure.extend([f'-DCMAKE_AR={cc.parent}/llvm-ar.exe',f'-DCMAKE_RANLIB={cc.parent}/llvm-ranlib.exe'])
     run(*configure,f'-DPS2_GENERATED={workspace.generated}')
-    commands=json.loads((build/'compile_commands.json').read_text())
-    main_commands=[c['command'] for c in commands if c['file'].replace('\\','/').endswith('/host/main.cpp')]
-    if not main_commands or not all('PS2_GPU' in c and 'PS2_WINDOW' in c and 'AT1_EMBEDDED_PLAYER' in c for c in main_commands):
-        raise ValueError('refusing runtime without native GPU/window/embedded entry definitions')
     run(cmake,'--build',build,'--target','ps2run','ps2windowscrashreporttest','--parallel',jobs)
     timings['compile']=round(time.perf_counter()-started,3)
     if capture(runtime_source)!=runtime_binding or capture(src/'native')!=native_binding:
@@ -264,7 +257,7 @@ def compile_and_package(src, work, out, elf, head, sdk, workspace, jobs, timings
     timings['package']=round(time.perf_counter()-started,3)
     receipt={'source_sha':head,'vulkan_notice_packages':cache['notice_packages'],'build_profile':'at1-native-pc-v1','native_instrumentation':instrumentation,'entrypoint':{'format':'at1-embedded-windows-v1','public':'ArTonelico.exe'},'pe_closure':pe_closure,'dependencies':DEPS,'elf_sha256':ELF_SHA,'files':inventory(out),'tests':'Windows --help, crash reporting and portable caption/source-function fixtures; retail consumer skipped without private catalog','game_gpu_tested':False,'release':False,'jobs':jobs,'build_cache':cache,'timings_seconds':timings}
     receipt['optimization']=optimization.receipt()
-    receipt['graphics']={'implementation':'at1-vulkan-hal','cargo_lock_sha256':digest(src/'native/hal/Cargo.lock'),'library_sha256':digest(hal_library),'sources':hal_source_binding(src)}
+    receipt['graphics']={'implementation':'at1-vulkan','cargo_lock_sha256':digest(src/'upstream/runtime/engine/vulkan/Cargo.lock'),'library_sha256':digest(vulkan_library),'sources':vulkan_source_binding(src)}
     if font_assets is not None:
         receipt['required_external_font_assets']=font_assets
     (out/'build-receipt.json').write_text(json.dumps(receipt,indent=2)+'\n')
@@ -307,8 +300,7 @@ def main():
     sys.path.insert(0,str(src/'tools'))
     from ci_vulkan_notices import prepare as prepare_vulkan_notices
     from build_windows import validate_native_sources
-    validate_native_sources(src/'upstream/runtime',ui_text_hooks=True,name_text_hooks=True,
-                            battle_pointer_hooks=True,texture_label_hooks=True)
+    validate_native_sources(src/'upstream/runtime')
     total_started=time.perf_counter();started=total_started;timings={};cache={'enabled':not a.no_build_cache}
     (out/'notices').mkdir()
     with helpers.Workspace(cache_root/'sdk',{'dependencies':dependency_key()}) as sdk_workspace:

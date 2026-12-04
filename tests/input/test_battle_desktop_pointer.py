@@ -629,7 +629,6 @@ def sdl_host_fixture():
     routes = {
         'REVOKE': section('void revoke_gameplay_actions() {', 'at1_host_input::PortGate g_port_gate'),
         'DRAIN': section('void drain_native_actions() {', '// Keys, buttons and the mouse for the menu.'),
-        'SINKS': section('    desktop_input::pointer_bridge().set_event_sink(', '    const bool focused=', poll),
         'WINDOW': section('        if ((desktop_input::desktop_event(e)', '        if (e.type == SDL_QUIT)', poll),
         'ROUTE': section('        const bool menu_owned = system_controls_event(e)', '        const auto pad_id =', poll),
     }

@@ -5,7 +5,7 @@
 #include <array>
 #include <cstdint>
 #include <optional>
-#include <at1/hal.h>
+#include <at1/vulkan.h>
 
 namespace at1::vulkan_scene {
 
@@ -68,27 +68,27 @@ public:
     ~MaterialPipeline();
     MaterialPipeline(const MaterialPipeline &) = delete;
     MaterialPipeline &operator=(const MaterialPipeline &) = delete;
-    bool init(At1HalDevice, NearDepth);
+    bool init(At1VkDevice, NearDepth);
     void reset();
     bool ready() const noexcept { return materials_ != nullptr; }
-    At1HalDescriptorSet create_material(At1HalDevice, At1HalTextureView, bool linear) const;
-    At1HalRenderPipeline select(Paint, const MaterialPolicy &, bool sprite=false,bool paired_depth=false) const noexcept;
-    At1HalDescriptorSet create_sprite(At1HalDevice,At1HalBuffer,std::uint64_t bytes) const;
+    At1VkDescriptorSet create_material(At1VkDevice, At1VkTexture, bool linear) const;
+    At1VkRenderPipeline select(Paint, const MaterialPolicy &, bool sprite=false,bool paired_depth=false) const noexcept;
+    At1VkDescriptorSet create_sprite(At1VkDevice,At1VkBuffer,std::uint64_t bytes) const;
     double clear_depth() const noexcept { return depth_ == NearDepth::large ? 0.0 : 1.0; }
     static constexpr std::uint32_t packed_policy(const MaterialPolicy &policy) noexcept {
         return (std::uint32_t(policy.rgb_weight) << 11u) |
             (std::uint32_t(policy.alpha.compare) << 8u) | policy.alpha.reference;
     }
-    static constexpr auto color_format = At1HalTextureFormat_RGBA8Unorm;
-    static constexpr auto depth_format = At1HalTextureFormat_Depth32Float;
+    static constexpr auto color_format = At1VkTextureFormat_RGBA8Unorm;
+    static constexpr auto depth_format = At1VkTextureFormat_Depth32Float;
 
 private:
-    using Pipelines = std::array<std::array<At1HalRenderPipeline,2>,static_cast<unsigned>(Paint::count)>;
-    At1HalDescriptorSetLayout materials_{},sprites_{};
+    using Pipelines = std::array<std::array<At1VkRenderPipeline,2>,static_cast<unsigned>(Paint::count)>;
+    At1VkDescriptorSetLayout materials_{},sprites_{};
     NearDepth depth_ = NearDepth::small;
-    std::array<At1HalSampler,2> samplers_{};
+    std::array<At1VkSampler,2> samplers_{};
     Pipelines pipelines_{},sprite_pipelines_{};
-    std::array<std::array<At1HalRenderPipeline,2>,2> paired_source_over_{}; // vertex stream or resident sprite
+    std::array<std::array<At1VkRenderPipeline,2>,2> paired_source_over_{}; // vertex stream or resident sprite
 };
 
 } // namespace at1::vulkan_scene

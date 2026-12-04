@@ -32,12 +32,11 @@ def test_legacy_input_directory_is_not_a_player_bundle(package_case, name):
     assert not package_case.destination.exists()
 
 
-def test_source_readback_refuses_legacy_data_and_runtime_reader(package_case):
+def test_source_readback_excludes_game_data(package_case):
     package_case.call(source=True)
     targets = {'native/private.at1pak': 'non-source archive member',
                'native/original.ISO': 'non-source archive member',
-               'native/disc.at1layout': 'non-source archive member',
-               'native/at1_game_data_pak.cpp': 'retired AT1PAK runtime consumer'}
+               'native/disc.at1layout': 'non-source archive member'}
     for name, message in targets.items():
         with pytest.raises(ValueError, match=message):
             port.verify_archive(package_case.rewrite_archive({name: b'invented content'}))

@@ -60,7 +60,7 @@ enum class Effect : std::uint8_t {
 };
 enum class Factor : std::uint8_t { zero,one,source_alpha,inverse_source_alpha,constant,inverse_constant };
 enum class Operation : std::uint8_t { add,subtract,reverse_subtract };
-enum class Premultiply : std::uint8_t { none,weight,inverse_weight };
+enum class Premultiply : std::uint8_t { none,weight,inverse_weight,floor_product,ceil_product };
 enum class DepthCompare : std::uint8_t { always,greater_equal,greater };
 enum class AlphaCompare : std::uint8_t { never,always,less,less_equal,equal,greater_equal,greater,not_equal };
 enum class Gate : std::uint8_t { all,passed,failed,color_or_depth,all_filtered };
@@ -336,10 +336,10 @@ constexpr Material compile_proven(const AuthoredRaster &raster,Proof proof) {
                 result.premultiply=Premultiply::inverse_weight;
             } else if (a==0 && b==2 && (d==1 || d==2)) {
                 result.intent=d==1 ? Intent::additive : Intent::scaled;
-                result.destination=d==1 ? Factor::one : Factor::zero;result.premultiply=Premultiply::weight;
+                result.destination=d==1 ? Factor::one : Factor::zero;result.premultiply=Premultiply::floor_product;
             } else if (a==2 && b==0 && d==1) {
                 result.intent=Intent::subtractive;result.destination=Factor::one;
-                result.operation=Operation::reverse_subtract;result.premultiply=Premultiply::weight;
+                result.operation=Operation::reverse_subtract;result.premultiply=Premultiply::ceil_product;
             } else if (a==0 && b==1 && d==2) {
                 if (!bounded) return effect(Effect::extrapolated_blend);
                 // Subtraction must see the extended source before saturation.

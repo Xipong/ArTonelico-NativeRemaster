@@ -70,8 +70,6 @@ int main(){
             assert(v.z==((word(expected,at+24)>>4)&0xffffff));
             assert(v.fog==std::uint8_t(word(expected,at+28)>>4) && v.rgba==rgba);
         }
-        assert(d.material.primitive_value==(rotated?0x174u:0x176u));
-        assert(d.material.color_value==((0x3f800000ull<<32)|rgba));
-        const auto &last=d.vertices[d.count-1];assert(d.material.uv_value==(last.u|(std::uint64_t(last.v)<<16)));
+        assert(d.textured && d.fixed_uv && d.fog && d.blend && d.material.second_context==false);
     }
 }

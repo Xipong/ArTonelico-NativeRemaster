@@ -1,0 +1,502 @@
+use super::*;
+
+fn fail_submission(
+    device: &Device,
+    queue: parking_lot::MutexGuard<'_, QueueState>,
+    message: &str,
+) -> u64 {
+    // Release native queue ownership before invoking caller-controlled loss handling.
+    let notify = device.mark_lost();
+    drop(queue);
+    if notify {
+        device.notify_lost(message);
+    }
+    0
+}
+
+pub(super) unsafe fn submit(
+    device: &Arc<Device>,
+    handles: &[At1VkCommandBuffer],
+) -> u64 {
+    let mut queue = device.state.lock();
+    if device.lost.load(Ordering::Acquire) {
+        return 0;
+    }
+    let mut surfaces = Vec::<Arc<Texture>>::new();
+    // Validate the one-shot command and acquired image ownership before moving
+    // any lists. Queue ownership also serializes presentation retirement.
+    let preflight = (|| -> Result<(), &'static str> {
+        let mut resources = |native: &PooledEncoder| -> Result<(), &'static str> {
+            for &key in &native.acquired_images {
+                let image = &native.textures[&key];
+                let frame = image.surface_frame().unwrap();
+                if frame.retired.load(Ordering::Acquire) || frame.submitted() != 0 {
+                    return Err("Swapchain acquisition already retired or submitted");
+                }
+                if !surfaces.iter().any(|retained| Arc::ptr_eq(retained, image)) {
+                    surfaces.push(image.clone());
+                }
+            }
+            Ok(())
+        };
+        for (index, &handle) in handles.iter().enumerate() {
+            if handle.is_null() || handles[..index].contains(&handle) {
+                return Err("Null or duplicate submitted command list");
+            }
+            let command = ref_handle::<CommandBuffer, _>(handle);
+            if !same_device(device, &command.device) {
+                return Err("Command list belongs to another device");
+            }
+            let recorded = &*command.recorded.get();
+            let record = recorded
+                .as_ref()
+                .ok_or("Command list was already submitted")?;
+            resources(record.native.as_ref().unwrap())?;
+        }
+        if let Some(pending) = &queue.pending {
+            resources(pending.native.as_ref().unwrap())?;
+        }
+        Ok(())
+    })();
+    if let Err(message) = preflight {
+        drop(queue);
+        fail(device, message);
+        return 0;
+    }
+    let mut lists = Vec::with_capacity(handles.len() + 2);
+    if let Some(pending) = queue.pending.take() {
+        match pending.finish() {
+            Ok(recorded) => lists.push(recorded),
+            Err(error) => {
+                if error == vk::Result::ERROR_DEVICE_LOST {
+                    return fail_submission(
+                        device,
+                        queue,
+                        "Vulkan device lost while finishing uploads",
+                    );
+                }
+                drop(queue);
+                driver_error(device, error);
+                return 0;
+            }
+        }
+    }
+    for &handle in handles {
+        lists.push(
+            (&mut *ref_handle::<CommandBuffer, _>(handle).recorded.get())
+                .take()
+                .unwrap(),
+        );
+    }
+    let index = match queue.last.checked_add(1) {
+        Some(index) => index,
+        None => {
+            return fail_submission(device, queue, "Timeline submission index exhausted");
+        }
+    };
+    let timing_pair = if let Some(timing) = queue.timing.as_mut() {
+        match timing.next(&device.raw) {
+            Ok(pair) => Some(pair),
+            Err(error) => {
+                timing.fail(error);
+                None
+            }
+        }
+    } else {
+        None
+    };
+    let mut tail = if timing_pair.is_some() {
+        match new_state(device) {
+            Ok(state) => Some(state),
+            Err(error) => {
+                return fail_submission(
+                    device,
+                    queue,
+                    &format!("Cannot encode final transitions: {error}"),
+                );
+            }
+        }
+    } else {
+        None
+    };
+    let mut start = None;
+    // A freshly created swapchain image has no PRESENT layout yet.
+    // Establish it once, before all independently recorded lists. Reacquired
+    // images already have that layout and need no extra command buffer.
+    let initialize_surface = surfaces.iter().any(|texture|
+        texture.surface_frame().unwrap().needs_initial_layout());
+    if timing_pair.is_some() || initialize_surface {
+        match new_state(device) {
+            Ok(state) => {
+                if let Some((pool, query)) = timing_pair {
+                    device.raw.cmd_reset_query_pool(state.command(), pool, query, 2);
+                    device.raw.cmd_write_timestamp2(state.command(),
+                        vk::PipelineStageFlags2::TOP_OF_PIPE, pool, query);
+                    device.raw.cmd_write_timestamp2(tail.as_ref().unwrap().command(),
+                        vk::PipelineStageFlags2::BOTTOM_OF_PIPE, pool, query + 1);
+                }
+                for texture in &surfaces {
+                    if !texture.surface_frame().unwrap().needs_initial_layout() { continue; }
+                    let boundary = texture.boundary();
+                    let from = TextureState { stage: boundary.stage, ..TextureState::NEW };
+                    texture_barrier(&device.raw, state.command(), texture,
+                        image_range(texture, 0, 0), from, boundary);
+                }
+                match state.finish() {
+                    Ok(record) => start = Some(record),
+                    Err(error) => {
+                        return fail_submission(device, queue,
+                            &format!("Cannot finish submission prologue: {error}"));
+                    }
+                }
+            }
+            Err(error) => {
+                return fail_submission(device, queue,
+                    &format!("Cannot encode submission prologue: {error}"));
+            }
+        }
+    }
+    let tail = match tail.take() {
+        Some(state) => match state.finish() {
+            Ok(record) => Some(record),
+            Err(error) => {
+                return fail_submission(
+                    device,
+                    queue,
+                    &format!("Cannot finish submitted batch: {error}"),
+                );
+            }
+        },
+        None => None,
+    };
+    let mut command_infos = std::mem::take(&mut queue.submit_commands);
+    command_infos.clear();
+    if let Some(record) = &start {
+        command_infos.push(
+            vk::CommandBufferSubmitInfo::default()
+                .command_buffer(record.native.as_ref().unwrap().command),
+        );
+    }
+    for record in &lists {
+        let native = record.native.as_ref().unwrap();
+        command_infos.push(vk::CommandBufferSubmitInfo::default().command_buffer(native.command));
+    }
+    if let Some(record) = &tail {
+        command_infos.push(
+            vk::CommandBufferSubmitInfo::default()
+                .command_buffer(record.native.as_ref().unwrap().command),
+        );
+    }
+    let mut waits = std::mem::take(&mut queue.submit_waits);
+    let mut signals = std::mem::take(&mut queue.submit_signals);
+    waits.clear();
+    signals.clear();
+    for texture in &surfaces {
+        let frame = texture.surface_frame().unwrap();
+        if let Some(semaphore) = frame.acquire_wait() {
+            waits.push(
+                vk::SemaphoreSubmitInfo::default()
+                    .semaphore(semaphore)
+                    .stage_mask(texture.boundary().stage),
+            );
+        }
+        signals.push(
+            vk::SemaphoreSubmitInfo::default()
+                .semaphore(frame.present_signal())
+                .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS),
+        );
+    }
+    signals.push(
+        vk::SemaphoreSubmitInfo::default()
+            .semaphore(device.timeline)
+            .value(index)
+            .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS),
+    );
+    let submission = vk::SubmitInfo2::default()
+        .wait_semaphore_infos(&waits)
+        .command_buffer_infos(&command_infos)
+        .signal_semaphore_infos(&signals);
+    trace_vulkan(format_args!(
+        "begin vkQueueSubmit2 index={} commands={} waits={} signals={}",
+        index,
+        command_infos.len(),
+        waits.len(),
+        signals.len()
+    ));
+    let result = device
+        .raw
+        .queue_submit2(device.queue, &[submission], vk::Fence::null());
+    trace_vulkan(format_args!("end vkQueueSubmit2 index={index} result={result:?}"));
+    queue.submit_commands = command_infos;
+    queue.submit_waits = waits;
+    queue.submit_signals = signals;
+    if let Err(error) = result {
+        for texture in &surfaces {
+            texture.surface_frame().unwrap().mark_submission_failed();
+        }
+        let notify = device.mark_lost();
+        if device
+            .raw
+            .device_wait_idle()
+            .is_err_and(|e| e != vk::Result::ERROR_DEVICE_LOST)
+        {
+            std::mem::forget(lists);
+            std::mem::forget(tail);
+            std::mem::forget(start);
+            std::mem::forget(device.clone());
+        }
+        drop(queue);
+        if notify {
+            device.notify_lost(&format!("vkQueueSubmit2 failed: {error}"));
+        }
+        return 0;
+    }
+    queue.last = index;
+    for texture in &surfaces {
+        texture.surface_frame().unwrap().mark_submitted(index);
+    }
+    for page in &mut queue.uploads {
+        if page.retire == 0 && page.cursor > 0 {
+            page.retire = index;
+        }
+    }
+    if let Some(record) = start {
+        lists.push(record);
+    }
+    queue.inflight.push_back(Submission { index, lists, tail });
+    if timing_pair.is_some() {
+        queue.timing.as_mut().unwrap().record(index);
+    }
+    index
+}
+#[no_mangle]
+pub unsafe extern "C" fn at1VkSubmit(
+    q: At1VkDevice,
+    count: usize,
+    commands: *const At1VkCommandBuffer,
+) -> At1VkSubmissionIndex {
+    if q.is_null() || (count != 0 && commands.is_null()) {
+        return 0;
+    }
+    let device = clone_handle::<Device, _>(q);
+    submit(&device, slice(commands, count))
+}
+#[no_mangle]
+pub unsafe extern "C" fn at1VkOnSubmissionComplete(
+    h: At1VkDevice,
+    index: At1VkSubmissionIndex,
+    info: At1VkSubmissionCallbackInfo,
+) {
+    let device = ref_handle::<Device, _>(h);
+    let mut queue = device.state.lock();
+    if index > queue.last || device.lost.load(Ordering::Acquire) {
+        drop(queue);
+        if let Some(callback) = info.callback {
+            callback(At1VkSubmissionStatus_Error,
+                message_view("Invalid or lost submission timeline"), info.userdata1);
+        }
+        return;
+    }
+    let at = queue.callbacks.partition_point(|pending| pending.index <= index);
+    queue.callbacks.insert(at, DoneCallback { index, info });
+    drop(queue);
+    poll(device, false, None);
+}
+pub(crate) unsafe fn poll(device: &Device, wait: bool, target: Option<u64>) -> bool {
+    let target = {
+        let queue = device.state.lock();
+        let target = target.unwrap_or(queue.last);
+        if target > queue.last {
+            drop(queue);
+            fail(device, "Submission receipt has not been submitted to this device");
+            return false;
+        }
+        target
+    };
+    if wait {
+        let semaphores = [device.timeline];
+        let values = [target];
+        if let Err(error) = device.raw.wait_semaphores(
+            &vk::SemaphoreWaitInfo::default()
+                .semaphores(&semaphores)
+                .values(&values),
+            u64::MAX,
+        ) {
+            driver_error(device, error);
+            if error == vk::Result::ERROR_DEVICE_LOST {
+                cancel_lost(device);
+            }
+            return false;
+        }
+    }
+    let value = match device.raw.get_semaphore_counter_value(device.timeline) {
+        Ok(value) => value,
+        Err(error) => {
+            driver_error(device, error);
+            if error == vk::Result::ERROR_DEVICE_LOST {
+                cancel_lost(device);
+            }
+            return false;
+        }
+    };
+    let mut queue = device.state.lock();
+    queue.completed = queue.completed.max(value);
+    let completed = queue.completed;
+    let mut retired = Vec::new();
+    while queue.inflight.front().is_some_and(|s| s.index <= completed) {
+        retired.push(queue.inflight.pop_front().unwrap());
+    }
+    let mut callbacks = Vec::new();
+    while queue
+        .callbacks
+        .front()
+        .is_some_and(|s| s.index <= completed)
+    {
+        callbacks.push(queue.callbacks.pop_front().unwrap());
+    }
+    let empty = queue.completed >= queue.last;
+    drop(queue);
+    drop(retired);
+    for done in callbacks {
+        if let Some(callback) = done.info.callback {
+            callback(
+                At1VkSubmissionStatus_Success,
+                message_view(""),
+                done.info.userdata1,
+            );
+        }
+    }
+    empty
+}
+unsafe fn cancel_lost(device: &Device) {
+    let (callbacks, submissions, pending, uploads) = {
+        let mut queue = device.state.lock();
+        (
+            std::mem::take(&mut queue.callbacks),
+            std::mem::take(&mut queue.inflight),
+            queue.pending.take(),
+            std::mem::take(&mut queue.uploads),
+        )
+    };
+    drop(submissions);
+    drop(pending);
+    drop(uploads);
+    for done in callbacks {
+        if let Some(callback) = done.info.callback {
+            callback(
+                At1VkSubmissionStatus_Error,
+                message_view("Vulkan device lost"),
+                done.info.userdata1,
+            );
+        }
+    }
+}
+pub(crate) fn wait_idle(device: &Device) -> bool {
+    unsafe {
+        let result = {
+            let _queue = device.state.lock();
+            device.raw.queue_wait_idle(device.queue)
+        };
+        match result {
+            Ok(()) => poll(device, false, None),
+            Err(vk::Result::ERROR_DEVICE_LOST) => {
+                device.device_lost("Vulkan device lost during teardown");
+                cancel_lost(device);
+                true
+            }
+            Err(error) => {
+                driver_error(device, error);
+                false
+            }
+        }
+    }
+}
+pub(crate) unsafe fn drain(device: &Arc<Device>) {
+    if device.state.lock().pending.is_some() {
+        submit(device, &[]);
+    }
+    if wait_idle(device) {
+        device.state.lock().uploads.clear();
+    }
+}
+pub(crate) unsafe fn finish_timing(device: &Device) {
+    let mut queue = device.state.lock();
+    if queue.completed < queue.last {
+        return;
+    }
+    if let Some(mut timing) = queue.timing.take() {
+        drop(queue);
+        timing.report(device);
+        timing.destroy(&device.raw);
+    }
+}
+#[no_mangle]
+pub unsafe extern "C" fn at1VkDevicePoll(
+    h: At1VkDevice,
+    wait: At1VkBool,
+    index: *const At1VkSubmissionIndex,
+) -> At1VkBool {
+    poll(
+        ref_handle::<Device, _>(h),
+        wait != 0,
+        index.as_ref().copied(),
+    ) as At1VkBool
+}
+#[no_mangle]
+pub unsafe extern "C" fn at1VkDeviceGetCompletedSubmissionIndex(
+    h: At1VkDevice,
+) -> At1VkSubmissionIndex {
+    ref_handle::<Device, _>(h).state.lock().completed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    unsafe extern "C" fn lost_callback(
+        handle: At1VkDevice,
+        _: At1VkStringView,
+        userdata: *mut c_void,
+    ) {
+        let device = ref_handle::<Device, _>(handle);
+        assert!(device.lost.load(Ordering::Acquire));
+        assert_eq!(at1VkDeviceGetCompletedSubmissionIndex(handle), 0);
+        (&*userdata.cast::<std::sync::atomic::AtomicUsize>()).fetch_add(1, Ordering::Relaxed);
+    }
+
+    #[test]
+    #[ignore = "requires a Vulkan 1.3+ device"]
+    fn terminal_submit_loss_callback_reenters_completion() {
+        unsafe {
+            let callbacks = std::sync::atomic::AtomicUsize::new(0);
+            let context = at1VkCreateInstance(ptr::null());
+            assert!(!context.is_null());
+            let handle = at1VkCreateDevice(
+                context,
+                &At1VkDeviceDescriptor {
+                    deviceLostCallbackInfo: At1VkDeviceLostCallbackInfo {
+                        callback: Some(lost_callback),
+                        userdata1: (&callbacks as *const std::sync::atomic::AtomicUsize)
+                            .cast_mut()
+                            .cast(),
+                    },
+                    ..Default::default()
+                },
+            );
+            assert!(!handle.is_null());
+            let device = clone_handle::<Device, _>(handle);
+            // Exhaust the counter only in this test. The next call exercises
+            // the production terminal-submit path without a driver fault or
+            // a production-only failure-injection switch.
+            device.state.lock().last = u64::MAX;
+            assert_eq!(submit(&device, &[]), 0);
+            assert_eq!(callbacks.load(Ordering::Acquire), 1);
+            assert_eq!(submit(&device, &[]), 0);
+            assert_eq!(callbacks.load(Ordering::Acquire), 1);
+            device.state.lock().last = 0;
+            drop(device);
+            at1VkDeviceRelease(handle);
+            at1VkInstanceRelease(context);
+        }
+    }
+}

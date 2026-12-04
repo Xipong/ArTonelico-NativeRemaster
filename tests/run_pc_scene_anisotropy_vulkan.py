@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Production direct HAL, full production scene WGSL, no game or assets.
+"""Production Vulkan renderer, full production scene WGSL, no game or assets.
 
 Run under agent-storage with agent-python, e.g. --backend vulkan-cpu.
 """
@@ -178,18 +178,18 @@ def oracle(case, pixels):
 def build(fixture, obj, software, vulkan_library=None):
     if software:
         if vulkan_library is None:
-            from hal_test_support import library_path
+            from vulkan_fixture import library_path
             dll = library_path()
         else:
             dll = vulkan_library.resolve(strict=True)
         exe = obj / 'pc-scene-anisotropy'
-        headers = ROOT / 'native/hal/include'
+        headers = ROOT / 'upstream/runtime/engine/vulkan/include'
         subprocess.run([os.getenv('CXX', 'g++'), '-std=c++20', '-O2', '-pthread', '-I' + str(headers),
                         str(fixture), str(dll), '-Wl,-rpath,' + str(dll.parent), '-o', str(exe)],
                        check=True, timeout=120)
         return exe, dll, os.environ.copy()
 
-    dll = VULKAN / 'lib/at1_vulkan_hal.dll'
+    dll = VULKAN / 'lib/at1_vulkan.dll'
     exe = obj / 'pc-scene-anisotropy.exe'
     env = os.environ.copy()
     env.update(TEMP=winpath(obj), TMP=winpath(obj))
@@ -197,7 +197,7 @@ def build(fixture, obj, software, vulkan_library=None):
                               if k and k.split('/')[0] not in {'TEMP', 'TMP'}] + ['TEMP', 'TMP'])
     subprocess.run([str(COMPILER), '-std=c++20', '-O2', '-static-libgcc', '-static-libstdc++',
                     '-I' + winpath(VULKAN / 'include'), winpath(fixture),
-                    winpath(VULKAN / 'lib/libat1_vulkan_hal.dll.a'), '-o', winpath(exe)],
+                    winpath(VULKAN / 'lib/libat1_vulkan.dll.a'), '-o', winpath(exe)],
                    env=env, check=True, timeout=120)
     return exe, dll, env
 
@@ -205,7 +205,7 @@ def build(fixture, obj, software, vulkan_library=None):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--backend', choices=('vulkan', 'vulkan-cpu'), default='vulkan')
-    p.add_argument('--vulkan-library', type=Path, help='project direct HAL shared library (vulkan-cpu only)')
+    p.add_argument('--vulkan-library', type=Path, help='project Vulkan renderer shared library (vulkan-cpu only)')
     args = p.parse_args()
     software = args.backend == 'vulkan-cpu'
     if (software and sys.platform != 'linux') or (args.vulkan_library and not software):

@@ -13,6 +13,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0,str(ROOT/'tools'))
 import artonelico_resources as ar
+from install_rpk_assets import ARCHIVE_BYTES
 from asset_registry import fp_tables
 from native_state_layout import RAM_SIZE
 from resource_profile import load_profile, validate_elf
@@ -78,13 +79,12 @@ def extract_hse_effect_sources(tmp_path):
     elf = (data/'boot.elf').read_bytes()
     profile = load_profile()
     image = validate_elf(elf,profile)
-    rpk = data/'assets/RPK.BIN'
-    roots = ar.read_elf_index(elf,rpk.stat().st_size)
+    pack_path = data / 'assets/rpk/fpack/M21B.fp'
+    roots = ar.read_elf_index(elf,ARCHIVE_BYTES)
     row, = [r for r in fp_tables(elf,roots,profile) if r[1].name=='fpack/M21B.fp']
     ordinal,root,_,_,members = row
     assert ordinal==2344 and root.offset==0x4ac50800
-    with rpk.open('rb') as source:
-        source.seek(root.offset)
+    with pack_path.open('rb') as source:
         pack = source.read(root.size)
     assert sha(pack)=='c77661fe94b4e5a3cc2b96a2c398d1e5169899bb49e629c32fe4f240e2e30819'
     blobs = {}

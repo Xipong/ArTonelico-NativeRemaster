@@ -3,6 +3,7 @@
 // test-only production API. Synthetic Cpu/RAM drives source-derived contracts;
 // only the Windows "configured" lane proves actual GDI + package admission.
 #include "../native/at1_text_overlay.cpp"
+#include "retail_story_source.hpp"
 #include <cstdio>
 #include <iostream>
 #include <set>
@@ -60,7 +61,7 @@ void layout_contracts(){
     auto rejects=[&](Bytes b,unsigned w){bool threw=false;try{preflight(b,w);}catch(...){threw=true;}check(threw,"overflow/control admitted");};
     rejects(pairs(256),26); rejects(pairs(20),1);check(preflight(pairs(19),1)==19,"draw last glyph wrap boundary");
     Bytes lines;for(int i=0;i<19;++i){lines.push_back('C');lines.push_back('R');}lines.push_back(0);check(preflight(lines,13)==19,"19 trailing CR");lines.insert(lines.end()-1,{'C','R'});rejects(lines,13);
-    for(auto tag:{"SC01","IM00","RG000000","ALff","4X","VB00","WF00","#0","F1","TG","SP00"}){Bytes b(tag,tag+std::strlen(tag));b.push_back(0);rejects(b,13);}
+    for(auto tag:{"SC01","IM01","RG000000","ALff","4X","VB00","WF00","#0","F1","TG","SP00"}){Bytes b(tag,tag+std::strlen(tag));b.push_back(0);rejects(b,13);}
     auto b=pairs(13);b.insert(b.end()-1,{'C','R'});check(preflight(b,13)==1,"CR suppresses preceding auto wrap");
     b=pairs(13);b.insert(b.end()-1,{0x81,0x49});check(preflight(b,13)==1,"kinsoku ! deferred wrap");
     b=pairs(13);b.insert(b.end()-1,{'C','L','R','E'});check(preflight(b,13)==1,"color does not suppress wrap");
@@ -153,7 +154,7 @@ int main(int argc,char **argv){try{
     }
     if(mode=="multi"){
         check(argc==5,"multi PACKAGE ELF RPK");std::string error;
-        check(configure(std::filesystem::u8path(argv[2]),std::filesystem::u8path(argv[3]),std::filesystem::u8path(argv[4]),Mode::observe_only,error),error.c_str());
+        check(retail_story_fixture::configure(std::filesystem::u8path(argv[2]),std::filesystem::u8path(argv[3]),std::filesystem::u8path(argv[4]),Mode::observe_only,{},error),error.c_str());
         check(config.targets.size()==3,"multi target count");config.mode=Mode::present;bind_guest();Cpu c{};
         unsigned warmed_allocations=0;
         for(unsigned repeat=0;repeat<10;++repeat){const unsigned i=repeat%5;fixture_target=i%3;entry(c,target().event);copy_parse(c);nochange(c,0x196014);choose(c,i,target().ordinal);
@@ -167,8 +168,8 @@ int main(int argc,char **argv){try{
     }
     if(mode=="large-v4"){
         check(argc==5,"large-v4 PACKAGE ELF RPK");std::string error;
-        const bool ok=configure(std::filesystem::u8path(argv[2]),std::filesystem::u8path(argv[3]),
-                                std::filesystem::u8path(argv[4]),Mode::observe_only,error);
+        const bool ok=retail_story_fixture::configure(std::filesystem::u8path(argv[2]),std::filesystem::u8path(argv[3]),
+                                std::filesystem::u8path(argv[4]),Mode::observe_only,{},error);
         check(ok,error.c_str());
         const auto count=config.targets.size();
         check(count>4097&&!config.targets[count-2].is_choice()&&config.targets.back().is_choice(),"expected late dialogue and choice fixtures");
@@ -205,16 +206,16 @@ int main(int argc,char **argv){try{
         check(argc==5||argc==10,"configured/reject PACKAGE ELF RPK [TTF FACE WEIGHT EM BASELINE]");std::string error;NativeFontConfig font;
         if(argc==10)font={std::filesystem::u8path(argv[5]),argv[6],std::stoi(argv[7]),std::stoi(argv[8]),std::stoi(argv[9])};
         font.proportional=mode=="configured-prop";
-        bool ok=configure(std::filesystem::u8path(argv[2]),std::filesystem::u8path(argv[3]),std::filesystem::u8path(argv[4]),Mode::present,font,error);
+        bool ok=retail_story_fixture::configure(std::filesystem::u8path(argv[2]),std::filesystem::u8path(argv[3]),std::filesystem::u8path(argv[4]),Mode::present,font,error);
         if(mode=="reject"||mode=="font-missing"){check(!ok,"bad config admitted");Cpu c{};nochange(c,0x131440);std::cout<<"config refused: "<<error<<"\n";return 0;}
         check(ok,error.c_str());
         if(mode=="empty"){check(config.targets.empty(),"empty target");Cpu c{};for(auto pc:{0x195d74u,0x196014u,0x13f444u,0x13f2e8u,0x131440u})nochange(c,pc);check(!state_requires_cold_boot(),"empty cold gate");std::cout<<"empty configured no-op PASS\n";return 0;}
-        check(state_requires_cold_boot(),"startup/save/reset cold gate");if(mode=="configured-prop")proportional_contracts(true);else source_contracts(true);check(!configure({},{},{},Mode::observe_only,error),"hot reconfigure admitted");return 0;
+        check(state_requires_cold_boot(),"startup/save/reset cold gate");if(mode=="configured-prop")proportional_contracts(true);else source_contracts(true);check(!configure({},std::span<const std::uint8_t>{},{},Mode::observe_only,{},error),"hot reconfigure admitted");return 0;
     }
     if(mode=="nemo-arrival"){
         check(argc==5,"nemo-arrival PACKAGE ELF RPK");std::string error;
-        check(configure(std::filesystem::u8path(argv[2]),std::filesystem::u8path(argv[3]),
-                        std::filesystem::u8path(argv[4]),Mode::observe_only,error),error.c_str());
+        check(retail_story_fixture::configure(std::filesystem::u8path(argv[2]),std::filesystem::u8path(argv[3]),
+                        std::filesystem::u8path(argv[4]),Mode::observe_only,{},error),error.c_str());
         auto it=std::find_if(config.targets.begin(),config.targets.end(),[](const auto &t){return t.event==44&&t.ordinal==0;});
         check(it!=config.targets.end(),"canonical opening pack must contain Nemo arrival");
         fixture_target=it-config.targets.begin(); bind_guest(); Cpu c{};
@@ -229,7 +230,7 @@ int main(int argc,char **argv){try{
     if(mode=="story-edits"){
         check(argc==6,"story-edits PACKAGE ELF RPK EDITS");
         std::string error;
-        const bool ready=configure(std::filesystem::u8path(argv[2]),std::filesystem::u8path(argv[3]),
+        const bool ready=retail_story_fixture::configure(std::filesystem::u8path(argv[2]),std::filesystem::u8path(argv[3]),
                                    std::filesystem::u8path(argv[4]),Mode::observe_only,NativeFontConfig{},error,
                                    std::filesystem::u8path(argv[5]));
         if(!ready) {

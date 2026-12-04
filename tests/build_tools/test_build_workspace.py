@@ -244,39 +244,39 @@ def test_raw_translation_failure_cannot_publish_partial_cache(tmp_path):
     assert not (cache / 'receipt.json').exists()
 
 
-def test_hal_shared_crate_preserves_dependency_identity_and_updates_changed_bytes(tmp_path, monkeypatch):
-    spec = importlib.util.spec_from_file_location('build_hal_fixture', ROOT / 'tools/build_vulkan_hal.py')
-    hal = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(hal)
+def test_vulkan_shared_crate_preserves_dependency_identity_and_updates_changed_bytes(tmp_path, monkeypatch):
+    spec = importlib.util.spec_from_file_location('build_vulkan_fixture', ROOT / 'tools/build_vulkan.py')
+    vulkan = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(vulkan)
     first, second = tmp_path / 'checkout1', tmp_path / 'checkout2'
-    crate = first / 'native/hal'
+    crate = first / 'upstream/runtime/engine/vulkan'
     (crate / 'include/at1').mkdir(parents=True)
     (crate / 'Cargo.toml').write_text('manifest')
     (crate / 'Cargo.lock').write_text('lock')
-    header = crate / 'include/at1/hal.h'
+    header = crate / 'include/at1/vulkan.h'
     header.write_text('first')
     shutil.copytree(first, second)
-    target = hal.shared_cache_dir(tmp_path / 'cache')
+    target = vulkan.shared_cache_dir(tmp_path / 'cache')
     observed = []
 
     def cargo(command, **kwargs):
         manifest = Path(command[command.index('--manifest-path') + 1])
-        source = manifest.parent / 'include/at1/hal.h'
+        source = manifest.parent / 'include/at1/vulkan.h'
         observed.append((manifest, source.stat().st_mtime_ns, source.read_text()))
-        archive = target / 'release/libat1_vulkan_hal.a'
+        archive = target / 'release/libat1_vulkan.a'
         archive.parent.mkdir(parents=True, exist_ok=True)
         archive.write_text(source.read_text())
 
-    monkeypatch.setattr(hal.subprocess, 'run', cargo)
-    old = hal.build(project=first, target_dir=target)
-    same = hal.build(project=second, target_dir=target)
+    monkeypatch.setattr(vulkan.subprocess, 'run', cargo)
+    old = vulkan.build(project=first, target_dir=target)
+    same = vulkan.build(project=second, target_dir=target)
     assert same == old
     assert observed[0] == observed[1]
     shutil.rmtree(first)
-    changed = second / 'native/hal/include/at1/hal.h'
+    changed = second / 'upstream/runtime/engine/vulkan/include/at1/vulkan.h'
     changed.write_text('other')
     os.utime(changed, ns=(1, 1))
-    new = hal.build(project=second, target_dir=target)
+    new = vulkan.build(project=second, target_dir=target)
     assert observed[2][0] == observed[0][0]
     assert observed[2][1] > observed[0][1]
     assert new != old and new.read_text() == 'other' and old.read_text() == 'first'

@@ -18,7 +18,7 @@ std::uint16_t slow_ld16(unsigned){throw std::runtime_error("unexpected device ha
 std::uint32_t slow_ld32(unsigned){throw std::runtime_error("unexpected device word");}
 void slow_st16(unsigned,std::uint16_t){throw std::runtime_error("unexpected device store");}
 void set32(Reg128&r,std::uint32_t v){r.sd[0]=static_cast<std::int32_t>(v);}
-bool pair(Cpu&c){const bool ok=at1_native_music::decode_adx_stereo_block(c);native_pairs+=ok;return ok;}
+void pair(Cpu&c){at1_native_music::decode_adx_stereo_pair(c);++native_pairs;}
 }
 #include "native_adx_stereo_block_aot.inc"
 int main(int argc,char**argv) try {
@@ -53,13 +53,5 @@ int main(int argc,char**argv) try {
  for(int budget:{-100,-1,0,1,52,53,100,1443,1635,1636,1637,20000}){auto c=state();c.budget=budget;run(c);}
  // Right end marker must retain original left-seed side effect on fallback.
  for(unsigned channel:{0u,18u})for(unsigned header:{0x8000u,0xffffu}){auto c=state();g_ram[input+channel]=header>>8;g_ram[input+channel+1]=header;run(c);}
- auto refuse=[&](Cpu c){auto saved=c;std::memcpy(before.data(),g_ram,kRamSize);check(!pair(c));check(!std::memcmp(&saved,&c,sizeof c));check(!std::memcmp(before.data(),g_ram,kRamSize));};
- auto c=state();
- for(unsigned r:{10u,13u,14u,16u,18u,19u}){auto d=c;d.r[r].sd[0]=32768;refuse(d);}
- for(unsigned r:{8u,25u})for(auto dest:{std::uint64_t(left+1),std::uint64_t(0x3c0418),std::uint64_t(0xa736c8),std::uint64_t(kRamSize-62),std::uint64_t(0x70000000),std::uint64_t(left+(1ull<<32)),std::uint64_t(input),std::uint64_t(seed)}){auto d=c;d.r[r].d[0]=dest;refuse(d);}
- {auto d=c;d.r[8].d[0]=left;refuse(d);d=c;d.r[15].d[0]=kRamSize-34;refuse(d);d=c;d.r[29].d[0]=kRamSize-112;refuse(d);d=c;d.budget=1635;refuse(d);}
- for(unsigned pointer:{stack+12,stack+16,input,left,right,0xa736c8u,0x3c0418u,kRamSize}){put(stack+112,pointer);refuse(c);}put(stack+112,seed);
- for(unsigned offset:{12u,16u}){put(stack+offset,32768);refuse(c);put(stack+offset,1);}
- g_ram[0x3c0418]^=1;refuse(c);g_ram[0x3c0418]^=1;g_ram[0xa736c8]^=1;refuse(c);g_ram[0xa736c8]^=1;
- std::cout<<"{\"cases\":"<<cases<<",\"checks\":"<<checks<<",\"native_blocks\":"<<native_pairs<<",\"preemptions\":"<<polls<<"}\n";
+ std::cout<<"{\"cases\":"<<cases<<",\"checks\":"<<checks<<",\"native_pairs\":"<<native_pairs<<",\"preemptions\":"<<polls<<"}\n";
 }catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}

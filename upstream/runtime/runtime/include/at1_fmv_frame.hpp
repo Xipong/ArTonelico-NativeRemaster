@@ -94,14 +94,6 @@ constexpr const RetailMovie *retail_movie(unsigned record) {
     return nullptr;
 }
 
-struct Frame {
-    std::vector<std::uint32_t> pixels; // immutable after handoff; GS CT32, including raw alpha
-    std::uint32_t object, picture;    // source metadata, NOT a presentation/ACK token
-    std::uint32_t record;
-    unsigned source_picture = subtitles::no_picture, source_rate = 0;
-    const subtitles::Movie *subtitle_track = nullptr; // immutable admitted subtitle storage
-};
-
 namespace source {
 inline constexpr std::uint32_t poll_return = 0x0014d034;
 inline constexpr std::uint32_t vm_poll_return = 0x00198828;

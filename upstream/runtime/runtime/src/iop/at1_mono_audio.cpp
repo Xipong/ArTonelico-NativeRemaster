@@ -5,7 +5,7 @@
 #include "ps2/native_lossless_game.hpp"
 #include "ps2/state.hpp"
 #include "native_adx.hpp"
-#include "native_music_source.hpp"
+#include "native_lossless_music.hpp"
 #include "spu2.hpp"
 #include <algorithm>
 #include <array>
@@ -195,7 +195,7 @@ private:
 };
 
 using iop::native_adx::Decoder;
-using iop::native_music::PcmSource;
+using iop::native_music::LosslessMusicCatalog;
 enum class MusicSource : std::uint8_t { selecting, original, lossless };
 
 struct MusicStream {
@@ -208,7 +208,7 @@ struct MusicStream {
     };
 
     std::shared_ptr<WarmMember> member;
-    std::shared_ptr<PcmSource> replacement;
+    std::shared_ptr<const LosslessMusicCatalog> replacement;
     std::array<Chunk, 2> chunks;
     std::atomic<bool> scheduled{false};
     std::uint64_t produced{};
@@ -248,8 +248,7 @@ private:
         decoder_.set_looping(h.has_loop);
         if (replacement) {
             const auto description = replacement->describe({0, member->member});
-            const bool compatible = description && iop::native_music::valid_stereo_source(*description) &&
-                description->frame_count == h.samples &&
+            const bool compatible = description && description->frame_count == h.samples &&
                 ((!h.has_loop && !description->loop) ||
                  (h.has_loop && description->loop && description->loop->begin == h.loop_start &&
                   description->loop->end == h.loop_end));

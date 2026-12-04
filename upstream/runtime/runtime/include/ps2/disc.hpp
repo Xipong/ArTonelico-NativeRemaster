@@ -24,19 +24,13 @@ struct Entry {
 // Mount only an installed .at1layout component roster. ISO/PAK parsing belongs
 // to the offline importer, not to the running game or a developer fallback.
 bool open(const std::string &path);
+bool open_installation(const std::string &directory);
 void close();
 bool is_open();
 void require_installed_game();
 std::uint64_t mount_revision();
-// Named PC assets; null output queries size. Zero indicates an unavailable member.
-std::uint32_t named_resource(std::string_view name, std::size_t limit, std::vector<std::uint8_t> *output);
-// Resolve SYSTEM.CNF without loading a second ELF buffer.
-bool read_boot_program(std::string &program, std::string &why);
-// Exact host byte I/O for native file consumers. No sector padding, temporary
-// allocation, or second cache. Throws on a closed/out-of-range/short read or a
-// backing-source error. A failed multi-extent read may have filled part
-// of out; guest consumers must publish their staging buffer only on success.
-void read_exact_bytes(std::uint64_t offset, void *out, std::size_t size);
+using AssetBytes = std::shared_ptr<const std::vector<std::uint8_t>>;
+AssetBytes named_resource(std::string_view name, std::size_t limit);
 struct NativeFile {
     std::uint64_t mount{};
     std::uint64_t size{};
@@ -58,24 +52,22 @@ struct NativeRead {
 struct ArchiveMember { std::uint32_t ordinal, bytes; };
 struct ArchiveRead {
     std::uint64_t mount{};
-    std::function<std::shared_ptr<const std::vector<std::uint8_t>>()> read;
+    std::function<AssetBytes()> read;
 };
 std::optional<ArchiveMember> archive_member(std::string_view name);
 ArchiveRead prepare_archive_read(ArchiveMember member);
-NativeRead prepare_native_read(std::uint64_t offset, std::size_t size);
+NativeRead prepare_sector_read(std::uint32_t sector, std::uint32_t count);
 bool native_read_current(std::uint64_t mount);
 using ByteSink = std::function<void(std::size_t offset, const std::uint8_t *data, std::size_t size)>;
-// Stage the exact logical range. Closed mount, source and allocation
+// Stage complete sectors of a single installed file. Closed mount, source and allocation
 // errors throw before the first callback. The sink
 // owns publication policy and may use each pointer only during this call.
-void read_native_bytes(std::uint64_t offset, std::size_t size, const ByteSink &sink);
+void read_sectors(std::uint32_t sector, std::uint32_t count, const ByteSink &sink);
 // The CRI device-control ABI may request the original location as metadata.
 std::optional<std::uint32_t> native_movie_sector(const std::string &name);
 // File-relative reads select a single held component, not the LBA reader.
 void read_native_file(const Entry &file, std::uint64_t offset, void *out, std::size_t size);
 void read_native_file(const Entry &file, std::uint64_t offset, std::size_t size, const ByteSink &sink);
-// Reattach an old save's sector + size to an exact file in the current roster.
-Entry restore_file(Entry saved);
 // Bounded whole-file load for module/LOADFILE consumers. Reads exact installed
 // file bytes and publishes out only on success; source errors propagate with
 // out empty. Missing/directory/oversized entries return false with out empty.

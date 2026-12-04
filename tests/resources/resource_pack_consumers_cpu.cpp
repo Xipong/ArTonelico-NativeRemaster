@@ -19,19 +19,19 @@ fs::path root;
 bool core_configured=false,ui_configured=false,name_configured=false,font_configured=false;
 std::string edit_text;
 namespace ps2::disc {
-std::uint32_t named_resource(std::string_view, std::size_t, std::vector<std::uint8_t> *){return 0;}
-bool is_open(){return true;}
-std::optional<Entry> find(const std::string &name){assert(name=="RPK.BIN");return Entry{0,16,false,1};}
-void read_native_file(const Entry &,std::uint64_t offset,void *out,std::size_t bytes){
-    assert(offset<=16 && bytes<=16-offset);std::fill_n(static_cast<std::uint8_t *>(out),bytes,42);
+AssetBytes named_resource(std::string_view, std::size_t){
+    return std::make_shared<const std::vector<std::uint8_t>>(1, 42);
 }
+bool is_open(){return true;}
+
 }
 namespace ps2::at1_text {
 bool supports_elf(std::span<const std::uint8_t> elf){return elf.size()==3 && elf[0]==1;}
-bool configure(const fs::path &package,const ps2::at1_text::ColdTextElf &,const SourceReader &source,
+bool configure(const fs::path &package,const ps2::at1_text::ColdTextElf &,const EventFileReader &source,
                Mode mode,const NativeFontConfig &,std::string &,const fs::path &edits){
     assert(package==root/"text/story.at1ru" && edits==root/"text/edit.at1text" && mode==Mode::present);
-    std::array<std::uint8_t,1> byte{};assert(source.size==16 && source.read(0,byte) && byte[0]==42);
+    const auto bytes = source("Event/1.evd", 1);
+    assert(bytes && *bytes == std::vector<std::uint8_t>{42});
     std::ifstream input(edits);edit_text={std::istreambuf_iterator<char>(input),{}};core_configured=true;return true;
 }
 bool configure(const fs::path &,const fs::path &,const fs::path &,Mode,const NativeFontConfig &,

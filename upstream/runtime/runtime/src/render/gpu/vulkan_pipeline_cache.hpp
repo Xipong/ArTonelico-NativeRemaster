@@ -2,7 +2,7 @@
 
 #include "at1_sha256.hpp"
 #include "ps2/os.hpp"
-#include <at1/hal.h>
+#include <at1/vulkan.h>
 
 #include <algorithm>
 #include <array>
@@ -31,7 +31,7 @@ inline std::vector<std::uint8_t> encode(std::span<const std::uint8_t> seed) {
 }
 
 inline std::span<const std::uint8_t> decode(std::span<const std::uint8_t> bytes) {
-    if (bytes.size() <= header_size || bytes.size() > header_size + AT1_HAL_PIPELINE_CACHE_MAX_BYTES ||
+    if (bytes.size() <= header_size || bytes.size() > header_size + AT1_VK_PIPELINE_CACHE_MAX_BYTES ||
         !std::equal(version.begin(), version.end(), bytes.begin())) return {};
     const auto seed = bytes.subspan(header_size);
     const auto digest = at1::identity::sha256(seed);
@@ -46,7 +46,7 @@ inline std::vector<std::uint8_t> load() {
     if (error == std::errc::no_such_file_or_directory || status.type() == std::filesystem::file_type::not_found) return {};
     if (error || !std::filesystem::is_regular_file(status) || !os::path_without_links(path)) return {};
     const auto length = std::filesystem::file_size(path, error);
-    if (error || length <= header_size || length > header_size + AT1_HAL_PIPELINE_CACHE_MAX_BYTES) return {};
+    if (error || length <= header_size || length > header_size + AT1_VK_PIPELINE_CACHE_MAX_BYTES) return {};
     const auto close = [](std::FILE *stream) { std::fclose(stream); };
     const std::unique_ptr<std::FILE, decltype(close)> file(os::open(filename, "rb"), close);
     if (!file) return {};
@@ -58,8 +58,8 @@ inline std::vector<std::uint8_t> load() {
 
 // The PLAYER has already entered its exclusively owned user-data directory.
 // Return whether a successful exit should publish the driver's accumulated cache.
-inline bool enable(At1HalDevice device) {
-    const auto mode = os::env("AT1_HAL_PIPELINE_CACHE");
+inline bool enable(At1VkDevice device) {
+    const auto mode = os::env("AT1_VK_PIPELINE_CACHE");
     if (mode.empty() || mode == "off") return false;
     const bool write = mode == "record" || mode == "persist";
     const bool read = mode == "replay" || mode == "persist";
@@ -67,7 +67,7 @@ inline bool enable(At1HalDevice device) {
         std::fputs("[at1-vulkan-cache] expected record, replay, persist or off\n", stderr);
         return false;
     }
-    if (os::env("AT1_HAL_GPU_PROFILE") == "1") {
+    if (os::env("AT1_VK_GPU_PROFILE") == "1") {
         std::fputs("[at1-vulkan-cache] skipped for GPU profiling\n", stderr);
         return false;
     }
@@ -78,13 +78,13 @@ inline bool enable(At1HalDevice device) {
     const auto ms = std::chrono::duration<double, std::milli>(Clock::now() - started).count();
     std::fprintf(stderr, "[at1-vulkan-cache] mode=%s file_bytes=%zu verified_bytes=%zu read_ms=%.3f\n",
         mode.c_str(), bytes.size(), seed.size(), ms);
-    return at1HalDeviceEnablePipelineCache(device, seed.data(), seed.size()) && write;
+    return at1VkDeviceEnablePipelineCache(device, seed.data(), seed.size()) && write;
 }
 
-inline void save(At1HalDevice device) {
+inline void save(At1VkDevice device) {
     std::size_t written = 0;
     const auto start = std::chrono::steady_clock::now();
-    const auto saved = at1HalDeviceExportPipelineCache(device,
+    const auto saved = at1VkDeviceExportPipelineCache(device,
         +[](const std::uint8_t *seed, std::size_t size, void *userdata) noexcept {
             auto &published = *static_cast<std::size_t *>(userdata);
             try {

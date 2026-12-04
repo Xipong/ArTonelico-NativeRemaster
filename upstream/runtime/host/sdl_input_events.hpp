@@ -32,27 +32,13 @@ inline bool desktop_event(const SDL_Event &e) {
 }
 
 // Use the position attached to THIS event, never the later polled cursor.
-// SDL's renderer event filter may already have converted window coordinates to
-// logical rendering coordinates. Undo only that transformation before hit tests
-// against the fitted viewport / drawable-pixel menus.
+// The Vulkan window receives SDL client coordinates directly.
 inline bool mouse_event_position(const SDL_Event &e, SDL_Window *window, int &x, int &y) {
     if (!window || event_window(e) != SDL_GetWindowID(window)) return false;
     if (e.type == SDL_MOUSEMOTION) { x=e.motion.x; y=e.motion.y; }
     else if (e.type == SDL_MOUSEBUTTONDOWN || e.type == SDL_MOUSEBUTTONUP) { x=e.button.x; y=e.button.y; }
-#if SDL_VERSION_ATLEAST(2, 26, 0)
     else if (e.type == SDL_MOUSEWHEEL) { x=e.wheel.mouseX; y=e.wheel.mouseY; }
-#endif
     else return false;
-    if (auto *renderer=SDL_GetRenderer(window)) {
-        int w=0,h=0;SDL_RenderGetLogicalSize(renderer,&w,&h);
-        if (w>0 && h>0) {
-#if SDL_VERSION_ATLEAST(2, 0, 18)
-            SDL_RenderLogicalToWindow(renderer,float(x),float(y),&x,&y);
-#else
-            return false; // no guessed/polled coordinate fallback on old SDL
-#endif
-        }
-    }
     return true;
 }
 inline int wheel_vertical(const SDL_MouseWheelEvent &e) {

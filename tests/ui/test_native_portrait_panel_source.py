@@ -133,7 +133,7 @@ def test_retail_portrait_panel_draws(tmp_path, monkeypatch):
                    + ''.join(f'{label}:ps2::bad("unselected edge {label}");\n' for label in sorted(traps)) + '}\n')
     (tmp_path/'portrait_screen_aot.inc').write_text(''.join(out))
     binary = tmp_path/'portrait-draws'
-    subprocess.run([os.environ.get('CXX','g++'), '-std=c++20', '-mavx2', '-O1', '-g', '-DPS2_GPU',
+    subprocess.run([os.environ.get('CXX','g++'), '-std=c++20', '-mavx2', '-O1', '-g',
                     '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-no-pie', '-Wno-attributes',
                     '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
                     *['-I'+str(p) for p in (tmp_path, ROOT/'native', RT/'include', RT/'src', RT.parent/'engine/include',RT.parent/'host')],

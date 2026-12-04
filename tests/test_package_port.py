@@ -426,7 +426,7 @@ class ExportTests(unittest.TestCase):
         # SOURCE/PLAYER admission, including self-consistently removed hints.
         owners = {'at1_audio_codec.hpp': 'audio', 'at1_surface_resources.hpp': 'resource',
                   'at1_resource_package.cpp': 'resource', 'at1_resource_file.hpp': 'resource',
-                  'at1_resource_file.cpp': 'resource', 'at1_resource_provider.hpp': 'resource'}
+                  'at1_resource_file.cpp': 'resource'}
         for source in (False, True):
             self.call(source=source)
             for name, mode in owners.items():
@@ -636,17 +636,22 @@ class ExportTests(unittest.TestCase):
             self.assertFalse(set(excluded) & set(archive.namelist()))
         self.assertTrue(port.verify_archive(self.destination)['membership_crc_sha256_verified'])
 
-    def test_source_retains_hal_crate_without_compiler_outputs(self):
-        expected = {'native/hal/Cargo.toml': b'[package]\nname="fixture"\n',
-                    'native/hal/Cargo.lock': b'version = 4\n',
-                    'native/hal/build.rs': b'fn main() {}\n',
-                    'native/hal/include/at1/hal.h': b'#pragma once\n',
-                    'native/hal/src/lib.rs': b'pub fn direct_hal() {}\n'}
-        expected.update({name: (PROJECT / name).read_bytes() for name in port.HAL_DECLARATION_LICENSES})
+    def test_source_retains_renderer_crate_without_compiler_outputs(self):
+        expected = {'upstream/runtime/engine/vulkan/Cargo.toml': b'[package]\nname="fixture"\n',
+                    'upstream/runtime/engine/vulkan/Cargo.lock': b'version = 4\n',
+                    'upstream/runtime/engine/vulkan/build.rs': b'fn main() {}\n',
+                    'upstream/runtime/engine/vulkan/include/at1/vulkan.h': b'#pragma once\n',
+                    'upstream/runtime/engine/vulkan/src/lib.rs': b'pub fn direct_vulkan() {}\n'}
+        expected.update({name: (PROJECT / name).read_bytes() for name in port.RENDERER_DECLARATION_LICENSES})
         for name, data in expected.items():
-            put(self.project, name, data)
-        excluded = 'native/hal/target/debug/build/generated.rs'
-        put(self.project, excluded, b'compiler output')
+            if name.startswith('upstream/runtime/'):
+                put(self.runtime, name.removeprefix('upstream/runtime/'), data)
+            else:
+                put(self.project, name, data)
+        excluded = 'upstream/runtime/engine/vulkan/target/debug/build/generated.rs'
+        put(self.runtime, 'engine/vulkan/.gitignore', '/target/\n')
+        put(self.runtime, excluded.removeprefix('upstream/runtime/'), b'compiler output')
+        self.rebind_runtime_receipt()
         self.call(source=True)
         with zipfile.ZipFile(self.destination) as archive:
             for name, data in expected.items():
@@ -847,10 +852,6 @@ class ExportTests(unittest.TestCase):
                 path.unlink()
         self.bind_source(self.runtime, 'runtime-text-binding')
 
-    def name_sources(self, hooks=False):
-        """The shared fixture already stages the complete current profile."""
-        self.assertTrue(self.complete_native_profile)
-
     def test_every_native_producer_is_required_for_player_export(self):
         original = json.loads(json.dumps(self.native_receipt))
         for mode, _ in port.build_helper().NATIVE_TRANSFORMS:
@@ -866,13 +867,9 @@ class ExportTests(unittest.TestCase):
                          {mode for mode, _ in port.build_helper().NATIVE_TRANSFORMS})
 
     def test_name_source_archive_relocated_real_instrumenter_import_closure(self):
-        self.name_sources()
-        # Current names snapshot lazily authenticates the native UI list; stage
-        # the real transitive UI/profile inputs, not only the old CLI imports.
-        closure = port.name_source_tools(lambda name: (PROJECT/name).read_bytes())
-        modules = tuple(name for name in closure if name.endswith('.py'))
-        for name in closure:
-            put(self.project, name, (PROJECT / name).read_bytes())
+        for name in port.build_helper().texture_label_tools():
+            if name.startswith(('tools/', 'config/')):
+                put(self.project, name, (PROJECT / name).read_bytes())
         for name in port.NAME_NATIVE_FILES:
             data = (PROJECT / 'native' / name).read_bytes()
             put(self.project, 'native/' + name, data)
@@ -890,16 +887,13 @@ class ExportTests(unittest.TestCase):
         check = """import importlib, pathlib, sys
 root = pathlib.Path(sys.argv[1]).resolve()
 sys.path.insert(0, str(root / 'tools'))
-for relative in sys.argv[2:]:
-    module = importlib.import_module(pathlib.Path(relative).stem)
-    assert pathlib.Path(module.__file__).resolve() == root / relative, module.__file__
 module = importlib.import_module('instrument_name_text_units')
 ui = importlib.import_module('instrument_ui_text_units')
 assert ui.active_profile().profile_sha256
 sys.argv = [str(root / 'tools/instrument_name_text_units.py'), '--help']
 module.main()
 """
-        result = subprocess.run([sys.executable, '-I', '-B', '-c', check, str(relocated), *modules],
+        result = subprocess.run([sys.executable, '-I', '-B', '-c', check, str(relocated)],
                                 cwd=relocated, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn('{snapshot,apply}', result.stdout)

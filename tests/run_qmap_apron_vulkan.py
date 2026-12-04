@@ -32,14 +32,14 @@ def main():
     args = parser.parse_args()
     obj = Path(os.environ['AGENT_OBJ_DIR'])
     sdk = Path(os.environ.get('AT1_LINUX_VULKAN_ROOT') or
-               SDK_ROOT / 'ps2-native-deps/linux-x64/at1-vulkan-hal').expanduser().resolve()
-    lib = (sdk / 'lib/libat1_vulkan_hal.so').resolve(strict=True)
+               SDK_ROOT / 'ps2-native-deps/linux-x64/at1-vulkan').expanduser().resolve()
+    lib = (sdk / 'lib/libat1_vulkan.so').resolve(strict=True)
     engine = ROOT / 'upstream/runtime/engine'
     sources = [ROOT / 'tests/qmap_apron_vulkan.cpp', *painter_sources(obj), G / 'authored_painter.cpp',
                *(engine / name for name in ('vulkan_scene.cpp', 'material_pipeline.cpp', 'texture_resource_manager.cpp',
                    'vulkan_effect.cpp', 'scene_renderer.cpp', 'hse_geometry.cpp'))]
     cxx = os.environ.get('CXX', 'clang++')
-    flags = ['-std=c++20', '-O1', '-ffp-contract=off', '-DPS2_GPU', '-DAT1_NATIVE_VULKAN_WITH_RENDERER', '-ffunction-sections', '-fdata-sections', '-pthread',
+    flags = ['-std=c++20', '-O1', '-ffp-contract=off', '-DAT1_NATIVE_VULKAN_WITH_RENDERER', '-ffunction-sections', '-fdata-sections', '-pthread',
              *['-I' + str(p) for p in (obj, G, R/'src', R/'include', ROOT/'native', engine/'include', sdk/'include')]]
 
     def compile_one(src):
@@ -50,14 +50,14 @@ def main():
     with ThreadPoolExecutor(3) as pool:
         objects = list(pool.map(compile_one, sources))
     binary = obj / 'qmap-apron'
-    subprocess.run([cxx, *objects, '-Wl,--gc-sections,--wrap=at1HalEncoderBeginRenderPass,--wrap=at1HalEncoderDispatch',
-                    '-Wl,--wrap=at1HalSubmit',
-                    '-Wl,--wrap=at1HalDeviceCreateBuffer,--wrap=at1HalUploadBuffer,--wrap=at1HalEncoderSealUpload',
-                    '-Wl,--wrap=at1HalDeviceCreateTexture,--wrap=at1HalDeviceCreateComputePipeline',
+    subprocess.run([cxx, *objects, '-Wl,--gc-sections,--wrap=at1VkEncoderBeginRenderPass,--wrap=at1VkEncoderDispatch',
+                    '-Wl,--wrap=at1VkSubmit',
+                    '-Wl,--wrap=at1VkDeviceCreateBuffer,--wrap=at1VkUploadBuffer,--wrap=at1VkEncoderSealUpload',
+                    '-Wl,--wrap=at1VkDeviceCreateTexture,--wrap=at1VkDeviceCreateComputePipeline',
                     '-pthread',
                     str(lib), '-Wl,-rpath,' + str(lib.parent), '-o', binary], check=True, timeout=120)
     env = {k: v for k, v in os.environ.items() if not k.startswith('PS2_')}
-    env.update(XDG_RUNTIME_DIR=str(obj), XDG_CACHE_HOME=str(obj/'cache'), PS2_GPU_BACKEND='vulkan',
+    env.update(XDG_RUNTIME_DIR=str(obj), XDG_CACHE_HOME=str(obj/'cache'),
                AT1_TEST_SOFTWARE_ADAPTER='1', PS2_TILE_THREAD='0')
     cases = ['stock-stream', 'world-qmap-motion', 'world-uv-motion', 'particle-motion', 'complete-motion', 'actor-cel-motion', 'ordinary-actor-cel-motion']
     cases += ['mirrored-particle-motion', 'dialogue-motion', 'ordinary-dialogue-motion',

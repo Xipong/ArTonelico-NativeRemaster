@@ -99,13 +99,13 @@ int main() {
  auto controls=keymap::defaults();desktop_input::Snapshot held;
  held.set(SDL_SCANCODE_W);
  assert(!(desktop_input::buttons(controls,held)&(1u<<4))); // gameplay remains stick
- assert(at1_host_input::menu_keyboard_buttons(controls,held)&(1u<<4));
- for(int frame=0;frame<120;++frame)assert(at1_host_input::menu_keyboard_buttons(controls,held)&(1u<<4));
- held.set(SDL_SCANCODE_DOWN);assert(!(at1_host_input::menu_keyboard_buttons(controls,held)&((1u<<4)|(1u<<6))));
+ assert(at1_host_input::menu_keyboard_buttons(desktop_input::resolve_actions(controls,held))&(1u<<4));
+ for(int frame=0;frame<120;++frame)assert(at1_host_input::menu_keyboard_buttons(desktop_input::resolve_actions(controls,held))&(1u<<4));
+ held.set(SDL_SCANCODE_DOWN);assert(!(at1_host_input::menu_keyboard_buttons(desktop_input::resolve_actions(controls,held))&((1u<<4)|(1u<<6))));
  held={};assert(keymap::assign_input(controls,keymap::LeftUp,SDL_SCANCODE_U,changed,message));
- held.set(SDL_SCANCODE_W);assert(!(at1_host_input::menu_keyboard_buttons(controls,held)&(1u<<4)));
+ held.set(SDL_SCANCODE_W);assert(!(at1_host_input::menu_keyboard_buttons(desktop_input::resolve_actions(controls,held))&(1u<<4)));
  held={};held.set(SDL_SCANCODE_U);held.set(SDL_SCANCODE_RETURN);
- const auto menu_mask=at1_host_input::menu_keyboard_buttons(controls,held);
+ const auto menu_mask=at1_host_input::menu_keyboard_buttons(desktop_input::resolve_actions(controls,held));
  assert((menu_mask&((1u<<4)|(1u<<13)))==((1u<<4)|(1u<<13)));
  assert(at1_host_input::pad_mask(SDL_CONTROLLER_BUTTON_A)==(1u<<13));
  SDL_Event e{};e.type=SDL_KEYDOWN;e.key.windowID=7;

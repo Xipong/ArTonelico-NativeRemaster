@@ -38,11 +38,10 @@ void resident_material_pixels() {
     const auto stamp = [&](unsigned x,unsigned color,const std::shared_ptr<const at1::hd::Image> &image) {
         ++g_setup_generation;
         const auto vertices = make_sprite({double(x), 2, stamp_size, stamp_size, .5, .5, 1, 1}, 0x808080u);
-        draw(textured, vertices.data(), int(vertices.size()));
+        draw(textured, vertices.data(), int(vertices.size()), {textured.ctx[0].tex0, {source_id,0,0}, {}});
         auto &batch = g_batch;
         need(batch.prims.size() == kPrimWords && batch.materials.size() == 1, "admit an HD sprite");
         auto &material = batch.materials.front();
-        material.image = bind_native_image(material.raster.data(), nullptr, {source_id, 0, 0});
         material.replacement = hd_replacement(image,0,0,2,2);
         need(bool(material.image) && bool(material.replacement), "bind native image and HD payload");
         hw::scene_position(static_cast<unsigned>(g_commands.size()));
@@ -94,7 +93,7 @@ void resident_material_pixels() {
         canvas.ink_layers.push_back({mask, int(x), int(y), rgb | 0x80000000u});
         canvas.ink_layers.push_back({overlay, int(x) + 2, int(y) + 2, top | 0x80000000u});
         const char *reason = nullptr;
-        if (!draw_native_ui(text, canvas, &reason))
+        if (!draw_native_ui(ps2::renderer::gpu::canvas_target(text.ctx[0]), canvas, &reason))
             throw std::runtime_error(std::string("resident layered canvas: ") + (reason ? reason : "unknown"));
         rectangle(x + (right ? 4u : 0u), y, 4, stamp_size, rgb);
         rectangle(x + 2, y + 2, 4, 4, top);
@@ -118,17 +117,17 @@ void resident_material_pixels() {
     submit(); // no GPU wait between the old and new users of the caches
     post::drain(); // return ownership from the optional CPU submit worker before readback
 
-    const auto pixels = make_buffer(sizeof(expected), At1HalBufferUsage_CopyDst | At1HalBufferUsage_CopySrc);
-    const auto encoder = at1HalBeginEncoding(g_device);
+    const auto pixels = make_buffer(sizeof(expected), At1VkBufferUsage_CopyDst | At1VkBufferUsage_CopySrc);
+    const auto encoder = at1VkBeginEncoding(g_device);
     copy_scene_color(encoder, pixels, width * sizeof(unsigned));
-    const auto commands = at1HalEncoderFinish(encoder);
-    need(commands && at1HalSubmit(g_device, 1, &commands), "submit resident material readback");
+    const auto commands = at1VkEncoderFinish(encoder);
+    need(commands && at1VkSubmit(g_device, 1, &commands), "submit resident material readback");
     hw::scene_submitted();
-    at1HalCommandBufferRelease(commands);
-    at1HalEncoderRelease(encoder);
+    at1VkCommandBufferRelease(commands);
+    at1VkEncoderRelease(encoder);
     std::array<unsigned, expected.size()> actual{};
     need(read_replay_buffer(pixels, sizeof(actual), actual.data()), "read resident material pixels");
-    at1HalBufferRelease(pixels);
+    at1VkBufferRelease(pixels);
     for (unsigned i = 0; i < actual.size(); ++i) {
         if ((actual[i] & 0x00ffffffu) != expected[i]) {
             std::cerr << "Resident pixel " << i % width << ',' << i / width << " got 0x" << std::hex

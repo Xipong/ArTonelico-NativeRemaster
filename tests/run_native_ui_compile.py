@@ -18,14 +18,14 @@ from windows_toolchain import require_compiler, windows_env, winpath as win
 def main():
     out = Path(os.environ['AGENT_OUT_DIR'])
     compiler = require_compiler()
-    sdk = ROOT / 'native/hal'
+    sdk = ROOT / 'upstream/runtime/engine/vulkan'
     env = windows_env(Path(os.environ['AGENT_RUN_DIR']))
     rows = []
     sources = ('native/at1_system_menu.cpp', 'upstream/runtime/runtime/src/render/renderer.cpp',
                'upstream/runtime/runtime/src/render/gpu/gpu.cpp', 'upstream/runtime/runtime/src/graphics_sync.cpp',
                'upstream/runtime/runtime/src/system.cpp')
     for source in sources:
-        command = [str(compiler), '-std=c++20', '-DPS2_GPU', '-fsyntax-only',
+        command = [str(compiler), '-std=c++20', '-fsyntax-only',
                    '-I' + win(ROOT / 'native'), '-I' + win(RUNTIME / 'runtime/include'),
                    '-I' + win(sdk / 'include'), win(ROOT / source)]
         result = subprocess.run(command, env=env, capture_output=True, text=True, timeout=180)

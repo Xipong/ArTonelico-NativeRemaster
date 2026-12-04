@@ -32,7 +32,9 @@ def consumer_unit(source, unit, ranges, hooked=False, profile=None, *, instrumen
     for begin, end in ranges:
         body = source[source.index(f'L_{begin:08X}:\n'):source.index(f'L_{end:08X}:\n')]
         if hooked:
-            body = ui.instrument_page(body, profile)
+            begin = body.index('L_002CD860:\n')
+            end = body.index('L_002CDA3C:\n', begin)
+            body = ui.instrument_page(body[:begin] + ui.native_widget_body() + body[end:], profile)
         chunks.append(body + '    throw std::runtime_error("removed source fallthrough");\n')
     body = ''.join(chunks)
     labels = set(re.findall(r'^L_([0-9A-F]{8}):', body, re.M))
@@ -109,8 +111,9 @@ class NativeSystemPageTests(unittest.TestCase):
                        '-Wall', '-Wextra', '-Werror', '-Wno-unused-label', '-Wno-attributes',
                        '-I' + str(output), '-I' + str(ROOT / 'native'),
                        '-I' + str(ROOT / 'upstream/runtime/runtime/include'),
+                       '-I' + str(ROOT / 'upstream/runtime/engine/include'),
                        '-I' + str(ROOT / 'upstream/runtime/runtime/src'),
-                       '-I' + str(ROOT / 'native/hal/include'),
+                       '-I' + str(ROOT / 'upstream/runtime/engine/vulkan/include'),
                        '-I' + str(ROOT / 'upstream/runtime/engine/include'),
                        '-I' + str(ROOT / 'upstream/runtime/host'),
                        str(ROOT / 'tests/native_system_page_test.cpp'), str(ROOT / 'native/at1_system_menu.cpp'),

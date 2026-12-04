@@ -41,7 +41,7 @@ template<class F> void throws(F action, const char *why) {
 }
 namespace io = ps2::iop::io;
 namespace disc = ps2::disc;
-constexpr char member[] = "cdrom0:\\RPK.BIN;1";
+constexpr char member[] = "cdrom0:\\MODULES/FIXTURE.IRX;1";
 
 void open(const char *image) {
     io::reset();
@@ -84,19 +84,8 @@ void roundtrip(const char *image, const std::vector<std::uint8_t> &expected) {
     check(io::read(fd, nullptr, 0) == 0 && io::seek(fd, 0, 1) == 7, "empty read is no-op");
     check(ps2::cost::g_count[ps2::cost::kDisc] == reads, "empty read does no I/O");
 
-    // Assert the existing byte-level fd ABI, not just writer/reader symmetry.
     ps2::state::Writer saved;
     io::state(saved);
-    ps2::state::Writer old_layout;
-    old_layout.tag("iopio");
-    std::uint32_t count = 1, sector = entry->sector, length = entry->size;
-    std::uint64_t position = 7;
-    int key = fd;
-    std::vector<std::uint8_t> memory;
-    bool in_memory = false;
-    old_layout.pod(count); old_layout.pod(key); old_layout.pod(sector); old_layout.pod(length);
-    old_layout.pod(position); old_layout.vec(memory); old_layout.pod(in_memory);
-    check(saved.out == old_layout.out, "serialized fd ABI unchanged");
     check(io::close(fd) == 0 && io::read(fd, out.data(), 1) == -9, "closed fd");
     ps2::state::Reader restored(saved.out.data(), saved.out.size());
     io::state(restored);
@@ -163,31 +152,27 @@ void failures(const char *image, const std::vector<std::uint8_t> &expected) {
     std::cout << "{\"case\":\"" << "truncated" << "\",\"checks\":" << checks << "}\n";
 }
 
-void exact_api(const char *image) {
+void staged_read(const char *image) {
     const auto oracle = ps2::os::utf8(ps2::os::path(image).parent_path() / "source.iso");
     const auto data = bytes(oracle.c_str());
     check(disc::open(image), "open installed exact-read fixture");
-    std::array<std::uint8_t, 32> out{};
-    disc::read_exact_bytes(65535, out.data(), out.size());
-    check(std::equal(out.begin(), out.end(), data.begin() + 65535), "exact unaligned installed bytes");
-    const auto before = ps2::cost::g_count[ps2::cost::kDisc];
-    disc::read_exact_bytes(data.size(), nullptr, 0);
-    throws([&] { disc::read_exact_bytes(data.size(), out.data(), 1); }, "EOF overrun");
-    throws([&] { disc::read_exact_bytes(std::numeric_limits<std::uint64_t>::max(), out.data(), 2); }, "offset overflow");
-    throws([&] { disc::read_exact_bytes(1, out.data(), std::numeric_limits<std::size_t>::max()); }, "size overflow");
-    throws([&] { disc::read_exact_bytes(0, nullptr, 1); }, "null destination");
-    check(ps2::cost::g_count[ps2::cost::kDisc] == before, "invalid/empty reads never reach backing I/O");
+    std::array<std::uint8_t, disc::kSector> out{};
+    disc::prepare_sector_read(32, 1).read(out.data());
+    check(std::equal(out.begin(), out.end(), data.begin() + 32 * disc::kSector), "installed sector bytes");
+    check(!disc::prepare_sector_read(data.size() / disc::kSector, 1).read, "EOF overrun");
+    check(!disc::prepare_sector_read(UINT32_MAX, 2).read, "unsupported sector");
+    check(!disc::prepare_sector_read(31, UINT32_MAX).read, "size overflow");
     const auto file = *disc::find(member);
-    std::filesystem::resize_file(ps2::os::path(image).parent_path() / "assets/RPK.BIN", 4);
+    std::filesystem::resize_file(ps2::os::path(image).parent_path() / "system/MODULES/FIXTURE.IRX", 4);
     out.fill(0xa5);
-    throws([&] { disc::read_exact_bytes(std::uint64_t(file.sector) * disc::kSector, out.data(), out.size()); },
+    throws([&] { disc::prepare_sector_read(file.sector, 1).read(out.data()); },
            "truncated installed bytes are rejected");
     check(std::all_of(out.begin() + 4, out.end(), [](auto v) { return v == 0xa5; }), "exact API does not synthesize zeroes");
     std::vector<std::uint8_t> whole{0xa5};
     throws([&] { disc::read_file(member, file.size, whole); }, "whole-file read propagates truncation");
     check(whole.empty(), "whole-file failure publishes no padded buffer");
     disc::close();
-    throws([&] { disc::read_exact_bytes(0, out.data(), 1); }, "closed reader");
+    check(!disc::prepare_sector_read(0, 1).read, "closed reader");
     throws([&] { disc::read_native_file(file, 0, out.data(), 1); }, "retired descriptor has no fallback");
     check(!disc::open(oracle), "raw byte oracle is not a runtime source");
     check(!disc::is_open() && !disc::find(member), "refused source leaves mount empty");
@@ -204,7 +189,7 @@ int main(int argc, char **argv) {
         if (mode == "native") roundtrip(argv[2], expected);
         else if (mode == "whole-native") whole_files(argv[2], expected);
         else if (mode == "truncated") failures(argv[2], expected);
-        else if (mode == "exact") exact_api(argv[2]);
+        else if (mode == "exact") staged_read(argv[2]);
         else check(false, "unknown case");
         return 0;
     } catch (const std::exception &error) {

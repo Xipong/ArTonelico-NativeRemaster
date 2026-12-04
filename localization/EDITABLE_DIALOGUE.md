@@ -23,7 +23,7 @@
 
 ## Экспорт своего пакета
 
-Для своего `AT1RU02` или `AT1RU03` пакета запустите экспортёр из дерева SOURCE.
+Для пакета `AT1RU04` запустите экспортёр из дерева SOURCE.
 
 ```bash
 python3 tools/export_native_text_edits.py /path/to/custom.at1ru /path/to/custom.at1text

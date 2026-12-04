@@ -33,7 +33,7 @@ void native_menu_action(const at1_host_input::RoutedAction &) { throw std::runti
 void bind_sdl_battle(SDL_Window *window) {
     g_desktop.bind(window);
     g_keys.inputs[keymap::Square].push_back(keymap::kMouseLeft); // try to catch leakage even with a configured LMB binding
-/* SINKS */
+    at1_host_input::connect_desktop(g_desktop, g_keys, g_input_dispatcher);
 }
 void poll_sdl_battle() {
     SDL_Event e{};

@@ -41,13 +41,13 @@ int main() {
 
         // Text and the hit map travel with the original GS owner origin, not
         // with the desktop window or draft output resolution.
-        const auto glyph_x=ui::target_x(captured)+captured.glyphs.front().x;
+        const auto glyph_x=captured.x+captured.glyphs.front().x;
         const auto glyph_y=captured.y+captured.glyphs.front().y;
         const auto p=f.collect();
         assert(!p.root&&p.owner==Fixture::owner&&p.epoch==page::view().epoch);
         f.cpu.r[18].sd[0]+=12*16;f.cpu.r[17].sd[0]+=3*16;
         f.draw();const auto moved=f.collect();
-        assert(ui::target_x(captured)+captured.glyphs.front().x==glyph_x+12);
+        assert(captured.x+captured.glyphs.front().x==glyph_x+12);
         assert(captured.y+captured.glyphs.front().y==glyph_y+3);
         for(unsigned i=0;i<row_count;++i) {
             const auto r=p.bounds[i];assert(r[0]<r[2]&&r[1]<r[3]);

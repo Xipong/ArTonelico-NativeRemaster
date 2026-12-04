@@ -69,18 +69,8 @@ inline ::at1::hud_source::TextureSource texture(unsigned index) {
     if(index==2 || index==3)return {tex0,{}, {},at1_display_source::texture_descriptor(index).value};
     return {tex0,at1_texture_manager::image_source(address),at1_texture_manager::palette_source(address,tex0)};
 }
-inline void material(screen_source::Draw &draw,unsigned primitive,std::uint64_t color) {
-    using Values=scene_source::WorldMaterialValues;
-    draw.material.fields=Values::primitive|Values::color;
-    draw.material.primitive_value=primitive;
-    draw.material.color_value=color;
-    if(draw.textured) {
-        const auto &last=draw.vertices[draw.count-1];
-        draw.material.fields|=Values::uv;
-        draw.material.uv_value=last.u|(std::uint64_t(last.v)<<16);
-    }
-}
 inline void submit(Cpu &c,screen_source::Draw &draw) {
+    draw.material.second_context=draw.context!=0;
     draw.frame=::at1::hud_source::source_frame();
     const auto consume=screen_source::submit.load(std::memory_order_acquire);
     require(consume && consume(c,draw),"Native font draw publication failed");
@@ -136,7 +126,7 @@ inline void glyphs(Cpu &c) {
         draw.vertices[1]=vertex(x+width,y+height,z,rgba,u+392,v+408);
         (void)at1_widescreen::session().text_xyz(position(draw.vertices[0]));
         (void)at1_widescreen::session().text_xyz(position(draw.vertices[1]));
-        material(draw,0x156,rgba);submit(c,draw);
+        submit(c,draw);
     }
     c.budget-=int(count*115);
 }
@@ -186,7 +176,7 @@ inline void numbers(Cpu &c) {
             if(charge)charge(c,glyph,draw);
             at1_battle_numbers_source::place_charge_digit(c,draw);
         }
-        material(draw,0x156,rgba);submit(c,draw);
+        submit(c,draw);
     }
     c.r[23].sd[0]=std::int32_t(first+count);
     c.r[20].sd[0]=std::int32_t(count);
@@ -208,7 +198,7 @@ inline void rectangle(Cpu &c) {
     draw.vertices[1]=vertex(ld32(last),ld32(last+4),ld32(last+8),rgba);
     at1_widescreen::session().observe_text_cache_miss(c);
     at1_widescreen::session().observe_text_cache_miss(c);
-    material(draw,6,std::uint64_t(rgba)|(std::uint64_t(fp::kOne)<<32));submit(c,draw);
+    submit(c,draw);
 }
 
 inline void bar(Cpu &c) {
@@ -227,6 +217,6 @@ inline void bar(Cpu &c) {
     (void)at1_widescreen::session().party_bar_xyz(c,position(draw.vertices[1]));
     at1_widescreen::session().hud_bar_draw(c,draw);
     at1_battle_hud::record_party_bar(c,draw);
-    material(draw,0x46,rgba);submit(c,draw);
+    submit(c,draw);
 }
 } // namespace ps2::at1_font_source

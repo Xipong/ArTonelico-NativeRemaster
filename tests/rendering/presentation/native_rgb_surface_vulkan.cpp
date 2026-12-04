@@ -1,5 +1,5 @@
 #include "native_surface_resample.hpp"
-#include <at1/hal.h>
+#include <at1/vulkan.h>
 #include <array>
 #include <atomic>
 #include <bit>
@@ -13,65 +13,66 @@ namespace hw=ps2::renderer::gpu::hw;
 namespace {
 constexpr unsigned width=8,height=4,pitch=256,plane=pitch*height;
 struct Context {
-    At1HalInstance instance=at1HalCreateInstance(nullptr);
+    At1VkInstance instance=at1VkCreateInstance(nullptr);
 
-    At1HalDevice device{};
+    At1VkDevice device{};
     std::atomic_uint errors{};
     Context() {
         assert(instance);
 
-        auto descriptor=AT1_HAL_DEVICE_DESCRIPTOR_INIT;
+        auto descriptor=AT1_VK_DEVICE_DESCRIPTOR_INIT;
         descriptor.uncapturedErrorCallbackInfo.userdata1=&errors;
-        descriptor.uncapturedErrorCallbackInfo.callback=[](At1HalDevice ,At1HalErrorType,At1HalStringView text,void *owner) {
+        descriptor.uncapturedErrorCallbackInfo.callback=[](At1VkDevice ,At1VkErrorType,At1VkStringView text,void *owner) {
             ++*static_cast<std::atomic_uint *>(owner);std::cerr.write(text.data,text.length)<<'\n';
         };
-        device=at1HalCreateDevice(instance,&descriptor);assert(device);
+        device=at1VkCreateDevice(instance,&descriptor);assert(device);
     }
     ~Context() {
-        at1HalDevicePoll(device,true,nullptr);assert(!errors);
-        at1HalDeviceRelease(device);
-        at1HalInstanceRelease(instance);
+        at1VkDevicePoll(device,true,nullptr);assert(!errors);
+        at1VkDeviceRelease(device);
+        at1VkInstanceRelease(instance);
     }
 };
 struct Target {
-    std::array<At1HalTexture,3> textures{};
-    std::array<At1HalTextureView,3> views{};
-    explicit Target(At1HalDevice device) {
-        constexpr std::array formats{At1HalTextureFormat_RGBA8Unorm,At1HalTextureFormat_R32Uint,At1HalTextureFormat_Depth32Float};
-        auto descriptor=AT1_HAL_TEXTURE_DESCRIPTOR_INIT;descriptor.size={width,height,1};
-        descriptor.usage=At1HalTextureUsage_RenderAttachment|At1HalTextureUsage_CopySrc|At1HalTextureUsage_TextureBinding;
+    std::array<At1VkTexture,3> textures{};
+    std::array<At1VkTexture,3> views{};
+    explicit Target(At1VkDevice device) {
+        constexpr std::array formats{At1VkTextureFormat_RGBA8Unorm,At1VkTextureFormat_R32Uint,At1VkTextureFormat_Depth32Float};
+        auto descriptor=AT1_VK_TEXTURE_DESCRIPTOR_INIT;descriptor.size={width,height,1};
         for(unsigned i=0;i<3;++i) {
-            descriptor.format=formats[i];textures[i]=at1HalDeviceCreateTexture(device,&descriptor);assert(textures[i]);
-            views[i]=at1HalTextureCreateView(textures[i],nullptr);assert(views[i]);
+            descriptor.usage=(i==2 ? At1VkTextureUsage_DepthStencilAttachment : At1VkTextureUsage_ColorAttachment) |
+                At1VkTextureUsage_CopySrc|At1VkTextureUsage_TextureBinding;
+            descriptor.format=formats[i];textures[i]=at1VkDeviceCreateTexture(device,&descriptor);assert(textures[i]);
+            views[i]=at1VkTextureAddRef(textures[i]);assert(views[i]);
         }
     }
     ~Target() {
-        for(auto view:views)at1HalTextureViewRelease(view);
-        for(auto texture:textures)at1HalTextureRelease(texture);
+        for(auto view:views)at1VkTextureRelease(view);
+        for(auto texture:textures)at1VkTextureRelease(texture);
     }
     hw::SurfaceResampler::Attachments attachments() const {return {views[0],views[1],views[2]};}
 };
 using Pixels=std::array<std::array<std::uint32_t,width*height>,3>;
 struct Readback {
-    At1HalBuffer buffer{};
-    explicit Readback(Context &context,const Target &target,At1HalEncoder encoder) {
-        auto descriptor=AT1_HAL_BUFFER_DESCRIPTOR_INIT;
-        descriptor.size=3*plane;descriptor.usage=At1HalBufferUsage_CopyDst;descriptor.memory=At1HalMemory_Readback;
-        buffer=at1HalDeviceCreateBuffer(context.device,&descriptor);assert(buffer);
-        auto from=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;
-        auto to=AT1_HAL_TEXEL_COPY_BUFFER_INFO_INIT;
+    At1VkBuffer buffer{};
+    explicit Readback(Context &context,const Target &target,At1VkEncoder encoder) {
+        auto descriptor=AT1_VK_BUFFER_DESCRIPTOR_INIT;
+        descriptor.size=3*plane;descriptor.usage=At1VkBufferUsage_CopyDst;descriptor.memory=At1VkMemory_Readback;
+        buffer=at1VkDeviceCreateBuffer(context.device,&descriptor);assert(buffer);
+        auto from=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;
+        auto to=AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT;
         to.buffer=buffer;to.layout.bytesPerRow=pitch;to.layout.rowsPerImage=height;
-        constexpr At1HalExtent3D size{width,height,1};
+        constexpr At1VkExtent3D size{width,height,1};
         for(unsigned i=0;i<3;++i) {
-            from.texture=target.textures[i];from.aspect=i==2?At1HalTextureAspect_DepthOnly:At1HalTextureAspect_All;
-            to.layout.offset=i*plane;at1HalEncoderCopyTextureToBuffer(encoder,&from,&to,&size);
+            from.texture=target.textures[i];from.aspect=i==2?At1VkTextureAspect_DepthOnly:At1VkTextureAspect_All;
+            to.layout.offset=i*plane;at1VkEncoderCopyTextureToBuffer(encoder,&from,&to,&size);
         }
     }
-    ~Readback(){at1HalBufferRelease(buffer);}
-    Pixels pixels(Context &context,At1HalSubmissionIndex producing) {
-        at1HalDevicePoll(context.device,true,&producing);
-        assert(!context.errors && at1HalBufferInvalidate(buffer,0,3*plane));
-        const auto *bytes=static_cast<const std::byte *>(at1HalBufferHostPointer(buffer));assert(bytes);
+    ~Readback(){at1VkBufferRelease(buffer);}
+    Pixels pixels(Context &context,At1VkSubmissionIndex producing) {
+        at1VkDevicePoll(context.device,true,&producing);
+        assert(!context.errors && at1VkBufferInvalidate(buffer,0,3*plane));
+        const auto *bytes=static_cast<const std::byte *>(at1VkBufferHostPointer(buffer));assert(bytes);
         Pixels output;
         for(unsigned i=0;i<3;++i)for(unsigned y=0;y<height;++y)
             std::memcpy(output[i].data()+y*width,bytes+i*plane+y*pitch,width*4);
@@ -91,7 +92,7 @@ int main() {
         before[1][i]=0xf0000010u+i;
         before[2][i]=std::bit_cast<std::uint32_t>(i%2?.25f:.75f);
     }
-    const auto encoder=at1HalBeginEncoding(context.device);assert(encoder);
+    const auto encoder=at1VkBeginEncoding(context.device);assert(encoder);
     for(const auto *target:{&centered,&full,&surround,&fading})
         surfaces.restore(context.device,encoder,target->attachments(),width,height,before[0],before[1],before[2]);
     auto fine=before[0];
@@ -117,9 +118,9 @@ int main() {
     Readback centered_read(context,centered,encoder),full_read(context,full,encoder);
     Readback surround_read(context,surround,encoder);
     Readback fading_read(context,fading,encoder);
-    const auto command=at1HalEncoderFinish(encoder);assert(command);
-    const auto producing=at1HalSubmit(context.device,1,&command);assert(producing);
-    at1HalCommandBufferRelease(command);at1HalEncoderRelease(encoder);
+    const auto command=at1VkEncoderFinish(encoder);assert(command);
+    const auto producing=at1VkSubmit(context.device,1,&command);assert(producing);
+    at1VkCommandBufferRelease(command);at1VkEncoderRelease(encoder);
     const auto a=centered_read.pixels(context,producing);
     const auto b=full_read.pixels(context,producing);
     const auto c=surround_read.pixels(context,producing);

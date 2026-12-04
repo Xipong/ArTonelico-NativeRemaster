@@ -24,7 +24,7 @@ def run_cpu(tmp_path, fixture):
         '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-pthread',
         '-I', RUNTIME / 'engine/include', '-I', RUNTIME / 'runtime/include',
         '-I', RUNTIME / 'host',
-        '-I', ROOT / 'native', '-I', ROOT / 'native/hal/include', '-I', gs, '-I', gs.parent,
+        '-I', ROOT / 'native', '-I', ROOT / 'upstream/runtime/engine/vulkan/include', '-I', gs, '-I', gs.parent,
         ROOT / f'tests/{fixture}.cpp', gs / 'queue.cpp', '-o', out,
     ], check=True, timeout=45)
     subprocess.run([out], check=True, timeout=20)

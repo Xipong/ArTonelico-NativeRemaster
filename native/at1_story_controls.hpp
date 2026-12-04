@@ -21,17 +21,11 @@ struct Token {
     std::uint32_t descriptor{};    // image: exact source-bound native descriptor
     explicit operator bool() const noexcept { return consumed != 0; }
 };
-// V1/V2 admit only existing CR/colors. V3 story grammar additionally admits
-// IM00/02/03/22/23, VB15, CS30, SC25/30/50 and 1X; no arbitrary ASCII/scales.
-// Internal version 4 is ONLY the checked ELF-UI copy bridge, not an AT1RU wire
-// version: CR/colors, IM00/03/04/07/08/09 and SPxx (uppercase hexadecimal).
-// SP advances X in native fixed units, without ordinary/column/scale changes.
-// Field-pickup grammar is selected only after the formatter/actor/copy
-// origin handshake and is not a story or direct-UI package version.
-inline constexpr unsigned kFieldPickupGrammar=5;
+// Dialogue, interface elements and field pickup labels use distinct control sets.
+enum class Grammar : std::uint8_t { dialogue, interface_text, field_pickup };
 // offset is a token boundary, span may include a final NUL; never reads past it.
 Token parse(std::span<const std::uint8_t> bytes, std::size_t offset = 0,
-            unsigned version = 2) noexcept;
+            Grammar grammar = Grammar::dialogue) noexcept;
 
 enum class AlternateFontKind : std::uint8_t { unsupported, font0, font1, separator };
 struct AlternateFontToken {

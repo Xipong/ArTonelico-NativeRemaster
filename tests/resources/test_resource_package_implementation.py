@@ -73,7 +73,7 @@ int main(int argc,char**argv) {
         std::string error;
         for(bool owned:{false,true}) {
             auto data=bytes;
-            assert((owned?p.load_owned(std::move(data),error,c.binding):p.load(data,error,c.binding))==c.accepted);
+            assert((owned?p.load(std::move(data),error,c.binding):p.load(data,error,c.binding))==c.accepted);
             assert(p.ready()==c.accepted);
             if(!c.accepted) {
                 assert(!error.empty() && p.assets().empty() && p.digest().empty());

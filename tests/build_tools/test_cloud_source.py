@@ -1,6 +1,5 @@
 """Contributor hygiene fixtures; no retail data or local machine paths."""
 from pathlib import Path
-import subprocess
 import sys
 import zipfile
 
@@ -10,27 +9,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'tools'))
 import cloud_source as cloud
 
 
-def test_maintainer_paths_removed_without_touching_runtime(tmp_path):
-    subprocess.run(['git', 'init', '-q', tmp_path], check=True)
-    runtime = tmp_path / 'upstream/runtime'
-    runtime.mkdir(parents=True)
-    (runtime / 'build.txt').write_bytes(b'source\r\n')
-    doc = tmp_path / 'README.md'
-    home = b'/ho' + b'me/reviewer/'
-    profile = b'/mnt/c/' + b'Users/reviewer/'
-    doc.write_bytes(home + b'agent-work-main/tools\r\n' + profile + b'Desktop\r\n')
-    private = tmp_path / cloud.HANDOFF
-    private.parent.mkdir()
-    private.write_text('diagnostics never copied\n')
-    subprocess.run(['git', '-C', tmp_path, 'add', '.'], check=True)
-    cloud.stage_maintainer_paths(tmp_path)
-    assert doc.read_bytes() == b'/opt/at1-workspace/tools\r\n/opt/at1-windows-profile/Desktop\r\n'
-    assert (runtime / 'build.txt').read_bytes() == b'source\r\n'
-    assert not private.exists()
-
-
 @pytest.mark.parametrize(('name', 'data'), [
-    (cloud.HANDOFF, b'not a source fixture'),
     ('tests/generated.dds', b'not real art'),
     ('docs/snapshots/renamed.txt', b'not a real capture'),
     ('notes.md', b'/ho' + b'me/reviewer/Downloads/private.dat'),
@@ -62,8 +41,15 @@ def test_contributor_guard_accepts_synthetic_config_and_platform_example(tmp_pat
     cloud.check_members(archive)
 
 
-def test_contributor_checkout_keeps_scoped_docs_and_only_caption_inputs(tmp_path):
-    subprocess.run(['git', 'init', '-q', tmp_path], check=True)
+def test_contributor_checkout_reads_exact_remote_revision_from_shallow_clone(tmp_path):
+    repo = tmp_path / 'repository'
+    contributor = tmp_path / 'contributor'
+    export = tmp_path / 'export'
+    cloud.git('init', '-q', repo, cwd=tmp_path)
+    cloud.git('config', 'user.name', 'Fixture', cwd=repo)
+    cloud.git('config', 'user.email', 'fixture@example.invalid', cwd=repo)
+    cloud.git('commit', '--allow-empty', '-qm', 'Base', cwd=repo)
+    cloud.git('clone', '-q', '--depth=1', repo.as_uri(), contributor, cwd=tmp_path)
     source = (
         '.github/AGENTS.md',
         'game-data/AGENTS.md',
@@ -81,13 +67,14 @@ def test_contributor_checkout_keeps_scoped_docs_and_only_caption_inputs(tmp_path
         'localization/ru-opening/typeface/unreviewed.ttf',
     )
     for name in (*source, *excluded):
-        path = tmp_path / name
+        path = repo / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text('fixture\n')
-    subprocess.run(['git', '-C', tmp_path, 'add', '.'], check=True)
-    subprocess.run(['git', '-C', tmp_path, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
-                    'commit', '-qm', 'Fixture'], check=True)
-    subprocess.run(['git', '-C', tmp_path, 'sparse-checkout', 'set', '--no-cone', '--stdin'],
-                   input=cloud.SOURCE_CHECKOUT, check=True)
-    assert all((tmp_path / name).is_file() for name in source)
-    assert not any((tmp_path / name).exists() for name in excluded)
+    cloud.git('add', '.', cwd=repo)
+    cloud.git('commit', '-qm', 'Reviewed tree', cwd=repo)
+    revision = cloud.git('rev-parse', 'HEAD', cwd=repo).decode().strip()
+    cloud.git('fetch', '-q', '--depth=1', 'origin', 'HEAD:refs/remotes/origin/reviewed', cwd=contributor)
+    cloud.checkout_source(contributor, revision, export)
+    assert cloud.git('rev-parse', 'HEAD', cwd=export).decode().strip() == revision
+    assert all((export / name).read_text() == 'fixture\n' for name in source)
+    assert not any((export / name).exists() for name in excluded)

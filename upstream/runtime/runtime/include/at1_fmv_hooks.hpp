@@ -2,7 +2,6 @@
 
 #include "at1_fmv_frame.hpp"
 #include "at1_tim2_transfer.hpp"
-#include "source_memory_revision.hpp"
 
 #include <algorithm>
 #include <bit>
@@ -16,41 +15,12 @@ namespace ps2::renderer::at1_fmv {
 // players. No graphics allocation or IMAGE packet identifies the resource.
 inline constexpr unsigned image_descriptor=0xadeae0+6*320;
 
-// The runtime applies a previously admitted subtitle track to the owned
-// decoded value. It never selects a different movie or reads a video file here.
-void decorate_native_frame(Frame &frame);
-
-inline void require_native_source() {
-    constexpr auto proof=source_memory_revision::Proof::movie_source;
-    struct Code {unsigned begin,end,hash;};
-    constexpr Code codes[]{
-        {0x14cc18,0x14d5d8,0x3b1014f3},
-        {0x109f70,0x10a064,0x89eeeb51},
-        {0x10d288,0x10d3b4,0xaa57f488},
-        {0x182cb8,0x182e68,0x6ee711f3},
-    };
-    static_assert([=] {
-        for(const auto &code:codes) {
-            if(!source_memory_revision::covers_code(proof,code.begin,code.end-code.begin))return false;
-        }
-        return true;
-    }());
-    static source_memory_revision::CachedCheck check;
-    if(!check.matches(source_memory_revision::revision(PS2_RAM,proof),[&] {
-        for(const auto &code:codes) {
-            unsigned hash=2166136261u;
-            for(unsigned i=code.begin;i<code.end;++i)hash=(hash^PS2_RAM[i])*16777619u;
-            if(hash!=code.hash)return false;
-        }
-        return true;
-    }))throw std::runtime_error("Native movie image source changed");
-}
+const subtitles::Movie *active_subtitles(unsigned record, unsigned picture, unsigned rate) noexcept;
 
 namespace native {
 struct Image {
     const Cpu *cpu{};
     unsigned loop{},object{};
-    Frame frame{};
     std::vector<std::uint32_t> pixels;
 };
 inline thread_local Image image;
@@ -70,7 +40,6 @@ inline void retire(Cpu &c) {
 // address into TEX0. Keep only the material's declared extent and format.
 // Descriptor 6 is native-owned until the next complete movie publication.
 inline void initialize_native_descriptor(Cpu &c) {
-    require_native_source();
     const auto loop=source::physical(c.r[30].w[0]);
     const auto height=c.r[21].w[0],display=source::physical(c.r[20].w[0]);
     if(!native::span(loop,208) || display!=0xade9c0 || !height || height>2048)
@@ -98,7 +67,6 @@ inline void initialize_native_descriptor(Cpu &c) {
 // resource table; no transient C++ flag is required.
 inline bool prepare_record_sprite(Cpu &c) {
     if(c.r[31].w[0]!=0x14d554)return false;
-    require_native_source();
     const auto loop=source::physical(c.r[30].w[0]),record=source::physical(c.r[17].w[0]);
     const auto width=c.r[22].w[0];
     // 111844 has saved the caller's column index in its own prologue.
@@ -121,7 +89,6 @@ inline bool prepare_record_sprite(Cpu &c) {
 // the first column. Copy the complete current decoder result once. The
 // decoder may reuse that RAM immediately after this owner returns.
 inline void begin_native(Cpu &c) {
-    require_native_source();
     auto &out=native::image;
     const auto loop=source::physical(c.r[30].w[0]),object=source::physical(c.r[19].w[0]);
     const auto width=c.r[22].w[0],source_height=c.r[18].w[0],transfer_height=c.r[21].w[0];
@@ -145,28 +112,33 @@ inline void begin_native(Cpu &c) {
         throw std::runtime_error("Invalid native movie image extent");
     if(out.cpu!=&c || out.loop!=loop || out.object!=object)native::retire(c);
     out.cpu=&c;out.loop=loop;out.object=object;
-    out.frame.pixels.resize(std::size_t(width)*height);
-    for(unsigned column=0;column<width/16;++column)
-        for(unsigned y=0;y<height;++y)
-            std::memcpy(out.frame.pixels.data()+std::size_t(y)*width+column*16,
-                        PS2_RAM+decoded+(std::size_t(column)*source_height+y)*64,64);
-    out.frame.record=0;out.frame.subtitle_track=nullptr;
-    out.frame.object=object;out.frame.picture=ld32(object+200);
-    out.frame.source_rate=ld32(object+88);
-    out.frame.source_picture=subtitles::source_picture(ld32(object+112),out.frame.source_rate);
-    if(const auto *movie=source::supported_movie({PS2_RAM,kRamSize},loop,object,ld32(loop+192));movie &&
-       width==movie->geometry.decoded_width() && height==movie->geometry.decoded_height()) {
-        out.frame.record=movie->record;
-        decorate_native_frame(out.frame);
-    }
-    if(!width)return;
+    if (!width) return;
+    const auto rate=ld32(object+88);
+    const auto picture=subtitles::source_picture(ld32(object+112),rate);
+    const auto *movie=source::supported_movie({PS2_RAM,kRamSize},loop,object,ld32(loop+192));
+    const subtitles::Movie *track=nullptr;
+    if (movie && width==movie->geometry.decoded_width() && height==movie->geometry.decoded_height())
+        track=active_subtitles(movie->record,picture,rate);
+
+    // Decode directly into the sampled image. An active subtitle needs a
+    // compact picture during composition, which fits in the same allocation.
+    const auto stride=track ? width : view_width;
     out.pixels.resize(std::size_t(view_width)*view_height);
-    for(unsigned y=0;y<view_height;++y) {
-        const auto *source=out.frame.pixels.data()+std::size_t(std::min(y,height-1))*width;
-        auto *target=out.pixels.data()+std::size_t(y)*view_width;
-        std::copy_n(source,width,target);
-        std::fill(target+width,target+view_width,source[width-1]);
+    for (unsigned column=0;column<width/16;++column)
+        for (unsigned y=0;y<height;++y)
+            std::memcpy(out.pixels.data()+std::size_t(y)*stride+column*16,
+                        PS2_RAM+decoded+(std::size_t(column)*source_height+y)*64,64);
+    if (track)
+        subtitles::apply(*track,movie->record,picture,rate,width,height,
+                         std::span(out.pixels).first(std::size_t(width)*height),movie->card_outline);
+    for (unsigned y=height;y-- > 0;) {
+        auto *row=out.pixels.data()+std::size_t(y)*view_width;
+        if (track) std::memmove(row,out.pixels.data()+std::size_t(y)*width,width*sizeof(*row));
+        std::fill(row+width,row+view_width,row[width-1]);
     }
+    const auto *last=out.pixels.data()+std::size_t(height-1)*view_width;
+    for (unsigned y=height;y<view_height;++y)
+        std::copy_n(last,view_width,out.pixels.data()+std::size_t(y)*view_width);
     const at1_tim2_transfer::Upload value{{image_descriptor,0,0},view_width,view_height,0,
         {reinterpret_cast<const std::uint8_t *>(out.pixels.data()),out.pixels.size()*4}};
     if(!at1_tim2_transfer::publish(c,ld32(loop+16),value))
@@ -178,7 +150,6 @@ inline void begin_native(Cpu &c) {
 // RGBA, subtexel phase, vertical sampling and submission order; translate only
 // the horizontal texture coordinates into the owned complete decoded image.
 inline void bind_native_column(Cpu &c) {
-    require_native_source();
     // The continuation uses only source registers/RAM and the published
     // resource. A restored CPU can resume between columns without retaining
     // an unserialized C++ capture scope.
@@ -196,18 +167,6 @@ inline void bind_native_column(Cpu &c) {
         throw std::runtime_error("Native movie descriptor lost its source geometry");
     st32(descriptor+16,ld32(descriptor+16)+column*256);
     st32(descriptor+48,ld32(descriptor+48)+column*256);
-}
-
-inline void end_native(Cpu &c) {
-    const auto width=c.r[22].w[0];
-    if(!native::span(source::physical(c.r[30].w[0]),208) || width>=2048 ||
-       (width&15u) || c.r[17].w[0]!=width/16)
-        throw std::runtime_error("Native movie completion lost its source owner");
-    // The movie owner, unlike its retired scratch allocation, spans decoded
-    // frames. Keeping this one resource lets an unchanged picture retain its
-    // native revision. New values and global descriptor reset revoke it while
-    // already queued draws continue to own their immutable leases.
-    native::image.frame.pixels.clear();
 }
 
 } // namespace ps2::renderer::at1_fmv

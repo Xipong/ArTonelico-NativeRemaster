@@ -4,8 +4,8 @@
 #include <memory>
 #include <string_view>
 namespace ps2::iop::native_music {
-class PcmSource;
-std::shared_ptr<PcmSource> game_lossless_source();
+class LosslessMusicCatalog;
+std::shared_ptr<const LosslessMusicCatalog> game_lossless_source();
 // Call only while EE execution is stopped. Explicit opt-in manifest. Registers
 // a source provider, not another player/device/SIF server. Failure disables it.
 // Archive playback pins the selected catalog and validates it against the cue.

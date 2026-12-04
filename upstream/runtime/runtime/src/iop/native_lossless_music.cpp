@@ -63,7 +63,7 @@ std::size_t LosslessMusicCatalog::active_reader_count() const {return impl_->ope
 std::optional<TrackDescription> LosslessMusicCatalog::describe(TrackKey track) const {
     const auto it=impl_->sources.find(key(track));
     if(it==impl_->sources.end()) return std::nullopt;
-    // add() admits precisely this PCM format. Return a value so future clear or
+    // add() admits precisely this PCM format. Return a value so a subsequent
     // manifest reload cannot invalidate a caller's metadata snapshot.
     return TrackDescription{48000,2,it->second.playback_frames,it->second.loop,static_cast<std::uint16_t>(it->second.source_bits)};
 }
@@ -73,13 +73,8 @@ std::vector<TrackEntry> LosslessMusicCatalog::tracks() const {
         {48000,2,s.playback_frames,s.loop,static_cast<std::uint16_t>(s.source_bits)}});
     return result;
 }
-void LosslessMusicCatalog::clear() {
-    if(revision_==std::numeric_limits<std::uint64_t>::max())
-        throw std::overflow_error("lossless catalog revision exhausted");
-    impl_->sources.clear();++revision_;
-}
 bool LosslessMusicCatalog::add(TrackKey track,const std::filesystem::path& path,std::optional<FrameLoop> loop,std::optional<SourceWindow> window) {
-    if(revision_==std::numeric_limits<std::uint64_t>::max()||impl_->sources.contains(key(track))) return false;
+    if(impl_->sources.contains(key(track))) return false;
     Source s; s.file.open(path,std::ios::binary|std::ios::ate);
     if(!s.file) return false;
     auto size=s.file.tellg(); if(size<12) return false;
@@ -102,7 +97,7 @@ bool LosslessMusicCatalog::add(TrackKey track,const std::filesystem::path& path,
         std::array<drflac_int16,2> first{};
         if(!s.read_flac(0,first.data(),1)||!drflac_seek_to_pcm_frame(s.flac.get(),0))return false;
         s.is_flac=true;s.loop=loop;if(!s.remember(path))return false;
-        impl_->sources.emplace(key(track),std::move(s));++revision_;return true;
+        impl_->sources.emplace(key(track),std::move(s));return true;
     }
     if(!tag(b.data(),"RIFF")||!tag(b.data()+8,"WAVE")) return false;
     const std::uint64_t end=std::uint64_t(le32(b.data()+4))+8;
@@ -137,7 +132,7 @@ bool LosslessMusicCatalog::add(TrackKey track,const std::filesystem::path& path,
     if(!fmt||!data||data_bytes%s.frame_bytes()) return false;
     s.frames=data_bytes/s.frame_bytes();
     if(!s.select_window(window,loop))return false;
-    s.loop=loop;if(!s.remember(path))return false;impl_->sources.emplace(key(track),std::move(s));++revision_;return true;
+    s.loop=loop;if(!s.remember(path))return false;impl_->sources.emplace(key(track),std::move(s));return true;
 }
 #include "native_lossless_manifest.inc"
 bool LosslessMusicCatalog::verify_pcm(TrackKey track,std::uint64_t *verified) {
@@ -157,7 +152,7 @@ bool LosslessMusicCatalog::verify_pcm(TrackKey track,std::uint64_t *verified) {
     }
     return true;
 }
-bool LosslessMusicCatalog::replace(TrackKey track,std::uint64_t offset,std::span<std::int16_t> left,std::span<std::int16_t> right) {
+bool LosslessMusicCatalog::replace(TrackKey track,std::uint64_t offset,std::span<std::int16_t> left,std::span<std::int16_t> right) const {
     if(left.size()!=right.size()||left.empty()||left.size()>max_block_frames) return false;
     // Reject any overlap, including partially overlapping planar destinations.
     const auto l=reinterpret_cast<std::uintptr_t>(left.data()),r=reinterpret_cast<std::uintptr_t>(right.data());

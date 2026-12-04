@@ -2,7 +2,7 @@
 
 // Native diagnostics only: copy the acquired drawable after the last render
 // pass, then publish only if this very image was accepted by SurfacePresent.
-#include <at1/hal.h>
+#include <at1/vulkan.h>
 #include "ps2/os.hpp"
 #include <algorithm>
 #include <array>
@@ -41,7 +41,7 @@ struct Request {
 class Capture {
 public:
     // Surface setup, after the prior presentation worker has drained.
-    void configure(At1HalTextureUsage usages, At1HalTextureFormat format) {
+    void configure(At1VkTextureUsage usages, At1VkTextureFormat format) {
         copy_src_ = false;
         scene_name_ = nullptr;
         request_ = {};
@@ -54,7 +54,7 @@ public:
             std::fprintf(stderr, "[present-capture] disabled: need an existing PS2_PRESENT_CAPTURE_DIR and 1..64 comma-separated positive PS2_PRESENT_CAPTURE_FRAMES\n");
             return;
         }
-        if (!(usages & At1HalTextureUsage_CopySrc) || !rgba8(format)) {
+        if (!(usages & At1VkTextureUsage_CopySrc) || !rgba8(format)) {
             std::fprintf(stderr, "[present-capture] disabled: this native surface lacks CopySrc or an 8-bit RGBA/BGRA format; no raw substitute\n");
             return;
         }
@@ -70,7 +70,7 @@ public:
         copy_src_=true;
     }
 
-    At1HalTextureUsage extra_usage() const { return copy_src_ ? At1HalTextureUsage_CopySrc : At1HalTextureUsage_None; }
+    At1VkTextureUsage extra_usage() const { return copy_src_ ? At1VkTextureUsage_CopySrc : At1VkTextureUsage_None; }
     bool armed() const { return copy_src_ && !request_.frames.empty(); }
     bool pending() const { return buffer_ != nullptr; }
     bool requested(std::uint64_t frame) const {
@@ -101,14 +101,14 @@ public:
 
     // Called after the scene and overlay pass. The producer and present owner
     // are serialized by the same post::drain() that guards the acquired image.
-    void encode(At1HalDevice device, At1HalEncoder encoder, At1HalTexture texture,
+    void encode(At1VkDevice device, At1VkEncoder encoder, At1VkTexture texture,
                 std::uint64_t source_frame, const std::uint32_t (&blit)[8], std::uint64_t max_buffer_size) {
         if (!texture || !requested(source_frame) || pending()) return;
-        const auto width = at1HalTextureGetWidth(texture), height = at1HalTextureGetHeight(texture);
+        const auto width = at1VkTextureGetWidth(texture), height = at1VkTextureGetHeight(texture);
         constexpr std::uint64_t max_bytes = 128ull << 20;
         const auto stride = (std::uint64_t{width} * 4 + 255) & ~std::uint64_t{255};
-        const auto format = at1HalTextureGetFormat(texture);
-        if (!width || !height || !rgba8(format) || !(at1HalTextureGetUsage(texture) & At1HalTextureUsage_CopySrc) ||
+        const auto format = at1VkTextureGetFormat(texture);
+        if (!width || !height || !rgba8(format) || !(at1VkTextureGetUsage(texture) & At1VkTextureUsage_CopySrc) ||
             blit[5] > width || blit[6] > height || stride > std::min(max_bytes, max_buffer_size) / height) {
             if (!scene_name_) std::fprintf(stderr, "[present-capture] frame %llu: unsupported acquired drawable extent, usage, format or buffer limit\n",
                          static_cast<unsigned long long>(source_frame));
@@ -121,34 +121,34 @@ public:
         stride_ = static_cast<std::uint32_t>(stride);
         format_ = format;
         std::copy_n(blit, 8, blit_.begin());
-        auto bd = AT1_HAL_BUFFER_DESCRIPTOR_INIT;
+        auto bd = AT1_VK_BUFFER_DESCRIPTOR_INIT;
         bd.size = size();
-        bd.usage = At1HalBufferUsage_CopyDst;
-        bd.memory = At1HalMemory_Readback;
-        buffer_ = at1HalDeviceCreateBuffer(device, &bd);
+        bd.usage = At1VkBufferUsage_CopyDst;
+        bd.memory = At1VkMemory_Readback;
+        buffer_ = at1VkDeviceCreateBuffer(device, &bd);
         if (!buffer_) {
             if (!scene_name_) std::fprintf(stderr, "[present-capture] frame %llu: cannot allocate readback buffer\n", static_cast<unsigned long long>(frame_));
             retire(frame_);
             return;
         }
-        auto from = AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;
+        auto from = AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;
         from.texture = texture;
-        auto to = AT1_HAL_TEXEL_COPY_BUFFER_INFO_INIT;
+        auto to = AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT;
         to.buffer = buffer_;
         to.layout.bytesPerRow = stride_;
         to.layout.rowsPerImage = height_;
-        const At1HalExtent3D extent{width_, height_, 1};
-        at1HalEncoderCopyTextureToBuffer(encoder, &from, &to, &extent);
+        const At1VkExtent3D extent{width_, height_, 1};
+        at1VkEncoderCopyTextureToBuffer(encoder, &from, &to, &extent);
     }
 
-    bool complete(At1HalDevice device, At1HalSubmissionIndex submission, bool presented) {
+    bool complete(At1VkDevice device, At1VkSubmissionIndex submission, bool presented) {
         if (!buffer_) return false;
         bool saved = false;
         if (presented) {
             // The producer passes the fence of the command containing this copy.
-            if (submission && at1HalDevicePoll(device, true, &submission) &&
-                at1HalBufferInvalidate(buffer_, 0, size())) {
-                const auto *pixels = static_cast<const std::uint8_t *>(at1HalBufferHostPointer(buffer_));
+            if (submission && at1VkDevicePoll(device, true, &submission) &&
+                at1VkBufferInvalidate(buffer_, 0, size())) {
+                const auto *pixels = static_cast<const std::uint8_t *>(at1VkBufferHostPointer(buffer_));
                 saved = write(pixels);
             }
             if (!scene_name_) std::fprintf(stderr, "[present-capture] frame %llu: %s (%ux%u drawable, %ux%u source)\n",
@@ -158,17 +158,17 @@ public:
         } else if (!scene_name_) {
             std::fprintf(stderr, "[present-capture] frame %llu: native present rejected; nothing saved\n", static_cast<unsigned long long>(frame_));
         }
-        at1HalBufferRelease(buffer_);
+        at1VkBufferRelease(buffer_);
         buffer_ = nullptr;
         return saved;
     }
 
 private:
-    static bool bgra8(At1HalTextureFormat format) {
-        return format == At1HalTextureFormat_BGRA8Unorm || format == At1HalTextureFormat_BGRA8UnormSrgb;
+    static bool bgra8(At1VkTextureFormat format) {
+        return format == At1VkTextureFormat_BGRA8Unorm || format == At1VkTextureFormat_BGRA8UnormSrgb;
     }
-    static bool rgba8(At1HalTextureFormat format) {
-        return bgra8(format) || format == At1HalTextureFormat_RGBA8Unorm || format == At1HalTextureFormat_RGBA8UnormSrgb;
+    static bool rgba8(At1VkTextureFormat format) {
+        return bgra8(format) || format == At1VkTextureFormat_RGBA8Unorm || format == At1VkTextureFormat_RGBA8UnormSrgb;
     }
     std::size_t size() const { return static_cast<std::size_t>(stride_) * height_; }
     void retire(std::uint64_t frame) {
@@ -204,11 +204,11 @@ private:
     Request request_;
     const char *scene_name_{}; // fixed lifetime name for an exact retained texture
     bool copy_src_ = false;
-    At1HalBuffer buffer_ = nullptr;
+    At1VkBuffer buffer_ = nullptr;
     std::uint64_t frame_ = 0;
     std::uint64_t last_source_ = 0;
     std::uint32_t width_ = 0, height_ = 0, stride_ = 0;
-    At1HalTextureFormat format_ = At1HalTextureFormat_Undefined;
+    At1VkTextureFormat format_ = At1VkTextureFormat_Undefined;
     std::array<std::uint32_t, 8> blit_{};
 };
 

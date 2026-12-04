@@ -164,8 +164,6 @@ inline bool valid_source_paint(const Canvas &c) {
     return !c.glyph_mode && p.opacity && p.opacity<=128 &&
         p.x0>=0 && p.y0>=0 && p.x0<p.x1 && p.y0<p.y1 && p.x1<=2048*16 && p.y1<=2048*16;
 }
-inline int target_x(const Canvas &c) { return c.x; }
-inline unsigned target_width(const Canvas &c) { return c.width; }
 // Dialogue ink can cover the complete authored source area. The PC settings
 // page keeps its own layout; it does not bound other canvas producers.
 inline constexpr unsigned max_canvas_width = ui_coordinates::source::width;
@@ -195,6 +193,29 @@ inline bool valid(const Canvas &c) {
         (c.ink ? valid_outline(c) : c.glyph_mode ? valid_glyphs(c) : !c.ink_layers.empty() ? valid_ink(c) :
             (c.glyphs.empty() && c.rgba.size() == std::size_t(c.width) * c.height * c.raster_scale * c.raster_scale));
 }
+// Native UI writes color only. Its target names one allocated image, its
+// logical extent, the inclusive clipping rectangle and the alpha write policy.
+struct CanvasTarget {
+    std::uint64_t color_resource{};
+    unsigned width{},height{},left{},top{},right{},bottom{};
+    bool preserve_alpha{};
+
+    bool intersects(const Canvas &c) const {
+        return unsigned(c.x)<=right && unsigned(c.y)<=bottom &&
+            unsigned(c.x)+c.width>left && unsigned(c.y)+c.height>top &&
+            left<=right && top<=bottom;
+    }
+    const char *refusal(const Canvas &c) const {
+        if(!color_resource || !width || !height)return "missing-native-surface";
+        if(!valid(c))return "invalid-canvas";
+        if(!(c.source_paint && c.source_paint->clip_to_surface) &&
+           (unsigned(c.x)+c.width>width || unsigned(c.y)+c.height>height))return "surface-bounds";
+        if(std::any_of(c.rgba.begin(),c.rgba.end(),[](auto pixel){return (pixel>>24)>128;}))
+            return "opacity-domain";
+        return nullptr;
+    }
+};
+
 // CPU definition of the shader's integer ink resolution. This is also the
 // reference for the existing canvas/font tests; no layout or font lookup occurs.
 inline std::uint32_t ink_color(InkMode mode,std::uint32_t sample,std::uint32_t rgba) {

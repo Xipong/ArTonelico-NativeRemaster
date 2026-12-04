@@ -4,6 +4,7 @@
 #include "../load_stats.hpp"
 
 #include "ps2/disc.hpp"
+#include "ps2/at1_hitch_history.hpp"
 
 #include "ps2/state.hpp"
 #include "ps2/system.hpp"
@@ -70,7 +71,8 @@ class ReadAhead {
     using Bytes = std::unique_ptr<std::uint8_t[]>;
     struct Request {
         disc::NativeRead source;
-        std::size_t bytes{};
+        std::uint32_t sector;
+        std::size_t bytes;
         std::promise<Bytes> result;
     };
 public:
@@ -90,12 +92,12 @@ public:
         if (result_.valid() || !job.b || job.b > (2u<<20)/disc::kSector) return;
         try {
             const auto bytes=std::size_t(job.b)*disc::kSector;
-            auto source=disc::prepare_native_read(std::uint64_t(job.a)*disc::kSector,bytes);
+            auto source=disc::prepare_sector_read(job.a, job.b);
             if (!source.read) return;
             std::lock_guard lock(mutex_);
             if (busy_) return; // canceled prior work never delays admission
             if (!worker_.joinable()) worker_=std::thread([this] { run(); });
-            Request request{std::move(source),bytes,{}};
+            Request request{std::move(source),job.a,bytes,{}};
             result_=request.result.get_future();
             mount_=request.source.mount;
             job_=job;
@@ -137,6 +139,8 @@ private:
             std::exception_ptr error;
             try {
                 bytes=std::make_unique_for_overwrite<std::uint8_t[]>(request.bytes);
+                const hitch_history::Scope read("disc-staged", "native-io", 0,
+                    std::uint64_t{request.sector} * disc::kSector, request.bytes, std::chrono::milliseconds(1));
                 request.source.read(bytes.get());
             } catch (...) { error=std::current_exception(); bytes.reset(); }
             request.source={};

@@ -6,6 +6,7 @@ std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};
 
 std::uint64_t frame_count(){return 10;}
 std::uint64_t frames_run(){return 10;}
+bool preempt(Cpu &) { std::abort(); }
 std::uint8_t slow_ld8(std::uint32_t){std::abort();}
 std::uint16_t slow_ld16(std::uint32_t){std::abort();}
 std::uint32_t slow_ld32(std::uint32_t){std::abort();}
@@ -48,15 +49,14 @@ int main() {
     std::vector<menu::HostView> views{host};
     host.fps=0;host.desktop_width=2560;host.desktop_height=1440;views.push_back(host);
     auto windowed=host;windowed.fullscreen=false;views.push_back(windowed);
-    auto more=host;more.advanced=true;more.cursor=0;views.push_back(more);
-    more.cursor=200;more.present_mode=3;more.frame_latency=8;more.fps=117;views.push_back(more);
-    auto walls=more;walls.audio=walls.packs=walls.packs_available=walls.walls_available=true;views.push_back(walls);
+    auto more=host;more.section=ps2::at1_system_menu::Section::game;more.cursor=0;views.push_back(more);
+    more.cursor=200;more.fps=117;views.push_back(more);
+    auto walls=more;walls.section = ps2::at1_system_menu::Section::packs;walls.packs_available=walls.walls_available=true;views.push_back(walls);
     walls.next_installed_walls=walls.walls_pending=true;views.push_back(walls);
-    auto audio=host;audio.audio=true;audio.audio_mode=1;audio.audio_background=1;views.push_back(audio);
-    audio.audio_levels=true;views.push_back(audio);
+    auto audio=host;audio.section=ps2::at1_system_menu::Section::audio;audio.audio_background=1;views.push_back(audio);
     audio.soundtrack_available=true;views.push_back(audio);
     audio.next_installed_soundtrack=audio.soundtrack_pending=true;views.push_back(audio);
-    auto display=host;display.advanced=display.audio=true;display.next_widescreen=true;
+    auto display=host;display.section=ps2::at1_system_menu::Section::display;display.next_widescreen=true;
     display.aspect_pending=true;display.render_percent=150;views.push_back(display);
     display.save_for_restart=true;views.push_back(display);
     g_ram[owner+20]=4;menu::host_publish(display);menu::decorate_page(c,binding);
@@ -104,7 +104,7 @@ int main() {
                 assert(g_ram[p]==before[i]);
         }
     }
-    host.advanced=host.audio=true;g_ram[owner+20]=3;menu::host_publish(host);menu::decorate_page(c,binding);
+    host.section=ps2::at1_system_menu::Section::display;g_ram[owner+20]=3;menu::host_publish(host);menu::decorate_page(c,binding);
     assert(line(4)=="> Present cap: Unlimited");
     std::u32string translated;assert(at1::pc_settings::russian_line(4,line(4),translated) && translated==U"> Лимит FPS: выкл.");
     put64(h+24,4);menu::decorate_page(c,binding);assert(line(8)=="Waiting for host...");
@@ -153,17 +153,16 @@ int main() {
     values.owner_bytes=bytes;values.caller_stack_bytes=32;values.selected_offset=binding.selected_offset;
     values.widgets=0x4000;values.widget_bytes=47*48;values.settings=0x5000;
     values.selection_table=0x5100;values.arrow_table=0x5200;values.instruction_budget=205;
-    values.layout.selection={0,1,2,3,4,5};values.layout.arrows={6,8,10,12,14,16};
     values.layout.choices={18*48,19*48,20*48};
     values.layout.meters={{{4,21*48,7,21*48+4,21*48+8,21*48+10,21*48+12},
                           {3,22*48,9,22*48+4,22*48+8,22*48+10,22*48+12}}};
     values.layout.modes={23*48,24*48};values.layout.stride=48;
     values.layout.visibility_offset=8;values.layout.extent=250;values.layout.divisor=100;
     values.layout.knob_bias=-5;
-    for(unsigned i=0;i<6;++i){st32(values.selection_table+4*i,values.layout.selection[i]);st32(values.arrow_table+4*i,values.layout.arrows[i]);}
+    for(unsigned i=0;i<6;++i){st32(values.selection_table+4*i,i);st32(values.arrow_table+4*i,6+2*i);}
     for(unsigned i=0;i<3;++i){
-        values.choice_tables[i]=0x5300+8*i;values.choice_sources[i]={0x6000+8*i,0x6004+8*i};
-        for(unsigned n=0;n<2;++n)st32(values.choice_tables[i]+4*n,values.choice_sources[i][n]);
+        values.choice_tables[i]=0x5300+8*i;
+        for(unsigned n=0;n<2;++n)st32(values.choice_tables[i]+4*n,0x6000+8*i+4*n);
         st8(values.settings+i,i&1);
     }
     st8(values.settings+3,75);st8(values.settings+4,50);st8(values.settings+5,2);
@@ -177,7 +176,7 @@ int main() {
     assert(menu::prepare_page(prep,values,binding));
     assert(prep.pc==values.continuation && prep.budget==0);
     for(unsigned i=0;i<18;++i)assert(ld16(h+menu::root_offset+i*48+8)==0xffff);
-    for(unsigned i=0;i<3;++i)assert(ld32(h+menu::root_offset+values.layout.choices[i])==values.choice_sources[i][i&1]);
+    for(unsigned i=0;i<3;++i)assert(ld32(h+menu::root_offset+values.layout.choices[i])==0x6000+8*i+4*(i&1));
     assert(ld32(h+menu::root_offset+values.layout.meters[0].fill_offset)==125);
     assert(ld32(h+menu::root_offset+values.layout.meters[1].fill_offset)==187);
     assert(std::equal(entry_before.begin(),entry_before.end(),g_ram+entry));
@@ -192,7 +191,7 @@ int main() {
     auto &bridge=desktop_input::pointer_bridge();
     for(unsigned input=0;input<7;++input) {
         menu::host_reset();menu::pointer_reset();bridge.clear();
-        host={};host.available=true;host.advanced=host.audio=true;menu::host_publish(host);
+        host={};host.available=true;host.section=ps2::at1_system_menu::Section::display;menu::host_publish(host);
         put32(h+12,2);put64(h+16,menu::view().epoch);put64(h+24,0);
         put32(owner,h+menu::child_offset);st16(owner+binding.selected_offset,3);menu::decorate_child_chrome(h,binding,host,3,false);
         put64(owner-16,binding.update_caller);st8(binding.fade,128);
@@ -201,7 +200,7 @@ int main() {
         menu::PointerSnapshot candidate{};
         candidate.generation=1;candidate.frame=10;candidate.viewport=1;
         candidate.epoch=menu::view().epoch;candidate.owner=owner;candidate.header=h;
-        candidate.audio=host.audio;candidate.advanced=host.advanced;candidate.layout=at1::pc_settings::layout(host);candidate.selected=3;candidate.completed=menu::view().completed;
+        candidate.section=host.section;candidate.layout=at1::pc_settings::layout(host);candidate.selected=3;candidate.completed=menu::view().completed;
         candidate.bounds[input==6?5:4]={0,0,640*menu::pointer_units,448*menu::pointer_units}; // Apply hit, independent of selected FPS
         for(unsigned i=0;i<7;++i)
             std::copy_n(g_ram+h+menu::strings_offset+(i+1)*menu::string_bytes,61,candidate.text[i].begin());

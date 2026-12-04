@@ -1,5 +1,5 @@
 #include "at1_game_data_layout.hpp"
-#include "at1_model_sha256.hpp"
+#include "at1_sha256.hpp"
 #include "at1_installed_stream.hpp"
 #include "at1_installed_rpk.hpp"
 #include "at1_archive_residency.hpp"
@@ -335,50 +335,29 @@ std::string path_key(std::string_view name) {
 #endif
 
 struct Layout::State {
-    std::uint64_t logical = 0;
     bool retail_index = false;
 #if defined(_WIN32) || defined(__linux__)
-    struct Extent {
-        std::uint64_t end;
+    struct File {
+        std::uint64_t start, size;
         std::string name;
         Handle file;
-        std::unique_ptr<installed_stream::Bank<Handle>> bank;
-        std::unique_ptr<installed_rpk::Bank<Handle>> rpk;
+        std::vector<char> last_sector;
         void read(std::uint64_t at, char *out, std::size_t size) const {
-            if (rpk) rpk->read(at, out, size);
-            else if (bank) bank->read(at, out, size);
-            else read_file(file, at, out, size);
+            if (!file) fail("source address does not name an installed file");
+            read_file(file, at, out, size);
         }
     };
-    std::vector<Extent> extents;
-    installed_rpk::Bank<Handle> *named_bank = nullptr; // owned by an extent
-    std::optional<installed_rpk::RawIndex> raw_rpk_index;
-    std::size_t raw_rpk_extent{};
-    std::optional<installed_rpk::FileInfo> raw_rpk_info;
+    std::vector<File> files;
+
+    std::unique_ptr<installed_rpk::Bank<Handle>> named_bank;
     mutable archive_residency::Cache archive{installed_rpk::member_count};
-    std::optional<std::size_t> stream_extent;
-    std::optional<installed_stream::MemberIndex> raw_stream_index;
+    std::unique_ptr<installed_stream::Bank<Handle>> stream_bank;
 
     Layout::ArchiveLease archive_resource(Layout::ArchiveMember member) const {
-        if (named_bank) {
-            return archive.acquire(member.ordinal, member.bytes,
-                [&] { named_bank->validate_member(member.ordinal, member.bytes); },
-                [&](auto *out) { named_bank->read_member(member.ordinal, reinterpret_cast<char *>(out), member.bytes); });
-        }
-        if (raw_rpk_index && raw_rpk_info) {
-            const auto &file = extents[raw_rpk_extent].file;
-            return archive.acquire(member.ordinal, member.bytes,
-                [&] {
-                    raw_rpk_index->validate_member(member.ordinal, member.bytes);
-                    if (rpk_file_info(file) != *raw_rpk_info)
-                        fail("RPK backing changed since admission");
-                },
-                [&](auto *out) {
-                    raw_rpk_index->read_member(member.ordinal, reinterpret_cast<char *>(out), member.bytes,
-                        [&](std::uint64_t at, char *dest, std::size_t size) { read_file(file, at, dest, size); });
-                });
-        }
-        throw std::runtime_error("named RPK member requires the pinned mounted layout");
+        if (!named_bank) fail("RPK bank unavailable");
+        return archive.acquire(member.ordinal, member.bytes,
+            [&] { named_bank->validate_member(member.ordinal, member.bytes); },
+            [&](auto *out) { named_bank->read_member(member.ordinal, 0, reinterpret_cast<char *>(out), member.bytes); });
     }
 #endif
 };
@@ -401,17 +380,17 @@ bool Layout::open(const std::filesystem::path &path, std::string &why) {
         std::string_view text = storage;
         if (line(text) != "AT1LAY01") fail("unknown layout header");
         const auto [logical, digest] = fields<2>(line(text));
-        auto candidate = std::make_unique<State>();
-        candidate->logical = decimal(logical);
+        auto candidate = std::make_shared<State>();
+        const auto source_bytes = decimal(logical);
         // The directory catalog is specific to one admitted SLPS-25604 import.
         // Hash the index bytes already in memory, never a claimed digest field.
-        constexpr ::at1::model_resource::detail::Hash retail_index_sha{
+        constexpr ::at1::identity::Hash retail_index_sha{
             0x39,0x2e,0xca,0x23,0xb0,0x35,0xd0,0xd5,0x9a,0x23,0x0e,0x77,0xfe,0x0a,0x9c,0xbf,
             0xba,0x68,0x53,0x13,0x29,0x3e,0x8b,0xa7,0xca,0x0e,0xdc,0x80,0xf5,0x22,0xbc,0xba};
-        candidate->retail_index = storage.size() == 12989 && ::at1::model_resource::detail::sha256(
+        candidate->retail_index = storage.size() == 12989 && ::at1::identity::sha256(
             {reinterpret_cast<const std::uint8_t *>(storage.data()), storage.size()}) == retail_index_sha;
         check_sha(digest);
-        if (!candidate->logical || candidate->logical > max_logical_bytes || candidate->logical % sector_bytes)
+        if (!source_bytes || source_bytes > max_logical_bytes || source_bytes % sector_bytes)
             fail("logical disc size outside limits");
 
         // Validate the complete index before opening component files. Store
@@ -423,13 +402,13 @@ bool Layout::open(const std::filesystem::path &path, std::string &why) {
             if (rows.size() == max_extents) fail("too many layout extents");
             const auto [offset, length, sha, name] = fields<4>(line(text));
             const auto size = decimal(length);
-            if (decimal(offset) != end || !size || size > candidate->logical - end)
+            if (decimal(offset) != end || !size || size > source_bytes - end)
                 fail("unordered, noncontiguous or out-of-bounds extent");
             check_sha(sha);
             end += size;
             rows.push_back({end, name, sha, path_key(name)});
         }
-        if (end != candidate->logical) fail("extents do not cover logical disc");
+        if (end != source_bytes) fail("extents do not cover logical disc");
         struct Node { std::string_view spelling; bool directory; };
         std::map<std::string_view, Node> nodes;
         for (const auto &row : rows) {
@@ -445,41 +424,43 @@ bool Layout::open(const std::filesystem::path &path, std::string &why) {
             }
         }
 
-        candidate->extents.reserve(rows.size());
-        // One mount attempt only. Never capture this in the installed RPK's
-        // persistent opener.
+        candidate->files.reserve(rows.size());
         SafeRoot::Admission admission;
         const auto start_at = [&](std::size_t i) { return i ? rows[i - 1].end : 0; };
         const auto is_rpk = [&](std::size_t i) {
             const auto &row = rows[i];
             const auto start = start_at(i);
-            return candidate->retail_index && installed_rpk::matches_component(row.name, start, row.end - start, row.sha);
+            return installed_rpk::matches_component(row.name, start, row.end - start, row.sha);
         };
         const auto is_stream = [&](std::size_t i) {
             const auto &row = rows[i];
             const auto start = start_at(i);
             return installed_stream::matches_component(row.name, start, row.end - start, row.sha);
         };
-        const auto open_row = [&](std::size_t i) -> State::Extent {
+        const auto open_row = [&](std::size_t i) -> State::File {
             const auto &row = rows[i];
             try {
-                if (is_rpk(i)) {
-                    // Only the retail index can bind the alternate physical root. Detection
-                    // is not authorization: every file open below revalidates its ancestors.
-                    const auto split_path = path.parent_path() / fs::path(installed_rpk::physical_path);
-                    if (fs::symlink_status(split_path).type() != fs::file_type::not_found) {
-                        if (fs::symlink_status(path.parent_path() / fs::path(row.name)).type() != fs::file_type::not_found)
-                            fail("ambiguous RPK: both original file and split tree are present");
-                        auto pinned = std::make_shared<SafeRoot>(split_path);
-                        auto open = [pinned](std::string_view n) { return pinned->file(fs::path(n)); };
-                        return {row.end, std::string(row.name), Handle(invalid_handle), {},
-                                std::make_unique<installed_rpk::Bank<Handle>>(open, rpk_file_info, read_file)};
-                    }
+                State::File file{start_at(i), row.end - start_at(i), std::string(row.name), Handle(invalid_handle), {}};
+                const auto tail = (-row.end) % sector_bytes;
+                if (tail && i + 1 < rows.size() && rows[i+1].name.starts_with("_disc/")) {
+                    if (tail > rows[i+1].end - row.end) fail("invalid last sector");
+                    const auto padding = root.file(fs::path(rows[i+1].name), nullptr, &admission);
+                    file.last_sector.resize(tail);
+                    read_file(padding, 0, file.last_sector.data(), tail);
                 }
+                if (row.name == installed_rpk::component_path) {
+                    if (!is_rpk(i)) fail("invalid source identity for installed resources");
+                    auto pinned = std::make_shared<SafeRoot>(path.parent_path() / fs::path(installed_rpk::physical_path));
+                    auto open = [pinned](std::string_view name) { return pinned->file(fs::path(name)); };
+                    candidate->named_bank = std::make_unique<installed_rpk::Bank<Handle>>(root.file("boot.elf"), open, rpk_file_info, read_file);
+                    return file;
+                }
+                if (row.name == installed_stream::component_path && !is_stream(i))
+                    fail("invalid source identity for installed music");
                 bool directory = false;
                 auto part = root.file(fs::path(row.name), is_stream(i) ? &directory : nullptr, &admission);
-                std::unique_ptr<installed_stream::Bank<Handle>> bank;
-                if (directory) {
+                if (is_stream(i)) {
+                    if (!directory) fail("expected installed ADX directory");
                     auto child = [&](std::string_view name) {
 #ifdef _WIN32
                         // The directory handle prevents rename/deletion during admission.
@@ -490,36 +471,25 @@ bool Layout::open(const std::filesystem::path &path, std::string &why) {
                         return h;
 #endif
                     };
-                    bank = std::make_unique<installed_stream::Bank<Handle>>(child, file_size, read_file);
+                    candidate->stream_bank = std::make_unique<installed_stream::Bank<Handle>>(child, file_size, read_file);
+                    return file;
                 } else if (file_size(part) != row.end - start_at(i)) fail("component file size mismatch");
-                return {row.end, std::string(row.name), std::move(part), std::move(bank), {}};
+                file.file = std::move(part);
+                return file;
             } catch (const std::exception &error) {
                 fail(std::string(row.name) + ": " + error.what());
             }
         };
-        const auto append = [&](State::Extent extent) {
-            if (extent.rpk) candidate->named_bank = extent.rpk.get();
-            const auto ordinal = candidate->extents.size();
-            if (is_stream(ordinal)) {
-                if (!extent.bank) {
-                    std::array<std::uint8_t, installed_stream::header_bytes> header{};
-                    read_file(extent.file, 0, reinterpret_cast<char *>(header.data()), header.size());
-                    candidate->raw_stream_index = installed_stream::index_raw_members(header);
-                }
-                if (extent.bank || candidate->raw_stream_index) candidate->stream_extent = ordinal;
-            }
-            candidate->extents.push_back(std::move(extent));
-        };
-
         for (std::size_t i = 0; i < rows.size();) {
+            if (rows[i].name.starts_with("_disc/")) { ++i; continue; }
 #ifdef _WIN32
             // Only the byte-authenticated index benefits from speculative opens.
             // Special stream/RPK rows are barriers, even with unsplit backing.
             if (candidate->retail_index && root.is_unc() && !is_rpk(i) && !is_stream(i)) {
                 auto last = i + 1;
-                while (last < rows.size() && !is_rpk(last) && !is_stream(last)) ++last;
+                while (last < rows.size() && !rows[last].name.starts_with("_disc/") && !is_rpk(last) && !is_stream(last)) ++last;
                 const auto count = last - i;
-                struct Result { std::optional<State::Extent> extent; std::exception_ptr error; };
+                struct Result { std::optional<State::File> extent; std::exception_ptr error; };
                 std::vector<Result> results(count);
                 std::atomic<std::size_t> next{0};
                 const auto validate = [&] {
@@ -549,30 +519,14 @@ bool Layout::open(const std::filesystem::path &path, std::string &why) {
                 for (auto &worker : workers) if (worker.valid()) worker.get();
                 for (auto &result : results) {
                     if (result.error) std::rethrow_exception(result.error);
-                    append(std::move(*result.extent));
+                    candidate->files.push_back(std::move(*result.extent));
                 }
                 i = last;
                 continue;
             }
 #endif
-            append(open_row(i++));
-        }
-        if (candidate->retail_index && !candidate->named_bank) {
-            const auto &extents = candidate->extents;
-            const auto elf = std::find_if(extents.begin(), extents.end(), [](const auto &extent) {
-                return extent.name == "boot.elf";
-            });
-            const auto raw = std::find_if(extents.begin(), extents.end(), [](const auto &extent) {
-                return extent.name == installed_rpk::component_path;
-            });
-            if (elf == extents.end() || raw == extents.end()) fail("retail named RPK inputs missing");
-            candidate->raw_rpk_extent = static_cast<std::size_t>(raw - extents.begin());
-            if (!is_rpk(candidate->raw_rpk_extent)) fail("wrong retail named RPK extent");
-            candidate->raw_rpk_index.emplace(installed_rpk::RawIndex::from_retail_elf(
-                [&](std::uint64_t offset, char *out, std::size_t length) {
-                    read_file(elf->file, offset, out, length);
-                }));
-            candidate->raw_rpk_info = rpk_file_info(raw->file);
+            auto file = open_row(i++);
+            if (file.file) candidate->files.push_back(std::move(file));
         }
         state_ = std::move(candidate);
         return true;
@@ -587,11 +541,6 @@ bool Layout::open(const std::filesystem::path &path, std::string &why) {
 #endif
 }
 
-std::uint64_t Layout::logical_bytes() const {
-    const std::shared_lock lock(mutex_);
-    return state_ ? state_->logical : 0;
-}
-
 bool Layout::matches_retail_index() const {
     const std::shared_lock lock(mutex_);
     return state_ && state_->retail_index;
@@ -602,41 +551,43 @@ std::vector<Layout::Component> Layout::components() const {
     std::vector<Component> result;
 #if defined(_WIN32) || defined(__linux__)
     if (state_) {
-        result.reserve(state_->extents.size());
-        std::uint64_t start = 0;
-        for (const auto &extent : state_->extents) {
-            result.push_back({extent.name, start, extent.end - start});
-            start = extent.end;
-        }
+        result.reserve(state_->files.size());
+        for (const auto &file : state_->files)
+            result.push_back({file.name, file.start, file.size});
     }
 #endif
     return result;
 }
 
-std::uint32_t Layout::named_resource(std::string_view name, std::size_t limit, std::vector<std::uint8_t> *output) const {
+Layout::ArchiveLease Layout::named_resource(std::string_view name, std::size_t limit) const {
     const std::shared_lock lock(mutex_);
 #if defined(_WIN32) || defined(__linux__)
-    std::optional<installed_rpk::MemberInfo> member;
-    if (state_ && state_->named_bank) member = state_->named_bank->find(name);
-    else if (state_ && state_->raw_rpk_index) member = state_->raw_rpk_index->find(name);
+    const auto member = state_ && state_->named_bank ? state_->named_bank->find(name) : std::nullopt;
     if (member) {
         if (member->bytes > limit) fail("named resource exceeds consumer limit");
-        if (output) {
-            const auto bytes = state_->archive_resource({member->ordinal, member->bytes});
-            output->assign(bytes->begin(), bytes->end());
-        }
-        return member->bytes;
+        return state_->archive_resource({member->ordinal, member->bytes});
     }
 #endif
-    return 0;
+    return {};
+}
+
+void Layout::read_resource_range(std::string_view name, std::uint64_t offset, std::span<std::uint8_t> output) const {
+    const std::shared_lock lock(mutex_);
+#if defined(_WIN32) || defined(__linux__)
+    if (state_ && state_->named_bank) {
+        if (const auto member = state_->named_bank->find(name)) {
+            state_->named_bank->read_member(member->ordinal, offset, reinterpret_cast<char *>(output.data()), output.size());
+            return;
+        }
+    }
+#endif
+    throw std::runtime_error("missing installed resource: " + std::string(name));
 }
 
 std::optional<Layout::ArchiveMember> Layout::archive_member(std::string_view name) const {
     const std::shared_lock lock(mutex_);
 #if defined(_WIN32) || defined(__linux__)
-    std::optional<installed_rpk::MemberInfo> member;
-    if (state_ && state_->named_bank) member = state_->named_bank->find(name);
-    else if (state_ && state_->raw_rpk_index) member = state_->raw_rpk_index->find(name);
+    const auto member = state_ && state_->named_bank ? state_->named_bank->find(name) : std::nullopt;
     if (member) return ArchiveMember{member->ordinal, member->bytes};
 #else
     (void)name;
@@ -654,18 +605,10 @@ Layout::ArchiveLease Layout::archive_resource(ArchiveMember member) const {
     throw std::runtime_error("named RPK member requires the pinned mounted layout");
 }
 
-void Layout::read_archive_member(ArchiveMember member, void *out) const {
-    if (!out) throw std::runtime_error("null named RPK destination");
-    const auto bytes = archive_resource(member);
-    std::memcpy(out, bytes->data(), bytes->size());
-}
-
 std::uint32_t Layout::stream_member_size(std::uint32_t ordinal) const {
     const std::shared_lock lock(mutex_);
 #if defined(_WIN32) || defined(__linux__)
-    if (!state_ || !state_->stream_extent || ordinal >= installed_stream::member_count) return 0;
-    const auto &extent = state_->extents[*state_->stream_extent];
-    return extent.bank ? extent.bank->member_size(ordinal) : (*state_->raw_stream_index)[ordinal].bytes;
+    return state_ && state_->stream_bank ? state_->stream_bank->member_size(ordinal) : 0;
 #else
     (void)ordinal;
     return 0;
@@ -675,17 +618,8 @@ std::uint32_t Layout::stream_member_size(std::uint32_t ordinal) const {
 void Layout::read_stream_member(std::uint32_t ordinal, std::uint64_t offset, void *out, std::size_t size) const {
     const std::shared_lock lock(mutex_);
 #if defined(_WIN32) || defined(__linux__)
-    if (!state_ || !state_->stream_extent || ordinal >= installed_stream::member_count)
-        fail("missing stream member or closed reader");
-    const auto &extent = state_->extents[*state_->stream_extent];
-    if (extent.bank) {
-        extent.bank->read_member(ordinal, offset, out, size);
-        return;
-    }
-    const auto &member = (*state_->raw_stream_index)[ordinal];
-    if (offset > member.bytes || size > member.bytes - offset || (size && !out))
-        fail("read outside STREAM.AFS member");
-    if (size) read_file(extent.file, member.offset + offset, static_cast<char *>(out), size);
+    if (!state_ || !state_->stream_bank) fail("stream bank unavailable");
+    state_->stream_bank->read_member(ordinal, offset, out, size);
 #else
     (void)ordinal;
     (void)offset;
@@ -698,11 +632,10 @@ void Layout::read_stream_member(std::uint32_t ordinal, std::uint64_t offset, voi
 void Layout::read_component(std::size_t ordinal, std::uint64_t offset, void *out, std::size_t size) {
     const std::shared_lock lock(mutex_);
 #if defined(_WIN32) || defined(__linux__)
-    if (!state_ || ordinal >= state_->extents.size()) fail("invalid component ordinal or closed reader");
-    const auto &extent = state_->extents[ordinal];
-    const auto length = extent.end - (ordinal ? state_->extents[ordinal - 1].end : 0);
-    if (offset > length || size > length - offset || (size && !out)) fail("read outside named component");
-    if (size) extent.read(offset, static_cast<char *>(out), size);
+    if (!state_ || ordinal >= state_->files.size()) fail("invalid component ordinal or closed reader");
+    const auto &file = state_->files[ordinal];
+    if (offset > file.size || size > file.size - offset || (size && !out)) fail("read outside named component");
+    if (size) file.read(offset, static_cast<char *>(out), size);
 #else
     (void)ordinal;
     (void)offset;
@@ -712,33 +645,33 @@ void Layout::read_component(std::size_t ordinal, std::uint64_t offset, void *out
 #endif
 }
 
-std::size_t Layout::read(std::uint64_t offset, void *out, std::size_t size) {
+std::function<void(void *)> Layout::prepare_file_sectors(std::uint32_t sector, std::uint32_t count) const {
     const std::shared_lock lock(mutex_);
 #if defined(_WIN32) || defined(__linux__)
-    if (!state_ || offset > state_->logical || size > state_->logical - offset || (size && !out))
-        fail("read outside logical disc or closed reader");
-    if (!size) return 0;
-    const auto &extents = state_->extents;
-    auto extent = std::upper_bound(extents.begin(), extents.end(), offset,
-                                   [](std::uint64_t at, const State::Extent &part) { return at < part.end; });
-    auto start = extent == extents.begin() ? 0 : (extent - 1)->end;
-    auto *dst = static_cast<char *>(out);
-    std::size_t left = size;
-    while (left) {
-        const auto n = static_cast<std::size_t>(std::min<std::uint64_t>(left, extent->end - offset));
-        extent->read(offset - start, dst, n);
-        left -= n;
-        dst += n;
-        offset += n;
-        start = extent->end;
-        ++extent;
-    }
-    return size;
+    if (!state_ || !count) return {};
+    const auto offset = std::uint64_t{sector} * sector_bytes;
+    const auto size = std::uint64_t{count} * sector_bytes;
+    const auto &files = state_->files;
+    const auto next = std::upper_bound(files.begin(), files.end(), offset,
+        [](std::uint64_t at, const State::File &file) { return at < file.start; });
+    if (next == files.begin()) return {};
+    const auto &file = *std::prev(next);
+    const auto relative = offset - file.start;
+    if (relative >= file.size) return {};
+    const auto payload = std::min(size, file.size - relative);
+    const auto tail = size - payload;
+    if (tail > file.last_sector.size()) return {};
+    // The shared mount owns file, its open handle and the exact final sector.
+    return [file = std::shared_ptr<const State::File>(state_, &file), relative, payload, tail](void *out) {
+        if (!out) fail("missing destination for installed sector read");
+        auto *dest = static_cast<char *>(out);
+        file->read(relative, dest, static_cast<std::size_t>(payload));
+        if (tail) std::memcpy(dest + payload, file->last_sector.data(), static_cast<std::size_t>(tail));
+    };
 #else
-    (void)offset;
-    (void)out;
-    (void)size;
-    throw std::runtime_error("AT1LAY01 requires Windows or Linux");
+    (void)sector;
+    (void)count;
+    return {};
 #endif
 }
 

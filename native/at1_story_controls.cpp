@@ -5,14 +5,14 @@
 #include <string_view>
 
 namespace ps2::at1_story_controls {
-Token parse(std::span<const std::uint8_t> b, std::size_t at, unsigned version) noexcept {
-    if (version < 1 || version > kFieldPickupGrammar || at >= b.size()) return {};
+Token parse(std::span<const std::uint8_t> b, std::size_t at, Grammar grammar) noexcept {
+    if (at >= b.size()) return {};
     const auto matches = [&](std::string_view s) {
         return s.size() <= b.size() - at &&
             std::memcmp(b.data() + at, s.data(), s.size()) == 0;
     };
     if (matches("CR")) return {Kind::newline, 2};
-    if (version==kFieldPickupGrammar) {
+    if (grammar == Grammar::field_pickup) {
         // 58dfc8 indexed by the original IM decoder. Each retail item badge
         // descriptor is 22x22, neither a text glyph nor a synthesized icon.
         constexpr std::string_view names[]={"IM1A","IM1B","IM1C","IM1D","IM1E","IM1F","IM20","IM21"};
@@ -24,11 +24,10 @@ Token parse(std::span<const std::uint8_t> b, std::size_t at, unsigned version) n
     }
     for (const auto color : {"CLBK", "CLRE", "CLGR", "CLBL", "CLNR", "CLR1", "CLG1", "CLP1"})
         if (matches(color)) return {Kind::color, 4};
-    if (version < 3) return {};
     // Table 0x58dfc8, signed16+10/+12 << 4. UI retains its own allowlist.
     if (matches("IM00")) return {Kind::image, 4, 0, 320, 352, 0, 0x413430};
     if (matches("IM03")) return {Kind::image, 4, 3, 320, 352, 0, 0x4134a8};
-    if (version == 4) {
+    if (grammar == Grammar::interface_text) {
         if (matches("IM04")) return {Kind::image, 4, 4, 320, 352, 0, 0x4134d0};
         if (matches("IM07")) return {Kind::image, 4, 7, 1936, 352, 0, 0x4144b0};
         if (matches("IM08")) return {Kind::image, 4, 8, 176, 352, 0, 0x4144c4};

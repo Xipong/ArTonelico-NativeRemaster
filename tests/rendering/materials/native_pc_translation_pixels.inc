@@ -107,7 +107,7 @@ void instance_motion() {
             // inputs needed by the next submitted sample intact.
             const MaterialSample cancelled(left,right,*output,midpoint);
         }
-        verify(read(at1HalBeginEncoding(g_device),output->color(),output->depth()),displacement/4,
+        verify(read(at1VkBeginEncoding(g_device),output->color(),output->depth()),displacement/4,
             "cancelled pose leaves previously submitted pixels intact");
         for(const auto phase:std::array<VisualFixturePhase,5>{{{3,4},midpoint,midpoint,quarter,{3,4}}}) {
             const auto offset=displacement*float(phase.offset_ns)/float(phase.span_ns);
@@ -136,7 +136,7 @@ void instance_motion() {
         for(const auto *held:{&left,&right}) {
             // Published source targets hold color only. Read the already
             // verified sample depth alongside the old source color.
-            const auto pixels=read(at1HalBeginEncoding(g_device),held->motion.target->color(),output->depth());
+            const auto pixels=read(at1VkBeginEncoding(g_device),held->motion.target->color(),output->depth());
             need(pixels.color==held->pixels.color,"newer poses preserve the exact held source color");
         }
 

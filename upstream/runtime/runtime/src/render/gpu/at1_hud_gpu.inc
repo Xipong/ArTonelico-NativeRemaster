@@ -6,33 +6,17 @@ at1::ui_canvas::Hud g_hud_builder;
 // owns admission. They do not order any render data.
 std::atomic<std::uint64_t> g_hud_accepted{0},g_hud_refused{0};
 
-SpriteImageMaterial scene_sprite_image(const State &state,const Vertex *vertices,int count,
+SpriteImageMaterial scene_sprite_image(const at1::hud_source::TextureSource &source,
                                       const std::uint32_t *setup,const std::uint32_t *mip) {
-    const auto attr=state.prim;
-    const auto context=(attr>>9)&1u;
-    const auto selected=renderer::source_texture(context);
-    if((setup[0]&2u) && selected && selected.tex0==state.ctx[context].tex0) {
-        if(selected.surface)return {{},{},{},selected.surface};
-        return {selected.image,selected.palette,bind_native_image(setup,mip,selected.image,selected.palette,
-            renderer::source_texture_mips(context)),0};
-    }
-    const auto *proof=at1::hud_source::active_source;
-    if(!proof || count!=2 || !vertices || !(setup[0]&2u) ||
-       !at1::hud_source::current(*proof) || !proof->first.texture)return {};
-    const auto xyz=[](const Vertex &v) {
-        return std::uint64_t(v.x)|(std::uint64_t(v.y)<<16)|(std::uint64_t(v.z)<<32);
-    };
-    const auto &source=proof->first.texture;
-    if((attr&7u)!=6u || xyz(vertices[0])!=proof->first.actual || xyz(vertices[1])!=proof->second.actual ||
-       source.tex0!=state.ctx[(attr>>9)&1u].tex0)return {};
-    if(source.surface)return {{},{},{},source.surface};
+    if (!(setup[0]&2u) || !source) return {};
+    if (source.surface) return {{},{},{},source.surface};
     return {source.image,source.palette,bind_native_image(setup,mip,source.image,source.palette),0};
 }
 
 bool stage_hud_canvas(const at1::window_ui::Canvas &canvas) {
     return draw_window_ui(canvas);
 }
-bool draw_original_hud(const State &state,const Vertex *vertices,int count) {
+bool draw_original_hud(const State &state,const Vertex *vertices,int count,const at1::hud_source::TextureSource &image_source) {
     const auto *proof=at1::hud_source::active;
     if(!proof)return false;
     const auto &pair=*proof;
@@ -54,7 +38,7 @@ bool draw_original_hud(const State &state,const Vertex *vertices,int count) {
             const auto request=hd_request(state,state.prim);
             std::uint32_t setup[kSetupWords]{},mip[kMipWords]{};
             make_setup(state,state.prim,setup);make_mip(state,state.prim,mip);
-            const auto source_image=scene_sprite_image(state,vertices,count,setup,mip);
+            const auto source_image=scene_sprite_image(image_source,setup,mip);
             if(!source_image.texture)return refused();
             const auto clamp_axis=[](unsigned mode,unsigned lo,unsigned hi,double a,double b) {
                 if(mode==3)return false; // region-repeat needs a different sampler
@@ -106,7 +90,7 @@ bool draw_original_hud(const State &state,const Vertex *vertices,int count) {
 // A prepared translation has already been tinted by its original owner.
 // Carry those exact high-density pixels into the same ordered HUD as its
 // frame under its explicit native material and source geometry.
-bool draw_hud_caption(const State &state,const at1::native_ui::Canvas &canvas,const char **reason) {
+bool draw_hud_caption(const at1::native_ui::CanvasTarget &target,const at1::native_ui::Canvas &canvas,const char **reason) {
     const auto fail=[&](const char *why){if(reason)*reason=why;g_hud_refused.fetch_add(1,std::memory_order_relaxed);return false;};
     const auto *proof=at1::hud_source::active;
     if(!proof || !at1::hud_source::current(*proof) || !canvas.source_paint || canvas.glyph_mode ||
@@ -124,12 +108,10 @@ bool draw_hud_caption(const State &state,const at1::native_ui::Canvas &canvas,co
     if(canvas.ink || !canvas.ink_layers.empty())return fail("window-hud-caption-representation");
     const auto space=at1::ui_coordinates::make_canvas(proof->first.display);
     if(!at1::hud_canvas::metadata(*proof,space))return fail("window-hud-caption-space");
-    if(!at1::native_ui::valid(canvas))return fail("window-hud-caption-payload");
-    const auto &c=state.ctx[0];
     const at1::ui_coordinates::RectD ink{double(canvas.x),double(canvas.y),
         double(canvas.x)+canvas.width,double(canvas.y)+canvas.height};
-    const at1::ui_coordinates::RectD scissor{double(unsigned(c.scissor)&2047u),double(unsigned(c.scissor>>32)&2047u),
-        double((unsigned(c.scissor>>16)&2047u)+1),double((unsigned(c.scissor>>48)&2047u)+1)};
+    const at1::ui_coordinates::RectD scissor{double(target.left),double(target.top),
+        double(target.right+1),double(target.bottom+1)};
     at1::hud_canvas::Mapping geometry;
     if(!at1::hud_canvas::caption_geometry(*proof,space,ink,scissor,geometry))
         return fail("window-hud-caption-geometry");
@@ -138,7 +120,6 @@ bool draw_hud_caption(const State &state,const at1::native_ui::Canvas &canvas,co
         image.width=canvas.width*canvas.raster_scale;image.height=canvas.height*canvas.raster_scale;
         image.pixels.reserve(std::size_t(image.width)*image.height);
         for(const auto pixel:canvas.rgba) {
-            if(pixel>>24>128)return fail("window-hud-caption-alpha");
             image.pixels.push_back(at1::hud_canvas::conventional_alpha(pixel));
         }
         const auto uv=geometry.fraction;

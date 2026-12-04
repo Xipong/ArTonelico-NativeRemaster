@@ -17,7 +17,7 @@ int main() {
     put16(text+22,24);put16(text+24,24);put16(text+28,2);
     put16(text+174,100);put16(text+176,100);g_ram[text+30]=1;
     config.metrics.fill({10,10});config.metrics[kRussianCount]={4,0};config.blank={4,0};
-    Target t;t.version=3;t.virtual_ascii=true;
+    Target t;t.virtual_ascii=true;
     t.replacement={0x84,0x50,0xf0,0x40,'C','L','R','E',0x84,0x51,0x84,0x52,0};
     auto out=plan_layout(t,text);
     assert((out.layout==Bytes{0x84,0x50,0xf0,0x40,'C','R','C','L','R','E',0x84,0x51,0x84,0x52,0}));

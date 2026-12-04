@@ -57,7 +57,7 @@ class VulkanRuntimeTests(unittest.TestCase):
         self.assertTrue(Path(environment['VK_LAYER_PATH']).is_dir())
         validation = json.loads((Path(environment['VK_LAYER_PATH']) / 'VkLayer_khronos_validation.json').read_text())
         self.assertEqual(validation['layer']['library_path'], str(self.libdir / 'libVkLayer_khronos_validation.so'))
-        self.assertNotIn('AT1_HAL_VALIDATION', environment)
+        self.assertNotIn('AT1_VK_VALIDATION', environment)
 
     def test_actual_vulkaninfo_versions_are_recorded(self):
         _, report = ci.configure(self.root, self.runtime, TRIPLE, dict(os.environ))

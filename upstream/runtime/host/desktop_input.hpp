@@ -11,7 +11,8 @@
 #include "ps2/native_video.hpp"
 #include <SDL.h>
 #include <array>
-#include <bitset>
+#include <vector>
+#include <algorithm>
 #include <cstdint>
 #include <functional>
 
@@ -41,10 +42,12 @@ public:
         }
         const std::array<int, 4> geometry{w, h, pw, ph};
         const bool drawable_changed=pw!=geometry_[2] || ph!=geometry_[3];
-        if (!viewport_revision_ || geometry != geometry_ || widescreen != viewport_wide_ || game_allowed!=game_allowed_) {
-            ++viewport_revision_; geometry_ = geometry; viewport_wide_ = widescreen;
-        }
-        game_allowed_=game_allowed;
+        if (viewport_revision_ && geometry == geometry_ && widescreen == viewport_wide_ && game_allowed == game_allowed_)
+            return;
+        ++viewport_revision_;
+        geometry_ = geometry;
+        viewport_wide_ = widescreen;
+        game_allowed_ = game_allowed;
         // A monitor/DPI change may leave SDL's client size unchanged. Resize
         // the drawable before publishing the matching native canvas metrics.
         if(drawable_changed && pw>0 && ph>0 && resize_sink_)resize_sink_(pw,ph);
@@ -55,14 +58,21 @@ public:
         if (focused_ == focused) return;
         focused_ = focused;
         keyboard_navigation().revoke_context();
-        for(int i=1;i<kInputCount;++i) if(event_sink_) event_sink_(i,false);
-        slots_ = {};
+        for (int input : active_inputs_) {
+            if (slots_[input].held() && event_sink_) event_sink_(input, false);
+            slots_[input].reset();
+        }
+        active_inputs_.clear();
         pointer_bridge().clear();
         revoke_presentation();
     }
     void suppress() {
         keyboard_navigation().revoke_context();
-        for (int i=1;i<kInputCount;++i) { slots_[i].suppress(); if(event_sink_) event_sink_(i,false); }
+        for (int input : active_inputs_) {
+            auto &button = slots_[input];
+            if (button.held() && event_sink_) event_sink_(input, false);
+            button.suppress();
+        }
         pointer_bridge().clear();
         game_allowed_=false;
         revoke_presentation();
@@ -116,11 +126,7 @@ public:
             else pointer_bridge().cancel_drag();
         } else if (e.type == SDL_MOUSEWHEEL && game_allowed && e.wheel.y) {
             int x = 0, y = 0;
-#if SDL_VERSION_ATLEAST(2, 26, 0)
-            if (!mouse_event_position(e,window_,x,y)) return;
-#else
-            SDL_GetMouseState(&x, &y); // local coordinates only, never global key/button state
-#endif
+            if (!mouse_event_position(e, window_, x, y)) return;
             const int direction=wheel_vertical(e.wheel);
             if(pointer_bridge().wheel_window(frame,x,y,source_viewport(widescreen),viewport_revision_,direction).owned)return;
             // Keep each detent as a distinct press/release in the ordered
@@ -131,19 +137,31 @@ public:
                  ++n, remaining += remaining>0 ? -1 : 1) tap(input);
         }
     }
+    void validate_pointer_pulses(std::uint64_t frame) {
+        for (int input : {kPointerConfirm, kPointerCancel}) {
+            auto &button = slots_[input];
+            if (button.pulse() && !pointer_bridge().dialogue_current(frame, button.generation(), input == kPointerCancel)) {
+                button.reset();
+                if (cancel_pointer_) cancel_pointer_();
+            }
+        }
+    }
     Snapshot sample(std::uint64_t frame) {
         Snapshot out;
         if (!focused_) return out;
-        for (int i = 1; i < kInputCount; ++i) {
-            auto &s = slots_[i];
-            if (s.pulse() && (i == kPointerConfirm || i == kPointerCancel) &&
-                !pointer_bridge().dialogue_current(frame, s.generation(), i == kPointerCancel)) { s = {}; if(cancel_pointer_)cancel_pointer_(); continue; }
-            // Preserve a DOWN/UP pulse until a later game frame is sampled.
-            if (s.sample(frame)) out.set(i);
-        }
+        validate_pointer_pulses(frame);
+        std::erase_if(active_inputs_, [&](int input) {
+            auto &button = slots_[input];
+            if (button.sample(frame)) out.set(input);
+            return !button.held() && !button.pulse();
+        });
         return out;
     }
 private:
+    void track(int input) {
+        if (std::find(active_inputs_.begin(), active_inputs_.end(), input) == active_inputs_.end())
+            active_inputs_.push_back(input);
+    }
     void publish_current_environment() {
         const auto [w,h,pw,ph]=geometry_;
         ::at1::window_ui::publish_display({w,h,pw,ph,viewport_revision_});
@@ -160,6 +178,7 @@ private:
     void press(int input, bool allowed) {
         if (input <= 0 || input >= kInputCount) return;
         const bool fresh=!slots_[input].held();
+        if (fresh) track(input);
         slots_[input].press(allowed);
         if(fresh && allowed && event_sink_) event_sink_(input,true);
     }
@@ -169,6 +188,7 @@ private:
         if(event_sink_) event_sink_(input,false);
     }
     void tap(int input, std::uint64_t generation = 0) {
+        track(input);
         slots_[input].tap(generation);
         if(event_sink_) { event_sink_(input,true); event_sink_(input,false); }
     }
@@ -191,6 +211,7 @@ private:
     std::uint64_t viewport_revision_{};
     bool viewport_wide_{};
     std::array<ButtonState, kInputCount> slots_{};
+    std::vector<int> active_inputs_;
 };
 
 

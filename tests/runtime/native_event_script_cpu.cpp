@@ -176,11 +176,9 @@ void malformed_cases() {
 
 std::uint64_t ps2::disc::mount_revision() { return mount; }
 
-std::uint32_t ps2::disc::named_resource(std::string_view path, std::size_t limit,
-                                        std::vector<std::uint8_t> *output) {
-    if (path != current_path || payload.empty() || payload.size() > limit) return 0;
-    if (output) *output = payload;
-    return static_cast<std::uint32_t>(payload.size());
+ps2::disc::AssetBytes ps2::disc::named_resource(std::string_view path, std::size_t limit) {
+    if (path != current_path || payload.empty() || payload.size() > limit) return {};
+    return std::make_shared<const std::vector<std::uint8_t>>(payload);
 }
 
 int main(int argc, char **argv) {

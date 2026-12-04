@@ -72,7 +72,7 @@ void floor_clips() {
         staging->color,staging->depth,0xffffffu);
     need(bool(output),"retain clipped floor motion target");
     const auto sample=[&](VisualFixturePhase phase,float distance) {
-        const auto encoder=at1HalBeginEncoding(g_device);
+        const auto encoder=at1VkBeginEncoding(g_device);
         need(fixture_record(frame,next,phase,encoder,*output),"sample authored floor clipping channels");
         const auto pixels=read(encoder,output->color(),output->depth());
         check(pixels,[&](float x,float y) {
@@ -112,14 +112,14 @@ void authored_depth() {
         quad(16,44,author::Scissor{16,8,31,39});
         quad(32,44); // resumes full scissor after the clipped batch
         auto authored=visual_effect_renderer().prepare(effect,
-            {staging->color_view,staging->depth_view,nullptr,width,height,0xffffffu},{0,255,255});
+            {staging->color,staging->depth,nullptr,width,height,0xffffffu},{0,255,255});
         need(bool(authored),"prepare authored depth writer");
         frame.actions.emplace_back(OwnedScene::Authored{{},std::move(authored)});
         append(probe);
         const auto output=::at1::vulkan_scene::VisualTarget::retain({0x504347,width,height},0x504347,
             staging->color,staging->depth,0xffffffu);
         need(bool(output),"retain mixed authored and World target");
-        const auto encoder=at1HalBeginEncoding(g_device);
+        const auto encoder=at1VkBeginEncoding(g_device);
         need(frame.record_at(0,encoder,*output),"sample mixed authored and World scene");
         check(read(encoder,output->color(),output->depth()),[&](float x,float y) {
             if(x>=16 && x<44 && y>=8 && y<40)return std::pair{0xff0000ffu,200.f};

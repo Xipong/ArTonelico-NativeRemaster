@@ -10,7 +10,6 @@ No ELF, runtime, SDK or input source is ever written. Review the snapshot first.
 """
 from __future__ import annotations
 import argparse
-import base64
 import hashlib
 import json
 from pathlib import Path
@@ -139,10 +138,7 @@ FALLBACK_SITES = ((0x1329b4, 18), (0x1329c8, 19))
 MOVIE_ANCHOR = 'L_0014D554:\n    c.budget -= 2;\n'
 MOVIE_CALL = f'    {SESSION}.movie_packet();\n'
 SCENE_LIST_INCLUDE = '#include "at1_scene_lists.hpp"\n'
-SORTED_MODEL_UNIT = 'unit_0014.cpp'
-# Whole native owners, including every guest continuation label. Archived source
-# is inert base64 used solely to authenticate the inverse composition; it cannot
-# be dispatched or compiled as a legacy fallback.
+# Each retained EE continuation dispatches directly to the corresponding scene owner.
 SCENE_LIST_SPANS = {
     'unit_0013.cpp': ((0x14f4bc,0x14f7c4,'retired_model_phase'),
                       (0x14fccc,0x14fd2c,'retired_model_phase'),
@@ -570,16 +566,6 @@ def scene_clip_transform(files):
     return (INCLUDE + source).encode(), hooks
 
 
-def scene_clip_original(source):
-    """Authenticate exact inverse composition, including the decor seams."""
-    if not source.startswith(INCLUDE):
-        raise ValueError('native field polygon owner prefix drift')
-    source = scene_list_stage(source[len(INCLUDE):], SCENE_CLIP_OWNER, inverse=True)
-    if sha(source.encode()) != SCENE_CLIP_UNITS[SCENE_CLIP_OWNER]:
-        raise ValueError('native field polygon inverse complete source drift')
-    return source
-
-
 def sprite_visibility_rejection(pc):
     return f'const bool t = !{SESSION}.native_sprite_visible(c, 0x{pc:08X}u);'
 
@@ -736,27 +722,8 @@ def party_bar_stage(source, inverse=False):
 
 def composition_original(name, source):
     """Inverse exact supported producers; authenticate each complete original."""
-    if name == SORTED_MODEL_UNIT:
-        if sha(source.encode()) == COMPOSITION_UNITS[name]:
-            return source
-        if not source.startswith(INCLUDE):
-            raise ValueError('missing sorted model include')
-        raw = sorted_model_stage(source[len(INCLUDE):], inverse=True)
-        if sha(raw.encode()) != COMPOSITION_UNITS[name]:
-            raise ValueError('sorted model inverse complete source drift')
-        return raw
-    if name not in ('unit_0003.cpp','unit_0005.cpp','unit_0006.cpp','unit_0013.cpp'):
+    if name not in ('unit_0003.cpp','unit_0005.cpp','unit_0006.cpp'):
         raise ValueError('unsupported wide inverse unit')
-    if name == 'unit_0013.cpp':
-        accepted = (COMPOSITION_UNITS[name], FASTBOOT_0013_SHA256)
-        if sha(source.encode()) in accepted: return source
-        if not source.startswith(INCLUDE): raise ValueError('missing canonical model wide prefix')
-        raw = model_visibility_stage(source[len(INCLUDE):], inverse=True)
-        movie = MOVIE_ANCHOR.replace('\n', '\n' + MOVIE_CALL, 1)
-        if raw.count(movie) != 1: raise ValueError('model inverse movie seam drift')
-        raw = raw.replace(movie, MOVIE_ANCHOR, 1)
-        if sha(raw.encode()) not in accepted: raise ValueError('model inverse complete source drift')
-        return raw
     if sha(source.encode()) == COMPOSITION_UNITS[name]:
         return source
     if not source.startswith(INCLUDE):
@@ -830,51 +797,24 @@ def encounter_type0_stage(source, inverse=False):
     return source[:a]+body+source[b:]
 
 
-def _native_scene_span(original, lo, hi, owner):
-    begin = f'// AT1_NATIVE_SCENE_BEGIN {lo:08X} {hi:08X} {owner}\n'
-    end = f'// AT1_NATIVE_SCENE_END {lo:08X} {hi:08X}\n'
-    # Place metadata inside the replacement, after its entry label. A pin on
-    # the preceding source body stops exactly at that label.
-    entry = f'L_{lo:08X}:\n'
-    if not original.startswith(entry):
+def _native_scene_span(original, lo, owner):
+    if not original.startswith(f'L_{lo:08X}:\n'):
         raise ValueError('native scene owner source entry drift')
-    archive = base64.b64encode(original.encode()).decode()
-    metadata = begin + ''.join('// AT1_SOURCE ' + archive[i:i+120] + '\n'
-                               for i in range(0,len(archive),120))
-    body = ''
     method, _, family = owner.partition(',')
-    for pc in re.findall(r'^L_([0-9A-F]{8}):$',original,re.MULTILINE):
-        extra = ', ps2::at1_scene_lists::' + family if family else ''
-        body += f'L_{pc}:\n' + (metadata if int(pc,16)==lo else '')
-        if method=='retired_model_phase':
-            body += '    throw std::runtime_error("Retired source model projection phase");\n'
+    argument = ', ps2::at1_scene_lists::' + family if family else ''
+    lines = []
+    for pc in re.findall(r'^L_([0-9A-F]{8}):$', original, re.MULTILINE):
+        lines.append(f'L_{pc}:\n')
+        if method == 'retired_model_phase':
+            lines.append('    throw std::runtime_error("Retired source model projection phase");\n')
         else:
-            if method=='model_pass':
-                body += '    ps2::at1_model_transform::authenticate();\n'
-            body += f'    ps2::at1_scene_lists::{method}(c, 0x{pc}u, depth{extra});\n    return;\n'
-    return body + end
+            lines.append(f'    ps2::at1_scene_lists::{method}(c, 0x{pc}u, depth{argument});\n    return;\n')
+    return ''.join(lines)
 
 
-def scene_list_stage(source, name, inverse=False):
+def scene_list_stage(source, name):
     spans = SCENE_LIST_SPANS[name]
-    if inverse:
-        if not source.startswith(SCENE_LIST_INCLUDE):
-            raise ValueError('missing native scene list owner include')
-        source = source[len(SCENE_LIST_INCLUDE):]
-        for lo, hi, owner in spans:
-            begin = f'L_{lo:08X}:\n// AT1_NATIVE_SCENE_BEGIN {lo:08X} {hi:08X} {owner}\n'
-            end = f'// AT1_NATIVE_SCENE_END {lo:08X} {hi:08X}\n'
-            if source.count(begin)!=1 or source.count(end)!=1:
-                raise ValueError('native scene owner inverse boundary drift')
-            a,b=source.index(begin),source.index(end)+len(end)
-            replacement=source[a:b]
-            encoded=''.join(re.findall(r'^// AT1_SOURCE ([A-Za-z0-9+/=]+)$',replacement,re.MULTILINE))
-            original=base64.b64decode(encoded,validate=True).decode()
-            if _native_scene_span(original,lo,hi,owner)!=replacement:
-                raise ValueError('native scene owner inverse body drift')
-            source=source[:a]+original+source[b:]
-        return source
-    if 'AT1_NATIVE_SCENE_BEGIN' in source or SCENE_LIST_INCLUDE in source:
+    if SCENE_LIST_INCLUDE in source:
         raise ValueError('native scene owners already installed')
     for lo,hi,owner in reversed(spans):
         label=f'L_{lo:08X}:\n'
@@ -888,17 +828,8 @@ def scene_list_stage(source, name, inverse=False):
         if b<=a:
             raise ValueError('native scene owner exit drift')
         original=source[a:b]
-        source=source[:a]+_native_scene_span(original,lo,hi,owner)+source[b:]
+        source=source[:a]+_native_scene_span(original,lo,owner)+source[b:]
     return SCENE_LIST_INCLUDE+source
-
-
-def model_visibility_stage(source, inverse=False):
-    # Kept as the composition API used by the following FMV instrumenter.
-    return scene_list_stage(source,'unit_0013.cpp',inverse)
-
-
-def sorted_model_stage(source, inverse=False):
-    return scene_list_stage(source,'unit_0014.cpp',inverse)
 
 
 def composition_transform(files, apply):

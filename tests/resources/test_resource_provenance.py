@@ -1,6 +1,6 @@
 """Source candidates and immutable image/palette content evidence.
 No claim of original GIF producer execution, pointer lineage or native 2D pixels.
-Optional AT1_SOURCE_PAK verifies the original FP/LZR bytes read-only via block CRCs.
+Optional AT1_SOURCE_ISO verifies the original FP/LZR bytes read-only via block CRCs.
 """
 
 import sys
@@ -21,7 +21,7 @@ sys.path.insert(0, str(ROOT / 'tools'))
 import artonelico_resources as ar
 import asset_registry as registry
 import build_native_resources as producer
-import build_game_data as gd
+import at1_iso_root as gd
 import resource_profile as profile
 from test_native_resource_manifest import literal_lzr
 
@@ -74,11 +74,11 @@ class ResourceProvenance(unittest.TestCase):
             'static const SourceCase source_cases[] = {{"direct-color.at1res",{' + cpp + '},{}}};\n')
         runtime = ROOT / 'upstream/runtime/runtime'
         gpu = runtime / 'src/render/gpu'
-        flags = ['-std=c++20', '-O1', '-DPS2_GPU', '-ffp-contract=off', '-pthread',
+        flags = ['-std=c++20', '-O1', '-ffp-contract=off', '-pthread',
                  '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections', '-Wall', '-Wextra',
                  '-Werror', '-Wno-unused-function', '-Wno-missing-field-initializers']
         includes = [out, gpu, runtime / 'src', runtime / 'include', runtime.parent / 'engine/include',
-                    ROOT / 'native', ROOT / 'src', ROOT / 'tests', ROOT / 'native/hal/include']
+                    ROOT / 'native', ROOT / 'src', ROOT / 'tests', ROOT / 'upstream/runtime/engine/vulkan/include']
         binary = out / 'direct-color-source'
         built = subprocess.run([*shlex.split(os.environ.get('CXX', 'g++')), *flags,
                                 *('-I' + str(p) for p in includes),
@@ -117,13 +117,13 @@ class ResourceProvenance(unittest.TestCase):
             'static const SourceCase source_cases[] = {\n' + ',\n'.join(cases) + '\n};\n')
         runtime = ROOT / 'upstream/runtime/runtime'
         gpu = runtime / 'src/render/gpu'
-        flags = ['-std=c++20', '-O1', '-g', '-DPS2_GPU', '-ffp-contract=off', '-pthread',
+        flags = ['-std=c++20', '-O1', '-g', '-ffp-contract=off', '-pthread',
                  '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections', '-Wall', '-Wextra',
                  '-Werror', '-Wno-unused-function', '-Wno-missing-field-initializers']
         if os.environ.get('AT1_RESOURCE_SANITIZE') == '1':
             flags += ['-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-fno-omit-frame-pointer', '-no-pie']
         includes = [out, gpu, runtime / 'src', runtime / 'include', runtime.parent / 'engine/include',
-                    ROOT / 'native', ROOT / 'src', ROOT / 'tests', ROOT / 'native/hal/include']
+                    ROOT / 'native', ROOT / 'src', ROOT / 'tests', ROOT / 'upstream/runtime/engine/vulkan/include']
         binary = out / 'source-provenance'
         cmd = [*shlex.split(os.environ.get('CXX', 'g++')), *flags,
                *('-I' + str(p) for p in includes), str(ROOT / 'tests/resources/resource_provenance_cpu.cpp'),
@@ -146,13 +146,15 @@ class ResourceProvenance(unittest.TestCase):
         from native_header_delivery import check_resource_header
         check_resource_header('at1_resource_identity.hpp')
 
-    @unittest.skipUnless(os.environ.get('AT1_SOURCE_PAK'), 'AT1_SOURCE_PAK required for original retail source verification')
+    @unittest.skipUnless(os.environ.get('AT1_SOURCE_ISO'), 'AT1_SOURCE_ISO required for original retail source verification')
     def test_readonly_retail_pak_elf_fp_lzr_and_bundled_tim2(self):
-        pak = gd.PakReader(Path(os.environ['AT1_SOURCE_PAK']))
+        pak = gd.IsoReader(Path(os.environ['AT1_SOURCE_ISO']))
         self.addCleanup(pak.close)
-        self.assertEqual(pak.source_sha256, gd.ISO_SHA256)
+        self.assertEqual(pak.logical_bytes, gd.ISO_BYTES)
         elf = (ROOT / 'game-data/boot.elf').read_bytes()
-        self.assertEqual(gd.boot_from_disc(pak.read, pak.logical_bytes), elf)
+        start, size, directory = gd.root_files(pak)['SLPS_256.04']
+        self.assertFalse(directory)
+        self.assertEqual(pak.read(start, size), elf)
         # Parse the original ISO root, not a guessed RPK LBA.
         pvd = pak.read(16 * 2048, 2048)
         lba, size = struct.unpack_from('<I', pvd, 158)[0], struct.unpack_from('<I', pvd, 166)[0]

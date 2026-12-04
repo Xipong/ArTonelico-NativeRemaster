@@ -9,9 +9,9 @@ import pytest
 def test_submitted_frames_preserve_their_payload(tmp_path):
     sdk_root = os.environ.get('AT1_LINUX_VULKAN_ROOT')
     if not sdk_root:
-        pytest.skip('set AT1_LINUX_VULKAN_ROOT to the direct HAL fixture SDK for headless Vulkan')
+        pytest.skip('set AT1_LINUX_VULKAN_ROOT to the Vulkan renderer fixture SDK for headless Vulkan')
     sdk = Path(sdk_root).resolve()
-    lib = (sdk / 'lib/libat1_vulkan_hal.so').resolve(strict=True)
+    lib = (sdk / 'lib/libat1_vulkan.so').resolve(strict=True)
     tests = Path(__file__).resolve().parent
     runtime_dir = tmp_path / 'runtime'
     runtime_dir.mkdir(mode=0o700)

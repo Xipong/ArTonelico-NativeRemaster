@@ -15,7 +15,7 @@ import struct
 import resource_profile as rp
 import artonelico_resources as ar
 from at1_tim2 import inspect_tim2
-from asset_filesystem import directory_fd, parent_fd, regular_at, write_new, rename_new
+from asset_filesystem import parent_fd, regular_at, write_new, rename_new
 
 FORMAT = 'at1-native-resources-edited-v1'
 HEADER = struct.Struct('<8s10I32s32s16s')
@@ -238,40 +238,7 @@ def recover_to_directory(blob_path, elf_path, profile_path, destination):
     return receipt
 
 
-def directory_replacements(path, blob, receipt):
-    """Capture known payloads through one owned directory capability.
-
-    This is not an atomic multi-file snapshot. Extra files are never consulted;
-    only fixed ordinal names and the unchanged baseline index are authoritative.
-    """
-    fd = directory_fd(path)
-    try:
-        start = HEADER.size + ROW.size * receipt['asset_count']
-        with regular_at(fd, 'index.at1res') as source:
-            index = source.read(start + 1)
-        if index != blob[:start]:
-            raise ValueError('editable directory index differs from baseline')
-        pairs = []; total = start
-        for ordinal, row in enumerate(receipt['assets']):
-            with regular_at(fd, f'{ordinal:08d}.bin') as source:
-                payload = source.read(rp.MAX_ASSET_BYTES + 1)
-            envelope(payload)
-            total += len(payload)
-            if total > rp.MAX_PACKAGE_BYTES:
-                raise ValueError('editable directory exceeds package bound')
-            at = row['payload_offset']
-            if payload != blob[at:at + row['decoded_size']]:
-                pairs.append((ordinal, payload))
-        if not pairs:
-            raise ValueError('editable directory has no changed payloads')
-        return pairs
-    finally:
-        os.close(fd)
-
-
-def produce(blob_path, receipt_path, profile_path, replacements, destination, *, from_directory=None):
-    if from_directory is not None and replacements:
-        raise ValueError("choose explicit replacements or editable directory, not both")
+def produce(blob_path, receipt_path, profile_path, replacements, destination):
     blob = bounded_read(blob_path, rp.MAX_PACKAGE_BYTES)
     raw_receipt = bounded_read(receipt_path, 64 << 20)
     raw_profile = bounded_read(profile_path, 1 << 20)
@@ -282,20 +249,17 @@ def produce(blob_path, receipt_path, profile_path, replacements, destination, *,
     if receipt.get('resource_profile_sha256') not in (None, digest(raw_profile)):
         raise ValueError('baseline/profile source digest mismatch')
     validate_baseline(blob, receipt, profile)
-    if from_directory is not None:
-        pairs = directory_replacements(from_directory, blob, receipt)
-    else:
-        pairs = []; seen = set(); total = HEADER.size + ROW.size * receipt['asset_count']
-        for ordinal, path in replacements:
-            if (type(ordinal) is not int or not 0 <= ordinal < receipt['asset_count']
-                    or ordinal in seen):
-                raise ValueError('duplicate/unknown replacement ordinal')
-            seen.add(ordinal)
-            payload = bounded_read(path, rp.MAX_ASSET_BYTES)
-            total += len(payload)
-            if total > rp.MAX_PACKAGE_BYTES:
-                raise ValueError('edited package exceeds bound')
-            pairs.append((ordinal, payload))
+    pairs = []; seen = set(); total = HEADER.size + ROW.size * receipt['asset_count']
+    for ordinal, path in replacements:
+        if (type(ordinal) is not int or not 0 <= ordinal < receipt['asset_count']
+                or ordinal in seen):
+            raise ValueError('duplicate/unknown replacement ordinal')
+        seen.add(ordinal)
+        payload = bounded_read(path, rp.MAX_ASSET_BYTES)
+        total += len(payload)
+        if total > rp.MAX_PACKAGE_BYTES:
+            raise ValueError('edited package exceeds bound')
+        pairs.append((ordinal, payload))
     output, evidence, manifest = rebind(blob, receipt, profile, pairs,
         baseline_receipt_sha256=digest(raw_receipt), profile_sha256=digest(raw_profile),
         producer_sha256=digest(Path(__file__).read_bytes()))
@@ -309,25 +273,23 @@ def main(argv=None):
     for name in ('blob', 'profile', 'output'): p.add_argument('--'+name, type=Path, required=True)
     p.add_argument('--receipt',type=Path)
     p.add_argument('--recover-default-elf',type=Path,help='Recover default baseline receipt only; no RPK decode or build selection')
-    selection = p.add_mutually_exclusive_group()
-    selection.add_argument('--replace', action='append', metavar='ORDINAL=TIM2')
-    selection.add_argument('--from-directory', type=Path, help='Read changed fixed ordinal payloads from a split package')
+    p.add_argument('--replace', action='append', metavar='ORDINAL=TIM2')
     a = p.parse_args(argv)
     if a.recover_default_elf:
-        if a.receipt or a.replace or a.from_directory:
+        if a.receipt or a.replace:
             p.error('default recovery cannot be combined with receipt or replacements')
         try: result = recover_to_directory(a.blob,a.recover_default_elf,a.profile,a.output)
         except (ValueError,OSError) as error: p.exit(1,str(error)+'\n')
         print(json.dumps(result,indent=2)); return 0
-    if not a.receipt or not (a.replace or a.from_directory):
-        p.error('edit requires --receipt and either --replace or --from-directory')
+    if not a.receipt or not a.replace:
+        p.error('edit requires --receipt and --replace')
     try:
         replacements = []
         for item in a.replace or ():
             ordinal, path = item.split('=', 1)
             if not ordinal.isascii() or not ordinal.isdecimal(): raise ValueError('invalid ordinal')
             replacements.append((int(ordinal), Path(path)))
-        result = produce(a.blob, a.receipt, a.profile, replacements, a.output, from_directory=a.from_directory)
+        result = produce(a.blob, a.receipt, a.profile, replacements, a.output)
     except (ValueError, OSError) as error: p.exit(1, str(error)+'\n')
     print(json.dumps(result, indent=2)); return 0
 

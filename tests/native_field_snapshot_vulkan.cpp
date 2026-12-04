@@ -33,15 +33,15 @@ void run_field(const char *output,std::string_view route,bool sparse,bool varied
     const auto target=hw::scene_attachment();
     need(target.generation && target.depth,"field target opened");
     hw::scene_position(1);
-    auto owner=std::make_shared<At1HalTextureView>(target.depth);
-    need(hw::scene_append(target.generation,owner,+[](At1HalEncoder enc,std::span<const void *const> work) noexcept {
-        auto depth=AT1_HAL_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
-        depth.view=*static_cast<const At1HalTextureView *>(work.front());
-        depth.depthLoadOp=At1HalLoadOp_Clear; depth.depthStoreOp=At1HalStoreOp_Store;
+    auto owner=std::make_shared<At1VkTexture>(target.depth);
+    need(hw::scene_append(target.generation,owner,+[](At1VkEncoder enc,std::span<const void *const> work) noexcept {
+        auto depth=AT1_VK_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
+        depth.view=*static_cast<const At1VkTexture *>(work.front());
+        depth.depthLoadOp=At1VkLoadOp_Clear; depth.depthStoreOp=At1VkStoreOp_Store;
         depth.depthClearValue=authored_z;
-        auto desc=AT1_HAL_RENDER_PASS_DESCRIPTOR_INIT; desc.depthStencilAttachment=&depth;
-        auto pass=at1HalEncoderBeginRenderPass(enc,&desc);
-        at1HalRenderPassEnd(pass); at1HalRenderPassRelease(pass);
+        auto desc=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT; desc.depthStencilAttachment=&depth;
+        auto pass=at1VkEncoderBeginRenderPass(enc,&desc);
+        at1VkRenderPassEnd(pass);
     },hw::SceneDepthAccess::may_write),"off-grid authored depth invalidation");
 
     auto draw_state=state0;
@@ -105,8 +105,8 @@ void run_field(const char *output,std::string_view route,bool sparse,bool varied
     }
     hw::scene_prepare();
     ps2::tail_trace::source_frame=1;
-    auto enc=at1HalBeginEncoding(g_device);
-    hw::scene_encode(enc,1,nullptr);
+    auto enc=at1VkBeginEncoding(g_device);
+    hw::scene_encode(enc,1);
     namespace live=hw::live;
     auto &source=*live::SC.gen;
     live::LOp opening{};
@@ -118,18 +118,18 @@ void run_field(const char *output,std::string_view route,bool sparse,bool varied
     for(auto &op:live::LV.ops)if(op.after>1) {
         op.picture=opening.picture;op.picture_layout=opening.picture_layout;op.motion_epoch=opening.motion_epoch;
     }
-    hw::scene_encode(enc,~0u,nullptr);
+    hw::scene_encode(enc,~0u);
     need(source.motion && source.motion->native,"retain the ordered field tape");
     const auto retained=source.motion->native;
     constexpr std::size_t bytes=w*h*sizeof(unsigned);
-    auto buf=make_buffer(bytes*plane_count,At1HalBufferUsage_CopySrc|At1HalBufferUsage_CopyDst);
+    auto buf=make_buffer(bytes*plane_count,At1VkBufferUsage_CopySrc|At1VkBufferUsage_CopyDst);
     copy_native_planes(enc,buf);
-    const auto commands=at1HalEncoderFinish(enc);
-    at1HalSubmit(g_device,1,&commands); hw::scene_submitted();
-    at1HalCommandBufferRelease(commands); at1HalEncoderRelease(enc);
+    const auto commands=at1VkEncoderFinish(enc);
+    at1VkSubmit(g_device,1,&commands); hw::scene_submitted();
+    at1VkCommandBufferRelease(commands); at1VkEncoderRelease(enc);
     std::array<unsigned,3*w*h> actual{};
     need(read_replay_buffer(buf,sizeof actual,actual.data()),"field three-plane readback");
-    at1HalBufferRelease(buf);
+    at1VkBufferRelease(buf);
     if (sparse) {
         need(actual[5*w+5]!=background(5,5) && actual[5*w+45]!=background(45,5) &&
              actual[5*w+33]==background(33,5),"sparse draw coverage");
@@ -168,31 +168,31 @@ void run_field(const char *output,std::string_view route,bool sparse,bool varied
         auto replay=live::make_gen(w,h,w,h);
         const auto target=::at1::vulkan_scene::VisualTarget::retain({700,w,h},701,replay->color,replay->depth,0xffffffu);
         need(bool(target),"retain field replay destination");
-        auto preparation=at1HalBeginEncoding(g_device);
+        auto preparation=at1VkBeginEncoding(g_device);
         need(retained->prepare_source(preparation),"prepare immutable field replay");
-        auto prepared=at1HalEncoderFinish(preparation);
-        at1HalSubmit(g_device,1,&prepared);
-        at1HalCommandBufferRelease(prepared);at1HalEncoderRelease(preparation);
+        auto prepared=at1VkEncoderFinish(preparation);
+        at1VkSubmit(g_device,1,&prepared);
+        at1VkCommandBufferRelease(prepared);at1VkEncoderRelease(preparation);
         for(unsigned quarter=1;quarter<=3;++quarter) {
-            auto sample=at1HalBeginEncoding(g_device);
+            auto sample=at1VkBeginEncoding(g_device);
             need(retained->record_at(std::int64_t(quarter)*4'000'000,sample,*target),"record native field sample");
-            const auto buffer=make_buffer(sizeof actual,At1HalBufferUsage_CopySrc|At1HalBufferUsage_CopyDst);
+            const auto buffer=make_buffer(sizeof actual,At1VkBufferUsage_CopySrc|At1VkBufferUsage_CopyDst);
             auto &depth=*live::LV.replay_scratch.planes->depth_owner;
             depth.ensure_integer(sample,w,h,target->views().depth);
             const std::array textures{target->color(),depth.integer,target->depth()};
             for(unsigned plane=0;plane<textures.size();++plane) {
-                auto src=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;src.texture=textures[plane];
-                if(plane==2)src.aspect=At1HalTextureAspect_DepthOnly;
-                auto dst=AT1_HAL_TEXEL_COPY_BUFFER_INFO_INIT;dst.buffer=buffer;
+                auto src=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;src.texture=textures[plane];
+                if(plane==2)src.aspect=At1VkTextureAspect_DepthOnly;
+                auto dst=AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT;dst.buffer=buffer;
                 dst.layout.offset=plane*bytes;dst.layout.bytesPerRow=w*4;dst.layout.rowsPerImage=h;
-                const At1HalExtent3D extent{w,h,1};at1HalEncoderCopyTextureToBuffer(sample,&src,&dst,&extent);
+                const At1VkExtent3D extent{w,h,1};at1VkEncoderCopyTextureToBuffer(sample,&src,&dst,&extent);
             }
             live::flush_world_parameters();
-            auto command=at1HalEncoderFinish(sample);at1HalSubmit(g_device,1,&command);
-            at1HalCommandBufferRelease(command);at1HalEncoderRelease(sample);
+            auto command=at1VkEncoderFinish(sample);at1VkSubmit(g_device,1,&command);
+            at1VkCommandBufferRelease(command);at1VkEncoderRelease(sample);
             std::array<unsigned,3*w*h> sampled{};
             need(read_replay_buffer(buffer,sizeof sampled,sampled.data()),"read native field sample");
-            at1HalBufferRelease(buffer);
+            at1VkBufferRelease(buffer);
             need(sampled==actual,"retained field changed exact RGBA8/R32Uint/Depth32Float");
         }
         std::cout<<"PASS retained field: three visual timestamps match the original color/depth.\n";

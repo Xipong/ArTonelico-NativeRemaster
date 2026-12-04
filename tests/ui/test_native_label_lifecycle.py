@@ -55,7 +55,7 @@ void reset_native_input(){++resets;}
 void invalidate_window_instances() {}
 void retire_native_timeline(bool) {++mutations;}
 namespace renderer { unsigned reset_source_timeline(unsigned) { return 0; } }
-struct { std::string disc_path; } g_options;
+struct { std::string game_data_dir; } g_options;
 namespace disc {
 bool mounted = false;
 bool is_open() { return mounted; }
@@ -131,7 +131,7 @@ int main() {
         check(entry == (allowed?0x3000u:0x1234u));
         check(allowed?writes==2:!resets&&!writes);
         for (bool configured : {false, true}) for (bool mounted : {false, true}) {
-            g_options.disc_path = configured ? "disc.at1layout" : "";
+            g_options.game_data_dir = configured ? "disc.at1layout" : "";
             disc::mounted = mounted;
             boot_started = started; mutations = 0; resets = 0; bool refused = false;
             try { boot(entry, {}); } catch (const std::runtime_error &) { refused = true; }
@@ -141,7 +141,7 @@ int main() {
             check(boot_started == (refused ? started : true));
         }
     }
-    loaded=false;opt_in.clear();boot_started=true;g_options.disc_path.clear();
+    loaded=false;opt_in.clear();boot_started=true;g_options.game_data_dir.clear();
     for(unsigned policy=1;policy<=3;++policy) {
         fastboot_guard=policy==1;text_guard=policy==2;wide_guard=policy==3;
         clear();state::Stream s{true};bool refused=false;

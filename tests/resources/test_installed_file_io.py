@@ -1,4 +1,4 @@
-"""Observe actual positioned system calls on installed assets, without guest execution."""
+"""Check installed file reads, seek, restoration, EOF and IOP module selection."""
 
 import sys
 from pathlib import Path
@@ -13,14 +13,12 @@ import pytest
 from test_component_disc_reader import SECTOR, layout_bytes, named_package
 from test_native_file_io import RUNTIME, compile_fixture
 
-pytestmark = pytest.mark.skipif(sys.platform != 'linux', reason='Linux pread link wrapper')
-
 
 @pytest.fixture(scope='module')
 def executable(tmp_path_factory):
     return compile_fixture(tmp_path_factory, 'installed-file-io', 'installed_file_io_cpu.cpp',
-                           [RUNTIME / 'src/iop/io.cpp'],
-                           ['-I' + str(RUNTIME.parent / 'host'), '-Wl,--wrap=pread'])
+                           [RUNTIME / 'src/iop/io.cpp', RUNTIME / 'src/os.cpp'],
+                           ['-I' + str(RUNTIME.parent / 'host')])
 
 
 def observe(executable, root, mode):
@@ -37,7 +35,7 @@ def test_installed_boot_reboot_and_streams_without_iso_metadata(executable, tmp_
     offset = 23 * SECTOR
     for path, payload in [('system/MODULES/IOPRP300.IMG', reboot),
                           ('_disc/gap-3.bin', bytes(SECTOR - len(reboot))),
-                          ('audio/STREAM/STREAM.AFS', data), ('audio/voice/V0000.AFS', data[::-1])]:
+                          ('audio/STREAM/FIXTURE.AFS', data), ('audio/voice/V0000.AFS', data[::-1])]:
         part = tmp_path / path
         part.parent.mkdir(parents=True, exist_ok=True)
         part.write_bytes(payload)
@@ -52,9 +50,9 @@ def test_installed_retail_boot_reboot_and_streams(executable):
     if not root:
         pytest.skip('AT1_INSTALLED_TEST_DATA selects a read-only imported retail tree')
     root = Path(root)
-    tracked = [root / name for name in ('disc.at1layout', 'boot.elf', 'assets/RPK.BIN',
-                                       'audio/STREAM/STREAM.AFS', 'audio/voice/V0000.AFS',
-                                       'system/SYSTEM.CNF', 'system/MODULES/IOPRP300.IMG', '_disc/gap-0.bin')]
+    tracked = [root / name for name in ('disc.at1layout', 'boot.elf', 'assets/rpk/fpack/map.fp',
+                                       'audio/STREAM/STREAM.AFS/tracks.at1', 'audio/voice/V0000.AFS',
+                                       'system/SYSTEM.CNF', 'system/MODULES/IOPRP300.IMG')]
     before = [(p.stat().st_size, p.stat().st_mtime_ns) for p in tracked]
     observe(executable, root, 'retail')
     assert [(p.stat().st_size, p.stat().st_mtime_ns) for p in tracked] == before

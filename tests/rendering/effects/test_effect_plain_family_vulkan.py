@@ -14,7 +14,7 @@ def test_plain_family_retail_vulkan(tmp_path):
         pytest.skip('requires pinned Linux Vulkan SDK and Vulkan adapter')
     elf = prepare_mode17_retail(tmp_path, plain=True)
     sdk = Path(sdk_root).resolve()
-    library = (sdk/'lib/libat1_vulkan_hal.so').resolve(strict=True)
+    library = (sdk/'lib/libat1_vulkan.so').resolve(strict=True)
     binary = tmp_path/'plain-family-vulkan'
     subprocess.run([
         os.getenv('AT1_EFFECT_TRACE_CXX', 'clang++'), '-std=c++20', '-O1', '-UNDEBUG', '-ffp-contract=off',
@@ -25,7 +25,7 @@ def test_plain_family_retail_vulkan(tmp_path):
                                   'vulkan_scene.cpp', 'hse_geometry.cpp', 'material_pipeline.cpp',
                                   'texture_resource_manager.cpp', 'scene_renderer.cpp')),
         ROOT/'upstream/runtime/runtime/src/at1_native_effect_assets.cpp',
-        '-Wl,--wrap=at1HalDeviceCreateTexture', '-Wl,--wrap=at1HalDeviceCreateBuffer',
+        '-Wl,--wrap=at1VkDeviceCreateTexture', '-Wl,--wrap=at1VkDeviceCreateBuffer',
         f'-Wl,-rpath,{library.parent}', library, '-pthread', '-o', binary,
     ], check=True, timeout=120)
     runtime = tmp_path/'runtime'

@@ -1,16 +1,14 @@
 # Поставляемые игровые компоненты
 
 Этот каталог — проверенный результат import/package pipeline, а не место для
-ручного редактирования бинарников. `boot.elf`, `fonts.at1res` и `manifest.json`
+ручного редактирования бинарников. `boot.elf` и `fonts.at1res`
 должны соответствовать друг другу и source-bound константам в коде.
 
 - Не подменяй файл из другого build, ISO или личного workspace.
-- Не исправляй manifest вручную после изменения payload. Пересобери его
-  каноническим producer и сохрани receipt/команду проверки вне Git.
 - Не добавляй полный disc image, распакованный RPK, captures, логи или DLL.
 - Изменение бинарного компонента требует проверки хэша, размера, reader-а,
   упаковки PLAYER/SOURCE и отказа на повреждённом или чужом payload.
 - Документация формата находится в `docs/runtime/native-file-io.md`; инструменты
-  импорта — `tools/build_game_data.py` и `tools/build_native_resources.py`.
+  импорта — `tools/build_component_data.py` и `tools/build_native_resources.py`.
 
 Если задача не меняет формат или поставляемый компонент, не трогай этот каталог.

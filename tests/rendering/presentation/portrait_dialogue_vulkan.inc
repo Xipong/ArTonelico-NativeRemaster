@@ -66,7 +66,7 @@ void battle_party_pixels() {
             const auto owner=proof(v,family);
             const hud::Scope scope(member ? &owner : nullptr);
             ++g_setup_generation;
-            gpu::draw(paint,v.data(),v.size());
+            gpu::draw(paint,v.data(),v.size(),{});
             if(member)++ordinal;
         };
         if (alternate) {
@@ -75,7 +75,7 @@ void battle_party_pixels() {
             initialize_fixture_target(front);
             const auto v=source_vertices({0,0,640,448},scanout_background,128);
             ++g_setup_generation;
-            gpu::draw(front,v.data(),v.size());
+            gpu::draw(front,v.data(),v.size(),{});
             gpu::flush_all();
         }
         initialize_fixture_target(s);
@@ -95,7 +95,7 @@ void battle_party_pixels() {
             auto paint=s;
             paint.ctx[0].alpha=0x44;
             const char *why=nullptr;
-            need(draw_native_ui(paint,ink_canvas,&why),why ? why : "battle party caption canvas");
+            need(draw_native_ui(ps2::renderer::gpu::canvas_target(paint.ctx[0]),ink_canvas,&why),why ? why : "battle party caption canvas");
             ++ordinal;
         };
         // Burst and the cards share the same authenticated invocation.
@@ -124,20 +124,20 @@ void battle_party_pixels() {
             return owned;
         };
         const auto pitch=(width*4+255u)&~255u;
-        const auto read=[&](At1HalTexture texture) {
-            const auto buffer=gpu::make_buffer(std::uint64_t(pitch)*height,At1HalBufferUsage_CopyDst|At1HalBufferUsage_CopySrc);
-            const auto encoder=at1HalBeginEncoding(g_device);
-            auto from=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;from.texture=texture;
-            auto to=AT1_HAL_TEXEL_COPY_BUFFER_INFO_INIT;to.buffer=buffer;to.layout.bytesPerRow=pitch;
+        const auto read=[&](At1VkTexture texture) {
+            const auto buffer=gpu::make_buffer(std::uint64_t(pitch)*height,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
+            const auto encoder=at1VkBeginEncoding(g_device);
+            auto from=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;from.texture=texture;
+            auto to=AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT;to.buffer=buffer;to.layout.bytesPerRow=pitch;
             to.layout.rowsPerImage=height;
-            const At1HalExtent3D size{width,height,1};
-            at1HalEncoderCopyTextureToBuffer(encoder,&from,&to,&size);
-            const auto commands=at1HalEncoderFinish(encoder);
-            need(commands && at1HalSubmit(g_device,1,&commands),"copy battle party color");
-            at1HalCommandBufferRelease(commands);at1HalEncoderRelease(encoder);
+            const At1VkExtent3D size{width,height,1};
+            at1VkEncoderCopyTextureToBuffer(encoder,&from,&to,&size);
+            const auto commands=at1VkEncoderFinish(encoder);
+            need(commands && at1VkSubmit(g_device,1,&commands),"copy battle party color");
+            at1VkCommandBufferRelease(commands);at1VkEncoderRelease(encoder);
             std::vector<unsigned> pixels(pitch/4*height);
             need(read_replay_buffer(buffer,std::uint64_t(pitch)*height,pixels.data()),"battle party color readback");
-            at1HalBufferRelease(buffer);
+            at1VkBufferRelease(buffer);
             return pixels;
         };
         if (alternate) {
@@ -313,7 +313,7 @@ void qhd_portrait_dialogue_pixels() {
         Canvas text_body=text_canvas(body_y+6,ink_rgb,false);
         const auto emphasis=ink_canvas(body_x+64,body_y+6,0x40000000u|name_rgb,InkMode::outlined_label,(68u<<8)|43u);
         const char *reason=nullptr;
-        if (name_visible && !draw_native_ui(text,name,&reason))
+        if (name_visible && !draw_native_ui(ps2::renderer::gpu::canvas_target(text.ctx[0]),name,&reason))
             throw std::runtime_error(std::string("ordinary native ink: ")+(reason?reason:"unknown"));
 
         auto pal=s;
@@ -337,22 +337,22 @@ void qhd_portrait_dialogue_pixels() {
             const auto &v=tip[i];
             auto &proof=i==0 ? source.first : source.second;
             proof.owner=ticket.slot;
-            proof.family=actor ? hud::Family::dialogue_actor_tip : hud::Family::source_sprite;
+            proof.family=hud::Family::dialogue_actor_tip;
             proof.frame=ticket.source;proof.epoch=hud::epoch.load();proof.display=display;
             proof.scene_invocation=actor ? ticket.serial : 0;
             proof.original=proof.actual=std::uint64_t(v.x)|(std::uint64_t(v.y)<<16)|(std::uint64_t(v.z)<<32);
-            proof.texture={pal.ctx[0].tex0,{tail_image,0,0},
-                {{tail_palette,1,0},0,16,0,0,scene_source::PaletteSource::Order::index4}};
         }
+        const hud::TextureSource sample{pal.ctx[0].tex0,{tail_image,0,0},
+            {{tail_palette,1,0},0,16,0,0,scene_source::PaletteSource::Order::index4}};
         {
-            const hud::Scope proof(&source);
+            const hud::Scope proof(actor ? &source : nullptr);
             ++g_setup_generation;
-            gpu::draw(pal,tip.data(),tip.size());
+            gpu::draw(pal,tip.data(),tip.size(),sample);
             gpu::emit_all();
         }
-        if (body_visible && !draw_native_ui(text,text_body,&reason))
+        if (body_visible && !draw_native_ui(ps2::renderer::gpu::canvas_target(text.ctx[0]),text_body,&reason))
             throw std::runtime_error(std::string("ordinary native body: ")+(reason?reason:"unknown"));
-        if (body_visible && !draw_native_ui(text,emphasis,&reason))
+        if (body_visible && !draw_native_ui(ps2::renderer::gpu::canvas_target(text.ctx[0]),emphasis,&reason))
             throw std::runtime_error(std::string("third native ink member: ")+(reason?reason:"unknown"));
         if (!fade) {
             const auto proven=scene_dialogue;
@@ -379,22 +379,22 @@ void qhd_portrait_dialogue_pixels() {
         }
         const auto selected=scene_picture({fixture_color,640,448,invocation},true,true);
         need(selected.width==width,"selected portrait source");
-        const auto buffer=ps2::renderer::gpu::make_buffer(std::uint64_t(pitch)*height,At1HalBufferUsage_CopySrc|At1HalBufferUsage_CopyDst);
+        const auto buffer=ps2::renderer::gpu::make_buffer(std::uint64_t(pitch)*height,At1VkBufferUsage_CopySrc|At1VkBufferUsage_CopyDst);
         need(bool(scene_seal_texture()),"seal selected portrait texture");
         const auto painted = scene_dialogue_selected();
         need(fade ? !painted : painted.shown_at(invocation) && painted.dx == shift,
              "dialogue input receipt belongs to the interactive picture");
         ps2::renderer::gpu::submit();
-        const auto encoder=at1HalBeginEncoding(g_device);
+        const auto encoder=at1VkBeginEncoding(g_device);
         copy_scene_color(encoder,buffer,pitch);
-        const auto command=at1HalEncoderFinish(encoder);
-        need(command && at1HalSubmit(g_device,1,&command),"copy selected portrait color");
+        const auto command=at1VkEncoderFinish(encoder);
+        need(command && at1VkSubmit(g_device,1,&command),"copy selected portrait color");
         scene_submitted();
-        at1HalCommandBufferRelease(command);at1HalEncoderRelease(encoder);
+        at1VkCommandBufferRelease(command);at1VkEncoderRelease(encoder);
 
         std::vector<unsigned> pixels(pitch * height / 4);
         need(read_replay_buffer(buffer, pitch * height, pixels.data()), "portrait color readback");
-        at1HalBufferRelease(buffer);
+        at1VkBufferRelease(buffer);
         const auto rgb = [&](unsigned x, unsigned y) { return pixels[(pitch / 4) * y + x] & 0xffffffu; };
         const unsigned edge = left ? 3u : width - 4u;
         const unsigned portrait_y = 390 * height / 448;
@@ -494,17 +494,17 @@ void retained_pointer_geometry_pixels() {
         ps2::renderer::gpu::post::drain();
         const auto x=unsigned(at1::camera::project_x(200,640,scale)*width/640);
         const auto y=136u*height/448;
-        const auto read=ps2::renderer::gpu::make_buffer(256,At1HalBufferUsage_CopyDst|At1HalBufferUsage_CopySrc);
-        const auto encoder=at1HalBeginEncoding(g_device);
-        auto from=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;from.texture=sealed.color;from.origin={x,y,0};
-        auto to=AT1_HAL_TEXEL_COPY_BUFFER_INFO_INIT;to.buffer=read;to.layout.bytesPerRow=256;to.layout.rowsPerImage=1;
-        const At1HalExtent3D extent{1,1,1};
-        at1HalEncoderCopyTextureToBuffer(encoder,&from,&to,&extent);
-        const auto commands=at1HalEncoderFinish(encoder);
-        at1HalEncoderRelease(encoder);at1HalSubmit(g_device,1,&commands);at1HalCommandBufferRelease(commands);
+        const auto read=ps2::renderer::gpu::make_buffer(256,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
+        const auto encoder=at1VkBeginEncoding(g_device);
+        auto from=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;from.texture=sealed.color;from.origin={x,y,0};
+        auto to=AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT;to.buffer=read;to.layout.bytesPerRow=256;to.layout.rowsPerImage=1;
+        const At1VkExtent3D extent{1,1,1};
+        at1VkEncoderCopyTextureToBuffer(encoder,&from,&to,&extent);
+        const auto commands=at1VkEncoderFinish(encoder);
+        at1VkEncoderRelease(encoder);at1VkSubmit(g_device,1,&commands);at1VkCommandBufferRelease(commands);
         std::array<unsigned,64> words{};
         need(read_replay_buffer(read,sizeof words,words.data()),"read selected pointer color");
-        at1HalBufferRelease(read);return words[0]&0xffffffu;
+        at1VkBufferRelease(read);return words[0]&0xffffffu;
     };
     const auto first=draw(frame);
     need(first.geometry && first.geometry->identity.source==frame && first.geometry->image==first.generation &&

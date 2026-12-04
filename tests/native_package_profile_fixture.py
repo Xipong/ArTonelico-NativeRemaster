@@ -109,7 +109,7 @@ def install(test, port, project, put, json_put):
     put(test.runtime, 'CMakeLists.txt', '# complete synthetic native source inventory\n' +
         '\n'.join(sorted({n for n in (*(path for public, path in mappings.items() if public != path), *build.ADX_SOURCES)
                           if n.endswith('.cpp') or n == 'runtime/src/render/gpu/hwdraw.wgsl'}
-                         | {build._NATIVE_SOURCES.direct_cmake_source(public) for public in direct})) + '\n')
+                         | {"${AT1_NATIVE_SOURCE_DIR}/" + Path(public).name for public in direct if public.endswith(".cpp")})) + '\n')
     test.native_receipt['canonical_native_sources'] = {name: port.digest(test.project / name) for name in (*mappings, *direct)}
     test.native_receipt['entrypoint_source_files'] = {name: port.digest(test.project / name) for name in port.EMBEDDED_ENTRY_SOURCES}
     fonts = build.font_profile_tools()
@@ -139,9 +139,7 @@ def install(test, port, project, put, json_put):
         record = {'format': 'synthetic-exporter-' + mode, 'fixture': True,
                   'instrumenter_sha256': port.digest(script),
                   'input': {'elf_sha256': port.RESOURCE_ELF_SHA, 'files': inputs}, 'files': dict(inputs)}
-        hooks = {'script': {'path': '/synthetic/' + script.name, **port.binding(script)},
-                 'raw_inputs': {'generated_files': {name: {'sha256': value} for name, value in inputs.items()
-                                                    if Path(name).suffix in build.CPP_SUFFIXES}}}
+        hooks = {'script': {'path': '/synthetic/' + script.name, **port.binding(script)}}
         if mode == 'ui_text':
             by_group = lambda group: [f"{int(h['address'], 16):08X}" for h in ui_profile['hooks'] if h['group'] == group]
             modules = build.UI_INSTRUMENTATION_SOURCES
@@ -167,11 +165,11 @@ def install(test, port, project, put, json_put):
                          ('at1_native_music.hpp', 'at1_native_music.cpp', 'at1_audio_contract.hpp',
                           'at1_audio_codec.hpp', 'at1_audio_trace.hpp',
                           'at1_audio_guest_read.inc', 'at1_audio_trace.inc',
-                          'at1_audio_adx.inc', 'at1_mono_audio.hpp')})
+                          'at1_adx_decoder.cpp', 'at1_mono_audio.hpp')})
             if mode == 'audio':
                 adapters.update({'upstream/runtime/' + name: port.digest(test.runtime / name)
                                  for name in port._NATIVE_SOURCES.AUDIO_RUNTIME_ADAPTERS})
-            pcs = (set(port.RESOURCE_CURRENT_HOOK_PCS).union(*port.RESOURCE_OPTIONAL_HOOK_PCS.values())
+            pcs = (port.resource_hook_pcs()
                    if mode == 'resource' else port.audio_hook_pcs())
             record.update(format=build.SLICE_FORMATS[mode], adapter_sources=adapters,
                           hooks={pc: 'unit_0000.cpp' for pc in pcs})
@@ -250,14 +248,14 @@ def bind_invented_elf(test, port, elf_sha256, json_put):
         else:
             record['input'].update(elf_sha256=elf_sha256, files=dict(inputs))
             record['files'] = dict(inputs)
+        if mode == 'resource':
+            record['adapter_sources'] = build.resource_profile(test.project).adapter_sources(test.project, test.runtime)
         if mode == 'texture_label':
             record['profile_sha256'] = sources[build.TEXTURE_LABEL_PROFILE]['sha256']
             record['input']['profile_sha256'] = record['profile_sha256']
         json_put(generated, filename, record)
         hooks = test.native_receipt[mode + '_hooks']
         hooks['receipt'] = {'path': str(path), **port.binding(path)}
-        hooks['raw_inputs'] = {'generated_files': {name: {'sha256': value} for name, value in inputs.items()
-                                                 if Path(name).suffix in build.CPP_SUFFIXES}}
         if mode == 'authored_effect':
             label = mode + '-hooks-binding.json'
             hooks['binding'] = {'path': label, **port.binding(json_put(generated, label, record))}

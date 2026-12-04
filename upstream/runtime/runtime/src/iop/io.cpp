@@ -22,8 +22,7 @@ constexpr int kTooMany = -24;
 struct File {
     disc::Entry entry{};
     std::uint64_t position = 0;
-    std::vector<std::uint8_t> memory;
-    bool in_memory = false;
+    std::string name;
 };
 
 constexpr int kFirstFile = 3, kFileLimit = 64;
@@ -51,28 +50,15 @@ std::string device_of(const std::string &path) {
     return lower_device(colon == std::string::npos ? "" : path.substr(0, colon));
 }
 
-// The region letter of rom0:ROMVER ("0220EC20060210": version 2.20, region E, retail, built 2006-02-10) follows the disc: the game
-// ID in front of the boot file in SYSTEM.CNF's BOOT2 line says where a disc was sold (SCUS, SLUS, PBPX: America; SLES, SCES, PCPX:
-// Europe; SLPS, SCPS, SLPM, PAPX: Japan; SLKA, SCKA: Korea (K); SLAJ, SCAJ: Asia (H)). A game reads it to pick its language or video mode.
-// Without a disc or a name this tells nothing and the European one stays, as before.
-char disc_region() {
-    std::vector<std::uint8_t> bytes;
-    if (!disc::read_file("SYSTEM.CNF", 65536, bytes)) return 'E';
-    std::string text(bytes.begin(), bytes.end());
-    for (char &ch : text) ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
-    const auto boot = text.find("BOOT2");
-    const auto colon = boot == std::string::npos ? boot : text.find(':', boot);
-    if (colon == std::string::npos) return 'E';
-    auto at = colon + 1;
-    while (at < text.size() && (text[at] == '\\' || text[at] == '/' || text[at] == ' ')) ++at;
-    const std::string id = text.substr(at, 4);
-    static const struct { const char *prefix; char region; } kRegions[] = {
-        {"SCUS", 'A'}, {"SLUS", 'A'}, {"PBPX", 'A'}, {"SLES", 'E'}, {"SCES", 'E'}, {"SLED", 'E'}, {"SCED", 'E'}, {"PCPX", 'E'},
-        {"SLPS", 'J'}, {"SCPS", 'J'}, {"SLPM", 'J'}, {"SCPM", 'J'}, {"PAPX", 'J'}, {"SLKA", 'K'}, {"SCKA", 'K'}, {"SLAJ", 'H'}, {"SCAJ", 'H'},
-    };
-    for (const auto &r : kRegions)
-        if (id == r.prefix) return r.region;
-    return 'E';
+constexpr std::string_view romver_name = "rom0:ROMVER";
+constexpr std::string_view romver = "0220JC20060210\n"; // SLPS-25604
+constexpr std::uint32_t max_path = 4096;
+
+std::optional<disc::Entry> resolve(const std::string &path) {
+    if (path == romver_name)
+        return disc::Entry{0, static_cast<std::uint32_t>(romver.size()), false};
+    const auto entry = disc::find(path);
+    return entry && !entry->directory ? entry : std::nullopt;
 }
 
 int allocate() {
@@ -84,55 +70,42 @@ int allocate() {
 }
 
 int open(const std::string &path, std::uint32_t flags) {
-    const std::string device = device_of(path);
-    File f;
-    if (device == "cdrom") {
-        const auto entry = disc::find(path);
-        if (!entry || entry->directory) return kNoEntry;
-        f.entry = *entry;
-    } else if (device == "rom") {
-        std::string name = path.substr(path.find(':') + 1);
-        if (name == "ROMVER") {
-            std::string text = "0220EC20060210\n";
-            text[4] = disc_region();
-            f.memory.assign(text.begin(), text.end());
-        } else if (name == "OSDSYS" || name.rfind("rom0:", 0) == 0) {
-            return kNoEntry;
-        } else {
-            return kNoEntry;
-        }
-        f.in_memory = true;
-        f.entry.size = static_cast<std::uint32_t>(f.memory.size());
-    } else {
-        const bool driver = std::any_of(g_devices.begin(), g_devices.end(), [&](const Device &d) { return lower_device(d.name) == device; });
-        std::fprintf(stderr, "[io] open %s (flags 0x%X) on unsupported device%s\n", path.c_str(), flags,
-                     driver ? " (a game driver added it with AddDrv; its file calls are not passed to it yet)" : "");
-        return kNoEntry;
-    }
+    if (path.size() > max_path) return kNoEntry;
+    const auto device = device_of(path);
+    const bool version = device == "rom" && path.substr(path.find(':') + 1) == "ROMVER";
+    if (!version && device != "cdrom") return kNoEntry;
+    const auto name = version ? std::string(romver_name) : path;
+    const auto entry = resolve(name);
+    if (!entry) return kNoEntry;
     const int fd = allocate();
     if (fd < 0) return fd;
-    g_files[fd] = std::move(f);
-    if (kernel::g_trace_hle) std::fprintf(stderr, "[io] open %s -> %d\n", path.c_str(), fd);
+    g_files.emplace(fd, File{*entry, 0, name});
+    if (kernel::g_trace_hle) std::fprintf(stderr, "[io] open %s (flags 0x%X) -> %d\n", path.c_str(), flags, fd);
     return fd;
 }
 
 int close(int fd) { return g_files.erase(fd) ? 0 : kBadFd; }
 
-int read(int fd, std::uint8_t *out, std::uint32_t size) {
-    auto it = g_files.find(fd);
+namespace {
+template<class Read>
+int read_extent(int fd, std::uint32_t requested, Read read) {
+    const auto it = g_files.find(fd);
     if (it == g_files.end()) return kBadFd;
-    File &f = it->second;
-    if (!size || f.position >= f.entry.size) return 0;
-    const std::uint32_t n = static_cast<std::uint32_t>(std::min<std::uint64_t>(size, f.entry.size - f.position));
-    if (f.in_memory) {
-        std::memcpy(out, f.memory.data() + f.position, n);
-    } else {
-        // Host staging belongs to the caller. A short read throws before that
-        // staging is published and before the descriptor position advances.
-        disc::read_native_file(f.entry, f.position, out, n);
+    auto &file = it->second;
+    const auto count = static_cast<std::uint32_t>(std::min<std::uint64_t>(requested, file.entry.size - file.position));
+    if (count) {
+        read(file, count);
+        file.position += count;
     }
-    f.position += n;
-    return static_cast<int>(n);
+    return static_cast<int>(count);
+}
+}
+
+int read(int fd, std::uint8_t *out, std::uint32_t size) {
+    return read_extent(fd, size, [out](const File &file, std::uint32_t n) {
+        if (file.entry.component) disc::read_native_file(file.entry, file.position, out, n);
+        else std::memcpy(out, romver.data() + file.position, n);
+    });
 }
 
 int write(int fd, const std::uint8_t *, std::uint32_t size) {
@@ -140,36 +113,17 @@ int write(int fd, const std::uint8_t *, std::uint32_t size) {
     return g_files.count(fd) ? static_cast<int>(size) : kBadFd;
 }
 
-std::optional<int> read_native(int fd, std::uint32_t size, const disc::ByteSink &sink) {
-    const auto it = g_files.find(fd);
-    if (it == g_files.end()) return kBadFd;
-    auto &f = it->second;
-    if (!size || f.position >= f.entry.size) return 0;
-    if (f.in_memory) return std::nullopt;
-    const auto bytes = static_cast<std::uint32_t>(std::min<std::uint64_t>(size, f.entry.size - f.position));
-    disc::read_native_file(f.entry, f.position, bytes, sink);
-    f.position += bytes;
-    return static_cast<int>(bytes);
+int read_to(int fd, std::uint32_t size, const disc::ByteSink &sink) {
+    return read_extent(fd, size, [&](const File &file, std::uint32_t n) {
+        if (file.entry.component) disc::read_native_file(file.entry, file.position, n, sink);
+        else sink(0, reinterpret_cast<const std::uint8_t *>(romver.data()) + file.position, n);
+    });
 }
 
 int read_to_iop(int fd, std::uint32_t dst, std::uint32_t size) {
-    const auto it = g_files.find(fd);
-    if (it == g_files.end()) return kBadFd;
-    auto &f = it->second;
-    if (!size || f.position >= f.entry.size) return 0;
-    const auto bytes = static_cast<std::uint32_t>(std::min<std::uint64_t>(size, f.entry.size - f.position));
-    const auto p = phys(dst);
-    if (!g_watch_hi && p < 0x00800000u && bytes <= 0x00800000u - p) {
-        if (const auto n = read_native(fd, bytes, [dst](std::size_t at, const std::uint8_t *data, std::size_t count) {
-                publish_read(dst + static_cast<std::uint32_t>(at), data, count);
-            })) return *n;
-    }
-    // The guest may request far more than remains in this file. Stage only
-    // bytes that can actually be read, including in-memory ROM responses.
-    std::vector<std::uint8_t> buffer(bytes);
-    const int n = read(fd, buffer.data(), bytes);
-    if (n > 0) publish_read(dst, buffer.data(), static_cast<std::size_t>(n));
-    return n;
+    return read_to(fd, size, [dst](std::size_t offset, const std::uint8_t *data, std::size_t count) {
+        publish_read(dst + static_cast<std::uint32_t>(offset), data, count);
+    });
 }
 
 std::int64_t seek(int fd, std::int64_t offset, int whence) {
@@ -345,18 +299,21 @@ void install_io_stubs() {
 namespace ps2::iop::io {
 
 void state(ps2::state::Stream &s) {
-    s.tag("iopio");
+    s.tag("files");
     s.keyed_map(g_files, [&s](int fd, File &f) {
-        if (fd < kFirstFile || fd >= kFileLimit) throw std::runtime_error("invalid iopio descriptor");
-        s.pod(f.entry.sector);
-        s.pod(f.entry.size);
+        if (fd < kFirstFile || fd >= kFileLimit) throw std::runtime_error("invalid file descriptor");
+        s.str(f.name, max_path);
+        auto size = f.entry.size;
+        s.pod(size);
         s.pod(f.position);
-        // ROMVER is memory-backed. Bound the payload before allocating it.
-        s.bounded_vec(f.memory, std::min<std::uint32_t>(65536, f.entry.size));
-        s.pod(f.in_memory);
-        if (f.position > f.entry.size || f.memory.size() != (f.in_memory ? f.entry.size : 0))
-            throw std::runtime_error("invalid iopio file bounds");
-        if (s.loading() && !f.in_memory) f.entry = disc::restore_file(f.entry);
+        if (s.loading()) {
+            if (f.name != romver_name && device_of(f.name) != "cdrom")
+                throw std::runtime_error("invalid checkpoint file name");
+            const auto entry = resolve(f.name);
+            if (!entry || entry->size != size || f.position > size)
+                throw std::runtime_error("checkpoint file missing or changed");
+            f.entry = *entry;
+        }
     }, kFileLimit - kFirstFile);
 }
 

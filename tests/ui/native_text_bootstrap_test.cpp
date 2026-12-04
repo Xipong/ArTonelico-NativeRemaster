@@ -17,8 +17,7 @@
 namespace {
 using namespace ps2::at1_text;
 constexpr std::array<std::uint8_t, 7> supported_elf{0x7f, 'E', 'L', 'F', 1, 2, 3};
-ps2::disc::Entry entry{37, 1'360'000'123, false, 1};
-bool opened = true, missing = false, fail_read = false, fail_core = false;
+bool opened = true, fail_read = false, fail_core = false;
 bool fail_ui = false, fail_name = false, ui_ready = false;
 int searches = 0, reads = 0, supports_calls = 0, source_calls = 0;
 int ui_calls = 0;
@@ -36,9 +35,6 @@ void check(bool ok, const std::string &why) {
 }
 void setting(const char *key, const std::string &value) {
     check(ps2::os::set_env(key, value), std::string("cannot set ") + key);
-}
-std::uint8_t source_byte(std::uint64_t offset) {
-    return static_cast<std::uint8_t>((offset * 29 + offset / 251 + 17) & 255);
 }
 void check_common(const std::filesystem::path &package, Mode mode, const NativeFontConfig &font) {
     check(package == ps2::os::path("/fixture/перевод/opening.at1ru"), "package path changed");
@@ -65,20 +61,14 @@ void check_ui_profile(const std::filesystem::path &package, Mode mode, const Nat
 }
 
 namespace ps2::disc {
-std::uint32_t named_resource(std::string_view, std::size_t, std::vector<std::uint8_t> *) { return 0; }
-bool is_open() { return opened; }
-std::optional<Entry> find(const std::string &path) {
-    ++searches;
-    check(path == "RPK.BIN", "wrong installed source path");
-    return missing ? std::nullopt : std::optional<Entry>{entry};
-}
-void read_native_file(const Entry &file, std::uint64_t at, void *out, std::size_t n) {
-    check(opened && file.component == 1 && n && n <= (1u << 20), "bad named file request");
-    check(at <= file.size && n <= file.size - at, "named read exceeds RPK");
+AssetBytes named_resource(std::string_view name, std::size_t) {
+    check(name == "Event/1.evd", "wrong event name");
     ++reads;
     if (fail_read) throw std::runtime_error("fixture core: RPK source read failed");
-    for (std::size_t i = 0; i < n; ++i) static_cast<std::uint8_t *>(out)[i] = source_byte(at + i);
+    return std::make_shared<const std::vector<std::uint8_t>>(1, 42);
 }
+bool is_open() { ++searches; return opened; }
+
 }
 
 namespace ps2::at1_text {
@@ -87,7 +77,7 @@ bool supports_elf(std::span<const std::uint8_t> elf) {
     return std::equal(elf.begin(), elf.end(), supported_elf.begin(), supported_elf.end());
 }
 bool configure(const std::filesystem::path &package, const ps2::at1_text::ColdTextElf &source_elf,
-               const SourceReader &rpk, Mode mode, const NativeFontConfig &font, std::string &error,
+               const EventFileReader &read_event, Mode mode, const NativeFontConfig &font, std::string &error,
                const std::filesystem::path &edits) {
     check(source_elf.supported(), "stage was not given the supported boot input");
     const auto elf = source_elf.bytes();
@@ -97,34 +87,9 @@ bool configure(const std::filesystem::path &package, const ps2::at1_text::ColdTe
     check_common(package, mode, font);
     check(elf.data() == actual_elf && std::equal(elf.begin(), elf.end(), supported_elf.begin(), supported_elf.end()),
           "not the actual supplied boot ELF span");
-    check(rpk.size == entry.size && bool(rpk.read), "wrong RPK source length/reader");
-    check(rpk.named == ps2::disc::named_resource, "wrong named member source");
     if (fail_core) { error = "fixture core: binding mismatch"; return false; }
-    auto range = [&](std::uint64_t offset, std::size_t count) {
-        std::vector<std::uint8_t> guarded(count + 2, 0xa5);
-        check(rpk.read(offset, std::span(guarded).subspan(1, count)), "valid RPK range refused");
-        check(guarded.front() == 0xa5 && guarded.back() == 0xa5, "RPK range buffer overrun");
-        for (std::size_t i = 0; i < count; ++i)
-            check(guarded[i + 1] == source_byte(offset + i), "RPK byte mismatch or sector-padding leak");
-    };
-    range(0, 0);
-    range(rpk.size, 0);
-    range(0, std::min<std::uint64_t>(rpk.size, 65536));
-    range(1, 1);
-    if (rpk.size > 500000) {
-        range(2047, 4099); // unaligned range across logical sectors
-        range(123, 400001); // large unaligned request
-        range(4096, 262144);
-    }
-    range(rpk.size - 1, 1);
-    range(rpk.size - std::min<std::uint64_t>(rpk.size, 123), std::min<std::uint64_t>(rpk.size, 123));
-    const auto before = reads;
-    std::array<std::uint8_t, 2> sentinel{0xa5, 0xa5};
-    check(!rpk.read(rpk.size, sentinel), "past-EOF range accepted");
-    check(!rpk.read(rpk.size - 1, sentinel), "straddling EOF accepted");
-    check(!rpk.read(rpk.size + 1, {}), "past-EOF empty range accepted");
-    check(!rpk.read(std::numeric_limits<std::uint64_t>::max(), sentinel), "overflow offset accepted");
-    check(reads == before && sentinel[0] == 0xa5 && sentinel[1] == 0xa5, "invalid range caused I/O or buffer write");
+    const auto bytes = read_event("Event/1.evd", 1);
+    check(bytes && *bytes == std::vector<std::uint8_t>{42}, "event data mismatch");
     return true;
 }
 }
@@ -220,10 +185,6 @@ int main(int argc, char **argv) {
             if (name == "empty-elf") boot.clear(); else boot.back() ^= 1;
             expected = false; reason = "loaded retail ELF";
         } else if (name == "closed-disc") { opened = false; expected = false; reason = "mounted installed game data"; }
-        else if (name == "missing-rpk") { missing = true; expected = false; reason = "RPK.BIN"; }
-        else if (name == "directory-rpk") { entry.directory = true; expected = false; reason = "RPK.BIN"; }
-        else if (name == "unnamed-rpk") { entry.component = 0; expected = false; reason = "RPK.BIN"; }
-        else if (name == "empty-rpk") { entry.size = 0; expected = false; reason = "RPK.BIN"; }
         else if (name == "relative-package") {
             setting("PS2_AT1_TEXT_PACKAGE", "opening.at1ru"); expected = false; reason = "PS2_AT1_TEXT_PACKAGE";
         } else if (name == "bad-mode" || name == "bad-proportional" || name == "bad-profile" || name == "relative-font") {

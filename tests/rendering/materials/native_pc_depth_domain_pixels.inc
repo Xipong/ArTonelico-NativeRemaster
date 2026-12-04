@@ -30,16 +30,17 @@ MaterialEndpoint seal_material_endpoint(std::uint64_t picture) {
 auto material_sample_target(const MaterialEndpoint &left) {
     const auto &prior=*left.motion.target;
     const auto layout=prior.layout();
-    auto descriptor=AT1_HAL_TEXTURE_DESCRIPTOR_INIT;
+    auto descriptor=AT1_VK_TEXTURE_DESCRIPTOR_INIT;
     descriptor.size={layout.width,layout.height,1};
-    descriptor.usage=At1HalTextureUsage_RenderAttachment|At1HalTextureUsage_TextureBinding|
-        At1HalTextureUsage_CopyDst|At1HalTextureUsage_CopySrc;
-    using Texture=std::unique_ptr<std::remove_pointer_t<At1HalTexture>,decltype(&at1HalTextureRelease)>;
+    const auto usage=At1VkTextureUsage_TextureBinding|
+        At1VkTextureUsage_CopyDst|At1VkTextureUsage_CopySrc;
+    using Texture=std::unique_ptr<std::remove_pointer_t<At1VkTexture>,decltype(&at1VkTextureRelease)>;
     descriptor.format=::at1::vulkan_scene::Painter::depth_format;
-    Texture depth(at1HalDeviceCreateTexture(g_device,&descriptor),at1HalTextureRelease);
+    descriptor.usage=usage|At1VkTextureUsage_DepthStencilAttachment;
+    Texture depth(at1VkDeviceCreateTexture(g_device,&descriptor),at1VkTextureRelease);
     descriptor.format=::at1::vulkan_scene::Painter::color_format;
-    descriptor.usage|=At1HalTextureUsage_StorageBinding;
-    Texture color(at1HalDeviceCreateTexture(g_device,&descriptor),at1HalTextureRelease);
+    descriptor.usage=usage|At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_StorageBinding;
+    Texture color(at1VkDeviceCreateTexture(g_device,&descriptor),at1VkTextureRelease);
     need(color && depth,"allocate material output color and depth");
     auto output=::at1::vulkan_scene::VisualTarget::retain(layout,UINT64_MAX,color.get(),depth.get(),
         prior.views().depth_max,prior.views().x_scale);
@@ -48,8 +49,8 @@ auto material_sample_target(const MaterialEndpoint &left) {
 }
 
 class MaterialSample {
-    using Encoder=std::unique_ptr<std::remove_pointer_t<At1HalEncoder>,decltype(&at1HalEncoderRelease)>;
-    Encoder encoder_{at1HalBeginEncoding(g_device),at1HalEncoderRelease};
+    using Encoder=std::unique_ptr<std::remove_pointer_t<At1VkEncoder>,decltype(&at1VkEncoderRelease)>;
+    Encoder encoder_{at1VkBeginEncoding(g_device),at1VkEncoderRelease};
 public:
     MaterialSample(const MaterialEndpoint &left,const MaterialEndpoint &right,
             const ::at1::vulkan_scene::VisualTarget &output,VisualFixturePhase phase) {
@@ -63,9 +64,9 @@ public:
     }
 
     void discard() {
-        const auto command=at1HalEncoderFinish(encoder_.get());
+        const auto command=at1VkEncoderFinish(encoder_.get());
         need(command,"finish the recording without submitting it");
-        at1HalCommandBufferRelease(command);
+        at1VkCommandBufferRelease(command);
         encoder_.reset();
     }
 };

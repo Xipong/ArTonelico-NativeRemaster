@@ -104,12 +104,6 @@ namespace ipu {void decode_event(){std::abort();}}
 namespace iop {
 void vblank(bool){std::abort();}
 namespace sio2 {
-// The input lifecycle fixture now latches real native events as well. These
-// sinks consume the resulting controller projection without emulating a device.
-void set_buttons(int,std::uint16_t){}
-void set_axis(int,int,std::uint8_t){}
-void set_pressure(int,int,std::uint8_t){}
-void set_connected(int,bool){}
 void flush_cards(){std::abort();}
 }
 }

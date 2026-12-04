@@ -44,7 +44,6 @@ int main(int argc, char **argv) {
         "display.render.upscale = Render: {percent}%{pending}\n"
         "display.render.output = Render: {percent}% {percent}{pending}\n"
         "cursor.size.percent = Cursor: {value}%\n"
-        "display.queue.frames = Queue: {frames} frames\n"
         "preview.countdown = {seconds}s left\n"
         "action.save_restart = Save {{next}}\n"
         "action.keep = Keep one\n"
@@ -62,7 +61,6 @@ int main(int argc, char **argv) {
     expect(2, "  Render: 75% (upscale)", U"  Render: 75%", &*catalog);
     expect(2, "> Render: 100% (output)", U"> Масштаб рендера: 100%", &*catalog);
     expect(1, "  Cursor size: 150%", U"  Размер курсора: 150%", &*catalog);
-    expect(4, "  Queue: 2 frames", U"  Queue: 2 frames", &*catalog);
     expect(8, "Revert in 7 s: keep / cancel", U"7s left", &*catalog);
     expect(8, "Saved. Restart to apply.", U"First: value", &*catalog);
     expect(6, "> Save for restart", U"> Save {next}", &*catalog);
@@ -74,7 +72,7 @@ int main(int argc, char **argv) {
     expect(8, "An unrelated host status", U"An unrelated host status", &*catalog);
     expect(8, "Waiting for host...", U"Ожидание ответа...", &*catalog);
     auto view = pc::View{};
-    view.width = 1920; view.height = 1080; view.advanced = view.audio = true;
+    view.width = 1920; view.height = 1080; view.section=ps2::at1_system_menu::Section::display;
     assert(pc::build(view, 0).rows[0] == "> Resolution: 1920 x 1080");
 
     std::ifstream sample(argv[1], std::ios::binary);

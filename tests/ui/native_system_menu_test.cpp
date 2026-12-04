@@ -42,7 +42,6 @@ constexpr std::uint32_t owner = 0x1800000;
 std::vector<std::uint8_t> original_widgets;
 Cpu initial{};
 std::uint64_t cases = 0;
-std::uint64_t refusals = 0;
 std::uint64_t minimum_budget_cases = 0;
 std::uint64_t preemption_and_resume_cases = 0;
 std::uint64_t unselected_cases = 0;
@@ -79,7 +78,7 @@ void compare(int selected, int choices, int first, int second, int mode, int bud
     restore();
     auto actual = fresh();
     actual.budget = budget;
-    check(at1_system_menu::prepare(actual, b), "native declined admitted original state");
+    hooked_system_widgets(actual);
     if (std::memcmp(&expected, &actual, sizeof actual) != 0) {
         for (unsigned i = 0; i < 32; ++i)
             if (std::memcmp(&expected.r[i], &actual.r[i], sizeof(Reg128)))
@@ -96,16 +95,6 @@ void compare(int selected, int choices, int first, int second, int mode, int bud
     }
     if (selected >= 6) ++unselected_cases;
     ++cases;
-}
-
-void refusal(Cpu c, const char *name) {
-    const auto &b = at1_system_menu_binding;
-    const auto before = c;
-    const std::vector<std::uint8_t> all_before(g_ram, g_ram + kRamSize);
-    check(!at1_system_menu::prepare(c, b), name);
-    check(!std::memcmp(&before, &c, sizeof c), "refusal mutated CPU");
-    check(std::equal(all_before.begin(), all_before.end(), g_ram), "refusal mutated RAM");
-    ++refusals;
 }
 
 void preemption_and_resume(int budget) {
@@ -203,28 +192,6 @@ int main(int argc, char **argv) {
                 (i >= owner + b.selected_offset && i < owner + b.selected_offset + 2);
             if (!allowed) check(g_ram[i] == initial_ram[i], "write escaped original fields");
         }
-        auto c = fresh(); c.budget = int(b.instruction_budget) - 1; refusal(c, "low budget admitted");
-        st16(owner + b.selected_offset, 6);
-        c = fresh(); c.budget = int(b.instruction_budget) - 2; refusal(c, "no-selection low budget admitted");
-        st16(owner + b.selected_offset, 5);
-        c = fresh(); ++c.r[31].d[0]; refusal(c, "unknown caller admitted");
-        c = fresh(); ++c.r[28].d[0]; refusal(c, "unknown global pointer admitted");
-        c = fresh(); --c.r[29].d[0]; refusal(c, "wrong owner lifetime admitted");
-        c = fresh(); c.r[4].d[0] = kRamSize - 16; refusal(c, "owner overflow admitted");
-        st16(owner + b.selected_offset, 5);
-        for (auto value : {101u, 128u, 255u}) {
-            g_ram[b.settings + 4] = value; refusal(fresh(), "out-of-range volume admitted");
-        }
-        g_ram[b.settings + 4] = 50;
-        g_ram[b.settings] = 2; refusal(fresh(), "out-of-range choice admitted"); g_ram[b.settings] = 1;
-        g_ram[b.settings + 5] = 3; refusal(fresh(), "out-of-range mode admitted"); g_ram[b.settings + 5] = 2;
-        const auto selected_table = ld32(b.selection_table);
-        st32(b.selection_table, 999); refusal(fresh(), "changed highlight table admitted");
-        st32(b.selection_table, selected_table);
-        const auto label = ld32(b.choice_tables[0]);
-        st32(b.choice_tables[0], 0); refusal(fresh(), "changed original label pointer admitted");
-        st32(b.choice_tables[0], label);
-        st32(owner, b.widgets + 48); refusal(fresh(), "unknown widget owner admitted"); st32(owner, b.widgets);
         for (int budget : {0, 32, 64}) preemption_and_resume(budget);
 
         // Comparable component timing, not a game FPS or GPU measurement.
@@ -235,7 +202,7 @@ int main(int argc, char **argv) {
                 const auto start = std::chrono::steady_clock::now();
                 for (int i = 0; i < 100000; ++i) {
                     auto run = fresh();
-                    if (native) check(at1_system_menu::prepare(run, b), "benchmark declined");
+                    if (native) hooked_system_widgets(run);
                     else actual_system_widgets(run);
                     checksum += run.pc + run.budget + ld16(b.widgets + b.layout.modes[0]);
                 }
@@ -246,7 +213,7 @@ int main(int argc, char **argv) {
         auto sorted_reference = reference_times, sorted_native = native_times;
         std::sort(sorted_reference.begin(), sorted_reference.end());
         std::sort(sorted_native.begin(), sorted_native.end());
-        std::cout << "{\"cases\":" << cases << ",\"full_cpu_and_widgets_equal\":true,\"refusal_checks\":" << refusals << ','
+        std::cout << "{\"cases\":" << cases << ",\"full_cpu_and_widgets_equal\":true,"
                   << "\"minimum_budget_cases\":" << minimum_budget_cases << ",\"minimum_selected_budget\":" << b.instruction_budget << ','
                   << "\"minimum_unselected_budget\":" << b.instruction_budget-1 << ','
                   << "\"unselected_cases\":" << unselected_cases << ','

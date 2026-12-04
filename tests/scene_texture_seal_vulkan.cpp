@@ -5,56 +5,56 @@ namespace {
 bool count_seal_work{}, fail_color_allocation{}, fail_fork_allocation{};
 unsigned seal_buffer_copies{}, seal_texture_copies{}, seal_color_allocations{}, seal_depth_allocations{};
 constexpr unsigned preview_base_w=320, preview_base_h=180;
-std::vector<At1HalTexture> preview_old_planes;
+std::vector<At1VkTexture> preview_old_planes;
 std::array<bool,4> preview_released{};
 bool observe_preview_allocations{};
 std::uint64_t seal_buffer_bytes{}, seal_texture_copy_bytes{};
 std::array<unsigned,2> seal_copy_planes{}; // RGBA8, exact R32Uint Z
 std::array<std::uint64_t,2> seal_copy_plane_bytes{};
 }
-extern "C" void __real_at1HalEncoderCopyTextureToBuffer(At1HalEncoder,const At1HalTexelCopyTextureInfo *,const At1HalTexelCopyBufferInfo *,const At1HalExtent3D *);
-extern "C" void __wrap_at1HalEncoderCopyTextureToBuffer(At1HalEncoder e,const At1HalTexelCopyTextureInfo *a,const At1HalTexelCopyBufferInfo *b,const At1HalExtent3D *n) {
+extern "C" void __real_at1VkEncoderCopyTextureToBuffer(At1VkEncoder,const At1VkTexelCopyTextureInfo *,const At1VkTexelCopyBufferInfo *,const At1VkExtent3D *);
+extern "C" void __wrap_at1VkEncoderCopyTextureToBuffer(At1VkEncoder e,const At1VkTexelCopyTextureInfo *a,const At1VkTexelCopyBufferInfo *b,const At1VkExtent3D *n) {
     if (count_seal_work) { ++seal_buffer_copies; seal_buffer_bytes+=std::uint64_t(n->width)*n->height*4; }
-    __real_at1HalEncoderCopyTextureToBuffer(e,a,b,n);
+    __real_at1VkEncoderCopyTextureToBuffer(e,a,b,n);
 }
-extern "C" void __real_at1HalEncoderCopyTextureToTexture(At1HalEncoder,const At1HalTexelCopyTextureInfo *,const At1HalTexelCopyTextureInfo *,const At1HalExtent3D *);
-extern "C" void __wrap_at1HalEncoderCopyTextureToTexture(At1HalEncoder e,const At1HalTexelCopyTextureInfo *a,const At1HalTexelCopyTextureInfo *b,const At1HalExtent3D *n) {
+extern "C" void __real_at1VkEncoderCopyTextureToTexture(At1VkEncoder,const At1VkTexelCopyTextureInfo *,const At1VkTexelCopyTextureInfo *,const At1VkExtent3D *);
+extern "C" void __wrap_at1VkEncoderCopyTextureToTexture(At1VkEncoder e,const At1VkTexelCopyTextureInfo *a,const At1VkTexelCopyTextureInfo *b,const At1VkExtent3D *n) {
     if (count_seal_work) {
         ++seal_texture_copies;
         const auto bytes=std::uint64_t(n->width)*n->height*4;
         seal_texture_copy_bytes+=bytes;
-        const auto format=at1HalTextureGetFormat(a->texture);
-        if (format==At1HalTextureFormat_RGBA8Unorm || format==At1HalTextureFormat_R32Uint) {
-            const auto plane=unsigned(format==At1HalTextureFormat_R32Uint);
+        const auto format=at1VkTextureGetFormat(a->texture);
+        if (format==At1VkTextureFormat_RGBA8Unorm || format==At1VkTextureFormat_R32Uint) {
+            const auto plane=unsigned(format==At1VkTextureFormat_R32Uint);
             ++seal_copy_planes[plane];
             seal_copy_plane_bytes[plane]+=bytes;
         }
     }
-    __real_at1HalEncoderCopyTextureToTexture(e,a,b,n);
+    __real_at1VkEncoderCopyTextureToTexture(e,a,b,n);
 }
-extern "C" At1HalTexture __real_at1HalDeviceCreateTexture(At1HalDevice,const At1HalTextureDescriptor *);
-extern "C" At1HalTexture __wrap_at1HalDeviceCreateTexture(At1HalDevice d,const At1HalTextureDescriptor *desc) {
-    const bool rgba=desc->format==At1HalTextureFormat_RGBA8Unorm;
-    const bool color=rgba && (desc->usage&At1HalTextureUsage_RenderAttachment);
+extern "C" At1VkTexture __real_at1VkDeviceCreateTexture(At1VkDevice,const At1VkTextureDescriptor *);
+extern "C" At1VkTexture __wrap_at1VkDeviceCreateTexture(At1VkDevice d,const At1VkTextureDescriptor *desc) {
+    const bool rgba=desc->format==At1VkTextureFormat_RGBA8Unorm;
+    const bool color=rgba && (desc->usage&At1VkTextureUsage_ColorAttachment);
 
-    if (count_seal_work && (desc->format==At1HalTextureFormat_Depth32Float || desc->format==At1HalTextureFormat_R32Uint))
+    if (count_seal_work && (desc->format==At1VkTextureFormat_Depth32Float || desc->format==At1VkTextureFormat_R32Uint))
         ++seal_depth_allocations;
     if (count_seal_work && color) {
         ++seal_color_allocations;
         if (std::exchange(fail_color_allocation,false)) return nullptr;
     }
     if (color && std::exchange(fail_fork_allocation,false)) return nullptr;
-    const auto texture=__real_at1HalDeviceCreateTexture(d,desc);
+    const auto texture=__real_at1VkDeviceCreateTexture(d,desc);
     if (observe_preview_allocations && texture &&
         desc->size.width==preview_base_w && desc->size.height==preview_base_h)
         preview_old_planes.push_back(texture);
     return texture;
 }
-extern "C" void __real_at1HalTextureRelease(At1HalTexture);
-extern "C" void __wrap_at1HalTextureRelease(At1HalTexture t) {
+extern "C" void __real_at1VkTextureRelease(At1VkTexture);
+extern "C" void __wrap_at1VkTextureRelease(At1VkTexture t) {
     for (std::size_t i=0;i<std::min(preview_old_planes.size(),preview_released.size());++i)
         if (t==preview_old_planes[i]) preview_released[i]=true;
-    __real_at1HalTextureRelease(t);
+    __real_at1VkTextureRelease(t);
 }
 
 namespace ps2::renderer::gpu {
@@ -72,21 +72,21 @@ owned_image::TextureLease seal_texture_source(std::uint64_t object,unsigned rgba
 std::vector<unsigned> seal_depth_read(std::uint64_t resource=fixture_color,bool floating=false) {
     const auto source=hw::scene_read_surface(resource);need(bool(source),"read native exact depth");
     const auto row=(source.color.width*4+255u)&~255u,bytes=row*source.color.height;
-    auto output=make_buffer(bytes,At1HalBufferUsage_CopyDst|At1HalBufferUsage_CopySrc);
-    const auto encoder=at1HalBeginEncoding(g_device);
+    auto output=make_buffer(bytes,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
+    const auto encoder=at1VkBeginEncoding(g_device);
     if (!floating) hw::scene_export_depth(encoder,resource);
-    auto from=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;
+    auto from=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;
     from.texture=floating ? source.depth : hw::scene_read_surface(resource).integer;
-    if (floating) from.aspect=At1HalTextureAspect_DepthOnly;
-    auto to=AT1_HAL_TEXEL_COPY_BUFFER_INFO_INIT;to.buffer=output;to.layout={0,row,source.color.height};
-    const At1HalExtent3D size{source.color.width,source.color.height,1};
-    at1HalEncoderCopyTextureToBuffer(encoder,&from,&to,&size);
-    const auto command=at1HalEncoderFinish(encoder);
-    need(command && at1HalSubmit(g_device,1,&command),"copy native exact depth");
-    at1HalCommandBufferRelease(command);at1HalEncoderRelease(encoder);
+    if (floating) from.aspect=At1VkTextureAspect_DepthOnly;
+    auto to=AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT;to.buffer=output;to.layout={0,row,source.color.height};
+    const At1VkExtent3D size{source.color.width,source.color.height,1};
+    at1VkEncoderCopyTextureToBuffer(encoder,&from,&to,&size);
+    const auto command=at1VkEncoderFinish(encoder);
+    need(command && at1VkSubmit(g_device,1,&command),"copy native exact depth");
+    at1VkCommandBufferRelease(command);at1VkEncoderRelease(encoder);
     std::vector<unsigned> padded(bytes/4),result(std::size_t(size.width)*size.height);
     need(read_replay_buffer(output,bytes,padded.data()),"read native exact depth");
-    at1HalBufferRelease(output);
+    at1VkBufferRelease(output);
     for(unsigned y=0;y<size.height;++y)std::copy_n(padded.data()+y*row/4,size.width,result.data()+y*size.width);
     return result;
 }
@@ -113,29 +113,29 @@ hw::SceneTexture seal_selected(unsigned frame) {
 }
 void seal_submit() {
     hw::scene_prepare();
-    auto encoder=at1HalBeginEncoding(g_device);
-    hw::scene_encode(encoder,UINT32_MAX,nullptr);
-    auto commands=at1HalEncoderFinish(encoder);
-    at1HalSubmit(g_device,1,&commands);
-    at1HalCommandBufferRelease(commands); at1HalEncoderRelease(encoder);
+    auto encoder=at1VkBeginEncoding(g_device);
+    hw::scene_encode(encoder,UINT32_MAX);
+    auto commands=at1VkEncoderFinish(encoder);
+    at1VkSubmit(g_device,1,&commands);
+    at1VkCommandBufferRelease(commands); at1VkEncoderRelease(encoder);
     hw::scene_submitted();
 }
 std::vector<unsigned> seal_read(const hw::SceneTexture &image) {
     const auto row=(image.width*4+255)&~255u;
     const auto bytes=std::uint64_t(row)*image.height;
-    auto output=make_buffer(bytes,At1HalBufferUsage_CopyDst|At1HalBufferUsage_CopySrc);
-    auto encoder=at1HalBeginEncoding(g_device);
-    auto source=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT; source.texture=image.color;
-    auto target=AT1_HAL_TEXEL_COPY_BUFFER_INFO_INIT; target.buffer=output;
+    auto output=make_buffer(bytes,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
+    auto encoder=at1VkBeginEncoding(g_device);
+    auto source=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT; source.texture=image.color;
+    auto target=AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT; target.buffer=output;
     target.layout.bytesPerRow=row; target.layout.rowsPerImage=image.height;
-    const At1HalExtent3D size{image.width,image.height,1};
-    at1HalEncoderCopyTextureToBuffer(encoder,&source,&target,&size);
-    auto commands=at1HalEncoderFinish(encoder);
-    at1HalSubmit(g_device,1,&commands);
-    at1HalCommandBufferRelease(commands); at1HalEncoderRelease(encoder);
+    const At1VkExtent3D size{image.width,image.height,1};
+    at1VkEncoderCopyTextureToBuffer(encoder,&source,&target,&size);
+    auto commands=at1VkEncoderFinish(encoder);
+    at1VkSubmit(g_device,1,&commands);
+    at1VkCommandBufferRelease(commands); at1VkEncoderRelease(encoder);
     std::vector<unsigned> result(std::size_t(row/4)*image.height);
     need(read_replay_buffer(output,bytes,result.data()),"pinned image readback");
-    at1HalBufferRelease(output); return result;
+    at1VkBufferRelease(output); return result;
 }
 void seal_expect(const hw::SceneTexture &image,unsigned expected) {
     const auto actual=seal_read(image); const auto stride=(image.width+63)&~63u;
@@ -213,18 +213,18 @@ void dense_scene_order() {
         queue_state(s,make_sprite({0,0,width,height},green),2); // late Z=0 must reject over the earlier cells
         const auto output=seal_selected(210);
         hw::scene_prepare();
-        const auto finish=[](At1HalEncoder encoder) {
-            const auto commands=at1HalEncoderFinish(encoder);
-            at1HalSubmit(g_device,1,&commands);
-            at1HalCommandBufferRelease(commands);at1HalEncoderRelease(encoder);
+        const auto finish=[](At1VkEncoder encoder) {
+            const auto commands=at1VkEncoderFinish(encoder);
+            at1VkSubmit(g_device,1,&commands);
+            at1VkCommandBufferRelease(commands);at1VkEncoderRelease(encoder);
         };
-        auto encoder=at1HalBeginEncoding(g_device);
+        auto encoder=at1VkBeginEncoding(g_device);
         if(multiple_frontiers) {
-            hw::scene_encode(encoder,0,nullptr);
-            hw::scene_encode(encoder,1,nullptr);
-            hw::scene_encode(encoder,~0u,nullptr);
+            hw::scene_encode(encoder,0);
+            hw::scene_encode(encoder,1);
+            hw::scene_encode(encoder,~0u);
         } else {
-            hw::scene_encode(encoder,~0u,nullptr);
+            hw::scene_encode(encoder,~0u);
         }
         finish(encoder);hw::scene_submitted();
         return seal_read(output);
@@ -250,13 +250,13 @@ void cached_texture_pixels() {
         queue_state(s,make_sprite({double(i%10*2),double(i/10*2),2,2},0),i+1,image);
     const auto output=seal_selected(211);
     hw::scene_prepare();
-    const auto finish=[](At1HalEncoder enc) {
-        const auto cmd=at1HalEncoderFinish(enc);
-        at1HalSubmit(g_device,1,&cmd);
-        at1HalCommandBufferRelease(cmd);at1HalEncoderRelease(enc);
+    const auto finish=[](At1VkEncoder enc) {
+        const auto cmd=at1VkEncoderFinish(enc);
+        at1VkSubmit(g_device,1,&cmd);
+        at1VkCommandBufferRelease(cmd);at1VkEncoderRelease(enc);
     };
-    auto enc=at1HalBeginEncoding(g_device);
-    hw::scene_encode(enc,~0u,nullptr);
+    auto enc=at1VkBeginEncoding(g_device);
+    hw::scene_encode(enc,~0u);
     finish(enc);hw::scene_submitted();
     const auto pixels=seal_read(output);
     constexpr auto stride=(pw+63)&~63u;
@@ -281,7 +281,7 @@ int seal_run() {
     seal_solid(0,0,width,height,0,red,true);
     const auto preview=hw::scene_picture({fixture_color,width,height,1},true,true);
     unsigned destination_attempts=0;
-    const auto refused_destination=hw::scene_seal_texture([](At1HalTextureView view,void *count) {
+    const auto refused_destination=hw::scene_seal_texture([](At1VkTexture view,void *count) {
         need(view!=nullptr,"destination did not receive the selected view");
         ++*static_cast<unsigned *>(count);
         return false;

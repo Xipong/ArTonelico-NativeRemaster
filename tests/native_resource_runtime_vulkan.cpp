@@ -38,14 +38,14 @@ void publish(source::ImageSource id,U format,U w,U h,std::span<const U> samples)
     // The publication owns its pixels before the source reuses its buffer.
     std::fill(bytes.begin(),bytes.end(),0x5a);
 }
-void vertices(U color,U x,U y,U w,U h,bool textured,U z=0) {
+void vertices(U color,U x,U y,U w,U h,bool textured,U z=0,const at1::hud_source::TextureSource &sample={}) {
     std::array<Vertex,2> v{};
     for(auto &p:v){p.r=color;p.g=color>>8;p.b=color>>16;p.a=color>>24;p.q=1.f;p.z=z;}
     v[0].x=x*16;v[0].y=y*16;
     v[1].x=(x+w)*16;v[1].y=(y+h)*16;v[1].u=w*16;v[1].v=h*16;
     material.prim=textured?0x116u:0x106u;
     ++g_setup_generation;
-    draw(material,v.data(),2);
+    draw(material,v.data(),2,sample);
 }
 void reset() {
     wait_idle();retire_images(object);retire_images(object+320);
@@ -77,15 +77,15 @@ void image(source::ImageSource id,U format,U x,U y=0,std::uint64_t alpha=0x80000
            source::PaletteSource palette={},U csa=0,U cpsm=0) {
     material.ctx[0].tex0=tex0(format,3,2,csa,cpsm);material.texa=alpha;
     if(palette && palette.order==source::PaletteSource::Order::linear)material.ctx[0].tex0|=1ull<<55;
-    ps2::renderer::select_source_texture(0,{material.ctx[0].tex0,id,palette});
-    vertices(0x80808080u,x,y,8,4,true);
+    if (palette) need(select_palette(palette),"select sprite palette");
+    vertices(0x80808080u,x,y,8,4,true,0,{material.ctx[0].tex0,id,palette});
 }
 std::vector<U> pixels(unsigned bank=1) {
     flush();wait_idle();
     const auto read=hw::scene_read_color(surfaces->colors[bank].value);
     need(bool(read),"owned target unavailable");
     std::vector<U> result;
-    need(read_native_surface_pixels(read.color,read.width,read.height,At1HalTextureAspect_All,result),"native color read failed");
+    need(read_native_surface_pixels(read.color,read.width,read.height,At1VkTextureAspect_All,result),"native color read failed");
     std::vector<U> logical(width*height);
     for(U y=0;y<height;++y)for(U x=0;x<width;++x)
         logical[y*width+x]=result[std::size_t(y*g_scale)*read.width+x*g_scale];
@@ -127,7 +127,7 @@ void offscreen_surface() {
     auto read=hw::scene_read_color(lease->color.value);
     need(read && read.logical_w==32 && read.logical_h==16 && read.x_scale==1.f,"offscreen extent or camera chart changed");
     std::vector<U> before;
-    need(read_native_surface_pixels(read.color,read.width,read.height,At1HalTextureAspect_All,before),"offscreen pixel read");
+    need(read_native_surface_pixels(read.color,read.width,read.height,At1VkTextureAspect_All,before),"offscreen pixel read");
     for(auto pixel:before)equal(pixel,color,"offscreen RGB5551 source raster");
     // The following shape samples the explicit offscreen ID into the display.
     ps2::renderer::g_state=material;
@@ -148,7 +148,7 @@ void offscreen_surface() {
     flush();wait_idle();
     read=hw::scene_read_color(lease->color.value);
     std::vector<U> restored;
-    need(read && read_native_surface_pixels(read.color,read.width,read.height,At1HalTextureAspect_All,restored),"restored offscreen pixels unavailable");
+    need(read && read_native_surface_pixels(read.color,read.width,read.height,At1VkTextureAspect_All,restored),"restored offscreen pixels unavailable");
     need(restored==before,"offscreen state changed color samples");
 }
 
@@ -254,8 +254,7 @@ void surface_materials() {
     publish_display(owner.turn(1,{true,inks[1],0},false));
     material.ctx[0].tex0=tex0(PSMCT24,10,9);material.ctx[0].clamp=1u|(1u<<2);
     const auto issue=[&](unsigned bank,unsigned x){
-        ps2::renderer::select_source_texture(0,{material.ctx[0].tex0,{},{},surfaces->colors[bank].value});
-        vertices(0x80808080u,x,0,16,16,true);
+        vertices(0x80808080u,x,0,16,16,true,0,{material.ctx[0].tex0,{},{},surfaces->colors[bank].value});
     };
     issue(0,32);issue(1,64);issue(0,96);
     publish_display(owner.turn(0,{true,inks[2],0},false));issue(0,128);

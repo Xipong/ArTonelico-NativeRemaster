@@ -12,7 +12,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'tools'))
 import build_component_data as cd
-from build_game_data import write_pak
+
 
 S = 2048
 
@@ -58,28 +58,24 @@ def invented_stream():
 
 
 def invented_rpk(elf_header):
-    raw = bytes(i % 251 for i in range(3 * S + 137))
+    raw = bytearray(3 * S + 137)
     elf = bytearray(256)
     elf[:len(elf_header)] = elf_header
     va, table_offset, names_at = 0x100000, 96, 140
-    files, lines, gaps, end = {}, [b'AT1RPK01\n'], [], 0
+    files = {}
     for i, (at, size, name) in enumerate(((S, 171, 'Event/open.evd'), (2*S, 1233, 'res/picture/file.lzr'))):
         encoded = name.encode('ascii') + b'\0'
         struct.pack_into('<III', elf, table_offset + 12*i, va + names_at, at // S, size)
         elf[names_at:names_at + len(encoded)] = encoded
         names_at += len(encoded)
-        files[name] = raw[at:at + size]
-        lines.append(f'{at}\t{size}\t{name}\n'.encode('ascii'))
-        gaps.append(raw[end:at])
-        end = at + size
-    table = b''.join(lines)
-    complement = b''.join([*gaps, raw[end:]])
-    compat = table + complement
+        files[name] = bytes(n % 251 for n in range(size))
+        raw[at:at + size] = files[name]
+    raw = bytes(raw)
     profile = {'COMPONENT_OFFSET': 29*S, 'ARCHIVE_BYTES': len(raw), 'ARCHIVE_SHA256': digest(raw),
                'ELF_BYTES': len(elf), 'ELF_SHA256': digest(elf), 'ELF_TABLE_OFFSET': table_offset,
-               'ELF_LOAD': (0, va, len(elf)), 'COUNT': len(files), 'TABLE_BYTES': len(table),
-               'GAP_BYTES': len(complement), 'COMPAT_BYTES': len(compat), 'COMPAT_SHA256': digest(compat)}
-    return bytes(elf), raw, files, compat, profile
+               'ELF_LOAD': (0, va, len(elf)), 'COUNT': len(files),
+               'GAP_BYTES': len(raw) - sum(map(len, files.values()))}
+    return bytes(elf), raw, files, profile
 
 
 @pytest.fixture
@@ -105,7 +101,7 @@ def disc(tmp_path, monkeypatch, request):
                            'COUNT': len(tracks), 'COMPAT_BYTES': len(complement), 'COMPAT_SHA256': digest(complement)}.items():
             monkeypatch.setattr(cd.streams, key, value)
     if variant == 'split-both':
-        elf, raw, _, _, profile = invented_rpk(elf)
+        elf, raw, _, profile = invented_rpk(elf)
         sources['boot.elf'] = (27, elf)
         sources[cd.rpk.COMPONENT_PATH] = (29, raw)
         for key, value in profile.items():
@@ -141,6 +137,10 @@ def disc(tmp_path, monkeypatch, request):
     monkeypatch.setattr(cd, 'ISO_BYTES', len(data))
     monkeypatch.setattr(cd, 'ISO_SHA256', digest(data))
     monkeypatch.setattr(cd, 'ELF_SHA256', digest(elf))
+    rows = cd._disc_plan(lambda at,n: bytes(data[at:at+n]), len(data))
+    index = ('AT1LAY01\n' + f'{len(data)}\t{digest(data)}\n' +
+             ''.join(f'{r.offset}\t{r.size}\t{digest(data[r.offset:r.offset+r.size])}\t{r.path}\n' for r in rows))
+    monkeypatch.setattr(cd, 'SOURCE_INDEX_SHA256', digest(index.encode('ascii')))
     # Cross chunk boundaries without a large fixture.
     monkeypatch.setattr(cd, 'CHUNK', 16 << 10)
     return path, data, sources
@@ -157,7 +157,7 @@ def install_bank(request, disc, tmp_path):
     if request.param == 'rpk':
         boot = tmp_path / 'boot.elf'
         boot.write_bytes(sources['boot.elf'][1])
-        return request.param, lambda dest: bank.install(original, boot, dest), bank.validate
+        return request.param, lambda dest: bank.install(original, boot, dest), lambda dest: bank.validate(dest, boot)
     return request.param, lambda dest: bank.install(original, dest), bank.validate
 
 
@@ -214,10 +214,7 @@ def test_parent_writeback_error_keeps_published_components(disc, tmp_path, monke
 
 def test_streamed_build_is_deterministic_exact_and_offline(disc, tmp_path, monkeypatch):
     source, data, sources = disc
-    pak = tmp_path / 'disc.at1pak'
-    write_pak(source, pak)
     before = source.stat().st_mtime_ns, digest(source.read_bytes())
-    pak_before = pak.stat().st_mtime_ns, digest(pak.read_bytes())
     calls = []
     read_exact = cd.read_exact
 
@@ -229,13 +226,11 @@ def test_streamed_build_is_deterministic_exact_and_offline(disc, tmp_path, monke
     monkeypatch.setattr(cd, 'read_exact', bounded_read)
     out = tmp_path / 'new components'
     result = cd.build_component_data(source, out)
-    second = tmp_path / 'from pak'
-    assert cd.build_component_data(pak, second) == result
+    second = tmp_path / 'second installation'
+    assert cd.build_component_data(source, second) == result
     assert calls and all(0 < size <= cd.CHUNK for size in calls)
     assert (source.stat().st_mtime_ns, digest(source.read_bytes())) == before
-    assert (pak.stat().st_mtime_ns, digest(pak.read_bytes())) == pak_before
     source.unlink()
-    pak.unlink()
     assert cd.validate_component_data_dir(out) == result
     for row in result['files']:
         assert (out / row['path']).read_bytes() == (second / row['path']).read_bytes()
@@ -249,18 +244,19 @@ def test_streamed_build_is_deterministic_exact_and_offline(disc, tmp_path, monke
     gaps = []
     for row in rows:
         offset, size, sha, name = row.split('\t')
-        payload = (out / name).read_bytes()
-        if name not in sources:
-            gaps.append(name)
-        assert int(offset) == cursor and int(size) == len(payload) and sha == digest(payload)
-        assert payload == data[cursor:cursor+len(payload)]
+        payload = data[cursor:cursor+int(size)]
+        assert int(offset) == cursor and sha == digest(payload)
+        if name in sources or cursor % S:
+            assert (out / name).read_bytes() == payload
+            if name not in sources:
+                gaps.append(name)
+        else:
+            assert not (out / name).exists()
         cursor += len(payload)
     assert cursor == len(data)
-    assert gaps == [f'_disc/gap-{index}.bin' for index in range(len(gaps))]
     assert set(p['path'] for p in result['files']) == {*sources, *gaps, 'disc.at1layout', 'manifest.json'}
     assert not (out / 'disc.at1pak').exists() and not (out / 'disc.iso').exists()
     assert str(tmp_path).encode() not in (out / 'manifest.json').read_bytes()
-    (out / 'fonts.at1res.d').mkdir()
     loose = out / 'assets/loose-resources'
     loose.mkdir()
     (loose / 'index.at1res').write_bytes(b'not disc contents')
@@ -272,13 +268,15 @@ def test_streamed_build_is_deterministic_exact_and_offline(disc, tmp_path, monke
         cd.validate_component_data_dir(out)
     loose.unlink()
     fonts = out / 'fonts.at1res'
-    fonts.mkdir()  # --native-resources-layout directory in an installed PLAYER
-    (fonts / 'index.at1res').write_bytes(b'separately bound by resource exporter')
+    fonts.write_bytes(b'separately bound by resource exporter')
     assert cd.validate_component_data_dir(out) == result
-    (fonts / 'index.at1res').unlink()
+    fonts.unlink()
+    fonts.mkdir()
+    with pytest.raises(ValueError, match='font adjunct'):
+        cd.validate_component_data_dir(out)
     fonts.rmdir()
     try:
-        fonts.symlink_to(out / 'fonts.at1res.d', target_is_directory=True)
+        fonts.symlink_to(out / 'boot.elf')
     except (NotImplementedError, OSError):
         return  # Windows without symlink privileges: positive path still ran
     with pytest.raises(ValueError, match='font adjunct'):
@@ -317,36 +315,17 @@ def test_structurally_invalid_disc_with_matching_hash_never_publishes(disc, tmp_
 
 
 @pytest.mark.parametrize(('kind', 'error', 'message'), [
-    ('crc', ValueError, 'CRC mismatch'), ('logical-sha', ValueError, 'logical SHA'),
-    ('claimed-sha', ValueError, 'logical SHA'), ('elf', ValueError, 'actual boot ELF'),
+    ('logical-sha', ValueError, 'logical SHA'),
+    ('elf', ValueError, 'actual boot ELF'),
     ('existing', ValueError, 'refusing overwrite'), ('publication-race', FileExistsError, 'File exists'),
     ('source-symlink', ValueError, 'symlink'), ('source-replaced', ValueError, 'source changed'),
 ])
 def test_refuses_bad_source_or_publication_without_leaking_stage(disc, tmp_path, monkeypatch, kind, error, message):
     source, data, _ = disc
     out = tmp_path / 'components'
-    if kind == 'crc':
-        pak = tmp_path / 'disc.at1pak'
-        write_pak(source, pak)
-        raw = bytearray(pak.read_bytes())
-        raw[-1] ^= 1
-        pak.write_bytes(raw)
-        source = pak
-    elif kind == 'logical-sha':
+    if kind == 'logical-sha':
         data[-1] ^= 1
         source.write_bytes(data)
-    elif kind == 'claimed-sha':
-        data[-1] ^= 1
-        source.write_bytes(data)
-        wrong = digest(data)
-        pak = tmp_path / 'claimed.at1pak'
-        write_pak(source, pak)
-        with pak.open('r+b') as stream:
-            stream.seek(56)  # AT1PAK source digest field; keep every block CRC valid.
-            assert stream.read(32) == bytes.fromhex(wrong)
-            stream.seek(56)
-            stream.write(bytes.fromhex(cd.ISO_SHA256))
-        source = pak
     elif kind == 'elf':
         data[27*S+52] ^= 1
         source.write_bytes(data)
@@ -390,8 +369,8 @@ def test_refuses_bad_source_or_publication_without_leaking_stage(disc, tmp_path,
 
 @pytest.mark.parametrize(('kind', 'message'), [
     ('extra', 'roster'), ('symlink', 'regular'), ('boolean-size', 'manifest'),
-    ('duplicate-json', 'duplicate'), ('relabel', 'ISO9660'), ('layout-gap', 'coverage'),
-    ('tamper-rebound', 'logical SHA'),
+    ('duplicate-json', 'duplicate'), ('relabel', 'pinned retail file catalog'), ('layout-gap', 'coverage'),
+    ('tamper-rebound', 'pinned retail file catalog'),
 ])
 def test_offline_validator_rejects_noncanonical_or_tampered_tree(disc, tmp_path, kind, message):
     source, _, _ = disc
@@ -449,14 +428,14 @@ def test_validate_cli_points_out_installation_structure_problems(disc, tmp_path,
     cd.build_component_data(source, out)
     # Cover missing STREAM.AFS too (before the roster, the old probe failed
     # here prematurely), wrong case, and an unsafe substitution for a file.
-    (out / cd.streams.COMPONENT_PATH).unlink()
+    (out / cd.streams.COMPONENT_PATH / "first.adx").unlink()
     (out / 'movies/OPENING.SFD').rename(out / 'movies/opening.sfd')
     module = out / 'system/MODULES/IOPRP.IMG'
     module.unlink()
     module.symlink_to(source)
     (out / 'assets/unrelated.dds').write_bytes(b'leave in place')
     error = _validate_cli(out, monkeypatch, capsys)
-    assert 'missing' in error and repr(cd.streams.COMPONENT_PATH) in error
+    assert 'missing' in error and repr(cd.streams.COMPONENT_PATH + '/first.adx') in error
     assert 'case' in error and "'movies/opening.sfd'" in error and "'movies/OPENING.SFD'" in error
     assert 'regular file' in error and "'system/MODULES/IOPRP.IMG'" in error
     assert 'unexpected' in error and "'assets/unrelated.dds'" in error
@@ -487,3 +466,20 @@ def test_validate_cli_bounds_the_number_of_installation_problems(disc, tmp_path,
     error = _validate_cli(out, monkeypatch, capsys)
     assert 0 < error.count('unexpected component') < len(extras)
     assert 'more' in error and all(extra.is_file() for extra in extras)
+
+
+@pytest.mark.parametrize('disc', ['split-stream'], indirect=True)
+def test_previous_soundtrack_gains_native_cue_catalog_without_reimport(disc, tmp_path):
+    iso, _, _ = disc
+    root = tmp_path / 'installed'
+    cd.build_component_data(iso, root)
+    iso.unlink()
+    music = root / cd.streams.COMPONENT_PATH
+    catalog = music / cd.streams.TRACK_CATALOG
+    expected = catalog.read_bytes()
+    tracks = {path: (path.stat().st_ino, path.stat().st_mtime_ns) for path in music.glob('*.adx')}
+    catalog.unlink()
+    assert cd.streams.upgrade_catalog(music) == cd.streams.upgrade_catalog(music)
+    assert catalog.read_bytes() == expected
+    assert all(identity == (p.stat().st_ino, p.stat().st_mtime_ns) for p, identity in tracks.items())
+    assert cd.validate_component_data_dir(root)

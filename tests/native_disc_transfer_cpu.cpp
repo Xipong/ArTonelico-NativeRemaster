@@ -108,7 +108,7 @@ void prepare(const std::string &consumer, const std::vector<std::uint8_t> &sourc
     iop::g_watch_hi = watched ? 1 : 0;
     scheduled.clear();
     if (consumer == "ioman") {
-        descriptor = iop::io::open("cdrom0:RPK.BIN", 1); check(descriptor >= 3, "open actual indexed file");
+        descriptor = iop::io::open("cdrom0:MODULES/FIXTURE.IRX", 1); check(descriptor >= 3, "open actual indexed file");
     }
     before.resize(memory_size()); expected.resize(memory_size());
     // Include worker allocations, which can happen before the scheduled job.
@@ -152,7 +152,7 @@ void run(const std::string &consumer, const std::string &mode, const std::filesy
     // Truncate a held file before submitting, not in a race with read-ahead.
     // The clipped EE write needs only 17 bytes but must read the full sector.
     if (mode == "clipped-truncated")
-        std::filesystem::resize_file(image.parent_path() / "assets/RPK.BIN", 133);
+        std::filesystem::resize_file(image.parent_path() / "system/MODULES/FIXTURE.IRX", 133);
     else if (truncated) disc_fixture::truncate_payload(image, 0);
     prepare(consumer, source, clipped, mode == "watched");
     if (mode == "unmounted") ps2::disc::close();

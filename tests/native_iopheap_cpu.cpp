@@ -25,7 +25,7 @@ namespace iop = ps2::iop;
 namespace disc = ps2::disc;
 unsigned checks = 0;
 constexpr std::uint32_t chunk = 64u << 10;
-constexpr char member[] = "cdrom0:\\RPK.BIN;1";
+constexpr char member[] = "cdrom0:\\MODULES/FIXTURE.IRX;1";
 
 void check(bool ok, const char *why) {
     ++checks;
@@ -67,7 +67,7 @@ void transfer(const char *image, const std::vector<std::uint8_t> &expected) {
         // The second request starts its path four bytes before the end of EE
         // RAM. Parsing must wrap, just like the existing FILEIO path helper.
         for (auto args : {0x1000u, ps2::kRamSize - 8}) {
-            for (const char *path : {member, "cdrom0:/rpk.bin;1"}) {
+            for (const char *path : {member, "cdrom0:/modules/fixture.irx;1"}) {
                 std::memset(iop::g_ram, 0xa5, iop::kRamSize);
                 request(args, address, path);
                 check(ps2::sif::load_iop_heap_file(args) == 0, "IOPHEAP success return");

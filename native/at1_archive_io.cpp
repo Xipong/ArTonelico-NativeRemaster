@@ -177,6 +177,33 @@ bool finish(bool block) {
 }
 }
 
+static const PackedMember *find_packed(std::span<const PackedMember> members, std::string_view name) {
+    const auto found = std::lower_bound(members.begin(), members.end(), name,
+        [](const PackedMember &member, std::string_view key) { return guest_name(member.name) < key; });
+    return found != members.end() && guest_name(found->name) == name ? &*found : nullptr;
+}
+
+ResourceSource resolve(std::span<const PackedMember> members, std::uint32_t logical_name) {
+    const auto name = guest_name(logical_name);
+    const auto compressed = std::string(name) + ".lzr";
+    const auto *member = find_packed(members, compressed);
+    const bool decode = member != nullptr;
+    if (!member) member = find_packed(members, name);
+    if (member) return {ld32(0x409da8 + 12 * member->pack), member->row, decode};
+
+    if (const auto root = disc::archive_member(compressed)) {
+        if (root->ordinal >= archive_count) throw std::runtime_error("invalid mounted archive ordinal");
+        return {ld32(archive_rows + 12 * root->ordinal), 0, true};
+    }
+    return {logical_name, 0, false};
+}
+
+void lookup_packed(Cpu &cpu, std::span<const PackedMember> members, std::uint32_t name, std::uint32_t out) {
+    const auto *member = find_packed(members, guest_name(name));
+    if (member) st32(out, member->pack);
+    cpu.r[2].d[0] = member ? member->row : 0u;
+}
+
 void lookup(Cpu &cpu) {
     const auto record = disc::archive_member(guest_name(cpu.r[4].w[0]));
     if (record && record->ordinal >= archive_count) throw std::runtime_error("invalid mounted archive ordinal");

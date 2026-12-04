@@ -202,7 +202,7 @@ int main(int argc,char **argv){try{
         SDL_Event key{};key.type=SDL_KEYDOWN;key.key.windowID=SDL_GetWindowID(window);
         key.key.keysym.scancode=step<0?SDL_SCANCODE_H:SDL_SCANCODE_L;
         desktop.handle(key,true,false,ps2::pc_frame);
-        const auto mask=at1_host_input::menu_keyboard_buttons(keys,desktop.sample(ps2::pc_frame));
+        const auto mask=at1_host_input::menu_keyboard_buttons(desktop_input::resolve_actions(keys,desktop.sample(ps2::pc_frame)));
         check((mask&(128u|32u))==(step<0?128u:32u));
         page::write(b.input+8,std::uint32_t(mask));update();
         check(page::read<std::uint8_t>(settings+offsets[row])==expected);++keyboard_actions;

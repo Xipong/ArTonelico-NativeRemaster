@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Fast model/game-free guards for the isolated SOURCE verification runner."""
 import importlib.util
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -21,9 +22,7 @@ SPEC.loader.exec_module(runner)
 
 class SourceVerificationGuards(unittest.TestCase):
     def setUp(self):
-        if not os.environ.get('AGENT_RUN_DIR'):
-            self.fail('run tests through agent-storage')
-        self.tmp = tempfile.TemporaryDirectory(dir=os.environ['AGENT_RUN_DIR'])
+        self.tmp = tempfile.TemporaryDirectory(dir=os.environ.get('AGENT_RUN_DIR'))
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
 
@@ -36,7 +35,7 @@ class SourceVerificationGuards(unittest.TestCase):
 with pathlib.Path('observed.jsonl').open('a') as out:
     out.write(json.dumps([sys.argv[1:], os.getcwd(), os.environ['TEMP'], os.environ['TMP']])+'\\n')
 ''')
-        arguments=[['configure','-DNAME=two words','-DPS2_GAME_LIB='],
+        arguments=[['configure','-DNAME=two words','-DCMAKE_BUILD_TYPE=Release'],
                    ['build','--parallel','4']]
         batch=self.root/'run.cmd'
         batch.write_bytes(runner.batch_text(work,
@@ -74,24 +73,21 @@ with pathlib.Path('observed.jsonl').open('a') as out:
         with self.assertRaisesRegex(ValueError, 'symlink'):
             runner.inventory(self.root)
 
-    def test_compile_receipt_refuses_imported_archives(self):
-        for imported in ('PS2_GAME_LIB', 'PS2_RUNTIME_LIB'):
-            (self.root / 'CMakeCache.txt').write_text('\n'.join(
-                key + ':FILEPATH=' + ('C:/old/lib.a' if key == imported else '')
-                for key in ('PS2_GAME_LIB', 'PS2_RUNTIME_LIB')) + '\n')
-            with self.subTest(imported=imported), self.assertRaisesRegex(ValueError, 'nonempty/imported'):
-                runner.compile_contract(self.root, self.root, self.root)
-
     def test_compile_receipt_reconciles_units_and_fresh_objects(self):
-        native, runtime, generated = [self.root / n for n in ('build', 'runtime', 'generated')]
-        for path in (native, runtime, generated):
-            path.mkdir()
+        native = self.root / 'build'
+        runtime = self.root / 'source/upstream/runtime'
+        project_native = self.root / 'source/native'
+        generated = self.root / 'generated'
+        for path in (native, runtime, project_native, generated):
+            path.mkdir(parents=True)
+        (project_native / 'at1_native_controller.cpp').write_text('int controller;')
         (generated / 'table.cpp').write_bytes(b'// generated fake')
-        (native / 'CMakeCache.txt').write_text('PS2_GAME_LIB:FILEPATH=\nPS2_RUNTIME_LIB:FILEPATH=\nCMAKE_CACHEFILE_DIR:INTERNAL=Z:/mapped build\n')
+        (native / 'CMakeCache.txt').write_text('CMAKE_CACHEFILE_DIR:INTERNAL=Z:/mapped build\n')
         (native / 'hw_wgsl.cpp').write_bytes(b'// actual CMake-generated shader unit')
         commands = [{'file': 'C:/generated/table.cpp'},
                     {'file': 'C:/runtime/runtime/src/memory.cpp'},
-                    {'file': 'C:/runtime/host/main.cpp', 'command': '-DAT1_EMBEDDED_PLAYER -DPS2_GPU -DPS2_WINDOW'},
+                    {'file': 'C:/runtime/host/window.cpp', 'command': '-DAT1_EMBEDDED_PLAYER'},
+                    {'file': 'C:/at1_native_controller.cpp'},
                     {'file': 'C:/port_launcher.cpp', 'command': '-DAT1_EMBEDDED_PLAYER'},
                     {'file': 'Z:/mapped build/hw_wgsl.cpp'}]
         (native / 'compile_commands.json').write_text(json.dumps(commands))
@@ -139,7 +135,7 @@ with pathlib.Path('observed.jsonl').open('a') as out:
         elf.write_bytes(b'invented source-chain identity, not a retail executable')
         (raw / 'unit_0000.cpp').write_text('// invented input\n')
         build = runner.module(PATH.with_name('build_windows.py'), '_source_chain_build_' + name)
-        stages = (('fastboot', 'fastboot-hooks-receipt.json'), ('fmv', 'at1-fmv-instrumentation.json'),
+        stages = (('fastboot', 'at1-fastboot-instrumentation.json'), ('fmv', 'at1-fmv-instrumentation.json'),
                   ('authored_effect', 'at1-authored-effect-instrumentation.json'),
                   ('texture_label', 'at1-texture-label-instrumentation.json'))
         script = textwrap.dedent('''\
@@ -174,11 +170,15 @@ with pathlib.Path('observed.jsonl').open('a') as out:
             def instrument(source,destination,elf):
                 shutil.copytree(source,destination)
                 with (destination/'unit_0000.cpp').open('a') as f: f.write('// fastboot\\n')
-                return {'format':'invented-api-producer-v1'}
+                result = {'format':'invented-api-producer-v1'}
+                import json
+                (destination/'at1-fastboot-instrumentation.json').write_text(json.dumps(result))
+                return result
             '''))
         (source / 'tools/instrument_effect_asset_units.py').write_text('# invented asset dependency\n')
         (source / 'tools/instrument_glyph_cache_units.py').write_text('# invented glyph dependency\n')
-        (source / 'tools/instrument_hse_screen_writers.py').write_text('# invented HSE screen dependency\n')
+        for name in ('screen_writers', 'timeline', 'pose'):
+            (source / f'tools/instrument_hse_{name}.py').write_text('# invented HSE dependency\n')
         native = {'build_profile': 'at1-native-pc-v1', 'elf_sha256': runner.sha(elf),
                   'canonical_native_sources': {'native/at1_native_ui.hpp': 'a' * 64}}
         build.NATIVE_TRANSFORMS = stages
@@ -193,18 +193,20 @@ with pathlib.Path('observed.jsonl').open('a') as out:
         args = self.source_chain()
         build, source, runtime, raw, elf, obj, out, native = args
         final = runner.instrument_sources(*args)
-        self.assertEqual(final, obj / 'generated-texture_label')
+        self.assertEqual(final, obj / 'generated')
         self.assertNotIn('qualify_native_models', native)
         self.assertEqual(native['authored_effect_hooks']['asset_instrumenter'],
                          runner.bound(source / 'tools/instrument_effect_asset_units.py'))
         self.assertEqual(native['authored_effect_hooks']['glyph_instrumenter'],
                          runner.bound(source / 'tools/instrument_glyph_cache_units.py'))
+        previous_digest = runner.sha(raw / 'unit_0000.cpp')
         for mode, filename in build.NATIVE_TRANSFORMS:
             hooks = native[mode + '_hooks']
             self.assertEqual(hooks['receipt'], {'path': str(final / filename), **runner.bound(final / filename)})
             self.assertEqual((out / filename).read_bytes(), (final / filename).read_bytes())
             if mode == 'fastboot':
                 self.assertNotIn('binding', hooks)
+                previous_digest = hashlib.sha256((raw / 'unit_0000.cpp').read_bytes() + b'// fastboot\n').hexdigest()
                 continue
             label = mode + '-hooks-binding.json'
             self.assertEqual(hooks['binding'], {'path': str(final / label), **runner.bound(final / label)})
@@ -213,17 +215,18 @@ with pathlib.Path('observed.jsonl').open('a') as out:
                              ['snapshot ' + mode, 'apply ' + mode])
             record = json.loads((final / filename).read_text())
             self.assertFalse(any(name.endswith('-hooks-binding.json') for name in record['input']['files']))
-            previous = Path(hooks['raw_generated'])
-            self.assertEqual(record['units']['unit_0000.cpp']['before'], runner.sha(previous / 'unit_0000.cpp'))
-        build.validate_transform_inputs(native, runtime)
+            unit = record['units']['unit_0000.cpp']
+            self.assertEqual(unit['before'], previous_digest)
+            previous_digest = unit['after']
+        self.assertEqual(runner.sha(final / 'unit_0000.cpp'), previous_digest)
+        build.validate_transform_inputs(native)
         binding = final / 'authored_effect-hooks-binding.json'
         binding.write_bytes(binding.read_bytes() + b' ')
         with self.assertRaisesRegex(RuntimeError, 'authored_effect.*binding drift'):
-            build.validate_transform_inputs(native, runtime)
+            build.validate_transform_inputs(native)
 
     def test_source_chain_refuses_changed_predecessor_receipt_and_snapshot(self):
-        for mutant, expected in (('predecessor', 'inputs changed.*intermediate generated input'),
-                                 ('receipt', 'producer receipt changed in a successor'),
+        for mutant, expected in (('receipt', 'producer receipt changed in a successor'),
                                  ('snapshot', 'snapshot binding changed during composition')):
             with self.subTest(mutant=mutant):
                 args = self.source_chain(mutant)
@@ -231,10 +234,8 @@ with pathlib.Path('observed.jsonl').open('a') as out:
                 def changed(mode, hooks, log):
                     if mode != 'texture_label':
                         return
-                    if mutant == 'predecessor':
-                        path = obj / 'generated-authored_effect/unit_0000.cpp'
-                    elif mutant == 'receipt':
-                        path = obj / 'generated-texture_label' / dict(build.NATIVE_TRANSFORMS)['authored_effect']
+                    if mutant == 'receipt':
+                        path = obj / 'generated' / dict(build.NATIVE_TRANSFORMS)['authored_effect']
                     else:
                         path = out / 'authored_effect-hooks-binding.json'
                     path.write_bytes(path.read_bytes() + b' ')
@@ -271,7 +272,7 @@ def test_real_source_runner_production_chain(tmp_path):
     obj.mkdir(); out.mkdir()
     native = {'build_profile': 'at1-native-pc-v1', 'elf_sha256': aot['elf_sha256'],
               'resource_manifest': build.resource_manifest_binding(project),
-              'canonical_native_sources': build.validate_native_sources(runtime, texture_label_hooks=True)}
+              'canonical_native_sources': build.validate_native_sources(runtime)}
     final = runner.instrument_sources(build, project, runtime, raw, elf, obj, out, native)
     for mode, filename in build.NATIVE_TRANSFORMS:
         hooks = native[mode + '_hooks']

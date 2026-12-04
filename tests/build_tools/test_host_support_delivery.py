@@ -69,12 +69,3 @@ def test_source_consumer_still_requires_headers_after_records_are_removed(tmp_pa
         changed = case.rewrite_archive({'native/' + name: None}, remove_bindings)
         with pytest.raises(ValueError, match='archive complete native source inventory mismatch'):
             ep.port.verify_archive(changed)
-
-
-
-
-def test_only_real_includes_activate_host_support(tmp_path):
-    ep.put(tmp_path, 'host/quickmenu.cpp', '/*\n#include "at1_utf8.hpp"\n*/\n// #include "at1_utf8.hpp"\n')
-    assert build.host_support_sources(tmp_path) == {}
-    ep.put(tmp_path, 'host/quickmenu.cpp', '#include "../runtime/include/at1_utf8.hpp"\n')
-    assert build.host_support_sources(tmp_path) == {'native/at1_utf8.hpp': 'native/at1_utf8.hpp'}

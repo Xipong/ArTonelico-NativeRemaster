@@ -49,7 +49,7 @@ int main(int argc, char **argv) try {
     check(ps2::disc::open(argv[2]) && ps2::disc::is_open(), "open installed components");
     if (mode == "load-truncated")
         disc_fixture::truncate_payload(ps2::os::path(argv[2]), 0);
-    prepare("cdrom0:\\RPK.BIN;1", "all");
+    prepare("cdrom0:\\MODULES/FIXTURE.IRX;1", "all");
     const auto before = ps2::cost::g_disc_bytes;
     if (mode == "load-truncated") {
         const std::vector<std::uint8_t> original(ps2::g_ram, ps2::g_ram + ps2::kRamSize);
@@ -58,7 +58,7 @@ int main(int argc, char **argv) try {
         check(threw, "native read failure propagates");
         check(std::equal(original.begin(), original.end(), ps2::g_ram), "failed read changes no guest RAM");
         untouched(result, 16); untouched(segment, expected.size()); untouched(section, 64);
-        check(!std::strcmp(reinterpret_cast<const char *>(ps2::g_ram + args + 8), "cdrom0:\\RPK.BIN;1"), "failed load preserves request path");
+        check(!std::strcmp(reinterpret_cast<const char *>(ps2::g_ram + args + 8), "cdrom0:\\MODULES/FIXTURE.IRX;1"), "failed load preserves request path");
         check(!std::strcmp(reinterpret_cast<const char *>(ps2::g_ram + args + 260), "all"), "failed load preserves requested section");
     } else {
         call();
@@ -67,7 +67,7 @@ int main(int argc, char **argv) try {
         untouched(segment - 1, 1); untouched(segment + expected.size() - 512, 1024); untouched(section, 64);
         const auto requested = ps2::cost::g_disc_bytes - before;
         check(requested == expected.size(), "actual LOADFILE exact byte count");
-        prepare("cdrom0:\\RPK.BIN;1", ".slice"); call();
+        prepare("cdrom0:\\MODULES/FIXTURE.IRX;1", ".slice"); call();
         check(std::equal(expected.begin() + 768, expected.begin() + 805, ps2::g_ram + section), "named ELF section bytes");
         untouched(section - 1, 1); untouched(section + 37, 1); untouched(segment, 1024);
         for (const char *path : {"cdrom0:\\MISSING", "cdrom0:\\EMPTY.BIN;1", "cdrom0:\\HUGE.BIN;1"}) {

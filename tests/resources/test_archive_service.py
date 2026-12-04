@@ -20,9 +20,12 @@ def test_archive_service_at_actual_aot_entry(tmp_path):
     if not elf or not generated:
         pytest.skip('set AT1_ELF and AT1_GENERATED to the original archive bindings')
     source = (Path(generated) / 'unit_0000.cpp').read_text()
-    resource.validate_archive(source, ElfImage(Path(elf).read_bytes()))
+    image = ElfImage(Path(elf).read_bytes())
+    resource.validate_archive(source, image)
+    (tmp_path / 'at1_pack_members.hpp').write_bytes(resource.packed_index(image))
+    source = resource.instrument_packed_lookup(source)
     source = resource.instrument_archive(source)
-    spans = ((0x10257c, 0x102598), (0x102610, 0x102684), (0x1027c8, 0x102c0c))
+    spans = ((0x10257c, 0x102598), (0x102610, 0x102748), (0x1027c8, 0x102ef8))
     body = ''.join(resource.block(source, lo, hi) for lo, hi in spans)
     labels = set(re.findall(r'^(L_[0-9A-F]+):', body, re.M))
     cases = [m[0] for m in re.finditer(r'case \d+u: goto (L_[0-9A-F]+);', source) if m[1] in labels]
@@ -38,6 +41,10 @@ def test_archive_service_at_actual_aot_entry(tmp_path):
         '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-no-pie',
         '-I' + str(tmp_path), '-I' + str(ROOT / 'native'),
         '-I' + str(ROOT / 'upstream/runtime/runtime/include'),
+        '-I' + str(ROOT / 'upstream/runtime/engine/include'),
         ROOT / 'tests/resources/archive_service_cpu.cpp', ROOT / 'native/at1_archive_io.cpp', '-o', binary,
     ], check=True, timeout=100)
-    subprocess.run([binary], check=True, timeout=30)
+    offset, address, size = image.segments[0]
+    segment = tmp_path / 'retail-segment'
+    segment.write_bytes(image.data[offset:offset + size])
+    subprocess.run([binary, segment, str(address)], check=True, timeout=30)

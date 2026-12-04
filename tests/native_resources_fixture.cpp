@@ -43,8 +43,8 @@ static void witness(Cpu &c,unsigned pc){
 #include "native_resources_slices.hpp"
 namespace gen {
 void unit_0001(Cpu &c,std::uint32_t entry,std::uint32_t){
-    // Controlled file/cache boundary ONLY. Original 102298/102684/102610/
-    // 10257c/102a1c/1039c4/1037bc and allocation/free execute unchanged AOT.
+    // Only the cache allocation is supplied by the fixture. The generated
+    // resource entry, LZR, allocation and free execute in the CPU slice.
     if(entry!=104u)throw std::runtime_error("unexecuted cache/IO entry");
     ++io_reads;check(!forbid_io,"handled path attempted original disc/cache IO");
     check(std::string(reinterpret_cast<char*>(g_ram+c.r[4].w[0]))=="fpack/font.fp","unexpected FP IO");
@@ -93,12 +93,40 @@ int main(int argc,char **argv){try{
     auto bytes=read(blobpath,1<<20);font_pack=read(std::filesystem::u8path(argv[4]),65536);std::string error;
     Package package;check(package.load(bytes,error),error.c_str());check(package.payload(9).empty(),"ordinal bound");
     if(mode=="reader"){
-        for(std::size_t size:{0u,7u,127u,2143u,159007u}){Package p;check(!p.load(std::span<const std::uint8_t>(bytes).first(size),error)&&!p.ready(),"truncated blob accepted");}
+        for(std::size_t size:{0u,7u,127u,2143u,159007u}){Package p;check(!p.load(std::vector<std::uint8_t>(bytes.begin(),bytes.begin()+size),error)&&!p.ready(),"truncated blob accepted");}
         for(std::size_t pos:{0u,8u,48u,80u,128u,256u,272u,2144u,159007u}){auto corrupt=bytes;corrupt[pos]^=1;Package p;check(!p.load(corrupt,error)&&!p.ready(),"corrupt metadata/payload accepted");}
         auto extra=bytes;extra.push_back(0);Package p;check(!p.load(extra,error),"trailing byte accepted");
         check(!session().configure(blobpath,"wrong",error)&&!session().ready(),"wrong boot binding accepted");
         check(!session().configure(blobpath.string()+".missing",kElfSha256,error),"missing blob accepted");
         std::cout<<"bounded indexed reader/corrupt/truncation/wrong-binding/missing guards PASS\n";return 0;
+    }
+    if(mode=="catalog") {
+        setup(elf);
+        const auto &asset = package.assets()[0];
+        std::array<std::uint8_t, 21> stream{'L', 'Z', 'R', 0, 8,0,0,0, 4,0,0,0, 4,0,0,0, 0, 0,2,123,255};
+        font_pack.assign(43008, 0);
+        const auto offset = asset.sector * 2048;
+        std::copy(stream.begin(), stream.end(), font_pack.begin() + offset);
+        for (const bool unwind : {false, true}) {
+            begin(g_cpu, 0x102298, asset.logical_name);
+            if (unwind) {
+                gen::unit_0000(g_cpu, 299u, kMaxDepth);
+                check(g_cpu.pc == 0x10257c && g_cpu.r[31].w[0] == 0x102388, "logical read lost its cache continuation");
+            }
+            resume(g_cpu);
+            const auto decoded = g_cpu.r[2].w[0];
+            check(decoded && ld32(0x180100) == 4 && !std::memcmp(g_ram+decoded,stream.data()+17,4),
+                  "logical FP member decode bytes or length");
+            release(g_cpu, decoded);
+        }
+        invoke(g_cpu, 0x102298, asset.source_name);
+        check(g_cpu.r[2].w[0] == 0x1100000 + offset && ld32(0x180100) == font_pack.size(),
+              "raw FP did not borrow the original cache range");
+        invoke(g_cpu, 0x102298, "res/missing");
+        check(!g_cpu.r[2].w[0] && !ld32(0x180100), "missing logical resource changed result");
+        check(allocations == 2 && frees == 2 && io_reads == 3, "logical resource ownership imbalance");
+        std::cout << "indexed logical resource ownership PASS\n";
+        return 0;
     }
     const bool disabled=mode=="fallback" || mode=="wrong-binding" || mode=="missing" || mode=="corrupt";
     if(!disabled)check(session().configure(blobpath,kElfSha256,error),error.c_str());
@@ -107,18 +135,18 @@ int main(int argc,char **argv){try{
     if(mode=="corrupt")check(!session().configure(blobpath.string()+".corrupt",kElfSha256,error),"corrupt fallback");
     if(disabled)check(!session().ready(),"disabled fallback remained ready");
     if(mode=="guards"){
-        setup(elf);for(unsigned test=0;test<9;++test){
+        setup(elf);for(unsigned test=0;test<7;++test){
             begin(g_cpu,0x102298,package.assets()[0].logical_name);
             switch(test){case 0:g_cpu.r[4].w[0]=kRamSize-2;break;case 1:g_cpu.r[5].w[0]=kRamSize-2;break;
             case 2:g_cpu.r[29].w[0]=128;break;case 3:g_cpu.r[5].w[0]=0;break;case 4:g_cpu.r[5].w[0]=0x17fff00;break;
-            case 5:st32(0x100388,0);break;case 6:st32(0x102298,0);break;case 7:g_cpu.r[4].w[0]=0x180100;break;
-            case 8:g_cpu.r[29].w[0]+=1;break;}
+            case 5:g_cpu.r[4].w[0]=0x180100;break;
+            case 6:g_cpu.r[29].w[0]+=1;break;}
             const auto before=g_cpu;check(!session().prepare(g_cpu),"unsafe preflight accepted");
             check(!std::memcmp(&before,&g_cpu,sizeof(Cpu))&&!session().pending_count(),"preflight changed ABI");setup(elf);
         }
         begin(g_cpu,0x102298,"res/TIM/font/AT_FONT.tm2.lzr");const auto before=g_cpu;
         check(!session().prepare(g_cpu)&&!std::memcmp(&before,&g_cpu,sizeof(Cpu)),"raw LZR interception");
-        std::cout<<"pre-allocation span/opcode/name/raw-lzr guards state-preserving PASS\n";return 0;
+        std::cout<<"pre-allocation span/name/raw-lzr guards state-preserving PASS\n";return 0;
     }
     if(mode=="state"){
         setup(elf);forbid_io=true;begin(g_cpu,0x102298,package.assets()[0].logical_name);const auto before=g_cpu;

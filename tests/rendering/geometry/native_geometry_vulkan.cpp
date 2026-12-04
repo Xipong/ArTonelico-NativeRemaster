@@ -5,9 +5,6 @@
 #include <iostream>
 #include <stdexcept>
 namespace ps2::renderer {
-std::array<at1::hud_source::TextureSource,2> fixture_materials;
-at1::hud_source::TextureSource source_texture(unsigned context) {return fixture_materials.at(context);}
-std::array<scene_source::ImageSource,6> source_texture_mips(unsigned) {return {};}
 std::uint64_t input_source_frame() noexcept {return 1;}
 }
 namespace ps2::renderer::gpu {namespace {
@@ -19,7 +16,7 @@ std::vector<U> color_pixels(unsigned row_pitch) {
     const auto source=hw::scene_read_color(color_owner);
     need(bool(source),"native color owner");
     std::vector<U> linear;
-    need(read_native_surface_pixels(source.color,source.width,source.height,At1HalTextureAspect_All,linear),"native color readback");
+    need(read_native_surface_pixels(source.color,source.width,source.height,At1VkTextureAspect_All,linear),"native color readback");
     std::vector<U> output(std::size_t(row_pitch/4)*source.height);
     for(unsigned row=0;row<source.height;++row)
         std::copy_n(linear.data()+std::size_t(row)*source.width,source.width,output.data()+std::size_t(row)*(row_pitch/4));
@@ -46,16 +43,16 @@ void publish_target(const State &s) {
 }
 std::vector<U> exact_depth() {
     wait_idle();
-    const auto encoder=at1HalBeginEncoding(g_device);
+    const auto encoder=at1VkBeginEncoding(g_device);
     hw::scene_export_depth(encoder,color_owner);
-    const auto command=at1HalEncoderFinish(encoder);
-    need(command && at1HalSubmit(g_device,1,&command),"submit explicit native depth export");
-    at1HalCommandBufferRelease(command);at1HalEncoderRelease(encoder);
+    const auto command=at1VkEncoderFinish(encoder);
+    need(command && at1VkSubmit(g_device,1,&command),"submit explicit native depth export");
+    at1VkCommandBufferRelease(command);at1VkEncoderRelease(encoder);
     const auto surface=hw::scene_read_surface(color_owner);
     need(bool(surface),"native depth owner");
     std::vector<U> pixels;
     need(read_native_surface_pixels(surface.integer,surface.color.width,surface.color.height,
-        At1HalTextureAspect_All,pixels),"native exact depth readback");
+        At1VkTextureAspect_All,pixels),"native exact depth readback");
     return pixels;
 }
 void stock_clear(const State &s,unsigned width,unsigned height) {
@@ -65,7 +62,7 @@ void stock_clear(const State &s,unsigned width,unsigned height) {
         v.x=(1728+i*width)*16;v.y=(1824+i*height)*16;
         v.a=128;v.q=1;v.f=255;
     }
-    draw(s,corners.data(),int(corners.size()));
+    draw(s,corners.data(),int(corners.size()),{});
 }
 scene_source::WorldDraw world_shape(unsigned id,scene_source::WorldTopology topology,
                                   std::initializer_list<std::array<float,2>> points,U rgba) {
@@ -89,6 +86,46 @@ scene_source::WorldDraw world_shape(unsigned id,scene_source::WorldTopology topo
     for(unsigned axis=0;axis<3;++axis)camera.axes[axis][axis]=object.source.billboard[axis][axis]=1.f;
     object.source.anchor={0,0,0,1};
     return object;
+}
+void world_surface_pixels(unsigned scale) {
+    constexpr unsigned width=64,height=32;
+    native_scene_extent(width*scale,height*scale,width,height,false);
+    ::at1::camera::publish_x_scale(1.f);
+    ++color_owner;++depth_owner;
+    auto s=target(width,height);
+    s.ctx[0].tex0=(1ull<<14)|(6ull<<26)|(5ull<<30)|(1ull<<34)|(1ull<<35);
+    publish_target(s);
+    stock_clear(s,width,height);
+    const auto rect=[](unsigned id,unsigned x,U color) {
+        return world_shape(id,scene_source::WorldTopology::rectangle,
+            {{float(x),4},{float(x+12),24}},color);
+    };
+    const auto copy=[&](unsigned id,unsigned x,unsigned sample_x) {
+        auto object=rect(id,x,0x80808080u);
+        object.prim|=16u|256u;
+        auto mesh=std::make_shared<scene_source::WorldGeometry>(*object.geometry);
+        for(unsigned i=0;i<mesh->count;++i) mesh->vertices[i].uv={sample_x+0.5f,8.5f};
+        object.geometry=mesh;
+        return object;
+    };
+    const auto middle=copy(0xa10002,24,8),right=copy(0xa10003,44,28);
+    const auto sample=[&](const auto &object) {
+        draw_world_geometry(s,object,nullptr,{},nullptr,nullptr,color_owner);
+    };
+    constexpr U red=0x80452ca3u,green=0x8067b439u;
+    draw_world_geometry(s,rect(0xa10001,4,red));
+    sample(middle);
+    sample(right);
+    draw_world_geometry(s,rect(0xa10004,4,green));
+    sample(middle);
+    flush_all();
+    const auto picture=hw::scene_picture({color_owner,width,height,1});
+    need(picture.width==width*scale && picture.height==height*scale,"world surface extent");
+    const auto pixels=color_pixels(picture.width*4);
+    const auto pixel=[&](unsigned x) {return pixels[12*scale*picture.width+x*scale];};
+    need(pixel(8)==green && pixel(28)==green && pixel(48)==red,
+        "world materials must sample the ordered native surface generation");
+    std::cout<<"PASS World self-sampling at "<<scale<<"x retains each ordered color generation\n";
 }
 void indexed_atlas_kicks() {
     constexpr unsigned width=640,height=448,palette_a=0x3000,palette_b=0x3040,texture=0x3100,depth=0x1200;
@@ -116,7 +153,7 @@ void indexed_atlas_kicks() {
             (1ull<<34)|(std::uint64_t(version?palette_b:palette_a)<<37);
         c.tex1=(1u<<5)|(1u<<6);c.alpha=0x44u;c.test=0x30000u;
         scene_source::PaletteSource palette{{0x600100u,1,version},0,256,0,0,scene_source::PaletteSource::Order::index8};
-        fixture_materials[ctx]={c.tex0,image_source,palette};
+        const at1::hud_source::TextureSource sample{c.tex0,image_source,palette};
         need(select_palette(palette),"owned source palette selection");
         for(unsigned kind=0;kind<3;++kind)for(bool resident:{false,true}) {
             const bool rectangle=kind==2,apron=kind==0;
@@ -153,11 +190,11 @@ void indexed_atlas_kicks() {
                 local.uv={float(v.u)/16.f,float(v.v)/16.f};local.rgba=0x80808080u;
             }
             if(resident) {draw_world_geometry(s,object);continue;}
-            if(rectangle)draw(s,stock,2);
+            if(rectangle)draw(s,stock,2,sample);
             else for(unsigned i=0;i<2;++i) {
                 auto reference=s;
                 if(apron)reference.ctx[ctx].clamp=2u|(1ull<<4)|(2ull<<14);
-                ++g_setup_generation;draw(reference,stock+i,3);++g_setup_generation;
+                ++g_setup_generation;draw(reference,stock+i,3,sample);++g_setup_generation;
             }
         }
     }
@@ -314,7 +351,7 @@ void world_attachment_materials() {
 }
 int run(const char *folder) {
     g_options.widescreen=true;need(init(Mode::primary),"headless Vulkan init");
-    auto info=AT1_HAL_DEVICE_INFO_INIT;need(at1HalDeviceGetInfo(g_device,&info)==At1HalStatus_Success,"adapter identity");
+    auto info=AT1_VK_DEVICE_INFO_INIT;need(at1VkDeviceGetInfo(g_device,&info)==At1VkStatus_Success,"adapter identity");
     std::cout<<"adapter="<<std::string(info.device.data,info.device.length)<<" Vulkan"<<'\n';
     need(g_pc_scene,"production native HW init");
     const ::at1::camera::AspectRatio aspects[]={{4,3},{16,10},{16,9},{21,9},{4,3}};
@@ -364,6 +401,7 @@ int run(const char *folder) {
         std::ofstream f(path,std::ios::binary);for(U row=0;row<height;++row)f.write(reinterpret_cast<const char*>(pixels.data()+row*(pitch/4)),width*4);need(bool(f),"pixel evidence output");
         std::cout<<"PASS resident-world-pixels "<<width<<'x'<<height<<" projection="<<scale<<" recorded="<<picture.triangles<<'\n';
     }
+    for(unsigned scale:{1u,2u})world_surface_pixels(scale);
     indexed_atlas_kicks();
     world_z32_compare_ceiling();
     world_attachment_materials();

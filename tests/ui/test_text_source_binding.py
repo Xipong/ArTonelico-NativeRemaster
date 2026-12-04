@@ -37,13 +37,6 @@ def build(tmp_path_factory):
     tmp = tmp_path_factory.mktemp('text-source-binding')
     evd = evd_of(2)
     elf = bytearray(0x545ef0 + 4558)
-    struct.pack_into('<III', elf, 0x2e7d88, 0x100000, 0x123, len(evd))
-    struct.pack_into('<III', elf, 0x2e7d94, 0x100020, 0x876, len(evd))
-    for i in range(2, 2805):
-        struct.pack_into('<I', elf, 0x2e7d88 + i * 12, 0x100040)
-    elf[0x1000:0x100c] = b'Event/1.evd\0'
-    elf[0x1020:0x102c] = b'Event/2.evd\0'
-
     # Pinned constants for each synthetic ELF are compiled into the fixture.
     # Only the ELF digest token is replaced; all production admission and read
     # code, the archive/catalog binding and package checksum run unmodified.
@@ -51,14 +44,10 @@ def build(tmp_path_factory):
     source = (NATIVE / 'at1_text_overlay.cpp').read_text()
     assert source.count(retail_elf) == 1
     (tmp / 'event').write_bytes(evd)
-    for kind in ('normal', 'size', 'large'):
+    for kind in ('normal', 'large'):
         if kind == 'large':
             evd = evd_of(16384)
             (tmp / 'large-event').write_bytes(evd)
-        struct.pack_into('<I', elf, 0x2e7d88 + 8, len(evd))
-        struct.pack_into('<I', elf, 0x2e7d94 + 8, len(evd))
-        if kind == 'size':
-            struct.pack_into('<I', elf, 0x2e7d88 + 8, len(evd) + 1)
         digest = HASH(elf)
         (tmp / (kind + '.elf')).write_bytes(elf)
         if kind == 'large':
@@ -69,11 +58,7 @@ def build(tmp_path_factory):
             oversize = compact_payload(digest, [(1, evd), (2, evd)], [(*identity, expanded) for identity in identities[:27000]])
             (tmp / 'too-much-text.at1ru').write_bytes(oversize + HASH(oversize))
         else:
-            payload = b'AT1RU03\0' + digest + RPK + INDEX + struct.pack('<I', 3)
-            for event, ordinal in [(1, 0), (1, 1), (2, 0)]:
-                offset = 28 + 28 * ordinal
-                payload += (struct.pack('<6I', event, ordinal, offset, 3, len(TEXT), len(evd))
-                            + HASH(evd) + HASH(evd[offset:offset+3]) + evd + TEXT)
+            payload = compact_payload(digest, [(1, evd), (2, evd)], [(1, 0, TEXT), (1, 1, TEXT), (2, 0, TEXT)])
         (tmp / (kind + '.at1ru')).write_bytes(payload + HASH(payload))
         (tmp / 'fixture_text_overlay.cpp').write_text(source.replace(retail_elf, digest.hex()))
         command = [
@@ -91,10 +76,10 @@ def build(tmp_path_factory):
     return tmp
 
 
-@pytest.mark.parametrize('mode', ['valid', 'drift', 'unreadable', 'size', 'elf', 'checksum',
-                                  'named', 'named-drift', 'named-size', 'named-unreadable', 'unsplit'])
+@pytest.mark.parametrize('mode', ['valid', 'missing', 'elf', 'checksum',
+                                  'named', 'named-drift', 'named-size', 'named-unreadable'])
 def test_scoped_rpk_binding(build, mode):
-    kind = 'size' if mode == 'size' else 'normal'
+    kind = 'normal'
     result = subprocess.run([build / kind, mode,
                              build / ('wrong.at1ru' if mode == 'checksum' else kind + '.at1ru'),
                              build / ('wrong.elf' if mode == 'elf' else kind + '.elf'), build / 'event'],

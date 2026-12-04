@@ -122,9 +122,6 @@ def extract_source(archive, source, verifier):
 
 def compile_contract(native, runtime, generated):
     cache = (native / 'CMakeCache.txt').read_text()
-    for name in ('PS2_GAME_LIB', 'PS2_RUNTIME_LIB'):
-        if not re.search(r'^' + name + r':FILEPATH=$', cache, re.M):
-            raise ValueError('nonempty/imported cache: ' + name)
     records = json.loads((native / 'compile_commands.json').read_text())
     genwin = win(generated).replace('\\', '/').casefold().rstrip('/') + '/'
     runwin = win(runtime).replace('\\', '/').casefold().rstrip('/') + '/'
@@ -136,8 +133,10 @@ def compile_contract(native, runtime, generated):
     # Their actual basenames and bytes, not a guessed prefix list, define this
     # exception. A matching basename in a foreign directory is still rejected.
     embedded = {p.name.casefold(): bound(p) for p in native.glob('*.cpp')}
-    entry = win(runtime.parents[1] / 'native/port_launcher.cpp').replace('\\', '/').casefold()
-    units, runtime_sources, entry_compiled, window_compiled = set(), [], False, False
+    game_sources = runtime.parents[1] / 'native'
+    project_units = {win(p).replace('\\', '/').casefold() for p in game_sources.glob('*.cpp')}
+    entry = win(game_sources / 'port_launcher.cpp').replace('\\', '/').casefold()
+    units, entry_compiled, window_compiled = set(), False, False
     for record in records:
         name = record['file'].replace('\\', '/')
         low = name.casefold()
@@ -148,12 +147,9 @@ def compile_contract(native, runtime, generated):
                 raise ValueError('embedded player compile definition missing')
             entry_compiled = True
         elif low.startswith(runwin):
-            runtime_sources.append(name[len(runwin):])
-            if low.endswith('/host/main.cpp'):
-                if not all(flag in record.get('command', '') for flag in ('AT1_EMBEDDED_PLAYER', 'PS2_GPU', 'PS2_WINDOW')):
-                    raise ValueError('native window/GPU player compile definitions missing')
+            if low == runwin + 'host/window.cpp' and 'AT1_EMBEDDED_PLAYER' in record.get('command', ''):
                 window_compiled = True
-        elif not any(low == prefix + base for prefix in native_prefixes for base in embedded):
+        elif low not in project_units and not any(low == prefix + base for prefix in native_prefixes for base in embedded):
             raise ValueError('foreign compile source: ' + name)
     if not entry_compiled or not window_compiled:
         raise ValueError('single embedded native player was not compiled')
@@ -186,45 +182,26 @@ def instrument_sources(build, source, runtime, raw, elf, obj, out, native, *, co
     if native.get('build_profile') != 'at1-native-pc-v1' or native.get('elf_sha256') != sha(elf):
         raise ValueError('SOURCE transforms require the bound native PC profile')
 
-    prior, sidecars = raw, {}
-    for mode, receipt_name in build.NATIVE_TRANSFORMS:
+    final = obj / 'generated'
+    sidecars = {}
+    for mode, receipt_name, prior, destination in build.native_stage_paths(raw, final, build.NATIVE_TRANSFORMS):
         script = source / ('tools/instrument_' + mode + '_units.py')
-        destination = obj / ('generated-' + mode)
         hooks = {'script': {'path': str(script), **bound(script)},
-                 'interpreter': {'path': sys.executable, **bound(sys.executable)},
-                 'raw_generated': str(prior), 'raw_inputs': build.game_inputs(prior, runtime)}
-        log = None
-        if mode in build.NATIVE_API_TRANSFORMS:
-            options = {'desktop_modal': True} if mode in ('pointer', 'recipe_pointer') else {}
-            receipt = build.apply_api_transform(script, prior, destination, elf, **options)
-            (out / (mode + '-transform.json')).write_text(json.dumps(receipt, indent=2) + '\n')
-            target = destination / receipt_name
-            if target.exists():
-                if json.loads(target.read_text()) != receipt:
-                    raise ValueError(mode + ' instrumenter receipt/return mismatch')
-            else:
-                with target.open('x', encoding='utf-8') as stream:
-                    json.dump(receipt, stream, indent=2)
-                    stream.write('\n')
-            hooks['execution'] = ('instrument(source, destination, elf, desktop_modal=True)'
-                                  if options else 'instrument(source, destination, elf)')
-            if mode in ('pointer', 'recipe_pointer', 'menu_keyboard'):
-                build.validate_pointer_sources(runtime, receipt, mode=mode)
-        else:
-            binding = out / (mode + '-hooks-binding.json')
-            log = out / ('transform-' + mode + '.log')
-            with log.open('wb') as stream:
-                for operation in ('snapshot', 'apply'):
-                    command = [sys.executable, str(script), operation, '--input', str(prior),
-                               '--elf', str(elf), '--binding', str(binding)]
-                    if operation == 'apply':
-                        command += ['--output', str(destination)]
-                        if mode == 'resource':
-                            command += ['--runtime', str(runtime)]
-                    subprocess.run(command, cwd=source, stdout=stream, stderr=subprocess.STDOUT, check=True)
+                 'interpreter': {'path': sys.executable, **bound(sys.executable)}}
+        binding = None if mode in build.NATIVE_API_TRANSFORMS else out / (mode + '-hooks-binding.json')
+        log = out / ('transform-' + mode + '.log') if binding is not None else None
+
+        def run_command(command):
+            with log.open('ab') as stream:
+                subprocess.run(command, cwd=source, stdout=stream, stderr=subprocess.STDOUT, check=True)
+
+        receipt = build.run_native_stage(mode, script, prior, destination, elf, receipt_name,
+                                         binding, run_command, runtime=runtime)
+        if binding is not None:
             sidecars[mode] = binding
             hooks['binding'] = {'path': str(binding), **bound(binding)}
-            hooks['execution'] = 'snapshot/apply --input --elf --binding'
+        if mode in ('pointer', 'recipe_pointer', 'menu_keyboard'):
+            build.validate_pointer_sources(runtime, receipt, mode=mode)
         receipt_path = destination / receipt_name
         hooks['receipt'] = {'path': str(receipt_path), **bound(receipt_path)}
         with receipt_path.open('rb') as src, (out / receipt_name).open('xb') as dst:
@@ -244,7 +221,6 @@ def instrument_sources(build, source, runtime, raw, elf, obj, out, native, *, co
             hooks['staged_module_sources'] = {
                 mirror: native['canonical_native_sources'][name] for name, mirror in mappings.items()}
         native[mode + '_hooks'] = hooks
-        prior = destination
         if completed:
             completed(mode, hooks, log)
     # Recheck the retained binding before copying it. The destination is fresh;
@@ -254,7 +230,7 @@ def instrument_sources(build, source, runtime, raw, elf, obj, out, native, *, co
         expected = {key: value for key, value in hooks['binding'].items() if key != 'path'}
         if bound(binding) != expected:
             raise ValueError(mode + ' snapshot binding changed during composition')
-        selected = prior / binding.name
+        selected = final / binding.name
         with binding.open('rb') as src, selected.open('xb') as dst:
             shutil.copyfileobj(src, dst)
         if bound(selected) != expected:
@@ -262,13 +238,13 @@ def instrument_sources(build, source, runtime, raw, elf, obj, out, native, *, co
         hooks['binding']['path'] = str(selected)
     for mode, receipt_name in build.NATIVE_TRANSFORMS:
         hooks = native[mode + '_hooks']
-        selected = prior / receipt_name
+        selected = final / receipt_name
         expected = {key: value for key, value in hooks['receipt'].items() if key != 'path'}
         if bound(selected) != expected:
             raise ValueError(mode + ' producer receipt changed in a successor')
         hooks['receipt']['path'] = str(selected)
-    build.validate_transform_inputs(native, runtime)
-    return prior
+    build.validate_transform_inputs(native)
+    return final
 
 
 def main():
@@ -362,8 +338,7 @@ def main():
         (out / 'frozen-source-hashes.json').write_text(json.dumps(frozen_inputs, sort_keys=True, indent=2) + '\n')
         report['frozen_source_inventory'] = bound(out / 'frozen-source-hashes.json')
         build = module(source / 'tools/build_windows.py', '_at1_source_check_build')
-        report['validated_native_sources'] = build.validate_native_sources(runtime, ui_text_hooks=True,
-            name_text_hooks=True, battle_pointer_hooks=True, texture_label_hooks=True)
+        report['validated_native_sources'] = build.validate_native_sources(runtime)
         sdk = args.sdk_root.resolve(strict=True)
         import fcntl
         native_lock = (sdk / '.at1-windows-build.lock').open('a+b')
@@ -372,10 +347,10 @@ def main():
         cmake = sdk / 'cmake-windows/cmake-3.31.8-windows-x86_64/bin/cmake.exe'
         ninja = sdk / 'ninja-windows/ninja.exe'
         deps = sdk / 'ps2-native-deps/windows-x64'
-        hal = module(source / 'tools/build_vulkan_hal.py', '_at1_source_hal')
-        hal_library = hal.build(project=source, target=hal.WINDOWS_TARGET,
-                                target_dir=obj / 'hal-target', linker=clang, jobs=args.jobs)
-        report['toolchain'] = {str(p): bound(p) for p in (clang, cmake, ninja, hal_library, deps / 'sdl2/bin/SDL2.dll')}
+        vulkan = module(source / 'tools/build_vulkan.py', '_at1_source_vulkan')
+        vulkan_library = vulkan.build(project=source, target=vulkan.WINDOWS_TARGET,
+                                target_dir=obj / 'vulkan-target', linker=clang, jobs=args.jobs)
+        report['toolchain'] = {str(p): bound(p) for p in (clang, cmake, ninja, vulkan_library, deps / 'sdl2/bin/SDL2.dll')}
         report['compiler_target'] = subprocess.check_output([str(clang), '-dumpmachine'], text=True).strip()
         if report['compiler_target'] != 'x86_64-w64-windows-gnu':
             raise ValueError('wrong native compiler target')
@@ -384,8 +359,7 @@ def main():
                      '-DCMAKE_EXPORT_COMPILE_COMMANDS=ON', '-DCMAKE_CXX_FLAGS=-ffp-contract=off',
                      '-DCMAKE_CXX_COMPILER=' + win(clang), '-DCMAKE_MAKE_PROGRAM=' + win(ninja),
                      '-DSDL2_DIR=' + win(deps / 'sdl2/lib/cmake/SDL2'),
-                     '-DAT1_HAL_LIBRARY=' + win(hal_library),
-                     '-DPS2_GAME_LIB=', '-DPS2_RUNTIME_LIB=']
+                     '-DAT1_VULKAN_LIBRARY=' + win(vulkan_library)]
         translator = obj / 't'
         batch('source-translator', translator, [configure + ['-DPS2_GENERATED='],
               [win(cmake), '--build', '.', '--target', 'eerecomp', '--parallel', str(args.jobs)]])
@@ -429,7 +403,7 @@ def main():
         report['compile_contract'] = compile_contract(native, runtime, prior)
         if build.game_inputs(prior, runtime) != report['compiled_game_inputs']:
             raise ValueError('generated/header compile inputs changed during build')
-        build.validate_transform_inputs(slice_native, runtime)
+        build.validate_transform_inputs(slice_native)
         if inventory(source) != frozen_inputs or sha(args.elf) != ELF_SHA:
             raise ValueError('source/ELF changed during build')
         for path, wanted in report['toolchain'].items():

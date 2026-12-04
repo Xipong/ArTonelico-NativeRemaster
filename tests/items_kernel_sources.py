@@ -1,7 +1,12 @@
 """Production sources linked by the Items desktop coordinator/kernel fixtures."""
 from pathlib import Path
 
-_NATIVE = Path(__file__).resolve().parents[1] / "native"
+_ROOT = Path(__file__).resolve().parents[1]
+_NATIVE = _ROOT / "native"
+ITEMS_KERNEL_INCLUDES = tuple(
+    f"-I{path}" for path in (_NATIVE, _ROOT / "upstream/runtime/runtime/include",
+                             _ROOT / "upstream/runtime/engine/include", _ROOT / "upstream/runtime/host")
+)
 ITEMS_KERNEL_SOURCES = tuple(_NATIVE / name for name in (
     "at1_pointer.cpp",
     "at1_pointer_runtime.cpp",

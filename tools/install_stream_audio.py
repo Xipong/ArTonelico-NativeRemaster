@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import argparse
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager
 import hashlib
 import json
 import os
@@ -17,6 +17,8 @@ COMPONENT_OFFSET = 1_895_225_344
 ARCHIVE_BYTES = 703_291_392
 ARCHIVE_SHA256 = 'ed962ae86c218cc2dfa572e029557d144a1079f6e95eb4d1ac5fd3a0853a1def'
 COMPAT_FILE = 'stream.layout.bin'
+TRACK_CATALOG = 'tracks.at1'
+TRACK_RECORD = struct.Struct('<I32s')
 COMPAT_BYTES = 26_414
 COMPAT_SHA256 = '573d11888a1e631857378a32190252d8d1a48021986edc08f173c9b3938bd0b0'
 COUNT = 121
@@ -82,6 +84,10 @@ def from_complement(compat):
     return names_for(rows, compat[pos:pos + count])
 
 
+def track_catalog(members):
+    return b''.join(TRACK_RECORD.pack(size, name.encode('ascii')) for _, size, name in members)
+
+
 def file_record(name, size, sha):
     return {'path': name, 'size': size, 'sha256': sha}
 
@@ -112,45 +118,49 @@ def create_file(root, name, created):
     return os.fdopen(fd, 'wb')
 
 
-def scan_original(source, output=None, logical_hash=None):
-    """Bounded plan of original file slices, optionally writing each ADX."""
-    if os.fstat(source.fileno()).st_size != ARCHIVE_BYTES:
-        raise ValueError('unsupported STREAM.AFS size')
-    rows, at, count = header_info(exact(source, SECTOR))
-    source.seek(at)
-    members = names_for(rows, exact(source, count))
-    source.seek(0)
+def unpack(read, output, logical_hash=None):
+    """Read bounded archive-relative ranges and emit the installed track bank."""
+    rows, at, count = header_info(read(0, SECTOR))
+    members = names_for(rows, read(at, count))
     digest = hashlib.sha256()
     compat = bytearray()
     files = []
     end = 0
     for ordinal, (offset, size, name) in enumerate(members):
-        gap = exact(source, offset - end)
+        gap = read(end, offset - end)
         compat.extend(gap)
         digest.update(gap)
         if logical_hash is not None:
             logical_hash.update(gap)
-        with (output(name) if output else nullcontext()) as track:
-            sha = copy_and_hash(source, size, digest, track, logical_hash)
-            if track is not None:
-                track.flush()
-                os.fsync(track.fileno())
+        track_hash = hashlib.sha256()
+        with output(name) as track:
+            for cursor in range(0, size, CHUNK_BYTES):
+                data = read(offset + cursor, min(CHUNK_BYTES, size - cursor))
+                digest.update(data)
+                track_hash.update(data)
+                if logical_hash is not None:
+                    logical_hash.update(data)
+                track.write(data)
+            track.flush()
+            os.fsync(track.fileno())
+        sha = track_hash.hexdigest()
         files.append(file_record(name, size, sha) | {'member': ordinal, 'offset': offset})
         end = offset + size
-    tail = exact(source, ARCHIVE_BYTES - end)
+    tail = read(end, ARCHIVE_BYTES - end)
     compat.extend(tail)
     compat = bytes(compat)
     digest.update(tail)
     if logical_hash is not None:
         logical_hash.update(tail)
-    if source.read(1) or digest.hexdigest() != ARCHIVE_SHA256 or from_complement(compat) != members:
+    if digest.hexdigest() != ARCHIVE_SHA256 or from_complement(compat) != members:
         raise ValueError('unsupported retail STREAM.AFS content')
-    if output:
-        with output(COMPAT_FILE) as out:
-            out.write(compat)
+    for filename, data in ((COMPAT_FILE, compat), (TRACK_CATALOG, track_catalog(members))):
+        with output(filename) as out:
+            out.write(data)
             out.flush()
             os.fsync(out.fileno())
-    return compat, receipt(files + [file_record(COMPAT_FILE, COMPAT_BYTES, COMPAT_SHA256)])
+        files.append(file_record(filename, len(data), hashlib.sha256(data).hexdigest()))
+    return compat, receipt(files)
 
 
 def install(source_path, destination):
@@ -183,7 +193,12 @@ def publish(source, parent, name):
     created = []
     published = False
     try:
-        _, answer = scan_original(source, lambda filename: create_file(stage, filename, created))
+        if os.fstat(source.fileno()).st_size != ARCHIVE_BYTES:
+            raise ValueError('unsupported STREAM.AFS size')
+        def read(offset, count):
+            source.seek(offset)
+            return exact(source, count)
+        _, answer = unpack(read, lambda filename: create_file(stage, filename, created))
         sync_directory(stage)
         if not os.path.samestat(os.stat(stage_name, dir_fd=parent, follow_symlinks=False), os.fstat(stage)):
             raise ValueError('stream staging identity changed')
@@ -211,28 +226,10 @@ class InstalledStream:
     def __init__(self, compat):
         self.compat = compat
         self.members = from_complement(compat)
-        self.files = {name: size for _, size, name in self.members} | {COMPAT_FILE: COMPAT_BYTES}
+        self.catalog = track_catalog(self.members)
+        self.files = {name: size for _, size, name in self.members} | {
+            COMPAT_FILE: COMPAT_BYTES, TRACK_CATALOG: len(self.catalog)}
 
-    def read(self, offset, count, open_track):
-        if not 0 <= offset <= ARCHIVE_BYTES or not 0 <= count <= ARCHIVE_BYTES - offset:
-            raise ValueError('installed stream range out of bounds')
-        end = offset + count
-        result = bytearray()
-        prior = gap_at = 0
-        for start, size, name in [*self.members, (ARCHIVE_BYTES, 0, None)]:
-            if prior >= end:
-                break
-            begin, stop = max(offset, prior), min(end, start)
-            if begin < stop:
-                result.extend(self.compat[gap_at + begin - prior:gap_at + stop - prior])
-            gap_at += start - prior
-            begin, stop = max(offset, start), min(end, start + size)
-            if begin < stop:
-                with open_track(name, size) as track:
-                    track.seek(begin - start)
-                    result.extend(exact(track, stop - begin))
-            prior = start + size
-        return bytes(result)
 
     def verify(self, open_track, logical_hash=None):
         digest = hashlib.sha256()
@@ -255,7 +252,11 @@ class InstalledStream:
         update_gap(self.compat[gap_at:])
         if digest.hexdigest() != ARCHIVE_SHA256:
             raise ValueError('installed streams do not reconstruct the retail STREAM.AFS digest')
-        return receipt(files + [file_record(COMPAT_FILE, COMPAT_BYTES, COMPAT_SHA256)])
+        with open_track(TRACK_CATALOG, len(self.catalog)) as stream:
+            if stream.read(len(self.catalog) + 1) != self.catalog:
+                raise ValueError('installed track catalog differs from the imported music')
+        return receipt(files + [file_record(COMPAT_FILE, COMPAT_BYTES, COMPAT_SHA256),
+                                file_record(TRACK_CATALOG, len(self.catalog), hashlib.sha256(self.catalog).hexdigest())])
 
 
 def validate(path):
@@ -280,17 +281,47 @@ def validate(path):
         os.close(root)
 
 
+def upgrade_catalog(path):
+    """Publish the native cue table from the authenticated previous import."""
+    from asset_filesystem import directory_fd, regular_at, sync_directory, write_new
+    root = directory_fd(path)
+    temp = '.at1-cues-' + secrets.token_hex(16)
+    try:
+        with regular_at(root, COMPAT_FILE) as stream:
+            catalog = track_catalog(from_complement(stream.read(COMPAT_BYTES + 1)))
+        write_new(root, temp, catalog)
+        try:
+            try:
+                os.link(temp, TRACK_CATALOG, src_dir_fd=root, dst_dir_fd=root, follow_symlinks=False)
+            except FileExistsError:
+                with regular_at(root, TRACK_CATALOG) as current:
+                    if current.read(len(catalog) + 1) != catalog:
+                        raise ValueError('existing music catalog differs from the authenticated import')
+        finally:
+            os.unlink(temp, dir_fd=root)
+        sync_directory(root)
+        return file_record(TRACK_CATALOG, len(catalog), hashlib.sha256(catalog).hexdigest())
+    finally:
+        os.close(root)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument('--source', type=Path, help='unchanged retail STREAM.AFS regular file')
+    mode.add_argument('--upgrade-catalog', type=Path, help='add the cue table to an existing installed music directory')
     mode.add_argument('--validate', type=Path, help='verify an already installed STREAM.AFS directory')
     parser.add_argument('--output', type=Path, help='fresh output directory in an existing parent')
     args = parser.parse_args(argv)
     if (args.source is None) != (args.output is None):
         parser.error('--output must be used with --source')
     try:
-        result = validate(args.validate) if args.validate is not None else install(args.source, args.output)
+        if args.upgrade_catalog:
+            result = upgrade_catalog(args.upgrade_catalog)
+        elif args.validate:
+            result = validate(args.validate)
+        else:
+            result = install(args.source, args.output)
     except (OSError, ValueError) as exc:
         parser.exit(2, f'installed music: {exc}\n')
     print(json.dumps(result, indent=2))

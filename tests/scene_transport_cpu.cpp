@@ -151,19 +151,14 @@ void reset_and_exception() {
 void bus_capacity() {
     WorkPool<1> pool;
     bus::Ring ring;
-    assert(!ring.try_post(native_marker, 0, 0, nullptr, 0));
-    ring.start(128);
-    assert(!ring.try_post(bus::kWrap, 0, 0, nullptr, 0));
-    assert(!ring.try_post(native_marker, 0, 0, nullptr, 1));
-    std::uint8_t oversized[17]{};
-    assert(!ring.try_post(native_marker, 0, 0, oversized, sizeof oversized));
+    assert(!ring.try_post({native_marker, 0, 0}));
+    ring.start(8);
     ring.hold();
-    // Seven 16-byte headers: the next message needs a wrap and 32 bytes.
-    for (unsigned i = 0; i < 7; ++i) assert(ring.try_post(bus::kWorldScene, i, 0, nullptr, 0));
+    for (unsigned i = 0; i < 8; ++i) assert(ring.try_post({bus::kWorldScene, i, 0}));
     auto packet = group(8);
     const auto *image = indexed(packet.images[0]).get();
     const auto post = [&](Ticket t) noexcept {
-        return ring.try_post(native_marker, 8, 0, &t, sizeof t);
+        return ring.try_post({native_marker, 8, 0, t});
     };
     assert(pool.try_publish(first, std::move(packet), post) == Publish::bus_refused);
     assert(indexed(packet.images[0]).get() == image);
@@ -171,17 +166,16 @@ void bus_capacity() {
     const std::uint8_t *bytes;
     assert(!ring.peek(h, bytes)); // the refused post did not release a held batch
     ring.flush();
-    for (unsigned i = 0; i < 7; ++i) {
+    for (unsigned i = 0; i < 8; ++i) {
         assert(ring.peek(h, bytes) && h.type == bus::kWorldScene && h.arg0 == i);
-        ring.pop(h);
-        if (i == 0) assert(pool.try_publish(first, std::move(packet), post) == Publish::bus_refused);
-        if (i == 1) assert(pool.try_publish(first, std::move(packet), post) == Publish::queued);
+        ring.pop();
+        if (i == 0) assert(pool.try_publish(first, std::move(packet), post) == Publish::queued);
     }
     assert(ring.peek(h, bytes) && h.type == native_marker && h.arg0 == 8 && h.bytes == sizeof(Ticket));
     Ticket ticket;
     std::memcpy(&ticket, bytes, sizeof ticket);
     assert(pool.consume(ticket, first, [](const Work &work) { check(work, first, 8); }) == Delivery::delivered);
-    ring.pop(h);
+    ring.pop();
     assert(ring.empty());
 }
 
@@ -201,10 +195,10 @@ void bus_order() {
             if (i == count / 2) {
                 receive(bus::kReset, i);
                 ++current.scene;
-                render.pop(h);
+                render.pop();
             }
             receive(bus::kWorldScene, i);
-            render.pop(h);
+            render.pop();
             receive(native_marker, i);
             assert(h.bytes == sizeof(Ticket));
             Ticket ticket;
@@ -214,19 +208,19 @@ void bus_order() {
                 check(work, current, i);
             });
             assert(result == (i == count / 2 ? Delivery::stale : Delivery::delivered));
-            render.pop(h);
+            render.pop();
             receive(bus::kPresent, i);
-            render.pop(h);
+            render.pop();
         }
     });
     Stamp source = first;
     for (unsigned i = 1; i <= count; ++i) {
-        if (i == count / 2) bus::post_boundary(bus::kReset, i, 0, nullptr, 0);
+        if (i == count / 2) bus::render().post_boundary({bus::kReset, i, 0});
         render.hold();
-        bus::post(bus::kWorldScene, i, 0, nullptr, 0);
+        bus::render().post({bus::kWorldScene, i, 0});
         auto packet = group(i);
         const auto post = [&](Ticket t) noexcept {
-            return render.try_post(native_marker, i, 0, &t, sizeof t);
+            return render.try_post({native_marker, i, 0, t});
         };
         // Only the fixture retries (the live producer must handle admission refusal).
         Publish state;
@@ -234,7 +228,7 @@ void bus_order() {
             std::this_thread::yield();
         assert(state == Publish::queued);
         if (i == count / 2) ++source.scene;
-        bus::post_boundary(bus::kPresent, i, 0, nullptr, 0);
+        bus::render().post_boundary({bus::kPresent, i, 0});
     }
     consumer.join();
     assert(render.empty());
@@ -243,23 +237,22 @@ void bus_order() {
 void held_boundaries() {
     auto &render = bus::render();
     for (const auto boundary : {bus::kReset, bus::kSoftReset, bus::kVblank, bus::kState, bus::kFlush, bus::kPresent}) {
-        // This payload spills at the fixture's queue capacity. The EE can
-        // overwrite its source before the owner processes the command.
-        std::uint8_t owned[1536];
+        // The producer can reuse its source as soon as the marker is posted.
+        std::uint8_t owned[sizeof(Ticket)];
         std::memset(owned, 0x7d, sizeof owned);
         render.hold();
-        bus::post(bus::kWorldScene, 41, 0, owned, sizeof owned);
+        bus::render().post({bus::kWorldScene, 41, 0, owned});
         assert(render.empty());
         std::memset(owned, 0, sizeof owned);
-        bus::post_boundary(boundary, 42, 0, nullptr, 0);
+        bus::render().post_boundary({boundary, 42, 0});
 
         bus::Header h;
         const std::uint8_t *bytes;
         assert(render.peek(h, bytes) && h.type == bus::kWorldScene && h.arg0 == 41 && h.bytes == sizeof owned);
         for (std::size_t i = 0; i < sizeof owned; ++i) assert(bytes[i] == 0x7d);
-        render.pop(h);
+        render.pop();
         assert(render.peek(h, bytes) && h.type == boundary && h.arg0 == 42);
-        render.pop(h);
+        render.pop();
         assert(render.empty());
     }
 }
@@ -287,7 +280,7 @@ void cutover_admission() {
                 return i==1;
             });
             assert(result==(i<3?Delivery::delivered:Delivery::stale));
-            render.pop(h);
+            render.pop();
         }
     });
     bus::role()=bus::Role::Emulation;
@@ -333,7 +326,7 @@ void wake_aware_deadline([[maybe_unused]] bool passive) {
     // Waiting on an empty ring and waiting behind an owned source marker
     // use the same external wake. A marker remains byte-for-byte queued.
     for (const bool held : {false,true}) {
-        if (held) ring.post(bus::kPresent,71,3,nullptr,0);
+        if (held) ring.post({bus::kPresent, 71, 3});
         const auto seen=ring.wake_ticket();
         const auto begin=Clock::now();
         std::thread worker([&] {
@@ -347,18 +340,18 @@ void wake_aware_deadline([[maybe_unused]] bool passive) {
             bus::Header h;
             const std::uint8_t *bytes;
             assert(ring.peek(h,bytes) && h.type==bus::kPresent && h.arg0==71 && h.arg1==3);
-            ring.pop(h);
+            ring.pop();
         }
     }
     // Available queued work cannot be hidden behind a precise idle wait.
-    ring.post(bus::kVblank,90,0,nullptr,0);
+    ring.post({bus::kVblank, 90, 0});
     const auto begin=Clock::now();
     assert(ring.wait_for_deadline(begin+2s,ring.wake_ticket(),false,passive));
     assert(Clock::now()-begin<1s);
     bus::Header h;
     const std::uint8_t *bytes;
     assert(ring.peek(h,bytes) && h.arg0==90);
-    ring.pop(h);
+    ring.pop();
     const auto due=Clock::now()+2ms;
     assert(ring.wait_for_deadline(due,ring.wake_ticket(),false,passive));
     assert(Clock::now()>=due && ring.empty());

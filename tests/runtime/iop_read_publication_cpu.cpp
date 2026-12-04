@@ -108,12 +108,16 @@ std::uint64_t rtc_seconds() { return 0; }
 }
 namespace ps2::disc {
 // The controlled installed reader publishes only after the entire read.
-void read_native_bytes(std::uint64_t offset, std::size_t n, const ByteSink &sink) {
+void read_sectors(std::uint32_t sector, std::uint32_t count, const ByteSink &sink) {
+    const auto offset = std::uint64_t{sector} * kSector;
+    const auto n = std::size_t{count} * kSector;
     std::vector<std::uint8_t> bytes(n);
     fixture::stage(offset, bytes.data(), n);
     sink(0, bytes.data(), n);
 }
-NativeRead prepare_native_read(std::uint64_t offset, std::size_t n) {
+NativeRead prepare_sector_read(std::uint32_t sector, std::uint32_t count) {
+    const auto offset = std::uint64_t{sector} * kSector;
+    const auto n = std::size_t{count} * kSector;
     auto &a=fixture::async_read;
     if (!a.enabled) return {};
     return {a.mount, [offset,n](void *out) {
@@ -137,7 +141,7 @@ NativeRead prepare_native_read(std::uint64_t offset, std::size_t n) {
 }
 bool native_read_current(std::uint64_t mount) { return mount==fixture::async_read.mount; }
 std::optional<Entry> find(const std::string &path) {
-    return path == "cdrom0:DATA.BIN" ? std::optional<Entry>{{31, ps2::iop::kRamSize + 37, false}} : std::nullopt;
+    return path == "cdrom0:DATA.BIN" ? std::optional<Entry>{{31, ps2::iop::kRamSize + 37, false, 1, fixture::async_read.mount}} : std::nullopt;
 }
 void read_native_file(const Entry &entry, std::uint64_t offset, void *out, std::size_t n) {
     fixture::stage(std::uint64_t(entry.sector) * kSector + offset, out, n);
@@ -214,7 +218,7 @@ void ee_cache_publication() {
         return resources.get_material(at+64,16,[&] {
             ++source_reads;return std::span<const std::uint8_t>(ps2::g_ram+at+64,16);
         },[](scene::WorldMaterial &value,std::span<const std::uint8_t> bytes) {
-            value.values.fields=scene::WorldMaterialValues::color;value.values.color_value=bytes[0];return true;
+            value.values.fields=scene::WorldMaterialValues::fog_color;value.values.fog_color_value=bytes[0];return true;
         });
     };
     const auto old_mesh=mesh();const auto old_material=material();
@@ -224,7 +228,7 @@ void ee_cache_publication() {
     };
     ee_completion_check=[&] {
         check(mesh()->vertices[0].local[0]==float(pattern(offset)) &&
-              material()->values.color_value==pattern(offset+64),
+              material()->values.fog_color_value==pattern(offset+64),
               "original RPC ACK observes both new native scene consumers");
         check(source_reads==4,"each consumer re-reads exactly its published range");
     };
@@ -238,7 +242,7 @@ void ee_cache_publication() {
     check(threw&&!completions&&mesh()==old_mesh&&material()==old_material&&source_reads==2,
           "failed staging has no dirty/ACK side effects");
     fail=false;jobs.at(job.kind)(job);
-    check(completions==1&&old_mesh->vertices[0].local[0]==165.f&&old_material->values.color_value==0xa5,
+    check(completions==1&&old_mesh->vertices[0].local[0]==165.f&&old_material->values.fog_color_value==0xa5,
           "successful publication preserves queued immutable leases");
     ee_staging_check={};ee_completion_check={};resources.clear();scene::world_write_observer.store(nullptr);
 }

@@ -391,20 +391,18 @@ void native_dialogue_recovery() {
 // boundaries with the existing fixture. The file parser, immutable publication,
 // measured layout and retail draw bodies are the production owners.
 Bytes edited_evd;
-std::uint32_t edited_source(std::string_view name,std::size_t limit,Bytes *out) {
-    if(name!="Event/1.evd" || edited_evd.size()>limit)return 0;
-    if(out)*out=edited_evd;
-    return std::uint32_t(edited_evd.size());
+std::shared_ptr<const Bytes> edited_source(std::string_view name,std::size_t limit) {
+    if(name!="Event/1.evd" || edited_evd.size()>limit)return {};
+    return std::make_shared<const Bytes>(edited_evd);
 }
 void edited_dialogue_recovery(const Bytes &elf,const char *package,const char *edits,const char *source) {
     using namespace menu_draw_fixture;
     constexpr unsigned slot=0xc3fb98,text=slot+64,raw=0x200000,desc=0x180000,records=0x190000;
     constexpr unsigned stack=0x1800000,heap=0xe00000;
     edited_evd=read_file(source,1u<<20);
-    SourceReader mounted{edited_evd.size(),[](std::uint64_t,std::span<std::uint8_t>){return false;},edited_source};
     NativeFontConfig font;font.proportional=true;
     std::string why;
-    check(configure(package,elf,mounted,Mode::observe_only,font,why,edits),why.c_str());
+    check(configure(package,elf,edited_source,Mode::observe_only,font,why,edits),why.c_str());
     check(config.targets.size()==1 && config.targets[0].replacement.size()>250 &&
           config.targets[0].virtual_ascii,"long Cyrillic file edit did not reach configured target");
     const auto &target=config.targets[0];

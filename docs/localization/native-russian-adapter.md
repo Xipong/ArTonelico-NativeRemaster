@@ -4,7 +4,7 @@
 
 ## Кто владеет текстом
 
-- `tools/compile_native_text_overlay.py` компилирует сценарий AT1RU03/04; `tools/compile_native_ui_text.py` — отдельный каталог AT1UI01. `native/at1_text_bootstrap.cpp` связывает пакеты с загруженным retail ELF и оригинальными EVD из установленного RPK. Сравниваются исходные байты используемых записей; путь или timestamp привязку не заменяют. AT1RU04 (`--version 4`) хранит EVD по одному на событие вместо копии на каждую запись, не меняя идентичность вариантов или допуск команд. Для собственного AT1RU04 нужен новый PLAYER и явный `text` в `--resource-pack`; штатная пара `ru-opening` остаётся AT1RU03 и AT1UI01.
+- `tools/compile_native_text_overlay.py` собирает сценарий AT1RU04. Пакет содержит таблицу исходных EVD и переводы реплик и вариантов выбора. При загрузке игра сверяет ELF и содержимое каждого затронутого события. Каталог подписей интерфейса AT1UI01 собирает `tools/compile_native_ui_text.py`.
 - Диалог: `at1_text_overlay.cpp` отвечает за слот строки и его время жизни. У рамки style 0 коррекция в `fit_dialogue_balloon` выполняется **после** штатного layout и **до** захвата мышью и отрисовки (`001401E0`). Сначала двигай целую рамку с именем и хвостом. Зеркальные хвосты 4/6 не означают поддержку body styles 4/6. Незнакомые трансформации остаются на исходном пути; не исправляй одну реплику глобальным масштабом текста.
 - `at1_ui_text.cpp` обслуживает копируемые ELF-строки и choices. `at1_name_text.cpp` привязывает подписи style 0 к 162 исходным дескрипторам. Одиннадцать имён берутся из `.at1ui`; каталог подписей добавляет остальные исходные строки. Нативный вывод использует кегль 24 px для всех имён, которые входят в штатные 116×24. Имена за границей этого виджета остаются у исходного спрайта. После подтверждения нативного владельца draw обязан принять текст. [Правка подписей](../ui/typography/native-ui-text-consumer.md#editing-field-labels-party-card-names-and-stock-system-values) через `speaker.<ID>` действует отдельно от бинарного пакета. Измерение, перенос, typewriter и draw тела используют один текст и одно поколение слота.
 - `assets/fonts/profiles.json` связывает поставляемые TTF для диалогов и штатных PC-настроек с метриками растеризатора. По умолчанию используется M PLUS Rounded 1c Medium. Для диалогов также доступен PT Serif Caption. С русским каталогом подписей PC-меню использует полный набор глифов Days One. `PS2_AT1_TEXT_FONT` при прямом нативном запуске заменяет файл основного текстового шрифта. Сборщик и экспортёр проверяют каталог, TTF и лицензии. Русское U+2026 кодируется в приватном слоте `F0A0` как один глиф; оригинальный CP932 `8163` принадлежит игре.
@@ -48,8 +48,7 @@ $catalog = Join-Path $out 'retail-catalog.json'
 python -B tools/artonelico_resources.py catalog --root $retail --out $catalog
 if ($LASTEXITCODE) { throw 'source catalog failed' }
 
-# --version 3 обязателен для этого блока: default компилятора всё ещё V2.
-python -B tools/compile_native_text_overlay.py --version 3 `
+python -B tools/compile_native_text_overlay.py `
   --source $retail --catalog $catalog `
   --overlay (Join-Path $kit 'opening-ru.overlay.json') `
   --output (Join-Path $out 'opening.at1ru')

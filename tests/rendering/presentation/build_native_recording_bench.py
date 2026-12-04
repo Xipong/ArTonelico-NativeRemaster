@@ -4,7 +4,7 @@
 First build run_native_motion_prefix_vulkan.py --optimize --build-only for the
 selected source tree. This command reuses those supporting objects and builds
 only the benchmark translation unit. The selected tree must contain the
-native-pc-batching fixture. AT1_LINUX_VULKAN_ROOT identifies the same HAL SDK.
+native-pc-batching fixture. AT1_LINUX_VULKAN_ROOT identifies the same Vulkan SDK.
 """
 import argparse
 import hashlib
@@ -31,12 +31,12 @@ def main():
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
     sdk = Path(os.environ['AT1_LINUX_VULKAN_ROOT']).resolve(strict=True)
-    library = (sdk / 'lib/libat1_vulkan_hal.so').resolve(strict=True)
+    library = (sdk / 'lib/libat1_vulkan.so').resolve(strict=True)
     runtime = root / 'upstream/runtime/runtime'
     gpu = runtime / 'src/render/gpu'
     engine = root / 'upstream/runtime/engine'
     fixture = root / 'tests/rendering/presentation/native_motion_prefix_vulkan.cpp'
-    flags = ['-std=c++20', '-O2', '-UNDEBUG', '-ffp-contract=off', '-DPS2_GPU',
+    flags = ['-std=c++20', '-O2', '-UNDEBUG', '-ffp-contract=off',
              '-ffunction-sections', '-fdata-sections', '-pthread',
              '-DAT1_BENCH_FIXTURE="' + str(fixture) + '"',
              *['-I' + str(p) for p in (objects, gpu, runtime / 'src', runtime / 'include',
@@ -47,7 +47,7 @@ def main():
     # The fixture owns its call observers. Derive link wrapping from the actual
     # object so its observer set stays exact for the selected source revision.
     undefined = subprocess.check_output(['nm', '-u', obj], text=True)
-    observers = sorted(set(re.findall(r'\b__real_(at1Hal\w+)\b', undefined)))
+    observers = sorted(set(re.findall(r'\b__real_(at1Vk\w+)\b', undefined)))
     names = ('at1_hd_textures', 'authored_painter', 'boundaries', 'hse_geometry', 'material_pipeline',
              'visual_scene', 'scene_renderer', 'shaders', 'texture_resource_manager',
              'vulkan_effect', 'vulkan_scene')

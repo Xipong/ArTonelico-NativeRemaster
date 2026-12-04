@@ -1,14 +1,17 @@
 #include "at1_native_controller.hpp"
-#include "iop/sio2.hpp"
 #include "ps2/memory.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <array>
 #include <cstdint>
 #include <span>
 
 namespace ps2::at1_native_controller {
 namespace {
+
+std::array<Sample, 2> ports{Sample{.connected = true}, Sample{}};
+std::array<std::atomic<std::uint16_t>, 2> motors{};
 
 // This is the game's controller record, read by the authored input math and
 // the alternate movie input loop. The former device handle is a registration
@@ -36,9 +39,33 @@ void reset_report() {
     st32(status, 0);
     st32(report_size, 0);
     copy_to_ram(report, neutral.data(), neutral.size());
-    iop::sio2::set_controller_motors(0, false, 0);
+    drive_motors(0, false, 0);
 }
 
+}
+
+void publish(unsigned port, const Sample &value) {
+    ports[port] = value;
+    if (!value.connected) motors[port].store(0, std::memory_order_relaxed);
+}
+
+const Sample &sample(unsigned port) { return ports[port]; }
+
+void neutralize_ports() {
+    for (unsigned port = 0; port < ports.size(); ++port) {
+        ports[port] = Sample{.connected = ports[port].connected};
+        motors[port].store(0, std::memory_order_relaxed);
+    }
+}
+
+bool drive_motors(unsigned port, bool small, std::uint8_t large) {
+    if (port >= ports.size() || !ports[port].connected) return false;
+    motors[port].store(static_cast<std::uint16_t>(small | (large << 8)), std::memory_order_relaxed);
+    return true;
+}
+
+std::uint16_t rumble(unsigned port) {
+    return port < motors.size() ? motors[port].load(std::memory_order_relaxed) : 0;
 }
 
 void open(Cpu &cpu) {
@@ -66,9 +93,9 @@ void close(Cpu &cpu) {
 
 Update refresh() {
     if (!ld32(opened)) return Update::closed;
-    const auto sample = iop::sio2::controller_sample(0);
+    const auto &pad = sample(0);
     const bool ready = ld32(was_ready) != 0;
-    if (!sample.connected) {
+    if (!pad.connected) {
         if (ready) reset_report();
         return Update::reset;
     }
@@ -80,11 +107,11 @@ Update refresh() {
     }
 
     auto bytes = neutral;
-    const auto active_low = static_cast<std::uint16_t>(~sample.buttons);
+    const auto active_low = static_cast<std::uint16_t>(~pad.buttons);
     bytes[0] = static_cast<std::uint8_t>(active_low);
     bytes[1] = static_cast<std::uint8_t>(active_low >> 8);
-    std::ranges::copy(sample.axes, bytes.begin() + 2);
-    std::ranges::copy(sample.pressure, bytes.begin() + 6);
+    std::ranges::copy(pad.axes, bytes.begin() + 2);
+    for (unsigned i = 0; i < 12; ++i) bytes[6 + i] = pad.pressure(i);
     if (!std::ranges::equal(bytes, std::span{PS2_RAM + report, bytes.size()}))
         copy_to_ram(report, bytes.data(), bytes.size());
     if (!ld32(report_size)) st32(report_size, bytes.size());
@@ -93,7 +120,7 @@ Update refresh() {
 
 void set_motors(Cpu &cpu) {
     const unsigned packed = ld8(motor_packet) | (unsigned{ld8(motor_packet + 1)} << 8);
-    const bool accepted = ld32(opened) && ld32(was_ready) && iop::sio2::set_controller_motors(
+    const bool accepted = ld32(opened) && ld32(was_ready) && drive_motors(
         0, (packed & 1u) != 0, static_cast<std::uint8_t>(packed >> 1));
     cpu.r[2].sd[0] = accepted;
 }

@@ -56,7 +56,7 @@ int main(){
    assert(a.stats().played==b.stats().played&&a.stats().silence==b.stats().silence);
  }
  namespace menu=ps2::at1_system_menu;
- menu::HostView view;view.audio=true;view.unchanged=true;
+ menu::HostView view;view.section=ps2::at1_system_menu::Section::audio;view.unchanged=true;
  namespace ui=at1::pc_settings;
  auto page=ui::build(view,0);
  assert(page.rows[0]=="> Output (restart): Default");

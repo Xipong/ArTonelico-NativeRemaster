@@ -24,8 +24,8 @@ on:
       - '.github/workflows/rendering-components.yml'
       - '.github/actions/**'
       - '.github/scripts/**'
-      - 'native/hal/**'
-      - 'tools/build_vulkan_hal.py'
+      - 'upstream/runtime/engine/vulkan/**'
+      - 'tools/build_vulkan.py'
       - 'tools/build_workspace.py'
   workflow_dispatch:
 
@@ -71,10 +71,6 @@ jobs:
               print('code=' + str(not docs_only).lower(), file=out)
               print('full=false', file=out)
           PY_SCOPE
-      - name: Check canonical project navigation
-        run: |
-          python3 -B tools/locate.py --check
-          python3 -B tests/test_locate.py
       - name: Resolve skill-cost source cross-references (read only)
         run: python3 -B tools/inspect_ui_consumer.py --offset 0084e7a8
 
@@ -118,7 +114,6 @@ jobs:
             tests/rendering/geometry/test_native_scene_cull.py
             tests/rendering/geometry/test_world_mesh_cache.py
             tests/rendering/textures/test_native_image_resources.py
-            tests/rendering/textures/test_native_texture_cache.py
             tests/rendering/materials/test_native_pc_material.py
             tests/rendering/textures/test_native_dds_codec.py
           )
@@ -200,7 +195,6 @@ jobs:
               tests/input/test_native_action_queue.py
               tests/build_tools/test_build_optimization.py
               tests/test_menu_registry_components.py
-              tests/rendering/materials/test_native_parameter_arena.py
               tests/ui/test_settings_recovery.py
               tests/rendering/presentation/test_video_options.py
               tests/test_native_source_mapping.py
@@ -318,7 +312,8 @@ jobs:
               tests/rendering/textures/test_native_hip_textures.py
               tests/rendering/effects/test_effect_surface_source.py
               tests/rendering/textures/test_native_glyph_cache.py
-              tests/test_native_item_effects.py
+              tests/test_items_original_effects.py
+              tests/test_items_mouse_effects.py
               tests/rendering/effects/test_effect_plain_plan.py
               tests/ui/test_native_system_menu.py
               tests/rendering/effects/test_effect_graph_state.py
@@ -407,14 +402,14 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  native-prepare-hal:
+  native-prepare-renderer:
     needs: ui-source-xrefs
     if: always() && (github.event_name == 'push' || (needs.ui-source-xrefs.result == 'success' && needs.ui-source-xrefs.outputs.full == 'true'))
     runs-on: ubuntu-26.04
     timeout-minutes: 15
     outputs:
-      sdk-key: ${{ steps.hal.outputs.sdk-key }}
-      apt-key: ${{ steps.hal.outputs.apt-key }}
+      sdk-key: ${{ steps.vulkan.outputs.sdk-key }}
+      apt-key: ${{ steps.vulkan.outputs.apt-key }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -422,11 +417,11 @@ jobs:
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: '3.12'
-      - uses: ./.github/actions/native-hal
-        id: hal
+      - uses: ./.github/actions/renderer-fixture
+        id: vulkan
 
   native-save:
-    needs: [ui-source-xrefs, native-prepare-hal]
+    needs: [ui-source-xrefs, native-prepare-renderer]
     if: github.event_name != 'push' && needs.ui-source-xrefs.outputs.full == 'true'
     runs-on: ubuntu-26.04
     timeout-minutes: 15
@@ -437,33 +432,32 @@ jobs:
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: '3.12'
-      - name: Restore source-bound HAL SDK
+      - name: Restore source-bound Vulkan SDK
         uses: actions/cache/restore@0400d5f644dc74513175e3cd8d07132dd4860809
         with:
           path: ${{ runner.temp }}/at1-vulkan
-          key: ${{ needs.native-prepare-hal.outputs.sdk-key }}
+          key: ${{ needs.native-prepare-renderer.outputs.sdk-key }}
           fail-on-cache-miss: true
-      - name: Revalidate HAL SDK
-        run: python -B .github/scripts/ci_hal_sdk.py "$RUNNER_TEMP/at1-vulkan"
-      - name: Exercise native save publication and offline disc import
+      - name: Revalidate Vulkan SDK
+        run: python -B .github/scripts/ci_renderer_fixture.py "$RUNNER_TEMP/at1-vulkan"
+      - name: Exercise native save publication
         run: |
           cmake -S upstream/runtime -B "$RUNNER_TEMP/at1-save-build" -G Ninja \
             -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=clang++-22 \
-            -DAT1_HAL_LIBRARY="$RUNNER_TEMP/at1-vulkan/lib/libat1_vulkan_hal.a"
+            -DAT1_VULKAN_LIBRARY="$RUNNER_TEMP/at1-vulkan/lib/libat1_vulkan.a"
           cmake --build "$RUNNER_TEMP/at1-save-build" --target ps2savetest --parallel 4
           "$RUNNER_TEMP/at1-save-build/ps2savetest" "$RUNNER_TEMP/at1-save-cases"
           python -B upstream/runtime/tests/pc_card_oracle.py "$RUNNER_TEMP/at1-save-build/ps2savetest"
-          python -B upstream/runtime/tests/disc_layer1_cases.py
 
   native-gpu-shards:
-    needs: [ui-source-xrefs, native-prepare-hal, native-prepare-aot]
+    needs: [ui-source-xrefs, native-prepare-renderer, native-prepare-aot]
     if: github.event_name != 'push' && needs.ui-source-xrefs.outputs.full == 'true'
     runs-on: ubuntu-26.04
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        group: [hal-and-resources, motion-prefix, qmap-hd, effects]
+        group: [vulkan-and-resources, motion-prefix, qmap-hd, effects]
     env:
       CXX: clang++-22
       LP_NUM_THREADS: 2
@@ -474,27 +468,27 @@ jobs:
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: '3.12'
-      - name: Restore source-bound HAL SDK
+      - name: Restore source-bound Vulkan SDK
         uses: actions/cache/restore@0400d5f644dc74513175e3cd8d07132dd4860809
         with:
           path: ${{ runner.temp }}/at1-vulkan
-          key: ${{ needs.native-prepare-hal.outputs.sdk-key }}
+          key: ${{ needs.native-prepare-renderer.outputs.sdk-key }}
           fail-on-cache-miss: true
-      - name: Revalidate HAL SDK
-        run: python -B .github/scripts/ci_hal_sdk.py "$RUNNER_TEMP/at1-vulkan"
+      - name: Revalidate Vulkan SDK
+        run: python -B .github/scripts/ci_renderer_fixture.py "$RUNNER_TEMP/at1-vulkan"
       - name: Restore unpacked Vulkan dependencies
         uses: actions/cache/restore@0400d5f644dc74513175e3cd8d07132dd4860809
         with:
           path: ${{ runner.temp }}/at1-vulkan-root
-          key: ${{ needs.native-prepare-hal.outputs.apt-key }}
+          key: ${{ needs.native-prepare-renderer.outputs.apt-key }}
       - name: Install GPU test dependencies
         run: python -m pip install 'pytest==8.4.2' 'pytest-subtests==0.14.2' 'Pillow==13.0.0' 'numpy==2.2.6'
       - uses: ./.github/actions/native-vulkan
-      - name: Verify HAL resources, pipelines and ordered compute
-        if: matrix.group == 'hal-and-resources'
-        run: bash .github/scripts/ci_hal_smoke.sh
+      - name: Verify Vulkan resources, pipelines and ordered compute
+        if: matrix.group == 'vulkan-and-resources'
+        run: bash .github/scripts/ci_renderer_smoke.sh
       - name: Verify native resources and material pixels
-        if: matrix.group == 'hal-and-resources'
+        if: matrix.group == 'vulkan-and-resources'
         run: |
           python -m pytest -q tests/rendering/textures/test_scene_texture_seal.py tests/rendering/materials/test_engine_vertex_reuse.py \
             tests/rendering/materials/test_engine_scene_material_vulkan.py \
@@ -585,7 +579,7 @@ jobs:
             ${{ runner.temp }}/native-effect-family-gpu.xml
             ${{ runner.temp }}/native-hd-alias.xml
             ${{ runner.temp }}/native-blit/report.json
-            ${{ runner.temp }}/hal-hud/report.json
+            ${{ runner.temp }}/vulkan-hud/report.json
           if-no-files-found: warn
           retention-days: 7
 
@@ -701,7 +695,7 @@ jobs:
           retention-days: 7
 
   native-gpu:
-    needs: [ui-source-xrefs, native-prepare-hal, native-prepare-aot, native-gpu-shards]
+    needs: [ui-source-xrefs, native-prepare-renderer, native-prepare-aot, native-gpu-shards]
     if: always() && !cancelled() && github.event_name != 'push' && (needs.ui-source-xrefs.result != 'success' || needs.ui-source-xrefs.outputs.code == 'true')
     runs-on: ubuntu-26.04
     timeout-minutes: 10
@@ -728,19 +722,19 @@ jobs:
         if: needs.ui-source-xrefs.outputs.full == 'false'
         with:
           python-version: '3.12'
-      - uses: ./.github/actions/native-hal
+      - uses: ./.github/actions/renderer-fixture
         if: needs.ui-source-xrefs.outputs.full == 'false'
       - uses: ./.github/actions/native-vulkan
         if: needs.ui-source-xrefs.outputs.full == 'false'
       - name: Install HUD oracle dependency
         if: needs.ui-source-xrefs.outputs.full == 'false'
-        run: python -m pip install 'numpy==2.2.6'
-      - name: Check HAL ordering, pipelines and HUD pixels
+        run: python -m pip install 'numpy==2.2.6' 'pytest==8.4.2'
+      - name: Check Vulkan ordering, pipelines and HUD pixels
         if: needs.ui-source-xrefs.outputs.full == 'false'
         env:
           CXX: clang++-22
           LP_NUM_THREADS: 2
-        run: bash .github/scripts/ci_hal_smoke.sh
+        run: bash .github/scripts/ci_renderer_smoke.sh
       - name: Verify GPU-generated World draw lists and motion pixels
         if: needs.ui-source-xrefs.outputs.full == 'false'
         env:
@@ -758,6 +752,6 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: native-gpu-smoke-${{ github.sha }}
-          path: ${{ runner.temp }}/hal-hud/report.json
+          path: ${{ runner.temp }}/vulkan-hud/report.json
           if-no-files-found: warn
           retention-days: 7

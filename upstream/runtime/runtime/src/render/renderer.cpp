@@ -65,7 +65,7 @@ namespace ps2::renderer {
 std::uint64_t g_render_frame = 0;
 static thread_local std::uint64_t last_draw_seal;
 
-State g_state;
+MaterialState g_state;
 std::uint32_t g_setup_generation = 0;
 
 void serve_state(const void *payload);
@@ -84,6 +84,7 @@ struct WorldMaterialBinding {
     std::uint64_t surface{};
     std::shared_ptr<const void> surface_lease;
 };
+bool g_second_material_context{};
 std::array<WorldMaterialBinding,2> g_world_material_bindings{}; // render owner
 std::uint64_t g_primitives = 0;
 
@@ -324,10 +325,10 @@ bool submit_world_work(authored_scene::transport::WorkStream<Capacity,Work> &str
             try {
                 auto &out=queue::render();
                 if(deferred) {
-                    deferred->receipt=out.defer_post(queue::kWorldScene,0,kind,&ticket,sizeof ticket);
+                    deferred->receipt=out.defer_post({queue::kWorldScene, 0, kind, ticket});
                     return deferred->receipt!=0;
                 }
-                out.post(queue::kWorldScene,0,kind,&ticket,sizeof ticket);
+                out.post({queue::kWorldScene, 0, kind, ticket});
                 return true;
             } catch (...) { return false; }
         },deferred ? &deferred->item : nullptr);
@@ -730,7 +731,7 @@ bool resolve_world_uv(std::span<const std::shared_ptr<scene_source::WorldUvValue
     auto request=std::make_shared<WorldUvReadback>();
     request->values=values;request->result=result;
     const auto pointer=reinterpret_cast<std::uintptr_t>(request.get());
-    queue::post_boundary(queue::kWorldUvResolve,0,0,&pointer,sizeof pointer);
+    queue::render().post_boundary({queue::kWorldUvResolve, 0, 0, pointer});
     for (auto done=request->done.load(std::memory_order_acquire);!done;done=request->done.load(std::memory_order_acquire))
         queue::wait(request->done,done);
     if (request->error) std::rethrow_exception(request->error);
@@ -762,7 +763,7 @@ struct NativeCaptureRequest : std::enable_shared_from_this<NativeCaptureRequest>
     auto request=std::make_shared<NativeCaptureRequest>();request->source=source;
     const hitch_history::Scope capture("capture-source-wait","ee",frame_count(),source.first_tile,source.count);
     const auto pointer=reinterpret_cast<std::uintptr_t>(request.get());
-    queue::post_boundary(queue::kNativeCapture,0,0,&pointer,sizeof pointer);
+    queue::render().post_boundary({queue::kNativeCapture, 0, 0, pointer});
     for(auto done=request->done.load(std::memory_order_acquire);!done;done=request->done.load(std::memory_order_acquire))
         queue::wait(request->done,done);
     if(request->error)std::rethrow_exception(request->error);
@@ -894,7 +895,7 @@ void retire_world_geometry(std::uint32_t begin,unsigned bytes) {
     g_field_schedules.retire(begin,bytes);
     g_visual_owners.retire(begin,bytes);
     const auto retired=visual_time();
-    if (queue::active()) queue::post(queue::kWorldRetire,begin,bytes,&retired,sizeof retired);
+    if (queue::active()) queue::render().post({queue::kWorldRetire, begin, bytes, retired});
     else gpu::retire_world_geometry(begin,bytes,retired);
 }
 
@@ -913,7 +914,7 @@ bool publish_native_ui(NativeUiWork &&work) {
     for (;;) {
         const auto status=g_native_ui.try_publish(stamp,std::move(work),[](const auto &ticket) noexcept {
             try {
-                queue::render().post(queue::kNativeUi,0,0,&ticket,sizeof ticket);
+                queue::render().post({queue::kNativeUi, 0, 0, ticket});
                 return true;
             } catch (...) {return false;}
         });
@@ -928,7 +929,7 @@ bool publish_native_ui(NativeUiWork &&work) {
 std::uint64_t g_native_ui_accepted = 0, g_native_ui_refused = 0;
 void retire_battle_numbers(const at1::battle_numbers::Draw &draw);
 bool render_battle_numbers(const at1::battle_numbers::Draw &draw) {
-    if (!gpu::draw_battle_numbers(g_state,draw)) return false;
+    if (!gpu::draw_battle_numbers(gpu::canvas_target(g_state.ctx[0]),draw)) return false;
     retire_battle_numbers(draw);
     return true;
 }
@@ -938,7 +939,7 @@ bool submit_battle_numbers(const at1::battle_numbers::Draw &draw) {
 }
 bool render_native_ui(const at1::native_ui::Canvas &canvas) {
     const char *reason=nullptr;
-    const bool accepted=gpu::draw_native_ui(g_state,canvas,&reason);
+    const bool accepted=gpu::draw_native_ui(gpu::canvas_target(g_state.ctx[0]),canvas,&reason);
     if (accepted) {
         if (!g_native_ui_accepted++) std::fprintf(stderr, "[at1-native-ui] source-bound draw replaced; native canvas %ux%u at %d,%d\n", canvas.width, canvas.height, canvas.x, canvas.y);
     } else {
@@ -959,7 +960,7 @@ bool render_dialogue(at1::dialogue_scene::Edge edge,const at1::dialogue_scene::T
 bool submit_dialogue(at1::dialogue_scene::Edge edge,const at1::dialogue_scene::Ticket &ticket) {
     if (!queue::active())return render_dialogue(edge,ticket,false);
     if (queue::role()!=queue::Role::Emulation)return false;
-    return queue::render().try_post(queue::kNativeDialogue,0,std::uint32_t(edge),&ticket,sizeof ticket);
+    return queue::render().try_post({queue::kNativeDialogue, 0, std::uint32_t(edge), ticket});
 }
 
 bool submit_native_ui(at1::native_ui::Canvas canvas) {
@@ -1011,8 +1012,7 @@ void consume_native_ui(const queue::Header &header,const std::uint8_t *payload) 
     if(status==Delivery::stale)gpu::dialogue_scope(at1::dialogue_scene::Edge::cancel,{});
 }
 
-void load_world_palette(std::uint64_t tex0,const scene_source::PaletteSource &source) {
-    (void)tex0;
+void load_world_palette(const scene_source::PaletteSource &source) {
     if(!source)return;
     if(gpu_on() && !gpu::select_palette(source))
         throw std::logic_error("native palette source is unavailable");
@@ -1036,7 +1036,18 @@ void draw_screen(const screen_source::Draw &draw, bool raster) {
         ++g_setup_generation;
     }
     if(!raster || draw.material_only)return;
-    State state=g_state;
+    const at1::hud_source::Scope hud(draw.hud ? &*draw.hud : nullptr);
+    if(draw.canvas) {
+        const char *reason=nullptr;
+        const auto &canvas=*draw.canvas;
+        if(!gpu::draw_native_ui(gpu::canvas_target(g_state.ctx[0]),canvas,&reason))
+            throw std::runtime_error(std::string("source screen canvas refused: ")+(reason?reason:"native renderer")+
+                " (x="+std::to_string(canvas.x)+", y="+std::to_string(canvas.y)+
+                ", width="+std::to_string(canvas.width)+", height="+std::to_string(canvas.height)+")");
+        ++g_primitives;
+        return;
+    }
+    State state{g_state};
     state.prim=std::uint64_t(draw.topology) | (draw.smooth?8u:0u) | (draw.textured?16u:0u) |
         (draw.fog?32u:0u) | (draw.blend?64u:0u) | (draw.antialias?128u:0u) |
         (draw.fixed_uv?256u:0u) | (draw.context<<9);
@@ -1046,17 +1057,6 @@ void draw_screen(const screen_source::Draw &draw, bool raster) {
         c.tex1=0x60; // linear magnification and minification at level zero
         c.clamp=0xau | (std::uint64_t(left)<<4) | (std::uint64_t(right)<<14) |
             (std::uint64_t(top)<<24) | (std::uint64_t(bottom)<<34);
-    }
-    const at1::hud_source::Scope hud(draw.hud ? &*draw.hud : nullptr);
-    if(draw.canvas) {
-        const char *reason=nullptr;
-        const auto &canvas=*draw.canvas;
-        if(!gpu::draw_native_ui(state,canvas,&reason))
-            throw std::runtime_error(std::string("source screen canvas refused: ")+(reason?reason:"native renderer")+
-                " (x="+std::to_string(canvas.x)+", y="+std::to_string(canvas.y)+
-                ", width="+std::to_string(canvas.width)+", height="+std::to_string(canvas.height)+")");
-        ++g_primitives;
-        return;
     }
     std::array<Vertex,4> vertices;
     for(unsigned i=0;i<draw.count;++i) {
@@ -1073,31 +1073,17 @@ void draw_screen(const screen_source::Draw &draw, bool raster) {
     const auto emit=[&](const Vertex *v,unsigned count) {
         const auto [first_u,past_u]=draw.sample_u;
         if(draw.raster_band) gpu::draw_raster_band(state,v,draw.raster_band);
-        else gpu::draw(state,v,int(count),std::uint32_t(first_u)|(std::uint32_t(past_u)<<16));
+        else gpu::draw(state,v,int(count),draw.paint ? draw.paint->texture : draw.texture,
+                       std::uint32_t(first_u)|(std::uint32_t(past_u)<<16));
         ++g_primitives;
     };
     if(draw.paint) {
         const auto &paint=*draw.paint;
         auto &context=state.ctx[draw.context];
-        auto &source_tex0=g_state.ctx[draw.context].tex0;
-        auto &binding=g_world_material_bindings[draw.context];
-        struct RestorePaint {
-            std::uint64_t &tex0;
-            std::uint64_t original_tex0;
-            WorldMaterialBinding &binding;
-            WorldMaterialBinding original_binding;
-            ~RestorePaint() {
-                tex0=original_tex0;
-                binding=std::move(original_binding);
-                ++g_setup_generation;
-            }
-        } restore{source_tex0,source_tex0,binding,binding};
-        context.tex0=source_tex0=paint.texture.tex0;
-        binding={paint.texture.image,{},{},0,{}};
+        context.tex0=paint.texture.tex0;
         context.clamp=5; // clamp to the authored level-zero image
         const auto linear=context.tex1&(1u<<5);
         context.tex1=linear|(linear<<1);
-        ++g_setup_generation;
         if (paint.projective_uv) {
             const auto &uv=*paint.projective_uv;
             // Apply the crop in homogeneous coordinates so a tilted strip
@@ -1153,7 +1139,7 @@ void bind_field_placement_texture(const scene_source::WorldDraw &instance,bool l
         g_state.ctx[context].tex0=*instance.tex0;
         g_world_material_bindings[context]={instance.image_source,instance.palette_source,instance.mip_sources,0,{}};
         ++g_setup_generation;
-        if (load_palette) load_world_palette(*instance.tex0,instance.palette_source);
+        if (load_palette) load_world_palette(instance.palette_source);
     }
 }
 
@@ -1164,7 +1150,8 @@ void draw_field_placement(const scene_source::WorldDraw &instance,const scene_so
     if (raster) {
         auto publication=instance;
         publication.placement_visual=std::move(visual);
-        gpu::draw_world_geometry(g_state,publication,&camera,frame,actor,room);
+        const auto &binding=g_world_material_bindings[(instance.prim>>9)&1u];
+        gpu::draw_world_geometry(g_state,publication,&camera,frame,actor,room,binding.surface);
     }
 }
 
@@ -1186,7 +1173,7 @@ void draw_world(const scene_source::WorldDraw &draw,bool raster,const scene_sour
         g_state.ctx[context].tex0=*draw.tex0;
         binding={image,palette,mips,0,{}};
         ++g_setup_generation;
-        if (!raster) load_world_palette(*draw.tex0,palette);
+        if (!raster) load_world_palette(palette);
     } else {
         if(image) {binding.image=image;binding.mips=mips;binding.surface=0;binding.surface_lease.reset();}
         else if(std::any_of(mips.begin(),mips.end(),[](const auto &mip){return bool(mip);}))binding.mips=mips;
@@ -1201,7 +1188,7 @@ void draw_world(const scene_source::WorldDraw &draw,bool raster,const scene_sour
     auto resolved=draw;
     if(visual)resolved.placement_visual=std::move(visual);
     resolved.image_source=binding.image;resolved.palette_source=binding.palette;resolved.mip_sources=binding.mips;
-    gpu::draw_world_geometry(g_state,resolved,camera,frame);
+    gpu::draw_world_geometry(g_state,resolved,camera,frame,nullptr,nullptr,binding.surface);
 }
 
 // Decoded once from the authored material record, separately from local
@@ -1212,7 +1199,7 @@ void apply_world_material(const scene_source::WorldMaterial &material) {
     using C=scene_source::WorldMaterialContext;
     auto &s=g_state;
     const auto &v=material.values;
-    if(v.fields&V::primitive)s.prim=v.primitive_value;
+    if(v.second_context.has_value())g_second_material_context=*v.second_context;
     if(v.fields&V::scan_mask)s.scanmsk=v.scan_mask_value;
     if(v.fields&V::texture_alpha)s.texa=v.texture_alpha_value;
     if(v.fields&V::fog_color)s.fogcol=v.fog_color_value;
@@ -1237,7 +1224,7 @@ void apply_world_material(const scene_source::WorldMaterial &material) {
                 binding.image={};binding.palette={};binding.mips={};
                 binding.surface=material.surface_source;binding.surface_lease=material.surface_lease;
             }
-            to.tex0=texture;load_world_palette(texture,material.palette_source);
+            to.tex0=texture;load_world_palette(material.palette_source);
         }
         if(from.fields&C::clamp)to.clamp=from.clamp_value;
         if(from.fields&C::filter)to.tex1=from.filter_value;
@@ -1252,7 +1239,7 @@ void apply_world_material(const scene_source::WorldMaterial &material) {
         if(from.fields&C::second_mips)std::copy_n(material.mip_sources.begin()+3,3,binding.mips.begin()+3);
     }
     if(!selected_binding) {
-        auto &binding=g_world_material_bindings[(s.prim>>9)&1u];
+        auto &binding=g_world_material_bindings[g_second_material_context];
         if(material.image_source) {binding.image=material.image_source;binding.mips=material.mip_sources;binding.surface=0;binding.surface_lease.reset();}
         else if(std::any_of(material.mip_sources.begin(),material.mip_sources.end(),
             [](const auto &mip){return bool(mip);}))binding.mips=material.mip_sources;
@@ -1321,7 +1308,7 @@ void render_reset() {
 
     init();
     g_state={};
-    g_world_material_bindings={};
+    g_world_material_bindings={};g_second_material_context=false;
     g_native_display_render.reset();g_native_surface.reset();
     if(gpu_on())gpu::restore_display(nullptr);
     ++g_setup_generation;
@@ -1332,7 +1319,7 @@ void render_reset() {
 void soft_reset() {
 
     g_state={};
-    g_world_material_bindings={};
+    g_world_material_bindings={};g_second_material_context=false;
     g_native_display_render.reset();g_native_surface.reset();
     if(gpu_on())gpu::restore_display(nullptr);
     ++g_setup_generation;
@@ -1343,18 +1330,13 @@ void reset() {
     g_native_display_control.reset();
     ::at1::surface_resources::reset();
     at1_surface_source::clear();
-    if (queue::active()) queue::post_boundary(queue::kReset, 0, 0, nullptr, 0);
+    if (queue::active()) queue::render().post_boundary({queue::kReset, 0, 0});
     else render_reset();
 }
 
 namespace at1_fmv {
-void decorate_native_frame(Frame &frame) {
-    const auto *retail=retail_movie(frame.record);
-    if (!retail) return;
-    frame.subtitle_track=subtitle_source().find(frame);
-    if (frame.subtitle_track)
-        subtitles::apply(*frame.subtitle_track,frame.record,frame.source_picture,frame.source_rate,
-            retail->geometry.decoded_width(),retail->geometry.decoded_height(),frame.pixels,retail->card_outline);
+const subtitles::Movie *active_subtitles(unsigned record, unsigned picture, unsigned rate) noexcept {
+    return subtitle_source().find(record,picture,rate);
 }
 void prepare_subtitle_source() noexcept {
     try {
@@ -1375,43 +1357,28 @@ std::array<scene_source::ImageSource,6> source_texture_mips(unsigned context) {
     if(context>=2)throw std::logic_error("invalid source material context");
     return g_world_material_bindings[context].mips;
 }
-void select_source_texture(unsigned context,const at1::hud_source::TextureSource &source) {
-    if(context>=2 || !at1::hud_source::valid(source))
-        throw std::logic_error("invalid authored texture selection");
-    ++g_setup_generation;
-    g_state.ctx[context].tex0=source.tex0;
-    g_world_material_bindings[context]={source.image,source.palette,{},source.surface,{}};
-    load_world_palette(source.tex0,source.palette);
-}
-
-
 namespace {
 void retire_battle_numbers(const at1::battle_numbers::Draw &draw) {
-    // The complete numeric group owns source color, UV and material selection.
-    // Its geometry was rendered as native glyphs; no synthetic vertices remain.
-    for (unsigned i=0;i<draw.run_count;++i) {
-        const auto &run=draw.runs[i];
-        if(!run.count)continue;
-        scene_source::WorldMaterial material;
-        using C=scene_source::WorldMaterialContext;
-        auto &context=material.values.contexts[0];
-        context.fields=C::texture;
-        context.texture_value=run.tex0;
-        context.texture_mask=scene_source::material_texture_fields;
-        context.replaces_image=true;
-        if(run.numeric) {context.fields|=C::blend;context.blend_value=0x44;}
-        material.image_source=draw.texture.image;
-        material.palette_source=draw.texture.palette;
-        apply_world_material(material);
-        g_primitives+=run.count;
-    }
+    // Other screen authors can inherit the glyph atlas and source-over blend.
+    scene_source::WorldMaterial material;
+    auto &context=material.values.contexts[0];
+    using C=scene_source::WorldMaterialContext;
+    context.fields=C::texture|C::blend;
+    context.texture_value=draw.texture.tex0;
+    context.texture_mask=scene_source::material_texture_fields;
+    context.replaces_image=true;
+    context.blend_value=0x44;
+    material.image_source=draw.texture.image;
+    material.palette_source=draw.texture.palette;
+    apply_world_material(material);
+    g_primitives+=draw.row.glyphs();
 }
 }
 
 void reset_source_surfaces() {
     session_timing::session.clear_image();
     g_native_display_control.reset();
-    if(queue::active())queue::post_boundary(queue::kSoftReset,0,0,nullptr,0);
+    if(queue::active())queue::render().post_boundary({queue::kSoftReset, 0, 0});
     else soft_reset();
 }
 
@@ -1419,7 +1386,7 @@ void vblank(bool start) {
     if (start) {
         const auto frame=frame_count();
         motion_ingress::ee.turn(motion_ingress::range(),frame,"ee");
-        if (queue::active()) queue::post_boundary(queue::kVblank, static_cast<std::uint32_t>(frame), 0, nullptr, 0);
+        if (queue::active()) queue::render().post_boundary({queue::kVblank, static_cast<std::uint32_t>(frame), 0});
         else {
             motion_ingress::render.turn(motion_ingress::range(),frame,"render");
             g_render_frame=frame_count();
@@ -1501,8 +1468,8 @@ bool display(const DisplayPicture &picture, std::vector<std::uint32_t> &rgba,
 static std::atomic<std::uint32_t> g_received_sources{0};
 static std::uint32_t g_published_sources = 0;
 
-static void receive_source_marker(const queue::Header &h) {
-    queue::render().pop(h);
+static void receive_source_marker() {
+    queue::render().pop();
     g_received_sources.fetch_add(1, std::memory_order_release);
     queue::notify(g_received_sources);
 }
@@ -1535,17 +1502,13 @@ void flush_and_wait() {
     const auto seen = g_flush_done.load(std::memory_order_acquire);
     const tail_trace::Scope span("ee-render-flush", frame_count(), seen);
     const hitch_history::Scope wait("render-flush", "ee", frame_count(), seen);
-    queue::post_boundary(queue::kFlush, 0, 0, nullptr, 0);
+    queue::render().post_boundary({queue::kFlush, 0, 0});
     while (g_flush_done.load(std::memory_order_acquire) == seen) queue::wait(g_flush_done, seen);
     if (g_flush_error) std::rethrow_exception(g_flush_error);
 }
 
-// The native drawing thread owns an 8 MiB message ring. Messages larger
-// than its inline limit retain a heap copy until consumed. The optional
-// PS2_NATIVE_RING_MB setting selects a power-of-two capacity.
 void start_thread() {
-    const char *mb = std::getenv("PS2_NATIVE_RING_MB");
-    queue::render().start((mb && std::atoi(mb) > 0 ? static_cast<std::size_t>(std::atoi(mb)) : 8u) << 20);
+    queue::render().start();
 }
 
 int g_present_aspect = -1;
@@ -1657,7 +1620,7 @@ void post_present() {
     {
         const tail_trace::Scope enqueue("ee-present-enqueue", frame);
         const hitch_history::Scope publish("source-enqueue", "ee", frame, source.token, queued_aspect);
-        queue::post_boundary(queue::kPresent, source.token, queued_aspect | (movie ? 4u : 0u), &picture, sizeof picture);
+        queue::render().post_boundary({queue::kPresent, source.token, queued_aspect | (movie ? 4u : 0u), picture});
     }
     session_timing::session.published(source.token, source.epoch);
     hitch_history::observe(hitch_history::Counter::source_publish, source.token);
@@ -1754,7 +1717,7 @@ Rendered render_pending(const std::function<void(const DisplayPicture &)> &on_pr
                 const tail_trace::Scope prepare("render-seal-prepare",h.arg0);
                 std::memcpy(&picture, payload, sizeof picture);
                 session_timing::session.received(picture.source.token, picture.source.epoch);
-                receive_source_marker(h);
+                receive_source_marker();
                 motion_ingress::render.seal(picture.source.token);
                 g_source_frame = picture.source;
                 g_next_scene_aspect = picture.next_scene_aspect;
@@ -1822,7 +1785,7 @@ Rendered render_pending(const std::function<void(const DisplayPicture &)> &on_pr
                 }
                 if (total > hitch::threshold_ms()) {
                     std::fprintf(stderr, "[hitch] window thread, picture after frame %u: %.1f ms busy (CPU %.1f ms):", last_frame, total, hitch::thread_cpu_ms() - cpu_at_start);
-                    static const char *const names[] = {"wrap", "reset", "soft-reset", "vblank", "present", "state", "flush", "native-ui", "authored-scene", "world-scene", "world-retire", "world-uv", "dialogue", "capture", "reserved", "other"};
+                    static const char *const names[] = {"reset", "soft-reset", "vblank", "present", "state", "flush", "native-ui", "authored-scene", "world-scene", "world-retire", "world-uv", "dialogue", "capture", "reserved", "other"};
                     for (unsigned k = 0; k < 16; ++k)
                         if (messages[k]) std::fprintf(stderr, " %s %u msgs %.1f ms;", k < sizeof names / sizeof *names ? names[k] : "other", messages[k], busy[k]);
                     std::fprintf(stderr, "\n");
@@ -1832,7 +1795,7 @@ Rendered render_pending(const std::function<void(const DisplayPicture &)> &on_pr
             }
         }
         if (presented) return Rendered::presented;
-        queue::render().pop(h);
+        queue::render().pop();
     }
     return Rendered::idle;
 }
@@ -1948,6 +1911,10 @@ void render_state(ps2::state::Stream &s) {
         last_draw_seal=g_render_frame;
         draw_trace::source_frame.reset();
     }
+    // Schema 54 stored the active context in bit 9 of the first raster word.
+    std::uint64_t context=std::uint64_t(g_second_material_context)<<9;
+    s.pod(context);
+    if(s.loading())g_second_material_context=(context&(1u<<9))!=0;
     s.pod(g_state);
     world_material_state(s);
     native_display_state(s);
@@ -1984,7 +1951,7 @@ void state(ps2::state::Stream &s) {
     g_state_error = {};
     const auto seen = g_state_done.load(std::memory_order_acquire);
     const std::uintptr_t target = reinterpret_cast<std::uintptr_t>(&s);
-    queue::post_boundary(queue::kState, 0, 0, &target, sizeof target);
+    queue::render().post_boundary({queue::kState, 0, 0, target});
     while (g_state_done.load(std::memory_order_acquire) == seen) queue::wait(g_state_done, seen);
     if (g_state_error) std::rethrow_exception(g_state_error);
 }

@@ -18,11 +18,11 @@ enum class Proof : unsigned {
     geometry_record, animated_strip,
     actor, portrait, encounter_tint, encounter_layout, encounter_packet,
     shop_list, shop_preview, shop_footer, battle_stats_font, battle_burst_font,
-    adx_pair, adx_stereo_pair, adx_mono_block, adx_stereo_block, display_source, hip_textures, native_capture, ui_texture,
+    display_source, hip_textures, native_capture, ui_texture,
     ui_mirrored_texture, ui_stretched_texture, ui_tiled_texture, ui_burst_texture, texture_upload, display_texture,
-    ui_quad_texture, glyph_upload, glyph_text, glyph_record, backdrop_source, movie_source, ui_record_texture,
+    ui_quad_texture, glyph_upload, glyph_text, glyph_record, backdrop_source, ui_record_texture,
     font_numbers, font_rectangle, ui_bar, screen_material, ui_border, ui_strip, ui_stq, graphics_boot, field_material, speaker_name, projected_source,
-    effect_surface, surface_geometry, texture_construction, capture_surface, screen_record, ui_leaf, ribbon_source, callback_screen, graphics_sdk, effect_mesh, texture_lifecycle, result_captions, charge_captions, camp_footer, model_bounds, count,
+    effect_surface, surface_geometry, texture_construction, capture_surface, screen_record, ui_leaf, ribbon_source, callback_screen, graphics_sdk, effect_mesh, texture_lifecycle, result_captions, charge_captions, camp_footer, count,
 };
 static_assert(static_cast<unsigned>(Proof::count) <= 64);
 struct BoundRange {
@@ -41,11 +41,6 @@ constexpr Range envelope(const BoundRange (&ranges)[N]) noexcept {
     return result;
 }
 inline constexpr BoundRange code_ranges[] = {
-    {{0x12e070,0x12e1f8},Proof::model_bounds},
-    {{0x14f4bc,0x14f7c4},Proof::model_bounds},
-    {{0x14fccc,0x14fd2c},Proof::model_bounds},
-    {{0x151898,0x151a3c},Proof::model_bounds},
-    {{0x341ec0,0x342200},Proof::model_bounds},
     {{0x118c44,0x118c48},Proof::result_captions},
     {{0x180048,0x18004c},Proof::result_captions},
     {{0x18042c,0x180430},Proof::result_captions},
@@ -181,11 +176,7 @@ inline constexpr BoundRange code_ranges[] = {
     {{0x2d69b8, 0x2d69c0}, Proof::backdrop_source},
     {{0x2d6d80, 0x2d6d88}, Proof::backdrop_source},
     {{0x30db34, 0x30db3c}, Proof::backdrop_source},
-    {{0x14cc18, 0x14d5d8}, Proof::movie_source},
     {{0x1799b0, 0x17c35c}, Proof::effect_surface},
-    {{0x109f70, 0x10a064}, Proof::movie_source},
-    {{0x10d288, 0x10d3b4}, Proof::movie_source},
-    {{0x182cb8, 0x182e68}, Proof::movie_source},
     {{0x183cfc, 0x183d30}, Proof::display_source},
     {{0x18bb2c, 0x18bb80}, Proof::portrait},
     {{0x1af380, 0x1af3ec}, Proof::actor},
@@ -204,10 +195,6 @@ inline constexpr BoundRange code_ranges[] = {
     {{0x33d2a8, 0x33d9d0}, Proof::display_source},
     {{0x33d6e0, 0x33d9d0}, Proof::effect_surface},
     {{0x33ec78, 0x33f350}, Proof::display_source},
-    {{0x3bfe58, 0x3bff7c}, Proof::adx_mono_block},
-    {{0x3bfeb8, 0x3bff68}, Proof::adx_pair},
-    {{0x3c04e8, 0x3c0658}, Proof::adx_stereo_pair},
-    {{0x3c0418, 0x3c0674}, Proof::adx_stereo_block},
     {{0x3d25e8, 0x3d2680}, Proof::font_numbers},
     {{0x3d4950, 0x3d49a8}, Proof::font_numbers},
 };
@@ -221,9 +208,6 @@ inline constexpr bool covers_code(Proof proof, unsigned address, unsigned bytes)
 // Exact immutable data bytes used by a native owner. Keep mutable font fields,
 // scales, audio histories and output buffers out of these subscriptions.
 inline constexpr BoundRange data_ranges[] = {
-    {{0x592da0,0x592db8},Proof::model_bounds},
-    {{0x8c8940,0x8c8950},Proof::model_bounds},
-    {{0xa76ef8,0xa76f04},Proof::model_bounds},
     {{0x418560,0x418568}, Proof::camp_footer},
     {{0x418590,0x418598}, Proof::camp_footer},
     {{0x4185c0,0x4185c8}, Proof::camp_footer},
@@ -276,10 +260,6 @@ inline constexpr BoundRange data_ranges[] = {
     {{0xa63030, 0xa63050}, Proof::hip_textures},
     {{0xa634b0, 0xa634d4}, Proof::hip_textures},
     {{0xa636b0, 0xa638ac}, Proof::hip_textures},
-    {{0xa736c8, 0xa73708}, Proof::adx_pair},
-    {{0xa736c8, 0xa73708}, Proof::adx_stereo_pair},
-    {{0xa736c8, 0xa73708}, Proof::adx_mono_block},
-    {{0xa736c8, 0xa73708}, Proof::adx_stereo_block},
     {{0xa76eb0, 0xa76ec0}, Proof::glyph_record},
 };
 inline constexpr bool covers_data(Proof proof, unsigned address, unsigned bytes) noexcept {

@@ -35,14 +35,14 @@ def test_actual_decode_job_with_native_blocks(tmp_path):
             ('unit_00AF','if(entry!=322)throw std::runtime_error("downmix outside this acceptance");',slice((folder/'unit_00AF.cpp').read_text(),'L_003BFDE8:\n','L_003BFFC8:\n')),
             ('unit_00B0','if(entry!=33)throw std::runtime_error("bad stereo entry");goto L_003C06D8;',slice((folder/'unit_00B0.cpp').read_text(),'L_003C0390:\n','L_003C0748:\n')),
             ('unit_00AB','if(entry==12)goto L_003AC170;if(entry!=13)throw std::runtime_error("bad job entry");goto L_003AC180;',job)]:
-            body=body.replace('[[clang::musttail]]','').replace('ps2::at1_native_music::decode_adx_mono_block(c)','ps2::mono_block(c)').replace('ps2::at1_native_music::decode_adx_stereo_block(c)','ps2::stereo_block(c)')
+            body=body.replace('[[clang::musttail]]','').replace('ps2::at1_native_music::decode_adx_pair(c)','ps2::mono_pair(c)').replace('ps2::at1_native_music::decode_adx_stereo_pair(c)','ps2::stereo_pair(c)')
             inc+='void '+name+'(Cpu &c,unsigned entry,[[maybe_unused]] unsigned depth){'+entry+body+'}\n'
         inc+='}\n'
     (tmp_path/'native_adx_job_aot.inc').write_text(inc)
     binary=tmp_path/'job'
     cmd=[*shlex.split(os.environ.get('CXX','g++')),'-std=c++20','-O2','-Wall','-Wextra','-Werror','-Wno-unused-label',
          '-I'+str(tmp_path),'-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),
-         str(ROOT/'tests/audio/native_adx_job_cpu.cpp'),str(ROOT/'native/at1_native_music.cpp'),'-o',str(binary)]
+         str(ROOT/'tests/audio/native_adx_job_cpu.cpp'),str(ROOT/'native/at1_adx_decoder.cpp'),'-o',str(binary)]
     if os.environ.get('AT1_ADX_SANITIZE')=='1':cmd+=['-fsanitize=undefined','-fno-sanitize-recover=all']
     build=subprocess.run(cmd,capture_output=True,text=True,timeout=90)
     assert build.returncode==0,build.stdout+build.stderr
@@ -50,6 +50,6 @@ def test_actual_decode_job_with_native_blocks(tmp_path):
     assert run.returncode==0,run.stdout+run.stderr
     import json
     result=json.loads(run.stdout)
-    assert result['cases']==232 and result['native_mono_blocks']>0 and result['native_stereo_blocks']>0 and result['preemptions']>0
+    assert result['cases']==232 and result['native_mono_pairs']>0 and result['native_stereo_pairs']>0 and result['preemptions']>0
     if os.environ.get('AGENT_OUT_DIR'):
         Path(os.environ['AGENT_OUT_DIR'],'native-adx-job.json').write_text(json.dumps(result)+'\n')

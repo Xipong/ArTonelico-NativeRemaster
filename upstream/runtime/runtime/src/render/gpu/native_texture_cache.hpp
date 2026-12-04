@@ -1,7 +1,7 @@
 #pragma once
 // Immutable source images own their decoded texture storage. No source address,
 // packed memory, page revision or GPU palette slot enters this cache.
-#include <at1/hal.h>
+#include <at1/vulkan.h>
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -84,8 +84,7 @@ public:
 };
 
 struct DecodedTexture {
-    At1HalTexture texture{};
-    At1HalTextureView view{};
+    At1VkTexture texture{};
     std::shared_ptr<const native_image::Palette> palette;
     // Immutable sample-domain bound, including all uploaded mip levels.
     // A material can prove ordinary opacity without rereading the image or
@@ -94,39 +93,36 @@ struct DecodedTexture {
     AtlasOpacity atlas_opacity;
     std::uint64_t bytes{};
     ~DecodedTexture() {
-        if(view)at1HalTextureViewRelease(view);
-        if(texture)at1HalTextureRelease(texture);
+        if(texture)at1VkTextureRelease(texture);
     }
 };
 
-inline std::shared_ptr<DecodedTexture> make_sampled_texture(At1HalDevice device,
-        At1HalTextureFormat format,unsigned width,unsigned height,unsigned levels) {
-    auto desc=AT1_HAL_TEXTURE_DESCRIPTOR_INIT;
+inline std::shared_ptr<DecodedTexture> make_sampled_texture(At1VkDevice device,
+        At1VkTextureFormat format,unsigned width,unsigned height,unsigned levels) {
+    auto desc=AT1_VK_TEXTURE_DESCRIPTOR_INIT;
     desc.size={width,height,1};
     desc.mipLevelCount=levels;
-    desc.sampleCount=1;
     desc.format=format;
-    desc.usage=At1HalTextureUsage_CopyDst|At1HalTextureUsage_TextureBinding;
+    desc.usage=At1VkTextureUsage_CopyDst|At1VkTextureUsage_TextureBinding;
     auto value=std::make_shared<DecodedTexture>();
-    value->texture=at1HalDeviceCreateTexture(device,&desc);
-    if(value->texture)value->view=at1HalTextureCreateView(value->texture,nullptr);
-    if(!value->view)throw std::runtime_error("Cannot allocate native sampled texture");
+    value->texture=at1VkDeviceCreateTexture(device,&desc);
+    if(!value->texture)throw std::runtime_error("Cannot allocate native sampled texture");
     return value;
 }
 
-inline void upload_sampled_texture(At1HalDevice device,At1HalTexture texture,unsigned level,
+inline void upload_sampled_texture(At1VkDevice device,At1VkTexture texture,unsigned level,
         unsigned width,unsigned height,std::span<const std::uint32_t> words) {
-    auto copy=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;
+    auto copy=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;
     copy.texture=texture;
     copy.mipLevel=level;
-    auto layout=AT1_HAL_TEXEL_COPY_BUFFER_LAYOUT_INIT;
-    const At1HalExtent3D extent{width,height,1};
-    at1HalUploadTexture(device,&copy,words.data(),words.size_bytes(),&layout,&extent);
+    auto layout=AT1_VK_TEXEL_COPY_BUFFER_LAYOUT_INIT;
+    const At1VkExtent3D extent{width,height,1};
+    at1VkUploadTexture(device,&copy,words.data(),words.size_bytes(),&layout,&extent);
 }
 
 class TextureDecoder {
-    At1HalDevice device_{};
-    std::array<At1HalSampler,4> linear_samplers_{};
+    At1VkDevice device_{};
+    std::array<At1VkSampler,4> linear_samplers_{};
     bool supports_bc_{};
     struct OwnedEntry {
         // The scene owns live results even after the cache gives up its
@@ -238,27 +234,27 @@ public:
         owned_cursor_={};replacement_cursor_={};
         retained_bytes_=0;device_=nullptr;supports_bc_=false;
         for(auto &sampler:linear_samplers_) {
-            if(sampler)at1HalSamplerRelease(sampler);
+            if(sampler)at1VkSamplerRelease(sampler);
             sampler=nullptr;
         }
     }
-    bool init(At1HalDevice device,bool discrete_adapter=false) {
+    bool init(At1VkDevice device,bool discrete_adapter=false) {
         if(device_!=device) {
             reset();device_=device;
-            supports_bc_=at1HalDeviceHasFeature(device_,At1HalFeatureName_TextureCompressionBC);
+            supports_bc_=at1VkDeviceHasFeature(device_,At1VkFeatureName_TextureCompressionBC);
             for(unsigned address=0;address<linear_samplers_.size();++address) {
-                auto desc=AT1_HAL_SAMPLER_DESCRIPTOR_INIT;
-                desc.addressModeU=(address&1u) ? At1HalAddressMode_ClampToEdge : At1HalAddressMode_Repeat;
-                desc.addressModeV=(address&2u) ? At1HalAddressMode_ClampToEdge : At1HalAddressMode_Repeat;
-                desc.minFilter=desc.magFilter=At1HalFilterMode_Linear;
-                linear_samplers_[address]=at1HalDeviceCreateSampler(device_,&desc);
+                auto desc=AT1_VK_SAMPLER_DESCRIPTOR_INIT;
+                desc.addressModeU=(address&1u) ? At1VkAddressMode_ClampToEdge : At1VkAddressMode_Repeat;
+                desc.addressModeV=(address&2u) ? At1VkAddressMode_ClampToEdge : At1VkAddressMode_Repeat;
+                desc.minFilter=desc.magFilter=At1VkFilterMode_Linear;
+                linear_samplers_[address]=at1VkDeviceCreateSampler(device_,&desc);
                 if(!linear_samplers_[address]) {reset();return false;}
             }
         }
         budget_=(discrete_adapter ? 256ull : 96ull)<<20;
         return device_;
     }
-    At1HalSampler sampler(const std::uint32_t *setup) const {
+    At1VkSampler sampler(const std::uint32_t *setup) const {
         const auto address=setup ? ((setup[7]>>24)&1u)|((setup[7]>>25)&2u) : 0u;
         return linear_samplers_[address];
     }
@@ -280,7 +276,7 @@ public:
             if(std::max(width,height)<mip_extent)width=mip_extent;
         }
         std::array<std::vector<std::uint32_t>,7> pixels;
-        std::array<At1HalRgba8MipData,7> mips{};
+        std::array<At1VkRgba8MipData,7> mips{};
         pc_material::AlphaRange alpha;
         AtlasOpacity atlas_opacity;
         const bool atlas=source.levels==1 && source.palette;
@@ -294,7 +290,7 @@ public:
             std::span<const std::uint32_t> words;
             if(image.raw_rgba() && w==physical_w && h==physical_h && w==image.width &&
                h<=image.height && std::uint64_t(image.width)*image.height==image.samples.size()) {
-                // Source leases outlive the synchronous HAL copy into queue staging.
+                // Source leases outlive the synchronous Vulkan copy into queue staging.
                 // A vertical crop is a prefix; a narrower row or padded mip is not.
                 words=std::span(image.samples).first(std::size_t(w)*h);
             } else {
@@ -326,8 +322,8 @@ public:
             bytes+=words.size_bytes();
         }
         make_room(bytes);
-        auto value=make_sampled_texture(device_,At1HalTextureFormat_RGBA8Unorm,width,height,source.levels);
-        if(!at1HalUploadRgba8MipChain(device_,value->texture,source.levels,mips.data()))
+        auto value=make_sampled_texture(device_,At1VkTextureFormat_RGBA8Unorm,width,height,source.levels);
+        if(!at1VkUploadRgba8MipChain(device_,value->texture,source.levels,mips.data()))
             throw std::runtime_error("Cannot upload native sampled texture");
         value->bytes=bytes;
         value->alpha=alpha;
@@ -350,8 +346,8 @@ public:
         const hitch_history::Scope prepare("texture-replacement-prepare","window",tail_trace::source_frame,
             source->blocks.size()*sizeof(std::uint32_t),std::uint64_t(source->width)*source->height);
         prune();
-        const At1HalTextureFormat formats[]{At1HalTextureFormat_BC1RGBAUnorm,At1HalTextureFormat_BC2RGBAUnorm,
-            At1HalTextureFormat_BC3RGBAUnorm,At1HalTextureFormat_RGBA8Unorm,At1HalTextureFormat_BGRA8Unorm};
+        const At1VkTextureFormat formats[]{At1VkTextureFormat_BC1RGBAUnorm,At1VkTextureFormat_BC2RGBAUnorm,
+            At1VkTextureFormat_BC3RGBAUnorm,At1VkTextureFormat_RGBA8Unorm,At1VkTextureFormat_BGRA8Unorm};
         if(source->format<1 || source->format>std::size(formats))
             throw std::runtime_error("Invalid native replacement texture format");
         auto width=source->width,height=source->height;
@@ -359,7 +355,7 @@ public:
         std::span<const std::uint32_t> words{source->blocks.data(),source->blocks.size()};
         std::vector<std::uint32_t> rgba;
         if(transcode) {
-            format=At1HalTextureFormat_RGBA8Unorm;
+            format=At1VkTextureFormat_RGBA8Unorm;
             rgba.resize(std::size_t(width)*height);
             for(unsigned y=0;y<height;++y)
                 for(unsigned x=0;x<width;++x)

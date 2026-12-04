@@ -4,6 +4,10 @@
 #include "load_stats.hpp"
 #include "at1_io_tail.hpp"
 #include "at1_game_data_layout.hpp"
+#include "at1_installed_stream.hpp"
+#include "at1_sha256.hpp"
+#include <filesystem>
+#include <fstream>
 #include "at1_encounter_hud.hpp"
 #include <memory>
 #include <stdexcept>
@@ -22,10 +26,8 @@ namespace ps2::disc {
 namespace {
 
 std::shared_ptr<at1::data::Layout> g_native_layout;
-std::uint64_t g_size = 0;
 std::map<std::string, Entry> g_index;
 std::map<std::string, Entry, std::less<>> g_files;
-std::map<std::uint32_t, Entry> g_file_extents;
 // In logical order, but each entry selects one validated, held named file.
 std::set<std::size_t> g_movie_components;
 std::uint64_t g_mount = 0;
@@ -77,7 +79,6 @@ std::string upper(std::string s) {
 std::string guest_name(std::string_view path) {
     if (path == "boot.elf") return "SLPS_256.04";
     if (path == "system/SYSTEM.CNF") return "SYSTEM.CNF";
-    if (path == "assets/RPK.BIN") return "RPK.BIN";
     for (const auto &[host, guest] : {std::pair{"system/MODULES/", "MODULES/"}, {"movies/", "MOVIE/"},
                                        {"audio/voice/", "VPACK/"}, {"audio/", "SOUND/"}}) {
         const std::string_view prefix = host;
@@ -87,16 +88,51 @@ std::string guest_name(std::string_view path) {
     throw std::runtime_error("unmapped installed component: " + std::string(path));
 }
 
+// An EXE-only update can encounter an installation made before tracks.at1.
+// Convert that authenticated installation record once, before mounting assets.
+void upgrade_music_catalog(const std::filesystem::path &directory) {
+    namespace fs = std::filesystem;
+    namespace music = at1::installed_stream;
+    const auto bank = directory / music::component_path;
+    const auto target = bank / music::track_catalog;
+    if (!fs::is_directory(bank) || fs::exists(target)) return;
+    const auto source = bank / "stream.layout.bin";
+    if (!os::path_without_links(source) || !fs::is_regular_file(source)) return;
+    std::array<std::uint8_t, 26414> old{};
+    std::ifstream input(source, std::ios::binary);
+    if (!input.read(reinterpret_cast<char *>(old.data()), old.size()) ||
+        input.peek() != std::char_traits<char>::eof())
+        throw std::runtime_error("cannot read the installed music index");
+    constexpr ::at1::identity::Hash digest{
+        0x57,0x3d,0x11,0x88,0x8a,0x1e,0x63,0x18,0x57,0x37,0x8a,0x32,0x19,0x02,0x52,0xd8,
+        0xd1,0xa4,0x80,0x21,0x98,0x6e,0xdc,0x08,0xf1,0x73,0xc9,0xb3,0x93,0x8b,0xd0,0xb0};
+    if (::at1::identity::sha256(old) != digest)
+        throw std::runtime_error("the installed music index differs from the retail import");
+    // The pinned record contains the 121 original file sizes and cue names.
+    const auto *p = old.data() + 8 + 8 * music::member_count;
+    const auto names = std::uint32_t(p[0]) | std::uint32_t(p[1]) << 8 |
+                       std::uint32_t(p[2]) << 16 | std::uint32_t(p[3]) << 24;
+    const auto table = old.size() - (music::component_bytes - names);
+    std::array<std::uint8_t, music::member_count * 36> records{};
+    for (std::size_t i = 0; i < music::member_count; ++i) {
+        const auto *name = old.data() + table + 48 * i;
+        const auto *end = static_cast<const std::uint8_t *>(std::memchr(name, 0, 32));
+        auto *row = records.data() + 36 * i;
+        std::memcpy(row, old.data() + 12 + 8 * i, 4);
+        std::memcpy(row + 4, name, end - name);
+    }
+    std::string why;
+    if (!os::path_without_links(target) ||
+        (!os::create_file_once(target, records.data(), records.size(), why) && !fs::is_regular_file(target)))
+        throw std::runtime_error("cannot publish tracks.at1 in the installed music directory: " + why);
+}
+
 void index_components(const at1::data::Layout &layout) {
     const bool retail = layout.matches_retail_index();
     std::set<std::string, std::less<>> directories;
-    std::size_t ordinal = 0, gaps = 0;
+    std::size_t ordinal = 0;
     for (const auto &part : layout.components()) {
         ++ordinal;
-        if (part.path == "_disc/gap-" + std::to_string(gaps) + ".bin") {
-            ++gaps;
-            continue;
-        }
         auto name = upper(guest_name(part.path));
         if (part.offset % kSector || part.size > std::numeric_limits<std::uint32_t>::max())
             throw std::runtime_error("invalid installed file geometry: " + part.path);
@@ -104,7 +140,6 @@ void index_components(const at1::data::Layout &layout) {
                          false, ordinal, g_mount};
         if (!g_files.emplace(name, file).second)
             throw std::runtime_error("duplicate installed guest file: " + name);
-        g_file_extents.emplace(file.sector, file);
         if (retail && name.starts_with("MOVIE/") && name.ends_with(".SFD"))
             g_movie_components.insert(ordinal);
         for (auto slash = name.rfind('/'); slash != std::string::npos; slash = name.rfind('/')) {
@@ -112,8 +147,8 @@ void index_components(const at1::data::Layout &layout) {
             directories.insert(name);
         }
     }
-    if (!g_files.contains("SYSTEM.CNF") || !g_files.contains("SLPS_256.04") || !g_files.contains("RPK.BIN"))
-        throw std::runtime_error("missing installed SYSTEM.CNF, boot.elf or assets/RPK.BIN");
+    if (!g_files.contains("SYSTEM.CNF") || !g_files.contains("SLPS_256.04"))
+        throw std::runtime_error("missing installed SYSTEM.CNF or boot.elf");
     for (const auto &name : directories)
         if (g_files.contains(name)) throw std::runtime_error("installed guest file aliases a directory: " + name);
     if (retail) {
@@ -136,9 +171,7 @@ void close() {
     at1_encounter_hud::bind_installed();
     g_index.clear();
     g_files.clear();
-    g_file_extents.clear();
     g_movie_components.clear();
-    g_size = 0;
 }
 
 bool open(const std::string &path) {
@@ -156,14 +189,24 @@ bool open(const std::string &path) {
             return false;
         }
         index_components(*source);
-        g_size = source->logical_bytes();
         g_native_layout = std::move(source);
         at1_encounter_hud::bind_installed(at1_encounter_hud::Atlas::load(*g_native_layout));
-        std::fprintf(stderr, "[disc] %s: %zu installed files, %llu compatibility sectors\n", path.c_str(),
-                     g_files.size(), static_cast<unsigned long long>(g_size / kSector));
+        std::fprintf(stderr, "[disc] %s: %zu installed files\n", path.c_str(), g_files.size());
         return true;
     } catch (const std::exception &error) {
         std::fprintf(stderr, "[disc] native mount failed: %s\n", error.what());
+        close();
+        return false;
+    }
+}
+
+bool open_installation(const std::string &path) {
+    try {
+        const auto directory = os::path(path);
+        upgrade_music_catalog(directory);
+        return open(os::utf8(directory / "disc.at1layout"));
+    } catch (const std::exception &error) {
+        std::fprintf(stderr, "[game-data] %s\n", error.what());
         close();
         return false;
     }
@@ -177,33 +220,9 @@ void require_installed_game() {
 }
 std::uint64_t mount_revision() { return g_mount; }
 
-void read_exact_bytes(std::uint64_t offset, void *out, std::size_t size) {
-    if (!g_native_layout || offset > g_size || size > g_size - offset || (size && !out))
-        throw std::runtime_error("[disc] exact byte read outside installed data or closed mount");
-    if (!size) return;
-    const cost::Timer time_it(cost::kDisc);
-    if (cost::g_on) cost::g_disc_bytes += size;
-    const auto started = hitch::on() ? hitch::Clock::now() : hitch::Clock::time_point{};
-    const auto got = [&] {
-        const at1_io_tail::ReadScope trace("disc-exact", offset, size);
-        return g_native_layout->read(offset, out, size);
-    }();
-    if (hitch::on()) {
-        const double ms = hitch::ms_since(started);
-        if (ms > hitch::threshold_ms() / 3)
-            std::fprintf(stderr, "[hitch] exact disc read of %zu bytes at offset %llu took %.1f ms\n", size,
-                         static_cast<unsigned long long>(offset), ms);
-    }
-    if (got != size) throw std::runtime_error("[disc] short exact byte read");
-}
-
-NativeRead prepare_native_read(std::uint64_t offset, std::size_t size) {
-    if (!size || !g_native_layout || offset > g_size || size > g_size - offset) return {};
-    return {g_mount, [layout=g_native_layout, offset, size](void *out) {
-        const hitch_history::Scope read("disc-staged", "native-io", 0, offset, size, std::chrono::milliseconds(1));
-        if (layout->read(offset, out, size) != size)
-            throw std::runtime_error("[disc] short staged byte read");
-    }};
+NativeRead prepare_sector_read(std::uint32_t sector, std::uint32_t count) {
+    if (!g_native_layout) return {};
+    return {g_mount, g_native_layout->prepare_file_sectors(sector, count)};
 }
 bool native_read_current(std::uint64_t mount) {
     return g_native_layout && mount == g_mount;
@@ -267,33 +286,30 @@ ArchiveRead prepare_archive_read(ArchiveMember member) {
     }};
 }
 
-std::uint32_t named_resource(std::string_view name, std::size_t limit, std::vector<std::uint8_t> *output) {
-    if (!g_native_layout) return 0;
-    if (!output) return g_native_layout->named_resource(name, limit, nullptr);
+AssetBytes named_resource(std::string_view name, std::size_t limit) {
+    if (!g_native_layout) return {};
     at1_io_tail::ReadScope trace("rpk-named", 0, 0, name);
-    const auto bytes = g_native_layout->named_resource(name, limit, output);
-    trace.bytes_read(bytes);
+    const auto bytes = g_native_layout->named_resource(name, limit);
+    trace.bytes_read(bytes ? bytes->size() : 0);
     return bytes;
 }
 
-void read_native_bytes(std::uint64_t offset, std::size_t size, const ByteSink &sink) {
-    if (!g_native_layout) throw std::runtime_error("[disc] no installed data for sector transfer");
+void read_sectors(std::uint32_t sector, std::uint32_t count, const ByteSink &sink) {
+    if (!g_native_layout) throw std::runtime_error("[disc] no installation for sector transfer");
+    if (!count) return;
+    auto source = g_native_layout->prepare_file_sectors(sector, count);
+    if (!source || !sink) throw std::runtime_error("[disc] sector transfer outside installed file or missing sink");
+    const auto offset = std::uint64_t{sector} * kSector;
+    const auto size = std::size_t{count} * kSector;
     const cost::Timer time_it(cost::kDisc);
     if (cost::g_on) cost::g_disc_bytes += size;
     const auto started = hitch::on() ? hitch::Clock::now() : hitch::Clock::time_point{};
-    // Stage the entire request before publishing any bytes to the guest,
-    // including requests that cross component boundaries.
-    if (offset > g_size || size > g_size - offset || (size && !sink))
-        throw std::runtime_error("[disc] span read outside logical disc or missing sink");
-    if (size) {
-        StagedRead bytes(size);
-        {
-            const at1_io_tail::ReadScope trace("disc-layout", offset, size);
-            if (g_native_layout->read(offset, bytes.get(), size) != size)
-                throw std::runtime_error("[disc] short staged byte read");
-        }
-        sink(0, bytes.get(), size);
+    StagedRead bytes(size);
+    {
+        const at1_io_tail::ReadScope trace("disc-layout", offset, size);
+        source(bytes.get());
     }
+    sink(0, bytes.get(), size);
     if (hitch::on()) {
         const double ms = hitch::ms_since(started);
         if (ms > hitch::threshold_ms() / 3)
@@ -348,13 +364,6 @@ void read_native_file(const Entry &file, std::uint64_t offset, std::size_t size,
     if (size) sink(0, bytes.get(), size);
 }
 
-Entry restore_file(Entry saved) {
-    const auto it = g_file_extents.find(saved.sector);
-    if (it == g_file_extents.end() || it->second.size != saved.size)
-        throw std::runtime_error("[disc] saved file does not identify an installed component");
-    return it->second;
-}
-
 namespace {
 
 std::string installed_key(std::string raw) {
@@ -377,77 +386,4 @@ std::optional<Entry> find(const std::string &raw) {
     return it->second;
 }
 
-namespace {
-
-bool read_boot_file(const std::string &path, std::size_t limit, std::vector<std::uint8_t> &out, std::string &why) {
-    const auto entry = find(path);
-    if (!entry || entry->directory) {
-        why = path + ": file not found in installed data";
-        return false;
-    }
-    const std::uint64_t offset = std::uint64_t{entry->sector} * kSector;
-    if (!entry->size || entry->size > limit || offset > g_size || entry->size > g_size - offset) {
-        why = path + ": empty, too large or outside installed data";
-        return false;
-    }
-    out.resize(entry->size);
-    read_native_file(*entry, 0, out.data(), out.size());
-    return true;
-}
-
-std::string_view trim_boot_value(std::string_view text) {
-    const auto begin = text.find_first_not_of(" \t\r\n");
-    return begin == std::string_view::npos ? std::string_view{} : text.substr(begin, text.find_last_not_of(" \t\r\n") - begin + 1);
-}
-
-}
-
-bool read_boot_program(std::string &program, std::string &why) {
-    program.clear();
-    why.clear();
-    if (!is_open()) {
-        why = "no game data is mounted";
-        return false;
-    }
-    // These are host allocation limits for untrusted file metadata, not PS2 hardware limits.
-    std::vector<std::uint8_t> cnf;
-    if (!read_boot_file("SYSTEM.CNF", 64u << 10, cnf, why)) return false;
-    std::string_view text(reinterpret_cast<const char *>(cnf.data()), cnf.size());
-    if (text.starts_with("\xEF\xBB\xBF")) text.remove_prefix(3);
-    text = text.substr(0, text.find('\0'));  // tolerate a padded configuration file
-    std::string resolved;
-    while (!text.empty()) {
-        const auto end = text.find('\n');
-        const auto line = text.substr(0, end);
-        text = end == std::string_view::npos ? std::string_view{} : text.substr(end + 1);
-        const auto equal = line.find('=');
-        if (equal == std::string_view::npos || upper(std::string(trim_boot_value(line.substr(0, equal)))) != "BOOT2") continue;
-        const auto value = trim_boot_value(line.substr(equal + 1));
-        if (!resolved.empty() || installed_key(std::string(value)) != "SLPS_256.04") {
-            why = "SYSTEM.CNF: invalid or ambiguous installed BOOT2 program";
-            return false;
-        }
-        const auto colon = value.find(':');
-        if (value.empty() || (colon != std::string_view::npos && upper(std::string(value.substr(0, colon))) != "CDROM0")) {
-            why = "SYSTEM.CNF: BOOT2 must name a file on cdrom0";
-            return false;
-        }
-        const std::string path(value);
-        const auto member = find(path);
-        if (!member || member->directory) {
-            why = path + ": BOOT2 file is absent";
-            return false;
-        }
-        resolved = path;
-        if (colon == std::string_view::npos)
-            resolved = std::string("cdrom0:") + ((path.front() == '\\' || path.front() == '/') ? "" : "\\") + path;
-    }
-    if (!resolved.empty()) {
-        program = std::move(resolved);
-        return true;
-    }
-    why = "SYSTEM.CNF does not name a BOOT2 program";
-    return false;
-}
-
-}
+} // namespace ps2::disc

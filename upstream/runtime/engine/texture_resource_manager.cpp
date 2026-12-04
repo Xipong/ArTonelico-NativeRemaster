@@ -24,39 +24,36 @@ std::optional<TextureExtent> texture_extent(const Image &image) noexcept {
 }
 
 ImageMaterial::~ImageMaterial() {
-    if (group_) at1HalDescriptorSetRelease(group_);
-    if (view_) at1HalTextureViewRelease(view_);
+    if (group_) at1VkDescriptorSetRelease(group_);
+    if (texture_) at1VkTextureRelease(texture_);
 }
 
-bool ImageMaterial::reuse_texture(const MaterialPipeline &materials,At1HalDevice device,
+bool ImageMaterial::reuse_texture(const MaterialPipeline &materials,At1VkDevice device,
                                  const ImageMaterial &source,bool linear) {
-    if (view_ || !device || !source.view_) return false;
-    const auto group=materials.create_material(device,source.view_,linear);
+    if (texture_ || !device || !source.texture_) return false;
+    const auto group=materials.create_material(device,source.texture_,linear);
     if (!group) return false;
-    // The immutable view keeps its texture alive. Both sampler variants
-    // independently retain the same view after either cache entry retires.
-    at1HalTextureViewAddRef(source.view_);
-    view_=source.view_;
+    texture_=at1VkTextureAddRef(source.texture_);
     group_=group;
     encoding_=source.encoding_;
     return true;
 }
 
-bool ImageMaterial::upload(const MaterialPipeline &materials, At1HalDevice device,
+bool ImageMaterial::upload(const MaterialPipeline &materials, At1VkDevice device,
                            std::uint32_t width, std::uint32_t height,
                            std::span<const std::byte> rgba, bool linear,Encoding encoding) {
-    if (view_ || !device) return false;
-    auto limits=AT1_HAL_LIMITS_INIT;
-    if (at1HalDeviceGetLimits(device,&limits)!=At1HalStatus_Success) return false;
+    if (texture_ || !device) return false;
+    auto limits=AT1_VK_LIMITS_INIT;
+    if (at1VkDeviceGetLimits(device,&limits)!=At1VkStatus_Success) return false;
     std::vector<std::byte> scratch;
     return upload_reusing(materials,device,width,height,rgba,linear,encoding,
                           limits.maxTextureDimension2D,scratch);
 }
 
-bool ImageMaterial::upload_reusing(const MaterialPipeline &materials,At1HalDevice device,
+bool ImageMaterial::upload_reusing(const MaterialPipeline &materials,At1VkDevice device,
         std::uint32_t width,std::uint32_t height,std::span<const std::byte> rgba,
         bool linear,Encoding encoding,std::uint32_t max_extent,std::vector<std::byte> &prepared) {
-    if (view_ || !device || !width || !height ||
+    if (texture_ || !device || !width || !height ||
         (encoding!=Encoding::premultiply && encoding!=Encoding::preserve_straight &&
          encoding!=Encoding::already_premultiplied)) return false;
     if (width>max_extent || height>max_extent || width>UINT32_MAX/4 ||
@@ -74,38 +71,35 @@ bool ImageMaterial::upload_reusing(const MaterialPipeline &materials,At1HalDevic
     }
     if (!prepared.empty()) rgba=prepared;
 
-    auto desc=AT1_HAL_TEXTURE_DESCRIPTOR_INIT;
+    auto desc=AT1_VK_TEXTURE_DESCRIPTOR_INIT;
     desc.size={width,height,1};
     desc.format=MaterialPipeline::color_format;
-    desc.usage=At1HalTextureUsage_TextureBinding|At1HalTextureUsage_CopyDst;
-    const auto texture=at1HalDeviceCreateTexture(device,&desc);
+    desc.usage=At1VkTextureUsage_TextureBinding|At1VkTextureUsage_CopyDst;
+    const auto texture=at1VkDeviceCreateTexture(device,&desc);
     if (!texture) return false;
-    const auto view=at1HalTextureCreateView(texture,nullptr);
-    const auto group=materials.create_material(device,view,linear);
+    const auto group=materials.create_material(device,texture,linear);
     if (!group) {
-        if (view) at1HalTextureViewRelease(view);
-        at1HalTextureRelease(texture);
+        at1VkTextureRelease(texture);
         return false;
     }
 
-    auto dst=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;
+    auto dst=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;
     dst.texture=texture;
-    auto layout=AT1_HAL_TEXEL_COPY_BUFFER_LAYOUT_INIT;
+    auto layout=AT1_VK_TEXEL_COPY_BUFFER_LAYOUT_INIT;
     layout.bytesPerRow=width*4;
     layout.rowsPerImage=height;
-    at1HalUploadTexture(device,&dst,rgba.data(),rgba.size(),&layout,&desc.size);
-    at1HalTextureRelease(texture); // view_ retains the uploaded texture
-    view_=view;
+    at1VkUploadTexture(device,&dst,rgba.data(),rgba.size(),&layout,&desc.size);
+    texture_=texture;
     group_=group;
     encoding_=encoding;
     return true;
 }
 
 TextureResourceManager::TextureResourceManager(const MaterialPipeline &materials,
-        At1HalDevice device)
+        At1VkDevice device)
     : materials_(materials), device_(device) {
-    auto limits = AT1_HAL_LIMITS_INIT;
-    if (materials.ready() && device && at1HalDeviceGetLimits(device, &limits) == At1HalStatus_Success)
+    auto limits = AT1_VK_LIMITS_INIT;
+    if (materials.ready() && device && at1VkDeviceGetLimits(device, &limits) == At1VkStatus_Success)
         max_extent_ = limits.maxTextureDimension2D;
 }
 
@@ -120,30 +114,24 @@ void TextureResourceManager::reset() noexcept {
 }
 
 TextureSurface::~TextureSurface() {
-    if (sampled) at1HalDescriptorSetRelease(sampled);
-    if (color) at1HalTextureViewRelease(color);
-    if (depth) at1HalTextureViewRelease(depth);
-    if (image_) at1HalTextureRelease(image_);
-    if (depth_image_) at1HalTextureRelease(depth_image_);
+    if (sampled) at1VkDescriptorSetRelease(sampled);
+    if (color) at1VkTextureRelease(color);
+    if (depth) at1VkTextureRelease(depth);
 }
 
 std::unique_ptr<TextureSurface> TextureResourceManager::make_surface(TextureExtent size) const {
     auto surface = std::make_unique<TextureSurface>();
-    auto desc = AT1_HAL_TEXTURE_DESCRIPTOR_INIT;
+    auto desc = AT1_VK_TEXTURE_DESCRIPTOR_INIT;
     desc.size = {size.width,size.height,1};
     desc.format = MaterialPipeline::color_format;
-    desc.usage = At1HalTextureUsage_RenderAttachment | At1HalTextureUsage_TextureBinding;
-    surface->image_ = at1HalDeviceCreateTexture(device_, &desc);
-    if (!surface->image_) return {};
-    surface->color = at1HalTextureCreateView(surface->image_, nullptr);
+    desc.usage = At1VkTextureUsage_ColorAttachment | At1VkTextureUsage_TextureBinding;
+    surface->color = at1VkDeviceCreateTexture(device_, &desc);
     if (!surface->color) return {};
     surface->sampled = materials_.create_material(device_, surface->color, false);
     if (!surface->sampled) return {};
     desc.format = MaterialPipeline::depth_format;
-    desc.usage = At1HalTextureUsage_RenderAttachment;
-    surface->depth_image_ = at1HalDeviceCreateTexture(device_, &desc);
-    if (!surface->depth_image_) return {};
-    surface->depth = at1HalTextureCreateView(surface->depth_image_, nullptr);
+    desc.usage = At1VkTextureUsage_DepthStencilAttachment;
+    surface->depth = at1VkDeviceCreateTexture(device_, &desc);
     if (!surface->depth) return {};
     surface->extent = size;
     return surface;

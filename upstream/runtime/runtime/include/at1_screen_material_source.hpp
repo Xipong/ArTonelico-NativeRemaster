@@ -112,10 +112,7 @@ inline void fog_color(Cpu &c,const Binding &binding) {
 inline void palette_window(Cpu &c,const Binding &binding) {
     require_source(binding);
     const auto row=c.r[5].w[0];
-    scene_source::WorldMaterial material;
-    material.values.fields=Values::palette_window;
-    material.values.palette_window_value=1ull|(std::uint64_t(row&1023)<<12);
-    save_frame(c,48,2);publish(c,material);
+    save_frame(c,48,2);
     st32(material_cache+20,row);c.r[13].d[0]=0xffffffffffc00fffull;
     c.r[14].d[0]=std::uint64_t(row&1023)<<12;c.r[15].d[0]=0xc20000;
     returned(c,48);
@@ -215,7 +212,6 @@ inline void line(Cpu &c,const Binding &binding) {
             (std::uint64_t(std::int64_t(std::int32_t(y)))<<20)|(std::uint64_t(z)<<32);
         auto &v=draw.vertices[i];v.x=xyz&65535;v.y=(xyz>>16)&65535;v.z=xyz>>32;v.rgba=rgba;v.q=0;
     }
-    draw.material.fields=Values::color;draw.material.color_value=rgba;
     draw.frame=::at1::hud_source::source_frame();
     const auto submit=screen_source::submit.load(std::memory_order_acquire);
     save_frame(c,48,2);

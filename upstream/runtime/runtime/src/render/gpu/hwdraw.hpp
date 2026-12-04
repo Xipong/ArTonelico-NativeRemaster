@@ -1,7 +1,7 @@
 #pragma once
 #include <bitset>
 // Native PC scene resources and ordered submission into the GPU command stream.
-#include <at1/hal.h>
+#include <at1/vulkan.h>
 #include <array>
 #include <bit>
 #include <cstddef>
@@ -22,20 +22,20 @@ namespace at1::native_ui { struct Canvas; }
 namespace at1::effect_author { struct Group; }
 namespace at1::hd { struct Image; }
 #include "at1_dialogue_scene.hpp"
-namespace ps2::renderer::gpu::native_ui_bridge { struct Target; }
+namespace at1::native_ui { struct CanvasTarget; }
 
 namespace ps2::renderer::gpu::hw {
 namespace native_image { struct Texture; }
 struct Context {
-    At1HalDevice device;
-    At1HalDescriptorSetLayout layout;
+    At1VkDevice device;
+    At1VkDescriptorSetLayout layout;
     std::uint32_t scale;
     const char *canvas_shader;
     void (*drain_pending_submit)() = nullptr; // synchronous callers have no worker to drain
     bool discrete_adapter = false;
     // Borrowed only for synchronous scene_init. The caller supplies the
     // already validated native canvas module.
-    At1HalShaderModule startup_canvas_module{};
+    At1VkShaderModule startup_canvas_module{};
 };
 bool try_motion_allocation(const std::function<bool()> &allocate);
 
@@ -76,7 +76,7 @@ struct SceneSurfaceBinding {
 // The immutable image owns the texels. The draw owns the source rectangle
 // and sampling policy, and the renderer binds the resident sampled image.
 struct SceneReplacement {
-    using Buffer = std::shared_ptr<std::remove_pointer_t<At1HalBuffer>>;
+    using Buffer = std::shared_ptr<std::remove_pointer_t<At1VkBuffer>>;
     std::shared_ptr<const ::at1::hd::Image> image;
     // Width, height, source origin and extent, and format/sampling.
     std::array<std::uint32_t,7> descriptor{};
@@ -176,7 +176,7 @@ struct SceneWorldDraw {
     SceneReplacement replacement;
     bool static_texture{};
     std::shared_ptr<const native_image::Texture> native_image;
-    std::uint64_t color_resource{},depth_resource{};
+    std::uint64_t color_resource{},depth_resource{},texture_surface{};
     std::uint32_t width{},height{};
     std::shared_ptr<const scene_source::RoomVisibility> room_visibility{};
     unsigned room_member{};
@@ -200,10 +200,10 @@ struct SceneCanvas {
     std::uint32_t source_x = 0, source_y = 0;
     float x_scale = 1.0f;
 };
-SceneCanvas scene_canvas(const native_ui_bridge::Target &target, const at1::native_ui::Canvas &canvas,
-                         std::uint32_t param_offset, At1HalBuffer ink_atlas=nullptr);
-SceneCanvas scene_canvas(const native_ui_bridge::Target &target, const at1::native_ui::Canvas &canvas,
-                         std::uint32_t param_offset, const ScenePartyPart *party, At1HalBuffer ink_atlas=nullptr);
+SceneCanvas scene_canvas(const at1::native_ui::CanvasTarget &target, const at1::native_ui::Canvas &canvas,
+                         std::uint32_t param_offset, At1VkBuffer ink_atlas=nullptr);
+SceneCanvas scene_canvas(const at1::native_ui::CanvasTarget &target, const at1::native_ui::Canvas &canvas,
+                         std::uint32_t param_offset, const ScenePartyPart *party, At1VkBuffer ink_atlas=nullptr);
 void scene_party_finish(const ScenePartyTicket &ticket, unsigned count);
 void scene_party_finish_source(std::uint64_t frame, bool wide);
 // Begin/end follow the complete authenticated AOT draw. Canonical commands
@@ -226,37 +226,36 @@ ScenePicture scene_picture(const SceneDisplay &d, bool non_movie_source = false,
 // Immutable color of the exact selected picture. The lease keeps its view
 // alive through delayed presents; later writers detach before changing it.
 struct SceneTexture {
-    At1HalTextureView view{};
+    At1VkTexture color{};
     std::shared_ptr<const void> owner;
     std::uint64_t generation{};
     std::uint32_t width{}, height{};
-    At1HalTexture color{}; // same pinned image, for explicit ordered capture
     // Native world/effect owners require a complete visual publication.
     // Raster UI, still images and movie surfaces are explicit discrete owners.
     bool requires_visual_scene{};
     std::uint64_t encounter_field{}; // authored field-camera generation on the sealed color
     at1::dialogue_scene::Receipt dialogue;
     desktop_input::GeometryReceipt geometry;
-    explicit operator bool() const { return view && owner && generation; }
+    explicit operator bool() const { return color && owner && generation; }
 };
 // A refused destination must not publish a seal or consume one-shot layers.
-using SceneTextureDestination = bool (*)(At1HalTextureView, void *);
+using SceneTextureDestination = bool (*)(At1VkTexture, void *);
 SceneTexture scene_seal_texture(SceneTextureDestination destination = nullptr, void *context = nullptr);
 // Read-only resource value at the caller's ordered position. It does not
 // select scanout, resume a target, record presentation or grant write access.
 struct SceneColorRead {
-    At1HalTexture color{};
-    At1HalTextureView view{};
+    At1VkTexture color{};
     std::shared_ptr<const void> owner;
     std::uint64_t resource{},generation{};
     std::uint32_t width{},height{},logical_w{},logical_h{},scale{};
     float x_scale{1};
-    explicit operator bool() const { return color && view && owner && resource && generation; }
+    std::uint32_t color_format{};
+    explicit operator bool() const { return color && owner && resource && generation; }
 };
 SceneColorRead scene_read_color(std::uint64_t resource);
 struct SceneSurfaceRead {
     SceneColorRead color;
-    At1HalTexture integer{},depth{};
+    At1VkTexture integer{},depth{};
     std::shared_ptr<const void> depth_owner;
     std::uint64_t depth_resource{};
     bool exact_float{},widescreen{};
@@ -265,7 +264,7 @@ struct SceneSurfaceRead {
 SceneSurfaceRead scene_read_surface(std::uint64_t resource);
 // Explicit checkpoint/raw-depth consumer. Encode after pending scene work
 // and before scene_read_surface; submit through the normal queue owner.
-void scene_export_depth(At1HalEncoder,std::uint64_t resource);
+void scene_export_depth(At1VkEncoder,std::uint64_t resource);
 struct SceneSurfaceValue {
     std::uint64_t color_resource{},depth_resource{};
     std::uint32_t width{},height{},logical_w{},logical_h{},scale{},exact_float{},widescreen{};
@@ -282,7 +281,7 @@ void scene_position(std::uint32_t commands);
 // Hardware scene attachments at the current source position, not scanout.
 // Only the render owner can observe and append to this generation.
 struct SceneAttachment {
-    At1HalTextureView color{}, depth{};
+    At1VkTexture color{}, depth{};
     std::uint64_t generation{};
     std::uint32_t width{}, height{}, logical_w{}, logical_h{};
     float x_scale{1};
@@ -294,7 +293,7 @@ std::uint64_t scene_encounter_field(std::uint64_t color_resource);
 // A live attachment with the exact canonical color owner, not merely an
 // attachment of the expected size. This does not authorize any write.
 SceneAttachment scene_attachment_for_color(std::uint64_t color_resource);
-bool authored_scene_init(At1HalDevice device);
+bool authored_scene_init(At1VkDevice device);
 void authored_scene_device_reset();
 bool append_authored_scene(const SceneAttachment &target,const ::at1::effect_author::Group &group);
 ::at1::vulkan_scene::EffectRenderer &visual_effect_renderer() noexcept;
@@ -313,7 +312,7 @@ void scene_visual_audit(std::uint64_t picture) noexcept;
 // grouping; it must close any render pass before returning.
 inline constexpr std::size_t kSceneAuthoredLimit = 32;
 enum class SceneDepthAccess { read_only, may_write };
-using RecordSceneWork = void (*)(At1HalEncoder, std::span<const void *const>) noexcept;
+using RecordSceneWork = void (*)(At1VkEncoder, std::span<const void *const>) noexcept;
 // Optional authored work must not force a flush just to find a free slot.
 // This is a render-owner preflight only; scene_append still authorizes the target.
 bool scene_append(std::uint64_t generation, std::shared_ptr<const void> owned, RecordSceneWork record,
@@ -330,12 +329,16 @@ bool scene_before(std::uint32_t command);
 void scene_prepare(std::span<ScenePartyParam> params={});
 
 // Encode scene work directly into the caller's ordered native command list.
-void scene_encode(At1HalEncoder enc,std::uint32_t upto,At1HalDescriptorSet scene_data);
+struct SceneCanvasData {
+    At1VkDescriptorSet descriptors{};
+    At1VkBuffer params{},data{},cache{};
+};
+void scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &scene_data={});
 void scene_submitted();
 
 extern bool g_memlog;
-void memlog_report(At1HalDevice device, At1HalSubmissionIndex submitted, std::uint64_t frame);
-inline void memlog_tick(At1HalDevice device, At1HalSubmissionIndex submitted, std::uint64_t frame) {
+void memlog_report(At1VkDevice device, At1VkSubmissionIndex submitted, std::uint64_t frame);
+inline void memlog_tick(At1VkDevice device, At1VkSubmissionIndex submitted, std::uint64_t frame) {
     if (g_memlog) memlog_report(device, submitted, frame);
 }
 }

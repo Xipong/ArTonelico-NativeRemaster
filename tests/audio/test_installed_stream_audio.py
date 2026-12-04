@@ -33,7 +33,7 @@ class InstalledStreamAudioTest(unittest.TestCase):
             verified = json.loads(subprocess.check_output([*script, '--validate', bank], timeout=60))
             self.assertEqual(receipt, verified)
             self.assertEqual(receipt['members'], 121)
-            self.assertEqual(len(list(bank.iterdir())), 122)
+            self.assertEqual(len(list(bank.iterdir())), 123)
             refused = subprocess.run(install, capture_output=True, text=True, timeout=60)
             self.assertEqual(refused.returncode, 2)
             self.assertIn('output already exists', refused.stderr)

@@ -28,7 +28,7 @@ def test_native_resource_pixels(native_runtime, tmp_path, scale, case):
     runtime = tmp_path / 'runtime'
     runtime.mkdir(mode=0o700)
     env = {k: v for k, v in os.environ.items() if not k.startswith(('PS2_', 'AT1_'))}
-    env.update(PS2_GPU_BACKEND='vulkan', AT1_TEST_SOFTWARE_ADAPTER='1', PS2_SCALE=str(scale),
+    env.update(AT1_TEST_SOFTWARE_ADAPTER='1', PS2_SCALE=str(scale),
                PS2_TILE_THREAD='0', XDG_RUNTIME_DIR=str(runtime),
                XDG_CACHE_HOME=str(tmp_path / 'cache'))
     result = subprocess.run([native_runtime, case], env=env, capture_output=True, text=True, timeout=120)
@@ -43,7 +43,7 @@ def test_retail_quad_source_material_pixels(native_runtime, wide_stage, tmp_path
     runtime = tmp_path / 'runtime'
     runtime.mkdir(mode=0o700)
     env = {k: v for k, v in os.environ.items() if not k.startswith(('PS2_', 'AT1_'))}
-    env.update(PS2_GPU_BACKEND='vulkan', AT1_TEST_SOFTWARE_ADAPTER='1', PS2_SCALE='1',
+    env.update(AT1_TEST_SOFTWARE_ADAPTER='1', PS2_SCALE='1',
                PS2_TILE_THREAD='0', XDG_RUNTIME_DIR=str(runtime),
                XDG_CACHE_HOME=str(tmp_path / 'cache'))
     result = subprocess.run([native_runtime, 'retail-quads', source_draws], env=env,

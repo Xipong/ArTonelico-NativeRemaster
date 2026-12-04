@@ -14,11 +14,11 @@ def renderer(tmp_path_factory):
     tmp_path = tmp_path_factory.mktemp('native-display')
     runtime=ROOT/'upstream/runtime/runtime'
     binary=tmp_path/'native-display-control'
-    subprocess.run([*shlex.split(os.environ.get('CXX','clang++')),'-std=c++20','-O0','-g1','-DPS2_GPU',
+    subprocess.run([*shlex.split(os.environ.get('CXX','clang++')),'-std=c++20','-O0','-g1',
         '-Wall','-Wextra','-Werror','-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie',
         '-ffunction-sections','-fdata-sections','-Wl,--gc-sections','-pthread',
         '-I'+str(runtime/'include'),'-I'+str(runtime/'src'),'-I'+str(ROOT/'native'),
-        '-I'+str(ROOT/'upstream/runtime/engine/include'),'-I'+str(ROOT/'native/hal/include'),
+        '-I'+str(ROOT/'upstream/runtime/engine/include'),'-I'+str(ROOT/'upstream/runtime/engine/vulkan/include'),
         Path(__file__).with_name('native_display_control_cpu.cpp'),
         ROOT/'tests/rendering/geometry/screen_source_draw_cpu.cpp',
         ROOT/'tests/native_battle_numbers_material_cpu.cpp',

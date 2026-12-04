@@ -3,6 +3,7 @@
 import os
 from pathlib import Path
 import re
+import shutil
 import shlex
 import struct
 import subprocess
@@ -14,6 +15,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tools'))
 
 from artonelico_resources import decompress_lzr, read_elf_index, read_fp_index
+from install_rpk_assets import ARCHIVE_BYTES, PHYSICAL_PATH
 from resource_profile import load_profile, validate_elf
 
 
@@ -23,8 +25,8 @@ def test_ezmidi_sequence_assets(tmp_path):
     media = Path(media)
     elf = (media / 'boot.elf').read_bytes()
     validate_elf(elf, load_profile())
-    pack = media / 'assets/RPK.BIN'
-    roster = {row.name: row for row in read_elf_index(elf, pack.stat().st_size)}
+    packs = media / PHYSICAL_PATH
+    roster = {row.name: row for row in read_elf_index(elf, ARCHIVE_BYTES)}
     roots = (0x40b500, *(0x40bac4 + 12 * i for i in range(5)),
              *(0x40bb00 + 12 * i for i in range(33)))
     assert len(roots) == 39
@@ -32,19 +34,19 @@ def test_ezmidi_sequence_assets(tmp_path):
     asset_dir = tmp_path / 'sequences'
     asset_dir.mkdir()
     seen = set()
-    with pack.open('rb') as archive:
-        for root in roots:
-            name_va, table_va, count = struct.unpack_from('<3I', elf, root - 0xff000)
-            name_offset = name_va - 0xff000
-            name = elf[name_offset:elf.index(b'\0', name_offset)].decode('ascii')
-            assert name in expected and name not in seen and count == 3
-            seen.add(name)
-            resource = roster[name]
-            sequence, header, body = read_fp_index(elf, table_va - 0xff000, count, resource.size)
-            assert sequence.name.endswith('.sq.lzr')
-            assert header.name.endswith('.hd.lzr')
-            assert body.name.endswith('.bd')
-            archive.seek(resource.offset + sequence.offset)
+    for root in roots:
+        name_va, table_va, count = struct.unpack_from('<3I', elf, root - 0xff000)
+        name_offset = name_va - 0xff000
+        name = elf[name_offset:elf.index(b'\0', name_offset)].decode('ascii')
+        assert name in expected and name not in seen and count == 3
+        seen.add(name)
+        resource = roster[name]
+        sequence, header, body = read_fp_index(elf, table_va - 0xff000, count, resource.size)
+        assert sequence.name.endswith('.sq.lzr')
+        assert header.name.endswith('.hd.lzr')
+        assert body.name.endswith('.bd')
+        with (packs / name).open('rb') as archive:
+            archive.seek(sequence.offset)
             (asset_dir / Path(name).name).write_bytes(decompress_lzr(archive.read(sequence.size)))
     assert seen == expected
 
@@ -65,19 +67,14 @@ def test_ezmidi_retail_voice_pcm(tmp_path):
     media = Path(media)
     elf = (media / 'boot.elf').read_bytes()
     validate_elf(elf, load_profile())
-    pack = media / 'assets/RPK.BIN'
+    packs = media / PHYSICAL_PATH
     roots = (0x40b500, *(0x40bac4 + 12 * i for i in range(5)),
              *(0x40bb00 + 12 * i for i in range(33)))
     names = [struct.unpack_from('<I', elf, root - 0xff000)[0] - 0xff000 for root in roots]
     selected = {elf[name:elf.index(b'\0', name)].decode('ascii') for name in names}
     assert len(selected) == 39
-    with pack.open('rb') as archive:
-        for row in read_elf_index(elf, pack.stat().st_size):
-            if row.name in selected:
-                archive.seek(row.offset)
-                (tmp_path / Path(row.name).name).write_bytes(archive.read(row.size))
-                selected.remove(row.name)
-    assert not selected
+    for name in selected:
+        shutil.copyfile(packs / name, tmp_path / Path(name).name)
     runtime = ROOT / 'upstream/runtime/runtime'
     output = tmp_path / 'voice'
     subprocess.run([

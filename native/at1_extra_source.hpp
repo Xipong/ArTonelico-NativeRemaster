@@ -21,6 +21,7 @@ inline std::optional<ExtraSourceObservation> observe_extra_source(std::span<cons
     using title_detail::range;using title_detail::u32;using title_detail::u16;
     namespace at1_source_ui=ps2::at1_source_ui;
 
+    if(child<ExtraChild::none || child>ExtraChild::reyvateil)return {};
     const bool cards_child=child==ExtraChild::cards,music_child=child==ExtraChild::music,movie_child=child==ExtraChild::movie,gallery_child=child==ExtraChild::gallery,grathnode_child=child==ExtraChild::grathnode,reyvateil_child=child==ExtraChild::reyvateil,has_child=child!=ExtraChild::none;
     const auto o=context.object,p=o+1452;
     if(!context.ready||(has_child?!context.child_pending:context.child_pending)||!o||
@@ -61,7 +62,7 @@ inline std::optional<ExtraSourceObservation> observe_music_source(
         const auto observed=observe_music_rows(ram,o);
         return observed && *observed==rows;
     };
-    if(!context.ready||!o||!parent.object||parent.scope!=context.parent_scope||context.framework_depth!=3||
+    if(!context.ready||!o||!parent.object||!context.parent_scope||parent.scope!=context.parent_scope||context.framework_depth!=3||
        !range(ram,o,4768)||std::uint64_t(o)+4768!=context.entry||std::uint64_t(context.entry)+64!=parent.object||
        u32(ram,context.entry+8)!=0x13cd18||u32(ram,o+4752)!=0x2d435c)return {};
     const auto &f=context.framework;

@@ -2,7 +2,7 @@
 #ifndef AT1_PLAYER_SETTINGS_HPP
 #define AT1_PLAYER_SETTINGS_HPP
 // Canonical UTF-8 [launcher] overlay shared by the native entrypoint and in-game menu.
-// Staged byte-for-byte as host/at1_player_settings.hpp; no second schema/reader.
+#include "at1_utf8.hpp"
 #include <algorithm>
 #include <cstdint>
 #include <cerrno>
@@ -46,9 +46,19 @@ template<class Char> inline int parse_render_percent(std::basic_string_view<Char
     return std::find(render_percentages.begin(),render_percentages.end(),value)!=render_percentages.end()?value:0;
 }
 inline void require(bool ok, const std::string &why) { if (!ok) throw std::runtime_error(why); }
-inline const std::set<std::string> player_keys{"game_data","textures","music_pack","resource_pack","audio_mode","master_volume","audio_device","background_audio","audio_buffer","profile","width","height","render_percent","widescreen","fullscreen","language","wall_textures","soundtrack","fps_limit","present_mode","frame_latency","cursor_scale","no_limit"};
-inline const std::set<std::string> ini_keys{"textures","music_pack","resource_pack","audio_mode","master_volume","audio_device","background_audio","audio_buffer","profile","width","height","render_percent","fullscreen","user_data","language","wall_textures","soundtrack","text_package","ui_text_package","text_edits","battle_text","native_labels_package","native_battle_names","native_battle_commands","text_mode","text_font_profile","text_proportional","widescreen","skip_opening","game_data","cursor_scale","fps_limit","present_mode","frame_latency","no_limit"};
-inline void valid_utf8(const std::string &s);
+inline const std::set<std::string> player_keys{"textures","music_pack","resource_pack","audio_mode","master_volume","audio_device","background_audio","audio_buffer","profile","width","height","render_percent","widescreen","fullscreen","language","wall_textures","soundtrack","fps_limit","present_mode","frame_latency","cursor_scale","no_limit"};
+inline bool ini_key(const std::string &key) {
+    static const std::set<std::string> startup_keys{
+        "user_data", "text_package", "ui_text_package", "text_edits", "battle_text",
+        "native_labels_package", "native_battle_names", "native_battle_commands",
+        "text_mode", "text_font_profile", "text_proportional", "skip_opening"
+    };
+    return player_keys.contains(key) || startup_keys.contains(key);
+}
+inline void valid_utf8(const std::string &text) {
+    require(text.find('\0') == text.npos, "NUL in INI");
+    require(at1::utf8::valid(text), "INI must be valid UTF-8 (optional UTF-8 BOM)");
+}
 // Exact enumerated device names, never driver-specific paths/network endpoints.
 // Empty explicitly requests SDL's default. Bound and validate both frontend
 // UTF-16 and canonical UTF-8 before persistence/environment construction.
@@ -112,21 +122,6 @@ inline std::string trim(const std::string &s) {
     return a==std::string::npos ? std::string{} : s.substr(a,b-a+1);
 }
 inline std::string lower(std::string s) { for (auto &c:s) if(c>='A'&&c<='Z')c+=32; return s; }
-inline void valid_utf8(const std::string &s) {
-    for(std::size_t i=0;i<s.size();) {
-        const auto c=static_cast<unsigned char>(s[i++]);
-        require(c!=0,"NUL in INI");
-        if(c<128)continue;
-        unsigned count=0; std::uint32_t cp=0,minimum=0;
-        if(c>=0xc2&&c<=0xdf){count=1;cp=c&31;minimum=0x80;}
-        else if(c>=0xe0&&c<=0xef){count=2;cp=c&15;minimum=0x800;}
-        else if(c>=0xf0&&c<=0xf4){count=3;cp=c&7;minimum=0x10000;}
-        else require(false,"INI must be valid UTF-8 (optional UTF-8 BOM)");
-        require(i+count<=s.size(),"INI must be valid UTF-8 (optional UTF-8 BOM)");
-        while(count--){const auto b=static_cast<unsigned char>(s[i++]);require((b&0xc0)==0x80,"INI must be valid UTF-8 (optional UTF-8 BOM)");cp=(cp<<6)|(b&63);}
-        require(cp>=minimum&&cp<=0x10ffff&&!(cp>=0xd800&&cp<=0xdfff),"INI must be valid UTF-8 (optional UTF-8 BOM)");
-    }
-}
 inline Settings parse(std::string text) {
     require(text.size()<=65536,"INI exceeds 64 KiB"); valid_utf8(text);
     if(text.rfind("\xef\xbb\xbf",0)==0)text.erase(0,3);
@@ -138,12 +133,8 @@ inline Settings parse(std::string text) {
         if(line[0]=='['&&line.back()==']'){section=lower(line.substr(1,line.size()-2));require(section=="launcher","unknown INI section");continue;}
         auto eq=line.find('=');require(section=="launcher"&&eq!=std::string::npos,"invalid INI line/section");
         auto key=lower(trim(line.substr(0,eq))),value=trim(line.substr(eq+1));
-        // A retired source is input-only. Keep an empty placeholder until EOF
-        // to detect duplicates, never as a setting available for launch/save.
-        if(key=="iso")require(value.empty(),"iso= is retired; remove it and use game-data beside the launcher or --game-data DIR");
-        require((key=="iso"||ini_keys.count(key))&&result.emplace(key,value).second,"unknown/duplicate INI key: "+key);
+        require(ini_key(key) && result.emplace(key,value).second, "unknown/duplicate INI key: "+key);
     }
-    result.erase("iso");
     return result;
 }
 inline void no_reparse(const fs::path &path) {
@@ -176,36 +167,66 @@ inline Settings read_player(const fs::path &path) {
 }
 inline std::string serialize(const Settings &values) {
     std::string bytes="[launcher]\r\n";
-    for(const auto &[key,value]:values){require(ini_keys.count(key)&&key.find_first_of("\r\n=")==std::string::npos&&value.find_first_of("\r\n\0",0,3)==std::string::npos&&value==trim(value),"invalid persisted setting");valid_utf8(value);bytes+=key+'='+value+"\r\n";}
+    for(const auto &[key,value]:values){require(ini_key(key)&&value.find_first_of("\r\n\0",0,3)==std::string::npos&&value==trim(value),"invalid persisted setting");valid_utf8(value);bytes+=key+'='+value+"\r\n";}
     require(bytes.size()<=65536,"INI exceeds 64 KiB");return bytes;
 }
-inline void atomic_ini(const fs::path &path,const Settings &values,const Settings *expected=nullptr) {
-    no_reparse(path);require(!fs::is_directory(path),"settings destination is a directory");
-    fs::create_directories(path.parent_path());no_reparse(path);
-    const auto bytes=serialize(values);
+// Commit only after the caller has checked the snapshot it originally edited.
+template<class Verify>
+inline void replace_settings_file(const fs::path &path, std::string_view bytes, Verify verify) {
+    no_reparse(path);
+    require(!fs::is_directory(path), "settings destination is a directory");
+    fs::create_directories(path.parent_path());
+    no_reparse(path);
 #ifdef _WIN32
-    auto temporary=path;temporary+=L".new-"+std::to_wstring(GetCurrentProcessId())+L"-"+std::to_wstring(GetTickCount64());
-    require(temporary.native().size()<=240,"settings temporary path overflow");no_reparse(temporary);
-    HANDLE out=CreateFileW(temporary.c_str(),GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
-    require(out!=INVALID_HANDLE_VALUE,"cannot create atomic settings file");
-    DWORD done=0;const bool written=WriteFile(out,bytes.data(),DWORD(bytes.size()),&done,nullptr)&&done==bytes.size()&&FlushFileBuffers(out);const bool closed=CloseHandle(out)!=0;
-    try{require(written,"cannot flush settings file");require(closed,"cannot close settings file");no_reparse(path);no_reparse(temporary);if(expected)require(read_player(path)==*expected,"player settings changed externally; reopen the menu");require(MoveFileExW(temporary.c_str(),path.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH),"cannot commit settings file");}catch(...){DeleteFileW(temporary.c_str());throw;}
+    auto temporary = path;
+    temporary += L".new-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetCurrentThreadId())
+        + L"-" + std::to_wstring(GetTickCount64());
+    no_reparse(temporary);
+    HANDLE file = CreateFileW(temporary.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
+                              FILE_ATTRIBUTE_NORMAL, nullptr);
+    require(file != INVALID_HANDLE_VALUE, "cannot create temporary settings file");
+    DWORD count = 0;
+    const bool written = bytes.size() <= MAXDWORD &&
+        WriteFile(file, bytes.data(), DWORD(bytes.size()), &count, nullptr) &&
+        count == bytes.size() && FlushFileBuffers(file);
+    const bool closed = CloseHandle(file) != 0;
 #else
-    auto temporary=path.string()+".new-XXXXXX";
-    int fd=::mkstemp(temporary.data());require(fd>=0,"cannot create atomic settings file");
-    std::size_t done=0;unsigned interruptions=0;bool written=true;
-    while(done<bytes.size()){
-        const auto count=::write(fd,bytes.data()+done,bytes.size()-done);
-        if(count<0&&errno==EINTR&&interruptions++<16)continue;
-        if(count<=0){written=false;break;}
-        done+=static_cast<std::size_t>(count);interruptions=0;
+    auto temporary = path.string() + ".new-XXXXXX";
+    int fd = ::mkstemp(temporary.data());
+    require(fd >= 0, "cannot create temporary settings file");
+    std::size_t done = 0;
+    unsigned interruptions = 0;
+    while (done < bytes.size()) {
+        const auto count = ::write(fd, bytes.data() + done, bytes.size() - done);
+        if (count < 0 && errno == EINTR && interruptions++ < 16) continue;
+        if (count <= 0) break;
+        done += static_cast<std::size_t>(count);
+        interruptions = 0;
     }
-    written=written&&::fsync(fd)==0;
-    // Do not retry close: on Linux an interrupted/failed close may already
-    // have released the descriptor. A reported failure must prevent commit.
-    const bool closed=::close(fd)==0;
-    try{require(written,"cannot flush settings file");require(closed,"cannot close settings file");no_reparse(path);no_reparse(temporary);if(expected)require(read_player(path)==*expected,"player settings changed externally; reopen the menu");fs::rename(temporary,path);}catch(...){std::error_code ignored;fs::remove(temporary,ignored);throw;}
+    const bool written = done == bytes.size() && ::fsync(fd) == 0;
+    const bool closed = ::close(fd) == 0;
 #endif
+    try {
+        require(written && closed, "cannot flush temporary settings file");
+        no_reparse(path);
+        no_reparse(temporary);
+        verify();
+#ifdef _WIN32
+        require(MoveFileExW(temporary.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH),
+                "cannot replace settings file");
+#else
+        fs::rename(temporary, path);
+#endif
+    } catch (...) {
+        std::error_code ignored;
+        fs::remove(temporary, ignored);
+        throw;
+    }
+}
+inline void atomic_ini(const fs::path &path,const Settings &values,const Settings *expected=nullptr) {
+    replace_settings_file(path, serialize(values), [&] {
+        if (expected) require(read_player(path) == *expected, "player settings changed externally; reopen the menu");
+    });
 }
 enum class Language { unspecified, japanese, russian_opening };
 inline Language language(std::string_view name) {

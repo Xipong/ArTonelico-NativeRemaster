@@ -31,18 +31,18 @@ void seed_native_planes(unsigned color_format,unsigned depth_format,Depth depth)
     hw::scene_restore_surface_values({std::move(seed)});
 }
 
-void copy_native_planes(At1HalEncoder encoder,At1HalBuffer output,std::uint64_t offset=0) {
+void copy_native_planes(At1VkEncoder encoder,At1VkBuffer output,std::uint64_t offset=0) {
     hw::scene_export_depth(encoder,fixture_color);
     const auto surface=hw::scene_read_surface(fixture_color);
     need(bool(surface) && surface.color.width==w && surface.color.height==h,"read named native color and depth owner");
     const std::array textures{surface.color.color,surface.integer,surface.depth};
     for(unsigned i=0;i<textures.size();++i) {
-        auto from=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;from.texture=textures[i];
-        if(i==2)from.aspect=At1HalTextureAspect_DepthOnly;
-        auto to=AT1_HAL_TEXEL_COPY_BUFFER_INFO_INIT;to.buffer=output;
+        auto from=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;from.texture=textures[i];
+        if(i==2)from.aspect=At1VkTextureAspect_DepthOnly;
+        auto to=AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT;to.buffer=output;
         to.layout={offset+std::uint64_t(w*h*sizeof(unsigned))*i,w*sizeof(unsigned),h};
-        const At1HalExtent3D size{w,h,1};
-        at1HalEncoderCopyTextureToBuffer(encoder,&from,&to,&size);
+        const At1VkExtent3D size{w,h,1};
+        at1VkEncoderCopyTextureToBuffer(encoder,&from,&to,&size);
     }
 }
 
@@ -90,22 +90,22 @@ void run_afail(const char *output) {
     need(attachment.generation && attachment.color && attachment.depth, "ordinary seed did not select a native target");
 
     hw::scene_prepare();
-    auto encoder = at1HalBeginEncoding(g_device);
+    auto encoder = at1VkBeginEncoding(g_device);
     for (unsigned i = 0; i < stamps.size(); ++i)
-        hw::scene_encode(encoder, i, nullptr);
+        hw::scene_encode(encoder, i);
 
     constexpr std::size_t plane_bytes = w * h * sizeof(unsigned);
-    const auto buf = make_buffer(plane_bytes * plane_count, At1HalBufferUsage_CopySrc | At1HalBufferUsage_CopyDst);
+    const auto buf = make_buffer(plane_bytes * plane_count, At1VkBufferUsage_CopySrc | At1VkBufferUsage_CopyDst);
     copy_native_planes(encoder,buf);
-    const auto commands = at1HalEncoderFinish(encoder);
-    at1HalSubmit(g_device, 1, &commands);
+    const auto commands = at1VkEncoderFinish(encoder);
+    at1VkSubmit(g_device, 1, &commands);
     hw::scene_submitted();
-    at1HalCommandBufferRelease(commands);
-    at1HalEncoderRelease(encoder);
+    at1VkCommandBufferRelease(commands);
+    at1VkEncoderRelease(encoder);
 
     std::array<unsigned, 3 * w * h> actual{};
     need(read_replay_buffer(buf, sizeof actual, actual.data()), "native attachment readback");
-    at1HalBufferRelease(buf);
+    at1VkBufferRelease(buf);
 
     // Independent pixel oracle: coverage at sample centres, followed by
     // the GS attachment write truth table. No edge can hit the diagonal

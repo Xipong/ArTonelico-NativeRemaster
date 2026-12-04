@@ -1,7 +1,7 @@
 // Linked into the retail recipe witness. Both inputs originate in that test:
 // the first from the original AOT author, the second from the native recipe.
 #include "at1/vulkan_effect.hpp"
-#include <at1/hal.h>
+#include <at1/vulkan.h>
 
 #include <algorithm>
 #include <atomic>
@@ -20,39 +20,40 @@ unsigned texture_refusals{}, vertex_refusals{};
 }
 
 extern "C" {
-At1HalTexture __real_at1HalDeviceCreateTexture(At1HalDevice, const At1HalTextureDescriptor *);
-At1HalTexture __wrap_at1HalDeviceCreateTexture(At1HalDevice device, const At1HalTextureDescriptor *desc) {
+At1VkTexture __real_at1VkDeviceCreateTexture(At1VkDevice, const At1VkTextureDescriptor *);
+At1VkTexture __wrap_at1VkDeviceCreateTexture(At1VkDevice device, const At1VkTextureDescriptor *desc) {
     if (std::exchange(refuse_texture, false)) { ++texture_refusals; return nullptr; }
-    return __real_at1HalDeviceCreateTexture(device, desc);
+    return __real_at1VkDeviceCreateTexture(device, desc);
 }
-At1HalBuffer __real_at1HalDeviceCreateBuffer(At1HalDevice, const At1HalBufferDescriptor *);
-At1HalBuffer __wrap_at1HalDeviceCreateBuffer(At1HalDevice device, const At1HalBufferDescriptor *desc) {
-    if (refuse_vertex && (desc->usage & At1HalBufferUsage_Vertex)) { ++vertex_refusals; return nullptr; }
-    return __real_at1HalDeviceCreateBuffer(device, desc);
+At1VkBuffer __real_at1VkDeviceCreateBuffer(At1VkDevice, const At1VkBufferDescriptor *);
+At1VkBuffer __wrap_at1VkDeviceCreateBuffer(At1VkDevice device, const At1VkBufferDescriptor *desc) {
+    if (refuse_vertex && (desc->usage & At1VkBufferUsage_Vertex)) { ++vertex_refusals; return nullptr; }
+    return __real_at1VkDeviceCreateBuffer(device, desc);
 }
 }
 
 namespace {
 struct Attachment {
-    At1HalTexture color{}, depth{};
-    At1HalTextureView cv{}, dv{};
+    At1VkTexture color{}, depth{};
+    At1VkTexture cv{}, dv{};
     unsigned width, height;
-    Attachment(At1HalDevice device, unsigned w, unsigned h) : width(w), height(h) {
-        auto desc = AT1_HAL_TEXTURE_DESCRIPTOR_INIT;
+    Attachment(At1VkDevice device, unsigned w, unsigned h) : width(w), height(h) {
+        auto desc = AT1_VK_TEXTURE_DESCRIPTOR_INIT;
         desc.size = {w,h,1};
-        desc.usage = At1HalTextureUsage_RenderAttachment | At1HalTextureUsage_CopySrc;
+        desc.usage = At1VkTextureUsage_ColorAttachment | At1VkTextureUsage_CopySrc;
         desc.format = gpu::Painter::color_format;
-        color = at1HalDeviceCreateTexture(device,&desc);
+        color = at1VkDeviceCreateTexture(device,&desc);
         desc.format = gpu::Painter::depth_format;
-        depth = at1HalDeviceCreateTexture(device,&desc);
+        desc.usage = At1VkTextureUsage_DepthStencilAttachment | At1VkTextureUsage_CopySrc;
+        depth = at1VkDeviceCreateTexture(device,&desc);
         assert(color && depth);
-        cv = at1HalTextureCreateView(color,nullptr);
-        dv = at1HalTextureCreateView(depth,nullptr);
+        cv = at1VkTextureAddRef(color);
+        dv = at1VkTextureAddRef(depth);
         assert(cv && dv);
     }
     ~Attachment() {
-        at1HalTextureViewRelease(cv); at1HalTextureViewRelease(dv);
-        at1HalTextureRelease(color); at1HalTextureRelease(depth);
+        at1VkTextureRelease(cv); at1VkTextureRelease(dv);
+        at1VkTextureRelease(color); at1VkTextureRelease(depth);
     }
 };
 
@@ -63,38 +64,38 @@ struct Readback {
 };
 
 class Witness {
-    At1HalInstance instance{};
+    At1VkInstance instance{};
 
-    At1HalDevice device{};
-    At1HalDevice queue{};
+    At1VkDevice device{};
+    At1VkDevice queue{};
     std::atomic_uint errors{};
     gpu::EffectRenderer renderer;
     gpu::Painter clear;
     unsigned cases{}, visible{}, wave_controls{}, order_controls{}, world_cases{};
 
-    Readback read(At1HalEncoder encoder, const Attachment &target) {
+    Readback read(At1VkEncoder encoder, const Attachment &target) {
         const auto pitch = (target.width*4+255)&~255u;
         const std::uint64_t plane = std::uint64_t(pitch)*target.height;
-        auto desc = AT1_HAL_BUFFER_DESCRIPTOR_INIT;
+        auto desc = AT1_VK_BUFFER_DESCRIPTOR_INIT;
         desc.size = plane*2;
-        desc.usage=At1HalBufferUsage_CopyDst;desc.memory=At1HalMemory_Readback;
-        const auto buffer = at1HalDeviceCreateBuffer(device,&desc);
+        desc.usage=At1VkBufferUsage_CopyDst;desc.memory=At1VkMemory_Readback;
+        const auto buffer = at1VkDeviceCreateBuffer(device,&desc);
         assert(buffer);
-        auto src = AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;
-        auto dst = AT1_HAL_TEXEL_COPY_BUFFER_INFO_INIT;
+        auto src = AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;
+        auto dst = AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT;
         src.texture = target.color;
         dst.buffer = buffer; dst.layout.bytesPerRow = pitch;
-        const At1HalExtent3D extent{target.width,target.height,1};
-        at1HalEncoderCopyTextureToBuffer(encoder,&src,&dst,&extent);
-        src.texture = target.depth; src.aspect = At1HalTextureAspect_DepthOnly;
+        const At1VkExtent3D extent{target.width,target.height,1};
+        at1VkEncoderCopyTextureToBuffer(encoder,&src,&dst,&extent);
+        src.texture = target.depth; src.aspect = At1VkTextureAspect_DepthOnly;
         dst.layout.offset = plane;
-        at1HalEncoderCopyTextureToBuffer(encoder,&src,&dst,&extent);
-        const auto commands = at1HalEncoderFinish(encoder);
+        at1VkEncoderCopyTextureToBuffer(encoder,&src,&dst,&extent);
+        const auto commands = at1VkEncoderFinish(encoder);
         assert(commands);
-        const auto producing=at1HalSubmit(queue,1,&commands);
-        assert(producing && at1HalDevicePoll(device,true,&producing));
-        assert(at1HalBufferInvalidate(buffer,0,desc.size));
-        const auto *raw = static_cast<const std::byte *>(at1HalBufferHostPointer(buffer));
+        const auto producing=at1VkSubmit(queue,1,&commands);
+        assert(producing && at1VkDevicePoll(device,true,&producing));
+        assert(at1VkBufferInvalidate(buffer,0,desc.size));
+        const auto *raw = static_cast<const std::byte *>(at1VkBufferHostPointer(buffer));
         assert(raw);
         Readback result;
         result.color.resize(std::size_t(target.width)*target.height);
@@ -103,8 +104,8 @@ class Witness {
             std::memcpy(result.color.data()+std::size_t(y)*target.width,raw+std::size_t(y)*pitch,target.width*4);
             std::memcpy(result.depth.data()+std::size_t(y)*target.width,raw+plane+std::size_t(y)*pitch,target.width*4);
         }
-        at1HalBufferRelease(buffer);
-        at1HalCommandBufferRelease(commands); at1HalEncoderRelease(encoder);
+        at1VkBufferRelease(buffer);
+        at1VkCommandBufferRelease(commands); at1VkEncoderRelease(encoder);
         assert(errors.load()==0);
         return result;
     }
@@ -129,8 +130,8 @@ class Witness {
                     const Attachment &target,float aperture, bool fail_texture=false, bool fail_vertex=false,
                     int blocker_x=-1, int blocker_z=0xfffffe, unsigned depth_max=0xffffffu) {
         const gpu::EffectTarget destination{target.cv,target.dv,nullptr,target.width,target.height,depth_max,aperture};
-        const auto encoder = at1HalBeginEncoding(device);
-        assert(encoder && clear.encode(encoder,{target.cv,target.dv,At1HalLoadOp_Clear,{17/255.,31/255.,47/255.,1}},nullptr,0,{}));
+        const auto encoder = at1VkBeginEncoding(device);
+        assert(encoder && clear.encode(encoder,{target.cv,target.dv,At1VkLoadOp_Clear,{17/255.,31/255.,47/255.,1}},nullptr,0,{}));
         const auto obstruction = renderer.prepare(marker(clip,blocker_x<0 ? clip.width/2 : blocker_x,blocker_z),destination,{});
         assert(obstruction && renderer.record(encoder,*obstruction));
         if (group) {
@@ -155,24 +156,24 @@ class Witness {
 
 public:
     Witness() {
-        instance = at1HalCreateInstance(nullptr); assert(instance);
+        instance = at1VkCreateInstance(nullptr); assert(instance);
 
-        auto desc = AT1_HAL_DEVICE_DESCRIPTOR_INIT;
+        auto desc = AT1_VK_DEVICE_DESCRIPTOR_INIT;
         desc.uncapturedErrorCallbackInfo.userdata1 = &errors;
-        desc.uncapturedErrorCallbackInfo.callback = [](At1HalDevice ,At1HalErrorType,At1HalStringView message,void *p) {
+        desc.uncapturedErrorCallbackInfo.callback = [](At1VkDevice ,At1VkErrorType,At1VkStringView message,void *p) {
             ++*static_cast<std::atomic_uint *>(p);
             std::cerr.write(message.data,message.length) << '\n';
         };
-        device = at1HalCreateDevice(instance,&desc);
-        assert(device);        auto info = AT1_HAL_DEVICE_INFO_INIT;
-        assert(at1HalDeviceGetInfo(device,&info)==At1HalStatus_Success);
+        device = at1VkCreateDevice(instance,&desc);
+        assert(device);        auto info = AT1_VK_DEVICE_INFO_INIT;
+        assert(at1VkDeviceGetInfo(device,&info)==At1VkStatus_Success);
         std::cout << "Effect Vulkan: " << std::string_view(info.description.data,info.description.length) << '\n';
         queue = device; assert(queue);
         assert(renderer.init(device,gpu::NearDepth::large));
         assert(clear.init(device,gpu::NearDepth::large));
     }
     ~Witness() {
-        at1HalDevicePoll(device,true,nullptr);
+        at1VkDevicePoll(device,true,nullptr);
         if (!world_cases) {
             if (!cases || !visible || !wave_controls || !order_controls || errors.load())
                 std::cerr << "mode5 control cases=" << cases << " visible=" << visible << " waves=" << wave_controls
@@ -182,8 +183,8 @@ public:
                       << " wave_controls=" << wave_controls << " order=" << order_controls << '\n';
         }
         renderer.reset(); clear.reset();
-         at1HalDeviceRelease(device);
-         at1HalInstanceRelease(instance);
+         at1VkDeviceRelease(device);
+         at1VkInstanceRelease(instance);
     }
     bool compare_projected_world(const model::Group &original,const model::Group &native,bool depth_tie) {
         const auto clip=original.surfaces.front().clip;

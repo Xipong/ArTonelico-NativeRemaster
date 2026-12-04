@@ -1,5 +1,5 @@
 #include "at1_native_effect_assets.hpp"
-#include "at1_model_sha256.hpp"
+#include "at1_sha256.hpp"
 #include "../../engine/include/at1/textured_effect_source.hpp"
 #include "ps2/memory.hpp"
 
@@ -84,7 +84,7 @@ bool Session::acquire(ImageId id, std::span<const std::uint8_t> source) noexcept
     rgba_.erase(id.value);
     try {
         if (source.size() == tim_size) {
-            const Key key{id, ::at1::model_resource::detail::sha256(source)};
+            const Key key{id, ::at1::identity::sha256(source)};
             if (lookup(key)) return true; // Same revision, preserve its storage.
             if (auto decoded = next_revision_ ? decode(source) : std::nullopt) {
                 auto image = std::make_shared<const ::at1::hse_source::IndexedImage>(std::move(*decoded));
@@ -104,7 +104,7 @@ bool Session::acquire_tim2(ImageId id, std::span<const std::uint8_t> source) noe
     active_.erase(id.value);
     if (authored_tim2(id) && source.size()==effect_tim2_bytes) {
         try {
-            const Key key{id, ::at1::model_resource::detail::sha256(source)};
+            const Key key{id, ::at1::identity::sha256(source)};
             if (auto old=lookup_rgba(id); old && old->key==key) return true;
             if (next_revision_ && key.version==tim2_versions[id.value-eff1_id]) {
                 if (auto image=::at1::textured_effect_source::decode_tim2_bilinear_material(source,id.value,next_revision_)) {
@@ -173,7 +173,7 @@ void Session::end_tim2(const Cpu &c) noexcept {
         if (c.r[2].d[0]!=1 || c.r[21].d[0]!=1 || c.r[22].d[0]!=3 || c.r[16].d[0]!=d+stride ||
             c.r[19].d[0]!=e.source || !descriptor_ready(d) || (backing&15) ||
             !ram(backing,effect_tim2_bytes) || overlap(backing,effect_tim2_bytes,d,stride) ||
-            ::at1::model_resource::detail::sha256({PS2_RAM+backing,effect_tim2_bytes})!=e.lease.key.version) {
+            ::at1::identity::sha256({PS2_RAM+backing,effect_tim2_bytes})!=e.lease.key.version) {
             rgba_.erase(it);
             continue;
         }

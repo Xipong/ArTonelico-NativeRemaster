@@ -52,14 +52,14 @@ void classify(Cpu &c,std::string s,unsigned ordinal,unsigned length){
     check(c.r[2].w[0]==ordinal&&ld32(consumed)==length,"actual native classifier");
 }
 void control(Cpu &c){baseline(c);c.r[4].w[0]=0;c.r[5].w[0]=context;c.r[6].w[0]=object;c.r[7].w[0]=consumed;c.r[8].w[0]=1;call(c,0x133128);}
-story::Token parse(const std::string &s,unsigned version=3){return story::parse(std::span(reinterpret_cast<const std::uint8_t*>(s.data()),s.size()),0,version);}
+story::Token parse(const std::string &s,story::Grammar grammar=story::Grammar::dialogue){return story::parse(std::span(reinterpret_cast<const std::uint8_t*>(s.data()),s.size()),0,grammar);}
 
 void proportional_scale(Cpu &c){
     using namespace ps2::at1_text;
     constexpr unsigned t=0xc3fbd8, ot=0x1770000, packets=0x1780000, cache=0xc2ead0;
     const std::string a="\x84\x40";
     const auto bytes=[](std::string s){Bytes b(s.begin(),s.end());b.push_back(0);return b;};
-    Target target;target.version=3;
+    Target target;
     target.replacement=bytes("SC25"+a+"SC30"+a+"SC50"+a+a+a+"1X"+a);
     fresh(c);std::copy(g_ram+object,g_ram+object+180,g_ram+t);
     st16(t-64,0);st16(t+28,16);st8(t+30,3);
@@ -68,7 +68,7 @@ void proportional_scale(Cpu &c){
     check(plan.layout==bytes("SC25"+a+"SC30"+a+"SC50CR"+a+"CR"+a+"CR"+a+"1X"+a),"scaled ink/layout wrapping and whole controls");
     // SC25 cell 404 → floor(404*19/24)=319, not floor(404.8*19/24)=320.
     check(plan.advances==std::vector<std::uint32_t>{319,418,696,696,696,278},"scaled proportional advance/rounding");
-    check(preflight(bytes("SC50CRIM00"+a),3,3)==2&&preflight(bytes("SC50CR1XIM00"+a),3,3)==1,"fixed preflight scaled image columns");
+    check(preflight(bytes("SC50CRIM00"+a),3)==2&&preflight(bytes("SC50CR1XIM00"+a),3)==1,"fixed preflight scaled image columns");
     auto rejected=[&](const Target &x,const char *error){
         try{plan_layout(x,t);}catch(const std::runtime_error &e){check(std::string_view(e.what()).find(error)!=std::string_view::npos,"unexpected planner refusal");return;}
         throw std::runtime_error("invalid scaled layout admitted");
@@ -127,21 +127,21 @@ int main(int argc,char **argv){try{
     std::vector<std::uint8_t> elf((std::istreambuf_iterator<char>(in)),{});
     auto word=[&](unsigned at){check(at+4<=elf.size(),"ELF bound");return unsigned(elf[at])|(unsigned(elf[at+1])<<8)|(unsigned(elf[at+2])<<16)|(unsigned(elf[at+3])<<24);};
     for(unsigned i=0;i<(elf[44]|(unsigned(elf[45])<<8));++i){auto ph=word(28)+i*32;if(word(ph)!=1)continue;auto off=word(ph+4),va=word(ph+8),n=word(ph+16);check(va+n<=kRamSize&&off+n<=elf.size(),"PT_LOAD bounds");std::copy(elf.begin()+off,elf.begin()+off+n,g_ram+va);}
-    // Public helper boundaries, all prefixes/truncations and V2 refusal.
+    // Check complete tokens and every truncated prefix.
     for(const std::string s:{"IM00","IM02","IM03","IM22","IM23","VB15","CS30","1X"}){
-        auto t=parse(s);check(bool(t)&&t.consumed==s.size(),"helper decode");check(!parse(s,2),"V2 admission widened");
+        auto t=parse(s);check(bool(t)&&t.consumed==s.size(),"helper decode");
         for(unsigned n=0;n<s.size();++n)check(!parse(s.substr(0,n)),"truncated helper token");
     }
     for(const std::string s:{"F0","#0abc#","IM01","IM07","IM21","IM24","CS31","SC00","SC26","SC3a","VB16","2X","HX","30","CS","ABC"})check(!parse(s),"unsupported helper token");
-    check(parse("CR").kind==story::Kind::newline&&parse("CLRE",2).kind==story::Kind::color,"legacy controls");
+    check(parse("CR").kind==story::Kind::newline&&parse("CLRE").kind==story::Kind::color,"newline and color controls");
     check(parse("1X").kind==story::Kind::scale&&parse("1X").parameter==100,"1X is scale not CR");
     check(parse("CS30").kind==story::Kind::legacy_ascii&&parse("CS30").ordinary_pairs==2,"CS30 pair count");
-    check(!story::parse({},0,3)&&!story::parse({},~std::size_t{},3)&&!parse("CR",6),"helper bounds/version");
-    const auto pickup=parse("IM1A",story::kFieldPickupGrammar);
+    check(!story::parse({},0)&&!story::parse({},~std::size_t{}),"empty or out-of-bounds token");
+    const auto pickup=parse("IM1A",story::Grammar::field_pickup);
     check(pickup.kind==story::Kind::image&&pickup.consumed==4&&pickup.parameter==0x1a,
           "field pickup badge not admitted by its internal grammar");
-    for(unsigned version=1;version<story::kFieldPickupGrammar;++version)
-        check(!parse("IM1A",version),"field pickup badge leaked into the story or direct UI grammar");
+    for(auto grammar:{story::Grammar::dialogue, story::Grammar::interface_text})
+        check(!parse("IM1A",grammar),"field pickup badge leaked into the story or direct UI grammar");
     Cpu c{};
     classify(c,"IM00",12,4);classify(c,"IM03",12,4);classify(c,"VB15",19,4);classify(c,"1X",17,2);
     classify(c,"CS30",0xffffffff,2);classify(c,"30",0xffffffff,2);
@@ -164,12 +164,12 @@ int main(int argc,char **argv){try{
         check(c.r[2].w[0]==3,"actual SC signed-lead count");
         const auto t=parse(s);
         check(t.kind==story::Kind::scale&&t.consumed==4&&t.parameter==scale,"helper SC contract");
-        check(!parse(s,2)&&!parse(s,4),"SC leaked out of V3 story grammar");
+        check(!parse(s,story::Grammar::interface_text),"interface admitted a dialogue scale control");
         for(unsigned n=0;n<4;++n)check(!parse(std::string(s,n)),"truncated story SC");
     }
-    // Internal UI grammar remains separate from the unchanged V3 story wire.
+    // Verify the image descriptors used by interface items.
     for(const std::string s:{"IM00","IM03","IM04","IM07","IM08","IM09"}){
-        auto t=parse(s,4);check(t.kind==story::Kind::image&&t.consumed==4,"UI image token");
+        auto t=parse(s,story::Grammar::interface_text);check(t.kind==story::Kind::image&&t.consumed==4,"UI image token");
         auto descriptor=ld32(0x58dfc8+t.parameter*4);
         check(descriptor==t.descriptor&&(ld16(descriptor+10)<<4)==t.width_fixed&&(ld16(descriptor+12)<<4)==t.height_fixed,"actual UI image source descriptor");
         classify(c,s,12,4);
@@ -177,8 +177,8 @@ int main(int argc,char **argv){try{
         check(ld32(context+16)==10+t.width_fixed&&ld32(context+48)==7&&ld32(context+52)==2+t.width_fixed/352,"actual UI image geometry/counts");
     }
     for(const std::string s:{"SP00","SP02","SP04","SP20","SP80","SPFF"}){
-        const auto t=parse(s,4);check(t.kind==story::Kind::spacing&&t.consumed==4&&!parse(s,3),"UI-only SP token");
-        for(unsigned n=0;n<4;++n)check(!parse(s.substr(0,n),4),"truncated UI SP");
+        const auto t=parse(s,story::Grammar::interface_text);check(t.kind==story::Kind::spacing&&t.consumed==4&&!parse(s),"UI-only SP token");
+        for(unsigned n=0;n<4;++n)check(!parse(s.substr(0,n),story::Grammar::interface_text),"truncated UI SP");
         classify(c,s,11,4);
         for(unsigned scale:{50u,100u,175u}){
             fresh(c);token(s);st16(context+60,scale);st16(context+62,scale);control(c);
@@ -186,7 +186,7 @@ int main(int argc,char **argv){try{
             check(ld16(context+60)==scale&&ld16(context+62)==scale&&ld32(consumed)==4,"SP must not change scale");
         }
     }
-    for(const std::string s:{"IM01","IM02","IM05","IM06","IM0A","SP0G","SPff","VB15","CS30","1X","SC30"})check(!parse(s,4),"UI grammar widened");
+    for(const std::string s:{"IM01","IM02","IM05","IM06","IM0A","SP0G","SPff","VB15","CS30","1X","SC30"})check(!parse(s,story::Grammar::interface_text),"UI grammar widened");
     for(const std::string s:{"IM00","IM02","IM03","IM22","IM23"})for(unsigned scale:{50u,100u,175u}){
         classify(c,s,12,4);
         fresh(c);token(s);st16(context+60,scale);st16(context+62,scale);

@@ -25,14 +25,10 @@ Cold start and live Apply use the same extent check for the configured scene and
 
 ## Command ownership
 
-`native/at1_system_menu.hpp::command_dispatch` owns each transport command's
-route, pointer adjustment policy and navigation target. The host bridge and
-native page use the same descriptor; command IDs retain their numeric values,
-including the unusable retired slot 34. `at1::pc_settings::layout` builds exactly the actions available on a page; the native selector, labels, artwork and click targets all use its count and order. The host's numeric adjustment table associates
-each homogeneous draft edit with its `Video` member and existing choice list.
-Preview, Keep, Cancel, content selection and device ownership remain explicit
-operations in the existing transaction. Unknown IDs cannot select a row, edit
-a field or write settings.
+The host stores the active System settings section once. The EE menu, displayed
+rows and pointer hit targets consume the same section and row layout.
+A request identifies the action and transaction. The host owns preview, Keep,
+Cancel, file writes and device selection on the window thread.
 
 ## Editable text
 

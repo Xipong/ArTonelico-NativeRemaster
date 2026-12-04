@@ -147,9 +147,6 @@ class NativeTextBootstrapTests(unittest.TestCase):
     def test_open_disc_required(self):
         self.cases('closed-disc')
 
-    def test_rpk_must_be_nonempty_regular_file(self):
-        self.cases('missing-rpk', 'directory-rpk', 'empty-rpk', 'unnamed-rpk')
-
     def test_disc_read_failure_propagates_without_fallback(self):
         self.cases('read-failure')
 

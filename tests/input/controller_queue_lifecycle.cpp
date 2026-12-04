@@ -2,6 +2,7 @@
 // poll_port below. SDL's actual virtual device queues both edges before the
 // host drains them, so its GetButton snapshot is already neutral at dispatch.
 #include "at1_host_input.hpp"
+#include "at1_pc_settings_model.hpp"
 #include "controller_button_state.hpp"
 #include "input_dispatcher.hpp"
 #include <cassert>
@@ -41,7 +42,9 @@ SDL_GameController *g_pads[2]{};
 SDL_Window *g_window = nullptr;
 bool g_pad_log = false, g_player_access = false;
 int g_controls_capture = -1;
-bool g_system_controls=true,g_system_settings=true;
+using ps2::at1_system_menu::Section;
+Section g_settings_section=Section::controls;
+bool g_system_settings=true;
 std::string g_controls_note;
 int g_stick_step[2]{};
 std::string g_script, g_note_text;

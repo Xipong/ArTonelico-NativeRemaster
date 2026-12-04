@@ -19,6 +19,7 @@
 #include "at1_mono_audio.hpp"
 #include "at1_sequence_source.hpp"
 #include "at1_card_service.hpp"
+#include "at1_native_controller.hpp"
 #include "at1_movie_file.hpp"
 #include "dmac.hpp"
 #include "graphics_sync.hpp"
@@ -42,7 +43,6 @@
 #include "ps2/memory.hpp"
 #include "ps2/os.hpp"
 #include "ps2/state.hpp"
-#include "ps2/state_request.hpp"
 #include "ps2/quick_file_worker.hpp"
 #include "ps2/system.hpp"
 #include "ps2/video.hpp"
@@ -57,6 +57,9 @@
 #include "../../host/desktop_pointer.hpp"
 
 #include <algorithm>
+#ifdef _WIN32
+#include <io.h>
+#endif
 #ifndef _WIN32
 #include <pthread.h>
 #endif
@@ -69,7 +72,6 @@
 #include <cstdlib>
 #include <filesystem>
 #include <iterator>
-#include <mutex>
 #include <stdexcept>
 #include <condition_variable>
 #include <ctime>
@@ -105,15 +107,7 @@ bool frame_capture_requested(std::uint64_t frame) {
 // What the game's controller port gets: the pad state of one port as the host tells it. The host (window thread) writes g_pad_in at any
 // time; the emulation takes it over once per frame (latch_pads), so a run is the same however the host's timing falls. The recording
 // (quick_keys.inc) notes what was taken over.
-struct PadSample {
-    std::uint16_t buttons = 0;
-    std::uint8_t axes[4] = {0x80, 0x80, 0x80, 0x80};  // right x, right y, left x, left y (as set_pad_axis numbers them)
-    std::uint8_t l2 = 0xFF, r2 = 0xFF;                // pressure of L2 and R2
-    bool connected = false;
-    bool operator==(const PadSample &o) const {
-        return buttons == o.buttons && std::memcmp(axes, o.axes, 4) == 0 && l2 == o.l2 && r2 == o.r2 && connected == o.connected;
-    }
-};
+using PadSample = at1_native_controller::Sample;
 
 // the quick keys F5, F8 and F9 (quick_keys.inc, further down in this file)
 namespace quick {
@@ -158,11 +152,6 @@ std::uint64_t g_iop_synced = 0;
 bool g_state_request = false;
 bool g_file_state_request = false;  // the request is for --save-state, not (only) for a key
 bool g_resumed = false;
-std::atomic<int> g_state_operation{0};
-std::mutex g_state_mutex;
-std::string g_state_path;
-void (*g_state_complete)(bool, bool) = nullptr;
-
 std::atomic<std::uint32_t> g_video_options{0};
 
 Event *next_event() {
@@ -243,7 +232,7 @@ void apply_presses() {
 }
 
 std::mutex g_pad_lock;
-PadSample g_pad_in[2];
+PadSample g_pad_in[2]{PadSample{.connected = true}, PadSample{}};
 at1::input::Timeline<> g_input_events;
 at1::input::Frame g_input_frame;
 // Only the EE owner reads quick::Replay. Host producers consult this flag
@@ -268,21 +257,12 @@ void clear_native_input_locked() {
     g_pad_dirty = 3;
 }
 
-void pad_init() {
-    static const bool once = [] {
-        g_pad_in[0].connected = true;  // port 1 is plugged in from the start (g_plugged in sio2.cpp), port 2 is not
-        return true;
-    }();
-    (void)once;
-}
-
 void latch_pads() {
     const bool replay = replay_active(); // EE owner only
     PadSample pads[2];
     unsigned apply;
     {
         std::lock_guard<std::mutex> hold(g_pad_lock);
-        pad_init();
         if (replay != g_input_replaying) {
             clear_native_input_locked();
             g_input_replaying = replay;
@@ -316,11 +296,7 @@ void latch_pads() {
     }
     for (int p = 0; p < 2; ++p) {
         if (!(apply & (1u << p))) continue;
-        iop::sio2::set_buttons(p, pads[p].buttons);
-        for (int a = 0; a < 4; ++a) iop::sio2::set_axis(p, a, pads[p].axes[a]);
-        iop::sio2::set_pressure(p, 8, pads[p].l2);
-        iop::sio2::set_pressure(p, 9, pads[p].r2);
-        iop::sio2::set_connected(p, pads[p].connected);
+        at1_native_controller::publish(p, pads[p]);
     }
 }
 
@@ -575,9 +551,7 @@ std::uint64_t scheduled_at(int event) {
 
 bool preempt(Cpu &c) {
     refill(c, run_due_events());
-    const bool machine_boundary = g_halted || g_state_request || g_state_operation.load(std::memory_order_relaxed);
-    const bool unwind = machine_boundary || kernel::must_unwind();
-    return unwind;
+    return g_halted || g_state_request || kernel::must_unwind();
 }
 
 bool advance_cadence_wait(Cpu &c) {
@@ -601,22 +575,13 @@ void halt(const std::string &reason) {
 bool halted() { return g_halted; }
 const std::string &halt_reason() { return g_halt_reason; }
 
-bool request_state_operation(bool loading, const char *path, void (*complete)(bool, bool)) {
-    std::lock_guard<std::mutex> lock(g_state_mutex);
-    if (g_state_operation.load(std::memory_order_acquire)) return false;
-    g_state_path = path;
-    g_state_complete = complete;
-    g_state_operation.store(loading ? 2 : 1, std::memory_order_release);
-    return true;
-}
-
 void set_video_options(std::uint32_t options) { g_video_options.store(options, std::memory_order_relaxed); }
 std::uint32_t video_options() { return g_video_options.load(std::memory_order_relaxed); }
 
 namespace {
 
 constexpr char kStateMagic[8] = {'P', 'S', '2', 'S', 'T', 'A', 'T', 'E'};
-constexpr std::uint32_t kStateVersion = 52;
+constexpr std::uint32_t kStateVersion = 54;
 
 enum class TimelineOperation { state, elf, boot };
 
@@ -804,19 +769,12 @@ bool save_state(const std::string &path) {
     }
 }
 
-static bool load_state_data(const std::uint8_t *data, std::size_t size, bool &restore_started) {
-    restore_started = false;
-    try {
-        preflight_state_load(data, size);
-    } catch (const std::exception &e) {
-        std::fprintf(stderr, "[state] cannot load: %s\n", e.what());
-        return false;
-    }
-    restore_started = true;
+static bool restore_checkpoint(const std::uint8_t *data, std::size_t size) {
     retire_native_timeline(false);
     try {
         state::Reader r(data, size);
         machine_state(r);
+        r.require_end();
         g_resumed = true;
         std::fprintf(stderr, "[state] loaded frame %llu\n", static_cast<unsigned long long>(g_frames));
         return true;
@@ -827,25 +785,25 @@ static bool load_state_data(const std::uint8_t *data, std::size_t size, bool &re
 }
 
 bool load_state(const std::uint8_t *data, std::size_t size) {
-    bool restore_started = false;
-    return load_state_data(data, size, restore_started);
+    try {
+        preflight_state_load(data, size);
+    } catch (const std::exception &e) {
+        std::fprintf(stderr, "[state] cannot load: %s\n", e.what());
+        return false;
+    }
+    return restore_checkpoint(data, size);
 }
 
-static bool load_state_file(const std::string &path, bool &restore_started) {
+bool load_state(const std::string &path) {
     std::ifstream in(os::path(path), std::ios::binary);
     if (!in) {
         std::fprintf(stderr, "[state] cannot open %s\n", path.c_str());
         return false;
     }
     const std::vector<std::uint8_t> data{std::istreambuf_iterator<char>(in), {}};
-    if (!load_state_data(data.data(), data.size(), restore_started)) return false;
+    if (!load_state(data.data(), data.size())) return false;
     quick::card_note(os::path(path));  // a state made by a quick key has a copy of its memory card beside it; says so if the card differs
     return true;
-}
-
-bool load_state(const std::string &path) {
-    bool restore_started = false;
-    return load_state_file(path, restore_started);
 }
 
 #include "quick_keys.inc"
@@ -947,7 +905,7 @@ void request_iop_sync() {
 void boot(std::uint32_t entry, const std::vector<std::string> &args) {
     // The native host already mounted and checked its layout before loading
     // the ELF. Keep those exact component handles through guest boot.
-    if (!g_options.disc_path.empty() && !disc::is_open())
+    if (!g_options.game_data_dir.empty() && !disc::is_open())
         throw std::runtime_error("native component data was not mounted before boot");
     if (const auto *error = timeline_admission_error(TimelineOperation::boot))
         throw std::runtime_error(error);
@@ -1094,19 +1052,6 @@ int run() {
     if (!g_resumed) set_budget(c, kMaxSlice);
     while (!g_halted) {
         core_sample(Who::Emulation);
-        if (const int operation = g_state_operation.load(std::memory_order_acquire)) {
-            // Request fields stay immutable until completion; never serialize
-            // from a host thread while the emulated CPUs are running.
-            const bool loading = operation == 2;
-            bool restore_started = false;
-            const bool success = loading ? load_state_file(g_state_path, restore_started) : save_state(g_state_path);
-            const auto complete = g_state_complete;
-            g_state_operation.store(0, std::memory_order_release);
-            if (complete) complete(loading, success);
-            // A malformed state may have partially replaced machine memory.
-            if (restore_started && !success) halt("Quick load failed. Reload the player to continue safely.");
-            if (g_halted) break;
-        }
         if (g_state_request) {
             g_state_request = false;
             if (g_file_state_request) {
@@ -1120,7 +1065,7 @@ int run() {
         kernel::service(c);
         if (g_halted) break;
         if (c.pc==at1_game_cadence::wait_resume &&
-            (g_state_request || g_state_operation.load(std::memory_order_relaxed) || advance_cadence_wait(c)))continue;
+            (g_state_request || advance_cadence_wait(c)))continue;
         if (c.pc == kIdle) {
             idle(c);
             continue;
@@ -1310,7 +1255,7 @@ void submit_native_input(at1::input::Event event) {
     std::lock_guard<std::mutex> hold(g_pad_lock);
     if (g_input_replaying || (event.action==at1::input::Action::skip_movie &&
         (event.source!=at1::input::Source::desktop || event.port!=0))) return;
-    pad_init(); g_input_events.submit(event);
+    g_input_events.submit(event);
 }
 void revoke_native_input(at1::input::Source source, int port) {
     if(port<0 || port>1) return;
@@ -1345,14 +1290,12 @@ void set_pad_buttons(std::uint16_t pressed, int pad) {
     if (pad < 0 || pad > 1) return;
     std::lock_guard<std::mutex> hold(g_pad_lock);
     if (g_input_replaying) return;
-    pad_init();
     g_input_events.replace(at1::input::Source::automation,unsigned(pad),at1::input::native_actions(pressed));
 }
 void set_pad_axis(int axis, std::uint8_t value, int pad) {
     if (pad < 0 || pad > 1 || axis < 0 || axis > 3) return;
     std::lock_guard<std::mutex> hold(g_pad_lock);
     if (g_input_replaying) return;
-    pad_init();
     if (g_pad_in[pad].axes[axis] != value) g_pad_dirty |= 1u << pad;
     g_pad_in[pad].axes[axis] = value;
 }
@@ -1360,7 +1303,6 @@ void set_pad_pressure(int button, std::uint8_t value, int pad) {
     if (pad < 0 || pad > 1 || (button != 8 && button != 9)) return;
     std::lock_guard<std::mutex> hold(g_pad_lock);
     if (g_input_replaying) return;
-    pad_init();
     std::uint8_t &slot = button == 8 ? g_pad_in[pad].l2 : g_pad_in[pad].r2;
     if (slot != value) g_pad_dirty |= 1u << pad;
     slot = value;
@@ -1368,7 +1310,6 @@ void set_pad_pressure(int button, std::uint8_t value, int pad) {
 void set_pad_connected(int pad, bool connected) {
     if (pad < 0 || pad > 1) return;
     std::lock_guard<std::mutex> hold(g_pad_lock);
-    pad_init();
     // Keep physical presence current while replay owns the effective ports.
     // The host only sends connection changes, so dropping one would resurrect
     // an unplugged controller when normal input resumes after replay.
@@ -1378,7 +1319,7 @@ void set_pad_connected(int pad, bool connected) {
 }
 // For tests without a running emulation (host/pad_test.cpp): take over the host's pad state now, as the next frame boundary would.
 void latch_pads_now() { latch_pads(); }
-std::uint16_t pad_rumble(int pad) { return iop::sio2::rumble(pad); }
+std::uint16_t pad_rumble(int pad) { return at1_native_controller::rumble(pad); }
 void set_audio_sink(std::function<void(const std::int16_t *, std::size_t)> sink) { iop::spu2::set_sink(std::move(sink)); }
 void set_audio_discontinuity_sink(std::function<void()> sink) { iop::spu2::set_output_discontinuity_sink(std::move(sink)); }
 
@@ -1393,7 +1334,6 @@ void *__stdcall GetCurrentThread();
 unsigned long __stdcall TlsAlloc();
 void *__stdcall TlsGetValue(unsigned long);
 int __stdcall TlsSetValue(unsigned long, void *);
-int __cdecl _close(int);
 }
 #endif
 namespace crash {
@@ -1459,7 +1399,7 @@ std::string g_test_here;  // main, emu or tee: PS2_CRASH_TEST's thread when it i
     case Kind::thrown: throw std::runtime_error("PS2_CRASH_TEST");
     case Kind::param:
 #ifdef _WIN32
-        _close(12345);  // the C runtime calls its invalid-parameter handler for a file number that is not open
+        ::_close(12345);  // the C runtime calls its invalid-parameter handler for a file number that is not open
 #endif
         break;
     }

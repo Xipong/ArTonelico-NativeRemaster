@@ -16,6 +16,7 @@ def host_binary(tmp_path_factory):
     binary = tmp_path_factory.mktemp('window-host') / 'window-host'
     build(binary, ROOT / 'tests/ui/system_settings_host_cpu.cpp',
           ROOT / 'upstream/runtime/host/quickmenu.cpp', ROOT / 'upstream/runtime/host/stretch.cpp',
+          ROOT / 'native/at1_input_prompts.cpp',
           wraps=['SDL_GetTicks', 'SDL_GetTicks64', 'SDL_GetWindowSizeInPixels',
                  'SDL_GetNumAudioDevices', 'SDL_GetAudioDeviceName','SDL_SetWindowSize',
                  'SDL_GetDesktopDisplayMode','SDL_GetCurrentDisplayMode'])

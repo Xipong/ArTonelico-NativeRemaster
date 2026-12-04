@@ -21,8 +21,7 @@ class WindowsRuntimeCI(unittest.TestCase):
         spec=importlib.util.spec_from_file_location('ci_native_source_preflight',ROOT/'tools/build_windows.py')
         assert spec is not None and spec.loader is not None
         builder=importlib.util.module_from_spec(spec);spec.loader.exec_module(builder)
-        sources=builder.validate_native_sources(ROOT/'upstream/runtime',ui_text_hooks=True,
-            name_text_hooks=True,battle_pointer_hooks=True,texture_label_hooks=True)
+        sources=builder.validate_native_sources(ROOT/'upstream/runtime')
         self.assertTrue(sources)
 
     def test_dependencies(self):
@@ -136,8 +135,8 @@ class CIWorkspaceIntegration(unittest.TestCase):
             write(src/'native/port_launcher.cpp','int launcher;\n')
             header = 'native/stb_truetype.h'
             (src/header).write_bytes((ROOT/header).read_bytes())
-            write(src/'native/hal/Cargo.lock','HAL lock fixture')
-            write(root/'hal.a','HAL archive fixture')
+            write(src/'upstream/runtime/engine/vulkan/Cargo.lock','Vulkan lock fixture')
+            write(root/'vulkan.a','Vulkan archive fixture')
             write(src/'licenses/project.txt','project license')
             subprocess.run(['git','init','-q',src],check=True)
             subprocess.run(['git','-C',src,'add','.'],check=True)
@@ -153,14 +152,11 @@ class CIWorkspaceIntegration(unittest.TestCase):
                 args=[str(value) for value in args];commands.append(args)
                 if args[0]==str(sdk['cmake']):
                     if '-B' in args:
-                        build=Path(args[args.index('-B')+1]);runtime=Path(args[args.index('-S')+1])
+                        build=Path(args[args.index('-B')+1])
                         generated=next((arg.split('=',1)[1] for arg in args
                                         if arg.startswith('-DPS2_GENERATED=')), '')
                         configured[build]=Path(generated) if generated else None
                         write(build/'build.ninja','retained graph')
-                        write(build/'compile_commands.json',json.dumps([{
-                            'file':str(runtime/'host/main.cpp'),
-                            'command':'clang++ -DPS2_GPU -DPS2_WINDOW -DAT1_EMBEDDED_PLAYER'}]))
                     else:
                         build=Path(args[args.index('--build')+1]);target=args[args.index('--target')+1]
                         # The compiler double consumes the source selected by
@@ -176,8 +172,8 @@ class CIWorkspaceIntegration(unittest.TestCase):
             with mock.patch.object(sys,'path',[str(ROOT/'tools'),*sys.path]):
                 import build_windows
                 import package_port
-                import build_vulkan_hal
-                with mock.patch.object(build_vulkan_hal,'build',return_value=root/'hal.a'), \
+                import build_vulkan
+                with mock.patch.object(build_vulkan,'build',return_value=root/'vulkan.a'), \
                         mock.patch.object(ci,'run',side_effect=invoke), \
                         mock.patch.object(build_windows,'NATIVE_TRANSFORMS',()), \
                         mock.patch.object(build_windows,'bootstrap_entries',return_value={}), \

@@ -1,4 +1,5 @@
 #include "at1_mono_audio.hpp"
+#include "at1_game_data_layout.hpp"
 #include "at1_audio_contract.hpp"
 #include "native_adx.hpp"
 #include "ps2/disc.hpp"
@@ -14,7 +15,6 @@
 #include <fstream>
 #include <iostream>
 #include <memory>
-#include <mutex>
 #include <stdexcept>
 #include <thread>
 
@@ -25,6 +25,7 @@ constexpr std::uint32_t done = 0x00149620;
 constexpr std::size_t batch = 48;
 using Output = std::array<std::int32_t, batch>;
 std::filesystem::path audio_root;
+ps2::at1::data::Layout installed;
 std::atomic<unsigned> payload_reads{};
 std::atomic<bool> truncate_payload{};
 std::atomic<std::uint64_t> truncate_mount{};
@@ -120,7 +121,9 @@ struct MusicReference {
     std::uint32_t loop_start{}, loop_end{};
 
     explicit MusicReference(unsigned cue) {
-        const auto encoded = member(audio_root / "STREAM/STREAM.AFS", cue);
+        std::vector<std::uint8_t> encoded(installed.stream_member_size(cue));
+        check(!encoded.empty(), "fixture lacks installed music cue");
+        installed.read_stream_member(cue, 0, encoded.data(), encoded.size());
         const auto be16 = [&](std::size_t n) { return unsigned(encoded[n]) * 256 + encoded[n + 1]; };
         const auto be32 = [&](std::size_t n) { return (be16(n) << 16) | be16(n + 2); };
         const auto header = be16(2) + 4, frames = be32(12);
@@ -274,26 +277,10 @@ disc::NativeFile disc::open_native_file(const std::string &name) {
 }
 
 disc::NativeFile disc::open_native_stream_member(std::uint32_t index) {
-    if (index >= 121) return {};
-    struct Stream {
-        std::ifstream file;
-        std::mutex mutex;
-    };
-    auto stream = std::make_shared<Stream>();
-    stream->file.open(audio_root / "STREAM/STREAM.AFS", std::ios::binary);
-    if (!stream->file) return {};
-    std::array<std::uint8_t, 8> entry{};
-    stream->file.seekg(8 + index * 8);
-    stream->file.read(reinterpret_cast<char *>(entry.data()), entry.size());
-    if (!stream->file) return {};
-    const auto offset = le32(entry.data()), size = le32(entry.data() + 4);
-    return {::mount, size, [stream, offset, size](std::uint64_t at, void *memory, std::size_t bytes) {
-        check(at <= size && bytes <= size - at, "music read left its member extent");
-        const std::lock_guard lock(stream->mutex);
-        stream->file.clear();
-        stream->file.seekg(offset + at);
-        stream->file.read(reinterpret_cast<char *>(memory), bytes);
-        check(bool(stream->file), "short music test read");
+    const auto size = installed.stream_member_size(index);
+    if (!size) return {};
+    return {::mount, size, [index](std::uint64_t at, void *memory, std::size_t bytes) {
+        installed.read_stream_member(index, at, memory, bytes);
         ++music_reads;
     }};
 }
@@ -301,8 +288,11 @@ disc::NativeFile disc::open_native_stream_member(std::uint32_t index) {
 
 int main(int argc, char **argv) {
     try {
-        check(argc >= 4, "expected installed audio tree, game volume table and lossless pack");
-        audio_root = argv[1];
+        check(argc >= 4, "expected installed game data, game volume table and lossless pack");
+        const std::filesystem::path game_data = argv[1];
+        std::string error;
+        if (!installed.open(game_data, error)) throw std::runtime_error(error);
+        audio_root = game_data / "audio";
         std::array<std::uint8_t, 4 * 1000> gain_table{};
         std::ifstream gains(argv[2], std::ios::binary);
         gains.read(reinterpret_cast<char *>(gain_table.data()), gain_table.size());

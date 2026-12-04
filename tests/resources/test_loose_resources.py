@@ -29,10 +29,12 @@ def test_export_selection_and_source_binding(tmp_path, monkeypatch):
     monkeypatch.setattr(loose.ar, 'read_elf_index', lambda *args: [root])
     table = [(17, root, 0, 0x200, [*members, unknown])]
     monkeypatch.setattr(loose.registry, 'fp_tables', lambda *args: table)
-    rpk = tmp_path/'RPK.BIN'
-    rpk.write_bytes(bytes(root.offset) + pack)
+    installed = tmp_path/'game-data'
+    fp = installed/loose.PHYSICAL_PATH/root.name
+    fp.parent.mkdir(parents=True)
+    fp.write_bytes(pack)
     out = tmp_path/'fresh loose resources'
-    result = loose.produce(None, rpk, out)
+    result = loose.produce(installed, out)
     assert result['rpk_bytes_read'] == root.size
     assert result['whole_rpk_sha256_verified'] is False
     assert json.loads((out/'loose-resource-receipt.json').read_text()) == result
@@ -41,15 +43,15 @@ def test_export_selection_and_source_binding(tmp_path, monkeypatch):
         assert (out/root.name/row['logical']).read_bytes() == data
     assert not (out/root.name/unknown.name).exists()
     with pytest.raises(FileExistsError):
-        loose.produce(None, rpk, out)
-    with rpk.open('r+b') as stream:
-        stream.seek(root.offset + root.size - 1)
+        loose.produce(installed, out)
+    with fp.open('r+b') as stream:
+        stream.seek(root.size - 1)
         stream.write(b'!')
     with pytest.raises(ValueError, match='original FP SHA-256'):
-        loose.produce(None, rpk, tmp_path/'bad')
+        loose.produce(installed, tmp_path/'bad')
     table[0][4].append(members[0])
     with pytest.raises(ValueError, match='ambiguous'):
-        loose.produce(None, rpk, tmp_path/'bad')
+        loose.produce(installed, tmp_path/'bad')
     assert not (tmp_path/'bad').exists()
 
 
@@ -61,7 +63,7 @@ def test_private_player_overlay_inventory(tmp_path):
     from export_loose_resources import produce
     data = Path(source)
     root = tmp_path / 'loose'
-    produce(data/'boot.elf', data/'assets/RPK.BIN', root)
+    produce(data, root)
     payload = port.Payload()
     payload.tree(root, port.LOOSE_PREFIX[:-1])
     assert port.loose_inventory(payload.inventory) == port.LOOSE_INVENTORY
@@ -78,14 +80,14 @@ def test_private_loose_resources_actual_aot(tmp_path):
         pytest.skip('private retail component data and raw AOT required')
         return
     source, raw = Path(source), Path(raw)
-    elf, rpk = source/'boot.elf', source/'assets/RPK.BIN'
+    elf = source/'boot.elf'
     stage = tmp_path/'PC install stage with spaces'
     assets = stage/'assets'
     assets.mkdir(parents=True)
     font = stage/'fonts.at1res'
     shutil.copyfile(source/'fonts.at1res', font)
     loose_dir = assets/'loose-resources'
-    receipt = loose.produce(elf, rpk, loose_dir)
+    receipt = loose.produce(source, loose_dir)
     assert receipt['rpk_bytes_read'] == 702464
     assert receipt['payload_and_index_bytes'] == 1100896
     assert sum(row['package']['asset_count'] for row in receipt['roots']) == 29
@@ -97,9 +99,7 @@ def test_private_loose_resources_actual_aot(tmp_path):
     # witness cannot change the expected bytes. Packed resources use the native decoder.
     def prepare_case(package, logical):
         fp = tmp_path/Path(package['root_name']).name
-        with rpk.open('rb') as stream:
-            stream.seek(package['root_sector'] * loose.ar.SECTOR)
-            data = stream.read(package['root_size'])
+        data = (source/loose.PHYSICAL_PATH/package['root_name']).read_bytes()
         assert loose.sha(data) == package['pack_sha256']
         fp.write_bytes(data)
         installed = loose_dir/package['root_name']/logical

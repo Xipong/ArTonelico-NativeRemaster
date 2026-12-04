@@ -16,28 +16,13 @@ struct MeterLayout {
                   origin_offset, knob_offset, value_offset;
 };
 struct Layout {
-    std::array<std::uint32_t, 6> selection, arrows;
     std::array<std::uint32_t, 3> choices;
     std::array<MeterLayout, 2> meters;
     std::array<std::uint32_t, 2> modes;
     std::uint32_t stride, visibility_offset, extent, divisor;
     std::int32_t knob_bias;
 };
-struct Values {
-    std::uint32_t selected;
-    std::array<std::uint32_t, 3> choices;
-    std::array<std::uint32_t, 2> levels, origins;
-    std::uint16_t mode;
-};
-struct Prepared {
-    std::array<std::uint16_t, 6> visibility;
-    std::array<std::uint32_t, 3> choices;
-    std::array<std::uint32_t, 2> levels, fills;
-    std::array<std::uint16_t, 2> knobs;
-    std::uint16_t mode;
-};
-// The checked layout has a nonzero divisor; the admitted levels are 0..divisor.
-Prepared prepare(const Layout &, const Values &);
+
 }
 
 namespace ps2::at1_system_menu {
@@ -48,29 +33,26 @@ struct Binding {
                   caller_stack_bytes, selected_offset, widgets, widget_bytes,
                   settings, selection_table, arrow_table, instruction_budget;
     std::array<std::uint32_t, 3> choice_tables;
-    std::array<std::array<std::uint32_t, 2>, 3> choice_sources;
     at1::system_menu::Layout layout;
 };
-// True returns to the checked original caller; false is a byte-preserving
-// fallthrough to the complete original AOT function, including its preemption.
-bool prepare(Cpu &, const Binding &);
+void prepare(Cpu &, const Binding &);
+void resume_widgets(Cpu &, const Binding &);
 
 // Narrow, asynchronous UI-thread seam. The EE worker never calls SDL or writes
 // an INI. Host takes each request once and completes it after using its existing
 // settings transaction (including preview, keep, cancel and focus-loss rollback).
 // No host publication => the original six-row menu, with no stack extension.
 // One inventory owns host routing and input policy. IDs cross the asynchronous
-// page boundary, so the retired slot stays empty and unknown IDs fail closed.
+// page boundary. Unknown requests are rejected before changing settings.
 enum class CommandRoute : std::uint8_t {
-    unavailable, player, navigation, advanced, audio, language, walls, soundtrack, controls, packs
+    unavailable, player, navigation, audio, language, walls, soundtrack, controls, packs
 };
-enum class CommandInput : std::uint8_t { unavailable, adjustment, activation, navigation };
-struct PageTarget { bool advanced=false, audio=false, audio_levels=false; };
+enum class CommandInput : std::uint8_t { adjustment, activation, navigation };
 struct CommandDescriptor {
     Command command;
     CommandRoute route;
     CommandInput input=CommandInput::adjustment;
-    PageTarget target{};
+    Section target = Section::main;
 };
 inline constexpr std::array command_dispatch{
     CommandDescriptor{Command::begin, CommandRoute::player},
@@ -81,16 +63,12 @@ inline constexpr std::array command_dispatch{
     CommandDescriptor{Command::render_percent, CommandRoute::player},
     CommandDescriptor{Command::apply, CommandRoute::player},
     CommandDescriptor{Command::cancel, CommandRoute::player},
-    CommandDescriptor{Command::advanced, CommandRoute::navigation, CommandInput::navigation, {true,false,false}},
+    CommandDescriptor{Command::advanced, CommandRoute::navigation, CommandInput::navigation, Section::game},
     CommandDescriptor{Command::basic, CommandRoute::navigation, CommandInput::navigation},
-    CommandDescriptor{Command::present_mode, CommandRoute::advanced},
-    CommandDescriptor{Command::frame_latency, CommandRoute::advanced},
-    CommandDescriptor{Command::audio_mode, CommandRoute::audio},
-    CommandDescriptor{Command::audio, CommandRoute::navigation, CommandInput::navigation, {false,true,false}},
+    CommandDescriptor{Command::audio, CommandRoute::navigation, CommandInput::navigation, Section::audio},
     CommandDescriptor{Command::background_audio, CommandRoute::audio},
-    CommandDescriptor{Command::audio_buffer, CommandRoute::audio},
     CommandDescriptor{Command::audio_output, CommandRoute::audio},
-    CommandDescriptor{Command::display, CommandRoute::navigation, CommandInput::navigation, {true,true,false}},
+    CommandDescriptor{Command::display, CommandRoute::navigation, CommandInput::navigation, Section::display},
     CommandDescriptor{Command::aspect, CommandRoute::player},
     CommandDescriptor{Command::language, CommandRoute::language},
     CommandDescriptor{Command::wall_textures, CommandRoute::walls},
@@ -106,20 +84,17 @@ inline constexpr std::array command_dispatch{
     CommandDescriptor{Command::clear_textures, CommandRoute::packs, CommandInput::activation},
     CommandDescriptor{Command::choose_music, CommandRoute::packs, CommandInput::activation},
     CommandDescriptor{Command::clear_music, CommandRoute::packs, CommandInput::activation},
-    CommandDescriptor{Command::audio_levels, CommandRoute::navigation, CommandInput::navigation, {false,true,true}},
-    CommandDescriptor{static_cast<Command>(34), CommandRoute::unavailable, CommandInput::unavailable},
     CommandDescriptor{Command::finish, CommandRoute::player, CommandInput::activation},
 };
-static_assert(command_dispatch.size()==36);
 static_assert([] {
     for(std::size_t i=0;i<command_dispatch.size();++i)
-        if(static_cast<std::uint32_t>(command_dispatch[i].command)!=i ||
-           (command_dispatch[i].route==CommandRoute::unavailable)!=(i==34)) return false;
+        if (static_cast<std::uint32_t>(command_dispatch[i].command) != i) return false;
     return true;
-}(), "PC command IDs must remain unique, ordered and preserve the retired slot");
+}(), "Every command must have one descriptor in enum order");
+static_assert(command_dispatch.size() == static_cast<std::size_t>(Command::finish) + 1);
 inline constexpr const CommandDescriptor *command_descriptor(Command c) {
     const auto id=static_cast<std::uint32_t>(c);
-    return id<command_dispatch.size() && command_dispatch[id].route!=CommandRoute::unavailable
+    return id<command_dispatch.size()
         ? &command_dispatch[id] : nullptr;
 }
 inline constexpr CommandRoute command_route(Command c) {
@@ -191,7 +166,8 @@ inline constexpr int pointer_units=96; // fine enough for the source fixed24 gly
 struct PointerSnapshot {
     std::uint64_t generation{}, frame{}, viewport{}, epoch{};
     std::uint32_t owner{}, header{};
-    bool wide{}, root{}, fullscreen{}, advanced{}, audio{}, audio_levels{}, walls_available{}, soundtrack_available{}, controls{}, packs{}, packs_available{};
+    Section section = Section::main;
+    bool wide{}, root{}, fullscreen{}, walls_available{}, soundtrack_available{}, packs_available{};
     unsigned controls_page{};bool key_capture{};
     std::array<RootTarget,20> original{};
     std::array<std::array<int,4>,7> bounds{}; // screen edges in pointer_units per pixel

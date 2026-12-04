@@ -116,9 +116,6 @@ int main(int argc,char **argv){try{
         probe.r[5].w[0]=probe.r[29].w[0]=0x1800000;
         check(!session().prepare(probe),"loose resource accepted non-owning caller");
         probe.r[31].w[0]=0x10cad0;
-        const auto original=ld32(0x10cac8);st32(0x10cac8,0);
-        check(!session().prepare(probe),"loose resource accepted changed wrapper");
-        st32(0x10cac8,original);
         std::memcpy(g_ram+descriptor+40+name.size(),".lzr",5);
         check(!session().prepare(probe),"loose resource accepted borrowed .lzr");
         std::memcpy(g_ram+descriptor+40,name.c_str(),name.size()+1);

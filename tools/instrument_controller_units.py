@@ -16,7 +16,6 @@ NATIVE_SOURCES = (
     'native/at1_native_controller.cpp',
     'native/at1_native_controller.hpp',
 )
-ADAPTER_SOURCES = ('runtime/src/iop/sio2.cpp', 'runtime/src/iop/sio2.hpp')
 SPANS = {
     '0001': (
         (0x107e4c, 0x107fb8, '318903af73ac06b8e6d101b8fd8b2dbbaf8e286d9890ee5901acdb2c59d1eac9',
@@ -45,12 +44,8 @@ def digest(value):
     return sha256(value).hexdigest()
 
 
-def binding_sources(project, runtime=None):
-    modules = {name: digest(plain_path(project / name).read_bytes()) for name in NATIVE_SOURCES}
-    runtime = project / 'upstream/runtime' if runtime is None else runtime
-    modules.update({'upstream/runtime/' + name: digest(plain_path(runtime / name).read_bytes())
-                    for name in ADAPTER_SOURCES})
-    return modules
+def binding_sources(project):
+    return {name: digest(plain_path(project / name).read_bytes()) for name in NATIVE_SOURCES}
 
 
 def label(pc):
@@ -185,7 +180,7 @@ def instrument(folder, output, elf, *, runtime=None):
         'format': FORMAT,
         'input': {'elf_sha256': ELF_SHA256, 'files': {name: digest(data) for name, data in files.items()}},
         'instrumenter_sha256': digest(Path(__file__).read_bytes()),
-        'module_sources': binding_sources(Path(__file__).resolve().parents[1], runtime),
+        'module_sources': binding_sources(Path(__file__).resolve().parents[1]),
         'files': {name: digest(data) for name, data in result.items()},
     }
     if read_inputs(folder) != files:

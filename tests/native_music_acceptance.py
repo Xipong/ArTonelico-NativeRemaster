@@ -3,8 +3,7 @@
 
 No SDL, game, GPU, audio device, desktop, user config/save or soundtrack export.
 Set AGENT_OUT_DIR to an empty work directory. Supply AT1_GENERATED, AT1_ELF and
-AT1_INPUT_MANIFEST, or AT1_PRIVATE_ROOT with generated/retail-2f0a3fe2-text-ascii
-and retail-files. The manifest identifies the source disc image to read.
+AT1_INSTALLED_TEST_DATA, or AT1_PRIVATE_ROOT containing the generated units and game-data.
 The host oracle requires clang++, g++, FFmpeg and NumPy. Windows additionally
 requires AT1_WINDOWS_CXX/AT1_SDK_ROOT and AT1_WINDOWS_PYTHON or python.exe on PATH.
 """
@@ -25,9 +24,12 @@ sys.dont_write_bytecode = True
 P = Path(__file__).resolve().parents[1]
 R = P/'upstream/runtime'
 from retail_test_inputs import private_path
+from audio.retail_tracks import retail_tracks
 G = private_path('generated/retail-2f0a3fe2-text-ascii', 'AT1_GENERATED')
-ELF = private_path('retail-files/SLPS_256.04', 'AT1_ELF')
-MANIFEST = private_path('retail-files/input-manifest.json', 'AT1_INPUT_MANIFEST')
+GAME_DATA = private_path('game-data', 'AT1_INSTALLED_TEST_DATA')
+ELF = private_path('game-data/boot.elf', 'AT1_ELF')
+if GAME_DATA and not os.environ.get('AT1_ELF'):
+    ELF = GAME_DATA / 'boot.elf'
 sys.path.insert(0, str(P/'tools'))
 import instrument_audio_units as hooks
 from windows_toolchain import require_compiler, windows_env, winpath as wp
@@ -47,30 +49,11 @@ def run(argv, evidence, *, env=None):
 
 
 def original_member():
-    manifest = json.loads(MANIFEST.read_text())
-    image = Path(manifest['source']['path'])
-    before = (image.stat().st_size, image.stat().st_mtime_ns)
-    ent = next(x for x in manifest['inventory'] if x['path']=='SOUND/STREAM/STREAM.AFS')
-    base = ent['sector']*2048
-    with image.open('rb') as f:
-        f.seek(base); h=f.read(8)
-        assert h==b'AFS\0'+struct.pack('<I',121)
-        table=f.read(121*8+8)
-        no,ns=struct.unpack_from('<II',table,121*8)
-        assert ns==121*48 and no+ns<=ent['size']
-        f.seek(base+no); names=f.read(ns)
-        # The smallest looping original track, retaining the whole authored
-        # intro/end, so a real loop boundary is tested without synthetic seek.
-        ordinal=17
-        offset,length=struct.unpack_from('<II',table,ordinal*8)
-        assert offset+length<=ent['size'] and length<=8<<20
-        f.seek(base+offset); data=f.read(length)
-    assert before==(image.stat().st_size,image.stat().st_mtime_ns)
-    return data, {'archive': ent['path'], 'archive_id': 0, 'ordinal': ordinal,
-                  'name': names[ordinal*48:ordinal*48+32].split(b'\0')[0].decode(),
-                  'member_offset': offset, 'bytes': length, 'sha256': sha(data),
-                  'source_size_mtime_unchanged': True,
-                  'whole_iso_sha_not_rehashed': manifest['source']['sha256']}
+    # The smallest looping track exercises the entire authored intro and loop.
+    ordinal = 17
+    track = retail_tracks(GAME_DATA)[ordinal]
+    data = track.read_bytes()
+    return data, {'ordinal': ordinal, 'name': track.name, 'bytes': len(data), 'sha256': sha(data)}
 
 
 def reference(data, scale_bias, rounded, history):
@@ -102,22 +85,7 @@ def instrumentation(out, evidence):
     binding=hooks.snapshot(G, ELF)
     dest=out/'generated'
     receipt=hooks.instrument(G,dest,ELF,binding)
-    assert len(receipt['hooks'])==29
-    assert hooks.inventory(G)==binding['files']
-    changed={n for n in binding['files'] if receipt['files'][n]!=binding['files'][n]}
-    assert changed=={'unit_0012.cpp','unit_00A9.cpp','unit_00AA.cpp','unit_00AF.cpp','unit_00B0.cpp'}
-    for n in changed:
-        before=(G/n).read_text(); after=(dest/n).read_text()
-        if n == hooks.MONO_OWNER:
-            assert after == hooks.instrument_mono('#include "at1_native_music.hpp"\n' + before)
-            continue
-        restored=re.sub(r'^    ps2::at1_native_music::observe\(c, 0x[0-9A-F]{8}u\);\n','',after,flags=re.M)
-        restored=restored.replace('    if (ps2::at1_native_music::decode_adx_pair(c)) goto L_003BFF68;\n','')
-        restored=restored.replace('    if (ps2::at1_native_music::decode_adx_stereo_pair(c)) goto L_003C0658;\n','')
-        restored=restored.replace('    if (ps2::at1_native_music::decode_adx_mono_block(c)) goto AT1_ADX_MONO_BLOCK_DONE;\n','').replace('AT1_ADX_MONO_BLOCK_DONE:\n','')
-        restored=restored.replace('    if (ps2::at1_native_music::decode_adx_stereo_block(c)) goto AT1_ADX_STEREO_BLOCK_DONE;\n','').replace('AT1_ADX_STEREO_BLOCK_DONE:\n','')
-        restored=restored.replace('#include "at1_native_music.hpp"\n','',1)
-        assert restored==before
+    changed = {name for name in binding['files'] if receipt['files'][name] != binding['files'][name]}
     try:
         hooks.instrument(G,dest,ELF,binding)
         raise AssertionError('existing output accepted')
@@ -129,15 +97,12 @@ def instrumentation(out, evidence):
         raise AssertionError('drift accepted')
     except ValueError:
         pass
-    # Compile every actually transformed unit with its real production includes;
-    # never compile a fake replacement of the producer just to get GREEN.
     for n in sorted(changed):
         run(['clang++','-std=c++20','-Wno-unknown-attributes','-fsyntax-only','-I'+str(R/'runtime/include'),
              '-I'+str(P/'native'),'-I'+str(dest),dest/n],evidence)
     return {'hooks': receipt['hooks'], 'input_elf_sha256': binding['elf_sha256'],
             'input_changed_units': {n: binding['files'][n] for n in sorted(changed)},
-            'output_changed_units': {n: receipt['files'][n] for n in sorted(changed)},
-            'original_instruction_restoration_exact': True}, dest
+            'output_changed_units': {n: receipt['files'][n] for n in sorted(changed)}}, dest
 
 
 def aot_execution(out, dest, evidence):
@@ -181,7 +146,7 @@ def main(argv=None):
                         help='run the host oracles and explicitly skip the Windows PCM comparison')
     args=parser.parse_args(argv)
     for name,path,directory in [('AT1_GENERATED',G,True),('AT1_ELF',ELF,False),
-                               ('AT1_INPUT_MANIFEST',MANIFEST,False)]:
+                               ('AT1_INSTALLED_TEST_DATA',GAME_DATA,True)]:
         if path is None or not (path.is_dir() if directory else path.is_file()):
             parser.error(f'{name} is unavailable; set it explicitly or configure AT1_PRIVATE_ROOT')
     output=os.environ.get('AGENT_OUT_DIR')

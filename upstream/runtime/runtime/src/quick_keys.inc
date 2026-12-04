@@ -70,20 +70,7 @@ double recent_fps(double seconds, double &last_frame_ago) {
 
 // ---- where things go ----
 
-// Keep states, reports and logs beside the memory card passed by the embedded
-// player. Diagnostic runs can name --quick-dir explicitly; without a card,
-// use the game folder or the executable directory.
-fs::path base_dir() {
-    fs::path base;
-    if (!g_options.quick_dir.empty()) base = os::path(g_options.quick_dir);
-    else if (!g_options.memcard_path.empty()) base = os::path(g_options.memcard_path).parent_path();
-    else if (!g_options.game_dir.empty()) base = os::path(g_options.game_dir);
-    else if (!g_options.program_path.empty()) base = os::path(g_options.program_path).parent_path();
-    if (base.empty()) base = ".";
-    std::error_code error;
-    const fs::path full = fs::absolute(base, error);
-    return error ? base : full.lexically_normal();
-}
+fs::path base_dir() { return os::path(g_options.user_data_dir); }
 
 fs::path states_dir() { return base_dir() / "states"; }
 fs::path reports_dir() { return base_dir() / "reports"; }
@@ -280,10 +267,7 @@ void record_start(const fs::path &file, const fs::path &state, CardAt card_at) {
     g_rec.last_frame = g_frames;
     g_rec.buffer = "ps2-inputs 1\ncheck-every " + std::to_string(kCheckEvery) + " slices " + std::to_string(kSlices) + "\n";
     g_rec.buffer += std::string("pal ") + (g_options.pal ? "1" : "0") + "\n";
-    if (!g_options.program_path.empty()) g_rec.buffer += "program " + g_options.program_path + "\n";
-
-    if (!g_options.game_dir.empty()) g_rec.buffer += "game-dir " + g_options.game_dir + "\n";
-    if (!g_options.disc_path.empty()) g_rec.buffer += "disc " + g_options.disc_path + "\n";
+    g_rec.buffer += "game-data " + g_options.game_data_dir + "\n";
     if (state.empty()) g_rec.buffer += "start power-on frame 0\n";
     else g_rec.buffer += "start state " + os::utf8(state.filename()) + " frame " + std::to_string(g_frames) + "\n";
     g_rec.buffer += "recorded " + stamp() + "\n";
@@ -616,13 +600,7 @@ void load() {
         return;
     }
     const bool was_resumed = g_resumed;
-    bool restore_started = false;
-    if (!load_state_data(data.data(), data.size(), restore_started)) {
-        if (!restore_started) {
-            notice(QuickKey::load, 4, "Could not load the quick save; the game goes on where it was",
-                   "Не удалось загрузить сохранение. Игра продолжится");
-            return;
-        }
+    if (!restore_checkpoint(data.data(), data.size())) {
         if (ps2::load_state(before.out.data(), before.out.size())) {
             g_resumed = was_resumed;
             notice(QuickKey::load, 4, "Could not load the quick save; the game goes on where it was",
@@ -800,7 +778,7 @@ std::string report_info(bool emergency, const fs::path &dir, bool has_state, boo
     std::snprintf(speed, sizeof speed, "%.1f frames a second over the last 5 seconds (the game runs at %.0f); the last frame was %.1f s ago", fps, fps_target, ago);
     add("speed:", speed);
     add("runner built:", std::string(__DATE__) + " " + __TIME__);
-    add("program:", g_options.program_path);
+    add("game-data:", g_options.game_data_dir);
     add("command line:", g_options.command_line);
     add("memory card:", g_options.memcard_path.empty() ? "none" : g_options.memcard_path);
     add("report folder:", os::utf8(dir));

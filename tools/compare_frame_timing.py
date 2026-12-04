@@ -114,7 +114,7 @@ def pipeline_run(path: Path, mode: str) -> tuple[dict, dict, list[tuple[int, int
     metrics = {'sha256': run['runner_sha256'], 'source_presents': len(events)}
     if mode == 'cpu':
         if lines or not private.get('cpu_times_valid') or private.get('cpu_seconds', 0) <= 0:
-            raise ValueError(f'{path}: ordinary path must report Windows process CPU with HAL timestamps disabled')
+            raise ValueError(f'{path}: ordinary path must report Windows process CPU with Vulkan timestamps disabled')
         metrics.update(process_cpu_seconds=private['cpu_seconds'], process_wall_seconds=private['wall_seconds'])
     else:
         header = re.fullmatch(rb'\[at1-gpu-queue\] begin samples=(\d+) period_ns=([0-9.eE+-]+)', lines[0]) if lines else None

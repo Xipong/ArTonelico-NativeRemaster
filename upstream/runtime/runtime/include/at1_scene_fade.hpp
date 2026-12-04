@@ -16,10 +16,7 @@ inline screen_source::Draw values(const Cpu &cpu) {
     for(unsigned i=0;i<4;++i)color|=(ld32(sp+32+4*i)&255u)<<(8*i);
     for(unsigned i=0;i<2;++i)draw.vertices[i]={ld32(sp+16*i)&65535u,
         ld32(sp+16*i+4)&65535u,ld32(sp+16*i+8),color};
-    using V=scene_source::WorldMaterialValues;
-    draw.material.fields=V::primitive|V::color;
-    draw.material.primitive_value=0x46;
-    draw.material.color_value=(0x3f800000ull<<32)|color;
+    draw.material.second_context=draw.context!=0;
     return draw;
 }
 inline void publish(Cpu &cpu) {

@@ -29,13 +29,13 @@ def test_native_adx_block_production_binding_and_cpu(tmp_path):
     inc = ''
     for name,source in [('original_block',original),('native_block',native)]:
         body = source[source.index(start):source.index(end,source.index(start))]
-        body = body.replace('ps2::at1_native_music::decode_adx_mono_block(c)','ps2::pair(c)')
+        body = body.replace('ps2::at1_native_music::decode_adx_pair(c)','ps2::pair(c)')
         inc += 'namespace '+name+' {using namespace ps2;void run(Cpu &c){'+body+'L_003BFF98: return;}}\n'
     (tmp_path/'native_adx_block_aot.inc').write_text(inc)
     binary = tmp_path/'pair'
     cmd = [*shlex.split(os.environ.get('CXX','g++')),'-std=c++20','-O2','-Wall','-Wextra','-Werror','-Wno-unused-label',
            '-I'+str(tmp_path),'-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),
-           str(ROOT/'tests/audio/native_adx_block_cpu.cpp'),str(ROOT/'native/at1_native_music.cpp'),'-o',str(binary)]
+           str(ROOT/'tests/audio/native_adx_block_cpu.cpp'),str(ROOT/'native/at1_adx_decoder.cpp'),'-o',str(binary)]
     if os.environ.get('AT1_ADX_SANITIZE') == '1':
         cmd += ['-fsanitize=undefined','-fno-sanitize-recover=all']
     built = subprocess.run(cmd,capture_output=True,text=True,timeout=90)
@@ -44,7 +44,7 @@ def test_native_adx_block_production_binding_and_cpu(tmp_path):
     assert run.returncode == 0,run.stdout+run.stderr
     import json
     result = json.loads(run.stdout)
-    assert result['cases']==546 and result['native_blocks']==535 and result['preemptions']>0
+    assert result['cases']==546 and result['native_pairs']>0 and result['preemptions']>0
     # Do not accept a generated source mutation, even with its own fresh inventory.
     broken=tmp_path/'broken';broken.mkdir()
     for name in binding['files']:

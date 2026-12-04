@@ -92,7 +92,7 @@ void test_bounds(){
           !p(std::string("#2ABC\0",6)) && !p(std::string("#0_\0",4)) &&
           !p(std::string("#1\x01\0",4)),"bounds and closed grammar");
     check(!story::parse_alternate_font(bytes("#1"),~std::size_t{}),"offset bound");
-    for (unsigned v=1;v<=4;++v)
+    for (auto v : {story::Grammar::dialogue, story::Grammar::interface_text, story::Grammar::field_pickup})
         check(!story::parse(bytes(std::string("#1A\0",4)),0,v),"default grammar unchanged");
     const auto original=std::string("#1A##CR\0",8), modified=std::string("#1B##CR\0",8),
                other_font=std::string("#0A\0",4), no_separator=std::string("#1ACR\0",6);

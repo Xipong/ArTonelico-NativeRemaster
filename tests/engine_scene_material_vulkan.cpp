@@ -1,5 +1,5 @@
 #include "at1/vulkan_scene.hpp"
-#include <at1/hal.h>
+#include <at1/vulkan.h>
 
 #include <array>
 #include <atomic>
@@ -25,21 +25,21 @@ constexpr Color blue{0,0,255,255}, green{0,255,0,255}, yellow{255,255,0,255};
 constexpr std::array<Color,4> texels{{{255,0,0,0},{255,0,0,64},{255,0,0,128},{255,0,0,192}}};
 
 struct Target {
-    At1HalTexture texture;
-    At1HalTextureView view;
-    Target(At1HalDevice device, At1HalTextureFormat format, At1HalTextureUsage usage) {
-        auto desc=AT1_HAL_TEXTURE_DESCRIPTOR_INIT;
+    At1VkTexture texture;
+    At1VkTexture view;
+    Target(At1VkDevice device, At1VkTextureFormat format, At1VkTextureUsage usage) {
+        auto desc=AT1_VK_TEXTURE_DESCRIPTOR_INIT;
         desc.size={width,height,1}; desc.format=format; desc.usage=usage;
-        texture=at1HalDeviceCreateTexture(device,&desc); assert(texture);
-        view=at1HalTextureCreateView(texture,nullptr); assert(view);
+        texture=at1VkDeviceCreateTexture(device,&desc); assert(texture);
+        view=at1VkTextureAddRef(texture); assert(view);
     }
     Target(const Target &)=delete;
-    ~Target() { at1HalTextureViewRelease(view); at1HalTextureRelease(texture); }
+    ~Target() { at1VkTextureRelease(view); at1VkTextureRelease(texture); }
 };
 
-At1HalBuffer buffer(At1HalDevice device, std::uint64_t bytes, At1HalBufferUsage usage,At1HalMemory memory=At1HalMemory_Device) {
-    auto desc=AT1_HAL_BUFFER_DESCRIPTOR_INIT; desc.size=bytes; desc.usage=usage;desc.memory=memory;
-    const auto result=at1HalDeviceCreateBuffer(device,&desc); assert(result);
+At1VkBuffer buffer(At1VkDevice device, std::uint64_t bytes, At1VkBufferUsage usage,At1VkMemory memory=At1VkMemory_Device) {
+    auto desc=AT1_VK_BUFFER_DESCRIPTOR_INIT; desc.size=bytes; desc.usage=usage;desc.memory=memory;
+    const auto result=at1VkDeviceCreateBuffer(device,&desc); assert(result);
     return result;
 }
 
@@ -52,7 +52,7 @@ void quad(std::vector<scene::Vertex> &vertices, unsigned top, unsigned bottom, f
     for (auto i:{0,1,2,1,3,2}) vertices.push_back(corners[i]);
 }
 
-void exercise(At1HalDevice device, At1HalDevice queue, NearDepth near, bool perspective) {
+void exercise(At1VkDevice device, At1VkDevice queue, NearDepth near, bool perspective) {
     scene::Painter painter; assert(painter.init(device,near));
     scene::ImageMaterial back, front, subject, probe;
     const auto upload=[&](scene::ImageMaterial &material, const Color &color) {
@@ -60,8 +60,8 @@ void exercise(At1HalDevice device, At1HalDevice queue, NearDepth near, bool pers
     };
     upload(back,blue); upload(front,yellow); upload(probe,green);
     assert(subject.upload(painter.materials(),device,texels.size(),1,std::as_bytes(std::span(texels)),false));
-    const Target target(device,scene::Painter::color_format,At1HalTextureUsage_RenderAttachment|At1HalTextureUsage_CopySrc);
-    const Target depth(device,scene::Painter::depth_format,At1HalTextureUsage_RenderAttachment);
+    const Target target(device,scene::Painter::color_format,At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_CopySrc);
+    const Target depth(device,scene::Painter::depth_format,At1VkTextureUsage_DepthStencilAttachment);
     const auto z=[near](float near_small) { return near==NearDepth::small ? near_small : 1.f-near_small; };
     std::vector<scene::Vertex> vertices;
     quad(vertices,0,height,z(.75f));
@@ -73,9 +73,9 @@ void exercise(At1HalDevice device, At1HalDevice queue, NearDepth near, bool pers
         v.x *= v.w; v.y *= v.w; v.z *= v.w;
     }
     quad(vertices,4,height,z(.5f));
-    const auto vb=buffer(device,vertices.size()*sizeof(scene::Vertex),At1HalBufferUsage_Vertex|At1HalBufferUsage_CopyDst);
-    const auto rb=buffer(device,pitch*height,At1HalBufferUsage_CopyDst,At1HalMemory_Readback);
-    at1HalUploadBuffer(queue,vb,0,vertices.data(),vertices.size()*sizeof(scene::Vertex));
+    const auto vb=buffer(device,vertices.size()*sizeof(scene::Vertex),At1VkBufferUsage_Vertex|At1VkBufferUsage_CopyDst);
+    const auto rb=buffer(device,pitch*height,At1VkBufferUsage_CopyDst,At1VkMemory_Readback);
+    at1VkUploadBuffer(queue,vb,0,vertices.data(),vertices.size()*sizeof(scene::Vertex));
     const std::array<scene::Draw,2> seed{{{back.group(),0,6},{front.group(),6,6}}};
     const scene::Draw after{probe.group(),18,6};
 
@@ -90,9 +90,9 @@ void exercise(At1HalDevice device, At1HalDevice queue, NearDepth near, bool pers
         const std::array effect{one,two,after};
         const std::array<scene::ScenePass,2> passes{{
             {{target.view,depth.view},seed},
-            {{target.view,depth.view,At1HalLoadOp_Load},effect},
+            {{target.view,depth.view,At1VkLoadOp_Load},effect},
         }};
-        const auto encoder=at1HalBeginEncoding(device); assert(encoder);
+        const auto encoder=at1VkBeginEncoding(device); assert(encoder);
         assert(painter.encode_ordered(encoder,vb,vertices.size(),passes));
         if (refusal_control) {
             auto invalid=draw;
@@ -107,20 +107,20 @@ void exercise(At1HalDevice device, At1HalDevice queue, NearDepth near, bool pers
             assert(!painter.encode_ordered(encoder,vb,vertices.size(),late));
 
             invalid=draw;
-            const auto copy_only=buffer(device,vertices.size()*sizeof(scene::Vertex),At1HalBufferUsage_CopyDst);
+            const auto copy_only=buffer(device,vertices.size()*sizeof(scene::Vertex),At1VkBufferUsage_CopyDst);
             assert(!painter.encode_ordered(encoder,copy_only,vertices.size(),late));
-            at1HalBufferRelease(copy_only);
+            at1VkBufferRelease(copy_only);
         }
-        auto src=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT; src.texture=target.texture;
-        auto dst=AT1_HAL_TEXEL_COPY_BUFFER_INFO_INIT; dst.buffer=rb;
+        auto src=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT; src.texture=target.texture;
+        auto dst=AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT; dst.buffer=rb;
         dst.layout.bytesPerRow=pitch; dst.layout.rowsPerImage=height;
-        const At1HalExtent3D extent{width,height,1};
-        at1HalEncoderCopyTextureToBuffer(encoder,&src,&dst,&extent);
-        const auto commands=at1HalEncoderFinish(encoder); assert(commands);
-        const auto producing=at1HalSubmit(queue,1,&commands);
-        assert(producing && at1HalDevicePoll(device,true,&producing));
-        assert(at1HalBufferInvalidate(rb,0,pitch*height));
-        const auto *pixels=static_cast<const Color*>(at1HalBufferHostPointer(rb));
+        const At1VkExtent3D extent{width,height,1};
+        at1VkEncoderCopyTextureToBuffer(encoder,&src,&dst,&extent);
+        const auto commands=at1VkEncoderFinish(encoder); assert(commands);
+        const auto producing=at1VkSubmit(queue,1,&commands);
+        assert(producing && at1VkDevicePoll(device,true,&producing));
+        assert(at1VkBufferInvalidate(rb,0,pitch*height));
+        const auto *pixels=static_cast<const Color*>(at1VkBufferHostPointer(rb));
         assert(pixels);
         for (unsigned y=0;y<height;++y) for (unsigned x=0;x<width;++x) {
             const double screen_u=(x+.5)/width;
@@ -143,7 +143,7 @@ void exercise(At1HalDevice device, At1HalDevice queue, NearDepth near, bool pers
                 std::abort();
             }
         }
-        at1HalCommandBufferRelease(commands); at1HalEncoderRelease(encoder);
+        at1VkCommandBufferRelease(commands); at1VkEncoderRelease(encoder);
     };
 
     const std::array comparisons{
@@ -161,9 +161,9 @@ void exercise(At1HalDevice device, At1HalDevice queue, NearDepth near, bool pers
     for (const auto paint:{Paint::source_over,Paint::additive})
         run(paint,{{AlphaCompare::greater_equal,64},DepthWrite::enabled},0b1100,true);
     run(Paint::solid,{{AlphaCompare::greater,0}},0b1110,true,true);
-    at1HalBufferRelease(rb); at1HalBufferRelease(vb);
+    at1VkBufferRelease(rb); at1VkBufferRelease(vb);
 }
-void exercise_image_identity(At1HalDevice device) {
+void exercise_image_identity(At1VkDevice device) {
     namespace author=at1::effect_author;
     namespace source=at1::hse_source;
     scene::Painter painter;
@@ -201,26 +201,26 @@ void exercise_image_identity(At1HalDevice device) {
 } // namespace
 
 int main() {
-    const auto instance=at1HalCreateInstance(nullptr); assert(instance);
+    const auto instance=at1VkCreateInstance(nullptr); assert(instance);
 
-    At1HalDevice device{};
-    auto desc=AT1_HAL_DEVICE_DESCRIPTOR_INIT;
+    At1VkDevice device{};
+    auto desc=AT1_VK_DEVICE_DESCRIPTOR_INIT;
     std::atomic_uint errors{};
     desc.uncapturedErrorCallbackInfo.userdata1=&errors;
-    desc.uncapturedErrorCallbackInfo.callback=[](At1HalDevice ,At1HalErrorType,At1HalStringView v,void *p) {
+    desc.uncapturedErrorCallbackInfo.callback=[](At1VkDevice ,At1VkErrorType,At1VkStringView v,void *p) {
         ++*static_cast<std::atomic_uint*>(p); std::cerr.write(v.data,v.length)<<'\n';
     };
-    device = at1HalCreateDevice(instance,&desc);
+    device = at1VkCreateDevice(instance,&desc);
     assert(device);
-    auto info=AT1_HAL_DEVICE_INFO_INIT;
-    assert(at1HalDeviceGetInfo(device,&info)==At1HalStatus_Success);
+    auto info=AT1_VK_DEVICE_INFO_INIT;
+    assert(at1VkDeviceGetInfo(device,&info)==At1VkStatus_Success);
     std::cout<<"Vulkan: "<<std::string_view(info.device.data,info.device.length)<<std::endl;
     auto queue=device; assert(queue);
     for (const auto near:{NearDepth::small,NearDepth::large})
         for (const bool perspective:{false,true}) exercise(device,queue,near,perspective);
     exercise_image_identity(device);
-    at1HalDevicePoll(device,true,nullptr);
+    at1VkDevicePoll(device,true,nullptr);
     assert(!errors.load());
-     at1HalDeviceRelease(device);  at1HalInstanceRelease(instance);
+     at1VkDeviceRelease(device);  at1VkInstanceRelease(instance);
     std::cout<<"Native Painter: perspective-correct UV, all alpha comparisons, independent color/depth effects, both depth conventions, and legacy paint defaults\n";
 }

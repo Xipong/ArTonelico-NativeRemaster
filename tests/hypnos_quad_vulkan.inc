@@ -1,6 +1,6 @@
 // Bound by test_hypnos_quad_source.py; no GS renderer dependencies.
 #include "at1/vulkan_effect.hpp"
-#include <at1/hal.h>
+#include <at1/vulkan.h>
 #include <atomic>
 #include <functional>
 
@@ -10,46 +10,46 @@ using Pixel=at1::hse_source::Pixel;
 constexpr unsigned W=320,H=224,pitch=W*4;
 constexpr Pixel bg{120,160,200,255};
 
-void render_quads(At1HalDevice dev,At1HalDevice queue,std::span<const author::Group> groups,
+void render_quads(At1VkDevice dev,At1VkDevice queue,std::span<const author::Group> groups,
                   std::span<const std::uint8_t> reference) {
     const auto texture=[&](auto fmt,auto usage) {
-        auto d=AT1_HAL_TEXTURE_DESCRIPTOR_INIT;
+        auto d=AT1_VK_TEXTURE_DESCRIPTOR_INIT;
         d.size={W,H,1}; d.format=fmt; d.usage=usage;
-        auto image=at1HalDeviceCreateTexture(dev,&d); assert(image);
+        auto image=at1VkDeviceCreateTexture(dev,&d); assert(image);
         return image;
     };
-    const auto color=texture(gpu::Painter::color_format,At1HalTextureUsage_RenderAttachment|At1HalTextureUsage_CopySrc);
-    const auto depth=texture(gpu::Painter::depth_format,At1HalTextureUsage_RenderAttachment);
-    const auto cview=at1HalTextureCreateView(color,nullptr),zview=at1HalTextureCreateView(depth,nullptr);
+    const auto color=texture(gpu::Painter::color_format,At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_CopySrc);
+    const auto depth=texture(gpu::Painter::depth_format,At1VkTextureUsage_DepthStencilAttachment);
+    const auto cview=at1VkTextureAddRef(color),zview=at1VkTextureAddRef(depth);
     assert(cview && zview);
     const gpu::EffectTarget target{cview,zview,nullptr,W,H,65535};
-    const auto read=[&](const std::function<void(At1HalEncoder)> &draw,float z=0.f) {
-        auto d=AT1_HAL_BUFFER_DESCRIPTOR_INIT;
-        d.size=pitch*H; d.usage=At1HalBufferUsage_CopyDst;d.memory=At1HalMemory_Readback;
-        auto rb=at1HalDeviceCreateBuffer(dev,&d); assert(rb);
-        auto enc=at1HalBeginEncoding(dev); assert(enc);
-        auto ca=AT1_HAL_RENDER_PASS_COLOR_ATTACHMENT_INIT;
+    const auto read=[&](const std::function<void(At1VkEncoder)> &draw,float z=0.f) {
+        auto d=AT1_VK_BUFFER_DESCRIPTOR_INIT;
+        d.size=pitch*H; d.usage=At1VkBufferUsage_CopyDst;d.memory=At1VkMemory_Readback;
+        auto rb=at1VkDeviceCreateBuffer(dev,&d); assert(rb);
+        auto enc=at1VkBeginEncoding(dev); assert(enc);
+        auto ca=AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT;
         ca.view=cview; ca.clearValue={bg[0]/255.,bg[1]/255.,bg[2]/255.,1.};
-        ca.loadOp=At1HalLoadOp_Clear; ca.storeOp=At1HalStoreOp_Store;
-        auto da=AT1_HAL_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
-        da.view=zview; da.depthClearValue=z; da.depthLoadOp=At1HalLoadOp_Clear; da.depthStoreOp=At1HalStoreOp_Store;
-        auto pass=AT1_HAL_RENDER_PASS_DESCRIPTOR_INIT;
+        ca.loadOp=At1VkLoadOp_Clear; ca.storeOp=At1VkStoreOp_Store;
+        auto da=AT1_VK_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
+        da.view=zview; da.depthClearValue=z; da.depthLoadOp=At1VkLoadOp_Clear; da.depthStoreOp=At1VkStoreOp_Store;
+        auto pass=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;
         pass.colorAttachmentCount=1; pass.colorAttachments=&ca; pass.depthStencilAttachment=&da;
-        const auto clear=at1HalEncoderBeginRenderPass(enc,&pass); assert(clear);
-        at1HalRenderPassEnd(clear); at1HalRenderPassRelease(clear);
+        const auto clear=at1VkEncoderBeginRenderPass(enc,&pass); assert(clear);
+        at1VkRenderPassEnd(clear);
         draw(enc);
-        auto src=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT; src.texture=color;
-        auto dst=AT1_HAL_TEXEL_COPY_BUFFER_INFO_INIT; dst.buffer=rb; dst.layout.bytesPerRow=pitch;
-        const At1HalExtent3D bounds{W,H,1};
-        at1HalEncoderCopyTextureToBuffer(enc,&src,&dst,&bounds);
-        const auto cmd=at1HalEncoderFinish(enc); assert(cmd);
-        const auto producing=at1HalSubmit(queue,1,&cmd);
-        assert(producing && at1HalDevicePoll(dev,true,&producing));
-        assert(at1HalBufferInvalidate(rb,0,d.size));
-        const auto *map=static_cast<const Pixel*>(at1HalBufferHostPointer(rb)); assert(map);
+        auto src=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT; src.texture=color;
+        auto dst=AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT; dst.buffer=rb; dst.layout.bytesPerRow=pitch;
+        const At1VkExtent3D bounds{W,H,1};
+        at1VkEncoderCopyTextureToBuffer(enc,&src,&dst,&bounds);
+        const auto cmd=at1VkEncoderFinish(enc); assert(cmd);
+        const auto producing=at1VkSubmit(queue,1,&cmd);
+        assert(producing && at1VkDevicePoll(dev,true,&producing));
+        assert(at1VkBufferInvalidate(rb,0,d.size));
+        const auto *map=static_cast<const Pixel*>(at1VkBufferHostPointer(rb)); assert(map);
         std::vector<Pixel> pixels(map,map+W*H);
-        at1HalBufferRelease(rb);
-        at1HalCommandBufferRelease(cmd); at1HalEncoderRelease(enc);
+        at1VkBufferRelease(rb);
+        at1VkCommandBufferRelease(cmd); at1VkEncoderRelease(enc);
         return pixels;
     };
     gpu::EffectRenderer renderer; assert(renderer.init(dev,gpu::NearDepth::large));
@@ -140,25 +140,25 @@ void render_quads(At1HalDevice dev,At1HalDevice queue,std::span<const author::Gr
         prior_count=painted;
         std::cout<<"disk_5 quad "<<i<<": "<<compared<<" compared pixels, "<<painted<<" changed\n";
     }
-    at1HalTextureViewRelease(zview); at1HalTextureViewRelease(cview);
-    at1HalTextureRelease(depth); at1HalTextureRelease(color);
+    at1VkTextureRelease(zview); at1VkTextureRelease(cview);
+    at1VkTextureRelease(depth); at1VkTextureRelease(color);
 }
 
 void draw_offscreen(std::span<const author::Group> groups,std::span<const std::uint8_t> reference) {
-    const auto inst=at1HalCreateInstance(nullptr); assert(inst);
+    const auto inst=at1VkCreateInstance(nullptr); assert(inst);
 
-    At1HalDevice dev{};
+    At1VkDevice dev{};
     std::atomic_uint errors{};
-    auto desc=AT1_HAL_DEVICE_DESCRIPTOR_INIT;
+    auto desc=AT1_VK_DEVICE_DESCRIPTOR_INIT;
     desc.uncapturedErrorCallbackInfo.userdata1=&errors;
-    desc.uncapturedErrorCallbackInfo.callback=[](At1HalDevice ,At1HalErrorType,At1HalStringView msg,void *p) {
+    desc.uncapturedErrorCallbackInfo.callback=[](At1VkDevice ,At1VkErrorType,At1VkStringView msg,void *p) {
         ++*static_cast<std::atomic_uint*>(p); std::cerr.write(msg.data,msg.length)<<'\n';
     };
-    dev = at1HalCreateDevice(inst,&desc);
+    dev = at1VkCreateDevice(inst,&desc);
     assert(dev);
     const auto queue=dev; assert(queue);
     render_quads(dev,queue,groups,reference);
-    at1HalDevicePoll(dev,true,nullptr); assert(!errors);
-     at1HalDeviceRelease(dev);  at1HalInstanceRelease(inst);
+    at1VkDevicePoll(dev,true,nullptr); assert(!errors);
+     at1VkDeviceRelease(dev);  at1VkInstanceRelease(inst);
 }
 }

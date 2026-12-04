@@ -19,34 +19,23 @@ def win(path):
     return subprocess.check_output(['wslpath', '-w', str(path)], text=True).strip()
 
 
-def retail_transition_prefix(pak):
-    from test_native_adx_real_disc import subdirectory  # provides the checkout's tools path
-    from extract_native_audio_modules import PakReader, root_files, ELF_SHA256, ISO_BYTES, ISO_SHA256  # pyright: ignore[reportMissingImports]
+def retail_transition_prefix(game_data):
+    from retail_tracks import retail_tracks
 
-    reader = PakReader(pak)
-    try:
-        assert (reader.logical_bytes, reader.source_sha256) == (ISO_BYTES, ISO_SHA256)
-        root = root_files(reader)
-        boot, boot_size, directory = root['SLPS_256.04']
-        assert not directory and boot_size == 9974324
-        assert hashlib.sha256(reader.read(boot, boot_size)).hexdigest() == ELF_SHA256
-        sound = subdirectory(reader, root['SOUND'])
-        stream = subdirectory(reader, sound['STREAM'])
-        base, size, directory = stream['STREAM.AFS']
-        assert not directory and reader.read(base, 8) == b'AFS\0' + struct.pack('<I', 121)
-        offset, length = struct.unpack('<II', reader.read(base + 8 + RETAIL_TRANSITION_MEMBER * 8, 8))
-        assert 8 + 121 * 8 <= offset <= size and 40 <= length <= size - offset
-        header = reader.read(base + offset, 40)
+    track = retail_tracks(game_data)[RETAIL_TRANSITION_MEMBER]
+    length = track.stat().st_size
+    with track.open('rb') as stream:
+        header = stream.read(40)
         assert header[:2] == b'\x80\0' and header[4:8] == bytes([3, 18, 4, 2])
         assert struct.unpack_from('>I', header, 8)[0] == 48000 and header[16:20] == b'\x01\xf4\x04\0'
         start = struct.unpack_from('>H', header, 2)[0] + 4
         frames = 8192 + 3200
         assert struct.unpack_from('>I', header, 12)[0] >= frames
         count = (frames // 32) * 36
-        assert 40 <= start <= length - count and reader.read(base + offset + start - 6, 6) == b'(c)CRI'
-        return header[24:32] + reader.read(base + offset + start, count)
-    finally:
-        reader.close()
+        assert 40 <= start <= length - count
+        stream.seek(start - 6)
+        assert stream.read(6) == b'(c)CRI'
+        return header[24:32] + stream.read(count)
 
 
 @pytest.mark.parametrize('platform', ['linux', 'ubsan', 'windows'])
@@ -106,9 +95,9 @@ def test_audio_cpu(platform, consumer):
             cmd = [exe]
         if consumer == 'upstream':
             cmd += ['--upstream']
-        if consumer == 'stereo' and os.environ.get('AT1_DISC_PAK'):
+        if consumer == 'stereo' and os.environ.get('AT1_INSTALLED_TEST_DATA'):
             private_input = obj / 'stream-prefix.private'
-            prefix = retail_transition_prefix(Path(os.environ['AT1_DISC_PAK']))
+            prefix = retail_transition_prefix(Path(os.environ['AT1_INSTALLED_TEST_DATA']))
             private_input.write_bytes(prefix)
             receipt['retail_adx'] = {'member': RETAIL_TRANSITION_MEMBER, 'prefix_sha256': hashlib.sha256(prefix).hexdigest()}
             run(cmd + ['--retail-transition', win(private_input) if platform == 'windows' else private_input])

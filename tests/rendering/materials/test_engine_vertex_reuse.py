@@ -15,7 +15,7 @@ def test_native_effect_vertex_residency(tmp_path):
     if not sdk_root:
         pytest.skip('set AT1_LINUX_VULKAN_ROOT to the pinned Vulkan SDK for native Vulkan readback')
     sdk = Path(sdk_root).resolve()
-    library = (sdk / 'lib' / 'libat1_vulkan_hal.so').resolve(strict=True)
+    library = (sdk / 'lib' / 'libat1_vulkan.so').resolve(strict=True)
     binary = tmp_path / 'vertex-reuse'
     runtime = tmp_path / 'runtime'
     runtime.mkdir(mode=0o700)
@@ -25,7 +25,7 @@ def test_native_effect_vertex_residency(tmp_path):
         ROOT / 'tests/rendering/materials' / 'engine_vertex_reuse_vulkan.cpp', ENGINE / 'vulkan_effect.cpp', ENGINE / 'scene_renderer.cpp',
         ENGINE / 'vulkan_scene.cpp', ENGINE / 'material_pipeline.cpp', ENGINE / 'texture_resource_manager.cpp', ENGINE / 'effect_wave.cpp', ENGINE / 'hse_geometry.cpp',
         library, f'-Wl,-rpath,{library.parent}', '-pthread',
-        '-Wl,--wrap=at1HalBufferFlush,--wrap=at1HalDeviceCreateBuffer', '-o', binary,
+        '-Wl,--wrap=at1VkBufferFlush,--wrap=at1VkDeviceCreateBuffer', '-o', binary,
     ], check=True, timeout=90)
     subprocess.run([binary], check=True, timeout=60,
                    env={**os.environ, 'XDG_RUNTIME_DIR': str(runtime), 'XDG_CACHE_HOME': str(tmp_path / 'cache')})

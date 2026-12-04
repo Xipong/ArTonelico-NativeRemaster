@@ -27,9 +27,9 @@ import build_native_resources as p, edit_native_resources as edit, instrument_re
 root,elf,disc,reference,raw,runtime=map(Path,sys.argv[1:])
 refs=root/'refs';name='res/TIM/battle/AT_BATTLE.tm2';dest=refs/name;dest.parent.mkdir(parents=True);dest.write_bytes(reference.read_bytes())
 r=p.produce(elf,None,refs,root/'original.at1res',root/'original.json',root_name='fpack/battle.fp',includes=[name+'.lzr'],manifest_header=root/'original.hpp',native_disc=disc)
-reader=p._pak.PakReader(disc)
+reader=p.iso.IsoReader(disc)
 try:
- start,length,directory=p._iso.root_files(reader)['RPK.BIN'];fp=reader.read(start+r['root_sector']*2048,r['root_size'])
+ start,length,directory=p.iso.root_files(reader)['RPK.BIN'];fp=reader.read(start+r['root_sector']*2048,r['root_size'])
  (root/'original.fp').write_bytes(fp)
 finally:reader.close()
 b=bytearray(reference.read_bytes());picture=edit.inspect_tim2(b)['pictures'][0];at=picture['offset']+struct.unpack_from('<H',b,picture['offset']+12)[0];b[at]^=1

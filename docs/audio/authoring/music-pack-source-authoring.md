@@ -1,8 +1,7 @@
 # Author a WAV or FLAC music pack from the installed game
 
 Run these commands from the source checkout with Python 3. Point
-`--game-data` at the PLAYER's installed `game-data` directory. Older imports can
-use `--disc /path/to/disc.at1pak` in its place.
+`--game-data` at the PLAYER's installed `game-data` directory. To read the original disc, use `--disc /path/to/retail.iso`.
 
 ## Find a cue and its original timing
 
@@ -13,8 +12,7 @@ python3 tools/music_pack_source_index.py --game-data "/path/to/PLAYER/game-data"
 The report maps 121 original ADX filenames to the exact campaign stream member
 IDs, rates and frame counts. It includes loop points for 104 cues and the
 original 99-entry Music Hall mapping. It verifies the boot ELF and the original
-stream table. It reads the ADX headers and, with `--disc`, checks the CRCs of
-accessed AT1PAK blocks. It exports metadata only.
+stream table. It reads ADX headers from installed tracks or their original extents in the ISO. It exports metadata only.
 
 ## Prepare your replacements
 

@@ -144,8 +144,8 @@ int main() {
     // Native presentation must not alter the canonical source write rectangle.
     for (int x=0;x<640;++x) {
         at1::native_ui::Canvas canvas{x,0,17,14,{}};
-        const int first=at1::native_ui::target_x(canvas);
-        const int last=first+int(at1::native_ui::target_width(canvas));
+        const int first=canvas.x;
+        const int last=first+int(canvas.width);
         check(first==x && last==x+17);
     }
     std::cout << "{\"checks\":" << checks << ",\"game_launched\":false}\n";

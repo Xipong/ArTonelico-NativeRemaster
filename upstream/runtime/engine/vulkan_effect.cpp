@@ -18,12 +18,12 @@ using Rect = std::array<std::uint32_t,4>;
 // time. Numeric sprite channels are sampled separately from these resources.
 struct EffectRenderer::Resources {
     std::weak_ptr<const void> owner_;
-    At1HalBuffer vertices_{};
+    At1VkBuffer vertices_{};
     std::uint64_t vertex_offset_{},resource_content_key_{};
     std::uint32_t vertex_count_{};
     bool writes_scene_depth_{},supports_paired_depth_{},main_scene_load_only_{};
     EffectTarget scene_{};
-    At1HalDescriptorSet scene_sample_{};
+    At1VkDescriptorSet scene_sample_{};
     std::vector<EffectPlan::Sprite> sprites_;
     std::vector<EffectPlan::Batch> batches_;
     std::vector<ScenePass> passes_;
@@ -31,22 +31,22 @@ struct EffectRenderer::Resources {
 };
 
 struct EffectRenderer::Storage {
-    Storage(At1HalDevice device) : geometry(device) {}
+    Storage(At1VkDevice device) : geometry(device) {}
     Painter painter;
-    At1HalDevice device{};
+    At1VkDevice device{};
     NearDepth depth{};
     std::unique_ptr<TextureResourceManager> textures;
     mutable SceneRenderer geometry;
     std::map<SpriteKey,EffectVisualState> visual_states;
     std::map<std::uint64_t,std::vector<ResourceEvent>> resource_events;
     std::uint64_t visual_epoch{};
-    mutable At1HalTextureView sampled_scene{};
-    mutable At1HalDescriptorSet sampled_material{};
+    mutable At1VkTexture sampled_scene{};
+    mutable At1VkDescriptorSet sampled_material{};
     ~Storage() {
-        if(sampled_material)at1HalDescriptorSetRelease(sampled_material);
-        if(sampled_scene)at1HalTextureViewRelease(sampled_scene);
+        if(sampled_material)at1VkDescriptorSetRelease(sampled_material);
+        if(sampled_scene)at1VkTextureRelease(sampled_scene);
     }
-    At1HalLimits limits=AT1_HAL_LIMITS_INIT;
+    At1VkLimits limits=AT1_VK_LIMITS_INIT;
 
     bool own_images(std::span<const Image> images, hse_source::Opacity opacity,
                     std::span<EffectImage> bindings, std::span<std::shared_ptr<ImageMaterial>> owned) {
@@ -73,20 +73,20 @@ const EffectRenderer::Resources *EffectRenderer::Recording::resources_at(std::in
 EffectRenderer::Resources::~Resources() {
     for (const auto &p:passes_) {
         for (const auto &d:p.draws) {
-            at1HalDescriptorSetRelease(d.material);
-            if (d.backdrop) at1HalDescriptorSetRelease(d.backdrop);
+            at1VkDescriptorSetRelease(d.material);
+            if (d.backdrop) at1VkDescriptorSetRelease(d.backdrop);
         }
-        at1HalTextureViewRelease(p.target.depth);
-        at1HalTextureViewRelease(p.target.color);
+        at1VkTextureRelease(p.target.depth);
+        at1VkTextureRelease(p.target.color);
     }
-    if (vertices_) at1HalBufferRelease(vertices_);
+    if (vertices_) at1VkBufferRelease(vertices_);
 }
 
-bool EffectRenderer::init(At1HalDevice device,NearDepth depth) {
+bool EffectRenderer::init(At1VkDevice device,NearDepth depth) {
     if (!device) return false;
     if (storage_ && storage_->device==device && storage_->depth==depth) return true;
     auto next=std::make_shared<Storage>(device);
-    if (at1HalDeviceGetLimits(device,&next->limits)!=At1HalStatus_Success) return false;
+    if (at1VkDeviceGetLimits(device,&next->limits)!=At1VkStatus_Success) return false;
     if (!next->painter.init(device,depth)) return false;
     next->textures=std::make_unique<TextureResourceManager>(next->painter.materials(),device);
     if (!next->textures->ready()) return false;
@@ -98,7 +98,7 @@ bool EffectRenderer::init(At1HalDevice device,NearDepth depth) {
 
 void EffectRenderer::reset() { storage_.reset(); }
 
-At1HalBuffer EffectRenderer::upload_geometry(std::vector<Vertex> &vertices,std::uint64_t &offset) const {
+At1VkBuffer EffectRenderer::upload_geometry(std::vector<Vertex> &vertices,std::uint64_t &offset) const {
     return storage_ ? storage_->geometry.upload(vertices,storage_->limits.maxBufferSize,offset) : nullptr;
 }
 
@@ -150,8 +150,8 @@ std::unique_ptr<EffectRenderer::Recording> EffectRenderer::prepare(const Group &
 
     std::array<EffectSnapshot,TextureResourceManager::max_surfaces+1> snapshots{};
     struct Bindings {
-        std::array<At1HalDescriptorSet,TextureResourceManager::max_surfaces+1> source{};
-        ~Bindings() { for (const auto group:source) if (group) at1HalDescriptorSetRelease(group); }
+        std::array<At1VkDescriptorSet,TextureResourceManager::max_surfaces+1> source{};
+        ~Bindings() { for (const auto group:source) if (group) at1VkDescriptorSetRelease(group); }
     } bindings;
     for (std::size_t i=0;i<snapshot_sizes.size();++i) {
         if (!snapshot_sizes[i].width) continue;
@@ -218,19 +218,19 @@ std::unique_ptr<EffectRenderer::Recording> EffectRenderer::prepare(const Group &
         const auto &pass=batch.target;
         const bool scene_depth=pass.depth==scene.depth;
         out->main_scene_load_only_ &= scene_depth && pass.color==scene.color &&
-            pass.load==At1HalLoadOp_Load && batch.sampled_views.empty();
-        if(scene_depth && batch.target.load==At1HalLoadOp_Clear) out->writes_scene_depth_=true;
-        at1HalTextureViewAddRef(batch.target.color);
-        at1HalTextureViewAddRef(batch.target.depth);
+            pass.load==At1VkLoadOp_Load;
+        if(scene_depth && batch.target.load==At1VkLoadOp_Clear) out->writes_scene_depth_=true;
+        at1VkTextureAddRef(batch.target.color);
+        at1VkTextureAddRef(batch.target.depth);
         for (const auto &d:batch.draws) {
             if (scene_depth) {
                 out->writes_scene_depth_ |= d.policy.writes_depth(d.paint);
                 out->supports_paired_depth_ &= d.paint==Paint::source_over;
             }
-            at1HalDescriptorSetAddRef(d.material);
-            if (d.backdrop) at1HalDescriptorSetAddRef(d.backdrop);
+            at1VkDescriptorSetAddRef(d.material);
+            if (d.backdrop) at1VkDescriptorSetAddRef(d.backdrop);
         }
-        out->passes_.push_back({pass,batch.draws,batch.sampled_views});
+        out->passes_.push_back({pass,batch.draws});
     }
     if (!s.painter.valid_passes({.vertices=out->vertices_,.vertex_offset=out->vertex_offset_},
                                out->vertex_count_,out->passes_)) return {};
@@ -302,8 +302,8 @@ std::unique_ptr<EffectRenderer::Recording> EffectRenderer::prepare(const Group &
     return recording;
 }
 
-bool EffectRenderer::record(At1HalEncoder encoder,const Recording &recording,At1HalTextureView exact_depth,
-                            At1HalRenderPass scene_pass) const {
+bool EffectRenderer::record(At1VkEncoder encoder,const Recording &recording,At1VkTexture exact_depth,
+                            At1VkRenderPass scene_pass) const {
     const auto &resource=*recording.source_;
     if (!storage_ || !encoder || resource.owner_.lock().get()!=storage_.get() ||
         (exact_depth && !resource.supports_paired_depth_) ||
@@ -314,8 +314,8 @@ bool EffectRenderer::record(At1HalEncoder encoder,const Recording &recording,At1
     return storage_->painter.encode_recordings(encoder,std::span(&view,1),resource.scene_.depth,exact_depth,scene_pass);
 }
 
-bool EffectRenderer::record_at(At1HalEncoder encoder,const Recording &recording,std::int64_t game_time_ns,
-                                EffectTarget output,At1HalTextureView exact_depth,At1HalRenderPass scene_pass) const {
+bool EffectRenderer::record_at(At1VkEncoder encoder,const Recording &recording,std::int64_t game_time_ns,
+                                EffectTarget output,At1VkTexture exact_depth,At1VkRenderPass scene_pass) const {
     if (!encoder || game_time_ns<0) return false;
     const auto selected=recording.resources_at(game_time_ns);
     if(!selected) {
@@ -330,14 +330,14 @@ bool EffectRenderer::record_at(At1HalEncoder encoder,const Recording &recording,
     if(!owner || !output.color || !output.depth || output.width!=resource.scene_.width ||
        output.height!=resource.scene_.height || output.depth_max!=resource.scene_.depth_max ||
        output.x_scale!=resource.scene_.x_scale)return false;
-    At1HalDescriptorSet scene_material{};
+    At1VkDescriptorSet scene_material{};
     if(resource.scene_sample_ && output.color!=resource.scene_.color) {
         if(owner->sampled_scene!=output.color) {
             const auto material=owner->painter.create_material(owner->device,output.color,false);
             if(!material)return false;
-            if(owner->sampled_material)at1HalDescriptorSetRelease(owner->sampled_material);
-            if(owner->sampled_scene)at1HalTextureViewRelease(owner->sampled_scene);
-            owner->sampled_material=material;owner->sampled_scene=output.color;at1HalTextureViewAddRef(output.color);
+            if(owner->sampled_material)at1VkDescriptorSetRelease(owner->sampled_material);
+            if(owner->sampled_scene)at1VkTextureRelease(owner->sampled_scene);
+            owner->sampled_material=material;owner->sampled_scene=output.color;at1VkTextureAddRef(output.color);
         }
         scene_material=owner->sampled_material;
     }
@@ -375,8 +375,8 @@ bool EffectRenderer::record_at(At1HalEncoder encoder,const Recording &recording,
     return owner->painter.encode_recordings(encoder,std::span(&view,1),output.depth,exact_depth,scene_pass);
 }
 
-bool EffectRenderer::record_batch(At1HalEncoder encoder,std::span<const Recording *const> ordered,
-                                  At1HalTextureView exact_depth,At1HalRenderPass scene_pass) const {
+bool EffectRenderer::record_batch(At1VkEncoder encoder,std::span<const Recording *const> ordered,
+                                  At1VkTexture exact_depth,At1VkRenderPass scene_pass) const {
     if (!storage_ || !encoder || ordered.empty() || ordered.size()>max_recordings) return false;
     std::array<Painter::RecordingView,max_recordings> views;
     const auto scene_depth=ordered.front() ? ordered.front()->source_->scene_.depth : nullptr;
@@ -394,7 +394,7 @@ bool EffectRenderer::record_batch(At1HalEncoder encoder,std::span<const Recordin
     return storage_->painter.encode_recordings(encoder,std::span(views).first(ordered.size()),scene_depth,exact_depth,scene_pass);
 }
 
-bool EffectRenderer::record(At1HalEncoder encoder,const Group &source,EffectTarget scene,
+bool EffectRenderer::record(At1VkEncoder encoder,const Group &source,EffectTarget scene,
         hse_source::Opacity opacity,hse_geometry::Trig trig) {
     if (!encoder) return false;
     const auto recording=prepare(source,scene,opacity,trig);

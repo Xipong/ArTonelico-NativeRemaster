@@ -78,32 +78,10 @@ struct Row {
         if (i==current.number.size) return delimiter_x();
         return maximum.x+int((i-current.number.size-1)*9)*current.step;
     }
-    // The sign packet is emitted before the percentage digits, although it
-    // reads after the value. The renderer checks stock order independently.
-    unsigned storage_position(unsigned i) const {
-        return kind==Kind::burst ? (i==0 ? current.number.size : i-1) : i;
-    }
-};
-// The original list owner submits a complete numeric group before the stock
-// formatter or sprite writer runs. The native row and its immutable resource
-// owner survive the ordered UI transport. No address in this
-// command points into guest RAM, scratchpad, or a generated GIF packet.
-struct Sprite {
-    std::uint64_t uv0{}, xyz0{}, uv1{}, xyz1{};
-};
-struct Run {
-    std::uint64_t tex0{}, rgbaq{};
-    std::array<Sprite,max_digits> sprites{};
-    unsigned count{};
-    // Numeric runs set ALPHA_1=0x44, then emit a PRIM/TEX0/RGBAQ header and a
-    // separate UV/XYZ tag. A sign has one original 80-byte sprite tag. The
-    // renderer retires these distinct state transitions after accepting ink.
-    bool numeric{};
 };
 struct Draw {
     Row row;
-    std::array<Run,3> runs{}; // current, slash, maximum; or percent, value
-    unsigned run_count{};
+    std::uint32_t tint{};
     hud_source::TextureSource texture{};
     std::uint64_t frame{}, epoch{};
     bool wide{};
@@ -152,6 +130,35 @@ inline std::optional<Row> percentage(Field value, PercentAnchor placement = {}) 
     if (row.width()>max_width || value.y>16*(448-int(row.height()))) return {};
     if (row.end_x()>16*640 && !percent_origin(row)) return {};
     return row;
+}
+
+inline bool valid(const Draw &draw) {
+    const auto &row=draw.row;
+    const auto field=[](const Field &f) {
+        return valid(f) && f.step==16 && !(f.x&15) && !(f.y&15) &&
+            std::all_of(f.number.chars.begin(),f.number.chars.begin()+f.number.size,
+                        [](char c){return c>='0' && c<='9';});
+    };
+    if (!draw.frame || !draw.epoch || !field(row.current) ||
+        (row.kind!=Kind::stats && row.kind!=Kind::burst)) return false;
+    const auto &atlas=draw.texture;
+    if (atlas.surface ||
+        atlas.image!=ps2::scene_source::ImageSource{texture_descriptor,0,0} ||
+        atlas.palette.image.object!=texture_descriptor || atlas.palette.image.part!=1 ||
+        atlas.palette.first || atlas.palette.count!=256 ||
+        atlas.palette.order!=ps2::scene_source::PaletteSource::Order::index8) return false;
+    const bool burst=row.kind==Kind::burst;
+    const bool dock=draw.wide && draw.party.invocation &&
+        draw.party.frame==draw.frame && draw.party.epoch==draw.epoch &&
+        row.placement.frame==draw.frame && row.placement.epoch==draw.epoch;
+    if (burst ? (!percentage(row.current,dock ? row.placement : PercentAnchor{}) ||
+        row.maximum.number.size) :
+        (!field(row.maximum) || !pair(row.current,row.maximum))) return false;
+    const auto tex0=atlas.tex0;
+    const auto psm=unsigned(tex0>>20)&63u;
+    const auto alpha=draw.tint>>24;
+    return (psm==0x13 || psm==0x1b) && ((tex0>>26)&15u)==8 && ((tex0>>30)&15u)==7 &&
+        ((tex0>>34)&7u)==1 && !((tex0>>51)&1023u) && (tex0>>61)<=1 && alpha && alpha<=128;
 }
 
 // Compose the semantic string before drawing. In the one-cell overlap

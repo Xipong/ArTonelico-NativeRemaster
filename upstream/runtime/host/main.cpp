@@ -29,9 +29,7 @@ namespace ps2::renderer::at1_fmv {void prepare_subtitle_source() noexcept;}
 
 #include "big_stack_thread.hpp"
 #include "window.hpp"
-#ifdef PS2_GPU
 #include "../runtime/src/render/gpu/gpu.hpp"
-#endif
 #ifdef PS2_PROFILE
 #include "profile.hpp"
 #endif
@@ -45,7 +43,6 @@ namespace ps2::renderer::at1_fmv {void prepare_subtitle_source() noexcept;}
 #include <cstring>
 #include <ctime>
 #include <filesystem>
-#include <fstream>
 #include <future>
 #include <optional>
 #include <string>
@@ -89,23 +86,6 @@ void register_generated_vu0();
 
 namespace {
 
-// The game folder port.sh made (games/<name>): --game-dir when given, else the first of the program's folder, its parent and the
-// disc image's folder that holds vu0/ or entries.txt. Empty when none does. The log starts before the arguments are read in full
-// and needs the answer too, so this is one function used in both places.
-std::filesystem::path find_game_dir(const std::string &program_location, const std::string &disc_path, const std::string &explicit_dir) {
-    std::error_code error;
-    if (!explicit_dir.empty()) return std::filesystem::absolute(ps2::os::path(explicit_dir), error);
-    const std::filesystem::path program_file = std::filesystem::absolute(ps2::os::path(program_location), error);
-    std::vector<std::filesystem::path> places{program_file.parent_path(), program_file.parent_path().parent_path()};
-    if (!disc_path.empty()) {
-        const std::filesystem::path disc = std::filesystem::absolute(ps2::os::path(disc_path), error);
-        if (!error) places.push_back(disc.parent_path());
-    }
-    for (const auto &place : places)
-        if (std::filesystem::is_directory(place / "vu0", error) || std::filesystem::is_regular_file(place / "entries.txt", error)) return place;
-    return {};
-}
-
 // --language: a two-letter code or the console's own number (1 to 7); 0 for anything else
 unsigned language_number(const std::string &text) {
     static const char *const kCodes[] = {"ja", "en", "fr", "es", "de", "it", "nl", "pt"};
@@ -115,28 +95,16 @@ unsigned language_number(const std::string &text) {
     return n >= 1 && n <= 7 ? n : 0;
 }
 
-// The disc's serial from the name of its boot program (SCES_536.88 -> SCES-53688), or "" when the name is not one.
-std::string disc_serial(const std::string &path) {
-    std::string name = path.substr(path.find_last_of("/\\:") + 1);
-    name = name.substr(0, name.find(';'));
-    if (name.size() != 11 || name[4] != '_' || name[8] != '.') return {};
-    for (int i : {0, 1, 2, 3})
-        if (name[i] < 'A' || name[i] > 'Z') return {};
-    for (int i : {5, 6, 7, 9, 10})
-        if (name[i] < '0' || name[i] > '9') return {};
-    return name.substr(0, 4) + "-" + name.substr(5, 3) + name.substr(9, 2);
-}
-
 int usage() {
     std::fprintf(stderr,
                  "audio outputs: ArTonelico.exe --list-audio-devices\n"
                  "pack check: ArTonelico.exe --check-music-pack[-deep] manifest.txt\n"
-                 "usage: ps2run boot.elf [--arg text]... [--frames n] [--ntsc] [--misses file]\n"
-                 "              [--disc disc.at1layout] [--memcard card.ps2] [--pal | --ntsc] [--trace-syscalls] [--trace-io] [--trace-threads]\n"
+                 "usage: ps2run GAME_DATA_DIR [--arg text]... [--frames n] [--ntsc] [--misses file]\n"
+                 "              [--memcard card.ps2] [--pal | --ntsc] [--trace-syscalls] [--trace-io] [--trace-threads]\n"
                  "              [--trace-iop] [--trace-iop-hle] [--frames-dir dir] [--frame-every n] [--frame-at n]...\n"
                  "              [--press frame:button[+button][:frames]]... [--window] [--fullscreen]\n"
-                 "              [--save-state frame:file] [--load-state file|newest] [--quick-dir dir] [--widescreen] [--skip-title-opening]\n"
-                 "              [--record file] [--no-record] [--replay file [--replay-continue]] [--rtc seconds] [--game-dir dir]\n");
+                 "              [--save-state frame:file] [--load-state file|newest] [--widescreen] [--skip-title-opening]\n"
+                 "              [--record file] [--no-record] [--replay file [--replay-continue]] [--rtc seconds] [--user-data dir]\n");
     return 2;
 }
 
@@ -152,7 +120,7 @@ bool has_std_handle(DWORD which) {
 }
 
 void connect_stream(std::FILE *stream, DWORD which, bool console) {
-    // the C stream (printf, std::cerr) and the Windows handle (code that writes to it directly, like the HAL backend) both move
+    // the C stream (printf, std::cerr) and the Windows handle (code that writes to it directly, like the Vulkan backend) both move
     const char *target = console ? "CONOUT$" : "NUL";
     if (!std::freopen(target, "wb", stream)) std::freopen("NUL", "wb", stream);
     const wchar_t *wide_target = console ? L"CONOUT$" : L"NUL";
@@ -178,7 +146,7 @@ void connect_output() {
 #endif
 
 // While a window is open the runner's log (stderr) is kept in two more places: in memory (the last lines go into an F9 report) and
-// in a file, logs\ps2run_<date>_<time>.log next to the memory card (the newest 10 are kept). A program started by a double-click or a
+// in a file, logs\ps2run_<date>_<time>.log in the user data directory (the newest 10 are kept). A program started by a double-click or a
 // shortcut has no console, so without the file nobody could read what it said before it crashed. The log still reaches the
 // original stderr (the console, a pipe, a file the parent passed, or nothing) as before and in the same order: stderr is pointed at
 // a pipe, and a thread passes what comes out of it on.
@@ -186,41 +154,32 @@ class LogTee {
 public:
     ~LogTee() { stop(); }
 
-    // The log goes into `folder`; if no file can be made there (a folder that cannot be created or written), into a folder of the
-    // system's temporary files instead, and the first lines say so. The pipe and the thread start either way.
     bool start(const std::filesystem::path &folder) {
         if (active_) return true;
         std::error_code error;
-        std::filesystem::path place = folder;
-        for (int attempt = 0; attempt < 2 && !file_; ++attempt) {
-            if (attempt) {
-                place = std::filesystem::temp_directory_path(error) / "ps2run-logs";
-                if (error) break;
-            }
-            std::filesystem::create_directories(place, error);
-            std::vector<std::filesystem::path> old;
-            for (std::filesystem::directory_iterator it(place, error), end; !error && it != end; it.increment(error)) {
-                const std::string name = ps2::os::utf8(it->path().filename());
-                if (name.rfind("ps2run_", 0) == 0 && name.size() > 4 && name.compare(name.size() - 4, 4, ".log") == 0) old.push_back(it->path());
-            }
-            std::sort(old.begin(), old.end());
-            for (std::size_t i = 0; i + 9 < old.size(); ++i) std::filesystem::remove(old[i], error);
-            const std::time_t t = std::time(nullptr);
-            std::tm local{};
-#ifdef _WIN32
-            localtime_s(&local, &t);
-#else
-            localtime_r(&t, &local);
-#endif
-            char stamp[32];
-            std::strftime(stamp, sizeof stamp, "%Y-%m-%d_%H-%M-%S", &local);
-            // two runs that start in the same second must not share a file
-            std::filesystem::path file = place / (std::string("ps2run_") + stamp + ".log");
-            for (int n = 2; std::filesystem::exists(file, error) && n < 100; ++n) file = place / (std::string("ps2run_") + stamp + "_" + std::to_string(n) + ".log");
-            path_ = ps2::os::utf8(file);
-            // "ab": every write goes to the end of the file, so a line written beside the copy thread (write_direct) is never written over
-            file_ = ps2::os::open(path_, "ab");
+        std::filesystem::create_directories(folder, error);
+        std::vector<std::filesystem::path> old;
+        for (std::filesystem::directory_iterator it(folder, error), end; !error && it != end; it.increment(error)) {
+            const std::string name = ps2::os::utf8(it->path().filename());
+            if (name.rfind("ps2run_", 0) == 0 && name.size() > 4 && name.compare(name.size() - 4, 4, ".log") == 0) old.push_back(it->path());
         }
+        std::sort(old.begin(), old.end());
+        for (std::size_t i = 0; i + 9 < old.size(); ++i) std::filesystem::remove(old[i], error);
+        const std::time_t t = std::time(nullptr);
+        std::tm local{};
+#ifdef _WIN32
+        localtime_s(&local, &t);
+#else
+        localtime_r(&t, &local);
+#endif
+        char stamp[32];
+        std::strftime(stamp, sizeof stamp, "%Y-%m-%d_%H-%M-%S", &local);
+        // two runs that start in the same second must not share a file
+        std::filesystem::path file = folder / (std::string("ps2run_") + stamp + ".log");
+        for (int n = 2; std::filesystem::exists(file, error) && n < 100; ++n) file = folder / (std::string("ps2run_") + stamp + "_" + std::to_string(n) + ".log");
+        path_ = ps2::os::utf8(file);
+        // "ab": every write goes to the end of the file, so a line written beside the copy thread (write_direct) is never written over
+        file_ = ps2::os::open(path_, "ab");
         int fds[2];
 #ifdef _WIN32
         // The descriptor the stderr stream really writes to. It is 2 when the parent passed a stderr, but not when the program
@@ -238,7 +197,7 @@ public:
         if (saved_ < 0) saved_ = _open("NUL", _O_WRONLY | _O_BINARY);
         if (_dup2(fds[1], err_fd_) != 0) return false;
         _setmode(err_fd_, _O_BINARY);
-        SetStdHandle(STD_ERROR_HANDLE, reinterpret_cast<HANDLE>(_get_osfhandle(err_fd_)));  // code that writes to the handle (the HAL backend) too
+        SetStdHandle(STD_ERROR_HANDLE, reinterpret_cast<HANDLE>(_get_osfhandle(err_fd_)));  // code that writes to the handle (the Vulkan backend) too
 #else
         if (pipe(fds) != 0) return false;
         saved_ = dup(2);
@@ -249,8 +208,7 @@ public:
         write_fd_ = fds[1];
         active_ = true;
         thread_ = std::thread([this] { pump(); });
-        if (!file_) std::fprintf(stderr, "[log] no log file could be made in %s or in the temporary folder: this log is not written to disk\n", ps2::os::utf8(folder).c_str());
-        else if (place != folder) std::fprintf(stderr, "[log] %s cannot be written to; this log is written to %s instead\n", ps2::os::utf8(folder).c_str(), path_.c_str());
+        if (!file_) std::fprintf(stderr, "[log] cannot write to %s\n", ps2::os::utf8(folder).c_str());
         else std::fprintf(stderr, "[log] this log is also written to %s\n", path_.c_str());
         return true;
     }
@@ -589,9 +547,7 @@ static int run_threads_headless(const std::function<int()> &emulate) {
     if (!pictures.empty())
         while (ps2::render_pending(false, save, nullptr, 8.0) != ps2::Rendered::idle) {}
     ps2::report_render_statistics();
-#ifdef PS2_GPU
     ps2::renderer::gpu::shutdown();
-#endif
     ps2::tail_trace::finish_events(stderr);
     std::fflush(nullptr);
     std::_Exit(result);
@@ -633,35 +589,7 @@ static int run_game(int argc, char **argv) {
         return ps2::iop::native_music::inspect_game_lossless_pack(ps2::os::path(argv[2]), std::cout, std::string_view(argv[1]) == "--check-music-pack-deep");
     }
     if (argc < 2 || argv[1][0] == '-') return usage();
-    const std::string program = argv[1];
-    // The log copy starts before anything else that can fail (the arguments, the window, the translation set-up, the disc), so
-    // whatever ends the run later leaves a log file behind: the app points a player at it ("Logs are not being created", public
-    // issue 42). Only the arguments that say where it goes are read here; main reads them all again below.
-    {
-        // PS2_LOG_COPY=1 (a test aid): a headless run keeps the log copy too, so the log file can be tested without a window
-        bool window_run = ps2::os::env("PS2_LOG_COPY") == "1";
-        std::string early_disc, early_game_dir;
-        for (int i = 2; i < argc; ++i) {
-            const std::string a = argv[i];
-            if (a == "--window" || a == "--fullscreen") window_run = true;
-            else if (a == "--memcard" && i + 1 < argc) ps2::g_options.memcard_path = argv[++i];
-            else if (a == "--quick-dir" && i + 1 < argc) ps2::g_options.quick_dir = argv[++i];
-            else if (a == "--disc" && i + 1 < argc) early_disc = argv[++i];
-            else if (a == "--game-dir" && i + 1 < argc) early_game_dir = argv[++i];
-        }
-        ps2::g_options.program_path = program;
-        // The log goes where quick saves go, so the game folder must already be known.
-        ps2::g_options.game_dir = ps2::os::utf8(find_game_dir(program, early_disc, early_game_dir).lexically_normal());
-        // PS2_NO_LOG_COPY=1 leaves the log alone (no memory copy, no file): the way back if the pipe is ever in the way
-        if (window_run && ps2::os::env("PS2_NO_LOG_COPY").empty() && g_log.start(ps2::os::path(ps2::quick_folder("logs")))) {
-            ps2::terminal_log::preserve = [](const char *line, std::size_t n) { g_log.flush_or_write(300,line,n); };
-            ps2::g_options.recent_log = [](std::size_t lines) { return g_log.tail(lines); };
-            ps2::g_options.first_log = [](std::size_t lines) { return g_log.head(lines); };
-            ps2::g_options.on_exit = [] { g_log.stop(); };
-            std::atexit([] { g_log.stop(); });  // the window run that returns from main
-        }
-    }
-    ps2::crash::test_here("main");
+    const auto install_dir = ps2::os::path(argv[1]);
 #ifdef _WIN32
     SetConsoleCtrlHandler(on_console_event, TRUE);
 #endif
@@ -670,9 +598,9 @@ static int run_game(int argc, char **argv) {
 #else
     std::atexit([] { ps2::flush_memory_card(); });
 #endif
-    std::vector<std::string> args{argv[1]};
+    std::vector<std::string> args{ps2::host::game_program};
     [[maybe_unused]] bool window = false, fullscreen = false;
-    std::string load_path, given_game_dir;
+    std::string load_path, user_dir = ".";
     bool no_record = false, skip_title_opening = false;
     for (int i = 0; i < argc; ++i) {
         const std::string a = argv[i];
@@ -691,17 +619,12 @@ static int run_game(int argc, char **argv) {
         else if (a == "--widescreen") ps2::g_options.widescreen = true;
         else if (a == "--skip-title-opening") skip_title_opening = true;
         else if (a == "--language" && i + 1 < argc) {
-            // the language the console is set to, which multi-language discs (Urban Reign PAL: en fr de es it) show their text in
             ps2::g_options.language = language_number(argv[++i]);
             if (!ps2::g_options.language) return usage();
         }
         else if (a == "--trace-io") ps2::g_options.trace_io = true;
         else if (a == "--trace-threads") ps2::g_options.trace_threads = true;
-        else if (a == "--disc" && i + 1 < argc) {
-            ps2::g_options.disc_path = argv[++i];
-            if (ps2::g_options.disc_path.empty()) return usage();
-        }
-        else if (a == "--game-dir" && i + 1 < argc) given_game_dir = argv[++i];
+        else if (a == "--user-data" && i + 1 < argc) user_dir = argv[++i];
         else if (a == "--memcard" && i + 1 < argc) ps2::g_options.memcard_path = argv[++i];
         else if (a == "--trace-iop") ps2::g_options.trace_iop_modules = true;
         else if (a == "--trace-iop-hle") ps2::g_options.trace_iop_hle = true;
@@ -733,7 +656,6 @@ static int run_game(int argc, char **argv) {
         else if (a == "--replay" && i + 1 < argc) ps2::g_options.replay_path = argv[++i];
         else if (a == "--replay-continue") ps2::g_options.replay_continue = true;
         else if (a == "--rtc" && i + 1 < argc) ps2::g_options.rtc_epoch = std::strtoull(argv[++i], nullptr, 10);
-        else if (a == "--quick-dir" && i + 1 < argc) ps2::g_options.quick_dir = argv[++i];
         else return usage();
     }
     std::sort(ps2::g_options.frame_capture_frames.begin(), ps2::g_options.frame_capture_frames.end());
@@ -741,57 +663,46 @@ static int run_game(int argc, char **argv) {
         std::unique(ps2::g_options.frame_capture_frames.begin(), ps2::g_options.frame_capture_frames.end()),
         ps2::g_options.frame_capture_frames.end());
 
-    boot_mark("mount-begin");
-    std::string why;
-    if (!ps2::host::prepare_direct_disc(program, ps2::g_options.disc_path, args[0], why)) {
-        std::fprintf(stderr, "[game-data] %s\n", why.c_str());
+    std::error_code error;
+    const auto data_dir = std::filesystem::absolute(ps2::os::path(user_dir), error).lexically_normal();
+    if (error || !std::filesystem::is_directory(data_dir, error)) {
+        std::fprintf(stderr, "[user-data] not a directory: %s\n", user_dir.c_str());
         return 1;
     }
-    ps2::g_options.program_path = program;
-
-    boot_mark("mount-ready");
-    // Verify optional subtitle sources against the held mount before the first EE dispatch.
-    ps2::renderer::at1_fmv::prepare_subtitle_source();
-    // The image can be on another drive, and a portable runner need not be in the build tree. --game-dir names the folder
-    // port.sh made independently of both paths. Otherwise keep looking around the ELF, then beside the image, as before.
-    std::error_code error;
-    const std::filesystem::path program_file = std::filesystem::absolute(ps2::os::path(program), error);
-    std::filesystem::path game_dir;
-    if (!given_game_dir.empty()) {
-        game_dir = std::filesystem::absolute(ps2::os::path(given_game_dir), error);
-        if (error || !std::filesystem::is_directory(game_dir, error)) {
-            std::fprintf(stderr, "[game] not a directory: %s\n", given_game_dir.c_str());
-            return 1;
-        }
-    } else {
-        game_dir = find_game_dir(program, ps2::g_options.disc_path, {});
+    ps2::g_options.user_data_dir = ps2::os::utf8(data_dir);
+    ps2::g_options.game_data_dir = ps2::os::utf8(install_dir);
+    if ((window || ps2::os::env("PS2_LOG_COPY") == "1") && ps2::os::env("PS2_NO_LOG_COPY").empty()
+        && g_log.start(data_dir / "logs")) {
+        ps2::terminal_log::preserve = [](const char *line, std::size_t n) { g_log.flush_or_write(300,line,n); };
+        ps2::g_options.recent_log = [](std::size_t lines) { return g_log.tail(lines); };
+        ps2::g_options.first_log = [](std::size_t lines) { return g_log.head(lines); };
+        ps2::g_options.on_exit = [] { g_log.stop(); };
+        std::atexit([] { g_log.stop(); });
     }
-    game_dir = game_dir.lexically_normal();
-    ps2::g_options.game_dir = ps2::os::utf8(game_dir);
-    const std::filesystem::path data_dir = game_dir.empty() ? program_file.parent_path() : game_dir;
+    ps2::crash::test_here("main");
+
+    boot_mark("mount-begin");
+    if (!ps2::host::open_game_data(install_dir)) {
+        std::fprintf(stderr, "[game-data] cannot mount %s\n", argv[1]);
+        return 1;
+    }
+    boot_mark("mount-ready");
+    ps2::renderer::at1_fmv::prepare_subtitle_source();
 
     struct BootRead {
         std::vector<std::uint8_t> bytes;
         const char *error = nullptr;
     };
-    const auto read_boot = [path = ps2::os::path(program), boot_mark]() -> BootRead {
+    const auto read_boot = [program = ps2::disc::open_native_file(ps2::host::game_program), boot_mark]() -> BootRead {
         boot_mark("elf-read-begin");
-        std::ifstream file;
-#ifdef _WIN32
-        // Limit small UNC refills for the ~10 MB installed ELF on Windows.
-        file.rdbuf()->pubsetbuf(nullptr, 256 * 1024);
-#endif
-        file.open(path, std::ios::binary | std::ios::ate);
-        const auto size = file ? file.tellg() : std::streampos(-1);
-        if (size <= 0 || std::uint64_t(size) > (64u << 20))
-            return {{}, "cannot read bounded actual ELF"};
-        BootRead result;
-        result.bytes.resize(std::size_t(size));
-        file.seekg(0);
-        if (!file.read(reinterpret_cast<char *>(result.bytes.data()), size))
-            return {{}, "actual ELF read failed"};
-        boot_mark("elf-read-ready");
-        return result;
+        try {
+            auto bytes = ps2::host::read_boot(program);
+            boot_mark("elf-read-ready");
+            return {std::move(bytes)};
+        } catch (const std::exception &e) {
+            std::fprintf(stderr, "[game-data] %s\n", e.what());
+            return {{}, "installed boot.elf read failed"};
+        }
     };
     std::future<BootRead> boot_read;
     std::optional<BootRead> early_elf;
@@ -805,15 +716,6 @@ static int run_game(int argc, char **argv) {
     }
 #endif
 
-    // VU0 still runs gameplay calculations. Graphics use native scene owners.
-    if (window && ps2::os::env("PS2_VU0_RECORD").empty()) {
-        const auto directory=(data_dir / "vu0").lexically_normal();
-        if (std::filesystem::is_directory(directory,error))
-            ps2::os::set_env("PS2_VU0_RECORD",ps2::os::utf8(directory));
-    }
-    // The window says which game runs: PS2_WINDOW_TITLE when a launcher sets it, else the disc's serial.
-    if (window && ps2::os::env("PS2_WINDOW_TITLE").empty())
-        if (const std::string serial = disc_serial(program); !serial.empty()) ps2::os::set_env("PS2_WINDOW_TITLE", serial);
     if (window && !open_window(fullscreen)) return 1;
     if (window) boot_mark("window-ready");
     if (window) ps2::crash::enter_thread(ps2::crash::Thread::Gpu);  // this thread shows the pictures from now on
@@ -837,7 +739,7 @@ static int run_game(int argc, char **argv) {
         if (early_entry) entry = *early_entry;
         const bool loaded = early_entry || ps2::load_elf(loaded_bytes, entry);
         if (!loaded) {
-            std::fprintf(stderr, "cannot load %s\n", program.c_str());
+            std::fputs("cannot load installed boot.elf\n", stderr);
             return 1;
         }
         // Segments are in EE RAM; retain this buffer until the native source checks finish.
@@ -854,9 +756,7 @@ static int run_game(int argc, char **argv) {
         // SAME bytes just loaded into EE, not from a filename/launcher assertion.
         const auto verified_loaded_elf_sha256 = ps2::at1_pointer::retail_sha256;
         boot_mark("ee-elf-bound");
-        // game_dir is USER DATA, not the imported assets directory. Native data
-        // owns boot.elf/fonts siblings even when userdata is redirected.
-        const auto resource_path = ps2::os::path(ps2::g_options.disc_path).parent_path() / "fonts.at1res";
+        const auto resource_path = install_dir / "fonts.at1res";
         if (!ps2::at1_native_resources::session().configure(resource_path, verified_loaded_elf_sha256, text_error))
             std::fprintf(stderr, "[at1-resource] original fallback: %s\n", text_error.c_str());
         // The archive owner admits the source per cue and owns its clock and gain.
@@ -1124,7 +1024,7 @@ static int run_game(int argc, char **argv) {
             // no guest/VU/render threads yet. No bypass of load_elf's guard.
             std::uint32_t entry;
             if (!ps2::load_elf(early_elf->bytes, entry)) {
-                std::fprintf(stderr, "cannot load %s\n", program.c_str());
+                std::fputs("cannot load installed boot.elf\n", stderr);
                 return 1;
             }
             early_entry = entry;
@@ -1149,9 +1049,7 @@ static int run_game(int argc, char **argv) {
         return run_threads_headless(emulate);
     }
     const auto result=emulate();
-#ifdef PS2_GPU
     ps2::renderer::gpu::shutdown();
-#endif
     // Threaded/window owners already use _Exit. Do not enter static
     // destruction with a writer that may still be blocked in a system call.
     if (ps2::quick_file_shutdown_failed()) {

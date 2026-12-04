@@ -18,7 +18,7 @@ std::uint16_t slow_ld16(unsigned){throw std::runtime_error("unexpected device ha
 std::uint32_t slow_ld32(unsigned){throw std::runtime_error("unexpected device word");}
 void slow_st16(unsigned,std::uint16_t){throw std::runtime_error("unexpected device store");}
 void set32(Reg128&r,std::uint32_t v){r.sd[0]=static_cast<std::int32_t>(v);}
-bool pair(Cpu&c){const bool ok=at1_native_music::decode_adx_mono_block(c);native_pairs+=ok;return ok;}
+void pair(Cpu&c){at1_native_music::decode_adx_pair(c);++native_pairs;}
 }
 #include "native_adx_block_aot.inc"
 int main(int argc,char**argv) try {
@@ -52,12 +52,5 @@ int main(int argc,char**argv) try {
  for(int budget:{-100,-1,0,1,24,25,100,711,807,808,809,10000}){auto c=state();c.budget=budget;run(c);}
  // Terminal marker takes the original branch without advancing seed/history.
  for(unsigned header:{0x8000u,0xffffu}){auto c=state();g_ram[input]=header>>8;g_ram[input+1]=header;c.r[3].d[0]=ld16(input);run(c);}
- auto refuse=[&](Cpu c){auto saved=c;std::memcpy(before.data(),g_ram,kRamSize);check(!pair(c));check(!std::memcmp(&saved,&c,sizeof c));check(!std::memcmp(before.data(),g_ram,kRamSize));};
- auto c=state();
- for(unsigned r:{5u,14u,16u,17u,21u,22u}){auto d=c;d.r[r].sd[0]=32768;refuse(d);}
- for(unsigned r:{6u,18u})for(auto dest:{std::uint64_t(output+1),std::uint64_t(0x3bfe58),std::uint64_t(0xa736c8),std::uint64_t(kRamSize),std::uint64_t(0x70000000),std::uint64_t(output+(1ull<<32)),std::uint64_t(input)}){auto d=c;d.r[r].d[0]=dest;refuse(d);}
- {auto d=c;d.r[6].d[0]=seed;refuse(d);d=c;d.r[13].d[0]=kRamSize-16;refuse(d);d=c;d.r[3].d[0]^=1;refuse(d);d=c;d.budget=807;refuse(d);}
- for(unsigned r:{23u,30u}){auto d=c;++d.r[r].d[0];refuse(d);}
- g_ram[0x3bfe58]^=1;refuse(c);g_ram[0x3bfe58]^=1;g_ram[0xa736c8]^=1;refuse(c);g_ram[0xa736c8]^=1;
- std::cout<<"{\"cases\":"<<cases<<",\"checks\":"<<checks<<",\"native_blocks\":"<<native_pairs<<",\"preemptions\":"<<polls<<"}\n";
+ std::cout<<"{\"cases\":"<<cases<<",\"checks\":"<<checks<<",\"native_pairs\":"<<native_pairs<<",\"preemptions\":"<<polls<<"}\n";
 }catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}

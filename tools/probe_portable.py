@@ -229,7 +229,7 @@ def native_failure_lines(text: str, *, include_notices: bool = True) -> list[str
     messages = re.compile(r'^(?:\[crash\] |\[ee\] session aborted:|'
                           r'\[gpu\] (?:terminal device loss:|terminal surface present failure:|'
                           + notices + r'fatal error \d+:)|'
-                          r'Error in at1Hal\w+:|[ \t]+(?:Parent device is lost|Not enough memory left\.)\s*$)')
+                          r'Error in at1Vk\w+:|[ \t]+(?:Parent device is lost|Not enough memory left\.)\s*$)')
     return [line.strip()[:512] for line in text.splitlines() if messages.match(line)][-12:]
 
 
@@ -246,7 +246,7 @@ def accepted(private: dict, public: dict, text: str, frames: int, snapshot_prese
     presentation_ok=(not presentation_required or
         bool(stats and stats.get('presents',0)>=min(10,max(1,frames//120)) and
              stats.get('failed',0)-stats.get('capped',0)<=stats.get('presents',0)))
-    native_gpu = '[window] presenting through the native HAL renderer' in text
+    native_gpu = '[window] presenting through the native Vulkan renderer' in text
     return bool(language_ok and presentation_ok and transport_code == 0 and private.get('child_exit_code') == 0 and not private.get('timed_out')
                 and public.get('launched') is True and public.get('ok') is True
                 and public.get('child_exit_code') == 0 and stopped and int(stopped[-1]) == frames
@@ -319,7 +319,7 @@ def parse_args():
     diagnostics.add_argument('--present-frame', action='append', type=int, default=[], help='capture the final drawable at this exact source frame (repeatable)')
     diagnostics.add_argument('--frame-timing', action='store_true', help='save per-refresh timing instead of GPU readbacks')
     p.add_argument('--pipeline-timing', choices=('cpu', 'gpu'),
-                   help='record an A/B route receipt with source ACKs; gpu adds HAL queue timestamps')
+                   help='record an A/B route receipt with source ACKs; gpu adds Vulkan queue timestamps')
     p.add_argument('--scene-audit', type=scene_interval, metavar='FIRST,LAST',
                    help='audit the sealed PC/GS route, optionally with exact presented images')
     p.add_argument('--real-audio', action='store_true',
@@ -488,7 +488,7 @@ def main() -> int:
         config['environment']['AT1_VISUAL_TIMING'] = '1'
     if a.pipeline_timing:
         config['environment']['AT1_SOURCE_ACK_ROUTE'] = '1'
-        config['environment']['AT1_HAL_QUEUE_TIMING'] = '1' if a.pipeline_timing == 'gpu' else '0'
+        config['environment']['AT1_VK_QUEUE_TIMING'] = '1' if a.pipeline_timing == 'gpu' else '0'
     cfg = out / 'private-launch.json'
     cfg.write_text(json.dumps(config, ensure_ascii=False), encoding='utf-8')
     command = [powershell, '-NoProfile', '-NoLogo',

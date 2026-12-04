@@ -1,4 +1,4 @@
-"""Actual AT1PAK/ISO backend with synthetic ELF admission boundary.
+"""Actual retail ISO backend with synthetic ELF admission boundary.
 
 Expected TIM2 bytes use independently authored literals, not another decoder.
 Private original-AOT evidence is a separate gate, not implied by these tests.
@@ -12,24 +12,46 @@ import contextlib
 import copy
 import unittest
 from unittest.mock import patch
-import test_extract_native_audio_modules as audio
+import tempfile
+import struct
 from test_native_resource_manifest import producer, ar, package_fixture
 
 class NativeDiscResources(unittest.TestCase):
     def setUp(self):
-        self.fixture = audio.ExtractModulesTest()
-        self.fixture.setUp()
-        self.addCleanup(self.fixture.doCleanups)
-        self.root = self.fixture.root
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
         self.expected, self.receipt, self.members, self.pack, self.source, self.refs, _ = package_fixture(self.root/'assets', 2)
-        self.fixture.put((10000+self.source.sector)*2048, self.pack)
-        self.fixture.save()
+        self.elf = self.root/'boot.elf'
+        self.elf.write_bytes(b'synthetic ELF')
+        self.iso = self.root/'source.iso'
+        def record(name, sector, size):
+            row = bytearray(34 + len(name))
+            row[0], row[32] = len(row), len(name)
+            row[33:33 + len(name)] = name
+            struct.pack_into('<I', row, 2, sector)
+            struct.pack_into('<I', row, 10, size)
+            return row
+        with self.iso.open('wb') as image:
+            pvd = bytearray(2048)
+            pvd[:7] = b'\x01CD001\x01'
+            struct.pack_into('<I', pvd, 158, 32)
+            struct.pack_into('<I', pvd, 166, 2048)
+            image.seek(16 * 2048)
+            image.write(pvd)
+            image.seek(32 * 2048)
+            image.write(record(b'SLPS_256.04;1', 100, self.elf.stat().st_size))
+            image.write(record(b'RPK.BIN;1', 10000, self.source.offset + len(self.pack)))
+            image.seek(100 * 2048)
+            image.write(self.elf.read_bytes())
+            image.seek(10000 * 2048 + self.source.offset)
+            image.write(self.pack)
         self.stack = contextlib.ExitStack(); self.addCleanup(self.stack.close)
-        self.stack.enter_context(patch.object(producer, 'bound_elf', return_value=self.fixture.elf.read_bytes()))
+        self.stack.enter_context(patch.object(producer, 'bound_elf', return_value=self.elf.read_bytes()))
         self.stack.enter_context(patch.object(ar, 'read_elf_index', return_value=[]))
         self.stack.enter_context(patch.object(producer.registry, 'fp_tables', return_value=[(17,self.source,0,0x200,self.members)]))
     def build(self):
-        return producer.build(self.fixture.elf, None, self.refs, root_name=self.source.name, native_disc=self.fixture.pak)
+        return producer.build(self.elf, None, self.refs, root_name=self.source.name, native_disc=self.iso)
     def test_actual_backend_and_old_rpk_byte_parity(self):
         blob, receipt = self.build()
         self.assertEqual(blob, self.expected)
@@ -38,7 +60,7 @@ class NativeDiscResources(unittest.TestCase):
         self.assertFalse(evidence['whole_disc_sha256_verified'])
         self.assertEqual(evidence['bytes_read'], len(self.pack))
         rpk = self.root/'RPK.BIN'; rpk.write_bytes(bytes(self.source.offset)+self.pack)
-        self.assertEqual(producer.build(self.fixture.elf,rpk,self.refs,root_name=self.source.name), (blob,receipt))
+        self.assertEqual(producer.build(self.elf,rpk,self.refs,root_name=self.source.name), (blob,receipt))
     def test_bounded_evidence_scope_is_validated(self):
         _, receipt = self.build()
         producer.rp.package_binding(receipt, producer.PROFILE)
@@ -52,16 +74,13 @@ class NativeDiscResources(unittest.TestCase):
         (self.refs/self.members[0].name.removesuffix('.lzr')).write_bytes(b'not original reference')
         with self.assertRaises(ValueError): self.build()
     def test_embedded_boot_mismatch(self):
-        self.fixture.put(100*2048,b'X'); self.fixture.save()
+        with self.iso.open('r+b') as image:
+            image.seek(100 * 2048)
+            image.write(b'X')
         with self.assertRaisesRegex(ValueError,'boot mismatch'): self.build()
-    def test_accessed_crc_corruption(self):
-        offset = self.fixture.offsets[((10000+self.source.sector)*2048)//audio.m.BLOCK]
-        with self.fixture.pak.open('r+b') as f:
-            f.seek(offset); old=f.read(1); f.seek(offset); f.write(bytes([old[0]^1]))
-        with self.assertRaises(ValueError): self.build()
     def test_exclusive_sources(self):
         with self.assertRaisesRegex(ValueError,'exactly one'):
-            producer.build(self.fixture.elf,self.fixture.pak,self.refs,native_disc=self.fixture.pak)
+            producer.build(self.elf,self.iso,self.refs,native_disc=self.iso)
     def test_source_closure_requires_native_disc_importers(self):
         import package_port as package
         root=Path(__file__).resolve().parents[2]

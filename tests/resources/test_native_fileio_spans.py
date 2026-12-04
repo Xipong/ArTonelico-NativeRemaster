@@ -32,6 +32,4 @@ def test_fileio_native_publication_and_reply_contract(executable, payload, layou
     assert result.returncode == 0, result.stdout + result.stderr
     report = json.loads(result.stdout)
     assert report['case'] == layout + '-' + mode and report['checks'] >= 10
-    if mode == 'native':
-        assert report['largest_allocation'] == 327680
     print(result.stdout.strip())

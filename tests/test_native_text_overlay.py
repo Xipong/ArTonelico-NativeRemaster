@@ -123,7 +123,7 @@ int main(int argc,char **argv){try{
     if(gdi){
         check(argc==11,"gdi args");std::string why;
         NativeFontConfig font{std::filesystem::u8path(argv[6]),argv[7],std::stoi(argv[8]),std::stoi(argv[9]),std::stoi(argv[10])};font.proportional=true;
-        check(configure(std::filesystem::u8path(argv[3]),std::filesystem::u8path(argv[2]),std::filesystem::u8path(argv[4]),Mode::present,font,why),why.c_str());
+        check(retail_story_fixture::configure(std::filesystem::u8path(argv[3]),std::filesystem::u8path(argv[2]),std::filesystem::u8path(argv[4]),Mode::present,font,why),why.c_str());
         std::ofstream tiles(std::filesystem::u8path(argv[5])/"ascii-95.tiles",std::ios::binary);
         std::ofstream owned(std::filesystem::u8path(argv[5])/"owned.tiles",std::ios::binary);
         for(auto &tile:config.tiles)owned.write(reinterpret_cast<const char*>(tile.data()),tile.size());
@@ -266,10 +266,10 @@ class NativeOverlayTests(unittest.TestCase):
             self.skipTest('requires fresh raw AT1_GENERATED (tests/run_portable.py --aot)')
         return Path(path)
 
-    def lowered(self, text, version=2):
+    def lowered(self, text):
         overlay = copy.deepcopy(self.overlay)
         overlay['targets'][self.id]['segments'][0]['text'] = text
-        return comp.compile_package(self.source, self.catalog, overlay, version)
+        return comp.compile_package(self.source, self.catalog, overlay)
 
     def test_nemo_arrival_marker_follows_real_text_publication_once(self):
         result = subprocess.run([str(self.lexe), 'nemo-arrival', str(PROJECT/'localization/ru-opening/opening.at1ru'),
@@ -296,14 +296,7 @@ class NativeOverlayTests(unittest.TestCase):
             ('Event/1.evd:dialogue/67', '2'), ('Event/1.evd:dialogue/83', '1'),
         }
         self.assertEqual({key for key in baseline_runs if baseline_runs[key] != authored_runs[key]}, authored_changes)
-        original = {}
-        offset = editor.PACKAGE_HEADER.size
-        for _ in range(editor.PACKAGE_HEADER.unpack_from(payload)[-1]):
-            event, ordinal, _, _, text_size, evd_size, _, _ = editor.ROW_HEADER.unpack_from(payload, offset)
-            offset += editor.ROW_HEADER.size + evd_size
-            record = f'choice/{(ordinal >> 16) & 0x7fff}/{ordinal & 0xffff}' if ordinal & 0x80000000 else f'dialogue/{ordinal}'
-            original[f'Event/{event}.evd:{record}'] = payload[offset:offset+text_size].hex()
-            offset += text_size
+        original = {key: text.hex() for key, _, text, _ in editor.story_rows(payload)}
         self.assertEqual(len(original), 1404)
         args = [self.lexe, 'story-edits', story, self.source.executable, self.source.rpk]
         base = command([*args, pristine])
@@ -362,9 +355,7 @@ class NativeOverlayTests(unittest.TestCase):
 
     def test_v4_export_native_roundtrip(self):
         keys, overlay = self.authored_v4()
-        v3 = comp.compile_package(self.source, self.catalog, overlay, version=3)
-        v4 = comp.compile_package(self.source, self.catalog, overlay, version=4)
-        original_lines = editor.export_edits(v3).splitlines()
+        v4 = comp.compile_package(self.source, self.catalog, overlay)
         v4_package = self.out / 'authored-v4.at1ru'
         v4_package.write_bytes(v4)
         v4_text = self.out / 'authored-v4.at1text'
@@ -372,21 +363,14 @@ class NativeOverlayTests(unittest.TestCase):
         header, *lines = v4_text.read_text(encoding='utf-8').splitlines()
         self.assertEqual(header, 'AT1TEXT1\t' + hashlib.sha256(v4).hexdigest())
         parts = [line for line in lines if not line.startswith('#')]
-        self.assertEqual(parts, [line for line in original_lines[1:] if not line.startswith('#')])
         self.assertEqual([line.rsplit('\t', 1)[0] for line in parts],
                          [f'{keys[0]}\t0', f'{keys[1]}\t0', *(f'{keys[2]}\t{i}' for i in range(3))])
 
-        v3_package = self.out / 'authored-v3.at1ru'
-        v3_package.write_bytes(v3)
-        v3_text = self.out / 'authored-v3.at1text'
-        v3_text.write_text('\n'.join(original_lines) + '\n', encoding='utf-8')
         args = [self.lexe, 'story-edits']
         bound = [self.source.executable, self.source.rpk]
-        baseline = command([*args, v3_package, *bound, v3_text])
         v4_result = command([*args, v4_package, *bound, v4_text])
         self.assertIn('edited_parts=0 edited_records=0', v4_result.stderr)
-        self.assertEqual(v4_result.stdout, baseline.stdout)
-        original = {key: bytes.fromhex(raw) for key, raw in (row.split('\t') for row in baseline.stdout.splitlines())}
+        original = {key: bytes.fromhex(raw) for key, raw in (row.split('\t') for row in v4_result.stdout.splitlines())}
         self.assertEqual(list(original), keys)
 
         # Edit exactly the run between IM03 and the following CR and one choice.
@@ -413,19 +397,17 @@ class NativeOverlayTests(unittest.TestCase):
         expected = {key: body + comp.VIRTUAL_ASCII[str(i+1)] + b'\0' for i, key in enumerate(keys[:-1])}
         expected[keys[-1]] = prefix + body + b'\0'
         args = [self.lexe, 'story-edits', archive, self.source.executable, self.source.rpk, path]
-        for version in (3, 4):
-            blob = comp.compile_package(self.source, self.catalog, overlay, version)
-            if version == 4:
-                self.assertEqual(blob[:8], b'AT1RU04\0')
-            exported = editor.export_edits(blob)
-            lines = [line for line in exported.splitlines()[1:] if not line.startswith('#')]
-            self.assertEqual(lines, [f'{key}\t0\tНомер №' for key in keys])
-            archive.write_bytes(blob)
-            path.write_text(exported, encoding='utf-8')
-            result = command(args)
-            self.assertIn('edited_parts=0 edited_records=0', result.stderr)
-            self.assertEqual(dict(row.split('\t') for row in result.stdout.splitlines()),
-                             {key: raw.hex() for key, raw in expected.items()})
+        blob = comp.compile_package(self.source, self.catalog, overlay)
+        self.assertEqual(blob[:8], b'AT1RU04\0')
+        exported = editor.export_edits(blob)
+        lines = [line for line in exported.splitlines()[1:] if not line.startswith('#')]
+        self.assertEqual(lines, [f'{key}\t0\tНомер №' for key in keys])
+        archive.write_bytes(blob)
+        path.write_text(exported, encoding='utf-8')
+        result = command(args)
+        self.assertIn('edited_parts=0 edited_records=0', result.stderr)
+        self.assertEqual(dict(row.split('\t') for row in result.stdout.splitlines()),
+                         {key: raw.hex() for key, raw in expected.items()})
         path.write_text(exported.replace('Номер №', 'Ж №'), encoding='utf-8')
         result = command(args)
         self.assertIn('edited_parts=5 edited_records=5', result.stderr)
@@ -453,14 +435,14 @@ class NativeOverlayTests(unittest.TestCase):
             self.assertFalse(comp.choice_literal(source), source)
         for raw in (b'DP\x82\xa0\0', b'\x82\xa01\0'):
             with self.assertRaisesRegex(ValueError, 'unsupported'):
-                comp.layout(raw, 13, 3)
+                comp.layout(raw, 13)
         payload = blob[:-32].replace(expected[keys[-1]], expected[keys[-1]].replace(b'\xf0\xa1', b'\xf0\xa2'))
         with self.assertRaisesRegex(ValueError, 'unsupported private story glyph'):
             editor.export_edits(payload + hashlib.sha256(payload).digest())
 
     def test_v4_export_refuses_malformed_packages(self):
         keys, overlay = self.authored_v4()
-        v4 = comp.compile_package(self.source, self.catalog, overlay, version=4)
+        v4 = comp.compile_package(self.source, self.catalog, overlay)
         payload = v4[:-32]
         second = 112 + 40 + struct.unpack_from('<I', payload, 116)[0]
         first_row = second + 40 + struct.unpack_from('<I', payload, second + 4)[0]
@@ -522,10 +504,6 @@ class NativeOverlayTests(unittest.TestCase):
         compiled = ar.compile_overlay(self.catalog, self.overlay)
         with self.assertRaisesRegex(ar.FormatError, 'Unverified new glyphs'):
             ar.binary_targets(self.catalog, compiled)
-
-    def test_retired_package_version_is_rejected(self):
-        with self.assertRaisesRegex(ValueError, 'package version'):
-            self.lowered('Папаа！', version=1)
 
     def test_shorter_target(self):
         self.assertNotEqual(self.lowered('Па'), self.package)
@@ -598,7 +576,7 @@ class NativeOverlayTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'dialogue'):
             comp.compile_package(self.source, self.catalog, overlay)
 
-    def test_v2_expansion_ascii_newlines_and_boundaries(self):
+    def test_expansion_ascii_newlines_and_boundaries(self):
         source = [{'kind':'text','text':'親父'}]
         authored = 'CR # F1 Tag Latin 0123.,!? "\' «Ёж» — да\u2028Новая строка'
         target = [{'kind':'text','text':authored}]
@@ -617,12 +595,12 @@ class NativeOverlayTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'capacity'):
                 comp.lower(source,[{'kind':'text','text':text}],self.font)
         self.assertEqual(comp.layout(b'CR'*19+b'\0',13)['max_line_index'],19)
-        for tag in ('SC01','IM00','SP00','VB00','WF00','4X','RG000000','ALff','TGXY000000'):
+        for tag in ('SC01','IM01','SP00','VB00','WF00','4X','RG000000','ALff','TGXY000000'):
             segments = ar.text_segments('親'+tag+'父')
             with self.subTest(tag=tag),self.assertRaisesRegex(ValueError,'control|bank'):
                 comp.lower(segments,segments,self.font)
 
-    def test_v2_multiple_resources_and_five_slots(self):
+    def test_multiple_resources_and_five_slots(self):
         overlay = copy.deepcopy(self.overlay)
         for key in ('Event/1.evd:dialogue/2','Event/99.evd:dialogue/0'):
             row = next(r for r in self.catalog['records'] if r['id']==key)
@@ -643,10 +621,7 @@ class NativeOverlayTests(unittest.TestCase):
         overlay = {'format': ar.OVERLAY_FORMAT, 'binding': comp.BINDING, 'targets': {
             row['id']: {'source_sha256': row['source_sha256'],
                         'segments': [{'kind': 'text', 'text': 'Ж'}]} for row in chosen}}
-        for version in (2, 3):
-            with self.assertRaisesRegex(ValueError, 'V2/V3 packages admit up to 4096'):
-                comp.compile_package(self.source, self.catalog, overlay, version=version)
-        blob = comp.compile_package(self.source, self.catalog, overlay, version=4)
+        blob = comp.compile_package(self.source, self.catalog, overlay)
         self.assertEqual(blob[:8], b'AT1RU04\0')
         counts = struct.unpack_from('<2I', blob, 104)
         events = {row['resource'] for row in chosen}
@@ -663,12 +638,10 @@ class NativeOverlayTests(unittest.TestCase):
         parts = [line for line in exported.splitlines()[1:] if not line.startswith('#')]
         self.assertEqual(parts, [f"{row['id']}\t0\tЖ" for row in chosen])
 
-        for magic, count in [(b'AT1RU04\0', 32769), (comp.V3_MAGIC, 4097), (comp.MAGIC, 4097)]:
-            with self.subTest(magic=magic, count=count):
-                payload = magic + blob[8:104] + struct.pack('<I', count)
-                path.write_bytes(payload + hashlib.sha256(payload).digest())
-                self.assertIn('target count bound', command([
-                    self.lexe, 'reject', path, self.source.executable, self.source.rpk]).stdout)
+        payload = comp.MAGIC + blob[8:104] + struct.pack('<I', 32769)
+        path.write_bytes(payload + hashlib.sha256(payload).digest())
+        self.assertIn('target count bound', command([
+            self.lexe, 'reject', path, self.source.executable, self.source.rpk]).stdout)
 
     def test_virtual_ascii_compiler_collision_and_original_preservation(self):
         self.assertEqual(len(comp.VIRTUAL_ASCII), 95)
@@ -712,7 +685,7 @@ class NativeOverlayTests(unittest.TestCase):
         overlay = copy.deepcopy(self.overlay)
         overlay['targets'] = {}
         data = comp.compile_package(self.source, self.catalog, overlay)
-        self.assertEqual(len(data), 140)
+        self.assertEqual(len(data), 144)
         self.assertEqual(struct.unpack_from('<I', data, 104)[0], 0)
 
     def test_production_kernel_and_original_native_slices(self):
@@ -888,7 +861,7 @@ class NativeOverlayTests(unittest.TestCase):
         extra = empty[:-32]+b'\x99'
         extra += hashlib.sha256(extra).digest()
         target_len = len(comp.lower(self.row['segments'],self.overlay['targets'][self.id]['segments'],self.font))
-        unknown = self.package[:-32-target_len]+b'\xf0\xa1'+self.package[-32-target_len+2:-32]
+        unknown = self.package[:-32-target_len]+b'\xf0\xa2'+self.package[-32-target_len+2:-32]
         unknown += hashlib.sha256(unknown).digest()
         retired = b'AT1RU01\0' + self.package[8:-32]
         retired += hashlib.sha256(retired).digest()

@@ -51,7 +51,7 @@ void native_backdrop_no_copies() {
             auto sprite=make_sprite(clear,backdrop_rgba);
             for (auto &v:sprite) {v.a=backdrop_rgba>>24;v.z=base_z;}
             ++g_setup_generation;
-            draw(fill,sprite.data(),sprite.size());
+            draw(fill,sprite.data(),sprite.size(),{});
             auto &b=g_batch;
             need(!b.prims.empty()&&!b.materials.empty(),"rollback input must contain a real backdrop");
             std::array<unsigned,2*kPrimWords> primitives;
@@ -91,21 +91,21 @@ void native_backdrop_no_copies() {
         emit(feedback,{50+128,25,7,7,0.5,0.5,0,0},0,0,3,fixture_color);
         const auto selected=select(4);
         hw::scene_prepare();
-        auto enc=at1HalBeginEncoding(g_device);
+        auto enc=at1VkBeginEncoding(g_device);
         const auto begin_copies=seal_texture_copies;
         const auto begin_bytes=seal_texture_copy_bytes;
         count_seal_work=true;
-        hw::scene_encode(enc,1,nullptr);
+        hw::scene_encode(enc,1);
         count_seal_work=false;
         Result out;
         out.copies=seal_texture_copies-begin_copies;
         out.bytes=seal_texture_copy_bytes-begin_bytes;
-        hw::scene_encode(enc,~0u,nullptr);
+        hw::scene_encode(enc,~0u);
 
-        const auto commands=at1HalEncoderFinish(enc);
-        at1HalSubmit(g_device,1,&commands);
-        at1HalCommandBufferRelease(commands);
-        at1HalEncoderRelease(enc);
+        const auto commands=at1VkEncoderFinish(enc);
+        at1VkSubmit(g_device,1,&commands);
+        at1VkCommandBufferRelease(commands);
+        at1VkEncoderRelease(enc);
         hw::scene_submitted();
         out.held=seal_read(pinned);
         out.new_color=seal_read(selected);

@@ -1,0 +1,34 @@
+[package]
+name = "at1-vulkan"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.87"
+publish = false
+license = "MIT"
+
+[lib]
+name = "at1_vulkan"
+crate-type = ["staticlib", "cdylib"]
+
+[dependencies]
+naga = { version = "=30.0.2", features = ["wgsl-in", "spv-out"] }
+spirv = "0.4"
+ash = "=0.38.0"
+gpu-allocator = { version = "=0.28.0", default-features = false, features = ["std", "vulkan"] }
+parking_lot = "0.12"
+log = "0.4"
+
+# The released ash 0.38 package only contains Vulkan 1.3 declarations. Pin
+# upstream's Vulkan 1.4 bindings for both this crate and gpu-allocator so their
+# Vulkan handles and dispatch tables remain a single dependency.
+[patch.crates-io]
+ash = { git = "https://github.com/ash-rs/ash", rev = "80e5856982af6651d56337f9a10e46308145c2d2" }
+# Upstream's matching ash-next change only adapts Vulkan pNext construction.
+gpu-allocator = { git = "https://github.com/Traverse-Research/gpu-allocator", rev = "6a68a5b4c233361c07dfa8865043a16ade7512db" }
+
+[build-dependencies]
+bindgen = "0.72"
+
+[profile.release]
+codegen-units = 1
+lto = "thin"

@@ -7,7 +7,7 @@ namespace ps2::renderer::gpu::hw {
 namespace {
 ::at1::vulkan_scene::EffectRenderer authored_renderer;
 }
-bool authored_scene_init(At1HalDevice device) {
+bool authored_scene_init(At1VkDevice device) {
     return authored_renderer.init(device,::at1::vulkan_scene::NearDepth::large);
 }
 ::at1::vulkan_scene::EffectRenderer &visual_effect_renderer() noexcept { return authored_renderer; }

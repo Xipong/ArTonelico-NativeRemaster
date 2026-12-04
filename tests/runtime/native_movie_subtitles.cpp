@@ -16,16 +16,17 @@ int main() {
         assert(subtitles::source_picture(0xffffffffu,rate)==subtitles::no_picture);
     }
     assert(subtitles::source_picture(90000,60000)==subtitles::no_picture);
-    std::vector<std::uint8_t> wire{'A','T','1','F','M','V','0','1'};
+    std::vector<std::uint8_t> wire{'A','T','1','F','M','V','0','9'};
     wire.insert(wire.end(),subtitles::retail_elf.begin(),subtitles::retail_elf.end());
     const auto append = [&](std::initializer_list<unsigned> words) {
         for (unsigned word : words) for (unsigned char lane=0; lane<4; ++lane)
             wire.push_back(static_cast<std::uint8_t>(word>>(lane*8)));
     };
     append({1,97,30000,1800,1000,640,448});
-    wire.resize(wire.size()+32,0x73); // SFD source binding is checked by the disc consumer
+    wire.resize(wire.size()+32,0x73); // SFD identity is verified against the installed file
     append({1,29,107,12,13,2,1});
-    wire.insert(wire.end(),{110,255,255,0});
+    wire.insert(wire.end(),{0,255,0,0});
+    wire.insert(wire.end(),107-29,255);
     auto tracks=subtitles::parse(wire);
     assert(tracks && tracks->size()==1);
     const auto &track=tracks->front();
@@ -36,7 +37,7 @@ int main() {
     assert(!subtitles::apply(track,97,29,24000,640,448,written));
     assert(subtitles::apply(track,97,29,30000,640,448,written));
     for (unsigned i=0; i<written.size(); ++i)
-        assert(written[i]==(i==13*640+12 ? 0x826e6e6eu : 0x82102030u));
+        assert(written[i]==(i==13*640+12 ? 0x82ffffffu : 0x82102030u));
     assert(!subtitles::parse(std::span(wire).first(wire.size()-1)));
     { auto bad=wire; bad[8]^=1; assert(!subtitles::parse(bad)); }
     { auto bad=wire; bad[44]=92; assert(!subtitles::parse(bad)); }

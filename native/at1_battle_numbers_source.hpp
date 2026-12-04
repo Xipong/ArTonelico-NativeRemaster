@@ -175,12 +175,12 @@ inline void paint_charge_placement(const ChargePlacement &placement,screen_sourc
     }
 }
 
-inline std::optional<std::uint64_t> tint(std::uint32_t d, bool numeric) noexcept {
-    auto value=ld64(rgba);
+inline std::optional<std::uint32_t> tint(std::uint32_t d, bool numeric) noexcept {
+    auto value=ld32(rgba);
     if (const auto override=ld32(d+28)) {
         const auto opacity=ld32(fade);
         if (opacity>128 || (override>>24)>128) return {};
-        value=(override&0xffffffu)|std::uint64_t((override>>24)*opacity/128)<<24;
+        value=(override&0xffffffu)|((override>>24)*opacity/128)<<24;
     }
     if (numeric) {
         const auto packed=std::int32_t(ld32(d+20));
@@ -189,19 +189,10 @@ inline std::optional<std::uint64_t> tint(std::uint32_t d, bool numeric) noexcept
             const auto r=rgb/1000000,g=rgb/1000%1000,b=rgb%1000;
             if (r>255 || g>255 || b>255 || ld8(fade)>128) return {};
             value=r|(g<<8)|(b<<16)|(unsigned(ld8(fade))<<24);
-        } else value=std::uint32_t(value)?std::uint32_t(value):0x80808080u;
-        // 119A94 forms RGBAQ with a sign-extending 32-bit alpha shift. Fully
-        // opaque source alpha (128) therefore also writes Q=0xffffffff.
-        value=std::uint64_t(std::int64_t(std::int32_t(std::uint32_t(value))));
+        } else if (!value) value=0x80808080u;
     }
     const auto alpha=(value>>24)&255u;
     return alpha && alpha<=128 ? std::optional(value) : std::nullopt;
-}
-inline numbers::Sprite sprite(numbers::Glyph g,int x,int y) noexcept {
-    const auto uv=[](unsigned u,unsigned v) {return std::uint64_t(u*16+8)|(std::uint64_t(v*16+8)<<16);};
-    const auto xyz=[](int x,int y) {return std::uint64_t(unsigned(x+1728*16))|
-        (std::uint64_t(unsigned(y+1824*16))<<16);};
-    return {uv(g.u,g.v),xyz(x,y),uv(g.u+g.width,g.v+g.height),xyz(x+int(g.width*16),y+int(g.height*16))};
 }
 struct Plan {
     numbers::Draw draw;
@@ -283,23 +274,10 @@ inline std::optional<Plan> prepare(const Cpu &c) {
     if (!descriptor(sign,false) || int(x)-1728*16+half(sign+4)*16!=row->delimiter_x() ||
         int(y)-1824*16+half(sign+6)*16!=row->current.y) return {};
     draw.row=*row;
-    draw.run_count=plan.descriptors;
-    unsigned common_rgba=0;
-    for (unsigned i=0;i<draw.run_count;++i) {
-        auto &run=draw.runs[i];
-        run.numeric=burst?i==1:i!=1;
-        const auto color=tint(d+48*i,run.numeric);
-        if (!color || (i && std::uint32_t(*color)!=common_rgba)) return {};
-        common_rgba=std::uint32_t(*color); run.rgbaq=*color; run.tex0=tex0;
-        if (run.numeric) {
-            const auto &f=!burst && i==2?row->maximum:row->current;
-            run.count=f.number.size;
-            for (unsigned j=0;j<run.count;++j)
-                run.sprites[j]=sprite(numbers::glyph(kind,f.number.chars[j]),f.x+int(j*(burst?19:9))*16,f.y);
-        } else {
-            run.count=1;
-            run.sprites[0]=sprite(numbers::glyph(kind,burst?'%':'/'),row->delimiter_x(),row->current.y);
-        }
+    for (unsigned i=0;i<plan.descriptors;++i) {
+        const auto color=tint(d+48*i,burst ? i==1 : i!=1);
+        if (!color || (i && draw.tint!=*color)) return {};
+        draw.tint=*color;
     }
     return plan;
 }
@@ -307,7 +285,7 @@ inline std::optional<Plan> prepare(const Cpu &c) {
 inline void commit(const Plan &p) noexcept {
     // Final type20's font selection/scale/color and ALPHA helper mirrors.
     // The font alphabet has no A/a, so 112AFC leaves its lookup fields intact.
-    const auto color=std::uint32_t(p.draw.runs[p.draw.run_count-1].rgbaq);
+    const auto color=p.draw.tint;
     st32(font,p.atlas); st32(font+28,p.draw.row.kind==numbers::Kind::burst?19:9);
     st32(font+32,p.draw.row.kind==numbers::Kind::burst?22:13); st32(font+36,0);
     st32(0xa76d50,2); st32(0xa76d54,0x3f800000); st32(0xa76d58,0x3f800000);

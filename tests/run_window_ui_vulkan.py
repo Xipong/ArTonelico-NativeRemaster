@@ -17,11 +17,11 @@ import shlex
 import subprocess
 import sys
 
-from hal_test_support import HEADERS, ROOT, library_path
+from vulkan_fixture import HEADERS, ROOT, library_path
 
 SHADER=ROOT/'upstream/runtime/runtime/src/render/gpu/window_ui.wgsl'
-PROBE_SOURCES = [ROOT/'tests/window_ui_hal.cpp', ROOT/'tests/hal_offscreen.hpp',
-                 HEADERS/'at1/hal.h']
+PROBE_SOURCES = [ROOT/'tests/window_ui_vulkan.cpp', ROOT/'tests/vulkan_offscreen.hpp',
+                 HEADERS/'at1/vulkan.h']
 BACKENDS = {'vulkan': 'Vulkan', 'vulkan-cpu': 'Vulkan'}
 
 
@@ -30,24 +30,24 @@ class WindowReadback:
     Scissor = ctypes.c_uint32 * 4
 
     def __init__(self, work, backend):
-        hal = library_path()
+        vulkan = library_path()
         if os.name == 'nt':
-            probe = work / 'window-ui-hal.dll'
+            probe = work / 'window-ui-vulkan.dll'
             flags = ['-shared']
-            import_library = hal.with_name('libat1_vulkan_hal.dll.a')
-            link = [str(import_library if import_library.is_file() else hal)]
+            import_library = vulkan.with_name('libat1_vulkan.dll.a')
+            link = [str(import_library if import_library.is_file() else vulkan)]
         else:
             macos = sys.platform == 'darwin'
-            probe = work / ('window-ui-hal.dylib' if macos else 'window-ui-hal.so')
+            probe = work / ('window-ui-vulkan.dylib' if macos else 'window-ui-vulkan.so')
             flags = ['-dynamiclib' if macos else '-shared', '-fPIC']
-            link = [str(hal), f'-Wl,-rpath,{hal.parent}']
+            link = [str(vulkan), f'-Wl,-rpath,{vulkan.parent}']
         subprocess.run([
             *shlex.split(os.environ.get('CXX', 'c++')), '-std=c++20', '-O2',
             '-Wall', '-Wextra', '-Werror', *flags, '-I' + str(HEADERS),
             '-I' + str(ROOT/'native'), str(PROBE_SOURCES[0]), *link, '-o', str(probe),
         ], check=True, timeout=90)
         if os.name == 'nt':
-            with os.add_dll_directory(str(hal.parent)):
+            with os.add_dll_directory(str(vulkan.parent)):
                 self.lib = ctypes.CDLL(str(probe))
         else:
             self.lib = ctypes.CDLL(str(probe))

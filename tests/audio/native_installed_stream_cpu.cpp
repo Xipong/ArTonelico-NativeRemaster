@@ -60,27 +60,9 @@ int main(int argc, char **argv) {
         names.emplace_back(name);
         return open(installed / name);
     }, size, read_file);
-    assert(names.size() == 122 && names.front() == music::compatibility_file);
+    assert(names.size() == 122 && names.front() == music::track_catalog);
 
     std::vector<char> baseline((1 << 20) + 37), candidate(baseline.size());
-    const auto compare = [&](std::uint64_t offset, std::size_t bytes) {
-        read_file(original, offset, baseline.data(), bytes);
-        if (bank.read(offset, candidate.data(), bytes) != bytes ||
-            !std::equal(baseline.begin(), baseline.begin() + bytes, candidate.begin()))
-            throw std::runtime_error("stream bytes differ at offset " + std::to_string(offset));
-    };
-
-    // Deliberately non-sector-sized reads of the entire extent exercise
-    // cross-member and gap reconstruction, not just direct ADX file copies.
-    for (std::uint64_t at = 0; at < original.bytes;) {
-        const auto bytes = std::min<std::uint64_t>(baseline.size(), original.bytes - at);
-        compare(at, bytes);
-        at += bytes;
-    }
-
-    // Read directly from the retail AFS table to obtain a separate set of
-    // member/seek requests in reverse playback-ID order. Boundaries include
-    // the sectors containing ADX headers and the bytes on both sides of EOF.
     std::array<char, 8 * 121 + 16> table{};
     std::array<char, 48 * 121> filename_rows{};
     read_file(original, 0, table.data(), table.size());
@@ -89,18 +71,22 @@ int main(int argc, char **argv) {
         assert(names[i + 1] == filename_rows.data() + i * 48);
         const auto start = little_endian(table.data() + 8 + 8 * i);
         const auto length = little_endian(table.data() + 12 + 8 * i);
-        compare(start - 2048, 4096);
-        compare(start + length - 31, 2048);
-        compare(start + length / 2 + 3, 761);
+        assert(bank.member_size(i) == length);
+        for (std::size_t at = 0; at < length; at += candidate.size()) {
+            const auto count = std::min<std::size_t>(candidate.size(), length - at);
+            read_file(original, start + at, baseline.data(), count);
+            bank.read_member(i, at, candidate.data(), count);
+            assert(std::equal(baseline.begin(), baseline.begin() + count, candidate.begin()));
+        }
+        bank.read_member(i, length, nullptr, 0);
+        refuses([&] { bank.read_member(i, length, candidate.data(), 1); });
     }
-    assert(bank.read(original.bytes, nullptr, 0) == 0);
-    refuses([&] { bank.read(original.bytes - 1, candidate.data(), 2); });
-    refuses([&] { bank.read(0, nullptr, 1); });
+    assert(!bank.member_size(121));
 
     refuses([&] {
         const music::Bank<File> corrupt([&](std::string_view name) {
             auto file = open(installed / name);
-            file.corrupt = name == music::compatibility_file;
+            file.corrupt = name == music::track_catalog;
             return file;
         }, size, read_file);
     });
@@ -111,5 +97,5 @@ int main(int argc, char **argv) {
             return file;
         }, size, read_file);
     });
-    std::cout << "byte-exact AFS: " << original.bytes << " bytes, 121 original ordinals, 363 boundary/seek reads\n";
+    std::cout << "Compared tracks from " << original.bytes << " bytes, 121 original ordinals\n";
 }

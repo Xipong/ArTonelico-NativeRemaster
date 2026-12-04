@@ -5,12 +5,12 @@
 #include "native_hud_sample.hpp"
 #include <iostream>
 // These releases belong to process-static renderer owners. A CPU-only replay
-// must never acquire a HAL handle or wake the render queue.
+// must never acquire a Vulkan handle or wake the render queue.
 extern "C" {
-void at1HalBufferRelease(At1HalBuffer) {std::abort();}
-void at1HalDescriptorSetRelease(At1HalDescriptorSet) {std::abort();}
-void at1HalDescriptorSetLayoutRelease(At1HalDescriptorSetLayout) {std::abort();}
-void at1HalComputePipelineRelease(At1HalComputePipeline) {std::abort();}
+void at1VkBufferRelease(At1VkBuffer) {std::abort();}
+void at1VkDescriptorSetRelease(At1VkDescriptorSet) {std::abort();}
+void at1VkDescriptorSetLayoutRelease(At1VkDescriptorSetLayout) {std::abort();}
+void at1VkComputePipelineRelease(At1VkComputePipeline) {std::abort();}
 }
 namespace ps2::renderer::queue {void notify(std::atomic<unsigned>&) {std::abort();}}
 
@@ -95,22 +95,21 @@ Pixels source_pixels() {
     return pixels;
 }
 void upload_original(const Pixels &pixels=source_pixels()) {publish(PSMCT32,8,pixels);}
-bool draw(const State &s,const std::array<Vertex,2> &v,const Pair &p) {
-    auto owned=p;
-    if((s.prim&16u) && !owned.first.texture && g_native_images.find({image_object,0,0})) {
+bool draw(const State &s,const std::array<Vertex,2> &v,const Pair &p,provenance::TextureSource sample={}) {
+    if((s.prim&16u) && !sample && g_native_images.find({image_object,0,0})) {
         const auto format=unsigned(s.ctx[0].tex0>>20)&63;
         const bool indexed=format==PSMT8 || format==PSMT8H || format==PSMT4 || format==PSMT4HL || format==PSMT4HH;
-        owned.first.texture=owned.second.texture={s.ctx[0].tex0,{image_object,0,0},indexed?palette_source:ps2::scene_source::PaletteSource{}};
+        sample={s.ctx[0].tex0,{image_object,0,0},indexed?palette_source:ps2::scene_source::PaletteSource{}};
     }
-    provenance::Scope owner(&owned);
-    return draw_original_hud(s,v.data(),int(v.size()));
+    provenance::Scope owner(&p);
+    return draw_original_hud(s,v.data(),int(v.size()),sample);
 }
 bool caption(const State &s,const at1::native_ui::Canvas &canvas,const Pair &p,const char **reason=nullptr) {
     const char *local=nullptr;
     provenance::Scope owner(&p);
-    ps2::renderer::gpu::native_ui_bridge::Target target;
-    return ps2::renderer::gpu::native_ui_bridge::admit(s,canvas,target,reason?reason:&local) &&
-        ps2::renderer::replay::draw_hud_caption(s,canvas,reason?reason:&local);
+    const auto target=ps2::renderer::gpu::canvas_target(s.ctx[0]);
+    if(const auto *why=target.refusal(canvas)){if(reason)*reason=why;return false;}
+    return ps2::renderer::replay::draw_hud_caption(target,canvas,reason?reason:&local);
 }
 const ui::ImageQuad &last() {
     check(!boundary::accepted.images.empty(),"no submitted native image");
@@ -154,22 +153,22 @@ void native_image_material() {
             "native HUD publication refused");
     };
     auto p=pair();auto s=state();const auto v=vertices(p);const auto pixels=source_pixels();
-    p.first.texture=p.second.texture={s.ctx[0].tex0,{source,0,0},{}};
+    provenance::TextureSource sample{s.ctx[0].tex0,{source,0,0},{}};
     publish(source,pixels);publish(other,Pixels(32,0x80654321));
-    check(draw(s,v,p),"native HUD required a packed texture upload");
+    check(draw(s,v,p,sample),"native HUD required a packed texture upload");
     for(unsigned i=0;i<pixels.size();++i)
         check(last().pixels[i]==at1::hud_canvas::conventional_alpha(pixels[i]),"native HUD changed source RGBA");
     const auto retained=boundary::accepted;
-    p.first.texture.image.object=p.second.texture.image.object=other;
-    check(draw(s,v,p) && last().pixels[0]==0xff654321u,"same TEX0 replaced explicit image identity");
+    sample.image.object=other;
+    check(draw(s,v,p,sample) && last().pixels[0]==0xff654321u,"same TEX0 replaced explicit image identity");
     publish(source,Pixels(32,0x80223344));g_native_images.release_object(other);
-    p.first.texture.image.object=p.second.texture.image.object=source;
-    check(draw(s,v,p) && last().pixels[0]==0xff223344u,"native HUD image revision did not update");
+    sample.image.object=source;
+    check(draw(s,v,p,sample) && last().pixels[0]==0xff223344u,"native HUD image revision did not update");
     check(retained.images[0].pixels[7]==at1::hud_canvas::conventional_alpha(pixels[7]),
           "retained HUD image changed after publication or retirement");
 
     begin("source-owned HUD palette revisions without CLUT shadow");reset();
-    s.ctx[0].tex0=tex0(PSMT4);p.first.texture=p.second.texture={s.ctx[0].tex0,{source,0,0},
+    s.ctx[0].tex0=tex0(PSMT4);sample={s.ctx[0].tex0,{source,0,0},
         {{source,1,3},0,16,0,0,ps2::scene_source::PaletteSource::Order::linear}};
     Bytes indices(16);for(unsigned i=0;i<32;++i)indices[i/2]|=std::uint8_t((i%16)<<((i&1)*4));
     check(bool(g_native_images.upload({source,0,0},{8,4,PSMT4},indices)),"native indexed HUD publication refused");
@@ -179,17 +178,17 @@ void native_image_material() {
             {reinterpret_cast<const std::uint8_t *>(palette.data()),palette.size()*sizeof palette[0]})),
             "native HUD palette publication refused");
     };
-    publish_palette();check(draw(s,v,p),"native indexed HUD required a physical CLUT");
+    publish_palette();check(draw(s,v,p,sample),"native indexed HUD required a physical CLUT");
     for(unsigned i=0;i<32;++i)
         check(last().pixels[i]==at1::hud_canvas::conventional_alpha(palette[i%16]),"native HUD palette selection changed");
     const auto indexed=boundary::accepted;const auto old=palette[5];palette[5]=0x80776655;
-    publish_palette();check(draw(s,v,p) && last().pixels[5]==0xff776655u,"native HUD palette revision did not update");
+    publish_palette();check(draw(s,v,p,sample) && last().pixels[5]==0xff776655u,"native HUD palette revision did not update");
     check(indexed.images[0].pixels[5]==at1::hud_canvas::conventional_alpha(old),"retained HUD palette revision changed");
 
     std::uint32_t setup[kSetupWords]{},mip[kMipWords]{};
     make_setup(s,s.prim,setup);make_mip(s,s.prim,mip);
     const auto select=[&] {
-        return bind_native_image(setup,mip,p.first.texture.image,p.first.texture.palette);
+        return bind_native_image(setup,mip,sample.image,sample.palette);
     };
     const auto held=select();
     publish_palette();
@@ -254,7 +253,7 @@ void encounter_fallback() {
 }
 void gate_refusals() {
     begin("production GS state and claim gates");reset();upload_original();const auto p=pair(),good=p;const auto v=vertices(p);const auto s=state();
-    check(!draw_original_hud(s,v.data(),2) && boundary::accepted.images.empty(),"unproven sprite became HUD");
+    check(!draw_original_hud(s,v.data(),2,{}) && boundary::accepted.images.empty(),"unproven sprite became HUD");
     const auto refuses=[&](State changed,std::array<Vertex,2> changed_v,const Pair &proof,const char *what) {
         const auto count=boundary::accepted.images.size();
         check(!draw(changed,changed_v,proof),what);check(boundary::accepted.images.size()==count,"failed source gate submitted candidate");
@@ -298,8 +297,8 @@ void gate_refusals() {
         if(which==4)changed.first.family=changed.second.family=provenance::Family(100);
         refuses(s,v,changed,"invalid ownership metadata admitted");
     }
-    {provenance::Scope owner(&p);check(!draw_original_hud(s,v.data(),1),"wrong vertex count admitted");
-        check(!draw_original_hud(s,nullptr,2),"null vertex span admitted");}
+    {provenance::Scope owner(&p);check(!draw_original_hud(s,v.data(),1,{}),"wrong vertex count admitted");
+        check(!draw_original_hud(s,nullptr,2,{}),"null vertex span admitted");}
     for(unsigned unavailable=0;unavailable<3;++unavailable){
         if(unavailable==0)g_mode=Mode::off;
         if(unavailable==1)g_device=false;
@@ -524,12 +523,13 @@ void dense_caption() {
     check(at1::native_ui::valid(c),"coverage refusal control is not a valid native canvas");
     check(!caption(s,c,p,&why) && std::string_view(why)=="window-hud-caption-representation",
           "window image bridge recomposed native immutable coverage");c=dense(p);
-    auto depth=s;depth.ctx[0].test=(1u<<16)|(2u<<17);check(!caption(depth,c,p,&why),"depth-sensitive caption suppressed source");
-    auto wrong=s;wrong.ctx[0].alpha=0;check(!caption(wrong,c,p,&why),"non-source-over caption admitted");
-    wrong=s;wrong.ctx[0].test=0x4000;check(!caption(wrong,c,p,&why),"DATE-dependent caption admitted");
-    check(boundary::accepted.images.size()==count,"refused caption damaged accepted source layer");
-    auto always=state();always.ctx[0].test=3|(1u<<16)|(1u<<17);
-    check(caption(always,c,p,&why),"ALWAYS source tests refused dense caption while original HUD accepts them");
+    const auto reference=last().pixels;
+    auto preceding=s;
+    preceding.ctx[0].test=0x54001;
+    preceding.ctx[0].alpha=0;
+    preceding.ctx[0].zbuf=0;
+    check(caption(preceding,c,p,&why) && last().pixels==reference,
+          "preceding scene depth or blend changed native caption pixels");
     boundary::accepting=false;check(!caption(s,c,p),"failed dense Canvas submission suppressed original");
     check(boundary::accepted.images.size()==count+1,"failed caption append changed pending layer");
     ui::publish_display({1280,720,1920,1080,display.revision+1});boundary::accepting=true;

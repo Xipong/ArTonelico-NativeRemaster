@@ -52,8 +52,9 @@ bool allow_palette=true;
 std::optional<::at1::display_resources::Turn> published,restored;
 std::optional<::at1::surface_resources::Turn> surface;
 scene_source::WorldDraw drawn;
+std::uint64_t sampled_surface{};
 std::vector<scene_source::WorldDraw> actor_draws;
-State raster;
+MaterialState raster;
 scene_source::PaletteSource selected;
 DisplaySource scanned{};
 scene_source::Frame presented_source;
@@ -79,11 +80,11 @@ bool select_palette(const scene_source::PaletteSource &palette) {
     ++source_palettes;selected=palette;return allow_palette;
 }
 void retire_images(std::uint64_t){}
-void draw_world_geometry(const State &state,const scene_source::WorldDraw &draw,const scene_source::Camera *camera,
+void draw_world_geometry(const MaterialState &state,const scene_source::WorldDraw &draw,const scene_source::Camera *camera,
                          std::optional<std::uint64_t> frame,const scene_source::WorldActorPose *actor,
-                         const scene_source::WorldRoomView *room) {
+                         const scene_source::WorldRoomView *room,std::uint64_t texture_surface) {
     if(room) std::abort();
-    raster=state;drawn=draw;
+    raster=state;drawn=draw;sampled_surface=texture_surface;
     if(camera) {
         drawn.source.camera=*camera;
         drawn.frame=frame.value_or(camera->sample);
@@ -128,7 +129,7 @@ std::optional<scene_source::RoomViewport> room_viewport(const Context &) {
 }
 unsigned cancelled_dialogues{};
 std::vector<std::string> ui_draws;
-bool draw_battle_numbers(const State &,const at1::battle_numbers::Draw &,const char **) {
+bool draw_battle_numbers(const at1::native_ui::CanvasTarget &,const at1::battle_numbers::Draw &,const char **) {
     ui_draws.emplace_back("numbers");
     return true;
 }
@@ -329,6 +330,8 @@ void offscreen() {
     publish(material);
     const auto source=source_texture(0);
     assert(source.surface==lease->color.value && !source.image);
+    draw(0);
+    assert(gpu::sampled_surface==lease->color.value && !gpu::drawn.image_source);
     surface::Turn restore;restore.restore_display=true;
     publish(restore);
     draw(0);
@@ -344,7 +347,7 @@ void materials() {
     publish(texture(0,image_a,palette_a));
     assert(gpu::selected==palette_a);
     draw(0);
-    assert(gpu::drawn.image_source==image_a && gpu::drawn.palette_source==palette_a);
+    assert(!gpu::sampled_surface && gpu::drawn.image_source==image_a && gpu::drawn.palette_source==palette_a);
     auto material=texture(1,image_b,palette_b);
     publish(material);
     draw(0);assert(gpu::drawn.image_source==image_a);
@@ -371,6 +374,22 @@ void materials() {
     retire(0);
     draw(0);assert(!gpu::drawn.image_source);
     draw(1);assert(!gpu::drawn.image_source);
+
+    // A context-only publication selects where a later resource-only update lands.
+    scene_source::WorldMaterial selection;
+    selection.values.second_context=true;
+    publish(selection);
+    scene_source::WorldMaterial inherited;
+    inherited.image_source=image_b;
+    publish(inherited);
+    draw(1);assert(gpu::drawn.image_source==image_b);
+    draw(0);assert(!gpu::drawn.image_source);
+    selection.values.second_context=false;
+    publish(selection);
+    inherited.image_source=image_a;
+    publish(inherited);
+    draw(0);assert(gpu::drawn.image_source==image_a);
+    draw(1);assert(gpu::drawn.image_source==image_b);
 
     const scene_source::ImageSource native{at1_tim2_transfer::kNativeSourceBit|0x101ull,0,0};
     std::array<scene_source::ImageSource,6> mips{};

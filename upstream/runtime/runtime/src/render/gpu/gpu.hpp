@@ -1,5 +1,6 @@
 #pragma once
 #include "at1_dialogue_scene.hpp"
+#include "at1_hud_source.hpp"
 #include "at1_native_capture.hpp"
 
 #include "../renderer.hpp"
@@ -25,6 +26,15 @@ namespace at1::battle_numbers { struct Draw; }
 
 namespace ps2::renderer::gpu {
 
+inline at1::native_ui::CanvasTarget canvas_target(const Context &c) {
+    const auto encoding=std::uint32_t(c.frame>>24)&63u;
+    if(!c.native_width || !c.native_height || (encoding!=PSMCT24 && encoding!=PSMCT32))return {};
+    return {c.native_color,c.native_width,c.native_height,
+        unsigned(c.scissor)&2047u,unsigned(c.scissor>>32)&2047u,
+        std::min(unsigned(c.scissor>>16)&2047u,c.native_width-1),
+        std::min(unsigned(c.scissor>>48)&2047u,c.native_height-1),encoding==PSMCT24};
+}
+
 enum class Mode { off, primary };
 
 struct DisplaySource {
@@ -46,13 +56,13 @@ inline Mode mode() { return g_current_mode; }
 bool init(Mode m, const SurfaceTarget *target = nullptr);
 // Render owner after producers stop; also registered after Vulkan startup.
 void shutdown() noexcept;
-void draw(const State &s, const Vertex *v, int count, std::uint32_t sample_u=0);
+void draw(const State &s, const Vertex *v, int count, const at1::hud_source::TextureSource &image, std::uint32_t sample_u=0);
 void draw_raster_band(const State &,const Vertex *,const ::at1::display_resources::RasterBand &);
 std::optional<scene_source::RoomViewport> room_viewport(const Context &);
 // Direct, ordered source object: transforms/camera never rebuild local vertices.
-void draw_world_geometry(const State &,const scene_source::WorldDraw &,const scene_source::Camera *camera=nullptr,
+void draw_world_geometry(const MaterialState &,const scene_source::WorldDraw &,const scene_source::Camera *camera=nullptr,
                          std::optional<std::uint64_t> frame=std::nullopt,const scene_source::WorldActorPose *actor=nullptr,
-                         const scene_source::WorldRoomView *room=nullptr);
+                         const scene_source::WorldRoomView *room=nullptr,std::uint64_t texture_surface=0);
 void retire_world_geometry(std::uint32_t begin,std::uint32_t bytes,scene_source::VisualTime retired={});
 void prepare_world_geometry(const scene_source::WorldMeshResource &);
 void prepare_world_geometry_batch(std::span<const scene_source::WorldMeshResource>);
@@ -64,8 +74,8 @@ bool resolve_world_uv(std::span<const std::shared_ptr<scene_source::WorldUvValue
 bool draw_authored_scene(const ::at1::effect_author::Group &);
 // Render owner: atomic admission, owned canvas copy, ordered framebuffer write.
 bool dialogue_scope(at1::dialogue_scene::Edge edge,const at1::dialogue_scene::Ticket &ticket);
-bool draw_native_ui(const State &, const at1::native_ui::Canvas &, const char **reason = nullptr);
-bool draw_battle_numbers(const State &, const at1::battle_numbers::Draw &, const char **reason = nullptr);
+bool draw_native_ui(const at1::native_ui::CanvasTarget &, const at1::native_ui::Canvas &, const char **reason = nullptr);
+bool draw_battle_numbers(const at1::native_ui::CanvasTarget &, const at1::battle_numbers::Draw &, const char **reason = nullptr);
 // Render owner: owned full-window layer, sealed only with its exact source frame.
 bool draw_window_ui(const at1::window_ui::Canvas &, const char **reason = nullptr);
 bool prepend_authored_hud(const at1::window_ui::Canvas &);

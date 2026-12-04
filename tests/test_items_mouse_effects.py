@@ -1,7 +1,7 @@
 """Actual target draw -> presented ACK -> checked mover -> original selector/actor consumer."""
 import os,shlex,subprocess,sys,tempfile
 from pathlib import Path
-from items_kernel_sources import ITEMS_KERNEL_SOURCES, controlled_geometry
+from items_kernel_sources import ITEMS_KERNEL_INCLUDES, ITEMS_KERNEL_SOURCES, controlled_geometry
 import test_items_target as source
 import test_native_items_pointer as old
 ROOT=Path(__file__).resolve().parents[1]
@@ -20,14 +20,7 @@ def main():
  bodies+=old.wrap('grid_input',old.part(g,0x2c20cc,0x2c22a4).replace('L_002C20CC:\n','L_002C20CC:\nco.items_target_observe(c,0x2c20cc,ram());\n'))
  import re
  import test_items_original_effects as effect
- native_header=''
- transform=None
- if os.environ.get('AT1_NATIVE_ITEM_EFFECTS')=='1':
-  sys.path.insert(0,str(ROOT/'tools'))
-  import instrument_resource_units as hooks
-  transform=lambda name,body:hooks.instrument_item_effects(body,name) if name in hooks.ITEM_EFFECT_HOOKS else body
-  native_header='#include "at1_item_effects.hpp"\n'
- _,decl,dispatchers,effect_bodies=effect.source_parts(transform)
+ _,decl,dispatchers,effect_bodies=effect.source_parts()
  dispatchers=re.sub(r'void unit_0089[^\n]+\n','',dispatchers)
  prefix=prefix.replace('int frames=0',decl+'int frames=0')
  prefix=re.sub(r'void unit_0089[^\n]+', 'void unit_0089(Cpu&c,unsigned e,unsigned d){if(e==317){original_327d80(c,0,d);return;}if(e==320){++effects;last_actor=ld32(T+54928);original_327dfc(c,0,d);return;}check(e==276||e==288,"target label boundary");c.pc=c.r[31].w[0];}',prefix)
@@ -58,12 +51,10 @@ int main(int argc,char**argv){try{
  std::cout<<"production mouse ACK -> original selector -> original effect/HP/inventory PASS; isolated RAM\\n";
 }catch(const std::exception&e){std::cerr<<e.what()<<'\\n';return 1;}}
 '''
- if transform is not None:
-  support=support.replace('original effect/HP/inventory', 'native effect/HP/inventory')
  with tempfile.TemporaryDirectory() as d:
-  d=Path(d);p=d/'desktop.cpp';p.write_text(controlled_geometry(native_header+'#include "desktop_pointer.hpp"\n#include "at1_desktop_pointer.hpp"\n#include AT1_KERNEL_CPP\n#include "ps2/generated.hpp"\n#include <fstream>\n#include <iostream>\n#include <cstring>\n#include <vector>\n#include <thread>\n'+f+prefix+bodies+support));exe=d/'desktop'
+  d=Path(d);p=d/'desktop.cpp';p.write_text(controlled_geometry('#include "desktop_pointer.hpp"\n#include "at1_desktop_pointer.hpp"\n#include AT1_KERNEL_CPP\n#include "ps2/generated.hpp"\n#include <fstream>\n#include <iostream>\n#include <cstring>\n#include <vector>\n#include <thread>\n'+f+prefix+bodies+support));exe=d/'desktop'
 
-  subprocess.run([*shlex.split(os.environ.get('CXX','g++ -mavx2')),'-std=c++20','-O1','-g','-Wno-attributes','-ffunction-sections','-fdata-sections','-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie','-pthread','-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),'-I'+str(ROOT/'upstream/runtime/host'),'-DAT1_KERNEL_CPP="'+str(ROOT/'upstream/runtime/runtime/src/kernel.cpp')+'"',str(p),*ITEMS_KERNEL_SOURCES,'-Wl,--gc-sections','-o',str(exe)],check=True,timeout=240)
+  subprocess.run([*shlex.split(os.environ.get('CXX','g++ -mavx2')),'-std=c++20','-O1','-g','-Wno-attributes','-ffunction-sections','-fdata-sections','-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie','-pthread',*ITEMS_KERNEL_INCLUDES,'-DAT1_KERNEL_CPP="'+str(ROOT/'upstream/runtime/runtime/src/kernel.cpp')+'"',str(p),*ITEMS_KERNEL_SOURCES,'-Wl,--gc-sections','-o',str(exe)],check=True,timeout=240)
   subprocess.run([str(exe),os.environ['AT1_ELF']],check=True,timeout=30)
 
 def test_items_mouse_effects(raw_aot):

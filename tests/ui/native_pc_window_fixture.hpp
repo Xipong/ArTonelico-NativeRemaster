@@ -86,7 +86,7 @@ struct Fixture {
         page::write<std::uint64_t>(sp+32,binding.native_list_caller);
         page::write(context,ps2::kScratchpadBase);page::write(context+4,ps2::kScratchpadBase+0x2000);
         page::write<std::uint8_t>(binding.fade,128);
-        host.available=true;host.widescreen=wide;host.advanced=host.audio=true;
+        host.available=true;host.widescreen=wide;host.section=ps2::at1_system_menu::Section::display;
         host.width=320;host.height=240; // draft settings must never size the live UI
         page::host_publish(host);page::create_child(header,binding);
         page::decorate_child_chrome(header,binding,host,0,false);

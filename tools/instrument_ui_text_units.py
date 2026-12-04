@@ -445,6 +445,11 @@ def system_widget_binding(profile, image):
     }
 
 
+def native_widget_body():
+    return ('L_002CD860:\n    ps2::at1_system_menu::prepare(c, at1_system_menu_binding);\n    return;\n'
+            'L_002CD898:\n    ps2::at1_system_menu::resume_widgets(c, at1_system_menu_binding);\n    return;\n')
+
+
 def system_widget_prefix(binding):
     def number(value):
         return f'{value}u' if value >= 0 else str(value)
@@ -455,9 +460,13 @@ def system_widget_prefix(binding):
     lines = ['#include "at1_system_menu.hpp"', 'namespace {',
              'constexpr ps2::at1_system_menu::Binding at1_system_menu_binding{']
     for name, value in binding.items():
+        if name == 'choice_sources':
+            continue  # Only the label compiler needs the authored text pointers.
         if name == 'layout':
             lines.append('    .layout = {')
             for field, item in value.items():
+                if field in ('selection', 'arrows'):
+                    continue
                 if field == 'meters':
                     rendered = '{{' + ', '.join('{' + ', '.join(map(number, row)) + '}' for row in item) + '}}'
                 else:
@@ -1359,12 +1368,11 @@ def instrument(folder, output, elf, binding, *, profile=None):
         raise ValueError('System widget preparation complete AOT body drift')
     if any('at1_system_menu::' in source or 'at1_system_menu.hpp' in source for source in sources.values()):
         raise ValueError('System widget input already instrumented')
-    system_call = '    if (ps2::at1_system_menu::prepare(c, at1_system_menu_binding)) return;\n'
     page_binding = system_page_binding(profile, image)
     validate_page_aot(profile, sources)
     transformed[system_unit] = (system_widget_prefix(system_binding) +
         system_page_prefix(page_binding) + instrument_page(
-            transformed[system_unit].decode().replace(label, label + system_call, 1), profile)).encode()
+            transformed[system_unit].decode().replace(original_body, native_widget_body(), 1), profile)).encode()
     list_unit = 'unit_0005.cpp'
     transformed[list_unit] = ('#include "at1_system_menu.hpp"\n' + system_page_prefix(page_binding) +
         instrument_native_list(transformed[list_unit].decode())).encode()

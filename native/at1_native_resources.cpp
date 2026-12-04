@@ -36,8 +36,7 @@ bool owned_texture_call(const Cpu &c) {
     // out-size, and takes ownership of the decoded TIM2. Do not intercept
     // other callers or the separate cached/raw/borrowed routes.
     return c.r[31].d[0]==texture_return && c.r[5].d[0]==c.r[29].d[0] &&
-           ram(c.r[17].w[0],41) && c.r[4].d[0]==std::uint64_t(c.r[17].w[0])+40 &&
-           ld32(texture_return-8)==0x0c0408a6u && ld32(texture_return-4)==0x03a0282du;
+           ram(c.r[17].w[0],41) && c.r[4].d[0]==std::uint64_t(c.r[17].w[0])+40;
 }
 }
 std::size_t Session::pending_count() const {
@@ -57,7 +56,7 @@ bool Session::configure(const std::filesystem::path &path,std::string_view boot,
     }
     try {
         auto b=read_package_file(path,binding);
-        if (packages_[0].load_owned(std::move(b),error,binding)) installed_=1;
+        if (packages_[0].load(std::move(b),error,binding)) installed_=1;
         // Optional evidence allocation cannot disable a valid native load.
         if (installed_) try {
             std::atomic_store(&at1::resources::source_catalog, packages_[0].source_catalog());
@@ -72,7 +71,7 @@ bool Session::configure(const std::filesystem::path &path,std::string_view boot,
         const auto directory=base/pin.package.root_name;
         auto bytes=read_loose_package_file(directory,pin.package,pin.index_sha256);
         std::string ignored;
-        if (packages_[i+1].load_owned(std::move(bytes),ignored,pin.package)) installed_|=1u<<(i+1);
+        if (packages_[i+1].load(std::move(bytes),ignored,pin.package)) installed_|=1u<<(i+1);
         else packages_[i+1]=Package{};
     } catch(const std::exception &) { /* Missing/invalid optional root: original AOT. */ }
     if (installed_ & 2u) try {
@@ -153,8 +152,6 @@ std::uint32_t Session::prepare(Cpu &c) {
     // No cached-pack pointer ownership is changed. Explicit .tm2.lzr requests
     // keep their original borrowed/compressed lifetime by falling through.
     const auto n=c.r[4].w[0],out=c.r[5].w[0],sp=c.r[29].w[0];
-    for (const auto &word:kResourceLoader.words)
-        if (ld32(word.address)!=word.instruction) return 0;
     if(sp<kResourceLoader.stack_guard_bytes ||
        !ram(sp-kResourceLoader.stack_guard_bytes,kResourceLoader.stack_guard_bytes) ||
        (sp&15) || (out&3) || !ram(out,4) ||
@@ -176,7 +173,7 @@ std::uint32_t Session::prepare(Cpu &c) {
     const auto name=std::string_view(reinterpret_cast<const char*>(PS2_RAM+n),size-1);
     for (std::uint32_t i=0; i<package_count; ++i) {
         if (!(active_&(1u<<i)) || (i && !owned_texture_call(c))) continue;
-        if (const auto *a=ResourceProviderView::bind(packages_[i]).find(name)) {
+        if (const auto *a=packages_[i].find(name)) {
             *empty={sp-kResourceLoader.frame_bytes,n,out,c.r[31].w[0],i*kMaximumResourceCount+a->ordinal,size};
             return a->decoded_size;
         }
@@ -187,7 +184,7 @@ bool Session::finish(Cpu &c) {
     auto it=std::find_if(pending_.begin(),pending_.end(),[&](auto &p){return p.frame==c.r[29].w[0];});
     if(it==pending_.end()) return false;
     const auto p=*it;
-    const auto data=ResourceProviderView::bind(packages_[p.ordinal/kMaximumResourceCount]).payload(p.ordinal%kMaximumResourceCount);
+    const auto data=packages_[p.ordinal/kMaximumResourceCount].payload(p.ordinal%kMaximumResourceCount);
     const auto dest=c.r[2].w[0];
     if(data.empty() || c.r[17].w[0]!=p.name || c.r[18].w[0]!=p.out ||
        ld32(p.frame+kResourceLoader.saved_caller_offset)!=p.caller || (dest&15) || !ram(dest,std::uint32_t(data.size())) ||

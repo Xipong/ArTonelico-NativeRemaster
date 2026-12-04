@@ -34,9 +34,6 @@ class JoyConPairConsumer(unittest.TestCase):
                 window[window.index("enum Button :"):window.index("at1_host_input::Activity g_input_activity")] +
                 window[window.index("void controller_button_event("):window.index("// --- PS2_PAD_SCRIPT")] +
                 window[window.index("void drain_native_actions() {"):window.index("// Keys, buttons and the mouse for the menu.")])
-            sink = window.index("    g_desktop.set_event_sink(")
-            (Path(directory) / "joycon-desktop-sink.inc").write_text(
-                window[sink:window.index("    const bool focused=", sink)])
             subprocess.run([compiler, "-std=c++20", "-O2", *flags,
                             "-I" + str(ROOT / "upstream/runtime/host"), "-I" + directory,
                             "-I" + str(ROOT / "native"),

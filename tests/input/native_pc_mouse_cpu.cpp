@@ -65,7 +65,7 @@ int main() {
     page::write(owner, h+page::child_offset); page::write<std::uint64_t>(sp + 32, b.native_list_caller);
     page::write(context, ps2::kScratchpadBase); page::write(context + 4, ps2::kScratchpadBase + 0x2000);
     page::write<std::uint8_t>(b.fade, 128);
-    const auto source_page=at1::pc_settings::build({.width=1920,.height=1080,.advanced=true,.audio=true},0);
+    const auto source_page=at1::pc_settings::build({.width=1920,.height=1080,.section=ps2::at1_system_menu::Section::display},0);
     std::array<std::string,9> lines;
     lines[0]="PC SETTINGS";std::copy(source_page.rows.begin(),source_page.rows.end(),lines.begin()+1);
     lines[8]=source_page.note;
@@ -74,7 +74,7 @@ int main() {
     ps2::Cpu c{}; c.budget = 1000;
     c.r[16].d[0] = list; c.r[19].d[0] = context; c.r[29].d[0] = sp; c.r[28].d[0] = b.global_pointer;
     c.r[18].sd[0] = (1728 + 179) * 16; c.r[17].sd[0] = (1824 + 52) * 16;
-    page::HostView host;host.available=true;host.width=1920;host.height=1080;host.advanced=host.audio=true;page::host_publish(host);
+    page::HostView host;host.available=true;host.width=1920;host.height=1080;host.section=ps2::at1_system_menu::Section::display;page::host_publish(host);
     page::decorate_child_chrome(h,b,host,0,false);
     auto &transport=desktop_input::pointer_bridge();
     transport.publish_environment({true,true,false,1});
@@ -163,26 +163,26 @@ int main() {
     // A semantic page change invalidates the shown surface. Its pending reply
     // must not replay the click or grant the new page keyboard ownership.
     request_row(5,C::basic);
-    host.advanced=host.audio=false;host.packs_available=true;
+    host.section=ps2::at1_system_menu::Section::main;host.packs_available=true;
     page::host_publish(host);check(!page::pointer_live());reply();
     check(page::read<std::uint16_t>(owner+b.selected_offset)==0);
     check(!desktop_input::keyboard_navigation().active(ps2::pc_frame,transport.environment()));
-    request_row(3,C::advanced);host.advanced=true;reply();
+    request_row(3,C::advanced);host.section=ps2::at1_system_menu::Section::game;reply();
     for(auto [row,command]:std::array<std::pair<unsigned,C>,3>{{{0,C::aspect},{1,C::language},{2,C::cursor}}}) {
         request_row(row,command);reply();
     }
-    request_row(4,C::basic);host.advanced=false;reply();
-    request_row(4,C::packs);host.packs=true;reply();
+    request_row(4,C::basic);host.section=ps2::at1_system_menu::Section::main;reply();
+    request_row(4,C::packs);host.section=ps2::at1_system_menu::Section::packs;reply();
     draw();seal();host.walls_available=true;page::host_publish(host);check(!page::pointer_live());write_page();
     request_row(4,C::wall_textures);reply();wheel_row(4,-1,C::wall_textures);reply();
-    request_row(6,C::packs_back);host.packs=false;reply();
-    request_row(1,C::audio);host.audio=true;reply();
+    request_row(6,C::packs_back);host.section=ps2::at1_system_menu::Section::main;reply();
+    request_row(1,C::audio);host.section=ps2::at1_system_menu::Section::audio;reply();
     request_row(0,C::audio_output);reply();
     request_row(1,C::background_audio);reply();
     draw();seal();host.soundtrack_available=true;page::host_publish(host);check(!page::pointer_live());write_page();
     request_row(2,C::soundtrack);reply();wheel_row(2,-1,C::soundtrack);reply();
-    request_row(4,C::basic);host.audio=false;reply();
-    request_row(0,C::display);host.advanced=host.audio=true;reply();
+    request_row(4,C::basic);host.section=ps2::at1_system_menu::Section::main;reply();
+    request_row(0,C::display);host.section=ps2::at1_system_menu::Section::display;reply();
     // Real Apply and Back follow the same native host transaction, not raw pad RAM.
     draw();seal();click(4);update();check(page::host_take(request)&&request.command==page::Command::apply);
     check(page::host_complete(request,host,true));update();
@@ -334,7 +334,7 @@ int main() {
     // Header/note and between-row pixels cannot invent a command.
     draw();seal();transport.click(ps2::pc_frame,30000,9000,false);update();check(!page::host_take(request));
     click(5,true);update();check(page::host_take(request)&&request.command==page::Command::basic);
-    host.advanced=host.audio=false;reply();
+    host.section=ps2::at1_system_menu::Section::main;reply();
     draw();seal();click(at1::pc_settings::layout(host).count-1,true);update();
     check(page::host_take(request)&&request.command==page::Command::cancel);
     check(page::host_complete(request,host,true));update();

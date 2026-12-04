@@ -2,7 +2,7 @@
 
 Поддерживается один полный профиль `at1-native-pc-v1`: **SDL2 + нативный Vulkan 1.3+ + встроенный `ArTonelico.exe`**. Исходники runtime находятся в `upstream/runtime`; общий список обязательных преобразований — `NATIVE_TRANSFORMS` в `tools/build_windows.py`.
 
-`eerecomp` и `vurecomp` работают на этапе сборки. Готовый runtime не компилирует EE/VU-код во время игры: для EE используются AOT-модули, VU0 сохраняет AOT и интерпретатор для игровой логики. Графический VU1 заменён нативной HiP-сценой и GPU-шейдерами. `game-data/disc.at1layout` и файлы компонентов нужны для запуска; импорт ISO/AT1PAK выполняется отдельно. [Какие части оригинального runtime ещё используются](docs/build/native-only-pipeline.md).
+`eerecomp` и `vurecomp` работают на этапе сборки. Готовый runtime не компилирует EE/VU-код во время игры: для EE используются AOT-модули, VU0 сохраняет AOT и интерпретатор для игровой логики. Графический VU1 заменён нативной HiP-сценой и GPU-шейдерами. `game-data/disc.at1layout` и файлы компонентов нужны для запуска; для создания каталога установки используется исходный ISO. [Какие части оригинального runtime ещё используются](docs/build/native-only-pipeline.md).
 
 ## Канонические исходники
 
@@ -64,18 +64,18 @@ python3 tools/build_windows.py \
   --sdk-root /absolute/toolchains
 ```
 
-Драйвер использует [подготовленные рабочие каталоги](#рабочие-каталоги). `--generated` и `--destination` не должны содержать предыдущую сборку. **Объекты компиляции при этом сохраняются автоматически** в `SDK_ROOT/at1-build-cache`, вне временных каталогов агента. Следующий запуск той же команды с новыми выходными путями использует этот кэш. Схема SDK и закреплённые версии проверяются в драйвере: llvm-mingw, Windows CMake/Ninja и SDL2. Графическая библиотека собирается из `native/hal` через Cargo с закреплённым `Cargo.lock`; нужны Rust 1.93+, Windows GNU target и libclang. Это не команда для обычного Linux-компилятора без Windows interop. При публикации `--destination` на Windows-диск WSL также нужен `powershell.exe` из `PATH` либо `AT1_WINDOWS_POWERSHELL`. Готовый каталог передаётся одной операцией и не заменяет занятый путь.
+Драйвер использует [подготовленные рабочие каталоги](#рабочие-каталоги). `--generated` и `--destination` не должны содержать предыдущую сборку. **Объекты компиляции при этом сохраняются автоматически** в `SDK_ROOT/at1-build-cache`, вне временных каталогов агента. Следующий запуск той же команды с новыми выходными путями использует этот кэш. Схема SDK и закреплённые версии проверяются в драйвере: llvm-mingw, Windows CMake/Ninja и SDL2. Графическая библиотека собирается из `upstream/runtime/engine/vulkan` через Cargo с закреплённым `Cargo.lock`; нужны Rust 1.93+, Windows GNU target и libclang. Это не команда для обычного Linux-компилятора без Windows interop. При публикации `--destination` на Windows-диск WSL также нужен `powershell.exe` из `PATH` либо `AT1_WINDOWS_POWERSHELL`. Готовый каталог передаётся одной операцией и не заменяет занятый путь.
 
 Если Windows PATH не доступен из WSL, передайте путь к `cmd.exe` через
 `--cmd PATH` или `AT1_WINDOWS_CMD`. Иначе builder ищет `cmd.exe` в PATH;
 расположение Windows-тома не зашито в проект.
 
-## Прямой HAL
+## Сборка Vulkan renderer
 
 Рендерер использует Rust + `ash`, Naga → SPIR-V и `gpu-allocator` из
-[`native/hal/Cargo.lock`](native/hal/Cargo.lock). Игровой C++ обращается к
-нативным командам Vulkan через внутренний C ABI версии 3 в
-[`native/hal/include/at1/hal.h`](native/hal/include/at1/hal.h).
+[`upstream/runtime/engine/vulkan/Cargo.lock`](upstream/runtime/engine/vulkan/Cargo.lock). Игровой C++ обращается к
+нативным командам Vulkan через внутренний интерфейс C++/Rust в
+[`upstream/runtime/engine/vulkan/include/at1/vulkan.h`](upstream/runtime/engine/vulkan/include/at1/vulkan.h).
 Loader и устройство должны поддерживать Vulkan 1.3 или новее. Используются
 synchronization2, timeline semaphores, dynamic rendering и maintenance4.
 При доступности выбирается Vulkan 1.4; maintenance5 ускоряет создание pipeline
@@ -85,10 +85,10 @@ synchronization2, timeline semaphores, dynamic rendering и maintenance4.
 обычный `VK_KHR_swapchain` с семафорами на изображение и отложенным удалением
 старых поколений. Patch-номер драйвера не приравнивается к версии заголовков.
 Точный набор обязательных возможностей проверяет
-[`device.rs`](native/hal/src/device.rs), доступность форматов и режимов поверхности —
-[`wsi.rs`](native/hal/src/wsi.rs). Отсутствие нужных возможностей даёт явный отказ
+[`device.rs`](upstream/runtime/engine/vulkan/src/device.rs), доступность форматов и режимов поверхности —
+[`wsi.rs`](upstream/runtime/engine/vulkan/src/wsi.rs). Отсутствие нужных возможностей даёт явный отказ
 инициализации. Других графических backend в PLAYER нет.
-Windows-драйверы автоматически собирают статический `at1_vulkan_hal` из текущего
+Windows-драйверы автоматически собирают статический `at1_vulkan` из текущего
 исходника и сохраняют хеш библиотеки и `Cargo.lock` в build receipt.
 `ash` и совместимый upstream `gpu-allocator` закреплены точными Git revisions
 в Cargo, включая транзитивный `ash` аллокатора. Сборка не использует плавающие
@@ -97,13 +97,13 @@ Windows-драйверы автоматически собирают стати�
 Для Linux GPU-проверок (нужны Rust, libclang и Vulkan-драйвер):
 
 ```sh
-python tools/build_vulkan_hal.py --sdk build/hal-sdk
-export AT1_LINUX_VULKAN_ROOT="$PWD/build/hal-sdk"
+python tools/build_vulkan.py --sdk build/vulkan-sdk
+export AT1_LINUX_VULKAN_ROOT="$PWD/build/vulkan-sdk"
 python tests/rendering/source_memory/run_vulkan_compute_order.py --backend vulkan-cpu
 ```
 
 Для Windows/WSL установите Rust target `x86_64-pc-windows-gnu` и host-версию
-`llvm-dlltool` или `x86_64-w64-mingw32-dlltool` (можно задать `AT1_HAL_DLLTOOL`).
+`llvm-dlltool` или `x86_64-w64-mingw32-dlltool` (можно задать `AT1_VK_DLLTOOL`).
 Cargo собирает статический архив без запуска Windows linker. Окончательную
 линковку выполняет штатный llvm-mingw builder. Сборщик находит target CRT
 headers рядом с llvm-mingw. Настройте `LIBCLANG_PATH` и при необходимости
@@ -111,8 +111,8 @@ headers рядом с llvm-mingw. Настройте `LIBCLANG_PATH` и при �
 обычной сборке самостоятельно вызывает Cargo. Драйверы с постоянным кэшем
 передают уже собранный архив.
 
-Для пиксельных проверок на Windows передайте собранный Windows-архив HAL,
-llvm-mingw в `tests/rendering/hal/run_hal_pipeline.py`.
+Для пиксельных проверок на Windows передайте путь к статической библиотеке рендерера и к
+llvm-mingw в `tests/rendering/vulkan/run_vulkan_pipeline.py`.
 Параметр `--backend` принимает только `vulkan`.
 
 ## Быстрые повторные сборки
@@ -133,7 +133,7 @@ translator=$(python3 tools/build_local_translator.py) || exit 1
 
 Нужен Linux Ninja; если его нет в `PATH`, укажите `--ninja /path/to/ninja`. Отдельный кэш находится в `build/local-translator` постоянного checkout. Для сборки из временного checkout вызовите скрипт из постоянного и передайте `--runtime /path/to/checkout/upstream/runtime`. Не создавайте отдельный кэш на каждую ревизию. Команда печатает путь к неизменяемому бинарнику: параллельная сборка другой ревизии не заменит его. Windows-драйвер по-прежнему привязывает бинарник по SHA-256.
 
-Обычный вызов больше не требует `--game-cache` или сохранения старой папки generated. В постоянном workspace находятся исходники runtime/native, итоговый generated C++, объекты обеих библиотек, `.ninja_log` и `.ninja_deps`. Файл с одинаковыми байтами не переписывается. Изменённый файл получает новое время изменения даже при старой дате исходника; удалённый файл исчезает из снимка. CMake/Ninja определяют, какие объекты и зависимости нужно обновить.
+В постоянном workspace находятся исходники runtime/native, итоговый generated C++, объекты обеих библиотек, `.ninja_log` и `.ninja_deps`. Файл с одинаковыми байтами не переписывается. Изменённый файл получает новое время изменения даже при старой дате исходника; удалённый файл исчезает из снимка. CMake/Ninja определяют, какие объекты и зависимости нужно обновить.
 
 | Изменение | Что делает повторная сборка |
 | --- | --- |
@@ -146,18 +146,18 @@ translator=$(python3 tools/build_local_translator.py) || exit 1
 
 Первая сборка в новом workspace всё ещё компилирует весь код. Сырые результаты перевода ELF сохраняются в одном проверяемом снимке workspace: при совпадении байтов eerecomp, ELF, bootstrap entries, аргументов и настроек codegen повторный перевод не запускается. Повреждённый или несовместимый снимок пересоздаётся. После первого прогона WSL и CI сохраняют файлы, изменённые каждым native-преобразованием, его отчёт и входную привязку. Следующая сборка сверяет ELF, Python, инструменты, профили, полный состав входного каталога и исходники адаптеров из отчёта. При совпадении сборщик восстанавливает отдельное дерево и проверяет SHA-256 каждого файла. Изменение кода рендера вне этих зависимостей позволяет переиспользовать все этапы. Несовместимый или повреждённый этап выполняется заново. В отчёте WSL список попаданий находится в `native_stage_cache_hits`, в CI — в `build_cache.native_stage_hits`. Флаг `--no-build-cache` отключает это переиспользование.
 
-Windows HAL использует единый `at1-hal-target/shared-v1` в SDK-кэше WSL вместо отдельной компиляции зависимостей Rust для каждого checkout. Перед Cargo исходники crate синхронизируются под блокировкой в стабильное место, неизменившиеся файлы сохраняют mtime; байты исходников сверяются до и после сборки. Старые каталоги HAL можно удалить после остановки сборок.
+Windows renderer использует единый `at1-vulkan-target/shared-v1` в SDK-кэше WSL вместо отдельной компиляции зависимостей Rust для каждого checkout. Перед Cargo исходники crate синхронизируются под блокировкой в стабильное место, неизменившиеся файлы сохраняют mtime; байты исходников сверяются до и после сборки.
 
 Управление скоростью и кэшем:
 
 - Без `--jobs` используется доступное число CPU с ограничением по памяти. Явный `--jobs N` имеет приоритет; также поддержан `CMAKE_BUILD_PARALLEL_LEVEL`. Если старый скрипт передаёт `--jobs 2`, уберите этот аргумент для автоматического выбора.
 - `--cache-dir /absolute/persistent-cache` задаёт другое постоянное место. Не помещайте его внутрь `AGENT_*`, generated или destination: эти каталоги относятся к одному запуску. Для компиляции с Windows-диска можно выбрать, например, `--cache-dir /mnt/c/at1-build-cache`; это переносит compiler workspace с WSL UNC-пути на NTFS. Путь WSL builder должен быть без пробелов и shell-метасимволов, как и его существующие build-пути.
-- `--no-build-cache` отключает постоянный Ninja workspace и повторное использование перевода ELF и использует свежий каталог `AGENT_OBJ_DIR`. Явно переданные архивные `--game-cache` / `--game-cache-patch` по-прежнему имеют собственный смысл.
+- `--no-build-cache` отключает постоянный Ninja workspace и повторное использование перевода ELF и использует свежий каталог `AGENT_OBJ_DIR`.
 - Кэш можно удалить, когда сборки остановлены: следующий запуск автоматически создаст его заново. Для обновления исходников очищать его не нужно.
 
 В рамках одного запуска PLAYER неизменившиеся между этапами AOT файлы повторно не разбираются на директивы `#include`. Их содержимое всё равно перечитывается и проверяется SHA-256, а зависимости разрешаются заново для каждого снимка и перед публикацией.
 
-Обычная WSL-сборка конфигурирует CMake один раз в рабочем каталоге Ninja; на стабильном диске Windows (например, `/mnt/c`) сохраняет также `CMakeCache.txt`, а при UNC pushd обновляет его как раньше. План фиксируется перед компиляцией и сверяется перед публикацией. Отдельный предварительный CMake сохраняется для явного импорта или обновления старого архива игровых объектов, чтобы проверить его флаги до использования.
+Обычная WSL-сборка конфигурирует CMake один раз в рабочем каталоге Ninja; на стабильном диске Windows (например, `/mnt/c`) сохраняет также `CMakeCache.txt`, а при UNC pushd обновляет его как раньше. План фиксируется перед компиляцией и сверяется перед публикацией.
 
 В `build-receipt.json` записываются `jobs`, `build_workspace`, `translation_cache` (hit/miss/disabled) и `timings`: ожидание блокировок, генерация, синхронизация, планирование, компиляция и публикация. Строка `[build-cache]` показывает путь и состояние warm/cold. Блокировка Windows drive mapping сохранена: два одновременных WSL-сборщика могут ждать друг друга; время ожидания теперь видно отдельно.
 
@@ -214,10 +214,9 @@ Builder принимает его через `--source-binding`, exporter — ч
 Snapshot подтверждает конкретное дерево; старую квитанцию нельзя использовать
 для другого бинарника.
 
-`--game-cache PRIOR_BUILD_DIR` и `--game-cache-patch PRIOR_BUILD_DIR` остаются явными операциями с ранее опубликованным архивом того же полного профиля. Они проверяют исходники, генерацию, compiler и receipts. Для обычной итерации используйте автоматический Ninja workspace выше: он сохраняет также runtime-объекты и не зависит от старой временной папки generated.
 
 Для прямых Windows GPU fixtures явно задайте `AT1_WINDOWS_CXX` на
-Windows-компилятор и `AT1_VULKAN_ROOT` на подходящий HAL SDK. Общий helper
+Windows-компилятор и `AT1_VULKAN_ROOT` на SDK рендерера. Общий helper
 `tests/vulkan_test_support.py` разрешает эти пути; он не доказывает наличие
 драйвера или доступность физического GPU. Linux fixtures используют
 отдельный `AT1_LINUX_VULKAN_ROOT`.

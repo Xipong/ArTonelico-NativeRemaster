@@ -14,7 +14,7 @@ using Tile = std::array<std::uint8_t, 24 * 12>; // low nibble = left pixel
 enum class Mode { observe_only, present };
 enum class FontRegistration { memory_private, file_private };
 struct NativeFontConfig {
-    std::filesystem::path file; // bundled, private TTF; mandatory for V2 present
+    std::filesystem::path file; // bundled TTF for translated text rendering
     std::string face;           // exact UTF-8 GDI face (no substitution)
     int weight = 400, em = 22, baseline = 20;
     FontRegistration registration = FontRegistration::memory_private;
@@ -23,11 +23,6 @@ struct NativeFontConfig {
 struct Counters {
     std::uint64_t parser_entries{}, source_matches{}, substitutions{}, dialogues{}, glyphs{}, refusals{};
 };
-bool configure(const std::filesystem::path &package, const std::filesystem::path &elf,
-               const std::filesystem::path &rpk, Mode mode, const NativeFontConfig &font, std::string &error);
-// Compatibility overload is observe-only/empty-safe; never silently uses Arial.
-bool configure(const std::filesystem::path &package, const std::filesystem::path &elf,
-               const std::filesystem::path &rpk, Mode mode, std::string &error);
 // Gate startup state-load, quicksave/load AND warm reset before any EE/RAM change.
 bool state_requires_cold_boot();
 // Bind ISO-only boot bytes to the same retail ELF before enabling presentation.

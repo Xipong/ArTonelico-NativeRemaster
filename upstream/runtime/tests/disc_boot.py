@@ -10,7 +10,6 @@ import os
 from pathlib import Path
 import struct
 import subprocess
-import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -27,7 +26,7 @@ def run(command, expected=0, **kwargs):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--recompiler', type=Path, required=True)
-    parser.add_argument('--runtime', type=Path, required=True)
+    parser.add_argument('--renderer-library', type=Path, required=True)
     parser.add_argument('--cxx', default='clang++')
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix='layout boot test ') as temporary:
@@ -40,19 +39,15 @@ def main():
         struct.pack_into('<8I', data, 52, 1, 0x100, 0x100000, 0, 4 * len(code), 4 * len(code), 5, 4)
         struct.pack_into('<2I', data, 0x100, *code)
         guest_elf.write_bytes(data)
-        iso = work / 'disc image.iso'
-        run([sys.executable, ROOT / 'scripts/mkiso.py', iso, guest_elf])
-        image = iso.read_bytes()
         payload = work / 'game data ü'
         payload.mkdir()
-        elf = payload / 'boot.elf'
         layout = payload / 'disc.at1layout'
         sector = 2048
         cnf = b'BOOT2 = cdrom0:\\SLPS_256.04;1\r\n'
         # Named component admission must not require a PVD or ISO directory.
         files = [('_disc/gap-0.bin', bytes(20 * sector)), ('system/SYSTEM.CNF', cnf),
                  ('_disc/gap-1.bin', bytes(sector - len(cnf))), ('boot.elf', data),
-                 ('_disc/gap-2.bin', bytes(sector - len(data))), ('assets/RPK.BIN', bytes(sector))]
+                 ('_disc/gap-2.bin', bytes(sector - len(data))), ('system/MODULES/FIXTURE.IRX', bytes(sector))]
         logical = b''.join(part for _, part in files)
         rows = [f'AT1LAY01\n{len(logical)}\t{hashlib.sha256(logical).hexdigest()}\n']
         at = 0
@@ -68,27 +63,23 @@ def main():
         build = work / 'build'
         run(['cmake', '-S', ROOT, '-B', build, '-DCMAKE_BUILD_TYPE=Release',
              f'-DCMAKE_CXX_COMPILER={args.cxx}', f'-DPS2_GENERATED={generated}',
-             f'-DPS2_RUNTIME_LIB={args.runtime.resolve()}'])
+             f'-DAT1_VULKAN_LIBRARY={args.renderer_library.resolve()}'])
         run(['cmake', '--build', build, '--parallel', '2', '--target', 'ps2run'])
         exe = build / ('ps2run.exe' if os.name == 'nt' else 'ps2run')
         cwd = work / 'empty run folder'
         cwd.mkdir()
         env = {key: val for key, val in os.environ.items() if not key.startswith('PS2_')}
 
-        for opts in [[], ['--disc', layout]]:
-            mounted = run([exe, elf, *opts], expected=2, cwd=cwd, env=env)
-            assert '[at1-pointer] actual boot ELF binding failed' in mounted, mounted
-            assert '[game-data]' not in mounted, mounted
-        card = work / 'should not be created.ps2'
-        bad_layout = work / 'renamed.at1layout'
-        bad_layout.write_bytes(image)
-        for unsupported in [iso, bad_layout, work / 'missing.at1layout']:
-            refused = run([exe, elf, '--disc', unsupported, '--memcard', card], expected=1, cwd=cwd, env=env)
+        mounted = run([exe, payload, '--user-data', cwd], expected=2, cwd=cwd, env=env)
+        assert '[at1-pointer] actual boot ELF binding failed' in mounted, mounted
+        bad = work / 'corrupt'
+        bad.mkdir()
+        (bad / 'disc.at1layout').write_bytes(b'invalid layout')
+        for unsupported in [guest_elf, bad, work / 'missing']:
+            refused = run([exe, unsupported, '--user-data', cwd], expected=1, cwd=cwd, env=env)
             assert '[game-data] cannot mount' in refused and '[at1-pointer]' not in refused, refused
-        disc_only = run([exe, '--disc', layout], expected=2, cwd=cwd, env=env)
-        assert 'usage: ps2run boot.elf' in disc_only and '[disc]' not in disc_only, disc_only
-        assert not card.exists() and not list(cwd.iterdir()), 'refusal wrote guest state'
-    print('Native layout boot: explicit and auto admission, retail identity refusal, and legacy input refusal passed')
+        assert not list(cwd.iterdir()), 'refusal wrote guest state'
+    print('Installed boot: held ELF identity and malformed installation refusal passed')
 
 
 if __name__ == '__main__':

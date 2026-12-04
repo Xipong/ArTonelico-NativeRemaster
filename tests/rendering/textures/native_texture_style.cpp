@@ -1,10 +1,10 @@
 #define main original_overrides_fixture_main
 #include "native_texture_overrides_test.cpp"
 #undef main
-#include "at1_model_sha256.hpp"
+#include "at1_sha256.hpp"
 #include <iostream>
 std::string style(const std::string &key,const Bytes &payload,const std::string &profile) {
-    const auto hash=at1::model_resource::detail::sha256({payload.data()+128,payload.size()-128});
+    const auto hash=at1::identity::sha256({payload.data()+128,payload.size()-128});
     const char *hex="0123456789abcdef";std::string digest;
     for(auto v:hash){digest+=hex[v>>4];digest+=hex[v&15];}
     return "AT1STYLE1 "+key+" 4 4 3 "+digest+" "+profile+"\n";

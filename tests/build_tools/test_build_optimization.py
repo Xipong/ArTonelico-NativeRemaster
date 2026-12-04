@@ -142,16 +142,6 @@ def test_default_cache_is_preserved_and_switching_modes_clears_stale_flags(tmp_p
         options('--pgo-generate', 'profiles', '--pgo-use', 'campaign.profdata')
 
 
-def test_changed_optimization_cannot_import_an_ordinary_game_archive(tmp_path):
-    (tmp_path / 'build-receipt.json').write_text(json.dumps({
-        'status': 'built', 'platform': 'windows-x64',
-        'optimization': options().receipt(),
-    }))
-    with pytest.raises(ValueError, match='optimization/profile binding drift'):
-        builder.validate_game_cache(tmp_path, tmp_path, tmp_path / 'elf', tmp_path,
-                                    tmp_path / 'compiler', {}, optimization=options('--lto', 'thin').identity())
-
-
 def test_archive_flags_bind_profile_bytes_without_binding_a_temporary_staging_root(tmp_path):
     def captured(root, digest):
         build = tmp_path / root

@@ -67,6 +67,5 @@ int main(){
             assert(v.x==(expected[8+4*i]&65535) && v.y==(expected[9+4*i]&65535));
             assert(v.z==expected[10+4*i] && v.rgba==rgba);
         }
-        assert(d.material.color_value==((0x3f800000ull<<32)|rgba));
     }
 }

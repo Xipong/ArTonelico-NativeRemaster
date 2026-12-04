@@ -69,7 +69,7 @@ int main(int argc,char **argv) { try {
     // Original punctuation and native controls remain admissible alongside
     // every owned Cyrillic/Latin glyph. The index must not reinterpret either.
     const Bytes original{0x81,0x48,'C','R',0x81,0x40,0};
-    story::Target target;target.original=original;target.version=3;
+    story::Target target;target.original=original;
     pair(target.replacement,0x8148);
     target.replacement.insert(target.replacement.end(),{'C','R'});
     for(int i=0;i<story::kGlyphCount;++i)pair(target.replacement,story::translated_glyph_cp932(story::glyph_scalar(i)));

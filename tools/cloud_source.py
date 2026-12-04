@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 """Prepare an exact-revision contributor SOURCE with the existing ZIP exporter.
 
-Only maintainer-machine path defaults and a private diagnostic handoff are
-removed in a disposable checkout. No local edits or ignored files are used.
+The checkout uses the exact source bytes at the requested revision.
 """
 from __future__ import annotations
 
@@ -18,12 +17,6 @@ import zipfile
 
 
 ROOT = Path(__file__).resolve().parents[1]
-HANDOFF = 'tests/in_game_settings_handoff.json'
-LOCAL_ROOTS = (
-    (rb'/home/[^/\s\'"\\]+/agent-work-main\b', b'/opt/at1-workspace'),
-    (rb'/home/[^/\s\'"\\]+/\.hermes\b', b'/opt/at1-local-cache'),
-    (rb'/mnt/[a-z]/Users/[^/\s\'"\\]+', b'/opt/at1-windows-profile'),
-)
 # Catch other user-specific paths/credential markers rather than publishing
 # them. The portable-runner redaction test uses an invented `private-user`;
 # examples deliberately use `me` or the conventional Steam Deck user `deck`.
@@ -71,27 +64,6 @@ def git(*args: str | Path, cwd: Path = ROOT) -> bytes:
     return subprocess.check_output(['git', '-C', cwd, *args])
 
 
-def stage_maintainer_paths(checkout: Path) -> None:
-    (checkout / HANDOFF).unlink(missing_ok=True)
-    # Search tracked files only. Grep's path-only result avoids printing the
-    # old defaults; canonical runtime bytes must remain protected and exact.
-    matches = subprocess.run(['git', '-C', checkout, 'grep', '-IlzE',
-                              '/home/[^/]+/(agent-work-main|\\.hermes)|/mnt/[a-z]/Users/'],
-                             stdout=subprocess.PIPE, check=False)
-    if matches.returncode not in (0, 1):
-        raise ValueError('cannot inventory maintainer paths in staged source')
-    for name in matches.stdout.decode().split('\0')[:-1]:
-        if name.startswith('upstream/runtime/'):
-            raise ValueError(f'remove the maintainer path from the bound source first: {name}')
-        path = checkout / name
-        data = path.read_bytes()
-        clean = data
-        for marker, replacement in LOCAL_ROOTS:
-            clean = re.sub(marker, replacement, clean)
-        if clean != data:
-            path.write_bytes(clean)
-
-
 def check_members(path: Path) -> None:
     """Contributor guard in addition to, not instead of, SOURCE verification."""
     with zipfile.ZipFile(path) as archive:
@@ -101,16 +73,25 @@ def check_members(path: Path) -> None:
             if ((name.as_posix() not in SOURCE_AGENT_DOCS
                  and any(part in {'.github', 'game-data', 'hd-art', 'captures', 'snapshots', 'saves', 'diagnostics',
                                   '.git', '.env', '.ssh', '.aws', '.gnupg'} for part in parts))
-                    or name.as_posix() == HANDOFF
                     or (name.suffix.casefold() in PAYLOAD_SUFFIXES
                         and name.as_posix() != 'config/resource-pack.example.at1pack')):
                 raise ValueError(f'non-contributor archive member: {name}')
             if name.as_posix() in ART_ASSETS:
                 continue  # OFL fonts and authored cursor, bound by the exporter.
             data = archive.read(member)
-            if (name.suffix.casefold() in {'.ttf', '.rgba'} or b'\0' in data or PRIVATE.search(data)
-                    or any(re.search(marker, data) for marker, _ in LOCAL_ROOTS)):
+            if name.suffix.casefold() in {'.ttf', '.rgba'} or b'\0' in data or PRIVATE.search(data):
                 raise ValueError(f'review binary content or private paths/credentials in archive member: {name}')
+
+
+def checkout_source(repository: Path, revision: str, checkout: Path) -> None:
+    git('init', '--quiet', checkout, cwd=repository)
+    # A shallow contributor checkout can hold the reviewed SHA only under a
+    # remote-tracking ref. Fetch its tree directly without cloning other refs.
+    git('fetch', '--quiet', '--no-tags', '--depth=1', '--', repository, revision, cwd=checkout)
+    git('config', '--local', 'core.autocrlf', 'false', cwd=checkout)
+    subprocess.run(['git', '-C', checkout, 'sparse-checkout', 'set', '--no-cone', '--stdin'],
+                   input=SOURCE_CHECKOUT, check=True)
+    git('checkout', '--quiet', '--detach', revision, cwd=checkout)
 
 
 def make_source(revision: str, destination: Path) -> dict:
@@ -123,12 +104,7 @@ def make_source(revision: str, destination: Path) -> dict:
         raise ValueError('destination must be a new .zip file outside the checkout')
     with tempfile.TemporaryDirectory(prefix='at1-source-checkout-') as temporary:
         checkout = Path(temporary) / 'source checkout'
-        git('clone', '--quiet', '--shared', '--no-checkout', '--', ROOT, checkout)
-        git('config', '--local', 'core.autocrlf', 'false', cwd=checkout)
-        subprocess.run(['git', '-C', checkout, 'sparse-checkout', 'set', '--no-cone', '--stdin'],
-                       input=SOURCE_CHECKOUT, check=True)
-        git('checkout', '--quiet', '--detach', revision, cwd=checkout)
-        stage_maintainer_paths(checkout)
+        checkout_source(ROOT, revision, checkout)
         # Keep the candidate off the final path until BOTH validations pass.
         # The temporary ZIP and final path share a volume; publish without replacement.
         with tempfile.TemporaryDirectory(prefix='.at1-cloud-source-', dir=parent) as export_dir:

@@ -971,7 +971,7 @@ void source_pair(const Cpu &c,screen_source::Draw &draw,::at1::hud_source::Famil
     hud::Vertex v{};
     v.owner=c.r[29].w[0];v.family=family;v.frame=draw.frame;
     v.epoch=hud::epoch.load(std::memory_order_acquire);v.display=::at1::window_ui::display();
-    v.texture=draw.texture;v.original=v.actual=at1_ui_screen::xyz(draw.vertices[0]);
+    v.original=v.actual=at1_ui_screen::xyz(draw.vertices[0]);
     hud::Pair pair{v,v};
     pair.second.original=pair.second.actual=at1_ui_screen::xyz(draw.vertices[1]);
     draw.hud=pair;
@@ -1104,7 +1104,7 @@ void Patch::portrait_pair(const PortraitInput &p,unsigned ordinal,screen_source:
     v.owner=p.owner;v.family=p.side==1?hud::Family::portrait_left:hud::Family::portrait_right;
     v.reserved=2*(p.portraits+p.stones);v.frame=p.frame;v.epoch=p.epoch;v.display=p.display;
     v.portrait={p.invocation,std::uint16_t(ordinal),std::uint16_t(p.portraits)};
-    v.texture=draw.texture;v.original=v.actual=at1_ui_screen::xyz(draw.vertices[0]);
+    v.original=v.actual=at1_ui_screen::xyz(draw.vertices[0]);
     hud::Pair pair{v,v};
     pair.second.original=pair.second.actual=at1_ui_screen::xyz(draw.vertices[1]);
     draw.hud=pair;
@@ -1404,7 +1404,7 @@ void Patch::submit_screen(Cpu &c,screen_source::Draw &draw) {
            ld32(sp+40)!=descriptors[ordinal+unsigned(count==2 && ordinal==1)] ||
            !prepared_encounter_pair(sp,sprite,at1_ui_screen::xyz(draw.vertices[0]),at1_ui_screen::xyz(draw.vertices[1])))
             throw std::runtime_error("Native encounter member changed");
-        at1_ui_screen::material(draw);
+        draw.material.second_context=draw.context!=0;
         pending.draws[pending.count++]=std::move(draw);++native_encounter_draws_;
         return;
     }
@@ -1517,17 +1517,15 @@ void Patch::screen_draw(Cpu &c,std::uint32_t sprite,unsigned kind,screen_source:
         for(auto &vertex:std::span{draw.vertices}.first(draw.count))
             vertex.x=std::uint32_t(int(vertex.x)+offset);
     }
-    source_pair(c,draw,hp::Family::source_sprite);
-    if(!draw.hud)return;
+    if(!hp::enabled.load(std::memory_order_acquire) || !draw.frame)return;
     const auto sp=c.r[29].w[0];
-    auto &pair=*draw.hud;
     if(stack_fits(sp,96) && ld64(sp+48)==0x114a70 && ld64(sp+80)==0x118b90 &&
        encounter_gauge_sprite(sp,ld32(sp+40),sprite)) {
         // The gauge belongs to the field author even inside a menu. Claim
         // it before issuing pointer parts, whose ordinal and invocation
         // would invalidate the encounter proof if only the family changed.
         if(!classic_camp_encounter(sp+encounter_tail_frame_bytes))
-            pair.first.family=pair.second.family=hp::Family::encounter;
+            source_pair(c,draw,hp::Family::encounter);
         return;
     }
     const bool advance=dialogue_advance_sprite(sp,sprite);
@@ -1537,13 +1535,19 @@ void Patch::screen_draw(Cpu &c,std::uint32_t sprite,unsigned kind,screen_source:
     if(pg::active && pg::active.identity.source==draw.frame) {
         const auto ordinal=pg::issue();
         if(ordinal>=hp::capacity) {pg::reject();draw.hud.reset();return;}
-        for(auto *v:{&pair.first,&pair.second}) {
-            v->owner=pg::active.identity.owner;v->family=hp::Family::pointer_group;v->reserved=ordinal;
+        source_pair(c,draw,hp::Family::pointer_group);
+        if(!draw.hud) {pg::reject();return;}
+        for(auto *v:{&draw.hud->first,&draw.hud->second}) {
+            v->owner=pg::active.identity.owner;v->reserved=ordinal;
             v->epoch=pg::active.packet_epoch;v->scene_invocation=pg::active.identity.serial;
         }
     }
-    if(at1_battle_hud::panel(sp,sprite))pair.first.family=pair.second.family=hp::Family::party;
-    else if(advance)pair.first.family=pair.second.family=hp::Family::dialogue_advance;
+    const bool panel=at1_battle_hud::panel(sp,sprite);
+    if(panel || advance) {
+        const auto family=panel ? hp::Family::party : hp::Family::dialogue_advance;
+        if(draw.hud)draw.hud->first.family=draw.hud->second.family=family;
+        else source_pair(c,draw,family);
+    }
     if(kind==0 || kind==3)portrait_draw(c,kind,draw);
     if(kind==0 || kind==1)at1_battle_hud::record_party_sprite(c,kind==1,draw);
     if(kind==6)at1_battle_hud::record_burst_fill(c,draw);

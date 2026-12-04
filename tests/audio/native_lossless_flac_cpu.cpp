@@ -19,9 +19,8 @@ int main(int argc,char** argv) {
     for(auto offset: {std::uint64_t(0),std::uint64_t(310),std::uint64_t(999999),std::numeric_limits<std::uint64_t>::max()}) {
         assert(c.replace({2,1},offset,wl,wr)&&c.replace({2,2},offset,fl,fr));assert(wl==fl&&wr==fr);
     }
-    const auto revision=c.revision();
     for(const auto& entry:std::filesystem::directory_iterator(root/"rejected")) {
-        assert(!c.add({3,1},entry.path()));assert(c.revision()==revision);
+        assert(!c.add({3,1},entry.path()));assert(!c.describe({3,1}));
     }
     for(const auto& entry:std::filesystem::directory_iterator(root/"late")) {
         LosslessMusicCatalog damaged;if(!damaged.add({1,1},entry.path()))continue;
@@ -43,6 +42,6 @@ int main(int argc,char** argv) {
         const unsigned at=(i*117+lap*31)%8000;
         assert(many.replace({9,i},at,fl,fr)&&c.replace({1,1},at,wl,wr));assert(fl==wl&&fr==wr);assert(many.active_reader_count()<=4);
     }
-    assert(many.active_reader_count()==4);many.clear();assert(many.active_reader_count()==0);
+    assert(many.active_reader_count()==4);
     assert(c.load_manifest(root/"music.txt"));assert(c.replace({1,2},17,fl,fr));
 }

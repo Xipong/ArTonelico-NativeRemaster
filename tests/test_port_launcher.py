@@ -94,7 +94,7 @@ int observe_game(int argc, char **argv) {
     bool first = true;
     for (auto &arg : args) { if (!first) out += ','; first = false; out += port::json(arg); }
     out += "],\"environment\":{"; first = true;
-    for (auto key : {L"PS2_GS", L"PS2_GPU_BACKEND", L"PS2_NATIVE_SNAPSHOT", L"PS2_NATIVE_TEXTURES", L"PS2_AT1_TEXTURE_LOCALE_ROOT", L"PS2_GS_BACKEND", L"PS2_PCSX2_GS_DLL", L"PS2_PCSX2_GS_RESOURCES", L"PS2_PCSX2_GS_CACHE",
+    for (auto key : {L"PS2_GS", L"PS2_TEST_UNKNOWN_OPTION", L"PS2_NATIVE_SNAPSHOT", L"PS2_NATIVE_TEXTURES", L"PS2_AT1_TEXTURE_LOCALE_ROOT", L"PS2_GS_BACKEND", L"PS2_PCSX2_GS_DLL", L"PS2_PCSX2_GS_RESOURCES", L"PS2_PCSX2_GS_CACHE",
                     L"PS2_PCSX2_GS_TEXTURES", L"PS2_EE_LIVE", L"PS2_VU_LIVE", L"PS2_WINDOW_WIDTH", L"PS2_WINDOW_HEIGHT",
                     L"PS2_FULLSCREEN", L"PS2_SCALE", L"PS2_RENDER_PERCENT", L"PS2_WINDOW_TITLE", L"PS2_PCSX2_GS_SNAPSHOT",
                     L"PS2_PLAYER_SETTINGS", L"PS2_PLAYER_MENU", L"PS2_PRESENT_FPS", L"PS2_FRAME_LATENCY", L"PS2_PRESENT_MODE", L"PS2_CURSOR_SCALE", L"PS2_NO_LIMIT", L"PS2_PC_DEFAULT_CARD", L"PS2_VU_CXX", L"PS2_PAD_SCRIPT", L"DOD_TEST", L"SDL_AUDIODRIVER", L"SDL_VIDEODRIVER", L"AT1_LOSSLESS_MUSIC",
@@ -376,18 +376,16 @@ class LauncherTests(LauncherFixture):
 
     def test_explicit_component_directory_reaches_child(self):
         bundle = make_bundle(self.fixture / 'explicit 日本 данные')
-        elf, layout = bundle / 'boot.elf', bundle / 'disc.at1layout'
-        args = [builder.winpath(elf), '--disc', builder.winpath(layout)]
         result, payload = self.call('--dry-run', '--game-data', bundle.name)
         self.assertEqual(result.returncode, 0, payload)
-        self.assertEqual(payload['argv'][1:4], args)
+        self.assertEqual(payload['argv'][1], builder.winpath(bundle))
         data = self.root / 'component-user'
         self.assertFalse(data.exists())
         result, payload = self.call('--game-data', builder.winpath(bundle), '--user-data', builder.winpath(data))
         self.assertEqual(result.returncode, 37, payload)
         self.assertEqual(payload['source_kind'], 'game-data')
         log = data / 'logs' / Path(payload['log'].replace('\\', '/')).name
-        self.assertEqual(json.loads(log.read_text(encoding='utf-8'))['argv'][1:4], args)
+        self.assertEqual(json.loads(log.read_text(encoding='utf-8'))['argv'][1], builder.winpath(bundle))
 
     def test_incomplete_or_malformed_explicit_component_directory_never_falls_back(self):
         bundle = make_bundle(self.root / 'invalid components')
@@ -420,30 +418,6 @@ class LauncherTests(LauncherFixture):
                     member.write_bytes(before)
 
 
-    def test_retired_iso_cli_and_configs_refuse_even_with_valid_components(self):
-        config = self.root / 'retired-iso.ini'
-        player = self.root / 'retired-iso-settings'
-        player.mkdir()
-        prefs = player / 'player-settings.ini'
-        override = ['--game-data', 'game-data']
-        for args, fragment in [(('--iso', 'game.iso', *override), '--iso is retired'),
-                               (('--config', builder.winpath(config), *override), 'iso= is retired'),
-                               (('--user-data', builder.winpath(player), *override), 'iso= is retired')]:
-            with self.subTest(args=args):
-                for p in (config, prefs):
-                    p.write_text('[launcher]\niso=game.iso\n', encoding='utf-8')
-                result, payload = self.call('--dry-run', *args)
-                self.assertEqual(result.returncode, 2, payload)
-                self.assertIn(fragment, payload['error'])
-                self.assertFalse(payload['launched'])
-                self.assertEqual(list(player.iterdir()), [prefs])
-                self.assertEqual(prefs.read_bytes(), b'[launcher]\niso=game.iso\n')
-        for p in (config, prefs):
-            p.write_bytes(b'[launcher]\niso=\ngame_data=\n')
-        result, payload = self.call('--validate', '--config', builder.winpath(config), '--user-data', builder.winpath(player))
-        self.assertEqual(result.returncode, 0, payload)
-        self.assertEqual(prefs.read_bytes(), b'[launcher]\niso=\ngame_data=\n')
-
     def test_iso_only_and_pak_only_bundles_refuse_autodetect(self):
         root = self.root / 'retired standalone'; root.mkdir()
         exe = root / self.exe.name
@@ -462,16 +436,15 @@ class LauncherTests(LauncherFixture):
         self.assertEqual(iso.read_bytes(), b'retired image fixture; must not be read')
         self.assertFalse((root / 'user-data').exists())
 
-    def test_player_overlay_location_cli_precedence_and_preservation(self):
+    def test_player_overlay_cli_precedence_and_preservation(self):
         anchor = self.root / 'player-anchor'; anchor.mkdir()
         selected = self.root / 'chosen player'; selected.mkdir()
         config = self.root / 'player-defaults.ini'
-        config.write_text('[launcher]\nuser_data=' + builder.winpath(anchor) + '\n', encoding='utf-8')
-        (anchor / 'player-location.ini').write_text('[launcher]\nuser_data=' + builder.winpath(selected) + '\n', encoding='utf-8')
+        config.write_text('[launcher]\nuser_data=' + builder.winpath(selected) + '\n', encoding='utf-8')
         prefs = selected / 'player-settings.ini'
         prefs.write_text('[launcher]\nprofile=custom\nwidth=1600\nheight=1000\nrender_percent=150\nfullscreen=1\nfps_limit=165\ncursor_scale=200\nno_limit=1\n', encoding='utf-8')
         card = selected / 'card.ps2'; card.write_bytes(b'isolated-card-sentinel')
-        before = {p: p.read_bytes() for p in (config, prefs, card, anchor / 'player-location.ini')}
+        before = {p: p.read_bytes() for p in (config, prefs, card)}
         result, payload = self.call('--dry-run', '--config', builder.winpath(config))
         self.assertEqual(result.returncode, 0, payload)
         self.assertEqual(payload['user_data'], builder.winpath(selected))
@@ -734,19 +707,6 @@ class LauncherTests(LauncherFixture):
                 self.assertEqual({p: p.read_bytes() for p in before}, before)
         self.assertFalse((data / 'logs').exists())
 
-    def test_location_record_cannot_hide_retired_video_keys(self):
-        anchor = self.root / 'old-video-location'; anchor.mkdir()
-        config = self.root / 'old-video-location-defaults.ini'
-        config.write_text('[launcher]\nuser_data=' + builder.winpath(anchor) + '\n', encoding='utf-8')
-        record = anchor / 'player-location.ini'
-        for text in ('renderer=pcsx2', 'user_data=isolated-player\nscale=4'):
-            record.write_text('[launcher]\n' + text + '\n', encoding='utf-8')
-            result, payload = self.call('--dry-run', '--config', builder.winpath(config))
-            self.assertEqual(result.returncode, 2, payload)
-            self.assertIn('unknown/duplicate INI key:', payload['error'])
-            self.assertFalse(payload['launched'])
-        self.assertFalse((anchor / 'logs').exists())
-
     def test_native_snapshot_contract_and_explicit_options(self):
         data = self.root / 'native snapshots'; data.mkdir()
         shot = data / 'closing.ppm'
@@ -980,15 +940,15 @@ class LauncherTests(LauncherFixture):
                 self.assertNotIn(option, help_result.stdout)
         result, payload = self.call('--dry-run', '--frontend')
         self.assertEqual(result.returncode, 2, payload)
-        self.assertEqual(payload['error'], '--frontend was removed; open System > PC settings in the game')
+        self.assertIn('unknown argument', payload['error'])
         self.assertFalse(payload['launched'])
         self.assertFalse((self.fixture / 'user-data').exists())
 
-    def test_native_vulkan_launch_clears_inherited_backend_override(self):
-        key = 'PS2_GPU_BACKEND'
-        inherited = dict(self.winenv, PS2_GPU_BACKEND='retired-backend')
+    def test_launch_ignores_unknown_runtime_options(self):
+        key = 'PS2_TEST_UNKNOWN_OPTION'
+        inherited = dict(self.winenv, PS2_TEST_UNKNOWN_OPTION='unexpected')
         if os.name != 'nt':
-            inherited['WSLENV'] += ':PS2_GPU_BACKEND'
+            inherited['WSLENV'] += ':PS2_TEST_UNKNOWN_OPTION'
         for frame_args in ((), ('--frames', '60000')):
             with self.subTest(frame_args=frame_args):
                 dry, plan = self.call('--dry-run', *frame_args, env=inherited)
@@ -1722,9 +1682,8 @@ class LauncherTests(LauncherFixture):
         log = data / 'logs' / Path(payload['log'].replace('\\', '/')).name
         observed = json.loads(log.read_text(encoding='utf-8'))
         self.assertEqual(observed['cwd'], builder.winpath(data))
-        self.assertEqual(observed['argv'], [builder.winpath(relocated / 'ArTonelico.exe'), builder.winpath(relocated / 'game-data/boot.elf'),
-            '--disc', builder.winpath(relocated / 'game-data/disc.at1layout'),
-            '--window', '--memcard', builder.winpath(data / 'card.ps2'), '--game-dir', builder.winpath(data), '--no-record', '--widescreen'])
+        self.assertEqual(observed['argv'], [builder.winpath(relocated / 'ArTonelico.exe'), builder.winpath(relocated / 'game-data'),
+            '--window', '--memcard', builder.winpath(data / 'card.ps2'), '--user-data', builder.winpath(data), '--no-record', '--widescreen'])
         child_env = observed['environment']
         self.assertEqual(child_env['PS2_EE_LIVE'], '')
         self.assertEqual(child_env['PS2_VU_LIVE'], '')

@@ -25,21 +25,20 @@ extern unsigned cancelled_dialogues;
 std::vector<std::uint32_t> canvas_pixels;
 bool allow_canvas=true;
 bool fail_draw=false;
-void draw(const State &material,const Vertex *vertices,int count,std::uint32_t) {
+void draw(const State &material,const Vertex *vertices,int count,const at1::hud_source::TextureSource &image,std::uint32_t) {
     if(fail_draw)throw std::runtime_error("test refusal");
-    rendered.push_back({material,{vertices,vertices+count},false,source_texture((material.prim>>9)&1).image});
+    rendered.push_back({material,{vertices,vertices+count},false,image.image});
 }
-bool draw_native_ui(const State &material,const at1::native_ui::Canvas &canvas,const char **reason) {
+bool draw_native_ui(const at1::native_ui::CanvasTarget &,const at1::native_ui::Canvas &canvas,const char **reason) {
     if(!allow_canvas){if(reason)*reason="missing native target";return false;}
     ui_draws.emplace_back("canvas");
     canvas_pixels=canvas.rgba;
-    rendered.push_back({material,{},true,{}});return true;
+    rendered.push_back({{}, {},true,{}});return true;
 }
 }
 void check_screen_source() {
     using namespace ps2;
     using namespace ps2::renderer;
-    using Values=scene_source::WorldMaterialValues;
     using ContextValues=scene_source::WorldMaterialContext;
     Cpu cpu{};
     const auto submit=[&](const auto &shape){return screen_source::submit.load()(cpu,shape);};
@@ -48,9 +47,6 @@ void check_screen_source() {
     draw.texture={0x91400000,{0x10000,0,0},{{0x10000,1,3},0,16}};
     draw.vertices[0]={1728*16,1824*16,41,0x80665544,8,24};
     draw.vertices[1]={1760*16,1840*16,41,0x80776655,520,280};
-    draw.material.fields=Values::color|Values::uv;
-    draw.material.color_value=0x3f80000080776655ull;
-    draw.material.uv_value=520ull|(280ull<<16);
     auto &c=draw.material.contexts[1];
     c.fields=ContextValues::blend|ContextValues::test;
     c.blend_value=0x44;c.test_value=0x50001;
@@ -154,12 +150,9 @@ void check_queued_battle_draws() {
     queue::render().start(4096);
     queue::render().hold();
     at1::battle_numbers::Draw numbers{};
-    numbers.run_count=1;
-    numbers.runs[0].count=1;
-    numbers.runs[0].numeric=true;
-    numbers.runs[0].tex0=1u<<20;
+    numbers.texture.tex0=1u<<20;
     assert(at1::battle_numbers::submitter.load()(numbers));
-    numbers.runs[0].tex0=2u<<20;
+    numbers.texture.tex0=2u<<20;
     assert(at1::native_ui::submitter.load()({3,4,1,1,{0x80444444}}));
     window::publish_display({1280,720,1280,720,8});
     window::Canvas canvas;
@@ -171,7 +164,7 @@ void check_queued_battle_draws() {
     queue::render().flush();
     drain();
     assert(primitives_drawn()==1 && gpu::rendered.size()==1 && gpu::rendered[0].canvas);
-    assert(gpu::rendered[0].material.ctx[0].tex0==(1u<<20));
+    assert(source_texture(0).tex0==(1u<<20));
     assert(gpu::canvas_pixels==std::vector<std::uint32_t>{0x80444444});
 
     const std::vector<std::string> expected{"numbers","canvas","window"};

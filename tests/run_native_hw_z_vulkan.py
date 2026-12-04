@@ -14,14 +14,14 @@ def main():
     obj = Path(os.environ['AGENT_OBJ_DIR'])
     out = Path(os.environ['AGENT_OUT_DIR'])
     sdk = Path(os.environ['AT1_LINUX_VULKAN_ROOT'])
-    library = (sdk / 'lib/libat1_vulkan_hal.so').resolve(strict=True)
+    library = (sdk / 'lib/libat1_vulkan.so').resolve(strict=True)
     engine = ROOT / 'upstream/runtime/engine'
     fixture = 'native_field_snapshot_vulkan.cpp' if field else 'native_hw_z_vulkan.cpp'
     sources = [ROOT / 'tests' / fixture, *[p for p in painter_sources(obj) if not field or p != G / 'hwdraw.cpp'], G / 'authored_painter.cpp',
                *(engine / f'{name}.cpp' for name in ('vulkan_scene', 'material_pipeline', 'texture_resource_manager',
                                                     'vulkan_effect', 'scene_renderer', 'hse_geometry'))]
     cxx = os.environ.get('CXX', 'clang++')
-    flags = ['-std=c++20', '-O0', '-UNDEBUG', '-ffp-contract=off', '-DPS2_GPU', '-ffunction-sections',
+    flags = ['-std=c++20', '-O0', '-UNDEBUG', '-ffp-contract=off', '-ffunction-sections',
              '-fdata-sections', '-pthread', *['-I' + str(p) for p in
              (obj, G, R / 'src', R / 'include', ROOT / 'native', ROOT / 'tests', engine / 'include', sdk / 'include')]]
 
@@ -33,11 +33,11 @@ def main():
     with ThreadPoolExecutor(3) as pool:
         objects = list(pool.map(compile_one, sources))
     binary = obj / 'native-hw-z'
-    wraps = ('at1HalEncoderBeginRenderPass', 'at1HalSubmit')
+    wraps = ('at1VkEncoderBeginRenderPass', 'at1VkSubmit')
     subprocess.run([cxx, *objects, '-Wl,--gc-sections', *['-Wl,--wrap=' + name for name in wraps],
                     '-pthread', library, '-Wl,-rpath,' + str(library.parent), '-o', binary], check=True, timeout=90)
     env = {k: v for k, v in os.environ.items() if not k.startswith(('PS2_', 'AT1_'))}
-    env.update(XDG_RUNTIME_DIR=str(obj), XDG_CACHE_HOME=str(obj / 'cache'), PS2_GPU_BACKEND='vulkan',
+    env.update(XDG_RUNTIME_DIR=str(obj), XDG_CACHE_HOME=str(obj / 'cache'),
                AT1_TEST_SOFTWARE_ADAPTER='1', PS2_TILE_THREAD='0', PS2_DECODE_CACHE='0')
     if field:
         for material in ('textured', 'varied', 'sparse'):

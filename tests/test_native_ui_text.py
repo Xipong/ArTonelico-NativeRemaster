@@ -26,16 +26,7 @@ import instrument_ui_text_units as ins
 import compile_native_text_overlay as story
 
 
-def choice_targets(payload):
-    rows = []
-    cursor = 108
-    while cursor < len(payload)-32:
-        event, ordinal, offset, ns, nt, ne = struct.unpack_from('<6I', payload, cursor)
-        rows.append((event, ordinal, payload[cursor+88+ne:cursor+88+ne+nt]))
-        cursor += 88+ne+nt
-    if cursor != len(payload)-32:
-        raise AssertionError('choice package EOF')
-    return rows
+from export_native_text_edits import story_rows
 
 ELF = private_path('retail-files/SLPS_256.04', 'AT1_ELF')
 CATALOG = private_path('localization/ru-opening/delivery/basic-ui-ru.source-bound.json', 'AT1_UI_SOURCE_CATALOG')
@@ -389,11 +380,11 @@ class UITests(unittest.TestCase):
         # approved catalogs/overlays and original EVD bytes remain immutable.
         source, catalog, overlay = self.ellipsis_choice_fixture()
         before = copy.deepcopy(overlay)
-        payload = story.compile_package(source, catalog, overlay, 3)
-        rows = choice_targets(payload)
+        payload = story.compile_package(source, catalog, overlay)
+        rows = list(story_rows(payload))
         self.assertEqual(len(rows), 3)
-        self.assertTrue(all(ordinal & 0x80000000 for _, ordinal, _ in rows))
-        for _, _, raw in rows:
+        self.assertTrue(all(is_choice for _, _, _, is_choice in rows))
+        for _, _, raw, _ in rows:
             self.assertEqual(raw.count(b'\xf0\xa0'), 1)
             self.assertNotIn(b'\x81\x63', raw)
         self.assertEqual(overlay, before)
@@ -401,7 +392,7 @@ class UITests(unittest.TestCase):
             bad = copy.deepcopy(overlay)
             next(iter(bad['targets'].values()))['segments'][0]['text'] = text
             with self.subTest(choice=repr(text)), self.assertRaises((ValueError, UnicodeError)):
-                story.compile_package(source, catalog, bad, 3)
+                story.compile_package(source, catalog, bad)
 
     def ellipsis_choice_fixture(self):
         if not hasattr(self.__class__, 'choice_fixture'):
@@ -446,7 +437,7 @@ class UITests(unittest.TestCase):
             {'kind': 'text', 'text': 'Номер №'} if s['kind'] == 'text' else s for s in r['segments']]}
             for r in source_catalog['records'] if r['id'] in literal_ids}
         payload = story.compile_package(source, source_catalog,
-                                        overlay | {'targets': overlay['targets'] | literal_targets}, 4)
+                                        overlay | {'targets': overlay['targets'] | literal_targets})
         package = out/'choices.at1ru'
         package.write_bytes(payload)
         staged = out/'staged'

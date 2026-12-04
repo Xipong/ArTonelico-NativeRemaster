@@ -66,12 +66,12 @@ def verify_draw_frame(stdout, stderr):
     indirect_visible = expected.pop('indirect_visible')
     differences = {name: (value, actual[name]) for name, value in expected.items() if actual[name] != value}
     if differences:
-        raise RuntimeError(f'frame telemetry disagrees with renderer inputs and HAL calls: {differences}')
+        raise RuntimeError(f'frame telemetry disagrees with renderer inputs and Vulkan calls: {differences}')
     # Only the mixed-alpha leaves are authored for direct drawing. Count their
-    # coverage work from HAL calls independently of how each leaf was split.
+    # coverage work from Vulkan calls independently of how each leaf was split.
     if actual['coverage_passes'] != expected['direct_draw_calls']:
         raise RuntimeError(f"coverage telemetry reports {actual['coverage_passes']} draws, "
-                           f"HAL received {expected['direct_draw_calls']} coverage draws")
+                           f"Vulkan received {expected['direct_draw_calls']} coverage draws")
 
     authored = unique_records(trace_records(stdout, 'draw-object-witness', numbers=OBJECT_KEY + ('visible',)), OBJECT_KEY)
     if (len(authored) != expected['source_objects'] or any(row['visible'] not in (0, 1) for row in authored.values()) or
@@ -135,7 +135,7 @@ def verify_draw_frame(stdout, stderr):
 
     if (sum(bucket['draws'] for bucket in gpu_buckets) != expected['indirect_draws'] or
             sum(bucket['visible'] for bucket in gpu_buckets) != indirect_visible):
-        raise RuntimeError('GPU bucket counts must agree with the independent executed HAL arguments')
+        raise RuntimeError('GPU bucket counts must agree with the independent executed Vulkan arguments')
 
 
 def main():
@@ -148,14 +148,14 @@ def main():
     obj = Path(os.environ['AGENT_OBJ_DIR'])
     obj.mkdir(parents=True, exist_ok=True)
     sdk = Path(os.environ['AT1_LINUX_VULKAN_ROOT'])
-    library = (sdk / 'lib/libat1_vulkan_hal.so').resolve(strict=True)
+    library = (sdk / 'lib/libat1_vulkan.so').resolve(strict=True)
     engine = R.parent / 'engine'
     sources = [Path(__file__).with_name('native_motion_prefix_vulkan.cpp'), G / 'authored_painter.cpp',
                *(p for p in painter_sources(obj) if p != G / 'hwdraw.cpp'),
                *(engine / f'{name}.cpp' for name in ('vulkan_scene', 'material_pipeline', 'texture_resource_manager',
                                                     'vulkan_effect', 'scene_renderer', 'hse_geometry'))]
     cxx = os.environ.get('CXX', 'clang++')
-    flags = ['-std=c++20', '-O2' if args.optimize else '-O0', '-UNDEBUG', '-ffp-contract=off', '-DPS2_GPU', '-ffunction-sections',
+    flags = ['-std=c++20', '-O2' if args.optimize else '-O0', '-UNDEBUG', '-ffp-contract=off', '-ffunction-sections',
              '-fdata-sections', '-pthread', *['-I' + str(p) for p in
              (obj, G, R / 'src', R / 'include', ROOT / 'native', ROOT / 'tests', engine / 'include', sdk / 'include')]]
 
@@ -170,18 +170,18 @@ def main():
     with ThreadPoolExecutor(3) as pool:
         objects = list(pool.map(compile_one, sources))
     binary = obj / 'native-motion-prefix'
-    wraps = ('at1HalEncoderBeginRenderPass', 'at1HalSubmit', 'at1HalEncoderCopyTextureToTexture',
-             'at1HalDeviceGetLimits', 'at1HalDeviceHasFeature',
-             'at1HalEncoderDispatch', 'at1HalRenderPassDrawWithState',
-             'at1HalRenderPassDrawIndirectWithState', 'at1HalRenderPassDrawIndirectCountWithState',
-             'at1HalDeviceCreateRenderPipeline','at1HalCreateRasterMaterial')
+    wraps = ('at1VkEncoderBeginRenderPass', 'at1VkSubmit', 'at1VkEncoderCopyTextureToTexture',
+             'at1VkDeviceGetLimits', 'at1VkDeviceHasFeature',
+             'at1VkEncoderDispatch', 'at1VkRenderPassDrawWithState',
+             'at1VkRenderPassDrawIndirectWithState', 'at1VkRenderPassDrawIndirectCountWithState',
+             'at1VkDeviceCreateRenderPipeline','at1VkCreateRasterMaterial')
     subprocess.run([cxx, *objects, '-Wl,--gc-sections', *['-Wl,--wrap=' + name for name in wraps],
                     '-pthread', library, '-Wl,-rpath,' + str(library.parent), '-o', binary], check=True, timeout=90)
     if args.build_only:
         print(binary, flush=True)
         return
     env = {k: v for k, v in os.environ.items() if not k.startswith(('PS2_', 'AT1_'))}
-    env.update(XDG_RUNTIME_DIR=str(obj), XDG_CACHE_HOME=str(obj / 'cache'), PS2_GPU_BACKEND='vulkan',
+    env.update(XDG_RUNTIME_DIR=str(obj), XDG_CACHE_HOME=str(obj / 'cache'),
                AT1_TEST_SOFTWARE_ADAPTER='1', PS2_TILE_THREAD='0')
     def run_fixture(fixture):
         output = []

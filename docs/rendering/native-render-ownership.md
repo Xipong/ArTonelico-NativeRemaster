@@ -16,7 +16,7 @@
 | Qmap и окружение | `at1_qmap_atlas.hpp`, `at1_scene_lists.hpp` | Исходные локальные XYZ/UV, полы, decor, backdrop, panorama и billboard records |
 | HiP | `upstream/runtime/runtime/include/at1_hip_scene.hpp`, `at1_scene_lists.hpp` | Подготовка Shape при загрузке, исходные части/секции/материалы, pose/light/blend state; обычная и cached ветки используют одну сцену |
 | Камеры | `at1_field_camera.hpp`, `at1_scene_camera.hpp` | Исходные P/V и поза полевой и боевой камеры; отдельное сохранение игровых матриц picking |
-| Очередь | `renderer.cpp`, `scene_stream.hpp`, `queue.hpp` | Типизированные FIFO-слоты удерживают ресурсы до потребления маркера; заполнение ждёт освобождения конкретного слота, обычное потребление не будит автора |
+| Очередь | `renderer.cpp`, `scene_stream.hpp`, `queue.hpp` | Очередь из 4096 ячеек передаёт билеты сцены, управляющие запросы и описание публикуемого изображения. Типизированные хранилища удерживают данные сцены до обработки билета. При заполнении производитель публикует накопленные сообщения и ждёт свободную ячейку |
 | GPU-геометрия | `hwdraw.cpp`, `hwdraw.wgsl` | Постоянные локальные атрибуты и индексы, GPU-трансформация, проекция, source clipping, аппаратная D32-глубина и материалы |
 | Материалы World | `native_pc_material.hpp` | Нативные blend, coverage и depth intentions; отдельные эффекты с реальной зависимостью от destination |
 | HSE, спрайты и волны | `engine/scene_renderer.cpp`, `vulkan_scene.cpp`, `material_pipeline.cpp` | Общие постоянные quad/strip meshes, исходные параметры позы и эффекта, обновление только изменившихся uniform ranges |
@@ -27,23 +27,32 @@
 | Захват перехода | `at1_native_capture_source.hpp`, `native_surface_capture.inc` | Исходный выбор SurfaceId для каждого тайла, линейный RGB, immutable color lease и независимость от packed VRAM |
 | Смена размера поверхностей | `native_surface_resample.hpp` | Перенос нативного цвета, глубины и состояния отложенного integer-экспорта с сохранением проекции |
 
-## Нативный Vulkan HAL
+## Исполнение Vulkan
 
-Rust-слой в [`native/hal`](../../native/hal/) выполняет команды через `ash` и
-Vulkan 1.3+. Игровые идентификаторы и материалы остаются у владельцев сцены;
-HAL получает явные ресурсы, зависимости и draw/dispatch. Шейдеры проходят
-Naga → SPIR-V, graphics pipelines используют dynamic rendering. Поддерживаемые
-форматы, usages и пределы проверяются явно. C-контракт содержит операции
-нативных владельцев ресурсов и соблюдает требования Vulkan к их использованию.
+C++-владельцы сцены задают материалы, зависимости и команды отрисовки.
+Модуль [Vulkan](../../upstream/runtime/engine/vulkan/) владеет устройством,
+очередью, swapchain и выделенной памятью. Он создаёт graphics pipelines
+для dynamic rendering, компилирует WGSL в SPIR-V через Naga и записывает
+команды через `ash`. Каждый binding указывает один тип ресурса и его доступ.
+Флаги использования буферов, изображений и стадий шейдера передаются
+в Vulkan напрямую.
 
-Устройство создаётся одной операцией для выбранной поверхности. Физический GPU
-и его очередь принадлежат устройству; вызывающие подсистемы не удерживают
-параллельные adapter/queue owners. Обязательные features проверяются при
-создании. Реальные различия аппаратуры — форматы, indirect, dynamic color,
-fragment interlock и WSI maintenance — имеют явные capability-контракты.
+Устройство выбирает физический GPU и очередь для поверхности при запуске.
+Форматы, indirect draw, dynamic color, fragment interlock и WSI maintenance
+зависят от возможностей выбранного устройства. Одно Vulkan-изображение
+хранит один формат. Полное представление его mip-уровней и слоёв живёт
+до удаления изображения. Материал и проход привязывают это же изображение.
+Представления swapchain принадлежат его поколению.
 
-Политикой памяти владеют [`device.rs`](../../native/hal/src/device.rs) и
-[`resources.rs`](../../native/hal/src/resources.rs) поверх `gpu-allocator`.
+Цветовые и глубинные цели используют один отсчёт на пиксель. Активный
+проход принадлежит записывающему команды потоку и заканчивается вызовом
+`at1VkRenderPassEnd`. Записанная работа удерживает ресурсы до достижения
+их значения в timeline semaphore. При включённом `AT1_VK_QUEUE_TIMING=1`
+очередь измеряет GPU-интервал каждой отправки. Завершение измерения после
+исполнения команд публикует индексы отправок и длительности в наносекундах.
+
+Политикой памяти владеют [`device.rs`](../../upstream/runtime/engine/vulkan/src/device.rs) и
+[`resources.rs`](../../upstream/runtime/engine/vulkan/src/resources.rs) поверх `gpu-allocator`.
 Linear buffers и optimal images используют раздельные пулы и native memory
 requirements. Владелец буфера сразу выбирает одну из трёх политик:
 
@@ -69,9 +78,11 @@ reflection проверяет его при создании и сохраняе
 
 [Контракт команд и WSI](presentation/presentation-timing.md#команды-vulkan-и-владение-swapchain)
 разделяет GPU completion, владение presentation resources и физический показ.
-Единственный нативный C-контракт находится в [`hal.h`](../../native/hal/include/at1/hal.h);
-SDK и все потребители собираются из одной ревизии. Зависимости закреплены в
-[`Cargo.lock`](../../native/hal/Cargo.lock).
+Приватный [заголовок C++/Rust](../../upstream/runtime/engine/vulkan/include/at1/vulkan.h)
+и [реализация](../../upstream/runtime/engine/vulkan/src/) собираются вместе.
+PLAYER статически линкует рендерер. GPU-тесты могут загружать ту же реализацию
+как динамическую библиотеку. [Cargo.lock](../../upstream/runtime/engine/vulkan/Cargo.lock)
+закрепляет зависимости.
 
 ## Подготовка и передача исходного кадра
 

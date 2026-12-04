@@ -85,7 +85,7 @@ int main(int argc, char **argv) {
     page::write(owner, h+page::child_offset); page::write<std::uint64_t>(sp + 32, b.native_list_caller);
     page::write(context, ps2::kScratchpadBase); page::write(context + 4, ps2::kScratchpadBase + 0x2000);
     page::write<std::uint8_t>(b.fade, 128);
-    page::HostView host;host.available=true;host.width=1920;host.height=1080;host.advanced=host.audio=true;
+    page::HostView host;host.available=true;host.width=1920;host.height=1080;host.section=ps2::at1_system_menu::Section::display;
     const auto model=at1::pc_settings::build(host,0);
     std::array<std::string,9> lines;lines[0]="PC SETTINGS";
     std::copy(model.rows.begin(),model.rows.end(),lines.begin()+1);
@@ -116,7 +116,7 @@ int main(int argc, char **argv) {
     check(refused && submissions==2 && !std::memcmp(&c,&before_wide,sizeof c));
     accept=true;
     check(page::draw_native_list(c,b)==2 && submissions==3);
-    check(ui::target_x(captured)==179 && ui::target_width(captured)==456);
+    check(captured.x==179 && captured.width==456);
     check(captured.x==179 && captured.width==456);
     const auto wide=captured;
     const auto extremes=[](const ui::Canvas &canvas,int y) {
@@ -245,26 +245,27 @@ int main(int argc, char **argv) {
         host.fullscreen = true;
         host.fps = 117;
         host.language_managed = host.russian_available = host.language_pending = host.next_russian = true;
-        host.advanced=host.audio=false;
+        host.section=ps2::at1_system_menu::Section::main;
         views.push_back(host);
-        host.advanced = true;
+        host.section=ps2::at1_system_menu::Section::game;
         host.render_percent = 200;
         host.cursor = 200;
         views.push_back(host);
-        host.audio = true;
+        host.section = ps2::at1_system_menu::Section::display;
         host.aspect_pending = host.next_widescreen = true;
         views.push_back(host);
-        host.advanced = false;
+        host.section = ps2::at1_system_menu::Section::audio;
         host.audio_output_default = false;
         std::snprintf(host.audio_output_name.data(), host.audio_output_name.size(), "USB Wide Surround Headphones");
         views.push_back(host);
         host.soundtrack_available = host.soundtrack_pending = true;
         views.push_back(host);
-        host.audio = false;
-        host.packs = host.walls_available = host.packs_available = host.walls_pending = true;
+        host.section=ps2::at1_system_menu::Section::main;
+        host.section = ps2::at1_system_menu::Section::packs;
+        host.walls_available = host.packs_available = host.walls_pending = true;
         views.push_back(host);
-        host.packs = false;
-        host.controls = true;
+        host.section=ps2::at1_system_menu::Section::main;
+        host.section=ps2::at1_system_menu::Section::controls;
         host.controls_page = 3;
         const char *bindings[] = {"Jump/Back: Keypad Enter", "Talk/OK: Left Ctrl", "Square: Backspace",
                                   "Game menu: Keyboard Illumination Toggle"};

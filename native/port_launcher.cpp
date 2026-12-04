@@ -208,23 +208,10 @@ W quote(const W &s) {
     }
     out.append(slashes * 2, L'\\'); return out + L'\"';
 }
-at1_player_settings::Settings narrow_settings(const Settings &values) {
-    at1_player_settings::Settings result;
-    for (const auto &[key,value] : values) result[utf8(key)] = utf8(value);
-    return result;
-}
-Settings launcher_settings(const at1_player_settings::Settings &values) {
+Settings wide_settings(const at1_player_settings::Settings &values) {
     Settings result;
-    // Old defaults and player overlays could contain empty placeholders.
-    // Ignore only those; never let a CLI override hide a retired source choice.
-    for (const auto &[key,value] : values) {
-        if (key == "game_data") require(value.empty(), "game_data= in INI is retired; use --game-data DIR");
-        else result[wide(key)] = wide(value);
-    }
+    for (const auto &[key, value] : values) result.emplace(wide(key), wide(value));
     return result;
-}
-void read_ini(Settings &settings, const W &path, bool required) {
-    for (const auto &[key,value] : launcher_settings(at1_player_settings::read(fs::path(path),required))) settings[key]=value;
 }
 uint64_t decimal(const W &s, uint64_t lo, uint64_t hi, const char *name) {
     require(!s.empty(), std::string("invalid ") + name);
@@ -678,7 +665,7 @@ Plan plan(const W &root, Settings settings, const Diagnostics &diagnostics) {
     // An explicit manifest owns both original and replacement choices. A
     // standalone pack picker cannot change either one on the next launch.
     p.environment[L"PS2_PLAYER_MANIFEST_OWNS_PACKS"] = sources ? L"1" : L"0";
-    p.args = {p.runner, p.boot_elf, L"--disc", p.disc_layout, L"--window", L"--memcard", p.card, L"--game-dir", p.data, L"--no-record"};
+    p.args = {p.runner, game_data, L"--window", L"--memcard", p.card, L"--user-data", p.data, L"--no-record"};
     p.environment[L"PS2_PC_DEFAULT_CARD"] = L"1";
     if (p.widescreen) p.args.push_back(L"--widescreen");
     if (p.skip_opening) p.args.push_back(L"--skip-title-opening");
@@ -909,33 +896,25 @@ DWORD launch_embedded(const Plan &p, GameMain run_game) {
     return static_cast<DWORD>(result);
 }
 
-// The player reads the same canonical overlay as the in-game System menu.
-struct PlayerStore {
-    W root, anchor, selected;
-    bool location_enabled;
-    Settings saved;
-    PlayerStore(const W &base, const Settings &defaults, const Settings &cli) : root(base), location_enabled(!cli.count(L"user_data")) {
-        W initial = cli.count(L"user_data") ? cli.at(L"user_data") : defaults.count(L"user_data") ? defaults.at(L"user_data") : L"user-data";
-        anchor = selected = join(root, initial); no_reparse(anchor);
-        if (location_enabled) {
-            // Location records accept only user_data, never legacy video keys.
-            Settings location; const W path = join(anchor, L"player-location.ini"); no_reparse(path); read_ini(location, path, false);
-            require(location.empty() || (location.size() == 1 && location.count(L"user_data") && !location.at(L"user_data").empty()), "invalid player location record");
-            if (!location.empty()) selected = join(root, location.at(L"user_data"));
+Settings player_settings(const W &root, const W &config, const Settings &cli) {
+    const auto defaults_path = config.empty() ? join(root, L"config/launcher-defaults.ini") : config;
+    Settings values = wide_settings(at1_player_settings::read(defaults_path, !config.empty()));
+    const auto selected = cli.contains(L"user_data") ? cli.at(L"user_data") :
+                          values.contains(L"user_data") ? values.at(L"user_data") : L"user-data";
+    const auto directory = join(root, selected);
+    const auto apply = [&](const Settings &layer) {
+        if (layer.contains(L"profile") && layer.at(L"profile") != L"custom") {
+            values.erase(L"width");
+            values.erase(L"height");
         }
-        no_reparse(selected);
-        const W path = join(selected, L"player-settings.ini"); saved = launcher_settings(at1_player_settings::read_player(fs::path(path)));
-    }
-    Settings merge(Settings defaults, const Settings &cli) const {
-        auto apply = [&](const Settings &layer) {
-            if (layer.count(L"profile") && layer.at(L"profile") != L"custom") for (auto k : {L"width", L"height"}) defaults.erase(k);
-            for (const auto &[key, value] : layer) defaults[key] = value;
-        };
-        defaults[L"user_data"] = selected; apply(saved); apply(cli);
-        return defaults;
-    }
+        for (const auto &[key, value] : layer) values[key] = value;
+    };
+    apply(wide_settings(at1_player_settings::read_player(join(directory, L"player-settings.ini"))));
+    apply(cli);
+    values[L"user_data"] = directory;
+    return values;
+}
 
-};
 const char *help = "ArTonelico (Windows x64 native player)\n"
     "No arguments: normal game; PC settings via original System menu. F1: runtime debug menu.\n"
     "--game-data DIR : boot.elf + disc.at1layout (default: game-data beside the launcher)\n"
@@ -995,10 +974,8 @@ DWORD main(const std::vector<W> &args, GameMain run_game, MusicPackCheck check_m
         require(arg == L"--press" || arg == L"--present-frame" || seen.insert(arg).second,
                 "duplicate argument: " + utf8(arg));
         if (arg == L"--validate") validate = true;
-        else if (arg == L"--iso") fail("--iso is retired; use game-data beside the launcher or --game-data DIR");
         else if (arg == L"--dry-run") dry = true;
         else if (arg == L"--help") show_help = true;
-        else if (arg == L"--frontend") fail("--frontend was removed; open System > PC settings in the game");
         else if (arg == L"--no-hd") no_hd = true;
         else if (arg == L"--silent") diagnostics.silent = true;
         else if (arg == L"--qa-clut-observe") diagnostics.qa_clut_observe = true;
@@ -1064,9 +1041,7 @@ DWORD main(const std::vector<W> &args, GameMain run_game, MusicPackCheck check_m
         require(diagnostics.scene_audit_last <= decimal(diagnostics.frames, 1, UINT64_MAX, "--frames"),
                 "--scene-audit must be within --frames");
     if (show_help) { output(help); return 0; }
-    Settings defaults; read_ini(defaults, config.empty() ? join(root, L"config/launcher-defaults.ini") : config, !config.empty());
-    PlayerStore store(root, defaults, cli);
-    Settings settings = store.merge(defaults, cli);
+    Settings settings = player_settings(root, config, cli);
     if (settings.count(L"resource_pack") && !settings[L"resource_pack"].empty()) {
         require(!no_hd, "--no-hd conflicts with resource_pack; select textures original in the pack");
         for (const auto *key : {L"textures",L"music_pack",L"text_package",L"ui_text_package",L"text_edits",

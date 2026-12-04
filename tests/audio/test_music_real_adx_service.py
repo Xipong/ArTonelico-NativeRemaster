@@ -15,8 +15,8 @@ SLICES += [('source-address.inc', 'unit_00A6.cpp', 'L_00398C48:', 'L_00398C50:',
 class RealAdxService(unittest.TestCase):
  def test_real_service_completion_and_output(self):
   if (not all(os.environ.get(k) for k in ('AT1_GENERATED','AT1_ELF','AT1_MODULES_FP'))
-      or not (os.environ.get('AT1_STREAM_AFS') or os.environ.get('AT1_DISC_PAK'))):
-   self.skipTest('private generated/ELF, modules.fp and installed STREAM.AFS or disc inputs required')
+      or not os.environ.get('AT1_INSTALLED_TEST_DATA')):
+   self.skipTest('private generated/ELF, modules.fp and installed game data required')
   self.assertEqual(hashlib.sha256(Path(os.environ['AT1_ELF']).read_bytes()).hexdigest(),'2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15')
   import struct
   elf=Path(os.environ['AT1_ELF']).read_bytes(); phoff=struct.unpack_from('<I',elf,28)[0]; size,count=struct.unpack_from('<HH',elf,42)
@@ -41,12 +41,11 @@ class RealAdxService(unittest.TestCase):
    source=(Path(os.environ['AT1_GENERATED'])/'unit_00AE.cpp').read_text()
    import re
    cases=[(int(e),a) for e,a in re.findall(r'case (\d+)u: goto L_([0-9A-F]+);',source) if 0x3bae28<=int(a,16)<0x3bbb20 or 0x3ba220<=int(a,16)<0x3bace0]
-   self.assertEqual(cases,[(196, '003BA220'), (197, '003BA244'), (198, '003BA254'), (199, '003BA25C'), (200, '003BA278'), (201, '003BA2B0'), (202, '003BA330'), (203, '003BA348'), (204, '003BA35C'), (205, '003BA364'), (206, '003BA378'), (207, '003BA3E8'), (208, '003BA400'), (209, '003BA408'), (210, '003BA418'), (211, '003BA42C'), (212, '003BA434'), (213, '003BA448'), (214, '003BA4C8'), (215, '003BA504'), (216, '003BA518'), (217, '003BA544'), (218, '003BA558'), (219, '003BA578'), (220, '003BA708'), (221, '003BA718'), (222, '003BA73C'), (223, '003BA74C'), (224, '003BA768'), (225, '003BA82C'), (226, '003BA86C'), (227, '003BA8D0'), (228, '003BA8E8'), (229, '003BA90C'), (230, '003BA91C'), (231, '003BA938'), (232, '003BAA54'), (233, '003BAAD4'), (234, '003BAB00'), (235, '003BAB18'), (236, '003BAB44'), (237, '003BAB58'), (238, '003BAB60'), (239, '003BAB80'), (240, '003BABDC'), (241, '003BAC54'), (242, '003BAC78'), (243, '003BAC80'), (244, '003BAC88'), (245, '003BACA8'), (246, '003BACC0'), (262, '003BAE28'), (263, '003BAE4C'), (264, '003BAE5C'), (265, '003BAE64'), (266, '003BAE80'), (267, '003BAEB8'), (268, '003BAF50'), (269, '003BAF68'), (270, '003BAF7C'), (271, '003BAF84'), (272, '003BAF98'), (273, '003BB008'), (274, '003BB020'), (275, '003BB034'), (276, '003BB03C'), (277, '003BB044'), (278, '003BB058'), (279, '003BB09C'), (280, '003BB0B0'), (281, '003BB0D4'), (282, '003BB0E4'), (283, '003BB100'), (284, '003BB160'), (285, '003BB174'), (286, '003BB17C'), (287, '003BB190'), (288, '003BB1F8'), (289, '003BB240'), (290, '003BB268'), (291, '003BB284'), (292, '003BB290'), (293, '003BB298'), (294, '003BB2B0'), (295, '003BB2F4'), (296, '003BB320'), (297, '003BB338'), (298, '003BB368'), (299, '003BB394'), (300, '003BB3A8'), (301, '003BB3C8'), (302, '003BB3F8'), (303, '003BB420'), (304, '003BB448'), (305, '003BB4D4'), (306, '003BB518'), (307, '003BB53C'), (308, '003BB54C'), (309, '003BB568'), (310, '003BB5EC'), (311, '003BB660'), (312, '003BB690'), (313, '003BB6B4'), (314, '003BB6C4'), (315, '003BB6E0'), (316, '003BB7BC'), (317, '003BB800'), (318, '003BB82C'), (319, '003BB840'), (320, '003BB848'), (321, '003BB868'), (322, '003BB8AC'), (323, '003BB8D8'), (324, '003BB930'), (325, '003BB94C'), (326, '003BB958'), (327, '003BB960'), (328, '003BB978'), (329, '003BB9BC'), (330, '003BB9D8'), (331, '003BBA08'), (332, '003BBA1C'), (333, '003BBA24'), (334, '003BBA2C'), (335, '003BBA40'), (336, '003BBA84'), (337, '003BBA98'), (338, '003BBAC0')])
    (tmp/'queue-dispatch.inc').write_text('\n'.join(f'case {e}:goto L_{a};' for e,a in cases))
-   from test_native_adx_real_disc import original_stream_member
+   from retail_tracks import retail_tracks
    from test_adx_original_coefficients import original_coefficients
    coefficients=original_coefficients(Path(os.environ['AT1_GENERATED']),Path(os.environ['AT1_ELF']));self.assertEqual(coefficients,(7400,-3342))
-   member = original_stream_member(elf, 40)
+   member = retail_tracks(os.environ['AT1_INSTALLED_TEST_DATA'])[40].read_bytes()
    history = struct.unpack_from('>hhhh', member, 24)
    self.assertEqual(member[2:4], bytes([0, 36]))
    self.assertFalse(any(history))

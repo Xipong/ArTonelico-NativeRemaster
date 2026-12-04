@@ -2,7 +2,7 @@
 """Compare visual rendering and Present cadence independently of EE and scanout.
 
 Input is a native log or public-probe ZIP recorded with AT1_VISUAL_TIMING=1.
-AT1_HAL_QUEUE_TIMING=1 supplies separate GPU timestamp measurements, joined by
+AT1_VK_QUEUE_TIMING=1 supplies separate GPU timestamp measurements, joined by
 submission index. Evaluated-state fingerprints do not prove pixel uniqueness.
 """
 from __future__ import annotations

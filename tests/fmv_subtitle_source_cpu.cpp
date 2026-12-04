@@ -28,9 +28,7 @@ extern "C" ssize_t __wrap_pread(int fd, void *out, size_t size, off_t offset) {
 #endif
 
 void mount(const fs::path &layout) {
-    std::string selected = ps2::os::utf8(layout), guest, why;
-    assert(ps2::host::prepare_direct_disc(ps2::os::utf8(layout.parent_path()/"boot.elf"),selected,guest,why));
-    assert(guest=="cdrom0:\\SLPS_256.04;1" && why.empty());
+    assert(ps2::host::open_game_data(layout.parent_path()));
 #ifndef _WIN32
     reads.clear();
 #endif
@@ -66,20 +64,13 @@ void exact_reads(const fs::path &layout) {
 }
 
 void first_picture(const SubtitleSource &input, unsigned record, unsigned rate) {
-    Frame frame{};
-    frame.record=record;
-    frame.source_picture=0;
-    frame.source_rate=rate;
-    const auto *track=input.find(frame);
+    const auto *track=input.find(record,0,rate);
     assert(track && track->record==record);
     std::vector<std::uint32_t> pixels(track->width*track->height,0x80000000);
     assert(subtitles::apply(*track,record,0,rate,track->width,track->height,pixels));
     assert(pixels[0]==0x80ffffff);
-    frame.source_picture=track->frames;
-    assert(!input.find(frame));
-    frame.source_picture=0;
-    frame.source_rate=0;
-    assert(!input.find(frame));
+    assert(!input.find(record,track->frames,rate));
+    assert(!input.find(record,0,0));
 }
 
 #ifdef _WIN32

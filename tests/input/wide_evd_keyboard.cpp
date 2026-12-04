@@ -117,7 +117,7 @@ int main(int argc,char **argv) try {
     auto update=[&](int scancode) {
         desktop_input::Snapshot state;
         if (scancode) state.set(scancode);
-        const auto mask=lease()?at1_host_input::menu_keyboard_buttons(keys,state):desktop_input::buttons(keys,state);
+        const auto mask=lease()?at1_host_input::menu_keyboard_buttons(desktop_input::resolve_actions(keys,state)):desktop_input::buttons(keys,state);
         st32(pressed_word,mask); st32(held_word,mask);
         Cpu c{}; c.budget=1000000; c.r[17].w[0]=D; c.r[29].w[0]=SP;
         st64(SP+64,continuation);

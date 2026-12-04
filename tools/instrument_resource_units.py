@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Add handled/fallthrough to the actual retail resource loader in fresh AOT output.
+"""Bind logical resource loading in fresh retail AOT output.
 
 No runtime dispatch observer and no host allocator. Enter the original loader
 frame, invoke real AOT allocator unit_0000 entry69 (0x100388), then resume at
 original 0x10243c. Pending frame survives normal depth/budget unwinds. Native
 completion explicitly skips read/decode into the original restoring epilogue.
-Resource-package fallthrough remains intact. The general LZR token loops are
+The mounted archive owns ordinary logical loads. The general LZR token loops are
 replaced by their native owner, including serialized partial-run resumes.
 Parent owns build/export.
 """
@@ -191,62 +191,6 @@ def instrument_field_collision(source, image):
     return '#include "at1_field_collision_source.hpp"\n#include <stdexcept>\n' + source
 
 
-ITEM_EFFECT_HOOKS = {
-    'unit_0021.cpp': (0x184FF4, 116, 'apply_vital_delta(c, depth)'),
-    'unit_0086.cpp': (0x31ABE0, 307, 'consume_inventory_delta(c)'),
-    'unit_0089.cpp': (0x327DA0, 318, 'healing_range(c)'),
-}
-# The replaced endpoints, their inlined calls and the actual Items callers.
-ITEM_EFFECT_BODIES = (
-    ('unit_0021.cpp', 0x184FC4, 0x185120,
-     'd09c371ca611d17d1dd1673d56d0ec978e236e4b8fb0a64e77dc357d6f7ff6fc',
-     'b7d3d2e76a96819c35327ff6b69d788497c6af868bb74fbbbfac07d7b43d5d3b'),
-    ('unit_0021.cpp', 0x18496C, 0x184A64,
-     '55a093ed2754db35dcb42ab50501f9abb19f95a5777cb01da4a4a1c9f66599e4',
-     '114c952dca39f5b4e9badb704916113be8a7e61ae12af02f31a9bd0a149f9533'),
-    ('unit_0021.cpp', 0x184E40, 0x184E70,
-     '73e03d75be58a033fcbca2abf885c90de4b603f1cc15e4d38653909f7687525d',
-     '7228727ba535e62ea3326b7509cfb0437073ddf0531916d9b54384c9ab925b62'),
-    ('unit_0021.cpp', 0x185CF0, 0x185D18,
-     '764e5d1f4a677050ed508d2faf7a69a175831a05c7855fdce74e8d8ba49ebce1',
-     '3395a364642996964da7e357e87a22c59fc429566062edc67ee98690aaf0bfe5'),
-    ('unit_0086.cpp', 0x31ABA0, 0x31ACA0,
-     '4285d7d6df7dab5d3887e1818ea37058879ee0b5c7d3c5996aefc75d77d0b5b6',
-     'd05dcdec771fbc5a97dd510086697e98757063aaecd6bb0f7417e424f40bb44c'),
-    ('unit_0089.cpp', 0x327D80, 0x327DFC,
-     'bd95eb4175aee0767a585e1b5e7c73951b2de8349a03539e3554c1971d3bb0af',
-     'edf1716a73e96b58f3c5960f4efee74bef56620946b41a70e6a48ae37e5d05fb'),
-    ('unit_0089.cpp', 0x327DFC, 0x327F84,
-     'edd67c3ccad6a099d29061d9f40e0b475ae299903df32ad53fa1d885565d5e78',
-     'b722c3bee838ec8515677cc6527fc285b173deb35586c94a144a876d31fc1762'),
-    ('unit_008A.cpp', 0x32818C, 0x328370,
-     'ad596dfb016f0f204b5b982f8278f1cc234dde3b3fb221d593ede54740676f8e',
-     'bf91f27e749dc5c2d9fbf61506d7d3bb7b665e1e40d29ce295e574bed26d6037'),
-)
-
-
-def validate_item_effects(files, image):
-    for name, lo, hi, source_sha, code_sha in ITEM_EFFECT_BODIES:
-        if (sha(block(files[name].decode(), lo, hi).encode()) != source_sha or
-                sha(image.read(lo, hi - lo)) != code_sha):
-            raise ValueError(f'native item effects body drift at {lo:08X}')
-    for name, (pc, entry, _) in ITEM_EFFECT_HOOKS.items():
-        label = f'L_{pc:08X}:\n'.encode()
-        if sum(data.count(label) for name_, data in files.items() if name_.endswith('.cpp')) != 1:
-            raise ValueError(f'duplicate or missing native item effects label in {name}')
-        if files[name].count(f'case {entry}u: goto L_{pc:08X};'.encode()) != 1:
-            raise ValueError(f'native item effects direct entry drift in {name}')
-
-
-def instrument_item_effects(text, name):
-    pc, _, call = ITEM_EFFECT_HOOKS[name]
-    label = f'L_{pc:08X}:\n'
-    if text.count(label) != 1 or 'at1_item_effects' in text:
-        raise ValueError(f'native item effects transform drift in {name}')
-    hook = f'    if (ps2::at1_item_effects::{call}) return;\n'
-    return '#include "at1_item_effects.hpp"\n' + text.replace(label, label + hook, 1)
-
-
 EVENT_VM_OWNER = 'unit_0025.cpp'
 EVENT_VM_BODIES = (
     (0x194FD0, 0x195040, 165, 'substitute_variables',
@@ -398,6 +342,8 @@ def instrument_event_loader(text):
 
 
 ARCHIVE_SPANS = (
+    (0x102684, 0x102748, '993939d33fee427569b052dfa6c38b3b018c0a61d973271f0c4d2328b7c10448',
+     '52e3f53f6e33ee181540e84a8576fd8b9872e80bb29d4a97448b12dbaa7020da'),
     (0x102610, 0x102684, '9fa65b4c747ffac396d080a293c711054dcaff661dd6f6bac5b8d5b402e5c2b4',
      '1eef4ef65d4d913a787284fbd0558746442d1e55b1da1c2340a4c48024c9e536'),
     (0x1027C8, 0x1028B8, '6d0a5141d793dc44fa647daaff9e2c4f4ef19c28d4b5f98c5ba6b4e07ae54270',
@@ -412,6 +358,10 @@ ARCHIVE_SPANS = (
      '4fd85fa2899ee7716545fc0acdc5c52ed7afacb020c648607e558c094a3e254e'),
     (0x102A1C, 0x102C0C, '8afbb813236a884d28a1f63aa0fc351dfd7fad42cdb15262e3dfdae68bd539b8',
      '8142e4012a890af15107243d185c96430d8495ea2512090b6d4571830dca202f'),
+    (0x102C0C, 0x102EF8, 'ce86ffee2dd78209620e3f93e5948e52e10926d63b17dabd2ff35ddb3a0f218c',
+     'b44e8493adc40d2a670fa7454ba3193fc66060d20f2e37902e5f046e51e64a62'),
+    (0x10301C, 0x103774, '793db9ae9400e1f21eec518f07e432f42e188677882ba9015d07b6041961afb6',
+     'c64e267620d05740e7e4e688eb3c58ab1ebe218c34166e491f610521f45c6926'),
 )
 
 
@@ -421,9 +371,53 @@ def validate_archive(text, image):
             raise ValueError(f'native archive source drift at {lo:08X}')
     for pc, word in ((0x102584, 0x0c040a87), (0x102a68, 0x0c0413ed),
                      (0x106aa0, 0x0c040a2e), (0x2b8a80, 0x0c040a2e), (0x2cec04, 0x0c040a2e),
-                     (0x105048, 0x0c040a7c), (0x105ae0, 0x0c040a7c)):
+                     (0x105048, 0x0c040a7c), (0x105ae0, 0x0c040a7c),
+                     (0x10cac8, 0x0c0408a6), (0x10cacc, 0x03a0282d)):
         if image.u32(pc) != word:
             raise ValueError(f'native archive caller drift at {pc:08X}')
+
+
+def packed_index(image):
+    # The first occurrence of a name wins in the retail directory, including
+    # members repeated in different FP packs. Keep only its ABI addresses.
+    members = {}
+    for pack in range(671):
+        descriptor = 0x409da8 + 12 * pack
+        table, count = image.u32(descriptor + 4), image.u32(descriptor + 8)
+        for ordinal in range(count):
+            row = table + 12 * ordinal
+            name = image.u32(row)
+            key = image.cstring(name, 64)[:-1]
+            if key.endswith(b'.gz'):
+                raise ValueError('unexpected gzip member in the bound retail FP directory')
+            members.setdefault(key, (name, row, pack))
+    for index in range(2805):
+        if image.cstring(image.u32(0x3e6d88 + 12 * index), 64)[:-1].endswith(b'.gz'):
+            raise ValueError('unexpected gzip member in the bound retail root directory')
+    rows = ''.join(f'    {{0x{name:X}, 0x{row:X}, {pack}}},\n'
+                   for _, (name, row, pack) in sorted(members.items()))
+    return ('#pragma once\n#include "at1_archive_io.hpp"\n'
+            'namespace ps2::at1_archive_io {\ninline constexpr PackedMember packed_members[] = {\n'
+            + rows + '};\n}\n').encode()
+
+
+def instrument_packed_lookup(text):
+    owner = 'ps2::at1_archive_io'
+    # Old serialized searches may be suspended before or after strcmp. The
+    # saved frame contains both original arguments, so the pure query can restart.
+    complete = block(text, 0x10271c, 0x102748)
+    body = f"""L_00102684:
+    {owner}::lookup_packed(c, {owner}::packed_members, c.r[4].w[0], c.r[5].w[0]);
+    c.budget -= 14;
+    c.pc = c.r[31].w[0];
+    return;
+L_001026C8:
+L_001026DC:
+L_001026E8:
+    {owner}::lookup_packed(c, {owner}::packed_members, c.r[20].w[0], c.r[23].w[0]);
+""" + complete
+    return '#include "at1_pack_members.hpp"\n' + replace_bound_span(
+        text, '0000', 0x102684, 0x102748, body, 0x102684, 0x1026c8, 0x1026dc, 0x1026e8)
 
 
 def instrument_archive(text):
@@ -445,6 +439,12 @@ L_00102A88:
     goto L_00102BE4;
 '''
     text = replace_bound_span(text, '0000', 0x102A70, 0x102BD0, transfer, 0x102A70, 0x102A88)
+
+    # The other raw-RPK readers and disk-copy routines form two isolated
+    # subgraphs in SLPS-25604: no outside calls, stored entry points or
+    # address-taking instructions. Keep the intervening live size queries.
+    for lo, hi in ((0x102C0C, 0x102EF8), (0x10301C, 0x103774)):
+        text = replace_bound_span(text, '0000', lo, hi, '')
 
     # Existing queue policy and the other DVD/FILEIO users retain their own
     # busy state. A named job is observed at the same pump or wait boundaries.
@@ -506,10 +506,9 @@ def validate(files, elf):
     for pc, word in WORDS.items():
         if image.u32(pc)!=word:
             raise ValueError('resource ELF instruction binding')
-    if RECEIPT in files or any(any(marker in b for marker in (b'at1_native_resources', b'at1_native_lzr', b'at1_native_strings', b'at1_native_memory', b'at1_item_effects', b'at1_event_vm', b'at1_scene_registry', b'at1_scene_capture'))
+    if RECEIPT in files or any(any(marker in b for marker in (b'at1_native_resources', b'at1_native_lzr', b'at1_native_strings', b'at1_native_memory', b'at1_event_vm', b'at1_scene_registry', b'at1_scene_capture'))
                               for n,b in files.items() if n.endswith(('.cpp','.hpp'))):
         raise ValueError('already resource-instrumented')
-    validate_item_effects(files, image)
     validate_event_vm(files, image)
     event_waits.validate(files, image)
     validate_archive(files[OWNER].decode(), image)
@@ -629,9 +628,143 @@ def validate(files, elf):
         event_vm={f'{lo:08X}': {'aot_sha256': aot, 'elf_sha256': code}
                   for lo, _, _, _, aot, code in EVENT_VM_BODIES + EVENT_EXECUTION_BODIES},
         archive={f'{lo:08X}': {'aot_sha256': aot, 'elf_sha256': code} for lo, _, aot, code in ARCHIVE_SPANS},
-        item_effects={f'{lo:08X}': {'aot_sha256': aot, 'elf_sha256': code}
-                      for _, lo, _, aot, code in ITEM_EFFECT_BODIES},
         resource_profile_sha256=sha(profiles.DEFAULT_PROFILE.read_bytes()))
+
+
+RESOURCE_HOOKS = {f"{LOADER['loader_start']:08X}":'select the installed logical resource or active package before the real allocation',
+    f"{LOADER['continuation']:08X}":'actual guest allocator completion -> original epilogue '+f"{LOADER['epilogue']:08X}",
+    '00195D4C':'named PC event file size for the original campaign allocator',
+    '00195D74':'publish native dialogue, choices and commands from the installed EVD catalog',
+    '00102610':'lookup installed archive members by name',
+    '00102684':'resolve FP members by their first authored directory entry',
+    '00102A70':'publish the native whole-member read into the admitted retail borrower',
+    '001028D0':'observe named archive completion at the game update point',
+    '00102944':'finish named archive jobs at the blocking game boundary',
+    '001037F0':'native LZR token engine and serialized partial-run continuations; original diagnostic/epilogue retained',
+    '00103A4C':'LZR allocation failure returns without writing output',
+    '0033EF60':'source-owned color/depth surfaces and explicit draw/present bank; complete display MMIO and GIF publisher retired',
+    **{f'{lo:08X}':'native field actor membership, source callback ordering and registration lifetime'
+       for _, lo, _, _, _ in ACTOR_MEMBERSHIP_SPANS},
+    **{f'{pc:08X}':'first matching actor in native registration order' for pc in SCENE_QUERIES},
+    '001C7934':'native NPC interaction search and action setup after original room-trigger priority',
+    '001E1B5C':'native battle target lists, selection, committed effects and target plan lifetime',
+    '001E7710':'native battle initiative, turn admission, forced actions and turn display state',
+    '001E7A84':'observe the authored Reyvateil interrupt through native turn admission',
+    '00128728':'source actor part completion and serialized submission advance',
+    '00127ABC':'serialized source actor phase initialization before the original prologue',
+    '00127CA4':'retained field HSE actor pose or ordered texture continuation before projection',
+    '00127EE0':'ordered resident actor submission after original material callbacks',
+    '00127EFC':'serialized actor submission continuation after material publication',
+    '0015C000':'native Qmap sprite continuation owner; no projected scratch or packet geometry',
+    **{pc:'persistent Qmap local geometry and GPU projection with original material continuations'
+       for pc in ('0015C33C','0015CAD0','0015D184','0015D848')},
+    '0015F730':'source Qmap scene traversal and preserved game callbacks',
+    '001AFBA8':'publish field rooms at completion of authored loading',
+    '001AFC28':'retire field rooms with their actual allocations',
+    '001B03AC':'ordered field membership feeds the shared depth queue',
+    '001B04CC':'group and subgroup events update native room activation',
+    '001B0590':'spatial room appearance updates include inactive objects',
+    '00160E74':'compiled offscreen field appearance and material state effects',
+    '001DC27C':'retire previous stage environment before rebuilding its source',
+    '001DCC88':'publish stage layers, visual floor and decor at completed import',
+    '0019F730':'publish native collision field after authored base cells and room overlays are complete',
+    '001A6668':'native support under the actor footprint using the resolved collision field',
+    '001A3B4C':'native field movement through ordered terrain, actor and room-object contacts',
+    '001A6F50':'retire layer covering loop used only by the replaced support query',
+    '001B2DA8':'select active room-object slots and build the native room volume index',
+    '001B0B04':'retire active room membership and spatial coverage after gameplay teardown',
+    '001AEDB8':'clear native active room membership at a field reset',
+    '001B0DCC':'select work-bearing room slots and advance the ambient timer queue',
+    '001BAE6C':'admit attached state, movement and specialized visual stages in authored order',
+    '001B8F18':'construct native room geometry from the 52-byte authored record',
+    '001C3710':'save room extents for the suspending one-object script operation',
+    '001C4010':'save both room extents for the suspending two-object script operation',
+    '001BAED8':'publish spatial coverage after movement commits both horizontal axes',
+    '001BAC20':'publish both scripted door extents before the visual callbacks',
+    '001BD878':'publish spatial coverage after a scripted room object translation',
+    '001BCA88':'query actor clearance against native room geometry',
+    '001BD1F8':'query obstruction against native room geometry',
+    **{f'{pc:08X}':'query room-volume candidates in the authored interaction cell'
+       for pc, _ in room_objects.INTERACTION_CELLS},
+    **{f'{pc:08X}':'query spatial candidates before the authored room callback'
+       for pc, *_ in room_objects.SCRIPT_VOLUME_QUERIES},
+    **{f'{pc:08X}':'native field collision '+call for pc, _, _, call, _, _ in
+       COLLISION_FUNCTIONS + COLLISION_LIFETIME},
+    '003DBF5C':'retire native room and stage ownership at SDK allocation free before coalescing',
+    **{f'{pc:08X}':'source-owned field camera publication/cut; original simulation and view stores retained'
+       for pc,_,_ in FIELD_CAMERA_HOOKS},
+    '00342308':'exact battle camera world pose publication after original look-at constructor',
+    '001B248C':'opt-in source actor and camera observation begin',
+    '001B24B0':'opt-in source actor and camera observation completion',
+    **{f'{pc:08X}': 'native Event VM '+name for pc, _, _, name, _, _ in EVENT_VM_BODIES},
+    **{f'{pc:08X}': 'native Event VM '+name + ' execution' for pc, _, _, name, _, _ in EVENT_EXECUTION_BODIES},
+    **{f'{pc:08X}': 'native Event VM branch result or label resolution'
+       for pc in (0x190434, 0x192488, 0x1925EC, 0x194650, 0x1946A4, 0x19475C,
+                  0x194D44, 0x195B10, 0x195BB8, 0x196150)},
+    '001951A0': 'resume the active native event after a game-service return or scheduler yield',
+    '0018C110': 'retire guest EVD wait dispatch and move its latch into the event context',
+    '0018B828': 'apply native event overlay phases at authored world update positions',
+    '001988BC': 'retire guest mode polling with native author notifications',
+    **{f'{pc:08X}':'native memset owner, including tails and serialized '+name+' continuation'
+       for pc, (_, name) in MEMSET_CONTINUATIONS.items()},
+    **{f'{pc:08X}':'complete native strlen, terminal scan and serialized '+name+' continuation'
+       for pc, (_, name) in STRLEN_CONTINUATIONS.items()}}
+
+
+def instrument_resource_loader(text):
+    original = block(text, LOADER['loader_start'], LOADER['loader_end'])
+    start = 'L_00102298:\n'
+    frame = original.split(start, 1)[1].split('    c.r[4].d[0] = c.r[29].d[0] + 0ull;', 1)[0]
+    # Retain the existing EE allocation, cache and decode return addresses. Names
+    # are resolved once before entering any of those potentially yielding calls.
+    body = start + '    {\n        const auto bytes = ps2::at1_native_resources::session().prepare(c);\n' + frame
+    body += """        if (bytes) {
+            set32(c.r[4], 16u);
+            set32(c.r[5], bytes);
+            c.budget -= 14;
+            c.r[31].sd[0] = 0x0010243Cu;
+            if (depth >= kMaxDepth) { c.pc = 0x00100388u; return; }
+            unit_0000(c, 69u, depth + 1u);
+            if (c.pc != 0x0010243Cu) return;
+            goto L_0010243C;
+        }
+    }
+"""
+    # A snapshot can resume inside a completed name copy, append or lookup from
+    # the previous loader. Its saved logical name and out-size are still live.
+    probes = (0x1022c0, 0x1022d0, 0x1022dc, 0x102334, 0x10233c, 0x10234c,
+              0x102358, 0x102398, 0x1023a4, 0x1023e4, 0x1023f0, 0x102400,
+              0x102410, 0x102488, 0x102490, 0x1024a0)
+    body += ''.join(f'L_{pc:08X}:\n' for pc in probes)
+    body += """    {
+        const auto source = ps2::at1_archive_io::resolve(ps2::at1_archive_io::packed_members, c.r[17].w[0]);
+        set32(c.r[4], source.root_name);
+        c.r[5].d[0] = c.r[18].d[0];
+        set32(c.r[6], 0u);
+        set32(c.r[16], source.member_row);
+        const auto resume = source.member_row ? (source.compressed ? 0x00102388u : 0x001023D4u)
+                                              : (source.compressed ? 0x001024B0u : 0x001024D8u);
+        c.budget -= 10;
+        c.r[31].sd[0] = resume;
+        if (depth >= kMaxDepth) { c.pc = 0x0010257Cu; return; }
+        unit_0000(c, 334u, depth + 1u);
+        if (c.pc != resume) return;
+        switch (resume) {
+        case 0x00102388u: goto L_00102388;
+        case 0x001023D4u: goto L_001023D4;
+        case 0x001024B0u: goto L_001024B0;
+        default: goto L_001024D8;
+        }
+    }
+L_0010243C:
+    if (!ps2::at1_native_resources::session().finish(c))
+        throw std::runtime_error("missing native resource allocator continuation");
+    goto L_001024D8;
+"""
+    body += block(text, 0x102388, 0x102398) + block(text, 0x1023d4, 0x1023e4)
+    body += block(text, 0x1024b0, 0x1024f0)
+    entries = [int(pc, 16) for pc in re.findall(r'^L_([0-9A-F]{8}):', body, re.M)]
+    return replace_bound_span(text, '0000', 0x102298, 0x1024f0, body, *entries)
 
 
 def instrument(folder, output, elf, binding=None, *, runtime=None):
@@ -645,32 +778,8 @@ def instrument(folder, output, elf, binding=None, *, runtime=None):
     if binding is not None and binding!=actual:
         raise ValueError('resource source snapshot drift')
     text=files[OWNER].decode('utf-8')
-    original=block(text,LOADER['loader_start'],LOADER['loader_end'])
-    start=f"L_{LOADER['loader_start']:08X}:\n"
-    continuation=f"L_{LOADER['continuation']:08X}:\n"
-    epilogue=f"L_{LOADER['epilogue']:08X}"
-    allocator_unit=Path(OWNER).stem
-    # Retain exact original callee-save frame stores/register moves.
-    prologue=original.split(start,1)[1].split('    c.r[4].d[0] = c.r[29].d[0] + 0ull;\n',1)[0]
-    # The full original bodies remain pinned; only profile-owned call targets
-    # are emitted here. The allocator ABI and restored guest frame are unchanged.
-    begin = (
-        '    {\n'
-        '        const auto native_size = ps2::at1_native_resources::session().prepare(c);\n'
-        '        if (native_size) {\n' + prologue +
-        '            set32(c.r[4], 16u);\n'
-        '            set32(c.r[5], native_size);\n'
-        '            c.budget -= 14;\n'
-        f"            {{ c.r[31].sd[0] = static_cast<std::int32_t>(0x{LOADER['continuation']:08X}u); "
-        f"if (depth < kMaxDepth) {allocator_unit}(c, {LOADER['allocator_entry']}u, depth + 1u); "
-        f"else {{ c.pc = 0x{LOADER['allocator_start']:08X}u; return; }} "
-        f"if (c.pc != 0x{LOADER['continuation']:08X}u) [[unlikely]] return; }}\n"
-        f"            goto L_{LOADER['continuation']:08X};\n"
-        '        }\n'
-        '    }\n'
-    )
-    text=text.replace(start,start+begin,1)
-    text=text.replace(continuation,continuation+'    if (ps2::at1_native_resources::session().finish(c)) { goto '+epilogue+'; }\n',1)
+    allocator_unit = Path(OWNER).stem
+    text = instrument_resource_loader(text)
     # The owned LZR wrapper must never hand a failed allocation to the decoder.
     # Return its existing null result through the original frame epilogue.
     lzr_allocated = 'L_00103A4C:\n'
@@ -695,6 +804,8 @@ def instrument(folder, output, elf, binding=None, *, runtime=None):
             '    }\n')
     text = text[:decoder_start] + native_lzr + text[diagnostic:token_tail] + text[complete:]
     transformed=dict(files)
+    transformed['at1_pack_members.hpp'] = packed_index(profiles.validate_elf(resources.bound_elf(elf), PROFILE))
+    text = instrument_packed_lookup(text)
     transformed[OWNER]=instrument_archive('#include "at1_native_resources.hpp"\n#include "at1_native_lzr.hpp"\n'+text).encode()
     strings=files[STRINGS_OWNER].decode('utf-8')
     strings=instrument_strlen(strings)
@@ -721,8 +832,6 @@ def instrument(folder, output, elf, binding=None, *, runtime=None):
         transformed[owner]=instrument_sprite_capture(files[owner].decode(),owner).encode()
     event_source = instrument_event_loader(transformed[EVENT_VM_OWNER].decode())
     transformed[EVENT_VM_OWNER] = instrument_event_vm(event_source).encode()
-    for name in ITEM_EFFECT_HOOKS:
-        transformed[name] = instrument_item_effects(transformed[name].decode(), name).encode()
     collision_image = profiles.validate_elf(resources.bound_elf(elf), PROFILE)
     transformed[COLLISION_OWNER] = instrument_field_collision(
         transformed[COLLISION_OWNER].decode(), collision_image).encode()
@@ -751,88 +860,11 @@ def instrument(folder, output, elf, binding=None, *, runtime=None):
         transformed[unit] = battle_admission.instrument(transformed[unit].decode(), unit).encode()
     for unit in event_waits.SPANS:
         transformed[unit] = event_waits.instrument_unit(transformed[unit].decode(), unit).encode()
-    receipt=dict(format='at1-resource-aot-output-v1',input=actual,
+    receipt=dict(format='at1-resource-aot-output-v2',input=actual,
         instrumenter_sha256=sha(Path(__file__).read_bytes()),
         adapter_sources=adapter_sources,
         files={n:sha(b) for n,b in transformed.items()},
-        hooks={f"{LOADER['loader_start']:08X}":'handled pre-prologue or unchanged original fallthrough',
-               f"{LOADER['continuation']:08X}":'actual guest allocator completion -> original epilogue '+f"{LOADER['epilogue']:08X}",
-               '00195D4C':'named PC event file size for the original campaign allocator',
-               '00195D74':'publish native dialogue, choices and commands from the installed EVD catalog',
-               '00102610':'lookup installed archive members by name',
-               '00102A70':'publish the native whole-member read into the admitted retail borrower',
-               '001028D0':'observe named archive completion at the game update point',
-               '00102944':'finish named archive jobs at the blocking game boundary',
-               '001037F0':'native LZR token engine and serialized partial-run continuations; original diagnostic/epilogue retained',
-               '00103A4C':'LZR allocation failure returns without writing output',
-               '0033EF60':'source-owned color/depth surfaces and explicit draw/present bank; complete display MMIO and GIF publisher retired',
-               **{f'{lo:08X}':'native field actor membership, source callback ordering and registration lifetime'
-                  for _, lo, _, _, _ in ACTOR_MEMBERSHIP_SPANS},
-               **{f'{pc:08X}':'first matching actor in native registration order' for pc in SCENE_QUERIES},
-               '001C7934':'native NPC interaction search and action setup after original room-trigger priority',
-               '001E1B5C':'native battle target lists, selection, committed effects and target plan lifetime',
-               '001E7710':'native battle initiative, turn admission, forced actions and turn display state',
-               '001E7A84':'observe the authored Reyvateil interrupt through native turn admission',
-               '00128728':'source actor part completion and serialized submission advance',
-               '00127ABC':'serialized source actor phase initialization before the original prologue',
-               '00127CA4':'retained field HSE actor pose or ordered texture continuation before projection',
-               '00127EE0':'ordered resident actor submission after original material callbacks',
-               '00127EFC':'serialized actor submission continuation after material publication',
-               '0015C000':'native Qmap sprite continuation owner; no projected scratch or packet geometry',
-               **{pc:'persistent Qmap local geometry and GPU projection with original material continuations'
-                  for pc in ('0015C33C','0015CAD0','0015D184','0015D848')},
-               '0015F730':'source Qmap scene traversal and preserved game callbacks',
-               '001AFBA8':'publish field rooms at completion of authored loading',
-               '001AFC28':'retire field rooms with their actual allocations',
-               '001B03AC':'ordered field membership feeds the shared depth queue',
-               '001B04CC':'group and subgroup events update native room activation',
-               '001B0590':'spatial room appearance updates include inactive objects',
-               '00160E74':'compiled offscreen field appearance and material state effects',
-               '001DC27C':'retire previous stage environment before rebuilding its source',
-               '001DCC88':'publish stage layers, visual floor and decor at completed import',
-               '0019F730':'publish native collision field after authored base cells and room overlays are complete',
-               '001A6668':'native support under the actor footprint using the resolved collision field',
-               '001A3B4C':'native field movement through ordered terrain, actor and room-object contacts',
-               '001A6F50':'retire layer covering loop used only by the replaced support query',
-               '001B2DA8':'select active room-object slots and build the native room volume index',
-               '001B0B04':'retire active room membership and spatial coverage after gameplay teardown',
-               '001AEDB8':'clear native active room membership at a field reset',
-               '001B0DCC':'select work-bearing room slots and advance the ambient timer queue',
-               '001BAE6C':'admit attached state, movement and specialized visual stages in authored order',
-               '001B8F18':'construct native room geometry from the 52-byte authored record',
-               '001C3710':'save room extents for the suspending one-object script operation',
-               '001C4010':'save both room extents for the suspending two-object script operation',
-               '001BAED8':'publish spatial coverage after movement commits both horizontal axes',
-               '001BAC20':'publish both scripted door extents before the visual callbacks',
-               '001BD878':'publish spatial coverage after a scripted room object translation',
-               '001BCA88':'query actor clearance against native room geometry',
-               '001BD1F8':'query obstruction against native room geometry',
-               **{f'{pc:08X}':'query room-volume candidates in the authored interaction cell'
-                  for pc, _ in room_objects.INTERACTION_CELLS},
-               **{f'{pc:08X}':'query spatial candidates before the authored room callback'
-                  for pc, *_ in room_objects.SCRIPT_VOLUME_QUERIES},
-               **{f'{pc:08X}':'native field collision '+call for pc, _, _, call, _, _ in
-                  COLLISION_FUNCTIONS + COLLISION_LIFETIME},
-               '003DBF5C':'retire native room and stage ownership at SDK allocation free before coalescing',
-               **{f'{pc:08X}':'source-owned field camera publication/cut; original simulation and view stores retained'
-                  for pc,_,_ in FIELD_CAMERA_HOOKS},
-               '00342308':'exact battle camera world pose publication after original look-at constructor',
-               '001B248C':'opt-in source actor and camera observation begin',
-               '001B24B0':'opt-in source actor and camera observation completion',
-               **{f'{pc:08X}': 'native Event VM '+name for pc, _, _, name, _, _ in EVENT_VM_BODIES},
-               **{f'{pc:08X}': 'native Event VM '+name + ' execution' for pc, _, _, name, _, _ in EVENT_EXECUTION_BODIES},
-               **{f'{pc:08X}': 'native Event VM branch result or label resolution'
-                  for pc in (0x190434, 0x192488, 0x1925EC, 0x194650, 0x1946A4, 0x19475C,
-                             0x194D44, 0x195B10, 0x195BB8, 0x196150)},
-               '001951A0': 'resume the active native event after a game-service return or scheduler yield',
-               '0018C110': 'retire guest EVD wait dispatch and move its latch into the event context',
-               '0018B828': 'apply native event overlay phases at authored world update positions',
-               '001988BC': 'retire guest mode polling with native author notifications',
-               **{f'{pc:08X}': 'native campaign item effects: '+call for pc, _, call in ITEM_EFFECT_HOOKS.values()},
-               **{f'{pc:08X}':'native memset owner, including tails and serialized '+name+' continuation'
-                  for pc, (_, name) in MEMSET_CONTINUATIONS.items()},
-               **{f'{pc:08X}':'complete native strlen, terminal scan and serialized '+name+' continuation'
-                  for pc, (_, name) in STRLEN_CONTINUATIONS.items()}},
+        hooks=RESOURCE_HOOKS,
         allocator={'pc':f"{LOADER['allocator_start']:08X}",'unit':allocator_unit,
                    'entry':LOADER['allocator_entry'],'continuation':f"{LOADER['continuation']:08X}"},
         scope='manifest-bound logical TIM2, complete native LZR token execution, source-owned display and HiP image resources, live actor geometry and scene queries, item effect state, event stream preparation and native strlen/memset loops; original CPU allocation, preemption checkpoints and raw .lzr ownership retained')

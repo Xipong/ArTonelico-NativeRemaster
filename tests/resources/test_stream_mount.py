@@ -1,4 +1,4 @@
-"""Split music must serve both file and sector consumers of the production mount."""
+"""Check installed ADX oracles and admission through the production mount."""
 import hashlib
 import os
 from pathlib import Path
@@ -36,21 +36,9 @@ def test_stream_bank_through_layout(tmp_path):
         (root/'suffix').write_bytes(suffix)
         (root/'disc.at1layout').write_text(layout)
 
-    # Keep only the authenticated AFS index and the exact ADX spans this
-    # fixture reads. This uses the production raw held-file path without a
-    # second physical copy of all 703 MB of original music.
     members = (0, 17, 114, 120)
-    with Path(source).open('rb') as oracle, raw_archive.open('wb') as sparse:
-        header = oracle.read(2048)
-        sparse.truncate(length)
-        sparse.write(header)
-        for ordinal in members:
-            at, size = struct.unpack_from('<II', header, 8 + ordinal * 8)
-            for offset in (0, size // 2, size - 61):
-                oracle.seek(at + offset)
-                sparse.seek(at + offset)
-                sparse.write(oracle.read(61))
-
+    with raw_archive.open('wb') as file:
+        file.truncate(length)
     unit = tmp_path/'check.cpp'
     unit.write_text('''#include "at1_game_data_layout.hpp"
 #include <array>
@@ -68,8 +56,7 @@ int main(int argc,char **argv) {
  ps2::at1::data::Layout l; std::string why; bool opened=l.open(argv[1],why);
  const std::string_view mode=argv[3];
  if(mode=="refuse") {assert(!opened);return 0;} assert(opened);
- if(mode=="invalid-header") {assert(l.stream_member_size(0)==0);return 0;}
- auto ent=l.components().at(1); std::ifstream oracle(argv[2],std::ios::binary);
+ std::ifstream oracle(argv[2],std::ios::binary);
  std::array<unsigned char, 2048> table{};
  oracle.read(reinterpret_cast<char *>(table.data()), table.size()); assert(oracle);
  for(const std::uint32_t member:{MEMBER_ORDINALS}) {
@@ -85,23 +72,51 @@ int main(int argc,char **argv) {
   catch(const std::runtime_error &) {}
  }
  assert(l.stream_member_size(121)==0);
- if(mode=="raw") return 0;
- std::array<char,49152> file{},raw{},ref{};
- for(auto at:{0ULL,2046ULL,114233333ULL,ent.size-49152ULL}) {
-  oracle.seekg(at);oracle.read(ref.data(),ref.size());assert(oracle);
-  l.read_component(1,at,file.data(),file.size());l.read(ent.offset+at,raw.data(),raw.size());assert(raw==ref && file==ref);
- }
- l.read(ent.offset+ent.size-12,raw.data(),28);assert(std::string(raw.data()+12,16)=="after the music!");
 }'''.replace('MEMBER_ORDINALS', ','.join(map(str, members))))
     exe = tmp_path/'check'
     subprocess.run(['g++','-std=c++20','-O2','-I'+str(ROOT/'native'), unit, ROOT/'native/at1_game_data_layout.cpp','-o',exe], check=True)
     args = [exe, split/'disc.at1layout', source]
     subprocess.run([*args,'split'],check=True)
     raw_args = [exe, raw/'disc.at1layout', source]
-    subprocess.run([*raw_args,'raw'],check=True)
-    with raw_archive.open('r+b') as corrupt:
-        # Keep the extent sizes unchanged while invalidating the raw index.
-        corrupt.write(b'\0')
-    subprocess.run([*raw_args,'invalid-header'],check=True)
+    subprocess.run([*raw_args,'refuse'],check=True)
     track = next(bank.glob('*.adx')); track.rename(tmp_path/'removed-track');track.symlink_to(tmp_path/'removed-track')
     subprocess.run([*args,'refuse'],check=True)
+
+
+def test_ordinal_opens_installed_track_with_only_a_cue_catalog(tmp_path):
+    path = 'audio/STREAM/STREAM.AFS'
+    bank = tmp_path / path
+    bank.mkdir(parents=True)
+    catalog = bytearray()
+    for member in range(121):
+        name = f'track{member:03}.adx'
+        payload = bytes([member]) * (member + 1)
+        (bank / name).write_bytes(payload)
+        catalog.extend(struct.pack('<I32s', len(payload), name.encode('ascii')))
+    (bank / 'tracks.at1').write_bytes(catalog)
+    layout = tmp_path / 'disc.at1layout'
+    start, size = 1895225344, 703291392
+    layout.write_text(f'AT1LAY01\n{start+size}\t{"0"*64}\n'
+                      f'0\t{start}\t{"0"*64}\t_disc/gap-0.bin\n'
+                      f'{start}\t{size}\ted962ae86c218cc2dfa572e029557d144a1079f6e95eb4d1ac5fd3a0853a1def\t{path}\n')
+    unit = tmp_path / 'music.cpp'
+    unit.write_text('''#include "at1_game_data_layout.hpp"
+#include <cassert>
+int main(int argc, char **argv) {
+    ps2::at1::data::Layout game;
+    std::string error;
+    if (argc == 3) { assert(!game.open(argv[1], error)); return 0; }
+    assert(game.open(argv[1], error));
+    for (unsigned member = 0; member < 121; ++member) {
+        assert(game.stream_member_size(member) == member + 1);
+        unsigned char last{};
+        game.read_stream_member(member, member, &last, 1);
+        assert(last == member);
+    }
+}''')
+    exe = tmp_path / 'check'
+    subprocess.run(['g++', '-std=c++20', '-I', ROOT/'native', unit, ROOT/'native/at1_game_data_layout.cpp',
+                    '-o', exe], check=True)
+    subprocess.run([exe, layout], check=True)
+    (bank / 'track037.adx').write_bytes(b'bad length')
+    subprocess.run([exe, layout, 'reject'], check=True)

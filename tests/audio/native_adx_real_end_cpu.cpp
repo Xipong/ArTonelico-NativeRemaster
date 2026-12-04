@@ -39,7 +39,7 @@ int main(int argc,char**argv)try {
  std::vector<std::uint8_t> before(g_ram,g_ram+kRamSize),expected(kRamSize);std::vector<Cpu> states;states.reserve(blocks);auto original=initial;Cpu loop_history=initial;
  for(unsigned b=0;b<blocks;++b){if(b==start/32)loop_history=original;original_block::run(original);states.push_back(original);original.r[15].sd[0]+=18;}
  std::memcpy(expected.data(),g_ram,kRamSize);std::memcpy(g_ram,before.data(),kRamSize);auto native=initial;
- for(unsigned b=0;b<blocks;++b){check(at1_native_music::decode_adx_stereo_block(native),"declined real block");check(!std::memcmp(&native,&states[b],sizeof(Cpu)),"full CPU divergence");native.r[15].sd[0]+=18;}
+ for(unsigned b=0;b<blocks;++b){native_block::run(native);check(!std::memcmp(&native,&states[b],sizeof(Cpu)),"full CPU divergence");native.r[15].sd[0]+=18;}
  check(!std::memcmp(g_ram,expected.data(),kRamSize),"whole-track PCM/RAM divergence");
  auto sample=[&](unsigned channel,unsigned at){std::int16_t v;std::memcpy(&v,expected.data()+(channel?right:left)+at*2,2);return v;};
  // Replay the original boundary with saved loop-start prediction history.
@@ -49,9 +49,9 @@ int main(int argc,char**argv)try {
  for(unsigned b=0;b<2;++b){original_block::run(ref);seam_states[b]=ref;ref.r[15].sd[0]+=18;}
  for(unsigned i=0;i<64;++i){std::int16_t l,r;std::memcpy(&l,g_ram+stack+0x400+i*2,2);std::memcpy(&r,g_ram+stack+0x500+i*2,2);check(l==sample(0,start+i)&&r==sample(1,start+i),"original loop-start PCM mismatch");}
  std::vector<std::uint8_t> seam_expected(g_ram,g_ram+kRamSize);std::memcpy(g_ram,before.data(),kRamSize);auto test=seam;
- for(unsigned b=0;b<2;++b){check(at1_native_music::decode_adx_stereo_block(test),"seam declined");check(!std::memcmp(&test,&seam_states[b],sizeof(Cpu)),"seam CPU mismatch");test.r[15].sd[0]+=18;}
+ for(unsigned b=0;b<2;++b){native_block::run(test);check(!std::memcmp(&test,&seam_states[b],sizeof(Cpu)),"seam CPU mismatch");test.r[15].sd[0]+=18;}
  check(!std::memcmp(g_ram,seam_expected.data(),kRamSize),"seam RAM mismatch");
- std::memcpy(g_ram,before.data(),kRamSize);auto zero=seam;for(unsigned r:{10u,13u,14u,16u})zero.r[r].sd[0]=0;check(at1_native_music::decode_adx_stereo_block(zero),"zero control declined");
+ std::memcpy(g_ram,before.data(),kRamSize);auto zero=seam;for(unsigned r:{10u,13u,14u,16u})zero.r[r].sd[0]=0;native_block::run(zero);
  const bool zero_changed=std::memcmp(g_ram+stack+0x400,seam_expected.data()+stack+0x400,64)||std::memcmp(g_ram+stack+0x500,seam_expected.data()+stack+0x500,64);
  // Exact reference generated from original decoded PCM, never a distributed asset.
  std::ofstream wav(argv[2],std::ios::binary);auto u16=[&](unsigned v){wav.put(v&255);wav.put((v>>8)&255);};auto u32=[&](unsigned v){u16(v);u16(v>>16);};

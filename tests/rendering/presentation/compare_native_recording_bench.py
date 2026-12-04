@@ -47,7 +47,7 @@ def main():
     output.mkdir(parents=True, exist_ok=True)
     binaries = {side: getattr(args, side).resolve(strict=True) for side in ('baseline', 'candidate')}
     common = {key: value for key, value in os.environ.items() if not key.startswith(('PS2_', 'AT1_'))}
-    common.update(PS2_GPU_BACKEND='vulkan', AT1_TEST_SOFTWARE_ADAPTER='1',
+    common.update(AT1_TEST_SOFTWARE_ADAPTER='1',
                   PS2_TILE_THREAD='0', LP_NUM_THREADS='4')
     rows, runs = [], []
     for pair in range(args.pairs):

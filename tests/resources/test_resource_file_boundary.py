@@ -8,14 +8,10 @@ import json
 import os
 import shlex
 import shutil
-import struct
 import subprocess
 
 import pytest
 from test_native_resource_manifest import package_fixture
-import resource_directory
-import resource_profile
-import package_port
 
 ROOT=Path(__file__).resolve().parents[2]
 
@@ -23,35 +19,14 @@ ROOT=Path(__file__).resolve().parents[2]
 def test_isolated_transport_and_independent_admission(tmp_path):
     blob,receipt,*_=package_fixture(tmp_path/'source',2)
     good=tmp_path/'good.at1res';good.write_bytes(blob)
-    directory=tmp_path/'good-directory'
-    resource_directory.export(good,directory,receipt['blob_sha256'])
-    rows=[('good.at1res',True,True),('good-directory',True,True),('missing',False,False)]
+    rows=[('good.at1res',True,True),('missing',False,False)]
     (tmp_path/'short').write_bytes(blob[:-1]);rows.append(('short',False,False))
     (tmp_path/'long').write_bytes(blob+b'x');rows.append(('long',False,False))
     corrupt=bytearray(blob);corrupt[-1]^=1
     (tmp_path/'corrupt-blob').write_bytes(corrupt);rows.append(('corrupt-blob',True,False))
-    for label in ('missing-index','short-index','count','geometry','offset','oversize',
-                  'missing-member','short-member','long-member','corrupt-member','extra-file'):
-        target=tmp_path/label;shutil.copytree(directory,target)
-        index=target/'index.at1res';member=target/'00000001.bin'
-        if label=='missing-index':index.unlink()
-        elif label=='short-index':index.write_bytes(index.read_bytes()[:-1])
-        elif label in ('count','geometry','offset','oversize'):
-            data=bytearray(index.read_bytes());at={'count':12,'geometry':24,'offset':128+144,'oversize':128+140}[label]
-            struct.pack_into('<I',data,at,0xffffffff);index.write_bytes(data)
-        elif label=='missing-member':member.unlink()
-        elif label=='short-member':member.write_bytes(member.read_bytes()[:-1])
-        elif label=='long-member':member.write_bytes(member.read_bytes()+b'x')
-        elif label=='corrupt-member':
-            data=bytearray(member.read_bytes());data[-1]^=1;member.write_bytes(data)
-        elif label=='extra-file':(target/'unused').write_bytes(b'not loaded')
-        rows.append((label,label in ('corrupt-member','extra-file'),label=='extra-file'))
-    for label,member in [('root-link',None),('index-link','index.at1res'),('payload-link','00000000.bin')]:
-        target=tmp_path/label
-        if member:
-            shutil.copytree(directory,target);(target/member).unlink();(target/member).symlink_to(directory/member)
-        else:target.symlink_to(directory,target_is_directory=True)
-        rows.append((label,False,False))
+    (tmp_path/'directory').mkdir()
+    (tmp_path/'link').symlink_to(good)
+    rows += [('directory',False,False),('link',False,False)]
     from native_header_delivery import source_export, include_flags
     delivered = source_export()
     strings=','.join(json.dumps(receipt[k]) for k in ('elf_sha256','blob_sha256','pack_sha256'))
@@ -74,7 +49,7 @@ int main(int argc,char**argv) {
    std::vector<std::uint8_t> bytes;bool read=false;
    try{bytes=read_package_file(root/c.name,binding);read=true;}catch(const std::exception&){}
    assert(read==c.readable);
-   if(read) {Package p;std::string error;assert(p.load_owned(std::move(bytes),error,binding)==c.admitted);}
+   if(read) {Package p;std::string error;assert(p.load(std::move(bytes),error,binding)==c.admitted);}
  }
  for(auto size:{0u,127u,kMaximumResourceBytes+1}) {
    auto invalid=binding;invalid.blob_bytes=size;bool refused=false;
@@ -83,7 +58,7 @@ int main(int argc,char**argv) {
  }
  auto snapshot=read_package_file(root/"good.at1res",binding);
  {std::ofstream out(root/"good.at1res",std::ios::binary|std::ios::trunc);out<<"changed";}
- Package p;std::string error;assert(p.load_owned(std::move(snapshot),error,binding));
+ Package p;std::string error;assert(p.load(std::move(snapshot),error,binding));
 }
 '''.replace('BINDING',binding).replace('CASES',cases)
     # Explicit array avoids initializer-list deduction from aggregate literals.

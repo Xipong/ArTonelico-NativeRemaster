@@ -7,26 +7,26 @@
 #include <unordered_map>
 #include <chrono>
 
-// Observe native mesh/material residency and parameter traffic through the real HAL.
+// Observe native mesh/material residency and parameter traffic through the real Vulkan.
 namespace {
 bool refuse_held_canvas{};
 std::uint64_t world_mesh_allocations{},world_mesh_bytes{},world_material_allocations{};
 std::uint64_t world_texture_allocations{};
 std::uint64_t world_parameter_writes{},world_parameter_bytes{},world_model_writes{},world_camera_writes{};
 std::uint64_t world_uv_writes{},world_uv_dispatches{};
-At1HalComputePipeline observed_world_uv_pipeline{};
+At1VkComputePipeline observed_world_uv_pipeline{};
 enum class ParameterPage { other, immediate, replay, world, model, camera };
-std::unordered_map<At1HalBuffer,ParameterPage> parameter_pages;
+std::unordered_map<At1VkBuffer,ParameterPage> parameter_pages;
 std::uint64_t native_parameter_queue_writes{},native_parameter_queue_bytes{};
 std::uint64_t replay_uniform_bytes{};
 }
-extern "C" At1HalBuffer __real_at1HalDeviceCreateBuffer(At1HalDevice,const At1HalBufferDescriptor *);
-extern "C" void __real_at1HalUploadBuffer(At1HalDevice,At1HalBuffer,std::uint64_t,const void *,std::size_t);
-extern "C" At1HalBuffer __wrap_at1HalDeviceCreateBuffer(At1HalDevice dev,const At1HalBufferDescriptor *d) {
+extern "C" At1VkBuffer __real_at1VkDeviceCreateBuffer(At1VkDevice,const At1VkBufferDescriptor *);
+extern "C" void __real_at1VkUploadBuffer(At1VkDevice,At1VkBuffer,std::uint64_t,const void *,std::size_t);
+extern "C" At1VkBuffer __wrap_at1VkDeviceCreateBuffer(At1VkDevice dev,const At1VkBufferDescriptor *d) {
     const std::string_view label=d->label.data ? std::string_view(d->label.data,
-        d->label.length==AT1_HAL_STRLEN ? std::strlen(d->label.data) : d->label.length) : std::string_view{};
+        d->label.length==AT1_VK_STRLEN ? std::strlen(d->label.data) : d->label.length) : std::string_view{};
     const bool replay=label=="replay world uniform";
-    const auto buffer=__real_at1HalDeviceCreateBuffer(dev,d);
+    const auto buffer=__real_at1VkDeviceCreateBuffer(dev,d);
     if(label.starts_with("world mesh")) {++world_mesh_allocations;world_mesh_bytes+=d->size;}
     if(label=="world material") ++world_material_allocations;
     if(label=="world texture replacement") ++world_texture_allocations;
@@ -37,7 +37,7 @@ extern "C" At1HalBuffer __wrap_at1HalDeviceCreateBuffer(At1HalDevice dev,const A
         label=="native parameter arena" ? ParameterPage::immediate : ParameterPage::other;
     return buffer;
 }
-extern "C" void __wrap_at1HalUploadBuffer(At1HalDevice queue,At1HalBuffer buffer,std::uint64_t offset,const void *data,std::size_t bytes) {
+extern "C" void __wrap_at1VkUploadBuffer(At1VkDevice queue,At1VkBuffer buffer,std::uint64_t offset,const void *data,std::size_t bytes) {
     const auto it=parameter_pages.find(buffer);
     const auto kind=it!=parameter_pages.end() ? it->second : ParameterPage::other;
     if(kind==ParameterPage::immediate || kind==ParameterPage::world || kind==ParameterPage::model || kind==ParameterPage::camera) {
@@ -52,46 +52,44 @@ extern "C" void __wrap_at1HalUploadBuffer(At1HalDevice queue,At1HalBuffer buffer
         ++world_model_writes;
     if(kind==ParameterPage::immediate && bytes==16)
         ++world_uv_writes;
-    __real_at1HalUploadBuffer(queue,buffer,offset,data,bytes);
+    __real_at1VkUploadBuffer(queue,buffer,offset,data,bytes);
 }
-extern "C" At1HalBool __real_at1HalEncoderSealUpload(At1HalEncoder,At1HalBuffer,std::uint64_t);
-extern "C" At1HalBool __wrap_at1HalEncoderSealUpload(At1HalEncoder encoder,At1HalBuffer dest,std::uint64_t size) {
-    const auto sealed=__real_at1HalEncoderSealUpload(encoder,dest,size);
+extern "C" At1VkBool __real_at1VkEncoderSealUpload(At1VkEncoder,At1VkBuffer,std::uint64_t);
+extern "C" At1VkBool __wrap_at1VkEncoderSealUpload(At1VkEncoder encoder,At1VkBuffer dest,std::uint64_t size) {
+    const auto sealed=__real_at1VkEncoderSealUpload(encoder,dest,size);
     if(const auto it=parameter_pages.find(dest);sealed && size && it!=parameter_pages.end() && it->second==ParameterPage::replay) {
         replay_uniform_bytes+=size;
     }
     return sealed;
 }
-extern "C" At1HalComputePipeline __real_at1HalDeviceCreateComputePipeline(At1HalDevice,const At1HalComputePipelineDescriptor *);
-extern "C" At1HalComputePipeline __wrap_at1HalDeviceCreateComputePipeline(At1HalDevice device,const At1HalComputePipelineDescriptor *desc) {
-    const auto pipeline=__real_at1HalDeviceCreateComputePipeline(device,desc);
+extern "C" At1VkComputePipeline __real_at1VkDeviceCreateComputePipeline(At1VkDevice,const At1VkComputePipelineDescriptor *);
+extern "C" At1VkComputePipeline __wrap_at1VkDeviceCreateComputePipeline(At1VkDevice device,const At1VkComputePipelineDescriptor *desc) {
+    const auto pipeline=__real_at1VkDeviceCreateComputePipeline(device,desc);
     const auto entry=desc->compute.entryPoint;
-    if(entry.data && std::string_view(entry.data,entry.length==AT1_HAL_STRLEN ? std::strlen(entry.data) : entry.length)=="resolve_world_uv")
+    if(entry.data && std::string_view(entry.data,entry.length==AT1_VK_STRLEN ? std::strlen(entry.data) : entry.length)=="resolve_world_uv")
         observed_world_uv_pipeline=pipeline;
     return pipeline;
 }
-extern "C" void __real_at1HalEncoderDispatch(At1HalEncoder,const At1HalComputeDispatch *,std::size_t);
-extern "C" void __wrap_at1HalEncoderDispatch(At1HalEncoder encoder,const At1HalComputeDispatch *dispatches,std::size_t count) {
+extern "C" void __real_at1VkEncoderDispatch(At1VkEncoder,const At1VkComputeDispatch *,std::size_t,const At1VkComputeUse *,std::size_t);
+extern "C" void __wrap_at1VkEncoderDispatch(At1VkEncoder encoder,const At1VkComputeDispatch *dispatches,std::size_t count,
+                                              const At1VkComputeUse *uses,std::size_t use_count) {
     for(std::size_t i=0;i<count;++i)
         world_uv_dispatches+=dispatches[i].pipeline==observed_world_uv_pipeline;
-    __real_at1HalEncoderDispatch(encoder,dispatches,count);
+    __real_at1VkEncoderDispatch(encoder,dispatches,count,uses,use_count);
 }
-extern "C" At1HalTexture __real_at1HalDeviceCreateTexture(At1HalDevice,const At1HalTextureDescriptor *);
-extern "C" At1HalTexture __wrap_at1HalDeviceCreateTexture(At1HalDevice dev,const At1HalTextureDescriptor *d) {
+extern "C" At1VkTexture __real_at1VkDeviceCreateTexture(At1VkDevice,const At1VkTextureDescriptor *);
+extern "C" At1VkTexture __wrap_at1VkDeviceCreateTexture(At1VkDevice dev,const At1VkTextureDescriptor *d) {
     if (refuse_held_canvas && d->label.data &&
-        std::string_view(d->label.data,d->label.length==AT1_HAL_STRLEN ? std::strlen(d->label.data) : d->label.length)
+        std::string_view(d->label.data,d->label.length==AT1_VK_STRLEN ? std::strlen(d->label.data) : d->label.length)
             =="held canvas ink") {
         refuse_held_canvas=false;
         return nullptr;
     }
-    return __real_at1HalDeviceCreateTexture(dev,d);
+    return __real_at1VkDeviceCreateTexture(dev,d);
 }
 
 namespace ps2::renderer {
-namespace { at1::hud_source::TextureSource fixture_source; }
 std::uint64_t input_source_frame() noexcept { return 1; }
-at1::hud_source::TextureSource source_texture(unsigned) { return fixture_source; }
-std::array<scene_source::ImageSource,6> source_texture_mips(unsigned) { return {}; }
 }
 namespace ps2::renderer::gpu {
 namespace {
@@ -120,10 +118,8 @@ void apron_draw(const State &s,const Vertex *vertices,int count,
                 scene_source::ImageSource image={},scene_source::PaletteSource palette={},
                 std::uint64_t surface=0) {
     initialize_fixture_target(s);
-    fixture_source={s.ctx[(s.prim>>9)&1u].tex0,image,palette,surface};
     ++g_setup_generation;
-    draw(s,vertices,count);
-    fixture_source={};
+    draw(s,vertices,count,{s.ctx[(s.prim>>9)&1u].tex0,image,palette,surface});
 }
 void apron_solid(State s,unsigned x,unsigned y,unsigned w,unsigned h,unsigned z,unsigned rgb,bool clear=false) {
     auto &c=s.ctx[0]; c.test=clear?0x30000:0x50000;
@@ -148,20 +144,20 @@ scene_source::PaletteSource apron_palette_source(const std::array<unsigned,256> 
     return {apron_image(16,16,PSMCT32,colors.data(),sizeof colors,0,1),0,256,0,0,
             scene_source::PaletteSource::Order::index8};
 }
-void seal_scene_pixels(At1HalBuffer output,unsigned row_pitch) {
+void seal_scene_pixels(At1VkBuffer output,unsigned row_pitch) {
     const auto source=hw::scene_seal_texture();
     need(bool(source),"seal source-owned scene texture");
     submit();
     post::drain(); // Submit the producing work before queuing the readback copy.
-    const auto encoder=at1HalBeginEncoding(g_device);
-    auto from=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;from.texture=source.color;
-    auto to=AT1_HAL_TEXEL_COPY_BUFFER_INFO_INIT;to.buffer=output;
+    const auto encoder=at1VkBeginEncoding(g_device);
+    auto from=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;from.texture=source.color;
+    auto to=AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT;to.buffer=output;
     to.layout.bytesPerRow=row_pitch;to.layout.rowsPerImage=source.height;
-    const At1HalExtent3D size{source.width,source.height,1};
-    at1HalEncoderCopyTextureToBuffer(encoder,&from,&to,&size);
-    const auto commands=at1HalEncoderFinish(encoder);
-    at1HalSubmit(g_device,1,&commands);
-    at1HalCommandBufferRelease(commands);at1HalEncoderRelease(encoder);
+    const At1VkExtent3D size{source.width,source.height,1};
+    at1VkEncoderCopyTextureToBuffer(encoder,&from,&to,&size);
+    const auto commands=at1VkEncoderFinish(encoder);
+    at1VkSubmit(g_device,1,&commands);
+    at1VkCommandBufferRelease(commands);at1VkEncoderRelease(encoder);
 }
 std::array<unsigned,256> apron_palette(unsigned high,unsigned low) {
     std::array<unsigned,256> colors;
@@ -173,11 +169,11 @@ std::array<unsigned,256> apron_palette(unsigned high,unsigned low) {
 }
 // Test-only read of every native depth sample through the real Vulkan queue.
 struct ApronDepthProbe {
-    At1HalComputePipeline pipeline{};
-    hal_test::NativePipelineLayout layout;
+    At1VkComputePipeline pipeline{};
+    vulkan_test::NativePipelineLayout layout;
     ApronDepthProbe() : layout(g_device,{{
-        hal_test::image_binding(0,At1HalTextureSampleType_Depth),
-        hal_test::buffer_binding(1,At1HalBufferBindingType_Storage)}}) {
+        vulkan_test::binding(0,At1VkDescriptor_SampledImage),
+        vulkan_test::binding(1,At1VkDescriptor_StorageBuffer)}}) {
         constexpr char code[]=R"(
 @group(0) @binding(0) var depth: texture_depth_2d;
 @group(0) @binding(1) var<storage,read_write> words: array<u32>;
@@ -187,40 +183,42 @@ struct ApronDepthProbe {
         words[id.y*size.x+id.x]=bitcast<u32>(textureLoad(depth,vec2<i32>(id.xy),0));
     }
 })";
-        auto shader=AT1_HAL_SHADER_MODULE_DESCRIPTOR_INIT;
+        auto shader=AT1_VK_SHADER_MODULE_DESCRIPTOR_INIT;
         shader.code = {code,sizeof code-1};
-        const auto module=at1HalCompileShader(g_device,&shader);
-        auto desc=AT1_HAL_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
+        const auto module=at1VkCompileShader(g_device,&shader);
+        auto desc=AT1_VK_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
         desc.compute.module=module;desc.compute.entryPoint={"main",4};
         desc.layout=layout.value;
-        pipeline=at1HalDeviceCreateComputePipeline(g_device,&desc);
-        at1HalShaderModuleRelease(module);
+        pipeline=at1VkDeviceCreateComputePipeline(g_device,&desc);
+        at1VkShaderModuleRelease(module);
         need(pipeline,"depth probe pipeline");
     }
-    ~ApronDepthProbe() { at1HalComputePipelineRelease(pipeline); }
-    std::vector<unsigned> read(At1HalTextureView depth,unsigned w,unsigned h) const {
+    ~ApronDepthProbe() { at1VkComputePipelineRelease(pipeline); }
+    std::vector<unsigned> read(At1VkTexture depth,unsigned w,unsigned h) const {
         const auto bytes=std::uint64_t(w)*h*4;
-        const auto output=make_buffer(bytes,At1HalBufferUsage_Storage|At1HalBufferUsage_CopySrc);
-        At1HalDescriptorSetEntry entries[]{AT1_HAL_DESCRIPTOR_SET_ENTRY_INIT,AT1_HAL_DESCRIPTOR_SET_ENTRY_INIT};
+        const auto output=make_buffer(bytes,At1VkBufferUsage_Storage|At1VkBufferUsage_CopySrc);
+        At1VkDescriptorSetEntry entries[]{AT1_VK_DESCRIPTOR_SET_ENTRY_INIT,AT1_VK_DESCRIPTOR_SET_ENTRY_INIT};
         entries[0].binding=0;entries[0].textureView=depth;
         entries[1].binding=1;entries[1].buffer=output;entries[1].size=bytes;
-        auto desc=AT1_HAL_DESCRIPTOR_SET_DESCRIPTOR_INIT;desc.layout=layout.groups[0];desc.entries=entries;desc.entryCount=2;
-        const auto group=at1HalDeviceCreateDescriptorSet(g_device,&desc);
-        const auto encoder=at1HalBeginEncoding(g_device);
-        At1HalComputeDispatch dispatch{};
+        auto desc=AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;desc.layout=layout.groups[0];desc.entries=entries;desc.entryCount=2;
+        const auto group=at1VkDeviceCreateDescriptorSet(g_device,&desc);
+        const auto encoder=at1VkBeginEncoding(g_device);
+        At1VkComputeDispatch dispatch{};
         dispatch.pipeline=pipeline;
         dispatch.sets[0]={group,0,nullptr};
         dispatch.workgroups[0]=(w+7)/8;
         dispatch.workgroups[1]=(h+7)/8;
         dispatch.workgroups[2]=1;
-        at1HalEncoderDispatch(encoder,&dispatch,1);
+        const At1VkComputeUse uses[]{
+            {.image=depth}, {.buffer=output,.writable=true}};
+        at1VkEncoderDispatch(encoder,&dispatch,1,uses,std::size(uses));
 
-        const auto commands=at1HalEncoderFinish(encoder);
-        at1HalSubmit(g_device,1,&commands);
-        at1HalCommandBufferRelease(commands);at1HalEncoderRelease(encoder);at1HalDescriptorSetRelease(group);
+        const auto commands=at1VkEncoderFinish(encoder);
+        at1VkSubmit(g_device,1,&commands);
+        at1VkCommandBufferRelease(commands);at1VkEncoderRelease(encoder);at1VkDescriptorSetRelease(group);
         std::vector<unsigned> result(std::size_t(w)*h);
         need(read_replay_buffer(output,bytes,result.data()),"native depth readback");
-        at1HalBufferRelease(output);
+        at1VkBufferRelease(output);
         return result;
     }
 };
@@ -239,12 +237,12 @@ void wide_clear_scanout() {
     const auto capture=[&](std::uint64_t bp,unsigned token) {
         const auto scene=hw::scene_picture(source(bp,token),true,true);
         need(scene.width==w && scene.height==h && scene.audit_bank,"wide source not published");
-        auto buffer=make_buffer(std::uint64_t(pitch)*h,At1HalBufferUsage_CopyDst|At1HalBufferUsage_CopySrc);
+        auto buffer=make_buffer(std::uint64_t(pitch)*h,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
         hw::scene_position(static_cast<unsigned>(g_commands.size()));
         seal_scene_pixels(buffer,pitch);
         std::vector<unsigned> pixels(std::size_t(pitch/4)*h);
         need(read_replay_buffer(buffer,pixels.size()*4,pixels.data()),"native clear readback");
-        at1HalBufferRelease(buffer);
+        at1VkBufferRelease(buffer);
         return pixels;
     };
     const auto read=[&](std::uint64_t bp,unsigned token,unsigned pixel) {
@@ -353,12 +351,12 @@ void retained_bank_writes() {
         auto select=[&](std::uint64_t bp,unsigned token) {
             const auto pic=hw::scene_picture({bp,640,448,token},true,true);
             need(pic.width==w && pic.height==h,"resumed bank is not a complete native source");
-            const auto buffer=make_buffer(std::uint64_t(w)*h*4,At1HalBufferUsage_CopyDst|At1HalBufferUsage_CopySrc);
+            const auto buffer=make_buffer(std::uint64_t(w)*h*4,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
             hw::scene_position(static_cast<unsigned>(g_commands.size())); seal_scene_pixels(buffer,w*4);
             submit();
             std::vector<unsigned> pixels(w*h);
             need(read_replay_buffer(buffer,pixels.size()*4,pixels.data()),"resumed bank readback");
-            at1HalBufferRelease(buffer);
+            at1VkBufferRelease(buffer);
             hw::scene_extent(w,h,640,448,true);
             return pixels;
         };
@@ -393,11 +391,11 @@ void depth_reseed_keeps_rgb() {
         const auto attachment=hw::scene_attachment();
         const auto pic=hw::scene_picture({color_a,640,448,43422},true,true);
         need(pic.width==w && pic.height==h,"depth-only write dropped valid RGB");
-        const auto output=make_buffer(std::uint64_t(w)*h*4,At1HalBufferUsage_CopyDst|At1HalBufferUsage_CopySrc);
+        const auto output=make_buffer(std::uint64_t(w)*h*4,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
         hw::scene_position(static_cast<unsigned>(g_commands.size()));seal_scene_pixels(output,w*4);
         std::vector<unsigned> color(w*h);
         need(read_replay_buffer(output,color.size()*4,color.data()),"depth reseed color readback");
-        at1HalBufferRelease(output);
+        at1VkBufferRelease(output);
         const auto at=[](unsigned x,unsigned y){return unsigned(y*h/448.f)*w+unsigned(160+1.5f*x);};
         need((color[at(32,32)]&0xffffffu)==front_rgb,"depth-only seed changed previous RGB");
         need((color[at(80,80)]&0xffffffu)==bg_rgb,"depth test read unowned or stale Z");
@@ -440,7 +438,7 @@ void center_clip_regression() {
         const auto attachment=hw::scene_attachment();
         const auto picture=hw::scene_picture({color_a,640,448,token},true,true);
         need(picture.width==w&&picture.height==h,"invisible draw revoked a valid native source");
-        const auto output=make_buffer(std::uint64_t(pitch)*h,At1HalBufferUsage_CopySrc|At1HalBufferUsage_CopyDst);
+        const auto output=make_buffer(std::uint64_t(pitch)*h,At1VkBufferUsage_CopySrc|At1VkBufferUsage_CopyDst);
         hw::scene_position(static_cast<unsigned>(g_commands.size()));
         seal_scene_pixels(output,pitch);
         std::vector<unsigned> color(std::size_t(pitch/4)*h);
@@ -451,7 +449,7 @@ void center_clip_regression() {
         const auto written=(tail_rgb&~2u)|(bg_rgb&2u);
         need((color[py*pitch/4+px]&0xffffffu)==(clip || dead ? bg_rgb : partial ? written : tail_rgb),
              "candidate did not apply exact partial mask, clipping or attachment test");
-        at1HalBufferRelease(output);
+        at1VkBufferRelease(output);
         ApronDepthProbe probe;
         const auto depth=probe.read(attachment.depth,w,h);
         color.insert(color.end(),depth.begin(),depth.end());
@@ -494,12 +492,12 @@ void triangle_alpha_edge() {
         const auto attachment=hw::scene_attachment();
         const auto picture=hw::scene_picture({color_a,640,448,43411},true,true);
         need(picture.width==w&&picture.height==h,"alpha triangle failed to reach the native scene");
-        const auto output=make_buffer(std::uint64_t(pitch)*h,At1HalBufferUsage_CopySrc|At1HalBufferUsage_CopyDst);
+        const auto output=make_buffer(std::uint64_t(pitch)*h,At1VkBufferUsage_CopySrc|At1VkBufferUsage_CopyDst);
         hw::scene_position(static_cast<unsigned>(g_commands.size()));
         seal_scene_pixels(output,pitch);
         std::vector<unsigned> color(w*h);
         need(read_replay_buffer(output,color.size()*4,color.data()),"alpha scene readback");
-        at1HalBufferRelease(output);
+        at1VkBufferRelease(output);
         ApronDepthProbe probe;
         auto depth=probe.read(attachment.depth,w,h);
         // Both sample positions are strictly below the exact right vertex
@@ -561,11 +559,11 @@ void projected_field_strips() {
     const auto attachment=hw::scene_attachment();
     const auto picture=hw::scene_picture({color_a,640,448,43412},true,true);
     need(picture.width==w && picture.height==h,"ordinary side triangles lost the field");
-    const auto output=make_buffer(std::uint64_t(w)*h*4,At1HalBufferUsage_CopySrc|At1HalBufferUsage_CopyDst);
+    const auto output=make_buffer(std::uint64_t(w)*h*4,At1VkBufferUsage_CopySrc|At1VkBufferUsage_CopyDst);
     hw::scene_position(static_cast<unsigned>(g_commands.size()));seal_scene_pixels(output,w*4);
     std::vector<unsigned> color(w*h);
     need(read_replay_buffer(output,color.size()*4,color.data()),"ordinary field strip color");
-    at1HalBufferRelease(output);
+    at1VkBufferRelease(output);
     ApronDepthProbe probe;
     const auto depth=probe.read(attachment.depth,w,h);
     for (unsigned row=0;row<xs.size();++row) {
@@ -615,11 +613,11 @@ void static_material_at_native_edge() {
     const auto attachment=hw::scene_attachment();
     const auto pic=hw::scene_picture({color_a,640,448,43413},true,true);
     need(pic.width==w && pic.height==h,"static material edge lost native attachment");
-    const auto output=make_buffer(std::uint64_t(w)*h*4,At1HalBufferUsage_CopyDst|At1HalBufferUsage_CopySrc);
+    const auto output=make_buffer(std::uint64_t(w)*h*4,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
     hw::scene_position(static_cast<unsigned>(g_commands.size())); seal_scene_pixels(output,w*4);
     std::vector<unsigned> color(w*h);
     need(read_replay_buffer(output,color.size()*4,color.data()),"static material RGB");
-    at1HalBufferRelease(output);
+    at1VkBufferRelease(output);
     ApronDepthProbe probe;
     const auto depth=probe.read(attachment.depth,w,h);
     unsigned samples=0;
@@ -661,12 +659,12 @@ void triangle_depth_layers() {
         const auto attachment=hw::scene_attachment();
         const auto picture=hw::scene_picture({color_a,640,448,43411},true,true);
         need(picture.width==w && picture.height==h,"depth layers missing native scene");
-        const auto output=make_buffer(std::uint64_t(w)*h*4,At1HalBufferUsage_CopySrc|At1HalBufferUsage_CopyDst);
+        const auto output=make_buffer(std::uint64_t(w)*h*4,At1VkBufferUsage_CopySrc|At1VkBufferUsage_CopyDst);
         hw::scene_position(static_cast<unsigned>(g_commands.size()));
         seal_scene_pixels(output,w*4);
         std::vector<unsigned> color(w*h);
         need(read_replay_buffer(output,color.size()*4,color.data()),"depth layers color readback");
-        at1HalBufferRelease(output);
+        at1VkBufferRelease(output);
         ApronDepthProbe probe;
         const auto depth=probe.read(attachment.depth,w,h);
         const unsigned expected=strict ? front_rgb : tail_rgb;
@@ -684,12 +682,12 @@ std::vector<unsigned> ordinary_scene_pixels(unsigned w,unsigned h,unsigned frame
     need(picture.width==w && picture.height==h,"ordinary test scene did not publish");
     const auto pitch=(w*4+255u)&~255u;
     const auto bytes=std::uint64_t(pitch)*h;
-    const auto buffer=make_buffer(bytes,At1HalBufferUsage_CopySrc|At1HalBufferUsage_CopyDst);
+    const auto buffer=make_buffer(bytes,At1VkBufferUsage_CopySrc|At1VkBufferUsage_CopyDst);
     hw::scene_position(static_cast<unsigned>(g_commands.size()));
     seal_scene_pixels(buffer,pitch);
     std::vector<unsigned> padded(bytes/4),pixels(std::size_t(w)*h);
     need(read_replay_buffer(buffer,bytes,padded.data()),"ordinary scene readback");
-    at1HalBufferRelease(buffer);
+    at1VkBufferRelease(buffer);
     for (unsigned y=0;y<h;++y) std::copy_n(padded.data()+std::size_t(y)*pitch/4,w,pixels.data()+std::size_t(y)*w);
     return pixels;
 }
@@ -932,7 +930,7 @@ struct ApronWorldOwner {
 void resolve_apron_pixels() {
     need(bool(hw::scene_read_surface(fixture_color)),"request the sealed apron color/depth");
     submit();
-    post::drain(); // The direct HAL readback must follow the async producer submit.
+    post::drain(); // The Vulkan renderer readback must follow the async producer submit.
 }
 
 void complete_motion_regression() {
@@ -996,19 +994,19 @@ void complete_motion_regression() {
         hw::scene_extent(w,h,w,h);
         return visual;
     };
-    const auto read_color=[&](At1HalTexture tex) {
-        const auto buffer=make_buffer(w*h*4,At1HalBufferUsage_CopyDst|At1HalBufferUsage_CopySrc);
-        const auto encoder=at1HalBeginEncoding(g_device);
-        auto from=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT; from.texture=tex;
-        auto to=AT1_HAL_TEXEL_COPY_BUFFER_INFO_INIT; to.buffer=buffer; to.layout.bytesPerRow=w*4;
-        const At1HalExtent3D size{w,h,1};
-        at1HalEncoderCopyTextureToBuffer(encoder,&from,&to,&size);
-        const auto commands=at1HalEncoderFinish(encoder);
-        at1HalSubmit(g_device,1,&commands);
-        at1HalCommandBufferRelease(commands);at1HalEncoderRelease(encoder);
+    const auto read_color=[&](At1VkTexture tex) {
+        const auto buffer=make_buffer(w*h*4,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
+        const auto encoder=at1VkBeginEncoding(g_device);
+        auto from=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT; from.texture=tex;
+        auto to=AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT; to.buffer=buffer; to.layout.bytesPerRow=w*4;
+        const At1VkExtent3D size{w,h,1};
+        at1VkEncoderCopyTextureToBuffer(encoder,&from,&to,&size);
+        const auto commands=at1VkEncoderFinish(encoder);
+        at1VkSubmit(g_device,1,&commands);
+        at1VkCommandBufferRelease(commands);at1VkEncoderRelease(encoder);
         std::array<unsigned,w*h> out{};
         need(read_replay_buffer(buffer,sizeof out,out.data()),"motion color readback");
-        at1HalBufferRelease(buffer);
+        at1VkBufferRelease(buffer);
         return out;
     };
     seed(); append(first,12); const auto left=seal(first,true);
@@ -1019,20 +1017,20 @@ void complete_motion_regression() {
     need(read_color(left->target->color())==frozen,"future canonical color overwrote the retained source");
     ApronDepthProbe probe;
 
-    auto td=AT1_HAL_TEXTURE_DESCRIPTOR_INIT;
+    auto td=AT1_VK_TEXTURE_DESCRIPTOR_INIT;
     td.size={w,h,1}; td.format=s::Painter::color_format;
-    td.usage=At1HalTextureUsage_RenderAttachment|At1HalTextureUsage_CopySrc|At1HalTextureUsage_CopyDst|At1HalTextureUsage_StorageBinding;
-    const auto out=at1HalDeviceCreateTexture(g_device,&td);
-    td.format=s::Painter::depth_format; td.usage=At1HalTextureUsage_RenderAttachment|At1HalTextureUsage_TextureBinding|At1HalTextureUsage_CopyDst;
-    const auto depth=at1HalDeviceCreateTexture(g_device,&td);
+    td.usage=At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_CopySrc|At1VkTextureUsage_CopyDst|At1VkTextureUsage_StorageBinding;
+    const auto out=at1VkDeviceCreateTexture(g_device,&td);
+    td.format=s::Painter::depth_format; td.usage=At1VkTextureUsage_DepthStencilAttachment|At1VkTextureUsage_TextureBinding|At1VkTextureUsage_CopyDst;
+    const auto depth=at1VkDeviceCreateTexture(g_device,&td);
     const auto target=s::VisualTarget::retain(left->target->layout(),UINT64_MAX,out,depth,0xffffff);
     need(bool(target),"independent intermediate target");
     const auto encode=[&](auto record) {
-        const auto encoder=at1HalBeginEncoding(g_device);
+        const auto encoder=at1VkBeginEncoding(g_device);
         need(record(encoder),"actual producer replay refused");
-        const auto cmd=at1HalEncoderFinish(encoder);
-        at1HalSubmit(g_device,1,&cmd);
-        at1HalCommandBufferRelease(cmd); at1HalEncoderRelease(encoder);
+        const auto cmd=at1VkEncoderFinish(encoder);
+        at1VkSubmit(g_device,1,&cmd);
+        at1VkCommandBufferRelease(cmd); at1VkEncoderRelease(encoder);
     };
     encode([&](auto encoder){return left->scene->record_at(apron_time(first),encoder,*target);});
     need(read_color(out)==frozen,"left source replay does not match exact producer pixels");
@@ -1057,7 +1055,7 @@ void complete_motion_regression() {
     need(held->scene==right->scene,"repeated bank invented a new visual scene");
     seed();append(first+3,12);seal(first+3,false,true);
 
-    at1HalTextureRelease(depth);at1HalTextureRelease(out);
+    at1VkTextureRelease(depth);at1VkTextureRelease(out);
     hw::scene_visual_reset();
     std::cout<<"Complete authored source: exact source seal and ordered foreground coverage across submissions\n";
 }
@@ -1556,19 +1554,19 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
         hw::scene_extent(w,h,w,h,true,x_scale);
         return std::tuple{std::move(target),std::move(pose),depth};
     };
-    const auto read_color=[&](At1HalTexture t) {
-        const auto buf=make_buffer(w*h*4,At1HalBufferUsage_CopyDst|At1HalBufferUsage_CopySrc);
-        const auto encoder=at1HalBeginEncoding(g_device);
-        auto from=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;from.texture=t;
-        auto to=AT1_HAL_TEXEL_COPY_BUFFER_INFO_INIT;to.buffer=buf;to.layout.bytesPerRow=w*4;
-        const At1HalExtent3D size{w,h,1};
-        at1HalEncoderCopyTextureToBuffer(encoder,&from,&to,&size);
-        const auto cmds=at1HalEncoderFinish(encoder);
-        at1HalSubmit(g_device,1,&cmds);
-        at1HalCommandBufferRelease(cmds);at1HalEncoderRelease(encoder);
+    const auto read_color=[&](At1VkTexture t) {
+        const auto buf=make_buffer(w*h*4,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
+        const auto encoder=at1VkBeginEncoding(g_device);
+        auto from=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;from.texture=t;
+        auto to=AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT;to.buffer=buf;to.layout.bytesPerRow=w*4;
+        const At1VkExtent3D size{w,h,1};
+        at1VkEncoderCopyTextureToBuffer(encoder,&from,&to,&size);
+        const auto cmds=at1VkEncoderFinish(encoder);
+        at1VkSubmit(g_device,1,&cmds);
+        at1VkCommandBufferRelease(cmds);at1VkEncoderRelease(encoder);
         std::vector<unsigned> words(w*h);
         need(read_replay_buffer(buf,words.size()*sizeof(unsigned),words.data()),"Qmap color readback");
-        at1HalBufferRelease(buf);return words;
+        at1VkBufferRelease(buf);return words;
     };
     const auto mesh_before=world_mesh_allocations,bytes_before=world_mesh_bytes,texture_before=world_texture_allocations;
     if(model_program==8) {
@@ -1602,14 +1600,14 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
         left_pose->continuity==right_pose->continuity,"no persistent Qmap scene states");
     const auto rgba_a=read_color(left.color),rgba_b=read_color(right.color);
     need(rgba_a!=rgba_b && left_z!=right_z,"Qmap source images were stationary");
-    const auto make=[&](At1HalTextureFormat fmt,At1HalTextureUsage usage) {
-        auto d=AT1_HAL_TEXTURE_DESCRIPTOR_INIT;d.size={w,h,1};
-        d.format=fmt;d.usage=usage;return at1HalDeviceCreateTexture(g_device,&d);
+    const auto make=[&](At1VkTextureFormat fmt,At1VkTextureUsage usage) {
+        auto d=AT1_VK_TEXTURE_DESCRIPTOR_INIT;d.size={w,h,1};
+        d.format=fmt;d.usage=usage;return at1VkDeviceCreateTexture(g_device,&d);
     };
-    const auto out=make(scene::Painter::color_format,At1HalTextureUsage_RenderAttachment|At1HalTextureUsage_TextureBinding|
-        At1HalTextureUsage_CopySrc|At1HalTextureUsage_CopyDst|At1HalTextureUsage_StorageBinding);
-    const auto z=make(scene::Painter::depth_format,At1HalTextureUsage_RenderAttachment|At1HalTextureUsage_TextureBinding|
-        At1HalTextureUsage_CopyDst);
+    const auto out=make(scene::Painter::color_format,At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_TextureBinding|
+        At1VkTextureUsage_CopySrc|At1VkTextureUsage_CopyDst|At1VkTextureUsage_StorageBinding);
+    const auto z=make(scene::Painter::depth_format,At1VkTextureUsage_DepthStencilAttachment|At1VkTextureUsage_TextureBinding|
+        At1VkTextureUsage_CopyDst);
     const auto target=scene::VisualTarget::retain(left_pose->target->layout(),UINT64_MAX-2,out,z,0xffffff,x_scale);
     need(bool(target),"world Qmap motion output");
     ApronDepthProbe probe;
@@ -1637,10 +1635,10 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
     std::vector<unsigned> midpoint_color,midpoint_depth;
     unsigned n=0;
     for (const auto sample:{ApronPhase{1,4},{1,2},{3,4},{23,61}}) {
-        const auto enc=at1HalBeginEncoding(g_device);
+        const auto enc=at1VkBeginEncoding(g_device);
         need(right_pose->scene->record_at(sample.between(first,right_token),enc,*target),"GPU Qmap camera sample");
-        const auto cmd=at1HalEncoderFinish(enc);
-        at1HalSubmit(g_device,1,&cmd);at1HalCommandBufferRelease(cmd);at1HalEncoderRelease(enc);
+        const auto cmd=at1VkEncoderFinish(enc);
+        at1VkSubmit(g_device,1,&cmd);at1VkCommandBufferRelease(cmd);at1VkEncoderRelease(enc);
         const auto rgba=read_color(out);
         const auto depth=probe.read(target->views().depth,w,h);
         if(right_panorama) {
@@ -1693,24 +1691,24 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
         control_z_a==left_z && control_z_b==right_z,"native Qmap changed an original endpoint");
 
     // Bound the standalone workload to three submissions in flight.
-    std::array<At1HalSubmissionIndex,3> pending{};
+    std::array<At1VkSubmissionIndex,3> pending{};
     unsigned next_submission=0;
     std::chrono::steady_clock::duration record_submit{};
     const auto record=[&](ApronPhase sample) {
         auto &slot=pending[next_submission];
-        if (slot>at1HalDeviceGetCompletedSubmissionIndex(g_device)) {
-            at1HalDevicePoll(g_device,true,&slot);
-            need(at1HalDeviceGetCompletedSubmissionIndex(g_device)>=slot,"retire the oldest sampled submission");
+        if (slot>at1VkDeviceGetCompletedSubmissionIndex(g_device)) {
+            at1VkDevicePoll(g_device,true,&slot);
+            need(at1VkDeviceGetCompletedSubmissionIndex(g_device)>=slot,"retire the oldest sampled submission");
         }
         const auto begin=std::chrono::steady_clock::now();
-        const auto enc=at1HalBeginEncoding(g_device);
+        const auto enc=at1VkBeginEncoding(g_device);
         need(right_pose->scene->record_at(sample.between(first,right_token),enc,*target),"resident scene sample");
-        const auto command=at1HalEncoderFinish(enc);
+        const auto command=at1VkEncoderFinish(enc);
         need(command,"finish resident scene sample");
-        slot=at1HalSubmit(g_device,1,&command);
+        slot=at1VkSubmit(g_device,1,&command);
         need(slot,"submit resident scene sample");
         next_submission=(next_submission+1)%pending.size();
-        at1HalCommandBufferRelease(command);at1HalEncoderRelease(enc);
+        at1VkCommandBufferRelease(command);at1VkEncoderRelease(enc);
         record_submit+=std::chrono::steady_clock::now()-begin;
     };
     // Discarding recorded motion is checked through the submitted attachment
@@ -1754,7 +1752,7 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
              read_color(held_source.color)==rgba_a,
              "retired particle source lost its original or intervening held image");
     }
-    at1HalTextureRelease(z);at1HalTextureRelease(out);
+    at1VkTextureRelease(z);at1VkTextureRelease(out);
     hw::scene_visual_reset();
     std::cout<<(particle ? "Resident particle center/size/rotation" : skinned ? "Resident HiP skin and lighting" : modeled ? "Resident HiP source clip guard" : discrete ? "GPU logical cells" : replacement ? "Resident DDS material" : panorama ? "Reflected panorama" : world_fan ? "World STQ fan" : "Qmap local strip")
              <<": source controls and four poses (exact depth/alpha, RGB within blend precision), projection "
@@ -1801,19 +1799,19 @@ void actor_cel_motion_regression(bool ordinary,bool dialogue=false) {
         cel=apron_image(8,8,PSMT8,indices.data(),indices.size(),cel_owner);
         flush_all();submit();
     };
-    const auto read_color=[&](At1HalTexture texture) {
-        const auto buf=make_buffer(w*h*4,At1HalBufferUsage_CopyDst|At1HalBufferUsage_CopySrc);
-        const auto enc=at1HalBeginEncoding(g_device);
-        auto from=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;from.texture=texture;
-        auto to=AT1_HAL_TEXEL_COPY_BUFFER_INFO_INIT;to.buffer=buf;to.layout.bytesPerRow=w*4;
-        const At1HalExtent3D extent{w,h,1};
-        at1HalEncoderCopyTextureToBuffer(enc,&from,&to,&extent);
-        const auto commands=at1HalEncoderFinish(enc);
-        at1HalSubmit(g_device,1,&commands);
-        at1HalCommandBufferRelease(commands);at1HalEncoderRelease(enc);
+    const auto read_color=[&](At1VkTexture texture) {
+        const auto buf=make_buffer(w*h*4,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
+        const auto enc=at1VkBeginEncoding(g_device);
+        auto from=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;from.texture=texture;
+        auto to=AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT;to.buffer=buf;to.layout.bytesPerRow=w*4;
+        const At1VkExtent3D extent{w,h,1};
+        at1VkEncoderCopyTextureToBuffer(enc,&from,&to,&extent);
+        const auto commands=at1VkEncoderFinish(enc);
+        at1VkSubmit(g_device,1,&commands);
+        at1VkCommandBufferRelease(commands);at1VkEncoderRelease(enc);
         std::vector<unsigned> pixels(w*h);
         need(read_replay_buffer(buf,pixels.size()*4,pixels.data()),"actor cel color readback");
-        at1HalBufferRelease(buf);
+        at1VkBufferRelease(buf);
         return pixels;
     };
     auto ink_state=gs;
@@ -1831,7 +1829,7 @@ void actor_cel_motion_regression(bool ordinary,bool dialogue=false) {
             canvas.rgba[at]=reveal==1 ? 0x400fe8f8u : 0x657020f0u;
         }
         const char *reason=nullptr;
-        if (!draw_native_ui(ink_state,canvas,&reason))
+        if (!draw_native_ui(ps2::renderer::gpu::canvas_target(ink_state.ctx[0]),canvas,&reason))
             throw std::runtime_error(reason ? reason : "dialogue canvas refused");
     };
     std::optional<ApronDepthProbe> depth_probe;
@@ -1908,24 +1906,24 @@ void actor_cel_motion_regression(bool ordinary,bool dialogue=false) {
         need(pixel(right_rgb,27,14)!=(bg&0xffffffu) && pixel(right_rgb,27,14)!=(right_ink&0xffffffu) &&
              pixel(left_rgb,27,14)==(bg&0xffffffu),
              "right source did not publish a distinct reveal");
-        auto desc=AT1_HAL_TEXTURE_DESCRIPTOR_INIT;
-        desc.size={w,h,1};desc.mipLevelCount=desc.sampleCount=1;
+        auto desc=AT1_VK_TEXTURE_DESCRIPTOR_INIT;
+        desc.size={w,h,1};desc.mipLevelCount=1;
         desc.format=s::Painter::color_format;
-        desc.usage=At1HalTextureUsage_RenderAttachment|At1HalTextureUsage_TextureBinding|
-            At1HalTextureUsage_CopySrc|At1HalTextureUsage_CopyDst|At1HalTextureUsage_StorageBinding;
-        const auto color=at1HalDeviceCreateTexture(g_device,&desc);
+        desc.usage=At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_TextureBinding|
+            At1VkTextureUsage_CopySrc|At1VkTextureUsage_CopyDst|At1VkTextureUsage_StorageBinding;
+        const auto color=at1VkDeviceCreateTexture(g_device,&desc);
         desc.format=s::Painter::depth_format;
-        desc.usage=At1HalTextureUsage_RenderAttachment|At1HalTextureUsage_TextureBinding|At1HalTextureUsage_CopyDst;
-        const auto depth=at1HalDeviceCreateTexture(g_device,&desc);
+        desc.usage=At1VkTextureUsage_DepthStencilAttachment|At1VkTextureUsage_TextureBinding|At1VkTextureUsage_CopyDst;
+        const auto depth=at1VkDeviceCreateTexture(g_device,&desc);
         const auto target=s::VisualTarget::retain(left->target->layout(),UINT64_MAX,color,depth,0xffffff,
                                                      left->target->views().x_scale);
         need(bool(target),"dialogue interpolation target");
         const auto record=[&](const auto &a,const auto &b,unsigned step) {
-            const auto encoder=at1HalBeginEncoding(g_device);
+            const auto encoder=at1VkBeginEncoding(g_device);
             need(b->scene->record_at(ApronPhase{step,6}.between(a->picture,b->picture),encoder,*target),"ordered dialogue sample refused");
-            const auto commands=at1HalEncoderFinish(encoder);
-            at1HalSubmit(g_device,1,&commands);
-            at1HalCommandBufferRelease(commands);at1HalEncoderRelease(encoder);
+            const auto commands=at1VkEncoderFinish(encoder);
+            at1VkSubmit(g_device,1,&commands);
+            at1VkCommandBufferRelease(commands);at1VkEncoderRelease(encoder);
         };
         for (unsigned step=1;step<6;++step) {
             record(left,right,step);
@@ -1964,7 +1962,7 @@ void actor_cel_motion_regression(bool ordinary,bool dialogue=false) {
             refused=std::string_view(error.what())=="cannot allocate native canvas storage";
         }
         need(!refuse_held_canvas && refused,"native canvas allocation failure was swallowed");
-        at1HalTextureRelease(depth);at1HalTextureRelease(color);
+        at1VkTextureRelease(depth);at1VkTextureRelease(color);
         hw::scene_visual_reset();
         std::cout<<"Ordered dialogue "<<(ordinary ? "CT24" : "CT32")
                  <<": five exact interior poses, held reveal and open/close, depth/foreground order, unchanged endpoints and refusal\n";
@@ -1983,32 +1981,32 @@ void actor_cel_motion_regression(bool ordinary,bool dialogue=false) {
          pixel(reference,23,13)!=(left_ink&0xffffffu) && (ordinary || pixel(reference,23,13)==(bg&0xffffffu)),
          "actor control lacks an alpha stripe"); // bilinear taps can partially fill the stripe under FB_ONLY
     need(pixel(reference,21,14)==(front&0xffffffu),"actor control lacks a nearer occluder");
-    auto td=AT1_HAL_TEXTURE_DESCRIPTOR_INIT;
+    auto td=AT1_VK_TEXTURE_DESCRIPTOR_INIT;
     td.size={w,h,1};td.format=s::Painter::color_format;
-    td.usage=At1HalTextureUsage_RenderAttachment|At1HalTextureUsage_CopySrc|At1HalTextureUsage_CopyDst|At1HalTextureUsage_StorageBinding;
-    const auto out=at1HalDeviceCreateTexture(g_device,&td);
+    td.usage=At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_CopySrc|At1VkTextureUsage_CopyDst|At1VkTextureUsage_StorageBinding;
+    const auto out=at1VkDeviceCreateTexture(g_device,&td);
     td.format=s::Painter::depth_format;
-    td.usage=At1HalTextureUsage_RenderAttachment|At1HalTextureUsage_TextureBinding|At1HalTextureUsage_CopyDst;
-    const auto depth=at1HalDeviceCreateTexture(g_device,&td);
+    td.usage=At1VkTextureUsage_DepthStencilAttachment|At1VkTextureUsage_TextureBinding|At1VkTextureUsage_CopyDst;
+    const auto depth=at1VkDeviceCreateTexture(g_device,&td);
     const auto target=s::VisualTarget::retain(left->target->layout(),UINT64_MAX,out,depth,0xffffff,left->target->views().x_scale);
     need(bool(target),"actor midpoint target");
     upload_cel(0); // the new source publication cannot replace either retained cel
-    const auto enc=at1HalBeginEncoding(g_device);
+    const auto enc=at1VkBeginEncoding(g_device);
     need(right->scene->record_at(ApronPhase{1,2}.between(left->picture,right->picture),enc,*target),"actor-only midpoint encode");
-    const auto commands=at1HalEncoderFinish(enc);
-    at1HalSubmit(g_device,1,&commands);
-    at1HalCommandBufferRelease(commands);at1HalEncoderRelease(enc);
+    const auto commands=at1VkEncoderFinish(enc);
+    at1VkSubmit(g_device,1,&commands);
+    at1VkCommandBufferRelease(commands);at1VkEncoderRelease(enc);
     need(read_color(out)==reference,"midpoint does not match independently drawn left cel at the new origin");
     // Keep each actual pair through its final assertion, then return its seed
     // lease before the next source. Cuts cannot reset the bounded pool while
     // its prior endpoints are still owned.
     const auto sample_after=[&](const auto &before,const auto &after) {
-        const auto encoder=at1HalBeginEncoding(g_device);
+        const auto encoder=at1VkBeginEncoding(g_device);
         need(after->scene->record_at(ApronPhase{1,2}.between(before->picture,after->picture),encoder,*target),
              "actor boundary sample unavailable");
-        const auto commands=at1HalEncoderFinish(encoder);
-        at1HalSubmit(g_device,1,&commands);
-        at1HalCommandBufferRelease(commands);at1HalEncoderRelease(encoder);
+        const auto commands=at1VkEncoderFinish(encoder);
+        at1VkSubmit(g_device,1,&commands);
+        at1VkCommandBufferRelease(commands);at1VkEncoderRelease(encoder);
         return read_color(out);
     };
     left.reset();
@@ -2029,7 +2027,7 @@ void actor_cel_motion_regression(bool ordinary,bool dialogue=false) {
     auto [changed_uv,changed_rgb]=frame(52608,38.25f,1,part+4,life+1,5,24);
     const auto uv_sample=sample_after(jump,changed_uv);
     need(uv_sample!=jump_rgb && uv_sample!=changed_rgb,"actor UV and translation stayed at an endpoint");
-    at1HalTextureRelease(depth);at1HalTextureRelease(out);
+    at1VkTextureRelease(depth);at1VkTextureRelease(out);
     hw::scene_visual_reset();
     std::cout<<(ordinary ? "Ordinary bilinear field" : "Point atlas")
         <<" actor world scene: immutable mesh/cels, sampled transforms, vacated coverage, nearer occluder, allocation/part cuts\n";
@@ -2148,16 +2146,16 @@ void world_pass_join_regression(unsigned draws=34,unsigned w=3200,unsigned h=180
         // records the resolve before either attachment is read back.
         const auto surface=hw::scene_read_surface(fixture_color);
         need(bool(surface),"joined world fixture has no named color/depth surface");
-        const auto depth=at1HalTextureCreateView(surface.depth,nullptr);
+        const auto depth=at1VkTextureAddRef(surface.depth);
         need(depth!=nullptr,"joined world fixture has no readable depth view");
-        auto buffer=make_buffer(std::uint64_t(w)*h*4,At1HalBufferUsage_CopyDst|At1HalBufferUsage_CopySrc);
+        auto buffer=make_buffer(std::uint64_t(w)*h*4,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
         hw::scene_position(static_cast<unsigned>(g_commands.size()));seal_scene_pixels(buffer,w*4);
         result.rgba.resize(w*h);
         need(read_replay_buffer(buffer,result.rgba.size()*4,result.rgba.data()),"joined world color readback");
-        at1HalBufferRelease(buffer);
+        at1VkBufferRelease(buffer);
         ApronDepthProbe probe;
         result.depth=probe.read(depth,w,h);
-        at1HalTextureViewRelease(depth);
+        at1VkTextureRelease(depth);
         result.passes=render_passes-before;
         result.writes=native_parameter_queue_writes-writes;
         result.bytes=native_parameter_queue_bytes-bytes;

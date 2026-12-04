@@ -22,42 +22,32 @@ struct Header {
                 std::uint16_t(std::uint32_t(next)&32767),bool(header&32768)};
     }
 };
-struct DecodedPair {
-    std::int32_t first, second, raw_first, raw_second;
-    std::int32_t old_newest, low_nibble;
-};
+inline std::int32_t prediction(std::uint32_t newer_product, std::uint32_t older_product) {
+    return std::bit_cast<std::int32_t>(newer_product + older_product) >> 12;
+}
+
+inline std::int32_t sample_sum(std::int32_t prediction, std::uint32_t delta, std::uint32_t scale) {
+    return std::bit_cast<std::int32_t>(std::uint32_t(prediction) + delta * scale);
+}
+
 struct DecodedBlock {
-    std::array<std::int16_t,32> pcm;
+    std::array<std::int16_t, 32> pcm;
     History history;
-    DecodedPair final_pair;
-    unsigned clipped_samples;
 };
 inline DecodedBlock decode_block(std::span<const std::uint8_t,16> payload, std::uint16_t scale,
                                 Coefficients coefficients, History history) {
-    const auto predict=[&](History h) {
-        const auto wrapped=std::bit_cast<std::int32_t>(
-            std::uint32_t(coefficients.newest*h.newest)+
-            std::uint32_t(coefficients.older*h.older));
-        return std::int32_t(wrapped>=0 ? wrapped/4096 :
-            -((-std::int64_t(wrapped)+4095)/4096));
-    };
-    const auto delta=[](unsigned nibble){return int(nibble)-int(nibble>=8)*16;};
     DecodedBlock block{};
-    for(unsigned i=0;i<16;++i) {
-        const auto old_newest=history.newest;
-        const auto raw_first=predict(history)+delta(payload[i]>>4)*int(scale);
-        const auto first=std::clamp(raw_first,-32768,32767);
-        history={std::int16_t(first),old_newest};
-        const auto low=delta(payload[i]&15);
-        const auto raw_second=predict(history)+low*int(scale);
-        const auto second=std::clamp(raw_second,-32768,32767);
-        history={std::int16_t(second),std::int16_t(first)};
-        block.pcm[2*i]=std::int16_t(first);
-        block.pcm[2*i+1]=std::int16_t(second);
-        block.final_pair={first,second,raw_first,raw_second,old_newest,low};
-        block.clipped_samples+=unsigned(first!=raw_first)+unsigned(second!=raw_second);
+    for (unsigned sample = 0; sample < block.pcm.size(); ++sample) {
+        const unsigned byte = payload[sample / 2];
+        const unsigned nibble = sample % 2 ? byte & 15 : byte >> 4;
+        const auto delta = int(nibble) - (nibble >= 8 ? 16 : 0);
+        const auto predicted = prediction(coefficients.newest * history.newest,
+                                          coefficients.older * history.older);
+        const auto pcm = std::clamp(sample_sum(predicted, std::uint32_t(delta), scale), -32768, 32767);
+        history = {std::int16_t(pcm), history.newest};
+        block.pcm[sample] = history.newest;
     }
-    block.history=history;
+    block.history = history;
     return block;
 }
 }

@@ -58,10 +58,10 @@ void run(const std::string &layout, const std::string &mode, const char *path, c
     const auto source = read(original);
     check(ps2::disc::open(path), "mount installed file source");
     io::reset();
-    const int opened = io::open(mode == "memory" ? "rom0:ROMVER" : "cdrom0:RPK.BIN", 1);
+    const int opened = io::open(mode == "memory" ? "rom0:ROMVER" : "cdrom0:MODULES/FIXTURE.IRX", 1);
     check(opened == 3, "allocate real fd");
     const int fd = mode == "badfd" ? 63 : opened;
-    const auto entry = ps2::disc::find("RPK.BIN"); check(entry.has_value(), "indexed expected file");
+    const auto entry = ps2::disc::find("MODULES/FIXTURE.IRX"); check(entry.has_value(), "indexed expected file");
     const std::uint32_t destination = mode == "clipped" ? ps2::kRamSize - 17 : mode == "alias" ? args : 0x180000;
     const std::uint32_t requested = mode == "clipped" ? 0xffffffffu : mode == "empty" ? 0u : 160 * ps2::disc::kSector;
     const auto position = mode == "eof" ? entry->size - 13u : 0u;
@@ -112,7 +112,7 @@ void run(const std::string &layout, const std::string &mode, const char *path, c
         check(ps2::sif::g_outgoing.size() == 1 && ps2::sif::g_outgoing.front().size() == 16, "one original completion packet");
         check(word(ps2::sif::g_outgoing.front(), 8) == 0x80000011u, "original completion command");
     } else check(ps2::sif::g_outgoing.empty(), "synchronous reply sends no async packet");
-    if (mode == "native") check(fixture::largest == requested, "component transfer stages one exact request");
+    if (mode == "memory") check(fixture::largest < requested, "ROM response allocated the guest request size");
     check(io::close(opened) == 0, "close fd");
     std::cout << "{\"case\":\"" << layout << '-' << mode << "\",\"checks\":" << fixture::checks
               << ",\"largest_allocation\":" << fixture::largest << "}\n";

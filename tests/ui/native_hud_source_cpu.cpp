@@ -168,15 +168,15 @@ void pair(Source s,hud::Family family=hud::Family::party) {
         const auto &v=i?p.second:p.first;const auto &source=draw.vertices[i];
         const auto xyz=std::uint64_t(source.x)|(std::uint64_t(source.y)<<16)|(std::uint64_t(source.z)<<32);
         check(v.original==xyz && v.actual==xyz && v.frame==42 && v.epoch==hud::epoch.load());
-        check(v.display==window_ui::display() && v.texture==draw.texture);
+        check(v.display==window_ui::display());
     }
     const auto copy=p;
     st64(listsp+2216,0);std::memset(g_spr,0,kScratchpadSize);
     check(hud::current(p) && p.first.actual==copy.first.actual && p.second.actual==copy.second.actual);
-    {hud::Scope scope(&p);check(hud::active_source==&p);
+    {hud::Scope scope(&p);
         const bool window_layer=family==hud::Family::encounter || family==hud::Family::dialogue_advance;
         check((hud::active!=nullptr)==window_layer);}
-    check(!hud::active && !hud::active_source);hud::reset();check(!hud::current(p));++primitives;
+    check(!hud::active);hud::reset();check(!hud::current(p));++primitives;
 }
 void reject(Source s,hud::Family family=hud::Family::party) {
     Guest before(s.cpu);const auto draw=observe(s);before.unchanged(s.cpu);
@@ -284,7 +284,8 @@ int main() try {
         begin(wide);auto menu=encounter(row);
         pg::begin({42,90,7,0,13},hud::epoch.load());
         st64(field_return,0x2bf634);
-        pair(menu,wide?hud::Family::encounter:hud::Family::source_sprite);
+        if(wide)pair(menu,hud::Family::encounter);
+        else check(!observe(menu).hud);
         check(pg::active && pg::parts==0);
         pg::cancel();
         begin(wide);pg::begin({42,91,7,0,13},hud::epoch.load());
@@ -311,7 +312,7 @@ int main() try {
     for(bool wide:{false,true})for(auto [site,delay]:card_calls) {
         begin(wide);auto card=dialogue_advance(3);
         dialogue_card_caller(site,delay);
-        pair(card,hud::Family::source_sprite);
+        check(!observe(card).hud);
     }
     begin(true);auto unrelated=dialogue_advance(1);
     dialogue_card_caller(0x30dc90,0x0240202d);

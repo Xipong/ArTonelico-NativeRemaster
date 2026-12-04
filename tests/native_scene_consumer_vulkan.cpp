@@ -6,33 +6,33 @@
 #include <stdexcept>
 
 namespace { unsigned render_passes{}, queue_submits{}; }
-extern "C" At1HalRenderPass __real_at1HalEncoderBeginRenderPass(At1HalEncoder,const At1HalRenderPassDescriptor *);
-extern "C" At1HalRenderPass __wrap_at1HalEncoderBeginRenderPass(At1HalEncoder encoder,const At1HalRenderPassDescriptor *desc) {
-    ++render_passes;return __real_at1HalEncoderBeginRenderPass(encoder,desc);
+extern "C" At1VkRenderPass __real_at1VkEncoderBeginRenderPass(At1VkEncoder,const At1VkRenderPassDescriptor *);
+extern "C" At1VkRenderPass __wrap_at1VkEncoderBeginRenderPass(At1VkEncoder encoder,const At1VkRenderPassDescriptor *desc) {
+    ++render_passes;return __real_at1VkEncoderBeginRenderPass(encoder,desc);
 }
-extern "C" At1HalSubmissionIndex __real_at1HalSubmit(At1HalDevice,std::size_t,const At1HalCommandBuffer *);
-extern "C" At1HalSubmissionIndex __wrap_at1HalSubmit(At1HalDevice queue,std::size_t size,const At1HalCommandBuffer *commands) {
-    ++queue_submits;return __real_at1HalSubmit(queue,size,commands);
+extern "C" At1VkSubmissionIndex __real_at1VkSubmit(At1VkDevice,std::size_t,const At1VkCommandBuffer *);
+extern "C" At1VkSubmissionIndex __wrap_at1VkSubmit(At1VkDevice queue,std::size_t size,const At1VkCommandBuffer *commands) {
+    ++queue_submits;return __real_at1VkSubmit(queue,size,commands);
 }
 namespace ps2::renderer::gpu {
 namespace {
 constexpr unsigned width=64,height=48,pw=157,ph=117,pitch=768,bg=0x302010;
 constexpr std::uint64_t fixture_color=0xf1c001u,fixture_depth=0xf1d001u;
 void need(bool ok,const char *why) {if(!ok)throw std::runtime_error(why);}
-bool read_replay_buffer(At1HalBuffer source,std::uint64_t bytes,void *out) {
-    if(!source || !out || !bytes || bytes>at1HalBufferGetSize(source))return false;
-    auto descriptor=AT1_HAL_BUFFER_DESCRIPTOR_INIT;
-    descriptor.size=bytes;descriptor.usage=At1HalBufferUsage_CopyDst;descriptor.memory=At1HalMemory_Readback;
-    const auto staging=at1HalDeviceCreateBuffer(g_device,&descriptor);if(!staging)return false;
-    const auto encoder=at1HalBeginEncoding(g_device);
-    at1HalEncoderCopyBufferToBuffer(encoder,source,0,staging,0,bytes);
-    const auto command=at1HalEncoderFinish(encoder);
-    const auto producing=at1HalSubmit(g_device,1,&command);
-    at1HalCommandBufferRelease(command);at1HalEncoderRelease(encoder);
-    if(producing)at1HalDevicePoll(g_device,true,&producing);
-    const auto *mapped=producing && at1HalBufferInvalidate(staging,0,bytes) ? at1HalBufferHostPointer(staging) : nullptr;
+bool read_replay_buffer(At1VkBuffer source,std::uint64_t bytes,void *out) {
+    if(!source || !out || !bytes || bytes>at1VkBufferGetSize(source))return false;
+    auto descriptor=AT1_VK_BUFFER_DESCRIPTOR_INIT;
+    descriptor.size=bytes;descriptor.usage=At1VkBufferUsage_CopyDst;descriptor.memory=At1VkMemory_Readback;
+    const auto staging=at1VkDeviceCreateBuffer(g_device,&descriptor);if(!staging)return false;
+    const auto encoder=at1VkBeginEncoding(g_device);
+    at1VkEncoderCopyBufferToBuffer(encoder,source,0,staging,0,bytes);
+    const auto command=at1VkEncoderFinish(encoder);
+    const auto producing=at1VkSubmit(g_device,1,&command);
+    at1VkCommandBufferRelease(command);at1VkEncoderRelease(encoder);
+    if(producing)at1VkDevicePoll(g_device,true,&producing);
+    const auto *mapped=producing && at1VkBufferInvalidate(staging,0,bytes) ? at1VkBufferHostPointer(staging) : nullptr;
     if(mapped)std::memcpy(out,mapped,bytes);
-    at1HalBufferRelease(staging);
+    at1VkBufferRelease(staging);
     return mapped!=nullptr;
 }
 using Sprite=std::array<Vertex,2>;
@@ -71,7 +71,7 @@ void initialize_fixture_target(const State &state) {
 void queue_vertices(const State &s,std::span<const Vertex> vertices,unsigned at,
                     owned_image::TextureLease image={},std::uint64_t surface=0) {
     initialize_fixture_target(s);
-    ++g_setup_generation;draw(s,vertices.data(),int(vertices.size()));
+    ++g_setup_generation;draw(s,vertices.data(),int(vertices.size()),{});
     auto &b=g_batch;
     need(b.prims.size()==kPrimWords && b.materials.size()==1,"expected one native sprite setup");
     if (image || surface) { b.materials.front().image=std::move(image); b.materials.front().surface=surface; }
@@ -82,16 +82,16 @@ void queue_state(const State &s,const Sprite &vertices,unsigned at,
                  owned_image::TextureLease image={},std::uint64_t surface=0) {
     queue_vertices(s,vertices,at,std::move(image),surface);
 }
-void copy_scene_color(At1HalEncoder encoder,At1HalBuffer output,unsigned row_pitch,std::uint64_t resource=fixture_color) {
+void copy_scene_color(At1VkEncoder encoder,At1VkBuffer output,unsigned row_pitch,std::uint64_t resource=fixture_color) {
     const auto source=hw::scene_read_color(resource);need(bool(source),"read named native scene color");
     // Requesting the surface enqueues a visual resolve. Record it before
-    // the HAL copies the attachment; a seal alone isn't a raster pass.
-    hw::scene_encode(encoder,~0u,nullptr);
-    auto from=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;from.texture=source.color;
-    auto to=AT1_HAL_TEXEL_COPY_BUFFER_INFO_INIT;to.buffer=output;
+    // the Vulkan copies the attachment; a seal alone isn't a raster pass.
+    hw::scene_encode(encoder,~0u);
+    auto from=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;from.texture=source.color;
+    auto to=AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT;to.buffer=output;
     to.layout.bytesPerRow=row_pitch;to.layout.rowsPerImage=source.height;
-    const At1HalExtent3D size{source.width,source.height,1};
-    at1HalEncoderCopyTextureToBuffer(encoder,&from,&to,&size);
+    const At1VkExtent3D size{source.width,source.height,1};
+    at1VkEncoderCopyTextureToBuffer(encoder,&from,&to,&size);
 }
 int cold_states() {
     need(g_pc_scene,"production headless scene init");
@@ -119,19 +119,19 @@ int cold_states() {
     constexpr hw::SceneDisplay display{fixture_color,width,height,1};
     const auto pic=hw::scene_picture(display,true,true);
     need(pic.width==pw && pic.height==ph,"cold-state scene selection");
-    const auto output=make_buffer(pitch*ph,At1HalBufferUsage_CopySrc|At1HalBufferUsage_CopyDst);
+    const auto output=make_buffer(pitch*ph,At1VkBufferUsage_CopySrc|At1VkBufferUsage_CopyDst);
     const auto sealed=hw::scene_seal_texture();need(bool(sealed),"seal native color texture");
     hw::scene_prepare();
-    const auto enc=at1HalBeginEncoding(g_device);
-    hw::scene_encode(enc,0,nullptr);
+    const auto enc=at1VkBeginEncoding(g_device);
+    hw::scene_encode(enc,0);
     copy_scene_color(enc,output,pitch);
     hw::scene_submitted();
-    const auto buf=at1HalEncoderFinish(enc);
-    at1HalSubmit(g_device,1,&buf);
-    at1HalCommandBufferRelease(buf); at1HalEncoderRelease(enc);
+    const auto buf=at1VkEncoderFinish(enc);
+    at1VkSubmit(g_device,1,&buf);
+    at1VkCommandBufferRelease(buf); at1VkEncoderRelease(enc);
     std::array<unsigned,pitch*ph/4> pixels{};
     need(read_replay_buffer(output,sizeof pixels,pixels.data()),"cold-state readback");
-    at1HalBufferRelease(output);
+    at1VkBufferRelease(output);
     for (unsigned y=0;y<ph;++y) for (unsigned x=0;x<pw;++x) {
         const unsigned area=(2*x+1)*width;
         const auto expected=area<32*pw ? bg : area<64*pw ? green : blue;
@@ -174,30 +174,30 @@ int authored_batch() {
     constexpr hw::SceneDisplay display{fixture_color,width,height,1};
     const auto pic=hw::scene_picture(display,true,true);
     need(pic.width==pw && pic.height==ph,"authored scene selection");
-    const auto output=make_buffer(pitch*ph,At1HalBufferUsage_CopySrc|At1HalBufferUsage_CopyDst);
+    const auto output=make_buffer(pitch*ph,At1VkBufferUsage_CopySrc|At1VkBufferUsage_CopyDst);
     hw::scene_position(4);
     const auto sealed=hw::scene_seal_texture();need(bool(sealed),"seal native color texture");
     hw::scene_prepare();
-    const auto encoder=at1HalBeginEncoding(g_device);
+    const auto encoder=at1VkBeginEncoding(g_device);
 
-    hw::scene_encode(encoder,0,nullptr);
-
-
-    hw::scene_encode(encoder,1,nullptr);
+    hw::scene_encode(encoder,0);
 
 
-    hw::scene_encode(encoder,4,nullptr);
+    hw::scene_encode(encoder,1);
+
+
+    hw::scene_encode(encoder,4);
 
 
     copy_scene_color(encoder,output,pitch);
-    const auto commands=at1HalEncoderFinish(encoder);
-    at1HalSubmit(g_device,1,&commands);
-    at1HalCommandBufferRelease(commands);
-    at1HalEncoderRelease(encoder);
+    const auto commands=at1VkEncoderFinish(encoder);
+    at1VkSubmit(g_device,1,&commands);
+    at1VkCommandBufferRelease(commands);
+    at1VkEncoderRelease(encoder);
     hw::scene_submitted();
     std::array<unsigned,pitch*ph/4> pixels{};
     need(read_replay_buffer(output,sizeof pixels,pixels.data()),"authored scene readback");
-    at1HalBufferRelease(output);
+    at1VkBufferRelease(output);
     for (unsigned y=0;y<ph;++y) for (unsigned x=0;x<pw;++x) {
         const unsigned u=(2*x+1)*width;
         const auto expected=u<(width/2)*pw ? 0xff0000u : u<width*pw ? 0x00ffffu : 0xff00ffu;
@@ -228,7 +228,7 @@ int authored_capacity(unsigned limit) {
 
     struct Mark { unsigned *calls; };
     unsigned calls=0;
-    const auto record=[](At1HalEncoder,std::span<const void *const> jobs) noexcept {
+    const auto record=[](At1VkEncoder,std::span<const void *const> jobs) noexcept {
         if (jobs.size()!=1) std::terminate();
         ++*static_cast<const Mark *>(jobs.front())->calls;
     };
@@ -268,50 +268,50 @@ int authored_capacity(unsigned limit) {
     constexpr hw::SceneDisplay display{fixture_color,width,height,1};
     const auto pic=hw::scene_picture(display,true,true);
     need(pic.width==pw && pic.height==ph,"authored scene selection");
-    auto readback=AT1_HAL_BUFFER_DESCRIPTOR_INIT;
-    readback.size=pitch*ph;readback.usage=At1HalBufferUsage_CopyDst;readback.memory=At1HalMemory_Readback;
-    const auto output=at1HalDeviceCreateBuffer(g_device,&readback);need(output,"authored capacity readback allocation");
+    auto readback=AT1_VK_BUFFER_DESCRIPTOR_INIT;
+    readback.size=pitch*ph;readback.usage=At1VkBufferUsage_CopyDst;readback.memory=At1VkMemory_Readback;
+    const auto output=at1VkDeviceCreateBuffer(g_device,&readback);need(output,"authored capacity readback allocation");
     hw::scene_position(4);
     const auto sealed=hw::scene_seal_texture();need(bool(sealed),"seal native color texture");
     hw::scene_prepare();
-    const auto encoder=at1HalBeginEncoding(g_device);
-    hw::scene_encode(encoder,0,nullptr);
+    const auto encoder=at1VkBeginEncoding(g_device);
+    hw::scene_encode(encoder,0);
 
-    hw::scene_encode(encoder,1,nullptr);
+    hw::scene_encode(encoder,1);
     need(!calls,"work moved past the observer");
 
     // Canonical observer overwrites color, not depth. A later draw that
     // passes on the left must still fail under the 33rd draw's deeper mark.
-    auto color=AT1_HAL_RENDER_PASS_COLOR_ATTACHMENT_INIT;
-    color.view=target.color; color.loadOp=At1HalLoadOp_Clear; color.storeOp=At1HalStoreOp_Store;
+    auto color=AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT;
+    color.view=target.color; color.loadOp=At1VkLoadOp_Clear; color.storeOp=At1VkStoreOp_Store;
     color.clearValue={0,0,1,1};
-    auto desc=AT1_HAL_RENDER_PASS_DESCRIPTOR_INIT;
+    auto desc=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;
     desc.colorAttachmentCount=1; desc.colorAttachments=&color;
-    const auto observer=at1HalEncoderBeginRenderPass(encoder,&desc);
-    at1HalRenderPassEnd(observer); at1HalRenderPassRelease(observer);
+    const auto observer=at1VkEncoderBeginRenderPass(encoder,&desc);
+    at1VkRenderPassEnd(observer);
 
-    hw::scene_encode(encoder,2,nullptr);
+    hw::scene_encode(encoder,2);
     need(calls==unsigned(expanded),"lost callback at the requested boundary");
     need(!hw::scene_before(3),"refusal modified the scene tape");
-    hw::scene_encode(encoder,4,nullptr);
+    hw::scene_encode(encoder,4);
     need(!hw::scene_pending() && queue_submits==submits,"scene recording submitted work early");
     copy_scene_color(encoder,output,pitch);
-    const auto commands=at1HalEncoderFinish(encoder);
-    const auto producing=at1HalSubmit(g_device,1,&commands);need(producing,"authored capacity submission");
-    at1HalCommandBufferRelease(commands); at1HalEncoderRelease(encoder);
+    const auto commands=at1VkEncoderFinish(encoder);
+    const auto producing=at1VkSubmit(g_device,1,&commands);need(producing,"authored capacity submission");
+    at1VkCommandBufferRelease(commands); at1VkEncoderRelease(encoder);
     hw::scene_submitted();
 
     // Read the sealed buffer directly from its producing receipt.
-    while(at1HalDeviceGetCompletedSubmissionIndex(g_device)<producing)pump();
-    need(at1HalBufferInvalidate(output,0,pitch*ph),"authored capacity readback");
-    const auto *pixels=static_cast<const unsigned *>(at1HalBufferHostPointer(output));
+    while(at1VkDeviceGetCompletedSubmissionIndex(g_device)<producing)pump();
+    need(at1VkBufferInvalidate(output,0,pitch*ph),"authored capacity readback");
+    const auto *pixels=static_cast<const unsigned *>(at1VkBufferHostPointer(output));
     need(pixels && queue_submits==submits+1,"expected one queue submit");
     for (unsigned y=0;y<ph;++y) for (unsigned x=0;x<pw;++x) {
         const unsigned u=(2*x+1)*width;
         const unsigned expected=!expanded ? 0xff0000u : u<32*pw ? 0x00ff00u : u<96*pw ? 0xff0000u : 0x00ffffu;
         need((pixels[y*pitch/4+x]&0xffffffu)==expected,"depth/order across observer or last effect changed");
     }
-    at1HalBufferRelease(output);
+    at1VkBufferRelease(output);
     hw::authored_scene_device_reset();
     std::cout<<"authored capacity: "<<limit<<" accepted, "<<(limit+1)<<" refused; width 32, pixel and callback order, one submit\n";
     return 0;

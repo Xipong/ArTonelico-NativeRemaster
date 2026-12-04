@@ -37,18 +37,16 @@ class NativeSourceMapping(unittest.TestCase):
 
     def test_direct_owner_refuses_missing_or_linked_source(self):
         public = 'native/at1_ui_coordinates.hpp'
-        marker = MAPPING['direct_cmake_source'](public)
         with tempfile.TemporaryDirectory(prefix='at1-source-owner-') as temp:
             root = Path(temp)
-            runtime = root / 'upstream/runtime'
             path = put(root, public, b'canonical')
             path.unlink()
             with self.assertRaisesRegex(ValueError, 'source missing'):
-                MAPPING['direct_native_source'](root, runtime, marker, public)
+                MAPPING['source_file'](root, public)
             other = put(root, 'elsewhere', b'canonical')
             path.symlink_to(other)
             with self.assertRaisesRegex(ValueError, 'symlink'):
-                MAPPING['direct_native_source'](root, runtime, marker, public)
+                MAPPING['source_file'](root, public)
             path.unlink()
             path.parent.rmdir()
             other_dir = root / 'other-native'
@@ -56,7 +54,7 @@ class NativeSourceMapping(unittest.TestCase):
             (other_dir / path.name).write_bytes(b'canonical')
             path.parent.symlink_to(other_dir, target_is_directory=True)
             with self.assertRaisesRegex(ValueError, 'symlink'):
-                MAPPING['direct_native_source'](root, runtime, marker, public)
+                MAPPING['source_file'](root, public)
 
 
 if __name__ == '__main__':

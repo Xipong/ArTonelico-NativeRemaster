@@ -91,13 +91,11 @@ namespace port { void complete_embedded_window(int code) noexcept; }
 #include "ps2/video.hpp"
 #include "ps2/native_video.hpp"
 #include "stretch.hpp"
-#if defined(_WIN32) && defined(AT1_EMBEDDED_PLAYER) && defined(PS2_GPU)
+#if defined(_WIN32) && defined(AT1_EMBEDDED_PLAYER)
 #include "content_pack_selection.hpp"
 #endif
-#ifdef PS2_GPU
 #include "../runtime/src/render/gpu/gpu.hpp"  // retained presentation/deadline owner
 #include "../runtime/src/render/gpu/overlay.hpp"  // the quick menu's panel in the Vulkan present pass
-#endif
 
 namespace {
 
@@ -154,7 +152,7 @@ void window_stage(const char *name) {
 // a menu that reads both moved two entries for one press.
 keymap::Config g_keys = keymap::defaults();
 // Only the window thread owns capture and file writes. No debug-menu state.
-bool g_system_controls=false,g_controls_wait_release=false;
+bool g_controls_wait_release=false;
 unsigned g_controls_page=0;
 int g_controls_capture=-1;
 std::string g_controls_note;
@@ -579,6 +577,15 @@ void remember_keys_time() {
     if (!error) g_keys_time = t;
 }
 
+void publish_key_bindings() {
+    at1_host_input::publish(g_keys);
+    const bool showing_bindings = g_notice_text == kStartNotice;
+    kStartNotice = "Map [" + keymap::keys_text(g_keys, keymap::R2) + "]  Jump / Back ["
+        + keymap::keys_text(g_keys, keymap::Cross) + "]  Confirm [" + keymap::keys_text(g_keys, keymap::Circle)
+        + "]  Game menu [" + keymap::keys_text(g_keys, keymap::Triangle) + "]  PC menu [F1]";
+    if (showing_bindings) g_notice_text = kStartNotice;
+}
+
 // Reads keys.ini completely; atomically creates defaults only when absent.
 // I/O failure preserves current bindings. Invalid parsed lines are still logged.
 void load_keys() {
@@ -599,6 +606,7 @@ void load_keys() {
     } catch(const std::exception &error) {
         // In particular, focus return must not replace working bindings after
         // a partial/failed read or overwrite an unreadable file with defaults.
+        publish_key_bindings();
         g_key_note="Keys reload failed; current bindings kept.";
         std::fprintf(stderr,"[keys] cannot load/create %s: %s; current bindings kept\n",g_keys_path.c_str(),error.what());
         return;
@@ -609,9 +617,7 @@ void load_keys() {
     if (have) keymap::parse(text, config, problems);
     for (const std::string &p : problems) std::fprintf(stderr, "[keys] %s, %s\n", g_keys_path.c_str(), p.c_str());
     g_keys = config;
-    kStartNotice = "Map [" + keymap::keys_text(g_keys, keymap::R2) + "]  Jump / Back ["
-        + keymap::keys_text(g_keys, keymap::Cross) + "]  Confirm [" + keymap::keys_text(g_keys, keymap::Circle)
-        + "]  Game menu [" + keymap::keys_text(g_keys, keymap::Triangle) + "]  PC menu [F1]";
+    publish_key_bindings();
     if (!g_look_forced && config.look >= 0) g_look = config.look;
     g_keys.look = g_look;
     ps2::set_video_options(static_cast<std::uint32_t>(g_look));
@@ -772,13 +778,11 @@ void push_stick(int dx, int dy, std::uint8_t &x, std::uint8_t &y) {
 // the keyboard and the mouse as the first controller
 void read_keyboard(std::uint16_t &pressed, std::uint8_t &lx, std::uint8_t &ly, std::uint8_t &rx, std::uint8_t &ry) {
     if(g_controls_capture>=0)return;
-    const auto state = g_desktop.sample(ps2::frames_run());
-    const auto any = [&](int action) {
-        return desktop_input::action_down(g_keys, state, action);
-    };
+    const auto actions = desktop_input::resolve_actions(g_keys, g_desktop.sample(ps2::frames_run()));
+    const auto any = [&](int action) { return actions.down.test(action); };
     const bool native_menu=desktop_input::keyboard_navigation().active(ps2::frames_run(),desktop_input::pointer_bridge().environment());
     g_input_dispatcher.set_menu_navigation(g_keys,native_menu,SDL_GetTicks());
-    pressed |= native_menu ? at1_host_input::menu_keyboard_buttons(g_keys,state) : desktop_input::buttons(g_keys, state);
+    pressed |= native_menu ? at1_host_input::menu_keyboard_buttons(actions) : desktop_input::project_source_pad(actions);
     // two opposite keys together cancel each other
     const int ldx = (any(keymap::LeftRight) ? 1 : 0) - (any(keymap::LeftLeft) ? 1 : 0);
     const int ldy = (any(keymap::LeftDown) ? 1 : 0) - (any(keymap::LeftUp) ? 1 : 0);
@@ -1094,7 +1098,9 @@ void load_pc_settings_text(const std::filesystem::path &settings_path) {
 }
 
 std::string audio_output_label(const std::string&);
-bool g_system_settings = false, g_system_advanced = false, g_system_audio = false, g_system_audio_levels = false, g_system_packs = false;
+using ps2::at1_system_menu::Section;
+Section g_settings_section = Section::main;
+bool g_system_settings = false;
 // Begin with the field actions players need to discover. Both drawing and
 // capture use this same order while keys.ini keeps its controller action IDs.
 constexpr std::array<keymap::Action, keymap::kChangeableCount> system_control_actions{
@@ -1110,14 +1116,14 @@ constexpr unsigned system_control_pages = system_control_actions.size() / system
 static_assert(system_control_pages * system_control_rows == system_control_actions.size());
 
 bool content_packs_available() {
-#if defined(_WIN32) && defined(AT1_EMBEDDED_PLAYER) && defined(PS2_GPU)
+#if defined(_WIN32) && defined(AT1_EMBEDDED_PLAYER)
     static const bool manifest_owns_packs = ps2::os::env("PS2_PLAYER_MANIFEST_OWNS_PACKS") == "1";
     return !manifest_owns_packs && !g_settings.path.empty();
 #else
     return false;
 #endif
 }
-#if defined(_WIN32) && defined(AT1_EMBEDDED_PLAYER) && defined(PS2_GPU)
+#if defined(_WIN32) && defined(AT1_EMBEDDED_PLAYER)
 template<class T> struct PickCom {
     T* ptr=nullptr;
     ~PickCom() { if(ptr)ptr->Release(); }
@@ -1174,7 +1180,7 @@ std::optional<std::filesystem::path> choose_pack(bool texture) {
 }
 #endif
 bool edit_content_pack(ps2::at1_system_menu::Command command) {
-#if defined(_WIN32) && defined(AT1_EMBEDDED_PLAYER) && defined(PS2_GPU)
+#if defined(_WIN32) && defined(AT1_EMBEDDED_PLAYER)
     using Command=ps2::at1_system_menu::Command;
     const bool texture=command==Command::choose_textures||command==Command::clear_textures;
     const bool clear=command==Command::clear_textures||command==Command::clear_music;
@@ -1204,9 +1210,9 @@ ps2::at1_system_menu::HostView system_settings_view() {
     result.recovery = g_settings.recovery;
     result.save_for_restart = g_system_settings && g_settings.restart_only();
     result.unchanged = !g_system_settings || g_settings.draft == g_settings.current;
-    result.advanced = g_system_settings && g_system_advanced;result.audio=g_system_settings&&g_system_audio;result.audio_levels=result.audio&&g_system_audio_levels;
+    result.section = g_settings_section;
     result.widescreen = ps2::g_options.widescreen;
-    result.packs=g_system_settings&&g_system_packs;result.packs_available=content_packs_available();
+    result.packs_available=content_packs_available();
     const auto &video = g_system_settings ? g_settings.draft : g_settings.current;
     result.next_widescreen=video.widescreen;
     result.texture_pack_set=video.texture_pack&&!video.texture_pack->empty();
@@ -1236,18 +1242,17 @@ ps2::at1_system_menu::HostView system_settings_view() {
     // Before applying a fullscreen draft there is no fullscreen drawable to
     // report. Auto is more honest than the windowed restore size or a guessed
     // conversion from desktop logical units to high-DPI pixels.
-    if (g_system_settings && result.available && result.fullscreen && result.advanced && result.audio &&
+    if (g_system_settings && result.available && result.fullscreen && result.section == Section::display &&
         (SDL_GetWindowFlags(g_window) & SDL_WINDOW_FULLSCREEN))
         SDL_GetWindowSizeInPixels(g_window, &result.desktop_width, &result.desktop_height);
-    result.fps=video.fps; result.cursor=video.cursor;result.audio_mode=video.audio_mode;result.audio_background=video.audio_background;result.audio_buffer=video.audio_buffer;
+    result.fps=video.fps; result.cursor=video.cursor;result.audio_background=video.audio_background;
     result.audio_output_default=video.audio_device.empty();
     // Keep exact UTF-8 identity in settings; the source widget gets a numbered,
     // bounded ASCII preview. Enumerate only while displaying the Audio page.
-    if(result.audio&&!result.advanced) {
+    if(result.section == Section::audio) {
         const auto label=audio_output_label(video.audio_device);
         std::snprintf(result.audio_output_name.data(),result.audio_output_name.size(),"%s",label.c_str());
     }
-    result.present_mode=std::max(0,video.present_mode);result.frame_latency=std::max(0,video.frame_latency);
     // Keep the auto-revert deadline visible inside the original 30-glyph page,
     // not only in the debug overlay. Preserve errors (especially failed revert).
     if (g_settings.preview && (g_settings.note == "Preview: keep changes or cancel within 15 seconds." ||
@@ -1262,9 +1267,8 @@ ps2::at1_system_menu::HostView system_settings_view() {
         const auto ch=static_cast<unsigned char>(g_settings.note[i]);
         result.note[i]=ch>=32 && ch<127 ? char(ch) : '?';
     }
-    result.controls=g_system_settings&&g_system_controls;
     result.controls_page=g_controls_page;result.key_capture=g_controls_capture>=0;
-    if(result.controls) {
+    if(result.section == Section::controls) {
         constexpr const char* names[]{"Up","Down","Left","Right","LS Up","LS Down","LS Left","LS Right","RS Up","RS Down","RS Left","RS Right","Jump/Back","Talk/OK","Square","Game menu","L1","R1","L2","Area map","L3","R3","Start","Select"};
         static_assert(std::size(names)==keymap::kChangeableCount);
         for (unsigned i=0; i<system_control_rows; ++i) {
@@ -1280,8 +1284,8 @@ ps2::at1_system_menu::HostView system_settings_view() {
 }
 bool reset_system_settings() {
     if (g_system_settings && !g_settings.cancel(set_player_video)) return false;
-    g_system_controls=false;g_controls_capture=-1;g_controls_note.clear();
-    g_system_settings = false;g_system_advanced=false;g_system_audio=false;g_system_audio_levels=false;g_system_packs=false;
+    g_controls_capture=-1;g_controls_note.clear();
+    g_system_settings = false;g_settings_section=Section::main;
     ps2::at1_system_menu::host_reset();
     return true;
 }
@@ -1296,14 +1300,14 @@ void service_system_settings() {
     page::HostRequest request;
     if (page::host_take(request)) {
         bool accepted = false;
-        if (system_settings_view().available) {
+        if (g_window && !g_menu.is_open()) {
             const bool control_command=page::command_route(request.command)==page::CommandRoute::controls;
             if(control_command) {
                 if(g_system_settings&&!g_settings.preview&&!g_settings.recovery) {
-                    if(request.command==page::Command::controls&&!g_system_controls&&!g_system_advanced&&!g_system_audio) {
-                        g_system_controls=true;g_controls_page=0;g_controls_note.clear();accepted=true;
-                    } else if(g_system_controls&&g_controls_capture<0) {
-                        if(request.command==page::Command::controls_back) {g_system_controls=false;g_controls_note.clear();accepted=true;}
+                    if(request.command==page::Command::controls && g_settings_section==Section::main) {
+                        g_settings_section=Section::controls;g_controls_page=0;g_controls_note.clear();accepted=true;
+                    } else if(g_settings_section==Section::controls && g_controls_capture<0) {
+                        if(request.command==page::Command::controls_back) {g_settings_section=Section::main;g_controls_note.clear();accepted=true;}
                         else if (request.command==page::Command::key_page) {
                             const unsigned offset = request.step<0 ? system_control_pages-1 : 1;
                             g_controls_page = (g_controls_page + offset) % system_control_pages;
@@ -1323,43 +1327,39 @@ void service_system_settings() {
                 page::host_complete(request,system_settings_view(),accepted);
                 return;
             }
-            if(g_system_controls) {page::host_complete(request,system_settings_view(),false);return;}
+            if(g_settings_section==Section::controls) {page::host_complete(request,system_settings_view(),false);return;}
             const bool pack_command=page::command_route(request.command)==page::CommandRoute::packs;
             if(pack_command) {
                 if(g_system_settings&&content_packs_available()&&!g_settings.preview&&!g_settings.recovery) {
-                    if(!g_system_advanced&&!g_system_audio&&request.command==page::Command::packs&&!g_system_packs) {
-                        g_system_packs=true;g_settings.note.clear();accepted=true;
-                    } else if(g_system_packs) {
-                        if(request.command==page::Command::packs_back) {g_system_packs=false;g_settings.note.clear();accepted=true;}
+                    if(request.command==page::Command::packs && g_settings_section==Section::main) {
+                        g_settings_section=Section::packs;g_settings.note.clear();accepted=true;
+                    } else if(g_settings_section==Section::packs) {
+                        if(request.command==page::Command::packs_back) {g_settings_section=Section::main;g_settings.note.clear();accepted=true;}
                         else if(request.command!=page::Command::packs) accepted=edit_content_pack(request.command);
                     }
                 }
                 page::host_complete(request,system_settings_view(),accepted);
                 return;
             }
-            if(g_system_packs&&request.command!=page::Command::apply&&request.command!=page::Command::cancel&&
+            if(g_settings_section==Section::packs && request.command!=page::Command::apply&&request.command!=page::Command::cancel&&
                request.command!=page::Command::finish&&request.command!=page::Command::wall_textures) {
                 page::host_complete(request,system_settings_view(),false);return;
             }
             const bool page_request=page::navigation_command(request.command);
             const auto route=page::command_route(request.command);
-            const bool advanced_field=route==page::CommandRoute::advanced;
             const bool audio_field=route==page::CommandRoute::audio;
             const bool language_field=route==page::CommandRoute::language;
             const bool walls_field=route==page::CommandRoute::walls;
             const bool soundtrack_field=route==page::CommandRoute::soundtrack;
-            if((page_request||advanced_field||audio_field||language_field||walls_field||soundtrack_field)&&g_system_settings) {
+            if((page_request||audio_field||language_field||walls_field||soundtrack_field)&&g_system_settings) {
                 if(g_settings.preview){if(!g_settings.recovery)g_settings.note="Keep or cancel the preview before editing.";}
                 else if(page_request) {
-                    const auto target=page::command_descriptor(request.command)->target;
-                    g_system_advanced=target.advanced;
-                    g_system_audio=target.audio;
-                    g_system_audio_levels=target.audio_levels;
+                    g_settings_section=page::command_descriptor(request.command)->target;
                     accepted=true;g_settings.note.clear();
                 } else if (soundtrack_field) {
                     using Soundtrack = at1_player_settings::Soundtrack;
                     auto &soundtrack = g_settings.draft.soundtrack;
-                    if (!g_system_audio || g_system_advanced) g_settings.note = "Open Audio settings first.";
+                    if (g_settings_section!=Section::audio) g_settings.note = "Open Audio settings first.";
                     else if (g_settings.path.empty() || soundtrack == Soundtrack::unavailable)
                         g_settings.note = "Soundtrack pack unavailable";
                     else {
@@ -1370,7 +1370,7 @@ void service_system_settings() {
                 } else if (walls_field) {
                     using WallTextures = at1_player_settings::WallTextures;
                     auto &walls = g_settings.draft.wall_textures;
-                    if (!g_system_packs) g_settings.note = "Open Content packs first.";
+                    if (g_settings_section!=Section::packs) g_settings.note = "Open Content packs first.";
                     else if (g_settings.path.empty() || walls == WallTextures::unavailable ||
                              (g_settings.draft.texture_pack && !g_settings.draft.texture_pack->empty()))
                         g_settings.note = "Wall textures unavailable";
@@ -1380,55 +1380,36 @@ void service_system_settings() {
                         g_settings.note.clear();
                     }
                 } else if(language_field) {
-                    if(!g_system_advanced||g_system_audio)g_settings.note="Open game settings first.";
+                    if(g_settings_section!=Section::game)g_settings.note="Open game settings first.";
                     else if(g_settings.path.empty() || g_settings.draft.language==at1_player_settings::Language::unspecified)
                         g_settings.note="Language unavailable";
                     else if(!(accepted=host_settings::step_language(g_settings.draft,g_settings.russian_available)))
                         g_settings.note="Russian package unavailable";
                     else g_settings.note.clear();
-                } else if(advanced_field&&(!g_system_advanced || g_system_audio))g_settings.note="Open Advanced display first.";
-                else if(audio_field&&(!g_system_audio||g_system_advanced))g_settings.note="Open Audio settings first.";
-                else {
-                    // Homogeneous draft edits share one member/choice dispatch;
-                    // device selection and transactions keep their own owners.
-                    struct Adjustment {
-                        page::Command command;
-                        int host_settings::Video::*field;
-                        std::span<const int> choices;
-                        bool clamp_nonnegative=false;
-                    };
-                    static constexpr int modes[]{0,1,2,3,4},latencies[]{0,1,2,3,4,5,6,7,8},binary[]{0,1};
-                    static const std::array adjustments{
-                        Adjustment{page::Command::present_mode,&host_settings::Video::present_mode,modes,true},
-                        Adjustment{page::Command::frame_latency,&host_settings::Video::frame_latency,latencies,true},
-                        Adjustment{page::Command::audio_mode,&host_settings::Video::audio_mode,binary},
-                        Adjustment{page::Command::background_audio,&host_settings::Video::audio_background,binary},
-                        Adjustment{page::Command::audio_buffer,&host_settings::Video::audio_buffer,at1_player_settings::audio_buffers},
-                    };
-                    const auto adjustment=std::find_if(adjustments.begin(),adjustments.end(),
-                        [&](const auto &entry){return entry.command==request.command;});
-                    if(adjustment!=adjustments.end()) {
-                        auto &value=g_settings.draft.*adjustment->field;
-                        value=host_settings::cycle(adjustment->clamp_nonnegative?std::max(0,value):value,request.step,adjustment->choices);
-                        accepted=true;g_settings.note.clear();
-                    }
-                    if(request.command==page::Command::audio_output)accepted=select_audio_output(g_settings.draft,request.step,g_settings.note);
+                } else if(g_settings_section!=Section::audio) g_settings.note="Open Audio settings first.";
+                else if(request.command==page::Command::background_audio) {
+                    g_settings.draft.audio_background = g_settings.draft.audio_background == 1 ? 0 : 1;
+                    accepted=true;
+                    g_settings.note.clear();
+                } else if(request.command==page::Command::audio_output) {
+                    accepted=select_audio_output(g_settings.draft,request.step,g_settings.note);
                 }
-            } else if ((request.command==page::Command::aspect && (!g_system_advanced || g_system_audio)) ||
-                       (request.command==page::Command::render_percent && !(g_system_advanced&&g_system_audio)))g_settings.note="Open Display settings first.";
+            } else if ((request.command==page::Command::aspect && g_settings_section!=Section::game) ||
+                       (request.command==page::Command::render_percent && g_settings_section!=Section::display))g_settings.note="Open Display settings first.";
             else if (request.command == page::Command::begin || request.command == page::Command::cancel || g_system_settings) {
                 accepted=edit_player_setting(request.command, request.step);
-                if (request.command==page::Command::begin) {g_system_settings=accepted;g_system_advanced=false;g_system_audio=false;g_system_audio_levels=false;g_system_packs=false;}
+                if (request.command==page::Command::begin) {g_system_settings=accepted;g_settings_section=Section::main;}
                 if (accepted && (request.command==page::Command::cancel || request.command==page::Command::finish)) {
-                    g_system_settings=false;g_system_advanced=false;g_system_audio=false;g_system_audio_levels=false;g_system_packs=false;
+                    g_system_settings=false;g_settings_section=Section::main;
                 }
             }
         }
         page::host_complete(request, system_settings_view(), accepted);
         std::fprintf(stderr,"[system-settings] request=%llu command=%u accepted=%d preview=%d present_cap=%d\n",
             static_cast<unsigned long long>(request.id), unsigned(request.command), int(accepted), int(g_settings.preview), g_live_video.fps);
+    } else {
+        page::host_publish(system_settings_view());
     }
-    page::host_publish(system_settings_view());
 }
 
 void toggle_fullscreen() {
@@ -1456,9 +1437,7 @@ void menu_paint(bool show_again = true) {
     if (show_again && !g_scheduled_gpu) g_menu_redraw = true; // scheduled overlay dirtiness retires with native completion
     g_overlay_on = g_menu.is_open() || !g_note_text.empty();
     if (!g_overlay_on) {
-#ifdef PS2_GPU
         if (g_gpu_present) ps2::renderer::gpu::set_overlay(nullptr, 0, 0, 0, 0);
-#endif
         return;
     }
     int w = 0, h = 0;
@@ -1480,7 +1459,6 @@ void menu_paint(bool show_again = true) {
         quickmenu::Menu::draw_note(w, h, g_note_text, g_menu_picture);
     }
     const quickmenu::Picture &p = g_menu_picture;
-#ifdef PS2_GPU
     if (g_gpu_present) {
         if (!p.width || !p.height || p.rgba.empty()) {
             ps2::renderer::gpu::set_overlay(nullptr,0,0,0,0);
@@ -1490,25 +1468,21 @@ void menu_paint(bool show_again = true) {
                                   static_cast<std::uint32_t>(p.y));
         return;
     }
-#endif
 }
 
 // the last picture once more, with the panel as it is now: the game sends no new ones while it waits
 void menu_show_again() {
-#ifdef PS2_GPU
     if (g_gpu_present) {
         if (g_scheduled_gpu) return;
         g_menu_redraw = !ps2::renderer::gpu::present_overlay_change();
         return;
     }
-#endif
     g_menu_redraw = false;
 }
 
-void service_gpu_presentation([[maybe_unused]] bool idle = true,
-                              [[maybe_unused]] ps2::tail_trace::WindowPresentTrace *trace = nullptr,
-                              [[maybe_unused]] bool pre = false) {
-#ifdef PS2_GPU
+void service_gpu_presentation(bool idle = true,
+                              ps2::tail_trace::WindowPresentTrace *trace = nullptr,
+                              bool pre = false) {
     if (!g_scheduled_gpu) return;
     using ps2::tail_trace::WindowDecision;
     const auto begin = trace ? ps2::tail_trace::Clock::now() : ps2::tail_trace::Clock::time_point{};
@@ -1540,23 +1514,16 @@ void service_gpu_presentation([[maybe_unused]] bool idle = true,
         break;
     case PictureAdmission::rejected: observe(WindowDecision::rejected); break;
     }
-#endif
 }
 
 bool capture_holds_source() {
-#ifdef PS2_GPU
     return g_scheduled_gpu && ps2::renderer::gpu::capture_source_pending();
-#else
-    return false;
-#endif
 }
 
 int presentation_wait_timeout() {
     if (!g_window || (SDL_GetWindowFlags(g_window)&(SDL_WINDOW_MINIMIZED|SDL_WINDOW_HIDDEN))) return 4;
-#ifdef PS2_GPU
     if (g_scheduled_gpu && ps2::renderer::gpu::scheduled_picture_available())
         return host_presentation::boundary.wait_timeout_ms(4);
-#endif
     return 4;
 }
 
@@ -1620,6 +1587,7 @@ void set_notice(const std::string &text) {
 // the lines of keys.ini for these buttons, written with the keys now in force (comments and every other line stay as they are)
 bool write_key_lines(const std::vector<int> &actions) {
     if (actions.empty()) return true;
+    publish_key_bindings();
     return rewrite_keys_file(
         [&](const std::string &text) {
             return at1_host_input::edited_file_text(text, g_keys, actions);
@@ -1642,7 +1610,7 @@ int mouse_input(Uint8 button) {
 // Native System capture consumes input before debug hotkeys/game dispatch.
 bool system_controls_event(const SDL_Event &e) {
     if(g_controls_capture<0)return false;
-    if(!g_system_controls||!g_system_settings||!g_desktop.focused()) {
+    if(g_settings_section!=Section::controls||!g_system_settings||!g_desktop.focused()) {
         g_controls_capture=-1;g_controls_note="Binding cancelled";g_desktop.suppress();return false;
     }
     const bool input=desktop_input::desktop_event(e)||e.type==SDL_CONTROLLERBUTTONDOWN||
@@ -2062,28 +2030,6 @@ void show_speed();
 void poll() {
     show_speed();
     window_stage("window thread: starting a pass of poll()");
-    at1_host_input::publish(g_keys);
-    g_desktop.set_resize_sink([](int width,int height) {
-        if(g_gpu_present)ps2::resize_window(static_cast<std::uint32_t>(width),static_cast<std::uint32_t>(height));
-    });
-    desktop_input::pointer_bridge().set_event_sink([](const desktop_input::PointerDispatch &command) {
-        g_input_dispatcher.pointer(command,SDL_GetTicks());
-    });
-    g_desktop.set_event_sink([](int input,bool down) {
-        // The EE owner can grant the lease between polls. Resolve a complete
-        // DOWN/UP batch against that lease before either edge is translated.
-        const auto frame=ps2::frames_run();
-        const auto ticks=SDL_GetTicks();
-        const auto environment=desktop_input::pointer_bridge().environment();
-        auto &keyboard=desktop_input::keyboard_navigation();
-        g_input_dispatcher.set_menu_navigation(g_keys,keyboard.active(frame,environment),ticks);
-        if(input==SDL_SCANCODE_ESCAPE) {
-            if(down && !ps2::native_input_replaying() && !keyboard.request_settings_finish(environment))
-                g_input_dispatcher.cancel_game_menu(ticks);
-            return;
-        }
-        g_input_dispatcher.desktop(g_keys,input,down,ticks);
-    },[] { g_input_dispatcher.revoke(at1::input::Source::pointer,0); });
     const bool focused=g_window && SDL_GetKeyboardFocus()==g_window;
     if(g_desktop.focused() && !focused) {
         g_desktop.set_focus(false);
@@ -2151,15 +2097,12 @@ void poll() {
             drain_native_actions();
             continue;
         }
-        // Sampling also retires stale pointer pulses; only the old prompt
-        // observer's use of the returned snapshot is obsolete.
-        (void)g_desktop.sample(ps2::frames_run());
+        g_desktop.validate_pointer_pulses(ps2::frames_run());
         g_desktop.handle(e, !g_menu.is_open() && !g_port_gate[0].blocked(), ps2::g_options.widescreen, ps2::frames_run());
         const auto pad_id = g_pads[0] ? SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(g_pads[0])) : -1;
         const auto pad_family = g_pads[0] ? at1_host_input::family(SDL_GameControllerGetType(g_pads[0]),
             SDL_GetHintBoolean(SDL_HINT_GAMECONTROLLER_USE_BUTTON_LABELS, SDL_TRUE)) : ps2::at1_input_prompts::Device::unknown_pad;
         if(e.type==SDL_CONTROLLERAXISMOTION) {
-            (void)g_desktop.sample(ps2::frames_run());
             g_input_activity.motion(e, pad_id, pad_family,
                 !g_menu.is_open() && !g_port_gate[0].blocked() && !g_connection_gate[0].blocked() && (g_desktop.focused() || (!g_script.empty() && !desktop_input::desktop_event(e))));
         }
@@ -2888,6 +2831,13 @@ void finish_audio() {
 
 }
 
+void initialize_input() {
+    at1_host_input::connect_desktop(g_desktop, g_keys, g_input_dispatcher);
+    g_desktop.set_resize_sink([](int width, int height) {
+        if (g_gpu_present) ps2::resize_window(static_cast<std::uint32_t>(width), static_cast<std::uint32_t>(height));
+    });
+}
+
 void poll_input() { poll(); }
 
 // Standalone startup-only inventory. No game, device open, microphone or provider
@@ -2995,7 +2945,7 @@ bool open_window(bool fullscreen) {
         const auto handoff=ps2::os::env("PS2_PLAYER_SETTINGS");
         if(!handoff.empty()) {
             const auto path=ps2::os::path(handoff).lexically_normal();
-            const auto expected=(ps2::os::path(ps2::g_options.game_dir)/"player-settings.ini").lexically_normal();
+            const auto expected=(ps2::os::path(ps2::g_options.user_data_dir)/"player-settings.ini").lexically_normal();
             at1_player_settings::require(path.is_absolute()&&path==expected,"settings handoff must be game-dir/player-settings.ini");
             at1_player_settings::no_reparse(path);g_settings.path=path;
             g_settings.expected=at1_player_settings::read_player(path);
@@ -3023,12 +2973,13 @@ bool open_window(bool fullscreen) {
     }
     if (!script.empty()) load_pad_script(script);
     g_keys_path = ps2::os::env("PS2_KEYS");
-    if (g_keys_path.empty()) g_keys_path = ps2::quick_folder("keys.ini");  // next to the memory card, like the quick saves
+    if (g_keys_path.empty()) g_keys_path = ps2::quick_folder("keys.ini");
     if (const std::string word = ps2::os::env("PS2_LOOK"); !word.empty()) {
         for (int i = 0; i < keymap::kLookCount; ++i)
             if (word == keymap::look_word(i) || word == std::to_string(i)) g_look = i, g_look_forced = true;
         if (!g_look_forced) std::fprintf(stderr, "[video] PS2_LOOK=%s is not crisp, crisp_edges, soft, soft_edges, sharp, sharp_edges or 0 to 5, ignored\n", word.c_str());
     }
+    initialize_input();
     load_keys();
     // Resolution is expressed in physical output pixels for every launch.
     if (ps2::os::env("PS2_RENDER_PERCENT").empty()) ps2::os::set_env("PS2_RENDER_PERCENT", "100");
@@ -3305,12 +3256,10 @@ int run_window(const std::function<int()> &emulate) {
 #ifdef _WIN32
     code_prewarm.finish();
 #endif
-    std::fprintf(stderr, "[window] presenting through the native HAL renderer\n");
+    std::fprintf(stderr, "[window] presenting through the native Vulkan renderer\n");
     const bool threads = !std::getenv("PS2_ONE_THREAD") && !std::getenv("PS2_TIME") && ps2::g_options.frames_dir.empty();
-#ifdef PS2_GPU
     g_scheduled_gpu = threads;
     ps2::renderer::gpu::set_scheduled_presentation(g_scheduled_gpu,ps2::wake_render_thread);
-#endif
     std::fprintf(stderr, "[present] scheduling=%s; EE and display clocks are independent\n",
                  g_scheduled_gpu ? "continuous visual scene" : "deterministic source capture");
     if (!threads) {
@@ -3319,13 +3268,11 @@ int run_window(const std::function<int()> &emulate) {
         int result = emulate();
         if (!write_closing_native_snapshot() && result == 0) result = 1;
         finish_audio();
-#if defined(_WIN32) && defined(PS2_GPU)
+#if defined(_WIN32)
         if (result == 0) ps2::renderer::gpu::save_vulkan_pipeline_cache();
 #endif
         report_presentation_statistics();
-#ifdef PS2_GPU
         ps2::renderer::gpu::shutdown();
-#endif
         if(ps2::tail_trace::defer_slow_steps()) ps2::tail_trace::slow_journal().finish(stderr);
         ps2::hitch_history::write(stderr);
         host_presentation::finish_source_ack_route();
@@ -3415,7 +3362,6 @@ int run_window(const std::function<int()> &emulate) {
         // A short queue budget near the deadline prevents a continuous producer
         // from starving the native presenter. No EE/audio pacing moves here.
         double budget = 8.0;
-#ifdef PS2_GPU
         if (g_scheduled_gpu) {
             const bool visible = g_window && !(SDL_GetWindowFlags(g_window)&(SDL_WINDOW_MINIMIZED|SDL_WINDOW_HIDDEN));
             ps2::renderer::gpu::set_scheduled_surface_visible(visible);
@@ -3423,7 +3369,6 @@ int run_window(const std::function<int()> &emulate) {
             service_gpu_presentation(false,trace_slow || trace_prior ? present_trace.get() : nullptr,true);
             budget=host_presentation::boundary.work_budget_ms(8.0);
         }
-#endif
         const bool capture_held = capture_holds_source();
         const auto render_begin = trace_window ? WaitLog::Clock::now() : WaitLog::Clock::time_point{};
         const auto rendered = [&] {
@@ -3498,10 +3443,8 @@ int run_window(const std::function<int()> &emulate) {
     }
     // Read the native display while the scene still owns its selected surface.
     if (!write_closing_native_snapshot() && result == 0) result = 1;
-#ifdef PS2_GPU
     if (g_scheduled_gpu) ps2::renderer::gpu::set_scheduled_presentation(false); // drain before stats/SDL teardown
     ps2::renderer::gpu::finish_visual_output();
-#endif
     ps2::report_render_statistics();
 
     // The EE can complete another card operation after the close request.
@@ -3533,13 +3476,11 @@ int run_window(const std::function<int()> &emulate) {
         SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR,"Ar Tonelico",message.data(),g_window);
     }
     finish_audio();
-#if defined(_WIN32) && defined(PS2_GPU)
+#if defined(_WIN32)
     if (result == 0) ps2::renderer::gpu::save_vulkan_pipeline_cache();
 #endif
     report_presentation_statistics();
-#ifdef PS2_GPU
     ps2::renderer::gpu::shutdown();
-#endif
     g_cursor.release();
     if (g_card.state.load() == 0) SDL_Quit();  // a key card still open is on a thread inside SDL: the program ends without taking SDL down under it
     ps2::tail_trace::finish_events(stderr);

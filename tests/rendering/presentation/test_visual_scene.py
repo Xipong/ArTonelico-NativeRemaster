@@ -17,7 +17,7 @@ def _run_scene_vulkan(tmp_path, assets=()):
     if not sdk_root:
         pytest.skip('set AT1_LINUX_VULKAN_ROOT to the pinned Vulkan SDK for native Vulkan readback')
     sdk = Path(sdk_root).resolve()
-    library = (sdk / 'lib/libat1_vulkan_hal.so').resolve(strict=True)
+    library = (sdk / 'lib/libat1_vulkan.so').resolve(strict=True)
     runtime = tmp_path / 'runtime'
     runtime.mkdir(mode=0o700)
     cache = tmp_path / 'cache'
@@ -28,7 +28,7 @@ def _run_scene_vulkan(tmp_path, assets=()):
                'vulkan_effect', 'scene_renderer', 'effect_wave', 'hse_geometry')
     subprocess.run([
         os.environ.get('CXX', 'clang++'), '-std=c++20', '-O2', '-Wall', '-Wextra', '-Werror',
-        '-I', ENGINE / 'include', '-I', sdk / 'include', '-I', runtime_source / 'include',
+        '-I', ENGINE / 'include', '-I', sdk / 'include', '-I', runtime_source / 'include', '-I', runtime_source / 'src/render/gpu',
         ROOT / 'tests/rendering/presentation/visual_scene_vulkan.cpp',
         *(ENGINE / f'{source}.cpp' for source in sources), runtime_source / 'src/os.cpp', library,
         f'-Wl,-rpath,{library.parent}', '-pthread', '-o', binary,

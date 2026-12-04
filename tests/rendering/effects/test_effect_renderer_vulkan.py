@@ -13,9 +13,9 @@ ENGINE = ROOT / 'upstream' / 'runtime' / 'engine'
 def test_effect_renderer_warmup(tmp_path):
     sdk_root = os.environ.get('AT1_LINUX_VULKAN_ROOT')
     if not sdk_root:
-        pytest.skip('set AT1_LINUX_VULKAN_ROOT to the HAL SDK for Vulkan readback')
+        pytest.skip('set AT1_LINUX_VULKAN_ROOT to the Vulkan SDK for Vulkan readback')
     sdk = Path(sdk_root).resolve()
-    library = (sdk / 'lib' / 'libat1_vulkan_hal.so').resolve(strict=True)
+    library = (sdk / 'lib' / 'libat1_vulkan.so').resolve(strict=True)
     binary = tmp_path / 'effect-renderer'
     subprocess.run([
         os.environ.get('CXX', 'clang++'), '-std=c++20', '-O2', '-UNDEBUG', '-Wall', '-Wextra', '-Werror',
@@ -40,7 +40,7 @@ def test_mode5_retail_recipe_vulkan(tmp_path):
     from rendering.effects.test_effect_recipe import prepare_mode5_retail
     elf = prepare_mode5_retail(tmp_path)
     sdk = Path(sdk_root).resolve()
-    library = (sdk / 'lib' / 'libat1_vulkan_hal.so').resolve(strict=True)
+    library = (sdk / 'lib' / 'libat1_vulkan.so').resolve(strict=True)
     binary = tmp_path / 'mode5-retail-vulkan'
     subprocess.run([
         os.environ.get('AT1_EFFECT_TRACE_CXX', os.environ.get('CXX', 'clang++')),
@@ -52,7 +52,7 @@ def test_mode5_retail_recipe_vulkan(tmp_path):
         ENGINE.parent / 'runtime/src/at1_native_effect_assets.cpp',
         *(ENGINE / name for name in ('effect_projection.cpp', 'effect_wave.cpp',
                                      'vulkan_effect.cpp', 'scene_renderer.cpp', 'vulkan_scene.cpp', 'material_pipeline.cpp', 'texture_resource_manager.cpp', 'hse_geometry.cpp')),
-        '-Wl,--wrap=at1HalDeviceCreateTexture', '-Wl,--wrap=at1HalDeviceCreateBuffer',
+        '-Wl,--wrap=at1VkDeviceCreateTexture', '-Wl,--wrap=at1VkDeviceCreateBuffer',
         f'-Wl,-rpath,{library.parent}', library, '-pthread', '-o', binary,
     ], check=True, timeout=180)
     runtime = tmp_path / 'runtime'
@@ -72,7 +72,7 @@ def test_projected_hse_retail_world_vulkan(tmp_path):
     from rendering.effects.test_effect_projected_hse import prepare_projected_hse_retail
     elf = prepare_projected_hse_retail(tmp_path)
     sdk = Path(sdk_root).resolve()
-    library = (sdk / 'lib' / 'libat1_vulkan_hal.so').resolve(strict=True)
+    library = (sdk / 'lib' / 'libat1_vulkan.so').resolve(strict=True)
     binary = tmp_path / 'projected-hse-world'
     subprocess.run([
         os.environ.get('AT1_EFFECT_TRACE_CXX', os.environ.get('CXX', 'clang++')),
@@ -83,7 +83,7 @@ def test_projected_hse_retail_world_vulkan(tmp_path):
         ROOT / 'tests/rendering/effects/effect_mode5_vulkan.cpp',
         *(ENGINE / name for name in ('effect_projection.cpp', 'vulkan_effect.cpp', 'scene_renderer.cpp',
                                      'vulkan_scene.cpp', 'material_pipeline.cpp', 'texture_resource_manager.cpp', 'hse_geometry.cpp')),
-        '-Wl,--wrap=at1HalDeviceCreateTexture', '-Wl,--wrap=at1HalDeviceCreateBuffer',
+        '-Wl,--wrap=at1VkDeviceCreateTexture', '-Wl,--wrap=at1VkDeviceCreateBuffer',
         f'-Wl,-rpath,{library.parent}', library, '-pthread', '-o', binary,
     ], check=True, timeout=180)
     runtime = tmp_path / 'runtime'

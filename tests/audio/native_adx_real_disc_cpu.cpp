@@ -40,9 +40,9 @@ int main(int argc,char**argv)try {
   std::memcpy(before.data(),g_ram,kRamSize);auto original=initial;std::vector<Cpu> states;states.reserve(count);
   for(unsigned b=0;b<count;++b){original_block::run(original);states.push_back(original);original.r[15].sd[0]+=18;}
   std::memcpy(expected.data(),g_ram,kRamSize);std::memcpy(g_ram,before.data(),kRamSize);auto native=initial;
-  for(unsigned b=0;b<count;++b){require(at1_native_music::decode_adx_stereo_block(native),"real block declined");require(!std::memcmp(&native,&states[b],sizeof(Cpu)),"CPU/history/cycle mismatch");native.r[15].sd[0]+=18;}
+  for(unsigned b=0;b<count;++b){native_block::run(native);require(!std::memcmp(&native,&states[b],sizeof(Cpu)),"CPU/history/cycle mismatch");native.r[15].sd[0]+=18;}
   require(!std::memcmp(g_ram,expected.data(),kRamSize),"full RAM/PCM mismatch");
-  if(h0||h1||h2||h3){++nonzero;std::memcpy(g_ram,before.data(),kRamSize);auto zero=initial;for(unsigned r:{10u,13u,14u,16u})zero.r[r].sd[0]=0;require(at1_native_music::decode_adx_stereo_block(zero),"zero control declined");if(std::memcmp(g_ram+left,expected.data()+left,64)||std::memcmp(g_ram+right,expected.data()+right,64))++changed;}
+  if(h0||h1||h2||h3){++nonzero;std::memcpy(g_ram,before.data(),kRamSize);auto zero=initial;for(unsigned r:{10u,13u,14u,16u})zero.r[r].sd[0]=0;native_block::run(zero);if(std::memcmp(g_ram+left,expected.data()+left,64)||std::memcmp(g_ram+right,expected.data()+right,64))++changed;}
   ++tracks;blocks+=count;
  }
  require(std::cin.eof(),"invalid record");require(tracks>0,"no tracks");

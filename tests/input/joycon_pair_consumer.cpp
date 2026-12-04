@@ -136,7 +136,7 @@ int main(){
     // Nintendo prompt. Singles/unknown devices still refuse guessed symbols.
     auto *window=SDL_CreateWindow("NO GAME Joy-Con prompts",0,0,640,448,0);assert(window);
     g_desktop.bind(window);g_desktop.set_focus(true);
-    #include "joycon-desktop-sink.inc"
+    at1_host_input::connect_desktop(g_desktop, g_keys, g_input_dispatcher);
     SDL_Event key{};key.type=SDL_KEYDOWN;key.key.windowID=SDL_GetWindowID(window);key.key.keysym.scancode=SDL_SCANCODE_RETURN;
     const auto before=ip::snapshot().device;
     g_desktop.handle(key,true,false,ps2::frames_run());assert(ip::snapshot().device==before);

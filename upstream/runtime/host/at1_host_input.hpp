@@ -1,6 +1,8 @@
 #pragma once
 // Ar tonelico semantic actions and prompts use keymap's single PC profile.
 #include "desktop_input.hpp"
+#include "input_dispatcher.hpp"
+#include "ps2/system.hpp"
 #include "at1_input_prompts.hpp"
 #include "at1_input_lifecycle.hpp"
 #include <algorithm>
@@ -8,6 +10,24 @@
 
 namespace at1_host_input {
 namespace prompts=ps2::at1_input_prompts;
+inline void connect_desktop(desktop_input::State &desktop, const keymap::Config &keys,
+                            InputDispatcher &dispatcher) {
+    desktop_input::pointer_bridge().set_event_sink([&dispatcher](const desktop_input::PointerDispatch &command) {
+        dispatcher.pointer(command, SDL_GetTicks());
+    });
+    desktop.set_event_sink([&keys, &dispatcher](int input, bool down) {
+        const auto environment = desktop_input::pointer_bridge().environment();
+        auto &keyboard = desktop_input::keyboard_navigation();
+        const auto ticks = SDL_GetTicks();
+        dispatcher.set_menu_navigation(keys, keyboard.active(ps2::frames_run(), environment), ticks);
+        if (input == SDL_SCANCODE_ESCAPE) {
+            if (down && !ps2::native_input_replaying() && !keyboard.request_settings_finish(environment))
+                dispatcher.cancel_game_menu(ticks);
+            return;
+        }
+        dispatcher.desktop(keys, input, down, ticks);
+    }, [&dispatcher] { dispatcher.revoke(Source::pointer, 0); });
+}
 // Change only the requested bindings. Preserve all unrelated lines, including
 // bindings edited externally while the game is running.
 inline std::string edited_file_text(const std::string &text,const keymap::Config &effective,
@@ -88,12 +108,10 @@ inline prompts::Device family(SDL_GameControllerType t,bool labels=true) {
     case SDL_CONTROLLER_TYPE_XBOX360:case SDL_CONTROLLER_TYPE_XBOXONE:return prompts::Device::xbox;
     case SDL_CONTROLLER_TYPE_PS3:case SDL_CONTROLLER_TYPE_PS4:case SDL_CONTROLLER_TYPE_PS5:return prompts::Device::playstation;
     case SDL_CONTROLLER_TYPE_NINTENDO_SWITCH_PRO:
-#if SDL_VERSION_ATLEAST(2, 24, 0)
     // SDL combines both Joy-Cons through the Switch driver's button-label
     // remapper. Singles deliberately retain fallback: rotated/vertical modes
     // have different printed controls and are not interchangeable with a pair.
     case SDL_CONTROLLER_TYPE_NINTENDO_SWITCH_JOYCON_PAIR:
-#endif
         return labels?prompts::Device::nintendo_labels:prompts::Device::nintendo_position;
     default:return prompts::Device::unknown_pad;
     }
@@ -102,9 +120,9 @@ using SelectGate = ::at1::input::SelectGate;
 using PortGate = ::at1::input::PortGate;
 // Only called under the authenticated, render-acknowledged menu lease. Keep
 // held inputs and original game repeat timing; do not inject OS repeat pulses.
-inline std::uint16_t menu_keyboard_buttons(const keymap::Config &config,const desktop_input::Snapshot &state) {
-    const auto down=[&](int action){return desktop_input::action_down(config,state,action);};
-    auto buttons=desktop_input::buttons(config,state);
+inline std::uint16_t menu_keyboard_buttons(const desktop_input::ActionSnapshot &actions) {
+    const auto down=[&](int action){return actions.down.test(action);};
+    auto buttons=desktop_input::project_source_pad(actions);
     buttons&=~std::uint16_t((1u<<4)|(1u<<5)|(1u<<6)|(1u<<7));
     const int x=int(down(keymap::DpadRight)||down(keymap::LeftRight))-int(down(keymap::DpadLeft)||down(keymap::LeftLeft));
     const int y=int(down(keymap::DpadDown)||down(keymap::LeftDown))-int(down(keymap::DpadUp)||down(keymap::LeftUp));

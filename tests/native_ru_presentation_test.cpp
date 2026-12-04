@@ -33,7 +33,7 @@ void load_elf(const Bytes &elf){check(supports_elf(elf),"exact ELF required");
 Bytes lowered(std::u32string_view input){Bytes out;for(auto ch:input){if(ch==U'\u2028'){out.insert(out.end(),{'C','R'});continue;}auto pair=translated_glyph_cp932(ch);check(pair!=0,"test scalar mapping");out.insert(out.end(),{std::uint8_t(pair>>8),std::uint8_t(pair)});}out.push_back(0);return out;}
 Slot prepare(const Bytes &b){std::memset(g_ram+S,0,480);st16(S,1);st16(S+28,100);
     st16(T+22,352);st16(T+24,352);st16(T+28,32);st16(T+174,100);st16(T+176,100);st8(T+30,13);
-    Target target;target.version=3;target.replacement=b;auto plan=plan_layout(target,T);
+    Target target;target.replacement=b;auto plan=plan_layout(target,T);
     plan.pointer=STR;plan.generation=1;slots[0]=plan;std::copy(plan.layout.begin(),plan.layout.end(),g_ram+STR);st32(T,STR);st8(T+30,255);
     Cpu c{};c.r[28].sd[0]=0xa7ea70;c.r[4].sd[0]=T;invoke(c,0x132af0);
     check(ld16(T+48)>0&&ld16(T+170)>0,"actual native measure");return plan;}

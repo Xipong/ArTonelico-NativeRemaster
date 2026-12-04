@@ -9,7 +9,7 @@
 #include "ps2/cpu.hpp"
 #include "bozo/native/compiled_libraries.h"
 #include "cri_adxi_descriptor.hpp"
-#include "../native_cri_real_cue_handoff.hpp"
+#include <array>
 #include <fstream>
 #include <iterator>
 #include "ps2/mmi.hpp"
@@ -107,11 +107,18 @@ void invoke(){auto c=cpu();set32(c.r[4],T);pump(c,0);assert(c.pc==0xdeadbeef&&c.
 void setup(){serialized=responses=dmas=caches=0;st8(T,1);st8(T+2,1);st32(T+12,Buf);st32(T+16,2112);st32(T+20,Ack);st32(T+24,Destination);st32(T+28,2176);st32(T+32,0x123400);st32(T+36,0x55);st32(0x8e84ac,1);st8(Record,1);st32(Record+32,Handle);st8(Record+80,1);st8(Record+82,2);st8(Record+83,2);st32(Record+64,unsigned(-15));st32(Record+68,15);auto c=cpu();set32(c.r[4],T);set32(c.r[5],0x3b7ab0);set32(c.r[6],0);registration(c,0);assert(ld32(T+40)==0x3b7ab0&&ld32(T+44)==0);}
 }
 
+inline int integer_mix(int value) {
+    for (int gain : {32767, 32766, 32766}) {
+        const auto product=std::int64_t(value)*gain;
+        value=int(product>=0 ? product/32768 : -((-product+32767)/32768));
+    }
+    return value;
+}
+
 int main(int argc,char**argv){using namespace ps2;using namespace gen;
  assert(argc==4||argc==5);
  const std::string_view mode=argc==5?argv[4]:"";
  assert(mode.empty()||mode=="--drop-dma"||mode=="--skip-publication"||mode=="--zero-history"||
-        mode=="--native-session-handoff"||mode=="--native-session-swap"||
         mode=="--shared-host-cues"||mode=="--shared-host-wrong-pause");
  const bool shared_host=mode=="--shared-host-cues"||mode=="--shared-host-wrong-pause";
  drop_dma=mode=="--drop-dma";const bool skip_publication=mode=="--skip-publication";
@@ -134,28 +141,6 @@ int main(int argc,char**argv){using namespace ps2;using namespace gen;
  for(unsigned f=0;f<256;++f)for(unsigned ch=0;ch<2;++ch)assert(std::int16_t(ld16(bases[ch]+job*512+2*f))==reference[2*(job*256+f)+ch]);
  st32(D+148,288);st32(D+144,256);st32(D+4,3);st32(D+8,J);st32(D+140,1);assert(ld32(J+12)==3);auto c=cpu();set32(c.r[4],QT);if(skip_publication)c.pc=c.r[31].w[0];else publish(c,0);assert(c.pc==0xdeadbeef&&c.r[29].w[0]==0x1f00000);assert(ld32(QT+52)==(job+1)*256&&ld32(QT+48)==(job+1)*288);assert(ld32(D+4)==0&&ld32(D+140)==0&&ld32(J+12)==0);}
  assert(ld32(compressed+12)==0&&ld32(compressed+16)==4096);for(auto q:sources)assert(ld32(q+12)==4096&&ld32(q+16)==12288);
- if(mode=="--native-session-handoff"||mode=="--native-session-swap") {
-  constexpr unsigned handoff_desc=0x64200;
-  cue_handoff::ReadyPair ready{};
-  cue_handoff::QueueOwner owner{{bases[0],bases[1]},1};
-  for(unsigned ch=0;ch<2;++ch) {
-   acquire(sources[ch],1,4096,handoff_desc+8*ch);
-   ready[ch]={ld32(handoff_desc+8*ch),ld32(handoff_desc+8*ch+4)};
-  }
-  if(mode=="--native-session-swap") {
-   std::swap(ready[0],ready[1]);
-   std::swap(owner.addresses[0],owner.addresses[1]);
-  }
-  // No original worker, bridge, or IOP host is constructed in this branch.
-  cue_handoff::qualify([&]{return descriptor(image);},ram,ready,owner,reference,[&]{
-   for(unsigned ch=0;ch<2;++ch) {
-    commit(sources[ch],0,handoff_desc+8*ch);
-    assert(ld32(sources[ch]+12)==0&&ld32(sources[ch]+16)==16384);
-   }
-  });
-  std::cout<<"2048 stereo frames decoded by original ADX code -> one native CRI Session; exact PCM, pause/stop/reset/reopen\n";
-  return 0;
- }
  bozo::libs::Libraries services(ram.data(),ram.size());services.printOutput=false;bozo::native::irx::CompiledLibraries native(services,0x120000);host=&native;std::uint64_t clock=123456;services.setEeCycle(clock);native.advanceTo(clock);native.addImage(descriptor(image));assert(native.startImage("cri_adxi.irx;1")>=0);
  rpc_words=[&](unsigned method,std::initializer_list<unsigned> words,unsigned replies){std::array<unsigned,4> bytes{};unsigned off=0;for(auto w:words)bytes[off++]=w;bozo::libs::Guest guest(reinterpret_cast<std::uint8_t*>(bytes.data()),16);services.sif.servers.at(0x90000200)(services,guest,{method,0,off*4,0,replies*4});return bytes;};
  auto rpc=[&](unsigned m,std::initializer_list<unsigned>w,unsigned n=0){return rpc_words(m,w,n)[0];};
@@ -242,7 +227,7 @@ int main(int argc,char**argv){using namespace ps2;using namespace gen;
   // reference contiguously while pause/drain/service continues.
   std::vector<std::int16_t> heard_right,expected_right;
   for(std::size_t f=0;f<captured.size()/2;++f)heard_right.push_back(captured[2*f+1]);
-  for(std::size_t f=0;f<reference.size()/2;++f)expected_right.push_back(cue_handoff::integer_mix(reference[2*f+1]));
+  for(std::size_t f=0;f<reference.size()/2;++f)expected_right.push_back(integer_mix(reference[2*f+1]));
   const auto right_match=std::search(heard_right.begin(),heard_right.end(),expected_right.begin(),expected_right.end());
   assert(right_match!=heard_right.end());
   assert(std::all_of(heard_right.begin(),right_match,[](auto sample){return sample==0;}));
@@ -257,7 +242,7 @@ int main(int argc,char**argv){using namespace ps2;using namespace gen;
   bool heard_left=false;
   for(std::size_t f=0;f<captured.size()/2;++f) {
    assert(captured[2*f+1]==0);
-   heard_left|=captured[2*f]==cue_handoff::integer_mix(12000);
+   heard_left|=captured[2*f]==integer_mix(12000);
   }
   assert(heard_left);
   command({{1,selected,0,0}});
@@ -290,7 +275,7 @@ int main(int argc,char**argv){using namespace ps2;using namespace gen;
  bridge_phase=true;T=0x11000;Buf=0x30000;Ack=Buf+2112;Destination=BridgeDestination;st8(T+2,1);invoke();assert(bridge_serialized==2&&ld32(Buf)==0);invoke();assert(bridge_serialized==2);
  unsigned returned_ticks=0;while(ld32(Ack+60)!=4&&returned_ticks++<128){clock+=6144u*128u;services.setEeCycle(clock);native.advanceTo(clock);}assert(ld32(Ack+60)==4);st8(T+2,0);invoke();assert(bridge_responses==2);
  for(unsigned ch=0;ch<2;++ch){auto c=cpu();set32(c.r[4],locals[ch]);set32(c.r[5],0);set32(c.r[6],4096);set32(c.r[7],0x64000);call(c,0x3bb368,0);assert(ld32(0x64000)==buffers[ch]&&ld32(0x64004)==4096);auto r=cpu();set32(r.r[4],locals[ch]);set32(r.r[5],0);set32(r.r[6],0x64000);call(r,0x3bb690,0);}
- std::vector<std::int16_t> expected;for(auto sample:reference)expected.push_back(cue_handoff::integer_mix(sample));
+ std::vector<std::int16_t> expected;for(auto sample:reference)expected.push_back(integer_mix(sample));
  assert(std::any_of(expected.begin(),expected.end(),[](auto v){return v!=0;}));
  auto matched=std::search(captured.begin(),captured.end(),expected.begin(),expected.end());assert(matched!=captured.end()&&((matched-captured.begin())%2)==0);
  assert(std::all_of(captured.begin(),matched,[](auto v){return v==0;}));assert(std::all_of(matched+expected.size(),captured.end(),[](auto v){return v==0;}));

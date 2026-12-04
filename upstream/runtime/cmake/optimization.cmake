@@ -1,4 +1,4 @@
-# Player optimization only. Translators and external SDL/native HAL archives keep
+# Player optimization only. Translators and external SDL/native Vulkan archives keep
 # their own build configuration. Never change floating-point or CPU ISA policy.
 include_guard(GLOBAL)
 
@@ -20,9 +20,6 @@ endif()
 if(NOT AT1_LTO STREQUAL "off" OR AT1_PGO_GENERATE OR AT1_PGO_USE)
     if(NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang")
         message(FATAL_ERROR "Player ThinLTO/PGO requires Clang and its matching LLVM tools")
-    endif()
-    if(PS2_RUNTIME_LIB)
-        message(FATAL_ERROR "Player ThinLTO/PGO requires the source-bound runtime, not PS2_RUNTIME_LIB")
     endif()
 endif()
 

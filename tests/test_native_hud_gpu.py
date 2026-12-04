@@ -19,12 +19,12 @@ def build_cpu_hud(source_root, binary, headers=None):
     runtime = source_root / 'upstream/runtime/runtime'
     gpu = runtime / 'src/render/gpu'
     includes = [headers or source_root / 'native', gpu, runtime / 'src', runtime / 'include',
-                runtime.parent / 'engine/include', source_root / 'native/hal/include']
+                runtime.parent / 'engine/include', source_root / 'upstream/runtime/engine/vulkan/include']
     compiler = shlex.split(os.environ.get('CXX', 'g++'))
     macros = subprocess.check_output([*compiler, '-dM', '-E', '-x', 'c++', '-'], input=b'')
     # GCC's ASan globals table otherwise retains unused Vulkan entry points.
     sanitizer_flags = ['--param=asan-globals=0'] if b'__GNUC__' in macros and b'__clang__' not in macros else []
-    command = [*compiler, '-std=c++20', '-DPS2_GPU', *sanitizer_flags,
+    command = [*compiler, '-std=c++20', *sanitizer_flags,
                '-O0', '-ffp-contract=off', '-ffunction-sections', '-fdata-sections',
                '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-no-pie',
                '-pthread', '-Wl,--gc-sections,-z,start-stop-gc',
@@ -44,11 +44,10 @@ def test_production_hud_admission_and_materials(tmp_path):
     assert result.returncode == 0, result.stdout + result.stderr
     assert 'NATIVE_HUD_GPU PASS' in result.stdout
     print(result.stdout.strip())
-    if retail_rpk := os.environ.get('AT1_BATTLE_RPK'):
-        elf = Path(os.environ.get('AT1_ELF', source_root / 'game-data/boot.elf'))
+    if game_data := os.environ.get('AT1_INSTALLED_TEST_DATA'):
         loose = tmp_path / 'loose-battle'
         exported = subprocess.run([sys.executable, str(source_root/'tools/export_loose_resources.py'),
-            '--elf', str(elf), '--rpk', retail_rpk, '--output', str(loose)],
+            '--game-data', game_data, '--output', str(loose)],
             text=True, capture_output=True, timeout=60)
         assert exported.returncode == 0, exported.stdout + exported.stderr
         retail = subprocess.run([str(binary),'retail-battle-formats',str(loose)], env=env,

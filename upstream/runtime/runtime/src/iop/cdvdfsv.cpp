@@ -79,7 +79,7 @@ void read_to_ee(const Job &job) {
     };
     if (auto data=await_disc_read(job)) publish(0,data.get(),bytes);
     else if (bytes)
-        disc::read_native_bytes(std::uint64_t{job.a} * disc::kSector, bytes, publish);
+        disc::read_sectors(job.a, job.b, publish);
 }
 
 void schedule_read(const Job &job) {

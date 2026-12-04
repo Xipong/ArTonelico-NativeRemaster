@@ -38,6 +38,7 @@ def test_hypnos_disk_quad_source(tmp_path, offscreen):
         pytest.skip('requires the pinned Linux Vulkan SDK for Vulkan readback')
     sys.path.insert(0, str(ROOT / 'tools'))
     import artonelico_resources as ar
+    from install_rpk_assets import ARCHIVE_BYTES
     from asset_registry import fp_tables
     from at1_tim2 import inspect_tim2
     from compare_battle_typography import decode_linear_indexed
@@ -50,14 +51,14 @@ def test_hypnos_disk_quad_source(tmp_path, offscreen):
     image = validate_elf(elf, profile)
     assert struct.unpack_from('<3I', elf, image.offset(0x4374A8, 12)) == (253, 0x636301, 0x94DA90)
     assert image.cstring(0x94DA90, 64) == b'res/TIM/effect/disk_5.tm2\0'
-    rpk = data / 'assets/RPK.BIN'
-    roots = ar.read_elf_index(elf, rpk.stat().st_size)
+    pack_path = data / 'assets/rpk/fpack/effect.fp'
+    roots = ar.read_elf_index(elf, ARCHIVE_BYTES)
     ordinal, pack, _, _, members = next(row for row in fp_tables(elf, roots, profile)
                                         if row[1].name == 'fpack/effect.fp')
     disk = members[9]
     assert ordinal == 2490 and disk.name == 'res/TIM/effect/disk_5.tm2.lzr'
-    with rpk.open('rb') as f:
-        f.seek(pack.offset + disk.offset)
+    with pack_path.open('rb') as f:
+        f.seek(disk.offset)
         tim = ar.decompress_lzr(f.read(disk.size), maximum_size=1 << 20)
     assert sha256(tim).hexdigest() == 'a5c59b65c6b9998223c6e07b623f8a7e1e7095d8b720049cacdc95fcc12c0759'
     pic, = inspect_tim2(tim)['pictures']
@@ -223,7 +224,7 @@ int main(int argc,char **argv){
     if offscreen:
         assert sdk_path
         sdk = Path(sdk_path)
-        library = (sdk / 'lib/libat1_vulkan_hal.so').resolve(strict=True)
+        library = (sdk / 'lib/libat1_vulkan.so').resolve(strict=True)
         env.update(XDG_RUNTIME_DIR=str(tmp_path), XDG_CACHE_HOME=str(tmp_path / 'cache'))
         extra = ['-DAT1_QUAD_VULKAN', '-I', sdk / 'include', '-I', ROOT / 'tests',
                  *(ENGINE / f for f in ('vulkan_effect.cpp', 'scene_renderer.cpp', 'vulkan_scene.cpp', 'material_pipeline.cpp', 'texture_resource_manager.cpp', 'hse_geometry.cpp')),

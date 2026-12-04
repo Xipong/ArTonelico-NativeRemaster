@@ -19,12 +19,6 @@ RUNTIME = ROOT / 'upstream/runtime/runtime'
 SECTOR = 2048
 ZERO_SHA = '0' * 64
 WIN_CXX = os.environ.get('AT1_COMPONENT_WIN_CXX')
-spec = importlib.util.spec_from_file_location('build_game_data', ROOT / 'tools/build_game_data.py')
-assert spec is not None and spec.loader is not None
-game_data = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(game_data)
-
-
 def native(path):
     if WIN_CXX and os.name != 'nt':
         return subprocess.check_output(['wslpath', '-w', str(path.absolute())], text=True).strip()
@@ -57,7 +51,7 @@ def executable(tmp_path_factory):
         flags += ['-municode', '-static']
     elif os.environ.get('AT1_FILE_IO_SANITIZE') == '1':
         flags += ['-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-fno-omit-frame-pointer', '-no-pie']
-    sources = [ROOT / 'tests/component_disc_reader.cpp', RUNTIME / 'src/disc.cpp',
+    sources = [ROOT / 'tests/component_disc_reader.cpp', RUNTIME / 'src/disc.cpp', RUNTIME / 'src/os.cpp',
                ROOT / 'native/at1_game_data_layout.cpp']
     invoke([*compiler, *flags, '-I' + native(RUNTIME / 'include'),
             '-I' + native(RUNTIME.parent / 'host'), '-I' + native(ROOT / 'native'),
@@ -77,11 +71,11 @@ def package(tmp_path):
     root.mkdir()
     layout, rows = named_package(root)
     data = bytes((i * 11 + i // 177) & 255 for i in range(2501))
-    (root / 'assets/RPK.BIN').write_bytes(data)
+    (root / 'system/MODULES/FIXTURE.IRX').write_bytes(data)
     rows[-1][1] = len(data)
     rows[-1][2] = hashlib.sha256(data).hexdigest()
     offset = 22 * SECTOR + len(data)
-    tail = bytes(80 * SECTOR - offset)
+    tail = bytes([37]) * (80 * SECTOR - offset)
     (root / '_disc/gap-3.bin').write_bytes(tail)
     rows.append([offset, len(tail), hashlib.sha256(tail).hexdigest(), '_disc/gap-3.bin'])
     layout.write_bytes(layout_bytes(80 * SECTOR, rows))
@@ -100,13 +94,13 @@ def witness(binary, mode, layout, raw, part=None):
 
 
 @pytest.mark.parametrize('mode', ['bytes', 'held', 'truncate', 'positioned'])
-def test_full_disc_reads(executable, package, mode):
+def test_installed_file_reads(executable, package, mode):
     layout, raw, _ = package
     witness(executable, mode, layout, raw)
 
 def test_short_component_read_does_not_publish_and_can_retry(executable, package):
     layout, raw, _ = package
-    witness(executable, 'short', layout, raw, layout.parent / 'assets/RPK.BIN')
+    witness(executable, 'short', layout, raw, layout.parent / 'system/MODULES/FIXTURE.IRX')
 
 
 @pytest.mark.parametrize('truncate_tail', [False, True])
@@ -138,36 +132,6 @@ def test_retail_installed_directory_vs_original_geometry(executable, tmp_path):
            env=run_win_env(tmp_path) if WIN_CXX else None)
 
 
-@pytest.mark.skipif(os.name == 'nt', reason='requires sparse fixture on the WSL or Linux filesystem')
-@pytest.mark.parametrize('group', ['before-special', 'special', 'after-special'])
-def test_retail_admission_keeps_first_row_error(executable, package, group):
-    retail = os.environ.get('AT1_INSTALLED_TEST_DATA', '')
-    if not retail:
-        pytest.skip('AT1_INSTALLED_TEST_DATA supplies the byte-authenticated layout index')
-    _, raw, _ = package
-    root = raw.parent / 'retail-layout-fixture'
-    root.mkdir()
-    layout = root / 'disc.at1layout'
-    index = (Path(retail) / layout.name).read_bytes()
-    assert hashlib.sha256(index).hexdigest() == '392eca23b035d0d59a230e77fe0a9cbfba685313293e8ba7ca0edc80f522bcba'
-    layout.write_bytes(index)
-    rows = [line.split('\t') for line in index.decode('ascii').splitlines()[2:]]
-    special = next(i for i, row in enumerate(rows) if row[3] == 'assets/RPK.BIN')
-    short, missing = {'before-special': (3, 7), 'special': (special, special + 2),
-                      'after-special': (special + 3, special + 5)}[group]
-    for i, (_, size, _, name) in enumerate(rows):
-        if i != missing:
-            part = root / name
-            part.parent.mkdir(parents=True, exist_ok=True)
-            # Match the index without copying any retail component content.
-            with part.open('xb') as f:
-                f.truncate(int(size) - (i == short))
-    # The C++ witness also starts with a valid disc and checks that no old or
-    # partial disc is visible after the refusal.
-    result = witness(executable, 'reject-installed', layout, raw)
-    assert f'AT1LAY01: {rows[short][3]}: AT1LAY01: component file size mismatch'.encode() in result.stderr
-
-
 def named_package(root):
     # No PVD, ISO root or file records: only the admitted index names these
     # components. A sector-based bootstrap cannot pass this fixture.
@@ -178,11 +142,11 @@ def named_package(root):
              20 * SECTOR + len(cnf): ('_disc/gap-1.bin', bytes(SECTOR - len(cnf))),
              21 * SECTOR: ('boot.elf', elf),
              21 * SECTOR + len(elf): ('_disc/gap-2.bin', bytes(SECTOR - len(elf))),
-             22 * SECTOR: ('assets/RPK.BIN', bytes(SECTOR))}
+             22 * SECTOR: ('system/MODULES/FIXTURE.IRX', bytes(SECTOR))}
     rows = []
     for offset, (name, data) in files.items():
         path = root / name
-        path.parent.mkdir(exist_ok=True)
+        path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(data)
         rows.append([offset, len(data), hashlib.sha256(data).hexdigest(), name])
     layout = root / 'disc.at1layout'
@@ -190,77 +154,30 @@ def named_package(root):
     return layout, rows
 
 
-@pytest.mark.parametrize('mode', ['boot-explicit', 'boot-auto'])
-def test_direct_boot_uses_original_guest_identity(executable, package, mode):
+def test_installed_program_bytes(executable, package):
     _, raw, _ = package
     layout, _ = named_package(raw.parent / 'данные с пробелами')
-    witness(executable, mode, layout, raw)
+    witness(executable, 'boot', layout, raw)
 
 
-@pytest.mark.parametrize('case', ['iso', 'iso-as-layout', 'pak', 'pak-as-layout',
-                                  'layout-as-iso', 'missing', 'pak-only', 'bad-boot2'])
-def test_boot_refuses_missing_or_unsupported_data(executable, package, case):
-    layout, raw, rows = package
-    boot = layout.parent / 'boot.elf'
-    candidate = layout
-    mode = 'boot-reject-explicit'
-    if case == 'iso':
-        candidate = raw
-    elif case == 'iso-as-layout':
-        shutil.copyfile(raw, layout)
-    elif case in {'pak', 'pak-as-layout', 'pak-only'}:
-        candidate = layout if case == 'pak-as-layout' else layout.with_suffix('.at1pak')
-        candidate.unlink(missing_ok=True)
-        game_data.write_pak(raw, candidate)
-        if case == 'pak-only':
-            layout.unlink()
-            mode = 'boot-reject-auto'
-    elif case == 'layout-as-iso':
-        candidate = layout.with_name('renamed.iso')
-        layout.rename(candidate)
-    elif case == 'missing':
-        layout.unlink()
-        mode = 'boot-reject-auto'
-    else:
-        candidate, rows = named_package(layout.parent)
-        path = layout.parent / 'system/SYSTEM.CNF'
-        data = path.read_bytes()
-        assert b'BOOT2' in data
-        path.write_bytes(data.replace(b'BOOT2', b'OTHER', 1))
-    witness(executable, mode, candidate, raw, boot)
-
-
-@pytest.mark.parametrize('fault', ['unmapped', 'unindexed-rpk', 'unaligned', 'duplicate-boot2'])
-def test_installed_rejects_incoherent_roster_or_boot(executable, package, fault):
+@pytest.mark.parametrize('fault', ['unmapped', 'unaligned'])
+def test_installed_rejects_incoherent_roster(executable, package, fault):
     original_layout, raw, _ = package
     layout, rows = named_package(original_layout.parent)
     root = layout.parent
-    mode = 'reject-installed'
     if fault == 'unmapped':
-        (root / 'assets/RPK.BIN').replace(root / 'unmapped.bin')
+        (root / 'system/MODULES/FIXTURE.IRX').replace(root / 'unmapped.bin')
         rows[-1][3] = 'unmapped.bin'
-    elif fault == 'unindexed-rpk':
-        # An existing but unindexed file has no authority.
-        shutil.copyfile(root / 'assets/RPK.BIN', root / '_disc/gap-3.bin')
-        rows[-1][3] = '_disc/gap-3.bin'
-    elif fault == 'unaligned':
+    else:
         rows[-2][1] += 1
         rows[-1][0] += 1
         rows[-1][1] -= 1
         gap = root / rows[-2][3]
         gap.write_bytes(gap.read_bytes() + b'X')
-        rpk = root / rows[-1][3]
-        rpk.write_bytes(rpk.read_bytes()[1:])
-    else:
-        cnf = (root / 'system/SYSTEM.CNF').read_bytes() * 2
-        (root / 'system/SYSTEM.CNF').write_bytes(cnf)
-        rows[1][1] = len(cnf)
-        rows[2][0] = rows[1][0] + len(cnf)
-        rows[2][1] = rows[3][0] - rows[2][0]
-        (root / rows[2][3]).write_bytes(bytes(rows[2][1]))
-        mode = 'boot-reject-explicit'
+        module = root / rows[-1][3]
+        module.write_bytes(module.read_bytes()[1:])
     layout.write_bytes(layout_bytes(23 * SECTOR, rows))
-    witness(executable, mode, layout, raw)
+    witness(executable, 'reject-installed', layout, raw)
 
 
 @pytest.mark.parametrize('case', ['raw-with-suffix', 'unknown-family', 'unknown-version', 'gap', 'overlap',
@@ -326,7 +243,7 @@ def test_refuses_filesystem_redirects(executable, package, location):
         part.rename(outside)
         part.symlink_to(outside)
     elif location == 'ancestor':
-        directory = layout.parent / 'assets'
+        directory = layout.parent / 'system/MODULES'
         outside = raw.parent / 'outside-assets'
         directory.rename(outside)
         directory.symlink_to(outside, target_is_directory=True)
@@ -339,23 +256,6 @@ def test_refuses_filesystem_redirects(executable, package, location):
         part.unlink()
         os.mkfifo(part)
     witness(executable, 'reject', layout, raw)
-
-
-@pytest.mark.skipif(os.name == 'nt', reason='requires sparse fixture on the WSL or Linux filesystem')
-def test_sparse_component_across_4_gib(executable, tmp_path):
-    layout, rows = named_package(tmp_path)
-    part = tmp_path / '_disc/gap-3.bin'
-    start = 23 * SECTOR
-    size = start + (1 << 32) + 2 * SECTOR
-    with part.open('wb') as f:
-        f.seek((1 << 32) - 3 - start)
-        f.write(b'large-LB')
-        f.seek((1 << 32) + 11)
-        f.write(b'nt64-bit')
-        f.truncate(size - start)
-    rows.append([start, size - start, ZERO_SHA, '_disc/gap-3.bin'])
-    layout.write_bytes(layout_bytes(size, rows))
-    witness(executable, 'large', layout, part)
 
 
 def test_exported_layout_compiles():

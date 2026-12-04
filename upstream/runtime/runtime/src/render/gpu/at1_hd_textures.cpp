@@ -2,7 +2,7 @@
 #include "at1_dds.hpp"
 #include "at1_dds_file.hpp"
 #include "at1_resource_selection.hpp"
-#include "at1_model_sha256.hpp"
+#include "at1_sha256.hpp"
 #include <fstream>
 #include "replacement_stream.hpp"
 #include "pcsx2_replacement_key.hpp"
@@ -87,7 +87,7 @@ ArtProfile read_art_profile(const OverrideSource &source,const Image &image) {
     require(magic=="AT1STYLE1" && key==source.key && width==image.width && height==image.height && format==image.format,
             "texture style identity/geometry mismatch");
     require(digest.size()==64 && std::all_of(digest.begin(),digest.end(),[](char c){return (c>='0'&&c<='9')||(c>='a'&&c<='f');}),"invalid texture style digest");
-    const auto hash=at1::model_resource::detail::sha256({reinterpret_cast<const std::uint8_t*>(image.blocks.data()),image.blocks.size()*4});
+    const auto hash=at1::identity::sha256({reinterpret_cast<const std::uint8_t*>(image.blocks.data()),image.blocks.size()*4});
     constexpr char hex[]="0123456789abcdef";
     for (unsigned i=0;i<hash.size();++i)
         require(digest[i*2]==hex[hash[i]>>4] && digest[i*2+1]==hex[hash[i]&15],"texture style payload mismatch");

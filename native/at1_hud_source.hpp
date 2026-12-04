@@ -16,14 +16,13 @@
 
 namespace at1::hud_source {
 inline constexpr unsigned capacity=256;
-enum class Family : std::uint32_t { party=1, encounter=2, burst=3, dialogue_advance=4, portrait_left=5, portrait_right=6, encounter_retired=7, party_burst_fill=8, party_card=9, party_bar=10, party_burst_frame=11, dialogue_actor_tip=12, pointer_group=13, source_sprite=14 };
+enum class Family : std::uint32_t { party=1, encounter=2, burst=3, dialogue_advance=4, portrait_left=5, portrait_right=6, encounter_retired=7, party_burst_fill=8, party_card=9, party_bar=10, party_burst_frame=11, dialogue_actor_tip=12, pointer_group=13 };
 constexpr bool scene_party(Family f) {
     return f==Family::party_burst_fill || f==Family::party_burst_frame || f==Family::party_card || f==Family::party_bar;
 }
 constexpr bool scene_party_card(Family f) {return f==Family::party_card || f==Family::party_bar;}
 constexpr bool scene_dialogue_tip(Family f) {return f==Family::dialogue_actor_tip;}
 constexpr bool exact_scene_sprite(Family f) {return scene_party(f) || scene_dialogue_tip(f);}
-constexpr bool source_material(Family f) {return f==Family::source_sprite;}
 inline constexpr unsigned party_capacity=160;
 constexpr bool portrait_family(Family f) noexcept {
     return f==Family::portrait_left || f==Family::portrait_right;
@@ -54,7 +53,6 @@ struct Vertex {
     ui_coordinates::DisplayMetrics display{};
     PortraitTicket portrait{};
     std::uint64_t scene_invocation{};
-    TextureSource texture{};
 };
 inline std::atomic_bool enabled{false};
 using FrameProvider=std::uint64_t(*)();
@@ -123,16 +121,12 @@ inline bool valid(const TextureSource &source) noexcept {
        source.palette.order>ps2::scene_source::PaletteSource::Order::index8))return false;
     return true;
 }
-inline bool family_valid(Family f){return unsigned(f)>=1 && unsigned(f)<=unsigned(Family::source_sprite);}
+inline bool family_valid(Family f){return unsigned(f)>=1 && unsigned(f)<=unsigned(Family::pointer_group);}
 inline bool valid(const Vertex &v){
     if(!v.owner || !v.frame || !v.epoch || !family_valid(v.family) ||
-       (!scene_dialogue_tip(v.family) && !ui_coordinates::valid(v.display)) ||
-       (v.texture && !valid(v.texture)))return false;
+       (!scene_dialogue_tip(v.family) && !ui_coordinates::valid(v.display)))return false;
     if(scene_dialogue_tip(v.family))
         return v.scene_invocation && !v.reserved && v.portrait==PortraitTicket{} && v.original==v.actual;
-    if(v.family==Family::source_sprite)
-        return valid(v.texture) && !v.scene_invocation && !v.reserved &&
-            v.portrait==PortraitTicket{} && v.original==v.actual;
     if(v.family==Family::pointer_group)
         return v.scene_invocation && v.reserved<presented_geometry::parts_capacity &&
             v.portrait==PortraitTicket{} && v.original==v.actual;
@@ -151,7 +145,7 @@ inline bool same_owner(const Vertex &a,const Vertex &b){
     return a.owner==b.owner && a.family==b.family && a.frame==b.frame && a.epoch==b.epoch && a.display==b.display;
 }
 inline bool same_sprite(const Vertex &a,const Vertex &b){
-    return same_owner(a,b) && a.texture==b.texture && a.reserved==b.reserved &&
+    return same_owner(a,b) && a.reserved==b.reserved &&
         a.scene_invocation==b.scene_invocation && a.portrait==b.portrait;
 }
 inline void reset(){
@@ -179,27 +173,22 @@ inline thread_local const Pair *active_portrait=nullptr;
 inline thread_local const Pair *active_scene_party=nullptr;
 inline thread_local const Pair *active_dialogue_tip=nullptr;
 inline thread_local const Pair *active_pointer=nullptr;
-// Every authenticated source sprite, including owners that stay in the
-// original target, lends its immutable material to the scene recorder.
-inline thread_local const Pair *active_source=nullptr;
 class Scope {
     const Pair *previous_;
     const Pair *previous_portrait_;
     const Pair *previous_scene_party_;
     const Pair *previous_dialogue_tip_;
     const Pair *previous_pointer_;
-    const Pair *previous_source_;
 public:
-    explicit Scope(const Pair *p):previous_(active),previous_portrait_(active_portrait),previous_scene_party_(active_scene_party),previous_dialogue_tip_(active_dialogue_tip),previous_pointer_(active_pointer),previous_source_(active_source){
+    explicit Scope(const Pair *p):previous_(active),previous_portrait_(active_portrait),previous_scene_party_(active_scene_party),previous_dialogue_tip_(active_dialogue_tip),previous_pointer_(active_pointer){
         if(p&&!current(*p))p=nullptr;
-        active_source=p;
         active_portrait=p&&portrait_family(p->first.family)?p:nullptr;
         active_scene_party=p&&scene_party(p->first.family)?p:nullptr;
         active_dialogue_tip=p&&scene_dialogue_tip(p->first.family)?p:nullptr;
         active_pointer=p&&p->first.family==Family::pointer_group?p:nullptr;
-        active=p&&!active_portrait&&!active_scene_party&&!active_dialogue_tip&&!active_pointer&&p->first.family!=Family::party&&p->first.family!=Family::encounter_retired&&!source_material(p->first.family)?p:nullptr;
+        active=p&&!active_portrait&&!active_scene_party&&!active_dialogue_tip&&!active_pointer&&p->first.family!=Family::party&&p->first.family!=Family::encounter_retired?p:nullptr;
     }
-    ~Scope(){active=previous_;active_portrait=previous_portrait_;active_scene_party=previous_scene_party_;active_dialogue_tip=previous_dialogue_tip_;active_pointer=previous_pointer_;active_source=previous_source_;}
+    ~Scope(){active=previous_;active_portrait=previous_portrait_;active_scene_party=previous_scene_party_;active_dialogue_tip=previous_dialogue_tip_;active_pointer=previous_pointer_;}
 };
 } // namespace at1::hud_source
 

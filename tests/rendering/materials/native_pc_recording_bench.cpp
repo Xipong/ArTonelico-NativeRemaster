@@ -61,12 +61,12 @@ int recording_benchmark(int argc,char **argv) {
     const auto output=::at1::vulkan_scene::HeldSceneTarget::retain({0x504342,width,height},0x504342,
         staging->color,staging->depth,0xffffffu);
     need(bool(output),"benchmark retained target");
-    auto preparation=at1HalBeginEncoding(g_device);
+    auto preparation=at1VkBeginEncoding(g_device);
     need(frame.prepare_pair(next,preparation),"benchmark source pair preparation");
     submit(preparation);fence();
     const auto verify=[&] {
         for(unsigned quarter=1;quarter<=3;++quarter) {
-            const auto encoder=at1HalBeginEncoding(g_device);
+            const auto encoder=at1VkBeginEncoding(g_device);
             need(frame.record_sample(next,{quarter,4},encoder,*output),"benchmark oracle sample");
             oracle(read(encoder,output->color(),output->depth()),expected,PSMCT32,
                 "benchmark independent sampled color and depth",3,float(quarter)*2);
@@ -74,7 +74,7 @@ int recording_benchmark(int argc,char **argv) {
     };
     verify();
     const auto record=[&](unsigned index,bool timed) {
-        const auto encoder=at1HalBeginEncoding(g_device);
+        const auto encoder=at1VkBeginEncoding(g_device);
         const unsigned quarter=1+index%3;
         const auto cpu_begin=thread_cpu_ns();
         const auto begin=std::chrono::steady_clock::now();

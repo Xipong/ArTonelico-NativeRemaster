@@ -42,7 +42,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--baseline', required=True, help='baseline Git revision')
     parser.add_argument('--candidate', default='HEAD', help='candidate Git revision')
-    parser.add_argument('--sdk', required=True, type=Path, help='matching Linux HAL SDK')
+    parser.add_argument('--sdk', required=True, type=Path, help='matching Linux Vulkan SDK')
     parser.add_argument('--out', required=True, type=Path, help='new isolated output directory outside Git')
     parser.add_argument('--cxx', default='g++')
     parser.add_argument('--vulkan-icd', default=os.environ.get('VK_ICD_FILENAMES'))
@@ -58,13 +58,13 @@ def main():
     if revisions[0] == revisions[1]:
         parser.error('baseline and candidate must differ')
     sdk = args.sdk.resolve(strict=True)
-    library = (sdk / 'lib/libat1_vulkan_hal.so').resolve(strict=True)
+    library = (sdk / 'lib/libat1_vulkan.so').resolve(strict=True)
     out = args.out.resolve()
     if out.is_relative_to(ROOT):
         parser.error('--out must be outside the source checkout')
     out.mkdir(parents=True, exist_ok=False)
     env = {k: v for k, v in os.environ.items() if not k.startswith(('PS2_', 'AT1_', 'VK_'))}
-    env.update(CXX=args.cxx, AT1_LINUX_VULKAN_ROOT=str(sdk), PS2_GPU_BACKEND='vulkan',
+    env.update(CXX=args.cxx, AT1_LINUX_VULKAN_ROOT=str(sdk),
                PS2_TILE_THREAD='0', PS2_RENDER_PERCENT='100')
     if args.vulkan_icd:
         env['VK_ICD_FILENAMES'] = args.vulkan_icd
@@ -80,7 +80,7 @@ def main():
     harness_hash = digest(b''.join(str(p.relative_to(harness)).encode() + b'\0' + p.read_bytes()
                                    for p in harness_files))
     report = dict(revisions=revisions, harness_sha256=harness_hash,
-                  hal_sha256=digest(library.read_bytes()), software_requested=args.software_vulkan,
+                  vulkan_sha256=digest(library.read_bytes()), software_requested=args.software_vulkan,
                   metric='milliseconds per World workload iteration; host wall time, not GPU timestamps',
                   warmup_batches=args.warmup, timed_batches=args.samples, iterations_per_batch=4,
                   compiler=subprocess.check_output([args.cxx, '--version'], text=True),

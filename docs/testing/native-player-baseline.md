@@ -142,7 +142,7 @@ physical display timing from the separate uninstrumented run.
   первый аргумент.
 - `submission-index` и `wait-for-submission` связывают отправку с ожиданием
   того же fence по индексу `a` и поколению очереди `b`. `acquire` и
-  `present` показывают границы вызова HAL. Событие показа Windows берите из ETW.
+  `present` показывают границы вызова Vulkan. Событие показа Windows берите из ETW.
 - `[native-programs]` измеряет создание конечного набора Vulkan-программ до первого кадра. Материалы кадров используют готовые программы.
   Поля `a` и `b` содержат ключ и путь геометрии. Для разделения работы
   приложения и драйвера используйте CPU stacks из отдельной записи WPR.
@@ -164,8 +164,8 @@ image readback, or synthetic replay alone is not an accepted gameplay run.
 
 ### Захват Vulkan на AMD
 
-Для отдельного захвата RGP установите `AT1_HAL_GPU_PROFILE=1` до запуска
-Windows PLAYER. HAL запишет выбранные GPU, backend и драйвер в
+Для отдельного захвата RGP установите `AT1_VK_GPU_PROFILE=1` до запуска
+Windows PLAYER. Vulkan запишет выбранные GPU, backend и драйвер в
 `[at1-gpu-profile]`. Он включает Vulkan debug labels и имена графических
 объектов для отладчика. Режим не
 включает validation, timestamps или readback.
@@ -205,7 +205,7 @@ A stable fingerprint is a repeated evaluated state even when Present runs
 quickly. A changed fingerprint is evidence about renderer inputs; offscreen
 changes do not prove distinct displayed pixels. The tool reports unknown
 fingerprints and incomplete GPU coverage explicitly. Overflowed or truncated
-journals are refused. `AT1_HAL_QUEUE_TIMING=1` supplies GPU timestamps in a
+journals are refused. `AT1_VK_QUEUE_TIMING=1` supplies GPU timestamps in a
 separate run, joined by ordinary submission index.
 
 `compare_frame_timing.py --source-acks` remains useful for EE/source handoff
@@ -235,8 +235,8 @@ It does not prove motion between source timestamps or physical scanout. See
 
 ## Component and diagnostic routes
 
-Use the pinned game HAL SDK (`AT1_LINUX_VULKAN_ROOT`, SDK layout
-`include/at1/hal.h`, `lib/libat1_vulkan_hal.so`) and intended
+Use the pinned game Vulkan SDK (`AT1_LINUX_VULKAN_ROOT`, SDK layout
+`include/at1/vulkan.h`, `lib/libat1_vulkan.so`) and intended
 Vulkan ICD. Offscreen tests are source/pixel/lifetime evidence, not
 Windows display acceptance. Preserve assertions and report skipped private
 inputs separately.
@@ -284,7 +284,7 @@ The trace records EE World lease waits of 50 microseconds or longer.
 
 Join both fields to attribute an oldest-fence wait to the earlier submission's
 source frame. Include preceding source frames in the trace range. Measure frame
-pacing in a separate replay with tracing disabled. `AT1_HAL_QUEUE_TIMING=1`
+pacing in a separate replay with tracing disabled. `AT1_VK_QUEUE_TIMING=1`
 measures the whole GPU queue. The window title displays a sampled GPU-time
 estimate. Set `AT1_VULKAN_CPU_TRACE_FRAMES` to collect CPU timings, including the time
 spent by the submit worker.
@@ -306,7 +306,7 @@ queue submission and Present without reconstructing scene pairs.
 | `source_objects` | World records admitted at publication or enumerated by visual recording, before draw elimination |
 | `visible_objects` | World source records surviving renderer admission and coarse culling, including conservatively admitted records |
 | `direct_draw_calls` | Direct calls for the scene, including World, Screen, authored effects and native surface passes |
-| `indirect_api_calls` | HAL draw-indirect calls |
+| `indirect_api_calls` | Vulkan draw-indirect calls |
 | `indirect_backend_calls` | Backend indirect calls, including fixed-range calls on devices without count support |
 | `indirect_candidates` | World candidates evaluated by GPU visibility |
 | `indirect_draws` | GPU-generated indirect draws with nonempty arguments after compaction and instancing |

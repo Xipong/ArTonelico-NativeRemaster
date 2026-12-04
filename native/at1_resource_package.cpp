@@ -76,16 +76,8 @@ std::string name(std::span<const std::uint8_t> b, std::size_t p) {
 }
 }
 std::string package_sha256(std::span<const std::uint8_t> bytes) { return hex(sha256(bytes)); }
-bool Package::load(std::span<const std::uint8_t> b, std::string &error,
-                   const PackageBinding &binding) {
-    return load_impl(b,error,binding,nullptr);
-}
-bool Package::load_owned(std::vector<std::uint8_t> b, std::string &error,
-                         const PackageBinding &binding) {
-    return load_impl(b,error,binding,&b);
-}
-bool Package::load_impl(std::span<const std::uint8_t> b, std::string &error,
-                        const PackageBinding &binding, std::vector<std::uint8_t> *owned) {
+bool Package::load(std::vector<std::uint8_t> bytes, std::string &error, const PackageBinding &binding) {
+    const std::span<const std::uint8_t> b(bytes);
     bytes_.clear(); assets_.clear(); name_index_.clear(); digest_.clear(); catalog_.reset(); error.clear();
     try {
         constexpr std::uint32_t header_bytes=128, row_bytes=224, sector_bytes=2048;
@@ -159,8 +151,7 @@ bool Package::load_impl(std::span<const std::uint8_t> b, std::string &error,
             parsed.push_back(std::move(a));
         }
         if (end!=b.size()) throw std::runtime_error("AT1RES payload end");
-        if (owned) bytes_=std::move(*owned);
-        else bytes_.assign(b.begin(),b.end());
+        bytes_=std::move(bytes);
         assets_=std::move(parsed);
         name_index_.resize(count); std::iota(name_index_.begin(),name_index_.end(),0u);
         std::sort(name_index_.begin(),name_index_.end(),[&](auto a,auto c){

@@ -32,40 +32,12 @@ def authored_prefix(coefficients):
  return struct.pack('<6hI',*history,*coefficients,2048)+data+struct.pack('<4096h',*decode_prefix(data,history,coefficients))
 
 class RealOutput(unittest.TestCase):
- @unittest.skipUnless(shutil.which(os.environ.get('CXX','g++')),'C++20 compiler unavailable')
- def test_handoff_uses_real_session_api(self):
-  with tempfile.TemporaryDirectory() as folder:
-   source=Path(folder)/'signature.cpp'
-   source.write_text(r"""
-#include "native_cri_real_cue_handoff.hpp"
-void verify(bozo::native::irx::Image image, std::span<std::uint8_t> ram,
-            std::span<const std::int16_t> reference) {
-    cue_handoff::ReadyPair ready{};
-    cue_handoff::QueueOwner owner{};
-    cue_handoff::qualify([&]{return image;},ram,ready,owner,reference,[]{});
-}
-""")
-   subprocess.run([os.environ.get('CXX','g++'),'-std=c++20','-Wall','-Wextra','-Werror','-fsyntax-only',
-                   '-I'+str(ROOT/'tests'),'-I'+str(ROOT/'upstream/runtime/runtime/src/iop'),
-                   '-I'+str(ROOT/'third_party/bozo_native_irx/include'),str(source)],
-                  check=True,timeout=30)
- @unittest.skipUnless(shutil.which(os.environ.get('CXX','g++')),'C++20 compiler unavailable')
- def test_ready_pair_transfer_refusal_and_reset(self):
-  with tempfile.TemporaryDirectory() as folder:
-   binary=Path(folder)/'ready-pair'
-   subprocess.run([os.environ.get('CXX','g++'),'-std=c++20','-Wall','-Wextra','-Werror',
-                   '-fsanitize=undefined','-fno-sanitize-recover=all',
-                   '-I'+str(ROOT/'upstream/runtime/runtime/src/iop'),
-                   '-I'+str(ROOT/'third_party/bozo_native_irx/include'),
-                   str(ROOT/'tests/audio/native_cri_ready_pair_cpu.cpp'),'-o',str(binary)],
-                  check=True,timeout=30)
-   subprocess.run([str(binary)],check=True,timeout=10)
  def test_real_output(self):
-  if not os.environ.get('AT1_DISC_PAK'):self.skipTest('private retail source disc required')
-  self.check_output(with_disc=True)
+  if not os.environ.get('AT1_INSTALLED_TEST_DATA'):self.skipTest('installed retail soundtrack required')
+  self.check_output(with_retail_track=True)
  def test_authored_adx_with_real_aot_and_irx(self):
-  self.check_output(with_disc=False)
- def check_output(self, with_disc):
+  self.check_output(with_retail_track=False)
+ def check_output(self, with_retail_track):
   if not all(os.environ.get(k) for k in ('AT1_GENERATED','AT1_ELF','AT1_MODULES_FP')):
    self.skipTest('private generated source, ELF and IRX pack required')
   self.assertEqual(hashlib.sha256(Path(os.environ['AT1_ELF']).read_bytes()).hexdigest(),'2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15')
@@ -86,40 +58,32 @@ void verify(bozo::native::irx::Image image, std::span<std::uint8_t> ram,
    source=(Path(os.environ['AT1_GENERATED'])/'unit_00AE.cpp').read_text()
    import re
    cases=[(int(e),a) for e,a in re.findall(r'case (\d+)u: goto L_([0-9A-F]+);',source) if 0x3bae28<=int(a,16)<0x3bbb20 or 0x3ba220<=int(a,16)<0x3bace0]
-   self.assertEqual(cases,[(196, '003BA220'), (197, '003BA244'), (198, '003BA254'), (199, '003BA25C'), (200, '003BA278'), (201, '003BA2B0'), (202, '003BA330'), (203, '003BA348'), (204, '003BA35C'), (205, '003BA364'), (206, '003BA378'), (207, '003BA3E8'), (208, '003BA400'), (209, '003BA408'), (210, '003BA418'), (211, '003BA42C'), (212, '003BA434'), (213, '003BA448'), (214, '003BA4C8'), (215, '003BA504'), (216, '003BA518'), (217, '003BA544'), (218, '003BA558'), (219, '003BA578'), (220, '003BA708'), (221, '003BA718'), (222, '003BA73C'), (223, '003BA74C'), (224, '003BA768'), (225, '003BA82C'), (226, '003BA86C'), (227, '003BA8D0'), (228, '003BA8E8'), (229, '003BA90C'), (230, '003BA91C'), (231, '003BA938'), (232, '003BAA54'), (233, '003BAAD4'), (234, '003BAB00'), (235, '003BAB18'), (236, '003BAB44'), (237, '003BAB58'), (238, '003BAB60'), (239, '003BAB80'), (240, '003BABDC'), (241, '003BAC54'), (242, '003BAC78'), (243, '003BAC80'), (244, '003BAC88'), (245, '003BACA8'), (246, '003BACC0'), (262, '003BAE28'), (263, '003BAE4C'), (264, '003BAE5C'), (265, '003BAE64'), (266, '003BAE80'), (267, '003BAEB8'), (268, '003BAF50'), (269, '003BAF68'), (270, '003BAF7C'), (271, '003BAF84'), (272, '003BAF98'), (273, '003BB008'), (274, '003BB020'), (275, '003BB034'), (276, '003BB03C'), (277, '003BB044'), (278, '003BB058'), (279, '003BB09C'), (280, '003BB0B0'), (281, '003BB0D4'), (282, '003BB0E4'), (283, '003BB100'), (284, '003BB160'), (285, '003BB174'), (286, '003BB17C'), (287, '003BB190'), (288, '003BB1F8'), (289, '003BB240'), (290, '003BB268'), (291, '003BB284'), (292, '003BB290'), (293, '003BB298'), (294, '003BB2B0'), (295, '003BB2F4'), (296, '003BB320'), (297, '003BB338'), (298, '003BB368'), (299, '003BB394'), (300, '003BB3A8'), (301, '003BB3C8'), (302, '003BB3F8'), (303, '003BB420'), (304, '003BB448'), (305, '003BB4D4'), (306, '003BB518'), (307, '003BB53C'), (308, '003BB54C'), (309, '003BB568'), (310, '003BB5EC'), (311, '003BB660'), (312, '003BB690'), (313, '003BB6B4'), (314, '003BB6C4'), (315, '003BB6E0'), (316, '003BB7BC'), (317, '003BB800'), (318, '003BB82C'), (319, '003BB840'), (320, '003BB848'), (321, '003BB868'), (322, '003BB8AC'), (323, '003BB8D8'), (324, '003BB930'), (325, '003BB94C'), (326, '003BB958'), (327, '003BB960'), (328, '003BB978'), (329, '003BB9BC'), (330, '003BB9D8'), (331, '003BBA08'), (332, '003BBA1C'), (333, '003BBA24'), (334, '003BBA2C'), (335, '003BBA40'), (336, '003BBA84'), (337, '003BBA98'), (338, '003BBAC0')])
    (tmp/'queue-dispatch.inc').write_text('\n'.join(f'case {e}:goto L_{a};' for e,a in cases))
    from test_adx_original_coefficients import original_coefficients
    coefficients=original_coefficients(Path(os.environ['AT1_GENERATED']),Path(os.environ['AT1_ELF']));self.assertEqual(coefficients,(7400,-3342))
-   if with_disc:
-    from test_native_adx_real_disc import subdirectory
-    from extract_native_audio_modules import PakReader,root_files,ISO_BYTES,ISO_SHA256
-    reader=PakReader(Path(os.environ['AT1_DISC_PAK']));chosen=None
-    try:
-     self.assertEqual((reader.logical_bytes,reader.source_sha256),(ISO_BYTES,ISO_SHA256));files=root_files(reader);base,size,isdir=subdirectory(reader,subdirectory(reader,files['SOUND'])['STREAM'])['STREAM.AFS'];self.assertFalse(isdir);self.assertEqual(reader.read(base,8),b'AFS\0'+struct.pack('<I',121))
-     for member,(offset,length) in enumerate(struct.iter_unpack('<II',reader.read(base+8,121*8))):
-      self.assertLessEqual(offset+length,size);h=reader.read(base+offset,40);history=list(struct.unpack('>hhhh',h[24:32]))
+   if with_retail_track:
+    from retail_tracks import retail_tracks
+    chosen=None
+    for member, track in enumerate(retail_tracks(os.environ['AT1_INSTALLED_TEST_DATA'])):
+     with track.open('rb') as stream:
+      length=track.stat().st_size;h=stream.read(40);history=list(struct.unpack('>hhhh',h[24:32]))
       if not any(history):continue
       self.assertEqual(h[4:8],bytes([3,18,4,2]));self.assertEqual(h[18:20],b'\x04\0');self.assertEqual(int.from_bytes(h[8:12],'big'),48000);self.assertEqual(int.from_bytes(h[16:18],'big'),500)
-      n=int.from_bytes(h[2:4],'big')+4;self.assertGreaterEqual(int.from_bytes(h[12:16],'big'),2048);self.assertLessEqual(n+2304,length);data=reader.read(base+offset+n,2304);interleaved=decode_prefix(data,history,coefficients)
+      n=int.from_bytes(h[2:4],'big')+4;self.assertGreaterEqual(int.from_bytes(h[12:16],'big'),2048);self.assertLessEqual(n+2304,length);stream.seek(n);data=stream.read(2304);interleaved=decode_prefix(data,history,coefficients)
       if not any(interleaved[:2]) or not any(interleaved[-2:]) or interleaved[::2]==interleaved[1::2]:continue
       chosen=member;payload=struct.pack('<6hI',*history,*coefficients,int.from_bytes(h[12:16],'big'))+data+struct.pack('<4096h',*interleaved);break
-    finally:reader.close()
     self.assertIsNotNone(chosen);(tmp/'prefix.private').write_bytes(payload);print('real member',chosen,'nonzero history, 2048 frames')
    else:
     (tmp/'prefix.private').write_bytes(authored_prefix(coefficients))
    private=tmp/'private';prep.prepare(Path(os.environ['AT1_MODULES_FP']),private)
    vendor=ROOT/'third_party/bozo_native_irx';sources=[vendor/'runtime'/p for p in ['native/compiled_libraries.cpp','native/host_services.cpp','audio/libsd.cpp','audio/mixer.cpp','audio/port_stream.cpp']]
    runtime=ROOT/'upstream/runtime/runtime/src/iop'
-   sources += [runtime/'native_cri_session.cpp']
    exe=tmp/'proof';cmd=[os.environ.get('CXX','g++'),'-std=c++20','-O0','-fsanitize=undefined','-fno-sanitize-recover=all','-I'+str(tmp),'-I'+str(private),'-I'+str(vendor/'include'),'-I'+str(runtime),'-I'+str(ROOT/'upstream/runtime/runtime/include'),*map(str,sources),str(private/'cri_adxi_iop.cpp'),str(ROOT/'tests/audio/native_music_real_output_cpu.cpp'),'-o',str(exe)]
    subprocess.run(cmd,check=True,timeout=180);subprocess.run([str(exe),str(private/'cri_adxi.bin'),os.environ['AT1_ELF'],str(tmp/'prefix.private')],check=True,timeout=30)
-   handoff=[str(exe),str(private/'cri_adxi.bin'),os.environ['AT1_ELF'],str(tmp/'prefix.private')]
-   subprocess.run(handoff+['--native-session-handoff'],check=True,timeout=30)
-   subprocess.run(handoff+['--shared-host-cues'],check=True,timeout=30)
-   misrouted=subprocess.run(handoff+['--shared-host-wrong-pause'],capture_output=True,text=True,timeout=30)
+   playback=[str(exe),str(private/'cri_adxi.bin'),os.environ['AT1_ELF'],str(tmp/'prefix.private')]
+   subprocess.run(playback+['--shared-host-cues'],check=True,timeout=30)
+   misrouted=subprocess.run(playback+['--shared-host-wrong-pause'],capture_output=True,text=True,timeout=30)
    self.assertNotEqual(misrouted.returncode,0);self.assertIn('==paused_bytes',misrouted.stderr)
-   swapped=subprocess.run(handoff+['--native-session-swap'],capture_output=True,text=True,timeout=30)
-   self.assertNotEqual(swapped.returncode,0);self.assertIn('matched!=captured.end()',swapped.stderr)
    wrong=subprocess.run([str(exe),str(private/'cri_adxi.bin'),os.environ['AT1_ELF'],str(tmp/'prefix.private'),'--drop-dma'],capture_output=True,text=True,timeout=30);self.assertNotEqual(wrong.returncode,0);self.assertIn('ld32(Ack+60)==2',wrong.stderr)
    skipped=subprocess.run([str(exe),str(private/'cri_adxi.bin'),os.environ['AT1_ELF'],str(tmp/'prefix.private'),'--skip-publication'],capture_output=True,text=True,timeout=30);self.assertNotEqual(skipped.returncode,0);self.assertIn('QT+52',skipped.stderr)
    zero=subprocess.run([str(exe),str(private/'cri_adxi.bin'),os.environ['AT1_ELF'],str(tmp/'prefix.private'),'--zero-history'],capture_output=True,text=True,timeout=30);self.assertNotEqual(zero.returncode,0);self.assertIn('reference',zero.stderr)

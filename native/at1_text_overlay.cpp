@@ -66,10 +66,6 @@ Hash unhex(const char *s) {
     Hash h{};for(int i=0;i<32;++i){auto v=[](char c){return c<='9'?c-'0':c-'a'+10;};h[i]=std::uint8_t(v(s[2*i])*16+v(s[2*i+1]));}return h;
 }
 void require(bool yes,const char *s){if(!yes)throw std::runtime_error(s);}
-Bytes read_source(const SourceReader &source,std::uint64_t offset,std::size_t size) {
-    require(source.read && offset<=source.size && size<=source.size-offset,"source slice bound");
-    Bytes bytes(size);require(source.read(offset,bytes),"source input read failed");return bytes;
-}
 Bytes read_file(const std::filesystem::path &p,std::size_t bound) {
     std::ifstream f;
 #ifdef _WIN32
@@ -91,27 +87,28 @@ struct Reader {
     std::uint32_t u32(){auto v=word(b,p);p+=4;return v;}
     Hash sha(){auto v=view(32);Hash h;std::copy(v.begin(),v.end(),h.begin());return h;}
 };
-constexpr unsigned kLegacyTargets=4096,kMaxV4Targets=1u<<15,kMaxEvents=2805;
+constexpr unsigned kMaxTargets=1u<<15,kMaxEvents=2805;
 constexpr std::uint16_t kNoTarget=std::numeric_limits<std::uint16_t>::max();
 // These are host indices in EventSource, never guest descriptor fields.
-static_assert(kMaxV4Targets<=kNoTarget);
+static_assert(kMaxTargets<=kNoTarget);
 struct Record {std::uint32_t offset,length;std::array<std::uint32_t,5> h;std::uint16_t target=kNoTarget;};
 struct Choice {std::uint32_t group,option,offset,length;std::uint16_t target=kNoTarget;};
 struct EventSource {
     Bytes evd;
-    Hash digest{};
     std::vector<Record> records;
     std::array<std::uint32_t,2> vm{};
     std::vector<Choice> choices;
     std::vector<std::uint32_t> choice_counts;
     std::vector<std::uint16_t> choice_targets; // translated labels in package publication order
 };
+using at1_story_controls::Grammar;
 struct Target {
-    std::uint32_t event{},ordinal{},offset{},source_length{},blob_offset{};unsigned version=2;
+    std::uint32_t event{},ordinal{},offset{},source_length{},blob_offset{};
+    Grammar grammar = Grammar::dialogue;
     std::span<const std::uint8_t> original; // checked slice of the owning event (caller-owned during synchronous V4 layout)
     Bytes replacement;
     ChoiceLiteral literal;
-    bool virtual_ascii{}; // additive V2 domain; no reinterpretation of original pairs
+    bool virtual_ascii{}; // text contains glyphs from the translation atlas
     bool is_choice() const {return (ordinal&0x80000000u)!=0;}
     unsigned group() const {return (ordinal>>16)&0x7fffu;}
     unsigned option() const {return ordinal&0xffffu;}
@@ -150,17 +147,17 @@ bool equal_owned(ram_revision::Proof &proof,std::uint32_t p,std::span<const std:
     return span(p,b.size()) && proof.check(p,b.size(),[&]{return equal_guest(p,b);});
 }
 constexpr auto &kKinsoku=::at1::text_flow::stock_closing_pairs;
-auto story_alternate(std::span<const std::uint8_t> b,std::size_t p,unsigned version) {
+auto story_alternate(std::span<const std::uint8_t> b,std::size_t p,Grammar grammar) {
     using at1_story_controls::AlternateFontToken;
-    if(version!=3||b[p]!='#')return AlternateFontToken{};
+    if(grammar!=Grammar::dialogue||b[p]!='#')return AlternateFontToken{};
     auto token=at1_story_controls::parse_alternate_font(b,p);
     if(!token)return AlternateFontToken{};
     const std::string_view raw(reinterpret_cast<const char*>(token.raw.data()),token.raw.size());
     return raw=="#1MULE_TEIWAZ_ARTONELICO"||raw=="#1MISYA_FEHU_EOLIA_ARTONELICO"?token:AlternateFontToken{};
 }
-std::size_t control(std::span<const std::uint8_t> b,std::size_t p,unsigned version=2) {
-    if(auto token=story_alternate(b,p,version))return token.raw.size();
-    auto token=at1_story_controls::parse(b,p,version);
+std::size_t control(std::span<const std::uint8_t> b,std::size_t p,Grammar grammar=Grammar::dialogue) {
+    if(auto token=story_alternate(b,p,grammar))return token.raw.size();
+    auto token=at1_story_controls::parse(b,p,grammar);
     require(bool(token),"unsupported geometry/control before measurement");return token.consumed;
 }
 constexpr std::uint32_t scaled_fixed(std::uint32_t units, unsigned scale) {
@@ -174,7 +171,7 @@ bool ordinary_run(std::span<const std::uint8_t> bytes) {
     for(std::size_t i=0;i<bytes.size();i+=2)if(!ordinary_pair(bytes[i],bytes[i+1]))return false;
     return true;
 }
-unsigned preflight(const Bytes &b,unsigned columns,unsigned version=2,unsigned d=352) {
+unsigned preflight(const Bytes &b,unsigned columns,Grammar grammar=Grammar::dialogue,unsigned d=352) {
     require(columns>0&&columns<=255,"native columns bound");
     require(!b.empty()&&b.back()==0&&std::find(b.begin(),b.end()-1,0)==b.end()-1,"target NUL contract");
     unsigned glyphs=0,line=0,col=0,scale=100;
@@ -188,12 +185,12 @@ unsigned preflight(const Bytes &b,unsigned columns,unsigned version=2,unsigned d
         if(b[i]>=128){
             require(i+2<b.size()&&ordinary_pair(b[i],b[i+1]),"ordinary native pair");
             i+=2;ordinary(i);
-        }else if(auto alternate=story_alternate(b,i,version)){
+        }else if(auto alternate=story_alternate(b,i,grammar)){
             const auto metrics=at1_story_controls::measure_alternate_font(alternate,100,d);
             require(metrics.has_value(),"inline Hymmnos preflight geometry");
             col+=metrics->columns;i+=alternate.raw.size();
         }else{
-            auto token=at1_story_controls::parse(b,i,version);require(bool(token),"unsupported geometry/control before measurement");
+            auto token=at1_story_controls::parse(b,i,grammar);require(bool(token),"unsupported geometry/control before measurement");
             using Kind=at1_story_controls::Kind;
             if(token.kind==Kind::newline){++line;col=0;}
             else if(token.kind==Kind::image){require(d>0,"native image D bound");col+=scaled_fixed(token.width_fixed,scale)/d;} // no immediate wrap
@@ -205,14 +202,14 @@ unsigned preflight(const Bytes &b,unsigned columns,unsigned version=2,unsigned d
     }
     return line;
 }
-std::vector<Bytes> tokens(std::span<const std::uint8_t> b,bool target,unsigned version=2) {
+std::vector<Bytes> tokens(std::span<const std::uint8_t> b,bool target,Grammar grammar=Grammar::dialogue) {
     std::vector<Bytes> out;
     for(std::size_t i=0;i+1<b.size();){
         if(b[i]>=128){require(i+2<b.size(),"source pair bound");i+=2;continue;}
         if(!target && b[i]!='#'){auto at=i;while(i+1<b.size()&&b[i]<128&&b[i]!='#')++i;
             Bytes run(b.begin()+at,b.begin()+i);
-            for(std::size_t j=0;j<run.size();){auto n=control(run,j,version);out.emplace_back(run.begin()+j,run.begin()+j+n);j+=n;}
-        }else{auto n=control(b,i,version);out.emplace_back(b.begin()+i,b.begin()+i+n);i+=n;}
+            for(std::size_t j=0;j<run.size();){auto n=control(run,j,grammar);out.emplace_back(run.begin()+j,run.begin()+j+n);j+=n;}
+        }else{auto n=control(b,i,grammar);out.emplace_back(b.begin()+i,b.begin()+i+n);i+=n;}
     }
     return out;
 }
@@ -221,31 +218,11 @@ void validate_controls(const std::vector<Bytes> &src,const std::vector<Bytes> &d
     for(auto &v:dst){if(j<src.size() && v==src[j])++j;else require(v==Bytes{'C','R'},"protected source controls changed");}
     require(j==src.size(),"protected source controls missing");
 }
-// Index offsets and sizes come from the independently verified retail ELF.
-void validate_rpk_event(std::uint32_t event,const EventSource &t,std::span<const std::uint8_t> elf,const SourceReader &rpk) {
-    const std::string name="Event/"+std::to_string(event)+".evd";
-    if (rpk.named) {
-        Bytes actual;
-        if (rpk.named(name, 1u << 20, &actual)) {
-            require(actual.size()==t.evd.size(),"RPK event size drift");
-            require(actual==t.evd,"actual RPK EVD source drift");
-            return;
-        }
-    }
-    // Contiguous RPK and sector-only sources have no authenticated named member.
-    std::size_t matched=0;
-    for(unsigned i=0;i<kMaxEvents;++i){
-        const std::size_t at=0x2e7d88+i*12;
-        const auto ptr=word(elf,at);
-        require(ptr>=0x100000&&ptr-0xff000<elf.size(),"ELF index pointer bound");
-        const std::size_t off=ptr-0xff000;
-        if(name.size()+1>elf.size()-off||std::memcmp(elf.data()+off,name.c_str(),name.size()+1))continue;
-        require(!matched,"duplicate source event index");matched=at;
-    }
-    require(matched,"event number absent from ELF index");
-    require(word(elf,matched+8)==t.evd.size(),"RPK event size drift");
-    auto actual=read_source(rpk,std::uint64_t(word(elf,matched+4))*2048,t.evd.size());
-    require(actual==t.evd,"actual RPK EVD source drift");
+void validate_event_file(std::uint32_t event, const EventSource &source, const EventFileReader &read_event) {
+    const auto bytes = read_event("Event/" + std::to_string(event) + ".evd", 1u << 20);
+    require(bool(bytes), "installed event file missing");
+    require(bytes->size() == source.evd.size(), "RPK event size drift");
+    require(*bytes == source.evd, "actual RPK EVD source drift");
 }
 // One exact membership table for the authenticated FontList. A campaign can
 // contain tens of thousands of targets; rescanning all 2279 original pairs for
@@ -262,15 +239,15 @@ struct FontIndex {
 };
 void validate_target(Target &c,const FontIndex &font) {
     c.virtual_ascii=false;
-    preflight(c.replacement,13,c.version);
+    preflight(c.replacement,13,c.grammar);
     c.literal=c.is_choice()?choice_literal(c.original):ChoiceLiteral{};
     if(c.literal) {
         require(c.literal.matches(c.replacement),"protected choice literal edge/body changed");
     } else {
-        validate_controls(tokens(c.original,false,c.version),tokens(c.replacement,true,c.version));
+        validate_controls(tokens(c.original,false,c.grammar),tokens(c.replacement,true,c.grammar));
     }
     for(std::size_t i=0;i+1<c.replacement.size();){
-        if(c.replacement[i]<128){i+=control(c.replacement,i,c.version);continue;}
+        if(c.replacement[i]<128){i+=control(c.replacement,i,c.grammar);continue;}
         std::uint16_t pair=std::uint16_t(c.replacement[i]*256+c.replacement[i+1]);
         const auto owned=glyph_index(pair);
         c.virtual_ascii=c.virtual_ascii||owned>=kRussianCount;
@@ -392,7 +369,7 @@ unsigned apply_edits(Target &target,const RecordEdits &edits,const FontIndex &fo
             } else edited.insert(edited.end(),original.begin()+start,original.begin()+at);
             ++part;
         } else {
-            at+=original[at]>=0x80?2:control(original,at,target.version);
+            at+=original[at]>=0x80?2:control(original,at,target.grammar);
             edited.insert(edited.end(),original.begin()+start,original.begin()+at);
         }
     }
@@ -450,7 +427,7 @@ Slot plan_layout(const Target &target,std::uint32_t text) {
     const auto &b=target.replacement;
     bool alternate_font=false;
     for(std::size_t i=0;i+1<b.size();){
-        if(auto token=story_alternate(b,i,target.version)){
+        if(auto token=story_alternate(b,i,target.grammar)){
             const auto metric=at1_story_controls::measure_alternate_font(token,ld16(text+174),s.d);
             require(metric.has_value(),"inline Hymmnos layout geometry");
             const auto n=std::uint32_t(token.raw.size());
@@ -470,7 +447,7 @@ Slot plan_layout(const Target &target,std::uint32_t text) {
             alternate_font=true;i+=n;continue;
         }
         if(b[i]<128){
-            auto token=at1_story_controls::parse(b,i,target.version);require(bool(token),"unsupported geometry/control before measurement");
+            auto token=at1_story_controls::parse(b,i,target.grammar);require(bool(token),"unsupported geometry/control before measurement");
             using Kind=at1_story_controls::Kind;
             if(token.kind==Kind::newline){measured.push_back({std::uint32_t(i),token.consumed,0,0,0,0,false,false,true});}
             else if(token.kind==Kind::legacy_ascii){
@@ -518,10 +495,10 @@ Slot plan_layout(const Target &target,std::uint32_t text) {
     ::at1::text_flow::Layout planned;
     const auto error=::at1::text_flow::plan(b,measured,std::uint32_t(width),planned);
     require(error==::at1::text_flow::Error::none,::at1::text_flow::message(error));
-    if(alternate_font)validate_controls(tokens(b,true,target.version),tokens(planned.bytes,true,target.version));
+    if(alternate_font)validate_controls(tokens(b,true,target.grammar),tokens(planned.bytes,true,target.grammar));
     require(std::uint64_t(planned.lines)*(max_height+s.v)<=65535,"native proportional halfword height overflow");
     s.layout=std::move(planned.bytes);s.offsets=std::move(planned.offsets);s.advances=std::move(planned.advances);
-    preflight(s.layout,255,target.version,s.d);return s;
+    preflight(s.layout,255,target.grammar,s.d);return s;
 }
 bool metric_advance(Cpu &c,std::uint32_t pc) {
     auto text=pc==0x1321d4?c.r[17].w[0]:c.r[16].w[0];
@@ -790,7 +767,7 @@ bool rasterize_russian(char32_t c,const NativeFontConfig &font,Tile &out,std::st
     if(russian_index(c)<0&&!(c==U' '&&metrics)){out.fill(0);error="not one of the 66 Russian letters";return false;}
     return rasterize_glyph(c,font,out,error,metrics,0);
 }
-bool configure(const std::filesystem::path &package,const ColdTextElf &source_elf,const SourceReader &rpk,Mode mode,
+bool configure(const std::filesystem::path &package,const ColdTextElf &source_elf,const EventFileReader &read_event,Mode mode,
                const NativeFontConfig &font,std::string &error,const std::filesystem::path &edit_path) {
     const auto elf=source_elf.bytes();
     error.clear();if(attempted){error="configure is cold-boot/process-once; hot toggle refused";return false;}attempted=true;
@@ -804,72 +781,44 @@ bool configure(const std::filesystem::path &package,const ColdTextElf &source_el
             catch(const std::exception &e) { throw std::runtime_error(std::string("editable translation: ")+e.what()); }
         }
         Reader r{bytes};auto magic=r.take(8);
-        require(std::memcmp(magic.data(),"AT1RU01\0",8)!=0,"V1 raw-mutation packages retired; recompile typed overlay as V2");
-        const bool compact=std::memcmp(magic.data(),"AT1RU04\0",8)==0;
-        const bool story_choices=compact||std::memcmp(magic.data(),"AT1RU03\0",8)==0;
-        require(story_choices||std::memcmp(magic.data(),"AT1RU02\0",8)==0,"package format");
+        require(std::memcmp(magic.data(),"AT1RU04\0",8)==0,"package format");
         require(r.sha()==unhex(kElf)&&r.sha()==unhex(kRpk)&&r.sha()==unhex(kIndex),"package retail binding drift");
         require(!elf.empty() && elf.size()<=(16u<<20),"ELF size bound");
         require(source_elf.supported(),"actual ELF hash drift");
         // Full archive provenance is checked at import/offline. Startup only
         // needs the source EVDs this package will actually translate.
-        require(rpk.read && rpk.size>0 && rpk.size<=(8ull<<30),"source size/reader bound");
         Config next;next.mode=mode;next.proportional=font.proportional;auto count=r.u32();
-        require(count<=(compact?kMaxV4Targets:kLegacyTargets),"target count bound");
+        require(count<=kMaxTargets,"target count bound");
         unsigned edited_parts=0,edited_records=0;
         constexpr std::size_t font_start = 0x545ef0, font_size = 4558;
         require(elf.size() >= font_start + font_size, "retail font source bound");
         next.font=Bytes(elf.begin()+font_start,elf.begin()+font_start+font_size);
         const FontIndex font_index(next.font);
-        if(compact){
-            // V4 factors complete original EVDs out of the per-target rows.
-            // Still authenticate each against the independently bound RPK.
-            const auto event_count=r.u32();
-            require(event_count<=kMaxEvents&&event_count<=count,"V4 event table count bound");
-            for(unsigned i=0;i<event_count;++i){
-                const auto event=r.u32(),evdlen=r.u32();const auto expected=r.sha();
-                require(event<=0x7fffffff&&evdlen>=16&&evdlen<=(1u<<20),"V4 event table field bound");
-                auto [entry,first]=next.events.try_emplace(event);
-                require(first,"duplicate V4 event table identity");
-                auto &source=entry->second;
-                source.evd=r.take(evdlen);
-                source.digest=hash(source.evd.data(),source.evd.size());
-                require(source.digest==expected,"V4 event table source hash drift");
-                parse_source(source);
-                validate_rpk_event(event,source,elf,rpk);
-            }
+        const auto event_count=r.u32();
+        require(event_count<=kMaxEvents&&event_count<=count,"V4 event table count bound");
+        for(unsigned i=0;i<event_count;++i){
+            const auto event=r.u32(),evdlen=r.u32();const auto expected=r.sha();
+            require(event<=0x7fffffff&&evdlen>=16&&evdlen<=(1u<<20),"V4 event table field bound");
+            auto [entry,first]=next.events.try_emplace(event);
+            require(first,"duplicate V4 event table identity");
+            auto &source=entry->second;
+            source.evd=r.take(evdlen);
+            require(hash(source.evd.data(),source.evd.size())==expected,"V4 event table source hash drift");
+            parse_source(source);
+            validate_event_file(event,source,read_event);
         }
         for(unsigned ti=0;ti<count;++ti){
-            // V4 changes wire storage only. It never admits V4 UI controls.
-            Target t;t.version=story_choices?3:2;t.event=r.u32();t.ordinal=r.u32();t.offset=r.u32();t.source_length=r.u32();const auto len=r.u32();
-            const auto evdlen=compact?0:r.u32();const auto evdhash=compact?Hash{}:r.sha();const auto sourcehash=r.sha();
+            Target t;t.event=r.u32();t.ordinal=r.u32();t.offset=r.u32();t.source_length=r.u32();const auto len=r.u32();
+            const auto sourcehash=r.sha();
             try {
-                require(t.event<=0x7fffffff&&evdlen<=(1u<<20)&&len>0&&len<=4096,"package field bound");
-                require(story_choices||!t.is_choice(),"choice target requires package V3");
-                const auto wire=r.view(evdlen);
+                require(t.event<=0x7fffffff&&len>0&&len<=4096,"package field bound");
                 t.replacement=r.take(len);
                 auto entry=next.events.find(t.event);
-                const bool first=entry==next.events.end();
-                if(compact){
-                    require(!first,"V4 target event absent from table");
-                }else{
-                    if(first){
-                        entry=next.events.try_emplace(t.event).first;
-                        auto &source=entry->second;
-                        source.evd.assign(wire.begin(),wire.end());
-                        source.digest=hash(wire.data(),wire.size());
-                        parse_source(source);
-                    }else{
-                        const auto &evd=entry->second.evd;
-                        // Old formats still carry the complete original in every row.
-                        require(std::equal(wire.begin(),wire.end(),evd.begin(),evd.end()),"same resource source drift");
-                    }
-                }
+                require(entry!=next.events.end(),"V4 target event absent from table");
                 auto &source=entry->second;
                 auto &slot=bind_source_span(t,source);
-                require((compact||source.digest==evdhash)&&hash(t.original.data(),t.original.size())==sourcehash,"source identity hash drift");
+                require(hash(t.original.data(),t.original.size())==sourcehash,"source identity hash drift");
                 require(slot==kNoTarget,"duplicate target identity");
-                if(first)validate_rpk_event(t.event,source,elf,rpk);
                 slot=static_cast<std::uint16_t>(ti);
                 if(t.is_choice())source.choice_targets.push_back(slot);
                 validate_target(t,font_index);
@@ -891,7 +840,7 @@ bool configure(const std::filesystem::path &package,const ColdTextElf &source_el
             }catch(const std::exception &e){throw std::runtime_error(t.id()+": "+e.what());}
         }
         require(r.p+32==bytes.size(),"package EOF/trailing bytes");
-        if(compact)for(const auto &entry:next.events){
+        for(const auto &entry:next.events){
             const auto &source=entry.second;
             require(!source.choice_targets.empty()||std::any_of(source.records.begin(),source.records.end(),
                 [](const auto &record){return record.target!=kNoTarget;}),"unreferenced V4 event table entry");
@@ -900,7 +849,7 @@ bool configure(const std::filesystem::path &package,const ColdTextElf &source_el
                                           "record absent from package: "+edits.begin()->first);
         next.virtual_ascii=std::any_of(next.targets.begin(),next.targets.end(),[](const auto &t){return t.virtual_ascii;});
         if(count&&mode==Mode::present){
-            require(!font.file.empty(),"production V2 requires an explicit private bundled TTF, not implicit Arial");
+            require(!font.file.empty(),"missing bundled font for translated text");
             const bool ascii=next.virtual_ascii;
             for(int i=0;i<(ascii?kGlyphCount:kRussianCount);++i){std::string why;
                 if(!(ascii?rasterize_translated_glyph(glyph_scalar(i),font,next.tiles[i],why,&next.metrics[i]):
@@ -916,27 +865,6 @@ bool configure(const std::filesystem::path &package,const ColdTextElf &source_el
         config=std::move(next);cold_only=count!=0;return true;
     }catch(const std::exception &e){error=e.what();return false;}
 }
-bool configure(const std::filesystem::path &p,const std::filesystem::path &e,const std::filesystem::path &r,Mode m,
-               const NativeFontConfig &font,std::string &why,const std::filesystem::path &edit_path){
-    why.clear();if(attempted){why="configure is cold-boot/process-once; hot toggle refused";return false;}
-    try{
-        auto elf=read_file(e,16u<<20);
-        auto file=std::make_shared<std::ifstream>(r,std::ios::binary|std::ios::ate);
-        require(bool(*file),"cannot open source input");auto end=file->tellg();require(end>=0,"source input size failed");
-        SourceReader reader{std::uint64_t(end),[file](std::uint64_t offset,std::span<std::uint8_t> bytes){
-            file->clear();file->seekg(std::streamoff(offset));
-            if(!*file)return false;
-            file->read(reinterpret_cast<char*>(bytes.data()),std::streamsize(bytes.size()));
-            return bool(*file);
-        }};
-        return configure(p,elf,reader,m,font,why,edit_path);
-    }catch(const std::exception &error){attempted=true;why=error.what();return false;}
-}
-bool configure(const std::filesystem::path &p, const std::filesystem::path &e,
-               const std::filesystem::path &r, Mode mode, const NativeFontConfig &font, std::string &why) {
-    return configure(p, e, r, mode, font, why, {});
-}
-bool configure(const std::filesystem::path &p,const std::filesystem::path &e,const std::filesystem::path &r,Mode m,std::string &why){return configure(p,e,r,m,NativeFontConfig{},why);}
 bool state_requires_cold_boot(){return cold_only||at1_ui_text::state_requires_cold_boot()||at1_name_text::state_requires_cold_boot();}
 bool supports_elf(std::span<const std::uint8_t> elf){return !elf.empty()&&hash(elf.data(),elf.size())==unhex(kElf);}
 // The draw adapter consumes the already-published original layout, not a
@@ -992,7 +920,7 @@ bool present_external_dialogue(Cpu &c,std::uint32_t source,std::span<const std::
        !std::equal(original.begin(),original.end(),g_ram+slot+244)){
         error="UI dialogue copy/slot/source/geometry binding refused";return false;
     }
-    Target target;target.version=origin==CopyOrigin::field_pickup?at1_story_controls::kFieldPickupGrammar:4;
+    Target target;target.grammar=origin==CopyOrigin::field_pickup?Grammar::field_pickup:Grammar::interface_text;
     target.original=original;
     target.source_length=std::uint32_t(original.size());target.replacement.assign(replacement.begin(),replacement.end());
     Bytes controls_source;
@@ -1054,7 +982,6 @@ void observe_screen(const Cpu &c,screen_source::Draw &draw) {
     hud::Vertex first{};
     first.owner=balloon_draw.slot;first.family=hud::Family::dialogue_actor_tip;
     first.frame=balloon_draw.source;first.epoch=balloon_draw.timeline;first.scene_invocation=scope.ticket.serial;
-    first.texture=draw.texture;
     first.original=first.actual=std::uint64_t(a.x)|(std::uint64_t(a.y)<<16)|(std::uint64_t(a.z)<<32);
     hud::Pair pair{first,first};
     pair.second.original=pair.second.actual=std::uint64_t(b.x)|(std::uint64_t(b.y)<<16)|(std::uint64_t(b.z)<<32);
@@ -1150,7 +1077,7 @@ bool observe(Cpu &c,std::uint32_t pc) {
            !span(c.r[29].w[0],112)||std::uint64_t(c.r[29].w[0])+144!=selection.sp||
            !equal_guest(slot+244,t.original)){++stats.refusals;return false;}
         Slot planned;
-        try{if(config.proportional)planned=plan_layout(t,slot+64);else preflight(t.replacement,ld8(slot+0x5e),t.version,ld16(slot+86));}catch(const std::exception &e){++stats.refusals;std::fprintf(stderr,"[at1-text] %s: %s\n",t.id().c_str(),e.what());return false;}
+        try{if(config.proportional)planned=plan_layout(t,slot+64);else preflight(t.replacement,ld8(slot+0x5e),t.grammar,ld16(slot+86));}catch(const std::exception &e){++stats.refusals;std::fprintf(stderr,"[at1-text] %s: %s\n",t.id().c_str(),e.what());return false;}
         if(config.heap_declined)return false;
         if(!config.guest_blob){std::string error;if(!ensure_external_text_blob(c,0x13f2e8,error)){
             ++stats.refusals;std::fprintf(stderr,"[at1-text] %s: %s\n",t.id().c_str(),error.c_str());return false;}}

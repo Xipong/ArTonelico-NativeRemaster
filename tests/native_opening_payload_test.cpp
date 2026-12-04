@@ -41,7 +41,7 @@ Bytes without_breaks(const Bytes &b){
         if(auto token=story_alternate(b,i,3)) {
             result.insert(result.end(),token.raw.begin(),token.raw.end());i+=token.raw.size();continue;
         }
-        const auto token=at1_story_controls::parse(b,i,3);check(bool(token),"layout token admission");
+        const auto token=at1_story_controls::parse(b,i);check(bool(token),"layout token admission");
         if(token.kind!=at1_story_controls::Kind::newline)result.insert(result.end(),b.begin()+i,b.begin()+i+token.consumed);
         i+=token.consumed;
     }
@@ -52,17 +52,17 @@ LayoutResult all_layouts(){
     LayoutResult result;geometry(layout_text);
     for(const auto &t:config.targets){if(t.is_choice())continue;
         try{
-            check(t.version==3,"target lost V3 version");auto s=plan_layout(t,layout_text);
+            auto s=plan_layout(t,layout_text);
             check(s.metric&&s.d==352&&s.h==368&&s.v==16,"planner geometry drift");
             check(s.layout.back()==0&&s.layout.size()<=4096&&s.offsets.size()==s.advances.size(),"layout capacity/NUL/metric vectors");
             check(without_breaks(s.layout)==without_breaks(t.replacement),"planner changed retained editorial/control bytes beyond CR insertion");
             unsigned operations=0;
             for(std::size_t i=0;i+1<t.replacement.size();){
                 if(t.replacement[i]>=128){++operations;i+=2;continue;}
-                if(auto token=story_alternate(t.replacement,i,t.version)) {
+                if(auto token=story_alternate(t.replacement,i,t.grammar)) {
                     ++result.controls[std::string(token.raw.begin(),token.raw.end())];i+=token.raw.size();continue;
                 }
-                auto token=at1_story_controls::parse(t.replacement,i,t.version);check(bool(token),"actual target control parse");
+                auto token=at1_story_controls::parse(t.replacement,i,t.grammar);check(bool(token),"actual target control parse");
                 std::string key(reinterpret_cast<const char*>(t.replacement.data()+i),token.consumed);++result.controls[key];
                 if(token.kind==at1_story_controls::Kind::legacy_ascii){operations+=token.ordinary_pairs;result.cs_pairs+=token.ordinary_pairs;}
                 i+=token.consumed;
@@ -77,7 +77,7 @@ LayoutResult all_layouts(){
                 if(s.layout[at]<128)check(s.advances[i]==352,"CS30 must keep two native fallback advances");
             }
             result.max_bytes=std::max(result.max_bytes,unsigned(s.layout.size()));
-            auto lines=preflight(s.layout,255,t.version,s.d)+1;result.max_lines=std::max(result.max_lines,lines);++result.passed;
+            auto lines=preflight(s.layout,255,t.grammar,s.d)+1;result.max_lines=std::max(result.max_lines,lines);++result.passed;
         }catch(const std::exception &e){if(result.failed<10)std::cerr<<"LAYOUT_FAIL "<<t.id()<<" D=352 H=368 N=13 V=16 left gap=0 scale=100: "<<e.what()<<"\n";++result.failed;}
     }
     std::cout<<"{\"case\":\"all_dialogue_layouts\",\"passed\":"<<result.passed<<",\"failed\":"<<result.failed<<",\"D\":352,\"H\":368,\"N\":13,\"V\":16,\"max_layout_bytes\":"<<result.max_bytes<<",\"max_line_count\":"<<result.max_lines<<",\"CS30_native_fallback_positions\":"<<result.cs_pairs<<",\"controls\":{";
