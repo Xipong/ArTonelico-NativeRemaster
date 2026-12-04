@@ -8,7 +8,7 @@
 
 Перейдите в Desktop Mode. Откройте `PLAYER.zip` в Ark (из Dolphin) и распакуйте весь архив в новую папку, например `/home/deck/Games/ArTonelico`. В этой папке должны находиться `ArTonelico.exe`, поставляемые DLL, `assets/`, `config/` и `game-data/`. Можно скопировать уже распакованную папку с Windows. Для игрового ярлыка Steam укажите `ArTonelico.exe` в выбранной папке. У пользователя должны быть права записи в `user-data/`.
 
-Если готового `game-data` нет, [импортируйте](../content/resources/component-data-format.md) собственный ISO или `disc.at1pak` в папку `game-data` с `boot.elf`, `disc.at1layout` и папками компонентов. Для каталога рядом с EXE указывать путь в UTF-8 INI необязательно:
+Если готового `game-data` нет, [импортируйте](../content/resources/component-data-format.md) собственный retail ISO в папку `game-data` с `boot.elf`, `disc.at1layout` и папками компонентов. Для каталога рядом с EXE указывать путь в UTF-8 INI необязательно:
 
 ```ini
 [launcher]
