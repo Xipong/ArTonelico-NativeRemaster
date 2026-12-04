@@ -19,13 +19,42 @@ using Vector = std::array<float,4>;
 using Matrix = std::array<Vector,4>;
 using Basis = std::array<Vector,3>;
 
+// Every visual owner uses the EE clock. A presentation deadline is never an
+// animation timestamp; the host maps its paced clock onto this time domain.
+struct VisualTime {
+    std::uint64_t epoch{};
+    std::int64_t time_ns{-1};
+    bool operator==(const VisualTime &) const = default;
+};
+// Written and read only by the EE owner. Immutable publications carry a copy
+// to the renderer; restoring the guest starts a new presentation epoch.
+inline std::uint64_t visual_epoch{1};
+inline std::int64_t source_time_ns(std::uint64_t cycles,std::uint64_t cycles_per_second) noexcept {
+    constexpr std::uint64_t second=1'000'000'000;
+    if(!cycles_per_second || cycles_per_second>UINT64_MAX/second)return -1;
+    const auto fraction=(cycles%cycles_per_second)*second/cycles_per_second;
+    const auto seconds=cycles/cycles_per_second;
+    return seconds>(INT64_MAX-fraction)/second ? -1 : std::int64_t(seconds*second+fraction);
+}
+
 // Published by the EE after the source's ordered world work. Presentation may
 // choose, repeat, or retire images of this source without changing its time.
 struct Frame {
     std::uint32_t token{};
     std::uint32_t epoch{};
     std::int64_t time_ns{-1};
+    std::int64_t host_time_ns{};
+    std::int64_t period_ns{16'666'667};
 };
+
+// Authored clips and hierarchies own evaluation. A render sample cannot read
+// mutable guest RAM or advance the gameplay animation cursor.
+class WorldAnimation {
+public:
+    virtual ~WorldAnimation()=default;
+    virtual bool sample(std::int64_t game_time_ns,unsigned joint,Matrix &world,Matrix &normal) const=0;
+};
+struct VisualWorldState;
 
 struct Camera {
     std::uint64_t identity{};   // high32: render context (+960 picking); low32: source camera
@@ -340,6 +369,9 @@ struct WorldDraw {
     // Inward source-space half-planes, after the floor's model transform.
     std::array<Vector,floor_clip_capacity> floor_planes{};
     unsigned floor_plane_count{};
+    std::shared_ptr<const VisualWorldState> visual;
+    std::shared_ptr<const WorldAnimation> animation;
+    unsigned animation_joint{};
 };
 inline void apply_actor_pose(WorldDraw &draw,const WorldActorPose &pose) noexcept {
     draw.source.anchor=pose.anchor;
