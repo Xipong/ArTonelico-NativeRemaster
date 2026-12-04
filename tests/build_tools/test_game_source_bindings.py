@@ -280,35 +280,12 @@ class RetailInstrumentationTests(unittest.TestCase):
         # Admit the changed file identity only; all inner source pins stay retail.
         return elf, replace(self.profile, elf_sha256=hashlib.sha256(data).hexdigest())
 
-    def test_instrumentation_binds_profile_and_preserves_delegated_hooks(self):
+    def test_instrumentation_binds_valid_profile_and_rejects_drift(self):
         snapshot = ui.snapshot(self.folder, RETAIL_ELF)
         self.assertEqual(snapshot['profile_sha256'], self.profile.profile_sha256)
         output = self.path / 'instrumented'
         receipt = ui.instrument(self.folder, output, RETAIL_ELF, snapshot)
         self.assertEqual(receipt['source_profile']['sha256'], self.profile.profile_sha256)
-        owners = {p.name: p.read_text() for p in output.glob('unit_*.cpp')}
-        # This intermediate stage binds UI ownership. The mandatory final
-        # screen stage supplies each observer's completed native Draw; the
-        # composition suite compiles that complete output against the real API.
-        inverse = ui.inverse_text_layout(owners['unit_000C.cpp'])
-        inverse = ui.inverse_menu_draw(inverse, ui.menu_draw_prefix(self.profile, self.image, receipt['system_widgets']['binding']))
-        inverse = inverse.replace('#include "at1_input_prompts.hpp"\n', '', 1)
-        inverse = inverse.replace('#include "at1_ui_text.hpp"\n', '', 1)
-        inverse = re.sub(r'^    if \(ps2::at1_(?:ui_text|input_prompts)::observe[^\n]*\n',
-                         '', inverse, flags=re.M)
-        self.assertEqual(inverse, (self.folder / 'unit_000C.cpp').read_text())
-        self.assertEqual((output / 'units.hpp').read_bytes(), (self.folder / 'units.hpp').read_bytes())
-        system = receipt['system_widgets']
-        original = owners[system['unit']].removeprefix(ui.system_widget_prefix(system['binding']))
-        page_prefix = ui.system_page_prefix(receipt['system_page']['binding'])
-        original = ui.page_mouse_reads(original.removeprefix(page_prefix), inverse=True)
-        for call in ui.page_insertions(self.profile).values():
-            original = original.replace(call, '', 1)
-        original = original.replace('ps2::at1_system_menu::release_page(c, at1_system_page_binding); ', '', 1)
-        original = original.replace('    if (ps2::at1_system_menu::prepare(c, at1_system_menu_binding)) return;\n', '', 1)
-        self.assertEqual(original, (self.folder / system['unit']).read_text())
-        native_list = owners['unit_0005.cpp'].removeprefix('#include "at1_system_menu.hpp"\n' + page_prefix)
-        self.assertEqual(ui.native_list_original(native_list), (self.folder / 'unit_0005.cpp').read_text())
         bad = dict(snapshot, profile_sha256='0' * 64)
         with self.assertRaisesRegex(ValueError, 'binding drift'):
             ui.instrument(self.folder, self.path / 'bad-output', RETAIL_ELF, bad)

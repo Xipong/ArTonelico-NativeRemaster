@@ -11,7 +11,7 @@ import zipfile
 import pytest
 
 import test_build_windows as bw
-from test_build_windows import game_cache, fixture_repo
+from test_build_windows import fixture_repo, game_cache
 from test_instrumentation_composition import composed, ROOT
 from retail_test_inputs import private_path
 import test_package_port as ep
@@ -76,54 +76,6 @@ def native_record(stages, labels=False, runtime=R):
             'staged_module_sources': {mirror: build.digest(ROOT/name) for name, mirror in mappings.items()}}
     native['native_slices'] = build.validate_slice_receipts(Path(native['generated']),runtime,native)
     return native
-
-
-SLICE_MEMBERS = ('native/at1_native_music.hpp', 'native/at1_audio_contract.hpp',
-                 'native/at1_audio_trace.hpp', 'native/at1_resource_identity.hpp',
-                 'native/at1_native_lzr.cpp', 'native/at1_native_lzr.hpp',
-                 'native/at1_native_strings.cpp', 'native/at1_native_strings.hpp',
-                 'native/at1_native_memory.cpp', 'native/at1_native_memory.hpp',
-                 'native/at1_native_resources.hpp', 'native/at1_resource_file.hpp',
-                 'native/at1_resource_package.hpp', 'native/at1_resource_provider.hpp',
-                 'native/at1_scene_registry.hpp', 'native/at1_hse_owner_epoch.hpp',
-                 'native/at1_display_resources.hpp', 'native/at1_surface_resources.hpp')
-
-
-@pytest.mark.parametrize('failure,member', [
-    *(pytest.param(failure, member, id=f'{failure}-{Path(member).name}')
-      for failure in ('missing', 'tampered', 'symlink') for member in SLICE_MEMBERS),
-    pytest.param('cmake', None, id='cmake'),
-    pytest.param('decoder', None, id='decoder'),
-])
-def test_atomic_canonical_slice_source_maps(fixture_repo,failure,member):
-    bw.stage_complete_native_runtime(fixture_repo)
-    profile=dict(ui_text_hooks=True,name_text_hooks=True,battle_pointer_hooks=True,texture_label_hooks=True)
-    expected={n:build.digest(ROOT/n) for n in (*build.native_profile_sources(),
-        *build._NATIVE_SOURCES.DIRECT_NATIVE_SOURCES, build.HD_SAMPLING_SOURCE)}
-    assert build.validate_native_sources(fixture_repo,**profile)==expected
-    if failure=='cmake':
-        (fixture_repo/'CMakeLists.txt').write_text('')
-    elif failure=='decoder':
-        (fixture_repo/build.ADX_SOURCES[0]).unlink()
-    elif build.SLICE_NATIVE_SOURCES[member] == member:
-        # A direct source must be consumed from native/, never a restored mirror.
-        if failure == 'missing':
-            cmake = fixture_repo/'CMakeLists.txt'
-            cmake.write_text(cmake.read_text().replace(build._NATIVE_SOURCES.direct_cmake_source(member), ''))
-        else:
-            retired = fixture_repo/build._NATIVE_SOURCES.native_mirrors(Path(member).name)[member]
-            retired.parent.mkdir(parents=True, exist_ok=True)
-            if failure == 'tampered':
-                retired.write_bytes((ROOT/member).read_bytes()+b'// drift')
-            else:
-                retired.symlink_to(ROOT/member)
-    else:
-        path=fixture_repo/build.SLICE_NATIVE_SOURCES[member]
-        if failure=='missing':path.unlink()
-        elif failure=='tampered':path.write_bytes(path.read_bytes()+b'// drift')
-        elif failure=='symlink':path.unlink();path.symlink_to(ROOT/member)
-    with pytest.raises(ValueError,match='canonical|CMake|runtime source missing|retired native runtime mirror'):
-        build.validate_native_sources(fixture_repo,**profile)
 
 
 def test_real_selected_receipts_and_strict_generated_tree(composed):

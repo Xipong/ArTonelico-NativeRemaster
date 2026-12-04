@@ -140,7 +140,7 @@ int main() {
 """
 
 
-class LauncherTests(unittest.TestCase):
+class LauncherFixture(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         global OPTIONS
@@ -205,6 +205,8 @@ class LauncherTests(unittest.TestCase):
         return native_json(self.production if production else self.exe, *args,
                            env=env or self.winenv, cwd=self.root)
 
+
+class LauncherTests(LauncherFixture):
     def test_steam_deck_default_and_explicit_override(self):
         env = self.winenv.copy()
         env['WSLENV'] += ':SteamDeck'
@@ -821,6 +823,23 @@ class LauncherTests(unittest.TestCase):
                 self.assertEqual(sorted(p.relative_to(data).as_posix() for p in data.rglob('*')), before)
         self.assertFalse((self.fixture / 'user-data').exists())
 
+    def test_scene_capture_targets_are_validated_before_launch(self):
+        data = self.root / 'scene capture targets'
+        data.mkdir()
+        path = data / 'capture.json'
+        args = ('--dry-run', '--user-data', builder.winpath(data), '--scene-capture')
+        status, plan = self.call(*args, builder.winpath(path))
+        self.assertEqual(status.returncode, 0, plan)
+        self.assertEqual(plan['environment']['PS2_SCENE_CAPTURE'], builder.winpath(path))
+        self.assertFalse(path.exists())
+        path.write_bytes(b'existing capture')
+        for invalid in (path, data / 'wrong.ppm', data / 'missing' / 'file.json', self.root / 'outside.json'):
+            with self.subTest(target=invalid):
+                status, plan = self.call(*args, builder.winpath(invalid))
+                self.assertEqual(status.returncode, 2, plan)
+                self.assertFalse(plan['launched'])
+        self.assertEqual(path.read_bytes(), b'existing capture')
+
     def test_retired_replay_flags_do_not_launch_or_write(self):
         # The old packed GS isolated-replay runtime was removed. Do not
         # advertise a successful dry-run for a diagnostic with no consumer.
@@ -840,6 +859,76 @@ class LauncherTests(unittest.TestCase):
                 self.assertFalse(plan['launched'])
                 self.assertIn('unknown argument', plan['error'])
                 self.assertFalse(list(data.iterdir()))
+
+    def test_audio_options_reach_the_launch_environment(self):
+        config = self.root / 'audio-plan.ini'
+        config.write_text('[launcher]\naudio_mode=adaptive\nbackground_audio=play\n', encoding='utf-8')
+        args = ('--dry-run', '--config', builder.winpath(config))
+        result, plan = self.call(*args)
+        self.assertEqual(result.returncode, 0, plan)
+        env = plan['environment']
+        self.assertEqual((env['PS2_AUDIO_STRETCH'], env['PS2_NO_BEEP']), ('1', '0'))
+        result, plan = self.call(*args, '--audio-mode', 'direct', '--audio-buffer', '512',
+                                 '--background-audio', 'mute', '--audio-device', 'Наушники 音楽')
+        self.assertEqual(result.returncode, 0, plan)
+        env = plan['environment']
+        self.assertEqual((env['PS2_AUDIO_STRETCH'], env['PS2_NO_BEEP']), ('0', '1'))
+        self.assertEqual((env['PS2_AUDIO_BUFFER'], env['PS2_AUDIO_BACKGROUND'], env['PS2_AUDIO_DEVICE']),
+                         ('512', 'mute', 'Наушники 音楽'))
+        for option, value in (('--audio-mode', 'surround'), ('--background-audio', 'pause'),
+                              ('--audio-buffer', '512x'), ('--audio-device', 'bad\nname')):
+            with self.subTest(option=option):
+                result, plan = self.call(*args, option, value)
+                self.assertEqual(result.returncode, 2, plan)
+
+    def test_resource_manifest_owns_child_paths_and_rejects_conflicts(self):
+        pack = self.root / 'ресурсы'
+        pack.mkdir()
+        tracks = pack / 'music.txt'
+        tracks.write_text('synthetic music manifest', encoding='utf-8')
+        movie = pack / 'subtitles.at1fmv'
+        movie.write_bytes(b'synthetic subtitles')
+        manifest = pack / 'sources.at1pack'
+        header = 'AT1_RESOURCE_SOURCES_V1\n'
+        manifest.write_text(header + 'music "music.txt"\nmovie_subtitles "subtitles.at1fmv"\n', encoding='utf-8')
+        data = self.root / 'pack-save-data'
+        args = ('--dry-run', '--resource-pack', builder.winpath(manifest), '--user-data', builder.winpath(data))
+        result, plan = self.call(*args)
+        self.assertEqual(result.returncode, 0, plan)
+        env = plan['environment']
+        self.assertEqual(env['PS2_PLAYER_MANIFEST_OWNS_PACKS'], '1')
+        self.assertEqual(env['AT1_LOSSLESS_MUSIC'], builder.winpath(tracks))
+        self.assertEqual(env['PS2_AT1_MOVIE_SUBTITLES'], builder.winpath(movie))
+        self.assertEqual(env['PS2_AT1_TEXTURE_LOCALE_ROOT'], '')
+        for extra in (('--no-hd',), ('--textures', 'other'), ('--music-pack', 'other'),
+                      ('--text-package', 'other'), ('--text-edits', 'other')):
+            with self.subTest(extra=extra):
+                result, plan = self.call(*args, *extra)
+                self.assertEqual(result.returncode, 2, plan)
+                self.assertIn('resource_pack', plan['error'])
+        manifest.write_text(header + 'music original\n', encoding='utf-8')
+        result, plan = self.call(*args)
+        self.assertEqual(result.returncode, 0, plan)
+        self.assertEqual(plan['environment']['AT1_LOSSLESS_MUSIC'], '')
+        self.assertEqual(plan['environment']['PS2_AT1_MOVIE_SUBTITLES'], '')
+        manifest.write_text(header + 'music "music.txt"\n', encoding='utf-8')
+        result, plan = self.call('--dry-run', '--resource-pack', builder.winpath(manifest),
+                                 '--user-data', builder.winpath(pack))
+        self.assertEqual(result.returncode, 2, plan)
+        self.assertIn('overlap', plan['error'])
+
+    def test_explicit_music_pack_resolves_from_player_and_rejects_missing_files(self):
+        directory = self.fixture / 'музыка CLI'
+        directory.mkdir()
+        manifest = directory / 'music.txt'
+        manifest.write_text('synthetic music manifest', encoding='utf-8')
+        result, plan = self.call('--dry-run', '--music-pack', 'музыка CLI/music.txt')
+        self.assertEqual(result.returncode, 0, plan)
+        self.assertEqual(plan['environment']['AT1_LOSSLESS_MUSIC'], builder.winpath(manifest))
+        manifest.unlink()
+        result, plan = self.call('--dry-run', '--music-pack', 'музыка CLI/music.txt')
+        self.assertEqual(result.returncode, 2, plan)
+        self.assertIn('music_pack', plan['error'])
 
     def test_original_music_cue_is_explicit_and_bounded(self):
         key = 'PS2_AT1_QA_ORIGINAL_MUSIC_CUE'

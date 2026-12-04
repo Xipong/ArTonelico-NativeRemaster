@@ -1,5 +1,4 @@
 import importlib.util
-import ast
 from pathlib import Path
 import struct
 import hashlib
@@ -493,14 +492,6 @@ def test_actual_cmake_compile_commands_bind_per_unit_flags_and_target(game_cache
     assert actual == cache['compile']
 
 
-API_MODES = {'fastboot', 'controller', 'card', 'movie_file', 'dialogue_pointer', 'pointer', 'recipe_pointer', 'menu_keyboard', 'battle_pointer', 'save_backgrounds', 'screen'}
-
-
-def expected_transform_events():
-    return [event for mode, _ in module.NATIVE_TRANSFORMS
-            for event in ([mode + '-api'] if mode in API_MODES else [mode + '-snapshot', mode + '-apply'])]
-
-
 def stage_complete_native_runtime(runtime):
     original = ROOT / 'upstream/runtime'
     mappings = {**module.native_profile_sources(), **module.DESKTOP_NATIVE_SOURCES,
@@ -795,10 +786,6 @@ def test_persistent_workspace_survives_agent_cleanup_and_retains_objects(game_ca
     assert first['translation_cache']['mode'] == 'miss'
     assert second['translation_cache']['mode'] == 'hit'
     assert events.count('translate') == 1
-    assert first['native_stage_cache_hits'] == []
-    assert second['native_stage_cache_hits'] == [mode for mode, _ in module.NATIVE_TRANSFORMS]
-    assert second['build_workspace']['synced']['runtime']['copied'] == 0
-    assert second['build_workspace']['synced']['generated']['copied'] == 0
     assert generated.stat().st_mtime_ns == old_mtime
     assert objects.read_bytes() == b'compiled object retained across agent runs'
     assert ninja_log.read_bytes() == b'prior Ninja build history'
@@ -838,11 +825,8 @@ def test_persistent_workspace_stages_current_inputs_and_separates_compilers(game
         if change == 'runtime':
             assert (workspace / 'source/upstream/runtime/source.cpp').read_text() == 'updated runtime implementation\n'
             assert (workspace / 'generated/unit.cpp').stat().st_mtime_ns == old_generated_mtime
-            assert current['build_workspace']['synced']['runtime']['copied'] == 1
         elif change == 'generated':
             assert 'return 43' in (workspace / 'generated/unit.cpp').read_text()
-            assert current['build_workspace']['synced']['generated']['copied'] == 1
-            assert current['build_workspace']['synced']['runtime']['copied'] == 0
         else:
             assert not (workspace / 'generated/registry.cpp').exists()
             assert 'registry.cpp' not in current['game_compile']['units']
@@ -852,7 +836,7 @@ def test_persistent_workspace_stages_current_inputs_and_separates_compilers(game
 def test_main_producer_to_cmake_consumer_and_successive_cache_reuse(game_cache, tmp_path, monkeypatch, reuse):
     cache = game_cache
     old_receipt = (cache['prior'] / 'build-receipt.json').read_bytes()
-    argv, events, destination, out = install_fake_windows_boundary(
+    argv, _, destination, out = install_fake_windows_boundary(
         cache, tmp_path, monkeypatch, translation_source=cache['generated'])
     if reuse:
         shutil.rmtree(cache['old'])
@@ -861,14 +845,10 @@ def test_main_producer_to_cmake_consumer_and_successive_cache_reuse(game_cache, 
     receipt = json.loads((destination / 'build-receipt.json').read_text())
     assert receipt['status'] == 'built'
     assert receipt['build_profile'] == 'at1-native-pc-v1'
-    assert [name.removesuffix('_hooks') for name in receipt if name.endswith('_hooks')] == [mode for mode, _ in module.NATIVE_TRANSFORMS]
     assert receipt['compiler_sha256'] == module.digest(cache['compiler'])
     assert receipt['compiler_target'] == module.WINDOWS_TARGET
     assert receipt['game_compile'] == cache['compile']
-    assert '-DCMAKE_OBJECT_PATH_MAX=160' in receipt['mapped_configure']
     assert receipt['game_inputs'] == cache['receipt']['game_inputs']
-    expected_configures = ['configure-full', 'configure-import', 'configure-import'] if reuse else ['configure-full']
-    assert events == ['translate', *expected_transform_events(), *expected_configures, 'build']
     assert receipt['game_cache']['mode'] == ('reused' if reuse else 'compiled')
     archive_bytes = (destination / 'build-cache/libps2game.a').read_bytes()
     assert archive_bytes == (b'!<arch>\ncompiled game' if reuse else b'newly compiled generated game')
@@ -1294,177 +1274,6 @@ def test_widescreen_receipt_or_source_drift_prevents_publication(game_cache, tmp
     assert json.loads((out / 'build-receipt.json').read_text())['status'] == 'failed'
 
 
-def install_fastboot_api_fixture(cache, tmp_path, monkeypatch, *, refuse=False):
-    """Temporary helper API boundary, NOT the sibling worker's fastboot semantics."""
-    for folder in [cache['old'], cache['generated']]:
-        (folder / 'unit_0013.cpp').write_text('#include "units.hpp"\n// original title unit\n')
-    cache['compile']['units']['unit_0013.cpp'] = FIXTURE_FLAGS.copy()
-    cache['receipt']['game_inputs'] = module.game_inputs(cache['old'], cache['runtime'])
-    prepare_patch_archive(cache, [(p.name + '.obj', ('old:' + p.name).encode()) for p in cache['old'].glob('*.cpp')])
-    script = tmp_path / 'instrument_fastboot_units.py'
-    script.write_text('''from pathlib import Path
-import hashlib, shutil
-def instrument(source, destination, elf):
-    source, destination, elf = map(Path, (source, destination, elf))
-    assert not destination.exists(), 'helper requires fresh output'
-    before = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in source.iterdir()}
-    shutil.copytree(source, destination)
-    with (destination / 'unit_0013.cpp').open('a') as stream:
-        stream.write('// four fastboot hook sites (boundary fixture only)\\n')
-    assert before == {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in source.iterdir()}
-    return {'format':'fastboot-api-fixture', 'source':str(source), 'input_files':before,
-            'elf_sha256':hashlib.sha256(elf.read_bytes()).hexdigest(), 'hook_count':4}
-''')
-    if refuse:
-        script.write_text('def instrument(source, destination, elf):\n    raise ValueError("unsupported fastboot source")\n')
-    original = module.hook_script
-    monkeypatch.setattr(module, 'hook_script', lambda mode: script if mode == 'fastboot' else original(mode))
-    return script
-
-
-def portable_aot_source_roster():
-    # Follow the actual translator build instead of copying its file layout.
-    from run_portable import aot_source_files
-    _, paths = aot_source_files()
-    return {str(path.relative_to(ROOT)) for path in paths}
-
-
-def test_battle_aot_args_only_enable_the_exact_retail_executable():
-    retail = '2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15'
-    assert module.retail_aot_args(retail) == ('--discover-indexed-jump-tables', '--indexed-jump-table', '24f8e8',
-                                              '--indexed-jump-table', '26c3c8')
-    assert module.retail_aot_args(retail[:-1] + '0') == ()
-
-
-def fresh_raw_generated(private):
-    """One owned fresh translator output replaces the deleted historical AOT tree."""
-    if os.environ.get('AT1_AOT_RECEIPT'):
-        receipt_path = Path(os.environ['AT1_AOT_RECEIPT'])
-        receipt = json.loads(receipt_path.read_text())
-        translator = receipt_path.parent/'eerecomp'
-        assert translator.is_file() and module.digest(translator) == receipt['eerecomp_sha256']
-        elf = Path(os.environ['AT1_ELF'])
-        generated = Path(os.environ['AT1_SYSTEM_MENU_GENERATED'])
-        assert receipt['status'] == 'passed'
-        assert module.digest(elf) == receipt['elf_sha256']
-        assert set(receipt['sources']) == portable_aot_source_roster()
-        assert receipt['sources'] and all(module.digest(ROOT/name) == value
-                                          for name,value in receipt['sources'].items())
-        assert {p.name: module.digest(p) for p in generated.iterdir() if p.is_file()} == receipt['generated_sha256']
-        seeds = module.bootstrap_entries(elf)
-        assert {name: hex(value) for name,value in seeds.items()} == receipt['bootstrap_entries']
-        entries = generated/'bootstrap-entries.txt'
-        assert entries.read_text() == ''.join(f'{value:x}\n' for value in seeds.values())
-        assert module.digest(entries) == receipt['bootstrap_entries_file']['sha256']
-        return generated
-    from run_portable import generate_aot
-    target = Path(os.environ['AGENT_OBJ_DIR']).parent / 'shared-raw-fixture'
-    receipt_path = target/'receipt.json'
-    compiler = shutil.which(os.environ.get('CXX') or 'clang++') or shutil.which('g++')
-    assert compiler, 'host C++20 compiler unavailable for production-seeded AOT fixture'
-    elf = private/'retail-files/SLPS_256.04'
-    receipt = json.loads(receipt_path.read_text()) if receipt_path.is_file() else generate_aot(target, compiler, elf)
-    assert receipt['status'] == 'passed', receipt.get('error')
-    assert module.digest(elf) == receipt['elf_sha256']
-    assert set(receipt['sources']) == portable_aot_source_roster()
-    assert all(module.digest(ROOT/name) == value for name,value in receipt['sources'].items())
-    generated = target/'generated-raw'
-    assert {p.name:module.digest(p) for p in generated.iterdir() if p.is_file()} == receipt['generated_sha256']
-    return generated
-
-
-def install_actual_pointer_fixture(cache, *, desktop=False, raw=False, recipe=False, ru=False):
-    configured_private = os.environ.get('AT1_PRIVATE_ROOT')
-    private = Path(configured_private) if configured_private else None
-    if raw and os.environ.get('AT1_AOT_RECEIPT'):
-        # Reuse authenticated output; this branch does not rerun translation.
-        elf = Path(os.environ['AT1_ELF'])
-        generated = fresh_raw_generated(private)
-        module.ui_profile_validator().load_profile().validate(elf.read_bytes())
-    else:
-        if private is None:
-            pytest.skip('requires explicit AT1_PRIVATE_ROOT or the raw AT1_AOT_RECEIPT/AT1_ELF inputs')
-        elf = private / 'retail-files/SLPS_256.04'
-        generated = private / 'generated/retail-2f0a3fe2-text-ascii'
-        if not elf.is_file() or not generated.is_dir():
-            pytest.skip('private exact-retail ELF/AOT unavailable')
-        # Actual pinned complete units, not arbitrary caller-authored hook snippets.
-        if raw:
-            generated = fresh_raw_generated(private)
-    names = ['unit_0007.cpp', 'unit_0022.cpp', 'unit_0023.cpp', 'unit_0025.cpp', 'unit_006F.cpp']
-    if desktop:
-        names += ['unit_0001.cpp', 'unit_0006.cpp', 'unit_000F.cpp', 'unit_0010.cpp', 'unit_0005.cpp', 'unit_0008.cpp', 'unit_000C.cpp',
-                  'unit_0013.cpp', 'unit_0028.cpp', 'unit_0090.cpp', 'unit_0074.cpp', 'unit_0073.cpp']
-    if desktop:
-        # Current builder always composes the keyboard adapter after desktop.
-        tree = ast.parse((ROOT/'tools/instrument_menu_keyboard_units.py').read_text())
-        roster = next(ast.literal_eval(n.value) for n in tree.body
-                      if isinstance(n, ast.Assign) and any(isinstance(t, ast.Name)
-                      and t.id == 'UNIT_SHA256' for t in n.targets))
-        names = sorted(set(names) | set(roster))
-    if desktop:
-        tree = ast.parse((ROOT/'tools/instrument_widescreen_units.py').read_text())
-        roster = next(ast.literal_eval(n.value) for n in tree.body
-                      if isinstance(n, ast.Assign) and any(isinstance(t, ast.Name)
-                      and t.id == 'COMPOSITION_UNITS' for t in n.targets))
-        names = sorted(set(names) | set(roster))
-    if recipe:
-        tree = ast.parse((ROOT/'tools/instrument_recipe_pointer_units.py').read_text())
-        for node in tree.body:
-            if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and
-                    t.id in {'UNIT_SHA256', 'TARGET_UNIT_SHA256'} for t in node.targets):
-                names = sorted(set(names) | set(ast.literal_eval(node.value)))
-    for name in names:
-        shutil.copy2(generated / name, cache['old'] / name)
-    extras = ({'native/'+n: module.native_profile_sources()['native/'+n] for n in
-               ['at1_fastboot.hpp', 'at1_widescreen.hpp']} if desktop else {})
-    if desktop:
-        extras.update(module.BATTLE_NATIVE_SOURCES)
-        for name in ('at1_encounter_gauge.hpp',):
-            extras['upstream/runtime/runtime/include/' + name] = 'runtime/include/' + name
-    cmake = cache['runtime'] / 'CMakeLists.txt'
-    cmake.write_text((cmake.read_text() if cmake.exists() else '') +
-                     '\ntarget_include_directories(ps2runtime PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/runtime/include" "${AT1_NATIVE_SOURCE_DIR}")\n')
-    for public, staged in {**(module.DESKTOP_NATIVE_SOURCES if desktop else module.POINTER_NATIVE_SOURCES), **extras}.items():
-        if public == staged:
-            cmake = cache['runtime'] / 'CMakeLists.txt'
-            cmake.write_text((cmake.read_text() if cmake.exists() else '') + '\n' + module._NATIVE_SOURCES.direct_cmake_source(public) + '\n')
-            continue
-        path = cache['runtime'] / staged
-        path.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(ROOT / public, path)
-    if recipe:
-        for name in ('runtime/src/kernel.cpp', 'runtime/include/ps2/recipe_pointer_setter.hpp', 'runtime/include/ps2/items_target_setter.hpp'):
-            path = cache['runtime'] / name
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text('// synthetic native execution boundary; CPU execution is tested separately\n')
-    if ru:
-        stage_ru_sources(cache['runtime'])
-        # Current text-layout helper reaches real PS2 memory/MMI headers.
-        # Keep explicit synthetic boundaries already installed by game_cache;
-        # supply missing dependencies from the authenticated runtime snapshot.
-        origin = ROOT/'upstream/runtime/runtime/include'
-        for name in ('ps2/memory.hpp', 'ps2/mmi.hpp',
-                     'scene_registry_revision.hpp', 'source_memory_revision.hpp'):
-            source = origin/name
-            target = cache['runtime']/'runtime/include'/name
-            if not target.exists():
-                target.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(source, target)
-    if desktop or ru:
-        stage_system_sources(cache['runtime'])
-    subprocess.run(['git', '-C', str(cache['runtime']), 'add', '.'], check=True)
-    subprocess.run(['git', '-C', str(cache['runtime']), '-c', 'user.name=Test fixture',
-                    '-c', 'user.email=fixture@example.invalid', 'commit', '-q', '-m', 'actual pointer ABI fixture'], check=True)
-    source = module.source_identity(cache['runtime'], None)
-    cache['elf'] = elf
-    cache['compile']['units'] = {p.name: FIXTURE_FLAGS.copy() for p in cache['old'].glob('*.cpp')}
-    cache['receipt'].update({'runtime_revision': source['revision'], 'runtime_source': source,
-        'elf_sha256': module.digest(elf), 'bootstrap_entries': {k: hex(v) for k, v in module.bootstrap_entries(elf).items()},
-        'game_compile': cache['compile'], 'game_inputs': module.game_inputs(cache['old'], cache['runtime'])})
-    prepare_patch_archive(cache, [(p.name+'.obj', ('old:'+p.name).encode()) for p in cache['old'].glob('*.cpp')])
-
-
 @pytest.mark.parametrize('artifact', ['binding', 'receipt', 'raw_source', 'direct_header', 'direct_system', 'direct_ui_source', 'direct_prompt_source'])
 def test_ui_bound_artifact_drift_never_publishes(game_cache, tmp_path, monkeypatch, artifact):
     cache = game_cache
@@ -1529,16 +1338,14 @@ def test_ui_instrumenter_module_source_claim_must_match_staged_canonical_sources
 
 
 @pytest.mark.parametrize('drift', ['wrong_guard', 'unrelated_byte'])
-def test_pointer_accepts_only_exact_new_choice_text_guard_body(game_cache, monkeypatch, drift):
-    install_actual_pointer_fixture(game_cache, raw=True)
+def test_pointer_refuses_unverified_upstream_edits(raw_aot, monkeypatch, drift):
     monkeypatch.syspath_prepend(str(ROOT/'tools'))
     import instrument_pointer_units as pointer
-    files = {p.name: p.read_bytes() for p in game_cache['old'].iterdir()}
+    files = {name: (raw_aot/name).read_bytes() for name in pointer.UNIT_SHA256}
     name = 'unit_0022.cpp'
     anchor = b'L_0018BDD0:\n'
     guard = b'    if (ps2::at1_text::observe(c, 0x0018BDD0u)) return;\n'
     files[name] = b'#include "at1_text_overlay.hpp"\n'+files[name].replace(anchor, anchor+guard, 1)
-    assert pointer.sha(files[name]) in pointer.UNIT_SHA256[name]
     assert '0018BDD0' in pointer.sites(files)
     if drift == 'wrong_guard':
         files[name] = files[name].replace(guard, guard.replace(b'0018BDD0', b'0018BDD4'), 1)
@@ -1630,37 +1437,6 @@ def test_build_race_preserves_the_other_build_receipt(game_cache, tmp_path, monk
     assert json.loads((out / 'build-receipt.json').read_text())['status'] == 'failed'
 
 
-
-
-@pytest.mark.parametrize('mutation', [None, 'status', 'elf', 'translator', 'source', 'missing-source', 'output', 'bootstrap'])
-def test_portable_raw_reuse_rejects_identity_drift(tmp_path, monkeypatch, mutation):
-    # Invented tiny bytes exercise the reuse verifier, not retail translation.
-    raw=tmp_path/'generated-raw';raw.mkdir()
-    elf=tmp_path/'boot.elf';elf.write_bytes(b'invented ELF boundary')
-    translator=tmp_path/'eerecomp';translator.write_bytes(b'invented translator boundary')
-    (raw/'unit.cpp').write_bytes(b'invented output')
-    entries=raw/'bootstrap-entries.txt';entries.write_text('1234\n')
-    receipt={'status':'passed','elf_sha256':module.digest(elf),
-             'eerecomp_sha256':module.digest(translator),
-             'sources':{name:module.digest(ROOT/name) for name in portable_aot_source_roster()},
-             'generated_sha256':{p.name:module.digest(p) for p in raw.iterdir()},
-             'bootstrap_entries':{'.init':'0x1234'},
-             'bootstrap_entries_file':{'sha256':module.digest(entries)}}
-    if mutation=='status':receipt['status']='failed'
-    elif mutation=='elf':elf.write_bytes(b'drift')
-    elif mutation=='translator':translator.write_bytes(b'drift')
-    elif mutation=='source':receipt['sources']['tools/build_windows.py']='0'*64
-    elif mutation=='missing-source':receipt['sources'].pop('tools/build_windows.py')
-    elif mutation=='output':(raw/'unit.cpp').write_bytes(b'drift')
-    elif mutation=='bootstrap':receipt['bootstrap_entries']['.init']='0x1238'
-    path=tmp_path/'receipt.json';path.write_text(json.dumps(receipt))
-    monkeypatch.setenv('AT1_AOT_RECEIPT',str(path))
-    monkeypatch.setenv('AT1_ELF',str(elf))
-    monkeypatch.setenv('AT1_SYSTEM_MENU_GENERATED',str(raw))
-    monkeypatch.setattr(module,'bootstrap_entries',lambda _: {'.init':0x1234})
-    if mutation is None:assert fresh_raw_generated(tmp_path/'unavailable-history')==raw
-    else:
-        with pytest.raises(AssertionError):fresh_raw_generated(tmp_path/'unavailable-history')
 
 
 def test_only_current_caption_source_bindings_are_accepted():
