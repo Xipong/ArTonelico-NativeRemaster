@@ -161,6 +161,8 @@ impl SurfaceFrame {
         self.generation.views.get(self.image as usize).copied()
     }
 
+    pub fn needs_initial_layout(&self) -> bool { !self.reacquired_present }
+
     pub fn acquire_wait(&self) -> Option<vk::Semaphore> {
         (!self.acquire_consumed.swap(true, Ordering::AcqRel))
             .then_some(self.generation.slots[self.slot].acquire)
@@ -1465,7 +1467,7 @@ pub unsafe extern "C" fn at1HalSurfaceGetCurrentTexture(
                 format_c: generation.format_c,
                 usage: generation.usage,
                 view_formats: vec![generation.format],
-                boundary: TextureState::NEW,
+                boundary: resources::surface_boundary(generation.usage),
                 storage: TextureStorage::Surface(SurfaceFrame {
                     surface: Arc::downgrade(&surface),
                     public_refs: AtomicUsize::new(1),
