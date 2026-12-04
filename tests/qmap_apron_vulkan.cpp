@@ -1157,7 +1157,7 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
         }
         return result;
     };
-    const auto model_state=[&](const Qmap &q,Matrix &model) {
+    const auto model_state=[multiply,model_program](const Qmap &q,Matrix &model) {
         auto p=std::make_shared<WorldModelState>();
         p->program=unsigned(model_program);
         for(unsigned column=0;column<4;++column)p->camera[column]=multiply(q.camera.projection,q.camera.view[column]);
@@ -1177,6 +1177,26 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
         }
         return p;
     };
+    // A skinned mesh receives its 4 joint matrices from an author. The
+    // unclaimed reference below independently computes skinning and raster.
+    class SkinJoints final : public WorldAnimation {
+        const std::uint64_t begin_,end_;
+        const decltype(source) source_;
+        const decltype(model_state) state_;
+    public:
+        SkinJoints(std::uint64_t begin,std::uint64_t end,decltype(source) source,decltype(model_state) state)
+            :begin_(begin),end_(end),source_(source),state_(state) {}
+        bool sample(std::int64_t time,unsigned joint,Matrix &matrix,Matrix &normal) const override {
+            if(joint>=4)return false;
+            const auto t=std::clamp(double(time-apron_time(begin_))/double(apron_time(end_)-apron_time(begin_)),0.,1.);
+            const auto q=source_(t);
+            Matrix model{{{1,0,0,0},{0,1,0,0},{0,0,1,0},q.anchor}};
+            const auto pose=state_(q,model);
+            matrix=pose->blend[joint];normal=pose->normal;
+            return true;
+        }
+    };
+    const auto skin=skinned ? std::make_shared<const SkinJoints>(first,first+1+verify_held_source,source,model_state) : nullptr;
     if(modeled) {
         float residual=1;Vector prefix{};
         for(unsigned i=0;i<4;++i) {
@@ -1286,6 +1306,7 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
                 later.time={1,apron_time(token+1+verify_held_source)};
                 WorldDraw begin,end;
                 begin.model=model;end.model=model;end.model[3]=source(1).anchor;
+                model_state(source(1),end.model);
                 visual_state::ObjectOwner local;
                 local.publish(begin,camera.time);
                 auto authored=*expression->visual;
@@ -1405,6 +1426,11 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
             }
         }
         if (claimed) {
+            if(skin) {
+                constexpr Matrix inverse_bind{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};
+                for(unsigned joint=0;joint<4;++joint)
+                    program->blend_animation[joint]={skin,joint,inverse_bind,{1,apron_time(token)}};
+            }
             if(program && program->uv) {
                 emit_all();hw::scene_position(g_commands.size());hw::scene_world_uv_prepare(program->uv);
             }
