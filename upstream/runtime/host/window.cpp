@@ -1601,6 +1601,16 @@ void close_menu(const char *why) {
 
 void close_menu_if_open(const char *why) { close_menu(why); }
 
+// On an ordinary close, retain the live machine and dirty card on failure.
+bool admit_card_shutdown() {
+    if (ps2::flush_memory_card()) return true;
+    const auto message=quickmenu::player_text(
+        "Memory card could not be saved. The game is still running. Free disk space or restore write access, then try closing again.",
+        "Не удалось записать карту памяти. Игра продолжает работать. Освободите место или восстановите доступ к файлу, затем повторите выход.");
+    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Ar Tonelico", message.c_str(), g_window);
+    return false;
+}
+
 void set_notice(const std::string &text) {
     g_notice_text = text;
     g_notice_until = SDL_GetTicks() + 5000;
@@ -1762,7 +1772,7 @@ void menu_command(quickmenu::Command c, int step) {
         break;
     case Command::quit:
         std::fprintf(stderr, "[menu] Quit the game: the memory card is written, the game ends\n");
-        ps2::flush_memory_card();  // right away, as when the window is closed
+        if (!admit_card_shutdown()) return;
         ps2::halt("quit from the quick menu");
         close_menu("Quit the game");  // a game that waits for the menu must go on to see the halt
         return;
@@ -1991,6 +2001,15 @@ bool menu_event(const SDL_Event &e) {
 }
 
 void show_notice() {
+    static bool card_error_reported=false;
+    const bool card_error=ps2::memory_card_write_failed();
+    if (card_error && !card_error_reported) {
+        const auto message=quickmenu::player_text(
+            "Memory card write failed. Your latest progress is still in memory; restore write access or free disk space.",
+            "Ошибка записи карты памяти. Последний прогресс пока в памяти; восстановите доступ или освободите место.");
+        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Ar Tonelico", message.c_str(), g_window);
+    }
+    card_error_reported=card_error;
     ps2::QuickNotice n;
     if (ps2::quick_notice(n)) {
         g_notice_text = quickmenu::player_text(n.text, n.russian_text);
@@ -2117,7 +2136,7 @@ void poll() {
             }
         }
         if (e.type == SDL_QUIT) {
-            ps2::flush_memory_card();  // right away: a save made a moment ago must not wait for the emulation to wind down
+            if (!admit_card_shutdown()) continue;
             ps2::halt("window closed");
             close_menu("the window was closed");  // a game that waits for the menu must go on to see the halt
         }
@@ -3484,7 +3503,27 @@ int run_window(const std::function<int()> &emulate) {
 #endif
     ps2::report_render_statistics();
 
-    ps2::flush_memory_card();
+    // The EE can complete another card operation after the close request.
+    // Retry from the final quiescent image; never exit successfully on failure.
+    while (!ps2::flush_memory_card()) {
+        result=2;
+        const auto message=quickmenu::player_text(
+            "The latest memory card could not be written. Retry after fixing the disk, or explicitly exit without the unsaved progress.",
+            "Не удалось записать карту памяти. Исправьте проблему с диском и повторите запись либо выйдите без несохранённого прогресса.");
+        const auto retry=quickmenu::player_text("Retry", "Повторить");
+        const auto discard=quickmenu::player_text("Exit without saving", "Выйти без сохранения");
+        const SDL_MessageBoxButtonData buttons[]={
+            {SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT,1,retry.c_str()},
+            {0,0,discard.c_str()}};
+        SDL_MessageBoxData box{};
+        box.flags=SDL_MESSAGEBOX_ERROR;box.window=g_window;box.title="Ar Tonelico";
+        box.message=message.c_str();box.numbuttons=2;box.buttons=buttons;
+        int choice=-1;
+        if (SDL_ShowMessageBox(&box,&choice)==0 && choice==1) continue;
+        // A dismissed/failed dialog is an unsuccessful shutdown, not a save.
+        std::fprintf(stderr,"[mc] shutdown with unsaved memory card\n");
+        break;
+    }
     finish_audio();
 #if defined(_WIN32) && defined(PS2_GPU)
     if (result == 0) ps2::renderer::gpu::save_vulkan_pipeline_cache();

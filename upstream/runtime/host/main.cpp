@@ -1099,14 +1099,14 @@ static int run_game(int argc, char **argv) {
         if (ee_cpu_trace) write_at1_ee_cpu_trace();
 #endif
         if (profile) write_profile(profile);
-        ps2::flush_memory_card();
+        if (!window && !ps2::flush_memory_card()) return 2;
         if (strict_native_adx&&result!=0) return result;
         if (ps2::replay_active()) return ps2::replay_status();
         return result;
 #else
         // run() ends however the game ends: the window was closed, --frames was reached, the program quit or stopped (halt)
         const int result = run_session();
-        ps2::flush_memory_card();  // a save in the last 50 frames is not written by the usual timer yet
+        if (!window && !ps2::flush_memory_card()) return 2;
         if (strict_native_adx&&result!=0) return result;
         if (ps2::replay_active()) return ps2::replay_status();  // 0 same to the end, 3 another way, 4 the game ended early, 5 wrong start
         return result;

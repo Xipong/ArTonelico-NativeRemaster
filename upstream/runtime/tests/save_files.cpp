@@ -294,10 +294,10 @@ int run_child(const std::string &mode, const std::string &card) {
         return copies.size() == 1 && read_file(copies.front()) == first ? 0 : 1;
     }
     if (retry_damaged_write) {
-        ps2::flush_memory_card(false);
+        if (ps2::flush_memory_card(false) || !ps2::memory_card_write_failed()) return 1;
         if (read_file(path) != before || !fs::remove(path.parent_path() / "card.backups")) return 1;
         // The in-memory card must remain dirty after the refused publication.
-        ps2::flush_memory_card(false);
+        if (!ps2::flush_memory_card(false) || ps2::memory_card_write_failed()) return 1;
         const Bytes after = read_file(path);
         return has_marker(after) && !whole(after) ? 0 : 1;
     }

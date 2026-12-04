@@ -78,6 +78,7 @@ struct Card {
     // while that goes on, so a card command and a file write exclude each other.
     std::mutex lock;
     std::atomic<bool> dirty{false};
+    std::atomic<bool> write_failed{false};
     std::atomic<std::uint32_t> quiet{0};  // frames since the last change; the file is written after 50
     std::uint64_t reads = 0, writes = 0, erases = 0, reported = 0;  // pages read, pages written, blocks erased (one line at the end of the run)
     std::uint64_t file_reads = 0, file_changes = 0, file_reported = 0;
@@ -880,28 +881,34 @@ bool write_card_file(Card &c, bool hurry) {
 // Writes the card file if the game changed the card since the last write. In a hurry (Ctrl+C, the console or terminal closing)
 // the card lock is waited for only a moment; a card command that still holds it is in the middle of changing a page, so then
 // the file is not written at all and keeps the last whole card.
-void write_card(bool hurry) {
+bool write_card(bool hurry) {
     Card &c = g_card;
-    if (!c.present || !c.dirty || c.file.empty()) return;
+    if (!c.dirty.load(std::memory_order_acquire)) return !c.write_failed.load(std::memory_order_acquire);
     std::unique_lock<std::mutex> hold(c.lock, std::defer_lock);
     if (!hurry) hold.lock();
     else
         for (int i = 0; i < 100 && !hold.try_lock(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(5));
     if (!hold.owns_lock()) {
         std::fprintf(stderr, "[mc] the card is busy, so %s is not written now; it keeps the card written last\n", c.file.c_str());
-        return;
+        return false;
     }
-    if (!c.dirty.exchange(false)) return;  // another thread wrote it in the meantime
+    if (!c.dirty.load(std::memory_order_relaxed)) return !c.write_failed.load(std::memory_order_relaxed);
     c.quiet = 0;
-    if (!write_card_file(c, hurry)) {
+    // Keep dirty set for the entire write: a concurrent exit must not mistake
+    // an in-flight publication for a durable card.
+    if (!c.present || c.file.empty() || !write_card_file(c, hurry)) {
         static bool complained = false;
         if (!complained) std::fprintf(stderr, "[mc] cannot write %s (the card stays in memory and is tried again)\n", c.file.c_str());
         complained = true;
-        c.dirty = true;
-        return;
+        c.write_failed.store(true, std::memory_order_release);
+        return false;
     }
+    c.write_failed.store(false, std::memory_order_release);
+    c.dirty.store(false, std::memory_order_release);
     std::fprintf(stderr, "[mc] card file written: %s\n", c.file.c_str());
+    hold.unlock();
     if (g_options.on_memcard_saved) g_options.on_memcard_saved();
+    return true;
 }
 
 }
@@ -915,9 +922,11 @@ void flush_cards() {
 
 // the end of the run (the window was closed, the frame limit was reached, the game stopped, Ctrl+C): the card file is written now
 // if the card changed after the last write
-void flush_cards_now(bool hurry) {
-    write_card(hurry);
+bool flush_cards_now(bool hurry) {
+    const bool saved = write_card(hurry);
+    if (hurry) return saved;
     Card &c = g_card;
+    std::lock_guard hold(c.lock);
     const std::uint64_t used = c.reads + c.writes + c.erases;
     if (!hurry && used != c.reported) {  // what the game did with the card, so a log tells at a glance whether it ever saved
         c.reported = used;
@@ -930,7 +939,10 @@ void flush_cards_now(bool hurry) {
         std::fprintf(stderr, "[mc] native card use so far: %llu file reads, %llu file changes\n",
                      static_cast<unsigned long long>(c.file_reads), static_cast<unsigned long long>(c.file_changes));
     }
+    return saved && !c.dirty.load(std::memory_order_acquire);
 }
+
+bool card_write_failed() noexcept { return g_card.write_failed.load(std::memory_order_acquire); }
 
 // After a crash. The card file is written 50 frames (under a second) after the game's last card write, so a card that changed
 // since then may be half of a save, or damaged along with the rest of the program's memory: it never goes over the card file,
@@ -1187,7 +1199,8 @@ namespace ps2 {
 
 // Writes the memory card file if the game changed the card since it was last written. The host calls this wherever the game can end
 // (after the emulation returns, when the window is closed, on Ctrl+C or a crash with hurry set) so that a save is never lost.
-void flush_memory_card(bool hurry) { iop::sio2::flush_cards_now(hurry); }
+bool flush_memory_card(bool hurry) { return iop::sio2::flush_cards_now(hurry); }
+bool memory_card_write_failed() noexcept { return iop::sio2::card_write_failed(); }
 
 bool memory_card_image(std::vector<std::uint8_t> &out, bool wait) { return iop::sio2::card_image(out, wait); }
 

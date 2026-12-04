@@ -52,7 +52,8 @@ namespace ps2 {
 std::uint64_t frames_run(){return 23;}
 void reset_native_input(){}
 void set_video_options(std::uint32_t){}
-void flush_memory_card(bool){std::abort();}
+bool flush_memory_card(bool){std::abort();}
+bool memory_card_write_failed() noexcept{return false;}
 void halt(const std::string&){std::abort();}
 const char *configure_window_video(std::uint32_t,std::uint32_t,int render_percent,int,int frame_latency) {
     if(refuse_set)return "drawable Ж unavailable";
