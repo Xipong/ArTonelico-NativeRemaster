@@ -23,6 +23,7 @@ namespace ps2 {
 Options g_options{};
 std::uint64_t fixture_frame=1;
 std::uint64_t frame_count(){return fixture_frame;}
+std::uint64_t now(){return fixture_frame*(kEeClock/60);}
 void native_pointer_submitted(std::uint64_t,bool,unsigned){}
 namespace kernel {unsigned pictures{};void pace_picture(){++pictures;}}
 namespace hw {unsigned crt_mode(){return 2;}void intc_raise(unsigned){std::abort();}}
