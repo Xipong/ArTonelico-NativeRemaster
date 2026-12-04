@@ -23,13 +23,14 @@ SPEC.loader.exec_module(fast)
 
 @pytest.mark.parametrize('kind', ['directory', 'file', 'link', 'parent_link', 'inside', 'ancestor',
                                    'input_link', 'member_link', 'subdirectory', 'elf_link'])
-def test_only_fresh_nonoverlapping_flat_nonsymlink_paths(raw_aot, tmp_path, kind):
-    # The paths below are deliberately changed. Keep the shared retail tree read-only.
+def test_only_fresh_nonoverlapping_flat_nonsymlink_paths(tmp_path, kind):
     source = tmp_path / 'inputs'
     source.mkdir()
-    member = next(raw_aot.glob('unit_*.cpp'))
-    shutil.copy2(member, source / member.name)
-    elf = Path(os.environ['AT1_ELF'])
+    (source / 'units.hpp').touch()
+    member = source / 'unit_0000.cpp'
+    member.write_text('original contents')
+    elf = tmp_path / 'game.elf'
+    elf.touch()
     output = tmp_path / 'fast'
     if kind == 'directory':
         output.mkdir()
@@ -53,11 +54,10 @@ def test_only_fresh_nonoverlapping_flat_nonsymlink_paths(raw_aot, tmp_path, kind
         (source / 'nested').mkdir()
     else:
         (tmp_path / 'alias.elf').symlink_to(elf)
-        source = raw_aot
         elf = tmp_path / 'alias.elf'
     with pytest.raises(ValueError, match='existing output|symlink|overlap|subdirectory'):
         fast.instrument(source, output, elf)
-    assert (source / member.name).read_bytes() == member.read_bytes()
+    assert member.read_text() == 'original contents'
     if kind == 'file':
         assert output.read_bytes() == b'untouchable'
 
