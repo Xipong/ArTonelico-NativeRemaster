@@ -13,7 +13,7 @@ def test_effect_visual_state(tmp_path):
         *shlex.split(os.environ.get('CXX', 'c++')), '-std=c++20', '-O2',
         '-Wall', '-Wextra', '-Werror', '-ffp-contract=off',
         '-fsanitize=undefined', '-fno-sanitize-recover=all',
-        '-I', str(ROOT / 'native/hal/include'),
+        '-I', str(ROOT / 'upstream/runtime/engine/vulkan/include'),
         '-I', str(ROOT / 'upstream/runtime/engine/include'),
         '-I', str(ROOT / 'upstream/runtime/runtime/include'),
         str(Path(__file__).with_name('effect_visual_state.cpp')), '-o', str(binary),

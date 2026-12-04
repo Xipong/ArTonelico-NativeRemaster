@@ -349,7 +349,7 @@ def install_fake_windows_boundary(cache, tmp_path, monkeypatch, *, tamper_on_bui
         if Path(command[0]).name == 'cargo' and command[1] in ('build', 'rustc'):
             directory = Path(command[command.index('--target-dir') + 1])
             target = command[command.index('--target') + 1]
-            library = directory / target / 'release/libat1_vulkan_hal.a'
+            library = directory / target / 'release/libat1_vulkan.a'
             library.parent.mkdir(parents=True, exist_ok=True)
             library.write_bytes(b'synthetic direct HAL compiler boundary')
             return subprocess.CompletedProcess(command, 0)

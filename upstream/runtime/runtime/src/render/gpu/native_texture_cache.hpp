@@ -1,7 +1,7 @@
 #pragma once
 // Immutable source images own their decoded texture storage. No source address,
 // packed memory, page revision or GPU palette slot enters this cache.
-#include <at1/hal.h>
+#include <at1/vulkan.h>
 #include <algorithm>
 #include <array>
 #include <bit>

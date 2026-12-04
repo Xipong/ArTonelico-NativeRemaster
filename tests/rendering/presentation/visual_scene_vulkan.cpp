@@ -1,7 +1,7 @@
 #include "at1/visual_scene.hpp"
 #include "at1/vulkan_hse.hpp"
 #include "at1/vulkan_wave.hpp"
-#include <at1/hal.h>
+#include <at1/vulkan.h>
 #include <algorithm>
 #include <array>
 #include <atomic>

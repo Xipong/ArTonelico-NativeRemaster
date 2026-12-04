@@ -1202,16 +1202,16 @@ def main() -> int:
                'optimization': optimization.receipt(),
                'commands': [], 'status': 'started'}
     project = Path(__file__).resolve().parents[1]
-    hal_script = Path(__file__).with_name('build_vulkan_hal.py')
+    hal_script = Path(__file__).with_name('build_vulkan.py')
     hal_spec = importlib.util.spec_from_file_location('_at1_hal_build', hal_script)
     hal = importlib.util.module_from_spec(hal_spec)
     hal_spec.loader.exec_module(hal)
     hal_cache = hal.shared_cache_dir(sdk / 'at1-hal-target')
     vulkan_library = hal.build(project=project, target=hal.WINDOWS_TARGET,
                              target_dir=hal_cache, linker=compiler, jobs=args.jobs)
-    receipt['graphics'] = {'implementation': 'at1-vulkan-hal',
+    receipt['graphics'] = {'implementation': 'at1-vulkan',
                            'library': {'path': str(vulkan_library), **file_binding(vulkan_library)},
-                           'cargo_lock_sha256': digest(project / 'native/hal/Cargo.lock'),
+                           'cargo_lock_sha256': digest(project / 'upstream/runtime/engine/vulkan/Cargo.lock'),
                            'sources': hal.source_binding(project)}
     entrypoint_files = (
         'native/port_launcher.cpp', 'native/at1_battle_text.hpp',
@@ -1456,7 +1456,7 @@ def main() -> int:
                      '-DCMAKE_EXPORT_COMPILE_COMMANDS=ON',
                      '-DCMAKE_CXX_COMPILER=' + winpath(compiler), '-DCMAKE_MAKE_PROGRAM=' + winpath(ninja),
                      '-DCMAKE_CXX_FLAGS=-ffp-contract=off', '-DPS2_GENERATED=' + winpath(compile_generated),
-                     '-DAT1_HAL_LIBRARY=' + winpath(vulkan_library),
+                     '-DAT1_VULKAN_LIBRARY=' + winpath(vulkan_library),
                      '-DSDL2_DIR=' + winpath(deps / 'sdl2/lib/cmake/SDL2')]
         configure.append('-DAT1_NATIVE_SOURCE_DIR=' + winpath(compile_project / 'native'))
         configure.append('-DPS2_EMBEDDED_PLAYER_SOURCE=' + winpath(compile_project / entrypoint_files[0]))

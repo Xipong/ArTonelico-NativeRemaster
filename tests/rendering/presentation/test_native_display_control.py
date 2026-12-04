@@ -18,7 +18,7 @@ def renderer(tmp_path_factory):
         '-Wall','-Wextra','-Werror','-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie',
         '-ffunction-sections','-fdata-sections','-Wl,--gc-sections','-pthread',
         '-I'+str(runtime/'include'),'-I'+str(runtime/'src'),'-I'+str(ROOT/'native'),
-        '-I'+str(ROOT/'upstream/runtime/engine/include'),'-I'+str(ROOT/'native/hal/include'),
+        '-I'+str(ROOT/'upstream/runtime/engine/include'),'-I'+str(ROOT/'upstream/runtime/engine/vulkan/include'),
         Path(__file__).with_name('native_display_control_cpu.cpp'),
         ROOT/'tests/rendering/geometry/screen_source_draw_cpu.cpp',
         ROOT/'tests/native_battle_numbers_material_cpu.cpp',

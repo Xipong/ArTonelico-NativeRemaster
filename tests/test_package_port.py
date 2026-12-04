@@ -636,17 +636,22 @@ class ExportTests(unittest.TestCase):
             self.assertFalse(set(excluded) & set(archive.namelist()))
         self.assertTrue(port.verify_archive(self.destination)['membership_crc_sha256_verified'])
 
-    def test_source_retains_hal_crate_without_compiler_outputs(self):
-        expected = {'native/hal/Cargo.toml': b'[package]\nname="fixture"\n',
-                    'native/hal/Cargo.lock': b'version = 4\n',
-                    'native/hal/build.rs': b'fn main() {}\n',
-                    'native/hal/include/at1/hal.h': b'#pragma once\n',
-                    'native/hal/src/lib.rs': b'pub fn direct_hal() {}\n'}
+    def test_source_retains_renderer_crate_without_compiler_outputs(self):
+        expected = {'upstream/runtime/engine/vulkan/Cargo.toml': b'[package]\nname="fixture"\n',
+                    'upstream/runtime/engine/vulkan/Cargo.lock': b'version = 4\n',
+                    'upstream/runtime/engine/vulkan/build.rs': b'fn main() {}\n',
+                    'upstream/runtime/engine/vulkan/include/at1/vulkan.h': b'#pragma once\n',
+                    'upstream/runtime/engine/vulkan/src/lib.rs': b'pub fn direct_hal() {}\n'}
         expected.update({name: (PROJECT / name).read_bytes() for name in port.HAL_DECLARATION_LICENSES})
         for name, data in expected.items():
-            put(self.project, name, data)
-        excluded = 'native/hal/target/debug/build/generated.rs'
-        put(self.project, excluded, b'compiler output')
+            if name.startswith('upstream/runtime/'):
+                put(self.runtime, name.removeprefix('upstream/runtime/'), data)
+            else:
+                put(self.project, name, data)
+        excluded = 'upstream/runtime/engine/vulkan/target/debug/build/generated.rs'
+        put(self.runtime, 'engine/vulkan/.gitignore', '/target/\n')
+        put(self.runtime, excluded.removeprefix('upstream/runtime/'), b'compiler output')
+        self.rebind_runtime_receipt()
         self.call(source=True)
         with zipfile.ZipFile(self.destination) as archive:
             for name, data in expected.items():

@@ -114,10 +114,10 @@ def prepare(out):
     out=Path(out)
     if out.exists():raise ValueError('notice output must be fresh')
     root=Path(__file__).resolve().parents[1]
-    lock=(root/'native/hal/Cargo.lock').read_bytes()
+    lock=(root/'upstream/runtime/engine/vulkan/Cargo.lock').read_bytes()
     packages=tomllib.loads(lock.decode('utf-8'))['package']
     local=[p for p in packages if 'source' not in p]
-    if len(local)!=1 or local[0]['name']!='at1-vulkan-hal':
+    if len(local)!=1 or local[0]['name']!='at1-vulkan':
         raise ValueError('unexpected unbound local HAL package')
     if any(p['name'] in ('wgpu-core','wgpu-native','wgpu','wgpu-hal','wgpu-types') for p in packages):
         raise ValueError('native Vulkan must not depend on WebGPU crates')
@@ -125,7 +125,7 @@ def prepare(out):
         records=list(pool.map(collect_package,[p for p in packages if 'source' in p]))
     hal=next(r for r in records if r['name']=='naga')
     chunks=['Ar tonelico native Vulkan 1.3+ renderer (ash, Naga and gpu-allocator).\n'
-            'Dependencies bound by native/hal/Cargo.lock, including build/other-platform crates.\n'
+            'Dependencies bound by upstream/runtime/engine/vulkan/Cargo.lock, including build/other-platform crates.\n'
             'The Rust standard library is MIT OR Apache-2.0, copyright The Rust Project Developers.\n'
             'No claim of exact linked-crate selection.\n']
     for r in records:
@@ -139,7 +139,7 @@ def prepare(out):
         text=next(text for path,text in hal['texts'] if PurePosixPath(path).name==name)
         (out/(name+'.txt')).write_text(text,encoding='utf-8')
     (out/'NOTICE.txt').write_text(''.join(chunks),encoding='utf-8')
-    manifest={'implementation':'at1-vulkan-hal','cargo_lock_sha256':hashlib.sha256(lock).hexdigest(),
+    manifest={'implementation':'at1-vulkan','cargo_lock_sha256':hashlib.sha256(lock).hexdigest(),
               'packages':[{k:v for k,v in r.items() if k!='texts'} for r in records]}
     (out/'source-inventory.txt').write_text(json.dumps(manifest,indent=2)+'\n',encoding='utf-8')
     return len(records)

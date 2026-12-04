@@ -3,7 +3,7 @@
 #include "ps2/at1_draw_trace.hpp"
 #include "native_parameter_arena.hpp"
 #include "at1_backdrop_layout.hpp"
-#include <at1/hal.h>
+#include <at1/vulkan.h>
 #include <array>
 #include <bit>
 #include <algorithm>

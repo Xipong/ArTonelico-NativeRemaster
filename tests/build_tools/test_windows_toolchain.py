@@ -52,7 +52,7 @@ def test_explicit_sdk_compiler_hal_and_powershell_are_used(relocated, tmp_path, 
     cxx = tmp_path / 'compiler path' / 'clang++.exe'
     shell = tmp_path / 'shell path' / 'powershell.exe'
     hal = tmp_path / 'hal sdk'
-    for path in (cxx, shell, hal / 'include/at1/hal.h', hal / 'lib/at1_vulkan_hal.dll', hal / 'lib/libat1_vulkan_hal.dll.a'):
+    for path in (cxx, shell, hal / 'include/at1/vulkan.h', hal / 'lib/at1_vulkan.dll', hal / 'lib/libat1_vulkan.dll.a'):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(b'prerequisite fixture')
     for key, path in (('AT1_SDK_ROOT', sdk), ('AT1_WINDOWS_CXX', cxx), ('AT1_VULKAN_ROOT', hal), ('AT1_WINDOWS_POWERSHELL', shell)):
@@ -62,8 +62,8 @@ def test_explicit_sdk_compiler_hal_and_powershell_are_used(relocated, tmp_path, 
     assert fixture.COMPILER == cxx
     assert fixture.VULKAN == hal
     assert fixture.require_windows_fixture() == str(shell)
-    (hal / 'lib/at1_vulkan_hal.dll').unlink()
-    with pytest.raises(RuntimeError, match='Windows HAL fixture SDK is missing lib/at1_vulkan_hal.dll'):
+    (hal / 'lib/at1_vulkan.dll').unlink()
+    with pytest.raises(RuntimeError, match='Windows HAL fixture SDK is missing lib/at1_vulkan.dll'):
         fixture.require_windows_fixture()
 
 

@@ -16,11 +16,11 @@ runs:
     - name: Resolve image-specific dependency identities
       id: keys
       env:
-        HAL_SOURCE: ${{ hashFiles('native/hal/**', 'tools/build_vulkan_hal.py', 'tools/build_workspace.py', '.github/scripts/ci_hal_sdk.py', '.github/actions/native-hal/action.yml') }}
+        HAL_SOURCE: ${{ hashFiles('upstream/runtime/engine/vulkan/**', 'tools/build_vulkan.py', 'tools/build_workspace.py', '.github/scripts/ci_hal_sdk.py', '.github/actions/native-hal/action.yml') }}
         VULKAN_RUNTIME: ${{ hashFiles('tools/ci_vulkan_runtime.py', '.github/actions/native-hal/action.yml', '.github/actions/native-vulkan/action.yml') }}
       shell: bash
       run: |
-        echo "sdk=at1-vulkan-hal-sdk-v4-${ImageOS:-ubuntu26}-${ImageVersion:-unknown}-${RUNNER_ARCH}-rust1.93.0-$HAL_SOURCE" >> "$GITHUB_OUTPUT"
+        echo "sdk=at1-vulkan-sdk-v4-${ImageOS:-ubuntu26}-${ImageVersion:-unknown}-${RUNNER_ARCH}-rust1.93.0-$HAL_SOURCE" >> "$GITHUB_OUTPUT"
         echo "apt=at1-vulkan-root-v4-${ImageOS:-ubuntu26}-${ImageVersion:-unknown}-${RUNNER_ARCH}-$VULKAN_RUNTIME" >> "$GITHUB_OUTPUT"
     - name: Restore pinned HAL outputs
       id: sdk-cache
@@ -54,7 +54,7 @@ runs:
         export LIBCLANG_PATH="$libclang"
         rustup toolchain install 1.93.0 --profile minimal
         rustup default 1.93.0
-        python -B tools/build_vulkan_hal.py --sdk "$RUNNER_TEMP/at1-vulkan" --target-dir "$RUNNER_TEMP/at1-hal-target"
+        python -B tools/build_vulkan.py --sdk "$RUNNER_TEMP/at1-vulkan" --target-dir "$RUNNER_TEMP/at1-hal-target"
         python -B .github/scripts/ci_hal_sdk.py "$RUNNER_TEMP/at1-vulkan" --seal --test-target-dir "$RUNNER_TEMP/at1-hal-target"
     - name: Validate cached or freshly built HAL
       shell: bash

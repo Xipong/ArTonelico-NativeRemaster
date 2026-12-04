@@ -29,7 +29,7 @@
 
 ## Нативный Vulkan HAL
 
-Rust-слой в [`native/hal`](../../native/hal/) выполняет команды через `ash` и
+Rust-слой в [`upstream/runtime/engine/vulkan`](../../upstream/runtime/engine/vulkan/) выполняет команды через `ash` и
 Vulkan 1.3+. Игровые идентификаторы и материалы остаются у владельцев сцены;
 HAL получает явные ресурсы, зависимости и draw/dispatch. Шейдеры проходят
 Naga → SPIR-V, graphics pipelines используют dynamic rendering. Поддерживаемые
@@ -42,8 +42,8 @@ Naga → SPIR-V, graphics pipelines используют dynamic rendering. По
 создании. Реальные различия аппаратуры — форматы, indirect, dynamic color,
 fragment interlock и WSI maintenance — имеют явные capability-контракты.
 
-Политикой памяти владеют [`device.rs`](../../native/hal/src/device.rs) и
-[`resources.rs`](../../native/hal/src/resources.rs) поверх `gpu-allocator`.
+Политикой памяти владеют [`device.rs`](../../upstream/runtime/engine/vulkan/src/device.rs) и
+[`resources.rs`](../../upstream/runtime/engine/vulkan/src/resources.rs) поверх `gpu-allocator`.
 Linear buffers и optimal images используют раздельные пулы и native memory
 requirements. Владелец буфера сразу выбирает одну из трёх политик:
 
@@ -69,9 +69,9 @@ reflection проверяет его при создании и сохраняе
 
 [Контракт команд и WSI](presentation/presentation-timing.md#команды-vulkan-и-владение-swapchain)
 разделяет GPU completion, владение presentation resources и физический показ.
-Единственный нативный C-контракт находится в [`hal.h`](../../native/hal/include/at1/hal.h);
+Единственный нативный C-контракт находится в [`hal.h`](../../upstream/runtime/engine/vulkan/include/at1/vulkan.h);
 SDK и все потребители собираются из одной ревизии. Зависимости закреплены в
-[`Cargo.lock`](../../native/hal/Cargo.lock).
+[`Cargo.lock`](../../upstream/runtime/engine/vulkan/Cargo.lock).
 
 ## Подготовка и передача исходного кадра
 

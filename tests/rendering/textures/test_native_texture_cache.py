@@ -18,7 +18,7 @@ def texture_cache(tmp_path_factory):
                "-Wl,--gc-sections", "-pthread",
                "-I" + str(ROOT / "upstream/runtime/runtime/include"),
                "-I" + str(GPU), "-I" + str(ROOT / "native"),
-               "-I" + str(ROOT / "native/hal/include"),
+               "-I" + str(ROOT / "upstream/runtime/engine/vulkan/include"),
                str(Path(__file__).with_name("native_texture_cache_cpu.cpp")),
                str(GPU / "at1_hd_textures.cpp"), "-o", str(binary)]
     if os.environ.get("AT1_UI_SANITIZE") == "1":

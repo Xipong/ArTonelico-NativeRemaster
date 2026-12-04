@@ -21,7 +21,7 @@ from hal_test_support import HEADERS, ROOT, library_path
 
 SHADER=ROOT/'upstream/runtime/runtime/src/render/gpu/window_ui.wgsl'
 PROBE_SOURCES = [ROOT/'tests/window_ui_hal.cpp', ROOT/'tests/hal_offscreen.hpp',
-                 HEADERS/'at1/hal.h']
+                 HEADERS/'at1/vulkan.h']
 BACKENDS = {'vulkan': 'Vulkan', 'vulkan-cpu': 'Vulkan'}
 
 
@@ -34,7 +34,7 @@ class WindowReadback:
         if os.name == 'nt':
             probe = work / 'window-ui-hal.dll'
             flags = ['-shared']
-            import_library = hal.with_name('libat1_vulkan_hal.dll.a')
+            import_library = hal.with_name('libat1_vulkan.dll.a')
             link = [str(import_library if import_library.is_file() else hal)]
         else:
             macos = sys.platform == 'darwin'

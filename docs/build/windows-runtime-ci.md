@@ -18,7 +18,7 @@ Job разрешён только в приватном репозитории �
 Канонические версии runner, Python, Rust и Actions находятся в workflow.
 SDK releases, SHA-256 и последовательность сборки задаёт
 [ci_windows_runtime.py](../../tools/ci_windows_runtime.py), HAL зависимости —
-[native/hal/Cargo.lock](../../native/hal/Cargo.lock). Не копируйте таблицу
+[upstream/runtime/engine/vulkan/Cargo.lock](../../upstream/runtime/engine/vulkan/Cargo.lock). Не копируйте таблицу
 версий в новый документ: при изменении pin обновляйте источник и его проверки.
 
 SDK/notices и compiler workspace используют разные кэши. Workspace сохраняет

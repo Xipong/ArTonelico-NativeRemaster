@@ -15,7 +15,7 @@ def test_effect_renderer_warmup(tmp_path):
     if not sdk_root:
         pytest.skip('set AT1_LINUX_VULKAN_ROOT to the HAL SDK for Vulkan readback')
     sdk = Path(sdk_root).resolve()
-    library = (sdk / 'lib' / 'libat1_vulkan_hal.so').resolve(strict=True)
+    library = (sdk / 'lib' / 'libat1_vulkan.so').resolve(strict=True)
     binary = tmp_path / 'effect-renderer'
     subprocess.run([
         os.environ.get('CXX', 'clang++'), '-std=c++20', '-O2', '-UNDEBUG', '-Wall', '-Wextra', '-Werror',
@@ -40,7 +40,7 @@ def test_mode5_retail_recipe_vulkan(tmp_path):
     from rendering.effects.test_effect_recipe import prepare_mode5_retail
     elf = prepare_mode5_retail(tmp_path)
     sdk = Path(sdk_root).resolve()
-    library = (sdk / 'lib' / 'libat1_vulkan_hal.so').resolve(strict=True)
+    library = (sdk / 'lib' / 'libat1_vulkan.so').resolve(strict=True)
     binary = tmp_path / 'mode5-retail-vulkan'
     subprocess.run([
         os.environ.get('AT1_EFFECT_TRACE_CXX', os.environ.get('CXX', 'clang++')),
@@ -72,7 +72,7 @@ def test_projected_hse_retail_world_vulkan(tmp_path):
     from rendering.effects.test_effect_projected_hse import prepare_projected_hse_retail
     elf = prepare_projected_hse_retail(tmp_path)
     sdk = Path(sdk_root).resolve()
-    library = (sdk / 'lib' / 'libat1_vulkan_hal.so').resolve(strict=True)
+    library = (sdk / 'lib' / 'libat1_vulkan.so').resolve(strict=True)
     binary = tmp_path / 'projected-hse-world'
     subprocess.run([
         os.environ.get('AT1_EFFECT_TRACE_CXX', os.environ.get('CXX', 'clang++')),

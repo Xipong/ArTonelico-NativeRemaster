@@ -2,7 +2,7 @@
 
 // Native diagnostics only: copy the acquired drawable after the last render
 // pass, then publish only if this very image was accepted by SurfacePresent.
-#include <at1/hal.h>
+#include <at1/vulkan.h>
 #include "ps2/os.hpp"
 #include <algorithm>
 #include <array>

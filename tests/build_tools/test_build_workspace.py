@@ -245,15 +245,15 @@ def test_raw_translation_failure_cannot_publish_partial_cache(tmp_path):
 
 
 def test_hal_shared_crate_preserves_dependency_identity_and_updates_changed_bytes(tmp_path, monkeypatch):
-    spec = importlib.util.spec_from_file_location('build_hal_fixture', ROOT / 'tools/build_vulkan_hal.py')
+    spec = importlib.util.spec_from_file_location('build_hal_fixture', ROOT / 'tools/build_vulkan.py')
     hal = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(hal)
     first, second = tmp_path / 'checkout1', tmp_path / 'checkout2'
-    crate = first / 'native/hal'
+    crate = first / 'upstream/runtime/engine/vulkan'
     (crate / 'include/at1').mkdir(parents=True)
     (crate / 'Cargo.toml').write_text('manifest')
     (crate / 'Cargo.lock').write_text('lock')
-    header = crate / 'include/at1/hal.h'
+    header = crate / 'include/at1/vulkan.h'
     header.write_text('first')
     shutil.copytree(first, second)
     target = hal.shared_cache_dir(tmp_path / 'cache')
@@ -261,9 +261,9 @@ def test_hal_shared_crate_preserves_dependency_identity_and_updates_changed_byte
 
     def cargo(command, **kwargs):
         manifest = Path(command[command.index('--manifest-path') + 1])
-        source = manifest.parent / 'include/at1/hal.h'
+        source = manifest.parent / 'include/at1/vulkan.h'
         observed.append((manifest, source.stat().st_mtime_ns, source.read_text()))
-        archive = target / 'release/libat1_vulkan_hal.a'
+        archive = target / 'release/libat1_vulkan.a'
         archive.parent.mkdir(parents=True, exist_ok=True)
         archive.write_text(source.read_text())
 
@@ -273,7 +273,7 @@ def test_hal_shared_crate_preserves_dependency_identity_and_updates_changed_byte
     assert same == old
     assert observed[0] == observed[1]
     shutil.rmtree(first)
-    changed = second / 'native/hal/include/at1/hal.h'
+    changed = second / 'upstream/runtime/engine/vulkan/include/at1/vulkan.h'
     changed.write_text('other')
     os.utime(changed, ns=(1, 1))
     new = hal.build(project=second, target_dir=target)

@@ -64,7 +64,7 @@ def dependency_key():
 def notice_key():
     names = ('ci_vulkan_notices.py', 'ci_vulkan_legal_pins.json')
     files={name:digest(Path(__file__).with_name(name)) for name in names}
-    files['Cargo.lock']=digest(Path(__file__).resolve().parents[1]/'native/hal/Cargo.lock')
+    files['Cargo.lock']=digest(Path(__file__).resolve().parents[1]/'upstream/runtime/engine/vulkan/Cargo.lock')
     return hashlib.sha256(json.dumps(files,sort_keys=True).encode()).hexdigest()[:20]
 
 
@@ -156,7 +156,7 @@ def compile_and_package(src, work, out, elf, head, sdk, workspace, jobs, timings
     cache['workspace']=str(workspace.root)
     cache['workspace_reused']=workspace.reused
     timings['source_sync']=round(time.perf_counter()-started,3)
-    from build_vulkan_hal import build as build_hal, source_binding as hal_source_binding, WINDOWS_TARGET
+    from build_vulkan import build as build_hal, source_binding as hal_source_binding, WINDOWS_TARGET
     started=time.perf_counter()
     hal_library=build_hal(project=src,target=WINDOWS_TARGET,
                           target_dir=workspace.root/'hal-target',linker=cc,jobs=jobs)
@@ -165,7 +165,7 @@ def compile_and_package(src, work, out, elf, head, sdk, workspace, jobs, timings
                '-DCMAKE_OBJECT_PATH_MAX=160',
                '-DCMAKE_CXX_FLAGS=-ffp-contract=off','-DCMAKE_EXPORT_COMPILE_COMMANDS=ON',
                f'-DCMAKE_CXX_COMPILER={cc}',f'-DCMAKE_MAKE_PROGRAM={ninja}',
-               f'-DSDL2_DIR={sdl}/lib/cmake/SDL2',f'-DAT1_HAL_LIBRARY={hal_library}',
+               f'-DSDL2_DIR={sdl}/lib/cmake/SDL2',f'-DAT1_VULKAN_LIBRARY={hal_library}',
                f'-DAT1_NATIVE_SOURCE_DIR={native}',f'-DPS2_EMBEDDED_PLAYER_SOURCE={native / "port_launcher.cpp"}']
     started=time.perf_counter()
     # Keep separate retained graphs: removing game targets from the player
@@ -263,7 +263,7 @@ def compile_and_package(src, work, out, elf, head, sdk, workspace, jobs, timings
     timings['package']=round(time.perf_counter()-started,3)
     receipt={'source_sha':head,'vulkan_notice_packages':cache['notice_packages'],'build_profile':'at1-native-pc-v1','native_instrumentation':instrumentation,'entrypoint':{'format':'at1-embedded-windows-v1','public':'ArTonelico.exe'},'pe_closure':pe_closure,'dependencies':DEPS,'elf_sha256':ELF_SHA,'files':inventory(out),'tests':'Windows --help, crash reporting and portable caption/source-function fixtures; retail consumer skipped without private catalog','game_gpu_tested':False,'release':False,'jobs':jobs,'build_cache':cache,'timings_seconds':timings}
     receipt['optimization']=optimization.receipt()
-    receipt['graphics']={'implementation':'at1-vulkan-hal','cargo_lock_sha256':digest(src/'native/hal/Cargo.lock'),'library_sha256':digest(hal_library),'sources':hal_source_binding(src)}
+    receipt['graphics']={'implementation':'at1-vulkan','cargo_lock_sha256':digest(src/'upstream/runtime/engine/vulkan/Cargo.lock'),'library_sha256':digest(hal_library),'sources':hal_source_binding(src)}
     if font_assets is not None:
         receipt['required_external_font_assets']=font_assets
     (out/'build-receipt.json').write_text(json.dumps(receipt,indent=2)+'\n')

@@ -31,7 +31,7 @@ def main():
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
     sdk = Path(os.environ['AT1_LINUX_VULKAN_ROOT']).resolve(strict=True)
-    library = (sdk / 'lib/libat1_vulkan_hal.so').resolve(strict=True)
+    library = (sdk / 'lib/libat1_vulkan.so').resolve(strict=True)
     runtime = root / 'upstream/runtime/runtime'
     gpu = runtime / 'src/render/gpu'
     engine = root / 'upstream/runtime/engine'

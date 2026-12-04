@@ -148,7 +148,7 @@ def main():
     obj = Path(os.environ['AGENT_OBJ_DIR'])
     obj.mkdir(parents=True, exist_ok=True)
     sdk = Path(os.environ['AT1_LINUX_VULKAN_ROOT'])
-    library = (sdk / 'lib/libat1_vulkan_hal.so').resolve(strict=True)
+    library = (sdk / 'lib/libat1_vulkan.so').resolve(strict=True)
     engine = R.parent / 'engine'
     sources = [Path(__file__).with_name('native_motion_prefix_vulkan.cpp'), G / 'authored_painter.cpp',
                *(p for p in painter_sources(obj) if p != G / 'hwdraw.cpp'),

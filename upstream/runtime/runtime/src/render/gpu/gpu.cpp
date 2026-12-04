@@ -40,7 +40,7 @@
 #include "../../../../host/desktop_pointer.hpp"
 #include "../../../../host/presentation.hpp"
 
-#include <at1/hal.h>
+#include <at1/vulkan.h>
 #include "present_capture.hpp"
 #ifdef _WIN32
 #include "vulkan_pipeline_cache.hpp"

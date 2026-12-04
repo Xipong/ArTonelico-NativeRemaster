@@ -1,7 +1,7 @@
 // Linked into the retail recipe witness. Both inputs originate in that test:
 // the first from the original AOT author, the second from the native recipe.
 #include "at1/vulkan_effect.hpp"
-#include <at1/hal.h>
+#include <at1/vulkan.h>
 
 #include <algorithm>
 #include <atomic>

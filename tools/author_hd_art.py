@@ -368,7 +368,7 @@ def main(argv=None):
     witness.add_argument("--asset", required=True)
     witness.add_argument("--output", type=Path, required=True)
     witness.add_argument("--cxx", default="clang++")
-    witness.add_argument("--hal-include", type=Path, default=PROJECT / "native/hal/include")
+    witness.add_argument("--hal-include", type=Path, default=PROJECT / "upstream/runtime/engine/vulkan/include")
 
     args = parser.parse_args(argv)
     try:

@@ -118,7 +118,7 @@ GPU-кредита, но передача worker всегда требует д�
 путь исполнения. Motion draw сохраняет непосредственный submit, поскольку его
 владелец сразу использует возвращённый timeline index для защиты банка и срока.
 
-[`commands/recording.rs`](../../../native/hal/src/commands/recording.rs)
+[`commands/recording.rs`](../../../upstream/runtime/engine/vulkan/src/commands/recording.rs)
 записывает один native command buffer на encoder. У encoder один CPU-владелец;
 передача worker меняет владельца, а не добавляет mutex на каждую команду.
 Allocation задаёт постоянные read scopes и layout границы списка. Каждый
@@ -149,7 +149,7 @@ Submit. Callback выполняется за пределами внутренн
 render bindings и attachments хранятся внутри scope. В обычном кадре нет
 `vkQueueWaitIdle`.
 
-[`wsi.rs`](../../../native/hal/src/wsi.rs) отдельно владеет acquire semaphore
+[`wsi.rs`](../../../upstream/runtime/engine/vulkan/src/wsi.rs) отдельно владеет acquire semaphore
 каждого frame slot и present semaphore каждого swapchain image. Повторное
 использование acquire разрешено после timeline отправки, которая его ожидала.
 При наличии `VK_KHR_swapchain_maintenance1` либо `VK_EXT_swapchain_maintenance1`

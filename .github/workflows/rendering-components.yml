@@ -24,8 +24,8 @@ on:
       - '.github/workflows/rendering-components.yml'
       - '.github/actions/**'
       - '.github/scripts/**'
-      - 'native/hal/**'
-      - 'tools/build_vulkan_hal.py'
+      - 'upstream/runtime/engine/vulkan/**'
+      - 'tools/build_vulkan.py'
       - 'tools/build_workspace.py'
   workflow_dispatch:
 
@@ -449,7 +449,7 @@ jobs:
         run: |
           cmake -S upstream/runtime -B "$RUNNER_TEMP/at1-save-build" -G Ninja \
             -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=clang++-22 \
-            -DAT1_HAL_LIBRARY="$RUNNER_TEMP/at1-vulkan/lib/libat1_vulkan_hal.a"
+            -DAT1_VULKAN_LIBRARY="$RUNNER_TEMP/at1-vulkan/lib/libat1_vulkan.a"
           cmake --build "$RUNNER_TEMP/at1-save-build" --target ps2savetest --parallel 4
           "$RUNNER_TEMP/at1-save-build/ps2savetest" "$RUNNER_TEMP/at1-save-cases"
           python -B upstream/runtime/tests/pc_card_oracle.py "$RUNNER_TEMP/at1-save-build/ps2savetest"

@@ -7,7 +7,7 @@
 // Row 2: what ending a render pass and copying a box of the target costs (the cost of "draws that read what they write").
 // Row 3: depth written from the fragment shader against the card's own depth test, for a draw shaped like the trial's.
 // All timings are wall clock around submit and queue-done (the Intel driver has no timestamps); best and median of N repetitions, run in turn.
-#include <at1/hal.h>
+#include <at1/vulkan.h>
 
 #include <algorithm>
 #include <chrono>

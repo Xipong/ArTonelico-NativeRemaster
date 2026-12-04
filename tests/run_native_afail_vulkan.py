@@ -12,7 +12,7 @@ def main():
     obj = Path(os.environ['AGENT_OBJ_DIR'])
     out = Path(os.environ['AGENT_OUT_DIR'])
     sdk = Path(os.environ['AT1_LINUX_VULKAN_ROOT'])
-    library = (sdk / 'lib/libat1_vulkan_hal.so').resolve(strict=True)
+    library = (sdk / 'lib/libat1_vulkan.so').resolve(strict=True)
     engine = ROOT / 'upstream/runtime/engine'
     sources = [ROOT / 'tests/native_afail_vulkan.cpp', *painter_sources(obj), G / 'authored_painter.cpp',
                *(engine / f'{name}.cpp' for name in ('vulkan_scene', 'material_pipeline', 'texture_resource_manager',

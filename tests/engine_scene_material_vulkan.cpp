@@ -1,5 +1,5 @@
 #include "at1/vulkan_scene.hpp"
-#include <at1/hal.h>
+#include <at1/vulkan.h>
 
 #include <array>
 #include <atomic>

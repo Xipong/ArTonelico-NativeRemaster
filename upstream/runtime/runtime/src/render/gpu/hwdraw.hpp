@@ -1,7 +1,7 @@
 #pragma once
 #include <bitset>
 // Native PC scene resources and ordered submission into the GPU command stream.
-#include <at1/hal.h>
+#include <at1/vulkan.h>
 #include <array>
 #include <bit>
 #include <cstddef>

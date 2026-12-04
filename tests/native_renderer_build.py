@@ -35,7 +35,7 @@ def build_native_renderer(source_root, work, fixture, sdk, link_flags=()):
 
     with ThreadPoolExecutor(4) as pool:
         objects = list(pool.map(compile_one, sources))
-    lib = (sdk / 'lib/libat1_vulkan_hal.so').resolve(strict=True)
+    lib = (sdk / 'lib/libat1_vulkan.so').resolve(strict=True)
     binary = work / Path(fixture).stem
     subprocess.run([*compiler, *objects, *link_flags, '-Wl,--gc-sections', '-pthread', lib,
                     '-Wl,-rpath,' + str(lib.parent), '-o', binary], check=True, timeout=90)

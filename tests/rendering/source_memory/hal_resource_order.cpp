@@ -1,5 +1,5 @@
 // Observable queue/resource contracts for the game's direct HAL C interface.
-#include <at1/hal.h>
+#include <at1/vulkan.h>
 #include <algorithm>
 #include <array>
 #include <atomic>

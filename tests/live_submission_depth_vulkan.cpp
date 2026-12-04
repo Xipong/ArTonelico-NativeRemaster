@@ -1,5 +1,5 @@
 // Submit uploads that reuse the same GPU buffer, then read each frame's copy.
-#include <at1/hal.h>
+#include <at1/vulkan.h>
 #include <array>
 #include <atomic>
 #include <cstdint>

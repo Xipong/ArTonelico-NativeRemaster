@@ -183,13 +183,13 @@ def build(fixture, obj, software, vulkan_library=None):
         else:
             dll = vulkan_library.resolve(strict=True)
         exe = obj / 'pc-scene-anisotropy'
-        headers = ROOT / 'native/hal/include'
+        headers = ROOT / 'upstream/runtime/engine/vulkan/include'
         subprocess.run([os.getenv('CXX', 'g++'), '-std=c++20', '-O2', '-pthread', '-I' + str(headers),
                         str(fixture), str(dll), '-Wl,-rpath,' + str(dll.parent), '-o', str(exe)],
                        check=True, timeout=120)
         return exe, dll, os.environ.copy()
 
-    dll = VULKAN / 'lib/at1_vulkan_hal.dll'
+    dll = VULKAN / 'lib/at1_vulkan.dll'
     exe = obj / 'pc-scene-anisotropy.exe'
     env = os.environ.copy()
     env.update(TEMP=winpath(obj), TMP=winpath(obj))
@@ -197,7 +197,7 @@ def build(fixture, obj, software, vulkan_library=None):
                               if k and k.split('/')[0] not in {'TEMP', 'TMP'}] + ['TEMP', 'TMP'])
     subprocess.run([str(COMPILER), '-std=c++20', '-O2', '-static-libgcc', '-static-libstdc++',
                     '-I' + winpath(VULKAN / 'include'), winpath(fixture),
-                    winpath(VULKAN / 'lib/libat1_vulkan_hal.dll.a'), '-o', winpath(exe)],
+                    winpath(VULKAN / 'lib/libat1_vulkan.dll.a'), '-o', winpath(exe)],
                    env=env, check=True, timeout=120)
     return exe, dll, env
 

@@ -2,8 +2,7 @@
 
 Этот каталог содержит владельцев игровых ресурсов, текста, UI, ввода, звука
 и встроенного запуска. Графический runtime находится в
-[`upstream/runtime/`](../upstream/runtime/AGENTS.md); HAL имеет
-[отдельные инструкции](hal/AGENTS.md). Команды ниже выполняются из корня checkout.
+[`upstream/runtime/`](../upstream/runtime/AGENTS.md). Команды ниже выполняются из корня checkout.
 
 ## Найти исполняемый путь
 

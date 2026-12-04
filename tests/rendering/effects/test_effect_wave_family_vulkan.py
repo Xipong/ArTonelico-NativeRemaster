@@ -14,7 +14,7 @@ def test_wave_family_retail_vulkan(tmp_path):
         pytest.skip('requires pinned Linux Vulkan SDK and Vulkan adapter')
     elf = prepare_mode17_retail(tmp_path, family=True)
     sdk = Path(sdk_root).resolve()
-    library = (sdk/'lib/libat1_vulkan_hal.so').resolve(strict=True)
+    library = (sdk/'lib/libat1_vulkan.so').resolve(strict=True)
     binary = tmp_path/'wave-family-vulkan'
     subprocess.run([
         os.environ.get('AT1_EFFECT_TRACE_CXX', 'clang++'), '-std=c++20', '-O1', '-UNDEBUG',

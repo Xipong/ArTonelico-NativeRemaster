@@ -58,7 +58,7 @@ def main():
     if revisions[0] == revisions[1]:
         parser.error('baseline and candidate must differ')
     sdk = args.sdk.resolve(strict=True)
-    library = (sdk / 'lib/libat1_vulkan_hal.so').resolve(strict=True)
+    library = (sdk / 'lib/libat1_vulkan.so').resolve(strict=True)
     out = args.out.resolve()
     if out.is_relative_to(ROOT):
         parser.error('--out must be outside the source checkout')

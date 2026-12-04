@@ -312,7 +312,7 @@ if(WIN32)
     target_link_libraries(ps2savetest PRIVATE synchronization)
 endif()
 
-include(cmake/hal.cmake)
+include(engine/vulkan.cmake)
 
 set(PS2_NATIVE_CANVAS_WGSL "${CMAKE_BINARY_DIR}/native_canvas_wgsl.cpp")
 add_custom_command(OUTPUT "${PS2_NATIVE_CANVAS_WGSL}"
@@ -335,11 +335,11 @@ add_custom_command(OUTPUT "${PS2_HW_WGSL}"
 list(APPEND PS2_HW_SOURCES "${PS2_HW_WGSL}" engine/visual_scene.cpp)
 target_sources(ps2runtime PRIVATE engine/vulkan_scene.cpp engine/material_pipeline.cpp engine/texture_resource_manager.cpp engine/scene_renderer.cpp engine/vulkan_effect.cpp runtime/src/render/gpu/authored_painter.cpp runtime/src/render/gpu/at1_hd_textures.cpp runtime/src/render/gpu/gpu.cpp "${PS2_NATIVE_CANVAS_WGSL}" "${PS2_BLIT_WGSL}" "${PS2_WINDOW_UI_WGSL}" ${PS2_HW_SOURCES})
 target_compile_definitions(ps2runtime PUBLIC PS2_GPU)
-target_link_libraries(ps2runtime PUBLIC at1_vulkan_hal)
+target_link_libraries(ps2runtime PUBLIC at1_vulkan)
 
 # Stand-alone measurements of what the card path asks of a graphics card: ninja ps2hwprobe. Uses the native Vulkan HAL without the runtime.
 add_executable(ps2hwprobe EXCLUDE_FROM_ALL tests/hwprobe.cpp)
-target_link_libraries(ps2hwprobe PRIVATE at1_vulkan_hal)
+target_link_libraries(ps2hwprobe PRIVATE at1_vulkan)
 
 add_executable(ps2sifcmdtest EXCLUDE_FROM_ALL tests/sif_cmd_intr.cpp)
 target_include_directories(ps2sifcmdtest PRIVATE runtime/src)

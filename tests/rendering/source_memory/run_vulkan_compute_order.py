@@ -40,7 +40,7 @@ def main():
     binary = work / ('hal-compute.exe' if args.sdk_root else 'hal-compute')
     if args.sdk_root:
         sys.path.insert(0, str(ROOT / 'tools'))
-        from build_vulkan_hal import build, shared_cache_dir, WINDOWS_TARGET
+        from build_vulkan import build, shared_cache_dir, WINDOWS_TARGET
         cxx = args.sdk_root / 'llvm-mingw/llvm-mingw-20260616-ucrt-x86_64/bin/clang++.exe'
         cache = shared_cache_dir(args.sdk_root / 'at1-hal-target')
         library = build(target=WINDOWS_TARGET, target_dir=cache, linker=cxx)

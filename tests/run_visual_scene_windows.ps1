@@ -17,9 +17,9 @@ try {
         'vulkan_effect', 'scene_renderer', 'effect_wave', 'hse_geometry') |
         ForEach-Object { Join-Path $engine ($_.ToString() + '.cpp') }
     $flags = @('-std=c++20', '-O2', '-ffp-contract=off', '-static', "-I$engine/include", "-I$sdk/include")
-    & $compilerExe @flags (Join-Path $tests 'rendering/presentation/visual_scene_vulkan.cpp') @sources (Join-Path $sdk 'lib/libat1_vulkan_hal.dll.a') '-o' $binary
+    & $compilerExe @flags (Join-Path $tests 'rendering/presentation/visual_scene_vulkan.cpp') @sources (Join-Path $sdk 'lib/libat1_vulkan.dll.a') '-o' $binary
     if ($LASTEXITCODE -ne 0) { throw "visual scene fixture compile/link: $LASTEXITCODE" }
-    Copy-Item -LiteralPath (Join-Path $sdk 'lib/at1_vulkan_hal.dll') -Destination $work
+    Copy-Item -LiteralPath (Join-Path $sdk 'lib/at1_vulkan.dll') -Destination $work
     & $binary
     if ($LASTEXITCODE -ne 0) { throw "visual scene fixture: $LASTEXITCODE" }
 } finally {

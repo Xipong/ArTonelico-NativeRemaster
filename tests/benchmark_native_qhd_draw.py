@@ -82,7 +82,7 @@ def build(ref, data, args, work, bench, boundary):
     path = win if windows else str
     sdk = args.sdk
     compiler = shlex.split(args.cxx)
-    lib = sdk / ('lib/libat1_vulkan_hal.dll.a' if windows else 'lib/libat1_vulkan_hal.so')
+    lib = sdk / ('lib/libat1_vulkan.dll.a' if windows else 'lib/libat1_vulkan.so')
     flags = ['-std=c++20', '-DPS2_GPU', '-DAT1_NATIVE_VULKAN_WITH_RENDERER', '-O2', '-DNDEBUG', '-ffp-contract=off', '-ffunction-sections', '-fdata-sections',
              *['-I' + path(p) for p in (runtime / 'src', runtime / 'include', engine / 'include',
                                        bound / 'native', sdk / 'include')]]
@@ -111,7 +111,7 @@ def build(ref, data, args, work, bench, boundary):
     subprocess.run([*compiler, *runtime_flags, '-Wl,--gc-sections', *[path(obj) for _, obj in jobs],
                     path(lib), *link_flags, '-o', path(binary)], cwd=work, env=env, timeout=120, check=True)
     if windows:
-        shutil.copyfile(lib.parent / 'at1_vulkan_hal.dll', work / 'at1_vulkan_hal.dll')
+        shutil.copyfile(lib.parent / 'at1_vulkan.dll', work / 'at1_vulkan.dll')
     return binary
 
 
@@ -191,7 +191,7 @@ def main():
         p.error('set AGENT_OBJ_DIR and AGENT_OUT_DIR to isolated work directories')
     sdk_variable = 'AT1_VULKAN_ROOT' if windows else 'AT1_LINUX_VULKAN_ROOT'
     args.sdk = Path(args.sdk or os.environ.get(sdk_variable) or SDK_ROOT / 'ps2-native-deps' /
-                    ('windows-x64/at1-vulkan-hal' if windows else 'linux-x64/at1-vulkan-hal')).expanduser().resolve()
+                    ('windows-x64/at1-vulkan' if windows else 'linux-x64/at1-vulkan')).expanduser().resolve()
     if not args.sdk.is_dir():
         p.error(f'HAL SDK is unavailable; supply --sdk, {sdk_variable} or AT1_SDK_ROOT')
     try:
@@ -215,7 +215,7 @@ def main():
                   benchmark_sha256=sha(bench), runner_sha256=sha(Path(__file__).read_bytes()),
                   boundary_sha256=sha(boundary), source_archives_sha256={ref: sha(data) for ref, data in archives.items()},
                   compiler=read_cmd(*shlex.split(args.cxx), '--version').decode(),
-                  vulkan_sha256=sha((args.sdk / ('lib/at1_vulkan_hal.dll' if windows else 'lib/libat1_vulkan_hal.so')).read_bytes()),
+                  vulkan_sha256=sha((args.sdk / ('lib/at1_vulkan.dll' if windows else 'lib/libat1_vulkan.so')).read_bytes()),
                   measurements=[])
     binaries = {ref: build(ref, archives[ref], args, Path(os.environ['AGENT_OBJ_DIR']) / ref[:12], bench, boundary)
                 for ref in revisions}

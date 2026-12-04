@@ -10,7 +10,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tools'))
-from build_vulkan_hal import cache_lock, source_binding
+from build_vulkan import cache_lock, source_binding
 
 def digest(path):
     with path.open('rb') as stream:
@@ -28,7 +28,7 @@ def _build_tests(sdk, target_dir):
     receipt = json.loads((sdk / 'build-receipt.json').read_text())
     if source_binding(staged) != sources or receipt.get('sources') != sources:
         raise ValueError('HAL test source binding drift before compilation')
-    manifest = staged / 'native/hal/Cargo.toml'
+    manifest = staged / 'upstream/runtime/engine/vulkan/Cargo.toml'
     result = subprocess.run([
         'cargo', 'test', '--manifest-path', str(manifest), '--locked', '--release',
         '--lib', '--no-run', '--message-format=json', '--target-dir', str(target_dir),
@@ -41,7 +41,7 @@ def _build_tests(sdk, target_dir):
     binaries = [Path(item['executable']) for item in artifacts
                 if item.get('reason') == 'compiler-artifact'
                 and item.get('profile', {}).get('test') and item.get('executable')
-                and item.get('target', {}).get('name') == 'at1_vulkan_hal']
+                and item.get('target', {}).get('name') == 'at1_vulkan']
     if len(binaries) != 1:
         raise ValueError(f'expected one HAL test executable, found {binaries}')
     destination = sdk / 'bin/at1-hal-tests'
@@ -51,18 +51,18 @@ def _build_tests(sdk, target_dir):
 def verify(sdk, *, seal=False):
     sdk = sdk.resolve(strict=True)
     receipt = json.loads((sdk / 'build-receipt.json').read_text())
-    static = sdk / 'lib/libat1_vulkan_hal.a'
-    shared = sdk / 'lib/libat1_vulkan_hal.so'
+    static = sdk / 'lib/libat1_vulkan.a'
+    shared = sdk / 'lib/libat1_vulkan.so'
     sources = source_binding(ROOT)
-    if (receipt.get('implementation') != 'at1-vulkan-hal'
+    if (receipt.get('implementation') != 'at1-vulkan'
             or receipt.get('target') is not None
-            or receipt.get('cargo_lock_sha256') != sources['native/hal/Cargo.lock']
+            or receipt.get('cargo_lock_sha256') != sources['upstream/runtime/engine/vulkan/Cargo.lock']
             or receipt.get('sources') != sources
             or receipt.get('library_sha256') != digest(static)):
         raise ValueError('HAL SDK source or static archive binding drift')
     for name, sha in sources.items():
-        if name.startswith('native/hal/include/'):
-            if digest(sdk / name.removeprefix('native/hal/')) != sha:
+        if name.startswith('upstream/runtime/engine/vulkan/include/'):
+            if digest(sdk / name.removeprefix('upstream/runtime/engine/vulkan/')) != sha:
                 raise ValueError('HAL declaration binding drift: ' + name)
     shared_digest = digest(shared)
     binding = sdk / 'shared.sha256'

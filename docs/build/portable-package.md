@@ -106,7 +106,7 @@ Windows системные DLL и API sets являются требования
 
 ## Лицензии
 
-PLAYER включает runtime LICENSE и IPU notice, лицензию SDL2 из SDK, notices LLVM/MinGW и комплектные font notices. Каталог `--vulkan-notices` должен содержать проверенные MIT/Apache/NOTICE, notices зависимостей из `native/hal/Cargo.lock` и лицензии деклараций из `licenses/hal`. Полный состав проверяет exporter.
+PLAYER включает runtime LICENSE и IPU notice, лицензию SDL2 из SDK, notices LLVM/MinGW и комплектные font notices. Каталог `--vulkan-notices` должен содержать проверенные MIT/Apache/NOTICE, notices зависимостей из `upstream/runtime/engine/vulkan/Cargo.lock` и лицензии деклараций из `licenses/hal`. Полный состав проверяет exporter.
 
 ## Сборка из архива
 

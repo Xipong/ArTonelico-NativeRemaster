@@ -31,8 +31,8 @@ def main():
     private_launch = ROOT / 'tools/windows_private_launch.ps1'
     files = [renderer / name for name in ('gpu.cpp', 'present_capture.hpp', 'blit.wgsl')]
     files += [RUNTIME / 'include/ps2/native_video.hpp', RUNTIME / 'include/ps2/os.hpp',
-              ROOT / 'native/at1_camera_projection.hpp', VULKAN / 'include/at1/hal.h',
-              VULKAN / 'lib/at1_vulkan_hal.dll', VULKAN / 'lib/libat1_vulkan_hal.dll.a',
+              ROOT / 'native/at1_camera_projection.hpp', VULKAN / 'include/at1/vulkan.h',
+              VULKAN / 'lib/at1_vulkan.dll', VULKAN / 'lib/libat1_vulkan.dll.a',
               fixture, Path(__file__), private_launch]
     binding = {str(p.relative_to(ROOT) if p.is_relative_to(ROOT) else p): sha(p) for p in files}
     env = os.environ.copy()
@@ -42,7 +42,7 @@ def main():
     subprocess.run([str(COMPILER), '-std=c++20', '-O2', '-static-libgcc', '-static-libstdc++',
                     '-Wall', '-Wextra', '-Werror', '-I' + winpath(RUNTIME / 'src'), '-I' + winpath(RUNTIME / 'include'),
                     '-I' + winpath(ROOT / 'native'), '-I' + winpath(VULKAN / 'include'),
-                    winpath(fixture), winpath(VULKAN / 'lib/libat1_vulkan_hal.dll.a'),
+                    winpath(fixture), winpath(VULKAN / 'lib/libat1_vulkan.dll.a'),
                     '-luser32', '-o', winpath(binary)], check=True, env=env, timeout=120)
     def win(path):
         return winpath(path).replace('/', '\\')

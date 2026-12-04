@@ -236,7 +236,7 @@ It does not prove motion between source timestamps or physical scanout. See
 ## Component and diagnostic routes
 
 Use the pinned game HAL SDK (`AT1_LINUX_VULKAN_ROOT`, SDK layout
-`include/at1/hal.h`, `lib/libat1_vulkan_hal.so`) and intended
+`include/at1/vulkan.h`, `lib/libat1_vulkan.so`) and intended
 Vulkan ICD. Offscreen tests are source/pixel/lifetime evidence, not
 Windows display acceptance. Preserve assertions and report skipped private
 inputs separately.

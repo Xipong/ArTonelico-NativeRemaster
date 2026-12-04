@@ -110,7 +110,7 @@ class NativeSystemPageTests(unittest.TestCase):
                        '-I' + str(output), '-I' + str(ROOT / 'native'),
                        '-I' + str(ROOT / 'upstream/runtime/runtime/include'),
                        '-I' + str(ROOT / 'upstream/runtime/runtime/src'),
-                       '-I' + str(ROOT / 'native/hal/include'),
+                       '-I' + str(ROOT / 'upstream/runtime/engine/vulkan/include'),
                        '-I' + str(ROOT / 'upstream/runtime/engine/include'),
                        '-I' + str(ROOT / 'upstream/runtime/host'),
                        str(ROOT / 'tests/native_system_page_test.cpp'), str(ROOT / 'native/at1_system_menu.cpp'),

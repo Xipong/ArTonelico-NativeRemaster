@@ -2,7 +2,7 @@
 // comes from the original retail dispatcher and author; the candidate Group
 // comes from the packet-free native recipe. Neither is reconstructed from GS.
 #include "at1/vulkan_effect.hpp"
-#include <at1/hal.h>
+#include <at1/vulkan.h>
 
 #include <algorithm>
 #include <atomic>

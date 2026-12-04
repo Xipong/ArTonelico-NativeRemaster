@@ -33,7 +33,7 @@ def shared_cache_dir(cache_root):
 def source_binding(project=ROOT):
     project = Path(project).resolve()
     files = {}
-    for path in sorted((project / 'native/hal').rglob('*')):
+    for path in sorted((project / 'upstream/runtime/engine/vulkan').rglob('*')):
         if path.is_file() and 'target' not in path.relative_to(project).parts:
             files[path.relative_to(project).as_posix()] = hashlib.sha256(path.read_bytes()).hexdigest()
     return files
@@ -76,7 +76,7 @@ def build(*, project=ROOT, target=None, target_dir=None, sdk=None, linker=None,
 def _build(*, project, target, target_dir, sdk, linker, cargo, jobs, dlltool):
     project = Path(project).resolve()
     inputs = source_binding(project)
-    if 'native/hal/Cargo.lock' not in inputs:
+    if 'upstream/runtime/engine/vulkan/Cargo.lock' not in inputs:
         raise RuntimeError('direct HAL requires its checked-in Cargo.lock')
     target_dir = Path(target_dir or project / 'build/hal-target').resolve()
     # Cargo's path-crate fingerprint and bindgen's absolute header dependency
@@ -87,11 +87,11 @@ def _build(*, project, target, target_dir, sdk, linker, cargo, jobs, dlltool):
     workspace = module_from_spec(spec)
     spec.loader.exec_module(workspace)
     staged = target_dir / 'crate-source'
-    workspace.sync_tree(project / 'native/hal', staged / 'native/hal',
-                        names=(name.removeprefix('native/hal/') for name in inputs))
+    workspace.sync_tree(project / 'upstream/runtime/engine/vulkan', staged / 'upstream/runtime/engine/vulkan',
+                        names=(name.removeprefix('upstream/runtime/engine/vulkan/') for name in inputs))
     if source_binding(staged) != inputs or source_binding(project) != inputs:
         raise RuntimeError('HAL sources changed during staging')
-    manifest = staged / 'native/hal/Cargo.toml'
+    manifest = staged / 'upstream/runtime/engine/vulkan/Cargo.toml'
     lock = manifest.with_name('Cargo.lock')
     cargo = str(cargo or os.environ.get('CARGO', 'cargo'))
     env = os.environ.copy()
@@ -142,8 +142,8 @@ def _build(*, project, target, target_dir, sdk, linker, cargo, jobs, dlltool):
     if source_binding(project) != inputs or source_binding(staged) != inputs:
         raise RuntimeError('HAL sources changed during compilation; rebuild the current source')
     directory = target_dir / target / 'release' if target else target_dir / 'release'
-    library = directory / ('at1_vulkan_hal.lib' if target and 'msvc' in target
-                           else 'libat1_vulkan_hal.a')
+    library = directory / ('at1_vulkan.lib' if target and 'msvc' in target
+                           else 'libat1_vulkan.a')
     if not library.is_file():
         raise RuntimeError('Cargo did not produce the direct HAL static library: ' + str(library))
     with library.open('rb') as stream:
@@ -166,15 +166,15 @@ def _build(*, project, target, target_dir, sdk, linker, cargo, jobs, dlltool):
     if sdk is not None:
         sdk = Path(sdk).resolve()
         sdk.mkdir(parents=True, exist_ok=True)
-        shutil.copytree(staged / 'native/hal/include', sdk / 'include',
+        shutil.copytree(staged / 'upstream/runtime/engine/vulkan/include', sdk / 'include',
                         dirs_exist_ok=True)
         (sdk / 'lib').mkdir(exist_ok=True)
-        for name in (library.name, 'at1_vulkan_hal.dll', 'libat1_vulkan_hal.dll.a',
-                     'libat1_vulkan_hal.so', 'libat1_vulkan_hal.dylib'):
+        for name in (library.name, 'at1_vulkan.dll', 'libat1_vulkan.dll.a',
+                     'libat1_vulkan.so', 'libat1_vulkan.dylib'):
             source = directory / name
             if source.is_file():
                 shutil.copy2(source, sdk / 'lib' / name)
-        record = {'implementation': 'at1-vulkan-hal', 'target': target,
+        record = {'implementation': 'at1-vulkan', 'target': target,
                   'cargo_lock_sha256': hashlib.sha256(lock.read_bytes()).hexdigest(),
                   'library_sha256': library_sha,
                   'sources': inputs}

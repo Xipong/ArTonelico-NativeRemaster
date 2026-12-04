@@ -34,7 +34,7 @@
 #include "../../../../host/presentation.hpp"
 #include "../../../../host/input_response_qpc.hpp"
 
-#include <at1/hal.h>
+#include <at1/vulkan.h>
 
 #include <atomic>
 #include <cassert>

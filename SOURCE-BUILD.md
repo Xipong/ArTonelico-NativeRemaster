@@ -64,7 +64,7 @@ python3 tools/build_windows.py \
   --sdk-root /absolute/toolchains
 ```
 
-Драйвер использует [подготовленные рабочие каталоги](#рабочие-каталоги). `--generated` и `--destination` не должны содержать предыдущую сборку. **Объекты компиляции при этом сохраняются автоматически** в `SDK_ROOT/at1-build-cache`, вне временных каталогов агента. Следующий запуск той же команды с новыми выходными путями использует этот кэш. Схема SDK и закреплённые версии проверяются в драйвере: llvm-mingw, Windows CMake/Ninja и SDL2. Графическая библиотека собирается из `native/hal` через Cargo с закреплённым `Cargo.lock`; нужны Rust 1.93+, Windows GNU target и libclang. Это не команда для обычного Linux-компилятора без Windows interop. При публикации `--destination` на Windows-диск WSL также нужен `powershell.exe` из `PATH` либо `AT1_WINDOWS_POWERSHELL`. Готовый каталог передаётся одной операцией и не заменяет занятый путь.
+Драйвер использует [подготовленные рабочие каталоги](#рабочие-каталоги). `--generated` и `--destination` не должны содержать предыдущую сборку. **Объекты компиляции при этом сохраняются автоматически** в `SDK_ROOT/at1-build-cache`, вне временных каталогов агента. Следующий запуск той же команды с новыми выходными путями использует этот кэш. Схема SDK и закреплённые версии проверяются в драйвере: llvm-mingw, Windows CMake/Ninja и SDL2. Графическая библиотека собирается из `upstream/runtime/engine/vulkan` через Cargo с закреплённым `Cargo.lock`; нужны Rust 1.93+, Windows GNU target и libclang. Это не команда для обычного Linux-компилятора без Windows interop. При публикации `--destination` на Windows-диск WSL также нужен `powershell.exe` из `PATH` либо `AT1_WINDOWS_POWERSHELL`. Готовый каталог передаётся одной операцией и не заменяет занятый путь.
 
 Если Windows PATH не доступен из WSL, передайте путь к `cmd.exe` через
 `--cmd PATH` или `AT1_WINDOWS_CMD`. Иначе builder ищет `cmd.exe` в PATH;
@@ -73,9 +73,9 @@ python3 tools/build_windows.py \
 ## Прямой HAL
 
 Рендерер использует Rust + `ash`, Naga → SPIR-V и `gpu-allocator` из
-[`native/hal/Cargo.lock`](native/hal/Cargo.lock). Игровой C++ обращается к
+[`upstream/runtime/engine/vulkan/Cargo.lock`](upstream/runtime/engine/vulkan/Cargo.lock). Игровой C++ обращается к
 нативным командам Vulkan через внутренний C ABI версии 3 в
-[`native/hal/include/at1/hal.h`](native/hal/include/at1/hal.h).
+[`upstream/runtime/engine/vulkan/include/at1/vulkan.h`](upstream/runtime/engine/vulkan/include/at1/vulkan.h).
 Loader и устройство должны поддерживать Vulkan 1.3 или новее. Используются
 synchronization2, timeline semaphores, dynamic rendering и maintenance4.
 При доступности выбирается Vulkan 1.4; maintenance5 ускоряет создание pipeline
@@ -85,10 +85,10 @@ synchronization2, timeline semaphores, dynamic rendering и maintenance4.
 обычный `VK_KHR_swapchain` с семафорами на изображение и отложенным удалением
 старых поколений. Patch-номер драйвера не приравнивается к версии заголовков.
 Точный набор обязательных возможностей проверяет
-[`device.rs`](native/hal/src/device.rs), доступность форматов и режимов поверхности —
-[`wsi.rs`](native/hal/src/wsi.rs). Отсутствие нужных возможностей даёт явный отказ
+[`device.rs`](upstream/runtime/engine/vulkan/src/device.rs), доступность форматов и режимов поверхности —
+[`wsi.rs`](upstream/runtime/engine/vulkan/src/wsi.rs). Отсутствие нужных возможностей даёт явный отказ
 инициализации. Других графических backend в PLAYER нет.
-Windows-драйверы автоматически собирают статический `at1_vulkan_hal` из текущего
+Windows-драйверы автоматически собирают статический `at1_vulkan` из текущего
 исходника и сохраняют хеш библиотеки и `Cargo.lock` в build receipt.
 `ash` и совместимый upstream `gpu-allocator` закреплены точными Git revisions
 в Cargo, включая транзитивный `ash` аллокатора. Сборка не использует плавающие
@@ -97,7 +97,7 @@ Windows-драйверы автоматически собирают стати�
 Для Linux GPU-проверок (нужны Rust, libclang и Vulkan-драйвер):
 
 ```sh
-python tools/build_vulkan_hal.py --sdk build/hal-sdk
+python tools/build_vulkan.py --sdk build/hal-sdk
 export AT1_LINUX_VULKAN_ROOT="$PWD/build/hal-sdk"
 python tests/rendering/source_memory/run_vulkan_compute_order.py --backend vulkan-cpu
 ```

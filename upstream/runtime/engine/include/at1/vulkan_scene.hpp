@@ -7,7 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <span>
-#include <at1/hal.h>
+#include <at1/vulkan.h>
 
 namespace at1::vulkan_scene {
 

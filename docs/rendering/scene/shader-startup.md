@@ -4,7 +4,7 @@
 выбирает Vulkan-устройство и совместимую поверхность, затем создаёт pipeline.
 PLAYER использует нативный Vulkan 1.3 или новее. Переключателя графического API нет.
 
-- [`device.rs`](../../../native/hal/src/device.rs) проверяет API, очереди,
+- [`device.rs`](../../../upstream/runtime/engine/vulkan/src/device.rs) проверяет API, очереди,
   обязательные features, форматы и лимиты до создания устройства. Базовый путь
   требует Vulkan 1.3, synchronization2, timeline semaphores, dynamic rendering
   и maintenance4. Vulkan 1.4, maintenance5 и согласованные KHR либо EXT
@@ -23,9 +23,9 @@ PLAYER использует нативный Vulkan 1.3 или новее. Пе�
   SPIR-V передаётся прямо в создание pipeline. Без этой возможности shader
   owner удерживает и переиспользует обычные `VkShaderModule`. Rust-реализация на `ash`
   создаёт собственные Vulkan descriptor sets и graphics/compute pipelines.
-  C ABI описывает команды нативного рендерера. [Закреплённые версии](../../../native/hal/Cargo.lock),
-  [C-декларации](../../../native/hal/include/at1/hal.h) и
-  [создание pipeline](../../../native/hal/src/pipeline.rs).
+  C ABI описывает команды нативного рендерера. [Закреплённые версии](../../../upstream/runtime/engine/vulkan/Cargo.lock),
+  [C-декларации](../../../upstream/runtime/engine/vulkan/include/at1/vulkan.h) и
+  [создание pipeline](../../../upstream/runtime/engine/vulkan/src/pipeline.rs).
 - Для параллельных стадий измеряйте общее прошедшее время и фиксируйте состояние драйверного кэша. Mip-уровни и фильтры определяет материал.
 
 ## Загрузка до первого кадра
@@ -101,7 +101,7 @@ RGBA8 → BGRA8 → RGBA8.
 
 ### Pipeline cache нативного устройства
 
-Оконный Windows PLAYER может использовать [свой кэш прямого HAL](../../../native/hal/src/pipeline_cache.rs)
+Оконный Windows PLAYER может использовать [свой кэш прямого HAL](../../../upstream/runtime/engine/vulkan/src/pipeline_cache.rs)
 при `AT1_HAL_PIPELINE_CACHE=record|replay|persist` в окружении дочернего процесса.
 Кэш относится к выбранному профилю и хранится в `native-vulkan-pipeline-cache.bin`
 в каталоге user-data. HAL сверяет собственную версию формата, Vulkan vendor/device, версию API,
@@ -136,8 +136,8 @@ ACK. `initial_blob_bytes` подтверждает передачу blob в Vulk
 
 ```sh
 export AT1_LINUX_VULKAN_ROOT="$AGENT_OUT_DIR/hal-sdk"
-python tools/build_vulkan_hal.py --sdk "$AT1_LINUX_VULKAN_ROOT"
-python tests/rendering/hal/run_hal_pipeline.py --library "$AT1_LINUX_VULKAN_ROOT/lib/libat1_vulkan_hal.so" --work-dir "$AGENT_OUT_DIR/hal-pixels"
+python tools/build_vulkan.py --sdk "$AT1_LINUX_VULKAN_ROOT"
+python tests/rendering/hal/run_hal_pipeline.py --library "$AT1_LINUX_VULKAN_ROOT/lib/libat1_vulkan.so" --work-dir "$AGENT_OUT_DIR/hal-pixels"
 AGENT_OBJ_DIR="$AGENT_OUT_DIR/scene-seal" python tests/run_scene_texture_seal_vulkan.py
 python tests/run_native_blit_linux.py --out "$AGENT_OUT_DIR/blit-validation"
 python tests/run_window_ui_vulkan.py --backend vulkan-cpu --work-dir "$AGENT_OUT_DIR/window-ui"

@@ -1,6 +1,6 @@
 fn main() {
     let root = std::path::PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap());
-    let header = root.join("include/at1/hal.h");
+    let header = root.join("include/at1/vulkan.h");
     println!("cargo:rerun-if-changed={}", header.display());
     for name in ["LIBCLANG_PATH", "CLANG_PATH", "LLVM_CONFIG_PATH"] {
         println!("cargo:rerun-if-env-changed={name}");

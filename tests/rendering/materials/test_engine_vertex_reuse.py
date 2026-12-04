@@ -15,7 +15,7 @@ def test_native_effect_vertex_residency(tmp_path):
     if not sdk_root:
         pytest.skip('set AT1_LINUX_VULKAN_ROOT to the pinned Vulkan SDK for native Vulkan readback')
     sdk = Path(sdk_root).resolve()
-    library = (sdk / 'lib' / 'libat1_vulkan_hal.so').resolve(strict=True)
+    library = (sdk / 'lib' / 'libat1_vulkan.so').resolve(strict=True)
     binary = tmp_path / 'vertex-reuse'
     runtime = tmp_path / 'runtime'
     runtime.mkdir(mode=0o700)

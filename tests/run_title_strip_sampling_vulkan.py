@@ -20,7 +20,7 @@ def main():
     work.mkdir(parents=True, exist_ok=True)
     shader = ROOT/'upstream/runtime/runtime/src/render/gpu/hwdraw.wgsl'
     fixture = ROOT/'tests/title_strip_sampling_hal.cpp'
-    paths = [shader, fixture, ROOT/'tests/hal_offscreen.hpp', HEADERS/'at1/hal.h', Path(__file__)]
+    paths = [shader, fixture, ROOT/'tests/hal_offscreen.hpp', HEADERS/'at1/vulkan.h', Path(__file__)]
 
     def hashes():
         return {str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest() for path in paths}

@@ -1,5 +1,5 @@
 // Readbacks exercise the exact C entrypoints used by PLAYER, linked only to HAL.
-#include <at1/hal.h>
+#include <at1/vulkan.h>
 #include "../../native_pipeline_layout.hpp"
 #include "vulkan_pipeline_cache.hpp"
 #include <array>

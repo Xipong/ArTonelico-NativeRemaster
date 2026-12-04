@@ -38,7 +38,7 @@ python3 tests/run_portable.py --suite tests/rendering/geometry/test_native_geome
 python3 tests/rendering/geometry/run_native_geometry_vulkan.py --work-dir "$results" --backend vulkan
 ```
 
-Подготовьте SDK командой `python tools/build_vulkan_hal.py --sdk build/hal-sdk` и задайте `AT1_LINUX_VULKAN_ROOT` на этот каталог. Нужны Vulkan-драйвер и Clang C++20; проверка использует ту же прямую HAL-библиотеку, что и PLAYER. Эта проверка не доказывает миграцию отдельных source authors, в частности Qmap: действующие проверки его writer/visibility — `tests/rendering/geometry/test_qmap_atlas_transport.py` и `tests/rendering/geometry/test_field_camera_source.py` (точные ELF / raw AOT).
+Подготовьте SDK командой `python tools/build_vulkan.py --sdk build/hal-sdk` и задайте `AT1_LINUX_VULKAN_ROOT` на этот каталог. Нужны Vulkan-драйвер и Clang C++20; проверка использует ту же прямую HAL-библиотеку, что и PLAYER. Эта проверка не доказывает миграцию отдельных source authors, в частности Qmap: действующие проверки его writer/visibility — `tests/rendering/geometry/test_qmap_atlas_transport.py` и `tests/rendering/geometry/test_field_camera_source.py` (точные ELF / raw AOT).
 
 ## Аудио: SPU2, SoundPipe и устройство
 
@@ -64,7 +64,7 @@ python3 tests/run_portable.py --suite tests/rendering/presentation/test_presenta
 Это production CPU-логика с контролируемыми границами GPU/растра. Для
 сравнения RGBA и depth на реальном Vulkan запусти
 `python -B tests/run_qmap_apron_vulkan.py --world-motion-only` с отдельными рабочими каталогами
-и `AT1_LINUX_VULKAN_ROOT` (SDK с `include/at1/hal.h` и `lib/libat1_vulkan_hal.so`).
+и `AT1_LINUX_VULKAN_ROOT` (SDK с `include/at1/vulkan.h` и `lib/libat1_vulkan.so`).
 `--complete-motion-only` проверяет полную упорядоченную композицию,
 `--particle-motion-only` — источник частиц и выборку траектории на игровом времени. Эти тесты не запускают PLAYER.
 

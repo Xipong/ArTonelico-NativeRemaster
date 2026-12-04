@@ -32,8 +32,8 @@ def main():
     args = parser.parse_args()
     obj = Path(os.environ['AGENT_OBJ_DIR'])
     sdk = Path(os.environ.get('AT1_LINUX_VULKAN_ROOT') or
-               SDK_ROOT / 'ps2-native-deps/linux-x64/at1-vulkan-hal').expanduser().resolve()
-    lib = (sdk / 'lib/libat1_vulkan_hal.so').resolve(strict=True)
+               SDK_ROOT / 'ps2-native-deps/linux-x64/at1-vulkan').expanduser().resolve()
+    lib = (sdk / 'lib/libat1_vulkan.so').resolve(strict=True)
     engine = ROOT / 'upstream/runtime/engine'
     sources = [ROOT / 'tests/qmap_apron_vulkan.cpp', *painter_sources(obj), G / 'authored_painter.cpp',
                *(engine / name for name in ('vulkan_scene.cpp', 'material_pipeline.cpp', 'texture_resource_manager.cpp',

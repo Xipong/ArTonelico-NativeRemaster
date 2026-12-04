@@ -46,7 +46,7 @@ def native_source_tools():
 _NATIVE_SOURCES = native_source_tools()
 
 RUNTIME_FILES = ('ArTonelico.exe', 'SDL2.dll', 'libc++.dll', 'libunwind.dll', 'libwinpthread-1.dll')
-HAL_HEADER = 'native/hal/include/at1/hal.h'
+HAL_HEADER = 'upstream/runtime/engine/vulkan/include/at1/vulkan.h'
 HAL_DECLARATION_LICENSES = ('licenses/hal/LICENSE.MIT', 'licenses/hal/LICENSE.BSD-3-Clause')
 EMBEDDED_PLAYER_ENTRY = {'format': 'at1-embedded-windows-v1', 'public': 'ArTonelico.exe'}
 EMBEDDED_ENTRY_SOURCES = {
@@ -995,7 +995,7 @@ def add_notices(payload: Payload, args):
             if contained(args.vulkan_notices, name).stat().st_size == 0:
                 fail('empty Vulkan notice: ' + name)
         payload.tree(args.vulkan_notices, 'licenses/vulkan')
-    elif (args.project / HAL_HEADER).is_file():
+    elif (args.runtime_source / HAL_HEADER.removeprefix('upstream/runtime/')).is_file():
         for name in HAL_DECLARATION_LICENSES:
             payload.file(args.project, name)
 

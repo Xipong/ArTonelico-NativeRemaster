@@ -1,7 +1,7 @@
 #pragma once
 // Immutable native parameter slices. Host-authored pages are persistently
 // mapped; GPU-produced values use device memory and have no CPU upload path.
-#include <at1/hal.h>
+#include <at1/vulkan.h>
 #include <algorithm>
 #include <array>
 #include <cstddef>

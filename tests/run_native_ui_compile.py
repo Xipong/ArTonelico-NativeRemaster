@@ -18,7 +18,7 @@ from windows_toolchain import require_compiler, windows_env, winpath as win
 def main():
     out = Path(os.environ['AGENT_OUT_DIR'])
     compiler = require_compiler()
-    sdk = ROOT / 'native/hal'
+    sdk = ROOT / 'upstream/runtime/engine/vulkan'
     env = windows_env(Path(os.environ['AGENT_RUN_DIR']))
     rows = []
     sources = ('native/at1_system_menu.cpp', 'upstream/runtime/runtime/src/render/renderer.cpp',

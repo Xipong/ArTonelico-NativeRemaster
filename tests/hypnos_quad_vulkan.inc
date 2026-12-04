@@ -1,6 +1,6 @@
 // Bound by test_hypnos_quad_source.py; no GS renderer dependencies.
 #include "at1/vulkan_effect.hpp"
-#include <at1/hal.h>
+#include <at1/vulkan.h>
 #include <atomic>
 #include <functional>
 

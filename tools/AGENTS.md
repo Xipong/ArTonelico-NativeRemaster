@@ -7,7 +7,7 @@
 | Владельцы, потребители, тесты | [`locate.py`](locate.py) |
 | Windows PLAYER | [`build_windows.py`](build_windows.py) |
 | Локальный EE translator | [`build_local_translator.py`](build_local_translator.py) |
-| SDK графического HAL | [`build_vulkan_hal.py`](build_vulkan_hal.py) |
+| SDK графического HAL | [`build_vulkan.py`](build_vulkan.py) |
 | Vulkan runtime для Linux CI | [`ci_vulkan_runtime.py`](ci_vulkan_runtime.py) |
 | SOURCE/PLAYER архивы | [`package_port.py`](package_port.py) |
 | Импорт установленных компонентов | [`build_component_data.py`](build_component_data.py) |
