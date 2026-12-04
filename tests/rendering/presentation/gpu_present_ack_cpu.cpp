@@ -347,8 +347,9 @@ void stage_scene(std::uint64_t picture) {
 }
 }
 namespace ps2::renderer::gpu::hw {
-std::optional<VisualPublication> take_visual_scene(std::uint64_t picture,std::uint64_t layout) noexcept {
-    if (!fake::staged || fake::staged->picture!=picture || fake::staged->layout!=layout) std::abort();
+std::optional<VisualPublication> take_visual_scene(std::uint64_t picture,std::uint64_t layout,std::int64_t game_time_ns) {
+    if (!fake::staged || fake::staged->picture!=picture || fake::staged->layout!=layout ||
+        game_time_ns!=g_picture.publication.time_ns) std::abort();
     return std::exchange(fake::staged,std::nullopt);
 }
 }
