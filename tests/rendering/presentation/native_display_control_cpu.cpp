@@ -9,6 +9,7 @@
 #include "render/gpu/gpu.hpp"
 #include "ps2/state.hpp"
 #include "ps2/at1_session_timing.hpp"
+#include "ps2/native_pointer.hpp"
 
 #include <array>
 #include <cassert>
@@ -32,7 +33,12 @@ std::uint32_t slow_ld32(std::uint32_t) {std::abort();}
 std::uint64_t fixture_frame=1;
 std::uint64_t frame_count(){return fixture_frame;}
 std::uint64_t now(){return fixture_frame*(kEeClock/60);}
-void native_pointer_submitted(std::uint64_t,bool,unsigned){}
+std::vector<std::uint64_t> submitted_pointer_frames;
+std::vector<std::pair<std::uint64_t,bool>> pointer_receipts;
+void native_pointer_submitted(std::uint64_t frame,bool,unsigned){submitted_pointer_frames.push_back(frame);}
+void native_pointer_presented(std::uint64_t source,bool success,bool,desktop_input::GeometryReceipt) {
+    pointer_receipts.emplace_back(source,success);
+}
 namespace kernel {unsigned pictures{};void pace_picture(){++pictures;}}
 namespace hw {unsigned crt_mode(){return 2;}void intc_raise(unsigned){std::abort();}}
 namespace at1_system_menu {bool rasterize_pc_glyph(char32_t,at1::native_ui::Glyph&){std::abort();}}
@@ -90,8 +96,10 @@ void draw_world_geometry(const State &state,const scene_source::WorldDraw &draw,
 bool display(const DisplaySource &source,std::vector<std::uint32_t>&,unsigned&,unsigned&) {
     scanned=source;return true;
 }
-bool has_surface(){return true;}
-void advance_blank_source(::at1::camera::AspectRatio){std::abort();}
+bool surface_available=true;
+unsigned blanks{};
+bool has_surface(){return surface_available;}
+void advance_blank_source(::at1::camera::AspectRatio){++blanks;}
 bool present(const DisplaySource &source,scene_source::Frame frame,int,std::optional<::at1::camera::AspectRatio>) {
     scanned=source;presented_source=frame;return true;
 }
@@ -229,6 +237,21 @@ void source_frames(const char *path) {
     assert(ps2::renderer::present());
     assert(gpu::presented_source.epoch!=epoch && gpu::presented_source.epoch==restarted);
     assert(gpu::presented_source.token==fixture_frame && !gpu::scanned.movie_observed);
+}
+
+void blank_sources() {
+    // Even several consecutive markers with no scanout must retire exactly
+    // the frame registered by the real renderer, never admit mouse geometry.
+    const auto epoch=reset_source_timeline(fixture_frame);
+    for(unsigned n=0;n<12;++n,++fixture_frame) {
+        gpu::surface_available=n<6;
+        assert(!display_picture());
+        assert(!ps2::renderer::present());
+        assert(submitted_pointer_frames.size()==n+1 && submitted_pointer_frames.back()==fixture_frame);
+        assert(pointer_receipts.size()==n+1);
+        assert(pointer_receipts.back()==std::make_pair(native_pointer_source(epoch,fixture_frame),false));
+    }
+    assert(gpu::blanks==6);
 }
 
 void display_control() {
@@ -467,6 +490,7 @@ int main(int argc,char **argv) {
     if (std::string_view(argv[1])=="queue") {check_queued_battle_draws();return 0;}
     if (std::string_view(argv[1])=="numbers") {check_battle_number_materials();return 0;}
     if (std::string_view(argv[1])=="screen") {check_screen_source();return 0;}
+    if (std::string_view(argv[1])=="blank") {blank_sources();return 0;}
     display_control();offscreen();materials();actor_placements();source_frames(argv[1]);saved_state();
     std::puts("native display: immutable scanout IDs, EE pacing, material inheritance, source-only selection and native resource restore passed");
 }
