@@ -1,6 +1,7 @@
 #pragma once
 #include "at1_pointer.hpp"
 #include "at1_source_ram_view.hpp"
+#include "at1_list_records.hpp"
 #include <algorithm>
 #include <cstdint>
 #include <span>
@@ -66,23 +67,16 @@ bool read(Ram bytes, unsigned list, Snapshot &s, bool allow_empty=false) {
     for (int i=0;i<s.visible;++i)
         if (!row_record(ram,table,highlight,i)) return false;
     if (s.count==0 && !std::all_of(bytes.begin()+g+58,bytes.begin()+g+58+1024,[](auto v){return v==0;})) return false;
-    std::copy_n(bytes.begin()+list+2304,s.count*8*ram.u32(g+28),s.customization.begin());
-    for (int i=0;i<s.count;++i) {
-        s.ids[i]=s16(ram,list+20416+2*i);
-        s.eligibility[i]=s16(ram,list+21552+2*i);
-        s.flags[i]=bytes[g+58+i];
-        // Sentinel 566 is neither an ordinary item nor an ordinary recipe.
-        if (s.ids[i]<0 || s.ids[i]>=566 || s.flags[i]!=(s.eligibility[i]?3:1)) return false;
-    }
+    const auto count = static_cast<unsigned>(s.count);
+    s.records = {bytes.subspan(list + 20416, 2 * count), bytes.subspan(g + 58, count),
+                 bytes.subspan(list + 21552, 2 * count), bytes.subspan(list + 2304, count * 8 * ram.u32(g + 28))};
     return true;
 }
 
 template<class Snapshot>
 bool same_state(const Snapshot &a, const Snapshot &b) {
     return a.mode==b.mode && a.count==b.count && a.scroll==b.scroll &&
-        a.visible==b.visible && a.selector_flags==b.selector_flags && a.ids==b.ids &&
-        a.eligibility==b.eligibility && a.flags==b.flags && a.layout==b.layout &&
-        a.customization==b.customization;
+        a.visible==b.visible && a.selector_flags==b.selector_flags && a.layout==b.layout;
 }
 
 template<class Snapshot>

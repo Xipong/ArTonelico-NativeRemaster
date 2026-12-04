@@ -13,7 +13,10 @@ bool viewport(Viewport v) { return ::at1::ui_coordinates::source::valid(v); }
 bool same_view(Viewport a, Viewport b) {
     return a.revision==b.revision && a.left==b.left && a.top==b.top && a.width==b.width && a.height==b.height;
 }
-bool state(Ram ram, Binding b, Snapshot &s) {
+struct LiveList : ListState {
+    ::at1::source_ui::ListRecordView records;
+};
+bool state(Ram ram, Binding b, LiveList &s) {
     if (!b.active || !b.generation || !b.scope || !b.stack || (b.stack&15) ||
         (b.owner&15) || !b.owner || b.owner>0x2000000-73584 || !fits(ram,b.owner,73584) || (b.phase!=3 && b.phase!=10)) return false;
     const unsigned o=b.owner,g=o+2224;
@@ -43,16 +46,17 @@ bool state(Ram ram, Binding b, Snapshot &s) {
     for(int i=0;i<5;++i){const auto a=0x429510+(72+i)*48;
       if(s16(ram,a+12)!=11 || s16(ram,a+4)!=0 || s16(ram,a+6)!=24+54*i ||
          u32(ram,a)!=0x411570 || u32(ram,a+16)!=271 || u32(ram,a+20)!=44)return false;}
-    std::copy_n(ram.begin()+g+2288,s.count*104,s.customization.begin());
-    for(int i=0;i<s.count;++i){s.ids[i]=s16(ram,o+63376+2*i);s.flags[i]=ram[g+58+i];
-      if(s.ids[i]<0 || s.ids[i]>=566 || (s.flags[i]&~3))return false;}
+    const auto count = static_cast<unsigned>(s.count);
+    s.records = {ram.subspan(o + 63376, 2 * count), ram.subspan(g + 58, count), {},
+                 ram.subspan(g + 2288, 104 * count)};
     return true;
 }
-bool same_state(const Snapshot &a,const Snapshot &b) {
+bool same_header(const ListState &a,const ListState &b) {
     return a.binding==b.binding && a.count==b.count && a.scroll==b.scroll &&
-        a.visible==b.visible && a.selector_flags==b.selector_flags && a.ids==b.ids &&
-        a.flags==b.flags && a.layout==b.layout &&
-        a.customization==b.customization;
+        a.visible==b.visible && a.selector_flags==b.selector_flags && a.layout==b.layout;
+}
+bool matches(const Snapshot &snapshot, const LiveList &live) {
+    return same_header(snapshot, live) && snapshot.records.matches(live.records);
 }
 bool same_rows(const Snapshot &a,const Snapshot &b) {
     for (int i=0;i<a.visible;++i) {
@@ -64,21 +68,21 @@ bool same_rows(const Snapshot &a,const Snapshot &b) {
 }
 } // namespace
 bool same_surface(const Snapshot &a,const Snapshot &b) {
-    return same_state(a,b) && same_rows(a,b) && same_view(a.viewport,b.viewport);
+    return same_header(a,b) && a.records==b.records && same_rows(a,b) && same_view(a.viewport,b.viewport);
 }
 Bridge::Bridge(std::string_view sha):supported_(sha==retail_sha256) {}
 void Bridge::cancel_actions() { armed_row_=pending_row_=-1; }
 void Bridge::cancel() { cancel_actions(); drawing_=false; }
 void Bridge::bind(Binding b) {if(live_!=b){cancel();live_=b;}}
-bool Bridge::active(Ram ram) const {Snapshot s{};return supported_ && state(ram,live_,s);}
+bool Bridge::active(Ram ram) const {LiveList s{};return supported_ && state(ram,live_,s) && s.records.valid();}
 bool Bridge::begin_draw(Binding b,std::uint64_t frame,Viewport v) {
-    drawing_=false;seen_.fill(false);draw_failed_=false;staged_={};
+    drawing_=false;seen_.fill(false);draw_failed_=false;staged_.rows={};
     if (!supported_ || b!=live_ || !b.active || !frame || !viewport(v)) return false;
     staged_.binding=b;staged_.frame=frame;staged_.viewport=v;drawing_=true;return true;
 }
 bool Bridge::row_draw(Ram ram,RowDraw d) {
  if(!drawing_ || draw_failed_)return false;
- auto fail=[&]{draw_failed_=true;return false;};Snapshot s{};
+ auto fail=[&]{draw_failed_=true;return false;};LiveList s{};
  if(d.pc!=0x11715c || !fits(ram,d.stack,2288) || !state(ram,live_,s))return fail();
  const auto g=live_.owner+2224;
  if(u32(ram,d.stack+2216)!=0x1163f4 || u32(ram,d.stack+2232)!=g ||
@@ -93,32 +97,35 @@ bool Bridge::row_draw(Ram ram,RowDraw d) {
     u32(ram,p+8)!=s.layout[1]+(24+54*i)*16 || u32(ram,p+12)!=271*16 ||
     u32(ram,p+16)!=44*16 || s16(ram,d.sprite+8)!=0)return fail();
  if(std::any_of(seen_.begin(),seen_.end(),[](bool v){return v;})){
-    if(!same_state(staged_,s))return fail();
- }else{s.frame=staged_.frame;s.viewport=staged_.viewport;staged_=s;}
+    if(!matches(staged_,s))return fail();
+ }else{
+    if (!staged_.records.retain(s.records)) return fail();
+    static_cast<ListState &>(staged_) = s;
+ }
  seen_[i]=true;return true;
 }
 bool Bridge::finish_draw(Ram ram,FinishDraw d,Snapshot&out) {
- out={};Snapshot s{};const bool was=drawing_;drawing_=false;
+ out={};LiveList s{};const bool was=drawing_;drawing_=false;
  if(!was||draw_failed_||d.pc!=0x142704||d.widget!=live_.owner+2224||
     !fits(ram,d.stack,116)||u32(ram,d.stack+64)!=0x14278c||
     u32(ram,d.stack+96)!=0x2e62e4 ||
     u32(ram,d.stack+112)!=(live_.phase==3?0x2dbc14u:0x2dbc58u)||
-    !state(ram,live_,s)||!same_state(staged_,s)||!seen_[s.selected-s.scroll])return false;
+    !state(ram,live_,s)||!matches(staged_,s)||!seen_[s.selected-s.scroll])return false;
  for(int i=0;i<s.visible;++i){
    const int x=int(s.layout[0]/16)-1728,y=int(s.layout[1]/16)-1824+24+54*i;
    if(x<0||y<0||x+271>640||y+44>448)return false;
-   staged_.rows[i]={{x,y,x+271,y+44},s.scroll+i,s.ids[s.scroll+i]};
+   staged_.rows[i]={{x,y,x+271,y+44},s.scroll+i,s.records.id(s.scroll+i)};
  }
  out=staged_;return true;
 }
 Action Bridge::handle(Event e,const Snapshot &p,Binding live,Ram ram,Update c) {
     pending_row_=-1;
     auto refuse=[&] { cancel();return Action{}; };
-    Snapshot now{};
+    LiveList now{};
     if (!supported_ || live!=live_ || p.binding!=live || !live.active || c.pc!=(live.phase==3?0x2dc1f0u:0x2dcc9cu) ||
         c.owner!=live.owner || c.return_pc!=0x13cd18 || std::uint64_t(c.stack)+48!=live.stack || !viewport(p.viewport) || e.frame!=p.frame ||
         e.viewport_revision!=p.viewport.revision || !std::isfinite(e.x) || !std::isfinite(e.y) ||
-        !state(ram,live,now) || !same_state(p,now)) return refuse();
+        !state(ram,live,now) || !matches(p,now)) return refuse();
     if (e.kind==EventKind::cancel) return refuse();
     const auto point = ::at1::ui_coordinates::source::to_logical(p.viewport, {e.x,e.y});
     const auto x=point.x, y=point.y;
@@ -131,11 +138,10 @@ Action Bridge::handle(Event e,const Snapshot &p,Binding live,Ram ram,Update c) {
     }
     if (row<0) return refuse();
     const auto &r=p.rows[row];
-    if (r.ordinal!=p.scroll+row || r.item_id!=p.ids[r.ordinal] || !(p.flags[r.ordinal]&1)) return refuse();
+    if (r.ordinal!=p.scroll+row || r.item_id!=now.records.id(r.ordinal) || !(now.records.flags[r.ordinal]&1)) return refuse();
     Action a{ActionKind::focus,r.ordinal,r.item_id,0x142f00,live.owner+2224};
     if (e.kind==EventKind::primary_up) {
-        if (armed_row_!=row || !same_state(armed_,p) || !same_rows(armed_,p) ||
-            !same_view(armed_.viewport,p.viewport) || !(p.flags[r.ordinal]&2) ||
+        if (armed_row_!=row || !same_surface(armed_,p) || !(now.records.flags[r.ordinal]&2) ||
             !(p.selector_flags&0x200)) return refuse();
         cancel();pending_=p;pending_row_=row;a.kind=ActionKind::confirm;return a;
     }
@@ -149,19 +155,19 @@ Action Bridge::scroll(Event e,int direction,const Snapshot &p,Binding live,Ram r
     if(direction!=-1 && direction!=1) return {};
     e.kind=EventKind::move;
     if(handle(e,p,live,ram,c).kind!=ActionKind::focus) return {};
-    Snapshot now{};
+    LiveList now{};
     if(!state(ram,live,now)) return {};
     const int ordinal=now.selected+direction;
-    if(ordinal<0 || ordinal>=now.count || !(now.flags[ordinal]&1)) return {};
-    return {ActionKind::focus,ordinal,now.ids[ordinal],0x142f00,live.owner+2224};
+    if(ordinal<0 || ordinal>=now.count || !(now.records.flags[ordinal]&1)) return {};
+    return {ActionKind::focus,ordinal,now.records.id(ordinal),0x142f00,live.owner+2224};
 }
 bool Bridge::cancel_input(Event e,const Snapshot&p,Binding live,Ram ram,Update c) {
- cancel();Snapshot now{};
+ cancel();LiveList now{};
  if(!supported_||live!=live_||p.binding!=live||!live.active||!viewport(p.viewport)||
     e.frame!=p.frame||e.viewport_revision!=p.viewport.revision||
     c.pc!=(live.phase==3?0x2dc1f0u:0x2dcc9cu)||c.owner!=live.owner||
     c.return_pc!=0x13cd18||std::uint64_t(c.stack)+48!=live.stack||
-    !state(ram,live,now)||!same_state(p,now)||p.selected!=now.selected||!(now.selector_flags&0x400))return false;
+    !state(ram,live,now)||!matches(p,now)||p.selected!=now.selected||!(now.selector_flags&0x400))return false;
  pending_=p;pending_row_=-2;return true;
 }
 std::uint32_t Bridge::pressed_read(Ram ram,Binding live,Read read,std::uint32_t original) {
@@ -172,13 +178,13 @@ std::uint32_t Bridge::pressed_read(Ram ram,Binding live,Read read,std::uint32_t 
     u32(ram,read.stack+32)!=0x2e62c0 ||
     u32(ram,read.stack+48)!=(live.phase==3?0x2dc208u:0x2dccb4u) ||
     u32(ram,read.stack+72)!=0x13cd18)return original;
- Snapshot now{};
- if(!state(ram,live,now)||!same_state(pending_,now))return original;
+ LiveList now{};
+ if(!state(ram,live,now)||!matches(pending_,now))return original;
  if(row==-2)return now.selected==pending_.selected?0x4000u:original;
  if(row<0||row>=pending_.visible)return original;
  const auto&r=pending_.rows[row];
  if(now.selected!=r.ordinal||
-    !(now.flags[r.ordinal]&2)||!(now.selector_flags&0x200))return original;
+    !(now.records.flags[r.ordinal]&2)||!(now.selector_flags&0x200))return original;
  return 0x2000;
 }
 } // namespace ps2::at1_shop_pointer

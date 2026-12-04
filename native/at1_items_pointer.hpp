@@ -1,5 +1,6 @@
 #pragma once
 #include "at1_pointer.hpp"
+#include "at1_list_records.hpp"
 
 namespace ps2 { struct Cpu; }
 namespace ps2::at1_items_pointer {
@@ -32,17 +33,17 @@ struct Row {
     Rect rect{};
     int ordinal{-1}, item_id{-1};
 };
-struct Snapshot {
+struct ListState {
     Binding binding{};
-    Viewport viewport{};
-    std::uint64_t frame{};
     int count{}, scroll{}, visible{}, selected{}, mode{}, category{};
     std::uint16_t selector_flags{};
-    std::array<std::int16_t, 566> ids{}, eligibility{};
-    std::array<std::uint8_t, 566> flags{};
-    std::array<std::uint8_t, 18112> customization{}; // actual L+2304..L+20416 storage
-    std::array<Row, 10> rows{};
     std::array<std::uint32_t, 7> layout{};
+};
+struct Snapshot : ListState {
+    Viewport viewport{};
+    std::uint64_t frame{};
+    ::at1::source_ui::ListRecords records;
+    std::array<Row, 10> rows{};
 };
 // Includes complete native mapping/eligibility/layout/viewport, not selection.
 bool same_surface(const Snapshot &, const Snapshot &);
