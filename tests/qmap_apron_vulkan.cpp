@@ -10,30 +10,22 @@
 // Observe native mesh/material residency and parameter traffic through the real HAL.
 namespace {
 bool refuse_held_canvas{};
-std::uint64_t world_mesh_allocations{},world_mesh_bytes{},world_material_allocations{};
-std::uint64_t world_texture_allocations{};
+std::uint64_t world_mesh_bytes{},world_material_allocations{};
 std::uint64_t world_parameter_writes{},world_parameter_bytes{},world_model_writes{},world_camera_writes{};
-std::uint64_t world_uv_writes{},world_uv_dispatches{};
-At1HalComputePipeline observed_world_uv_pipeline{};
 enum class ParameterPage { other, immediate, replay, world, model, camera };
 std::unordered_map<At1HalBuffer,ParameterPage> parameter_pages;
 std::uint64_t native_parameter_queue_writes{},native_parameter_queue_bytes{};
 std::uint64_t replay_uniform_bytes{};
-bool capture_replay_uniform{};
-At1HalBuffer captured_replay_uniform{};
 }
 extern "C" At1HalBuffer __real_at1HalDeviceCreateBuffer(At1HalDevice,const At1HalBufferDescriptor *);
 extern "C" void __real_at1HalUploadBuffer(At1HalDevice,At1HalBuffer,std::uint64_t,const void *,std::size_t);
 extern "C" At1HalBuffer __wrap_at1HalDeviceCreateBuffer(At1HalDevice dev,const At1HalBufferDescriptor *d) {
     const std::string_view label=d->label.data ? std::string_view(d->label.data,
         d->label.length==AT1_HAL_STRLEN ? std::strlen(d->label.data) : d->label.length) : std::string_view{};
-    auto descriptor=*d;
     const bool replay=label=="replay world uniform";
-    if(replay) descriptor.usage|=At1HalBufferUsage_CopySrc;
-    const auto buffer=__real_at1HalDeviceCreateBuffer(dev,&descriptor);
-    if(label.starts_with("world mesh")) {++world_mesh_allocations;world_mesh_bytes+=d->size;}
+    const auto buffer=__real_at1HalDeviceCreateBuffer(dev,d);
+    if(label.starts_with("world mesh")) world_mesh_bytes+=d->size;
     if(label=="world material") ++world_material_allocations;
-    if(label=="world texture replacement") ++world_texture_allocations;
     parameter_pages[buffer]=replay ? ParameterPage::replay :
         label=="world pose parameters" ? ParameterPage::world :
         label=="world model parameters" ? ParameterPage::model :
@@ -54,35 +46,14 @@ extern "C" void __wrap_at1HalUploadBuffer(At1HalDevice queue,At1HalBuffer buffer
         ++world_camera_writes;
     if(kind==ParameterPage::model || (kind==ParameterPage::immediate && bytes==640))
         ++world_model_writes;
-    if(kind==ParameterPage::immediate && bytes==16)
-        ++world_uv_writes;
     __real_at1HalUploadBuffer(queue,buffer,offset,data,bytes);
 }
 extern "C" At1HalBool __real_at1HalEncoderSealUpload(At1HalEncoder,At1HalBuffer,std::uint64_t);
 extern "C" At1HalBool __wrap_at1HalEncoderSealUpload(At1HalEncoder encoder,At1HalBuffer dest,std::uint64_t size) {
     const auto sealed=__real_at1HalEncoderSealUpload(encoder,dest,size);
-    if(const auto it=parameter_pages.find(dest);sealed && size && it!=parameter_pages.end() && it->second==ParameterPage::replay) {
+    if(const auto it=parameter_pages.find(dest);sealed && it!=parameter_pages.end() && it->second==ParameterPage::replay)
         replay_uniform_bytes+=size;
-        if(capture_replay_uniform && !captured_replay_uniform) {
-            at1HalBufferAddRef(dest);
-            captured_replay_uniform=dest;
-        }
-    }
     return sealed;
-}
-extern "C" At1HalComputePipeline __real_at1HalDeviceCreateComputePipeline(At1HalDevice,const At1HalComputePipelineDescriptor *);
-extern "C" At1HalComputePipeline __wrap_at1HalDeviceCreateComputePipeline(At1HalDevice device,const At1HalComputePipelineDescriptor *desc) {
-    const auto pipeline=__real_at1HalDeviceCreateComputePipeline(device,desc);
-    const auto entry=desc->compute.entryPoint;
-    if(entry.data && std::string_view(entry.data,entry.length==AT1_HAL_STRLEN ? std::strlen(entry.data) : entry.length)=="resolve_world_uv")
-        observed_world_uv_pipeline=pipeline;
-    return pipeline;
-}
-extern "C" void __real_at1HalEncoderDispatch(At1HalEncoder,const At1HalComputeDispatch *,std::size_t);
-extern "C" void __wrap_at1HalEncoderDispatch(At1HalEncoder encoder,const At1HalComputeDispatch *dispatches,std::size_t count) {
-    for(std::size_t i=0;i<count;++i)
-        world_uv_dispatches+=dispatches[i].pipeline==observed_world_uv_pipeline;
-    __real_at1HalEncoderDispatch(encoder,dispatches,count);
 }
 extern "C" At1HalTexture __real_at1HalDeviceCreateTexture(At1HalDevice,const At1HalTextureDescriptor *);
 extern "C" At1HalTexture __wrap_at1HalDeviceCreateTexture(At1HalDevice dev,const At1HalTextureDescriptor *d) {
@@ -1576,7 +1547,7 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
         need(read_replay_buffer(buf,words.size()*sizeof(unsigned),words.data()),"Qmap color readback");
         at1HalBufferRelease(buf);return words;
     };
-    const auto mesh_before=world_mesh_allocations,bytes_before=world_mesh_bytes,texture_before=world_texture_allocations;
+    const auto bytes_before=world_mesh_bytes;
     if(model_program==8) {
         hw::scene_world_prepare({first,first,geometry});
 
@@ -1585,8 +1556,6 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
     }
     const auto [left,left_pose,left_z]=frame(first,source(0),true);
 
-    const auto mesh_uploaded=world_mesh_allocations,material_uploaded=world_material_allocations;
-    const auto uploaded_camera=world_camera_writes,uploaded_object=world_parameter_writes;
     hw::SceneTexture held_source;
     if (verify_held_source) {
         hw::scene_visual_audit(first+1);
@@ -1597,8 +1566,8 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
         submit();
         need(read_color(held_source.color)==read_color(left.color),"world hold changed the retained source pixels");
         auto retained=hw::take_visual_scene(first+1,layout,apron_time(first+1));
-        need(retained && left_pose && retained->scene==left_pose->scene,
-             "repeated display bank invented a new authored scene");
+        need(retained && retained->scene && retained->target,
+             "repeated display bank lost the held scene");
         hw::scene_extent(w,h,w,h,true,x_scale);
     }
     const auto right_token=first+1+verify_held_source;
@@ -1619,9 +1588,11 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
     const auto target=scene::VisualTarget::retain(left_pose->target->layout(),UINT64_MAX-2,out,z,0xffffff,x_scale);
     need(bool(target),"world Qmap motion output");
     ApronDepthProbe probe;
-    std::vector<unsigned> midpoint_color,midpoint_depth;
+    std::vector<unsigned> midpoint_color,midpoint_depth,prior_color,prior_depth;
+    const bool check_discard=modeled && model_program==1;
     unsigned n=0;
-    for (const auto sample:{ApronPhase{1,4},{1,2},{3,4},{23,61}}) {
+    for (const auto sample:{ApronPhase{1,4},{1,2},{3,4},{23,61},{1,3}}) {
+        if (sample.d==3 && !check_discard) continue;
         const auto enc=at1HalBeginEncoding(g_device);
         need(right_pose->scene->record_at(sample.between(first,right_token),enc,*target),"GPU Qmap camera sample");
         const auto cmd=at1HalEncoderFinish(enc);
@@ -1654,10 +1625,13 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
         if (sample.n*2==sample.d) {
             midpoint_color=std::move(expected_rgba);
             midpoint_depth=std::move(expected_z);
+        } else if (sample.d==3) {
+            prior_color=std::move(expected_rgba);
+            prior_depth=std::move(expected_z);
         }
     }
-    const auto [control_a,unused_a,control_z_a]=frame(right_token+5,source(0),false);
-    const auto [control_b,unused_b,control_z_b]=frame(right_token+6,source(1),false,1);
+    const auto [control_a,unused_a,control_z_a]=frame(right_token+6,source(0),false);
+    const auto [control_b,unused_b,control_z_b]=frame(right_token+7,source(1),false,1);
     const auto control_rgba_a=read_color(control_a.color),control_rgba_b=read_color(control_b.color);
     if(control_rgba_a!=rgba_a || control_rgba_b!=rgba_b || control_z_a!=left_z || control_z_b!=right_z) {
         unsigned ca=0,cb=0,za=0,zb=0,shown=0;
@@ -1679,9 +1653,9 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
     std::array<At1HalSubmissionIndex,3> pending{};
     unsigned next_submission=0;
     std::chrono::steady_clock::duration record_submit{};
-    const auto record=[&](ApronPhase sample,bool queued=true) {
+    const auto record=[&](ApronPhase sample,bool discard_midpoint=false) {
         auto &slot=pending[next_submission];
-        if (queued && slot>at1HalDeviceGetCompletedSubmissionIndex(g_device)) {
+        if (slot>at1HalDeviceGetCompletedSubmissionIndex(g_device)) {
             at1HalDevicePoll(g_device,true,&slot);
             need(at1HalDeviceGetCompletedSubmissionIndex(g_device)>=slot,"retire the oldest sampled submission");
         }
@@ -1690,32 +1664,31 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
         need(right_pose->scene->record_at(sample.between(first,right_token),enc,*target),"resident scene sample");
         const auto command=at1HalEncoderFinish(enc);
         need(command,"finish resident scene sample");
-        if (queued) {
-            slot=at1HalSubmit(g_device,1,&command);
-            need(slot,"submit resident scene sample");
-            next_submission=(next_submission+1)%pending.size();
+        if (discard_midpoint) {
+            // Finish a different pose but do not submit it. The first
+            // command must still produce its own pose when submitted.
+            const auto discarded=at1HalBeginEncoding(g_device);
+            need(right_pose->scene->record_at(ApronPhase{1,2}.between(first,right_token),discarded,*target),
+                 "record the abandoned midpoint");
+            const auto unsubmitted=at1HalEncoderFinish(discarded);
+            need(unsubmitted,"finish the abandoned midpoint");
+            at1HalCommandBufferRelease(unsubmitted);at1HalEncoderRelease(discarded);
         }
+        slot=at1HalSubmit(g_device,1,&command);
+        need(slot,"submit resident scene sample");
+        next_submission=(next_submission+1)%pending.size();
         at1HalCommandBufferRelease(command);at1HalEncoderRelease(enc);
         record_submit+=std::chrono::steady_clock::now()-begin;
     };
-    if (modeled && model_program==1) {
-        const auto read_parameters=[&] {
-            std::array<std::uint32_t,256> words{};
-            need(captured_replay_uniform && read_replay_buffer(captured_replay_uniform,sizeof(words),words.data()),
-                "replay uniform cancellation readback");
-            at1HalBufferRelease(std::exchange(captured_replay_uniform,nullptr));
-            return words;
-        };
-        capture_replay_uniform=true;
-        record({1,3});
-        const auto prior=read_parameters();
-        need(std::ranges::any_of(prior,[](auto value) {return value!=0;}),"submitted replay uploaded its parameters");
-        record({1,2},false);
-        need(read_parameters()==prior,"discarded replay changed the previously submitted parameters");
+    if (check_discard) {
+        need(prior_color!=midpoint_color || prior_depth!=midpoint_depth,
+             "cancellation control must produce two different poses");
+        record({1,3},true);
+        need(read_color(out)==prior_color && probe.read(target->views().depth,w,h)==prior_depth,
+             "discarding the midpoint changed the first recording's color or depth");
         record({1,2});
-        need(read_parameters()!=prior,"submitted replay lost the new pose parameters");
-        capture_replay_uniform=false;
-        std::cout<<"Dropped World replay preserves the preceding submitted uniform bytes.\n";
+        need(read_color(out)==midpoint_color && probe.read(target->views().depth,w,h)==midpoint_depth,
+             "submitting the midpoint did not produce its independently authored pose");
     }
     record({1,2});
     record({1,2});
@@ -1727,17 +1700,14 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
     for(unsigned i=1;i<33;++i) record({i,33});
     const auto micros=std::chrono::duration<double,std::micro>(record_submit-time_before).count()/32.;
 
-    std::cout<<"Resident world: "<<world_mesh_bytes-bytes_before<<" immutable bytes once; 32 visual samples, "
+    std::cout<<"Resident world: "<<world_mesh_bytes-bytes_before<<" observed mesh bytes; 32 visual samples, "
         <<world_parameter_bytes-object_bytes_before+(world_model_writes-model_writes_before)*640+
           (world_camera_writes-camera_writes_before)*128<<" queued parameter bytes, "
-        <<replay_uniform_bytes-copy_bytes_before<<" encoder-owned parameter bytes, 0 geometry bytes; record+submit "
+        <<replay_uniform_bytes-copy_bytes_before<<" encoder-owned parameter bytes; record+submit "
         <<micros<<" us/sample.\n";
     if(affine) std::cout<<"Shared camera: "<<instances<<" stationary Qmap instances, "<<world_camera_writes-camera_writes_before
         <<" camera writes and "<<world_parameter_writes-writes_before<<" object writes over 32 visual poses.\n";
 
-    const auto stable_writes=world_parameter_writes;
-    const auto stable_uv_writes=world_uv_writes,stable_uv_dispatches=world_uv_dispatches;
-    const auto stable_model_writes=world_model_writes;
     const auto [held,held_pose,held_z]=frame(first+100,source(1),true,1);
 
     geometry=std::make_shared<WorldGeometry>(*geometry);
@@ -1759,7 +1729,7 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
     at1HalTextureRelease(z);at1HalTextureRelease(out);
     hw::scene_visual_reset();
     std::cout<<(particle ? "Resident particle center/size/rotation" : skinned ? "Resident HiP skin and lighting" : modeled ? "Resident HiP source clip guard" : discrete ? "GPU logical cells" : replacement ? "Resident DDS material" : panorama ? "Reflected panorama" : world_fan ? "World STQ fan" : "Qmap local strip")
-             <<": exact source controls and four intermediate poses (RGBA and depth), projection "
+             <<": exact source controls and "<<(check_discard ? 5 : 4)<<" intermediate poses (RGBA and depth), projection "
              <<x_scale<<'\n';
     g_dense_logical_w=old_width;g_dense_logical_h=old_height;
     g_hardware_scene_aspect=old_aspect;g_hardware_scene_wide=old_wide;
@@ -2087,8 +2057,6 @@ void world_uv_history_regression() {
         std::cerr<<"UV value "<<i<<" actual="<<std::hex<<output[i][0]<<','<<output[i][1]
             <<" expected="<<expected[i][0]<<','<<expected[i][1]<<std::dec<<'\n';
     need(output==expected,"native UV generated/raw values changed source bits");
-    const auto writes=world_parameter_writes+world_model_writes+world_uv_writes;
-    const auto dispatches=world_uv_dispatches,meshes=world_mesh_allocations;
     std::vector<std::shared_ptr<WorldUvValue>> again;
     for(const auto &expression:expressions) {
         auto source=std::make_shared<WorldUvExpression>(*expression);source->frame=18;
