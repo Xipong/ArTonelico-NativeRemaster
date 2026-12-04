@@ -449,14 +449,14 @@ def test_validate_cli_points_out_installation_structure_problems(disc, tmp_path,
     cd.build_component_data(source, out)
     # Cover missing STREAM.AFS too (before the roster, the old probe failed
     # here prematurely), wrong case, and an unsafe substitution for a file.
-    (out / cd.streams.COMPONENT_PATH).unlink()
+    (out / cd.streams.COMPONENT_PATH / "first.adx").unlink()
     (out / 'movies/OPENING.SFD').rename(out / 'movies/opening.sfd')
     module = out / 'system/MODULES/IOPRP.IMG'
     module.unlink()
     module.symlink_to(source)
     (out / 'assets/unrelated.dds').write_bytes(b'leave in place')
     error = _validate_cli(out, monkeypatch, capsys)
-    assert 'missing' in error and repr(cd.streams.COMPONENT_PATH) in error
+    assert 'missing' in error and repr(cd.streams.COMPONENT_PATH + '/first.adx') in error
     assert 'case' in error and "'movies/opening.sfd'" in error and "'movies/OPENING.SFD'" in error
     assert 'regular file' in error and "'system/MODULES/IOPRP.IMG'" in error
     assert 'unexpected' in error and "'assets/unrelated.dds'" in error

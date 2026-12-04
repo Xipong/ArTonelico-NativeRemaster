@@ -27,7 +27,7 @@ import struct
 import subprocess
 import sys
 import tempfile
-from typing import NamedTuple, NoReturn
+from typing import NoReturn
 import zipfile
 
 PROJECT = Path(__file__).resolve().parents[1]
@@ -499,32 +499,13 @@ def pe_imports(path: Path) -> dict:
         raise ValueError('PE dependency inventory failed for ' + path.name + ': ' + str(error)) from error
 
 
-class ComponentSlice(NamedTuple):
-    source: Path
-    offset: int
-    size: int
-    sha256: str
-
-    def copy_to(self, output):
-        # Keep the archive member as a range in its read-only source file.
-        with self.source.open('rb') as source:
-            source.seek(self.offset)
-            left = self.size
-            while left:
-                chunk = source.read(min(left, 1 << 20))
-                if not chunk:
-                    fail('short read while writing a split component: ' + self.source.name)
-                output.write(chunk)
-                left -= len(chunk)
-
-
 class Payload:
     def __init__(self):
         self.files = {}
         self.inventory = {}
         self.folded = set()
 
-    def add(self, name: str, value: Path | bytes | ComponentSlice, *, component_binding: dict | None = None):
+    def add(self, name: str, value: Path | bytes, *, component_binding: dict | None = None):
         safe_name(name)
         if name.casefold() in self.folded:
             fail('duplicate/case-colliding payload member: ' + name)
@@ -534,8 +515,6 @@ class Payload:
             if value.stat().st_size != component_binding['size']:
                 fail('game-data payload changed after producer validation: ' + name)
             inventory = dict(component_binding)
-        elif isinstance(value, ComponentSlice):
-            inventory = {'size': value.size, 'sha256': value.sha256}
         elif isinstance(value, Path):
             inventory = binding(value)
         else:
@@ -1049,8 +1028,7 @@ def validate_component_data_dir(root: Path, project: Path) -> dict:
         # not the exporter's own tools/ or an ambient module of the same name.
         for path in COMPONENT_TOOLS[1:]:
             load(Path(path).stem, path)
-        return load('_at1_package_game_data_validator', COMPONENT_BUILDER).validate_component_data_dir(
-            root, plan_stream=True, plan_rpk=True)
+        return load('_at1_package_game_data_validator', COMPONENT_BUILDER).validate_component_data_dir(root)
     finally:
         for name, old in previous.items():
             if old is None:
@@ -1132,61 +1110,11 @@ def add_component_data(payload: Payload, provenance: dict, root: Path, project: 
     with contained(root, COMPONENT_LAYOUT).open('rb') as stream:
         if stream.read(9) != b'AT1LAY01\n':
             fail('game-data layout magic mismatch')
-    slices = {}
-    canonical = provenance['canonical_native_sources']
-    layout_source = 'native/at1_game_data_layout.cpp'
-    layout_code = contained(project, layout_source).read_bytes()
-    if hashlib.sha256(layout_code).hexdigest() != provenance['canonical_native_sources'].get(layout_source):
-        fail('game-data layout producer source binding drift')
-    for plan_key, label, helper, bank_type, physical_path, reader, consumer in (
-        ('stream_plan', 'STREAM.AFS', streams, streams.InstalledStream, streams.COMPONENT_PATH,
-         STREAM_READER, b'installed_stream::Bank<'),
-        ('rpk_plan', 'RPK.BIN', rpk, rpk.InstalledRpk, rpk.PHYSICAL_PATH, RPK_READER, b'installed_rpk::Bank<'),
-    ):
-        component = helper.COMPONENT_PATH
-        prefix = physical_path + '/'
-        archive_binding = {'size': helper.ARCHIVE_BYTES, 'sha256': helper.ARCHIVE_SHA256}
-        plan = record.get(plan_key)
-        if plan is not None or any(name.startswith(prefix) for name in sources):
-            if (digest(contained(project, reader)) != canonical.get(reader)
-                    or consumer not in layout_code):
-                fail(f'game-data split {label} requires a bound installed runtime consumer: {reader}')
-        if plan is not None:
-            compat, split = plan
-            bank = bank_type(compat)
-            archive = contained(root, component)
-            if sources.pop(component, None) != archive_binding:
-                fail(f'game-data {label} source does not match the installed profile')
-            physical = {row['path']: row for row in split['files']}
-            if len(physical) != len(split['files']) or set(physical) != set(bank.files):
-                fail(f'game-data {label} split producer inventory mismatch')
-            for offset, size, name in bank.members:
-                expected = physical[name]
-                if expected['size'] != size or expected['offset'] != offset or not SHA.fullmatch(expected['sha256']):
-                    fail(f'game-data {label} split producer member binding mismatch: {name}')
-                slices[prefix + name] = ComponentSlice(archive, offset, size, expected['sha256'])
-                sources[prefix + name] = {'size': size, 'sha256': expected['sha256']}
-            slices[prefix + helper.COMPAT_FILE] = compat
-            sources[prefix + helper.COMPAT_FILE] = {'size': len(compat), 'sha256': hashlib.sha256(compat).hexdigest()}
-        # A synthetic fixture may have a logical RPK.BIN unrelated to retail.
-        if component in sources and (helper is streams or elf_sha256 == rpk.ELF_SHA256
-                                     or sources[component] == archive_binding):
-            fail(f'game-data {label} could not be converted to the supported split layout')
     for name in sources:
         if PurePosixPath(name).suffix.casefold() in RETIRED_DISC_SUFFIXES:
             fail('retired PAK/ISO game-data payload: ' + name)
         target = 'game-data/' + name
-        if name in slices:
-            payload.add(target, slices[name])
-        else:
-            # This prepare pass already hashed every byte in the bound importer,
-            # including physical split members. Adopt its binding instead of
-            # re-reading the same file immediately. ZIP verification hashes
-            # the actual output; the final prepare independently revalidates
-            # the input tree.
-            payload.add(target, contained(root, name), component_binding=sources[name])
-        if payload.inventory[target] != sources[name]:
-            fail('game-data payload changed after producer validation: ' + name)
+        payload.add(target, contained(root, name), component_binding=sources[name])
     provenance['game_data'] = {'format': COMPONENT_FORMAT, 'logical_bytes': logical,
         'files': {'game-data/' + name: row for name, row in sources.items()},
         'producer_sources': {name: binding(contained(project, name))
@@ -2578,8 +2506,6 @@ def export(args) -> dict:
                     if isinstance(value, Path):
                         with value.open('rb') as source:
                             shutil.copyfileobj(source, output, 4 << 20)
-                    elif isinstance(value, ComponentSlice):
-                        value.copy_to(output)
                     else:
                         output.write(value)
             archive.writestr('package-manifest.json', json.dumps(manifest, ensure_ascii=False, sort_keys=True, indent=2) + '\n')

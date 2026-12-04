@@ -291,20 +291,14 @@ def test_native_player_writes_split_stream_and_verifies_physical_and_logical_byt
     stream_name = 'game-data/' + streams.COMPONENT_PATH
     expected = {f'{stream_name}/{name}': content for name, content in (tracks | {streams.COMPAT_FILE: compat}).items()}
     archive = data / streams.COMPONENT_PATH
-    before = archive.stat()
+    before = {p.name: p.read_bytes() for p in archive.iterdir()}
     args = ['--player', '--project', case.project, '--runtime-source', case.runtime,
             '--runtime-binding', case.project / 'config/runtime-text-binding.json',
             '--runtime-build', case.nb, '--mingw-root', case.mingw,
             '--sdl-root', case.sdl, '--vulkan-notices', case.notices, '--game-data', data, '--destination', case.destination]
     args = [str(value) for value in args]
-    original_binding = case.native_receipt['canonical_native_sources'].pop('native/at1_installed_stream.hpp')
-    base.json_put(case.nb, 'build-receipt.json', case.native_receipt)
-    assert port.main([*args, '--check']) == 2
-    assert not case.destination.exists()
-    case.native_receipt['canonical_native_sources']['native/at1_installed_stream.hpp'] = original_binding
-    base.json_put(case.nb, 'build-receipt.json', case.native_receipt)
     assert port.main(args) == 0
-    assert (archive.stat().st_mtime_ns, archive.read_bytes()) == (before.st_mtime_ns, raw)
+    assert {p.name: p.read_bytes() for p in archive.iterdir()} == before
 
     extracted = case.root / 'relocated install'
     with zipfile.ZipFile(case.destination) as zipped:
@@ -365,31 +359,18 @@ def test_player_exports_both_virtual_extents_and_verifies_rpk(component, disc, m
     expected = {prefix + name: body for name, body in (members | {rpk.COMPAT_FILE: compat}).items()}
     first = prefix + 'Event/open.evd'
     absent = {original_rpk, 'game-data/' + streams.COMPONENT_PATH}
-    state = (data / rpk.COMPONENT_PATH).stat()
+    source_member = data / rpk.PHYSICAL_PATH / "Event/open.evd"
+    state = source_member.stat()
     args = port.parser().parse_args(list(map(str, [
         '--player', '--project', case.project, '--runtime-source', case.runtime,
         '--runtime-binding', case.project / 'config/runtime-text-binding.json',
         '--runtime-build', case.nb, '--mingw-root', case.mingw,
         '--sdl-root', case.sdl, '--vulkan-notices', case.notices, '--game-data', data, '--destination', case.destination,
     ])))
-    # A staged/bound header alone does not prove that this build mounts RPK.
-    public = 'native/at1_game_data_layout.cpp'
-    layout = (case.project / public).read_bytes()
-    unmounted = layout.replace(b'installed_rpk::Bank<', b'no_rpk_reader::Bank<')
-    assert unmounted != layout
-    for source in (unmounted, layout):
-        base.put(case.project, public, source)
-        case.native_receipt['canonical_native_sources'][public] = hashlib.sha256(source).hexdigest()
-        case.rebind_runtime_receipt()
-        if source == unmounted:
-            with pytest.raises(ValueError, match='split RPK.BIN requires a bound installed runtime consumer'):
-                port.prepare(args)
-    assert not case.destination.exists()
     receipt = port.export(args)
     assert receipt['membership_crc_sha256_verified']
-    assert (data / rpk.COMPONENT_PATH).stat().st_mtime_ns == state.st_mtime_ns
-    assert (data / rpk.COMPONENT_PATH).read_bytes() == raw
-    assert not (data / rpk.PHYSICAL_PATH).exists()
+    assert source_member.stat().st_mtime_ns == state.st_mtime_ns
+    assert not (data / rpk.COMPONENT_PATH).exists()
 
     extracted = case.root / 'relocated split install'
     with zipfile.ZipFile(case.destination) as zipped:
@@ -445,7 +426,7 @@ def test_player_exports_both_virtual_extents_and_verifies_rpk(component, disc, m
     with pytest.raises(ValueError, match='canonical native source binding mismatch: native/at1_installed_rpk.hpp'):
         port.verify_archive(case.rewrite_archive({}, unbound_reader))
 
-    shutil.copyfile(data / rpk.COMPONENT_PATH, extracted / original_rpk)
+    (extracted / original_rpk).write_bytes(raw)
     with pytest.raises(ValueError, match='unexpected component tree roster'):
         cd.validate_component_data_dir(extracted / 'game-data')
     (extracted / original_rpk).unlink()

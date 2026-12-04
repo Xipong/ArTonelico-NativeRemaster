@@ -393,7 +393,7 @@ def _verify_roster(root, tree):
         raise ValueError('\n'.join(problems))
 
 
-def _validate(root, plan_stream=False, plan_rpk=False):
+def _validate(root):
     stamps = {}
 
     @contextmanager
@@ -430,30 +430,13 @@ def _validate(root, plan_stream=False, plan_rpk=False):
     rpk_extent = next((row for row, rec in zip(layout, inventory)
                        if rpk.matches_component(row.path, row.offset, row.size, rec['sha256'])), None)
     banks = {}
-    stream_path = streams.COMPONENT_PATH
-    if stream_extent:
-        try:
-            stream_info = os.stat(stream_path, dir_fd=root, follow_symlinks=False)
-        except (FileNotFoundError, NotADirectoryError):
-            pass  # Let the tree check describe the missing or invalid path.
-        else:
-            if stat.S_ISDIR(stream_info.st_mode):
-                banks[stream_extent] = (stream_path, streams.InstalledStream(
-                    metadata(f'{stream_path}/{streams.COMPAT_FILE}', streams.COMPAT_BYTES)))
-    rpk_path = rpk.PHYSICAL_PATH
-    if rpk_extent:
-        try:
-            split = os.stat(rpk_path, dir_fd=root, follow_symlinks=False)
-        except FileNotFoundError:
-            pass
-        else:
-            if not stat.S_ISDIR(split.st_mode):
-                raise ValueError('split RPK must be a real directory')
-            boot_sha = next((rec['sha256'] for rec in inventory if rec['path'] == 'boot.elf'), None)
-            if boot_sha != rpk.ELF_SHA256:
-                raise ValueError('split RPK boot ELF binding mismatch')
-            banks[rpk_extent] = (rpk_path, rpk.InstalledRpk(
-                metadata(f'{rpk_path}/{rpk.COMPAT_FILE}', rpk.COMPAT_BYTES)))
+    for extent, prefix, module, bank_type in (
+        (stream_extent, streams.COMPONENT_PATH, streams, streams.InstalledStream),
+        (rpk_extent, rpk.PHYSICAL_PATH, rpk, rpk.InstalledRpk),
+    ):
+        if extent is not None:
+            sidecar = f'{prefix}/{module.COMPAT_FILE}'
+            banks[extent] = prefix, bank_type(metadata(sidecar, module.COMPAT_BYTES))
     virtual_paths = {row.path for row in banks}
     paths = [r['path'] for r in inventory if r['path'] not in virtual_paths]
     for prefix, bank in banks.values():
@@ -508,7 +491,6 @@ def _validate(root, plan_stream=False, plan_rpk=False):
         raise ValueError('component layout is not the canonical ISO9660 projection')
     logical_hash = hashlib.sha256()
     physical = []
-    plans = {}
     for row, record in zip(layout, inventory):
         if row in banks:
             prefix, bank = banks[row]
@@ -516,14 +498,6 @@ def _validate(root, plan_stream=False, plan_rpk=False):
             physical.extend(_inventory_row(f'{prefix}/{r["path"]}', r['size'], r['sha256']) for r in receipt['files'])
             continue
         physical.append(record)
-        if plan_stream and row == stream_extent:
-            with file(row.path, row.size) as (stream, _):
-                plans['stream_plan'] = streams.scan_original(stream, logical_hash=logical_hash)
-            continue  # scan_original independently requires the pinned AFS SHA-256
-        if plan_rpk and row == rpk_extent:
-            with file(row.path, row.size) as (stream, _):
-                plans['rpk_plan'] = rpk.scan_original(stream, metadata('boot.elf', rpk.ELF_BYTES), logical_hash=logical_hash)
-            continue  # scan_original independently requires the pinned RPK and ELF SHA-256s
         digest = hashlib.sha256()
         with file(row.path, row.size) as (stream, _):
             for cursor in range(0, row.size, CHUNK):
@@ -542,15 +516,15 @@ def _validate(root, plan_stream=False, plan_rpk=False):
         with file(path):
             pass
     physical.extend((inventory[-1], _inventory_row(MANIFEST, len(raw_manifest), _hash(raw_manifest))))
-    return {'schema': 2, 'logical_bytes': ISO_BYTES, 'files': physical, **plans}
+    return {'schema': 2, 'logical_bytes': ISO_BYTES, 'files': physical}
 
 
-def validate_component_data_dir(root: Path, *, plan_stream=False, plan_rpk=False) -> dict:
+def validate_component_data_dir(root: Path) -> dict:
     """Check the exact tree, ISO projection and every byte without the source disc."""
     fd = directory_fd(root)
     try:
         start = _stamp(os.fstat(fd))
-        result = _validate(fd, plan_stream, plan_rpk)
+        result = _validate(fd)
         check = directory_fd(root)
         try:
             if _stamp(os.fstat(check)) != start:
@@ -585,16 +559,35 @@ def _write_components(stage, extents, read):
     inventory = []
     logical_hash = hashlib.sha256()
     for row in extents:
-        digest = hashlib.sha256()
-        with _new_extent(stage, row.path) as stream:
-            for cursor in range(0, row.size, CHUNK):
-                data = read(row.offset+cursor, min(CHUNK, row.size-cursor))
-                digest.update(data)
-                logical_hash.update(data)
-                stream.write(data)
-            stream.flush()
-            os.fsync(stream.fileno())
-        sha = digest.hexdigest()
+        def read_member(offset, count):
+            return read(row.offset + offset, count)
+        if (row.path, row.offset, row.size) == (rpk.COMPONENT_PATH, rpk.COMPONENT_OFFSET, rpk.ARCHIVE_BYTES):
+            boot = next(extent for extent in extents if extent.path == 'boot.elf')
+            if boot.size != rpk.ELF_BYTES:
+                raise ValueError('unsupported RPK boot ELF size')
+            elf = b''.join(read(boot.offset + at, min(CHUNK, boot.size - at)) for at in range(0, boot.size, CHUNK))
+            @contextmanager
+            def emit(name):
+                with _new_extent(stage, f'{rpk.PHYSICAL_PATH}/{name}') as dest:
+                    yield dest
+                    dest.flush()
+                    os.fsync(dest.fileno())
+            rpk.plan_original(read_member, elf, emit, logical_hash)
+            sha = rpk.ARCHIVE_SHA256
+        elif (row.path, row.offset, row.size) == (streams.COMPONENT_PATH, streams.COMPONENT_OFFSET, streams.ARCHIVE_BYTES):
+            streams.unpack(read_member, lambda name: _new_extent(stage, f'{row.path}/{name}'), logical_hash)
+            sha = streams.ARCHIVE_SHA256
+        else:
+            digest = hashlib.sha256()
+            with _new_extent(stage, row.path) as stream:
+                for cursor in range(0, row.size, CHUNK):
+                    data = read_member(cursor, min(CHUNK, row.size-cursor))
+                    digest.update(data)
+                    logical_hash.update(data)
+                    stream.write(data)
+                stream.flush()
+                os.fsync(stream.fileno())
+            sha = digest.hexdigest()
         if row.path == 'boot.elf' and sha != ELF_SHA256:
             raise ValueError('unsupported/prototype actual boot ELF')
         inventory.append(_inventory_row(row.path, row.size, sha))

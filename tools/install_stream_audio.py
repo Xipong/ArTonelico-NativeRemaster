@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import argparse
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager
 import hashlib
 import json
 import os
@@ -112,44 +112,46 @@ def create_file(root, name, created):
     return os.fdopen(fd, 'wb')
 
 
-def scan_original(source, output=None, logical_hash=None):
-    """Bounded plan of original file slices, optionally writing each ADX."""
-    if os.fstat(source.fileno()).st_size != ARCHIVE_BYTES:
-        raise ValueError('unsupported STREAM.AFS size')
-    rows, at, count = header_info(exact(source, SECTOR))
-    source.seek(at)
-    members = names_for(rows, exact(source, count))
-    source.seek(0)
+def unpack(read, output, logical_hash=None):
+    """Read bounded archive-relative ranges and emit the installed track bank."""
+    rows, at, count = header_info(read(0, SECTOR))
+    members = names_for(rows, read(at, count))
     digest = hashlib.sha256()
     compat = bytearray()
     files = []
     end = 0
     for ordinal, (offset, size, name) in enumerate(members):
-        gap = exact(source, offset - end)
+        gap = read(end, offset - end)
         compat.extend(gap)
         digest.update(gap)
         if logical_hash is not None:
             logical_hash.update(gap)
-        with (output(name) if output else nullcontext()) as track:
-            sha = copy_and_hash(source, size, digest, track, logical_hash)
-            if track is not None:
-                track.flush()
-                os.fsync(track.fileno())
+        track_hash = hashlib.sha256()
+        with output(name) as track:
+            for cursor in range(0, size, CHUNK_BYTES):
+                data = read(offset + cursor, min(CHUNK_BYTES, size - cursor))
+                digest.update(data)
+                track_hash.update(data)
+                if logical_hash is not None:
+                    logical_hash.update(data)
+                track.write(data)
+            track.flush()
+            os.fsync(track.fileno())
+        sha = track_hash.hexdigest()
         files.append(file_record(name, size, sha) | {'member': ordinal, 'offset': offset})
         end = offset + size
-    tail = exact(source, ARCHIVE_BYTES - end)
+    tail = read(end, ARCHIVE_BYTES - end)
     compat.extend(tail)
     compat = bytes(compat)
     digest.update(tail)
     if logical_hash is not None:
         logical_hash.update(tail)
-    if source.read(1) or digest.hexdigest() != ARCHIVE_SHA256 or from_complement(compat) != members:
+    if digest.hexdigest() != ARCHIVE_SHA256 or from_complement(compat) != members:
         raise ValueError('unsupported retail STREAM.AFS content')
-    if output:
-        with output(COMPAT_FILE) as out:
-            out.write(compat)
-            out.flush()
-            os.fsync(out.fileno())
+    with output(COMPAT_FILE) as out:
+        out.write(compat)
+        out.flush()
+        os.fsync(out.fileno())
     return compat, receipt(files + [file_record(COMPAT_FILE, COMPAT_BYTES, COMPAT_SHA256)])
 
 
@@ -183,7 +185,12 @@ def publish(source, parent, name):
     created = []
     published = False
     try:
-        _, answer = scan_original(source, lambda filename: create_file(stage, filename, created))
+        if os.fstat(source.fileno()).st_size != ARCHIVE_BYTES:
+            raise ValueError('unsupported STREAM.AFS size')
+        def read(offset, count):
+            source.seek(offset)
+            return exact(source, count)
+        _, answer = unpack(read, lambda filename: create_file(stage, filename, created))
         sync_directory(stage)
         if not os.path.samestat(os.stat(stage_name, dir_fd=parent, follow_symlinks=False), os.fstat(stage)):
             raise ValueError('stream staging identity changed')
