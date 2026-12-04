@@ -56,6 +56,8 @@ int main() {
     moving_camera.publish(camera(16'666'666,2));
     close(visual_state::evaluate(retained_view,8'333'333).source.camera.eye[0],.5);
     close(retained_view.visual->camera->sample(8'333'333).eye[0],0);
+    for(unsigned tick=2;tick<10;++tick)moving_camera.publish(camera(std::int64_t(tick)*16'666'666,tick+1));
+    close(visual_state::evaluate(retained_view,8'333'333).source.camera.eye[0],0); // producer ran ahead
     auto reset_camera=camera(33'333'333,3);reset_camera.time.epoch=2;
     moving_camera.publish(reset_camera,true);
     close(visual_state::evaluate(retained_view,8'333'333).source.camera.eye[0],0);
@@ -152,6 +154,28 @@ int main() {
     close(visual_state::evaluate(far,1).model[3][0],1000); // seek/teleport cuts
     close(visual_state::evaluate(far,INT64_MAX).model[3][0],1000); // no extrapolation
     close(visual_state::evaluate(b,VisualTime{2,8'333'333}).model[3][0],b.model[3][0]);
+
+    // Producer progress can compact its live history while the GPU retains
+    // an older source. That source still owns its exact immutable interval.
+    auto updates=std::make_shared<VisualWorldChannel>();b.visual_updates=updates;
+    for(unsigned tick=0;tick<10;++tick) {
+        const auto ns=std::int64_t(tick)*16'666'666;
+        auto value=object(ns);
+        updates->publish(std::make_shared<const VisualWorldState>(VisualWorldState{
+            {1,ns},owner.publish(value,{1,ns}),{},{}}));
+    }
+    close(visual_state::evaluate(b,8'333'333).model[3][0],1);
+    updates->publish(far.visual);
+    close(visual_state::evaluate(b,8'333'333).model[3][0],1); // different live epoch
+
+    // Repeated native serials are observations, including a long rest before
+    // motion starts. They must advance the beginning of the next segment.
+    visual_state::ObjectOwner resting;
+    auto still=object(0);resting.publish(still,{1,0},false,1);
+    for(unsigned tick=1;tick<=60;++tick)resting.publish(still,{1,std::int64_t(tick)*1'000'000'000/60},false,1);
+    auto step=still;step.model[3][0]=2;
+    auto after_rest=resting.publish(step,{1,1'016'666'666},false,2);
+    after_rest->sample(step,1'008'333'333);close(step.model[3][0],1);
 
     // Floor clipping and authored UV scroll belong to the geometry owner,
     // including the exact source anchors. Neither is frozen to output Hz.

@@ -121,6 +121,13 @@ const Segment &coefficient_at(std::span<const std::shared_ptr<const Segment>> le
     });
     return **(at==leaves.end() ? leaves.end()-1 : at);
 }
+template<class Segment>
+bool covers_time(std::span<const std::shared_ptr<const Segment>> leaves,std::int64_t time_ns) noexcept {
+    const auto &first=*leaves.front();
+    // Future samples hold the most recently authored value. Earlier samples
+    // need a retained segment; a compacted live channel cannot supply them.
+    return time_ns>=(ordered(first.begin,first.end) ? first.begin.time_ns : first.end.time_ns);
+}
 inline float continuous_phase(VisualTime begin,VisualTime end,std::int64_t time_ns,bool continuous) noexcept {
     if(continuous)return phase(begin,end,time_ns);
     // A cut takes effect at its author event; before it the old exact value
@@ -180,6 +187,7 @@ public:
         return coefficient_at<CameraSegment>(segments_,time_ns).sample(time_ns);
     }
     std::uint64_t epoch() const noexcept {return segments_.back()->end.epoch;}
+    bool covers(std::int64_t time_ns) const noexcept {return covers_time<CameraSegment>(segments_,time_ns);}
 };
 class CameraOwner {
     Camera last_{},previous_{};
@@ -298,6 +306,7 @@ struct ObjectCurve {
     void sample(WorldDraw &draw,std::int64_t time_ns) const noexcept {
         coefficient_at<ObjectSegment>(segments_,time_ns).sample(draw,time_ns);
     }
+    bool covers(std::int64_t time_ns) const noexcept {return covers_time<ObjectSegment>(segments_,time_ns);}
 private:
     std::vector<std::shared_ptr<const ObjectSegment>> segments_;
 };
@@ -312,7 +321,7 @@ public:
     const std::shared_ptr<const ObjectCurve> &publish(const WorldDraw &draw,VisualTime time,bool cut=false,
                                                     std::uint64_t serial=0,unsigned fields=ObjectCurve::all) {
         ObjectValues value(draw);
-        if(curve_ && fields==curve_->fields && time.epoch==time_.epoch && serial && serial==serial_ && value==*last_ && !cut)
+        if(curve_ && fields==curve_->fields && time==time_ && serial && serial==serial_ && value==*last_ && !cut)
             return curve_;
         if(time!=time_) {previous_=last_;previous_time_=time_;}
         if(curve_ && fields==curve_->fields && time.epoch==time_.epoch && value==*last_ && stationary_ && !cut) {
@@ -327,6 +336,12 @@ public:
     }
     void reset() noexcept {
         last_.reset();previous_.reset();time_={};previous_time_={};serial_=0;stationary_=false;history_.reset();curve_.reset();
+    }
+    // A native owner has observed the same coefficients at this source time.
+    // Advancing the observation requires neither a new curve nor resources.
+    void observe(VisualTime time) noexcept {
+        if(!last_ || !ordered(time_,time))return;
+        previous_=last_;previous_time_=time_;time_=time;stationary_=true;
     }
 };
 
@@ -358,6 +373,7 @@ struct ActorCurve {
     void sample(WorldDraw &draw,std::int64_t time_ns) const noexcept {
         coefficient_at<ActorSegment>(segments_,time_ns).sample(draw,time_ns);
     }
+    bool covers(std::int64_t time_ns) const noexcept {return covers_time<ActorSegment>(segments_,time_ns);}
 private:
     std::vector<std::shared_ptr<const ActorSegment>> segments_;
 };
@@ -386,13 +402,22 @@ struct VisualWorldState {
     std::shared_ptr<const visual_state::ActorCurve> actor;
     std::shared_ptr<const visual_state::CameraCurve> camera;
     std::shared_ptr<const visual_state::CoefficientChannel<visual_state::CameraCurve>> camera_updates{};
+    bool covers(VisualTime sample) const noexcept {
+        return (!sample.epoch || sample.epoch==time.epoch) &&
+            (!object || object->covers(sample.time_ns)) && (!actor || actor->covers(sample.time_ns));
+    }
 };
 class VisualWorldChannel : public visual_state::CoefficientChannel<VisualWorldState> {};
 }
 
 namespace ps2::visual_state {
 inline void evaluate_into(WorldDraw &draw,VisualTime time) {
-    const auto primary=draw.visual_updates ? draw.visual_updates->lease() : draw.visual;
+    auto primary=draw.visual;
+    if(draw.visual_updates) {
+        const auto current=draw.visual_updates->lease();
+        const auto epoch=time.epoch ? time.epoch : primary ? primary->time.epoch : 0;
+        if(current && current->covers({epoch,time.time_ns}))primary=current;
+    }
     bool has_camera=false;
     for(const auto &state:{primary,draw.placement_visual}) {
         if(!state || (time.epoch && state->time.epoch!=time.epoch))continue;
@@ -404,7 +429,7 @@ inline void evaluate_into(WorldDraw &draw,VisualTime time) {
         auto camera=state->camera;
         if(state->camera_updates) {
             const auto current=state->camera_updates->lease();
-            if(current && current->epoch()==state->time.epoch)camera=current;
+            if(current && current->epoch()==state->time.epoch && current->covers(time.time_ns))camera=current;
         }
         if(!has_camera && camera) {
             draw.source.camera=camera->sample(time.time_ns);has_camera=true;
