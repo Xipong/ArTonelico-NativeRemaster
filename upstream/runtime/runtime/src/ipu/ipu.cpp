@@ -11,6 +11,7 @@
 #include "ps2/system.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -129,7 +130,6 @@ void dump_input(const std::uint8_t *bytes, std::size_t n) {
 
 // PS2_DUMP_IPU_BITS=file writes only the bytes the decoder commands used up, in order and once (not the raw macroblocks CSC takes
 // from the same FIFO, not data thrown away by BCLR): the film's own bit stream as the player fed it, so it can be parsed offline.
-bool g_csc_active = false;
 std::size_t g_dump_pos = 0;
 void dump_bits_to(std::size_t end);
 
@@ -141,32 +141,38 @@ bool pull() {
     return true;
 }
 
-bool have_slow(std::size_t bits) {
-    while (g_in.size() * 8 < g_bit + bits)
+bool refill_to(std::size_t end_bit) {
+    while (g_in.size() * 8 < end_bit)
         if (!pull()) return false;
     return true;
 }
 
 // Read many times per macroblock: the check is inline, the refill from the DMA is not
 inline bool have(std::size_t bits) {
-    if (g_in.size() * 8 >= g_bit + bits) [[likely]] return true;
-    return have_slow(bits);
+    const std::size_t end_bit = g_bit + bits;
+    if (end_bit < g_bit) return false;
+    if (g_in.size() * 8 >= end_bit) [[likely]] return true;
+    return refill_to(end_bit);
 }
 
 std::size_t available() { return g_in.size() * 8 > g_bit ? g_in.size() * 8 - g_bit : 0; }
 
-__attribute__((always_inline)) inline std::uint32_t bits_at(std::size_t bit, unsigned n) {
-    if (!n) return 0;
-    std::uint64_t v = 0;
+// At least 57 bits of lookahead, MSB first. Missing input reads as zero.
+inline std::uint64_t window(std::size_t bit) {
     const std::size_t byte = bit >> 3;
-    if (byte + 8 <= g_in.size()) {  // the usual case: eight bytes in one go (one load and a byte swap, the same value as the loop below)
-        const std::uint8_t *p = g_in.data() + byte;
-        v = (static_cast<std::uint64_t>(p[0]) << 56) | (static_cast<std::uint64_t>(p[1]) << 48) | (static_cast<std::uint64_t>(p[2]) << 40) | (static_cast<std::uint64_t>(p[3]) << 32) |
-            (static_cast<std::uint64_t>(p[4]) << 24) | (static_cast<std::uint64_t>(p[5]) << 16) | (static_cast<std::uint64_t>(p[6]) << 8) | static_cast<std::uint64_t>(p[7]);
+    std::uint64_t v;
+    if (byte + 8 <= g_in.size()) [[likely]] {
+        std::memcpy(&v, g_in.data() + byte, 8);
+        if constexpr (std::endian::native == std::endian::little) v = __builtin_bswap64(v);
     } else {
+        v = 0;
         for (std::size_t i = 0; i < 8; ++i) v = (v << 8) | (byte + i < g_in.size() ? g_in[byte + i] : 0u);
     }
-    return static_cast<std::uint32_t>((v << (bit & 7u)) >> (64 - n));
+    return v << (bit & 7u);
+}
+
+inline std::uint32_t bits_at(std::size_t bit, unsigned n) {
+    return n ? static_cast<std::uint32_t>(window(bit) >> (64 - n)) : 0u;
 }
 
 std::uint32_t peek(unsigned n) {
@@ -221,7 +227,7 @@ void dump_bits_to(std::size_t end) {
 void commit() {
     const std::size_t drop = std::min(g_bit / 128 * 16, g_in.size() / 16 * 16);
     if (!drop) return;  // nothing to drop: the rest below would do nothing (most commands use only a few bits)
-    if (!g_csc_active) dump_bits_to(drop);
+    if ((g_command >> 28) != kCsc) dump_bits_to(drop);
     g_dump_pos = g_dump_pos > drop ? g_dump_pos - drop : 0;
     g_in.erase(g_in.begin(), g_in.begin() + static_cast<std::ptrdiff_t>(drop));
     g_bit -= drop * 8;
@@ -273,44 +279,25 @@ bool read_coefficient(const DctLookup &l, int &run, int &level) {
     return true;
 }
 
-// The next 57 bits, most significant bit first, bits past the end of the input read as zero (the same bits as bits_at gives).
-inline std::uint64_t window(std::size_t bit) {
-    const std::size_t byte = bit >> 3;
-    std::uint64_t v;
-    if (byte + 8 <= g_in.size()) [[likely]] {
-        std::memcpy(&v, g_in.data() + byte, 8);
-        v = __builtin_bswap64(v);
-    } else {
-        v = 0;
-        for (std::size_t i = 0; i < 8; ++i) v = (v << 8) | (byte + i < g_in.size() ? g_in[byte + i] : 0u);
-    }
-    return v << (bit & 7u);
+// Fixed-width commands wait for the complete payload before advancing the cursor.
+// DMA may have appended more input even if the payload is still incomplete.
+bool begin_payload(unsigned skip_bits, std::size_t payload_bits) {
+    if (!have(skip_bits + payload_bits)) return false;
+    g_bit += skip_bits;
+    return true;
 }
 
-// How the plain calls treat one symbol of a block: with as many bits left as the table's look-ahead (peek_soft asks for table.bits, 16
-// at the most) asking for the look-ahead fetches nothing, and a symbol that then turns out to need no more bits than are left is read without any further
-// question: the plain calls would not have fetched either. A symbol that needs more than is left (a long escape code near the end of
-// what has arrived) is handed to the plain calls, from the same start, so it fetches, waits for data or fails as it always did.
-inline std::size_t bits_left() { return g_in.size() * 8 > g_bit ? g_in.size() * 8 - g_bit : 0; }
-
-// `n` bytes as `for (i < n) out[i] = get(8)` gives them, with the same fetches and the same failure point: the bytes already in the
-// input are taken in one go (get(8) would fetch for none of them), and only a byte that needs a fetch goes through get(), which fetches,
-// waits for data or fails exactly as the plain loop does at that byte. CSC reads its 384-byte macroblocks this way (the God of War II
-// film converts millions of them; one get() per byte was about a tenth of the emulation thread).
-void get_bytes(std::uint8_t *out, std::size_t n) {
-    std::size_t i = 0;
-    while (i < n) {
-        const std::size_t ready = std::min(n - i, bits_left() / 8);
-        if (!ready) {
-        } else if (!(g_bit & 7u)) {
-            std::memcpy(out + i, g_in.data() + g_bit / 8, ready);
-        } else {
-            for (std::size_t k = 0; k < ready; ++k) out[i + k] = static_cast<std::uint8_t>(bits_at(g_bit + 8 * k, 8));
-        }
-        g_bit += ready * 8;
-        i += ready;
-        if (i < n) out[i++] = static_cast<std::uint8_t>(get(8));
-    }
+// The caller has admitted all N bytes. The returned view lasts until input is
+// refilled or committed. Only a bit-shifted payload needs separate storage.
+template <std::size_t N>
+const std::uint8_t *take_bytes(std::uint8_t (&shifted)[N]) {
+    const auto *source = g_in.data() + g_bit / 8;
+    const unsigned shift = g_bit & 7u;
+    g_bit += 8 * N;
+    if (!shift) return source;
+    for (std::size_t i = 0; i < N; ++i)
+        shifted[i] = static_cast<std::uint8_t>((source[i] << shift) | (source[i + 1] >> (8 - shift)));
+    return shifted;
 }
 
 void decode_block(std::int16_t *out, int channel, bool intra, std::uint32_t qsc) {
@@ -323,12 +310,12 @@ void decode_block(std::int16_t *out, int channel, bool intra, std::uint32_t qsc)
         g_dc[channel] = static_cast<std::int16_t>(g_dc[channel] + read_dc_diff(channel));
         coef[0] = g_dc[channel];
         index = 1;
-    } else if (bits_left() >= 16 ? (window(g_bit) >> 63) != 0 : peek(1) != 0) {
+    } else if (available() >= 16 ? (window(g_bit) >> 63) != 0 : peek(1) != 0) {
         coef[0] = get(2) & 1u ? -1 : 1;
         index = 1;
     }
     for (;;) {
-        const std::size_t left = bits_left();
+        const std::size_t left = available();
         if (left >= std::max<std::size_t>(table.bits, 4)) {
             const std::uint64_t w = window(g_bit);
             if (index && (table_one ? (w >> 60) == 6u : (w >> 62) == 2u)) {
@@ -541,15 +528,12 @@ bool atomic(F &&body) {
     const std::size_t bit = g_bit;
     std::int16_t dc[3];
     std::memcpy(dc, g_dc, sizeof dc);
-    const std::size_t out = g_out.size();
     try {
         body();
         return true;
     } catch (const NeedData &) {
-        ++g_stalls;
         g_bit = bit;
         std::memcpy(g_dc, dc, sizeof dc);
-        g_out.resize(out);
         return false;
     }
 }
@@ -560,7 +544,7 @@ bool run_idec() {
         bool ok = true;
         switch (g_phase) {
         case 0:
-            ok = atomic([&] { skip(g_command & 0x3Fu); });
+            ok = begin_payload(g_command & 0x3Fu, 0);
             if (ok) g_phase = 1;
             break;
         case 1:
@@ -675,56 +659,39 @@ bool run_command() {
         // last film, which nothing sends (the stream ends with the code).
         for (const std::size_t at : {g_bit, g_bit + (cmd & 0x3Fu)})
             if (g_in.size() * 8 >= at + 32 && bits_at(at, 32) == 0x1B7u) g_ctrl |= kEcd;
-        const bool ok = atomic([&] {
-            skip(cmd & 0x3Fu);
-            g_result = peek(32);
-        });
-        if (ok) commit();
-        return ok;
+        if (!begin_payload(cmd & 0x3Fu, 32)) return false;
+        g_result = bits_at(g_bit, 32);
+        commit();
+        return true;
     }
     case kSetiq: {
+        std::uint8_t shifted[64];
+        if (!begin_payload(cmd & 0x3Fu, sizeof shifted * 8)) return false;
+        const auto *values = take_bytes(shifted);
         std::uint8_t *matrix = (cmd >> 27) & 1u ? g_nonintra_iq : g_intra_iq;
-        std::uint8_t values[64];
-        const bool ok = atomic([&] {
-            skip(cmd & 0x3Fu);
-            for (std::uint8_t &v : values) v = static_cast<std::uint8_t>(get(8));
-        });
-        if (!ok) return false;
         for (int k = 0; k < 64; ++k) matrix[kZigzag[k]] = values[k];
         commit();
         return true;
     }
-    case kSetvq: {
-        std::uint16_t values[16];
-        const bool ok = atomic([&] {
-            skip(cmd & 0x3Fu);
-            for (std::uint16_t &v : values) v = static_cast<std::uint16_t>(get(16));
-        });
-        if (!ok) return false;
-        std::memcpy(g_vqclut, values, sizeof values);
+    case kSetvq:
+        if (!begin_payload(cmd & 0x3Fu, sizeof g_vqclut * 8)) return false;
+        for (auto &value : g_vqclut) {
+            value = static_cast<std::uint16_t>(bits_at(g_bit, 16));
+            g_bit += 16;
+        }
         commit();
         return true;
-    }
     case kCsc:
         dump_bits_to((g_bit + 7) / 8);
-        g_csc_active = true;
         while (g_count) {
-            std::uint8_t raw[384];
-            const bool ok = atomic([&] {
-                get_bytes(raw, sizeof raw);
-                convert(raw, (cmd >> 27) & 1u);
-            });
-            if (!ok) {
-                g_csc_active = false;
-                g_dump_pos = (g_bit + 7) / 8;
-                return false;
-            }
+            std::uint8_t shifted[384];
+            if (!have(sizeof shifted * 8)) break;
+            convert(take_bytes(shifted), (cmd >> 27) & 1u);
             commit();
             --g_count;
         }
-        g_csc_active = false;
         g_dump_pos = (g_bit + 7) / 8;
-        return true;
+        return !g_count;
     case kSetth:
         g_th0 = static_cast<std::uint16_t>(cmd & 0x1FFu);
         g_th1 = static_cast<std::uint16_t>((cmd >> 16) & 0x1FFu);
@@ -757,8 +724,12 @@ void step() {
         try {
             at1_io_tail::DecodeScope trace;
             g_starved = !run_command();
-            if (g_starved) trace.record_starvation();
-            if (!g_starved) g_decoding = false;
+            if (g_starved) {
+                ++g_stalls;
+                trace.record_starvation();
+            } else {
+                g_decoding = false;
+            }
         } catch (const BadCode &) {
             static int shown = 0;
             if (shown++ < 8)

@@ -45,37 +45,43 @@ void check_pixels(unsigned offset, bool rgb16) {
     ipu::reset();
     st32(alias, offset); // BCLR sets the first input bit.
     hw::interrupts = 0;
-    std::array<std::uint8_t, 400> encoded{};
+    std::array<std::uint8_t, 784> encoded{};
     // Studio-range black and white luma, neutral chroma. Shift the entire
     // bitstream to cover byte-aligned and unaligned guest reads.
-    for (unsigned i = 0; i < 384; ++i) {
-        const unsigned value = i >= 256 ? 128 : (i % 2 ? 235 : 16);
+    for (unsigned i = 0; i < 768; ++i) {
+        const bool white = (i % 2) != (i / 384);
+        const unsigned value = i % 384 >= 256 ? 128 : (white ? 235 : 16);
         for (unsigned bit = 0; bit < 8; ++bit) {
             unsigned pos = offset + 8 * i + bit;
             encoded[pos / 8] |= ((value >> (7 - bit)) & 1u) << (7 - pos % 8);
         }
     }
     const auto busy = [&] { return (ld64(command) >> 63) != 0; };
-    const std::size_t bytes = offset ? 400 : 384;
-    st64(alias, 0x70000001u | (unsigned(rgb16) << 27));
-    for (std::size_t i = 0; i < bytes; i += 16) {
-        assert(busy() && (ld32(alias + 0x10) & 0x80000000u));
-        assert((ld32(alias + 0x10) & 0xf0u) == 0 && hw::interrupts == 0);
-        ipu::write_fifo(encoded.data() + i);
-    }
-    for (unsigned pixel = 0; pixel < 256;) {
-        std::array<std::uint8_t, 16> output{};
-        ipu::read_fifo(output.data());
-        for (unsigned i = 0; i < output.size(); ++pixel) {
-            const bool white = pixel % 2;
-            if (rgb16) {
-                const auto packed = output[i] | (output[i + 1] << 8);
-                assert(packed == (white ? 0xffff : 0x8000));
-                i += 2;
-            } else {
-                for (unsigned channel = 0; channel < 3; ++channel)
-                    assert(output[i++] == (white ? 255 : 0));
-                assert(output[i++] == 0x80);
+    st64(alias, 0x70000002u | (unsigned(rgb16) << 27));
+    std::size_t sent = 0;
+    for (unsigned block = 0; block < 2; ++block) {
+        // The first complete block is readable while the command is waiting for
+        // the second. Its last qword can already contain bits from the next one.
+        const std::size_t end = (block + 1) * 384 + (offset ? 16 : 0);
+        for (; sent < end; sent += 16) {
+            assert(busy() && (ld32(alias + 0x10) & 0x80000000u));
+            assert((ld32(alias + 0x10) & 0xf0u) == 0 && hw::interrupts == 0);
+            ipu::write_fifo(encoded.data() + sent);
+        }
+        for (unsigned pixel = 0; pixel < 256;) {
+            std::array<std::uint8_t, 16> output{};
+            ipu::read_fifo(output.data());
+            for (unsigned i = 0; i < output.size(); ++pixel) {
+                const bool white = (pixel % 2) != block;
+                if (rgb16) {
+                    const auto packed = output[i] | (output[i + 1] << 8);
+                    assert(packed == (white ? 0xffff : 0x8000));
+                    i += 2;
+                } else {
+                    for (unsigned channel = 0; channel < 3; ++channel)
+                        assert(output[i++] == (white ? 255 : 0));
+                    assert(output[i++] == 0x80);
+                }
             }
         }
     }
@@ -83,7 +89,34 @@ void check_pixels(unsigned offset, bool rgb16) {
     assert(hw::interrupts == 1);
 }
 
+// SETIQ and SETVQ resume at the original bit position after a short FIFO.
+// FDEC skips the last bit of the prefix and exposes the next four bytes.
+void check_table_cursor(std::uint32_t load, unsigned bytes) {
+    using namespace ps2;
+    constexpr unsigned command = 0x10002000;
+    ipu::reset();
+    st32(command, 10);
+    hw::interrupts = 0;
+    st32(command, load | 53u);
+    std::array<std::uint8_t, 80> stream;
+    for (unsigned i = 0; i < stream.size(); ++i) stream[i] = static_cast<std::uint8_t>(i);
+    for (unsigned i = 0; i <= bytes; i += 16) {
+        assert(ld64(command) >> 63);
+        assert(hw::interrupts == 0);
+        ipu::write_fifo(stream.data() + i);
+    }
+    assert((ld64(command) >> 63) == 0 && hw::interrupts == 1);
+    st32(command, 0x40000001);
+    const unsigned first = bytes + 8;
+    const std::uint32_t expected = (first << 24) | ((first + 1) << 16)
+                                 | ((first + 2) << 8) | (first + 3);
+    assert(ld64(command) == expected && hw::interrupts == 2);
+    assert(ld32(command + 0x30) == expected);
+}
+
 int main() {
+    check_table_cursor(0x50000000u, 64);
+    check_table_cursor(0x60000000u, 32);
     for (unsigned offset = 0; offset < 8; ++offset) {
         check_pixels(offset, false);
         check_pixels(offset, true);
