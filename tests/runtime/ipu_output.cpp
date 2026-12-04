@@ -1,0 +1,99 @@
+// Issue CSC through guest memory and supply the macroblock through the IPU FIFO.
+#include "dmac.hpp"
+#include "hw.hpp"
+#include "ipu/ipu.hpp"
+#include "ps2/memory.hpp"
+#include "ps2/system.hpp"
+#include "vu_micro.hpp"
+
+#include <array>
+#include <cassert>
+#include <cstdlib>
+
+namespace ps2 {
+Cpu g_cpu{};
+std::uint64_t frames_run() { return 0; }
+std::uint64_t frame_count() { return 0; }
+std::uint64_t now() { return 0; }
+std::uint64_t scheduled_at(int) { return UINT64_MAX; }
+void schedule(int, std::uint64_t, std::function<void()>) { std::abort(); }
+namespace vu { void code_changed() { std::abort(); } }
+namespace dmac {
+// Programmed I/O only. The guest reads every result from the output FIFO.
+bool ipu_pull(std::uint8_t*) { return false; }
+std::size_t ipu_push_many(const std::uint8_t*, std::size_t) { return 0; }
+}
+namespace hw {
+std::uint64_t g_slow_seq{};
+unsigned interrupts{};
+void intc_raise(unsigned cause) { assert(cause == 8); ++interrupts; }
+std::uint32_t read_intc_stat() { return interrupts ? 1u << 8 : 0; }
+// The slow MMIO route and its register shortcuts must see the same IPU.
+std::uint32_t read32(std::uint32_t address) { return ipu::read32(address); }
+std::uint64_t read64(std::uint32_t address) { return ipu::read64(address); }
+void write32(std::uint32_t address, std::uint32_t value) { ipu::write32(address, value); }
+void write64(std::uint32_t address, std::uint64_t value) {
+    ipu::write32(address, static_cast<std::uint32_t>(value));
+    ipu::write32(address + 4, static_cast<std::uint32_t>(value >> 32));
+}
+}
+}
+
+void check_pixels(unsigned offset, bool rgb16) {
+    using namespace ps2;
+    constexpr unsigned command = 0x10002000, alias = 0xb0002000;
+    ipu::reset();
+    st32(alias, offset); // BCLR sets the first input bit.
+    hw::interrupts = 0;
+    std::array<std::uint8_t, 400> encoded{};
+    // Studio-range black and white luma, neutral chroma. Shift the entire
+    // bitstream to cover byte-aligned and unaligned guest reads.
+    for (unsigned i = 0; i < 384; ++i) {
+        const unsigned value = i >= 256 ? 128 : (i % 2 ? 235 : 16);
+        for (unsigned bit = 0; bit < 8; ++bit) {
+            unsigned pos = offset + 8 * i + bit;
+            encoded[pos / 8] |= ((value >> (7 - bit)) & 1u) << (7 - pos % 8);
+        }
+    }
+    const auto busy = [&] { return (ld64(command) >> 63) != 0; };
+    const std::size_t bytes = offset ? 400 : 384;
+    st64(alias, 0x70000001u | (unsigned(rgb16) << 27));
+    for (std::size_t i = 0; i < bytes; i += 16) {
+        assert(busy() && (ld32(alias + 0x10) & 0x80000000u));
+        assert((ld32(alias + 0x10) & 0xf0u) == 0 && hw::interrupts == 0);
+        ipu::write_fifo(encoded.data() + i);
+    }
+    for (unsigned pixel = 0; pixel < 256;) {
+        std::array<std::uint8_t, 16> output{};
+        ipu::read_fifo(output.data());
+        for (unsigned i = 0; i < output.size(); ++pixel) {
+            const bool white = pixel % 2;
+            if (rgb16) {
+                const auto packed = output[i] | (output[i + 1] << 8);
+                assert(packed == (white ? 0xffff : 0x8000));
+                i += 2;
+            } else {
+                for (unsigned channel = 0; channel < 3; ++channel)
+                    assert(output[i++] == (white ? 255 : 0));
+                assert(output[i++] == 0x80);
+            }
+        }
+    }
+    assert(!busy() && (ld32(alias + 0x10) & 0xf0u) == 0);
+    assert(hw::interrupts == 1);
+}
+
+int main() {
+    for (unsigned offset = 0; offset < 8; ++offset) {
+        check_pixels(offset, false);
+        check_pixels(offset, true);
+    }
+    // Cached and uncached EE writes must be visible through the other aliases.
+    constexpr unsigned addr = 0x12000;
+    for (auto mirror : {0u, 0x02000000u, 0x20000000u, 0x30000000u, 0x80000000u, 0xa0000000u}) {
+        ps2::st8(mirror + addr, 0x6a);
+        assert(ps2::ld8(addr) == 0x6a);
+        ps2::st32(addr, 0x12345678);
+        assert(ps2::ld32(mirror + addr) == 0x12345678);
+    }
+}

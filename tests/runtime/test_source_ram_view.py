@@ -1,9 +1,7 @@
 """Behavior-preserving retail selector/popup extraction; no game inputs required."""
 from pathlib import Path
-import importlib.util, os, shutil, subprocess, tempfile, unittest
+import os, shutil, subprocess, tempfile, unittest
 ROOT=Path(__file__).resolve().parents[2]
-def module(name,path):
-    spec=importlib.util.spec_from_file_location(name,path);value=importlib.util.module_from_spec(spec);spec.loader.exec_module(value);return value
 class SourceRamView(unittest.TestCase):
     def test_exact_read_and_boundary_parity(self):
         cxx=os.environ.get('CXX') or shutil.which('c++')
