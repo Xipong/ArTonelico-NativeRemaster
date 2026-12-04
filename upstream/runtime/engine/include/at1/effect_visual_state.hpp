@@ -12,6 +12,7 @@ using Matrix=ps2::scene_source::Matrix;
 inline std::optional<SpriteState> sample_sprite(const SpriteState &a,const SpriteState &b,double alpha) noexcept {
     if(alpha==0)return a;
     if(alpha==1)return b;
+    if(a==b)return a;
     if((a.params[3]!=b.params[3] && (a.params[3]>=2 || b.params[3]>=2)) || a.chart!=b.chart || a.params[0]!=b.params[0] || a.params[1]!=b.params[1])return {};
     auto out=a;const auto t=static_cast<float>(alpha);
     const auto mix=[&](float x,float y){return x+t*(y-x);};

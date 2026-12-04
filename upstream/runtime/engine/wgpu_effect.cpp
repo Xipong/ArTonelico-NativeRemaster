@@ -197,8 +197,14 @@ std::unique_ptr<EffectRenderer::Recording> EffectRenderer::prepare(const Group &
     VisualContent content;
     content.bytes(std::as_bytes(std::span(plan->vertices)));
     for (const auto &image:source.images) {content.add(image.ordinal);content.add(image.generation);}
-    for (const auto &batch:plan->batches)for (const auto &draw:batch.draws) {
-        content.add(draw.paint);content.add(draw.policy);content.add(draw.first);content.add(draw.count);
+    for (const auto &batch:plan->batches) {
+        content.add(batch.target.load);content.add(batch.target.clear);content.add(batch.target.scissor);
+        content.add(batch.samples_surface);
+        for (const auto &draw:batch.draws) {
+            content.add(draw.material);content.add(draw.backdrop);content.add(draw.paint);
+            content.add(MaterialPipeline::packed_policy(draw.policy));
+            content.add(draw.first);content.add(draw.count);content.add(draw.instances);content.add(draw.sprite_index);
+        }
     }
     out->resource_content_key_=content.key();
     if(!s.geometry.prepare_instances(*plan,s.painter.materials()))return {};
@@ -268,17 +274,19 @@ std::unique_ptr<EffectRenderer::Recording> EffectRenderer::prepare(const Group &
         recording->writes_scene_depth_|=resource.writes_scene_depth_;
         recording->supports_paired_depth_&=resource.supports_paired_depth_;
         recording->main_scene_load_only_&=resource.main_scene_load_only_;
+        auto &channels=recording->visual_channels_[&resource];channels.reserve(resource.sprites_.size());
         for(const auto &sprite:resource.sprites_) {
             const SpriteKey key{sprite.owner,sprite.lifetime,sprite.author,sprite.part,sprite.incarnation};
-            if(recording->visual_states_.contains(key))continue;
-            if(const auto owner=s.visual_states.find(key);owner!=s.visual_states.end())
-                recording->visual_states_.emplace(key,owner->second);
-            else {
+            auto [channel,added]=recording->visual_states_.try_emplace(key);
+            if(added) {
+                if(const auto owner=s.visual_states.find(key);owner!=s.visual_states.end())channel->second=owner->second;
+                else {
                 // A retired sprite has no future numeric key. Its last
                 // authored values remain valid until the roster removes it.
-                auto &retired=recording->visual_states_[key];
-                retired.publish(sprite.state,source.visual_epoch,source.generation,time_ns);
+                    channel->second.publish(sprite.state,source.visual_epoch,source.generation,time_ns);
+                }
             }
+            channels.push_back(&channel->second);
         }
     };
     if(recording->events_.empty())retain_channels(*out,source.time_ns);
@@ -342,13 +350,13 @@ bool EffectRenderer::record_at(At1HalEncoder encoder,const Recording &recording,
     if (recording.sampled_time_ns_!=game_time_ns || recording.sampled_resources_!=selected) {
         recording.sampled_time_ns_=-1;
         prepared.clear();
+        const auto channels=recording.visual_channels_.find(selected);
+        if(channels==recording.visual_channels_.end())return false;
         auto upload=owner->geometry.sprite_batch(owner->painter.materials());
         VisualContent content;content.add(resource.resource_content_key_);
         for (std::size_t i=0;i<resource.sprites_.size();++i) {
             const auto &sprite=resource.sprites_[i];
-            const auto channels=recording.visual_states_.find({sprite.owner,sprite.lifetime,sprite.author,sprite.part,sprite.incarnation});
-            if(channels==recording.visual_states_.end())return false;
-            const auto state=channels->second.evaluate(game_time_ns);
+            const auto state=channels->second[i]->evaluate(game_time_ns);
             content.add(state);
             if (state==sprite.state) continue;
             auto sampled=sprite;

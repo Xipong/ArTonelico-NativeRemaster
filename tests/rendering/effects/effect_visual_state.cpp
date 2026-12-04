@@ -67,6 +67,10 @@ int main() {
     close(owner.evaluate(115'000'000).x[0],30.f);
     close(owner.evaluate(120'000'000).x[0],50.f);
 
+    auto stationary=sprite();stationary.params[3]=0;stationary.axis={16,0,16,16};
+    owner.publish(stationary,6,9,0);owner.publish(stationary,6,9,20'000'000);
+    assert(owner.evaluate(10'000'000)==stationary);
+
     // A rotating rigid part keeps unit axes, including non-midpoint samples.
     auto a=sprite(),b=sprite();b.x={0,0,-1,0};b.y={0,1,0,0};
     owner.publish(a,3,7,0);owner.publish(b,3,7,10'000'000);

@@ -46,6 +46,7 @@ public:
         bool supports_paired_depth_{},main_scene_load_only_{};
         std::uint64_t source_owner_{},source_lifetime_{};
         std::map<SpriteKey,EffectVisualState> visual_states_;
+        std::map<const Resources *,std::vector<const EffectVisualState *>> visual_channels_;
         mutable std::int64_t sampled_time_ns_{-1};
         mutable const Resources *sampled_resources_{};
         mutable std::uint64_t sampled_content_key_{};
