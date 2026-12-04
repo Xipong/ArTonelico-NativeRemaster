@@ -73,7 +73,7 @@ bool read_native_surface_pixels(At1HalTexture texture,unsigned width,unsigned he
         const auto encoder=at1HalBeginEncoding(g_device,nullptr);
         if(!encoder)throw std::runtime_error("Cannot begin native capture readback");
         try {
-            g_capture_readback.encode(g_queue,encoder,image.view,image.width,image.height,image.scale,image.x_scale);
+            g_capture_readback.encode(encoder,image.view,image.width,image.height,image.scale,image.x_scale);
         } catch(...) {at1HalEncoderRelease(encoder);throw;}
         const auto commands=at1HalEncoderFinish(encoder,nullptr);
         at1HalEncoderRelease(encoder);
