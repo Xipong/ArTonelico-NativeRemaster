@@ -109,12 +109,18 @@ impl EncoderState {
         for mip in range.base_mip_level..range.base_mip_level + range.level_count {
             for layer in range.base_array_layer..range.base_array_layer + range.layer_count {
                 let key = (texture as *const Texture as usize, mip, layer);
-                let old = native.textures.entry(key).or_insert_with(|| {
-                    let mut entry = texture.entry();
-                    if texture.is_surface() { entry.stage = next.stage; }
-                    TextureUse { texture: retain(texture), mip, layer,
-                        first_stage: next.stage, last: entry, render_scope: 0 }
-                });
+                let old = match native.textures.entry(key) {
+                    std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+                    std::collections::hash_map::Entry::Vacant(slot) => {
+                        let mut entry = texture.entry();
+                        if texture.is_surface() {
+                            entry.stage = next.stage;
+                            native.acquired_images.push(key.0);
+                        }
+                        slot.insert(TextureUse { texture: retain(texture), mip, layer,
+                            first_stage: next.stage, last: entry, render_scope: 0 })
+                    }
+                };
                 let mut next = next;
                 if writes(old.last.access) && !writes(next.access) {
                     let boundary = texture.boundary();
@@ -214,6 +220,7 @@ pub(super) unsafe fn new_state(device: &Device) -> Result<EncoderState, vk::Resu
                 command: buffers[0],
                 buffers: FastMap::default(),
                 textures: FastMap::default(),
+                acquired_images: Vec::new(),
                 keep: Vec::new(),
                 uploads: Vec::new(),
                 compute: compute::ComputeBindings::default(),

@@ -22,19 +22,22 @@ pub(super) unsafe fn submit(
     if device.lost.load(Ordering::Acquire) {
         return 0;
     }
-    let mut surfaces = Vec::<Arc<Texture>>::new();
+    let mut surfaces = Vec::<(Arc<Texture>, vk::PipelineStageFlags2)>::new();
     // Validate the one-shot command and acquired image ownership before moving
     // any lists. Queue ownership also serializes presentation retirement.
     let preflight = (|| -> Result<(), &'static str> {
         let mut resources = |native: &PooledEncoder| -> Result<(), &'static str> {
-            for use_ in native.textures.values() {
-                if let Some(frame) = use_.texture.surface_frame() {
-                    if frame.retired.load(Ordering::Acquire) || frame.submitted() != 0 {
-                        return Err("Swapchain acquisition already retired or submitted");
-                    }
-                    if !surfaces.iter().any(|old| Arc::ptr_eq(old, &use_.texture)) {
-                        surfaces.push(use_.texture.clone());
-                    }
+            for &key in &native.acquired_images {
+                let use_ = &native.textures[&(key, 0, 0)];
+                let frame = use_.texture.surface_frame().unwrap();
+                if frame.retired.load(Ordering::Acquire) || frame.submitted() != 0 {
+                    return Err("Swapchain acquisition already retired or submitted");
+                }
+                if let Some((_, stages)) = surfaces.iter_mut()
+                    .find(|(old, _)| Arc::ptr_eq(old, &use_.texture)) {
+                    *stages |= use_.first_stage;
+                } else {
+                    surfaces.push((use_.texture.clone(), use_.first_stage));
                 }
             }
             Ok(())
@@ -193,22 +196,13 @@ pub(super) unsafe fn submit(
     let mut signals = std::mem::take(&mut queue.submit_signals);
     waits.clear();
     signals.clear();
-    for texture in &surfaces {
+    for (texture, first_stages) in &surfaces {
         let frame = texture.surface_frame().unwrap();
         if let Some(semaphore) = frame.acquire_wait() {
-            let mut first_stages = vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT
-                | vk::PipelineStageFlags2::ALL_TRANSFER;
-            for record in &lists {
-                for use_ in record.native.as_ref().unwrap().textures.values() {
-                    if Arc::ptr_eq(&use_.texture, texture) {
-                        first_stages |= use_.first_stage;
-                    }
-                }
-            }
             waits.push(
                 vk::SemaphoreSubmitInfo::default()
                     .semaphore(semaphore)
-                    .stage_mask(first_stages),
+                    .stage_mask(*first_stages),
             );
         }
         signals.push(
@@ -242,7 +236,7 @@ pub(super) unsafe fn submit(
     queue.submit_waits = waits;
     queue.submit_signals = signals;
     if let Err(error) = result {
-        for texture in &surfaces {
+        for (texture, _) in &surfaces {
             texture.surface_frame().unwrap().mark_submission_failed();
         }
         let notify = device.mark_lost();
@@ -263,7 +257,7 @@ pub(super) unsafe fn submit(
         return 0;
     }
     queue.last = index;
-    for texture in &surfaces {
+    for (texture, _) in &surfaces {
         texture.surface_frame().unwrap().mark_submitted(index);
     }
     for page in &mut queue.uploads {
