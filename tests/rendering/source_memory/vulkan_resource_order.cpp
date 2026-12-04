@@ -280,7 +280,7 @@ static void textures(Context &c) {
 static void attachments(Context &c) {
     auto color=texture(c,At1VkTextureFormat_RGBA8Unorm,At1VkTextureUsage_RenderAttachment|At1VkTextureUsage_CopySrc);
     auto depth=texture(c,At1VkTextureFormat_Depth32Float,At1VkTextureUsage_RenderAttachment|At1VkTextureUsage_CopySrc);
-    auto cv=at1VkTextureAcquireView(color),dv=at1VkTextureAcquireView(depth);
+    auto cv=at1VkTextureAddRef(color),dv=at1VkTextureAddRef(depth);
     auto b=c.buffer(3072,At1VkBufferUsage_CopyDst,At1VkMemory_Readback);
     auto e=c.encoder();
     auto ca=AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT;ca.view=cv;ca.loadOp=At1VkLoadOp_Clear;ca.storeOp=At1VkStoreOp_Store;ca.clearValue={0.25,0.5,1.0,1.0};
@@ -292,7 +292,7 @@ static void attachments(Context &c) {
     da.depthClearValue=0.75f;
     pass=at1VkEncoderBeginRenderPass(e,&pd);at1VkRenderPassEnd(pass);
     copy_read(c,e,color,b,1024);copy_read(c,e,depth,b,2048);
-    auto command=c.finish(e);at1VkTextureViewRelease(cv);at1VkTextureViewRelease(dv);at1VkTextureRelease(color);at1VkTextureRelease(depth);const auto producing=c.submit(command);
+    auto command=c.finish(e);at1VkTextureRelease(cv);at1VkTextureRelease(dv);at1VkTextureRelease(color);at1VkTextureRelease(depth);const auto producing=c.submit(command);
     const auto data=c.read(b,3072,producing);
     for(unsigned y=0;y<4;++y)for(unsigned x=0;x<4;++x){
         float before{},after{};std::memcpy(&before,data.data()+y*256+x*4,4);std::memcpy(&after,data.data()+2048+y*256+x*4,4);
@@ -586,7 +586,7 @@ static void surface_acquisition(Context &c, const X11Window &x11) {
     const auto shown = acquire("native discard returns its image without swapchain reconfiguration");
     at1VkTextureAddRef(shown);
     at1VkTextureRelease(shown);
-    auto view = at1VkTextureAcquireView(shown);
+    auto view = at1VkTextureAddRef(shown);
     require(view, "remaining public reference keeps current frame usable");
     auto color = AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT;
     color.view=view; color.loadOp=At1VkLoadOp_Clear; color.storeOp=At1VkStoreOp_Store;
@@ -630,12 +630,12 @@ static void surface_acquisition(Context &c, const X11Window &x11) {
                     "independent load retains exact clear color from preceding command list");
         at1VkBufferRelease(output);
     }
-    at1VkTextureViewRelease(view);
+    at1VkTextureRelease(view);
     const auto current=acquire();
     at1VkTextureRelease(shown);
-    view=at1VkTextureAcquireView(current);
+    view=at1VkTextureAddRef(current);
     require(view,"new frame survives release of the previously presented frame");
-    at1VkTextureViewRelease(view);
+    at1VkTextureRelease(view);
     at1VkTextureRelease(current);
     at1VkSurfaceConfigure(surface,&config);
     at1VkTextureRelease(acquire("acquire after explicit swapchain reconfiguration"));
@@ -789,7 +789,7 @@ static void reader_publication(Context &c) {
     td.size = {1,1,1}; td.format = At1VkTextureFormat_R32Uint;
     td.usage = At1VkTextureUsage_StorageBinding | At1VkTextureUsage_TextureBinding | At1VkTextureUsage_CopySrc;
     const auto image = at1VkDeviceCreateTexture(c.device, &td);
-    const auto view = at1VkTextureAcquireView(image);
+    const auto view = at1VkTextureAddRef(image);
     auto storage = AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
     storage.binding = 0; storage.visibility = At1VkShaderStage_Compute;
     storage.kind = At1VkBinding_WriteOnlyStorageImage;
@@ -820,7 +820,7 @@ static void reader_publication(Context &c) {
     const std::uint32_t expected[]{0x1234abcd, 0x1234abcd, 0x5678abcd, 0x5678abcd};
     require(std::memcmp(image_bytes.data(), expected, sizeof expected) == 0,
             "an image transfer read must preserve publication to a later sampled reader");
-    at1VkTextureViewRelease(view); at1VkTextureRelease(image);
+    at1VkTextureRelease(view); at1VkTextureRelease(image);
     at1VkBufferRelease(source); at1VkBufferRelease(result); at1VkBufferRelease(receipt);
     std::puts("PASS write publication survives transfer reads before later-list shader readers");
 }

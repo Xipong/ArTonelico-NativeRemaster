@@ -119,7 +119,7 @@ public:
         at1VkShaderModuleRelease(module);
     }
 
-    void encode(At1VkEncoder encoder,At1VkTextureView source,
+    void encode(At1VkEncoder encoder,At1VkTexture source,
                 unsigned physical_width,unsigned physical_height,unsigned scale,float x_scale) {
         if(!pipeline_ || !staging_ || !encoder || !source || !physical_width || !physical_height ||
            !scale || !std::isfinite(x_scale) || x_scale<=0)

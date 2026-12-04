@@ -111,15 +111,15 @@ int main(int argc, char **argv) try {
     td.format = colors[0].format; td.size = extent;
     td.usage = At1VkTextureUsage_TextureBinding | At1VkTextureUsage_CopyDst;
     auto feedback = at1VkDeviceCreateTexture(d, &td);
-    bindings[5].textureView=bindings[6].textureView=at1VkTextureAcquireView(feedback);
+    bindings[5].textureView=bindings[6].textureView=at1VkTextureAddRef(feedback);
     td.format = colors[1].format;
     auto previous_depth = at1VkDeviceCreateTexture(d, &td);
-    bindings[7].textureView=at1VkTextureAcquireView(previous_depth);
+    bindings[7].textureView=at1VkTextureAddRef(previous_depth);
     td.usage = At1VkTextureUsage_RenderAttachment | At1VkTextureUsage_CopySrc;
     auto exact_depth = at1VkDeviceCreateTexture(d, &td);
-    auto exact_depth_view = at1VkTextureAcquireView(exact_depth);
+    auto exact_depth_view = at1VkTextureAddRef(exact_depth);
     td.format = colors[0].format;
-    auto target = at1VkDeviceCreateTexture(d, &td); auto target_view = at1VkTextureAcquireView(target);
+    auto target = at1VkDeviceCreateTexture(d, &td); auto target_view = at1VkTextureAddRef(target);
     At1VkDescriptorSetDescriptor gd = AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;
     gd.layout = layout; gd.entryCount = slots.size(); gd.entries = bindings;
 
@@ -144,7 +144,7 @@ int main(int argc, char **argv) try {
         read(&source_side, 4);
         bindings[5].textureView=bindings[6].textureView;
         At1VkTexture source{};
-        At1VkTextureView source_view{};
+        At1VkTexture source_view{};
         if (source_side) {
             check(source_side <= 40, "fixture source extent");
             const At1VkExtent3D source_extent{source_side, source_side, 1};
@@ -153,7 +153,7 @@ int main(int argc, char **argv) try {
             source_desc.format = At1VkTextureFormat_RGBA8Unorm;
             source_desc.usage = At1VkTextureUsage_TextureBinding | At1VkTextureUsage_CopyDst;
             source = at1VkDeviceCreateTexture(d, &source_desc);
-            source_view = at1VkTextureAcquireView(source);
+            source_view = at1VkTextureAddRef(source);
             auto source_copy = AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;
             source_copy.texture = source;
             auto source_layout = AT1_VK_TEXEL_COPY_BUFFER_LAYOUT_INIT;
@@ -179,7 +179,7 @@ int main(int argc, char **argv) try {
         image_desc.format=At1VkTextureFormat_RGBA8Unorm;
         image_desc.usage=At1VkTextureUsage_TextureBinding|At1VkTextureUsage_CopyDst;
         const auto image=at1VkDeviceCreateTexture(d,&image_desc);
-        bindings[3].textureView=at1VkTextureAcquireView(image);
+        bindings[3].textureView=at1VkTextureAddRef(image);
         std::array<std::uint32_t,64> image_texels;
         read(image_texels.data(),sizeof image_texels);
         auto copy=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;
@@ -219,10 +219,10 @@ int main(int argc, char **argv) try {
         at1VkEncoderRelease(encoder);
         at1VkDescriptorSetRelease(case_group);
         at1VkSamplerRelease(bindings[4].sampler);
-        at1VkTextureViewRelease(bindings[3].textureView);
+        at1VkTextureRelease(bindings[3].textureView);
         at1VkTextureRelease(image);
         if (source) {
-            at1VkTextureViewRelease(source_view);
+            at1VkTextureRelease(source_view);
             at1VkTextureRelease(source);
         }
     }

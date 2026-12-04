@@ -22,16 +22,16 @@ using Pixel = at1::hse_source::Pixel;
 constexpr Pixel red{255,0,0,255},blue{0,0,255,255};
 struct Texture {
     At1VkTexture texture{};
-    At1VkTextureView view{};
+    At1VkTexture view{};
     Texture(At1VkDevice d, At1VkTextureFormat format, At1VkTextureUsage usage) {
         auto desc=AT1_VK_TEXTURE_DESCRIPTOR_INIT;
         desc.size={side,side,1}; desc.format=format; desc.usage=usage;
         texture=at1VkDeviceCreateTexture(d,&desc); assert(texture);
         if (usage&(At1VkTextureUsage_TextureBinding|At1VkTextureUsage_StorageBinding|At1VkTextureUsage_RenderAttachment)) {
-            view=at1VkTextureAcquireView(texture); assert(view);
+            view=at1VkTextureAddRef(texture); assert(view);
         }
     }
-    ~Texture() { at1VkTextureViewRelease(view); at1VkTextureRelease(texture); }
+    ~Texture() { at1VkTextureRelease(view); at1VkTextureRelease(texture); }
 };
 
 auto group() {

@@ -28,16 +28,15 @@ public:
     VisualTarget &operator=(const VisualTarget &) = delete;
     VisualLayout layout() const noexcept { return layout_; }
     std::uint64_t generation() const noexcept { return generation_; }
-    At1VkTexture color() const noexcept { return color_; }
-    At1VkTexture depth() const noexcept { return depth_; }
-    EffectTarget views() const noexcept { return views_; }
+    At1VkTexture color() const noexcept { return target_.color; }
+    At1VkTexture depth() const noexcept { return target_.depth; }
+    EffectTarget views() const noexcept { return target_; }
     bool disjoint(const VisualTarget &) const noexcept;
 private:
     VisualTarget(VisualLayout, std::uint64_t, At1VkTexture, At1VkTexture, std::uint32_t, float);
     VisualLayout layout_;
     std::uint64_t generation_;
-    At1VkTexture color_, depth_;
-    EffectTarget views_;
+    EffectTarget target_;
 };
 
 struct VisualCamera {

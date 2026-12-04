@@ -35,18 +35,18 @@ struct Context {
 };
 struct Target {
     std::array<At1VkTexture,3> textures{};
-    std::array<At1VkTextureView,3> views{};
+    std::array<At1VkTexture,3> views{};
     explicit Target(At1VkDevice device) {
         constexpr std::array formats{At1VkTextureFormat_RGBA8Unorm,At1VkTextureFormat_R32Uint,At1VkTextureFormat_Depth32Float};
         auto descriptor=AT1_VK_TEXTURE_DESCRIPTOR_INIT;descriptor.size={width,height,1};
         descriptor.usage=At1VkTextureUsage_RenderAttachment|At1VkTextureUsage_CopySrc|At1VkTextureUsage_TextureBinding;
         for(unsigned i=0;i<3;++i) {
             descriptor.format=formats[i];textures[i]=at1VkDeviceCreateTexture(device,&descriptor);assert(textures[i]);
-            views[i]=at1VkTextureAcquireView(textures[i]);assert(views[i]);
+            views[i]=at1VkTextureAddRef(textures[i]);assert(views[i]);
         }
     }
     ~Target() {
-        for(auto view:views)at1VkTextureViewRelease(view);
+        for(auto view:views)at1VkTextureRelease(view);
         for(auto texture:textures)at1VkTextureRelease(texture);
     }
     hw::SurfaceResampler::Attachments attachments() const {return {views[0],views[1],views[2]};}

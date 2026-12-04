@@ -33,10 +33,10 @@ void run_field(const char *output,std::string_view route,bool sparse,bool varied
     const auto target=hw::scene_attachment();
     need(target.generation && target.depth,"field target opened");
     hw::scene_position(1);
-    auto owner=std::make_shared<At1VkTextureView>(target.depth);
+    auto owner=std::make_shared<At1VkTexture>(target.depth);
     need(hw::scene_append(target.generation,owner,+[](At1VkEncoder enc,std::span<const void *const> work) noexcept {
         auto depth=AT1_VK_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
-        depth.view=*static_cast<const At1VkTextureView *>(work.front());
+        depth.view=*static_cast<const At1VkTexture *>(work.front());
         depth.depthLoadOp=At1VkLoadOp_Clear; depth.depthStoreOp=At1VkStoreOp_Store;
         depth.depthClearValue=authored_z;
         auto desc=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT; desc.depthStencilAttachment=&depth;

@@ -10,7 +10,7 @@ namespace at1::vulkan_scene {
 // The main scene (index 0) is already populated; effect surfaces must be
 // explicitly cleared by their author before the first draw or sample.
 struct EffectTarget {
-    At1VkTextureView color{}, depth{};
+    At1VkTexture color{}, depth{};
     At1VkDescriptorSet sampled{};
     std::uint32_t width{}, height{};
     std::uint32_t depth_max{};
@@ -23,14 +23,14 @@ struct EffectImage {
     At1VkDescriptorSet sampled{};
 };
 struct EffectSnapshot {
-    At1VkTextureView color{}, depth{};
+    At1VkTexture color{}, depth{};
     At1VkDescriptorSet sampled{}, original{};
 };
 struct EffectPlan {
     struct Batch {
         Pass target;
         std::vector<Draw> draws;
-        std::vector<At1VkTextureView> sampled_views{};
+        std::vector<At1VkTexture> sampled_views{};
     };
     struct Sprite {
         SpriteState state;

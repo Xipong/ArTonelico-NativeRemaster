@@ -25,16 +25,16 @@ constexpr Color blue{0,0,255,255}, green{0,255,0,255}, red{255,0,0,255};
 
 struct Texture {
     At1VkTexture image;
-    At1VkTextureView view;
+    At1VkTexture view;
     Texture(At1VkDevice device, At1VkTextureFormat format, At1VkTextureUsage usage,
             std::uint32_t w=width, std::uint32_t h=height) {
         auto d=AT1_VK_TEXTURE_DESCRIPTOR_INIT;
         d.size={w,h,1}; d.format=format; d.usage=usage;
         image=at1VkDeviceCreateTexture(device,&d); assert(image);
-        view=at1VkTextureAcquireView(image); assert(view);
+        view=at1VkTextureAddRef(image); assert(view);
     }
     Texture(const Texture&)=delete;
-    ~Texture() { at1VkTextureViewRelease(view); at1VkTextureRelease(image); }
+    ~Texture() { at1VkTextureRelease(view); at1VkTextureRelease(image); }
 };
 
 
@@ -187,7 +187,7 @@ void repeated_visual_output(At1VkDevice device) {
     auto layout=at1VkDeviceCreateDescriptorSetLayout(device,&layout_info);
     assert(layout);
     unsigned created=0;
-    const auto group=[&](At1VkTextureView view) {
+    const auto group=[&](At1VkTexture view) {
         ++created;
         auto entry=AT1_VK_DESCRIPTOR_SET_ENTRY_INIT;
         entry.textureView=view;

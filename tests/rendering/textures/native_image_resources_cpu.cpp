@@ -267,7 +267,6 @@ struct At1VkTextureImpl {
     std::uint64_t bytes{};
     unsigned refs=1;
 };
-struct At1VkTextureViewImpl { At1VkTexture texture; };
 static unsigned allocations;
 static std::uint64_t live_texture_bytes,peak_texture_bytes;
 
@@ -292,20 +291,14 @@ At1VkTexture at1VkDeviceCreateTexture(At1VkDevice,const At1VkTextureDescriptor *
     peak_texture_bytes=std::max(peak_texture_bytes,live_texture_bytes);
     return texture.release();
 }
-At1VkTextureView at1VkTextureAcquireView(At1VkTexture texture) {
-    ++texture->refs;
-    return new At1VkTextureViewImpl{texture};
-}
+At1VkTexture at1VkTextureAddRef(At1VkTexture texture) { ++texture->refs; return texture; }
 void at1VkTextureRelease(At1VkTexture texture) {
     if(!--texture->refs) {
         live_texture_bytes-=texture->bytes;
         delete texture;
     }
 }
-void at1VkTextureViewRelease(At1VkTextureView view) {
-    at1VkTextureRelease(view->texture);
-    delete view;
-}
+
 At1VkBool at1VkUploadRgba8MipChain(At1VkDevice,At1VkTexture texture,
         std::uint32_t count,const At1VkRgba8MipData *mips) {
     check(count==texture->mips.size(),"native upload did not cover the mip chain");

@@ -51,7 +51,7 @@ struct Draw {
     std::uint32_t instances{}; // procedural source strips; zero denotes one ordinary instance
 };
 struct Pass {
-    At1VkTextureView color{}, depth{};
+    At1VkTexture color{}, depth{};
     At1VkLoadOp load = At1VkLoadOp_Clear;
     At1VkColor clear{0,0,0,1}; // premultiplied, like the attachment contents
     std::array<std::uint32_t,4> scissor{}; // x,y,w,h; only four zeros mean full target
@@ -65,7 +65,7 @@ struct ScenePass {
     std::span<const Draw> draws;
     // Produced attachments consumed by this phase; immutable image inputs
     // already enter command recording in their published read state.
-    std::span<const At1VkTextureView> sampled_views{};
+    std::span<const At1VkTexture> sampled_views{};
 };
 
 // The renderer borrows native targets and decoded texture views. Resource
@@ -79,7 +79,7 @@ public:
     Painter &operator=(const Painter &) = delete;
     bool init(At1VkDevice device, NearDepth depth = NearDepth::small);
     void reset();
-    At1VkDescriptorSet create_material(At1VkDevice device,At1VkTextureView texture,bool linear) const;
+    At1VkDescriptorSet create_material(At1VkDevice device,At1VkTexture texture,bool linear) const;
     bool encode(At1VkEncoder encoder, const Pass &pass, At1VkBuffer vertices,
                 std::uint32_t vertex_count, std::span<const Draw> ordered_draws) const;
     // Compose transient surfaces and their consumers in one command encoder.
@@ -106,7 +106,7 @@ private:
         Streams streams;
         std::uint32_t vertex_count;
         std::span<const ScenePass> passes;
-        At1VkTextureView source_color{},source_depth{},output_color{},output_depth{};
+        At1VkTexture source_color{},source_depth{},output_color{},output_depth{};
         const DrawSubstitutions *substitutions{};
     };
     struct DrawState {
@@ -129,10 +129,10 @@ private:
                                  std::span<const ScenePass>) const;
     // Only EffectRenderer can certify ordered work with owned immutable images
     // and explicit reads of its temporary attachments.
-    bool encode_recordings(At1VkEncoder,std::span<const RecordingView>,At1VkTextureView scene_depth,
-                           At1VkTextureView exact_depth,At1VkRenderPass scene_pass) const;
+    bool encode_recordings(At1VkEncoder,std::span<const RecordingView>,At1VkTexture scene_depth,
+                           At1VkTexture exact_depth,At1VkRenderPass scene_pass) const;
     bool valid_passes(Streams, std::uint32_t vertex_count, std::span<const ScenePass>) const;
-    At1VkRenderPass begin_pass(At1VkEncoder,const Pass &,At1VkTextureView exact_depth={}) const;
+    At1VkRenderPass begin_pass(At1VkEncoder,const Pass &,At1VkTexture exact_depth={}) const;
     void record_draws(At1VkRenderPass, Streams, std::uint64_t vertex_bytes,
                       std::span<const Draw>,DrawState &,bool paired_depth=false,
                       const DrawSubstitutions *substitutions=nullptr) const;

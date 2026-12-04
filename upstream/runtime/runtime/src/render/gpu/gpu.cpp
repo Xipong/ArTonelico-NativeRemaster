@@ -1412,7 +1412,7 @@ void ensure_capacity() {
     if (changed || !g_group) rebuild_group();
 }
 
-At1VkDescriptorSet make_blit_group(At1VkTextureView texture) {
+At1VkDescriptorSet make_blit_group(At1VkTexture texture) {
     if (!texture) return nullptr;
     At1VkDescriptorSetEntry entries[]{AT1_VK_DESCRIPTOR_SET_ENTRY_INIT,AT1_VK_DESCRIPTOR_SET_ENTRY_INIT};
     entries[0].binding=1;entries[0].buffer=g_blit_params;entries[0].size=32;
@@ -1460,12 +1460,12 @@ bool window_fits_drawable(at1::ui_coordinates::DisplayMetrics display) {
         display.drawable_width==int(g_surface_width) && display.drawable_height==int(g_surface_height);
 }
 
-WindowReceipts encode_picture(At1VkEncoder enc,At1VkTexture present_texture,At1VkTextureView present_view,const RetainedPicture &picture,
+WindowReceipts encode_picture(At1VkEncoder enc,At1VkTexture present_texture,const RetainedPicture &picture,
                               const std::uint32_t (&words)[8],At1VkDescriptorSet retained_group,
                               std::uint64_t &content_key) {
     wt::Scope s(wt::kRenderPass);
     At1VkRenderPassColorAttachment color = AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT;
-    color.view = present_view;
+    color.view = present_texture;
     color.loadOp = At1VkLoadOp_Clear;
     color.storeOp = At1VkStoreOp_Store;
     color.clearValue = At1VkColor{0.0, 0.0, 0.0, 1.0};
@@ -3528,7 +3528,7 @@ bool seal_pc_scene(const DisplaySource &src,native_video::Rect rect,std::uint32_
     if (scene_extent_fits(produced) && g_blit_layout) {
         hw::scene_position(static_cast<std::uint32_t>(g_commands.size()));
         At1VkDescriptorSet group=nullptr;
-        auto owned=hw::scene_seal_texture([](At1VkTextureView view,void *out) {
+        auto owned=hw::scene_seal_texture([](At1VkTexture view,void *out) {
             auto &result=*static_cast<At1VkDescriptorSet *>(out);
             if (g_scene_texture.group && g_scene_texture.texture.view==view) {
                 at1VkDescriptorSetAddRef(g_scene_texture.group);result=g_scene_texture.group;
@@ -3888,15 +3888,8 @@ PictureAdmission present_visual(bool exact_time) {
         host_presentation::completed(false);
         return PictureAdmission::rejected;
     }
-    const auto view=at1VkTextureAcquireView(drawable.texture);
-    require_live_device();
-    if (!view) {
-        at1VkTextureRelease(drawable.texture);
-        host_presentation::completed(false);
-        return PictureAdmission::rejected;
-    }
     if (!host_presentation::boundary.begin()) {
-        at1VkTextureViewRelease(view);at1VkTextureRelease(drawable.texture);
+        at1VkTextureRelease(drawable.texture);
         return PictureAdmission::deferred;
     }
     // Sample after drawable acquisition so a blocking FIFO wait never makes
@@ -3922,7 +3915,7 @@ PictureAdmission present_visual(bool exact_time) {
         at1VkEncoderPrepareReads(image_encoder.get(),0,nullptr,1,&color);
     }
     auto content=scene ? scene->content_key() : 0;
-    g_encoded_window_receipts=encode_picture(image_encoder.get(),drawable.texture,view,g_picture,words,group,content);
+    g_encoded_window_receipts=encode_picture(image_encoder.get(),drawable.texture,g_picture,words,group,content);
     const auto pending=g_pending_present_source.exchange(0);
     const auto frame=std::uint64_t(native_pointer_source_frame(pending));
     desktop_input::VisualCamera camera;
@@ -3968,7 +3961,6 @@ PictureAdmission present_visual(bool exact_time) {
             content,submitted_at,returned_at);
     }
     if (g_present_capture.pending()) g_present_capture.complete(g_device,index,shown);
-    at1VkTextureViewRelease(view);
     at1VkTextureRelease(drawable.texture);
     poll_finished_present<true>();
     return shown ? PictureAdmission::completed : PictureAdmission::rejected;

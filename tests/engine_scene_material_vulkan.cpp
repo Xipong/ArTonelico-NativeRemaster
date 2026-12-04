@@ -26,15 +26,15 @@ constexpr std::array<Color,4> texels{{{255,0,0,0},{255,0,0,64},{255,0,0,128},{25
 
 struct Target {
     At1VkTexture texture;
-    At1VkTextureView view;
+    At1VkTexture view;
     Target(At1VkDevice device, At1VkTextureFormat format, At1VkTextureUsage usage) {
         auto desc=AT1_VK_TEXTURE_DESCRIPTOR_INIT;
         desc.size={width,height,1}; desc.format=format; desc.usage=usage;
         texture=at1VkDeviceCreateTexture(device,&desc); assert(texture);
-        view=at1VkTextureAcquireView(texture); assert(view);
+        view=at1VkTextureAddRef(texture); assert(view);
     }
     Target(const Target &)=delete;
-    ~Target() { at1VkTextureViewRelease(view); at1VkTextureRelease(texture); }
+    ~Target() { at1VkTextureRelease(view); at1VkTextureRelease(texture); }
 };
 
 At1VkBuffer buffer(At1VkDevice device, std::uint64_t bytes, At1VkBufferUsage usage,At1VkMemory memory=At1VkMemory_Device) {

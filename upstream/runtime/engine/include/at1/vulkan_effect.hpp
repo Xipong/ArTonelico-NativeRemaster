@@ -66,15 +66,15 @@ public:
         hse_source::Opacity opacity, hse_geometry::Trig trig = {});
     // An open scene pass has this recording's main RGBA, exact and float
     // attachments. Load-only recordings can join without owning its end.
-    bool record(At1VkEncoder,const Recording &,At1VkTextureView exact_depth={},At1VkRenderPass scene_pass={}) const;
+    bool record(At1VkEncoder,const Recording &,At1VkTexture exact_depth={},At1VkRenderPass scene_pass={}) const;
     // Evaluate the authored sprite owners at the same game time as the
     // world and camera. Meshes/materials stay resident across display frames.
     bool record_at(At1VkEncoder,const Recording &,std::int64_t game_time_ns,
-                   EffectTarget output,At1VkTextureView exact_depth={},At1VkRenderPass scene_pass={}) const;
+                   EffectTarget output,At1VkTexture exact_depth={},At1VkRenderPass scene_pass={}) const;
     // One consecutive run at a single ordered consumer position. Callers
     // must end the run before any work not owned by this renderer.
     static constexpr std::size_t max_recordings = 32;
-    bool record_batch(At1VkEncoder,std::span<const Recording *const>,At1VkTextureView exact_depth={},
+    bool record_batch(At1VkEncoder,std::span<const Recording *const>,At1VkTexture exact_depth={},
                       At1VkRenderPass scene_pass={}) const;
     bool record(At1VkEncoder encoder, const effect_author::Group &source,
                 EffectTarget scene, hse_source::Opacity opacity, hse_geometry::Trig trig = {});

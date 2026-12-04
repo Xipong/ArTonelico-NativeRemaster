@@ -64,11 +64,11 @@ void record(const Draw &s,unsigned at,bool z16) {
 }
 
 struct ScopedDepthWrite {
-    At1VkTextureView depth{};
+    At1VkTexture depth{};
     At1VkRenderPipeline pipeline{};
     ~ScopedDepthWrite() { if(pipeline) at1VkRenderPipelineRelease(pipeline); }
 };
-std::shared_ptr<ScopedDepthWrite> authored_write(At1VkTextureView depth) {
+std::shared_ptr<ScopedDepthWrite> authored_write(At1VkTexture depth) {
     auto work=std::make_shared<ScopedDepthWrite>();
     work->depth=depth;
     auto shader=AT1_VK_SHADER_MODULE_DESCRIPTOR_INIT;

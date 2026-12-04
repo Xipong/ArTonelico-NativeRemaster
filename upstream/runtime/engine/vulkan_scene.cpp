@@ -42,7 +42,7 @@ bool Painter::init(At1VkDevice device, NearDepth depth) {
     return materials_.init(device, depth);
 }
 
-At1VkDescriptorSet Painter::create_material(At1VkDevice device, At1VkTextureView texture, bool linear) const {
+At1VkDescriptorSet Painter::create_material(At1VkDevice device, At1VkTexture texture, bool linear) const {
     return materials_.create_material(device, texture, linear);
 }
 
@@ -108,7 +108,7 @@ bool Painter::valid_passes(Streams streams, std::uint32_t vertex_count, std::spa
 }
 
 bool Painter::encode_recordings(At1VkEncoder encoder,std::span<const RecordingView> ordered,
-                                At1VkTextureView scene_depth,At1VkTextureView exact_depth,At1VkRenderPass scene_pass) const {
+                                At1VkTexture scene_depth,At1VkTexture exact_depth,At1VkRenderPass scene_pass) const {
     if (!encoder || !materials_.ready() || ordered.empty()) return false;
     // EffectRenderer verifies owner identity for the entire batch first.
     // Each Recording already validated these immutable ranges and passes.
@@ -134,8 +134,8 @@ bool Painter::encode_recordings(At1VkEncoder encoder,std::span<const RecordingVi
             if (!entry.sampled_views.empty()) {
                 // Scene compilation admits at most 32 surfaces. Substitute
                 // only the sampled scene plane when replay targets a new owner.
-                std::array<At1VkTextureView,32> sampled;
-                std::ranges::transform(entry.sampled_views,sampled.begin(),[&](At1VkTextureView view) {
+                std::array<At1VkTexture,32> sampled;
+                std::ranges::transform(entry.sampled_views,sampled.begin(),[&](At1VkTexture view) {
                     return r.output_color && view==r.source_color ? r.output_color : view;
                 });
                 at1VkEncoderPrepareReads(encoder,0,nullptr,entry.sampled_views.size(),sampled.data());
@@ -155,7 +155,7 @@ bool Painter::encode_recordings(At1VkEncoder encoder,std::span<const RecordingVi
     return true;
 }
 
-At1VkRenderPass Painter::begin_pass(At1VkEncoder encoder,const Pass &pass,At1VkTextureView exact_depth) const {
+At1VkRenderPass Painter::begin_pass(At1VkEncoder encoder,const Pass &pass,At1VkTexture exact_depth) const {
     At1VkRenderPassColorAttachment colors[]{AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT,
                                            AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT};
     colors[0].view = pass.color;

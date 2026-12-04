@@ -428,13 +428,13 @@ static std::optional<EffectPlan> compile_scene_impl(const effect_author::Group &
         const auto &dest=targets[index];
         return plan.batches.emplace_back(EffectPlan::Batch{{dest.color,dest.depth,load,clear,rect},{}});
     };
-    const auto sample=[](EffectPlan::Batch &batch,At1VkTextureView view) {
+    const auto sample=[](EffectPlan::Batch &batch,At1VkTexture view) {
         if (view && std::ranges::find(batch.sampled_views,view)==batch.sampled_views.end())
             batch.sampled_views.push_back(view);
     };
     std::size_t author_index=0, emitted=0;
     const auto emit=[&](unsigned index,Rect rect,At1VkDescriptorSet material,Paint paint,unsigned first,MaterialPolicy policy,
-                        At1VkTextureView source=nullptr,At1VkDescriptorSet backdrop=nullptr,At1VkTextureView backdrop_view=nullptr) {
+                        At1VkTexture source=nullptr,At1VkDescriptorSet backdrop=nullptr,At1VkTexture backdrop_view=nullptr) {
         const unsigned count=plan.vertices.size()-first;
         if (!count) return;
         if (previous!=index || (plan.batches.back().target.scissor!=rect && !plan.batches.back().draws.empty()))
@@ -587,7 +587,7 @@ static std::optional<EffectPlan> compile_scene_impl(const effect_author::Group &
             if(wave && (resident.wave[3]>8192 || std::floor(resident.wave[3])!=resident.wave[3] ||
                 resident.box[2]<=0 || resident.box[3]<=0 || resident.wave[1]<=0 || draw.material.uses_surface_coverage()))return {};
             At1VkDescriptorSet backdrop{};
-            At1VkTextureView backdrop_view{};
+            At1VkTexture backdrop_view{};
             if(draw.material.uses_surface_coverage()) {
                 if(snapshots.size()!=targets.size())return {};
                 const auto &snapshot=snapshots[index];

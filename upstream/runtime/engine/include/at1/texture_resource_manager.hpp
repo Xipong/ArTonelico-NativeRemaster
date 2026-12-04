@@ -48,7 +48,7 @@ private:
     bool upload_reusing(const MaterialPipeline &, At1VkDevice,
                         std::uint32_t, std::uint32_t, std::span<const std::byte>,
                         bool, Encoding, std::uint32_t max_extent, std::vector<std::byte> &scratch);
-    At1VkTextureView view_{};
+    At1VkTexture texture_{};
     At1VkDescriptorSet group_{};
     Encoding encoding_=Encoding::premultiply;
 };
@@ -56,16 +56,13 @@ private:
 // A sampled color/depth attachment pair, owned by the resource manager.
 // The scene owner supplies clear/order/depth interpretation separately.
 struct TextureSurface {
-    At1VkTextureView color{}, depth{};
+    At1VkTexture color{}, depth{};
     At1VkDescriptorSet sampled{};
     TextureExtent extent{};
     TextureSurface() = default;
     ~TextureSurface();
     TextureSurface(const TextureSurface &) = delete;
     TextureSurface &operator=(const TextureSurface &) = delete;
-private:
-    friend class TextureResourceManager;
-    At1VkTexture image_{}, depth_image_{};
 };
 
 // Owns immutable image upload, decoding, cache identity and eviction for a

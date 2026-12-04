@@ -154,7 +154,7 @@ void native_depth_owner_fixture() {
         at1VkSubmit(g_device,1,&command);
         at1VkCommandBufferRelease(command);at1VkEncoderRelease(encoder);
     };
-    const auto depth_clear=[](At1VkEncoder encoder,At1VkTextureView view,float value) {
+    const auto depth_clear=[](At1VkEncoder encoder,At1VkTexture view,float value) {
         auto attachment=AT1_VK_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
         attachment.view=view;attachment.depthLoadOp=At1VkLoadOp_Clear;
         attachment.depthStoreOp=At1VkStoreOp_Store;attachment.depthClearValue=value;
@@ -164,7 +164,7 @@ void native_depth_owner_fixture() {
         need(pass,"clear canonical D32 without integer attachment");
         at1VkRenderPassEnd(pass);
     };
-    const auto read=[&](At1VkEncoder encoder,SceneDepth &owner,At1VkTextureView floating) {
+    const auto read=[&](At1VkEncoder encoder,SceneDepth &owner,At1VkTexture floating) {
         owner.ensure_integer(encoder,width,height,floating);
         const auto buffer=gpu::make_buffer(pixels*4,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
         auto source=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;source.texture=owner.integer;
@@ -676,7 +676,7 @@ fn pack(x: vec4f) -> u32 {
     pipeline_desc.layout=owner.value;
     const auto pipeline=at1VkDeviceCreateComputePipeline(g_device,&pipeline_desc);
     const auto layout=owner.groups[0];
-    const auto record=[&](At1VkEncoder encoder,Gen &target,At1VkTextureView frozen) {
+    const auto record=[&](At1VkEncoder encoder,Gen &target,At1VkTexture frozen) {
         auto &copy=push_op(LOp::Copy,&target);
         copy.rect[2]=2;copy.rect[3]=1;
         scene_encode(encoder,~0u,nullptr);

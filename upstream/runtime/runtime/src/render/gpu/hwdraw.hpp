@@ -226,7 +226,7 @@ ScenePicture scene_picture(const SceneDisplay &d, bool non_movie_source = false,
 // Immutable color of the exact selected picture. The lease keeps its view
 // alive through delayed presents; later writers detach before changing it.
 struct SceneTexture {
-    At1VkTextureView view{};
+    At1VkTexture view{};
     std::shared_ptr<const void> owner;
     std::uint64_t generation{};
     std::uint32_t width{}, height{};
@@ -240,13 +240,13 @@ struct SceneTexture {
     explicit operator bool() const { return view && owner && generation; }
 };
 // A refused destination must not publish a seal or consume one-shot layers.
-using SceneTextureDestination = bool (*)(At1VkTextureView, void *);
+using SceneTextureDestination = bool (*)(At1VkTexture, void *);
 SceneTexture scene_seal_texture(SceneTextureDestination destination = nullptr, void *context = nullptr);
 // Read-only resource value at the caller's ordered position. It does not
 // select scanout, resume a target, record presentation or grant write access.
 struct SceneColorRead {
     At1VkTexture color{};
-    At1VkTextureView view{};
+    At1VkTexture view{};
     std::shared_ptr<const void> owner;
     std::uint64_t resource{},generation{};
     std::uint32_t width{},height{},logical_w{},logical_h{},scale{};
@@ -282,7 +282,7 @@ void scene_position(std::uint32_t commands);
 // Hardware scene attachments at the current source position, not scanout.
 // Only the render owner can observe and append to this generation.
 struct SceneAttachment {
-    At1VkTextureView color{}, depth{};
+    At1VkTexture color{}, depth{};
     std::uint64_t generation{};
     std::uint32_t width{}, height{}, logical_w{}, logical_h{};
     float x_scale{1};

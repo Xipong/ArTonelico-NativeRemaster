@@ -106,7 +106,7 @@ struct Image { size:vec4u, chart:vec4u, samples:array<u32>, }
     return textureLoad(captured_color,pixel,0);
 }
 )WGSL";
-    static void record_rgb(At1VkEncoder encoder,At1VkTextureView destination,
+    static void record_rgb(At1VkEncoder encoder,At1VkTexture destination,
                            At1VkRenderPipeline pipeline,At1VkDescriptorSet group) {
         auto color=AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT;
         color.view=destination;color.loadOp=At1VkLoadOp_Load;color.storeOp=At1VkStoreOp_Store;
@@ -231,7 +231,7 @@ struct Image { size:vec4u, chart:vec4u, samples:array<u32>, }
 
     }
 public:
-    struct Attachments {At1VkTextureView color{},integer{},depth{};};
+    struct Attachments {At1VkTexture color{},integer{},depth{};};
     struct Chart {std::uint32_t width{},height{};float x_scale{1};};
     ~SurfaceResampler(){reset();}
     void prepare(At1VkDevice device) {
@@ -300,7 +300,7 @@ public:
     // A logical image overwrites only RGB in its native projection. The
     // render attachment mask preserves alpha, and no depth plane is bound.
     // Each recording retains a separate immutable upload allocation.
-    void rgb24(At1VkDevice device,At1VkEncoder encoder,At1VkTextureView destination,
+    void rgb24(At1VkDevice device,At1VkEncoder encoder,At1VkTexture destination,
                Chart target,std::uint32_t width,std::uint32_t height,std::span<const std::uint32_t> pixels,
                bool surround=false) {
         if(!device || !encoder || !destination || !width || !height || !target.width || !target.height ||
@@ -337,8 +337,8 @@ public:
     }
     // Sample the held raster at the destination's pixel centers. The RGB
     // attachment mask preserves the target's alpha, with no depth attachment.
-    void copy_rgb(At1VkDevice device,At1VkEncoder encoder,At1VkTextureView source,
-                  float source_scale,At1VkTextureView destination,Chart target) {
+    void copy_rgb(At1VkDevice device,At1VkEncoder encoder,At1VkTexture source,
+                  float source_scale,At1VkTexture destination,Chart target) {
         require_ready(device);
         const std::array<std::uint32_t,8> chart{
             std::bit_cast<std::uint32_t>(float(target.width)),std::bit_cast<std::uint32_t>(float(target.height)),

@@ -124,7 +124,6 @@ typedef struct At1VkSurfaceImpl* At1VkSurface;
 
 typedef struct At1VkTextureImpl* At1VkTexture;
 
-typedef struct At1VkTextureViewImpl* At1VkTextureView;
 
 typedef enum At1VkDeviceType {
     At1VkDeviceType_DiscreteGPU = 0x00000001,
@@ -615,7 +614,7 @@ typedef struct At1VkPrimitiveState {
 })
 
 typedef struct At1VkRenderPassDepthStencilAttachment {
-    At1VkTextureView view;
+    At1VkTexture view;
     At1VkLoadOp depthLoadOp;
     At1VkStoreOp depthStoreOp;
     float depthClearValue;
@@ -762,7 +761,7 @@ typedef struct At1VkDescriptorSetEntry {
     uint64_t offset;
     uint64_t size;
     At1VkSampler sampler;
-    At1VkTextureView textureView;
+    At1VkTexture textureView;
 } At1VkDescriptorSetEntry;
 
 #define AT1_VK_DESCRIPTOR_SET_ENTRY_INIT AT1_VK_MAKE_INIT_STRUCT(At1VkDescriptorSetEntry, { \
@@ -872,7 +871,7 @@ typedef struct At1VkLimits {
 #define AT1_VK_LIMITS_INIT AT1_VK_MAKE_INIT_STRUCT(At1VkLimits, AT1_VK_STRUCT_ZERO_INIT)
 
 typedef struct At1VkRenderPassColorAttachment {
-    At1VkTextureView view;
+    At1VkTexture view;
     At1VkLoadOp loadOp;
     At1VkStoreOp storeOp;
     At1VkColor clearValue;
@@ -1220,7 +1219,7 @@ void at1VkEncoderCopyTextureToTexture(At1VkEncoder commandEncoder, At1VkTexelCop
  * names the actual results consumed by that scope; immutable allocation usage
  * supplies their read stages and image layouts. No submission or wait occurs. */
 void at1VkEncoderPrepareReads(At1VkEncoder encoder, size_t bufferCount, At1VkBuffer const * buffers,
-                              size_t viewCount, At1VkTextureView const * views);
+                              size_t viewCount, At1VkTexture const * views);
 At1VkCommandBuffer at1VkEncoderFinish(At1VkEncoder commandEncoder);
 void at1VkEncoderRelease(At1VkEncoder commandEncoder);
 void at1VkComputePipelineRelease(At1VkComputePipeline computePipeline);
@@ -1285,17 +1284,14 @@ At1VkStatus at1VkSurfacePresent(At1VkSurface surface);
 void at1VkSurfaceUnconfigure(At1VkSurface surface);
 void at1VkSurfaceRelease(At1VkSurface surface);
 void at1VkSurfaceCapabilitiesFreeMembers(At1VkSurfaceCapabilities surfaceCapabilities);
-At1VkTextureView at1VkTextureAcquireView(At1VkTexture texture);
 uint32_t at1VkTextureGetDepthOrArrayLayers(At1VkTexture texture);
 At1VkTextureFormat at1VkTextureGetFormat(At1VkTexture texture);
 uint32_t at1VkTextureGetHeight(At1VkTexture texture);
 uint32_t at1VkTextureGetMipLevelCount(At1VkTexture texture);
 At1VkTextureUsage at1VkTextureGetUsage(At1VkTexture texture);
 uint32_t at1VkTextureGetWidth(At1VkTexture texture);
-void at1VkTextureAddRef(At1VkTexture texture);
+At1VkTexture at1VkTextureAddRef(At1VkTexture texture);
 void at1VkTextureRelease(At1VkTexture texture);
-void at1VkTextureViewAddRef(At1VkTextureView textureView);
-void at1VkTextureViewRelease(At1VkTextureView textureView);
 void at1VkGetResourceCounts(At1VkDevice device, At1VkResourceCounts *counts);
 At1VkSubmissionIndex at1VkSubmit(At1VkDevice device, size_t commandCount, At1VkCommandBuffer const *commands);
 At1VkBool at1VkDevicePoll(At1VkDevice device, At1VkBool wait, At1VkSubmissionIndex const *submissionIndex);

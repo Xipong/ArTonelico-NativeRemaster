@@ -40,11 +40,11 @@ struct EffectRenderer::Storage {
     std::map<SpriteKey,EffectVisualState> visual_states;
     std::map<std::uint64_t,std::vector<ResourceEvent>> resource_events;
     std::uint64_t visual_epoch{};
-    mutable At1VkTextureView sampled_scene{};
+    mutable At1VkTexture sampled_scene{};
     mutable At1VkDescriptorSet sampled_material{};
     ~Storage() {
         if(sampled_material)at1VkDescriptorSetRelease(sampled_material);
-        if(sampled_scene)at1VkTextureViewRelease(sampled_scene);
+        if(sampled_scene)at1VkTextureRelease(sampled_scene);
     }
     At1VkLimits limits=AT1_VK_LIMITS_INIT;
 
@@ -76,8 +76,8 @@ EffectRenderer::Resources::~Resources() {
             at1VkDescriptorSetRelease(d.material);
             if (d.backdrop) at1VkDescriptorSetRelease(d.backdrop);
         }
-        at1VkTextureViewRelease(p.target.depth);
-        at1VkTextureViewRelease(p.target.color);
+        at1VkTextureRelease(p.target.depth);
+        at1VkTextureRelease(p.target.color);
     }
     if (vertices_) at1VkBufferRelease(vertices_);
 }
@@ -220,8 +220,8 @@ std::unique_ptr<EffectRenderer::Recording> EffectRenderer::prepare(const Group &
         out->main_scene_load_only_ &= scene_depth && pass.color==scene.color &&
             pass.load==At1VkLoadOp_Load && batch.sampled_views.empty();
         if(scene_depth && batch.target.load==At1VkLoadOp_Clear) out->writes_scene_depth_=true;
-        at1VkTextureViewAddRef(batch.target.color);
-        at1VkTextureViewAddRef(batch.target.depth);
+        at1VkTextureAddRef(batch.target.color);
+        at1VkTextureAddRef(batch.target.depth);
         for (const auto &d:batch.draws) {
             if (scene_depth) {
                 out->writes_scene_depth_ |= d.policy.writes_depth(d.paint);
@@ -302,7 +302,7 @@ std::unique_ptr<EffectRenderer::Recording> EffectRenderer::prepare(const Group &
     return recording;
 }
 
-bool EffectRenderer::record(At1VkEncoder encoder,const Recording &recording,At1VkTextureView exact_depth,
+bool EffectRenderer::record(At1VkEncoder encoder,const Recording &recording,At1VkTexture exact_depth,
                             At1VkRenderPass scene_pass) const {
     const auto &resource=*recording.source_;
     if (!storage_ || !encoder || resource.owner_.lock().get()!=storage_.get() ||
@@ -315,7 +315,7 @@ bool EffectRenderer::record(At1VkEncoder encoder,const Recording &recording,At1V
 }
 
 bool EffectRenderer::record_at(At1VkEncoder encoder,const Recording &recording,std::int64_t game_time_ns,
-                                EffectTarget output,At1VkTextureView exact_depth,At1VkRenderPass scene_pass) const {
+                                EffectTarget output,At1VkTexture exact_depth,At1VkRenderPass scene_pass) const {
     if (!encoder || game_time_ns<0) return false;
     const auto selected=recording.resources_at(game_time_ns);
     if(!selected) {
@@ -336,8 +336,8 @@ bool EffectRenderer::record_at(At1VkEncoder encoder,const Recording &recording,s
             const auto material=owner->painter.create_material(owner->device,output.color,false);
             if(!material)return false;
             if(owner->sampled_material)at1VkDescriptorSetRelease(owner->sampled_material);
-            if(owner->sampled_scene)at1VkTextureViewRelease(owner->sampled_scene);
-            owner->sampled_material=material;owner->sampled_scene=output.color;at1VkTextureViewAddRef(output.color);
+            if(owner->sampled_scene)at1VkTextureRelease(owner->sampled_scene);
+            owner->sampled_material=material;owner->sampled_scene=output.color;at1VkTextureAddRef(output.color);
         }
         scene_material=owner->sampled_material;
     }
@@ -376,7 +376,7 @@ bool EffectRenderer::record_at(At1VkEncoder encoder,const Recording &recording,s
 }
 
 bool EffectRenderer::record_batch(At1VkEncoder encoder,std::span<const Recording *const> ordered,
-                                  At1VkTextureView exact_depth,At1VkRenderPass scene_pass) const {
+                                  At1VkTexture exact_depth,At1VkRenderPass scene_pass) const {
     if (!storage_ || !encoder || ordered.empty() || ordered.size()>max_recordings) return false;
     std::array<Painter::RecordingView,max_recordings> views;
     const auto scene_depth=ordered.front() ? ordered.front()->source_->scene_.depth : nullptr;

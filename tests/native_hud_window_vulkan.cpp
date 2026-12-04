@@ -122,7 +122,7 @@ std::uint64_t render(std::uint64_t frame,int x,int y,int w,int h,bool &replaced,
     td.usage=At1VkTextureUsage_RenderAttachment|At1VkTextureUsage_CopySrc;
     auto target=own<at1VkTextureRelease>(at1VkDeviceCreateTexture(g_device,&td));
     fixture::check(bool(target),"offscreen target");
-    auto view=own<at1VkTextureViewRelease>(at1VkTextureAcquireView(target.get()));
+    auto view=own<at1VkTextureRelease>(at1VkTextureAddRef(target.get()));
     auto encoder=own<at1VkEncoderRelease>(at1VkBeginEncoding(g_device));
     fixture::check(view && encoder,"offscreen view or encoder");
     auto attachment=AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT;

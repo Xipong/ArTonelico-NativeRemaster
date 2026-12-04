@@ -40,15 +40,15 @@ constexpr Color red{255,0,0,255},green{0,255,0,255},blue{0,0,255,255};
 
 struct Texture {
     At1VkTexture image{};
-    At1VkTextureView view{};
+    At1VkTexture view{};
     Texture(At1VkDevice d,At1VkTextureFormat format) {
         auto desc=AT1_VK_TEXTURE_DESCRIPTOR_INIT;
         desc.size={width,height,1}; desc.format=format;
         desc.usage=At1VkTextureUsage_RenderAttachment|At1VkTextureUsage_CopySrc;
         image=at1VkDeviceCreateTexture(d,&desc); assert(image);
-        view=at1VkTextureAcquireView(image); assert(view);
+        view=at1VkTextureAddRef(image); assert(view);
     }
-    ~Texture() { at1VkTextureViewRelease(view); at1VkTextureRelease(image); }
+    ~Texture() { at1VkTextureRelease(view); at1VkTextureRelease(image); }
 };
 
 author::Image image(unsigned ordinal,Color c,std::uint64_t generation) {

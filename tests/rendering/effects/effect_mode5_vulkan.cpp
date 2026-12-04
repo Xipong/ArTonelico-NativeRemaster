@@ -35,7 +35,7 @@ At1VkBuffer __wrap_at1VkDeviceCreateBuffer(At1VkDevice device, const At1VkBuffer
 namespace {
 struct Attachment {
     At1VkTexture color{}, depth{};
-    At1VkTextureView cv{}, dv{};
+    At1VkTexture cv{}, dv{};
     unsigned width, height;
     Attachment(At1VkDevice device, unsigned w, unsigned h) : width(w), height(h) {
         auto desc = AT1_VK_TEXTURE_DESCRIPTOR_INIT;
@@ -46,12 +46,12 @@ struct Attachment {
         desc.format = gpu::Painter::depth_format;
         depth = at1VkDeviceCreateTexture(device,&desc);
         assert(color && depth);
-        cv = at1VkTextureAcquireView(color);
-        dv = at1VkTextureAcquireView(depth);
+        cv = at1VkTextureAddRef(color);
+        dv = at1VkTextureAddRef(depth);
         assert(cv && dv);
     }
     ~Attachment() {
-        at1VkTextureViewRelease(cv); at1VkTextureViewRelease(dv);
+        at1VkTextureRelease(cv); at1VkTextureRelease(dv);
         at1VkTextureRelease(color); at1VkTextureRelease(depth);
     }
 };

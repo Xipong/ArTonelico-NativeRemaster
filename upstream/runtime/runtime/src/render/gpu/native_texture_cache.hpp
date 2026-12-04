@@ -85,7 +85,6 @@ public:
 
 struct DecodedTexture {
     At1VkTexture texture{};
-    At1VkTextureView view{};
     std::shared_ptr<const native_image::Palette> palette;
     // Immutable sample-domain bound, including all uploaded mip levels.
     // A material can prove ordinary opacity without rereading the image or
@@ -94,7 +93,6 @@ struct DecodedTexture {
     AtlasOpacity atlas_opacity;
     std::uint64_t bytes{};
     ~DecodedTexture() {
-        if(view)at1VkTextureViewRelease(view);
         if(texture)at1VkTextureRelease(texture);
     }
 };
@@ -108,8 +106,7 @@ inline std::shared_ptr<DecodedTexture> make_sampled_texture(At1VkDevice device,
     desc.usage=At1VkTextureUsage_CopyDst|At1VkTextureUsage_TextureBinding;
     auto value=std::make_shared<DecodedTexture>();
     value->texture=at1VkDeviceCreateTexture(device,&desc);
-    if(value->texture)value->view=at1VkTextureAcquireView(value->texture);
-    if(!value->view)throw std::runtime_error("Cannot allocate native sampled texture");
+    if(!value->texture)throw std::runtime_error("Cannot allocate native sampled texture");
     return value;
 }
 

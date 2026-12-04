@@ -110,7 +110,7 @@ struct BlitProbe {
         destination.texture=uploaded.get();
         const At1VkTexelCopyBufferLayout rows{0,sw*4,sh};
         at1VkUploadTexture(device.get(),&destination,fields,field_bytes,&rows,&source_size);
-        Owned<At1VkTextureView,at1VkTextureViewRelease> source_view(at1VkTextureAcquireView(uploaded.get()));
+        Owned<At1VkTexture,at1VkTextureRelease> source_view(at1VkTextureAddRef(uploaded.get()));
         require(bool(source_view),"blit input view");
         std::array<At1VkDescriptorSetEntry,2> entries{AT1_VK_DESCRIPTOR_SET_ENTRY_INIT,AT1_VK_DESCRIPTOR_SET_ENTRY_INIT};
         entries[0].binding=1;entries[0].buffer=params_gpu.get();
@@ -124,8 +124,8 @@ struct BlitProbe {
         require(bool(group), "blit bind group creation");
 
         auto target = texture(size, At1VkTextureUsage_RenderAttachment | At1VkTextureUsage_CopySrc);
-        Owned<At1VkTextureView, at1VkTextureViewRelease> target_view(
-            at1VkTextureAcquireView(target.get()));
+        Owned<At1VkTexture, at1VkTextureRelease> target_view(
+            at1VkTextureAddRef(target.get()));
         Owned<At1VkEncoder, at1VkEncoderRelease> encoder(at1VkBeginEncoding(device.get()));
         require(target_view && encoder, "offscreen blit view and encoder");
         auto color = AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT;

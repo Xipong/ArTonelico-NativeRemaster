@@ -21,29 +21,19 @@ bool valid_target(VisualLayout layout,std::uint64_t generation,At1VkTexture colo
 
 VisualTarget::VisualTarget(VisualLayout layout, std::uint64_t generation, At1VkTexture color,
         At1VkTexture depth, std::uint32_t depth_max, float x_scale)
-    : layout_(layout), generation_(generation), color_(color), depth_(depth), views_{
-        nullptr,nullptr,nullptr,layout.width,layout.height,depth_max,x_scale} {
-    at1VkTextureAddRef(color_);
-    if (depth_) {
-        at1VkTextureAddRef(depth_);
-        views_.color=at1VkTextureAcquireView(color_);
-        views_.depth=at1VkTextureAcquireView(depth_);
-    }
-}
+    : layout_(layout), generation_(generation), target_{at1VkTextureAddRef(color),
+          at1VkTextureAddRef(depth),nullptr,layout.width,layout.height,depth_max,x_scale} {}
 
 VisualTarget::~VisualTarget() {
-    if (views_.color) at1VkTextureViewRelease(views_.color);
-    if (views_.depth) at1VkTextureViewRelease(views_.depth);
-    at1VkTextureRelease(color_);
-    if (depth_) at1VkTextureRelease(depth_);
+    at1VkTextureRelease(target_.color);
+    at1VkTextureRelease(target_.depth);
 }
 
 VisualTarget::Lease VisualTarget::retain(VisualLayout layout, std::uint64_t generation,
         At1VkTexture color, At1VkTexture depth, std::uint32_t depth_max, float x_scale) try {
     if (!valid_target(layout,generation,color,depth_max,x_scale) ||
         !texture_matches(depth,layout,Painter::depth_format)) return {};
-    auto lease=Lease(new VisualTarget(layout,generation,color,depth,depth_max,x_scale));
-    return lease->views_.color && lease->views_.depth ? lease : Lease{};
+    return Lease(new VisualTarget(layout,generation,color,depth,depth_max,x_scale));
 } catch (const std::bad_alloc &) { return {}; }
 
 VisualTarget::Lease VisualTarget::retain_source(VisualLayout layout,std::uint64_t generation,
@@ -54,7 +44,7 @@ VisualTarget::Lease VisualTarget::retain_source(VisualLayout layout,std::uint64_
 
 bool VisualTarget::disjoint(const VisualTarget &other) const noexcept {
     // Formats differ, so there is no possible color↔depth alias.
-    return color_!=other.color_ && (!depth_ || !other.depth_ || depth_!=other.depth_) &&
+    return color()!=other.color() && (!depth() || !other.depth() || depth()!=other.depth()) &&
         generation_!=other.generation_;
 }
 

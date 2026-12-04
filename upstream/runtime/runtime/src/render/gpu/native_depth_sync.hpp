@@ -14,7 +14,7 @@ public:
     // pipeline owner must not retain retired full-screen depth surfaces.
     struct CachedGroup {
         At1VkDescriptorSetLayout layout{};
-        At1VkTextureView source{},target{};
+        At1VkTexture source{},target{};
         At1VkDescriptorSet group{};
         CachedGroup()=default;
         CachedGroup(const CachedGroup &)=delete;
@@ -103,7 +103,7 @@ public:
     // invocation alone owns its exact destination cell; in-place loads never
     // observe a second invocation's store. Unchanged saturated cells keep
     // the full raw integer value, including bits outside the 24-bit grid.
-    void sync_authored_depth(At1VkEncoder encoder,At1VkTextureView source,At1VkTextureView target,
+    void sync_authored_depth(At1VkEncoder encoder,At1VkTexture source,At1VkTexture target,
                              std::uint32_t width,std::uint32_t height,bool derive,CachedGroup &cache) {
         const unsigned mode=unsigned(derive);
         if(!depth_sync_pipeline_[mode]) throw std::runtime_error("Native depth export unavailable");

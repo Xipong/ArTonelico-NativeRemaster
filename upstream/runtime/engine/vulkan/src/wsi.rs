@@ -155,12 +155,6 @@ pub(crate) struct SurfaceFrame {
 }
 
 impl SurfaceFrame {
-    /// The generation keeps this native view alive across image acquisitions;
-    /// each Vulkan view still leases its own acquisition and its generation.
-    pub fn default_view(&self) -> Option<vk::ImageView> {
-        self.generation.views.get(self.image as usize).copied()
-    }
-
     pub fn needs_initial_layout(&self) -> bool { !self.reacquired_present }
 
     pub fn acquire_wait(&self) -> Option<vk::Semaphore> {
@@ -672,6 +666,7 @@ impl SwapchainGeneration {
                         )
                         .map_err(|error| error.to_string())?,
                 );
+                generation.device.counters.texture_views.fetch_add(1, Ordering::Relaxed);
             }
         }
         for _ in &generation.images {
@@ -877,6 +872,7 @@ impl Drop for SwapchainGeneration {
             for semaphore in &self.present {
                 self.device.raw.destroy_semaphore(*semaphore, None);
             }
+            self.device.counters.texture_views.fetch_sub(self.views.len(), Ordering::Relaxed);
             for view in &self.views {
                 self.device.raw.destroy_image_view(*view, None);
             }
@@ -1425,7 +1421,7 @@ pub unsafe extern "C" fn at1VkSurfaceGetCurrentTexture(
                 format: generation.format,
                 format_c: generation.format_c,
                 usage: generation.usage,
-                view: Default::default(),
+                view: generation.views.get(image as usize).copied(),
                 boundary: resources::surface_boundary(generation.usage),
                 storage: TextureStorage::Surface(SurfaceFrame {
                     surface: Arc::downgrade(&surface),
@@ -1732,7 +1728,7 @@ mod tests {
     }
 
     unsafe fn clear_submit(device: At1VkDevice, queue: At1VkDevice, texture: At1VkTexture) {
-        let view = at1VkTextureAcquireView(texture);
+        let view = at1VkTextureAddRef(texture);
         assert!(!view.is_null());
         let encoder = at1VkBeginEncoding(device);
         assert!(!encoder.is_null());
@@ -1763,7 +1759,7 @@ mod tests {
         assert_ne!(submitted, 0);
         at1VkCommandBufferRelease(command);
         at1VkEncoderRelease(encoder);
-        at1VkTextureViewRelease(view);
+        at1VkTextureRelease(view);
     }
 
     /// Runs on a real software or hardware ICD; no mocked semaphore outcomes.
@@ -1846,11 +1842,11 @@ mod tests {
                 // Dropping one must not invalidate another or a later reuse
                 // of that swapchain image. Keep the first view across presents
                 // so native lifetime is exercised independently of its lease.
-                let transient = at1VkTextureAcquireView(texture);
+                let transient = at1VkTextureAddRef(texture);
                 assert!(!transient.is_null());
-                at1VkTextureViewRelease(transient);
+                at1VkTextureRelease(transient);
                 if frame == 0 {
-                    retained_default = at1VkTextureAcquireView(texture);
+                    retained_default = at1VkTextureAddRef(texture);
                     assert!(!retained_default.is_null());
                 }
                 clear_submit(device, queue, texture);
@@ -1858,7 +1854,7 @@ mod tests {
                 at1VkTextureRelease(texture);
                 at1VkDevicePoll(device, 0, ptr::null());
             }
-            at1VkTextureViewRelease(retained_default);
+            at1VkTextureRelease(retained_default);
 
             if surface_usages & At1VkTextureUsage_CopyDst != 0 {
                 // Copy-only configurations do not support native image views.
@@ -1927,14 +1923,14 @@ mod tests {
             }
 
             let old = acquire(surface);
-            let old_view = at1VkTextureAcquireView(old);
+            let old_view = at1VkTextureAddRef(old);
             config.width = 48;
             config.height = 36;
             at1VkSurfaceConfigure(surface, &config);
             // Old image views remain legal objects until their last lease;
             // their native swapchain must survive the replacement operation.
             at1VkTextureRelease(old);
-            at1VkTextureViewRelease(old_view);
+            at1VkTextureRelease(old_view);
 
             config.width = 0;
             at1VkSurfaceConfigure(surface, &config);
@@ -1956,7 +1952,7 @@ mod tests {
             }
 
             let retained = acquire(surface);
-            let retained_view = at1VkTextureAcquireView(retained);
+            let retained_view = at1VkTextureAddRef(retained);
             clear_submit(device, queue, retained);
             // Destroy the public surface before polling this submission. Its
             // final generation lease may be released by queue retirement;
@@ -1964,7 +1960,7 @@ mod tests {
             at1VkSurfaceUnconfigure(surface);
             at1VkSurfaceRelease(surface);
             at1VkTextureRelease(retained);
-            at1VkTextureViewRelease(retained_view);
+            at1VkTextureRelease(retained_view);
             assert_ne!(at1VkDevicePoll(device, 1, ptr::null()), 0);
 
             at1VkDeviceRelease(device);

@@ -51,7 +51,7 @@ struct Context {
 };
 struct Target {
     At1VkTexture color{},depth{};
-    At1VkTextureView cv{},dv{};
+    At1VkTexture cv{},dv{};
     unsigned w{}, h{};
     Target(At1VkDevice device,unsigned w=width,unsigned h=height) : w(w), h(h) {
         auto d=AT1_VK_TEXTURE_DESCRIPTOR_INIT;
@@ -61,10 +61,10 @@ struct Target {
         d.format=gpu::Painter::depth_format;
         d.usage=At1VkTextureUsage_RenderAttachment|At1VkTextureUsage_CopySrc;
         depth=at1VkDeviceCreateTexture(device,&d); assert(depth);
-        cv=at1VkTextureAcquireView(color); dv=at1VkTextureAcquireView(depth); assert(cv && dv);
+        cv=at1VkTextureAddRef(color); dv=at1VkTextureAddRef(depth); assert(cv && dv);
     }
     ~Target() {
-        at1VkTextureViewRelease(cv); at1VkTextureViewRelease(dv);
+        at1VkTextureRelease(cv); at1VkTextureRelease(dv);
         at1VkTextureRelease(color); at1VkTextureRelease(depth);
     }
     gpu::EffectTarget view() const { return {cv,dv,nullptr,w,h,255}; }

@@ -20,7 +20,7 @@ void render_quads(At1VkDevice dev,At1VkDevice queue,std::span<const author::Grou
     };
     const auto color=texture(gpu::Painter::color_format,At1VkTextureUsage_RenderAttachment|At1VkTextureUsage_CopySrc);
     const auto depth=texture(gpu::Painter::depth_format,At1VkTextureUsage_RenderAttachment);
-    const auto cview=at1VkTextureAcquireView(color),zview=at1VkTextureAcquireView(depth);
+    const auto cview=at1VkTextureAddRef(color),zview=at1VkTextureAddRef(depth);
     assert(cview && zview);
     const gpu::EffectTarget target{cview,zview,nullptr,W,H,65535};
     const auto read=[&](const std::function<void(At1VkEncoder)> &draw,float z=0.f) {
@@ -140,7 +140,7 @@ void render_quads(At1VkDevice dev,At1VkDevice queue,std::span<const author::Grou
         prior_count=painted;
         std::cout<<"disk_5 quad "<<i<<": "<<compared<<" compared pixels, "<<painted<<" changed\n";
     }
-    at1VkTextureViewRelease(zview); at1VkTextureViewRelease(cview);
+    at1VkTextureRelease(zview); at1VkTextureRelease(cview);
     at1VkTextureRelease(depth); at1VkTextureRelease(color);
 }
 

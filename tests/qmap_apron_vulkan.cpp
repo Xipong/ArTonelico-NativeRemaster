@@ -198,7 +198,7 @@ struct ApronDepthProbe {
         need(pipeline,"depth probe pipeline");
     }
     ~ApronDepthProbe() { at1VkComputePipelineRelease(pipeline); }
-    std::vector<unsigned> read(At1VkTextureView depth,unsigned w,unsigned h) const {
+    std::vector<unsigned> read(At1VkTexture depth,unsigned w,unsigned h) const {
         const auto bytes=std::uint64_t(w)*h*4;
         const auto output=make_buffer(bytes,At1VkBufferUsage_Storage|At1VkBufferUsage_CopySrc);
         At1VkDescriptorSetEntry entries[]{AT1_VK_DESCRIPTOR_SET_ENTRY_INIT,AT1_VK_DESCRIPTOR_SET_ENTRY_INIT};
@@ -2148,7 +2148,7 @@ void world_pass_join_regression(unsigned draws=34,unsigned w=3200,unsigned h=180
         // records the resolve before either attachment is read back.
         const auto surface=hw::scene_read_surface(fixture_color);
         need(bool(surface),"joined world fixture has no named color/depth surface");
-        const auto depth=at1VkTextureAcquireView(surface.depth);
+        const auto depth=at1VkTextureAddRef(surface.depth);
         need(depth!=nullptr,"joined world fixture has no readable depth view");
         auto buffer=make_buffer(std::uint64_t(w)*h*4,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
         hw::scene_position(static_cast<unsigned>(g_commands.size()));seal_scene_pixels(buffer,w*4);
@@ -2157,7 +2157,7 @@ void world_pass_join_regression(unsigned draws=34,unsigned w=3200,unsigned h=180
         at1VkBufferRelease(buffer);
         ApronDepthProbe probe;
         result.depth=probe.read(depth,w,h);
-        at1VkTextureViewRelease(depth);
+        at1VkTextureRelease(depth);
         result.passes=render_passes-before;
         result.writes=native_parameter_queue_writes-writes;
         result.bytes=native_parameter_queue_bytes-bytes;

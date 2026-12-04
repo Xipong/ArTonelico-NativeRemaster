@@ -1443,7 +1443,7 @@ mod tests {
             },
         );
         assert!(!texture.is_null());
-        let view = at1VkTextureAcquireView(texture);
+        let view = at1VkTextureAddRef(texture);
         assert!(!view.is_null());
         let readback = at1VkDeviceCreateBuffer(
             device,
@@ -1505,7 +1505,7 @@ mod tests {
                 "the native material must preserve the compiled red-only color mask");
         }
         at1VkBufferRelease(readback);
-        at1VkTextureViewRelease(view);
+        at1VkTextureRelease(view);
         at1VkTextureRelease(texture);
         at1VkRenderPipelineRelease(graphics);
         at1VkRenderPipelineRelease(fixed_material);

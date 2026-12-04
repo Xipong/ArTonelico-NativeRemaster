@@ -281,7 +281,7 @@ int seal_run() {
     seal_solid(0,0,width,height,0,red,true);
     const auto preview=hw::scene_picture({fixture_color,width,height,1},true,true);
     unsigned destination_attempts=0;
-    const auto refused_destination=hw::scene_seal_texture([](At1VkTextureView view,void *count) {
+    const auto refused_destination=hw::scene_seal_texture([](At1VkTexture view,void *count) {
         need(view!=nullptr,"destination did not receive the selected view");
         ++*static_cast<unsigned *>(count);
         return false;

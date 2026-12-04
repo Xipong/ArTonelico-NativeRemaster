@@ -464,7 +464,7 @@ bool MaterialPipeline::init(At1VkDevice device, NearDepth depth) {
     return ready;
 }
 
-At1VkDescriptorSet MaterialPipeline::create_material(At1VkDevice device,At1VkTextureView texture,bool linear) const {
+At1VkDescriptorSet MaterialPipeline::create_material(At1VkDevice device,At1VkTexture texture,bool linear) const {
     if (!materials_ || !device || !texture) return nullptr;
     At1VkDescriptorSetEntry entries[] = {AT1_VK_DESCRIPTOR_SET_ENTRY_INIT, AT1_VK_DESCRIPTOR_SET_ENTRY_INIT};
     entries[0].textureView = texture;

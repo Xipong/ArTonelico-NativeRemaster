@@ -171,7 +171,7 @@ void color_output(bool dual,unsigned vertex_slot=0){
     auto module=shader(dual);auto render=pipeline(module,dual,0,false,false,vertex_slot);at1VkShaderModuleRelease(module);
     auto group=binding({1,0,0,1});auto vertex=vertices();
     auto target=texture(At1VkTextureFormat_RGBA8Unorm,At1VkTextureUsage_RenderAttachment|At1VkTextureUsage_CopySrc);
-    auto view=at1VkTextureAcquireView(target);assert(view);
+    auto view=at1VkTextureAddRef(target);assert(view);
     auto encoder=at1VkBeginEncoding(device);
     auto color=AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT;color.view=view;color.loadOp=At1VkLoadOp_Clear;color.storeOp=At1VkStoreOp_Store;color.clearValue={0,0,1,1};
     auto desc=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;desc.colorAttachmentCount=1;desc.colorAttachments=&color;
@@ -182,7 +182,7 @@ void color_output(bool dual,unsigned vertex_slot=0){
     at1VkRenderPassSetVertexBuffer(pass,vertex_slot,vertex,0,AT1_VK_WHOLE_SIZE);at1VkRenderPassDraw(pass,3,1,3,5);
     at1VkRenderPassEnd(pass);
     // Commands retain every referenced object after public handles disappear.
-    at1VkRenderPipelineRelease(render);at1VkDescriptorSetRelease(group);at1VkBufferRelease(vertex);at1VkTextureViewRelease(view);
+    at1VkRenderPipelineRelease(render);at1VkDescriptorSetRelease(group);at1VkBufferRelease(vertex);at1VkTextureRelease(view);
     auto pixels=readback(encoder,target);
     const Pixel expected=dual?Pixel{64,0,191,255}:Pixel{255,0,0,255};
     for(auto pixel:pixels)if(pixel!=expected){std::fprintf(stderr,"color dual=%u vertex_slot=%u: %u %u %u %u\n",dual,vertex_slot,pixel[0],pixel[1],pixel[2],pixel[3]);std::abort();}
@@ -192,7 +192,7 @@ void blend_default(){
     auto module=shader(false);auto render=pipeline(module,false,0,true);at1VkShaderModuleRelease(module);
     auto group=binding({1,0,0,1});auto vertex=vertices();
     auto target=texture(At1VkTextureFormat_RGBA8Unorm,At1VkTextureUsage_RenderAttachment|At1VkTextureUsage_CopySrc);
-    auto view=at1VkTextureAcquireView(target);assert(view);
+    auto view=at1VkTextureAddRef(target);assert(view);
     auto encoder=at1VkBeginEncoding(device);
     auto color=AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT;color.view=view;color.loadOp=At1VkLoadOp_Clear;color.storeOp=At1VkStoreOp_Store;color.clearValue={0,0,1,1};
     auto desc=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;desc.colorAttachmentCount=1;desc.colorAttachments=&color;
@@ -203,7 +203,7 @@ void blend_default(){
         at1VkRenderPassSetVertexBuffer(pass,0,vertex,0,AT1_VK_WHOLE_SIZE);at1VkRenderPassDraw(pass,3,1,3,5);
         at1VkRenderPassEnd(pass);
     }
-    at1VkRenderPipelineRelease(render);at1VkDescriptorSetRelease(group);at1VkBufferRelease(vertex);at1VkTextureViewRelease(view);
+    at1VkRenderPipelineRelease(render);at1VkDescriptorSetRelease(group);at1VkBufferRelease(vertex);at1VkTextureRelease(view);
     const Pixel blue{0,0,255,255};for(auto pixel:readback(encoder,target))assert(pixel==blue);
     std::puts("PASS blend constant resets to zero for each render pass");
 }
@@ -219,14 +219,14 @@ override alpha:f32=0.0;
     auto module=at1VkCompileShader(device,&sd);assert(module);
     auto render=pipeline(module,false,0,false,true);at1VkShaderModuleRelease(module);auto vertex=vertices();
     auto target=texture(At1VkTextureFormat_RGBA8Unorm,At1VkTextureUsage_RenderAttachment|At1VkTextureUsage_CopySrc);
-    auto view=at1VkTextureAcquireView(target);assert(view);
+    auto view=at1VkTextureAddRef(target);assert(view);
     auto encoder=at1VkBeginEncoding(device);
     auto color=AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT;color.view=view;color.loadOp=At1VkLoadOp_Clear;color.storeOp=At1VkStoreOp_Store;color.clearValue={0,0,1,1};
     auto desc=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;desc.colorAttachmentCount=1;desc.colorAttachments=&color;
     auto pass=at1VkEncoderBeginRenderPass(encoder,&desc);assert(pass);
     at1VkRenderPassSetPipeline(pass,render);at1VkRenderPassSetVertexBuffer(pass,0,vertex,0,AT1_VK_WHOLE_SIZE);at1VkRenderPassDraw(pass,3,1,3,5);
     at1VkRenderPassEnd(pass);
-    at1VkRenderPipelineRelease(render);at1VkBufferRelease(vertex);at1VkTextureViewRelease(view);
+    at1VkRenderPipelineRelease(render);at1VkBufferRelease(vertex);at1VkTextureRelease(view);
     const Pixel red{255,0,0,255};for(auto pixel:readback(encoder,target))assert(pixel==red);
     std::puts("PASS independent vertex/fragment override values by name and numeric ID");
 }
@@ -282,7 +282,7 @@ struct Out { @builtin(position) position:vec4f, @location(0) @interpolate(flat) 
     at1VkPipelineLayoutRelease(layout);at1VkDescriptorSetLayoutRelease(group);
     for (unsigned i = 0; i < pipelines.size(); ++i) {
         const auto target = texture(At1VkTextureFormat_RGBA8Unorm, At1VkTextureUsage_RenderAttachment | At1VkTextureUsage_CopySrc);
-        const auto view = at1VkTextureAcquireView(target);assert(view);
+        const auto view = at1VkTextureAddRef(target);assert(view);
         const auto encoder = at1VkBeginEncoding(device);assert(encoder);
         auto color = AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT;
         color.view = view;color.loadOp = At1VkLoadOp_Clear;color.storeOp = At1VkStoreOp_Store;color.clearValue = {1,1,1,1};
@@ -291,7 +291,7 @@ struct Out { @builtin(position) position:vec4f, @location(0) @interpolate(flat) 
         const auto pass = at1VkEncoderBeginRenderPass(encoder, &pass_desc);assert(pass);
         at1VkRenderPassSetPipeline(pass, pipelines[i]);at1VkRenderPassDraw(pass, 3, 1, 0, 0);
         at1VkRenderPassEnd(pass);
-        at1VkRenderPipelineRelease(pipelines[i]);at1VkTextureViewRelease(view);
+        at1VkRenderPipelineRelease(pipelines[i]);at1VkTextureRelease(view);
         for (const auto pixel : readback(encoder, target)) assert(pixel == variants[i].expected);
     }
     std::puts("PASS shared SPIR-V preserves entry points, stage overrides, defaults and layouts after module release");
@@ -301,7 +301,7 @@ void stencil_output(bool default_reference=false){
     auto group=binding({0,1,0,1}), checked=binding({0,1,0,1});auto vertex=vertices();
     auto target=texture(At1VkTextureFormat_RGBA8Unorm,At1VkTextureUsage_RenderAttachment|At1VkTextureUsage_CopySrc);
     auto depth=texture(At1VkTextureFormat_Depth24PlusStencil8,At1VkTextureUsage_RenderAttachment);
-    auto view=at1VkTextureAcquireView(target), depth_view=at1VkTextureAcquireView(depth);assert(view&&depth_view);
+    auto view=at1VkTextureAddRef(target), depth_view=at1VkTextureAddRef(depth);assert(view&&depth_view);
     auto encoder=at1VkBeginEncoding(device);
     auto color=AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT;color.view=view;color.loadOp=At1VkLoadOp_Clear;color.storeOp=At1VkStoreOp_Store;color.clearValue={0,0,1,1};
     auto ds=AT1_VK_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;ds.view=depth_view;ds.depthLoadOp=At1VkLoadOp_Clear;ds.depthStoreOp=At1VkStoreOp_Store;ds.depthClearValue=1;ds.stencilLoadOp=At1VkLoadOp_Clear;ds.stencilStoreOp=At1VkStoreOp_Store;
@@ -317,7 +317,7 @@ void stencil_output(bool default_reference=false){
     }
     at1VkRenderPassSetPipeline(pass,test);at1VkRenderPassSetDescriptorSet(pass,0,checked,0,nullptr);at1VkRenderPassSetScissorRect(pass,0,0,width,height);at1VkRenderPassDraw(pass,3,1,3,5);
     at1VkRenderPassEnd(pass);
-    at1VkRenderPipelineRelease(write);at1VkRenderPipelineRelease(test);at1VkDescriptorSetRelease(group);at1VkDescriptorSetRelease(checked);at1VkBufferRelease(vertex);at1VkTextureViewRelease(view);at1VkTextureViewRelease(depth_view);at1VkTextureRelease(depth);
+    at1VkRenderPipelineRelease(write);at1VkRenderPipelineRelease(test);at1VkDescriptorSetRelease(group);at1VkDescriptorSetRelease(checked);at1VkBufferRelease(vertex);at1VkTextureRelease(view);at1VkTextureRelease(depth_view);at1VkTextureRelease(depth);
     auto pixels=readback(encoder,target);
     for(unsigned y=0;y<height;++y)for(unsigned x=0;x<width;++x)assert(pixels[y*width+x]==((x<width/2)!=default_reference?Pixel{0,255,0,255}:Pixel{0,0,255,255}));
     std::puts(default_reference?"PASS stencil reference resets to zero for each render pass":"PASS stencil replacement/test, scissor, color write mask and retained attachment lifetime");
@@ -359,8 +359,8 @@ struct Result { @location(0) color:vec4f, @location(1) integer:u32, @builtin(fra
     auto color=texture(At1VkTextureFormat_RGBA8Unorm,usage);
     auto integer=texture(At1VkTextureFormat_R32Uint,usage);
     auto depth=texture(At1VkTextureFormat_Depth32Float,usage);
-    auto color_view=at1VkTextureAcquireView(color),integer_view=at1VkTextureAcquireView(integer);
-    auto depth_view=at1VkTextureAcquireView(depth);assert(color_view&&integer_view&&depth_view);
+    auto color_view=at1VkTextureAddRef(color),integer_view=at1VkTextureAddRef(integer);
+    auto depth_view=at1VkTextureAddRef(depth);assert(color_view&&integer_view&&depth_view);
     std::array<unsigned,width*height> raw;raw.fill(0x200000u);
     auto destination=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;destination.texture=integer;
     auto rows=AT1_VK_TEXEL_COPY_BUFFER_LAYOUT_INIT;rows.bytesPerRow=width*4;rows.rowsPerImage=height;
@@ -392,7 +392,7 @@ struct Result { @location(0) color:vec4f, @location(1) integer:u32, @builtin(fra
     at1VkRenderPassSetScissorRect(pass,width/2,0,width/2,height);
     at1VkRenderPassSetPipeline(pass,color_pipeline);at1VkRenderPassDraw(pass,3,1,0,0);
     at1VkRenderPassEnd(pass);
-    at1VkTextureViewRelease(color_view);at1VkTextureViewRelease(integer_view);at1VkTextureViewRelease(depth_view);
+    at1VkTextureRelease(color_view);at1VkTextureRelease(integer_view);at1VkTextureRelease(depth_view);
     at1VkRenderPipelineRelease(color_pipeline);at1VkRenderPipelineRelease(depth_pipeline);
     const auto word=[](const Pixel &pixel){unsigned value;std::memcpy(&value,pixel.data(),4);return value;};
     for(auto pixel:readback(encoder,integer))assert(word(pixel)==0x200000u);
@@ -412,7 +412,7 @@ void submit(At1VkEncoder encoder) {
     at1VkCommandBufferRelease(commands);
 }
 
-void color_pass(At1VkEncoder encoder, At1VkTextureView target, At1VkLoadOp load,
+void color_pass(At1VkEncoder encoder, At1VkTexture target, At1VkLoadOp load,
                 At1VkStoreOp store, At1VkColor value = {}) {
     auto color = AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT;
     color.view = target;
@@ -429,12 +429,12 @@ void color_pass(At1VkEncoder encoder, At1VkTextureView target, At1VkLoadOp load,
 
 void integer_clear_output(At1VkTextureFormat format, unsigned channels) {
     auto target = texture(format, At1VkTextureUsage_RenderAttachment | At1VkTextureUsage_CopySrc);
-    auto view = at1VkTextureAcquireView(target);
+    auto view = at1VkTextureAddRef(target);
     assert(view);
     auto encoder = at1VkBeginEncoding(device);
     constexpr std::array<std::uint32_t, 4> expected{17, 29, 43, 61};
     color_pass(encoder, view, At1VkLoadOp_Clear, At1VkStoreOp_Store, {17, 29, 43, 61});
-    at1VkTextureViewRelease(view);
+    at1VkTextureRelease(view);
     auto read = buffer(pitch * height, At1VkBufferUsage_CopyDst,nullptr,At1VkMemory_Readback);
     auto src = AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;
     src.texture = target;
@@ -468,7 +468,7 @@ void integer_clear_output(At1VkTextureFormat format, unsigned channels) {
 void partial_depth_clear(bool separate_encoders) {
     auto depth = texture(At1VkTextureFormat_Depth32Float,
                          At1VkTextureUsage_RenderAttachment | At1VkTextureUsage_CopySrc);
-    auto depth_view = at1VkTextureAcquireView(depth);
+    auto depth_view = at1VkTextureAddRef(depth);
     assert(depth_view);
     auto ds = AT1_VK_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
     ds.view = depth_view;
@@ -494,7 +494,7 @@ void partial_depth_clear(bool separate_encoders) {
     small_desc.usage = At1VkTextureUsage_RenderAttachment;
     auto small = at1VkDeviceCreateTexture(device, &small_desc);
     assert(small);
-    auto small_view = at1VkTextureAcquireView(small);
+    auto small_view = at1VkTextureAddRef(small);
     assert(small_view);
     auto color = AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT;
     color.view = small_view;
@@ -507,9 +507,9 @@ void partial_depth_clear(bool separate_encoders) {
     pass = at1VkEncoderBeginRenderPass(encoder, &desc);
     assert(pass);
     at1VkRenderPassEnd(pass);
-    at1VkTextureViewRelease(small_view);
+    at1VkTextureRelease(small_view);
     at1VkTextureRelease(small);
-    at1VkTextureViewRelease(depth_view);
+    at1VkTextureRelease(depth_view);
     const auto pixels = readback(encoder, depth);
     for (unsigned y = 0; y < height; ++y) {
         for (unsigned x = 0; x < width; ++x) {
@@ -530,7 +530,7 @@ void partial_depth_clear(bool separate_encoders) {
 void discard_output(bool separate_encoders) {
     auto target = texture(At1VkTextureFormat_RGBA8Unorm,
                           At1VkTextureUsage_RenderAttachment | At1VkTextureUsage_CopySrc);
-    auto view = at1VkTextureAcquireView(target);
+    auto view = at1VkTextureAddRef(target);
     auto encoder = at1VkBeginEncoding(device);
     color_pass(encoder, view, At1VkLoadOp_Clear, At1VkStoreOp_Discard, {1, 0, 0, 1});
     if (separate_encoders) {
@@ -538,7 +538,7 @@ void discard_output(bool separate_encoders) {
         encoder = at1VkBeginEncoding(device);
     }
     color_pass(encoder, view, At1VkLoadOp_Clear, At1VkStoreOp_Store, {0,1,0,1});
-    at1VkTextureViewRelease(view);
+    at1VkTextureRelease(view);
     const Pixel reinitialized{0,255,0,255};
     for (auto pixel : readback(encoder, target)) assert(pixel == reinitialized);
     std::puts(separate_encoders ? "PASS explicit clear after discarded color after queue submission"
@@ -548,8 +548,8 @@ void discard_output(bool separate_encoders) {
 void aliased_attachments() {
     auto target = texture(At1VkTextureFormat_RGBA8Unorm,
                           At1VkTextureUsage_RenderAttachment | At1VkTextureUsage_CopySrc);
-    auto first = at1VkTextureAcquireView(target);
-    auto second = at1VkTextureAcquireView(target);
+    auto first = at1VkTextureAddRef(target);
+    auto second = at1VkTextureAddRef(target);
     assert(first && second);
     auto encoder = at1VkBeginEncoding(device);
     color_pass(encoder, first, At1VkLoadOp_Clear, At1VkStoreOp_Store, {1, 0, 0, 1});
@@ -573,8 +573,8 @@ void aliased_attachments() {
     assert(!at1VkEncoderFinish(encoder) && errors == before + 2);
     errors = before;
     at1VkEncoderRelease(encoder);
-    at1VkTextureViewRelease(second);
-    at1VkTextureViewRelease(first);
+    at1VkTextureRelease(second);
+    at1VkTextureRelease(first);
     const Pixel red{255, 0, 0, 255};
     for (auto pixel : readback(at1VkBeginEncoding(device), target)) assert(pixel == red);
     std::puts("PASS aliased clear attachments are rejected without altering pixels");
@@ -657,7 +657,7 @@ void dynamic_binding_lifetime() {
     at1VkDescriptorSetLayoutRelease(bindings);
     auto target = texture(At1VkTextureFormat_RGBA8Unorm,
                          At1VkTextureUsage_RenderAttachment | At1VkTextureUsage_CopySrc);
-    auto view = at1VkTextureAcquireView(target);
+    auto view = at1VkTextureAddRef(target);
     assert(view);
     auto encoder = at1VkBeginEncoding(device);
     auto color = AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT;
@@ -689,7 +689,7 @@ void dynamic_binding_lifetime() {
     at1VkRenderPassEnd(pass);
     for (auto render : pipelines) at1VkRenderPipelineRelease(render);
     for (auto group : groups) at1VkDescriptorSetRelease(group);
-    at1VkTextureViewRelease(view);
+    at1VkTextureRelease(view);
     const auto pixels = readback(encoder, target);
     for (unsigned y = 0; y < height; ++y) {
         for (unsigned x = 0; x < width; ++x) {
@@ -758,9 +758,9 @@ fn read_color(p: vec2i) -> vec4f { return textureLoad(color_input, p, 0); }
     auto input = texture(At1VkTextureFormat_RGBA8Unorm, usage);
     auto second_input = texture(At1VkTextureFormat_RGBA8Unorm, usage);
     auto target = texture(At1VkTextureFormat_RGBA8Unorm, usage | At1VkTextureUsage_CopySrc);
-    auto input_view = at1VkTextureAcquireView(input);
-    auto second_view = at1VkTextureAcquireView(second_input);
-    auto target_view = at1VkTextureAcquireView(target);
+    auto input_view = at1VkTextureAddRef(input);
+    auto second_view = at1VkTextureAddRef(second_input);
+    auto target_view = at1VkTextureAddRef(target);
     assert(input_view && second_view && target_view);
     std::array<At1VkDescriptorSetEntry, 2> entries{AT1_VK_DESCRIPTOR_SET_ENTRY_INIT, AT1_VK_DESCRIPTOR_SET_ENTRY_INIT};
     entries[0].binding = 0;
@@ -782,7 +782,7 @@ fn read_color(p: vec2i) -> vec4f { return textureLoad(color_input, p, 0); }
     auto encoder = at1VkBeginEncoding(device);
     color_pass(encoder, input_view, At1VkLoadOp_Clear, At1VkStoreOp_Store, {0, 1, 0, 1});
     color_pass(encoder, second_view, At1VkLoadOp_Clear, At1VkStoreOp_Store, {0, 0, 1, 1});
-    const At1VkTextureView sampled[] = {input_view, second_view};
+    const At1VkTexture sampled[] = {input_view, second_view};
     at1VkEncoderPrepareReads(encoder, 0, nullptr, std::size(sampled), sampled);
     auto color = AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT;
     color.view = target_view;
@@ -810,9 +810,9 @@ fn read_color(p: vec2i) -> vec4f { return textureLoad(color_input, p, 0); }
     at1VkRenderPipelineRelease(render);
     at1VkDescriptorSetRelease(group);
     at1VkDescriptorSetRelease(second_group);
-    at1VkTextureViewRelease(input_view);
-    at1VkTextureViewRelease(second_view);
-    at1VkTextureViewRelease(target_view);
+    at1VkTextureRelease(input_view);
+    at1VkTextureRelease(second_view);
+    at1VkTextureRelease(target_view);
     at1VkTextureRelease(input);
     at1VkTextureRelease(second_input);
     const Pixel green{0, 255, 0, 255}, blue{0, 0, 255, 255};

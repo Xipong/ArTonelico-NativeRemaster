@@ -25,18 +25,15 @@ std::optional<TextureExtent> texture_extent(const Image &image) noexcept {
 
 ImageMaterial::~ImageMaterial() {
     if (group_) at1VkDescriptorSetRelease(group_);
-    if (view_) at1VkTextureViewRelease(view_);
+    if (texture_) at1VkTextureRelease(texture_);
 }
 
 bool ImageMaterial::reuse_texture(const MaterialPipeline &materials,At1VkDevice device,
                                  const ImageMaterial &source,bool linear) {
-    if (view_ || !device || !source.view_) return false;
-    const auto group=materials.create_material(device,source.view_,linear);
+    if (texture_ || !device || !source.texture_) return false;
+    const auto group=materials.create_material(device,source.texture_,linear);
     if (!group) return false;
-    // The immutable view keeps its texture alive. Both sampler variants
-    // independently retain the same view after either cache entry retires.
-    at1VkTextureViewAddRef(source.view_);
-    view_=source.view_;
+    texture_=at1VkTextureAddRef(source.texture_);
     group_=group;
     encoding_=source.encoding_;
     return true;
@@ -45,7 +42,7 @@ bool ImageMaterial::reuse_texture(const MaterialPipeline &materials,At1VkDevice 
 bool ImageMaterial::upload(const MaterialPipeline &materials, At1VkDevice device,
                            std::uint32_t width, std::uint32_t height,
                            std::span<const std::byte> rgba, bool linear,Encoding encoding) {
-    if (view_ || !device) return false;
+    if (texture_ || !device) return false;
     auto limits=AT1_VK_LIMITS_INIT;
     if (at1VkDeviceGetLimits(device,&limits)!=At1VkStatus_Success) return false;
     std::vector<std::byte> scratch;
@@ -56,7 +53,7 @@ bool ImageMaterial::upload(const MaterialPipeline &materials, At1VkDevice device
 bool ImageMaterial::upload_reusing(const MaterialPipeline &materials,At1VkDevice device,
         std::uint32_t width,std::uint32_t height,std::span<const std::byte> rgba,
         bool linear,Encoding encoding,std::uint32_t max_extent,std::vector<std::byte> &prepared) {
-    if (view_ || !device || !width || !height ||
+    if (texture_ || !device || !width || !height ||
         (encoding!=Encoding::premultiply && encoding!=Encoding::preserve_straight &&
          encoding!=Encoding::already_premultiplied)) return false;
     if (width>max_extent || height>max_extent || width>UINT32_MAX/4 ||
@@ -80,10 +77,8 @@ bool ImageMaterial::upload_reusing(const MaterialPipeline &materials,At1VkDevice
     desc.usage=At1VkTextureUsage_TextureBinding|At1VkTextureUsage_CopyDst;
     const auto texture=at1VkDeviceCreateTexture(device,&desc);
     if (!texture) return false;
-    const auto view=at1VkTextureAcquireView(texture);
-    const auto group=materials.create_material(device,view,linear);
+    const auto group=materials.create_material(device,texture,linear);
     if (!group) {
-        if (view) at1VkTextureViewRelease(view);
         at1VkTextureRelease(texture);
         return false;
     }
@@ -94,8 +89,7 @@ bool ImageMaterial::upload_reusing(const MaterialPipeline &materials,At1VkDevice
     layout.bytesPerRow=width*4;
     layout.rowsPerImage=height;
     at1VkUploadTexture(device,&dst,rgba.data(),rgba.size(),&layout,&desc.size);
-    at1VkTextureRelease(texture); // view_ retains the uploaded texture
-    view_=view;
+    texture_=texture;
     group_=group;
     encoding_=encoding;
     return true;
@@ -121,10 +115,8 @@ void TextureResourceManager::reset() noexcept {
 
 TextureSurface::~TextureSurface() {
     if (sampled) at1VkDescriptorSetRelease(sampled);
-    if (color) at1VkTextureViewRelease(color);
-    if (depth) at1VkTextureViewRelease(depth);
-    if (image_) at1VkTextureRelease(image_);
-    if (depth_image_) at1VkTextureRelease(depth_image_);
+    if (color) at1VkTextureRelease(color);
+    if (depth) at1VkTextureRelease(depth);
 }
 
 std::unique_ptr<TextureSurface> TextureResourceManager::make_surface(TextureExtent size) const {
@@ -133,17 +125,13 @@ std::unique_ptr<TextureSurface> TextureResourceManager::make_surface(TextureExte
     desc.size = {size.width,size.height,1};
     desc.format = MaterialPipeline::color_format;
     desc.usage = At1VkTextureUsage_RenderAttachment | At1VkTextureUsage_TextureBinding;
-    surface->image_ = at1VkDeviceCreateTexture(device_, &desc);
-    if (!surface->image_) return {};
-    surface->color = at1VkTextureAcquireView(surface->image_);
+    surface->color = at1VkDeviceCreateTexture(device_, &desc);
     if (!surface->color) return {};
     surface->sampled = materials_.create_material(device_, surface->color, false);
     if (!surface->sampled) return {};
     desc.format = MaterialPipeline::depth_format;
     desc.usage = At1VkTextureUsage_RenderAttachment;
-    surface->depth_image_ = at1VkDeviceCreateTexture(device_, &desc);
-    if (!surface->depth_image_) return {};
-    surface->depth = at1VkTextureAcquireView(surface->depth_image_);
+    surface->depth = at1VkDeviceCreateTexture(device_, &desc);
     if (!surface->depth) return {};
     surface->extent = size;
     return surface;

@@ -71,7 +71,7 @@ public:
     bool init(At1VkDevice, NearDepth);
     void reset();
     bool ready() const noexcept { return materials_ != nullptr; }
-    At1VkDescriptorSet create_material(At1VkDevice, At1VkTextureView, bool linear) const;
+    At1VkDescriptorSet create_material(At1VkDevice, At1VkTexture, bool linear) const;
     At1VkRenderPipeline select(Paint, const MaterialPolicy &, bool sprite=false,bool paired_depth=false) const noexcept;
     At1VkDescriptorSet create_sprite(At1VkDevice,At1VkBuffer,std::uint64_t bytes) const;
     double clear_depth() const noexcept { return depth_ == NearDepth::large ? 0.0 : 1.0; }

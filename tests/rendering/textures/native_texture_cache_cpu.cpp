@@ -13,7 +13,6 @@ struct At1VkTextureImpl {
     unsigned references{1};
     std::vector<std::vector<std::uint32_t>> mips;
 };
-struct At1VkTextureViewImpl { At1VkTexture texture; };
 
 namespace {
 std::uint64_t uploads{}, allocated_bytes{}, allocated_textures{};
@@ -44,10 +43,7 @@ At1VkTexture at1VkDeviceCreateTexture(At1VkDevice,const At1VkTextureDescriptor *
     ++allocated_textures;
     return new At1VkTextureImpl{*desc,1,{}};
 }
-At1VkTextureView at1VkTextureAcquireView(At1VkTexture texture) {
-    ++texture->references;
-    return new At1VkTextureViewImpl{texture};
-}
+At1VkTexture at1VkTextureAddRef(At1VkTexture texture) { ++texture->references; return texture; }
 void at1VkTextureRelease(At1VkTexture texture) {
     if(!--texture->references) {
         --allocated_textures;
@@ -55,9 +51,7 @@ void at1VkTextureRelease(At1VkTexture texture) {
         delete texture;
     }
 }
-void at1VkTextureViewRelease(At1VkTextureView view) {
-    at1VkTextureRelease(view->texture);delete view;
-}
+
 At1VkBool at1VkUploadRgba8MipChain(At1VkDevice,At1VkTexture texture,
                                       std::uint32_t count,const At1VkRgba8MipData *mips) {
     require(count==texture->desc.mipLevelCount,"upload covers the declared mip chain");
