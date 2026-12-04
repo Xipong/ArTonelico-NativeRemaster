@@ -53,15 +53,35 @@ GPU-кредит перед отправкой подготовленной по
 ## Команды Vulkan и владение swapchain
 
 [`commands/recording.rs`](../../../native/hal/src/commands/recording.rs)
-записывает native command buffer на публичный encoder. Первое использование
-ресурса согласуется с последним реально отправленным состоянием в
-[`commands/queue.rs`](../../../native/hal/src/commands/queue.rs), поэтому порядок
-записи не обязан совпадать с порядком отправки. Локальные зависимости используют
-Synchronization2; render-проход начинает dynamic rendering после сбора
-используемых ресурсов и при необходимости продолжает проход после барьера.
-Compute-проходы ставят барьеры между зависимыми dispatch. `vkQueueSubmit2`
-сигнализирует timeline, который удерживает command pools, ресурсы и upload pages
-до завершения соответствующей отправки. В обычном кадре нет `vkQueueWaitIdle`.
+записывает один native command buffer на encoder. У encoder один CPU-владелец;
+передача worker меняет владельца, а не добавляет mutex на каждую команду.
+Allocation задаёт постоянные read scopes и layout границы списка. Каждый
+command list входит и выходит из этого состояния. Локальные зависимости
+записываются через Synchronization2; Submit не восстанавливает историю ресурсов
+и не создаёт подготовительные command buffers. Отмена записи не меняет
+глобальное состояние ресурсов. Порядок выполнения задаёт вызывающий владелец.
+
+Один render scope соответствует одному `vkCmdBeginRendering`/`vkCmdEndRendering`.
+World публикует результаты indirect/UV compute до открытия rendering. План
+эффектов сохраняет читаемые surface views при компиляции сцены и подготавливает
+их один раз на свою фазу. Snapshot owner публикует скопированные плоскости на
+той же границе. Зависимость, впервые объявленная после открытия rendering,
+не превращается в скрытое закрытие и повторное открытие прохода.
+
+Compute записывается непосредственно в encoder. Один вызов dispatch принимает
+явно независимый batch: его элементы не читают результаты друг друга и пишут
+в непересекающиеся диапазоны. HAL объединяет их зависимости перед batch;
+барьеров между независимыми World-блоками нет. Зависимые операции записываются
+отдельными вызовами. Все source uploads публикуются перед записью их потребителя.
+
+`vkQueueSubmit2` возвращает точную submission receipt и сигнализирует timeline,
+который удерживает command pool, ресурсы и upload reservations до завершения.
+Readback подписывается на receipt своего производителя и читает постоянную
+host mapping после invalidate. Регистрация завершения не делает implicit
+Submit. Callback выполняется за пределами внутренних locks. Scratch для
+зависимостей и Vulkan barriers возвращается вместе с command pool; bounded
+render bindings и attachments хранятся внутри scope. В обычном кадре нет
+`vkQueueWaitIdle`.
 
 [`wsi.rs`](../../../native/hal/src/wsi.rs) отдельно владеет acquire semaphore
 каждого frame slot и present semaphore каждого swapchain image. Повторное

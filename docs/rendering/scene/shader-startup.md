@@ -94,9 +94,7 @@ Canvas, UV compute, field composition, capture и surface resample также
 При измерении производительности сравнивайте время инициализации отдельно
 от CPU/GPU времени кадров и фиксируйте состояние драйверного кэша.
 
-### Приватная квалификация Vulkan pipeline cache
-
-[Слой Vulkan](../../../tools/vulkan_startup_cache/cache_layer.cpp) передаёт готовый `VkPipelineCache` при создании pipeline. Он проверяет версию заголовка, vendor/device, версию драйвера и UUID кэша; без подходящего blob используется обычный путь. Диагностический запуск включает слой только для дочернего процесса; его манифест задаёт явный Windows-путь к собранной DLL. Реестр и кэш драйвера не меняются. Публичный PLAYER по умолчанию слой не включает.
+### Pipeline cache нативного устройства
 
 Оконный Windows PLAYER может использовать [свой кэш прямого HAL](../../../native/hal/src/pipeline_cache.rs)
 при `AT1_HAL_PIPELINE_CACHE=record|replay|persist` в окружении дочернего процесса.
