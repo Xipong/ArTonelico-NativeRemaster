@@ -92,6 +92,12 @@ jobs:
           python-version: '3.12'
       - name: Install test runner
         run: python -m pip install 'pytest==8.4.2' 'Pillow==13.0.0'
+      - name: Install SDL2 for host integration tests
+        run: |
+          if ! pkg-config --exists sdl2; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends libsdl2-dev
+          fi
       - name: Check texture evidence and native text
         env:
           FULL: ${{ needs.ui-source-xrefs.outputs.full }}
@@ -102,6 +108,8 @@ jobs:
             tests/ui/test_native_text_flow.py
             tests/ui/test_native_utf8.py
             tests/input/test_native_battle_initiative.py
+            tests/ui/test_system_settings_host.py
+            tests/audio/test_audio_hd_adma_host.py
             tests/rendering/effects/test_effect_hse_geometry.py
             tests/rendering/presentation/test_visual_state.py
             tests/rendering/presentation/test_visual_clock.py
@@ -168,7 +176,6 @@ jobs:
               tests/ui/test_pc_settings_text.py
               tests/rendering/presentation/test_native_display_control.py
               tests/runtime/test_static_dispatch.py
-              tests/ui/test_system_audio_settings.py
               tests/rendering/presentation/test_compare_frame_timing.py
               tests/ui/test_system_settings_host.py
               tests/ui/test_content_pack_settings.py
@@ -193,7 +200,6 @@ jobs:
               tests/input/test_native_action_queue.py
               tests/build_tools/test_build_optimization.py
               tests/test_menu_registry_components.py
-              tests/ui/test_system_advanced_settings.py
               tests/rendering/materials/test_native_parameter_arena.py
               tests/ui/test_settings_recovery.py
               tests/rendering/presentation/test_video_options.py
@@ -207,6 +213,13 @@ jobs:
           python-version: '3.12'
       - name: Install test runner
         run: python -m pip install 'pytest==8.4.2'
+      - name: Install SDL2 for host timing and settings
+        if: matrix.name == 'runtime-a'
+        run: |
+          if ! pkg-config --exists sdl2; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends libsdl2-dev
+          fi
       - name: Check native execution, clocks and settings ownership
         env:
           SUITES: ${{ matrix.suites }}
@@ -276,6 +289,8 @@ jobs:
               tests/rendering/presentation/test_native_display_source.py
               tests/runtime/test_native_strings.py
               tests/runtime/test_native_movie_images.py
+              tests/resources/test_fastboot_instrumentation.py
+              tests/runtime/test_native_event_script.py
               tests/rendering/effects/test_effect_projected_hse.py
               tests/runtime/test_native_backdrop_source.py
               tests/input/test_native_recipe_pointer.py
