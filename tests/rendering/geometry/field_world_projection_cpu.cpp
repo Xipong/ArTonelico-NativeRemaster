@@ -1,10 +1,12 @@
 #include "at1_qmap_atlas.hpp"
 #include "at1_field_pointer.hpp"
 #include "at1_scene_lists.hpp"
+#include "at1_room_objects_source.hpp"
 #include <cassert>
 #include <cstdio>
 #include <fstream>
 namespace ps2 {
+std::uint64_t now(){return 0;}
 alignas(16) std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};
 bool floor_yield{};
 bool preempt(Cpu &) {return std::exchange(floor_yield,false);}

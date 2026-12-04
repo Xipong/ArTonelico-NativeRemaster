@@ -1,4 +1,5 @@
 #include "at1_visual_state.hpp"
+#include "visual_clock.hpp"
 #include <cassert>
 #include <cmath>
 #include <iostream>
@@ -67,6 +68,57 @@ int main() {
             close(sampled.source.camera.view[3][0],-double(time)*60/1e9);
         }
     }
+
+    // The real EE publisher queues before waiting for its natural paced edge.
+    // Display timestamps can therefore lie before the newest segment begins.
+    // One-tick delay still means constant velocity, including noninteger rates.
+    for(unsigned rate:{70,170}) {
+        constexpr std::int64_t second=1'000'000'000,origin=10*second,game_origin=second;
+        constexpr std::int64_t period=second/60,early=10'000'000;
+        host_presentation::VisualClock clock;
+        visual_state::ObjectOwner object_owner;
+        visual_state::ActorOwner actor_owner;
+        visual_state::CameraOwner camera_owner;
+        WorldDraw current;
+        std::int64_t next_tick=-3;
+        const auto publish=[&](std::int64_t tick) {
+            const auto time=tick*second/60;
+            const VisualTime game{1,game_origin+time};
+            current=object(game.time_ns);
+            const WorldActorPose actor{current.source.anchor,current.source.billboard,0x80808080};
+            current.visual=std::make_shared<const VisualWorldState>(VisualWorldState{
+                game,object_owner.publish(current,game),actor_owner.publish(actor,game),
+                camera_owner.publish(current.source.camera)});
+            clock.publish(1,game.time_ns,origin+time,period);
+        };
+        for(unsigned output=0;output<=2*rate;++output) {
+            const auto elapsed=std::int64_t(output)*second/rate;
+            while(next_tick*second/60<=elapsed+early)publish(next_tick++);
+            const auto sampled_time=clock.sample(host_presentation::VisualClock::Clock::time_point(
+                std::chrono::nanoseconds(origin+elapsed)));
+            const auto sampled=visual_state::evaluate(current,sampled_time.time_ns);
+            const auto expected=game_origin+elapsed-period;
+            close(sampled.model[3][0],double(expected)*120/second);
+            close(sampled.source.anchor[0],double(expected)*90/second);
+            close(sampled.source.camera.eye[0],double(expected)*60/second);
+        }
+        assert(next_tick==121); // output rate did not execute additional EE ticks
+    }
+
+    // Coalesce writes at one source time, keep prior immutable leases exact,
+    // and switch a discontinuity at its event instead of applying it early.
+    visual_state::ObjectOwner events;
+    auto key0=object(0),key1=object(16'666'666);
+    events.publish(key0,{1,0});
+    const auto old=events.publish(key1,{1,16'666'666});
+    key1.model[3][0]=4;
+    auto latest=events.publish(key1,{1,16'666'666});
+    auto inspected=key1;old->sample(inspected,8'333'333);close(inspected.model[3][0],1);
+    latest->sample(inspected,8'333'333);close(inspected.model[3][0],2);
+    key1.model[3][0]=1000;
+    latest=events.publish(key1,{1,33'333'333},true);
+    latest->sample(inspected,33'333'332);close(inspected.model[3][0],4);
+    latest->sample(inspected,33'333'333);close(inspected.model[3][0],1000);
 
     visual_state::ObjectOwner owner;
     auto a=object(0),b=object(16'666'666);

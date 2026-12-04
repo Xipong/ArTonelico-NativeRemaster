@@ -14,7 +14,9 @@
 #include <stdexcept>
 #include <vector>
 
+namespace { std::uint64_t motion_number(); }
 namespace ps2 {
+std::uint64_t now() {return ::motion_number()*(kEeClock/60);}
 int kernel_thread=1;
 namespace kernel { int current_thread() { return kernel_thread; } }
 alignas(16) std::uint8_t g_ram[kRamSize]{}, g_spr[kScratchpadSize]{};
@@ -232,7 +234,6 @@ unsigned bits(float value) { return std::bit_cast<unsigned>(value); }
 std::vector<std::uint8_t> initial;
 std::uint64_t frame{};
 std::uint64_t motion_frame{};
-std::uint64_t now() {return motion_frame*(kEeClock/60);}
 std::uint64_t motion_number() { return motion_frame; }
 
 void start_test_projection(const Cpu &c,bool authored=true) {
@@ -749,6 +750,7 @@ void verify_motion() {
     std::memcpy(g_ram+context+80,camera.view.data(),64);std::memcpy(g_ram+context+144,camera.projection.data(),64);
     std::memcpy(g_ram+context+336,camera.axes.data(),48);
     field_camera::current_epoch();field_camera::cameras[0]={context,1,camera};
+    field_camera::cameras[0].visual.publish(camera);
     std::memset(g_ram+sp+64,0xa5,128);
     const auto source_bytes=std::vector<std::uint8_t>(g_ram+sp+64,g_ram+sp+192);
     const auto scratch_bytes=std::vector<std::uint8_t>(g_spr,g_spr+kScratchpadSize);
