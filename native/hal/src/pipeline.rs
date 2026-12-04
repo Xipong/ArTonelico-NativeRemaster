@@ -69,6 +69,7 @@ pub(crate) struct PipelineLayout {
     pub device: Arc<Device>,
     pub raw: vk::PipelineLayout,
     pub groups: Vec<Arc<BindGroupLayout>>,
+    pub push_constant_bytes: u32,
 }
 pub(crate) struct BindGroup {
     pub device: Arc<Device>,
@@ -128,7 +129,7 @@ pub(crate) struct ComputePipeline {
     pub used_bindings: UsedBindings,
     pub used_groups: u64,
 }
-pub(crate) struct RenderPipeline {
+pub(crate) struct RenderProgram {
     pub device: Arc<Device>,
     pub raw: vk::Pipeline,
     pub layout: Arc<PipelineLayout>,
@@ -138,6 +139,62 @@ pub(crate) struct RenderPipeline {
     pub color_formats: Vec<vk::Format>,
     pub depth_format: Option<vk::Format>,
     pub sample_count: u32,
+}
+
+#[derive(Clone)]
+pub(crate) struct RasterState {
+    pub parameters: [u32; AT1_HAL_RASTER_PARAMETER_WORDS as usize],
+    pub depth_test: bool,
+    pub depth_write: bool,
+    pub depth_compare: vk::CompareOp,
+    pub blend_enable: Vec<vk::Bool32>,
+    pub blend_equations: Vec<vk::ColorBlendEquationEXT>,
+    pub write_masks: Vec<vk::ColorComponentFlags>,
+}
+impl RasterState {
+    fn new(
+        colors: &[vk::PipelineColorBlendAttachmentState],
+        depth: &vk::PipelineDepthStencilStateCreateInfo,
+    ) -> Self {
+        let mut parameters = [0; AT1_HAL_RASTER_PARAMETER_WORDS as usize];
+        parameters[16] = 4; // Generic authored vertex path; every material sets its own value.
+        Self {
+            parameters,
+            depth_test: depth.depth_test_enable != 0,
+            depth_write: depth.depth_write_enable != 0,
+            depth_compare: depth.depth_compare_op,
+            blend_enable: colors.iter().map(|c| c.blend_enable).collect(),
+            blend_equations: colors
+                .iter()
+                .map(|c| vk::ColorBlendEquationEXT {
+                    src_color_blend_factor: c.src_color_blend_factor,
+                    dst_color_blend_factor: c.dst_color_blend_factor,
+                    color_blend_op: c.color_blend_op,
+                    src_alpha_blend_factor: c.src_alpha_blend_factor,
+                    dst_alpha_blend_factor: c.dst_alpha_blend_factor,
+                    alpha_blend_op: c.alpha_blend_op,
+                })
+                .collect(),
+            write_masks: colors.iter().map(|c| c.color_write_mask).collect(),
+        }
+    }
+}
+pub(crate) struct RenderPipeline {
+    pub program: Arc<RenderProgram>,
+    pub raster: Option<RasterState>,
+}
+impl std::ops::Deref for RenderPipeline {
+    type Target = RenderProgram;
+    fn deref(&self) -> &RenderProgram {
+        &self.program
+    }
+}
+impl Drop for RenderProgram {
+    fn drop(&mut self) {
+        unsafe {
+            self.device.raw.destroy_pipeline(self.raw, None);
+        }
+    }
 }
 
 macro_rules! reference_api {
@@ -247,15 +304,13 @@ impl Drop for ComputePipeline {
 }
 impl Drop for RenderPipeline {
     fn drop(&mut self) {
-        unsafe {
-            self.device.raw.destroy_pipeline(self.raw, None);
-            self.device
-                .counters
-                .render_pipelines
-                .fetch_sub(1, Ordering::Relaxed);
-        }
+        self.device
+            .counters
+            .render_pipelines
+            .fetch_sub(1, Ordering::Relaxed);
     }
 }
+
 fn created<T, H>(device: &Device, result: Result<Arc<T>, String>) -> *mut H {
     match result {
         Ok(value) => arc_handle(value),
@@ -274,7 +329,7 @@ fn same_device(device: &Arc<Device>, other: &Arc<Device>) -> Result<(), String> 
 }
 fn naga_capabilities(device: &Device) -> naga::valid::Capabilities {
     use naga::valid::Capabilities as C;
-    let mut caps = C::SHADER_FLOAT16_IN_FLOAT32;
+    let mut caps = C::SHADER_FLOAT16_IN_FLOAT32 | C::IMMEDIATES;
     if device.vk_features.sample_rate_shading != 0 {
         caps |= C::MULTISAMPLED_SHADING;
     }
@@ -551,6 +606,7 @@ pub unsafe extern "C" fn at1HalDeviceCreateBindGroupLayout(
 unsafe fn make_layout(
     device: Arc<Device>,
     groups: Vec<Arc<BindGroupLayout>>,
+    push_constant_bytes: u32,
 ) -> Result<Arc<PipelineLayout>, String> {
     if groups.len() > device.limits.maxBindGroups.min(64) as usize {
         return Err("pipeline layout exceeds descriptor-set limit".into());
@@ -558,11 +614,25 @@ unsafe fn make_layout(
     for group in &groups {
         same_device(&device, &group.device)?;
     }
+    if push_constant_bytes % 4 != 0
+        || push_constant_bytes > device.adapter.properties.limits.max_push_constants_size
+    {
+        return Err("invalid native push constant range".into());
+    }
+    let ranges = [vk::PushConstantRange::default()
+        .stage_flags(vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT)
+        .size(push_constant_bytes)];
     let raw_groups: Vec<_> = groups.iter().map(|g| g.raw).collect();
     let raw = device
         .raw
         .create_pipeline_layout(
-            &vk::PipelineLayoutCreateInfo::default().set_layouts(&raw_groups),
+            &vk::PipelineLayoutCreateInfo::default()
+                .set_layouts(&raw_groups)
+                .push_constant_ranges(if push_constant_bytes == 0 {
+                    &[]
+                } else {
+                    &ranges
+                }),
             None,
         )
         .map_err(|e| format!("Vulkan pipeline layout: {e}"))?;
@@ -574,6 +644,7 @@ unsafe fn make_layout(
         device,
         raw,
         groups,
+        push_constant_bytes,
     }))
 }
 #[no_mangle]
@@ -601,7 +672,7 @@ pub unsafe extern "C" fn at1HalDeviceCreatePipelineLayout(
                     }
                 })
                 .collect::<Result<Vec<_>, _>>()?;
-            make_layout(device.clone(), groups)
+            make_layout(device.clone(), groups, desc.pushConstantBytes)
         })(),
     )
 }
@@ -1123,7 +1194,7 @@ unsafe fn pipeline_layout(
         .filter(|(_, g)| !g.entries.is_empty())
         .map(|(i, g)| (i, (0..g.entries.len()).collect()))
         .collect();
-    Ok((make_layout(device, groups)?, used))
+    Ok((make_layout(device, groups, 0)?, used))
 }
 
 pub(crate) fn compatible_layouts(a: &BindGroupLayout, b: &BindGroupLayout) -> bool {
@@ -1652,12 +1723,34 @@ pub unsafe extern "C" fn at1HalDeviceCreateRenderPipeline(
                     .depth_bias_slope_factor(depth.depthBiasSlopeScale)
                     .depth_bias_clamp(depth.depthBiasClamp);
             }
-            let dynamic_states = [
+            let mut dynamic_states = vec![
                 vk::DynamicState::VIEWPORT,
                 vk::DynamicState::SCISSOR,
                 vk::DynamicState::BLEND_CONSTANTS,
                 vk::DynamicState::STENCIL_REFERENCE,
             ];
+            let raster_state = if desc.nativeRaster != 0 {
+                if layout.push_constant_bytes != AT1_HAL_RASTER_PARAMETER_WORDS * 4 {
+                    return Err(
+                        "native raster program requires its 68-byte push constant layout".into(),
+                    );
+                }
+                dynamic_states.extend([
+                    vk::DynamicState::DEPTH_TEST_ENABLE,
+                    vk::DynamicState::DEPTH_WRITE_ENABLE,
+                    vk::DynamicState::DEPTH_COMPARE_OP,
+                ]);
+                if device.dynamic_color.is_some() {
+                    dynamic_states.extend([
+                        vk::DynamicState::COLOR_BLEND_ENABLE_EXT,
+                        vk::DynamicState::COLOR_BLEND_EQUATION_EXT,
+                        vk::DynamicState::COLOR_WRITE_MASK_EXT,
+                    ]);
+                }
+                Some(RasterState::new(&blend_attachments, &depth_state))
+            } else {
+                None
+            };
             let dynamic =
                 vk::PipelineDynamicStateCreateInfo::default().dynamic_states(&dynamic_states);
             // Lavapipe 25.0.7 and 26.1.6 clear independent_blend_enable when a
@@ -1726,17 +1819,65 @@ pub unsafe extern "C" fn at1HalDeviceCreateRenderPipeline(
                 .render_pipelines
                 .fetch_add(1, Ordering::Relaxed);
             Ok(Arc::new(RenderPipeline {
-                device: device.clone(),
-                raw,
-                layout,
-                used_vertex_slots,
-                color_formats,
-                depth_format,
-                sample_count,
-                used_groups: used_bindings
+                raster: raster_state,
+                program: Arc::new(RenderProgram {
+                    device: device.clone(),
+                    raw,
+                    layout,
+                    used_vertex_slots,
+                    color_formats,
+                    depth_format,
+                    sample_count,
+                    used_groups: used_bindings
+                        .iter()
+                        .fold(0, |mask, (index, _)| mask | 1 << index),
+                    used_bindings,
+                }),
+            }))
+        })(),
+    )
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn at1HalCreateRasterMaterial(
+    program: At1HalRenderPipeline,
+    descriptor: *const At1HalRasterMaterialState,
+) -> At1HalRenderPipeline {
+    let program = ref_handle::<RenderPipeline, _>(program);
+    created(
+        &program.device,
+        (|| {
+            let desc = descriptor.as_ref().ok_or("null raster material state")?;
+            let mut state = program
+                .raster
+                .clone()
+                .ok_or("material requires a native raster program")?;
+            if desc.colorCount != program.color_formats.len() {
+                return Err("material attachment signature differs from its program".into());
+            }
+            state.parameters = desc.parameters;
+            state.depth_test = desc.depthTestEnabled != 0;
+            state.depth_write = desc.depthWriteEnabled != 0;
+            state.depth_compare = convert::compare(desc.depthCompare);
+            if program.device.dynamic_color.is_some() {
+                let colors: Vec<_> = slice(desc.colors, desc.colorCount)
                     .iter()
-                    .fold(0, |mask, (index, _)| mask | 1 << index),
-                used_bindings,
+                    .map(convert::color_blend)
+                    .collect();
+                let color =
+                    RasterState::new(&colors, &vk::PipelineDepthStencilStateCreateInfo::default());
+                state.blend_enable = color.blend_enable;
+                state.blend_equations = color.blend_equations;
+                state.write_masks = color.write_masks;
+            }
+            program
+                .device
+                .counters
+                .render_pipelines
+                .fetch_add(1, Ordering::Relaxed);
+            Ok(Arc::new(RenderPipeline {
+                program: program.program.clone(),
+                raster: Some(state),
             }))
         })(),
     )

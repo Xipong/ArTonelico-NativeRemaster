@@ -737,12 +737,14 @@ typedef struct At1HalPipelineLayoutDescriptor {
     At1HalStringView label;
     size_t bindGroupLayoutCount;
     At1HalBindGroupLayout const * bindGroupLayouts;
+    uint32_t pushConstantBytes;
 } At1HalPipelineLayoutDescriptor;
 
 #define AT1_HAL_PIPELINE_LAYOUT_DESCRIPTOR_INIT AT1_HAL_MAKE_INIT_STRUCT(At1HalPipelineLayoutDescriptor, { \
     AT1_HAL_STRING_VIEW_INIT AT1_HAL_COMMA \
     0 AT1_HAL_COMMA \
     NULL AT1_HAL_COMMA \
+    0 AT1_HAL_COMMA \
 })
 
 typedef struct At1HalPrimitiveState {
@@ -1305,6 +1307,7 @@ typedef struct At1HalRenderPipelineDescriptor {
     At1HalDepthStencilState const * depthStencil;
     At1HalMultisampleState multisample;
     At1HalFragmentState const * fragment;
+    At1HalBool nativeRaster;
 } At1HalRenderPipelineDescriptor;
 
 #define AT1_HAL_RENDER_PIPELINE_DESCRIPTOR_INIT AT1_HAL_MAKE_INIT_STRUCT(At1HalRenderPipelineDescriptor, { \
@@ -1315,7 +1318,21 @@ typedef struct At1HalRenderPipelineDescriptor {
     NULL AT1_HAL_COMMA \
     AT1_HAL_MULTISAMPLE_STATE_INIT AT1_HAL_COMMA \
     NULL AT1_HAL_COMMA \
+    AT1_HAL_FALSE AT1_HAL_COMMA \
 })
+
+/* An immutable material value attached to an already compiled Vulkan program.
+ * Creation never invokes shader or pipeline compilation. */
+#define AT1_HAL_RASTER_PARAMETER_WORDS 17
+typedef struct At1HalRasterMaterialState {
+    uint32_t parameters[AT1_HAL_RASTER_PARAMETER_WORDS];
+    At1HalBool depthTestEnabled;
+    At1HalBool depthWriteEnabled;
+    At1HalCompareFunction depthCompare;
+    size_t colorCount;
+    At1HalColorTargetState const * colors;
+} At1HalRasterMaterialState;
+At1HalRenderPipeline at1HalCreateRasterMaterial(At1HalRenderPipeline program, At1HalRasterMaterialState const * state);
 
 typedef enum At1HalNativeSurfaceGetCurrentTextureStatus
 {
