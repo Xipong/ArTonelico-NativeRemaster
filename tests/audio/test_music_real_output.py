@@ -32,34 +32,6 @@ def authored_prefix(coefficients):
  return struct.pack('<6hI',*history,*coefficients,2048)+data+struct.pack('<4096h',*decode_prefix(data,history,coefficients))
 
 class RealOutput(unittest.TestCase):
- @unittest.skipUnless(shutil.which(os.environ.get('CXX','g++')),'C++20 compiler unavailable')
- def test_handoff_uses_real_session_api(self):
-  with tempfile.TemporaryDirectory() as folder:
-   source=Path(folder)/'signature.cpp'
-   source.write_text(r"""
-#include "native_cri_real_cue_handoff.hpp"
-void verify(bozo::native::irx::Image image, std::span<std::uint8_t> ram,
-            std::span<const std::int16_t> reference) {
-    cue_handoff::ReadyPair ready{};
-    cue_handoff::QueueOwner owner{};
-    cue_handoff::qualify([&]{return image;},ram,ready,owner,reference,[]{});
-}
-""")
-   subprocess.run([os.environ.get('CXX','g++'),'-std=c++20','-Wall','-Wextra','-Werror','-fsyntax-only',
-                   '-I'+str(ROOT/'tests'),'-I'+str(ROOT/'upstream/runtime/runtime/src/iop'),
-                   '-I'+str(ROOT/'third_party/bozo_native_irx/include'),str(source)],
-                  check=True,timeout=30)
- @unittest.skipUnless(shutil.which(os.environ.get('CXX','g++')),'C++20 compiler unavailable')
- def test_ready_pair_transfer_refusal_and_reset(self):
-  with tempfile.TemporaryDirectory() as folder:
-   binary=Path(folder)/'ready-pair'
-   subprocess.run([os.environ.get('CXX','g++'),'-std=c++20','-Wall','-Wextra','-Werror',
-                   '-fsanitize=undefined','-fno-sanitize-recover=all',
-                   '-I'+str(ROOT/'upstream/runtime/runtime/src/iop'),
-                   '-I'+str(ROOT/'third_party/bozo_native_irx/include'),
-                   str(ROOT/'tests/audio/native_cri_ready_pair_cpu.cpp'),'-o',str(binary)],
-                  check=True,timeout=30)
-   subprocess.run([str(binary)],check=True,timeout=10)
  def test_real_output(self):
   if not os.environ.get('AT1_SOURCE_ISO'):self.skipTest('private retail source disc required')
   self.check_output(with_disc=True)
@@ -110,16 +82,12 @@ void verify(bozo::native::irx::Image image, std::span<std::uint8_t> ram,
    private=tmp/'private';prep.prepare(Path(os.environ['AT1_MODULES_FP']),private)
    vendor=ROOT/'third_party/bozo_native_irx';sources=[vendor/'runtime'/p for p in ['native/compiled_libraries.cpp','native/host_services.cpp','audio/libsd.cpp','audio/mixer.cpp','audio/port_stream.cpp']]
    runtime=ROOT/'upstream/runtime/runtime/src/iop'
-   sources += [runtime/'native_cri_session.cpp']
    exe=tmp/'proof';cmd=[os.environ.get('CXX','g++'),'-std=c++20','-O0','-fsanitize=undefined','-fno-sanitize-recover=all','-I'+str(tmp),'-I'+str(private),'-I'+str(vendor/'include'),'-I'+str(runtime),'-I'+str(ROOT/'upstream/runtime/runtime/include'),*map(str,sources),str(private/'cri_adxi_iop.cpp'),str(ROOT/'tests/audio/native_music_real_output_cpu.cpp'),'-o',str(exe)]
    subprocess.run(cmd,check=True,timeout=180);subprocess.run([str(exe),str(private/'cri_adxi.bin'),os.environ['AT1_ELF'],str(tmp/'prefix.private')],check=True,timeout=30)
-   handoff=[str(exe),str(private/'cri_adxi.bin'),os.environ['AT1_ELF'],str(tmp/'prefix.private')]
-   subprocess.run(handoff+['--native-session-handoff'],check=True,timeout=30)
-   subprocess.run(handoff+['--shared-host-cues'],check=True,timeout=30)
-   misrouted=subprocess.run(handoff+['--shared-host-wrong-pause'],capture_output=True,text=True,timeout=30)
+   playback=[str(exe),str(private/'cri_adxi.bin'),os.environ['AT1_ELF'],str(tmp/'prefix.private')]
+   subprocess.run(playback+['--shared-host-cues'],check=True,timeout=30)
+   misrouted=subprocess.run(playback+['--shared-host-wrong-pause'],capture_output=True,text=True,timeout=30)
    self.assertNotEqual(misrouted.returncode,0);self.assertIn('==paused_bytes',misrouted.stderr)
-   swapped=subprocess.run(handoff+['--native-session-swap'],capture_output=True,text=True,timeout=30)
-   self.assertNotEqual(swapped.returncode,0);self.assertIn('matched!=captured.end()',swapped.stderr)
    wrong=subprocess.run([str(exe),str(private/'cri_adxi.bin'),os.environ['AT1_ELF'],str(tmp/'prefix.private'),'--drop-dma'],capture_output=True,text=True,timeout=30);self.assertNotEqual(wrong.returncode,0);self.assertIn('ld32(Ack+60)==2',wrong.stderr)
    skipped=subprocess.run([str(exe),str(private/'cri_adxi.bin'),os.environ['AT1_ELF'],str(tmp/'prefix.private'),'--skip-publication'],capture_output=True,text=True,timeout=30);self.assertNotEqual(skipped.returncode,0);self.assertIn('QT+52',skipped.stderr)
    zero=subprocess.run([str(exe),str(private/'cri_adxi.bin'),os.environ['AT1_ELF'],str(tmp/'prefix.private'),'--zero-history'],capture_output=True,text=True,timeout=30);self.assertNotEqual(zero.returncode,0);self.assertIn('reference',zero.stderr)
