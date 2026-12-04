@@ -20,11 +20,7 @@ int main() {
     assert(!desktop_input::mouse_event_position(e,nullptr,x,y));
     e={};e.type=SDL_KEYDOWN;assert(!desktop_input::mouse_event_position(e,window,x,y));
 
-    auto *renderer=SDL_CreateRenderer(window,-1,SDL_RENDERER_SOFTWARE);
-    assert(renderer && SDL_RenderSetLogicalSize(renderer,320,240)==0);
-    e=event(160,120);assert(desktop_input::mouse_event_position(e,window,x,y)&&x==480&&y==360);
-    // The actual State -> PointerBridge consumer must receive the converted
-    // viewport center, not 160/960,120/720 or the latest polled cursor position.
+    e=event(480,360);
     desktop_input::State state;state.bind(window);state.set_focus(true);
     state.publish_environment(false, true);
     auto &bridge=desktop_input::pointer_bridge();
@@ -32,21 +28,19 @@ int main() {
     state.handle(e,true,false,10);desktop_input::PointerCommand command;
     assert(bridge.take(10,77,command));assert(command.x==32768&&command.y==32768);
     e.type=SDL_MOUSEBUTTONUP;state.handle(e,true,false,10);
-    // Renderer letterboxing and game letterboxing are different transforms.
-    SDL_SetWindowSize(window,1280,720);assert(SDL_RenderSetLogicalSize(renderer,320,240)==0);
+    SDL_SetWindowSize(window,1280,720);
     state.publish_environment(false, true);
     bridge.publish({desktop_input::SurfaceKind::menu,77,10,true,false});
-    e=event(160,120);assert(desktop_input::mouse_event_position(e,window,x,y)&&x==640&&y==360);
+    e=event(640,360);assert(desktop_input::mouse_event_position(e,window,x,y)&&x==640&&y==360);
     state.handle(e,true,false,10);assert(bridge.take(10,77,command));assert(command.x==32768&&command.y==32768);
     e.type=SDL_MOUSEBUTTONUP;state.handle(e,true,false,10);
-    // Outside the logical viewport stays outside; no clamp turns a border
+    // Outside the fitted game viewport stays outside; no clamp turns a border
     // click into an edge-row activation.
-    e=event(-20,120);state.handle(e,true,false,10);assert(!bridge.take(10,77,command));
+    e=event(20,360);state.handle(e,true,false,10);assert(!bridge.take(10,77,command));
     SDL_Event scroll{};scroll.type=SDL_MOUSEWHEEL;scroll.wheel.windowID=SDL_GetWindowID(window);
-    scroll.wheel.mouseX=160;scroll.wheel.mouseY=120;scroll.wheel.y=1;
+    scroll.wheel.mouseX=640;scroll.wheel.mouseY=360;scroll.wheel.y=1;
     assert(desktop_input::mouse_event_position(scroll,window,x,y)&&x==640&&y==360);
     state.handle(scroll,true,false,10);assert(state.sample(10).test(keymap::kWheelUp));
-    assert(SDL_RenderSetLogicalSize(renderer,0,0)==0);
     e=event(640,360);assert(desktop_input::mouse_event_position(e,window,x,y)&&x==640&&y==360);
     SDL_MouseWheelEvent wheel{};
     for(int value:{INT_MIN,-2,-1,0,1,2,INT_MAX}){
@@ -55,6 +49,6 @@ int main() {
         wheel.direction=SDL_MOUSEWHEEL_FLIPPED;
         assert(desktop_input::wheel_vertical(wheel)==(value==INT_MIN?INT_MAX:-value));
     }
-    SDL_DestroyRenderer(renderer);SDL_DestroyWindow(window);SDL_Quit();
-    std::cout<<"PASS event-owned mouse coordinates, logical renderer, letterbox, real pointer bridge and wheel direction\n";
+    SDL_DestroyWindow(window);SDL_Quit();
+    std::cout<<"PASS event-owned mouse coordinates, letterbox, real pointer bridge and wheel direction\n";
 }

@@ -772,13 +772,11 @@ void push_stick(int dx, int dy, std::uint8_t &x, std::uint8_t &y) {
 // the keyboard and the mouse as the first controller
 void read_keyboard(std::uint16_t &pressed, std::uint8_t &lx, std::uint8_t &ly, std::uint8_t &rx, std::uint8_t &ry) {
     if(g_controls_capture>=0)return;
-    const auto state = g_desktop.sample(ps2::frames_run());
-    const auto any = [&](int action) {
-        return desktop_input::action_down(g_keys, state, action);
-    };
+    const auto actions = desktop_input::resolve_actions(g_keys, g_desktop.sample(ps2::frames_run()));
+    const auto any = [&](int action) { return actions.down.test(action); };
     const bool native_menu=desktop_input::keyboard_navigation().active(ps2::frames_run(),desktop_input::pointer_bridge().environment());
     g_input_dispatcher.set_menu_navigation(g_keys,native_menu,SDL_GetTicks());
-    pressed |= native_menu ? at1_host_input::menu_keyboard_buttons(g_keys,state) : desktop_input::buttons(g_keys, state);
+    pressed |= native_menu ? at1_host_input::menu_keyboard_buttons(actions) : desktop_input::project_source_pad(actions);
     // two opposite keys together cancel each other
     const int ldx = (any(keymap::LeftRight) ? 1 : 0) - (any(keymap::LeftLeft) ? 1 : 0);
     const int ldy = (any(keymap::LeftDown) ? 1 : 0) - (any(keymap::LeftUp) ? 1 : 0);
@@ -2151,15 +2149,12 @@ void poll() {
             drain_native_actions();
             continue;
         }
-        // Sampling also retires stale pointer pulses; only the old prompt
-        // observer's use of the returned snapshot is obsolete.
-        (void)g_desktop.sample(ps2::frames_run());
+        g_desktop.validate_pointer_pulses(ps2::frames_run());
         g_desktop.handle(e, !g_menu.is_open() && !g_port_gate[0].blocked(), ps2::g_options.widescreen, ps2::frames_run());
         const auto pad_id = g_pads[0] ? SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(g_pads[0])) : -1;
         const auto pad_family = g_pads[0] ? at1_host_input::family(SDL_GameControllerGetType(g_pads[0]),
             SDL_GetHintBoolean(SDL_HINT_GAMECONTROLLER_USE_BUTTON_LABELS, SDL_TRUE)) : ps2::at1_input_prompts::Device::unknown_pad;
         if(e.type==SDL_CONTROLLERAXISMOTION) {
-            (void)g_desktop.sample(ps2::frames_run());
             g_input_activity.motion(e, pad_id, pad_family,
                 !g_menu.is_open() && !g_port_gate[0].blocked() && !g_connection_gate[0].blocked() && (g_desktop.focused() || (!g_script.empty() && !desktop_input::desktop_event(e))));
         }
