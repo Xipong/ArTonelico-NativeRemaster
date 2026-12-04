@@ -8,7 +8,7 @@ void verify_surface_recovery(const ps2::renderer::gpu::DisplaySource &src,
     namespace ui=at1::window_ui;
     check(failure==At1HalStatus_Outdated || failure==At1HalStatus_SurfaceLost,
           "fixture requires a recoverable native present status");
-    check(mode==post::mode(),"fixture submission mode mismatch");
+    check(bool(mode)==post::enabled(),"fixture submission mode mismatch");
     fake::surface_owner=std::this_thread::get_id();
     fake::time_ns=0;
     hp::set_interpolation_hz(0);

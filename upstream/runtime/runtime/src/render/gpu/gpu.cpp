@@ -870,12 +870,12 @@ using native_storage::Words;
 
 static constexpr const char *g_shader_backend = "vulkan";
 
-// The submit thread can stage source data, finish the encoder, submit, and
-// present while the render owner begins the next frame. The handoff carries
-// the GPU arena, parameter records, and the surface texture to present.
+// Source uploads are staged before recording. The submit owner finishes the
+// command list, submits and presents while the render owner begins the next
+// frame. The handoff carries the command list and its exact surface receipt.
 // Exactness: the queue sees the same operations in the same order. Only one hand-over is in flight, and every other queue or surface
 // operation (a buffer write, a read-back, the next acquire, a resize) waits for it first (drain()), so nothing can slip in between.
-// PS2_GPU_SUBMIT_THREAD=1 turns it on (see platform defaults in mode()).
+// PS2_GPU_SUBMIT_THREAD=1 turns it on (see platform defaults in enabled()).
 // Diagnostics that time the owning thread still use synchronous submission.
 namespace post {
 struct Job {
@@ -893,12 +893,6 @@ struct Job {
     desktop_input::GeometryReceipt pointer_geometry;
     void (*render_wake)(){}; // captured before handing off this job
 
-    At1HalBuffer data = nullptr, params = nullptr;
-    bool writes = false;  // writes: the job writes the arena and parameter records first
-    bool blit = false;                     // and before them present()'s picture parameters
-    std::uint32_t blit_words[8] = {};
-    Arena arena;
-    std::vector<std::array<std::uint32_t, kParamStride / 4>> records;
 };
 struct State {
     // Single render producer and submit worker own one handoff at a time.
@@ -916,25 +910,22 @@ std::uint32_t g_blit[8] = {};             // present()'s picture parameters for 
 bool g_blit_pending = false;
 std::uint32_t g_blit_written[8] = {};
 bool g_blit_valid = false;
-// 0 inline, 1 queue writes and submission on the worker, 2 only finish/submit/present.
-// Linux keeps queue work on its submission owner. Windows records and
-// submits inline by default; diagnostics may choose any of the three modes.
-int mode() {
-    static const int m = [] {
+// One worker policy: finish, submit and present an already prepared command list.
+bool enabled() {
+    static const bool enabled = [] {
         const char *v = std::getenv("PS2_GPU_SUBMIT_THREAD");
-        if (std::getenv("PS2_PRESENT_LOG")) return 0;
+        if (std::getenv("PS2_PRESENT_LOG")) return false;
 #ifdef __linux__
-        const int def = 1;
+        constexpr bool default_enabled = true;
 #else
-        const int def = 0;
+        constexpr bool default_enabled = false;
 #endif
-        const int r = v ? std::atoi(v) : def;
-        if (r != 0 && !v) std::fprintf(stderr, "[gpu] submit thread mode=%d by default (PS2_GPU_SUBMIT_THREAD=0 turns it off)\n", r);
-        return r;
+        const bool selected = v ? std::strcmp(v,"0")!=0 : default_enabled;
+        if (selected && !v) std::fprintf(stderr, "[gpu] submit worker enabled (PS2_GPU_SUBMIT_THREAD=0 turns it off)\n");
+        return selected;
     }();
-    return m;
+    return enabled;
 }
-bool enabled() { return mode() != 0; }
 }  // namespace post
 
 struct SpriteImageMaterial {
@@ -1424,17 +1415,16 @@ void poll_finished_present() {
 
 namespace post {
 
-// Both submit owners serialize through drain(). Reuse only the exact uniform
-// already queued for this buffer; compute-only submissions never consume it.
-void write_picture_uniform(const std::uint32_t (&words)[8], bool worker) {
+// The render owner publishes picture parameters before recording the reader.
+// Reuse the exact queued uniform; compute-only submissions never consume it.
+void write_picture_uniform(const std::uint32_t (&words)[8]) {
     if (g_blit_valid && std::memcmp(g_blit_written, words, sizeof words) == 0) return;
-    if (worker) at1HalQueueWriteBuffer(g_queue, g_blit_params, 0, words, sizeof words);
-    else wt::write(g_queue, g_blit_params, 0, words, sizeof words);
+    wt::write(g_queue, g_blit_params, 0, words, sizeof words);
     std::memcpy(g_blit_written, words, sizeof words);
     g_blit_valid = true;
 }
 
-// Ordered uploads, encoder finish and submit, optional timestamp map, and
+// Encoder finish and submit, optional timestamp map, and
 // present/release. Deliver opportunistic GPU receipts before CPU handoff;
 // for a surface job they are not a dependency of the actual present.
 void run(Job &j) {
@@ -1442,12 +1432,6 @@ void run(Job &j) {
     require_live_device();
     const auto from = wt::g_on ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
 
-    if (j.blit) write_picture_uniform(j.blit_words, true);
-    j.blit = false;
-    if (j.writes) {
-        if(!j.arena.empty())at1HalQueueWriteBuffer(g_queue,j.data,0,j.arena.data(),j.arena.size()*4);
-        at1HalQueueWriteBuffer(g_queue, j.params, 0, j.records.data(), j.records.size() * kParamStride);
-    }
 
     const auto frontier_begin = j.frontier_frame ? tail_trace::Clock::now() : tail_trace::Clock::time_point{};
     At1HalCommandBuffer cmd;
@@ -1493,8 +1477,6 @@ void run(Job &j) {
     j.enc = nullptr;
     j.view = nullptr;
     j.texture = nullptr;
-    j.arena.clear();
-    j.records.clear();
     if (j.frontier_frame) {
         const auto ns=[](auto d) { return static_cast<long long>(std::chrono::duration_cast<std::chrono::nanoseconds>(d).count()); };
         std::fprintf(stderr,"[at1-gpu-frontier-post] frame=%llu serial=%llu begin=%lld end=%lld finish_ns=%lld queue_ns=%lld\n",
@@ -2121,7 +2103,7 @@ void fill_post_picture(post::Job &j, At1HalTextureView view, std::uint64_t frame
 
 void write_blit() {
     if (!post::g_blit_pending) return;
-    post::write_picture_uniform(post::g_blit, false);
+    post::write_picture_uniform(post::g_blit);
     post::g_blit_pending = false;
 }
 
@@ -2137,8 +2119,7 @@ void submit_retained_picture(At1HalTextureView view,std::uint64_t frame,const Re
     // This job writes the swapchain/UI and optionally the host capture.
     // Presenting retains the source surface and its readback leases.
     const bool async = can_post() && !hw::scene_pending();
-    const bool post_blit = async && post::mode() == 1;
-    if (!post_blit) write_blit();
+    write_blit();
     At1HalEncoder enc;
     {
         wt::Scope s(wt::kEncoder);
@@ -2156,9 +2137,6 @@ void submit_retained_picture(At1HalTextureView view,std::uint64_t frame,const Re
         j.trace_route = "retained-post";
         j.trace_frame = picture.frame;
         j.trace_commands = 0;
-        j.writes = false;
-        j.blit = post_blit && post::g_blit_pending;
-        if (j.blit) std::memcpy(j.blit_words, post::g_blit, sizeof post::g_blit), post::g_blit_pending = false;
         fill_post_picture(j, view, frame);
         if (&picture!=&g_picture) {
             j.source_viewport_matches=picture.source_viewport_matches;
@@ -2304,21 +2282,17 @@ void submit(At1HalTextureView present_view, std::uint64_t present_frame) {
         ++g_hitch_now.submits;
 
     }
-    // the submit thread takes the writes, finish, submit and present (post above); a present only with its surface texture (present())
+    // The worker receives only prepared commands and their acquired surface.
     const bool async = can_post() && (!present_view || post::g_present_texture);
 
     post::g_presented_async = false;
-    const bool post_writes = async && post::mode() == 1;
-    const bool post_blit = post::g_blit_pending && post_writes && present_view;
     std::optional<EncodeFrontierTrace> frontier;
     const auto source = tail_trace::source_frame;
     if (EncodeFrontierTrace::admit(source)) frontier.emplace(source,g_serial);
     auto *const trace = frontier ? &*frontier : nullptr;
-    if (!post_blit) write_blit();  // first, as present() did before
-    if (!post_writes) {
-        upload_data();
-        wt::write(g_queue, g_params, 0, g_param_records.data(), g_param_records.size() * kParamStride);
-    }
+    write_blit();
+    upload_data();
+    wt::write(g_queue, g_params, 0, g_param_records.data(), g_param_records.size() * kParamStride);
     if (wt::g_on) ++wt::g_submits;
     At1HalEncoder enc;
     {
@@ -2355,7 +2329,7 @@ void submit(At1HalTextureView present_view, std::uint64_t present_frame) {
         tail_trace::event("host-encode",trace_frame,g_commands.size(),card_work,tail_encode_from,end);
     }
     if (async) {
-        // All native passes have ended. Their encoder owns the WGPU refs;
+        // All native passes have ended. Their command list owns the GPU resources;
         // clear only the recording owner's book-keeping and user refs here.
         // The next submit drains this job before writing shared GPU buffers.
         if (card_work) hw::scene_submitted();
@@ -2368,19 +2342,7 @@ void submit(At1HalTextureView present_view, std::uint64_t present_frame) {
         j.frontier_serial = trace ? trace->serial : 0;
         j.motion_seal=motion_seal;
 
-        j.data = g_data;
-        j.params = g_params;
         fill_post_picture(j, present_view, present_frame);
-        j.writes = post_writes;
-        j.blit = post_blit;
-        if (post_blit) std::memcpy(j.blit_words, post::g_blit, sizeof post::g_blit), post::g_blit_pending = false;
-        if (post_writes) {
-        if (wt::g_on) wt::g_bytes += g_arena.size() * 4 +
-            g_param_records.size() * kParamStride;
-        // the frame's words go with the job and the drawing thread goes on with the job's emptied ones from last time
-        std::swap(j.arena, g_arena);
-        std::swap(j.records, g_param_records);
-        }
         post::go();
         post::g_presented_async = present_view != nullptr;
     } else {
@@ -2399,7 +2361,7 @@ void submit(At1HalTextureView present_view, std::uint64_t present_frame) {
 
     }
     {
-        wt::Scope s(wt::kSubmit);  // the releases belong to the submit's cost (wgpu frees the recorded commands here)
+        wt::Scope s(wt::kSubmit);  // caller handles retire here; GPU resources remain owned by the submission
         at1HalCommandBufferRelease(cmd);
         at1HalEncoderRelease(enc);
     }
@@ -5492,7 +5454,7 @@ PictureAdmission present_motion(const ScheduledMotionSlot &requested) {
     const bool show_middle=middle && middle_due;
     const auto &last=motion::last_interior;
     const bool use_last=last.binding() && motion_window_aperture(left,last.picture,at1::window_ui::display());
-    post::write_picture_uniform(left.blit,false);
+    post::write_picture_uniform(left.blit);
     const auto enc=at1HalBeginEncoding(g_device,nullptr);
     WindowReceipts receipts{};
     const bool fresh=encode_motion_picture(enc,view,left,right,motion::left.binding(),interior,middle,

@@ -445,7 +445,7 @@ int main(int argc, char **argv) {
         if (argc > 1) {
             if (std::string_view(argv[1])=="surface-outdated" || std::string_view(argv[1])=="surface-lost") {
                 verify_surface_recovery(src,std::string_view(argv[1])=="surface-lost" ?
-                    At1HalStatus_SurfaceLost : At1HalStatus_Outdated,post::mode());
+                    At1HalStatus_SurfaceLost : At1HalStatus_Outdated,int(post::enabled()));
                 return 0;
             }
             if (std::string_view(argv[1]) == "submission-index") {
@@ -487,7 +487,7 @@ int main(int argc, char **argv) {
 
                 g_present_mode=At1HalPresentMode_Fifo;
                 g_surface_target.kind=SurfaceTarget::Win32;
-                check(post::mode()==0,"fixture must exercise the independent acquire owner");
+                check(!post::enabled(),"fixture must exercise the independent acquire owner");
                 set_scheduled_presentation(true,+[] { ++wakes; });
                 set_scheduled_surface_visible(true);
                 host_presentation::boundary.configure(older ? 60 : 0);
@@ -586,7 +586,7 @@ int main(int argc, char **argv) {
             if (std::string_view(argv[1]) == "canonical-worker-turn") {
                 constexpr std::uint64_t frame = 140;
                 auto &edge = host_presentation::source_edge;
-                check(post::mode() == 2, "canonical worker turn needs Vulkan submit mode");
+                check(post::enabled(), "canonical worker turn needs Vulkan submit mode");
                 set_scheduled_presentation(true);
                 set_scheduled_surface_visible(true);
                 host_presentation::boundary.configure(0);
@@ -641,7 +641,7 @@ int main(int argc, char **argv) {
             const bool clocked_source=std::string_view(argv[1])=="clocked-source";
             if (clocked_source || std::string_view(argv[1])=="motion-no-candidate") {
                 constexpr std::uint64_t frame=41;
-                check(post::mode()==2,"expected finish/submit/present worker");
+                check(post::enabled(),"expected finish/submit/present worker");
 
                 set_scheduled_presentation(true);
                 set_scheduled_surface_visible(true);
@@ -1257,7 +1257,7 @@ int main(int argc, char **argv) {
             check(fake::submitted_commands.size()==before+turns,"lost or repeated GPU command");
         }
         check(fake::texture_releases >= fake::view_releases, "surface texture ownership mismatch");
-        std::printf("GPU presentation acknowledgement CPU: PASS (mode=%d; %d assertions; %zu acks)\n", post::mode(), fake::checks.load(std::memory_order_relaxed), expected);
+        std::printf("GPU presentation acknowledgement CPU: PASS (mode=%d; %d assertions; %zu acks)\n", int(post::enabled()), fake::checks.load(std::memory_order_relaxed), expected);
         return 0;
     } catch (const std::exception &e) {
         std::fprintf(stderr, "GPU presentation acknowledgement CPU: FAIL: %s\n", e.what());

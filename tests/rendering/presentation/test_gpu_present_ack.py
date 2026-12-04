@@ -25,7 +25,7 @@ RUNTIME_MOTION_CASES = (
     'hz120', 'hz144', 'hz165', 'hz200', 'hz240', 'hz360', 'hz360-phase-offset',
 )
 OLDER_SOURCE_CASES = ('older-acquire-failure', 'older-superseded', 'older-cap', 'older-successor-gate')
-RETAINED_VISIBILITY_ROUTES = (0, 1, 2)
+RETAINED_VISIBILITY_ROUTES = (0, 1)
 
 
 def scope(source: str, marker: str) -> str:
@@ -53,8 +53,7 @@ def presentation_scopes(source: str) -> str:
     const bool async = post::enabled() && (!present_view || post::g_present_texture);
     const bool card_work = false;
     post::g_presented_async = false;
-    const bool post_writes = post::mode() == 1;
-    const bool post_blit = post::g_blit_pending && post_writes && present_view;
+    write_blit();
     // Controlled raster boundary; real immutable picture selection and receipt
     // handover/completion remain below. No test treats submit as presentation.
     const auto motion_seal = std::exchange(motion::request,0);
@@ -192,8 +191,8 @@ class GPUPresentAcknowledgementCPU(unittest.TestCase):
     def run_case(self, binary, mode, *args):
         return run_presentation_case(binary, mode, *args)
 
-    def test_sync_and_both_async_write_modes(self):
-        for mode in (0, 1, 2):
+    def test_inline_and_submission_worker(self):
+        for mode in (0, 1):
             with self.subTest(submit_thread=mode):
                 proc = self.run_case(self.binary, mode)
                 self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
@@ -201,7 +200,7 @@ class GPUPresentAcknowledgementCPU(unittest.TestCase):
                 print(proc.stdout.strip())
 
     def test_late_sources_keep_their_deadline_on_real_host_and_submit_owners(self):
-        for mode in (0, 1, 2):
+        for mode in (0, 1):
             with self.subTest(submit_thread=mode):
                 proc = self.run_case(self.binary, mode, 'slow-motion')
                 self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
@@ -210,7 +209,7 @@ class GPUPresentAcknowledgementCPU(unittest.TestCase):
                 self.assertIn('nominal motion: exact original precedes an eligible next source PASS', proc.stdout)
 
     def test_older_original_leaves_the_successor_its_own_turn(self):
-        for mode in (0, 1, 2):
+        for mode in (0, 1):
             for scenario in OLDER_SOURCE_CASES:
                 with self.subTest(submit_thread=mode, scenario=scenario):
                     proc = self.run_case(self.binary, mode, 'slow-motion', scenario)
@@ -218,7 +217,7 @@ class GPUPresentAcknowledgementCPU(unittest.TestCase):
                     self.assertIn(f"overlapping seals: {scenario} cannot take successor's turn PASS", proc.stdout)
 
     def test_due_canonical_worker_turn_preserves_the_exact_source(self):
-        proc = self.run_case(self.binary, 2, 'canonical-worker-turn')
+        proc = self.run_case(self.binary, 1, 'canonical-worker-turn')
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertIn('canonical worker turn: completed handoff and exact source ACK PASS', proc.stdout)
 
@@ -257,7 +256,7 @@ class GPUPresentAcknowledgementCPU(unittest.TestCase):
                 os.environ.pop('PS2_GPU_WGPU_TIME', None)
                 if enabled:
                     os.environ['PS2_GPU_WGPU_TIME'] = '300'
-                proc = self.run_case(self.binary, 2, 'canonical-worker-turn')
+                proc = self.run_case(self.binary, 1, 'canonical-worker-turn')
                 self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
                 pattern = r'worker jobs=[1-9][0-9]*\b' if enabled else r'worker jobs=0\b'
                 self.assertRegex(proc.stdout, pattern)
@@ -273,14 +272,14 @@ class GPUPresentAcknowledgementCPU(unittest.TestCase):
         self.assertIn(f'kind=oldest-fence-index frame=101 a={fence} b={epoch} ', proc.stderr)
 
     def test_clocked_originals_keep_their_deadlines_and_fifo(self):
-        for mode in (0, 1, 2):
+        for mode in (0, 1):
             with self.subTest(submit_thread=mode):
                 proc = self.run_case(self.binary, mode, 'clocked-originals')
                 self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
                 self.assertIn('immutable FIFO, exact deadlines and retirement PASS', proc.stdout)
 
     def test_held_transport_keeps_exact_hud_and_stages_future_pair(self):
-        for mode in (0, 1, 2):
+        for mode in (0, 1):
             with self.subTest(submit_thread=mode):
                 proc = self.run_case(self.binary, mode, 'held-transport')
                 self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
@@ -291,7 +290,7 @@ class GPUPresentAcknowledgementCPU(unittest.TestCase):
 
     def test_source_ledger_distinguishes_composite_and_retained_success(self):
         with patch.dict(os.environ, {'AT1_HELD_SOURCE_LEDGER':'2001:2003'}):
-            proc = self.run_case(self.binary, 2, 'held-transport')
+            proc = self.run_case(self.binary, 1, 'held-transport')
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertIn('[source-ledger] frame=2002 phase=retire-held-composite related=2003', proc.stderr)
         self.assertNotIn('[source-ledger] frame=2002 phase=ack-shown', proc.stderr)
@@ -302,21 +301,21 @@ class GPUPresentAcknowledgementCPU(unittest.TestCase):
         self.assertRegex(proc.stderr, r'\[source-ledger-end\] records=[1-9][0-9]* omitted=0')
 
     def test_motion_without_typed_author_preserves_source_ack_and_deadline(self):
-        for mode in (0, 2):
+        for mode in (0, 1):
             with self.subTest(submit_thread=mode):
                 proc = self.run_case(self.binary, mode, 'uncaptured-source')
                 self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
                 self.assertIn('uncaptured world source: three paced original ACKs PASS', proc.stdout)
         for scenario in ('motion-no-candidate', 'clocked-source'):
             with self.subTest(scenario=scenario):
-                proc = self.run_case(self.binary, 2, scenario)
+                proc = self.run_case(self.binary, 1, scenario)
                 self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
                 self.assertIn('source without motion candidate: exact original ACK PASS', proc.stdout)
                 if scenario == 'clocked-source':
                     self.assertIn('source lock: exact native source deadline PASS', proc.stdout)
 
     def test_expired_vulkan_drawable_follows_original_admission_at_depth_two(self):
-        for mode in (0, 1, 2):
+        for mode in (0, 1):
             for scenario in ('acquire-cross-source', 'acquire-cross-capped', 'acquire-expiry'):
                 with self.subTest(submit_thread=mode, scenario=scenario):
                     proc = run_presentation_case(self.binary, mode, 'runtime-motion', scenario, depth=2)
@@ -324,7 +323,7 @@ class GPUPresentAcknowledgementCPU(unittest.TestCase):
                     self.assertIn(f'native runtime motion {scenario}: PASS', proc.stdout)
 
     def test_depth_four_preserves_motion_fences_and_source_acks(self):
-        for mode in (0, 1, 2):
+        for mode in (0, 1):
             for scenario in ('source-fence', 'draw-fence', 'completion-poll', 'reset', 'acquire-failure',
                              'acquire-resize'):
                 with self.subTest(submit_thread=mode, scenario=scenario):
@@ -346,7 +345,7 @@ class GPUPresentAcknowledgementCPU(unittest.TestCase):
                     self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
 
     def test_source_retention_handles_duplicate_skipped_and_rewound_frames(self):
-        for mode in (0, 1, 2):
+        for mode in (0, 1):
             with self.subTest(submit_thread=mode):
                 proc = self.run_case(self.binary, mode, 'source-history')
                 self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
@@ -356,15 +355,15 @@ class GPUPresentAcknowledgementCPU(unittest.TestCase):
     def test_multiple_confirmed_holds_preserve_each_source_receipt_at_supported_rates(self):
         for hz in (120, 144, 165, 200, 240, 360):
             with self.subTest(hz=hz):
-                proc = self.run_case(self.binary, 2, 'held-chain', str(hz), '0')
+                proc = self.run_case(self.binary, 1, 'held-chain', str(hz), '0')
                 self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
                 self.assertIn('ordered HUDs, exact B and bounded horizon PASS', proc.stdout)
-        proc = self.run_case(self.binary, 2, 'held-chain', '360', '1')
+        proc = self.run_case(self.binary, 1, 'held-chain', '360', '1')
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
 
 
     def test_recoverable_native_present_retires_source_and_preserves_owned_surface(self):
-        for mode in (0, 1, 2):
+        for mode in (0, 1):
             for where in ('surface-outdated', 'surface-lost'):
                 with self.subTest(submit_thread=mode, status=where):
                     proc = self.run_case(self.binary, mode, where)
@@ -372,7 +371,7 @@ class GPUPresentAcknowledgementCPU(unittest.TestCase):
                     self.assertIn('Vulkan surface recovery: PASS', proc.stdout)
 
     def test_returned_device_loss_retires_exact_source_negatively(self):
-        for mode in (0, 1, 2):
+        for mode in (0, 1):
             for where in ('lose-on-submit', 'lose-on-present', 'lose-on-acquire', 'lose-on-retained-acquire',
                           'lose-on-view', 'lose-on-retained-view', 'lose-on-oldest-fence'):
                 with self.subTest(submit_thread=mode, error=where):
@@ -383,7 +382,7 @@ class GPUPresentAcknowledgementCPU(unittest.TestCase):
                     self.assertIn('terminal device loss', proc.stderr)
 
     def test_surface_error_without_callback_never_discards_or_acks_success(self):
-        for mode in (0, 1, 2):
+        for mode in (0, 1):
             for where in ('surface-error', 'retained-surface-error'):
                 with self.subTest(submit_thread=mode, error=where):
                     proc = self.run_case(self.binary, mode, where)
