@@ -9585,7 +9585,7 @@ bool record_world_instance(At1HalEncoder encoder,SceneRenderPass &world_pass,Sce
     std::optional<HipSnapshotProjection> hip_bounds;
     if (!replay && path==WorldPath::model && sample.object.space==scene_source::WorldSpace::world &&
         (sample.object.resource>>63)!=0 && pc.effect==pc_material::Effect::extrapolated_blend &&
-        destination && exact && paint.count==3 && instances==1 &&
+        destination && paint.count==3 && instances==1 &&
         (topology==Topology::triangles || topology==Topology::strip || topology==Topology::fan) &&
         HipSnapshotProjection::supports(state,program))
         hip_bounds.emplace(state,program);
