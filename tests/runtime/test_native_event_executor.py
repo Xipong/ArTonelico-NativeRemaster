@@ -31,10 +31,12 @@ def executor(tmp_path_factory):
     units = {name: (Path(aot).parent / name).read_bytes() for name in waits.SPANS}
     waits.validate(units, image)
     active = hooks.instrument_event_vm(source)
-    for start, end, _, _, _, _ in hooks.EVENT_EXECUTION_BODIES:
-        span = hooks.block(active, start, end)
-        assert 'ps2::at1_event_vm::run(c,' in span
-        assert 'ld32' not in span and 'unit_00' not in span
+    entries = [start for start, *_ in hooks.EVENT_EXECUTION_BODIES] + [hooks.EVENT_EXECUTION_RESUME[0]]
+    dispatch = ''.join(f'case {pc:#x}: goto L_{pc:08X};\n' for pc in entries)
+    bodies = ''.join(hooks.block(active, start, end) for start, end, *_ in hooks.EVENT_EXECUTION_BODIES)
+    (tmp_path / 'event_executor_entries.inc').write_text(
+        'void execute_event(Cpu &c, unsigned pc, unsigned depth) {\nswitch (pc) {\n' + dispatch +
+        'default: throw std::logic_error("unexpected event entry");\n}\n' + bodies + '}\n')
 
     retail = {name: bytes_.decode() for name, bytes_ in units.items()}
     world = hooks.block(retail['unit_0022.cpp'], 0x18B828, 0x18BDD0)

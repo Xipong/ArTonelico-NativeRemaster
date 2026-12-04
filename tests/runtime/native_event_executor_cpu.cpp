@@ -18,6 +18,7 @@
 namespace {
 using namespace ps2;
 namespace event = ::at1::event;
+#include "event_executor_entries.inc"
 constexpr unsigned first = 0x195104, secondary = 0x1953a4, resume = 0x1951a0;
 constexpr unsigned context = 0x1201000, source = 0x1301000, stack = 0x1401000;
 constexpr unsigned mounted = 0x1001000, nested = 0x1302000;
@@ -187,7 +188,7 @@ void call(Cpu &c, std::uint32_t target, std::uint32_t depth) {
         if (nested_dialogue) {
             nested_dialogue = false;
             set32(c.r[5], nested);
-            at1_event_vm::run(c, first, depth + 1);
+            execute_event(c, first, depth + 1);
             check(c.pc == ret, "embedded child did not retire to its caller");
         }
         set32(c.r[2], 1);
@@ -296,7 +297,7 @@ void wait_cases() {
                 st8(context + 981, 0);
                 blocked = 0x18b828;
                 presentation.clear();
-                at1_event_vm::run(candidate, attempt ? resume : first, 0);
+                execute_event(candidate, attempt ? resume : first, 0);
                 if (candidate.pc != (expected ? done : suspended) ||
                     (!expected && ld8(context + 981) != cue) || presentation != callbacks) {
                     throw std::runtime_error("EVD readiness or effects differed for mode " + std::to_string(kind) +
@@ -387,7 +388,7 @@ unsigned ordered_wakes(bool installed) {
         if (frame == 4) activate_overlay(installed, at1_event_vm::OverlayLayer::background, 42, 1, false);
         if (installed) {
             blocked = 0x18b828;
-            at1_event_vm::run(native, frame ? resume : first, 0);
+            execute_event(native, frame ? resume : first, 0);
             if (native.pc == done) return frame;
             check(native.pc == suspended, "native event woke outside the game phase");
             if (frame == 4 || frame == 7) roundtrip();
@@ -483,7 +484,7 @@ int main(int argc, char **argv) {
         nested_dialogue = true;
         blocked = 0x18bdd0;
         auto cpu = make(source);
-        at1_event_vm::run(cpu, first, 0);
+        execute_event(cpu, first, 0);
         check(cpu.pc == suspended && effects == std::vector<unsigned>{0x031} &&
               frame_calls == 2 && waits == 2 && actor_calls == 2 && dialogue_calls == 1 &&
               wait_argument == 8,
@@ -492,7 +493,7 @@ int main(int argc, char **argv) {
         check(at1_event_vm::branch_selector(context) == 1 && at1_event_vm::label_target(context, 7) == 13,
               "checkpoint lost the event branch selector or its target");
         set32(cpu.r[2], UINT32_MAX);  // Choice service resumes with no answer yet.
-        at1_event_vm::run(cpu, resume, 0);
+        execute_event(cpu, resume, 0);
         check(cpu.pc == done && cpu.r[29].w[0] == stack && cpu.r[2].w[0] == 17 &&
               choices == 2 && frame_calls == 5 && effects == std::vector<unsigned>({0x031, 0x031}) &&
               ld32(source + 5 * 4) == 2 && ld8(context + 1118) == 2 &&
@@ -503,14 +504,14 @@ int main(int argc, char **argv) {
         effects.clear();
         trigger_skip = true;
         cpu = make(source);
-        at1_event_vm::run(cpu, first, 0);
+        execute_event(cpu, first, 0);
         check(cpu.pc == done && effects == std::vector<unsigned>({0x031, 0x031}) &&
               ld8(context + 1114) == 0, "skip did not skip effects through its authored marker");
 
         effects.clear();
         st32(cancel, 4);
         cpu = make(source);
-        at1_event_vm::run(cpu, first, 0);
+        execute_event(cpu, first, 0);
         check(cpu.pc == done && effects.empty(), "cancellation executed a command");
         st32(cancel, 0);
 
@@ -518,7 +519,7 @@ int main(int argc, char **argv) {
         const auto waits_before = waits;
         const auto ticks_before = frame_calls;
         cpu = make(source);
-        at1_event_vm::run(cpu, first, 0);
+        execute_event(cpu, first, 0);
         check(cpu.pc == done && frame_calls == ticks_before + 2 && waits == waits_before,
               "duration command did not complete on the third authored frame");
 
@@ -535,12 +536,12 @@ int main(int argc, char **argv) {
             const auto frame_before = frame_calls;
             cpu = make(ld32(context + 12), 0x1961b4);
             cpu.budget = 0;
-            at1_event_vm::run(cpu, secondary, 0);
+            execute_event(cpu, secondary, 0);
             check(cpu.pc == (resume | kUnwind) && effects == std::vector<unsigned>{0x076},
                   "secondary lost first gameplay continuation at a scheduler boundary");
             roundtrip();
             cpu.budget = 1'000'000;
-            at1_event_vm::run(cpu, resume, 0);
+            execute_event(cpu, resume, 0);
             check(cpu.pc == 0x1961b4 && cpu.r[2].w[0] == 4 &&
                   effects == std::vector<unsigned>({0x076, 0x076}) && frame_calls == frame_before && read_count == 1,
                   "secondary repeated an action, drove a primary frame, or reopened the installed resource");
@@ -548,7 +549,7 @@ int main(int argc, char **argv) {
         }
         thread_id = UINT32_MAX;
         cpu = make(0);
-        at1_event_vm::run(cpu, secondary, 0);
+        execute_event(cpu, secondary, 0);
         check(cpu.pc == done && cpu.r[2].w[0] == 0 && cpu.budget == 999983,
               "an empty secondary script needs no thread and no frame");
         thread_id = 1;
@@ -556,25 +557,25 @@ int main(int argc, char **argv) {
         install(source, {op(0x031),1, op(0x03f)});
         blocked = 0x191538;
         cpu = make(source);
-        at1_event_vm::run(cpu, first, 0);
+        execute_event(cpu, first, 0);
         check(cpu.pc == suspended, "fixture did not suspend an effect");
         at1_event_vm::discard_thread(thread_id);
         cpu = make(source);
-        at1_event_vm::run(cpu, first, 0);
+        execute_event(cpu, first, 0);
         check(cpu.pc == done, "a terminated event survived reuse of its guest stack");
         // Same SP on different EE threads is not the same continuation.
         auto other = make(source);
         blocked = 0x191538;
-        at1_event_vm::run(other, first, 0);
+        execute_event(other, first, 0);
         ++thread_id;
         auto sibling = make(source);
         blocked = 0x191538;
-        at1_event_vm::run(sibling, first, 0);
+        execute_event(sibling, first, 0);
         check(other.pc == suspended && sibling.pc == suspended, "contexts did not suspend independently");
         roundtrip();
         at1_event_vm::discard_thread(thread_id - 1);
         set32(sibling.r[2], 2);
-        at1_event_vm::run(sibling, resume, 0);
+        execute_event(sibling, resume, 0);
         check(sibling.pc == done, "discarding another thread removed its sibling");
         std::cout << (campaign ? "976 retail EVD files; " : "embedded streams; ")
                   << "wait predicates, overlay phases, ordered wake and restored state passed\n";

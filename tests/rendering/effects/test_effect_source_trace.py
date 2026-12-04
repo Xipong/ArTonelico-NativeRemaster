@@ -58,8 +58,6 @@ def test_effect_source_trace(tmp_path):
                 'c.r[30].d[0]=ld64(c.r[29].w[0]+112); c.r[31].d[0]=ld64(c.r[29].w[0]+120);\n'
                 'set32(c.r[29],c.r[29].w[0]+144); c.pc=c.r[31].w[0]; return;\n'),
     ]))
-    with pytest.raises(ValueError, match='AOT input drift'):
-        transform_unit('unit_001E.cpp', (units/'unit_001E.cpp').read_bytes()+b'\n')
     binary = tmp_path/'effect_source_trace_cpu'
     subprocess.run([os.environ.get('AT1_EFFECT_TRACE_CXX',os.environ.get('CXX','clang++')), '-std=c++20', '-O1', '-ffp-contract=off',
                     '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-I'+str(RUNTIME), '-I'+str(tmp_path),

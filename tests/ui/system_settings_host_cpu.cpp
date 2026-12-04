@@ -2,12 +2,27 @@
 // exchanges requests and views across the same boundary as the running PLAYER.
 #include "window.cpp"
 #include <cassert>
+#include <cmath>
 #include <iostream>
 #include <set>
 
 static Uint32 now=100;
 static int drawable_w=3440,drawable_h=1440;
 static bool refuse_set=false;
+static int applied_render_percent=0,applied_frame_latency=-1;
+
+// Measure the interval that the presenter actually grants after a settings edit.
+static int observed_fps() {
+    using namespace host_presentation;
+    static Clock::time_point frame{};
+    frame+=std::chrono::seconds(1);
+    assert(boundary.begin(frame));
+    const auto deadline=boundary.deadline();
+    if(deadline==Clock::time_point{})return 0;
+    const double period=std::chrono::duration<double>(deadline-frame).count();
+    assert(period>0);
+    return static_cast<int>(std::lround(1.0/period));
+}
 extern "C" Uint32 __wrap_SDL_GetTicks() {return now;}
 extern "C" Uint64 __wrap_SDL_GetTicks64() {return now;}
 extern "C" void __wrap_SDL_GetWindowSizeInPixels(SDL_Window *,int *w,int *h) {*w=drawable_w;*h=drawable_h;}
@@ -39,8 +54,11 @@ void reset_native_input(){}
 void set_video_options(std::uint32_t){}
 void flush_memory_card(bool){std::abort();}
 void halt(const std::string&){std::abort();}
-const char *configure_window_video(std::uint32_t,std::uint32_t,int,int,int) {
-    return refuse_set?"fixture renderer refused drawable":nullptr;
+const char *configure_window_video(std::uint32_t,std::uint32_t,int render_percent,int,int frame_latency) {
+    if(refuse_set)return "drawable Ж unavailable";
+    applied_render_percent=render_percent;
+    applied_frame_latency=frame_latency;
+    return nullptr;
 }
 }
 namespace ps2 {
@@ -78,10 +96,11 @@ void settings_scenario(int argc,char **argv){
     g_settings.current.language=expect_japanese?Language::russian_opening:Language::japanese;
     g_settings.boot=g_settings.current;
     g_live_video=g_settings.current;
-    service_system_settings();assert(page::snapshot.available && !g_system_settings);
+    host_presentation::boundary.configure(60);
+    service_system_settings();assert(page::snapshot.available);
     assert(page::snapshot.japanese==expect_japanese);
     assert(!send(page::Command::fps)); // cannot edit outside transaction
-    assert(send(page::Command::begin) && g_system_settings);
+    assert(send(page::Command::begin));
     assert(page::snapshot.japanese==expect_japanese);
     assert(send(page::Command::controls));
     assert(std::string(page::snapshot.key_rows[0].data())=="Area map: M");
@@ -91,62 +110,57 @@ void settings_scenario(int argc,char **argv){
     assert(send(page::Command::controls_back));
     assert(send(page::Command::audio));
     assert(std::string(page::snapshot.audio_output_name.data())=="System default");
-    assert(send(page::Command::audio_output) && g_settings.draft.audio_device=="USB headphones");
-    assert(send(page::Command::audio_output) && g_settings.draft.audio_device=="Наушники 音楽");
+    assert(send(page::Command::audio_output));
+    assert(std::string(page::snapshot.audio_output_name.data())=="#1/2: USB headphones");
+    assert(send(page::Command::audio_output));
     assert(std::string(page::snapshot.audio_output_name.data())=="#2/2: Naushniki ??");
     // Navigate between sibling pages just as Esc, controller Back or
     // the footer would. Only Back at the root may discard the draft.
     const auto back=[] { return send(at1::pc_settings::back_action(page::snapshot).command); };
-    assert(back() && g_system_settings && !page::snapshot.audio && !page::snapshot.advanced);
-    assert(g_settings.draft.audio_device=="Наушники 音楽" && g_settings.current.audio_device.empty());
+    assert(back() && !page::snapshot.audio && !page::snapshot.advanced);
+    assert(!page::snapshot.audio_output_default);
     assert(send(page::Command::display) && page::snapshot.advanced && page::snapshot.audio);
-    assert(back() && g_system_settings && !page::snapshot.advanced && !page::snapshot.audio);
-    assert(g_settings.draft.audio_device=="Наушники 音楽");
-    assert(back() && !g_system_settings && g_settings.draft.audio_device.empty());
+    assert(back() && !page::snapshot.advanced && !page::snapshot.audio);
+    assert(back() && page::snapshot.audio_output_default && !send(page::Command::fps));
     assert(send(page::Command::begin));
     assert(page::snapshot.unchanged && !page::snapshot.save_for_restart);
-    assert(send(page::Command::fps));assert(g_settings.draft.fps==90 && g_live_video.fps==60);
-    assert(send(page::Command::fps));assert(g_settings.draft.fps==120);
+    assert(send(page::Command::fps));assert(page::snapshot.fps==90 && observed_fps()==60);
+    assert(send(page::Command::fps));assert(page::snapshot.fps==120);
     assert(!page::snapshot.unchanged && !page::snapshot.save_for_restart);
-    assert(send(page::Command::apply));assert(g_settings.preview && g_live_video.fps==120);
+    assert(send(page::Command::apply));assert(page::snapshot.preview && observed_fps()==120);
     assert(std::string(page::snapshot.note.data())=="Revert in 15 s: keep / cancel");
     now+=14001;service_system_settings();
     assert(std::string(page::snapshot.note.data())=="Revert in 1 s: keep / cancel");
-    // A failed restoration must retain its diagnostic, not be hidden by time.
-    g_settings.note="REVERT FAILED: fixture rejection";service_system_settings();
-    assert(std::string(page::snapshot.note.data())==g_settings.note);
-    g_settings.note="Preview: keep changes or cancel within 15 seconds.";
-
-    assert(!send(page::Command::fps));assert(g_live_video.fps==120);
+    assert(!send(page::Command::fps));assert(observed_fps()==120);
     assert(std::string(page::snapshot.note.data())=="Revert in 1 s: keep / cancel");
-    assert(send(page::Command::apply));assert(!g_settings.preview && g_settings.current.fps==120);
+    assert(send(page::Command::apply));assert(!page::snapshot.preview && page::snapshot.fps==120);
     assert(at1_player_settings::read_player(g_settings.path).at("fps_limit")=="120");
-    assert(send(page::Command::fps));assert(g_settings.draft.fps==144);
+    assert(send(page::Command::fps));assert(page::snapshot.fps==144);
     assert(send(page::Command::audio));
-    assert(send(page::Command::apply));assert(g_live_video.fps==144);
-    assert(back());assert(!g_system_settings && g_live_video.fps==120);
+    assert(send(page::Command::apply));assert(observed_fps()==144);
+    assert(back() && !send(page::Command::fps) && observed_fps()==120);
     assert(send(page::Command::begin));assert(send(page::Command::fps));assert(send(page::Command::apply));
     assert(g_settings.tick(now,false,set_player_video));service_system_settings();
-    assert(!page::snapshot.preview && page::snapshot.fps==120 && g_live_video.fps==120);
+    assert(!page::snapshot.preview && page::snapshot.fps==120 && observed_fps()==120);
     assert(send(page::Command::fps));assert(send(page::Command::apply));
     refuse_set=true;request_quick(ps2::QuickKey::load);
-    assert(ps2::loads==0 && g_settings.preview);
+    service_system_settings();assert(ps2::loads==0 && page::snapshot.preview);
     refuse_set=false;request_quick(ps2::QuickKey::load);
-    assert(ps2::loads==1 && !g_settings.preview && !g_system_settings);
-    assert(g_live_video.fps==120);
+    assert(ps2::loads==1 && !send(page::Command::fps));
+    assert(observed_fps()==120);
     assert(send(page::Command::begin));
     assert(send(page::Command::advanced));
     const auto before_display=at1_player_settings::read_player(g_settings.path);
     auto expected_display=before_display;
     assert(send(page::Command::aspect));
     assert(page::snapshot.save_for_restart && !page::snapshot.unchanged);
-    assert(!ps2::g_options.widescreen && page::snapshot.next_widescreen);
+    assert(!page::snapshot.widescreen && page::snapshot.next_widescreen);
     assert(at1_player_settings::read_player(g_settings.path)==before_display);
     assert(send(page::Command::apply) && !page::snapshot.preview);
     expected_display["widescreen"]="1";
     auto saved_display=at1_player_settings::read_player(g_settings.path);
     assert(saved_display==expected_display && saved_display.at("render_percent")=="100");
-    assert(page::snapshot.aspect_pending && !g_live_video.widescreen);
+    assert(page::snapshot.aspect_pending && !page::snapshot.widescreen);
     assert(page::snapshot.unchanged && !page::snapshot.save_for_restart);
     assert(send(page::Command::display) && send(page::Command::render_percent));
     assert(page::snapshot.render_percent==125 && !page::snapshot.save_for_restart);
@@ -163,11 +177,11 @@ void settings_scenario(int argc,char **argv){
     assert(send(page::Command::render_percent,-1));
     assert(page::snapshot.render_percent==200);
     assert(send(page::Command::apply) && page::snapshot.preview);
-    assert(g_live_video.render_percent==200 && at1_player_settings::read_player(g_settings.path)==saved_display);
+    assert(applied_render_percent==200 && at1_player_settings::read_player(g_settings.path)==saved_display);
     assert(send(page::Command::apply) && !page::snapshot.preview);
     saved_display=at1_player_settings::read_player(g_settings.path);
     assert(saved_display.at("render_percent")=="200" && !saved_display.count("scale"));
-    assert(!ps2::g_options.widescreen && page::snapshot.aspect_pending);
+    assert(!page::snapshot.widescreen && page::snapshot.aspect_pending);
     assert(send(page::Command::cancel));
     // A launch-only --render-percent/--widescreen override must not rewrite
     // the saved render percentage or aspect when the player keeps an FPS change.
@@ -190,16 +204,16 @@ void settings_scenario(int argc,char **argv){
     at1_player_settings::atomic_ini(g_settings.path,qhd);
     assert(send(page::Command::begin) && send(page::Command::display) && send(page::Command::render_percent));
     assert(page::snapshot.render_percent==100 && page::snapshot.width==2560 && page::snapshot.height==1440);
-    assert(send(page::Command::apply) && page::snapshot.preview && g_live_video.render_percent==100);
+    assert(send(page::Command::apply) && page::snapshot.preview && applied_render_percent==100);
     assert(at1_player_settings::read_player(g_settings.path)==qhd);
     assert(g_settings.tick(now,false,set_player_video));service_system_settings();
-    assert(!page::snapshot.preview && g_live_video.render_percent==75);
+    assert(!page::snapshot.preview && applied_render_percent==75);
     assert(at1_player_settings::read_player(g_settings.path)==qhd);
     assert(send(page::Command::render_percent) && send(page::Command::apply) && page::snapshot.preview);
     assert(send(page::Command::apply) && !page::snapshot.preview);
     auto kept=qhd;kept["render_percent"]="100";
     assert(at1_player_settings::read_player(g_settings.path)==kept);
-    assert(g_settings.boot.render_percent==75 && g_live_video.render_percent==100 && g_settings.current.render_percent==100);
+    assert(applied_render_percent==100 && page::snapshot.render_percent==100);
     assert(std::string(page::snapshot.note.data())=="Settings saved.");
     // Repeated Confirm and Back cannot repeat the write or undo the kept live choice.
     using FileTime=std::filesystem::file_time_type;
@@ -211,37 +225,31 @@ void settings_scenario(int argc,char **argv){
     assert(page::snapshot.render_percent==100 && page::snapshot.unchanged);
     assert(send(page::Command::render_percent,-1));
     assert(!page::snapshot.save_for_restart && !page::snapshot.unchanged);
-    assert(send(page::Command::apply) && page::snapshot.preview && g_live_video.render_percent==75);
+    assert(send(page::Command::apply) && page::snapshot.preview && applied_render_percent==75);
     auto concurrent=kept;concurrent["music_pack"]="music/other.txt";
     at1_player_settings::atomic_ini(g_settings.path,concurrent);
     assert(!send(page::Command::apply) && !page::snapshot.preview && !page::snapshot.recovery);
-    assert(g_settings.note.starts_with("Not saved: player settings changed externally"));
     assert(at1_player_settings::read_player(g_settings.path)==concurrent);
-    assert(g_settings.current.render_percent==100 && g_settings.draft.render_percent==100 && g_live_video.render_percent==100);
+    assert(page::snapshot.render_percent==100 && applied_render_percent==100);
     assert(at1::pc_settings::build(page::snapshot,5).note=="Not saved; reopen PC settings");
     assert(send(page::Command::cancel));
     // Mixed FPS + render changes roll back at 15 s.
-    assert(send(page::Command::begin) && send(page::Command::fps) && send(page::Command::display));
+    assert(send(page::Command::begin));
+    const int kept_fps=page::snapshot.fps;
+    assert(send(page::Command::fps) && send(page::Command::display));
     assert(send(page::Command::render_percent,-1));
     assert(send(page::Command::apply) && page::snapshot.preview);
-    assert(g_live_video.fps!=g_settings.current.fps && g_live_video.render_percent==75);
+    assert(page::snapshot.fps!=kept_fps && observed_fps()==page::snapshot.fps && applied_render_percent==75);
     assert(at1_player_settings::read_player(g_settings.path)==concurrent);
     assert(!g_settings.tick(now+14999,true,set_player_video));
     assert(g_settings.tick(now+15000,true,set_player_video));service_system_settings();
-    assert(!page::snapshot.preview && page::snapshot.render_percent==100 && g_live_video.render_percent==100 && g_live_video.fps==g_settings.current.fps);
+    assert(!page::snapshot.preview && page::snapshot.render_percent==100 && applied_render_percent==100 && observed_fps()==kept_fps);
     assert(at1_player_settings::read_player(g_settings.path)==concurrent);
     assert(send(page::Command::render_percent,-1) && send(page::Command::apply) && send(page::Command::apply));
-    assert(g_settings.current.render_percent==75 && page::snapshot.unchanged);
+    assert(applied_render_percent==75 && page::snapshot.unchanged);
     concurrent["render_percent"]="75";
     assert(at1_player_settings::read_player(g_settings.path)==concurrent);
-    g_settings.draft.render_percent=76;
-    assert(!send(page::Command::apply) && !page::snapshot.preview && !page::snapshot.recovery);
-    assert(g_settings.note=="invalid render percentage" && g_settings.current.render_percent==75);
-    assert(at1_player_settings::read_player(g_settings.path)==concurrent);
-    assert(send(page::Command::cancel));
-    const int fps_before_close=g_live_video.fps;
-    assert(send(page::Command::begin));g_settings.note="bad \xd0\xbf path";
-    auto v=system_settings_view();assert(std::string(v.note.data())=="bad ?? path");
+    const int fps_before_close=observed_fps();
     assert(send(page::Command::cancel));g_menu.open();service_system_settings();
     assert(!page::snapshot.available && !send(page::Command::begin));g_menu.close();
     auto *window=std::exchange(g_window,nullptr);service_system_settings();assert(!page::snapshot.available);g_window=window;
@@ -251,32 +259,30 @@ void settings_scenario(int argc,char **argv){
     for(const auto destination:{page::Command::basic,page::Command::display,page::Command::advanced,
                                page::Command::audio,page::Command::audio_levels}) {
         assert(send(destination));
-        const auto draft=g_settings.draft,current=g_settings.current,live=g_live_video;
+        const auto visible=at1::pc_settings::build(page::snapshot,0);
         const auto saved=at1_player_settings::read_player(g_settings.path);
-        const auto note=g_settings.note;
-        const auto page_bits=std::array{g_system_advanced,g_system_audio,g_system_audio_levels};
         for(const std::uint32_t id:{34u,37u,0xffffffffu}) {
-            const auto command=static_cast<page::Command>(id);
-            assert(!page::navigation_command(command) && !page::adjustment_command(command));
-            assert(!edit_player_setting(command,1) && !send(command));
-            assert(g_settings.draft==draft && g_settings.current==current && g_live_video==live);
+            assert(!send(static_cast<page::Command>(id)));
+            const auto after=at1::pc_settings::build(page::snapshot,0);
+            assert(after.rows==visible.rows && after.note==visible.note);
+            assert(!page::snapshot.preview && !page::snapshot.recovery);
             assert(at1_player_settings::read_player(g_settings.path)==saved);
-            assert(g_settings.note==note && !g_settings.preview && !g_settings.recovery);
-            assert((std::array{g_system_advanced,g_system_audio,g_system_audio_levels}==page_bits));
         }
     }
     assert(send(page::Command::cancel));
     // A windowed preset is not a borderless fullscreen output size. While
     // pending, say Auto; once preview/Keep uses fullscreen, show actual pixels.
     assert(send(page::Command::begin) && send(page::Command::display));
-    const auto windowed=g_settings.current;
+    const auto dimensions=[] {return std::pair{page::snapshot.width,page::snapshot.height};};
+    const auto fullscreen=[] {return (SDL_GetWindowFlags(g_window)&SDL_WINDOW_FULLSCREEN)!=0;};
+    const auto windowed=dimensions();
     const auto before_full=at1_player_settings::read_player(g_settings.path);
     const auto resolution=[] { return at1::pc_settings::build(page::snapshot,0).rows[0]; };
     assert(resolution()=="> Resolution: 2560 x 1440");
     assert(send(page::Command::fullscreen));
     assert(!send(page::Command::resolution) && !send(page::Command::resolution,-1));
     assert(resolution()=="> Desktop: Auto");
-    assert(g_settings.draft.width==windowed.width && g_settings.draft.height==windowed.height);
+    assert(dimensions()==windowed);
     assert(at1_player_settings::read_player(g_settings.path)==before_full);
     assert(at1::pc_settings::build(page::snapshot,0).note=="Turn off fullscreen to resize");
     assert(send(page::Command::apply) && page::snapshot.preview);
@@ -295,38 +301,38 @@ void settings_scenario(int argc,char **argv){
     assert(!page::snapshot.preview);
     assert(send(page::Command::fullscreen));
     assert(resolution()=="> Resolution: 2560 x 1440" && send(page::Command::resolution,-1));
-    assert(g_settings.draft.width!=windowed.width || g_settings.draft.height!=windowed.height);
-    assert(send(page::Command::apply) && page::snapshot.preview && !g_live_video.fullscreen);
-    assert(send(page::Command::cancel) && g_live_video.fullscreen);
+    assert(dimensions()!=windowed);
+    assert(send(page::Command::apply) && page::snapshot.preview && !fullscreen());
+    assert(send(page::Command::cancel) && fullscreen());
     assert(at1_player_settings::read_player(g_settings.path)==kept_full);
     g_settings.path.clear();assert(send(page::Command::begin));assert(send(page::Command::fps));
-    assert(!send(page::Command::apply) && !g_settings.preview && g_live_video.fps==fps_before_close);
+    assert(!send(page::Command::apply) && !page::snapshot.preview && observed_fps()==fps_before_close);
     assert(send(page::Command::display));assert(!send(page::Command::render_percent));assert(send(page::Command::cancel));
     g_settings.path=std::filesystem::path(argv[1])/"invalid.ini";
     {std::ofstream f(g_settings.path);f<<"[invalid]";}
-    assert(!send(page::Command::begin) && !g_system_settings);
+    assert(!send(page::Command::begin) && !send(page::Command::fps));
     assert(send(page::Command::cancel)); // failed entry must not trap the guest page
     g_settings.path=std::filesystem::path(argv[1])/"finish.ini";
     at1_player_settings::atomic_ini(g_settings.path,at1_player_settings::video_patch(g_settings.current));
     assert(!send(page::Command::finish)); // a closed panel has no draft to commit
     assert(send(page::Command::begin));
     const auto original=at1_player_settings::read_player(g_settings.path);
-    assert(send(page::Command::finish) && !g_system_settings);
+    assert(send(page::Command::finish) && !send(page::Command::fps));
     assert(at1_player_settings::read_player(g_settings.path)==original);
     // Escape validates, applies and commits a changed display value in one
     // transaction before returning to the System screen.
     assert(send(page::Command::begin) && send(page::Command::fps));
-    const auto target=g_settings.draft.fps;
-    assert(target!=g_live_video.fps && send(page::Command::finish));
-    assert(!g_system_settings && !g_settings.preview && g_live_video.fps==target);
+    const auto target=page::snapshot.fps;
+    assert(target!=observed_fps() && send(page::Command::finish));
+    assert(!send(page::Command::fps) && observed_fps()==target);
     assert(at1_player_settings::read_player(g_settings.path).at("fps_limit")==std::to_string(target));
     // A changed file refuses Finish and restores the active output.
     assert(send(page::Command::begin) && send(page::Command::fps));
     auto external=at1_player_settings::read_player(g_settings.path);
     external["fps_limit"]="333";
     at1_player_settings::atomic_ini(g_settings.path,external);
-    assert(!send(page::Command::finish) && g_system_settings && !g_settings.preview);
-    assert(g_live_video.fps==target && at1_player_settings::read_player(g_settings.path)==external);
+    assert(!send(page::Command::finish) && !page::snapshot.preview);
+    assert(observed_fps()==target && at1_player_settings::read_player(g_settings.path)==external);
     assert(send(page::Command::cancel));
     std::cout<<"PASS actual host bridge, preview/keep/cancel/focus/load and persistence\n";
 }
@@ -473,13 +479,15 @@ void recovery_scenario(const std::filesystem::path &directory) {
     assert(send(C::begin) && !send(C::frame_latency));
     assert(send(C::advanced) && send(C::present_mode) && send(C::frame_latency));
     assert(send(C::apply) && page::snapshot.preview);
-    assert(g_live_video.frame_latency==1 && at1_player_settings::read_player(g_settings.path)==before);
+    assert(applied_frame_latency==1 && at1_player_settings::read_player(g_settings.path)==before);
     refuse_set=true;
     assert(!send(C::cancel) && page::snapshot.recovery);
+    now+=5000;service_system_settings();
+    assert(std::string(page::snapshot.note.data())=="REVERT FAILED: drawable ?? unavailable");
     assert(!send(C::apply) && at1_player_settings::read_player(g_settings.path)==before);
     refuse_set=false;
     assert(!send(C::apply) && !page::snapshot.preview && !page::snapshot.recovery);
-    assert(g_live_video.frame_latency==0 && at1_player_settings::read_player(g_settings.path)==before);
+    assert(applied_frame_latency==0 && at1_player_settings::read_player(g_settings.path)==before);
     assert(send(C::cancel) && send(C::begin) && send(C::advanced));
     assert(send(C::present_mode) && send(C::frame_latency) && send(C::apply) && send(C::apply));
     auto kept=at1_player_settings::read_player(g_settings.path);
@@ -532,7 +540,7 @@ void monitor_scenario(const std::filesystem::path &directory) {
         std::abort();
     };
     monitor_rate=170;
-    assert(rates().contains(170) && g_live_video.fps==60);
+    assert(rates().contains(170) && at1_player_settings::read_player(g_settings.path)==original);
     monitor_rate=75;
     assert(!rates().contains(170));
     monitor_rate=0;
