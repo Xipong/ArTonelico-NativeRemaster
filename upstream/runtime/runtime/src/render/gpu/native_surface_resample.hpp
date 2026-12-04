@@ -165,10 +165,10 @@ struct Image { size:vec4u, chart:vec4u, samples:array<u32>, }
         for(auto &entry:entries)entry.visibility=At1HalShaderStage_Fragment;
         const bool capture=&pipeline==&capture_pipeline_;
         if(capture) {
-            entries[0].binding=1;entries[0].texture.sampleType=At1HalTextureSampleType_UnfilterableFloat;
-            entries[0].texture.viewDimension=At1HalTextureViewDimension_2D;
-            entries[1].binding=2;entries[1].buffer.type=At1HalBufferBindingType_Uniform;
-        } else entries[0].buffer.type=At1HalBufferBindingType_ReadOnlyStorage;
+            entries[0].binding=1;entries[0].kind=At1VkBinding_UnfilterableFloatImage;
+            entries[0].viewDimension=At1HalTextureViewDimension_2D;
+            entries[1].binding=2;entries[1].kind=At1VkBinding_UniformBuffer;
+        } else entries[0].kind=At1VkBinding_ReadOnlyStorageBuffer;
         pipeline=create_pipeline(descriptor,std::span(entries).first(capture?2:1),layout);
 
     }
@@ -194,11 +194,11 @@ struct Image { size:vec4u, chart:vec4u, samples:array<u32>, }
             entries[i]=AT1_HAL_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
             entries[i].binding=i;entries[i].visibility=At1HalShaderStage_Fragment;
         }
-        entries[0].texture.sampleType=At1HalTextureSampleType_UnfilterableFloat;
-        entries[1].texture.sampleType=At1HalTextureSampleType_Uint;
-        entries[2].texture.sampleType=At1HalTextureSampleType_Depth;
-        for(unsigned i=0;i<3;++i)entries[i].texture.viewDimension=At1HalTextureViewDimension_2D;
-        entries[3].buffer.type=At1HalBufferBindingType_Uniform;
+        entries[0].kind=At1VkBinding_UnfilterableFloatImage;
+        entries[1].kind=At1VkBinding_UintImage;
+        entries[2].kind=At1VkBinding_DepthImage;
+        for(unsigned i=0;i<3;++i)entries[i].viewDimension=At1HalTextureViewDimension_2D;
+        entries[3].kind=At1VkBinding_UniformBuffer;
         pipeline_=create_pipeline(descriptor,entries,layout_);
         at1HalShaderModuleRelease(module);
 
@@ -225,7 +225,7 @@ struct Image { size:vec4u, chart:vec4u, samples:array<u32>, }
         depth.format=At1HalTextureFormat_Depth32Float;depth.depthWriteEnabled=AT1_HAL_TRUE;
         depth.depthCompare=At1HalCompareFunction_Always;descriptor.depthStencil=&depth;
         auto entry=AT1_HAL_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
-        entry.visibility=At1HalShaderStage_Fragment;entry.buffer.type=At1HalBufferBindingType_ReadOnlyStorage;
+        entry.visibility=At1HalShaderStage_Fragment;entry.kind=At1VkBinding_ReadOnlyStorageBuffer;
         restore_pipeline_=create_pipeline(descriptor,std::span(&entry,1),restore_layout_);
         at1HalShaderModuleRelease(module);
 

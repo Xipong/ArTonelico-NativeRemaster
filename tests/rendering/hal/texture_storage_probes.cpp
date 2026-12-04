@@ -49,8 +49,8 @@ int main(int argc, char **argv) try {
     pipeline_desc.compute.module = module.get();
     pipeline_desc.compute.entryPoint = text(argv[3]);
     const NativePipelineLayout native_layout(gpu.device.get(),{
-        {buffer_binding(0,At1HalBufferBindingType_ReadOnlyStorage),image_binding(4,At1HalTextureSampleType_Float),sampler_binding(5)},
-        {buffer_binding(3,At1HalBufferBindingType_Storage)}});
+        {buffer_binding(0,At1VkBinding_ReadOnlyStorageBuffer),image_binding(4,At1VkBinding_FloatImage),sampler_binding(5)},
+        {buffer_binding(3,At1VkBinding_StorageBuffer)}});
     pipeline_desc.layout=native_layout.value;
     const Owned<At1HalComputePipeline, at1HalComputePipelineRelease> pipeline(
         at1HalDeviceCreateComputePipeline(gpu.device.get(), &pipeline_desc));

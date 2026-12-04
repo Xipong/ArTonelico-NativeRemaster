@@ -91,8 +91,8 @@ int main(int argc, char **argv) {
         auto fs = AT1_HAL_FRAGMENT_STATE_INIT; fs.module = module; fs.entryPoint = text("fs"); fs.targets = &target; fs.targetCount = 1;
         auto pd = AT1_HAL_RENDER_PIPELINE_DESCRIPTOR_INIT; pd.vertex.module = module; pd.vertex.entryPoint = text("vs"); pd.fragment = &fs;
         const hal_test::NativePipelineLayout native_layout(device,{{
-            hal_test::buffer_binding(1,At1HalBufferBindingType_Uniform),
-            hal_test::image_binding(2,At1HalTextureSampleType_UnfilterableFloat)}});
+            hal_test::buffer_binding(1,At1VkBinding_UniformBuffer),
+            hal_test::image_binding(2,At1VkBinding_UnfilterableFloatImage)}});
         pd.layout=native_layout.value;
         auto pipeline = at1HalDeviceCreateRenderPipeline(device, &pd);
         require(pipeline, "blit pipeline");

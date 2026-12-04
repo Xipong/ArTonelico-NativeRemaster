@@ -783,9 +783,9 @@ static void reader_publication(Context &c) {
               at1HalDescriptorSetRelease(group);
         }
     };
-    const auto buffer_layout = [](unsigned binding, At1HalBufferBindingType type) {
+    const auto buffer_layout = [](unsigned binding, At1VkBindingKind type) {
         auto entry = AT1_HAL_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
-        entry.binding = binding; entry.visibility = At1HalShaderStage_Compute; entry.buffer.type = type;
+        entry.binding = binding; entry.visibility = At1HalShaderStage_Compute; entry.kind = type;
         return entry;
     };
     const auto buffer_entry = [](unsigned binding, At1HalBuffer buffer) {
@@ -799,12 +799,12 @@ static void reader_publication(Context &c) {
     Program buffer_writer(c.device,
         "@group(0) @binding(0) var<storage,read_write> value:array<u32>;"
         "@compute @workgroup_size(1) fn run(){value[0]=0x1234abcdu;}",
-        {buffer_layout(0, At1HalBufferBindingType_Storage)});
+        {buffer_layout(0, At1VkBinding_StorageBuffer)});
     Program buffer_reader(c.device,
         "@group(0) @binding(0) var<storage,read> value:array<u32>;"
         "@group(0) @binding(1) var<storage,read_write> result:array<u32>;"
         "@compute @workgroup_size(1) fn run(){result[0]=value[0];}",
-        {buffer_layout(0, At1HalBufferBindingType_ReadOnlyStorage), buffer_layout(1, At1HalBufferBindingType_Storage)});
+        {buffer_layout(0, At1VkBinding_ReadOnlyStorageBuffer), buffer_layout(1, At1VkBinding_StorageBuffer)});
     auto first = c.encoder();
     buffer_writer.dispatch(first, {buffer_entry(0, source)});
     at1HalEncoderCopyBufferToBuffer(first, source, 0, receipt, 0, 4);
@@ -828,11 +828,11 @@ static void reader_publication(Context &c) {
     const auto view = at1HalTextureCreateView(image);
     auto storage = AT1_HAL_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
     storage.binding = 0; storage.visibility = At1HalShaderStage_Compute;
-    storage.storageTexture.access = At1HalStorageTextureAccess_WriteOnly;
-    storage.storageTexture.format = td.format; storage.storageTexture.viewDimension = At1HalTextureViewDimension_2D;
+    storage.kind = At1VkBinding_WriteOnlyStorageImage;
+    storage.storageFormat = td.format; storage.viewDimension = At1HalTextureViewDimension_2D;
     auto sampled = AT1_HAL_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
     sampled.binding = 0; sampled.visibility = At1HalShaderStage_Compute;
-    sampled.texture.sampleType = At1HalTextureSampleType_Uint; sampled.texture.viewDimension = At1HalTextureViewDimension_2D;
+    sampled.kind = At1VkBinding_UintImage; sampled.viewDimension = At1HalTextureViewDimension_2D;
     auto texture_entry = AT1_HAL_DESCRIPTOR_SET_ENTRY_INIT;
     texture_entry.binding = 0; texture_entry.textureView = view;
     Program image_writer(c.device,
@@ -842,7 +842,7 @@ static void reader_publication(Context &c) {
         "@group(0) @binding(0) var image:texture_2d<u32>;"
         "@group(0) @binding(1) var<storage,read_write> result:array<u32>;"
         "@compute @workgroup_size(1) fn run(){result[0]=textureLoad(image,vec2i(0),0).x;}",
-        {sampled, buffer_layout(1, At1HalBufferBindingType_Storage)});
+        {sampled, buffer_layout(1, At1VkBinding_StorageBuffer)});
     first = c.encoder(); image_writer.dispatch(first, {texture_entry});
     auto from = AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT; from.texture = image;
     auto to = AT1_HAL_TEXEL_COPY_BUFFER_INFO_INIT; to.buffer = receipt; to.layout = {8,256,1};

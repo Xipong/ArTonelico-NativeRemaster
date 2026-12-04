@@ -62,15 +62,15 @@ int main(int argc, char **argv) {
     {
         std::array entries{AT1_HAL_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT, AT1_HAL_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT,
                            AT1_HAL_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT};
-        const At1HalBufferBindingType types[] = {At1HalBufferBindingType_ReadOnlyStorage,
-            At1HalBufferBindingType_Storage, At1HalBufferBindingType_Uniform};
+        const At1VkBindingKind types[] = {At1VkBinding_ReadOnlyStorageBuffer,
+            At1VkBinding_StorageBuffer, At1VkBinding_UniformBuffer};
         for (unsigned i = 0; i < entries.size(); ++i) {
             entries[i].binding = i;
             entries[i].visibility = At1HalShaderStage_Compute;
-            entries[i].buffer.type = types[i];
+            entries[i].kind = types[i];
         }
-        entries[2].buffer.hasDynamicOffset = grouped;
-        entries[2].buffer.minBindingSize = 4;
+        entries[2].hasDynamicOffset = grouped;
+        entries[2].minBindingSize = 4;
         auto desc = AT1_HAL_DESCRIPTOR_SET_LAYOUT_DESCRIPTOR_INIT;
         desc.entryCount = grouped ? entries.size() : 2;
         desc.entries = entries.data();

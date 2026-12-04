@@ -217,39 +217,16 @@ pub(crate) fn pipeline_stages(value: u32) -> vk::PipelineStageFlags2 {
 pub(crate) fn descriptor_type(
     entry: &ffi::At1HalDescriptorSetLayoutEntry,
 ) -> Result<vk::DescriptorType, String> {
-    if entry.buffer.type_ != ffi::At1HalBufferBindingType_BindingNotUsed {
-        return Ok(
-            match (entry.buffer.type_, entry.buffer.hasDynamicOffset != 0) {
-                (
-                    ffi::At1HalBufferBindingType_Uniform | ffi::At1HalBufferBindingType_Undefined,
-                    false,
-                ) => vk::DescriptorType::UNIFORM_BUFFER,
-                (
-                    ffi::At1HalBufferBindingType_Uniform | ffi::At1HalBufferBindingType_Undefined,
-                    true,
-                ) => vk::DescriptorType::UNIFORM_BUFFER_DYNAMIC,
-                (
-                    ffi::At1HalBufferBindingType_Storage
-                    | ffi::At1HalBufferBindingType_ReadOnlyStorage,
-                    false,
-                ) => vk::DescriptorType::STORAGE_BUFFER,
-                (
-                    ffi::At1HalBufferBindingType_Storage
-                    | ffi::At1HalBufferBindingType_ReadOnlyStorage,
-                    true,
-                ) => vk::DescriptorType::STORAGE_BUFFER_DYNAMIC,
-                _ => return Err("unsupported buffer binding type".into()),
-            },
-        );
-    }
-    if entry.sampler.type_ != ffi::At1HalSamplerBindingType_BindingNotUsed {
-        return Ok(vk::DescriptorType::SAMPLER);
-    }
-    if entry.texture.sampleType != ffi::At1HalTextureSampleType_BindingNotUsed {
-        return Ok(vk::DescriptorType::SAMPLED_IMAGE);
-    }
-    if entry.storageTexture.access != ffi::At1HalStorageTextureAccess_BindingNotUsed {
-        return Ok(vk::DescriptorType::STORAGE_IMAGE);
-    }
-    Err(format!("binding {} has no resource type", entry.binding))
+    use ffi::*;
+    Ok(match entry.kind {
+        At1VkBinding_UniformBuffer if entry.hasDynamicOffset != 0 => vk::DescriptorType::UNIFORM_BUFFER_DYNAMIC,
+        At1VkBinding_UniformBuffer => vk::DescriptorType::UNIFORM_BUFFER,
+        At1VkBinding_StorageBuffer | At1VkBinding_ReadOnlyStorageBuffer if entry.hasDynamicOffset != 0 => vk::DescriptorType::STORAGE_BUFFER_DYNAMIC,
+        At1VkBinding_StorageBuffer | At1VkBinding_ReadOnlyStorageBuffer => vk::DescriptorType::STORAGE_BUFFER,
+        At1VkBinding_FilteringSampler | At1VkBinding_NonFilteringSampler | At1VkBinding_ComparisonSampler => vk::DescriptorType::SAMPLER,
+        At1VkBinding_FloatImage | At1VkBinding_UnfilterableFloatImage | At1VkBinding_DepthImage |
+            At1VkBinding_UintImage | At1VkBinding_SintImage => vk::DescriptorType::SAMPLED_IMAGE,
+        At1VkBinding_ReadOnlyStorageImage | At1VkBinding_WriteOnlyStorageImage | At1VkBinding_ReadWriteStorageImage => vk::DescriptorType::STORAGE_IMAGE,
+        _ => return Err(format!("binding {} has no resource kind", entry.binding)),
+    })
 }

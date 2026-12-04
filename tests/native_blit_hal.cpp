@@ -63,8 +63,8 @@ struct BlitProbe {
         pipeline_desc.fragment = &fragment;
         pipeline_desc.primitive.topology = At1HalPrimitiveTopology_TriangleList;
         layout.reset(new hal_test::NativePipelineLayout(device.get(),{{
-            hal_test::buffer_binding(1,At1HalBufferBindingType_Uniform),
-            hal_test::image_binding(2,At1HalTextureSampleType_UnfilterableFloat)}}));
+            hal_test::buffer_binding(1,At1VkBinding_UniformBuffer),
+            hal_test::image_binding(2,At1VkBinding_UnfilterableFloatImage)}}));
         pipeline_desc.layout=layout->value;
         pipeline.reset(at1HalDeviceCreateRenderPipeline(device.get(), &pipeline_desc));
         require(bool(pipeline), "blit pipeline creation failed");

@@ -1193,9 +1193,9 @@ bool prepare_field_pipelines() {
     samples.visibility=At1HalShaderStage_Fragment|At1HalShaderStage_Compute;
     meta.visibility=samples.visibility|At1HalShaderStage_Vertex;
     g.field_dynamic_meta=l.maxDynamicStorageBuffersPerPipelineLayout>=1;
-    meta.buffer.type=At1HalBufferBindingType_ReadOnlyStorage;
-    meta.buffer.hasDynamicOffset=g.field_dynamic_meta;
-    samples.binding=1; samples.buffer.type=At1HalBufferBindingType_Storage;
+    meta.kind=At1VkBinding_ReadOnlyStorageBuffer;
+    meta.hasDynamicOffset=g.field_dynamic_meta;
+    samples.binding=1; samples.kind=At1VkBinding_StorageBuffer;
     g.field_layout=make_layout(c,{meta,samples});
     const At1HalDescriptorSetLayout groups[]{g.render_layout,g.field_layout};
     auto pd=AT1_HAL_PIPELINE_LAYOUT_DESCRIPTOR_INIT;pd.pushConstantBytes=AT1_HAL_RASTER_PARAMETER_WORDS*sizeof(std::uint32_t);
@@ -1218,12 +1218,12 @@ bool prepare_field_resolve() {
     auto color=AT1_HAL_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT, depth=AT1_HAL_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
     color.binding=9; depth.binding=10;
     color.visibility=depth.visibility=At1HalShaderStage_Compute;
-    color.texture.viewDimension=depth.texture.viewDimension=At1HalTextureViewDimension_2D;
-    color.texture.sampleType=At1HalTextureSampleType_UnfilterableFloat;
-    depth.texture.sampleType=At1HalTextureSampleType_Uint;
+    color.viewDimension=depth.viewDimension=At1HalTextureViewDimension_2D;
+    color.kind=At1VkBinding_UnfilterableFloatImage;
+    depth.kind=At1VkBinding_UintImage;
     auto result=AT1_HAL_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
     result.binding=11; result.visibility=At1HalShaderStage_Compute;
-    result.buffer.type=At1HalBufferBindingType_Storage;
+    result.kind=At1VkBinding_StorageBuffer;
     g.field_read_layout=make_layout(c,{color,depth,result});
     result.visibility=At1HalShaderStage_Fragment;
     const auto write=make_layout(c,{result});
@@ -1286,18 +1286,18 @@ bool build_layouts(Context &c) {
     }
     rl[0].visibility = At1HalShaderStage_Fragment;
     rl[1].visibility = At1HalShaderStage_Vertex; // resident World geometry
-    rl[0].buffer.type = rl[1].buffer.type = At1HalBufferBindingType_ReadOnlyStorage;
+    rl[0].kind = rl[1].kind = At1VkBinding_ReadOnlyStorageBuffer;
     rl[2].visibility = static_cast<At1HalShaderStage>(At1HalShaderStage_Vertex | At1HalShaderStage_Fragment);  // the fragment stage reads view.z (the depth load)
-    rl[2].buffer.type = At1HalBufferBindingType_Uniform;
+    rl[2].kind = At1VkBinding_UniformBuffer;
     rl[4].visibility=rl[5].visibility=At1HalShaderStage_Fragment;
-    rl[4].texture.sampleType=At1HalTextureSampleType_Float;
-    rl[4].texture.viewDimension=At1HalTextureViewDimension_2D;
-    rl[5].sampler.type=At1HalSamplerBindingType_Filtering;
+    rl[4].kind=At1VkBinding_FloatImage;
+    rl[4].viewDimension=At1HalTextureViewDimension_2D;
+    rl[5].kind=At1VkBinding_FilteringSampler;
     rl[6].visibility = At1HalShaderStage_Fragment;  // the picture of another target, sampled directly
-    rl[6].texture.sampleType = At1HalTextureSampleType_UnfilterableFloat;
-    rl[6].texture.viewDimension = At1HalTextureViewDimension_2D;
+    rl[6].kind = At1VkBinding_UnfilterableFloatImage;
+    rl[6].viewDimension = At1HalTextureViewDimension_2D;
     rl[7]=rl[6];rl[7].binding=7;
-    rl[8]=rl[6];rl[8].binding=8;rl[8].texture.sampleType=At1HalTextureSampleType_Uint;
+    rl[8]=rl[6];rl[8].binding=8;rl[8].kind=At1VkBinding_UintImage;
     G.render_layout = make_layout(c, {rl[0], rl[1], rl[2], rl[4], rl[5], rl[6], rl[7], rl[8]});
     const auto pipeline_layout = [&](std::initializer_list<At1HalDescriptorSetLayout> ls) {
         std::vector<At1HalDescriptorSetLayout> v(ls);
@@ -1321,13 +1321,13 @@ bool build_layouts(Context &c) {
         return false;
     }
     rl[0].visibility=At1HalShaderStage_Vertex|At1HalShaderStage_Fragment;
-    rl[2].buffer.hasDynamicOffset=true;
+    rl[2].hasDynamicOffset=true;
     auto model=AT1_HAL_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
     model.binding=9;model.visibility=At1HalShaderStage_Vertex;
-    model.buffer.type=At1HalBufferBindingType_Uniform;model.buffer.hasDynamicOffset=true;
+    model.kind=At1VkBinding_UniformBuffer;model.hasDynamicOffset=true;
     auto uv_left=AT1_HAL_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
     uv_left.binding=10;uv_left.visibility=At1HalShaderStage_Vertex;
-    uv_left.buffer.type=At1HalBufferBindingType_ReadOnlyStorage;
+    uv_left.kind=At1VkBinding_ReadOnlyStorageBuffer;
     auto uv_right=uv_left;uv_right.binding=11;
     G.world_layout=make_layout(c,{rl[0],rl[1],rl[2],rl[4],rl[5],rl[6],rl[7],rl[8],model,uv_left,uv_right});
     auto camera=model;camera.binding=2;
@@ -1336,13 +1336,13 @@ bool build_layouts(Context &c) {
     if (G.world_indirect) {
         auto candidates=AT1_HAL_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
         candidates.binding=3; candidates.visibility=At1HalShaderStage_Vertex|At1HalShaderStage_Compute;
-        candidates.buffer.type=At1HalBufferBindingType_ReadOnlyStorage;
-        candidates.buffer.hasDynamicOffset=true;
-        auto poses=candidates;poses.binding=4;poses.buffer.hasDynamicOffset=false;
+        candidates.kind=At1VkBinding_ReadOnlyStorageBuffer;
+        candidates.hasDynamicOffset=true;
+        auto poses=candidates;poses.binding=4;poses.hasDynamicOffset=false;
         auto cameras=poses;cameras.binding=5;
         G.world_indirect_input=make_layout(c,{candidates,poses,cameras});
         auto commands=poses;commands.binding=12;commands.visibility=At1HalShaderStage_Compute;
-        commands.buffer.type=At1HalBufferBindingType_Storage;
+        commands.kind=At1VkBinding_StorageBuffer;
         G.world_indirect_output=make_layout(c,{commands});
         G.world_indirect_pl=pipeline_layout({G.world_layout,G.world_indirect_input});
         G.world_indirect_compute_pl=pipeline_layout({G.world_indirect_output,G.world_indirect_input});
@@ -1353,10 +1353,10 @@ bool build_layouts(Context &c) {
     local.visibility=pose.visibility=model.visibility=uv_left.visibility=uv_right.visibility=At1HalShaderStage_Compute;
     G.world_uv_inputs=make_layout(c,{local,pose,model,uv_left,uv_right});
     auto output=AT1_HAL_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
-    output.binding=0;output.visibility=At1HalShaderStage_Compute;output.buffer.type=At1HalBufferBindingType_Storage;
+    output.binding=0;output.visibility=At1HalShaderStage_Compute;output.kind=At1VkBinding_StorageBuffer;
     auto operation=AT1_HAL_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
-    operation.binding=1;operation.visibility=At1HalShaderStage_Compute;operation.buffer.type=At1HalBufferBindingType_Uniform;
-    operation.buffer.hasDynamicOffset=true;
+    operation.binding=1;operation.visibility=At1HalShaderStage_Compute;operation.kind=At1VkBinding_UniformBuffer;
+    operation.hasDynamicOffset=true;
     G.world_uv_outputs=make_layout(c,{output,operation});
     G.world_uv_pl=pipeline_layout({G.world_uv_inputs,G.world_uv_outputs});
 
@@ -3625,17 +3625,17 @@ static void make_scene_canvas_pipeline(Context &ctx) {
     At1HalDescriptorSetLayoutEntry src = AT1_HAL_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
     src.binding = 0;
     src.visibility = At1HalShaderStage_Compute;
-    src.texture.sampleType = At1HalTextureSampleType_UnfilterableFloat;
-    src.texture.viewDimension = At1HalTextureViewDimension_2D;
+    src.kind = At1VkBinding_UnfilterableFloatImage;
+    src.viewDimension = At1HalTextureViewDimension_2D;
     At1HalDescriptorSetLayoutEntry dst = AT1_HAL_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
     dst.binding = 1;
     dst.visibility = At1HalShaderStage_Compute;
-    dst.storageTexture.access = At1HalStorageTextureAccess_WriteOnly;
-    dst.storageTexture.format = At1HalTextureFormat_RGBA8Unorm;
-    dst.storageTexture.viewDimension = At1HalTextureViewDimension_2D;
+    dst.kind = At1VkBinding_WriteOnlyStorageImage;
+    dst.storageFormat = At1HalTextureFormat_RGBA8Unorm;
+    dst.viewDimension = At1HalTextureViewDimension_2D;
     At1HalDescriptorSetLayoutEntry ink=AT1_HAL_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
     ink.binding=2;ink.visibility=At1HalShaderStage_Compute;
-    ink.buffer.type=At1HalBufferBindingType_ReadOnlyStorage;
+    ink.kind=At1VkBinding_ReadOnlyStorageBuffer;
     g_gpu.scene_canvas_layout = make_layout(ctx, {src, dst, ink});
     if (!g_gpu.scene_canvas_layout) return;
 
@@ -3665,15 +3665,15 @@ static void make_scene_canvas_pipeline(Context &ctx) {
         auto header=AT1_HAL_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
         header.binding=1;
         header.visibility=At1HalShaderStage_Compute;
-        header.buffer.type=At1HalBufferBindingType_Storage;
-        header.buffer.minBindingSize=32;
+        header.kind=At1VkBinding_StorageBuffer;
+        header.minBindingSize=32;
         auto capture=make_layout(ctx,{ink_out,header});
         src.binding=7;
         auto ink=src;
         ink.binding=8;
         dst.binding=9;
         header.binding=10;
-        header.buffer.type=At1HalBufferBindingType_Uniform;
+        header.kind=At1VkBinding_UniformBuffer;
         auto replay=make_layout(ctx,{src,ink,dst,header});
         const auto make=[&](std::span<const At1HalDescriptorSetLayout> groups,const char *entry) {
             auto pd=AT1_HAL_PIPELINE_LAYOUT_DESCRIPTOR_INIT;pd.pushConstantBytes=AT1_HAL_RASTER_PARAMETER_WORDS*sizeof(std::uint32_t);
@@ -3816,12 +3816,12 @@ static void prepare_map_ordered_pipeline(Context &ctx) {
     if (!at1HalDeviceHasOrderedFragmentInterlock(ctx.device)) return;
     auto color=AT1_HAL_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
     color.visibility=At1HalShaderStage_Fragment;
-    color.storageTexture.access=At1HalStorageTextureAccess_ReadWrite;
-    color.storageTexture.format=At1HalTextureFormat_RGBA8Unorm;
-    color.storageTexture.viewDimension=At1HalTextureViewDimension_2D;
+    color.kind=At1VkBinding_ReadWriteStorageImage;
+    color.storageFormat=At1HalTextureFormat_RGBA8Unorm;
+    color.viewDimension=At1HalTextureViewDimension_2D;
     auto depth=color;
     depth.binding=1;
-    depth.storageTexture.format=At1HalTextureFormat_R32Uint;
+    depth.storageFormat=At1HalTextureFormat_R32Uint;
     const auto target=make_layout(ctx,{color,depth});
     if (!target) return;
 

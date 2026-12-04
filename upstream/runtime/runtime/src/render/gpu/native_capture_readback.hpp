@@ -88,10 +88,10 @@ public:
                 bindings[i]=AT1_HAL_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
                 bindings[i].binding=i;bindings[i].visibility=At1HalShaderStage_Compute;
             }
-            bindings[0].texture.sampleType=At1HalTextureSampleType_Float;
-            bindings[0].texture.viewDimension=At1HalTextureViewDimension_2D;
-            bindings[1].buffer.type=At1HalBufferBindingType_ReadOnlyStorage;
-            bindings[2].buffer.type=At1HalBufferBindingType_Storage;
+            bindings[0].kind=At1VkBinding_FloatImage;
+            bindings[0].viewDimension=At1HalTextureViewDimension_2D;
+            bindings[1].kind=At1VkBinding_ReadOnlyStorageBuffer;
+            bindings[2].kind=At1VkBinding_StorageBuffer;
             auto group_descriptor=AT1_HAL_DESCRIPTOR_SET_LAYOUT_DESCRIPTOR_INIT;
             group_descriptor.entryCount=bindings.size();group_descriptor.entries=bindings.data();
             layout_=at1HalDeviceCreateDescriptorSetLayout(device_,&group_descriptor);

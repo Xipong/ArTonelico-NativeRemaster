@@ -482,50 +482,18 @@ impl DescriptorSetLayout {
         }
     }
 }
-fn normalize_binding(entry: &mut At1HalDescriptorSetLayoutEntry) -> Result<(), String> {
-    let types = usize::from(entry.buffer.type_ != At1HalBufferBindingType_BindingNotUsed)
-        + usize::from(entry.sampler.type_ != At1HalSamplerBindingType_BindingNotUsed)
-        + usize::from(entry.texture.sampleType != At1HalTextureSampleType_BindingNotUsed)
-        + usize::from(entry.storageTexture.access != At1HalStorageTextureAccess_BindingNotUsed);
-    if types != 1 || entry.visibility == 0 || entry.visibility & !(At1HalShaderStage_Vertex | At1HalShaderStage_Fragment | At1HalShaderStage_Compute) != 0 {
-        return Err(
-            "descriptor binding requires one resource type and valid stage visibility".into(),
-        );
-    }
-    if entry.buffer.type_ == At1HalBufferBindingType_Undefined {
-        entry.buffer.type_ = At1HalBufferBindingType_Uniform;
-    }
-    if entry.sampler.type_ == At1HalSamplerBindingType_Undefined {
-        entry.sampler.type_ = At1HalSamplerBindingType_Filtering;
-    }
-    if entry.texture.sampleType == At1HalTextureSampleType_Undefined {
-        entry.texture.sampleType = At1HalTextureSampleType_Float;
-    }
-    if entry.texture.sampleType != At1HalTextureSampleType_BindingNotUsed
-        && entry.texture.viewDimension == At1HalTextureViewDimension_Undefined
-    {
-        entry.texture.viewDimension = At1HalTextureViewDimension_2D;
-    }
-    if entry.storageTexture.access == At1HalStorageTextureAccess_Undefined {
-        entry.storageTexture.access = At1HalStorageTextureAccess_WriteOnly;
-    }
-    if entry.storageTexture.access != At1HalStorageTextureAccess_BindingNotUsed {
-        if convert::format(entry.storageTexture.format).is_none() {
-            return Err("unsupported storage image format".into());
-        }
-        if entry.storageTexture.viewDimension == At1HalTextureViewDimension_Undefined {
-            entry.storageTexture.viewDimension = At1HalTextureViewDimension_2D;
-        }
-    }
-    Ok(())
-}
-
 unsafe fn make_bgl(
     device: Arc<Device>,
     mut entries: Vec<At1HalDescriptorSetLayoutEntry>,
 ) -> Result<Arc<DescriptorSetLayout>, String> {
     for entry in &mut entries {
-        normalize_binding(entry)?;
+        let stages = At1HalShaderStage_Vertex | At1HalShaderStage_Fragment | At1HalShaderStage_Compute;
+        if entry.visibility == 0 || entry.visibility & !stages != 0 {
+            return Err("invalid descriptor stage visibility".into());
+        }
+        if entry.viewDimension == At1HalTextureViewDimension_Undefined {
+            entry.viewDimension = At1HalTextureViewDimension_2D;
+        }
     }
     entries.sort_unstable_by_key(|e| e.binding);
     if entries.windows(2).any(|p| p[0].binding == p[1].binding) {
@@ -721,7 +689,7 @@ pub unsafe extern "C" fn at1HalDeviceCreateDescriptorSet(
                         {
                             return Err("buffer descriptor exceeds its resource".into());
                         }
-                        if size < binding.buffer.minBindingSize {
+                        if size < binding.minBindingSize {
                             return Err("buffer descriptor smaller than layout minimum".into());
                         }
                         let uniform = matches!(
@@ -753,12 +721,12 @@ pub unsafe extern "C" fn at1HalDeviceCreateDescriptorSet(
                                 "buffer descriptor usage, alignment or range limit mismatch".into(),
                             );
                         }
-                        if binding.buffer.hasDynamicOffset != 0 {
+                        if binding.hasDynamicOffset != 0 {
                             dynamic.push((input.offset, size, buffer.size, alignment));
                         }
                         let access = if uniform {
                             vk::AccessFlags2::UNIFORM_READ
-                        } else if binding.buffer.type_ == At1HalBufferBindingType_ReadOnlyStorage {
+                        } else if binding.kind == At1VkBinding_ReadOnlyStorageBuffer {
                             vk::AccessFlags2::SHADER_STORAGE_READ
                         } else {
                             vk::AccessFlags2::SHADER_STORAGE_READ
@@ -795,31 +763,31 @@ pub unsafe extern "C" fn at1HalDeviceCreateDescriptorSet(
                         let (dimension, access, image_layout) = if storage {
                             if view.texture.usage & At1HalTextureUsage_StorageBinding == 0
                                 || Some(view.format)
-                                    != convert::format(binding.storageTexture.format)
+                                    != convert::format(binding.storageFormat)
                             {
                                 return Err(
                                     "storage image format or usage differs from layout".into()
                                 );
                             }
-                            let access = match binding.storageTexture.access {
-                                At1HalStorageTextureAccess_ReadOnly => {
+                            let access = match binding.kind {
+                                At1VkBinding_ReadOnlyStorageImage => {
                                     vk::AccessFlags2::SHADER_STORAGE_READ
                                 }
-                                At1HalStorageTextureAccess_ReadWrite => {
+                                At1VkBinding_ReadWriteStorageImage => {
                                     vk::AccessFlags2::SHADER_STORAGE_READ
                                         | vk::AccessFlags2::SHADER_STORAGE_WRITE
                                 }
                                 _ => vk::AccessFlags2::SHADER_STORAGE_WRITE,
                             };
                             (
-                                binding.storageTexture.viewDimension,
+                                binding.viewDimension,
                                 access,
                                 vk::ImageLayout::GENERAL,
                             )
                         } else {
                             if view.texture.usage & At1HalTextureUsage_TextureBinding == 0
                                 || (view.texture.sample_count > 1)
-                                    != (binding.texture.multisampled != 0)
+                                    != (binding.multisampled != 0)
                             {
                                 return Err(
                                     "sampled image usage or sample count differs from layout"
@@ -827,29 +795,20 @@ pub unsafe extern "C" fn at1HalDeviceCreateDescriptorSet(
                                 );
                             }
                             let sample = sample_type(&device, view.format, view.range.aspect_mask);
-                            let expected = binding.texture.sampleType;
+                            let expected = binding.kind;
                             if sample != expected
-                                && !(sample == At1HalTextureSampleType_Float
-                                    && matches!(
-                                        expected,
-                                        At1HalTextureSampleType_UnfilterableFloat
-                                            | At1HalTextureSampleType_Undefined
-                                    ))
+                                && !(sample == At1VkBinding_FloatImage
+                                    && expected == At1VkBinding_UnfilterableFloatImage)
                             {
                                 return Err("sampled image numeric type differs from layout".into());
                             }
                             (
-                                binding.texture.viewDimension,
+                                binding.viewDimension,
                                 vk::AccessFlags2::SHADER_SAMPLED_READ,
                                 if view.texture.usage & At1HalTextureUsage_StorageBinding != 0 {
                                     vk::ImageLayout::GENERAL
                                 } else { vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL },
                             )
-                        };
-                        let dimension = if dimension == At1HalTextureViewDimension_Undefined {
-                            At1HalTextureViewDimension_2D
-                        } else {
-                            dimension
                         };
                         if view.dimension != dimension {
                             return Err("image view dimension differs from layout".into());
@@ -897,14 +856,14 @@ pub unsafe extern "C" fn at1HalDeviceCreateDescriptorSet(
 }
 fn sample_type(device: &Device, format: vk::Format, aspect: vk::ImageAspectFlags) -> u32 {
     if aspect.contains(vk::ImageAspectFlags::DEPTH) {
-        return At1HalTextureSampleType_Depth;
+        return At1VkBinding_DepthImage;
     }
     match format {
         vk::Format::R8_UINT
         | vk::Format::R16_UINT
         | vk::Format::R32_UINT
         | vk::Format::R32G32_UINT
-        | vk::Format::R32G32B32A32_UINT => At1HalTextureSampleType_Uint,
+        | vk::Format::R32G32B32A32_UINT => At1VkBinding_UintImage,
         _ => {
             let properties = unsafe {
                 device
@@ -917,9 +876,9 @@ fn sample_type(device: &Device, format: vk::Format, aspect: vk::ImageAspectFlags
                 .optimal_tiling_features
                 .contains(vk::FormatFeatureFlags::SAMPLED_IMAGE_FILTER_LINEAR)
             {
-                At1HalTextureSampleType_Float
+                At1VkBinding_FloatImage
             } else {
-                At1HalTextureSampleType_UnfilterableFloat
+                At1VkBinding_UnfilterableFloatImage
             }
         }
     }
@@ -997,20 +956,20 @@ fn reflect(
             ..Default::default()
         };
         match variable.space {
-            naga::AddressSpace::Uniform => entry.buffer.type_ = At1HalBufferBindingType_Uniform,
+            naga::AddressSpace::Uniform => entry.kind = At1VkBinding_UniformBuffer,
             naga::AddressSpace::Storage { access } => {
-                entry.buffer.type_ = if access.contains(naga::StorageAccess::STORE) {
-                    At1HalBufferBindingType_Storage
+                entry.kind = if access.contains(naga::StorageAccess::STORE) {
+                    At1VkBinding_StorageBuffer
                 } else {
-                    At1HalBufferBindingType_ReadOnlyStorage
+                    At1VkBinding_ReadOnlyStorageBuffer
                 };
             }
             naga::AddressSpace::Handle => match module.types[variable.ty].inner {
                 naga::TypeInner::Sampler { comparison } => {
-                    entry.sampler.type_ = if comparison {
-                        At1HalSamplerBindingType_Comparison
+                    entry.kind = if comparison {
+                        At1VkBinding_ComparisonSampler
                     } else {
-                        At1HalSamplerBindingType_Filtering
+                        At1VkBinding_FilteringSampler
                     }
                 }
                 naga::TypeInner::Image {
@@ -1021,25 +980,25 @@ fn reflect(
                     let dimension = reflected_dimension(dim, arrayed)?;
                     match class {
                         naga::ImageClass::Sampled { kind, multi } => {
-                            entry.texture.sampleType = match kind {
+                            entry.kind = match kind {
                                 naga::ScalarKind::Float => {
                                     if info.sampling_set.iter().any(|p| p.image == handle) {
-                                        At1HalTextureSampleType_Float
+                                        At1VkBinding_FloatImage
                                     } else {
-                                        At1HalTextureSampleType_UnfilterableFloat
+                                        At1VkBinding_UnfilterableFloatImage
                                     }
                                 }
-                                naga::ScalarKind::Sint => At1HalTextureSampleType_Sint,
-                                naga::ScalarKind::Uint => At1HalTextureSampleType_Uint,
+                                naga::ScalarKind::Sint => At1VkBinding_SintImage,
+                                naga::ScalarKind::Uint => At1VkBinding_UintImage,
                                 _ => return Err("unsupported image scalar type".into()),
                             };
-                            entry.texture.viewDimension = dimension;
-                            entry.texture.multisampled = u32::from(multi);
+                            entry.viewDimension = dimension;
+                            entry.multisampled = u32::from(multi);
                         }
                         naga::ImageClass::Depth { multi } => {
-                            entry.texture.sampleType = At1HalTextureSampleType_Depth;
-                            entry.texture.viewDimension = dimension;
-                            entry.texture.multisampled = u32::from(multi);
+                            entry.kind = At1VkBinding_DepthImage;
+                            entry.viewDimension = dimension;
+                            entry.multisampled = u32::from(multi);
                         }
                         naga::ImageClass::Storage { format, access } => {
                             if access.contains(naga::StorageAccess::ATOMIC) {
@@ -1047,17 +1006,17 @@ fn reflect(
                                     "atomic image binding is not part of this renderer ABI".into(),
                                 );
                             }
-                            entry.storageTexture.access = if access
+                            entry.kind = if access
                                 .contains(naga::StorageAccess::LOAD | naga::StorageAccess::STORE)
                             {
-                                At1HalStorageTextureAccess_ReadWrite
+                                At1VkBinding_ReadWriteStorageImage
                             } else if access.contains(naga::StorageAccess::STORE) {
-                                At1HalStorageTextureAccess_WriteOnly
+                                At1VkBinding_WriteOnlyStorageImage
                             } else {
-                                At1HalStorageTextureAccess_ReadOnly
+                                At1VkBinding_ReadOnlyStorageImage
                             };
-                            entry.storageTexture.format = storage_format(format)?;
-                            entry.storageTexture.viewDimension = dimension;
+                            entry.storageFormat = storage_format(format)?;
+                            entry.viewDimension = dimension;
                         }
                         _ => return Err("unsupported shader image class".into()),
                     }
@@ -1074,24 +1033,19 @@ fn binding_compatible(
     layout: &At1HalDescriptorSetLayoutEntry,
     shader: &At1HalDescriptorSetLayoutEntry,
 ) -> bool {
-    if layout.buffer.type_ != At1HalBufferBindingType_BindingNotUsed {
-        return layout.buffer.type_ == shader.buffer.type_;
+    let compatible_kind = layout.kind == shader.kind || matches!(
+        (layout.kind, shader.kind),
+        (At1VkBinding_NonFilteringSampler, At1VkBinding_FilteringSampler) |
+        (At1VkBinding_FloatImage, At1VkBinding_UnfilterableFloatImage)
+    );
+    compatible_kind && match shader.kind {
+        At1VkBinding_ReadOnlyStorageImage | At1VkBinding_WriteOnlyStorageImage | At1VkBinding_ReadWriteStorageImage =>
+            layout.storageFormat == shader.storageFormat && layout.viewDimension == shader.viewDimension,
+        At1VkBinding_FloatImage | At1VkBinding_UnfilterableFloatImage | At1VkBinding_DepthImage |
+                At1VkBinding_UintImage | At1VkBinding_SintImage =>
+            layout.viewDimension == shader.viewDimension && layout.multisampled == shader.multisampled,
+        _ => true,
     }
-    if layout.sampler.type_ != At1HalSamplerBindingType_BindingNotUsed {
-        return layout.sampler.type_ == shader.sampler.type_
-            || (layout.sampler.type_ == At1HalSamplerBindingType_NonFiltering
-                && shader.sampler.type_ == At1HalSamplerBindingType_Filtering);
-    }
-    if layout.texture.sampleType != At1HalTextureSampleType_BindingNotUsed {
-        return layout.texture.viewDimension == shader.texture.viewDimension
-            && layout.texture.multisampled == shader.texture.multisampled
-            && (layout.texture.sampleType == shader.texture.sampleType
-                || (layout.texture.sampleType == At1HalTextureSampleType_Float
-                    && shader.texture.sampleType == At1HalTextureSampleType_UnfilterableFloat));
-    }
-    layout.storageTexture.access == shader.storageTexture.access
-        && layout.storageTexture.format == shader.storageTexture.format
-        && layout.storageTexture.viewDimension == shader.storageTexture.viewDimension
 }
 unsafe fn pipeline_layout(
     device: Arc<Device>,
@@ -1113,7 +1067,7 @@ unsafe fn pipeline_layout(
                     let current = slot.get_mut();
                     if !binding_compatible(current, &next) {
                         if binding_compatible(&next, current) {
-                            current.texture.sampleType = next.texture.sampleType;
+                            current.kind = next.kind;
                         } else {
                             return Err("shader stages disagree on a descriptor binding".into());
                         }

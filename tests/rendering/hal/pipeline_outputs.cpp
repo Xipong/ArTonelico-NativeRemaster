@@ -640,9 +640,9 @@ void dynamic_binding_lifetime() {
     assert(module);
     auto binding = AT1_HAL_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
     binding.visibility = At1HalShaderStage_Fragment;
-    binding.buffer.type = At1HalBufferBindingType_Uniform;
-    binding.buffer.hasDynamicOffset = true;
-    binding.buffer.minBindingSize = 4 * sizeof(float);
+    binding.kind = At1VkBinding_UniformBuffer;
+    binding.hasDynamicOffset = true;
+    binding.minBindingSize = 4 * sizeof(float);
     auto bindings_desc = AT1_HAL_DESCRIPTOR_SET_LAYOUT_DESCRIPTOR_INIT;
     bindings_desc.entryCount = 1;
     bindings_desc.entries = &binding;
@@ -772,8 +772,8 @@ fn read_color(p: vec2i) -> vec4f { return textureLoad(color_input, p, 0); }
     for (unsigned i = 0; i < slots.size(); ++i) {
         slots[i].binding = i;
         slots[i].visibility = At1HalShaderStage_Fragment;
-        slots[i].texture.sampleType = At1HalTextureSampleType_Float;
-        slots[i].texture.viewDimension = At1HalTextureViewDimension_2D;
+        slots[i].kind = At1VkBinding_FloatImage;
+        slots[i].viewDimension = At1HalTextureViewDimension_2D;
     }
     auto bindings_desc = AT1_HAL_DESCRIPTOR_SET_LAYOUT_DESCRIPTOR_INIT;
     bindings_desc.entryCount = slots.size();
@@ -882,7 +882,7 @@ int main(int argc, char **argv){
     desc.uncapturedErrorCallbackInfo.callback=[](At1HalDevice ,At1HalErrorType,At1HalStringView message,void*){++errors;std::fprintf(stderr,"HAL error: %.*s\n",int(message.length),message.data);};
     device = at1HalCreateDevice(instance,&desc);assert(device);
     tint_layout.reset(new hal_test::NativePipelineLayout(device,{{
-        hal_test::buffer_binding(3,At1HalBufferBindingType_Uniform,At1HalShaderStage_Fragment)}}));
+        hal_test::buffer_binding(3,At1VkBinding_UniformBuffer,At1HalShaderStage_Fragment)}}));
     auto info = AT1_HAL_DEVICE_INFO_INIT;
     assert(at1HalDeviceGetInfo(device, &info) == At1HalStatus_Success);
     if (cache_probe) assert(info.deviceType == At1HalDeviceType_CPU);

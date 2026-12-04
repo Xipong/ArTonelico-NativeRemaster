@@ -1299,9 +1299,7 @@ mod tests {
     unsafe fn storage_pipeline_layout(device: At1HalDevice) -> (At1HalPipelineLayout, At1HalDescriptorSetLayout) {
         let entry = At1HalDescriptorSetLayoutEntry {
             binding: 0, visibility: At1HalShaderStage_Compute,
-            buffer: At1HalBufferBindingLayout {
-                type_: At1HalBufferBindingType_Storage, ..Default::default()
-            }, ..Default::default()
+            kind: At1VkBinding_StorageBuffer, ..Default::default()
         };
         let group = at1HalDeviceCreateDescriptorSetLayout(device, &At1HalDescriptorSetLayoutDescriptor {
             entryCount: 1, entries: &entry, ..Default::default()

@@ -29,7 +29,6 @@ struct At1HalDescriptorSetLayoutDescriptor;
 struct At1HalDescriptorSetLayoutEntry;
 struct At1HalBlendComponent;
 struct At1HalBlendState;
-struct At1HalBufferBindingLayout;
 struct At1HalBufferDescriptor;
 struct At1HalColor;
 struct At1HalColorTargetState;
@@ -54,11 +53,9 @@ struct At1HalRenderPassColorAttachment;
 struct At1HalRenderPassDepthStencilAttachment;
 struct At1HalRenderPassDescriptor;
 struct At1HalRenderPipelineDescriptor;
-struct At1HalSamplerBindingLayout;
 struct At1HalSamplerDescriptor;
 struct At1HalShaderModuleDescriptor;
 struct At1HalStencilFaceState;
-struct At1HalStorageTextureBindingLayout;
 struct At1HalStringView;
 struct At1HalSurfaceCapabilities;
 struct At1HalSurfaceConfiguration;
@@ -67,7 +64,6 @@ struct At1HalSurfaceTexture;
 struct At1HalTexelCopyBufferInfo;
 struct At1HalTexelCopyBufferLayout;
 struct At1HalTexelCopyTextureInfo;
-struct At1HalTextureBindingLayout;
 struct At1HalTextureDescriptor;
 struct At1HalUncapturedErrorCallbackInfo;
 struct At1HalVertexAttribute;
@@ -182,14 +178,23 @@ typedef enum At1HalBlendOperation {
     At1HalBlendOperation_Force32 = 0x7FFFFFFF
 } At1HalBlendOperation;
 
-typedef enum At1HalBufferBindingType {
-    At1HalBufferBindingType_BindingNotUsed = 0x00000000,
-    At1HalBufferBindingType_Undefined = 0x00000001,
-    At1HalBufferBindingType_Uniform = 0x00000002,
-    At1HalBufferBindingType_Storage = 0x00000003,
-    At1HalBufferBindingType_ReadOnlyStorage = 0x00000004,
-    At1HalBufferBindingType_Force32 = 0x7FFFFFFF
-} At1HalBufferBindingType;
+typedef enum At1VkBindingKind {
+    At1VkBinding_Unspecified = 0,
+    At1VkBinding_UniformBuffer,
+    At1VkBinding_StorageBuffer,
+    At1VkBinding_ReadOnlyStorageBuffer,
+    At1VkBinding_FilteringSampler,
+    At1VkBinding_NonFilteringSampler,
+    At1VkBinding_ComparisonSampler,
+    At1VkBinding_FloatImage,
+    At1VkBinding_UnfilterableFloatImage,
+    At1VkBinding_DepthImage,
+    At1VkBinding_UintImage,
+    At1VkBinding_SintImage,
+    At1VkBinding_ReadOnlyStorageImage,
+    At1VkBinding_WriteOnlyStorageImage,
+    At1VkBinding_ReadWriteStorageImage,
+} At1VkBindingKind;
 
 typedef enum At1HalCompareFunction {
     At1HalCompareFunction_Undefined = 0x00000000,
@@ -307,14 +312,7 @@ typedef enum At1HalSubmissionStatus {
     At1HalSubmissionStatus_Force32 = 0x7FFFFFFF
 } At1HalSubmissionStatus;
 
-typedef enum At1HalSamplerBindingType {
-    At1HalSamplerBindingType_BindingNotUsed = 0x00000000,
-    At1HalSamplerBindingType_Undefined = 0x00000001,
-    At1HalSamplerBindingType_Filtering = 0x00000002,
-    At1HalSamplerBindingType_NonFiltering = 0x00000003,
-    At1HalSamplerBindingType_Comparison = 0x00000004,
-    At1HalSamplerBindingType_Force32 = 0x7FFFFFFF
-} At1HalSamplerBindingType;
+
 
 typedef enum At1HalStatus {
     At1HalStatus_Success = 0x00000001,
@@ -337,14 +335,7 @@ typedef enum At1HalStencilOperation {
     At1HalStencilOperation_Force32 = 0x7FFFFFFF
 } At1HalStencilOperation;
 
-typedef enum At1HalStorageTextureAccess {
-    At1HalStorageTextureAccess_BindingNotUsed = 0x00000000,
-    At1HalStorageTextureAccess_Undefined = 0x00000001,
-    At1HalStorageTextureAccess_WriteOnly = 0x00000002,
-    At1HalStorageTextureAccess_ReadOnly = 0x00000003,
-    At1HalStorageTextureAccess_ReadWrite = 0x00000004,
-    At1HalStorageTextureAccess_Force32 = 0x7FFFFFFF
-} At1HalStorageTextureAccess;
+
 
 typedef enum At1HalStoreOp {
     At1HalStoreOp_Undefined = 0x00000000,
@@ -398,16 +389,7 @@ typedef enum At1HalTextureFormat {
     At1HalTextureFormat_Force32 = 0x7FFFFFFF
 } At1HalTextureFormat;
 
-typedef enum At1HalTextureSampleType {
-    At1HalTextureSampleType_BindingNotUsed = 0x00000000,
-    At1HalTextureSampleType_Undefined = 0x00000001,
-    At1HalTextureSampleType_Float = 0x00000002,
-    At1HalTextureSampleType_UnfilterableFloat = 0x00000003,
-    At1HalTextureSampleType_Depth = 0x00000004,
-    At1HalTextureSampleType_Sint = 0x00000005,
-    At1HalTextureSampleType_Uint = 0x00000006,
-    At1HalTextureSampleType_Force32 = 0x7FFFFFFF
-} At1HalTextureSampleType;
+
 
 typedef enum At1HalTextureViewDimension {
     At1HalTextureViewDimension_Undefined = 0x00000000,
@@ -551,12 +533,6 @@ typedef struct At1HalBlendComponent {
     At1HalBlendFactor_Undefined AT1_HAL_COMMA \
     At1HalBlendFactor_Undefined AT1_HAL_COMMA \
 })
-
-typedef struct At1HalBufferBindingLayout {
-    At1HalBufferBindingType type;
-    At1HalBool hasDynamicOffset;
-    uint64_t minBindingSize;
-} At1HalBufferBindingLayout;
 
 /* Placement is an owner decision, independent of Vulkan usage flags. Host
  * pointers stay mapped for the resource lifetime. Synchronize before reusing a
@@ -717,10 +693,6 @@ typedef struct At1HalRenderPassDepthStencilAttachment {
     AT1_HAL_FALSE AT1_HAL_COMMA \
 })
 
-typedef struct At1HalSamplerBindingLayout {
-    At1HalSamplerBindingType type;
-} At1HalSamplerBindingLayout;
-
 typedef struct At1HalSamplerDescriptor {
     At1HalStringView label;
     At1HalAddressMode addressModeU;
@@ -762,12 +734,6 @@ typedef struct At1HalStencilFaceState {
     At1HalStencilOperation_Undefined AT1_HAL_COMMA \
     At1HalStencilOperation_Undefined AT1_HAL_COMMA \
 })
-
-typedef struct At1HalStorageTextureBindingLayout {
-    At1HalStorageTextureAccess access;
-    At1HalTextureFormat format;
-    At1HalTextureViewDimension viewDimension;
-} At1HalStorageTextureBindingLayout;
 
 typedef struct At1HalSurfaceCapabilities {
     At1HalTextureUsage usages;
@@ -833,12 +799,6 @@ typedef struct At1HalTexelCopyBufferLayout {
     AT1_HAL_COPY_STRIDE_UNDEFINED AT1_HAL_COMMA \
 })
 
-typedef struct At1HalTextureBindingLayout {
-    At1HalTextureSampleType sampleType;
-    At1HalTextureViewDimension viewDimension;
-    At1HalBool multisampled;
-} At1HalTextureBindingLayout;
-
 typedef struct At1HalVertexAttribute {
     At1HalVertexFormat format;
     uint64_t offset;
@@ -872,19 +832,21 @@ typedef struct At1HalDescriptorSetEntry {
 typedef struct At1HalDescriptorSetLayoutEntry {
     uint32_t binding;
     At1HalShaderStage visibility;
-    At1HalBufferBindingLayout buffer;
-    At1HalSamplerBindingLayout sampler;
-    At1HalTextureBindingLayout texture;
-    At1HalStorageTextureBindingLayout storageTexture;
+    At1VkBindingKind kind;
+    At1HalBool hasDynamicOffset;
+    uint64_t minBindingSize;
+    At1HalTextureViewDimension viewDimension;
+    At1HalTextureFormat storageFormat;
+    At1HalBool multisampled;
 } At1HalDescriptorSetLayoutEntry;
 
 #define AT1_HAL_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT AT1_HAL_MAKE_INIT_STRUCT(At1HalDescriptorSetLayoutEntry, { \
     0 AT1_HAL_COMMA \
     At1HalShaderStage_None AT1_HAL_COMMA \
-    AT1_HAL_STRUCT_ZERO_INIT AT1_HAL_COMMA \
-    AT1_HAL_STRUCT_ZERO_INIT AT1_HAL_COMMA \
-    AT1_HAL_STRUCT_ZERO_INIT AT1_HAL_COMMA \
-    AT1_HAL_STRUCT_ZERO_INIT AT1_HAL_COMMA \
+    At1VkBinding_Unspecified AT1_HAL_COMMA \
+    0 AT1_HAL_COMMA 0 AT1_HAL_COMMA \
+    At1HalTextureViewDimension_Undefined AT1_HAL_COMMA \
+    At1HalTextureFormat_Undefined AT1_HAL_COMMA 0 AT1_HAL_COMMA \
 })
 
 typedef struct At1HalBlendState {

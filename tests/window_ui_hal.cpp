@@ -21,10 +21,10 @@ struct WindowProbe {
             entries[i].binding = i;
             entries[i].visibility = i == 2 ? At1HalShaderStage_Fragment
                 : At1HalShaderStage_Vertex | At1HalShaderStage_Fragment;
-            entries[i].buffer.type = i ? At1HalBufferBindingType_ReadOnlyStorage
-                : At1HalBufferBindingType_Uniform;
+            entries[i].kind = i ? At1VkBinding_ReadOnlyStorageBuffer
+                : At1VkBinding_UniformBuffer;
         }
-        entries[0].buffer.minBindingSize = 16;
+        entries[0].minBindingSize = 16;
         auto binds = AT1_HAL_DESCRIPTOR_SET_LAYOUT_DESCRIPTOR_INIT;
         binds.entryCount = entries.size();
         binds.entries = entries.data();

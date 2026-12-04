@@ -176,8 +176,8 @@ struct ApronDepthProbe {
     At1HalComputePipeline pipeline{};
     hal_test::NativePipelineLayout layout;
     ApronDepthProbe() : layout(g_device,{{
-        hal_test::image_binding(0,At1HalTextureSampleType_Depth),
-        hal_test::buffer_binding(1,At1HalBufferBindingType_Storage)}}) {
+        hal_test::image_binding(0,At1VkBinding_DepthImage),
+        hal_test::buffer_binding(1,At1VkBinding_StorageBuffer)}}) {
         constexpr char code[]=R"(
 @group(0) @binding(0) var depth: texture_depth_2d;
 @group(0) @binding(1) var<storage,read_write> words: array<u32>;

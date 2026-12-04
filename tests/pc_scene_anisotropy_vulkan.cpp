@@ -58,15 +58,15 @@ int main(int argc, char **argv) try {
         entries[i].visibility = At1HalShaderStage_Fragment;
         bindings[i] = AT1_HAL_DESCRIPTOR_SET_ENTRY_INIT; bindings[i].binding = slots[i];
         if(slots[i]==5) {
-            entries[i].sampler.type=At1HalSamplerBindingType_Filtering;
+            entries[i].kind=At1VkBinding_FilteringSampler;
         } else if (i>=words.size()) {
-            entries[i].texture.sampleType=slots[i]==8 ? At1HalTextureSampleType_Uint :
-                slots[i]==4 ? At1HalTextureSampleType_Float : At1HalTextureSampleType_UnfilterableFloat;
-            entries[i].texture.viewDimension = At1HalTextureViewDimension_2D;
+            entries[i].kind=slots[i]==8 ? At1VkBinding_UintImage :
+                slots[i]==4 ? At1VkBinding_FloatImage : At1VkBinding_UnfilterableFloatImage;
+            entries[i].viewDimension = At1HalTextureViewDimension_2D;
         } else {
             const bool uniform = i==2;
             if (uniform) entries[i].visibility |= At1HalShaderStage_Vertex;
-            entries[i].buffer.type = uniform ? At1HalBufferBindingType_Uniform : At1HalBufferBindingType_ReadOnlyStorage;
+            entries[i].kind = uniform ? At1VkBinding_UniformBuffer : At1VkBinding_ReadOnlyStorageBuffer;
             bindings[i].size = words[i]*4;
             bindings[i].buffer = buffers[i] = buffer(d, words[i]*4, At1HalBufferUsage_CopyDst |
                                                       (uniform ? At1HalBufferUsage_Uniform : At1HalBufferUsage_Storage));

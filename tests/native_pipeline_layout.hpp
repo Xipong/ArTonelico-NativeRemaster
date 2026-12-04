@@ -5,21 +5,21 @@
 #include <vector>
 
 namespace hal_test {
-inline At1HalDescriptorSetLayoutEntry buffer_binding(unsigned binding,At1HalBufferBindingType type,
+inline At1HalDescriptorSetLayoutEntry buffer_binding(unsigned binding,At1VkBindingKind type,
         At1HalShaderStage stages=At1HalShaderStage_Vertex|At1HalShaderStage_Fragment|At1HalShaderStage_Compute) {
     auto entry=AT1_HAL_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
-    entry.binding=binding;entry.visibility=stages;entry.buffer.type=type;return entry;
+    entry.binding=binding;entry.visibility=stages;entry.kind=type;return entry;
 }
-inline At1HalDescriptorSetLayoutEntry image_binding(unsigned binding,At1HalTextureSampleType type,
+inline At1HalDescriptorSetLayoutEntry image_binding(unsigned binding,At1VkBindingKind type,
         At1HalShaderStage stages=At1HalShaderStage_Fragment|At1HalShaderStage_Compute) {
     auto entry=AT1_HAL_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
     entry.binding=binding;entry.visibility=stages;
-    entry.texture.sampleType=type;entry.texture.viewDimension=At1HalTextureViewDimension_2D;return entry;
+    entry.kind=type;entry.viewDimension=At1HalTextureViewDimension_2D;return entry;
 }
 inline At1HalDescriptorSetLayoutEntry sampler_binding(unsigned binding) {
     auto entry=AT1_HAL_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;entry.binding=binding;
     entry.visibility=At1HalShaderStage_Fragment|At1HalShaderStage_Compute;
-    entry.sampler.type=At1HalSamplerBindingType_Filtering;return entry;
+    entry.kind=At1VkBinding_FilteringSampler;return entry;
 }
 // Fixtures declare the interface exercised by the test. The shader never
 // manufactures a descriptor layout or decides its owner's resource contract.

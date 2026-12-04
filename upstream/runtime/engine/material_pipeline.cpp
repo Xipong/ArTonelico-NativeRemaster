@@ -379,10 +379,10 @@ bool MaterialPipeline::init(At1HalDevice device, NearDepth depth) {
     depth_ = depth;
     At1HalDescriptorSetLayoutEntry entries[] = {AT1_HAL_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT, AT1_HAL_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT};
     entries[0].visibility = entries[1].visibility = At1HalShaderStage_Fragment;
-    entries[0].texture.sampleType = At1HalTextureSampleType_Float;
-    entries[0].texture.viewDimension = At1HalTextureViewDimension_2D;
+    entries[0].kind = At1VkBinding_FloatImage;
+    entries[0].viewDimension = At1HalTextureViewDimension_2D;
     entries[1].binding = 1;
-    entries[1].sampler.type = At1HalSamplerBindingType_Filtering;
+    entries[1].kind = At1VkBinding_FilteringSampler;
     auto material_desc = AT1_HAL_DESCRIPTOR_SET_LAYOUT_DESCRIPTOR_INIT;
     material_desc.entryCount = 2;
     material_desc.entries = entries;
@@ -395,8 +395,8 @@ bool MaterialPipeline::init(At1HalDevice device, NearDepth depth) {
         if (!samplers_[i]) { reset(); return false; }
     }
     auto sprite_entry=AT1_HAL_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
-    sprite_entry.visibility=At1HalShaderStage_Vertex;sprite_entry.buffer.type=At1HalBufferBindingType_Uniform;
-    sprite_entry.buffer.hasDynamicOffset=true;sprite_entry.buffer.minBindingSize=sizeof(SpriteState);
+    sprite_entry.visibility=At1HalShaderStage_Vertex;sprite_entry.kind=At1VkBinding_UniformBuffer;
+    sprite_entry.hasDynamicOffset=true;sprite_entry.minBindingSize=sizeof(SpriteState);
     auto sprite_desc=AT1_HAL_DESCRIPTOR_SET_LAYOUT_DESCRIPTOR_INIT;
     sprite_desc.entryCount=1;sprite_desc.entries=&sprite_entry;
     sprites_=at1HalDeviceCreateDescriptorSetLayout(device,&sprite_desc);

@@ -77,9 +77,9 @@ fn main(@builtin(global_invocation_id) id:vec3<u32>) {
 )WGSL";
         At1HalDescriptorSetLayoutEntry e[2]={AT1_HAL_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT,AT1_HAL_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT};
         e[0].visibility=e[1].visibility=At1HalShaderStage_Compute;e[1].binding=2;
-        e[0].texture.sampleType=At1HalTextureSampleType_Depth;e[0].texture.viewDimension=At1HalTextureViewDimension_2D;
-        e[1].storageTexture.access=derive?At1HalStorageTextureAccess_WriteOnly:At1HalStorageTextureAccess_ReadWrite;
-        e[1].storageTexture.format=At1HalTextureFormat_R32Uint;e[1].storageTexture.viewDimension=At1HalTextureViewDimension_2D;
+        e[0].kind=At1VkBinding_DepthImage;e[0].viewDimension=At1HalTextureViewDimension_2D;
+        e[1].kind=derive?At1VkBinding_WriteOnlyStorageImage:At1VkBinding_ReadWriteStorageImage;
+        e[1].storageFormat=At1HalTextureFormat_R32Uint;e[1].viewDimension=At1HalTextureViewDimension_2D;
         auto ld=AT1_HAL_DESCRIPTOR_SET_LAYOUT_DESCRIPTOR_INIT;ld.entryCount=2;ld.entries=e;
         auto &binding=depth_sync_layout_[mode];
         binding=at1HalDeviceCreateDescriptorSetLayout(device_,&ld);
