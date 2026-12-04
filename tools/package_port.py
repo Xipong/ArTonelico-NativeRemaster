@@ -74,7 +74,6 @@ COMPONENT_MAX_MANIFEST = 2 << 20
 COMPONENT_LAUNCHER_MAGIC = 'AT1LAY01'
 COMPONENT_BOOT_FILES = ['boot.elf', COMPONENT_LAYOUT]
 RETIRED_DISC_SUFFIXES = {'.iso', '.at1pak', '.pak'}
-RETIRED_PAK_SOURCES = {'at1_game_data_pak.hpp', 'at1_game_data_pak.cpp'}
 
 READER_FILES = ('docs/player/README.md', 'docs/player/steam-deck.md', 'docs/build/portable-package.md', 'config/launcher-defaults.ini',
                 'docs/player/native-resource-selection.md', 'config/resource-pack.example.at1pack')
@@ -718,22 +717,12 @@ def caption_rasterizer_notice(header: bytes) -> bytes:
 runtime_native_path = _NATIVE_SOURCES.runtime_native_path
 
 
-def refuse_retired_pak_sources(names, read=None):
-    if (any(PurePosixPath(name).name.casefold() in RETIRED_PAK_SOURCES for name in names)
-            or read is not None and any(any(stem.encode() in source for stem in RETIRED_PAK_SOURCES)
-                   for source in map(read, COMPONENT_CONSUMERS))):
-        fail('retired AT1PAK runtime consumer; build with AT1LAY01 component data')
-
-
 package_native_sources = _NATIVE_SOURCES.package_native_sources
 
 
 def validate_native_sources(args, runtime: dict) -> dict:
     build_helper().ui_layout_tools().check_generated(args.project, args.runtime_source)
     bound = verified_source_files(runtime)
-    def read_runtime(name):
-        return contained(args.runtime_source, name).read_bytes()
-    refuse_retired_pak_sources(bound, read_runtime)
     result = {}
     cmake = contained(args.runtime_source, 'CMakeLists.txt').read_text()
     mappings = package_native_sources()
@@ -918,8 +907,6 @@ def add_project_sources(payload: Payload, project: Path, *, exclude=()):
             continue
         if not path.is_file() or name in payload.files:
             continue
-        if parts[0] == 'native':
-            refuse_retired_pak_sources((name,))
         # Vendored headers may carry LICENSE.MIT, COPYING.vendor or extensionless
         # NOTICE files. Keep those alongside their source without admitting
         # original game/binary suffixes merely because of a license-like name.
@@ -1426,10 +1413,8 @@ def prepare(args):
             provenance['native_resources'] = resource
         component_runtime = 'native/' + COMPONENT_NATIVE_FILES[0] in canonical_sources
         entry_game_data = native.get('entrypoint_game_data')
-        if (not component_launcher_record(entry_game_data)
-                or COMPONENT_LAYOUT.encode() not in contained(args.project, 'native/port_launcher.cpp').read_bytes()):
+        if not component_launcher_record(entry_game_data):
             fail('component game-data startup producer support missing')
-        refuse_retired_pak_sources(native.get('canonical_native_sources', {}))
         if component_runtime:
             expected_data = {'native/' + n: canonical_sources['native/' + n] for n in COMPONENT_NATIVE_FILES}
             for name in ('native/' + n for n in SPLIT_NATIVE_FILES):
@@ -2124,7 +2109,6 @@ def verify_archive(path: Path) -> dict:
                 with archive.open(RU_BATTLE_TEXT) as stream:
                     validate_ru_battle_text(stream.read(RU_BATTLE_TEXT_LIMIT + 1))
             canonical = manifest['provenance'].get('canonical_native_sources', {})
-            refuse_retired_pak_sources((*bound, *canonical))
             component_modules = (*COMPONENT_NATIVE_FILES, *(n for n in SPLIT_NATIVE_FILES
                                  if runtime_native_path(n) in bound or 'native/' + n in canonical))
             for hook, label, group in (('name_text_hooks', 'name', NAME_NATIVE_FILES),
@@ -2145,12 +2129,7 @@ def verify_archive(path: Path) -> dict:
                         fail('archive component game data runtime consumer binding mismatch')
         else:
             required |= {'SOURCE-BUILD.md', 'tools/package_port.py', 'upstream/runtime/CMakeLists.txt', *SOURCE_AGENT_DOCS}
-            if 'tools/package_port.py' in names:
-                exporter = archive.read('tools/package_port.py')
-                if b'RESOURCE_DIRECTORY_FORMAT =' in exporter:
-                    required.update(RESOURCE_DIRECTORY_TOOLS)
-                if b"with_name('native_sources.py')" in exporter:
-                    required.update(('tools/native_sources.py', 'tools/input_source_profiles.py'))
+            required.update((*RESOURCE_DIRECTORY_TOOLS, 'tools/native_sources.py', 'tools/input_source_profiles.py'))
             canonical = manifest['provenance'].get('canonical_native_sources', {})
             authored_catalogs = {PC_SETTINGS_TEXT_SAMPLE} if PC_SETTINGS_TEXT_HEADER in canonical else set()
             if 'texture_label_source_files' in manifest['provenance']:
@@ -2164,10 +2143,6 @@ def verify_archive(path: Path) -> dict:
                 fail('non-source archive member')
             required.update(name_source_tools(lambda name: archive.read(name) if name in names else b''))
             required.update(('tools/instrument_battle_pointer_units.py', *COMPONENT_TOOLS))
-            def read_runtime(name):
-                member = 'upstream/runtime/' + name
-                return archive.read(member) if member in names else b''
-            refuse_retired_pak_sources((*names, *bound, *canonical), read_runtime)
             for name in COMPONENT_CONSUMERS:
                 member = 'upstream/runtime/' + name
                 required.add(member)

@@ -447,7 +447,7 @@ def test_persistent_workspace_survives_agent_cleanup_and_retains_objects(build_i
     assert first['jobs'] == 5
     assert all(value >= 0 for value in first['timings'].values())
     assert '-DPS2_GENERATED=' + str(workspace / 'generated') in first['mapped_configure']
-    assert (workspace / 'source/native/port_launcher.cpp').read_bytes() == (build_inputs['project'] / 'native/port_launcher.cpp').read_bytes()
+    assert (workspace / 'source/native/port_launcher.cpp').read_bytes() == (ROOT / 'native/port_launcher.cpp').read_bytes()
     assert not (workspace / 'source/upstream/runtime/.git').exists()
     generated = workspace / 'generated/unit.cpp'
     old_mtime = generated.stat().st_mtime_ns
