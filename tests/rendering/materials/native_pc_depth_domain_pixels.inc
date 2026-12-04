@@ -61,6 +61,13 @@ public:
     Pixels read_output(const ::at1::vulkan_scene::VisualTarget &output) {
         return read(encoder_.release(),output.color(),output.depth());
     }
+
+    void discard() {
+        const auto command=at1HalEncoderFinish(encoder_.get());
+        need(command,"finish the recording without submitting it");
+        at1HalCommandBufferRelease(command);
+        encoder_.reset();
+    }
 };
 
 Pixels sample_material_endpoints(const MaterialEndpoint &left,const MaterialEndpoint &right,
@@ -150,10 +157,15 @@ void depth_domain() {
     verify(right.pixels,displacement,"right source canonical depth");
 
     const auto output=material_sample_target(left);
-    for(const auto phase:std::array<VisualFixturePhase,3>{{{1,4},{3,4},{2,4}}}) {
-        const auto offset=displacement*float(phase.offset_ns)/float(phase.span_ns);
-        verify(sample_material_endpoints(left,right,*output,phase),offset,"sampled canonical depth");
-    }
+    constexpr VisualFixturePhase first{1,4},abandoned{3,4},middle{2,4};
+    MaterialSample pending(left,right,*output,first);
+    MaterialSample(left,right,*output,abandoned).discard();
+    verify(pending.read_output(*output),displacement/4.f,
+           "discarded recording cannot affect a pending pose");
+    verify(sample_material_endpoints(left,right,*output,middle),displacement/2.f,
+           "a later submitted pose still draws its own color and depth");
+    verify(sample_material_endpoints(left,right,*output,abandoned),displacement*3.f/4.f,
+           "a discarded pose can be recorded afresh and displayed");
 
     std::puts("PASS PC depth domain: authored fractional D32 occludes a lower World draw and preserves strict ties in both sources and interior poses.");
 }
