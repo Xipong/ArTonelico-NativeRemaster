@@ -2,6 +2,7 @@
 
 #include "at1/scene_renderer.hpp"
 #include "at1/effect_visual_state.hpp"
+#include <map>
 
 namespace at1::wgpu_scene {
 
@@ -9,6 +10,16 @@ namespace at1::wgpu_scene {
 // not a battle name or scene number. Reused attachments are cleared in queue
 // order; the caller submits commands in the order it recorded them.
 class EffectRenderer {
+    struct SpriteKey {
+        std::uint64_t owner{},lifetime{};
+        std::uint32_t author{},part{};
+        auto operator<=>(const SpriteKey &) const = default;
+    };
+    struct Resources;
+    struct ResourceEvent {
+        std::int64_t time_ns;
+        std::shared_ptr<const Resources> value;
+    };
 public:
     // Prepared work owns the vertex/material/attachment handles until the
     // ordered consumer records it. Resize or device reset must not silently
@@ -27,23 +38,17 @@ public:
     private:
         friend class EffectRenderer;
         Recording() = default;
-        std::weak_ptr<const void> owner_;
-        At1HalBuffer vertices_{};
-        std::uint64_t vertex_offset_{};
-        std::uint32_t vertex_count_{};
+        const Resources *resources_at(std::int64_t time_ns) const noexcept;
+        std::shared_ptr<const Resources> source_;
+        std::vector<ResourceEvent> events_;
         bool writes_scene_depth_{};
         bool supports_paired_depth_{},main_scene_load_only_{};
         std::uint64_t source_owner_{},source_lifetime_{};
-        EffectTarget scene_{};
-        At1HalBindGroup scene_sample_{}; // borrowed from the recording's retained draw bindings
-        std::vector<EffectPlan::Sprite> sprites_;
-        std::vector<EffectVisualState> visual_states_;
+        std::map<SpriteKey,EffectVisualState> visual_states_;
         mutable std::int64_t sampled_time_ns_{-1};
-        std::uint64_t resource_content_key_{};
+        mutable const Resources *sampled_resources_{};
         mutable std::uint64_t sampled_content_key_{};
         mutable std::vector<std::shared_ptr<const SpriteParameters>> sampled_sprites_;
-        std::vector<EffectPlan::Batch> batches_;
-        std::vector<ScenePass> passes_;
     };
     EffectRenderer();
     ~EffectRenderer();
