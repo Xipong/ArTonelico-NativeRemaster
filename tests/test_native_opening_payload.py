@@ -1,4 +1,4 @@
-"""Full retained RU opening V3/UI, actual no-window Windows acceptance.
+"""Full retained RU opening and UI, actual no-window Windows acceptance.
 
 Run with an isolated AGENT_OUT_DIR and explicit AT1_PRIVATE_ROOT. The retained
 authoring inputs must reproduce the canonical checkout packages. No game/GS,
@@ -21,7 +21,7 @@ PRIVATE = private_path('')
 DELIVERY = PRIVATE / 'localization/ru-opening/delivery' if PRIVATE else None
 CANONICAL_UI = PROJECT / 'localization/ru-opening/basic-ui.at1ui'
 CANONICAL_STORY = PROJECT / 'localization/ru-opening/opening.at1ru'
-EXPECTED_STORY = '9228a1c25d1b9adcf929d88595ecbedb386e7f5ffb2a7a5f4d1c0985e6d166b7'
+EXPECTED_STORY = '7a79bf62c92ad0671e7d0be70da471f2635e815420635f55d8c00a49b0c32c0a'
 EXPECTED_WORKBOOK_UI = 'ae26b10c8e7a14a1ed1d0455a112f19d50d963eb3a4efe80d5932febf6b9a43e'
 EXPECTED_UI = '0c63d4fcd3976a06fdccbe827e4576c78cf15e863c00c03312b3d9c03b26ab8c'
 SYSTEM_UI_EDITS = PROJECT/'config/ru-system-ui-edits.json'
@@ -53,28 +53,7 @@ def winpath(path):
     return command(['wslpath', '-w', str(Path(path).resolve())]).stdout.strip()
 
 
-def package_rows(data):
-    if data[:8] != b'AT1RU03\0' or data[-32:] != hashlib.sha256(data[:-32]).digest():
-        raise AssertionError('V3 magic/footer')
-    count, = struct.unpack_from('<I', data, 104)
-    pos = 108
-    rows = []
-    for _ in range(count):
-        event, ordinal, offset, ns, nt, ne = struct.unpack_from('<6I', data, pos)
-        evd_hash, source_hash = data[pos+24:pos+56], data[pos+56:pos+88]
-        pos += 88
-        evd, replacement = data[pos:pos+ne], data[pos+ne:pos+ne+nt]
-        if hashlib.sha256(evd).digest() != evd_hash or hashlib.sha256(evd[offset:offset+ns]).digest() != source_hash:
-            raise AssertionError('embedded source identity hash')
-        if ordinal & 0x80000000:
-            key = f'Event/{event}.evd:choice/{(ordinal >> 16) & 0x7fff}/{ordinal & 0xffff}'
-        else:
-            key = f'Event/{event}.evd:dialogue/{ordinal}'
-        rows.append((key, replacement))
-        pos += ne + nt
-    if pos != len(data)-32:
-        raise AssertionError('V3 EOF')
-    return rows
+from export_native_text_edits import story_rows
 
 
 class NativeOpeningPayloadTests(unittest.TestCase):
@@ -123,14 +102,14 @@ class NativeOpeningPayloadTests(unittest.TestCase):
             self.assertIn('GUST', records[noops[0]]['source_text'])
             compiled = out / 'opening.at1ru'
             compile_result = command([sys.executable, PROJECT / 'tools/compile_native_text_overlay.py',
-                                      '--version', '3', '--source', PRIVATE / 'retail-files',
+                                      '--source', PRIVATE / 'retail-files',
                                       '--catalog', PRIVATE / 'localization/retail-catalog.json',
                                       '--overlay', DELIVERY / 'opening-ru.overlay.json', '--output', compiled])
             payload = compiled.read_bytes()
-            self.assertEqual(len(payload), 11961934)
+            self.assertEqual(len(payload), 358014)
             self.assertEqual(digest(compiled), EXPECTED_STORY)
             self.assertEqual(digest(CANONICAL_STORY), EXPECTED_STORY)
-            wire_rows = package_rows(payload)
+            wire_rows = [(key, target) for key, _, target, _ in story_rows(payload)]
             self.assertEqual(len(wire_rows), 1404)
             self.assertEqual(len({k for k, _ in wire_rows}), 1404)
             self.assertEqual(set(k for k, _ in wire_rows), set(overlay['targets']) - set(noops))
@@ -140,7 +119,7 @@ class NativeOpeningPayloadTests(unittest.TestCase):
             for key, replacement in wire_rows:
                 # Retained authoring is never rewritten, transliterated or made
                 # to fit. Only the canonical V3 lowering is allowed.
-                self.assertEqual(replacement, story.lower(records[key]['segments'], overlay['targets'][key]['segments'], pairs, 3), key)
+                self.assertEqual(replacement, story.lower(records[key]['segments'], overlay['targets'][key]['segments'], pairs), key)
             elf = (PRIVATE / 'retail-files/SLPS_256.04').read_bytes()
             workbook_bytes, workbook_report = ui.compile_package(elf, story.load_json(DELIVERY / 'basic-ui-ru.source-bound.json'))
             self.assertEqual(len(workbook_bytes), 18372)

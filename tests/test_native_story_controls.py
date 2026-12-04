@@ -23,6 +23,7 @@ OPENING_OVERLAY = private_path('localization/ru-opening/delivery/opening-ru.over
 RUNTIME = PROJECT/'upstream/runtime/runtime/include'
 sys.path.insert(0, str(PROJECT/'tools'))
 import compile_native_text_overlay as comp
+from export_native_text_edits import story_rows
 
 
 def command(args):
@@ -80,43 +81,39 @@ class LayoutTests(unittest.TestCase):
     def test_closed_control_domain_and_capacity(self):
         pair = 'А'.encode('cp932')
         for raw in (b'IM00', b'IM02', b'IM03', b'IM22', b'IM23', b'VB15', b'CS30', b'1X', b'SC15', b'SC25', b'SC30', b'SC50'):
-            with self.assertRaisesRegex(ValueError, 'unsupported'):
-                comp.layout(raw+b'\0', 13)
-            comp.layout(raw+b'\0', 13, 3)
+            comp.layout(raw+b'\0', 13)
         for raw in (b'IM01', b'IM07', b'IM21', b'IM24', b'IM0', b'VB16', b'VB', b'CS31', b'SC0', b'SC26', b'SC3a',
                     b'2X', b'HX', b'F0', b'#0abc#', b'ABC', b'30', b'CS'):
             with self.assertRaisesRegex(ValueError, 'unsupported'):
-                comp.layout(raw+b'\0', 13, 3)
-        self.assertEqual(comp.layout(pair*255+b'IM00\0', 255, 3)['glyphs'], 255)
+                comp.layout(raw+b'\0', 13)
+        self.assertEqual(comp.layout(pair*255+b'IM00\0', 255)['glyphs'], 255)
         for raw in (pair*256+b'\0', b'CS30'+pair*254+b'\0'):
             with self.assertRaisesRegex(ValueError, '255'):
-                comp.layout(raw, 255, 3)
+                comp.layout(raw, 255)
         with self.assertRaisesRegex(ValueError, 'line capacity'):
-            comp.layout(b'CR'*20+b'\0', 255, 3)
+            comp.layout(b'CR'*20+b'\0', 255)
         # IM is neither a glyph nor an immediate wrap. Width/D is truncated.
-        self.assertEqual(comp.layout(b'IM00'+pair+b'\0', 2, 3, d=352)['max_line_index'], 0)
-        self.assertEqual(comp.layout(b'IM00'+pair+b'\0', 2, 3, d=160)['max_line_index'], 1)
-        self.assertEqual(comp.layout(b'IM02IM22IM23'+pair+b'\0', 4, 3, d=320)['max_line_index'], 1)
-        self.assertEqual(comp.layout(b'IM00'+pair+b'\0', 2, 3, d=160, scale_x=50)['max_line_index'], 1)
-        self.assertEqual(comp.layout(b'IM00'+pair+b'\0', 3, 3, d=160, scale_x=50)['max_line_index'], 0)
-        self.assertEqual(comp.layout(b'1XIM00'+pair+b'\0', 3, 3, d=160, scale_x=50)['max_line_index'], 1)
-        self.assertEqual(comp.layout(b'CS30'+pair+b'1X\0', 255, 3)['glyphs'], 3)
+        self.assertEqual(comp.layout(b'IM00'+pair+b'\0', 2, d=352)['max_line_index'], 0)
+        self.assertEqual(comp.layout(b'IM00'+pair+b'\0', 2, d=160)['max_line_index'], 1)
+        self.assertEqual(comp.layout(b'IM02IM22IM23'+pair+b'\0', 4, d=320)['max_line_index'], 1)
+        self.assertEqual(comp.layout(b'IM00'+pair+b'\0', 2, d=160, scale_x=50)['max_line_index'], 1)
+        self.assertEqual(comp.layout(b'IM00'+pair+b'\0', 3, d=160, scale_x=50)['max_line_index'], 0)
+        self.assertEqual(comp.layout(b'1XIM00'+pair+b'\0', 3, d=160, scale_x=50)['max_line_index'], 1)
+        self.assertEqual(comp.layout(b'CS30'+pair+b'1X\0', 255)['glyphs'], 3)
         for token, percent in ((b'SC15', 65), (b'SC25', 115), (b'SC30', 150), (b'SC50', 250)):
-            self.assertEqual(comp.story_control(token, version=3), ('scale', 4, percent))
-            with self.assertRaisesRegex(ValueError, 'unsupported'):
-                comp.story_control(token, version=4)  # internal UI grammar is not a story wire version
+            self.assertEqual(comp.story_control(token), ('scale', 4, percent))
         # Native image columns are floor(floor(W*localX/100)/D), ordinary
         # columns ignore scale. CR retains scale and 1X resets it.
-        self.assertEqual(comp.layout(b'SC50CRIM00'+pair+b'\0', 3, 3)['max_line_index'], 2)
-        self.assertEqual(comp.layout(b'SC50CR1XIM00'+pair+b'\0', 3, 3)['max_line_index'], 1)
+        self.assertEqual(comp.layout(b'SC50CRIM00'+pair+b'\0', 3)['max_line_index'], 2)
+        self.assertEqual(comp.layout(b'SC50CR1XIM00'+pair+b'\0', 3)['max_line_index'], 1)
         for token, advance in comp.STORY_ALT_ADVANCES.items():
-            self.assertEqual(comp.story_control(token+pair+b'\0', version=3), ('alternate_font', len(token), advance))
-            self.assertEqual(comp.layout(b'SC15'+token+pair+b'\0', 255, 3)['glyphs'], 1)
+            self.assertEqual(comp.story_control(token+pair+b'\0'), ('alternate_font', len(token), advance))
+            self.assertEqual(comp.layout(b'SC15'+token+pair+b'\0', 255)['glyphs'], 1)
             with self.assertRaisesRegex(ValueError, 'unsupported'):
-                comp.layout(token+b'CR'+pair+b'\0', 13, 3)
+                comp.layout(token+b'CR'+pair+b'\0', 13)
         # Truncated/embedded NUL and invalid pair still refuse.
         for raw in (b'', b'CR', b'CR\0CR\0', b'\x81\0', b'\x81\x7f\0'):
-            with self.assertRaises(ValueError): comp.layout(raw, 13, 3)
+            with self.assertRaises(ValueError): comp.layout(raw, 13)
 
 
 @unittest.skipUnless(GENERATED is not None and GENERATED.is_dir() and RETAIL_FILES is not None
@@ -139,47 +136,30 @@ class RetailTests(unittest.TestCase):
     def test_complete_opening_package_and_source_guards(self):
         before = copy.deepcopy(self.overlay)
         self.assertEqual(len(self.overlay['targets']), 1405)
-        rejected_v2, noops = [], []
+        noops = []
         lowered = {}
         for key, target in self.overlay['targets'].items():
             source = self.rows[key]['segments']
             if source == target['segments']:
                 noops.append(key)
-            try:
-                old = comp.lower(source, target['segments'], self.font)
-            except ValueError:
-                rejected_v2.append(key)
-            else:
-                self.assertEqual(comp.lower(source, target['segments'], self.font, 3), old)
             if source != target['segments']:
-                lowered[key] = comp.lower(source, target['segments'], self.font, 3)
-        self.assertEqual(len(rejected_v2), 12)
+                lowered[key] = comp.lower(source, target['segments'], self.font)
         self.assertEqual(noops, ['Event/1.evd:dialogue/0'])
         special = 'Event/30.evd:dialogue/16'
         self.assertEqual(lowered[special], b'VB15CS30'+b''.join(comp.VIRTUAL_ASCII[ch] if ch in comp.VIRTUAL_ASCII else ch.encode('cp932') for ch in 'Быть не может!')+b'1X\0')
         source = comp.resources.Source(RETAIL_FILES)
-        payload = comp.compile_package(source, self.catalog, self.overlay, 3)
-        self.assertEqual(payload[:8], comp.V3_MAGIC)
+        payload = comp.compile_package(source, self.catalog, self.overlay)
+        self.assertEqual(payload[:8], comp.MAGIC)
         self.assertEqual(payload[-32:], hashlib.sha256(payload[:-32]).digest())
         self.assertEqual(struct.unpack_from('<I', payload, 104)[0], 1404)
-        cursor = 108
         seen = set()
         counts = {'dialogue': 0, 'choice': 0}
-        while cursor < len(payload)-32:
-            event, ordinal, offset, ns, nt, ne = struct.unpack_from('<6I', payload, cursor)
-            resource_hash, source_hash = payload[cursor+24:cursor+56], payload[cursor+56:cursor+88]
-            evd = payload[cursor+88:cursor+88+ne]
-            translated = payload[cursor+88+ne:cursor+88+ne+nt]
-            kind = 'choice' if ordinal & 0x80000000 else 'dialogue'
-            suffix = f'choice/{(ordinal>>16)&0x7fff}/{ordinal&0xffff}' if kind == 'choice' else f'dialogue/{ordinal}'
-            key = f'Event/{event}.evd:{suffix}'
-            self.assertNotIn(key, seen); seen.add(key); counts[kind] += 1
-            self.assertEqual(hashlib.sha256(evd).digest(), resource_hash)
-            self.assertEqual(hashlib.sha256(evd[offset:offset+ns]).digest(), source_hash)
+        for key, original, translated, is_choice in story_rows(payload):
+            self.assertNotIn(key, seen)
+            seen.add(key)
+            counts['choice' if is_choice else 'dialogue'] += 1
             self.assertEqual(translated, lowered[key])
-            self.assertEqual(evd[offset:offset+ns].hex(), self.rows[key]['raw_hex'])
-            cursor += 88+ne+nt
-        self.assertEqual(cursor, len(payload)-32)
+            self.assertEqual(original.hex(), self.rows[key]['raw_hex'])
         self.assertEqual(counts, {'dialogue': 1256, 'choice': 148})
         self.assertEqual(seen, set(lowered))
         self.assertEqual(self.overlay, before)  # no editorial mutation
@@ -189,28 +169,28 @@ class RetailTests(unittest.TestCase):
         next(r for r in bad['records'] if r['id'] == noops[0])['header_words'][0] ^= 1
         only_noop = {**self.overlay, 'targets': {noops[0]: self.overlay['targets'][noops[0]]}}
         with self.assertRaisesRegex(ValueError, 'source bytes drift'):
-            comp.compile_package(source, bad, only_noop, 3)
+            comp.compile_package(source, bad, only_noop)
         bad_source = copy.copy(source); bad_source.binding = {**source.binding, 'elf_sha256': '0'*64}
         with self.assertRaisesRegex(ValueError, 'binding'):
-            comp.compile_package(bad_source, self.catalog, only_noop, 3)
+            comp.compile_package(bad_source, self.catalog, only_noop)
         # No admission of editorial control changes, font banks or new Unicode.
         segments = self.rows[special]['segments']
         for mutated in (
             [dict(s, hex='53433330') if s.get('hex') == '5642313543533330' else s for s in segments],
             list(reversed(segments)),
         ):
-            with self.assertRaises(ValueError): comp.lower(segments, mutated, self.font, 3)
+            with self.assertRaises(ValueError): comp.lower(segments, mutated, self.font)
         for raw in ('F0', '#0abc#'):
             seg = [{'kind': 'opaque_ascii', 'hex': raw.encode().hex()}]
-            with self.assertRaisesRegex(ValueError, 'F/#'): comp.lower(seg, seg, self.font, 3)
+            with self.assertRaisesRegex(ValueError, 'F/#'): comp.lower(seg, seg, self.font)
         with self.assertRaisesRegex(ValueError, 'reserved'):
-            comp.lower([{'kind': 'text', 'text': 'А'}], [{'kind': 'text', 'text': '\ue000'}], self.font, 3)
+            comp.lower([{'kind': 'text', 'text': 'А'}], [{'kind': 'text', 'text': '\ue000'}], self.font)
         report = {'requested': 1405, 'translated_dialogues': 1256, 'translated_choices': 148,
-                  'original_noop_credits': noops, 'v2_pilot_rejections': rejected_v2,
-                  'v3_unresolved_rejections': 0, 'bytes': len(payload),
+                  'original_noop_credits': noops,
+                  'bytes': len(payload),
                   'sha256': hashlib.sha256(payload).hexdigest(), 'source_binding': source.binding}
         (self.out/'coverage.json').write_text(json.dumps(report, indent=2))
-        print(json.dumps({k: v for k, v in report.items() if k not in ('source_binding', 'v2_pilot_rejections')}))
+        print(json.dumps({k: v for k, v in report.items() if k != 'source_binding'}))
 
     def test_token_helper_and_actual_native_handlers(self):
         slices = self.out/'story-slices.cpp'

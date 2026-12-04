@@ -88,18 +88,18 @@ class RuPresentationTests(unittest.TestCase):
         for text in ('…Что это… Что здесь происходит?!','Да… нет','… …','Шурелия'):
             target=[{'kind':'text','text':text}]
             before=copy.deepcopy(target)
-            raw=comp.lower(src,target,font,version=3)
+            raw=comp.lower(src,target,font)
             self.assertEqual(target,before)
             self.assertEqual(raw.count(b'\xf0\xa0'),text.count('…'))
-            self.assertEqual(comp.layout(raw,13,3)['glyphs'],len(text))
-        self.assertEqual(comp.lower(src,[{'kind':'text','text':'…'}],font,3,western_ellipsis=False),b'\x81\x63\0')
+            self.assertEqual(comp.layout(raw,13)['glyphs'],len(text))
+        self.assertEqual(comp.lower(src,[{'kind':'text','text':'…'}],font,western_ellipsis=False),b'\x81\x63\0')
         for ch in ('親','父','？','！','Ａ','０','\u3000','―'):
-            self.assertEqual(comp.lower(src,[{'kind':'text','text':ch}],font,3),ch.encode('cp932')+b'\0')
+            self.assertEqual(comp.lower(src,[{'kind':'text','text':ch}],font),ch.encode('cp932')+b'\0')
         self.assertNotIn(b'\xf0\xa0',font)
         with self.assertRaisesRegex(ValueError,'collision'):
-            comp.lower(src,[{'kind':'text','text':'…'}],font|{b'\xf0\xa0'},3)
+            comp.lower(src,[{'kind':'text','text':'…'}],font|{b'\xf0\xa0'})
         with self.assertRaisesRegex(ValueError,'reserved'):
-            comp.lower(src,[{'kind':'text','text':'\ue05f'}],font,3)
+            comp.lower(src,[{'kind':'text','text':'\ue05f'}],font)
 
     def build(self,windows=False,fixture='native_ru_presentation_test.cpp'):
         cxx=os.environ.get('WINDOWS_CXX') if windows else os.environ.get('CXX') or shutil.which('clang++')

@@ -213,7 +213,7 @@ def name_source_tools(read):
 # Match the runtime readers' bounds. Package semantics/source bytes are checked
 # by the compiler/runtime, not reinterpreted or blessed by this ZIP writer.
 RU_PACKAGES = (
-    ('ru_opening_package', 'localization/ru-opening/opening.at1ru', b'AT1RU03\0', 64 << 20),
+    ('ru_opening_package', 'localization/ru-opening/opening.at1ru', b'AT1RU04\0', 64 << 20),
     ('ru_ui_package', 'localization/ru-opening/basic-ui.at1ui', b'AT1UI01\0', 32 << 20),
 )
 # Windows 10/11 components, not an arbitrary '*.dll' exemption. API sets are OS contracts.
@@ -2557,7 +2557,7 @@ def parser():
     p.add_argument('--native-resources', type=Path, help='optional imported fonts.at1res directory, separately bound native-resource asset; PLAYER only')
     p.add_argument('--texture-localization', type=Path, help='optional native RU texture-localization.json + textures/*.dds; PLAYER only, not coverage certification')
     p.add_argument('--textures', help='PLAYER only: texture path in archived INI; NEVER reads/copies the pack')
-    p.add_argument('--ru-opening-package', type=Path, help='PLAYER only: explicit AT1RU03 package; requires --ru-ui-package')
+    p.add_argument('--ru-opening-package', type=Path, help='PLAYER only: explicit AT1RU04 package; requires --ru-ui-package')
     p.add_argument('--ru-ui-package', type=Path, help='PLAYER only: explicit AT1UI01 package; requires --ru-opening-package')
     p.add_argument('--ru-opening-edits', type=Path, help='PLAYER only: UTF-8 AT1TEXT1 editable replacements bound to --ru-opening-package')
     p.add_argument('--ru-battle-text', type=Path, help='native PLAYER: editable AT1BATTLE1 text, requires --native-labels-package and both RU packages')

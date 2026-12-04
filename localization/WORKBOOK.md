@@ -20,14 +20,14 @@ python3 tools/translation_workbook.py export-installed \
 ```bash
 python3 tools/translation_workbook.py import --catalog "$WORK/retail-catalog.json" \
   --workbook "$WORK/retail-ja-ru.xlsx" --out "$WORK/story.overlay.json"
-python3 tools/compile_native_text_overlay.py --version 3 \
+python3 tools/compile_native_text_overlay.py \
   --installed-game-data "$PLAYER/game-data" --catalog "$WORK/retail-catalog.json" \
   --overlay "$WORK/story.overlay.json" --output "$WORK/story.at1ru"
 ```
 
-Подключите результат через `--language japanese --text-package "$WORK/story.at1ru" --text-mode present`. При необходимости выгрузите для него [редактируемый файл](EDITABLE_DIALOGUE.md). Один пакет V3 вмещает до 4 096 записей и 64 МиБ. Ограничение пула runtime составляет 4 МиБ. Часть исходных управляющих команд пока не поддерживается компилятором.
+Подключите результат через `--language japanese --text-package "$WORK/story.at1ru" --text-mode present`. При необходимости выгрузите для него [редактируемый файл](EDITABLE_DIALOGUE.md). Пакет AT1RU04 вмещает до 32 768 записей и 64 МиБ. Пул игрового текста ограничен 4 МиБ. Компилятор проверяет управляющие команды и сохраняет исходный EVD один раз на событие.
 
-Для проверки отдельных событий из большой книги задайте в команде компиляции `--event 377` или передайте `--event` несколько раз с нужными номерами. Новый runtime принимает `--version 4` от того же компилятора: AT1RU04 хранит исходный EVD один раз на событие и вмещает до 32 768 записей. У него те же управляющие команды и лимит 4 МиБ для игрового пула; совместимость всего будущего перевода с этими ограничениями проверяется на его фактическом тексте. Для старых PLAYER оставьте AT1RU03.
+Для проверки отдельных событий передайте `--event 377` или повторите `--event` с нужными номерами.
 
 ## Переводчику
 

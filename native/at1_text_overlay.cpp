@@ -87,10 +87,10 @@ struct Reader {
     std::uint32_t u32(){auto v=word(b,p);p+=4;return v;}
     Hash sha(){auto v=view(32);Hash h;std::copy(v.begin(),v.end(),h.begin());return h;}
 };
-constexpr unsigned kLegacyTargets=4096,kMaxV4Targets=1u<<15,kMaxEvents=2805;
+constexpr unsigned kMaxTargets=1u<<15,kMaxEvents=2805;
 constexpr std::uint16_t kNoTarget=std::numeric_limits<std::uint16_t>::max();
 // These are host indices in EventSource, never guest descriptor fields.
-static_assert(kMaxV4Targets<=kNoTarget);
+static_assert(kMaxTargets<=kNoTarget);
 struct Record {std::uint32_t offset,length;std::array<std::uint32_t,5> h;std::uint16_t target=kNoTarget;};
 struct Choice {std::uint32_t group,option,offset,length;std::uint16_t target=kNoTarget;};
 struct EventSource {
@@ -103,7 +103,7 @@ struct EventSource {
     std::vector<std::uint16_t> choice_targets; // translated labels in package publication order
 };
 struct Target {
-    std::uint32_t event{},ordinal{},offset{},source_length{},blob_offset{};unsigned version=2;
+    std::uint32_t event{},ordinal{},offset{},source_length{},blob_offset{};unsigned version=3;
     std::span<const std::uint8_t> original; // checked slice of the owning event (caller-owned during synchronous V4 layout)
     Bytes replacement;
     ChoiceLiteral literal;
@@ -781,71 +781,45 @@ bool configure(const std::filesystem::path &package,const ColdTextElf &source_el
             catch(const std::exception &e) { throw std::runtime_error(std::string("editable translation: ")+e.what()); }
         }
         Reader r{bytes};auto magic=r.take(8);
-        require(std::memcmp(magic.data(),"AT1RU01\0",8)!=0,"V1 raw-mutation packages retired; recompile typed overlay as V2");
-        const bool compact=std::memcmp(magic.data(),"AT1RU04\0",8)==0;
-        const bool story_choices=compact||std::memcmp(magic.data(),"AT1RU03\0",8)==0;
-        require(story_choices||std::memcmp(magic.data(),"AT1RU02\0",8)==0,"package format");
+        require(std::memcmp(magic.data(),"AT1RU04\0",8)==0,"package format");
         require(r.sha()==unhex(kElf)&&r.sha()==unhex(kRpk)&&r.sha()==unhex(kIndex),"package retail binding drift");
         require(!elf.empty() && elf.size()<=(16u<<20),"ELF size bound");
         require(source_elf.supported(),"actual ELF hash drift");
         // Full archive provenance is checked at import/offline. Startup only
         // needs the source EVDs this package will actually translate.
         Config next;next.mode=mode;next.proportional=font.proportional;auto count=r.u32();
-        require(count<=(compact?kMaxV4Targets:kLegacyTargets),"target count bound");
+        require(count<=kMaxTargets,"target count bound");
         unsigned edited_parts=0,edited_records=0;
         constexpr std::size_t font_start = 0x545ef0, font_size = 4558;
         require(elf.size() >= font_start + font_size, "retail font source bound");
         next.font=Bytes(elf.begin()+font_start,elf.begin()+font_start+font_size);
         const FontIndex font_index(next.font);
-        if(compact){
-            // V4 factors complete original EVDs out of the per-target rows.
-            // Still authenticate each against the independently bound RPK.
-            const auto event_count=r.u32();
-            require(event_count<=kMaxEvents&&event_count<=count,"V4 event table count bound");
-            for(unsigned i=0;i<event_count;++i){
-                const auto event=r.u32(),evdlen=r.u32();const auto expected=r.sha();
-                require(event<=0x7fffffff&&evdlen>=16&&evdlen<=(1u<<20),"V4 event table field bound");
-                auto [entry,first]=next.events.try_emplace(event);
-                require(first,"duplicate V4 event table identity");
-                auto &source=entry->second;
-                source.evd=r.take(evdlen);
-                source.digest=hash(source.evd.data(),source.evd.size());
-                require(source.digest==expected,"V4 event table source hash drift");
-                parse_source(source);
-                validate_event_file(event,source,read_event);
-            }
+        const auto event_count=r.u32();
+        require(event_count<=kMaxEvents&&event_count<=count,"V4 event table count bound");
+        for(unsigned i=0;i<event_count;++i){
+            const auto event=r.u32(),evdlen=r.u32();const auto expected=r.sha();
+            require(event<=0x7fffffff&&evdlen>=16&&evdlen<=(1u<<20),"V4 event table field bound");
+            auto [entry,first]=next.events.try_emplace(event);
+            require(first,"duplicate V4 event table identity");
+            auto &source=entry->second;
+            source.evd=r.take(evdlen);
+            source.digest=hash(source.evd.data(),source.evd.size());
+            require(source.digest==expected,"V4 event table source hash drift");
+            parse_source(source);
+            validate_event_file(event,source,read_event);
         }
         for(unsigned ti=0;ti<count;++ti){
-            // V4 changes wire storage only. It never admits V4 UI controls.
-            Target t;t.version=story_choices?3:2;t.event=r.u32();t.ordinal=r.u32();t.offset=r.u32();t.source_length=r.u32();const auto len=r.u32();
-            const auto evdlen=compact?0:r.u32();const auto evdhash=compact?Hash{}:r.sha();const auto sourcehash=r.sha();
+            Target t;t.event=r.u32();t.ordinal=r.u32();t.offset=r.u32();t.source_length=r.u32();const auto len=r.u32();
+            const auto sourcehash=r.sha();
             try {
-                require(t.event<=0x7fffffff&&evdlen<=(1u<<20)&&len>0&&len<=4096,"package field bound");
-                require(story_choices||!t.is_choice(),"choice target requires package V3");
-                const auto wire=r.view(evdlen);
+                require(t.event<=0x7fffffff&&len>0&&len<=4096,"package field bound");
                 t.replacement=r.take(len);
                 auto entry=next.events.find(t.event);
-                const bool first=entry==next.events.end();
-                if(compact){
-                    require(!first,"V4 target event absent from table");
-                }else{
-                    if(first){
-                        entry=next.events.try_emplace(t.event).first;
-                        auto &source=entry->second;
-                        source.evd.assign(wire.begin(),wire.end());
-                        source.digest=hash(wire.data(),wire.size());
-                        parse_source(source);
-                    }else{
-                        const auto &evd=entry->second.evd;
-                        // Old formats still carry the complete original in every row.
-                        require(std::equal(wire.begin(),wire.end(),evd.begin(),evd.end()),"same resource source drift");
-                    }
-                }
+                require(entry!=next.events.end(),"V4 target event absent from table");
                 auto &source=entry->second;
                 auto &slot=bind_source_span(t,source);
-                require((compact||source.digest==evdhash)&&hash(t.original.data(),t.original.size())==sourcehash,"source identity hash drift");
+                require(hash(t.original.data(),t.original.size())==sourcehash,"source identity hash drift");
                 require(slot==kNoTarget,"duplicate target identity");
-                if(first)validate_event_file(t.event,source,read_event);
                 slot=static_cast<std::uint16_t>(ti);
                 if(t.is_choice())source.choice_targets.push_back(slot);
                 validate_target(t,font_index);
@@ -867,7 +841,7 @@ bool configure(const std::filesystem::path &package,const ColdTextElf &source_el
             }catch(const std::exception &e){throw std::runtime_error(t.id()+": "+e.what());}
         }
         require(r.p+32==bytes.size(),"package EOF/trailing bytes");
-        if(compact)for(const auto &entry:next.events){
+        for(const auto &entry:next.events){
             const auto &source=entry.second;
             require(!source.choice_targets.empty()||std::any_of(source.records.begin(),source.records.end(),
                 [](const auto &record){return record.target!=kNoTarget;}),"unreferenced V4 event table entry");

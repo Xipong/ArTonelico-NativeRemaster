@@ -26,6 +26,7 @@ CXX = os.environ.get('CXX') or shutil.which('c++')
 INCLUDES = PROJECT / 'upstream/runtime/runtime/include'
 sys.path.insert(0, str(PROJECT/'tools'))
 from windows_toolchain import DEFAULT_CXX
+from export_native_text_edits import read_events, PACKAGE_HEADER
 WCXX = Path(os.environ.get('WINDOWS_CXX') or DEFAULT_CXX)
 
 
@@ -90,18 +91,12 @@ class ExternalDialogueTests(unittest.TestCase):
             raise AssertionError(result.stdout + result.stderr)
         # Actual retained Event/1 EVD, no source archive reads/whole-RPK digest.
         story = STORY.read_bytes()
-        if story[:8] != b'AT1RU03\0' or story[-32:] != hashlib.sha256(story[:-32]).digest():
-            raise AssertionError('story package V3/footer')
-        count, = struct.unpack_from('<I', story, 104)
-        pos = 108
+        if story[:8] != b'AT1RU04\0' or story[-32:] != hashlib.sha256(story[:-32]).digest():
+            raise AssertionError('story package header/footer')
+        count = PACKAGE_HEADER.unpack_from(story)[-1]
+        events, _ = read_events(memoryview(story)[:-32], PACKAGE_HEADER.size, count)
         cls.evd = cls.out / 'event1.evd'
-        for _ in range(count):
-            event, ordinal, offset, ns, nt, ne = struct.unpack_from('<6I', story, pos)
-            pos += 88
-            if event == 1:
-                cls.evd.write_bytes(story[pos:pos+ne])
-                break
-            pos += ne + nt
+        cls.evd.write_bytes(events[1][0])
         if not cls.evd.is_file():
             raise AssertionError('retained Event/1 EVD missing')
         if WCXX.is_file() and os.environ.get('EXTERNAL_DIALOGUE_SKIP_WINDOWS') != '1':

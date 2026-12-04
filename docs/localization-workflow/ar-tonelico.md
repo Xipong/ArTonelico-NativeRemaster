@@ -3,7 +3,7 @@
 | Что меняется | Где работать |
 |---|---|
 | Готовый диалог, подпись боя, правка конкретной ELF-строки | [Материалы русского пролога](../../localization/RU_OPENING.md) и [редактируемые реплики](../../localization/EDITABLE_DIALOGUE.md) |
-| Книга сценария, привязка к retail, повторная компиляция пакетов | [Книга переводчика](../../localization/WORKBOOK.md) → [компиляторы AT1RU03/04 и AT1UI01](../localization/native-russian-adapter.md#сборка-пакетов-из-source) |
+| Книга сценария, привязка к retail, повторная компиляция пакетов | [Книга переводчика](../../localization/WORKBOOK.md) → [компиляторы AT1RU04 и AT1UI01](../localization/native-russian-adapter.md#сборка-пакетов-из-source) |
 | Шрифт, имя, выход рамки за экран | `native/at1_font_raster.cpp`, `at1_name_text.cpp`, `at1_text_overlay.cpp`; [привязка и геометрия](../localization/native-russian-adapter.md) |
 | Текст в картинке или меню | [Локализация текстур](../../localization/texture-localization.md), [редактор надписей](../localization/editing-texture-labels.md); для боевых строк — [формат AT1BATTLE1](../localization/native-battle-captions.md) |
 
