@@ -44,7 +44,28 @@ int main() {
     owner.publish(sprite(99),2,5,0);
     close(owner.evaluate(1).x[0],99.f);
     owner.publish(sprite(-20),2,6,20'000'000);
-    close(owner.evaluate(10'000'000).x[0],-20.f);
+    close(owner.evaluate(10'000'000).x[0],99.f);
+    close(owner.evaluate(20'000'000).x[0],-20.f);
+
+    // Future-paced publications retain both prior numeric segments. A chart
+    // or lifetime event holds its old appearance until its exact source time.
+    for(unsigned tick=0;tick<6;++tick)owner.publish(sprite(float(tick)),5,9,tick*16'666'667ll);
+    close(owner.evaluate(55'000'000).x[0],3.3f);
+    auto chart=sprite(20);chart.chart[0]=1280;
+    owner.publish(chart,5,9,100'000'000);
+    close(owner.evaluate(90'000'000).x[0],5.f);
+    close(owner.evaluate(100'000'000).x[0],20.f);
+    chart.x[0]=30;owner.publish(chart,5,9,100'000'000);
+    close(owner.evaluate(90'000'000).x[0],5.f);
+    close(owner.evaluate(100'000'000).x[0],30.f);
+
+    // A part can leave an authored roster and later reuse the same offset.
+    // Its next birth never moves the retired part before that boundary.
+    owner.retire(110'000'000);
+    owner.publish(sprite(50),5,9,120'000'000);
+    close(owner.evaluate(105'000'000).x[0],30.f);
+    close(owner.evaluate(115'000'000).x[0],30.f);
+    close(owner.evaluate(120'000'000).x[0],50.f);
 
     // A rotating rigid part keeps unit axes, including non-midpoint samples.
     auto a=sprite(),b=sprite();b.x={0,0,-1,0};b.y={0,1,0,0};
