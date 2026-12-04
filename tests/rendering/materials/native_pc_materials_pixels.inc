@@ -144,10 +144,32 @@ std::shared_ptr<const live::WorldInstance> queue(Recipe &recipe) {
     need(!live::LV.ops.empty() && live::LV.ops.back().world,"source receiver published a PC World draw");
     return live::LV.ops.back().world;
 }
-At1HalEncoder encode(bool clear_target=true,unsigned clear_color=background) {
+// Encoding the source now publishes World work, not pixels. An explicit
+// read through the production surface API orders rasterization, even when
+// the fixture observes indirect commands before submitting the encoder.
+void request_pc_readback() {
+    need(bool(hw::scene_read_surface(SC.gen->color_resource)),
+         "request materialization of the authored color/depth surface");
+}
+
+At1HalEncoder encode(bool clear_target=true,unsigned clear_color=background,bool resolve_pixels=true) {
+    if(resolve_pixels)request_pc_readback();
     hw::scene_prepare();
     auto encoder=at1HalBeginEncoding(g_device);
-    if(clear_target)clear(encoder,*SC.gen,clear_color);
+    if(clear_target) {
+        clear(encoder,*SC.gen,clear_color);
+        // Match the fixture's explicit attachment clear in the owner's
+        // composition. In particular don't replay the last test's World
+        // objects over this new background on the next read.
+        if(SC.gen->motion && SC.gen->motion->native && !SC.gen->motion->native->actions.empty()) {
+            LOp opening{};opening.picture_layout=SC.gen->motion->layout;
+            opening.motion_clear=std::array<std::uint8_t,4>{
+                std::uint8_t(clear_color),std::uint8_t(clear_color>>8),
+                std::uint8_t(clear_color>>16),std::uint8_t(clear_color>>24)};
+            motion_begin_native(*SC.gen,opening);
+            SC.gen->pending_visual.reset();SC.gen->visual_dirty=false;
+        }
+    }
     hw::scene_encode(encoder,~0u,nullptr);
     return encoder;
 }
@@ -483,7 +505,7 @@ struct DrawSceneWitness {
     void report(const char *route,unsigned frame,unsigned next,VisualFixturePhase sample,
                 unsigned submissions,const IndirectWork &work) const {
         need(submissions && work.direct_calls && work.api_calls && work.draws && work.instances,
-             "telemetry fixture needs multiple submissions with direct and executed indirect work");
+             "telemetry fixture needs a submission with direct and executed indirect work");
         std::cout<<"[draw-frame-witness] route="<<route<<" source="<<frame<<" next="<<next
                  <<" sample_offset="<<sample.offset_ns<<" sample_span="<<sample.span_ns
                  <<" submissions="<<submissions<<" source_objects="<<layers.size()<<" visible_objects="<<visible_objects
@@ -498,42 +520,53 @@ void draw_frame_telemetry(unsigned frame_id) {
     need(g_gpu.world_indirect,"telemetry fixture needs GPU indirect firstInstance");
     g_gpu.world_indirect_count=false;
     need(tail_trace::includes(frame_id),"source telemetry fixture needs a selected trace range");
-    draw_trace::begin_source(frame_id);
     DrawSceneWitness scene;
-    unsigned submissions=0;
-    IndirectWork work;
-    {
-        const draw_trace::Current trace(draw_trace::source_frame);
-        // Keep one authored frame open across separately encoded regions.
-        for(const unsigned origin:{4u,width/2+4u}) {
-            Layer layer;layer.x=origin;layer.y=8;layer.w=24;layer.h=24;
-            auto visible=recipe(layer,PSMCT24,100+origin);
-            visible.source.model=identity;
-            auto hidden=visible;
-            ++hidden.source.instance;
-            hidden.source.model[3][0]=2*width;
-            Layer leaf=layer;leaf.alpha_test=true;leaf.alpha_fail=1;
-            leaf.blend=Blend::over;leaf.compare=3;leaf.z=layer.z+10;
-            leaf.image=at1_tim2_transfer::kNativeSourceBit|0x50434d5700ull;
-            leaf.texels={0x302060a0u,0x602060a0u,0x302060a0u,0x602060a0u};
-            auto coverage=recipe(leaf,PSMCT24,200+origin);
-            for(auto *item:{&visible,&hidden,&coverage}) {
-                item->source.frame=frame_id;
-                scene.add(*item);
-                queue(*item);
-            }
-            const auto part=verify_indirect(scene.layers,submissions==0);
-            work.draws+=part.draws;
-            work.instances+=part.instances;
-            work.direct_calls+=part.direct_calls;
-            work.api_calls+=part.api_calls;
-            work.backend_calls+=part.backend_calls;
-            ++submissions;
+    bool first=true;
+    for(const unsigned origin:{4u,width/2+4u}) {
+        Layer layer;layer.x=origin;layer.y=8;layer.w=24;layer.h=24;
+        auto visible=recipe(layer,PSMCT24,100+origin);
+        visible.source.model=identity;
+        auto hidden=visible;
+        ++hidden.source.instance;
+        hidden.source.model[3][0]=2*width;
+        Layer leaf=layer;leaf.alpha_test=true;leaf.alpha_fail=1;
+        leaf.blend=Blend::over;leaf.compare=3;leaf.z=layer.z+10;
+        leaf.image=at1_tim2_transfer::kNativeSourceBit|0x50434d5700ull;
+        leaf.texels={0x302060a0u,0x602060a0u,0x302060a0u,0x602060a0u};
+        auto coverage=recipe(leaf,PSMCT24,200+origin);
+        for(auto *item:{&visible,&hidden,&coverage}) {
+            item->source.frame=frame_id;
+            scene.add(*item);
+            queue(*item);
         }
+        // Both independently encoded source regions feed a single
+        // visual recording; neither submits a speculative raster pass.
+        submit(encode(first,background,false));
+        first=false;
     }
-    draw_trace::seal_source(frame_id);
+    const auto selected=hw::scene_picture({fixture_color,width,height,frame_id},true);
+    need(selected.width==width && selected.height==height,"select the authored telemetry picture");
+    const auto source=hw::scene_seal_texture();
+    need(bool(source),"seal the authored telemetry picture");
+    submit(encode(false,background,false));
+    const auto layout=authored_scene::layout.load();
+    constexpr std::int64_t time=0;
+    const auto visual=hw::take_visual_scene(frame_id,layout,time);
+    need(visual && visual->scene,"consume the sealed visual telemetry publication");
+    const auto output=make_gen(width,height,width,height);
+    const auto target=::at1::vulkan_scene::VisualTarget::retain({layout,width,height},output->id,
+        output->color,output->depth,0xffffffu);
+    need(bool(target),"retain telemetry output target");
+    const auto encoder=at1HalBeginEncoding(g_device);
+    std::vector<IndirectCall> calls;
+    capture_indirect_calls=&calls;
+    world_raster_draws=0;measure_world=true;
+    const auto recorded=visual->scene->record_at(time,encoder,*target);
+    measure_world=false;capture_indirect_calls=nullptr;
+    need(recorded,"record the published original on the visual renderer");
+    const auto work=verify_indirect_commands(calls,std::span(&encoder,1),target->color(),target->depth(),scene.layers);
     fence();
-    scene.report("source",frame_id,0,{0,0},submissions,work);
+    scene.report("visual",frame_id,0,{time,0},1,work);
 }
 
 void draw_sample_telemetry(unsigned frame_id) {
@@ -986,6 +1019,7 @@ void map_ordered_feedback() {
                 ++item.source.resource;
                 ++item.source.instance;
             }
+            request_pc_readback();
             hw::scene_prepare();
             const auto enc=at1HalBeginEncoding(g_device);
             clear(enc,*SC.gen);
