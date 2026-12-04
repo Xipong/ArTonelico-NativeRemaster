@@ -3731,17 +3731,13 @@ public:
     PresentationClock::time_point source_cap() const { return original_due; }
     bool needs_configuration() const { return surface_recovery_pending(); }
 
-    bool start(Key key,void (*wake)(),PresentationClock::time_point source_due) {
-        if (!worker.joinable()) {
-            try { worker=std::thread([this] { run(); }); }
-            catch (const std::system_error &) { return false; }
-        }
+    void start(Key key,void (*wake)(),PresentationClock::time_point source_due) {
+        if (!worker.joinable()) worker=std::thread([this] { run(); });
         request=key;
         original_due=source_due;
         completion=wake;
         phase.store(acquiring,std::memory_order_release);
         phase.notify_one();
-        return true;
     }
 
     Result take() {
@@ -4811,20 +4807,9 @@ bool scheduled_picture_turn_available() {
     const auto &picture=scheduled_picture();
     const auto now=PresentationClock::now();
     const auto pending=pending_original_frame();
-    bool eligible=host_presentation::source_edge.eligible(picture.frame);
-    if (pending==picture.frame && clocked_original(picture) && now<picture.original_timing.deadline) {
-        const auto stamp=picture.original_timing.deadline;
-        const auto due=original_surface_deadline(picture);
-        if (due>=stamp || now<due) return false;
-        // Never block the render owner or expand the GPU queue merely to
-        // advance a sealed source. The natural EE release stays unchanged.
-        if (!post::try_idle()) {
-            post::request_idle_wake();
-            return false;
-        }
-        if (g_live_submissions.size>=g_live_submissions.limit) return false;
-        eligible=true;
-    }
+    const bool eligible=host_presentation::source_edge.eligible(picture.frame);
+    if (pending==picture.frame && clocked_original(picture) && now<picture.original_timing.deadline)
+        return false;
     const bool own_stamp=eligible && motion::held(picture,now);
     const bool pair_owns=eligible && !own_stamp && motion::owns_held_source(pending,now);
     const bool available=eligible && !own_stamp && !pair_owns;
@@ -4840,15 +4825,7 @@ bool scheduled_picture_turn_available() {
 bool scheduled_picture_available() {
     if (retained_acquire.active()) {
         require_live_device();
-        if (!retained_acquire.ready()) return false;
-        const auto &picture=scheduled_picture();
-        const bool original=pending_original_frame()==picture.frame && clocked_original(picture);
-        if (retained_acquire.key()!=retained_acquire_key(picture,original)) return true; // retire stale drawable
-        // Recheck the early turn: an acquire completing after the natural
-        // stamp must not bypass an EE gate still held by the producer.
-        if (original && retained_acquire.source_cap()<picture.original_timing.deadline)
-            return scheduled_picture_turn_available();
-        return true;
+        return retained_acquire.ready();
     }
     if (!g_scheduled_presentation || !g_picture.available || !g_surface || !g_surface_width || !g_surface_height ||
         g_device_lost.load(std::memory_order_acquire)) return false;
@@ -4990,17 +4967,11 @@ PictureAdmission present_retained(bool handoff_idle, const AcquiredDrawable *acq
         } else {
             // The token stays with the picture until its exact drawable returns.
             g_live_submissions.admit("retained",picture.frame);
-            if (retained_acquire.start(key,post::render_wake,source_cap)) {
-                source_ledger.record("retained-acquire-worker",picture.frame,0,picture.motion_deadline);
-                return PictureAdmission::pending;
-            }
+            retained_acquire.start(key,post::render_wake,source_cap);
+            source_ledger.record("retained-acquire-worker",picture.frame,0,picture.motion_deadline);
+            return PictureAdmission::pending;
         }
     }
-    // Failure to start the early worker does not authorize an inline early
-    // acquire. Leave the normal source turn available after the EE release.
-    if (original && !waiting_drawable &&
-        PresentationClock::now()<picture.original_timing.deadline)
-        return PictureAdmission::deferred;
     if (!original && !admit_surface()) return PictureAdmission::deferred;
     // A timer may arrive between native draws. Pending source recording is not
     // part of the already submitted source, even on its first scheduled present.
