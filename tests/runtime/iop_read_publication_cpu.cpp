@@ -137,7 +137,7 @@ NativeRead prepare_native_read(std::uint64_t offset, std::size_t n) {
 }
 bool native_read_current(std::uint64_t mount) { return mount==fixture::async_read.mount; }
 std::optional<Entry> find(const std::string &path) {
-    return path == "cdrom0:DATA.BIN" ? std::optional<Entry>{{31, ps2::iop::kRamSize + 37, false}} : std::nullopt;
+    return path == "cdrom0:DATA.BIN" ? std::optional<Entry>{{31, ps2::iop::kRamSize + 37, false, 1, fixture::async_read.mount}} : std::nullopt;
 }
 void read_native_file(const Entry &entry, std::uint64_t offset, void *out, std::size_t n) {
     fixture::stage(std::uint64_t(entry.sector) * kSector + offset, out, n);
