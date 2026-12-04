@@ -408,6 +408,7 @@ struct WorldDraw {
     // A native simulation owner can publish coefficients without issuing a
     // raster draw. Existing resource instances retain this typed channel.
     std::shared_ptr<const VisualWorldChannel> visual_updates{};
+    std::shared_ptr<const VisualWorldChannel> placement_updates{};
 };
 inline void apply_actor_pose(WorldDraw &draw,const WorldActorPose &pose) noexcept {
     draw.source.anchor=pose.anchor;

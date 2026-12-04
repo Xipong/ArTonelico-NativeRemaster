@@ -346,28 +346,36 @@ public:
 };
 
 struct ActorSegment {
+    enum Field :unsigned {placement=1,orientation=2,appearance=4,all=7};
     VisualTime begin,end;
     scene_source::WorldActorPose from,to;
     TransformKey from_basis,to_basis;
     bool continuous{};
+    unsigned fields{};
     ActorSegment(VisualTime first,const scene_source::WorldActorPose &a,VisualTime last,
-               const scene_source::WorldActorPose &b,bool cut)
+               const scene_source::WorldActorPose &b,bool cut,unsigned selected)
         :begin(first),end(last),from(a),to(b),from_basis(basis_key(a.billboard)),to_basis(basis_key(b.billboard)),
-         continuous(!cut && ordered(first,last)) {}
+         continuous(!cut && ordered(first,last)),fields(selected) {}
     void sample(WorldDraw &draw,std::int64_t time_ns) const noexcept {
         const auto t=continuous_phase(begin,end,time_ns,continuous);
-        draw.source.anchor=mix(from.anchor,to.anchor,t);
-        const auto basis=transform(from_basis,to_basis,t);
-        draw.source.billboard={basis[0],basis[1],basis[2]};
+        if(fields&placement)draw.source.anchor=mix(from.anchor,to.anchor,t);
+        if(fields&orientation) {
+            const auto basis=transform(from_basis,to_basis,t);
+            draw.source.billboard={basis[0],basis[1],basis[2]};
+        }
+        if(fields&appearance) {
         std::uint32_t tint{};
         for(unsigned shift=0;shift<32;shift+=8) {
             const auto channel=std::lround(std::lerp(float((from.rgba>>shift)&255),float((to.rgba>>shift)&255),t));
             tint|=std::uint32_t(std::clamp(channel,0l,255l))<<shift;
         }
         draw.tint=(tint&0xffffffu)|((((tint>>24)*draw.actor_opacity)/128u)<<24);
+        }
     }
 };
 struct ActorCurve {
+    static constexpr unsigned placement=ActorSegment::placement,orientation=ActorSegment::orientation,
+        appearance=ActorSegment::appearance,all=ActorSegment::all;
     explicit ActorCurve(std::span<const std::shared_ptr<const ActorSegment>> leaves)
         :segments_(leaves.begin(),leaves.end()) {}
     void sample(WorldDraw &draw,std::int64_t time_ns) const noexcept {
@@ -383,9 +391,10 @@ class ActorOwner {
     CoefficientHistory<ActorSegment> history_;
     std::shared_ptr<const ActorCurve> curve_;
 public:
-    const std::shared_ptr<const ActorCurve> &publish(const scene_source::WorldActorPose &pose,VisualTime time,bool cut=false) {
+    const std::shared_ptr<const ActorCurve> &publish(const scene_source::WorldActorPose &pose,VisualTime time,bool cut=false,
+                                                   unsigned fields=ActorCurve::all) {
         if(time!=time_) {previous_=last_;previous_time_=time_;}
-        history_.append(std::make_shared<const ActorSegment>(previous_time_,previous_,time,pose,cut));
+        history_.append(std::make_shared<const ActorSegment>(previous_time_,previous_,time,pose,cut,fields));
         curve_=std::make_shared<const ActorCurve>(history_.view());
         time_=time;last_=pose;return curve_;
     }
@@ -418,8 +427,15 @@ inline void evaluate_into(WorldDraw &draw,VisualTime time) {
         const auto epoch=time.epoch ? time.epoch : primary ? primary->time.epoch : 0;
         if(current && current->covers({epoch,time.time_ns}))primary=current;
     }
+    std::shared_ptr<const scene_source::VisualWorldState> parent;
+    if(draw.placement_updates) {
+        const auto current=draw.placement_updates->lease();
+        const auto epoch=time.epoch ? time.epoch : primary ? primary->time.epoch :
+            draw.placement_visual ? draw.placement_visual->time.epoch : 0;
+        if(current && current->covers({epoch,time.time_ns}))parent=current;
+    }
     bool has_camera=false;
-    for(const auto &state:{primary,draw.placement_visual}) {
+    for(const auto &state:{primary,draw.placement_visual,parent}) {
         if(!state || (time.epoch && state->time.epoch!=time.epoch))continue;
         if(state->object)state->object->sample(draw,time.time_ns);
         if(state->actor)state->actor->sample(draw,time.time_ns);

@@ -31,6 +31,22 @@ void slow_st32(unsigned, std::uint32_t) { throw std::runtime_error("slow write32
 void slow_st64(unsigned, std::uint64_t) { throw std::runtime_error("slow write64"); }
 void slow_st128(unsigned, const Reg128&) { throw std::runtime_error("slow write128"); }
 bool preempt(Cpu&) { throw std::runtime_error("preempt"); }
+void breakpoint(Cpu&,unsigned) {throw std::runtime_error("breakpoint");}
+float tick_position{},tick_scale{1};
+std::uint32_t tick_color{0x80808080};
+void observe_actor_update(Cpu &c,unsigned pc) {
+    constexpr unsigned owner=0x1a00000;
+    switch(pc) {
+        case 0x1c50e4:case 0x1b49ec:case 0x1a0610:break;
+        case 0x1af104:set32(c.r[2],owner);break;
+        case 0x1b44d8:st32(owner+96,std::bit_cast<unsigned>(tick_position));break;
+        case 0x125e80:
+            st32(owner+64+140,std::bit_cast<unsigned>(tick_scale));
+            st32(owner+64+116,tick_color);break;
+        default:throw std::runtime_error("unexpected actor simulation callback");
+    }
+    c.pc=c.r[31].w[0];
+}
 
 struct FieldReceipt {
     at1_model_transform::Vector position{},anchor{};
@@ -971,6 +987,16 @@ void verify_motion() {
     publish_textures(other,3);
     run_actor(true);
     check(actor_rosters.back()==advanced,"restored palette selects the same authored pose");
+    const auto parked=actor_rosters.back()->front();
+    for(unsigned i=0;i<60;++i)run_actor(true);
+    const auto rest_time=scene_source::source_time_ns(ps2::now(),kEeClock);
+    const auto old_scale=ld32(actor+64+140);
+    st32(actor+64+140,bits(2*std::bit_cast<float>(old_scale)));run_actor(true);
+    const auto changed_time=scene_source::source_time_ns(ps2::now(),kEeClock);
+    const auto after_rest=visual_state::evaluate(*parked,rest_time+(changed_time-rest_time)/2);
+    check(std::abs(after_rest.model[0][0]-parked->model[0][0]*1.5f)<.0001f,
+          "unchanged warm actor failed to timestamp its local transform observation");
+    st32(actor+64+140,old_scale);run_actor(true);
     {
         Cpu c{};
         st32(sp+208,0);
@@ -1129,6 +1155,66 @@ void verify_private_billboards() {
         check(legacy.tint==native.tint && legacy.flags==native.flags && legacy.blend==native.blend,
               "private billboard changed tint, flip, or blending");
     }
+}
+
+void verify_actor_simulation_updates() {
+    namespace capture=at1_scene_capture;
+    namespace scene=capture::actor_scene;
+    namespace registry=at1_scene_registry;
+    capture::configure(false,motion_number);
+    registry::actors={};registry::set_source(1,actor);
+    std::memset(g_ram+actor,0,capture::kActorBytes);
+    std::memset(g_ram+capture::kOriginAddress,0,12);
+    st64(actor+416,1);st8(actor+225,1);st32(actor+108,bits(1));
+    st32(actor+64+140,bits(1));st32(actor+64+144,bits(1));st32(actor+64+116,0x80808080);
+    motion_frame=100;
+    auto *owner=scene::resolve_actor(actor);check(owner,"simulation actor registration missing");
+    scene::Parameters local;
+    local.part.width=32;local.part.height=16;local.part.x_scale=local.part.y_scale=4096;
+    local.sx=local.sy=bits(1);local.sprites=true;
+    auto *part=scene::prepare_part(*owner,0,local.part,local,scene_source::world_epoch.load());
+    check(part && part->draw.visual_updates && part->draw.placement_updates,"actor owner channels missing");
+    const auto retained=part->draw;
+    const auto width=retained.model[0][0];check(width!=0,"fixture local basis is degenerate");
+    std::vector<std::uint8_t> before(kRamSize),expected(kRamSize);
+    const auto tick=[&](float position,float scale,std::uint32_t color) {
+        tick_position=position;tick_scale=scale;tick_color=color;
+        Cpu source{};source.budget=10000;set32(source.r[4],actor);set32(source.r[29],sp);
+        set32(source.r[31],0x777770);source.f[20]=bits(9);
+        auto native=source;
+        std::copy_n(g_ram,kRamSize,before.data());
+        original_actor_update::run(source);std::copy_n(g_ram,kRamSize,expected.data());
+        std::copy(before.begin(),before.end(),g_ram);
+        native_actor_update::run(native);
+        check(!std::memcmp(&source,&native,sizeof source),"native owner update changed EE state or cycles");
+        check(std::equal(expected.begin(),expected.end(),g_ram),"native owner update changed guest memory");
+        check(source.pc==0x777770 && source.r[29].w[0]==sp,"actor simulation did not complete its source call");
+        return scene_source::source_time_ns(ps2::now(),kEeClock);
+    };
+    const auto start=tick(0,1,0x80808080);
+    ++motion_frame;
+    const auto turn=tick(12,2,0x40404040);
+    const auto halfway=visual_state::evaluate(retained,start+(turn-start)/2);
+    check(std::abs(halfway.source.anchor[0]-6)<.0001f,"retained actor lost simulation movement without a draw");
+    check(std::abs(halfway.model[0][0]-width*1.5f)<.0001f,"retained actor lost simulation scale without a draw");
+    check(halfway.tint==0x60606060,"retained actor lost simulation tint without a draw");
+    auto immutable=retained;retained.visual->object->sample(immutable,turn);
+    check(immutable.model==retained.model,"native updates mutated an older coefficient lease");
+    ++motion_frame;
+    const auto end=tick(0,1,0x80808080);
+    check(std::abs(visual_state::evaluate(retained,turn+(end-turn)/2).source.anchor[0]-6)<.0001f,
+          "retained actor joined two drawn endpoints and lost the simulated turn");
+
+    // Keep the model stationary for a second without rebuilding a raster
+    // roster, then start moving. Its next segment begins at the last tick.
+    for(unsigned i=0;i<60;++i) {++motion_frame;tick(0,1,0x80808080);}
+    const auto rest=scene_source::source_time_ns(ps2::now(),kEeClock);
+    ++motion_frame;const auto moved=tick(4,3,0x80808080);
+    const auto after_rest=visual_state::evaluate(retained,rest+(moved-rest)/2);
+    check(std::abs(after_rest.model[0][0]-2*width)<.0001f,"actor local transform interpolated through a long rest");
+    check(std::abs(after_rest.source.anchor[0]-2)<.0001f,"actor placement interpolated through a long rest");
+    check(world_draws.empty(),"simulation owner updates entered a raster writer");
+    capture::configure(false);
 }
 }
 
@@ -1370,6 +1456,7 @@ int main(int argc,char **argv) { try {
     verify_field_billboard();
     verify_private_billboards();
     verify_motion();
+    world_draws.clear();verify_actor_simulation_updates();
     std::cout<<"PASS original actor projector/3 packet arms: "<<checks<<" checks; source coordinates and motion identity retained\n";
     return 0;
 } catch(const std::exception &e) { std::cerr<<e.what()<<'\n';return 1; } }

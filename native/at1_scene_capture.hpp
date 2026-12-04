@@ -86,6 +86,7 @@ inline bool source_matches() noexcept {
     constexpr unsigned spans[][3] = {
         {0x1b248c,0x34,0xe44463ca}, {0x1af380,0x6c,0x63fc564b},
         {0x1b5034,0x28c,0x24710ec4}, {0x127a88,0x34,0x129902c6},
+        {0x1b427c,0x184,0xa80bd67e},
         {0x127abc,0x544,0x1235d50b}, {0x128000,0x7d8,0x2ddab0f3},
     };
     for (const auto &span : spans) {
@@ -128,6 +129,7 @@ struct Part {
     scene_source::WorldDraw draw;
     std::shared_ptr<const scene_source::WorldDraw> held;
     visual_state::ObjectOwner visual;
+    std::shared_ptr<scene_source::VisualWorldChannel> updates;
 };
 struct WarmPose {
     unsigned cycles{};
@@ -142,10 +144,12 @@ struct ActorState {
     unsigned address{};
     std::uint64_t registration{};
     scene_source::VisualTime birth_time{};
+    visual_state::ActorOwner placement;
+    std::shared_ptr<scene_source::VisualWorldChannel> placement_updates;
     std::array<Part,max_parts> parts{};
     WarmPose warm;
     void reset() noexcept {
-        address=0;registration={};birth_time={};warm={};
+        address=0;registration={};birth_time={};warm={};placement={};placement_updates.reset();
         for(auto &part:parts)part={};
     }
 };
@@ -237,6 +241,7 @@ inline ActorState *resolve_actor(unsigned address) {
         actor.address=address;
         actor.registration=registration;
     }
+    if(!actor.placement_updates)actor.placement_updates=std::make_shared<scene_source::VisualWorldChannel>();
     return &actor;
 }
 inline Part *prepare_part(ActorState &actor,unsigned ordinal,const at1_actor_projection::SourcePart &part,
@@ -245,6 +250,8 @@ inline Part *prepare_part(ActorState &actor,unsigned ordinal,const at1_actor_pro
     source.part.offset=0;
     auto &node=actor.parts[ordinal];
     auto &draw=node.draw;
+    const scene_source::VisualTime time{scene_source::visual_epoch,
+        scene_source::source_time_ns(ps2::now(),kEeClock)};
     if(!draw.geometry || node.parameters!=source) {
         const bool cel_change=!draw.geometry || node.parameters.part!=source.part;
         auto updated=draw;
@@ -259,16 +266,53 @@ inline Part *prepare_part(ActorState &actor,unsigned ordinal,const at1_actor_pro
         updated.actor_opacity=::at1::hse_source::part_alpha(128,part.flags);
         updated.birth_time=actor.birth_time;
         draw=std::move(updated);
-        const scene_source::VisualTime time{scene_source::visual_epoch,
-            scene_source::source_time_ns(ps2::now(),kEeClock)};
         draw.visual=std::make_shared<const scene_source::VisualWorldState>(scene_source::VisualWorldState{
             time,node.visual.publish(draw,time,cel_change,frame_number ? frame_number()+1 : 0,
                                      visual_state::ObjectCurve::model),{}, {}});
         node.parameters=source;
         node.held.reset();
-    }
+    } else node.visual.observe(time);
+    if(!node.updates)node.updates=std::make_shared<scene_source::VisualWorldChannel>();
+    node.updates->publish(draw.visual);draw.visual_updates=node.updates;
+    draw.placement_updates=actor.placement_updates;
     draw.lifetime=epoch;
     return &node;
+}
+
+// Original actor update 1B427C reaches this continuation after movement,
+// sprite animation and shake, before its caller can choose to draw anything.
+// Only its published values cross threads; the renderer never reads RAM.
+inline void simulation_updated(const Cpu &c) {
+    const auto address=c.r[16].w[0];
+    if(!frame_number || enabled.load(std::memory_order_relaxed) || !range(address,kActorBytes) ||
+       ld32(address+48) || ld32(address+52))return;
+    auto *actor=resolve_actor(address);if(!actor)return;
+    const scene_source::VisualTime time{scene_source::visual_epoch,
+        scene_source::source_time_ns(ps2::now(),kEeClock)};
+    scene_source::WorldActorPose pose;
+    auto position=at1_model_transform::read_aligned<at1_model_transform::Vector>(address+96);
+    const auto shake=at1_model_transform::read_aligned<at1_model_transform::Vector>(address+400);
+    for(unsigned lane=0;lane<3;++lane)
+        position[lane]=fp::add(fp::add(position[lane],shake[lane]),ld32(kOriginAddress+4*lane));
+    pose.anchor=std::bit_cast<scene_source::Vector>(position);
+    pose.rgba=ld32(address+64+116);
+    if(!scene_source::finite(pose.anchor))throw std::runtime_error("Invalid actor simulation placement");
+    actor->placement_updates->publish(std::make_shared<const scene_source::VisualWorldState>(scene_source::VisualWorldState{
+        time,{},actor->placement.publish(pose,time,false,
+            visual_state::ActorCurve::placement|visual_state::ActorCurve::appearance),{}}));
+
+    // The local affine parameters are also simulation-owned. Existing parts
+    // keep their resources while rotation, pivot and scale continue to evolve.
+    const auto sprite=address+64;
+    for(unsigned ordinal=0;ordinal<max_parts;++ordinal) {
+        auto &node=actor->parts[ordinal];if(!node.draw.geometry)continue;
+        auto local=node.parameters;
+        local.rotation=load<std::int16_t>(PS2_RAM+sprite+132);
+        local.pivot_x=load<std::int16_t>(PS2_RAM+sprite+134);local.pivot_y=load<std::int16_t>(PS2_RAM+sprite+136);
+        local.sx=ld32(sprite+140);local.sy=ld32(sprite+144);local.flags=ld32(sprite+148);
+        if(!prepare_part(*actor,ordinal,local.part,local,node.draw.lifetime))
+            throw std::runtime_error("Invalid actor simulation transform");
+    }
 }
 inline auto image_at(const at1_actor_projection::SourcePart &part) noexcept {return (part.flags>>14)&31u;}
 
@@ -380,6 +424,10 @@ inline bool publish_warm_pose(Cpu &c) {
         candidate.epoch=epoch;
         candidate.roster=std::move(roster);
         saved=std::move(candidate);
+    } else {
+        const scene_source::VisualTime time{scene_source::visual_epoch,
+            scene_source::source_time_ns(ps2::now(),kEeClock)};
+        for(auto &node:actor->parts)if(node.draw.geometry)node.visual.observe(time);
     }
     // If preemption could have fallen between parts, take the existing
     // serialized resource path so the machine services that exact boundary.

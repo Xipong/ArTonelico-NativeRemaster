@@ -55,6 +55,18 @@ def test_original_actor_visibility_and_packets(tmp_path):
              '} void run(Cpu &c) {\n'+raw_scale+'\nL_00127BE8: return; } }\n')
     field_unit='unit_002D.cpp'
     raw_field=(Path(generated)/field_unit).read_text()
+    from game_source_bindings import ElfImage
+    _, update_begin, update_end, _, update_elf = scene.ACTOR_UPDATE_SPAN
+    assert hashlib.sha256(ElfImage(data).read(update_begin, update_end-update_begin)).hexdigest()==update_elf
+    updated_field=scene.instrument_actor_update(raw_field)
+    for changed in (updated_field, raw_field.replace('L_001B43EC:\n','L_001B43EC:\n    c.budget -= 1;\n')):
+        with pytest.raises(ValueError,match='actor simulation update source drift'):
+            scene.instrument_actor_update(changed)
+    for name,text in (('original_actor_update',raw_field),('native_actor_update',updated_field)):
+        tick=scene.block(text,update_begin,update_end)
+        tick=re.sub(r'if \(depth < kMaxDepth\) unit_\w+\(c, \d+u, depth \+ 1u\); else \{ c.pc = (0x[0-9A-F]+u); return; \}',
+                    r'ps2::observe_actor_update(c, \1);',tick)
+        output+='namespace '+name+' { using namespace ps2; void run(Cpu &c) {\n'+tick+'} }\n'
     native_field=hse_transform.instrument_unit(field_unit,raw_field)
     copy_128=effects.body((Path(generated)/'unit_0090.cpp').read_text(),0x341ef0,0x341f00)
     for name,text in (('original_field_billboard',raw_field),('native_field_billboard',native_field)):
