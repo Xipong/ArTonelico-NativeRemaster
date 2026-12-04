@@ -1,6 +1,8 @@
 #pragma once
 // Ar tonelico semantic actions and prompts use keymap's single PC profile.
 #include "desktop_input.hpp"
+#include "input_dispatcher.hpp"
+#include "ps2/system.hpp"
 #include "at1_input_prompts.hpp"
 #include "at1_input_lifecycle.hpp"
 #include <algorithm>
@@ -8,6 +10,24 @@
 
 namespace at1_host_input {
 namespace prompts=ps2::at1_input_prompts;
+inline void connect_desktop(desktop_input::State &desktop, const keymap::Config &keys,
+                            InputDispatcher &dispatcher) {
+    desktop_input::pointer_bridge().set_event_sink([&dispatcher](const desktop_input::PointerDispatch &command) {
+        dispatcher.pointer(command, SDL_GetTicks());
+    });
+    desktop.set_event_sink([&keys, &dispatcher](int input, bool down) {
+        const auto environment = desktop_input::pointer_bridge().environment();
+        auto &keyboard = desktop_input::keyboard_navigation();
+        const auto ticks = SDL_GetTicks();
+        dispatcher.set_menu_navigation(keys, keyboard.active(ps2::frames_run(), environment), ticks);
+        if (input == SDL_SCANCODE_ESCAPE) {
+            if (down && !ps2::native_input_replaying() && !keyboard.request_settings_finish(environment))
+                dispatcher.cancel_game_menu(ticks);
+            return;
+        }
+        dispatcher.desktop(keys, input, down, ticks);
+    }, [&dispatcher] { dispatcher.revoke(Source::pointer, 0); });
+}
 // Change only the requested bindings. Preserve all unrelated lines, including
 // bindings edited externally while the game is running.
 inline std::string edited_file_text(const std::string &text,const keymap::Config &effective,

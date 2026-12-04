@@ -160,8 +160,7 @@ int main() {
     keymap::Config stream_keys;stream_keys.inputs[keymap::Circle]={SDL_SCANCODE_A};
     stream_keys.inputs[keymap::Cross]={keymap::kMouseX1};
     desktop_input::State streamed;streamed.bind(window);streamed.set_focus(true);
-    auto &g_input_dispatcher=actions;const auto &g_keys=stream_keys;
-    /*NATIVE_DESKTOP_SINK*/
+    at1_host_input::connect_desktop(streamed, stream_keys, actions);
     SDL_Event edge{};edge.type=SDL_KEYDOWN;edge.key.windowID=SDL_GetWindowID(window);edge.key.keysym.scancode=SDL_SCANCODE_A;
     streamed.handle(edge,true,false,20);edge.type=SDL_KEYUP;streamed.handle(edge,true,false,20);
     edge={};edge.type=SDL_MOUSEBUTTONDOWN;edge.button.windowID=SDL_GetWindowID(window);

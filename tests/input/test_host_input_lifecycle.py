@@ -136,13 +136,7 @@ int main() {
             self.skipTest("SDL2 development headers unavailable")
         with tempfile.TemporaryDirectory() as directory:
             binary = str(Path(directory) / "host-input-lifecycle")
-            window = (ROOT / "upstream/runtime/host/window.cpp").read_text()
-            start = window.index("    g_desktop.set_event_sink(")
-            sink = window[start:window.index("    const bool focused=",start)]
-            sink = sink.replace("g_desktop.set_event_sink", "streamed.set_event_sink").replace("[](", "[&](").replace("[] {", "[&] {")
-            fixture = (ROOT / "tests/input/host_input_lifecycle.cpp").read_text().replace("/*NATIVE_DESKTOP_SINK*/",sink)
-            cpp = Path(directory) / "host-input-lifecycle.cpp"
-            cpp.write_text(fixture)
+            cpp = ROOT / "tests/input/host_input_lifecycle.cpp"
             subprocess.run([compiler, "-std=c++20", "-O2", *flags,
                             "-I" + str(ROOT / "upstream/runtime/host"),
                             "-I" + str(ROOT / "native"),

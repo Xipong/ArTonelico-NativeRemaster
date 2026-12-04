@@ -420,6 +420,10 @@ void keymap_scenario(const std::filesystem::path &directory) {
     std::filesystem::remove(path);write(external);std::filesystem::last_write_time(path,old_time);
     menu_command(quickmenu::Command::key_save,1);assert(g_key_note=="Displayed bindings saved.");
     assert(bytes().find("; external edit")!=std::string::npos);
+    g_menu.move(keymap::Circle - keymap::Start);
+    bind(SDL_SCANCODE_K);
+    assert(ps2::at1_input_prompts::snapshot().keyboard[0].text == "K");
+    assert(kStartNotice.find("Confirm [K]") != std::string::npos);
     action(Action::cancel,Source::desktop);assert(g_menu.is_open() && !g_menu.on_keys_page());
     action(Action::cancel,Source::controller);assert(!g_menu.is_open());
     std::filesystem::remove(path);load_keys();assert(bytes()==initial);

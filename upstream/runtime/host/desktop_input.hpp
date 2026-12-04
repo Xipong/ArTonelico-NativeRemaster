@@ -42,10 +42,12 @@ public:
         }
         const std::array<int, 4> geometry{w, h, pw, ph};
         const bool drawable_changed=pw!=geometry_[2] || ph!=geometry_[3];
-        if (!viewport_revision_ || geometry != geometry_ || widescreen != viewport_wide_ || game_allowed!=game_allowed_) {
-            ++viewport_revision_; geometry_ = geometry; viewport_wide_ = widescreen;
-        }
-        game_allowed_=game_allowed;
+        if (viewport_revision_ && geometry == geometry_ && widescreen == viewport_wide_ && game_allowed == game_allowed_)
+            return;
+        ++viewport_revision_;
+        geometry_ = geometry;
+        viewport_wide_ = widescreen;
+        game_allowed_ = game_allowed;
         // A monitor/DPI change may leave SDL's client size unchanged. Resize
         // the drawable before publishing the matching native canvas metrics.
         if(drawable_changed && pw>0 && ph>0 && resize_sink_)resize_sink_(pw,ph);

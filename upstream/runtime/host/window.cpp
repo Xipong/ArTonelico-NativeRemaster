@@ -577,6 +577,15 @@ void remember_keys_time() {
     if (!error) g_keys_time = t;
 }
 
+void publish_key_bindings() {
+    at1_host_input::publish(g_keys);
+    const bool showing_bindings = g_notice_text == kStartNotice;
+    kStartNotice = "Map [" + keymap::keys_text(g_keys, keymap::R2) + "]  Jump / Back ["
+        + keymap::keys_text(g_keys, keymap::Cross) + "]  Confirm [" + keymap::keys_text(g_keys, keymap::Circle)
+        + "]  Game menu [" + keymap::keys_text(g_keys, keymap::Triangle) + "]  PC menu [F1]";
+    if (showing_bindings) g_notice_text = kStartNotice;
+}
+
 // Reads keys.ini completely; atomically creates defaults only when absent.
 // I/O failure preserves current bindings. Invalid parsed lines are still logged.
 void load_keys() {
@@ -597,6 +606,7 @@ void load_keys() {
     } catch(const std::exception &error) {
         // In particular, focus return must not replace working bindings after
         // a partial/failed read or overwrite an unreadable file with defaults.
+        publish_key_bindings();
         g_key_note="Keys reload failed; current bindings kept.";
         std::fprintf(stderr,"[keys] cannot load/create %s: %s; current bindings kept\n",g_keys_path.c_str(),error.what());
         return;
@@ -607,9 +617,7 @@ void load_keys() {
     if (have) keymap::parse(text, config, problems);
     for (const std::string &p : problems) std::fprintf(stderr, "[keys] %s, %s\n", g_keys_path.c_str(), p.c_str());
     g_keys = config;
-    kStartNotice = "Map [" + keymap::keys_text(g_keys, keymap::R2) + "]  Jump / Back ["
-        + keymap::keys_text(g_keys, keymap::Cross) + "]  Confirm [" + keymap::keys_text(g_keys, keymap::Circle)
-        + "]  Game menu [" + keymap::keys_text(g_keys, keymap::Triangle) + "]  PC menu [F1]";
+    publish_key_bindings();
     if (!g_look_forced && config.look >= 0) g_look = config.look;
     g_keys.look = g_look;
     ps2::set_video_options(static_cast<std::uint32_t>(g_look));
@@ -1579,6 +1587,7 @@ void set_notice(const std::string &text) {
 // the lines of keys.ini for these buttons, written with the keys now in force (comments and every other line stay as they are)
 bool write_key_lines(const std::vector<int> &actions) {
     if (actions.empty()) return true;
+    publish_key_bindings();
     return rewrite_keys_file(
         [&](const std::string &text) {
             return at1_host_input::edited_file_text(text, g_keys, actions);
@@ -2021,28 +2030,6 @@ void show_speed();
 void poll() {
     show_speed();
     window_stage("window thread: starting a pass of poll()");
-    at1_host_input::publish(g_keys);
-    g_desktop.set_resize_sink([](int width,int height) {
-        if(g_gpu_present)ps2::resize_window(static_cast<std::uint32_t>(width),static_cast<std::uint32_t>(height));
-    });
-    desktop_input::pointer_bridge().set_event_sink([](const desktop_input::PointerDispatch &command) {
-        g_input_dispatcher.pointer(command,SDL_GetTicks());
-    });
-    g_desktop.set_event_sink([](int input,bool down) {
-        // The EE owner can grant the lease between polls. Resolve a complete
-        // DOWN/UP batch against that lease before either edge is translated.
-        const auto frame=ps2::frames_run();
-        const auto ticks=SDL_GetTicks();
-        const auto environment=desktop_input::pointer_bridge().environment();
-        auto &keyboard=desktop_input::keyboard_navigation();
-        g_input_dispatcher.set_menu_navigation(g_keys,keyboard.active(frame,environment),ticks);
-        if(input==SDL_SCANCODE_ESCAPE) {
-            if(down && !ps2::native_input_replaying() && !keyboard.request_settings_finish(environment))
-                g_input_dispatcher.cancel_game_menu(ticks);
-            return;
-        }
-        g_input_dispatcher.desktop(g_keys,input,down,ticks);
-    },[] { g_input_dispatcher.revoke(at1::input::Source::pointer,0); });
     const bool focused=g_window && SDL_GetKeyboardFocus()==g_window;
     if(g_desktop.focused() && !focused) {
         g_desktop.set_focus(false);
@@ -2844,6 +2831,13 @@ void finish_audio() {
 
 }
 
+void initialize_input() {
+    at1_host_input::connect_desktop(g_desktop, g_keys, g_input_dispatcher);
+    g_desktop.set_resize_sink([](int width, int height) {
+        if (g_gpu_present) ps2::resize_window(static_cast<std::uint32_t>(width), static_cast<std::uint32_t>(height));
+    });
+}
+
 void poll_input() { poll(); }
 
 // Standalone startup-only inventory. No game, device open, microphone or provider
@@ -2985,6 +2979,7 @@ bool open_window(bool fullscreen) {
             if (word == keymap::look_word(i) || word == std::to_string(i)) g_look = i, g_look_forced = true;
         if (!g_look_forced) std::fprintf(stderr, "[video] PS2_LOOK=%s is not crisp, crisp_edges, soft, soft_edges, sharp, sharp_edges or 0 to 5, ignored\n", word.c_str());
     }
+    initialize_input();
     load_keys();
     // Resolution is expressed in physical output pixels for every launch.
     if (ps2::os::env("PS2_RENDER_PERCENT").empty()) ps2::os::set_env("PS2_RENDER_PERCENT", "100");

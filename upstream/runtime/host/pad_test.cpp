@@ -178,6 +178,7 @@ int main() {
     std::printf("SDL %d.%d.%d\n", v.major, v.minor, v.patch);
     for (int i = 0; i < SDL_NumJoysticks(); ++i)
         std::printf("note: a real controller is connected (%s); the checks below assume it is idle\n", SDL_JoystickNameForIndex(i));
+    initialize_input();
     ps2::iop::sio2::reset();
     pump();
 
