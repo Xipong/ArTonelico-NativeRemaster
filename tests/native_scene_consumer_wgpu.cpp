@@ -22,22 +22,17 @@ void need(bool ok,const char *why) {if(!ok)throw std::runtime_error(why);}
 bool read_replay_buffer(At1HalBuffer source,std::uint64_t bytes,void *out) {
     if(!source || !out || !bytes || bytes>at1HalBufferGetSize(source))return false;
     auto descriptor=AT1_HAL_BUFFER_DESCRIPTOR_INIT;
-    descriptor.size=bytes;descriptor.usage=At1HalBufferUsage_MapRead|At1HalBufferUsage_CopyDst;
+    descriptor.size=bytes;descriptor.usage=At1HalBufferUsage_CopyDst;descriptor.memory=At1HalMemory_Readback;
     const auto staging=at1HalDeviceCreateBuffer(g_device,&descriptor);if(!staging)return false;
     const auto encoder=at1HalBeginEncoding(g_device,nullptr);
     at1HalEncoderCopyBufferToBuffer(encoder,source,0,staging,0,bytes);
     const auto command=at1HalEncoderFinish(encoder,nullptr);
-    at1HalSubmit(g_device,1,&command);at1HalCommandBufferRelease(command);at1HalEncoderRelease(encoder);
-    std::atomic_int status{};
-    auto callback=AT1_HAL_BUFFER_MAP_CALLBACK_INFO_INIT;callback.userdata1=&status;
-    callback.callback=[](At1HalMapAsyncStatus result,At1HalStringView,void *owner) {
-        *static_cast<std::atomic_int *>(owner)=result==At1HalMapAsyncStatus_Success?1:-1;
-    };
-    at1HalBufferMapAsync(staging,At1HalMapMode_Read,0,bytes,callback);
-    while(!status)at1HalDevicePoll(g_device,true,nullptr);
-    const auto *mapped=status==1 ? at1HalBufferGetConstMappedRange(staging,0,bytes) : nullptr;
+    const auto producing=at1HalSubmit(g_device,1,&command);
+    at1HalCommandBufferRelease(command);at1HalEncoderRelease(encoder);
+    if(producing)at1HalDevicePoll(g_device,true,&producing);
+    const auto *mapped=producing && at1HalBufferInvalidate(staging,0,bytes) ? at1HalBufferHostPointer(staging) : nullptr;
     if(mapped)std::memcpy(out,mapped,bytes);
-    if(status==1)at1HalBufferUnmap(staging);at1HalBufferRelease(staging);
+    at1HalBufferRelease(staging);
     return mapped!=nullptr;
 }
 using Sprite=std::array<Vertex,2>;
@@ -270,7 +265,9 @@ int authored_capacity(unsigned limit) {
     constexpr hw::SceneDisplay display{fixture_color,width,height,1};
     const auto pic=hw::scene_picture(display,true,true);
     need(pic.width==pw && pic.height==ph,"authored scene selection");
-    const auto output=make_buffer(pitch*ph,At1HalBufferUsage_MapRead|At1HalBufferUsage_CopyDst);
+    auto readback=AT1_HAL_BUFFER_DESCRIPTOR_INIT;
+    readback.size=pitch*ph;readback.usage=At1HalBufferUsage_CopyDst;readback.memory=At1HalMemory_Readback;
+    const auto output=at1HalDeviceCreateBuffer(g_device,&readback);need(output,"authored capacity readback allocation");
     hw::scene_position(4);
     const auto sealed=hw::scene_seal_texture();need(bool(sealed),"seal native color texture");
     hw::scene_prepare();
@@ -297,26 +294,21 @@ int authored_capacity(unsigned limit) {
     need(!hw::scene_pending() && queue_submits==submits,"scene recording submitted work early");
     copy_scene_color(encoder,output,pitch);
     const auto commands=at1HalEncoderFinish(encoder,nullptr);
-    at1HalSubmit(g_device,1,&commands);
+    const auto producing=at1HalSubmit(g_device,1,&commands);need(producing,"authored capacity submission");
     at1HalCommandBufferRelease(commands); at1HalEncoderRelease(encoder);
     hw::scene_submitted();
 
-    // Read the sealed buffer directly so the pixel oracle needs no extra submit.
-    At1HalMapAsyncStatus status{};
-    auto map=AT1_HAL_BUFFER_MAP_CALLBACK_INFO_INIT;
-    map.userdata1=&status;
-    map.callback=[](At1HalMapAsyncStatus result,At1HalStringView,void *out) { *static_cast<At1HalMapAsyncStatus *>(out)=result; };
-    at1HalBufferMapAsync(output,At1HalMapMode_Read,0,pitch*ph,map);
-    while (!status) pump();
-    need(status==At1HalMapAsyncStatus_Success,"authored capacity readback");
-    const auto *pixels=static_cast<const unsigned *>(at1HalBufferGetConstMappedRange(output,0,pitch*ph));
+    // Read the sealed buffer directly from its producing receipt.
+    while(at1HalDeviceGetCompletedSubmissionIndex(g_device)<producing)pump();
+    need(at1HalBufferInvalidate(output,0,pitch*ph),"authored capacity readback");
+    const auto *pixels=static_cast<const unsigned *>(at1HalBufferHostPointer(output));
     need(pixels && queue_submits==submits+1,"expected one queue submit");
     for (unsigned y=0;y<ph;++y) for (unsigned x=0;x<pw;++x) {
         const unsigned u=(2*x+1)*width;
         const unsigned expected=!expanded ? 0xff0000u : u<32*pw ? 0x00ff00u : u<96*pw ? 0xff0000u : 0x00ffffu;
         need((pixels[y*pitch/4+x]&0xffffffu)==expected,"depth/order across observer or last effect changed");
     }
-    at1HalBufferUnmap(output); at1HalBufferRelease(output);
+    at1HalBufferRelease(output);
     hw::authored_scene_device_reset();
     std::cout<<"authored capacity: "<<limit<<" accepted, "<<(limit+1)<<" refused; width 32, pixel and callback order, one submit\n";
     return 0;
