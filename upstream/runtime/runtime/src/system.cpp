@@ -90,20 +90,10 @@ void native_pointer_submitted(std::uint64_t frame,bool viewport_matches,unsigned
     pointer.on_frame_submitted({g_ram, kRamSize},frame,viewport_matches,playout_ticks);
     pointer.frame_boundary({g_ram, kRamSize});
 }
-void native_pointer_presented(std::uint64_t source, bool success) {
-    native_pointer_presented(source,success,true);
-}
-void native_pointer_presented(std::uint64_t source, bool success, bool source_viewport_matches) {
-    native_pointer_presented(source,success,source_viewport_matches,{});
-}
-void native_pointer_presented(std::uint64_t source,bool success,bool source_viewport_matches,
-                              const ::at1::dialogue_scene::Receipt &side) {
-    native_pointer_presented(source,success,source_viewport_matches,side,{});
-}
-void native_pointer_presented(std::uint64_t source,bool success,bool source_viewport_matches,
-                              const ::at1::dialogue_scene::Receipt &side,desktop_input::GeometryReceipt geometry) {
+void native_pointer_presented(std::uint64_t source, bool success, bool source_viewport_matches,
+                              desktop_input::GeometryReceipt geometry) {
     if (source) at1_desktop_pointer::session().on_frame_presented(native_pointer_source_frame(source),
-        success,source_viewport_matches,native_pointer_source_timeline(source),side,std::move(geometry));
+        success, source_viewport_matches, native_pointer_source_timeline(source), std::move(geometry));
 }
 
 bool frame_capture_requested(std::uint64_t frame) {

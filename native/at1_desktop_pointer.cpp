@@ -1377,29 +1377,19 @@ void Coordinator::publish_geometry(const Submitted &s) {
     } catch (const std::bad_alloc &) {} // no input admission without the immutable author
 }
 void Coordinator::flush(std::span<const std::uint8_t> ram) {
-    if (!presentation_.has_acknowledged()) return;
-    auto ready=presentation_.drain_acknowledged();
-    std::array<Submitted *,ready.size()> ordered{};
-    std::size_t count=0;
-    for (auto &record:ready) {
-        if (!record.frame) break;
-        ordered[count++]=&record;
-    }
-    if (count>1) std::sort(ordered.begin(),ordered.begin()+count,
-                          [](const auto *a,const auto *b){return a->frame<b->frame;});
-    for (std::size_t i=0;i<count;++i) {
-        auto &s=*ordered[i];
-        if (s.epoch!=epoch_ || s.owner!=owner_) continue;
-        // A skipped or failed submission did not replace the visible color.
-        if (!s.success) continue;
-        auto geometry=s.geometry;
+    Exchange::Batch ready;
+    for (auto &[source, result] : presentation_.drain(ready)) {
+        auto &s = *source;
+        if (!result.success || s.epoch != epoch_ || s.owner != owner_) continue;
+        const bool viewport_matches = s.viewport_matches && result.viewport_matches;
+        auto geometry = std::move(result.geometry);
         if (geometry && geometry->actions && geometry->identity.source<=s.frame &&
             geometry->identity.epoch==epoch_ && geometry->identity.owner==std::uint32_t(owner_) &&
             geometry->identity.viewport==environment_.revision() && transport_.image_current(geometry)) {
             const auto author=std::static_pointer_cast<const Submitted>(geometry->actions);
             if (author->frame==geometry->identity.source && author->epoch==epoch_ && author->owner==owner_) {
-                const auto matches=s.viewport_matches;
-                s=*author;s.success=true;s.viewport_matches=matches;s.geometry=geometry;
+                // A retained image can carry actions from an earlier source.
+                if (author->frame != s.frame) s = *author;
                 const at1_pointer::Viewport viewport{geometry->left,geometry->top,geometry->width,geometry->height,geometry->identity.viewport};
                 s.choice.viewport=s.menu.viewport=s.items.viewport=s.shop.viewport=s.quantity.viewport=s.shop_confirmation.viewport=
                     s.item_tabs.viewport=s.item_confirm.viewport=s.item_target.viewport=s.recipe.viewport=viewport;
@@ -1407,11 +1397,8 @@ void Coordinator::flush(std::span<const std::uint8_t> ram) {
         } else geometry.reset();
         visible_geometry_=geometry;
         if (owner_==Owner::field) {
-            // Superseded submissions were never displayed. They cannot retire
-            // the actual visible image or erase a newer camera/ACK in flight.
-            if (!s.success) continue;
             const auto playout_ticks=transport_.source_history_ticks(s.frame);
-            if (!s.valid || frame_<s.frame || frame_-s.frame>2+playout_ticks || !s.viewport_matches ||
+            if (!s.valid || frame_<s.frame || frame_-s.frame>2+playout_ticks || !viewport_matches ||
                 !field_unblocked(ram) || s.field.frame!=s.frame ||
                 s.field.viewport!=environment_.revision() || s.field.wide!=environment_.wide_layout() ||
                 !field_.matches(s.field,ram)) {
@@ -1432,9 +1419,9 @@ void Coordinator::flush(std::span<const std::uint8_t> ram) {
         }
         // Source keyboard ownership does not depend on a coordinate transform.
         // A mismatched viewport revokes pointer actions until a matching ACK.
-        if (!s.viewport_matches && owner_!=Owner::pc_page && owner_!=Owner::main_menu && owner_!=Owner::choice &&
+        if (!viewport_matches && owner_!=Owner::pc_page && owner_!=Owner::main_menu && owner_!=Owner::choice &&
             owner_!=Owner::items_target && owner_!=Owner::items_confirmation && owner_!=Owner::recipe && owner_!=Owner::items && owner_!=Owner::battle && owner_!=Owner::save_slots && owner_!=Owner::title && owner_!=Owner::title_extra && owner_!=Owner::music_hall && owner_!=Owner::movie_theater && owner_!=Owner::gallery && owner_!=Owner::grathnode && owner_!=Owner::reyvateil && native_menu_spec(owner_)==nullptr) { revoke(); continue; }
-        if (!s.viewport_matches) {
+        if (!viewport_matches) {
             main_cancel_pending_=false;main_cancel_image_={};
             transport_.clear();menu_.cancel();recipe_.cancel_actions();items_.cancel_actions();items_pending_=false;battle_.cancel();
             recipe_pending_=battle_pending_=false;
@@ -1478,7 +1465,7 @@ void Coordinator::flush(std::span<const std::uint8_t> ram) {
             }
             if(!at1_system_menu::pointer_present(s.pc,menu_surface_)){revoke();continue;}
             pc_presented_generation_=s.pc.generation;
-            if (!s.viewport_matches) { at1_system_menu::pointer_revoke();transport_.clear();continue; }
+            if (!viewport_matches) { at1_system_menu::pointer_revoke();transport_.clear();continue; }
             desktop_input::Surface surface{desktop_input::SurfaceKind::menu,menu_surface_,s.frame,false,!s.pc.root,
                 !s.pc.root || std::any_of(s.pc.original.begin(),s.pc.original.end(),[](const auto &t){return t.shown;})};
             if(s.pc.root)for(unsigned i=0;i<2;++i)if(s.pc.original[18+i].shown) {
@@ -1490,17 +1477,17 @@ void Coordinator::flush(std::span<const std::uint8_t> ram) {
         } else if (native_menu_spec(owner_)!=nullptr) {
             if (!(s.equipment==keyboard_menu_binding(ram))) continue;
             if(owner_==Owner::shop) {
-                const bool confirmation=s.shop_confirmation_valid && geometry && s.viewport_matches && s.shop_confirmation.binding==shop_confirmation_binding(ram) && at1_shop_pointer::confirmation_matches(ram,s.shop_confirmation,s.shop_confirmation.selected);
+                const bool confirmation=s.shop_confirmation_valid && geometry && viewport_matches && s.shop_confirmation.binding==shop_confirmation_binding(ram) && at1_shop_pointer::confirmation_matches(ram,s.shop_confirmation,s.shop_confirmation.selected);
                 if(confirmation!=shop_confirm_presented_valid_ || (confirmation&&!at1_shop_pointer::same_confirmation(shop_confirm_presented_,s.shop_confirmation))){
                     transport_.clear();shop_confirm_pending_=-1;if(!serial(menu_surface_))return;
                 }
                 shop_confirm_presented_=s.shop_confirmation;shop_confirm_presented_valid_=confirmation;
-                const bool quantity=s.quantity_valid && geometry && s.viewport_matches && s.quantity.binding==shop_quantity_binding(ram) && at1_shop_pointer::quantity_matches(ram,s.quantity);
+                const bool quantity=s.quantity_valid && geometry && viewport_matches && s.quantity.binding==shop_quantity_binding(ram) && at1_shop_pointer::quantity_matches(ram,s.quantity);
                 if(quantity!=quantity_presented_valid_ || (quantity&&!at1_shop_pointer::same_quantity(quantity_presented_,s.quantity))) {
                     transport_.clear();quantity_operand_=0;if(!serial(menu_surface_))return;
                 }
                 quantity_presented_=s.quantity;quantity_presented_valid_=quantity;
-                const bool pointer=s.shop_valid && geometry && s.viewport_matches && s.shop.binding==shop_binding(ram) && shop_.active(ram);
+                const bool pointer=s.shop_valid && geometry && viewport_matches && s.shop.binding==shop_binding(ram) && shop_.active(ram);
                 if(pointer!=shop_presented_valid_ || (pointer&&!at1_shop_pointer::same_surface(shop_presented_,s.shop))) {
                     transport_.clear();shop_.cancel_actions();shop_pending_=false;if(!serial(menu_surface_))return;
                 }
@@ -1512,8 +1499,8 @@ void Coordinator::flush(std::span<const std::uint8_t> ram) {
             desktop_input::keyboard_navigation().publish(frame_,environment_.revision());
         } else if (owner_==Owner::battle) {
             if (!(s.battle.binding==battle_identity_) || consumed_battle_==s.battle.binding.generation) continue;
-            const bool pointer=s.viewport_matches;
-            auto image=s.battle;
+            const bool pointer=viewport_matches;
+            auto &image=s.battle;
             image.playout_ticks=transport_.source_history_ticks(image.frame);
             if (!pointer || !battle_presented_valid_ || !at1_battle_pointer::same_identity_surface(battle_presented_,image)) {
                 transport_.clear(); battle_.cancel(); battle_pending_=false;
@@ -1533,7 +1520,7 @@ void Coordinator::flush(std::span<const std::uint8_t> ram) {
             desktop_input::keyboard_navigation().publish(frame_,environment_.revision());
         } else if(owner_==Owner::items_target) {
             if(s.item_target.binding!=item_target_.binding()||!at1_items_target::active(ram,item_target_.binding()))continue;
-            const bool pointer=s.viewport_matches&&geometry;
+            const bool pointer=viewport_matches&&geometry;
             if(pointer!=item_target_presented_valid_||(pointer&&!at1_items_target::same_surface(item_target_presented_,s.item_target))){
                 transport_.clear();item_target_pending_=-1;if(!serial(menu_surface_))return;
             }
@@ -1542,7 +1529,7 @@ void Coordinator::flush(std::span<const std::uint8_t> ram) {
             items_navigation_=items_.binding();desktop_input::keyboard_navigation().publish(frame_,environment_.revision());
         } else if(owner_==Owner::items_confirmation) {
             if(!(s.item_confirm.binding==items_.binding())||!at1_items_confirmation::active(ram,items_.binding()))continue;
-            const bool pointer=s.viewport_matches&&geometry;
+            const bool pointer=viewport_matches&&geometry;
             if(pointer!=item_confirm_presented_valid_ || (pointer&&!at1_items_confirmation::same_surface(item_confirm_presented_,s.item_confirm))) {
                 transport_.clear();item_confirm_pending_=-1;if(!serial(menu_surface_))return;
             }
@@ -1558,8 +1545,8 @@ void Coordinator::flush(std::span<const std::uint8_t> ram) {
             if(!lists&&!tabs)continue;
             // An empty list has no row hit geometry. Its cancel-only surface is
             // backed by the completed category draw, not a fabricated list row.
-            const bool list_pointer=lists && (!s.items_empty_valid||tabs) && s.viewport_matches && geometry;
-            const bool tab_pointer=tabs && s.viewport_matches && geometry;
+            const bool list_pointer=lists && (!s.items_empty_valid||tabs) && viewport_matches && geometry;
+            const bool tab_pointer=tabs && viewport_matches && geometry;
             if (list_pointer!=items_presented_valid_ || tab_pointer!=item_tabs_presented_valid_ ||
                 (list_pointer&&!at1_items_pointer::same_surface(items_presented_,s.items)) ||
                 (tab_pointer&&!at1_items_categories::same_surface(item_tabs_presented_,s.item_tabs))) {
@@ -1578,7 +1565,7 @@ void Coordinator::flush(std::span<const std::uint8_t> ram) {
                 transport_.clear(); recipe_.cancel_actions(); recipe_pending_=false;
                 if (!serial(menu_surface_)) return;
             }
-            recipe_presented_=s.recipe; recipe_presented_valid_=s.viewport_matches && geometry;
+            recipe_presented_=s.recipe; recipe_presented_valid_=viewport_matches && geometry;
             if (recipe_presented_valid_) publish_surface({desktop_input::SurfaceKind::menu,menu_surface_,s.frame,false,(s.recipe.selector_flags&0x400)!=0,true});
             else transport_.clear(); // source ACK admits keys, never guessed wide hits
             recipe_navigation_=s.recipe.binding;
@@ -1587,7 +1574,7 @@ void Coordinator::flush(std::span<const std::uint8_t> ram) {
             if (!(s.choice.binding==choice_.binding()) || consumed_choice_==s.choice.binding.generation) continue;
             // Runtime supplies only native lifetime. Its old same-clock queue is
             // not submitted: all consumers share THIS producer-token mailbox.
-            const bool pointer=s.viewport_matches && geometry;
+            const bool pointer=viewport_matches && geometry;
             if (pointer!=choice_presented_valid_ || (pointer&&!same_choice(choice_presented_,s.choice))) {
                 transport_.clear();
                 choice_bridge_.cancel();
@@ -1614,7 +1601,7 @@ void Coordinator::flush(std::span<const std::uint8_t> ram) {
                 transport_.clear();
                 if (!serial(menu_surface_)) return;
             }
-            presented_=s.menu; presented_valid_=s.viewport_matches && geometry;
+            presented_=s.menu; presented_valid_=viewport_matches && geometry;
             if (presented_valid_) publish_surface({desktop_input::SurfaceKind::menu,menu_surface_,s.frame,false,(s.menu.selector_flags&0x400)!=0});
             else transport_.clear();
             main_navigation_=s.menu.binding;
@@ -2678,7 +2665,18 @@ void Coordinator::on_frame_submitted(std::span<const std::uint8_t> ram,std::uint
     if (!enabled_ || !clock_ok(frame) || frame<=last_submitted_ || collection_token_!=frame) { revoke(); return; }
 
     last_submitted_=frame;
-    Submitted s{}; s.frame=frame; s.epoch=epoch_; s.owner=owner_;
+    const auto limit = input_receipt_base + std::min(playout_ticks, 1u);
+    auto *source = presentation_.submit(frame, limit);
+    if (source) collect_submission(*source, ram, viewport_matches);
+    shop_confirm_collected_valid_=false;quantity_collected_valid_=false;shop_collected_valid_=false;item_target_collected_valid_=item_confirm_collected_valid_=item_tabs_collected_valid_=items_collected_valid_=collected_valid_=choice_collected_valid_=recipe_collected_valid_=battle_collected_valid_=false;
+    save_evidence_.clear_collected();equipment_collected_={};equipment_collected_frame_=0;title_evidence_.clear_collected();extra_evidence_.clear_collected();music_evidence_.clear_collected();movie_evidence_.clear_collected();gallery_evidence_.clear_collected();grathnode_evidence_.clear_collected();reyvateil_collected_={};reyvateil_collected_frame_=0;
+    collection_token_=frame+1; dialogue_.begin_frame(collection_token_);
+    if (!source) revoke();
+}
+void Coordinator::collect_submission(Submitted &s, std::span<const std::uint8_t> ram,
+                                     bool viewport_matches) {
+    const auto frame = s.frame;
+    s.epoch=epoch_; s.owner=owner_;
     s.viewport_matches=viewport_matches;
     if(owner_==Owner::field) {
         s.field=field_.collected(ram,frame);
@@ -2758,16 +2756,10 @@ void Coordinator::on_frame_submitted(std::span<const std::uint8_t> ram,std::uint
         s.valid=s.dialogue.frame;
     }
     publish_geometry(s);
-    shop_confirm_collected_valid_=false;quantity_collected_valid_=false;shop_collected_valid_=false;item_target_collected_valid_=item_confirm_collected_valid_=item_tabs_collected_valid_=items_collected_valid_=collected_valid_=choice_collected_valid_=recipe_collected_valid_=battle_collected_valid_=false;
-    save_evidence_.clear_collected();equipment_collected_={};equipment_collected_frame_=0;title_evidence_.clear_collected();extra_evidence_.clear_collected();music_evidence_.clear_collected();movie_evidence_.clear_collected();gallery_evidence_.clear_collected();grathnode_evidence_.clear_collected();reyvateil_collected_={};reyvateil_collected_frame_=0;
-    collection_token_=frame+1; dialogue_.begin_frame(collection_token_);
-    const auto limit=input_receipt_base+std::min(playout_ticks,1u);
-    if (!presentation_.submit(s,limit)) revoke(); // an overrun still retires pending receipts
 }
-bool Coordinator::on_frame_presented(std::uint64_t frame,bool success,bool source_viewport_matches,
-                                     std::uint32_t timeline,::at1::dialogue_scene::Receipt side,desktop_input::GeometryReceipt geometry) {
-    return presentation_.acknowledge_with(frame,success,source_viewport_matches,timeline,
-        [side,geometry=std::move(geometry)](Submitted &submitted) {submitted.side=side;submitted.geometry=geometry;});
+bool Coordinator::on_frame_presented(std::uint64_t frame, bool success, bool source_viewport_matches,
+                                     std::uint32_t timeline, desktop_input::GeometryReceipt geometry) {
+    return presentation_.acknowledge(frame, timeline, {success, source_viewport_matches, std::move(geometry)});
 }
 Coordinator &session() {
     static Coordinator coordinator(desktop_input::pointer_bridge(),at1_pointer::session(),at1_dialogue_pointer::session());

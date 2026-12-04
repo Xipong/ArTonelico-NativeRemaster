@@ -67,7 +67,7 @@ bool presented(ps2::at1_desktop_pointer::Coordinator &co,std::uint64_t frame,
     const auto &image=images[frame%images.size()];
     const auto geometry=image.frame==frame ? image.geometry : desktop_input::GeometryReceipt{};
     if(success)desktop_input::pointer_bridge().shown_scene(0,frame,{},geometry);
-    return co.on_frame_presented(frame,success,aspect,0,{},geometry);
+    return co.on_frame_presented(frame,success,aspect,0,geometry);
 }
 }
 ''' + source

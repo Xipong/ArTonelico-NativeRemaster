@@ -211,7 +211,7 @@ bool ack(unsigned f,bool success=true){
  const auto geometry=rendered_geometry(f);
  bool r=false;std::thread render([&]{
      if(success){transport.shown_scene(0,f,{},geometry);fixture_visible_geometry=geometry;}
-     r=co.on_frame_presented(f,success,true,0,{},geometry);
+     r=co.on_frame_presented(f,success,true,0,geometry);
  });render.join();return r;
 }
 void flush(){co.frame_boundary(ram);}
@@ -434,7 +434,7 @@ void shifted_dialogue_input() {
         bool acked=false;
         std::thread render([&]{
             if(success){transport.shown_scene(0,frame,{},geometry);fixture_visible_geometry=geometry;}
-            acked=co.on_frame_presented(frame,success,true,0,receipt,geometry);
+            acked=co.on_frame_presented(frame,success,true,0,geometry);
         });
         render.join();
         check(acked,"exact shift ACK did not reach source mailbox");

@@ -72,7 +72,7 @@ public:
     // Render AFTER checked actual surface present; success=false for skip/failure.
     bool on_frame_presented(std::uint64_t frame, bool success,
                             bool source_viewport_matches = true, std::uint32_t timeline = 0,
-                            ::at1::dialogue_scene::Receipt side = {}, desktop_input::GeometryReceipt geometry = {});
+                            desktop_input::GeometryReceipt geometry = {});
     Owner owner() const noexcept { return owner_; } // EE diagnostics only
     at1_crafting_pointer::Binding main_menu_binding() const noexcept;
 private:
@@ -104,15 +104,14 @@ private:
     };
     struct FrameworkFrame { std::uint32_t object{}, stack{}; std::uint64_t scope{}; std::uint32_t caller{}, initial_stage{}; };
     struct Submitted {
-        std::uint64_t frame{}, epoch{};
+        explicit Submitted(std::uint64_t source_frame) : frame(source_frame) {}
+        std::uint64_t frame, epoch{};
         Owner owner{};
-        bool valid{}, acknowledged{}, success{}, viewport_matches{true};
+        bool valid{}, viewport_matches{true};
         at1_field_pointer::Image field{};
         at1_pointer::Snapshot choice{};
         at1_crafting_pointer::Snapshot menu{};
         at1_dialogue_pointer::Snapshot dialogue{};
-        ::at1::dialogue_scene::Receipt side{};
-        desktop_input::GeometryReceipt geometry;
         at1_items_pointer::Snapshot items{};
         at1_shop_pointer::Snapshot shop{};
         bool shop_valid{};
@@ -132,6 +131,7 @@ private:
         ReyvateilBinding reyvateil{};
         KeyboardMenuBinding equipment{}, save{}, title{}, extra{}, music{}, movie{};
     };
+    void collect_submission(Submitted &, std::span<const std::uint8_t> ram, bool viewport_matches);
     void publish_geometry(const Submitted &);
     static bool same_geometry_actions(const Submitted &,const Submitted &);
     std::shared_ptr<const Submitted> geometry_author_;
@@ -306,7 +306,12 @@ private:
     // Bounded source-author metadata, independent of render targets and FPS.
     static constexpr unsigned input_receipt_capacity=4;
     static constexpr unsigned input_receipt_base=3;
-    at1_input::PresentationExchange<Submitted,input_receipt_capacity> presentation_;
+    struct PresentResult {
+        bool success{}, viewport_matches{};
+        desktop_input::GeometryReceipt geometry;
+    };
+    using Exchange = at1_input::PresentationExchange<Submitted, PresentResult, input_receipt_capacity>;
+    Exchange presentation_;
 };
 Coordinator &session();
 } // namespace ps2::at1_desktop_pointer
