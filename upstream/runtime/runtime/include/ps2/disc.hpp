@@ -30,11 +30,6 @@ void require_installed_game();
 std::uint64_t mount_revision();
 // Named PC assets; null output queries size. Zero indicates an unavailable member.
 std::uint32_t named_resource(std::string_view name, std::size_t limit, std::vector<std::uint8_t> *output);
-// Exact host byte I/O for native file consumers. No sector padding, temporary
-// allocation, or second cache. Throws on a closed/out-of-range/short read or a
-// backing-source error. A failed multi-extent read may have filled part
-// of out; guest consumers must publish their staging buffer only on success.
-void read_exact_bytes(std::uint64_t offset, void *out, std::size_t size);
 struct NativeFile {
     std::uint64_t mount{};
     std::uint64_t size{};

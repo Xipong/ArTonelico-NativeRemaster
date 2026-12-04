@@ -22,7 +22,6 @@ namespace ps2::disc {
 namespace {
 
 std::shared_ptr<at1::data::Layout> g_native_layout;
-std::uint64_t g_size = 0;
 std::map<std::string, Entry> g_index;
 std::map<std::string, Entry, std::less<>> g_files;
 std::map<std::uint32_t, Entry> g_file_extents;
@@ -138,7 +137,6 @@ void close() {
     g_files.clear();
     g_file_extents.clear();
     g_movie_components.clear();
-    g_size = 0;
 }
 
 bool open(const std::string &path) {
@@ -156,11 +154,10 @@ bool open(const std::string &path) {
             return false;
         }
         index_components(*source);
-        g_size = source->logical_bytes();
         g_native_layout = std::move(source);
         at1_encounter_hud::bind_installed(at1_encounter_hud::Atlas::load(*g_native_layout));
         std::fprintf(stderr, "[disc] %s: %zu installed files, %llu compatibility sectors\n", path.c_str(),
-                     g_files.size(), static_cast<unsigned long long>(g_size / kSector));
+                     g_files.size(), static_cast<unsigned long long>(g_native_layout->logical_bytes() / kSector));
         return true;
     } catch (const std::exception &error) {
         std::fprintf(stderr, "[disc] native mount failed: %s\n", error.what());
@@ -177,28 +174,8 @@ void require_installed_game() {
 }
 std::uint64_t mount_revision() { return g_mount; }
 
-void read_exact_bytes(std::uint64_t offset, void *out, std::size_t size) {
-    if (!g_native_layout || offset > g_size || size > g_size - offset || (size && !out))
-        throw std::runtime_error("[disc] exact byte read outside installed data or closed mount");
-    if (!size) return;
-    const cost::Timer time_it(cost::kDisc);
-    if (cost::g_on) cost::g_disc_bytes += size;
-    const auto started = hitch::on() ? hitch::Clock::now() : hitch::Clock::time_point{};
-    const auto got = [&] {
-        const at1_io_tail::ReadScope trace("disc-exact", offset, size);
-        return g_native_layout->read(offset, out, size);
-    }();
-    if (hitch::on()) {
-        const double ms = hitch::ms_since(started);
-        if (ms > hitch::threshold_ms() / 3)
-            std::fprintf(stderr, "[hitch] exact disc read of %zu bytes at offset %llu took %.1f ms\n", size,
-                         static_cast<unsigned long long>(offset), ms);
-    }
-    if (got != size) throw std::runtime_error("[disc] short exact byte read");
-}
-
 NativeRead prepare_native_read(std::uint64_t offset, std::size_t size) {
-    if (!size || !g_native_layout || offset > g_size || size > g_size - offset) return {};
+    if (!size || !g_native_layout || offset > g_native_layout->logical_bytes() || size > g_native_layout->logical_bytes() - offset) return {};
     return {g_mount, [layout=g_native_layout, offset, size](void *out) {
         const hitch_history::Scope read("disc-staged", "native-io", 0, offset, size, std::chrono::milliseconds(1));
         if (layout->read(offset, out, size) != size)
@@ -283,7 +260,7 @@ void read_native_bytes(std::uint64_t offset, std::size_t size, const ByteSink &s
     const auto started = hitch::on() ? hitch::Clock::now() : hitch::Clock::time_point{};
     // Stage the entire request before publishing any bytes to the guest,
     // including requests that cross component boundaries.
-    if (offset > g_size || size > g_size - offset || (size && !sink))
+    if (offset > g_native_layout->logical_bytes() || size > g_native_layout->logical_bytes() - offset || (size && !sink))
         throw std::runtime_error("[disc] span read outside logical disc or missing sink");
     if (size) {
         StagedRead bytes(size);

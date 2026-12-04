@@ -31,10 +31,10 @@ int witness(const std::string &test, const fs::path &input, const fs::path &raw,
         constexpr auto at = 1ull << 32;
         constexpr auto component_start = 23 * disc::kSector;
         std::array<char, 8> result{};
-        disc::read_exact_bytes(at - 3, result.data(), result.size());
+        disc::prepare_native_read(at - 3, result.size()).read(result.data());
         assert(std::string(result.data(), result.size()) == "large-LB");
         // The offset into this component, not only the logical LBA, is >= 4 GiB.
-        disc::read_exact_bytes(component_start + at + 11, result.data(), result.size());
+        disc::prepare_native_read(component_start + at + 11, result.size()).read(result.data());
         assert(std::string(result.data(), result.size()) == "nt64-bit");
         return 0;
     }
@@ -154,14 +154,10 @@ int witness(const std::string &test, const fs::path &input, const fs::path &raw,
     }
 
     std::vector<char> actual(expected.size());
-    disc::read_exact_bytes(0, actual.data(), actual.size());
+    disc::prepare_native_read(0, actual.size()).read(actual.data());
     assert(actual == expected);
-    disc::read_exact_bytes(logical, nullptr, 0);
-    try {
-        disc::read_exact_bytes(logical, actual.data(), 1);
-        assert(false);
-    } catch (const std::runtime_error &) {}
-    disc::read_exact_bytes(22 * disc::kSector, actual.data(), 3 * disc::kSector);
+    assert(!disc::prepare_native_read(logical, 1).read);
+    disc::prepare_native_read(22 * disc::kSector, 3 * disc::kSector).read(actual.data());
     assert(std::equal(actual.begin(), actual.begin() + 3 * disc::kSector, expected.begin() + 22 * disc::kSector));
     std::vector<std::uint8_t> elf;
     assert(disc::read_file(ps2::host::game_program, 64u << 20, elf) && elf.size() == 61);

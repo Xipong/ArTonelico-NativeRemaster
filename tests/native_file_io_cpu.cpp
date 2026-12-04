@@ -163,31 +163,27 @@ void failures(const char *image, const std::vector<std::uint8_t> &expected) {
     std::cout << "{\"case\":\"" << "truncated" << "\",\"checks\":" << checks << "}\n";
 }
 
-void exact_api(const char *image) {
+void staged_read(const char *image) {
     const auto oracle = ps2::os::utf8(ps2::os::path(image).parent_path() / "source.iso");
     const auto data = bytes(oracle.c_str());
     check(disc::open(image), "open installed exact-read fixture");
     std::array<std::uint8_t, 32> out{};
-    disc::read_exact_bytes(65535, out.data(), out.size());
+    disc::prepare_native_read(65535, out.size()).read(out.data());
     check(std::equal(out.begin(), out.end(), data.begin() + 65535), "exact unaligned installed bytes");
-    const auto before = ps2::cost::g_count[ps2::cost::kDisc];
-    disc::read_exact_bytes(data.size(), nullptr, 0);
-    throws([&] { disc::read_exact_bytes(data.size(), out.data(), 1); }, "EOF overrun");
-    throws([&] { disc::read_exact_bytes(std::numeric_limits<std::uint64_t>::max(), out.data(), 2); }, "offset overflow");
-    throws([&] { disc::read_exact_bytes(1, out.data(), std::numeric_limits<std::size_t>::max()); }, "size overflow");
-    throws([&] { disc::read_exact_bytes(0, nullptr, 1); }, "null destination");
-    check(ps2::cost::g_count[ps2::cost::kDisc] == before, "invalid/empty reads never reach backing I/O");
+    check(!disc::prepare_native_read(data.size(), 1).read, "EOF overrun");
+    check(!disc::prepare_native_read(std::numeric_limits<std::uint64_t>::max(), 2).read, "offset overflow");
+    check(!disc::prepare_native_read(1, std::numeric_limits<std::size_t>::max()).read, "size overflow");
     const auto file = *disc::find(member);
     std::filesystem::resize_file(ps2::os::path(image).parent_path() / "assets/RPK.BIN", 4);
     out.fill(0xa5);
-    throws([&] { disc::read_exact_bytes(std::uint64_t(file.sector) * disc::kSector, out.data(), out.size()); },
+    throws([&] { disc::prepare_native_read(std::uint64_t(file.sector) * disc::kSector, out.size()).read(out.data()); },
            "truncated installed bytes are rejected");
     check(std::all_of(out.begin() + 4, out.end(), [](auto v) { return v == 0xa5; }), "exact API does not synthesize zeroes");
     std::vector<std::uint8_t> whole{0xa5};
     throws([&] { disc::read_file(member, file.size, whole); }, "whole-file read propagates truncation");
     check(whole.empty(), "whole-file failure publishes no padded buffer");
     disc::close();
-    throws([&] { disc::read_exact_bytes(0, out.data(), 1); }, "closed reader");
+    check(!disc::prepare_native_read(0, 1).read, "closed reader");
     throws([&] { disc::read_native_file(file, 0, out.data(), 1); }, "retired descriptor has no fallback");
     check(!disc::open(oracle), "raw byte oracle is not a runtime source");
     check(!disc::is_open() && !disc::find(member), "refused source leaves mount empty");
@@ -204,7 +200,7 @@ int main(int argc, char **argv) {
         if (mode == "native") roundtrip(argv[2], expected);
         else if (mode == "whole-native") whole_files(argv[2], expected);
         else if (mode == "truncated") failures(argv[2], expected);
-        else if (mode == "exact") exact_api(argv[2]);
+        else if (mode == "exact") staged_read(argv[2]);
         else check(false, "unknown case");
         return 0;
     } catch (const std::exception &error) {
