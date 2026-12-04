@@ -39,7 +39,7 @@ def main():
     with TemporaryDirectory(dir=work) as temporary:
         frames = Path(temporary)
         env = {**os.environ, 'AT1_TEST_SOFTWARE_ADAPTER': '1', 'PS2_SCALE': '1',
-               'XDG_RUNTIME_DIR': str(frames), 'PS2_GPU_BACKEND': 'vulkan'}
+               'XDG_RUNTIME_DIR': str(frames)}
         subprocess.run([binary, frames], input=requests, text=True, env=env, check=True, timeout=150)
         subprocess.run([binary, "--battle-numbers"], env=env, check=True, timeout=90)
         for boundary in ('--loss-on-idle', '--loss-on-resize'):

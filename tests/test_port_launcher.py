@@ -94,7 +94,7 @@ int observe_game(int argc, char **argv) {
     bool first = true;
     for (auto &arg : args) { if (!first) out += ','; first = false; out += port::json(arg); }
     out += "],\"environment\":{"; first = true;
-    for (auto key : {L"PS2_GS", L"PS2_GPU_BACKEND", L"PS2_NATIVE_SNAPSHOT", L"PS2_NATIVE_TEXTURES", L"PS2_AT1_TEXTURE_LOCALE_ROOT", L"PS2_GS_BACKEND", L"PS2_PCSX2_GS_DLL", L"PS2_PCSX2_GS_RESOURCES", L"PS2_PCSX2_GS_CACHE",
+    for (auto key : {L"PS2_GS", L"PS2_TEST_UNKNOWN_OPTION", L"PS2_NATIVE_SNAPSHOT", L"PS2_NATIVE_TEXTURES", L"PS2_AT1_TEXTURE_LOCALE_ROOT", L"PS2_GS_BACKEND", L"PS2_PCSX2_GS_DLL", L"PS2_PCSX2_GS_RESOURCES", L"PS2_PCSX2_GS_CACHE",
                     L"PS2_PCSX2_GS_TEXTURES", L"PS2_EE_LIVE", L"PS2_VU_LIVE", L"PS2_WINDOW_WIDTH", L"PS2_WINDOW_HEIGHT",
                     L"PS2_FULLSCREEN", L"PS2_SCALE", L"PS2_RENDER_PERCENT", L"PS2_WINDOW_TITLE", L"PS2_PCSX2_GS_SNAPSHOT",
                     L"PS2_PLAYER_SETTINGS", L"PS2_PLAYER_MENU", L"PS2_PRESENT_FPS", L"PS2_FRAME_LATENCY", L"PS2_PRESENT_MODE", L"PS2_CURSOR_SCALE", L"PS2_NO_LIMIT", L"PS2_PC_DEFAULT_CARD", L"PS2_VU_CXX", L"PS2_PAD_SCRIPT", L"DOD_TEST", L"SDL_AUDIODRIVER", L"SDL_VIDEODRIVER", L"AT1_LOSSLESS_MUSIC",
@@ -944,11 +944,11 @@ class LauncherTests(LauncherFixture):
         self.assertFalse(payload['launched'])
         self.assertFalse((self.fixture / 'user-data').exists())
 
-    def test_native_vulkan_launch_clears_inherited_backend_override(self):
-        key = 'PS2_GPU_BACKEND'
-        inherited = dict(self.winenv, PS2_GPU_BACKEND='retired-backend')
+    def test_launch_ignores_unknown_runtime_options(self):
+        key = 'PS2_TEST_UNKNOWN_OPTION'
+        inherited = dict(self.winenv, PS2_TEST_UNKNOWN_OPTION='unexpected')
         if os.name != 'nt':
-            inherited['WSLENV'] += ':PS2_GPU_BACKEND'
+            inherited['WSLENV'] += ':PS2_TEST_UNKNOWN_OPTION'
         for frame_args in ((), ('--frames', '60000')):
             with self.subTest(frame_args=frame_args):
                 dry, plan = self.call('--dry-run', *frame_args, env=inherited)

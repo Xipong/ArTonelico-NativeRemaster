@@ -2,7 +2,7 @@
 """Build/run the native QHD draw component from Git snapshots (WSL driver).
 
 Use isolated AGENT_OBJ_DIR and AGENT_OUT_DIR. Windows/Vulkan refuses all hardware besides
-RX 6800 XT. --platform linux --backend vulkan is an explicit, noncomparable
+RX 6800 XT. --platform linux is an explicit, noncomparable
 software adapter run. No client, SDL, game data, surface or window.
 --compare REF alternates fresh baseline and candidate processes on one adapter.
 """
@@ -116,8 +116,7 @@ def build(ref, data, args, work, bench, boundary):
 
 
 def run(binary, args, workload):
-    settings = SETTINGS | {'PS2_GPU_BACKEND': args.backend}
-    argv = [args.backend, workload, str(args.warmup), str(args.samples)]
+    argv = [workload, str(args.warmup), str(args.samples)]
     env = clean_env()
     runtime = binary.parent / 'runtime'
     runtime.mkdir(mode=0o700, exist_ok=True)
@@ -125,14 +124,14 @@ def run(binary, args, workload):
         # Native env can contain PS2 knobs which WSL cannot see. Clear them
         # locally and avoid direct UNC EXE dispatch; neither needs host edits.
         clear = "Get-ChildItem Env: | Where-Object { $_.Name -match '^(PS2_|AT1_|VK_)' } | Remove-Item"
-        local = settings | {'TEMP': win(runtime), 'TMP': win(runtime)}
+        local = SETTINGS | {'TEMP': win(runtime), 'TMP': win(runtime)}
         script = '; '.join(["$ErrorActionPreference='Stop'", clear, *[f'$env:{k}={ps_quote(v)}' for k, v in local.items()],
                             'Set-Location -LiteralPath ' + ps_quote(win(binary.parent)),
                             '& ' + ' '.join(map(ps_quote, [win(binary), *argv])), 'exit $LASTEXITCODE'])
         command = [args.powershell, '-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand',
                    base64.b64encode(script.encode('utf-16le')).decode()]
     else:
-        env.update(settings, XDG_RUNTIME_DIR=str(runtime), XDG_CACHE_HOME=str(runtime / 'cache'))
+        env.update(SETTINGS, XDG_RUNTIME_DIR=str(runtime), XDG_CACHE_HOME=str(runtime / 'cache'))
         if args.software_vulkan:
             env['AT1_TEST_SOFTWARE_ADAPTER'] = '1'
         if args.vulkan_icd:
@@ -172,7 +171,6 @@ def main():
     p.add_argument('--compare', metavar='REF', help='alternate --ref and this native candidate revision')
 
     p.add_argument('--platform', choices=('windows', 'linux'), default='windows')
-    p.add_argument('--backend', choices=('vulkan',), default='vulkan')
     p.add_argument('--sdk', type=Path, help='Vulkan SDK (or AT1_VULKAN_ROOT / AT1_LINUX_VULKAN_ROOT)')
     p.add_argument('--cxx', help='compiler command (or AT1_WINDOWS_CXX / CXX)')
     p.add_argument('--software-vulkan', action='store_true', help='explicit Linux software adapter run')
@@ -210,7 +208,7 @@ def main():
 
     bench = PROGRAM.read_bytes()
     boundary = (ROOT / 'tests/native_vulkan_boundaries.cpp').read_bytes()
-    report: dict[str, Any] = dict(revisions=revisions, platform=args.platform, backend=args.backend, settings=SETTINGS,
+    report: dict[str, Any] = dict(revisions=revisions, platform=args.platform, backend='vulkan', settings=SETTINGS,
                   software_requested=args.software_vulkan, warmup_batches=args.warmup, timed_batches=args.samples,
                   benchmark_sha256=sha(bench), runner_sha256=sha(Path(__file__).read_bytes()),
                   boundary_sha256=sha(boundary), source_archives_sha256={ref: sha(data) for ref, data in archives.items()},

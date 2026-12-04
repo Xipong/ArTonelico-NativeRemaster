@@ -25,9 +25,9 @@ void message(At1VkStringView m) {
 
 int main(int argc, char **argv) {
     try {
-        require(argc == 5, "usage: present_capture_vulkan.exe vulkan blit.wgsl client-width client-height");
+        require(argc == 4, "usage: present_capture_vulkan.exe blit.wgsl client-width client-height");
 
-        const U width = std::stoul(argv[3]), height = std::stoul(argv[4]);
+        const U width = std::stoul(argv[2]), height = std::stoul(argv[3]);
         constexpr U sw = 2560, sh = 1792;
         SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         const auto hinstance = GetModuleHandleW(nullptr);
@@ -56,7 +56,7 @@ int main(int argc, char **argv) {
         auto queue = device;
         auto info = AT1_VK_DEVICE_INFO_INIT;
         require(at1VkDeviceGetInfo(device, &info) == At1VkStatus_Success, "adapter type");
-        std::cout << "adapter=" << std::string_view(info.device.data, info.device.length) << " backend=" << argv[1] << std::endl;
+        std::cout << "adapter=" << std::string_view(info.device.data, info.device.length) << " backend=vulkan" << std::endl;
 
         auto caps = AT1_VK_SURFACE_CAPABILITIES_INIT;
         require(at1VkSurfaceGetCapabilities(surface, device, &caps) == At1VkStatus_Success && caps.formatCount, "surface capabilities");
@@ -81,7 +81,7 @@ int main(int argc, char **argv) {
         config.usage = At1VkTextureUsage_RenderAttachment | capture.extra_usage(); config.presentMode = At1VkPresentMode_Fifo;
         at1VkSurfaceConfigure(surface, &config);
 
-        std::ifstream shader(ps2::os::path(argv[2]), std::ios::binary);
+        std::ifstream shader(ps2::os::path(argv[1]), std::ios::binary);
         const std::string contents{std::istreambuf_iterator<char>(shader), {}};
         require(!contents.empty(), "blit WGSL");
         auto md = AT1_VK_SHADER_MODULE_DESCRIPTOR_INIT;
@@ -171,6 +171,6 @@ int main(int argc, char **argv) {
         at1VkRenderPipelineRelease(pipeline);
         at1VkSurfaceUnconfigure(surface); at1VkSurfaceRelease(surface);
         DestroyWindow(hwnd);
-        std::cout << "PASS " << argv[1] << " drawable=" << width << 'x' << height << " api_errors=" << errors << '\n';
+        std::cout << "PASS vulkan drawable=" << width << 'x' << height << " api_errors=" << errors << '\n';
     } catch (const std::exception &e) { std::cerr << "FAIL: " << e.what() << '\n'; return 1; }
 }

@@ -181,7 +181,7 @@ def main():
         print(binary, flush=True)
         return
     env = {k: v for k, v in os.environ.items() if not k.startswith(('PS2_', 'AT1_'))}
-    env.update(XDG_RUNTIME_DIR=str(obj), XDG_CACHE_HOME=str(obj / 'cache'), PS2_GPU_BACKEND='vulkan',
+    env.update(XDG_RUNTIME_DIR=str(obj), XDG_CACHE_HOME=str(obj / 'cache'),
                AT1_TEST_SOFTWARE_ADAPTER='1', PS2_TILE_THREAD='0')
     def run_fixture(fixture):
         output = []

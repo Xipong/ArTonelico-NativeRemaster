@@ -1,5 +1,5 @@
-name: Prepare the source-bound Linux Vulkan and Vulkan dependencies
-description: Prepare the source-bound Linux Vulkan and Vulkan dependencies
+name: Prepare the Linux renderer fixture and Vulkan runtime
+description: Prepare the Linux renderer fixture and Vulkan runtime
 outputs:
   sdk-key:
     description: Cache key for the source-bound Vulkan SDK

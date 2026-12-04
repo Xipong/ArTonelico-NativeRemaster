@@ -181,7 +181,7 @@ U count(const char *arg) {
     return value;
 }
 
-void prove_adapter(std::string_view backend) {
+void prove_adapter() {
     auto info = AT1_VK_DEVICE_INFO_INIT;
     need(at1VkDeviceGetInfo(g_device, &info) == At1VkStatus_Success, "adapter query failed");
     const auto sv = [](At1VkStringView s) { return s.data ? std::string_view(s.data, s.length) : std::string_view(""); };
@@ -202,14 +202,13 @@ void prove_adapter(std::string_view backend) {
 namespace fixture { extern std::uint64_t source_frame; }
 
 int main(int argc, char **argv) try {
-    need(argc == 5, "expected backend workload warmup_batches timed_batches");
-    const std::string_view backend(argv[1]), workload(argv[2]);
-    need(backend == "vulkan", "invalid backend");
+    need(argc == 4, "expected workload warmup_batches timed_batches");
+    const std::string_view workload(argv[1]);
     need(workload == "resident" || workload == "stream", "invalid workload");
-    const auto warmup = count(argv[3]), samples = count(argv[4]);
+    const auto warmup = count(argv[2]), samples = count(argv[3]);
     const bool stream = workload == "stream";
     need(init(Mode::primary, nullptr), "headless GPU init failed");
-    prove_adapter(backend);
+    prove_adapter();
     native_scene_extent(qhd_w, qhd_h, gs_w, gs_h, true);
     hw::scene_surface_bindings({hw::SceneSurfaceBinding{101,103,PSMCT32,PSMZ32,gs_w,gs_h},
         hw::SceneSurfaceBinding{102,103,PSMCT32,PSMZ32,gs_w,gs_h}});
@@ -249,7 +248,7 @@ int main(int argc, char **argv) try {
     const auto after = verify(seal, 0);
     need(before == after, "phase zero changed after benchmark");
     std::printf("TEXTURE %ux%u warmup=%u batch=%u samples=%u workload=%s hash0=%016llx hash7=%016llx\n",
-                qhd_w, qhd_h, warmup, batch_size, samples, argv[2], (unsigned long long)after, (unsigned long long)last);
+                qhd_w, qhd_h, warmup, batch_size, samples, argv[1], (unsigned long long)after, (unsigned long long)last);
     for (const auto &sample : times) std::printf("SAMPLE %.6f %.6f\n", sample[0], sample[1]);
     return 0;
 } catch (const std::exception &e) {

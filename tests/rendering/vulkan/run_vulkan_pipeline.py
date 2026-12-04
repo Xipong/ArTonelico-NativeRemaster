@@ -18,13 +18,10 @@ def main():
     parser.add_argument('--library', required=True, type=Path)
     parser.add_argument('--work-dir', required=True, type=Path)
     parser.add_argument('--cxx', default=os.environ.get('CXX', 'c++'))
-    parser.add_argument('--backend', choices=('vulkan',), default='vulkan')
     parser.add_argument('--vulkan-cache', action='store_true', help='Exercise persistent pipeline cache on software Vulkan')
     args = parser.parse_args()
     library = args.library.resolve(strict=True)
     windows = os.name == 'nt' or Path(args.cxx).suffix == '.exe'
-    if args.vulkan_cache and args.backend != 'vulkan':
-        parser.error('--vulkan-cache requires Vulkan')
     work = args.work_dir.resolve()
     work.mkdir(parents=True, exist_ok=True)
     runtime = work / 'runtime'

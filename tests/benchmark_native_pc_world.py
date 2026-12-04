@@ -64,7 +64,7 @@ def main():
         parser.error('--out must be outside the source checkout')
     out.mkdir(parents=True, exist_ok=False)
     env = {k: v for k, v in os.environ.items() if not k.startswith(('PS2_', 'AT1_', 'VK_'))}
-    env.update(CXX=args.cxx, AT1_LINUX_VULKAN_ROOT=str(sdk), PS2_GPU_BACKEND='vulkan',
+    env.update(CXX=args.cxx, AT1_LINUX_VULKAN_ROOT=str(sdk),
                PS2_TILE_THREAD='0', PS2_RENDER_PERCENT='100')
     if args.vulkan_icd:
         env['VK_ICD_FILENAMES'] = args.vulkan_icd

@@ -75,7 +75,7 @@ AOT. Нужны `AT1_QMAP_ELF` и `AT1_QMAP_AOT` (либо `AT1_ELF` и `AT1_GEN
 
 ```sh
 python -B tests/rendering/geometry/run_native_geometry_vulkan.py \
-  --work-dir /absolute/new-results/native-geometry --backend vulkan
+  --work-dir /absolute/new-results/native-geometry
 ```
 
 Эти пробы не повторяют retail `Q38_012` на фоне из захвата и не проверяют

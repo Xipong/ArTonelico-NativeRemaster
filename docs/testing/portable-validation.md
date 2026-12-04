@@ -35,7 +35,7 @@ python3 tests/run_portable.py --suite tests/rendering/geometry/test_native_geome
 Реальный offscreen Vulkan/HW readback управляемых фигур и переходов aspect (без игры и swapchain):
 
 ```sh
-python3 tests/rendering/geometry/run_native_geometry_vulkan.py --work-dir "$results" --backend vulkan
+python3 tests/rendering/geometry/run_native_geometry_vulkan.py --work-dir "$results"
 ```
 
 Подготовьте SDK командой `python tools/build_vulkan.py --sdk build/vulkan-sdk` и задайте `AT1_LINUX_VULKAN_ROOT` на этот каталог. Нужны Vulkan-драйвер и Clang C++20; проверка использует ту же прямую Vulkan-библиотеку, что и PLAYER. Эта проверка не доказывает миграцию отдельных source authors, в частности Qmap: действующие проверки его writer/visibility — `tests/rendering/geometry/test_qmap_atlas_transport.py` и `tests/rendering/geometry/test_field_camera_source.py` (точные ELF / raw AOT).

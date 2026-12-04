@@ -22,10 +22,9 @@
 `AGENT_OUT_DIR` из [подготовленных рабочих каталогов](../../../SOURCE-BUILD.md#рабочие-каталоги):
 
 ```sh
-python -B tests/rendering/presentation/run_present_capture_vulkan.py --backend vulkan
+python -B tests/rendering/presentation/run_present_capture_vulkan.py
 ```
 
-Для второго API используйте `--backend vulkan` в отдельном запуске.
 Оракул сравнивает все пиксели при 2560×1440 и 641×360: 4:3, чёрные поля,
 overlay в поле, отказ present/CopySrc, дедупликацию и запрет перезаписи.
 Эта синтетическая fixture не покрывает ожидание игрового источника,

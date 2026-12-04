@@ -1928,19 +1928,6 @@ static bool open_vulkan(const SurfaceTarget *target = nullptr) {
     return true;
 }
 
-static bool select_vulkan(const SurfaceTarget *target = nullptr) {
-    auto requested = os::env("PS2_GPU_BACKEND");
-    for (char &c : requested) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    if (!requested.empty() && requested != "vulkan") {
-        std::fprintf(stderr, "[gpu] PS2_GPU_BACKEND=%s is unsupported: this renderer requires native Vulkan 1.3 or newer\n", requested.c_str());
-        return false;
-    }
-    if (!open_vulkan(target)) return false;
-    std::fprintf(stderr, "[gpu] graphics API: Vulkan\n");
-    std::fprintf(stderr, "[gpu] shader route: WGSL -> Naga -> SPIR-V -> native Vulkan\n");
-    return true;
-}
-
 bool init(Mode m, const SurfaceTarget *target) {
     authored_scene::wide_geometry_owner.store(false,std::memory_order_release);
     if (m == Mode::off) return false;
@@ -1976,8 +1963,8 @@ bool init(Mode m, const SurfaceTarget *target) {
             std::fprintf(stderr, "[native-hd] config error: %s\n", e.what());
             throw;
         }
-        // Only the preload touches the cache until it is joined. Backend
-        // selection can run alongside these CPU-only, bounded file reads.
+        // Only the preload touches the cache until it is joined. Vulkan device
+        // creation can run alongside these CPU-only, bounded file reads.
         if (target && !locale_root.empty()) {
             try { locale_ready = std::async(std::launch::async, [] { g_hd.prepare_localization(); }); }
             catch (const std::system_error &) { g_hd.prepare_localization(); }
@@ -1985,11 +1972,13 @@ bool init(Mode m, const SurfaceTarget *target) {
     };
     const bool early_locale = target && target->width && target->height && !locale_root.empty();
     if (early_locale) configure_hd(at1::hd::Consumer::UserHdLoading::background);
-    if (!select_vulkan(target)) {
+    if (!open_vulkan(target)) {
         std::fprintf(stderr, "[video] native PC scene could not select a %s Vulkan 1.3+ adapter\n",
             target ? "surface-compatible hardware" : "headless");
         return false;
     }
+    std::fprintf(stderr, "[gpu] graphics API: Vulkan\n");
+    std::fprintf(stderr, "[gpu] shader route: WGSL -> Naga -> SPIR-V -> native Vulkan\n");
     // Namespace-owned scenes predate the dynamically loaded Vulkan layers.
     // Retire their resources before those layers' process-exit destructors.
     static const bool shutdown_registered=[] {
