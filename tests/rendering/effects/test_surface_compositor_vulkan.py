@@ -27,4 +27,7 @@ def test_native_surface_coverage(tmp_path):
     runtime = tmp_path / 'runtime'
     runtime.mkdir(mode=0o700)
     env = {**os.environ, 'XDG_RUNTIME_DIR': str(runtime), 'XDG_CACHE_HOME': str(tmp_path / 'cache')}
-    subprocess.run([binary], check=True, timeout=60, env=env)
+    result = subprocess.run([binary], timeout=60, env=env, capture_output=True, text=True)
+    log = result.stdout + result.stderr
+    print(log)
+    assert result.returncode == 0 and '[at1-vulkan-validation] ERROR:' not in log and 'Validation Error' not in log, log

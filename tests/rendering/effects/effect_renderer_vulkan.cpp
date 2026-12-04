@@ -125,7 +125,9 @@ struct Texture {
         auto desc=AT1_HAL_TEXTURE_DESCRIPTOR_INIT;
         desc.size={side,side,1}; desc.format=format; desc.usage=usage;
         texture=at1HalDeviceCreateTexture(d,&desc); assert(texture);
-        view=at1HalTextureCreateView(texture,nullptr); assert(view);
+        if (usage&(At1HalTextureUsage_TextureBinding|At1HalTextureUsage_StorageBinding|At1HalTextureUsage_RenderAttachment)) {
+            view=at1HalTextureCreateView(texture,nullptr); assert(view);
+        }
     }
     ~Texture() { at1HalTextureViewRelease(view); at1HalTextureRelease(texture); }
 };
