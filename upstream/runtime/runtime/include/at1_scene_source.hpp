@@ -26,6 +26,12 @@ struct VisualTime {
     std::int64_t time_ns{-1};
     bool operator==(const VisualTime &) const = default;
 };
+// VisualClock supports at most two EE periods behind the current publication
+// (one normal delay plus one early-anchor period). Owners retain discrete
+// events over that window and its predecessor. In-flight publications keep
+// their immutable event data independently of later source compaction.
+inline constexpr std::int64_t nominal_tick_ns=16'666'667;
+inline constexpr std::int64_t visual_history_ns=2*nominal_tick_ns;
 // Written and read only by the EE owner. Immutable publications carry a copy
 // to the renderer; restoring the guest starts a new presentation epoch.
 inline std::uint64_t visual_epoch{1};

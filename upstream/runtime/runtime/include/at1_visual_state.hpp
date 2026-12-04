@@ -15,7 +15,7 @@ using scene_source::Vector;
 using scene_source::VisualTime;
 using scene_source::WorldDraw;
 
-inline constexpr std::int64_t tick_ns=16'666'667;
+inline constexpr std::int64_t tick_ns=scene_source::nominal_tick_ns;
 
 inline bool ordered(VisualTime a,VisualTime b) noexcept {
     return a.epoch && a.epoch==b.epoch && a.time_ns>=0 && b.time_ns>a.time_ns;
