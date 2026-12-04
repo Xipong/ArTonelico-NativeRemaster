@@ -1607,7 +1607,7 @@ bool admit_card_shutdown() {
     const auto message=quickmenu::player_text(
         "Memory card could not be saved. The game is still running. Free disk space or restore write access, then try closing again.",
         "Не удалось записать карту памяти. Игра продолжает работать. Освободите место или восстановите доступ к файлу, затем повторите выход.");
-    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Ar Tonelico", message.c_str(), g_window);
+    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Ar Tonelico", message.data(), g_window);
     return false;
 }
 
@@ -2007,7 +2007,7 @@ void show_notice() {
         const auto message=quickmenu::player_text(
             "Memory card write failed. Your latest progress is still in memory; restore write access or free disk space.",
             "Ошибка записи карты памяти. Последний прогресс пока в памяти; восстановите доступ или освободите место.");
-        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Ar Tonelico", message.c_str(), g_window);
+        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Ar Tonelico", message.data(), g_window);
     }
     card_error_reported=card_error;
     ps2::QuickNotice n;
@@ -3506,23 +3506,30 @@ int run_window(const std::function<int()> &emulate) {
     // The EE can complete another card operation after the close request.
     // Retry from the final quiescent image; never exit successfully on failure.
     while (!ps2::flush_memory_card()) {
-        result=2;
         const auto message=quickmenu::player_text(
             "The latest memory card could not be written. Retry after fixing the disk, or explicitly exit without the unsaved progress.",
             "Не удалось записать карту памяти. Исправьте проблему с диском и повторите запись либо выйдите без несохранённого прогресса.");
         const auto retry=quickmenu::player_text("Retry", "Повторить");
         const auto discard=quickmenu::player_text("Exit without saving", "Выйти без сохранения");
         const SDL_MessageBoxButtonData buttons[]={
-            {SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT,1,retry.c_str()},
-            {0,0,discard.c_str()}};
+            {SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT,1,retry.data()},
+            {0,0,discard.data()}};
         SDL_MessageBoxData box{};
         box.flags=SDL_MESSAGEBOX_ERROR;box.window=g_window;box.title="Ar Tonelico";
-        box.message=message.c_str();box.numbuttons=2;box.buttons=buttons;
+        box.message=message.data();box.numbuttons=2;box.buttons=buttons;
         int choice=-1;
         if (SDL_ShowMessageBox(&box,&choice)==0 && choice==1) continue;
         // A dismissed/failed dialog is an unsuccessful shutdown, not a save.
         std::fprintf(stderr,"[mc] shutdown with unsaved memory card\n");
+        result=2;
         break;
+    }
+    if (ps2::quick_file_shutdown_failed()) {
+        result=2;
+        const auto message=quickmenu::player_text(
+            "File writer did not finish. Pending quick saves/reports may be incomplete.",
+            "Запись файлов не завершилась. Последние быстрые сохранения или отчёты могут быть неполными.");
+        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR,"Ar Tonelico",message.data(),g_window);
     }
     finish_audio();
 #if defined(_WIN32) && defined(PS2_GPU)

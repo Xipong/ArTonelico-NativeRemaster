@@ -134,56 +134,8 @@ std::string megabytes(std::size_t bytes) {
     return text;
 }
 
-// One thread that writes the files, in the order they were handed over.
-class Worker {
-public:
-    ~Worker() { stop(); }
-    void post(std::function<void()> job) {
-        std::lock_guard<std::mutex> hold(m_);
-        if (!thread_.joinable()) thread_ = std::thread([this] { loop(); });
-        jobs_.push_back(std::move(job));
-        wake_.notify_one();
-    }
-    // waits until everything handed over so far is written
-    bool drain(int ms) {
-        std::unique_lock<std::mutex> hold(m_);
-        return idle_.wait_for(hold, std::chrono::milliseconds(ms), [this] { return jobs_.empty() && !busy_; });
-    }
-    void stop() {
-        {
-            std::lock_guard<std::mutex> hold(m_);
-            stop_ = true;
-            wake_.notify_all();
-        }
-        if (thread_.joinable()) thread_.join();
-    }
-
-private:
-    void loop() {
-        std::unique_lock<std::mutex> hold(m_);
-        for (;;) {
-            wake_.wait(hold, [this] { return stop_ || !jobs_.empty(); });
-            if (jobs_.empty()) return;
-            std::function<void()> job = std::move(jobs_.front());
-            jobs_.pop_front();
-            busy_ = true;
-            hold.unlock();
-            try {
-                job();
-            } catch (const std::exception &e) {
-                std::fprintf(stderr, "[keys] a file could not be written: %s\n", e.what());
-            }
-            hold.lock();
-            busy_ = false;
-            idle_.notify_all();
-        }
-    }
-    std::mutex m_;
-    std::condition_variable wake_, idle_;
-    std::deque<std::function<void()>> jobs_;
-    std::thread thread_;
-    bool busy_ = false, stop_ = false;
-};
+// One bounded file writer; only the process owner may terminate on timeout.
+std::atomic<bool> g_file_shutdown_failed{false};
 
 Worker &worker() {
     static Worker w;
@@ -343,11 +295,11 @@ void record_start(const fs::path &file, const fs::path &state, CardAt card_at) {
         } else {
             std::vector<std::uint8_t> card;
             if (memory_card_image(card, true)) {
-                card_line = "card file\n";
-                worker().post([copy = with_suffix(file, ".ps2"), card = std::move(card)]() {
+                if (worker().post([copy = with_suffix(file, ".ps2"), card = std::move(card)]() {
                     std::string why;
                     if (!write_whole(copy, card.data(), card.size(), why)) std::fprintf(stderr, "[replay] the card copy of the recording was not written: %s\n", why.c_str());
-                });
+                })) card_line = "card file\n";
+                else std::fprintf(stderr,"[replay] file writer busy; recording has no card copy\n");
             }
         }
     }
@@ -574,6 +526,13 @@ std::string card_note(const fs::path &state_file) {
 }
 
 void save() {
+    // At most one quick save is active. Reject before allocating a full
+    // checkpoint; never build a backlog of snapshots behind a stalled disk.
+    if (!worker().drain(0) || !worker().available()) {
+        notice(QuickKey::save,4,"Previous file write still pending; retry F5",
+               "Предыдущая запись ещё выполняется. Повторите F5");
+        return;
+    }
     const fs::path dir = states_dir();
     std::error_code error;
     fs::create_directories(dir, error);
@@ -599,8 +558,7 @@ void save() {
     std::vector<std::uint8_t> card;
     const bool has_card = memory_card_image(card, true);
     const fs::path file = dir / (name + ".state");
-    record_for_state(file, CardAt::state);  // the pad recording of the time after this save; its card is the copy beside the save
-    worker().post([file, bytes = std::move(w.out), card = std::move(card), has_card]() {
+    if (!worker().post([file, bytes = std::move(w.out), card = std::move(card), has_card]() {
         std::string why;
         if (!write_whole(file, bytes.data(), bytes.size(), why)) {
             notice(QuickKey::save, 4, "Could not save (F5): " + why, "Не удалось сохранить игру (F5)");
@@ -610,7 +568,11 @@ void save() {
         prune();
         std::fprintf(stderr, "[state] quick save %s (%s)\n", os::utf8(file).c_str(), megabytes(bytes.size()).c_str());
         notice(QuickKey::save, 1, "Saved (F5)", "Игра сохранена (F5)");
-    });
+    })) {
+        notice(QuickKey::save,4,"File writer busy; retry F5","Очередь записи занята. Повторите F5");
+        return;
+    }
+    record_for_state(file, CardAt::state);
 }
 
 void load() {
@@ -856,6 +818,10 @@ std::string report_info(bool emergency, const fs::path &dir, bool has_state, boo
 }
 
 void report(bool emergency) {
+    if (!worker().available()) {
+        notice(QuickKey::report,4,"File writer busy; retry F9");
+        return;
+    }
     std::vector<std::uint8_t> state;
     bool has_state = false;
     if (!emergency) {
@@ -899,7 +865,7 @@ void report(bool emergency) {
     }
     const std::string log = g_options.recent_log ? g_options.recent_log(kReportLines) : std::string("(the log was not captured in this run)\n");
     const std::string info = report_info(emergency, dir, has_state, has_card, has_picture, state.size());
-    worker().post([dir, state = std::move(state), card = std::move(card), pixels = std::move(pixels), w, h, log, info, has_state, has_card, has_picture, inputs = std::move(inputs), inputs_state, inputs_card]() {
+    if (!worker().post([dir, state = std::move(state), card = std::move(card), pixels = std::move(pixels), w, h, log, info, has_state, has_card, has_picture, inputs = std::move(inputs), inputs_state, inputs_card]() {
         std::string why;
         bool ok = write_whole(dir / "info.txt", info.data(), info.size(), why);
         ok = write_whole(dir / "log.txt", log.data(), log.size(), why) && ok;
@@ -924,7 +890,7 @@ void report(bool emergency) {
         }
         std::fprintf(stderr, "[keys] report written: %s%s\n", os::utf8(dir).c_str(), ok ? "" : (" (a file failed: " + why + ")").c_str());
         notice(QuickKey::report, ok ? 3 : 4, ok ? "Problem noted (F9), thank you" : "The report could not be written completely: " + why);
-    });
+    })) notice(QuickKey::report,4,"File writer busy; retry F9");
 }
 
 // ---- called by the rest of system.cpp ----
@@ -949,11 +915,17 @@ void service() {
 // the emulation is over: the files that are still being written are finished
 void finish() {
     record_stop();
-    worker().drain(20000);
-    worker().stop();
+    if (!worker().stop_for(20000)) {
+        g_file_shutdown_failed.store(true,std::memory_order_release);
+        std::fprintf(stderr,"[keys] file writer shutdown timed out; pending quick files may be incomplete\n");
+    }
 }
 
 }  // namespace quick
+
+bool quick_file_shutdown_failed() noexcept {
+    return quick::g_file_shutdown_failed.load(std::memory_order_acquire);
+}
 
 bool replay_active() { return quick::g_rep.active; }
 int replay_status() { return quick::g_rep.status; }

@@ -204,6 +204,9 @@ struct QuickNotice {
     bool show_on_picture() const { return kind > 0 && key != QuickKey::report; }
 };
 bool quick_notice(QuickNotice &notice);
+// A blocking filesystem call cannot be cancelled portably. When true,
+// the process owner must use process exit rather than join/destroy the writer.
+bool quick_file_shutdown_failed() noexcept;
 // The window thread calls this in its loop: a request the emulation does not answer (the game hangs inside the runner) is given up
 // after a few seconds, and an F9 is then answered from the window thread, without a save state.
 void quick_watchdog();

@@ -1100,6 +1100,7 @@ static int run_game(int argc, char **argv) {
 #endif
         if (profile) write_profile(profile);
         if (!window && !ps2::flush_memory_card()) return 2;
+        if (ps2::quick_file_shutdown_failed()) return 2;
         if (strict_native_adx&&result!=0) return result;
         if (ps2::replay_active()) return ps2::replay_status();
         return result;
@@ -1107,6 +1108,7 @@ static int run_game(int argc, char **argv) {
         // run() ends however the game ends: the window was closed, --frames was reached, the program quit or stopped (halt)
         const int result = run_session();
         if (!window && !ps2::flush_memory_card()) return 2;
+        if (ps2::quick_file_shutdown_failed()) return 2;
         if (strict_native_adx&&result!=0) return result;
         if (ps2::replay_active()) return ps2::replay_status();  // 0 same to the end, 3 another way, 4 the game ended early, 5 wrong start
         return result;
@@ -1153,6 +1155,12 @@ static int run_game(int argc, char **argv) {
 #ifdef PS2_GPU
     ps2::renderer::gpu::shutdown();
 #endif
+    // Threaded/window owners already use _Exit. Do not enter static
+    // destruction with a writer that may still be blocked in a system call.
+    if (ps2::quick_file_shutdown_failed()) {
+        std::fflush(nullptr);
+        std::_Exit(2);
+    }
     return result;
 }
 
