@@ -1415,6 +1415,31 @@ mod tests {
             ..graphics_desc
         };
         assert!(at1HalDeviceCreateRenderPipeline(device, &different_desc).is_null());
+        // A real native raster material must retain its compiled color mask
+        // when this device does not enable dynamic color state.
+        let native_layout = at1HalDeviceCreatePipelineLayout(device, &At1HalPipelineLayoutDescriptor {
+            pushConstantBytes: AT1_HAL_RASTER_PARAMETER_WORDS * 4,
+            ..Default::default()
+        });
+        assert!(!native_layout.is_null());
+        let fixed_color = At1HalColorTargetState { writeMask: At1HalColorWriteMask_Red, ..color };
+        let fixed_fragment = At1HalFragmentState { targets: &fixed_color, ..fragment };
+        let fixed_program = at1HalDeviceCreateRenderPipeline(device, &At1HalRenderPipelineDescriptor {
+            layout: native_layout,
+            fragment: &fixed_fragment,
+            nativeRaster: 1,
+            ..graphics_desc
+        });
+        assert!(!fixed_program.is_null());
+        let fixed_material = at1HalCreateRasterMaterial(fixed_program, &At1HalRasterMaterialState {
+            depthCompare: At1HalCompareFunction_Always,
+            colorCount: 1,
+            colors: &fixed_color,
+            ..Default::default()
+        });
+        assert!(!fixed_material.is_null());
+        at1HalRenderPipelineRelease(fixed_program);
+        at1HalPipelineLayoutRelease(native_layout);
         at1HalPipelineLayoutRelease(compute_layout);
         at1HalPipelineLayoutRelease(graphics_layout);
         at1HalShaderModuleRelease(shader);
@@ -1455,51 +1480,61 @@ mod tests {
             },
         );
         assert!(!readback.is_null());
-        let encoder = at1HalBeginEncoding(device);
-        let attachment = At1HalRenderPassColorAttachment {
-            view,
-            loadOp: At1HalLoadOp_Clear,
-            storeOp: At1HalStoreOp_Store,
-            ..Default::default()
-        };
-        let pass = at1HalEncoderBeginRenderPass(
-            encoder,
-            &At1HalRenderPassDescriptor {
-                colorAttachmentCount: 1,
-                colorAttachments: &attachment,
+        let render_pixels = |pipeline, clear| {
+            let encoder = at1HalBeginEncoding(device);
+            let attachment = At1HalRenderPassColorAttachment {
+                view,
+                loadOp: At1HalLoadOp_Clear,
+                storeOp: At1HalStoreOp_Store,
+                clearValue: clear,
                 ..Default::default()
-            },
-        );
-        assert!(!encoder.is_null() && !pass.is_null());
-        at1HalRenderPassSetPipeline(pass, graphics);
-        at1HalRenderPassDraw(pass, 3, 1, 0, 0);
-        at1HalRenderPassEnd(pass);
-        at1HalRenderPassRelease(pass);
-        at1HalEncoderCopyTextureToBuffer(
-            encoder,
-            &At1HalTexelCopyTextureInfo {
-                texture,
-                ..Default::default()
-            },
-            &At1HalTexelCopyBufferInfo {
-                buffer: readback,
-                layout: At1HalTexelCopyBufferLayout {
-                    bytesPerRow: 256,
-                    rowsPerImage: 2,
+            };
+            let pass = at1HalEncoderBeginRenderPass(
+                encoder,
+                &At1HalRenderPassDescriptor {
+                    colorAttachmentCount: 1,
+                    colorAttachments: &attachment,
                     ..Default::default()
                 },
-            },
-            &size,
-        );
-        submit_test_encoder(device, encoder);
-        let pixels = test_readback(device, readback, 512);
+            );
+            assert!(!encoder.is_null() && !pass.is_null());
+            at1HalRenderPassSetPipeline(pass, pipeline);
+            at1HalRenderPassDraw(pass, 3, 1, 0, 0);
+            at1HalRenderPassEnd(pass);
+            at1HalRenderPassRelease(pass);
+            at1HalEncoderCopyTextureToBuffer(
+                encoder,
+                &At1HalTexelCopyTextureInfo {
+                    texture,
+                    ..Default::default()
+                },
+                &At1HalTexelCopyBufferInfo {
+                    buffer: readback,
+                    layout: At1HalTexelCopyBufferLayout {
+                        bytesPerRow: 256,
+                        rowsPerImage: 2,
+                        ..Default::default()
+                    },
+                },
+                &size,
+            );
+            submit_test_encoder(device, encoder);
+            test_readback(device, readback, 512)
+        };
+        let pixels = render_pixels(graphics, At1HalColor::default());
         for row in [0, 256] {
             assert_eq!(&pixels[row..row + 8], &[255, 0, 0, 255, 255, 0, 0, 255]);
+        }
+        let pixels = render_pixels(fixed_material, At1HalColor { r: 0.125, g: 0.25, b: 0.5, a: 0.75 });
+        for row in [0, 256] {
+            assert_eq!(&pixels[row..row + 8], &[255, 64, 128, 191, 255, 64, 128, 191],
+                "the native material must preserve the compiled red-only color mask");
         }
         at1HalBufferRelease(readback);
         at1HalTextureViewRelease(view);
         at1HalTextureRelease(texture);
         at1HalRenderPipelineRelease(graphics);
+        at1HalRenderPipelineRelease(fixed_material);
     }
 
     unsafe fn shared_storage_and_local_layout_readback(device: At1HalDevice) {
@@ -1630,6 +1665,8 @@ mod tests {
             );
         } else {
             capabilities.maintenance5 = false;
+            capabilities.dynamic_color_state = false;
+            capabilities.features.retain(|&feature| feature != At1HalFeatureName_DynamicColorState);
         }
         capabilities.swapchain_maintenance1 = false;
         capabilities.vk_features.independent_blend = vk::FALSE;
@@ -1644,6 +1681,10 @@ mod tests {
             },
         )
         .unwrap();
+        if !inline_spirv {
+            assert!(device.dynamic_color.is_none(), "the baseline must not enable dynamic color state");
+            assert!(!device.adapter.has_feature(At1HalFeatureName_DynamicColorState));
+        }
         let handle = arc_handle(device.clone());
         baseline_shader_outputs(handle);
         shared_storage_and_local_layout_readback(handle);
