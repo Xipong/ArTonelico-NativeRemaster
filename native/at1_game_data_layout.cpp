@@ -563,20 +563,16 @@ std::vector<Layout::Component> Layout::components() const {
     return result;
 }
 
-std::uint32_t Layout::named_resource(std::string_view name, std::size_t limit, std::vector<std::uint8_t> *output) const {
+Layout::ArchiveLease Layout::named_resource(std::string_view name, std::size_t limit) const {
     const std::shared_lock lock(mutex_);
 #if defined(_WIN32) || defined(__linux__)
     const auto member = state_ && state_->named_bank ? state_->named_bank->find(name) : std::nullopt;
     if (member) {
         if (member->bytes > limit) fail("named resource exceeds consumer limit");
-        if (output) {
-            const auto bytes = state_->archive_resource({member->ordinal, member->bytes});
-            output->assign(bytes->begin(), bytes->end());
-        }
-        return member->bytes;
+        return state_->archive_resource({member->ordinal, member->bytes});
     }
 #endif
-    return 0;
+    return {};
 }
 
 void Layout::read_resource_range(std::string_view name, std::uint64_t offset, std::span<std::uint8_t> output) const {

@@ -61,12 +61,11 @@ void check_ui_profile(const std::filesystem::path &package, Mode mode, const Nat
 }
 
 namespace ps2::disc {
-std::uint32_t named_resource(std::string_view name, std::size_t, std::vector<std::uint8_t> *bytes) {
+AssetBytes named_resource(std::string_view name, std::size_t) {
     check(name == "Event/1.evd", "wrong event name");
     ++reads;
     if (fail_read) throw std::runtime_error("fixture core: RPK source read failed");
-    *bytes = {42};
-    return 1;
+    return std::make_shared<const std::vector<std::uint8_t>>(1, 42);
 }
 bool is_open() { ++searches; return opened; }
 
@@ -89,8 +88,8 @@ bool configure(const std::filesystem::path &package, const ps2::at1_text::ColdTe
     check(elf.data() == actual_elf && std::equal(elf.begin(), elf.end(), supported_elf.begin(), supported_elf.end()),
           "not the actual supplied boot ELF span");
     if (fail_core) { error = "fixture core: binding mismatch"; return false; }
-    std::vector<std::uint8_t> bytes;
-    check(read_event("Event/1.evd", 1, &bytes) == 1 && bytes == std::vector<std::uint8_t>{42}, "event data mismatch");
+    const auto bytes = read_event("Event/1.evd", 1);
+    check(bytes && *bytes == std::vector<std::uint8_t>{42}, "event data mismatch");
     return true;
 }
 }

@@ -219,11 +219,10 @@ void validate_controls(const std::vector<Bytes> &src,const std::vector<Bytes> &d
     require(j==src.size(),"protected source controls missing");
 }
 void validate_event_file(std::uint32_t event, const EventSource &source, const EventFileReader &read_event) {
-    Bytes bytes;
-    const auto size = read_event("Event/" + std::to_string(event) + ".evd", 1u << 20, &bytes);
-    require(size != 0, "installed event file missing");
-    require(bytes.size() == source.evd.size(), "RPK event size drift");
-    require(bytes == source.evd, "actual RPK EVD source drift");
+    const auto bytes = read_event("Event/" + std::to_string(event) + ".evd", 1u << 20);
+    require(bool(bytes), "installed event file missing");
+    require(bytes->size() == source.evd.size(), "RPK event size drift");
+    require(*bytes == source.evd, "actual RPK EVD source drift");
 }
 // One exact membership table for the authenticated FontList. A campaign can
 // contain tens of thousands of targets; rescanning all 2279 original pairs for

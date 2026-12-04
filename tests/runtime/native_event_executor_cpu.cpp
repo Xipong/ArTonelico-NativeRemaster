@@ -143,11 +143,10 @@ void breakpoint(Cpu&, std::uint32_t) { throw std::runtime_error("unexpected even
 bool preempt(Cpu &) { return true; }
 int kernel::current_thread() { return thread_id; }
 std::uint64_t disc::mount_revision() { return 1; }
-std::uint32_t disc::named_resource(std::string_view path, std::size_t limit, std::vector<std::uint8_t> *out) {
+disc::AssetBytes disc::named_resource(std::string_view path, std::size_t limit) {
     check(path == "Event/117.evd" && member.size() <= limit, "unexpected retail member");
-    *out = member;
     ++read_count;
-    return static_cast<unsigned>(member.size());
+    return std::make_shared<const std::vector<std::uint8_t>>(member);
 }
 
 void call(Cpu &c, std::uint32_t target, std::uint32_t depth) {

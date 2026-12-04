@@ -47,13 +47,12 @@ void guest_byte_validation() {
 std::vector<std::string> named_reads;
 std::vector<std::uint8_t> member;
 std::string mode;
-std::uint32_t named(std::string_view name, std::size_t limit, std::vector<std::uint8_t> *out) {
+std::shared_ptr<const std::vector<std::uint8_t>> named(std::string_view name, std::size_t limit) {
     named_reads.emplace_back(name);
-    if (mode=="missing") return 0;
+    if (mode=="missing") return {};
     if (mode=="named-unreadable") throw std::runtime_error("member changed since admission");
-    if (!out || member.size()>limit) throw std::runtime_error("invalid member request");
-    *out=member;
-    return member.size();
+    if (member.size()>limit) throw std::runtime_error("invalid member request");
+    return std::make_shared<const std::vector<std::uint8_t>>(member);
 }
 }
 int main(int argc, char **argv) try {

@@ -41,12 +41,11 @@ void at1_event_vm::publish_labels(std::uint32_t address, const ::at1::event::Lab
     linked_labels = index;
 }
 std::uint64_t disc::mount_revision() { return 1; }
-std::uint32_t disc::named_resource(std::string_view path, std::size_t limit, std::vector<std::uint8_t> *out) {
-    check(path == "Event/" + std::to_string(active_id) + ".evd" && payload.size() <= limit && out,
+disc::AssetBytes disc::named_resource(std::string_view path, std::size_t limit) {
+    check(path == "Event/" + std::to_string(active_id) + ".evd" && payload.size() <= limit,
           "unexpected installed event read");
-    *out = payload;
     ++installed_reads;
-    return static_cast<unsigned>(payload.size());
+    return std::make_shared<const std::vector<std::uint8_t>>(payload);
 }
 }
 

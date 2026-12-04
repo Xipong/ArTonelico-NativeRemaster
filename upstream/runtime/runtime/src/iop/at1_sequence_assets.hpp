@@ -19,14 +19,14 @@ struct AudioBank {
 };
 
 inline AudioBank read_audio_bank(const BankAsset &asset) {
-    std::vector<std::uint8_t> bytes;
     constexpr std::size_t pack_limit = 1u << 20;
-    if (!disc::named_resource(asset.archive, pack_limit, &bytes))
+    const auto bytes = disc::named_resource(asset.archive, pack_limit);
+    if (!bytes)
         throw std::runtime_error("Missing installed EzMIDI sound bank");
     const auto member = [&](AssetSpan source) {
-        if (source.offset > bytes.size() || source.bytes > bytes.size() - source.offset)
+        if (source.offset > bytes->size() || source.bytes > bytes->size() - source.offset)
             throw std::runtime_error("Truncated installed EzMIDI sound bank");
-        return std::span<const std::uint8_t>(bytes).subspan(source.offset, source.bytes);
+        return std::span<const std::uint8_t>(*bytes).subspan(source.offset, source.bytes);
     };
     const auto sequence = at1_native_lzr::decode(member(asset.sequence), pack_limit);
     const auto header = at1_native_lzr::decode(member(asset.header), pack_limit);

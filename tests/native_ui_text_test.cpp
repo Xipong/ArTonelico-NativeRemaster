@@ -391,10 +391,9 @@ void native_dialogue_recovery() {
 // boundaries with the existing fixture. The file parser, immutable publication,
 // measured layout and retail draw bodies are the production owners.
 Bytes edited_evd;
-std::uint32_t edited_source(std::string_view name,std::size_t limit,Bytes *out) {
-    if(name!="Event/1.evd" || edited_evd.size()>limit)return 0;
-    if(out)*out=edited_evd;
-    return std::uint32_t(edited_evd.size());
+std::shared_ptr<const Bytes> edited_source(std::string_view name,std::size_t limit) {
+    if(name!="Event/1.evd" || edited_evd.size()>limit)return {};
+    return std::make_shared<const Bytes>(edited_evd);
 }
 void edited_dialogue_recovery(const Bytes &elf,const char *package,const char *edits,const char *source) {
     using namespace menu_draw_fixture;

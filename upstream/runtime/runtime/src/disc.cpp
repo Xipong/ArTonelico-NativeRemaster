@@ -244,12 +244,11 @@ ArchiveRead prepare_archive_read(ArchiveMember member) {
     }};
 }
 
-std::uint32_t named_resource(std::string_view name, std::size_t limit, std::vector<std::uint8_t> *output) {
-    if (!g_native_layout) return 0;
-    if (!output) return g_native_layout->named_resource(name, limit, nullptr);
+AssetBytes named_resource(std::string_view name, std::size_t limit) {
+    if (!g_native_layout) return {};
     at1_io_tail::ReadScope trace("rpk-named", 0, 0, name);
-    const auto bytes = g_native_layout->named_resource(name, limit, output);
-    trace.bytes_read(bytes);
+    const auto bytes = g_native_layout->named_resource(name, limit);
+    trace.bytes_read(bytes ? bytes->size() : 0);
     return bytes;
 }
 

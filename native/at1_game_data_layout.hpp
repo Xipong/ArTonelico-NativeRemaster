@@ -34,13 +34,13 @@ public:
     // Ordinals select the validated held files, without crossing extents.
     std::vector<Component> components() const;
     void read_component(std::size_t ordinal, std::uint64_t offset, void *out, std::size_t size);
-    std::uint32_t named_resource(std::string_view name, std::size_t limit, std::vector<std::uint8_t> *output) const;
     void read_resource_range(std::string_view name, std::uint64_t offset, std::span<std::uint8_t> output) const;
     struct ArchiveMember { std::uint32_t ordinal, bytes; };
     std::optional<ArchiveMember> archive_member(std::string_view name) const;
     // Mounted immutable payload owner. Revalidates backing identity on reuse;
     // guest allocations and async publication retain their own read-only lease.
     using ArchiveLease = std::shared_ptr<const std::vector<std::uint8_t>>;
+    ArchiveLease named_resource(std::string_view name, std::size_t limit) const;
     ArchiveLease archive_resource(ArchiveMember member) const;
     // Archive 0 track ordinals address the individual installed ADX files.
     std::uint32_t stream_member_size(std::uint32_t ordinal) const;

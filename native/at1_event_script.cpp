@@ -43,7 +43,7 @@ std::span<const std::uint8_t> opcode_widths() {
 struct EventAsset {
     event::Script script;
     std::array<event::Program, 2> programs;
-    std::vector<std::uint8_t> bytes;
+    disc::AssetBytes bytes;
 };
 
 // Only decoded immutable resources live here. An invocation's ID and guest
@@ -60,13 +60,12 @@ public:
         auto &slot = events_[id];
         if (slot) return slot.get();
 
-        std::vector<std::uint8_t> bytes;
-        if (!disc::named_resource("Event/" + std::to_string(id) + ".evd", max_file, &bytes))
-            return nullptr;
-        auto script = event::parse(bytes);
+        auto bytes = disc::named_resource("Event/" + std::to_string(id) + ".evd", max_file);
+        if (!bytes) return nullptr;
+        auto script = event::parse(*bytes);
         if (script.dialogue.size() > 400)
             throw std::runtime_error("EVD exceeds dialogue record storage");
-        const std::span<const std::uint8_t> source = bytes;
+        const std::span<const std::uint8_t> source = *bytes;
         const auto decode_stream = [&](event::Stream stream) {
             return event::decode(source.subspan(stream.offset, std::size_t(stream.words) * 4), opcode_widths());
         };
@@ -112,7 +111,7 @@ const event::Program &campaign_program(GuestProgram guest, bool secondary = fals
     if (guest.address < stream.offset)
         throw std::runtime_error("invalid campaign event publication");
     const auto base = guest.address - stream.offset;
-    if (!Range{base, asset->bytes.size()}.valid() || ld32(guest.address - 4) != stream.words ||
+    if (!Range{base, asset->bytes->size()}.valid() || ld32(guest.address - 4) != stream.words ||
         ld32(guest.context + 8) != base + asset->script.streams[0].offset ||
         ld32(guest.context + 12) != base + asset->script.streams[1].offset)
         throw std::runtime_error("invalid campaign event publication");
@@ -134,7 +133,7 @@ namespace at1_event {
 void size(Cpu &c) {
     const auto id = c.r[4].d[0];
     const auto *asset = id < event_count ? event_catalog().find(static_cast<unsigned>(id)) : nullptr;
-    c.r[2].d[0] = asset ? asset->bytes.size() : 0;
+    c.r[2].d[0] = asset ? asset->bytes->size() : 0;
     c.pc = c.r[31].w[0];
 }
 
@@ -145,7 +144,7 @@ bool load(Cpu &c) {
         ((frame.start | descriptor.start | c.r[16].w[0]) & 3)) return false;
     const auto *asset = event_catalog().find(static_cast<unsigned>(id));
     if (!asset) return false;
-    const auto &data = asset->bytes;
+    const auto &data = *asset->bytes;
     const auto &script = asset->script;
     const Range raw{c.r[16].w[0],data.size()};
     const Range records{ld32(descriptor.start+4),script.dialogue.size()*24};

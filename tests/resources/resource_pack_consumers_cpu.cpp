@@ -19,8 +19,8 @@ fs::path root;
 bool core_configured=false,ui_configured=false,name_configured=false,font_configured=false;
 std::string edit_text;
 namespace ps2::disc {
-std::uint32_t named_resource(std::string_view, std::size_t, std::vector<std::uint8_t> *out){
-    *out={42};return 1;
+AssetBytes named_resource(std::string_view, std::size_t){
+    return std::make_shared<const std::vector<std::uint8_t>>(1, 42);
 }
 bool is_open(){return true;}
 
@@ -30,7 +30,8 @@ bool supports_elf(std::span<const std::uint8_t> elf){return elf.size()==3 && elf
 bool configure(const fs::path &package,const ps2::at1_text::ColdTextElf &,const EventFileReader &source,
                Mode mode,const NativeFontConfig &,std::string &,const fs::path &edits){
     assert(package==root/"text/story.at1ru" && edits==root/"text/edit.at1text" && mode==Mode::present);
-    std::vector<std::uint8_t> byte;assert(source("Event/1.evd", 1, &byte)==1 && byte[0]==42);
+    const auto bytes = source("Event/1.evd", 1);
+    assert(bytes && *bytes == std::vector<std::uint8_t>{42});
     std::ifstream input(edits);edit_text={std::istreambuf_iterator<char>(input),{}};core_configured=true;return true;
 }
 bool configure(const fs::path &,const fs::path &,const fs::path &,Mode,const NativeFontConfig &,

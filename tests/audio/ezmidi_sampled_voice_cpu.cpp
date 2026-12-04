@@ -440,9 +440,9 @@ void compare(const char *name, const Pcm &expected, const Pcm &actual) {
 
 namespace ps2::disc {
 std::uint64_t mount_revision() { return 1; }
-std::uint32_t named_resource(std::string_view name, std::size_t maximum, std::vector<std::uint8_t> *output) {
-    *output = resource(name);
-    return output->size() <= maximum ? static_cast<std::uint32_t>(output->size()) : 0u;
+AssetBytes named_resource(std::string_view name, std::size_t maximum) {
+    auto bytes = std::make_shared<const std::vector<std::uint8_t>>(resource(name));
+    return bytes->size() <= maximum ? bytes : nullptr;
 }
 }
 

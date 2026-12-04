@@ -11,7 +11,7 @@ inline bool configure(const std::filesystem::path &package, const std::filesyste
         const auto elf = read_file(program, 16u << 20);
         std::ifstream rpk(archive, std::ios::binary);
         if (!rpk) throw std::runtime_error("cannot open source input");
-        const auto named = [&](std::string_view name, std::size_t limit, Bytes *bytes) -> std::uint32_t {
+        const auto named = [&](std::string_view name, std::size_t limit) -> std::shared_ptr<const Bytes> {
             for (unsigned i = 0; i < 2805; ++i) {
                 const std::size_t row = 0x2e7d88 + 12 * i;
                 const auto ptr = word(elf, row);
@@ -21,13 +21,13 @@ inline bool configure(const std::filesystem::path &package, const std::filesyste
                     std::memcmp(elf.data() + offset, name.data(), name.size())) continue;
                 const auto size = word(elf, row + 8);
                 if (size > limit) throw std::runtime_error("event exceeds size limit");
-                bytes->resize(size);
+                auto bytes = std::make_shared<Bytes>(size);
                 rpk.seekg(std::uint64_t{word(elf, row + 4)} * 2048);
                 if (!rpk.read(reinterpret_cast<char *>(bytes->data()), size))
                     throw std::runtime_error("source input read failed");
-                return size;
+                return bytes;
             }
-            return 0;
+            return {};
         };
         return ps2::at1_text::configure(package, elf, named, mode, font, error, edits);
     } catch (const std::exception &e) {

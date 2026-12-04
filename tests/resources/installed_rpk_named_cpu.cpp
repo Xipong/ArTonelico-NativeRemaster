@@ -27,21 +27,18 @@ void installed_events(const std::filesystem::path &path, const std::filesystem::
         const std::vector<std::uint8_t> expected(std::istreambuf_iterator<char>(input), {});
         check(!expected.empty(), "expected independent event witness");
         const auto key = std::string("Event/") + name;
-        std::vector<std::uint8_t> actual;
-        check(layout.named_resource(key, 1u << 20, nullptr) == expected.size(), "named event size mismatch");
         const auto member = layout.archive_member(key);
         check(member && member->bytes == expected.size(), "archive member handle has the wrong extent");
         const auto cold = layout.archive_resource(*member);
         const auto repeated = layout.archive_resource(*member);
         check(cold == repeated && *cold == expected, "mounted archive did not retain the exact cold-read payload");
-        check(layout.named_resource(key, expected.size(), &actual) == expected.size() && actual == expected,
+        check(layout.named_resource(key, expected.size()) == cold,
               "named event bytes differ from the original");
         retained = cold;
         retained_member = *member;
     }
     check(!layout.open(path / "missing.at1layout", why), "invalid remount accepted");
-    std::vector<std::uint8_t> output{123};
-    check(layout.named_resource("Event/0.evd", 1u << 20, &output) == 0 && output == std::vector<std::uint8_t>{123},
+    check(!layout.named_resource("Event/0.evd", 1u << 20),
           "closed layout retained named resources");
     check(retained && retained->size() == retained_member.bytes, "failed remount invalidated an outstanding lease");
     if (!layout.open(path, why)) throw std::runtime_error(why);

@@ -46,13 +46,11 @@ STORE(8, std::uint8_t) STORE(16, std::uint16_t) STORE(32, std::uint32_t) STORE(6
 #undef STORE
 
 std::uint64_t disc::mount_revision() { return mount; }
-std::uint32_t disc::named_resource(std::string_view name, std::size_t limit,
-                                    std::vector<std::uint8_t> *output) {
+disc::AssetBytes disc::named_resource(std::string_view name, std::size_t limit) {
     check(name == path(active_id), "wrong named event");
-    check(!payload.empty() && payload.size() <= limit && output, "wrong event extent or missing payload request");
-    *output = payload;
+    check(!payload.empty() && payload.size() <= limit, "wrong event extent or missing payload request");
     ++load_reads;
-    return payload.size();
+    return std::make_shared<const std::vector<std::uint8_t>>(payload);
 }
 
 namespace at1_text {

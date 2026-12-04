@@ -28,8 +28,8 @@ void close();
 bool is_open();
 void require_installed_game();
 std::uint64_t mount_revision();
-// Named PC assets; null output queries size. Zero indicates an unavailable member.
-std::uint32_t named_resource(std::string_view name, std::size_t limit, std::vector<std::uint8_t> *output);
+using AssetBytes = std::shared_ptr<const std::vector<std::uint8_t>>;
+AssetBytes named_resource(std::string_view name, std::size_t limit);
 struct NativeFile {
     std::uint64_t mount{};
     std::uint64_t size{};
@@ -51,7 +51,7 @@ struct NativeRead {
 struct ArchiveMember { std::uint32_t ordinal, bytes; };
 struct ArchiveRead {
     std::uint64_t mount{};
-    std::function<std::shared_ptr<const std::vector<std::uint8_t>>()> read;
+    std::function<AssetBytes()> read;
 };
 std::optional<ArchiveMember> archive_member(std::string_view name);
 ArchiveRead prepare_archive_read(ArchiveMember member);
