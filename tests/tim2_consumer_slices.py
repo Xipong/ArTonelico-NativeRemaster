@@ -15,7 +15,7 @@ def slices(folder,out):
         '00B6':[(0x3dbf38,None)],'00B7':[(0x3dc000,0x3dc218)],
         '0090':[(0x343bb0,0x343bc0)],'0093':[(0x34c108,0x34c170)],
     }
-    parts=['#include "at1_pack_members.hpp"\n#include "units.hpp"\nnamespace gen {\nusing namespace ps2;\n']
+    parts=['#include "at1_room_objects_source.hpp"\n#include "at1_scene_lists.hpp"\n#include "at1_geometry.hpp"\n#include "at1_pack_members.hpp"\n#include "units.hpp"\nnamespace gen {\nusing namespace ps2;\n']
     refs=set();bases={}
     for unit,spans in ranges.items():
         source=(folder/f'unit_{unit}.cpp').read_text();body=''

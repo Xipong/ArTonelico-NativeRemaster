@@ -56,7 +56,7 @@ def slices(folder,out):
         '00B6':[(0x3dbf38,None)],'00B7':[(0x3dc000,0x3dc218)],
         '0090':[(0x343bb0,0x343bc0)],'0093':[(0x34c108,0x34c170)],
     }
-    parts=['#include "at1_pack_members.hpp"\n#include "units.hpp"\nnamespace gen {\nusing namespace ps2;\n']
+    parts=['#include "at1_room_objects_source.hpp"\n#include "at1_scene_lists.hpp"\n#include "at1_geometry.hpp"\n#include "at1_pack_members.hpp"\n#include "units.hpp"\nnamespace gen {\nusing namespace ps2;\n']
     refs=set();bindings={};bases={}
     for unit,spans in ranges.items():
         source=(folder/f'unit_{unit}.cpp').read_text();body=''
@@ -88,6 +88,25 @@ def slices(folder,out):
     parts +=['default:throw std::runtime_error("unexecuted sliced PC "+std::to_string(c.pc));}}\n']
     out.write_text(''.join(parts))
     return bindings
+
+
+def test_logical_resource_ownership_at_retail_entry(tmp_path):
+    if not (ELF and ELF.is_file() and G and G.is_dir()):
+        raise unittest.SkipTest('retail ELF and original generated units required')
+    generated = tmp_path / 'resource'
+    instrumenter.instrument(G, generated, ELF)
+    slices(generated, tmp_path / 'native_resources_slices.hpp')
+    binary = tmp_path / 'resources'
+    sources = ['at1_native_resources.cpp', 'at1_resource_package.cpp', 'at1_resource_file.cpp',
+               'at1_native_lzr.cpp', 'at1_native_strings.cpp', 'at1_archive_io.cpp']
+    run([os.getenv('CXX', 'c++'), '-std=c++20', '-O1', '-Wno-attributes', '-mavx2',
+         '-I'+str(P/'native'), '-I'+str(R/'include'), '-I'+str(R.parent/'engine/include'),
+         '-I'+str(generated), '-I'+str(tmp_path), P/'tests/native_resources_fixture.cpp',
+         *(P/'native'/name for name in sources), '-o', binary])
+    placeholder = tmp_path / 'empty.fp'
+    placeholder.write_bytes(bytes(producer.ROOT_SIZE))
+    for mode in ('catalog', 'handled', 'guards', 'yield', 'fatal', 'state'):
+        assert 'PASS' in run([binary, mode, ELF, P/'game-data/fonts.at1res', placeholder])
 
 
 class NativeResourcesTests(unittest.TestCase):
@@ -132,14 +151,14 @@ class NativeResourcesTests(unittest.TestCase):
             raise RuntimeError('existing Clang C++20 compiler required')
         exe=cls.obj/'native-resources'
         args=[compiler,'-std=c++20','-O1','-g0','-Wno-unused-label','-Wno-unused-variable',
-            '-I'+str(P/'native'),'-I'+str(R/'include'),'-I'+str(cls.generated),'-I'+str(cls.obj),
+            '-I'+str(P/'native'),'-I'+str(R/'include'),'-I'+str(R.parent/'engine/include'),'-I'+str(cls.generated),'-I'+str(cls.obj),
             *sources,'-o',exe]
         run(args);cls.binaries.append(('linux',exe,False))
         cls.receipt['platforms']['linux']={'compiler':run([compiler,'--version']).splitlines()[0],'binary_sha256':sha(exe),'cases':{}}
         if os.environ.get('WINDOWS_CXX'):
             exe=cls.obj/'native-resources.exe';compiler=Path(os.environ['WINDOWS_CXX'])
             args=[compiler,'-std=c++20','-O1','-g0','-static','-Wno-unused-label','-Wno-unused-variable',
-                '-I'+winpath(P/'native'),'-I'+winpath(R/'include'),'-I'+winpath(cls.generated),'-I'+winpath(cls.obj),
+                '-I'+winpath(P/'native'),'-I'+winpath(R/'include'),'-I'+winpath(R.parent/'engine/include'),'-I'+winpath(cls.generated),'-I'+winpath(cls.obj),
                 *map(winpath,sources),'-o',winpath(exe)]
             run(args);cls.binaries.append(('windows',exe,True))
             cls.receipt['platforms']['windows']={'compiler':run([compiler,'--version']).splitlines()[0],'binary_sha256':sha(exe),'cases':{}}

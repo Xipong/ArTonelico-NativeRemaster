@@ -2134,7 +2134,7 @@ def verify_archive(path: Path) -> dict:
                         fail('native slice archive producer binding mismatch: '+mode)
                     if member not in names: continue
                     transform = json.loads(archive.read(member))
-                    if (transform.get('format')!=('at1-resource-aot-output-v1' if mode=='resource' else 'at1-audio-native-v9')
+                    if (transform.get('format')!=('at1-resource-aot-output-v2' if mode=='resource' else 'at1-audio-native-v9')
                             or transform.get('instrumenter_sha256')!=hook['script']['sha256']
                             or transform.get('adapter_sources')!=adapters
                             or transform.get('input',{}).get('elf_sha256')!=provenance.get('accepted_elf_sha256')

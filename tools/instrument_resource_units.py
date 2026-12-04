@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Add handled/fallthrough to the actual retail resource loader in fresh AOT output.
+"""Bind logical resource loading in fresh retail AOT output.
 
 No runtime dispatch observer and no host allocator. Enter the original loader
 frame, invoke real AOT allocator unit_0000 entry69 (0x100388), then resume at
 original 0x10243c. Pending frame survives normal depth/budget unwinds. Native
 completion explicitly skips read/decode into the original restoring epilogue.
-Resource-package fallthrough remains intact. The general LZR token loops are
+The mounted archive owns ordinary logical loads. The general LZR token loops are
 replaced by their native owner, including serialized partial-run resumes.
 Parent owns build/export.
 """
@@ -630,7 +630,7 @@ def validate(files, elf):
         resource_profile_sha256=sha(profiles.DEFAULT_PROFILE.read_bytes()))
 
 
-RESOURCE_HOOKS = {f"{LOADER['loader_start']:08X}":'handled pre-prologue or unchanged original fallthrough',
+RESOURCE_HOOKS = {f"{LOADER['loader_start']:08X}":'select the installed logical resource or active package before the real allocation',
     f"{LOADER['continuation']:08X}":'actual guest allocator completion -> original epilogue '+f"{LOADER['epilogue']:08X}",
     '00195D4C':'named PC event file size for the original campaign allocator',
     '00195D74':'publish native dialogue, choices and commands from the installed EVD catalog',
@@ -710,6 +710,62 @@ RESOURCE_HOOKS = {f"{LOADER['loader_start']:08X}":'handled pre-prologue or uncha
        for pc, (_, name) in STRLEN_CONTINUATIONS.items()}}
 
 
+def instrument_resource_loader(text):
+    original = block(text, LOADER['loader_start'], LOADER['loader_end'])
+    start = 'L_00102298:\n'
+    frame = original.split(start, 1)[1].split('    c.r[4].d[0] = c.r[29].d[0] + 0ull;', 1)[0]
+    # Retain the existing EE allocation, cache and decode return addresses. Names
+    # are resolved once before entering any of those potentially yielding calls.
+    body = start + '    {\n        const auto bytes = ps2::at1_native_resources::session().prepare(c);\n' + frame
+    body += """        if (bytes) {
+            set32(c.r[4], 16u);
+            set32(c.r[5], bytes);
+            c.budget -= 14;
+            c.r[31].sd[0] = 0x0010243Cu;
+            if (depth >= kMaxDepth) { c.pc = 0x00100388u; return; }
+            unit_0000(c, 69u, depth + 1u);
+            if (c.pc != 0x0010243Cu) return;
+            goto L_0010243C;
+        }
+    }
+"""
+    # A snapshot can resume inside a completed name copy, append or lookup from
+    # the previous loader. Its saved logical name and out-size are still live.
+    probes = (0x1022c0, 0x1022d0, 0x1022dc, 0x102334, 0x10233c, 0x10234c,
+              0x102358, 0x102398, 0x1023a4, 0x1023e4, 0x1023f0, 0x102400,
+              0x102410, 0x102488, 0x102490, 0x1024a0)
+    body += ''.join(f'L_{pc:08X}:\n' for pc in probes)
+    body += """    {
+        const auto source = ps2::at1_archive_io::resolve(ps2::at1_archive_io::packed_members, c.r[17].w[0]);
+        set32(c.r[4], source.root_name);
+        c.r[5].d[0] = c.r[18].d[0];
+        set32(c.r[6], 0u);
+        set32(c.r[16], source.member_row);
+        const auto resume = source.member_row ? (source.compressed ? 0x00102388u : 0x001023D4u)
+                                              : (source.compressed ? 0x001024B0u : 0x001024D8u);
+        c.budget -= 10;
+        c.r[31].sd[0] = resume;
+        if (depth >= kMaxDepth) { c.pc = 0x0010257Cu; return; }
+        unit_0000(c, 334u, depth + 1u);
+        if (c.pc != resume) return;
+        switch (resume) {
+        case 0x00102388u: goto L_00102388;
+        case 0x001023D4u: goto L_001023D4;
+        case 0x001024B0u: goto L_001024B0;
+        default: goto L_001024D8;
+        }
+    }
+L_0010243C:
+    if (!ps2::at1_native_resources::session().finish(c))
+        throw std::runtime_error("missing native resource allocator continuation");
+    goto L_001024D8;
+"""
+    body += block(text, 0x102388, 0x102398) + block(text, 0x1023d4, 0x1023e4)
+    body += block(text, 0x1024b0, 0x1024f0)
+    entries = [int(pc, 16) for pc in re.findall(r'^L_([0-9A-F]{8}):', body, re.M)]
+    return replace_bound_span(text, '0000', 0x102298, 0x1024f0, body, *entries)
+
+
 def instrument(folder, output, elf, binding=None, *, runtime=None):
     folder, output = plain_path(folder), plain_path(output)
     if output.exists() or output.is_relative_to(folder) or folder.is_relative_to(output):
@@ -721,32 +777,8 @@ def instrument(folder, output, elf, binding=None, *, runtime=None):
     if binding is not None and binding!=actual:
         raise ValueError('resource source snapshot drift')
     text=files[OWNER].decode('utf-8')
-    original=block(text,LOADER['loader_start'],LOADER['loader_end'])
-    start=f"L_{LOADER['loader_start']:08X}:\n"
-    continuation=f"L_{LOADER['continuation']:08X}:\n"
-    epilogue=f"L_{LOADER['epilogue']:08X}"
-    allocator_unit=Path(OWNER).stem
-    # Retain exact original callee-save frame stores/register moves.
-    prologue=original.split(start,1)[1].split('    c.r[4].d[0] = c.r[29].d[0] + 0ull;\n',1)[0]
-    # The full original bodies remain pinned; only profile-owned call targets
-    # are emitted here. The allocator ABI and restored guest frame are unchanged.
-    begin = (
-        '    {\n'
-        '        const auto native_size = ps2::at1_native_resources::session().prepare(c);\n'
-        '        if (native_size) {\n' + prologue +
-        '            set32(c.r[4], 16u);\n'
-        '            set32(c.r[5], native_size);\n'
-        '            c.budget -= 14;\n'
-        f"            {{ c.r[31].sd[0] = static_cast<std::int32_t>(0x{LOADER['continuation']:08X}u); "
-        f"if (depth < kMaxDepth) {allocator_unit}(c, {LOADER['allocator_entry']}u, depth + 1u); "
-        f"else {{ c.pc = 0x{LOADER['allocator_start']:08X}u; return; }} "
-        f"if (c.pc != 0x{LOADER['continuation']:08X}u) [[unlikely]] return; }}\n"
-        f"            goto L_{LOADER['continuation']:08X};\n"
-        '        }\n'
-        '    }\n'
-    )
-    text=text.replace(start,start+begin,1)
-    text=text.replace(continuation,continuation+'    if (ps2::at1_native_resources::session().finish(c)) { goto '+epilogue+'; }\n',1)
+    allocator_unit = Path(OWNER).stem
+    text = instrument_resource_loader(text)
     # The owned LZR wrapper must never hand a failed allocation to the decoder.
     # Return its existing null result through the original frame epilogue.
     lzr_allocated = 'L_00103A4C:\n'
@@ -827,7 +859,7 @@ def instrument(folder, output, elf, binding=None, *, runtime=None):
         transformed[unit] = battle_admission.instrument(transformed[unit].decode(), unit).encode()
     for unit in event_waits.SPANS:
         transformed[unit] = event_waits.instrument_unit(transformed[unit].decode(), unit).encode()
-    receipt=dict(format='at1-resource-aot-output-v1',input=actual,
+    receipt=dict(format='at1-resource-aot-output-v2',input=actual,
         instrumenter_sha256=sha(Path(__file__).read_bytes()),
         adapter_sources=adapter_sources,
         files={n:sha(b) for n,b in transformed.items()},
