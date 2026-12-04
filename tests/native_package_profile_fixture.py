@@ -171,7 +171,7 @@ def install(test, port, project, put, json_put):
             if mode == 'audio':
                 adapters.update({'upstream/runtime/' + name: port.digest(test.runtime / name)
                                  for name in port._NATIVE_SOURCES.AUDIO_RUNTIME_ADAPTERS})
-            pcs = (set(port.RESOURCE_CURRENT_HOOK_PCS).union(*port.RESOURCE_OPTIONAL_HOOK_PCS.values())
+            pcs = (port.resource_hook_pcs()
                    if mode == 'resource' else port.audio_hook_pcs())
             record.update(format=build.SLICE_FORMATS[mode], adapter_sources=adapters,
                           hooks={pc: 'unit_0000.cpp' for pc in pcs})
