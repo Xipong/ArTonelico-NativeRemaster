@@ -7,6 +7,10 @@
 #include <cassert>
 #include <cstdlib>
 
+#ifdef AT1_CONTROLLER_AOT
+#include "units.hpp"
+#endif
+
 namespace ps2 {
 alignas(16) std::uint8_t g_ram[kRamSize]{}, g_spr[kScratchpadSize]{};
 std::uint8_t slow_ld8(std::uint32_t) { std::abort(); }
@@ -84,4 +88,26 @@ int main() {
     input::omit_controller_module(cpu);
     assert(cpu.pc == caller && ld32(modules + 3 * 4) == UINT32_MAX);
     assert(ld32(modules + 2 * 4) == 17 && ld32(modules + 4 * 4) == 19);
+#ifdef AT1_CONTROLLER_AOT
+    // Enter the transformed retail routines via their emitted address tables.
+    // The controller module must become ready, then close and clear rumble.
+    const auto call=[&](std::uint32_t pc,const std::uint16_t *entries,auto unit) {
+        cpu.pc=pc;
+        const auto entry=entries[(pc & 0x3fffu)/4u];
+        assert(entry);
+        unit(cpu,entry,0);
+        assert(cpu.pc==caller);
+    };
+    for(unsigned i=0;i<4;++i)st32(patterns+20*i,0x1234);
+    call(0x107fd4,gen::entries_0001,gen::unit_0001);
+    for(unsigned i=0;i<4;++i)assert(ld32(patterns+20*i)==UINT32_MAX);
+    assert(input::refresh()!=input::Update::closed);
+    call(0x10808c,gen::entries_0002,gen::unit_0002);
+    assert(input::refresh()==input::Update::closed && device::rumble(0)==0);
+    cpu.r[4].w[0]=3;
+    st32(modules+12,0);
+    call(0x108c30,gen::entries_0002,gen::unit_0002);
+    assert(ld32(modules+12)==UINT32_MAX && ld32(modules+8)==17 && ld32(modules+16)==19);
+#endif
+
 }
