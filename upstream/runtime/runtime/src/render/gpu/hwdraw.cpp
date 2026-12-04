@@ -1869,14 +1869,32 @@ struct OwnedScene final : ::at1::wgpu_scene::VisualScene {
         std::int64_t activation_ns{};
         std::shared_ptr<const WorldResourceEvent> previous;
     };
+    struct WorldLifetime {
+        std::uint64_t epoch{};
+        std::int64_t born_ns{},retired_ns{INT64_MAX};
+        bool explicit_retirement{};
+    };
     struct World {
         std::shared_ptr<const WorldInstance> object;
         std::shared_ptr<const WorldResourceEvent> resources;
-        std::int64_t born_ns{},retired_ns{INT64_MAX};
+        // Membership is an independently published owner channel. Every
+        // composition holding this instance observes its exact death event.
+        std::shared_ptr<WorldLifetime> lifetime;
         World(std::shared_ptr<const WorldInstance> value) :object(std::move(value)) {}
         const WorldInstance *operator->() const {return object.get();}
         const WorldInstance &operator*() const {return *object;}
-        bool visible(std::int64_t time_ns) const {return time_ns>=born_ns && time_ns<retired_ns;}
+        bool visible(std::int64_t time_ns) const {
+            return !lifetime || (time_ns>=lifetime->born_ns && time_ns<lifetime->retired_ns);
+        }
+        void initialize_lifetime() {
+            if(lifetime)return;
+            const auto &source=object->source.object;
+            const auto birth=source.birth_time;
+            const auto time=source.placement_visual ? source.placement_visual->time :
+                source.visual ? source.visual->time : source.source.camera.time;
+            lifetime=std::make_shared<WorldLifetime>(WorldLifetime{
+                birth.epoch ? birth.epoch : time.epoch,birth.time_ns>=0 ? birth.time_ns : 0});
+        }
         const WorldInstance &resource_at(std::int64_t time_ns) const {
             auto event=resources.get();
             while(event && time_ns<event->activation_ns && event->previous)event=event->previous.get();
@@ -5483,8 +5501,27 @@ void scene_world_prepare_batch(std::span<const scene_source::WorldMeshResource> 
     }
 }
 
-void scene_world_retire_range(std::uint32_t begin,std::uint32_t bytes) {
+void scene_world_retire_range(std::uint32_t begin,std::uint32_t bytes,scene_source::VisualTime retired) {
     const auto end=std::uint64_t(begin)+bytes;
+    if(retired.epoch && retired.time_ns>=0) {
+        const auto retire=[&](live::OwnedScene::World &world) {
+            const auto &source=world.object->source.object;
+            const auto resource=std::uint32_t(source.resource),instance=std::uint32_t(source.instance);
+            if(!((resource>=begin && std::uint64_t(resource)<end) ||
+                 (instance>=begin && std::uint64_t(instance)<end)))return;
+            world.initialize_lifetime();
+            auto &life=*world.lifetime;
+            if(life.epoch && life.epoch!=retired.epoch)return;
+            life.retired_ns=std::min(life.retired_ns,retired.time_ns);
+            life.explicit_retirement=true;
+        };
+        for(auto &[key,entry]:live::LV.visual_roster)retire(entry.world);
+        // A birth and death can both reach the renderer before the next
+        // selected surface publication. Stamp that admission slot as well.
+        for(const auto &scene:live::LV.visual_compositions)
+            for(auto &action:scene->actions)
+                if(auto *world=std::get_if<live::OwnedScene::World>(&action))retire(*world);
+    }
     live::LV.world_resources.erase_if([=](const auto &key) {
         const auto address=std::uint32_t(key.resource);
         return address>=begin && std::uint64_t(address)<end;
@@ -9759,12 +9796,19 @@ void OwnedScene::publish_events(std::int64_t game_ns) {
         const auto &object=world->object->source.object;
         const std::pair key{object.lifetime,object.instance};
         const auto prior=LV.visual_roster.find(key);
-        if(prior==LV.visual_roster.end() || prior->second.world.retired_ns<=game_ns) {
-            world->born_ns=game_ns;
+        const bool new_birth=prior!=LV.visual_roster.end() && object.birth_time.epoch &&
+            object.birth_time.time_ns>=0 &&
+            (object.birth_time.epoch!=prior->second.world.lifetime->epoch ||
+             object.birth_time.time_ns>prior->second.world.lifetime->born_ns);
+        const bool same_lifetime=prior!=LV.visual_roster.end() && !new_birth &&
+            (prior->second.world.lifetime->retired_ns>game_ns ||
+             prior->second.world.lifetime->explicit_retirement);
+        if(!same_lifetime) {
+            world->initialize_lifetime();
             world->resources=std::make_shared<const WorldResourceEvent>(WorldResourceEvent{world->object,game_ns,{}});
         } else {
             const auto &previous=prior->second.world;
-            world->born_ns=previous.born_ns;
+            world->lifetime=previous.lifetime;
             world->resources=previous.resources;
             if(!world->resources || !same_resource(*world->object,*world->resources->value)) {
                 // Copy only the short resource event chain. Each event owns
@@ -9786,8 +9830,9 @@ void OwnedScene::publish_events(std::int64_t game_ns) {
     for(auto at=LV.visual_roster.begin();at!=LV.visual_roster.end();) {
         auto &entry=at->second;
         if(entry.seen!=revision) {
-            if(entry.world.retired_ns==INT64_MAX)entry.world.retired_ns=game_ns;
-            if(entry.world.retired_ns<game_ns-history_ns) {at=LV.visual_roster.erase(at);continue;}
+            auto &life=*entry.world.lifetime;
+            if(life.retired_ns==INT64_MAX)life.retired_ns=game_ns;
+            if(life.retired_ns<game_ns-history_ns) {at=LV.visual_roster.erase(at);continue;}
             retiring.emplace_back(entry.ordinal,entry.world);
         }
         ++at;
