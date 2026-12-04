@@ -35,7 +35,6 @@ Ink ink(unsigned i) {
 
 void run_field(const char *output,std::string_view route,bool sparse,bool varied) {
     need(init(Mode::primary) && g_scale==1 && g_pc_scene,"headless field initialization");
-    hw::scene_motion_capture(true);
     hw::scene_extent(w,h,w,h);
     seed_native_planes(PSMCT24,PSMZ16S,[](unsigned){return initial_raw_z;});
     auto state0=state(0,PSMCT24);
@@ -138,7 +137,7 @@ void run_field(const char *output,std::string_view route,bool sparse,bool varied
     }
     hw::scene_encode(enc,~0u,nullptr);
     need(source.motion && source.motion->native,"retain the ordered field tape");
-    const auto retained=std::move(source.motion->native);
+    const auto retained=source.motion->native;
     constexpr std::size_t bytes=w*h*sizeof(unsigned);
     auto buf=make_buffer(bytes*plane_count,At1HalBufferUsage_CopySrc|At1HalBufferUsage_CopyDst);
     copy_native_planes(enc,buf);
@@ -184,25 +183,27 @@ void run_field(const char *output,std::string_view route,bool sparse,bool varied
     }
     if(!sparse) {
         auto replay=live::make_gen(w,h,w,h);
-        const auto target=::at1::vulkan_scene::HeldSceneTarget::retain({700,w,h},701,replay->color,replay->depth,0xffffffu);
+        const auto target=::at1::vulkan_scene::VisualTarget::retain({700,w,h},701,replay->color,replay->depth,0xffffffu);
         need(bool(target),"retain field replay destination");
         auto preparation=at1HalBeginEncoding(g_device);
-        need(retained->prepare_pair(*retained,preparation),"prepare immutable field replay");
-        need(retained->geometry && !retained->geometry->fields.empty(),"retained field must use the native gather/compute fold");
+        need(retained->prepare_source(preparation),"prepare immutable field replay");
         auto prepared=at1HalEncoderFinish(preparation);
         at1HalSubmit(g_device,1,&prepared);
         at1HalCommandBufferRelease(prepared);at1HalEncoderRelease(preparation);
         for(unsigned quarter=1;quarter<=3;++quarter) {
             auto sample=at1HalBeginEncoding(g_device);
             field_snapshot_copies=field_descriptor_allocations=0;watch_field_sample=true;
-            need(retained->record_sample(*retained,{quarter,4},sample,*target),"record native field sample");
+            need(retained->record_at(std::int64_t(quarter)*4'000'000,sample,*target),"record native field sample");
             watch_field_sample=false;
             need(!field_snapshot_copies,"retained field copied live color or depth into a snapshot");
             if(quarter>1)need(!field_descriptor_allocations,"retained field sample reallocated descriptors for the same resource tuple");
             const auto buffer=make_buffer(sizeof actual,At1HalBufferUsage_CopySrc|At1HalBufferUsage_CopyDst);
-            const std::array textures{target->color(),live::LV.replay_scratch.planes->depth_owner->integer,target->depth()};
+            auto &depth=*live::LV.replay_scratch.planes->depth_owner;
+            depth.ensure_integer(sample,w,h,target->views().depth);
+            const std::array textures{target->color(),depth.integer,target->depth()};
             for(unsigned plane=0;plane<textures.size();++plane) {
                 auto src=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;src.texture=textures[plane];
+                if(plane==2)src.aspect=At1HalTextureAspect_DepthOnly;
                 auto dst=AT1_HAL_TEXEL_COPY_BUFFER_INFO_INIT;dst.buffer=buffer;
                 dst.layout.offset=plane*bytes;dst.layout.bytesPerRow=w*4;dst.layout.rowsPerImage=h;
                 const At1HalExtent3D extent{w,h,1};at1HalEncoderCopyTextureToBuffer(sample,&src,&dst,&extent);
@@ -215,7 +216,7 @@ void run_field(const char *output,std::string_view route,bool sparse,bool varied
             at1HalBufferRelease(buffer);
             need(sampled==actual,"retained field changed exact RGBA8/R32Uint/Depth32Float");
         }
-        std::cout<<"PASS retained field: three sampled phases share the native compute fold with no snapshot copies or repeated descriptor allocation.\n";
+        std::cout<<"PASS retained field: three visual timestamps match the original color/depth without snapshot copies or repeated descriptor allocation.\n";
     }
     std::ofstream file(output,std::ios::binary);
     file.write(reinterpret_cast<const char *>(actual.data()),sizeof actual); file.close();
