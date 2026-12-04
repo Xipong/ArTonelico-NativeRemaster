@@ -16,4 +16,10 @@ int main(){
  p.wheel(100,100,100,-1);assert(!p.take(103,11,c,true));
  p.publish({desktop_input::SurfaceKind::menu,12,103,true,true,true});
  assert(!p.take(103,12,c));
+ assert(p.wheel(103,100,100,4).owned);
+ for(int i=0;i<4;++i)assert(p.take(103,12,c,true)&&c.action==desktop_input::PointerAction::increment);
+ assert(!p.take(103,12,c,true));
+ assert(p.wheel(103,100,100,-3).owned);
+ for(int i=0;i<3;++i)assert(p.take(103,12,c,true)&&c.action==desktop_input::PointerAction::decrement);
+ assert(!p.take(103,12,c,true));
 }

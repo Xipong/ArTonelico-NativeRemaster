@@ -74,13 +74,19 @@ struct Card {
     std::vector<std::uint8_t> data;
     std::size_t address = 0;
     std::uint8_t term = 0x55;
-    // The emulation thread changes the card; the window thread (window closed) or a console handler (Ctrl+C) may write the file
-    // while that goes on, so a card command and a file write exclude each other.
+    // Guard the live image and its revision. Filesystem work never holds
+    // this lock; the single writer owns an immutable snapshot instead.
     std::mutex lock;
+    std::uint64_t revision{};
     std::atomic<bool> dirty{false};
     std::atomic<std::uint32_t> quiet{0};  // frames since the last change; the file is written after 50
     std::uint64_t reads = 0, writes = 0, erases = 0, reported = 0;  // pages read, pages written, blocks erased (one line at the end of the run)
     std::uint64_t file_reads = 0, file_changes = 0, file_reported = 0;
+    std::mutex writer_lock;
+    std::uint64_t writer_revision{};
+    std::atomic<unsigned> saved_notices{};
+    CardWriteReceipt writer;
+    ~Card() { if(writer.valid())writer.wait(); }
 };
 
 std::uint32_t g_send3[16];
@@ -750,6 +756,7 @@ void memory_card(std::size_t at, std::uint32_t out_size) {
     case 0x42: {
         const std::size_t len = in.size() > 2 ? in[2] : 0;
         for (std::size_t i = 0; i < len && 3 + i < in.size() && c.address < kCardBytes; ++i) c.data[c.address++] = in[3 + i];
+        ++c.revision;
         c.dirty = true;
         c.quiet = 0;
         // the answer is 2B, the terminator, the filler, and the terminator again as the last byte (ps2tek; mcman only looks at the last)
@@ -777,6 +784,7 @@ void memory_card(std::size_t at, std::uint32_t out_size) {
         ++c.erases;
         const std::size_t block = c.address / (static_cast<std::size_t>(kPageBytes) * kBlockPages) * kPageBytes * kBlockPages;
         std::fill_n(c.data.begin() + static_cast<std::ptrdiff_t>(block), std::min<std::size_t>(kPageBytes * kBlockPages, kCardBytes - block), 0xFF);
+        ++c.revision;
         c.dirty = true;
         c.quiet = 0;
         ack(2);
@@ -864,8 +872,8 @@ namespace {
 // run ends while the game is in the middle of a save, or something went wrong) is still written, since it is what the game has,
 // but only after the file it replaces was copied, whatever the time since the last copy: so a whole card is never replaced by a
 // broken one without a copy, and the next run finds the file damaged and goes back to that copy.
-bool write_card_file(Card &c, bool hurry) {
-    const std::string problem = card_problem(c.data.data(), c.data.size());
+bool write_card_file(Card &c,std::span<const std::uint8_t> image,bool hurry) {
+    const std::string problem = card_problem(image.data(),image.size());
     static bool said = false;
     if (!problem.empty() && !said) std::fprintf(stderr, "[mc] warning: the card the game has now fails the check (%s); the card file is copied before it is replaced\n", problem.c_str());
     said = said || !problem.empty();
@@ -874,50 +882,136 @@ bool write_card_file(Card &c, bool hurry) {
         const bool preserved = back_up(c, must_preserve);
         if (must_preserve && !preserved) return false;
     }
-    return os::replace_file(c.file, c.data.data(), c.data.size());
+    return os::replace_file(c.file,image.data(),image.size());
 }
 
-// Writes the card file if the game changed the card since the last write. In a hurry (Ctrl+C, the console or terminal closing)
-// the card lock is waited for only a moment; a card command that still holds it is in the middle of changing a page, so then
-// the file is not written at all and keeps the last whole card.
-void write_card(bool hurry) {
-    Card &c = g_card;
-    if (!c.present || !c.dirty || c.file.empty()) return;
-    std::unique_lock<std::mutex> hold(c.lock, std::defer_lock);
-    if (!hurry) hold.lock();
-    else
-        for (int i = 0; i < 100 && !hold.try_lock(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(5));
-    if (!hold.owns_lock()) {
-        std::fprintf(stderr, "[mc] the card is busy, so %s is not written now; it keeps the card written last\n", c.file.c_str());
-        return;
+// The only disk writer. New mutations can proceed while this revision is
+// checked, backed up and atomically published. Never mark later changes clean.
+bool publish_card(Card &c,std::vector<std::uint8_t> image,std::uint64_t revision,bool hurry) noexcept {
+    bool saved=false;
+    try {
+        saved=write_card_file(c,image,hurry);
+    } catch(const std::exception &error) {
+        std::fprintf(stderr,"[mc] card write failed: %s\n",error.what());
+    } catch(...) {
+        std::fprintf(stderr,"[mc] card write failed\n");
     }
-    if (!c.dirty.exchange(false)) return;  // another thread wrote it in the meantime
-    c.quiet = 0;
-    if (!write_card_file(c, hurry)) {
-        static bool complained = false;
-        if (!complained) std::fprintf(stderr, "[mc] cannot write %s (the card stays in memory and is tried again)\n", c.file.c_str());
-        complained = true;
-        c.dirty = true;
-        return;
+    {
+        std::lock_guard hold(c.lock);
+        if(saved && c.revision==revision)c.dirty=false;
+        if(!saved)c.quiet=0;
     }
-    std::fprintf(stderr, "[mc] card file written: %s\n", c.file.c_str());
-    if (g_options.on_memcard_saved) g_options.on_memcard_saved();
+    if(saved) {
+        std::fprintf(stderr,"[mc] card file written: %s\n",c.file.c_str());
+        ++c.saved_notices;
+    } else {
+        static bool complained=false;
+        if(!complained)std::fprintf(stderr,"[mc] cannot write %s (the card stays in memory and is tried again)\n",c.file.c_str());
+        complained=true;
+    }
+    return saved;
+}
+
+bool acquire_card_lock(std::unique_lock<std::mutex> &lock,bool wait,bool hurry) {
+    if(!wait)return lock.try_lock();
+    if(!hurry) {lock.lock();return true;}
+    for(unsigned n=0;n<100;++n) {
+        if(lock.try_lock())return true;
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    return false;
+}
+
+bool write_ready(const CardWriteReceipt &write,bool wait,bool hurry) {
+    if(!wait)return write.wait_for(std::chrono::seconds(0))==std::future_status::ready;
+    if(hurry)return write.wait_for(std::chrono::milliseconds(500))==std::future_status::ready;
+    write.wait();return true;
+}
+
+CardPersistence persist_card(CardWriteReceipt &receipt,bool wait,bool hurry=false) {
+    auto &c=g_card;
+    for(;;) {
+        if(receipt.valid()) {
+            if(!write_ready(receipt,wait,hurry))return CardPersistence::pending;
+            return receipt.get()?CardPersistence::saved:CardPersistence::failed;
+        }
+        CardWriteReceipt earlier;
+        {
+            std::unique_lock serial(c.writer_lock,std::defer_lock);
+            if(!acquire_card_lock(serial,wait,hurry))return CardPersistence::pending;
+            std::unique_lock hold(c.lock,std::defer_lock);
+            if(!acquire_card_lock(hold,wait,hurry))return CardPersistence::pending;
+            if(!c.present || c.file.empty())return CardPersistence::failed;
+            if(c.writer.valid() && !write_ready(c.writer,false,false)) {
+                if(c.writer_revision==c.revision)receipt=c.writer;
+                else earlier=c.writer;
+            } else if(!c.dirty) {
+                return CardPersistence::saved;
+            } else {
+                // Capture only under the image lock; no ECC, backup or
+                // filesystem operations run in the EE/VBlank owner.
+                try {
+                    auto image=c.data;
+                    const auto revision=c.revision;
+                    c.writer_revision=revision;
+                    c.writer=std::async(std::launch::async,[&c,image=std::move(image),revision,hurry]() mutable {
+                        return publish_card(c,std::move(image),revision,hurry);
+                    }).share();
+                    receipt=c.writer;
+                    c.quiet=0;
+                } catch(...) {
+                    c.quiet=0;
+                    std::fprintf(stderr,"[mc] unable to queue card write\n");
+                    return CardPersistence::failed;
+                }
+            }
+        }
+        // Never start a second publication over an older in-flight image.
+        // Wait only on an explicit blocking request or final shutdown.
+        if(earlier.valid() && !write_ready(earlier,wait,hurry))return CardPersistence::pending;
+    }
+}
+
+// Notify on the caller's thread, not from filesystem work.
+void deliver_card_notices() {
+    const auto saved=g_card.saved_notices.exchange(0);
+    if(g_options.on_memcard_saved)for(unsigned i=0;i<saved;++i)g_options.on_memcard_saved();
 }
 
 }
 
-// every frame: the file is written 50 frames after the card was last changed (a game writes it in many small steps)
+CardPersistence poll_card_persistence(CardWriteReceipt &receipt,bool wait) {
+    const auto status=persist_card(receipt,wait);
+    deliver_card_notices();
+    return status;
+}
+
+// Low-level card packets retain the quiet-frame policy. VBlank only queues
+// the image and never waits on the filesystem.
 void flush_cards() {
-    Card &c = g_card;
-    if (!c.dirty || c.quiet.fetch_add(1) + 1 < 50) return;
-    write_card(false);
+    deliver_card_notices();
+    Card &c=g_card;
+    if(!c.dirty || c.quiet.fetch_add(1)+1<50)return;
+    CardWriteReceipt receipt;
+    (void)persist_card(receipt,false);
 }
 
-// the end of the run (the window was closed, the frame limit was reached, the game stopped, Ctrl+C): the card file is written now
-// if the card changed after the last write
+// Normal shutdown joins the current publication and persists later changes.
+// A console close retains the original bounded lock-wait behavior.
 void flush_cards_now(bool hurry) {
-    write_card(hurry);
     Card &c = g_card;
+    // Even if the worker has just cleared dirty, join its completion before
+    // delivering the final notice or releasing the mounted card.
+    if(c.present) do {
+        CardWriteReceipt receipt;
+        const auto status=persist_card(receipt,true,hurry);
+        if(status!=CardPersistence::saved) {
+            if(status==CardPersistence::pending)
+                std::fprintf(stderr,"[mc] card writer is busy; keeping the last whole card\n");
+            break;
+        }
+    } while(c.dirty);
+    deliver_card_notices();
     const std::uint64_t used = c.reads + c.writes + c.erases;
     if (!hurry && used != c.reported) {  // what the game did with the card, so a log tells at a glance whether it ever saved
         c.reported = used;
@@ -984,6 +1078,7 @@ card::Timestamp card_timestamp() {
 void card_changed(card::Status status) {
     if (status != card::Status::ok) return;
     ++g_card.file_changes;
+    ++g_card.revision;
     g_card.quiet = 0;
     g_card.dirty = true;
 }

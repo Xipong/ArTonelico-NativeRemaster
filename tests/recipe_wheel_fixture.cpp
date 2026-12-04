@@ -120,7 +120,7 @@ int main(int argc,char**argv){try{
  transport.publish_environment({true,true,false,10});packet_mode=false;
  birth_recipe();present_recipe();
  auto burst_calls=dispatch_count;
- wheel_recipe(-1,40,140);wheel_recipe(-1,40,140);wheel_recipe(-1,40,140);
+ wheel_recipe(-2,40,140);wheel_recipe(-1,40,140);
  run_mapping();
  check(dispatch_count==burst_calls+1&&ld16(G+1088)==3&&ld16(F+28810)==104,"wheel burst over row gap lost detents");
  birth_recipe();present_recipe();
