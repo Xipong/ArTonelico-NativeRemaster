@@ -18,9 +18,7 @@ extern "C" void __wrap_at1HalEncoderCopyTextureToTexture(At1HalEncoder encoder,c
 }
 extern "C" At1HalDescriptorSet __real_at1HalDeviceCreateDescriptorSet(At1HalDevice,const At1HalDescriptorSetDescriptor *);
 extern "C" At1HalDescriptorSet __wrap_at1HalDeviceCreateDescriptorSet(At1HalDevice device,const At1HalDescriptorSetDescriptor *descriptor) {
-    const auto &programs=ps2::renderer::gpu::hw::g_gpu;
-    if(watch_field_sample && (descriptor->layout==programs.field_layout ||
-       descriptor->layout==programs.field_read_layout))++field_descriptor_allocations;
+    if(watch_field_sample)++field_descriptor_allocations;
     return __real_at1HalDeviceCreateDescriptorSet(device,descriptor);
 }
 
@@ -200,7 +198,7 @@ void run_field(const char *output,std::string_view route,bool sparse,bool varied
             need(retained->record_sample(*retained,{quarter,4},sample,*target),"record native field sample");
             watch_field_sample=false;
             need(!field_snapshot_copies,"retained field copied live color or depth into a snapshot");
-            if(quarter>1)need(!field_descriptor_allocations,"retained field reallocated immutable field descriptors");
+            if(quarter>1)need(!field_descriptor_allocations,"retained field sample reallocated descriptors for the same resource tuple");
             const auto buffer=make_buffer(sizeof actual,At1HalBufferUsage_CopySrc|At1HalBufferUsage_CopyDst);
             const std::array textures{target->color(),live::LV.replay_scratch.planes->depth_owner->integer,target->depth()};
             for(unsigned plane=0;plane<textures.size();++plane) {
@@ -217,7 +215,7 @@ void run_field(const char *output,std::string_view route,bool sparse,bool varied
             at1HalBufferRelease(buffer);
             need(sampled==actual,"retained field changed exact RGBA8/R32Uint/Depth32Float");
         }
-        std::cout<<"PASS retained field: three sampled phases share the native compute fold with no snapshot copies or repeated field descriptor allocation.\n";
+        std::cout<<"PASS retained field: three sampled phases share the native compute fold with no snapshot copies or repeated descriptor allocation.\n";
     }
     std::ofstream file(output,std::ios::binary);
     file.write(reinterpret_cast<const char *>(actual.data()),sizeof actual); file.close();
