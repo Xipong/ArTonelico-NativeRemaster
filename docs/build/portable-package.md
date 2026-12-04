@@ -83,7 +83,6 @@ python3 tools/package_port.py --player \
 | `--ru-battle-text FILE` | Боевые подписи; нужны каталог заголовков и оба RU пакета |
 | `--texture-localization DIR` | Перечисленные в manifest локализованные DDS |
 | `--native-resources DIR` | Подготовленный пакет `fonts.at1res` |
-| `--native-resources-layout blob\|directory` | Физическое хранение одного resource contract |
 
 Языковой контент передаётся явными входами. Пользовательские художественные DDS хранятся отдельно, путь к паку можно указать в INI. Полнота и пригодность перевода не подтверждаются одной проверкой ZIP.
 
