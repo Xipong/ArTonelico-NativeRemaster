@@ -38,6 +38,8 @@ void model_call(Cpu&, unsigned);
 void attachment_call(Cpu&, unsigned);
 void rebuild_call(Cpu&, unsigned);
 namespace kernel { int current_thread() { return 1; } }
+std::uint64_t visual_cycles{};
+std::uint64_t now() { return visual_cycles; }
 unsigned draws{}, auxiliary{}, materials{};
 std::array<unsigned, 8> draw_order{};
 bool native_projector=false;
@@ -981,6 +983,58 @@ void check_keyed_animation() {
         ld32(frames_state+32)==30,"Anime seeks before sampling and increments afterwards");
 }
 
+void check_visual_animation_owner() {
+    using hip_pose::store;
+    using scene_source::Vector;
+    using scene_source::Matrix;
+    at1_geometry::world_resources.clear();
+    store(pose_state,pose_joints);store(pose_state+4,pose_clips);
+    store(pose_state+8,0u);store(pose_state+12,0u);
+    store(pose_joints+8,0u);store(pose_joints+12,1u);store(pose_clips+12,1u);
+    store(pose_joints+16,Vector{0,0,0,1});store(pose_joints+32,Vector{});
+    store(pose_joints+48,Vector{1,1,1,0});store(pose_joints+68,~0u);
+    store(frames_state,frames_tracks);store(frames_state+4,pose_joints);
+    store(frames_state+8,frames_modes);store(frames_state+12,frames_times);store(frames_state+16,frames_values);
+    store(frames_tracks+12,1u);store(frames_tracks+16,0u);store(frames_tracks+20,2u);
+    store(frames_tracks+24,0u);store(frames_tracks+28,0u);
+    store(frames_modes,2u);store(frames_times,sample_times);store(frames_values,sample_values+16);
+    store(sample_times,0u);store(sample_times+4,60u);store(sample_values,0x200u);
+    store(sample_values+16,Vector{0,0,0,1});store(sample_values+32,Vector{60,0,0,1});
+    visual_cycles=0;hip_pose::sample_animation(frames_state,0);hip_pose::update_hierarchy(pose_state,0);
+    visual_cycles=kEeClock/60;hip_pose::sample_animation(frames_state,1);hip_pose::update_hierarchy(pose_state,0);
+    const auto transforms=hip_pose::clip_transforms(pose_clips);
+    check(bool(transforms->animation),"hierarchy publishes its authored visual owner");
+    const auto source_local=hip_pose::joint_channels(pose_joints).rows[0].local;
+    const auto source_world=transforms->rows[0].world;
+    constexpr unsigned output=pose_parent+512,inverse=output+64;
+    auto inverse_matrix=hip_pose::identity;inverse_matrix[3][0]=2;
+    store(inverse,inverse_matrix);hip_pose::update_blend_matrix(output,pose_clips,0,inverse);
+    const auto weighted=hip_pose::blend_animation(output);
+    check(weighted.animation==transforms->animation && weighted.joint==0,
+          "weighted palette retains the skeleton author instead of endpoint matrices");
+    auto program=std::make_shared<scene_source::WorldModelState>();
+    program->blend_animation[0]=weighted;
+    scene_source::WorldDraw draw;draw.animation=transforms->animation;draw.program=program;
+    const auto before=std::vector<std::uint8_t>(g_ram,g_ram+kRamSize);
+    const auto sampled=visual_state::evaluate(draw,8'333'333);
+    near_pose(sampled.model[3][0],.5f,"arbitrary render time evaluates the authored joint");
+    check(sampled.visual_normal.has_value() && sampled.visual_blend.has_value(),"visual normal and skin palette are published");
+    near_pose((*sampled.visual_blend)[0][3][0],2.5f,"weighted matrix follows the same visual clock");
+    check(std::equal(before.begin(),before.end(),g_ram) &&
+          hip_pose::joint_channels(pose_joints).rows[0].local.translation==source_local.translation &&
+          transforms->rows[0].world==source_world,"render evaluation changed EE animation state");
+    visual_cycles=2*kEeClock/60;hip_pose::sample_animation(frames_state,2);hip_pose::update_hierarchy(pose_state,0);
+    check(transforms->animation!=draw.animation,"new source state replaces only its immutable owner publication");
+    const auto retained=visual_state::evaluate(draw,8'333'333);
+    near_pose(retained.model[3][0],.5f,"new EE tick mutated an already published skeleton");
+    store(output,Matrix{});at1_geometry::world_resource_written(output,sizeof(Matrix));
+    check(!hip_pose::blend_animation(output).animation,"another palette author invalidates stale joint provenance");
+    at1_geometry::world_resources.clear();
+    const auto retired=visual_state::evaluate(draw,8'333'333);
+    near_pose(retired.model[3][0],.5f,"retiring guest resources changed an in-flight native animation");
+    visual_cycles=0;
+}
+
 void check_model_camera_author() {
     using namespace at1_model_collection;
     using scene_source::Matrix;
@@ -1311,6 +1365,7 @@ struct ScrollFixture {
 };
 ScrollFixture uv_model(unsigned base,std::span<const std::uint8_t> asset,
                        std::span<const std::uint8_t> auv,bool enable) {
+    if(base>kRamSize-65536)throw std::runtime_error("UV model fixture exceeds RAM");
     constexpr unsigned shape_offset=0x20ae0;
     constexpr std::array<unsigned,4> section_offsets{0x20b00,0x20d40,0x20f80,0x212c0};
     const auto file=base+1024, group=file+128, chunk=file+256, common=base+8192;
@@ -1588,7 +1643,7 @@ void check_inventory_model(const char *path,bool mixed) {
     // Replace the source geometry in the same model envelope. Both appearance
     // policies must survive an out-of-order strip and a separate triangle.
     unsigned descriptor=0x2e0;
-    for(const auto [topology,count]:{std::pair{4u,5u},std::pair{3u,3u}}) {
+    for(const auto &[topology,count]:{std::pair{4u,5u},std::pair{3u,3u}}) {
         const std::array header{0u,16u*count,0x80001808u|topology,count};
         std::memcpy(asset.data()+descriptor,header.data(),16);
         descriptor+=16;
@@ -1863,6 +1918,7 @@ int main(int argc,char**argv) { try {
     check_appearance_authors();
     check_hierarchy_and_attachment();
     check_keyed_animation();
+    check_visual_animation_owner();
     check_model_camera_author();
     check_scripted_joint_authors();
     check_model_lifetime_authors();
