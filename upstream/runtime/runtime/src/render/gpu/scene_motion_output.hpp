@@ -115,7 +115,7 @@ public:
         std::array<At1HalEncoder,max_chunks> handles{};
         unsigned available=0;
         for (;available<std::min(max_encoders,max_chunks);++available) {
-            const auto encoder=at1HalBeginEncoding(device_,nullptr);
+            const auto encoder=at1HalBeginEncoding(device_);
             if (!encoder) break;
             recording.encoders[available].reset(encoder);
             handles[available]=encoder;

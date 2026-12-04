@@ -81,14 +81,14 @@ std::vector<Color> readback(At1HalDevice device,At1HalDevice queue,const Texture
     auto bd=AT1_HAL_BUFFER_DESCRIPTOR_INIT;
     bd.size=pitch*height; bd.usage=At1HalBufferUsage_CopyDst; bd.memory=At1HalMemory_Readback;
     const auto rb=at1HalDeviceCreateBuffer(device,&bd); assert(rb);
-    const auto enc=at1HalBeginEncoding(device,nullptr); assert(enc);
+    const auto enc=at1HalBeginEncoding(device); assert(enc);
     record(enc);
     auto from=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT; from.texture=target.image;
     auto to=AT1_HAL_TEXEL_COPY_BUFFER_INFO_INIT; to.buffer=rb;
     to.layout.bytesPerRow=pitch; to.layout.rowsPerImage=height;
     const At1HalExtent3D extent{width,height,1};
     at1HalEncoderCopyTextureToBuffer(enc,&from,&to,&extent);
-    const auto cmd=at1HalEncoderFinish(enc,nullptr); assert(cmd);
+    const auto cmd=at1HalEncoderFinish(enc); assert(cmd);
     const auto submission=at1HalSubmit(queue,1,&cmd);
     assert(submission && at1HalDevicePoll(device,true,&submission));
     assert(at1HalBufferInvalidate(rb,0,bd.size));
@@ -223,7 +223,7 @@ void exercise(At1HalDevice device,At1HalDevice queue) {
 
     renderer.reset();
     assert(renderer.init(device,gpu::NearDepth::large));
-    const auto enc=at1HalBeginEncoding(device,nullptr); assert(enc);
+    const auto enc=at1HalBeginEncoding(device); assert(enc);
     assert(!renderer.record(enc,*first));
     at1HalEncoderRelease(enc);
     writes=0; measuring=true;

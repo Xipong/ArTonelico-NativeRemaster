@@ -80,7 +80,7 @@ Pixels read(Context &c,const Target &t,At1HalEncoder encoder) {
     at1HalEncoderCopyTextureToBuffer(encoder,&from,&to,&extent);
     from.texture=t.depth; from.aspect=At1HalTextureAspect_DepthOnly; to.layout.offset=plane;
     at1HalEncoderCopyTextureToBuffer(encoder,&from,&to,&extent);
-    const auto commands=at1HalEncoderFinish(encoder,nullptr); assert(commands);
+    const auto commands=at1HalEncoderFinish(encoder); assert(commands);
     const auto producing=at1HalSubmit(c.queue,1,&commands);
     assert(producing && at1HalDevicePoll(c.device,true,&producing));
     assert(at1HalBufferInvalidate(b,0,d.size));
@@ -135,9 +135,9 @@ Pixels run(Context &c,gpu::EffectRenderer &renderer,const author::Group &g,Pixel
     if (refuse_snapshot) {
         // Establish the scene before admission. A later clear would conceal
         // an accidental target write during failed resource preparation.
-        const auto encoder=at1HalBeginEncoding(c.device,nullptr); assert(encoder);
+        const auto encoder=at1HalBeginEncoding(c.device); assert(encoder);
         initialize(encoder);
-        const auto commands=at1HalEncoderFinish(encoder,nullptr); assert(commands);
+        const auto commands=at1HalEncoderFinish(encoder); assert(commands);
         at1HalSubmit(c.queue,1,&commands);
         at1HalCommandBufferRelease(commands); at1HalEncoderRelease(encoder);
     }
@@ -158,7 +158,7 @@ Pixels run(Context &c,gpu::EffectRenderer &renderer,const author::Group &g,Pixel
         assert(replacement);
     }
     refuse_texture=0;
-    const auto encoder=at1HalBeginEncoding(c.device,nullptr); assert(encoder);
+    const auto encoder=at1HalBeginEncoding(c.device); assert(encoder);
     if (!refuse_snapshot) initialize(encoder);
     if (!ordered.empty()) assert(renderer.record_batch(encoder,ordered));
     auto output=read(c,target,encoder);
@@ -308,7 +308,7 @@ void exercise_held_hse_pose(Context &c) {
         return work;
     };
     const auto record=[&](const gpu::EffectRenderer::Recording &work,bool batch) {
-        const auto encoder=at1HalBeginEncoding(c.device,nullptr);
+        const auto encoder=at1HalBeginEncoding(c.device);
         assert(encoder && clear.encode(encoder,{target.cv,target.dv,At1HalLoadOp_Clear,{.1,.2,.4,1}},nullptr,0,{}));
         const auto *one=&work;
         assert(batch ? renderer.record_batch(encoder,std::span(&one,1)) : renderer.record(encoder,work));

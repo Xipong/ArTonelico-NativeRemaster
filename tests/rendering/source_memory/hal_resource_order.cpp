@@ -67,9 +67,9 @@ struct Context {
         auto d = AT1_HAL_BUFFER_DESCRIPTOR_INIT; d.size = size; d.usage = usage; d.memory = memory;
         auto b = at1HalDeviceCreateBuffer(device, &d); require(b, "create buffer"); return b;
     }
-    At1HalEncoder encoder() { return at1HalBeginEncoding(device, nullptr); }
+    At1HalEncoder encoder() { return at1HalBeginEncoding(device); }
     At1HalCommandBuffer finish(At1HalEncoder encoder) {
-        auto command = at1HalEncoderFinish(encoder, nullptr);
+        auto command = at1HalEncoderFinish(encoder);
         require(command, "finish command encoder"); at1HalEncoderRelease(encoder); return command;
     }
     At1HalSubmissionIndex submit(At1HalCommandBuffer command) {
@@ -321,11 +321,11 @@ static void released_device_recordings(Context &c) {
         bd.usage = At1HalBufferUsage_CopyDst;
         const auto buffer = at1HalDeviceCreateBuffer(device, &bd);
         require(buffer, "early release buffer");
-        const auto encoder = at1HalBeginEncoding(device, nullptr);
+        const auto encoder = at1HalBeginEncoding(device);
         at1HalEncoderClearBuffer(encoder, buffer, 0, bd.size);
         At1HalCommandBuffer command{};
         if (finish) {
-            command = at1HalEncoderFinish(encoder, nullptr);
+            command = at1HalEncoderFinish(encoder);
             require(command, "early release command buffer");
             at1HalEncoderRelease(encoder);
         }

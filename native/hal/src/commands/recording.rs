@@ -250,9 +250,7 @@ pub(super) unsafe fn new_state(device: &Device) -> Result<EncoderState, vk::Resu
 
 #[no_mangle]
 pub unsafe extern "C" fn at1HalBeginEncoding(
-    device: At1HalDevice,
-    _: *const At1HalCommandEncoderDescriptor,
-) -> At1HalEncoder {
+    device: At1HalDevice) -> At1HalEncoder {
     if device.is_null() {
         return ptr::null_mut();
     }
@@ -270,9 +268,7 @@ pub unsafe extern "C" fn at1HalBeginEncoding(
 }
 #[no_mangle]
 pub unsafe extern "C" fn at1HalEncoderFinish(
-    handle: At1HalEncoder,
-    _: *const At1HalCommandBufferDescriptor,
-) -> At1HalCommandBuffer {
+    handle: At1HalEncoder) -> At1HalCommandBuffer {
     if handle.is_null() {
         return ptr::null_mut();
     }

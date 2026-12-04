@@ -126,13 +126,13 @@ void battle_party_pixels() {
         const auto pitch=(width*4+255u)&~255u;
         const auto read=[&](At1HalTexture texture) {
             const auto buffer=gpu::make_buffer(std::uint64_t(pitch)*height,At1HalBufferUsage_CopyDst|At1HalBufferUsage_CopySrc);
-            const auto encoder=at1HalBeginEncoding(g_device,nullptr);
+            const auto encoder=at1HalBeginEncoding(g_device);
             auto from=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;from.texture=texture;
             auto to=AT1_HAL_TEXEL_COPY_BUFFER_INFO_INIT;to.buffer=buffer;to.layout.bytesPerRow=pitch;
             to.layout.rowsPerImage=height;
             const At1HalExtent3D size{width,height,1};
             at1HalEncoderCopyTextureToBuffer(encoder,&from,&to,&size);
-            const auto commands=at1HalEncoderFinish(encoder,nullptr);
+            const auto commands=at1HalEncoderFinish(encoder);
             need(commands && at1HalSubmit(g_device,1,&commands),"copy battle party color");
             at1HalCommandBufferRelease(commands);at1HalEncoderRelease(encoder);
             std::vector<unsigned> pixels(pitch/4*height);
@@ -385,9 +385,9 @@ void qhd_portrait_dialogue_pixels() {
         need(fade ? !painted : painted.shown_at(invocation) && painted.dx == shift,
              "dialogue input receipt belongs to the interactive picture");
         ps2::renderer::gpu::submit();
-        const auto encoder=at1HalBeginEncoding(g_device,nullptr);
+        const auto encoder=at1HalBeginEncoding(g_device);
         copy_scene_color(encoder,buffer,pitch);
-        const auto command=at1HalEncoderFinish(encoder,nullptr);
+        const auto command=at1HalEncoderFinish(encoder);
         need(command && at1HalSubmit(g_device,1,&command),"copy selected portrait color");
         at1HalCommandBufferRelease(command);at1HalEncoderRelease(encoder);
 
@@ -492,12 +492,12 @@ void retained_pointer_geometry_pixels() {
         const auto x=unsigned(at1::camera::project_x(200,640,scale)*width/640);
         const auto y=136u*height/448;
         const auto read=ps2::renderer::gpu::make_buffer(256,At1HalBufferUsage_CopyDst|At1HalBufferUsage_CopySrc);
-        const auto encoder=at1HalBeginEncoding(g_device,nullptr);
+        const auto encoder=at1HalBeginEncoding(g_device);
         auto from=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;from.texture=sealed.color;from.origin={x,y,0};
         auto to=AT1_HAL_TEXEL_COPY_BUFFER_INFO_INIT;to.buffer=read;to.layout.bytesPerRow=256;to.layout.rowsPerImage=1;
         const At1HalExtent3D extent{1,1,1};
         at1HalEncoderCopyTextureToBuffer(encoder,&from,&to,&extent);
-        const auto commands=at1HalEncoderFinish(encoder,nullptr);
+        const auto commands=at1HalEncoderFinish(encoder);
         at1HalEncoderRelease(encoder);at1HalSubmit(g_device,1,&commands);at1HalCommandBufferRelease(commands);
         std::array<unsigned,64> words{};
         need(read_replay_buffer(read,sizeof words,words.data()),"read selected pointer color");

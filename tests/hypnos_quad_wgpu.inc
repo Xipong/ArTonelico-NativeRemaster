@@ -27,7 +27,7 @@ void render_quads(At1HalDevice dev,At1HalDevice queue,std::span<const author::Gr
         auto d=AT1_HAL_BUFFER_DESCRIPTOR_INIT;
         d.size=pitch*H; d.usage=At1HalBufferUsage_CopyDst;d.memory=At1HalMemory_Readback;
         auto rb=at1HalDeviceCreateBuffer(dev,&d); assert(rb);
-        auto enc=at1HalBeginEncoding(dev,nullptr); assert(enc);
+        auto enc=at1HalBeginEncoding(dev); assert(enc);
         auto ca=AT1_HAL_RENDER_PASS_COLOR_ATTACHMENT_INIT;
         ca.view=cview; ca.clearValue={bg[0]/255.,bg[1]/255.,bg[2]/255.,1.};
         ca.loadOp=At1HalLoadOp_Clear; ca.storeOp=At1HalStoreOp_Store;
@@ -42,7 +42,7 @@ void render_quads(At1HalDevice dev,At1HalDevice queue,std::span<const author::Gr
         auto dst=AT1_HAL_TEXEL_COPY_BUFFER_INFO_INIT; dst.buffer=rb; dst.layout.bytesPerRow=pitch;
         const At1HalExtent3D bounds{W,H,1};
         at1HalEncoderCopyTextureToBuffer(enc,&src,&dst,&bounds);
-        const auto cmd=at1HalEncoderFinish(enc,nullptr); assert(cmd);
+        const auto cmd=at1HalEncoderFinish(enc); assert(cmd);
         const auto producing=at1HalSubmit(queue,1,&cmd);
         assert(producing && at1HalDevicePoll(dev,true,&producing));
         assert(at1HalBufferInvalidate(rb,0,d.size));

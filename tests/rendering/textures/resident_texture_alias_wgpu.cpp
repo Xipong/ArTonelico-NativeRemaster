@@ -119,9 +119,9 @@ void resident_material_pixels() {
     post::drain(); // return ownership from the optional CPU submit worker before readback
 
     const auto pixels = make_buffer(sizeof(expected), At1HalBufferUsage_CopyDst | At1HalBufferUsage_CopySrc);
-    const auto encoder = at1HalBeginEncoding(g_device, nullptr);
+    const auto encoder = at1HalBeginEncoding(g_device);
     copy_scene_color(encoder, pixels, width * sizeof(unsigned));
-    const auto commands = at1HalEncoderFinish(encoder, nullptr);
+    const auto commands = at1HalEncoderFinish(encoder);
     need(commands && at1HalSubmit(g_device, 1, &commands), "submit resident material readback");
     at1HalCommandBufferRelease(commands);
     at1HalEncoderRelease(encoder);

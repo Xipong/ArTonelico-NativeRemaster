@@ -26,7 +26,7 @@ void native_source_image_pixels() {
         Pixels result(plane*3);
         const auto output=gpu::make_buffer(result.size()*sizeof(unsigned),
             At1HalBufferUsage_CopyDst|At1HalBufferUsage_CopySrc);
-        const auto encoder=at1HalBeginEncoding(g_device,nullptr);
+        const auto encoder=at1HalBeginEncoding(g_device);
         hw::scene_encode(encoder,~0u,nullptr);
         hw::scene_export_depth(encoder,resource);
         const auto surface=hw::scene_read_surface(resource);
@@ -40,7 +40,7 @@ void native_source_image_pixels() {
             const At1HalExtent3D extent{width,height,1};
             at1HalEncoderCopyTextureToBuffer(encoder,&from,&to,&extent);
         }
-        const auto command=at1HalEncoderFinish(encoder,nullptr);
+        const auto command=at1HalEncoderFinish(encoder);
         need(command && at1HalSubmit(g_device,1,&command),"submit source-only World pixels");
         at1HalCommandBufferRelease(command);at1HalEncoderRelease(encoder);hw::scene_submitted();
         need(read_replay_buffer(output,result.size()*sizeof(unsigned),result.data()),"read source-only World planes");

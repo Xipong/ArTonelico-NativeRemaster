@@ -73,7 +73,7 @@ std::vector<unsigned> seal_depth_read(std::uint64_t resource=fixture_color,bool 
     const auto source=hw::scene_read_surface(resource);need(bool(source),"read native exact depth");
     const auto row=(source.color.width*4+255u)&~255u,bytes=row*source.color.height;
     auto output=make_buffer(bytes,At1HalBufferUsage_CopyDst|At1HalBufferUsage_CopySrc);
-    const auto encoder=at1HalBeginEncoding(g_device,nullptr);
+    const auto encoder=at1HalBeginEncoding(g_device);
     if (!floating) hw::scene_export_depth(encoder,resource);
     auto from=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;
     from.texture=floating ? source.depth : hw::scene_read_surface(resource).integer;
@@ -81,7 +81,7 @@ std::vector<unsigned> seal_depth_read(std::uint64_t resource=fixture_color,bool 
     auto to=AT1_HAL_TEXEL_COPY_BUFFER_INFO_INIT;to.buffer=output;to.layout={0,row,source.color.height};
     const At1HalExtent3D size{source.color.width,source.color.height,1};
     at1HalEncoderCopyTextureToBuffer(encoder,&from,&to,&size);
-    const auto command=at1HalEncoderFinish(encoder,nullptr);
+    const auto command=at1HalEncoderFinish(encoder);
     need(command && at1HalSubmit(g_device,1,&command),"copy native exact depth");
     at1HalCommandBufferRelease(command);at1HalEncoderRelease(encoder);
     std::vector<unsigned> padded(bytes/4),result(std::size_t(size.width)*size.height);
@@ -113,9 +113,9 @@ hw::SceneTexture seal_selected(unsigned frame) {
 }
 void seal_submit() {
     hw::scene_prepare();
-    auto encoder=at1HalBeginEncoding(g_device,nullptr);
+    auto encoder=at1HalBeginEncoding(g_device);
     hw::scene_encode(encoder,UINT32_MAX,nullptr);
-    auto commands=at1HalEncoderFinish(encoder,nullptr);
+    auto commands=at1HalEncoderFinish(encoder);
     at1HalSubmit(g_device,1,&commands);
     at1HalCommandBufferRelease(commands); at1HalEncoderRelease(encoder);
     hw::scene_submitted();
@@ -124,13 +124,13 @@ std::vector<unsigned> seal_read(const hw::SceneTexture &image) {
     const auto row=(image.width*4+255)&~255u;
     const auto bytes=std::uint64_t(row)*image.height;
     auto output=make_buffer(bytes,At1HalBufferUsage_CopyDst|At1HalBufferUsage_CopySrc);
-    auto encoder=at1HalBeginEncoding(g_device,nullptr);
+    auto encoder=at1HalBeginEncoding(g_device);
     auto source=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT; source.texture=image.color;
     auto target=AT1_HAL_TEXEL_COPY_BUFFER_INFO_INIT; target.buffer=output;
     target.layout.bytesPerRow=row; target.layout.rowsPerImage=image.height;
     const At1HalExtent3D size{image.width,image.height,1};
     at1HalEncoderCopyTextureToBuffer(encoder,&source,&target,&size);
-    auto commands=at1HalEncoderFinish(encoder,nullptr);
+    auto commands=at1HalEncoderFinish(encoder);
     at1HalSubmit(g_device,1,&commands);
     at1HalCommandBufferRelease(commands); at1HalEncoderRelease(encoder);
     std::vector<unsigned> result(std::size_t(row/4)*image.height);
@@ -214,11 +214,11 @@ void dense_scene_order() {
         const auto output=seal_selected(210);
         hw::scene_prepare();
         const auto finish=[](At1HalEncoder encoder) {
-            const auto commands=at1HalEncoderFinish(encoder,nullptr);
+            const auto commands=at1HalEncoderFinish(encoder);
             at1HalSubmit(g_device,1,&commands);
             at1HalCommandBufferRelease(commands);at1HalEncoderRelease(encoder);
         };
-        auto encoder=at1HalBeginEncoding(g_device,nullptr);
+        auto encoder=at1HalBeginEncoding(g_device);
         if(multiple_frontiers) {
             hw::scene_encode(encoder,0,nullptr);
             hw::scene_encode(encoder,1,nullptr);
@@ -251,11 +251,11 @@ void cached_texture_pixels() {
     const auto output=seal_selected(211);
     hw::scene_prepare();
     const auto finish=[](At1HalEncoder enc) {
-        const auto cmd=at1HalEncoderFinish(enc,nullptr);
+        const auto cmd=at1HalEncoderFinish(enc);
         at1HalSubmit(g_device,1,&cmd);
         at1HalCommandBufferRelease(cmd);at1HalEncoderRelease(enc);
     };
-    auto enc=at1HalBeginEncoding(g_device,nullptr);
+    auto enc=at1HalBeginEncoding(g_device);
     hw::scene_encode(enc,~0u,nullptr);
     finish(enc);hw::scene_submitted();
     const auto pixels=seal_read(output);

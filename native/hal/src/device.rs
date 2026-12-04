@@ -1142,9 +1142,7 @@ mod tests {
 
     extern "C" {
         fn at1HalBeginEncoding(
-            device: At1HalDevice,
-            desc: *const At1HalCommandEncoderDescriptor,
-        ) -> At1HalEncoder;
+            device: At1HalDevice) -> At1HalEncoder;
         fn at1HalEncoderDispatch(encoder: At1HalEncoder, dispatch: *const At1HalComputeDispatch,
                                  count: usize);
         fn at1HalEncoderBeginRenderPass(
@@ -1176,9 +1174,7 @@ mod tests {
             size: *const At1HalExtent3D,
         );
         fn at1HalEncoderFinish(
-            encoder: At1HalEncoder,
-            desc: *const At1HalCommandBufferDescriptor,
-        ) -> At1HalCommandBuffer;
+            encoder: At1HalEncoder) -> At1HalCommandBuffer;
         fn at1HalEncoderRelease(encoder: At1HalEncoder);
         fn at1HalCommandBufferRelease(command: At1HalCommandBuffer);
         fn at1HalSubmit(
@@ -1239,7 +1235,7 @@ mod tests {
     }
 
     unsafe fn submit_test_encoder(device: At1HalDevice, encoder: At1HalEncoder) {
-        let command = at1HalEncoderFinish(encoder, ptr::null());
+        let command = at1HalEncoderFinish(encoder);
         assert!(!command.is_null());
         let queue = device;
         assert_ne!(at1HalSubmit(queue, 1, &command), 0);
@@ -1287,7 +1283,7 @@ mod tests {
             },
         );
         assert!(!group.is_null());
-        let encoder = at1HalBeginEncoding(device, ptr::null());
+        let encoder = at1HalBeginEncoding(device);
         let mut dispatch = At1HalComputeDispatch { pipeline, workgroups: [1, 1, 1], ..Default::default() };
         dispatch.sets[0].set = group;
         at1HalEncoderDispatch(encoder, &dispatch, 1);
@@ -1460,7 +1456,7 @@ mod tests {
             },
         );
         assert!(!readback.is_null());
-        let encoder = at1HalBeginEncoding(device, ptr::null());
+        let encoder = at1HalBeginEncoding(device);
         let attachment = At1HalRenderPassColorAttachment {
             view,
             loadOp: At1HalLoadOp_Clear,

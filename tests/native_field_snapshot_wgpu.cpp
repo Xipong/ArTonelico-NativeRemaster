@@ -104,13 +104,13 @@ void run_field(const char *output,std::string_view route,bool sparse,bool varied
     }
     hw::scene_prepare();
     ps2::tail_trace::source_frame=1;
-    auto enc=at1HalBeginEncoding(g_device,nullptr);
+    auto enc=at1HalBeginEncoding(g_device);
     hw::scene_encode(enc,1,nullptr);
     hw::scene_encode(enc,~0u,nullptr);
     constexpr std::size_t bytes=w*h*sizeof(unsigned);
     auto buf=make_buffer(bytes*plane_count,At1HalBufferUsage_CopySrc|At1HalBufferUsage_CopyDst);
     copy_native_planes(enc,buf);
-    const auto commands=at1HalEncoderFinish(enc,nullptr);
+    const auto commands=at1HalEncoderFinish(enc);
     at1HalSubmit(g_device,1,&commands); hw::scene_submitted();
     at1HalCommandBufferRelease(commands); at1HalEncoderRelease(enc);
     std::array<unsigned,3*w*h> actual{};

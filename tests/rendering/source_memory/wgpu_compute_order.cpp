@@ -132,7 +132,7 @@ int main(int argc, char **argv) {
     using Clock = std::chrono::steady_clock;
     for (unsigned trial = 0; trial < 120; ++trial) {
         const auto record_start = Clock::now();
-        auto enc = at1HalBeginEncoding(device, nullptr);
+        auto enc = at1HalBeginEncoding(device);
         at1HalEncoderClearBuffer(enc, buffers[0], 0, data_bytes);
         At1HalComputeDispatch dispatch{};
         if (debug) at1HalEncoderInsertDebugMarker(enc,text("native compute sequence"));
@@ -155,7 +155,7 @@ int main(int argc, char **argv) {
         at1HalEncoderCopyBufferToBuffer(enc, buffers[0], 0, readback,
                                            grouped ? data_bytes : 0, data_bytes);
         const auto finish_start = Clock::now();
-        auto cmd = at1HalEncoderFinish(enc, nullptr);
+        auto cmd = at1HalEncoderFinish(enc);
         const auto submit_start = Clock::now();
         const auto submitted = at1HalSubmit(device, 1, &cmd);
         const auto submit_end = Clock::now();

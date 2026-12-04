@@ -17,7 +17,7 @@ bool read_native_surface_pixels(At1HalTexture texture,unsigned width,unsigned he
     if(!g_commands.empty() || hw::scene_pending())submit();
     post::drain();
     g_live_submissions.admit();
-    auto encoder=at1HalBeginEncoding(g_device,nullptr);
+    auto encoder=at1HalBeginEncoding(g_device);
     auto source=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;
     source.texture=texture;source.aspect=aspect;
     auto destination=AT1_HAL_TEXEL_COPY_BUFFER_INFO_INIT;
@@ -25,7 +25,7 @@ bool read_native_surface_pixels(At1HalTexture texture,unsigned width,unsigned he
     destination.layout={0,pitch,height};
     const At1HalExtent3D extent{width,height,1};
     at1HalEncoderCopyTextureToBuffer(encoder,&source,&destination,&extent);
-    auto commands=at1HalEncoderFinish(encoder,nullptr);
+    auto commands=at1HalEncoderFinish(encoder);
     require_live_device();
     const auto producing=g_live_submissions.submit(commands);
     at1HalCommandBufferRelease(commands);at1HalEncoderRelease(encoder);
@@ -64,12 +64,12 @@ bool read_native_surface_pixels(At1HalTexture texture,unsigned width,unsigned he
         // waits for this transfer's exact submission receipt.
         post::drain();
         g_live_submissions.admit();
-        const auto encoder=at1HalBeginEncoding(g_device,nullptr);
+        const auto encoder=at1HalBeginEncoding(g_device);
         if(!encoder)throw std::runtime_error("Cannot begin native capture readback");
         try {
             g_capture_readback.encode(encoder,image.view,image.width,image.height,image.scale,image.x_scale);
         } catch(...) {at1HalEncoderRelease(encoder);throw;}
-        const auto commands=at1HalEncoderFinish(encoder,nullptr);
+        const auto commands=at1HalEncoderFinish(encoder);
         at1HalEncoderRelease(encoder);
         if(!commands)throw std::runtime_error("Cannot finish native capture readback");
         At1HalSubmissionIndex producing{};
@@ -100,11 +100,11 @@ void surface_state(ps2::state::Stream &state) {
         if (!g_commands.empty() || hw::scene_pending()) submit();
         post::drain();
         g_live_submissions.admit();
-        const auto encoder=at1HalBeginEncoding(g_device,nullptr);
+        const auto encoder=at1HalBeginEncoding(g_device);
         if (!encoder) throw std::runtime_error("Cannot begin native surface depth export");
         for (const auto &binding:hw::scene_surface_bindings())
             if (binding.color) hw::scene_export_depth(encoder,binding.color);
-        const auto commands=at1HalEncoderFinish(encoder,nullptr);
+        const auto commands=at1HalEncoderFinish(encoder);
         at1HalEncoderRelease(encoder);
         if (!commands) throw std::runtime_error("Cannot finish native surface depth export");
         require_live_device();

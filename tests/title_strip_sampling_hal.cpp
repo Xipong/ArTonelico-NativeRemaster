@@ -202,7 +202,7 @@ struct Probe {
         const auto depth = gpu.texture({width,height,1}, At1HalTextureFormat_R32Uint, At1HalTextureUsage_RenderAttachment);
         const View color_view(at1HalTextureCreateView(color.get(), nullptr));
         const View depth_view(at1HalTextureCreateView(depth.get(), nullptr));
-        const Owned<At1HalEncoder, at1HalEncoderRelease> encoder(at1HalBeginEncoding(gpu.device.get(), nullptr));
+        const Owned<At1HalEncoder, at1HalEncoderRelease> encoder(at1HalBeginEncoding(gpu.device.get()));
         require(color_view && depth_view && encoder, "scene output views and encoder");
         std::array attachments{AT1_HAL_RENDER_PASS_COLOR_ATTACHMENT_INIT, AT1_HAL_RENDER_PASS_COLOR_ATTACHMENT_INIT};
         attachments[0].view = color_view.get();

@@ -283,10 +283,10 @@ void at1HalTextureRelease(At1HalTexture texture) {
     if (fake::trace_present_completion) fake::present_completion_steps.push_back("release");
 }
 void at1HalQueueWriteBuffer(At1HalDevice, At1HalBuffer, std::uint64_t, const void *, std::size_t) {}
-At1HalEncoder at1HalBeginEncoding(At1HalDevice, const At1HalCommandEncoderDescriptor *) {
+At1HalEncoder at1HalBeginEncoding(At1HalDevice) {
     return reinterpret_cast<At1HalEncoder>(++fake::encoder_id);
 }
-At1HalCommandBuffer at1HalEncoderFinish(At1HalEncoder enc, const At1HalCommandBufferDescriptor *) {
+At1HalCommandBuffer at1HalEncoderFinish(At1HalEncoder enc) {
     auto &gate=fake::native_finish;
     std::unique_lock lock(gate.mutex);
     if (gate.encoder && gate.encoder==enc) {

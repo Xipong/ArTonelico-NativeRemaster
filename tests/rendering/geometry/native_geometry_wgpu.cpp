@@ -46,9 +46,9 @@ void publish_target(const State &s) {
 }
 std::vector<U> exact_depth() {
     wait_idle();
-    const auto encoder=at1HalBeginEncoding(g_device,nullptr);
+    const auto encoder=at1HalBeginEncoding(g_device);
     hw::scene_export_depth(encoder,color_owner);
-    const auto command=at1HalEncoderFinish(encoder,nullptr);
+    const auto command=at1HalEncoderFinish(encoder);
     need(command && at1HalSubmit(g_device,1,&command),"submit explicit native depth export");
     at1HalCommandBufferRelease(command);at1HalEncoderRelease(encoder);
     const auto surface=hw::scene_read_surface(color_owner);

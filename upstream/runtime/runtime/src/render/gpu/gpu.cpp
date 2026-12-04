@@ -2127,7 +2127,7 @@ void submit_retained_picture(At1HalTextureView view,std::uint64_t frame,const Re
     At1HalEncoder enc;
     {
         wt::Scope s(wt::kEncoder);
-        enc = at1HalBeginEncoding(g_device, nullptr);
+        enc = at1HalBeginEncoding(g_device);
     }
     g_encoded_window_receipts=encode_picture(enc,view,picture,post::g_blit,retained_group);
     if (wt::g_on) ++wt::g_submits;
@@ -2154,7 +2154,7 @@ void submit_retained_picture(At1HalTextureView view,std::uint64_t frame,const Re
     {
         const LiveStep step{LiveStep::finish, "retained", picture.frame, 0, g_live_submissions.size};
         wt::Scope s(wt::kFinish);
-        cmd = at1HalEncoderFinish(enc, nullptr);
+        cmd = at1HalEncoderFinish(enc);
     }
     {
         wt::Scope s(wt::kSubmit);
@@ -2301,7 +2301,7 @@ void submit(At1HalTextureView present_view, std::uint64_t present_frame) {
     At1HalEncoder enc;
     {
         wt::Scope s(wt::kEncoder);
-        enc = at1HalBeginEncoding(g_device, nullptr);
+        enc = at1HalBeginEncoding(g_device);
     }
     const auto tail_encode_from = tail_trace::includes(trace_frame) ? tail_trace::Clock::now() : tail_trace::Clock::time_point{};
     if (trace) { trace->async=async; trace->begin=EncodeFrontierTrace::Clock::now(); }
@@ -5370,7 +5370,7 @@ PictureAdmission present_motion(const ScheduledMotionSlot &requested) {
     const auto &last=motion::last_interior;
     const bool use_last=last.binding() && motion_window_aperture(left,last.picture,at1::window_ui::display());
     post::write_picture_uniform(left.blit);
-    const auto enc=at1HalBeginEncoding(g_device,nullptr);
+    const auto enc=at1HalBeginEncoding(g_device);
     WindowReceipts receipts{};
     const bool fresh=encode_motion_picture(enc,view,left,right,motion::left.binding(),interior,middle,
         show_middle ? &receipts : nullptr,use_last ? &last : nullptr);
@@ -5384,7 +5384,7 @@ PictureAdmission present_motion(const ScheduledMotionSlot &requested) {
                 bool(middle && middle->window.visible_hud()));
     }
     motion::output->release_claim(slot);
-    const auto cmd=at1HalEncoderFinish(enc,nullptr);
+    const auto cmd=at1HalEncoderFinish(enc);
     require_live_device();
     const auto index=g_live_submissions.submit(cmd,"motion-blit",pair.after);
     motion::totals.blit_submitted+=fresh && index!=0;

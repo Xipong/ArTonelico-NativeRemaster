@@ -105,12 +105,12 @@ int main() {
     bd.memory = At1HalMemory_Readback;
     auto dst = at1HalDeviceCreateBuffer(g_device, &bd);
     auto submit = [&](unsigned frame, unsigned copies, bool admit_after_encode = false) {
-        auto enc = at1HalBeginEncoding(g_device, nullptr);
+        auto enc = at1HalBeginEncoding(g_device);
         // A fixed transfer burst, repeated identically at each depth, gives
         // the backend a chance to keep multiple submissions outstanding.
         for (unsigned copy=0; copy<copies; ++copy)
             at1HalEncoderCopyBufferToBuffer(enc, src, 0, dst, frame*bytes, bytes);
-        auto cmd = at1HalEncoderFinish(enc, nullptr);
+        auto cmd = at1HalEncoderFinish(enc);
         if (admit_after_encode) g_live_submissions.admit();
         const auto expected = g_live_submissions.last + 1;
         require(g_live_submissions.submit(cmd) == expected, "staging or recording emitted a separate submission");

@@ -157,9 +157,9 @@ inline void del_rpipe(At1HalRenderPipeline p) {
     if (g_memlog && p) drop(S.rpipe, p);
     at1HalRenderPipelineRelease(p);
 }
-inline At1HalEncoder new_encoder(At1HalDevice d, const At1HalCommandEncoderDescriptor *ed) {
+inline At1HalEncoder new_encoder(At1HalDevice d) {
     if (g_memlog) note(S.enc, nullptr, 0);
-    return at1HalBeginEncoding(d, ed);
+    return at1HalBeginEncoding(d);
 }
 inline At1HalRenderPass begin_render(At1HalEncoder e, const At1HalRenderPassDescriptor *rd) {
     if (g_memlog) note(S.rp, nullptr, 0), ++S.sub_passes;
@@ -5371,8 +5371,7 @@ bool scene_world_uv_resolve(std::span<const std::shared_ptr<scene_source::WorldU
     descriptor.usage=At1HalBufferUsage_CopyDst;descriptor.memory=At1HalMemory_Readback;
     const SceneBuffer readback(memlog::new_buffer(LV.ctx.device,&descriptor),memlog::del_buffer);
     if(!readback)return false;
-    auto encoder_descriptor=AT1_HAL_COMMAND_ENCODER_DESCRIPTOR_INIT;
-    const auto encoder=memlog::new_encoder(LV.ctx.device,&encoder_descriptor);
+    const auto encoder=memlog::new_encoder(LV.ctx.device);
     if(!encoder)return false;
     for(std::size_t i=0;i<values.size();++i) {
         const auto value=resolve_world_uv_value(encoder,values[i]);
@@ -5381,8 +5380,7 @@ bool scene_world_uv_resolve(std::span<const std::shared_ptr<scene_source::WorldU
             readback.get(),i*8,8);
     }
     flush_world_parameters();
-    auto command_descriptor=AT1_HAL_COMMAND_BUFFER_DESCRIPTOR_INIT;
-    const auto command=at1HalEncoderFinish(encoder,&command_descriptor);
+    const auto command=at1HalEncoderFinish(encoder);
     at1HalEncoderRelease(encoder);
     if(!command)return false;
     const auto submission=at1HalSubmit(LV.ctx.device,1,&command);

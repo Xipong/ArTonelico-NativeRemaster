@@ -141,7 +141,7 @@ void retained_descriptors() {
     need(bool(output),"retain multi-material motion target");
     const auto sample=[&](::at1::scene_motion::Sample phase) {
         const auto shift=float(camera_shift)*float(phase.offset_ns)/float(phase.span_ns);
-        const auto encoder=at1HalBeginEncoding(g_device,nullptr);
+        const auto encoder=at1HalBeginEncoding(g_device);
         need(left->prepare_pair(*right,encoder),"prepare multi-material camera pair");
         need(left->record_sample(*right,phase,encoder,*output),"sample retained multi-material pair");
         oracle(read(encoder,output->color(),output->depth()),expected,PSMCT32,

@@ -91,7 +91,7 @@ void native_backdrop_no_copies() {
         emit(feedback,{50+128,25,7,7,0.5,0.5,0,0},0,0,3,fixture_color);
         const auto selected=select(4);
         hw::scene_prepare();
-        auto enc=at1HalBeginEncoding(g_device,nullptr);
+        auto enc=at1HalBeginEncoding(g_device);
         const auto begin_copies=seal_texture_copies;
         const auto begin_bytes=seal_texture_copy_bytes;
         count_seal_work=true;
@@ -102,7 +102,7 @@ void native_backdrop_no_copies() {
         out.bytes=seal_texture_copy_bytes-begin_bytes;
         hw::scene_encode(enc,~0u,nullptr);
 
-        const auto commands=at1HalEncoderFinish(enc,nullptr);
+        const auto commands=at1HalEncoderFinish(enc);
         at1HalSubmit(g_device,1,&commands);
         at1HalCommandBufferRelease(commands);
         at1HalEncoderRelease(enc);

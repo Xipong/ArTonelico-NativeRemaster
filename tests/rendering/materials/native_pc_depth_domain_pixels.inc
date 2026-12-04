@@ -57,7 +57,7 @@ public:
             const ::at1::wgpu_scene::HeldSceneTarget &output,::at1::scene_motion::Sample phase) {
         std::array<At1HalEncoder,MotionScene::max_encoder_count> handles{};
         for(auto &handle:handles) {
-            handle=at1HalBeginEncoding(g_device,nullptr);
+            handle=at1HalBeginEncoding(g_device);
             need(handle,"open material sample encoder");
             encoders_.emplace_back(handle,at1HalEncoderRelease);
         }

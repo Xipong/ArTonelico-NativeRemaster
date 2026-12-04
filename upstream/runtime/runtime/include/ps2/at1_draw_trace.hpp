@@ -284,7 +284,7 @@ inline void watch(At1HalEncoder encoder) {
     if (current) [[unlikely]] pending().watch(encoder);
 }
 inline At1HalCommandBuffer finish(At1HalEncoder encoder) {
-    const auto commands=at1HalEncoderFinish(encoder,nullptr);
+    const auto commands=at1HalEncoderFinish(encoder);
     if (tail_trace::range().first) [[unlikely]] pending().finished(encoder,commands);
     return commands;
 }

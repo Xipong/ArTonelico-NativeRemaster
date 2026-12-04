@@ -24,9 +24,9 @@ bool read_replay_buffer(At1HalBuffer source,std::uint64_t bytes,void *out) {
     auto descriptor=AT1_HAL_BUFFER_DESCRIPTOR_INIT;
     descriptor.size=bytes;descriptor.usage=At1HalBufferUsage_CopyDst;descriptor.memory=At1HalMemory_Readback;
     const auto staging=at1HalDeviceCreateBuffer(g_device,&descriptor);if(!staging)return false;
-    const auto encoder=at1HalBeginEncoding(g_device,nullptr);
+    const auto encoder=at1HalBeginEncoding(g_device);
     at1HalEncoderCopyBufferToBuffer(encoder,source,0,staging,0,bytes);
-    const auto command=at1HalEncoderFinish(encoder,nullptr);
+    const auto command=at1HalEncoderFinish(encoder);
     const auto producing=at1HalSubmit(g_device,1,&command);
     at1HalCommandBufferRelease(command);at1HalEncoderRelease(encoder);
     if(producing)at1HalDevicePoll(g_device,true,&producing);
@@ -119,11 +119,11 @@ int cold_states() {
     const auto output=make_buffer(pitch*ph,At1HalBufferUsage_CopySrc|At1HalBufferUsage_CopyDst);
     const auto sealed=hw::scene_seal_texture();need(bool(sealed),"seal native color texture");
     hw::scene_prepare();
-    const auto enc=at1HalBeginEncoding(g_device,nullptr);
+    const auto enc=at1HalBeginEncoding(g_device);
     hw::scene_encode(enc,0,nullptr);
     hw::scene_submitted();
     copy_scene_color(enc,output,pitch);
-    const auto buf=at1HalEncoderFinish(enc,nullptr);
+    const auto buf=at1HalEncoderFinish(enc);
     at1HalSubmit(g_device,1,&buf);
     at1HalCommandBufferRelease(buf); at1HalEncoderRelease(enc);
     std::array<unsigned,pitch*ph/4> pixels{};
@@ -175,7 +175,7 @@ int authored_batch() {
     hw::scene_position(4);
     const auto sealed=hw::scene_seal_texture();need(bool(sealed),"seal native color texture");
     hw::scene_prepare();
-    const auto encoder=at1HalBeginEncoding(g_device,nullptr);
+    const auto encoder=at1HalBeginEncoding(g_device);
 
     hw::scene_encode(encoder,0,nullptr);
 
@@ -187,7 +187,7 @@ int authored_batch() {
 
 
     copy_scene_color(encoder,output,pitch);
-    const auto commands=at1HalEncoderFinish(encoder,nullptr);
+    const auto commands=at1HalEncoderFinish(encoder);
     at1HalSubmit(g_device,1,&commands);
     at1HalCommandBufferRelease(commands);
     at1HalEncoderRelease(encoder);
@@ -271,7 +271,7 @@ int authored_capacity(unsigned limit) {
     hw::scene_position(4);
     const auto sealed=hw::scene_seal_texture();need(bool(sealed),"seal native color texture");
     hw::scene_prepare();
-    const auto encoder=at1HalBeginEncoding(g_device,nullptr);
+    const auto encoder=at1HalBeginEncoding(g_device);
     hw::scene_encode(encoder,0,nullptr);
 
     hw::scene_encode(encoder,1,nullptr);
@@ -293,7 +293,7 @@ int authored_capacity(unsigned limit) {
     hw::scene_encode(encoder,4,nullptr);
     need(!hw::scene_pending() && queue_submits==submits,"scene recording submitted work early");
     copy_scene_color(encoder,output,pitch);
-    const auto commands=at1HalEncoderFinish(encoder,nullptr);
+    const auto commands=at1HalEncoderFinish(encoder);
     const auto producing=at1HalSubmit(g_device,1,&commands);need(producing,"authored capacity submission");
     at1HalCommandBufferRelease(commands); at1HalEncoderRelease(encoder);
     hw::scene_submitted();

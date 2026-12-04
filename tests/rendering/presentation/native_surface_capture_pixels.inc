@@ -13,12 +13,12 @@ void native_surface_capture_pixels() {
     };
     const auto read_sample=[&](At1HalTexture texture,unsigned x,unsigned y,bool depth=false) {
         const auto output=gpu::make_buffer(256,At1HalBufferUsage_CopyDst|At1HalBufferUsage_CopySrc);
-        const auto encoder=at1HalBeginEncoding(g_device,nullptr);
+        const auto encoder=at1HalBeginEncoding(g_device);
         auto from=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;from.texture=texture;from.origin={x,y,0};
         if(depth)from.aspect=At1HalTextureAspect_DepthOnly;
         auto to=AT1_HAL_TEXEL_COPY_BUFFER_INFO_INIT;to.buffer=output;to.layout={0,256,1};
         const At1HalExtent3D extent{1,1,1};at1HalEncoderCopyTextureToBuffer(encoder,&from,&to,&extent);
-        const auto command=at1HalEncoderFinish(encoder,nullptr);
+        const auto command=at1HalEncoderFinish(encoder);
         need(command && at1HalSubmit(g_device,1,&command),"submit held capture color read");
         at1HalCommandBufferRelease(command);at1HalEncoderRelease(encoder);
         unsigned word{};need(read_replay_buffer(output,sizeof word,&word),"read held capture color");
@@ -168,14 +168,14 @@ void native_surface_capture_pixels() {
         auto raw_layout=AT1_HAL_TEXEL_COPY_BUFFER_LAYOUT_INIT;raw_layout.bytesPerRow=width*4;raw_layout.rowsPerImage=height;
         const At1HalExtent3D raw_extent{width,height,1};
         at1HalQueueWriteTexture(g_device,&raw_destination,raw_depth.data(),raw_depth.size()*4,&raw_layout,&raw_extent);
-        const auto depth_encoder=at1HalBeginEncoding(g_device,nullptr);
+        const auto depth_encoder=at1HalBeginEncoding(g_device);
         auto depth_attachment=AT1_HAL_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
         depth_attachment.view=SC.gen->depth_view;depth_attachment.depthLoadOp=At1HalLoadOp_Clear;
         depth_attachment.depthStoreOp=At1HalStoreOp_Store;depth_attachment.depthClearValue=.375f;
         auto depth_descriptor=AT1_HAL_RENDER_PASS_DESCRIPTOR_INIT;depth_descriptor.depthStencilAttachment=&depth_attachment;
         const auto depth_pass=at1HalEncoderBeginRenderPass(depth_encoder,&depth_descriptor);
         at1HalRenderPassEnd(depth_pass);at1HalRenderPassRelease(depth_pass);
-        const auto depth_command=at1HalEncoderFinish(depth_encoder,nullptr);
+        const auto depth_command=at1HalEncoderFinish(depth_encoder);
         need(depth_command && at1HalSubmit(g_device,1,&depth_command),"seed independent native float depth");
         at1HalCommandBufferRelease(depth_command);at1HalEncoderRelease(depth_encoder);
 

@@ -93,7 +93,7 @@ void initialize(unsigned format,unsigned physical_w=width,unsigned physical_h=he
     // Let the surface owner perform its cold initialization before the
     // fixture clears the known background for the measured source recipe.
     hw::scene_prepare();
-    const auto encoder=at1HalBeginEncoding(g_device,nullptr);
+    const auto encoder=at1HalBeginEncoding(g_device);
     hw::scene_encode(encoder,~0u,nullptr);
     submit(encoder);
 }
@@ -146,7 +146,7 @@ std::shared_ptr<const live::WorldInstance> queue(Recipe &recipe) {
 }
 At1HalEncoder encode(bool clear_target=true,unsigned clear_color=background) {
     hw::scene_prepare();
-    auto encoder=at1HalBeginEncoding(g_device,nullptr);
+    auto encoder=at1HalBeginEncoding(g_device);
     if(clear_target)clear(encoder,*SC.gen,clear_color);
     hw::scene_encode(encoder,~0u,nullptr);
     return encoder;
@@ -554,11 +554,11 @@ void draw_sample_telemetry(unsigned frame_id) {
     const auto target=::at1::wgpu_scene::HeldSceneTarget::retain({0x504357,width,height},0x504357,
         staging->color,staging->depth,0xffffffu);
     need(bool(target),"retain telemetry sample target");
-    const auto preparation=at1HalBeginEncoding(g_device,nullptr);
+    const auto preparation=at1HalBeginEncoding(g_device);
     need(left.prepare_pair(right,preparation),"prepare telemetry sample pair");
     submit(preparation);
 
-    const std::array encoders{at1HalBeginEncoding(g_device,nullptr),at1HalBeginEncoding(g_device,nullptr)};
+    const std::array encoders{at1HalBeginEncoding(g_device),at1HalBeginEncoding(g_device)};
     std::vector<IndirectCall> calls;
     capture_indirect_calls=&calls;
     world_raster_draws=0;measure_world=true;
@@ -681,7 +681,7 @@ void pooled_geometry_pixels() {
     const auto target=::at1::wgpu_scene::HeldSceneTarget::retain({picture_layout,width,height},picture_layout,
         staging->color,staging->depth,0xffffffu);
     need(bool(target),"retain World geometry replay target");
-    const auto sample=at1HalBeginEncoding(g_device,nullptr);
+    const auto sample=at1HalBeginEncoding(g_device);
     need(frame->prepare_pair(*frame,sample),"prepare captured World geometry");
     need(frame->record_sample(*frame,{1,2},sample,*target),"sample captured World geometry");
     oracle(read(sample,target->color(),target->depth()),expected,PSMCT24,
@@ -866,13 +866,13 @@ void check_map_feedback_target_changes(Recipe item,const Pixels &original) {
     initialize_fixture_target(item.state);
     submit(encode(false));
     need(SC.gen->depth_owner!=previous_depth,"rebinding a Z resource uses a separate owner");
-    const auto seed=read(at1HalBeginEncoding(g_device,nullptr),SC.gen->color,
+    const auto seed=read(at1HalBeginEncoding(g_device),SC.gen->color,
         SC.gen->depth,width,height,SC.gen->depth_owner->integer);
     const auto new_depth=next_triangle(300);
     need(new_depth.color[at]==blend(seed.color[at]) && new_depth.exact[at]==300 && new_depth.depth[at]==300*depth_unit,
          "feedback uses the replacement integer Z rather than the old plane with depth 500");
 
-    const auto encoder=at1HalBeginEncoding(g_device,nullptr);
+    const auto encoder=at1HalBeginEncoding(g_device);
     const auto previous=read(encoder,held.color,previous_depth->texture,width,height,previous_depth->integer);
     need(previous.color==original.color && previous.exact==current.exact && previous.depth==current.depth,
          "held color and retired depth retain their last written pixels");
@@ -950,7 +950,7 @@ void map_ordered_feedback() {
                 ++item.source.instance;
             }
             hw::scene_prepare();
-            const auto enc=at1HalBeginEncoding(g_device,nullptr);
+            const auto enc=at1HalBeginEncoding(g_device);
             clear(enc,*SC.gen);
             // Model a target whose current integer plane cannot be replaced
             // by a hardware D32 compare in the ordinary effect path.
@@ -1646,7 +1646,7 @@ void texture_motion() {
         staging->color,staging->depth,0xffffffu);
     need(bool(output),"retain PC material motion target");
     const auto sample=[&](::at1::scene_motion::Sample phase) {
-        const auto encoder=at1HalBeginEncoding(g_device,nullptr);
+        const auto encoder=at1HalBeginEncoding(g_device);
         need(frame.prepare_pair(next,encoder),"prepare PC material camera pair");
         need(frame.record_sample(next,phase,encoder,*output),"sample PC material camera pair");
         return read(encoder,output->color(),output->depth());
@@ -1743,7 +1743,7 @@ void texture_motion() {
            PSMCT32,"replacement atlas at the moved endpoint",0,travel);
 
     for(const auto weight:{::at1::scene_motion::Sample{1,2},{3,4}}) {
-        const auto encoder=at1HalBeginEncoding(g_device,nullptr);
+        const auto encoder=at1HalBeginEncoding(g_device);
         need(after.prepare_pair(moved,encoder),"prepare moving atlas pair");
         need(after.record_sample(moved,weight,encoder,*output),"record moving atlas sample");
         const auto pixels=read(encoder,output->color(),output->depth());
@@ -1751,7 +1751,7 @@ void texture_motion() {
                0,travel*float(weight.alpha()));
     }
     const auto verify_source=[&](const SceneTexture &texture,const Pixels &expected) {
-        const auto pixels=read(at1HalBeginEncoding(g_device,nullptr),texture.color,output->depth());
+        const auto pixels=read(at1HalBeginEncoding(g_device),texture.color,output->depth());
         need(pixels.color==expected.color,"new atlas publication changed retained original RGBA");
     };
     verify_source(original_texture,original_pixels);

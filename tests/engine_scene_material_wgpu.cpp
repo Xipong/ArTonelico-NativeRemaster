@@ -101,7 +101,7 @@ void exercise(At1HalDevice device, At1HalDevice queue, NearDepth near, bool pers
             {{target.view,depth.view},seed},
             {{target.view,depth.view,At1HalLoadOp_Load},effect},
         }};
-        const auto encoder=at1HalBeginEncoding(device,nullptr); assert(encoder);
+        const auto encoder=at1HalBeginEncoding(device); assert(encoder);
 #ifdef AT1_COUNT_NATIVE_DRAWS
         native_draws=0;
 #endif
@@ -128,7 +128,7 @@ void exercise(At1HalDevice device, At1HalDevice queue, NearDepth near, bool pers
         dst.layout.bytesPerRow=pitch; dst.layout.rowsPerImage=height;
         const At1HalExtent3D extent{width,height,1};
         at1HalEncoderCopyTextureToBuffer(encoder,&src,&dst,&extent);
-        const auto commands=at1HalEncoderFinish(encoder,nullptr); assert(commands);
+        const auto commands=at1HalEncoderFinish(encoder); assert(commands);
         const auto producing=at1HalSubmit(queue,1,&commands);
         assert(producing && at1HalDevicePoll(device,true,&producing));
         assert(at1HalBufferInvalidate(rb,0,pitch*height));

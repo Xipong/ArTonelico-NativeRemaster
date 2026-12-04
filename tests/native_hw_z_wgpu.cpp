@@ -144,12 +144,12 @@ void run_paired_depth(const char *output,bool paired,bool saturated,bool mesh_on
     need(attachment.generation && attachment.depth,"paired depth target opened");
     if(mesh_only) {
         hw::scene_prepare({});
-        const auto enc=at1HalBeginEncoding(g_device,nullptr);
+        const auto enc=at1HalBeginEncoding(g_device);
         std::array<unsigned,plane_count*w*h> pixels{};
         auto buf=make_buffer(sizeof pixels,At1HalBufferUsage_CopySrc|At1HalBufferUsage_CopyDst);
         hw::scene_encode(enc,~0u,nullptr);
         copy_native_planes(enc,buf,0);
-        const auto commands=at1HalEncoderFinish(enc,nullptr);
+        const auto commands=at1HalEncoderFinish(enc);
         at1HalSubmit(g_device,1,&commands);hw::scene_submitted();
         at1HalCommandBufferRelease(commands);at1HalEncoderRelease(enc);
         need(read_replay_buffer(buf,sizeof pixels,pixels.data()),"cold World source readback");
@@ -202,7 +202,7 @@ void run_paired_depth(const char *output,bool paired,bool saturated,bool mesh_on
 
     hw::scene_prepare({});
     ps2::tail_trace::source_frame=1;
-    const auto enc=at1HalBeginEncoding(g_device,nullptr);
+    const auto enc=at1HalBeginEncoding(g_device);
     constexpr std::size_t bytes=w*h*sizeof(unsigned);
     auto buf=make_buffer(3*bytes*plane_count,At1HalBufferUsage_CopySrc|At1HalBufferUsage_CopyDst);
     hw::scene_encode(enc,2,nullptr);
@@ -211,7 +211,7 @@ void run_paired_depth(const char *output,bool paired,bool saturated,bool mesh_on
     copy_native_planes(enc,buf,bytes*plane_count);
     hw::scene_encode(enc,5,nullptr);
     copy_native_planes(enc,buf,2*bytes*plane_count);
-    const auto commands=at1HalEncoderFinish(enc,nullptr);
+    const auto commands=at1HalEncoderFinish(enc);
     at1HalSubmit(g_device,1,&commands);hw::scene_submitted();
     at1HalCommandBufferRelease(commands);at1HalEncoderRelease(enc);
     std::array<unsigned,3*plane_count*w*h> actual{};
@@ -285,7 +285,7 @@ void run_z(const char *output,bool control,bool z16,bool authored_snapshot) {
         record(sequence[i],i,z16);
     }
     hw::scene_prepare();
-    auto enc=at1HalBeginEncoding(g_device,nullptr);
+    auto enc=at1HalBeginEncoding(g_device);
     constexpr std::size_t bytes=w*h*sizeof(unsigned);
     auto buf=make_buffer(2*bytes*plane_count,At1HalBufferUsage_CopySrc|At1HalBufferUsage_CopyDst);
     const auto snapshot=[&](unsigned checkpoint) {
@@ -296,7 +296,7 @@ void run_z(const char *output,bool control,bool z16,bool authored_snapshot) {
         hw::scene_encode(enc,i,nullptr);
     }
     snapshot(1);
-    auto commands=at1HalEncoderFinish(enc,nullptr);
+    auto commands=at1HalEncoderFinish(enc);
     at1HalSubmit(g_device,1,&commands); hw::scene_submitted();
     at1HalCommandBufferRelease(commands);at1HalEncoderRelease(enc);
     std::array<unsigned,2*3*w*h> actual{};

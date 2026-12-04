@@ -17,7 +17,7 @@ void native_display_resource_pixels() {
     }};
     using Pixels=std::vector<unsigned>;
     const auto finish=[](At1HalEncoder encoder) {
-        const auto command=at1HalEncoderFinish(encoder,nullptr);
+        const auto command=at1HalEncoderFinish(encoder);
         need(command,"finish display surface operations");
         need(at1HalSubmit(g_device,1,&command)!=0,"submit display surface operations");
         at1HalCommandBufferRelease(command);at1HalEncoderRelease(encoder);
@@ -28,7 +28,7 @@ void native_display_resource_pixels() {
         Pixels result(plane*planes);
         const auto buffer=gpu::make_buffer(result.size()*sizeof(unsigned),
             At1HalBufferUsage_CopyDst|At1HalBufferUsage_CopySrc);
-        const auto encoder=at1HalBeginEncoding(g_device,nullptr);
+        const auto encoder=at1HalBeginEncoding(g_device);
         hw::scene_encode(encoder,~0u,nullptr);
         if(resource) {
             hw::scene_export_depth(encoder,resource);

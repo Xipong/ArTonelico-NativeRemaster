@@ -90,14 +90,14 @@ void run_afail(const char *output) {
     need(attachment.generation && attachment.color && attachment.depth, "ordinary seed did not select a native target");
 
     hw::scene_prepare();
-    auto encoder = at1HalBeginEncoding(g_device, nullptr);
+    auto encoder = at1HalBeginEncoding(g_device);
     for (unsigned i = 0; i < stamps.size(); ++i)
         hw::scene_encode(encoder, i, nullptr);
 
     constexpr std::size_t plane_bytes = w * h * sizeof(unsigned);
     const auto buf = make_buffer(plane_bytes * plane_count, At1HalBufferUsage_CopySrc | At1HalBufferUsage_CopyDst);
     copy_native_planes(encoder,buf);
-    const auto commands = at1HalEncoderFinish(encoder, nullptr);
+    const auto commands = at1HalEncoderFinish(encoder);
     at1HalSubmit(g_device, 1, &commands);
     hw::scene_submitted();
     at1HalCommandBufferRelease(commands);

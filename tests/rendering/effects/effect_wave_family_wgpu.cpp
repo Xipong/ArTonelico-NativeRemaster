@@ -103,7 +103,7 @@ class Witness {
         src.texture = target.depth; src.aspect = At1HalTextureAspect_DepthOnly;
         dst.layout.offset = plane;
         at1HalEncoderCopyTextureToBuffer(encoder,&src,&dst,&extent);
-        const auto commands = at1HalEncoderFinish(encoder,nullptr);
+        const auto commands = at1HalEncoderFinish(encoder);
         assert(commands);
         const auto producing=at1HalSubmit(queue,1,&commands);
         assert(producing && at1HalDevicePoll(device,true,&producing));
@@ -149,7 +149,7 @@ class Witness {
                     const Attachment &target,float aperture, bool fail_texture=false, bool fail_vertex=false,
                     bool obstruct=true, bool invalid_order=false) {
         const gpu::EffectTarget destination{target.cv,target.dv,nullptr,target.width,target.height,0xffffffu,aperture};
-        const auto encoder = at1HalBeginEncoding(device,nullptr);
+        const auto encoder = at1HalBeginEncoding(device);
         assert(encoder && clear.encode(encoder,{target.cv,target.dv,At1HalLoadOp_Clear,{17/255.,31/255.,47/255.,1}},nullptr,0,{}));
         if (obstruct) {
             const auto obstruction = renderer.prepare(marker(clip),destination,{});

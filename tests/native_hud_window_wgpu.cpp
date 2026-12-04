@@ -174,7 +174,7 @@ std::uint64_t hud_window_render(std::uint64_t frame,int x,int y,int w,int h,
         auto target=own<at1HalTextureRelease>(at1HalDeviceCreateTexture(g_device,&td));
         fixture::check(bool(target),"offscreen target");
         auto view=own<at1HalTextureViewRelease>(at1HalTextureCreateView(target.get(),nullptr));
-        auto encoder=own<at1HalEncoderRelease>(at1HalBeginEncoding(g_device,nullptr));
+        auto encoder=own<at1HalEncoderRelease>(at1HalBeginEncoding(g_device));
         fixture::check(view && encoder,"offscreen view or encoder");
         auto attachment=AT1_HAL_RENDER_PASS_COLOR_ATTACHMENT_INIT;
         attachment.view=view.get();
@@ -207,7 +207,7 @@ std::uint64_t hud_window_render(std::uint64_t frame,int x,int y,int w,int h,
         dst.layout.bytesPerRow=pitch;
         dst.layout.rowsPerImage=height;
         at1HalEncoderCopyTextureToBuffer(encoder.get(),&src,&dst,&td.size);
-        auto commands=own<at1HalCommandBufferRelease>(at1HalEncoderFinish(encoder.get(),nullptr));
+        auto commands=own<at1HalCommandBufferRelease>(at1HalEncoderFinish(encoder.get()));
         fixture::check(bool(commands),"finish HUD frame");
         auto recorded=commands.get();
         const auto fence=at1HalSubmit(g_device,1,&recorded);

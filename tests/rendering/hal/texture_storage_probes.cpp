@@ -91,7 +91,7 @@ int main(int argc, char **argv) try {
         result_entry.binding = 3;
         result_entry.buffer = storage.get();
         const auto results = group(gpu, output_layout.get(), &result_entry, 1);
-        const Owned<At1HalEncoder, at1HalEncoderRelease> encoder(at1HalBeginEncoding(gpu.device.get(), nullptr));
+        const Owned<At1HalEncoder, at1HalEncoderRelease> encoder(at1HalBeginEncoding(gpu.device.get()));
         require(bool(encoder), "begin texture fixture encoder");
         At1HalComputeDispatch dispatch{};
         dispatch.pipeline=pipeline.get();

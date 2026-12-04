@@ -34,8 +34,6 @@ struct At1HalBufferBindingLayout;
 struct At1HalBufferDescriptor;
 struct At1HalColor;
 struct At1HalColorTargetState;
-struct At1HalCommandBufferDescriptor;
-struct At1HalCommandEncoderDescriptor;
 struct At1HalComputePipelineDescriptor;
 struct At1HalComputeState;
 struct At1HalConstantEntry;
@@ -609,22 +607,6 @@ typedef struct At1HalColor {
     0. AT1_HAL_COMMA \
     0. AT1_HAL_COMMA \
     0. AT1_HAL_COMMA \
-})
-
-typedef struct At1HalCommandBufferDescriptor {
-    At1HalStringView label;
-} At1HalCommandBufferDescriptor;
-
-#define AT1_HAL_COMMAND_BUFFER_DESCRIPTOR_INIT AT1_HAL_MAKE_INIT_STRUCT(At1HalCommandBufferDescriptor, { \
-    AT1_HAL_STRING_VIEW_INIT AT1_HAL_COMMA \
-})
-
-typedef struct At1HalCommandEncoderDescriptor {
-    At1HalStringView label;
-} At1HalCommandEncoderDescriptor;
-
-#define AT1_HAL_COMMAND_ENCODER_DESCRIPTOR_INIT AT1_HAL_MAKE_INIT_STRUCT(At1HalCommandEncoderDescriptor, { \
-    AT1_HAL_STRING_VIEW_INIT AT1_HAL_COMMA \
 })
 
 typedef struct At1HalConstantEntry {
@@ -1387,7 +1369,7 @@ void at1HalEncoderCopyTextureToTexture(At1HalEncoder commandEncoder, At1HalTexel
  * supplies their read stages and image layouts. No submission or wait occurs. */
 void at1HalEncoderPrepareReads(At1HalEncoder encoder, size_t bufferCount, At1HalBuffer const * buffers,
                               size_t viewCount, At1HalTextureView const * views);
-At1HalCommandBuffer at1HalEncoderFinish(At1HalEncoder commandEncoder, At1HalCommandBufferDescriptor const * descriptor);
+At1HalCommandBuffer at1HalEncoderFinish(At1HalEncoder commandEncoder);
 void at1HalEncoderResolveQuerySet(At1HalEncoder commandEncoder, At1HalQuerySet querySet, uint32_t firstQuery, uint32_t queryCount, At1HalBuffer destination, uint64_t destinationOffset);
 void at1HalEncoderWriteTimestamp(At1HalEncoder commandEncoder, At1HalQuerySet querySet, uint32_t queryIndex);
 void at1HalEncoderRelease(At1HalEncoder commandEncoder);
@@ -1397,7 +1379,7 @@ void at1HalComputePipelineRelease(At1HalComputePipeline computePipeline);
 At1HalBindGroup at1HalDeviceCreateBindGroup(At1HalDevice device, At1HalBindGroupDescriptor const * descriptor);
 At1HalBindGroupLayout at1HalDeviceCreateBindGroupLayout(At1HalDevice device, At1HalBindGroupLayoutDescriptor const * descriptor);
 At1HalBuffer at1HalDeviceCreateBuffer(At1HalDevice device, At1HalBufferDescriptor const * descriptor);
-At1HalEncoder at1HalBeginEncoding(At1HalDevice device, At1HalCommandEncoderDescriptor const * descriptor);
+At1HalEncoder at1HalBeginEncoding(At1HalDevice device);
 At1HalComputePipeline at1HalDeviceCreateComputePipeline(At1HalDevice device, At1HalComputePipelineDescriptor const * descriptor);
 At1HalPipelineLayout at1HalDeviceCreatePipelineLayout(At1HalDevice device, At1HalPipelineLayoutDescriptor const * descriptor);
 At1HalQuerySet at1HalDeviceCreateQuerySet(At1HalDevice device, At1HalQuerySetDescriptor const * descriptor);

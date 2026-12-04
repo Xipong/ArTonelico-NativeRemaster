@@ -45,12 +45,12 @@ void benchmark_qhd_motion(At1HalDevice device, At1HalDevice queue, bool gpu_time
     auto check=[&](unsigned slot) {
         constexpr auto bytes=std::uint64_t(W)*H*4;
         auto rb=buffer(device,bytes,At1HalBufferUsage_CopyDst,At1HalMemory_Readback);
-        auto encoder=at1HalBeginEncoding(device,nullptr); assert(encoder);
+        auto encoder=at1HalBeginEncoding(device); assert(encoder);
         auto from=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT; from.texture=target.image;
         auto to=AT1_HAL_TEXEL_COPY_BUFFER_INFO_INIT; to.buffer=rb; to.layout.bytesPerRow=W*4; to.layout.rowsPerImage=H;
         const At1HalExtent3D size{W,H,1};
         at1HalEncoderCopyTextureToBuffer(encoder,&from,&to,&size);
-        auto cmd=at1HalEncoderFinish(encoder,nullptr); assert(cmd); const auto producing=at1HalSubmit(queue,1,&cmd);
+        auto cmd=at1HalEncoderFinish(encoder); assert(cmd); const auto producing=at1HalSubmit(queue,1,&cmd);
         assert(producing && at1HalDevicePoll(device,true,&producing));
         assert(at1HalBufferInvalidate(rb,0,bytes));
         const auto *pixels=static_cast<const Color *>(at1HalBufferHostPointer(rb)); assert(pixels);
@@ -71,12 +71,12 @@ void benchmark_qhd_motion(At1HalDevice device, At1HalDevice queue, bool gpu_time
         at1HalDevicePoll(device,true,nullptr);
         for(unsigned slot=1;slot<=slots;++slot) {
             const auto begin=Clock::now();
-            auto encoder=at1HalBeginEncoding(device,nullptr); assert(encoder);
+            auto encoder=at1HalBeginEncoding(device); assert(encoder);
             const auto index=static_cast<unsigned>(host.size())*2;
             if (queries && rep>=warmup) at1HalEncoderWriteTimestamp(encoder,queries,index);
             assert(playback.record_intermediate(((4+slot)*1'000'000'000ll+239)/240,painter,encoder,layout,pass));
             if (queries && rep>=warmup) at1HalEncoderWriteTimestamp(encoder,queries,index+1);
-            auto cmd=at1HalEncoderFinish(encoder,nullptr); assert(cmd);
+            auto cmd=at1HalEncoderFinish(encoder); assert(cmd);
             const auto fence=at1HalSubmit(queue,1,&cmd);
             const auto submitted=Clock::now();
             at1HalDevicePoll(device,true,&fence);
@@ -92,9 +92,9 @@ void benchmark_qhd_motion(At1HalDevice device, At1HalDevice queue, bool gpu_time
     if (queries) {
         constexpr auto bytes=samples*2*sizeof(std::uint64_t);
         auto rb=buffer(device,bytes,At1HalBufferUsage_CopyDst,At1HalMemory_Readback);
-        auto enc=at1HalBeginEncoding(device,nullptr); assert(enc);
+        auto enc=at1HalBeginEncoding(device); assert(enc);
         at1HalEncoderResolveQuerySet(enc,queries,0,samples*2,rb,0);
-        auto cmd=at1HalEncoderFinish(enc,nullptr); assert(cmd); const auto producing=at1HalSubmit(queue,1,&cmd);
+        auto cmd=at1HalEncoderFinish(enc); assert(cmd); const auto producing=at1HalSubmit(queue,1,&cmd);
         assert(producing && at1HalDevicePoll(device,true,&producing));
         assert(at1HalBufferInvalidate(rb,0,bytes));
         const auto *ts=static_cast<const std::uint64_t*>(at1HalBufferHostPointer(rb)); assert(ts);

@@ -146,7 +146,7 @@ int main(int argc, char **argv) {
             auto ca = AT1_HAL_RENDER_PASS_COLOR_ATTACHMENT_INIT; ca.view = view; ca.loadOp = At1HalLoadOp_Clear; ca.storeOp = At1HalStoreOp_Store;
             ca.clearValue = {0, 0, 0, 1};
             auto rd = AT1_HAL_RENDER_PASS_DESCRIPTOR_INIT; rd.colorAttachmentCount = 1; rd.colorAttachments = &ca;
-            auto encoder = at1HalBeginEncoding(device, nullptr);
+            auto encoder = at1HalBeginEncoding(device);
             auto render = at1HalEncoderBeginRenderPass(encoder, &rd);
             at1HalRenderPassSetPipeline(render, pipeline);
             auto draw = [&](float x, float y, float w, float h, At1HalBindGroup group) {
@@ -159,7 +159,7 @@ int main(int argc, char **argv) {
             at1HalRenderPassEnd(render);
             at1HalRenderPassRelease(render);
             if (capture.armed()) capture.encode(device, encoder, image.texture, frame, blit, limits.maxBufferSize);
-            auto cmd = at1HalEncoderFinish(encoder, nullptr);
+            auto cmd = at1HalEncoderFinish(encoder);
             const auto submission=at1HalSubmit(device, 1, &cmd);
             require(at1HalSurfacePresent(surface) == At1HalStatus_Success, "present");
             if (capture.pending()) capture.complete(device, submission, frame != 43); // explicit rejected-publication control

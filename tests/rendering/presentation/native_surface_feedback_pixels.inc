@@ -38,14 +38,14 @@ void native_surface_feedback_pixels() {
             hw::scene_prepare();
             std::vector<unsigned> result(std::size_t(width)*height);
             const auto buffer=gpu::make_buffer(result.size()*4,At1HalBufferUsage_CopyDst|At1HalBufferUsage_CopySrc);
-            const auto encoder=at1HalBeginEncoding(g_device,nullptr);
+            const auto encoder=at1HalBeginEncoding(g_device);
             hw::scene_encode(encoder,~0u,nullptr);
             auto from=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;from.texture=SC.gen->color;
             auto to=AT1_HAL_TEXEL_COPY_BUFFER_INFO_INIT;to.buffer=buffer;
             to.layout={0,width*4,height};
             const At1HalExtent3D extent{width,height,1};
             at1HalEncoderCopyTextureToBuffer(encoder,&from,&to,&extent);
-            const auto command=at1HalEncoderFinish(encoder,nullptr);
+            const auto command=at1HalEncoderFinish(encoder);
             need(command && at1HalSubmit(g_device,1,&command),"submit native feedback pixels");
             at1HalCommandBufferRelease(command);at1HalEncoderRelease(encoder);hw::scene_submitted();
             need(read_replay_buffer(buffer,result.size()*4,result.data()),"read native feedback pixels");

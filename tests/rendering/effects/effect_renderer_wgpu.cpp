@@ -165,7 +165,7 @@ void read_pixels(At1HalDevice device,At1HalDevice queue,const Texture &color,At1
         dst.layout.offset=plane;
         at1HalEncoderCopyTextureToBuffer(encoder,&src,&dst,&extent);
     }
-    const auto commands=at1HalEncoderFinish(encoder,nullptr); assert(commands);
+    const auto commands=at1HalEncoderFinish(encoder); assert(commands);
     const auto producing=at1HalSubmit(queue,1,&commands);
     assert(producing && at1HalDevicePoll(device,true,&producing));
     assert(at1HalBufferInvalidate(readback,0,desc.size));
@@ -219,7 +219,7 @@ void exercise_image_ordinals(At1HalDevice device,At1HalDevice queue) {
         auto bd=AT1_HAL_BUFFER_DESCRIPTOR_INIT;bd.size=size;bd.usage=At1HalBufferUsage_Vertex;bd.memory=At1HalMemory_Upload;
         const auto vertices=at1HalDeviceCreateBuffer(device,&bd);assert(vertices);
         std::memcpy(at1HalBufferHostPointer(vertices),plan->vertices.data(),size);at1HalBufferFlush(vertices,0,bd.size);
-        const auto encoder=at1HalBeginEncoding(device,nullptr);assert(encoder);
+        const auto encoder=at1HalBeginEncoding(device);assert(encoder);
         assert(plan->record(painter,encoder,vertices));
         read_pixels(device,queue,color,encoder,blue,red);
         at1HalEncoderRelease(encoder);at1HalBufferRelease(vertices);
@@ -252,7 +252,7 @@ void exercise_world_aperture(At1HalDevice device,At1HalDevice queue) {
         // means the physical attachment. Do not widen explicit UI scissors.
         g.passes.emplace_back(author::ImageQuad{0,7,corners,{},
             explicit_clip ? std::optional{author::Scissor{0,0,side-1,side-1}} : std::nullopt});
-        const auto encoder=at1HalBeginEncoding(device,nullptr); assert(encoder);
+        const auto encoder=at1HalBeginEncoding(device); assert(encoder);
         assert(clear.encode(encoder,{color.view,depth.view,At1HalLoadOp_Clear,{0,0,0,1}},nullptr,0,{}));
         assert(renderer.record(encoder,g,{color.view,depth.view,nullptr,side,side,0xffffu,scale},{}));
         read_pixels(device,queue,color,encoder,black,red,nullptr,{},(explicit_clip && scale<1) ? black : red);
@@ -286,14 +286,14 @@ void exercise(At1HalDevice device,At1HalDevice queue) {
     assert(gap);
     const auto after_gap=renderer.prepare(source,target,{});
     assert(after_gap);
-    const auto encoder=at1HalBeginEncoding(device,nullptr); assert(encoder);
+    const auto encoder=at1HalBeginEncoding(device); assert(encoder);
     assert(renderer.record(encoder,*work)); // acquired before reconfirming the owner
     assert(renderer.record(encoder,*gap));
     assert(renderer.record(encoder,*after_gap));
     read_pixels(device,queue,color,encoder);
     at1HalEncoderRelease(encoder);
 
-    const auto fresh=at1HalBeginEncoding(device,nullptr); assert(fresh);
+    const auto fresh=at1HalBeginEncoding(device); assert(fresh);
     assert(renderer.init(device,gpu::NearDepth::small));
     assert(!renderer.record(fresh,*work));
     const auto changed=renderer.prepare(source,target,{});
@@ -341,7 +341,7 @@ void exercise_internal_coverage_snapshot(At1HalDevice device,At1HalDevice queue)
 
     const auto warm=renderer.prepare(source,target,{0,255,255});
     assert(warm); // internal snapshot uses its owning surface binding
-    const auto encoder=at1HalBeginEncoding(device,nullptr); assert(encoder);
+    const auto encoder=at1HalBeginEncoding(device); assert(encoder);
     assert(clear.encode(encoder,{color.view,depth.view,At1HalLoadOp_Clear,{}},nullptr,0,{}));
     assert(renderer.record(encoder,*warm));
     const Pixel expected{0,191,16,255};
@@ -398,7 +398,7 @@ void exercise_typed_material(At1HalDevice device,At1HalDevice queue) {
         const auto retained=renderer.prepare(source,target,{0,255,255});
         observe_vertices=false;
         assert(retained);
-        const auto encoder=at1HalBeginEncoding(device,nullptr); assert(encoder);
+        const auto encoder=at1HalBeginEncoding(device); assert(encoder);
         assert(clear.encode(encoder,{color.view,depth.view,At1HalLoadOp_Clear,{0,0,32/255.,1}},nullptr,0,{}));
         assert(renderer.record(encoder,*work));
         read_pixels(device,queue,color,encoder,left,right);
@@ -447,7 +447,7 @@ void exercise_typed_material(At1HalDevice device,At1HalDevice queue) {
     const gpu::EffectTarget sampled{sampled_color.view,sampled_depth.view,nullptr,side,side,255};
     for(unsigned step=0;step<=4;++step) {
         writes.clear();bindings.clear();observe_vertices=true;
-        const auto encoder=at1HalBeginEncoding(device,nullptr);assert(encoder);
+        const auto encoder=at1HalBeginEncoding(device);assert(encoder);
         assert(clear.encode(encoder,{sampled.color,sampled.depth,At1HalLoadOp_Clear,{0,0,0,1}},nullptr,0,{}));
         assert(renderer.record_sample(encoder,*left,sprite_transition,step/4.,sampled));
 
@@ -483,7 +483,7 @@ void exercise_typed_material(At1HalDevice device,At1HalDevice queue) {
     const auto billboard_transition=renderer.match(*billboard_left,billboard_right.get());
     std::array<Pixel,side*side> expected;
     for(unsigned step=0;step<=4;++step) {
-        const auto encoder=at1HalBeginEncoding(device,nullptr);assert(encoder);
+        const auto encoder=at1HalBeginEncoding(device);assert(encoder);
         assert(clear.encode(encoder,{sampled.color,sampled.depth,At1HalLoadOp_Clear,{0,0,0,1}},nullptr,0,{}));
         assert(renderer.record_sample(encoder,*billboard_left,billboard_transition,step/4.,sampled));
         for(unsigned y=0;y<side;++y)for(unsigned x=0;x<side;++x)
@@ -508,7 +508,7 @@ void exercise_typed_material(At1HalDevice device,At1HalDevice queue) {
     std::set<std::array<Pixel,side*side>> unique;
     for(unsigned step=0;step<=4;++step) {
         writes.clear();bindings.clear();observe_vertices=true;
-        const auto sample_encoder=at1HalBeginEncoding(device,nullptr);assert(sample_encoder);
+        const auto sample_encoder=at1HalBeginEncoding(device);assert(sample_encoder);
         assert(clear.encode(sample_encoder,{sampled.color,sampled.depth,At1HalLoadOp_Clear,{0,0,0,1}},nullptr,0,{}));
         assert(renderer.record_sample(sample_encoder,*wave_left,wave_transition,step/4.,sampled));
         observe_vertices=false;
@@ -571,7 +571,7 @@ void exercise_sprite_publication(At1HalDevice device,At1HalDevice queue) {
         return result;
     };
     const auto begin=[&](gpu::EffectTarget target) {
-        const auto encoder=at1HalBeginEncoding(device,nullptr);assert(encoder);
+        const auto encoder=at1HalBeginEncoding(device);assert(encoder);
         assert(clear.encode(encoder,{target.color,target.depth,At1HalLoadOp_Clear,{0,0,0,1}},nullptr,0,{}));
         return encoder;
     };
@@ -664,7 +664,7 @@ void exercise_sprite_identity(At1HalDevice device,At1HalDevice queue) {
                          unsigned red_first,unsigned green_first,bool moving) {
         assert(renderer.moves_to(left,right)==moving);
         const auto transition=renderer.match(left,&right);
-        const auto encoder=at1HalBeginEncoding(device,nullptr);assert(encoder);
+        const auto encoder=at1HalBeginEncoding(device);assert(encoder);
         assert(clear.encode(encoder,{target.color,target.depth,At1HalLoadOp_Clear,{0,0,0,1}},nullptr,0,{}));
         assert(renderer.record_sample(encoder,left,transition,.5,target));
         std::array<Pixel,side*side> expected;
@@ -712,7 +712,7 @@ void exercise_resident_working_set(At1HalDevice device,At1HalDevice queue) {
     at1HalBufferFlush(vertices,0,bd.size);
     const auto render=[&](const auto &material,Pixel expected) {
         const gpu::Draw draw{material->group(),0,6,gpu::Paint::solid,{}};
-        const auto encoder=at1HalBeginEncoding(device,nullptr);assert(encoder);
+        const auto encoder=at1HalBeginEncoding(device);assert(encoder);
         assert(painter.encode(encoder,{color.view,depth.view,At1HalLoadOp_Clear,{}},vertices,6,std::span(&draw,1)));
         read_pixels(device,queue,color,encoder,expected,expected);
         at1HalEncoderRelease(encoder);
@@ -822,7 +822,7 @@ void exercise_indexed_upload(At1HalDevice device,At1HalDevice queue) {
     source.images[0].linear=true;
     const auto second=renderer.prepare(source,target,{0,127,191}); assert(second);
     const auto render=[&](const auto &work,Pixel left,Pixel right) {
-        const auto encoder=at1HalBeginEncoding(device,nullptr); assert(encoder);
+        const auto encoder=at1HalBeginEncoding(device); assert(encoder);
         assert(painter.encode(encoder,{color.view,depth.view,At1HalLoadOp_Clear,{0,0,0,0}},nullptr,0,{}));
         assert(renderer.record(encoder,*work));
         read_pixels(device,queue,color,encoder,left,right);
@@ -911,7 +911,7 @@ void exercise_sampler_images(At1HalDevice device,At1HalDevice queue) {
         const auto expected=linear ? Pixel{191,0,64,255} : Pixel{255,0,0,255};
         for (const auto material:{sampled[linear]->group(),reference.group()}) {
             const gpu::Draw draw{material,0,6,gpu::Paint::solid,{}};
-            const auto encoder=at1HalBeginEncoding(device,nullptr);assert(encoder);
+            const auto encoder=at1HalBeginEncoding(device);assert(encoder);
             assert(painter.encode(encoder,{color.view,depth.view,At1HalLoadOp_Clear,{}},vertices,6,std::span(&draw,1)));
             read_pixels(device,queue,color,encoder,expected,expected);
             at1HalEncoderRelease(encoder);
@@ -919,7 +919,7 @@ void exercise_sampler_images(At1HalDevice device,At1HalDevice queue) {
         sampled[linear].reset();
     }
     const gpu::Draw revised{revision->group(),0,6,gpu::Paint::solid,{}};
-    const auto encoder=at1HalBeginEncoding(device,nullptr);assert(encoder);
+    const auto encoder=at1HalBeginEncoding(device);assert(encoder);
     assert(painter.encode(encoder,{color.view,depth.view,At1HalLoadOp_Clear,{}},vertices,6,std::span(&revised,1)));
     read_pixels(device,queue,color,encoder,Pixel{0,255,0,255},Pixel{0,255,0,255});
     at1HalEncoderRelease(encoder);
@@ -956,7 +956,7 @@ void exercise_recording_batch(At1HalDevice device,At1HalDevice queue) {
     assert(first && second && third);
     const std::array sequence{first.get(),second.get(),third.get()};
     for (bool batched:{false,true}) {
-        const auto encoder=at1HalBeginEncoding(device,nullptr); assert(encoder);
+        const auto encoder=at1HalBeginEncoding(device); assert(encoder);
         assert(clear.encode(encoder,{color.view,depth.view,At1HalLoadOp_Clear},nullptr,0,{}));
             if (batched) assert(renderer.record_batch(encoder,sequence));
         else for (auto *recording:sequence) assert(renderer.record(encoder,*recording));
@@ -972,7 +972,7 @@ void exercise_recording_batch(At1HalDevice device,At1HalDevice queue) {
     // range need one binding. A different offset on the same page, and
     // reopening a render pass, each require another binding.
     for(bool repeated:{true,false}) {
-        const auto batch_encoder=at1HalBeginEncoding(device,nullptr);assert(batch_encoder);
+        const auto batch_encoder=at1HalBeginEncoding(device);assert(batch_encoder);
         assert(clear.encode(batch_encoder,{color.view,depth.view,At1HalLoadOp_Clear},nullptr,0,{}));
         std::array<const gpu::EffectRenderer::Recording *,8> replicas;
         replicas.fill(second.get());
@@ -998,7 +998,7 @@ void exercise_recording_batch(At1HalDevice device,At1HalDevice queue) {
     assert(main_image && composite && clears);
     const std::array repeated_clear{clears.get(),clears.get()};
     const std::array after_surface{composite.get(),main_image.get()};
-    const auto encoder=at1HalBeginEncoding(device,nullptr); assert(encoder);
+    const auto encoder=at1HalBeginEncoding(device); assert(encoder);
     assert(!renderer.record_batch(encoder,{}));
     std::array<const gpu::EffectRenderer::Recording *,gpu::EffectRenderer::max_recordings+1> over_limit;
     over_limit.fill(first.get());
@@ -1019,7 +1019,7 @@ void exercise_recording_batch(At1HalDevice device,At1HalDevice queue) {
     different.depth=other_depth.view;
     const auto different_view=renderer.prepare(make_draw(side,64,{0,1,0,1},true),different,{});
     assert(different_view);
-    const auto changed=at1HalBeginEncoding(device,nullptr); assert(changed);
+    const auto changed=at1HalBeginEncoding(device); assert(changed);
     assert(clear.encode(changed,{color.view,other_depth.view,At1HalLoadOp_Clear},nullptr,0,{}));
     assert(clear.encode(changed,{color.view,depth.view,At1HalLoadOp_Clear},nullptr,0,{}));
 
@@ -1054,7 +1054,7 @@ void exercise_straight_sampling(At1HalDevice device,At1HalDevice queue) {
     assert(!renderer.prepare(incompatible,target,{}));
     std::get<author::ImageQuad>(incompatible.passes[0]).material={{1,1,1,1},author::Material::Blend::additive};
     assert(!renderer.prepare(incompatible,target,{})); // second raw blend still cannot use its image
-    const auto encoder=at1HalBeginEncoding(device,nullptr); assert(encoder);
+    const auto encoder=at1HalBeginEncoding(device); assert(encoder);
     gpu::Painter clear;
     assert(clear.init(device,gpu::NearDepth::large));
     assert(clear.encode(encoder,{color.view,depth.view,At1HalLoadOp_Clear,{11/255.,13/255.,17/255.,31/255.}},nullptr,0,{}));
@@ -1083,7 +1083,7 @@ void exercise_straight_sampling(At1HalDevice device,At1HalDevice queue) {
     auto invalid=subtractive;
     invalid.images.front().sampling=author::Image::Sampling::premultiplied;
     assert(!renderer.prepare(invalid,target,{}));
-    const auto darken=at1HalBeginEncoding(device,nullptr); assert(darken);
+    const auto darken=at1HalBeginEncoding(device); assert(darken);
     assert(clear.encode(darken,{color.view,depth.view,At1HalLoadOp_Clear,{130/255.,90/255.,30/255.,200/255.}},nullptr,0,{}));
     assert(renderer.record(darken,*subtract));
     read_pixels(device,queue,color,darken,{74,50,0,200},{130,90,30,200});
@@ -1113,7 +1113,7 @@ void exercise_vertex_stream(At1HalDevice device,At1HalDevice queue) {
     for (auto &v:quad.vertices) v.x16+=side*8;
     right.passes={quad};
     const auto begin=[&] {
-        const auto encoder=at1HalBeginEncoding(device,nullptr);
+        const auto encoder=at1HalBeginEncoding(device);
         assert(encoder && clear.encode(encoder,{color.view,depth.view,At1HalLoadOp_Clear},nullptr,0,{}));
         return encoder;
     };

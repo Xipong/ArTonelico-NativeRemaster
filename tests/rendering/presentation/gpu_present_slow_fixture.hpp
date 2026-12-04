@@ -424,7 +424,7 @@ void verify_retained_visibility(const ps2::renderer::gpu::DisplaySource &src) {
         // drawable. Its worker cannot finish while the optional turn runs.
         auto &worker=fake::native_finish;
         auto &job=post::slot();
-        job.enc=at1HalBeginEncoding(g_device,nullptr);
+        job.enc=at1HalBeginEncoding(g_device);
         job.trace_route="fixture-retained-upload";
         job.trace_frame=source;
         {
@@ -468,8 +468,8 @@ void verify_retained_visibility(const ps2::renderer::gpu::DisplaySource &src) {
     fake::queue_empty=false;
     At1HalSubmissionIndex oldest{};
     for (unsigned reserved=1;reserved<LiveSubmissions::limit();++reserved) {
-        const auto encoder=at1HalBeginEncoding(g_device,nullptr);
-        const auto command=at1HalEncoderFinish(encoder,nullptr);
+        const auto encoder=at1HalBeginEncoding(g_device);
+        const auto command=at1HalEncoderFinish(encoder);
         check(command!=nullptr,"fixture native command was not recorded");
         const auto fence=g_live_submissions.submit(command);
         if (!oldest) oldest=fence;

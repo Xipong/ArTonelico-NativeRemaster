@@ -90,14 +90,14 @@ At1HalBuffer buffer(At1HalDevice d, std::size_t bytes, At1HalBufferUsage usage,A
 std::vector<Color> readback(At1HalDevice device, At1HalDevice queue, const Texture &target,
                             const std::function<void(At1HalEncoder)> &record) {
     auto rb=buffer(device,pitch*height,At1HalBufferUsage_CopyDst,At1HalMemory_Readback);
-    auto enc=at1HalBeginEncoding(device,nullptr); assert(enc);
+    auto enc=at1HalBeginEncoding(device); assert(enc);
     record(enc);
     auto src=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT; src.texture=target.image;
     auto dst=AT1_HAL_TEXEL_COPY_BUFFER_INFO_INIT; dst.buffer=rb;
     dst.layout.bytesPerRow=pitch; dst.layout.rowsPerImage=height;
     const At1HalExtent3D extent{width,height,1};
     at1HalEncoderCopyTextureToBuffer(enc,&src,&dst,&extent);
-    auto commands=at1HalEncoderFinish(enc,nullptr); assert(commands);
+    auto commands=at1HalEncoderFinish(enc); assert(commands);
     const auto producing=at1HalSubmit(queue,1,&commands);
     assert(producing && at1HalDevicePoll(device,true,&producing));
     assert(at1HalBufferInvalidate(rb,0,pitch*height));
@@ -604,9 +604,9 @@ void ordered_replay_slots(At1HalDevice device, At1HalDevice queue) {
     const auto wrong_source=gpu::HeldSceneTarget::retain(layout,2,rc.image,rz.image,999,0.5f);
     const auto wrong_scale=gpu::HeldSceneTarget::retain(layout,6,pc.image,pz.image,999,0.5f);
     assert(l && r && out && spare && alias && wrong_source && wrong_scale);
-    const auto encoder=[&] { auto enc=at1HalBeginEncoding(device,nullptr); assert(enc); return enc; };
+    const auto encoder=[&] { auto enc=at1HalBeginEncoding(device); assert(enc); return enc; };
     const auto submit=[&](At1HalEncoder enc) {
-        const auto cmd=at1HalEncoderFinish(enc,nullptr); assert(cmd);
+        const auto cmd=at1HalEncoderFinish(enc); assert(cmd);
         const auto index=at1HalSubmit(queue,1,&cmd); assert(index);
         at1HalCommandBufferRelease(cmd); at1HalEncoderRelease(enc);
         return gpu::MotionFence{1,index};
@@ -835,12 +835,12 @@ void qhd_motion_bank_reuse(At1HalDevice device,At1HalDevice queue) {
         return gpu::MotionFence{1,at1HalSubmit(queue,1,&command)};
     };
     const auto submit=[&](At1HalEncoder enc) {
-        const Output::Commands command{at1HalEncoderFinish(enc,nullptr)};
+        const Output::Commands command{at1HalEncoderFinish(enc)};
         assert(command);
         return enqueue(command.get());
     };
     const auto seal=[&](const Output::Lease &target) {
-        const Output::Encoder enc{at1HalBeginEncoding(device,nullptr)};
+        const Output::Encoder enc{at1HalBeginEncoding(device)};
         const auto views=target->views();
         assert(enc && painter.encode(enc.get(),{views.color,views.depth,At1HalLoadOp_Clear,{0,0,0,1}},
                                      nullptr,0,{}));
@@ -928,7 +928,7 @@ void qhd_motion_bank_reuse(At1HalDevice device,At1HalDevice queue) {
         assert(canceled && canceled.count==1 && canceled.target!=visible);
         live.expire(canceled_slot.expires_ns);
         assert(!live.can_record(slot_for(4))); // visible, unfinished draw, worker pin
-        const Output::Commands unsubmitted{at1HalEncoderFinish(canceled.encoders.front().get(),nullptr)};
+        const Output::Commands unsubmitted{at1HalEncoderFinish(canceled.encoders.front().get())};
         assert(unsubmitted);
     } // finish worker drops the command before relinquishing the bank
     assert(live.can_record(slot_for(4)));
@@ -936,7 +936,7 @@ void qhd_motion_bank_reuse(At1HalDevice device,At1HalDevice queue) {
     // A real fallback reader sees exactly slot 1 after slot 2 changed a
     // different texture. Dropping the visible lease retains the reader's fence.
     const auto pixel=buffer(device,256,At1HalBufferUsage_CopyDst,At1HalMemory_Readback);
-    const Output::Encoder fallback{at1HalBeginEncoding(device,nullptr)};
+    const Output::Encoder fallback{at1HalBeginEncoding(device)};
     auto from=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT; from.texture=visible->color();
     auto to=AT1_HAL_TEXEL_COPY_BUFFER_INFO_INIT; to.buffer=pixel; to.layout.bytesPerRow=256;
     const At1HalExtent3D one{1,1,1};
@@ -1013,7 +1013,7 @@ void authored_motion_slots(At1HalDevice device,At1HalDevice queue) {
     const std::array<const Texture *,3> pixels{&ca,&cb,&cc};
     assert(left && right && banks[0] && banks[1] && banks[2] && shared_depth);
     const auto submit=[&](At1HalEncoder enc) {
-        const auto buffer=at1HalEncoderFinish(enc,nullptr);assert(buffer);
+        const auto buffer=at1HalEncoderFinish(enc);assert(buffer);
         const auto index=at1HalSubmit(queue,1,&buffer);assert(index);
         at1HalCommandBufferRelease(buffer);
         at1HalEncoderRelease(enc);
@@ -1021,7 +1021,7 @@ void authored_motion_slots(At1HalDevice device,At1HalDevice queue) {
     };
     gpu::Painter painter;assert(painter.init(device));
     const auto record_source=[&](const gpu::HeldSceneTarget::Lease &target,author::Group scene) {
-        auto enc=at1HalBeginEncoding(device,nullptr);assert(enc);
+        auto enc=at1HalBeginEncoding(device);assert(enc);
         const auto views=target->views();
         assert(painter.encode(enc,{views.color,views.depth,At1HalLoadOp_Clear,{0,0,1,1}},nullptr,0,{}));
         scene.passes.erase(scene.passes.begin());
@@ -1096,7 +1096,7 @@ void authored_motion_slots(At1HalDevice device,At1HalDevice queue) {
             slot.completed=drawing;
             const auto output=live.claim(slot);
             assert(output && live.eligible(slot) && !live.claim(slot) && live.group(output));
-            const auto consumer=at1HalBeginEncoding(device,nullptr);
+            const auto consumer=at1HalBeginEncoding(device);
             auto from=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT, to=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;
             from.texture=output->color(); to.texture=pixels[i]->image;
             const At1HalExtent3D extent{width,height,1};
@@ -1166,7 +1166,7 @@ void authored_motion_slots(At1HalDevice device,At1HalDevice queue) {
         const auto [deadline,expires,ordinal]=plan[i];
         assert(deadline==t0+offsets[i] && expires==t0+offsets[i+1] && ordinal==i+1);
         gpu::MotionSlot slot{&b,completed,1,t0,deadline,deadline,expires,true,ordinal};
-        const auto enc=at1HalBeginEncoding(device,nullptr);assert(enc);
+        const auto enc=at1HalBeginEncoding(device);assert(enc);
         auto bad=slot; bad.spare=false;
         assert(!motion.try_record(bad,renderer,enc,banks[i]));
         auto pending=slot; pending.completed=a.sealed;
@@ -1200,7 +1200,7 @@ void authored_motion_slots(At1HalDevice device,At1HalDevice queue) {
             gpu::MotionPresenter other(device);
             assert(other.publish(a,renderer,{1,1,t0,layout,ids,gpu::TargetCoverage::complete},l,opacity));
             assert(other.publish(b,renderer,{2,1,t0+span,layout,ids,gpu::TargetCoverage::complete},r,opacity));
-            const auto enc2=at1HalBeginEncoding(device,nullptr);assert(enc2);
+            const auto enc2=at1HalBeginEncoding(device);assert(enc2);
             const auto foreign=other.try_record(slot,renderer,enc2,banks[2]);assert(foreign);
             const auto fence2=submit(enc2);
             assert(!motion.submitted(foreign,fence2));
@@ -1239,7 +1239,7 @@ void authored_motion_slots(At1HalDevice device,At1HalDevice queue) {
     constexpr std::int64_t lead=1'000'000;
     gpu::MotionSlot early1{&b,completed,1,t0,t0+offsets[0]-lead,t0+offsets[0],t0+offsets[1],true,1,lead};
     gpu::MotionSlot early2{&b,completed,1,t0,t0+offsets[1]-lead,t0+offsets[1],t0+offsets[2],true,2,lead};
-    const auto enc1=at1HalBeginEncoding(device,nullptr); assert(enc1);
+    const auto enc1=at1HalBeginEncoding(device); assert(enc1);
     auto probe=early1; --probe.now_ns;
     assert(!motion.try_record(probe,renderer,enc1,banks[0]));
     probe=early1; probe.lead_ns=0;
@@ -1249,7 +1249,7 @@ void authored_motion_slots(At1HalDevice device,At1HalDevice queue) {
     assert(!motion.try_record(early1,renderer,nullptr,banks[0]));
     const auto r1=motion.try_record(early1,renderer,enc1,banks[0]); assert(r1);
     const auto f1=submit(enc1);
-    const auto enc2=at1HalBeginEncoding(device,nullptr); assert(enc2);
+    const auto enc2=at1HalBeginEncoding(device); assert(enc2);
     assert(!motion.try_record(early2,renderer,enc2,shared_depth));
     const auto r2=motion.try_record(early2,renderer,enc2,banks[1]); assert(r2);
     const auto f2=submit(enc2);
@@ -1275,7 +1275,7 @@ void authored_motion_slots(At1HalDevice device,At1HalDevice queue) {
     auto early3=early2;
     early3.ordinal=3; early3.deadline_ns=t0+offsets[2]; early3.expires_ns=b.deadline_ns;
     early3.now_ns=early3.deadline_ns-lead;
-    const auto enc3=at1HalBeginEncoding(device,nullptr); assert(enc3);
+    const auto enc3=at1HalBeginEncoding(device); assert(enc3);
     const auto r3=motion.try_record(early3,renderer,enc3,banks[2]); assert(r3);
     assert(!motion.submitted(r3,{})); // worker did not submit its encoder
     at1HalEncoderRelease(enc3);
@@ -1289,7 +1289,7 @@ void authored_motion_slots(At1HalDevice device,At1HalDevice queue) {
     const auto original_b=motion.publish(b,renderer,{2,1,t0+span,layout,ids,gpu::TargetCoverage::complete},r,opacity);
     assert(original_b);
     gpu::MotionSlot retired{&b,completed,1,t0,t0+offsets[0],t0+offsets[0],t0+offsets[1],true,1};
-    const auto late_enc=at1HalBeginEncoding(device,nullptr);assert(late_enc);
+    const auto late_enc=at1HalBeginEncoding(device);assert(late_enc);
     assert(!motion.try_record(retired,renderer,late_enc,{})); // no spare bank; leave source available
     const auto late=motion.try_record(retired,renderer,late_enc,banks[0]);assert(late);
     const auto late_fence=submit(late_enc);
@@ -1301,7 +1301,7 @@ void authored_motion_slots(At1HalDevice device,At1HalDevice queue) {
     const auto shown=readback(device,queue,c1,[&](auto enc) { assert(original_b->record(renderer,enc,layout,right->views())); });
     assert(shown[30*width+90]==red && shown[30*width+52]==green);
     gpu::MotionSlot fresh{&c,c.sealed,2,t0+span,t0+span+offsets[0],t0+span+offsets[0],t0+span+offsets[1],true,1};
-    const auto fresh_enc=at1HalBeginEncoding(device,nullptr);assert(fresh_enc);
+    const auto fresh_enc=at1HalBeginEncoding(device);assert(fresh_enc);
     const auto next=motion.try_record(fresh,renderer,fresh_enc,banks[1]);assert(next && next!=late);
     const auto next_fence=submit(fresh_enc);
     assert(!motion.submitted(late,next_fence) && motion.submitted(next,next_fence));

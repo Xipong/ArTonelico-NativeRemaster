@@ -91,7 +91,7 @@ void native_draw_join_order() {
         const auto image=hw::scene_seal_texture();
         need(bool(image),"joined replay did not seal color");
         hw::scene_prepare();
-        auto enc=at1HalBeginEncoding(g_device,nullptr);
+        auto enc=at1HalBeginEncoding(g_device);
         Result out{};
         out.dense.split_for_control=out.mixed.split_for_control=control;
         draw_call_census=&out.dense;
@@ -100,7 +100,7 @@ void native_draw_join_order() {
         hw::scene_encode(enc,~0u,nullptr);
         draw_call_census=nullptr;
 
-        const auto commands=at1HalEncoderFinish(enc,nullptr);
+        const auto commands=at1HalEncoderFinish(enc);
         at1HalSubmit(g_device,1,&commands);
         at1HalCommandBufferRelease(commands);
         at1HalEncoderRelease(enc);

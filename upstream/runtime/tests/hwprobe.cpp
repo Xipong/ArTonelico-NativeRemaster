@@ -40,7 +40,7 @@ void wait_gpu() {
     if(last_submission)at1HalDevicePoll(g_device,true,&last_submission);
 }
 At1HalSubmissionIndex submit(At1HalEncoder enc) {
-    At1HalCommandBuffer cmd = at1HalEncoderFinish(enc, nullptr);
+    At1HalCommandBuffer cmd = at1HalEncoderFinish(enc);
     last_submission=at1HalSubmit(g_device, 1, &cmd);
     at1HalCommandBufferRelease(cmd);
     at1HalEncoderRelease(enc);
@@ -70,7 +70,7 @@ At1HalShaderModule make_module(const std::string &code) {
 std::vector<std::uint8_t> read_texture(At1HalTexture tex, std::uint32_t w, std::uint32_t h) {
     const std::uint32_t row = (w * 4 + 255) / 256 * 256;
     At1HalBuffer buf = make_buffer(static_cast<std::uint64_t>(row) * h, At1HalBufferUsage_CopyDst,At1HalMemory_Readback);
-    At1HalEncoder enc = at1HalBeginEncoding(g_device, nullptr);
+    At1HalEncoder enc = at1HalBeginEncoding(g_device);
     At1HalTexelCopyTextureInfo src = AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;
     src.texture = tex;
     At1HalTexelCopyBufferInfo dst = AT1_HAL_TEXEL_COPY_BUFFER_INFO_INIT;
@@ -218,7 +218,7 @@ void row1() {
         }
         At1HalTexture t = make_texture(4, 4, At1HalTextureFormat_RGBA8Unorm, At1HalTextureUsage_RenderAttachment | At1HalTextureUsage_CopySrc);
         At1HalTextureView v = view_of(t);
-        At1HalEncoder enc = at1HalBeginEncoding(g_device, nullptr);
+        At1HalEncoder enc = at1HalBeginEncoding(g_device);
         Pass p;
         p.color = v;
         p.clear_color = {0.8, 0.4, 0.2, 1.0};  // destination
@@ -256,7 +256,7 @@ void row1() {
         else {
             At1HalTexture t = make_texture(8, 8, At1HalTextureFormat_R32Uint, At1HalTextureUsage_RenderAttachment | At1HalTextureUsage_CopySrc);
             At1HalTextureView v = view_of(t);
-            At1HalEncoder enc = at1HalBeginEncoding(g_device, nullptr);
+            At1HalEncoder enc = at1HalBeginEncoding(g_device);
             Pass p;
             p.color = v;
             At1HalRenderPass rp = begin_pass(enc, p);
@@ -310,7 +310,7 @@ struct U { half: f32 };
         At1HalTexture t = make_texture(8, 8, At1HalTextureFormat_RGBA8Unorm, At1HalTextureUsage_RenderAttachment | At1HalTextureUsage_CopySrc);
         At1HalTexture z = make_texture(8, 8, fmt, At1HalTextureUsage_RenderAttachment);
         At1HalTextureView tv = view_of(t), zv = view_of(z);
-        At1HalEncoder enc = at1HalBeginEncoding(g_device, nullptr);
+        At1HalEncoder enc = at1HalBeginEncoding(g_device);
         Pass p;
         p.color = tv;
         p.depth = zv;
@@ -373,7 +373,7 @@ struct U { half: f32 };
             At1HalBindGroup bg = at1HalDeviceCreateBindGroup(g_device, &bd);
             At1HalTexture t = make_texture(4, 4, At1HalTextureFormat_RGBA8Unorm, At1HalTextureUsage_RenderAttachment | At1HalTextureUsage_CopySrc);
             At1HalTextureView v = view_of(t);
-            At1HalEncoder enc = at1HalBeginEncoding(g_device, nullptr);
+            At1HalEncoder enc = at1HalBeginEncoding(g_device);
             Pass p;
             p.color = v;
             At1HalRenderPass rp = begin_pass(enc, p);
@@ -466,7 +466,7 @@ void row2(int reps) {
             for (int rep = 0; rep < reps + 2; ++rep) {
                 for (int mode = 0; mode < 3; ++mode) {
                     const auto t0 = Clock::now();
-                    At1HalEncoder enc = at1HalBeginEncoding(g_device, nullptr);
+                    At1HalEncoder enc = at1HalBeginEncoding(g_device);
                     Pass p;
                     p.color = tv;
                     p.clear = false;
@@ -645,7 +645,7 @@ struct FO { @location(0) c: vec4f DEPTH_FIELD };
         for (Variant &v : variants) {
             if (!v.pipe) continue;
             const auto t0 = Clock::now();
-            At1HalEncoder enc = at1HalBeginEncoding(g_device, nullptr);
+            At1HalEncoder enc = at1HalBeginEncoding(g_device);
             Pass p;
             p.color = tv;
             p.depth = zv;

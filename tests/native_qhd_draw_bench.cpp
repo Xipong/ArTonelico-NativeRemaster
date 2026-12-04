@@ -145,7 +145,7 @@ std::uint64_t verify(const hw::SceneTexture &seal, U phase) {
     bd.usage = At1HalBufferUsage_CopyDst;
     bd.memory = At1HalMemory_Readback;
     auto buf = at1HalDeviceCreateBuffer(g_device, &bd);
-    auto enc = at1HalBeginEncoding(g_device, nullptr);
+    auto enc = at1HalBeginEncoding(g_device);
     auto src = AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;
     src.texture = seal.color;
     auto dst = AT1_HAL_TEXEL_COPY_BUFFER_INFO_INIT;
@@ -154,7 +154,7 @@ std::uint64_t verify(const hw::SceneTexture &seal, U phase) {
     dst.layout.rowsPerImage = qhd_h;
     const At1HalExtent3D size{qhd_w, qhd_h, 1};
     at1HalEncoderCopyTextureToBuffer(enc, &src, &dst, &size);
-    auto cmd = at1HalEncoderFinish(enc, nullptr);
+    auto cmd = at1HalEncoderFinish(enc);
     const auto producing = at1HalSubmit(g_device, 1, &cmd);
     need(producing, "submit texture readback");
     at1HalCommandBufferRelease(cmd);

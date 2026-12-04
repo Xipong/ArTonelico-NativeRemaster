@@ -221,7 +221,7 @@ void native_depth_owner_fixture() {
     auto target=make_gen(width,height,width,height);
     auto scratch=make_gen(width,height,width,height);
     const auto submit=[](At1HalEncoder encoder) {
-        const auto command=at1HalEncoderFinish(encoder,nullptr);
+        const auto command=at1HalEncoderFinish(encoder);
         need(command,"finish canonical depth fixture");
         at1HalSubmit(g_device,1,&command);
         at1HalCommandBufferRelease(command);at1HalEncoderRelease(encoder);
@@ -252,7 +252,7 @@ void native_depth_owner_fixture() {
     };
     std::array<unsigned,pixels> color,raw,floating;
     color.fill(0xff563412u);raw.fill(7u);floating.fill(std::bit_cast<unsigned>(7.f/16777216.f));
-    auto encoder=at1HalBeginEncoding(g_device,nullptr);
+    auto encoder=at1HalBeginEncoding(g_device);
     surface_resampler.restore(g_device,encoder,
         {target->color_view,target->depth_owner->integer_view,target->depth_view},width,height,color,raw,floating);
     target->depth_owner->native_clear();
@@ -266,7 +266,7 @@ void native_depth_owner_fixture() {
     // Poison the reusable raw backing. A replay whose integer value is
     // derived from its native seed must not observe this older allocation.
     raw.fill(0xfedcba98u);floating.fill(std::bit_cast<unsigned>(0xffffffu/16777216.f));
-    encoder=at1HalBeginEncoding(g_device,nullptr);
+    encoder=at1HalBeginEncoding(g_device);
     surface_resampler.restore(g_device,encoder,
         {scratch->color_view,scratch->depth_owner->integer_view,scratch->depth_view},width,height,color,raw,floating);
     const auto output=::at1::wgpu_scene::HeldSceneTarget::retain({77,width,height},77,
@@ -282,7 +282,7 @@ void native_depth_owner_fixture() {
     raw.fill(0xfedcba98u);
     for(unsigned i=0;i<pixels;++i)
         floating[i]=std::bit_cast<unsigned>((i&1u ? 9.f : float(0xffffffu))/16777216.f);
-    encoder=at1HalBeginEncoding(g_device,nullptr);
+    encoder=at1HalBeginEncoding(g_device);
     surface_resampler.restore(g_device,encoder,
         {target->color_view,target->depth_owner->integer_view,target->depth_view},width,height,color,raw,floating);
     target->depth_owner->native_clear();
@@ -295,7 +295,7 @@ void native_depth_owner_fixture() {
 
     // An intervening authored group cannot erase the history of a changed
     // high-bit cell by returning its D32 value to the original saturation.
-    encoder=at1HalBeginEncoding(g_device,nullptr);
+    encoder=at1HalBeginEncoding(g_device);
     depth_clear(encoder,target->depth_view,11.f/16777216.f);
     target->depth_owner->mark_native_depth_write();
     SceneAuthoredDepth next(*target->depth_owner,target->depth_view,width,height,true);
@@ -379,7 +379,7 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
             at1HalEncoderCopyTextureToBuffer(encoder,&from,&to,&size);
         }
         flush_world_parameters();
-        const auto commands=at1HalEncoderFinish(encoder,nullptr);
+        const auto commands=at1HalEncoderFinish(encoder);
         need(commands,"finish persistent source pixels");
         at1HalSubmit(g_device,1,&commands);
         at1HalCommandBufferRelease(commands);at1HalEncoderRelease(encoder);
@@ -390,13 +390,13 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
     };
     const auto submitted=[&] {
         hw::scene_prepare();
-        const auto encoder=at1HalBeginEncoding(g_device,nullptr);
+        const auto encoder=at1HalBeginEncoding(g_device);
         hw::scene_encode(encoder,~0u,nullptr);
         return read(encoder,*SC.gen);
     };
     const auto replayed=[&](const WorldInstance &node) {
         auto target=make_gen(width,height,width,height);
-        const auto encoder=at1HalBeginEncoding(g_device,nullptr);
+        const auto encoder=at1HalBeginEncoding(g_device);
         At1HalRenderPassColorAttachment colors[]{AT1_HAL_RENDER_PASS_COLOR_ATTACHMENT_INIT,AT1_HAL_RENDER_PASS_COLOR_ATTACHMENT_INIT};
         colors[0].view=target->color_view;colors[1].view=target->depth_owner->integer_view;
         for(auto &color:colors) {color.loadOp=At1HalLoadOp_Clear;color.storeOp=At1HalStoreOp_Store;}
@@ -629,7 +629,7 @@ void partial_replay_snapshot_pixels() {
     need(group,"bind the real private replay snapshots");
 
     const auto run=[&](unsigned x,unsigned y,bool first) {
-        const auto encoder=at1HalBeginEncoding(g_device,nullptr);
+        const auto encoder=at1HalBeginEncoding(g_device);
         if(first) {
             At1HalRenderPassColorAttachment planes[]{
                 AT1_HAL_RENDER_PASS_COLOR_ATTACHMENT_INIT,AT1_HAL_RENDER_PASS_COLOR_ATTACHMENT_INIT};
@@ -662,7 +662,7 @@ void partial_replay_snapshot_pixels() {
         dispatch.workgroups[2]=1;
         at1HalEncoderDispatch(encoder,&dispatch,1);
 
-        const auto commands=at1HalEncoderFinish(encoder,nullptr);
+        const auto commands=at1HalEncoderFinish(encoder);
         need(commands && at1HalSubmit(g_device,1,&commands),"submit partial replay and readback");
         at1HalCommandBufferRelease(commands);at1HalEncoderRelease(encoder);
         Readback pixels{};
@@ -760,7 +760,7 @@ fn pack(x: vec4f) -> u32 {
         return read;
     };
     const auto submit=[](At1HalEncoder encoder) {
-        const auto commands=at1HalEncoderFinish(encoder,nullptr);
+        const auto commands=at1HalEncoderFinish(encoder);
         need(commands,"finish destination shadow commands");
         at1HalEncoderRelease(encoder);
         scene_submitted();
@@ -770,7 +770,7 @@ fn pack(x: vec4f) -> u32 {
 
     seed(*gen,{rgb0,rgb1},raw_z);
     seed(*other,{rgb1,rgb2},raw_z+1);
-    auto encoder=at1HalBeginEncoding(g_device,nullptr);
+    auto encoder=at1HalBeginEncoding(g_device);
     if (two_snapshots) {
         auto &copy=push_op(LOp::SourceCopy,gen.get());
         copy.rect[0]=1;copy.rect[2]=copy.rect[3]=1;
@@ -786,7 +786,7 @@ fn pack(x: vec4f) -> u32 {
     auto next=make_gen(width,height,logical_w,logical_h);
     need(bool(next),"native color target admitted after retirement");
     seed(*next,{rgb2,rgb0},raw_z+2);
-    encoder=at1HalBeginEncoding(g_device,nullptr);
+    encoder=at1HalBeginEncoding(g_device);
     if(two_snapshots) {
         make_source_snapshot(*next);
         need(next->source_snapshot_view,"new frozen source uses handed-off storage");
@@ -837,7 +837,7 @@ void split_z16s_seed_fixture() {
     const auto scratch=native_replay_scratch(w,h);
     need(bool(output) && scratch,"exclusive replay target");
     const auto submit=[&](At1HalEncoder enc,bool handoff=true) {
-        const auto cmd=at1HalEncoderFinish(enc,nullptr);
+        const auto cmd=at1HalEncoderFinish(enc);
         at1HalSubmit(g_device,1,&cmd);
         at1HalCommandBufferRelease(cmd);at1HalEncoderRelease(enc);
         if(handoff) scene_submitted();
@@ -866,7 +866,7 @@ void split_z16s_seed_fixture() {
             at1HalQueueWriteTexture(g_device,&to,data.data(),sizeof data,&rows,&extent);
         };
         write(source->color,c.rgba);write(z.integer,c.raw);
-        const auto enc=at1HalBeginEncoding(g_device,nullptr);
+        const auto enc=at1HalBeginEncoding(g_device);
         auto depth=AT1_HAL_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
         depth.view=z.view;depth.depthLoadOp=At1HalLoadOp_Clear;depth.depthStoreOp=At1HalStoreOp_Store;
         depth.depthClearValue=float_z;
@@ -895,7 +895,7 @@ void split_z16s_seed_fixture() {
         return c;
     };
     const auto replay=[&](const Captured &c) {
-        const auto enc=at1HalBeginEncoding(g_device,nullptr);
+        const auto enc=at1HalBeginEncoding(g_device);
         seed_init_copies=seed_init_clears=0;
         measure_seed_init=true;
         need(record_motion_seed(enc,*c.seed,*output,*scratch->depth_owner),"record exact split seed");
@@ -947,7 +947,7 @@ void split_z16s_seed_fixture() {
 void seed_pool_fixture() {
     hw::scene_motion_capture(true);
     const auto submit=[](At1HalEncoder encoder) {
-        const auto command=at1HalEncoderFinish(encoder,nullptr);
+        const auto command=at1HalEncoderFinish(encoder);
         at1HalSubmit(g_device,1,&command);
         at1HalCommandBufferRelease(command);
         at1HalEncoderRelease(encoder);
@@ -1001,7 +1001,7 @@ void seed_pool_fixture() {
         constexpr unsigned w=64,h=8,words=w*h;
         hw::scene_extent(w,h,w,h);
         auto abandoned=make_gen(w,h,w,h), retained=make_gen(w,h,w,h);
-        const auto encoder=at1HalBeginEncoding(g_device,nullptr);
+        const auto encoder=at1HalBeginEncoding(g_device);
         begin_prefix(encoder,*abandoned,17,51);
         auto &history=*abandoned->motion;
         const auto sealed=capture(encoder,*retained,18,52); // move the seed pool to the next chart
@@ -1048,7 +1048,7 @@ void seed_pool_fixture() {
     }
     {
         auto a=live::make_gen(64,8,64,8), b=live::make_gen(64,8,64,8), c=live::make_gen(64,8,64,8);
-        auto enc=at1HalBeginEncoding(g_device,nullptr);
+        auto enc=at1HalBeginEncoding(g_device);
         std::optional left=capture(enc,*a,17,53);
         const auto right=capture(enc,*b,18,53);
         need(left->target->disjoint(*right.target),"live ends do not alias");
@@ -1056,7 +1056,7 @@ void seed_pool_fixture() {
         // Hold the old left while a third endpoint captures, then enqueue a
         // reader of every old plane. Drop it and overwrite on the next submit
         // without waiting for GPU completion of that reader.
-        enc=at1HalBeginEncoding(g_device,nullptr);
+        enc=at1HalBeginEncoding(g_device);
         std::optional third=capture(enc,*c,19,53);
         const auto read=gpu::make_buffer(64*8*4*3,At1HalBufferUsage_CopyDst|At1HalBufferUsage_CopySrc);
         unsigned plane=0;
@@ -1070,7 +1070,7 @@ void seed_pool_fixture() {
         }
         submit(enc);
         left.reset();
-        enc=at1HalBeginEncoding(g_device,nullptr);
+        enc=at1HalBeginEncoding(g_device);
         // Fill the transport lookahead alongside the two visible endpoints.
         std::vector<SceneMotionFrame> queued;
         unsigned next=20;
@@ -1092,7 +1092,7 @@ void seed_pool_fixture() {
         at1HalBufferRelease(read);
         third.reset();
         queued.clear();
-        enc=at1HalBeginEncoding(g_device,nullptr);
+        enc=at1HalBeginEncoding(g_device);
         capture(enc,*c,next,54);
         submit(enc);
     }
@@ -1110,7 +1110,7 @@ void scene_fork_liveness_fixture() {
     }};
     constexpr scene_source::Matrix identity{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};
     const auto finish=[](At1HalEncoder encoder) {
-        const auto command=at1HalEncoderFinish(encoder,nullptr);
+        const auto command=at1HalEncoderFinish(encoder);
         need(command && at1HalSubmit(g_device,1,&command),"submit fork fixture");
         at1HalCommandBufferRelease(command);at1HalEncoderRelease(encoder);
         scene_submitted();
@@ -1148,7 +1148,7 @@ void scene_fork_liveness_fixture() {
         emit(seed,{0,0,width,height},old_color,old_z,0);
         const auto held=select(21);
         scene_prepare({});
-        const auto initial=at1HalBeginEncoding(g_device,nullptr);
+        const auto initial=at1HalBeginEncoding(g_device);
         encode(initial);finish(initial);
         scene_extent(width,height,width,height);
         scene_position(1);
@@ -1193,7 +1193,7 @@ void scene_fork_liveness_fixture() {
         const auto current=scene_read_surface(fixture_color);
         need(bool(current),"select the updated source for color and depth readback");
         scene_prepare({});
-        const auto encoder=at1HalBeginEncoding(g_device,nullptr);
+        const auto encoder=at1HalBeginEncoding(g_device);
         const auto output=gpu::make_buffer(5*plane*4,At1HalBufferUsage_CopyDst|At1HalBufferUsage_CopySrc);
         watched_fork_source=held.color;watched_fork_copies=0;
         if(mode==Case::prefix) {
@@ -1278,7 +1278,7 @@ void scene_fork_liveness_fixture() {
         initialize_fixture_target(draw);
         const auto held=select(21);
         scene_prepare({});
-        const auto initial=at1HalBeginEncoding(g_device,nullptr);
+        const auto initial=at1HalBeginEncoding(g_device);
         encode(initial);finish(initial);
         scene_extent(width,height,width,height);
 
@@ -1318,7 +1318,7 @@ void scene_fork_liveness_fixture() {
         const auto current=scene_read_surface(fixture_color);
         need(bool(current),"select CT24 Screen color and depth");
         scene_prepare({});
-        const auto encoder=at1HalBeginEncoding(g_device,nullptr);
+        const auto encoder=at1HalBeginEncoding(g_device);
         const auto previous_trace=std::exchange(tail_trace::source_frame,mode==ScreenCase::following ? 23u : 22u);
         watched_fork_source=held.color;watched_fork_copies=0;
         encode(encoder);
@@ -1377,7 +1377,7 @@ void scene_fork_recycled_color_fixture() {
         at1HalQueueWriteTexture(g_device,&dst,&color,sizeof color,&layout,&pixel);
     };
     const auto submit=[](At1HalEncoder encoder) {
-        const auto command=at1HalEncoderFinish(encoder,nullptr);
+        const auto command=at1HalEncoderFinish(encoder);
         need(command && at1HalSubmit(g_device,1,&command),"submit recycled color fixture");
         at1HalCommandBufferRelease(command);
         at1HalEncoderRelease(encoder);
@@ -1390,7 +1390,7 @@ void scene_fork_recycled_color_fixture() {
     };
     const auto finish=[&] {
         scene_prepare({});
-        const auto encoder=at1HalBeginEncoding(g_device,nullptr);
+        const auto encoder=at1HalBeginEncoding(g_device);
         scene_encode(encoder,~0u,nullptr);
         submit(encoder);
     };
@@ -1420,7 +1420,7 @@ void scene_fork_recycled_color_fixture() {
     write(fourth,colors[3]);
 
     const auto output=gpu::make_buffer(3*sizeof(unsigned),At1HalBufferUsage_CopyDst|At1HalBufferUsage_CopySrc);
-    const auto encoder=at1HalBeginEncoding(g_device,nullptr);
+    const auto encoder=at1HalBeginEncoding(g_device);
     const At1HalExtent3D pixel{1,1,1};
     const std::array images{present.color,delayed.color,fourth};
     for (unsigned i=0;i<images.size();++i) {

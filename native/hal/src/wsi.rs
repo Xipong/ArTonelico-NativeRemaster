@@ -1608,9 +1608,7 @@ mod tests {
     // recording modules, without changing their Rust visibility for tests.
     extern "C" {
         fn at1HalBeginEncoding(
-            device: At1HalDevice,
-            desc: *const At1HalCommandEncoderDescriptor,
-        ) -> At1HalEncoder;
+            device: At1HalDevice) -> At1HalEncoder;
         fn at1HalEncoderBeginRenderPass(
             encoder: At1HalEncoder,
             desc: *const At1HalRenderPassDescriptor,
@@ -1618,9 +1616,7 @@ mod tests {
         fn at1HalRenderPassEnd(pass: At1HalRenderPass);
         fn at1HalRenderPassRelease(pass: At1HalRenderPass);
         fn at1HalEncoderFinish(
-            encoder: At1HalEncoder,
-            desc: *const At1HalCommandBufferDescriptor,
-        ) -> At1HalCommandBuffer;
+            encoder: At1HalEncoder) -> At1HalCommandBuffer;
         fn at1HalEncoderRelease(encoder: At1HalEncoder);
         fn at1HalCommandBufferRelease(command: At1HalCommandBuffer);
         fn at1HalSubmit(
@@ -1777,7 +1773,7 @@ mod tests {
     unsafe fn clear_submit(device: At1HalDevice, queue: At1HalDevice, texture: At1HalTexture) {
         let view = at1HalTextureCreateView(texture, ptr::null());
         assert!(!view.is_null());
-        let encoder = at1HalBeginEncoding(device, ptr::null());
+        let encoder = at1HalBeginEncoding(device);
         assert!(!encoder.is_null());
         let attachment = At1HalRenderPassColorAttachment {
             view,
@@ -1802,7 +1798,7 @@ mod tests {
         assert!(!pass.is_null());
         at1HalRenderPassEnd(pass);
         at1HalRenderPassRelease(pass);
-        let command = at1HalEncoderFinish(encoder, ptr::null());
+        let command = at1HalEncoderFinish(encoder);
         assert!(!command.is_null());
         let submitted = at1HalSubmit(queue, 1, &command);
         assert_ne!(submitted, 0);

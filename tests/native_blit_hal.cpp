@@ -137,7 +137,7 @@ struct BlitProbe {
         auto target = texture(size, At1HalTextureUsage_RenderAttachment | At1HalTextureUsage_CopySrc);
         Owned<At1HalTextureView, at1HalTextureViewRelease> target_view(
             at1HalTextureCreateView(target.get(), nullptr));
-        Owned<At1HalEncoder, at1HalEncoderRelease> encoder(at1HalBeginEncoding(device.get(), nullptr));
+        Owned<At1HalEncoder, at1HalEncoderRelease> encoder(at1HalBeginEncoding(device.get()));
         require(target_view && encoder, "offscreen blit view and encoder");
         auto color = AT1_HAL_RENDER_PASS_COLOR_ATTACHMENT_INIT;
         color.view = target_view.get();
@@ -168,7 +168,7 @@ struct BlitProbe {
         dst.buffer = readback.get();
         dst.layout = {0, pitch, h};
         at1HalEncoderCopyTextureToBuffer(encoder.get(), &src, &dst, &size);
-        Owned<At1HalCommandBuffer, at1HalCommandBufferRelease> commands(at1HalEncoderFinish(encoder.get(), nullptr));
+        Owned<At1HalCommandBuffer, at1HalCommandBufferRelease> commands(at1HalEncoderFinish(encoder.get()));
         require(bool(commands), "finish blit pass and copy");
         const auto recorded = commands.get();
         const auto producing=at1HalSubmit(device.get(),1,&recorded);

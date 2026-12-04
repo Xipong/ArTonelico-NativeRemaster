@@ -74,7 +74,7 @@ struct Gpu {
     }
 
     At1HalSubmissionIndex submit(At1HalEncoder encoder) const {
-        Owned<At1HalCommandBuffer, at1HalCommandBufferRelease> commands(at1HalEncoderFinish(encoder, nullptr));
+        Owned<At1HalCommandBuffer, at1HalCommandBufferRelease> commands(at1HalEncoderFinish(encoder));
         require(bool(commands), "finish HAL commands");
         const auto recorded = commands.get();
         const auto index = at1HalSubmit(device.get(), 1, &recorded);

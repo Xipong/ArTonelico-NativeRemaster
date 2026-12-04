@@ -353,7 +353,7 @@ void at1HalBufferRelease(At1HalBuffer buffer) {
 }
 // Sanitizer metadata can retain the optional render worker, but startup must never encode.
 void at1HalSurfaceGetCurrentTexture(At1HalSurface, At1HalBool, At1HalSurfaceTexture *) { std::abort(); }
-At1HalCommandBuffer at1HalEncoderFinish(At1HalEncoder, const At1HalCommandBufferDescriptor *) { std::abort(); }
+At1HalCommandBuffer at1HalEncoderFinish(At1HalEncoder) { std::abort(); }
 void at1HalEncoderRelease(At1HalEncoder) { std::abort(); }
 void at1HalCommandBufferRelease(At1HalCommandBuffer) { std::abort(); }
 // GCC's sanitizer build retains DenseEffectTarget's destructor via shared_ptr

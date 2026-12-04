@@ -193,7 +193,7 @@ int main(int argc, char **argv) try {
         bindings[4].sampler=at1HalDeviceCreateSampler(d,&sampler);
         const auto case_group=at1HalDeviceCreateBindGroup(d,&gd);
         check(case_group,"case source bind group");
-        auto encoder = at1HalBeginEncoding(d, nullptr);
+        auto encoder = at1HalBeginEncoding(d);
         At1HalRenderPassColorAttachment attachments[]{AT1_HAL_RENDER_PASS_COLOR_ATTACHMENT_INIT,
                                                       AT1_HAL_RENDER_PASS_COLOR_ATTACHMENT_INIT};
         attachments[0].view = target_view; attachments[1].view = exact_depth_view;
@@ -208,7 +208,7 @@ int main(int argc, char **argv) try {
         at1HalRenderPassSetVertexBuffer(pass, 0, vertices, 0, 6*48);
         at1HalRenderPassDraw(pass, 6, 1, 0, 0); at1HalRenderPassEnd(pass);
         at1HalEncoderCopyTextureToBuffer(encoder, &src, &dst, &extent);
-        auto command=at1HalEncoderFinish(encoder,nullptr);
+        auto command=at1HalEncoderFinish(encoder);
         const auto producing=at1HalSubmit(d,1,&command);check(producing,"offscreen submit failed");
         at1HalDevicePoll(d,true,&producing);
         check(at1HalBufferInvalidate(readback,0,side*row) && !errors,"invalidate offscreen readback");

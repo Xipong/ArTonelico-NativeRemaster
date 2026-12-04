@@ -91,7 +91,7 @@ int main() {
         before[1][i]=0xf0000010u+i;
         before[2][i]=std::bit_cast<std::uint32_t>(i%2?.25f:.75f);
     }
-    const auto encoder=at1HalBeginEncoding(context.device,nullptr);assert(encoder);
+    const auto encoder=at1HalBeginEncoding(context.device);assert(encoder);
     for(const auto *target:{&centered,&full,&surround,&fading})
         surfaces.restore(context.device,encoder,target->attachments(),width,height,before[0],before[1],before[2]);
     auto fine=before[0];
@@ -117,7 +117,7 @@ int main() {
     Readback centered_read(context,centered,encoder),full_read(context,full,encoder);
     Readback surround_read(context,surround,encoder);
     Readback fading_read(context,fading,encoder);
-    const auto command=at1HalEncoderFinish(encoder,nullptr);assert(command);
+    const auto command=at1HalEncoderFinish(encoder);assert(command);
     const auto producing=at1HalSubmit(context.device,1,&command);assert(producing);
     at1HalCommandBufferRelease(command);at1HalEncoderRelease(encoder);
     const auto a=centered_read.pixels(context,producing);
