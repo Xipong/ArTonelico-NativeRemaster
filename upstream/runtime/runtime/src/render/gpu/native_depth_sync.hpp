@@ -104,32 +104,26 @@ public:
     // observe a second invocation's store. Unchanged saturated cells keep
     // the full raw integer value, including bits outside the 24-bit grid.
     void sync_authored_depth(At1HalEncoder encoder,At1HalTextureView source,At1HalTextureView target,
-                             std::uint32_t width,std::uint32_t height,bool derive=false,CachedGroup *cache=nullptr) {
+                             std::uint32_t width,std::uint32_t height,bool derive,CachedGroup &cache) {
         const unsigned mode=unsigned(derive);
         if(!depth_sync_pipeline_[mode]) throw std::runtime_error("Native depth export unavailable");
         const auto layout=depth_sync_layout_[mode];
-        At1HalDescriptorSet group=nullptr;
-        if(cache && cache->group && cache->layout==layout && cache->source==source &&
-           cache->target==target)group=cache->group;
-        if(!group) {
+        if(!cache.group || cache.layout!=layout || cache.source!=source || cache.target!=target) {
             At1HalDescriptorSetEntry e[2]={AT1_HAL_DESCRIPTOR_SET_ENTRY_INIT,AT1_HAL_DESCRIPTOR_SET_ENTRY_INIT};
             e[0].textureView=source;e[1].binding=2;e[1].textureView=target;
             auto gd=AT1_HAL_DESCRIPTOR_SET_DESCRIPTOR_INIT;gd.layout=layout;gd.entryCount=2;gd.entries=e;
-            group=at1HalDeviceCreateDescriptorSet(device_,&gd);
+            const auto group=at1HalDeviceCreateDescriptorSet(device_,&gd);
             if(!group)throw std::runtime_error("Native depth export bindings unavailable");
-            if(cache) {
-                cache->reset();cache->layout=layout;cache->source=source;
-                cache->target=target;cache->group=group;
-            }
+            cache.reset();cache.layout=layout;cache.source=source;
+            cache.target=target;cache.group=group;
         }
         At1HalComputeDispatch dispatch{};
-        dispatch.pipeline=depth_sync_pipeline_[mode];dispatch.sets[0]={group,0,nullptr};
+        dispatch.pipeline=depth_sync_pipeline_[mode];dispatch.sets[0]={cache.group,0,nullptr};
         dispatch.workgroups[0]=(width+7)/8;
         dispatch.workgroups[1]=(height+7)/8;
         dispatch.workgroups[2]=1;
         at1HalEncoderDispatch(encoder,&dispatch,1);
 
-        if(!cache)at1HalDescriptorSetRelease(group);
     }
 };
 }

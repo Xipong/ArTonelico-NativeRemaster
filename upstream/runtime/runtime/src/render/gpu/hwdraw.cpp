@@ -2257,9 +2257,9 @@ void SceneDepth::ensure_integer(At1HalEncoder encoder,unsigned width,unsigned he
     if (!floating) floating=view;
     if (!encoder || !floating || !integer_view || !width || !height)
         throw std::runtime_error("Native integer depth export has no source");
-    // Cache only the depth owner's stable attachment tuple, never private replay D32 views.
-    native_depth_sync.sync_authored_depth(encoder,floating,integer_view,width,height,integer_derivable_,
-        floating==view ? &export_binding : nullptr);
+    // One descriptor belongs to this exact-depth owner. Repeated samples of
+    // the same private D32 output reuse it; a different view replaces it.
+    native_depth_sync.sync_authored_depth(encoder,floating,integer_view,width,height,integer_derivable_,export_binding);
     if(trace)tail_trace::event("scene-depth-export",frame,integer_derivable_,std::uint64_t(width)*height,
         begin,tail_trace::Clock::now());
     integer_pending_=integer_derivable_=false;
