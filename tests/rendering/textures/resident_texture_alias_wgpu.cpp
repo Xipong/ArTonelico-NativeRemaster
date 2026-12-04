@@ -52,7 +52,7 @@ void resident_material_pixels() {
         rectangle(x, 2, stamp_size, stamp_size, color);
     };
     auto &cache=hw::live::native_texture_decoder;
-    need(cache.init(g_device,g_device,false),"initialize sampled texture residency budget");
+    need(cache.init(g_device,false),"initialize sampled texture residency budget");
     const auto add_pressure=[&] {
         // The two resident textures together exceed the 96 MiB cache.
         constexpr unsigned size=3584;
