@@ -42,6 +42,7 @@ struct RenderState {
     segment_images: HashSet<(usize, u32, u32)>,
     dependencies_dirty: bool,
     pipeline_dirty: bool,
+    material_dirty: bool,
     groups_dirty: u64,
     applied_groups: u64,
     vertices_dirty: u32,
@@ -240,6 +241,7 @@ pub unsafe extern "C" fn at1HalEncoderBeginRenderPass(
             segment_images: HashSet::new(),
             dependencies_dirty: true,
             pipeline_dirty: true,
+            material_dirty: true,
             groups_dirty: 0,
             applied_groups: 0,
             vertices_dirty: u32::MAX,
@@ -306,10 +308,15 @@ unsafe fn set_pipeline(
         );
         return;
     }
+    let program_changed = state.pipeline.as_ref()
+        .is_none_or(|old| !Arc::ptr_eq(&old.program, &pipeline.program));
+    let layout_changed = state.pipeline.as_ref()
+        .is_none_or(|old| !Arc::ptr_eq(&old.layout, &pipeline.layout));
     state.pipeline = Some(pipeline);
-    state.pipeline_dirty = true;
-    state.dependencies_dirty = true;
-    state.applied_groups = 0;
+    state.pipeline_dirty |= program_changed;
+    state.material_dirty = true;
+    state.dependencies_dirty |= program_changed;
+    if layout_changed { state.applied_groups = 0; }
 }
 unsafe fn set_group(
     device: &Device,
@@ -925,6 +932,25 @@ impl RenderState {
                 .cmd_bind_pipeline(command, vk::PipelineBindPoint::GRAPHICS, pipeline.raw);
             encoder.keep(Keep::Render(pipeline.clone()));
             self.pipeline_dirty = false;
+        }
+        if self.material_dirty {
+            if let Some(material) = &pipeline.raster {
+                let parameters = std::slice::from_raw_parts(
+                    material.parameters.as_ptr().cast::<u8>(),
+                    std::mem::size_of_val(&material.parameters));
+                device.raw.cmd_push_constants(command, pipeline.layout.raw,
+                    vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT,
+                    0, parameters);
+                device.raw.cmd_set_depth_test_enable(command, material.depth_test);
+                device.raw.cmd_set_depth_write_enable(command, material.depth_write);
+                device.raw.cmd_set_depth_compare_op(command, material.depth_compare);
+                if let Some(color) = &device.dynamic_color {
+                    color.cmd_set_color_blend_enable(command, 0, &material.blend_enable);
+                    color.cmd_set_color_blend_equation(command, 0, &material.blend_equations);
+                    color.cmd_set_color_write_mask(command, 0, &material.write_masks);
+                }
+            }
+            self.material_dirty = false;
         }
         for (index, _) in &pipeline.used_bindings {
             let bit = 1 << index;
