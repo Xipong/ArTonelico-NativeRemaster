@@ -356,6 +356,10 @@ ARCHIVE_SPANS = (
      '4fd85fa2899ee7716545fc0acdc5c52ed7afacb020c648607e558c094a3e254e'),
     (0x102A1C, 0x102C0C, '8afbb813236a884d28a1f63aa0fc351dfd7fad42cdb15262e3dfdae68bd539b8',
      '8142e4012a890af15107243d185c96430d8495ea2512090b6d4571830dca202f'),
+    (0x102C0C, 0x102EF8, 'ce86ffee2dd78209620e3f93e5948e52e10926d63b17dabd2ff35ddb3a0f218c',
+     'b44e8493adc40d2a670fa7454ba3193fc66060d20f2e37902e5f046e51e64a62'),
+    (0x10301C, 0x103774, '793db9ae9400e1f21eec518f07e432f42e188677882ba9015d07b6041961afb6',
+     'c64e267620d05740e7e4e688eb3c58ab1ebe218c34166e491f610521f45c6926'),
 )
 
 
@@ -389,6 +393,12 @@ L_00102A88:
     goto L_00102BE4;
 '''
     text = replace_bound_span(text, '0000', 0x102A70, 0x102BD0, transfer, 0x102A70, 0x102A88)
+
+    # The other raw-RPK readers and disk-copy routines form two isolated
+    # subgraphs in SLPS-25604: no outside calls, stored entry points or
+    # address-taking instructions. Keep the intervening live size queries.
+    for lo, hi in ((0x102C0C, 0x102EF8), (0x10301C, 0x103774)):
+        text = replace_bound_span(text, '0000', lo, hi, '')
 
     # Existing queue policy and the other DVD/FILEIO users retain their own
     # busy state. A named job is observed at the same pump or wait boundaries.
