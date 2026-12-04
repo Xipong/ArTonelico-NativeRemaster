@@ -1,17 +1,14 @@
 from pathlib import Path
 import json,os,subprocess,tempfile,unittest
 ROOT=Path(__file__).resolve().parents[2]
+import sys
+sys.path.insert(0, str(ROOT / 'tests'))
 class AudioDeviceSelection(unittest.TestCase):
  def test_native_adapter_and_inventory(self):
-  include=os.environ.get('AT1_SDL_INCLUDE');library=os.environ.get('AT1_SDL_LIBRARY')
-  if not include or not library:self.skipTest('requires installed SDL2 headers/library')
-  source=(ROOT/'upstream/runtime/host/window.cpp').read_text()
-  adapter=source[source.index('struct AudioOutputOps {'):source.index('\nvoid write_audio_dumps() {',source.index('struct AudioOutputOps {'))]
-  inventory=source[source.index('int list_audio_outputs('):source.index('// Diagnostic only: native CPU/GPU readback',source.index('int list_audio_outputs('))]
-  harness=(ROOT/'tests/audio/audio_device_selection_cpu.cpp').read_text().replace('// INSERT_PRODUCTION_ADAPTER',adapter).replace('// INSERT_PRODUCTION_INVENTORY',inventory)
+  from sdl_host_build import build, RUNTIME
   with tempfile.TemporaryDirectory() as folder:
-   folder=Path(folder);src=folder/'test.cpp';src.write_text(harness);exe=folder/'test';host=ROOT/'upstream/runtime/host'
-   subprocess.run(['g++','-std=c++20','-O1','-Wall','-Wextra','-Werror','-Wno-misleading-indentation','-fsanitize=undefined','-fno-sanitize-recover=all','-I'+str(host),'-I'+str(ROOT/'native'),'-I'+include,str(src),str(host/'stretch.cpp'),library,'-pthread','-o',str(exe)],check=True,timeout=60)
+   exe=Path(folder)/'device'
+   build(exe, Path(__file__).with_name('audio_device_selection_cpu.cpp'), RUNTIME/'host/stretch.cpp', sanitize=True)
    result=subprocess.run([str(exe)],text=True,capture_output=True,timeout=15)
    self.assertEqual(result.returncode,0,result.stderr)
    report=json.loads(result.stdout)

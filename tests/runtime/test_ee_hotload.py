@@ -6,7 +6,7 @@ import shutil
 import subprocess
 
 
-def build_state_fixture(exe, fixture_sources):
+def build_state_fixture(exe, fixture_sources, *, with_spu2=False, sanitize=False):
     project = Path(__file__).resolve().parents[2]
     runtime = Path(os.environ.get('AT1_RUNTIME', project / 'upstream/runtime'))
     compiler = shlex.split(os.environ.get('CXX') or shutil.which('c++') or '')
@@ -15,7 +15,10 @@ def build_state_fixture(exe, fixture_sources):
     sources += [runtime / ('runtime/src/' + n + '.cpp') for n in ('hw', 'kernel', 'system', 'dispatch', 'os', 'graphics_sync')]
     sources += [runtime / 'runtime/src/render/queue.cpp']
     seam = project / 'tests/ee_pending_gcc.hpp'
-    flags = ['-fsanitize=undefined', '-fno-sanitize-recover=all'] if os.environ.get('AT1_EE_SANITIZE') else []
+    flags = ['-fsanitize=undefined', '-fno-sanitize-recover=all'] if sanitize or os.environ.get('AT1_EE_SANITIZE') else []
+    if with_spu2:
+        flags.append('-DAT1_STATE_FIXTURE_WITH_SPU2')
+        sources.append(runtime / 'runtime/src/iop/spu2.cpp')
     command = [*compiler, '-std=c++20', '-O0', '-ffunction-sections', '-fdata-sections', *flags,
                '-include', str(seam), '-I' + str(runtime / 'host'),
                '-I' + str(runtime / 'engine/include'),

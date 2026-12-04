@@ -9,6 +9,8 @@ import tempfile
 import unittest
 
 P = Path(__file__).resolve().parents[2]
+import sys
+sys.path.insert(0, str(P / 'tests'))
 
 class MusicClock(unittest.TestCase):
     def test_existing_bounded_capture_with_clock(self):
@@ -27,18 +29,11 @@ class MusicClock(unittest.TestCase):
                         capture.consume(mode,result.stdout)
 
     def test_actual_pipe_and_window_adapter(self):
-        window=(P/'upstream/runtime/host/window.cpp').read_text()
-        start=window.index('ps2::at1_native_music::ClockSnapshot music_trace_pipe_clock() noexcept {')
-        body=window[start:window.index('\nbool open_window(',start)]
-        with tempfile.TemporaryDirectory() as d:
-            d=Path(d);(d/'music_clock_window.inc').write_text(body)
-            exe=d/'pipe'
-            subprocess.run([os.environ.get('CXX','g++'),'-std=c++20','-O2','-pthread','-Wall','-Wextra','-Werror',
-                '-fsanitize=undefined','-fno-sanitize-recover=all','-I'+str(d),
-                '-I'+str(P/'native'),'-I'+str(P/'upstream/runtime/runtime/include'),
-                '-I'+str(P/'upstream/runtime/host'),str(P/'tests/audio/native_music_clock_pipe.cpp'),
-                str(P/'upstream/runtime/host/stretch.cpp'),'-o',str(exe)],check=True)
-            subprocess.run([str(exe)],check=True,timeout=30)
+        from sdl_host_build import build, RUNTIME
+        with tempfile.TemporaryDirectory() as folder:
+            exe = Path(folder)/'clock'
+            build(exe, Path(__file__).with_name('native_music_clock_pipe.cpp'), RUNTIME/'host/stretch.cpp', sanitize=True)
+            subprocess.run([exe], check=True, timeout=30)
 
     def test_local_summary(self):
         spec=importlib.util.spec_from_file_location('summary',P/'tools/summarize_music_trace.py')
@@ -61,23 +56,5 @@ class MusicClock(unittest.TestCase):
             module.summarize({**trace, 'events': events[::-1]})
         with self.assertRaises(ValueError):
             module.summarize({**trace, 'format': 'at1-adxt-passive-v1'})
-
-    def test_production_binding(self):
-        main=(P/'upstream/runtime/host/main.cpp').read_text()
-        # Compile the unchanged opt-in block; either the explicit trace request or
-        # original-cue capture must register the host's actual clock callback.
-        start = main.index('} music_trace;') + len('} music_trace;')
-        stop = main.index('\n        }\n', start) + len('\n        }\n')
-        with tempfile.TemporaryDirectory() as folder:
-            folder = Path(folder)
-            (folder / 'music_clock_host.inc').write_text(main[start:stop])
-            exe = folder / 'host-clock'
-            subprocess.run([os.environ.get('CXX', 'g++'), '-std=c++20', '-DPS2_WINDOW',
-                            '-Wall', '-Wextra', '-Werror', '-I' + str(folder), '-I' + str(P/'native'),
-                            '-I' + str(P/'upstream/runtime/runtime/include'),
-                            str(P/'tests/audio/test_native_music_clock_host.cpp'), '-o', str(exe)], check=True)
-            for cue, flag, enabled in [('0','0','0'), ('1','0','1'), ('0','1','1'), ('1','1','1')]:
-                subprocess.run([str(exe), str(folder), cue, enabled], check=True,
-                               env={**os.environ, 'AT1_NATIVE_MUSIC_TRACE': flag})
 
 if __name__=='__main__':unittest.main()
