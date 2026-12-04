@@ -1146,55 +1146,37 @@ unsafe fn pipeline_layout(
             }
         }
     }
-    if !explicit.is_null() {
-        let layout = clone_handle::<PipelineLayout, _>(explicit);
-        same_device(&device, &layout.device)?;
-        let mut used = UsedBindings::new();
-        for ((group, binding), required) in entries {
-            let group = group as usize;
-            let actual = layout
-                .groups
-                .get(group)
-                .and_then(|g| {
-                    g.entries
-                        .binary_search_by_key(&binding, |e| e.binding)
-                        .ok()
-                        .map(|i| (i, &g.entries[i]))
-                })
-                .ok_or_else(|| format!("pipeline layout missing binding {group}:{binding}"))?;
-            if actual.1.visibility & required.visibility != required.visibility
-                || !binding_compatible(actual.1, &required)
-            {
-                return Err(format!(
-                    "pipeline layout binding {group}:{binding} differs from shader"
-                ));
-            }
-            if used.last().is_none_or(|(index, _)| *index != group) {
-                used.push((group, Vec::new()));
-            }
-            used.last_mut().unwrap().1.push(actual.0);
+    if explicit.is_null() {
+        return Err("native pipeline requires its owner's explicit layout".into());
+    }
+    let layout = clone_handle::<PipelineLayout, _>(explicit);
+    same_device(&device, &layout.device)?;
+    let mut used = UsedBindings::new();
+    for ((group, binding), required) in entries {
+        let group = group as usize;
+        let actual = layout
+            .groups
+            .get(group)
+            .and_then(|g| {
+                g.entries
+                    .binary_search_by_key(&binding, |e| e.binding)
+                    .ok()
+                    .map(|i| (i, &g.entries[i]))
+            })
+            .ok_or_else(|| format!("pipeline layout missing binding {group}:{binding}"))?;
+        if actual.1.visibility & required.visibility != required.visibility
+            || !binding_compatible(actual.1, &required)
+        {
+            return Err(format!(
+                "pipeline layout binding {group}:{binding} differs from shader"
+            ));
         }
-        return Ok((layout, used));
+        if used.last().is_none_or(|(index, _)| *index != group) {
+            used.push((group, Vec::new()));
+        }
+        used.last_mut().unwrap().1.push(actual.0);
     }
-    let count = entries.keys().next_back().map_or(0, |(g, _)| g + 1);
-    if count > device.limits.maxBindGroups.min(64) {
-        return Err("shader exceeds descriptor set limit".into());
-    }
-    let mut groups = Vec::with_capacity(count as usize);
-    for group in 0..count {
-        let bindings = entries
-            .range((group, 0)..=(group, u32::MAX))
-            .map(|(_, e)| *e)
-            .collect();
-        groups.push(make_bgl(device.clone(), bindings)?);
-    }
-    let used = groups
-        .iter()
-        .enumerate()
-        .filter(|(_, g)| !g.entries.is_empty())
-        .map(|(i, g)| (i, (0..g.entries.len()).collect()))
-        .collect();
-    Ok((make_layout(device, groups, 0)?, used))
+    Ok((layout, used))
 }
 
 pub(crate) fn compatible_layouts(a: &BindGroupLayout, b: &BindGroupLayout) -> bool {

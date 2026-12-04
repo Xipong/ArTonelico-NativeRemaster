@@ -1,3 +1,4 @@
+#include "native_pipeline_layout.hpp"
 // Exercise real depth comparisons and authored writes against independent pixels.
 #define AT1_NATIVE_AFAIL_HELPERS
 #include "native_afail_wgpu.cpp"
@@ -91,6 +92,7 @@ std::shared_ptr<ScopedDepthWrite> authored_write(At1HalTextureView depth) {
     z.depthCompare=At1HalCompareFunction_Always;
     z.depthWriteEnabled=At1HalOptionalBool_True;
     pipeline.depthStencil=&z;
+    const hal_test::NativePipelineLayout layout(g_device,{});pipeline.layout=layout.value;
     work->pipeline=at1HalDeviceCreateRenderPipeline(g_device,&pipeline);
     at1HalShaderModuleRelease(module);
     need(work->pipeline,"scoped authored depth pipeline");

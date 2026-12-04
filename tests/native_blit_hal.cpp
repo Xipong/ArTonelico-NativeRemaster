@@ -1,4 +1,5 @@
 #include <at1/hal.h>
+#include "native_pipeline_layout.hpp"
 
 #include <array>
 #include <cstdint>
@@ -66,6 +67,10 @@ struct BlitProbe {
             pipeline.vertex.entryPoint = text("vs");
             pipeline.fragment = &fragment;
             pipeline.primitive.topology = At1HalPrimitiveTopology_TriangleList;
+            const hal_test::NativePipelineLayout native_layout(device.get(),{{
+                hal_test::buffer_binding(1,At1HalBufferBindingType_Uniform),
+                hal_test::image_binding(2,At1HalTextureSampleType_UnfilterableFloat)}});
+            pipeline.layout=native_layout.value;
             auto &slot = pipelines[i];
             slot.reset(at1HalDeviceCreateRenderPipeline(device.get(), &pipeline));
             require(bool(slot), "blit pipeline creation failed");
@@ -83,18 +88,18 @@ struct BlitProbe {
     }
 
     Owned<At1HalBuffer, at1HalBufferRelease> buffer(std::size_t size, At1HalBufferUsage usage,
-                                                    const void *data = nullptr) {
+                                                    const void *data = nullptr,At1HalMemory memory=At1HalMemory_Device) {
         auto desc = AT1_HAL_BUFFER_DESCRIPTOR_INIT;
         desc.size = size;
         desc.usage = usage;
-        desc.mappedAtCreation = data != nullptr;
+        desc.memory=data ? At1HalMemory_Upload : memory;
         Owned<At1HalBuffer, at1HalBufferRelease> handle(at1HalDeviceCreateBuffer(device.get(), &desc));
         require(bool(handle), "buffer allocation failed");
         if (data) {
-            auto *mapped = at1HalBufferGetMappedRange(handle.get(), 0, size);
+            auto *mapped = at1HalBufferHostPointer(handle.get());
             require(mapped, "map blit input");
             std::memcpy(mapped, data, size);
-            at1HalBufferUnmap(handle.get());
+            require(at1HalBufferFlush(handle.get(),0,size),"publish blit input");
         }
         return handle;
     }
@@ -156,7 +161,7 @@ struct BlitProbe {
         const std::uint32_t row = w * 4;
         const std::uint32_t pitch = (row + 255) & ~255u;
         const std::size_t bytes = std::size_t(pitch) * h;
-        auto readback = buffer(bytes, At1HalBufferUsage_MapRead | At1HalBufferUsage_CopyDst);
+        auto readback = buffer(bytes,At1HalBufferUsage_CopyDst,nullptr,At1HalMemory_Readback);
         auto src = AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;
         src.texture = target.get();
         auto dst = AT1_HAL_TEXEL_COPY_BUFFER_INFO_INIT;
@@ -166,22 +171,14 @@ struct BlitProbe {
         Owned<At1HalCommandBuffer, at1HalCommandBufferRelease> commands(at1HalEncoderFinish(encoder.get(), nullptr));
         require(bool(commands), "finish blit pass and copy");
         const auto recorded = commands.get();
-        require(at1HalSubmit(device.get(), 1, &recorded) != 0, "submit blit");
-        auto status = At1HalMapAsyncStatus_Force32;
-        auto callback = AT1_HAL_BUFFER_MAP_CALLBACK_INFO_INIT;
-        callback.userdata1 = &status;
-        callback.callback = [](At1HalMapAsyncStatus value, At1HalStringView, void *result) {
-            *static_cast<At1HalMapAsyncStatus *>(result) = value;
-        };
-        at1HalBufferMapAsync(readback.get(), At1HalMapMode_Read, 0, bytes, callback);
-        while (status == At1HalMapAsyncStatus_Force32) at1HalDevicePoll(device.get(), true, nullptr);
-        require(status == At1HalMapAsyncStatus_Success, "map blit results");
-        const auto *data = static_cast<const std::uint8_t *>(
-            at1HalBufferGetConstMappedRange(readback.get(), 0, bytes));
+        const auto producing=at1HalSubmit(device.get(),1,&recorded);
+        require(producing!=0,"submit blit");
+        at1HalDevicePoll(device.get(),true,&producing);
+        require(at1HalBufferInvalidate(readback.get(),0,bytes),"invalidate blit readback");
+        const auto *data=static_cast<const std::uint8_t *>(at1HalBufferHostPointer(readback.get()));
         require(data, "read blit results");
         for (std::uint32_t y = 0; y < h; ++y)
             std::memcpy(out + std::size_t(row) * y, data + std::size_t(pitch) * y, row);
-        at1HalBufferUnmap(readback.get());
     }
 };
 

@@ -1,4 +1,5 @@
 // Synthetic Win32 drawable probe. No game, input, music, or desktop switch.
+#include "../../native_pipeline_layout.hpp"
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #define _WIN32_WINNT 0x0A00
@@ -89,6 +90,10 @@ int main(int argc, char **argv) {
         auto target = AT1_HAL_COLOR_TARGET_STATE_INIT; target.format = format;
         auto fs = AT1_HAL_FRAGMENT_STATE_INIT; fs.module = module; fs.entryPoint = text("fs"); fs.targets = &target; fs.targetCount = 1;
         auto pd = AT1_HAL_RENDER_PIPELINE_DESCRIPTOR_INIT; pd.vertex.module = module; pd.vertex.entryPoint = text("vs"); pd.fragment = &fs;
+        const hal_test::NativePipelineLayout native_layout(device,{{
+            hal_test::buffer_binding(1,At1HalBufferBindingType_Uniform),
+            hal_test::image_binding(2,At1HalTextureSampleType_UnfilterableFloat)}});
+        pd.layout=native_layout.value;
         auto pipeline = at1HalDeviceCreateRenderPipeline(device, &pd);
         require(pipeline, "blit pipeline");
         auto layout = at1HalRenderPipelineGetBindGroupLayout(pipeline, 0);

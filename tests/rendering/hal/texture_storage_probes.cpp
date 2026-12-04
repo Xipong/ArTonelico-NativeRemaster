@@ -1,4 +1,5 @@
 #include "../../hal_offscreen.hpp"
+#include "../../native_pipeline_layout.hpp"
 #include "native_texture_cache.hpp"
 
 #include <array>
@@ -47,6 +48,10 @@ int main(int argc, char **argv) try {
     auto pipeline_desc = AT1_HAL_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
     pipeline_desc.compute.module = module.get();
     pipeline_desc.compute.entryPoint = text(argv[3]);
+    const NativePipelineLayout native_layout(gpu.device.get(),{
+        {buffer_binding(0,At1HalBufferBindingType_ReadOnlyStorage),image_binding(4,At1HalTextureSampleType_Float),sampler_binding(5)},
+        {buffer_binding(3,At1HalBufferBindingType_Storage)}});
+    pipeline_desc.layout=native_layout.value;
     const Owned<At1HalComputePipeline, at1HalComputePipelineRelease> pipeline(
         at1HalDeviceCreateComputePipeline(gpu.device.get(), &pipeline_desc));
     require(bool(pipeline), "create texture fixture compute pipeline");

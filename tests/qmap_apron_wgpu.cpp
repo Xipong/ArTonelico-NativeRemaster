@@ -1,3 +1,4 @@
+#include "native_pipeline_layout.hpp"
 // Ordinary GPU command owner and Vulkan recorder: real field strips, color/depth and source ownership.
 #include "native_scene_consumer_wgpu.cpp"
 #include "at1_scene_capture.hpp"
@@ -187,6 +188,10 @@ struct ApronDepthProbe {
         const auto module=at1HalCompileShader(g_device,&shader);
         auto desc=AT1_HAL_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
         desc.compute.module=module;desc.compute.entryPoint={"main",4};
+        const hal_test::NativePipelineLayout native_layout(g_device,{{
+            hal_test::image_binding(0,At1HalTextureSampleType_Depth),
+            hal_test::buffer_binding(1,At1HalBufferBindingType_Storage)}});
+        desc.layout=native_layout.value;
         pipeline=at1HalDeviceCreateComputePipeline(g_device,&desc);
         at1HalShaderModuleRelease(module);
         need(pipeline,"depth probe pipeline");

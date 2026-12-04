@@ -16,7 +16,6 @@ struct Context {
     At1HalInstance instance=at1HalCreateInstance(nullptr);
 
     At1HalDevice device{};
-    At1HalDevice queue{};
     std::atomic_uint errors{};
     Context() {
         assert(instance);
@@ -27,7 +26,6 @@ struct Context {
             ++*static_cast<std::atomic_uint *>(owner);std::cerr.write(text.data,text.length)<<'\n';
         };
         device=at1HalCreateDevice(instance,&descriptor);assert(device);
-        queue=device;assert(queue);
     }
     ~Context() {
         at1HalDevicePoll(device,true,nullptr);assert(!errors);
@@ -58,7 +56,7 @@ struct Readback {
     At1HalBuffer buffer{};
     explicit Readback(Context &context,const Target &target,At1HalEncoder encoder) {
         auto descriptor=AT1_HAL_BUFFER_DESCRIPTOR_INIT;
-        descriptor.size=3*plane;descriptor.usage=At1HalBufferUsage_MapRead|At1HalBufferUsage_CopyDst;
+        descriptor.size=3*plane;descriptor.usage=At1HalBufferUsage_CopyDst;descriptor.memory=At1HalMemory_Readback;
         buffer=at1HalDeviceCreateBuffer(context.device,&descriptor);assert(buffer);
         auto from=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;
         auto to=AT1_HAL_TEXEL_COPY_BUFFER_INFO_INIT;
@@ -70,20 +68,14 @@ struct Readback {
         }
     }
     ~Readback(){at1HalBufferRelease(buffer);}
-    Pixels pixels(Context &context) {
-        std::atomic_int mapped{};
-        auto callback=AT1_HAL_BUFFER_MAP_CALLBACK_INFO_INIT;callback.userdata1=&mapped;
-        callback.callback=[](At1HalMapAsyncStatus result,At1HalStringView,void *owner) {
-            *static_cast<std::atomic_int *>(owner)=result==At1HalMapAsyncStatus_Success?1:-1;
-        };
-        at1HalBufferMapAsync(buffer,At1HalMapMode_Read,0,3*plane,callback);
-        while(!mapped)at1HalDevicePoll(context.device,true,nullptr);
-        assert(mapped==1 && !context.errors);
-        const auto *bytes=static_cast<const std::byte *>(at1HalBufferGetConstMappedRange(buffer,0,3*plane));assert(bytes);
+    Pixels pixels(Context &context,At1HalSubmissionIndex producing) {
+        at1HalDevicePoll(context.device,true,&producing);
+        assert(!context.errors && at1HalBufferInvalidate(buffer,0,3*plane));
+        const auto *bytes=static_cast<const std::byte *>(at1HalBufferHostPointer(buffer));assert(bytes);
         Pixels output;
         for(unsigned i=0;i<3;++i)for(unsigned y=0;y<height;++y)
             std::memcpy(output[i].data()+y*width,bytes+i*plane+y*pitch,width*4);
-        at1HalBufferUnmap(buffer);return output;
+        return output;
     }
 };
 }
@@ -126,12 +118,12 @@ int main() {
     Readback surround_read(context,surround,encoder);
     Readback fading_read(context,fading,encoder);
     const auto command=at1HalEncoderFinish(encoder,nullptr);assert(command);
-    assert(at1HalSubmit(context.queue,1,&command));
+    const auto producing=at1HalSubmit(context.device,1,&command);assert(producing);
     at1HalCommandBufferRelease(command);at1HalEncoderRelease(encoder);
-    const auto a=centered_read.pixels(context);
-    const auto b=full_read.pixels(context);
-    const auto c=surround_read.pixels(context);
-    const auto d=fading_read.pixels(context);
+    const auto a=centered_read.pixels(context,producing);
+    const auto b=full_read.pixels(context,producing);
+    const auto c=surround_read.pixels(context,producing);
+    const auto d=fading_read.pixels(context,producing);
     // The projected center remains unchanged. The two outer strips continue
     // the adjacent authored edge toward a low-contrast common background.
     constexpr std::array<unsigned,width> ambient_rgb{

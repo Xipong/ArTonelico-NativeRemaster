@@ -59,7 +59,7 @@ int main(int argc, char **argv) {
     pipeline_desc.compute.entryPoint = text("step");
     At1HalBindGroupLayout layout{};
     At1HalPipelineLayout pipeline_layout{};
-    if (grouped) {
+    {
         std::array entries{AT1_HAL_BIND_GROUP_LAYOUT_ENTRY_INIT, AT1_HAL_BIND_GROUP_LAYOUT_ENTRY_INIT,
                            AT1_HAL_BIND_GROUP_LAYOUT_ENTRY_INIT};
         const At1HalBufferBindingType types[] = {At1HalBufferBindingType_ReadOnlyStorage,
@@ -69,10 +69,10 @@ int main(int argc, char **argv) {
             entries[i].visibility = At1HalShaderStage_Compute;
             entries[i].buffer.type = types[i];
         }
-        entries[2].buffer.hasDynamicOffset = true;
+        entries[2].buffer.hasDynamicOffset = grouped;
         entries[2].buffer.minBindingSize = 4;
         auto desc = AT1_HAL_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
-        desc.entryCount = entries.size();
+        desc.entryCount = grouped ? entries.size() : 2;
         desc.entries = entries.data();
         layout = at1HalDeviceCreateBindGroupLayout(device, &desc);
         auto pld = AT1_HAL_PIPELINE_LAYOUT_DESCRIPTOR_INIT;
@@ -86,8 +86,6 @@ int main(int argc, char **argv) {
     if (grouped) {
         pipeline_desc.compute.entryPoint = text("twice");
         twice = at1HalDeviceCreateComputePipeline(device, &pipeline_desc);
-    } else {
-        layout = at1HalComputePipelineGetBindGroupLayout(pipeline, 0);
     }
     constexpr unsigned words = 4096, steps = 82, checkpoint = 40;
     constexpr std::uint64_t data_bytes = words * 4;

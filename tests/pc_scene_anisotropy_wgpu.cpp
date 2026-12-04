@@ -16,9 +16,9 @@ constexpr std::array<unsigned, 3> words{120, 1, 4};
 constexpr std::array<unsigned,8> slots{0,1,2,4,5,6,7,8};
 void check(bool ok, const char *message) { if (!ok) throw std::runtime_error(message); }
 void message(At1HalStringView s) { std::cerr.write(s.data, s.length) << '\n'; }
-At1HalBuffer buffer(At1HalDevice d, unsigned size, At1HalBufferUsage usage) {
+At1HalBuffer buffer(At1HalDevice d, unsigned size, At1HalBufferUsage usage,At1HalMemory memory=At1HalMemory_Device) {
     At1HalBufferDescriptor desc = AT1_HAL_BUFFER_DESCRIPTOR_INIT;
-    desc.size = size; desc.usage = usage;
+    desc.size=size;desc.usage=usage;desc.memory=memory;
     return at1HalDeviceCreateBuffer(d, &desc);
 }
 }
@@ -45,7 +45,6 @@ int main(int argc, char **argv) try {
     std::cout << "adapter="; std::cout.write(info.device.data, info.device.length);
     std::cout << " backend=" << argv[4] << '\n';
 
-    auto q = d;
     std::ifstream shader_file(argv[1], std::ios::binary);
     std::string shader{std::istreambuf_iterator<char>(shader_file), {}};
     check(!shader.empty(), "shader read failed");
@@ -125,7 +124,7 @@ int main(int argc, char **argv) try {
     gd.layout = layout; gd.entryCount = slots.size(); gd.entries = bindings;
 
     auto vertices = buffer(d, 6*48, At1HalBufferUsage_Vertex | At1HalBufferUsage_CopyDst);
-    auto readback = buffer(d, side*row, At1HalBufferUsage_CopyDst | At1HalBufferUsage_MapRead);
+    auto readback = buffer(d, side*row, At1HalBufferUsage_CopyDst,At1HalMemory_Readback);
     At1HalTexelCopyTextureInfo src = AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT; src.texture = target;
     At1HalTexelCopyBufferInfo dst = AT1_HAL_TEXEL_COPY_BUFFER_INFO_INIT;
     dst.buffer = readback; dst.layout.bytesPerRow = row; dst.layout.rowsPerImage = side;
@@ -137,7 +136,7 @@ int main(int argc, char **argv) try {
     At1HalTexelCopyTextureInfo fb = AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT; fb.texture = feedback;
     At1HalTexelCopyBufferLayout fb_layout = AT1_HAL_TEXEL_COPY_BUFFER_LAYOUT_INIT;
     fb_layout.bytesPerRow = side*4; fb_layout.rowsPerImage = side;
-    at1HalQueueWriteTexture(q, &fb, feedback_data.data(), feedback_data.size(), &fb_layout, &extent);
+    at1HalQueueWriteTexture(d, &fb, feedback_data.data(), feedback_data.size(), &fb_layout, &extent);
     unsigned cases; read(&cases, 4);
     for (unsigned k=0; k<cases; ++k) {
         unsigned hd; read(&hd, 4); check(hd<=1, "fixture source kind");
@@ -162,17 +161,17 @@ int main(int argc, char **argv) try {
             source_layout.rowsPerImage = source_side;
             std::vector<char> image(source_side * source_side * 4);
             read(image.data(), image.size());
-            at1HalQueueWriteTexture(q, &source_copy, image.data(), image.size(), &source_layout, &source_extent);
+            at1HalQueueWriteTexture(d, &source_copy, image.data(), image.size(), &source_layout, &source_extent);
             bindings[5].textureView=source_view;
         }
         std::array<char, 6*48> v;
-        read(v.data(), v.size()); at1HalQueueWriteBuffer(q, vertices, 0, v.data(), v.size());
+        read(v.data(), v.size()); at1HalQueueWriteBuffer(d, vertices, 0, v.data(), v.size());
         std::array<std::uint32_t,120> setups;
         read(setups.data(),sizeof setups);
-        at1HalQueueWriteBuffer(q,buffers[0],0,setups.data(),sizeof setups);
+        at1HalQueueWriteBuffer(d,buffers[0],0,setups.data(),sizeof setups);
         for(unsigned i=1;i<words.size();++i) {
             std::vector<char> data(words[i]*4);read(data.data(),data.size());
-            at1HalQueueWriteBuffer(q,buffers[i],0,data.data(),data.size());
+            at1HalQueueWriteBuffer(d,buffers[i],0,data.data(),data.size());
         }
         const At1HalExtent3D image_extent{8,8,1};
         auto image_desc=AT1_HAL_TEXTURE_DESCRIPTOR_INIT;
@@ -186,7 +185,7 @@ int main(int argc, char **argv) try {
         auto copy=AT1_HAL_TEXEL_COPY_TEXTURE_INFO_INIT;
         copy.texture=image;
         const auto image_layout=AT1_HAL_TEXEL_COPY_BUFFER_LAYOUT_INIT;
-        at1HalQueueWriteTexture(q,&copy,image_texels.data(),sizeof image_texels,&image_layout,&image_extent);
+        at1HalQueueWriteTexture(d,&copy,image_texels.data(),sizeof image_texels,&image_layout,&image_extent);
         auto sampler=AT1_HAL_SAMPLER_DESCRIPTOR_INIT;
         sampler.minFilter=sampler.magFilter=At1HalFilterMode_Linear;
         sampler.addressModeU=At1HalAddressMode_Repeat;
@@ -209,18 +208,14 @@ int main(int argc, char **argv) try {
         at1HalRenderPassSetVertexBuffer(pass, 0, vertices, 0, 6*48);
         at1HalRenderPassDraw(pass, 6, 1, 0, 0); at1HalRenderPassEnd(pass);
         at1HalEncoderCopyTextureToBuffer(encoder, &src, &dst, &extent);
-        auto command = at1HalEncoderFinish(encoder, nullptr); at1HalSubmit(q, 1, &command);
-        struct Map { At1HalMapAsyncStatus status{}; bool done{}; } map;
-        At1HalBufferMapCallbackInfo cb = AT1_HAL_BUFFER_MAP_CALLBACK_INFO_INIT;
-        cb.userdata1 = &map;
-        cb.callback = [](At1HalMapAsyncStatus s, At1HalStringView, void *p) { *static_cast<Map *>(p) = {s,true}; };
-        at1HalBufferMapAsync(readback, At1HalMapMode_Read, 0, side*row, cb);
-        at1HalDevicePoll(d, true, nullptr);
-        check(map.done && map.status==At1HalMapAsyncStatus_Success && !errors, "offscreen submit/map failed");
-        auto data = static_cast<const char *>(at1HalBufferGetConstMappedRange(readback, 0, side*row));
-        check(data, "mapped range");
-        for (unsigned y=0; y<side; ++y) output.write(data+y*row,side*4);
-        at1HalBufferUnmap(readback); at1HalCommandBufferRelease(command);
+        auto command=at1HalEncoderFinish(encoder,nullptr);
+        const auto producing=at1HalSubmit(d,1,&command);check(producing,"offscreen submit failed");
+        at1HalDevicePoll(d,true,&producing);
+        check(at1HalBufferInvalidate(readback,0,side*row) && !errors,"invalidate offscreen readback");
+        const auto data=static_cast<const char *>(at1HalBufferHostPointer(readback));
+        check(data,"readback pointer");
+        for(unsigned y=0;y<side;++y)output.write(data+y*row,side*4);
+        at1HalCommandBufferRelease(command);
         at1HalRenderPassRelease(pass); at1HalEncoderRelease(encoder);
         at1HalBindGroupRelease(case_group);
         at1HalSamplerRelease(bindings[4].sampler);

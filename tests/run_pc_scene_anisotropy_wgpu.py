@@ -205,11 +205,11 @@ def build(fixture, obj, software, vulkan_library=None):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--backend', choices=('vulkan', 'vulkan-cpu'), default='vulkan')
-    p.add_argument('--wgpu-library', type=Path, help='project direct HAL shared library (vulkan-cpu only)')
+    p.add_argument('--vulkan-library', type=Path, help='project direct HAL shared library (vulkan-cpu only)')
     args = p.parse_args()
     software = args.backend == 'vulkan-cpu'
     if (software and sys.platform != 'linux') or (args.vulkan_library and not software):
-        p.error('vulkan-cpu and --wgpu-library require Linux')
+        p.error('vulkan-cpu and --vulkan-library require Linux')
     powershell = require_windows_fixture() if not software else None
     obj, out = Path(os.environ['AGENT_OBJ_DIR']), Path(os.environ['AGENT_OUT_DIR'])
     fixture = Path(__file__).with_name('pc_scene_anisotropy_wgpu.cpp')
@@ -250,7 +250,7 @@ def main():
     shader = ROOT / SHADER
     plain = run('unmarked', shader, False)
     actual = run('marked', shader, True)
-    report = {'backend': args.backend, 'shader_sha256': sha(shader), 'wgpu_sha256': sha(dll), 'cases': []}
+    report = {'backend': args.backend, 'shader_sha256': sha(shader), 'vulkan_sha256': sha(dll), 'cases': []}
     for case, result, old in zip(CASES, actual, plain):
         assert np.any(old[..., 3]), (case.name, 'must cover actual pixels')
         changed = int(np.count_nonzero(np.any(result != old, axis=-1)))
