@@ -5,6 +5,8 @@
 #include <cstdint>
 #include <iostream>
 #include <thread>
+#include <memory>
+#include <vector>
 
 struct Source {
     std::uint64_t frame{}, identity{};
@@ -16,7 +18,15 @@ struct Receipt {
 static void exchange() {
     using Exchange = ps2::at1_input::PresentationExchange<Source, Receipt, 3>;
     Exchange flow;
-    Exchange::Batch batch;
+    struct Observed { Source source; Receipt receipt; };
+    const auto drain = [](Exchange &exchange) {
+        std::vector<Observed> result;
+        exchange.drain([&](auto ready) {
+            for (const auto &completion : ready)
+                result.push_back({*completion.source, completion.receipt});
+        });
+        return result;
+    };
     auto submit = [&](unsigned frame, unsigned identity, unsigned limit = 3) {
         auto *source = flow.submit(frame, limit);
         if (source) source->identity = identity;
@@ -29,8 +39,8 @@ static void exchange() {
     assert(!flow.has_acknowledged());
     assert(flow.acknowledge(11, 0, {false, true}));
     assert(!flow.acknowledge(10, 0, {true, true}));
-    auto ready = flow.drain(batch);
-    assert(ready.size() == 1 && ready[0].source->frame == 11 && ready[0].source->identity == 200);
+    auto ready = drain(flow);
+    assert(ready.size() == 1 && ready[0].source.frame == 11 && ready[0].source.identity == 200);
     assert(!ready[0].receipt.success && ready[0].receipt.viewport_matches);
     assert(!flow.has_acknowledged());
 
@@ -40,21 +50,21 @@ static void exchange() {
     assert(flow.acknowledge(12, 0, {true, false}));
     assert(flow.acknowledge(13, 0, {true, true}));
     assert(flow.acknowledge(14, 0, {false, false}));
-    ready = flow.drain(batch);
+    ready = drain(flow);
     assert(ready.size() == 3);
-    assert(ready[0].source->identity == 300 && ready[0].receipt.success && !ready[0].receipt.viewport_matches);
-    assert(ready[1].source->identity == 400 && ready[1].receipt.success && ready[1].receipt.viewport_matches);
-    assert(ready[2].source->identity == 500 && !ready[2].receipt.success && !ready[2].receipt.viewport_matches);
-    assert(!flow.acknowledge(14, 0, {true, true}) && flow.drain(batch).empty());
+    assert(ready[0].source.identity == 300 && ready[0].receipt.success && !ready[0].receipt.viewport_matches);
+    assert(ready[1].source.identity == 400 && ready[1].receipt.success && ready[1].receipt.viewport_matches);
+    assert(ready[2].source.identity == 500 && !ready[2].receipt.success && !ready[2].receipt.viewport_matches);
+    assert(!flow.acknowledge(14, 0, {true, true}) && drain(flow).empty());
 
     for (unsigned n = 0; n < 1000; ++n) {
         const unsigned first = 100 + 3 * n;
         for (unsigned i = 0; i < 3; ++i) assert(submit(first + i, 7 * (first + i)));
         for (unsigned i = 0; i < 3; ++i) assert(flow.acknowledge(first + i, 0, {i != 1, true}));
-        ready = flow.drain(batch);
+        ready = drain(flow);
         assert(ready.size() == 3);
         for (unsigned i = 0; i < 3; ++i) {
-            assert(ready[i].source->identity == 7 * (first + i));
+            assert(ready[i].source.identity == 7 * (first + i));
             assert(ready[i].receipt.success == (i != 1));
         }
     }
@@ -62,7 +72,7 @@ static void exchange() {
     flow.clear_pending();
     std::thread late_render([&] { assert(!flow.acknowledge(4000, 0, {true, true})); });
     late_render.join();
-    assert(flow.drain(batch).empty());
+    assert(drain(flow).empty());
 
     Exchange threaded;
     std::atomic<unsigned> phase{0};
@@ -79,8 +89,8 @@ static void exchange() {
         source->identity = i + 1000;
         phase.store(2 * i - 1);
         while (phase.load() != 2 * i) std::this_thread::yield();
-        const auto out = threaded.drain(batch);
-        assert(out.size() == 1 && out[0].source->identity == i + 1000 && out[0].receipt.success == bool(i % 2));
+        const auto out = drain(threaded);
+        assert(out.size() == 1 && out[0].source.identity == i + 1000 && out[0].receipt.success == bool(i % 2));
     }
     render.join();
 
@@ -92,10 +102,37 @@ static void exchange() {
         stale.join();
         assert(!flow.has_acknowledged());
         assert(flow.acknowledge(301, timeline, {true, true}));
-        const auto out = flow.drain(batch);
-        assert(out.size() == 1 && out[0].source->identity == timeline && out[0].receipt.success);
+        const auto out = drain(flow);
+        assert(out.size() == 1 && out[0].source.identity == timeline && out[0].receipt.success);
         assert(submit(302, timeline) && flow.acknowledge(302, timeline, {true, false}));
     }
+    // Observe actual payload destruction, not slot indices or layout.
+    struct OwnedSource {
+        std::uint64_t frame;
+        std::shared_ptr<int> payload;
+    };
+    ps2::at1_input::PresentationExchange<OwnedSource, Receipt, 3> owned;
+    const auto add = [&](unsigned frame) {
+        auto *source = owned.submit(frame);
+        assert(source);
+        source->payload = std::make_shared<int>(int(frame));
+        return std::weak_ptr<int>(source->payload);
+    };
+    const auto skipped=add(1), completed=add(2), pending=add(3);
+    assert(owned.acknowledge(2,0,{true,true}));
+    owned.drain([&](auto ready) {
+        assert(ready.size()==1 && skipped.expired() && !completed.expired());
+        assert(*ready[0].source->payload==2);
+        // Handoff during consumption must not invalidate the detached batch.
+        owned.clear_pending();
+        assert(pending.expired() && !completed.expired());
+        assert(*ready[0].source->payload==2);
+    });
+    assert(completed.expired());
+    const auto reset=add(4);
+    assert(owned.acknowledge(4,0,{true,true}));
+    owned.reset_timeline(1);
+    assert(reset.expired());
     std::cout << "presentation exchange: completion identity, retirement and timeline isolation PASS\n";
 }
 
