@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Split the pinned retail ISO into PC components and verify offline.
 
-Linux/WSL, standard library only. The source is opened read-only; the complete
-logical disc is preserved as named files plus exact gap bytes, not a shadow ISO.
+Linux/WSL, standard library only. The importer authenticates the source ISO,
+then installs game files and the source fragments needed for their final sectors.
 """
 from __future__ import annotations
 

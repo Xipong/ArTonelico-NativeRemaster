@@ -51,8 +51,8 @@ def test_installed_retail_boot_reboot_and_streams(executable):
         pytest.skip('AT1_INSTALLED_TEST_DATA selects a read-only imported retail tree')
     root = Path(root)
     tracked = [root / name for name in ('disc.at1layout', 'boot.elf', 'assets/rpk/fpack/map.fp',
-                                       'audio/STREAM/STREAM.AFS/stream.layout.bin', 'audio/voice/V0000.AFS',
-                                       'system/SYSTEM.CNF', 'system/MODULES/IOPRP300.IMG', '_disc/gap-0.bin')]
+                                       'audio/STREAM/STREAM.AFS/tracks.at1', 'audio/voice/V0000.AFS',
+                                       'system/SYSTEM.CNF', 'system/MODULES/IOPRP300.IMG')]
     before = [(p.stat().st_size, p.stat().st_mtime_ns) for p in tracked]
     observe(executable, root, 'retail')
     assert [(p.stat().st_size, p.stat().st_mtime_ns) for p in tracked] == before

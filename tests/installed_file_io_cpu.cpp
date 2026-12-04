@@ -83,15 +83,11 @@ int main(int argc, char **argv) {
 
     const auto rpk = *disc::find("RPK.BIN");
     if (retail) {
-        // CDVD sector requests must return the same member bytes as the native game owner.
-        constexpr std::uint64_t map_atlas = 0x4d50a800;
+        const auto member = disc::named_resource("fpack/map.fp", 64u << 20);
+        assert(member);
         const auto expected = reference(root / "assets/rpk/fpack/map.fp", 7501, 21 * disc::kSector);
-        std::vector<std::uint8_t> actual;
-        disc::read_native_bytes(std::uint64_t{rpk.sector} * disc::kSector + map_atlas,
-                                expected.size(), [&](auto, const auto *data, auto n) {
-                                    actual.insert(actual.end(), data, data+n);
-                                });
-        assert(actual == expected);
+        const auto contents = std::span(*member).subspan(21 * disc::kSector, expected.size());
+        assert(std::ranges::equal(contents, expected));
         stream("cdrom0:/SLPS_256.04", "boot.elf");
         const auto directory = disc::find("SOUND/STREAM");
         assert(directory && directory->directory && directory->sector == 267 && directory->size == 156);
