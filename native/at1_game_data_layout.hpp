@@ -40,8 +40,7 @@ public:
     // guest allocations and async publication retain their own read-only lease.
     using ArchiveLease = std::shared_ptr<const std::vector<std::uint8_t>>;
     ArchiveLease archive_resource(ArchiveMember member) const;
-    void read_archive_member(ArchiveMember member, void *out) const;
-    // Archive 0 track ordinals are shared by the retail file and split install.
+    // Archive 0 track ordinals address the individual installed ADX files.
     std::uint32_t stream_member_size(std::uint32_t ordinal) const;
     void read_stream_member(std::uint32_t ordinal, std::uint64_t offset, void *out, std::size_t size) const;
     // Exact logical read or exception. Failure may have filled part of out.

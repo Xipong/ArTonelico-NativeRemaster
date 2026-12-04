@@ -75,14 +75,6 @@ inline Roster parse_header(std::span<const std::uint8_t, header_bytes> header) {
 
 } // namespace detail
 
-inline std::optional<MemberIndex> index_raw_members(std::span<const std::uint8_t, header_bytes> header) {
-    constexpr ::at1::model_resource::detail::Hash sha{
-        0x78,0x32,0x65,0x37,0x22,0x52,0x14,0x0d,0x36,0xdf,0xd3,0xca,0xe8,0x4f,0x23,0xaf,
-        0x7d,0x5f,0x6a,0xd8,0x6a,0xb1,0xd3,0x8c,0x3b,0x8b,0xe0,0xe0,0x0b,0xe3,0xbb,0xa6};
-    if (::at1::model_resource::detail::sha256(header) != sha) return {};
-    return detail::parse_header(header).members;
-}
-
 // Byte backing for archive 0, not a new CRI playback owner. File handles are
 // supplied by the installed mount's existing no-follow file capability. This
 // class is used under the shared mount lifetime lock with positioned I/O.

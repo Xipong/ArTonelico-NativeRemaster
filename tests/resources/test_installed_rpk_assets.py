@@ -144,10 +144,6 @@ def native_named_reader(tmp_path_factory):
     return binary
 
 
-def test_native_named_raw_ranges(native_named_reader):
-    subprocess.run([native_named_reader], check=True, timeout=30)
-
-
 def test_native_named_events_on_installed_layout(native_named_reader):
     data = os.environ.get('AT1_INSTALLED_TEST_DATA')
     events = os.environ.get('AT1_EVENT_RETAIL_DIR')

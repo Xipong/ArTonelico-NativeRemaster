@@ -36,21 +36,9 @@ def test_stream_bank_through_layout(tmp_path):
         (root/'suffix').write_bytes(suffix)
         (root/'disc.at1layout').write_text(layout)
 
-    # Keep only the authenticated AFS index and the exact ADX spans this
-    # fixture reads. This uses the production raw held-file path without a
-    # second physical copy of all 703 MB of original music.
     members = (0, 17, 114, 120)
-    with Path(source).open('rb') as oracle, raw_archive.open('wb') as sparse:
-        header = oracle.read(2048)
-        sparse.truncate(length)
-        sparse.write(header)
-        for ordinal in members:
-            at, size = struct.unpack_from('<II', header, 8 + ordinal * 8)
-            for offset in (0, size // 2, size - 61):
-                oracle.seek(at + offset)
-                sparse.seek(at + offset)
-                sparse.write(oracle.read(61))
-
+    with raw_archive.open('wb') as file:
+        file.truncate(length)
     unit = tmp_path/'check.cpp'
     unit.write_text('''#include "at1_game_data_layout.hpp"
 #include <array>
@@ -68,7 +56,6 @@ int main(int argc,char **argv) {
  ps2::at1::data::Layout l; std::string why; bool opened=l.open(argv[1],why);
  const std::string_view mode=argv[3];
  if(mode=="refuse") {assert(!opened);return 0;} assert(opened);
- if(mode=="invalid-header") {assert(l.stream_member_size(0)==0);return 0;}
  auto ent=l.components().at(1); std::ifstream oracle(argv[2],std::ios::binary);
  std::array<unsigned char, 2048> table{};
  oracle.read(reinterpret_cast<char *>(table.data()), table.size()); assert(oracle);
@@ -85,7 +72,6 @@ int main(int argc,char **argv) {
   catch(const std::runtime_error &) {}
  }
  assert(l.stream_member_size(121)==0);
- if(mode=="raw") return 0;
  std::array<char,49152> file{},raw{},ref{};
  for(auto at:{0ULL,2046ULL,114233333ULL,ent.size-49152ULL}) {
   oracle.seekg(at);oracle.read(ref.data(),ref.size());assert(oracle);
@@ -98,10 +84,6 @@ int main(int argc,char **argv) {
     args = [exe, split/'disc.at1layout', source]
     subprocess.run([*args,'split'],check=True)
     raw_args = [exe, raw/'disc.at1layout', source]
-    subprocess.run([*raw_args,'raw'],check=True)
-    with raw_archive.open('r+b') as corrupt:
-        # Keep the extent sizes unchanged while invalidating the raw index.
-        corrupt.write(b'\0')
-    subprocess.run([*raw_args,'invalid-header'],check=True)
+    subprocess.run([*raw_args,'refuse'],check=True)
     track = next(bank.glob('*.adx')); track.rename(tmp_path/'removed-track');track.symlink_to(tmp_path/'removed-track')
     subprocess.run([*args,'refuse'],check=True)

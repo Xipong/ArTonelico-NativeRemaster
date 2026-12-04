@@ -25,11 +25,9 @@ def inspect(components):
     elf = (components / 'boot.elf').read_bytes()
     if sha256(elf) != ELF_SHA256:
         raise FormatError('expected the exact Japanese retail boot.elf')
-    archive = components / 'assets' / 'RPK.BIN'
-    entry, = (e for e in read_elf_index(elf, archive.stat().st_size) if e.name == EVENT)
-    with archive.open('rb') as f:
-        f.seek(entry.offset)
-        raw = f.read(entry.size)
+    from install_rpk_assets import ARCHIVE_BYTES
+    entry, = (e for e in read_elf_index(elf, ARCHIVE_BYTES) if e.name == EVENT)
+    raw = (components / 'assets/rpk' / EVENT).read_bytes()
     if len(raw) != entry.size or sha256(raw) != EVENT_SHA256:
         raise FormatError(f'{EVENT} bytes do not match Japanese retail')
     event = parse_evd(raw)
@@ -69,7 +67,7 @@ def inspect(components):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('components', type=Path, help='directory containing boot.elf and assets/RPK.BIN')
+    parser.add_argument('components', type=Path, help='directory containing boot.elf and assets/rpk')
     args = parser.parse_args()
     try:
         evidence = inspect(args.components)

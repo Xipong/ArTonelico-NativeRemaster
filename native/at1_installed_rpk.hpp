@@ -51,101 +51,6 @@ struct MemberInfo {
     throw std::runtime_error(std::string("installed RPK: ") + why);
 }
 
-template<class Read>
-std::uint32_t read_named(std::uint32_t size, std::size_t limit, std::vector<std::uint8_t> *output, Read &&read) {
-    if (size > limit) fail("named resource exceeds consumer limit");
-    if (output) {
-        std::vector<std::uint8_t> bytes(size);
-        read(reinterpret_cast<char *>(bytes.data()), size);
-        *output = std::move(bytes);
-    }
-    return size;
-}
-
-// The raw import uses the retail ELF's exact member spans against the held
-// archive file. It needs neither compatibility bytes nor a virtual disc LBA.
-class RawIndex {
-public:
-    template<class Read>
-    static RawIndex from_retail_elf(Read &&read) {
-        constexpr std::uint32_t table_address = 0x3e6d88, names_address = 0x8fc408, elf_load_bias = 0xff000;
-        constexpr std::uint32_t names_end = 0x90cd3e;
-        using ::at1::model_resource::detail::Hash;
-        using ::at1::model_resource::detail::sha256;
-        constexpr Hash table_sha{
-            0xd6,0xe7,0xba,0x60,0x63,0x1b,0x8d,0x5d,0x30,0x50,0x00,0xd2,0x5a,0x9a,0xa6,0xda,
-            0x91,0x9e,0xba,0x21,0x18,0xce,0x74,0xf9,0x48,0xda,0xc4,0xb6,0xc2,0xf1,0x0b,0x12};
-        constexpr Hash names_sha{
-            0x85,0x78,0x3f,0x21,0x46,0x43,0xec,0xe4,0x8e,0xee,0xd1,0x9e,0x62,0xf6,0x17,0x35,
-            0x36,0xa5,0xd4,0xb0,0xde,0xf5,0x0c,0xeb,0x8b,0x39,0x0b,0xd2,0xfd,0x97,0x95,0x4f};
-        std::vector<std::uint8_t> table(member_count * 12), names(names_end - names_address);
-        read(table_address - elf_load_bias, reinterpret_cast<char *>(table.data()), table.size());
-        read(names_address - elf_load_bias, reinterpret_cast<char *>(names.data()), names.size());
-        if (sha256(table) != table_sha || sha256(names) != names_sha) fail("wrong retail ELF member index");
-        return from_ranges(table, names, names_address, component_bytes);
-    }
-
-    static RawIndex from_ranges(std::span<const std::uint8_t> table, std::span<const std::uint8_t> names,
-                                std::uint32_t names_address, std::uint32_t archive_bytes) {
-        if (table.empty() || table.size() % 12 || table.size() / 12 > member_count)
-            fail("invalid ELF member table size");
-        const auto word = [&](std::size_t at) {
-            return std::uint32_t(table[at]) | (std::uint32_t(table[at + 1]) << 8) |
-                   (std::uint32_t(table[at + 2]) << 16) | (std::uint32_t(table[at + 3]) << 24);
-        };
-        RawIndex result;
-        std::uint32_t end = 0;
-        for (std::size_t at = 0; at < table.size(); at += 12) {
-            const auto name_pointer = word(at);
-            const auto name_at = name_pointer - names_address;
-            const auto offset = std::uint64_t(word(at + 4)) * 2048;
-            const auto size = word(at + 8);
-            if (name_pointer < names_address || name_at >= names.size() || offset < end || offset >= archive_bytes ||
-                !size || size > archive_bytes - offset)
-                fail("invalid ELF member range");
-            const auto *name = reinterpret_cast<const char *>(names.data() + name_at);
-            const auto *nul = static_cast<const char *>(std::memchr(name, 0, names.size() - name_at));
-            if (!nul || nul == name) fail("invalid ELF member name");
-            if (!result.named_.emplace(std::string(name, nul), static_cast<std::uint32_t>(result.members_.size())).second)
-                fail("duplicate ELF member name");
-            result.members_.push_back({static_cast<std::uint32_t>(offset), size});
-            end = static_cast<std::uint32_t>(offset) + size;
-        }
-        return result;
-    }
-
-    template<class Read>
-    std::uint32_t named(std::string_view name, std::size_t limit, std::vector<std::uint8_t> *output, Read &&read) const {
-        const auto member = find(name);
-        if (!member) return 0;
-        return read_named(member->bytes, limit, output, [&](char *out, std::size_t size) {
-            read_member(member->ordinal, out, size, read);
-        });
-    }
-
-    std::optional<MemberInfo> find(std::string_view name) const {
-        const auto found = named_.find(name);
-        if (found == named_.end()) return {};
-        return MemberInfo{found->second, members_[found->second].bytes};
-    }
-
-    template<class Read>
-    void read_member(std::uint32_t ordinal, char *out, std::size_t size, Read &&read) const {
-        validate_member(ordinal, size);
-        if (!out) fail("null named archive member destination");
-        read(members_[ordinal].offset, out, size);
-    }
-
-    void validate_member(std::uint32_t ordinal, std::size_t size) const {
-        if (ordinal >= members_.size() || size != members_[ordinal].bytes)
-            fail("wrong named archive member extent");
-    }
-private:
-    struct Member { std::uint32_t offset, bytes; };
-    std::vector<Member> members_;
-    std::map<std::string, std::uint32_t, std::less<>> named_;
-};
-
 // The mount supplies an owning, persistent no-follow opening capability for
 // slash-separated paths relative to its physical RPK tree, including parents.
 // No member handles are retained. Admission and every span inspect a single
@@ -203,14 +108,6 @@ public:
             if (member.info.size != member.end - member.offset)
                 throw std::runtime_error("installed RPK member size mismatch: " + member.path);
         }
-    }
-
-    std::uint32_t named(std::string_view path, std::size_t limit, std::vector<std::uint8_t> *output) const {
-        const auto member = find(path);
-        if (!member) return 0;
-        return read_named(member->bytes, limit, output, [&](char *out, std::size_t size) {
-            read_member(member->ordinal, out, size);
-        });
     }
 
     std::optional<MemberInfo> find(std::string_view path) const {
