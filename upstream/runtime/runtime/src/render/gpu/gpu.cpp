@@ -1417,6 +1417,23 @@ namespace visual {
 std::unique_ptr<VisualSceneOutput> output;
 host_presentation::VisualClock clock;
 std::uint64_t request{}, layout{}, rendered{}, shown{}, reused_scene{};
+// A slot's serial identifies a completed scene recording. The window shader
+// also depends on the fitted rectangle and sampling mode. Issue a new tag
+// whenever either operand changes, even when a scene image is reused.
+struct BlitIdentity {
+    std::uint64_t paint{};
+    std::array<std::uint32_t,8> words{};
+    unsigned width{},height{};
+    bool operator==(const BlitIdentity &) const = default;
+};
+std::uint64_t blit_tag(const VisualSceneOutput::Slot *slot,const std::uint32_t (&words)[8]) {
+    if(!slot || g_overlay.on || g_picture.window.visible_hud() || g_picture.window.layers[1])return 0;
+    static BlitIdentity previous;
+    static std::uint64_t tag{};
+    const BlitIdentity current{slot->paint_serial,std::to_array(words),g_surface_width,g_surface_height};
+    if(current!=previous) {previous=current;tag=rendered+1;}
+    return tag;
+}
 using Fence=::at1::vulkan_scene::VisualFence;
 Fence completed() { return {g_live_submissions.epoch,g_live_submissions.completed}; }
 void reset() {
@@ -1474,38 +1491,43 @@ std::optional<std::array<unsigned,4>> nonblack_scissor(const std::uint32_t (&wor
 
 WindowReceipts encode_picture(At1VkEncoder enc,At1VkTexture present_texture,const RetainedPicture &picture,
                               const std::uint32_t (&words)[8],At1VkDescriptorSet retained_group,
-                              std::uint64_t &content_key,std::optional<std::array<unsigned,4>> black_bounds={}) {
+                              std::uint64_t &content_key,std::optional<std::array<unsigned,4>> black_bounds,bool preserved) {
     wt::Scope s(wt::kRenderPass);
     At1VkRenderPassColorAttachment color = AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT;
     color.view = present_texture;
-    color.loadOp = At1VkLoadOp_Clear;
+    color.loadOp = preserved ? At1VkLoadOp_Load : At1VkLoadOp_Clear;
     color.storeOp = At1VkStoreOp_Store;
     color.clearValue = At1VkColor{0.0, 0.0, 0.0, 1.0};
     At1VkRenderPassDescriptor rd = AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;
     rd.colorAttachmentCount = 1;
     rd.colorAttachments = &color;
+    // A reacquired matching image still consumes the ordinary acquire,
+    // submission and present semaphores. No pixel needs another shader call.
+    if(preserved)rd.renderArea[2]=rd.renderArea[3]=1;
     At1VkRenderPass rp = at1VkEncoderBeginRenderPass(enc, &rd);
     // present() sealed these dimensions with this picture's blit parameters.
     // Never re-read a mutable display preference when encoding its viewport.
     const auto rect=picture_viewport(words);
-    at1VkRenderPassSetViewport(rp, static_cast<float>(rect.x), static_cast<float>(rect.y),
-                                    static_cast<float>(rect.width), static_cast<float>(rect.height), 0.0f, 1.0f);
-    auto pipeline=g_blit;
-    if(words[7]&0x80000000u) {
-        if(words[0]==words[5] && words[1]==words[6]) pipeline=g_native_size_blit;
-        else if(g_area_blit && ((4*words[0]==5*words[5] && 4*words[1]==5*words[6]) ||
-                               (2*words[0]==3*words[5] && 2*words[1]==3*words[6]))) pipeline=g_area_blit;
-    }
-    at1VkRenderPassSetPipeline(rp,pipeline);
-    at1VkRenderPassSetDescriptorSet(rp, 0, retained_group ? retained_group :
-        g_scene_texture.group, 0, nullptr);
-    const auto crop=black_bounds ? nonblack_scissor(words,*black_bounds,rect) : std::nullopt;
-    if (!crop) {
-        at1VkRenderPassDraw(rp,3,1,0,0);
-    } else if ((*crop)[2] && (*crop)[3]) {
-        at1VkRenderPassSetScissorRect(rp,(*crop)[0],(*crop)[1],(*crop)[2],(*crop)[3]);
-        at1VkRenderPassDraw(rp,3,1,0,0);
-        at1VkRenderPassSetScissorRect(rp,0,0,g_surface_width,g_surface_height);
+    if(!preserved) {
+        at1VkRenderPassSetViewport(rp, static_cast<float>(rect.x), static_cast<float>(rect.y),
+                                        static_cast<float>(rect.width), static_cast<float>(rect.height), 0.0f, 1.0f);
+        auto pipeline=g_blit;
+        if(words[7]&0x80000000u) {
+            if(words[0]==words[5] && words[1]==words[6]) pipeline=g_native_size_blit;
+            else if(g_area_blit && ((4*words[0]==5*words[5] && 4*words[1]==5*words[6]) ||
+                                   (2*words[0]==3*words[5] && 2*words[1]==3*words[6]))) pipeline=g_area_blit;
+        }
+        at1VkRenderPassSetPipeline(rp,pipeline);
+        at1VkRenderPassSetDescriptorSet(rp, 0, retained_group ? retained_group :
+            g_scene_texture.group, 0, nullptr);
+        const auto crop=black_bounds ? nonblack_scissor(words,*black_bounds,rect) : std::nullopt;
+        if (!crop) {
+            at1VkRenderPassDraw(rp,3,1,0,0);
+        } else if ((*crop)[2] && (*crop)[3]) {
+            at1VkRenderPassSetScissorRect(rp,(*crop)[0],(*crop)[1],(*crop)[2],(*crop)[3]);
+            at1VkRenderPassDraw(rp,3,1,0,0);
+            at1VkRenderPassSetScissorRect(rp,0,0,g_surface_width,g_surface_height);
+        }
     }
     std::uint64_t window_content{};
     const auto receipts=encode_window_ui(rp,picture.window,rect,&window_content);
@@ -3197,7 +3219,7 @@ void configure_surface() {
     config.usage |= g_present_capture.extra_usage();
     if (g_frame_latency) config.maximumFrameLatency = g_frame_latency;
     require_live_device();
-    at1VkSurfaceConfigure(g_surface, &config);
+    at1VkSurfaceConfigurePreservingContents(g_surface, &config);
     if (format_changed && !select_surface_programs()) {
         ::ps2::terminal_log::report("%s","[gpu] recreated surface has no prepared presentation program\n");
         exit_failed_presentation();
@@ -3948,7 +3970,10 @@ PictureAdmission present_visual(bool exact_time) {
     post::write_picture_uniform(words);
     auto content=reused ? reused->sample.content : scene ? scene->content_key() : 0;
     const auto bounds=slot ? visual::output->black_content_bounds(*slot,bool(reused),words[0],words[1]) : std::nullopt;
-    g_encoded_window_receipts=encode_picture(image_encoder.get(),drawable.texture,g_picture,words,group,content,bounds);
+    if(slot && !reused)slot->paint_serial=visual::rendered+1;
+    const auto tag=visual::blit_tag(slot,words);
+    const bool preserved=tag && at1VkTextureSetPresentationContent(drawable.texture,tag)==tag;
+    g_encoded_window_receipts=encode_picture(image_encoder.get(),drawable.texture,g_picture,words,group,content,bounds,preserved);
     const auto pending=g_pending_present_source.exchange(0);
     const auto frame=std::uint64_t(native_pointer_source_frame(pending));
     desktop_input::VisualCamera camera;

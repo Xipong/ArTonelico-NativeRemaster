@@ -16,6 +16,7 @@ public:
     struct Slot {
         Target::Lease target;
         Fence submitted;
+        std::uint64_t paint_serial{};
         At1VkDescriptorSet group{};
         Slot() = default;
         Slot(const Slot &) = delete;
