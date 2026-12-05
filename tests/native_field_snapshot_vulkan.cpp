@@ -5,6 +5,13 @@
 #include "ps2/at1_tail_trace.hpp"
 #include "render/gpu/hwdraw.cpp"
 
+namespace { unsigned transfer_images{}; }
+extern "C" At1VkTexture __real_at1VkDeviceCreateTexture(At1VkDevice,const At1VkTextureDescriptor *);
+extern "C" At1VkTexture __wrap_at1VkDeviceCreateTexture(At1VkDevice device,const At1VkTextureDescriptor *desc) {
+    if(desc->usage==(At1VkTextureUsage_CopySrc|At1VkTextureUsage_CopyDst))++transfer_images;
+    return __real_at1VkDeviceCreateTexture(device,desc);
+}
+
 namespace ps2::renderer::gpu {
 namespace {
 constexpr unsigned n=24, initial_raw_z=64, atlas_index=0x8b,atlas_color=0x808e471fu;
@@ -285,6 +292,36 @@ void run_field(const char *output,std::string_view route,bool sparse,bool varied
             mixed->seed=pooled;
             const auto replacement=observed(dark,cold);
             need(replacement[0]==0xffab7981u && replacement!=orange,"overwritten pooled feedback pixels must invalidate terrain");
+            // Begin a new display history. Only a submitted restore or proven
+            // second observation can admit another unseen backdrop immediately.
+            mixed->seed.reset();
+            live::LV.replay_scratch.prefixes={};
+            const auto discard=[&](auto clear) {
+                mixed->clear=clear;
+                auto abandoned=at1VkBeginEncoding(g_device);
+                need(mixed->record_at(20'000'000,abandoned,*target),"record terrain before dropping its encoder");
+                at1VkEncoderRelease(abandoned);
+            };
+            auto before=transfer_images;
+            discard(blue);
+            need(transfer_images-before==3,"first clipped terrain may capture three spare images");
+            before=transfer_images;
+            need(observed(red,cold)==on_red && transfer_images-before==3,
+                 "dropped capture must allow the first successful small terrain capture");
+            discard(red);
+            before=transfer_images;
+            need(observed(blue,hot)==on_blue && transfer_images==before && hot==cold,
+                 "dropped restore cannot admit new terrain");
+            need(observed(red,hot)==on_red && hot<cold,"one submitted capture must suffice for a clipped terrain hit");
+            need(observed(dark,cold)==replaced && transfer_images-before==3,
+                 "successful restore must admit one new clipped terrain");
+            before=transfer_images;
+            for(std::uint8_t shade=1;shade<=8;++shade) {
+                const std::array<std::uint8_t,4> clear{shade,0,0,255};
+                need(observed(clear,cold)[0]==(0xff000000u|shade),"unique background must reach the output");
+                need(observed(red,hot)==on_red && hot<cold,"old warm backdrop must stay usable");
+            }
+            need(transfer_images==before,"unique publications interleaved with old hot hits must allocate no more terrain images");
         }
         std::cout<<"PASS retained field: three visual timestamps match the original color/depth.\n";
     }

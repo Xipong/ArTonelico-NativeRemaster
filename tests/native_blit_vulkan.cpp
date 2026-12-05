@@ -32,7 +32,7 @@ struct BlitProbe {
     Owned<At1VkDevice, at1VkDeviceRelease> device;
     std::unique_ptr<vulkan_test::NativePipelineLayout> layout;
     Owned<At1VkRenderPipeline, at1VkRenderPipelineRelease> pipeline;
-    Owned<At1VkRenderPipeline, at1VkRenderPipelineRelease> native_size;
+    Owned<At1VkRenderPipeline, at1VkRenderPipelineRelease> native_size, area;
     Owned<At1VkSampler, at1VkSamplerRelease> point_sampler;
     std::string name;
 
@@ -72,11 +72,14 @@ struct BlitProbe {
         pipeline.reset(at1VkDeviceCreateRenderPipeline(device.get(), &pipeline_desc));
         fragment.entryPoint = text("fs_native_size");
         native_size.reset(at1VkDeviceCreateRenderPipeline(device.get(), &pipeline_desc));
+        pipeline_desc.vertex.entryPoint = text("vs_area");
+        fragment.entryPoint = text("fs_area");
+        area.reset(at1VkDeviceCreateRenderPipeline(device.get(), &pipeline_desc));
         auto sampler = AT1_VK_SAMPLER_DESCRIPTOR_INIT;
         sampler.minFilter = sampler.magFilter = At1VkFilterMode_Nearest;
         sampler.addressModeU = sampler.addressModeV = At1VkAddressMode_ClampToEdge;
         point_sampler.reset(at1VkDeviceCreateSampler(device.get(), &sampler));
-        require(pipeline && native_size && point_sampler, "blit programs or sampler unavailable");
+        require(pipeline && native_size && area && point_sampler, "blit programs or sampler unavailable");
     }
 
     Owned<At1VkTexture, at1VkTextureRelease> texture(At1VkExtent3D size, At1VkTextureUsage usage) {
@@ -150,7 +153,9 @@ struct BlitProbe {
             const auto pass = at1VkEncoderBeginRenderPass(encoder.get(), &desc);
             require(bool(pass), "begin blit pass");
             const bool exact = (params[7] & 0x80000000u) && sw == w && sh == h;
-            at1VkRenderPassSetPipeline(pass, exact ? native_size.get() : pipeline.get());
+            const bool fractional = (params[7] & 0x80000000u) &&
+                ((4 * sw == 5 * w && 4 * sh == 5 * h) || (2 * sw == 3 * w && 2 * sh == 3 * h));
+            at1VkRenderPassSetPipeline(pass, exact ? native_size.get() : fractional ? area.get() : pipeline.get());
             at1VkRenderPassSetDescriptorSet(pass, 0, group.get(), 0, nullptr);
             if (scissor)
                 at1VkRenderPassSetScissorRect(pass, scissor[0], scissor[1], scissor[2], scissor[3]);

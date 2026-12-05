@@ -23,14 +23,16 @@ struct VertexOut {
     @location(0) uv: vec2<f32>,
 }
 
-@vertex
-fn vs(@builtin(vertex_index) i: u32) -> VertexOut {
+fn vs_triangle(i: u32) -> VertexOut {
     let p = vec2<f32>(f32((i << 1u) & 2u), f32(i & 2u));
     var o: VertexOut;
     o.position = vec4<f32>(p * 2.0 - 1.0, 0.0, 1.0);
     o.uv = vec2<f32>(p.x, 1.0 - p.y);
     return o;
 }
+
+@vertex
+fn vs(@builtin(vertex_index) i: u32) -> VertexOut { return vs_triangle(i); }
 
 // Preserve WGSL's byte / 255 normalization through weighted averages. A
 // direct UNORM load can differ by one float ULP at a half-byte rounding tie.
@@ -280,6 +282,39 @@ fn output_resolve(uv: vec2<f32>, size: vec2<u32>, out_size: vec2<u32>) -> vec3<f
         }
     }
     return sum / f32(size.x * size.y);
+}
+
+struct AreaVertex {
+    @builtin(position) position: vec4f,
+    @location(0) first_uv: vec2f,
+    @location(1) pixel: vec2f,
+    @location(2) @interpolate(flat) period_mask: u32,
+    @location(3) @interpolate(flat) unit: f32,
+}
+
+@vertex
+fn vs_area(@builtin(vertex_index) i: u32) -> AreaVertex {
+    let screen = vs_triangle(i);
+    let uv = screen.uv;
+    let period = select(4u, 2u, blit.width * 2u == blit.out_width * 3u);
+    return AreaVertex(screen.position,
+        uv - 0.5 / vec2f(vec2u(blit.width, blit.height)),
+        uv * vec2f(vec2u(blit.out_width, blit.out_height)),
+        period - 1u, 1.0 / f32(period + 1u));
+}
+
+// A 5:4 or 3:2 area average has byte denominator 25 or 9, so it cannot
+// round at a half-byte. Four point samples retain that exact 8-bit result.
+// A half-source-texel shift places the coordinate inside the first texel
+// in every phase, including the last output column and row.
+@fragment
+fn fs_area(in: AreaVertex) -> @location(0) vec4f {
+    let weight = vec2f((vec2u(in.pixel) & vec2u(in.period_mask)) + vec2u(1u)) * in.unit;
+    let a = textureSampleLevel(native_scene, point_sampler, in.first_uv, 0.0).rgb;
+    let b = textureSampleLevel(native_scene, point_sampler, in.first_uv, 0.0, vec2i(1, 0)).rgb;
+    let c = textureSampleLevel(native_scene, point_sampler, in.first_uv, 0.0, vec2i(0, 1)).rgb;
+    let d = textureSampleLevel(native_scene, point_sampler, in.first_uv, 0.0, vec2i(1, 1)).rgb;
+    return vec4f(mix(mix(a, b, weight.x), mix(c, d, weight.x), weight.y), 1.0);
 }
 
 // Equal extents map every viewport pixel centre to its retained scene texel.

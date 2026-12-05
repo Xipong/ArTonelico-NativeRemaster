@@ -302,7 +302,10 @@ inline Scissor project(const LocalFootprint &footprint,const scene_source::Vecto
         const auto first=std::max(double(scissor[axis]),std::floor((screen(bounds.low[axis])-.25)*density)-1);
         const auto last=std::min(double(scissor[axis])+scissor[axis+2],
                                  std::ceil((screen(bounds.high[axis])+.25)*density)+1);
-        if(last<=first)return scissor;
+        if(last<=first) {
+            cropped[axis+2]=0;
+            continue;
+        }
         // A scissor that only encloses a smaller viewport or a subpixel
         // margin has no raster benefit. Keep the existing dynamic state.
         const auto visible_first=std::max(double(scissor[axis]),std::ceil((screen(original.low[axis])+.25)*density)+1);
