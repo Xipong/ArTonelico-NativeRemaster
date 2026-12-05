@@ -1423,7 +1423,7 @@ void qmap_raster_depth_case(unsigned format,unsigned physical_w,unsigned physica
     leaf.z=z;leaf.blend=Blend::over;
     leaf.alpha_test=true;leaf.alpha_fail=1;leaf.reference=96;
     leaf.image=at1_tim2_transfer::kNativeSourceBit|0x514d415044ull;
-    leaf.texels={opaque,fringe,opaque,fringe};
+    leaf.texels={opaque,fringe,opaque,0x00684828u};
     auto sprite=recipe(leaf,format,100,depth_format);
     auto mesh=std::make_shared<scene_source::WorldGeometry>(*sprite.source.geometry);
     mesh->topology=scene_source::WorldTopology::rectangle;

@@ -2245,7 +2245,11 @@ fn fs_covered_field(sample: FieldBillboard) -> CoveredFieldOut {
     let test=(setups[b+7u]>>8u)&3u;
     if (z<previous || (test==3u && z==previous)) { discard; }
     let rgb=shade_source(in,b,dx,dy);
-    let next=select(previous,z,pc_coverage(u32(rgb.a),b));
+    let accepted=pc_coverage(u32(rgb.a),b);
+    // FB_ONLY retains raw and D32 on rejection. In premultiplied
+    // source-over, a zero fragment weight also retains the entire RGB.
+    if (!accepted && rgb.a==0 && raster.pc_premultiply==1u && raster.pc_factor_alpha!=0u) { discard; }
+    let next=select(previous,z,accepted);
     return CoveredFieldOut(next,pc_material_color(pc_source_blend(rgb,b)),sample_depth(next));
 }
 
