@@ -217,7 +217,10 @@ static void retained_sprite_damage_pixels() {
         };
         const auto deferred=publication();
         need(deferred && !deferred->source_pixels_current,"an unpainted bank needs visual rasterization");
+        publish_visual_scene(enc,seal);
         materialize_visual_surface(enc,*bank,true);
+        const auto late=take_visual_scene(seal.picture,seal.picture_layout,1);
+        need(late && late->source_pixels_current,"a source read after seal supplies the same display");
         const auto painted=publication();
         need(painted && painted->source_pixels_current,"an observed Screen presents its immutable source pixels");
         const auto buffer=gpu::make_buffer(width*height*4,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);

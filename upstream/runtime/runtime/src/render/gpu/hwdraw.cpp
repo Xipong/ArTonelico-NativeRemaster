@@ -12130,6 +12130,11 @@ void materialize_visual_surface(At1VkEncoder encoder,Gen &surface,bool observed)
     }
     if (!output || !scene->record(scene->source_time_ns,encoder,*output,&surface,applied))
         throw std::runtime_error("Native visual surface materialization failed");
+    // A source reader can also follow the display seal in the same command
+    // buffer. Its color lease keeps these exact pixels through presentation.
+    if (auto &sealed=LV.sealed_motion; sealed && sealed->scene==scene &&
+        sealed->target->color()==surface.color && sealed->target->generation()==surface.id)
+        sealed->source_pixels_current=scene->geometry->raster_only && scene->reusable_recording(*sealed->target);
     surface.backdrop_pixels={};
     if(surface.depth_owner)surface.depth_owner->backdrop_depth_clear=has_clear_only(surface);
     if (observed && raster) LV.applied_raster={encoder,surface,scene.get(),scene->actions.size()};
