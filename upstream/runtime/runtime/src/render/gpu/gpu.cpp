@@ -82,7 +82,6 @@
 
 extern const char kNativeCanvasShader[];
 extern const char kBlitShader[];
-extern const char kWindowUiShader[];
 
 namespace ps2::renderer::gpu {
 
@@ -2551,12 +2550,16 @@ struct SurfaceFragment {
     const char *vertex="vs";
     bool unorm_only{};
 };
-bool create_surface_programs(SurfaceShader &shader,const char *source,At1VkDescriptorSetLayout bindings,
+At1VkShaderModule compile_surface_shader(const char *source) {
+    auto descriptor=AT1_VK_SHADER_MODULE_DESCRIPTOR_INIT;
+    descriptor.code=view(source);
+    return at1VkCompileShader(g_device,&descriptor);
+}
+template<class LoadProgram>
+bool create_surface_programs(SurfaceShader &shader,LoadProgram load,At1VkDescriptorSetLayout bindings,
         SurfacePrograms &program,std::initializer_list<SurfaceFragment> fragments,bool blending) {
     if(!shader.module) {
-        auto descriptor=AT1_VK_SHADER_MODULE_DESCRIPTOR_INIT;
-        descriptor.code=view(source);
-        shader.module=at1VkCompileShader(g_device,&descriptor);
+        shader.module=load();
         if(!shader.module)return false;
     }
     if(!shader.layout) {
@@ -4098,14 +4101,14 @@ static bool select_surface_programs() {
         if(g_surface_programs.empty() && !prepare_surface_resources())return false;
         auto &pending=g_surface_programs.emplace_back(SurfacePrograms{g_surface_format});
         auto blit=std::async(std::launch::async,[&pending] {
-            return create_surface_programs(g_blit_shader,kBlitShader,g_blit_layout,pending,
+            return create_surface_programs(g_blit_shader,[]{return compile_surface_shader(kBlitShader);},g_blit_layout,pending,
                 {{"fs",&SurfacePrograms::blit},{"fs_native_size",&SurfacePrograms::native_size},
                  {"fs_area",&SurfacePrograms::area,"vs_area",true}},false);
         });
         auto window=std::async(std::launch::async,[&pending] {
-            return create_surface_programs(g_window_shader,kWindowUiShader,g_window_layout,pending,{{"fs",&SurfacePrograms::window}},true);
+            return create_surface_programs(g_window_shader,[]{return at1VkLoadShaderProgram(g_device,At1VkShaderProgram_WindowUi);},g_window_layout,pending,{{"fs",&SurfacePrograms::window}},true);
         });
-        const bool overlay=create_surface_programs(g_overlay_shader,kOverlayShader,g_overlay.layout,pending,{{"fs",&SurfacePrograms::overlay}},true);
+        const bool overlay=create_surface_programs(g_overlay_shader,[]{return compile_surface_shader(kOverlayShader);},g_overlay.layout,pending,{{"fs",&SurfacePrograms::overlay}},true);
         const bool blit_ready=blit.get(),window_ready=window.get();
         if(!blit_ready || !window_ready || !overlay) {
             release_surface_programs(pending);

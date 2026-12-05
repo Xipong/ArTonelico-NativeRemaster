@@ -66,6 +66,12 @@ const PROGRAMS: &[(&str, &[Entry])] = &[
         Entry { name: "captured", stage: "Fragment", file: "surface_captured.frag",
             bindings: &[(1, "SAMPLED_IMAGE"), (2, "UNIFORM_BUFFER")] },
     ]),
+    ("WindowUi", &[
+        Entry { name: "vs", stage: "Vertex", file: "window_ui.vert",
+            bindings: &[(0, "UNIFORM_BUFFER"), (1, "STORAGE_BUFFER")] },
+        Entry { name: "fs", stage: "Fragment", file: "window_ui.frag",
+            bindings: &[(0, "UNIFORM_BUFFER"), (1, "STORAGE_BUFFER"), (2, "STORAGE_BUFFER")] },
+    ]),
 ];
 
 fn shader_tool(name: &str, variable: &str) -> std::path::PathBuf {

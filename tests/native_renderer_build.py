@@ -13,7 +13,7 @@ def build_native_renderer(source_root, work, fixture, sdk, link_flags=()):
     engine = runtime.parent / 'engine'
     shaders = work / 'shaders.cpp'
     symbols = {'kNativeCanvasShader': 'native_canvas', 'kHwShader': 'hwdraw',
-               'kBlitShader': 'blit', 'kWindowUiShader': 'window_ui'}
+               'kBlitShader': 'blit'}
     shaders.write_text('\n'.join(
         f'extern const char {symbol}[]=R"AT1({(gpu / (name + ".wgsl")).read_text()})AT1";'
         for symbol, name in symbols.items()))
