@@ -120,7 +120,11 @@ python tools/retail_workload/run.py --before run/base --after run/candidate \
 ```
 
 Run on an idle host with a visible SDL window and an active stereo audio
-device. Both binaries use fresh per-process shader caches. Native defaults for
+device. Both binaries use fresh per-process shader caches by default. Add
+`--warm-shader-cache` to copy each revision’s driver cache from its complete
+capture replay into each timed run. This measures gameplay after shader
+compilation and keeps all submission times, including any remaining stalls.
+Native defaults for
 the allocator and driver thread pool are inherited. For software Vulkan,
 build both sides with `--software` and select the same loader ICD in the
 environment. Report the actual adapter and audio backend alongside all ratios.

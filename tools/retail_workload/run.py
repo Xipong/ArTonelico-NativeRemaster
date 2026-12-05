@@ -193,12 +193,15 @@ def inspect(folder, frames, advanced, gpu):
     return result, rows
 
 
-def run(args, build, label, mode, fixture, reference=None):
+def run(args, build, label, mode, fixture, reference=None, shader_seed=None):
     folder = args.out / label
     folder.mkdir()
     user, cache = folder / 'user', folder / 'cache'
     user.mkdir()
-    cache.mkdir()
+    if shader_seed is None:
+        cache.mkdir()
+    else:
+        shutil.copytree(shader_seed, cache)
     stop, advanced = args.frames, args.frames
     exe = build / 'ps2run'
     command = [exe, args.game_data, '--window', '--frames', str(stop), '--rtc', str(args.rtc),
@@ -311,6 +314,8 @@ def main():
     parser.add_argument('--factor', type=float, default=10)
     parser.add_argument('--gpu-only', action='store_true',
                         help='Compare whole-run Vulkan queue timestamp totals on the replayed workload')
+    parser.add_argument('--warm-shader-cache', action='store_true',
+                        help='Start every measured run with the driver cache populated by that build’s capture replay')
     parser.add_argument('--timeout', type=int, default=3600, help='Seconds per whole game process')
     parser.add_argument('--x-server-pid', type=int, help='CPU accounting for a private X server')
     parser.add_argument('--pulse-pid', type=int, help='CPU accounting for a private PulseAudio server')
@@ -355,7 +360,8 @@ def main():
             sides = [('before',args.before),('after',args.after)]
             if (index + (mode == 'gpu')) % 2:
                 sides.reverse()
-            results = {name: run(args, build, f'{name}-{mode}-{index+1}', mode, files, reference)
+            results = {name: run(args, build, f'{name}-{mode}-{index+1}', mode, files, reference,
+                                 args.out / f'{name}-capture/cache' if args.warm_shader_cache else None)
                        for name, build in sides}
             metrics = ('cpu_seconds','combined_cpu_seconds') if mode == 'cpu' else ('gpu_ns',)
             for key in metrics:
@@ -367,6 +373,7 @@ def main():
             raise ValueError('Game-data contents changed during the comparison')
     ratios = {k:statistics.median(p[k][0]/p[k][1] for p in pairs) for k in pairs[0]}
     result = {'pairs':pairs, 'median_paired_factors':ratios, 'required':args.factor,
+              'shader_cache':'warm' if args.warm_shader_cache else 'cold',
               'checked_drawables':before['checked_drawables'], 'all_output_sha256':before['all_output_sha256'],
               'passed':min(ratios.values()) >= args.factor}
     write_json(args.out/'comparison.json', result)
