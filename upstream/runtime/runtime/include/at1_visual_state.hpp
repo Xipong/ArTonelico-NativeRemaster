@@ -335,6 +335,9 @@ struct ObjectCurve {
     void sample(WorldDraw &draw,std::int64_t time_ns) const noexcept {
         coefficient_at<ObjectSegment>(segments_,time_ns).sample(draw,time_ns);
     }
+    bool held() const noexcept {
+        return segments_.size()==1 && !ordered(segments_.front()->begin,segments_.front()->end);
+    }
     bool covers(std::int64_t time_ns) const noexcept {return covers_time<ObjectSegment>(segments_,time_ns);}
 private:
     std::vector<std::shared_ptr<const ObjectSegment>> segments_;
@@ -427,6 +430,9 @@ struct ActorCurve {
     void sample(WorldDraw &draw,std::int64_t time_ns) const noexcept {
         coefficient_at<ActorSegment>(segments_,time_ns).sample(draw,time_ns);
     }
+    bool held() const noexcept {
+        return segments_.size()==1 && !ordered(segments_.front()->begin,segments_.front()->end);
+    }
     bool covers(std::int64_t time_ns) const noexcept {return covers_time<ActorSegment>(segments_,time_ns);}
 private:
     std::vector<std::shared_ptr<const ActorSegment>> segments_;
@@ -466,43 +472,42 @@ class VisualWorldChannel : public visual_state::CoefficientChannel<VisualWorldSt
 }
 
 namespace ps2::visual_state {
+inline bool evaluate_camera(Camera &out,const scene_source::VisualWorldState &state,std::int64_t time) {
+    auto camera=state.camera.get();
+    std::shared_ptr<const CameraCurve> current;
+    if(state.camera_updates) {
+        current=state.camera_updates->lease();
+        if(current && current->epoch()==state.time.epoch && current->covers(time))camera=current.get();
+    }
+    if(!camera)return false;
+    out=camera->sample(time);
+    return true;
+}
 inline void evaluate_into(WorldDraw &draw,VisualTime time) {
-    auto primary=draw.visual;
-    if(draw.visual_updates) {
-        const auto current=draw.visual_updates->lease();
-        const auto epoch=time.epoch ? time.epoch : primary ? primary->time.epoch : 0;
-        if(current && current->covers({epoch,time.time_ns}))primary=current;
-    }
-    std::shared_ptr<const scene_source::VisualWorldState> parent;
-    if(draw.placement_updates) {
-        const auto current=draw.placement_updates->lease();
-        const auto epoch=time.epoch ? time.epoch : primary ? primary->time.epoch :
-            draw.placement_visual ? draw.placement_visual->time.epoch : 0;
-        if(current && current->covers({epoch,time.time_ns}))parent=current;
-    }
+    const auto current=draw.visual_updates ? draw.visual_updates->lease() : nullptr;
+    const auto *primary=draw.visual.get();
+    const auto epoch=time.epoch ? time.epoch : primary ? primary->time.epoch : 0;
+    if(current && current->covers({epoch,time.time_ns}))primary=current.get();
+    const auto parent=draw.placement_updates ? draw.placement_updates->lease() : nullptr;
+    const auto parent_epoch=time.epoch ? time.epoch : primary ? primary->time.epoch :
+        draw.placement_visual ? draw.placement_visual->time.epoch : 0;
+    const auto *live_parent=parent && parent->covers({parent_epoch,time.time_ns}) ? parent.get() : nullptr;
     bool has_camera=false;
-    const auto apply=[&](const auto &state) {
+    // Each pointer stays pinned by the draw or by this operation's live lease.
+    const auto apply=[&](const scene_source::VisualWorldState *state) {
         if(!state || (time.epoch && state->time.epoch!=time.epoch))return;
         if(state->object)state->object->sample(draw,time.time_ns);
         if(state->actor)state->actor->sample(draw,time.time_ns);
         // The native camera owner takes precedence over a generic placement
         // channel's older camera observation. A reset cannot change epochs
         // underneath an already retained scene.
-        if(has_camera)return;
-        auto camera=state->camera;
-        if(state->camera_updates) {
-            const auto current=state->camera_updates->lease();
-            if(current && current->epoch()==state->time.epoch && current->covers(time.time_ns))camera=current;
-        }
-        if(camera) {
-            draw.source.camera=camera->sample(time.time_ns);has_camera=true;
-        }
+        if(!has_camera)has_camera=evaluate_camera(draw.source.camera,*state,time.time_ns);
     };
+    const auto *captured_parent=draw.placement_visual.get();
     apply(primary);
-    if(draw.placement_visual!=primary)apply(draw.placement_visual);
-    // A newer parent can publish only some fields. The captured placement
-    // remains the base for its overrides; an identical lease adds no work.
-    if(parent!=draw.placement_visual && (parent!=primary || draw.placement_visual))apply(parent);
+    if(captured_parent!=primary)apply(captured_parent);
+    // Retain the captured parent as the base for a partial live override.
+    if(live_parent!=captured_parent && (live_parent!=primary || captured_parent))apply(live_parent);
     bool animated=false;
     if(draw.program)for(const auto &binding:draw.program->blend_animation)animated|=bool(binding.animation);
     if(!draw.animation && !animated)return;

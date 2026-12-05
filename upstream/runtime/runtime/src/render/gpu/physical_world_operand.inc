@@ -21,8 +21,8 @@ std::optional<PhysicalWorldOperand> physical_world_operand(
 #ifdef _WIN32
     if (node.player_qa_source && at1_input_response::enabled()) return {};
 #endif
-    SceneWorldDraw sample;
-    OwnedScene::sample_world(sample,world,node,time);
+    OwnedScene::WorldPose pose;
+    const auto &sample=OwnedScene::sample_world(pose,world,node,time);
     // Programmed models can bind independently published UV data. Surface
     // reads and room visibility have owners beyond this operand.
     if (sample.object.program || !sample.object.geometry) return {};
@@ -30,7 +30,7 @@ std::optional<PhysicalWorldOperand> physical_world_operand(
     const auto &texture=material.replacement ? material.replacement->texture : node.texture;
     if ((material.replacement || sample.native_image) && !texture) return {};
     const auto parameters=world_uniform(sample,target,*node.mesh);
-    const auto &camera=sample.object.source.camera;
+    const auto &camera=*pose.view;
     // A pose can change the compiled coverage/depth recipe even when it
     // keeps the same material. Snapshot the chosen recipe by value.
     const auto &plan=world_pc_material(node,sample,parameters,WorldModelUniform{});
