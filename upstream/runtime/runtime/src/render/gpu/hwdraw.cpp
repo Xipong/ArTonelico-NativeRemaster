@@ -275,6 +275,7 @@ struct Look {
     bool fused_afail = false; // pipeline variant selected only while encoding a proven snapshot pair
     bool hardware_z = false; // exact Z32 compare via the certified Depth32Float view
     bool live_exact_depth = false; // integer Z sampled without an integer render attachment
+    bool stock_screen = false; // decoded level zero, without a surface or anisotropic source
     bool surface_rgb = false;
     bool solid_screen = false; // constant RGBA and raw Z, with no fragment-side operations
     bool ct24_sprite = false; // textured Screen color with no depth or coverage side effects
@@ -282,7 +283,7 @@ struct Look {
     bool reads_fork_alpha = false; // first CT24 draw reads alpha from the preceding generation
     unsigned pabe_pass = 0; // 1: blended alpha-bit7, 2: unblended complement; exact scene only
     bool operator==(const Look &o) const {
-        return ok == o.ok && skip == o.skip && two_pass == o.two_pass && alpha_out == o.alpha_out && alpha_two == o.alpha_two && zwrite == o.zwrite && src == o.src && dst == o.dst && op == o.op && blend == o.blend && premul == o.premul && fix == o.fix && ztest == o.ztest && mask == o.mask && constant == o.constant && scene_rgba8 == o.scene_rgba8 && pabe_pass == o.pabe_pass && gs_source_over == o.gs_source_over && native_compose == o.native_compose && direct_color == o.direct_color && sloped_depth == o.sloped_depth && solid_screen == o.solid_screen && ct24_sprite == o.ct24_sprite && ct24_depth_sprite == o.ct24_depth_sprite && surface_rgb == o.surface_rgb;
+        return ok == o.ok && skip == o.skip && two_pass == o.two_pass && alpha_out == o.alpha_out && alpha_two == o.alpha_two && zwrite == o.zwrite && src == o.src && dst == o.dst && op == o.op && blend == o.blend && premul == o.premul && fix == o.fix && ztest == o.ztest && mask == o.mask && constant == o.constant && scene_rgba8 == o.scene_rgba8 && pabe_pass == o.pabe_pass && gs_source_over == o.gs_source_over && native_compose == o.native_compose && direct_color == o.direct_color && sloped_depth == o.sloped_depth && solid_screen == o.solid_screen && ct24_sprite == o.ct24_sprite && ct24_depth_sprite == o.ct24_depth_sprite && surface_rgb == o.surface_rgb && stock_screen == o.stock_screen;
     }
 };
 
@@ -748,7 +749,7 @@ At1VkBlendFactor factor_of(std::uint32_t f) {
 
 std::uint64_t pipe_key(const Look &l, bool depth_only, bool alpha_only,bool local_color=false) {
     return (l.blend ? 1u : 0u) | (l.src << 1) | (l.dst << 4) | (l.op << 7) | (l.ztest << 9) | ((l.zwrite ? 1u : 0u) << 11) | (l.mask << 12) | ((l.two_pass ? 1u : 0u) << 16) | ((depth_only ? 1u : 0u) << 17) | ((alpha_only ? 1u : 0u) << 18) | (std::uint32_t(l.direct_color)<<19) | (l.premul << 20) | ((l.fix ? 1u : 0u) << 22) | ((l.scene_rgba8 ? 1u : 0u) << 23) | (l.pabe_pass << 24) | ((l.gs_source_over ? 1u : 0u) << 26) | (std::uint32_t(l.sloped_depth) << 28) | (std::uint32_t(l.native_compose)<<29) | (std::uint32_t(l.fused_afail)<<30) | (std::uint32_t(l.hardware_z)<<31) | (std::uint64_t(l.live_exact_depth)<<32) |
-        (std::uint64_t(l.reads_fork_alpha)<<33) | (std::uint64_t(l.solid_screen)<<34) | (std::uint64_t(l.ct24_sprite)<<35) | (std::uint64_t(local_color)<<36) | (std::uint64_t(l.ct24_depth_sprite)<<37) | (std::uint64_t(l.surface_rgb)<<38);
+        (std::uint64_t(l.reads_fork_alpha)<<33) | (std::uint64_t(l.solid_screen)<<34) | (std::uint64_t(l.ct24_sprite)<<35) | (std::uint64_t(local_color)<<36) | (std::uint64_t(l.ct24_depth_sprite)<<37) | (std::uint64_t(l.surface_rgb)<<38) | (std::uint64_t(l.stock_screen)<<39);
 }
 
 bool writes_depth(const Look &l, bool depth_only, bool alpha_only) {
@@ -1011,7 +1012,15 @@ At1VkRenderPipeline build_pipeline(const Look &l, bool depth_only, bool alpha_on
         parameters={};parameters[15]=4;
         return raster_material(d,parameters,PipelineUse::Program);
     }
-    return raster_material(d,parameters,use);
+    // The stock Screen fragment cannot sample a rendered surface, a replacement
+    // image or a mip chain. Preserve the original sampler chart and arithmetic.
+    const bool stock=l.stock_screen && !world && (!local_color || !l.ct24_sprite) &&
+        !l.solid_screen && !l.ct24_sprite && !l.ct24_depth_sprite && !l.surface_rgb && !l.reads_fork_alpha;
+    if (stock) {
+        static const At1VkConstantEntry level_zero{sv("stock_level_zero"),1.0};
+        fs.constants=&level_zero;fs.constantCount=1;
+    }
+    return raster_material(d,parameters,use,stock);
 }
 
 At1VkRenderPipeline pipeline_for(const Look &l, bool depth_only, bool alpha_only,
@@ -4308,6 +4317,10 @@ static void prepare_scene_pipelines() {
         look.sloped_depth=sloped;look.hardware_z=hardware;
         look.live_exact_depth=exact;look.zwrite=write;look.mask=mask;
         build_pipeline(look,depth,alpha,PipelineUse::Collect,FieldPipeline::none,path);
+        if (g_native_color_state && path==WorldPath::none) {
+            look.stock_screen=true;
+            build_pipeline(look,depth,alpha,PipelineUse::Collect,FieldPipeline::none,path);
+        }
     }
     if (g_native_color_state) for (const bool write:{false,true}) {
         Look solid;
@@ -4327,6 +4340,8 @@ static void prepare_scene_pipelines() {
         if (g_gpu.local_color_pl) {
             build_pipeline(sprite,false,false,PipelineUse::Collect,FieldPipeline::none,WorldPath::none,true);
             Look screen;screen.native_compose=true;
+            build_pipeline(screen,false,false,PipelineUse::Collect,FieldPipeline::none,WorldPath::none,true);
+            screen.stock_screen=true;
             build_pipeline(screen,false,false,PipelineUse::Collect,FieldPipeline::none,WorldPath::none,true);
         }
         sprite.zwrite=true;
@@ -6598,6 +6613,10 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
         // A flat untextured fade still writes Z at zero opacity. Keep its
         // ordered destination read and export both depth representations.
         l.ct24_depth_sprite=ct24_over_sprite && l.zwrite && !texture_flags && !w[51];
+        const bool anisotropic=!feedback && scene_material_af(s,r,rgba8);
+        constexpr unsigned surface_charts=4194304u|4096u|8u|16u;
+        l.stock_screen=g_native_color_state && !l.scene_rgba8 && !anisotropic && !w[52] &&
+            !(w[41]&surface_charts) && (!charted_source && !replacement);
         if (!pipelines_ok(l)) return fail("pipeline unavailable");
         if (LV.runs.size() == pending || !(LV.runs.back().look == l) ||
             (LV.vertices[LV.runs.back().first_vertex].si&0x3fffffffu)!=si ||
@@ -6618,7 +6637,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
             constexpr auto kTruncateTestAlpha = 0x40000000u; // hwdraw.wgsl vertex flag
             constexpr auto kMaterialAf = 0x80000000u;
             scene_shape_vertices(r, si | (varying_test_alpha ? kTruncateTestAlpha : 0u) |
-                (!feedback && scene_material_af(s,r,rgba8) ? kMaterialAf : 0u),l.sloped_depth);
+                (anisotropic ? kMaterialAf : 0u),l.sloped_depth);
         }
         if(surface_cell_centers) {
             // These authored UVs name the original integer sample centers.
@@ -10776,7 +10795,7 @@ bool OwnedScene::prepare_source(At1VkEncoder encoder) const noexcept try {
                 (std::uint32_t(l.fix)<<7)|(std::uint32_t(l.scene_rgba8)<<8)|(std::uint32_t(l.gs_source_over)<<9)|
                 (std::uint32_t(l.native_compose)<<10)|(std::uint32_t(l.direct_color)<<11)|
                 (std::uint32_t(l.sloped_depth)<<13)|(std::uint32_t(l.fused_afail)<<14)|(std::uint32_t(l.hardware_z)<<15)|
-                (std::uint32_t(l.live_exact_depth)<<16)|(std::uint32_t(l.reads_fork_alpha)<<17)|(std::uint32_t(l.solid_screen)<<18)|(std::uint32_t(l.ct24_sprite)<<19)|(std::uint32_t(l.ct24_depth_sprite)<<20)|(std::uint32_t(l.surface_rgb)<<21),
+                (std::uint32_t(l.live_exact_depth)<<16)|(std::uint32_t(l.reads_fork_alpha)<<17)|(std::uint32_t(l.solid_screen)<<18)|(std::uint32_t(l.ct24_sprite)<<19)|(std::uint32_t(l.ct24_depth_sprite)<<20)|(std::uint32_t(l.surface_rgb)<<21)|(std::uint32_t(l.stock_screen)<<22),
                 l.src,l.dst,l.op,l.premul,l.ztest,l.mask,std::bit_cast<std::uint32_t>(l.constant),l.pabe_pass,
                 r.scissor[0],r.scissor[1],r.scissor[2],r.scissor[3],static_cast<std::uint32_t>(r.counts.size())});
             for(const auto count:r.counts)topology.push_back(count);
