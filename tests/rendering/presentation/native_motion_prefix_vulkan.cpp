@@ -1706,6 +1706,10 @@ int main(int argc,char **argv) try {
         hw::pc_material_test::field_coverage_bench();
         return 0;
     }
+    if (argc==2 && std::string_view(argv[1])=="native-pc-rectangle-feedback") {
+        hw::pc_material_test::rectangle_feedback_pixels();
+        return 0;
+    }
     if (argc==3 && std::string_view(argv[1])=="native-pc-world-pixels") {
         const auto instances=unsigned(std::stoul(argv[2]));
         need(instances && instances<=2200,"bounded World mesh count");

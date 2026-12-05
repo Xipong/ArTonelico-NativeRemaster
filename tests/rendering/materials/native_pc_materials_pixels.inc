@@ -1928,6 +1928,68 @@ void field_coverage_bench() {
     std::printf("FIELD_PIXELS color=%016llx depth=%016llx\n",hash(output.color),hash(output.depth));
 }
 
+void rectangle_feedback_pixels() {
+    using Topology=scene_source::WorldTopology;
+    unsigned identity=0x6500;
+    for (auto topology:{Topology::triangles,Topology::strip,Topology::fan})
+    for (unsigned transform=0;transform<7;++transform) {
+        Layer layer;layer.blend=Blend::over;layer.color=0xb06c5990;
+        auto item=recipe(layer,PSMCT24,identity++);
+        auto mesh=std::make_shared<scene_source::WorldGeometry>(*item.source.geometry);
+        const auto vertices=mesh->vertices;
+        // Native strip order A B C D, native fan A B D C.
+        if (topology!=Topology::triangles) {
+            mesh->count=4;
+            mesh->vertices[2]=vertices[topology==Topology::strip ? 2 : 4];
+            mesh->vertices[3]=vertices[topology==Topology::strip ? 4 : 2];
+        }
+        mesh->topology=topology;
+        if (transform==1) item.source.model[3][0]=-20; // viewport clipped
+        if (transform==2) {item.source.model[0][0]=-1;item.source.model[3][0]=60;}
+        if (transform==3) { // Fold the far vertex onto the opposite triangle.
+            const unsigned far=topology==Topology::triangles ? 4 : 3;
+            mesh->vertices[far].local=mesh->vertices[topology==Topology::fan ? 1 : 0].local;
+        }
+        if (transform==4) item.source.model[1][0]=.125f;
+        if (transform==5) {
+            auto &projection=item.source.source.camera.projection;
+            projection[0][3]=.01f;projection[3][3]=.8f;
+        }
+        if (transform==6) {
+            auto &projection=item.source.source.camera.projection;
+            projection[0][3]=.02f;projection[3][3]=-.3f;
+            projection[0][0]=projection[1][1]=.3f;
+        }
+        item.source.geometry=mesh;
+        const auto render=[&](bool separate) {
+            initialize(PSMCT24);
+            if (!separate) queue(item);
+            else for (unsigned tri=0;tri<2;++tri) {
+                const std::array<unsigned,3> indices=tri==0 ? std::array{0u,1u,2u} :
+                    topology==Topology::triangles ? std::array{3u,4u,5u} :
+                    topology==Topology::strip ? std::array{1u,2u,3u} : std::array{0u,2u,3u};
+                auto piece=std::make_shared<scene_source::WorldGeometry>(*mesh);
+                piece->topology=Topology::triangles;piece->count=3;
+                for(unsigned j=0;j<3;++j)piece->vertices[j]=mesh->vertices[indices[j]];
+                auto single=item;single.source.instance=single.source.resource=identity++;
+                single.source.geometry=piece;
+                queue(single);
+            }
+            return read(encode(),SC.gen->color,SC.gen->depth);
+        };
+        const auto reference=render(true);
+        const auto combined=render(false);
+        if (!std::ranges::any_of(reference.depth,[](float z){return z>0;}) ||
+            combined.color!=reference.color || combined.depth!=reference.depth) {
+            std::cerr<<"World feedback rectangle: topology="<<unsigned(topology)<<" transform="<<transform
+                <<" changed RGBA="<<(combined.color!=reference.color)<<" changed D32="<<(combined.depth!=reference.depth)
+                <<" max reference Z="<<*std::ranges::max_element(reference.depth)<<'\n';
+            throw std::runtime_error("World feedback rectangle disagrees with individually painted triangles");
+        }
+    }
+    std::puts("PASS World feedback rectangles: 21 list/strip/fan RGBA/D32 comparisons, including folded, clipped, mirrored, sheared, perspective and near-crossing geometry.");
+}
+
 void benchmark(unsigned warmup,unsigned samples,unsigned instances,bool check_pixels=false) {
     initialize(PSMCT24,2560,1440);
     need(at1VkTextureGetWidth(SC.gen->color)==2560 && at1VkTextureGetHeight(SC.gen->color)==1440,
