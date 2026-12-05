@@ -7868,8 +7868,8 @@ class WorldSnapshotProjection {
     };
     using Corner=std::array<Interval,3>; // GS X/Y and positive homogeneous W
     std::array<std::array<double,4>,3> chart_{},magnitude_{};
-    std::array<float,4> clip_;
-    bool check_clip_,check_winding_;
+    std::array<float,4> clip_{};
+    bool check_clip_{},check_winding_{};
     // Strip and fan primitives reuse two source corners. Retain even failed
     // projections, so a pole/clip boundary does not cause repeated work.
     std::array<std::optional<Corner>,3> corners_{};
@@ -7937,17 +7937,28 @@ public:
         std::array<unsigned,3> indices{};
     };
 
-    static bool supports(const WorldUniform &state,const WorldModelUniform &model) {
-        const auto program=model.info[0];
-        // Only program 5 deforms position before the camera chart. Program
-        // 4's visibility inputs can refer to corners of a preceding shape.
-        return (program<=11 && program!=4 && program!=5) &&
-            std::ranges::all_of(model.camera,bounded) && std::ranges::all_of(state.model,bounded) &&
-            bounded(model.clip) && bounded(state.xy_kind) &&
-            state.xy_kind[3]==0 && state.parameters[2]==0 && !state.floor_info[0] &&
+    static bool supports(const WorldUniform &state) {
+        return bounded(state.xy_kind) && state.xy_kind[3]==0 && !state.parameters[2] && !state.floor_info[0] &&
             state.rect[3]>0 && state.rect[3]<=2 &&
             std::ranges::all_of(std::array{state.rect[0],state.rect[1],state.rect[2],state.parameters[1]},
                 [](float extent) {return extent>=1 && extent<=16384;});
+    }
+    static bool supports(const WorldUniform &state,const WorldModelUniform &model) {
+        const auto program=model.info[0];
+        // Program 5 deforms position. Program 4 clips against a preceding shape.
+        return program<=11 && program!=4 && program!=5 && bounded(model.clip) &&
+            std::ranges::all_of(model.camera,bounded) && std::ranges::all_of(state.model,bounded);
+    }
+    static bool supports_field(const WorldUniform &state,const scene_source::Camera &camera) {
+        // Bound the longer projection / view (or billboard basis) / model chain
+        // so f32 intermediate products cannot overflow before cancellation.
+        const auto bounded_matrix=[](const auto &matrix) {
+            return std::ranges::all_of(matrix,[](const auto &column) {
+                return std::ranges::all_of(column,[](float n) {return std::abs(n)<=0x1p16f;});
+            });
+        };
+        return bounded_matrix(state.model) && bounded_matrix(camera.view) && bounded_matrix(camera.projection) &&
+            ((unsigned(state.xy_kind[2])&1u) || bounded_matrix(state.billboard));
     }
     WorldSnapshotProjection(const WorldUniform &state,const WorldModelUniform &model)
         :clip_(model.clip),check_clip_(model.info[0]!=0),
@@ -7958,6 +7969,33 @@ public:
                 const auto term=double(model.camera[i][rows[row]])*state.model[col][i];
                 chart_[row][col]+=term;
                 magnitude_[row][col]+=std::abs(term);
+            }
+    }
+    WorldSnapshotProjection(const WorldUniform &state,const scene_source::Camera &camera) {
+        constexpr std::array rows{0u,1u,3u};
+        const bool billboard=(unsigned(state.xy_kind[2])&1u)==0;
+        std::array<std::array<double,4>,3> view{},magnitude{};
+        for (unsigned row=0;row<3;++row) for (unsigned col=0;col<4;++col) {
+            for (unsigned i=0;i<4;++i) {
+                double coefficient=billboard ? state.billboard[col][i] : camera.view[col][i];
+                double bound=std::abs(coefficient);
+                if (billboard && col==3) {
+                    // The shader transforms only the anchor by the camera view.
+                    coefficient=bound=0;
+                    for (unsigned k=0;k<4;++k) {
+                        const auto term=double(camera.view[k][i])*state.billboard[3][k];
+                        coefficient+=term;bound+=std::abs(term);
+                    }
+                }
+                const double projection=camera.projection[i][rows[row]];
+                view[row][col]+=projection*coefficient;
+                magnitude[row][col]+=std::abs(projection)*bound;
+            }
+        }
+        for (unsigned row=0;row<3;++row) for (unsigned col=0;col<4;++col)
+            for (unsigned i=0;i<4;++i) {
+                chart_[row][col]+=view[row][i]*state.model[col][i];
+                magnitude_[row][col]+=magnitude[row][i]*std::abs(double(state.model[col][i]));
             }
     }
     Primitive primitive(scene_snapshot_batch::Rect full,const WorldUniform &state,
@@ -9355,11 +9393,15 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
     const auto topology=geometry.topology;
     using Topology=scene_source::WorldTopology;
     std::optional<WorldSnapshotProjection> projected;
-    if (path==WorldPath::model && (snapshot_color || snapshot_depth) &&
-        paint.count==3 && instances==1 &&
+    if ((snapshot_color || snapshot_depth) && paint.count==3 && instances==1 &&
         (topology==Topology::triangles || topology==Topology::strip || topology==Topology::fan) &&
-        WorldSnapshotProjection::supports(state,program))
-        projected.emplace(state,program);
+        WorldSnapshotProjection::supports(state)) {
+        if (path==WorldPath::model && WorldSnapshotProjection::supports(state,program))
+            projected.emplace(state,program);
+        else if (path==WorldPath::field && node.mesh->unit_w && draw_count>3 &&
+                 WorldSnapshotProjection::supports_field(state,sample_camera))
+            projected.emplace(state,sample_camera);
+    }
     if (projected) {
         // One immutable frontier suffices for adjacent pixel-disjoint
         // primitives. The expanded triangle list can then be issued as a
