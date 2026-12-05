@@ -11626,9 +11626,10 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
     const auto local_screen=[&](const Draw &draw,const Look &look) {
         const auto &run=draw.run;
         const auto &setup=setup_for(draw);
-        return color_readable && draw.destination && !draw.self_source && run.shapes==1 &&
+        return g_native_color_state && color_readable && draw.destination && !draw.self_source && run.shapes==1 &&
             (run.vertices==3 || run.vertices==6) && look.native_compose && !look.ztest &&
-            !look.zwrite && !split_draws(look) && !look.reads_fork_alpha && !look.solid_screen &&
+            !look.zwrite && !look.sloped_depth && !look.hardware_z && !split_draws(look) &&
+            !look.reads_fork_alpha && !look.solid_screen &&
             !look.surface_rgb && !look.opaque_depth_sprite && !look.ct24_sprite &&
             (!(setup[0]&65536u) || (setup[3]!=PSMCT16 && setup[3]!=PSMCT16S));
     };
