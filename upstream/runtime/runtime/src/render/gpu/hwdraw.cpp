@@ -2437,6 +2437,7 @@ struct SceneShadow {
     ~SceneShadow() { reset(); }
 };
 
+using SceneColorStorage=std::shared_ptr<std::remove_pointer_t<At1VkTexture>>;
 struct Gen {
     std::uint64_t color_resource{};
     std::shared_ptr<const SceneSurfaceValue> saved_color;
@@ -2497,6 +2498,9 @@ struct Gen {
     SurfaceLayout surface_layout{};
     std::uint64_t source_snapshot_bytes = 0;
     std::uint64_t id = 0;  // never reused, so a cached bind group can name the picture it samples
+    // A chart/depth generation may change without replacing its color
+    // allocation. Earlier ordered operations keep their original Gen and Z.
+    SceneColorStorage color_storage;
     At1VkTexture color = nullptr, depth = nullptr;
     // A physical RGB result survives a logical clear that nobody observed.
     // Keep the proof with its backing allocation as display banks rotate.
@@ -2540,7 +2544,6 @@ struct Gen {
     ~Gen() {
         if (ordered_feedback) memlog::del_group(ordered_feedback);
         release_source_snapshot();
-        if (color) memlog::del_texture(color);
     }
 };
 
@@ -2683,7 +2686,8 @@ ResizeReplacement resize_replacement(std::span<LOp> suffix,std::uint32_t upto,co
         // For a depth-only proof, accept an attachment clear without draws.
         // Combined color replacement retains the original paired-clear proof.
         const bool depth=writer.clear || (writer.clear_depth && (color || !writer.run_count));
-        if(resize.src && full_color && !writer.clear && !writer.clear_color)
+        if(resize.src && resize.src->color!=resize.g->color &&
+           full_color && !writer.clear && !writer.clear_color)
             writer.initialize_replaced_color=true;
         return {color,depth};
     }
@@ -3747,7 +3751,8 @@ void make_depth(Gen &g,bool working_float=true,std::uint64_t trace_source=0) {
 }
 
 std::unique_ptr<Gen> make_gen(int w, int h, std::uint32_t logical_w = 0, std::uint32_t logical_h = 0,
-                              bool depth = true, bool optional_color = false,std::uint64_t trace_source=0) {
+                              bool depth = true, bool optional_color = false,std::uint64_t trace_source=0,
+                              SceneColorStorage retained_color={}) {
     const hitch_history::Scope generation(trace_source ? "display-bank-make-gen" : nullptr,"window",trace_source,
                                          w,h,std::chrono::microseconds(250));
     Context &c = *g_gpu.ctx;
@@ -3755,6 +3760,8 @@ std::unique_ptr<Gen> make_gen(int w, int h, std::uint32_t logical_w = 0, std::ui
     static std::uint64_t ids = 0;
     g->w = w, g->h = h, g->id = ++ids;
     g->logical_w = logical_w; g->logical_h = logical_h; g->scale = c.scale;
+    g->color_storage=std::move(retained_color);
+    g->color=g->color_storage.get();
     g->raster_view={static_cast<float>(logical_w ? logical_w : w), static_cast<float>(logical_h ? logical_h : h),
                     logical_w ? static_cast<float>(h) : 0.0f, logical_w ? static_cast<float>(c.scale * c.scale) : 0.0f};
     // The pool contains only generations whose commands were encoded and
@@ -3763,9 +3770,13 @@ std::unique_ptr<Gen> make_gen(int w, int h, std::uint32_t logical_w = 0, std::ui
     // Transfer only unleased backing storage; all picture IDs, cached groups,
     // attachment layout and author history belong to the old generation.
     for (auto &entry : LV.recycled) {
-        if (!entry || !entry->sealed_color.expired() || entry->w != w || entry->h != h ||
+        if(g->color)break;
+        if (!entry || !entry->sealed_color.expired() ||
+            (entry->color_storage && entry->color_storage.use_count()!=1) ||
+            entry->w != w || entry->h != h ||
             entry->logical_w != logical_w || entry->logical_h != logical_h || entry->scale != c.scale) continue;
         auto spare = std::move(entry);
+        g->color_storage=std::move(spare->color_storage);
         g->color = std::exchange(spare->color, nullptr);
         g->backdrop_pixels=std::move(spare->backdrop_pixels);
         if (depth && spare->depth_owner && spare->depth_owner.use_count() == 1) {
@@ -3791,7 +3802,10 @@ std::unique_ptr<Gen> make_gen(int w, int h, std::uint32_t logical_w = 0, std::ui
         if (!g->color) {
             const hitch_history::Scope allocate(trace_source ? "display-bank-allocate-color" : nullptr,
                                                "window",trace_source,w,h,std::chrono::microseconds(250));
-            g->color = memlog::new_texture(c.device, &td);
+            if(auto texture=memlog::new_texture(c.device,&td)) {
+                g->color_storage=SceneColorStorage(texture,memlog::del_texture);
+                g->color=g->color_storage.get();
+            }
         }
         if (!g->color) return false;
         if (depth && !g->depth_owner) make_depth(*g,true,trace_source);
@@ -5499,7 +5513,9 @@ Gen *demand_chart(Gen &old) {
     auto *depth_source=depth_producer(binding->depth,chart);
     if(!depth_source)throw std::runtime_error("Native chart change has no current depth owner");
     const bool share=matches_chart(*depth_source,chart);
-    auto next=make_gen(chart.width,chart.height,old.logical_w,old.logical_h,!share);
+    const bool retain_color=matches_chart(old,chart);
+    auto next=make_gen(chart.width,chart.height,old.logical_w,old.logical_h,!share,false,0,
+                       retain_color ? old.color_storage : SceneColorStorage{});
     if(!next || !next->color)throw std::runtime_error("Cannot allocate native chart color");
     if(share) {next->depth_owner=depth_source->depth_owner;next->depth=next->depth_owner->texture;}
     if(!next->depth || !next->depth_owner->integer || !next->depth_owner->snapshot)
@@ -5514,6 +5530,14 @@ Gen *demand_chart(Gen &old) {
     auto &op=push_op(LOp::SurfaceResize,next.get());
     op.src=&old;
     op.resize_depth=share ? nullptr : depth_source;
+    if(retain_color) {
+        // Preserve the immutable reader identity and its COW boundary.
+        // Old tape entries can still name their original depth generation.
+        op.surface_layout.color=false;
+        next->sealed_color=old.sealed_color;
+        next->sealed_color_serial=old.sealed_color_serial;
+        next->checkpoint_color=old.checkpoint_color;
+    }
     old.obsolete_extent=true;
     LV.retired.push_back(std::move(owner));
     owner=std::move(next);
@@ -13507,7 +13531,8 @@ void scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
         }
         case LOp::SurfaceResize: {
             const auto replaced=resize_replacement(std::span(LV.ops).subspan(LV.cursor),upto,op);
-            auto *color=replaced.color ? nullptr : op.src;
+            const bool retained=op.src && op.src->color==op.g->color;
+            auto *color=replaced.color || retained ? nullptr : op.src;
             auto *source=replaced.depth ? nullptr : op.resize_depth;
             // Keep a deferred producer if either remaining transfer needs it
             // or an independent immutable color/shared-depth reader owns it.
@@ -13515,7 +13540,7 @@ void scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                 if(old && (required || !old->sealed_color.expired() || old->depth_owner.use_count()>1))
                     resolve(old);
             };
-            consume(op.src,color || (source && source==op.src));
+            consume(op.src,color || (retained && !replaced.color) || (source && source==op.src));
             if(op.resize_depth!=op.src)consume(op.resize_depth,source!=nullptr);
             if(!color && !source)break;
             LV.encoded_work=true;
