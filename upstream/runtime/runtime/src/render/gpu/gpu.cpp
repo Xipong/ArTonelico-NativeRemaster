@@ -328,6 +328,24 @@ struct WindowLayer {
     // Reused with byte/field-identical shown payloads. Source receipt changes
     // alone never create a visual change, and output never scans the atlas.
     std::uint64_t content_revision{};
+    std::vector<std::uint64_t> quad_revisions;
+    void update_quad_revisions(const at1::window_ui::Packet &next,const WindowLayer *shown,
+                               std::uint64_t revision,std::size_t first=0) {
+        quad_revisions.resize(next.draws.size(),revision);
+        if (shown && shown->packet.space==next.space) {
+            const auto &old=shown->packet;
+            const auto count=std::min(old.draws.size(),next.draws.size());
+            for (auto i=first;i<count;++i) {
+                auto draw=next.draws[i];
+                const auto offset=draw.offset;
+                draw.offset=old.draws[i].offset;
+                if (draw==old.draws[i] &&
+                    (!draw.side || next.atlas.same_block(offset,old.atlas,draw.offset)))
+                    quad_revisions[i]=shown->quad_revisions[i];
+            }
+        }
+        content_revision=revision;
+    }
     // Presentation tickets belong to a source frame; unchanged GPU data does not.
     struct Payload {
         At1VkDescriptorSet group=nullptr;
@@ -419,14 +437,18 @@ WindowRect unite_window(WindowRect a,WindowRect b) {
     const auto x=std::min(a.x,b.x),y=std::min(a.y,b.y);
     return {x,y,std::max(a.x+a.width,b.x+b.width)-x,std::max(a.y+a.height,b.y+b.height)-y};
 }
+struct WindowLayerPaint {
+    struct Quad { std::uint64_t revision; WindowRect bounds; };
+    std::vector<Quad> quads;
+    WindowRect bounds{};
+};
 struct WindowPlan {
     std::array<WindowDraw,3> draws{}; // carried base, HUD and modal
-    std::array<const WindowLayer::Payload *,3> payloads{};
-    std::array<const at1::window_ui::Packet *,3> packets{};
+    std::array<const WindowLayer *,3> layers{};
     unsigned count{};
     WindowReceipts receipts{};
     std::uint64_t content{};
-    WindowRect layer_bounds(unsigned,const WindowRect &) const;
+    WindowLayerPaint layer_paint(unsigned,const WindowRect &) const;
     void record(At1VkRenderPass,WindowRect,std::optional<WindowRect> clip={}) const;
 };
 WindowPlan plan_window_ui(const WindowPicture &,at1::window_ui::FittedViewport);
@@ -1476,7 +1498,7 @@ struct BlitIdentity {
 struct WindowPaint {
     BlitIdentity identity;
     std::uint64_t tag{};
-    std::array<WindowRect,3> layers{};
+    std::array<WindowLayerPaint,3> layers{};
 };
 std::array<WindowPaint,8> recent_paints{};
 std::uint64_t paints_issued{};
@@ -1495,7 +1517,19 @@ std::optional<std::array<unsigned,4>> changed_window_layers(std::uint64_t previo
     WindowRect changed{};
     for (unsigned i=0;i<next.layers.size();++i) {
         if (old.layers[i]==next.layers[i]) continue;
-        changed=unite_window(changed,unite_window(a->layers[i],b->layers[i]));
+        const auto &before=a->layers[i],&after=b->layers[i];
+        if (old.layers[i].hud!=next.layers[i].hud ||
+            old.layers[i].first_instance!=next.layers[i].first_instance ||
+            before.quads.size()!=after.quads.size()) {
+            changed=unite_window(changed,unite_window(before.bounds,after.bounds));
+            continue;
+        }
+        // Shader order is significant for overlapping transparent siblings.
+        // A revision travels only down the same ordinal of a shown layer.
+        for (std::size_t j=0;j<after.quads.size();++j) {
+            if (before.quads[j].revision!=after.quads[j].revision)
+                changed=unite_window(changed,unite_window(before.quads[j].bounds,after.quads[j].bounds));
+        }
     }
     // The scene triangle restores the old HUD underneath its new one. A
     // modal extending into the black bars needs the ordinary attachment clear.
@@ -1538,7 +1572,7 @@ std::uint64_t blit_tag(const VisualSceneOutput::Slot *slot,const std::uint32_t (
         paint={current,tag};
         const WindowRect rect{int((g_surface_width-words[5])/2),int((g_surface_height-words[6])/2),
                               int(words[5]),int(words[6])};
-        for (unsigned i=0;i<window.count;++i) paint.layers[i]=window.layer_bounds(i,rect);
+        for (unsigned i=0;i<window.count;++i) paint.layers[i]=window.layer_paint(i,rect);
         issued=tag;
     }
     return tag;
@@ -2486,8 +2520,7 @@ WindowPlan plan_window_ui(const WindowPicture &window,at1::window_ui::FittedView
         const auto instances=hud ? at1::window_ui::hud_fitted_instances(window.display,fitted)
                                  : std::optional<std::uint32_t>{0};
         if(!instances)return false;
-        plan.payloads[plan.count]=layer.gpu.get();
-        plan.packets[plan.count]=&layer.packet;
+        plan.layers[plan.count]=&layer;
         plan.draws[plan.count++]={layer.content_revision,draws,*instances,hud};
         known=known && layer.content_revision;
         content.add(layer.content_revision);content.add(draws);content.add(hud);content.add(*instances);
@@ -2505,18 +2538,20 @@ WindowPlan plan_window_ui(const WindowPicture &window,at1::window_ui::FittedView
     return plan;
 }
 
-WindowRect WindowPlan::layer_bounds(unsigned index,const WindowRect &fitted) const {
+WindowLayerPaint WindowPlan::layer_paint(unsigned index,const WindowRect &fitted) const {
     const auto &draw=draws[index];
     const WindowRect full{0,0,int(g_surface_width),int(g_surface_height)};
     const auto clip=draw.hud ? fitted : full;
-    const auto *packet=packets[index];
-    if (!packet || !packet->space.width || !packet->space.height) return clip;
+    const auto &layer=*layers[index];
+    const auto &packet=layer.packet;
     const auto trim=(draw.first_instance>>at1::window_ui::draw_index_bits)&32767u;
     const bool letterbox=draw.first_instance&at1::window_ui::letterbox_bit;
     const float scale=letterbox ? float(full.height-trim)/full.height : 1.f;
-    const float sx=float(full.width)/packet->space.width*scale, sy=float(full.height)/packet->space.height*scale;
-    WindowRect result{};
-    for (const auto &quad:std::span(packet->draws).first(draw.draws)) {
+    const float sx=float(full.width)/packet.space.width*scale, sy=float(full.height)/packet.space.height*scale;
+    WindowLayerPaint result;
+    result.quads.reserve(draw.draws);
+    for (unsigned i=0;i<draw.draws;++i) {
+        const auto &quad=packet.draws[i];
         const float anchor=1.f-.5f*float((quad.side>>28)&3u);
         const float dx=letterbox ? anchor*full.width*(1.f-scale) : float(trim/2)-anchor*trim;
         const float dy=letterbox ? float(trim/2) : 0.f;
@@ -2527,7 +2562,9 @@ WindowRect WindowPlan::layer_bounds(unsigned index,const WindowRect &fitted) con
         const int y=int(std::floor(edge(quad.top*sy+dy,full.height)))-1;
         const int right=int(std::ceil(edge(quad.right*sx+dx,full.width)))+1;
         const int bottom=int(std::ceil(edge(quad.bottom*sy+dy,full.height)))+1;
-        result=unite_window(result,intersect_window({x,y,right-x,bottom-y},clip));
+        const auto bounds=intersect_window({x,y,right-x,bottom-y},clip);
+        result.bounds=unite_window(result.bounds,bounds);
+        result.quads.push_back({layer.quad_revisions[i],bounds});
     }
     return result;
 }
@@ -2546,9 +2583,10 @@ void WindowPlan::record(At1VkRenderPass pass,WindowRect fitted,std::optional<Win
             at1VkRenderPassSetScissorRect(pass,unsigned(area.x),unsigned(area.y),unsigned(area.width),unsigned(area.height));
             previous_hud=draw.hud;
         }
-        if(group!=payloads[i]->group)
-            at1VkRenderPassSetDescriptorSet(pass,0,group=payloads[i]->group,0,nullptr);
-        g_window_payload_pool.record(payloads[i]);
+        const auto *payload=layers[i]->gpu.get();
+        if(group!=payload->group)
+            at1VkRenderPassSetDescriptorSet(pass,0,group=payload->group,0,nullptr);
+        g_window_payload_pool.record(payload);
         at1VkRenderPassDraw(pass,6,draw.draws,0,draw.first_instance);
     }
 }
@@ -2576,6 +2614,7 @@ bool draw_window_ui(const at1::window_ui::Canvas &canvas,const char **reason) {
             auto layer=std::make_shared<WindowLayer>();
             layer->packet=std::move(packet);layer->gpu=shown->gpu;
             layer->content_revision=shown->content_revision;
+            layer->quad_revisions=shown->quad_revisions;
             return g_window_pictures.stage(std::move(layer)) || refuse("window-source-retired");
         }
         if(auto *pending=g_window_pictures.pending_hud(packet);
@@ -2585,13 +2624,14 @@ bool draw_window_ui(const at1::window_ui::Canvas &canvas,const char **reason) {
             const auto draws=pending->packet.draws.size(),pixels=pending->packet.atlas.size();
             const auto draw_offset=draws*sizeof(at1::window_ui::Draw);
             const auto atlas_offset=pixels*sizeof(std::uint32_t);
+            pending->update_quad_revisions(packet,shown.get(),++g_window_content_revision,draws);
             at1VkUploadBuffer(g_device,pending->gpu->draws,draw_offset,packet.draws.data()+draws,draw_bytes-draw_offset);
             if(atlas_bytes>atlas_offset)
                 packet.atlas.visit(pixels,[&](std::size_t offset,std::span<const std::uint32_t> block){
                     at1VkUploadBuffer(g_device,pending->gpu->atlas,offset*sizeof(std::uint32_t),block.data(),block.size_bytes());
                 });
             pending->packet=std::move(packet);
-            pending->content_revision=++g_window_content_revision;return true;
+            return true;
         }
         auto layer=std::make_shared<WindowLayer>();layer->packet=std::move(packet);
         const bool pooled=canvas.layer==at1::window_ui::Layer::hud;
@@ -2635,7 +2675,7 @@ bool draw_window_ui(const at1::window_ui::Canvas &canvas,const char **reason) {
         // A late/dropped source cannot overwrite a retained page. Once sealed
         // a layer is immutable; an encoded async job owns its references.
         layer->gpu=std::move(payload);
-        layer->content_revision=++g_window_content_revision;
+        layer->update_quad_revisions(layer->packet,shown.get(),++g_window_content_revision);
         if(!g_window_pictures.stage(std::move(layer)))return refuse("window-source-retired");
         return true;
     } catch(const std::bad_alloc &) {return refuse("window-payload-allocation");}

@@ -102,8 +102,9 @@ void stage_samples(const char *directory) {
     reference(directory);
 }
 
-std::uint64_t render(std::uint64_t frame,int x,int y,int w,int h,bool &replaced,
-                     const std::filesystem::path &path) {
+struct Rendered { std::uint64_t frame; std::vector<std::uint8_t> pixels; };
+Rendered render(std::uint64_t frame,int x,int y,int w,int h,bool &replaced,
+                std::optional<WindowRect> clip={}) {
     const auto width=g_surface_width, height=g_surface_height;
     const std::size_t row=std::size_t(width)*4;
     const auto pitch=(row+255)&~std::size_t(255);
@@ -158,7 +159,7 @@ std::uint64_t render(std::uint64_t frame,int x,int y,int w,int h,bool &replaced,
             visual::blit_tag(&slot,words,plan,&parent);
             fixture::check(parent==0,"drawing a HUD invalidates a scene-only update");
         }
-        plan.record(pass,{x,y,w,h});
+        plan.record(pass,{x,y,w,h},clip);
         const auto receipts=plan.receipts;
         at1VkRenderPassEnd(pass);
         const auto &hud=receipts[unsigned(at1::window_ui::Layer::hud)];
@@ -193,10 +194,68 @@ std::uint64_t render(std::uint64_t frame,int x,int y,int w,int h,bool &replaced,
     for(unsigned y=0;y<height;++y)std::memcpy(pixels.data()+y*row,data+y*pitch,row);
     if(g_surface_format==At1VkTextureFormat_BGRA8Unorm)
         for(std::size_t pixel=0;pixel<std::size_t(width)*height;++pixel)std::swap(pixels[4*pixel],pixels[4*pixel+2]);
-    std::ofstream out(path,std::ios::binary);
-    out.write(reinterpret_cast<const char *>(pixels.data()),pixels.size());
-    fixture::check(bool(out),"write HUD frame");
-    return frame;
+    return {frame,std::move(pixels)};
+}
+
+void verify_changed_quads() {
+    using namespace at1::window_ui;
+    g_window_pictures.reset();
+    g_surface_width=320;g_surface_height=180;
+    const at1::ui_coordinates::DisplayMetrics display{320,180,320,180,41};
+    publish_display(display);
+    const WindowRect fit{40,0,240,180};
+    Canvas canvas;
+    canvas.frame=30;canvas.owner_epoch=7;canvas.layer=Layer::hud;canvas.space=space();
+    // The left sprite can move underneath its translucent neighbour. The
+    // remote third sprite must survive repeated updates on the acquired image.
+    canvas.images={{{600,120,660,180},1,1,{0xff0000ffu}},
+                   {{642,120,720,180},1,1,{0x8000ff00u}},
+                   {{1200,780,1260,840},1,1,{0xffcc8844u}}};
+    const auto stage=[&] {
+        fixture::check(draw_window_ui(canvas),"stage changing HUD");
+        g_window_pictures.seal(canvas.frame);
+        WindowPicture picture{display,g_window_pictures.shown(display),{}};
+        const auto plan=plan_window_ui(picture,fit);
+        const std::uint32_t words[8]{240,180,0,0,0,240,180,0};
+        VisualSceneOutput::Slot slot;slot.paint_serial=9;
+        return visual::blit_tag(&slot,words,plan);
+    };
+    bool replaced=true;
+    const auto raster=[&](std::optional<WindowRect> clip={}) {
+        return render(canvas.frame,fit.x,fit.y,fit.width,fit.height,replaced,clip).pixels;
+    };
+    auto prior_tag=stage();
+    auto prior=raster();
+    const auto check=[&](unsigned max_width,unsigned max_height) {
+        ++canvas.frame;
+        const auto next_tag=stage();
+        const auto damage=visual::changed_window_layers(prior_tag,next_tag,fit);
+        fixture::check(damage && (*damage)[2]<=max_width && (*damage)[3]<=max_height,
+                       "HUD update exceeded the changed sprites");
+        const auto [x,y,w,h]=*damage;
+        auto full=raster();
+        const auto clipped=raster(WindowRect{int(x),int(y),int(w),int(h)});
+        fixture::check(full!=prior,"HUD mutation must change real pixels");
+        for (unsigned row=0;row<g_surface_height;++row) for (unsigned col=0;col<g_surface_width;++col) {
+            const auto &source=(col>=x && col<x+w && row>=y && row<y+h) ? clipped : prior;
+            const auto offset=4*(row*g_surface_width+col);
+            fixture::check(std::memcmp(&source[offset],&full[offset],4)==0,
+                           "scissored HUD update differs from a full repaint");
+        }
+        prior=std::move(full);prior_tag=next_tag;
+    };
+    canvas.images[0].bounds={642,120,702,180};
+    canvas.images[0].width=2;canvas.images[0].pixels={0xff0000ffu,0xffaa2211u};
+    canvas.images[2].pixels=Pixels{0xffcc8844u}; // identical independent allocation at a new offset
+    check(20,13);
+    canvas.images[0].pixels[1]=0xff1122ccu; // same draw record, different texels
+    check(13,13);
+    std::swap(canvas.images[0],canvas.images[1]); // transparent overlapping siblings change order
+    check(16,13);
+    canvas.images[1].hud_anchor=at1::ui_layout::Anchor::left;
+    check(93,13); // restore both sides of the aperture
+    canvas.images.pop_back(); // number of siblings changes
+    check(200,125);
 }
 
 struct OffscreenRenderer {
@@ -241,9 +300,14 @@ int main(int argc,char **argv) {
         while(std::cin>>frame>>x>>y>>w>>h>>bgra) {
             const auto &program=g_surface_programs[bgra];
             g_surface_format=program.format;g_window_pipeline=program.window;
-            tickets<<render(frame,x,y,w,h,replaced,directory/(std::to_string(index++)+".rgba"))<<'\n';
+            const auto result=render(frame,x,y,w,h,replaced);
+            std::ofstream out(directory/(std::to_string(index++)+".rgba"),std::ios::binary);
+            out.write(reinterpret_cast<const char *>(result.pixels.data()),result.pixels.size());
+            fixture::check(bool(out),"write HUD frame");
+            tickets<<result.frame<<'\n';
         }
         fixture::check(tickets.good() && std::cin.eof(),"invalid HUD frame requests or tickets");
+        verify_changed_quads();
         return 0;
     } catch(const std::exception &error) {std::cerr<<error.what()<<'\n';return 1;}
 }

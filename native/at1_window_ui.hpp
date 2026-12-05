@@ -4,6 +4,7 @@
 #include "at1_ui_coordinates.hpp"
 #include "at1_ui_layout_data.hpp"
 #include "at1_native_ui.hpp"
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <bit>
@@ -237,7 +238,15 @@ inline std::optional<std::uint32_t> hud_fitted_instances(ui_coordinates::Display
 // shared across HUD appends and sealed pictures; only dirty suffixes are sent.
 class Atlas {
     using Words=std::vector<std::uint32_t>;
-    std::vector<std::shared_ptr<const Words>> blocks_;
+    struct Block {
+        std::size_t offset;
+        std::shared_ptr<const Words> words;
+    };
+    std::vector<Block> blocks_;
+    const Words *at_offset(std::size_t offset) const {
+        const auto it=std::ranges::lower_bound(blocks_,offset,{},&Block::offset);
+        return it!=blocks_.end() && it->offset==offset ? it->words.get() : nullptr;
+    }
     std::size_t words_{};
 public:
     std::size_t size() const noexcept {return words_;}
@@ -245,7 +254,7 @@ public:
     void append(std::shared_ptr<const Words> block) {
         if(!block || block->empty())return;
         const auto count=block->size();
-        blocks_.push_back(std::move(block));words_+=count;
+        blocks_.push_back({words_,std::move(block)});words_+=count;
     }
     void append(Words block) {append(std::make_shared<const Words>(std::move(block)));}
     bool prefix_of(const Atlas &next) const {
@@ -254,7 +263,7 @@ public:
         // exact proof; only independently produced blocks need byte comparison.
         std::size_t ai=0,bi=0,a=0,b=0;
         while(ai<blocks_.size()) {
-            const auto &x=blocks_[ai],&y=next.blocks_[bi];
+            const auto &x=blocks_[ai].words,&y=next.blocks_[bi].words;
             const auto n=std::min(x->size()-a,y->size()-b);
             if(!(x==y && a==b) && !std::equal(x->begin()+a,x->begin()+a+n,y->begin()+b))return false;
             a+=n;b+=n;
@@ -263,15 +272,19 @@ public:
         }
         return true;
     }
+    // Each encoded image or interned glyph starts at an immutable block.
+    // Packing an earlier draw differently can move that block without changing its texels.
+    bool same_block(std::size_t offset,const Atlas &other,std::size_t other_offset) const {
+        const auto *a=at_offset(offset),*b=other.at_offset(other_offset);
+        return a && b && (a==b || *a==*b);
+    }
     bool operator==(const Atlas &other) const {return words_==other.words_ && prefix_of(other);}
     template<class Visit> void visit(std::size_t first,Visit write) const {
-        std::size_t offset=0;
-        for(const auto &block:blocks_) {
+        for(const auto &[offset,block]:blocks_) {
             if(first<offset+block->size()) {
                 const auto begin=std::max(offset,first);
                 write(begin,std::span<const std::uint32_t>(*block).subspan(begin-offset));
             }
-            offset+=block->size();
         }
     }
     // CPU reference/test serialization. The live renderer never flattens.
@@ -281,7 +294,7 @@ public:
         return result;
     }
     std::uint32_t operator[](std::size_t at) const {
-        for(const auto &block:blocks_) {
+        for(const auto &[offset,block]:blocks_) {
             if(at<block->size())return (*block)[at];
             at-=block->size();
         }
