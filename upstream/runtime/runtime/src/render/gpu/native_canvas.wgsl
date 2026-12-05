@@ -144,6 +144,25 @@ fn resident_area_alpha(g: ResidentOutline, p: vec2<i32>) -> u32 {
     if (any(hi<=lo)) {return 0u;}
     let begin=lo/g.cells;
     let end=(hi+g.cells-vec2<i32>(1))/g.cells;
+    // Most admitted text sizes cover at most two atlas texels per axis.
+    // Partition the clipped footprint at the first cell boundary; the
+    // opposite weights become zero when both edges are in the same texel.
+    if (all(end-begin<=vec2<i32>(2))) {
+        let last=end-vec2<i32>(1);
+        if (all(last==begin)) {
+            let weight=hi-lo;
+            let coverage=resident_ink_nibble(g.tile,begin.x,begin.y)*u32(weight.x*weight.y);
+            return (coverage*(g.color>>24u)+1105920u)/2211840u;
+        }
+        let first_weight=min(hi,(begin+vec2<i32>(1))*g.cells)-lo;
+        let second_weight=hi-lo-first_weight;
+        let top=resident_ink_nibble(g.tile,begin.x,begin.y)*u32(first_weight.x)
+              + resident_ink_nibble(g.tile,last.x,begin.y)*u32(second_weight.x);
+        let bottom=resident_ink_nibble(g.tile,begin.x,last.y)*u32(first_weight.x)
+                 + resident_ink_nibble(g.tile,last.x,last.y)*u32(second_weight.x);
+        let coverage=top*u32(first_weight.y)+bottom*u32(second_weight.y);
+        return (coverage*(g.color>>24u)+1105920u)/2211840u;
+    }
     var coverage=0u;
     for(var sy=begin.y;sy<end.y;sy+=1) {
         let wy=min(hi.y,(sy+1)*g.cells.y)-max(lo.y,sy*g.cells.y);
