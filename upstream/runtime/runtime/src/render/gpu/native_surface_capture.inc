@@ -3,8 +3,8 @@ struct SurfacePlaneReadback {
     At1VkTexture texture{};
     unsigned width{},height{};
     At1VkTextureAspect aspect{};
-    using Buffer=std::unique_ptr<std::remove_pointer_t<At1VkBuffer>,decltype(&at1VkBufferRelease)>;
-    Buffer staging{nullptr,at1VkBufferRelease};
+    using Buffer=std::shared_ptr<std::remove_pointer_t<At1VkBuffer>>;
+    Buffer staging;
     std::span<std::uint32_t> pixels;
 
     std::uint64_t bytes() const {return std::uint64_t(width)*height*sizeof(std::uint32_t);}
@@ -15,8 +15,10 @@ struct SurfacePlaneReadback {
         auto descriptor=AT1_VK_BUFFER_DESCRIPTOR_INIT;
         descriptor.size=bytes();descriptor.usage=At1VkBufferUsage_CopyDst;
         descriptor.memory=At1VkMemory_Readback;
-        staging.reset(at1VkDeviceCreateBuffer(g_device,&descriptor));
-        return bool(staging);
+        auto buffer=at1VkDeviceCreateBuffer(g_device,&descriptor);
+        if(!buffer)return false;
+        staging=Buffer(buffer,at1VkBufferRelease);
+        return true;
     }
     void encode(At1VkEncoder encoder) const {
         auto source=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;
@@ -123,19 +125,13 @@ void surface_state(ps2::state::Stream &state) {
     std::vector<hw::SceneSurfaceBinding> bindings;
     std::vector<SurfacePlaneReadback> planes;
     struct CheckpointSurface {
-        hw::SceneSavedSurface saved;
         hw::SceneSurfaceRead live;
+        hw::SceneCheckpointPlanes data;
         std::array<std::size_t,3> plane_indices{};
     };
     std::vector<CheckpointSurface> sources;
-    const auto plane_pixels=[&](std::size_t surface,unsigned slot) -> std::span<const std::uint32_t> {
-        const auto &source=sources[surface];
-        if(source.saved) {
-            if(slot==0)return source.saved.color->color;
-            if(slot==1)return source.saved.depth->integer;
-            return source.saved.depth->depth;
-        }
-        return planes[source.plane_indices[slot]].pixels;
+    const auto plane_pixels=[&](std::size_t surface,unsigned slot) {
+        return sources[surface].data.planes[slot].pixels;
     };
     flush_all();
     if(state.saving()) {
@@ -158,10 +154,13 @@ void surface_state(ps2::state::Stream &state) {
             bindings.push_back(binding);
             auto &value=values.emplace_back();
             auto &source=sources.emplace_back();
-            source.saved=hw::scene_saved_surface(binding.color);
-            if(source.saved) {
-                const auto &c=*source.saved.color;
-                const auto &z=*source.saved.depth;
+            if(const auto saved=hw::scene_saved_surface(binding.color)) {
+                const auto &c=*saved.color;
+                const auto &z=*saved.depth;
+                source.data.planes={hw::SceneCheckpointPlane{saved.color,c.color},
+                    hw::SceneCheckpointPlane{saved.depth,z.integer},
+                    hw::SceneCheckpointPlane{saved.depth,z.depth}};
+                source.data.exact_float=z.exact_float!=0;
                 value.color_resource=c.color_resource;value.depth_resource=c.depth_resource;
                 value.width=c.width;value.height=c.height;
                 value.logical_w=c.logical_w;value.logical_h=c.logical_h;value.scale=c.scale;
@@ -176,16 +175,30 @@ void surface_state(ps2::state::Stream &state) {
             value.width=image.width;value.height=image.height;
             value.logical_w=image.logical_w;value.logical_h=image.logical_h;value.scale=image.scale;
             value.x_scale=image.x_scale;value.widescreen=surface.widescreen;
-            source.plane_indices={plane_index(image.color,image.width,image.height,At1VkTextureAspect_All),
-                plane_index(surface.integer,image.width,image.height,At1VkTextureAspect_All),
-                plane_index(surface.depth,image.width,image.height,At1VkTextureAspect_DepthOnly)};
+            source.data=hw::scene_checkpoint_planes(surface);
+            value.exact_float=source.data.exact_float;
+            const std::array textures{image.color,surface.integer,surface.depth};
+            for(unsigned slot=0;slot<3;++slot) {
+                if(source.data.planes[slot])continue;
+                source.plane_indices[slot]=plane_index(textures[slot],image.width,image.height,
+                    slot==2 ? At1VkTextureAspect_DepthOnly : At1VkTextureAspect_All);
+            }
         }
-        // Complete ordered scene reads first. Export the final integer Z and
-        // copy each distinct plane in one submission, on the ordinary budget.
+        // Complete ordered reads first. Export/copy only missing planes.
+        // A completed mapping becomes the exact owner's checkpoint lease;
+        // subsequent saves can borrow it until a real writer revokes it.
         if(!read_surface_planes(planes,[&](At1VkEncoder encoder) {
-            for(std::size_t i=0;i<sources.size();++i)
-                if(!sources[i].saved)values[i].exact_float=sources[i].live.export_depth(encoder);
+            for(std::size_t i=0;i<sources.size();++i) {
+                auto &source=sources[i];
+                if(source.live && (!source.data.planes[1] || !source.data.planes[2]))
+                    values[i].exact_float=source.data.exact_float=source.live.export_depth(encoder);
+            }
         }))throw std::runtime_error("Cannot capture native surface state");
+        for(auto &source:sources)for(unsigned slot=0;slot<3;++slot) {
+            if(source.data.planes[slot])continue;
+            const auto &plane=planes[source.plane_indices[slot]];
+            source.data.planes[slot]={plane.staging,plane.pixels};
+        }
     }
     state.tag("surfaces");
     state.vec(bindings,[&](auto &b) {
@@ -244,6 +257,11 @@ void surface_state(ps2::state::Stream &state) {
                 (values[j].integer!=v.integer || values[j].depth!=v.depth)))
                 throw std::runtime_error("native surface state has inconsistent shared depth");
         }
+    }
+    if(state.saving()) {
+        // Publish only after validating the complete checkpoint and shared Z.
+        for(const auto &source:sources)
+            if(source.live)hw::scene_publish_checkpoint_planes(source.live,source.data);
     }
     if(state.loading()) {
         wait_idle();g_surface_readbacks={};

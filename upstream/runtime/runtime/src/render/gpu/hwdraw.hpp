@@ -268,6 +268,20 @@ struct SceneSurfaceRead {
     bool export_depth(At1VkEncoder) const;
 };
 SceneSurfaceRead scene_read_surface(std::uint64_t resource);
+// Completed checkpoint bytes, owned by the exact color generation or shared
+// depth allocation. The storage may be mapped readback memory. These leases
+// never retain the source texture or acquire permission to write it.
+struct SceneCheckpointPlane {
+    std::shared_ptr<const void> storage;
+    std::span<const std::uint32_t> pixels;
+    explicit operator bool() const noexcept {return storage && !pixels.empty();}
+};
+struct SceneCheckpointPlanes {
+    std::array<SceneCheckpointPlane,3> planes;
+    bool exact_float{};
+};
+SceneCheckpointPlanes scene_checkpoint_planes(const SceneSurfaceRead &);
+void scene_publish_checkpoint_planes(const SceneSurfaceRead &,const SceneCheckpointPlanes &);
 // Explicit checkpoint/raw-depth consumer. Encode after pending scene work
 // on the normal queue.
 void scene_export_depth(At1VkEncoder,std::uint64_t resource);

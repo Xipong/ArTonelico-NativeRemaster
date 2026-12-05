@@ -1540,6 +1540,7 @@ std::optional<SeedDepthValue> full_z16s_seed(std::span<const Vtx> vertices,
 }
 struct SceneDepth {
     std::shared_ptr<const SceneSurfaceValue> saved;
+    std::array<SceneCheckpointPlane,2> checkpoint_z;
     bool backdrop_depth_clear{};
     std::uint64_t resource{},last_writer_color{};
     // The same physical Z plane can be shared by several color banks.
@@ -1580,6 +1581,7 @@ struct SceneDepth {
     }
     void mark_native_depth_write(std::uint32_t mask=0xffffffu,bool quantized=false,
                                  scene_snapshot_batch::Rect bounds={}) noexcept {
+        checkpoint_z={};
         backdrop_depth_clear=false;
         if (!integer_pending_) {
             integer_derivable_=z24_range;
@@ -1608,12 +1610,14 @@ struct SceneDepth {
         return exact_float_view && supports_native_compare(mask);
     }
     void native_write(bool paired,std::uint32_t upper_bound) noexcept {
+        checkpoint_z={};
         backdrop_depth_clear=false;
         exact_float_view &= paired;
         z16_range &= upper_bound<=0xffffu;
         z24_range &= upper_bound<=0xffffffu;
     }
     void native_clear() noexcept {
+        checkpoint_z={};
         exact_float_view=z16_range=z24_range=true;
         integer_pending_=integer_derivable_=false;
     }
@@ -2436,6 +2440,7 @@ struct SceneShadow {
 struct Gen {
     std::uint64_t color_resource{};
     std::shared_ptr<const SceneSurfaceValue> saved_color;
+    SceneCheckpointPlane checkpoint_color;
     std::optional<std::uint8_t> uniform_alpha;
     // Canvas can paint a physical color bank while keeping its alpha uniform.
     bool masked_canvas_ink{};
@@ -2542,6 +2547,7 @@ struct Gen {
 void materialize_visual_surface(At1VkEncoder,Gen &,bool observed=false);
 
 void pointer_color_write(Gen &g,std::uint64_t source) {
+    g.checkpoint_color={};
     g.published_scene.reset();
     g.pointer_geometry.reset();
     if (!source || g.pointer_write_frame!=source) {
@@ -2550,6 +2556,7 @@ void pointer_color_write(Gen &g,std::uint64_t source) {
     }
 }
 void pointer_color_revoke(Gen &g) {
+    g.checkpoint_color={};
     g.pointer_geometry.reset();g.pointer_roster={};g.pointer_write_frame=0;g.dialogue_paint={};
 }
 
@@ -2942,6 +2949,7 @@ NativeDepthSync native_depth_sync;
 
 void SceneDepth::ensure_integer(At1VkEncoder encoder,unsigned width,unsigned height,At1VkTexture floating) {
     if (!integer_pending_) return;
+    checkpoint_z={};
     const auto frame=tail_trace::source_frame;
     const bool trace=tail_trace::includes(frame);
     const auto begin=trace ? tail_trace::Clock::now() : tail_trace::Clock::time_point{};
@@ -3084,7 +3092,10 @@ void publish_shared_depth() {
 void invalidate_surface_versions(bool color,bool depth) {
     const auto &writer=*SC.gen;
     const auto depth_resource=writer.depth_owner->resource;
-    if(depth)writer.depth_owner->last_writer_color=writer.color_resource;
+    if(depth) {
+        writer.depth_owner->checkpoint_z={};
+        writer.depth_owner->last_writer_color=writer.color_resource;
+    }
     for(auto *bank:retained_scenes()) if(bank->owned() && bank->gen.get()!=&writer) {
         const auto &other=*bank->gen;
         if(color && other.color_resource==writer.color_resource) bank->invalidate();
@@ -3404,6 +3415,16 @@ LOp &push_op(LOp::Kind kind, Gen *g) {
     if (g) {
         o.surface_layout = g->surface_layout;
         if (kind!=LOp::VisualResolve) g->visual_read_op=std::size_t(-1);
+        // All physical color writers enter here. Do not retain bytes from
+        // an earlier color version even when the allocation itself survives.
+        switch(kind) {
+        case LOp::Draw: case LOp::World: case LOp::Authored:
+        case LOp::SceneCanvas: case LOp::SurfaceRgb24:
+        case LOp::SurfaceRestore: case LOp::SurfaceResize: case LOp::SceneFork:
+            g->checkpoint_color={};
+            break;
+        default: break;
+        }
     }
     return o;
 }
@@ -3418,6 +3439,8 @@ void reset_motion_proof() noexcept {
     if (LV.motion_epoch!=UINT64_MAX) ++LV.motion_epoch;
     const auto reset=[](Gen &g) {
         g.uniform_alpha.reset();g.masked_canvas_ink=false;g.motion.reset();g.published_scene.reset();g.pending_visual.reset();g.visual_dirty=false;
+        g.checkpoint_color={};
+        if(g.depth_owner)g.depth_owner->checkpoint_z={};
     };
     if (SC.gen) reset(*SC.gen);
     for (auto *bank:retained_scenes()) if (bank->gen) reset(*bank->gen);
@@ -3747,6 +3770,7 @@ std::unique_ptr<Gen> make_gen(int w, int h, std::uint32_t logical_w = 0, std::ui
         g->backdrop_pixels=std::move(spare->backdrop_pixels);
         if (depth && spare->depth_owner && spare->depth_owner.use_count() == 1) {
             g->depth_owner = std::move(spare->depth_owner);
+            g->depth_owner->checkpoint_z={};
             g->depth = g->depth_owner->texture;
         }
         break;
@@ -7583,6 +7607,39 @@ SceneSurfaceRead scene_read_surface(std::uint64_t resource) {
     }
     return {std::move(color),depth->integer,depth->texture,depth,depth->resource,
         depth->exact_float_view,selected->widescreen};
+}
+
+SceneCheckpointPlanes scene_checkpoint_planes(const SceneSurfaceRead &surface) {
+    SceneCheckpointPlanes result;
+    auto *g=surface_generation(surface.color.resource,false);
+    if(!g || g->id!=surface.color.generation || g->color!=surface.color.color ||
+       g->depth_owner!=surface.depth_owner)return result;
+    if(!g->visual_dirty)result.planes[0]=g->checkpoint_color;
+    const auto &z=*surface.depth_owner;
+    const auto *writer=surface_generation(z.last_writer_color,false);
+    if(!z.integer_pending() && (!writer || writer->depth_owner!=surface.depth_owner || !writer->visual_dirty)) {
+        result.planes[1]=z.checkpoint_z[0];
+        result.planes[2]=z.checkpoint_z[1];
+    }
+    result.exact_float=z.exact_float_view;
+    return result;
+}
+
+void scene_publish_checkpoint_planes(const SceneSurfaceRead &surface,const SceneCheckpointPlanes &value) {
+    auto *g=surface_generation(surface.color.resource,false);
+    if(!g || g->id!=surface.color.generation || g->color!=surface.color.color ||
+       g->depth_owner!=surface.depth_owner || g->visual_dirty)return;
+    const auto pixels=std::size_t(surface.color.width)*surface.color.height;
+    if(value.planes[0] && value.planes[0].pixels.size()==pixels)
+        g->checkpoint_color=value.planes[0];
+    auto &z=*surface.depth_owner;
+    const auto *writer=surface_generation(z.last_writer_color,false);
+    if(!z.integer_pending() && (!writer || writer->depth_owner!=surface.depth_owner || !writer->visual_dirty) &&
+       value.exact_float==z.exact_float_view &&
+       value.planes[1] && value.planes[1].pixels.size()==pixels &&
+       value.planes[2] && value.planes[2].pixels.size()==pixels) {
+        z.checkpoint_z={value.planes[1],value.planes[2]};
+    }
 }
 
 bool SceneSurfaceRead::export_depth(At1VkEncoder encoder) const {
@@ -12556,6 +12613,7 @@ bool has_clear_only(const Gen &surface) {
 
 void materialize_visual_surface(At1VkEncoder encoder,Gen &surface,bool observed) {
     if (!surface.visual_dirty) return;
+    surface.checkpoint_color={};
     LV.encoded_work=true;
     const auto scene=surface.pending_visual;
     if (!scene || !scene->prepare_source(encoder))
@@ -14198,6 +14256,10 @@ void scene_submitted() {
     for (const auto &spare:LV.recycled) if (spare) pooled_bytes+=bytes(*spare);
     for (auto &retired:LV.retired) {
         if (!retired || retired->obsolete_extent) continue;
+        // A spare allocation is not the former checkpoint owner.
+        retired->checkpoint_color={};
+        if(retired->depth_owner && retired->depth_owner.use_count()==1)
+            retired->depth_owner->checkpoint_z={};
         // Ordered feedback groups pin both images. Commands retain their own
         // references after handoff; spare backing must not retain old groups.
         if (retired->ordered_feedback) memlog::del_group(std::exchange(retired->ordered_feedback,nullptr));
