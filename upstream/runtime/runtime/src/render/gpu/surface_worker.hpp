@@ -23,6 +23,7 @@ public:
     struct Completion {
         At1VkStatus status{};
         Clock::time_point returned{};
+        bool retired{};
     };
 
     explicit SurfaceWorker(void (*wake)(),void (*dispatch_sent_messages)()=nullptr)
@@ -49,11 +50,16 @@ public:
     void present(At1VkSurface surface, At1VkTexture image) {
         surface_ = surface;
         submitted_ = image;
+        receipt_retired_ = false;
         dispatch(Phase::presenting);
     }
+    // Owner-only. Keep an acquisition for the next visible picture: releasing
+    // an unused drawable can itself call QueuePresent on the current thread.
+    void retire_receipt() { receipt_retired_ = true; }
     std::optional<Completion> take_completion() {
         if (phase_.load(std::memory_order_acquire) != Phase::presented) return {};
         auto result = completion_;
+        result.retired = receipt_retired_;
         phase_.store(Phase::idle, std::memory_order_release);
         return result;
     }
@@ -124,6 +130,7 @@ private:
     At1VkTexture submitted_{};
     Acquisition acquisition_;
     Completion completion_;
+    bool receipt_retired_{};
     std::thread thread_;
 };
 

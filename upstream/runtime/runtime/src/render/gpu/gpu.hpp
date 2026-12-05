@@ -132,8 +132,8 @@ void save_vulkan_pipeline_cache();
 // capped present (at most two seconds). Pump host events/presentation before
 // consuming more native messages; normal gameplay never takes this barrier.
 bool capture_source_pending();
-void suspend_presentation(); // drain completion, retire an unseen token; keep pixels for restore
-void reset_presentation();   // drain completion, invalidate source/field history
+void suspend_presentation(); // retire input immediately and keep the drawable for restore
+void reset_presentation();   // invalidate source/field history
 void stats();
 
 }

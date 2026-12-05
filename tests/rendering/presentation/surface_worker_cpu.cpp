@@ -9,6 +9,7 @@ static std::binary_semaphore entered(0), proceed(0);
 static std::counting_semaphore<> wakes(0);
 static At1VkTexture image=reinterpret_cast<At1VkTexture>(17);
 static unsigned releases{};
+static auto present_status=At1VkStatus_Outdated;
 static auto acquisition_status=At1VkSurfaceGetCurrentTextureStatus_SuccessOptimal;
 
 extern "C" void at1VkSurfaceGetCurrentTexture(At1VkSurface,At1VkBool wait,At1VkSurfaceTexture *out) {
@@ -21,7 +22,7 @@ extern "C" void at1VkSurfaceGetCurrentTexture(At1VkSurface,At1VkBool wait,At1VkS
 extern "C" At1VkStatus at1VkSurfacePresent(At1VkSurface) {
     entered.release();
     proceed.acquire();
-    return At1VkStatus_Outdated;
+    return present_status;
 }
 extern "C" void at1VkTextureRelease(At1VkTexture texture) {
     assert(texture==image);
@@ -53,7 +54,8 @@ int main() {
     worker.acquire(surface);
     entered.acquire();
     assert(worker.busy() && !worker.take_image());
-    worker.acquire(surface); // the same outstanding wait is still sufficient
+    worker.retire_receipt(); // hiding must return even while acquire is blocked
+    worker.acquire(surface); // restore reuses the outstanding native acquisition
     proceed.release();
     wakes.acquire();
     const auto acquired=worker.take_image();
@@ -65,7 +67,25 @@ int main() {
     proceed.release();
     wakes.acquire();
     const auto receipt=worker.take_completion();
-    assert(receipt && receipt->status==At1VkStatus_Outdated && releases==1 && !worker.take_completion());
+    assert(receipt && receipt->status==At1VkStatus_Outdated && !receipt->retired && releases==1 && !worker.take_completion());
+
+    present_status=At1VkStatus_Success;
+    worker.acquire(surface);
+    entered.acquire();
+    proceed.release();
+    wakes.acquire();
+    worker.retire_receipt(); // a ready drawable is also retained across suspend
+    assert(worker.take_image()->image.texture==image && releases==1);
+    worker.present(surface,image);
+    entered.acquire();
+    const auto hidden=SurfaceWorker::Clock::now();
+    worker.retire_receipt(); // a blank scanout can retire input with Present still blocked
+    assert(worker.busy() && !worker.take_completion());
+    proceed.release();
+    wakes.acquire();
+    const auto late=worker.take_completion();
+    assert(late && late->retired && late->status==At1VkStatus_Success && late->returned>=hidden);
+    assert(releases==2 && !worker.take_completion());
 
     acquisition_status=At1VkSurfaceGetCurrentTextureStatus_Timeout;
     worker.acquire(surface);
@@ -73,12 +93,12 @@ int main() {
     entered.acquire();
     worker.wait();
     const auto timeout=worker.take_image();
-    assert(timeout && !timeout->image.texture && releases==1);
+    assert(timeout && !timeout->image.texture && releases==2);
     acquisition_status=At1VkSurfaceGetCurrentTextureStatus_SuccessOptimal;
     worker.acquire(surface);
     proceed.release();
     entered.acquire();
     worker.wait();
     worker.discard_acquisition();
-    assert(!worker.take_image() && releases==2);
+    assert(!worker.take_image() && releases==3);
 }

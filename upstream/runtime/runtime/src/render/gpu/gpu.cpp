@@ -138,7 +138,7 @@ using WindowReceipts=std::array<at1::window_ui::PresentTicket,2>;
 // All metadata belongs to the submitted image. Ingest may replace g_picture
 // several times before WSI returns the result of this particular submission.
 struct DisplayReceipt {
-    std::uint64_t visible{}, output{}, epoch{}, content{}, index{};
+    std::uint64_t visible{}, ack_source{}, output{}, epoch{}, content{}, index{};
     std::int64_t game_ns{};
     desktop_input::VisualCamera camera;
     WindowReceipts window;
@@ -148,28 +148,25 @@ struct DisplayReceipt {
     SurfaceWorker::Clock::time_point begin{}, submitted{};
 } display_receipt;
 
-void acknowledge_present(const DisplayReceipt &image, bool success, SurfaceWorker::Clock::time_point returned) {
+void acknowledge_present(const DisplayReceipt &image, bool success, const SurfaceWorker::Completion &completion) {
     if (!g_present_inflight.exchange(false)) return; // terminal loss and completion cannot both retire it
-    const auto source=g_inflight_present_source.exchange(0);
-    if (success) {
-        if (const auto visible=image.visible) {
-            // Every shown image owns its actual sampled camera. A later
-            // picture can share discrete UI without inventing a source ACK.
-            desktop_input::pointer_bridge().shown_scene(
-                native_pointer_source_timeline(visible),native_pointer_source_frame(visible),
-                image.camera,image.viewport_matches ? image.geometry : desktop_input::GeometryReceipt{},1);
-            session_timing::session.image_visible(native_pointer_source_frame(visible),
-                                                   native_pointer_source_timeline(visible));
-        }
+    const auto live_source=g_inflight_present_source.exchange(0);
+    const auto source=image.ack_source;
+    if (const auto visible=image.visible; success && visible) {
+        if (!completion.retired) desktop_input::pointer_bridge().shown_scene(
+            native_pointer_source_timeline(visible),native_pointer_source_frame(visible),
+            image.camera,image.viewport_matches ? image.geometry : desktop_input::GeometryReceipt{},1);
+        session_timing::session.image_visible(native_pointer_source_frame(visible),
+                                               native_pointer_source_timeline(visible),completion.returned);
     }
-    host_presentation::completed(success,native_pointer_source_frame(source),returned);
-    at1::window_ui::commit_presented(image.window,success);
+    host_presentation::completed(success,native_pointer_source_frame(source),completion.returned);
+    at1::window_ui::commit_presented(image.window,success && !completion.retired);
     auto side=image.side;
     const auto scanout=native_pointer_source_frame(source);
     if (!side.shown_at(scanout)) side={};
+    if (live_source) native_pointer_presented(live_source,success,image.viewport_matches,image.geometry);
     if (source) {
-        native_pointer_presented(source,success,image.viewport_matches,image.geometry);
-        session_timing::session.acknowledged(scanout, native_pointer_source_timeline(source), success);
+        session_timing::session.acknowledged(scanout,native_pointer_source_timeline(source),success,completion.returned);
         if (success) hitch_history::observe(hitch_history::Counter::original_ack, scanout);
     }
     if (success && image.viewport_matches && side && tail_trace::includes(scanout)) {
@@ -3487,7 +3484,7 @@ void collect_display() {
         journal->push({image.output,frame,image.epoch,image.content,image.index,image.game_ns,
             ns(image.begin),ns(image.submitted),ns(result->returned),shown});
     }
-    acknowledge_present(image,shown,result->returned);
+    acknowledge_present(image,shown,*result);
     if (shown) {
         ++visual::shown;
         session_timing::session.visual_presented(image.output,image.epoch,image.content,image.submitted,result->returned);
@@ -3860,7 +3857,6 @@ void advance_blank_source(::at1::camera::AspectRatio next_aspect) {
     if (g_picture.available) {
         suspend_presentation();
         g_picture.available=false;
-        desktop_input::pointer_bridge().forget_scene();
     }
     if (!g_pc_scene || g_hardware_scene_aspect == next_aspect) return;
     // Finish preceding work in its old chart even if a blank scanout has no
@@ -4155,12 +4151,15 @@ void set_overlay(const std::uint32_t *rgba, std::uint32_t width, std::uint32_t h
 
 void suspend_presentation() {
     submission_turns.cancel(SubmissionTurns::Work::visual);
-    drain_surface();
+    if (surface_worker) surface_worker->retire_receipt();
+    if (const auto source=g_inflight_present_source.exchange(0)) native_pointer_presented(source,false);
+    desktop_input::pointer_bridge().forget_scene();
     at1::window_ui::reset_presented();
     g_present_capture.discard(g_picture.capture_frame,"presentation suspended");
     g_picture.capture_deadline={};
     retire_pending_picture();
     visual::clock.running(false);
+    collect_display();
 }
 
 void reset_presentation() {
@@ -4181,6 +4180,7 @@ void reset_presentation() {
 }
 
 void start_presentation(void (*wake_render)(), void (*dispatch_sent_messages)()) {
+    if (surface_worker) stop_presentation();
     reset_presentation();
     hw::scene_visual_reset();
     post::render_wake=wake_render;
@@ -4334,7 +4334,7 @@ PictureAdmission present_scheduled_picture() {
     if(queue_timing)std::fprintf(stderr,"[visual-gpu-submit] output=%llu submit=%llu game_ns=%lld epoch=%llu scene_reused=%u\n",
         static_cast<unsigned long long>(visual::rendered),static_cast<unsigned long long>(index),
         static_cast<long long>(sample.time_ns),static_cast<unsigned long long>(sample.epoch),unsigned(bool(reused)));
-    display_receipt={g_picture.pointer_source,visual::rendered,sample.epoch,content,index,sample.time_ns,
+    display_receipt={g_picture.pointer_source,pending,visual::rendered,sample.epoch,content,index,sample.time_ns,
         camera,receipts,g_picture.source_viewport_matches,g_picture.side_balloon,g_picture.pointer_geometry,
         encode_begin,submitted_at};
     surface_worker->present(g_surface,drawable.texture);
