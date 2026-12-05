@@ -78,7 +78,7 @@ inline void capture_native_span(Cpu &c,const CaptureBinding &binding) {
     const auto consumer=capture.load(std::memory_order_acquire);
     if(!request.valid() || !consumer)throw std::runtime_error("native capture was not accepted");
     const auto result=consumer(request);
-    const auto &bytes=result.rgb;
+    const auto bytes=result.rgb();
     if(bytes.size()!=count*tile_bytes)throw std::runtime_error("native capture was not accepted");
     at1_backdrop_source::menu_capture.append(request,base,result.raster);
     // The entire span completed on the same EE slice. Publish the ordered

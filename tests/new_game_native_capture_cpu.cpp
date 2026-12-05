@@ -74,7 +74,7 @@ static at1::display_resources::CapturedTiles native_capture(const at1::display_r
         }
     }
     reads+=request.count;
-    return {std::move(destination),{}};
+    return {std::make_shared<const std::vector<std::uint8_t>>(std::move(destination)),{},0,request.count*ng::tile_bytes};
 }
 
 namespace ps2 {

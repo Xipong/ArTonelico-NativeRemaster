@@ -53,13 +53,14 @@ void native_surface_capture_pixels() {
         const auto capture=[&](unsigned bank,unsigned x,unsigned y,unsigned count=1) {
             const auto current=owner.current();
             const auto first=(y/16)*(logical_w/16)+x/16;
-            auto output=gpu::capture_span({current,current->colors[bank],first,count}).rgb;
-            need(output.size()==count*768,"capture native color tiles");
+            auto output=gpu::capture_span({current,current->colors[bank],first,count});
+            need(output.rgb().size()==count*768,"capture native color tiles");
             ++captures;
             return output;
         };
         const auto check_pattern=[&](unsigned bank,unsigned x,unsigned y,unsigned count=1) {
-            const auto result=capture(bank,x,y,count);
+            const auto tiles=capture(bank,x,y,count);
+            const auto result=tiles.rgb();
             for(unsigned tile=0;tile<count;++tile) {
                 const auto left=(x+tile*16)%logical_w,top=y+((x+tile*16)/logical_w)*16;
                 for(unsigned j=0;j<16;++j)for(unsigned i=0;i<16;++i) {
@@ -84,7 +85,8 @@ void native_surface_capture_pixels() {
         constexpr unsigned held_x=17,held_y=23;
         const auto old=sample(held_x,held_y,0);
         const auto check_solid=[&](unsigned bank,unsigned color,unsigned x=16,unsigned y=32) {
-            const auto result=capture(bank,x,y);
+            const auto tiles=capture(bank,x,y);
+            const auto result=tiles.rgb();
             const auto expected=bytes(color);
             for(unsigned i=0;i<256;++i)
                 need(std::equal(expected.begin(),expected.end(),result.begin()+i*3),

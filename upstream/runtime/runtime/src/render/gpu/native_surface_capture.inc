@@ -107,14 +107,15 @@ bool read_native_surface_pixels(At1VkTexture texture,unsigned width,unsigned hei
         at1VkCommandBufferRelease(commands);
         {
             const hitch_history::Scope wait("capture-readback-wait","window",frame_count(),rgb_bytes);
-            if(!g_capture_readback.read(producing,next.rgb,[] {pump();}))return {};
+            auto rgb=std::make_shared<std::vector<std::uint8_t>>();
+            if(!g_capture_readback.read(producing,*rgb,[] {pump();}))return {};
+            next.rgb=std::move(rgb);
         }
         cache=std::move(next);
     }
-    const auto first=cache.rgb.begin()+request.first_tile*tile_bytes;
-    std::vector<std::uint8_t> result(first,first+request.count*tile_bytes);
     if(request.retain_raster && !cache.raster) cache.raster=std::make_shared<const hw::SceneColorRead>(cache.image);
-    return {std::move(result),request.retain_raster ? cache.raster : nullptr};
+    return {cache.rgb,request.retain_raster ? cache.raster : nullptr,
+        request.first_tile*tile_bytes,request.count*tile_bytes};
 }
 
 void surface_state(ps2::state::Stream &state) {

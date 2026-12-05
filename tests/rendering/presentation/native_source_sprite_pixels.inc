@@ -569,7 +569,8 @@ void native_source_sprite_pixels() {
         draw(3,image_a,0);
         gpu::retire_images(image_a);gpu::retire_images(image_b);gpu::retire_images(palette_id);
         for(unsigned ordinal=0;ordinal<4;++ordinal) {
-            const auto actual=gpu::capture_span({resources,resources->colors[0],ordinal*2,1}).rgb;
+            const auto tiles=gpu::capture_span({resources,resources->colors[0],ordinal*2,1});
+            const auto actual=tiles.rgb();
             need(actual.size()==768,
                 "capture source-owned sprite after image retirement");
             if(writes_depth && !ordinal) {

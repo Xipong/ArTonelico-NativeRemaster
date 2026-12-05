@@ -758,7 +758,7 @@ unsigned g_image_publications{};
 std::optional<::at1::display_resources::Turn> g_native_display;
 struct SurfaceReadback {
     hw::SceneColorRead image;
-    std::vector<std::uint8_t> rgb;
+    std::shared_ptr<const std::vector<std::uint8_t>> rgb;
     ::at1::display_resources::RasterLease raster;
 };
 std::array<SurfaceReadback,2> g_surface_readbacks;
