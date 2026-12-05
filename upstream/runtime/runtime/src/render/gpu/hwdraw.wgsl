@@ -1924,27 +1924,33 @@ fn fs(raw: VOut) -> NativeOut {
     return NativeOut(color(in,shade(in)),source_depth(in));
 }
 
-// Admission proves one full opaque sprite: all six authored vertices
-// share the byte RGB and the flat integer Z. Keep the same clip position
-// and D32 depth as vs, but load exact Z only at vertices, not per pixel.
-struct ForkScreenOut {
+// A flat fill carries finished color bytes and raw Z per primitive. The
+// CT24 fork sources only its preserved alpha from the previous generation.
+struct SolidScreen {
     @invariant @builtin(position) pos: vec4f,
-    @location(0) @interpolate(flat) rgb: vec3f,
+    @location(0) @interpolate(flat) color: vec4f,
     @location(1) @interpolate(flat) integer_depth: u32,
 }
 
-@vertex
-fn vs_ct24_fork(v: VIn) -> ForkScreenOut {
-    let b=setup_base(v.si);
+fn solid_screen(v: VIn, integer_depth: u32, clip_depth: f32) -> SolidScreen {
     let p=v.pos/view.xy;
-    return ForkScreenOut(vec4f(p.x*2.0-1.0,1.0-p.y*2.0,v.z,1.0),
-        v.col.rgb/255.0,min(setups[b+48u],setups[b+23u]));
+    let alpha=u32(v.col.a)|select(0u,128u,(setups[setup_base(v.si)]&F_FBA)!=0u);
+    return SolidScreen(vec4f(p.x*2.0-1.0,1.0-p.y*2.0,clip_depth,1.0),
+        vec4f(v.col.rgb,f32(alpha))/255.0,integer_depth);
 }
 
+fn solid_depth(v: VIn) -> u32 {
+    let b=setup_base(v.si);
+    return min(setups[b+48u],setups[b+23u]);
+}
+
+@vertex
+fn vs_ct24_fork(v: VIn) -> SolidScreen { return solid_screen(v,solid_depth(v),v.z); }
+
 @fragment
-fn fs_ct24_fork(in: ForkScreenOut) -> NativeOut {
+fn fs_ct24_fork(in: SolidScreen) -> NativeOut {
     let alpha=textureLoad(dst_tex,vec2i(in.pos.xy),0).a;
-    return NativeOut(vec4f(in.rgb,alpha),in.integer_depth);
+    return NativeOut(vec4f(in.color.rgb,alpha),in.integer_depth);
 }
 
 @fragment
@@ -2055,6 +2061,18 @@ fn fs_depth(raw: VOut) -> DepthOut {
     }
     return DepthOut(color(in,s),z,sample_depth(z));
 }
+
+@vertex
+fn vs_solid_screen(v: VIn) -> SolidScreen {
+    let z=solid_depth(v);
+    return solid_screen(v,z,sample_depth(z));
+}
+
+@fragment
+fn fs_solid_screen(in: SolidScreen) -> NativeOut { return NativeOut(in.color,in.integer_depth); }
+
+@fragment
+fn fs_solid_screen_color(in: SolidScreen) -> @location(0) vec4f { return in.color; }
 
 // One disjoint segment per *primitive*, allowing its samples to be captured
 // with the normal raster coverage/interpolation without fragment ordering or

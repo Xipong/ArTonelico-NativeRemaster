@@ -272,10 +272,11 @@ struct Look {
     bool fused_afail = false; // pipeline variant selected only while encoding a proven snapshot pair
     bool hardware_z = false; // exact Z32 compare via the certified Depth32Float view
     bool live_exact_depth = false; // integer Z sampled without an integer render attachment
+    bool solid_screen = false; // constant RGBA and raw Z, with no fragment-side operations
     bool reads_fork_alpha = false; // first CT24 draw reads alpha from the preceding generation
     unsigned pabe_pass = 0; // 1: blended alpha-bit7, 2: unblended complement; exact scene only
     bool operator==(const Look &o) const {
-        return ok == o.ok && skip == o.skip && two_pass == o.two_pass && alpha_out == o.alpha_out && alpha_two == o.alpha_two && zwrite == o.zwrite && src == o.src && dst == o.dst && op == o.op && blend == o.blend && premul == o.premul && fix == o.fix && ztest == o.ztest && mask == o.mask && constant == o.constant && scene_rgba8 == o.scene_rgba8 && pabe_pass == o.pabe_pass && gs_source_over == o.gs_source_over && native_compose == o.native_compose && direct_color == o.direct_color && sloped_depth == o.sloped_depth;
+        return ok == o.ok && skip == o.skip && two_pass == o.two_pass && alpha_out == o.alpha_out && alpha_two == o.alpha_two && zwrite == o.zwrite && src == o.src && dst == o.dst && op == o.op && blend == o.blend && premul == o.premul && fix == o.fix && ztest == o.ztest && mask == o.mask && constant == o.constant && scene_rgba8 == o.scene_rgba8 && pabe_pass == o.pabe_pass && gs_source_over == o.gs_source_over && native_compose == o.native_compose && direct_color == o.direct_color && sloped_depth == o.sloped_depth && solid_screen == o.solid_screen;
     }
 };
 
@@ -737,7 +738,7 @@ At1VkBlendFactor factor_of(std::uint32_t f) {
 
 std::uint64_t pipe_key(const Look &l, bool depth_only, bool alpha_only) {
     return (l.blend ? 1u : 0u) | (l.src << 1) | (l.dst << 4) | (l.op << 7) | (l.ztest << 9) | ((l.zwrite ? 1u : 0u) << 11) | (l.mask << 12) | ((l.two_pass ? 1u : 0u) << 16) | ((depth_only ? 1u : 0u) << 17) | ((alpha_only ? 1u : 0u) << 18) | (std::uint32_t(l.direct_color)<<19) | (l.premul << 20) | ((l.fix ? 1u : 0u) << 22) | ((l.scene_rgba8 ? 1u : 0u) << 23) | (l.pabe_pass << 24) | ((l.gs_source_over ? 1u : 0u) << 26) | (std::uint32_t(l.sloped_depth) << 28) | (std::uint32_t(l.native_compose)<<29) | (std::uint32_t(l.fused_afail)<<30) | (std::uint32_t(l.hardware_z)<<31) | (std::uint64_t(l.live_exact_depth)<<32) |
-        (std::uint64_t(l.reads_fork_alpha)<<33);
+        (std::uint64_t(l.reads_fork_alpha)<<33) | (std::uint64_t(l.solid_screen)<<34);
 }
 
 bool writes_depth(const Look &l, bool depth_only, bool alpha_only) {
@@ -941,6 +942,8 @@ At1VkRenderPipeline build_pipeline(const Look &l, bool depth_only, bool alpha_on
     const bool write_integer_depth=write_depth && !l.live_exact_depth;
     const char *fragment = write_integer_depth ? (fragment_depth ? "fs_depth" : "fs") :
         (fragment_depth ? "fs_color_depth" : "fs_color");
+    const bool solid_screen=l.solid_screen && (l.hardware_z || !l.ztest);
+    if (solid_screen) fragment=write_integer_depth ? "fs_solid_screen" : "fs_solid_screen_color";
     if (l.reads_fork_alpha) fragment="fs_ct24_fork";
     fs.entryPoint = sv(fragment);
 
@@ -952,6 +955,7 @@ At1VkRenderPipeline build_pipeline(const Look &l, bool depth_only, bool alpha_on
     d.vertex.entryPoint = sv(l.reads_fork_alpha ? "vs_ct24_fork" : l.sloped_depth ? "vs_depth" : "vs");
     d.vertex.bufferCount = 1;
     d.vertex.buffers = &vbl;
+    if (solid_screen) d.vertex.entryPoint=sv("vs_solid_screen");
     if (world) {
         d.vertex.entryPoint=sv("vs_world");
         d.vertex.bufferCount=1;
@@ -1303,7 +1307,7 @@ bool build_layouts(Context &c) {
         rl[i] = AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
         rl[i].binding = static_cast<std::uint32_t>(i);
     }
-    rl[0].visibility = At1VkShaderStage_Fragment;
+    rl[0].visibility = At1VkShaderStage_Vertex|At1VkShaderStage_Fragment;
     rl[1].visibility = At1VkShaderStage_Vertex; // resident World geometry
     rl[0].type = rl[1].type = At1VkDescriptor_StorageBuffer;
     rl[2].visibility = static_cast<At1VkShaderStage>(At1VkShaderStage_Vertex | At1VkShaderStage_Fragment);  // the fragment stage reads view.z (the depth load)
@@ -1337,7 +1341,6 @@ bool build_layouts(Context &c) {
         at1VkDescriptorSetLayoutRelease(std::exchange(G.fork_alpha_layout,nullptr));
         return false;
     }
-    rl[0].visibility=At1VkShaderStage_Vertex|At1VkShaderStage_Fragment;
     rl[2].type=At1VkDescriptor_DynamicUniformBuffer;
     auto model=AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
     model.binding=9;model.visibility=At1VkShaderStage_Vertex;
@@ -2104,6 +2107,7 @@ struct LOp {
     SurfaceLayout surface_layout{};
     SceneForkReason fork_reason{};
     bool full_color_overwrite = false, full_rgb_overwrite = false;
+    bool solid_screen = false; // constant RGBA and raw Z, with no fragment-side operations
     bool reads_fork_alpha = false;
     bool initialize_replaced_color = false;
     std::uint64_t picture{}, picture_layout{}; // only SceneSeal, before scene_extent
@@ -3790,6 +3794,12 @@ static void prepare_scene_pipelines() {
         look.sloped_depth=sloped;look.hardware_z=hardware;
         look.live_exact_depth=exact;look.zwrite=write;look.mask=mask;
         build_pipeline(look,depth,alpha,PipelineUse::Collect,FieldPipeline::none,path);
+    }
+    if (g_native_color_state) for (const bool write:{false,true}) {
+        Look solid;
+        solid.solid_screen=true;
+        solid.zwrite=write;
+        build_pipeline(solid,false,false,PipelineUse::Collect);
     }
     build_pipeline(fork_alpha_look(),false,false,PipelineUse::Collect);
 }
@@ -5863,6 +5873,14 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
         }
         const unsigned attachment_color=plain_material && (triangle || primitive_kind==1)
             ? native_attachment_blend(s,l) : 0;
+        // Flat byte fills carry their finished color and exact depth on the
+        // primitive. Channel masks, write enables and eligible depth tests
+        // remain native attachment state. A comparison requiring old R32
+        // still runs the general fragment shader.
+        l.solid_screen=g_native_color_state && plain_material && depth_snapshot_only && s[3]<=1 &&
+            !(s[0]&(2u|4u|8u|128u|1024u)) && ((modes>>28)&3u)<2 &&
+            (!(s[0]&64u) || (modes&7u)<=1) && !split_draws(l) && l.sloped_depth && flat_source_z &&
+            (primitive_kind==1 || (triangle && r[12]==r[13] && r[12]==r[14]));
         depth_snapshot_only |= attachment_color!=0;
         // Integer color composition is not itself a read dependency. The
         // attachment mask above can eliminate old RGBA while ZTST=ALWAYS needs
@@ -9641,7 +9659,7 @@ bool OwnedScene::prepare_source(At1VkEncoder encoder) const noexcept try {
                 (std::uint32_t(l.fix)<<7)|(std::uint32_t(l.scene_rgba8)<<8)|(std::uint32_t(l.gs_source_over)<<9)|
                 (std::uint32_t(l.native_compose)<<10)|(std::uint32_t(l.direct_color)<<11)|
                 (std::uint32_t(l.sloped_depth)<<13)|(std::uint32_t(l.fused_afail)<<14)|(std::uint32_t(l.hardware_z)<<15)|
-                (std::uint32_t(l.live_exact_depth)<<16)|(std::uint32_t(l.reads_fork_alpha)<<17),
+                (std::uint32_t(l.live_exact_depth)<<16)|(std::uint32_t(l.reads_fork_alpha)<<17)|(std::uint32_t(l.solid_screen)<<18),
                 l.src,l.dst,l.op,l.premul,l.ztest,l.mask,std::bit_cast<std::uint32_t>(l.constant),l.pabe_pass,
                 r.scissor[0],r.scissor[1],r.scissor[2],r.scissor[3],static_cast<std::uint32_t>(r.counts.size())});
             for(const auto count:r.counts)topology.push_back(count);
