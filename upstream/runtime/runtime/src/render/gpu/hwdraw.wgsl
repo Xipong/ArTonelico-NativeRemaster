@@ -2072,11 +2072,12 @@ fn fs_opaque_depth_sprite(in: Ct24Sprite) -> NativeOut {
 }
 
 @fragment
-fn fs_ct24_local(in: Ct24Sprite) -> @location(0) vec4f {
+fn fs_ct24_local(in: Ct24Sprite) -> NativeOut {
     let rgba=ct24_texel(in);
     let mode=setups[in.setup+51u];
-    if (mode!=0u) { return ct24_source(rgba,mode); }
-    return ct24_over(rgba,textureLoad(current_color,vec2i(0)).rgb);
+    let raw_z=min(setups[in.setup+48u],setups[in.setup+23u]);
+    if (mode!=0u) { return NativeOut(ct24_source(rgba,mode),raw_z); }
+    return NativeOut(ct24_over(rgba,textureLoad(current_color,vec2i(0)).rgb),raw_z);
 }
 
 // A flat fill carries finished color bytes and raw Z per primitive. The
