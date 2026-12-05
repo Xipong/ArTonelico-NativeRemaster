@@ -1606,10 +1606,10 @@ void opaque_screen_depth() {
     const auto target=::at1::vulkan_scene::VisualTarget::retain({1,width,height},1,planes->color,planes->depth,0xffffu);
     const unsigned texel=0x803060a0u;
     const At1VkRgba8MipData mip{&texel,1};
-    const auto render=[&](bool certify) {
+    const auto render=[&](unsigned alpha,bool native,bool readable) {
         auto image=make_sampled_texture(g_device,At1VkTextureFormat_RGBA8Unorm,1,1,1);
         need(at1VkUploadRgba8MipChain(g_device,image->texture,1,&mip),"upload stock Screen texture");
-        if (certify)image->alpha=pc_material::AlphaRange::constant(128);
+        if (native)image->alpha=pc_material::AlphaRange::constant(128);
         OwnedScene scene;
         scene.device=g_device;scene.continuity=1;scene.projection=1.f;
         scene.width=scene.logical_w=width;scene.height=scene.logical_h=height;
@@ -1627,32 +1627,39 @@ void opaque_screen_depth() {
             look.native_compose=look.zwrite=true;look.mask=7;
             draw.run.scissor[2]=width;draw.run.scissor[3]=height;
             const auto vertex=[&](float x,float y) {
-                return Vtx{x,y,float(z)*depth_unit,float(64+i*32),128,128,128,8,8,1,0,0};
+                return Vtx{x,y,float(z)*depth_unit,float(64+i*32),128,128,float(alpha),8,8,1,0,0};
             };
             const float x=i==2 ? 16.f : float(i*20);
             const float y=i==2 ? 6.f : 0.f;
             const std::array vertices{vertex(x,y),vertex(x+20,y),vertex(x,y+20),
                                       vertex(x+20,y),vertex(x+20,y+20),vertex(x,y+20)};
             scene.hold_draw(draw,setup.data(),vertices);
-            const auto &held=std::get<OwnedScene::Draw>(scene.actions.back());
-            need(held.run.look.opaque_depth_sprite==certify && held.destination!=certify,
-                 "only a proven opaque sprite drops its destination read");
+            if (!native) std::get<OwnedScene::Draw>(scene.actions.back()).run.look.ct24_depth_sprite=false;
         }
         const auto encoder=at1VkBeginEncoding(g_device);
         measured_sprite_target=target->color();sprite_color_copies=0;
+        auto local=g_gpu.local_color_pl;
+        if (!readable)g_gpu.local_color_pl=nullptr;
         need(scene.record_at(1,encoder,*target),"record depth-writing Screen strips");
+        g_gpu.local_color_pl=local;
         measured_sprite_target=nullptr;
-        need((sprite_color_copies==0)==certify,"opaque strips run without a destination snapshot");
+        const bool copied=!native || (alpha!=128 && !(local && readable));
+        need((sprite_color_copies>0)==copied,"ordered Screen blend consumes the current destination sample in place");
         auto result=read(encoder,target->color(),planes->depth,width,height,LV.replay_scratch.planes->depth_owner->integer);
         scene.recording_submitted(*target);
         return result;
     };
-    const auto control=render(false),direct=render(true);
-    need(direct.color==control.color && direct.exact==control.exact && direct.depth==control.depth,
-         "depth-writing Screen strips retain RGBA, raw Z, and D32");
-    need(direct.exact[25]==0xf001u && direct.exact[width*7+25]==0x79abu &&
-         direct.exact[width-1]==0 && (direct.color[25]>>24)==149u &&
-         direct.depth[25]==0xf001u*depth_unit,"opaque, masked alpha and covered depth samples");
+    for (unsigned alpha:{0u,47u,128u,229u}) {
+        const auto control=render(alpha,false,false);
+        for (bool readable:{false,true}) {
+            const auto direct=render(alpha,true,readable);
+            need(direct.color==control.color && direct.exact==control.exact && direct.depth==control.depth,
+                 "depth-writing Screen strips retain RGBA, raw Z, and D32");
+            need(direct.exact[25]==0xf001u && direct.exact[width*7+25]==0x79abu &&
+                 direct.exact[width-1]==0 && (direct.color[25]>>24)==149u &&
+                 direct.depth[25]==0xf001u*depth_unit,"masked alpha and covered depth samples");
+        }
+    }
 }
 
 void qmap_raster_depth() {
