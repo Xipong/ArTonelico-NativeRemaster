@@ -3693,11 +3693,16 @@ static void prepare_scene_pipelines() {
 static void prepare_native_scene_pipelines() {
     if(!g_native_color_state)return;
     if(g_gpu.pc_dual_source)prepare_pc_dual_program();
-    for(const bool dual:{false,true})for(const bool indirect:{false,true})for(const bool raster_depth:{false,true}) {
+    for(const bool dual:{false,true})for(const bool indirect:{false,true}) {
         if((dual && !g_gpu.pc_dual_source) || (indirect && !g_gpu.world_indirect))continue;
         pc_material::Material material;
         pc_material::CoveragePass pass;pass.color_mask=15;pass.dual_source=dual;
-        pc_pipeline_for(material,pass,WorldPath::field,false,PipelineUse::Collect,indirect,raster_depth);
+        // The three program signatures differ in vertex/fragment entry points.
+        // Collect depth-independent, fragment-exported and flat vertex depth.
+        pc_pipeline_for(material,pass,WorldPath::field,false,PipelineUse::Collect,indirect,false);
+        pass.depth_write=true;
+        pc_pipeline_for(material,pass,WorldPath::field,false,PipelineUse::Collect,indirect,false);
+        pc_pipeline_for(material,pass,WorldPath::field,false,PipelineUse::Collect,indirect,true);
     }
 }
 
@@ -8675,7 +8680,7 @@ struct WorldPreparedNative {
     At1VkDescriptorSet source_group{},sample_group{};
     At1VkBuffer sample_pose_page{};
     unsigned vertices{},instances{};
-    bool ready{};
+    bool ready{},raster_depth{};
 
     WorldPreparedNative()=default;
     WorldPreparedNative(const WorldPreparedNative &)=delete;
@@ -8689,9 +8694,9 @@ struct WorldPreparedNative {
     }
     void prepare(const WorldPaint &source,const pc_material::Material &contract,
                  const SceneBindingKey &binding,const WorldCameraLease &view,
-                 unsigned vertex_count,unsigned instance_count) {
+                 unsigned vertex_count,unsigned instance_count,bool flat_depth) {
         reset();
-        paint=source;material=contract;key=binding;camera=view;
+        paint=source;material=contract;key=binding;camera=view;raster_depth=flat_depth;
         vertices=vertex_count;instances=instance_count;
         source_group=source.material;
         at1VkDescriptorSetAddRef(source_group);
@@ -8910,32 +8915,6 @@ bool world_pc_pipelines(const WorldInstance &node,const WorldMaterialPlan &plan,
     return true;
 }
 
-bool matches_held_world_uniform(const SceneWorldDraw &sample,const WorldInstance &node,const Gen &target) {
-    const auto &object=sample.object;
-    const auto &held=node.source.object;
-    const auto &state=node.state;
-    return !object.floor_plane_count &&
-        object.space!=scene_source::WorldSpace::particle &&
-        object.panorama_edge==scene_source::PanoramaEdge::none &&
-        held.panorama_edge==scene_source::PanoramaEdge::none &&
-        state.parameters[2]==0.f &&
-        float(target.logical_w)==state.rect[0] &&
-        float(target.logical_h)==state.rect[1] &&
-        float(target.h)==state.rect[2] &&
-        target.x_scale==state.rect[3] &&
-        float(target.w)==state.parameters[1] &&
-        sample.xy_offset==node.source.xy_offset &&
-        object.space==held.space &&
-        object.tint==held.tint &&
-        object.fog==held.fog &&
-        object.uv_transform==held.uv_transform &&
-        object.model==held.model &&
-        object.source.anchor==held.source.anchor &&
-        object.source.billboard==held.source.billboard &&
-        (object.geometry==held.geometry ||
-         (object.geometry->topology==held.geometry->topology && object.geometry->count==held.geometry->count));
-}
-
 bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,SceneBindings &transient_bindings,
         const WorldInstance &node,
         const SceneWorldDraw &sample,Gen &target,At1VkTexture color,
@@ -8957,22 +8936,21 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         }
     };
 #endif
-    if(!sample.object.program && !node.state.floor_info[0] && node.prepared_native && node.prepared_native->ready &&
-       matches_held_world_uniform(sample,node,target) &&
-       world_uses_pc_material(node.prepared_native->material,*target.depth_owner,node.material->setup[23])) {
-        ++uploads.prepared_worlds;
-        const auto recorded=record_prepared_world(encoder,world_pass,node,*node.prepared_native,target,
-            color,depth_view,sample_camera);
-#ifdef _WIN32
-        if(recorded)observe_player(node.prepared_native->paint.writes&scene_snapshot_batch::color);
-#endif
-        return recorded;
-    }
     const auto evaluated=world_uniform(sample,target,*node.mesh);
     const auto &state=evaluated==node.state ? node.state : evaluated;
     const bool held=&state==&node.state;
+    std::optional<bool> flat_depth_proof;
+    const auto raster_depth_for=[&](const pc_material::Material &material) {
+        if(!material.uses_depth() || sample.object.program || state.floor_info[0] || state.parameters[2]!=0.f)
+            return false;
+        if(!flat_depth_proof)flat_depth_proof=qmap_rectangle_in_front(sample.object);
+        return *flat_depth_proof;
+    };
+    // A prepared material is reusable only while its depth specialization
+    // remains valid for the actual sampled camera, not just its held pose.
     if(held && !sample.object.program && !state.floor_info[0] && node.prepared_native && node.prepared_native->ready &&
-       world_uses_pc_material(node.prepared_native->material,*target.depth_owner,node.material->setup[23])) {
+       world_uses_pc_material(node.prepared_native->material,*target.depth_owner,node.material->setup[23]) &&
+       node.prepared_native->raster_depth==raster_depth_for(node.prepared_native->material)) {
         ++uploads.prepared_worlds;
         const auto recorded=record_prepared_world(encoder,world_pass,node,*node.prepared_native,target,
             color,depth_view,sample_camera);
@@ -9133,8 +9111,7 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
     bool observe_rgb=false;
 #endif
     if(native) {
-        const bool raster_depth=path==WorldPath::field && !clipped && state.parameters[2]==0.f &&
-            qmap_rectangle_in_front(sample.object);
+        const bool raster_depth=raster_depth_for(pc);
         if(!world_pc_pipelines(node,pc_plan,path,paint.pipelines,raster_depth))return false;
         using Factor=pc_material::Factor;
         paint.blend=pc.source==Factor::constant || pc.source==Factor::inverse_constant ||
@@ -9183,7 +9160,7 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         const auto instances=1u+unsigned(state.parameters[2]!=0.f);
         if(held && !sample.object.program && !clipped) {
             if(!node.prepared_native)node.prepared_native=std::make_shared<WorldPreparedNative>();
-            node.prepared_native->prepare(paint,pc,key,*camera,draw_count,instances);
+            node.prepared_native->prepare(paint,pc,key,*camera,draw_count,instances,raster_depth);
         }
         apply_qmap_support(paint,*node.material,pc,sample,state,sample_camera);
         world_pass.audit_object(node,depth,pc,&paint,draw_count,instances,
