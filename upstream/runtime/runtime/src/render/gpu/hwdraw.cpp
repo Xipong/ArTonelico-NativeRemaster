@@ -1815,7 +1815,7 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
         std::size_t world_actions{};
         std::vector<scene_snapshot_batch::Rect> bounds;
         std::vector<HeldFieldWave> fields;
-        std::size_t field_prefix{},prefix_waves{};
+        std::size_t field_prefix{},prefix_waves{},prefix_draws{};
         std::shared_ptr<SceneBindings> bindings;
         mutable std::map<std::array<std::uintptr_t,2>,
             std::shared_ptr<std::remove_pointer_t<At1VkDescriptorSet>>> field_inputs;
@@ -1948,8 +1948,9 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
         std::shared_ptr<Seed> planes;
         bool matches(const OwnedScene &scene) const {
             if(geometry!=scene.geometry || initial!=scene.seed || clear!=scene.clear)return false;
-            for(std::size_t i=0;i<textures.size();++i)
-                if(textures[i]!=std::get<Draw>(scene.actions[i]).texture)return false;
+            std::size_t texture=0;
+            for(const auto &action:std::span(scene.actions).first(geometry->field_prefix))
+                if(const auto *draw=std::get_if<Draw>(&action); draw && textures[texture++]!=draw->texture)return false;
             return true;
         }
     };
@@ -9822,11 +9823,17 @@ bool OwnedScene::prepare_source(At1VkEncoder encoder) const noexcept try {
             // Only a frozen Screen prefix can precede a later pose. A field
             // wave spanning that frontier still needs its gathered fragments
             // for subsequent resolves, so it cannot be skipped as a unit.
-            const auto end=std::find_if(actions.begin(),actions.end(),[](const auto &action){
-                const auto *draw=std::get_if<Draw>(&action);
-                return !draw || draw->self_source;
-            });
-            const auto prefix=static_cast<std::size_t>(end-actions.begin());
+            std::size_t prefix=0,draws=0;
+            for(;prefix<actions.size();++prefix) {
+                if(const auto *draw=std::get_if<Draw>(&actions[prefix])) {
+                    if(draw->self_source)break;
+                    ++draws;
+                } else if(const auto *copy=std::get_if<Copy>(&actions[prefix])) {
+                    // Unobserved copies have no output. A sampled source
+                    // snapshot must still exist for its later consumer.
+                    if(*copy==Copy::source && std::ranges::binary_search(candidate->sampled_source_copies,prefix))break;
+                } else break;
+            }
             std::uint64_t pixels=0;
             std::size_t waves=0;
             for(const auto &wave:candidate->fields) {
@@ -9836,9 +9843,9 @@ bool OwnedScene::prepare_source(At1VkEncoder encoder) const noexcept try {
             }
             // Restoring three full planes is worthwhile only for a dense
             // prefix. A complete still image has its own presentation lease.
-            if(end!=actions.end() && pixels>=std::uint64_t(width)*height) {
+            if(prefix<actions.size() && pixels>=std::uint64_t(width)*height) {
                 candidate->field_prefix=prefix;
-                candidate->prefix_waves=waves;
+                candidate->prefix_waves=waves;candidate->prefix_draws=draws;
             }
             std::vector<std::uint32_t> words;
             const auto alignment=std::max<std::size_t>(4,g_gpu.field_storage_alignment);
@@ -10268,7 +10275,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             replay_depth.native_write(look.sloped_depth,screen_depth_upper_bound(setup));
     };
     const bool field_storage=waves.empty() || (at1VkTextureGetUsage(actual.color)&At1VkTextureUsage_StorageBinding);
-    std::size_t n=first, copied_until=first, batch_index=0;
+    std::size_t n=use_prefix ? geometry->prefix_draws : first, copied_until=first, batch_index=0;
     std::size_t wave_index=use_prefix ? geometry->prefix_waves : 0;
     if(!field_storage) wave_index=waves.size();
     const auto field_batch=[&](std::size_t w,std::size_t b,std::size_t i) -> const HeldFieldWave::Batch* {
@@ -10391,8 +10398,9 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             capture->geometry=geometry;
             capture->initial=seed;
             capture->clear=clear;
-            capture->textures.reserve(i);
-            for(const auto &a:actions.first(i))capture->textures.push_back(std::get<Draw>(a).texture);
+            capture->textures.reserve(geometry->prefix_draws);
+            for(const auto &a:actions.first(i))
+                if(const auto *draw=std::get_if<Draw>(&a))capture->textures.push_back(draw->texture);
             // Record the operands on their first observation. A one-off
             // publication pays neither a GPU allocation nor a capture copy.
             if(repeated_prefix) {
