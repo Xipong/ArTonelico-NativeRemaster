@@ -80,6 +80,9 @@ bool draw_battle_numbers(const at1::native_ui::CanvasTarget &, const at1::battle
 // Render owner: owned full-window layer, sealed only with its exact source frame.
 bool draw_window_ui(const at1::window_ui::Canvas &, const char **reason = nullptr);
 bool prepend_authored_hud(const at1::window_ui::Canvas &);
+namespace hw::native_image { class Publication; }
+bool publish_image_step(const at1_tim2_transfer::Upload &,std::vector<std::uint32_t> *owned_words,
+                        hw::native_image::Publication &);
 void publish_image(const at1_tim2_transfer::Upload &);
 void publish_image(const at1_tim2_transfer::Upload &,std::vector<std::uint32_t> *owned_words);
 // Full logical surface update; the native owner preserves its alpha and depth.

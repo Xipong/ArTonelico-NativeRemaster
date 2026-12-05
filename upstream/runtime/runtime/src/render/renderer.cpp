@@ -31,6 +31,7 @@
 #include "../dmac.hpp"
 #include "gpu/gpu.hpp"
 #include "gpu/world_mesh_packing.hpp"
+#include "gpu/native_image_resources.hpp"
 #include "at1_fmv_subtitle_source.hpp"
 #include "../../../host/presentation.hpp"
 
@@ -261,6 +262,7 @@ struct FieldSchedules {
 FieldSchedules g_field_schedules;
 
 struct ImageUploadWork {
+    mutable gpu::hw::native_image::Publication publication; // ordered render consumer
     at1_tim2_transfer::SourceIdentity source;
     std::uint32_t width,height,format;
     std::vector<std::uint8_t> pixels;
@@ -709,9 +711,13 @@ Delivery consume_world_geometry(const queue::Header &header,const std::uint8_t *
                     if(next==mesh->job->sources.size())return Delivery::delivered;
                 } while(std::chrono::steady_clock::now()<deadline);
                 return Delivery::partial;
-            } else if(const auto *value=std::get_if<ImageUploadWork>(&work.group))
-                gpu::publish_image(value->view(),value->words.get());
-            else if(const auto *value=std::get_if<ImageRetirement>(&work.group))
+            } else if(const auto *value=std::get_if<ImageUploadWork>(&work.group)) {
+                const auto source=value->view();
+                do {
+                    if(gpu::publish_image_step(source,value->words.get(),value->publication))return Delivery::delivered;
+                } while(std::chrono::steady_clock::now()<deadline);
+                return Delivery::partial;
+            } else if(const auto *value=std::get_if<ImageRetirement>(&work.group))
                 retire_image_binding(value->object);
             else if(const auto *value=std::get_if<::at1::display_resources::Turn>(&work.group))
                 apply_native_display(*value);

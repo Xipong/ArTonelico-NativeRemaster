@@ -3209,19 +3209,26 @@ void upload_surface_pixels(std::uint64_t resource,unsigned width,unsigned height
 void publish_image(const at1_tim2_transfer::Upload &source) {publish_image(source,nullptr);}
 
 void publish_image(const at1_tim2_transfer::Upload &source,std::vector<std::uint32_t> *owned_words) {
-    if(!source.valid())throw std::logic_error("invalid authored image resource");
-    // Admitted sprite and world draws own the image and palette revisions they
-    // resolved. Later draws see publications in FIFO order and identical
-    // payloads retain the existing revision.
-    if(!g_pc_scene || source.width>2048 || source.height>2048 ||
-       !g_native_images.upload({source.source.object,source.source.part,source.source.bank},
-                               {source.width,source.height,source.format},source.pixels,owned_words))
-        throw std::runtime_error("Cannot publish native image resource");
+    owned_image::Publication cursor;
+    while(!publish_image_step(source,owned_words,cursor)) {}
+}
+
+bool publish_image_step(const at1_tim2_transfer::Upload &source,std::vector<std::uint32_t> *owned_words,
+                        owned_image::Publication &cursor) {
+    if(!cursor) {
+        if(!source.valid() || !g_pc_scene || source.width>2048 || source.height>2048)
+            throw std::runtime_error("Invalid native image publication");
+        cursor=g_native_images.begin_upload({source.source.object,source.source.part,source.source.bank},
+            {source.width,source.height,source.format},source.pixels,[] {},owned_words);
+    }
+    if(!cursor.advance())return false;
+    if(!cursor.result())throw std::runtime_error("Cannot publish native image resource");
     if(++g_image_publications==64) {
         std::erase_if(g_image_bindings,[](const auto &entry){return entry.second.expired();});
         std::erase_if(g_palette_views,[](const auto &entry){return entry.second.source.expired();});
         g_image_publications=0;
     }
+    return true;
 }
 
 void retire_images(std::uint64_t object) {
