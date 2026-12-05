@@ -878,7 +878,9 @@ bool draw_result_caption(Cpu &c,const Binding &b,screen_source::Draw &draw,bool 
        (stretched?read<std::uint64_t>(unsigned(sp)+56):c.r[23].d[0])!=context ||
        tint!=read<std::uint64_t>(0xa7a778) || a.rgba!=z.rgba || a.q!=z.q || a.z!=z.z)return false;
     const auto width=z.x-a.x,height=z.y-a.y;
-    if(z.x<=a.x || z.y<=a.y || ((width|height)&15) ||
+    // The stretched writer uses 12.4 sizes directly, including fractional
+    // pixels during the reward animation. Its registers and UVs prove the size.
+    if(z.x<=a.x || z.y<=a.y ||
        (!stretched && (width!=slot.width*16 || height!=slot.height*16)) ||
        (stretched && (!animated || width!=c.r[18].w[0] || height!=c.r[20].w[0])))return false;
     const std::array<std::uint16_t,10> record{std::uint16_t(owner.texture),std::uint16_t(slot.u),std::uint16_t(slot.v),
@@ -1412,7 +1414,6 @@ static bool draw_prepared(Cpu &c, const Binding &b, std::uint32_t seam, std::uin
     const auto fx = c.r[22].sd[0] + (std::int64_t(read<std::int16_t>(widget + 4)) -
         (seam == 0x116690 ? (row->layout ? row->width : original_width)/2 : 0))*16;
     const auto fy = c.r[30].sd[0] + std::int64_t(read<std::int16_t>(widget + 6)) * 16;
-    if (fx % 16 || fy % 16 || fx < 1728 * 16 || fy < 1824 * 16 || fx > 3775 * 16 || fy > 3871 * 16) return false;
     // Match the completed author bounds before preparing the replacement.
     const auto source_x=c.r[22].sd[0]+(std::int64_t(read<std::int16_t>(widget+4))-
         (seam==0x116690 ? original_width/2 : 0))*16;
@@ -1448,6 +1449,7 @@ static bool draw_prepared(Cpu &c, const Binding &b, std::uint32_t seam, std::uin
         const auto &image=*row->source_image;
         if (row->layout) {
             const auto ink_width=unsigned(row->width)*16,ink_height=unsigned(row->height)*16;
+            if (fx<0 || fy<0 || fx+ink_width>65535 || fy+ink_height>65535) return false;
             require(at1_caption_image::paint(c,image,source,{0,0,ink_width*image.scale,ink_height*image.scale},draw),
                     "Native menu title exceeds its resident image");
             draw.paint->bounds=std::array<unsigned,4>{unsigned(fx),unsigned(fy),
@@ -1461,6 +1463,9 @@ static bool draw_prepared(Cpu &c, const Binding &b, std::uint32_t seam, std::uin
         ++stats.matched;
         return true;
     }
+    // Only the integer Canvas needs whole-pixel placement. A resident sprite
+    // keeps the authenticated 12.4 source position and the original scissor.
+    if (fx % 16 || fy % 16 || fx < 1728 * 16 || fy < 1824 * 16 || fx > 3775 * 16 || fy > 3871 * 16) return false;
     if (row->prepared.rgba.empty()) {
         geometry(at1::caption_geometry::Result::layout_refused);
         ++stats.layout_refused;

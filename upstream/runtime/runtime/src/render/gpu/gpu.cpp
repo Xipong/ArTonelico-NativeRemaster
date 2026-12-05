@@ -117,6 +117,7 @@ struct RetainedPicture {
     std::uint64_t capture_frame = 0;
     host_presentation::Clock::time_point capture_deadline{};
     scene_source::Frame publication;
+    visual_state::CameraFrame cameras;
     std::uint32_t blit[8] = {};
     WindowPicture window;
 } g_picture;
@@ -3915,7 +3916,8 @@ void seal_pc_scene(PreparedSource &next,const DisplaySource &src,native_video::R
 }
 
 void prepare_source(PreparedSource &next,const DisplaySource &src,scene_source::Frame publication,
-                    int aspect_override,::at1::camera::AspectRatio next_scene_aspect) {
+                    int aspect_override,::at1::camera::AspectRatio next_scene_aspect,
+                    const visual_state::CameraFrame &cameras) {
     auto &picture=next.picture;
     const auto frame=std::uint64_t(publication.token);
     const auto source=native_pointer_source(publication.epoch,publication.token);
@@ -3941,6 +3943,7 @@ void prepare_source(PreparedSource &next,const DisplaySource &src,scene_source::
     picture.frame=frame;
     picture.pointer_source=source;
     picture.publication=publication;
+    picture.cameras=cameras;
     if (same_picture) picture.window=g_picture.window;
     g_window_pictures.seal(frame);
     if (!same_picture) {
@@ -3976,11 +3979,12 @@ void prepare_source(PreparedSource &next,const DisplaySource &src,scene_source::
 }
 
 SourceProgress publish_source_until(const DisplaySource &src,scene_source::Frame publication,int aspect_override,
-                          ::at1::camera::AspectRatio next_scene_aspect,PresentationClock::time_point deadline) {
+                          ::at1::camera::AspectRatio next_scene_aspect,const visual_state::CameraFrame &cameras,
+                          PresentationClock::time_point deadline) {
     require_live_device();
     if (!prepared_source) {
         if (!post::try_idle()) return SourceProgress::waiting_worker;
-        prepare_source(prepared_source.emplace(),src,publication,aspect_override,next_scene_aspect);
+        prepare_source(prepared_source.emplace(),src,publication,aspect_override,next_scene_aspect,cameras);
     }
     if (auto progress=submit_until(deadline); progress!=SourceProgress::complete)return progress;
     auto &next=*prepared_source;
@@ -4277,8 +4281,11 @@ PictureAdmission present_scheduled_picture() {
     // game time for the complete image, including all skeleton joints.
     const auto sample=visual::clock.sample(PresentationClock::now(),!exact_time);
     const auto scene_time=visual::fixed_scene_time.value_or(sample.time_ns);
-    ps2::visual_state::SceneSampleScope sample_scope(
-        !exact_time && !visual::fixed_scene_time ? &visual::scene_sampler : nullptr);
+    // The reuse check and final recording observe the same sealed owners.
+    // A fixed physical surface supplies its own authored camera bindings.
+    ps2::visual_state::SceneSampleScope sample_scope(&visual::scene_sampler,true,
+        visual::fixed_scene_time ? std::span<const visual_state::CameraBinding>{} : g_picture.cameras.view(),
+        {},scene_time);
     const auto encode_begin=PresentationClock::now();
     const auto reused=slot && !exact_time && !g_present_capture.armed() && !tail_trace::range().first
         ? visual::output->reuse(visual::completed(),scene_time) : std::nullopt;

@@ -1501,7 +1501,11 @@ struct QueuedPicture {
     scene_source::Frame source;
     DisplayPicture scanout;
     ::at1::camera::AspectRatio next_scene_aspect;
+    visual_state::CameraFrame cameras;
 };
+// One owned item per existing kPresent marker, bounded by the same 4096
+// slots as the ordered bus. No extra message or source buffering is needed.
+authored_scene::transport::WorkStream<4096,QueuedPicture> g_queued_pictures{queue::notify};
 // EE only. Guest clocks are serialized; this host generation never is.
 struct SourceAspectTimeline {
     std::uint64_t sealed_frame{};
@@ -1581,12 +1585,28 @@ void post_present() {
         scene_source::source_time_ns(ps2::now(),kEeClock),
         std::chrono::duration_cast<std::chrono::nanoseconds>(host.time_since_epoch()).count(),
         std::chrono::duration_cast<std::chrono::nanoseconds>(period).count()};
-    const QueuedPicture picture{source,display_picture(),::at1::camera::latch_aspect()};
+    QueuedPicture picture{source,display_picture(),::at1::camera::latch_aspect(),field_camera::seal_visual_cameras(source.time_ns)};
     session_timing::session.ready(source.token, source.epoch);
     {
         const tail_trace::Scope enqueue("ee-present-enqueue", frame);
         const hitch_history::Scope publish("source-enqueue", "ee", frame, source.token, queued_aspect);
-        queue::render().post_boundary({queue::kPresent, source.token, queued_aspect | (movie ? 4u : 0u), picture});
+        // The marker still seals exactly this source; the work stream owns
+        // the nontrivial camera leases until the existing marker is received.
+        // Source epochs are carried by the picture itself, including resets.
+        using namespace authored_scene::transport;
+        for(;;) {
+            const auto status=g_queued_pictures.try_publish({1,1},std::move(picture),
+                [=](const Ticket &ticket) noexcept {
+                    try {
+                        queue::render().post_boundary({queue::kPresent,source.token,queued_aspect | (movie ? 4u : 0u),ticket});
+                        return true;
+                    } catch(...) {return false;}
+                });
+            if(status==Publish::queued)break;
+            if(status!=Publish::full)throw std::runtime_error("native source publication failed");
+            queue::render().flush();
+            g_queued_pictures.wait_for_space(queue::wait);
+        }
     }
     session_timing::session.published(source.token, source.epoch);
     hitch_history::observe(hitch_history::Counter::source_publish, source.token);
@@ -1680,29 +1700,38 @@ Rendered render_pending(bool surface,const std::function<void(const DisplayPictu
         case queue::kPresent: {
             tail_trace::source_frame = h.arg0;
             const tail_trace::Scope seal("render-seal",h.arg0);
-            QueuedPicture picture;
-            std::memcpy(&picture,payload,sizeof picture);
-            static bool received=false;
-            if (!received) {
-                session_timing::session.received(picture.source.token,picture.source.epoch);
-                motion_ingress::render.seal(picture.source.token);
-                received=true;
+            // The marker stays at the FIFO head across slices. Take its owned
+            // camera histories once and release them when this source is sealed.
+            static std::optional<QueuedPicture> pending;
+            if (!pending) {
+                const tail_trace::Scope prepare("render-seal-prepare",h.arg0);
+                using namespace authored_scene::transport;
+                Ticket ticket{};
+                if (h.bytes!=sizeof ticket) throw std::runtime_error("invalid native source marker");
+                std::memcpy(&ticket,payload,sizeof ticket);
+                const auto consumed=g_queued_pictures.consume(ticket,{1,1},
+                    [&](const auto &work){pending.emplace(work.group);});
+                if (consumed!=Delivery::delivered || pending->source.token!=h.arg0)
+                    throw std::runtime_error("native source marker lost its owner");
+                session_timing::session.received(pending->source.token,pending->source.epoch);
+                motion_ingress::render.seal(pending->source.token);
             }
+            const auto &picture=*pending;
             if (surface && gpu::has_surface() && picture.scanout) {
                 const auto &scan=picture.scanout;
                 const gpu::DisplaySource src{scan.native_color,scan.width,scan.height,(h.arg1&4u)!=0};
                 const auto aspect=h.arg1&3u;
                 source_progress=gpu::publish_source_until(src,picture.source,aspect==1 ? 0 : aspect==2 ? 1 : -1,
-                                                          picture.next_scene_aspect,deadline);
+                                                          picture.next_scene_aspect,picture.cameras,deadline);
                 if(source_progress!=gpu::SourceProgress::complete)break;
             } else {
                 if (surface && gpu::has_surface()) gpu::advance_blank_source(picture.next_scene_aspect);
                 native_pointer_presented(native_pointer_source(picture.source.epoch,picture.source.token),false);
             }
-            received=false;
             last_source_frame=h.arg0;
             queue::render().pop();
             if (on_present) on_present(picture.scanout);
+            pending.reset();
             draw_trace::seal_source(h.arg0);
             last_draw_seal=h.arg0;
             presented = true;

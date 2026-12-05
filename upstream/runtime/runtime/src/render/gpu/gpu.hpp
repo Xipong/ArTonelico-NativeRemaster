@@ -21,6 +21,7 @@ namespace ps2::at1_tim2_transfer { struct SourceIdentity; struct Upload; }
 namespace at1::surface_resources { struct Turn; }
 namespace at1::display_resources { struct Turn; struct CaptureSpan; }
 namespace ps2::state { class Stream; }
+namespace ps2::visual_state { struct CameraFrame; }
 namespace at1::effect_author { struct Group; }
 namespace at1::battle_numbers { struct Draw; }
 
@@ -111,9 +112,10 @@ const char *configure_window_video(std::uint32_t width, std::uint32_t height,
                                    int render_percent, int present_mode, int frame_latency);
 bool has_surface();
 void advance_blank_source(::at1::camera::AspectRatio next_aspect);
-// Resume the ordered source seal. True publishes the complete picture and its immutable resources.
+// Resume the ordered source seal. Only a completed seal publishes the immutable picture.
 SourceProgress publish_source_until(const DisplaySource &,scene_source::Frame,int aspect_override,
-                          ::at1::camera::AspectRatio next_aspect,std::chrono::steady_clock::time_point deadline);
+                          ::at1::camera::AspectRatio next_aspect,const visual_state::CameraFrame &cameras,
+                          std::chrono::steady_clock::time_point deadline);
 void start_presentation(void (*wake_render)(), void (*dispatch_sent_messages)());
 void stop_presentation();
 void set_visual_running(bool running);
