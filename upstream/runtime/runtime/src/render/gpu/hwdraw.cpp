@@ -2173,8 +2173,6 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
         actions.emplace_back(std::move(draw));geometry_current=false;
     }
 
-    std::unordered_set<const DecodedTexture *> texture_keys;
-    std::size_t bytes{}, texture_bytes{};
     bool has_source_copy{};
     bool has_parts() const noexcept {return !actions.empty();}
     mutable std::uint64_t last_content_key{};
@@ -3272,7 +3270,6 @@ void motion_begin_native(Gen &g,const LOp &draw) {
     // output/readback leases expire; world mesh/material storage stays resident.
     native->actions.clear();native->held_vertices.clear();native->held_setups.clear();
     native->topology.clear();native->geometry_current=false;native->seed.reset();
-    native->texture_keys.clear();native->bytes=native->texture_bytes=0;
     native->has_source_copy=false;native->source_time_ns=0;native->events_published=false;native->continuity=native->picture=0;
     native->last_time_ns=-1;native->last_camera.reset();native->last_content_key=0;
     native->recorded_bounds.value.reset();
@@ -12780,10 +12777,6 @@ void scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                             const auto &run=*item.run;
                             const auto [si,setup]=texture_setup(run);
                             auto vertices=std::span(LV.vertices).subspan(run.first_vertex,run.vertices);
-                            const auto extra=vertices.size_bytes()+sizeof(OwnedScene::Draw)+
-                                sizeof(OwnedScene::RasterSetup)+run.counts.size();
-                            const auto *texture=item.motion_texture.get();
-                            const auto tex_extra=texture && !t.texture_keys.contains(texture) ? texture->bytes : 0;
                             if (!item.group ||
                                 (draw.src && item.motion_texture) ||
                                 !std::ranges::all_of(vertices,[si](const Vtx &v) { return (v.si&0x3fffffffu)==si; })) {
@@ -12791,9 +12784,6 @@ void scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                             }
                             const bool destination=(run.look.native_compose && !setup[51]) || run.look.gs_source_over;
                             t.hold_draw({run,0,item.motion_texture,draw.src!=nullptr,destination},setup,vertices);
-                            t.bytes+=extra;
-                            if (texture) t.texture_keys.insert(texture);
-                            t.texture_bytes+=tex_extra;
                         }
                     }
                 }
