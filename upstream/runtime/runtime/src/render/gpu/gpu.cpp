@@ -1461,7 +1461,7 @@ struct BlitIdentity {
     std::array<std::uint32_t,8> words{};
     unsigned width{},height{};
     std::array<WindowDraw,3> layers{};
-    bool discrete{};
+    bool discrete{},physical{};
     bool operator==(const BlitIdentity &) const = default;
 };
 using PaintRect=std::array<unsigned,4>;
@@ -1484,6 +1484,12 @@ std::uint64_t blit_tag(const VisualSceneOutput::Slot *slot,const std::uint32_t (
     };
     BlitIdentity current{slot ? slot->paint_serial : g_scene_texture.texture.color_serial,std::to_array(words),
         g_surface_width,g_surface_height,window.draws,!slot};
+    // A new guest lease can select exactly the same GPU bytes. While a
+    // writer is unsubmitted, the uninterrupted lease remains the proof.
+    if (!slot) if (const auto physical=at1VkTextureContentVersion(g_scene_texture.texture.color)) {
+        current.paint=physical;
+        current.physical=true;
+    }
     if (const auto tag=find(current))return tag;
     Paint paint{current,issued_paints+1};
     if (slot && slot->changed_pixels && !window.count && slot->base_paint_serial && slot->target &&
