@@ -87,7 +87,7 @@ pub(crate) struct ShaderModule {
     pub device: Arc<Device>,
     source: interlock::Shader,
     ordered_fragment: bool,
-    color_input: Option<naga::ResourceBinding>,
+    color_input: Option<(naga::ResourceBinding, naga::StorageFormat)>,
     entries: Vec<ShaderEntry>,
 }
 struct DescriptorPage {
@@ -404,14 +404,18 @@ pub unsafe extern "C" fn at1VkCompileColorInputShader(
         let bindings = entry.bindings.as_mut().map_err(|e| e.clone())?;
         let (_, kind) = bindings.iter_mut().find(|(key, _)| *key == slot).ok_or("unused attachment binding")?;
         if *kind != vk::DescriptorType::STORAGE_IMAGE { return Err("expected a storage image local input".into()); }
-        let variable = shader.source.module.global_variables.iter().map(|(_, v)| v)
-            .find(|v| v.binding == Some(slot) && matches!(shader.source.module.types[v.ty].inner,
+        let format = shader.source.module.global_variables.iter().find_map(|(_, v)| {
+            if v.binding != Some(slot) { return None; }
+            match shader.source.module.types[v.ty].inner {
                 naga::TypeInner::Image { dim: naga::ImageDimension::D2, arrayed: false,
-                    class: naga::ImageClass::Storage { format: naga::StorageFormat::Rgba8Unorm,
-                        access: naga::StorageAccess::LOAD } }));
-        if variable.is_none() { return Err("local color input requires read-only rgba8unorm".into()); }
+                    class: naga::ImageClass::Storage {
+                        format: format @ (naga::StorageFormat::Rgba8Unorm | naga::StorageFormat::R32Uint),
+                        access: naga::StorageAccess::LOAD } } => Some(format),
+                _ => None,
+            }
+        }).ok_or("local color input requires read-only rgba8unorm or r32uint")?;
         *kind = vk::DescriptorType::INPUT_ATTACHMENT;
-        shader.color_input = Some(slot);
+        shader.color_input = Some((slot, format));
         Ok(module)
     })())
 }
@@ -1047,7 +1051,7 @@ fn compile_stage(
         )
         .map_err(|e| format!("SPIR-V emission: {e}"))?
     };
-    let words = if let Some(binding) = shader.color_input {
+    let words = if let Some((binding, _)) = shader.color_input {
         crate::color_input::lower(&words, binding)?
     } else { words };
     let module = if shader.device.maintenance5 {
@@ -1359,6 +1363,15 @@ pub unsafe extern "C" fn at1VkDeviceCreateRenderPipeline(
                     }
                 }
             }
+            if let Some((_, format)) = fragment.and_then(|(_, shader, _)| shader.color_input) {
+                let color = color_formats.first().copied().unwrap_or(vk::Format::UNDEFINED);
+                let compatible = match format {
+                    naga::StorageFormat::R32Uint => color == vk::Format::R32_UINT,
+                    // SubpassData reads float components from normalized and floating-point views.
+                    _ => color != vk::Format::UNDEFINED && !convert::unsigned_color(color),
+                };
+                if !compatible { return Err("local input format differs from color attachment zero".into()); }
+            }
             if device.vk_features.independent_blend == vk::FALSE
                 && blend_attachments.windows(2).any(|pair| {
                     let (a, b) = (&pair[0], &pair[1]);
@@ -1554,7 +1567,7 @@ pub unsafe extern "C" fn at1VkDeviceCreateRenderPipeline(
                 raster: raster_state,
                 program: Arc::new(RenderProgram {
                     _libraries: libraries,
-                    color_input: fragment.and_then(|(_, shader, _)| shader.color_input),
+                    color_input: fragment.and_then(|(_, shader, _)| shader.color_input.map(|(slot, _)| slot)),
                     device: device.clone(),
                     raw,
                     layout,
