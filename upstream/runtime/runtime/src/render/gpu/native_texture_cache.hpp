@@ -49,6 +49,15 @@ class AtlasOpacity {
     qmap_alpha_support::Image support_;
 public:
     pc_material::AlphaRange analyze(std::span<const std::uint32_t> words,unsigned width,unsigned height) {
+        // Uniform opacity is completely described by the texture's material
+        // range. It needs neither per-tile bounds nor a bilinear support map.
+        if(!words.empty()) {
+            const auto alpha=words.front()>>24;
+            if(std::ranges::all_of(words,[alpha](auto rgba){return (rgba>>24)==alpha;})) {
+                *this={};
+                return pc_material::AlphaRange::constant(alpha);
+            }
+        }
         width_=width;height_=height;columns_=(width+tile-1)/tile;
         limits_.assign(std::size_t(columns_)*((height+tile-1)/tile),0xffu);
         const auto track_support=support_.allocate(width,height);
@@ -61,9 +70,7 @@ public:
             const auto high=std::max(unsigned(limits>>8),alpha);
             limits=std::uint16_t(low|(high<<8));
         }
-        const auto all=range(0,0,width-1,height-1);
-        if (all.minimum==all.maximum) *this={};
-        return all;
+        return range(0,0,width-1,height-1);
     }
 
     pc_material::AlphaRange range(unsigned left,unsigned top,unsigned right,unsigned bottom) const {
