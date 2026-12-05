@@ -253,7 +253,7 @@ void capture(std::ostream &out,const scene_api::VisualTarget &target,SceneDepth 
     out.write(pixels.data(),pixels.size());
 }
 
-int bench(unsigned w,unsigned h,unsigned warmup,unsigned samples,const char *path,bool alternate_backdrop,bool moving_field,
+int bench(unsigned w,unsigned h,unsigned warmup,unsigned samples,const char *path,bool alternate_backdrop,bool moving_field,bool changing_roster,
           unsigned drawable_w,unsigned drawable_h) {
     need(init(Mode::primary),"initialize native renderer");
     const auto scene=make_scene(w,h);
@@ -299,7 +299,7 @@ int bench(unsigned w,unsigned h,unsigned warmup,unsigned samples,const char *pat
     std::ofstream oracle(path,std::ios::binary);
     need(bool(oracle),"open per-phase oracle");
     std::shared_ptr<OwnedScene> published=scene;
-    for(unsigned frame=0;frame<warmup+samples+(alternate_backdrop || moving_field ? 8 : 4);++frame) {
+    for(unsigned frame=0;frame<warmup+samples+(alternate_backdrop || moving_field || changing_roster ? 8 : 4);++frame) {
         unsigned phase=frame%4;
         const auto time=std::int64_t(phase)*4'000'000;
         const auto overall_start=std::chrono::steady_clock::now();
@@ -307,8 +307,21 @@ int bench(unsigned w,unsigned h,unsigned warmup,unsigned samples,const char *pat
             published=make_scene(w,h,((frame/4)%2)*125);
             published->picture=frame/4+1;
         }
-        const auto &current=moving_field ? published : ((frame/4)%2 ? next : scene);
-        if(!phase)display.publish(current,source);
+        if (changing_roster) {
+            // Eight live rosters exceed the terrain cache's four entries.
+            // Remove visible actors while retaining the feedback writer.
+            published=std::make_shared<OwnedScene>(*scene);
+            published->geometry_current=false;
+            published->picture=frame+1;
+            const auto first=std::find_if(published->actions.begin(),published->actions.end(),
+                [](const auto &a){return std::holds_alternative<OwnedScene::World>(a);});
+            const auto remove=1+frame%8;
+            need(first!=published->actions.end() && std::distance(first,published->actions.end())>remove,
+                "changing roster needs the actors and final feedback draw");
+            published->actions.erase(first,first+remove);
+        }
+        const auto &current=moving_field || changing_roster ? published : ((frame/4)%2 ? next : scene);
+        if(!phase || changing_roster)display.publish(current,source);
         Counts counts;counting=&counts;
         const auto start=std::chrono::steady_clock::now();
         const auto reuse=display.reuse({1,completed},time);
@@ -340,7 +353,7 @@ int bench(unsigned w,unsigned h,unsigned warmup,unsigned samples,const char *pat
         const auto elapsed=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
         const auto total=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-overall_start).count();
         counting=nullptr;
-        if (moving_field && frame>=warmup && frame<warmup+samples)
+        if ((moving_field || changing_roster) && frame>=warmup && frame<warmup+samples)
             std::printf("FULL %u %.6f\n",phase,total);
         if(frame>=warmup && frame<warmup+samples)
             std::printf("SAMPLE %u %.6f exports=%u folds=%u color_copies=%u\n",phase,elapsed,counts.depth,counts.field,counts.world_color_copies);
@@ -355,19 +368,20 @@ int bench(unsigned w,unsigned h,unsigned warmup,unsigned samples,const char *pat
 }
 
 int main(int argc,char **argv) try {
-    if (argc<6) throw std::runtime_error("usage: visual-block WIDTH HEIGHT WARMUP SAMPLES PLANES [--moving-field|--alternate-backdrop] [--drawable WIDTH HEIGHT]");
-    bool alternate_backdrop=false,moving_field=false;
+    if (argc<6) throw std::runtime_error("usage: visual-block WIDTH HEIGHT WARMUP SAMPLES PLANES [--moving-field|--alternate-backdrop|--changing-roster] [--drawable WIDTH HEIGHT]");
+    bool alternate_backdrop=false,moving_field=false,changing_roster=false;
     unsigned drawable_w=0,drawable_h=0;
     for (int i=6;i<argc;++i) {
         const std::string_view option=argv[i];
         if (option=="--alternate-backdrop") alternate_backdrop=true;
         else if (option=="--moving-field") moving_field=true;
+        else if (option=="--changing-roster") changing_roster=true;
         else if (option=="--drawable" && i+2<argc) {
             drawable_w=std::stoul(argv[++i]); drawable_h=std::stoul(argv[++i]);
             if (!drawable_w || !drawable_h) throw std::runtime_error("empty drawable");
         } else throw std::runtime_error("unknown or incomplete benchmark option");
     }
-    if (moving_field && alternate_backdrop) throw std::runtime_error("use one terrain workload");
+    if (unsigned(moving_field)+unsigned(alternate_backdrop)+unsigned(changing_roster)>1) throw std::runtime_error("use one terrain workload");
     struct Lifetime {~Lifetime(){ps2::renderer::gpu::shutdown();}} lifetime;
-    return ps2::renderer::gpu::bench(std::stoul(argv[1]),std::stoul(argv[2]),std::stoul(argv[3]),std::stoul(argv[4]),argv[5],alternate_backdrop,moving_field,drawable_w,drawable_h);
+    return ps2::renderer::gpu::bench(std::stoul(argv[1]),std::stoul(argv[2]),std::stoul(argv[3]),std::stoul(argv[4]),argv[5],alternate_backdrop,moving_field,changing_roster,drawable_w,drawable_h);
 } catch(const std::exception &e) {std::cerr<<e.what()<<'\n';return 1;}
