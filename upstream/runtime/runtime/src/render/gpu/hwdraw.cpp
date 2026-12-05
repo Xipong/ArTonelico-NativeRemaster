@@ -2339,6 +2339,7 @@ struct Gen {
     std::uint64_t id = 0;  // never reused, so a cached bind group can name the picture it samples
     At1VkTexture color = nullptr, depth = nullptr;
     std::weak_ptr<const void> sealed_color;
+    std::uint64_t sealed_color_serial{};
     std::shared_ptr<SceneDepth> depth_owner;
     At1VkTexture source_snapshot = nullptr;
     std::array<float,4> raster_view{};
@@ -7107,9 +7108,12 @@ live::Gen *surface_generation(std::uint64_t resource) {
 }
 std::shared_ptr<const void> color_lease(live::Gen &generation) {
     auto owner=generation.sealed_color.lock();
-    if (!owner) owner=std::shared_ptr<At1VkTextureImpl>(
-        at1VkTextureAddRef(generation.color),at1VkTextureRelease);
-    generation.sealed_color=owner;
+    if (!owner) {
+        static std::uint64_t serial{};
+        owner=std::shared_ptr<At1VkTextureImpl>(at1VkTextureAddRef(generation.color),at1VkTextureRelease);
+        generation.sealed_color=owner;
+        generation.sealed_color_serial=++serial;
+    }
     return owner;
 }
 }
@@ -7254,7 +7258,8 @@ SceneTexture scene_seal_texture(SceneTextureDestination destination, void *conte
     return {selected->color,std::move(owner),selected->id,
         static_cast<std::uint32_t>(selected->w),static_cast<std::uint32_t>(selected->h),
         SC.non_movie_source && selected->requires_visual_scene,
-        selected->encounter_field,scene_dialogue_selected(),SC.non_movie_source?selected->pointer_geometry:desktop_input::GeometryReceipt{}};
+        selected->encounter_field,scene_dialogue_selected(),SC.non_movie_source?selected->pointer_geometry:desktop_input::GeometryReceipt{},
+        selected->sealed_color_serial};
 } catch (const std::bad_alloc &) { return {}; }
 
 std::uint64_t scene_encounter_field(std::uint64_t resource) {

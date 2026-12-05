@@ -1462,13 +1462,13 @@ struct BlitIdentity {
 std::uint64_t blit_tag(const VisualSceneOutput::Slot *slot,const std::uint32_t (&words)[8],const WindowPlan &window,
         std::uint64_t *previous_paint_tag=nullptr) {
     if(previous_paint_tag)*previous_paint_tag=0;
-    if(g_overlay.on || !window.content || (!slot && !g_picture.revision))return 0;
+    if(g_overlay.on || !window.content || (!slot && !g_scene_texture.texture.color_serial))return 0;
     static BlitIdentity previous;
     static std::uint64_t tag{},base_tag{};
     // A discrete publication pins an immutable color generation through all
     // of its displays. UI revisions certify byte-identical payloads, while
     // the current source frame still receives its own presentation tickets.
-    const BlitIdentity current{slot ? slot->paint_serial : g_picture.revision,std::to_array(words),
+    const BlitIdentity current{slot ? slot->paint_serial : g_scene_texture.texture.color_serial,std::to_array(words),
         g_surface_width,g_surface_height,window.draws,!slot};
     if(current!=previous) {
         auto base=current;

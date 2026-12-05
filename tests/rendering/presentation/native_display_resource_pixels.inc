@@ -95,6 +95,8 @@ void native_display_resource_pixels() {
         if(counter==2 || counter==3) {
             held[bank]=hw::scene_seal_texture();
             need(bool(held[bank]),"retain native display color for a delayed present");
+            need(held[bank].color_serial && hw::scene_seal_texture().color_serial==held[bank].color_serial,
+                 "two seals of the same immutable color have one display identity");
             held_pixels[bank].assign(expected[counter].begin(),expected[counter].begin()+plane);
         }
         const auto actual=current();
@@ -123,9 +125,13 @@ void native_display_resource_pixels() {
             hw::scene_display_target(selected);
             need(current()==expected[counter],"reselecting a native target changed its color or depth");
         }
-        if((counter==5 || counter==6) && held[bank])
+        if((counter==5 || counter==6) && held[bank]) {
             need(hw::scene_attachment().generation!=held[bank].generation,
                  "writing a published display color did not detach its allocation");
+            select(bank,turn.draw_color().value,counter+1u);
+            need(hw::scene_seal_texture().color_serial!=held[bank].color_serial,
+                 "rewritten color reused an earlier display identity");
+        }
         for(unsigned old=0;old<held.size();++old)if(held[old])
             need(read(held[old].color)==held_pixels[old],"a new display turn changed a held previous color");
     }
