@@ -145,7 +145,10 @@ def measure(args, order):
             if len(measured) != args.samples or [int(r[0]) for r in measured] != [
                     (i + args.warmup) % 4 for i in range(args.samples)]:
                 raise ValueError("missing samples or incorrect time sequence")
-            if name == "baseline" and not args.drawable and any(min(map(int, r[2:])) == 0 for r in measured):
+            # Each operation must be exercised by the workload. An unchanged
+            # visual sample can legitimately restore a previously resolved field.
+            if name == "baseline" and not args.drawable and any(
+                    not any(int(row[column]) for row in measured) for column in (2, 3, 4)):
                 raise ValueError("baseline must execute depth export, Field resolve and framebuffer copies")
             hashes = plane_hashes(planes, args, args.warmup + args.samples)
             if expected is None:
