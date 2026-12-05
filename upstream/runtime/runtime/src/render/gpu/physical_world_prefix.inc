@@ -65,6 +65,7 @@ struct PhysicalPrefixCache {
         Key key;
         Planes restore;
         bool capture{};
+        std::vector<PrefixWorldSample> samples;
     };
     Key previous,resident;
     Planes planes;
@@ -73,7 +74,7 @@ struct PhysicalPrefixCache {
     bool previous_probe{};
 
     Selection select(const OwnedScene &scene,const Gen &target,std::int64_t time,const auto &room_outside,
-                     bool require_models=false) {
+                     bool visual=false) {
         // Three copies can cost more than a short batch. Bound speculative
         // storage and only capture a substantial World layer after it recurs.
         constexpr unsigned minimum_worlds=8;
@@ -85,7 +86,11 @@ struct PhysicalPrefixCache {
         while (it!=scene.actions.end() && std::holds_alternative<OwnedScene::World>(*it))++it;
         if (it-first_world<minimum_worlds || first_world-scene.actions.begin()>16)return {};
         const auto &opening=std::get<OwnedScene::World>(*first_world);
-        if (require_models && (!opening.object || !opening->source.object.program))return {};
+        if (!opening.object)return {};
+        const auto kind=opening->source.object.source.kind;
+        const bool room=visual && (kind==scene_source::qmap_rectangle || kind==scene_source::qmap_quad);
+        if (visual && !room && !opening->source.object.program)return {};
+        std::vector<PrefixWorldSample> samples;
         auto key=std::make_shared<PhysicalPrefixKey>();
         key->base=physical_paint_base(scene,target);
         for (auto action=scene.actions.begin();action!=first_world;++action) {
@@ -109,12 +114,12 @@ struct PhysicalPrefixCache {
             const auto index=std::size_t(action-first_world);
             const auto &prior=can_restore ? resident : previous;
             const auto *value=prior && index<prior->world.size() ? &prior->world[index] : nullptr;
-            auto operand=physical_world_operand(pose,std::get<OwnedScene::World>(*action),target,time,room_outside,value);
+            auto operand=physical_world_operand(pose,std::get<OwnedScene::World>(*action),target,time,room_outside,value,room ? &samples : nullptr);
             if (!operand)break;
             if(can_restore && resident->world[index]==*operand) {
                 if(++restored==resident->world.size()) {
                     ++restores;
-                    return {resident,planes,false};
+                    return {resident,planes,false,std::move(samples)};
                 }
                 continue;
             }
@@ -155,7 +160,7 @@ struct PhysicalPrefixCache {
             if(matched>=minimum_worlds && std::ranges::count_if(visible,draws)>=minimum_worlds) {
                 key->world.resize(matched);
                 previous=key;
-                return {std::move(key),{},true};
+                return {std::move(key),{},true,std::move(samples)};
             }
         }
         previous=std::move(key);

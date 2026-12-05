@@ -343,12 +343,13 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
     source.source.camera.view=source.source.camera.projection=identity;
     source.tint=0x80000080u;
 
-    const auto read=[&](At1VkEncoder encoder,const Gen &target) {
-        target.depth_owner->ensure_integer(encoder,width,height,target.depth);
+    const auto read=[&](At1VkEncoder encoder,const Gen &target,SceneDepth *visual_depth=nullptr) {
+        auto &depth=visual_depth ? *visual_depth : *target.depth_owner;
+        depth.ensure_integer(encoder,width,height,target.depth);
         std::array<unsigned,plane*3> pixels{};
         const auto output=gpu::make_buffer(sizeof pixels,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
         unsigned lane=0;
-        for(const auto texture:{target.color,target.depth_owner->integer,target.depth}) {
+        for(const auto texture:{target.color,depth.integer,target.depth}) {
             auto from=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;from.texture=texture;
             if(lane==2)from.aspect=At1VkTextureAspect_DepthOnly;
             auto to=AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT;to.buffer=output;
@@ -447,6 +448,29 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
         physical_scene->clear[3]=147;
         need(physical_paint(true)!=full_planes && physical_prefix.restores==1,
              "different starting alpha must invalidate all cached World planes");
+        reset_physical_prefix();
+
+        auto room_source=source;
+        room_source.source.kind=scene_source::qmap_quad;
+        room_source.space=scene_source::WorldSpace::billboard;
+        room_source.source.billboard={identity[0],identity[1],identity[2]};
+        gpu::draw_world_geometry(state,room_source);
+        auto room=make_scene();
+        room->actions.assign(8,OwnedScene::World{LV.ops.back().world});
+        submitted();
+        const auto visual_target=make_gen(width,height,width,height);
+        const auto room_window=visual::VisualTarget::retain({1,width,height},visual_target->id,
+            visual_target->color,visual_target->depth,0xffffffu);
+        const auto room_paint=[&] {
+            const auto encoder=at1VkBeginEncoding(g_device);
+            need(room->record_at(100,encoder,*room_window),"paint Qmap background");
+            const auto pixels=read(encoder,*visual_target,LV.replay_scratch.planes->depth_owner.get());
+            room->recording_submitted(*room_window);
+            return pixels;
+        };
+        const auto room_planes=room_paint();
+        need(room_paint()==room_planes && visual_model_prefix.captures==1,"capture held visual Qmap background");
+        need(room_paint()==room_planes && visual_model_prefix.restores==1,"restore Qmap color and both depth planes");
         reset_physical_prefix();
 
         auto binding=AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;

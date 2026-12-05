@@ -11422,7 +11422,11 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
                 continue;
             }
             const auto &node=world->resource_at(game_time_ns);
-            const auto &sample=sample_world(pose,*world,node,game_time_ns);
+            const auto index=world_prefix.key ? i-world_prefix.key->screen.size() : 0;
+            const auto *saved=world_prefix.key && i<world_prefix.key->end() && index<world_prefix.samples.size()
+                ? &world_prefix.samples[index] : nullptr;
+            if (saved) pose.view=&saved->camera;
+            const auto &sample=saved ? saved->draw() : sample_world(pose,*world,node,game_time_ns);
             std::optional<WorldModelUniform> computed_program;
             const bool source_program=sample.object.program && !sample.object.program->uv && &sample==&node.source;
             if(sample.object.program && !source_program)computed_program=world_model_uniform(sample.object);
