@@ -340,6 +340,7 @@ struct Layout::State {
     struct File {
         std::uint64_t start, size;
         std::string name;
+        std::array<std::uint8_t,32> declared_sha256{};
         Handle file;
         std::vector<char> last_sector;
         void read(std::uint64_t at, char *out, std::size_t size) const {
@@ -440,7 +441,11 @@ bool Layout::open(const std::filesystem::path &path, std::string &why) {
         const auto open_row = [&](std::size_t i) -> State::File {
             const auto &row = rows[i];
             try {
-                State::File file{start_at(i), row.end - start_at(i), std::string(row.name), Handle(invalid_handle), {}};
+                State::File file{start_at(i), row.end - start_at(i), std::string(row.name), {}, Handle(invalid_handle), {}};
+                // The index parser already validated every hex digit.
+                const auto nibble = [](char c) { return c <= '9' ? c-'0' : c-'a'+10; };
+                for (std::size_t n=0; n<file.declared_sha256.size(); ++n)
+                    file.declared_sha256[n] = static_cast<std::uint8_t>((nibble(row.sha[n*2])<<4) | nibble(row.sha[n*2+1]));
                 const auto tail = (-row.end) % sector_bytes;
                 if (tail && i + 1 < rows.size() && rows[i+1].name.starts_with("_disc/")) {
                     if (tail > rows[i+1].end - row.end) fail("invalid last sector");
@@ -557,6 +562,16 @@ std::vector<Layout::Component> Layout::components() const {
     }
 #endif
     return result;
+}
+
+std::optional<std::array<std::uint8_t,32>> Layout::component_declared_sha256(std::size_t ordinal) const {
+    const std::shared_lock lock(mutex_);
+#if defined(_WIN32) || defined(__linux__)
+    if (state_ && ordinal < state_->files.size()) return state_->files[ordinal].declared_sha256;
+#else
+    (void)ordinal;
+#endif
+    return std::nullopt;
 }
 
 Layout::ArchiveLease Layout::named_resource(std::string_view name, std::size_t limit) const {

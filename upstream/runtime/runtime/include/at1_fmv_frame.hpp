@@ -44,7 +44,7 @@ inline constexpr RetailMovie retail_movies[] = {
     {24, 0x009907e0, "movie/event/P_INIT.sfd", {2}, false, false, true},
     {35, 0x00990910, "movie/AT_OP01.sfd", {1}},
     {41, 0x009909e8, "movie/AT_OP02.sfd", {1}},
-    // Blocking campaign playback; subtitle admission verifies each stream.
+    // Blocking campaign playback; subtitle admission binds the installed catalog.
     {42, 0x00990a00, "movie/csl/MLV1.sfd", {1}},
     {43, 0x00990a38, "movie/csl/MLV2.sfd", {1}},
     {44, 0x00990a50, "movie/csl/MLV3.sfd", {1}},

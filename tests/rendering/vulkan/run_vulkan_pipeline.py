@@ -68,6 +68,18 @@ def verify_cache(binary, work, env):
             assert 'PASS ' in probe.stdout, probe.stdout
             return probe.stderr
 
+        # The unconfigured PLAYER path must seed and then reuse the cache.
+        first = run('')
+        assert 'mode=persist' in first and 'verified_bytes=0' in first and 'export=1' in first
+        seeded = cache.read_bytes()
+        assert len(seeded) > 40 and seeded[:7] == b'AT1VKPC'
+        warm = run('')
+        assert 'mode=persist' in warm and f'verified_bytes={len(seeded) - 40}' in warm
+        assert 'seed rejected' not in warm and 'export=1' in warm
+        before_off = cache.read_bytes()
+        off = run('off')
+        assert '[at1-vulkan-cache]' not in off and cache.read_bytes() == before_off
+
         assert 'export=1' in run('record')
         complete = cache.read_bytes()
         assert len(complete) > 40 and complete[:7] == b'AT1VKPC'

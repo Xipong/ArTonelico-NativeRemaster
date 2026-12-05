@@ -247,6 +247,12 @@ std::optional<Entry> installed_movie(const std::string &name) {
 
 }
 
+std::optional<std::array<std::uint8_t,32>> component_declared_sha256(const Entry &file) {
+    if (!g_native_layout || file.directory || !file.component || file.mount != g_mount)
+        return std::nullopt;
+    return g_native_layout->component_declared_sha256(file.component - 1);
+}
+
 NativeFile open_native_file(const std::string &name) {
     return hold_file(find(name));
 }

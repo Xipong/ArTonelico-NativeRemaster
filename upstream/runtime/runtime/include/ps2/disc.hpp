@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -37,6 +38,9 @@ struct NativeFile {
     std::function<void(std::uint64_t, void *, std::size_t)> read;
 };
 NativeFile open_native_file(const std::string &name);
+// Return the installed index's declared identity for a current component.
+// This does not authenticate the payload; install/import verification owns that.
+std::optional<std::array<std::uint8_t,32>> component_declared_sha256(const Entry &file);
 // Open an SFD from the authenticated retail movie catalog.
 NativeFile open_native_movie(const std::string &name);
 // Archive 0 ADX, relative to one bounded member of the mounted source.
