@@ -1503,7 +1503,8 @@ struct WindowPaint {
 std::array<WindowPaint,8> recent_paints{};
 std::uint64_t paints_issued{};
 std::optional<std::array<unsigned,4>> changed_window_layers(std::uint64_t previous,std::uint64_t current,
-        WindowRect viewport) {
+        WindowRect viewport,std::uint64_t scene_base=0,
+        std::optional<std::array<unsigned,4>> scene_damage={}) {
     const auto get=[](std::uint64_t tag) -> const WindowPaint * {
         if (!tag) return nullptr;
         const auto &paint=recent_paints[(tag-1)%recent_paints.size()];
@@ -1512,9 +1513,14 @@ std::optional<std::array<unsigned,4>> changed_window_layers(std::uint64_t previo
     const auto *a=get(previous),*b=get(current);
     if (!a || !b) return {};
     const auto &old=a->identity,&next=b->identity;
-    if (old.paint!=next.paint || old.discrete!=next.discrete || old.submitted_paint!=next.submitted_paint || old.words!=next.words ||
+    if (old.discrete!=next.discrete || old.submitted_paint!=next.submitted_paint || old.words!=next.words ||
         old.width!=next.width || old.height!=next.height) return {};
     WindowRect changed{};
+    if (old.paint!=next.paint) {
+        if (old.discrete || !scene_base || old.paint!=scene_base || !scene_damage) return {};
+        const auto &[x,y,w,h]=*scene_damage;
+        changed={int(x),int(y),int(w),int(h)};
+    }
     for (unsigned i=0;i<next.layers.size();++i) {
         if (old.layers[i]==next.layers[i]) continue;
         const auto &before=a->layers[i],&after=b->layers[i];
@@ -1538,9 +1544,7 @@ std::optional<std::array<unsigned,4>> changed_window_layers(std::uint64_t previo
         (changed.width==viewport.width && changed.height==viewport.height)) return {};
     return std::array<unsigned,4>{unsigned(changed.x),unsigned(changed.y),unsigned(changed.width),unsigned(changed.height)};
 }
-std::uint64_t blit_tag(const VisualSceneOutput::Slot *slot,const std::uint32_t (&words)[8],const WindowPlan &window,
-        std::uint64_t *previous_paint_tag=nullptr) {
-    if(previous_paint_tag)*previous_paint_tag=0;
+std::uint64_t blit_tag(const VisualSceneOutput::Slot *slot,const std::uint32_t (&words)[8],const WindowPlan &window) {
     if(g_overlay.on || !window.content || (!slot && !g_scene_texture.texture.color_serial))return 0;
     // Remember a few completed paints: alternating native display banks can
     // return while the matching pixels still occupy an acquired image.
@@ -1561,11 +1565,6 @@ std::uint64_t blit_tag(const VisualSceneOutput::Slot *slot,const std::uint32_t (
     BlitIdentity current{slot ? slot->paint_serial : submitted ? submitted : g_scene_texture.texture.color_serial,
         std::to_array(words),g_surface_width,g_surface_height,window.draws,!slot,bool(submitted)};
     auto tag=find(current);
-    if (previous_paint_tag && slot && slot->changed_pixels && !window.count && slot->base_paint_serial) {
-        auto base=current;
-        base.paint=slot->base_paint_serial;
-        *previous_paint_tag=find(base);
-    }
     if (!tag) {
         tag=issued+1;
         auto &paint=recent[issued%recent.size()];
@@ -1648,8 +1647,7 @@ WindowReceipts encode_picture(At1VkEncoder enc,At1VkTexture present_texture,cons
     wt::Scope s(wt::kRenderPass);
     const auto rect=picture_viewport(words);
     const auto window=plan_window_ui(picture.window,rect);
-    std::uint64_t base_tag{};
-    const auto tag=(&picture==&g_picture) ? visual::blit_tag(slot,words,window,&base_tag) : 0;
+    const auto tag=(&picture==&g_picture) ? visual::blit_tag(slot,words,window) : 0;
     const bool preserved=tag && at1VkEncoderReusePresentation(enc,present_texture,tag);
     At1VkRenderPass rp=nullptr;
     std::optional<WindowRect> window_clip;
@@ -1659,12 +1657,12 @@ WindowReceipts encode_picture(At1VkEncoder enc,At1VkTexture present_texture,cons
         // Screen rectangle. Both the unclipped image and the sampling chart
         // must match; source bounds alone say nothing about an acquired image.
         const auto previous=tag ? at1VkTextureSetPresentationContent(present_texture,tag) : 0;
-        auto damage=visual::changed_window_layers(previous,tag,rect);
-        if (base_tag && slot && slot->target && slot->changed_pixels &&
-            slot->target->layout().width==words[0] && slot->target->layout().height==words[1] &&
-            previous==base_tag)
-            damage=nonblack_scissor(words,*slot->changed_pixels,rect);
-        if (damage && (!(*damage)[2] || !(*damage)[3]))damage.reset();
+        std::optional<std::array<unsigned,4>> scene_damage;
+        if (previous && slot && slot->target && slot->changed_pixels &&
+            slot->target->layout().width==words[0] && slot->target->layout().height==words[1])
+            scene_damage=nonblack_scissor(words,*slot->changed_pixels,rect);
+        const auto damage=visual::changed_window_layers(previous,tag,rect,
+            slot ? slot->base_paint_serial : 0,scene_damage);
         const auto crop=damage ? damage : black_bounds ? nonblack_scissor(words,*black_bounds,rect) : std::nullopt;
         const bool covers_drawable=!crop && rect.width==int(g_surface_width) && rect.height==int(g_surface_height);
         color.view=present_texture;

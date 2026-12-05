@@ -80,11 +80,15 @@ void native_display_resource_pixels() {
         slot.base_paint_serial=slot.paint_serial;
         slot.paint_serial+=2;
         slot.changed_pixels=std::array<unsigned,4>{0,0,8,8};
-        std::uint64_t base_tag{};
-        const auto partial=gpu::visual::blit_tag(&slot,words,window,&base_tag);
-        need(partial!=first && partial!=second && base_tag==first,"damage uses its exact older paint");
+        const gpu::WindowRect viewport{0,0,width,height};
+        const auto damage=[&](std::uint64_t previous,std::uint64_t next) {
+            return gpu::visual::changed_window_layers(previous,next,viewport,slot.base_paint_serial,slot.changed_pixels);
+        };
+        const auto partial=gpu::visual::blit_tag(&slot,words,window);
+        need(partial!=first && damage(first,partial)==slot.changed_pixels && !damage(second,partial),
+             "damage uses its exact older paint");
         words[7]^=4u;
-        need(gpu::visual::blit_tag(&slot,words,window,&base_tag)!=partial && !base_tag,
+        need(!damage(first,gpu::visual::blit_tag(&slot,words,window)),
              "changing the filter invalidates pixel and damage identities");
     }
     std::array<Pixels,clears.size()> expected;

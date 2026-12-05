@@ -153,11 +153,17 @@ Rendered render(std::uint64_t frame,int x,int y,int w,int h,bool &replaced,
             const auto base=visual::blit_tag(&slot,words,empty);
             slot.base_paint_serial=slot.paint_serial++;
             slot.changed_pixels=std::array<unsigned,4>{8,7,5,4};
-            std::uint64_t parent{};
-            fixture::check(visual::blit_tag(&slot,words,empty,&parent)!=base && parent==base,
-                "bounded source change can update the exact prior window composition");
-            visual::blit_tag(&slot,words,plan,&parent);
-            fixture::check(parent==0,"drawing a HUD invalidates a scene-only update");
+            const WindowRect fitted{x,y,w,h};
+            const std::array<unsigned,4> delta{unsigned(x+8),unsigned(y+7),5,4};
+            const auto damage=[&](std::uint64_t previous,std::uint64_t next) {
+                return visual::changed_window_layers(previous,next,fitted,slot.base_paint_serial,delta);
+            };
+            fixture::check(damage(base,visual::blit_tag(&slot,words,empty))==delta,
+                "bounded scene damage restores the matching background");
+            fixture::check(damage(tag,visual::blit_tag(&slot,words,plan))==delta,
+                "an unchanged HUD can be replayed only inside the scene damage");
+            fixture::check(!visual::changed_window_layers(tag,visual::blit_tag(&slot,words,plan),fitted,
+                slot.paint_serial,delta),"a different visual base requires a full repaint");
         }
         plan.record(pass,{x,y,w,h},clip);
         const auto receipts=plan.receipts;
