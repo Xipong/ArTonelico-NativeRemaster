@@ -500,6 +500,21 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
         need(repeated.second==original.second,"cached image must be pixel-identical");
         need(!output.reuse({8,repeated.first},150),"a stale queue epoch must never reuse scene pixels");
 
+        gpu::draw_world_geometry(state,source);
+        const auto republished_node=LV.ops.back().world;
+        need(republished_node!=node,"previous recording keeps its World instance leased");
+        submitted();
+        auto republished=make_scene();
+        republished->actions.front()=OwnedScene::World{republished_node};
+        output.publish(republished,installed);
+        const auto equal=output.reuse({7,repeated.first},150);
+        need(equal && equal->slot==first,"same rigid draw on a new instance preserves the prior image");
+        auto different_clip=std::make_shared<WorldInstance>(*republished_node);
+        different_clip->scissor[2]/=2;
+        republished->actions.front()=OwnedScene::World{different_clip};
+        need(!output.reuse({7,repeated.first},150),"new World scissor invalidates previous pixels");
+        output.publish(make_scene(),installed);
+
         // A live coefficient replacement at the same game time invalidates
         // previous pixels despite identical scene and material identity.
         source.model[3][0]=shift;source.tint=0x80008000u;

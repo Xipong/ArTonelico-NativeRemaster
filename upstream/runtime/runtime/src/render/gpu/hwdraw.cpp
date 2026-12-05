@@ -10676,6 +10676,24 @@ bool OwnedScene::WorldSample::matches(const scene_source::WorldDraw &o,const sce
     return &o==&node->source.object || equal_raster_bytes(LocalInputs(node->source.object),LocalInputs(o));
 }
 
+// A new EE publication may acquire a fresh instance for the same rigid draw
+// while its preceding image is in flight. Compare the retained raster inputs
+// separately from the local pose and camera sampled at presentation time.
+bool same_rigid_world_draw(const WorldInstance &a,const WorldInstance &b) {
+    const auto &s=a.source, &t=b.source;
+    const auto &x=s.object, &y=t.object;
+    return !x.program && !y.program && !x.animation && !y.animation &&
+        !a.sampled_surface && !b.sampled_surface &&
+        x.space!=scene_source::WorldSpace::particle && x.space==y.space &&
+        x.panorama_edge==scene_source::PanoramaEdge::none && x.panorama_edge==y.panorama_edge &&
+        a.mesh==b.mesh && a.material==b.material && a.texture==b.texture &&
+        s.native_image==t.native_image && x.geometry==y.geometry && x.atlas_cell==y.atlas_cell &&
+        x.prim==y.prim && x.source.kind==y.source.kind && x.source.version==y.source.version &&
+        x.source.local==y.source.local && x.source.anchor==y.source.anchor &&
+        s.room_visibility==t.room_visibility && s.room_member==t.room_member &&
+        s.width==t.width && s.height==t.height && s.xy_offset==t.xy_offset && a.scissor==b.scissor;
+}
+
 bool same_raster_draw(const OwnedScene::Draw &left,const OwnedScene::Draw &right) {
     const auto &a=left.run, &b=right.run;
     const auto &l=a.look, &r=b.look;
@@ -10729,7 +10747,7 @@ std::optional<::at1::vulkan_scene::VisualReuse> OwnedScene::reuse_recording(
             const auto &painted=old->recorded_worlds[world_index++];
             if(!world->visible(time)) { if(painted.node)return {}; continue; }
             const auto &node=world->resource_at(time);
-            if(&node!=painted.node)return {};
+            if(!painted.node || (&node!=painted.node && !same_rigid_world_draw(node,*painted.node)))return {};
             const auto &object=sample_world(pose,*world,node,time).object;
             if(object.program && object.program->uv)return {};
             if(!painted.matches(object,*pose.view))return {};
