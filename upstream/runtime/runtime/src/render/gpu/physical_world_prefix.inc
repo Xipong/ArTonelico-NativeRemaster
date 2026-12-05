@@ -71,7 +71,7 @@ struct PhysicalPrefixCache {
     Receipt submitted;
     std::uint64_t restores{},captures{};
 
-    Selection select(const OwnedScene &scene,const Gen &target,std::int64_t time) {
+    Selection select(const OwnedScene &scene,const Gen &target,std::int64_t time,const auto &room_outside) {
         // Three copies can cost more than a short batch. Bound speculative
         // storage and only capture a substantial World layer after it recurs.
         constexpr unsigned minimum_worlds=8;
@@ -91,17 +91,47 @@ struct PhysicalPrefixCache {
             const auto vertices=std::span(scene.held_vertices).subspan(draw.run.first_vertex,draw.run.vertices);
             key->screen.push_back({draw,setup,{vertices.begin(),vertices.end()}});
         }
-        key->world.reserve(it-first_world);
+        const auto same_start=[&](const Key &old) {
+            return old && key->base==old->base && key->screen==old->screen;
+        };
+        bool can_restore=same_start(resident) && submitted->load(std::memory_order_acquire);
+        if (!can_restore)key->world.reserve(it-first_world);
+        std::size_t restored=0;
         for (auto action=first_world;action!=it;++action) {
-            auto operand=physical_world_operand(std::get<OwnedScene::World>(*action),target,time);
-            if (!operand)return {};
+            auto operand=physical_world_operand(std::get<OwnedScene::World>(*action),target,time,room_outside);
+            if (!operand)break;
+            const auto index=std::size_t(action-first_world);
+            if(can_restore && resident->world[index]==*operand) {
+                if(++restored==resident->world.size()) {
+                    ++restores;
+                    return {resident,planes,false};
+                }
+                continue;
+            }
+            if(can_restore) {
+                key->world.reserve(it-first_world);
+                key->world.assign(resident->world.begin(),resident->world.begin()+index);
+                can_restore=false;
+            }
             key->world.push_back(std::move(*operand));
         }
-        if (resident && submitted->load(std::memory_order_acquire) && *resident==*key) {
-            ++restores;
-            return {resident,planes,false};
+        if(can_restore) {
+            // The new tape ended before the cached prefix did. Only the
+            // comparable leading operands can become a shorter capture.
+            key->world.assign(resident->world.begin(),resident->world.begin()+restored);
         }
-        if (previous && *previous==*key)return {previous,{},true};
+        if(key->world.size()<minimum_worlds)return {};
+        if(same_start(previous)) {
+            const auto common=std::ranges::mismatch(previous->world,key->world);
+            const auto matched=std::size_t(common.in2-key->world.begin());
+            const auto visible=std::span(key->world).first(matched);
+            // A run of clipped room members costs no raster work to repeat.
+            if(matched>=minimum_worlds && std::ranges::count_if(visible,[](const auto &op){return bool(op.mesh);})>=minimum_worlds) {
+                key->world.resize(matched);
+                previous=key;
+                return {std::move(key),{},true};
+            }
+        }
         previous=std::move(key);
         return {};
     }

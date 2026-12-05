@@ -11,28 +11,31 @@ static void physical_world_operands() {
     node->texture=std::make_shared<DecodedTexture>();
     Gen target;
     target.w=64;target.h=48;target.logical_w=64;target.logical_h=48;
+    const auto operand=[&](const OwnedScene::World &world,std::int64_t time) {
+        return physical_world_operand(world,target,time,[](const auto &,const auto &,const auto &){return false;});
+    };
     const OwnedScene::World first(node);
-    const auto original=physical_world_operand(first,target,1);
+    const auto original=operand(first,1);
     need(bool(original),"ordinary immutable World has comparable physical inputs");
     auto next=std::make_shared<WorldInstance>(*node);
     OwnedScene::World current(next);
-    need(physical_world_operand(current,target,2)==original,"republished World preserves the same physical inputs");
+    need(operand(current,2)==original,"republished World preserves the same physical inputs");
     next->source.object.model[3][0]=9;
-    need(physical_world_operand(current,target,2)!=original,"a different sampled pose repaints World");
+    need(operand(current,2)!=original,"a different sampled pose repaints World");
     next->source.object=node->source.object;
     next->source.object.source.camera.view[0][3]=4;
-    need(physical_world_operand(current,target,2)!=original,"a new camera repaints World");
+    need(operand(current,2)!=original,"a new camera repaints World");
     next->source.object=node->source.object;
     next->texture=std::make_shared<DecodedTexture>();
     current.resources=std::make_shared<OwnedScene::WorldResourceEvent>(OwnedScene::WorldResourceEvent{
         next,4,std::make_shared<OwnedScene::WorldResourceEvent>(OwnedScene::WorldResourceEvent{node,0,{}})});
-    need(physical_world_operand(current,target,3)==original && physical_world_operand(current,target,4)!=original,
+    need(operand(current,3)==original && operand(current,4)!=original,
         "a decoded texture revision takes effect at its own publication time");
     next->source.object.program=std::make_shared<scene_source::WorldModelState>();
-    need(!physical_world_operand(current,target,4),"a programmed World retains its ordinary rendering path");
+    need(!operand(current,4),"a programmed World retains its ordinary rendering path");
     next->source.object.program.reset();
     current.lifetime=std::make_shared<OwnedScene::WorldLifetime>(OwnedScene::WorldLifetime{1,0,8});
-    need(!physical_world_operand(current,target,8),"World retirement forbids a stale prefix operand");
+    need(!operand(current,8),"World retirement forbids a stale prefix operand");
 }
 
 // Check the immutable inputs retained by two adjacent Screen paints. In this

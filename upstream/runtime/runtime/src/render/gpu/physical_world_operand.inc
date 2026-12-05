@@ -13,18 +13,20 @@ struct PhysicalWorldOperand {
 };
 
 std::optional<PhysicalWorldOperand> physical_world_operand(
-        const OwnedScene::World &world,const Gen &target,std::int64_t time) {
+        const OwnedScene::World &world,const Gen &target,std::int64_t time,const auto &room_outside) {
     if (time<0 || !world.object || !world.visible(time)) return {};
     const auto &node=world.resource_at(time);
     if (!node.mesh || !node.mesh->source || !node.material || node.sampled_surface ||
-        node.source.room_visibility || !node.source.object.geometry) return {};
+        !node.source.object.geometry) return {};
 #ifdef _WIN32
     if (node.player_qa_source && at1_input_response::enabled()) return {};
 #endif
     OwnedScene::WorldPose pose;
     const auto &sample=OwnedScene::sample_world(pose,world,node,time);
-    // Programmed models can bind independently published UV data. Surface
-    // reads and room visibility have owners beyond this operand.
+    // A culled member contributes no samples to any attachment. The recording
+    // shares this exact sampled aperture with the remaining World actions.
+    if(room_outside(node.source,sample.object,*pose.view))return PhysicalWorldOperand{};
+    // Programmed models can bind independently published UV data.
     if (sample.object.program || !sample.object.geometry) return {};
     const auto &material=*node.material;
     const auto &texture=material.replacement ? material.replacement->texture : node.texture;
