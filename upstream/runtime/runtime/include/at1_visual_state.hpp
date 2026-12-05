@@ -5,6 +5,7 @@
 #include <atomic>
 #include <cmath>
 #include <memory>
+#include <iterator>
 #include <optional>
 #include <stdexcept>
 #include <span>
@@ -216,6 +217,7 @@ public:
         return coefficient_at<CameraSegment>(segments_.view(),time_ns).sample(time_ns);
     }
     std::uint64_t epoch() const noexcept {return segments_.view().back()->end.epoch;}
+    std::int64_t end_time_ns() const noexcept {return segments_.view().back()->end.time_ns;}
     bool covers(std::int64_t time_ns) const noexcept {return covers_time<CameraSegment>(segments_.view(),time_ns);}
 };
 class CameraOwner {
@@ -517,7 +519,94 @@ class VisualWorldChannel : public visual_state::CoefficientChannel<VisualWorldSt
 }
 
 namespace ps2::visual_state {
+// A complete output (including reuse probes) observes one immutable camera
+// trajectory per owner. The EE can publish or compact its history while the
+// renderer walks that output. Keep the last observed covering curve so a
+// delayed scene cannot jump back to its original captured camera.
+class CameraSampler {
+    using Channel=CoefficientChannel<CameraCurve>;
+    struct Entry {
+        std::shared_ptr<const Channel> channel;
+        std::uint64_t epoch{};
+        std::shared_ptr<const CameraCurve> retained, selected;
+        Camera value{};
+        std::int64_t time{};
+        bool used{}, sampled{};
+    };
+    std::vector<Entry> entries_;
+public:
+    void reset() noexcept {entries_.clear();}
+    void begin() {
+        std::erase_if(entries_,[](const Entry &entry){return !entry.used;});
+        for(auto &entry:entries_) {
+            entry.used=false;
+            entry.sampled=false;
+            entry.selected.reset();
+        }
+    }
+    bool sample(Camera &out,const scene_source::VisualWorldState &state,std::int64_t time) {
+        auto at=std::find_if(entries_.begin(),entries_.end(),[&](const Entry &entry){
+            return entry.channel==state.camera_updates && entry.epoch==state.time.epoch;
+        });
+        if(at==entries_.end()) {
+            entries_.emplace_back();
+            at=std::prev(entries_.end());
+            at->channel=state.camera_updates;
+            at->epoch=state.time.epoch;
+        }
+        auto &entry=*at;
+        if(!entry.used) {
+            entry.used=true;
+            auto current=entry.channel->lease();
+            if(current && current->epoch()==entry.epoch && current->covers(time)) {
+                entry.selected=std::move(current);
+            } else {
+                entry.selected=state.camera;
+                // Coverage takes precedence over the newest endpoint. A
+                // compacted captured curve may start after this sample.
+                if(entry.retained && entry.retained->epoch()==entry.epoch &&
+                   entry.retained->covers(time) &&
+                   (!entry.selected || entry.selected->epoch()!=entry.epoch ||
+                    !entry.selected->covers(time) ||
+                    entry.retained->end_time_ns()>=entry.selected->end_time_ns()))
+                    entry.selected=entry.retained;
+            }
+            if(entry.selected && entry.selected->epoch()==entry.epoch && entry.selected->covers(time))
+                entry.retained=entry.selected;
+        }
+        if(!entry.selected)return false;
+        if(!entry.sampled || entry.time!=time) {
+            entry.value=entry.selected->sample(time);
+            entry.time=time;
+            entry.sampled=true;
+        }
+        out=entry.value;
+        return true;
+    }
+};
+inline thread_local CameraSampler *active_camera_sampler=nullptr;
+
+// Standalone source recordings use their own short-lived scope. The native
+// presenter supplies a persistent sampler and shares it with reuse checks.
+class CameraSampleScope {
+    CameraSampler local_;
+    CameraSampler *previous_=active_camera_sampler;
+public:
+    explicit CameraSampleScope(CameraSampler *persistent=nullptr,bool inherit=true) {
+        if(!previous_ || !inherit) {
+            auto *sampler=persistent ? persistent : &local_;
+            sampler->begin();
+            active_camera_sampler=sampler;
+        }
+    }
+    ~CameraSampleScope() {active_camera_sampler=previous_;}
+    CameraSampleScope(const CameraSampleScope &)=delete;
+    CameraSampleScope &operator=(const CameraSampleScope &)=delete;
+};
+
 inline bool evaluate_camera(Camera &out,const scene_source::VisualWorldState &state,std::int64_t time) {
+    if(active_camera_sampler && state.camera_updates)
+        return active_camera_sampler->sample(out,state,time);
     auto camera=state.camera.get();
     std::shared_ptr<const CameraCurve> current;
     if(state.camera_updates) {

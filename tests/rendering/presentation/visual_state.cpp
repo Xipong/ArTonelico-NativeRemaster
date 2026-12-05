@@ -63,6 +63,51 @@ int main() {
     moving_camera.publish(reset_camera,true);
     close(visual_state::evaluate(retained_view,8'333'333).source.camera.eye[0],0);
 
+    // Retained draws share a camera owner. Publishing while an image is
+    // recorded cannot change its camera halfway through the action stream.
+    // Compaction between images must not restore the resource's birth pose.
+    {
+        visual_state::CameraOwner moving;
+        visual_state::CameraSampler sampler;
+        auto draw=object(0);
+        moving.publish(draw.source.camera);
+        draw.visual=std::make_shared<const VisualWorldState>(VisualWorldState{
+            {1,0},{},{},moving.current(),moving.updates()});
+        moving.publish(camera(16'666'666,2));
+        {
+            visual_state::CameraSampleScope scope(&sampler);
+            close(visual_state::evaluate(draw,8'333'333).source.camera.eye[0],.5);
+            auto edit=camera(16'666'666,3);
+            edit.eye[0]=2;
+            edit.view=scene_camera::view_from_pose(edit.axes,edit.eye,edit.bias_zoom);
+            moving.publish(edit);
+            auto second_draw=draw;
+            second_draw.visual=std::make_shared<const VisualWorldState>(VisualWorldState{
+                {1,16'666'666},{},{},moving.current(),moving.updates()});
+            close(visual_state::evaluate(second_draw,8'333'333).source.camera.eye[0],.5);
+        }
+        for(unsigned tick=2;tick<10;++tick)
+            moving.publish(camera(std::int64_t(tick)*16'666'666,tick+2));
+        {
+            visual_state::CameraSampleScope scope(&sampler);
+            close(visual_state::evaluate(draw,12'500'000).source.camera.eye[0],.75);
+        }
+        {
+            visual_state::CameraSampleScope scope(&sampler);
+            close(visual_state::evaluate(draw,145'833'327).source.camera.eye[0],8.75);
+        }
+        sampler.reset();
+        auto cut=camera(0,1,2);
+        cut.time.epoch=2;
+        moving.publish(cut,true);
+        draw.visual=std::make_shared<const VisualWorldState>(VisualWorldState{
+            {2,0},{},{},moving.current(),moving.updates()});
+        {
+            visual_state::CameraSampleScope scope(&sampler);
+            close(visual_state::evaluate(draw,0).source.camera.eye[0],0);
+        }
+    }
+
     // Independent output rates sample the same owner timeline. Neither a
     // draw ordinal nor a source-frame pair participates in this operation.
     for(unsigned rate:{60,73,90,117,144,165,170,240}) {
