@@ -232,7 +232,8 @@ static void retained_sprite_damage_pixels() {
         need(command && at1VkSubmit(g_device,1,&command),"submit observed Screen source");
         at1VkCommandBufferRelease(command);at1VkEncoderRelease(enc);hw::scene_submitted();
         std::array<unsigned,width*height> physical;
-        need(read_replay_buffer(buffer,sizeof physical,physical.data()) && physical==reference,
+        need(read_replay_buffer(buffer,sizeof physical,physical.data()) &&
+             std::equal(physical.begin(),physical.end(),reference.begin()),
              "observed Screen source matches independent color and alpha across the whole image");
         at1VkBufferRelease(buffer);
     }
