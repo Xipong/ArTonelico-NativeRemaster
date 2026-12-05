@@ -155,7 +155,10 @@ servers, including final output retirement (`xdpyinfo` and `pactl` must be
 on PATH). Use the same `--lock` for competing jobs on the benchmark host.
 The default threshold is 10 for each of the three median paired ratios.
 Use `--gpu-only --factor 2` to require a 50% reduction in the sum of Vulkan
-submission times. This mode retains the complete image and replay checks.
+submission times. This mode retains the complete image and replay checks. Add
+`--gpu-from-source 1600` to require the same reduction for a room reached
+during a boot route. This interval includes every submission after the last
+visual preceding the requested tick through final queue retirement.
 Use the same queue-timing implementation on both builds. The opening timestamp
 follows swapchain image availability and the closing timestamp precedes Present.
 A single route, software device or selected set of images describes that

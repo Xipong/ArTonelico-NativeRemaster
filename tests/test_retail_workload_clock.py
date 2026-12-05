@@ -11,12 +11,21 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools/retail_workload'))
 from overlay import install
-from run import guest_witness
+from run import guest_witness, queue_cost
 from drawable_proof import consume
 
 
 @unittest.skipUnless(shutil.which('c++') and sys.platform == 'linux', 'requires a native C++20 compiler')
 class RetailClockTest(unittest.TestCase):
+    def test_gpu_interval_includes_intervening_and_final_resource_submissions(self):
+        times = [(None, i, i * 10) for i in range(1, 6)]
+        visuals = [{'source': 100, 'submit': 2}, {'source': 105, 'submit': 4}]
+        self.assertEqual(queue_cost(times, visuals, 104), {'gpu_ns': 150, 'gpu_from_source_ns': 120})
+        with self.assertRaisesRegex(ValueError, 'Missing Vulkan submission'):
+            queue_cost(times[:2] + times[3:], visuals)
+        with self.assertRaisesRegex(ValueError, 'No displayed source'):
+            queue_cost(times, visuals, 106)
+
     def test_every_present_is_hashed_even_when_only_one_picture_is_retained(self):
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)
