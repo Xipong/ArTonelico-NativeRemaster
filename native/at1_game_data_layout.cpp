@@ -26,6 +26,10 @@
 #include <cerrno>
 #include <fcntl.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
+#if __has_include(<linux/openat2.h>)
+#include <linux/openat2.h>
+#endif
 #include <unistd.h>
 #endif
 
@@ -217,14 +221,7 @@ public:
     }
 
     Handle file(const fs::path &name, bool *either_kind = nullptr, Admission * = nullptr) const {
-        auto directory = root_.get();
-        Handle child(invalid_handle);
-        for (const auto &part : name.parent_path()) {
-            child = directory_at(directory, part);
-            directory = child.get();
-        }
-        // O_NONBLOCK prevents a crafted FIFO from blocking before fstat.
-        Handle handle(openat(directory, name.filename().c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK));
+        auto handle = open_leaf(name);
         if (!handle) fail("missing, unsafe or unreadable regular file");
         if (either_kind) {
             struct stat info{};
@@ -234,6 +231,28 @@ public:
         return handle;
     }
 private:
+    Handle open_leaf(const fs::path &name) const {
+        constexpr int flags = O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK;
+#if defined(SYS_openat2) && defined(RESOLVE_NO_SYMLINKS)
+        // Ask the kernel to check all components in one name lookup. Older
+        // kernels and sandboxed hosts retain the no-follow openat walk.
+        static thread_local bool supported = true;
+        if (supported && name.has_parent_path()) {
+            constexpr open_how how{flags, 0, RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS};
+            const int fd = static_cast<int>(syscall(SYS_openat2, root_.get(), name.c_str(), &how, sizeof(how)));
+            if (fd >= 0) return Handle(fd);
+            if (errno != ENOSYS && errno != EPERM) fail("missing or unsafe installed path");
+            supported = false;
+        }
+#endif
+        auto directory = root_.get();
+        Handle child(invalid_handle);
+        for (const auto &part : name.parent_path()) {
+            child = directory_at(directory, part);
+            directory = child.get();
+        }
+        return Handle(openat(directory, name.filename().c_str(), flags));
+    }
     Handle root_;
 };
 
