@@ -13,6 +13,7 @@
 #include <stdexcept>
 #include <vector>
 #include "at1_hd_textures.hpp"
+#include "at1_dds.hpp"
 #include "native_image_binding.hpp"
 #include "native_pc_material.hpp"
 #include "qmap_alpha_support.hpp"
@@ -364,9 +365,7 @@ public:
         if(transcode) {
             format=At1VkTextureFormat_RGBA8Unorm;
             rgba.resize(std::size_t(width)*height);
-            for(unsigned y=0;y<height;++y)
-                for(unsigned x=0;x<width;++x)
-                    rgba[std::size_t(y)*width+x]=::at1::hd::decode_texel(*source,x,y);
+            ::at1::dds::decode_region({width, height, source->format, source->blocks}, 0, 0, width, height, rgba);
             words=rgba;
         } else if(compressed) {
             // The final DDS block already owns the padded texels. Keep the
