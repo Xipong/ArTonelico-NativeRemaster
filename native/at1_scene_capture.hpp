@@ -23,6 +23,7 @@
 #include <stdexcept>
 #include <type_traits>
 #include <utility>
+#include <vector>
 
 namespace ps2::at1_scene_capture {
 constexpr unsigned kActors = at1_scene_registry::slot_count;
@@ -146,11 +147,11 @@ struct ActorState {
     scene_source::VisualTime birth_time{};
     visual_state::ActorOwner placement;
     std::shared_ptr<scene_source::VisualWorldChannel> placement_updates;
-    std::array<Part,max_parts> parts{};
+    std::vector<Part> parts;
     WarmPose warm;
     void reset() noexcept {
         address=0;registration={};birth_time={};warm={};placement={};placement_updates.reset();
-        for(auto &part:parts)part={};
+        parts.clear();
     }
 };
 inline std::array<ActorState,kActors> actors{};
@@ -248,6 +249,7 @@ inline Part *prepare_part(ActorState &actor,unsigned ordinal,const at1_actor_pro
                           Parameters source,std::uint64_t epoch) {
     source.part=part;
     source.part.offset=0;
+    if(ordinal>=actor.parts.size())actor.parts.resize(ordinal+1);
     auto &node=actor.parts[ordinal];
     auto &draw=node.draw;
     const scene_source::VisualTime time{scene_source::visual_epoch,
@@ -269,11 +271,11 @@ inline Part *prepare_part(ActorState &actor,unsigned ordinal,const at1_actor_pro
         draw.visual=std::make_shared<const scene_source::VisualWorldState>(scene_source::VisualWorldState{
             time,node.visual.publish(draw,time,cel_change,frame_number ? frame_number()+1 : 0,
                                      visual_state::ObjectCurve::model),{}, {}});
+        if(!node.updates)node.updates=std::make_shared<scene_source::VisualWorldChannel>();
+        node.updates->publish(draw.visual);draw.visual_updates=node.updates;
         node.parameters=source;
         node.held.reset();
     } else node.visual.observe(time);
-    if(!node.updates)node.updates=std::make_shared<scene_source::VisualWorldChannel>();
-    node.updates->publish(draw.visual);draw.visual_updates=node.updates;
     draw.placement_updates=actor.placement_updates;
     draw.lifetime=epoch;
     return &node;
@@ -304,7 +306,7 @@ inline void simulation_updated(const Cpu &c) {
     // The local affine parameters are also simulation-owned. Existing parts
     // keep their resources while rotation, pivot and scale continue to evolve.
     const auto sprite=address+64;
-    for(unsigned ordinal=0;ordinal<max_parts;++ordinal) {
+    for(unsigned ordinal=0;ordinal<actor->parts.size();++ordinal) {
         auto &node=actor->parts[ordinal];if(!node.draw.geometry)continue;
         auto local=node.parameters;
         local.rotation=load<std::int16_t>(PS2_RAM+sprite+132);
@@ -386,6 +388,7 @@ inline bool publish_warm_pose(Cpu &c) {
         WarmPose candidate;
         auto roster=std::make_shared<at1_geometry::WorldPlacementRoster>();
         roster->reserve(count);
+        actor->parts.reserve(count);
         // Texture selectors repeat across a composed actor. Resolve the
         // authored binding once on the first part that uses this descriptor.
         std::array<const Texture *,32> images{};
@@ -492,7 +495,7 @@ inline void finish_part(const Cpu &c) {
 inline void submit(Cpu &c) {
     restore(c);
     const auto owner=std::exchange(pending,{});
-    auto &draw=actors[owner.slot].parts[owner.ordinal].draw;
+    auto &draw=actors[owner.slot].parts.at(owner.ordinal).draw;
     const auto image=c.r[18].w[0];
     const auto descriptor=std::uint64_t{0xadeae0}+std::uint64_t(image)*320;
     if(descriptor>kRamSize-320u)throw std::runtime_error("World actor texture descriptor is invalid");
