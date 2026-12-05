@@ -1179,6 +1179,34 @@ void atlas_framebuffer_only_coverage() {
         context.tex0=(1ull<<14)|(std::uint64_t(format)<<20)|(5ull<<26)|(4ull<<30)|(1ull<<34);
         context.tex1=(1u<<5)|(1u<<6);
 
+        if(format==0x1bu && block==3) {
+            auto placement=draw;
+            auto shape=std::make_shared<scene_source::WorldGeometry>(*draw.source.geometry);
+            for(unsigned i=0;i<4;++i)shape->vertices[i].uv={float(i%2)*32.f,float(i/2)*16.f};
+            placement.source.geometry=shape;
+            placement.source.space=scene_source::WorldSpace::billboard;
+            for(unsigned i=0;i<4;++i)placement.source.source.camera.projection[i][i]=1024.f;
+            for(unsigned left_edge:{0u,54u}) {
+                placement.state.ctx[0].scissor=left_edge|(63ull<<16)|(47ull<<48);
+                measure_world=true;
+                const auto before_crop=world_raster_draws;
+                const auto cropped=render({placement});
+                const auto issued=world_raster_draws-before_crop;
+                measure_world=false;
+                auto uncropped=placement;
+                uncropped.source.resource=0x3311;uncropped.source.instance=0x3311;
+                measure_world=true;
+                const auto before_full=world_raster_draws;
+                const auto full=render({uncropped});
+                const auto reference_calls=world_raster_draws-before_full;
+                measure_world=false;
+                need(cropped.color==full.color && cropped.depth==full.depth,"Qmap support matches original sampler");
+                if(left_edge)need(!issued && std::ranges::all_of(full.color,[](auto c){return c==background;}) &&
+                    std::ranges::all_of(full.depth,[](auto z){return z==0.f;}),"visible Qmap margin must be inert");
+                else need(issued && std::ranges::any_of(full.depth,[](auto z){return z>0.f;}),"visible Qmap interior");
+                std::cout<<"QMAP_SUPPORT left="<<left_edge<<" draws="<<issued<<" reference="<<reference_calls<<'\n';
+            }
+        }
         const auto before=world_raster_draws;
         measure_world=true;
         const auto actual=render({draw});
