@@ -22,7 +22,7 @@ bool pc_track_materials{};
 unsigned pc_material_draws{};
 std::unordered_set<At1VkRenderPipeline> pc_material_pipelines;
 unsigned world_color_copies{},world_depth_copies{},world_passes{},world_field_passes{};
-unsigned world_raster_draws{},covered_field_passes{};
+unsigned world_raster_draws{},covered_field_passes{},covered_clear_passes{};
 struct IndirectCall {
     At1VkEncoder encoder{};
     At1VkBuffer arguments{},counts{};
@@ -103,8 +103,12 @@ extern "C" At1VkRenderPass __real_at1VkEncoderBeginColorInputPass(At1VkEncoder,c
 extern "C" At1VkRenderPass __wrap_at1VkEncoderBeginColorInputPass(At1VkEncoder encoder,const At1VkRenderPassDescriptor *desc) {
     observe_sprite_pass(desc);
     if (desc && desc->colorAttachmentCount==2 &&
-        at1VkTextureGetFormat(desc->colorAttachments[0].view)==At1VkTextureFormat_R32Uint)
+        at1VkTextureGetFormat(desc->colorAttachments[0].view)==At1VkTextureFormat_R32Uint) {
         ++covered_field_passes;
+        covered_clear_passes+=desc->colorAttachments[0].loadOp==At1VkLoadOp_Clear &&
+            desc->colorAttachments[1].loadOp==At1VkLoadOp_Clear && desc->depthStencilAttachment &&
+            desc->depthStencilAttachment->depthLoadOp==At1VkLoadOp_Clear;
+    }
     return __real_at1VkEncoderBeginColorInputPass(encoder,desc);
 }
 extern "C" At1VkRenderPass __wrap_at1VkEncoderBeginRenderPass(At1VkEncoder encoder,

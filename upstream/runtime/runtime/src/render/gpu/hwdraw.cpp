@@ -9428,23 +9428,32 @@ public:
         commands_.reset(pass_);
         return pass_;
     }
+    bool begin_covered_field(At1VkEncoder encoder,const WorldAttachments &target,At1VkDescriptorSet input,
+                             const At1VkColor *clear=nullptr) {
+        const std::array views{target.exact,target.color,target.depth};
+        if (!clear && ordered_targets_==input && pass_encoder_==encoder && views_==views && pending_.empty())return true;
+        if (!close(world_split_order | world_split_depth))return false;
+        std::array<At1VkRenderPassColorAttachment,2> colors{
+            AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT,AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT};
+        auto z=AT1_VK_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
+        auto desc=target.pass(colors,z);
+        if (clear) {
+            colors[0].clearValue=*clear;
+            colors[0].loadOp=colors[1].loadOp=z.depthLoadOp=At1VkLoadOp_Clear;
+            z.depthClearValue=0.f;
+        }
+        std::swap(colors[0],colors[1]);
+        desc.label=sv("Qmap framebuffer-only coverage");
+        pass_=at1VkEncoderBeginColorInputPass(encoder,&desc);
+        if (!pass_)return false;
+        pass_encoder_=encoder;views_=views;ordered_targets_=input;commands_.reset(pass_);
+        at1VkRenderPassSetDescriptorSet(pass_,2,input,0,nullptr);
+        ++pass_count;
+        return true;
+    }
     bool record_covered_field(At1VkEncoder encoder,const WorldAttachments &target,At1VkDescriptorSet input,
                               At1VkRenderPipeline pipeline,const WorldPaint &paint,unsigned vertices) {
-        const std::array views{target.exact,target.color,target.depth};
-        if (ordered_targets_!=input || pass_encoder_!=encoder || views_!=views || !pending_.empty()) {
-            if (!close(world_split_order | world_split_depth))return false;
-            std::array<At1VkRenderPassColorAttachment,2> colors{
-                AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT,AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT};
-            auto z=AT1_VK_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
-            auto desc=target.pass(colors,z);
-            std::swap(colors[0],colors[1]);
-            desc.label=sv("Qmap framebuffer-only coverage");
-            pass_=at1VkEncoderBeginColorInputPass(encoder,&desc);
-            if (!pass_)return false;
-            pass_encoder_=encoder;views_=views;ordered_targets_=input;commands_.reset(pass_);
-            at1VkRenderPassSetDescriptorSet(pass_,2,input,0,nullptr);
-            ++pass_count;
-        }
+        if (!begin_covered_field(encoder,target,input))return false;
         commands_.pipeline(pipeline);
         commands_.binding(0,paint.material,paint.material_offsets.data(),paint.material_offsets.size());
         commands_.binding(1,paint.camera,&paint.camera_offset);
@@ -9712,6 +9721,17 @@ bool can_use_stock_level_zero(const WorldMaterial &material) {
     return !direct || words[41]!=1048576u || !(words[0]&16384u);
 }
 
+At1VkDescriptorSet covered_depth_input(SceneDepth &depth) {
+    if (!depth.local_input) {
+        auto entry=AT1_VK_DESCRIPTOR_SET_ENTRY_INIT;
+        entry.binding=6;entry.textureView=depth.integer;
+        auto desc=AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;
+        desc.layout=g_gpu.local_color_layout;desc.entryCount=1;desc.entries=&entry;
+        depth.local_input=memlog::new_group(LV.ctx.device,&desc);
+    }
+    return depth.local_input;
+}
+
 // Evaluate both outcomes of a stock field material in raster order. The
 // existing D32 must be an exact Z16 value so retaining raw Z on the failed
 // alpha outcome also reproduces its original D32 bits.
@@ -9736,18 +9756,12 @@ std::optional<bool> covered_field(At1VkEncoder encoder,SceneRenderPass &pass,Gen
         if (!pass.close(world_split_depth))return false;
         depth.ensure_integer(encoder,target.w,target.h,floating);
     }
-    if (!depth.local_input) {
-        auto entry=AT1_VK_DESCRIPTOR_SET_ENTRY_INIT;
-        entry.binding=6;entry.textureView=depth.integer;
-        auto desc=AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;
-        desc.layout=g_gpu.local_color_layout;desc.entryCount=1;desc.entries=&entry;
-        depth.local_input=memlog::new_group(LV.ctx.device,&desc);
-    }
+    const auto input=covered_depth_input(depth);
     const auto pipeline=pc_pipeline_for(material,a,WorldPath::field,false,PipelineUse::Draw,false,true,
         can_use_stock_level_zero(*node.material));
-    if (!pipeline || !depth.local_input)return false;
+    if (!pipeline || !input)return false;
     pass.audit_object(node,depth,material,&paint,vertices,instances,"ordered_coverage");
-    return pass.record_covered_field(encoder,{color,depth.integer,floating},depth.local_input,pipeline,paint,vertices);
+    return pass.record_covered_field(encoder,{color,depth.integer,floating},input,pipeline,paint,vertices);
 }
 
 bool record_prepared_world(At1VkEncoder encoder,SceneRenderPass &world_pass,
@@ -11436,13 +11450,29 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
     const Box patch=use_prefix && !seed ? geometry->prefix_patch : Box{};
     if (!applied) {
         if (!initial || patch.area()) {
-            rp=pass(true,false,damage,starts_local);
-            local_scope=starts_local;
-            if (!rp) return false;
-            // The first ordinary draws can share the attachment clear. Any
-            // copy, compute or other pass owner closes it before recording.
-            if(initial)finish_pass();
-            else start_vertices(rp);
+            const auto start=std::size_t(fold_opening);
+            const auto *opening=!initial && !damage.area() && start<actions.size() ?
+                std::get_if<World>(&actions[start]) : nullptr;
+            const auto *object=opening && opening->object && opening->visible(game_time_ns) ?
+                &opening->resource_at(game_time_ns).source.object : nullptr;
+            const bool qmap=object && g_gpu.covered_field_module &&
+                (at1VkTextureGetUsage(replay_depth.integer)&At1VkTextureUsage_InputAttachment) &&
+                object->space==scene_source::WorldSpace::billboard && !object->program &&
+                object->source.version==scene_source::qmap_version &&
+                (object->source.kind==scene_source::qmap_rectangle || object->source.kind==scene_source::qmap_quad);
+            if (const auto input=qmap ? covered_depth_input(replay_depth) : nullptr) {
+                // The Vulkan recorder starts rendering lazily. A compatible
+                // World consumes this clear in its own pass. Switching owners
+                // or finishing an empty scene ends it and executes the clear.
+                if (!world_pass.begin_covered_field(encoder,{actual.color,replay_depth.integer,actual.depth},
+                        input,&colors[0].clearValue))return false;
+            } else {
+                rp=pass(true,false,damage,starts_local);
+                local_scope=starts_local;
+                if (!rp) return false;
+                if(initial)finish_pass();
+                else start_vertices(rp);
+            }
             replay_depth.native_clear();
         }
         if (initial) {

@@ -1439,12 +1439,14 @@ void qmap_raster_depth_case(unsigned format,unsigned physical_w,unsigned physica
     base.z=z-1;base.color=0x80322117u;
     Layer blocker=base;blocker.x=28;blocker.w=8;blocker.z=z+(check_local ? 128 : 1);blocker.color=0x80123964u;
     auto behind=recipe(base,format,1,depth_format),ahead=recipe(blocker,format,2,depth_format);
+    std::shared_ptr<const WorldInstance> sampled_sprite;
     const auto draw=[&](const Recipe *item) {
         queue(behind);queue(ahead);
         if (item) {
             gpu::draw_world_geometry(item->state,item->source);
             if (check_local) {
-                const auto &material=*live::LV.ops.back().world->material;
+                sampled_sprite=live::LV.ops.back().world;
+                const auto &material=*sampled_sprite->material;
                 need(material.native_image && can_use_stock_level_zero(material),
                      "stock texture in ordered Qmap coverage uses the level-zero program");
                 live::WorldMaterial probe;probe.native_image=material.native_image;
@@ -1492,6 +1494,29 @@ void qmap_raster_depth_case(unsigned format,unsigned physical_w,unsigned physica
         g_gpu.covered_field_module=module;
         need(compare(baseline,control) && baseline.exact==control.exact,
              "one Qmap raster preserves all color, R32, and D32 samples against both coverage passes");
+        if (module) {
+            OwnedScene scene;
+            scene.device=g_device;scene.continuity=1;scene.projection=1.f;
+            scene.width=scene.logical_w=width;scene.height=scene.logical_h=height;
+            scene.clear={13,29,47,199};scene.actions.emplace_back(OwnedScene::World{sampled_sprite});
+            const auto image=make_gen(width,height,width,height);
+            const auto window=::at1::vulkan_scene::VisualTarget::retain({1,width,height},image->id,image->color,image->depth,0xffffffu);
+            const auto replay=[&] {
+                const auto encoder=at1VkBeginEncoding(g_device);
+                need(scene.record(1,encoder,*window,image.get()),"record first World after clear");
+                image->depth_owner->ensure_integer(encoder,width,height,image->depth);
+                return read(encoder,image->color,image->depth,width,height,image->depth_owner->integer);
+            };
+            const auto clears=covered_clear_passes,passes=covered_field_passes;
+            const auto fused=replay();
+            need(covered_clear_passes==clears+1 && covered_field_passes==passes+1,
+                "one Qmap pass owns both initialization and the first coverage raster");
+            g_gpu.covered_field_module=nullptr;
+            const auto separate=replay();
+            g_gpu.covered_field_module=module;
+            need(compare(fused,separate) && fused.exact==separate.exact && fused.color.front()==0xc72f1d0du,
+                "first Qmap preserves authored RGBA and both Z planes including empty background");
+        }
         // Equal depths blend for GEQUAL, and are discarded for GREATER.
         base.z=z;
         behind=recipe(base,format,1,depth_format);
