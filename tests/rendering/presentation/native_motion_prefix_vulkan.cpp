@@ -1790,8 +1790,9 @@ int main(int argc,char **argv) try {
         hw::pc_material_test::qmap_raster_depth();
         return 0;
     }
-    if (argc==2 && std::string_view(argv[1])=="hip-fade-bench") {
-        hw::pc_material_test::hip_fade_bench();
+    if (argc==2 && (std::string_view(argv[1])=="hip-fade-bench" ||
+                    std::string_view(argv[1])=="hip-held-bench")) {
+        hw::pc_material_test::hip_fade_bench(std::string_view(argv[1])=="hip-held-bench");
         return 0;
     }
     if (argc==2 && std::string_view(argv[1])=="field-bounds-bench") {

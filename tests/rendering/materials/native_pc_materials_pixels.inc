@@ -1890,7 +1890,7 @@ void field_bounds_bench() {
 
 // A held HiP layer can be fully faded while an overlapping layer still
 // paints. Alternate visibility at publication to exercise material proof reuse.
-void hip_fade_bench() {
+void hip_fade_bench(bool held_prefix=false) {
     initialize(PSMCT24,512,384,0x3au);
     auto program=std::make_shared<scene_source::WorldModelState>();
     program->program=7;program->normal=program->camera=identity;program->clip={0,0,0,1000};
@@ -1920,7 +1920,9 @@ void hip_fade_bench() {
         for(unsigned i=0;i<actors.size();++i) {
             auto &item=actors[i];
             item.source.frame=frame;
-            item.source.tint=(i+frame)%4==0 ? 0x80808080u : 0x00808080u;
+            // A held room model can precede the moving character sections.
+            const auto phase=held_prefix && i+8<actors.size() ? 0u : frame;
+            item.source.tint=(i+phase)%4==0 ? 0x80808080u : 0x00808080u;
             queue(item);
         }
         submit(encode());fence();measure_world=false;
