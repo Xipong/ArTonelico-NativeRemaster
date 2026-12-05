@@ -1146,15 +1146,15 @@ At1VkRenderPipeline pc_pipeline_for(const pc_material::Material &material,
     desc.vertex.module=g_gpu.render_module;
     // The material already owns its geometry path. Field vertices never
     // execute model programs or particle projection, including indirect draws.
-    static const At1VkConstantEntry field_vertex{sv("FIELD_VERTEX"),1.0};
+    static const At1VkConstantEntry field_vertex[]{{sv("FIELD_VERTEX"),1.0},{sv("QMAP_BILLBOARD"),1.0}};
     if (path==WorldPath::field) {
-        desc.vertex.constantCount=1;
-        desc.vertex.constants=&field_vertex;
+        desc.vertex.constantCount=covered_field ? 2 : 1;
+        desc.vertex.constants=field_vertex;
     }
     // Depth-independent programs keep their original vertex path. Every
     // depth-dependent material in this route shares one conservative program;
     // no per-object eligibility bit participates in the raster bucket key.
-    desc.vertex.entryPoint=sv(color_only ?
+    desc.vertex.entryPoint=sv(covered_field ? "vs_covered_field" : color_only ?
         (indirect ? "vs_world_indirect" : "vs_world") :
         (indirect ? "vs_pc_world_indirect" : "vs_pc_world"));
     desc.vertex.bufferCount=indirect ? 2 : 1;desc.vertex.buffers=vertices.data();
@@ -9691,7 +9691,8 @@ std::optional<bool> covered_field(At1VkEncoder encoder,SceneRenderPass &pass,Gen
     const auto &a=material.passes[0],&b=material.passes[1];
     if (!g_gpu.covered_field_module || node.source.object.source.version!=scene_source::qmap_version ||
         node.source.object.program || node.source.object.space!=scene_source::WorldSpace::billboard ||
-        node.material->replacement || node.sampled_surface || !node.mesh->unit_w || vertices!=6 || instances!=1 ||
+        node.material->replacement || node.sampled_surface || !node.mesh->unit_w || node.state.xy_kind[3]>=2.f ||
+        vertices!=6 || instances!=1 ||
         !depth.z16_range || !depth.exact_float_view ||
         !(at1VkTextureGetUsage(depth.integer)&At1VkTextureUsage_InputAttachment) ||
         node.material->setup[23]!=0xffffu || material.pass_count!=2 || paint.indirect ||

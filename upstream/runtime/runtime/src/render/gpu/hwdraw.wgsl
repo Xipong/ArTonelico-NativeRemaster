@@ -331,6 +331,7 @@ fn model_vertex(vertex: ModelVertex,model: mat4x4f,p: ModelParameters) -> ModelR
 // Unspecified for standalone callers. Production vertex pipelines specialize
 // on the same two flags already known when binding the pose.
 override FIELD_VERTEX: bool = false;
+override QMAP_BILLBOARD: bool = false;
 
 fn world_has_model() -> bool {
     if (FIELD_VERTEX) { return false; }
@@ -345,7 +346,7 @@ fn world_is_particle() -> bool {
 
 fn world_clip(local: vec4f) -> vec4f {
     if(world_is_particle()) {return particle_clip(local);}
-    if ((u32(world_view.xy_kind.z)&1u)==0u) {
+    if (QMAP_BILLBOARD || (u32(world_view.xy_kind.z)&1u)==0u) {
         var anchor=world_view.billboard[3];
         let camera_anchor=model_product(world_camera.view,anchor);
         let basis=mat4x4f(world_view.billboard[0],world_view.billboard[1],world_view.billboard[2],camera_anchor);
@@ -634,9 +635,9 @@ fn world_vertex_output(v: WorldIndex,instance: u32,vertex_index: u32,conservativ
     // Keep Z proportional to W across homogeneous clipping; rejected
     // primitives retain their original out-of-volume sentinel.
     let default_z=select(0.5,1.0,conservative_depth);
-    if(world_view.floor_info.x!=0u) {return floor_vertex(vertex_index,default_z);}
+    if(!QMAP_BILLBOARD && world_view.floor_info.x!=0u) {return floor_vertex(vertex_index,default_z);}
     // Each topology stream starts at local vertex zero for every mesh.
-    if(world_view.xy_kind.w>=2.0) {return world_discrete_vertex(v.source,vertex_index,default_z);}
+    if(!QMAP_BILLBOARD && world_view.xy_kind.w>=2.0) {return world_discrete_vertex(v.source,vertex_index,default_z);}
     let rectangle=world_view.xy_kind.w==1.0;
     let primitive=world_view.metadata_words+(vertex_index/select(3u,6u,rectangle))*6u;
     let first_index=world_local_word(primitive);
@@ -730,6 +731,24 @@ fn vs_world(v: WorldIndex,@builtin(instance_index) instance: u32,@builtin(vertex
 @vertex
 fn vs_pc_world(v: WorldIndex,@builtin(instance_index) instance: u32,@builtin(vertex_index) vertex_index: u32) -> VOut {
     return direct_world_vertex(v,instance,vertex_index,true);
+}
+
+// An ordinary billboard carries its original sample coordinates through the
+// rasterizer. Discrete points, lines and floor polygons use their full interface.
+struct FieldBillboard {
+    @invariant @builtin(position) pos: vec4f,
+    @location(0) @interpolate(linear) col: vec4f,
+    @location(1) @interpolate(linear) st: vec3f,
+    @location(2) @interpolate(linear) fog: f32,
+    @location(3) @interpolate(flat) si: u32,
+    @location(4) @interpolate(linear) depth_delta: f32,
+    @location(7) @interpolate(flat) world_depth_origin_plus_one: u32,
+    @location(8) @interpolate(flat) world_uv_bounds: vec4f,
+}
+@vertex
+fn vs_covered_field(v: WorldIndex,@builtin(vertex_index) vertex_index: u32) -> FieldBillboard {
+    let p=direct_world_vertex(v,0u,vertex_index,true);
+    return FieldBillboard(p.pos,p.col,p.st,p.fog,p.si,p.depth_delta,p.world_depth_origin_plus_one,p.world_uv_bounds);
 }
 
 // The input is an ordered candidate roster, not executable draw arguments.
@@ -2189,12 +2208,14 @@ struct CoveredFieldOut {
     @location(1) color: vec4f,
     @builtin(frag_depth) depth: f32,
 }
-@fragment fn fs_covered_field(raw: VOut) -> CoveredFieldOut {
-    let in=discrete_fragment(raw);
+@fragment fn fs_covered_field(sample: FieldBillboard) -> CoveredFieldOut {
+    var in: VOut;
+    in.pos=sample.pos;in.col=sample.col;in.st=sample.st;in.fog=sample.fog;in.si=sample.si;
+    in.depth_delta=sample.depth_delta;in.world_depth_origin_plus_one=sample.world_depth_origin_plus_one;
+    in.world_uv_bounds=sample.world_uv_bounds;
     let b=setup_base(in.si);
     let dx=dpdxFine(in.st);
     let dy=dpdyFine(in.st);
-    if (in.line_info.x<0.0) { discard; }
     let previous=textureLoad(current_integer_depth,vec2i(0)).x;
     let z=u32(pc_world_depth(in)*16777216.0);
     let test=(setups[b+7u]>>8u)&3u;
