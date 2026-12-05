@@ -8055,7 +8055,6 @@ public:
         hi[0]=std::fma(hi[0]-center,state.rect[3],center);
         result.footprint.bounds=clamp_world_sample_bounds(full,state,lo,hi);
 
-        // The shared raster helper assumes <=1 pixel of position error.
         // Include GS truncation, the aperture/viewport f32 operations and
         // reserve a quarter pixel for raster rounding. Only unclipped
         // vertices may participate in a shared-edge proof.
@@ -8074,9 +8073,9 @@ public:
                 const auto error=(corner[axis].error+1.0/16)*aperture*density[axis]+
                     (std::abs(corner[axis].center)+std::abs(bias)+2*origin+
                      double(state.rect[axis]))*aperture*density[axis]*0x1p-20;
-                result.footprint.inside &= error<=0.75 &&
-                    pixel[axis]>scene_snapshot_batch::raster_pad &&
-                    pixel[axis]<extent[axis]-scene_snapshot_batch::raster_pad;
+                const auto margin=error+0.25;
+                result.footprint.error=std::max(result.footprint.error,margin);
+                result.footprint.inside &= pixel[axis]>margin && pixel[axis]<extent[axis]-margin;
             }
             result.footprint.xy[i]={pixel[0],pixel[1]};
         }
