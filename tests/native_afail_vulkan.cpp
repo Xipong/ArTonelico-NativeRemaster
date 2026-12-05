@@ -50,11 +50,12 @@ void copy_native_planes(At1VkEncoder encoder,At1VkBuffer output,std::uint64_t of
 struct Stamp {
     unsigned x, y, color, z, afail;
     bool greater = false;
+    unsigned alpha_rise = 0;
 };
 
 void triangle(const Stamp &s, unsigned at) {
     auto gs = state(0, PSMCT32);
-    gs.prim = 3; // ordinary, flat-shaded triangle; no overlapping geometry inside a shape
+    gs.prim = s.alpha_rise ? 3u|8u : 3u; // Gouraud or flat triangle
     gs.ctx[0].zbuf = 0; // unmasked native Z32
     gs.ctx[0].test = (s.greater ? 0x70000u : 0x50000u) | (s.afail << 12) | (64u << 4) | (5u << 1) | 1u;
     if (!s.afail) gs.ctx[0].test = 0x50000; // ordinary Z32 seed, not a whole-surface clear
@@ -64,7 +65,7 @@ void triangle(const Stamp &s, unsigned at) {
         v[i].y = 16 * (s.y + (i == 2 ? leg_y : 0));
         v[i].z = s.z;
         v[i].q = 1;
-        v[i].r = s.color; v[i].g = s.color >> 8; v[i].b = s.color >> 16; v[i].a = s.color >> 24;
+        v[i].r = s.color; v[i].g = s.color >> 8; v[i].b = s.color >> 16; v[i].a = (s.color >> 24) + (i==1 ? s.alpha_rise : 0);
     }
     queue_vertices(gs,v,at);
 }
@@ -85,6 +86,10 @@ void run_afail(const char *output) {
         stamps.push_back({22, y, 0x1ad5418c, base, mode, true}); // reject even at equal exact Z
         stamps.push_back({28, y, 0xd7227ab4, base, mode}); // GEQUAL admits equal exact Z
     }
+    // Each triangle straddles AREF. Its flat neighbours may specialize, but
+    // this interpolated alpha still has to choose its writes per fragment.
+    for (unsigned mode=1;mode<=3;++mode)
+        stamps.push_back({46,2+8*(mode-1),0x20375531,near_z+4,mode,false,112});
     triangle(stamps.front(), 0);
     for (unsigned i = 1; i < stamps.size(); ++i) triangle(stamps[i], i);
     const auto attachment = hw::scene_attachment();
@@ -117,8 +122,10 @@ void run_afail(const char *output) {
             if (x < s.x || y < s.y ||
                 (2 * (x - s.x) + 1) * leg_y + (2 * (y - s.y) + 1) * leg_x >= 2 * leg_x * leg_y ||
                 s.z < depth || (s.greater && s.z == depth)) continue;
-            if ((s.color >> 24) >= 64 || !s.afail) { color = s.color; depth = s.z; }
-            else if (s.afail == 1) color = s.color;
+            const auto alpha=(s.color>>24)+s.alpha_rise*(2*(x-s.x)+1)/(2*leg_x);
+            const auto rgba=(s.color&0xffffffu)|(alpha<<24);
+            if (alpha>=64 || !s.afail) { color=rgba; depth=s.z; }
+            else if (s.afail==1) color=rgba;
             else if (s.afail == 2) depth = s.z;
             else if (s.afail == 3) color = (color & 0xff000000u) | (s.color & 0xffffffu);
         }
