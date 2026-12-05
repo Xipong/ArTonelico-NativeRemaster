@@ -1457,15 +1457,16 @@ bool build_layouts(Context &c) {
         G.pc_depth_entry = "fs_pc_material";
     }
     G.render_module = at1VkCompileShader(c.device, &rmd);
+    if (!G.render_module) return false;
     if (G.local_color_pl) {
-        G.local_color_module=at1VkCompileColorInputShader(c.device,&rmd,sv("fs_ct24_local"),1,6);
+        G.local_color_module=at1VkShaderColorInput(G.render_module,sv("fs_ct24_local"),1,6);
         if (!G.local_color_module) return false;
     }
     if (G.covered_field_pl) {
-        G.covered_field_module=at1VkCompileColorInputShader(c.device,&rmd,sv("fs_covered_field"),2,6);
+        G.covered_field_module=at1VkShaderColorInput(G.render_module,sv("fs_covered_field"),2,6);
         if (!G.covered_field_module) return false;
     }
-    return G.render_module != nullptr;
+    return true;
 }
 
 } // namespace

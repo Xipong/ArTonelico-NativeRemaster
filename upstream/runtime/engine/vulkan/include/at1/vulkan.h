@@ -1298,11 +1298,13 @@ void at1VkSetLogCallback(At1VkLogCallback callback, void *userdata);
 void at1VkSetLogLevel(At1VkLogLevel level);
 /* Ordered single-sample access to RGBA8Unorm and R32Uint storage images. */
 At1VkBool at1VkDeviceHasOrderedFragmentInterlock(At1VkDevice device);
-/* Trusted WGSL. The fragment must execute the empty ordered_fragment_begin/end marker calls
- * exactly once in order, and access its shared storage images inside that section. */
 /* A WGSL read-only rgba8unorm or r32uint storage image, loaded at (0,0) by this fragment
  * entry, reads the current fragment's ordered color attachment zero. */
+/* The derived entry keeps its validated source alive independently of shader. */
+At1VkShaderModule at1VkShaderColorInput(At1VkShaderModule shader, At1VkStringView entryPoint, uint32_t group, uint32_t binding);
 At1VkShaderModule at1VkCompileColorInputShader(At1VkDevice device, At1VkShaderModuleDescriptor const * descriptor, At1VkStringView entryPoint, uint32_t group, uint32_t binding);
+/* Trusted WGSL. The fragment must execute the empty ordered_fragment_begin/end marker calls
+ * exactly once in order, and access its shared storage images inside that section. */
 At1VkShaderModule at1VkCompileOrderedFragmentShader(At1VkDevice device, At1VkShaderModuleDescriptor const * descriptor, At1VkStringView entryPoint);
 void at1VkFinishQueueTiming(At1VkDevice device);
 

@@ -105,7 +105,7 @@ impl ShaderBinary {
 }
 pub(crate) struct ShaderModule {
     pub device: Arc<Device>,
-    source: interlock::Shader,
+    source: Arc<interlock::Shader>,
     ordered_fragment: bool,
     color_input: Option<(naga::ResourceBinding, naga::StorageFormat)>,
     entries: Vec<ShaderEntry>,
@@ -388,7 +388,7 @@ unsafe fn create_shader(
         .fetch_add(1, Ordering::Relaxed);
     Ok(Arc::new(ShaderModule {
         device,
-        source: interlock::Shader { module, info },
+        source: Arc::new(interlock::Shader { module, info }),
         entries,
         ordered_fragment: false,
         color_input: None,
@@ -405,6 +405,53 @@ pub unsafe extern "C" fn at1VkCompileShader(
     let device = clone_handle::<Device, _>(device);
     created(&device, create_shader(device.clone(), descriptor))
 }
+fn color_input_shader(
+    shader: &ShaderModule, name: String, group: u32, binding: u32,
+) -> Result<Arc<ShaderModule>, String> {
+    if !shader.device.has_feature(At1VkFeatureName_OrderedColorAttachmentRead) {
+        return Err("ordered attachment read unavailable".into());
+    }
+    if shader.ordered_fragment || shader.color_input.is_some() {
+        return Err("color input requires a regular shader module".into());
+    }
+    let entry = shader.entries.iter().find(|entry| {
+        entry.stage == naga::ShaderStage::Fragment && entry.name == name
+    }).ok_or("missing local fragment entry")?;
+    let slot = naga::ResourceBinding { group, binding };
+    let mut bindings = entry.bindings.clone()?;
+    let (_, kind) = bindings.iter_mut().find(|(key, _)| *key == slot).ok_or("unused attachment binding")?;
+    if *kind != vk::DescriptorType::STORAGE_IMAGE { return Err("expected a storage image local input".into()); }
+    let format = shader.source.module.global_variables.iter().find_map(|(_, v)| {
+        if v.binding != Some(slot) { return None; }
+        match shader.source.module.types[v.ty].inner {
+            naga::TypeInner::Image { dim: naga::ImageDimension::D2, arrayed: false,
+                class: naga::ImageClass::Storage {
+                    format: format @ (naga::StorageFormat::Rgba8Unorm | naga::StorageFormat::R32Uint),
+                    access: naga::StorageAccess::LOAD } } => Some(format),
+            _ => None,
+        }
+    }).ok_or("local color input requires read-only rgba8unorm or r32uint")?;
+    *kind = vk::DescriptorType::INPUT_ATTACHMENT;
+    shader.device.counters.shader_modules.fetch_add(1, Ordering::Relaxed);
+    Ok(Arc::new(ShaderModule {
+        device: shader.device.clone(),
+        source: shader.source.clone(),
+        ordered_fragment: false,
+        color_input: Some((slot, format)),
+        entries: vec![ShaderEntry {
+            name, stage: entry.stage, bindings: Ok(bindings),
+            spirv: Mutex::new(BTreeMap::new()),
+        }],
+    }))
+}
+#[no_mangle]
+pub unsafe extern "C" fn at1VkShaderColorInput(
+    handle: At1VkShaderModule, entry: At1VkStringView, group: u32, binding: u32,
+) -> At1VkShaderModule {
+    if handle.is_null() { return ptr::null_mut(); }
+    let shader = clone_handle::<ShaderModule, _>(handle);
+    created(&shader.device, color_input_shader(&shader, str_view(entry), group, binding))
+}
 #[no_mangle]
 pub unsafe extern "C" fn at1VkCompileColorInputShader(
     handle: At1VkDevice, descriptor: *const At1VkShaderModuleDescriptor,
@@ -412,33 +459,14 @@ pub unsafe extern "C" fn at1VkCompileColorInputShader(
 ) -> At1VkShaderModule {
     if handle.is_null() { return ptr::null_mut(); }
     let device = clone_handle::<Device, _>(handle);
-    created(&device, (|| {
-        if !device.has_feature(At1VkFeatureName_OrderedColorAttachmentRead) {
-            return Err("ordered attachment read unavailable".into());
-        }
-        let mut module = create_shader(device.clone(), descriptor)?;
-        let shader = Arc::get_mut(&mut module).ok_or("new shader is shared")?;
-        let name = str_view(entry);
-        shader.entries.retain(|item| item.stage == naga::ShaderStage::Fragment && item.name == name);
-        let [entry] = shader.entries.as_mut_slice() else { return Err("missing local fragment entry".into()); };
-        let slot = naga::ResourceBinding { group, binding };
-        let bindings = entry.bindings.as_mut().map_err(|e| e.clone())?;
-        let (_, kind) = bindings.iter_mut().find(|(key, _)| *key == slot).ok_or("unused attachment binding")?;
-        if *kind != vk::DescriptorType::STORAGE_IMAGE { return Err("expected a storage image local input".into()); }
-        let format = shader.source.module.global_variables.iter().find_map(|(_, v)| {
-            if v.binding != Some(slot) { return None; }
-            match shader.source.module.types[v.ty].inner {
-                naga::TypeInner::Image { dim: naga::ImageDimension::D2, arrayed: false,
-                    class: naga::ImageClass::Storage {
-                        format: format @ (naga::StorageFormat::Rgba8Unorm | naga::StorageFormat::R32Uint),
-                        access: naga::StorageAccess::LOAD } } => Some(format),
-                _ => None,
-            }
-        }).ok_or("local color input requires read-only rgba8unorm or r32uint")?;
-        *kind = vk::DescriptorType::INPUT_ATTACHMENT;
-        shader.color_input = Some((slot, format));
-        Ok(module)
-    })())
+    let result = if device.has_feature(At1VkFeatureName_OrderedColorAttachmentRead) {
+        create_shader(device.clone(), descriptor).and_then(|shader| {
+            color_input_shader(&shader, str_view(entry), group, binding)
+        })
+    } else {
+        Err("ordered attachment read unavailable".into())
+    };
+    created(&device, result)
 }
 #[no_mangle]
 pub unsafe extern "C" fn at1VkCompileOrderedFragmentShader(
@@ -471,7 +499,7 @@ pub unsafe extern "C" fn at1VkCompileOrderedFragmentShader(
                 .fetch_add(1, Ordering::Relaxed);
             Ok(Arc::new(ShaderModule {
                 device: device.clone(),
-                source: ordered,
+                source: Arc::new(ordered),
                 ordered_fragment: true,
                 color_input: None,
                 entries: vec![ShaderEntry {
