@@ -652,16 +652,16 @@ void corner(std::vector<Vtx> &out, float x, float y, double z, std::uint32_t col
 // GPU command buckets are bounded so their storage and dispatch sizes never
 // depend on an untrusted source count. Matches WorldIndirectBlock in WGSL.
 constexpr unsigned world_indirect_limit=128;
-struct WorldIndirectCandidate {
+struct WorldVisibilityInput {
     std::array<float,4> low{},high{};
-    std::array<std::uint32_t,4> scissor{},geometry{},offsets{};
+    std::array<std::uint32_t,4> scissor{},geometry{};
 };
 struct WorldIndirectBlock {
     std::array<std::uint32_t,4> header{};
-    // Five vectors per active candidate, then one vector per active bucket.
+    // One raster record per instance, followed by optional visibility inputs and bucket ranges.
     std::array<std::array<std::uint32_t,4>,6*world_indirect_limit> records{};
 };
-static_assert(sizeof(WorldIndirectCandidate)==80);
+static_assert(sizeof(WorldVisibilityInput)==64);
 static_assert(sizeof(WorldIndirectBlock)==16+world_indirect_limit*96);
 constexpr std::uint64_t world_indirect_roster_offset=world_indirect_limit*32;
 constexpr std::uint64_t world_indirect_roster_bytes=world_indirect_limit*sizeof(std::uint32_t);
@@ -8336,10 +8336,6 @@ struct WorldPaint {
             unsigned(coverage)*world_split_coverage;
     }
     bool same_bucket(const WorldPaint &other) const { return !bucket_splits(other); }
-    WorldIndirectCandidate candidate() const {
-        return {mesh_bounds[0],mesh_bounds[1],scissor,{count,first,instance,unsigned(cull)},
-            {material_offsets[0]/4,camera_offset/4,setup_words,0}};
-    }
     void paint_bucket(NativePassCommands &commands,At1VkDescriptorSet input,std::uint32_t offset,
                         unsigned first_candidate,unsigned candidates,unsigned draw_capacity,unsigned bucket,
                         std::uint64_t command_base,At1VkBuffer identity) const {
@@ -8767,21 +8763,29 @@ class SceneRenderPass {
     bool prepare_indirect(At1VkEncoder encoder,unsigned index,PreparedIndirect &prepared) {
         const auto &input_page=pending_blocks_[index];
         using Words=std::array<std::uint32_t,4>;
-        constexpr auto candidate_words=sizeof(WorldIndirectCandidate)/sizeof(Words);
-        const Words header{input_page.buckets,index,static_cast<unsigned>(input_page.candidates*candidate_words),0};
-        const auto bytes=sizeof(header)+input_page.candidates*sizeof(WorldIndirectCandidate)+input_page.buckets*sizeof(Words);
+        const auto count=input_page.candidates;
+        const unsigned ranges_begin=fixed_roster_ ? count : 5*count;
+        const Words header{input_page.buckets,index,ranges_begin,count};
+        const auto bytes=sizeof(header)+(ranges_begin+(fixed_roster_ ? 0 : input_page.buckets))*sizeof(Words);
         const auto slice=upload_indirect(encoder,bytes,[&](std::byte *out) {
             std::memcpy(out,&header,sizeof(header));
-            auto *candidates=out+sizeof(header);
-            auto *buckets=candidates+input_page.candidates*sizeof(WorldIndirectCandidate);
+            auto *instances=out+sizeof(header);
+            auto *visibility=instances+count*sizeof(Words);
+            auto *ranges=instances+ranges_begin*sizeof(Words);
             auto at=input_page.first;
-            for (unsigned i=0;i<input_page.candidates;++i) {
+            for (unsigned i=0;i<count;++i) {
                 const auto &item=pending_[at];
-                const auto candidate=item.paint.candidate();
-                std::memcpy(candidates+i*sizeof(candidate),&candidate,sizeof(candidate));
-                if (item.capacity) {
-                    const Words range{i,item.capacity,item.draw_capacity,0};
-                    std::memcpy(buckets+item.bucket*sizeof(range),&range,sizeof(range));
+                const auto &paint=item.paint;
+                const Words instance{paint.material_offsets[0]/4,paint.camera_offset/4,paint.setup_words,paint.instance};
+                std::memcpy(instances+i*sizeof(instance),&instance,sizeof(instance));
+                if (!fixed_roster_) {
+                    const WorldVisibilityInput input{paint.mesh_bounds[0],paint.mesh_bounds[1],paint.scissor,
+                        {paint.count,paint.first,0,unsigned(paint.cull)}};
+                    std::memcpy(visibility+i*sizeof(input),&input,sizeof(input));
+                    if (item.capacity) {
+                        const Words range{i,item.capacity,item.draw_capacity,0};
+                        std::memcpy(ranges+item.bucket*sizeof(range),&range,sizeof(range));
+                    }
                 }
                 at=item.next;
             }

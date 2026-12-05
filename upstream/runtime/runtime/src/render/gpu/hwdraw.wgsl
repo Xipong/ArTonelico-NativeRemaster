@@ -737,8 +737,8 @@ struct WorldIndirectCandidate {
     low: vec4f,
     high: vec4f,
     scissor: vec4u,
-    geometry: vec4u, // vertex count, first vertex, authored instance, cull proof
-    offsets: vec4u, // pose, camera and material word offsets
+    geometry: vec4u, // vertex count, first vertex, unused, cull proof
+    offsets: vec4u, // pose, camera and material word offsets, authored instance
 }
 struct WorldIndirectBlock {
     header: vec4u,
@@ -766,28 +766,28 @@ fn indirect_camera4(i: u32) -> vec4f {
 fn indirect_camera_matrix(i: u32) -> mat4x4f {
     return mat4x4f(indirect_camera4(i),indirect_camera4(i+4u),indirect_camera4(i+8u),indirect_camera4(i+12u));
 }
-fn indirect_load_pose(candidate: WorldIndirectCandidate) {
-    let i=candidate.offsets.x;
+fn indirect_load_pose(offsets: vec4u) {
+    let i=offsets.x;
     world_view=WorldView(indirect_pose4(i),indirect_pose_matrix(i+4u),indirect_pose_matrix(i+20u),
         indirect_pose4(i+36u),indirect_pose4(i+40u),indirect_pose4(i+44u),
         indirect_pose4(i+48u).xyz,indirect_poses[i+51u],
         bitcast<vec4u>(indirect_pose4(i+52u)));
-    let j=candidate.offsets.y;
+    let j=offsets.y;
     world_camera=WorldCamera(indirect_camera_matrix(j),indirect_camera_matrix(j+16u));
 }
 
 fn indirect_candidate(index: u32) -> WorldIndirectCandidate {
-    let i=5u*index;
+    let i=indirect_input.header.w+4u*index;
     return WorldIndirectCandidate(bitcast<vec4f>(indirect_input.records[i]),
         bitcast<vec4f>(indirect_input.records[i+1u]),indirect_input.records[i+2u],
-        indirect_input.records[i+3u],indirect_input.records[i+4u]);
+        indirect_input.records[i+3u],indirect_input.records[index]);
 }
 
 fn indirect_world_vertex(v: WorldIndex,candidate_id: u32,vertex_index: u32,conservative_depth: bool) -> VOut {
-    let candidate=indirect_candidate(candidate_id);
-    indirect_load_pose(candidate);
-    world_setup_base=candidate.offsets.z;
-    var out=world_vertex_output(v,candidate.geometry.z,vertex_index,conservative_depth);
+    let instance=indirect_input.records[candidate_id];
+    indirect_load_pose(instance);
+    world_setup_base=instance.z;
+    var out=world_vertex_output(v,instance.w,vertex_index,conservative_depth);
     out.si|=WORLD_SETUP_WORDS|world_setup_base;
     return out;
 }
@@ -811,7 +811,7 @@ fn indirect_abs_matrix(m: mat4x4f) -> mat4x4f {
 // projective charts and numerical uncertainty are always kept.
 fn indirect_visible(candidate: WorldIndirectCandidate) -> bool {
     if (candidate.geometry.w==0u) {return true;}
-    indirect_load_pose(candidate);
+    indirect_load_pose(candidate.offsets);
     let box_lo=candidate.low.xyz;
     let box_hi=candidate.high.xyz;
     if (!all(box_lo<=box_hi) || !all(abs(box_lo)<vec3f(1e20)) || !all(abs(box_hi)<vec3f(1e20))) {return true;}
