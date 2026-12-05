@@ -55,7 +55,10 @@ constexpr unsigned fat_entries = cluster_size / 4;
 constexpr unsigned page_count = 2 * cluster_count;
 constexpr unsigned live = 0x8000, regular = 0x10, directory = 0x20;
 constexpr std::uint32_t fat_free = 0x7fffffff, fat_end = 0xffffffff, fat_allocated = 0x80000000;
-using Page = std::array<std::uint8_t, page_stride>;
+struct PendingPage {
+    std::array<std::uint8_t,page_stride> bytes;
+    std::uint8_t *destination{};
+};
 
 unsigned read16(const std::uint8_t *p) {
     return unsigned{p[0]} | (unsigned{p[1]} << 8);
@@ -153,21 +156,24 @@ public:
 
     const std::uint8_t *page(unsigned number) const {
         const auto modified = pending_.find(number);
-        return modified == pending_.end() ? image_.page(number) : modified->second.data();
+        return modified == pending_.end() ? image_.page(number) : modified->second.bytes.data();
     }
 
     std::uint8_t *edit(unsigned number) {
         auto [modified, inserted] = pending_.try_emplace(number);
-        if (inserted) std::copy_n(image_.page(number), page_stride, modified->second.begin());
-        return modified->second.data();
+        if (inserted) std::copy_n(image_.page(number), page_stride, modified->second.bytes.begin());
+        return modified->second.bytes.data();
     }
 
     void publish(Image &image) {
-        // Allocate every required private block before committing any page.
-        for (const auto &entry:pending_) image.edit_page(entry.first);
-        for (auto &[number, bytes] : pending_) {
-            iop::sio2::page_ecc(bytes.data(), bytes.data() + page_size);
-            std::ranges::copy(bytes, image.edit_page(number));
+        // The image lock keeps these pointers private through the commit.
+        // A failed allocation leaves every page and ECC proof untouched.
+        for (auto &[number,edit]:pending_) {
+            edit.destination=image.edit_page(number);
+            iop::sio2::page_ecc(edit.bytes.data(),edit.bytes.data()+page_size);
+        }
+        for (const auto &[number,edit]:pending_) {
+            std::ranges::copy(edit.bytes,edit.destination);
             image.page_ecc_verified(number,true);
         }
     }
@@ -277,7 +283,7 @@ private:
     unsigned fat_base(unsigned cluster) const { return fat_[cluster / fat_entries] * 2; }
     const Image &image_;
     std::vector<unsigned> fat_;
-    std::map<unsigned, Page> pending_;
+    std::map<unsigned, PendingPage> pending_;
     unsigned first_free_{};
 };
 

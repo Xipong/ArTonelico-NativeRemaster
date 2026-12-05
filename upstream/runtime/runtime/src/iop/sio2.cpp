@@ -800,8 +800,8 @@ void memory_card(std::size_t at, std::uint32_t out_size) {
         break;
     }
     case 0x82: {
-        ++c.erases;
         if (c.address<kCardBytes) c.data.erase_block(c.address/card::Image::block_bytes);
+        ++c.erases;
         ++c.revision;
         c.dirty = true;
         c.quiet = 0;
