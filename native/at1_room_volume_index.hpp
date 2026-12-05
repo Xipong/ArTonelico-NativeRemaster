@@ -23,8 +23,14 @@ class VolumeIndex {
         bool operator==(const BucketRange&) const = default;
     };
 
+    static constexpr double bucket_size = 2.0 * motion::kCellSize;
+    static constexpr double coordinate_limit = 65536.0;
+    // bucket_range admits only this bounded interval. Include the negative
+    // fractional bucket below truncation and keep zero as the middle slot.
+    static constexpr int bucket_origin = int(coordinate_limit / bucket_size) + 1;
+
     struct Axis {
-        std::unordered_map<int, RoomSlotMask> buckets;
+        std::array<RoomSlotMask, 2 * bucket_origin + 1> buckets{};
         std::array<BucketRange, RoomSlotMask::end> slot_ranges{};
         RoomSlotMask unbounded;
 
@@ -32,15 +38,12 @@ class VolumeIndex {
             const auto prior = slot_ranges[slot];
             if (prior == next) return;
             if (!prior.unbounded) {
-                for (int bucket = prior.first; bucket <= prior.last; ++bucket) {
-                    const auto entry = buckets.find(bucket);
-                    auto& slots = entry->second;
-                    slots.set(slot, false);
-                    if (slots.next(0) == RoomSlotMask::end) buckets.erase(entry);
-                }
+                for (int bucket = prior.first; bucket <= prior.last; ++bucket)
+                    buckets[bucket_origin + bucket].set(slot, false);
             }
             if (!next.unbounded) {
-                for (int bucket = next.first; bucket <= next.last; ++bucket) buckets[bucket].set(slot, true);
+                for (int bucket = next.first; bucket <= next.last; ++bucket)
+                    buckets[bucket_origin + bucket].set(slot, true);
             }
             unbounded.set(slot, next.unbounded);
             slot_ranges[slot] = next;
@@ -50,10 +53,9 @@ class VolumeIndex {
             if (range.unbounded) return active_room_objects.occupied();
             auto result = unbounded;
             for (int bucket = range.first; bucket <= range.last; ++bucket) {
-                const auto entry = buckets.find(bucket);
-                if (entry == buckets.end()) continue;
+                const auto& slots = buckets[bucket_origin + bucket];
                 for (unsigned word = 0; word < result.words.size(); ++word) {
-                    result.words[word] |= entry->second.words[word];
+                    result.words[word] |= slots.words[word];
                 }
             }
             return result;
@@ -61,8 +63,6 @@ class VolumeIndex {
     };
 
     static BucketRange bucket_range(double first, double last) {
-        constexpr double bucket_size = 2.0 * motion::kCellSize;
-        constexpr double coordinate_limit = 65536.0;
         if (!(first >= -coordinate_limit && last <= coordinate_limit)) return {.unbounded = true};
         const auto low = static_cast<int>(std::floor(first / bucket_size));
         const auto high = static_cast<int>(std::floor(last / bucket_size));
