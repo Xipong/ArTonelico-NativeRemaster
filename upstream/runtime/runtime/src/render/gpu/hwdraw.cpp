@@ -1848,7 +1848,10 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
         std::shared_ptr<DecodedTexture> texture;
         bool self_source{}, destination{};
     };
-    enum class Copy { source, color, depth, both };
+    struct Copy {
+        scene_snapshot_batch::Rect source;
+        bool operator==(const Copy &) const = default;
+    };
     struct Authored {
         std::shared_ptr<const ::at1::effect_author::Group> group;
         std::shared_ptr<const ::at1::vulkan_scene::EffectRenderer::Recording> resident;
@@ -2368,8 +2371,8 @@ bool retains_raster_draw(const LOp &op) {
         !op.sampled_color && (!op.src || (op.src==op.g && op.src_frozen));
 }
 
-void retain_source_copy(OwnedScene &scene) {
-    scene.actions.emplace_back(OwnedScene::Copy::source);
+void retain_source_copy(OwnedScene &scene,const LOp &op) {
+    scene.actions.emplace_back(OwnedScene::Copy{{op.rect[0],op.rect[1],op.rect[2],op.rect[3]}});
     scene.geometry_current=false;
     scene.has_source_copy=true;
 }
@@ -3813,7 +3816,7 @@ Gen *scene_native_source(const std::uint32_t *s, bool replacement,std::uint64_t 
 inline constexpr unsigned kSurfaceOnlySource=2097152u;
 bool scene_surface_only_source(const std::uint32_t *s,const std::uint32_t *r,
                                const Gen &source,bool mip_selection,
-                               const std::array<std::uint32_t,2> *cells) {
+                               const std::array<std::uint32_t,2> *cells,std::uint32_t *copy_rect) {
     // Convex FST sprite coordinates stay inside this resource at every
     // covered sample. Leave views that can wrap/LOD into another object with
     // their still-addressed author. No page footprint is needed for this proof.
@@ -3825,14 +3828,28 @@ bool scene_surface_only_source(const std::uint32_t *s,const std::uint32_t *r,
         const auto power=(s[15]>>(8*axis))&255u,mode=(s[7]>>(24+2*axis))&3u;
         if(power>11 || mode>1 || pixels[axis]<=0)return false;
         const auto limit=std::min(logical[axis],double(1u<<power));
+        const double a=f(r[15+axis])/16.,b=f(r[18+axis])/16.;
+        const auto margin=linear ? std::max(.5,2.*logical[axis]/pixels[axis]) : .5;
         if(cells) {
             if(double((*cells)[axis]>>16)>=limit)return false;
-            continue;
-        }
-        const auto margin=linear ? std::max(.5,2.*logical[axis]/pixels[axis]) : .5;
+        } else if(!std::isfinite(a) || !std::isfinite(b) ||
+                  std::min(a,b)<margin || std::max(a,b)>limit-margin)return false;
+    }
+    if(copy_rect) for(unsigned axis=0;axis<2;++axis) {
+        // The source view keeps absolute physical coordinates. Enclose both
+        // corrected UV edges and the neighbouring physical bilinear taps.
+        const auto extent=axis ? source.h : source.w;
+        const auto origin=.5*(extent-pixels[axis]);
+        const auto scale=pixels[axis]/logical[axis];
         const double a=f(r[15+axis])/16.,b=f(r[18+axis])/16.;
-        if(!std::isfinite(a) || !std::isfinite(b) ||
-           std::min(a,b)<margin || std::max(a,b)>limit-margin)return false;
+        const auto low=std::min(a,b)-1.,high=std::max(a,b)+1.;
+        const auto limit=std::min(logical[axis],double(1u<<((s[15]>>(8*axis))&255u)));
+        // A repeat at either edge can reference the other end of this axis.
+        if(low*scale<2. || (limit-high)*scale<2.)continue;
+        const auto first=std::clamp(int(std::floor(origin+low*scale))-2,0,extent-1);
+        const auto end=std::clamp(int(std::ceil(origin+high*scale))+2,first+1,extent);
+        copy_rect[axis]=first;
+        copy_rect[axis+2]=end-first;
     }
     return true;
 }
@@ -6274,7 +6291,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
         } else if (charted_source && !physical_bank_copy) {
             w[41]=4096u;
             if(surface_source && scene_surface_only_source(s,r,*native_source,mipmapped,
-                surface_cell_centers ? &surface_cells : nullptr))w[41]|=kSurfaceOnlySource;
+                surface_cell_centers ? &surface_cells : nullptr, feedback ? LV.ops[first_snapshot].rect : nullptr))w[41]|=kSurfaceOnlySource;
             w[44]=native_source->logical_w;
             w[45]=native_source->logical_h;
             w[46]=scene_x_projection(native_source->x_scale);
@@ -10208,7 +10225,8 @@ bool OwnedScene::prepare_source(At1VkEncoder encoder) const noexcept try {
             content.add(reinterpret_cast<std::uintptr_t>(draw->texture ? draw->texture->texture : nullptr));
             content.add(draw->self_source);content.add(draw->destination);
         } else if(const auto *copy=std::get_if<Copy>(&action)) {
-            topology.push_back(static_cast<std::uint32_t>(*copy));content.add(*copy);
+            const auto &r=copy->source;
+            topology.insert(topology.end(),{r.x,r.y,r.w,r.h});content.add(r);
         }
         if (&action==actions.data()+leading_actions &&
             (std::holds_alternative<Draw>(action) || std::holds_alternative<Copy>(action))) {
@@ -10245,7 +10263,7 @@ bool OwnedScene::prepare_source(At1VkEncoder encoder) const noexcept try {
         if (!draw) {
             const auto *copy=std::get_if<Copy>(&action);
             if (!copy)candidate->bounded_writers=false;
-            else if (*copy==Copy::source)source_copy=i;
+            else source_copy=i;
             continue;
         }
         if (draw->self_source && source_copy<actions.size()) {
@@ -10308,10 +10326,10 @@ bool OwnedScene::prepare_source(At1VkEncoder encoder) const noexcept try {
                     ++draws;
                     vertices=std::max(vertices,std::size_t(draw->run.first_vertex)+draw->run.vertices);
                     setups=std::max(setups,std::size_t(draw->setup_index)+1);
-                } else if(const auto *copy=std::get_if<Copy>(&actions[prefix])) {
+                } else if(std::holds_alternative<Copy>(actions[prefix])) {
                     // Unobserved copies have no output. A sampled source
                     // snapshot must still exist for its later consumer.
-                    if(*copy==Copy::source && std::ranges::binary_search(candidate->sampled_source_copies,prefix))break;
+                    if(std::ranges::binary_search(candidate->sampled_source_copies,prefix))break;
                 } else break;
             }
             std::uint64_t pixels=0;
@@ -10816,9 +10834,6 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         const At1VkExtent3D extent{box.w,box.h,1};
         at1VkEncoderCopyTextureToTexture(encoder,&a,&b,&extent);
     };
-    const auto copy=[&](At1VkTexture src,At1VkTexture dst,At1VkTextureAspect aspect=At1VkTextureAspect_All) {
-        copy_box(src,dst,{0,0,width,height},aspect);
-    };
     const auto bind_for=[&](const Draw &draw,bool destination,bool exact_depth) -> At1VkDescriptorSet {
         if (draw.self_source && !acquire_scratch()) return nullptr;
         const SceneBindingKey key{sb,LV.dummy_buf,view,
@@ -11053,7 +11068,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             }
         }
         const auto &action=actions[i];
-        if (const auto *c=std::get_if<Copy>(&action); c && *c==Copy::source &&
+        if (std::holds_alternative<Copy>(action) &&
             (source_copies.empty() || source_copies.front()!=i)) continue;
         if (!std::holds_alternative<World>(action) && !std::holds_alternative<Authored>(action) &&
             !world_pass.close()) return false;
@@ -11071,11 +11086,9 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         }
         if (const auto c=std::get_if<Copy>(&action)) {
             finish_pass();
-            if (*c==Copy::source) {
-                source_copies=source_copies.subspan(1);
-                if (!acquire_scratch()) return false;
-                copy(output.color(),scratch->source_snapshot);
-            }
+            source_copies=source_copies.subspan(1);
+            if (!acquire_scratch()) return false;
+            copy_box(output.color(),scratch->source_snapshot,c->source,At1VkTextureAspect_All);
             continue;
         }
         if (const auto a=std::get_if<Authored>(&action)) {
@@ -11651,7 +11664,7 @@ void scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                 // The retained draw takes its destination snapshot against
                 // the target it actually paints. Materializing the growing
                 // prefix here would replay it once per feedback primitive.
-                if (op.kind==LOp::SourceCopy) retain_source_copy(*op.g->motion->native);
+                if (op.kind==LOp::SourceCopy) retain_source_copy(*op.g->motion->native,op);
                 continue;
             }
         }
@@ -11750,7 +11763,7 @@ void scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
             LV.encoded_work=true;
 
             if (op.kind==LOp::SourceCopy && op.g->motion && op.g->motion->native) {
-                retain_source_copy(*op.g->motion->native);
+                retain_source_copy(*op.g->motion->native,op);
             }
             namespace batch = scene_snapshot_batch;
             const auto rect=[](const LOp &copy) {
