@@ -1815,11 +1815,12 @@ struct WorldInstance {
     std::shared_ptr<WorldMaterial> material;
     // The paint owns exact sampled color; the cached material owns only its chart.
     SceneColorRead sampled_surface;
-    std::shared_ptr<DecodedTexture> texture;
+    mutable std::shared_ptr<DecodedTexture> texture;
     mutable std::optional<pc_material::Proof> source_pc_proof;
     std::array<std::uint32_t,4> scissor{};
-    WorldDrawParameters state;
-    WorldParameters uniform;
+    mutable WorldDrawParameters state;
+    mutable WorldParameters uniform;
+    mutable bool pending_source_pose{};
     mutable WorldModelUniform program_state;
     mutable WorldParameters program_uniform;
     mutable std::shared_ptr<WorldPreparedNative> prepared_native;
@@ -6018,16 +6019,8 @@ void scene_world_draw(SceneWorldDraw draw) {
     // reused untextured/replacement pose must not retain its previous texels.
     instance->texture.reset();
     instance->source_pc_proof.reset();
-    instance->state=world_uniform(draw,*SC.gen,*mesh);
-    if (instance->state.floor_info[0]) {
-        instance->uniform={}; // clipped corners and their draw offsets are prepared together
-    } else {
-        if (!parameters.uniform || parameters.state!=instance->state) {
-            parameters.resource=object.resource;parameters.state=instance->state;
-            parameters.uniform=upload_world_parameters(parameters.state);
-        }
-        instance->uniform=parameters.uniform;
-    }
+    instance->pending_source_pose=true;
+    instance->uniform={};
     if(object.program) {
         instance->program_state=world_model_uniform(object);
         // A queued native UV dependency resolves before this node is encoded.
@@ -9708,11 +9701,57 @@ void include_world_writes(std::optional<scene_snapshot_batch::Rect> &area,const 
 // Panorama extension also depends on the output's widescreen mode.
 const WorldDrawParameters &sampled_world_uniform(std::optional<WorldDrawParameters> &evaluated,
         const WorldInstance &node,const SceneWorldDraw &sample,const Gen &target) {
+    // A source can be overwritten or retired without ever being sampled.
+    // Bind its reference pose to the first actual viewport. Later viewports
+    // and interpolated poses take the normal evaluation and comparison below.
+    if(node.pending_source_pose) {
+        node.state=world_uniform(node.source,target,*node.mesh);
+        node.pending_source_pose=false;
+        if(&sample==&node.source)return node.state;
+    }
     const std::array rect{float(target.logical_w),float(target.logical_h),float(target.h),target.x_scale};
     if(&sample!=&node.source || !node.held_local.value_or(false) || node.state.rect!=rect ||
        node.state.parameters[1]!=float(target.w) || sample.object.panorama_edge!=scene_source::PanoramaEdge::none)
         evaluated=world_uniform(sample,target,*node.mesh);
     return evaluated && !(*evaluated==node.state) ? *evaluated : node.state;
+}
+
+void resolve_world_texture(const WorldInstance &node) {
+    auto &material=*node.material;
+    if(node.texture || !material.native_image || material.replacement)return;
+    if (!material.texture) {
+        material.texture=native_texture_decoder.acquire(*material.native_image);
+        if (material.atlas_taps) {
+            const auto [left,top,right,bottom]=*material.atlas_taps;
+            material.atlas_alpha=material.texture->atlas_opacity.range(left,top,right,bottom);
+        }
+        if(material.qmap_chart) {
+            if(const auto support=material.texture->atlas_opacity.support(*material.qmap_chart)) {
+                const auto &geometry=*material.qmap_geometry;
+                material.qmap_support=qmap_alpha_support::local_bounds(geometry,
+                    qmap_alpha_support::source_uv(geometry),*support);
+            }
+        }
+    }
+    node.texture=material.texture;
+}
+
+const WorldParameters &world_source_parameters(const WorldInstance &node) {
+    if(node.uniform)return node.uniform;
+    const auto &object=node.source.object;
+    const auto at=LV.world_states.find({object.lifetime,object.instance});
+    if(at==LV.world_states.end() || at->second.resource!=object.resource) {
+        // A published picture can outlive its allocation and cache entry.
+        node.uniform=upload_world_parameters(node.state);
+    } else {
+        auto &cached=at->second;
+        if(!cached.uniform || cached.state!=node.state) {
+            cached.uniform=upload_world_parameters(node.state);
+            cached.state=node.state;
+        }
+        node.uniform=cached.uniform;
+    }
+    return node.uniform;
 }
 
 bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,SceneBindings &transient_bindings,
@@ -9721,6 +9760,7 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         At1VkTexture depth_view,bool exact_attachment_compare,const WorldModelUniform &sampled_program,
         VisualWorldUploads &uploads,At1VkTexture depth_snapshot=nullptr,
         std::optional<scene_snapshot_batch::Rect> *content_bounds=nullptr) {
+    resolve_world_texture(node);
     if (!depth_snapshot) depth_snapshot=target.depth_owner->snapshot;
     if (draw_trace::current) [[unlikely]] {
         ++draw_trace::current->source_objects;
@@ -9834,7 +9874,7 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         return true;
     }
     const NativeBufferSlice *floor_corners=nullptr;
-    auto uniform=node.uniform.slice;
+    auto uniform=!clipped && held ? world_source_parameters(node).slice : NativeBufferSlice{};
     auto draw_count=node.mesh->count;
     if (clipped) {
         auto &floor=world_floor_clip(*node.mesh,state);
@@ -9858,7 +9898,7 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         }
     }
     auto program_uniform=node.program_uniform.slice;
-    const bool dirty_state=!clipped && (!uniform.buffer || (&state!=&node.state && state!=node.state));
+    const bool dirty_state=!clipped && !held;
     const bool dirty_program=&program!=&node.program_state && program!=node.program_state;
     const bool dynamic_parameters=dirty_state || dirty_program;
     if(dynamic_parameters) {
@@ -12503,20 +12543,6 @@ void scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
             auto &node=*op.world;
             auto &material=*node.material;
             if(material.native_image && !material.replacement) {
-                if (!material.texture) {
-                    material.texture=native_texture_decoder.acquire(*material.native_image);
-                    if (material.atlas_taps) {
-                        const auto [left,top,right,bottom]=*material.atlas_taps;
-                        material.atlas_alpha=material.texture->atlas_opacity.range(left,top,right,bottom);
-                    }
-                    if(material.qmap_chart) {
-                        if(const auto support=material.texture->atlas_opacity.support(*material.qmap_chart)) {
-                            const auto &geometry=*material.qmap_geometry;
-                            material.qmap_support=qmap_alpha_support::local_bounds(geometry,
-                                qmap_alpha_support::source_uv(geometry),*support);
-                        }
-                    }
-                }
                 node.texture=material.texture;
             } else if (!material.replacement && source_needs_decode(material.setup.data(),false)) {
                 throw std::runtime_error("World material has no owned image");

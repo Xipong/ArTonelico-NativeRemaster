@@ -40,6 +40,7 @@ std::optional<PhysicalWorldOperand> physical_world_operand(
             return {};
     }
     if (!sample.object.geometry) return {};
+    resolve_world_texture(node);
     const auto &material=*node.material;
     const auto &texture=material.replacement ? material.replacement->texture : node.texture;
     if ((material.replacement || sample.native_image) && !texture) return {};
