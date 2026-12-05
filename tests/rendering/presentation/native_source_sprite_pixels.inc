@@ -13,9 +13,11 @@ void native_source_sprite_pixels() {
     };
     source::enabled.store(true);
     unsigned wrong_pixels=0;
-    for(unsigned transform=0;transform<5;++transform)for(unsigned format:{PSMCT32,PSMCT16,PSMCT16S,PSMT8}) {
+    for(unsigned transform=0;transform<7;++transform)for(unsigned format:{PSMCT32,PSMCT16,PSMCT16S,PSMT8}) {
         const bool indexed=format==PSMT8,packed16=format==PSMCT16 || format==PSMCT16S;
-        const bool atlas_edges=transform==4;
+        const bool atlas_edges=transform==4 || transform==6;
+        const bool blended=transform>=5;
+        constexpr unsigned clear=0x80123456u, alpha=93u;
         const auto texel=[&](unsigned version,unsigned x,unsigned y) {
             if(!atlas_edges)return pixel(version,x,y);
             return x>=3 && x<=6 ? 0x80c08840u+version*8u : 0x803000f0u;
@@ -28,7 +30,7 @@ void native_source_sprite_pixels() {
         const auto resources=owner.initialize(0xade000,1,
             {width,height,display::ColorFormat::rgb8,display::DepthFormat::unsigned16},
             {width,height,true,false});
-        gpu::publish_display(owner.turn(0,{true,0x80123456u,0},true));
+        gpu::publish_display(owner.turn(0,{true,clear,0},true));
         auto state=gpu::state(140u*32u,PSMCT24);
         state.prim=0x116u;state.texa=0x8000000080ull; // FST, textured DECAL, no blending
         auto &context=state.ctx[0];
@@ -43,8 +45,15 @@ void native_source_sprite_pixels() {
         context.tex0=(140u*32u)|(std::uint64_t(indexed?2u:1u)<<14)|
             (std::uint64_t(format)<<20)|(4ull<<26)|(4ull<<30)|(1ull<<34)|(1ull<<35)|
             (std::uint64_t(140u*32u)<<37)|(1ull<<61);
+        if(blended) {
+            state.prim|=1u<<6; // ABE
+            context.tex0&=~(3ull<<35); // MODULATE component and alpha
+            context.test=0x30000; // Z enabled, ALWAYS, masked writes
+            context.alpha=transform==5 ? 0x44u : 0x48u; // (Cs-Cd)*As+Cd or Cs*As+Cd
+        }
         context.clamp=0; // mirrored retail UVs include one repeat period
         if(atlas_edges)context.tex1=1u<<5; // linear magnification
+        if(transform==6)context.tex1|=1u<<6; // same filter for minification, no mip policy
         const auto publish=[&](std::uint64_t object,unsigned version,unsigned bank) {
             std::vector<std::uint8_t> bytes(texture_size*texture_size*(indexed?1u:packed16?2u:4u));
             for(unsigned y=0;y<texture_size;++y)for(unsigned x=0;x<texture_size;++x) {
@@ -72,6 +81,7 @@ void native_source_sprite_pixels() {
             const auto du=atlas_edges ? (mirror ? -4. : 4.) : (transform==1 ? -16. : 16.);
             auto vertices=gpu::make_sprite({double(1728+ordinal*32),1824,size,size,
                 u,transform==2?31.5:.5,du,transform==2?-16.:16.},0x80808080u);
+            if(blended)for(auto &vertex:vertices)vertex.a=alpha;
 
             source::TextureSource sample{context.tex0,{object,0,0},{}};
             if(indexed)sample.palette={{palette_id,1,bank},0,256,0,0,scene_source::PaletteSource::Order::index8};
@@ -92,6 +102,14 @@ void native_source_sprite_pixels() {
             const auto actual=gpu::capture_span({resources,resources->colors[0],ordinal*2,1}).rgb;
             need(actual.size()==768,
                 "capture source-owned sprite after image retirement");
+            if(blended && hw::g_native_color_state) {
+                hw::Look expected;
+                expected.native_compose=expected.ct24_sprite=expected.blend=true;
+                expected.mask=7;
+                if(transform==6) { expected.dst=hw::kOne;expected.premul=1; }
+                need(hw::g_gpu.pipelines.contains(hw::pipe_key(expected,false,false)),
+                     "native source draw selects the CT24 sprite shader");
+            }
             const auto version=ordinal==1 ? 2u : ordinal==3 && !atlas_edges ? 3u : 1u;
             for(unsigned y=0;y<16;++y)for(unsigned x=0;x<16;++x) {
                 // The stretched rectangle keeps its existing continuous
@@ -99,8 +117,18 @@ void native_source_sprite_pixels() {
                 // exact source cells, including either mirrored axis.
                 const auto tx=transform==1?15-x:transform==3?(x+1)/2:x;
                 const auto ty=transform==2?15-y:transform==3?(y+1)/2:y;
-                const auto expected=texel(version,atlas_edges ? 3 : tx,ty)&
+                const auto sampled=texel(version,atlas_edges ? 3 : tx,ty)&
                     (packed16?0xfff8f8f8u:0xffffffffu);
+                auto expected=sampled;
+                if(blended) {
+                    expected=0;
+                    for(unsigned lane=0;lane<3;++lane) {
+                        const int src=(sampled>>(lane*8))&255u, dst=(clear>>(lane*8))&255u;
+                        const int factor=transform==5 ? src-dst : src;
+                        const auto code=std::clamp(dst+((factor*int(alpha))>>7),0,255);
+                        expected|=unsigned(code)<<(lane*8);
+                    }
+                }
                 if(atlas_edges && ordinal==3 && x>=12) {
                     if(x==15)need(actual[(y*16+x)*3]!=std::uint8_t(expected),
                                   "unbounded sprite still blends the adjacent atlas color");
