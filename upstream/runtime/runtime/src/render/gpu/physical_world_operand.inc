@@ -16,7 +16,7 @@ struct PhysicalWorldOperand {
 };
 
 std::optional<PhysicalWorldOperand> physical_world_operand(
-        const OwnedScene::World &world,const Gen &target,std::int64_t time,const auto &room_outside,
+        OwnedScene::WorldPose &pose,const OwnedScene::World &world,const Gen &target,std::int64_t time,const auto &room_outside,
         const PhysicalWorldOperand *prior=nullptr) {
     if (time<0 || !world.object || !world.visible(time)) return {};
     const auto &node=world.resource_at(time);
@@ -25,7 +25,6 @@ std::optional<PhysicalWorldOperand> physical_world_operand(
 #ifdef _WIN32
     if (node.player_qa_source && at1_input_response::enabled()) return {};
 #endif
-    OwnedScene::WorldPose pose;
     const auto &sample=OwnedScene::sample_world(pose,world,node,time);
     // A culled member contributes no samples to any attachment. The recording
     // shares this exact sampled aperture with the remaining World actions.
@@ -44,7 +43,8 @@ std::optional<PhysicalWorldOperand> physical_world_operand(
     const auto &material=*node.material;
     const auto &texture=material.replacement ? material.replacement->texture : node.texture;
     if ((material.replacement || sample.native_image) && !texture) return {};
-    const auto parameters=world_uniform(sample,target,*node.mesh);
+    std::optional<WorldDrawParameters> evaluated;
+    const auto &parameters=sampled_world_uniform(evaluated,node,sample,target);
     const auto &camera=*pose.view;
     // A pose can change the compiled coverage/depth recipe even when it
     // keeps the same material. Snapshot the chosen recipe by value.

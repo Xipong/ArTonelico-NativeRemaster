@@ -100,13 +100,14 @@ struct PhysicalPrefixCache {
         };
         bool can_restore=same_start(resident) && submitted->load(std::memory_order_acquire);
         if (!can_restore)key->world.reserve(it-first_world);
+        OwnedScene::WorldPose pose;
         const bool comparable=same_start(previous);
         std::size_t restored=0;
         for (auto action=first_world;action!=it;++action) {
             const auto index=std::size_t(action-first_world);
             const auto &prior=can_restore ? resident : previous;
             const auto *value=prior && index<prior->world.size() ? &prior->world[index] : nullptr;
-            auto operand=physical_world_operand(std::get<OwnedScene::World>(*action),target,time,room_outside,value);
+            auto operand=physical_world_operand(pose,std::get<OwnedScene::World>(*action),target,time,room_outside,value);
             if (!operand)break;
             if(can_restore && resident->world[index]==*operand) {
                 if(++restored==resident->world.size()) {

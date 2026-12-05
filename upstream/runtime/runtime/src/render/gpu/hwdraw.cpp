@@ -10617,6 +10617,12 @@ struct SampledCamera {
 }
 
 const SceneWorldDraw &OwnedScene::sample_world(WorldPose &sample,const World &world,const WorldInstance &node,std::int64_t time) {
+    const auto &source=node.source.object;
+    if (world.object.get()==&node && !node.held_local.has_value() && source.program &&
+        !source.animation && !source.visual && !source.placement_visual && !source.visual_updates &&
+        !source.placement_updates && source.space!=scene_source::WorldSpace::particle &&
+        std::ranges::none_of(source.program->blend_animation,[](const auto &bone){return bool(bone.animation);}))
+        node.held_local=true;
     if(world.object.get()==&node && node.held_local.value_or(false)) {
         // The authored mesh-local state was checked against its only held
         // coefficient value. Camera leases can still advance independently.
@@ -10648,9 +10654,7 @@ const SceneWorldDraw &OwnedScene::sample_world(WorldPose &sample,const World &wo
         };
         // A skin, particle camera, live object channel or a retained segment
         // with two different times must keep using the full sampler.
-        const bool held_program=!a.program || (!a.visual && !a.placement_visual &&
-            std::ranges::none_of(a.program->blend_animation,[](const auto &bone){return bool(bone.animation);}));
-        node.held_local=!a.animation && held_program && a.space!=scene_source::WorldSpace::particle &&
+        node.held_local=!a.animation && !a.program && a.space!=scene_source::WorldSpace::particle &&
             !a.visual_updates && !a.placement_updates && held(a.visual) && held(a.placement_visual) &&
             equal_raster_bytes(LocalInputs(a),LocalInputs(b));
     }

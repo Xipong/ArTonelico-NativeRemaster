@@ -11,8 +11,9 @@ static void physical_world_operands() {
     node->texture=std::make_shared<DecodedTexture>();
     Gen target;
     target.w=64;target.h=48;target.logical_w=64;target.logical_h=48;
+    OwnedScene::WorldPose pose;
     const auto operand=[&](const OwnedScene::World &world,std::int64_t time) {
-        return physical_world_operand(world,target,time,[](const auto &,const auto &,const auto &){return false;});
+        return physical_world_operand(pose,world,target,time,[](const auto &,const auto &,const auto &){return false;});
     };
     const OwnedScene::World first(node);
     const auto original=operand(first,1);
@@ -34,12 +35,12 @@ static void physical_world_operands() {
     next->source.object.program=std::make_shared<scene_source::WorldModelState>();
     const auto first_program=operand(current,4);
     need(first_program && first_program->program,"a rigid model binds its actual shader constants");
-    const auto same=physical_world_operand(current,target,4,[](const auto &...){return false;},&*first_program);
+    const auto same=physical_world_operand(pose,current,target,4,[](const auto &...){return false;},&*first_program);
     need(same==first_program,"equal sampled model constants reuse their physical operand");
     auto model=std::make_shared<scene_source::WorldModelState>(*next->source.object.program);
     model->color[1]=0.5f;
     next->source.object.program=model;
-    const auto changed=physical_world_operand(current,target,4,[](const auto &...){return false;},&*first_program);
+    const auto changed=physical_world_operand(pose,current,target,4,[](const auto &...){return false;},&*first_program);
     need(changed && changed!=first_program,"a recolored model invalidates the previous prefix");
     model->uv=std::make_shared<scene_source::WorldUvValue>();
     need(!operand(current,4),"a live UV source must be sampled by the ordinary renderer");
