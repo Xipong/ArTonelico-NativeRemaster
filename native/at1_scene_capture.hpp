@@ -105,11 +105,18 @@ inline bool source_matches() noexcept {
 namespace actor_scene {
 inline constexpr unsigned context=0xd01850, max_parts=128;
 inline constexpr std::uint64_t actor_namespace=std::uint64_t{0x41435452}<<32;
-struct Parameters {
-    at1_actor_projection::SourcePart part{};
-    std::int32_t pose_x{},pose_y{};
+struct SpriteTransform {
     std::int16_t rotation{},pivot_x{},pivot_y{};
     std::uint32_t sx{},sy{},flags{};
+    bool operator==(const SpriteTransform &) const=default;
+};
+inline SpriteTransform read_sprite_transform(unsigned sprite) noexcept {
+    return {load<std::int16_t>(PS2_RAM+sprite+132),load<std::int16_t>(PS2_RAM+sprite+134),
+            load<std::int16_t>(PS2_RAM+sprite+136),ld32(sprite+140),ld32(sprite+144),ld32(sprite+148)};
+}
+struct Parameters : SpriteTransform {
+    at1_actor_projection::SourcePart part{};
+    std::int32_t pose_x{},pose_y{};
     bool sprites{};
     bool operator==(const Parameters &) const=default;
 };
@@ -130,6 +137,7 @@ struct Part {
     scene_source::WorldDraw draw;
     std::shared_ptr<const scene_source::WorldDraw> held;
     visual_state::ObjectOwner visual;
+    std::uint64_t observation{};
     std::shared_ptr<scene_source::VisualWorldChannel> updates;
 };
 struct WarmPose {
@@ -149,9 +157,28 @@ struct ActorState {
     std::shared_ptr<scene_source::VisualWorldChannel> placement_updates;
     std::vector<Part> parts;
     WarmPose warm;
+    std::optional<SpriteTransform> common_transform;
+    struct Observation {scene_source::VisualTime time;std::uint64_t revision{};};
+    Observation previous{},current{};
+
+    void observe(Part &part) const noexcept {
+        if(part.observation<previous.revision)part.visual.observe(previous.time);
+        if(part.observation<current.revision)part.visual.observe(current.time);
+        part.observation=current.revision;
+    }
+    void observe_all(scene_source::VisualTime time) noexcept {
+        if(current.revision && current.time==time)return;
+        if(current.revision && !visual_state::ordered(current.time,time)) {
+            for(auto &part:parts)if(part.draw.geometry)observe(part);
+            previous={};
+        } else previous=current;
+        // Only the latest two distinct observations can bound a later edit.
+        // Recording them once also covers parts omitted by a warm draw.
+        current={time,current.revision+1};
+    }
     void reset() noexcept {
         address=0;registration={};birth_time={};warm={};placement={};placement_updates.reset();
-        parts.clear();
+        parts.clear();common_transform.reset();previous={};current={};
     }
 };
 inline std::array<ActorState,kActors> actors{};
@@ -220,10 +247,7 @@ inline ActorPose read_pose(unsigned sprite,const at1_actor_projection::Pose &cel
     ActorPose pose;
     auto &local=pose.local;
     local.pose_x=cel.x;local.pose_y=cel.y;
-    local.rotation=load<std::int16_t>(PS2_RAM+sprite+132);
-    local.pivot_x=load<std::int16_t>(PS2_RAM+sprite+134);local.pivot_y=load<std::int16_t>(PS2_RAM+sprite+136);
-    local.sx=ld32(sprite+140);local.sy=ld32(sprite+144);
-    local.flags=ld32(sprite+148);local.sprites=true;
+    static_cast<SpriteTransform &>(local)=read_sprite_transform(sprite);local.sprites=true;
     auto &placement=pose.placement;
     placement.anchor=std::bit_cast<scene_source::Vector>(turn.anchor);
     placement.billboard=std::bit_cast<scene_source::Basis>(turn.axes);
@@ -252,6 +276,8 @@ inline Part *prepare_part(ActorState &actor,unsigned ordinal,const at1_actor_pro
     if(ordinal>=actor.parts.size())actor.parts.resize(ordinal+1);
     auto &node=actor.parts[ordinal];
     auto &draw=node.draw;
+    if(draw.geometry)actor.observe(node);
+    else node.observation=actor.current.revision;
     const scene_source::VisualTime time{scene_source::visual_epoch,
         scene_source::source_time_ns(ps2::now(),kEeClock)};
     if(!draw.geometry || node.parameters!=source) {
@@ -273,6 +299,8 @@ inline Part *prepare_part(ActorState &actor,unsigned ordinal,const at1_actor_pro
                                      visual_state::ObjectCurve::model),{}, {}});
         if(!node.updates)node.updates=std::make_shared<scene_source::VisualWorldChannel>();
         node.updates->publish(draw.visual);draw.visual_updates=node.updates;
+        if(actor.common_transform && *actor.common_transform!=static_cast<const SpriteTransform &>(source))
+            actor.common_transform.reset();
         node.parameters=source;
         node.held.reset();
     } else node.visual.observe(time);
@@ -305,16 +333,20 @@ inline void simulation_updated(const Cpu &c) {
 
     // The local affine parameters are also simulation-owned. Existing parts
     // keep their resources while rotation, pivot and scale continue to evolve.
-    const auto sprite=address+64;
+    if(actor->parts.empty())return;
+    const auto transform=read_sprite_transform(address+64);
+    if(actor->common_transform==transform) {
+        actor->observe_all(time);
+        return;
+    }
     for(unsigned ordinal=0;ordinal<actor->parts.size();++ordinal) {
         auto &node=actor->parts[ordinal];if(!node.draw.geometry)continue;
         auto local=node.parameters;
-        local.rotation=load<std::int16_t>(PS2_RAM+sprite+132);
-        local.pivot_x=load<std::int16_t>(PS2_RAM+sprite+134);local.pivot_y=load<std::int16_t>(PS2_RAM+sprite+136);
-        local.sx=ld32(sprite+140);local.sy=ld32(sprite+144);local.flags=ld32(sprite+148);
+        static_cast<SpriteTransform &>(local)=transform;
         if(!prepare_part(*actor,ordinal,local.part,local,node.draw.lifetime))
             throw std::runtime_error("Invalid actor simulation transform");
     }
+    actor->common_transform=transform;
 }
 inline auto image_at(const at1_actor_projection::SourcePart &part) noexcept {return (part.flags>>14)&31u;}
 
@@ -430,7 +462,7 @@ inline bool publish_warm_pose(Cpu &c) {
     } else {
         const scene_source::VisualTime time{scene_source::visual_epoch,
             scene_source::source_time_ns(ps2::now(),kEeClock)};
-        for(auto &node:actor->parts)if(node.draw.geometry)node.visual.observe(time);
+        actor->observe_all(time);
     }
     // If preemption could have fallen between parts, take the existing
     // serialized resource path so the machine services that exact boundary.
