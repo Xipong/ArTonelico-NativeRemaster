@@ -206,7 +206,9 @@ std::shared_ptr<OwnedScene> make_scene(unsigned w,unsigned h,unsigned terrain_x_
 
 // Read the scene planes and optional final drawable after the timed fence. Capture one
 // copy of every sampled phase; compare whole files across revisions.
-void capture(std::ostream &out,const scene_api::VisualTarget &target,SceneDepth &depth,At1VkTexture drawable) {
+using PixelBounds=std::array<std::uint32_t,4>;
+void capture(std::ostream &out,const scene_api::VisualTarget &target,SceneDepth &depth,At1VkTexture drawable,
+             const std::optional<PixelBounds> &bounds) {
     const auto w=target.layout().width,h=target.layout().height;
     const std::uint64_t bytes=std::uint64_t(w)*h*4;
     const auto display_bytes=drawable ? std::uint64_t(g_surface_width)*g_surface_height*4 : 0;
@@ -238,6 +240,16 @@ void capture(std::ostream &out,const scene_api::VisualTarget &target,SceneDepth 
     std::vector<char> pixels(bytes*3+display_bytes);
     need(read_replay_buffer(buffer,pixels.size(),pixels.data()),"read all mixed-scene planes");
     at1VkBufferRelease(buffer);
+    if (bounds) {
+        const auto [left,top,width,height]=*bounds;
+        need(left<=w && top<=h && width<=w-left && height<=h-top,"valid certified source bounds");
+        for (unsigned y=0;y<h;++y) for (unsigned x=0;x<w;++x) {
+            if (y>=top && y-top<height && x>=left && x-left<width) continue;
+            const auto *rgb=pixels.data()+(std::size_t(y)*w+x)*4;
+            need(!rgb[0] && !rgb[1] && !rgb[2],"all pixels outside certified bounds must be black");
+        }
+        std::printf("SOURCE_BOUNDS %u %u %u %u\n",left,top,width,height);
+    }
     out.write(pixels.data(),pixels.size());
 }
 
@@ -307,10 +319,20 @@ int bench(unsigned w,unsigned h,unsigned warmup,unsigned samples,const char *pat
         auto &depth=*LV.replay_scratch.planes->depth_owner;
         const bool needed_depth_export=depth.integer_pending();
         depth.ensure_integer(encoder,w,h,slot->target->views().depth);
+        std::optional<PixelBounds> bounds;
         if (drawable) {
             post::write_picture_uniform(words);
             auto content=current->content_key();
-            encode_picture(encoder,drawable.get(),picture,words,slot->group,content);
+            // Build this same fixture against revisions before and after the
+            // recorded scene could certify its untouched black background.
+            [&](const auto &output) {
+                if constexpr(requires { output.black_content_bounds(*slot,false,w,h); }) {
+                    auto certified=output.black_content_bounds(*slot,false,w,h);
+                    encode_picture(encoder,drawable.get(),picture,words,slot->group,content,certified);
+                    bounds=certified;
+                } else
+                    encode_picture(encoder,drawable.get(),picture,words,slot->group,content);
+            }(display);
         }
         completed=finish(encoder);
         display.submitted(*slot,{1,completed},false);
@@ -322,7 +344,7 @@ int bench(unsigned w,unsigned h,unsigned warmup,unsigned samples,const char *pat
             std::printf("FULL %u %.6f\n",phase,total);
         if(frame>=warmup && frame<warmup+samples)
             std::printf("SAMPLE %u %.6f exports=%u folds=%u color_copies=%u\n",phase,elapsed,counts.depth,counts.field,counts.world_color_copies);
-        if(frame>=warmup+samples)capture(oracle,*slot->target,depth,drawable.get());
+        if(frame>=warmup+samples)capture(oracle,*slot->target,depth,drawable.get(),bounds);
         if(!frame)std::printf("SCENE %ux%u field_layers=%u worlds=%u waves=%zu final_depth_pending=%d\n",
             w,h,layers,objects,scene->geometry->fields.size(),needed_depth_export);
     }

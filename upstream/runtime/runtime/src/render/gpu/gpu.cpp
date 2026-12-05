@@ -1451,9 +1451,30 @@ bool window_fits_drawable(at1::ui_coordinates::DisplayMetrics display) {
         display.drawable_width==int(g_surface_width) && display.drawable_height==int(g_surface_height);
 }
 
+// The pass already clears the drawable to opaque black. Pixel centres in
+// these area/point modes observe only the corresponding source footprint.
+std::optional<std::array<unsigned,4>> nonblack_scissor(const std::uint32_t (&words)[8],
+        const std::array<unsigned,4> &box,at1::window_ui::FittedViewport viewport) {
+    const unsigned sw=words[0],sh=words[1],dw=words[5],dh=words[6];
+    if (!(words[7]&0x80000000u) || !sw || !sh || !dw || !dh || dw>sw || dh>sh ||
+        sw>8ull*dw || sh>8ull*dh || dw>65535 || dh>65535) return {};
+    if (box[0]>sw || box[1]>sh || box[2]>sw-box[0] || box[3]>sh-box[1]) return {};
+    if (!box[2] || !box[3]) return std::array<unsigned,4>{};
+    const auto interval=[](unsigned start,unsigned extent,unsigned src,unsigned dst) {
+        const auto lo=std::uint64_t(start)*dst/src;
+        const auto hi=(std::uint64_t(start+extent)*dst+src-1)/src;
+        // Include an output pixel on either edge for raster UV rounding.
+        return std::pair{unsigned(lo ? lo-1 : 0),unsigned(std::min<std::uint64_t>(dst,hi+1))};
+    };
+    const auto [x0,x1]=interval(box[0],box[2],sw,dw);
+    const auto [y0,y1]=interval(box[1],box[3],sh,dh);
+    if (x1-x0==dw && y1-y0==dh) return {};
+    return std::array<unsigned,4>{unsigned(viewport.x)+x0,unsigned(viewport.y)+y0,x1-x0,y1-y0};
+}
+
 WindowReceipts encode_picture(At1VkEncoder enc,At1VkTexture present_texture,const RetainedPicture &picture,
                               const std::uint32_t (&words)[8],At1VkDescriptorSet retained_group,
-                              std::uint64_t &content_key) {
+                              std::uint64_t &content_key,std::optional<std::array<unsigned,4>> black_bounds={}) {
     wt::Scope s(wt::kRenderPass);
     At1VkRenderPassColorAttachment color = AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT;
     color.view = present_texture;
@@ -1478,7 +1499,14 @@ WindowReceipts encode_picture(At1VkEncoder enc,At1VkTexture present_texture,cons
     at1VkRenderPassSetPipeline(rp,pipeline);
     at1VkRenderPassSetDescriptorSet(rp, 0, retained_group ? retained_group :
         g_scene_texture.group, 0, nullptr);
-    at1VkRenderPassDraw(rp, 3, 1, 0, 0);
+    const auto crop=black_bounds ? nonblack_scissor(words,*black_bounds,rect) : std::nullopt;
+    if (!crop) {
+        at1VkRenderPassDraw(rp,3,1,0,0);
+    } else if ((*crop)[2] && (*crop)[3]) {
+        at1VkRenderPassSetScissorRect(rp,(*crop)[0],(*crop)[1],(*crop)[2],(*crop)[3]);
+        at1VkRenderPassDraw(rp,3,1,0,0);
+        at1VkRenderPassSetScissorRect(rp,0,0,g_surface_width,g_surface_height);
+    }
     std::uint64_t window_content{};
     const auto receipts=encode_window_ui(rp,picture.window,rect,&window_content);
     at1::VisualContent content;
@@ -3919,7 +3947,8 @@ PictureAdmission present_visual(bool exact_time) {
     retained_blit_words(g_picture,words);
     post::write_picture_uniform(words);
     auto content=reused ? reused->sample.content : scene ? scene->content_key() : 0;
-    g_encoded_window_receipts=encode_picture(image_encoder.get(),drawable.texture,g_picture,words,group,content);
+    const auto bounds=slot ? visual::output->black_content_bounds(*slot,bool(reused),words[0],words[1]) : std::nullopt;
+    g_encoded_window_receipts=encode_picture(image_encoder.get(),drawable.texture,g_picture,words,group,content,bounds);
     const auto pending=g_pending_present_source.exchange(0);
     const auto frame=std::uint64_t(native_pointer_source_frame(pending));
     desktop_input::VisualCamera camera;

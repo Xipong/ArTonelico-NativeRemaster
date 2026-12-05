@@ -47,6 +47,14 @@ public:
         return {};
     }
 
+    std::optional<std::array<std::uint32_t,4>> black_content_bounds(const Slot &slot,bool reused,
+            std::uint32_t width,std::uint32_t height) const noexcept {
+        const auto &owner=reused ? recording_ : scene_;
+        if (!owner || !slot.target || slot.target->layout().width!=width || slot.target->layout().height!=height)
+            return {};
+        return owner->black_content_bounds(*slot.target);
+    }
+
     void submitted(Slot &slot,Fence fence,bool reused) {
         slot.submitted=fence;
         if (reused) return; // same queue: the read extends the slot's last consumer
