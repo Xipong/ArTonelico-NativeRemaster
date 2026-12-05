@@ -1496,7 +1496,7 @@ std::uint64_t blit_tag(const VisualSceneOutput::Slot *slot,const std::uint32_t (
         current.physical=true;
     }
     if (const auto tag=find(current))return tag;
-    Paint paint{current,issued_paints+1};
+    Paint paint{.identity=current,.tag=issued_paints+1,.hud_rows=std::nullopt};
     if (slot && slot->changed_pixels && !window.count && slot->base_paint_serial && slot->target &&
         slot->target->layout().width==words[0] && slot->target->layout().height==words[1]) {
         auto base=current;
@@ -1566,6 +1566,16 @@ std::optional<PaintRect> hud_damage(std::uint64_t current,std::uint64_t acquired
     const auto end=std::max((*now.hud_rows)[1],(*old.hud_rows)[1]);
     if (top>=end || end-top>=unsigned(rect.height))return {};
     return PaintRect{unsigned(rect.x),top,unsigned(rect.width),end-top};
+}
+// The centered aperture is the only region ever painted by a fitted HUD
+// and its background. A modal layer or an overlay can also paint the bars.
+bool retained_black_bars(std::uint64_t current,std::uint64_t acquired) {
+    if (!current || !acquired)return false;
+    const auto &now=recent_paints[(current-1)%recent_paints.size()];
+    const auto &old=recent_paints[(acquired-1)%recent_paints.size()];
+    return now.tag==current && old.tag==acquired && now.hud_rows && old.hud_rows &&
+        now.identity.width==old.identity.width && now.identity.height==old.identity.height &&
+        now.identity.words[5]==old.identity.words[5] && now.identity.words[6]==old.identity.words[6];
 }
 using Fence=::at1::vulkan_scene::VisualFence;
 Fence completed() { return {g_live_submissions.epoch,g_live_submissions.completed}; }
@@ -1648,8 +1658,8 @@ WindowReceipts encode_picture(At1VkEncoder enc,At1VkTexture present_texture,cons
         // Screen rectangle. Both the unclipped image and the sampling chart
         // must match; source bounds alone say nothing about an acquired image.
         std::optional<std::array<unsigned,4>> damage;
-        if (tag) {
-            const auto prior=at1VkTextureSetPresentationContent(present_texture,tag);
+        const auto prior=tag ? at1VkTextureSetPresentationContent(present_texture,tag) : 0;
+        if (prior) {
             if (slot && slot->changed_pixels && !window.count)
                 if (const auto box=visual::damage_since(tag,prior))damage=nonblack_scissor(words,*box,rect);
             if (!damage) {
@@ -1659,15 +1669,20 @@ WindowReceipts encode_picture(At1VkEncoder enc,At1VkTexture present_texture,cons
         }
         if (damage && (!(*damage)[2] || !(*damage)[3]))damage.reset();
         const auto crop=damage ? damage : black_bounds ? nonblack_scissor(words,*black_bounds,rect) : std::nullopt;
-        const bool covers_drawable=!crop && rect.width==int(g_surface_width) && rect.height==int(g_surface_height);
+        const bool full_aperture=rect.width==int(g_surface_width) && rect.height==int(g_surface_height);
+        const bool keep_bars=!damage && !full_aperture && visual::retained_black_bars(tag,prior);
         color.view=present_texture;
         // The opaque full-screen triangle defines every color and alpha lane.
-        color.loadOp=damage ? At1VkLoadOp_Load : covers_drawable ? At1VkLoadOp_Undefined : At1VkLoadOp_Clear;
+        color.loadOp=damage ? At1VkLoadOp_Load : !crop && (full_aperture || keep_bars) ? At1VkLoadOp_Undefined : At1VkLoadOp_Clear;
         color.storeOp=At1VkStoreOp_Store;
         color.clearValue={0.0,0.0,0.0,1.0};
         auto rd=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;
         rd.colorAttachmentCount=1;rd.colorAttachments=&color;
         if (damage)std::ranges::copy(*damage,rd.renderArea);
+        else if (keep_bars) {
+            const visual::PaintRect aperture{unsigned(rect.x),unsigned(rect.y),unsigned(rect.width),unsigned(rect.height)};
+            std::ranges::copy(aperture,rd.renderArea);
+        }
         rp=at1VkEncoderBeginRenderPass(enc,&rd);
         at1VkRenderPassSetViewport(rp, static_cast<float>(rect.x), static_cast<float>(rect.y),
                                         static_cast<float>(rect.width), static_cast<float>(rect.height), 0.0f, 1.0f);
