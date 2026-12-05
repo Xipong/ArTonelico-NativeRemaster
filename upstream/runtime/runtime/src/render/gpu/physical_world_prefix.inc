@@ -99,9 +99,11 @@ struct PhysicalPrefixCache {
             return old && key->base==old->base && key->screen==old->screen;
         };
         bool can_restore=same_start(resident) && submitted->load(std::memory_order_acquire);
-        if (!can_restore)key->world.reserve(it-first_world);
-        OwnedScene::WorldPose pose;
+        const auto full_size=std::size_t(it-first_world);
         const bool comparable=same_start(previous);
+        const auto opening_size=comparable ? minimum_worlds : full_size;
+        if (!can_restore)key->world.reserve(opening_size);
+        OwnedScene::WorldPose pose;
         std::size_t restored=0;
         for (auto action=first_world;action!=it;++action) {
             const auto index=std::size_t(action-first_world);
@@ -117,18 +119,20 @@ struct PhysicalPrefixCache {
                 continue;
             }
             if(can_restore) {
-                key->world.reserve(it-first_world);
+                key->world.reserve(index<minimum_worlds ? opening_size : full_size);
                 key->world.assign(resident->world.begin(),resident->world.begin()+index);
                 can_restore=false;
             }
             key->world.push_back(std::move(*operand));
             // When the opening itself moves, no suffix could form a useful
             // prefix. Recheck only the minimum opening on the next frame.
-            if (key->world.size()==minimum_worlds && comparable &&
-                !std::ranges::equal(key->world,std::span(previous->world).first(minimum_worlds))) {
-                previous=std::move(key);
-                previous_probe=true;
-                return {};
+            if (key->world.size()==minimum_worlds && comparable) {
+                if (!std::ranges::equal(key->world,std::span(previous->world).first(minimum_worlds))) {
+                    previous=std::move(key);
+                    previous_probe=true;
+                    return {};
+                }
+                key->world.reserve(full_size);
             }
         }
         if(can_restore) {
