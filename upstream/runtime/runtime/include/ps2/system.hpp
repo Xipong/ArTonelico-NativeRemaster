@@ -88,7 +88,6 @@ void save_context(const Cpu &c, ThreadContext &t);
 void load_context(Cpu &c, const ThreadContext &t);
 
 std::uint64_t now();
-bool frame_capture_requested(std::uint64_t frame);
 std::uint64_t rtc_seconds();  // the clock the game reads, in seconds since 1970 (UTC), see Options::rtc_epoch
 std::uint64_t hblank_cycles();
 void set_budget(Cpu &c, std::int64_t cycles);
@@ -132,7 +131,6 @@ void resize_window(std::uint32_t width, std::uint32_t height);
 // nullptr on success; a rejected request leaves the previous GPU state active.
 const char *configure_window_video(std::uint32_t width, std::uint32_t height,
                                    int render_percent, int present_mode, int frame_latency);
-bool present_frame();
 void init_graphics();
 void start_render_thread();
 // Publish earlier messages from the EE producer into the render queue.
@@ -142,8 +140,7 @@ void report_render_statistics();
 void post_present();
 std::uint32_t picture_frame();  // the emulation frame of the picture render_pending is presenting now
 enum class Rendered { idle, presented, busy, waiting };
-Rendered render_pending(bool surface, const std::function<void(const std::uint32_t *rgba, std::uint32_t width, std::uint32_t height)> &copy,
-                        const std::function<void()> &before_present, double budget_ms);
+Rendered render_pending(bool surface, const std::function<void()> &before_present, double budget_ms);
 void wait_render_work(int timeout_ms);
 std::uint32_t render_wake_ticket();
 void wait_render_work(int timeout_ms, std::uint32_t observed_wake);

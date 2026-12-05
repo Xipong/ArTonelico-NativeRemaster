@@ -80,7 +80,6 @@ bool attach_window(int kind, void *display, std::uint64_t window, void *surface,
 void resize_window(std::uint32_t width, std::uint32_t height);
 const char *configure_window_video(std::uint32_t width, std::uint32_t height,
                                    int render_percent, int present_mode, int frame_latency);
-bool present();
 bool present(const DisplayPicture &picture);
 void start_thread();
 void flush_and_wait();

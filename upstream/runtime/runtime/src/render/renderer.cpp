@@ -1438,23 +1438,9 @@ DisplayPicture display_picture() {
     return {turn.present_color().value,size.width,size.height};
 }
 
-// The no-queue path owns the same source-frame lifecycle as kPresent.
-static void stamp_direct_present();
 static scene_source::Frame g_source_frame;
 static bool g_present_movie = false;
 static ::at1::camera::AspectRatio g_next_scene_aspect = ::at1::camera::classic_aspect;
-bool present() {
-    stamp_direct_present();
-    draw_trace::begin_source(g_source_frame.token);
-    const auto frame=draw_trace::source_frame;
-    const draw_trace::Current trace(frame);
-    const auto ok=present(display_picture());
-    draw_trace::seal_source(g_source_frame.token);
-    last_draw_seal=g_source_frame.token;
-    draw_trace::begin_source(last_draw_seal+1);
-    return ok;
-}
-
 bool present(const DisplayPicture &picture) {
     if (!gpu::has_surface() || !picture) {
         if (gpu::has_surface()) gpu::advance_blank_source(g_next_scene_aspect);
@@ -1602,21 +1588,6 @@ static std::uint32_t submit_source_aspect(std::uint64_t frame) {
         g_options.widescreen, wide.enabled(), queued_aspect);
     native_pointer_submitted(frame,pointer_viewport_matches,1);
     return queued_aspect;
-}
-
-static void stamp_direct_present() {
-    const auto frame = frame_count();
-    const auto aspect = submit_source_aspect(frame);
-    g_source_frame = {static_cast<std::uint32_t>(frame),g_source_aspect.generation,
-        scene_source::source_time_ns(ps2::now(),kEeClock),
-        std::chrono::duration_cast<std::chrono::nanoseconds>(host_presentation::Clock::now().time_since_epoch()).count(),
-        1'000'000'000/(g_options.pal ? 50 : 60)};
-    session_timing::session.ready(g_source_frame.token, g_source_frame.epoch);
-    session_timing::session.published(g_source_frame.token, g_source_frame.epoch);
-    session_timing::session.received(g_source_frame.token, g_source_frame.epoch);
-    g_present_aspect = aspect == 1 ? 0 : aspect == 2 ? 1 : -1;
-    g_present_movie = at1_widescreen::session().take_movie_packet();
-    g_next_scene_aspect = ::at1::camera::latch_aspect();
 }
 
 void post_present() {

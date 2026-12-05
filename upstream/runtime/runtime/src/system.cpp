@@ -99,7 +99,7 @@ void native_pointer_presented(std::uint64_t source, bool success, bool source_vi
         success, source_viewport_matches, native_pointer_source_timeline(source), std::move(geometry));
 }
 
-bool frame_capture_requested(std::uint64_t frame) {
+static bool frame_capture_requested(std::uint64_t frame) {
     if (g_options.frame_every && frame % g_options.frame_every == 0) return true;
     return std::binary_search(g_options.frame_capture_frames.begin(), g_options.frame_capture_frames.end(), frame);
 }
@@ -191,12 +191,14 @@ void refill(Cpu &c, std::uint64_t next) {
 
 std::uint64_t frame_cycles() { return kEeClock / (g_options.pal ? 50u : 60u); }
 
-void dump_frame() {
+void dump_frame(const renderer::DisplayPicture &picture, std::uint32_t source_frame) {
+    if (g_options.frames_dir.empty() || !frame_capture_requested(source_frame)) return;
+    const tail_trace::Scope capture("render-seal-copy",source_frame);
     std::vector<std::uint32_t> rgba;
     std::uint32_t w = 0, h = 0;
-    if (!renderer::display(rgba, w, h)) return;
+    if (!renderer::display(picture, rgba, w, h)) return;
     char name[32];
-    std::snprintf(name, sizeof name, "/frame_%05llu.ppm", static_cast<unsigned long long>(g_frames));
+    std::snprintf(name, sizeof name, "/frame_%05u.ppm", source_frame);
     std::FILE *f = os::open(g_options.frames_dir + name, "wb");
     if (!f) return;
     std::fprintf(f, "P6\n%u %u\n255\n", w, h);
@@ -474,7 +476,6 @@ void vblank() {
     if (g_options.on_vblank) g_options.on_vblank();
     iop::sio2::flush_cards();
     if (g_options.trace_iop_modules && g_frames % 25 == 0) std::fprintf(stderr, "[frame] %llu prims %llu\n", static_cast<unsigned long long>(g_frames), static_cast<unsigned long long>(renderer::primitives_drawn()));
-    if (!g_options.frames_dir.empty() && frame_capture_requested(g_frames)) dump_frame();
     hw::vblank_start();
     iop::vblank(true);
     schedule(hw::kEventVblankEnd + 100, now() + hblank_cycles() * 22u, [] { iop::vblank(false); });
@@ -1131,7 +1132,6 @@ const char *configure_window_video(std::uint32_t width, std::uint32_t height,
                                    int render_percent, int present_mode, int frame_latency) {
     return renderer::configure_window_video(width, height, render_percent, present_mode, frame_latency);
 }
-bool present_frame() { return renderer::present(); }
 void init_graphics() { renderer::init(); }
 void start_render_thread() { renderer::start_thread(); }
 void publish_render_work() { renderer::queue::render().flush(); }
@@ -1139,9 +1139,7 @@ void report_render_statistics() { renderer::stats(); }
 void post_present() { renderer::post_present(); }
 std::uint32_t picture_frame() { return renderer::present_frame(); }
 
-Rendered render_pending(bool surface, const std::function<void(const std::uint32_t *, std::uint32_t, std::uint32_t)> &copy,
-                        const std::function<void()> &before_present, double budget_ms) {
-    static std::vector<std::uint32_t> frame;
+Rendered render_pending(bool surface, const std::function<void()> &before_present, double budget_ms) {
     static thread_local bool tuned = false;
     if (!tuned) {
         tuned = true;
@@ -1163,12 +1161,8 @@ Rendered render_pending(bool surface, const std::function<void(const std::uint32
         if (surface) {
             const tail_trace::Scope present("render-seal-present",source);
             renderer::present(picture);
-            if (!copy) return;
         }
-        const tail_trace::Scope finish("render-seal-copy",copy ? source : 0);
-        std::uint32_t width = 0, height = 0;
-        const bool copied = copy && renderer::display(picture, frame, width, height);
-        if (copied) copy(frame.data(), width, height);
+        dump_frame(picture, renderer::present_frame());
         // Headless rendering/readback is not a displayed image. Its marker
         // still retires the source submission even when no copy was requested.
         if (!surface) {
