@@ -157,16 +157,21 @@ static void retained_sprite_damage_pixels() {
             need(hw::g_gpu.pipelines.contains(hw::pipe_key(over,false,false,true)),
                  "retained sprite stack selects the ordered attachment pipeline");
         }
-        const auto buffer=gpu::make_buffer(width*height*4,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
-        auto src=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;src.texture=target->color();
-        auto dst=AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT;dst.buffer=buffer;dst.layout={0,width*4,height};
-        const At1VkExtent3D extent{width,height,1};
-        at1VkEncoderCopyTextureToBuffer(enc,&src,&dst,&extent);
+        const auto buffer=gpu::make_buffer(3*width*height*4,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
+        const std::array images{target->color(),LV.replay_scratch.planes->depth_owner->integer,target->depth()};
+        for (unsigned i=0;i<images.size();++i) {
+            auto src=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;src.texture=images[i];
+            if (i==2) src.aspect=At1VkTextureAspect_DepthOnly;
+            auto dst=AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT;
+            dst.buffer=buffer;dst.layout={i*width*height*4,width*4,height};
+            const At1VkExtent3D extent{width,height,1};
+            at1VkEncoderCopyTextureToBuffer(enc,&src,&dst,&extent);
+        }
         const auto commands=at1VkEncoderFinish(enc);
         need(commands && at1VkSubmit(g_device,1,&commands),"submit sprite stack and readback");
         scene.recording_submitted(*target);
         at1VkCommandBufferRelease(commands);at1VkEncoderRelease(enc);hw::scene_submitted();
-        std::array<unsigned,width*height> pixels;
+        std::array<unsigned,3*width*height> pixels;
         need(read_replay_buffer(buffer,sizeof pixels,pixels.data()),"read all sprite stack pixels");
         at1VkBufferRelease(buffer);
         return pixels;
@@ -254,6 +259,34 @@ static void retained_sprite_damage_pixels() {
 
     need(changed[8*width+8]!=original[8*width+8] && changed[9*width+19]!=original[9*width+19],
         "sprite removed and repainted through the unchanged fractional overlay");
+    // Moving a depth-writing sprite changes the color a later read sees and
+    // whether its Z test passes. Neighboring pixels must retain all three planes.
+    const auto feedback=[&](int x) {
+        auto scene=make_scene(x,{},{},true);
+        unsigned ordinal=0;
+        for (auto &action:scene->actions) {
+            auto &draw=std::get<OwnedScene::Draw>(action);
+            auto &run=draw.run;
+            auto setup=scene->setup_for(draw);
+            setup[7]=0x44200;setup[48]=++ordinal==2 ? 91 : 43;setup[51]=0;
+            draw.destination=true;
+            run.look.ct24_depth_sprite=run.look.direct_color=false;
+            run.look.native_compose=run.look.zwrite=run.look.sloped_depth=true;
+            run.look.ztest=1;
+            draw.setup_index=static_cast<unsigned>(scene->held_setups.size());
+            scene->held_setups.push_back(setup);
+            for(auto &v:std::span(scene->held_vertices).subspan(run.first_vertex,run.vertices)) v.si=draw.setup_index;
+        }
+        return scene;
+    };
+    auto before=feedback(8),after=feedback(15);
+    paint(*before,nullptr,false);
+    const auto partial=paint(*after,before.get(),false);
+    need(sprite_clear_area==std::array<unsigned,4>{7,7,17,10} &&
+        partial[width*height+9*width+17]==91 && partial[width*height+9*width+9]==43 &&
+        partial[2*width*height+9*width+17]==std::bit_cast<unsigned>(91.f/16777216.f),
+        "local framebuffer feedback moves raw and floating Z within the changed footprint");
+    need(partial==paint(*after,nullptr,false),"partial feedback matches full RGBA, integer and floating Z");
     // Change only the opacity certificate, keeping all GPU texels identical.
     // Both smaller middle sprites are fully hidden beneath the fractionally
     // positioned foreground. Removing it must expose their original colors.

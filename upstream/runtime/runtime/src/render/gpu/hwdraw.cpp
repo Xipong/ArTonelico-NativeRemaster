@@ -1953,7 +1953,7 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
         std::optional<std::array<std::uint8_t,3>> opening_rgb;
         struct SpriteSpan { std::size_t first,end;scene_snapshot_batch::Rect area; };
         std::vector<SpriteSpan> local_sprite_spans;
-        bool bounded_writers{true},local_sprites{},raster_only{};
+        bool bounded_writers{true},pixel_local_screen{},raster_only{};
         std::vector<scene_snapshot_batch::Rect> bounds;
         std::vector<HeldFieldWave> fields;
         std::size_t field_prefix{},prefix_waves{},prefix_draws{};
@@ -2353,7 +2353,7 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
         const ::at1::vulkan_scene::VisualTarget &output) const override {
         return record(time,encoder,output,nullptr);
     }
-    mutable std::uint64_t zero_depth_revision{};
+    mutable std::uint64_t screen_depth_revision{};
     mutable scene_snapshot_batch::Rect recorded_damage{};
     std::optional<std::array<std::uint32_t,4>> changed_bounds(const ::at1::vulkan_scene::VisualTarget &target) const noexcept override {
         if (!recorded_damage.area() || !reusable_recording(target))return {};
@@ -2363,7 +2363,7 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
             const ::at1::vulkan_scene::VisualTarget &output) const override {
         return record(time,encoder,output,nullptr,{},dynamic_cast<const OwnedScene *>(&prior));
     }
-    scene_snapshot_batch::Rect sprite_damage(const OwnedScene &prior) const;
+    scene_snapshot_batch::Rect screen_damage(const OwnedScene &prior) const;
     bool record(std::int64_t,At1VkEncoder,const ::at1::vulkan_scene::VisualTarget &,Gen *physical,
         std::optional<std::size_t> applied={},const OwnedScene *prior=nullptr) const;
 
@@ -10875,7 +10875,14 @@ bool OwnedScene::prepare_source(At1VkEncoder encoder) const noexcept try {
                 [](const Vtx &v){return std::bit_cast<std::uint32_t>(v.z)==0;});
         });
         candidate->zero_depth_sprite_end=std::size_t(first_other-actions.begin());
-        candidate->local_sprites=candidate->bounded_writers && candidate->fields.empty() && first_other==actions.end();
+        // Screen feedback reads the fragment's own destination pixel. Both
+        // depth planes and color can be reconstructed in a subrectangle
+        // when no writer reads another destination location or runs a gather.
+        candidate->pixel_local_screen=candidate->bounded_writers && candidate->fields.empty() &&
+            candidate->bounds.size()==actions.size() && std::ranges::all_of(actions,[&](const Action &action) {
+                const auto &draw=std::get<Draw>(action);
+                return !draw.self_source && !draw.run.look.reads_fork_alpha && setup_for(draw)[3]==PSMCT24;
+            });
         // A mixed scene can have a complete HUD sprite stack after World.
         // Opaque and cutout sprites in the span use the same input-attachment
         // program as its fractional readers and preserve their ordering.
@@ -11272,7 +11279,7 @@ void OwnedScene::recording_submitted(const ::at1::vulkan_scene::VisualTarget &ta
 // All these draws read immutable texels and at most the destination at their
 // own pixel. Replaying the full ordered stack inside the union of changed
 // footprints therefore reconstructs its color without touching any other pixel.
-scene_snapshot_batch::Rect OwnedScene::sprite_damage(const OwnedScene &prior) const {
+scene_snapshot_batch::Rect OwnedScene::screen_damage(const OwnedScene &prior) const {
     using scene_snapshot_batch::Rect;
     Rect damage{};
     const auto include=[&](Rect box) {
@@ -11282,9 +11289,7 @@ scene_snapshot_batch::Rect OwnedScene::sprite_damage(const OwnedScene &prior) co
     for (std::size_t i=0;i<shared;++i) {
         const auto &a=std::get<Draw>(actions[i]), &b=std::get<Draw>(prior.actions[i]);
         const auto &ra=a.run, &rb=b.run;
-        if (a.texture==b.texture && a.destination==b.destination && ra.look==rb.look &&
-            ra.vertices==rb.vertices && ra.shapes==rb.shapes && equal_raster_bytes(ra.scissor,rb.scissor) &&
-            setup_for(a)==prior.setup_for(b) &&
+        if (same_raster_draw(a,b) && setup_for(a)==prior.setup_for(b) &&
             !std::memcmp(held_vertices.data()+ra.first_vertex,prior.held_vertices.data()+rb.first_vertex,
                          ra.vertices*sizeof(Vtx))) continue;
         include(geometry->bounds[i]);include(prior.geometry->bounds[i]);
@@ -11321,11 +11326,11 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
     ::at1::VisualContent content;content.add(static_content_key);
     Box damage{};
     if (prior && !trace && !draw_frame && !seed && !prior->seed && prior->reusable_recording(output) &&
-        prior->zero_depth_revision && prior->zero_depth_revision==LV.replay_depth_revision &&
+        prior->screen_depth_revision && prior->screen_depth_revision==LV.replay_depth_revision &&
         device==prior->device && continuity==prior->continuity && logical_w==prior->logical_w &&
         logical_h==prior->logical_h && projection==prior->projection && clear==prior->clear &&
-        geometry->local_sprites && prior->geometry && prior->geometry->local_sprites) {
-        damage=sprite_damage(*prior);
+        geometry->pixel_local_screen && prior->geometry && prior->geometry->pixel_local_screen) {
+        damage=screen_damage(*prior);
         if (damage.area()>=pixels/2)damage={};
     }
     bool content_known=!seed || seed->content_key;
@@ -11897,7 +11902,14 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             (look.ct24_sprite || look.ct24_depth_sprite) && !exact_depth && !setup_for(draw)[51]);
         const bool snapshots=(draw.destination && !local) || exact_depth;
         const auto draw_bounds=sampled[n];
-        if (!draw_bounds.area()) { ++n; continue; }
+        if (!draw_bounds.area()) {
+            // Outside the patch the three planes retain the previous result.
+            // Include these writers in the range/equivalence proof used by
+            // subsequent Z tests, just as in a full recording.
+            if (damage.area()) after_draw_depth(look,setup_for(draw).data());
+            ++n;
+            continue;
+        }
         if (const auto *batch=field_batch(wave_index,batch_index,i)) {
             finish_pass();
             const auto &wave=waves[wave_index];
@@ -12012,7 +12024,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         const auto changed=suffix->area() ? scene_snapshot_batch::unite(*previous_suffix,*suffix) : *previous_suffix;
         if (changed.area()<pixels/2) recorded_damage=changed;
     }
-    zero_depth_revision=!physical && !seed && geometry->local_sprites ? LV.replay_depth_revision : 0;
+    screen_depth_revision=!physical && !seed && geometry->pixel_local_screen ? LV.replay_depth_revision : 0;
     recorded_reusable=can_reuse;
     if (can_reuse) recorded_seed=seed;
     recorded_color=output.color();recorded_generation=output.generation();
