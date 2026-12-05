@@ -87,7 +87,7 @@ State field_state() {
     return draw;
 }
 
-void queue_field() {
+void queue_field(unsigned terrain_x_offset) {
     auto draw=field_state();
     draw.prim=0x173u;
     draw.texa=1u<<15;draw.fogcol=0x5f9182u;
@@ -105,7 +105,7 @@ void queue_field() {
     const auto image=bind_native_image(setup.data(),nullptr,{image_id,0,0},palette);
     need(bool(image),"immutable indexed field image");
     for(unsigned i=0;i<layers;++i) {
-        const unsigned x=70+i%3,y=40+i%5;
+        const unsigned x=70+terrain_x_offset+i%3,y=40+i%5;
         std::array<Vertex,3> triangle{};
         for(unsigned j=0;j<3;++j) {
             auto &p=triangle[j];
@@ -169,7 +169,7 @@ struct SamplerGroup {
     ~SamplerGroup(){at1VkDescriptorSetLayoutRelease(layout);}
 };
 
-std::shared_ptr<OwnedScene> make_scene(unsigned w,unsigned h) {
+std::shared_ptr<OwnedScene> make_scene(unsigned w,unsigned h,unsigned terrain_x_offset=0) {
     hw::scene_extent(w,h,logical_w,logical_h);
     initialize_fixture_target(field_state());
     hw::scene_prepare();
@@ -178,7 +178,7 @@ std::shared_ptr<OwnedScene> make_scene(unsigned w,unsigned h) {
     LOp opening{};opening.picture_layout=layout_id;
     opening.motion_clear=std::array<std::uint8_t,4>{0,0,0,128};
     motion_begin_native(surface,opening);
-    queue_field();
+    queue_field(terrain_x_offset);
     // Seal the ordered Screen prefix before adding the downstream World
     // writers. Keep its captured geometry, material leases and action order.
     auto &z=*surface.depth_owner;
@@ -204,12 +204,13 @@ std::shared_ptr<OwnedScene> make_scene(unsigned w,unsigned h) {
     return scene;
 }
 
-// Read the three complete output planes after the timed fence. Capture one
+// Read the scene planes and optional final drawable after the timed fence. Capture one
 // copy of every sampled phase; compare whole files across revisions.
-void capture(std::ostream &out,const scene_api::VisualTarget &target,SceneDepth &depth) {
+void capture(std::ostream &out,const scene_api::VisualTarget &target,SceneDepth &depth,At1VkTexture drawable) {
     const auto w=target.layout().width,h=target.layout().height;
     const std::uint64_t bytes=std::uint64_t(w)*h*4;
-    auto buffer=make_buffer(bytes*3,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
+    const auto display_bytes=drawable ? std::uint64_t(g_surface_width)*g_surface_height*4 : 0;
+    auto buffer=make_buffer(bytes*3+display_bytes,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
     auto enc=at1VkBeginEncoding(g_device);
     const auto floating=target.views().depth;
     // The baseline window depth supports sampling. Export at identical
@@ -226,14 +227,22 @@ void capture(std::ostream &out,const scene_api::VisualTarget &target,SceneDepth 
         const At1VkExtent3D size{w,h,1};
         at1VkEncoderCopyTextureToBuffer(enc,&from,&to,&size);
     }
+    if (drawable) {
+        auto from=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;from.texture=drawable;
+        auto to=AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT;to.buffer=buffer;
+        to.layout={bytes*3,g_surface_width*4,g_surface_height};
+        const At1VkExtent3D extent{g_surface_width,g_surface_height,1};
+        at1VkEncoderCopyTextureToBuffer(enc,&from,&to,&extent);
+    }
     finish(enc);
-    std::vector<char> pixels(bytes*3);
+    std::vector<char> pixels(bytes*3+display_bytes);
     need(read_replay_buffer(buffer,pixels.size(),pixels.data()),"read all mixed-scene planes");
     at1VkBufferRelease(buffer);
     out.write(pixels.data(),pixels.size());
 }
 
-int bench(unsigned w,unsigned h,unsigned warmup,unsigned samples,const char *path,bool alternate_backdrop) {
+int bench(unsigned w,unsigned h,unsigned warmup,unsigned samples,const char *path,bool alternate_backdrop,bool moving_field,
+          unsigned drawable_w,unsigned drawable_h) {
     need(init(Mode::primary),"initialize native renderer");
     const auto scene=make_scene(w,h);
     // Successive EE publications can hold the same resource-backed field while
@@ -248,16 +257,45 @@ int bench(unsigned w,unsigned h,unsigned warmup,unsigned samples,const char *pat
         const auto submitted=finish(encoder);
         need(at1VkDevicePoll(g_device,true,&submitted),"complete second backdrop publication");
     }
-    SamplerGroup group;
+    using Texture=std::unique_ptr<std::remove_pointer_t<At1VkTexture>,decltype(&at1VkTextureRelease)>;
+    Texture drawable(nullptr,at1VkTextureRelease);
+    RetainedPicture picture{};
+    std::uint32_t words[8]{};
+    SamplerGroup scene_sampler;
+    if (drawable_w && drawable_h) {
+        g_surface_width=drawable_w;
+        g_surface_height=drawable_h;
+        g_surface_format=At1VkTextureFormat_BGRA8Unorm;
+        const std::array formats{g_surface_format};
+        need(prepare_surface_programs(formats) && select_surface_programs(),"prepare display compositor");
+        auto desc=AT1_VK_TEXTURE_DESCRIPTOR_INIT;
+        desc.size={drawable_w,drawable_h,1};
+        desc.format=g_surface_format;
+        desc.usage=At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_CopySrc;
+        drawable.reset(at1VkDeviceCreateTexture(g_device,&desc));
+        need(bool(drawable),"create offscreen presentation target");
+        const auto fit=native_video::fit(int(drawable_w),int(drawable_h),at1::camera::AspectRatio{int(w),int(h)});
+        words[0]=w; words[1]=h; words[5]=unsigned(fit.width); words[6]=unsigned(fit.height);
+        words[7]=native_video::presentation_options(0,true);
+        std::printf("DISPLAY scene=%ux%u viewport=%ux%u drawable=%ux%u format=BGRA8Unorm\n",
+                    w,h,words[5],words[6],drawable_w,drawable_h);
+    }
+    auto group=[&](At1VkTexture color) { return drawable ? make_blit_group(color) : scene_sampler(color); };
     VisualSceneOutput display(g_device,2);
     const auto source=scene_api::VisualTarget::retain_source({layout_id,w,h},1,SC.gen->color,0xffffffu,SC.gen->x_scale);
     At1VkSubmissionIndex completed{};
     std::ofstream oracle(path,std::ios::binary);
     need(bool(oracle),"open per-phase oracle");
-    for(unsigned frame=0;frame<warmup+samples+(alternate_backdrop ? 8 : 4);++frame) {
+    std::shared_ptr<OwnedScene> published=scene;
+    for(unsigned frame=0;frame<warmup+samples+(alternate_backdrop || moving_field ? 8 : 4);++frame) {
         unsigned phase=frame%4;
         const auto time=std::int64_t(phase)*4'000'000;
-        const auto &current=(frame/4)%2 ? next : scene;
+        const auto overall_start=std::chrono::steady_clock::now();
+        if (moving_field && !phase) {
+            published=make_scene(w,h,((frame/4)%2)*125);
+            published->picture=frame/4+1;
+        }
+        const auto &current=moving_field ? published : ((frame/4)%2 ? next : scene);
         if(!phase)display.publish(current,source);
         Counts counts;counting=&counts;
         const auto start=std::chrono::steady_clock::now();
@@ -269,14 +307,22 @@ int bench(unsigned w,unsigned h,unsigned warmup,unsigned samples,const char *pat
         auto &depth=*LV.replay_scratch.planes->depth_owner;
         const bool needed_depth_export=depth.integer_pending();
         depth.ensure_integer(encoder,w,h,slot->target->views().depth);
+        if (drawable) {
+            post::write_picture_uniform(words);
+            auto content=current->content_key();
+            encode_picture(encoder,drawable.get(),picture,words,slot->group,content);
+        }
         completed=finish(encoder);
         display.submitted(*slot,{1,completed},false);
         need(at1VkDevicePoll(g_device,true,&completed),"retire whole mixed scene");
         const auto elapsed=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
+        const auto total=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-overall_start).count();
         counting=nullptr;
+        if (moving_field && frame>=warmup && frame<warmup+samples)
+            std::printf("FULL %u %.6f\n",phase,total);
         if(frame>=warmup && frame<warmup+samples)
             std::printf("SAMPLE %u %.6f exports=%u folds=%u color_copies=%u\n",phase,elapsed,counts.depth,counts.field,counts.world_color_copies);
-        if(frame>=warmup+samples)capture(oracle,*slot->target,depth);
+        if(frame>=warmup+samples)capture(oracle,*slot->target,depth,drawable.get());
         if(!frame)std::printf("SCENE %ux%u field_layers=%u worlds=%u waves=%zu final_depth_pending=%d\n",
             w,h,layers,objects,scene->geometry->fields.size(),needed_depth_export);
     }
@@ -287,9 +333,19 @@ int bench(unsigned w,unsigned h,unsigned warmup,unsigned samples,const char *pat
 }
 
 int main(int argc,char **argv) try {
-    const bool alternate_backdrop=argc==7 && std::string_view(argv[6])=="--alternate-backdrop";
-    if(argc!=6 && !alternate_backdrop)
-        throw std::runtime_error("usage: visual-block WIDTH HEIGHT WARMUP SAMPLES PLANES [--alternate-backdrop]");
+    if (argc<6) throw std::runtime_error("usage: visual-block WIDTH HEIGHT WARMUP SAMPLES PLANES [--moving-field|--alternate-backdrop] [--drawable WIDTH HEIGHT]");
+    bool alternate_backdrop=false,moving_field=false;
+    unsigned drawable_w=0,drawable_h=0;
+    for (int i=6;i<argc;++i) {
+        const std::string_view option=argv[i];
+        if (option=="--alternate-backdrop") alternate_backdrop=true;
+        else if (option=="--moving-field") moving_field=true;
+        else if (option=="--drawable" && i+2<argc) {
+            drawable_w=std::stoul(argv[++i]); drawable_h=std::stoul(argv[++i]);
+            if (!drawable_w || !drawable_h) throw std::runtime_error("empty drawable");
+        } else throw std::runtime_error("unknown or incomplete benchmark option");
+    }
+    if (moving_field && alternate_backdrop) throw std::runtime_error("use one terrain workload");
     struct Lifetime {~Lifetime(){ps2::renderer::gpu::shutdown();}} lifetime;
-    return ps2::renderer::gpu::bench(std::stoul(argv[1]),std::stoul(argv[2]),std::stoul(argv[3]),std::stoul(argv[4]),argv[5],alternate_backdrop);
+    return ps2::renderer::gpu::bench(std::stoul(argv[1]),std::stoul(argv[2]),std::stoul(argv[3]),std::stoul(argv[4]),argv[5],alternate_backdrop,moving_field,drawable_w,drawable_h);
 } catch(const std::exception &e) {std::cerr<<e.what()<<'\n';return 1;}
