@@ -189,6 +189,21 @@ int main() {
     first_edit->sample(replacement,1'041'666'665);close(replacement.model[3][0],3);
     second_edit->sample(replacement,1'041'666'665);close(replacement.model[3][0],5);
 
+    // Fog and model may acquire different owners on an authored resource
+    // change. The first new interval starts at the preceding full source value.
+    visual_state::ObjectOwner projected;
+    auto observed=object(0);
+    observed.fog=4;
+    projected.publish(observed,{1,0},false,1,visual_state::ObjectCurve::fog);
+    observed.model[3][0]=6;
+    const auto fog=projected.publish(observed,{1,10},false,2,visual_state::ObjectCurve::fog);
+    auto probe=observed;probe.model[3][0]=77;
+    fog->sample(probe,5);close(probe.model[3][0],77);close(probe.fog,4);
+    observed.model[3][0]=10;
+    const auto model=projected.publish(observed,{1,20},false,3,visual_state::ObjectCurve::model);
+    probe.fog=11;
+    model->sample(probe,15);close(probe.model[3][0],8);close(probe.fog,11);
+
     // Floor clipping and authored UV scroll belong to the geometry owner,
     // including the exact source anchors. Neither is frozen to output Hz.
     visual_state::ObjectOwner floor_owner;

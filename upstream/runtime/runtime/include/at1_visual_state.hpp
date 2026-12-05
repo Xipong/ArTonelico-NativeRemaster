@@ -267,25 +267,50 @@ struct ObjectValues {
 struct ObjectSegment {
     enum Field :unsigned {model=1,placement=2,particle=4,appearance=8,clipping=16,fog=32,all=63};
     VisualTime begin,end;
-    ObjectValues from,to;
     struct Motion {
         TransformKey from,to;
         Motion(const Matrix &a,const Matrix &b):from(a),to(b) {}
         Motion(const Basis &a,const Basis &b):from(basis_key(a)),to(basis_key(b)) {}
         Matrix at(float t) const noexcept {return transform(from,to,t);}
     };
-    std::optional<Motion> model_motion,billboard_motion,attachment_motion;
     bool continuous{};
-    unsigned fields{all};
+    unsigned fields{};
+    ObjectSegment(VisualTime first,VisualTime last,bool cut,unsigned selected)
+        :begin(first),end(last),continuous(!cut && ordered(first,last)),fields(selected) {}
+    virtual ~ObjectSegment()=default;
+    virtual void sample(WorldDraw &,std::int64_t) const noexcept=0;
+};
 
-    ObjectSegment(VisualTime first,const ObjectValues &a,VisualTime last,const ObjectValues &b,bool cut,unsigned selected=all)
-        :begin(first),end(last),from(a),to(b),continuous(!cut && ordered(first,last)),fields(selected) {
+struct FogSegment final : ObjectSegment {
+    float from,to;
+    FogSegment(VisualTime first,float a,VisualTime last,float b,bool cut)
+        :ObjectSegment(first,last,cut,fog),from(a),to(b) {}
+    void sample(WorldDraw &draw,std::int64_t time) const noexcept override {
+        draw.fog=std::lerp(from,to,continuous_phase(begin,end,time,continuous));
+    }
+};
+struct ModelSegment final : ObjectSegment {
+    Matrix held;
+    std::optional<Motion> motion;
+    ModelSegment(VisualTime first,const Matrix &a,VisualTime last,const Matrix &b,bool cut)
+        :ObjectSegment(first,last,cut,model),held(a) {
+        if(a!=b)motion.emplace(a,b);
+    }
+    void sample(WorldDraw &draw,std::int64_t time) const noexcept override {
+        draw.model=motion ? motion->at(continuous_phase(begin,end,time,continuous)) : held;
+    }
+};
+struct ObjectChannels final : ObjectSegment {
+    ObjectValues from,to;
+    std::optional<Motion> model_motion,billboard_motion,attachment_motion;
+    ObjectChannels(VisualTime first,const ObjectValues &a,VisualTime last,const ObjectValues &b,bool cut,unsigned selected)
+        :ObjectSegment(first,last,cut,selected),from(a),to(b) {
         if((fields&model) && a.model!=b.model)model_motion.emplace(a.model,b.model);
         if((fields&placement) && a.billboard!=b.billboard)billboard_motion.emplace(a.billboard,b.billboard);
         if((fields&particle) && a.particle.camera_transform!=b.particle.camera_transform)
             attachment_motion.emplace(a.particle.camera_transform,b.particle.camera_transform);
     }
-    void sample(WorldDraw &draw,std::int64_t time_ns) const noexcept {
+    void sample(WorldDraw &draw,std::int64_t time_ns) const noexcept override {
         const auto t=continuous_phase(begin,end,time_ns,continuous);
         if(fields&model)draw.model=model_motion ? model_motion->at(t) : from.model;
         if(fields&placement) {
@@ -376,8 +401,15 @@ public:
             if(fields==ObjectCurve::fog)last_=std::move(value);
             time_=time;serial_=serial;return curve_;
         }
-        auto leaf=std::make_shared<const ObjectSegment>(previous_time_,previous_ ? *previous_ : value,time,value,cut,fields);
-        stationary_=leaf->from==leaf->to;
+        const auto &from=previous_ ? *previous_ : value;
+        stationary_=from==value;
+        std::shared_ptr<const ObjectSegment> leaf;
+        if(fields==ObjectCurve::fog)
+            leaf=std::make_shared<const FogSegment>(previous_time_,from.fog,time,value.fog,cut);
+        else if(fields==ObjectCurve::model)
+            leaf=std::make_shared<const ModelSegment>(previous_time_,from.model,time,value.model,cut);
+        else
+            leaf=std::make_shared<const ObjectChannels>(previous_time_,from,time,value,cut,fields);
         curve_=std::make_shared<const ObjectCurve>(std::move(leaf),curve_.get());
         last_=std::move(value);time_=time;serial_=serial;
         return curve_;
