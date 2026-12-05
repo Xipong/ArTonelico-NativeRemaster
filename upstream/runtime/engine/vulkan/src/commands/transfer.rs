@@ -268,6 +268,49 @@ fn copy_layout(
     Ok(bytes)
 }
 #[no_mangle]
+pub unsafe extern "C" fn at1VkEncoderCopyBufferToTexture(
+    h: At1VkEncoder,
+    src: *const At1VkTexelCopyBufferInfo,
+    dst: *const At1VkTexelCopyTextureInfo,
+    extent: *const At1VkExtent3D,
+) -> At1VkBool {
+    if h.is_null() { return 0; }
+    let encoder = ref_handle::<Encoder, _>(h);
+    let Some(state) = encoder.outside_pass() else { return 0 };
+    let result = (|| {
+        let src = src.as_ref().ok_or("Missing image upload source")?;
+        let dst = dst.as_ref().ok_or("Missing image upload destination")?;
+        let extent = extent.as_ref().ok_or("Missing image upload extent")?;
+        if src.buffer.is_null() { return Err("Missing image upload buffer"); }
+        let buffer = clone_handle::<Buffer, _>(src.buffer);
+        let mut region = image_region(dst, extent)?;
+        copy_layout(&mut region, &src.layout, buffer.size)?;
+        if !same_device(&encoder.device, &buffer.device)
+            || !same_device(&encoder.device, &region.texture.device)
+            || buffer.usage & At1VkBufferUsage_CopySrc == 0
+            || region.texture.usage & At1VkTextureUsage_CopyDst == 0
+        {
+            return Err("Invalid buffer-to-image copy resources");
+        }
+        state.use_buffer(&buffer, copy_source());
+        state.use_texture(&region.texture, region.range, image_destination());
+        state.emit_access_barriers();
+        state.raw.cmd_copy_buffer_to_image(
+            state.command(), buffer.raw, region.texture.raw,
+            vk::ImageLayout::TRANSFER_DST_OPTIMAL, &[region.region],
+        );
+        state.end_access();
+        Ok(())
+    })();
+    if let Err(message) = result {
+        state.failed = true;
+        fail(&encoder.device, message);
+        return 0;
+    }
+    1
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn at1VkEncoderCopyTextureToBuffer(
     h: At1VkEncoder,
     src: *const At1VkTexelCopyTextureInfo,
