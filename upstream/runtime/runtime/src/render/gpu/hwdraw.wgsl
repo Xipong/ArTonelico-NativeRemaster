@@ -2240,18 +2240,26 @@ fn fs_covered_field(sample: FieldBillboard) -> CoveredFieldOut {
     let b=setup_base(in.si);
     let dx=dpdxFine(in.st);
     let dy=dpdyFine(in.st);
-    let previous=textureLoad(current_integer_depth,vec2i(0)).x;
     let z=u32(pc_world_depth(in)*16777216.0);
-    let test=(setups[b+7u]>>8u)&3u;
-    if (z<previous || (test==3u && z==previous)) { discard; }
+    let strict=((setups[b+7u]>>8u)&3u)==3u;
+    var previous=0u;
+    if (strict) {
+        previous=textureLoad(current_integer_depth,vec2i(0)).x;
+        if (z<=previous) { discard; }
+    }
     let rgb=shade_source(in,b,dx,dy);
-    let accepted=pc_coverage(u32(rgb.a),b);
     let blended=pc_source_blend(rgb,b);
-    // FB_ONLY retains raw and D32 on rejection. In premultiplied
-    // source-over, a zero fragment weight also retains the entire RGB.
-    if (!accepted && blended.weight==0.0 && raster.pc_premultiply==1u) { discard; }
-    let next=select(previous,z,accepted);
-    return CoveredFieldOut(next,pc_material_color(blended),sample_depth(next));
+    let output=pc_material_color(blended);
+    // D32 stores the exact Z16 and compares GREATER_EQUAL. On acceptance
+    // it tests and writes source Z directly, including equal-depth ties.
+    if (pc_coverage(u32(rgb.a),b)) { return CoveredFieldOut(z,output,sample_depth(z)); }
+    // FB_ONLY with zero source-over weight preserves all three attachments.
+    if (blended.weight==0.0 && raster.pc_premultiply==1u) { discard; }
+    if (!strict) {
+        previous=textureLoad(current_integer_depth,vec2i(0)).x;
+        if (z<previous) { discard; }
+    }
+    return CoveredFieldOut(previous,output,sample_depth(previous));
 }
 
 // Reverse-Z uses GREATER/GREATER_EQUAL. DepthLess permits an early
