@@ -1938,6 +1938,62 @@ void screen_level_zero_pixels() {
     }
 }
 
+void retained_canvas_backdrop_pixels() {
+    scene_reset(true);
+    scene_extent(width,height,width,height);
+    const auto state=gpu::state(0,PSMCT32,width,height);
+    initialize_fixture_target(state);
+    gpu::wait_idle();
+    const auto pixels=std::make_shared<const std::vector<unsigned>>(width*height,0x00314159u);
+    const auto logical_clear=[] {
+        LOp start{};
+        start.picture_layout=authored_scene::layout.load();
+        start.motion_clear={{9,17,25,93}};
+        motion_begin_native(*SC.gen,start);
+        SC.gen->pending_visual=SC.gen->motion->native;SC.gen->visual_dirty=true;
+    };
+    const auto restore=[&] {
+        logical_clear();
+        measured_sprite_target=SC.gen->color;sprite_passes=0;
+        gpu::upload_surface_pixels(fixture_color,width,height,pixels,false,{});
+        gpu::wait_idle();
+        measured_sprite_target=nullptr;
+        return sprite_passes;
+    };
+    const auto ink=[&] {
+        logical_clear();
+        at1::native_ui::Canvas label;
+        label.x=3;label.y=4;label.width=label.height=8;
+        label.visual_owner={at1::native_ui::VisualProducer::dialogue,7,0};
+        label.rgba.assign(64,0x804329abu);
+        need(draw_native_ui(gpu::canvas_target(state.ctx[0]),label),"publish retained CT32 ink above a physical RGB backdrop");
+        gpu::wait_idle();
+        need(SC.gen->motion && SC.gen->motion->native->actions.size()==1,"label captured independently");
+    };
+    const auto physical=[&](bool observe) {
+        auto encoder=at1VkBeginEncoding(g_device);
+        auto &g=*SC.gen;
+        if (observe) materialize_visual_surface(encoder,g,true);
+        return read(encoder,g.color,g.depth,width,height,g.depth_owner->integer);
+    };
+    need(restore()>0,"first physical backdrop materialization");
+    const auto original=physical(false);
+    need(original.color.front()==0x5d314159u && original.exact.front()==0 && original.depth.front()==0.f,
+         "RGB import keeps the clear alpha and both depth planes");
+    ink();
+    const auto retained=physical(false);
+    need(retained.color==original.color && retained.depth==original.depth && retained.exact==original.exact &&
+         restore()==0,"only retained ink intervened, no framebuffer pass is needed");
+    ink();
+    const auto seen=physical(true);
+    need(seen.color[5*width+4]!=original.color[5*width+4] && seen.exact==original.exact && seen.depth==original.depth,
+         "a physical resource observation materializes ink without changing Z");
+    need(restore()>0,"the physical reader invalidates backdrop equivalence");
+    const auto restored=physical(false);
+    need(restored.color==original.color && restored.depth==original.depth && restored.exact==original.exact,
+         "restore after an observed canvas reproduces all three planes");
+}
+
 void qmap_raster_depth() {
     qmap_raster_depth_case(PSMCT24,width,height,true);
     qmap_raster_depth_case(PSMCT24,width,height);

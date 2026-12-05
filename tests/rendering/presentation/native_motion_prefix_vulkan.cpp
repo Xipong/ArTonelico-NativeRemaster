@@ -2039,6 +2039,7 @@ int main(int argc,char **argv) try {
         hw::native_source_sprite_pixels();
         hw::pc_material_test::opaque_screen_depth();
         hw::pc_material_test::screen_level_zero_pixels();
+        hw::pc_material_test::retained_canvas_backdrop_pixels();
         return 0;
     }
     if(argc==2 && (std::string_view(argv[1])=="native-surface-capture" ||
