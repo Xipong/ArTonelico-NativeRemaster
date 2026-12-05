@@ -2990,9 +2990,6 @@ struct DeferredScene {
 std::map<std::uint64_t,DeferredScene> native_targets;
 std::vector<SceneSurfaceBinding> source_surfaces;
 std::map<std::uint64_t,std::weak_ptr<const void>> surface_owners;
-// A drawable extent is host presentation state. Changing it cannot retire
-// an authored surface before the next writer publishes its replacement.
-std::unordered_map<std::uint64_t,SceneColorRead> source_color_reads;
 std::unordered_map<std::uint64_t,Gen*> resizing_surfaces;
 // Borrow the retained owners in the original order. Callers may update a
 // bank, but do not insert or erase targets during the traversal.
@@ -4664,7 +4661,6 @@ void scene_reset(bool source_replaced) {
     authored_scene::invalidate_layout();
     live::reset_motion_proof();
     if(source_replaced) {
-        live::source_color_reads.clear();
         live::LV.world_resources.clear();live::LV.world_states.clear();
         live::world_geometry_pages.reset();live::world_index_streams={};
         live::LV.world_images.clear();live::LV.world_image_cursor={};
@@ -4778,9 +4774,6 @@ void scene_extent(std::uint32_t width, std::uint32_t height, std::uint32_t logic
     const SceneOutput next{width,height,logical_w,logical_h,widescreen,x_scale};
     SC.selection=nullptr;
     if(scene_output==next) return;
-    live::reset_scene_binding_caches();
-    for(const auto &surface:source_surfaces)
-        if(surface.color)if(auto color=scene_read_color(surface.color))source_color_reads[surface.color]=std::move(color);
     struct ResizeScope {~ResizeScope(){resizing_surfaces.clear();}} resize_scope;
     if(SC.valid && SC.gen && SC.gen->color_resource)resizing_surfaces[SC.gen->color_resource]=SC.gen.get();
     for(const auto *bank:retained_scenes())
@@ -5293,9 +5286,6 @@ void scene_surface_bindings(const std::array<SceneSurfaceBinding,2> &bindings) {
     }
     live::source_surfaces.assign(bindings.begin(),bindings.end());
     live::surface_owners.clear();
-    std::erase_if(live::source_color_reads,[&](const auto &entry) {
-        return std::none_of(bindings.begin(),bindings.end(),[&](const auto &binding){return binding.color==entry.first;});
-    });
 }
 void scene_surface_binding(const SceneSurfaceBinding &binding) {
     if(!binding.color || !binding.depth || !binding.width || !binding.height ||
@@ -5393,7 +5383,6 @@ static void scene_bind_target(const SceneBatch &b) {
            !SC.gen->depth_owner->integer || !SC.gen->depth_owner->snapshot) {refuse("native target allocation");return;}
         SC.gen->widescreen=wide;
         SC.gen->color_resource=color_resource;
-        source_color_reads.erase(color_resource);
         SC.gen->depth_owner->resource=depth_resource;
         SC.gen->x_scale=x_scale;
         SC.gen->surface_layout={color_resource,depth_resource,b.color_format,b.depth_format,SC.logical_w,SC.logical_h,
@@ -7380,11 +7369,7 @@ SceneColorRead scene_read_color(std::uint64_t resource) {
     using namespace live;
     if(!resource)return {};
     auto *selected=surface_generation(resource);
-    if(!selected) {
-        const auto found=source_color_reads.find(resource);
-        return found==source_color_reads.end() ? SceneColorRead{} : found->second;
-    }
-    if(!selected->color)return {};
+    if(!selected || !selected->color)return {};
     // All reads of this generation before its next operation see the same
     // ordered image. Only the first needs to put a materialization on tape.
     const auto at=selected->visual_read_op;
@@ -13913,7 +13898,6 @@ void scene_submitted() {
             if(bank->second.gen)LV.retired.push_back(std::move(bank->second.gen));
             native_targets.erase(bank);
         }
-        source_color_reads.erase(color);
         std::erase_if(source_surfaces,[&](const auto &surface){return surface.color==color;});
         it=surface_owners.erase(it);
     }
@@ -13990,7 +13974,7 @@ void scene_shutdown(bool descriptor_caches_alive) noexcept {
     LV.shadows.clear();
     for (auto &slot:LV.free_sources) slot.storage.reset();
     LV.last_shadow=nullptr;
-    source_color_reads.clear(); native_targets.clear(); resizing_surfaces.clear();
+    native_targets.clear(); resizing_surfaces.clear();
     source_surfaces.clear(); surface_owners.clear();
     SC.gen.reset(); SC.selection=nullptr; SC.on=SC.valid=false;
     for (auto *buffer:{&LV.vbuf,&LV.sbuf,&LV.dummy_buf}) release(*buffer,memlog::del_buffer);
