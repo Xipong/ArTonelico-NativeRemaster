@@ -355,7 +355,7 @@ inline scene_source::VisualTime visual_time() {
 struct JointChannels {
     struct Row {
         LocalJoint local;
-        unsigned parent;
+        unsigned parent, next_edit{};
         std::uint64_t modified{};
     };
     mutable std::vector<Row> rows;
@@ -366,6 +366,7 @@ struct JointChannels {
     // EE-only Anime outputs before subsequent camera/procedural edits. Visual
     // publications compare these values and never retain the mutable storage.
     mutable std::vector<LocalJoint> clip_sample;
+    mutable unsigned first_edit=~0u;
     mutable std::uint64_t clip_sample_revision{},animation_revision{};
 
     void import(unsigned block) const {
@@ -382,15 +383,28 @@ struct JointChannels {
         rows=std::move(imported);
         rotation_order=ld32(block+8)&0xfc0u;
         generation=revision=at1_geometry::world_resources.next_revision();
-        animation={};clip_sample.clear();clip_sample_revision=animation_revision=0;
+        animation={};clip_sample.clear();first_edit=~0u;clip_sample_revision=animation_revision=0;
         layout.sample();
+    }
+
+    void update(Row &row,const LocalJoint &local) const {
+        row.local=local;
+        row.modified=revision=at1_geometry::world_resources.next_revision();
     }
 
     void replace(unsigned index,const LocalJoint &local) const {
         auto &row=rows.at(index);
         if(!std::memcmp(&row.local,&local,sizeof(local)))return;
-        row.local=local;
-        row.modified=revision=at1_geometry::world_resources.next_revision();
+        if(animation.clip && row.modified<=clip_sample_revision) {
+            row.next_edit=first_edit;
+            first_edit=index;
+        }
+        update(row,local);
+    }
+
+    void apply_animation(unsigned index,const LocalJoint &local) const {
+        auto &row=rows[index];
+        if(std::memcmp(&row.local,&local,sizeof(local)))update(row,local);
     }
 };
 
@@ -1110,14 +1124,27 @@ struct Animation {
         if (!decoded || joint_generation!=joints.generation || binding!=link) decode(link,joints);
         const auto time=visual_time();
         const bool same_frame=joints.animation.clip==clip && joints.animation.frame==frame;
-        if(!same_frame || joints.clip_sample_revision!=joints.revision) {
+        if(!same_frame) {
             auto &sampled=joints.clip_sample;
             sampled.resize(joints.rows.size());
             for(const auto joint:clip->destinations)sampled[joint]=joints.rows[joint].local;
             clip->sample(frame,sampled);
-            for(const auto joint:clip->destinations)joints.replace(joint,sampled[joint]);
-            joints.clip_sample_revision=joints.revision;
+            for(const auto joint:clip->destinations)joints.apply_animation(joint,sampled[joint]);
+        } else {
+            // Anime reasserts only channels it authored. All other rows still
+            // hold this frame's last sample; a camera or script can edit any axis.
+            for(auto joint=joints.first_edit;joint!=~0u;joint=joints.rows[joint].next_edit) {
+                auto local=joints.rows[joint].local;
+                const auto &sample=joints.clip_sample[joint];
+                const auto &keyed=clip->keyed_channels(joint);
+                if(keyed[0])local.translation=sample.translation;
+                if(keyed[1])local.euler=sample.euler;
+                if(keyed[2])local.scale=sample.scale;
+                joints.apply_animation(joint,local);
+            }
         }
+        joints.first_edit=~0u;
+        joints.clip_sample_revision=joints.revision;
         if(!same_frame || joints.animation.source!=time) {
             joints.animation.publish(clip,frame,time,external_clock);
             joints.animation_revision=at1_geometry::world_resources.next_revision();
