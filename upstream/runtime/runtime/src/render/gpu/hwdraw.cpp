@@ -2353,7 +2353,6 @@ struct LOp {
     std::uint16_t snapshot_probe = 0;
     At1VkDescriptorSet canvas_group = nullptr;
     At1VkBuffer canvas_atlas{};
-    At1VkTexture canvas_scratch = nullptr;
     std::shared_ptr<WorldInstance> world;
     std::shared_ptr<scene_source::WorldUvValue> world_uv;
     std::shared_ptr<const SceneSurfaceValue> surface;
@@ -2724,8 +2723,6 @@ struct Scene {
     bool wide_scanout = false;
     bool prepared_back_bank = false;
     Gen *selection = nullptr;
-    At1VkTexture canvas_scratch = nullptr;
-    std::uint32_t canvas_w = 0, canvas_h = 0;
     bool prepared_color() const {
         // Valid work starts with a complete overwrite. With a confirmed wide
         // source scanning the other bank, even a clear-only bank has valid RGB.
@@ -4014,18 +4011,13 @@ void scene_discrete_target_edges(std::size_t begin, unsigned width, unsigned hei
 } // namespace live
 
 static void make_scene_canvas_pipeline(Context &ctx) {
-    At1VkDescriptorSetLayoutEntry src = AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
-    src.binding = 0;
-    src.visibility = At1VkShaderStage_Compute;
-    src.type = At1VkDescriptor_SampledImage;
-    At1VkDescriptorSetLayoutEntry dst = AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
-    dst.binding = 1;
-    dst.visibility = At1VkShaderStage_Compute;
-    dst.type = At1VkDescriptor_StorageImage;
-    At1VkDescriptorSetLayoutEntry ink=AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
-    ink.binding=2;ink.visibility=At1VkShaderStage_Compute;
-    ink.type=At1VkDescriptor_StorageBuffer;
-    g_gpu.scene_canvas_layout = make_layout(ctx, {src, dst, ink});
+    auto color=AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
+    color.visibility=At1VkShaderStage_Compute;
+    color.type=At1VkDescriptor_StorageImage;
+    auto atlas=AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
+    atlas.binding=2;atlas.visibility=At1VkShaderStage_Compute;
+    atlas.type=At1VkDescriptor_StorageBuffer;
+    g_gpu.scene_canvas_layout=make_layout(ctx,{color,atlas});
     if (!g_gpu.scene_canvas_layout) return;
 
     const At1VkDescriptorSetLayout groups[] = {ctx.layout, g_gpu.scene_canvas_layout};
@@ -4049,20 +4041,19 @@ static void make_scene_canvas_pipeline(Context &ctx) {
 
     // Keep source canvas admission independent of optional motion pipelines.
     if (g_gpu.scene_canvas) {
-        auto ink_out=dst;
+        auto ink_out=color;
         ink_out.binding=0;
         auto header=AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
         header.binding=1;
         header.visibility=At1VkShaderStage_Compute;
         header.type=At1VkDescriptor_StorageBuffer;
         auto capture=make_layout(ctx,{ink_out,header});
-        src.binding=7;
-        auto ink=src;
-        ink.binding=8;
-        dst.binding=9;
+        color.binding=7;
+        auto ink=color;
+        ink.type=At1VkDescriptor_SampledImage;ink.binding=8;
         header.binding=10;
         header.type=At1VkDescriptor_UniformBuffer;
-        auto replay=make_layout(ctx,{src,ink,dst,header});
+        auto replay=make_layout(ctx,{color,ink,header});
         const auto make=[&](std::span<const At1VkDescriptorSetLayout> groups,const char *entry) {
             auto pd=AT1_VK_PIPELINE_LAYOUT_DESCRIPTOR_INIT;pd.pushConstantBytes=AT1_VK_RASTER_PARAMETER_WORDS*sizeof(std::uint32_t);
             pd.descriptorSetLayoutCount=groups.size();pd.descriptorSetLayouts=groups.data();
@@ -4498,8 +4489,6 @@ void scene_extent(std::uint32_t width, std::uint32_t height, std::uint32_t logic
         // picture or alias has its own Vulkan references for later readers.
         for (auto &old:LV.retired) old->obsolete_extent=true;
         for (auto &old:LV.recycled) old.reset();
-        if (SC.canvas_scratch) memlog::del_texture(std::exchange(SC.canvas_scratch,nullptr));
-        SC.canvas_w=SC.canvas_h=0;
     }
     scene_output=next;
     SC.width=width;SC.height=height;SC.logical_w=logical_w;SC.logical_h=logical_h;SC.widescreen=widescreen;
@@ -4584,39 +4573,16 @@ namespace {
 }
 namespace live {
 LOp *scene_canvas_op(Gen &original,std::uint32_t x0,std::uint32_t y0,std::uint32_t width,
-                      std::uint32_t height,std::uint32_t reserve_width,std::uint32_t reserve_height,At1VkBuffer ink_atlas) {
+                      std::uint32_t height,At1VkBuffer ink_atlas) {
     auto *target = writable_scene(&original,SceneForkReason::canvas);
     if (!target) return nullptr;
     auto &g = *target;
     auto &ctx = LV.ctx;
-    const auto required_width=std::max(width,reserve_width),required_height=std::max(height,reserve_height);
-    if (required_width > SC.canvas_w || required_height > SC.canvas_h) {
-        auto td = AT1_VK_TEXTURE_DESCRIPTOR_INIT;
-        td.size = {std::max(required_width, SC.canvas_w), std::max(required_height, SC.canvas_h), 1};
-        td.mipLevelCount = 1;
-        td.format = At1VkTextureFormat_RGBA8Unorm;
-        // pc_scene_canvas, capture and replay write every invocation within
-        // the op's bounds, including transparent/CT24 cases. Each dispatch
-        // precedes a copy of exactly that origin-zero rectangle; capacity
-        // reserved for future larger canvases is never read.
-        td.usage = At1VkTextureUsage_StorageBinding | At1VkTextureUsage_CopySrc ;
-        const auto scratch = memlog::new_texture(ctx.device, &td);
-        if (!scratch) return nullptr;
-        if (SC.canvas_scratch) memlog::del_texture(SC.canvas_scratch);
-        SC.canvas_scratch = scratch;
-        SC.canvas_w = td.size.width;
-        SC.canvas_h = td.size.height;
-    }
-    // A pending op owns the previous scratch and its exact ink atlas page.
-    At1VkDescriptorSetEntry entries[] = {AT1_VK_DESCRIPTOR_SET_ENTRY_INIT, AT1_VK_DESCRIPTOR_SET_ENTRY_INIT,
-                                     AT1_VK_DESCRIPTOR_SET_ENTRY_INIT};
-    entries[0].binding = 0;
-    entries[0].textureView = g.color;
-    entries[1].binding = 1;
-    entries[1].textureView = SC.canvas_scratch;
-    entries[2].binding = 2;
-    entries[2].buffer = ink_atlas ? ink_atlas : LV.dummy_buf;
-    entries[2].size = AT1_VK_WHOLE_SIZE;
+    At1VkDescriptorSetEntry entries[]{AT1_VK_DESCRIPTOR_SET_ENTRY_INIT,AT1_VK_DESCRIPTOR_SET_ENTRY_INIT};
+    entries[0].textureView=g.color;
+    entries[1].binding=2;
+    entries[1].buffer=ink_atlas ? ink_atlas : LV.dummy_buf;
+    entries[1].size=AT1_VK_WHOLE_SIZE;
     auto desc = AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;
     desc.layout = g_gpu.scene_canvas_layout;
     desc.entryCount = std::size(entries);
@@ -4631,9 +4597,7 @@ LOp *scene_canvas_op(Gen &original,std::uint32_t x0,std::uint32_t y0,std::uint32
     op.rect[2] = width;
     op.rect[3] = height;
     op.canvas_group = group;
-    op.canvas_atlas = entries[2].buffer;
-    at1VkTextureAddRef(SC.canvas_scratch);
-    op.canvas_scratch = SC.canvas_scratch;
+    op.canvas_atlas = entries[1].buffer;
     pointer_color_write(g,ps2::renderer::input_source_frame());
     return &op;
 }
@@ -4810,13 +4774,7 @@ SceneCanvas scene_canvas(const at1::native_ui::CanvasTarget &target, const at1::
         return {0,0,0,0,logical_w,logical_h,wide,x,y,scale};
     }
     const auto width=x1-x0, height=y1-y0;
-    // A translated canvas can straddle one more integer sample. Preserve
-    // the actual original draw rectangle while reserving the moved extent.
-    const auto reserve=logical_w==at1::ui_coordinates::source::width
-        ? at1::ui_coordinates::source::HorizontalPlacement{physical_w,scale,0}.canvas_capacity(source_width) : 0;
-    const auto reserve_height=party ? unsigned(std::min<std::uint64_t>(physical_h,
-        (std::uint64_t(canvas.height)*physical_h+logical_h-1)/logical_h+1)) : 0u;
-    auto *op=scene_canvas_op(*gen,x0,y0,width,height,reserve,reserve_height,ink_atlas);
+    auto *op=scene_canvas_op(*gen,x0,y0,width,height,ink_atlas);
     if (!op) return {};
     op->param=param_offset;
     ::at1::VisualContent content;
@@ -6895,7 +6853,7 @@ at1::dialogue_scene::Receipt scene_dialogue_end(const at1::dialogue_scene::Ticke
             next_run+=op.run_count;
             has_draw=true;
         } else if (op.kind==LOp::SceneCanvas) {
-            if (has_snapshot || count==canvases.size() || !op.canvas_scratch || op.param%sizeof(ScenePartyParam) ||
+            if (has_snapshot || count==canvases.size() || op.param%sizeof(ScenePartyParam) ||
                 op.param/sizeof(ScenePartyParam)>=params.size()) return {};
             const auto &p=params[op.param/sizeof(ScenePartyParam)];
             if (p[11]!=SC.color_format ||
@@ -6907,7 +6865,7 @@ at1::dialogue_scene::Receipt scene_dialogue_end(const at1::dialogue_scene::Ticke
                 p[26]<unsigned(bounds.top) || p[26]+p[5]>unsigned(bounds.bottom) ||
                 p[26]<p[9] || p[26]+p[5]>p[10]+1) return {};
             const auto edit=placement.canvas(int(p[25]),p[4]);
-            if (!edit || edit->width>at1VkTextureGetWidth(op.canvas_scratch))return {};
+            if (!edit)return {};
             canvases[count++]={i,*edit};
         } else return {}; // feedback, DMA, copies or another owner interrupt the group
     }
@@ -7345,7 +7303,7 @@ static void scene_commit_party_group(live::PartyRecording &g,bool prepare,std::s
         last_op=member.op;
         if (!visible_y(r)) continue;
         if (member.canvas) {
-            if (!owns(op,LOp::SceneCanvas) || !op.canvas_scratch || op.param%sizeof(ScenePartyParam) ||
+            if (!owns(op,LOp::SceneCanvas) || op.param%sizeof(ScenePartyParam) ||
                 op.param/sizeof(ScenePartyParam)>=params.size()) return;
             const auto &p=params[op.param/sizeof(ScenePartyParam)];
             if (p[11]!=g.target.color_format || (p[13]!=0 && p[13]!=8) ||
@@ -7354,7 +7312,7 @@ static void scene_commit_party_group(live::PartyRecording &g,bool prepare,std::s
                 p[25]!=unsigned(r.left/u) || p[26]!=unsigned(r.top/u) ||
                 p[4]!=unsigned((r.right-r.left)/u) || p[5]!=unsigned((r.bottom-r.top)/u)) return;
             const auto x=scene_canvas_x(r.left/u+dx,unsigned((r.right-r.left)/u),g.width,x_scale);
-            if (!x || x->width>at1VkTextureGetWidth(op.canvas_scratch)) return;
+            if (!x) return;
             edits[i]=*x;
         } else {
             if (!owns(op,LOp::Draw) || op.src ||
@@ -10418,13 +10376,12 @@ static bool replay_held_canvas(At1VkEncoder encoder,At1VkTexture color,
                                const OwnedScene::Canvas &canvas) {
     const auto &ink=*canvas.ink;
     const auto &r=canvas.bounds;
-    if (!g_gpu.canvas_replay || !SC.canvas_scratch || r.w>SC.canvas_w || r.h>SC.canvas_h) return false;
+    if (!g_gpu.canvas_replay) return false;
     At1VkDescriptorSetEntry entries[]{AT1_VK_DESCRIPTOR_SET_ENTRY_INIT,AT1_VK_DESCRIPTOR_SET_ENTRY_INIT,
-                                AT1_VK_DESCRIPTOR_SET_ENTRY_INIT,AT1_VK_DESCRIPTOR_SET_ENTRY_INIT};
+                                     AT1_VK_DESCRIPTOR_SET_ENTRY_INIT};
     entries[0].binding=7;entries[0].textureView=color;
     entries[1].binding=8;entries[1].textureView=ink.texture;
-    entries[2].binding=9;entries[2].textureView=SC.canvas_scratch;
-    entries[3].binding=10;entries[3].buffer=ink.header;entries[3].size=32;
+    entries[2].binding=10;entries[2].buffer=ink.header;entries[2].size=32;
     auto desc=AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;
     desc.layout=g_gpu.canvas_replay_layout;desc.entryCount=std::size(entries);desc.entries=entries;
     const auto group=memlog::new_group(LV.ctx.device,&desc);
@@ -10436,14 +10393,9 @@ static bool replay_held_canvas(At1VkEncoder encoder,At1VkTexture color,
     dispatch.workgroups[1]=(r.h+7)/8;
     dispatch.workgroups[2]=1;
     const At1VkComputeUse uses[]{
-        {.image=color}, {.image=ink.texture}, {.buffer=ink.header},
-        {.image=SC.canvas_scratch,.writable=true}};
+        {.image=color,.writable=true}, {.image=ink.texture}, {.buffer=ink.header}};
     at1VkEncoderDispatch(encoder,&dispatch,1,uses,std::size(uses));
     memlog::del_group(group);
-    auto from=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT,to=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;
-    from.texture=SC.canvas_scratch;to.texture=color;to.origin={r.x,r.y,0};
-    const At1VkExtent3D extent{r.w,r.h,1};
-    at1VkEncoderCopyTextureToTexture(encoder,&from,&to,&extent);
     return true;
 }
 
@@ -12119,22 +12071,13 @@ void scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
             LV.encoded_work=true;
             const At1VkComputeUse uses[]{
                 {.buffer=scene_data.params}, {.buffer=scene_data.data}, {.buffer=scene_data.cache},
-                {.buffer=op.canvas_atlas}, {.image=surface.color},
-                {.image=op.canvas_scratch,.writable=true},
+                {.buffer=op.canvas_atlas}, {.image=surface.color,.writable=!capture},
                 {.image=capture ? capture->texture : nullptr,.writable=true},
                 {.buffer=capture ? capture->header : nullptr,.writable=true}};
             at1VkEncoderDispatch(enc,&dispatch,1,uses,std::size(uses));
             if (capture) {
                 op.g->pending_visual=op.g->motion->native;op.g->visual_dirty=true;
-                break;
             }
-            auto from = AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;
-            auto to = AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;
-            from.texture = op.canvas_scratch;
-            to.texture = op.g->color;
-            to.origin = {op.rect[0], op.rect[1], 0};
-            const At1VkExtent3D size = {op.rect[2], op.rect[3], 1};
-            at1VkEncoderCopyTextureToTexture(enc, &from, &to, &size);
             break;
         }
         case LOp::SurfaceResize: {
@@ -12769,7 +12712,6 @@ void scene_submitted() {
     for (const auto &op : LV.ops) {
         if (op.kind != LOp::SceneCanvas) continue;
         memlog::del_group(op.canvas_group);
-        at1VkTextureRelease(op.canvas_scratch);
     }
     // All recorded SourceCopy/Draw pairs are complete. Scratch is not part
     // of a sealed color lease; keep its allocation even if that Gen retires.
@@ -12862,7 +12804,6 @@ void scene_shutdown(bool descriptor_caches_alive) noexcept {
     };
     for (auto &op:LV.ops) if (op.kind==LOp::SceneCanvas) {
         release(op.canvas_group,memlog::del_group);
-        release(op.canvas_scratch,at1VkTextureRelease);
     }
     LV.ops.clear(); LV.authored.clear(); LV.sealed_colors.clear();
     LV.sealed_motion.reset();
@@ -12877,7 +12818,6 @@ void scene_shutdown(bool descriptor_caches_alive) noexcept {
     source_color_reads.clear(); native_targets.clear(); resizing_surfaces.clear();
     source_surfaces.clear(); surface_owners.clear();
     SC.gen.reset(); SC.selection=nullptr; SC.on=SC.valid=false;
-    release(SC.canvas_scratch,memlog::del_texture);
     for (auto *buffer:{&LV.vbuf,&LV.sbuf,&LV.dummy_buf}) release(*buffer,memlog::del_buffer);
     for (auto *texture:{&LV.dummy_tex,&LV.dummy_depth}) release(*texture,memlog::del_texture);
     native_texture_decoder.reset(); native_depth_sync.reset(); surface_resampler.reset();

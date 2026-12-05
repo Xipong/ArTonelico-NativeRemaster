@@ -74,9 +74,8 @@ fn native_ui_ink_at(sample: vec2<u32>) -> u32 {
 }
 
 // Ordered canvas composition on the independent PC scene attachment.
-// Use a separate output texture so destination reads and writes stay disjoint.
-@group(1) @binding(0) var pc_scene_color: texture_2d<f32>;
-@group(1) @binding(1) var pc_scene_ui: texture_storage_2d<rgba8unorm, write>;
+// Each invocation owns one destination texel throughout the dispatch.
+@group(1) @binding(0) var pc_scene_color: texture_storage_2d<rgba8unorm, read_write>;
 
 // Integrate each glyph directly on the 96-sample source grid when the producer
 // proved its ink bounds disjoint. Clip to each spatial tile so a glyph listed
@@ -296,8 +295,10 @@ fn pc_scene_canvas_over(dst: vec4<u32>, src: vec4<u32>, preserve_alpha: u32) -> 
 fn pc_scene_canvas(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (any(gid.xy >= vec2<u32>(prm(21u), prm(22u)))) { return; }
     let p = gid.xy + vec2<u32>(prm(19u), prm(20u));
-    let dst = vec4<u32>(round(textureLoad(pc_scene_color, vec2<i32>(p), 0) * 255.0));
-    textureStore(pc_scene_ui, vec2<i32>(gid.xy), pc_scene_canvas_over(dst, pc_scene_canvas_source(p), prm(11u)));
+    let ink = pc_scene_canvas_source(p);
+    if (ink.a == 0u) { return; }
+    let dst = vec4<u32>(round(textureLoad(pc_scene_color, vec2<i32>(p)) * 255.0));
+    textureStore(pc_scene_color, vec2<i32>(p), pc_scene_canvas_over(dst, ink, prm(11u)));
 }
 
 struct HeldCanvas {
@@ -318,23 +319,22 @@ fn pc_scene_canvas_capture(@builtin(global_invocation_id) gid: vec3<u32>) {
         held_canvas_header.preserve_alpha = vec4<u32>(preserve_alpha, 0u, 0u, 0u);
     }
     let p = gid.xy + bounds.xy;
-    let dst = vec4<u32>(round(textureLoad(pc_scene_color, vec2<i32>(p), 0) * 255.0));
     let ink = pc_scene_canvas_source(p);
     textureStore(held_canvas_output, vec2<i32>(gid.xy), vec4<f32>(ink) / 255.0);
-    textureStore(pc_scene_ui, vec2<i32>(gid.xy), pc_scene_canvas_over(dst, ink, preserve_alpha));
 }
 
 // This entry uses only the immutable ink and the intermediate color plane.
-@group(0) @binding(7) var replay_color: texture_2d<f32>;
+@group(0) @binding(7) var replay_color: texture_storage_2d<rgba8unorm, read_write>;
 @group(0) @binding(8) var replay_ink: texture_2d<f32>;
-@group(0) @binding(9) var replay_output: texture_storage_2d<rgba8unorm, write>;
 @group(0) @binding(10) var<uniform> replay_canvas: HeldCanvas;
 
 @compute @workgroup_size(8, 8)
 fn pc_scene_canvas_replay(@builtin(global_invocation_id) gid: vec3<u32>) {
     let bounds = replay_canvas.bounds;
     if (any(gid.xy >= bounds.zw)) { return; }
-    let dst = vec4<u32>(round(textureLoad(replay_color, vec2<i32>(gid.xy + bounds.xy), 0) * 255.0));
     let ink = vec4<u32>(round(textureLoad(replay_ink, vec2<i32>(gid.xy), 0) * 255.0));
-    textureStore(replay_output, vec2<i32>(gid.xy), pc_scene_canvas_over(dst, ink, replay_canvas.preserve_alpha.x));
+    if (ink.a == 0u) { return; }
+    let p = vec2<i32>(gid.xy + bounds.xy);
+    let dst = vec4<u32>(round(textureLoad(replay_color, p) * 255.0));
+    textureStore(replay_color, p, pc_scene_canvas_over(dst, ink, replay_canvas.preserve_alpha.x));
 }
