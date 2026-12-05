@@ -1129,12 +1129,9 @@ At1VkRenderPipeline pc_pipeline_for(const pc_material::Material &material,
     desc.label=sv(indirect ? "native indirect world material" : "native world material");
     desc.layout=indirect ? g_gpu.world_indirect_pl : g_gpu.world_pl;
     desc.vertex.module=g_gpu.render_module;
-    // Depth-independent programs keep their original vertex path. Every
-    // depth-dependent material in this route shares one conservative program;
-    // no per-object eligibility bit participates in the raster bucket key.
-    desc.vertex.entryPoint=sv(color_only ?
-        (indirect ? "vs_world_indirect" : "vs_world") :
-        (indirect ? "vs_pc_world_indirect" : "vs_pc_world"));
+    // A depth-independent color pass ignores clip depth within the view.
+    // Both materials can share the existing conservative World transform.
+    desc.vertex.entryPoint=sv(indirect ? "vs_world_indirect" : "vs_world");
     desc.vertex.bufferCount=indirect ? 2 : 1;desc.vertex.buffers=vertices.data();
     desc.primitive.topology=At1VkPrimitiveTopology_TriangleList;
     desc.primitive.cullMode=At1VkCullMode_None;desc.primitive.frontFace=At1VkFrontFace_CCW;

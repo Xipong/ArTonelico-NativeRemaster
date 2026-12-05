@@ -713,21 +713,12 @@ fn world_vertex_output(v: WorldIndex,instance: u32,vertex_index: u32,conservativ
     return out;
 }
 
-fn direct_world_vertex(v: WorldIndex,instance: u32,vertex_index: u32,conservative_depth: bool) -> VOut {
+@vertex
+fn vs_world(v: WorldIndex,@builtin(instance_index) instance: u32,@builtin(vertex_index) vertex_index: u32) -> VOut {
     world_setup_base=0u;
     world_view=world_view_uniform;
     world_camera=world_camera_uniform;
-    return world_vertex_output(v,instance,vertex_index,conservative_depth);
-}
-
-@vertex
-fn vs_world(v: WorldIndex,@builtin(instance_index) instance: u32,@builtin(vertex_index) vertex_index: u32) -> VOut {
-    return direct_world_vertex(v,instance,vertex_index,false);
-}
-
-@vertex
-fn vs_pc_world(v: WorldIndex,@builtin(instance_index) instance: u32,@builtin(vertex_index) vertex_index: u32) -> VOut {
-    return direct_world_vertex(v,instance,vertex_index,true);
+    return world_vertex_output(v,instance,vertex_index,true);
 }
 
 // The input is an ordered candidate roster, not executable draw arguments.
@@ -785,23 +776,14 @@ fn indirect_candidate(index: u32) -> WorldIndirectCandidate {
         indirect_input.records[i+3u],indirect_input.records[index]);
 }
 
-fn indirect_world_vertex(v: WorldIndex,candidate_id: u32,vertex_index: u32,conservative_depth: bool) -> VOut {
+@vertex
+fn vs_world_indirect(v: WorldIndex,@location(1) candidate_id: u32,@builtin(vertex_index) vertex_index: u32) -> VOut {
     let instance=indirect_input.records[candidate_id];
     indirect_load_pose(instance);
     world_setup_base=instance.z;
-    var out=world_vertex_output(v,instance.w,vertex_index,conservative_depth);
+    var out=world_vertex_output(v,instance.w,vertex_index,true);
     out.si|=WORLD_SETUP_WORDS|world_setup_base;
     return out;
-}
-
-@vertex
-fn vs_world_indirect(v: WorldIndex,@location(1) candidate_id: u32,@builtin(vertex_index) vertex_index: u32) -> VOut {
-    return indirect_world_vertex(v,candidate_id,vertex_index,false);
-}
-
-@vertex
-fn vs_pc_world_indirect(v: WorldIndex,@location(1) candidate_id: u32,@builtin(vertex_index) vertex_index: u32) -> VOut {
-    return indirect_world_vertex(v,candidate_id,vertex_index,true);
 }
 
 fn indirect_abs_matrix(m: mat4x4f) -> mat4x4f {
