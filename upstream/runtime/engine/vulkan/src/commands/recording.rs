@@ -261,6 +261,24 @@ pub unsafe extern "C" fn at1VkBeginEncoding(
     }
 }
 #[no_mangle]
+pub unsafe extern "C" fn at1VkEncoderReusePresentation(
+    handle: At1VkEncoder, image: At1VkTexture, content: u64,
+) -> At1VkBool {
+    if handle.is_null() || image.is_null() || content == 0 { return 0; }
+    let encoder = ref_handle::<Encoder, _>(handle);
+    let texture = ref_handle::<Texture, _>(image);
+    let Some(state) = encoder.outside_pass() else { return 0 };
+    if !same_device(&encoder.device, &texture.device)
+        || crate::wsi::at1VkTextureSetPresentationContent(image, content) != content {
+        return 0;
+    }
+    // A reacquired image is already in PRESENT_SRC_KHR. Queue submission
+    // consumes its acquire semaphore and signals the normal present semaphore.
+    state.retain_texture(texture);
+    1
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn at1VkEncoderFinish(
     handle: At1VkEncoder) -> At1VkCommandBuffer {
     if handle.is_null() {

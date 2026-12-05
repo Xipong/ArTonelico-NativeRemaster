@@ -269,17 +269,7 @@ struct ImageUploadWork {
     at1_tim2_transfer::Upload view() const {return {source,width,height,format,pixels};}
 };
 struct ImageRetirement {std::uint64_t object;};
-struct SurfaceUploadWork {
-    ::at1::display_resources::Lease resources;
-    ::at1::display_resources::SurfaceId target;
-    unsigned width,height;
-    bool surround;
-    std::vector<std::uint8_t> rgb;
-    ::at1::display_resources::RasterLease raster;
-    explicit SurfaceUploadWork(const at1_backdrop_source::SurfaceImage &value)
-        : resources(value.resources),target(value.target),width(value.width),height(value.height),
-          surround(value.surround),rgb(value.rgb.begin(),value.rgb.end()),raster(value.raster) {}
-};
+using SurfaceUploadWork=at1_backdrop_source::SurfaceImage;
 using WorldPreparation=std::variant<std::shared_ptr<scene_source::WorldUvValue>,scene_source::WorldMeshResource,
                                     ImageUploadWork,ImageRetirement,::at1::display_resources::Turn,SurfaceUploadWork,
                                     ::at1::surface_resources::Turn,at1_geometry::WorldMeshBatch>;
@@ -649,7 +639,7 @@ void retire_source_images(Cpu &,std::uint64_t object) {
 bool submit_surface_image(Cpu &,const at1_backdrop_source::SurfaceImage &source) {
     if(!gpu_on() || !source.valid())return false;
     if(!queue::active()) {
-        gpu::upload_surface_rgb24(source.target.value,source.width,source.height,source.rgb,source.surround,source.raster);
+        gpu::upload_surface_pixels(source.target.value,source.width,source.height,source.pixels,source.surround,source.raster);
         return true;
     }
     return submit_world_work(g_world_preparations,6,WorldPreparation{SurfaceUploadWork{source}});
@@ -704,7 +694,7 @@ void consume_world_geometry(const queue::Header &header,const std::uint8_t *payl
             else if(const auto *value=std::get_if<::at1::surface_resources::Turn>(&work.group))
                 apply_native_surface(*value);
             else if(const auto *surface=std::get_if<SurfaceUploadWork>(&work.group))
-                gpu::upload_surface_rgb24(surface->target.value,surface->width,surface->height,surface->rgb,surface->surround,surface->raster);
+                gpu::upload_surface_pixels(surface->target.value,surface->width,surface->height,surface->pixels,surface->surround,surface->raster);
             else gpu::prepare_world_geometry_batch(std::get<at1_geometry::WorldMeshBatch>(work.group));
         },StampScope::source);
     if (status==Delivery::unknown_ticket)

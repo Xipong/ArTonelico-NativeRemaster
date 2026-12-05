@@ -60,6 +60,8 @@ extern "C" At1VkBool __wrap_at1VkDeviceHasFeature(At1VkDevice device,At1VkFeatur
     return __real_at1VkDeviceHasFeature(device,feature);
 }
 
+static At1VkTexture measured_sprite_target{};
+static unsigned sprite_color_copies{};
 static void count_world_copy(const At1VkTexelCopyTextureInfo *b,const At1VkExtent3D *n) {
     if (measure_world && at1VkTextureGetUsage(b->texture)==(At1VkTextureUsage_TextureBinding|At1VkTextureUsage_CopyDst)) {
         const auto format=at1VkTextureGetFormat(b->texture);
@@ -72,6 +74,7 @@ extern "C" void __real_at1VkEncoderCopyTextureToTexture(At1VkEncoder,const At1Vk
     const At1VkTexelCopyTextureInfo *,const At1VkExtent3D *);
 extern "C" void __wrap_at1VkEncoderCopyTextureToTexture(At1VkEncoder e,const At1VkTexelCopyTextureInfo *a,
     const At1VkTexelCopyTextureInfo *b,const At1VkExtent3D *n) {
+    if (measured_sprite_target && a->texture==measured_sprite_target) ++sprite_color_copies;
     count_world_copy(b,n);
     __real_at1VkEncoderCopyTextureToTexture(e,a,b,n);
 }
@@ -83,8 +86,12 @@ extern "C" void __wrap_at1VkEncoderCopyTexturePair(At1VkEncoder e,const At1VkTex
     count_world_copy(&b[1],n);
     __real_at1VkEncoderCopyTexturePair(e,a,b,n);
 }
+static std::array<unsigned,4> sprite_clear_area{};
 extern "C" At1VkRenderPass __wrap_at1VkEncoderBeginRenderPass(At1VkEncoder encoder,
         const At1VkRenderPassDescriptor *desc) {
+    if (measured_sprite_target && desc && desc->colorAttachmentCount &&
+        desc->colorAttachments[0].view==measured_sprite_target && desc->colorAttachments[0].loadOp==At1VkLoadOp_Clear)
+        std::copy_n(desc->renderArea,4,sprite_clear_area.begin());
     if (measure_world && desc && desc->label.data) {
         const auto &label=desc->label;
         const auto name=label.length==AT1_VK_STRLEN ? std::string_view(label.data) : std::string_view(label.data,label.length);
@@ -337,7 +344,9 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
         flush_world_parameters();
         const auto commands=at1VkEncoderFinish(encoder);
         need(commands,"finish persistent source pixels");
-        at1VkSubmit(g_device,1,&commands);
+        const auto prefix_receipt=hw::take_scene_prefix_receipt();
+        need(at1VkSubmit(g_device,1,&commands),"submit persistent source pixels");
+        if (prefix_receipt)prefix_receipt->store(true,std::memory_order_release);
         at1VkCommandBufferRelease(commands);at1VkEncoderRelease(encoder);
         hw::scene_submitted();
         need(read_replay_buffer(output,sizeof pixels,pixels.data()),"read persistent source color and both Z planes");
@@ -398,6 +407,33 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
             scene->actions.emplace_back(OwnedScene::World{node});
             return scene;
         };
+        auto physical_scene=make_scene();
+        for (unsigned i=1;i<8;++i)physical_scene->actions.emplace_back(OwnedScene::World{node});
+        const auto physical_paint=[&](bool submit) {
+            const auto target=make_gen(width,height,width,height);
+            const auto window=visual::VisualTarget::retain({1,width,height},target->id,
+                target->color,target->depth,0xffffffu);
+            const auto encoder=at1VkBeginEncoding(g_device);
+            need(window && physical_scene->record(100,encoder,*window,target.get()),
+                 "record a physical World prefix");
+            if (submit)return read(encoder,*target);
+            at1VkEncoderRelease(encoder);hw::scene_submitted();
+            return std::array<unsigned,plane*3>{};
+        };
+        reset_physical_prefix();
+        const auto full_planes=physical_paint(true);
+        physical_paint(false);
+        need(physical_prefix.captures==1 && !physical_prefix.submitted->load(),
+             "abandoned capture cannot supply physical attachments");
+        need(physical_paint(true)==full_planes && physical_prefix.captures==2,
+             "fresh recording of an abandoned prefix must reproduce all three planes");
+        need(physical_paint(true)==full_planes && physical_prefix.restores==1,
+             "replayed static World must reproduce RGBA and both depth planes on a different target");
+        physical_scene->clear[3]=147;
+        need(physical_paint(true)!=full_planes && physical_prefix.restores==1,
+             "different starting alpha must invalidate all cached World planes");
+        reset_physical_prefix();
+
         auto binding=AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
         binding.visibility=At1VkShaderStage_Fragment;
         binding.type=At1VkDescriptor_SampledImage;
@@ -511,6 +547,25 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
         output.publish(seeded(frozen(offscreen->color())),installed);
         need(!output.reuse({7,background.first},200),"a replacement frozen input requires rasterization");
         need(paint(*next,200,false).second==changed.second,"replacement source reaches every output pixel");
+
+        // Two ordinary present targets retain independent complete paints.
+        // A returning scene can read its first target after the other one
+        // was submitted, even if that other target is still in flight.
+        auto solid=[&](std::uint8_t red) {
+            auto scene=make_scene();
+            scene->actions.clear();
+            scene->clear={red,0,0,255};
+            return scene;
+        };
+        output.publish(solid(19),installed);
+        const auto dark=paint(*first,250,false);
+        output.publish(solid(227),installed);
+        const auto light=paint(*next,250,false);
+        need(dark.second!=light.second,"different complete paints must be observable");
+        output.publish(solid(19),installed);
+        const auto alternating=output.reuse({7,dark.first},300);
+        need(alternating && alternating->slot==first && paint(*first,300,true).second==dark.second,
+             "returning paint reused the wrong slot or replayed a complete scene");
 
         output.publish(make_scene(),visual::VisualTarget::retain_source({78,width,height},2,SC.gen->color,0xffffffu));
         need(!output.reuse({7,changed.first},150),"layout changes require a new scene image");
@@ -1454,7 +1509,7 @@ void scene_fork_liveness_fixture() {
             check(2,z);check(3,std::bit_cast<unsigned>(float(z)/16777216.f));
         }
     }
-    enum class ScreenCase { full, clipped, prefix, following };
+    enum class ScreenCase { full, clipped, prefix, following, cleared, restored_zero, restored_flat };
     constexpr unsigned clip_left=9,clip_top=7,clip_right=width-5,clip_bottom=height-6;
     constexpr unsigned follow_color=0x1101feffu,follow_z=0u;
     const auto color_at=[](unsigned x,unsigned y) {
@@ -1468,23 +1523,32 @@ void scene_fork_liveness_fixture() {
         At1VkBuffer output;
         std::array<At1VkTexture,3> planes;
     };
-    for(constexpr bool capture=true;auto mode:{ScreenCase::full,ScreenCase::clipped,ScreenCase::prefix,ScreenCase::following}) {
+    for(constexpr bool capture=true;auto mode:{ScreenCase::full,ScreenCase::clipped,ScreenCase::prefix,
+            ScreenCase::following,ScreenCase::cleared,ScreenCase::restored_zero,ScreenCase::restored_flat}) {
         // Use the entire Z16 and byte RGB range in the consecutive-writer
         // case. Its second sprite must use the ordinary material layout.
         const unsigned screen_color=mode==ScreenCase::following ? 0x7f00ff80u : next_color;
-        const unsigned screen_z=mode==ScreenCase::following ? 0xffffu : 0x345u;
+        const bool initialized=mode==ScreenCase::cleared;
+        const auto restored_color=[&](unsigned x,unsigned y) {
+            const auto rgba=color_at(x,y);
+            return mode==ScreenCase::restored_flat ? (rgba&0xffffffu)|0xb1000000u : rgba;
+        };
+        const unsigned screen_z=initialized || mode==ScreenCase::restored_zero || mode==ScreenCase::restored_flat ? 0u :
+            mode==ScreenCase::following ? 0xffffu : 0x345u;
         scene_reset(true);
         scene_extent(width,height,width,height);
         scene_surface_bindings({SceneSurfaceBinding{fixture_color,fixture_depth,PSMCT24,PSMZ16S,width,height},{}});
-        SceneSurfaceValue seed;
-        seed.color_resource=fixture_color;seed.depth_resource=fixture_depth;
-        seed.width=seed.logical_w=width;seed.height=seed.logical_h=height;seed.scale=seed.exact_float=1;
-        for(unsigned y=0;y<height;++y) for(unsigned x=0;x<width;++x) {
-            seed.color.push_back(color_at(x,y));
-            seed.integer.push_back(z_at(x,y));
-            seed.depth.push_back(z_bits(z_at(x,y)));
+        if (!initialized) {
+            SceneSurfaceValue seed;
+            seed.color_resource=fixture_color;seed.depth_resource=fixture_depth;
+            seed.width=seed.logical_w=width;seed.height=seed.logical_h=height;seed.scale=seed.exact_float=1;
+            for(unsigned y=0;y<height;++y) for(unsigned x=0;x<width;++x) {
+                seed.color.push_back(restored_color(x,y));
+                seed.integer.push_back(z_at(x,y));
+                seed.depth.push_back(z_bits(z_at(x,y)));
+            }
+            scene_restore_surface_values({std::move(seed)});
         }
-        scene_restore_surface_values({std::move(seed)});
 
         auto draw=gpu::state(0,PSMCT24,width,height);
         draw.ctx[0].zbuf=0x80u|(std::uint64_t(PSMZ16S&15u)<<24);
@@ -1548,7 +1612,7 @@ void scene_fork_liveness_fixture() {
         at1VkBufferRelease(output);
         for(unsigned y=0;y<height;++y) for(unsigned x=0;x<width;++x) {
             const unsigned i=y*width+x;
-            const auto original=color_at(x,y);
+            const auto original=initialized ? 0u : restored_color(x,y);
             const bool inside=x>=clip_left && x<clip_right && y>=clip_top && y<clip_bottom;
             const bool covered=mode!=ScreenCase::clipped || inside;
             const bool following=mode==ScreenCase::following && inside;

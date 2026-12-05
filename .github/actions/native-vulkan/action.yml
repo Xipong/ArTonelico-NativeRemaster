@@ -6,6 +6,16 @@ runs:
     - name: Configure and verify Vulkan 1.4
       shell: bash
       run: |
+        # Ubuntu 26.04's layer emits false 09652 errors for fragment libraries
+        # using dynamic-rendering local reads (KhronosGroup/Vulkan-ValidationLayers#12167).
+        layer="$RUNNER_TEMP/at1-validation-1.4.363"
+        archive="$layer.deb"
+        curl --fail --silent --show-error --location --retry 3 --max-time 90 \
+          https://deb.debian.org/debian/pool/main/v/vulkan-validationlayers/vulkan-validationlayers_1.4.363.0-1_amd64.deb \
+          --output "$archive"
+        echo "9c9bb215f1f4d7f9f4aa9550940686a178aa2db39c08bb8274b16d7c5fa419bd  $archive" | sha256sum --check
+        dpkg-deb --extract "$archive" "$layer"
         python -B tools/ci_vulkan_runtime.py configure \
+          --validation-layer-root "$layer" \
           --root "$RUNNER_TEMP/at1-vulkan-root" --archives "$RUNNER_TEMP/at1-debs" \
           --runtime "$RUNNER_TEMP/at1-vulkan-runtime" --sdk "$RUNNER_TEMP/at1-vulkan"

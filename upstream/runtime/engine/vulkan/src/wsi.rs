@@ -126,6 +126,8 @@ struct SwapchainGeneration {
     views: Vec<vk::ImageView>,
     present: Vec<vk::Semaphore>,
     presented: Vec<AtomicBool>,
+    content_tags: Vec<AtomicU64>,
+    last_presented_content: AtomicU64,
     // A timeline signal after waiting a reacquired, previously presented
     // image proves that this generation has finished at least one present.
     // That also releases its predecessor swapchains on the same surface.
@@ -151,6 +153,8 @@ pub(crate) struct SurfaceFrame {
     acquire_consumed: AtomicBool,
     submission: AtomicU64,
     reacquired_present: bool,
+    prior_content: u64,
+    next_content: AtomicU64,
 }
 
 // The window is an attachment and a capture/copy target. Shader inputs and
@@ -371,7 +375,7 @@ impl SurfaceFrame {
                     .store(true, Ordering::Release);
             }
         }
-        match self.queue_present() {
+        match self.queue_present(0) {
             Ok(_) | Err(vk::Result::ERROR_OUT_OF_DATE_KHR | vk::Result::ERROR_SURFACE_LOST_KHR) => {
                 Ok(())
             }
@@ -469,7 +473,7 @@ impl SurfaceFrame {
         }
     }
 
-    unsafe fn queue_present(&self) -> Result<bool, vk::Result> {
+    unsafe fn queue_present(&self, content: u64) -> Result<bool, vk::Result> {
         let generation = &self.generation;
         let slot = &generation.slots[self.slot];
         let semaphores = [self.present_signal()];
@@ -485,13 +489,30 @@ impl SurfaceFrame {
             present = present.push(&mut present_fences);
         }
         let _queue = generation.device.state.lock();
+        // Incremental present compares consecutive presentations of the whole
+        // swapchain, regardless of which image was just reacquired. Zero means
+        // that the caller has no complete content proof (including discard).
+        let repeated = content != 0
+            && generation.device.adapter.incremental_present
+            && generation.last_presented_content.load(Ordering::Relaxed) == content;
+        let pixel = [vk::RectLayerKHR::default().extent(vk::Extent2D { width: 1, height: 1 })];
+        let regions = [vk::PresentRegionKHR::default().rectangles(&pixel)];
+        let mut damage = vk::PresentRegionsKHR::default().regions(&regions);
+        if repeated {
+            // An empty rectangle list means full-surface damage in Vulkan.
+            // A one-pixel superset describes an unchanged frame on every extent.
+            present = present.push(&mut damage);
+        }
         trace_vulkan(format_args!(
-            "begin vkQueuePresentKHR image={} slot={} submission={}",
-            self.image, self.slot, self.submitted()
+            "begin vkQueuePresentKHR image={} slot={} submission={} repeated={}",
+            self.image, self.slot, self.submitted(), repeated
         ));
         let result = generation
             .loader
             .queue_present(generation.device.queue, &present);
+        generation.last_presented_content.store(
+            if matches!(result, Ok(false)) { content } else { 0 }, Ordering::Relaxed,
+        );
         trace_vulkan(format_args!("end vkQueuePresentKHR result={result:?}"));
         if matches!(
             result,
@@ -513,6 +534,7 @@ impl SwapchainGeneration {
         device: Arc<Device>,
         config: &At1VkSurfaceConfiguration,
         old: Option<&Arc<Self>>,
+        preserve_pixels: bool,
     ) -> Result<Arc<Self>, String> {
         if !device.swapchain_enabled {
             return Err(
@@ -599,7 +621,7 @@ impl SwapchainGeneration {
             .pre_transform(transform)
             .composite_alpha(alpha)
             .present_mode(mode)
-            .clipped(true)
+            .clipped(!preserve_pixels)
             .old_swapchain(old_handle);
         // Vulkan retires oldSwapchain when this call is made, including when
         // creation of the replacement fails. Never pass that retired handle
@@ -627,6 +649,8 @@ impl SwapchainGeneration {
             views: Vec::new(),
             present: Vec::new(),
             presented: Vec::new(),
+            content_tags: Vec::new(),
+            last_presented_content: AtomicU64::new(0),
             reacquire_submission: AtomicU64::new(0),
             predecessors_complete: AtomicBool::new(false),
             presentation_retired: AtomicBool::new(false),
@@ -673,6 +697,9 @@ impl SwapchainGeneration {
         }
         for _ in &generation.images {
             generation.presented.push(AtomicBool::new(false));
+            if preserve_pixels {
+                generation.content_tags.push(AtomicU64::new(0));
+            }
             generation.present.push(
                 generation
                     .device
@@ -1227,6 +1254,22 @@ pub unsafe extern "C" fn at1VkSurfaceConfigure(
     surface: At1VkSurface,
     configuration: *const At1VkSurfaceConfiguration,
 ) {
+    configure(surface, configuration, false);
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn at1VkSurfaceConfigurePreservingContents(
+    surface: At1VkSurface,
+    configuration: *const At1VkSurfaceConfiguration,
+) {
+    configure(surface, configuration, true);
+}
+
+unsafe fn configure(
+    surface: At1VkSurface,
+    configuration: *const At1VkSurfaceConfiguration,
+    preserve_pixels: bool,
+) {
     if surface.is_null() {
         return;
     }
@@ -1273,7 +1316,7 @@ pub unsafe extern "C" fn at1VkSurfaceConfigure(
             state.generation = None;
         }
     }
-    match SwapchainGeneration::create(surface, device.clone(), config, state.generation.as_ref()) {
+    match SwapchainGeneration::create(surface, device.clone(), config, state.generation.as_ref(), preserve_pixels) {
         Ok(generation) => {
             if let Some(old) = state.generation.replace(generation) {
                 state.retired.push(old);
@@ -1430,6 +1473,11 @@ pub unsafe extern "C" fn at1VkSurfaceGetCurrentTexture(
                     slot,
                     acquire_consumed: AtomicBool::new(false),
                     submission: AtomicU64::new(0),
+                    // A dropped acquisition or failed submission must not expose an old
+                    // tag on the next lease. Only an accepted presentation restores it.
+                    prior_content: generation.content_tags.get(image as usize)
+                        .map_or(0, |tag| tag.swap(0, Ordering::AcqRel)),
+                    next_content: AtomicU64::new(0),
                     reacquired_present: generation.presented[image as usize]
                         .load(Ordering::Acquire),
                 }),
@@ -1474,6 +1522,20 @@ pub unsafe extern "C" fn at1VkSurfaceGetCurrentTexture(
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn at1VkTextureSetPresentationContent(texture: At1VkTexture, content: u64) -> u64 {
+    if texture.is_null() {
+        return 0;
+    }
+    let texture = ref_handle::<Texture, _>(texture);
+    let Some(frame) = texture.surface_frame() else { return 0 };
+    if frame.retired.load(Ordering::Acquire) || frame.generation.content_tags.is_empty() {
+        return 0;
+    }
+    frame.next_content.store(content, Ordering::Release);
+    frame.prior_content
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn at1VkSurfacePresent(surface: At1VkSurface) -> At1VkStatus {
     if surface.is_null() {
         return At1VkStatus_Error;
@@ -1493,9 +1555,12 @@ pub unsafe extern "C" fn at1VkSurfacePresent(surface: At1VkSurface) -> At1VkStat
         );
         return At1VkStatus_Error;
     }
-    let result = frame.queue_present();
+    let result = frame.queue_present(frame.next_content.load(Ordering::Acquire));
     match result {
         Ok(suboptimal) => {
+            if let Some(tag) = generation.content_tags.get(frame.image as usize) {
+                tag.store(frame.next_content.load(Ordering::Acquire), Ordering::Release);
+            }
             frame.retired.store(true, Ordering::Release);
             state.texture = None;
             if suboptimal {

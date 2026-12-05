@@ -1,0 +1,151 @@
+#pragma once
+#include "../../../native/at1_sha256.hpp"
+#include <chrono>
+#include <condition_variable>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+
+namespace at1::workload_clock {
+inline void fail(const char *message) {
+    std::fprintf(stderr, "[game-clock-replay] %s\n", message);
+    std::fflush(stderr);
+    std::abort();
+}
+// Each row identifies one real output acknowledged by the original Vulkan presenter.
+struct Image {
+    unsigned long long source, epoch;
+    long long game_ns;
+};
+struct Images {
+    std::vector<Image> schedule;
+    std::size_t i = 0;
+    bool active = false;
+    bool presenting = false;
+    Images() {
+        if (const auto *name = std::getenv("AT1_TEST_VISUAL_REPLAY")) {
+            active = true;
+            auto *f = std::fopen(name, "r");
+            if (!f) fail("cannot open recorded image clock");
+            Image row{};
+            while (std::fscanf(f, "%llu %llu %lld", &row.source, &row.epoch, &row.game_ns) == 3) {
+                if (!schedule.empty() && row.source < schedule.back().source) fail("source clock decreased");
+                schedule.push_back(row);
+            }
+            if (!std::feof(f) || schedule.empty()) fail("invalid recorded image clock");
+            std::fclose(f);
+        }
+    }
+    void finish() const {
+        if (active && i != schedule.size()) fail("incomplete recorded presents");
+        if (active) std::fprintf(stderr, "[game-clock-replay] matched_present_count=%zu\n", i);
+    }
+};
+inline Images &images() { static Images clock; return clock; }
+
+// Replay the order and timestamps of SPU pushes, EE frame observations, and
+// SDL requests. The real producer and device callback continue to own their work.
+struct AudioEvent {
+    char kind;
+    unsigned units;
+    double now;
+    unsigned long long checksum;
+};
+struct Audio {
+    std::mutex mutex;
+    std::condition_variable changed;
+    std::vector<AudioEvent> events;
+    std::size_t i = 0;
+    const char *record = std::getenv("AT1_TEST_AUDIO_RECORD");
+    const char *replay = std::getenv("AT1_TEST_AUDIO_REPLAY");
+    bool checksum = std::getenv("AT1_TEST_AUDIO_VALIDATE") != nullptr;
+    bool closing = false;
+    unsigned long long delivered = 0;
+    ::at1::identity::Sha256 stream_digest, producer_digest;
+    Audio() {
+        if (record && replay) fail("conflicting audio clocks");
+        if (replay) {
+            auto *f = std::fopen(replay, "r");
+            if (!f) fail("cannot open recorded audio clock");
+            AudioEvent e{};
+            while (std::fscanf(f, " %c %u %la %llx", &e.kind, &e.units, &e.now, &e.checksum) == 4) {
+                if (e.kind != 'P' && e.kind != 'F' && e.kind != 'W' && e.kind != 'C') fail("unknown audio callback kind");
+                events.push_back(e);
+            }
+            if (!std::feof(f) || events.empty()) fail("invalid recorded audio clock");
+            std::fclose(f);
+        }
+    }
+    template<class F> void event(char kind, unsigned units, double now, unsigned char *pcm, F action, const void *spu_pcm = nullptr) {
+        if (!record && !replay) { action(now); return; }
+        std::unique_lock lock(mutex);
+        if (replay) {
+            const bool ready = changed.wait_for(lock, std::chrono::minutes(3), [&]{
+                return closing || i == events.size() || events[i].kind == kind;
+            });
+            if (!ready) fail("timed out awaiting recorded audio event");
+            if (i == events.size() || closing) {
+                if (kind != 'C') fail("extra guest sound event");
+                // The device may request another block after the last recorded one.
+                // Wait until shutdown to avoid manufacturing callbacks during rest of the run.
+                if (!changed.wait_for(lock, std::chrono::minutes(3), [&]{ return closing; }))
+                    fail("device callback did not reach shutdown");
+                std::memset(pcm, 0, units);
+                return;
+            }
+            if (units != events[i].units) fail("audio block length differs");
+            now = events[i].now;
+        }
+        action(now);
+        unsigned long long hash = 0;
+        if (kind == 'C') delivered += units;
+        if ((record || checksum) && (kind == 'P' || kind == 'C')) {
+            const unsigned char *bytes = kind == 'P' ? static_cast<const unsigned char *>(spu_pcm) : pcm;
+            const std::size_t size = kind == 'P' ? std::size_t(units) * 4 : units;
+            if (!bytes || !size) fail("missing actual PCM block");
+            (kind == 'P' ? producer_digest : stream_digest).update({bytes, size});
+            hash = 14695981039346656037ULL;
+            for (std::size_t j=0; j<size; ++j) hash = (hash ^ bytes[j]) * 1099511628211ULL;
+        }
+        if (record) events.push_back({kind, units, now, hash});
+        if (replay && checksum && hash != events[i].checksum) {
+            std::fprintf(stderr,"[game-clock-replay] event=%zu kind=%c units=%u expected=%016llx actual=%016llx\n",
+                         i,kind,units,events[i].checksum,hash);
+            fail(kind == 'P' ? "emulated source PCM differs" : "rendered device PCM differs");
+        }
+        ++i;
+        lock.unlock(); changed.notify_all();
+    }
+    void before_close() {
+        if (!replay) return;
+        std::unique_lock lock(mutex);
+        if (!changed.wait_for(lock,std::chrono::minutes(3),[&]{return i == events.size();}))
+            fail("native audio output did not deliver complete recording");
+        closing = true;
+        changed.notify_all();
+    }
+    void finish() const {
+        if (record) {
+            auto *f = std::fopen(record, "wx");
+            if (!f) fail("cannot persist recorded audio clock");
+            for (auto e : events) std::fprintf(f,"%c %u %a %llx\n",e.kind,e.units,e.now,e.checksum);
+            if (std::fclose(f) != 0) fail("failed to save audio clock");
+        }
+        if (checksum || record) {
+            std::fputs("[game-clock-replay] spu_pcm_sha256=", stderr);
+            for (auto byte : producer_digest.finish()) std::fprintf(stderr, "%02x", unsigned(byte));
+            std::fputc('\n', stderr);
+            std::fputs("[game-clock-replay] pcm_sha256=", stderr);
+            for (auto byte : stream_digest.finish()) std::fprintf(stderr, "%02x", unsigned(byte));
+            std::fputc('\n', stderr);
+        }
+        if (replay || record)
+            std::fprintf(stderr,"[game-clock-replay] audio_events=%zu delivered_bytes=%llu checked=%u\n",i,delivered,unsigned(checksum || record));
+    }
+};
+inline Audio &audio() { static Audio clock; return clock; }
+}

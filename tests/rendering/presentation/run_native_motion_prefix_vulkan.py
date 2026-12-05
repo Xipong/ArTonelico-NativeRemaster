@@ -80,7 +80,7 @@ def verify_draw_frame(stdout, stderr):
 
     identity_numbers = ('source', 'next', 'serial')
     objects = trace_records(stderr, 'world-object-path',
-                            numbers=identity_numbers + POSITION + OBJECT_KEY + ('indirect',), strings=('route',))
+                            numbers=identity_numbers + POSITION + OBJECT_KEY + ('indirect', 'gpu_cull'), strings=('route',))
     boundaries = trace_records(stderr, 'world-bucket-boundary',
                                numbers=identity_numbers + POSITION + BUCKET_KEY + ('records',), strings=('route', 'kind'))
     gpu_buckets = trace_records(stderr, 'draw-indirect-bucket',
@@ -94,10 +94,16 @@ def verify_draw_frame(stdout, stderr):
         row['indirect'] not in (0, 1) for row in objects
     ):
         raise RuntimeError('object trace must cover the authored identities with a valid draw route')
-    if any(row['kind'] not in ('direct', 'indirect') or not row['records'] for row in boundaries):
-        raise RuntimeError('boundary must describe a nonempty direct or indirect material bucket')
+    if any(row['kind'] not in ('direct', 'instanced', 'indirect') or not row['records'] for row in boundaries):
+        raise RuntimeError('boundary must describe a nonempty World material bucket')
 
     candidates = unique_records([row for row in objects if row['indirect']], POSITION)
+    for boundary in boundaries:
+        if boundary['kind'] == 'instanced':
+            for ordinal in range(boundary['ordinal'], boundary['ordinal'] + boundary['records']):
+                candidate = candidates.pop((boundary['stream'], ordinal), None)
+                if candidate is None or candidate['gpu_cull']:
+                    raise RuntimeError('fixed instance range contains an unknown or cullable candidate')
     indirect = unique_records([row for row in boundaries if row['kind'] == 'indirect'], BUCKET_KEY)
     gpu = unique_records(gpu_buckets, BUCKET_KEY)
     if indirect.keys() != gpu.keys():

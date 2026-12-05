@@ -84,7 +84,7 @@ bool compose_battle_numbers(const battle_numbers::Draw &draw,const owned_image::
     const auto slot=row.kind==battle_numbers::Kind::burst ? ::at1::battle_text::burst_format : ::at1::battle_text::stats_format;
     const auto &format=battle_number_formats()[slot];
     if (!battle_numbers::paint_display(row,format ? &*format : nullptr,
-            [&](unsigned x,unsigned y){return palette.entries[atlas.samples[y*atlas.width+x]];},canvas.rgba)) return false;
+            [&](unsigned x,unsigned y){return palette.entries[atlas.pixels->samples[y*atlas.width+x]];},canvas.rgba)) return false;
     // TFX=MODULATE with TCC=1, exactly the admitted original numeric material.
     const auto rgba=draw.tint;
     for (auto &pixel:canvas.rgba) {

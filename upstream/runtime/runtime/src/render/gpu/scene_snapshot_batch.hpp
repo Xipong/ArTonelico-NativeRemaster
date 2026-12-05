@@ -11,6 +11,7 @@ namespace ps2::renderer::gpu::hw::scene_snapshot_batch {
 struct Rect {
     std::uint32_t x{}, y{}, w{}, h{};
     std::uint64_t area() const { return std::uint64_t(w)*h; }
+    bool operator==(const Rect &) const = default;
 };
 // Dependencies are directional: only a later snapshot is hoisted. A
 // hardware read/write in the ordered pass still sees preceding draws.

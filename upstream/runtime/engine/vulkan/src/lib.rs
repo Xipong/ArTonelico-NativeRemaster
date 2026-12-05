@@ -30,6 +30,7 @@ mod commands;
 mod convert;
 mod device;
 mod interlock;
+mod color_input;
 mod pipeline;
 mod pipeline_cache;
 mod queue_timing;

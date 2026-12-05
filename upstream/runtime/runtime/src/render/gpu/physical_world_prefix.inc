@@ -1,0 +1,118 @@
+// A discrete scene often repaints the same room before its actors and HUD.
+// A capture owns the exact three attachment planes at the prefix boundary.
+// Source objects, captures, and display tickets retain independent lifetimes.
+struct PhysicalPaintBase {
+    std::array<std::uint32_t,9> layout;
+    std::array<std::uint8_t,4> clear;
+    std::shared_ptr<const OwnedScene::Seed> seed;
+    std::uint64_t seed_revision{};
+    bool operator==(const PhysicalPaintBase &) const = default;
+};
+PhysicalPaintBase physical_paint_base(const OwnedScene &scene,const Gen &target) {
+    PhysicalPaintBase out;
+    out.layout={scene.width,scene.height,scene.logical_w,scene.logical_h,scene.scale,
+        std::bit_cast<std::uint32_t>(scene.projection),target.surface_layout.color_format,
+        target.surface_layout.depth_format,std::bit_cast<std::uint32_t>(g_round)};
+    out.clear=scene.clear;
+    out.seed=scene.seed;
+    out.seed_revision=scene.seed ? scene.seed->revision : 0;
+    return out;
+}
+
+std::shared_ptr<const OwnedScene::Seed> capture_physical_planes(At1VkDevice device,At1VkEncoder encoder,
+        const ::at1::vulkan_scene::VisualTarget &target,SceneDepth &depth) {
+    const At1VkExtent3D extent{target.layout().width,target.layout().height,1};
+    auto value=std::make_shared<OwnedScene::Seed>();
+    if (!value->prepare(device,extent,{{},false}))return {};
+    depth.ensure_integer(encoder,extent.width,extent.height,target.depth());
+    copy_seed_plane(encoder,target.color(),value->color,extent);
+    copy_seed_plane(encoder,depth.integer,value->exact,extent);
+    copy_seed_plane(encoder,target.depth(),value->depth,extent,At1VkTextureAspect_DepthOnly);
+    value->exact_float_view=depth.exact_float_view;
+    value->z16_range=depth.z16_range;
+    value->z24_range=depth.z24_range;
+    value->integer_pending=depth.integer_pending();
+    value->integer_derivable=depth.integer_derivable_;
+    return value;
+}
+
+struct PhysicalPrefixKey {
+    struct Screen {
+        OwnedScene::Draw draw;
+        OwnedScene::RasterSetup setup;
+        std::vector<Vtx> vertices;
+        bool operator==(const Screen &other) const {
+            return same_raster_draw(draw,other.draw) && setup==other.setup &&
+                vertices.size()==other.vertices.size() &&
+                (vertices.empty() || !std::memcmp(vertices.data(),other.vertices.data(),vertices.size()*sizeof(Vtx)));
+        }
+    };
+    PhysicalPaintBase base;
+    std::vector<Screen> screen;
+    std::vector<PhysicalWorldOperand> world;
+    bool operator==(const PhysicalPrefixKey &) const =default;
+    std::size_t end() const {return screen.size()+world.size();}
+};
+
+struct PhysicalPrefixCache {
+    using Key=std::shared_ptr<const PhysicalPrefixKey>;
+    using Planes=std::shared_ptr<const OwnedScene::Seed>;
+    using Receipt=std::shared_ptr<std::atomic_bool>;
+    struct Selection {
+        Key key;
+        Planes restore;
+        bool capture{};
+    };
+    Key previous,resident;
+    Planes planes;
+    Receipt submitted,receipt;
+    std::uint64_t restores{},captures{};
+
+    Selection select(const OwnedScene &scene,const Gen &target,std::int64_t time) {
+        // Three copies can cost more than a short batch. Bound speculative
+        // storage and only capture a substantial World layer after it recurs.
+        constexpr unsigned minimum_worlds=8;
+        if (scene.actions.size()<minimum_worlds || std::uint64_t(scene.width)*scene.height*12>(128ull<<20))
+            return {};
+        auto it=scene.actions.begin();
+        while (it!=scene.actions.end() && std::holds_alternative<OwnedScene::Draw>(*it))++it;
+        const auto first_world=it;
+        while (it!=scene.actions.end() && std::holds_alternative<OwnedScene::World>(*it))++it;
+        if (it-first_world<minimum_worlds || first_world-scene.actions.begin()>16)return {};
+        auto key=std::make_shared<PhysicalPrefixKey>();
+        key->base=physical_paint_base(scene,target);
+        for (auto action=scene.actions.begin();action!=first_world;++action) {
+            const auto &draw=std::get<OwnedScene::Draw>(*action);
+            const auto &setup=scene.setup_for(draw);
+            if (draw.self_source || draw.run.look.reads_fork_alpha || ((setup[0]&2u) && !draw.texture))return {};
+            const auto vertices=std::span(scene.held_vertices).subspan(draw.run.first_vertex,draw.run.vertices);
+            key->screen.push_back({draw,setup,{vertices.begin(),vertices.end()}});
+        }
+        key->world.reserve(it-first_world);
+        for (auto action=first_world;action!=it;++action) {
+            auto operand=physical_world_operand(std::get<OwnedScene::World>(*action),target,time);
+            if (!operand)return {};
+            key->world.push_back(std::move(*operand));
+        }
+        if (resident && submitted->load(std::memory_order_acquire) && *resident==*key) {
+            ++restores;
+            return {resident,planes,false};
+        }
+        if (previous && *previous==*key)return {previous,{},true};
+        previous=std::move(key);
+        return {};
+    }
+
+    void capture(Key key,At1VkDevice device,At1VkEncoder encoder,const ::at1::vulkan_scene::VisualTarget &target,
+                 SceneDepth &depth) {
+        auto value=capture_physical_planes(device,encoder,target,depth);
+        if (!value)return;
+        if (!receipt)receipt=std::make_shared<std::atomic_bool>(false);
+        ++captures;
+        resident=std::move(key);
+        submitted=receipt;
+        planes=std::move(value);
+    }
+};
+PhysicalPrefixCache physical_prefix;
+void reset_physical_prefix() noexcept {physical_prefix={};}

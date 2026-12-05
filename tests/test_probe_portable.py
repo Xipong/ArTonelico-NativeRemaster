@@ -133,8 +133,9 @@ def test_bundled_launch_requires_default_discovery_and_actual_mount(monkeypatch)
     assert module.planned_files_match(plan,root)
     for key in ('boot_elf','disc_layout'):
         assert not module.planned_files_match(dict(plan,**{key:plan[key].replace('PC Install','Other')}),root)
-    mount='[disc] '+plan['disc_layout']+': 118 installed files, 1847248 compatibility sectors\n'
+    mount='[disc] '+plan['disc_layout']+': 118 installed files\n'
     assert module.mounted_from(mount,root)
+    assert module.mounted_from(mount.replace('files\n', 'files, 1847248 compatibility sectors\n'),root)
     assert not module.mounted_from('',root)
     assert not module.mounted_from(mount+mount.replace('PC Install','Other'),root)
 
@@ -324,7 +325,7 @@ def public_probe(tmp_path, monkeypatch):
                     +NATIVE+
                     '[window-stats] ee=1200 presents=600 failed=600 capped=600\n'
                     '[gpu] presenting with Fifo (the surface offers Fifo, Immediate), frame latency 2\n'
-                    f'[disc] {source}/disc.at1layout: 118 installed files, 1847248 compatibility sectors\n')
+                    f'[disc] {source}/disc.at1layout: 118 installed files\n')
             if translated:
                 text += ('[at1-text] configured source-bound mode=present\n'
                          '[at1-ui] targets=264 unique_seen=3 draw=3 metrics=12 refusals=0\n')
@@ -488,3 +489,16 @@ def test_presentation_settings_keep_output_cap_display_and_history_separate():
         'requested_cap': 170, 'desktop_mode_hz': 240, 'owner_history_ticks': 1}
     assert module.presentation_settings(settings.replace('requested_cap=170', 'requested_cap=70'))['requested_cap'] == 70
     assert module.presentation_settings(settings.replace('desktop_mode_hz=240', '')) == {}
+
+
+def test_process_cost_probe_omits_per_refresh_diagnostics_and_gpu_readback(public_probe):
+    audio = '[audio] default output speakers (wasapi); callback PCM16 stereo 48000 Hz\n'
+    code, report = public_probe('--real-audio', '--present-mode', 'fifo', '--pipeline-timing', 'cpu',
+                                extra_log=audio)
+    assert code == 0
+    assert report['capture'] is None and report['frame_timing'] is None
+    cfg = json.loads((Path(module.os.environ['AGENT_OUT_DIR']) / 'private-launch.json').read_text())
+    assert cfg['environment']['AT1_SOURCE_ACK_ROUTE'] == '1'
+    assert cfg['environment']['AT1_VK_QUEUE_TIMING'] == '0'
+    assert 'AT1_VISUAL_TIMING' not in cfg['environment']
+    assert '--frame-timing' not in cfg['command_line'] and '--snapshot' not in cfg['command_line']

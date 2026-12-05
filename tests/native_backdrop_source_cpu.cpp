@@ -55,7 +55,9 @@ static bool publish(Cpu &,unsigned owner,const ps2::at1_tim2_transfer::Upload &u
 static bool publish_surface(Cpu &,const source::SurfaceImage &upload) {
     check(upload.valid() && upload.resources==ps2::at1_display_source::owner.current(),"surface source owner");
     check(upload.surround==wide_ui,"RGB surface surround ownership");
-    image(upload.height,upload.target==upload.resources->colors[0]?0:1,upload.rgb,upload.width);return true;
+    std::vector<std::uint8_t> rgb;
+    for(const unsigned pixel:*upload.pixels)for(unsigned shift:{0u,8u,16u})rgb.push_back(pixel>>shift);
+    image(upload.height,upload.target==upload.resources->colors[0]?0:1,rgb,upload.width);return true;
 }
 static void transfer(Cpu &c) {
     ++original_transfers;
@@ -187,6 +189,26 @@ int main(int argc,char **argv) try {
     check(publications==expected && draws==(expected==1?0u:expected) &&
           flushes==(native?0u:draws) && barriers==(native?0u:draws),"source operation order/count");
     check(original_transfers==(native?0u:expected),"native source still called retired IMAGE SDK");
+    if(native && expected==1) {
+        const unsigned at=base+layout::current_offset;
+        source::BandPixels band;
+        const auto linear=band.read(at,layout::band_view_width,0);
+        const auto *allocation=linear.data();
+        const auto repeat=band.read(at,layout::band_view_width,0);
+        check(repeat.data()==allocation,"unchanged band was reprojected");
+        const auto apron=band.read(at,layout::band_view_width,layout::band_padding);
+        check(std::ranges::equal(apron,source::linear_image(at,layout::band_height,layout::band_view_width,layout::band_padding)),
+              "band apron reused a different sampling chart");
+        const auto first=source::surface_pixels.read(at);
+        check(first==source::surface_pixels.read(at),"unchanged backdrop must retain its immutable pixels");
+        const auto prior=first->front();
+        st8(at,std::uint8_t(prior^1u));
+        const auto changed=band.read(at,layout::band_view_width,layout::band_padding);
+        check(std::ranges::equal(changed,source::linear_image(at,layout::band_height,layout::band_view_width,layout::band_padding)),
+              "band publication lost an overlapping guest write");
+        const auto next=source::surface_pixels.read(at);
+        check(next!=first && next->front()==(prior^1u) && first->front()==prior,"backdrop write or retained pixels");
+    }
     event(6);bytes({g_ram+globals,32+14*96});word(yields);
     std::printf("PASS backdrop outputs=%u draws=%u hash=%016llx\n",publications,draws,static_cast<unsigned long long>(digest));
 } catch(const std::exception &e) {std::fprintf(stderr,"FAIL %s\n",e.what());return 1;}

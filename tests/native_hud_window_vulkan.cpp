@@ -136,7 +136,30 @@ std::uint64_t render(std::uint64_t frame,int x,int y,int w,int h,bool &replaced,
     {
         const auto pass=at1VkEncoderBeginRenderPass(encoder.get(),&rd);
         fixture::check(bool(pass),"offscreen pass");
-        const auto receipts=encode_window_ui(pass,window,{x,y,w,h},nullptr);
+        const auto plan=plan_window_ui(window,{x,y,w,h});
+        if (plan.count) {
+            VisualSceneOutput::Slot slot;
+            slot.paint_serial=1;
+            const std::uint32_t words[8]{unsigned(w),unsigned(h),0,0,0,unsigned(w),unsigned(h),0};
+            const auto tag=visual::blit_tag(&slot,words,plan);
+            auto later=plan;
+            ++later.receipts[0].frame;
+            fixture::check(tag && visual::blit_tag(&slot,words,later)==tag,"new ticket preserves identical visible UI");
+            ++later.draws[0].first_instance;
+            fixture::check(visual::blit_tag(&slot,words,later)!=tag,"changed HUD placement invalidates window pixels");
+            WindowPlan empty;
+            empty.content=1;
+            const auto base=visual::blit_tag(&slot,words,empty);
+            slot.base_paint_serial=slot.paint_serial++;
+            slot.changed_pixels=std::array<unsigned,4>{8,7,5,4};
+            std::uint64_t parent{};
+            fixture::check(visual::blit_tag(&slot,words,empty,&parent)!=base && parent==base,
+                "bounded source change can update the exact prior window composition");
+            visual::blit_tag(&slot,words,plan,&parent);
+            fixture::check(parent==0,"drawing a HUD invalidates a scene-only update");
+        }
+        plan.record(pass,{x,y,w,h});
+        const auto receipts=plan.receipts;
         at1VkRenderPassEnd(pass);
         const auto &hud=receipts[unsigned(at1::window_ui::Layer::hud)];
         fixture::check(!at1::window_ui::presented(11,41,7,at1::window_ui::Layer::hud),"encode forged a surface receipt");

@@ -401,8 +401,21 @@ WindowLayer::Pool g_window_payload_pool;
 std::uint64_t g_window_content_revision{};
 At1VkRenderPipeline g_window_pipeline=nullptr;
 At1VkDescriptorSetLayout g_window_layout=nullptr;
-WindowReceipts encode_window_ui(At1VkRenderPass pass,const WindowPicture &window,
-                                at1::window_ui::FittedViewport fitted,std::uint64_t *content_key=nullptr);
+struct WindowDraw {
+    std::uint64_t revision{};
+    unsigned draws{},first_instance{};
+    bool hud{};
+    bool operator==(const WindowDraw &) const = default;
+};
+struct WindowPlan {
+    std::array<WindowDraw,3> draws{}; // carried base, HUD and modal
+    std::array<const WindowLayer::Payload *,3> payloads{};
+    unsigned count{};
+    WindowReceipts receipts{};
+    std::uint64_t content{};
+    void record(At1VkRenderPass,at1::window_ui::FittedViewport) const;
+};
+WindowPlan plan_window_ui(const WindowPicture &,at1::window_ui::FittedViewport);
 WindowReceipts g_encoded_window_receipts{}; // sync completion only; async copies into its job
 std::uint32_t g_scale = 1;
 int g_render_percent = 0; // nonzero only for output-driven primary startup with a drawable
@@ -737,6 +750,7 @@ static constexpr const char *g_shader_backend = "vulkan";
 namespace post {
 struct Job {
     At1VkEncoder enc = nullptr;
+    std::shared_ptr<std::atomic_bool> scene_prefix;
     std::uint64_t trace_frame = 0, trace_commands = 0;
     std::uint64_t frontier_frame = 0, frontier_serial = 0;
     const char *trace_route = "source-post";
@@ -1230,6 +1244,10 @@ void run(Job &j) {
     require_live_device();
     const auto frontier_queue = j.frontier_frame ? tail_trace::Clock::now() : tail_trace::Clock::time_point{};
     g_live_submissions.submit(cmd, j.trace_route, j.trace_frame, j.trace_commands);
+    if (j.scene_prefix) {
+        j.scene_prefix->store(true,std::memory_order_release);
+        j.scene_prefix.reset();
+    }
     const auto frontier_end = j.frontier_frame ? tail_trace::Clock::now() : tail_trace::Clock::time_point{};
 
     at1VkCommandBufferRelease(cmd);
@@ -1417,6 +1435,37 @@ namespace visual {
 std::unique_ptr<VisualSceneOutput> output;
 host_presentation::VisualClock clock;
 std::uint64_t request{}, layout{}, rendered{}, shown{}, reused_scene{};
+// A slot's serial identifies a completed scene recording. The window shader
+// also depends on the fitted rectangle and sampling mode. Issue a new tag
+// whenever either operand changes, even when a scene image is reused.
+struct BlitIdentity {
+    std::uint64_t paint{};
+    std::array<std::uint32_t,8> words{};
+    unsigned width{},height{};
+    std::array<WindowDraw,3> layers{};
+    bool discrete{};
+    bool operator==(const BlitIdentity &) const = default;
+};
+std::uint64_t blit_tag(const VisualSceneOutput::Slot *slot,const std::uint32_t (&words)[8],const WindowPlan &window,
+        std::uint64_t *previous_paint_tag=nullptr) {
+    if(previous_paint_tag)*previous_paint_tag=0;
+    if(g_overlay.on || !window.content || (!slot && !g_picture.revision))return 0;
+    static BlitIdentity previous;
+    static std::uint64_t tag{},base_tag{};
+    // A discrete publication pins an immutable color generation through all
+    // of its displays. UI revisions certify byte-identical payloads, while
+    // the current source frame still receives its own presentation tickets.
+    const BlitIdentity current{slot ? slot->paint_serial : g_picture.revision,std::to_array(words),
+        g_surface_width,g_surface_height,window.draws,!slot};
+    if(current!=previous) {
+        auto base=current;
+        if (slot)base.paint=slot->base_paint_serial;
+        base_tag=(slot && slot->changed_pixels && !window.count && base==previous) ? tag : 0;
+        previous=current;++tag;
+    }
+    if(previous_paint_tag)*previous_paint_tag=base_tag;
+    return tag;
+}
 using Fence=::at1::vulkan_scene::VisualFence;
 Fence completed() { return {g_live_submissions.epoch,g_live_submissions.completed}; }
 void reset() {
@@ -1474,41 +1523,56 @@ std::optional<std::array<unsigned,4>> nonblack_scissor(const std::uint32_t (&wor
 
 WindowReceipts encode_picture(At1VkEncoder enc,At1VkTexture present_texture,const RetainedPicture &picture,
                               const std::uint32_t (&words)[8],At1VkDescriptorSet retained_group,
-                              std::uint64_t &content_key,std::optional<std::array<unsigned,4>> black_bounds={}) {
+                              std::uint64_t &content_key,std::optional<std::array<unsigned,4>> black_bounds={},
+                              const VisualSceneOutput::Slot *slot=nullptr) {
     wt::Scope s(wt::kRenderPass);
-    At1VkRenderPassColorAttachment color = AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT;
-    color.view = present_texture;
-    color.loadOp = At1VkLoadOp_Clear;
-    color.storeOp = At1VkStoreOp_Store;
-    color.clearValue = At1VkColor{0.0, 0.0, 0.0, 1.0};
-    At1VkRenderPassDescriptor rd = AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;
-    rd.colorAttachmentCount = 1;
-    rd.colorAttachments = &color;
-    At1VkRenderPass rp = at1VkEncoderBeginRenderPass(enc, &rd);
-    // present() sealed these dimensions with this picture's blit parameters.
-    // Never re-read a mutable display preference when encoding its viewport.
     const auto rect=picture_viewport(words);
-    at1VkRenderPassSetViewport(rp, static_cast<float>(rect.x), static_cast<float>(rect.y),
-                                    static_cast<float>(rect.width), static_cast<float>(rect.height), 0.0f, 1.0f);
-    auto pipeline=g_blit;
-    if(words[7]&0x80000000u) {
-        if(words[0]==words[5] && words[1]==words[6]) pipeline=g_native_size_blit;
-        else if(g_area_blit && ((4*words[0]==5*words[5] && 4*words[1]==5*words[6]) ||
-                               (2*words[0]==3*words[5] && 2*words[1]==3*words[6]))) pipeline=g_area_blit;
+    const auto window=plan_window_ui(picture.window,rect);
+    std::uint64_t base_tag{};
+    const auto tag=(&picture==&g_picture) ? visual::blit_tag(slot,words,window,&base_tag) : 0;
+    const bool preserved=tag && at1VkEncoderReusePresentation(enc,present_texture,tag);
+    At1VkRenderPass rp=nullptr;
+    if(!preserved) {
+        auto color=AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT;
+        // A complete previous paint can also serve as a base for a changed
+        // Screen rectangle. Both the unclipped image and the sampling chart
+        // must match; source bounds alone say nothing about an acquired image.
+        std::optional<std::array<unsigned,4>> damage;
+        if (base_tag && slot && slot->target && slot->changed_pixels &&
+            slot->target->layout().width==words[0] && slot->target->layout().height==words[1] &&
+            at1VkTextureSetPresentationContent(present_texture,tag)==base_tag)
+            damage=nonblack_scissor(words,*slot->changed_pixels,rect);
+        if (damage && (!(*damage)[2] || !(*damage)[3]))damage.reset();
+        color.view=present_texture;color.loadOp=damage ? At1VkLoadOp_Load : At1VkLoadOp_Clear;
+        color.storeOp=At1VkStoreOp_Store;
+        color.clearValue={0.0,0.0,0.0,1.0};
+        auto rd=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;
+        rd.colorAttachmentCount=1;rd.colorAttachments=&color;
+        if (damage)std::ranges::copy(*damage,rd.renderArea);
+        rp=at1VkEncoderBeginRenderPass(enc,&rd);
+        at1VkRenderPassSetViewport(rp, static_cast<float>(rect.x), static_cast<float>(rect.y),
+                                        static_cast<float>(rect.width), static_cast<float>(rect.height), 0.0f, 1.0f);
+        auto pipeline=g_blit;
+        if(words[7]&0x80000000u) {
+            if(words[0]==words[5] && words[1]==words[6]) pipeline=g_native_size_blit;
+            else if(g_area_blit && ((4*words[0]==5*words[5] && 4*words[1]==5*words[6]) ||
+                                   (2*words[0]==3*words[5] && 2*words[1]==3*words[6]))) pipeline=g_area_blit;
+        }
+        at1VkRenderPassSetPipeline(rp,pipeline);
+        at1VkRenderPassSetDescriptorSet(rp, 0, retained_group ? retained_group :
+            g_scene_texture.group, 0, nullptr);
+        // Redraw pixels which became black as well as newly visible ones.
+        const auto crop=damage ? damage : black_bounds ? nonblack_scissor(words,*black_bounds,rect) : std::nullopt;
+        if (!crop) {
+            at1VkRenderPassDraw(rp,3,1,0,0);
+        } else if ((*crop)[2] && (*crop)[3]) {
+            at1VkRenderPassSetScissorRect(rp,(*crop)[0],(*crop)[1],(*crop)[2],(*crop)[3]);
+            at1VkRenderPassDraw(rp,3,1,0,0);
+            at1VkRenderPassSetScissorRect(rp,0,0,g_surface_width,g_surface_height);
+        }
     }
-    at1VkRenderPassSetPipeline(rp,pipeline);
-    at1VkRenderPassSetDescriptorSet(rp, 0, retained_group ? retained_group :
-        g_scene_texture.group, 0, nullptr);
-    const auto crop=black_bounds ? nonblack_scissor(words,*black_bounds,rect) : std::nullopt;
-    if (!crop) {
-        at1VkRenderPassDraw(rp,3,1,0,0);
-    } else if ((*crop)[2] && (*crop)[3]) {
-        at1VkRenderPassSetScissorRect(rp,(*crop)[0],(*crop)[1],(*crop)[2],(*crop)[3]);
-        at1VkRenderPassDraw(rp,3,1,0,0);
-        at1VkRenderPassSetScissorRect(rp,0,0,g_surface_width,g_surface_height);
-    }
-    std::uint64_t window_content{};
-    const auto receipts=encode_window_ui(rp,picture.window,rect,&window_content);
+    if(!preserved)window.record(rp,rect);
+    const auto window_content=window.content;
     at1::VisualContent content;
     content.add(content_key);content.add(words[0]);content.add(words[1]);
     content.add(words[5]);content.add(words[6]);content.add(words[7]);content.add(window_content);
@@ -1526,11 +1590,11 @@ WindowReceipts encode_picture(At1VkEncoder enc,At1VkTexture present_texture,cons
         at1VkRenderPassSetDescriptorSet(rp, 0, g_overlay.group, 0, nullptr);
         at1VkRenderPassDraw(rp, 3, 1, 0, 0);
     }
-    at1VkRenderPassEnd(rp);
+    if(rp)at1VkRenderPassEnd(rp);
     content_key=content_key && window_content && (!overlay_drawn || g_overlay.content_key) ? content.key() : 0;
     if (&picture==&g_picture && g_present_capture.armed())
         g_present_capture.encode(g_device,enc,present_texture,picture.capture_frame,words,g_video_limits.maxBufferSize);
-    return receipts;
+    return window.receipts;
 }
 
 // Opt-in CPU wall-clock census for at most three adjacent native source markers.
@@ -1683,8 +1747,9 @@ void submit() {
     ++g_submits;
     if(wt::g_on)++wt::g_submits;
     if(ps2::hitch::on())++g_hitch_now.submits;
-    if (card_work) hw::scene_submitted();
     auto &j=post::slot();
+    j.scene_prefix=hw::take_scene_prefix_receipt();
+    if (card_work) hw::scene_submitted();
     j.enc=enc;
     j.trace_route="source-scene-post";
     j.trace_frame=trace_frame;
@@ -2309,53 +2374,57 @@ bool prepare_window_ui_programs(std::span<SurfacePrograms> programs) {
     g_window_layout=at1VkDeviceCreateDescriptorSetLayout(g_device,&descriptor);
     return g_window_layout && create_surface_programs(kWindowUiShader,g_window_layout,programs,{{"fs",&SurfacePrograms::window}},true);
 }
-WindowReceipts encode_window_ui(At1VkRenderPass pass,const WindowPicture &window,
-                                at1::window_ui::FittedViewport fitted,std::uint64_t *content_key) {
-    WindowReceipts receipts{};
+WindowPlan plan_window_ui(const WindowPicture &window,at1::window_ui::FittedViewport fitted) {
+    WindowPlan plan;
     at1::VisualContent content;
     bool known=true;
-    if(content_key)*content_key=content.key(); // No visible window layers is known empty content.
+    plan.content=content.key();
     if((!window.visible_hud() && !window.layers[1]) ||
        !g_window_pipeline || !window_fits_drawable(window.display) ||
-       !at1::window_ui::same_display(window.display,at1::window_ui::display()))return receipts;
-    std::optional<bool> previous_hud;
-    At1VkDescriptorSet previous_group{};
-    const auto draw=[&](const WindowLayer &layer,unsigned draws) {
+       !at1::window_ui::same_display(window.display,at1::window_ui::display()))return plan;
+    const auto append=[&](const WindowLayer &layer,unsigned draws) {
         if (!draws || !layer.gpu || !layer.gpu->group) return false;
         const bool hud=layer.packet.layer==at1::window_ui::Layer::hud;
         const auto instances=hud ? at1::window_ui::hud_fitted_instances(window.display,fitted)
                                  : std::optional<std::uint32_t>{0};
         if(!instances)return false;
-        if(!previous_hud) {
-            at1VkRenderPassSetViewport(pass,0,0,float(g_surface_width),float(g_surface_height),0,1);
-            at1VkRenderPassSetPipeline(pass,g_window_pipeline);
-        }
-        if(previous_hud!=hud) {
-            if(hud)at1VkRenderPassSetScissorRect(pass,unsigned(fitted.x),unsigned(fitted.y),
-                                                       unsigned(fitted.width),unsigned(fitted.height));
-            else at1VkRenderPassSetScissorRect(pass,0,0,g_surface_width,g_surface_height);
-            previous_hud=hud;
-        }
-        if(previous_group!=layer.gpu->group)
-            at1VkRenderPassSetDescriptorSet(pass,0,previous_group=layer.gpu->group,0,nullptr);
-        g_window_payload_pool.record(layer.gpu.get());
-        at1VkRenderPassDraw(pass,6,draws,0,*instances);
+        plan.payloads[plan.count]=layer.gpu.get();
+        plan.draws[plan.count++]={layer.content_revision,draws,*instances,hud};
         known=known && layer.content_revision;
         content.add(layer.content_revision);content.add(draws);content.add(hud);content.add(*instances);
         return true;
     };
-    // Borrow only the authored base. Its previous overlays are outside the
-    // draw prefix, and the base cannot produce a canonical UI receipt.
-    if (const auto &base=window.encounter_base; base && !g_overlay.on)
-        draw(*base,base->packet.encounter_base_draws);
-    const auto count=window.layers.size();
-    for(unsigned i=0;i<count;++i) {
+    // A carried base contributes just its prefix and has no current UI ticket.
+    if(const auto &base=window.encounter_base;base && !g_overlay.on)
+        append(*base,base->packet.encounter_base_draws);
+    for(unsigned i=0;i<window.layers.size();++i) {
         const auto &layer=window.layers[i];
-        if (!layer || !draw(*layer,unsigned(layer->packet.draws.size()))) continue;
-        receipts[i]={layer->packet.frame,layer->packet.space.display.revision,layer->packet.owner_epoch,layer->packet.layer};
+        if(layer && append(*layer,unsigned(layer->packet.draws.size())))
+            plan.receipts[i]={layer->packet.frame,layer->packet.space.display.revision,layer->packet.owner_epoch,layer->packet.layer};
     }
-    if(content_key)*content_key=known ? content.key() : 0;
-    return receipts;
+    plan.content=known ? content.key() : 0;
+    return plan;
+}
+
+void WindowPlan::record(At1VkRenderPass pass,at1::window_ui::FittedViewport fitted) const {
+    if (!count)return;
+    at1VkRenderPassSetViewport(pass,0,0,float(g_surface_width),float(g_surface_height),0,1);
+    at1VkRenderPassSetPipeline(pass,g_window_pipeline);
+    std::optional<bool> previous_hud;
+    At1VkDescriptorSet group{};
+    for(unsigned i=0;i<count;++i) {
+        const auto &draw=draws[i];
+        if(previous_hud!=draw.hud) {
+            if(draw.hud)at1VkRenderPassSetScissorRect(pass,unsigned(fitted.x),unsigned(fitted.y),
+                                                           unsigned(fitted.width),unsigned(fitted.height));
+            else at1VkRenderPassSetScissorRect(pass,0,0,g_surface_width,g_surface_height);
+            previous_hud=draw.hud;
+        }
+        if(group!=payloads[i]->group)
+            at1VkRenderPassSetDescriptorSet(pass,0,group=payloads[i]->group,0,nullptr);
+        g_window_payload_pool.record(payloads[i]);
+        at1VkRenderPassDraw(pass,6,draw.draws,0,draw.first_instance);
+    }
 }
 }
 
@@ -2885,20 +2954,27 @@ void upload_surface_rgb24(std::uint64_t resource,unsigned width,unsigned height,
         (raster ? !rgb.empty() : rgb.size()!=std::size_t(width)*height*3))
         throw std::invalid_argument("invalid native surface RGB image");
     if(raster) {
-        flush_all();
-        hw::scene_position(static_cast<std::uint32_t>(g_commands.size()));
-        hw::scene_surface_rgb24(resource,width,height,{},surround,std::move(raster));
+        upload_surface_pixels(resource,width,height,{},surround,std::move(raster));
         return;
     }
-    auto image=std::make_shared<at1::hd::Image>();
-    image->width=width;image->height=height;image->format=4;
-    std::vector<std::uint32_t> pixels(std::size_t(width)*height);
-    for (std::size_t i=0;i<pixels.size();++i)
-        pixels[i]=std::uint32_t(rgb[3*i])|(std::uint32_t(rgb[3*i+1])<<8)|(std::uint32_t(rgb[3*i+2])<<16);
-    image->blocks=std::move(pixels);
+    auto pixels=std::make_shared<std::vector<std::uint32_t>>(std::size_t(width)*height);
+    for(std::size_t i=0;i<pixels->size();++i)
+        (*pixels)[i]=std::uint32_t(rgb[3*i])|(std::uint32_t(rgb[3*i+1])<<8)|(std::uint32_t(rgb[3*i+2])<<16);
+    upload_surface_pixels(resource,width,height,std::move(pixels),surround,{});
+}
+
+void upload_surface_pixels(std::uint64_t resource,unsigned width,unsigned height,
+                           std::shared_ptr<const std::vector<std::uint32_t>> pixels,bool surround,
+                           ::at1::display_resources::RasterLease raster) {
+    std::shared_ptr<at1::hd::Image> image;
+    if(pixels) {
+        image=std::make_shared<at1::hd::Image>();
+        image->width=width;image->height=height;image->format=4;
+        image->blocks=at1::hd::BlockPayload(std::move(pixels));
+    }
     flush_all();
     hw::scene_position(static_cast<std::uint32_t>(g_commands.size()));
-    hw::scene_surface_rgb24(resource,width,height,std::move(image),surround);
+    hw::scene_surface_rgb24(resource,width,height,std::move(image),surround,std::move(raster));
 }
 
 void publish_image(const at1_tim2_transfer::Upload &source) {
@@ -3197,7 +3273,7 @@ void configure_surface() {
     config.usage |= g_present_capture.extra_usage();
     if (g_frame_latency) config.maximumFrameLatency = g_frame_latency;
     require_live_device();
-    at1VkSurfaceConfigure(g_surface, &config);
+    at1VkSurfaceConfigurePreservingContents(g_surface, &config);
     if (format_changed && !select_surface_programs()) {
         ::ps2::terminal_log::report("%s","[gpu] recreated surface has no prepared presentation program\n");
         exit_failed_presentation();
@@ -3941,14 +4017,20 @@ PictureAdmission present_visual(bool exact_time) {
     if (!image_encoder) throw std::runtime_error("cannot start visual command recording");
     const auto group=slot ? slot->group : g_scene_texture.group;
     if (!group) throw std::runtime_error("visual presentation has no sampled image");
-    if (slot && !reused && !scene->record_at(sample.time_ns,image_encoder.get(),*slot->target))
+    if (slot && !reused && !visual::output->record(*slot,visual::completed(),sample.time_ns,image_encoder.get(),
+            !exact_time && !g_present_capture.armed() && !tail_trace::range().first))
         throw std::runtime_error("visual scene rejected its render target or scene data");
     std::uint32_t words[8];
     retained_blit_words(g_picture,words);
     post::write_picture_uniform(words);
     auto content=reused ? reused->sample.content : scene ? scene->content_key() : 0;
     const auto bounds=slot ? visual::output->black_content_bounds(*slot,bool(reused),words[0],words[1]) : std::nullopt;
-    g_encoded_window_receipts=encode_picture(image_encoder.get(),drawable.texture,g_picture,words,group,content,bounds);
+    if(slot && !reused) {
+        slot->base_paint_serial=slot->paint_serial;
+        slot->paint_serial=visual::rendered+1;
+        slot->changed_pixels=scene->changed_bounds(*slot->target);
+    }
+    g_encoded_window_receipts=encode_picture(image_encoder.get(),drawable.texture,g_picture,words,group,content,bounds,slot);
     const auto pending=g_pending_present_source.exchange(0);
     const auto frame=std::uint64_t(native_pointer_source_frame(pending));
     desktop_input::VisualCamera camera;

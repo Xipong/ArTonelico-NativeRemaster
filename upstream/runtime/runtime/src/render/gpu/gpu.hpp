@@ -84,6 +84,9 @@ void publish_image(const at1_tim2_transfer::Upload &);
 void upload_surface_rgb24(std::uint64_t resource,unsigned width,unsigned height,
                           std::span<const std::uint8_t> rgb,bool surround=false,
                           ::at1::display_resources::RasterLease raster={});
+void upload_surface_pixels(std::uint64_t resource,unsigned width,unsigned height,
+                           std::shared_ptr<const std::vector<std::uint32_t>> pixels,bool surround,
+                           ::at1::display_resources::RasterLease raster);
 void retire_images(std::uint64_t object);
 void publish_display(const ::at1::display_resources::Turn &);
 void publish_surface(const ::at1::surface_resources::Turn &);

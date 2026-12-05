@@ -362,6 +362,21 @@ int main(int argc, char** argv) {
     set_extent(C, 30.0f);
     assign({{61, A}, {64, B}, {255, C}});
     check(spatial.cell({1, 0}).next(0) == 61, "activation did not index authored bounds");
+    const auto shifted = [&](float dx) {
+        auto c = cpu();
+        set32(c.r[18], A);
+        set32(c.r[16], 62);
+        c.f[22] = std::bit_cast<std::uint32_t>(dx);
+        at1_room_objects_source::skip_outside_translated_room(c);
+        return c.r[16].w[0];
+    };
+    check(shifted(19.f) == 64 && shifted(29.f) == 255, "translated query lost its changed destination");
+    set_extent(B, 30.0f);
+    spatial.changed(B);
+    check(shifted(29.f) == 64, "translated query skipped an object moved by a callback");
+    set_extent(B, 20.0f);
+    spatial.changed(B);
+
     const auto retail_support = support(false, true);
     check(retail_support == std::vector<std::uint32_t>({A, B, C}), "fixture missed ordered slots");
 

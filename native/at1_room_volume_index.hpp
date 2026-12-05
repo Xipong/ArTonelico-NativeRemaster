@@ -23,8 +23,14 @@ class VolumeIndex {
         bool operator==(const BucketRange&) const = default;
     };
 
+    static constexpr double bucket_size = 2.0 * motion::kCellSize;
+    static constexpr double coordinate_limit = 65536.0;
+    // bucket_range admits only this bounded interval. Include the negative
+    // fractional bucket below truncation and keep zero as the middle slot.
+    static constexpr int bucket_origin = int(coordinate_limit / bucket_size) + 1;
+
     struct Axis {
-        std::unordered_map<int, RoomSlotMask> buckets;
+        std::array<RoomSlotMask, 2 * bucket_origin + 1> buckets{};
         std::array<BucketRange, RoomSlotMask::end> slot_ranges{};
         RoomSlotMask unbounded;
 
@@ -32,15 +38,12 @@ class VolumeIndex {
             const auto prior = slot_ranges[slot];
             if (prior == next) return;
             if (!prior.unbounded) {
-                for (int bucket = prior.first; bucket <= prior.last; ++bucket) {
-                    const auto entry = buckets.find(bucket);
-                    auto& slots = entry->second;
-                    slots.set(slot, false);
-                    if (slots.next(0) == RoomSlotMask::end) buckets.erase(entry);
-                }
+                for (int bucket = prior.first; bucket <= prior.last; ++bucket)
+                    buckets[bucket_origin + bucket].set(slot, false);
             }
             if (!next.unbounded) {
-                for (int bucket = next.first; bucket <= next.last; ++bucket) buckets[bucket].set(slot, true);
+                for (int bucket = next.first; bucket <= next.last; ++bucket)
+                    buckets[bucket_origin + bucket].set(slot, true);
             }
             unbounded.set(slot, next.unbounded);
             slot_ranges[slot] = next;
@@ -50,10 +53,9 @@ class VolumeIndex {
             if (range.unbounded) return active_room_objects.occupied();
             auto result = unbounded;
             for (int bucket = range.first; bucket <= range.last; ++bucket) {
-                const auto entry = buckets.find(bucket);
-                if (entry == buckets.end()) continue;
+                const auto& slots = buckets[bucket_origin + bucket];
                 for (unsigned word = 0; word < result.words.size(); ++word) {
-                    result.words[word] |= entry->second.words[word];
+                    result.words[word] |= slots.words[word];
                 }
             }
             return result;
@@ -61,8 +63,6 @@ class VolumeIndex {
     };
 
     static BucketRange bucket_range(double first, double last) {
-        constexpr double bucket_size = 2.0 * motion::kCellSize;
-        constexpr double coordinate_limit = 65536.0;
         if (!(first >= -coordinate_limit && last <= coordinate_limit)) return {.unbounded = true};
         const auto low = static_cast<int>(std::floor(first / bucket_size));
         const auto high = static_cast<int>(std::floor(last / bucket_size));
@@ -99,15 +99,43 @@ class VolumeIndex {
         return result;
     }
 
+    // A guest collision loop asks for the next slot after each narrow-phase
+    // callback. Keep the last mask for each query on the EE owner, so an
+    // unchanged probe can resume without rebuilding it.
+    template<std::size_t N>
+    struct Query {
+        std::array<std::uint32_t, N> key{};
+        RoomSlotMask mask;
+        bool valid{};
+
+        template<class Build>
+        RoomSlotMask get(std::array<std::uint32_t, N> probe, Build build) {
+            if (!valid || key != probe) {
+                mask = build();
+                key = probe;
+                valid = true;
+            }
+            return mask;
+        }
+    };
+
     Axis x_, z_;
+    mutable Query<3> cell_query_, disk_query_;
+    mutable Query<6> translated_query_;
+
+    void invalidate_queries() {
+        cell_query_.valid = disk_query_.valid = translated_query_.valid = false;
+    }
 
 public:
     void erase(unsigned slot) {
+        invalidate_queries();
         x_.replace(slot, {});
         z_.replace(slot, {});
     }
 
     void clear() {
+        invalidate_queries();
         x_ = {};
         z_ = {};
     }
@@ -115,6 +143,7 @@ public:
     void changed(std::uint32_t object) {
         const auto [first, last] = active_room_objects.memberships(object);
         if (first == last) return;
+        invalidate_queries();
         const auto [x, z] = index_extent(at1_room_geometry::geometry.at(object));
         for (auto it = first; it != last; ++it) {
             x_.replace(it->second, x);
@@ -135,7 +164,8 @@ public:
         const auto axis = [width](int value) {
             return bucket_range(double(value) * motion::kCellSize, (double(value) + width) * motion::kCellSize);
         };
-        return candidates(axis(cell.x), axis(cell.z));
+        return cell_query_.get({std::uint32_t(cell.x), std::uint32_t(cell.z), width},
+                               [&] { return candidates(axis(cell.x), axis(cell.z)); });
     }
 
     [[nodiscard]] RoomSlotMask authored_bounds(motion::Bounds bounds) const {
@@ -147,15 +177,36 @@ public:
         return candidates(axis(bounds.left, bounds.right), axis(bounds.near, bounds.far));
     }
 
+    [[nodiscard]] RoomSlotMask translated(const at1_room_geometry::Extent& extent,
+                                          std::uint32_t dx, std::uint32_t dz) const {
+        using at1_room_geometry::Plane;
+        return translated_query_.get({extent.word(Plane::Left), extent.word(Plane::Near),
+                                      extent.word(Plane::Right), extent.word(Plane::Far), dx, dz}, [&] {
+            // These projections never publish floating-point status to the EE.
+            std::uint32_t status = 0;
+            const auto shifted = [&](Plane plane, std::uint32_t delta) {
+                return std::bit_cast<float>(fp::ee::add(status, delta, extent.word(plane)));
+            };
+            auto result = authored_bounds(extent.cells());
+            const auto destination = authored_bounds({shifted(Plane::Left, dx), shifted(Plane::Near, dz),
+                                                      shifted(Plane::Right, dx), shifted(Plane::Far, dz)});
+            for (unsigned i = 0; i < result.words.size(); ++i) result.words[i] |= destination.words[i];
+            return result;
+        });
+    }
+
     [[nodiscard]] RoomSlotMask disk(motion::Point center, float radius) const {
         if (!std::isfinite(center.x) || !std::isfinite(center.z) || !std::isfinite(radius)) {
             return active_room_objects.occupied();
         }
         // Round outward by one world unit. In this coordinate range it covers
         // EE projection and distance rounding before the exact edge test.
-        const double extent = 1.0 + std::max(0.0f, radius);
-        return candidates(bucket_range(center.x - extent, center.x + extent),
-                          bucket_range(center.z - extent, center.z + extent));
+        return disk_query_.get({std::bit_cast<std::uint32_t>(center.x), std::bit_cast<std::uint32_t>(center.z),
+                                std::bit_cast<std::uint32_t>(radius)}, [&] {
+            const double extent = 1.0 + std::max(0.0f, radius);
+            return candidates(bucket_range(center.x - extent, center.x + extent),
+                              bucket_range(center.z - extent, center.z + extent));
+        });
     }
 };
 

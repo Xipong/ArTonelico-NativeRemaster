@@ -1,6 +1,172 @@
+// Resource activations are sampled independently of the republished instance.
+static void physical_world_operands() {
+    using namespace live;
+    auto geometry=std::make_shared<scene_source::WorldGeometry>();
+    auto mesh=std::make_shared<WorldMesh>();
+    mesh->source=geometry;
+    auto node=std::make_shared<WorldInstance>();
+    node->mesh=mesh;
+    node->source.object.geometry=geometry;
+    node->material=std::make_shared<WorldMaterial>();
+    node->texture=std::make_shared<DecodedTexture>();
+    Gen target;
+    target.w=64;target.h=48;target.logical_w=64;target.logical_h=48;
+    const OwnedScene::World first(node);
+    const auto original=physical_world_operand(first,target,1);
+    need(bool(original),"ordinary immutable World has comparable physical inputs");
+    auto next=std::make_shared<WorldInstance>(*node);
+    OwnedScene::World current(next);
+    need(physical_world_operand(current,target,2)==original,"republished World preserves the same physical inputs");
+    next->source.object.model[3][0]=9;
+    need(physical_world_operand(current,target,2)!=original,"a different sampled pose repaints World");
+    next->source.object=node->source.object;
+    next->source.object.source.camera.view[0][3]=4;
+    need(physical_world_operand(current,target,2)!=original,"a new camera repaints World");
+    next->source.object=node->source.object;
+    next->texture=std::make_shared<DecodedTexture>();
+    current.resources=std::make_shared<OwnedScene::WorldResourceEvent>(OwnedScene::WorldResourceEvent{
+        next,4,std::make_shared<OwnedScene::WorldResourceEvent>(OwnedScene::WorldResourceEvent{node,0,{}})});
+    need(physical_world_operand(current,target,3)==original && physical_world_operand(current,target,4)!=original,
+        "a decoded texture revision takes effect at its own publication time");
+    next->source.object.program=std::make_shared<scene_source::WorldModelState>();
+    need(!physical_world_operand(current,target,4),"a programmed World retains its ordinary rendering path");
+    next->source.object.program.reset();
+    current.lifetime=std::make_shared<OwnedScene::WorldLifetime>(OwnedScene::WorldLifetime{1,0,8});
+    need(!physical_world_operand(current,target,8),"World retirement forbids a stale prefix operand");
+}
+
+// Check the immutable inputs retained by two adjacent Screen paints. In this
+// material CT24 masks alpha, depth is read-only and texel RGB ignores vertex alpha.
+static void retained_source_over_sprites() {
+    using namespace live;
+    OwnedScene scene;
+    auto texture=std::make_shared<DecodedTexture>();
+    texture->alpha=pc_material::AlphaRange::constant(128);
+    OwnedScene::RasterSetup setup{};
+    setup[0]=2u|8u|16u|32u|512u|2048u|8192u;
+    setup[3]=PSMCT24;setup[7]=0x44100;
+    OwnedScene::Draw draw{};
+    draw.texture=texture;draw.destination=true;
+    draw.run.look.native_compose=draw.run.look.ct24_sprite=true;
+    draw.run.look.mask=7;draw.run.shapes=1;draw.run.vertices=6;
+    std::array<Vtx,6> vertices{};
+    const auto paint=[&](unsigned alpha) {
+        for(auto &v:vertices)v.a=float(alpha);
+        scene.hold_draw(draw,setup.data(),vertices);
+    };
+    paint(0);
+    need(scene.actions.empty(),"zero source-over leaves the original CT24 bytes in place");
+    paint(128);paint(47);paint(207);
+    need(scene.actions.size()==1 && scene.held_setups[0][51]==2 &&
+        !std::get<OwnedScene::Draw>(scene.actions[0]).destination,"same RGB never needs a second blend");
+    vertices[0].s+=0.5f;paint(47);
+    need(scene.actions.size()==2 && std::get<OwnedScene::Draw>(scene.actions.back()).destination,
+        "different texel coordinates retain fractional source-over");
+    texture=std::make_shared<DecodedTexture>();
+    texture->alpha={0,128,true};draw.texture=texture;paint(128);paint(47);
+    need(scene.actions.size()==4 && scene.held_setups.back()[51]==0,"mixed texel alpha retains the destination");
+}
+
+static void retained_sprite_damage_pixels() {
+    using namespace live;
+    namespace visual=::at1::vulkan_scene;
+    constexpr unsigned width=64,height=32;
+    auto ink=make_sampled_texture(g_device,At1VkTextureFormat_RGBA8Unorm,1,1,1);
+    const unsigned texel=0x80808080;
+    const At1VkRgba8MipData mip{&texel,1};
+    need(at1VkUploadRgba8MipChain(g_device,ink->texture,1,&mip),"upload immutable sprite texel");
+    ink->alpha=pc_material::AlphaRange::constant(128);
+    const auto make_scene=[&](int x,std::shared_ptr<DecodedTexture> cutout={}) {
+        auto scene=std::make_shared<OwnedScene>();
+        scene->device=g_device;scene->continuity=1;scene->projection=1.f;
+        scene->width=scene->logical_w=width;scene->height=scene->logical_h=height;
+        scene->clear={8,16,36,90};
+        const auto sprite=[&](float x,float y,float w,float h,float red,float alpha,bool masked=false) {
+            OwnedScene::Draw draw{};
+            draw.texture=masked ? cutout : ink;draw.destination=true;
+            draw.run.look.native_compose=draw.run.look.ct24_sprite=draw.run.look.blend=true;
+            draw.run.look.mask=7;draw.run.shapes=1;draw.run.vertices=6;
+            draw.run.scissor[2]=width;draw.run.scissor[3]=height;
+            OwnedScene::RasterSetup setup{};
+            setup[0]=2u|8u|16u|32u|512u|2048u|8192u;setup[3]=PSMCT24;
+            setup[7]=0x44100;setup[41]=4;
+            if(masked){setup[15]=1;setup[42]=1u<<16;}
+            const auto vertex=[&](float xx,float yy){
+                const float u=masked ? 32.f*(xx-x)/w : 8.f;
+                return Vtx{xx,yy,0,red,128,48,alpha,u,8,1,0,0};
+            };
+            const std::array vertices{vertex(x,y),vertex(x+w,y),vertex(x,y+h),
+                                      vertex(x+w,y),vertex(x+w,y+h),vertex(x,y+h)};
+            scene->hold_draw(draw,setup.data(),vertices);
+        };
+        sprite(1,1,62,30,10,128);
+        sprite(float(x),8,8,8,250,128);
+        sprite(12,6,11,11,0,64);
+        if(cutout)sprite(32,5,12,8,220,128,true);
+        return scene;
+    };
+    auto planes=make_gen(width,height,width,height);
+    const auto target=visual::VisualTarget::retain({1,width,height},1,planes->color,planes->depth,0xffffffu);
+    const auto paint=[&](OwnedScene &scene,const OwnedScene *previous) {
+        measured_sprite_target=target->color();
+        sprite_color_copies=0;
+        sprite_clear_area.fill(~0u);
+        auto enc=at1VkBeginEncoding(g_device);
+        need(previous ? scene.record_over(*previous,1,enc,*target) : scene.record_at(1,enc,*target),
+            "record sprite stack");
+        measured_sprite_target=nullptr;
+        if (hw::g_gpu.local_color_pl) {
+            need(sprite_color_copies==0,"ordered sprite stack encodes no destination snapshot");
+            Look over;
+            over.native_compose=over.ct24_sprite=over.blend=true;over.mask=7;
+            need(hw::g_gpu.pipelines.contains(hw::pipe_key(over,false,false,true)),
+                 "retained sprite stack selects the ordered attachment pipeline");
+        }
+        const auto buffer=gpu::make_buffer(width*height*4,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
+        auto src=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;src.texture=target->color();
+        auto dst=AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT;dst.buffer=buffer;dst.layout={0,width*4,height};
+        const At1VkExtent3D extent{width,height,1};
+        at1VkEncoderCopyTextureToBuffer(enc,&src,&dst,&extent);
+        const auto commands=at1VkEncoderFinish(enc);
+        need(commands && at1VkSubmit(g_device,1,&commands),"submit sprite stack and readback");
+        scene.recording_submitted(*target);
+        at1VkCommandBufferRelease(commands);at1VkEncoderRelease(enc);hw::scene_submitted();
+        std::array<unsigned,width*height> pixels;
+        need(read_replay_buffer(buffer,sizeof pixels,pixels.data()),"read all sprite stack pixels");
+        at1VkBufferRelease(buffer);
+        return pixels;
+    };
+    auto first=make_scene(8),next=make_scene(15);
+    const auto original=paint(*first,nullptr);
+    const auto changed=paint(*next,first.get());
+    need(sprite_clear_area==std::array<unsigned,4>{7,7,17,10},"clear only old and new sprite footprints");
+    need(next->changed_bounds(*target)==sprite_clear_area,"published damage describes this target's completed paint");
+    need(original!=changed && changed==paint(*next,nullptr),"partial and full replay give identical RGBA including overlap");
+    need(changed[8*width+8]!=original[8*width+8] && changed[9*width+19]!=original[9*width+19],
+        "sprite removed and repainted through the unchanged fractional overlay");
+    const std::array mask_pixels{0x00808080u,0x80808080u};
+    const At1VkRgba8MipData mask_mip{mask_pixels.data(),mask_pixels.size()};
+    const auto masked=[&](bool certify) {
+        auto mask=make_sampled_texture(g_device,At1VkTextureFormat_RGBA8Unorm,2,1,1);
+        need(at1VkUploadRgba8MipChain(g_device,mask->texture,1,&mask_mip),"upload masked sprite");
+        mask->alpha=pc_material::alpha_range(mask_pixels,certify ? &mask->binary_level_zero : nullptr);
+        return make_scene(15,mask);
+    };
+    auto reference=masked(false),cutout=masked(true);
+    need(reference->held_setups.back()[51]==0 && cutout->held_setups.back()[51]==5,
+        "only certified binary point samples replace the destination snapshot");
+    const auto result=paint(*cutout,nullptr);
+    need(result==paint(*reference,nullptr) && (result[6*width+33]&255u)==10 && (result[6*width+42]&255u)==220,
+        "transparent and opaque texels match the signed destination blend");
+    bool binary=true;
+    pc_material::alpha_range(std::array{0u,0x40000000u,0x80000000u},&binary);
+    need(!binary,"an intermediate alpha invalidates the binary classification");
+}
+
 // Source sprites carry immutable image/palette selections through the actual
 // generic scene recorder. The same TEX0 may select independent resources.
 void native_source_sprite_pixels() {
+    retained_source_over_sprites();
     namespace display=::at1::display_resources;
     namespace source=::at1::hud_source;
     constexpr unsigned width=640,height=448,texture_size=16;
@@ -13,9 +179,11 @@ void native_source_sprite_pixels() {
     };
     source::enabled.store(true);
     unsigned wrong_pixels=0;
-    for(unsigned transform=0;transform<5;++transform)for(unsigned format:{PSMCT32,PSMCT16,PSMCT16S,PSMT8}) {
+    for(unsigned transform=0;transform<7;++transform)for(unsigned format:{PSMCT32,PSMCT16,PSMCT16S,PSMT8}) {
         const bool indexed=format==PSMT8,packed16=format==PSMCT16 || format==PSMCT16S;
-        const bool atlas_edges=transform==4;
+        const bool atlas_edges=transform==4 || transform==6;
+        const bool blended=transform>=5;
+        constexpr unsigned clear=0x80123456u, alpha=93u;
         const auto texel=[&](unsigned version,unsigned x,unsigned y) {
             if(!atlas_edges)return pixel(version,x,y);
             return x>=3 && x<=6 ? 0x80c08840u+version*8u : 0x803000f0u;
@@ -28,7 +196,7 @@ void native_source_sprite_pixels() {
         const auto resources=owner.initialize(0xade000,1,
             {width,height,display::ColorFormat::rgb8,display::DepthFormat::unsigned16},
             {width,height,true,false});
-        gpu::publish_display(owner.turn(0,{true,0x80123456u,0},true));
+        gpu::publish_display(owner.turn(0,{true,clear,0},true));
         auto state=gpu::state(140u*32u,PSMCT24);
         state.prim=0x116u;state.texa=0x8000000080ull; // FST, textured DECAL, no blending
         auto &context=state.ctx[0];
@@ -43,8 +211,15 @@ void native_source_sprite_pixels() {
         context.tex0=(140u*32u)|(std::uint64_t(indexed?2u:1u)<<14)|
             (std::uint64_t(format)<<20)|(4ull<<26)|(4ull<<30)|(1ull<<34)|(1ull<<35)|
             (std::uint64_t(140u*32u)<<37)|(1ull<<61);
+        if(blended) {
+            state.prim|=1u<<6; // ABE
+            context.tex0&=~(3ull<<35); // MODULATE component and alpha
+            context.test=0x30000; // Z enabled, ALWAYS, masked writes
+            context.alpha=transform==5 ? 0x44u : 0x48u; // (Cs-Cd)*As+Cd or Cs*As+Cd
+        }
         context.clamp=0; // mirrored retail UVs include one repeat period
         if(atlas_edges)context.tex1=1u<<5; // linear magnification
+        if(transform==6)context.tex1|=1u<<6; // same filter for minification, no mip policy
         const auto publish=[&](std::uint64_t object,unsigned version,unsigned bank) {
             std::vector<std::uint8_t> bytes(texture_size*texture_size*(indexed?1u:packed16?2u:4u));
             for(unsigned y=0;y<texture_size;++y)for(unsigned x=0;x<texture_size;++x) {
@@ -72,6 +247,7 @@ void native_source_sprite_pixels() {
             const auto du=atlas_edges ? (mirror ? -4. : 4.) : (transform==1 ? -16. : 16.);
             auto vertices=gpu::make_sprite({double(1728+ordinal*32),1824,size,size,
                 u,transform==2?31.5:.5,du,transform==2?-16.:16.},0x80808080u);
+            if(blended)for(auto &vertex:vertices)vertex.a=alpha;
 
             source::TextureSource sample{context.tex0,{object,0,0},{}};
             if(indexed)sample.palette={{palette_id,1,bank},0,256,0,0,scene_source::PaletteSource::Order::index8};
@@ -92,6 +268,14 @@ void native_source_sprite_pixels() {
             const auto actual=gpu::capture_span({resources,resources->colors[0],ordinal*2,1}).rgb;
             need(actual.size()==768,
                 "capture source-owned sprite after image retirement");
+            if(blended && hw::g_native_color_state) {
+                hw::Look expected;
+                expected.native_compose=expected.ct24_sprite=expected.blend=true;
+                expected.mask=7;
+                if(transform==6) { expected.dst=hw::kOne;expected.premul=1; }
+                need(hw::g_gpu.pipelines.contains(hw::pipe_key(expected,false,false)),
+                     "native source draw selects the CT24 sprite shader");
+            }
             const auto version=ordinal==1 ? 2u : ordinal==3 && !atlas_edges ? 3u : 1u;
             for(unsigned y=0;y<16;++y)for(unsigned x=0;x<16;++x) {
                 // The stretched rectangle keeps its existing continuous
@@ -99,8 +283,18 @@ void native_source_sprite_pixels() {
                 // exact source cells, including either mirrored axis.
                 const auto tx=transform==1?15-x:transform==3?(x+1)/2:x;
                 const auto ty=transform==2?15-y:transform==3?(y+1)/2:y;
-                const auto expected=texel(version,atlas_edges ? 3 : tx,ty)&
+                const auto sampled=texel(version,atlas_edges ? 3 : tx,ty)&
                     (packed16?0xfff8f8f8u:0xffffffffu);
+                auto expected=sampled;
+                if(blended) {
+                    expected=0;
+                    for(unsigned lane=0;lane<3;++lane) {
+                        const int src=(sampled>>(lane*8))&255u, dst=(clear>>(lane*8))&255u;
+                        const int factor=transform==5 ? src-dst : src;
+                        const auto code=std::clamp(dst+((factor*int(alpha))>>7),0,255);
+                        expected|=unsigned(code)<<(lane*8);
+                    }
+                }
                 if(atlas_edges && ordinal==3 && x>=12) {
                     if(x==15)need(actual[(y*16+x)*3]!=std::uint8_t(expected),
                                   "unbounded sprite still blends the adjacent atlas color");
@@ -116,6 +310,8 @@ void native_source_sprite_pixels() {
             }
         }
     }
+    physical_world_operands();
+    retained_sprite_damage_pixels();
     source::enabled.store(false);
     need(!wrong_pixels,"source sprite changed nearest texels, image identity or palette generation");
     std::cout<<"native source sprite pixels PASS: CT32/CT16/CT16S/T8, palette revisions, mirrored/stretched draws and linear atlas edges\n";

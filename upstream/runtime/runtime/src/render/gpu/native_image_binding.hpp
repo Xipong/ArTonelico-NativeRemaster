@@ -26,6 +26,16 @@ struct Texture {
         out[20]=alpha && aem;
         return out;
     }
+    Key decoded_key() const {
+        auto out=key();
+        for(unsigned i=0;i<levels;++i) {
+            // A published value has one immutable layout and byte sequence,
+            // even when several independently retired objects use it.
+            out[i*2]=0;
+            out[i*2+1]=images[i]->pixels->revision;
+        }
+        return out;
+    }
 };
 using TextureLease=std::shared_ptr<const Texture>;
 

@@ -15,6 +15,9 @@ extern "C" At1VkTexture __wrap_at1VkDeviceCreateTexture(At1VkDevice device,const
 namespace ps2::renderer::gpu {
 namespace {
 constexpr unsigned n=24, initial_raw_z=64, atlas_index=0x8b,atlas_color=0x808e471fu;
+// Sample these at fixed texel centers, a horizontal midpoint and the
+// center of all four cells. Each channel, including alpha, has its own sum.
+constexpr std::array<unsigned,4> varied_texels{atlas_color,0x41fa2367,0xc00bac72,0x20b0f7e8};
 constexpr float grid_z=initial_raw_z/16777216.f;
 constexpr float authored_z=std::bit_cast<float>(std::bit_cast<unsigned>(grid_z)+1);
 struct Ink { unsigned r,g,b,a,z; };
@@ -63,8 +66,12 @@ void run_field(const char *output,std::string_view route,bool sparse,bool varied
     c.test=0x50000u | (1u<<12) | (64u<<4) | (5u<<1) | 1u;
     constexpr std::uint64_t image_id=at1_tim2_transfer::kNativeSourceBit|0xf51001u;
     constexpr std::uint64_t palette_id=at1_tim2_transfer::kNativeSourceBit|0xf51002u;
-    const std::array<std::uint8_t,4> indices{atlas_index,atlas_index,atlas_index,atlas_index};
-    std::array<std::uint32_t,256> entries{};entries[atlas_index]=atlas_color;
+    std::array<std::uint8_t,4> indices{};
+    std::array<std::uint32_t,256> entries{};
+    for(unsigned i=0;i<indices.size();++i) {
+        indices[i]=atlas_index+i;
+        entries[indices[i]]=varied ? varied_texels[i] : atlas_color;
+    }
     publish_image({{image_id,0,0},2,2,PSMT8H,indices});
     publish_image({{palette_id,0,0},256,1,PSMCT32,
         {reinterpret_cast<const std::uint8_t *>(entries.data()),sizeof entries}});
@@ -98,6 +105,13 @@ void run_field(const char *output,std::string_view route,bool sparse,bool varied
     } else for (unsigned i=0;i<n;++i) {
         c.clamp=i&1 ? 6 : 5;
         draw_state.prim=textured(i) ? 0x173u : 0x43u;
+        const auto filter=varied ? (i/2)%4 : 0u;
+        if (varied && textured(i)) {
+            if (filter&1u) draw_state.prim&=~0x100u; // STQ with Q=2
+            c.tex1=filter>=2 ? 1u<<5 : 0;
+            if (filter==3) c.tex0&=~(1ull<<34);
+            else c.tex0|=1ull<<34;
+        }
         c.test=0x50000u | (1u<<12) | (aref(i)<<4) | (5u<<1) | 1u;
         auto s=ink(i);
         if (varied && i==0) { s.a=0; s.z=82; } // first pixel requires a zero-alpha depth write
@@ -106,6 +120,11 @@ void run_field(const char *output,std::string_view route,bool sparse,bool varied
         for (unsigned j=0;j<v.size();++j) {
             v[j].x=16*(left+(j==1 ? 16 : 0)); v[j].y=16*(4+(j==2 ? 16 : 0));
             v[j].z=s.z+(j==1 ? 16 : 0); v[j].u=v[j].v=8; v[j].q=1;
+            if (varied && textured(i)) {
+                constexpr std::array<unsigned,4> u{8,24,16,16},vcoord{8,8,16,8};
+                v[j].u=u[filter]; v[j].v=vcoord[filter]; v[j].q=2;
+                v[j].s=float(v[j].u)/16.f; v[j].t=float(v[j].v)/16.f;
+            }
             v[j].r=s.r; v[j].g=s.g; v[j].b=s.b; v[j].a=s.a; v[j].f=255;
         }
         queue_vertices(draw_state,v,route=="separate" ? i+2 : 2,textured(i)?image:owned_image::TextureLease{});
@@ -152,16 +171,26 @@ void run_field(const char *output,std::string_view route,bool sparse,bool varied
                 if (x<left || (2*(x-left)+1)+(2*(y-4)+1)>=32) continue;
                 const auto source_z=s.z+x-left;
                 if (source_z<z) continue;
+                const auto filter=varied ? (i/2)%4 : 0u;
+                const auto sample=[&](unsigned shift) {
+                    const auto channel=[&](unsigned i){return (varied_texels[i]>>shift)&255u;};
+                    switch (filter) {
+                    case 0: return channel(0);
+                    case 1: return channel(1);
+                    case 2: return (channel(0)+channel(1)+channel(2)+channel(3)+2)/4;
+                    default: return (channel(0)+channel(1)+1)/2;
+                    }
+                };
+                const auto alpha=textured(i) && filter!=3 ? std::min(255u,sample(24)*s.a/128) : s.a;
                 const unsigned mul[]{s.r,s.g,s.b};
                 for (unsigned c=0;c<3;++c) {
                     const auto shift=c*8;
-                    const int texel=(atlas_color>>shift)&255u;
-                    const int src=textured(i) ? (((texel*int(mul[c]))>>7)*255)>>8 : int(mul[c]);
+                    const int src=textured(i) ? int(std::min(255u,sample(shift)*mul[c]/128)*255/256) : int(mul[c]);
                     const int dst=(color>>shift)&255u;
-                    const auto out=std::clamp(dst+(((src-dst)*int(s.a))>>7),0,255);
+                    const auto out=std::clamp(dst+(((src-dst)*int(alpha))>>7),0,255);
                     color=(color&~(255u<<shift)) | (unsigned(out)<<shift);
                 }
-                if (s.a>=aref(i)) {z=source_z; fz=float(z)/16777216.f;}
+                if (alpha>=aref(i)) {z=source_z; fz=float(z)/16777216.f;}
             }
             const auto at=y*w+x;
             const std::array expected{color,z,std::bit_cast<unsigned>(fz)};

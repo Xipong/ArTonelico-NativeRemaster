@@ -12,6 +12,8 @@
 #include <vector>
 #ifdef AT1_TEST_XLIB
 #include <X11/Xlib.h>
+#include <X11/Xutil.h>
+#include <chrono>
 #endif
 
 static void require(bool value, const char *message) {
@@ -596,6 +598,21 @@ struct X11Window {
         XMapWindow(display, window);
         XSync(display, False);
     }
+    bool shows(unsigned long pixel) const {
+        const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(2);
+        do {
+            auto *image=XGetImage(display,window,0,0,64,64,AllPlanes,ZPixmap);
+            require(image,"read displayed X11 window");
+            bool matches=true;
+            for(int y=0;y<image->height && matches;++y)
+                for(int x=0;x<image->width;++x)
+                    if(XGetPixel(image,x,y)!=pixel) { matches=false;break; }
+            XDestroyImage(image);
+            if(matches)return true;
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        } while (std::chrono::steady_clock::now()<deadline);
+        return false;
+    }
     X11Window(const X11Window &) = delete;
     X11Window &operator=(const X11Window &) = delete;
     ~X11Window() {
@@ -651,6 +668,24 @@ static void surface_acquisition(Context &c, const X11Window &x11) {
     color.clearValue={0.25,0.5,1.0,1.0};
     auto pass_desc = AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;
     pass_desc.colorAttachmentCount=1; pass_desc.colorAttachments=&color;
+    const At1VkExtent3D extent{at1VkTextureGetWidth(shown),at1VkTextureGetHeight(shown),1};
+    const auto bytes=std::size_t(extent.width)*extent.height*4;
+    auto output=copy_src ? c.buffer(bytes,At1VkBufferUsage_CopyDst,At1VkMemory_Readback) : nullptr;
+    const auto copy_pixels = [&](At1VkEncoder encoder,At1VkTexture texture) {
+        if (!output) return;
+        const auto src=image(texture);
+        auto dst=AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT;
+        dst.buffer=output;dst.layout.bytesPerRow=extent.width*4;dst.layout.rowsPerImage=extent.height;
+        at1VkEncoderCopyTextureToBuffer(encoder,&src,&dst,&extent);
+    };
+    const auto check_pixels = [&](At1VkSubmissionIndex fence) {
+        if (!output) return;
+        const auto pixels=c.read(output,bytes,fence);
+        const bool bgra=config.format==At1VkTextureFormat_BGRA8Unorm;
+        const std::uint8_t expected[]{std::uint8_t(bgra?255:64),128,std::uint8_t(bgra?64:255),255};
+        for (std::size_t i=0;i<pixels.size();i+=4)
+            require(std::memcmp(pixels.data()+i,expected,4)==0,"load retains exact clear color across entire surface");
+    };
     const auto e=c.encoder();
     const auto pass=at1VkEncoderBeginRenderPass(e,&pass_desc);
     require(pass, "record swapchain clear");
@@ -663,31 +698,14 @@ static void surface_acquisition(Context &c, const X11Window &x11) {
     const auto load=at1VkEncoderBeginRenderPass(second_encoder,&pass_desc);
     require(load,"record independent swapchain load");
     at1VkRenderPassEnd(load);
-    At1VkBuffer output=nullptr;
-    if (copy_src) {
-        output=c.buffer(std::uint64_t(at1VkTextureGetWidth(shown))*at1VkTextureGetHeight(shown)*4,
-                        At1VkBufferUsage_CopyDst,At1VkMemory_Readback);
-        const auto src=image(shown);
-        auto dst=AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT;
-        const At1VkExtent3D extent{at1VkTextureGetWidth(shown),at1VkTextureGetHeight(shown),1};
-        dst.buffer=output;dst.layout.bytesPerRow=extent.width*4;dst.layout.rowsPerImage=extent.height;
-        at1VkEncoderCopyTextureToBuffer(second_encoder,&src,&dst,&extent);
-    }
+    copy_pixels(second_encoder,shown);
     const auto second=c.finish(second_encoder);
     const At1VkCommandBuffer batch[]{first,second};
     const auto fence=at1VkSubmit(c.device,2,batch);
     require(fence,"submit both lists on one acquisition");
     at1VkCommandBufferRelease(first);at1VkCommandBufferRelease(second);
     require(at1VkSurfacePresent(surface)==At1VkStatus_Success,"present after discard and reacquire");
-    if (output) {
-        const auto bytes=c.read(output,std::size_t(at1VkTextureGetWidth(shown))*at1VkTextureGetHeight(shown)*4,fence);
-        const bool bgra=config.format==At1VkTextureFormat_BGRA8Unorm;
-        const std::uint8_t expected[]{std::uint8_t(bgra?255:64),128,std::uint8_t(bgra?64:255),255};
-        for (std::size_t i=0;i<bytes.size();i+=4)
-            require(std::memcmp(bytes.data()+i,expected,4)==0,
-                    "independent load retains exact clear color from preceding command list");
-        at1VkBufferRelease(output);
-    }
+    check_pixels(fence);
     at1VkTextureRelease(view);
     const auto current=acquire();
     at1VkTextureRelease(shown);
@@ -697,6 +715,64 @@ static void surface_acquisition(Context &c, const X11Window &x11) {
     at1VkTextureRelease(current);
     at1VkSurfaceConfigure(surface,&config);
     at1VkTextureRelease(acquire("acquire after explicit swapchain reconfiguration"));
+    at1VkSurfaceConfigurePreservingContents(surface,&config);
+    constexpr std::uint64_t tag=17;
+    const auto abandoned=acquire();
+    require(at1VkTextureSetPresentationContent(abandoned,tag+1)==0,"new generation has unknown contents");
+    at1VkTextureRelease(abandoned);
+    unsigned hits=0;
+    for (unsigned round=0;round<16;++round) {
+        const auto texture=acquire();
+        const auto prior=at1VkTextureSetPresentationContent(texture,tag);
+        require(prior==0 || prior==tag,"abandoned image cannot publish a content tag");
+        const bool same=prior==tag;
+        hits+=same;
+        color.view=texture;
+        color.loadOp=same ? At1VkLoadOp_Load : At1VkLoadOp_Clear;
+        pass_desc.renderArea[2]=pass_desc.renderArea[3]=same ? 1 : 0;
+        const auto encoder=c.encoder();
+        const bool untouched=at1VkEncoderReusePresentation(encoder,texture,tag);
+        require(untouched==same,"only a known matching image can be submitted without a pass");
+        if (!untouched) {
+            const auto paint=at1VkEncoderBeginRenderPass(encoder,&pass_desc);
+            require(paint,"initialize preserving swapchain image");
+            at1VkRenderPassEnd(paint);
+        }
+        copy_pixels(encoder,texture);
+        const auto submission=c.submit(c.finish(encoder));
+        require(submission && at1VkSurfacePresent(surface)==At1VkStatus_Success,"present preserving swapchain image");
+        check_pixels(submission);
+        at1VkTextureRelease(texture);
+    }
+    require(hits,"a reacquired image retains its tag and all pixels");
+    // Read the display server's window after each presentation. Pre-present
+    // Vulkan readback cannot detect a wrongly shortened damage region.
+    struct Display { std::uint64_t tag; bool white; };
+    const Display displays[]{{21,true},{21,true},{22,false},{21,true},{0,false},{21,true},{21,true}};
+    for(const auto &frame:displays) {
+        color.view=acquire();
+        at1VkTextureSetPresentationContent(color.view,frame.tag);
+        color.loadOp=At1VkLoadOp_Clear;
+        color.clearValue=frame.white ? At1VkColor{1,1,1,1} : At1VkColor{0,0,0,1};
+        pass_desc.renderArea[2]=pass_desc.renderArea[3]=0;
+        const auto encoder=c.encoder();
+        if (!at1VkEncoderReusePresentation(encoder,color.view,frame.tag)) {
+            const auto paint=at1VkEncoderBeginRenderPass(encoder,&pass_desc);
+            require(paint,"record displayed color");
+            at1VkRenderPassEnd(paint);
+        }
+        require(c.submit(c.finish(encoder)) && at1VkSurfacePresent(surface)==At1VkStatus_Success,
+                "present colored window");
+        const auto pixel=frame.white ? WhitePixel(x11.display,DefaultScreen(x11.display)) :
+                                       BlackPixel(x11.display,DefaultScreen(x11.display));
+        require(x11.shows(pixel),"every displayed pixel matches the current frame");
+        at1VkTextureRelease(color.view);
+    }
+    at1VkSurfaceConfigure(surface,&config);
+    const auto fresh=acquire();
+    require(at1VkTextureSetPresentationContent(fresh,tag)==0,"ordinary reconfiguration discards old content tags");
+    at1VkTextureRelease(fresh);
+    if (output) at1VkBufferRelease(output);
     at1VkSurfaceRelease(surface);
     std::puts("PASS X11 swapchain discard, direct reacquisition, reconfiguration and present");
 }

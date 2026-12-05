@@ -64,7 +64,7 @@ def plane_hashes(file, args, first_frame):
     sizes = [args.width * args.height * 4] * 3
     if args.drawable:
         sizes.append(args.drawable[0] * args.drawable[1] * 4)
-    count = 8 if args.alternate_backdrop or args.moving_field else 4
+    count = 16 if args.changing_roster else 8 if args.alternate_backdrop or args.moving_field else 4
     with file.open("rb") as stream:
         for frame in range(first_frame, first_frame + count):
             phase = []
@@ -85,8 +85,15 @@ def plane_hashes(file, args, first_frame):
     for start in range(0, len(planes), 4):
         if any(len(set(channel)) != 4 for channel in zip(*planes[start:start + 4])):
             raise ValueError("four moving phases must produce distinct color, raw Z and float Z")
-    if args.moving_field and any(planes[i][0] == planes[i + 4][0] for i in range(4)):
-        raise ValueError("field motion must change visible terrain at the same World pose")
+    if (args.moving_field or args.changing_roster) and any(planes[i][0] == planes[i + 4][0] for i in range(4)):
+        raise ValueError("each publication must change visible pixels at the same sampled pose")
+    if args.changing_roster:
+        for i in range(8):
+            # At AREF=255 the translucent terrain loses its depth write.
+            # Changing the clear, vertices or scissor changes the RGB image.
+            channel = 1 if i % 4 == 1 else 0
+            if planes[i][channel] == planes[i + 8][channel]:
+                raise ValueError(f"terrain mutation {i} produced the unchanged prefix")
     return planes
 
 
@@ -94,6 +101,8 @@ def measure(args, order):
     rows = {name: [] for name in order}
     publication_frames = {name: [] for name in order}
     options = []
+    if args.changing_roster:
+        options.append("--changing-roster")
     if args.moving_field:
         options.append("--moving-field")
     if args.alternate_backdrop:
@@ -144,12 +153,12 @@ def measure(args, order):
             if hashes != expected:
                 raise ValueError(f"{name} pair {pair + 1}: output differs from baseline")
             planes.unlink()
-            if args.moving_field:
+            if args.moving_field or args.changing_roster:
                 # FULL includes rebuilding the displaced terrain on each publication.
                 full = re.findall(r"^FULL (\d+) ([\d.]+)$", result.stdout, re.M)
                 if [phase for phase, _ in full] != [row[0] for row in measured]:
                     raise ValueError("missing publication-to-completion measurements")
-                publication_frames[name].extend(float(ms) for phase, ms in full if phase == "0")
+                publication_frames[name].extend(float(ms) for phase, ms in full if args.changing_roster or phase == "0")
                 rows[name].extend(float(ms) for _, ms in full)
             else:
                 rows[name].extend(float(row[1]) for row in measured)
@@ -159,10 +168,11 @@ def measure(args, order):
                 "p95_ms": quantiles[94], "p99_ms": quantiles[98]}
     summary = {name: stats(times) for name, times in rows.items()}
     summary["speedup"] = sum(rows["baseline"]) / sum(rows["candidate"])
-    if args.moving_field:
+    if args.moving_field or args.changing_roster:
         summary["publication_frames"] = {side: stats(times) for side, times in publication_frames.items()}
     summary["drawable"] = args.drawable
     summary["moving_field"] = args.moving_field
+    summary["changing_roster"] = args.changing_roster
     summary["minimum_speedup"] = args.min_speedup
     summary["adapter"] = next(iter(adapters))
     summary["alternate_backdrop"] = args.alternate_backdrop
@@ -203,6 +213,8 @@ def main():
     parser.add_argument("--min-speedup", type=float,
                         help="required ratio of total baseline to candidate time; defaults to 10 for a drawable, 6 for scene only")
     terrain = parser.add_mutually_exclusive_group()
+    terrain.add_argument("--changing-roster", action="store_true",
+                         help="replace the downstream actor roster on every sample and time its publication")
     terrain.add_argument("--moving-field", action="store_true",
                          help="rebuild the displaced indexed terrain on every fourth sample and include its source work")
     terrain.add_argument("--alternate-backdrop", action="store_true",

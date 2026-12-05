@@ -43,10 +43,13 @@ inline bool skip_to_candidate(Cpu& c, unsigned cursor, unsigned empty_cost, std:
         set32(c.r[cursor], next);
         set32(c.r[15], next * 4);
         c.budget -= int(skipped * empty_cost);
-        if (next != ActiveRoomObjects::slot_count && c.budget < 0 && preempt(c)) {
+        if (next == ActiveRoomObjects::slot_count || c.budget >= 0) break;
+        if (preempt(c)) {
             c.pc = resume | kUnwind;
             return true;
         }
+        // Service may have moved an object or changed the active room. Only
+        // then must the next iteration query the index again.
     }
     return false;
 }
@@ -81,16 +84,7 @@ inline bool skip_outside_translated_room(Cpu& c) {
         // placements. Re-read the extent after each callback or scheduler event.
         using namespace at1_room_geometry;
         const auto& extent = geometry.at(c.r[18].w[0]).extent;
-        auto fp_status = c.fcr31;
-        const auto shifted = [&](Plane plane, unsigned reg) {
-            return std::bit_cast<float>(fp::ee::add(fp_status, c.f[reg], extent.word(plane)));
-        };
-        const auto& index = at1_room_volume_index::index;
-        auto candidates = index.authored_bounds(extent.cells());
-        const auto destination = index.authored_bounds({shifted(Plane::Left, 22), shifted(Plane::Near, 21),
-                                                       shifted(Plane::Right, 22), shifted(Plane::Far, 21)});
-        for (unsigned word = 0; word < candidates.words.size(); ++word) candidates.words[word] |= destination.words[word];
-        return candidates.next(first);
+        return at1_room_volume_index::index.translated(extent, c.f[22], c.f[21]).next(first);
     }, ActiveRoomObjects::slot_count);
 }
 

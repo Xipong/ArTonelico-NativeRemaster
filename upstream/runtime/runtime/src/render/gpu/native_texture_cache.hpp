@@ -13,6 +13,7 @@
 #include <stdexcept>
 #include <vector>
 #include "at1_hd_textures.hpp"
+#include "at1_dds.hpp"
 #include "native_image_binding.hpp"
 #include "native_pc_material.hpp"
 #include "qmap_alpha_support.hpp"
@@ -48,22 +49,34 @@ class AtlasOpacity {
     std::vector<std::uint16_t> limits_;
     qmap_alpha_support::Image support_;
 public:
-    pc_material::AlphaRange analyze(std::span<const std::uint32_t> words,unsigned width,unsigned height) {
+    pc_material::AlphaRange analyze(std::span<const std::uint32_t> words,unsigned width,unsigned height,bool *binary=nullptr) {
+        // Uniform opacity is completely described by the texture's material
+        // range. It needs neither per-tile bounds nor a bilinear support map.
+        const auto image=words.first(std::size_t(width)*height);
+        if(!image.empty()) {
+            const auto alpha=image.front()>>24;
+            if(std::ranges::all_of(image,[alpha](auto rgba){return (rgba>>24)==alpha;})) {
+                *this={};
+                if(binary)*binary=(alpha&127u)==0;
+                return pc_material::AlphaRange::constant(alpha);
+            }
+        }
         width_=width;height_=height;columns_=(width+tile-1)/tile;
         limits_.assign(std::size_t(columns_)*((height+tile-1)/tile),0xffu);
         const auto track_support=support_.allocate(width,height);
+        unsigned alpha_bits=0;
         for (unsigned y=0;y<height;++y) for (unsigned x=0;x<width;++x) {
             auto &limits=limits_[std::size_t(y/tile)*columns_+x/tile];
             const auto pixel=std::size_t(y)*width+x;
             const unsigned alpha=words[pixel]>>24;
+            alpha_bits|=alpha;
             if(track_support && alpha)support_.set_nonzero(pixel);
             const auto low=std::min(unsigned(limits&255u),alpha);
             const auto high=std::max(unsigned(limits>>8),alpha);
             limits=std::uint16_t(low|(high<<8));
         }
-        const auto all=range(0,0,width-1,height-1);
-        if (all.minimum==all.maximum) *this={};
-        return all;
+        if(binary)*binary=!image.empty() && (alpha_bits&127u)==0;
+        return range(0,0,width-1,height-1);
     }
 
     pc_material::AlphaRange range(unsigned left,unsigned top,unsigned right,unsigned bottom) const {
@@ -91,6 +104,7 @@ struct DecodedTexture {
     // palette on every source or interpolated draw.
     pc_material::AlphaRange alpha=pc_material::AlphaRange::bytes();
     AtlasOpacity atlas_opacity;
+    bool binary_level_zero{}; // decoded alpha is always 0 or GS unit (128)
     std::uint64_t bytes{};
     ~DecodedTexture() {
         if(texture)at1VkTextureRelease(texture);
@@ -263,7 +277,7 @@ public:
     // TEX0. Pad irregular mip chains and extend their edge texels so a native
     // mip can store every authored ceil-halved source level.
     std::shared_ptr<DecodedTexture> acquire(const native_image::Texture &source) {
-        const auto key=source.key();
+        const auto key=source.decoded_key();
         if(auto value=reuse(owned_,key))return value;
         const hitch_history::Scope prepare("texture-prepare","window",tail_trace::source_frame,
             source.images[0] ? source.images[0]->id : 0,std::uint64_t(source.width)*source.height);
@@ -280,6 +294,7 @@ public:
         pc_material::AlphaRange alpha;
         AtlasOpacity atlas_opacity;
         const bool atlas=source.levels==1 && source.palette;
+        bool binary_level_zero=false;
         std::uint64_t bytes=0;
         for(unsigned i=0;i<source.levels;++i) {
             const auto w=std::max(1u,(source.width+(1u<<i)-1)>>i);
@@ -289,10 +304,10 @@ public:
             const auto &image=*source.images[i];
             std::span<const std::uint32_t> words;
             if(image.raw_rgba() && w==physical_w && h==physical_h && w==image.width &&
-               h<=image.height && std::uint64_t(image.width)*image.height==image.samples.size()) {
+               h<=image.height && std::uint64_t(image.width)*image.height==image.pixels->samples.size()) {
                 // Source leases outlive the synchronous Vulkan copy into queue staging.
                 // A vertical crop is a prefix; a narrower row or padded mip is not.
-                words=std::span(image.samples).first(std::size_t(w)*h);
+                words=std::span(image.pixels->samples).first(std::size_t(w)*h);
             } else {
                 auto decoded=native_image::decode(image,source.palette.get(),
                     std::uint64_t(source.texa&255u)|(std::uint64_t((source.texa>>8)&255u)<<32),
@@ -301,8 +316,9 @@ public:
                 pixels[i]=std::move(*decoded);
                 words=pixels[i];
             }
-            const auto level_alpha=atlas ? atlas_opacity.analyze(words,w,h) :
-                pc_material::alpha_range(words);
+            auto *binary=i==0 ? &binary_level_zero : nullptr;
+            const auto level_alpha=atlas ? atlas_opacity.analyze(words,w,h,binary) :
+                pc_material::alpha_range(words,binary);
             alpha=i ? pc_material::unite(alpha,level_alpha) : level_alpha;
             if(w!=physical_w || h!=physical_h) {
                 // Expand from the last row so later destinations cannot
@@ -327,6 +343,7 @@ public:
             throw std::runtime_error("Cannot upload native sampled texture");
         value->bytes=bytes;
         value->alpha=alpha;
+        value->binary_level_zero=binary_level_zero;
         value->atlas_opacity=std::move(atlas_opacity);
         // The interner only holds weak palette identities. Keep the identity
         // reusable as long as the corresponding sampled result can be reused.
@@ -357,9 +374,7 @@ public:
         if(transcode) {
             format=At1VkTextureFormat_RGBA8Unorm;
             rgba.resize(std::size_t(width)*height);
-            for(unsigned y=0;y<height;++y)
-                for(unsigned x=0;x<width;++x)
-                    rgba[std::size_t(y)*width+x]=::at1::hd::decode_texel(*source,x,y);
+            ::at1::dds::decode_region({width, height, source->format, source->blocks}, 0, 0, width, height, rgba);
             words=rgba;
         } else if(compressed) {
             // The final DDS block already owns the padded texels. Keep the

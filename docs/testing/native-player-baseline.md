@@ -59,6 +59,101 @@ owned draw and the corresponding old raster no longer executes. Keep control
 animation, order and the remaining consumers' data correct; an image with
 `route=native` does not in itself prove source ownership or complete geometry.
 
+## Whole-process cost of a scripted route
+
+Run the following from WSL with both installed Windows players. Copy each
+runtime's own `build-receipt.json` beside its executable. Use the same installed
+game data, the same QA card if loading a save, and source-frame numbers at which
+each drawable should be compared. For example, the following timed route starts
+at boot and issues three button presses.
+
+```bash
+python tools/benchmark_player_cost.py \
+  --before /path/to/base-player --before-sha "$BASE_SHA" \
+  --after /path/to/candidate-player --after-sha "$CANDIDATE_SHA" \
+  --game-data /path/to/game-data --qa-card-evidence /path/to/qa-card.zip \
+  --frames 664 --press 375:start:8 --press 470:circle:8 --press 550:circle:8 \
+  --present-frame 600 --present-frame 650 --output /path/to/new-results
+```
+
+The default is 2560×1440 at 100% and a 60 Hz presentation cap. The driver first
+compares decoded pixels at the requested source frames. It then alternates the
+two builds across three CPU/GPU run pairs, each with fresh process and user
+data. Within each CPU or GPU pair, both revisions must deliver the same source
+frame sequence and number of successful presents. Each archive records its
+settings and executable digest. `comparison.json` retains wall time, lifetime
+Windows process CPU and native queue timestamps reported after GPU retirement.
+The default gate requires both median paired cost ratios to reach 10× on this
+route. Supply additional routes for workloads such as field movement and
+battle. Visual agreement covers the sampled frames. CPU and GPU runs are
+separate because timestamp collection changes submission overhead.
+
+### Matching the continuous renderer on Linux
+
+A 60 FPS cap and a fixed number of EE ticks can yield different numbers of real
+presents on different builds. The native workload tool first records a normal
+free-running baseline. It retains every successful display's source frame,
+epoch and authored sample time, including repetitions, plus the order, lengths
+and timestamps of real SDL callbacks, SPU pushes and tempo waits. The
+recorder also captures native voice and music decoder availability at each
+consumer decision. A replay still performs the actual archive reads and
+decoding, and exposes their results at the recorded SPU boundaries. Both revisions
+then evaluate that same input through their normal render, sound and Vulkan
+presentation paths. Between recorded images the window waits for source work
+through its ordinary event loop. The benchmark drains queued guest work at shutdown.
+
+Prepare the retail generated C++ directory and native game-data installation
+from your own source material as described in [SOURCE-BUILD](../../SOURCE-BUILD.md).
+The build command creates a fresh Git worktree per revision, builds that
+revision's Vulkan SDK and applies the observer only in the new worktree.
+The receipt identifies the clean commit, SDK sources, generated input hashes,
+compiler, exact changed files and resulting executable. Install CMake, Ninja,
+the Rust toolchain, SDL2 development files and a Vulkan driver. Use the same
+compiler and host configuration for both builds.
+
+```sh
+python tools/retail_workload/build.py --revision "$BASE_SHA" --generated "$GENERATED" --out run/base
+python tools/retail_workload/build.py --revision "$CANDIDATE_SHA" --generated "$GENERATED" --out run/candidate
+python tools/retail_workload/run.py --before run/base --after run/candidate \
+    --game-data "$GAME_DATA" --out run/boot --frames 1000 \
+    --press 375:start:8 --press 470:circle:8 --press 550:circle:8
+```
+
+Run on an idle host with a visible SDL window and an active stereo audio
+device. Both binaries use fresh per-process shader caches. Native defaults for
+the allocator and driver thread pool are inherited. For software Vulkan,
+build both sides with `--software` and select the same loader ICD in the
+environment. Report the actual adapter and audio backend alongside all ratios.
+For a field or battle route supply `--state`, its matching `--card`, and an
+absolute final guest tick. The production runtime accepts state resumes in
+classic view. Cold boots use widescreen and the title-opening skip.
+
+The proof pass hashes decoded full-resolution RGB bytes and native viewport
+metadata for every displayed ordinal. The per-output signatures are stored
+in `display-hashes.jsonl`. Use `--outputs` to retain the full pixel files
+for particular images alongside the signatures. Its readback comes
+after normal window composition so scene and swapchain reuse can execute.
+The proof checks each original SPU push and each device callback, and
+compares SHA-256 digests over both complete PCM streams. The window uses the
+player’s normal controller recorder. Every run compares the inputs consumed
+at guest ticks and the chained 15-tick RAM, scratchpad, register and cycle
+checkpoints. Default image ordinals include the first sampled source after
+each scripted input. Every
+measured run checks authored timestamps, successful outputs, source
+acknowledgements, audio event and byte counts, and the final memory card image
+against the original seed.
+
+`comparison.json` contains paired process CPU seconds, process plus private
+server CPU seconds and Vulkan queue timestamp totals. CPU and GPU timings
+come from separate processes with full startup, cold caches and teardown.
+Pass `--x-server-pid` and `--pulse-pid` to charge dedicated X11 and PulseAudio
+servers, including final output retirement (`xdpyinfo` and `pactl` must be
+on PATH). Use the same `--lock` for competing jobs on the benchmark host.
+The default threshold is 10 for each of the three median paired ratios.
+A single route, software device or selected set of images describes that
+specific workload. Retain the seed, per-run receipt, log and captured files
+when evaluating additional scenes or hardware.
+
 ## Timing in a separate run
 
 Repeat the same route without capture, readback, scene audit, dummy audio or

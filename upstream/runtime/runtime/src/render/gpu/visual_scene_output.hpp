@@ -15,7 +15,10 @@ public:
 
     struct Slot {
         Target::Lease target;
+        Scene::Lease recording;
         Fence submitted;
+        std::uint64_t paint_serial{},base_paint_serial{};
+        std::optional<std::array<std::uint32_t,4>> changed_pixels;
         At1VkDescriptorSet group{};
         Slot() = default;
         Slot(const Slot &) = delete;
@@ -30,7 +33,10 @@ public:
         scene_=std::move(scene);
         source_=std::move(source);
     }
-    void reset() noexcept { forget_recording(); scene_.reset(); source_.reset(); }
+    void reset() noexcept {
+        for (auto &slot:slots_)slot.recording.reset();
+        last_slot_=nullptr;scene_.reset();source_.reset();
+    }
     const Scene::Lease &scene() const noexcept { return scene_; }
 
     using Reuse=::at1::vulkan_scene::VisualReuse;
@@ -40,28 +46,40 @@ public:
     };
 
     std::optional<Cached> reuse(Fence completed,std::int64_t time_ns) {
-        if (!recording_ || !scene_ || !source_ || !recorded_slot_ ||
-            recorded_slot_->submitted.epoch!=completed.epoch || !matches(*recorded_slot_)) return {};
-        if (auto sample=scene_->reuse_recording(*recording_,*recorded_slot_->target,time_ns))
-            return Cached{recorded_slot_,std::move(*sample)};
+        if (!scene_ || !source_)return {};
+        const auto cached=[&](Slot &slot) -> std::optional<Cached> {
+            if (!slot.recording || slot.submitted.epoch!=completed.epoch || !matches(slot))return {};
+            if (auto sample=scene_->reuse_recording(*slot.recording,*slot.target,time_ns))
+                return Cached{&slot,std::move(*sample)};
+            return {};
+        };
+        if (last_slot_)if (auto latest=cached(*last_slot_))return latest;
+        for (auto &slot:slots_) {
+            if (&slot!=last_slot_)if (auto other=cached(slot))return other;
+        }
         return {};
     }
 
     std::optional<std::array<std::uint32_t,4>> black_content_bounds(const Slot &slot,bool reused,
             std::uint32_t width,std::uint32_t height) const noexcept {
-        const auto &owner=reused ? recording_ : scene_;
+        const auto &owner=reused ? slot.recording : scene_;
         if (!owner || !slot.target || slot.target->layout().width!=width || slot.target->layout().height!=height)
             return {};
         return owner->black_content_bounds(*slot.target);
     }
 
+    bool record(Slot &slot,Fence completed,std::int64_t time,At1VkEncoder encoder,bool incremental) const {
+        if (incremental && slot.recording && slot.submitted.reached_by(completed))
+            return scene_->record_over(*slot.recording,time,encoder,*slot.target);
+        return scene_->record_at(time,encoder,*slot.target);
+    }
+
     void submitted(Slot &slot,Fence fence,bool reused) {
         slot.submitted=fence;
+        last_slot_=&slot;
         if (reused) return; // same queue: the read extends the slot's last consumer
         scene_->recording_submitted(*slot.target);
-        if (!scene_->reusable_recording(*slot.target)) { forget_recording(); return; }
-        recording_=scene_;
-        recorded_slot_=&slot;
+        slot.recording=scene_->reusable_recording(*slot.target) ? scene_ : nullptr;
     }
 
     // The render owner selects a slot before acquiring a drawable. It owns
@@ -70,6 +88,8 @@ public:
         if (!source_) return nullptr;
         const auto layout=source_->layout();
         const auto views=source_->views();
+        if (last_slot_ && last_slot_->submitted.reached_by(completed) && matches(*last_slot_))
+            return last_slot_;
         Slot *free_slot=nullptr;
         for (auto &slot:slots_) {
             if (slot.submitted.index && !slot.submitted.reached_by(completed)) continue;
@@ -85,6 +105,7 @@ public:
         desc.usage=At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_TextureBinding|At1VkTextureUsage_CopySrc|
             At1VkTextureUsage_CopyDst|At1VkTextureUsage_StorageBinding;
         using Texture=std::unique_ptr<std::remove_pointer_t<At1VkTexture>,decltype(&at1VkTextureRelease)>;
+        if (at1VkDeviceHasFeature(device_,At1VkFeatureName_OrderedColorAttachmentRead)) desc.usage|=At1VkTextureUsage_InputAttachment;
         Texture color(at1VkDeviceCreateTexture(device_,&desc),at1VkTextureRelease);
         desc.format=::at1::vulkan_scene::Painter::depth_format;
         desc.usage=At1VkTextureUsage_DepthStencilAttachment|At1VkTextureUsage_TextureBinding|At1VkTextureUsage_CopyDst|At1VkTextureUsage_CopySrc;
@@ -94,7 +115,9 @@ public:
         if (!target) throw std::runtime_error("cannot create visual image views");
         auto group=make_group(target->views().color);
         if (!group) throw std::runtime_error("cannot sample visual color image");
-        if (free_slot==recorded_slot_) forget_recording();
+        free_slot->recording.reset();
+        free_slot->paint_serial=free_slot->base_paint_serial=0;
+        free_slot->changed_pixels.reset();
         if (free_slot->group) at1VkDescriptorSetRelease(free_slot->group);
         free_slot->group=group;
         free_slot->target=std::move(target);
@@ -109,13 +132,9 @@ private:
             slot.target->views().depth_max==source_->views().depth_max &&
             slot.target->views().x_scale==source_->views().x_scale;
     }
-    void forget_recording() noexcept {
-        recording_.reset();
-        recorded_slot_=nullptr;
-    }
     At1VkDevice device_;
-    Scene::Lease scene_,recording_;
-    Slot *recorded_slot_{};
+    Scene::Lease scene_;
+    Slot *last_slot_{};
     Target::Lease source_;
     std::vector<Slot> slots_;
     std::uint64_t next_generation_=std::numeric_limits<std::uint64_t>::max();

@@ -1,0 +1,98 @@
+#!/usr/bin/env python3
+"""Build the selected revision and its benchmark observer in a new worktree."""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+
+from overlay import GPU, HEADER, WINDOW, install
+from source_audio_overlay import SOURCE_AUDIO, SOURCE_AUDIO_HEADER, install as install_source_audio
+
+TOOLS = Path(__file__).resolve().parent
+REPO = TOOLS.parents[1]
+
+
+def sha256(path):
+    with path.open('rb') as stream:
+        return hashlib.file_digest(stream, 'sha256').hexdigest()
+
+
+def tree_files(directory):
+    return {p.relative_to(directory).as_posix(): sha256(p)
+            for p in sorted(directory.rglob('*')) if p.is_file()}
+
+
+def write_json(path, data):
+    path.write_text(json.dumps(data, indent=2, sort_keys=True) + '\n')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--repo', type=Path, default=REPO)
+    parser.add_argument('--revision', required=True)
+    parser.add_argument('--generated', type=Path, required=True, help='Prepared retail AOT sources and instrumentation receipts')
+    parser.add_argument('--out', type=Path, required=True, help='New directory for the worktree, build and receipt')
+    parser.add_argument('--sdk', type=Path, help='Existing native Vulkan SDK with a matching full source receipt')
+    parser.add_argument('--sdl2-dir', type=Path, help='Directory containing SDL2Config.cmake, when outside the CMake search path')
+    parser.add_argument('--software', action='store_true', help='Allow the software Vulkan adapter in the benchmark window')
+    parser.add_argument('--jobs', type=int, default=4)
+    args = parser.parse_args()
+    repo, out, generated = (p.resolve() for p in (args.repo, args.out, args.generated))
+    if args.jobs < 1 or not generated.is_dir() or not list(generated.glob('*.cpp')):
+        parser.error('Provide generated retail C++ sources and a positive job count')
+    out.mkdir(parents=True, exist_ok=False)
+    tree, build, sdk = out / 'tree', out / 'build', out / 'sdk'
+    revision = subprocess.check_output(['git', '-C', repo, 'rev-parse', '--verify',
+                                        '--end-of-options', args.revision + '^{commit}'], text=True).strip()
+    tree_sha = subprocess.check_output(['git','-C',repo,'rev-parse',revision + '^{tree}'], text=True).strip()
+    subprocess.run(['git', '-C', repo, 'worktree', 'add', '--detach', tree, revision], check=True)
+    patched = [GPU, WINDOW, HEADER, SOURCE_AUDIO, SOURCE_AUDIO_HEADER]
+    original = {str(p): sha256(tree / p) for p in (GPU, WINDOW, SOURCE_AUDIO)}
+    install(tree, args.software)
+    install_source_audio(tree)
+    generator = tree / 'tools/build_vulkan.py'
+    if args.sdk:
+        sdk = args.sdk.resolve()
+    else:
+        subprocess.run([sys.executable, generator, '--project', tree, '--sdk', sdk,
+                        '--target-dir', out / 'cargo-target', '--jobs', str(args.jobs)], check=True)
+    static = sdk / 'lib/libat1_vulkan.a'
+    if not static.is_file():
+        raise RuntimeError('Expected the native Vulkan SDK archive for the Linux target')
+    sdk_receipt = json.loads((sdk / 'build-receipt.json').read_text())
+    sys.path.insert(0, str(tree / 'tools'))
+    from build_vulkan import source_binding
+    if sdk_receipt['sources'] != source_binding(tree):
+        raise ValueError('Vulkan SDK was not built from the selected revision')
+    if sha256(static) != sdk_receipt['library_sha256']:
+        raise ValueError('Vulkan library differs from its native build receipt')
+    inputs = tree_files(generated)
+    settings = ['-DCMAKE_BUILD_TYPE=Release', f'-DPS2_GENERATED={generated}', f'-DAT1_VULKAN_LIBRARY={static}']
+    if args.sdl2_dir:
+        settings.append(f'-DSDL2_DIR={args.sdl2_dir.resolve()}')
+    subprocess.run(['cmake', '-S', tree / 'upstream/runtime', '-B', build, '-G', 'Ninja', *settings], check=True)
+    subprocess.run(['cmake', '--build', build, '--target', 'ps2run', '--parallel', str(args.jobs)], check=True)
+    if tree_files(generated) != inputs:
+        raise ValueError('AOT inputs changed during the native build')
+    exe = out / 'ps2run'
+    shutil.copy2(build / 'ps2run', exe)
+    shutil.copytree(tree / 'assets/cursors', out / 'assets/cursors')
+    cache = (build / 'CMakeCache.txt').read_text()
+    compiler = next(row.split('=', 1)[1] for row in cache.splitlines() if row.startswith('CMAKE_CXX_COMPILER:'))
+    compiler_version = subprocess.check_output([compiler, '--version'], text=True).splitlines()[0]
+    write_json(out / 'build-receipt.json', {
+        'compiler_version': compiler_version,
+        'source': revision, 'source_tree': tree_sha, 'binary': exe.name, 'binary_sha256': sha256(exe),
+        'software_adapter_probe': args.software, 'cmake_settings': settings,
+        'cmake_cache_sha256': sha256(build / 'CMakeCache.txt'), 'vulkan_sdk': sdk_receipt,
+        'original': original, 'instrumented': {str(p): sha256(tree / p) for p in patched},
+        'observer': {name: sha256(TOOLS / name) for name in ('overlay.py', 'clock.hpp', 'source_audio_overlay.py', 'source_audio_clock.hpp')},
+        'generated': inputs, 'cursor_assets': tree_files(out / 'assets/cursors'),
+    })
+
+
+if __name__ == '__main__':
+    main()

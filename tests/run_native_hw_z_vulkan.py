@@ -3,6 +3,7 @@
 from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 
@@ -79,14 +80,19 @@ def main():
         print(result.stdout, end='', flush=True)
         meshes.append(image.read_bytes())
     assert meshes[0] == meshes[1], 'batched and first-use meshes must render identical RGBA8/R32Uint/Depth32Float'
-    for layout in ('32', '16s'):
+    for layout in ('32', '16s', '16', '24', '16-wide', '24-wide'):
         image = out / f'compare-{layout}'
-        result = subprocess.run([binary, image, 'compare', layout], env=env,
+        result = subprocess.run([binary, image, 'compare', layout], env=env | {'AT1_RENDER_TAIL_TRACE': '1:1'},
                                 capture_output=True, text=True, timeout=120)
         if result.returncode or 'Validation Error' in result.stdout + result.stderr or '[gpu] graphics API: Vulkan' not in result.stdout + result.stderr:
             raise RuntimeError(f'{layout} exit {result.returncode}\n{result.stdout}{result.stderr}')
+        if layout in ('16', '24'):
+            # The off-grid author invalidates the attachment proof before the
+            # final depth writer. The preceding narrow draws use the attachment.
+            assert 'kind=scene-draw-calls frame=1 ' in result.stderr, 'missing source draw trace'
+            copies = re.findall(r'kind=scene-exact-z-copy frame=1 a=(\d+)', result.stderr)
+            assert sum(map(int, copies)) <= 1, f'{layout} repeated certified Z copies'
         print(result.stdout, end='', flush=True)
-
 
 
 if __name__ == '__main__':

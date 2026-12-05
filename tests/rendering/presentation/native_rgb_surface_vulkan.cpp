@@ -103,6 +103,12 @@ int main() {
     const std::array<std::uint32_t,8> original{
         0x010000ffu,0x0200ff00u,0x03ff0000u,0x04010203u,
         0x052a4b6cu,0x06020180u,0x07917253u,0x08ffffffu};
+    const ::at1::hd::BlockPayload immutable(std::vector<std::uint32_t>(original.begin(),original.end()));
+    surfaces.rgb24(context.device,encoder,full.views[0],{width,height,.5f},4,2,immutable);
+    surfaces.rgb24(context.device,encoder,centered.views[0],{width,height,.5f},4,2,immutable);
+    surfaces.rgb24(context.device,encoder,full.views[0],{width,height,1.f},4,2,immutable);
+    Readback projected_read(context,full,encoder);
+    Readback reused_read(context,centered,encoder);
     auto source=original;
     surfaces.rgb24(context.device,encoder,centered.views[0],{width,height,.5f},4,2,source);
     // Recording a later source in the same submission cannot replace the
@@ -123,6 +129,8 @@ int main() {
     at1VkCommandBufferRelease(command);at1VkEncoderRelease(encoder);
     const auto a=centered_read.pixels(context,producing);
     const auto b=full_read.pixels(context,producing);
+    const auto projected=projected_read.pixels(context,producing);
+    const auto reused=reused_read.pixels(context,producing);
     const auto c=surround_read.pixels(context,producing);
     const auto d=fading_read.pixels(context,producing);
     // The projected center remains unchanged. The two outer strips continue
@@ -133,7 +141,9 @@ int main() {
     for(unsigned y=0;y<height;++y)for(unsigned x=0;x<width;++x) {
         const auto i=y*width+x;
         const auto rgb=x<2 || x>=6 ? before[0][i]&0xffffffu : original[(y/2)*4+x-2]&0xffffffu;
+        assert(reused[0][i]==((before[0][i]&0xff000000u)|rgb));
         assert(a[0][i]==((before[0][i]&0xff000000u)|rgb));
+        assert(projected[0][i]==((before[0][i]&0xff000000u)|(original[(y/2)*4+x/2]&0xffffffu)));
         assert(b[0][i]==((before[0][i]&0xff000000u)|0xb36629u));
         assert(c[0][i]==((before[0][i]&0xff000000u)|ambient_rgb[x]));
         assert(d[0][i]==((before[0][i]&0xff000000u)|(fine[i]&0xffffffu)));
