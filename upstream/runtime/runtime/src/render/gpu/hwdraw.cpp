@@ -279,6 +279,7 @@ struct Look {
     bool stock_screen = false; // decoded level zero, without a surface or anisotropic source
     bool surface_rgb = false;
     bool solid_screen = false; // constant RGBA and raw Z, with no fragment-side operations
+    bool ct24_pair = false; // render-time fusion of a covering source and its same-chart blend
     bool ct24_sprite = false; // textured Screen color with no depth or coverage side effects
     bool ct24_depth_sprite = false; // writes sampled RGB and both flat depth representations
     bool reads_fork_alpha = false; // first CT24 draw reads alpha from the preceding generation
@@ -750,7 +751,7 @@ At1VkBlendFactor factor_of(std::uint32_t f) {
 
 std::uint64_t pipe_key(const Look &l, bool depth_only, bool alpha_only,bool local_color=false) {
     return (l.blend ? 1u : 0u) | (l.src << 1) | (l.dst << 4) | (l.op << 7) | (l.ztest << 9) | ((l.zwrite ? 1u : 0u) << 11) | (l.mask << 12) | ((l.two_pass ? 1u : 0u) << 16) | ((depth_only ? 1u : 0u) << 17) | ((alpha_only ? 1u : 0u) << 18) | (std::uint32_t(l.direct_color)<<19) | (l.premul << 20) | ((l.fix ? 1u : 0u) << 22) | ((l.scene_rgba8 ? 1u : 0u) << 23) | (l.pabe_pass << 24) | ((l.gs_source_over ? 1u : 0u) << 26) | (std::uint32_t(l.sloped_depth) << 28) | (std::uint32_t(l.native_compose)<<29) | (std::uint32_t(l.fused_afail)<<30) | (std::uint32_t(l.hardware_z)<<31) | (std::uint64_t(l.live_exact_depth)<<32) |
-        (std::uint64_t(l.reads_fork_alpha)<<33) | (std::uint64_t(l.solid_screen)<<34) | (std::uint64_t(l.ct24_sprite)<<35) | (std::uint64_t(local_color)<<36) | (std::uint64_t(l.ct24_depth_sprite)<<37) | (std::uint64_t(l.surface_rgb)<<38) | (std::uint64_t(l.stock_screen)<<39) | (std::uint64_t(l.captured_band)<<40);
+        (std::uint64_t(l.reads_fork_alpha)<<33) | (std::uint64_t(l.solid_screen)<<34) | (std::uint64_t(l.ct24_sprite)<<35) | (std::uint64_t(local_color)<<36) | (std::uint64_t(l.ct24_depth_sprite)<<37) | (std::uint64_t(l.surface_rgb)<<38) | (std::uint64_t(l.stock_screen)<<39) | (std::uint64_t(l.captured_band)<<40) | (std::uint64_t(l.ct24_pair)<<41);
 }
 
 bool writes_depth(const Look &l, bool depth_only, bool alpha_only) {
@@ -960,7 +961,7 @@ At1VkRenderPipeline build_pipeline(const Look &l, bool depth_only, bool alpha_on
         (fragment_depth ? "fs_color_depth" : "fs_color");
     const bool solid_screen=l.solid_screen && (l.hardware_z || !l.ztest);
     if (solid_screen) fragment=write_integer_depth ? "fs_solid_screen" : "fs_solid_screen_color";
-    if (l.ct24_sprite) fragment="fs_ct24_sprite";
+    if (l.ct24_sprite) fragment=l.ct24_pair ? "fs_ct24_pair" : "fs_ct24_sprite";
     if (l.ct24_depth_sprite && l.direct_color) fragment="fs_opaque_depth_sprite";
     if (l.surface_rgb) fragment="fs_surface_rgb";
     if (local_color) {
@@ -1949,7 +1950,7 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
         Run run;
         std::uint32_t setup_index{};
         std::shared_ptr<DecodedTexture> texture;
-        bool self_source{}, destination{};
+        bool self_source{}, destination{}, blends_previous_sprite{};
     };
     struct Copy {
         scene_snapshot_batch::Rect source;
@@ -2233,6 +2234,18 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
         constexpr unsigned charts=4u|32u|64u|1024u|8192u|16384u;
         return (s[0]&~(16384u|32768u))==fixed_uv_over && (s[7]&0xf0ffffffu)==0x44100u && !(s[41]&~charts);
     }
+    bool blends_previous_sprite(const Draw &over,const std::uint32_t *setup,std::span<const Vtx> vertices) const {
+        const auto *under=actions.empty() ? nullptr : std::get_if<Draw>(&actions.back());
+        if (!under || !under->run.look.ct24_sprite || !under->run.look.direct_color ||
+            under->self_source || !under->texture || under->run.shapes!=1 || under->run.vertices!=6 ||
+            vertices.size()!=6 || (setup[0]&16384u) || !same_setup(setup_for(*under),setup,2) ||
+            !std::ranges::equal(under->run.scissor,over.run.scissor))return false;
+        const auto first=std::span(held_vertices).subspan(under->run.first_vertex,6);
+        return std::ranges::equal(first,vertices,[](Vtx a,Vtx b) {
+            a.a=b.a;a.si&=0xc0000000u;b.si&=0xc0000000u;
+            return !std::memcmp(&a,&b,sizeof(Vtx));
+        });
+    }
     void hold_draw(Draw draw,const std::uint32_t *setup,std::span<const Vtx> vertices) {
         unsigned source_mode=0;
         auto &look=draw.run.look;
@@ -2255,6 +2268,9 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
                 }
             }
         }
+        if (look.ct24_sprite && !source_mode && draw.destination && !draw.self_source &&
+            draw.texture && draw.run.shapes==1 && !setup[51])
+            draw.blends_previous_sprite=blends_previous_sprite(draw,setup,vertices);
         if (ct24_depth_draw(draw,setup,vertices)) {
             look.ct24_depth_sprite=true;
             if (draw.texture->alpha==pc_material::AlphaRange::constant(128) &&
@@ -4352,6 +4368,8 @@ static void prepare_scene_pipelines() {
         build_pipeline(rgb,false,false,PipelineUse::Collect);
         sprite.ct24_sprite=true;
         build_pipeline(sprite,false,false,PipelineUse::Collect);
+        auto pair=sprite;pair.ct24_pair=true;
+        build_pipeline(pair,false,false,PipelineUse::Collect);
         if (g_gpu.local_color_pl) {
             build_pipeline(sprite,false,false,PipelineUse::Collect,FieldPipeline::none,WorldPath::none,true);
             Look screen;screen.native_compose=true;
@@ -11586,13 +11604,13 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         const At1VkExtent3D extent{box.w,box.h,1};
         at1VkEncoderCopyTextureToTexture(encoder,&a,&b,&extent);
     };
-    const auto bind_for=[&](const Draw &draw,bool destination,bool exact_depth) -> At1VkDescriptorSet {
+    const auto bind_for=[&](const Draw &draw,bool destination,bool exact_depth,At1VkTexture under=nullptr) -> At1VkDescriptorSet {
         if (draw.self_source && !acquire_scratch()) return nullptr;
         const SceneBindingKey key{sb,LV.dummy_buf,view,
             draw.texture ? draw.texture->texture : LV.dummy_tex,
             native_texture_decoder.sampler(draw.texture ? setup_for(draw).data() : nullptr),
             draw.self_source ? scratch->source_snapshot : LV.dummy_tex,
-            destination ? color_snapshot : LV.dummy_tex,
+            under ? under : destination ? color_snapshot : LV.dummy_tex,
             exact_depth ? depth_snapshot : LV.dummy_depth};
         if(!key.source || !key.destination)return nullptr;
         bool hit=false;
@@ -11960,9 +11978,23 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
                     membership==RoomMember::visible,suffix && i>=world_prefix.key->end() ? &*suffix : nullptr)) return false;
             continue;
         }
-        const auto &draw=std::get<Draw>(action);
+        // When one opaque sprite supplies every destination sample of the next
+        // layer, both colors can be read directly from their immutable images.
+        // Limit fusion to complete matching patches without any intervening capture.
+        At1VkTexture under{};
+        if (geometry->raster_only && waves.empty() && !cache_prefix && !world_prefix.key &&
+            i+1<actions.size() && n+1<sampled.size() && sampled[n].area()) {
+            const auto *over=std::get_if<Draw>(&actions[i+1]);
+            const auto &a=sampled[n],&b=sampled[n+1];
+            if (over && over->blends_previous_sprite && a.x==b.x && a.y==b.y && a.w==b.w && a.h==b.h) {
+                under=std::get<Draw>(action).texture->texture;
+                ++i;++n;
+            }
+        }
+        const auto &draw=std::get<Draw>(actions[i]);
         const auto &run=draw.run;
         auto look=run.look;
+        look.ct24_pair=bool(under);
         const bool omit_depth=i<zero_sprite_end && look.ct24_depth_sprite;
         if (omit_depth) {
             look.zwrite=look.ct24_depth_sprite=false;
@@ -11974,9 +12006,9 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             look.two_pass=false;
         }
         const bool exact_depth=scene_copy_exact_depth(look) && !look.hardware_z;
-        const bool local=sprites || local_screen(draw,look) || (color_readable && draw.destination && !draw.self_source && run.vertices==6 &&
-            (look.ct24_sprite || look.ct24_depth_sprite) && !exact_depth && !setup_for(draw)[51]);
-        const bool snapshots=(draw.destination && !local) || exact_depth;
+        const bool local=!under && (sprites || local_screen(draw,look) || (color_readable && draw.destination && !draw.self_source && run.vertices==6 &&
+            (look.ct24_sprite || look.ct24_depth_sprite) && !exact_depth && !setup_for(draw)[51]));
+        const bool snapshots=(draw.destination && !local && !under) || exact_depth;
         const auto draw_bounds=sampled[n];
         if (!draw_bounds.area()) {
             // Outside the patch the three planes retain the previous result.
@@ -12032,7 +12064,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         }
         if (snapshots && i>=copied_until && (!acquire_scratch() || !snapshot_frontier(i,draw))) return false;
         if (rp && local_scope!=local) finish_pass();
-        const auto bind=bind_for(draw,draw.destination && !local,exact_depth);
+        const auto bind=bind_for(draw,draw.destination && !local,exact_depth,under);
         if (!bind) return false;
         if (!rp) {
             const auto area=snapshots && frontier_area.area() ? frontier_area :
@@ -12068,7 +12100,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             record_split_shapes(run,look,at,paint);
         } else {
             auto count=run.vertices;
-            if (!damage.area() && !snapshots && !draw.self_source && !look.hardware_z && (!local || look.ct24_sprite)) for (;i+1<actions.size();++i,++n,++joined) {
+            if (!under && !damage.area() && !snapshots && !draw.self_source && !look.hardware_z && (!local || look.ct24_sprite)) for (;i+1<actions.size();++i,++n,++joined) {
                 const auto *next=std::get_if<Draw>(&actions[i+1]);
                 if (!next || (omit_depth && i+1>=zero_sprite_end) || !sampled[n].area() || next->destination!=draw.destination ||
                     (sprites ? i+1>=sprites->end : local && (next->run.vertices!=6 || setup_for(*next)[51])) || next->self_source || next->texture!=draw.texture ||

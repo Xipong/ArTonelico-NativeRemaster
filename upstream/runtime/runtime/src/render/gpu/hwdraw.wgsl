@@ -1253,8 +1253,8 @@ fn native_decoded_linear(level: u32,uv: vec2f,size: vec2i,mode: vec2u,mn: vec2u,
 // Some native sprite charts address original GS cells or restrict taps to
 // an atlas rectangle. The regular shader and its CT24 specialization use the
 // same address calculation before reading the decoded texture.
-fn decoded_point(b: u32, source: u32, pos: vec2f, uv: vec2f, size: vec2i,
-                 mode: vec2u, mn: vec2u, mx: vec2u, world_bounds: vec4f) -> vec4f {
+fn decoded_point_cell(b: u32, source: u32, pos: vec2f, uv: vec2f, size: vec2i,
+                 mode: vec2u, mn: vec2u, mx: vec2u, world_bounds: vec4f) -> vec2i {
     var xy=vec2i(floor(uv));
     if ((source&64u)!=0u) { xy=indexed_composite_cell(pos,b); }
     if ((source&4u)!=0u) {
@@ -1263,8 +1263,12 @@ fn decoded_point(b: u32, source: u32, pos: vec2f, uv: vec2f, size: vec2i,
         let high=select(vec2i(bounds>>vec2u(16u)),vec2i(world_bounds.zw),(source&262144u)!=0u);
         xy=clamp(xy,low,high);
     }
-    return native_decoded_tap(0u,vec2i(wrap_coord(xy.x,size.x,mode.x,mn.x,mx.x),
-                                        wrap_coord(xy.y,size.y,mode.y,mn.y,mx.y)));
+    return vec2i(wrap_coord(xy.x,size.x,mode.x,mn.x,mx.x),
+                 wrap_coord(xy.y,size.y,mode.y,mn.y,mx.y));
+}
+fn decoded_point(b: u32, source: u32, pos: vec2f, uv: vec2f, size: vec2i,
+                 mode: vec2u, mn: vec2u, mx: vec2u, world_bounds: vec4f) -> vec4f {
+    return native_decoded_tap(0u,decoded_point_cell(b,source,pos,uv,size,mode,mn,mx,world_bounds));
 }
 
 struct NativeMip {
@@ -2069,6 +2073,29 @@ fn ct24_source(rgba: vec4i, mode: u32) -> vec4f {
     }
     return vec4f(rgba)/255.0;
 }
+@fragment
+fn fs_ct24_pair(in: Ct24Sprite) -> @location(0) vec4f {
+    let b=in.setup;
+    let source=setups[b+41u];
+    let size=vec2i(vec2u(1u)<<vec2u(setups[b+15u]&255u,setups[b+15u]>>8u));
+    let flags=setups[b+7u]>>24u;
+    let modes=vec2u(flags&3u,(flags>>2u)&3u);
+    let region=vec2u(setups[b+18u],setups[b+19u]);
+    var uv=in.fixed_uv/16.0;
+    if ((source&32u)!=0u) {
+        let bound=vec2u(setups[b+42u],setups[b+43u]);
+        uv=clamp(uv,vec2f(bound&vec2u(65535u))+0.5,vec2f(bound>>vec2u(16u))+0.5);
+    }
+    let xy=decoded_point_cell(b,source,in.pos.xy,uv,size,modes,region&vec2u(65535u),region>>vec2u(16u),vec4f(0.0));
+    let tint=vec4i(in.color+0.001);
+    let under_cell=clamp(xy,vec2i(0),vec2i(textureDimensions(dst_tex))-vec2i(1));
+    let under=vec3i(round(textureLoad(dst_tex,under_cell,0).rgb*255.0));
+    let base=clamp((under*tint.rgb)>>vec3u(7u),vec3i(0),vec3i(255));
+    let over=clamp((vec4i(native_decoded_tap(0u,xy))*tint)>>vec4u(7u),vec4i(0),vec4i(255));
+    let rgb=base+(((over.rgb-base)*over.a)>>vec3u(7u));
+    return vec4f(vec3f(clamp(rgb,vec3i(0),vec3i(255))),f32(over.a))/255.0;
+}
+
 @fragment
 fn fs_ct24_sprite(in: Ct24Sprite) -> @location(0) vec4f {
     let rgba=ct24_sprite_rgba(in);
