@@ -1700,38 +1700,42 @@ Rendered render_pending(bool surface,const std::function<void(const DisplayPictu
         case queue::kPresent: {
             tail_trace::source_frame = h.arg0;
             const tail_trace::Scope seal("render-seal",h.arg0);
-            // The marker stays at the FIFO head across slices. Take its owned
-            // camera histories once and release them when this source is sealed.
-            static std::optional<QueuedPicture> pending;
-            if (!pending) {
-                const tail_trace::Scope prepare("render-seal-prepare",h.arg0);
-                using namespace authored_scene::transport;
-                Ticket ticket{};
-                if (h.bytes!=sizeof ticket) throw std::runtime_error("invalid native source marker");
-                std::memcpy(&ticket,payload,sizeof ticket);
-                const auto consumed=g_queued_pictures.consume(ticket,{1,1},
-                    [&](const auto &work){pending.emplace(work.group);});
-                if (consumed!=Delivery::delivered || pending->source.token!=h.arg0)
-                    throw std::runtime_error("native source marker lost its owner");
-                session_timing::session.received(pending->source.token,pending->source.epoch);
-                motion_ingress::render.seal(pending->source.token);
-            }
-            const auto &picture=*pending;
-            if (surface && gpu::has_surface() && picture.scanout) {
-                const auto &scan=picture.scanout;
-                const gpu::DisplaySource src{scan.native_color,scan.width,scan.height,(h.arg1&4u)!=0};
-                const auto aspect=h.arg1&3u;
-                source_progress=gpu::publish_source_until(src,picture.source,aspect==1 ? 0 : aspect==2 ? 1 : -1,
-                                                          picture.next_scene_aspect,picture.cameras,deadline);
-                if(source_progress!=gpu::SourceProgress::complete)break;
-            } else {
-                if (surface && gpu::has_surface()) gpu::advance_blank_source(picture.next_scene_aspect);
-                native_pointer_presented(native_pointer_source(picture.source.epoch,picture.source.token),false);
-            }
+            using namespace authored_scene::transport;
+            Ticket ticket{};
+            if(h.bytes!=sizeof ticket)throw std::runtime_error("invalid native source marker");
+            std::memcpy(&ticket,payload,sizeof ticket);
+            DisplayPicture scanout;
+            // The FIFO marker and its source/camera lease retire together.
+            // A retry revisits the original ticket even across a new EE epoch.
+            const auto consumed=g_queued_pictures.resume(ticket,{1,1},[&](const auto &work,std::size_t &received) {
+                const auto &picture=work.group;
+                if(picture.source.token!=h.arg0)throw std::runtime_error("native source marker lost its owner");
+                if(!received) {
+                    const tail_trace::Scope prepare("render-seal-prepare",h.arg0);
+                    session_timing::session.received(picture.source.token,picture.source.epoch);
+                    motion_ingress::render.seal(picture.source.token);
+                    received=1;
+                }
+                if(surface && gpu::has_surface() && picture.scanout) {
+                    const auto &scan=picture.scanout;
+                    const gpu::DisplaySource src{scan.native_color,scan.width,scan.height,(h.arg1&4u)!=0};
+                    const auto aspect=h.arg1&3u;
+                    source_progress=gpu::publish_source_until(src,picture.source,aspect==1 ? 0 : aspect==2 ? 1 : -1,
+                                                              picture.next_scene_aspect,picture.cameras,deadline);
+                    if(source_progress==gpu::SourceProgress::more)return Delivery::partial;
+                    if(source_progress!=gpu::SourceProgress::complete)return Delivery::waiting;
+                } else {
+                    if(surface && gpu::has_surface())gpu::advance_blank_source(picture.next_scene_aspect);
+                    native_pointer_presented(native_pointer_source(picture.source.epoch,picture.source.token),false);
+                }
+                scanout=picture.scanout;
+                return Delivery::delivered;
+            });
+            if(consumed==Delivery::partial || consumed==Delivery::waiting)break;
+            if(consumed!=Delivery::delivered)throw std::runtime_error("native source marker lost its ticket");
             last_source_frame=h.arg0;
             queue::render().pop();
-            if (on_present) on_present(picture.scanout);
-            pending.reset();
+            if(on_present)on_present(scanout);
             draw_trace::seal_source(h.arg0);
             last_draw_seal=h.arg0;
             presented = true;
