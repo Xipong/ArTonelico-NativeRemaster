@@ -50,7 +50,7 @@ struct Dma {
     std::uint32_t madr = 0, block_words = 0, blocks = 0;
 };
 
-constexpr std::uint32_t kPageBytes = 528, kPages = 0x4000, kBlockPages = 16;
+constexpr auto kPageBytes=card::Image::page_bytes, kPages=card::Image::page_count, kBlockPages=card::Image::block_pages;
 constexpr std::size_t kCardBytes = static_cast<std::size_t>(kPageBytes) * kPages;
 
 struct Card {
@@ -61,7 +61,7 @@ struct Card {
     os::FileLock owner;      // "<--memcard file>.lock", held for the whole run: no second run uses the same card
     // Set only when the previous on-disk card has a verified or newly published backup.
     std::optional<std::chrono::steady_clock::time_point> backup_time;
-    std::vector<std::uint8_t> data;
+    card::Image data;
     std::size_t address = 0;
     std::uint8_t term = 0x55;
     // Guard the live image and its revision. Filesystem work never holds
@@ -301,11 +301,10 @@ void page_ecc(const std::uint8_t *data, std::uint8_t *spare) {
 // it writes and checks it on every read; so on a whole card each page that is not erased (the last spare byte 0xFF, which mcman does
 // not check either) fits its ECC, and page 0 is erased (a new card) or the superblock of a formatted 8 MB card. A file that was cut
 // short and padded, filled with zeros by a power cut, or written over by something else fails here; mymc and PCSX2 cards pass.
-std::string card_problem(const std::uint8_t *data, std::size_t size) {
-    if (size != kCardBytes) return "it has " + std::to_string(size) + " bytes, a card has " + std::to_string(kCardBytes);
+static std::string card_page_problem(auto &&page_at) {
     std::size_t bad = 0, first_bad = 0;
     for (std::size_t page = 0; page < kPages; ++page) {
-        const std::uint8_t *p = data + page * kPageBytes, *spare = p + 512;
+        const std::uint8_t *p = page_at(page), *spare = p + 512;
         if (spare[15] == 0xFF) continue;
         for (int i = 0; i < 4; ++i)
             if (!chunk_readable(p + i * 128, spare + i * 3)) {
@@ -314,6 +313,7 @@ std::string card_problem(const std::uint8_t *data, std::size_t size) {
             }
     }
     if (bad) return std::to_string(bad) + " page(s) do not fit their error-check bytes (ECC), the first is page " + std::to_string(first_bad);
+    const auto *data=page_at(0);
     if (data[512 + 15] != 0xFF) {
         static const char kMagic[] = "Sony PS2 Memory Card Format ";
         const auto u16 = [&](std::size_t at) { return static_cast<unsigned>(data[at] | data[at + 1] << 8); };
@@ -322,6 +322,11 @@ std::string card_problem(const std::uint8_t *data, std::size_t size) {
         if (u16(40) != 512 || u16(42) != 2 || u16(44) != kBlockPages || u32(48) != kPages / 2) return "the superblock (page 0) does not describe an 8 MB card";
     }
     return {};
+}
+
+std::string card_problem(const std::uint8_t *data, std::size_t size) {
+    if (size != kCardBytes) return "it has " + std::to_string(size) + " bytes, a card has " + std::to_string(kCardBytes);
+    return card_page_problem([&](std::size_t page) {return data+page*kPageBytes;});
 }
 
 namespace {
@@ -683,8 +688,8 @@ void load_card() {
     if (exists(c.crash_file))
         std::fprintf(stderr, "[mc] note: %s holds the card as it was when the program crashed on an earlier run; %s is the last card written normally.\n",
                      c.crash_file.c_str(), c.file.c_str());
-    if (got == CardFile::good) c.data.swap(data);
-    else c.data.assign(kCardBytes, 0xFF);
+    if (got != CardFile::good) data.assign(kCardBytes,0xff);
+    c.data=card::Image(std::move(data));
     c.present = true;
     std::fprintf(stderr, "[mc] card in slot 1: %s%s\n", c.file.c_str(), got == CardFile::good ? "" : " (new, unformatted)");
 }
@@ -743,7 +748,21 @@ void memory_card(std::size_t at, std::uint32_t out_size) {
         break;
     case 0x42: {
         const std::size_t len = in.size() > 2 ? in[2] : 0;
-        for (std::size_t i = 0; i < len && 3 + i < in.size() && c.address < kCardBytes; ++i) c.data[c.address++] = in[3 + i];
+        if (in.size()>3 && c.address<kCardBytes) {
+            const auto size=std::min({len,in.size()-3,kCardBytes-c.address});
+            if (size) {
+                const auto first=std::min(size,card::Image::block_bytes-c.address%card::Image::block_bytes);
+                auto *begin=c.data.edit_page(c.address/kPageBytes)+c.address%kPageBytes;
+                // Packets contain up to 255 bytes and can cross one block boundary.
+                // Detach both parts before changing either one.
+                if (first<size) {
+                    auto *next=c.data.edit_page((c.address+first)/kPageBytes);
+                    std::copy_n(in.data()+3+first,size-first,next);
+                }
+                std::copy_n(in.data()+3,first,begin);
+                c.address+=size;
+            }
+        }
         ++c.revision;
         c.dirty = true;
         c.quiet = 0;
@@ -760,7 +779,9 @@ void memory_card(std::size_t at, std::uint32_t out_size) {
         put(2, 0x2B);
         put(3, c.term);
         for (std::size_t i = 0; i < len; ++i) {
-            const std::uint8_t v = c.address < kCardBytes ? c.data[c.address++] : 0xFF;
+            const auto address=c.address;
+            const std::uint8_t v=address<kCardBytes ? c.data.page(address/kPageBytes)[address%kPageBytes] : 0xff;
+            if (address<kCardBytes) ++c.address;
             sum ^= v;
             put(4 + i, v);
         }
@@ -771,7 +792,7 @@ void memory_card(std::size_t at, std::uint32_t out_size) {
     case 0x82: {
         ++c.erases;
         const std::size_t block = c.address / (static_cast<std::size_t>(kPageBytes) * kBlockPages) * kPageBytes * kBlockPages;
-        std::fill_n(c.data.begin() + static_cast<std::ptrdiff_t>(block), std::min<std::size_t>(kPageBytes * kBlockPages, kCardBytes - block), 0xFF);
+        if (block<kCardBytes) std::fill_n(c.data.edit_page(block/kPageBytes),card::Image::block_bytes,0xff);
         ++c.revision;
         c.dirty = true;
         c.quiet = 0;
@@ -856,8 +877,16 @@ namespace {
 // run ends while the game is in the middle of a save, or something went wrong) is still written, since it is what the game has,
 // but only after the file it replaces was copied, whatever the time since the last copy: so a whole card is never replaced by a
 // broken one without a copy, and the next run finds the file damaged and goes back to that copy.
-bool write_card_file(Card &c,std::span<const std::uint8_t> image,bool hurry) {
-    const std::string problem = card_problem(image.data(),image.size());
+bool replace_card_image(const std::string &path,const card::Image &image) {
+    return os::replace_file_from(path,[](std::FILE *file,const void *source) noexcept {
+        return static_cast<const card::Image *>(source)->visit_regions([&](std::span<const std::uint8_t> bytes) {
+            return std::fwrite(bytes.data(),1,bytes.size(),file)==bytes.size();
+        });
+    },&image);
+}
+
+bool write_card_file(Card &c,const card::Image &image,bool hurry) {
+    const std::string problem=card_page_problem([&](unsigned page) {return image.page(page);});
     static bool said = false;
     if (!problem.empty() && !said) std::fprintf(stderr, "[mc] warning: the card the game has now fails the check (%s); the card file is copied before it is replaced\n", problem.c_str());
     said = said || !problem.empty();
@@ -866,12 +895,12 @@ bool write_card_file(Card &c,std::span<const std::uint8_t> image,bool hurry) {
         const bool preserved = back_up(c, must_preserve);
         if (must_preserve && !preserved) return false;
     }
-    return os::replace_file(c.file,image.data(),image.size());
+    return replace_card_image(c.file,image);
 }
 
 // The only disk writer. New mutations can proceed while this revision is
 // checked, backed up and atomically published. Never mark later changes clean.
-bool publish_card(Card &c,std::vector<std::uint8_t> image,std::uint64_t revision,bool hurry) noexcept {
+bool publish_card(Card &c,card::Image image,std::uint64_t revision,bool hurry) noexcept {
     bool saved=false;
     try {
         saved=write_card_file(c,image,hurry);
@@ -1035,14 +1064,20 @@ int save_card_after_crash(const char **where) {
     std::unique_lock<std::mutex> hold(c.lock, std::defer_lock);
     for (int i = 0; i < 100 && !hold.try_lock(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(5));
     if (!hold.owns_lock()) return 2;
-    if (!os::replace_file(c.crash_file, c.data.data(), c.data.size())) return 3;
+    if (!replace_card_image(c.crash_file,c.data)) return 3;
     if (where) *where = c.crash_file.c_str();
     return 1;
 }
 
 bool card_differs(std::span<const std::uint8_t> saved) {
     const std::lock_guard hold(g_card.lock);
-    return g_card.present && !std::ranges::equal(g_card.data, saved);
+    if (!g_card.present) return false;
+    if (saved.size()!=kCardBytes) return true;
+    return !g_card.data.visit_regions([&](std::span<const std::uint8_t> bytes) {
+        const bool same=std::ranges::equal(bytes,saved.first(bytes.size()));
+        saved=saved.subspan(bytes.size());
+        return same;
+    });
 }
 
 // A copy of the card as the game sees it now: the file is written 50 frames after a change, so it can be behind. With wait false the
@@ -1055,7 +1090,12 @@ bool card_image(std::vector<std::uint8_t> &out, bool wait) {
     else
         for (int i = 0; i < 40 && !hold.try_lock(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(5));
     if (!hold.owns_lock()) return false;
-    out = c.data;
+    out.resize(kCardBytes);
+    auto position=out.begin();
+    c.data.visit_regions([&](std::span<const std::uint8_t> bytes) {
+        position=std::copy(bytes.begin(),bytes.end(),position);
+        return true;
+    });
     return true;
 }
 
@@ -1151,8 +1191,7 @@ card::Status delete_card_entry(std::string_view path) {
 card::Status format_card(bool formatted) {
     std::lock_guard hold(g_card.lock);
     if (!g_card.present) return card::Status::absent;
-    if (formatted) g_card.data = formatted_pc_card();
-    else std::ranges::fill(g_card.data, 0xff);
+    g_card.data=card::Image(formatted ? formatted_pc_card() : std::vector<std::uint8_t>(kCardBytes,0xff));
     card_changed(card::Status::ok);
     return card::Status::ok;
 }
