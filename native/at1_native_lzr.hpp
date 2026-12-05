@@ -32,14 +32,14 @@ inline std::uint32_t word(const std::uint8_t *p) noexcept {
            (std::uint32_t(p[3]) << 24);
 }
 struct Token {
-    std::uint16_t count{}, distance{}, consumed{};
-    std::uint8_t mode{}, value{};
+    std::uint16_t count, distance, consumed;
+    std::uint8_t mode, value;
 };
 
 inline std::optional<Token> read_token(unsigned mode, std::span<const std::uint8_t> payload,
                                 std::size_t written, std::size_t room) noexcept {
     if (payload.size() < (mode < 2 ? 1u : 2u)) return {};
-    Token token;
+    Token token{};
     token.mode = static_cast<std::uint8_t>(mode);
     token.consumed = 1;
     if (mode == 0) {
@@ -63,7 +63,7 @@ inline std::optional<Token> read_token(unsigned mode, std::span<const std::uint8
     return token;
 }
 
-inline void write_token(const Token &token, const std::uint8_t *source, std::uint8_t *out) noexcept {
+inline void write_token(const Token &token, const std::uint8_t *source, std::uint8_t *out, std::size_t remaining) noexcept {
     switch (token.mode) {
     case 0:
         *out = token.value;
@@ -76,7 +76,11 @@ inline void write_token(const Token &token, const std::uint8_t *source, std::uin
         break;
     case 3:
         // A reference can extend into the bytes it has just generated.
-        if (token.distance == 1) {
+        if (token.distance >= 16 && remaining >= 16) {
+            // Only a complete, private output span can absorb the unused tail.
+            // Future references never use a byte before its token produces it.
+            std::memcpy(out, out - token.distance, 16);
+        } else if (token.distance == 1) {
             std::memset(out, out[-1], token.count);
         } else {
             unsigned copied = 0;
@@ -107,7 +111,7 @@ inline std::vector<std::uint8_t> decode(std::span<const std::uint8_t> source, st
         const auto mode = (source[16 + index / 4] >> (6 - 2 * (index & 3))) & 3u;
         const auto token = detail::read_token(mode, encoded, written, size - written);
         if (!token) throw std::runtime_error("Invalid resource LZR token");
-        if (token->count) detail::write_token(*token, encoded.data(), decoded.data() + written);
+        if (token->count) detail::write_token(*token, encoded.data(), decoded.data() + written, size - written);
         encoded = encoded.subspan(token->consumed);
         written += token->count;
     }

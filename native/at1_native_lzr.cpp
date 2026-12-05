@@ -76,8 +76,10 @@ bool decode_tokens(Cpu &c) noexcept {
 
     // Validate the ENTIRE selected batch before writing any output or CPU
     // state. Fixed storage bounds host work and avoids allocation failures.
-    std::array<Token, 256> plan{};
+    std::array<Token, 256> plan;
     unsigned planned = 0, charge = 0;
+    auto run_count = c.r[12].d[0];
+    bool have_run = false;
     while (index < tokens && planned < plan.size()) {
         const auto mode = (g_ram[flags + index / 4] >> (6 - 2 * (index & 3))) & 3;
         const auto token = read_token(mode, {g_ram + cursor, payload_end - cursor},
@@ -90,6 +92,7 @@ bool decode_tokens(Cpu &c) noexcept {
         cursor += token->consumed; output += token->count; ++index;
         if (index == tokens && (cursor != payload_end || output != output_end)) return false;
         plan[planned++] = *token; charge += cost;
+        if (token->mode) { run_count = token->count; have_run = true; }
     }
     if (!planned) return false;
 
@@ -100,11 +103,11 @@ bool decode_tokens(Cpu &c) noexcept {
     scene_registry_revision::written(to, output - to);
     for (unsigned i = 0; i < planned; ++i) {
         const auto &token = plan[i];
-        if (token.mode) c.r[12].d[0] = c.r[13].d[0] = token.count;
-        if (token.count) write_token(token, g_ram + from, g_ram + to);
+        if (token.count) write_token(token, g_ram + from, g_ram + to, output - to);
         from += token.consumed;
         to += token.count;
     }
+    if (have_run) c.r[12].d[0] = c.r[13].d[0] = run_count;
     c.r[7].d[0] = index;
     c.r[8].d[0] = flags + index / 4;
     c.r[9].d[0] = 192u >> (2 * (index & 3));
