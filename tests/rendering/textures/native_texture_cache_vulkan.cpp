@@ -215,6 +215,20 @@ void alpha_bounds() {
     const auto hd=f.replacement(2,2,0x60445566u);
     require(f.decoder.acquire_replacement(hd,false)->alpha==hw::pc_material::AlphaRange::constant(96),
             "uncompressed replacement opacity should be proved with its upload");
+
+    auto bc3 = std::make_shared<at1::hd::Image>();
+    bc3->width = 7;
+    bc3->height = 5;
+    bc3->format = 3;
+    bc3->blocks = std::vector<std::uint32_t>{
+        0x68880080, 0xfac688fa, 0xf80007e0, 0xe4e4e4e4, 0x11007f80, 0x99887766, 0x1ffff800, 0xe41b1be4,
+        0xff7610f0, 0x8976ff54, 0x07e0f800, 0x12345678, 0x1234767f, 0x558899aa, 0xe000f800, 0x89abcdef};
+    std::vector<std::uint32_t> expected;
+    for (unsigned y = 0; y < bc3->height; ++y) for (unsigned x = 0; x < bc3->width; ++x)
+        expected.push_back(at1::hd::decode_texel(*bc3, x, y));
+    const auto exact = f.decoder.acquire_replacement(bc3, true);
+    require(pixels(f.gpu, exact->texture) == expected && exact->alpha == hw::pc_material::alpha_range(expected),
+            "exact-alpha BC3 upload changed edge pixels or material opacity");
 }
 
 using namespace source;
