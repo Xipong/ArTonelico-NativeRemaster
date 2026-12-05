@@ -2035,13 +2035,20 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
     mutable At1VkTexture recorded_color{};
     mutable std::uint64_t recorded_generation{};
     mutable bool recorded_reusable{};
-    mutable std::optional<std::array<std::uint32_t,4>> recorded_bounds;
-    mutable const OwnedScene *bounds_owner{};
+    // Copies publish source geometry and motion. Their first recording
+    // establishes their own target proof, even when scene addresses recycle.
+    struct RecordingBounds {
+        std::optional<std::array<std::uint32_t,4>> value;
+        RecordingBounds()=default;
+        RecordingBounds(const RecordingBounds &) noexcept {}
+        RecordingBounds &operator=(const RecordingBounds &) noexcept {value.reset();return *this;}
+    };
+    mutable RecordingBounds recorded_bounds;
     std::optional<std::array<std::uint32_t,4>> black_content_bounds(
             const ::at1::vulkan_scene::VisualTarget &target) const noexcept override {
-        if(bounds_owner==this && recorded_color==target.color() && recorded_generation==target.generation() &&
+        if(recorded_color==target.color() && recorded_generation==target.generation() &&
            target.layout().width==width && target.layout().height==height)
-            return recorded_bounds;
+            return recorded_bounds.value;
         return {};
     }
     // The snapshot pool rewrites a slot only after its last reader releases it.
@@ -3036,7 +3043,7 @@ void motion_begin_native(Gen &g,const LOp &draw) {
     native->texture_keys.clear();native->bytes=native->texture_bytes=0;
     native->has_source_copy=false;native->source_time_ns=0;native->events_published=false;native->continuity=native->picture=0;
     native->last_time_ns=-1;native->last_camera.reset();native->last_content_key=0;
-    native->bounds_owner=nullptr;
+    native->recorded_bounds.value.reset();
     native->recorded_reusable=false;native->recorded_seed.reset();native->recorded_worlds.clear();native->recorded_programs.clear();
     native->device=LV.ctx.device;
     native->width=g.w; native->height=g.h;
@@ -10397,7 +10404,7 @@ void OwnedScene::recording_submitted(const ::at1::vulkan_scene::VisualTarget &ta
 
 bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         const ::at1::vulkan_scene::VisualTarget &output,Gen *physical,std::optional<std::size_t> applied) const try {
-    bounds_owner=nullptr;
+    recorded_bounds.value.reset();
     LV.replay_scratch.prefixes.pending.reset();
     LV.replay_scratch.prefixes.restored_by=nullptr;
     auto first=applied.value_or(0);
@@ -10960,7 +10967,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
     recorded_color=output.color();recorded_generation=output.generation();
     if(content_bounds) {
         const auto &box=*content_bounds;
-        recorded_bounds=std::array{box.x,box.y,box.w,box.h};bounds_owner=this;
+        recorded_bounds.value=std::array{box.x,box.y,box.w,box.h};
     }
     prefixes.pending=std::move(capture);
     if(use_prefix && cached_prefix->speculative)prefixes.restored_by=this;
