@@ -901,6 +901,8 @@ typedef struct At1VkTextureDescriptor {
     uint32_t mipLevelCount;
     // Private scene scratch: repeatedly copied and sampled, not an attachment.
     uint32_t sceneSnapshot;
+    // Issue a physical content version for queue-ordered image reuse.
+    uint32_t trackContent;
 } At1VkTextureDescriptor;
 
 #define AT1_VK_TEXTURE_DESCRIPTOR_INIT AT1_VK_MAKE_INIT_STRUCT(At1VkTextureDescriptor, { \
@@ -909,6 +911,7 @@ typedef struct At1VkTextureDescriptor {
     AT1_VK_EXTENT_3D_INIT AT1_VK_COMMA \
     At1VkTextureFormat_Undefined AT1_VK_COMMA \
     1 AT1_VK_COMMA \
+    0 AT1_VK_COMMA \
     0 AT1_VK_COMMA \
 })
 
@@ -1281,6 +1284,8 @@ uint32_t at1VkTextureGetHeight(At1VkTexture texture);
 uint32_t at1VkTextureGetMipLevelCount(At1VkTexture texture);
 At1VkTextureUsage at1VkTextureGetUsage(At1VkTexture texture);
 uint32_t at1VkTextureGetWidth(At1VkTexture texture);
+// Zero if untracked or if any recorded writer has not reached the queue.
+uint64_t at1VkTextureContentVersion(At1VkTexture texture);
 At1VkTexture at1VkTextureAddRef(At1VkTexture texture);
 void at1VkTextureRelease(At1VkTexture texture);
 void at1VkGetResourceCounts(At1VkDevice device, At1VkResourceCounts *counts);

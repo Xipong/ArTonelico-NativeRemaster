@@ -263,6 +263,11 @@ pub(super) unsafe fn submit(
     if let Some(record) = start {
         lists.push(record);
     }
+    // Subsequent queue submissions observe these writes in order. The command
+    // lists continue retaining the textures themselves until fence retirement.
+    for list in &mut lists {
+        list.native.as_mut().unwrap().image_writes.clear();
+    }
     queue.inflight.push_back(Submission { index, lists, tail });
     if timing_pair.is_some() {
         queue.timing.as_mut().unwrap().record(index);

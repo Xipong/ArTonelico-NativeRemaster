@@ -106,6 +106,11 @@ impl EncoderState {
                                      range: vk::ImageSubresourceRange, access: TextureState) {
         self.retain_texture(texture);
         let native = self.native.as_mut().unwrap();
+        if let Some(content) = &texture.content {
+            if writes(access.access) && !native.image_writes.iter().any(|w| Arc::ptr_eq(&w.0, content)) {
+                native.image_writes.push(ImageWrite::begin(content));
+            }
+        }
         let boundary = texture.boundary();
         // Combined depth/stencil formats use one layout for both aspects.
         let range = range.aspect_mask(convert::aspects(texture.format));
@@ -211,6 +216,7 @@ pub(super) unsafe fn new_state(device: &Device) -> Result<EncoderState, vk::Resu
                 command: buffers[0],
                 buffers: FastMap::default(),
                 textures: FastMap::default(),
+                image_writes: Vec::new(),
                 acquired_images: Vec::new(),
                 keep: Vec::new(),
                 uploads: Vec::new(),
