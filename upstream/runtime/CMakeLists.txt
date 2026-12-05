@@ -173,10 +173,6 @@ set(PS2_NATIVE_CANVAS_WGSL "${CMAKE_BINARY_DIR}/native_canvas_wgsl.cpp")
 add_custom_command(OUTPUT "${PS2_NATIVE_CANVAS_WGSL}"
     COMMAND ${CMAKE_COMMAND} -DSRC=${CMAKE_SOURCE_DIR}/runtime/src/render/gpu/native_canvas.wgsl -DOUT=${PS2_NATIVE_CANVAS_WGSL} -DNAME=kNativeCanvasShader -P ${CMAKE_SOURCE_DIR}/cmake/embed.cmake
     DEPENDS runtime/src/render/gpu/native_canvas.wgsl cmake/embed.cmake)
-set(PS2_BLIT_WGSL "${CMAKE_BINARY_DIR}/blit_wgsl.cpp")
-add_custom_command(OUTPUT "${PS2_BLIT_WGSL}"
-    COMMAND ${CMAKE_COMMAND} -DSRC=${CMAKE_SOURCE_DIR}/runtime/src/render/gpu/blit.wgsl -DOUT=${PS2_BLIT_WGSL} -DNAME=kBlitShader -P ${CMAKE_SOURCE_DIR}/cmake/embed.cmake
-    DEPENDS runtime/src/render/gpu/blit.wgsl cmake/embed.cmake)
 # Native hardware drawing and target caches used by the desktop renderer.
 set(PS2_HW_SOURCES runtime/src/render/gpu/hwdraw.cpp)
 set(PS2_HW_WGSL "${CMAKE_BINARY_DIR}/hw_wgsl.cpp")
@@ -184,7 +180,7 @@ add_custom_command(OUTPUT "${PS2_HW_WGSL}"
     COMMAND ${CMAKE_COMMAND} -DSRC=${CMAKE_SOURCE_DIR}/runtime/src/render/gpu/hwdraw.wgsl -DOUT=${PS2_HW_WGSL} -DNAME=kHwShader -P ${CMAKE_SOURCE_DIR}/cmake/embed.cmake
     DEPENDS runtime/src/render/gpu/hwdraw.wgsl cmake/embed.cmake)
 list(APPEND PS2_HW_SOURCES "${PS2_HW_WGSL}" engine/visual_scene.cpp)
-target_sources(ps2runtime PRIVATE engine/vulkan_scene.cpp engine/material_pipeline.cpp engine/texture_resource_manager.cpp engine/scene_renderer.cpp engine/vulkan_effect.cpp runtime/src/render/gpu/authored_painter.cpp runtime/src/render/gpu/at1_hd_textures.cpp runtime/src/render/gpu/gpu.cpp "${PS2_NATIVE_CANVAS_WGSL}" "${PS2_BLIT_WGSL}" ${PS2_HW_SOURCES})
+target_sources(ps2runtime PRIVATE engine/vulkan_scene.cpp engine/material_pipeline.cpp engine/texture_resource_manager.cpp engine/scene_renderer.cpp engine/vulkan_effect.cpp runtime/src/render/gpu/authored_painter.cpp runtime/src/render/gpu/at1_hd_textures.cpp runtime/src/render/gpu/gpu.cpp "${PS2_NATIVE_CANVAS_WGSL}" ${PS2_HW_SOURCES})
 target_link_libraries(ps2runtime PUBLIC at1_vulkan)
 
 add_executable(ps2sifcmdtest EXCLUDE_FROM_ALL tests/sif_cmd_intr.cpp)

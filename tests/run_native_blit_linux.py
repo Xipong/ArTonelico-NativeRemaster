@@ -85,7 +85,7 @@ class VulkanBlit:
     Params = ctypes.c_uint32 * 8
     Scissor = ctypes.c_uint32 * 4
 
-    def __init__(self, out, shader):
+    def __init__(self, out):
         vulkan = library_path()
         fixture_library = out / 'native-blit.so'
         source = ROOT / 'tests/native_blit_vulkan.cpp'
@@ -96,7 +96,7 @@ class VulkanBlit:
             '-o', str(fixture_library),
         ], check=True, timeout=90)
         lib = ctypes.CDLL(str(fixture_library))
-        lib.blit_open.argtypes = [ctypes.c_char_p]
+        lib.blit_open.argtypes = []
         lib.blit_open.restype = ctypes.c_void_p
         lib.blit_close.argtypes = [ctypes.c_void_p]
         lib.blit_close.restype = None
@@ -107,7 +107,7 @@ class VulkanBlit:
                                   ctypes.POINTER(ctypes.c_uint32), ctypes.c_void_p]
         lib.blit_read.restype = ctypes.c_int
         self.lib = lib
-        self.handle = lib.blit_open(shader.encode())
+        self.handle = lib.blit_open()
         if not self.handle:
             raise RuntimeError(lib.blit_error().decode())
         self.adapter = {'device': lib.blit_adapter(self.handle).decode(), 'backend_type': 'Vulkan'}
@@ -180,12 +180,15 @@ def main():
     args = parser.parse_args()
     args.out = args.out.resolve()
     args.out.mkdir(parents=True, exist_ok=True)
-    shader = (ROOT / 'upstream/runtime/runtime/src/render/gpu/blit.wgsl').read_text()
-    render = VulkanBlit(args.out, shader)
+    shader_dir = ROOT / 'upstream/runtime/engine/vulkan/shaders'
+    shaders = sorted(shader_dir.glob('blit*'))
+    bindings = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in shaders}
+    bindings['renderer_library'] = hashlib.sha256(library_path().read_bytes()).hexdigest()
+    render = VulkanBlit(args.out)
     try:
         records = check_pixels(render, args)
     finally:
         render.close()
-    report={'adapter':render.adapter,'graphics':'native-vulkan','shader_sha256':hashlib.sha256(shader.encode()).hexdigest(),'comparison':'independent area integration and bounded bilinear reconstruction','private_names':bool(args.names),'results':records,'native_texture':'all cases read the independent source texture','scope':'Offscreen production vertex and fragment shaders'}
+    report={'adapter':render.adapter,'graphics':'native-vulkan','shader_sha256':bindings,'comparison':'independent area integration and bounded bilinear reconstruction','private_names':bool(args.names),'results':records,'native_texture':'all cases read the independent source texture','scope':'Offscreen production vertex and fragment shaders'}
     (args.out/'report.json').write_text(json.dumps(report,indent=2));print(json.dumps(report,indent=2))
 if __name__=='__main__':main()

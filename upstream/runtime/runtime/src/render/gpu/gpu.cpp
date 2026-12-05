@@ -81,7 +81,6 @@
 #endif
 
 extern const char kNativeCanvasShader[];
-extern const char kBlitShader[];
 
 namespace ps2::renderer::gpu {
 
@@ -2550,16 +2549,10 @@ struct SurfaceFragment {
     const char *vertex="vs";
     bool unorm_only{};
 };
-At1VkShaderModule compile_surface_shader(const char *source) {
-    auto descriptor=AT1_VK_SHADER_MODULE_DESCRIPTOR_INIT;
-    descriptor.code=view(source);
-    return at1VkCompileShader(g_device,&descriptor);
-}
-template<class LoadProgram>
-bool create_surface_programs(SurfaceShader &shader,LoadProgram load,At1VkDescriptorSetLayout bindings,
+bool create_surface_programs(SurfaceShader &shader,At1VkShaderProgram program_id,At1VkDescriptorSetLayout bindings,
         SurfacePrograms &program,std::initializer_list<SurfaceFragment> fragments,bool blending) {
     if(!shader.module) {
-        shader.module=load();
+        shader.module=at1VkLoadShaderProgram(g_device,program_id);
         if(!shader.module)return false;
     }
     if(!shader.layout) {
@@ -4003,23 +3996,6 @@ SourceProgress publish_source_until(const DisplaySource &src,scene_source::Frame
 
 namespace {
 
-// The overlay's shader: a triangle that covers the viewport (set to the panel's rectangle), each pixel read from the buffer.
-constexpr const char *kOverlayShader = R"(
-struct Rect { x: u32, y: u32, width: u32, height: u32 };
-@group(0) @binding(0) var<storage, read> pixels: array<u32>;
-@group(0) @binding(1) var<uniform> rect: Rect;
-@vertex
-fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
-    let p = vec2<f32>(f32((i << 1u) & 2u), f32(i & 2u));
-    return vec4<f32>(p * 2.0 - 1.0, 0.0, 1.0);
-}
-@fragment
-fn fs(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
-    let x = min(u32(max(at.x - f32(rect.x), 0.0)), rect.width - 1u);
-    let y = min(u32(max(at.y - f32(rect.y), 0.0)), rect.height - 1u);
-    return unpack4x8unorm(pixels[y * rect.width + x]);
-}
-)";
 
 // A panel resize publishes its new buffer and descriptor together.
 struct OverlayAllocation {
@@ -4101,14 +4077,14 @@ static bool select_surface_programs() {
         if(g_surface_programs.empty() && !prepare_surface_resources())return false;
         auto &pending=g_surface_programs.emplace_back(SurfacePrograms{g_surface_format});
         auto blit=std::async(std::launch::async,[&pending] {
-            return create_surface_programs(g_blit_shader,[]{return compile_surface_shader(kBlitShader);},g_blit_layout,pending,
+            return create_surface_programs(g_blit_shader,At1VkShaderProgram_Blit,g_blit_layout,pending,
                 {{"fs",&SurfacePrograms::blit},{"fs_native_size",&SurfacePrograms::native_size},
                  {"fs_area",&SurfacePrograms::area,"vs_area",true}},false);
         });
         auto window=std::async(std::launch::async,[&pending] {
-            return create_surface_programs(g_window_shader,[]{return at1VkLoadShaderProgram(g_device,At1VkShaderProgram_WindowUi);},g_window_layout,pending,{{"fs",&SurfacePrograms::window}},true);
+            return create_surface_programs(g_window_shader,At1VkShaderProgram_WindowUi,g_window_layout,pending,{{"fs",&SurfacePrograms::window}},true);
         });
-        const bool overlay=create_surface_programs(g_overlay_shader,[]{return compile_surface_shader(kOverlayShader);},g_overlay.layout,pending,{{"fs",&SurfacePrograms::overlay}},true);
+        const bool overlay=create_surface_programs(g_overlay_shader,At1VkShaderProgram_Overlay,g_overlay.layout,pending,{{"fs",&SurfacePrograms::overlay}},true);
         const bool blit_ready=blit.get(),window_ready=window.get();
         if(!blit_ready || !window_ready || !overlay) {
             release_surface_programs(pending);

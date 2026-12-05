@@ -36,7 +36,7 @@ struct BlitProbe {
     Owned<At1VkSampler, at1VkSamplerRelease> point_sampler;
     std::string name;
 
-    explicit BlitProbe(const char *shader) {
+    BlitProbe() {
         context.reset(at1VkCreateInstance(nullptr));
         require(bool(context), "cannot initialize Vulkan");
         auto desc = AT1_VK_DEVICE_DESCRIPTOR_INIT;
@@ -47,11 +47,9 @@ struct BlitProbe {
         require(at1VkDeviceGetInfo(device.get(), &info) == At1VkStatus_Success, "device identity");
         name.assign(info.device.data, info.device.length);
 
-        auto module_desc = AT1_VK_SHADER_MODULE_DESCRIPTOR_INIT;
-        module_desc.code = text(shader);
         Owned<At1VkShaderModule, at1VkShaderModuleRelease> module(
-            at1VkCompileShader(device.get(), &module_desc));
-        require(bool(module), "blit shader compilation failed");
+            at1VkLoadShaderProgram(device.get(), At1VkShaderProgram_Blit));
+        require(bool(module), "load shipping blit program");
         auto color = AT1_VK_COLOR_TARGET_STATE_INIT;
         color.format = At1VkTextureFormat_RGBA8Unorm;
         auto fragment = AT1_VK_FRAGMENT_STATE_INIT;
@@ -191,8 +189,8 @@ std::string error;
 }
 
 extern "C" {
-BlitProbe *blit_open(const char *shader) {
-    try { return new BlitProbe(shader); }
+BlitProbe *blit_open() {
+    try { return new BlitProbe(); }
     catch (const std::exception &e) { error = e.what(); return nullptr; }
 }
 void blit_close(BlitProbe *probe) { delete probe; }

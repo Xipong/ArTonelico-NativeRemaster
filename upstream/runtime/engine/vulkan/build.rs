@@ -72,6 +72,22 @@ const PROGRAMS: &[(&str, &[Entry])] = &[
         Entry { name: "fs", stage: "Fragment", file: "window_ui.frag",
             bindings: &[(0, "UNIFORM_BUFFER"), (1, "STORAGE_BUFFER"), (2, "STORAGE_BUFFER")] },
     ]),
+    ("Blit", &[
+        Entry { name: "vs", stage: "Vertex", file: "blit.vert", bindings: &[] },
+        Entry { name: "vs_area", stage: "Vertex", file: "blit_area.vert",
+            bindings: &[(1, "UNIFORM_BUFFER")] },
+        Entry { name: "fs", stage: "Fragment", file: "blit.frag",
+            bindings: &[(1, "UNIFORM_BUFFER"), (2, "SAMPLED_IMAGE")] },
+        Entry { name: "fs_native_size", stage: "Fragment", file: "blit_native_size.frag",
+            bindings: &[(0, "SAMPLER"), (2, "SAMPLED_IMAGE")] },
+        Entry { name: "fs_area", stage: "Fragment", file: "blit_area.frag",
+            bindings: &[(0, "SAMPLER"), (2, "SAMPLED_IMAGE")] },
+    ]),
+    ("Overlay", &[
+        Entry { name: "vs", stage: "Vertex", file: "fullscreen.vert", bindings: &[] },
+        Entry { name: "fs", stage: "Fragment", file: "overlay.frag",
+            bindings: &[(0, "STORAGE_BUFFER"), (1, "UNIFORM_BUFFER")] },
+    ]),
 ];
 
 fn shader_tool(name: &str, variable: &str) -> std::path::PathBuf {
