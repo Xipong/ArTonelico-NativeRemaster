@@ -990,7 +990,7 @@ At1VkBlendFactor pc_factor(pc_material::Factor factor,bool dual) {
 // Every key describes a PC pipeline, independently of the source register
 // encoding. References and fixed fade values remain material parameters.
 std::uint64_t pc_pipeline_key(const pc_material::Material &material,
-        const pc_material::CoveragePass &pass,WorldPath path,bool replacement,bool raster_depth=false) {
+        const pc_material::CoveragePass &pass,WorldPath path,bool replacement) {
     // The alpha-only pass has no attachment blend and returns raw opacity.
     // Its RGB factors and premultiplication are not pipeline inputs. Retaining
     // them here would allocate identical materials whenever an actor changes
@@ -1007,7 +1007,7 @@ std::uint64_t pc_pipeline_key(const pc_material::Material &material,
         (std::uint64_t(pass.dual_source)<<19) |
         (std::uint64_t(factor_alpha)<<22) | (std::uint64_t(replacement)<<23) |
         (std::uint64_t(path)<<24) | (std::uint64_t(material.exact_texel_filter)<<28) |
-        (std::uint64_t(raster_depth)<<29) | (std::uint64_t(premultiply)<<30);
+        (std::uint64_t(premultiply)<<30);
 }
 
 void prepare_pc_dual_program() {
@@ -1028,7 +1028,7 @@ struct PcDualColor {
     @location(0) @blend_src(0) color: vec4f,
     @location(0) @blend_src(1) weight: vec4f,
 }
-@fragment fn fs_pc_dual_raster_depth(raw: VOut) -> PcDualColor {
+@fragment fn fs_pc_dual_color_only(raw: VOut) -> PcDualColor {
     let source=pc_material_source(discrete_fragment(raw));
     return PcDualColor(source.color,vec4f(source.weight));
 }
@@ -1042,8 +1042,8 @@ struct PcDualColor {
 
 At1VkRenderPipeline pc_pipeline_for(const pc_material::Material &material,
         const pc_material::CoveragePass &pass,WorldPath path,bool replacement,PipelineUse use,
-        bool indirect=false,bool raster_depth=false) {
-    const auto key=pc_pipeline_key(material,pass,path,replacement,raster_depth)|(std::uint64_t(indirect)<<27);
+        bool indirect=false) {
+    const auto key=pc_pipeline_key(material,pass,path,replacement)|(std::uint64_t(indirect)<<27);
     if(const auto found=g_gpu.pc_pipelines.find(key);found!=g_gpu.pc_pipelines.end())return found->second;
 
     const auto module=pass.dual_source ? g_gpu.pc_dual_module : g_gpu.render_module;
@@ -1060,10 +1060,14 @@ At1VkRenderPipeline pc_pipeline_for(const pc_material::Material &material,
     color.format=At1VkTextureFormat_RGBA8Unorm;
     color.writeMask=pass.color_mask;
     color.blend=material.blended() && !pass.alpha_only && (pass.color_mask&7u) ? &blend : nullptr;
+    // Depth independence is a material-pass property, not a geometric
+    // specialization. Keep the same batch key for every compatible object.
+    const bool color_only=!pass.depth_write && material.depth==pc_material::DepthCompare::always;
     auto depth=AT1_VK_DEPTH_STENCIL_STATE_INIT;
     depth.format=At1VkTextureFormat_Depth32Float;
     depth.depthWriteEnabled=pass.depth_write ? AT1_VK_TRUE : AT1_VK_FALSE;
-    depth.depthCompare=material.depth==pc_material::DepthCompare::greater ? At1VkCompareFunction_Greater :
+    depth.depthCompare=color_only ? At1VkCompareFunction_Undefined :
+        material.depth==pc_material::DepthCompare::greater ? At1VkCompareFunction_Greater :
         material.depth==pc_material::DepthCompare::greater_equal ? At1VkCompareFunction_GreaterEqual : At1VkCompareFunction_Always;
     RasterParameters parameters{};
     parameters[2]=replacement;parameters[10]=1;parameters[11]=unsigned(pass.gate);
@@ -1073,10 +1077,8 @@ At1VkRenderPipeline pc_pipeline_for(const pc_material::Material &material,
     parameters[15]=unsigned(path);
     auto fragment=AT1_VK_FRAGMENT_STATE_INIT;
     fragment.module=module;
-    const bool no_frag_depth=raster_depth ||
-        (!pass.depth_write && material.depth==pc_material::DepthCompare::always);
-    fragment.entryPoint=sv(no_frag_depth ?
-        (pass.dual_source ? "fs_pc_dual_raster_depth" : "fs_pc_raster_depth") :
+    fragment.entryPoint=sv(color_only ?
+        (pass.dual_source ? "fs_pc_dual_color_only" : "fs_pc_color_only") :
         (pass.dual_source ? "fs_pc_dual" : "fs_pc_material"));
     fragment.targetCount=1;fragment.targets=&color;
 
@@ -1089,14 +1091,10 @@ At1VkRenderPipeline pc_pipeline_for(const pc_material::Material &material,
     vertices[0].arrayStride=sizeof(std::uint32_t);vertices[0].attributeCount=1;vertices[0].attributes=&index;
     vertices[1]=vertices[0];vertices[1].stepMode=At1VkVertexStepMode_Instance;vertices[1].attributes=&candidate;
     auto desc=AT1_VK_RENDER_PIPELINE_DESCRIPTOR_INIT;
-    desc.label=sv(raster_depth ?
-        (indirect ? "native indirect Qmap raster depth material" : "native Qmap raster depth material") :
-        indirect ? "native indirect world material" : "native world material");
+    desc.label=sv(indirect ? "native indirect world material" : "native world material");
     desc.layout=indirect ? g_gpu.world_indirect_pl : g_gpu.world_pl;
     desc.vertex.module=module;
-    desc.vertex.entryPoint=sv(raster_depth ?
-        (indirect ? "vs_world_indirect_raster_depth" : "vs_world_raster_depth") :
-        indirect ? "vs_world_indirect" : "vs_world");
+    desc.vertex.entryPoint=sv(indirect ? "vs_world_indirect" : "vs_world");
     desc.vertex.bufferCount=indirect ? 2 : 1;desc.vertex.buffers=vertices.data();
     desc.primitive.topology=At1VkPrimitiveTopology_TriangleList;
     desc.primitive.cullMode=At1VkCullMode_None;desc.primitive.frontFace=At1VkFrontFace_CCW;
@@ -1561,7 +1559,6 @@ struct WorldMaterialPlan {
     pc_material::Material material;
     std::optional<pc_material::Proof> proof;
     mutable std::array<std::array<At1VkRenderPipeline,4>,world_path_count> pipelines{};
-    mutable std::array<At1VkRenderPipeline,4> flat_field_pipelines{};
 };
 struct WorldMaterial {
     std::array<std::uint32_t,kHwSetup> setup{};
@@ -3740,12 +3737,11 @@ static void prepare_native_scene_pipelines() {
         if((dual && !g_gpu.pc_dual_source) || (indirect && !g_gpu.world_indirect))continue;
         pc_material::Material material;
         pc_material::CoveragePass pass;pass.color_mask=15;pass.dual_source=dual;
-        // The three program signatures differ in vertex/fragment entry points.
-        // Collect depth-independent, fragment-exported and flat vertex depth.
-        pc_pipeline_for(material,pass,WorldPath::field,false,PipelineUse::Collect,indirect,false);
+        // A depth-independent pass needs neither a depth test nor an export.
+        // Depth-dependent passes share the ordinary exact fragment-depth path.
+        pc_pipeline_for(material,pass,WorldPath::field,false,PipelineUse::Collect,indirect);
         pass.depth_write=true;
-        pc_pipeline_for(material,pass,WorldPath::field,false,PipelineUse::Collect,indirect,false);
-        pc_pipeline_for(material,pass,WorldPath::field,false,PipelineUse::Collect,indirect,true);
+        pc_pipeline_for(material,pass,WorldPath::field,false,PipelineUse::Collect,indirect);
     }
 }
 
@@ -8731,22 +8727,10 @@ struct WorldPreparedNative {
     WorldPaint paint;
     pc_material::Material material;
     SceneBindingKey key;
-    // The held uniform and immutable mesh certify pose inputs. Only the
-    // authored chart identity and sampled camera can invalidate flat depth.
-    struct DepthSample {
-        WorldCameraUniform camera;
-        std::uint64_t resource{};
-        std::uint32_t version{},kind{};
-        bool operator==(const DepthSample &) const = default;
-    } depth_sample;
-    static DepthSample depth_signature(const scene_source::WorldDraw &object) {
-        const auto &source=object.source;
-        return {{source.camera.view,source.camera.projection},object.resource,source.version,source.kind};
-    }
     At1VkDescriptorSet source_group{},sample_group{};
     At1VkBuffer sample_pose_page{};
     unsigned vertices{},instances{};
-    bool ready{},raster_depth{};
+    bool ready{};
 
     WorldPreparedNative()=default;
     WorldPreparedNative(const WorldPreparedNative &)=delete;
@@ -8759,11 +8743,9 @@ struct WorldPreparedNative {
         sample_pose_page=nullptr;ready=false;
     }
     void prepare(const WorldPaint &source,const pc_material::Material &contract,
-                 const SceneBindingKey &binding,const scene_source::WorldDraw &sample,
-                 unsigned vertex_count,unsigned instance_count,bool flat_depth) {
+                 const SceneBindingKey &binding,unsigned vertex_count,unsigned instance_count) {
         reset();
-        paint=source;material=contract;key=binding;raster_depth=flat_depth;
-        if(flat_depth)depth_sample=depth_signature(sample);
+        paint=source;material=contract;key=binding;
         vertices=vertex_count;instances=instance_count;
         source_group=source.material;
         at1VkDescriptorSetAddRef(source_group);
@@ -8910,72 +8892,15 @@ bool record_prepared_world(At1VkEncoder encoder,SceneRenderPass &world_pass,
     return true;
 }
 
-// This proof covers the authored two-corner Qmap chart with identity model
-// and its source camera. With positive W at both corners, the six emitted
-// vertices use W=1. Near-plane intersections keep the export path.
-bool qmap_rectangle_in_front(const scene_source::WorldDraw &object) {
-    using namespace scene_source;
-    constexpr Matrix identity{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};
-    const auto &geometry=*object.geometry;
-    const auto kind=(object.resource>>48)&255u;
-    if ((object.resource>>56)!=(field_qmap_resource>>56) || (kind!=0 && kind!=2 && kind!=4) ||
-        object.source.version!=qmap_version || object.source.kind!=qmap_rectangle ||
-        geometry.topology!=WorldTopology::rectangle || geometry.count!=2 || object.space!=WorldSpace::billboard ||
-        object.model!=identity)
-        return false;
-
-    const auto bounded=[](const Vector &v) {
-        return std::ranges::all_of(v,[](float n) {return std::abs(n)<=0x1p24f;});
-    };
-    const auto &source=object.source;
-    const auto &camera=source.camera;
-    if (!bounded(source.anchor) || !std::ranges::all_of(source.billboard,bounded) ||
-        !std::ranges::all_of(camera.view,bounded) || !std::ranges::all_of(camera.projection,bounded))
-        return false;
-
-    // Evaluate the shader's W row and absolute term magnitudes in double.
-    // The margin covers single-precision products, additions, contraction
-    // and denorm flushing over the bounded input domain.
-    std::array<double,4> w{}, error_scale{};
-    for (unsigned col=0;col<4;++col) {
-        for (unsigned row=0;row<4;++row) {
-            double value=0, magnitude=0;
-            if (col<3) {
-                value=source.billboard[col][row];
-                magnitude=std::abs(value);
-            } else {
-                for (unsigned term=0;term<4;++term) {
-                    const auto product=double(camera.view[term][row])*source.anchor[term];
-                    value+=product;
-                    magnitude+=std::abs(product);
-                }
-            }
-            w[col]+=double(camera.projection[row][3])*value;
-            error_scale[col]+=std::abs(double(camera.projection[row][3]))*magnitude;
-        }
-    }
-    for (const auto &vertex:std::span(geometry.vertices).first(2)) {
-        const auto &local=vertex.local;
-        if (local[3]!=1.f || !bounded(local)) return false;
-        double clip_w=0,magnitude=0;
-        for (unsigned col=0;col<4;++col) {
-            clip_w+=w[col]*local[col];
-            magnitude+=error_scale[col]*std::abs(double(local[col]));
-        }
-        if (!(clip_w>magnitude*0x1p-16+0x1p-20)) return false;
-    }
-    return true;
-}
-
 bool world_pc_pipelines(const WorldInstance &node,const WorldMaterialPlan &plan,
-        WorldPath path,std::array<At1VkRenderPipeline,4> &out,bool raster_depth=false) {
+        WorldPath path,std::array<At1VkRenderPipeline,4> &out) {
     const auto &material=plan.material;
-    auto &resident=raster_depth ? plan.flat_field_pipelines : plan.pipelines[static_cast<unsigned>(path)];
+    auto &resident=plan.pipelines[static_cast<unsigned>(path)];
     if (!resident[0] && material.pass_count) {
         std::array<At1VkRenderPipeline,4> pipelines{};
         for(unsigned i=0;i<material.pass_count;++i) {
             pipelines[i]=pc_pipeline_for(material,material.passes[i],path,bool(node.material->replacement),PipelineUse::Draw,
-                g_gpu.world_indirect && material.pass_count==1,raster_depth);
+                g_gpu.world_indirect && material.pass_count==1);
             if(!pipelines[i])return false;
         }
         resident=pipelines;
@@ -9008,30 +8933,8 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         }
     };
 #endif
-    std::optional<bool> flat_depth_proof;
-    const auto raster_depth_for=[&](const pc_material::Material &material) {
-        if(!material.uses_depth() || sample.object.program || state.floor_info[0] || state.parameters[2]!=0.f)
-            return false;
-        if(!flat_depth_proof) {
-            // Avoid re-running the double-precision corner proof for static
-            // charts. A changed camera is certified before this variant is reused.
-            if(held && node.prepared_native && node.prepared_native->ready && node.prepared_native->raster_depth) {
-                auto &prepared=*node.prepared_native;
-                const auto signature=WorldPreparedNative::depth_signature(sample.object);
-                if(signature==prepared.depth_sample)flat_depth_proof=true;
-                else {
-                    flat_depth_proof=qmap_rectangle_in_front(sample.object);
-                    if(*flat_depth_proof)prepared.depth_sample=signature;
-                }
-            } else flat_depth_proof=qmap_rectangle_in_front(sample.object);
-        }
-        return *flat_depth_proof;
-    };
-    // A prepared material is reusable only while its depth specialization
-    // remains valid for the actual sampled camera, not just its held pose.
     if(held && !sample.object.program && !state.floor_info[0] && node.prepared_native && node.prepared_native->ready &&
-       world_uses_pc_material(node.prepared_native->material,*target.depth_owner,node.material->setup[23]) &&
-       node.prepared_native->raster_depth==raster_depth_for(node.prepared_native->material)) {
+       world_uses_pc_material(node.prepared_native->material,*target.depth_owner,node.material->setup[23])) {
         ++uploads.prepared_worlds;
         const auto recorded=record_prepared_world(encoder,world_pass,transient_bindings,node,*node.prepared_native,target,
             color,depth_view,sample_camera);
@@ -9192,8 +9095,7 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
     bool observe_rgb=false;
 #endif
     if(native) {
-        const bool raster_depth=raster_depth_for(pc);
-        if(!world_pc_pipelines(node,pc_plan,path,paint.pipelines,raster_depth))return false;
+        if(!world_pc_pipelines(node,pc_plan,path,paint.pipelines))return false;
         using Factor=pc_material::Factor;
         paint.blend=pc.source==Factor::constant || pc.source==Factor::inverse_constant ||
             pc.destination==Factor::constant || pc.destination==Factor::inverse_constant;
@@ -9241,11 +9143,11 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         const auto instances=1u+unsigned(state.parameters[2]!=0.f);
         if(held && !sample.object.program && !clipped) {
             if(!node.prepared_native)node.prepared_native=std::make_shared<WorldPreparedNative>();
-            node.prepared_native->prepare(paint,pc,key,sample.object,draw_count,instances,raster_depth);
+            node.prepared_native->prepare(paint,pc,key,draw_count,instances);
         }
         apply_qmap_support(paint,*node.material,pc,sample,state,sample_camera);
         world_pass.audit_object(node,depth,pc,&paint,draw_count,instances,
-            indirect ? "indirect" : raster_depth ? "native_direct_raster_depth" : "native_direct");
+            indirect ? "indirect" : "native_direct");
         for(paint.instance=0;paint.instance<instances;++paint.instance)
             for(paint.first=first_vertex;paint.first-first_vertex<draw_count;paint.first+=paint.count)
                 if(!world_pass.record(encoder,attachments,paint))return false;

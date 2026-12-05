@@ -703,18 +703,6 @@ fn vs_world(v: WorldIndex,@builtin(instance_index) instance: u32,@builtin(vertex
     return world_vertex_output(v,instance,vertex_index);
 }
 
-// Admission proves both source corners have positive W. All six vertices
-// use the second corner's integer depth, with zero delta and clip W of one.
-@vertex
-fn vs_world_raster_depth(v: WorldIndex,@builtin(vertex_index) vertex_index: u32) -> VOut {
-    world_setup_base=0u;
-    world_view=world_view_uniform;
-    world_camera=world_camera_uniform;
-    var out=world_vertex_output(v,0u,vertex_index);
-    out.pos.z=sample_depth(min(out.world_depth_origin_plus_one-1u,setups[23u]));
-    return out;
-}
-
 // The input is an ordered candidate roster, not executable draw arguments.
 // One GPU invocation owns one homogeneous state bucket and writes its
 // visible list in authored order. firstInstance selects the roster ID in
@@ -771,17 +759,6 @@ fn vs_world_indirect(v: WorldIndex,@location(1) candidate_id: u32,@builtin(verte
     world_setup_base=candidate.offsets.z;
     var out=world_vertex_output(v,candidate.geometry.z,vertex_index);
     out.si|=WORLD_SETUP_WORDS|world_setup_base;
-    return out;
-}
-
-@vertex
-fn vs_world_indirect_raster_depth(v: WorldIndex,@location(1) candidate_id: u32,@builtin(vertex_index) vertex_index: u32) -> VOut {
-    let candidate=indirect_input.candidates[candidate_id];
-    indirect_load_pose(candidate);
-    world_setup_base=candidate.offsets.z;
-    var out=world_vertex_output(v,candidate.geometry.z,vertex_index);
-    out.si|=WORLD_SETUP_WORDS|world_setup_base;
-    out.pos.z=sample_depth(min(out.world_depth_origin_plus_one-1u,setups[world_setup_base+23u]));
     return out;
 }
 
@@ -2045,7 +2022,7 @@ fn fs_pc_material(raw: VOut) -> ColorDepthOut {
 }
 
 @fragment
-fn fs_pc_raster_depth(raw: VOut) -> @location(0) vec4f {
+fn fs_pc_color_only(raw: VOut) -> @location(0) vec4f {
     return pc_material_color(discrete_fragment(raw));
 }
 
