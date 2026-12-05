@@ -2115,6 +2115,7 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
     At1VkDevice device{}; // render owner's device; reset retires this tape first
     std::uint64_t continuity{}, picture{};
     std::int64_t source_time_ns{};
+    std::vector<visual_state::CameraBinding> camera_sources;
     bool events_published{};
     void publish_events(std::int64_t);
     bool trace{};
@@ -3425,6 +3426,7 @@ void motion_begin_native(Gen &g,const LOp &draw) {
     // Only the admission writer owns this slot. Reuse its capacity after all
     // output/readback leases expire; world mesh/material storage stays resident.
     native->actions.clear();native->held_vertices.clear();native->held_setups.clear();
+    native->camera_sources.clear();
     native->topology.clear();native->geometry_current=false;native->seed.reset();
     native->has_source_copy=false;native->source_time_ns=0;native->events_published=false;native->continuity=native->picture=0;
     native->last_time_ns=-1;native->last_camera.reset();native->last_content_key=0;
@@ -10729,6 +10731,11 @@ void OwnedScene::publish_events(std::int64_t game_ns) {
             auto &life=*entry.world.lifetime;
             if(life.retired_ns==INT64_MAX)life.retired_ns=game_ns;
             if(life.retired_ns<game_ns-history_ns) {at=LV.visual_roster.erase(at);continue;}
+            // A retired draw can still be visible at a delayed display time.
+            // Its camera owner may no longer be present in the EE seal.
+            const auto &object=entry.world.object->source.object;
+            for(const auto &state:{object.visual,object.placement_visual})
+                if(state)visual_state::remember_camera(camera_sources,*state);
             retiring.emplace_back(entry.ordinal,entry.world);
         }
         ++at;
@@ -11376,7 +11383,7 @@ bool same_raster_draw(const OwnedScene::Draw &left,const OwnedScene::Draw &right
 std::optional<::at1::vulkan_scene::VisualReuse> OwnedScene::reuse_recording(
         const ::at1::vulkan_scene::VisualScene &recording,
         const ::at1::vulkan_scene::VisualTarget &target,std::int64_t time) const {
-    ps2::visual_state::CameraSampleScope camera_scope;
+    ps2::visual_state::CameraSampleScope camera_scope(nullptr,true,{},camera_sources,time);
     const auto *old=dynamic_cast<const OwnedScene *>(&recording);
     if(!old || !old->reusable_recording(target) || time<0 || trace || seed!=old->recorded_seed || device!=old->device ||
        continuity!=old->continuity || width!=old->width || height!=old->height || logical_w!=old->logical_w ||
@@ -11550,7 +11557,7 @@ scene_snapshot_batch::Rect OwnedScene::screen_damage(const OwnedScene &prior,std
 bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         const ::at1::vulkan_scene::VisualTarget &output,Gen *physical,std::optional<std::size_t> applied,
         const OwnedScene *prior) const try {
-    ps2::visual_state::CameraSampleScope camera_scope(nullptr,!physical);
+    ps2::visual_state::CameraSampleScope camera_scope(nullptr,!physical,{},camera_sources,game_time_ns);
     const auto prior_room=prior && prior->reusable_recording(output) ? prior->room_paint : RoomPaint{};
     room_paint={};
     const auto old_depth_revision=LV.replay_depth_revision;
@@ -13357,8 +13364,11 @@ void scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
             motion_mark_written(op);
             auto &frame=*g.motion->native;
             frame.actions.emplace_back(std::shared_ptr<const WorldInstance>(op.world));frame.geometry_current=false;
-            for (const auto &state:{node.source.object.visual,node.source.object.placement_visual})
-                if (state)frame.source_time_ns=std::max(frame.source_time_ns,state->time.time_ns);
+            for (const auto &state:{node.source.object.visual,node.source.object.placement_visual}) {
+                if(!state)continue;
+                frame.source_time_ns=std::max(frame.source_time_ns,state->time.time_ns);
+                visual_state::remember_camera(frame.camera_sources,*state);
+            }
             frame.source_time_ns=std::max(frame.source_time_ns,node.source.object.source.camera.time.time_ns);
             g.pending_visual=g.motion->native;g.visual_dirty=true;
             break;
