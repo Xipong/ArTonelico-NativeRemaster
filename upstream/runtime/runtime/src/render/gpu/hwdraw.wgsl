@@ -564,10 +564,8 @@ fn world_reflected_xy(clip: vec4f) -> vec3f {
 
 struct WorldIndex { @location(0) source: u32, }
 
-fn world_discrete_vertex(corner_index: u32,vertex_index: u32,clip_z: f32) -> VOut {
-    let primitive=world_view.metadata_words+(vertex_index/6u)*6u;
-    var a=world_vertex(world_local_word(primitive));
-    let b=world_vertex(world_local_word(primitive+1u));
+fn world_discrete_vertex(corner_index: u32,primitive: u32,clip_z: f32,first: WorldVertexResult,b: WorldVertexResult) -> VOut {
+    var a=first;
     if((setups[world_setup_base]&1u)==0u) {a.color=b.color;}
     var start=world_logical_xy(a.clip);
     var end=world_logical_xy(b.clip);
@@ -637,14 +635,20 @@ fn world_vertex_output(v: WorldIndex,instance: u32,vertex_index: u32,conservativ
     let default_z=select(0.5,1.0,conservative_depth);
     if(!QMAP_BILLBOARD && world_view.floor_info.x!=0u) {return floor_vertex(vertex_index,default_z);}
     // Each topology stream starts at local vertex zero for every mesh.
-    if(!QMAP_BILLBOARD && world_view.xy_kind.w>=2.0) {return world_discrete_vertex(v.source,vertex_index,default_z);}
+    let discrete=!QMAP_BILLBOARD && world_view.xy_kind.w>=2.0;
     let rectangle=world_view.xy_kind.w==1.0;
-    let primitive=world_view.metadata_words+(vertex_index/select(3u,6u,rectangle))*6u;
+    let primitive=world_view.metadata_words+(vertex_index/select(3u,6u,rectangle || discrete))*6u;
     let first_index=world_local_word(primitive);
     let second_index=world_local_word(primitive+1u);
     let third_index=world_local_word(primitive+2u);
-    let source_index=select(v.source,second_index,rectangle);
+    let source_index=select(select(v.source,second_index,rectangle),first_index,discrete);
+    let flat=(setups[world_setup_base]&1u)==0u && source_index!=third_index;
+    let extra=rectangle || discrete || flat;
+    let other_index=select(select(third_index,first_index,rectangle),second_index,discrete);
     var source=world_vertex(source_index);
+    var other: WorldVertexResult;
+    if(extra) {other=world_vertex(other_index);}
+    if(discrete) {return world_discrete_vertex(v.source,primitive,default_z,source,other);}
     var first=source.clip;var second=source.clip;var third=source.clip;
     let modeled=world_has_model();
     let particle=world_is_particle();
@@ -656,7 +660,7 @@ fn world_vertex_output(v: WorldIndex,instance: u32,vertex_index: u32,conservativ
     let vertex_z=world_depth(source.clip);
     var z_origin=vertex_z;
     if(rectangle) {
-        let a=world_vertex(first_index);
+        let a=other;
         first=a.clip;
         let corner=vec2u(v.source)&vec2u(1u,2u);
         xy=select(world_xy(first),world_xy(second),corner!=vec2u(0u));
@@ -672,7 +676,7 @@ fn world_vertex_output(v: WorldIndex,instance: u32,vertex_index: u32,conservativ
             if(source_index!=second_index) {second=world_clip_index(second_index);}
             if(source_index!=third_index) {third=world_clip_index(third_index);}
         }
-        if((setups[world_setup_base]&1u)==0u && source_index!=third_index) {source.color=world_vertex(third_index).color;}
+        if(flat) {source.color=other.color;}
         // Particles retain their vertex depth origin.
         z_origin=world_depth(select(first,source.clip,particle));
     }
