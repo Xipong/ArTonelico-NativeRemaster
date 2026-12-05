@@ -279,7 +279,9 @@ fn same_device(device: &Arc<Device>, other: &Arc<Device>) -> Result<(), String> 
 }
 fn naga_capabilities(device: &Device) -> naga::valid::Capabilities {
     use naga::valid::Capabilities as C;
-    let mut caps = C::SHADER_FLOAT16_IN_FLOAT32 | C::IMMEDIATES;
+    // Conservative depth execution modes are core Vulkan/SPIR-V. They
+    // permit early rejection without forcing depth writes before discard.
+    let mut caps = C::SHADER_FLOAT16_IN_FLOAT32 | C::IMMEDIATES | C::EARLY_DEPTH_TEST;
     if device.has_feature(At1VkFeatureName_DualSourceBlending) {
         caps |= C::DUAL_SOURCE_BLENDING;
     }
