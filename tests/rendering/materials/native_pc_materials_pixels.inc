@@ -1516,6 +1516,21 @@ void qmap_raster_depth_case(unsigned format,unsigned physical_w,unsigned physica
             g_gpu.covered_field_module=module;
             need(compare(fused,separate) && fused.exact==separate.exact && fused.color.front()==0xc72f1d0du,
                 "first Qmap preserves authored RGBA and both Z planes including empty background");
+            auto outside=std::make_shared<WorldInstance>(*sampled_sprite);
+            outside->prepared_native.reset();
+            outside->scissor={physical_w,0,0,physical_h};
+            scene.actions[0]=OwnedScene::World{outside};
+            scene.geometry_current=false;
+            const auto draws=world_raster_draws,empty_clears=covered_clear_passes;
+            measure_world=true;
+            const auto empty=replay();
+            measure_world=false;
+            need(covered_clear_passes==empty_clears+1,"culled first Qmap retains a full attachment clear");
+            need(world_raster_draws==draws,"first Qmap outside the viewport issues no raster");
+            need(std::ranges::all_of(empty.color,[](auto c){return c==0xc72f1d0du;}) &&
+                std::ranges::all_of(empty.depth,[](auto d){return d==0.f;}) &&
+                std::ranges::all_of(empty.exact,[](auto z){return !z;}),
+                "a culled first Qmap still clears the whole previously occupied color and both depth planes");
         }
         // Equal depths blend for GEQUAL, and are discarded for GREATER.
         base.z=z;
