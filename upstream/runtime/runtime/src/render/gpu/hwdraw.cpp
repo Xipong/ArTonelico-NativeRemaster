@@ -10036,7 +10036,11 @@ std::optional<::at1::vulkan_scene::VisualReuse> OwnedScene::reuse_recording(
                l.reads_fork_alpha!=r.reads_fork_alpha)return {};
         } else if(const auto *copy=std::get_if<Copy>(&action)) {
             if(*copy!=std::get<Copy>(prior))return {};
-        } else return {}; // authored procedural timing and external operands are not certified
+        } else if(const auto *authored=std::get_if<Authored>(&action)) {
+            const auto &previous=std::get<Authored>(prior);
+            if(!authored->resident || !previous.resident ||
+               !authored->resident->same_scene_sample(time,*previous.resident,old->last_time_ns))return {};
+        }
     }
     return ::at1::vulkan_scene::VisualReuse{old->last_content_key,camera.result()};
 }
@@ -10064,9 +10068,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
     SampledCamera camera;
     recorded_reusable=false;recorded_seed.reset();
     recorded_worlds.clear();recorded_programs.clear();
-    bool can_reuse=!trace && !draw_frame && std::ranges::none_of(actions,[](const auto &action) {
-        return std::holds_alternative<Authored>(action);
-    });
+    bool can_reuse=!trace && !draw_frame;
 #ifdef _WIN32
     can_reuse &= !at1_input_response::enabled();
 #endif
@@ -10431,6 +10433,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
                 current=prepared.get();
             }
             const auto &selected=*current;
+            if(can_reuse && (!a->resident || !selected.scene_local_at(game_time_ns)))can_reuse=false;
             const bool writes=selected.writes_scene_depth();
             if (writes) cached_depth={};
             const SceneAuthoredDepth depth(replay_depth,actual.depth,width,height,writes);
