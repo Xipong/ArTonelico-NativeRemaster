@@ -742,8 +742,7 @@ struct WorldIndirectCandidate {
 }
 struct WorldIndirectBlock {
     header: vec4u,
-    buckets: array<vec4u,128>,
-    candidates: array<WorldIndirectCandidate,128>,
+    records: array<vec4u,768>,
 }
 @group(1) @binding(3) var<storage,read> indirect_input: WorldIndirectBlock;
 @group(1) @binding(4) var<storage,read> indirect_poses: array<u32>;
@@ -777,8 +776,15 @@ fn indirect_load_pose(candidate: WorldIndirectCandidate) {
     world_camera=WorldCamera(indirect_camera_matrix(j),indirect_camera_matrix(j+16u));
 }
 
+fn indirect_candidate(index: u32) -> WorldIndirectCandidate {
+    let i=5u*index;
+    return WorldIndirectCandidate(bitcast<vec4f>(indirect_input.records[i]),
+        bitcast<vec4f>(indirect_input.records[i+1u]),indirect_input.records[i+2u],
+        indirect_input.records[i+3u],indirect_input.records[i+4u]);
+}
+
 fn indirect_world_vertex(v: WorldIndex,candidate_id: u32,vertex_index: u32,conservative_depth: bool) -> VOut {
-    let candidate=indirect_input.candidates[candidate_id];
+    let candidate=indirect_candidate(candidate_id);
     indirect_load_pose(candidate);
     world_setup_base=candidate.offsets.z;
     var out=world_vertex_output(v,candidate.geometry.z,vertex_index,conservative_depth);
@@ -867,13 +873,13 @@ fn generate_world_indirect(@builtin(global_invocation_id) id: vec3u) {
     let bucket=id.x;
     if (bucket>=indirect_input.header.x) {return;}
     let block=indirect_input.header.y;
-    let range=indirect_input.buckets[bucket];
+    let range=indirect_input.records[indirect_input.header.z+bucket];
     var draws=0u;
     var visible=0u;
     var draw=vec4u(0u);
     for (var n=0u;n<range.y;n++) {
         let index=range.x+n;
-        let candidate=indirect_input.candidates[index];
+        let candidate=indirect_candidate(index);
         if (indirect_visible(candidate)) {
             let instance=range.x+visible;
             indirect_output[block].roster[instance]=index;

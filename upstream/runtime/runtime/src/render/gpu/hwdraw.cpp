@@ -656,8 +656,8 @@ struct WorldIndirectCandidate {
 };
 struct WorldIndirectBlock {
     std::array<std::uint32_t,4> header{};
-    std::array<std::array<std::uint32_t,4>,world_indirect_limit> buckets{};
-    std::array<WorldIndirectCandidate,world_indirect_limit> candidates{};
+    // Five vectors per active candidate, then one vector per active bucket.
+    std::array<std::array<std::uint32_t,4>,6*world_indirect_limit> records{};
 };
 static_assert(sizeof(WorldIndirectCandidate)==80);
 static_assert(sizeof(WorldIndirectBlock)==16+world_indirect_limit*96);
@@ -8389,19 +8389,24 @@ public:
         return false;
     }
 
+    template<class Write>
+    NativeBufferSlice append(std::size_t bytes,std::size_t binding_range,Write write) {
+        // A reused descriptor can expose a larger range than the shader
+        // consumes. Keep that entire range within this page at dynamic offset.
+        if (binding_range>size_-next_) return {};
+        const auto offset=next_;
+        next_+=align(bytes);
+        std::memset(mapped_+used_,0,offset-used_);
+        write(mapped_+offset);
+        used_=offset+bytes;
+        payload_+=bytes;
+        ++slices_;
+        return {destination_,offset,bytes};
+    }
     template<class T>
     NativeBufferSlice append(const T &value) {
         static_assert(sizeof(T)%4==0);
-        const auto stride=align(sizeof(value));
-        if (stride>size_-next_) return {};
-        const auto offset=next_;
-        next_+=stride;
-        std::memset(mapped_+used_,0,offset-used_);
-        std::memcpy(mapped_+offset,&value,sizeof(value));
-        used_=offset+sizeof(value);
-        payload_+=sizeof(value);
-        ++slices_;
-        return {destination_,offset,sizeof(value)};
+        return append(sizeof(T),sizeof(T),[&](auto out){std::memcpy(out,&value,sizeof(T));});
     }
     bool finish() {
         return !destination_ || at1VkEncoderSealUpload(encoder_,destination_,used_);
@@ -8485,10 +8490,11 @@ class SceneRenderPass {
         indirect_upload_.reset();indirect_encoder_=nullptr;spill_page_={};
         return ok;
     }
-    NativeBufferSlice upload_indirect(At1VkEncoder encoder,const WorldIndirectBlock &block) {
+    template<class Write>
+    NativeBufferSlice upload_indirect(At1VkEncoder encoder,std::size_t bytes,Write write) {
         if (indirect_encoder_!=encoder && !seal_indirect_input()) return {};
         if (indirect_upload_) {
-            if (const auto slice=indirect_upload_->append(block);slice.buffer) return slice;
+            if (const auto slice=indirect_upload_->append(bytes,sizeof(WorldIndirectBlock),write);slice.buffer) return slice;
             if (!seal_indirect_input()) return {};
         }
         const auto start=[&](auto &pages,unsigned slots) {
@@ -8502,7 +8508,7 @@ class SceneRenderPass {
             if (!start(spill_page_,1)) {indirect_upload_.reset();return {};}
         }
         indirect_encoder_=encoder;
-        return indirect_upload_->append(block);
+        return indirect_upload_->append(bytes,sizeof(WorldIndirectBlock),write);
     }
 
     void end_pass(unsigned reasons=world_split_order) {
@@ -8574,18 +8580,27 @@ class SceneRenderPass {
     };
 
     bool prepare_indirect(At1VkEncoder encoder,unsigned index,PreparedIndirect &prepared) {
-        WorldIndirectBlock block{};
         const auto &input_page=pending_blocks_[index];
-        auto at=input_page.first;
-        for (unsigned candidate=0;candidate<input_page.candidates;++candidate) {
-            const auto &item=pending_[at];
-            block.candidates[candidate]=item.paint.candidate();
-            if (item.capacity) block.buckets[item.bucket]={candidate,item.capacity,item.draw_capacity,0};
-            at=item.next;
-        }
-        block.header[0]=input_page.buckets;
-        block.header[1]=index;
-        const auto slice=upload_indirect(encoder,block);
+        using Words=std::array<std::uint32_t,4>;
+        constexpr auto candidate_words=sizeof(WorldIndirectCandidate)/sizeof(Words);
+        const Words header{input_page.buckets,index,static_cast<unsigned>(input_page.candidates*candidate_words),0};
+        const auto bytes=sizeof(header)+input_page.candidates*sizeof(WorldIndirectCandidate)+input_page.buckets*sizeof(Words);
+        const auto slice=upload_indirect(encoder,bytes,[&](std::byte *out) {
+            std::memcpy(out,&header,sizeof(header));
+            auto *candidates=out+sizeof(header);
+            auto *buckets=candidates+input_page.candidates*sizeof(WorldIndirectCandidate);
+            auto at=input_page.first;
+            for (unsigned i=0;i<input_page.candidates;++i) {
+                const auto &item=pending_[at];
+                const auto candidate=item.paint.candidate();
+                std::memcpy(candidates+i*sizeof(candidate),&candidate,sizeof(candidate));
+                if (item.capacity) {
+                    const Words range{i,item.capacity,item.draw_capacity,0};
+                    std::memcpy(buckets+item.bucket*sizeof(range),&range,sizeof(range));
+                }
+                at=item.next;
+            }
+        });
         if (!slice.buffer) return false;
         SceneBindingKey key{};
         key.arena=slice.buffer;key.view=input_page.pose;key.program=input_page.camera;
