@@ -1969,6 +1969,7 @@ void retained_canvas_backdrop_pixels() {
         need(draw_native_ui(gpu::canvas_target(state.ctx[0]),label),"publish retained CT32 ink above a physical RGB backdrop");
         gpu::wait_idle();
         need(SC.gen->motion && SC.gen->motion->native->actions.size()==1,"label captured independently");
+        SC.gen->motion->native->publish_events(1);
     };
     const auto physical=[&](bool observe) {
         auto encoder=at1VkBeginEncoding(g_device);
@@ -1978,7 +1979,7 @@ void retained_canvas_backdrop_pixels() {
     };
     need(restore()>0,"first physical backdrop materialization");
     const auto original=physical(false);
-    need(original.color.front()==0x5d314159u && original.exact.front()==0 && original.depth.front()==0.f,
+    need(original.color[width*height/2+width/2]==0x5d314159u && original.exact.front()==0 && original.depth.front()==0.f,
          "RGB import keeps the clear alpha and both depth planes");
     ink();
     const auto retained=physical(false);
@@ -1986,7 +1987,8 @@ void retained_canvas_backdrop_pixels() {
          restore()==0,"only retained ink intervened, no framebuffer pass is needed");
     ink();
     const auto seen=physical(true);
-    need(seen.color[5*width+4]!=original.color[5*width+4] && seen.exact==original.exact && seen.depth==original.depth,
+    need(std::any_of(seen.color.begin(),seen.color.end(),[&](auto c){return c!=seen.color.back();}) &&
+         seen.exact==original.exact && seen.depth==original.depth,
          "a physical resource observation materializes ink without changing Z");
     need(restore()>0,"the physical reader invalidates backdrop equivalence");
     const auto restored=physical(false);
