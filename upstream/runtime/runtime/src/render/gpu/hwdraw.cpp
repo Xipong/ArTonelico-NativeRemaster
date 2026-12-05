@@ -3565,37 +3565,59 @@ bool motion_draw_identity(const auto &draw) noexcept {
 void publish_visual_scene(At1VkEncoder,const LOp &op) {
     namespace scene=::at1::vulkan_scene;
     LV.sealed_motion.reset();
-    if (!op.g || !op.picture || !op.picture_layout || (!op.motion_epoch && !op.g->visual_dirty)) return;
+    if (!op.g || !op.picture || !op.picture_layout) return;
     auto &surface=*op.g;
-    if (!surface.depth_owner || !surface.depth) return;
-    auto publication=op.motion_epoch ? surface.published_scene : surface.pending_visual;
-    if (auto update=std::exchange(surface.motion,std::nullopt); update && update->native) {
-        if (update->epoch!=LV.motion_epoch || update->layout!=op.picture_layout)
-            throw std::runtime_error("Stale visual scene publication");
-        auto &current=*update->native;
-        current.continuity=LV.motion_epoch;current.picture=op.picture;
-        current.trace=LV.motion_audit==op.picture;
-        publication=std::move(update->native);
-        surface.published_scene=publication;
+    // A deferred bank must retain its exact authored pixels even when the
+    // motion history was revoked by a shared-depth write or a scene cut.
+    if (surface.visual_dirty && (!surface.pending_visual || !surface.depth_owner || !surface.depth))
+        throw std::runtime_error("Native deferred surface has no scene owner");
+    std::shared_ptr<const OwnedScene> publication;
+    bool fixed_sample=!op.motion_epoch;
+    if ((op.motion_epoch || surface.visual_dirty) && surface.depth_owner && surface.depth) {
+        publication=op.motion_epoch ? surface.published_scene : surface.pending_visual;
+        if (auto update=std::exchange(surface.motion,std::nullopt); update && update->native) {
+            if (update->epoch!=LV.motion_epoch || update->layout!=op.picture_layout)
+                throw std::runtime_error("Stale visual scene publication");
+            auto &current=*update->native;
+            current.continuity=LV.motion_epoch;current.picture=op.picture;
+            current.trace=LV.motion_audit==op.picture;
+            publication=std::move(update->native);
+            surface.published_scene=publication;
+        }
     }
-    if (!publication) {
-        if(surface.requires_visual_scene)
-            throw std::runtime_error("Native visual surface has no scene owner");
-        return;
+    if (surface.visual_dirty && publication!=surface.pending_visual) {
+        // The current deferred composition is authoritative, not the last
+        // motion publication. It can only be sampled at its own source time.
+        publication=surface.pending_visual;
+        fixed_sample=true;
     }
+    // A physical Screen writer may have already materialized the previous
+    // composition and revoked its recipe. The selected color is then the
+    // native owner, not a missing scene or a previous-frame substitute.
+    if (!publication && !surface.requires_visual_scene) return;
+    auto color_owner=surface.sealed_color.lock();
+    if (!publication && !color_owner)
+        throw std::runtime_error("Native physical surface has no sealed color owner");
     const auto target=scene::VisualTarget::retain_source(
         {op.picture_layout,std::uint32_t(surface.w),std::uint32_t(surface.h)},surface.id,
         surface.color,0xffffffu,surface.x_scale);
     if (!target) throw std::runtime_error("Visual surface ownership failed");
     struct Owner { std::shared_ptr<const void> color;scene::VisualTarget::Lease target; };
-    auto owner=std::make_shared<const Owner>(Owner{surface.sealed_color.lock(),target});
+    auto owner=std::make_shared<const Owner>(Owner{std::move(color_owner),target});
+    if (!publication) {
+        // No additional rasterization, copies or motion sampling: the seal
+        // certifies this exact color generation at the ordered frontier.
+        LV.sealed_motion.emplace(VisualPublication{op.picture,op.picture_layout,LV.motion_epoch,
+            scene::VisualTarget::Lease(std::move(owner),target.get()),{},true,std::nullopt});
+        return;
+    }
     // The real source reader already painted every ordered Screen operation.
     // Bind the receipt to these color pixels, never to a reused bank address.
     const bool physical_raster=!surface.visual_dirty && publication->geometry_current &&
         publication->geometry->raster_only && publication->reusable_recording(*target);
-    const auto fixed_sample=op.motion_epoch ? std::nullopt : std::optional{publication->source_time_ns};
+    const auto sample_time=fixed_sample ? std::optional{publication->source_time_ns} : std::nullopt;
     LV.sealed_motion.emplace(VisualPublication{op.picture,op.picture_layout,LV.motion_epoch,
-        scene::VisualTarget::Lease(std::move(owner),target.get()),std::move(publication),physical_raster,fixed_sample});
+        scene::VisualTarget::Lease(std::move(owner),target.get()),std::move(publication),physical_raster,sample_time});
 }
 
 void record_motion_authored(const LOp &op,const SceneWork::AuthoredWork &work) {
@@ -7496,6 +7518,8 @@ std::optional<VisualPublication> take_visual_scene(std::uint64_t picture,std::ui
     if(game_ns<0)throw std::invalid_argument("Visual publication requires authored game time");
     auto &sealed=live::LV.sealed_motion;
     if (!sealed || !picture || !layout || sealed->picture!=picture || sealed->layout!=layout) return {};
+    // A physical receipt has no deferred events or scene to mutate.
+    if (!sealed->scene) return std::exchange(sealed,std::nullopt);
     // Admission has sole mutation authority until this first publication.
     // Repeated selection of an already published owner never rewrites it.
     auto &scene=const_cast<live::OwnedScene &>(static_cast<const live::OwnedScene &>(*sealed->scene));

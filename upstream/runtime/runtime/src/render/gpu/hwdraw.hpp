@@ -231,7 +231,8 @@ struct SceneTexture {
     std::shared_ptr<const void> owner;
     std::uint64_t generation{};
     std::uint32_t width{}, height{};
-    // Native world/effect owners require a complete visual publication.
+    // Native world/effect writes require an ordered publication: an authored
+    // composition or a receipt for the exact materialized color generation.
     // Raster UI, still images and movie surfaces are explicit discrete owners.
     bool requires_visual_scene{};
     std::uint64_t encounter_field{}; // authored field-camera generation on the sealed color
@@ -302,6 +303,8 @@ bool append_authored_scene(const SceneAttachment &target,const ::at1::effect_aut
 struct VisualPublication {
     std::uint64_t picture{}, layout{}, continuity{};
     ::at1::vulkan_scene::VisualTarget::Lease target;
+    // Null only for an ordered physical color receipt with current pixels.
+    // Its target owns the exact sealed generation; no motion may be sampled.
     ::at1::vulkan_scene::VisualScene::Lease scene;
     bool source_pixels_current{};
     std::optional<std::int64_t> fixed_sample_ns;
