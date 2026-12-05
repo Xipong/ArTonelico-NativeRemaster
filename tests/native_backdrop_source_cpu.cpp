@@ -191,10 +191,21 @@ int main(int argc,char **argv) try {
     check(original_transfers==(native?0u:expected),"native source still called retired IMAGE SDK");
     if(native && expected==1) {
         const unsigned at=base+layout::current_offset;
+        source::BandPixels band;
+        const auto linear=band.read(at,layout::band_view_width,0);
+        const auto *allocation=linear.data();
+        const auto repeat=band.read(at,layout::band_view_width,0);
+        check(repeat.data()==allocation,"unchanged band was reprojected");
+        const auto apron=band.read(at,layout::band_view_width,layout::band_padding);
+        check(std::ranges::equal(apron,source::linear_image(at,layout::band_height,layout::band_view_width,layout::band_padding)),
+              "band apron reused a different sampling chart");
         const auto first=source::surface_pixels.read(at);
         check(first==source::surface_pixels.read(at),"unchanged backdrop must retain its immutable pixels");
         const auto prior=first->front();
         st8(at,std::uint8_t(prior^1u));
+        const auto changed=band.read(at,layout::band_view_width,layout::band_padding);
+        check(std::ranges::equal(changed,source::linear_image(at,layout::band_height,layout::band_view_width,layout::band_padding)),
+              "band publication lost an overlapping guest write");
         const auto next=source::surface_pixels.read(at);
         check(next!=first && next->front()==(prior^1u) && first->front()==prior,"backdrop write or retained pixels");
     }
