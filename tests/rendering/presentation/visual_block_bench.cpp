@@ -386,6 +386,9 @@ int bench(unsigned w,unsigned h,unsigned warmup,unsigned samples,const char *pat
         if(frame>=warmup && frame<warmup+samples)
             std::printf("SAMPLE %u %.6f exports=%u folds=%u color_copies=%u\n",phase,elapsed,counts.depth,counts.field,counts.world_color_copies);
         if(frame>=warmup+samples)capture(oracle,*slot->target,depth,drawable.get(),bounds);
+        if(!frame)std::printf("SOURCE draws=%zu setup_rows=%zu setup_bytes=%zu\n",
+            scene->geometry->bounds.size(),scene->held_setups.size(),
+            scene->held_setups.size()*sizeof(OwnedScene::RasterSetup));
         if(!frame)std::printf("SCENE %ux%u field_layers=%u worlds=%u waves=%zu final_depth_pending=%d\n",
             w,h,layers,objects,scene->geometry->fields.size(),needed_depth_export);
     }

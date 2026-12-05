@@ -100,6 +100,7 @@ def plane_hashes(file, args, first_frame):
 def measure(args, order):
     rows = {name: [] for name in order}
     publication_frames = {name: [] for name in order}
+    source_preparation = {name: [] for name in order}
     options = []
     if args.changing_roster:
         options.append("--changing-roster")
@@ -162,6 +163,9 @@ def measure(args, order):
                 if [phase for phase, _ in full] != [row[0] for row in measured]:
                     raise ValueError("missing publication-to-completion measurements")
                 publication_frames[name].extend(float(ms) for phase, ms in full if args.changing_roster or phase == "0")
+                for (phase, total), sample in zip(full, measured):
+                    if args.changing_roster or phase == "0":
+                        source_preparation[name].append(float(total) - float(sample[1]))
                 rows[name].extend(float(ms) for _, ms in full)
             else:
                 rows[name].extend(float(row[1]) for row in measured)
@@ -173,6 +177,7 @@ def measure(args, order):
     summary["speedup"] = sum(rows["baseline"]) / sum(rows["candidate"])
     if args.moving_field or args.changing_roster:
         summary["publication_frames"] = {side: stats(times) for side, times in publication_frames.items()}
+        summary["preparation_before_render_ms"] = {side: stats(times) for side, times in source_preparation.items()}
     summary["drawable"] = args.drawable
     summary["moving_field"] = args.moving_field
     summary["changing_roster"] = args.changing_roster
