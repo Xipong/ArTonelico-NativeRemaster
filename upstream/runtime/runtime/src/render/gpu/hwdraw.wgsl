@@ -1526,6 +1526,9 @@ fn captured_backdrop_band(tex: Tex,b: u32,uv: vec2f,linear: bool) -> vec4f {
     return pc_round_sample(mix(upper,lower,frac.y));
 }
 
+// Built-in textures with a single sampled level and no anisotropic footprint
+// use the same GS address chart, tap precision, modulation and fog below.
+override stock_level_zero: bool = false;
 fn source_rgba(in: VOut, b: u32, dsx: vec3f, dsy: vec3f, field: bool) -> vec4i {
     let flags = setups[b];
     let modes = setups[b + 7u];
@@ -1561,8 +1564,9 @@ fn source_rgba(in: VOut, b: u32, dsx: vec3f, dsy: vec3f, field: bool) -> vec4i {
         let sw = i32(1u << tw);
         let sh = i32(1u << th);
         let tex = load_tex(b);
-        let source = select(setups[b + 41u], 0u, field);
-        let replacement = !field && raster.pc_scene_rgba8!=0u;
+        let source_flags = select(setups[b + 41u], 0u, field);
+        let source = source_flags & select(0xffffffffu,~(4194304u|4096u|8u|16u),stock_level_zero);
+        let replacement = !stock_level_zero && !field && raster.pc_scene_rgba8!=0u;
         if ((source & 32u) != 0u) {
             // Stock 1:1 sprites such as the title's 640x32 upload strips use
             // half-texel endpoints. Native subpixels past the last GS sample
@@ -1576,7 +1580,7 @@ fn source_rgba(in: VOut, b: u32, dsx: vec3f, dsy: vec3f, field: bool) -> vec4i {
         }
         let linear = (flags & F_BILINEAR) != 0u;
         let direct_color = tex.tpsm == 0u || tex.tpsm == 1u || tex.tpsm == 2u || tex.tpsm == 0x0Au;
-        let material = !field && (in.si & MATERIAL_AF) != 0u && (source & ~1048576u) == 0u && linear &&
+        let material = !stock_level_zero && !field && (in.si & MATERIAL_AF) != 0u && (source & ~1048576u) == 0u && linear &&
                        (flags & F_ZTE) != 0u && ((modes >> 8u) & 2u) != 0u && (replacement || direct_color);
         var dx = vec2<f32>(0.0);
         var dy = vec2<f32>(0.0);
@@ -1604,7 +1608,7 @@ fn source_rgba(in: VOut, b: u32, dsx: vec3f, dsy: vec3f, field: bool) -> vec4i {
         let mip=native_mip_pick(b,select(in.st.z,1.0,(flags&F_FST)!=0u),linear);
         if ((source & 4194304u) != 0u) {
             t=captured_backdrop_band(tex,b,vec2f(u,vv),mip.linear);
-        } else if (!replacement && setups[b+52u]!=0u && (mip.level!=0u || mip.fraction!=0.0 || (source&4096u)==0u)) {
+        } else if (!stock_level_zero && !replacement && setups[b+52u]!=0u && (mip.level!=0u || mip.fraction!=0.0 || (source&4096u)==0u)) {
             let uv=vec2f(u,vv);
             let size=vec2i(sw,sh);
             let mode=vec2u(mu,mv);
@@ -2188,12 +2192,14 @@ struct CoveredFieldOut {
 @fragment fn fs_covered_field(raw: VOut) -> CoveredFieldOut {
     let in=discrete_fragment(raw);
     let b=setup_base(in.si);
-    let rgb=shade_source(in,b,dpdxFine(in.st),dpdyFine(in.st));
+    let dx=dpdxFine(in.st);
+    let dy=dpdyFine(in.st);
     if (in.line_info.x<0.0) { discard; }
     let previous=textureLoad(current_integer_depth,vec2i(0)).x;
     let z=u32(pc_world_depth(in)*16777216.0);
     let test=(setups[b+7u]>>8u)&3u;
     if (z<previous || (test==3u && z==previous)) { discard; }
+    let rgb=shade_source(in,b,dx,dy);
     let next=select(previous,z,pc_coverage(u32(rgb.a),b));
     return CoveredFieldOut(next,pc_material_color(pc_source_blend(rgb,b)),sample_depth(next));
 }

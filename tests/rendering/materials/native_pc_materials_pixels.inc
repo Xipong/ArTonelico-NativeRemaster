@@ -1441,7 +1441,26 @@ void qmap_raster_depth_case(unsigned format,unsigned physical_w,unsigned physica
     auto behind=recipe(base,format,1,depth_format),ahead=recipe(blocker,format,2,depth_format);
     const auto draw=[&](const Recipe *item) {
         queue(behind);queue(ahead);
-        if (item) gpu::draw_world_geometry(item->state,item->source);
+        if (item) {
+            gpu::draw_world_geometry(item->state,item->source);
+            if (check_local) {
+                const auto &material=*live::LV.ops.back().world->material;
+                need(material.native_image && can_use_stock_level_zero(material),
+                     "stock texture in ordered Qmap coverage uses the level-zero program");
+                live::WorldMaterial probe;probe.native_image=material.native_image;
+                probe.setup=material.setup;probe.setup[52]=1;
+                need(!can_use_stock_level_zero(probe),"mipped images keep the general sampler");
+                probe.setup[52]=0;
+                for (unsigned flag:{8u,16u,4096u,4194304u}) {
+                    probe.setup[41]=flag;
+                    need(!can_use_stock_level_zero(probe),"framebuffer sources keep their native address chart");
+                }
+                probe.setup[0]|=16384u;probe.setup[41]=1048576u;probe.setup[14]=PSMCT32;
+                need(!can_use_stock_level_zero(probe),"direct-color anisotropic footprints keep all samples");
+                probe.setup[14]=PSMT8;
+                need(can_use_stock_level_zero(probe),"indexed textures retain their authored bilinear taps");
+            }
+        }
         const auto encoder=encode();
         if(check_local)SC.gen->depth_owner->ensure_integer(encoder,physical_w,physical_h,SC.gen->depth);
         return read(encoder,SC.gen->color,SC.gen->depth,physical_w,physical_h,

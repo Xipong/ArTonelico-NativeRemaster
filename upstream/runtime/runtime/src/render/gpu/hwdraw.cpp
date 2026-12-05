@@ -774,6 +774,7 @@ struct RasterProgramKey {
     At1VkTextureFormat depth{};
     std::uint32_t colors{},streams{};
     bool field_vertex{};
+    bool stock_level_zero{};
     bool operator==(const RasterProgramKey &) const = default;
 };
 // Vulkan consumes descriptors synchronously. A startup request owns every
@@ -816,14 +817,15 @@ using RasterParameters=std::array<std::uint32_t,AT1_VK_RASTER_PARAMETER_WORDS>;
 // A source material is a small immutable value. Only initialization creates
 // Vulkan programs; recording selects a precompiled signature and copies values.
 At1VkRenderPipeline raster_material(At1VkRenderPipelineDescriptor &desc,
-        const RasterParameters &parameters,PipelineUse use) {
+        const RasterParameters &parameters,PipelineUse use,bool stock_level_zero=false) {
     desc.nativeRaster=true;
     RasterProgramKey key{.layout=desc.layout,.vertex=desc.vertex.module,
         .fragment=desc.fragment->module,.vertex_entry=desc.vertex.entryPoint.data,
         .fragment_entry=desc.fragment->entryPoint.data,
         .depth=desc.depthStencil ? desc.depthStencil->format : At1VkTextureFormat_Undefined,
         .colors=std::uint32_t(desc.fragment->targetCount),.streams=std::uint32_t(desc.vertex.bufferCount),
-        .field_vertex=desc.vertex.constantCount!=0};
+        .field_vertex=desc.vertex.constantCount!=0,
+        .stock_level_zero=stock_level_zero};
     for(unsigned i=0;i<key.colors;++i) {
         key.formats[i]=desc.fragment->targets[i].format;
         key.masks[i]=g_native_color_state ? 0u : desc.fragment->targets[i].writeMask;
@@ -1074,9 +1076,9 @@ struct PcDualColor {
 
 At1VkRenderPipeline pc_pipeline_for(const pc_material::Material &material,
         const pc_material::CoveragePass &pass,WorldPath path,bool replacement,PipelineUse use,
-        bool indirect=false,bool covered_field=false) {
+        bool indirect=false,bool covered_field=false,bool stock_level_zero=false) {
     const auto key=pc_pipeline_key(material,pass,path,replacement)|(std::uint64_t(indirect)<<27)|
-        (std::uint64_t(covered_field)<<33);
+        (std::uint64_t(covered_field)<<33)|(std::uint64_t(stock_level_zero)<<34);
     if(const auto found=g_gpu.pc_pipelines.find(key);found!=g_gpu.pc_pipelines.end())return found->second;
 
     // An unused secondary blend source leaves the first output untouched.
@@ -1125,6 +1127,11 @@ At1VkRenderPipeline pc_pipeline_for(const pc_material::Material &material,
         depth.depthWriteEnabled=AT1_VK_TRUE;
     }
 
+    if (stock_level_zero) {
+        static const At1VkConstantEntry level_zero{sv("stock_level_zero"),1.0};
+        fragment.constants=&level_zero;fragment.constantCount=1;
+    }
+
     auto index=AT1_VK_VERTEX_ATTRIBUTE_INIT;
     index.format=At1VkTextureFormat_R32Uint;index.shaderLocation=0;
     auto candidate=index;
@@ -1154,7 +1161,7 @@ At1VkRenderPipeline pc_pipeline_for(const pc_material::Material &material,
     desc.primitive.topology=At1VkPrimitiveTopology_TriangleList;
     desc.primitive.cullMode=At1VkCullMode_None;desc.primitive.frontFace=At1VkFrontFace_CCW;
     desc.depthStencil=&depth;desc.fragment=&fragment;
-    const auto result=raster_material(desc,parameters,use);
+    const auto result=raster_material(desc,parameters,use,stock_level_zero);
     if(result && use!=PipelineUse::Program && use!=PipelineUse::Collect)g_gpu.pc_pipelines.emplace(key,result);
 
     return result;
@@ -4269,15 +4276,17 @@ static void prepare_native_scene_pipelines() {
     for(const auto path:{WorldPath::field,WorldPath::model})
     for(const bool indirect:{false,true}) {
         if(indirect && !g_gpu.world_indirect)continue;
-        pc_material::Material material;
-        pc_material::CoveragePass pass;pass.color_mask=15;
-        // A depth-independent pass needs neither a depth test nor an export.
-        // Depth-dependent passes share the ordinary exact fragment-depth path.
-        pc_pipeline_for(material,pass,path,false,PipelineUse::Collect,indirect);
-        pass.depth_write=true;
-        pc_pipeline_for(material,pass,path,false,PipelineUse::Collect,indirect);
-        if (path==WorldPath::field && !indirect && g_gpu.covered_field_module)
-            pc_pipeline_for(material,pass,path,false,PipelineUse::Collect,false,true);
+        for(const bool stock:{false,true}) {
+            pc_material::Material material;
+            pc_material::CoveragePass pass;pass.color_mask=15;
+            // A depth-independent pass needs neither a depth test nor an export.
+            // Depth-dependent passes share the ordinary exact fragment-depth path.
+            pc_pipeline_for(material,pass,path,false,PipelineUse::Collect,indirect,false,stock);
+            pass.depth_write=true;
+            pc_pipeline_for(material,pass,path,false,PipelineUse::Collect,indirect,false,stock);
+            if (path==WorldPath::field && !indirect && g_gpu.covered_field_module)
+                pc_pipeline_for(material,pass,path,false,PipelineUse::Collect,false,true,stock);
+        }
     }
 }
 
@@ -9659,6 +9668,18 @@ void mark_world_depth(SceneDepth &depth,const WorldInstance &node,const WorldDra
     depth.mark_native_depth_write(node.material->setup[23],true,bounds);
 }
 
+bool can_use_stock_level_zero(const WorldMaterial &material) {
+    const auto &words=material.setup;
+    if (!(words[0]&2u)) return true; // untextured color never enters the sampler
+    constexpr unsigned surface_or_feedback=4194304u|4096u|8u|16u;
+    if (!material.native_image || material.replacement || words[52] || (words[41]&surface_or_feedback)) return false;
+    // The native anisotropic footprint is only enabled for direct color.
+    // Indexed atlases retain their authored bilinear taps at every scale.
+    const auto format=words[14];
+    const bool direct=format==PSMCT32 || format==PSMCT24 || format==PSMCT16 || format==PSMCT16S;
+    return !direct || words[41]!=1048576u || !(words[0]&16384u);
+}
+
 // Evaluate both outcomes of a stock field material in raster order. The
 // existing D32 must be an exact Z16 value so retaining raw Z on the failed
 // alpha outcome also reproduces its original D32 bits.
@@ -9689,7 +9710,8 @@ std::optional<bool> covered_field(At1VkEncoder encoder,SceneRenderPass &pass,Gen
         desc.layout=g_gpu.local_color_layout;desc.entryCount=1;desc.entries=&entry;
         depth.local_input=memlog::new_group(LV.ctx.device,&desc);
     }
-    const auto pipeline=pc_pipeline_for(material,a,WorldPath::field,false,PipelineUse::Draw,false,true);
+    const auto pipeline=pc_pipeline_for(material,a,WorldPath::field,false,PipelineUse::Draw,false,true,
+        can_use_stock_level_zero(*node.material));
     if (!pipeline || !depth.local_input)return false;
     pass.audit_object(node,depth,material,&paint,vertices,instances,"ordered_coverage");
     return pass.record_covered_field(encoder,{color,depth.integer,floating},depth.local_input,pipeline,paint,vertices);
@@ -9753,7 +9775,7 @@ bool world_pc_pipelines(const WorldInstance &node,const WorldMaterialPlan &plan,
         std::array<At1VkRenderPipeline,4> pipelines{};
         for(unsigned i=0;i<material.pass_count;++i) {
             pipelines[i]=pc_pipeline_for(material,material.passes[i],path,bool(node.material->replacement),PipelineUse::Draw,
-                g_gpu.world_indirect && material.pass_count==1);
+                g_gpu.world_indirect && material.pass_count==1,false,can_use_stock_level_zero(*node.material));
             if(!pipelines[i])return false;
         }
         resident=pipelines;
