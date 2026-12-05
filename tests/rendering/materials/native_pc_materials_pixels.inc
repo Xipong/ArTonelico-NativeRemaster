@@ -1881,8 +1881,11 @@ void hip_fade_bench() {
     for(unsigned frame=1;frame<=40;++frame) {
         const auto cpu=std::clock();
         const auto start=std::chrono::steady_clock::now();
-        world_raster_draws=world_compute_dispatches=world_passes=0;
-        world_color_copy_bytes=world_depth_copy_bytes=0;measure_world=true;
+        measure_world=frame==8;
+        if(measure_world) {
+            world_raster_draws=world_compute_dispatches=world_passes=0;
+            world_color_copy_bytes=world_depth_copy_bytes=0;
+        }
         for(unsigned i=0;i<actors.size();++i) {
             auto &item=actors[i];
             item.source.frame=frame;
@@ -1891,11 +1894,13 @@ void hip_fade_bench() {
         }
         submit(encode());fence();measure_world=false;
         const auto end=std::chrono::steady_clock::now();
-        if(frame>8)
-            std::printf("HIP wall_ms=%.6f cpu_ms=%.6f draws=%u passes=%u dispatches=%u copy_bytes=%llu\n",
-                std::chrono::duration<double,std::milli>(end-start).count(),(std::clock()-cpu)*1000./CLOCKS_PER_SEC,
+        if(frame==8)
+            std::printf("HIP_COUNTS draws=%u passes=%u dispatches=%u copy_bytes=%llu\n",
                 world_raster_draws,world_passes,world_compute_dispatches,
                 (unsigned long long)(world_color_copy_bytes+world_depth_copy_bytes));
+        if(frame>8)
+            std::printf("HIP wall_ms=%.6f cpu_ms=%.6f\n",
+                std::chrono::duration<double,std::milli>(end-start).count(),(std::clock()-cpu)*1000./CLOCKS_PER_SEC);
     }
     const auto output=read(at1VkBeginEncoding(g_device),SC.gen->color,SC.gen->depth,512,384);
     for(unsigned y=0;y<384;++y)for(unsigned x=0;x<512;++x) {
@@ -1931,19 +1936,23 @@ void field_coverage_bench() {
     for(unsigned frame=1;frame<=41;++frame) {
         const auto cpu=std::clock();
         auto start=std::chrono::steady_clock::now();
-        world_raster_draws=world_compute_dispatches=world_passes=0;
-        world_color_copy_bytes=world_depth_copy_bytes=0;
-        measure_world=true;
+        measure_world=frame==8;
+        if(measure_world) {
+            world_raster_draws=world_compute_dispatches=world_passes=0;
+            world_color_copy_bytes=world_depth_copy_bytes=0;
+        }
         for(auto &item:field) {item.source.frame=frame;queue(item);}
         submit(encode());fence();
         auto end=std::chrono::steady_clock::now();
         const auto elapsed_cpu=std::clock()-cpu;
         measure_world=false;
-        if(frame>8 && frame<41)
-            std::printf("FIELD wall_ms=%.6f cpu_ms=%.6f draws=%u passes=%u dispatches=%u copy_bytes=%llu\n",
-                std::chrono::duration<double,std::milli>(end-start).count(),elapsed_cpu*1000./CLOCKS_PER_SEC,
+        if(frame==8)
+            std::printf("FIELD_COUNTS draws=%u passes=%u dispatches=%u copy_bytes=%llu\n",
                 world_raster_draws,world_passes,world_compute_dispatches,
                 (unsigned long long)(world_color_copy_bytes+world_depth_copy_bytes));
+        if(frame>8 && frame<41)
+            std::printf("FIELD wall_ms=%.6f cpu_ms=%.6f\n",
+                std::chrono::duration<double,std::milli>(end-start).count(),elapsed_cpu*1000./CLOCKS_PER_SEC);
     }
     auto output=read(at1VkBeginEncoding(g_device),SC.gen->color,SC.gen->depth,512,384);
     const auto hash=[](const auto &plane) {
