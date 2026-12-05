@@ -1138,7 +1138,6 @@ void publish_render_work() { renderer::queue::render().flush(); }
 void report_render_statistics() { renderer::stats(); }
 void post_present() { renderer::post_present(); }
 std::uint32_t picture_frame() { return renderer::present_frame(); }
-bool render_source_backlogged() { return renderer::render_source_backlogged(); }
 
 Rendered render_pending(bool surface, const std::function<void(const std::uint32_t *, std::uint32_t, std::uint32_t)> &copy,
                         const std::function<void()> &before_present, double budget_ms) {
