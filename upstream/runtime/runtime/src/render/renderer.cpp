@@ -266,7 +266,15 @@ struct ImageUploadWork {
     explicit ImageUploadWork(const at1_tim2_transfer::Upload &value)
         :source(value.source),width(value.width),height(value.height),format(value.format),
          pixels(value.pixels.begin(),value.pixels.end()) {}
-    at1_tim2_transfer::Upload view() const {return {source,width,height,format,pixels};}
+    std::unique_ptr<std::vector<std::uint32_t>> words;
+    ImageUploadWork(const at1_tim2_transfer::Upload &value,std::vector<std::uint32_t> &&rgba)
+        :source(value.source),width(value.width),height(value.height),format(value.format),
+         words(std::make_unique<std::vector<std::uint32_t>>(std::move(rgba))) {}
+    at1_tim2_transfer::Upload view() const {
+        if(words)return {source,width,height,format,
+            {reinterpret_cast<const std::uint8_t *>(words->data()),words->size()*sizeof(std::uint32_t)}};
+        return {source,width,height,format,pixels};
+    }
 };
 struct ImageRetirement {std::uint64_t object;};
 using SurfaceUploadWork=at1_backdrop_source::SurfaceImage;
@@ -628,6 +636,12 @@ bool submit_source_image(Cpu &,unsigned,const at1_tim2_transfer::Upload &source)
     return submit_world_work(g_world_preparations,3,WorldPreparation{ImageUploadWork{source}});
 }
 
+bool submit_movie_pixels(Cpu &,unsigned,const at1_tim2_transfer::Upload &source,std::vector<std::uint32_t> &&rgba) {
+    if(!gpu_on() || !source.valid())return false;
+    if(!queue::active()) {gpu::publish_image(source,&rgba);return true;}
+    return submit_world_work(g_world_preparations,3,WorldPreparation{ImageUploadWork{source,std::move(rgba)}});
+}
+
 void retire_source_images(Cpu &,std::uint64_t object) {
     if(!gpu_on())return;
     if(!queue::active()) {retire_image_binding(object);return;}
@@ -685,7 +699,7 @@ void consume_world_geometry(const queue::Header &header,const std::uint8_t *payl
             else if(const auto *value=std::get_if<scene_source::WorldMeshResource>(&work.group))
                 gpu::prepare_world_geometry(*value);
             else if(const auto *value=std::get_if<ImageUploadWork>(&work.group))
-                gpu::publish_image(value->view());
+                gpu::publish_image(value->view(),value->words.get());
             else if(const auto *value=std::get_if<ImageRetirement>(&work.group))
                 retire_image_binding(value->object);
             else if(const auto *value=std::get_if<::at1::display_resources::Turn>(&work.group))
@@ -1272,6 +1286,7 @@ static void init_for_window([[maybe_unused]] const WindowTarget *target) {
     at1_geometry::world_mesh_prepare.store(prepare_world_geometry,std::memory_order_release);
     at1_geometry::world_mesh_prepare_batch.store(prepare_world_geometry_batch,std::memory_order_release);
     at1_tim2_transfer::submit.store(submit_source_image,std::memory_order_release);
+    at1_fmv::native::submit_pixels.store(submit_movie_pixels,std::memory_order_release);
     at1_tim2_transfer::retire.store(retire_source_images,std::memory_order_release);
     at1_backdrop_source::surface_submit.store(submit_surface_image,std::memory_order_release);
     ::at1::display_resources::consumer.store(submit_native_display,std::memory_order_release);

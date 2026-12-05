@@ -3115,14 +3115,16 @@ void upload_surface_pixels(std::uint64_t resource,unsigned width,unsigned height
     hw::scene_surface_rgb24(resource,width,height,std::move(image),surround,std::move(raster));
 }
 
-void publish_image(const at1_tim2_transfer::Upload &source) {
+void publish_image(const at1_tim2_transfer::Upload &source) {publish_image(source,nullptr);}
+
+void publish_image(const at1_tim2_transfer::Upload &source,std::vector<std::uint32_t> *owned_words) {
     if(!source.valid())throw std::logic_error("invalid authored image resource");
     // Admitted sprite and world draws own the image and palette revisions they
     // resolved. Later draws see publications in FIFO order and identical
     // payloads retain the existing revision.
     if(!g_pc_scene || source.width>2048 || source.height>2048 ||
        !g_native_images.upload({source.source.object,source.source.part,source.source.bank},
-                               {source.width,source.height,source.format},source.pixels))
+                               {source.width,source.height,source.format},source.pixels,owned_words))
         throw std::runtime_error("Cannot publish native image resource");
     if(++g_image_publications==64) {
         std::erase_if(g_image_bindings,[](const auto &entry){return entry.second.expired();});
