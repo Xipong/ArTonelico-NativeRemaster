@@ -1644,37 +1644,34 @@ void reset() {
     request=0;
 }
 void publish() {
-    if (const auto frame=std::exchange(request,0)) {
-        if (auto publication=hw::take_visual_scene(frame,layout,g_picture.publication.time_ns)) {
-            if (!publication->scene) {
-                const auto &source=g_scene_texture.texture;
-                // The ordered seal must name the actual selected color
-                // generation, with its immutable lease still held.
-                if (!publication->source_pixels_current || !publication->target || !source.owner ||
-                    publication->target->color()!=source.color ||
-                    publication->target->generation()!=source.generation)
-                    throw std::runtime_error("Native physical surface publication does not match the selected image");
-                fixed_scene_time.reset();
-                if (output) output->reset();
-                return;
-            }
-            if (!output) output=std::make_unique<VisualSceneOutput>(g_device,LiveSubmissions::limit);
-            fixed_scene_time=publication->fixed_sample_ns;
-            output->publish(std::move(publication->scene),publication->target);
-            // Rendering a published composition samples its owned operands.
-            // Only a discrete scanout or an explicit texture reader needs
-            // copy-on-write protection for the contents of the source bank.
-            if (!publication->source_pixels_current ||
-                publication->target->color()!=g_scene_texture.texture.color)
-                g_scene_texture.texture.owner.reset();
-        } else {
-            fixed_scene_time.reset();
-            if (g_scene_texture.texture.requires_visual_scene)
-                throw std::runtime_error("native world surface has no visual owner publication");
-            // A discrete image can replace a world in the very same native
-            // surface. Classification comes from its owner, never color identity.
-            if (output) output->reset();
+    const auto frame=std::exchange(request,0);
+    if (!frame) return;
+    auto publication=hw::take_visual_scene(frame,layout,g_picture.publication.time_ns);
+    auto &source=g_scene_texture.texture;
+    if (publication && publication->scene) {
+        if (!output) output=std::make_unique<VisualSceneOutput>(g_device,LiveSubmissions::limit);
+        fixed_scene_time=publication->fixed_sample_ns;
+        output->publish(std::move(publication->scene),publication->target);
+        // A deferred composition samples its owned operands and presents a
+        // visual output slot. It never binds the discrete source color.
+        if (!publication->source_pixels_current || publication->target->color()!=source.color) {
+            source.owner.reset();
+            return;
         }
+    } else {
+        if (publication) {
+            if (!publication->source_pixels_current || !publication->target || !source.owner ||
+                publication->target->color()!=source.color || publication->target->generation()!=source.generation)
+                throw std::runtime_error("Native physical surface publication does not match the selected image");
+        } else if (source.requires_visual_scene) {
+            throw std::runtime_error("native world surface has no visual owner publication");
+        }
+        fixed_scene_time.reset();
+        if (output) output->reset();
+    }
+    if (!g_scene_texture.group) {
+        g_scene_texture.group=make_blit_group(source.color);
+        if (!g_scene_texture.group) throw std::runtime_error("cannot sample sealed native surface");
     }
 }
 } // namespace visual
@@ -3865,23 +3862,15 @@ bool seal_pc_scene(const DisplaySource &src,native_video::Rect rect,std::uint32_
     bool sealed=false;
     if (scene_extent_fits(produced) && g_blit_layout) {
         hw::scene_position(static_cast<std::uint32_t>(g_commands.size()));
-        At1VkDescriptorSet group=nullptr;
-        auto owned=hw::scene_seal_texture([](At1VkTexture view,void *out) {
-            auto &result=*static_cast<At1VkDescriptorSet *>(out);
-            if (g_scene_texture.group && g_scene_texture.texture.color==view) {
-                at1VkDescriptorSetAddRef(g_scene_texture.group);result=g_scene_texture.group;
-            } else result=make_blit_group(view);
-            return result!=nullptr;
-        },&group);
-        if (owned) {
-            retire_scene_texture();
+        if (auto owned=hw::scene_seal_texture()) {
+            if (owned.color!=g_scene_texture.texture.color) retire_scene_texture();
             g_picture.side_balloon=owned.dialogue;g_picture.pointer_geometry=owned.geometry;
-            g_scene_texture={std::move(owned),group};
+            g_scene_texture.texture=std::move(owned);
             // This seal precedes the next writer's layout change on the tape.
             visual::layout=authored_scene::layout.load(std::memory_order_acquire);
             blit[0]=produced.width;blit[1]=produced.height;blit[2]=blit[3]=blit[4]=0;
             g_picture.texture_scene=true;sealed=true;
-        } else if (group) at1VkDescriptorSetRelease(group);
+        }
     }
     if (!sealed) retire_scene_texture();
     if (audit) audit_scene(source_frame,sealed,non_movie_source,blit,
