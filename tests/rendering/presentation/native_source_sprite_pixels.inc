@@ -90,6 +90,7 @@ static void retained_sprite_damage_pixels() {
     const auto original=paint(*first,nullptr);
     const auto changed=paint(*next,first.get());
     need(sprite_clear_area==std::array<unsigned,4>{7,7,17,10},"clear only old and new sprite footprints");
+    need(next->changed_bounds(*target)==sprite_clear_area,"published damage describes this target's completed paint");
     need(original!=changed && changed==paint(*next,nullptr),"partial and full replay give identical RGBA including overlap");
     need(changed[8*width+8]!=original[8*width+8] && changed[9*width+19]!=original[9*width+19],
         "sprite removed and repainted through the unchanged fractional overlay");

@@ -147,6 +147,16 @@ std::uint64_t render(std::uint64_t frame,int x,int y,int w,int h,bool &replaced,
             fixture::check(tag && visual::blit_tag(&slot,words,later)==tag,"new ticket preserves identical visible UI");
             ++later.draws[0].first_instance;
             fixture::check(visual::blit_tag(&slot,words,later)!=tag,"changed HUD placement invalidates window pixels");
+            WindowPlan empty;
+            empty.content=1;
+            const auto base=visual::blit_tag(&slot,words,empty);
+            slot.base_paint_serial=slot.paint_serial++;
+            slot.changed_pixels=std::array<unsigned,4>{8,7,5,4};
+            std::uint64_t parent{};
+            fixture::check(visual::blit_tag(&slot,words,empty,&parent)!=base && parent==base,
+                "bounded source change can update the exact prior window composition");
+            visual::blit_tag(&slot,words,plan,&parent);
+            fixture::check(parent==0,"drawing a HUD invalidates a scene-only update");
         }
         plan.record(pass,{x,y,w,h});
         const auto receipts=plan.receipts;
