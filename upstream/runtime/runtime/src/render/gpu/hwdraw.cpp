@@ -2647,24 +2647,40 @@ SceneForkReplacement fork_replacement(std::span<LOp> suffix,std::uint32_t upto,c
     return {};
 }
 
-// A resize always targets a fresh color. A shared Z already has its
-// authoritative bytes. A newly allocated Z needs both representations.
-bool resize_replaced_by(const LOp &resize, LOp &writer) {
-    if(writer.g!=resize.g)return false;
-    if(writer.kind==LOp::SurfaceRestore)
-        return (!resize.src || writer.surface_layout.color) && (!resize.resize_depth || writer.surface_layout.depth);
-    if(writer.kind!=LOp::Draw || writer.src || writer.sampled_color ||
-       writer.destination_snapshot || writer.motion_marked)return false;
-    if(writer.motion_clear) {
-        // Most motion clears are deferred. Only this path actually clears
-        // the attachments, including the proven alpha of a masked CT24 bank.
-        return writer.overwrite_canvas_bank;
+struct ResizeReplacement {
+    bool color{},depth{};
+};
+
+// Prove replacement independently for each plane. A full color overwrite
+// does not need the old RGB/A just because it still tests the preserved Z.
+// Conversely an unconditional depth clear does not consume historical Z.
+// Stop at any operation that could observe either destination plane.
+ResizeReplacement resize_replacement(std::span<LOp> suffix,std::uint32_t upto,const LOp &resize) {
+    for(auto &writer:suffix) {
+        if(writer.after>upto)break;
+        if(writer.kind==LOp::Absorbed || writer.kind==LOp::WorldUv)continue;
+        if(writer.kind==LOp::VisualResolve && writer.g && writer.g!=resize.g &&
+           writer.g->depth_owner!=resize.g->depth_owner)continue;
+        if(writer.g!=resize.g)break;
+        if(writer.kind==LOp::SurfaceRestore)
+            return {writer.surface_layout.color,writer.surface_layout.depth};
+        if(writer.kind!=LOp::Draw || writer.src || writer.sampled_color ||
+           writer.destination_snapshot || writer.motion_marked)break;
+        if(writer.motion_clear) {
+            // Deferred clears are not proof of physical initialization.
+            // This exception is the already certified masked canvas clear.
+            return {writer.overwrite_canvas_bank,writer.overwrite_canvas_bank};
+        }
+        const bool full_color=writer.full_color_overwrite && !writer.motion_seed && writer.run_count==1;
+        const bool color=writer.clear || writer.clear_color || full_color;
+        // For a depth-only proof, accept an attachment clear without draws.
+        // Combined color replacement retains the original paired-clear proof.
+        const bool depth=writer.clear || (writer.clear_depth && (color || !writer.run_count));
+        if(resize.src && full_color && !writer.clear && !writer.clear_color)
+            writer.initialize_replaced_color=true;
+        return {color,depth};
     }
-    if(resize.resize_depth && !writer.clear && !writer.clear_depth)return false;
-    if(writer.clear || writer.clear_color)return true;
-    if(!writer.full_color_overwrite || writer.motion_seed || writer.run_count!=1)return false;
-    writer.initialize_replaced_color=true;
-    return true;
+    return {};
 }
 
 enum class SceneForkBarrier : unsigned { encode_end, encode_boundary, color_reader, snapshot, raster_rgb24,
@@ -13432,28 +13448,27 @@ void scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
             break;
         }
         case LOp::SurfaceResize: {
-            const bool replaced=LV.cursor<LV.ops.size() && LV.ops[LV.cursor].after<=upto &&
-                resize_replaced_by(op,LV.ops[LV.cursor]);
-            // The old color or depth can have independent readers. Preserve a
-            // deferred producer for those aliases even if the new chart is dead.
-            const auto consume=[&](Gen *source) {
-                if(source && (!replaced || !source->sealed_color.expired() || source->depth_owner.use_count()>1))
-                    resolve(source);
+            const auto replaced=resize_replacement(std::span(LV.ops).subspan(LV.cursor),upto,op);
+            auto *color=replaced.color ? nullptr : op.src;
+            auto *source=replaced.depth ? nullptr : op.resize_depth;
+            // Keep a deferred producer if either remaining transfer needs it
+            // or an independent immutable color/shared-depth reader owns it.
+            const auto consume=[&](Gen *old,bool required) {
+                if(old && (required || !old->sealed_color.expired() || old->depth_owner.use_count()>1))
+                    resolve(old);
             };
-            consume(op.src);
-            if(op.resize_depth!=op.src)consume(op.resize_depth);
-            if(replaced)break;
+            consume(op.src,color || (source && source==op.src));
+            if(op.resize_depth!=op.src)consume(op.resize_depth,source!=nullptr);
+            if(!color && !source)break;
             LV.encoded_work=true;
             const auto chart=[](const Gen &g) {
                 return SurfaceResampler::Chart{std::uint32_t(g.w),std::uint32_t(g.h),g.x_scale};
             };
-            const auto *source=op.resize_depth;
-
             surface_resampler.draw(LV.ctx.device,enc,
-                {op.src ? op.src->color : nullptr,source ? source->depth_owner->integer : nullptr,source ? source->depth : nullptr},
-                chart(op.src ? *op.src : *source),
-                {op.src ? op.g->color : nullptr,source ? op.g->depth_owner->integer : nullptr,source ? op.g->depth : nullptr},
-                chart(*op.g),source ? chart(*source) : chart(*op.src));
+                {color ? color->color : nullptr,source ? source->depth_owner->integer : nullptr,source ? source->depth : nullptr},
+                chart(color ? *color : *source),
+                {color ? op.g->color : nullptr,source ? op.g->depth_owner->integer : nullptr,source ? op.g->depth : nullptr},
+                chart(*op.g),source ? chart(*source) : chart(*color));
             if(source) {
                 auto &z=*op.g->depth_owner;
                 const auto &from=*source->depth_owner;
