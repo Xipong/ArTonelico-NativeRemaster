@@ -415,10 +415,12 @@ struct WindowDraw {
 struct WindowPlan {
     std::array<WindowDraw,3> draws{}; // carried base, HUD and modal
     std::array<const WindowLayer::Payload *,3> payloads{};
+    std::array<const at1::window_ui::Packet *,3> packets{};
     unsigned count{};
     WindowReceipts receipts{};
     std::uint64_t content{};
-    void record(At1VkRenderPass,at1::window_ui::FittedViewport) const;
+    using Scissor=std::array<unsigned,4>;
+    void record(At1VkRenderPass,at1::window_ui::FittedViewport,const std::optional<Scissor> &clip={}) const;
 };
 WindowPlan plan_window_ui(const WindowPicture &,at1::window_ui::FittedViewport);
 WindowReceipts g_encoded_window_receipts{}; // sync completion only; async copies into its job
@@ -1469,6 +1471,9 @@ struct Paint {
     BlitIdentity identity;
     std::uint64_t tag{},parent{};
     PaintRect changed{};
+    // Drawable rows possibly covered by fitted HUD quads, in half-open
+    // coordinates. A modal window does not have this clipping contract.
+    std::optional<std::array<unsigned,2>> hud_rows;
 };
 std::array<Paint,8> recent_paints{};
 std::uint64_t issued_paints{};
@@ -1503,6 +1508,25 @@ std::uint64_t blit_tag(const VisualSceneOutput::Slot *slot,const std::uint32_t (
             paint.changed=box;
         }
     }
+    if (words[6] && words[6]<=g_surface_height && g_surface_height<=65535) {
+        const auto top=(g_surface_height-words[6])/2u;
+        unsigned first=top+words[6],last=top;
+        bool fitted=true;
+        for (unsigned i=0;i<window.count;++i) {
+            const auto *packet=window.packets[i];
+            if (!window.draws[i].hud || !packet || !(packet->space.height>0)) { fitted=false;break; }
+            // All HUD anchor modes share the same vertical transform. Bound
+            // the whole layer, including an older retained encounter prefix.
+            // Expand for the shader's floor/ceil and float raster rounding.
+            const double scale=double(words[6])/float(packet->space.height);
+            for (const auto &draw:packet->draws) {
+                const auto row=[&](double v) { return top+unsigned(std::clamp(v,0.,double(words[6]))); };
+                first=std::min(first,row(std::floor(draw.top*scale)-2));
+                last=std::max(last,row(std::ceil(draw.bottom*scale)+2));
+            }
+        }
+        if (fitted)paint.hud_rows=std::array{first,last};
+    }
     recent_paints[issued_paints%recent_paints.size()]=paint;
     return ++issued_paints;
 }
@@ -1529,6 +1553,19 @@ std::optional<PaintRect> damage_since(std::uint64_t current,std::uint64_t acquir
         current=paint.parent;
     }
     return bounds;
+}
+std::optional<PaintRect> hud_damage(std::uint64_t current,std::uint64_t acquired,at1::window_ui::FittedViewport rect) {
+    if (!current || !acquired || current==acquired)return {};
+    const auto &now=recent_paints[(current-1)%recent_paints.size()];
+    const auto &old=recent_paints[(acquired-1)%recent_paints.size()];
+    if (now.tag!=current || old.tag!=acquired || !now.hud_rows || !old.hud_rows)return {};
+    auto base=old.identity;
+    base.layers=now.identity.layers;
+    if (base!=now.identity)return {};
+    const auto top=std::min((*now.hud_rows)[0],(*old.hud_rows)[0]);
+    const auto end=std::max((*now.hud_rows)[1],(*old.hud_rows)[1]);
+    if (top>=end || end-top>=unsigned(rect.height))return {};
+    return PaintRect{unsigned(rect.x),top,unsigned(rect.width),end-top};
 }
 using Fence=::at1::vulkan_scene::VisualFence;
 Fence completed() { return {g_live_submissions.epoch,g_live_submissions.completed}; }
@@ -1604,15 +1641,21 @@ WindowReceipts encode_picture(At1VkEncoder enc,At1VkTexture present_texture,cons
     const auto tag=(&picture==&g_picture) ? visual::blit_tag(slot,words,window) : 0;
     const bool preserved=tag && at1VkEncoderReusePresentation(enc,present_texture,tag);
     At1VkRenderPass rp=nullptr;
+    std::optional<visual::PaintRect> hud_clip;
     if(!preserved) {
         auto color=AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT;
         // A complete previous paint can also serve as a base for a changed
         // Screen rectangle. Both the unclipped image and the sampling chart
         // must match; source bounds alone say nothing about an acquired image.
         std::optional<std::array<unsigned,4>> damage;
-        if (tag && slot && slot->changed_pixels && !window.count) {
+        if (tag) {
             const auto prior=at1VkTextureSetPresentationContent(present_texture,tag);
-            if (const auto box=visual::damage_since(tag,prior))damage=nonblack_scissor(words,*box,rect);
+            if (slot && slot->changed_pixels && !window.count)
+                if (const auto box=visual::damage_since(tag,prior))damage=nonblack_scissor(words,*box,rect);
+            if (!damage) {
+                hud_clip=visual::hud_damage(tag,prior,rect);
+                damage=hud_clip;
+            }
         }
         if (damage && (!(*damage)[2] || !(*damage)[3]))damage.reset();
         const auto crop=damage ? damage : black_bounds ? nonblack_scissor(words,*black_bounds,rect) : std::nullopt;
@@ -1646,7 +1689,7 @@ WindowReceipts encode_picture(At1VkEncoder enc,At1VkTexture present_texture,cons
             at1VkRenderPassSetScissorRect(rp,0,0,g_surface_width,g_surface_height);
         }
     }
-    if(!preserved)window.record(rp,rect);
+    if(!preserved)window.record(rp,rect,hud_clip);
     const auto window_content=window.content;
     at1::VisualContent content;
     content.add(content_key);content.add(words[0]);content.add(words[1]);
@@ -2465,6 +2508,7 @@ WindowPlan plan_window_ui(const WindowPicture &window,at1::window_ui::FittedView
         const auto instances=hud ? at1::window_ui::hud_fitted_instances(window.display,fitted)
                                  : std::optional<std::uint32_t>{0};
         if(!instances)return false;
+        plan.packets[plan.count]=&layer.packet;
         plan.payloads[plan.count]=layer.gpu.get();
         plan.draws[plan.count++]={layer.content_revision,draws,*instances,hud};
         known=known && layer.content_revision;
@@ -2483,7 +2527,7 @@ WindowPlan plan_window_ui(const WindowPicture &window,at1::window_ui::FittedView
     return plan;
 }
 
-void WindowPlan::record(At1VkRenderPass pass,at1::window_ui::FittedViewport fitted) const {
+void WindowPlan::record(At1VkRenderPass pass,at1::window_ui::FittedViewport fitted,const std::optional<Scissor> &clip) const {
     if (!count)return;
     at1VkRenderPassSetViewport(pass,0,0,float(g_surface_width),float(g_surface_height),0,1);
     at1VkRenderPassSetPipeline(pass,g_window_pipeline);
@@ -2492,7 +2536,8 @@ void WindowPlan::record(At1VkRenderPass pass,at1::window_ui::FittedViewport fitt
     for(unsigned i=0;i<count;++i) {
         const auto &draw=draws[i];
         if(previous_hud!=draw.hud) {
-            if(draw.hud)at1VkRenderPassSetScissorRect(pass,unsigned(fitted.x),unsigned(fitted.y),
+            if(clip)at1VkRenderPassSetScissorRect(pass,(*clip)[0],(*clip)[1],(*clip)[2],(*clip)[3]);
+            else if(draw.hud)at1VkRenderPassSetScissorRect(pass,unsigned(fitted.x),unsigned(fitted.y),
                                                            unsigned(fitted.width),unsigned(fitted.height));
             else at1VkRenderPassSetScissorRect(pass,0,0,g_surface_width,g_surface_height);
             previous_hud=draw.hud;

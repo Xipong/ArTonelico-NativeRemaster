@@ -163,6 +163,23 @@ std::uint64_t render(std::uint64_t frame,int x,int y,int w,int h,bool &replaced,
                 "bounded source change can update the exact prior window composition");
             fixture::check(!visual::damage_since(visual::blit_tag(&slot,words,plan),base),
                 "drawing a HUD invalidates a scene-only update");
+            at1::window_ui::Packet marker;
+            marker.space.height=g_surface_height;
+            marker.draws.push_back({.top=10,.bottom=20});
+            WindowPlan band;
+            band.content=1;band.count=1;band.packets[0]=&marker;
+            band.draws[0]={111,1,0,true};
+            std::uint32_t full[8]{16,16,0,0,0,g_surface_width,g_surface_height,0x80000000u};
+            const at1::window_ui::FittedViewport fitted{0,0,int(g_surface_width),int(g_surface_height)};
+            const auto old=visual::blit_tag(&slot,full,band);
+            marker.draws[0].top=40;marker.draws[0].bottom=50;
+            band.draws[0].revision++;
+            const auto move=visual::blit_tag(&slot,full,band);
+            fixture::check(visual::hud_damage(move,old,fitted)==visual::PaintRect{0,8,g_surface_width,44},
+                "fitted HUD damage restores both the previous and new rows");
+            slot.paint_serial++;
+            fixture::check(!visual::hud_damage(visual::blit_tag(&slot,full,band),move,fitted),
+                "a different backdrop requires a complete composition");
         }
         plan.record(pass,{x,y,w,h});
         const auto receipts=plan.receipts;
