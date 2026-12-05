@@ -432,12 +432,14 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
         };
         auto physical_scene=make_scene();
         for (unsigned i=1;i<8;++i)physical_scene->actions.emplace_back(OwnedScene::World{node});
-        const auto physical_paint=[&](bool submit) {
+        const auto physical_paint=[&](bool submit,const OwnedScene *scene=nullptr) {
             const auto target=make_gen(width,height,width,height);
+            target->surface_layout.color_format=1;target->surface_layout.depth_format=depth_format;
             const auto window=visual::VisualTarget::retain({1,width,height},target->id,
                 target->color,target->depth,0xffffffu);
             const auto encoder=at1VkBeginEncoding(g_device);
-            need(window && physical_scene->record(100,encoder,*window,target.get()),
+            const auto &tape=scene ? *scene : *physical_scene;
+            need(window && tape.record(100,encoder,*window,target.get()),
                  "record a physical World prefix");
             if (submit)return read(encoder,*target);
             at1VkEncoderRelease(encoder);hw::scene_submitted();
@@ -480,6 +482,10 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
         need(room_paint(*room)==room_planes && visual_model_prefix.captures==1,"capture held visual Qmap background");
         need(room_paint(*room)==room_planes && visual_model_prefix.restores==1,"restore Qmap color and both depth planes");
 
+        const auto before_source=physical_prefix.restores;
+        need(physical_paint(true,room.get())==room_planes && physical_prefix.restores==before_source+1 &&
+             physical_prefix.captures==0,"first source read takes the submitted visual room on all three planes");
+
         auto actor=source;
         actor.visual.reset();actor.visual_updates.reset();
         actor.tint=0x80800000u;
@@ -499,6 +505,11 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
         need(vacated==room_planes && bytes && bytes<plane*8 && damage &&
              (*damage)[2]<width && (*damage)[3]<height,
              "remove actor by repairing only its prior footprint in the background planes");
+        reset_physical_prefix();
+        need(physical_paint(true,room.get())==room_planes && physical_paint(true,room.get())==room_planes,
+             "publish physical room after a cold transition");
+        need(room_paint(*room)==room_planes && visual_model_prefix.restores==1 && visual_model_prefix.captures==0,
+             "first visual sample takes the submitted physical room");
         reset_physical_prefix();
 
         auto binding=AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
