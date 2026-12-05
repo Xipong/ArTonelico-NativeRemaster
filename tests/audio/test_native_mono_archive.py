@@ -14,6 +14,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tools'))
 import instrument_audio_units as source
+from benchmark_native_asset_io import make_sse
 
 
 @pytest.fixture(scope='module')
@@ -33,29 +34,7 @@ def native_mono_fixture(tmp_path_factory):
 
 
 def test_replayed_mono_uses_current_member_bytes(tmp_path, native_mono_fixture):
-    folder = tmp_path / 'SSE'
-    folder.mkdir()
-    samples = 32 * 64
-    adx = bytearray(40 + samples // 32 * 18)
-    struct.pack_into('>HHBBBBIIHBB', adx, 0, 0x8000, 36, 3, 18, 4, 1, 24000, samples, 500, 4, 0)
-    adx[34:40] = b'(c)CRI'
-    for block in range(samples // 32):
-        start = 40 + block * 18
-        struct.pack_into('>H', adx, start, 700 + block)
-        adx[start + 2:start + 18] = bytes((block + 17 * n) % 256 for n in range(16))
-    count = 190
-    catalog = bytearray(8 + count * 8)
-    struct.pack_into('<4sI', catalog, 0, b'AFS\0', count)
-    with (folder / 'SSE.AFS').open('wb') as archive:
-        offset = 2048
-        for index in range(count):
-            payload = adx if index == 0 else adx[:40]
-            struct.pack_into('<II', catalog, 8 + index * 8, offset, len(payload))
-            archive.seek(offset)
-            archive.write(payload)
-            offset = (offset + len(payload) + 2047) // 2048 * 2048
-        archive.seek(0)
-        archive.write(catalog)
+    make_sse(tmp_path / 'SSE', 32 * 64)
     subprocess.run([native_mono_fixture, '--replay', tmp_path], check=True, timeout=30,
                    env=dict(os.environ, ASAN_OPTIONS='detect_leaks=0:halt_on_error=1'))
 

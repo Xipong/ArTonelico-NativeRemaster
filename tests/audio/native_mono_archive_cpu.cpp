@@ -288,6 +288,26 @@ disc::NativeFile disc::open_native_stream_member(std::uint32_t index) {
 
 int main(int argc, char **argv) {
     try {
+        if (argc == 4 && std::string_view(argv[1]) == "--benchmark-replay") {
+            audio_root = argv[2];
+            mono::initialize();
+            std::vector<Output> rendered(300);
+            const auto begin = std::chrono::steady_clock::now();
+            for (auto &out : rendered) {
+                start(1, 0);
+                while (!emit_mono(out.data(), out.size())) std::this_thread::yield();
+                control(0, 1, 0);
+            }
+            const auto seconds = std::chrono::steady_clock::now() - begin;
+            std::cout << "mono_replay_ms " << std::chrono::duration<double, std::milli>(seconds).count() << '\n';
+            check(payload_reads.load() == rendered.size(), "replay did not validate every input");
+            check(rendered.front() != Output{}, "expected audible fixture");
+            std::ofstream witness(argv[3], std::ios::binary);
+            witness.write(reinterpret_cast<const char *>(rendered.data()), rendered.size() * sizeof(Output));
+            check(bool(witness), "could not record mono witness");
+            mono::reset();
+            return 0;
+        }
         if (argc == 3 && std::string_view(argv[1]) == "--replay") {
             audio_root = argv[2];
             mono::initialize();
