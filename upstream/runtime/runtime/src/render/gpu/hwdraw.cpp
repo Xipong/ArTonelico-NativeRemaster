@@ -3623,7 +3623,7 @@ bool scene_full_x_scissor(std::uint32_t word, std::uint32_t logical_w = SC.logic
 // as a physical raster edge leaves a line between successive copy strips.
 // Only change destination coverage: the feedback shader still reads the
 // original native sample (and the admitted translation/filter phase).
-void scene_feedback_target_edges(std::size_t begin, const std::uint32_t *r, bool full_surface) {
+bool scene_feedback_target_edges(std::size_t begin, const std::uint32_t *r, bool full_surface) {
     const auto edge = [](float at, unsigned pixels, unsigned logical) {
         return float(double(scene_projected_edge(at,pixels,logical))*logical/pixels);
     };
@@ -3636,10 +3636,12 @@ void scene_feedback_target_edges(std::size_t begin, const std::uint32_t *r, bool
     };
     const float x0=x_edge(f(r[4])), x1=x_edge(f(r[4])+f(r[6]));
     const float y0=y_edge(f(r[5])), y1=y_edge(f(r[5])+f(r[7]));
+    if (x0==x1 || y0==y1) return false;
     const float xy[6][2]={{x0,y0},{x1,y0},{x0,y1},{x1,y0},{x1,y1},{x0,y1}};
     for (unsigned i=0; i<6; ++i) {
         auto &v=LV.vertices[begin+i];v.x=xy[i][0];v.y=xy[i][1];
     }
+    return true;
 }
 
 // First PC sample whose center is on or after a logical scissor edge.
@@ -6010,16 +6012,26 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
                 LV.vertices[at].s-=du;LV.vertices[at].t-=dv;
             }
         }
-        if (LV.vertices.size()==vertex_begin) {
+        const auto discard_primitive=[&] {
+            // Only snapshots emitted for this primitive follow first_snapshot.
+            // A culled self-read must not materialize the preceding scene.
+            if (snapshot) LV.ops.resize(first_snapshot);
+            LV.vertices.resize(vertex_begin);
             LV.runs.pop_back();
             LV.setups.resize(std::size_t(si)*kHwSetup);
             LV.material_sources.resize(si);
+        };
+        if (LV.vertices.size()==vertex_begin) {
+            discard_primitive();
             continue;
         }
         if (SC.x_scale!=::at1::camera::classic_x_scale && !full_surface) {
             for (auto at=vertex_begin; at<LV.vertices.size(); ++at) LV.vertices[at].x=scene_project_x(LV.vertices[at].x);
         }
-        if ((feedback || bank_copy) && primitive_kind==1) scene_feedback_target_edges(vertex_begin,r,full_surface);
+        if ((feedback || bank_copy) && primitive_kind==1 && !scene_feedback_target_edges(vertex_begin,r,full_surface)) {
+            discard_primitive();
+            continue;
+        }
         if ((r[1]&255u)>=2) scene_discrete_target_edges(vertex_begin,SC.width,SC.height,SC.logical_w,SC.logical_h);
         if (l.native_compose && !backdrop_draw) {
             // These are the vertices the shader actually consumes: display
@@ -6078,10 +6090,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
                 }
             }
             if (empty && !dx) {
-                LV.vertices.resize(vertex_begin);
-                LV.runs.pop_back();
-                LV.setups.resize(std::size_t(si)*kHwSetup);
-                LV.material_sources.resize(si);
+                discard_primitive();
                 continue;
             }
             // Publication follows the preceding ordered draws and optional
