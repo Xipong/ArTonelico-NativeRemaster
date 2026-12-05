@@ -533,7 +533,7 @@ public:
                     std::shared_ptr<const SkeletonPublication> captured)
         :channel_(std::move(channel)),captured_(std::move(captured)) {}
     std::shared_ptr<const scene_source::WorldAnimation> lease_at(std::int64_t game_time_ns) const override {
-        const auto current=channel_->lease();
+        const auto current=visual_state::observe_channel(channel_);
         return current && current->time.epoch==captured_->time.epoch && current->covers(game_time_ns)
             ? current->pose : captured_->pose;
     }

@@ -1488,7 +1488,7 @@ At1VkDescriptorSet make_blit_group(At1VkTexture texture) {
 namespace visual {
 std::unique_ptr<VisualSceneOutput> output;
 host_presentation::VisualClock clock;
-ps2::visual_state::CameraSampler camera_sampler;
+ps2::visual_state::SceneSampler scene_sampler;
 std::optional<std::int64_t> fixed_scene_time;
 std::uint64_t request{}, layout{}, rendered{}, shown{}, reused_scene{};
 // A slot's serial identifies a completed scene recording. The window shader
@@ -1640,7 +1640,7 @@ void reset() {
     if (output) output->reset();
     fixed_scene_time.reset();
     clock.reset();
-    camera_sampler.reset();
+    scene_sampler.reset();
     request=0;
 }
 void publish() {
@@ -4263,8 +4263,8 @@ PictureAdmission present_visual(bool exact_time) {
     // game time for the complete image, including all skeleton joints.
     const auto sample=visual::clock.sample(PresentationClock::now(),!exact_time);
     const auto scene_time=visual::fixed_scene_time.value_or(sample.time_ns);
-    ps2::visual_state::CameraSampleScope camera_scope(
-        !exact_time && !visual::fixed_scene_time ? &visual::camera_sampler : nullptr);
+    ps2::visual_state::SceneSampleScope sample_scope(
+        !exact_time && !visual::fixed_scene_time ? &visual::scene_sampler : nullptr);
     const auto encode_begin=PresentationClock::now();
     const auto reused=slot && !exact_time && !g_present_capture.armed() && !tail_trace::range().first
         ? visual::output->reuse(visual::completed(),scene_time) : std::nullopt;

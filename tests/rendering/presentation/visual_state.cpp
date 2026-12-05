@@ -68,14 +68,14 @@ int main() {
     // Compaction between images must not restore the resource's birth pose.
     {
         visual_state::CameraOwner moving;
-        visual_state::CameraSampler sampler;
+        visual_state::SceneSampler sampler;
         auto draw=object(0);
         moving.publish(draw.source.camera);
         draw.visual=std::make_shared<const VisualWorldState>(VisualWorldState{
             {1,0},{},{},moving.current(),moving.updates()});
         moving.publish(camera(16'666'666,2));
         {
-            visual_state::CameraSampleScope scope(&sampler);
+            visual_state::SceneSampleScope scope(&sampler);
             close(visual_state::evaluate(draw,8'333'333).source.camera.eye[0],.5);
             auto edit=camera(16'666'666,3);
             edit.eye[0]=2;
@@ -89,11 +89,11 @@ int main() {
         for(unsigned tick=2;tick<10;++tick)
             moving.publish(camera(std::int64_t(tick)*16'666'666,tick+2));
         {
-            visual_state::CameraSampleScope scope(&sampler);
+            visual_state::SceneSampleScope scope(&sampler);
             close(visual_state::evaluate(draw,12'500'000).source.camera.eye[0],.75);
         }
         {
-            visual_state::CameraSampleScope scope(&sampler);
+            visual_state::SceneSampleScope scope(&sampler);
             close(visual_state::evaluate(draw,145'833'327).source.camera.eye[0],8.75);
         }
         sampler.reset();
@@ -103,7 +103,7 @@ int main() {
         draw.visual=std::make_shared<const VisualWorldState>(VisualWorldState{
             {2,0},{},{},moving.current(),moving.updates()});
         {
-            visual_state::CameraSampleScope scope(&sampler);
+            visual_state::SceneSampleScope scope(&sampler);
             close(visual_state::evaluate(draw,0).source.camera.eye[0],0);
         }
     }
@@ -213,6 +213,49 @@ int main() {
     close(visual_state::evaluate(b,8'333'333).model[3][0],1);
     updates->publish(far.visual);
     close(visual_state::evaluate(b,8'333'333).model[3][0],1); // different live epoch
+
+    // An EE edit between the reuse probe and a later actor part must not
+    // split an image. Independent source resolves and the next display do
+    // see the edit, even when the requested timestamp has not advanced.
+    {
+        auto local=std::make_shared<VisualWorldChannel>();
+        auto parent=std::make_shared<VisualWorldChannel>();
+        auto draw=object(0);
+        draw.visual_updates=local;
+        draw.placement_updates=parent;
+        const VisualTime time{1,0};
+        const auto publish=[&](float x) {
+            visual_state::ObjectOwner local_owner;
+            auto value=object(0);value.model[3][0]=x;
+            local->publish(std::make_shared<const VisualWorldState>(VisualWorldState{
+                time,local_owner.publish(value,time,false,1,visual_state::ObjectCurve::model),{},{}}));
+            visual_state::ActorOwner actor_owner;
+            WorldActorPose actor{{x+1,0,0,1},{identity[0],identity[1],identity[2]},0x80808080};
+            parent->publish(std::make_shared<const VisualWorldState>(VisualWorldState{
+                time,{},actor_owner.publish(actor,time),{}}));
+        };
+        const auto expect=[&](float x) {
+            const auto part=visual_state::evaluate(draw,time);
+            close(part.model[3][0],x);
+            close(part.source.anchor[0],x+1);
+        };
+        visual_state::SceneSampler sampler;
+        publish(2);
+        {
+            visual_state::SceneSampleScope output(&sampler);
+            expect(2);
+            publish(10);
+            {
+                visual_state::SceneSampleScope physical(nullptr,false);
+                expect(10);
+            }
+            expect(2);
+        }
+        {
+            visual_state::SceneSampleScope output(&sampler);
+            expect(10);
+        }
+    }
 
     // Repeated native serials are observations, including a long rest before
     // motion starts. They must advance the beginning of the next segment.

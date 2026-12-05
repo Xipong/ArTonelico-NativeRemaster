@@ -592,10 +592,20 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
         // previous pixels despite identical scene and material identity.
         source.model[3][0]=shift;source.tint=0x80008000u;
         publish(150,true);
-        need(!output.reuse({7,original.first},150),"same-time moving/recolored World must redraw");
         auto *next=output.prepare({7,original.first},group);
         need(next && next!=first,"new contents must not overwrite retention through the reused consumer");
-        const auto changed=paint(*next,150,false);
+        const auto changed=[&] {
+            visual_state::SceneSampleScope display;
+            need(!output.reuse({7,original.first},150),"same-time moving/recolored World must redraw");
+            // The producer edits this exact key after the reuse comparison.
+            // The pixels of this output must use the already observed green.
+            source.tint=0x80800000u;
+            publish(150,true);
+            return paint(*next,150,false);
+        }();
+        need(!output.reuse({7,changed.first},150),"the next output must see the new source color");
+        source.tint=0x80008000u;
+        publish(150,true);
         const auto moved_bounds=verify_bounds(*next,changed.second);
         need(moved_bounds[0]>first_bounds[0],"rigid bounds follow the sampled pose");
         const auto other_generation=visual::VisualTarget::retain(next->target->layout(),next->target->generation()+1,
