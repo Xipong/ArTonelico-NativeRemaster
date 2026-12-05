@@ -127,6 +127,7 @@ struct SwapchainGeneration {
     present: Vec<vk::Semaphore>,
     presented: Vec<AtomicBool>,
     content_tags: Vec<AtomicU64>,
+    last_presented_content: AtomicU64,
     // A timeline signal after waiting a reacquired, previously presented
     // image proves that this generation has finished at least one present.
     // That also releases its predecessor swapchains on the same surface.
@@ -374,7 +375,7 @@ impl SurfaceFrame {
                     .store(true, Ordering::Release);
             }
         }
-        match self.queue_present() {
+        match self.queue_present(0) {
             Ok(_) | Err(vk::Result::ERROR_OUT_OF_DATE_KHR | vk::Result::ERROR_SURFACE_LOST_KHR) => {
                 Ok(())
             }
@@ -472,7 +473,7 @@ impl SurfaceFrame {
         }
     }
 
-    unsafe fn queue_present(&self) -> Result<bool, vk::Result> {
+    unsafe fn queue_present(&self, content: u64) -> Result<bool, vk::Result> {
         let generation = &self.generation;
         let slot = &generation.slots[self.slot];
         let semaphores = [self.present_signal()];
@@ -488,13 +489,30 @@ impl SurfaceFrame {
             present = present.push(&mut present_fences);
         }
         let _queue = generation.device.state.lock();
+        // Incremental present compares consecutive presentations of the whole
+        // swapchain, regardless of which image was just reacquired. Zero means
+        // that the caller has no complete content proof (including discard).
+        let repeated = content != 0
+            && generation.device.adapter.incremental_present
+            && generation.last_presented_content.load(Ordering::Relaxed) == content;
+        let pixel = [vk::RectLayerKHR::default().extent(vk::Extent2D { width: 1, height: 1 })];
+        let regions = [vk::PresentRegionKHR::default().rectangles(&pixel)];
+        let mut damage = vk::PresentRegionsKHR::default().regions(&regions);
+        if repeated {
+            // An empty rectangle list means full-surface damage in Vulkan.
+            // A one-pixel superset describes an unchanged frame on every extent.
+            present = present.push(&mut damage);
+        }
         trace_vulkan(format_args!(
-            "begin vkQueuePresentKHR image={} slot={} submission={}",
-            self.image, self.slot, self.submitted()
+            "begin vkQueuePresentKHR image={} slot={} submission={} repeated={}",
+            self.image, self.slot, self.submitted(), repeated
         ));
         let result = generation
             .loader
             .queue_present(generation.device.queue, &present);
+        generation.last_presented_content.store(
+            if matches!(result, Ok(false)) { content } else { 0 }, Ordering::Relaxed,
+        );
         trace_vulkan(format_args!("end vkQueuePresentKHR result={result:?}"));
         if matches!(
             result,
@@ -632,6 +650,7 @@ impl SwapchainGeneration {
             present: Vec::new(),
             presented: Vec::new(),
             content_tags: Vec::new(),
+            last_presented_content: AtomicU64::new(0),
             reacquire_submission: AtomicU64::new(0),
             predecessors_complete: AtomicBool::new(false),
             presentation_retired: AtomicBool::new(false),
@@ -1536,7 +1555,7 @@ pub unsafe extern "C" fn at1VkSurfacePresent(surface: At1VkSurface) -> At1VkStat
         );
         return At1VkStatus_Error;
     }
-    let result = frame.queue_present();
+    let result = frame.queue_present(frame.next_content.load(Ordering::Acquire));
     match result {
         Ok(suboptimal) => {
             if let Some(tag) = generation.content_tags.get(frame.image as usize) {

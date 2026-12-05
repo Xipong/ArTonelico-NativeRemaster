@@ -119,6 +119,7 @@ pub(crate) struct Adapter {
     pub dynamic_color_state: bool,
     pub fast_pipeline_libraries: bool,
     pub swapchain_enabled: bool,
+    pub incremental_present: bool,
     pub swapchain_maintenance1: bool,
     pub swapchain_maintenance1_khr: bool,
     pub maintenance5: bool,
@@ -608,6 +609,7 @@ unsafe fn inspect_adapter(
             && library_properties.graphics_pipeline_library_fast_linking != 0
             && optional_feature_override("AT1_VK_PIPELINE_LIBRARIES") != Some(false),
         swapchain_enabled,
+        incremental_present: swapchain_enabled && has(ash::khr::incremental_present::NAME),
         swapchain_maintenance1: maintenance.swapchain_maintenance1 != 0,
         swapchain_maintenance1_khr: maintenance_khr,
         maintenance5: maintenance5.maintenance5 != 0,
@@ -718,6 +720,9 @@ unsafe fn open_device(
     }
     if adapter.swapchain_enabled {
         extensions.push(ash::khr::swapchain::NAME.as_ptr());
+    }
+    if adapter.incremental_present {
+        extensions.push(ash::khr::incremental_present::NAME.as_ptr());
     }
     if adapter.swapchain_maintenance1 {
         extensions.push(if adapter.swapchain_maintenance1_khr {
