@@ -153,7 +153,7 @@ GuestSkeleton guest_skeleton(unsigned actor) {
     }
     return {base,base+128,joints,results};
 }
-void skeletal_callbacks() {
+void skeletal_callbacks(bool held) {
     std::array<GuestSkeleton,skeleton_count> models;
     for(unsigned actor=0;actor<skeleton_count;++actor)models[actor]=guest_skeleton(actor);
     for(unsigned step=0;step<40;++step) {
@@ -161,21 +161,30 @@ void skeletal_callbacks() {
         cycles=(step+1)*(kEeClock/60);
         for(const auto &model:models) {
             const auto state=model.state+64*((step/10)%2);
-            if(sample_animation(state,step+1))throw std::runtime_error("Anime refused authored controls");
+            const auto frame=held ? step/5+1 : step+1;
+            if(sample_animation(state,frame))throw std::runtime_error("Anime refused authored controls");
             const auto &channels=joint_channels(model.joints);
-            constexpr unsigned edited=joint_count-1;
+            const auto edited=held ? std::array<unsigned,3>{5,13,joint_count-1}[step%3] : joint_count-1;
             const auto keyed=channels.rows[edited].local;
             auto override=keyed;
             override.euler[0]+=.0625f;
-            if(step%3)channels.replace(edited,override);
+            if(held || step%3)channels.replace(edited,override);
             update_hierarchy(model.hierarchy,0);
             if(step%6==1) {
                 channels.replace(edited,keyed); // same-time return to the clip
                 update_hierarchy(model.hierarchy,0);
             }
             if(step%8==5) {
-                if(sample_animation(state,step+1))throw std::runtime_error("Anime refused a repeated frame");
+                if(sample_animation(state,frame))throw std::runtime_error("Anime refused a repeated frame");
                 update_hierarchy(model.hierarchy,0); // reapply Anime after the edit
+            }
+            if(held) {
+                for(const auto &row:channels.rows) {
+                    hash_vector(row.local.translation);hash_vector(row.local.euler);hash_vector(row.local.scale);
+                }
+                for(const auto &row:clip_transforms(model.results)->rows) {
+                    hash_matrix(row.world);hash_matrix(row.normal);
+                }
             }
             const auto pose=clip_transforms(model.results)->animation;
             for(unsigned frame=1;frame<=4;++frame)for(unsigned binding=0;binding<4;++binding) {
@@ -240,7 +249,7 @@ int main(int argc,char **argv) {
     if(argc!=2)return 2;
     const std::string_view workload=argv[1];
     if(workload=="actors")field_actors();
-    else if(workload=="callbacks")skeletal_callbacks();
+    else if(workload=="callbacks" || workload=="held")skeletal_callbacks(workload=="held");
     else if(workload=="bezier" || workload=="mixed" || workload=="linear")skeletons(workload);
     else return 2;
     std::printf("hash %016llx\n",static_cast<unsigned long long>(digest));

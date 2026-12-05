@@ -14,7 +14,7 @@ def main():
     parser.add_argument('baseline', type=Path)
     parser.add_argument('candidate', type=Path)
     parser.add_argument('--pairs', type=int, default=6)
-    workloads = ('linear', 'mixed', 'bezier', 'actors', 'callbacks')
+    workloads = ('linear', 'mixed', 'bezier', 'actors', 'callbacks', 'held')
     parser.add_argument('--workload', choices=workloads, action='append')
     args = parser.parse_args()
     if args.pairs < 1:
