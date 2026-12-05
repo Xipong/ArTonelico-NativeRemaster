@@ -275,9 +275,6 @@ struct SceneSurfaceValue {
     std::vector<std::uint32_t> color,integer,depth;
 };
 void scene_restore_surface_values(std::vector<SceneSurfaceValue>);
-// Re-establish the published resources at a state/extent boundary, before
-// another writer or reader can address them. Never called by capture.
-void scene_restore_surfaces();
 void scene_reset(bool source_replaced = false);
 
 void scene_position(std::uint32_t commands);

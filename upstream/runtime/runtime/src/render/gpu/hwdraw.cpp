@@ -2475,6 +2475,7 @@ struct Gen {
     std::uint32_t logical_w = 0, logical_h = 0, scale = 0;
     bool widescreen = false;
     bool obsolete_extent = false;
+    bool chart_pending = false;
     float x_scale = ::at1::camera::classic_x_scale;
     SurfaceLayout surface_layout{};
     std::uint64_t source_snapshot_bytes = 0;
@@ -2544,9 +2545,10 @@ enum class SceneForkReason : std::uint8_t { target_rebind, world_color, world_mo
     raster_color, raster_auxiliary, raster_motion_depth, canvas, rgb24, authored, count };
 
 struct LOp {
-    enum Kind { Draw, World, WorldUv, Copy, SourceCopy, SceneSeal, SceneFork, SurfaceResize, SurfaceRestore, SceneCanvas, Authored, Absorbed, SurfaceRgb24, VisualResolve } kind = Draw;
+    enum Kind { Draw, World, WorldUv, Copy, SourceCopy, SceneSeal, SceneFork, LayoutCut, SurfaceResize, SurfaceRestore, SceneCanvas, Authored, Absorbed, SurfaceRgb24, VisualResolve } kind = Draw;
     std::uint32_t after = 0;
     Gen *g = nullptr, *src = nullptr;
+    Gen *resize_depth = nullptr; // authoritative source, null when the target already owns current Z
     SurfaceLayout surface_layout{};
     SceneForkReason fork_reason{};
     bool full_color_overwrite = false, full_rgb_overwrite = false;
@@ -2990,7 +2992,6 @@ struct DeferredScene {
 std::map<std::uint64_t,DeferredScene> native_targets;
 std::vector<SceneSurfaceBinding> source_surfaces;
 std::map<std::uint64_t,std::weak_ptr<const void>> surface_owners;
-std::unordered_map<std::uint64_t,Gen*> resizing_surfaces;
 // Borrow the retained owners in the original order. Callers may update a
 // bank, but do not insert or erase targets during the traversal.
 struct RetainedScenes {
@@ -4058,6 +4059,8 @@ bool scene_replacement_payload(const SceneReplacement &replacement) {
     return words==image.blocks.size();
 }
 
+Gen *demand_chart(Gen &bank);
+
 // A textured surface material names its current native owner directly.
 Gen *scene_native_source(const std::uint32_t *s, bool replacement,std::uint64_t resource=0) {
     if(!resource || replacement || !(s[0]&2u) || (s[14]!=0 && s[14]!=1 && s[14]!=2 && s[14]!=0x0au &&
@@ -4073,9 +4076,9 @@ Gen *scene_native_source(const std::uint32_t *s, bool replacement,std::uint64_t 
         return g && g->color && format &&
             g->color_resource==resource;
     };
-    if(SC.valid && matches(SC.color_format,SC.gen.get())) return SC.gen.get();
+    if(SC.valid && matches(SC.color_format,SC.gen.get())) return demand_chart(*SC.gen);
     for(const auto *bank:retained_scenes())
-        if(bank->owned() && matches(bank->color_format,bank->gen.get())) return bank->gen.get();
+        if(bank->owned() && matches(bank->color_format,bank->gen.get())) return demand_chart(*bank->gen);
     return nullptr;
 }
 
@@ -4774,40 +4777,26 @@ void scene_extent(std::uint32_t width, std::uint32_t height, std::uint32_t logic
     const SceneOutput next{width,height,logical_w,logical_h,widescreen,x_scale};
     SC.selection=nullptr;
     if(scene_output==next) return;
-    struct ResizeScope {~ResizeScope(){resizing_surfaces.clear();}} resize_scope;
-    if(SC.valid && SC.gen && SC.gen->color_resource)resizing_surfaces[SC.gen->color_resource]=SC.gen.get();
-    for(const auto *bank:retained_scenes())
-        if(bank->owned() && bank->gen && bank->gen->color_resource)
-            resizing_surfaces[bank->gen->color_resource]=bank->gen.get();
     scene_dialogue_cancel();
-    // The optional pools retain outstanding leases even across extent changes.
-    if (LV.replay_scratch.width!=width || LV.replay_scratch.height!=height) LV.replay_scratch={};
     authored_scene::invalidate_layout();
     scene_portrait_discard(PortraitDiscard::Unsealed);
     scene_party.discard_unfinished_picture(true);
-    if(SC.gen) LV.retired.push_back(std::move(SC.gen));
-    for(auto *bank:retained_scenes()) {
-        if(bank->gen) LV.retired.push_back(std::move(bank->gen));
-        bank->invalidate();
-    }
-    native_targets.clear();
-    for(const auto &surface:source_surfaces)
-        if(surface.color)native_targets.try_emplace(surface.color);
-    if (scene_output.width!=width || scene_output.height!=height) {
-        retire_idle_shadows({width,height});
-        release_idle_source_snapshots();
-        // Pending work still names these attachments until scene_submitted.
-        // A past drawable extent cannot warm the new bank, and a held
-        // picture or alias has its own Vulkan references for later readers.
-        for (auto &old:LV.retired) old->obsolete_extent=true;
-        for (auto &old:LV.recycled) old.reset();
-    }
+    // A layout cut ends the old composition in command order. The bank's
+    // pixels (or their deferred producer) still belong to the last writer.
+    const auto cut=[](Gen &g) {
+        g.chart_pending=true;
+        g.dialogue_paint={};g.portrait_paint={};
+        push_op(LOp::LayoutCut,&g);
+    };
+    if(SC.valid && SC.gen)cut(*SC.gen);
+    for(auto *bank:retained_scenes())if(bank->owned() && bank->gen)cut(*bank->gen);
+    if (LV.replay_scratch.width!=width || LV.replay_scratch.height!=height) LV.replay_scratch={};
     scene_output=next;
-    SC.width=width;SC.height=height;SC.logical_w=logical_w;SC.logical_h=logical_h;SC.widescreen=widescreen;
-    SC.x_scale=x_scale;
+    if(!SC.valid) {
+        SC.width=width;SC.height=height;SC.logical_w=logical_w;SC.logical_h=logical_h;
+        SC.widescreen=widescreen;SC.x_scale=x_scale;
+    }
     SC.last_wide_source=0;
-    scene_reset_work();
-    scene_restore_surfaces();
 }
 
 void scene_extent(std::uint32_t width, std::uint32_t height, std::uint32_t logical_w, std::uint32_t logical_h,
@@ -5052,6 +5041,7 @@ SceneCanvas scene_canvas(const at1::native_ui::CanvasTarget &target, const at1::
     auto *retained=!current && !party ? scene_retained_target(target.color_resource,0,false) : nullptr;
     auto *gen=current ? SC.gen.get() : retained ? retained->gen.get() : nullptr;
     if (!gen) return {};
+    gen=demand_chart(*gen);
     const auto logical_w=gen->logical_w,logical_h=gen->logical_h;
     const auto physical_w=std::uint32_t(gen->w),physical_h=std::uint32_t(gen->h);
     const bool wide=current ? SC.widescreen : gen->widescreen;
@@ -5313,6 +5303,82 @@ static std::pair<std::uint64_t,std::uint64_t> scene_surface_identity(const Scene
     return {b.color_resource,b.depth_resource};
 }
 
+namespace live {
+static SceneOutput target_chart(const SceneSurfaceBinding &binding,unsigned color_format) {
+    const auto &out=scene_output;
+    const bool display=binding.display_chart && binding.width==out.logical_w &&
+        color_format<=1 && binding.height<=out.logical_h;
+    if(display)return {out.width,out.height,binding.width,binding.height,out.widescreen,out.x_scale};
+    const auto density=out.logical_h ? double(out.height)/out.logical_h : double(LV.ctx.scale);
+    return {std::max(1u,std::uint32_t(std::ceil(binding.width*density))),
+            std::max(1u,std::uint32_t(std::ceil(binding.height*density))),
+            binding.width,binding.height,false,::at1::camera::classic_x_scale};
+}
+
+Gen *demand_chart(Gen &old) {
+    if(!old.chart_pending)return &old;
+    const auto binding=std::ranges::find(source_surfaces,old.color_resource,&SceneSurfaceBinding::color);
+    if(binding==source_surfaces.end())return &old;
+    const auto chart=target_chart(*binding,binding->color_format);
+    if(!chart.width || !chart.height)return &old; // no drawable; the old bank still owns its pixels
+    const bool current=SC.gen.get()==&old;
+    auto &slot=native_targets.at(old.color_resource);
+    auto &owner=current ? SC.gen : slot.gen;
+    auto &depth_valid=current ? SC.depth : slot.depth;
+    const auto matches=[&](const Gen &g) {
+        return g.w==int(chart.width) && g.h==int(chart.height) && g.scale==LV.ctx.scale &&
+            g.x_scale==chart.x_scale && g.widescreen==chart.widescreen;
+    };
+    if(matches(old) && depth_valid) {
+        old.chart_pending=false;
+        return &old;
+    }
+    // A different display bank may already have migrated or written this
+    // shared Z identity. A late color consumer cannot overwrite its result.
+    Gen *depth_source=depth_valid ? &old : nullptr;
+    const auto consider=[&](Gen *g,bool valid) {
+        if(valid && g && g!=&old && g->depth_owner->resource==binding->depth &&
+           g->logical_w==old.logical_w && g->logical_h==old.logical_h &&
+           (!depth_source || matches(*g)))depth_source=g;
+    };
+    if(SC.valid)consider(SC.gen.get(),SC.depth);
+    for(auto *bank:retained_scenes())if(bank->owned())consider(bank->gen.get(),bank->depth);
+    if(!depth_source)throw std::runtime_error("Native chart change has no current depth owner");
+    const bool share=matches(*depth_source);
+    auto next=make_gen(chart.width,chart.height,old.logical_w,old.logical_h,!share);
+    if(!next || !next->color)throw std::runtime_error("Cannot allocate native chart color");
+    if(share) {next->depth_owner=depth_source->depth_owner;next->depth=next->depth_owner->texture;}
+    if(!next->depth || !next->depth_owner->integer || !next->depth_owner->snapshot)
+        throw std::runtime_error("Cannot allocate native chart depth");
+    next->color_resource=old.color_resource;
+    next->depth_owner->resource=binding->depth;
+    next->widescreen=chart.widescreen;next->x_scale=chart.x_scale;
+    next->surface_layout={old.color_resource,binding->depth,binding->color_format,binding->depth_format,
+        old.logical_w,old.logical_h,chart.width,chart.height,LV.ctx.scale,scene_x_projection(chart.x_scale),true,!share};
+    LV.retired.reserve(LV.retired.size()+1);
+    auto &op=push_op(LOp::SurfaceResize,next.get());
+    op.src=&old;
+    op.resize_depth=share ? nullptr : depth_source;
+    old.obsolete_extent=true;
+    LV.retired.push_back(std::move(owner));
+    owner=std::move(next);
+    depth_valid=true;
+    // Only the new physical plane represents this chart from here on.
+    // An idle sibling keeps its color and picks up current Z on demand.
+    const auto mark_old=[&](Gen *g,bool &valid) {
+        if(valid && g && g->depth_owner->resource==binding->depth && g->depth_owner!=owner->depth_owner) {
+            valid=false;g->chart_pending=true;
+        }
+    };
+    if(SC.valid)mark_old(SC.gen.get(),SC.depth);
+    for(auto *bank:retained_scenes())if(bank->owned())mark_old(bank->gen.get(),bank->depth);
+    if(current) {
+        SC.width=chart.width;SC.height=chart.height;SC.widescreen=chart.widescreen;SC.x_scale=chart.x_scale;
+    }
+    return owner.get();
+}
+}
+
 static void scene_bind_target(const SceneBatch &b) {
     using namespace live;
     const auto refuse=[](const char *reason) { throw std::runtime_error(std::string("Native target: ")+reason); };
@@ -5320,10 +5386,11 @@ static void scene_bind_target(const SceneBatch &b) {
     const auto [color_resource,depth_resource]=scene_surface_identity(b);
     const auto binding=std::find_if(source_surfaces.begin(),source_surfaces.end(),
         [&](const auto &surface){return surface.color==color_resource;});
-    const bool display_chart=binding->display_chart && logical_w==scene_output.logical_w &&
-        b.color_format<=1 && logical_h<=scene_output.logical_h;
-    const bool wide=display_chart && scene_output.widescreen;
-    const float x_scale=display_chart ? scene_output.x_scale : ::at1::camera::classic_x_scale;
+    const auto chart=target_chart(*binding,b.color_format);
+    const auto wide=chart.widescreen;
+    const auto x_scale=chart.x_scale;
+    if(SC.valid && SC.gen && SC.gen->color_resource==color_resource)demand_chart(*SC.gen);
+    else if(auto &bank=native_targets.at(color_resource);bank.owned() && bank.gen)demand_chart(*bank.gen);
     bool same=SC.valid && SC.gen && SC.gen->color_resource==color_resource &&
         SC.gen->depth_owner->resource==depth_resource && SC.logical_w==logical_w && SC.logical_h>=logical_h &&
         SC.widescreen==wide && SC.x_scale==x_scale;
@@ -5344,9 +5411,7 @@ static void scene_bind_target(const SceneBatch &b) {
     if(!same) {
         const hitch_history::Scope rebind(b.trace_display_bank ? "display-bank-rebind" : nullptr,"window",
                                          b.input_source,color_resource,depth_resource,std::chrono::microseconds(250));
-        const auto density=scene_output.logical_h ? double(scene_output.height)/scene_output.logical_h : double(LV.ctx.scale);
-        const auto width=display_chart ? scene_output.width : std::max(1u,std::uint32_t(std::ceil(logical_w*density)));
-        const auto height=display_chart ? scene_output.height : std::max(1u,std::uint32_t(std::ceil(logical_h*density)));
+        const auto width=chart.width,height=chart.height;
         Gen *color_source=nullptr;
         const auto matching_color=[&](const Gen *g) {
             return g && g->color_resource==color_resource && scene_color_fork_compatible(g,logical_w,logical_h,wide,x_scale,width,height,color_resource);
@@ -5389,17 +5454,12 @@ static void scene_bind_target(const SceneBatch &b) {
             SC.width,SC.height,LV.ctx.scale,scene_x_projection(x_scale),true,true};
         // The resource owner initializes new planes. Existing color/depth
         // survive a target switch or presentation resize at this boundary.
-        const auto resize=resizing_surfaces.find(color_resource);
-        const auto *prior=resize==resizing_surfaces.end() ? nullptr : resize->second;
-        const bool resized=prior && prior->logical_w==logical_w && prior->logical_h==logical_h &&
-            prior->depth_owner && prior->depth_owner->resource==depth_resource;
-        if(resized)push_op(LOp::SurfaceResize,SC.gen.get()).src=resize->second;
-        else if(color_source) {
+        if(color_source) {
             auto &fork=push_op(LOp::SceneFork,SC.gen.get());
             fork.src=color_source;
             fork.fork_reason=SceneForkReason::target_rebind;
         }
-        if(!resized && (!color_source || !shared_depth)) {
+        if(!color_source || !shared_depth) {
             if(b.initialize_surfaces) {
                 auto &initialize=push_op(LOp::Draw,SC.gen.get());
                 initialize.clear_color=initialize.motion_reset_color=!color_source;
@@ -5422,21 +5482,6 @@ static void scene_bind_target(const SceneBatch &b) {
 }
 
 void scene_display_target(const SceneBatch &target) {scene_bind_target(target);}
-
-void scene_restore_surfaces() {
-    using namespace live;
-    for(const auto &surface:source_surfaces) {
-        // Publication can list a bank before its first authored clear. An
-        // output resize migrates existing pixels, never initializes a bank.
-        if(!resizing_surfaces.contains(surface.color))continue;
-        SceneBatch target{};
-        target.width=surface.width;target.height=surface.height;
-        target.color_format=surface.color_format;target.depth_format=surface.depth_format;
-        target.maxx=int(surface.width)-1;target.maxy=int(surface.height)-1;
-        target.color_resource=surface.color;target.depth_resource=surface.depth;
-        scene_bind_target(target);
-    }
-}
 
 namespace {
 // These Upload allocations are immutable after publication. Queue order cannot change a
@@ -7033,7 +7078,7 @@ ScenePicture scene_picture(const SceneDisplay &d, bool non_movie_source, bool au
             bank=candidate;break;
         }
     }
-    SC.selection=current ? SC.gen.get() : bank ? bank->gen.get() : nullptr;
+    SC.selection=current ? demand_chart(*SC.gen) : bank ? demand_chart(*bank->gen) : nullptr;
     SC.scanning_current=current;
     SC.selecting_waiting_bank=bank && bank->awaiting_source;
     SC.non_movie_source=non_movie_source;
@@ -7345,6 +7390,7 @@ void scene_surface_rgb24(std::uint64_t resource,unsigned width,unsigned height,
         (!image || image->format!=4 || image->width!=width || image->height!=height ||
          image->blocks.size()!=std::uint64_t(width)*height)))
         throw std::invalid_argument("Native RGB upload requires the complete owned surface");
+    generation=demand_chart(*generation);
     LV.ops.reserve(LV.ops.size()+2);
     generation=writable_scene(generation,SceneForkReason::rgb24);
     if(!generation)throw std::runtime_error("Cannot preserve native RGB surface lease");
@@ -7370,6 +7416,7 @@ SceneColorRead scene_read_color(std::uint64_t resource) {
     if(!resource)return {};
     auto *selected=surface_generation(resource);
     if(!selected || !selected->color)return {};
+    selected=demand_chart(*selected);
     // All reads of this generation before its next operation see the same
     // ordered image. Only the first needs to put a materialization on tape.
     const auto at=selected->visual_read_op;
@@ -7385,8 +7432,10 @@ SceneColorRead scene_read_color(std::uint64_t resource) {
 SceneSurfaceRead scene_read_surface(std::uint64_t resource) {
     auto *selected=surface_generation(resource);
     if(!selected || !selected->depth_owner || !selected->depth_owner->resource)return {};
+    auto color=scene_read_color(resource);
+    selected=surface_generation(resource);
     const auto &depth=selected->depth_owner;
-    return {scene_read_color(resource),depth->integer,depth->texture,depth,depth->resource,
+    return {std::move(color),depth->integer,depth->texture,depth,depth->resource,
         depth->exact_float_view,selected->widescreen};
 }
 
@@ -7485,6 +7534,7 @@ void scene_position(std::uint32_t commands) { live::LV.at = commands; }
 
 SceneAttachment scene_attachment() {
     using namespace live;
+    if(SC.valid && SC.gen && SC.gen->chart_pending)demand_chart(*SC.gen);
     if (!SC.on || !SC.valid || !SC.gen || !SC.depth || SC.selection ||
         !SC.gen->color || !SC.gen->depth || LV.prepared || LV.cursor) return {};
     if (!writable_scene(SC.gen.get(),SceneForkReason::authored)) return {};
@@ -12569,6 +12619,7 @@ static void resolve_uniform_clears(std::span<live::LOp> ops,std::uint32_t upto,
         case LOp::Copy:
         case LOp::SourceCopy:
         case LOp::VisualResolve:
+        case LOp::LayoutCut:
         case LOp::SceneSeal:
         case LOp::WorldUv:
         case LOp::Absorbed:
@@ -12676,7 +12727,7 @@ void scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
             frozen_sources.clear();
             source_frontier=op.after;
         }
-        if (op.kind!=LOp::World && op.kind!=LOp::Authored && op.kind!=LOp::WorldUv && op.kind!=LOp::Absorbed &&
+        if (op.kind!=LOp::World && op.kind!=LOp::Authored && op.kind!=LOp::WorldUv && op.kind!=LOp::LayoutCut && op.kind!=LOp::Absorbed &&
             op.kind!=LOp::VisualResolve) {
             close_world(); check_world();
         }
@@ -12730,6 +12781,11 @@ void scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
             op.kind==LOp::SurfaceResize || op.kind==LOp::SurfaceRestore))resolve(op.g);
         bool authored_depth=op.surface_layout.depth;
         switch (op.kind) {
+        case LOp::LayoutCut:
+            op.g->motion.reset();
+            op.g->published_scene.reset();
+            op.g->motion_clean_color={};
+            break;
         case LOp::VisualResolve: break;
         case LOp::Absorbed: break;
         case LOp::WorldUv:
@@ -13201,17 +13257,24 @@ void scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
         case LOp::SurfaceResize: {
             LV.encoded_work=true;
 
+            const auto chart=[](const Gen &g) {
+                return SurfaceResampler::Chart{std::uint32_t(g.w),std::uint32_t(g.h),g.x_scale};
+            };
+            const auto *source=op.resize_depth;
+            if(source && source!=op.src)resolve(op.resize_depth);
             surface_resampler.draw(LV.ctx.device,enc,
-                {op.src->color,op.src->depth_owner->integer,op.src->depth},
-                {std::uint32_t(op.src->w),std::uint32_t(op.src->h),op.src->x_scale},
-                {op.g->color,op.g->depth_owner->integer,op.g->depth},
-                {std::uint32_t(op.g->w),std::uint32_t(op.g->h),op.g->x_scale});
-            op.g->depth_owner->dirty_integer_={};
-            op.g->depth_owner->integer_pending_=op.src->depth_owner->integer_pending();
-            op.g->depth_owner->integer_derivable_=op.src->depth_owner->integer_derivable_;
-            op.g->depth_owner->exact_float_view=op.src->depth_owner->exact_float_view;
-            op.g->depth_owner->z16_range=op.src->depth_owner->z16_range;
-            op.g->depth_owner->z24_range=op.src->depth_owner->z24_range;
+                {op.src->color,source ? source->depth_owner->integer : nullptr,source ? source->depth : nullptr},
+                chart(*op.src),{op.g->color,source ? op.g->depth_owner->integer : nullptr,source ? op.g->depth : nullptr},
+                chart(*op.g),source ? chart(*source) : chart(*op.src));
+            if(source) {
+                auto &z=*op.g->depth_owner;
+                const auto &from=*source->depth_owner;
+                z.dirty_integer_={};
+                z.integer_pending_=from.integer_pending();
+                z.integer_derivable_=from.integer_derivable_;
+                z.exact_float_view=from.exact_float_view;
+                z.z16_range=from.z16_range;z.z24_range=from.z24_range;
+            }
             break;
         }
         case LOp::SurfaceRgb24: {
@@ -13990,7 +14053,7 @@ void scene_shutdown(bool descriptor_caches_alive) noexcept {
     LV.shadows.clear();
     for (auto &slot:LV.free_sources) slot.storage.reset();
     LV.last_shadow=nullptr;
-    native_targets.clear(); resizing_surfaces.clear();
+    native_targets.clear();
     source_surfaces.clear(); surface_owners.clear();
     SC.gen.reset(); SC.selection=nullptr; SC.on=SC.valid=false;
     for (auto *buffer:{&LV.vbuf,&LV.sbuf,&LV.dummy_buf}) release(*buffer,memlog::del_buffer);

@@ -24,8 +24,8 @@ namespace ps2::renderer::gpu::hw {
 class SurfaceResampler {
     At1VkDevice device_{};
     At1VkShaderModule rgb_module_{};
-    At1VkRenderPipeline pipeline_{};
-    At1VkDescriptorSetLayout layout_{};
+    At1VkRenderPipeline pipeline_{}, color_resize_{};
+    At1VkDescriptorSetLayout layout_{}, color_layout_{};
     At1VkRenderPipeline rgb_pipeline_{};
     At1VkDescriptorSetLayout rgb_layout_{};
     At1VkRenderPipeline capture_pipeline_{};
@@ -33,14 +33,14 @@ class SurfaceResampler {
     At1VkRenderPipeline restore_pipeline_{};
     At1VkDescriptorSetLayout restore_layout_{};
     std::uint64_t restore_buffer_limit_{};
-    NativeParameterArena<8,At1VkBufferUsage_Uniform> parameters_{"native surface resize"};
+    NativeParameterArena<12,At1VkBufferUsage_Uniform> parameters_{"native surface resize"};
     // The most recently used RGB binding owns its immutable source and full
     // projection header. Each encoded command retains its own descriptor.
     std::shared_ptr<const void> rgb_source_;
     std::array<std::uint32_t,8> rgb_header_{};
     At1VkDescriptorSet rgb_group_{};
     static constexpr char shader_[]=R"WGSL(
-struct Charts { source:vec4f, destination:vec4f, }
+struct Charts { source:vec4f, destination:vec4f, depth:vec4f, }
 @group(0) @binding(0) var source_color:texture_2d<f32>;
 @group(0) @binding(1) var source_integer:texture_2d<u32>;
 @group(0) @binding(2) var source_depth:texture_depth_2d;
@@ -50,13 +50,20 @@ struct Charts { source:vec4f, destination:vec4f, }
     return vec4f(positions[i],0.0,1.0);
 }
 struct Planes { @location(0) color:vec4f, @location(1) integer:u32, @builtin(frag_depth) depth:f32, }
-@fragment fn fragment(@builtin(position) position:vec4f)->Planes {
-    let destination=position.xy/chart.destination.xy;
+fn source_pixel(position:vec2f, plane:vec4f)->vec2i {
+    let destination=position/chart.destination.xy;
     let canonical=(destination.x-0.5*(1.0-chart.destination.z))/chart.destination.z;
-    let source=vec2f(chart.source.z*canonical+0.5*(1.0-chart.source.z),destination.y);
-    let pixel=clamp(vec2i(floor(source*chart.source.xy)),vec2i(0),vec2i(chart.source.xy)-vec2i(1));
-    return Planes(textureLoad(source_color,pixel,0),textureLoad(source_integer,pixel,0).x,
-                  textureLoad(source_depth,pixel,0));
+    let source=vec2f(plane.z*canonical+0.5*(1.0-plane.z),destination.y);
+    return clamp(vec2i(floor(source*plane.xy)),vec2i(0),vec2i(plane.xy)-vec2i(1));
+}
+@fragment fn color_only(@builtin(position) position:vec4f)->@location(0) vec4f {
+    return textureLoad(source_color,source_pixel(position.xy,chart.source),0);
+}
+@fragment fn fragment(@builtin(position) position:vec4f)->Planes {
+    let color_pixel=source_pixel(position.xy,chart.source);
+    let depth_pixel=source_pixel(position.xy,chart.depth);
+    return Planes(textureLoad(source_color,color_pixel,0),textureLoad(source_integer,depth_pixel,0).x,
+                  textureLoad(source_depth,depth_pixel,0));
 }
 )WGSL";
     static constexpr char restore_shader_[]=R"WGSL(
@@ -261,6 +268,11 @@ struct Image { size:vec4u, chart:vec4u, samples:array<u32>, }
         entries[2].type=At1VkDescriptor_SampledImage;
         entries[3].type=At1VkDescriptor_UniformBuffer;
         pipeline_=create_pipeline(descriptor,entries,layout_);
+        descriptor.depthStencil=nullptr;
+        fragment.entryPoint={"color_only",10};
+        fragment.targetCount=1;
+        const std::array color_entries{entries[0],entries[3]};
+        color_resize_=create_pipeline(descriptor,color_entries,color_layout_);
         at1VkShaderModuleRelease(module);
 
     }
@@ -310,6 +322,8 @@ public:
         if(rgb_group_)at1VkDescriptorSetRelease(std::exchange(rgb_group_,nullptr));
         rgb_source_.reset();
         if(rgb_module_)at1VkShaderModuleRelease(std::exchange(rgb_module_,nullptr));
+        if(color_layout_)at1VkDescriptorSetLayoutRelease(std::exchange(color_layout_,nullptr));
+        if(color_resize_)at1VkRenderPipelineRelease(std::exchange(color_resize_,nullptr));
         if(layout_)at1VkDescriptorSetLayoutRelease(layout_);
         if(pipeline_)at1VkRenderPipelineRelease(pipeline_);
         if(restore_layout_)at1VkDescriptorSetLayoutRelease(restore_layout_);
@@ -324,20 +338,27 @@ public:
         capture_layout_=nullptr;capture_pipeline_=nullptr;
     }
     void draw(At1VkDevice device,At1VkEncoder encoder,
-              Attachments source,Chart from,Attachments destination,Chart to) {
+              Attachments source,Chart from,Attachments destination,Chart to,std::optional<Chart> depth_chart={}) {
+        const auto depth_from=depth_chart.value_or(from);
         require_ready(device);
-        const std::array<std::uint32_t,8> values{
+        const std::array<std::uint32_t,12> values{
             std::bit_cast<std::uint32_t>(float(from.width)),std::bit_cast<std::uint32_t>(float(from.height)),
             std::bit_cast<std::uint32_t>(from.x_scale),0,
             std::bit_cast<std::uint32_t>(float(to.width)),std::bit_cast<std::uint32_t>(float(to.height)),
-            std::bit_cast<std::uint32_t>(to.x_scale),0};
+            std::bit_cast<std::uint32_t>(to.x_scale),0,
+            std::bit_cast<std::uint32_t>(float(depth_from.width)),std::bit_cast<std::uint32_t>(float(depth_from.height)),
+            std::bit_cast<std::uint32_t>(depth_from.x_scale),0};
         std::array<At1VkDescriptorSetEntry,4> entries;
         for(unsigned i=0;i<entries.size();++i) {entries[i]=AT1_VK_DESCRIPTOR_SET_ENTRY_INIT;entries[i].binding=i;}
         entries[0].textureView=source.color;entries[1].textureView=source.integer;entries[2].textureView=source.depth;
         parameters_.upload(device,values).bind(entries[3]);
         parameters_.flush();
         auto descriptor=AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;
-        descriptor.layout=layout_;descriptor.entryCount=entries.size();descriptor.entries=entries.data();
+        const bool depth_write=destination.depth!=nullptr;
+        const std::array color_entries{entries[0],entries[3]};
+        descriptor.layout=depth_write ? layout_ : color_layout_;
+        descriptor.entryCount=depth_write ? entries.size() : color_entries.size();
+        descriptor.entries=depth_write ? entries.data() : color_entries.data();
         const auto group=at1VkDeviceCreateDescriptorSet(device,&descriptor);
         if(!group)throw std::runtime_error("Cannot bind native surface resize");
         std::array<At1VkRenderPassColorAttachment,2> colors;
@@ -351,10 +372,14 @@ public:
         depth.depthClearValue=0;
         auto pass_descriptor=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;
         pass_descriptor.label={"native surface resize",21};
-        pass_descriptor.colorAttachmentCount=colors.size();pass_descriptor.colorAttachments=colors.data();
-        pass_descriptor.depthStencilAttachment=&depth;
+        pass_descriptor.colorAttachmentCount=depth_write ? 2 : 1;pass_descriptor.colorAttachments=colors.data();
+        pass_descriptor.depthStencilAttachment=depth_write ? &depth : nullptr;
         const auto pass=at1VkEncoderBeginRenderPass(encoder,&pass_descriptor);
-        at1VkRenderPassSetPipeline(pass,pipeline_);
+        if(!pass) {
+            at1VkDescriptorSetRelease(group);
+            throw std::runtime_error("Cannot begin native surface resize");
+        }
+        at1VkRenderPassSetPipeline(pass,depth_write ? pipeline_ : color_resize_);
         at1VkRenderPassSetDescriptorSet(pass,0,group,0,nullptr);
         draw_trace::direct_draw();
         at1VkRenderPassDraw(pass,3,1,0,0);
@@ -431,7 +456,7 @@ public:
                   float source_scale,At1VkTexture destination,Chart target,
                   std::optional<std::array<std::uint8_t,4>> clear={}) {
         require_ready(device);
-        const std::array<std::uint32_t,8> chart{
+        const std::array<std::uint32_t,12> chart{
             std::bit_cast<std::uint32_t>(float(target.width)),std::bit_cast<std::uint32_t>(float(target.height)),
             std::bit_cast<std::uint32_t>(source_scale),std::bit_cast<std::uint32_t>(target.x_scale)};
         std::array<At1VkDescriptorSetEntry,2> entries{AT1_VK_DESCRIPTOR_SET_ENTRY_INIT,AT1_VK_DESCRIPTOR_SET_ENTRY_INIT};
