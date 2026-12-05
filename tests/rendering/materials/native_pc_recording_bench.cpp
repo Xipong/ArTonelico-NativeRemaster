@@ -51,7 +51,160 @@ std::uint64_t thread_cpu_ns() {
     need(clock_gettime(CLOCK_THREAD_CPUTIME_ID,&stamp)==0,"recording thread CPU clock");
     return std::uint64_t(stamp.tv_sec)*1'000'000'000u+std::uint64_t(stamp.tv_nsec);
 }
+// CPU-only mode: recording-bench --sampling held|moving|live [objects [samples [warmup]]]
+// The shared camera is a real publication channel. Build this same benchmark
+// source against both revisions to compare their respective production samplers.
+template<class Scene,class=void>
+struct SamplingScratch {SceneWorldDraw pose;};
+template<class Scene>
+struct SamplingScratch<Scene,std::void_t<typename Scene::WorldPose>> {typename Scene::WorldPose pose;};
+
+struct SamplingResult {
+    const scene_source::WorldDraw &object;
+    const scene_source::Camera &camera;
+};
+template<class Scene>
+SamplingResult sample_for_benchmark(SamplingScratch<Scene> &scratch,const typename Scene::World &world,
+                                    std::int64_t time) {
+    if constexpr(requires{typename Scene::WorldPose;}) {
+        const auto &sample=Scene::sample_world(scratch.pose,world,*world.object,time);
+        return {sample.object,*scratch.pose.view};
+    } else {
+        Scene::sample_world(scratch.pose,world,*world.object,time);
+        return {scratch.pose.object,scratch.pose.object.source.camera};
+    }
+}
+
+template<class Node>
+void verify_sampling_viewport(Node node) {
+    auto polygon=std::make_shared<scene_source::WorldGeometry>();
+    polygon->count=4;polygon->topology=scene_source::WorldTopology::fan;
+    node.source.object.geometry=polygon;
+    node.mesh=std::make_shared<const WorldMesh>();
+    node.source.setup[2]=640;node.source.setup[10]=639u<<16;
+    Gen target;
+    target.w=640;target.h=448;target.logical_w=640;target.logical_h=448;target.x_scale=.75f;
+    node.state=world_uniform(node.source,target,*node.mesh);
+    const auto verify=[&](float extension) {
+        std::optional<WorldDrawParameters> value;
+        if constexpr(requires{sampled_world_uniform(value,node,node.source,target);})
+            value=sampled_world_uniform(value,node,node.source,target);
+        else value=world_uniform(node.source,target,*node.mesh);
+        need(value->rect==std::array{float(target.logical_w),float(target.logical_h),float(target.h),target.x_scale} &&
+             value->parameters[1]==float(target.w) && value->parameters[2]==extension,
+             "sampled pose follows physical and logical viewport, scale and panorama");
+    };
+    verify(0);
+    target.w+=32;verify(0);
+    target.h+=32;verify(0);
+    target.logical_h-=8;verify(0);
+    target.x_scale=.625f;verify(0);
+    target.logical_w-=64;verify(0);
+    target.w=640;target.h=448;target.logical_w=640;target.logical_h=448;target.x_scale=.75f;
+    node.source.object.panorama_edge=scene_source::PanoramaEdge::left;
+    node.state=world_uniform(node.source,target,*node.mesh);
+    target.widescreen=true;verify(float(scene_source::PanoramaEdge::left));
+}
+
+int sampling_benchmark(int argc,char **argv) {
+    const std::string_view mode=argc>2 ? argv[2] : "held";
+    const unsigned count=argc>3 ? std::stoul(argv[3]) : 1100;
+    const unsigned samples=argc>4 ? std::stoul(argv[4]) : 200;
+    const unsigned warmup=argc>5 ? std::stoul(argv[5]) : 50;
+    need((mode=="held" || mode=="moving" || mode=="live") && count && count<=8192 &&
+         samples && samples<=10000 && warmup<=1000,"--sampling held|moving|live [objects [samples [warmup]]]");
+    constexpr scene_source::VisualTime begin{1,0},end{1,8};
+    constexpr scene_source::Matrix identity{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};
+    scene_source::Camera left;
+    left.identity=left.generation=left.sample=1;left.time=begin;left.eye={0,0,0,1};
+    left.axes={identity[0],identity[1],identity[2]};left.bias_zoom={0,0,1,0};
+    left.projection=identity;left.view=scene_camera::view_from_pose(left.axes,left.eye,left.bias_zoom);
+    auto right=left;right.sample=2;right.time=end;right.eye[0]=8;
+    right.view=scene_camera::view_from_pose(right.axes,right.eye,right.bias_zoom);
+    need(scene_camera::compatible(left,right),"sampling benchmark needs continuous camera motion");
+    visual_state::CameraOwner owner;
+    owner.publish(left);
+    const auto camera=owner.publish(right);
+    auto geometry=std::make_shared<const scene_source::WorldGeometry>();
+    std::vector<OwnedScene::World> worlds;
+    worlds.reserve(count);
+    std::vector<std::shared_ptr<scene_source::VisualWorldChannel>> live_channels;
+    for(unsigned i=0;i<count;++i) {
+        auto node=std::make_shared<WorldInstance>();
+        auto &draw=node->source.object;
+        draw.geometry=geometry;draw.instance=i+1;draw.model[3][0]=float(i%21);draw.source.camera=left;
+        visual_state::ObjectOwner local;
+        local.publish(draw,begin);
+        auto successor=draw;
+        if(mode=="moving")successor.model[3][0]+=8;
+        const auto object=local.publish(successor,end);
+        draw.visual=std::make_shared<const scene_source::VisualWorldState>(scene_source::VisualWorldState{
+            end,object,{},camera,owner.updates()});
+        if(mode=="live") {
+            auto channel=std::make_shared<scene_source::VisualWorldChannel>();
+            channel->publish(draw.visual);draw.visual_updates=channel;live_channels.push_back(std::move(channel));
+        }
+        worlds.emplace_back(std::move(node));
+    }
+    SamplingScratch<OwnedScene> scratch;
+    const auto verify=[&](unsigned time) {
+        std::size_t borrowed{};
+        for(unsigned i=0;i<count;++i) {
+            const auto sample=sample_for_benchmark<OwnedScene>(scratch,worlds[i],time);
+            need(sample.object.model[3][0]==float(i%21+(mode=="moving" ? time : 0)) &&
+                 sample.camera.eye[0]==float(time) && sample.camera.view[3][0]==-float(time),
+                 "local translation and moving shared camera match the authored timeline");
+            borrowed+=&sample.object==&worlds[i].object->source.object;
+        }
+        return borrowed;
+    };
+    for(unsigned time=0;time<=8;++time)verify(time);
+    const auto borrowed=verify(4);
+    verify_sampling_viewport(*worlds.front().object);
+    double checksum{};
+    const auto record=[&](unsigned index,bool timed) {
+        const unsigned time=1+index%7;
+        const auto start_cpu=thread_cpu_ns();
+        const auto start=std::chrono::steady_clock::now();
+        for(const auto &world:worlds) {
+            const auto sample=sample_for_benchmark<OwnedScene>(scratch,world,time);
+            checksum+=sample.object.model[3][0]+sample.camera.eye[0];
+        }
+        const auto stop=std::chrono::steady_clock::now();
+        const auto stop_cpu=thread_cpu_ns();
+        if(timed)std::printf("WORLD_SAMPLE index=%u wall_us=%.3f cpu_us=%.3f\n",index,
+            std::chrono::duration<double,std::micro>(stop-start).count(),double(stop_cpu-start_cpu)/1000.);
+    };
+    for(unsigned i=0;i<warmup;++i)record(i,false);
+    for(unsigned i=0;i<samples;++i)record(i,true);
+
+    // A new camera value at the exact same game time invalidates the former
+    // camera while an immutable mesh-local source remains safe to borrow.
+    auto replacement=right;replacement.sample=3;replacement.eye[0]=11;
+    replacement.view=scene_camera::view_from_pose(replacement.axes,replacement.eye,replacement.bias_zoom);
+    owner.publish(replacement,true);
+    for(const auto &world:worlds) {
+        const auto sample=sample_for_benchmark<OwnedScene>(scratch,world,end.time_ns);
+        need(sample.camera==replacement,"same-time shared camera replacement must be sampled");
+    }
+    for(std::size_t i=0;i<live_channels.size();++i) {
+        auto changed=worlds[i].object->source.object;
+        changed.model[3][0]+=16;
+        visual_state::ObjectOwner local;
+        const auto updated=std::make_shared<const scene_source::VisualWorldState>(scene_source::VisualWorldState{
+            end,local.publish(changed,end,true),{},camera,owner.updates()});
+        live_channels[i]->publish(updated);
+        const auto sample=sample_for_benchmark<OwnedScene>(scratch,worlds[i],end.time_ns);
+        need(sample.object.model==changed.model && sample.camera==replacement,"same-time live local replacement");
+    }
+    std::printf("WORLD_SAMPLE_ACCEPT mode=%.*s objects=%u samples=%u warmup=%u borrowed=%zu copied=%zu"
+                " scene_world_bytes=%zu checksum=%.0f\n",int(mode.size()),mode.data(),count,samples,warmup,
+                borrowed,count-borrowed,sizeof(SceneWorldDraw),checksum);
+    return 0;
+}
+
 int recording_benchmark(int argc,char **argv) {
+    if(argc>1 && std::string_view(argv[1])=="--sampling")return sampling_benchmark(argc,argv);
     const unsigned samples=argc>1 ? unsigned(std::stoul(argv[1])) : 50;
     const unsigned warmup=argc>2 ? unsigned(std::stoul(argv[2])) : 16;
     const unsigned instances=argc>3 ? unsigned(std::stoul(argv[3])) : 1100;
