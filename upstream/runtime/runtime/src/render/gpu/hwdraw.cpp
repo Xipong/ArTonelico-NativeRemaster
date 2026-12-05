@@ -2248,6 +2248,13 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
         RecordingBounds &operator=(const RecordingBounds &) noexcept {value.reset();return *this;}
     };
     mutable RecordingBounds recorded_bounds;
+    struct RoomPaint {
+        std::weak_ptr<const Seed> background;
+        scene_snapshot_batch::Rect suffix;
+        std::uint64_t depth_revision{};
+        bool submitted{};
+    };
+    mutable RoomPaint room_paint;
     std::optional<std::array<std::uint32_t,4>> black_content_bounds(
             const ::at1::vulkan_scene::VisualTarget &target) const noexcept override {
         if(recorded_color==target.color() && recorded_generation==target.generation() &&
@@ -9803,7 +9810,8 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         const SceneWorldDraw &sample,const scene_source::Camera &sample_camera,Gen &target,At1VkTexture color,
         At1VkTexture depth_view,bool exact_attachment_compare,const WorldModelUniform &sampled_program,
         VisualWorldUploads &uploads,At1VkTexture depth_snapshot=nullptr,
-        std::optional<scene_snapshot_batch::Rect> *content_bounds=nullptr,bool room_visible=false) {
+        std::optional<scene_snapshot_batch::Rect> *content_bounds=nullptr,bool room_visible=false,
+        scene_snapshot_batch::Rect *suffix=nullptr) {
     resolve_world_texture(node);
     if (!depth_snapshot) depth_snapshot=target.depth_owner->snapshot;
     if (draw_trace::current) [[unlikely]] {
@@ -9813,6 +9821,14 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
     std::optional<WorldDrawParameters> evaluated;
     const auto &state=sampled_world_uniform(evaluated,node,sample,target);
     if(content_bounds && *content_bounds)include_world_writes(*content_bounds,node,sample,sample_camera,state);
+    if (suffix) {
+        const auto &s=node.scissor;
+        scene_snapshot_batch::Rect bounds{s[0],s[1],s[2],s[3]};
+        if (!sample.object.program && sample.object.space!=scene_source::WorldSpace::particle &&
+            node.mesh->unit_w && !state.floor_info[0] && !state.parameters[2] && state.xy_kind[3]<2.f)
+            bounds=world_sample_bounds(node,state,sample_camera);
+        if (bounds.area()) *suffix=scene_snapshot_batch::unite(*suffix,bounds);
+    }
     const bool held=&state==&node.state;
 #ifdef _WIN32
     const auto observe_player=[&](bool writes_rgb) {
@@ -10746,13 +10762,25 @@ static bool replay_held_canvas(At1VkEncoder encoder,At1VkTexture color,
 }
 
 bool record_motion_seed(At1VkEncoder encoder,const OwnedScene::Seed &seed,
-        const ::at1::vulkan_scene::VisualTarget &output,SceneDepth &scratch,scene_snapshot_batch::Rect area={}) {
-    if(!area.area())area={0,0,output.layout().width,output.layout().height};
+        const ::at1::vulkan_scene::VisualTarget &output,SceneDepth &scratch,scene_snapshot_batch::Rect area={},
+        std::optional<scene_snapshot_batch::Rect> previous_suffix={},bool retain_exact=false) {
+    if(previous_suffix)area=*previous_suffix;
+    else if(!area.area())area={0,0,output.layout().width,output.layout().height};
     const At1VkExtent3D extent{area.w,area.h,1};
     const At1VkOrigin3D destination{area.x,area.y,0};
-    copy_seed_plane(encoder,seed.color,output.color(),extent,At1VkTextureAspect_All,{},destination);
-    if(seed.exact) copy_seed_plane(encoder,seed.exact,scratch.integer,extent,At1VkTextureAspect_All,{},destination);
-    if(seed.depth) copy_seed_plane(encoder,seed.depth,output.depth(),extent,At1VkTextureAspect_DepthOnly,{},destination);
+    if (area.area()) {
+        // Screen patch seeds store their rectangle at the origin. A World
+        // background instead owns full-size planes in target coordinates.
+        const auto source=previous_suffix ? destination : At1VkOrigin3D{};
+        copy_seed_plane(encoder,seed.color,output.color(),extent,At1VkTextureAspect_All,source,destination);
+        if(seed.exact && (!previous_suffix || retain_exact))
+            copy_seed_plane(encoder,seed.exact,scratch.integer,extent,At1VkTextureAspect_All,source,destination);
+        if(seed.depth) copy_seed_plane(encoder,seed.depth,output.depth(),extent,At1VkTextureAspect_DepthOnly,source,destination);
+    }
+    // R32 is shared by display slots; a saturated/noncanonical history can
+    // also require a full export after a bounded native depth writer.
+    if (seed.exact && previous_suffix && !retain_exact)
+        copy_seed_plane(encoder,seed.exact,scratch.integer,{output.layout().width,output.layout().height,1});
     scratch.exact_float_view=seed.exact_float_view;
     scratch.z16_range=seed.z16_range;
     scratch.z24_range=seed.z24_range;
@@ -10998,6 +11026,7 @@ std::uint64_t world_visual_key(const WorldInstance &node,const scene_source::Wor
 void OwnedScene::recording_submitted(const ::at1::vulkan_scene::VisualTarget &target) const {
     if(recorded_color==target.color() && recorded_generation==target.generation()) {
         LV.replay_scratch.prefixes.submit(*this);
+        room_paint.submitted=true;
         if(model_capture)model_capture->store(true,std::memory_order_release);
     }
 }
@@ -11032,6 +11061,9 @@ scene_snapshot_batch::Rect OwnedScene::sprite_damage(const OwnedScene &prior) co
 bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         const ::at1::vulkan_scene::VisualTarget &output,Gen *physical,std::optional<std::size_t> applied,
         const OwnedScene *prior) const try {
+    const auto prior_room=prior && prior->reusable_recording(output) ? prior->room_paint : RoomPaint{};
+    room_paint={};
+    const auto old_depth_revision=LV.replay_depth_revision;
     recorded_bounds.value.reset();
     model_capture.reset();
     LV.replay_scratch.prefixes.pending.reset();
@@ -11175,6 +11207,24 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         // Restored pixels extend beyond the bounds of remaining writers.
         content_bounds.reset();
     }
+    // Once this background has been painted into a completed visual slot,
+    // only its suffix can have disturbed it. Reconstruct those samples
+    // before the current suffix executes, including framebuffer consumers.
+    std::optional<Box> previous_suffix,suffix;
+    if (!physical && world_prefix.key) {
+        if (world_prefix.restore && prior_room.submitted &&
+            prior_room.background.lock()==world_prefix.restore)
+            previous_suffix=prior_room.suffix;
+        suffix=Box{};
+        auto n=world_prefix.key->screen.size();
+        for (const auto &action:actions.subspan(world_prefix.key->end())) {
+            if (std::holds_alternative<Authored>(action)) { suffix.reset();break; }
+            if (std::holds_alternative<Draw>(action)) {
+                const auto &box=geometry->bounds[n++];
+                if (box.area()) *suffix=scene_snapshot_batch::unite(*suffix,box);
+            }
+        }
+    }
     unsigned binding_creates=0,field_groups=0,field_members=0,gather_passes=0,snapshot_groups=0,joined=0;
     unsigned authored_depth_deferred=0;
     const auto vb=geometry->vertices ? geometry->vertices.get() : LV.dummy_buf;
@@ -11284,7 +11334,10 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             else start_vertices(rp);
             replay_depth.native_clear();
         }
-        if(initial && !record_motion_seed(encoder,*initial,output,replay_depth,patch))return false;
+        if (initial) {
+            const bool retain_exact=prior_room.depth_revision==old_depth_revision && initial->exact_float_view && initial->z24_range;
+            if (!record_motion_seed(encoder,*initial,output,replay_depth,patch,previous_suffix,retain_exact))return false;
+        }
     }
     // The replay scratch is reused with a different exclusive float plane
     // on each recording. Its range and integer-equivalence certificates
@@ -11467,6 +11520,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             ++binding_creates;
             content.add(action.index());content.add(canvas->owner.producer);content.add(canvas->owner.object);content.add(canvas->owner.part);
             content.add(event->ink->content_key);content.add(event->bounds);
+            if (suffix && event->bounds.area()) *suffix=scene_snapshot_batch::unite(*suffix,event->bounds);
             const Canvas selected{event->ink,event->bounds,canvas->owner,{}};
             if (!replay_held_canvas(encoder,output.color(),selected)) return false;
             continue;
@@ -11516,7 +11570,11 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
                 continue;
             }
             const auto &node=world->resource_at(game_time_ns);
-            const auto &sample=sample_world(pose,*world,node,game_time_ns);
+            const auto index=world_prefix.key ? i-world_prefix.key->screen.size() : 0;
+            const auto *saved=world_prefix.key && i<world_prefix.key->end() && index<world_prefix.samples.size()
+                ? &world_prefix.samples[index] : nullptr;
+            if (saved) pose.view=&saved->camera;
+            const auto &sample=saved ? saved->draw() : sample_world(pose,*world,node,game_time_ns);
             std::optional<WorldModelUniform> computed_program;
             const bool source_program=sample.object.program && !sample.object.program->uv && &sample==&node.source;
             if(sample.object.program && !source_program)computed_program=world_model_uniform(sample.object);
@@ -11544,7 +11602,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             if (!acquire_scratch()) return false;
             if (!record_world_instance(encoder,world_pass,*geometry->bindings,node,sample,*pose.view,target,
                     output.color(),actual.depth,attachment_compare,program,uploads,depth_snapshot,&content_bounds,
-                    membership==RoomMember::visible)) return false;
+                    membership==RoomMember::visible,suffix && i>=world_prefix.key->end() ? &*suffix : nullptr)) return false;
             continue;
         }
         const auto &draw=std::get<Draw>(action);
@@ -11664,7 +11722,16 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
     if (draw_frame) draw_frame->sealed=true;
     last_time_ns=game_time_ns;last_camera=camera.result();
     last_content_key=content_known ? content.key() : 0;
+    if (suffix && suffix->area()<pixels/2 && (world_prefix.restore || model_capture)) {
+        room_paint.background=world_cache.planes;
+        room_paint.depth_revision=LV.replay_depth_revision;
+        room_paint.suffix=*suffix;
+    }
     recorded_damage=damage;
+    if (previous_suffix && suffix) {
+        const auto changed=suffix->area() ? scene_snapshot_batch::unite(*previous_suffix,*suffix) : *previous_suffix;
+        if (changed.area()<pixels/2) recorded_damage=changed;
+    }
     zero_depth_revision=!physical && !seed && geometry->local_sprites ? LV.replay_depth_revision : 0;
     recorded_reusable=can_reuse;
     if (can_reuse) recorded_seed=seed;
