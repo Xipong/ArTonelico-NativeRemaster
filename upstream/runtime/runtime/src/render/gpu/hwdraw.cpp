@@ -773,6 +773,7 @@ struct RasterProgramKey {
     std::array<std::uint32_t,2> masks{};
     At1VkTextureFormat depth{};
     std::uint32_t colors{},streams{};
+    bool field_vertex{};
     bool operator==(const RasterProgramKey &) const = default;
 };
 // Vulkan consumes descriptors synchronously. A startup request owns every
@@ -821,7 +822,8 @@ At1VkRenderPipeline raster_material(At1VkRenderPipelineDescriptor &desc,
         .fragment=desc.fragment->module,.vertex_entry=desc.vertex.entryPoint.data,
         .fragment_entry=desc.fragment->entryPoint.data,
         .depth=desc.depthStencil ? desc.depthStencil->format : At1VkTextureFormat_Undefined,
-        .colors=std::uint32_t(desc.fragment->targetCount),.streams=std::uint32_t(desc.vertex.bufferCount)};
+        .colors=std::uint32_t(desc.fragment->targetCount),.streams=std::uint32_t(desc.vertex.bufferCount),
+        .field_vertex=desc.vertex.constantCount!=0};
     for(unsigned i=0;i<key.colors;++i) {
         key.formats[i]=desc.fragment->targets[i].format;
         key.masks[i]=g_native_color_state ? 0u : desc.fragment->targets[i].writeMask;
@@ -1135,6 +1137,13 @@ At1VkRenderPipeline pc_pipeline_for(const pc_material::Material &material,
     desc.label=sv(indirect ? "native indirect world material" : "native world material");
     desc.layout=covered_field ? g_gpu.covered_field_pl : indirect ? g_gpu.world_indirect_pl : g_gpu.world_pl;
     desc.vertex.module=g_gpu.render_module;
+    // The material already owns its geometry path. Field vertices never
+    // execute model programs or particle projection, including indirect draws.
+    static const At1VkConstantEntry field_vertex{sv("FIELD_VERTEX"),1.0};
+    if (path==WorldPath::field) {
+        desc.vertex.constantCount=1;
+        desc.vertex.constants=&field_vertex;
+    }
     // Depth-independent programs keep their original vertex path. Every
     // depth-dependent material in this route shares one conservative program;
     // no per-object eligibility bit participates in the raster bucket key.
@@ -4257,17 +4266,18 @@ static void prepare_scene_pipelines() {
 }
 static void prepare_native_scene_pipelines() {
     if(!g_native_color_state)return;
+    for(const auto path:{WorldPath::field,WorldPath::model})
     for(const bool indirect:{false,true}) {
         if(indirect && !g_gpu.world_indirect)continue;
         pc_material::Material material;
         pc_material::CoveragePass pass;pass.color_mask=15;
         // A depth-independent pass needs neither a depth test nor an export.
         // Depth-dependent passes share the ordinary exact fragment-depth path.
-        pc_pipeline_for(material,pass,WorldPath::field,false,PipelineUse::Collect,indirect);
+        pc_pipeline_for(material,pass,path,false,PipelineUse::Collect,indirect);
         pass.depth_write=true;
-        pc_pipeline_for(material,pass,WorldPath::field,false,PipelineUse::Collect,indirect);
-        if (!indirect && g_gpu.covered_field_module)
-            pc_pipeline_for(material,pass,WorldPath::field,false,PipelineUse::Collect,false,true);
+        pc_pipeline_for(material,pass,path,false,PipelineUse::Collect,indirect);
+        if (path==WorldPath::field && !indirect && g_gpu.covered_field_module)
+            pc_pipeline_for(material,pass,path,false,PipelineUse::Collect,false,true);
     }
 }
 
