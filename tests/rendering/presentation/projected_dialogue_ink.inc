@@ -74,10 +74,19 @@ void projected_dialogue_ink() {
     };
     auto original=frame();
     check(original,0x80804020u);
-    const auto begin=std::chrono::steady_clock::now();
+    const auto measure=[&](unsigned count,auto step) {
+        const auto cpu_start=std::clock();
+        const auto begin=std::chrono::steady_clock::now();
+        world_compute_dispatches=0;
+        measure_world=true;
+        for(unsigned i=0;i<count;++i) step(i);
+        measure_world=false;
+        const auto wall=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-begin).count();
+        const auto cpu=1000.*(std::clock()-cpu_start)/CLOCKS_PER_SEC;
+        return std::tuple{wall,cpu,world_compute_dispatches};
+    };
     constexpr unsigned repeats=32;
-    for(unsigned i=0;i<repeats;++i)frame();
-    const auto ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-begin).count();
+    const auto [ms,cpu,dispatches]=measure(repeats,[&](unsigned){frame();});
     check(frame(),0x80804020u);
     canvas.x+=7;
     check(frame(),0x80804020u);
@@ -97,15 +106,12 @@ void projected_dialogue_ink() {
     check(original,0x80804020u);
     // Each replacement owns new outlines and changes the displayed color.
     constexpr unsigned changes=16;
-    const auto transition_begin=std::chrono::steady_clock::now();
-    for (unsigned i=0;i<changes;++i) {
+    const auto [transitions,change_cpu,change_dispatches]=measure(changes,[&](unsigned i) {
         auto next=std::make_shared<ui::InkGeometry>(*geometry);
         for (auto &g:next->glyphs) g.rgba+=i;
         canvas.ink=std::move(next);
         frame();
-    }
-    const auto transitions=std::chrono::duration<double,std::milli>(
-        std::chrono::steady_clock::now()-transition_begin).count();
+    });
     check(frame(),0x80804020u+changes-1);
     // Exercise empty, single and overlapping bins with fractional ink edges.
     // Reduce the independent 4x CPU oracle to the output pixel lattice.
@@ -142,4 +148,6 @@ void projected_dialogue_ink() {
     }
     std::printf("PROJECTED_INK held_frames=%u completed_ms=%.6f changed_frames=%u completed_ms=%.6f\n",
                 repeats,ms,changes,transitions);
+    std::printf("PROJECTED_WORK held_cpu_ms=%.6f held_dispatches=%u changed_cpu_ms=%.6f changed_dispatches=%u\n",
+                cpu,dispatches,change_cpu,change_dispatches);
 }
