@@ -1516,22 +1516,15 @@ WindowReceipts encode_picture(At1VkEncoder enc,At1VkTexture present_texture,cons
     const auto rect=picture_viewport(words);
     const auto window=plan_window_ui(picture.window,rect);
     const auto tag=(&picture==&g_picture) ? visual::blit_tag(slot,words,window) : 0;
-    const bool preserved=tag && at1VkTextureSetPresentationContent(present_texture,tag)==tag;
-    At1VkRenderPassColorAttachment color = AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT;
-    color.view = present_texture;
-    color.loadOp = preserved ? At1VkLoadOp_Load : At1VkLoadOp_Clear;
-    color.storeOp = At1VkStoreOp_Store;
-    color.clearValue = At1VkColor{0.0, 0.0, 0.0, 1.0};
-    At1VkRenderPassDescriptor rd = AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;
-    rd.colorAttachmentCount = 1;
-    rd.colorAttachments = &color;
-    // A reacquired matching image still consumes the ordinary acquire,
-    // submission and present semaphores. No pixel needs another shader call.
-    if(preserved)rd.renderArea[2]=rd.renderArea[3]=1;
-    At1VkRenderPass rp = at1VkEncoderBeginRenderPass(enc, &rd);
-    // present() sealed these dimensions with this picture's blit parameters.
-    // Never re-read a mutable display preference when encoding its viewport.
+    const bool preserved=tag && at1VkEncoderReusePresentation(enc,present_texture,tag);
+    At1VkRenderPass rp=nullptr;
     if(!preserved) {
+        auto color=AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT;
+        color.view=present_texture;color.loadOp=At1VkLoadOp_Clear;color.storeOp=At1VkStoreOp_Store;
+        color.clearValue={0.0,0.0,0.0,1.0};
+        auto rd=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;
+        rd.colorAttachmentCount=1;rd.colorAttachments=&color;
+        rp=at1VkEncoderBeginRenderPass(enc,&rd);
         at1VkRenderPassSetViewport(rp, static_cast<float>(rect.x), static_cast<float>(rect.y),
                                         static_cast<float>(rect.width), static_cast<float>(rect.height), 0.0f, 1.0f);
         auto pipeline=g_blit;
@@ -1571,7 +1564,7 @@ WindowReceipts encode_picture(At1VkEncoder enc,At1VkTexture present_texture,cons
         at1VkRenderPassSetDescriptorSet(rp, 0, g_overlay.group, 0, nullptr);
         at1VkRenderPassDraw(rp, 3, 1, 0, 0);
     }
-    at1VkRenderPassEnd(rp);
+    if(rp)at1VkRenderPassEnd(rp);
     content_key=content_key && window_content && (!overlay_drawn || g_overlay.content_key) ? content.key() : 0;
     if (&picture==&g_picture && g_present_capture.armed())
         g_present_capture.encode(g_device,enc,present_texture,picture.capture_frame,words,g_video_limits.maxBufferSize);
