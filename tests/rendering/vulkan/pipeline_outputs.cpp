@@ -230,7 +230,7 @@ override alpha:f32=0.0;
     const Pixel red{255,0,0,255};for(auto pixel:readback(encoder,target))assert(pixel==red);
     std::puts("PASS independent vertex/fragment override values by name and numeric ID");
 }
-void stage_reuse_output() {
+void stage_reuse_output(bool native_raster) {
     auto sd = AT1_VK_SHADER_MODULE_DESCRIPTOR_INIT;
     sd.code = text(R"(
 override tone:f32=0.0;
@@ -249,15 +249,26 @@ struct Out { @builtin(position) position:vec4f, @location(0) @interpolate(flat) 
     const auto group = at1VkDeviceCreateDescriptorSetLayout(device, &group_desc);assert(group);
     auto layout_desc = AT1_VK_PIPELINE_LAYOUT_DESCRIPTOR_INIT;
     layout_desc.descriptorSetLayoutCount = 1;layout_desc.descriptorSetLayouts = &group;
+    if (native_raster) layout_desc.pushConstantBytes = AT1_VK_RASTER_PARAMETER_WORDS * sizeof(std::uint32_t);
     const auto layout = at1VkDeviceCreatePipelineLayout(device, &layout_desc);assert(layout);
-    struct Variant { double vertex, fragment; const char *entry; bool reversed, defaults; Pixel expected; };
-    const std::array<Variant, 6> variants{{
+    struct Variant {
+        double vertex, fragment;
+        const char *entry;
+        bool reversed, defaults;
+        Pixel expected;
+        At1VkCullMode cull = At1VkCullMode_None;
+        At1VkFrontFace front = At1VkFrontFace_CCW;
+    };
+    const std::array<Variant, 9> variants{{
         {1,0,"fs",false,false,{255,0,0,255}},
         {0,1,"fs",false,false,{0,255,0,255}},
         {1,0,"fs",true,false,{255,0,0,255}},
         {0,1,"fs",true,false,{0,255,0,255}},
         {0,0,"fs",false,true,{0,0,0,255}},
         {1,0,"blue",true,false,{0,0,255,255}},
+        {1,0,"fs",false,false,{255,255,255,255},At1VkCullMode_Front},
+        {1,0,"fs",false,false,{255,0,0,255},At1VkCullMode_Back},
+        {1,0,"fs",false,false,{255,0,0,255},At1VkCullMode_Front,At1VkFrontFace_CW},
     }};
     std::array<At1VkRenderPipeline, variants.size()> pipelines{};
     for (unsigned i = 0; i < variants.size(); ++i) {
@@ -269,6 +280,9 @@ struct Out { @builtin(position) position:vec4f, @location(0) @interpolate(flat) 
         auto desc = AT1_VK_RENDER_PIPELINE_DESCRIPTOR_INIT;
         desc.vertex.module = module;desc.vertex.entryPoint = text("vs");desc.fragment = &fragment;
         desc.layout = layout;
+        desc.nativeRaster = native_raster;
+        desc.primitive.cullMode = variant.cull;
+        desc.primitive.frontFace = variant.front;
         const At1VkConstantEntry vertex_constant{text("tone"), variant.vertex};
         std::array<At1VkConstantEntry, 2> constants{{{text("tone"), variant.fragment}, {text("alpha"), 1.0}}};
         if (variant.reversed) std::swap(constants[0], constants[1]);
@@ -294,7 +308,8 @@ struct Out { @builtin(position) position:vec4f, @location(0) @interpolate(flat) 
         at1VkRenderPipelineRelease(pipelines[i]);at1VkTextureRelease(view);
         for (const auto pixel : readback(encoder, target)) assert(pixel == variants[i].expected);
     }
-    std::puts("PASS shared SPIR-V preserves entry points, stage overrides, defaults and layouts after module release");
+    std::printf("PASS %s shader stages preserve culling, entry points and overrides after module release\n",
+                native_raster ? "native raster" : "ordinary");
 }
 void stencil_output(bool default_reference=false){
     auto module=shader(false);auto write=pipeline(module,false,1), test=pipeline(module,false,2);at1VkShaderModuleRelease(module);
@@ -860,7 +875,7 @@ int main(int argc, char **argv){
     assert(errors > previous_errors);
     errors = previous_errors;
     color_output(false);color_output(false,1);if(dual)color_output(true);else std::puts("SKIP dual-source blend: adapter lacks feature");
-    stencil_output();blend_default();stencil_output(true);override_output();stage_reuse_output();
+    stencil_output();blend_default();stencil_output(true);override_output();stage_reuse_output(false);stage_reuse_output(true);
     integer_mask_after_depth(false);integer_mask_after_depth(true);
     partial_depth_clear(false);partial_depth_clear(true);
     integer_clear_output(At1VkTextureFormat_RG32Uint,2);integer_clear_output(At1VkTextureFormat_RGBA32Uint,4);

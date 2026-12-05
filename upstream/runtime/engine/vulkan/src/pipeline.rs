@@ -23,7 +23,7 @@ struct ShaderBinary {
     libraries: Mutex<BTreeMap<(vk::PipelineLayout, StageRasterState), LibrarySlot>>,
 }
 
-type LibrarySlot = Arc<OnceLock<Result<StageLibrary, String>>>;
+type LibrarySlot = Arc<OnceLock<Result<Arc<StageLibrary>, String>>>;
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum StageRasterState {
@@ -58,12 +58,12 @@ impl ShaderBinary {
         layout: &Arc<PipelineLayout>,
         state: StageRasterState,
         compile: impl FnOnce() -> Result<vk::Pipeline, String>,
-    ) -> Result<vk::Pipeline, String> {
+    ) -> Result<Arc<StageLibrary>, String> {
         let slot = self.libraries.lock().entry((layout.raw, state)).or_default().clone();
         let library = slot.get_or_init(|| {
-            compile().map(|raw| StageLibrary { layout: layout.clone(), raw })
+            compile().map(|raw| Arc::new(StageLibrary { layout: layout.clone(), raw }))
         });
-        library.as_ref().map(|library| library.raw).map_err(Clone::clone)
+        library.clone()
     }
 
     fn stage<'a>(
@@ -126,6 +126,7 @@ pub(crate) struct ComputePipeline {
     pub used_sets: u64,
 }
 pub(crate) struct RenderProgram {
+    _libraries: Option<[Arc<StageLibrary>; 2]>,
     pub device: Arc<Device>,
     pub raw: vk::Pipeline,
     pub layout: Arc<PipelineLayout>,
@@ -1449,7 +1450,7 @@ pub unsafe extern "C" fn at1VkDeviceCreateRenderPipeline(
                     && device.adapter.fast_pipeline_libraries
                     && depth_state.stencil_test_enable == vk::FALSE
             });
-            let result = if let Some(fragment) = shared_fragment {
+            let (result, libraries) = if let Some(fragment) = shared_fragment {
                 use vk::GraphicsPipelineLibraryFlagsEXT as Parts;
                 let compile = |parts, stage: &[vk::PipelineShaderStageCreateInfo]| {
                     let mut subset = vk::GraphicsPipelineLibraryCreateInfoEXT::default().flags(parts);
@@ -1474,13 +1475,14 @@ pub unsafe extern "C" fn at1VkDeviceCreateRenderPipeline(
                         compile(Parts::FRAGMENT_SHADER, &stages[1..])
                     })?,
                 ];
-                let mut links = vk::PipelineLibraryCreateInfoKHR::default().libraries(&libraries);
+                let handles = [libraries[0].raw, libraries[1].raw];
+                let mut links = vk::PipelineLibraryCreateInfoKHR::default().libraries(&handles);
                 let mut subset = vk::GraphicsPipelineLibraryCreateInfoEXT::default()
                     .flags(Parts::VERTEX_INPUT_INTERFACE | Parts::FRAGMENT_OUTPUT_INTERFACE);
                 let linked = info.stages(&[]).push(&mut subset).push(&mut links);
-                device.raw.create_graphics_pipelines(cache, &[linked], None)
+                (device.raw.create_graphics_pipelines(cache, &[linked], None), Some(libraries))
             } else {
-                device.raw.create_graphics_pipelines(cache, &[info], None)
+                (device.raw.create_graphics_pipelines(cache, &[info], None), None)
             };
             trace_vulkan(format_args!(
                 "end vkCreateGraphicsPipelines result={:?}",
@@ -1497,6 +1499,7 @@ pub unsafe extern "C" fn at1VkDeviceCreateRenderPipeline(
             Ok(Arc::new(RenderPipeline {
                 raster: raster_state,
                 program: Arc::new(RenderProgram {
+                    _libraries: libraries,
                     device: device.clone(),
                     raw,
                     layout,
