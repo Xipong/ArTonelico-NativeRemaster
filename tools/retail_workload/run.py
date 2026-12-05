@@ -1,0 +1,310 @@
+#!/usr/bin/env python3
+"""Compare native Linux retail runners on an identical recorded Vulkan and audio workload."""
+import argparse
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import signal
+import statistics
+import subprocess
+import sys
+import time
+
+from build import sha256, tree_files, write_json
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from compare_visual_timing import load as load_visual
+from native_state_layout import prepare_qa_resume
+from probe_portable import native_failure_lines, present_capture_info, presentation_settings, presentation_statistics
+
+
+def checked_build(directory):
+    receipt = json.loads((directory / 'build-receipt.json').read_text())
+    if sha256(directory / 'ps2run') != receipt['binary_sha256']:
+        raise ValueError(f'Executable differs from build receipt in {directory}')
+    if tree_files(directory / 'assets/cursors') != receipt['cursor_assets']:
+        raise ValueError(f'Cursor assets differ from build receipt in {directory}')
+    return receipt
+
+
+def server_cpu(pid):
+    if not pid:
+        return 0.0
+    fields = Path(f'/proc/{pid}/stat').read_text().rsplit(') ', 1)[1].split()
+    return (int(fields[11]) + int(fields[12])) / os.sysconf('SC_CLK_TCK')
+
+
+def measure(command, env, folder, args):
+    before = [server_cpu(p) for p in (args.x_server_pid, args.pulse_pid)]
+    with (folder / 'native.log').open('wb') as log:
+        start = time.monotonic()
+        game = subprocess.Popen(command, env=env, cwd=folder, stdout=log, stderr=log, start_new_session=True)
+        def timeout(signum, frame):
+            os.killpg(game.pid, signal.SIGKILL)
+        old_handler = signal.signal(signal.SIGALRM, timeout)
+        signal.alarm(args.timeout)
+        try:
+            _, status, usage = os.wait4(game.pid, 0)
+            game.returncode = os.waitstatus_to_exitcode(status)
+        finally:
+            signal.alarm(0)
+            signal.signal(signal.SIGALRM, old_handler)
+        lifetime = time.monotonic() - start
+    if args.x_server_pid:
+        subprocess.run(['xdpyinfo'], env=env, stdout=subprocess.DEVNULL, check=True)
+    if args.pulse_pid:
+        for _ in range(300):
+            reply = subprocess.check_output(['pactl', '-f', 'json', 'list', 'sink-inputs'], env=env)
+            if json.loads(reply) == []:
+                break
+            time.sleep(.02)
+        else:
+            raise ValueError('The private PulseAudio server still has a client stream')
+    if args.x_server_pid:
+        time.sleep(2 / 60)
+        subprocess.run(['xdpyinfo'], env=env, stdout=subprocess.DEVNULL, check=True)
+    cpu = usage.ru_utime + usage.ru_stime
+    external = [server_cpu(pid) - initial for pid, initial in zip((args.x_server_pid, args.pulse_pid), before)]
+    result = dict(exit_code=game.returncode, wall_seconds=lifetime, retired_wall_seconds=time.monotonic()-start,
+                  cpu_seconds=cpu, user_seconds=usage.ru_utime, system_seconds=usage.ru_stime,
+                  x_server_seconds=external[0], pulse_server_seconds=external[1],
+                  combined_cpu_seconds=cpu + sum(external))
+    write_json(folder / 'process.json', result)
+    if game.returncode:
+        raise RuntimeError(f'{folder}/native.log: game exited {game.returncode}')
+    return result
+
+
+def check_journal(text, stem, begin, footer, row, name):
+    lines = [line for line in text.splitlines() if line.startswith(stem)]
+    if len(lines) < 3:
+        raise ValueError(f'Missing {name} journal')
+    first, last = re.fullmatch(begin, lines[0]), re.fullmatch(footer, lines[-1])
+    rows = [re.fullmatch(row, line) for line in lines[1:-1]]
+    if (not first or not last or len(rows) != int(last[1]) or not all(rows)
+            or (first.groups() and first[1] != last[1])):
+        raise ValueError(f'Incomplete {name} journal')
+    return rows
+
+
+def inspect(folder, frames, advanced, gpu):
+    log = folder / 'native.log'
+    text = log.read_text(errors='replace')
+    stats = presentation_statistics(text)
+    rows, _ = load_visual(log)
+    if (native_failure_lines(text) or f'[ee] stopped after {frames} frames' not in text
+            or stats.get('ee') != advanced or stats.get('presents') != len(rows) or not rows
+            or not all(row['success'] for row in rows) or stats.get('failed') != 0):
+        raise ValueError(f'Incomplete real window or source execution in {log}')
+    settings = presentation_settings(text)
+    if settings.get('requested_cap') != 60:
+        raise ValueError(f'Unexpected presentation cap in {log}')
+    output = re.search(r'^\[audio\] default output (.+callback PCM16 stereo 48000 Hz)$', text, re.M)
+    adapter = re.search(r'^\[gpu\] Vulkan: (.+)$', text, re.M)
+    size = re.search(r'^\[video\] requested SDL client .*actual client (\d+x\d+), drawable (\d+x\d+);', text, re.M)
+    raster = re.search(r'^\[video\] native PC scene: render 100%, fitted (\d+x\d+), raster target (\d+x\d+)$', text, re.M)
+    if not raster or raster[1] != raster[2]:
+        raise ValueError(f'Native scene was not rendered at the full fitted resolution in {log}')
+    audio_clock = re.search(r'^\[game-clock-replay\] audio_events=(\d+) delivered_bytes=(\d+) checked=(\d+)$', text, re.M)
+    if not (output and adapter and size and audio_clock) or '(dummy)' in output[1]:
+        raise ValueError(f'Missing native audio or drawable evidence in {log}')
+    ack_lines = [line for line in text.splitlines() if line.startswith('[native-source-ack')]
+    if not ack_lines or ack_lines[0] != '[native-source-ack-route] begin':
+        raise ValueError('Missing native source acknowledgements')
+    footer = re.fullmatch(r'\[native-source-ack-route\] end records=(\d+)', ack_lines[-1])
+    acks = [re.fullmatch(r'\[native-source-ack\] frame=(\d+) nanoseconds=\d+', line) for line in ack_lines[1:-1]]
+    if not footer or not acks or not all(acks) or len(acks) != int(footer[1]):
+        raise ValueError('Incomplete source acknowledgement journal')
+    schedule = ''.join(f'{r["source"]} {r["epoch"]} {r["game_ns"]}\n' for r in rows)
+    (folder / 'image-clock.tsv').write_text(schedule)
+    result = dict(backend=adapter[1], audio_output=output[1], client=size[1], drawable=size[2], raster=raster[2],
+                  presentation=settings, source_acks=[int(r[1]) for r in acks], outputs=len(rows),
+                  audio_events=int(audio_clock[1]), audio_bytes=int(audio_clock[2]), pcm_checked=bool(int(audio_clock[3])),
+                  clock_sha256=sha256(folder / 'image-clock.tsv'))
+    if result['pcm_checked']:
+        whole_pcm = re.findall(r'^\[game-clock-replay\] pcm_sha256=([a-f0-9]{64})$', text, re.M)
+        if len(whole_pcm) != 1:
+            raise ValueError('Missing whole-stream PCM checksum')
+        result['pcm_sha256'] = whole_pcm[0]
+    if gpu:
+        times = check_journal(text, '[at1-gpu-queue]', r'\[at1-gpu-queue\] begin samples=(\d+) period_ns=[\d.eE+-]+',
+                              r'\[at1-gpu-queue\] end samples=(\d+)', r'\[at1-gpu-queue\] submit=(\d+) elapsed_ns=(\d+)',
+                              'Vulkan retirements')
+        if [int(r[1]) for r in times] != sorted({int(r[1]) for r in times}):
+            raise ValueError('Invalid Vulkan submission indices')
+        result['gpu_ns'] = sum(int(r[2]) for r in times)
+        if result['gpu_ns'] <= 0:
+            raise ValueError('Vulkan timestamps contain no measured work')
+    return result, rows
+
+
+def run(args, build, label, mode, fixture, reference=None):
+    folder = args.out / label
+    folder.mkdir()
+    user, cache = folder / 'user', folder / 'cache'
+    user.mkdir()
+    cache.mkdir()
+    stop, advanced = args.frames, args.frames
+    exe = build / 'ps2run'
+    command = [exe, args.game_data, '--window', '--frames', str(stop), '--rtc', str(args.rtc),
+               '--user-data', user, '--memcard', user / 'card.ps2', '--no-record']
+    if args.state:
+        prepared = prepare_qa_resume(args.state, args.card, user, stop)
+        write_json(folder / 'resume.json', prepared)
+        advanced = prepared['planned_advance_frames']
+        command += ['--load-state', user / 'resume.state']
+    else:
+        command += ['--widescreen', '--skip-title-opening']
+        if args.card:
+            shutil.copyfile(args.card, user / 'card.ps2')
+    for press in args.press:
+        command += ['--press', press]
+    env = {k:v for k,v in os.environ.items() if not k.startswith(('PS2_', 'AT1_'))}
+    env.update(PS2_NO_LIMIT='0', PS2_PRESENT_MODE='fifo', PS2_PRESENT_FPS='60', PS2_RENDER_PERCENT='100',
+               PS2_PC_DEFAULT_CARD='1', PS2_FRAME_LATENCY='0', PS2_FULLSCREEN='0', PS2_AUDIO_BUFFER='1024',
+               PS2_WINDOW_WIDTH=str(args.width), PS2_WINDOW_HEIGHT=str(args.height), PS2_AUDIO_BACKGROUND='play',
+               PS2_MASTER_VOLUME='100', PS2_PLAYER_LANGUAGE='japanese', PS2_PLAYER_SETTINGS=str(user / 'player-settings.ini'),
+               AT1_SOURCE_ACK_ROUTE='1', AT1_VISUAL_TIMING='1', AT1_VK_QUEUE_TIMING='1' if mode=='gpu' else '0',
+               XDG_CACHE_HOME=str(cache), MESA_SHADER_CACHE_DIR=str(cache))
+    if args.software:
+        env['AT1_TEST_SOFTWARE_ADAPTER'] = '1'
+    if reference is None:
+        env['AT1_TEST_AUDIO_RECORD'] = str(folder / 'audio-clock.tsv')
+    else:
+        env.update(AT1_TEST_AUDIO_REPLAY=str(args.out / 'seed/audio-clock.tsv'),
+                   AT1_TEST_VISUAL_REPLAY=str(args.out / 'seed/image-clock.tsv'))
+    ordinals = []
+    if mode == 'capture':
+        count = reference['outputs']
+        ordinals = args.outputs or sorted({1, count, max(1, count//3), max(1, count//2), max(1, count-1)})
+        if any(i < 1 or i > count for i in ordinals):
+            raise ValueError(f'Expected display ordinals in 1..{count}')
+        pictures = folder / 'pictures'
+        pictures.mkdir()
+        for index in ordinals:
+            (pictures / str(index)).mkdir()
+        env.update(AT1_TEST_AUDIO_VALIDATE='1', AT1_TEST_OUTPUT_CAPTURE_DIR=str(pictures),
+                   AT1_TEST_OUTPUT_CAPTURES=','.join(map(str, ordinals)))
+    command = list(map(str, command))
+    print(f'{label}: {exe}', flush=True)
+    write_json(folder / 'invocation.json', {'binary_sha256': sha256(exe), 'command': command,
+               'environment': {k:v for k,v in env.items() if k.startswith(('PS2_', 'AT1_', 'SDL_', 'MESA_', 'LP_', 'VK_')) or k=='MALLOC_ARENA_MAX'}})
+    private_inputs = [p for p in user.iterdir() if p.is_file()]
+    # Release the host between complete runs so other benchmarks and builds
+    # can make progress without contending with either side of a measured pair.
+    with args.lock.open('a') as owner:
+        fcntl.flock(owner, fcntl.LOCK_EX)
+        for path in private_inputs:
+            with path.open('rb') as input_file:
+                os.fdatasync(input_file.fileno())
+        clock_files = [args.out / 'seed' / name for name in ('image-clock.tsv', 'audio-clock.tsv')] if reference else []
+        for path in [exe, *fixture, *clock_files, *private_inputs]:
+            with path.open('rb') as input_file:
+                os.posix_fadvise(input_file.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
+        cost = measure(command, env, folder, args)
+    results, rows = inspect(folder, stop, advanced, mode == 'gpu')
+    results['final_card_sha256'] = sha256(user / 'card.ps2')
+    if (results['client'], results['drawable']) != (f'{args.width}x{args.height}',)*2:
+        raise ValueError('Actual SDL client and drawable differ from requested size')
+    if reference:
+        for key in ('backend','audio_output','client','drawable','raster','presentation','source_acks','outputs',
+                    'audio_events','audio_bytes','clock_sha256','final_card_sha256'):
+            if results[key] != reference[key]:
+                raise ValueError(f'{label}: {key} differs from the free-running baseline')
+    if ordinals:
+        if not results['pcm_checked'] or results['pcm_sha256'] != reference['pcm_sha256']:
+            raise ValueError('Rendered device PCM differs from the original whole stream')
+        pixels = {}
+        for ordinal in ordinals:
+            source = rows[ordinal-1]['source']
+            path = pictures / str(ordinal) / f'present_{source:05d}.ppm'
+            metadata = present_capture_info(path, source)
+            with path.open('rb') as f:
+                for _ in range(4):
+                    f.readline()
+                pixels[ordinal] = metadata | {'rgb_sha256': hashlib.file_digest(f, 'sha256').hexdigest()}
+        results['pixels'] = pixels
+    results.update(cost)
+    write_json(folder / 'result.json', results)
+    return results
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    for name in ('before','after','game-data','out'):
+        parser.add_argument('--'+name, type=Path, required=True)
+    parser.add_argument('--frames', type=int, required=True, help='Absolute final EE tick')
+    parser.add_argument('--state', type=Path, help='Optional genuine classic-mode state')
+    parser.add_argument('--card', type=Path, help='Original card paired with the state, or an initial card')
+    parser.add_argument('--press', action='append', default=[], help='Native input frame:button:duration')
+    parser.add_argument('--outputs', type=int, nargs='+', help='Physical presentation ordinals for the pixel proof')
+    parser.add_argument('--width', type=int, default=2560)
+    parser.add_argument('--height', type=int, default=1440)
+    parser.add_argument('--rtc', type=int, default=1660000000)
+    parser.add_argument('--pairs', type=int, default=3)
+    parser.add_argument('--factor', type=float, default=10)
+    parser.add_argument('--timeout', type=int, default=3600, help='Seconds per whole game process')
+    parser.add_argument('--x-server-pid', type=int, help='CPU accounting for a private X server')
+    parser.add_argument('--pulse-pid', type=int, help='CPU accounting for a private PulseAudio server')
+    parser.add_argument('--lock', type=Path, help='Shared host lock for other builds and benchmarks')
+    args = parser.parse_args()
+    if sys.platform != 'linux':
+        parser.error('Whole-process wait4 and input-cache accounting require a Linux native host')
+    if (min(args.frames,args.width,args.height,args.pairs,args.timeout) <= 0 or not 0 < args.factor < float('inf')
+            or (args.state and not args.card)):
+        parser.error('Use positive extents, count, timeout, factor and the matching card for a resume')
+    for key in ('before','after','game_data','out','state','card'):
+        if value := getattr(args,key):
+            setattr(args,key,value.resolve())
+    if args.out.is_relative_to(args.game_data) or not (args.game_data / 'disc.at1layout').is_file():
+        parser.error('Use an installed native game-data tree and an output directory outside it')
+    args.out.mkdir(parents=True, exist_ok=False)
+    builds = [checked_build(directory) for directory in (args.before,args.after)]
+    for key in ('generated','compiler_version','software_adapter_probe','observer','cursor_assets'):
+        if builds[0][key] != builds[1][key]:
+            raise ValueError(f'Mismatched build input: {key}')
+    args.software = builds[0]['software_adapter_probe']
+    args.lock = args.lock or args.out.parent / '.retail-workload.lock'
+    with args.lock.open('a') as owner:
+        fcntl.flock(owner, fcntl.LOCK_EX)
+        inputs = tree_files(args.game_data)
+    files = [args.game_data / name for name in inputs]
+    write_json(args.out / 'inputs.json', {'files': inputs, 'builds': builds, 'rtc': args.rtc,
+               'presses': args.press, 'stop': args.frames, 'state_sha256': sha256(args.state) if args.state else None,
+               'card_sha256': sha256(args.card) if args.card else None})
+    reference = run(args, args.before, 'seed', 'seed', files)
+    before = run(args, args.before, 'before-capture', 'capture', files, reference)
+    after = run(args, args.after, 'after-capture', 'capture', files, reference)
+    if before['pixels'] != after['pixels']:
+        raise ValueError('Decoded display pixels or native source metadata differ')
+    pairs = []
+    for index in range(args.pairs):
+        pair = {}
+        for mode in ('cpu','gpu'):
+            sides = [('before',args.before),('after',args.after)]
+            if (index + (mode == 'gpu')) % 2:
+                sides.reverse()
+            results = {name: run(args, build, f'{name}-{mode}-{index+1}', mode, files, reference)
+                       for name, build in sides}
+            metrics = ('cpu_seconds','combined_cpu_seconds') if mode == 'cpu' else ('gpu_ns',)
+            for key in metrics:
+                pair[key] = [results[name][key] for name in ('before','after')]
+        pairs.append(pair)
+    with args.lock.open('a') as owner:
+        fcntl.flock(owner, fcntl.LOCK_EX)
+        if tree_files(args.game_data) != inputs:
+            raise ValueError('Game-data contents changed during the comparison')
+    ratios = {k:statistics.median(p[k][0]/p[k][1] for p in pairs) for k in pairs[0]}
+    result = {'pairs':pairs, 'median_paired_factors':ratios, 'required':args.factor,
+              'passed':min(ratios.values()) >= args.factor}
+    write_json(args.out/'comparison.json', result)
+    print(json.dumps(result, indent=2))
+    return 0 if result['passed'] else 1
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())
