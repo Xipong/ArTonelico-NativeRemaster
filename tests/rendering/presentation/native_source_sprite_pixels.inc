@@ -105,7 +105,7 @@ static void retained_sprite_damage_pixels() {
     need(at1VkUploadRgba8MipChain(g_device,ink->texture,1,&mip),"upload immutable sprite texel");
     ink->alpha=pc_material::AlphaRange::constant(128);
     const auto make_scene=[&](int x,std::shared_ptr<DecodedTexture> cutout={},
-                              std::shared_ptr<DecodedTexture> front={},bool zero_depth=false) {
+                              std::shared_ptr<DecodedTexture> front={},bool zero_depth=false,bool cursor=true) {
         auto scene=std::make_shared<OwnedScene>();
         scene->device=g_device;scene->continuity=1;scene->projection=1.f;
         scene->width=scene->logical_w=width;scene->height=scene->logical_h=height;
@@ -133,7 +133,7 @@ static void retained_sprite_damage_pixels() {
             scene->hold_draw(draw,setup.data(),vertices);
         };
         sprite(1,1,62,30,10,128);
-        sprite(float(x),8,8,8,250,128);
+        if (cursor)sprite(float(x),8,8,8,250,128);
         sprite(12,6,11,11,0,64);
         if(cutout)sprite(32,5,12,8,220,128,true);
         if(front)sprite(5.25f,4.75f,22,15,180,128,false,front);
@@ -263,6 +263,12 @@ static void retained_sprite_damage_pixels() {
 
     need(changed[8*width+8]!=original[8*width+8] && changed[9*width+19]!=original[9*width+19],
         "sprite removed and repainted through the unchanged fractional overlay");
+    auto hidden=make_scene(15,{},{},false,false);
+    const auto background=paint(*hidden,nullptr);
+    need(paint(*next,hidden.get())==changed && sprite_clear_area==std::array<unsigned,4>{14,7,10,10},
+         "inserting a cursor before a stationary overlay redraws only the cursor footprint");
+    need(paint(*hidden,next.get())==background && sprite_clear_area==std::array<unsigned,4>{14,7,10,10},
+         "removing a cursor restores the color and depth under the stationary overlay");
     // Moving a depth-writing sprite changes the color a later read sees and
     // whether its Z test passes. Neighboring pixels must retain all three planes.
     const auto feedback=[&](int x) {

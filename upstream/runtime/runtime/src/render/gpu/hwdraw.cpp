@@ -11202,17 +11202,22 @@ bool same_rigid_world_draw(const WorldInstance &a,const WorldInstance &b) {
         s.setup==t.setup && s.mipmaps==t.mipmaps;
 }
 
-bool same_raster_draw(const OwnedScene::Draw &left,const OwnedScene::Draw &right) {
+bool same_raster_state(const OwnedScene::Draw &left,const OwnedScene::Draw &right) {
     const auto &a=left.run, &b=right.run;
     const auto &l=a.look, &r=b.look;
-    return left.setup_index==right.setup_index && left.texture==right.texture &&
+    return left.texture==right.texture &&
         left.self_source==right.self_source && left.destination==right.destination &&
-        a.first_vertex==b.first_vertex && a.vertices==b.vertices && a.shapes==b.shapes &&
+        a.vertices==b.vertices && a.shapes==b.shapes &&
         a.snapshot_afail==b.snapshot_afail && a.flat_z_compare_mask==b.flat_z_compare_mask &&
         a.flat_zero_depth==b.flat_zero_depth && a.counts==b.counts && equal_raster_bytes(a.scissor,b.scissor) &&
         l==r && equal_raster_bytes(l.constant,r.constant) && l.fused_afail==r.fused_afail &&
         l.hardware_z==r.hardware_z && l.live_exact_depth==r.live_exact_depth &&
         l.reads_fork_alpha==r.reads_fork_alpha;
+}
+
+bool same_raster_draw(const OwnedScene::Draw &left,const OwnedScene::Draw &right) {
+    return left.setup_index==right.setup_index && left.run.first_vertex==right.run.first_vertex &&
+        same_raster_state(left,right);
 }
 
 #include "physical_world_operand.inc"
@@ -11326,17 +11331,31 @@ scene_snapshot_batch::Rect OwnedScene::screen_damage(const OwnedScene &prior) co
     const auto include=[&](Rect box) {
         if (box.area())damage=scene_snapshot_batch::unite(damage,box);
     };
-    const auto shared=std::min(actions.size(),prior.actions.size());
+    const auto matches=[&](std::size_t i,std::size_t j) {
+        const auto &a=std::get<Draw>(actions[i]), &b=std::get<Draw>(prior.actions[j]);
+        if (!same_raster_state(a,b) || setup_for(a)!=prior.setup_for(b)) return false;
+        const auto left=std::span(held_vertices).subspan(a.run.first_vertex,a.run.vertices);
+        const auto right=std::span(prior.held_vertices).subspan(b.run.first_vertex,b.run.vertices);
+        if (a.setup_index==b.setup_index) return !std::memcmp(left.data(),right.data(),left.size_bytes());
+        // hold_draw remaps only the low setup index bits. Shader flags and
+        // every interpolant still have to match when the setup table shifts.
+        return std::ranges::equal(left,right,[](const Vtx &x,const Vtx &y) {
+            return !std::memcmp(&x,&y,offsetof(Vtx,si)) && !((x.si^y.si)&0xc0000000u);
+        });
+    };
+    auto end=actions.size(),old_end=prior.actions.size();
+    // A glyph or cursor inserted before an unchanged layer shifts its array
+    // indices and vertex offsets. Only the differing footprints need replay.
+    if (end!=old_end) {
+        while (end && old_end && matches(end-1,old_end-1)) { --end;--old_end; }
+    }
+    const auto shared=std::min(end,old_end);
     for (std::size_t i=0;i<shared;++i) {
-        const auto &a=std::get<Draw>(actions[i]), &b=std::get<Draw>(prior.actions[i]);
-        const auto &ra=a.run, &rb=b.run;
-        if (same_raster_draw(a,b) && setup_for(a)==prior.setup_for(b) &&
-            !std::memcmp(held_vertices.data()+ra.first_vertex,prior.held_vertices.data()+rb.first_vertex,
-                         ra.vertices*sizeof(Vtx))) continue;
+        if (matches(i,i)) continue;
         include(geometry->bounds[i]);include(prior.geometry->bounds[i]);
     }
-    for (const auto &box:std::span(geometry->bounds).subspan(shared))include(box);
-    for (const auto &box:std::span(prior.geometry->bounds).subspan(shared))include(box);
+    for (const auto &box:std::span(geometry->bounds).subspan(shared,end-shared))include(box);
+    for (const auto &box:std::span(prior.geometry->bounds).subspan(shared,old_end-shared))include(box);
     return damage;
 }
 
