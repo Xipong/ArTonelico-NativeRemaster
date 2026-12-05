@@ -5868,8 +5868,7 @@ bool scene_world_upload(const scene_source::WorldMeshResource &source,const Worl
     const auto key=SceneWork::WorldResourceKey{source.lifetime,source.resource,source.geometry->variant};
     const auto pattern=world_index_pattern(source.geometry->topology);
     auto &stream=world_index_streams[static_cast<unsigned>(pattern)];
-    if(!progress && (LV.world_resources.contains_geometry(*source.geometry) ||
-        (packed.size()<=chunk && (packed.vertex_count()<=chunk || packed.vertex_count()<=stream.capacity)))) {
+    if(!progress && (packed.size()<=chunk || LV.world_resources.contains_geometry(*source.geometry))) {
         LV.world_resources.get(key,source.geometry,[&] {
             world_geometry_pages.make_room(LV.ctx.device,packed.size());
             const auto reservation=world_geometry_pages.reserve(packed.size());
