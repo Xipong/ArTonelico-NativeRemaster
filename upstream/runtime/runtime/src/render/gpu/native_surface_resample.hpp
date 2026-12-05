@@ -3,6 +3,7 @@
 #include "ps2/at1_draw_trace.hpp"
 #include "native_parameter_arena.hpp"
 #include "at1_backdrop_layout.hpp"
+#include "at1_hd_textures.hpp"
 #include <at1/vulkan.h>
 #include <array>
 #include <bit>
@@ -10,6 +11,7 @@
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include <memory>
 #include <span>
 #include <stdexcept>
 #include <vector>
@@ -31,6 +33,11 @@ class SurfaceResampler {
     At1VkDescriptorSetLayout restore_layout_{};
     std::uint64_t restore_buffer_limit_{};
     NativeParameterArena<8,At1VkBufferUsage_Uniform> parameters_{"native surface resize"};
+    // The most recently used RGB binding owns its immutable source and full
+    // projection header. Each encoded command retains its own descriptor.
+    std::shared_ptr<const void> rgb_source_;
+    std::array<std::uint32_t,8> rgb_header_{};
+    At1VkDescriptorSet rgb_group_{};
     static constexpr char shader_[]=R"WGSL(
 struct Charts { source:vec4f, destination:vec4f, }
 @group(0) @binding(0) var source_color:texture_2d<f32>;
@@ -244,6 +251,8 @@ public:
     }
     void reset() {
         parameters_.reset();
+        if(rgb_group_)at1VkDescriptorSetRelease(std::exchange(rgb_group_,nullptr));
+        rgb_source_.reset();
         if(rgb_module_)at1VkShaderModuleRelease(std::exchange(rgb_module_,nullptr));
         if(layout_)at1VkDescriptorSetLayoutRelease(layout_);
         if(pipeline_)at1VkRenderPipelineRelease(pipeline_);
@@ -295,17 +304,38 @@ public:
         at1VkRenderPassDraw(pass,3,1,0,0);
         at1VkRenderPassEnd(pass);at1VkDescriptorSetRelease(group);
     }
-    // A logical image overwrites only RGB in its native projection. The
-    // render attachment mask preserves alpha, and no depth plane is bound.
-    // Each recording retains a separate immutable upload allocation.
+    // A logical image overwrites only RGB in its native projection. Source
+    // storage is immutable and independent of the destination attachment.
+    void rgb24(At1VkDevice device,At1VkEncoder encoder,At1VkTexture destination,
+               Chart target,std::uint32_t width,std::uint32_t height,const ::at1::hd::BlockPayload &pixels,
+               bool surround=false) {
+        record_image(device,encoder,destination,target,width,height,{pixels.data(),pixels.size()},
+                     surround,pixels.storage_identity().lock());
+    }
     void rgb24(At1VkDevice device,At1VkEncoder encoder,At1VkTexture destination,
                Chart target,std::uint32_t width,std::uint32_t height,std::span<const std::uint32_t> pixels,
                bool surround=false) {
+        record_image(device,encoder,destination,target,width,height,pixels,surround,{});
+    }
+private:
+    void record_image(At1VkDevice device,At1VkEncoder encoder,At1VkTexture destination,
+                      Chart target,std::uint32_t width,std::uint32_t height,std::span<const std::uint32_t> pixels,
+                      bool surround,std::shared_ptr<const void> owner) {
         if(!device || !encoder || !destination || !width || !height || !target.width || !target.height ||
            !(target.x_scale>0.f && target.x_scale<=1.f) || pixels.size()!=std::uint64_t(width)*height)
             throw std::invalid_argument("Invalid native RGB surface upload");
         require_ready(device);
         constexpr auto header_words=8u;
+        constexpr auto surround_color=::at1::backdrop::surround_color;
+        constexpr auto packed_color=surround_color[0]|(surround_color[1]<<8)|(surround_color[2]<<16);
+        const std::array<std::uint32_t,header_words> header{
+            width,height,target.width,target.height,std::bit_cast<std::uint32_t>(target.x_scale),
+            surround?::at1::backdrop::surround_fade:0u,packed_color,0};
+        if(owner && rgb_source_==owner && rgb_header_==header) {
+            at1VkDescriptorSetAddRef(rgb_group_);
+            record_rgb(encoder,destination,rgb_pipeline_,rgb_group_);
+            return;
+        }
         const auto bytes=(header_words+pixels.size())*sizeof(std::uint32_t);
         auto descriptor=AT1_VK_BUFFER_DESCRIPTOR_INIT;
         descriptor.label={"native RGB surface image",24};descriptor.size=bytes;
@@ -317,22 +347,28 @@ public:
             at1VkBufferRelease(buffer);
             throw std::runtime_error("Cannot map native RGB surface image");
         }
-        constexpr auto surround_color=::at1::backdrop::surround_color;
-        constexpr auto packed_color=surround_color[0]|(surround_color[1]<<8)|(surround_color[2]<<16);
-        const std::array<std::uint32_t,header_words> header{
-            width,height,target.width,target.height,std::bit_cast<std::uint32_t>(target.x_scale),
-            surround?::at1::backdrop::surround_fade:0u,packed_color,0};
         std::memcpy(mapped,header.data(),sizeof(header));
         std::memcpy(mapped+header_words,pixels.data(),pixels.size_bytes());
-        if(!at1VkBufferFlush(buffer,0,bytes))throw std::runtime_error("Cannot publish native RGB surface image");
+        if(!at1VkBufferFlush(buffer,0,bytes)) {
+            at1VkBufferRelease(buffer);
+            throw std::runtime_error("Cannot publish native RGB surface image");
+        }
         auto entry=AT1_VK_DESCRIPTOR_SET_ENTRY_INIT;entry.buffer=buffer;entry.size=bytes;
         auto binding=AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;
         binding.layout=rgb_layout_;binding.entryCount=1;binding.entries=&entry;
         const auto group=at1VkDeviceCreateDescriptorSet(device,&binding);
         at1VkBufferRelease(buffer);
         if(!group)throw std::runtime_error("Cannot bind native RGB surface image");
+        if(owner) {
+            at1VkDescriptorSetAddRef(group);
+            if(rgb_group_)at1VkDescriptorSetRelease(rgb_group_);
+            rgb_group_=group;
+            rgb_source_=std::move(owner);
+            rgb_header_=header;
+        }
         record_rgb(encoder,destination,rgb_pipeline_,group);
     }
+public:
     // Sample the held raster at the destination's pixel centers. The RGB
     // attachment mask preserves the target's alpha, with no depth attachment.
     void copy_rgb(At1VkDevice device,At1VkEncoder encoder,At1VkTexture source,

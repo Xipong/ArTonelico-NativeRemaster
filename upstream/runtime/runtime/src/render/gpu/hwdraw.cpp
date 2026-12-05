@@ -11933,8 +11933,7 @@ void scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                     raster->x_scale,op.g->color,target);
             } else {
                 surface_resampler.rgb24(LV.ctx.device,enc,op.g->color,target,
-                    op.rgb24->width,op.rgb24->height,std::span(op.rgb24->blocks.data(),op.rgb24->blocks.size()),
-                    op.rgb24_surround);
+                    op.rgb24->width,op.rgb24->height,op.rgb24->blocks,op.rgb24_surround);
             }
             break;
         }
