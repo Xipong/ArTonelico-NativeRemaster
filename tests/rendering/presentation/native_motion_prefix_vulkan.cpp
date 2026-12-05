@@ -661,6 +661,9 @@ void retained_feedback_prefix_pixels(bool mixed_depth=false) {
     initialize_fixture_target(gpu::state(0,PSMCT32));
     const auto stamp=[mixed_depth](unsigned i) {
         if(mixed_depth) {
+            // An ordinary opaque draw between feedback groups writes well
+            // outside their rectangles. Switching scopes must keep that ink.
+            if (i%8==0) return Stamp{43,27,0xff004500u|i,0x1300u+i,0};
             // Each row ends with a strict tie rejection over an earlier Z
             // writer. The lower rows preserve saturated 32-bit integer Z.
             const auto row=i%4,step=i/4,base=row>=2 ? 0xf1234500u : 0x1200u;
