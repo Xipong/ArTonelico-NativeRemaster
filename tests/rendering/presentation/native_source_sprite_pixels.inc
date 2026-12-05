@@ -137,7 +137,7 @@ static void retained_sprite_damage_pixels() {
     };
     auto planes=make_gen(width,height,width,height);
     const auto target=visual::VisualTarget::retain({1,width,height},1,planes->color,planes->depth,0xffffffu);
-    const auto paint=[&](OwnedScene &scene,const OwnedScene *previous) {
+    const auto paint=[&](OwnedScene &scene,const OwnedScene *previous,bool ordered=true) {
         measured_sprite_target=target->color();
         sprite_color_copies=sprite_passes=0;
         sprite_clear_area.fill(~0u);
@@ -145,7 +145,7 @@ static void retained_sprite_damage_pixels() {
         need(previous ? scene.record_over(*previous,1,enc,*target) : scene.record_at(1,enc,*target),
             "record sprite stack");
         measured_sprite_target=nullptr;
-        if (hw::g_gpu.local_color_pl) {
+        if (ordered && hw::g_gpu.local_color_pl) {
             need(sprite_color_copies==0 && sprite_passes==1,
                 "opaque, masked and blended sprites share the attachment clear and one ordered color pass");
             Look over;
@@ -167,6 +167,31 @@ static void retained_sprite_damage_pixels() {
         at1VkBufferRelease(buffer);
         return pixels;
     };
+    for (bool direct:{false,true}) {
+        OwnedScene scene;
+        scene.device=g_device;scene.continuity=1;scene.projection=1.f;
+        scene.width=scene.logical_w=width;scene.height=scene.logical_h=height;
+        scene.clear={210,199,188,87};
+        OwnedScene::Draw draw{};
+        draw.run.shapes=1;draw.run.vertices=6;draw.run.scissor[2]=width;draw.run.scissor[3]=height;
+        draw.run.look.native_compose=draw.run.look.blend=true;
+        draw.run.look.direct_color=direct;draw.run.look.mask=7;
+        OwnedScene::RasterSetup setup{};
+        setup[0]=0xaa28u;setup[3]=PSMCT24;setup[7]=0x44100;setup[51]=1;
+        const auto vertex=[](float x,float y){return Vtx{x,y,0,122,82,30,64,0,0,1,0,0};};
+        const std::array vertices{vertex(0,0),vertex(width,0),vertex(0,height),
+            vertex(width,0),vertex(width,height),vertex(0,height)};
+        scene.hold_draw(draw,setup.data(),vertices);
+        measure_world=true;
+        const auto draws=world_raster_draws;
+        const auto result=paint(scene,nullptr,false);
+        need(scene.geometry->opening_rgb && world_raster_draws==draws,"opening RGB is written by the attachment clear");
+        auto normal=std::make_shared<OwnedScene::Geometry>(*scene.geometry);
+        normal->opening_rgb.reset();scene.geometry=normal;
+        need(result==paint(scene,nullptr,false) && world_raster_draws==draws+1 &&
+            (result.front()>>24)==87,"folded CT24 matches native color arithmetic and keeps original alpha");
+        measure_world=false;
+    }
     auto first=make_scene(8),next=make_scene(15);
     const auto original=paint(*first,nullptr);
     const auto changed=paint(*next,first.get());

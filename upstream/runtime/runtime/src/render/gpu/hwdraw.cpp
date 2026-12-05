@@ -1936,6 +1936,7 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
         std::vector<std::array<std::uint32_t,kHwSetup>> source_setups;
         std::size_t world_actions{};
         scene_snapshot_batch::Rect screen_writes{};
+        std::optional<std::array<std::uint8_t,3>> opening_rgb;
         bool bounded_writers{true},local_sprites{},ordered_sprites{},raster_only{};
         std::vector<scene_snapshot_batch::Rect> bounds;
         std::vector<HeldFieldWave> fields;
@@ -10583,6 +10584,36 @@ void cull_covered_screen_draws(const OwnedScene &scene,std::span<scene_snapshot_
     }
 }
 
+// Check the emitted CT24 rectangle: its projection must cover the actual
+// drawable, and its RGB must be independent of the preserved alpha and Z.
+std::optional<std::array<std::uint8_t,3>> opening_screen_rgb(const OwnedScene::Draw &draw,
+        std::span<const Vtx> vertices,const OwnedScene::RasterSetup &setup,
+        unsigned width,unsigned height,unsigned logical_w,unsigned logical_h) {
+    const auto &run=draw.run;
+    const auto &look=run.look;
+    if (!look.native_compose || look.mask!=7 || look.ztest || look.zwrite || split_draws(look) ||
+        draw.texture || draw.self_source || draw.destination || run.shapes!=1 || vertices.size()!=6 ||
+        setup[3]!=PSMCT24 || setup[4] || setup[51]!=1 || setup[7]!=0x44100u ||
+        (setup[0]&(2u|4u|64u|128u|1024u|65536u)) || !(setup[0]&2048u) ||
+        look.src!=kOne || look.dst!=kZero || look.op || look.reads_fork_alpha || look.solid_screen || look.ct24_sprite ||
+        run.scissor[0] || run.scissor[1] || run.scissor[2]!=width || run.scissor[3]!=height) return {};
+    const auto &a=vertices[0],&d=vertices[4];
+    if (!(a.x<=0.f && a.y<=0.f && d.x>=float(logical_w) && d.y>=float(logical_h))) return {};
+    const std::array<float,6> x{a.x,d.x,a.x,d.x,d.x,a.x},y{a.y,a.y,d.y,a.y,d.y,d.y};
+    for (unsigned i=0;i<6;++i) {
+        const auto &v=vertices[i];
+        if (v.x!=x[i] || v.y!=y[i] || !std::isfinite(v.x) || !std::isfinite(v.y) || !(v.z>=0.f && v.z<=1.f) ||
+            v.r!=a.r || v.g!=a.g || v.b!=a.b || v.a!=a.a || v.si!=a.si) return {};
+    }
+    for (float value:{a.r,a.g,a.b,a.a})
+        if (!(value>=0.f && value<=255.f) || std::trunc(value)!=value) return {};
+    // Mode 1 supplies zero destination to native_shaded. In its source-over
+    // equation only the source scaled by its byte alpha survives.
+    const auto factor=(setup[0]&8u) && !look.direct_color ? unsigned(a.a) : 128u;
+    const auto channel=[&](float v) { return std::uint8_t(std::min(255u,unsigned(v)*factor/128u)); };
+    return std::array{channel(a.r),channel(a.g),channel(a.b)};
+}
+
 bool OwnedScene::prepare_source(At1VkEncoder encoder) const noexcept try {
     if(!encoder || device!=LV.ctx.device)return false;
     if(geometry_current)return true;
@@ -10678,6 +10709,7 @@ bool OwnedScene::prepare_source(At1VkEncoder encoder) const noexcept try {
         const auto *sc=draw->run.scissor;
         std::array box{sc[0],sc[1],sc[2],sc[3]};
         if(vertices.empty())return false;
+        if (!i) candidate->opening_rgb=opening_screen_rgb(*draw,vertices,setup_for(*draw),width,height,logical_w,logical_h);
         if(snapshots || draw->run.look.ct24_sprite || draw->run.look.opaque_depth_sprite) {
             const double ratio[]{double(width)/logical_w,double(height)/logical_h};
             for(unsigned axis=0;axis<2;++axis) {
@@ -11300,7 +11332,9 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
     const auto actual=output.views();
     At1VkRenderPassColorAttachment colors[2]{AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT,AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT};
     colors[0].view=actual.color;colors[1].view=target.depth_owner->integer;
-    colors[0].clearValue={clear[0]/255.,clear[1]/255.,clear[2]/255.,clear[3]/255.};
+    const bool fold_opening=!first && !initial && !applied && geometry->opening_rgb && waves.empty();
+    const auto rgb=fold_opening ? *geometry->opening_rgb : std::array{clear[0],clear[1],clear[2]};
+    colors[0].clearValue={rgb[0]/255.,rgb[1]/255.,rgb[2]/255.,clear[3]/255.};
     for(auto &color:colors)color.storeOp=At1VkStoreOp_Store;
     auto z=AT1_VK_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
     z.view=actual.depth;z.depthStoreOp=At1VkStoreOp_Store;z.depthClearValue=0;
@@ -11530,6 +11564,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         if (!physical)model_capture=std::move(submission);
         return true;
     };
+    if (fold_opening) { ++first; ++n; }
     for (std::size_t i=first;i<actions.size();++i) {
         if (world_prefix.capture && i==world_prefix.key->end() && !capture_world_prefix())return false;
         if(cache_prefix && !use_prefix && i==geometry->field_prefix) {
