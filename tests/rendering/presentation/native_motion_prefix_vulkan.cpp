@@ -59,17 +59,28 @@ extern "C" At1VkBool __wrap_at1VkDeviceHasFeature(At1VkDevice device,At1VkFeatur
     return __real_at1VkDeviceHasFeature(device,feature);
 }
 
-extern "C" void __real_at1VkEncoderCopyTextureToTexture(At1VkEncoder,const At1VkTexelCopyTextureInfo *,
-    const At1VkTexelCopyTextureInfo *,const At1VkExtent3D *);
-extern "C" void __wrap_at1VkEncoderCopyTextureToTexture(At1VkEncoder e,const At1VkTexelCopyTextureInfo *a,
-    const At1VkTexelCopyTextureInfo *b,const At1VkExtent3D *n) {
+static void count_world_copy(const At1VkTexelCopyTextureInfo *b,const At1VkExtent3D *n) {
     if (measure_world && at1VkTextureGetUsage(b->texture)==(At1VkTextureUsage_TextureBinding|At1VkTextureUsage_CopyDst)) {
         const auto format=at1VkTextureGetFormat(b->texture);
         const auto bytes=std::uint64_t(n->width)*n->height*4;
         if (format==At1VkTextureFormat_RGBA8Unorm) { ++world_color_copies; world_color_copy_bytes+=bytes; }
         if (format==At1VkTextureFormat_R32Uint) { ++world_depth_copies; world_depth_copy_bytes+=bytes; }
     }
+}
+extern "C" void __real_at1VkEncoderCopyTextureToTexture(At1VkEncoder,const At1VkTexelCopyTextureInfo *,
+    const At1VkTexelCopyTextureInfo *,const At1VkExtent3D *);
+extern "C" void __wrap_at1VkEncoderCopyTextureToTexture(At1VkEncoder e,const At1VkTexelCopyTextureInfo *a,
+    const At1VkTexelCopyTextureInfo *b,const At1VkExtent3D *n) {
+    count_world_copy(b,n);
     __real_at1VkEncoderCopyTextureToTexture(e,a,b,n);
+}
+extern "C" void __real_at1VkEncoderCopyTexturePair(At1VkEncoder,const At1VkTexelCopyTextureInfo *,
+    const At1VkTexelCopyTextureInfo *,const At1VkExtent3D *);
+extern "C" void __wrap_at1VkEncoderCopyTexturePair(At1VkEncoder e,const At1VkTexelCopyTextureInfo *a,
+    const At1VkTexelCopyTextureInfo *b,const At1VkExtent3D *n) {
+    count_world_copy(&b[0],n);
+    count_world_copy(&b[1],n);
+    __real_at1VkEncoderCopyTexturePair(e,a,b,n);
 }
 extern "C" At1VkRenderPass __wrap_at1VkEncoderBeginRenderPass(At1VkEncoder encoder,
         const At1VkRenderPassDescriptor *desc) {
@@ -443,6 +454,31 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
         at1VkCommandBufferRelease(offscreen_command);at1VkEncoderRelease(unrelated);hw::scene_submitted();
         need(!output.reuse({7,changed.first},150),"a recording to an unrelated target cannot certify window pixels");
 
+        // The two frozen inputs carry different complete pictures, both with an unknown content hash.
+        const auto frozen=[](At1VkTexture color) {
+            auto seed=std::make_shared<OwnedScene::Seed>();
+            at1VkTextureAddRef(color);
+            seed->color=color;
+            seed->known_depth=SeedDepthValue{0,true};
+            return seed;
+        };
+        const auto seeded=[&](const auto &seed) {
+            auto scene=make_scene();
+            scene->actions.clear();
+            scene->seed=seed;
+            return scene;
+        };
+        const auto first_seed=frozen(first->target->color());
+        output.publish(seeded(first_seed),installed);
+        const auto background=paint(*next,150,false);
+        need(background.second==original.second,"frozen source supplies every output pixel");
+        output.publish(seeded(first_seed),installed);
+        const auto held=output.reuse({7,background.first},200);
+        need(held && paint(*held->slot,200,true).second==original.second,"reusing the same frozen input preserves the image");
+        output.publish(seeded(frozen(offscreen->color())),installed);
+        need(!output.reuse({7,background.first},200),"a replacement frozen input requires rasterization");
+        need(paint(*next,200,false).second==changed.second,"replacement source reaches every output pixel");
+
         output.publish(make_scene(),visual::VisualTarget::retain_source({78,width,height},2,SC.gen->color,0xffffffu));
         need(!output.reuse({7,changed.first},150),"layout changes require a new scene image");
         output.reset();
@@ -614,6 +650,118 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
     std::puts("Persistent World source: queued poses, cycling captured endpoints and an older held pose preserve exact color/raw/float depth.");
 }
 
+// A run of overlapping destination readers must preserve the two observed
+// prefixes without rasterizing every intermediate prefix on the GPU.
+void retained_feedback_prefix_pixels(bool mixed_depth=false,unsigned width=w,unsigned height=h,
+                                     At1VkBuffer resident_output={},bool capture=true) {
+    using namespace live;
+    constexpr unsigned count=32;
+    const auto pixels=std::size_t(width)*height, plane_bytes=pixels*sizeof(unsigned);
+    scene_position(0);
+    scene_reset(true);
+    scene_extent(width,height,w,h);
+    initialize_fixture_target(gpu::state(0,PSMCT32));
+    const auto stamp=[mixed_depth](unsigned i) {
+        if(mixed_depth) {
+            // An ordinary opaque draw between feedback groups writes well
+            // outside their rectangles. Switching scopes must keep that ink.
+            if (i%8==0) return Stamp{43,27,0xff004500u|i,0x1300u+i,0};
+            // Each row ends with a strict tie rejection over an earlier Z
+            // writer. The lower rows preserve saturated 32-bit integer Z.
+            const auto row=i%4,step=i/4,base=row>=2 ? 0xf1234500u : 0x1200u;
+            const auto alpha=step%4==0 ? 0x81000000u : 0x21000000u;
+            return Stamp{4,3+row*9,alpha|0x431200u|i,base+(step+1)/2,1u+row%3,step%2==0};
+        }
+        // Odd stamps pass alpha and write color/Z. Even stamps fail alpha
+        // and replace color alone. Every triangle overlaps its predecessor.
+        return Stamp{4,5,(i%2 ? 0x80000000u : 0x20000000u)|0x00101800u|i,100+i,1};
+    };
+    for(unsigned i=1;i<=count;++i) triangle(stamp(i),mixed_depth ? 1+(i-1)/(count/2) : i);
+    scene_prepare();
+    const auto encoder=at1VkBeginEncoding(g_device);
+    scene_encode(encoder,0); // initialize the source's physical planes
+    LOp start{};
+    start.picture_layout=authored_scene::layout.load();
+    motion_begin_native(*SC.gen,start);
+
+    const auto out=resident_output ? resident_output :
+        gpu::make_buffer(6ull*plane_bytes,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
+    const auto first_draw=world_raster_draws,first_depth_copy=world_depth_copies;
+    measure_world=true;
+    const auto encode_start=std::chrono::steady_clock::now();
+    for(unsigned checkpoint=0;checkpoint<2;++checkpoint) {
+        scene_encode(encoder,mixed_depth ? checkpoint+1 : (checkpoint+1)*count/2);
+        if(capture) copy_native_planes(encoder,out,3ull*plane_bytes*checkpoint,width,height);
+        else materialize_native_planes(encoder,width,height);
+    }
+    measure_world=false;
+    const auto draws=world_raster_draws-first_draw;
+    const auto command=at1VkEncoderFinish(encoder);
+    const auto submit_start=std::chrono::steady_clock::now();
+    const auto sequence=at1VkSubmit(g_device,1,&command);
+    need(command && sequence,"submit overlapping feedback readers");
+    if (width!=w || height!=h) {
+        need(at1VkDevicePoll(g_device,true,&sequence),"wait for both QHD checkpoints");
+        const auto completed=std::chrono::steady_clock::now();
+        using Milliseconds=std::chrono::duration<double,std::milli>;
+        std::cout<<"feedback extent="<<width<<'x'<<height<<" readback_bytes="<<(capture ? 6*plane_bytes : 0)
+                 <<" encode_ms="<<Milliseconds(submit_start-encode_start).count()
+                 <<" submit_to_fence_ms="<<Milliseconds(completed-submit_start).count()<<'\n';
+    }
+    at1VkCommandBufferRelease(command);at1VkEncoderRelease(encoder);
+    scene_submitted();
+    std::cout<<"Retained feedback: "<<count<<" overlapping draws, two RGBA/Z checkpoints, "
+             <<draws<<" Vulkan draw calls, "<<world_depth_copies-first_depth_copy<<" depth snapshots\n";
+    // Two sampled prefixes and split coverage can cost several draws per
+    // input. Replaying the entire growing prefix per primitive is quadratic.
+    need(draws<=count*6,"feedback submission work exceeded the linear draw budget");
+    if(!mixed_depth)
+        need(draws<=4,"each observed solid prefix has only one surviving color and one depth writer");
+    if(!capture) return;
+    std::vector<unsigned> data(6*pixels);
+    need(read_replay_buffer(out,6*plane_bytes,data.data()),"read both ordered feedback checkpoints");
+    if(!resident_output) at1VkBufferRelease(out);
+    for(unsigned checkpoint=0;checkpoint<2;++checkpoint) {
+        const auto last=(checkpoint+1)*count/2;
+        for(unsigned y=0;y<height;++y) for(unsigned x=0;x<width;++x) {
+            unsigned color=0,z=0;
+            for(unsigned i=1;i<=last;++i) {
+                const auto s=stamp(i);
+                const auto dx=(2ll*x+1)*w-2ll*s.x*width;
+                const auto dy=(2ll*y+1)*h-2ll*s.y*height;
+                if (dx<0 || dy<0 || dx*leg_y*height+dy*leg_x*width>=2ll*leg_x*leg_y*width*height ||
+                    s.z<z || (s.z==z && s.greater)) continue;
+                if((s.color>>24)>=64) {color=s.color;z=s.z;}
+                else if(s.afail==1) color=s.color;
+                else if(s.afail==2) z=s.z;
+                else color=(color&0xff000000u)|(s.color&0xffffffu);
+            }
+            const auto at=checkpoint*3*pixels+y*width+x;
+            const auto depth=std::bit_cast<unsigned>(float(std::min(z,0xffffffu))/16777216.f);
+            if (data[at]!=color || data[at+pixels]!=z || data[at+2*pixels]!=depth) {
+                std::cerr<<"feedback checkpoint "<<last<<" pixel "<<x<<','<<y
+                         <<" actual RGBA, integer Z, D32 "<<std::hex<<data[at]<<' '<<data[at+pixels]<<' '
+                         <<data[at+2*pixels]<<" expected "<<color<<' '<<z<<' '<<depth<<std::dec<<'\n';
+                throw std::runtime_error("ordered feedback pixel mismatch");
+            }
+        }
+    }
+}
+
+void repeated_feedback_qhd(bool capture_each_frame) {
+    constexpr unsigned width=2560,height=1440;
+    const auto out=gpu::make_buffer(6ull*width*height*sizeof(unsigned),At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
+    need(bool(out),"allocate the reusable QHD checkpoint buffer");
+    for(unsigned frame=0;frame<6;++frame) {
+        // The initial and final frame check all six planes against the CPU
+        // oracle, including when the middle frames measure just rendering.
+        const bool capture=capture_each_frame || frame==0 || frame==5;
+        std::cout<<"QHD iteration "<<frame<<'\n';
+        retained_feedback_prefix_pixels(false,width,height,out,capture);
+    }
+    at1VkBufferRelease(out);
+}
+
 void partial_replay_snapshot_pixels() {
     using namespace live;
     constexpr unsigned width=3200,height=1800;
@@ -696,14 +844,8 @@ void partial_replay_snapshot_pixels() {
             need(pass,"write the reference color and exact Z planes");
             at1VkRenderPassEnd(pass);
         }
-        const auto copy=[&](At1VkTexture src,At1VkTexture dst) {
-            auto a=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT,b=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;
-            a.texture=src;b.texture=dst;a.origin=b.origin={x,y,0};
-            const At1VkExtent3D pixel{1,1,1};
-            at1VkEncoderCopyTextureToTexture(encoder,&a,&b,&pixel);
-        };
-        copy(source->color,shadow.texture);
-        copy(source->depth_owner->integer,scratch->depth_owner->snapshot);
+        copy_snapshot_box(encoder,{x,y,1,1},source->color,shadow.texture,
+                          source->depth_owner->integer,scratch->depth_owner->snapshot);
         At1VkComputeDispatch dispatch{};
         dispatch.pipeline=pipeline;
         dispatch.sets[0]={group,0,nullptr};
@@ -1609,6 +1751,21 @@ int main(int argc,char **argv) try {
     }
     if(argc==2 && std::string_view(argv[1])=="scene-fork-liveness") {
         hw::scene_fork_liveness_fixture();
+        return 0;
+    }
+    if(argc==2 && std::string_view(argv[1])=="retained-feedback-qhd") {
+        hw::retained_feedback_prefix_pixels(false,2560,1440);
+        return 0;
+    }
+    if(argc==2 && (std::string_view(argv[1])=="retained-feedback-qhd-resident" ||
+                   std::string_view(argv[1])=="retained-feedback-qhd-render")) {
+        hw::repeated_feedback_qhd(std::string_view(argv[1])=="retained-feedback-qhd-resident");
+        return 0;
+    }
+    if(argc==2 && std::string_view(argv[1])=="retained-feedback-prefix") {
+        hw::retained_feedback_prefix_pixels();
+        hw::retained_feedback_prefix_pixels(true);
+        retained_screen_overwrite_pixels();
         return 0;
     }
     if(argc==2 && std::string_view(argv[1])=="visual-scene-reuse") {

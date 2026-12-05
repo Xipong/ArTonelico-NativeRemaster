@@ -37,7 +37,7 @@ void native_backdrop_no_copies() {
             hw::scene_position(at);
             need(hw::scene_picture({fixture_color,width,height,500+at},true).width==w,
                  "backdrop test did not select a QHD source");
-            auto image=hw::scene_seal_texture();
+            auto image=seal_pixels();
             need(bool(image),"backdrop test did not seal a QHD source");
             return image;
         };

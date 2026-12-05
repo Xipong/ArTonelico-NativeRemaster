@@ -316,22 +316,20 @@ pub unsafe extern "C" fn at1VkEncoderCopyTextureToBuffer(
         fail(&encoder.device, message);
     }
 }
-#[no_mangle]
-pub unsafe extern "C" fn at1VkEncoderCopyTextureToTexture(
-    h: At1VkEncoder,
-    src: *const At1VkTexelCopyTextureInfo,
-    dst: *const At1VkTexelCopyTextureInfo,
-    size: *const At1VkExtent3D,
-) {
-    let encoder = ref_handle::<Encoder, _>(h);
-    let Some(state) = encoder.outside_pass() else {
-        return;
-    };
-    let (Some(src), Some(dst), Some(size)) = (src.as_ref(), dst.as_ref(), size.as_ref()) else {
-        state.failed = true;
-        return;
-    };
-    let result = (|| {
+struct TextureCopy {
+    source: ImageRegion,
+    dest: ImageRegion,
+    read: TextureState,
+    write: TextureState,
+}
+
+impl TextureCopy {
+    unsafe fn prepare(
+        device: &Device,
+        src: &At1VkTexelCopyTextureInfo,
+        dst: &At1VkTexelCopyTextureInfo,
+        size: &At1VkExtent3D,
+    ) -> Result<Self, &'static str> {
         let source = image_region(src, size)?;
         let dest = image_region(dst, size)?;
         // Different mip levels or array layers can enter transfer layouts
@@ -345,8 +343,8 @@ pub unsafe extern "C" fn at1VkEncoderCopyTextureToTexture(
         if same_subresource {
             return Err("Image copy source and destination subresources overlap");
         }
-        if !same_device(&encoder.device, &source.texture.device)
-            || !same_device(&encoder.device, &dest.texture.device)
+        if !same_device(device, &source.texture.device)
+            || !same_device(device, &dest.texture.device)
             || source.texture.format != dest.texture.format
             || source.range.aspect_mask != dest.range.aspect_mask
             || source.texture.usage & At1VkTextureUsage_CopySrc == 0
@@ -368,23 +366,68 @@ pub unsafe extern "C" fn at1VkEncoderCopyTextureToTexture(
                 read.layout = vk::ImageLayout::GENERAL;
             }
         }
-        state.use_texture(&source.texture, source.range, read);
-        state.use_texture(&dest.texture, dest.range, write);
+        Ok(Self { source, dest, read, write })
+    }
+
+    unsafe fn acquire(&self, state: &mut EncoderState) {
+        state.use_texture(&self.source.texture, self.source.range, self.read);
+        state.use_texture(&self.dest.texture, self.dest.range, self.write);
+    }
+
+    unsafe fn record(&self, state: &EncoderState) {
         let copy = vk::ImageCopy::default()
-            .src_subresource(source.region.image_subresource)
-            .src_offset(source.region.image_offset)
-            .dst_subresource(dest.region.image_subresource)
-            .dst_offset(dest.region.image_offset)
-            .extent(source.region.image_extent);
-        state.emit_access_barriers();
+            .src_subresource(self.source.region.image_subresource)
+            .src_offset(self.source.region.image_offset)
+            .dst_subresource(self.dest.region.image_subresource)
+            .dst_offset(self.dest.region.image_offset)
+            .extent(self.source.region.image_extent);
         state.raw.cmd_copy_image(
             state.command(),
-            source.texture.raw,
-            read.layout,
-            dest.texture.raw,
-            write.layout,
+            self.source.texture.raw,
+            self.read.layout,
+            self.dest.texture.raw,
+            self.write.layout,
             &[copy],
         );
+    }
+}
+
+// A scene snapshot may require two independently allocated planes at exactly
+// the same draw boundary. Acquire both before issuing either copy, so the
+// first transfer cannot publish the other plane back to its shader readers.
+unsafe fn copy_textures<const N: usize>(
+    h: At1VkEncoder,
+    src: *const [At1VkTexelCopyTextureInfo; N],
+    dst: *const [At1VkTexelCopyTextureInfo; N],
+    size: *const At1VkExtent3D,
+) {
+    let encoder = ref_handle::<Encoder, _>(h);
+    let Some(state) = encoder.outside_pass() else { return };
+    let (Some(src), Some(dst), Some(size)) = (src.as_ref(), dst.as_ref(), size.as_ref()) else {
+        state.failed = true;
+        return;
+    };
+    let prepare = |index: usize| TextureCopy::prepare(&encoder.device, &src[index], &dst[index], size);
+    let result = (|| {
+        let first = prepare(0)?;
+        let second = if N == 2 {
+            let second = prepare(1)?;
+            for a in [&first.source, &first.dest] {
+                for b in [&second.source, &second.dest] {
+                    if a.texture.raw == b.texture.raw {
+                        return Err("Paired texture copies require independent images");
+                    }
+                }
+            }
+            Some(second)
+        } else {
+            None
+        };
+        first.acquire(state);
+        if let Some(other) = &second { other.acquire(state); }
+        state.emit_access_barriers();
+        first.record(state);
+        if let Some(other) = &second { other.record(state); }
         state.end_access();
         Ok(())
     })();
@@ -392,6 +435,26 @@ pub unsafe extern "C" fn at1VkEncoderCopyTextureToTexture(
         state.failed = true;
         fail(&encoder.device, message);
     }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn at1VkEncoderCopyTextureToTexture(
+    h: At1VkEncoder,
+    src: *const At1VkTexelCopyTextureInfo,
+    dst: *const At1VkTexelCopyTextureInfo,
+    size: *const At1VkExtent3D,
+) {
+    copy_textures::<1>(h, src.cast(), dst.cast(), size);
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn at1VkEncoderCopyTexturePair(
+    h: At1VkEncoder,
+    src: *const At1VkTexelCopyTextureInfo,
+    dst: *const At1VkTexelCopyTextureInfo,
+    size: *const At1VkExtent3D,
+) {
+    copy_textures::<2>(h, src.cast(), dst.cast(), size);
 }
 #[no_mangle]
 pub unsafe extern "C" fn at1VkEncoderReserveUpload(
