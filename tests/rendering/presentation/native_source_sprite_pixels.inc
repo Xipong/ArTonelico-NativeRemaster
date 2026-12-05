@@ -68,6 +68,15 @@ static void retained_source_over_sprites() {
     texture=std::make_shared<DecodedTexture>();
     texture->alpha={0,128,true};draw.texture=texture;paint(128);paint(47);
     need(scene.actions.size()==4 && scene.held_setups.back()[51]==0,"mixed texel alpha retains the destination");
+    const auto &third=std::get<OwnedScene::Draw>(scene.actions[2]);
+    const auto &fourth=std::get<OwnedScene::Draw>(scene.actions[3]);
+    need(third.setup_index==fourth.setup_index && scene.held_setups.size()==2,
+         "retained draws share the same effective raster setup");
+    ++setup.back();vertices[0].si=0xc0000000u;paint(67);
+    const auto &changed=std::get<OwnedScene::Draw>(scene.actions.back());
+    need(changed.setup_index==2 && scene.setup_for(changed).back()==setup.back() &&
+         scene.held_vertices[changed.run.first_vertex].si==(0xc0000000u|changed.setup_index),
+         "a changed setup keeps its new index and both vertex flags");
 }
 
 static void retained_sprite_damage_pixels() {

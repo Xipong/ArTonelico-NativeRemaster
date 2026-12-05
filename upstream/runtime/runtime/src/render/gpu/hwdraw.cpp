@@ -2116,6 +2116,10 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
     std::vector<RasterSetup> held_setups;
     std::vector<Vtx> held_vertices;
     const RasterSetup &setup_for(const Draw &draw) const { return held_setups[draw.setup_index]; }
+    static bool same_setup(const RasterSetup &stored,const std::uint32_t *words,unsigned source_mode) {
+        return stored[51]==source_mode && std::equal(stored.begin(),stored.begin()+51,words) &&
+            std::equal(stored.begin()+52,stored.end(),words+52);
+    }
     // The previous sprite wrote its exact source RGB at every covered sample.
     // Reapplying the same sample with (Cs-Cd)*As/128+Cd leaves every byte
     // unchanged, including when As is greater than one. No Z or alpha is writable.
@@ -2125,8 +2129,7 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
             last->texture!=draw.texture || last->run.vertices!=vertices.size() ||
             !std::ranges::equal(last->run.scissor,draw.run.scissor)) return false;
         const auto &prior=setup_for(*last);
-        if (prior[51]!=2 || !std::equal(prior.begin(),prior.begin()+51,setup) ||
-            !std::equal(prior.begin()+52,prior.end(),setup+52)) return false;
+        if (!same_setup(prior,setup,2)) return false;
         const auto painted=std::span(held_vertices).subspan(last->run.first_vertex,vertices.size());
         return std::ranges::equal(painted,vertices,[](Vtx before,Vtx after) {
             before.a=after.a;
@@ -2156,10 +2159,14 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
                 }
             }
         }
-        draw.setup_index=static_cast<std::uint32_t>(held_setups.size());
+        const unsigned effective_mode=source_mode ? source_mode : setup[51];
+        if (held_setups.empty() || !same_setup(held_setups.back(),setup,effective_mode)) {
+            auto &row=held_setups.emplace_back();
+            std::copy_n(setup,kHwSetup,row.begin());
+            row[51]=effective_mode;
+        }
+        draw.setup_index=static_cast<std::uint32_t>(held_setups.size()-1);
         draw.run.first_vertex=static_cast<std::uint32_t>(held_vertices.size());
-        std::copy_n(setup,kHwSetup,held_setups.emplace_back().begin());
-        if (source_mode)held_setups.back()[51]=source_mode;
         const auto first=held_vertices.insert(held_vertices.end(),vertices.begin(),vertices.end());
         for (auto v=first;v!=held_vertices.end();++v)
             v->si=(v->si&0xc0000000u)|draw.setup_index;
@@ -10363,8 +10370,9 @@ bool OwnedScene::prepare_source(At1VkEncoder encoder) const noexcept try {
     candidate->topology=topology;candidate->source_vertices=held_vertices;candidate->source_setups=held_setups;
     candidate->bindings=std::make_shared<SceneBindings>();
     std::vector<std::uint8_t> field;
-    field.reserve(held_setups.size());
-    candidate->bounds.reserve(held_setups.size());
+    const auto draw_capacity=std::min(actions.size(),held_vertices.size());
+    field.reserve(draw_capacity);
+    candidate->bounds.reserve(draw_capacity);
     // Only the most recent source snapshot can supply a self-sampling draw.
     std::size_t source_copy=actions.size();
     for (std::size_t i=0;i<actions.size();++i) {
