@@ -1821,34 +1821,39 @@ void opaque_screen_depth() {
         seeded_colors[i]=0x407020u|((i&1 ? 151u : 39u)<<24);
     const At1VkRgba8MipData colors{seeded_colors.data(),seeded_colors.size()};
     need(at1VkUploadRgba8MipChain(g_device,seed->color,1,&colors),"upload varied CT24 seed alpha");
-    const auto opening=[&](bool over,bool seeded,bool control,bool black) {
+    const auto opening=[&](bool over,bool seeded,bool control,bool black,bool middle_color=false) {
         OwnedScene scene;
         scene.device=g_device;scene.continuity=1;scene.projection=1.f;
         scene.width=scene.logical_w=width;scene.height=scene.logical_h=height;
         scene.clear={std::uint8_t(black ? 0 : 81),0,0,87};
         if (seeded)scene.seed=seed;
-        OwnedScene::RasterSetup setup{};
-        setup[0]=over ? 0xaa08u : 0xa00u;setup[7]=over ? 0x44100u : 0x100u;
-        setup[3]=PSMCT24;setup[6]=PSMZ16S;setup[23]=0xffffu;
-        OwnedScene::Draw draw{};
-        draw.run.look=classify(setup.data(),false);
-        draw.destination=draw.run.look.native_compose || draw.run.look.gs_source_over;
-        draw.run.vertices=6;draw.run.shapes=1;draw.run.scissor[2]=width;draw.run.scissor[3]=height;
-        const auto p=[](float x,float y) {return Vtx{x,y,0,0,0,0,128,0,0,1,0,0};};
-        const std::array quad{p(3,2),p(24,2),p(3,19),p(24,2),p(24,19),p(3,19)};
-        scene.hold_draw(draw,setup.data(),quad);
+        const auto ink=[&](bool source_over,float red) {
+            OwnedScene::RasterSetup setup{};
+            setup[0]=source_over ? 0xaa08u : 0xa00u;setup[7]=source_over ? 0x44100u : 0x100u;
+            setup[3]=PSMCT24;setup[6]=PSMZ16S;setup[23]=0xffffu;
+            OwnedScene::Draw draw{};
+            draw.run.look=classify(setup.data(),false);
+            draw.destination=draw.run.look.native_compose || draw.run.look.gs_source_over;
+            draw.run.vertices=6;draw.run.shapes=1;draw.run.scissor[2]=width;draw.run.scissor[3]=height;
+            const auto p=[&](float x,float y) {return Vtx{x,y,0,red,0,0,128,0,0,1,0,0};};
+            const std::array quad{p(3,2),p(24,2),p(3,19),p(24,2),p(24,19),p(3,19)};
+            scene.hold_draw(draw,setup.data(),quad);
+        };
+        ink(over,0);
+        if (middle_color)ink(false,95);
+        ink(!over,0);
         const auto encoder=at1VkBeginEncoding(g_device);
-        need(scene.prepare_source(encoder) && scene.geometry->opening_preserves_black_clear,
+        need(scene.prepare_source(encoder) && scene.geometry->black_clear_prefix==(middle_color ? 1u : 2u),
              "black zero Screen is independent of preserved destination alpha");
         if (control) {
             auto normal=std::make_shared<OwnedScene::Geometry>(*scene.geometry);
-            normal->opening_preserves_black_clear=false;scene.geometry=normal;
+            normal->black_clear_prefix=0;scene.geometry=normal;
         }
         measure_world=true;
         const auto before=world_raster_draws;
         need(scene.record_at(1,encoder,*target),"record black zero Screen");
         measure_world=false;
-        need((before==world_raster_draws)==(black && !seeded && !control),
+        need((before==world_raster_draws)==(black && !seeded && !control && !middle_color),
              "only a fresh identical black clear removes the raster");
         auto pixels=read(encoder,target->color(),target->depth(),width,height,LV.replay_scratch.planes->depth_owner->integer);
         scene.recording_submitted(*target);
@@ -1858,6 +1863,9 @@ void opaque_screen_depth() {
         const auto clear=opening(over,false,false,true),reference=opening(over,false,true,true);
         need(clear.color==reference.color && clear.depth==reference.depth && clear.exact==reference.exact &&
              clear.color.front()==(87u<<24),"folding a partial black Screen retains RGBA, R32 and D32");
+        const auto barrier=opening(over,false,false,true,true),complete=opening(over,false,true,true,true);
+        need(barrier.color==complete.color && barrier.depth==complete.depth && barrier.exact==complete.exact,
+             "a different middle writer ends the black prefix before the following Screen draw");
         const auto imported=opening(over,true,false,true),colored=opening(over,false,false,false);
         const auto inside=width*5+7;
         need(imported.color[inside]==(seeded_colors[inside]&0xff000000u) &&

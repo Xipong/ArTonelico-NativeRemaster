@@ -1957,7 +1957,7 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
         std::size_t world_actions{},zero_depth_sprite_end{};
         scene_snapshot_batch::Rect screen_writes{};
         std::optional<std::array<std::uint8_t,3>> opening_rgb;
-        bool opening_preserves_black_clear{};
+        std::size_t black_clear_prefix{};
         struct SpriteSpan { std::size_t first,end;scene_snapshot_batch::Rect area; };
         std::vector<SpriteSpan> local_sprite_spans;
         bool bounded_writers{true},pixel_local_screen{},raster_only{};
@@ -10902,10 +10902,9 @@ bool OwnedScene::prepare_source(At1VkEncoder encoder) const noexcept try {
         const auto *sc=draw->run.scissor;
         std::array box{sc[0],sc[1],sc[2],sc[3]};
         if(vertices.empty())return false;
-        if (!i) {
-            candidate->opening_rgb=opening_screen_rgb(*draw,vertices,setup_for(*draw),width,height,logical_w,logical_h);
-            candidate->opening_preserves_black_clear=preserves_black_clear(*draw,vertices,setup_for(*draw));
-        }
+        if (!i)candidate->opening_rgb=opening_screen_rgb(*draw,vertices,setup_for(*draw),width,height,logical_w,logical_h);
+        if (i==candidate->black_clear_prefix && preserves_black_clear(*draw,vertices,setup_for(*draw)))
+            ++candidate->black_clear_prefix;
         if(snapshots || draw->run.look.ct24_sprite || draw->run.look.ct24_depth_sprite) {
             const double ratio[]{double(width)/logical_w,double(height)/logical_h};
             for(unsigned axis=0;axis<2;++axis) {
@@ -11599,9 +11598,12 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
     At1VkRenderPassColorAttachment colors[2]{AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT,AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT};
     colors[0].view=actual.color;colors[1].view=target.depth_owner->integer;
     const std::array clear_rgb{clear[0],clear[1],clear[2]};
-    const bool black_opening=geometry->opening_preserves_black_clear && clear_rgb==std::array<std::uint8_t,3>{};
-    const bool fold_opening=!first && !initial && !applied && (geometry->opening_rgb || black_opening) && waves.empty();
-    const auto rgb=fold_opening ? geometry->opening_rgb.value_or(clear_rgb) : clear_rgb;
+    std::size_t folded_draws=0;
+    if (!first && !initial && !applied && waves.empty()) {
+        if (geometry->opening_rgb)folded_draws=1;
+        else if (clear_rgb==std::array<std::uint8_t,3>{})folded_draws=geometry->black_clear_prefix;
+    }
+    const auto rgb=folded_draws ? geometry->opening_rgb.value_or(clear_rgb) : clear_rgb;
     colors[0].clearValue={rgb[0]/255.,rgb[1]/255.,rgb[2]/255.,clear[3]/255.};
     for(auto &color:colors)color.storeOp=At1VkStoreOp_Store;
     auto z=AT1_VK_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
@@ -11693,7 +11695,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
     const Box patch=use_prefix && !seed ? geometry->prefix_patch : Box{};
     if (!applied) {
         if (!initial || patch.area()) {
-            const auto start=std::size_t(fold_opening);
+            const auto start=folded_draws;
             const auto *opening=!initial && !damage.area() && start<actions.size() ?
                 std::get_if<World>(&actions[start]) : nullptr;
             const auto *object=opening && opening->object && opening->visible(game_time_ns) ?
@@ -11855,7 +11857,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         if (!physical)model_capture=std::move(submission);
         return true;
     };
-    if (fold_opening) { ++first; ++n; }
+    first+=folded_draws;n+=folded_draws;
     for (std::size_t i=first;i<actions.size();++i) {
         while (!sprite_spans.empty() && sprite_spans.front().end<=i) sprite_spans=sprite_spans.subspan(1);
         const auto *sprites=!sprite_spans.empty() && sprite_spans.front().first<=i ? &sprite_spans.front() : nullptr;
