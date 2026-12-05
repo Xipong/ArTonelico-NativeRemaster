@@ -3,12 +3,13 @@
 #include "at1_sha256.hpp"
 
 #include <algorithm>
+#include <array>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <functional>
 #include <memory>
-#include <unordered_map>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -82,7 +83,6 @@ public:
         // and name lookup use views into this mount's immutable catalog.
         catalog_ = std::move(storage);
         members_.reserve(member_count);
-        named_.reserve(member_count);
         const auto *names = reinterpret_cast<const char *>(catalog.data() + records_size);
         for (std::size_t i = 0; i < member_count; ++i) {
             const auto *record = catalog.data() + i * 12;
@@ -92,16 +92,17 @@ public:
             if (info.size != word(record + 8))
                 throw std::runtime_error(std::string("installed RPK member size mismatch: ") + path);
             const std::string_view name(path);
-            named_.emplace(name, i);
+            auto &slot = named_[name_slot(name)];
+            if (!slot) slot = static_cast<std::uint16_t>(i + 1);
             members_.push_back({word(record + 8), name, info});
         }
     }
 
     std::optional<MemberInfo> find(std::string_view path) const {
-        const auto found = named_.find(path);
-        if (found == named_.end()) return {};
-        const auto &member = members_[found->second];
-        return MemberInfo{static_cast<std::uint32_t>(found->second), member.bytes};
+        const auto found = named_[name_slot(path)];
+        if (!found) return {};
+        const auto ordinal = std::uint32_t(found - 1);
+        return MemberInfo{ordinal, members_[ordinal].bytes};
     }
 
     void read_member(std::uint32_t ordinal, std::uint64_t offset, char *out, std::size_t size) const {
@@ -138,8 +139,18 @@ private:
             throw std::runtime_error("installed RPK member changed since admission: " + std::string(member.path));
         return file;
     }
+    // The authenticated roster has a fixed population and never deletes a
+    // member. Store ordinals directly in one table; zero terminates a probe.
+    static constexpr auto name_slots = std::bit_ceil(member_count * 2);
+    static_assert(member_count < UINT16_MAX);
+    std::size_t name_slot(std::string_view name) const {
+        auto slot = std::hash<std::string_view>{}(name) & (name_slots - 1);
+        while (named_[slot] && members_[named_[slot] - 1].path != name)
+            slot = (slot + 1) & (name_slots - 1);
+        return slot;
+    }
     std::shared_ptr<const std::vector<std::uint8_t>> catalog_;
-    std::unordered_map<std::string_view, std::size_t> named_;
+    std::array<std::uint16_t, name_slots> named_{};
     OpenFile open_;
     InspectFile inspect_;
     ReadFile read_file_;
