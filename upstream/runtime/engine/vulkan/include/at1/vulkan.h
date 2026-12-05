@@ -1121,8 +1121,9 @@ typedef struct At1VkComputeBinding {
     uint32_t const * offsets;
 } At1VkComputeBinding;
 
-/* Concrete inputs and outputs of one native compute operation. Buffer and
- * image handles point directly to the allocations used by its shaders. */
+/* Dependencies of one native compute operation. Descriptor sets retain their
+ * buffers. A read-only, host-uploaded buffer with no GPU writer already has
+ * its required read scope at submission and needs no extra declaration. */
 typedef struct At1VkComputeUse {
     At1VkBuffer buffer;
     At1VkTexture image;

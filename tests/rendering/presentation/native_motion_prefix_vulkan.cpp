@@ -1,3 +1,4 @@
+#include <ctime>
 #include "../../native_pipeline_layout.hpp"
 // Native Vulkan prefix copies and the renderer's retained endpoint leases.
 #include "at1_display_resources.hpp"
@@ -30,7 +31,7 @@ struct IndirectCall {
 std::vector<IndirectCall> *capture_indirect_calls{};
 At1VkEncoder captured_pass_encoder{};
 std::uint64_t world_color_copy_bytes{},world_depth_copy_bytes{};
-unsigned world_compute_dispatches{};
+unsigned world_compute_dispatches{}, visibility_dependencies{};
 enum class LimitedWorldCaps { none, storage_buffers, dynamic_storage, indirect_feature, indirect_minimum };
 LimitedWorldCaps limited_world_caps{};
 
@@ -149,6 +150,8 @@ extern "C" void __real_at1VkEncoderDispatch(At1VkEncoder,const At1VkComputeDispa
 extern "C" void __wrap_at1VkEncoderDispatch(At1VkEncoder encoder,const At1VkComputeDispatch *dispatches,std::size_t count,
                                               const At1VkComputeUse *uses,std::size_t use_count) {
     if(measure_world)world_compute_dispatches+=count;
+    if(measure_world && count && dispatches[0].pipeline==ps2::renderer::gpu::hw::g_gpu.world_indirect_compute)
+        visibility_dependencies+=use_count;
     __real_at1VkEncoderDispatch(encoder,dispatches,count,uses,use_count);
 }
 namespace ps2::renderer::gpu::hw {

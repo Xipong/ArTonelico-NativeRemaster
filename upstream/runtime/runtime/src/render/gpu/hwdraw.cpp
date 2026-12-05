@@ -8572,7 +8572,6 @@ class SceneRenderPass {
     struct PreparedIndirect {
         unsigned candidates{},buckets{};
         At1VkDescriptorSet input{};
-        At1VkBuffer candidates_page{};
         std::uint32_t offset{};
         bool owns_spill{};
         ~PreparedIndirect() {
@@ -8625,7 +8624,7 @@ class SceneRenderPass {
         if (reusable) at1VkDescriptorSetAddRef(input);
         else prepared.owns_spill=true;
         prepared.candidates=input_page.candidates;prepared.buckets=input_page.buckets;
-        prepared.input=input;prepared.candidates_page=slice.buffer;prepared.offset=static_cast<std::uint32_t>(slice.offset);
+        prepared.input=input;prepared.offset=static_cast<std::uint32_t>(slice.offset);
         return true;
     }
 
@@ -8645,13 +8644,11 @@ class SceneRenderPass {
             // Every block owns a disjoint output window. The encoder records
             // their shared input/output dependency once before this batch.
             std::array<At1VkComputeDispatch,world_indirect_block_limit> dispatches{};
-            std::array<At1VkComputeUse,1+3*world_indirect_block_limit> uses{};
-            uses[0]={.buffer=g_gpu.world_indirect_commands,.writable=true};
+            // Roster, pose and camera are sealed host-upload pages retained by
+            // the input set. Queue submission publishes their host writes.
+            const At1VkComputeUse output{.buffer=g_gpu.world_indirect_commands,.writable=true};
             for (unsigned i=0;i<blocks;++i) {
                 const auto &batch=prepared[i];
-                uses[1+i*3].buffer=batch.candidates_page;
-                uses[2+i*3].buffer=pending_blocks_[i].pose;
-                uses[3+i*3].buffer=pending_blocks_[i].camera;
                 auto &dispatch=dispatches[i];
                 dispatch.pipeline=g_gpu.world_indirect_compute;
                 dispatch.sets[0]={g_gpu.world_indirect_output_group,0,nullptr};
@@ -8661,7 +8658,7 @@ class SceneRenderPass {
                 indirect_candidates+=batch.candidates;
                 indirect_buckets+=batch.buckets;++indirect_dispatches;
             }
-            at1VkEncoderDispatch(encoder,dispatches.data(),blocks,uses.data(),1+3*blocks);
+            at1VkEncoderDispatch(encoder,dispatches.data(),blocks,&output,1);
             if (draw_trace::current) [[unlikely]] {
                 std::array<draw_trace::Readback::BucketRange,world_indirect_block_limit> ranges;
                 for (unsigned i=0;i<blocks;++i)

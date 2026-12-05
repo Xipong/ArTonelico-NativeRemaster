@@ -135,9 +135,9 @@ int recording_benchmark(int argc,char **argv) {
     measure_world=true;
     record(1,false);
     measure_world=false;capture_indirect_calls=nullptr;
-    std::printf("BENCH_COUNTS instances=%u buckets=%u passes=%u dispatches=%u draws=%u descriptor_sets=%u descriptor_entries=%u sealed_pages=%u sealed_bytes=%" PRIu64 " buffer_refs=%u set_refs=%u\n",
+    std::printf("BENCH_COUNTS instances=%u buckets=%u passes=%u dispatches=%u draws=%u descriptor_sets=%u descriptor_entries=%u sealed_pages=%u sealed_bytes=%" PRIu64 " buffer_refs=%u set_refs=%u visibility_dependencies=%u\n",
         instances,unsigned(indirect.size()),world_passes,world_compute_dispatches,world_raster_draws,
-        created_sets,descriptor_entries,sealed_pages,sealed_bytes,buffer_refs,set_refs);
+        created_sets,descriptor_entries,sealed_pages,sealed_bytes,buffer_refs,set_refs,visibility_dependencies);
     for(unsigned i=0;i<samples;++i)record(i,true);
     verify();
     std::printf("BENCH_ACCEPT samples=%u warmup=%u original_oracles=2 sampled_oracles=6 dimensions=%ux%u\n",
