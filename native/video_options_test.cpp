@@ -72,5 +72,32 @@ int main(int argc, char **argv) {
     constexpr auto client=v::client_viewport({137,0,1065,799},1339,799,1071,639);
     static_assert(client.x==110 && client.width==852 && client.height==639);
     assert(v::presentation_options(7, false) == 7 && v::presentation_options(7, true) == 0x80000007u);
+    // Production sampling/coverage contract: all three repaint results,
+    // a translated viewport, invalid proofs and the integer resolve limits.
+    using K = v::RepaintRegion::Kind;
+    using M = v::ResolveMode;
+    using P = v::BlitPipeline;
+    constexpr v::BlitParams point{100,80,100,80,v::kOutputDriven};
+    constexpr v::PixelRect viewport{20,10,100,80};
+    static_assert(point.pipeline() == P::native_size);
+    static_assert(v::project_affected_region(point,{0,0,100,80},viewport).kind == K::full);
+    static_assert(v::project_affected_region(point,{50,40,0,0},viewport).kind == K::empty);
+    constexpr auto crop = v::project_affected_region(point,{3,4,5,6},viewport);
+    static_assert(crop.kind == K::clipped && crop.rect == v::PixelRect{22,13,7,8});
+    static_assert(v::project_affected_region(point,{99,79,2,1},viewport).kind == K::full);
+    static_assert(v::project_affected_region(point,{0,0,1,1},{20,10,99,80}).kind == K::full);
+    static_assert(v::project_affected_region({100,80,100,80,0},{3,4,5,6},viewport).kind == K::full);
+    static_assert(v::project_affected_region({0,80,100,80,v::kOutputDriven},{0,0,0,0},viewport).kind == K::full);
+    static_assert(v::BlitParams{125,100,100,80,v::kOutputDriven}.pipeline() == P::fractional_area);
+    static_assert(v::BlitParams{150,120,100,80,v::kOutputDriven}.pipeline() == P::fractional_area);
+    static_assert(v::blit_uniform({800,640,100,80,v::kOutputDriven}).resolve_mode == M::exact_area);
+    static_assert(v::blit_uniform({801,640,100,80,v::kOutputDriven}).resolve_mode == M::bounded_reduction);
+    static_assert(v::project_affected_region({801,640,100,80,v::kOutputDriven},{1,1,1,1},viewport).kind == K::full);
+    static_assert(v::blit_uniform({37,17,19,29,v::kOutputDriven}).resolve_mode == M::exact_area);
+    static_assert(v::blit_uniform({106,80,100,80,0}).resolve_mode == M::reconstruct);
+    static_assert(v::blit_uniform({107,80,100,80,0}).resolve_mode == M::bounded_reduction);
+    static_assert(v::blit_uniform({100000,100,65535,80,v::kOutputDriven}).resolve_mode == M::bounded_reduction);
+    constexpr v::BlitParams up{50,40,100,80,v::kOutputDriven | v::kEdgeAA};
+    static_assert(v::project_affected_region(up,{20,15,2,2},viewport).rect == v::PixelRect{51,31,22,22});
     std::cout << "native video contracts PASS\n";
 }

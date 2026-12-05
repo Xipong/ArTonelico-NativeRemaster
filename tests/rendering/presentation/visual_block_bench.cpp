@@ -284,7 +284,7 @@ int bench(unsigned w,unsigned h,unsigned warmup,unsigned samples,const char *pat
     using Texture=std::unique_ptr<std::remove_pointer_t<At1VkTexture>,decltype(&at1VkTextureRelease)>;
     Texture drawable(nullptr,at1VkTextureRelease);
     RetainedPicture picture{};
-    native_video::BlitParams params{};
+    decltype(picture.blit) params{};
     SamplerGroup scene_sampler;
     if (drawable_w && drawable_h) {
         g_surface_width=drawable_w;
@@ -298,9 +298,18 @@ int bench(unsigned w,unsigned h,unsigned warmup,unsigned samples,const char *pat
         drawable.reset(at1VkDeviceCreateTexture(g_device,&desc));
         need(bool(drawable),"create offscreen presentation target");
         const auto fit=native_video::fit(int(drawable_w),int(drawable_h),at1::camera::AspectRatio{int(w),int(h)});
-        params={w,h,unsigned(fit.width),unsigned(fit.height),native_video::presentation_options(look,true)};
+        // This benchmark is also compiled against historical renderer checkouts.
+        // Adapt only its input ABI, never the production sampling algorithm.
+        [&]<class Params>(Params &p) {
+            const auto flags=native_video::presentation_options(look,true);
+            if constexpr(requires {p.source_width;p.target_width;})
+                p={w,h,unsigned(fit.width),unsigned(fit.height),flags};
+            else {
+                p[0]=w;p[1]=h;p[5]=unsigned(fit.width);p[6]=unsigned(fit.height);p[7]=flags;
+            }
+        }(params);
         std::printf("DISPLAY scene=%ux%u viewport=%ux%u drawable=%ux%u format=BGRA8Unorm\n",
-                    w,h,params.target_width,params.target_height,drawable_w,drawable_h);
+                    w,h,unsigned(fit.width),unsigned(fit.height),drawable_w,drawable_h);
     }
     auto group=[&](At1VkTexture color) { return drawable ? make_blit_group(color) : scene_sampler(color); };
     VisualSceneOutput display(g_device,2);

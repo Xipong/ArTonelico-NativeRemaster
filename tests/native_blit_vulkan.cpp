@@ -200,6 +200,17 @@ BlitProbe *blit_open(const char *shader) {
 void blit_close(BlitProbe *probe) { delete probe; }
 const char *blit_adapter(BlitProbe *probe) { return probe->name.c_str(); }
 const char *blit_error() { return error.c_str(); }
+// Invoke exactly the production projection, then compare the affected pixels
+// with an independent full-frame render in the Python probe.
+int blit_project_region(const BlitParams *params, const std::uint32_t *source,
+                        std::uint32_t *scissor) {
+    const auto crop=project_affected_region(*params,{source[0],source[1],source[2],source[3]},
+        {0,0,params->target_width,params->target_height});
+    const auto rect=crop.rect.array();
+    std::copy(rect.begin(),rect.end(),scissor);
+    if (!crop.bounded()) return 0;
+    return crop.draws() ? 2 : 1;
+}
 int blit_read(BlitProbe *probe, const void *fields, const BlitParams *params,
               const std::uint32_t *scissor, std::uint8_t *out) {
     try { probe->render(fields, *params, scissor, out); return 1; }

@@ -28,7 +28,12 @@ enum class BlitPipeline { general, native_size, fractional_area };
 
 struct BlitParams {
     std::uint32_t source_width{}, source_height{}, target_width{}, target_height{}, options{};
-    bool operator==(const BlitParams &) const = default;
+    constexpr bool operator==(const BlitParams &other) const {
+        return source_width == other.source_width && source_height == other.source_height &&
+            target_width == other.target_width && target_height == other.target_height &&
+            options == other.options;
+    }
+    constexpr bool operator!=(const BlitParams &other) const { return !(*this == other); }
 
     constexpr bool output_driven() const { return (options & kOutputDriven) != 0; }
     constexpr bool edge_aa() const { return (options & kEdgeAA) != 0; }
@@ -43,7 +48,11 @@ struct BlitParams {
         return source_width && source_height && target_width && target_height &&
             target_width <= kMaxResolveOutputExtent && target_height <= kMaxResolveOutputExtent &&
             source_width <= std::uint64_t(kMaxResolveReduction) * target_width &&
-            source_height <= std::uint64_t(kMaxResolveReduction) * target_height;
+            source_height <= std::uint64_t(kMaxResolveReduction) * target_height &&
+            // The shader uses u32 interval products and a u32 normalization area.
+            std::uint64_t(source_width) * target_width <= std::numeric_limits<std::uint32_t>::max() &&
+            std::uint64_t(source_height) * target_height <= std::numeric_limits<std::uint32_t>::max() &&
+            std::uint64_t(source_width) * source_height <= std::numeric_limits<std::uint32_t>::max();
     }
     constexpr ResolveMode resolve_mode() const {
         if (output_driven() && reducing())
@@ -70,7 +79,8 @@ struct BlitUniform {
     BlitParams params;
     ResolveMode resolve_mode;
 };
-static_assert(std::is_standard_layout_v<BlitParams> && std::is_trivially_copyable_v<BlitUniform>);
+static_assert(std::is_standard_layout_v<BlitParams> && std::is_standard_layout_v<BlitUniform> &&
+              std::is_trivially_copyable_v<BlitUniform>);
 static_assert(sizeof(BlitParams) == 20 && sizeof(BlitUniform) == 24);
 static_assert(offsetof(BlitParams, source_width) == 0 && offsetof(BlitParams, source_height) == 4 &&
               offsetof(BlitParams, target_width) == 8 && offsetof(BlitParams, target_height) == 12 &&
@@ -79,7 +89,9 @@ constexpr BlitUniform blit_uniform(BlitParams params) { return {params, params.r
 
 struct PixelRect {
     std::uint32_t x{}, y{}, width{}, height{};
-    bool operator==(const PixelRect &) const = default;
+    constexpr bool operator==(const PixelRect &other) const {
+        return x == other.x && y == other.y && width == other.width && height == other.height;
+    }
     constexpr bool empty() const { return !width || !height; }
     constexpr bool inside(std::uint32_t w, std::uint32_t h) const {
         return x <= w && y <= h && width <= w - x && height <= h - y;

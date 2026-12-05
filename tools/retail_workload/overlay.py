@@ -115,13 +115,20 @@ bool workload_queue_timing() {
         if(g_replay_output_directory) {
             config.usage |= At1VkTextureUsage_CopySrc;
         }''')
+        # The overlay also runs against the original eight-word presentation ABI.
+        if 'const auto params=retained_blit_params(g_picture);' in source:
+            blit_args = 'params'
+        elif 'retained_blit_words(g_picture,words);' in source:
+            blit_args = 'words'
+        else:
+            raise ValueError('Unsupported presentation parameter owner')
         edit('    const auto pending=g_pending_present_source.exchange(0);','''    if(g_replay_output_directory) {
             const auto ordinal=test_clock.i+1;
             if(g_replay_every_output || std::find(g_replay_output_indices.begin(),g_replay_output_indices.end(),ordinal)!=g_replay_output_indices.end()) {
                 if(!test_clock.active) ::at1::workload_clock::fail("display ordinal requires a verified sample plan");
                 const auto directory=std::string(g_replay_output_directory)+"/"+std::to_string(ordinal);
                 g_replay_output_capture.select_scene_texture(directory,g_picture.frame,nullptr);
-                g_replay_output_capture.encode(g_device,image_encoder.get(),drawable.texture,g_picture.frame,params,g_video_limits.maxBufferSize);
+                g_replay_output_capture.encode(g_device,image_encoder.get(),drawable.texture,g_picture.frame,''' + blit_args + ''',g_video_limits.maxBufferSize);
             }
         }
         const auto pending=g_pending_present_source.exchange(0);''')

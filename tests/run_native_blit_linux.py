@@ -108,11 +108,21 @@ class VulkanBlit:
         lib.blit_read.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(self.Params),
                                   ctypes.POINTER(ctypes.c_uint32), ctypes.c_void_p]
         lib.blit_read.restype = ctypes.c_int
+        lib.blit_project_region.argtypes = [ctypes.POINTER(self.Params),
+                                           ctypes.POINTER(ctypes.c_uint32), ctypes.POINTER(ctypes.c_uint32)]
+        lib.blit_project_region.restype = ctypes.c_int
         self.lib = lib
         self.handle = lib.blit_open(shader.encode())
         if not self.handle:
             raise RuntimeError(lib.blit_error().decode())
         self.adapter = {'device': lib.blit_adapter(self.handle).decode(), 'backend_type': 'Vulkan'}
+
+    def projected_region(self, sw, sh, w, h, options, source_box):
+        params = self.Params(sw, sh, w, h, options)
+        source = self.Scissor(*source_box)
+        scissor = self.Scissor()
+        kind = self.lib.blit_project_region(ctypes.byref(params), source, scissor)
+        return kind, tuple(scissor)
 
     def close(self):
         self.lib.blit_close(self.handle)
@@ -172,6 +182,56 @@ def check_pixels(render, args):
         assert np.all(pixels[:, :, 3] == 255)
         records.append({'output_driven': True, 'source': [sw, sh], 'output': [w, h],
                         'max_error_lsb': error})
+    records.extend(check_projected_regions(render))
+    return records
+
+
+def check_projected_regions(render):
+    # Compare complete GPU output with a scissored redraw of the same pixels.
+    # A rectangle is not a proof if any fragment outside it changes. Include
+    # nonzero retained content, a black attachment clear, and every look bit.
+    rng = np.random.default_rng(721)
+    cases = [(60,44,60,44,0), (75,55,60,44,0), (90,66,60,44,0),
+             (120,88,60,44,0), (77,57,61,45,0), (37,17,19,29,0),
+             (128,112,16,14,0)]
+    cases += [(37,29,61,47,look) for look in range(8)]
+    cases += [(37,29,37,61,look) for look in (0,1,4,5)]
+    records = []
+    for sw,sh,w,h,look in cases:
+        options = 0x80000000 | look
+        # A corner and an interior patch exercise clamping as well as both
+        # signs of the directional reconstruction taps.
+        for sx,sy in ((0,0), (sw//2-2,sh//2-2), (sw-4,sh-4)):
+            source_box = (sx,sy,4,4)
+            kind, crop = render.projected_region(sw,sh,w,h,options,source_box)
+            assert kind == 2, (sw,sh,w,h,look,source_box,kind,crop)
+            x,y,cw,ch = crop
+            assert 0 <= x < x+cw <= w and 0 <= y < y+ch <= h
+            old = rng.integers(0,256,(sh,sw,4),dtype=np.uint8)
+            old[:,:,3] = 255
+            new = old.copy()
+            new[sy:sy+4,sx:sx+4,:3] = rng.integers(0,256,(4,4,3),dtype=np.uint8)
+            previous = render(old,w,h,options=options)
+            full = render(new,w,h,options=options)
+            partial = render(new,w,h,scissor=crop,options=options)
+            combined = previous.copy()
+            combined[y:y+ch,x:x+cw] = partial[y:y+ch,x:x+cw]
+            assert np.array_equal(combined,full), (sw,sh,w,h,look,source_box,"retained damage")
+            black = np.zeros_like(new)
+            black[:,:,3] = 255
+            black[sy:sy+4,sx:sx+4] = new[sy:sy+4,sx:sx+4]
+            full = render(black,w,h,options=options)
+            partial = render(black,w,h,scissor=crop,options=options)
+            # The fixture clears alpha to zero; production clears to one.
+            # Compare exactly the RGB result, then the drawn alpha region.
+            assert np.array_equal(partial[:,:,:3],full[:,:,:3]), (sw,sh,w,h,look,source_box,"black proof")
+            assert np.array_equal(partial[y:y+ch,x:x+cw,3],full[y:y+ch,x:x+cw,3])
+        records.append({'source':[sw,sh], 'output':[w,h], 'look':look, 'projected_region':'PASS'})
+    assert render.projected_region(100,80,100,80,0x80000000,(2,2,0,0))[0] == 1
+    assert render.projected_region(100,80,100,80,0x80000000,(99,79,2,2))[0] == 0
+    assert render.projected_region(100,80,100,80,0x80000000,(0,0,100,80))[0] == 0
+    assert render.projected_region(801,640,100,80,0x80000000,(1,1,1,1))[0] == 0
+    assert render.projected_region(100,80,100,80,0,(1,1,1,1))[0] == 0
     return records
 
 
