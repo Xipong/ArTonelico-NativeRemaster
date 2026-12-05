@@ -1890,7 +1890,7 @@ void field_bounds_bench() {
 
 // A held HiP layer can be fully faded while an overlapping layer still
 // paints. Alternate visibility at publication to exercise material proof reuse.
-void hip_fade_bench(bool held_prefix=false) {
+void hip_fade_bench(bool held_prefix=false,bool visual=false) {
     initialize(PSMCT24,512,384,0x3au);
     auto program=std::make_shared<scene_source::WorldModelState>();
     program->program=7;program->normal=program->camera=identity;program->clip={0,0,0,1000};
@@ -1909,6 +1909,10 @@ void hip_fade_bench(bool held_prefix=false) {
         item.source.geometry=geometry;item.source.program=program;
         actors.push_back(std::move(item));
     }
+    const auto display=visual ? make_gen(512,384,width,height) : nullptr;
+    const auto target=visual ? ::at1::vulkan_scene::VisualTarget::retain({1,512,384},display->id,
+        display->color,display->depth,0xffffffu) : nullptr;
+    if (visual) need(bool(target),"retain independent HiP target");
     for(unsigned frame=1;frame<=40;++frame) {
         const auto cpu=std::clock();
         const auto start=std::chrono::steady_clock::now();
@@ -1925,7 +1929,20 @@ void hip_fade_bench(bool held_prefix=false) {
             item.source.tint=(i+phase)%4==0 ? 0x80808080u : 0x00808080u;
             queue(item);
         }
-        submit(encode());fence();measure_world=false;
+        if (visual) {
+            submit(encode(true,background,false));
+            const auto scene=take_world_capture(frame);
+            if (frame==2) {
+                const auto abandoned=at1VkBeginEncoding(g_device);
+                need(scene->record_at(0,abandoned,*target),"record provisional HiP prefix");
+                at1VkEncoderRelease(abandoned);
+            }
+            const auto encoder=at1VkBeginEncoding(g_device);
+            need(scene->record_at(0,encoder,*target),"record independent HiP scene");
+            submit(encoder);
+            scene->recording_submitted(*target);
+        } else submit(encode());
+        fence();measure_world=false;
         const auto end=std::chrono::steady_clock::now();
         if(frame==8)
             std::printf("HIP_COUNTS draws=%u passes=%u dispatches=%u copy_bytes=%llu\n",
@@ -1935,7 +1952,8 @@ void hip_fade_bench(bool held_prefix=false) {
             std::printf("HIP wall_ms=%.6f cpu_ms=%.6f\n",
                 std::chrono::duration<double,std::milli>(end-start).count(),(std::clock()-cpu)*1000./CLOCKS_PER_SEC);
     }
-    const auto output=read(at1VkBeginEncoding(g_device),SC.gen->color,SC.gen->depth,512,384);
+    const auto &rendered=visual ? *display : *SC.gen;
+    const auto output=read(at1VkBeginEncoding(g_device),rendered.color,rendered.depth,512,384);
     for(unsigned y=0;y<384;++y)for(unsigned x=0;x<512;++x) {
         unsigned color=background;
         float z=0;

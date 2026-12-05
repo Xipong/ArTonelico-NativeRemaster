@@ -2219,6 +2219,7 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
     };
     mutable std::vector<WorldSample> recorded_worlds;
     mutable std::vector<WorldModelUniform> recorded_programs;
+    mutable std::shared_ptr<std::atomic_bool> model_capture;
     mutable At1VkTexture recorded_color{};
     mutable std::uint64_t recorded_generation{};
     mutable bool recorded_reusable{};
@@ -10768,8 +10769,10 @@ std::uint64_t world_visual_key(const WorldInstance &node,const scene_source::Wor
 }
 
 void OwnedScene::recording_submitted(const ::at1::vulkan_scene::VisualTarget &target) const {
-    if(recorded_color==target.color() && recorded_generation==target.generation())
+    if(recorded_color==target.color() && recorded_generation==target.generation()) {
         LV.replay_scratch.prefixes.submit(*this);
+        if(model_capture)model_capture->store(true,std::memory_order_release);
+    }
 }
 
 #include "physical_world_prefix.inc"
@@ -10803,6 +10806,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         const ::at1::vulkan_scene::VisualTarget &output,Gen *physical,std::optional<std::size_t> applied,
         const OwnedScene *prior) const try {
     recorded_bounds.value.reset();
+    model_capture.reset();
     LV.replay_scratch.prefixes.pending.reset();
     LV.replay_scratch.prefixes.restored_by=nullptr;
     auto first=applied.value_or(0);
@@ -10922,19 +10926,22 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         first=geometry->field_prefix;
         initial=cached_prefix->planes.get();
     }
-    const auto world_prefix=physical && !applied && !trace && !draw_frame && waves.empty() &&
+    auto &target=physical ? *physical : *scratch;
+    if (!physical) {
+        target.logical_w=logical_w;target.logical_h=logical_h;target.x_scale=projection;target.widescreen=projection<1.f;
+    }
+    auto &world_cache=physical ? physical_prefix : visual_model_prefix;
+    const auto world_prefix=!cache_prefix && !applied && !trace && !draw_frame && waves.empty() &&
         (at1VkTextureGetUsage(output.color()) & At1VkTextureUsage_CopySrc) &&
         (at1VkTextureGetUsage(output.depth()) & At1VkTextureUsage_CopySrc) ?
-        physical_prefix.select(*this,*physical,game_time_ns,room_outside) : PhysicalPrefixCache::Selection{};
+        world_cache.select(*this,target,game_time_ns,room_outside,!physical) : PhysicalPrefixCache::Selection{};
     if (world_prefix.restore) {
         // Screen receipts are structural. World still samples its ordinary
         // visibility, camera and content below, skipping only the raster work.
         first=world_prefix.key->screen.size();
         initial=world_prefix.restore.get();
-    }
-    auto &target=physical ? *physical : *scratch;
-    if (!physical) {
-        target.logical_w=logical_w;target.logical_h=logical_h;target.x_scale=projection;target.widescreen=projection<1.f;
+        // Restored pixels extend beyond the bounds of remaining writers.
+        content_bounds.reset();
     }
     unsigned binding_creates=0,field_groups=0,field_members=0,gather_passes=0,snapshot_groups=0,joined=0;
     unsigned authored_depth_deferred=0;
@@ -11169,7 +11176,8 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
     const auto capture_world_prefix=[&]() {
         finish_pass();
         if (!world_pass.close())return false;
-        physical_prefix.capture(world_prefix.key,device,encoder,output,replay_depth);
+        auto submission=world_cache.capture(world_prefix.key,device,encoder,output,replay_depth,physical!=nullptr);
+        if (!physical)model_capture=std::move(submission);
         return true;
     };
     for (std::size_t i=first;i<actions.size();++i) {

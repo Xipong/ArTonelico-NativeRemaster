@@ -72,7 +72,8 @@ struct PhysicalPrefixCache {
     std::uint64_t restores{},captures{};
     bool previous_probe{};
 
-    Selection select(const OwnedScene &scene,const Gen &target,std::int64_t time,const auto &room_outside) {
+    Selection select(const OwnedScene &scene,const Gen &target,std::int64_t time,const auto &room_outside,
+                     bool require_models=false) {
         // Three copies can cost more than a short batch. Bound speculative
         // storage and only capture a substantial World layer after it recurs.
         constexpr unsigned minimum_worlds=8;
@@ -83,6 +84,8 @@ struct PhysicalPrefixCache {
         const auto first_world=it;
         while (it!=scene.actions.end() && std::holds_alternative<OwnedScene::World>(*it))++it;
         if (it-first_world<minimum_worlds || first_world-scene.actions.begin()>16)return {};
+        const auto &opening=std::get<OwnedScene::World>(*first_world);
+        if (require_models && (!opening.object || !opening->source.object.program))return {};
         auto key=std::make_shared<PhysicalPrefixKey>();
         key->base=physical_paint_base(scene,target);
         for (auto action=scene.actions.begin();action!=first_world;++action) {
@@ -151,15 +154,16 @@ struct PhysicalPrefixCache {
         return {};
     }
 
-    void capture(Key key,At1VkDevice device,At1VkEncoder encoder,const ::at1::vulkan_scene::VisualTarget &target,
-                 SceneDepth &depth) {
+    Receipt capture(Key key,At1VkDevice device,At1VkEncoder encoder,const ::at1::vulkan_scene::VisualTarget &target,
+                    SceneDepth &depth,bool source) {
         auto value=capture_physical_planes(device,encoder,target,depth);
-        if (!value)return;
+        if (!value)return {};
         ++captures;
         resident=std::move(key);
-        submitted=LV.pending_capture();
+        submitted=source ? LV.pending_capture() : std::make_shared<std::atomic_bool>(false);
         planes=std::move(value);
+        return submitted;
     }
 };
-PhysicalPrefixCache physical_prefix;
-void reset_physical_prefix() noexcept {physical_prefix={};}
+PhysicalPrefixCache physical_prefix,visual_model_prefix;
+void reset_physical_prefix() noexcept {physical_prefix={};visual_model_prefix={};}
