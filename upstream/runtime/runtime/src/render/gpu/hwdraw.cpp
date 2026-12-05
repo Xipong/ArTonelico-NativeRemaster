@@ -610,7 +610,7 @@ struct Run {
     std::uint32_t first_vertex = 0, vertices = 0, shapes = 0;
     Look look;
     unsigned snapshot_afail = 0; // one shape and both previous planes copied at its raster frontier
-    unsigned flat_z_compare_mask = 0; // exact Z32, or Z16S with separately certified raw destination range
+    unsigned flat_z_compare_mask = 0; // maximum certified raw destination for the D32 comparison
     bool flat_zero_depth = false; // ordinary flat zero with GEQUAL
     std::uint32_t scissor[4] = {};
     // Split fixed-shape draws use vertices / shapes. Only the general
@@ -623,9 +623,8 @@ bool scene_copy_exact_depth(const Look &look) {
     return look.native_compose && look.ztest != 0;
 }
 
-bool flat_attachment_compare(const Run &run,bool exact_float,bool z16_range) {
-    return exact_float && run.shapes==1 &&
-        (run.flat_z_compare_mask==~0u || (run.flat_z_compare_mask==0xffffu && z16_range));
+bool flat_attachment_compare(const Run &run,bool exact_float,std::uint32_t destination_bound) {
+    return exact_float && run.shapes==1 && run.flat_z_compare_mask>=destination_bound;
 }
 
 bool split_draws(const Look &l) { return l.pabe_pass || l.two_pass || l.alpha_two; }
@@ -1462,6 +1461,9 @@ struct SceneDepth {
     // Empty while pending means the source may have changed anywhere.
     scene_snapshot_batch::Rect dirty_integer_{};
     bool integer_pending() const noexcept { return integer_pending_; }
+    std::uint32_t raw_upper_bound() const noexcept {
+        return z16_range ? 0xffffu : z24_range ? 0xffffffu : ~0u;
+    }
     bool raw_fits_mask(std::uint32_t mask) const noexcept {
         return mask==~0u || (mask==0xffffu && z16_range) || (mask==0xffffffu && z24_range);
     }
@@ -6019,10 +6021,12 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
         const bool plain_material=fixed_placement && !l.scene_rgba8;
         const bool flat_source_z=(triangle && f(r[25])==0.f && f(r[26])==0.f) || primitive_kind==1;
         const bool compare_candidate=plain_material && l.native_compose && l.ztest && flat_source_z;
-        const bool flat_z32=compare_candidate && s[6]==0x30u && s[23]==~0u && r[24]<0xffffffu;
+        const bool flat_z32=compare_candidate && s[6]==PSMZ32 && s[23]==~0u && r[24]<0xffffffu;
         // A depth writer must already output sample_depth explicitly. A
         // read-only compare may use it without altering any stored Z.
-        const bool flat_z16s=compare_candidate && s[6]==0x3au && s[23]==0xffffu && (l.sloped_depth || !l.zwrite);
+        const bool narrow_format=((s[6]==PSMZ16 || s[6]==PSMZ16S) && s[23]==0xffffu) ||
+            (s[6]==PSMZ24 && s[23]==0xffffffu);
+        const bool flat_narrow=compare_candidate && narrow_format && (l.sloped_depth || !l.zwrite);
         // No color output can affect Z; DATE is the only destination
         // color test that remains when every channel is masked.
         bool depth_snapshot_only=plain_material && l.native_compose && !l.mask && !(s[0]&128u);
@@ -6355,7 +6359,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
                 auto &copy = push_op(LOp::Copy, SC.gen.get());
                 copy.copy_exact_depth = scene_copy_exact_depth(l);
                 copy.copy_color = !depth_snapshot_only;
-                LV.runs.back().flat_z_compare_mask=finite ? flat_z32 ? ~0u : flat_z16s ? 0xffffu : 0u : 0u;
+                LV.runs.back().flat_z_compare_mask=finite ? flat_z32 ? ~0u : flat_narrow ? s[23] : 0u : 0u;
                 LV.runs.back().flat_zero_depth=finite && compare_candidate && l.ztest==1 && r[24]==0;
                 // Re-emitting a previous plane from this copy is legal only
                 // with one physical sample owner per shape, not discrete cells
@@ -10734,7 +10738,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         unsigned count=0;
         auto d=n;
         bool paired_depth=replay_depth.exact_float_view;
-        bool z16_range=replay_depth.z16_range;
+        auto destination_bound=replay_depth.raw_upper_bound();
         for (auto j=i; j<actions.size() && count<boxes.size();) {
             const auto *draw=std::get_if<Draw>(&actions[j]);
             if (!draw) break;
@@ -10742,7 +10746,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             if (count && (first.self_source || draw->self_source)) break;
             const bool color=draw->destination;
             const bool depth=scene_copy_exact_depth(draw->run.look) &&
-                !flat_attachment_compare(draw->run,paired_depth,z16_range);
+                !flat_attachment_compare(draw->run,paired_depth,destination_bound);
             const auto box=sampled[d];
             const unsigned reads=unsigned(color)|unsigned(depth)<<1;
             if (!reads || !box.area()) break;
@@ -10761,7 +10765,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             planes[count++]=unsigned(color)|unsigned(depth && !covered_depth(box))<<1;
             if (writes[count-1]&snapshot::depth) {
                 paired_depth &= draw->run.look.sloped_depth;
-                z16_range &= screen_depth_upper_bound(setup_for(*draw).data())<=0xffffu;
+                destination_bound=std::max(destination_bound,screen_depth_upper_bound(setup_for(*draw).data()));
             }
             ++d;++j;copied_until=j;
         }
@@ -10931,7 +10935,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         const auto &draw=std::get<Draw>(action);
         const auto &run=draw.run;
         auto look=run.look;
-        look.hardware_z=flat_attachment_compare(run,replay_depth.exact_float_view,replay_depth.z16_range);
+        look.hardware_z=flat_attachment_compare(run,replay_depth.exact_float_view,replay_depth.raw_upper_bound());
         if (look.hardware_z && run.snapshot_afail==2) {
             look.fused_afail=true;
             look.two_pass=false;
@@ -11625,17 +11629,17 @@ void scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                 g.depth_owner->ensure_integer(enc,unsigned(g.w),unsigned(g.h));
                 compare_group=&LV.ops[begin+1];
             } else if (!field.metadata && op.kind==LOp::Copy && op.copy_exact_depth && op.g->depth_owner->exact_float_view) {
-                bool z16_range=op.g->depth_owner->z16_range;
+                auto destination_bound=op.g->depth_owner->raw_upper_bound();
                 for (unsigned i=0;i<count && begin+2*i+1<LV.ops.size();++i) {
                     const auto &copy=LV.ops[begin+2*i], &draw=LV.ops[begin+2*i+1];
                     if (draw.kind!=LOp::Draw || draw.g!=op.g || draw.after!=op.after ||
                         !draw.destination_snapshot || draw.clear || draw.clear_color || draw.clear_depth ||
                         draw.run_count!=1) break;
                     const auto &run=LV.runs[draw.run_first];
-                    if (copy.copy_exact_depth && flat_attachment_compare(run,true,z16_range)) {
-                        // f32(min(Z,0xffffff))/2^24 is exact and strictly
-                        // increasing below its ceiling. Every saturated old
-                        // value is still greater than this flat candidate.
+                    if (copy.copy_exact_depth && flat_attachment_compare(run,true,destination_bound)) {
+                        // The canonical D32 value orders every integer up to
+                        // 0xffffff exactly. Narrow targets fit their mask;
+                        // wide targets need a candidate below the ceiling.
                         auto candidate=comparison_look(run.look,ZCompare::attachment);
                         if (run.snapshot_afail==2) {
                             candidate.fused_afail=true;
@@ -11652,8 +11656,8 @@ void scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                     // A preceding grouped member may revoke the proof. Do
                     // not elide later copies in that group in that case.
                     if (run.look.zwrite && !run.look.sloped_depth) break;
-                    if (z16_range && (run.look.zwrite || run.look.two_pass) &&
-                        screen_depth_upper_bound(texture_setup(run).second)>0xffffu) z16_range=false;
+                    if (run.look.zwrite || run.look.two_pass)
+                        destination_bound=std::max(destination_bound,screen_depth_upper_bound(texture_setup(run).second));
                 }
             }
             if (count==1 && !field.metadata && op.kind==LOp::Copy && op.copy_exact_depth &&
