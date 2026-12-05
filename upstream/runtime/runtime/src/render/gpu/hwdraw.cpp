@@ -1890,7 +1890,7 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
         std::vector<std::array<std::uint32_t,kHwSetup>> source_setups;
         std::size_t world_actions{};
         scene_snapshot_batch::Rect screen_writes{};
-        bool bounded_writers{true},local_sprites{};
+        bool bounded_writers{true},local_sprites{},raster_only{};
         std::vector<scene_snapshot_batch::Rect> bounds;
         std::vector<HeldFieldWave> fields;
         std::size_t field_prefix{},prefix_waves{},prefix_draws{};
@@ -10369,6 +10369,7 @@ bool OwnedScene::prepare_source(At1VkEncoder encoder) const noexcept try {
     }
     auto candidate=std::make_shared<Geometry>();
     candidate->topology=topology;candidate->source_vertices=held_vertices;candidate->source_setups=held_setups;
+    candidate->raster_only=leading_actions==actions.size();
     if (!held_vertices.empty() || !held_setups.empty()) {
         // These immutable bytes have already been compared on a cache hit.
         // Only new raster geometry needs a fresh content fingerprint.
@@ -10689,7 +10690,19 @@ std::optional<::at1::vulkan_scene::VisualReuse> OwnedScene::reuse_recording(
 #endif
     // Compare the ordered action stream. For raw draws the previous scene
     // lease keeps the vertex/setup bytes and decoded texture generation live.
-    if(this!=old && (held_setups!=old->held_setups || held_vertices.size()!=old->held_vertices.size() ||
+    const bool shared_geometry=geometry_current && old->geometry_current && geometry && geometry==old->geometry;
+    if (shared_geometry && geometry->raster_only) {
+        // Geometry admission already compared every raster operand and copy
+        // rectangle. Texture generations belong to each publication separately.
+        if (this!=old) {
+            for (std::size_t i=0;i<actions.size();++i) {
+                const auto *draw=std::get_if<Draw>(&actions[i]);
+                if (draw && draw->texture!=std::get<Draw>(old->actions[i]).texture) return {};
+            }
+        }
+        return ::at1::vulkan_scene::VisualReuse{old->last_content_key,old->last_camera};
+    }
+    if(this!=old && !shared_geometry && (held_setups!=old->held_setups || held_vertices.size()!=old->held_vertices.size() ||
         (!held_vertices.empty() && std::memcmp(held_vertices.data(),old->held_vertices.data(),
                                              held_vertices.size()*sizeof(Vtx)))))return {};
     SampledCamera camera;
