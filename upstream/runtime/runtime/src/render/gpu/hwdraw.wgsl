@@ -2071,6 +2071,14 @@ fn fs_ct24_sprite(in: Ct24Sprite) -> @location(0) vec4f {
     if (mode!=0u) { return ct24_source(rgba,mode); }
     return ct24_over(rgba,textureLoad(dst_tex,vec2i(in.pos.xy),0).rgb);
 }
+// The fixed-function rasterizer writes the same flat D32 carried by position.
+@fragment
+fn fs_opaque_depth_sprite(in: Ct24Sprite) -> NativeOut {
+    let rgb=ct24_texel(in);
+    let raw_z=min(setups[in.setup+48u],setups[in.setup+23u]);
+    return NativeOut(vec4f(rgb)/255.0,raw_z);
+}
+
 @fragment
 fn fs_ct24_local(in: Ct24Sprite) -> @location(0) vec4f {
     let rgba=ct24_texel(in);
