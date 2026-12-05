@@ -1470,7 +1470,7 @@ struct BlitIdentity {
     std::array<std::uint32_t,8> words{};
     unsigned width{},height{};
     std::array<WindowDraw,3> layers{};
-    bool discrete{};
+    bool discrete{},submitted_paint{};
     bool operator==(const BlitIdentity &) const = default;
 };
 struct WindowPaint {
@@ -1490,7 +1490,7 @@ std::optional<std::array<unsigned,4>> changed_window_layers(std::uint64_t previo
     const auto *a=get(previous),*b=get(current);
     if (!a || !b) return {};
     const auto &old=a->identity,&next=b->identity;
-    if (old.paint!=next.paint || old.discrete!=next.discrete || old.words!=next.words ||
+    if (old.paint!=next.paint || old.discrete!=next.discrete || old.submitted_paint!=next.submitted_paint || old.words!=next.words ||
         old.width!=next.width || old.height!=next.height) return {};
     WindowRect changed{};
     for (unsigned i=0;i<next.layers.size();++i) {
@@ -1519,8 +1519,13 @@ std::uint64_t blit_tag(const VisualSceneOutput::Slot *slot,const std::uint32_t (
         }
         return 0;
     };
-    BlitIdentity current{slot ? slot->paint_serial : g_scene_texture.texture.color_serial,std::to_array(words),
-        g_surface_width,g_surface_height,window.draws,!slot};
+    // Acquiring writable access to a source bank can publish a new World
+    // recipe without drawing into the discrete color plane. Only an actual
+    // Vulkan writer replaces those pixels. A queued writer leaves the
+    // immutable source lease as the conservative identity for this output.
+    const auto submitted=slot ? 0 : at1VkTextureDisplayPaint(g_scene_texture.texture.color);
+    BlitIdentity current{slot ? slot->paint_serial : submitted ? submitted : g_scene_texture.texture.color_serial,
+        std::to_array(words),g_surface_width,g_surface_height,window.draws,!slot,bool(submitted)};
     auto tag=find(current);
     if (previous_paint_tag && slot && slot->changed_pixels && !window.count && slot->base_paint_serial) {
         auto base=current;

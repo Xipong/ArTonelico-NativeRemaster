@@ -255,6 +255,12 @@ pub(super) unsafe fn submit(
         }
         return 0;
     }
+    for list in &mut lists {
+        let native = list.native.as_mut().unwrap();
+        for key in native.display_writes.drain(..) {
+            native.textures[&key].display_paint.as_ref().unwrap().submitted();
+        }
+    }
     queue.last = index;
     for texture in &surfaces {
         texture.surface_frame().unwrap().mark_submitted(index);
