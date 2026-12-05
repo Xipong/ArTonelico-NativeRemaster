@@ -11204,9 +11204,6 @@ void scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                         meta[0]=admitted;
                         meta[4]=admitted_bounds.x; meta[5]=admitted_bounds.y;
                         meta[6]=admitted_bounds.w; meta[7]=admitted_bounds.h;
-                        const auto field_depth=g.depth_owner->field_source(enc,unsigned(g.w),unsigned(g.h),g.depth);
-                        if (!field.bind_live(g.color,field_depth))
-                            throw std::runtime_error("Cannot bind native field resolve inputs");
                         auto group=source_field_metadata_groups().bind(meta);
                         if (!group) throw std::runtime_error("Cannot bind native field metadata");
                         field.metadata=group; field.first=&LV.ops[begin+1];
@@ -11780,6 +11777,9 @@ void scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
             if (op.clear || op.clear_depth) g.depth_owner->native_clear();
             if (field.first==&op) {
                 const SceneEncodeTime::Scope timed(scene_time,SceneEncodeTime::raster);
+                const auto field_depth=g.depth_owner->field_source(enc,unsigned(g.w),unsigned(g.h),g.depth);
+                if (!field.bind_live(g.color,field_depth))
+                    throw std::runtime_error("Cannot bind native field resolve inputs");
                 record_field_gather(enc,rd,field.metadata.group,field.metadata.offset,LV.vbuf,run_count,
                     [&](unsigned i) {
                         const auto &item=items[i];
