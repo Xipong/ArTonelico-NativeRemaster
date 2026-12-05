@@ -1485,7 +1485,7 @@ fn captured_backdrop_band(tex: Tex,b: u32,uv: vec2f,linear: bool) -> vec4f {
     return pc_round_sample(mix(upper,lower,frac.y));
 }
 
-fn shade_source(in: VOut, b: u32, dsx: vec3f, dsy: vec3f) -> vec4i {
+fn source_rgba(in: VOut, b: u32, dsx: vec3f, dsy: vec3f, field: bool) -> vec4i {
     let flags = setups[b];
     let modes = setups[b + 7u];
     var r = i32(in.col.x + 0.001);
@@ -1520,7 +1520,8 @@ fn shade_source(in: VOut, b: u32, dsx: vec3f, dsy: vec3f) -> vec4i {
         let sw = i32(1u << tw);
         let sh = i32(1u << th);
         let tex = load_tex(b);
-        let source = setups[b + 41u];
+        let source = select(setups[b + 41u], 0u, field);
+        let replacement = !field && raster.pc_scene_rgba8!=0u;
         if ((source & 32u) != 0u) {
             // Stock 1:1 sprites such as the title's 640x32 upload strips use
             // half-texel endpoints. Native subpixels past the last GS sample
@@ -1534,8 +1535,8 @@ fn shade_source(in: VOut, b: u32, dsx: vec3f, dsy: vec3f) -> vec4i {
         }
         let linear = (flags & F_BILINEAR) != 0u;
         let direct_color = tex.tpsm == 0u || tex.tpsm == 1u || tex.tpsm == 2u || tex.tpsm == 0x0Au;
-        let material = (in.si & MATERIAL_AF) != 0u && (source & ~1048576u) == 0u && linear &&
-                       (flags & F_ZTE) != 0u && ((modes >> 8u) & 2u) != 0u && ((raster.pc_scene_rgba8!=0u) || direct_color);
+        let material = !field && (in.si & MATERIAL_AF) != 0u && (source & ~1048576u) == 0u && linear &&
+                       (flags & F_ZTE) != 0u && ((modes >> 8u) & 2u) != 0u && (replacement || direct_color);
         var dx = vec2<f32>(0.0);
         var dy = vec2<f32>(0.0);
         if (material) {
@@ -1557,12 +1558,12 @@ fn shade_source(in: VOut, b: u32, dsx: vec3f, dsy: vec3f) -> vec4i {
         // not cross AREF just because a native UNORM sampler rounds differently.
         // Leave proven all-pass/all-fail PC draws and RGB-only textures on
         // hardware filtering; retain exact taps for the actual coverage gate.
-        let exact_texel_filter=source_texture_has_alpha_test(b) &&
-            (!(raster.pc_material!=0u) || ((raster.pc_coverage!=0u || (raster.pc_exact_texel_filter!=0u)) && (flags&F_TCC)!=0u));
+        let exact_texel_filter=field || (source_texture_has_alpha_test(b) &&
+            (!(raster.pc_material!=0u) || ((raster.pc_coverage!=0u || (raster.pc_exact_texel_filter!=0u)) && (flags&F_TCC)!=0u)));
         let mip=native_mip_pick(b,select(in.st.z,1.0,(flags&F_FST)!=0u),linear);
         if ((source & 4194304u) != 0u) {
             t=captured_backdrop_band(tex,b,vec2f(u,vv),mip.linear);
-        } else if (!(raster.pc_scene_rgba8!=0u) && setups[b+52u]!=0u && (mip.level!=0u || mip.fraction!=0.0 || (source&4096u)==0u)) {
+        } else if (!replacement && setups[b+52u]!=0u && (mip.level!=0u || mip.fraction!=0.0 || (source&4096u)==0u)) {
             let uv=vec2f(u,vv);
             let size=vec2i(sw,sh);
             let mode=vec2u(mu,mv);
@@ -1609,7 +1610,7 @@ fn shade_source(in: VOut, b: u32, dsx: vec3f, dsy: vec3f) -> vec4i {
             } else {
                 t = pc_round_sample(native_decoded_linear(0u,uv,size,mode,mn,mx,true));
             }
-        } else if ((raster.pc_scene_rgba8!=0u)) {
+        } else if (replacement) {
             let format=setups[b+59u];
             if (material && (format&256u)==0u) {
                 t = pc_hd_material(b, vec2<f32>(u,vv), dx, dy, exact_texel_filter);
@@ -1653,7 +1654,7 @@ fn shade_source(in: VOut, b: u32, dsx: vec3f, dsy: vec3f) -> vec4i {
         let tb = i32(t.z);
         let ta = i32(t.w);
         let tcc = (flags & F_TCC) != 0u;
-        switch ((modes >> 20u) & 3u) {
+        switch select((modes >> 20u) & 3u, 0u, field) {
             case 0u {
                 r = clamp((tr * r) >> 7u, 0, 255);
                 g = clamp((tg * g) >> 7u, 0, 255);
@@ -1696,6 +1697,10 @@ fn shade_source(in: VOut, b: u32, dsx: vec3f, dsy: vec3f) -> vec4i {
         bl = (f * bl + (255 - f) * i32((fc >> 16u) & 0xFFu)) >> 8u;
     }
     return vec4i(r,g,bl,a);
+}
+
+fn shade_source(in: VOut, b: u32, dsx: vec3f, dsy: vec3f) -> vec4i {
+    return source_rgba(in,b,dsx,dsy,false);
 }
 
 fn discrete_fragment(raw: VOut) -> VOut {
@@ -2135,13 +2140,12 @@ fn field_address(shape: u32, at: vec2u) -> u32 {
 
 @fragment
 fn fs_field_capture(in: VOut) -> @location(0) vec4f {
-    let dsx=dpdxFine(in.st);
-    let dsy=dpdyFine(in.st);
     let at=field_address(in.field_index,vec2u(in.pos.xy));
     if (at!=0xffffffffu) {
-        // Gather keeps the source shader and the original alpha reference.
+        // field_capture_material admits native MODULATE with a conditional alpha test
+        // and no source chart. scene_material_af excludes its alpha blend and test.
         let b=setup_base(in.si);
-        let c=vec4u(shade_source(in,b,dsx,dsy));
+        let c=vec4u(source_rgba(in,b,vec3f(0.0),vec3f(0.0),true));
         let packed=c.r|(c.g<<8u)|(c.b<<16u)|(c.a<<24u);
         // 16-bit Z, validity bit, 8-bit AREF.
         let depth_and_gate=source_depth(in)|65536u|((setups[b+8u]&255u)<<24u);
