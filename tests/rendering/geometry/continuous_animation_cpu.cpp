@@ -319,10 +319,17 @@ void same_time_publications() {
         program->blend_animation[i]={binding,0,inverse,{19,0}};
     }
     ps2::scene_source::WorldDraw draw;draw.animation=binding;draw.program=program;
-    const auto a=ps2::visual_state::evaluate(draw,time);
-    near(a.model[3][0],1,"model did not acquire its initial owner publication");
-    near((*a.visual_blend)[0][3][0],11,"a mid-draw publication split the model and skin pose");
-    near((*a.visual_blend)[1][3][0],21,"skin entries acquired different owner publications");
+    {
+        ps2::visual_state::SceneSampleScope output;
+        const auto a=ps2::visual_state::evaluate(draw,time);
+        near(a.model[3][0],1,"model did not acquire its initial owner publication");
+        near((*a.visual_blend)[0][3][0],11,"a mid-draw publication split the model and skin pose");
+        near((*a.visual_blend)[1][3][0],21,"skin entries acquired different owner publications");
+        auto second_part=draw;
+        second_part.animation=std::make_shared<SkeletonBinding>(channel,first);
+        const auto observed=ps2::visual_state::evaluate(second_part,time);
+        near(observed.model[3][0],1,"parts of one output acquired different poses from the same skeleton");
+    }
     const auto b=ps2::visual_state::evaluate(draw,time);
     near(b.model[3][0],2,"same-time source coalescing retained a stale cached pose");
     near((*b.visual_blend)[0][3][0],12,"same-time source coalescing retained a stale skin pose");

@@ -40,7 +40,6 @@ struct Images {
     std::vector<Image> schedule;
     std::size_t i = 0;
     bool active = false;
-    bool presenting = false;
     Images() {
         if (const auto *name = std::getenv("AT1_TEST_VISUAL_REPLAY")) {
             active = true;
@@ -55,11 +54,17 @@ struct Images {
             std::fclose(f);
         }
     }
+    bool due(unsigned long long source) const {
+        if (!active || i == schedule.size()) return false;
+        if (schedule[i].source < source) fail("recorded source was missed");
+        return schedule[i].source == source;
+    }
     void finish() const {
         if (active && i != schedule.size()) fail("incomplete recorded presents");
         if (active) std::fprintf(stderr, "[game-clock-replay] matched_present_count=%zu\n", i);
     }
 };
+inline std::atomic<unsigned long long> wsi_acquired{}, wsi_presented{};
 inline Images &images() { static Images clock; return clock; }
 
 // Replay the order and timestamps of SPU pushes, EE frame observations, and

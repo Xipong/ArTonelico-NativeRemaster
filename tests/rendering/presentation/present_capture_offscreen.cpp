@@ -39,7 +39,10 @@ int main(int argc,char **argv) {
     encoder.reset(at1VkBeginEncoding(device));
     assert(!capture.pending()&&capture.requested(42)&&!fs::exists(output/"present_00042.ppm"));
     capture.encode(device,encoder.get(),image.get(),42,blit,1024);
-    capture.complete(device,gpu.submit(encoder.get()),true);
+    const auto queued=gpu.submit(encoder.get());
+    capture.discard(42,"window hidden before WSI returned");
+    assert(capture.pending() && !capture.requested(42));
+    assert(capture.complete(device,queued,true));
     encoder.reset(at1VkBeginEncoding(device));
     assert(!capture.pending()&&!capture.requested(42)&&capture.requested(43));
     std::ifstream file(output/"present_00042.ppm",std::ios::binary);

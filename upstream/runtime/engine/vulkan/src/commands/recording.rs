@@ -169,7 +169,7 @@ impl EncoderState {
         std::mem::swap(&mut native.pending_buffers, &mut native.buffer_releases);
         std::mem::swap(&mut native.pending_images, &mut native.image_releases);
     }
-    pub(super) unsafe fn finish(mut self) -> Result<Recorded, vk::Result> {
+    pub(super) unsafe fn finish(&mut self) -> Result<Recorded, vk::Result> {
         if self.failed { return Err(vk::Result::ERROR_VALIDATION_FAILED_EXT); }
         self.emit_access_barriers();
         let native = self.native.take().unwrap();
@@ -309,7 +309,7 @@ pub unsafe extern "C" fn at1VkEncoderFinish(
         );
         return ptr::null_mut();
     }
-    let state = EncoderState {
+    let mut state = EncoderState {
         native: locked.native.take(),
         recycle: locked.recycle.clone(),
         raw: locked.raw.clone(),

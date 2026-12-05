@@ -117,10 +117,10 @@ void cap_publication_without_completion() {
     constexpr auto tick=4166666ns;
     const auto time=zero+100ms;
     b.configure(240);
-    assert(b.ready(time) && b.deadline()==zero && b.wait_timeout_ms(20,time)==0);
+    assert(b.ready(time) && b.deadline()==zero);
     assert(b.begin(time) && b.deadline()==time+tick);
-    assert(!b.ready(time) && b.ready(time+tick) && b.wait_timeout_ms(20,time)==4);
-    assert(b.wait_timeout_ms(20,time+tick-1ns)==0 && b.work_budget_ms(7,time)>4.0);
+    assert(!b.ready(time) && b.ready(time+tick));
+    assert(b.work_budget_ms(7,time)>4.0);
     assert(!b.begin(time+1ns) && b.deadline()==time+tick);
     b.configure(240); // unchanged user settings may never reopen the cap
     assert(!b.ready(time) && b.deadline()==time+tick);
@@ -131,16 +131,16 @@ void cap_publication_without_completion() {
     });
     for(int i=0;i<4096;++i) {
         assert(!b.ready(time) && b.deadline()==time+tick);
-        assert(b.wait_timeout_ms(2,time)==2 && b.work_budget_ms(7,time+tick-1ns)==0.25);
+        assert(b.work_budget_ms(7,time+tick-1ns)==0.25);
     }
     complete.join();
     assert(b.snapshot().presents==2048 && b.snapshot().failed==2048);
     b.configure(60);
     assert(b.ready(time) && b.deadline()==zero && b.begin(time));
-    assert(b.deadline()==time+16666666ns && b.wait_timeout_ms(20,time)==16);
+    assert(b.deadline()==time+16666666ns);
     b.configure(0);
     assert(b.ready(time-1s) && b.deadline()==zero && b.begin(time));
-    assert(b.wait_timeout_ms(20,time)==0 && b.work_budget_ms(7,time)==0.25);
+    assert(b.work_budget_ms(7,time)==0.25);
 
     // Zero is a valid armed deadline when the synthetic epoch starts less
     // than one period earlier; readiness cannot treat it as unlimited.
@@ -196,45 +196,25 @@ void bounded_distribution_and_failure() {
     assert(s.ee == 10000 && s.presents == 7500 && s.failed == 2500);
 }
 
-void scheduled_ownership_and_deadlines() {
-    hp::LatestPicture picture;
-    std::vector<std::pair<std::uint64_t, bool>> acks;
-    const auto ack = [&](std::uint64_t frame, bool success) { acks.emplace_back(frame, success); };
-    assert(!picture.available());
-    picture.replace(701, ack);
-    assert(picture.available() && acks.empty());
-    picture.replace(702, ack); // newest exact-current upload supersedes unseen source
-    assert((acks == std::vector<std::pair<std::uint64_t, bool>>{{701, false}}));
-    picture.completed(true, ack);
-    picture.completed(true, ack); // timer repeat must not ACK a source again
-    picture.replace(702, ack); // duplicate delivery must not re-arm an old token
-    picture.completed(true, ack);
-    assert((acks == std::vector<std::pair<std::uint64_t, bool>>{{701, false}, {702, true}}));
-    picture.replace(703, ack);
-    picture.clear(ack); // shutdown/invalidated pixels retire the pending frame
-    assert(!picture.available() && acks.back() == std::make_pair(std::uint64_t(703), false));
-    picture.replace(0, ack); // anonymous legacy image never borrows an EE token
-    picture.completed(true, ack);
-    assert(picture.available() && acks.size() == 3);
-
+void scheduled_deadlines() {
     for (int rate : {60, 120, 165, 200, 240, 360}) {
         hp::Boundary scheduler;
         scheduler.configure(rate);
-        assert(scheduler.wait_timeout_ms(4, zero) == 0);
+        assert(scheduler.ready(zero));
         assert(scheduler.begin(zero));
         assert(scheduler.work_budget_ms(8, zero) <= 8);
         const auto deadline = zero + nanoseconds(std::int64_t(std::ceil(1e9 / rate)));
-        assert(scheduler.wait_timeout_ms(4, deadline - microseconds(900)) == 0);
+        assert(!scheduler.ready(deadline - microseconds(900)));
         assert(scheduler.work_budget_ms(8, deadline) == .25);
-        assert(scheduler.wait_timeout_ms(4, deadline) == 0);
+        assert(scheduler.ready(deadline));
         assert(scheduler.begin(deadline));
         assert(!scheduler.begin(deadline));
         scheduler.configure(30); // live preview / rollback re-arms immediately
-        assert(scheduler.wait_timeout_ms(4, deadline) == 0 && scheduler.begin(deadline));
-        assert(scheduler.wait_timeout_ms(4, deadline + milliseconds(1)) == 4);
+        assert(scheduler.ready(deadline) && scheduler.begin(deadline));
+        assert(!scheduler.ready(deadline + milliseconds(1)));
         assert(scheduler.work_budget_ms(8, deadline + milliseconds(1)) == 8);
         scheduler.configure(0);
-        assert(scheduler.wait_timeout_ms(4, deadline) == 0);
+        assert(scheduler.ready(deadline));
     }
 }
 
@@ -261,9 +241,6 @@ void persisted_live_rate_changes(const std::filesystem::path &directory) {
         for (const auto &[key, value] : unrelated) assert(saved.at(key) == value);
         assert(boundary.snapshot().ee == 1 && boundary.snapshot().presents == 0);
     }
-    hp::LatestPicture retained;
-    const auto no_ack = [](std::uint64_t, bool) { assert(false); };
-    retained.replace(9001, no_ack);
     session.current.fps = 60;
     for (bool focused : {true, false}) {
         session.edit(); session.draft.fps = 240;
@@ -272,13 +249,12 @@ void persisted_live_rate_changes(const std::filesystem::path &directory) {
         assert(session.tick(focused ? 15100 : 101, focused, setter));
         assert(!session.preview && applied == 60);
         assert(boundary.begin(zero)); // rollback changes only the schedule
-        assert(retained.available() && retained.frame() == 9001 && boundary.snapshot().ee == 1);
+        assert(boundary.snapshot().ee == 1);
     }
     session.edit(); session.draft.fps = 200;
     assert(session.apply(100, setter));
     settings::save_video(session.path, settings::read_player(session.path), settings::Video{}); // concurrent writer
     assert(!session.keep(setter) && !session.preview && applied == 60);
-    assert(retained.available() && retained.frame() == 9001);
 }
 
 int main(int argc, char **argv) {
@@ -297,7 +273,7 @@ int main(int argc, char **argv) {
     every_output_uses_one_deadline();
     cap_publication_without_completion();
     bounded_distribution_and_failure();
-    scheduled_ownership_and_deadlines();
+    scheduled_deadlines();
     persisted_live_rate_changes(std::filesystem::absolute(argv[1]));
     for (const char *bad:{"",":3","0:3","2:1","3:","2:3:4","+2:3","2:4098","1:18446744073709551616"})
         assert(!hp::SourceAckWindow::parse(bad).first);

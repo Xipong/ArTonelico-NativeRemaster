@@ -10,7 +10,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools/retail_workload'))
-from overlay import install
+from overlay import WORKER, install
 from run import guest_witness, queue_cost, retired_queue_cost
 from drawable_proof import consume
 
@@ -89,62 +89,43 @@ class RetailClockTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'guest checkpoints'):
                 guest_witness(folder, 110, 10)
 
-    def test_idle_replay_waits_for_the_next_source(self):
-        # Compile the actual instrumented admission predicate and the stock
-        # window timeout. A permanently overdue cap exposed the old poll loop.
-        from overlay import GPU, WINDOW, transform
-        def definition(source, signature):
-            begin = source.index(signature)
-            return source[begin:source.index('\n}', begin) + 2]
-        gpu = definition(transform('gpu', (ROOT / GPU).read_text(), False),
-                         'bool scheduled_picture_available() {')
-        wait = definition((ROOT / WINDOW).read_text(), 'int presentation_wait_timeout() {')
+    def test_replay_waits_for_exact_sources_and_counts_repeats(self):
         with tempfile.TemporaryDirectory() as tmp:
             directory = Path(tmp)
-            header = ROOT / 'tools/retail_workload/clock.hpp'
-            # The native SHA header is project-relative to the installed host header.
-            target = directory / 'upstream/runtime/host/retail_workload_clock.hpp'
-            target.parent.mkdir(parents=True)
-            shutil.copyfile(header, target)
-            (directory / 'native').mkdir()
-            shutil.copyfile(ROOT / 'native/at1_sha256.hpp', directory / 'native/at1_sha256.hpp')
-            fixture = directory / 'idle.cpp'
+            fixture = directory / 'schedule.cpp'
             fixture.write_text(r"""
-#include "upstream/runtime/host/retail_workload_clock.hpp"
-#include <atomic>
+#include "clock.hpp"
 #include <cassert>
-struct { bool available = true; } g_picture;
-bool g_scheduled_presentation = true, g_surface = true, g_surface_width = true, g_surface_height = true;
-std::atomic_bool g_device_lost = false;
-namespace ps2::renderer::gpu {
-""" + gpu + r"""
-}
-bool g_window = true, g_scheduled_gpu = true;
-enum { SDL_WINDOW_MINIMIZED = 1, SDL_WINDOW_HIDDEN = 2 };
-int SDL_GetWindowFlags(bool) { return 0; }
-namespace host_presentation { struct { int wait_timeout_ms(int) { return 0; } } boundary; }
-""" + wait + r"""
 int main() {
-    auto &clock = at1::workload_clock::images();
-    assert(presentation_wait_timeout() == 0); // a normal retained picture is due
-    clock.active = true;
-    assert(presentation_wait_timeout() == 4); // no replay image due at this time
-    clock.presenting = true;
-    assert(presentation_wait_timeout() == 0); // admit the recorded output
-    g_picture.available = false;
-    assert(presentation_wait_timeout() == 4); // even then, an actual source is required
+    auto &clock=at1::workload_clock::images();
+    assert(!clock.due(7));
+    assert(clock.due(8));
+    ++clock.i;
+    assert(clock.due(8));
+    ++clock.i;
+    assert(!clock.due(8) && !clock.due(9) && clock.due(10));
+    ++clock.i;
+    assert(!clock.due(10));
+    clock.finish();
 }
 """)
-            exe = directory / 'idle'
-            subprocess.run(['c++', '-std=c++20', '-pthread', str(fixture), '-o', str(exe)], check=True)
-            env = {k:v for k,v in os.environ.items() if k != 'AT1_TEST_VISUAL_REPLAY'}
-            subprocess.run([exe], env=env, check=True)
+            exe = directory / 'schedule'
+            # The clock's native SHA include is relative to its installed location.
+            header = directory / 'upstream/runtime/host/clock.hpp'
+            header.parent.mkdir(parents=True)
+            shutil.copyfile(ROOT / 'tools/retail_workload/clock.hpp', header)
+            (directory / 'native').mkdir()
+            shutil.copyfile(ROOT / 'native/at1_sha256.hpp', directory / 'native/at1_sha256.hpp')
+            subprocess.run(['c++', '-std=c++20', '-pthread', '-I', header.parent, fixture, '-o', exe], check=True)
+            schedule = directory / 'schedule.tsv'
+            schedule.write_text('8 1 20\n8 1 23\n10 1 42\n')
+            subprocess.run([exe], check=True, env={**os.environ, 'AT1_TEST_VISUAL_REPLAY': str(schedule)})
 
     def test_record_and_replay_observes_real_callback_content(self):
         with tempfile.TemporaryDirectory() as tmp:
             tree = Path(tmp)
             # Exercise the installed header location used by both game owners.
-            for path in ('native/at1_sha256.hpp', 'upstream/runtime/host/window.cpp',
+            for path in (WORKER, 'native/at1_sha256.hpp', 'upstream/runtime/host/window.cpp',
                          'upstream/runtime/runtime/src/render/gpu/gpu.cpp'):
                 dest = tree / path
                 dest.parent.mkdir(parents=True, exist_ok=True)

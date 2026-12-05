@@ -26,6 +26,17 @@ class HostPresentation(unittest.TestCase):
                                   str(ROOT / 'tests/host_presentation_cpu.cpp'),
                                   '-o', str(cls.binary)], check=True, timeout=120)
 
+    def test_source_can_progress_while_swapchain_calls_are_blocked(self):
+        binary = self.out / 'surface-worker'
+        compiler = shlex.split(os.environ.get('CXX') or shutil.which('c++') or '')
+        runtime = ROOT / 'upstream/runtime'
+        subprocess.run(compiler + ['-std=c++20', '-Wall', '-Wextra', '-Werror', '-pthread',
+                                  '-I' + str(runtime / 'runtime/src/render/gpu'),
+                                  '-I' + str(runtime / 'engine/vulkan/include'),
+                                  str(ROOT / 'tests/rendering/presentation/surface_worker_cpu.cpp'),
+                                  '-o', str(binary)], check=True, timeout=120)
+        subprocess.run([binary], check=True, timeout=10)
+
     @classmethod
     def tearDownClass(cls):
         cls.temp.cleanup()

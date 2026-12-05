@@ -65,8 +65,9 @@ void draw_world_geometry(const MaterialState &,scene_source::WorldDraw,const sce
                          std::optional<std::uint64_t> frame=std::nullopt,const scene_source::WorldActorPose *actor=nullptr,
                          const scene_source::WorldRoomView *room=nullptr,std::uint64_t texture_surface=0);
 void retire_world_geometry(std::uint32_t begin,std::uint32_t bytes,scene_source::VisualTime retired={});
-void prepare_world_geometry(const scene_source::WorldMeshResource &);
-void prepare_world_geometry_batch(std::span<const scene_source::WorldMeshResource>);
+namespace hw { class WorldMeshPack; struct WorldMeshUpload; }
+bool upload_world_mesh(const scene_source::WorldMeshResource &,const hw::WorldMeshPack &,
+                       std::shared_ptr<hw::WorldMeshUpload> &);
 void prepare_world_uv(const std::shared_ptr<scene_source::WorldUvValue> &);
 bool resolve_world_uv(std::span<const std::shared_ptr<scene_source::WorldUvValue>>,
                       std::span<std::array<std::uint32_t,2>>);
@@ -80,6 +81,9 @@ bool draw_battle_numbers(const at1::native_ui::CanvasTarget &, const at1::battle
 // Render owner: owned full-window layer, sealed only with its exact source frame.
 bool draw_window_ui(const at1::window_ui::Canvas &, const char **reason = nullptr);
 bool prepend_authored_hud(const at1::window_ui::Canvas &);
+namespace hw::native_image { class Publication; }
+bool publish_image_step(const at1_tim2_transfer::Upload &,std::vector<std::uint32_t> *owned_words,
+                        hw::native_image::Publication &);
 void publish_image(const at1_tim2_transfer::Upload &);
 void publish_image(const at1_tim2_transfer::Upload &,std::vector<std::uint32_t> *owned_words);
 // Full logical surface update; the native owner preserves its alpha and depth.
@@ -97,6 +101,8 @@ void restore_display(const ::at1::display_resources::Turn *);
 bool select_palette(const scene_source::PaletteSource &);
 void image_state(ps2::state::Stream &);
 void surface_state(ps2::state::Stream &);
+enum class SourceProgress { complete, more, waiting_worker, waiting_gpu };
+SourceProgress flush_until(std::chrono::steady_clock::time_point deadline);
 void flush();
 void wait_idle();
 bool display(const DisplaySource &src, std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height);
@@ -106,25 +112,18 @@ const char *configure_window_video(std::uint32_t width, std::uint32_t height,
                                    int render_percent, int present_mode, int frame_latency);
 bool has_surface();
 void advance_blank_source(::at1::camera::AspectRatio next_aspect);
-// The bool remains "handled by GPU", not "shown" (an acquire can be dropped).
-// Nonzero frame: acknowledge the exact submitted snapshot after native present.
-// aspect_override: -1 uses the host preference, 0 uses the original media
-// chart, 1 selects the source's native world chart.
-// The EE stamps the publication at the source edge. A time of -1 means absent.
-bool present(const DisplaySource &src, scene_source::Frame publication = {}, int aspect_override = -1,
-             std::optional<::at1::camera::AspectRatio> next_scene_aspect = {},
-             const visual_state::CameraFrame *camera_frame = nullptr);
-// Render owner only. An open deadline can present with the source submission;
-// otherwise ingest and let the independent host deadline pump the retained one.
-void set_scheduled_presentation(bool enabled, void (*wake_render)() = nullptr);
-void set_scheduled_surface_visible(bool visible);
-// The host clock and WSI admit every display invocation identically.
-// Source publications update the scene; they do not reserve display turns.
+// Resume the ordered source seal. Only a completed seal publishes the immutable picture.
+SourceProgress publish_source_until(const DisplaySource &,scene_source::Frame,int aspect_override,
+                          ::at1::camera::AspectRatio next_aspect,const visual_state::CameraFrame &cameras,
+                          std::chrono::steady_clock::time_point deadline);
+void start_presentation(void (*wake_render)(), void (*dispatch_sent_messages)());
+void stop_presentation();
 void set_visual_running(bool running);
 bool scheduled_picture_available();
-enum class PictureAdmission { no_work, deferred, pending, completed, rejected };
+bool waiting_for_surface();
+enum class PictureAdmission { no_work, deferred, pending, submitted, rejected };
 using PresentationClock = std::chrono::steady_clock;
-PictureAdmission present_scheduled_picture(bool redraw=false);
+PictureAdmission present_scheduled_picture();
 void finish_visual_output();
 #ifdef _WIN32
 void save_vulkan_pipeline_cache();
@@ -133,9 +132,8 @@ void save_vulkan_pipeline_cache();
 // capped present (at most two seconds). Pump host events/presentation before
 // consuming more native messages; normal gameplay never takes this barrier.
 bool capture_source_pending();
-void suspend_presentation(); // drain completion, retire an unseen token; keep pixels for restore
-void reset_presentation();   // drain completion, invalidate source/field history
-bool present_again();
+void suspend_presentation(); // retire input immediately and keep the drawable for restore
+void reset_presentation();   // invalidate source/field history
 void stats();
 
 }

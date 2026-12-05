@@ -116,6 +116,13 @@ void run_paired_depth(const char *output,bool paired,bool saturated,bool mesh_on
         geometry->vertices[i].local={i==1 ? 30.f : 14.f,i==2 ? 18.f : 2.f,8.f,1.f};
         geometry->vertices[i].rgba=0x80803210u;
     }
+    if(mesh_only) {
+        // Both the vertex payload and its topology index stream span multiple
+        // uploads. Degenerate trailing triangles keep the pixel oracle exact.
+        geometry->count=16389;
+        geometry->vertices.resize(geometry->count);
+        std::fill(geometry->vertices.begin()+3,geometry->vertices.end(),geometry->vertices[0]);
+    }
     scene_source::WorldDraw world;
     world.instance=world.resource=7;world.lifetime=1;world.frame=1;world.prim=3;
     world.geometry=geometry;world.space=scene_source::WorldSpace::world;
@@ -134,7 +141,7 @@ void run_paired_depth(const char *output,bool paired,bool saturated,bool mesh_on
             local->vertices.front().normal_residual=.5f;
             prepared.push_back({100000+i,world.lifetime,std::move(local)});
         }
-        hw::scene_world_prepare_batch(prepared);
+        prepare_meshes(std::move(prepared));
     }
     seed.ctx[0].test=0x30000;
     // The effect covers this color-only triangle before the first checkpoint.

@@ -8,6 +8,8 @@
 #include <bit>
 #include <bitset>
 #include <compare>
+#include <coroutine>
+#include <exception>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -65,6 +67,45 @@ struct Image {
             return {reinterpret_cast<const std::uint8_t *>(pixels->samples.data()),pixels->samples.size()*sizeof(std::uint32_t)};
         return pixels->packed;
     }
+};
+
+// A suspended source upload owns its staging state. Only its ordered caller
+// advances it. Retained visual samples may read the registry between steps.
+class Publication {
+public:
+    struct promise_type {
+        std::shared_ptr<const Image> result;
+        std::exception_ptr error;
+        Publication get_return_object() noexcept {
+            return Publication(std::coroutine_handle<promise_type>::from_promise(*this));
+        }
+        std::suspend_always initial_suspend() noexcept {return {};}
+        std::suspend_always final_suspend() noexcept {return {};}
+        void return_value(std::shared_ptr<const Image> image) noexcept {result=std::move(image);}
+        void unhandled_exception() noexcept {error=std::current_exception();}
+    };
+
+private:
+    using Handle=std::coroutine_handle<promise_type>;
+    Handle handle_{};
+    explicit Publication(Handle handle) noexcept :handle_(handle) {}
+
+public:
+    Publication()=default;
+    Publication(Publication &&other) noexcept :handle_(std::exchange(other.handle_,{})) {}
+    Publication &operator=(Publication &&other) noexcept {
+        if(handle_)handle_.destroy();
+        handle_=std::exchange(other.handle_,{});
+        return *this;
+    }
+    ~Publication() {if(handle_)handle_.destroy();}
+    explicit operator bool() const noexcept {return bool(handle_);}
+    bool advance() {
+        handle_.resume();
+        if(handle_.promise().error)std::rethrow_exception(handle_.promise().error);
+        return handle_.done();
+    }
+    const auto &result() const noexcept {return handle_.promise().result;}
 };
 
 struct Palette {
@@ -139,14 +180,19 @@ class Registry {
         if (image_generation_==UINT64_MAX) throw std::overflow_error("Native image generation exhausted");
         ++image_generation_;
     }
-    static bool payload_equal(const Image &image, Upload upload,
-                              std::span<const std::uint8_t> bytes, bool odd_nibble) {
-        const auto stored = image.source_bytes();
-        if (image.width != upload.width || image.height != upload.height || image.format != upload.format ||
-            stored.size() != bytes.size()) return false;
-        const auto whole = bytes.size() - unsigned(odd_nibble);
-        return (!whole || !std::memcmp(stored.data(), bytes.data(), whole)) &&
-            (!odd_nibble || stored.back() == (bytes.back() & 15u));
+    static constexpr std::size_t block_bytes=64u<<10;
+    enum class Match { different, equal, partial };
+    static Match compare(const Image &image,Upload layout,std::span<const std::uint8_t> bytes,
+                         bool odd_nibble,std::size_t &offset) {
+        const auto stored=image.source_bytes();
+        if(image.width!=layout.width || image.height!=layout.height || image.format!=layout.format ||
+           stored.size()!=bytes.size())return Match::different;
+        const auto whole=bytes.size()-unsigned(odd_nibble);
+        const auto count=std::min(block_bytes,whole-offset);
+        if(count && std::memcmp(stored.data()+offset,bytes.data()+offset,count))return Match::different;
+        offset+=count;
+        if(offset<whole)return Match::partial;
+        return !odd_nibble || stored.back()==(bytes.back()&15u) ? Match::equal : Match::different;
     }
     void prune_palettes() {
         for (auto it = palettes_.begin(); it != palettes_.end();) {
@@ -228,67 +274,97 @@ public:
     std::shared_ptr<const Image> upload_ordered(SourceKey key, Upload upload,
                                                std::span<const std::uint8_t> bytes, BeforeChange before_change,
                                                std::vector<std::uint32_t> *owned_words=nullptr) {
-        const auto bits = bits_per_sample(upload.format);
-        const auto count = std::uint64_t(upload.width) * upload.height;
-        const auto max_samples = std::vector<std::uint32_t>{}.max_size();
-        if (!bits || !count || count > max_samples) { release(key); return {}; }
-        // Divide before multiplying: even a rejected oversized descriptor
-        // must not wrap its byte requirement into a small accepted payload.
-        const auto meaningful = (count / 8u) * bits + ((count % 8u) * bits + 7u) / 8u;
-        if (meaningful > bytes.size()) { release(key); return {}; }
-        bytes = bytes.first(static_cast<std::size_t>(meaningful));
-        const bool odd_nibble = bits == 4 && (count & 1u);
-        const auto previous = images_.find(key);
-        if (previous != images_.end() && payload_equal(*previous->second, upload, bytes, odd_nibble))
-            return previous->second;
+        auto publication=begin_upload(key,upload,bytes,std::move(before_change),owned_words);
+        while(!publication.advance()) {}
+        return publication.result();
+    }
+
+    // The caller retains the immutable input and the FIFO head until completion.
+    // Each suspension point bounds a content comparison, hash, or sample expansion.
+    template<class BeforeChange>
+    Publication begin_upload(SourceKey key,Upload upload,std::span<const std::uint8_t> bytes,
+                             BeforeChange before_change,std::vector<std::uint32_t> *owned_words=nullptr) {
+        const auto bits=bits_per_sample(upload.format);
+        const auto count=std::uint64_t(upload.width)*upload.height;
+        constexpr auto max_samples=std::numeric_limits<std::ptrdiff_t>::max()/sizeof(std::uint32_t);
+        if(!bits || !count || count>max_samples) {release(key);co_return nullptr;}
+        const auto meaningful=(count/8u)*bits+((count%8u)*bits+7u)/8u;
+        if(meaningful>bytes.size()) {release(key);co_return nullptr;}
+        bytes=bytes.first(static_cast<std::size_t>(meaningful));
+        const bool odd_nibble=bits==4 && (count&1u);
+        const auto previous=find(key);
+        if(previous) {
+            std::size_t at=0;
+            auto match=compare(*previous,upload,bytes,odd_nibble,at);
+            while(match==Match::partial) {
+                co_await std::suspend_always{};
+                match=compare(*previous,upload,bytes,odd_nibble,at);
+            }
+            if(match==Match::equal)co_return previous;
+        }
 
         before_change();
-        auto value = std::make_shared<Image>();
-        value->width = upload.width; value->height = upload.height; value->format = upload.format;
-        value->id = previous == images_.end() ? take(next_id_) : previous->second->id;
-        value->revision = take(next_revision_);
-        // The last byte of an odd four-bit transfer includes an undefined
-        // padding nibble. The equality check below verifies its low nibble.
-        const auto hash=std::hash<std::string_view>{}({
-            reinterpret_cast<const char *>(bytes.data()),bytes.size()-unsigned(odd_nibble)});
-        const auto [first,last]=pixel_history_.equal_range(hash);
-        for (auto it=first;it!=last;++it) {
-            if (payload_equal(*it->second,upload,bytes,odd_nibble)) {
-                value->pixels=it->second->pixels;
-                break;
-            }
+        auto value=std::make_shared<Image>();
+        value->width=upload.width;value->height=upload.height;value->format=upload.format;
+        value->id=previous ? previous->id : take(next_id_);
+        value->revision=take(next_revision_);
+        std::size_t hash=0;
+        const auto whole=bytes.size()-unsigned(odd_nibble);
+        for(std::size_t at=0;at<whole;) {
+            const auto length=std::min(block_bytes,whole-at);
+            const auto block=std::string_view(reinterpret_cast<const char *>(bytes.data()+at),length);
+            hash^=std::hash<std::string_view>{}(block)+0x9e3779b9u+(hash<<6)+(hash>>2);
+            at+=length;
+            if(at<whole)co_await std::suspend_always{};
         }
-        if (!value->pixels) {
+        if(odd_nibble)hash^=bytes.back()&15u;
+        const auto [first,last]=pixel_history_.equal_range(hash);
+        for(auto it=first;it!=last;++it) {
+            std::size_t at=0;
+            auto match=compare(*it->second,upload,bytes,odd_nibble,at);
+            while(match==Match::partial) {
+                co_await std::suspend_always{};
+                match=compare(*it->second,upload,bytes,odd_nibble,at);
+            }
+            if(match==Match::equal) {value->pixels=it->second->pixels;break;}
+        }
+        if(!value->pixels) {
             auto pixels=std::make_shared<ImagePixels>();
             pixels->revision=value->revision;
-            if (value->word_backed() && owned_words && owned_words->size()==count &&
-                bytes.data()==reinterpret_cast<const std::uint8_t *>(owned_words->data())) {
+            if(value->word_backed() && owned_words && owned_words->size()==count &&
+               bytes.data()==reinterpret_cast<const std::uint8_t *>(owned_words->data())) {
                 pixels->samples=std::move(*owned_words);
-            } else if (value->word_backed()) {
-                pixels->samples.resize(static_cast<std::size_t>(count));
-                // Transfer payloads need not be aligned. Never cast guest bytes to words.
-                std::memcpy(pixels->samples.data(),bytes.data(),bytes.size());
             } else {
-                pixels->samples.resize(static_cast<std::size_t>(count));
-                for (std::size_t i = 0; i < pixels->samples.size(); ++i) {
-                    if (bits == 4) {
-                        pixels->samples[i] = (bytes[i / 2] >> ((i & 1u) * 4)) & 15u;
+                pixels->samples.reserve(count);
+                if(!value->word_backed())pixels->packed.reserve(bytes.size());
+                for(std::size_t at=0;at<count;) {
+                    const auto end=std::min<std::size_t>(count,at+block_bytes/sizeof(std::uint32_t));
+                    if(value->word_backed()) {
+                        pixels->samples.resize(end);
+                        std::memcpy(pixels->samples.data()+at,bytes.data()+4*at,(end-at)*4);
                     } else {
-                        std::uint32_t sample = 0;
-                        for (unsigned byte = 0; byte < bits / 8; ++byte)
-                            sample |= std::uint32_t(bytes[i * (bits / 8) + byte]) << (byte * 8);
-                        pixels->samples[i] = sample;
+                        for(auto i=at;i<end;++i) {
+                            std::uint32_t sample=0;
+                            if(bits==4)sample=(bytes[i/2]>>((i&1u)*4))&15u;
+                            else for(unsigned byte=0;byte<bits/8;++byte)
+                                sample|=std::uint32_t(bytes[i*(bits/8)+byte])<<(byte*8);
+                            pixels->samples.push_back(sample);
+                        }
+                        const auto first_byte=at*bits/8;
+                        const auto past_byte=(end*bits+7)/8;
+                        pixels->packed.insert(pixels->packed.end(),bytes.begin()+first_byte,bytes.begin()+past_byte);
                     }
+                    at=end;
+                    if(at<count)co_await std::suspend_always{};
                 }
-                pixels->packed.assign(bytes.begin(),bytes.end());
-                if (odd_nibble) pixels->packed.back() &= 15u;
+                if(odd_nibble)pixels->packed.back()&=15u;
             }
             value->pixels=std::move(pixels);
             remember_pixels(hash,value);
         }
         change_images();
-        images_.insert_or_assign(key, value);
-        return value;
+        images_.insert_or_assign(key,value);
+        co_return value;
     }
 
     std::shared_ptr<const Palette> intern_palette(const std::array<std::uint32_t, 512> &entries,

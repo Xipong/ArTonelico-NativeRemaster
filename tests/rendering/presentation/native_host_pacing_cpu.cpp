@@ -29,7 +29,7 @@ void step(unsigned token, Uint64 advance) {
     const auto count = posted.size();
     Clock::time_point begin, end;
     const TimedSourcePost post{token, begin, end};
-    pace(&post);
+    pace(post);
     assert(posted.size() == count + 1 && posted.back().stamp.token == token);
     assert(posted.back().at == start && counter == start + advance);
     assert(begin <= end && posted.back().stamp.period == std::chrono::ceil<Clock::duration>(std::chrono::seconds(1)) / (ps2::g_options.pal ? 50 : 60));
@@ -71,7 +71,7 @@ void device_wait(bool clock_paced) {
     Clock::time_point begin, end;
     const TimedSourcePost post{1, begin, end};
     auto start = counter;
-    pace(&post);
+    pace(post);
     assert(counter > start && counter - start < frequency);
     assert(posted.size() == 1 && posted.back().at == start);
     if (!clock_paced) {
@@ -79,10 +79,10 @@ void device_wait(bool clock_paced) {
         drain = false;
         fill_audio(400);
         start = counter;
-        pace(&post);
+        pace(post);
         assert(counter - start >= frequency && counter - start < 2 * frequency);
         start = counter;
-        pace(&post);
+        pace(post);
         assert(counter - start < frequency / 10 && posted.size() == 3);
         step(2, frequency / 60);
     }

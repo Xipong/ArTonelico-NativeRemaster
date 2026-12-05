@@ -1684,8 +1684,8 @@ public:
             throw std::runtime_error("Cannot query resident world geometry limits");
         return std::min(limits.maxBufferSize,limits.maxStorageBufferBindingSize)/sizeof(std::uint32_t);
     }
-    void make_room(At1VkDevice device,std::size_t count,
-                   std::size_t preferred=1u<<18) {
+    void make_room(At1VkDevice device,std::size_t count) {
+        constexpr auto preferred=1u<<18;
         if(device_!=device) {reset();device_=device;}
         if(!page_ || count>capacity_-used_) {
             flush();
@@ -2659,6 +2659,7 @@ SceneForkReplacement fork_replacement(std::span<LOp> suffix,std::uint32_t upto,c
 
 struct ResizeReplacement {
     bool color{},depth{};
+    const LOp *writer{};
 };
 
 // Prove replacement independently for each plane. A full color overwrite
@@ -2670,16 +2671,17 @@ ResizeReplacement resize_replacement(std::span<LOp> suffix,std::uint32_t upto,co
         if(writer.after>upto)break;
         if(writer.kind==LOp::Absorbed || writer.kind==LOp::WorldUv)continue;
         if(writer.kind==LOp::VisualResolve && writer.g && writer.g!=resize.g &&
+           writer.g->color!=resize.g->color &&
            writer.g->depth_owner!=resize.g->depth_owner)continue;
         if(writer.g!=resize.g)break;
         if(writer.kind==LOp::SurfaceRestore)
-            return {writer.surface_layout.color,writer.surface_layout.depth};
+            return {writer.surface_layout.color,writer.surface_layout.depth,&writer};
         if(writer.kind!=LOp::Draw || writer.src || writer.sampled_color ||
            writer.destination_snapshot || writer.motion_marked)break;
         if(writer.motion_clear) {
             // Deferred clears are not proof of physical initialization.
             // This exception is the already certified masked canvas clear.
-            return {writer.overwrite_canvas_bank,writer.overwrite_canvas_bank};
+            return {writer.overwrite_canvas_bank,writer.overwrite_canvas_bank,&writer};
         }
         const bool full_color=writer.full_color_overwrite && !writer.motion_seed && writer.run_count==1;
         const bool color=writer.clear || writer.clear_color || full_color;
@@ -2689,7 +2691,7 @@ ResizeReplacement resize_replacement(std::span<LOp> suffix,std::uint32_t upto,co
         if(resize.src && resize.src->color!=resize.g->color &&
            full_color && !writer.clear && !writer.clear_color)
             writer.initialize_replaced_color=true;
-        return {color,depth};
+        return {color,depth,&writer};
     }
     return {};
 }
@@ -2735,6 +2737,9 @@ struct SceneWork {
     std::vector<MaterialSource> material_sources;
     std::vector<Run> runs;
     std::vector<LOp> ops;
+    std::size_t planned_clears{};
+    std::uint32_t frozen_frontier=~0u;
+    std::unordered_map<std::uint64_t,std::unordered_map<std::uint32_t,std::shared_ptr<DecodedTexture>>> frozen_sources;
     struct WorldResourceKey {
         std::uint64_t lifetime{},resource{},variant{};
         auto operator<=>(const WorldResourceKey &) const = default;
@@ -6058,85 +6063,68 @@ bool scene_world_uv_resolve(std::span<const std::shared_ptr<scene_source::WorldU
     std::fprintf(stderr,"[native UV] save failed: %s\n",error.what());return false;
 }
 
-void scene_world_prepare(const scene_source::WorldMeshResource &source) {
+// Oversized leases are private until the entire shader payload and topology
+// stream are visible. A visual sample may submit retained work between writes.
+struct WorldMeshUpload {
+    live::SceneBuffer storage,indices;
+    std::unique_ptr<std::uint32_t[]> index_block;
+    std::size_t words{},index{};
+    unsigned index_capacity{};
+};
+
+bool scene_world_upload(const scene_source::WorldMeshResource &source,const WorldMeshPack &packed,
+                        std::shared_ptr<WorldMeshUpload> &progress) {
     using namespace live;
-    if(!scene_source::valid(source))
-        throw std::runtime_error("Invalid resident world resource preparation");
-    LV.world_resources.get({source.lifetime,source.resource,source.geometry->variant},source.geometry,
-        [&] { return resident_mesh(source.geometry); });
-}
-
-void scene_world_prepare_batch(std::span<const scene_source::WorldMeshResource> sources) {
-    using namespace live;
-    std::uint64_t total_vertices=0;
-    for (const auto &source:sources) {
-        if (!scene_source::valid(source))
-            throw std::runtime_error("Invalid resident world resource preparation");
-        total_vertices+=source.geometry->count;
-    }
-    if(total_vertices<WorldMeshPacking::minimum_vertices || total_vertices>WorldMeshPacking::maximum_vertices) {
-        for(const auto &source:sources)scene_world_prepare(source);
-        return;
-    }
-
-    constexpr auto existing=std::numeric_limits<std::size_t>::max();
-    std::vector<std::size_t> indices,owners;
-    std::vector<WorldMeshPack> packed;
-    std::unordered_map<const scene_source::WorldGeometry *,std::size_t> seen;
-    std::size_t word_count=0,vertices_to_pack=0;
-    indices.reserve(sources.size());
-    owners.reserve(sources.size());
-    packed.reserve(sources.size());
-    seen.reserve(sources.size());
-    for(std::size_t i=0;i<sources.size();++i) {
-        const auto &source=sources[i];
-        if (LV.world_resources.contains_geometry(*source.geometry)) {
-            indices.push_back(existing);
-            continue;
-        }
-        const auto [it,inserted]=seen.try_emplace(source.geometry.get(),packed.size());
-        if (inserted) {
-            packed.emplace_back(*source.geometry);
-            owners.push_back(i);
-            word_count+=packed.back().size();
-            vertices_to_pack+=source.geometry->count;
-        }
-        indices.push_back(it->second);
-    }
-
-    if(vertices_to_pack<WorldMeshPacking::minimum_vertices || word_count>WorldGeometryPages::word_limit(LV.ctx.device)) {
-        for(const auto &source:sources)scene_world_prepare(source);
-        return;
-    }
-
-    // Keep a large model's independent new meshes in one contiguous page.
-    // The small-mesh page remains available for other ordered resources.
-    WorldGeometryPages page;
-    page.make_room(LV.ctx.device,word_count,word_count);
-    const auto reservation=page.reserve(word_count);
-    {
-        const tail_trace::Scope pack("world-mesh-pack-batch",tail_trace::source_frame+1,
-            packed.size(),word_count*sizeof(std::uint32_t));
-        static WorldMeshPacking packing;
-        packing.prepare(packed,reservation.words);
-    }
-    page.flush();
-    std::vector<std::shared_ptr<const WorldMesh>> prepared;
-    prepared.reserve(packed.size());
-    auto word=reservation.first_word;
-    for(std::size_t i=0;i<packed.size();++i) {
-        prepared.push_back(retain_world_mesh(sources[owners[i]].geometry,packed[i],reservation.storage,word));
-        word+=static_cast<std::uint32_t>(packed[i].size());
-    }
-    for(std::size_t i=0;i<sources.size();++i) {
-        const auto &source=sources[i];
-        const auto slot=indices[i];
-        LV.world_resources.get({source.lifetime,source.resource,source.geometry->variant},source.geometry,[&] {
-            // An earlier entry may have replaced the last key for an alias.
-            if(slot==existing)return resident_mesh(source.geometry);
-            return prepared[slot];
+    constexpr std::size_t chunk=16384; // 64 KiB of staging data per owner step
+    const auto key=SceneWork::WorldResourceKey{source.lifetime,source.resource,source.geometry->variant};
+    const auto pattern=world_index_pattern(source.geometry->topology);
+    auto &stream=world_index_streams[static_cast<unsigned>(pattern)];
+    if(!progress && (packed.size()<=chunk || LV.world_resources.contains_geometry(*source.geometry))) {
+        LV.world_resources.get(key,source.geometry,[&] {
+            world_geometry_pages.make_room(LV.ctx.device,packed.size());
+            const auto reservation=world_geometry_pages.reserve(packed.size());
+            std::ranges::copy(packed.words(),reservation.words.begin());
+            return retain_world_mesh(source.geometry,packed,reservation.storage,reservation.first_word);
         });
+        return true;
     }
+    const auto allocate=[](std::size_t words,At1VkBufferUsage usage,const char *label) {
+        auto desc=AT1_VK_BUFFER_DESCRIPTOR_INIT;
+        desc.label=sv(label);desc.size=words*sizeof(std::uint32_t);
+        desc.usage=usage|At1VkBufferUsage_CopyDst;
+        SceneBuffer buffer(memlog::new_buffer(LV.ctx.device,&desc),memlog::del_buffer);
+        if(!buffer)throw std::runtime_error("Cannot allocate world upload");
+        return buffer;
+    };
+    if(!progress) {
+        progress=std::make_shared<WorldMeshUpload>();
+        progress->storage=allocate(packed.size(),At1VkBufferUsage_Storage,"world mesh");
+    }
+    auto &upload=*progress;
+    if(upload.words<packed.size()) {
+        const auto count=std::min(chunk,packed.size()-upload.words);
+        at1VkUploadBuffer(LV.ctx.device,upload.storage.get(),upload.words*sizeof(std::uint32_t),
+            packed.words().data()+upload.words,count*sizeof(std::uint32_t));
+        upload.words+=count;
+        if(upload.words<packed.size())return false;
+    }
+    if(packed.vertex_count()>stream.capacity) {
+        if(!upload.indices) {
+            upload.index_capacity=std::bit_ceil(packed.vertex_count());
+            upload.indices=allocate(upload.index_capacity,At1VkBufferUsage_Vertex,"world topology indices");
+            upload.index_block=std::make_unique_for_overwrite<std::uint32_t[]>(std::min(chunk,std::size_t(upload.index_capacity)));
+        }
+        const auto count=std::min(chunk,upload.index_capacity-upload.index);
+        for(std::size_t i=0;i<count;++i)upload.index_block[i]=world_source_index(pattern,upload.index+i);
+        at1VkUploadBuffer(LV.ctx.device,upload.indices.get(),upload.index*sizeof(std::uint32_t),
+            upload.index_block.get(),count*sizeof(std::uint32_t));
+        upload.index+=count;
+        if(upload.index<upload.index_capacity)return false;
+        stream={std::move(upload.indices),upload.index_capacity};
+    }
+    LV.world_resources.get(key,source.geometry,[&] {return retain_world_mesh(source.geometry,packed,upload.storage,0);});
+    progress.reset();
+    return true;
 }
 
 void scene_world_retire_range(std::uint32_t begin,std::uint32_t bytes,scene_source::VisualTime retired) {
@@ -11670,7 +11658,7 @@ bool same_raster_draw(const OwnedScene::Draw &left,const OwnedScene::Draw &right
 std::optional<::at1::vulkan_scene::VisualReuse> OwnedScene::reuse_recording(
         const ::at1::vulkan_scene::VisualScene &recording,
         const ::at1::vulkan_scene::VisualTarget &target,std::int64_t time) const {
-    ps2::visual_state::CameraSampleScope camera_scope(nullptr,true,{},camera_sources,time);
+    ps2::visual_state::SceneSampleScope sample_scope(nullptr,true,{},camera_sources,time);
     const auto *old=dynamic_cast<const OwnedScene *>(&recording);
     if(!old || !old->reusable_recording(target) || time<0 || trace || seed!=old->recorded_seed || device!=old->device ||
        continuity!=old->continuity || width!=old->width || height!=old->height || logical_w!=old->logical_w ||
@@ -11844,7 +11832,7 @@ scene_snapshot_batch::Rect OwnedScene::screen_damage(const OwnedScene &prior,std
 bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         const ::at1::vulkan_scene::VisualTarget &output,Gen *physical,std::optional<std::size_t> applied,
         const OwnedScene *prior) const try {
-    ps2::visual_state::CameraSampleScope camera_scope(nullptr,!physical,{},camera_sources,game_time_ns);
+    ps2::visual_state::SceneSampleScope sample_scope(nullptr,!physical,{},camera_sources,game_time_ns);
     const auto prior_room=prior && prior->reusable_recording(output) ? prior->room_paint : RoomPaint{};
     room_paint={};
     const auto old_depth_revision=LV.replay_depth_revision;
@@ -12903,8 +12891,12 @@ static void resolve_uniform_clears(std::span<live::LOp> ops,std::uint32_t upto,
     }
 }
 
-void scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &scene_data) {
+bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &scene_data,
+                  std::chrono::steady_clock::time_point deadline) {
     using namespace live;
+    using Clock=std::chrono::steady_clock;
+    const bool bounded=deadline!=Clock::time_point::max();
+    LV.encoded_work=false;
     SceneRenderPass world_pass;
     bool world_ok=true;
     const auto close_world=[&] { world_ok=world_pass.close() && world_ok; };
@@ -12913,10 +12905,19 @@ void scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
     };
     if (scene_before(upto)) scene_portrait_close(false); // direct encode cannot admit an unprepared edit
     if (scene_before(upto)) scene_commit_party(false);
-    resolve_uniform_clears(std::span(LV.ops).subspan(LV.cursor),upto,scene_data.rows);
-    // The native-density snapshot and its decoded alias/mip continuation
-    // belong to one source version. Destination refreshes cannot replace it.
-    std::unordered_map<std::uint64_t,std::unordered_map<std::uint32_t,std::shared_ptr<DecodedTexture>>> frozen_sources;
+    // Lookahead during recording uses the ordered alpha/clear facts. Run
+    // this pass once per operation, including when the source spans turns.
+    while(LV.planned_clears<LV.ops.size() && LV.ops[LV.planned_clears].after<=upto) {
+        const auto start=LV.planned_clears;
+        const auto limit=std::min(LV.ops.size(),start+64);
+        do { ++LV.planned_clears; }
+        while(LV.planned_clears<limit && LV.ops[LV.planned_clears].after<=upto);
+        resolve_uniform_clears(std::span(LV.ops).subspan(start,LV.planned_clears-start),upto,scene_data.rows);
+        if(bounded && Clock::now()>=deadline)return false;
+    }
+    // Immutable native-density/decoded operands live through all writers
+    // of the source primitive batch, including command-buffer boundaries.
+    auto &frozen_sources=LV.frozen_sources;
     draw_trace::watch(enc);
     const auto trace_frame = tail_trace::source_frame;
     const bool trace_copies = tail_trace::includes(trace_frame);
@@ -12991,14 +12992,22 @@ void scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
     std::array<ZCompare,max_group_ops> z_compare{};
     // Only entries in the selected live comparison group are read.
     std::array<RasterPipelines,max_group_ops> live_depth_pipelines{};
-    std::uint32_t source_frontier=~0u;
+    const auto first=LV.cursor;
+    std::size_t required_end{};
     while (LV.cursor < LV.ops.size() && LV.ops[LV.cursor].after <= upto) {
+        const auto *next=&LV.ops[LV.cursor];
+        // A copy and its prepared consumer share transient depth/field
+        // operands. A COW replacement may still own the preceding alpha.
+        // Submit these groups intact before an independent output can draw.
+        if(bounded && LV.cursor!=first && LV.cursor>=required_end && LV.cursor>=snapshot_group_end &&
+           (!compare_group || compare_group<next) && (!field.first || field.first<next) &&
+           !fork_alpha_group && Clock::now()>=deadline)break;
         const LOp &op = LV.ops[LV.cursor++];
-        if (op.after!=source_frontier) {
+        if (op.after!=LV.frozen_frontier) {
             // Frozen decodes belong to the original primitive batch even
             // when neighboring scene markers share a command encoder.
             frozen_sources.clear();
-            source_frontier=op.after;
+            LV.frozen_frontier=op.after;
         }
         if (op.kind!=LOp::World && op.kind!=LOp::Authored && op.kind!=LOp::WorldUv && op.kind!=LOp::LayoutCut && op.kind!=LOp::Absorbed &&
             op.kind!=LOp::VisualResolve) {
@@ -13025,6 +13034,7 @@ void scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
         default: break;
         }
         if (op.snapshot_consumer_distance) {
+            required_end=std::max(required_end,LV.cursor+op.snapshot_consumer_distance);
             const auto &consumer=LV.ops[LV.cursor-1+op.snapshot_consumer_distance];
             if (retains_raster_draw(consumer)) {
                 // The retained draw takes its destination snapshot against
@@ -13531,6 +13541,8 @@ void scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
         }
         case LOp::SurfaceResize: {
             const auto replaced=resize_replacement(std::span(LV.ops).subspan(LV.cursor),upto,op);
+            if (replaced.writer && ((replaced.color && op.src) || (replaced.depth && op.resize_depth)))
+                required_end=std::max(required_end,std::size_t(replaced.writer-LV.ops.data())+1);
             const bool retained=op.src && op.src->color==op.g->color;
             auto *color=replaced.color || retained ? nullptr : op.src;
             auto *source=replaced.depth ? nullptr : op.resize_depth;
@@ -13639,6 +13651,7 @@ void scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                 }
             }
             if (initialize) {
+                required_end=std::max(required_end,std::size_t(initialize-LV.ops.data())+1);
                 initialize->initialize_replaced_color=true;
                 break;
             }
@@ -14193,10 +14206,14 @@ void scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
             tail_trace::event("scene-bind-groups",trace_frame,binding_creates,binding_hits,trace_start,end);
 
     }
-    if (snapshot_census && upto==~0u) snapshot_census->finish();
+    const bool finished=!scene_before(upto);
+    if (snapshot_census && upto==~0u && finished) snapshot_census->finish();
     field_params.flush();
     flush_world_parameters();
-    return;
+    // The optimization applies only within one command buffer. A later
+    // allocator can return the same encoder address for unrelated work.
+    if(!finished)LV.applied_raster={};
+    return finished;
 }
 
 std::shared_ptr<std::atomic_bool> take_scene_prefix_receipt() {
@@ -14234,6 +14251,7 @@ void scene_submitted() {
     for (auto *bank:retained_scenes()) recycle_source_snapshot(bank->gen.get());
     for (auto &old:LV.retired) recycle_source_snapshot(old.get());
     LV.ops.clear();
+    LV.planned_clears=0;LV.frozen_sources.clear();LV.frozen_frontier=~0u;
     LV.authored.clear();
     LV.sealed_colors.clear();
     LV.cursor = 0;
@@ -14330,6 +14348,7 @@ void scene_shutdown(bool descriptor_caches_alive) noexcept {
         release(op.canvas_group,memlog::del_group);
     }
     LV.ops.clear(); LV.authored.clear(); LV.sealed_colors.clear();
+    LV.planned_clears=0;LV.frozen_sources.clear();LV.frozen_frontier=~0u;
     LV.sealed_motion.reset();
     LV.world_states.clear(); LV.world_resources.clear(); LV.world_images.clear();
     LV.world_sample_pose_pages={}; LV.world_indirect_input_pages={};

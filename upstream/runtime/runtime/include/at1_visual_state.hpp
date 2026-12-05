@@ -10,6 +10,7 @@
 #include <optional>
 #include <stdexcept>
 #include <span>
+#include <unordered_map>
 #include <vector>
 
 namespace ps2::visual_state {
@@ -687,53 +688,90 @@ public:
         return true;
     }
 };
-inline thread_local CameraSampler *active_camera_sampler=nullptr;
-
-// The outer presenter supplies the source frame, and the scene supplies its
-// exact physical bindings. Reuse and record inherit the same pinned samples;
-// physical materialization opens an independent scope.
-class CameraSampleScope {
-    CameraSampler local_;
-    CameraSampler *previous_=active_camera_sampler;
-    CameraSampler *sampler_{};
-    bool owns_{};
+// Parts of one actor and separate resource bindings can reference the same
+// live owner. Pin its publication at first use for the entire output, across
+// reuse probes, visibility, geometry recording and the camera receipt.
+class SceneSampler {
+    struct Observation {
+        std::shared_ptr<const void> owner, value;
+        bool used{};
+    };
+    std::unordered_map<const void *,Observation> observations_;
 public:
-    explicit CameraSampleScope(CameraSampler *persistent=nullptr,bool inherit=true,
+    CameraSampler cameras;
+
+    void begin(std::span<const CameraBinding> source,std::int64_t time) {
+        cameras.begin(source,time);
+        std::erase_if(observations_,[](const auto &item){return !item.second.used;});
+        for(auto &[key,observation]:observations_)observation.used=false;
+    }
+    void reset() {cameras.reset();observations_.clear();}
+
+    template<class Channel>
+    auto observe(const std::shared_ptr<const Channel> &channel) {
+        using Value=typename decltype(channel->lease())::element_type;
+        auto [at,inserted]=observations_.try_emplace(channel.get());
+        auto &entry=at->second;
+        if(inserted)entry.owner=channel;
+        if(!entry.used) {
+            entry.value=channel->lease();
+            entry.used=true;
+        }
+        return std::static_pointer_cast<Value>(entry.value);
+    }
+};
+inline thread_local SceneSampler *active_scene_sampler=nullptr;
+
+// Physical source resolution gets an independent observation even when
+// nested inside an output. Ordinary reuse probes and raster passes share it.
+class SceneSampleScope {
+    std::optional<SceneSampler> local_;
+    SceneSampler *previous_=active_scene_sampler;
+public:
+    explicit SceneSampleScope(SceneSampler *persistent=nullptr,bool inherit=true,
                               std::span<const CameraBinding> source={},
                               std::span<const CameraBinding> recording={},std::int64_t time=-1) {
-        owns_=!previous_ || !inherit;
-        sampler_=owns_ ? (persistent ? persistent : &local_) : previous_;
-        if(owns_)sampler_->begin(source,time);
-        sampler_->bind_recording(recording,time);
-        active_camera_sampler=sampler_;
+        if(!previous_ || !inherit) {
+            auto *sampler=persistent ? persistent : &local_.emplace();
+            sampler->begin(source,time);
+            active_scene_sampler=sampler;
+        }
+        active_scene_sampler->cameras.bind_recording(recording,time);
     }
-    ~CameraSampleScope() {
-        if(owns_)sampler_->reset();
-        active_camera_sampler=previous_;
+    ~SceneSampleScope() {
+        if(active_scene_sampler!=previous_)active_scene_sampler->cameras.reset();
+        active_scene_sampler=previous_;
     }
-    CameraSampleScope(const CameraSampleScope &)=delete;
-    CameraSampleScope &operator=(const CameraSampleScope &)=delete;
+    SceneSampleScope(const SceneSampleScope &)=delete;
+    SceneSampleScope &operator=(const SceneSampleScope &)=delete;
 };
 
+template<class Channel>
+auto observe_channel(const std::shared_ptr<const Channel> &channel) {
+    // Standalone author-side queries read the current publication directly.
+    return active_scene_sampler ? active_scene_sampler->observe(channel) : channel->lease();
+}
+
 inline bool evaluate_camera(Camera &out,const scene_source::VisualWorldState &state,std::int64_t time) {
-    if(active_camera_sampler && state.camera_updates)
-        return active_camera_sampler->sample(out,state,time);
-    auto camera=state.camera.get();
-    std::shared_ptr<const CameraCurve> current;
     if(state.camera_updates) {
-        current=state.camera_updates->lease();
-        if(current && current->epoch()==state.time.epoch && current->covers(time))camera=current.get();
+        if(active_scene_sampler)return active_scene_sampler->cameras.sample(out,state,time);
+        CameraSampler sampler;
+        if(state.camera) {
+            const CameraBinding captured{state.camera_updates,state.camera};
+            sampler.bind_recording({&captured,1},time);
+        }
+        return sampler.sample(out,state,time);
     }
-    if(!camera)return false;
-    out=camera->sample(time);
+    if(!state.camera)return false;
+    out=state.camera->sample(time);
     return true;
 }
 inline void evaluate_into(WorldDraw &draw,VisualTime time) {
-    const auto current=draw.visual_updates ? draw.visual_updates->lease() : nullptr;
+    const auto current=draw.visual_updates ? observe_channel(draw.visual_updates) : nullptr;
     const auto *primary=draw.visual.get();
     const auto epoch=time.epoch ? time.epoch : primary ? primary->time.epoch : 0;
     if(current && current->covers({epoch,time.time_ns}))primary=current.get();
-    const auto parent=draw.placement_updates ? draw.placement_updates->lease() : nullptr;
+    const auto parent=draw.placement_updates ? observe_channel(draw.placement_updates) : nullptr;
     const auto parent_epoch=time.epoch ? time.epoch : primary ? primary->time.epoch :
         draw.placement_visual ? draw.placement_visual->time.epoch : 0;
     const auto *live_parent=parent && parent->covers({parent_epoch,time.time_ns}) ? parent.get() : nullptr;
@@ -793,7 +831,19 @@ inline void evaluate_into(WorldDraw &draw,VisualTime time) {
     }
 }
 inline WorldDraw evaluate(const WorldDraw &source,VisualTime time) {
-    auto draw=source;evaluate_into(draw,time);return draw;
+    auto draw=source;
+    if(active_scene_sampler) {
+        evaluate_into(draw,time);
+    } else {
+        // A standalone evaluation is a complete one-draw recording. It has
+        // the captured bindings of that draw even without a display seal.
+        std::vector<CameraBinding> recording;
+        if(draw.visual)remember_camera(recording,*draw.visual);
+        if(draw.placement_visual)remember_camera(recording,*draw.placement_visual);
+        SceneSampleScope scope(nullptr,true,{},recording,time.time_ns);
+        evaluate_into(draw,time);
+    }
+    return draw;
 }
 inline WorldDraw evaluate(const WorldDraw &source,std::int64_t game_time_ns) {
     return evaluate(source,VisualTime{0,game_time_ns});

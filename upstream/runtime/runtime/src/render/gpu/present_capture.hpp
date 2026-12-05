@@ -76,13 +76,13 @@ public:
     bool requested(std::uint64_t frame) const {
         return copy_src_ && std::binary_search(request_.frames.begin(), request_.frames.end(), frame);
     }
-    // Render owner, after its presentation worker has drained. Retire missing
-    // requests as well as successful ones: an absent source must not keep the
-    // diagnostic submission budget active for the rest of the session.
+    // Stop waiting for this source. A submitted readback still owns its
+    // pixels and reports its outcome when the real WSI receipt arrives.
     void discard(std::uint64_t frame, const char *reason) {
         if (!requested(frame)) return;
-        std::fprintf(stderr, "[present-capture] frame %llu: not saved (%s)\n",
-                     static_cast<unsigned long long>(frame), reason);
+        if (!pending() || frame != frame_)
+            std::fprintf(stderr, "[present-capture] frame %llu: not saved (%s)\n",
+                         static_cast<unsigned long long>(frame), reason);
         retire(frame);
     }
     void discard_before(std::uint64_t frame) {

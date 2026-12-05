@@ -79,6 +79,37 @@ void credits_and_lifetimes() {
     assert(stream.consume(c, initial, [&](const auto &work) { assert(*work.group == 6); }) == Delivery::delivered);
 }
 
+void suspended_ticket() {
+    transport::WorkStream<1, Value> stream{notify};
+    Ticket ticket;
+    const auto publish=[&](unsigned value) {
+        return stream.try_publish(initial,std::make_unique<unsigned>(value),[&](Ticket t) noexcept {
+            ticket=t;
+            return true;
+        });
+    };
+    assert(publish(12)==Publish::queued);
+    const auto step=[](const auto &item,std::size_t &offset) {
+        assert(*item.group==12 && offset==0);
+        ++offset;
+        return Delivery::partial;
+    };
+    assert(stream.resume(ticket,initial,step)==Delivery::partial);
+    assert(publish(13)==Publish::full);
+    assert(stream.resume(ticket,initial,[](const auto &item,std::size_t &offset) {
+        assert(*item.group==12 && offset==1);
+        return Delivery::waiting;
+    })==Delivery::waiting);
+    assert(stream.resume(ticket,{initial.scene+1,initial.layout},step)==Delivery::stale);
+    assert(publish(12)==Publish::queued);
+    assert(stream.resume(ticket,initial,step)==Delivery::partial);
+    assert(stream.resume(ticket,{initial.scene,initial.layout+1},[](const auto &,std::size_t &offset) {
+        assert(offset==1);
+        return Delivery::delivered;
+    },transport::StampScope::source)==Delivery::delivered);
+    assert(publish(13)==Publish::queued);
+}
+
 void ordered_threads() {
     constexpr unsigned count = 20000;
     transport::WorkStream<3, Value> stream{notify};
@@ -129,5 +160,6 @@ void ordered_threads() {
 
 int main() {
     credits_and_lifetimes();
+    suspended_ticket();
     ordered_threads();
 }
