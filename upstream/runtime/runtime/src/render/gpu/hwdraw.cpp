@@ -2735,7 +2735,9 @@ struct SceneWork {
         std::size_t ordinal{};
         std::uint64_t seen{};
     };
-    std::map<at1::native_ui::VisualOwner,CanvasRosterEntry> canvas_roster;
+    // An authored widget may emit several ordered pieces with the same logical owner.
+    // Each occurrence needs its own visibility/content history, even when it overlaps.
+    std::map<std::pair<at1::native_ui::VisualOwner,std::size_t>,CanvasRosterEntry> canvas_roster;
     std::uint64_t visual_roster_revision{},visual_roster_layout{};
     std::uint64_t visual_uv_recording{};
     std::uint64_t motion_epoch{1}, motion_audit{};
@@ -10684,12 +10686,17 @@ void OwnedScene::publish_events(std::int64_t game_ns) {
     };
     for(std::size_t i=0;i<actions.size();++i) if(auto *canvas=std::get_if<Canvas>(&actions[i])) {
         if(!canvas->owner)throw std::runtime_error("native visual canvas has no author identity");
-        const auto prior=LV.canvas_roster.find(canvas->owner);
-        if(prior!=LV.canvas_roster.end() && prior->second.seen==revision)
-            throw std::runtime_error("native visual canvas author published duplicate parts");
+        // Preserve the producer's draw order rather than collapsing repeated
+        // parts or treating a legitimate repeated paint as a fatal invariant.
+        auto key=std::pair{canvas->owner,std::size_t{0}};
+        auto prior=LV.canvas_roster.find(key);
+        while(prior!=LV.canvas_roster.end() && prior->second.seen==revision) {
+            ++key.second;
+            prior=LV.canvas_roster.find(key);
+        }
         canvas->events=canvas_events(prior==LV.canvas_roster.end() ? nullptr : prior->second.canvas.events,
             canvas->ink,canvas->bounds);
-        LV.canvas_roster.insert_or_assign(canvas->owner,SceneWork::CanvasRosterEntry{*canvas,i,revision});
+        LV.canvas_roster.insert_or_assign(key,SceneWork::CanvasRosterEntry{*canvas,i,revision});
     }
     std::vector<std::pair<std::size_t,Action>> retiring;
     for(auto at=LV.visual_roster.begin();at!=LV.visual_roster.end();) {
@@ -12712,6 +12719,7 @@ void scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
             const auto &work=LV.authored[op.param];
             if (work.resident && work.motion) {
                 auto &surface=*op.g;
+                surface.requires_visual_scene=true;
                 if (!surface.motion) {
                     motion_begin_native(surface,op);
                     if (!motion_snapshot_seed(enc,surface)) throw std::runtime_error("Cannot retain authored surface dependency");
@@ -13192,9 +13200,22 @@ void scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
             const auto words=op.rgb24 ? op.rgb24->blocks.storage_identity().lock() : nullptr;
             const auto clear=has_clear_only(g) ? std::optional{g.pending_visual->clear} : std::nullopt;
             const bool depth_ready=clear && g.depth_owner->backdrop_depth_clear;
+            // The import replaces the ordered color owner, not just its pixels.
+            // Earlier queued commands can have created a new tape after the
+            // admission-time reset in scene_surface_rgb24(). A later Canvas
+            // must seed from the imported image, never append to that stale tape.
+            const auto replace_owner=[&] {
+                g.motion.reset();
+                g.pending_visual.reset();
+                g.published_scene.reset();
+                g.visual_dirty=false;
+                g.requires_visual_scene=false;
+                g.motion_clean_color={};
+                g.motion_refusal="native-rgb24-write";
+            };
             if (words && depth_ready && prior.words.lock()==words && prior.x_scale==g.x_scale &&
                 prior.surround==op.rgb24_surround && prior.clear==*clear) {
-                g.visual_dirty=false;
+                replace_owner();
                 break;
             }
             // A raw RGB image can discard fragments outside its chart and both
@@ -13215,6 +13236,7 @@ void scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                 surface_resampler.rgb24(LV.ctx.device,enc,op.g->color,target,
                     op.rgb24->width,op.rgb24->height,op.rgb24->blocks,op.rgb24_surround,color_clear);
             }
+            replace_owner();
             break;
         }
         case LOp::SurfaceRestore: {
@@ -13285,6 +13307,7 @@ void scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
         }
         case LOp::World: {
             auto &g=*op.g;
+            g.requires_visual_scene=true;
             auto &node=*op.world;
             auto &material=*node.material;
             if(material.native_image && !material.replacement) {

@@ -1987,15 +1987,14 @@ void retained_canvas_backdrop_pixels() {
     initialize_fixture_target(state);
     gpu::wait_idle();
     const auto pixels=std::make_shared<const std::vector<unsigned>>(width*height,0x00314159u);
-    const auto logical_clear=[] {
-        LOp start{};
-        start.picture_layout=authored_scene::layout.load();
-        start.motion_clear={{9,17,25,93}};
-        motion_begin_native(*SC.gen,start);
-        SC.gen->pending_visual=SC.gen->motion->native;SC.gen->visual_dirty=true;
-    };
     const auto restore=[&] {
-        logical_clear();
+        // Queue the clear before the RGB import in the same submission. The
+        // clear creates its scene owner during encoding, AFTER upload admission.
+        scene_position(0);
+        auto &clear=push_op(LOp::Draw,SC.gen.get());
+        clear.picture_layout=authored_scene::layout.load();
+        clear.motion_clear={{9,17,25,93}};
+        clear.surface_layout.color=clear.surface_layout.depth=true;
         measured_sprite_target=SC.gen->color;sprite_passes=0;
         gpu::upload_surface_pixels(fixture_color,width,height,pixels,false,{});
         gpu::wait_idle();
@@ -2003,14 +2002,18 @@ void retained_canvas_backdrop_pixels() {
         return sprite_passes;
     };
     const auto ink=[&](bool publish=true) {
-        logical_clear();
         at1::native_ui::Canvas label;
         label.x=3;label.y=4;label.width=label.height=8;
         label.visual_owner={at1::native_ui::VisualProducer::dialogue,7,0};
         label.rgba.assign(64,0x804329abu);
         need(draw_native_ui(gpu::canvas_target(state.ctx[0]),label),"publish retained CT32 ink above a physical RGB backdrop");
+        // A widget can legitimately emit two separately ordered regions with
+        // the same producer/object/part identity. Neither may be dropped.
+        label.x=width-11;
+        label.rgba.assign(64,0x8077a123u);
+        need(draw_native_ui(gpu::canvas_target(state.ctx[0]),label),"publish second piece of the same canvas author");
         gpu::wait_idle();
-        need(SC.gen->motion && SC.gen->motion->native->actions.size()==1,"label captured independently");
+        need(SC.gen->motion && SC.gen->motion->native->actions.size()==2,"both label pieces captured independently");
         if (publish) SC.gen->motion->native->publish_events(1);
     };
     const auto physical=[&](bool observe) {
@@ -2029,9 +2032,15 @@ void retained_canvas_backdrop_pixels() {
          restore()==0,"only retained ink intervened, no framebuffer pass is needed");
     ink();
     const auto seen=physical(true);
-    need(std::any_of(seen.color.begin(),seen.color.end(),[&](auto c){return c!=seen.color.back();}) &&
+    need(seen.color[5*width+4]!=original.color[5*width+4] &&
+         seen.color[5*width+width-10]!=original.color[5*width+width-10] &&
          seen.exact==original.exact && seen.depth==original.depth,
-         "a physical resource observation materializes ink without changing Z");
+         "a physical resource observation materializes both pieces without changing Z");
+    for (unsigned y=0;y<height;++y) for (unsigned x=0;x<width;++x) {
+        const bool covered=y>=4 && y<12 && ((x>=3 && x<11) || (x>=width-11 && x<width-3));
+        if (!covered)
+            need(seen.color[y*width+x]==original.color[y*width+x],"untouched RGB backdrop survives canvas publication");
+    }
     need(restore()>0,"the physical reader invalidates backdrop equivalence");
     const auto restored=physical(false);
     need(restored.color==original.color && restored.depth==original.depth && restored.exact==original.exact,
