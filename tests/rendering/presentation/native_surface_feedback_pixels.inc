@@ -143,11 +143,28 @@ void native_surface_feedback_pixels(bool measure_frames=false) {
         copy(resources->colors[0].value,whole);
         copy(resources->colors[1].value,swap,PSMCT24,false,false,true,false);
         check(general,"interior bilinear feedback disagrees with the general surface chart");
+        // The first two sprites sample independent parts of the old image.
+        // The third needs the first sprite's newly written color. Compare a
+        // single batch with a submitted boundary after each sprite.
+        const std::array chain{Sample{100,80,40,40,320,200},Sample{170,80,40,40,325,205},
+                               Sample{240,80,40,40,100,80}};
+        copy(resources->colors[0].value,whole);
+        for(const auto &piece:chain) {
+            copy(resources->colors[1].value,std::span(&piece,1),PSMCT24,false,false,true);
+            read();
+        }
+        const auto serial=read();
+        copy(resources->colors[0].value,whole);
+        copy(resources->colors[1].value,chain,PSMCT24,false,false,true);
+        check(serial,"grouped feedback crossed an intervening write");
+        copy(resources->colors[0].value,whole);
+        copy(resources->colors[1].value,swap,PSMCT24,false,false,true,false);
         if(measure_frames && density==2 && wide) {
             for(unsigned frame=0;frame<28;++frame) {
                 std::array<Sample,32> patches;
                 for(unsigned i=0;i<patches.size();++i)
                     patches[i]={80+40*(i%8),40+64*(i/8),32,32,96+(11*i+frame)%240,80+(3*i+frame)%160};
+                const auto before=render_passes;
                 const auto start=std::chrono::steady_clock::now();
                 const auto cpu=std::clock();
                 copy(resources->colors[1].value,patches,PSMCT24,false,false,true);
@@ -156,9 +173,9 @@ void native_surface_feedback_pixels(bool measure_frames=false) {
                 hw::scene_encode(encoder,~0u);
                 pc_material_test::submit(encoder);
                 pc_material_test::fence();
-                if(frame>=4)std::printf("SCREEN wall_ms=%.6f cpu_ms=%.6f\n",
+                if(frame>=4)std::printf("SCREEN wall_ms=%.6f cpu_ms=%.6f passes=%u\n",
                     std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count(),
-                    (std::clock()-cpu)*1000./CLOCKS_PER_SEC);
+                    (std::clock()-cpu)*1000./CLOCKS_PER_SEC,render_passes-before);
             }
             std::uint64_t hash=14695981039346656037ull;
             for(unsigned color:read())hash=(hash^color)*1099511628211ull;
