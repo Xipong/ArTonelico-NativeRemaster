@@ -1894,6 +1894,8 @@ void hip_fade_bench(bool held_prefix=false,bool visual=false) {
     initialize(PSMCT24,512,384,0x3au);
     auto program=std::make_shared<scene_source::WorldModelState>();
     program->program=7;program->normal=program->camera=identity;program->clip={0,0,0,1000};
+    const auto clipped=std::make_shared<scene_source::WorldModelState>(*program);
+    clipped->clip[3]=0.f;
     std::vector<Recipe> actors;
     for(unsigned i=0;i<128;++i) {
         Layer layer;
@@ -1921,6 +1923,7 @@ void hip_fade_bench(bool held_prefix=false,bool visual=false) {
             world_raster_draws=world_compute_dispatches=world_passes=0;
             world_color_copy_bytes=world_depth_copy_bytes=0;
         }
+        if (held_prefix)actors.front().source.program=frame==24 ? clipped : program;
         for(unsigned i=0;i<actors.size();++i) {
             auto &item=actors[i];
             item.source.frame=frame;
@@ -1944,6 +1947,17 @@ void hip_fade_bench(bool held_prefix=false,bool visual=false) {
         } else submit(encode());
         fence();measure_world=false;
         const auto end=std::chrono::steady_clock::now();
+        if (held_prefix && frame>=23 && frame<=25) {
+            const auto &rendered=visual ? *display : *SC.gen;
+            const auto probe=read(at1VkBeginEncoding(g_device),rendered.color,rendered.depth,512,384);
+            const unsigned offset=12*512+12;
+            // This pixel belongs only to the opening model. Its shader clip
+            // changes at tick 24 and restores the original mesh at tick 25.
+            const auto expected=frame==24 ? background : (background&0xff000000u)|(actors.front().layer.texels[0]&0xffffffu);
+            need(probe.color[offset]==expected &&
+                 probe.depth[offset]==(frame==24 ? 0.f : actors.front().layer.z*depth_unit),
+                 "model program transition must change both visual attachments at its source tick");
+        }
         if(frame==8)
             std::printf("HIP_COUNTS draws=%u passes=%u dispatches=%u copy_bytes=%llu\n",
                 world_raster_draws,world_passes,world_compute_dispatches,

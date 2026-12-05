@@ -43,6 +43,10 @@ static void physical_world_operands() {
     need(changed && changed!=first_program,"a recolored model invalidates the previous prefix");
     model->uv=std::make_shared<scene_source::WorldUvValue>();
     need(!operand(current,4),"a live UV source must be sampled by the ordinary renderer");
+    model->uv.reset();
+    next->source.object.visual_updates=std::make_shared<scene_source::VisualWorldChannel>();
+    need(!operand(current,4),"a live same-timestamp pose cannot certify a frozen raster prefix");
+    next->source.object.visual_updates.reset();
     next->source.object.program.reset();
     current.lifetime=std::make_shared<OwnedScene::WorldLifetime>(OwnedScene::WorldLifetime{1,0,8});
     need(!operand(current,8),"World retirement forbids a stale prefix operand");
