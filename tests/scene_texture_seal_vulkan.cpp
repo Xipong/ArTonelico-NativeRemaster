@@ -287,7 +287,7 @@ void cached_texture_pixels() {
 }
 // A discrete display samples the sealed physical color without requesting
 // a materialized visual scene. The discarded masked ink must never leak out.
-void discrete_masked_clear() {
+void masked_clear_after_canvas(bool paint_ink) {
     seal_reset();
     hw::scene_extent(width,height,width,height);
     auto source=state(0,PSMCT24);
@@ -303,21 +303,31 @@ void discrete_masked_clear() {
     hw::scene_restore_surface_values({std::move(seed)});
     submit();
     initialize_fixture_target(source);
-    at1::native_ui::Canvas ink;
-    ink.x=8;ink.y=8;ink.width=32;ink.height=24;
-    ink.rgba.assign(ink.width*ink.height,0x80784a1bu);
-    auto chart=canvas_target(source.ctx[0]);chart.preserve_alpha=true;
-    const char *why{};
-    need(draw_native_ui(chart,ink,&why),"masked canvas");
-    submit();
+    if (paint_ink) {
+        at1::native_ui::Canvas ink;
+        ink.x=8;ink.y=8;ink.width=32;ink.height=24;
+        ink.rgba.assign(ink.width*ink.height,0x80784a1bu);
+        auto chart=canvas_target(source.ctx[0]);chart.preserve_alpha=true;
+        const char *why{};
+        need(draw_native_ui(chart,ink,&why),"masked canvas");
+        submit();
+    }
+    // seal_submit queues directly on Vulkan. Submit the restore and canvas first.
+    post::drain();
     const auto vertices=make_sprite({0,0,width,height},0x203050);
     ++g_setup_generation;
     draw(source,vertices.data(),vertices.size(),{});
     emit_all();
-    need(hw::scene_picture({fixture_color,width,height,1},false,true).width==width,"discrete selection");
+    need(hw::scene_picture({fixture_color,width,height,1},!paint_ink,true).width==width,"select masked clear");
     const auto image=hw::scene_seal_texture();
-    need(bool(image),"discrete seal");
+    need(bool(image),"seal masked clear");
+    const auto prior_passes=render_passes;
     seal_submit();
+    if (!paint_ink) {
+        need(render_passes==prior_passes,"an unobserved visual clear needs no source raster pass");
+        need(bool(hw::scene_read_color(fixture_color)),"observe the previously deferred clear");
+        seal_submit();
+    }
     const auto color=seal_read(image);
     need(std::ranges::all_of(color,[](unsigned p){return p==0x57203050u;}),"masked scanout RGBA");
     for (const bool floating:{false,true}) {
@@ -329,7 +339,8 @@ void discrete_masked_clear() {
 int seal_run() {
     need(init(Mode::primary)&&g_scale==1,"headless initialization");
     need(g_pc_scene,"production headless scene initialization");
-    discrete_masked_clear();
+    masked_clear_after_canvas(false);
+    masked_clear_after_canvas(true);
     hw::scene_extent(pw,ph,width,height);
     seal_solid(0,0,width,height,0,red,true);
     auto first=seal_selected(1);
