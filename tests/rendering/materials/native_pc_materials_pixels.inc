@@ -1411,15 +1411,17 @@ void hip_snapshot_bounds() {
     std::puts("PASS HiP shared edges, ordered overlap, strips, winding and clipping preserve exact RGBA8 and D32.");
 }
 
-void qmap_raster_depth_case(unsigned format,unsigned physical_w,unsigned physical_h) {
-    initialize(format,physical_w,physical_h);
-    constexpr unsigned z=0x9abcde,opaque=0x80684828u,fringe=0x20684828u;
+void qmap_raster_depth_case(unsigned format,unsigned physical_w,unsigned physical_h,bool check_local=false) {
+    const auto depth_format=check_local ? 0x32u : 0x31u;
+    initialize(format,physical_w,physical_h,depth_format);
+    const unsigned z=check_local ? 0xabceu : 0x9abcdeu;
+    constexpr unsigned opaque=0x80684828u,fringe=0x20684828u;
     Layer leaf;
     leaf.z=z;leaf.blend=Blend::over;
     leaf.alpha_test=true;leaf.alpha_fail=1;leaf.reference=96;
     leaf.image=at1_tim2_transfer::kNativeSourceBit|0x514d415044ull;
     leaf.texels={opaque,fringe,opaque,fringe};
-    auto sprite=recipe(leaf,format,100);
+    auto sprite=recipe(leaf,format,100,depth_format);
     auto mesh=std::make_shared<scene_source::WorldGeometry>(*sprite.source.geometry);
     mesh->topology=scene_source::WorldTopology::rectangle;
     mesh->vertices[1]=mesh->vertices[4];
@@ -1436,17 +1438,21 @@ void qmap_raster_depth_case(unsigned format,unsigned physical_w,unsigned physica
     Layer base=leaf; base.image=0;base.alpha_test=false;base.blend=Blend::replace;
     base.z=z-1;base.color=0x80322117u;
     Layer blocker=base;blocker.x=28;blocker.w=8;blocker.z=z+1;blocker.color=0x80123964u;
-    auto behind=recipe(base,format,1),ahead=recipe(blocker,format,2);
+    auto behind=recipe(base,format,1,depth_format),ahead=recipe(blocker,format,2,depth_format);
     const auto draw=[&](const Recipe *item) {
         queue(behind);queue(ahead);
         if (item) gpu::draw_world_geometry(item->state,item->source);
-        return read(encode(),SC.gen->color,SC.gen->depth,physical_w,physical_h);
+        const auto encoder=encode();
+        if(check_local)SC.gen->depth_owner->ensure_integer(encoder,physical_w,physical_h,SC.gen->depth);
+        return read(encoder,SC.gen->color,SC.gen->depth,physical_w,physical_h,
+                    check_local ? SC.gen->depth_owner->integer : nullptr);
     };
     const auto compare=[](const Pixels &a,const Pixels &b) {
         return a.color==b.color && std::ranges::equal(a.depth,b.depth,[](float x,float y) {
             return std::bit_cast<unsigned>(x)==std::bit_cast<unsigned>(y);
         });
     };
+    const auto local_passes=covered_field_passes;
     const auto baseline=draw(&sprite);
     const auto at=[&](unsigned x,unsigned y) {
         return y*physical_h/height*physical_w+x*physical_w/width;
@@ -1459,6 +1465,16 @@ void qmap_raster_depth_case(unsigned format,unsigned physical_w,unsigned physica
          baseline.color[fail]!=without_sprite.color[fail] &&
          baseline.color[blocked]==without_sprite.color[blocked],
          "fixture exercises both color outcomes and an occluded overlap");
+
+    if(check_local) {
+        auto module=std::exchange(g_gpu.covered_field_module,nullptr);
+        if(module)need(covered_field_passes>local_passes,"overlapping FB_ONLY material used ordered integer depth");
+        const auto control=draw(&sprite);
+        g_gpu.covered_field_module=module;
+        need(compare(baseline,control) && baseline.exact==control.exact,
+             "one Qmap raster preserves all color, R32, and D32 samples against both coverage passes");
+        return;
+    }
 
     // A color-only ALWAYS pass must paint even behind an existing occluder
     // and leave every stored depth sample untouched.
@@ -1513,6 +1529,7 @@ void qmap_raster_depth_case(unsigned format,unsigned physical_w,unsigned physica
 }
 
 void qmap_raster_depth() {
+    qmap_raster_depth_case(PSMCT24,width,height,true);
     qmap_raster_depth_case(PSMCT24,width,height);
     if (g_gpu.pc_dual_source) qmap_raster_depth_case(PSMCT32,width*5/4,height*5/4);
 }
