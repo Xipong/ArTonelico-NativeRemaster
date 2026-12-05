@@ -90,6 +90,11 @@ def transform(which, source, software):
         edit('    if (g_present_capture.pending()) g_present_capture.complete(g_device,index,shown);','''    if (g_present_capture.pending()) g_present_capture.complete(g_device,index,shown);
         if (g_replay_output_capture.pending()) g_replay_output_capture.complete(g_device,index,shown);''')
     elif which == 'window':
+        edit('void wait_until(std::uint64_t target) {', '''void wait_until(std::uint64_t target) {
+    ::at1::workload_clock::LimiterWait measured_wait;''')
+        edit('    emulation.join();', '''    emulation.join();
+    std::fprintf(stderr, "[workload-cost] limiter_cpu_ns=%llu\\n",
+                 ::at1::workload_clock::limiter_cpu_ns.load());''')
         edit('g_pipe->frame(audio_seconds());',"::at1::workload_clock::audio().event('F',0,audio_seconds(),nullptr,[](double stamp){g_pipe->frame(stamp);});",2)
         # Adaptive tempo subtracts time spent in host pacing and menus. These
         # durations affect the PCM even when push/render timestamps agree.

@@ -290,6 +290,14 @@ def run(args, build, label, mode, fixture, reference=None):
         if not results['pcm_checked'] or any(results[k]!=reference[k] for k in ('pcm_sha256','spu_pcm_sha256')):
             raise ValueError('Rendered device PCM differs from the original whole stream')
         results.update(outputs)
+    waits = re.findall(r'^\[workload-cost\] limiter_cpu_ns=(\d+)$', (folder/'native.log').read_text(errors='replace'), re.M)
+    if len(waits) != 1:
+        raise ValueError(f'{label}: missing or duplicated source clock wait measurement')
+    limiter = int(waits[0]) / 1e9
+    if limiter >= cost['cpu_seconds']:
+        raise ValueError(f'{label}: source clock wait exceeds process CPU')
+    cost.update(limiter_cpu_seconds=limiter, active_cpu_seconds=cost['cpu_seconds'] - limiter,
+                combined_active_cpu_seconds=cost['combined_cpu_seconds'] - limiter)
     results.update(cost)
     write_json(folder / 'result.json', results)
     return results
@@ -354,7 +362,7 @@ def main():
                 sides.reverse()
             results = {name: run(args, build, f'{name}-{mode}-{index+1}', mode, files, reference)
                        for name, build in sides}
-            metrics = ('cpu_seconds','combined_cpu_seconds') if mode == 'cpu' else ('gpu_ns',)
+            metrics = ('active_cpu_seconds','combined_active_cpu_seconds') if mode == 'cpu' else ('gpu_ns',)
             for key in metrics:
                 pair[key] = [results[name][key] for name in ('before','after')]
         pairs.append(pair)
