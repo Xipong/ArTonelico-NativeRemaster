@@ -1799,6 +1799,10 @@ int main(int argc,char **argv) try {
         hw::pc_material_test::qmap_raster_depth();
         return 0;
     }
+    if (argc==2 && std::string_view(argv[1])=="native-pc-point-masks") {
+        hw::pc_material_test::point_mask_pixels();
+        return 0;
+    }
     if (argc == 2 && std::string_view(argv[1]) == "native-pc-materials") {
         hw::pc_material_test::pixels();
         hw::pc_material_test::overbright();
@@ -1821,8 +1825,10 @@ int main(int argc,char **argv) try {
         return 0;
     }
     if (argc==2 && (std::string_view(argv[1])=="field-coverage-bench" ||
-                    std::string_view(argv[1])=="field-coverage-moving")) {
-        hw::pc_material_test::field_coverage_bench(std::string_view(argv[1])=="field-coverage-moving");
+                    std::string_view(argv[1])=="field-coverage-moving" ||
+                    std::string_view(argv[1])=="field-coverage-masks")) {
+        hw::pc_material_test::field_coverage_bench(std::string_view(argv[1])=="field-coverage-moving",
+            std::string_view(argv[1])=="field-coverage-masks");
         return 0;
     }
     if (argc==2 && std::string_view(argv[1])=="native-pc-rectangle-feedback") {

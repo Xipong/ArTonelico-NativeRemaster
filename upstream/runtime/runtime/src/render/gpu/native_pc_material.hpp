@@ -249,6 +249,7 @@ struct Proof {
     RgbRange source_rgb{};
     int atlas_coverage{-1};
     bool zero_source_weight{};
+    bool unit_source_weight{},zero_only_failure{},unit_only_pass{};
     constexpr bool operator==(const Proof &) const = default;
 };
 
@@ -265,7 +266,8 @@ constexpr Proof prove(const AuthoredRaster &raster,Inputs inputs={}) {
     return {coverage(alpha,reference,inputs.source_alpha),
             bounded_on_pass || (inputs.source_alpha.known && inputs.source_alpha.maximum<=128),
             inputs.dual_source,inputs.source_rgb,-1,
-            raster.blends_rgb() && !raster.blend_c && inputs.source_alpha.known && !inputs.source_alpha.maximum};
+            raster.blends_rgb() && !raster.blend_c && inputs.source_alpha.known && !inputs.source_alpha.maximum,
+            inputs.source_alpha==AlphaRange::constant(128)};
 }
 
 constexpr Material compile_proven(const AuthoredRaster &raster,Proof proof) {
@@ -361,7 +363,7 @@ constexpr Material compile_proven(const AuthoredRaster &raster,Proof proof) {
     // A zero source weight contributes no RGB to these equations. If only
     // zero can fail, FB_ONLY/RGB_ONLY has no attachment effect on failure:
     // keep the accepted color/Z draw and its original filtered alpha test.
-    const bool fails_only_zero=
+    const bool fails_only_zero=proof.zero_only_failure ||
         (raster.alpha==AlphaCompare::greater_equal && raster.reference==1) ||
         ((raster.alpha==AlphaCompare::greater || raster.alpha==AlphaCompare::not_equal) && !raster.reference);
     const bool zero_keeps_rgb=result.source_weight && (result.intent==Intent::source_over ||
@@ -384,6 +386,17 @@ constexpr Material compile_proven(const AuthoredRaster &raster,Proof proof) {
     // contribution leaves both the framebuffer and the depth buffer intact.
     if (proof.zero_source_weight && zero_keeps_rgb && count==1 &&
         !coverage_passes[0].depth_write && !(coverage_passes[0].color_mask&8u)) return result;
+    // When every writable source-over sample has unit weight, RGB and alpha
+    // share the ordinary replacement pass. This also applies to the ink in
+    // a cutout once its zero-weight outcome has been removed.
+    if ((proof.unit_source_weight ||
+         (proof.unit_only_pass && count==1 && coverage_passes[0].gate==Gate::passed)) &&
+        result.intent==Intent::source_over && result.source_weight) {
+        result.intent=Intent::opaque;
+        result.source_weight=false;
+        result.destination=Factor::zero;
+        result.premultiply=Premultiply::none;
+    }
     if (result.intent==Intent::opaque && count==1 && coverage_passes[0].gate==Gate::passed)
         result.intent=Intent::cutout;
     // A rejected ZB_ONLY fragment still writes depth. Zero shader color

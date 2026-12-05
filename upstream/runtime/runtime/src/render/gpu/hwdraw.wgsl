@@ -685,8 +685,11 @@ fn world_vertex_output(v: WorldIndex,instance: u32,vertex_index: u32,conservativ
     // GPU homogeneous clipping owns field triangles crossing the camera plane.
     let in_front=modeled || (first.w>0.0 && second.w>0.0 && third.w>0.0);
     var clip_z=default_z;
-    if(conservative_depth && rectangle && in_front) {
-        // With W=1 the rectangle has a constant depth and zero delta.
+    // Field triangles already projected all three corners for near-plane
+    // clipping. Equal Z and W prove a zero depth delta over the entire
+    // triangle. Reuse that depth to reject hidden layers before shading.
+    let flat_field=!modeled && !particle && all(first.zw==second.zw) && all(first.zw==third.zw);
+    if(conservative_depth && in_front && (rectangle || flat_field)) {
         // Leave 32 native codes of headroom for raster interpolation.
         // The fragment still applies its exact material depth mask, so
         // using the unmasked origin here needs no extra storage read.

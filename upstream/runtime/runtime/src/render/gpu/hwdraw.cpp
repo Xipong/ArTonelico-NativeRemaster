@@ -9429,6 +9429,7 @@ pc_material::Proof world_pc_proof(const WorldInstance &node,
     const auto &raster=material.authored;
     pc_material::Inputs inputs{.dual_source=g_gpu.pc_dual_source};
     pc_material::AlphaRange atlas_alpha;
+    pc_material::AlphaRange point_ink;
     if (raster.needs_opacity()) {
         auto vertices=pc_material::AlphaRange{node.mesh->alpha_min,node.mesh->alpha_max,true};
         if (state.floor_info[0]) vertices=pc_material::AlphaRange::constant(128);
@@ -9442,6 +9443,15 @@ pc_material::Proof world_pc_proof(const WorldInstance &node,
         const auto tint=sample.object.tint>>24;
         inputs.source_alpha=pc_material::shaded_alpha(raster,
             texture ? texture->alpha : pc_material::AlphaRange{},vertices,tint);
+        // This sampler loads one original mip-zero texel. Every texel in the
+        // live image is either transparent or unit opacity, including its
+        // current palette. Modulation can fade the ink independently.
+        if (raster.tests_opacity() && texture && texture->binary_level_zero && !material.replacement && !node.sampled_surface &&
+            sample.native_image && !(raster.flags&16384u) && !material.setup[41] &&
+            !material.setup[52] &&
+            (raster.texture_opacity==pc_material::TextureOpacity::modulate ||
+             raster.texture_opacity==pc_material::TextureOpacity::replace))
+            point_ink=pc_material::shaded_alpha(raster,pc_material::AlphaRange::constant(128),vertices,tint);
         if (material.atlas_alpha.known && raster.alpha_fail==1 &&
             !sample.object.program && !state.floor_info[0] &&
             sample.object.geometry==node.source.object.geometry &&
@@ -9455,6 +9465,15 @@ pc_material::Proof world_pc_proof(const WorldInstance &node,
             sample.object.tint,bounded_fog);
     }
     auto proof=pc_material::prove(raster,inputs);
+    if (proof.coverage_outcome==-1 && point_ink.known) {
+        const int transparent=pc_material::passes_alpha(raster.alpha,0,raster.reference);
+        const int ink=pc_material::coverage(raster.alpha,raster.reference,point_ink);
+        if (ink==transparent) proof.coverage_outcome=ink;
+        else if (!transparent && ink==1) {
+            proof.zero_only_failure=true;
+            proof.unit_only_pass=point_ink==pc_material::AlphaRange::constant(128);
+        }
+    }
     if (proof.coverage_outcome==-1 && atlas_alpha.known) {
         proof.atlas_coverage=pc_material::coverage(raster.alpha,raster.reference,atlas_alpha);
         // A palette may have overbright entries elsewhere. This original
@@ -9500,8 +9519,10 @@ bool world_uses_pc_material(const pc_material::Material &material,const SceneDep
         (mask<=0xffffffu && depth.supports_native_compare(mask)));
 }
 
-bool apply_qmap_support(WorldPaint &paint,const WorldMaterial &owner,const pc_material::Material &material,
-        const SceneWorldDraw &draw,const WorldUniform &state,
+bool field_rectangle_chart(const WorldDrawParameters &state,const scene_source::Camera &camera);
+
+bool apply_world_coverage(WorldPaint &paint,const WorldInstance &node,const pc_material::Material &material,
+        const SceneWorldDraw &draw,const WorldDrawParameters &state,
         const scene_source::Camera &camera) noexcept {
     constexpr scene_source::Matrix identity{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};
     constexpr scene_source::Basis billboard{identity[0],identity[1],identity[2]};
@@ -9510,6 +9531,14 @@ bool apply_qmap_support(WorldPaint &paint,const WorldMaterial &owner,const pc_ma
     // intact. A sampled projection outside this affine billboard chart uses
     // its full asset bounds.
     const auto &sample=draw.object;
+    // The two triangles of a certified rectangle own disjoint samples. Each
+    // gate can draw the complete mesh without interleaving per triangle.
+    // Recheck the camera on every sampled pose, including a prepared mesh.
+    if (paint.paired_coverage && node.mesh->rectangle_pair && !sample.program &&
+        sample.space!=scene_source::WorldSpace::particle && !state.parameters[2] &&
+        !state.floor_info[0] && !state.floor_info[1] && field_rectangle_chart(state,camera))
+        paint.paired_coverage=false;
+    const auto &owner=*node.material;
     if(!owner.qmap_support || draw.native_image!=owner.native_image || draw.replacement ||
        material.intent!=pc_material::Intent::source_over || material.pass_count!=2 ||
        sample.geometry!=owner.qmap_geometry || sample.uv_transform!=std::array{1.f,1.f,0.f,0.f} ||
@@ -9540,7 +9569,7 @@ bool record_prepared_world(At1VkEncoder encoder,SceneRenderPass &world_pass,
         At1VkTexture color,At1VkTexture depth_view,
         const scene_source::Camera &sample_camera) {
     auto paint=prepared.paint;
-    if(!apply_qmap_support(paint,*node.material,prepared.material,node.source,node.state,sample_camera)) {
+    if(!apply_world_coverage(paint,node,prepared.material,node.source,node.state,sample_camera)) {
         world_pass.audit_object(node,*target.depth_owner,prepared.material,nullptr,0,0,"empty_bounds");
         return true;
     }
@@ -9895,7 +9924,7 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
             if(!node.prepared_native)node.prepared_native=std::make_shared<WorldPreparedNative>();
             node.prepared_native->prepare(paint,pc,key,draw_count,instances);
         }
-        if(!apply_qmap_support(paint,*node.material,pc,sample,state,sample_camera)) {
+        if(!apply_world_coverage(paint,node,pc,sample,state,sample_camera)) {
             world_pass.audit_object(node,depth,pc,nullptr,0,0,"empty_bounds");
             return true;
         }
