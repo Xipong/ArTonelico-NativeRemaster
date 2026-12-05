@@ -111,19 +111,16 @@ void advance_blank_source(::at1::camera::AspectRatio next_aspect);
 // aspect_override: -1 uses the host preference, 0 uses the original media
 // chart, 1 selects the source's native world chart.
 // The EE stamps the publication at the source edge. A time of -1 means absent.
-bool present(const DisplaySource &src, scene_source::Frame publication = {}, int aspect_override = -1,
+bool present(const DisplaySource &src, scene_source::Frame publication, int aspect_override = -1,
              std::optional<::at1::camera::AspectRatio> next_scene_aspect = {});
-// Render owner only. An open deadline can present with the source submission;
-// otherwise ingest and let the independent host deadline pump the retained one.
-void set_scheduled_presentation(bool enabled, void (*wake_render)() = nullptr);
-void set_scheduled_surface_visible(bool visible);
-// The host clock and WSI admit every display invocation identically.
-// Source publications update the scene; they do not reserve display turns.
+void start_presentation(void (*wake_render)());
+void stop_presentation();
 void set_visual_running(bool running);
 bool scheduled_picture_available();
-enum class PictureAdmission { no_work, deferred, pending, completed, rejected };
+bool waiting_for_surface();
+enum class PictureAdmission { no_work, deferred, pending, submitted, rejected };
 using PresentationClock = std::chrono::steady_clock;
-PictureAdmission present_scheduled_picture(bool redraw=false);
+PictureAdmission present_scheduled_picture();
 void finish_visual_output();
 #ifdef _WIN32
 void save_vulkan_pipeline_cache();
@@ -134,7 +131,6 @@ void save_vulkan_pipeline_cache();
 bool capture_source_pending();
 void suspend_presentation(); // drain completion, retire an unseen token; keep pixels for restore
 void reset_presentation();   // drain completion, invalidate source/field history
-bool present_again();
 void stats();
 
 }

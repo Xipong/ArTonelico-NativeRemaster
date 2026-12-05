@@ -321,8 +321,7 @@ inline void finish_source_ack_route() {
     if (auto *journal=source_ack_route()) journal->finish(stderr);
 }
 
-inline void completed(bool success, std::uint64_t source=0) {
-    const auto now=Clock::now();
+inline void completed(bool success, std::uint64_t source=0, Clock::time_point now=Clock::now()) {
     boundary.completed(success,now);
     if (success) ps2::session_timing::session.observe(ps2::session_timing::Metric::present_gap, source, 0, now);
     if (!success || !source) return;
