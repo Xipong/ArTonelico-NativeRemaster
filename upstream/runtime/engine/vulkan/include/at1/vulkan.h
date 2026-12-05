@@ -1258,6 +1258,9 @@ void at1VkSurfaceConfigurePreservingContents(At1VkSurface surface, At1VkSurfaceC
  * Returns the last successfully presented identity for the same retained image,
  * or zero for unknown contents. A caller must still submit and present the image. */
 uint64_t at1VkTextureSetPresentationContent(At1VkTexture texture, uint64_t content);
+// Attach a reacquired image to this submission when its retained pixels match.
+// On a miss, records the desired tag for the caller's ordinary complete paint.
+At1VkBool at1VkEncoderReusePresentation(At1VkEncoder encoder, At1VkTexture texture, uint64_t content);
 At1VkStatus at1VkSurfaceGetCapabilities(At1VkSurface surface, At1VkDevice device, At1VkSurfaceCapabilities * capabilities);
 /* wait=false never blocks on frame admission or acquire. Exactly one successful
  * submission may use an acquired image; all its command buffers belong to that

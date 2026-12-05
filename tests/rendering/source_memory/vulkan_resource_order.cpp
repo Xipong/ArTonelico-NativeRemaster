@@ -731,9 +731,13 @@ static void surface_acquisition(Context &c, const X11Window &x11) {
         color.loadOp=same ? At1VkLoadOp_Load : At1VkLoadOp_Clear;
         pass_desc.renderArea[2]=pass_desc.renderArea[3]=same ? 1 : 0;
         const auto encoder=c.encoder();
-        const auto paint=at1VkEncoderBeginRenderPass(encoder,&pass_desc);
-        require(paint,"record preserving swapchain pass");
-        at1VkRenderPassEnd(paint);
+        const bool untouched=at1VkEncoderReusePresentation(encoder,texture,tag);
+        require(untouched==same,"only a known matching image can be submitted without a pass");
+        if (!untouched) {
+            const auto paint=at1VkEncoderBeginRenderPass(encoder,&pass_desc);
+            require(paint,"initialize preserving swapchain image");
+            at1VkRenderPassEnd(paint);
+        }
         copy_pixels(encoder,texture);
         const auto submission=c.submit(c.finish(encoder));
         require(submission && at1VkSurfacePresent(surface)==At1VkStatus_Success,"present preserving swapchain image");
@@ -752,9 +756,11 @@ static void surface_acquisition(Context &c, const X11Window &x11) {
         color.clearValue=frame.white ? At1VkColor{1,1,1,1} : At1VkColor{0,0,0,1};
         pass_desc.renderArea[2]=pass_desc.renderArea[3]=0;
         const auto encoder=c.encoder();
-        const auto paint=at1VkEncoderBeginRenderPass(encoder,&pass_desc);
-        require(paint,"record displayed color");
-        at1VkRenderPassEnd(paint);
+        if (!at1VkEncoderReusePresentation(encoder,color.view,frame.tag)) {
+            const auto paint=at1VkEncoderBeginRenderPass(encoder,&pass_desc);
+            require(paint,"record displayed color");
+            at1VkRenderPassEnd(paint);
+        }
         require(c.submit(c.finish(encoder)) && at1VkSurfacePresent(surface)==At1VkStatus_Success,
                 "present colored window");
         const auto pixel=frame.white ? WhitePixel(x11.display,DefaultScreen(x11.display)) :
