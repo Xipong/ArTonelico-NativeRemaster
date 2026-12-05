@@ -4,16 +4,55 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import threading
 import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools/retail_workload'))
 from overlay import install
+from run import guest_witness
+from drawable_proof import consume
 
 
 @unittest.skipUnless(shutil.which('c++') and sys.platform == 'linux', 'requires a native C++20 compiler')
 class RetailClockTest(unittest.TestCase):
+    def test_every_present_is_hashed_even_when_only_one_picture_is_retained(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            done = threading.Event()
+            done.set()
+            def fixture(ordinal, rgb):
+                target = folder/'pictures'/str(ordinal)
+                target.mkdir(parents=True)
+                (target/'present_00007.ppm').write_bytes(
+                    b'P6\n# native-vulkan-drawable source_frame=7 source=1x1 viewport=0,0,1,1 blit_flags=0x0\n1 1\n255\n'+rgb)
+            fixture(1, b'abc')
+            fixture(2, b'xyz')
+            result = consume(folder, [7,7], {2}, 1, 1, done)
+            self.assertEqual(result['checked_drawables'], 2)
+            self.assertEqual(list(result['pixels']), [2])
+            self.assertFalse((folder/'pictures/1').exists())
+            self.assertTrue((folder/'pictures/2/present_00007.ppm').is_file())
+            self.assertEqual(len((folder/'display-hashes.jsonl').read_text().splitlines()), 2)
+            self.assertEqual(hashlib.sha256((folder/'display-hashes.jsonl').read_bytes()).hexdigest(),
+                             result['all_output_sha256'])
+
+    def test_state_source_and_completion_are_independently_witnessed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            pad = 'p1 101 2000 128 128 128 128 255 255 1'
+            rows = ['ps2-inputs 1', 'check-every 15 slices 64', pad, 'h 105 1234abcd', 'e 110']
+            path = folder / 'guest.inputs'
+            path.write_text('\n'.join(rows) + '\n')
+            state = guest_witness(folder, 110, 10)
+            self.assertEqual(state['ee_checkpoints'], 1)
+            path.write_text('\n'.join(rows).replace('2000','1000') + '\n')
+            self.assertNotEqual(guest_witness(folder, 110, 10)['pad_sha256'], state['pad_sha256'])
+            path.write_text('\n'.join(row for row in rows if not row.startswith('h ')) + '\n')
+            with self.assertRaisesRegex(ValueError, 'guest checkpoints'):
+                guest_witness(folder, 110, 10)
+
     def test_idle_replay_waits_for_the_next_source(self):
         # Compile the actual instrumented admission predicate and the stock
         # window timeout. A permanently overdue cap exposed the old poll loop.
@@ -81,7 +120,8 @@ int main() {
 int main() {
     auto &audio = at1::workload_clock::audio();
     unsigned char output[4] = {};
-    audio.event('P', 32, 4.0, nullptr, [](double) {});
+    const unsigned char producer[4] = {5,6,7,8};
+    audio.event('P', 1, 4.0, nullptr, [](double) {}, producer);
     audio.event('F', 0, 4.2, nullptr, [](double) {});
     audio.event('W', 0, 0.01, nullptr, [](double) {});
     audio.event('C', 4, 4.5, output, [&](double t) {
@@ -100,6 +140,7 @@ int main() {
                           {'AT1_TEST_AUDIO_REPLAY':tape,'AT1_TEST_AUDIO_VALIDATE':'1'}):
                 log = subprocess.run([exe], env=env | extra, capture_output=True, text=True, check=True).stderr
                 self.assertIn(f'pcm_sha256={digest}', log)
+                self.assertIn('spu_pcm_sha256='+hashlib.sha256(bytes([5,6,7,8])).hexdigest(),log)
                 self.assertIn('audio_events=4 delivered_bytes=4 checked=1', log)
             replay = subprocess.run([exe], env=env | {'AT1_TEST_AUDIO_REPLAY':tape},
                                     capture_output=True, text=True, check=True)

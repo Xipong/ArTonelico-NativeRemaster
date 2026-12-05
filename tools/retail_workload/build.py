@@ -9,6 +9,7 @@ import subprocess
 import sys
 
 from overlay import GPU, HEADER, WINDOW, install
+from source_audio_overlay import SOURCE_AUDIO, SOURCE_AUDIO_HEADER, install as install_source_audio
 
 TOOLS = Path(__file__).resolve().parent
 REPO = TOOLS.parents[1]
@@ -48,9 +49,10 @@ def main():
                                         '--end-of-options', args.revision + '^{commit}'], text=True).strip()
     tree_sha = subprocess.check_output(['git','-C',repo,'rev-parse',revision + '^{tree}'], text=True).strip()
     subprocess.run(['git', '-C', repo, 'worktree', 'add', '--detach', tree, revision], check=True)
-    patched = [GPU, WINDOW, HEADER]
-    original = {str(p): sha256(tree / p) for p in (GPU, WINDOW)}
+    patched = [GPU, WINDOW, HEADER, SOURCE_AUDIO, SOURCE_AUDIO_HEADER]
+    original = {str(p): sha256(tree / p) for p in (GPU, WINDOW, SOURCE_AUDIO)}
     install(tree, args.software)
+    install_source_audio(tree)
     generator = tree / 'tools/build_vulkan.py'
     if args.sdk:
         sdk = args.sdk.resolve()
@@ -87,7 +89,7 @@ def main():
         'software_adapter_probe': args.software, 'cmake_settings': settings,
         'cmake_cache_sha256': sha256(build / 'CMakeCache.txt'), 'vulkan_sdk': sdk_receipt,
         'original': original, 'instrumented': {str(p): sha256(tree / p) for p in patched},
-        'observer': {name: sha256(TOOLS / name) for name in ('overlay.py', 'clock.hpp')},
+        'observer': {name: sha256(TOOLS / name) for name in ('overlay.py', 'clock.hpp', 'source_audio_overlay.py', 'source_audio_clock.hpp')},
         'generated': inputs, 'cursor_assets': tree_files(out / 'assets/cursors'),
     })
 

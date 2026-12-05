@@ -65,7 +65,7 @@ struct Audio {
     bool checksum = std::getenv("AT1_TEST_AUDIO_VALIDATE") != nullptr;
     bool closing = false;
     unsigned long long delivered = 0;
-    ::at1::identity::Sha256 stream_digest;
+    ::at1::identity::Sha256 stream_digest, producer_digest;
     Audio() {
         if (record && replay) fail("conflicting audio clocks");
         if (replay) {
@@ -80,7 +80,7 @@ struct Audio {
             std::fclose(f);
         }
     }
-    template<class F> void event(char kind, unsigned units, double now, unsigned char *pcm, F action) {
+    template<class F> void event(char kind, unsigned units, double now, unsigned char *pcm, F action, const void *spu_pcm = nullptr) {
         if (!record && !replay) { action(now); return; }
         std::unique_lock lock(mutex);
         if (replay) {
@@ -102,16 +102,21 @@ struct Audio {
         }
         action(now);
         unsigned long long hash = 0;
-        if (kind == 'C') {
-            delivered += units;
-            if (record || checksum) {
-                stream_digest.update({pcm, units});
-                hash = 14695981039346656037ULL;
-                for (unsigned j = 0; j < units; ++j) hash = (hash ^ pcm[j]) * 1099511628211ULL;
-            }
+        if (kind == 'C') delivered += units;
+        if ((record || checksum) && (kind == 'P' || kind == 'C')) {
+            const unsigned char *bytes = kind == 'P' ? static_cast<const unsigned char *>(spu_pcm) : pcm;
+            const std::size_t size = kind == 'P' ? std::size_t(units) * 4 : units;
+            if (!bytes || !size) fail("missing actual PCM block");
+            (kind == 'P' ? producer_digest : stream_digest).update({bytes, size});
+            hash = 14695981039346656037ULL;
+            for (std::size_t j=0; j<size; ++j) hash = (hash ^ bytes[j]) * 1099511628211ULL;
         }
         if (record) events.push_back({kind, units, now, hash});
-        if (replay && checksum && hash != events[i].checksum) fail("rendered PCM differs");
+        if (replay && checksum && hash != events[i].checksum) {
+            std::fprintf(stderr,"[game-clock-replay] event=%zu kind=%c units=%u expected=%016llx actual=%016llx\n",
+                         i,kind,units,events[i].checksum,hash);
+            fail(kind == 'P' ? "emulated source PCM differs" : "rendered device PCM differs");
+        }
         ++i;
         lock.unlock(); changed.notify_all();
     }
@@ -131,6 +136,9 @@ struct Audio {
             if (std::fclose(f) != 0) fail("failed to save audio clock");
         }
         if (checksum || record) {
+            std::fputs("[game-clock-replay] spu_pcm_sha256=", stderr);
+            for (auto byte : producer_digest.finish()) std::fprintf(stderr, "%02x", unsigned(byte));
+            std::fputc('\n', stderr);
             std::fputs("[game-clock-replay] pcm_sha256=", stderr);
             for (auto byte : stream_digest.finish()) std::fprintf(stderr, "%02x", unsigned(byte));
             std::fputc('\n', stderr);

@@ -58,6 +58,7 @@ def transform(which, source, software):
         edit('void finish_visual_output() {','void finish_visual_output() {\n    ::at1::workload_clock::images().finish();')
 
         edit('present_capture::Capture g_present_capture;', '''present_capture::Capture g_replay_output_capture;
+    const bool g_replay_every_output=std::getenv("AT1_TEST_EVERY_OUTPUT")!=nullptr;
     const char *g_replay_output_directory=std::getenv("AT1_TEST_OUTPUT_CAPTURE_DIR");
     const auto g_replay_output_indices=[] {
         std::vector<unsigned long long> indices;
@@ -78,7 +79,7 @@ def transform(which, source, software):
         }''')
         edit('    const auto pending=g_pending_present_source.exchange(0);','''    if(g_replay_output_directory) {
             const auto ordinal=test_clock.i+1;
-            if(std::find(g_replay_output_indices.begin(),g_replay_output_indices.end(),ordinal)!=g_replay_output_indices.end()) {
+            if(g_replay_every_output || std::find(g_replay_output_indices.begin(),g_replay_output_indices.end(),ordinal)!=g_replay_output_indices.end()) {
                 if(!test_clock.active) ::at1::workload_clock::fail("display ordinal requires a verified sample plan");
                 const auto directory=std::string(g_replay_output_directory)+"/"+std::to_string(ordinal);
                 g_replay_output_capture.select_scene_texture(directory,g_picture.frame,nullptr);
@@ -96,7 +97,7 @@ def transform(which, source, software):
             original = f'g_pipe->note_wait({elapsed});'
             edit(original, f"::at1::workload_clock::audio().event('W', 0, {elapsed}, nullptr, "
                            "[](double duration){g_pipe->note_wait(duration);});", 2)
-        edit('g_pipe->push(samples, frames, now);',"::at1::workload_clock::audio().event('P',unsigned(frames),now,nullptr,[&](double stamp){g_pipe->push(samples, frames, stamp);});")
+        edit('g_pipe->push(samples, frames, now);',"::at1::workload_clock::audio().event('P',unsigned(frames),now,nullptr,[&](double stamp){g_pipe->push(samples, frames, stamp);},samples);")
         edit('g_pipe->render(reinterpret_cast<std::int16_t *>(stream), static_cast<std::size_t>(length) / 4, audio_seconds(), mix_beep);',
              """::at1::workload_clock::audio().event('C',unsigned(length),audio_seconds(),stream,[&](double stamp){
         g_pipe->render(reinterpret_cast<std::int16_t *>(stream), static_cast<std::size_t>(length) / 4, stamp, mix_beep);

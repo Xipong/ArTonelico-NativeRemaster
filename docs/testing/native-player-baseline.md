@@ -94,7 +94,10 @@ A 60 FPS cap and a fixed number of EE ticks can yield different numbers of real
 presents on different builds. The native workload tool first records a normal
 free-running baseline. It retains every successful display's source frame,
 epoch and authored sample time, including repetitions, plus the order, lengths
-and timestamps of real SDL output callbacks and SPU pushes. Both revisions
+and timestamps of real SDL callbacks, SPU pushes and tempo waits. The
+recorder also captures native voice and music decoder availability at each
+consumer decision. A replay still performs the actual archive reads and
+decoding, and exposes their results at the recorded SPU boundaries. Both revisions
 then evaluate that same input through their normal render, sound and Vulkan
 presentation paths. Between recorded images the window waits for source work
 through its ordinary event loop. The benchmark drains queued guest work at shutdown.
@@ -125,11 +128,17 @@ For a field or battle route supply `--state`, its matching `--card`, and an
 absolute final guest tick. The production runtime accepts state resumes in
 classic view. Cold boots use widescreen and the title-opening skip.
 
-The proof pass compares decoded RGB bytes and native metadata for actual
-presentation ordinals, including the last output. Use `--outputs` to select
-changing content and repeated images of special interest. Its readback comes
+The proof pass hashes decoded full-resolution RGB bytes and native viewport
+metadata for every displayed ordinal. The per-output signatures are stored
+in `display-hashes.jsonl`. Use `--outputs` to retain the full pixel files
+for particular images alongside the signatures. Its readback comes
 after normal window composition so scene and swapchain reuse can execute.
-The proof checks per-callback PCM checksums and the SHA-256 of the entire output stream. Every
+The proof checks each original SPU push and each device callback, and
+compares SHA-256 digests over both complete PCM streams. The window uses the
+player’s normal controller recorder. Every run compares the inputs consumed
+at guest ticks and the chained 15-tick RAM, scratchpad, register and cycle
+checkpoints. Default image ordinals include the first sampled source after
+each scripted input. Every
 measured run checks authored timestamps, successful outputs, source
 acknowledgements, audio event and byte counts, and the final memory card image
 against the original seed.

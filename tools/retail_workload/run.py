@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Compare native Linux retail runners on an identical recorded Vulkan and audio workload."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
+import bisect
 import fcntl
 import hashlib
 import json
@@ -13,6 +15,7 @@ import statistics
 import subprocess
 import sys
 import time
+import threading
 
 from build import sha256, tree_files, write_json
 
@@ -20,6 +23,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from compare_visual_timing import load as load_visual
 from native_state_layout import prepare_qa_resume
 from probe_portable import native_failure_lines, present_capture_info, presentation_settings, presentation_statistics
+
+
+from drawable_proof import consume
 
 
 def checked_build(directory):
@@ -91,6 +97,47 @@ def check_journal(text, stem, begin, footer, row, name):
     return rows
 
 
+def decoder_witness(folder, tape):
+    pattern = (r'^\[source-audio-clock\] lane=(music|voice) ready=(\d+) empty=(\d+) '
+               r'waited=(\d+) held=(\d+) events=(\d+)$')
+    lanes = re.findall(pattern, (folder/'native.log').read_text(errors='replace'), re.M)
+    counts, changes = {}, {}
+    for name, *values in lanes:
+        ready, empty, waited, held, events = map(int, values)
+        if name in counts or ready + empty != events or waited > ready or held > empty:
+            raise ValueError('Invalid native decoder availability totals')
+        counts[name] = {'ready':ready, 'empty':empty}
+        changes[name] = {'waited':waited, 'held':held}
+    if set(counts) != {'music','voice'}:
+        raise ValueError('Missing native decoder availability evidence')
+    with tape.open() as stream:
+        rows = sum(1 for _ in stream)
+    if rows != sum(sum(side.values()) for side in counts.values()):
+        raise ValueError('Decoder tape length differs from native mixer decision count')
+    return {'source_audio':counts, 'decoder_alignment':changes, 'decoder_tape_sha256':sha256(tape)}
+
+
+def guest_witness(folder, frames, advanced):
+    # The PLAYER's ordinary recorder hashes one EE RAM slice per tick, the
+    # scratchpad, GPR/FPU, guest cycle clock and frame. It records the complete
+    # effective pad state at the boundary the game actually consumes.
+    lines = (folder / 'guest.inputs').read_text().splitlines()
+    if lines[:2] != ['ps2-inputs 1', 'check-every 15 slices 64'] or lines[-1] != f'e {frames}':
+        raise ValueError('Incomplete native pad/state recording')
+    checks = [line for line in lines if line.startswith('h ')]
+    pads = [line for line in lines if line.startswith(('p1 ', 'p2 '))]
+    if not pads or not all(re.fullmatch(r'p[12] [0-9]+ [0-9A-F]{4}( [0-9]+){7}', line) for line in pads):
+        raise ValueError('Invalid native controller observations')
+    observed = [re.fullmatch(r'h ([0-9]+) [0-9a-f]{8}', line) for line in checks]
+    first = (frames - advanced) // 15 * 15 + 15
+    if not all(observed) or [int(row[1]) for row in observed] != list(range(first,frames+1,15)):
+        raise ValueError('Missing native guest checkpoints')
+    def fingerprint(rows):
+        return hashlib.sha256(('\n'.join(rows)+'\n').encode()).hexdigest()
+    return {'pad_sha256':fingerprint(pads), 'ee_checkpoint_sha256':fingerprint(checks),
+            'ee_checkpoints':len(checks), 'pad_changes':len(pads)}
+
+
 def inspect(folder, frames, advanced, gpu):
     log = folder / 'native.log'
     text = log.read_text(errors='replace')
@@ -130,6 +177,10 @@ def inspect(folder, frames, advanced, gpu):
         if len(whole_pcm) != 1:
             raise ValueError('Missing whole-stream PCM checksum')
         result['pcm_sha256'] = whole_pcm[0]
+        producer = re.findall(r'^\[game-clock-replay\] spu_pcm_sha256=([a-f0-9]{64})$', text, re.M)
+        if len(producer) != 1:
+            raise ValueError('Missing guest SPU stream checksum')
+        result['spu_pcm_sha256'] = producer[0]
     if gpu:
         times = check_journal(text, '[at1-gpu-queue]', r'\[at1-gpu-queue\] begin samples=(\d+) period_ns=[\d.eE+-]+',
                               r'\[at1-gpu-queue\] end samples=(\d+)', r'\[at1-gpu-queue\] submit=(\d+) elapsed_ns=(\d+)',
@@ -151,7 +202,7 @@ def run(args, build, label, mode, fixture, reference=None):
     stop, advanced = args.frames, args.frames
     exe = build / 'ps2run'
     command = [exe, args.game_data, '--window', '--frames', str(stop), '--rtc', str(args.rtc),
-               '--user-data', user, '--memcard', user / 'card.ps2', '--no-record']
+               '--user-data', user, '--memcard', user / 'card.ps2', '--record', folder / 'guest.inputs']
     if args.state:
         prepared = prepare_qa_resume(args.state, args.card, user, stop)
         write_json(folder / 'resume.json', prepared)
@@ -180,15 +231,21 @@ def run(args, build, label, mode, fixture, reference=None):
     ordinals = []
     if mode == 'capture':
         count = reference['outputs']
-        ordinals = args.outputs or sorted({1, count, max(1, count//3), max(1, count//2), max(1, count-1)})
+        sampled = {1, count, max(1,count//3), max(1,count//2), max(1,count-1)}
+        sources = [int(line.split()[0]) for line in (args.out / 'seed/image-clock.tsv').read_text().splitlines()]
+        for press in args.press:
+            first_affected = bisect.bisect_left(sources, int(press.split(':',1)[0]))
+            if first_affected < count:
+                sampled.add(first_affected+1)
+        ordinals = args.outputs or sorted(sampled)
         if any(i < 1 or i > count for i in ordinals):
             raise ValueError(f'Expected display ordinals in 1..{count}')
         pictures = folder / 'pictures'
         pictures.mkdir()
-        for index in ordinals:
+        for index in range(1, count+1):
             (pictures / str(index)).mkdir()
         env.update(AT1_TEST_AUDIO_VALIDATE='1', AT1_TEST_OUTPUT_CAPTURE_DIR=str(pictures),
-                   AT1_TEST_OUTPUT_CAPTURES=','.join(map(str, ordinals)))
+                   AT1_TEST_EVERY_OUTPUT='1')
     command = list(map(str, command))
     print(f'{label}: {exe}', flush=True)
     write_json(folder / 'invocation.json', {'binary_sha256': sha256(exe), 'command': command,
@@ -201,33 +258,38 @@ def run(args, build, label, mode, fixture, reference=None):
         for path in private_inputs:
             with path.open('rb') as input_file:
                 os.fdatasync(input_file.fileno())
-        clock_files = [args.out / 'seed' / name for name in ('image-clock.tsv', 'audio-clock.tsv')] if reference else []
+        clock_names = ['image-clock.tsv', 'audio-clock.tsv', 'audio-clock.tsv.sources.tsv']
+        clock_files = [args.out / 'seed' / name for name in clock_names] if reference else []
         for path in [exe, *fixture, *clock_files, *private_inputs]:
             with path.open('rb') as input_file:
                 os.posix_fadvise(input_file.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
-        cost = measure(command, env, folder, args)
+        outputs = {}
+        if ordinals:
+            stopped = threading.Event()
+            with ThreadPoolExecutor(max_workers=1) as readers:
+                reader = readers.submit(consume, folder, sources, set(ordinals), args.width, args.height, stopped)
+                try:
+                    cost = measure(command, env, folder, args)
+                finally:
+                    stopped.set()
+                outputs = reader.result()
+        else:
+            cost = measure(command, env, folder, args)
     results, rows = inspect(folder, stop, advanced, mode == 'gpu')
+    results.update(decoder_witness(folder, args.out/'seed/audio-clock.tsv.sources.tsv'))
+    results['guest'] = guest_witness(folder, stop, advanced)
     results['final_card_sha256'] = sha256(user / 'card.ps2')
     if (results['client'], results['drawable']) != (f'{args.width}x{args.height}',)*2:
         raise ValueError('Actual SDL client and drawable differ from requested size')
     if reference:
         for key in ('backend','audio_output','client','drawable','raster','presentation','source_acks','outputs',
-                    'audio_events','audio_bytes','clock_sha256','final_card_sha256'):
+                    'audio_events','audio_bytes','clock_sha256','final_card_sha256','guest','source_audio','decoder_tape_sha256'):
             if results[key] != reference[key]:
                 raise ValueError(f'{label}: {key} differs from the free-running baseline')
     if ordinals:
-        if not results['pcm_checked'] or results['pcm_sha256'] != reference['pcm_sha256']:
+        if not results['pcm_checked'] or any(results[k]!=reference[k] for k in ('pcm_sha256','spu_pcm_sha256')):
             raise ValueError('Rendered device PCM differs from the original whole stream')
-        pixels = {}
-        for ordinal in ordinals:
-            source = rows[ordinal-1]['source']
-            path = pictures / str(ordinal) / f'present_{source:05d}.ppm'
-            metadata = present_capture_info(path, source)
-            with path.open('rb') as f:
-                for _ in range(4):
-                    f.readline()
-                pixels[ordinal] = metadata | {'rgb_sha256': hashlib.file_digest(f, 'sha256').hexdigest()}
-        results['pixels'] = pixels
+        results.update(outputs)
     results.update(cost)
     write_json(folder / 'result.json', results)
     return results
@@ -241,7 +303,7 @@ def main():
     parser.add_argument('--state', type=Path, help='Optional genuine classic-mode state')
     parser.add_argument('--card', type=Path, help='Original card paired with the state, or an initial card')
     parser.add_argument('--press', action='append', default=[], help='Native input frame:button:duration')
-    parser.add_argument('--outputs', type=int, nargs='+', help='Physical presentation ordinals for the pixel proof')
+    parser.add_argument('--outputs', type=int, nargs='+', help='Keep PPM files for these ordinals in addition to all-output RGB hashes')
     parser.add_argument('--width', type=int, default=2560)
     parser.add_argument('--height', type=int, default=1440)
     parser.add_argument('--rtc', type=int, default=1660000000)
@@ -279,7 +341,7 @@ def main():
     reference = run(args, args.before, 'seed', 'seed', files)
     before = run(args, args.before, 'before-capture', 'capture', files, reference)
     after = run(args, args.after, 'after-capture', 'capture', files, reference)
-    if before['pixels'] != after['pixels']:
+    if before['all_output_sha256'] != after['all_output_sha256'] or before['pixels'] != after['pixels']:
         raise ValueError('Decoded display pixels or native source metadata differ')
     pairs = []
     for index in range(args.pairs):
@@ -300,6 +362,7 @@ def main():
             raise ValueError('Game-data contents changed during the comparison')
     ratios = {k:statistics.median(p[k][0]/p[k][1] for p in pairs) for k in pairs[0]}
     result = {'pairs':pairs, 'median_paired_factors':ratios, 'required':args.factor,
+              'checked_drawables':before['checked_drawables'], 'all_output_sha256':before['all_output_sha256'],
               'passed':min(ratios.values()) >= args.factor}
     write_json(args.out/'comparison.json', result)
     print(json.dumps(result, indent=2))
