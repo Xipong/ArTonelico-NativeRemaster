@@ -11,6 +11,7 @@
 #include "ps2/system.hpp"
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <cmath>
 #include <cstdio>
@@ -490,9 +491,32 @@ void convert_block_avx2(const std::uint8_t *raw, std::uint8_t *dst) {
 }
 #endif
 
+// A studio-black macroblock has a single exact RGBA value at every sample.
+// Check the whole input, including both chroma planes; an edge pixel can
+// differ even when the luma plane is flat.
+bool convert_studio_black(const std::uint8_t *raw, std::uint8_t *dst, bool rgb16) {
+    static constexpr auto black = [] {
+        std::array<std::uint8_t, 384> block{};
+        std::fill_n(block.begin(), 256, 16);
+        std::fill(block.begin() + 256, block.end(), 128);
+        return block;
+    }();
+    if (std::memcmp(raw, black.data(), black.size()) != 0) return false;
+    const std::uint8_t alpha = g_th0 ? 0 : g_th1 ? 0x40 : 0x80;
+    if (rgb16) {
+        const std::uint16_t pixel = alpha == 0x80 ? 0x8000u : 0;
+        for (int i = 0; i < 256; ++i) std::memcpy(dst + 2 * i, &pixel, sizeof pixel);
+    } else {
+        const std::uint8_t pixel[4] = {0, 0, 0, alpha};
+        for (int i = 0; i < 256; ++i) std::memcpy(dst + 4 * i, pixel, sizeof pixel);
+    }
+    return true;
+}
+
 void convert(const std::uint8_t *raw, bool rgb16) {
     const std::size_t at = g_out.size();
     g_out.resize(at + (rgb16 ? 512 : 1024));
+    if (convert_studio_black(raw, g_out.data() + at, rgb16)) return;
 #if defined(__AVX2__)
     if (rgb16) convert_block_avx2<true>(raw, g_out.data() + at);
     else convert_block_avx2<false>(raw, g_out.data() + at);
