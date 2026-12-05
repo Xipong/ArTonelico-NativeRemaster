@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -31,6 +32,8 @@ public:
     bool matches_retail_index() const;
     // Ordinals select the validated held files, without crossing extents.
     std::vector<Component> components() const;
+    // Identity declared by the admitted install index, not a new payload scan.
+    std::optional<std::array<std::uint8_t, 32>> component_declared_sha256(std::size_t ordinal) const;
     void read_component(std::size_t ordinal, std::uint64_t offset, void *out, std::size_t size);
     void read_resource_range(std::string_view name, std::uint64_t offset, std::span<std::uint8_t> output) const;
     struct ArchiveMember { std::uint32_t ordinal, bytes; };
