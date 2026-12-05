@@ -539,6 +539,7 @@ class VisualSkeletonPose final : public scene_source::WorldAnimation {
     mutable std::vector<JointTransform> sampled_;
     mutable std::optional<std::int64_t> sampled_time_;
     mutable std::optional<Matrix> sampled_parent_;
+    mutable bool sampled_exact_{};
 public:
     VisualSkeletonPose(std::shared_ptr<const std::vector<HierarchyJoint>> order,
             std::vector<LocalJoint> source,std::vector<JointTransform> exact,
@@ -591,9 +592,10 @@ public:
             sampled_parent_=parent_override ? std::optional<Matrix>(parent) : std::nullopt;
             if(phase==1.f && parent==parent_.to.exact &&
                (!clock_.clip || clock_.rate==0. || time==source_time_.time_ns)) {
-                sampled_=exact_;sampled_time_=game_time_ns;
-                world=sampled_[joint].world;normal=sampled_[joint].normal;return true;
+                sampled_exact_=true;sampled_time_=game_time_ns;
+                world=exact_[joint].world;normal=exact_[joint].normal;return true;
             }
+            sampled_exact_=false;
             locals_=source_;
             if(clock_.clip) {
                 const auto frame=double(clock_.frame)+double(time-source_time_.time_ns)*clock_.rate/1.e9;
@@ -623,7 +625,8 @@ public:
             }
             sampled_time_=game_time_ns;
         }
-        world=sampled_[joint].world;normal=sampled_[joint].normal;
+        const auto &row=sampled_exact_ ? exact_[joint] : sampled_[joint];
+        world=row.world;normal=row.normal;
         return true;
     }
 };

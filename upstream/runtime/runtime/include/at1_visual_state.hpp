@@ -368,21 +368,35 @@ struct ActorSegment {
                const scene_source::WorldActorPose &b,bool cut,unsigned selected)
         :begin(first),end(last),from(a),to(b),from_basis(basis_key(a.billboard)),to_basis(basis_key(b.billboard)),
          continuous(!cut && ordered(first,last)),fields(selected) {}
+    // Parts share the owner's interpolated transform and tint. Opacity is
+    // part-specific and is applied only after sampling the shared channels.
+    mutable std::int64_t cached_time{-1};
+    mutable scene_source::WorldActorPose cached{};
     void sample(WorldDraw &draw,std::int64_t time_ns) const noexcept {
         const auto t=continuous_phase(begin,end,time_ns,continuous);
-        if(fields&placement)draw.source.anchor=mix(from.anchor,to.anchor,t);
-        if(fields&orientation) {
-            const auto basis=transform(from_basis,to_basis,t);
-            draw.source.billboard={basis[0],basis[1],basis[2]};
+        const auto *pose=t==0 ? &from : &to;
+        if(t>0 && t<1) {
+            if(cached_time!=time_ns) {
+                if(fields&placement)cached.anchor=mix(from.anchor,to.anchor,t);
+                if(fields&orientation) {
+                    const auto basis=transform(from_basis,to_basis,t);
+                    cached.billboard={basis[0],basis[1],basis[2]};
+                }
+                if(fields&appearance) {
+                    cached.rgba=0;
+                    for(unsigned shift=0;shift<32;shift+=8) {
+                        const auto channel=std::lround(std::lerp(float((from.rgba>>shift)&255),float((to.rgba>>shift)&255),t));
+                        cached.rgba|=std::uint32_t(std::clamp(channel,0l,255l))<<shift;
+                    }
+                }
+                cached_time=time_ns;
+            }
+            pose=&cached;
         }
-        if(fields&appearance) {
-        std::uint32_t tint{};
-        for(unsigned shift=0;shift<32;shift+=8) {
-            const auto channel=std::lround(std::lerp(float((from.rgba>>shift)&255),float((to.rgba>>shift)&255),t));
-            tint|=std::uint32_t(std::clamp(channel,0l,255l))<<shift;
-        }
-        draw.tint=(tint&0xffffffu)|((((tint>>24)*draw.actor_opacity)/128u)<<24);
-        }
+        if(fields&placement)draw.source.anchor=pose->anchor;
+        if(fields&orientation)draw.source.billboard=pose->billboard;
+        if(fields&appearance)
+            draw.tint=(pose->rgba&0xffffffu)|((((pose->rgba>>24)*draw.actor_opacity)/128u)<<24);
     }
 };
 struct ActorCurve {
@@ -447,22 +461,28 @@ inline void evaluate_into(WorldDraw &draw,VisualTime time) {
         if(current && current->covers({epoch,time.time_ns}))parent=current;
     }
     bool has_camera=false;
-    for(const auto &state:{primary,draw.placement_visual,parent}) {
-        if(!state || (time.epoch && state->time.epoch!=time.epoch))continue;
+    const auto apply=[&](const auto &state) {
+        if(!state || (time.epoch && state->time.epoch!=time.epoch))return;
         if(state->object)state->object->sample(draw,time.time_ns);
         if(state->actor)state->actor->sample(draw,time.time_ns);
         // The native camera owner takes precedence over a generic placement
         // channel's older camera observation. A reset cannot change epochs
         // underneath an already retained scene.
+        if(has_camera)return;
         auto camera=state->camera;
         if(state->camera_updates) {
             const auto current=state->camera_updates->lease();
             if(current && current->epoch()==state->time.epoch && current->covers(time.time_ns))camera=current;
         }
-        if(!has_camera && camera) {
+        if(camera) {
             draw.source.camera=camera->sample(time.time_ns);has_camera=true;
         }
-    }
+    };
+    apply(primary);
+    if(draw.placement_visual!=primary)apply(draw.placement_visual);
+    // A newer parent can publish only some fields. The captured placement
+    // remains the base for its overrides; an identical lease adds no work.
+    if(parent!=draw.placement_visual && (parent!=primary || draw.placement_visual))apply(parent);
     bool animated=false;
     if(draw.program)for(const auto &binding:draw.program->blend_animation)animated|=bool(binding.animation);
     if(!draw.animation && !animated)return;
