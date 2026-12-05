@@ -1928,16 +1928,15 @@ void field_coverage_bench() {
     std::printf("FIELD_PIXELS color=%016llx depth=%016llx\n",hash(output.color),hash(output.depth));
 }
 
-void benchmark(unsigned warmup,unsigned samples,unsigned instances) {
+void benchmark(unsigned warmup,unsigned samples,unsigned instances,bool check_pixels=false) {
     initialize(PSMCT24,2560,1440);
-    pc_track_materials=true;
     need(at1VkTextureGetWidth(SC.gen->color)==2560 && at1VkTextureGetHeight(SC.gen->color)==1440,
          "World benchmark must allocate a native QHD attachment");
     std::vector<Recipe> recipes;
     for(unsigned i=0;i<instances;++i) {
         Layer layer;layer.x=2+(i*7)%46;layer.y=2+(i*11)%30;layer.w=16;layer.h=14;layer.z=100+i;
         layer.color=((i%4?64u:128u)<<24)|(0x00483b24u+i*0x00010305u);layer.blend=Blend::over;
-        layer.alpha_test=true;layer.alpha_fail=1;layer.reference=64;
+        layer.alpha_test=true;layer.alpha_fail=1;layer.reference=33+i%64;
         recipes.push_back(recipe(layer,PSMCT24,0x4000+i));
     }
     std::uint64_t frame=0;
@@ -1950,14 +1949,42 @@ void benchmark(unsigned warmup,unsigned samples,unsigned instances) {
         }
         submit(encode());
     };
+    if(check_pixels) {
+        // Phase four has the identity camera. Check one interior physical
+        // sample per logical pixel against the authored raster equations.
+        for(unsigned i=0;i<4;++i)render_frame();
+        const auto pixels=read(at1VkBeginEncoding(g_device),SC.gen->color,SC.gen->depth,2560,1440);
+        Pixels logical;
+        for(unsigned y=0;y<height;++y)for(unsigned x=0;x<width;++x) {
+            const auto at=(y*30+15)*2560+x*40+20;
+            logical.color.push_back(pixels.color[at]);
+            logical.depth.push_back(pixels.depth[at]);
+        }
+        std::vector<Layer> layers;
+        for(const auto &item:recipes) layers.push_back(item.layer);
+        oracle(logical,layers,PSMCT24,"dense QHD World RGBA/D32",3);
+        ::at1::VisualContent color,depth;
+        color.bytes(std::as_bytes(std::span(pixels.color)));
+        depth.bytes(std::as_bytes(std::span(pixels.depth)));
+        std::cout<<"WORLD_PIXELS color="<<color.key()<<" d32="<<depth.key()<<'\n';
+        return;
+    }
     constexpr unsigned batch=4;
     for(unsigned i=0;i<warmup;++i) {for(unsigned j=0;j<batch;++j)render_frame();fence();}
-    std::cout<<"WORLD_WORKLOAD width=2560 height=1440 meshes="<<instances<<" triangles="<<2*instances<<" batch="<<batch
+    std::cout<<"WORLD_WORKLOAD width=2560 height=1440 meshes="<<instances<<" materials="<<std::min(instances,64u)<<" triangles="<<2*instances<<" batch="<<batch
         <<" warmup="<<warmup<<" samples="<<samples<<" readback=0\n";
+    world_color_copies=world_depth_copies=world_raster_draws=world_passes=world_field_passes=world_compute_dispatches=0;
+    world_color_copy_bytes=world_depth_copy_bytes=0;pc_material_draws=0;
+    pc_track_materials=measure_world=true;
+    for(unsigned j=0;j<batch;++j)render_frame();
+    fence();
+    pc_track_materials=measure_world=false;
+    std::cout<<"WORLD_COUNTS frames="<<batch<<" color_copies="<<world_color_copies<<" depth_copies="<<world_depth_copies
+        <<" color_bytes="<<world_color_copy_bytes<<" depth_bytes="<<world_depth_copy_bytes
+        <<" raster_draws="<<world_raster_draws<<" passes="<<world_passes
+        <<" field_passes="<<world_field_passes<<" dispatches="<<world_compute_dispatches
+        <<" pc_material_draws="<<pc_material_draws<<'\n';
     for(unsigned i=0;i<samples;++i) {
-        world_color_copies=world_depth_copies=world_raster_draws=world_passes=world_field_passes=world_compute_dispatches=0;
-        world_color_copy_bytes=world_depth_copy_bytes=0;pc_material_draws=0;
-        measure_world=true;
         const auto cpu_time=[] {
             timespec stamp{};
             need(clock_gettime(CLOCK_THREAD_CPUTIME_ID,&stamp)==0,"World recording thread CPU clock");
@@ -1968,14 +1995,10 @@ void benchmark(unsigned warmup,unsigned samples,unsigned instances) {
         for(unsigned j=0;j<batch;++j)render_frame();
         const auto submitted=std::chrono::steady_clock::now();
         const auto cpu_ms=cpu_time()-start_cpu;fence();
-        const auto completed=std::chrono::steady_clock::now();measure_world=false;
+        const auto completed=std::chrono::steady_clock::now();
         using Ms=std::chrono::duration<double,std::milli>;
         std::cout<<"WORLD_SAMPLE "<<Ms(submitted-start).count()/batch<<' '<<Ms(completed-start).count()/batch
-            <<' '<<cpu_ms/batch<<" color_copies="<<world_color_copies<<" depth_copies="<<world_depth_copies
-            <<" color_bytes="<<world_color_copy_bytes<<" depth_bytes="<<world_depth_copy_bytes
-            <<" raster_draws="<<world_raster_draws<<" passes="<<world_passes
-            <<" field_passes="<<world_field_passes<<" dispatches="<<world_compute_dispatches
-            <<" pc_material_draws="<<pc_material_draws<<'\n';
+            <<' '<<cpu_ms/batch<<'\n';
     }
 }
 } // namespace pc_material_test

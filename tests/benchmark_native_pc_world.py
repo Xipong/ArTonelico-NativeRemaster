@@ -116,12 +116,13 @@ def main():
         runtime = source / 'runtime'
         runtime.mkdir(mode=0o700)
         run_env = env | {'XDG_RUNTIME_DIR': str(runtime), 'XDG_CACHE_HOME': str(runtime / 'cache')}
-        result = run([str(binary), 'native-pc-materials'], cwd=source, env=run_env,
-                     log=source / 'pixels.log')
-        if 'PASS PC materials:' not in result.stdout:
-            raise RuntimeError(f'Pixel oracle produced no success receipt: {source}')
-        report['pixels'].append(dict(revision=revision, binary_sha256=digest(binary.read_bytes()),
-                                     receipt=result.stdout.splitlines()))
+        image = run([str(binary), 'native-pc-world-pixels', str(args.instances)], cwd=source, env=run_env,
+                    log=source / 'dense-pixels.log', timeout=600)
+        receipt = next((line for line in image.stdout.splitlines() if line.startswith('WORLD_PIXELS ')), None)
+        if not receipt or (report['pixels'] and receipt != report['pixels'][0]['qhd_attachments']):
+            raise RuntimeError(f'Dense World color or depth mismatch at {revision}')
+        report['pixels'].append(dict(revision=revision, qhd_attachments=receipt, binary_sha256=digest(binary.read_bytes()),
+                                     receipt=image.stdout.splitlines()))
     adapter = None
     for repeat in range(args.repeats):
         for revision in revisions[::(-1 if repeat % 2 else 1)]:
@@ -136,19 +137,21 @@ def main():
                 raise RuntimeError('Missing or changed Vulkan adapter identity')
             adapter = identity
             workload = next((line for line in result.stdout.splitlines() if line.startswith('WORLD_WORKLOAD ')), '')
+            count_line = next((line for line in result.stdout.splitlines() if line.startswith('WORLD_COUNTS ')), '')
+            counts = {k: int(v) for k, v in (part.split('=', 1) for part in count_line.split()[1:])}
+            if counts.get('frames') != report['iterations_per_batch']:
+                raise RuntimeError('Missing separate World work counters')
             rows = []
             for line in result.stdout.splitlines():
                 if line.startswith('WORLD_SAMPLE '):
                     parts = line.split()
                     rows.append(dict(host_encode_submit_ms=float(parts[1]), queue_completed_ms=float(parts[2]),
-                                     recording_thread_cpu_ms=float(parts[3]),
-                                     instrumentation={key: int(value) for key, value in
-                                                      (part.split('=', 1) for part in parts[4:])}))
+                                     recording_thread_cpu_ms=float(parts[3])))
             if len(rows) != args.samples or not workload or any(
                     not 0 < row['host_encode_submit_ms'] <= row['queue_completed_ms'] for row in rows):
                 raise RuntimeError('Missing or malformed World timing samples')
             report['measurements'].append(dict(revision=revision, repeat=repeat + 1,
-                                               adapter=identity, workload=workload, samples=rows))
+                                               adapter=identity, workload=workload, counts_per_batch=counts, samples=rows))
             (out / 'world-comparison.json').write_text(json.dumps(report, indent=2) + '\n')
     report['aggregate'] = []
     for revision in revisions:

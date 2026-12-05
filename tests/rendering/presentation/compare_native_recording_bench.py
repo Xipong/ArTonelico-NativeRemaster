@@ -3,7 +3,7 @@
 
 Each binary validates its original and sampled RGBA/D32 outside the timer.
 Report command recording, finish/submit and their combined CPU time.
-Encoder creation, GPU retirement and readback are excluded; these are not whole-frame FPS.
+The completed interval includes queue retirement. Readback and encoder creation stay outside timing.
 Wall time includes scheduling and waits. Linux per-thread CPU time measures the
 recording thread only, excluding preemption, blocking and driver worker threads.
 """

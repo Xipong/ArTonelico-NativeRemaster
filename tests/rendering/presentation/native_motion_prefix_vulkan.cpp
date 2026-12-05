@@ -1706,6 +1706,12 @@ int main(int argc,char **argv) try {
         hw::pc_material_test::field_coverage_bench();
         return 0;
     }
+    if (argc==3 && std::string_view(argv[1])=="native-pc-world-pixels") {
+        const auto instances=unsigned(std::stoul(argv[2]));
+        need(instances && instances<=2200,"bounded World mesh count");
+        hw::pc_material_test::benchmark(0,0,instances,true);
+        return 0;
+    }
     if (argc >= 2 && argc <= 5 && std::string_view(argv[1]) == "native-pc-world-bench") {
         const auto warmup=argc>2 ? unsigned(std::stoul(argv[2])) : 1u;
         const auto samples=argc>3 ? unsigned(std::stoul(argv[3])) : 3u;
