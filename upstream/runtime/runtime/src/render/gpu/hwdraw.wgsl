@@ -99,6 +99,7 @@ struct ModelParameters {
 @group(0) @binding(5) var decoded_sampler: sampler;
 @group(0) @binding(6) var src_tex: texture_2d<f32>;  // independent native source image or frozen source snapshot
 @group(0) @binding(7) var dst_tex: texture_2d<f32>;  // immutable destination at this primitive's ordered frontier
+@group(2) @binding(6) var current_integer_depth: texture_storage_2d<r32uint,read>;
 @group(1) @binding(6) var current_color: texture_storage_2d<rgba8unorm,read>;
 @group(0) @binding(8) var dst_depth: texture_2d<u32>; // exact integer Z at the same frontier
 
@@ -2134,15 +2135,7 @@ struct PcSource {
     color: vec4f,
     weight: f32,
 }
-fn pc_material_source(in: VOut) -> PcSource {
-    let b=setup_base(in.si);
-    let dsx=dpdxFine(in.st);
-    let dsy=dpdyFine(in.st);
-    if (in.line_info.x<0.0) { discard; }
-    let source=shade_source(in,b,dsx,dsy);
-    let accepted=pc_coverage(u32(source.a),b);
-    if ((raster.pc_coverage==1u && !accepted) || (raster.pc_coverage==2u && accepted)) { discard; }
-    if (raster.pc_coverage==3u && !accepted) { return PcSource(vec4f(0.0),0.0); }
+fn pc_source_blend(source: vec4i,b: u32) -> PcSource {
     let alpha=u32(source.a)&255u;
     let factor=(setups[b+7u]>>16u)&3u;
     var strength=128; // the RGB24 destination has opaque coverage
@@ -2164,10 +2157,41 @@ fn pc_material_source(in: VOut) -> PcSource {
     return PcSource(vec4f(rgb,f32(stored)/255.0),weight);
 }
 
+fn pc_material_source(in: VOut) -> PcSource {
+    let b=setup_base(in.si);
+    let dsx=dpdxFine(in.st);
+    let dsy=dpdyFine(in.st);
+    if (in.line_info.x<0.0) { discard; }
+    let source=shade_source(in,b,dsx,dsy);
+    let accepted=pc_coverage(u32(source.a),b);
+    if ((raster.pc_coverage==1u && !accepted) || (raster.pc_coverage==2u && accepted)) { discard; }
+    if (raster.pc_coverage==3u && !accepted) { return PcSource(vec4f(0.0),0.0); }
+    return pc_source_blend(source,b);
+}
 fn pc_material_color(source: PcSource) -> vec4f {
     var rgba=source.color;
     if ((raster.pc_factor_alpha!=0u)) { rgba.a=source.weight; }
     return rgba;
+}
+
+// CT24 FB_ONLY always blends RGB after a successful Z test. The alpha
+// comparison selects the depth written to both exact representations.
+struct CoveredFieldOut {
+    @location(0) raw: u32,
+    @location(1) color: vec4f,
+    @builtin(frag_depth) depth: f32,
+}
+@fragment fn fs_covered_field(raw: VOut) -> CoveredFieldOut {
+    let in=discrete_fragment(raw);
+    let b=setup_base(in.si);
+    let rgb=shade_source(in,b,dpdxFine(in.st),dpdyFine(in.st));
+    if (in.line_info.x<0.0) { discard; }
+    let previous=textureLoad(current_integer_depth,vec2i(0)).x;
+    let z=u32(pc_world_depth(in)*16777216.0);
+    let test=(setups[b+7u]>>8u)&3u;
+    if (z<previous || (test==3u && z==previous)) { discard; }
+    let next=select(previous,z,pc_coverage(u32(rgb.a),b));
+    return CoveredFieldOut(next,pc_material_color(pc_source_blend(rgb,b)),sample_depth(next));
 }
 
 // Reverse-Z uses GREATER/GREATER_EQUAL. DepthLess permits an early

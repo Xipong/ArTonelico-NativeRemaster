@@ -681,7 +681,8 @@ struct Gpu {
     At1VkDescriptorSetLayout render_layout = nullptr;
     At1VkPipelineLayout render_pl = nullptr;
     At1VkDescriptorSetLayout local_color_layout{};
-    At1VkPipelineLayout local_color_pl{};
+    At1VkPipelineLayout local_color_pl{},covered_field_pl{};
+    At1VkShaderModule covered_field_module{};
     At1VkShaderModule local_color_module{};
     At1VkDescriptorSetLayout fork_alpha_layout = nullptr;
     At1VkPipelineLayout fork_alpha_pl = nullptr;
@@ -1071,8 +1072,9 @@ struct PcDualColor {
 
 At1VkRenderPipeline pc_pipeline_for(const pc_material::Material &material,
         const pc_material::CoveragePass &pass,WorldPath path,bool replacement,PipelineUse use,
-        bool indirect=false) {
-    const auto key=pc_pipeline_key(material,pass,path,replacement)|(std::uint64_t(indirect)<<27);
+        bool indirect=false,bool covered_field=false) {
+    const auto key=pc_pipeline_key(material,pass,path,replacement)|(std::uint64_t(indirect)<<27)|
+        (std::uint64_t(covered_field)<<33);
     if(const auto found=g_gpu.pc_pipelines.find(key);found!=g_gpu.pc_pipelines.end())return found->second;
 
     // An unused secondary blend source leaves the first output untouched.
@@ -1110,6 +1112,16 @@ At1VkRenderPipeline pc_pipeline_for(const pc_material::Material &material,
     fragment.module=g_gpu.render_module;
     fragment.entryPoint=sv(color_only ? g_gpu.pc_color_entry : g_gpu.pc_depth_entry);
     fragment.targetCount=1;fragment.targets=&color;
+    std::array<At1VkColorTargetState,2> covered_targets{AT1_VK_COLOR_TARGET_STATE_INIT,color};
+    if (covered_field) {
+        covered_targets[0].format=At1VkTextureFormat_R32Uint;
+        covered_targets[0].writeMask=1;
+        fragment.module=g_gpu.covered_field_module;
+        fragment.entryPoint=sv("fs_covered_field");
+        fragment.targets=covered_targets.data();fragment.targetCount=covered_targets.size();
+        depth.depthCompare=At1VkCompareFunction_Always;
+        depth.depthWriteEnabled=AT1_VK_TRUE;
+    }
 
     auto index=AT1_VK_VERTEX_ATTRIBUTE_INIT;
     index.format=At1VkTextureFormat_R32Uint;index.shaderLocation=0;
@@ -1121,7 +1133,7 @@ At1VkRenderPipeline pc_pipeline_for(const pc_material::Material &material,
     vertices[1]=vertices[0];vertices[1].stepMode=At1VkVertexStepMode_Instance;vertices[1].attributes=&candidate;
     auto desc=AT1_VK_RENDER_PIPELINE_DESCRIPTOR_INIT;
     desc.label=sv(indirect ? "native indirect world material" : "native world material");
-    desc.layout=indirect ? g_gpu.world_indirect_pl : g_gpu.world_pl;
+    desc.layout=covered_field ? g_gpu.covered_field_pl : indirect ? g_gpu.world_indirect_pl : g_gpu.world_pl;
     desc.vertex.module=g_gpu.render_module;
     // Depth-independent programs keep their original vertex path. Every
     // depth-dependent material in this route shares one conservative program;
@@ -1383,6 +1395,10 @@ bool build_layouts(Context &c) {
     auto camera=model;camera.binding=2;
     G.world_camera_layout=make_layout(c,{camera});
     G.world_pl=pipeline_layout({G.world_layout,G.world_camera_layout});
+    if (G.local_color_layout) {
+        G.covered_field_pl=pipeline_layout({G.world_layout,G.world_camera_layout,G.local_color_layout});
+        if (!G.covered_field_pl)return false;
+    }
     if (G.world_indirect) {
         auto candidates=AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
         candidates.binding=3; candidates.visibility=At1VkShaderStage_Vertex|At1VkShaderStage_Compute;
@@ -1422,7 +1438,8 @@ bool build_layouts(Context &c) {
     G.render_module = at1VkCompileShader(c.device, &rmd);
     if (G.local_color_pl) {
         G.local_color_module=at1VkCompileColorInputShader(c.device,&rmd,sv("fs_ct24_local"),1,6);
-        if (!G.local_color_module) return false;
+        G.covered_field_module=at1VkCompileColorInputShader(c.device,&rmd,sv("fs_covered_field"),2,6);
+        if (!G.local_color_module || !G.covered_field_module) return false;
     }
     return G.render_module != nullptr;
 }
@@ -1552,8 +1569,10 @@ struct SceneDepth {
     }
     At1VkTexture texture{};
     At1VkTexture integer{}, snapshot{};
+    At1VkDescriptorSet local_input{};
     NativeDepthSync::CachedGroup export_binding;
     ~SceneDepth() {
+        if (local_input)memlog::del_group(local_input);
         export_binding.reset();
         if (snapshot) memlog::del_texture(snapshot);
         if (integer) memlog::del_texture(integer);
@@ -3493,6 +3512,7 @@ void make_depth(Gen &g,bool working_float=true,std::uint64_t trace_source=0) {
     td.format = At1VkTextureFormat_R32Uint;
     td.usage = At1VkTextureUsage_ColorAttachment | At1VkTextureUsage_TextureBinding |
         At1VkTextureUsage_StorageBinding | At1VkTextureUsage_CopySrc | At1VkTextureUsage_CopyDst;
+    if (g_gpu.covered_field_pl) td.usage|=At1VkTextureUsage_InputAttachment;
     auto &exact = *g.depth_owner;
     {
         const hitch_history::Scope allocate(trace_source ? "display-bank-allocate-integer-depth" : nullptr,
@@ -4246,6 +4266,8 @@ static void prepare_native_scene_pipelines() {
         pc_pipeline_for(material,pass,WorldPath::field,false,PipelineUse::Collect,indirect);
         pass.depth_write=true;
         pc_pipeline_for(material,pass,WorldPath::field,false,PipelineUse::Collect,indirect);
+        if (!indirect && g_gpu.covered_field_module)
+            pc_pipeline_for(material,pass,WorldPath::field,false,PipelineUse::Collect,false,true);
     }
 }
 
@@ -9355,6 +9377,34 @@ public:
         commands_.reset(pass_);
         return pass_;
     }
+    bool record_covered_field(At1VkEncoder encoder,const WorldAttachments &target,At1VkDescriptorSet input,
+                              At1VkRenderPipeline pipeline,const WorldPaint &paint,unsigned vertices) {
+        const std::array views{target.exact,target.color,target.depth};
+        if (ordered_targets_!=input || pass_encoder_!=encoder || views_!=views || !pending_.empty()) {
+            if (!close(world_split_order | world_split_depth))return false;
+            std::array<At1VkRenderPassColorAttachment,2> colors{
+                AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT,AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT};
+            auto z=AT1_VK_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
+            auto desc=target.pass(colors,z);
+            std::swap(colors[0],colors[1]);
+            desc.label=sv("Qmap framebuffer-only coverage");
+            pass_=at1VkEncoderBeginColorInputPass(encoder,&desc);
+            if (!pass_)return false;
+            pass_encoder_=encoder;views_=views;ordered_targets_=input;commands_.reset(pass_);
+            at1VkRenderPassSetDescriptorSet(pass_,2,input,0,nullptr);
+            ++pass_count;
+        }
+        commands_.pipeline(pipeline);
+        commands_.binding(0,paint.material,paint.material_offsets.data(),paint.material_offsets.size());
+        commands_.binding(1,paint.camera,&paint.camera_offset);
+        commands_.vertices(0,paint.vertices);commands_.scissor(paint.scissor.data());
+        if (paint.blend)commands_.blend(paint.blend_constant);
+        commands_.draw(vertices,paint.first,paint.instance);
+        ++draw_count;++native_draws;
+        if (auto *frame=draw_trace::current) ++frame->visible_on_cpu;
+        if (draw_audit_)draw_audit_->direct(paint,draw_count-1,1);
+        return true;
+    }
     bool record_map_ordered(At1VkEncoder encoder,At1VkTexture depth_view,At1VkTexture color,At1VkTexture exact,
                             At1VkDescriptorSet targets,
                             const WorldPaint &run) {
@@ -9599,6 +9649,42 @@ void mark_world_depth(SceneDepth &depth,const WorldInstance &node,const WorldDra
     depth.mark_native_depth_write(node.material->setup[23],true,bounds);
 }
 
+// Evaluate both outcomes of a stock field material in raster order. The
+// existing D32 must be an exact Z16 value so retaining raw Z on the failed
+// alpha outcome also reproduces its original D32 bits.
+std::optional<bool> covered_field(At1VkEncoder encoder,SceneRenderPass &pass,Gen &target,
+        const WorldInstance &node,const pc_material::Material &material,WorldPaint &paint,
+        At1VkTexture color,At1VkTexture floating,unsigned vertices,unsigned instances) {
+    using Gate=pc_material::Gate;
+    auto &depth=*target.depth_owner;
+    const auto &a=material.passes[0],&b=material.passes[1];
+    if (!g_gpu.covered_field_module || node.source.object.source.version!=scene_source::qmap_version ||
+        node.source.object.program || node.source.object.space!=scene_source::WorldSpace::billboard ||
+        node.material->replacement || node.sampled_surface || !node.mesh->unit_w || vertices!=6 || instances!=1 ||
+        !depth.z16_range || !depth.exact_float_view ||
+        !(at1VkTextureGetUsage(depth.integer)&At1VkTextureUsage_InputAttachment) ||
+        node.material->setup[23]!=0xffffu || material.pass_count!=2 || paint.indirect ||
+        material.depth==pc_material::DepthCompare::always || a.gate!=Gate::passed || b.gate!=Gate::failed ||
+        a.color_mask!=7 || b.color_mask!=a.color_mask || !a.depth_write || b.depth_write ||
+        a.alpha_only || b.alpha_only || a.dual_source || b.dual_source) return {};
+    if (depth.integer_pending()) {
+        if (!depth.integer_derivable_)return {};
+        if (!pass.close(world_split_depth))return false;
+        depth.ensure_integer(encoder,target.w,target.h,floating);
+    }
+    if (!depth.local_input) {
+        auto entry=AT1_VK_DESCRIPTOR_SET_ENTRY_INIT;
+        entry.binding=6;entry.textureView=depth.integer;
+        auto desc=AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;
+        desc.layout=g_gpu.local_color_layout;desc.entryCount=1;desc.entries=&entry;
+        depth.local_input=memlog::new_group(LV.ctx.device,&desc);
+    }
+    const auto pipeline=pc_pipeline_for(material,a,WorldPath::field,false,PipelineUse::Draw,false,true);
+    if (!pipeline || !depth.local_input)return false;
+    pass.audit_object(node,depth,material,&paint,vertices,instances,"ordered_coverage");
+    return pass.record_covered_field(encoder,{color,depth.integer,floating},depth.local_input,pipeline,paint,vertices);
+}
+
 bool record_prepared_world(At1VkEncoder encoder,SceneRenderPass &world_pass,
         SceneBindings &transient_bindings,const WorldInstance &node,WorldPreparedNative &prepared,Gen &target,
         At1VkTexture color,At1VkTexture depth_view,
@@ -9636,6 +9722,8 @@ bool record_prepared_world(At1VkEncoder encoder,SceneRenderPass &world_pass,
     paint.camera=camera->group.get();
     paint.camera_offset=static_cast<std::uint32_t>(camera->slice.offset);
     if(paint.indirect)paint.camera_page=camera->slice.buffer;
+    if (const auto folded=covered_field(encoder,world_pass,target,node,prepared.material,paint,
+            color,depth_view,prepared.vertices,prepared.instances))return *folded;
     world_pass.audit_object(node,*target.depth_owner,prepared.material,&paint,prepared.vertices,prepared.instances,"prepared");
     const WorldAttachments attachments{color,nullptr,depth_view,nullptr,nullptr};
     const auto first=paint.first;
@@ -9976,6 +10064,14 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         if(!apply_qmap_support(paint,*node.material,pc,sample,state,sample_camera)) {
             world_pass.audit_object(node,depth,pc,nullptr,0,0,"empty_bounds");
             return true;
+        }
+        if (path==WorldPath::field && !clipped) {
+            if (const auto folded=covered_field(encoder,world_pass,target,node,pc,paint,color,depth_view,draw_count,instances)) {
+#ifdef _WIN32
+                if (*folded)observe_player(observe_rgb);
+#endif
+                return *folded;
+            }
         }
         world_pass.audit_object(node,depth,pc,&paint,draw_count,instances,
             indirect ? "indirect" : "native_direct");
@@ -13267,6 +13363,8 @@ void scene_shutdown(bool descriptor_caches_alive) noexcept {
                       &g_gpu.world_uv_inputs,&g_gpu.world_uv_outputs,&g_gpu.scene_canvas_layout,
                       &g_gpu.canvas_capture_layout,&g_gpu.canvas_replay_layout,&g_gpu.field_layout,&g_gpu.field_read_layout,&g_gpu.field_fold_layout})
         release(*layout,at1VkDescriptorSetLayoutRelease);
+    release(g_gpu.covered_field_module,at1VkShaderModuleRelease);
+    release(g_gpu.covered_field_pl,at1VkPipelineLayoutRelease);
     release(g_gpu.local_color_pl,at1VkPipelineLayoutRelease);
     release(g_gpu.local_color_layout,at1VkDescriptorSetLayoutRelease);
     release(g_gpu.local_color_module,at1VkShaderModuleRelease);
