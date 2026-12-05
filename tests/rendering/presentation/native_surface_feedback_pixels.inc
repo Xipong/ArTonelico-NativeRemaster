@@ -52,12 +52,15 @@ void native_surface_feedback_pixels() {
             at1VkBufferRelease(buffer);return result;
         };
         struct Sample {unsigned x,y,w,h,u,v;};
-        const auto copy=[&](std::uint64_t source,std::span<const Sample> samples,unsigned sampler=PSMCT24) {
+        const auto copy=[&](std::uint64_t source,std::span<const Sample> samples,unsigned sampler=PSMCT24,
+                            bool partial_mask=false,bool clip_scissor=false) {
             chart();
             auto state=gpu::state(blocks[1],PSMCT24,logical_w,logical_h);
             state.prim=0x116;state.texa=0x8000000080ull;
+            if (partial_mask) state.ctx[0].frame|=1ull<<32;
             state.ctx[0].zbuf=(depth_block/32)|(std::uint64_t(PSMZ16S&15u)<<24)|(1ull<<32);
-            state.ctx[0].scissor=(std::uint64_t(logical_w-1)<<16)|(std::uint64_t(logical_h-1)<<48);
+            state.ctx[0].scissor=(std::uint64_t(logical_w-1)<<16)|
+                (std::uint64_t((clip_scissor ? logical_h/4 : logical_h)-1)<<48);
             state.ctx[0].tex0=0x70ull|(1ull<<14)|(std::uint64_t(sampler)<<20)|(10ull<<26)|(9ull<<30)|(1ull<<34);
             SceneMaterial material{};gpu::make_setup(state,state.prim,material.raster.data());
             std::vector<std::array<unsigned,kPrimWords>> rectangles(samples.size());
@@ -100,6 +103,15 @@ void native_surface_feedback_pixels() {
         for(unsigned y=top;y<top+rows;++y)for(unsigned x=left;x<left+step;++x)
             wanted[y*width+x]=pixels[0][(y-40*density)*width+x-step];
         check(wanted,"native source sampling lost physical color detail");
+        const std::array clipped{Sample{160,logical_h/2,80,40,80,40}};
+        const std::array beyond_edge{Sample{160,logical_h+16,80,40,80,40}};
+        const auto before_copy=world_color_copies;
+        measure_world=true;
+        copy(resources->colors[1].value,clipped,PSMCT24,true,true);
+        copy(resources->colors[1].value,beyond_edge,PSMCT24,true);
+        check(wanted,"culled masked self-sample changed the target");
+        measure_world=false;
+        need(world_color_copies==before_copy,"culled self-sample copied a framebuffer");
         const auto before_feedback=wanted;
         const std::array swap{Sample{160,80,80,40,240,80},Sample{240,80,80,40,160,80}};
         copy(resources->colors[1].value,swap);

@@ -39,6 +39,7 @@ pub(super) struct RenderState {
     color_count: usize,
     depth_format: Option<vk::Format>,
     extent: vk::Extent2D,
+    render_area: vk::Rect2D,
     pipeline: Option<Arc<RenderPipeline>>,
     applied_material: Option<Arc<RenderPipeline>>,
     sets: [Option<BoundDescriptorSet>; MAX_DESCRIPTOR_SETS as usize],
@@ -144,6 +145,21 @@ pub unsafe extern "C" fn at1VkEncoderBeginRenderPass(
         extent.width = extent.width.min(view.size.width);
         extent.height = extent.height.min(view.size.height);
     }
+    let [x, y, width, height] = desc.renderArea;
+    let render_area = if desc.renderArea == [0; 4] {
+        vk::Rect2D { offset: vk::Offset2D::default(), extent }
+    } else if width != 0 && height != 0 && x <= i32::MAX as u32 && y <= i32::MAX as u32
+        && x.checked_add(width).is_some_and(|right| right <= extent.width)
+        && y.checked_add(height).is_some_and(|bottom| bottom <= extent.height)
+    {
+        vk::Rect2D {
+            offset: vk::Offset2D { x: x as i32, y: y as i32 },
+            extent: vk::Extent2D { width, height },
+        }
+    } else {
+        render_error(&encoder.device, locked, "Invalid native render area");
+        return ptr::null_mut();
+    };
     let field_samples = (!desc.fieldSamples.is_null()).then(|| ref_handle::<Buffer, _>(desc.fieldSamples));
     let ordered_images = [desc.orderedColor, desc.orderedDepth]
         .map(|h| (!h.is_null()).then(|| ref_handle::<Texture, _>(h)));
@@ -166,13 +182,13 @@ pub unsafe extern "C" fn at1VkEncoderBeginRenderPass(
         locked.retain_input(buffer);
     }
     let targets = RenderTargets { colors, depth, field_samples, ordered_images };
-    let scissor = vk::Rect2D { offset: vk::Offset2D::default(), extent };
     *encoder.pass.get() = Some(RenderState {
         color_formats: std::array::from_fn(|i| targets.colors[i].as_ref()
             .map_or(vk::Format::UNDEFINED, |color| color.view.format)),
         color_count: desc.colorAttachmentCount,
         depth_format: targets.depth.as_ref().map(|depth| depth.view.format),
         extent,
+        render_area,
         targets,
         opened: false,
         viewport: vk::Viewport {
@@ -184,7 +200,7 @@ pub unsafe extern "C" fn at1VkEncoderBeginRenderPass(
         applied_material: None,
         sets: std::array::from_fn(|_| None),
         vertices: std::array::from_fn(|_| None),
-        scissor,
+        scissor: render_area,
         blend: [0.; 4],
         pipeline_dirty: true,
         material_dirty: true,
@@ -617,8 +633,7 @@ impl RenderTargets<'_> {
 }
 impl RenderState {
     unsafe fn open(&mut self, device: &Device, encoder: &mut EncoderState, drawing: bool) {
-        let area = vk::Rect2D { offset: vk::Offset2D::default(), extent: self.extent };
-        self.targets.begin(encoder, self.color_count, area,
+        self.targets.begin(encoder, self.color_count, self.render_area,
             device.adapter.driver_id == vk::DriverId::MESA_LLVMPIPE);
         if drawing {
             let command = encoder.command();

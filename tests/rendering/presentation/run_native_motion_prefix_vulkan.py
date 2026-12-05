@@ -142,6 +142,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--optimize', action='store_true', help='compile the production renderer with -O2')
     parser.add_argument('--pc-material-only', action='store_true', help='exclude unrelated fixtures when comparing old production revisions')
+    parser.add_argument('--hardware', action='store_true', help='use the production Vulkan adapter selection')
     parser.add_argument('--build-only', action='store_true', help='build the fixture binary without running a case')
     parser.add_argument('fixtures', nargs='*')
     args = parser.parse_args()
@@ -170,7 +171,7 @@ def main():
     with ThreadPoolExecutor(3) as pool:
         objects = list(pool.map(compile_one, sources))
     binary = obj / 'native-motion-prefix'
-    wraps = ('at1VkEncoderBeginRenderPass', 'at1VkSubmit', 'at1VkEncoderCopyTextureToTexture',
+    wraps = ('at1VkEncoderBeginRenderPass', 'at1VkSubmit', 'at1VkEncoderCopyTextureToTexture', 'at1VkEncoderCopyTexturePair',
              'at1VkDeviceGetLimits', 'at1VkDeviceHasFeature',
              'at1VkEncoderDispatch', 'at1VkRenderPassDrawWithState',
              'at1VkRenderPassDrawIndirectWithState', 'at1VkRenderPassDrawIndirectCountWithState',
@@ -182,7 +183,9 @@ def main():
         return
     env = {k: v for k, v in os.environ.items() if not k.startswith(('PS2_', 'AT1_'))}
     env.update(XDG_RUNTIME_DIR=str(obj), XDG_CACHE_HOME=str(obj / 'cache'),
-               AT1_TEST_SOFTWARE_ADAPTER='1', PS2_TILE_THREAD='0')
+               PS2_TILE_THREAD='0')
+    if not args.hardware:
+        env['AT1_TEST_SOFTWARE_ADAPTER'] = '1'
     if os.environ.get('AT1_VK_VALIDATION') == '1':
         env['AT1_VK_VALIDATION'] = '1'
     def run_fixture(fixture):
@@ -203,6 +206,8 @@ def main():
                                f'exit {run.returncode}\n{run.stdout}{run.stderr}')
         if fixture in ('native-draw-frame', 'native-draw-sample'):
             verify_draw_frame(run.stdout, run.stderr)
+        if fixture and fixture.startswith('retained-feedback-qhd'):
+            output.extend(line + '\n' for line in run.stderr.splitlines() if line.startswith('[gpu] Vulkan:'))
         output.extend(line + '\n' for line in run.stdout.splitlines()
                       if not line.startswith('[draw-object-witness] '))
         output.extend(line + '\n' for line in run.stderr.splitlines()

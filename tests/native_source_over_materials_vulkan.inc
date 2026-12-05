@@ -52,7 +52,7 @@ void native_source_over_materials() {
             batch.color_resource=fixture_color;batch.depth_resource=fixture_depth;
             hw::scene_batch(batch,false);
             need(hw::scene_picture({fixture_color,640,448,8000},true).width==scenario.w,"select source-over native color");
-            const auto image=hw::scene_seal_texture();need(bool(image),"seal source-over color");seal_submit();
+            const auto image=seal_pixels();need(bool(image),"seal source-over color");seal_submit();
             outputs[mode+1]=seal_read(image);
         }
         unsigned overlap=0;bool full_alpha=false;
@@ -105,7 +105,7 @@ void native_destination_materials() {
         batch.color_resource=fixture_color;batch.depth_resource=fixture_depth;
         hw::scene_batch(batch,false);
         need(hw::scene_picture({fixture_color,logical_w,logical_h,8001},true).width==w,"select destination material color");
-        const auto image=hw::scene_seal_texture();need(bool(image),"seal destination material color");seal_submit();
+        const auto image=seal_pixels();need(bool(image),"seal destination material color");seal_submit();
         const auto pixels=seal_read(image);const auto stride=(w+63u)&~63u;
         const auto sample=[&](unsigned x,unsigned y,unsigned expected) {
             const auto px=unsigned(at1::camera::project_x(x,logical_w,wide?.75f:1.f)*w/logical_w);

@@ -744,7 +744,7 @@ struct Job {
 };
 struct State {
     // Single render producer and submit worker own one handoff at a time.
-    static constexpr std::uint32_t working=1, notify_render=2;
+    static constexpr std::uint32_t working=1;
     std::atomic<std::uint32_t> busy{0};
     Job job;
     std::atomic<std::uint64_t> ns{0}, jobs{0};  // the thread's time in jobs, for AT1_VULKAN_CPU_TRACE_FRAMES
@@ -1265,7 +1265,7 @@ extern "C" __declspec(dllimport) void __stdcall WakeByAddressSingle(void *);
 void wait_for_owner(std::uint32_t old) {
     auto &busy=g_state->busy;
     auto observed=busy.load(std::memory_order_acquire);
-    while ((observed&State::working)==old) {
+    while (observed==old) {
 #ifdef _WIN32
         static_assert(sizeof(busy)==sizeof(observed) && std::atomic<std::uint32_t>::is_always_lock_free);
         WaitOnAddress(&busy,&observed,sizeof(observed),0xfffffffful);
@@ -1295,26 +1295,14 @@ void loop() {
         wait_for_owner(0);
         run(g_state->job);
         const auto notify=g_state->job.render_wake;
-        const auto old=g_state->busy.exchange(0,std::memory_order_acq_rel);
+        g_state->busy.store(0,std::memory_order_release);
         wake_owner();
-        if (((old&State::notify_render) || surface_recovery_pending()) && notify) notify();
+        if (notify && surface_recovery_pending()) notify();
     }
 }
 
 bool try_idle() {
     return !g_state || !g_state->busy.load(std::memory_order_acquire);
-}
-
-void request_idle_wake() {
-    if (!g_state || !render_wake) return;
-    auto &busy=g_state->busy;
-    auto observed=busy.load(std::memory_order_acquire);
-    while (observed==State::working) {
-        if (busy.compare_exchange_weak(observed,State::working|State::notify_render,
-                                       std::memory_order_acq_rel,std::memory_order_acquire)) return;
-    }
-    // If the owner released before we armed it, retry on the render owner.
-    if (!observed) render_wake();
 }
 
 void drain() {
@@ -3808,10 +3796,9 @@ bool scheduled_picture_available() {
 PictureAdmission present_scheduled_picture(bool redraw) {
     (void)redraw; // overlays participate in the same display invocation
     if (!scheduled_picture_available()) return PictureAdmission::no_work;
-    if (!post::try_idle()) {
-        post::request_idle_wake();
-        return PictureAdmission::pending;
-    }
+    // A due display must get its turn after the preceding resource submit.
+    // present_visual takes that handoff before acquiring the drawable. Returning
+    // to the source queue here can put another entire seal in front of Present.
     if (surface_recovery_pending()) configure_surface();
     return present_visual(g_present_capture.armed());
 }
