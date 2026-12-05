@@ -13,8 +13,10 @@
 #include <cmath>
 #include <condition_variable>
 #include <functional>
+#include <list>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <stdexcept>
 #include <thread>
 #include <utility>
@@ -61,8 +63,18 @@ constexpr std::size_t stream_frames = 4096;
 constexpr std::array event_music_members{0u, 1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u, 9u, 10u, 11u,
                                          13u, 15u, 45u, 78u, 111u, 113u, 114u, 116u, 117u, 118u, 119u};
 
+struct Clip {
+    std::uint32_t bank{}, ordinal{}, sample_rate{};
+    std::vector<std::uint8_t> encoded;
+    std::vector<std::int16_t> pcm;
+    std::size_t footprint() const { return encoded.capacity() + pcm.capacity() * sizeof(std::int16_t); }
+};
+using ClipList = std::list<std::shared_ptr<const Clip>>;
+constexpr std::size_t replay_budget = 8u << 20;
+
 struct Member {
     std::uint32_t offset{}, bytes{};
+    std::optional<ClipList::iterator> cached{};
 };
 struct Bank {
     disc::NativeFile file;
@@ -119,19 +131,6 @@ Bank open_bank(unsigned bank) {
     return result;
 }
 
-struct Clip {
-    std::uint32_t bank{}, ordinal{}, sample_rate{};
-    std::vector<std::uint8_t> encoded;
-    std::vector<std::int16_t> pcm;
-};
-
-// Keep up to four small, completed clips from this mount. A replay still
-// reads its entire selected member. Changed bytes and failed reads must never
-// be masked by resident PCM, even when the ordinal and file size match.
-constexpr std::size_t replay_clip_limit = 2u << 20;
-std::array<std::shared_ptr<const Clip>, 4> recent_clips;
-std::size_t next_clip{};
-
 struct Load {
     std::shared_ptr<WarmMember> member;
     std::shared_ptr<const Clip> previous, clip;
@@ -157,7 +156,7 @@ struct Load {
                 if (result->sample_rate) {
                     result->bank = member->bank;
                     result->ordinal = member->member;
-                    if (encoded.size() + result->pcm.size() * sizeof(std::int16_t) <= replay_clip_limit) {
+                    if (encoded.size() + result->pcm.capacity() * sizeof(std::int16_t) <= replay_budget) {
                         if (storage.empty()) result->encoded = member->prefix;
                         else result->encoded = std::move(storage);
                     }
@@ -374,6 +373,56 @@ struct MusicSlot {
 
 std::unique_ptr<Loader> loader;
 std::array<Bank, archives.size()> banks;
+// Only the emulated playback owner changes LRU membership. A worker gets
+// an immutable lease and validates the newly read AFS bytes before reuse.
+class ReplayCache {
+public:
+    void reset() {
+        for (auto &clip : resident_) clip.reset();
+        spare_.splice(spare_.end(), resident_);
+        bytes_ = 0;
+    }
+
+    void initialize() {
+        // Reserve all list nodes before starting playback. Tiny cues cannot
+        // grow metadata without bound, and the mixer never allocates an LRU node.
+        constexpr std::size_t max_entries = 256;
+        spare_.resize(max_entries);
+    }
+
+    void remember(const std::shared_ptr<const Clip> &clip) {
+        auto &entry = banks[clip->bank - 1].members[clip->ordinal].cached;
+        if (entry) {
+            if (**entry == clip) {
+                resident_.splice(resident_.begin(), resident_, *entry);
+                return;
+            }
+            discard(*entry);
+        }
+        const auto weight = clip->footprint();
+        if (clip->encoded.empty() || weight > replay_budget) return;
+        while (spare_.empty() || bytes_ > replay_budget - weight)
+            discard(std::prev(resident_.end()));
+        const auto node = spare_.begin();
+        *node = clip;
+        resident_.splice(resident_.begin(), spare_, node);
+        entry = node;
+        bytes_ += weight;
+    }
+
+private:
+    void discard(ClipList::iterator node) {
+        const auto &clip = *node;
+        banks[clip->bank - 1].members[clip->ordinal].cached.reset();
+        bytes_ -= clip->footprint();
+        node->reset();
+        spare_.splice(spare_.begin(), resident_, node);
+    }
+
+    ClipList resident_, spare_;
+    std::size_t bytes_{};
+};
+ReplayCache replay_cache;
 std::array<Slot, slot_count> slots;
 std::array<MusicSlot, slot_count> music;
 std::shared_ptr<WarmMember> warm;
@@ -389,12 +438,12 @@ std::shared_ptr<WarmMember> open_member(unsigned bank, unsigned member) {
     } else if (bank <= banks.size()) {
         const auto &archive = banks[bank - 1];
         if (member >= archive.members.size()) return {};
-        const auto range = archive.members[member];
-        source = {archive.file.mount, range.bytes, [file = archive.file, range]
+        const auto &range = archive.members[member];
+        source = {archive.file.mount, range.bytes, [file = archive.file, start = range.offset, bytes = range.bytes]
                  (std::uint64_t offset, void *out, std::size_t count) {
-            if (offset > range.bytes || count > range.bytes - offset)
+            if (offset > bytes || count > bytes - offset)
                 throw std::runtime_error("AFS member read outside its extent");
-            file.read(range.offset + offset, out, count);
+            file.read(start + offset, out, count);
         }};
     }
     if (!source.read || source.mount != mount) return {};
@@ -422,11 +471,8 @@ void fetch(unsigned index, bool immediate = false) {
     }
     slot.request = std::make_shared<Load>();
     slot.request->member = std::move(member);
-    for (const auto &clip : recent_clips)
-        if (clip && clip->bank == slot.bank && clip->ordinal == slot.member) {
-            slot.request->previous = clip;
-            break;
-        }
+    const auto &cached = banks[slot.bank - 1].members[slot.member].cached;
+    if (cached) slot.request->previous = **cached;
     if (immediate) slot.request->read();
     else loader->set(index, [request = slot.request] { request->read(); });
 }
@@ -448,16 +494,7 @@ bool ready(Slot &slot) {
         return false;
     }
     slot.clip = std::move(slot.request->clip);
-    if (!slot.clip->encoded.empty()) {
-        auto found = std::find_if(recent_clips.begin(), recent_clips.end(), [&](const auto &entry) {
-            return entry && entry->bank == slot.bank && entry->ordinal == slot.member;
-        });
-        if (found == recent_clips.end()) {
-            found = recent_clips.begin() + next_clip;
-            next_clip = (next_clip + 1) % recent_clips.size();
-        }
-        *found = slot.clip;
-    }
+    replay_cache.remember(slot.clip);
     slot.request.reset();
     slot.phase = Phase::playing;
     return true;
@@ -608,8 +645,7 @@ void reset() {
     music = {};
     banks = {};
     warm.reset();
-    recent_clips = {};
-    next_clip = 0;
+    replay_cache.reset();
     game_tick = mount = 0;
     initialized = false;
     iop::spu2::set_native_stream_input(nullptr);
@@ -626,6 +662,7 @@ void initialize() {
             // or duplicate playback are admitted after taking this route.
         }
     }
+    replay_cache.initialize();
     if (!loader) loader = std::make_unique<Loader>();
     initialized = true;
     iop::spu2::set_native_stream_input(mix);
