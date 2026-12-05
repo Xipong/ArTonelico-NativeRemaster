@@ -1740,6 +1740,7 @@ int main(int argc,char **argv) try {
     if(argc==2 && std::string_view(argv[1])=="retained-feedback-prefix") {
         hw::retained_feedback_prefix_pixels();
         hw::retained_feedback_prefix_pixels(true);
+        retained_screen_overwrite_pixels();
         return 0;
     }
     if(argc==2 && std::string_view(argv[1])=="visual-scene-reuse") {

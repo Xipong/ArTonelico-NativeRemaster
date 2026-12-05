@@ -53,8 +53,10 @@ struct Stamp {
     unsigned alpha_rise = 0;
 };
 
-void triangle(const Stamp &s, unsigned at) {
+void triangle(const Stamp &s,unsigned at,unsigned scan_mask=0,unsigned scissor_left=0) {
     auto gs = state(0, PSMCT32);
+    gs.scanmsk=scan_mask;
+    gs.ctx[0].scissor|=scissor_left;
     gs.prim = s.alpha_rise ? 3u|8u : 3u; // Gouraud or flat triangle
     gs.ctx[0].zbuf = 0; // unmasked native Z32
     gs.ctx[0].test = (s.greater ? 0x70000u : 0x50000u) | (s.afail << 12) | (64u << 4) | (5u << 1) | 1u;
@@ -68,6 +70,58 @@ void triangle(const Stamp &s, unsigned at) {
         v[i].r = s.color; v[i].g = s.color >> 8; v[i].b = s.color >> 16; v[i].a = (s.color >> 24) + (i==1 ? s.alpha_rise : 0);
     }
     queue_vertices(gs,v,at);
+}
+
+// An earlier color or depth remains observable wherever later writes do not
+// cover, do not pass their Z test, or only replace color.
+void retained_screen_overwrite_pixels() {
+    struct Layer { Stamp stamp; unsigned scan_mask{},left{}; };
+    constexpr Layer layers[]{
+        {{4,2,0x81112131,10,1}}, {{4,2,0x82223242,20,1},2},
+        {{4,11,0x83334353,10,1}}, {{7,11,0x84445464,20,1}}, {{7,11,0x85556575,30,1},0,12},
+        {{4,21,0x86667686,40,1}}, {{4,21,0x87778797,70,1}}, {{4,21,0x208898a8,90,1}},
+        {{4,21,0x2199a9b9,85,1}}, {{4,21,0x88aabaca,70,1,true}}, {{4,21,0x89bbcbdb,69,1}},
+        {{4,31,0x8accdcec,120,1}}, {{4,31,0x8bddecfc,110,1}}, {{4,31,0x8ceeff10,120,1}},
+        {{4,31,0x8def1020,120,1,true}},
+    };
+    hw::scene_position(0);
+    hw::scene_reset(true);
+    hw::scene_extent(w,h,w,h);
+    auto clear=state(0,PSMCT32);
+    clear.ctx[0].zbuf=0;
+    clear.ctx[0].test=0x30000; // unconditional color and Z=0 over the entire target
+    queue_state(clear,make_sprite({0,0,w,h},0),0);
+    for (unsigned i=0;i<std::size(layers);++i)
+        triangle(layers[i].stamp,i+1,layers[i].scan_mask,layers[i].left);
+    hw::scene_prepare();
+    const auto encoder=at1VkBeginEncoding(g_device);
+    hw::scene_encode(encoder,~0u);
+    std::array<unsigned,3*w*h> pixels{};
+    const auto buffer=make_buffer(sizeof pixels,At1VkBufferUsage_CopySrc|At1VkBufferUsage_CopyDst);
+    copy_native_planes(encoder,buffer);
+    const auto commands=at1VkEncoderFinish(encoder);
+    need(commands && at1VkSubmit(g_device,1,&commands),"submit retained Screen coverage");
+    at1VkCommandBufferRelease(commands);at1VkEncoderRelease(encoder);
+    hw::scene_submitted();
+    need(read_replay_buffer(buffer,sizeof pixels,pixels.data()),"read retained Screen coverage");
+    at1VkBufferRelease(buffer);
+    for (unsigned y=0;y<h;++y) for (unsigned x=0;x<w;++x) {
+        unsigned color=0x80000000u,depth=0;
+        for (const auto &layer:layers) {
+            const auto &stamp=layer.stamp;
+            if (x<layer.left || x<stamp.x || y<stamp.y ||
+                (2*(x-stamp.x)+1)*leg_y+(2*(y-stamp.y)+1)*leg_x>=2*leg_x*leg_y ||
+                (layer.scan_mask>=2 && (y&1)==(layer.scan_mask&1)) ||
+                stamp.z<depth || (stamp.greater && stamp.z==depth)) continue;
+            color=stamp.color;
+            if ((color>>24)>=64) depth=stamp.z;
+        }
+        const auto i=y*w+x;
+        need(pixels[i]==color && pixels[i+w*h]==depth &&
+             pixels[i+2*w*h]==std::bit_cast<unsigned>(float(depth)/16777216.f),
+             "Screen overwrite lost a row, scissor edge, color-only write or ordered Z");
+    }
+    std::puts("PASS retained Screen overwrites: scan masks, scissor, overlapping coverage, descending and tied Z, color-only writes.");
 }
 
 void run_afail(const char *output) {
