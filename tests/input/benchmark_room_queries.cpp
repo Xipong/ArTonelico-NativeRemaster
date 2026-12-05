@@ -9,6 +9,7 @@
 #include <cstdlib>
 #include <ctime>
 #include <random>
+#include <string_view>
 
 namespace ps2 {
 alignas(16) std::uint8_t g_ram[kRamSize]{};
@@ -31,7 +32,7 @@ geo::Extent extent(float x, float z, float width) {
              std::bit_cast<std::uint32_t>(x + width), std::bit_cast<std::uint32_t>(z + width), 0}};
 }
 
-void run(const char* name, Probe probe) {
+void run(const char* name, Probe probe, bool move_query) {
     const auto start = std::clock();
     ActiveRoomObjects::Slots slots{};
     std::mt19937 rng(567);
@@ -65,6 +66,10 @@ void run(const char* name, Probe probe) {
         cpu.budget = 10000;
         auto& slot = cpu.r[16].w[0];
         for (slot = 0; slot < 255; ++slot) {
+            if (move_query) {
+                cpu.f[21] = std::bit_cast<std::uint32_t>(float((int(slot) + frame) % 31 - 15));
+                ps2::store(ps2::g_ram + slots[0] + 96, float((int(slot) + frame) % 151 - 75));
+            }
             if (probe == Probe::translated) source::skip_outside_translated_room(cpu);
             else source::skip_outside_actor_support(cpu);
             digest = digest * 31 + slot;
@@ -77,8 +82,10 @@ void run(const char* name, Probe probe) {
 }
 }
 
-int main() {
-    run("translated", Probe::translated);
-    run("support", Probe::support);
-    run("wide_support", Probe::wide_support);
+int main(int argc, char** argv) {
+    const bool move_query = argc == 2 && std::string_view(argv[1]) == "--move-at-callback";
+    if (argc != 1 && !move_query) return 1;
+    run("translated", Probe::translated, move_query);
+    run("support", Probe::support, move_query);
+    run("wide_support", Probe::wide_support, move_query);
 }
