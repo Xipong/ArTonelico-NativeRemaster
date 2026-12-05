@@ -1548,22 +1548,24 @@ void textured_alpha_comparisons() {
 
 void point_mask_pixels() {
     for (auto format:{PSMCT24,PSMCT32}) {
-        Layer leaf;
-        leaf.z=200;leaf.blend=Blend::over;leaf.alpha_test=true;leaf.reference=96;
-        leaf.image=at1_tim2_transfer::kNativeSourceBit|0x50434d6e11ull;
-        leaf.texels={0x00254381,0x80715929,0x80176b65,0x004f3121};
-        Layer behind;behind.z=150;behind.w=24;
-        for(auto failure:{0u,1u,3u}) {
-            leaf.alpha_fail=failure;
-            run({leaf,behind},format,"binary World mask keeps authored RGB, stored alpha and depth",0);
-        }
-        for(auto comparison:{AlphaTest::equal,AlphaTest::not_equal}) {
-            leaf.alpha_compare=comparison;
-            run({leaf,behind},format,"binary mask skips an unreachable alpha reference",0);
-        }
-        leaf.alpha_compare=AlphaTest::at_least;
-        leaf.texels[0]|=40u<<24;
-        run({leaf,behind},format,"replacement mask with partial ink keeps failed RGB blend",1);
+        std::vector<Layer> layers;
+        const auto panel=[&](AlphaTest comparison,unsigned failure,unsigned failed_alpha) {
+            Layer leaf;
+            leaf.x=float(layers.size()/2)*10;leaf.y=0;leaf.w=10;leaf.h=height;
+            leaf.z=200;leaf.blend=Blend::over;leaf.alpha_test=true;leaf.reference=96;
+            leaf.alpha_compare=comparison;leaf.alpha_fail=failure;
+            leaf.image=at1_tim2_transfer::kNativeSourceBit|0x50434d6e10ull|unsigned(bool(failed_alpha));
+            leaf.texels={(failed_alpha<<24)|0x254381,0x80715929,0x80176b65,0x004f3121};
+            Layer behind;behind.x=leaf.x;behind.w=leaf.w;behind.y=4;behind.h=height-8;behind.z=150;
+            layers.push_back(leaf);layers.push_back(behind);
+        };
+        for(auto failure:{0u,1u,3u})panel(AlphaTest::at_least,failure,0);
+        panel(AlphaTest::equal,3,0);
+        panel(AlphaTest::not_equal,3,0);
+        run(layers,format,"point masks preserve RGB, stored alpha and depth",0);
+        layers.clear();
+        panel(AlphaTest::at_least,3,40);
+        run(layers,format,"replacing a mask with partial ink keeps the failed RGB blend");
     }
     std::puts("PASS World point masks preserve RGB, alpha and depth.");
 }
