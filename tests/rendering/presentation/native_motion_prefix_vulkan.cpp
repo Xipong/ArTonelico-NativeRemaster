@@ -1784,7 +1784,72 @@ void scene_fork_liveness_fixture() {
         }
     }
 
-    std::puts("PASS SceneFork: full and clipped CT24 Screen preserve stored alpha, both Z planes, ordered readers, and held color");
+    // At a battle cut the motion publication can disappear while a bank
+    // still owns either a deferred composition or the exact rasterized color.
+    // Both must be selectable without inventing motion or dropping pixels.
+    {
+        using namespace live;
+        scene_reset(true);
+        scene_extent(width,height,width,height);
+        auto bank=make_gen(width,height,width,height);
+        auto presented=make_gen(width,height,width,height);
+        const auto lease=color_lease(*bank);
+        need(bool(lease),"hold the selected battle color generation");
+        const auto layout=authored_scene::layout.load();
+        const auto encoder=at1VkBeginEncoding(g_device);
+        constexpr std::int64_t source_ns=1234;
+        LOp seal{};
+        seal.g=bank.get();seal.picture=71;seal.picture_layout=layout;seal.motion_epoch=LV.motion_epoch;
+        seal.motion_clear=std::array<std::uint8_t,4>{0x0d,0x17,0x32,0x9a};
+        motion_begin_native(*bank,seal);
+        bank->motion->native->source_time_ns=source_ns;
+        bank->pending_visual=bank->motion->native;
+        bank->requires_visual_scene=bank->visual_dirty=true;
+        // A shared-depth write revokes the motion tape, not the pending color.
+        bank->motion.reset();
+        publish_visual_scene(encoder,seal);
+        need(!take_visual_scene(seal.picture+1,layout,source_ns),"reject the wrong display token");
+        auto deferred=take_visual_scene(seal.picture,layout,source_ns+17'000'000);
+        need(deferred && deferred->scene && deferred->fixed_sample_ns==source_ns &&
+             !deferred->source_pixels_current,"sample the still-owned deferred picture at its authored time");
+        const auto target=::at1::vulkan_scene::VisualTarget::retain({layout,width,height},presented->id,
+            presented->color,presented->depth,0xffffffu);
+        need(target && deferred->scene->record_at(*deferred->fixed_sample_ns,encoder,*target),
+             "render deferred battle pixels");
+        materialize_visual_surface(encoder,*bank,true);
+        // The physical writer has consumed the recipe; the old requirement
+        // survives the bank turn, but presentation now owns exact color.
+        bank->pending_visual.reset();bank->published_scene.reset();
+        for(const bool continuous:{true,false}) {
+            ++seal.picture;
+            seal.motion_epoch=continuous ? LV.motion_epoch : 0;
+            publish_visual_scene(encoder,seal);
+            auto physical=take_visual_scene(seal.picture,layout,source_ns+34'000'000);
+            need(physical && !physical->scene && physical->source_pixels_current &&
+                 physical->target && physical->target->color()==bank->color &&
+                 physical->target->generation()==bank->id && !physical->fixed_sample_ns,
+                 "publish exact physical color without motion in either scanout mode");
+        }
+        // A genuinely lost deferred owner must still fail closed.
+        ++seal.picture;
+        bank->visual_dirty=true;
+        bool rejected=false;
+        try { publish_visual_scene(encoder,seal); }
+        catch (const std::runtime_error &) { rejected=true; }
+        need(rejected,"reject a dirty surface with no authored composition");
+        bank->visual_dirty=false;
+        const auto output=gpu::make_buffer(2*plane*4,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
+        copy_plane(encoder,output,presented->color,0);
+        copy_plane(encoder,output,bank->color,1);
+        finish(encoder);
+        std::array<unsigned,2*plane> pixels{};
+        need(read_replay_buffer(output,sizeof pixels,pixels.data()),"read deferred and exact physical battle images");
+        at1VkBufferRelease(output);
+        need(std::ranges::all_of(pixels,[&](unsigned pixel){return pixel==old_color;}),
+             "battle bank owner transition must preserve every RGBA pixel");
+    }
+
+    std::puts("PASS SceneFork: full and clipped CT24 Screen preserve stored alpha, both Z planes, ordered readers, held color and battle scanout ownership");
 }
 
 void scene_fork_recycled_color_fixture() {
