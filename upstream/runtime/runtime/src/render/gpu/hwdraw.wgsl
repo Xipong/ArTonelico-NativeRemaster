@@ -2216,8 +2216,8 @@ fn fs_solid_screen_color(in: SolidScreen) -> @location(0) vec4f { return in.colo
 
 // One disjoint segment per *primitive*, allowing its samples to be captured
 // with the normal raster coverage/interpolation without fragment ordering or
-// atomics. The first half of the arena holds depth and the validity bit.
-// A covered sample overwrites its color in the second half before resolve.
+// atomics. The first half records depth and which planes may change.
+// Only samples that contribute RGB have a payload in the second half.
 @group(1) @binding(0) var<storage,read> field_meta: array<vec4u>;
 @group(1) @binding(1) var<storage,read_write> field_samples: array<u32>;
 
@@ -2236,11 +2236,17 @@ fn fs_field_capture(in: VOut) -> @location(0) vec4f {
         // and no source chart. scene_material_af excludes its alpha blend and test.
         let b=setup_base(in.si);
         let c=vec4u(source_rgba(in,b,vec3f(0.0),vec3f(0.0),true));
-        let packed=c.r|(c.g<<8u)|(c.b<<16u)|(c.a<<24u);
-        // 16-bit Z, validity bit, 8-bit AREF.
-        let depth_and_gate=source_depth(in)|65536u|((setups[b+8u]&255u)<<24u);
-        field_samples[at]=depth_and_gate;
-        field_samples[arrayLength(&field_samples)/2u+at]=packed;
+        let alpha=c.a&255u;
+        let writes_depth=alpha>=(setups[b+8u]&255u);
+        // The cleared sample belongs exclusively to this primitive. A
+        // transparent FB_ONLY failure leaves both planes untouched. At
+        // AREF=0 it still contributes Z without a color payload.
+        if (alpha!=0u || writes_depth) {
+            field_samples[at]=source_depth(in)|select(0u,65536u,alpha!=0u)|select(0u,131072u,writes_depth);
+            if (alpha!=0u) {
+                field_samples[arrayLength(&field_samples)/2u+at]=c.r|(c.g<<8u)|(c.b<<16u)|(alpha<<24u);
+            }
+        }
     }
     return vec4f(0.0); // color write mask is zero
 }
@@ -2272,13 +2278,9 @@ fn fold_field(at: vec2u,initial_z: u32) -> u32 {
         if (addr==0xffffffffu) { continue; }
         let depth_and_gate=field_samples[addr];
         let source_z=depth_and_gate&0xffffu;
-        if ((depth_and_gate&65536u)==0u || source_z<z) { continue; }
-        let packed=field_samples[arrayLength(&field_samples)/2u+addr];
-        let alpha=packed>>24u;
-        let aref=depth_and_gate>>24u;
-        // Zero changes no RGB, but passes the alpha gate at AREF=0.
-        if (alpha==0u && aref!=0u) { continue; }
-        if (alpha!=0u) {
+        if (depth_and_gate==0u || source_z<z) { continue; }
+        if ((depth_and_gate&65536u)!=0u) {
+            let packed=field_samples[arrayLength(&field_samples)/2u+addr];
             if (!color_written) {
                 color_written=true;
                 let previous=textureLoad(field_live_color,vec2i(at));
@@ -2288,7 +2290,7 @@ fn fold_field(at: vec2u,initial_z: u32) -> u32 {
             rgb=field_blend(rgb,packed);
         }
         // Zero alpha at reference zero still owns its passing depth write.
-        if (alpha>=aref) { z=source_z; depth_written=true; }
+        if ((depth_and_gate&131072u)!=0u) { z=source_z; depth_written=true; }
     }
     if (color_written) {
         textureStore(field_live_color,vec2i(at),vec4f(vec3f(rgb)/255.0,dst_alpha));
