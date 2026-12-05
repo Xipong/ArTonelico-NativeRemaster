@@ -335,7 +335,9 @@ def main():
         fcntl.flock(owner, fcntl.LOCK_EX)
         inputs = tree_files(args.game_data)
     files = [args.game_data / name for name in inputs]
-    write_json(args.out / 'inputs.json', {'files': inputs, 'builds': builds, 'rtc': args.rtc,
+    source = Path(__file__).resolve()
+    harness = {source.name:sha256(source), 'drawable_proof.py':sha256(source.with_name('drawable_proof.py'))}
+    write_json(args.out / 'inputs.json', {'files': inputs, 'builds': builds, 'harness':harness, 'rtc': args.rtc,
                'presses': args.press, 'stop': args.frames, 'state_sha256': sha256(args.state) if args.state else None,
                'card_sha256': sha256(args.card) if args.card else None})
     reference = run(args, args.before, 'seed', 'seed', files)
