@@ -7449,6 +7449,9 @@ void scene_surface_rgb24(std::uint64_t resource,unsigned width,unsigned height,
 
 static void queue_visual_read(live::Gen &g) {
     using namespace live;
+    // Admission takes an immutable color lease. Once every preceding op has
+    // been encoded, a clean image already contains the requested version.
+    if(LV.cursor==LV.ops.size() && !g.visual_dirty)return;
     // All reads of this generation before its next operation see the same
     // ordered image. Only the first needs to put a materialization on tape.
     const auto at=g.visual_read_op;
