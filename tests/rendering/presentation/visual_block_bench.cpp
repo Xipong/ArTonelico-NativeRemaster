@@ -284,7 +284,7 @@ int bench(unsigned w,unsigned h,unsigned warmup,unsigned samples,const char *pat
     using Texture=std::unique_ptr<std::remove_pointer_t<At1VkTexture>,decltype(&at1VkTextureRelease)>;
     Texture drawable(nullptr,at1VkTextureRelease);
     RetainedPicture picture{};
-    std::uint32_t words[8]{};
+    native_video::BlitParams params{};
     SamplerGroup scene_sampler;
     if (drawable_w && drawable_h) {
         g_surface_width=drawable_w;
@@ -298,10 +298,9 @@ int bench(unsigned w,unsigned h,unsigned warmup,unsigned samples,const char *pat
         drawable.reset(at1VkDeviceCreateTexture(g_device,&desc));
         need(bool(drawable),"create offscreen presentation target");
         const auto fit=native_video::fit(int(drawable_w),int(drawable_h),at1::camera::AspectRatio{int(w),int(h)});
-        words[0]=w; words[1]=h; words[5]=unsigned(fit.width); words[6]=unsigned(fit.height);
-        words[7]=native_video::presentation_options(look,true);
+        params={w,h,unsigned(fit.width),unsigned(fit.height),native_video::presentation_options(look,true)};
         std::printf("DISPLAY scene=%ux%u viewport=%ux%u drawable=%ux%u format=BGRA8Unorm\n",
-                    w,h,words[5],words[6],drawable_w,drawable_h);
+                    w,h,params.target_width,params.target_height,drawable_w,drawable_h);
     }
     auto group=[&](At1VkTexture color) { return drawable ? make_blit_group(color) : scene_sampler(color); };
     VisualSceneOutput display(g_device,2);
@@ -373,17 +372,17 @@ int bench(unsigned w,unsigned h,unsigned warmup,unsigned samples,const char *pat
         depth.ensure_integer(encoder,w,h,slot->target->views().depth);
         std::optional<PixelBounds> bounds;
         if (drawable) {
-            post::write_picture_uniform(words);
+            post::write_picture_uniform(params);
             auto content=current->content_key();
             // Build this same fixture against revisions before and after the
             // recorded scene could certify its untouched black background.
             [&](const auto &output) {
                 if constexpr(requires { output.black_content_bounds(*slot,false,w,h); }) {
                     auto certified=output.black_content_bounds(*slot,false,w,h);
-                    encode_picture(encoder,drawable.get(),picture,words,slot->group,content,certified);
+                    encode_picture(encoder,drawable.get(),picture,params,slot->group,content,certified);
                     bounds=certified;
                 } else
-                    encode_picture(encoder,drawable.get(),picture,words,slot->group,content);
+                    encode_picture(encoder,drawable.get(),picture,params,slot->group,content);
             }(display);
         }
         completed=finish(encoder);

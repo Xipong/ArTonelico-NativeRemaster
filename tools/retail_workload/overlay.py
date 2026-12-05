@@ -121,7 +121,7 @@ bool workload_queue_timing() {
                 if(!test_clock.active) ::at1::workload_clock::fail("display ordinal requires a verified sample plan");
                 const auto directory=std::string(g_replay_output_directory)+"/"+std::to_string(ordinal);
                 g_replay_output_capture.select_scene_texture(directory,g_picture.frame,nullptr);
-                g_replay_output_capture.encode(g_device,image_encoder.get(),drawable.texture,g_picture.frame,words,g_video_limits.maxBufferSize);
+                g_replay_output_capture.encode(g_device,image_encoder.get(),drawable.texture,g_picture.frame,params,g_video_limits.maxBufferSize);
             }
         }
         const auto pending=g_pending_present_source.exchange(0);''')

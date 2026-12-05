@@ -4,6 +4,7 @@
 // pass, then publish only if this very image was accepted by SurfacePresent.
 #include <at1/vulkan.h>
 #include "ps2/os.hpp"
+#include "ps2/presentation_blit.hpp"
 #include <algorithm>
 #include <array>
 #include <charconv>
@@ -102,14 +103,14 @@ public:
     // Called after the scene and overlay pass. The producer and present owner
     // are serialized by the same post::drain() that guards the acquired image.
     void encode(At1VkDevice device, At1VkEncoder encoder, At1VkTexture texture,
-                std::uint64_t source_frame, const std::uint32_t (&blit)[8], std::uint64_t max_buffer_size) {
+                std::uint64_t source_frame, const native_video::BlitParams &blit, std::uint64_t max_buffer_size) {
         if (!texture || !requested(source_frame) || pending()) return;
         const auto width = at1VkTextureGetWidth(texture), height = at1VkTextureGetHeight(texture);
         constexpr std::uint64_t max_bytes = 128ull << 20;
         const auto stride = (std::uint64_t{width} * 4 + 255) & ~std::uint64_t{255};
         const auto format = at1VkTextureGetFormat(texture);
         if (!width || !height || !rgba8(format) || !(at1VkTextureGetUsage(texture) & At1VkTextureUsage_CopySrc) ||
-            blit[5] > width || blit[6] > height || stride > std::min(max_bytes, max_buffer_size) / height) {
+            blit.target_width > width || blit.target_height > height || stride > std::min(max_bytes, max_buffer_size) / height) {
             if (!scene_name_) std::fprintf(stderr, "[present-capture] frame %llu: unsupported acquired drawable extent, usage, format or buffer limit\n",
                          static_cast<unsigned long long>(source_frame));
             retire(source_frame);
@@ -120,7 +121,7 @@ public:
         height_ = height;
         stride_ = static_cast<std::uint32_t>(stride);
         format_ = format;
-        std::copy_n(blit, 8, blit_.begin());
+        blit_ = blit;
         auto bd = AT1_VK_BUFFER_DESCRIPTOR_INIT;
         bd.size = size();
         bd.usage = At1VkBufferUsage_CopyDst;
@@ -153,7 +154,7 @@ public:
             }
             if (!scene_name_) std::fprintf(stderr, "[present-capture] frame %llu: %s (%ux%u drawable, %ux%u source)\n",
                          static_cast<unsigned long long>(frame_), saved ? "saved" : "readback/write failed (check directory and existing file)",
-                         width_, height_, blit_[0], blit_[1]);
+                         width_, height_, blit_.source_width, blit_.source_height);
             retire(frame_);
         } else if (!scene_name_) {
             std::fprintf(stderr, "[present-capture] frame %llu: native present rejected; nothing saved\n", static_cast<unsigned long long>(frame_));
@@ -186,8 +187,8 @@ private:
         if (!file) return false;
         bool ok = scene_name_ ? std::fprintf(file, "P6\n# native-vulkan-scene-before-window-hud\n%u %u\n255\n",width_,height_) > 0 :
             std::fprintf(file, "P6\n# native-vulkan-drawable source_frame=%llu source=%ux%u viewport=%u,%u,%u,%u blit_flags=0x%x\n%u %u\n255\n",
-                               static_cast<unsigned long long>(frame_), blit_[0], blit_[1], (width_ - blit_[5]) / 2,
-                               (height_ - blit_[6]) / 2, blit_[5], blit_[6], blit_[7], width_, height_) > 0;
+                               static_cast<unsigned long long>(frame_), blit_.source_width, blit_.source_height, (width_ - blit_.target_width) / 2,
+                               (height_ - blit_.target_height) / 2, blit_.target_width, blit_.target_height, blit_.options, width_, height_) > 0;
         const auto red = bgra8(format_) ? 2 : 0, blue = 2 - red;
         for (std::size_t y = 0; ok && y < height_; ++y) {
             const auto *source = pixels + y * stride_;
@@ -209,7 +210,7 @@ private:
     std::uint64_t last_source_ = 0;
     std::uint32_t width_ = 0, height_ = 0, stride_ = 0;
     At1VkTextureFormat format_ = At1VkTextureFormat_Undefined;
-    std::array<std::uint32_t, 8> blit_{};
+    native_video::BlitParams blit_{};
 };
 
 } // namespace ps2::renderer::gpu::present_capture

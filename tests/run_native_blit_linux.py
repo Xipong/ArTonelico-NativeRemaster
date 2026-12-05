@@ -82,7 +82,9 @@ def fixture(w,h,names):
 
 
 class VulkanBlit:
-    Params = ctypes.c_uint32 * 8
+    class Params(ctypes.Structure):
+        _fields_ = [(name, ctypes.c_uint32) for name in
+                    ('source_width', 'source_height', 'target_width', 'target_height', 'options')]
     Scissor = ctypes.c_uint32 * 4
 
     def __init__(self, out, shader):
@@ -117,7 +119,7 @@ class VulkanBlit:
 
     def __call__(self, a, w, h, scissor=None, *, options=0):
         sh, sw, _ = a.shape
-        params = self.Params(sw, sh, 0, 0, 0, w, h, options)
+        params = self.Params(sw, sh, w, h, options)
         crop = self.Scissor(*scissor) if scissor else None
         pixels = np.empty((h, w, 4), dtype=np.uint8)
         if not self.lib.blit_read(self.handle, a.ctypes.data, ctypes.byref(params), crop,
