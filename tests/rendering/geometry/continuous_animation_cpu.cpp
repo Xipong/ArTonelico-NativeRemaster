@@ -67,15 +67,26 @@ void source_order() {
     near(joints[0].scale[0],2.5,"later channel keeps graph ordering");
     auto repeat=first;repeat.joint=2;
     auto empty=first;empty.times.clear();empty.set_keys({});
-    AnimationClip mixed({first,repeat,second,last,empty,repeat},3);
+    auto stepped=repeat;stepped.interpolation=Interpolation::step;
+    auto unordered=second;unordered.ordered=false;unordered.times={7,2};
+    AnimationClip mixed({first,repeat,repeat,stepped,second,unordered,unordered,last,empty,repeat},3);
     for(double frame:{-100.25,-1e-28,-0.,0.,7.5,17.5,300.}) {
         std::array expected{initial(),initial(),initial()};
-        mixed.sample(frame,expected);
+        auto native_frame=frame;
+        for(const auto &track:mixed.tracks) {
+            native_frame=mixed.wrap(native_frame,track.times.empty() ? 0u : track.times.back());
+            track.sample(expected[track.joint],native_frame);
+        }
+        std::array bulk{initial(),initial(),initial()};
+        mixed.sample(frame,bulk);
+        if(std::memcmp(bulk.data(),expected.data(),sizeof(bulk)))
+            throw std::runtime_error("clip changed a shared authored key interval");
         std::vector<double> clocks;
         mixed.visual_clocks(frame,clocks);
+        AnimationClip::IntervalCache interval;
         for(unsigned joint=0;joint<expected.size();++joint) {
             auto actual=initial();
-            mixed.sample_joint(joint,clocks,actual);
+            mixed.sample_joint(joint,clocks,actual,interval);
             if(std::memcmp(&expected[joint],&actual,sizeof(actual)))
                 throw std::runtime_error("sparse clip lost a preceding track's cursor reduction");
         }

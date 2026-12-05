@@ -228,16 +228,24 @@ struct Track {
         }
     }
     bool has_keys() const noexcept {return bool(cubic_keys) || !keys.empty();}
-    template<class Time> void sample(LocalJoint &local,Time frame) const {
-        if (!has_keys()) return;
+    struct Phase {unsigned index;float t;};
+    bool stepped() const {return interpolation==Interpolation::step || times.size()==1;}
+    template<class Time> Phase locate(Time frame) const {
         const auto index=interval(frame);
-        const auto active=groups();
-        const bool step=interpolation==Interpolation::step || times.size()==1;
         float t=0.f;
-        if (!step) {
+        if (!stepped()) {
             Word fcr=0;
             t=value(fp::ee::div(fcr,bits(float(frame-times[index])),bits(float(times[index+1]-times[index]))));
         }
+        return {index,t};
+    }
+    template<class Time> void sample(LocalJoint &local,Time frame) const {
+        if(has_keys())sample(local,locate(frame));
+    }
+    void sample(LocalJoint &local,Phase phase) const {
+        const auto [index,t]=phase;
+        const auto active=groups();
+        const bool step=stepped();
         const auto *polynomials=cubic_keys ? cubic_keys->interval(index) : nullptr;
         constexpr std::array channels{&LocalJoint::translation,&LocalJoint::euler,&LocalJoint::scale};
         unsigned component=index*active;
@@ -285,7 +293,15 @@ struct AnimationClip {
             if(periods_.empty() || period<periods_.back() ||
                (period && periods_.size()==1 && period==periods_.back()))
                 periods_.push_back(period);
-            bindings_[i].clock=unsigned(periods_.size()-1);
+            auto &binding=bindings_[i];
+            binding.clock=unsigned(periods_.size()-1);
+            // Adjacent tracks often share authored time keys. Compare the
+            // complete grid once, including its cursor reduction and step mode.
+            if(i && binding.clock==bindings_[i-1].clock &&
+               tracks[i].ordered==tracks[i-1].ordered && tracks[i].stepped()==tracks[i-1].stepped() &&
+               times==tracks[i-1].times)
+                binding.grid=bindings_[i-1].grid;
+            else binding.grid=i;
         }
         for(auto i=tracks.size();i--;) {
             const auto &track=tracks[i];
@@ -305,24 +321,48 @@ struct AnimationClip {
             return cursor<0 ? cursor+period : cursor;
         }
     }
+    struct IntervalCache {
+        unsigned grid=~0u;
+        Track::Phase phase{};
+
+        template<class Time> void sample(const Track &track,unsigned next_grid,Time frame,LocalJoint &local) {
+            if(!track.has_keys())return;
+            if(grid!=next_grid) {
+                grid=next_grid;
+                phase=track.locate(frame);
+            }
+            track.sample(local,phase);
+        }
+    };
     template<class Time> void sample(Time frame,std::span<LocalJoint> joints) const {
-        for(const auto &track:tracks) {
-            frame=wrap(frame,track.times.empty() ? 0u : track.times.back());
-            track.sample(joints[track.joint],frame);
+        IntervalCache interval;
+        unsigned clock=~0u;
+        for(unsigned i=0;i<tracks.size();++i) {
+            const auto &track=tracks[i];
+            const auto &binding=bindings_[i];
+            if(clock!=binding.clock) {
+                clock=binding.clock;
+                frame=wrap(frame,periods_[clock]);
+            }
+            interval.sample(track,binding.grid,frame,joints[track.joint]);
         }
     }
     void visual_clocks(double frame,std::vector<double> &cursors) const {
         cursors.resize(periods_.size());
         for(std::size_t i=0;i<periods_.size();++i)cursors[i]=frame=wrap(frame,periods_[i]);
     }
-    void sample_joint(unsigned joint,std::span<const double> clocks,LocalJoint &local) const {
+    void sample_joint(unsigned joint,std::span<const double> clocks,LocalJoint &local,IntervalCache &interval) const {
         if(joint>=joint_tracks_.size())return;
         for(auto i=joint_tracks_[joint].first;i!=~0u;i=bindings_[i].next)
-            tracks[i].sample(local,clocks[bindings_[i].clock]);
+            interval.sample(tracks[i],bindings_[i].grid,clocks[bindings_[i].clock],local);
+    }
+    void sample_joint(unsigned joint,std::span<const double> clocks,LocalJoint &local) const {
+        IntervalCache interval;
+        sample_joint(joint,clocks,local,interval);
     }
     const std::array<bool,3> &keyed_channels(unsigned joint) const {return joint_tracks_[joint].keyed;}
 private:
-    struct Binding {unsigned clock{},next{};};
+    struct Binding {unsigned clock{},next{},grid{};};
     struct JointTracks {unsigned first=~0u;std::array<bool,3> keyed{};};
     std::vector<Word> periods_;
     std::vector<JointTracks> joint_tracks_;
@@ -645,6 +685,7 @@ class VisualSkeletonPose final : public scene_source::WorldAnimation {
     scene_source::VisualTime source_time_;
     unsigned rotation_order_{};
     mutable std::vector<double> visual_clocks_;
+    mutable AnimationClip::IntervalCache visual_interval_;
     struct SampledJoint {
         JointTransform pose;
         std::uint64_t revision{};
@@ -714,6 +755,7 @@ public:
             if(!exact_sample_ && clock_.clip) {
                 const auto frame=double(clock_.frame)+double(time-source_time_.time_ns)*clock_.rate/1.e9;
                 clock_.clip->visual_clocks(frame,visual_clocks_);
+                visual_interval_={};
             }
             ++revision_;
             sampled_time_=game_time_ns;
@@ -728,7 +770,7 @@ public:
 private:
     LocalJoint local_at(unsigned joint) const {
         auto local=source_[joint];
-        if(clock_.clip)clock_.clip->sample_joint(joint,visual_clocks_,local);
+        if(clock_.clip)clock_.clip->sample_joint(joint,visual_clocks_,local,visual_interval_);
         const auto &from=previous_[joint],&to=source_[joint];
         const auto fields=owner_channels_[joint];
         if(fields[0])local.translation=visual_state::mix(from.translation,to.translation,phase_);
