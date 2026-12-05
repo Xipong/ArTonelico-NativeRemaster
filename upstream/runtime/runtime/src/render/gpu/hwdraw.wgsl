@@ -835,7 +835,9 @@ fn indirect_visible(candidate: WorldIndirectCandidate) -> bool {
     let start=scissor.xy*logical/physical;
     let end=(scissor.xy+scissor.zw)*logical/physical;
     var outside=vec4<bool>(true);
-    for (var corner=0u;corner<8u;corner++) {
+    // The upper and lower faces of a flat mesh have the same corners.
+    let corners=select(8u,4u,box_lo.z==box_hi.z);
+    for (var corner=0u;corner<corners;corner++) {
         let local=vec4f(select(box_lo,box_hi,(vec3u(corner)&vec3u(1u,2u,4u))!=vec3u(0u)),1.0);
         var clip=model_product(chart,local);
         var magnitude=model_product(magnitude_chart,abs(local));
@@ -854,8 +856,10 @@ fn indirect_visible(candidate: WorldIndirectCandidate) -> bool {
         if (!all(abs(point)<vec2f(1e20)) || !all(padding<vec2f(1e20))) {return true;}
         outside=vec4<bool>(outside.x && point.x+padding.x<start.x,outside.y && point.y+padding.y<start.y,
             outside.z && point.x-padding.x>end.x,outside.w && point.y-padding.y>end.y);
+        // Each remaining corner can only clear another exclusion plane.
+        if (!any(outside)) {return true;}
     }
-    return !any(outside);
+    return false;
 }
 
 @compute @workgroup_size(64)
