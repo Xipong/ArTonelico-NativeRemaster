@@ -17,7 +17,7 @@ import re
 import subprocess
 import time
 
-PHASES = ('record', 'finish_submit', 'total', 'record_cpu', 'finish_submit_cpu', 'total_cpu')
+PHASES = ('record', 'finish_submit', 'total', 'record_cpu', 'finish_submit_cpu', 'total_cpu', 'completed')
 
 
 def distribution(values):
@@ -62,7 +62,7 @@ def main():
                                  timeout=max(180, args.samples * 3))
             log = run.stdout + run.stderr
             (output / f'{pair + 1}-{side}.log').write_text(log)
-            measured = re.findall(r'BENCH_RECORD index=(\d+) quarter=(\d+) record_us=([\d.]+) finish_submit_us=([\d.]+) record_cpu_us=([\d.]+) finish_submit_cpu_us=([\d.]+)', run.stdout)
+            measured = re.findall(r'BENCH_RECORD index=(\d+) quarter=(\d+) record_us=([\d.]+) finish_submit_us=([\d.]+) record_cpu_us=([\d.]+) finish_submit_cpu_us=([\d.]+) completed_us=([\d.]+)', run.stdout)
             accepted = re.search(r'BENCH_ACCEPT samples=(\d+) warmup=(\d+) original_oracles=2 sampled_oracles=6', run.stdout)
             if (run.returncode or 'Validation Error' in log or '[gpu] graphics API: Vulkan' not in log or
                     not accepted or int(accepted[1]) != args.samples or len(measured) != args.samples):
@@ -71,8 +71,8 @@ def main():
                             record_us=float(record), finish_submit_us=float(publish),
                             total_us=float(record) + float(publish),
                             record_cpu_us=float(record_cpu), finish_submit_cpu_us=float(publish_cpu),
-                            total_cpu_us=float(record_cpu) + float(publish_cpu))
-                       for index, quarter, record, publish, record_cpu, publish_cpu in measured]
+                            total_cpu_us=float(record_cpu) + float(publish_cpu), completed_us=float(completed))
+                       for index, quarter, record, publish, record_cpu, publish_cpu, completed in measured]
             rows.extend(samples)
             result = dict(pair=pair + 1, side=side, process_seconds=time.monotonic() - begin,
                           statistics={phase: distribution([row[phase + '_us'] for row in samples])
@@ -86,7 +86,7 @@ def main():
         writer.writeheader(); writer.writerows(rows)
     summary = dict(pairs=args.pairs, samples_per_process=args.samples, warmup_per_process=args.warmup,
                    instances=args.instances, lp_num_threads=4, percentile='linear interpolation; no samples dropped',
-                   scope='CPU record_sample and finish/submit; encoder creation, GPU waits and readbacks excluded',
+                   scope='CPU record_at and finish/submit; encoder creation, GPU waits included only in completed; readbacks excluded',
                    clocks='steady wall clock; CLOCK_THREAD_CPUTIME_ID excludes preemption, blocking and driver workers',
                    statistics={side: {phase: distribution([row[phase + '_us'] for row in rows if row['side'] == side])
                                       for phase in PHASES} for side in binaries},

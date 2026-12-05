@@ -5,6 +5,31 @@
 #include AT1_BENCH_FIXTURE
 #undef main
 #include <time.h>
+#include <cinttypes>
+
+namespace {
+unsigned created_sets{},descriptor_entries{},sealed_pages{};
+std::uint64_t sealed_bytes{};
+}
+
+extern "C" At1VkDescriptorSet __real_at1VkDeviceCreateDescriptorSet(At1VkDevice,const At1VkDescriptorSetDescriptor *);
+extern "C" At1VkDescriptorSet __wrap_at1VkDeviceCreateDescriptorSet(At1VkDevice device,const At1VkDescriptorSetDescriptor *desc) {
+    const auto set=__real_at1VkDeviceCreateDescriptorSet(device,desc);
+    if(measure_world && set) {
+        ++created_sets;
+        descriptor_entries+=desc->entryCount;
+    }
+    return set;
+}
+extern "C" At1VkBool __real_at1VkEncoderSealUpload(At1VkEncoder,At1VkBuffer,std::uint64_t);
+extern "C" At1VkBool __wrap_at1VkEncoderSealUpload(At1VkEncoder encoder,At1VkBuffer buffer,std::uint64_t bytes) {
+    const auto sealed=__real_at1VkEncoderSealUpload(encoder,buffer,bytes);
+    if(measure_world && sealed) {
+        ++sealed_pages;
+        sealed_bytes+=bytes;
+    }
+    return sealed;
+}
 
 namespace ps2::renderer::gpu::hw {
 namespace {
@@ -100,8 +125,9 @@ int recording_benchmark(int argc,char **argv) {
     measure_world=true;
     record(1,false);
     measure_world=false;capture_indirect_calls=nullptr;
-    std::printf("BENCH_COUNTS instances=%u buckets=%u passes=%u dispatches=%u draws=%u\n",
-        instances,unsigned(indirect.size()),world_passes,world_compute_dispatches,world_raster_draws);
+    std::printf("BENCH_COUNTS instances=%u buckets=%u passes=%u dispatches=%u draws=%u descriptor_sets=%u descriptor_entries=%u sealed_pages=%u sealed_bytes=%" PRIu64 "\n",
+        instances,unsigned(indirect.size()),world_passes,world_compute_dispatches,world_raster_draws,
+        created_sets,descriptor_entries,sealed_pages,sealed_bytes);
     for(unsigned i=0;i<samples;++i)record(i,true);
     verify();
     std::printf("BENCH_ACCEPT samples=%u warmup=%u original_oracles=2 sampled_oracles=6 dimensions=%ux%u\n",
