@@ -179,6 +179,19 @@ static void retained_sprite_damage_pixels() {
     need(original!=changed && changed==paint(*next,nullptr),"partial and full replay give identical RGBA including overlap");
     need(changed[8*width+8]!=original[8*width+8] && changed[9*width+19]!=original[9*width+19],
         "sprite removed and repainted through the unchanged fractional overlay");
+    // The fractional overlay has a distinct setup from the two opaque draws.
+    // Its old neutral texel is an independent reference for the untextured tint.
+    for (bool specialized : {false, true}) {
+        auto fade_scene=make_scene(8);
+        auto &fade=std::get<OwnedScene::Draw>(fade_scene->actions.back());
+        auto &setup=fade_scene->held_setups.at(fade.setup_index);
+        need(setup[51]==0,"the fade reads the previous RGB");
+        setup[0]&=~(2u|16u);
+        fade.texture.reset();
+        fade.run.look.ct24_sprite=specialized;
+        need(paint(*fade_scene,nullptr)==original,
+             "untextured CT24 tint preserves every signed source-over result");
+    }
     const std::array mask_pixels{0x00808080u,0x80808080u};
     const At1VkRgba8MipData mask_mip{mask_pixels.data(),mask_pixels.size()};
     const auto masked=[&](bool certify) {
