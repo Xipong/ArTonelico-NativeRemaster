@@ -10532,7 +10532,8 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             content.add(object.source.camera.view);content.add(object.source.camera.projection);
             content.add(object.model);content.add(object.tint);content.add(object.fog);content.add(object.particle);
             content.add(object.floor_plane_count);content.add(object.floor_planes);content.add(object.uv_transform);
-            content.add(program);
+            if(object.program)content.add(program);
+            else content.zero_bytes<sizeof(WorldModelUniform)>();
             camera.observe(object.source.camera,projection);
             // Do not open/close passes or prepare GPU draws for a room member
             // proven outside the actual sampled aperture. The camera receipt
