@@ -499,40 +499,54 @@ bool make_ink_stream(const Canvas &c,Resolve resolve,std::vector<std::uint32_t> 
     if(!c.ink || !valid(c))return false;
     const unsigned columns=(c.width+15)/16,rows=(c.height+15)/16,tiles=columns*rows;
     const auto &glyphs=c.ink->glyphs;
-    std::vector<std::vector<unsigned>> refs(tiles);
-    std::vector<unsigned> atlas;atlas.reserve(glyphs.size());
+    // Count references first so every bin can write directly into its final
+    // GPU upload range. Glyphs remain ordered within each bin.
+    struct Bounds {
+        unsigned x0{},y0{},x1{},y1{};
+    };
+    const auto bins_for=[&](const InkGlyph &g) {
+        const int x0=std::max(0,g.x+int(g.x0)*g.cell_x);
+        const int y0=std::max(0,g.y+int(g.y0)*g.cell_y);
+        const int x1=std::min(int(c.width)*1536,g.x+int(g.x1)*g.cell_x);
+        const int y1=std::min(int(c.height)*1536,g.y+int(g.y1)*g.cell_y);
+        if(x0>=x1 || y0>=y1)return Bounds{};
+        constexpr int bin=16*1536;
+        return Bounds{unsigned(x0/bin),unsigned(y0/bin),unsigned((x1-1)/bin+1),unsigned((y1-1)/bin+1)};
+    };
+    const auto for_bins=[&](Bounds b,auto visit) {
+        for(unsigned y=b.y0;y<b.y1;++y)
+            for(unsigned x=b.x0;x<b.x1;++x)visit(4+2*(y*columns+x));
+    };
+    std::vector<Bounds> bounds;
+    bounds.reserve(glyphs.size());
+    std::vector<unsigned> next(4+2*tiles);
+    for(const auto &glyph:glyphs) {
+        bounds.push_back(bins_for(glyph));
+        for_bins(bounds.back(),[&](unsigned slot){++next[slot+1];});
+    }
+    unsigned records=unsigned(next.size());
+    for(unsigned i=0;i<tiles;++i) {
+        const unsigned slot=4+2*i;
+        next[slot]=records;
+        records+=next[slot+1];
+        next[slot+1]=0;
+    }
+    next.resize(records+7*glyphs.size());
+    next[0]=columns;next[1]=records;next[2]=unsigned(c.ink->mode);next[3]=c.ink_opacity;
     std::unordered_map<const HighGlyph *,unsigned> resolved;
     for(unsigned i=0;i<glyphs.size();++i) {
         const auto &g=glyphs[i];
-        auto it=resolved.find(g.tile.get());
-        if(it==resolved.end()) {
-            unsigned offset{};
-            if(!resolve(g.tile,offset))return false;
-            it=resolved.emplace(g.tile.get(),offset).first;
-        }
-        atlas.push_back(it->second);
-        const auto first_x=std::max(0,g.x+int(g.x0)*g.cell_x);
-        const auto first_y=std::max(0,g.y+int(g.y0)*g.cell_y);
-        const auto last_x=std::min(int(c.width)*1536,g.x+int(g.x1)*g.cell_x);
-        const auto last_y=std::min(int(c.height)*1536,g.y+int(g.y1)*g.cell_y);
-        if(first_x>=last_x || first_y>=last_y)continue;
-        // A sample cell may touch the preceding bin at a fractional edge.
-        constexpr int bin=16*1536;
-        for(int y=first_y/bin;y<=(last_y-1)/bin;++y)
-            for(int x=first_x/bin;x<=(last_x-1)/bin;++x)
-                refs[unsigned(y)*columns+unsigned(x)].push_back(i);
-    }
-    std::vector<unsigned> next(4+tiles*2);
-    next[0]=columns;next[2]=unsigned(c.ink->mode);next[3]=c.ink_opacity;
-    for(unsigned i=0;i<tiles;++i) {
-        next[4+i*2]=unsigned(next.size());next[5+i*2]=unsigned(refs[i].size());
-        next.insert(next.end(),refs[i].begin(),refs[i].end());
-    }
-    next[1]=unsigned(next.size());
-    for(unsigned i=0;i<glyphs.size();++i) {
-        const auto &g=glyphs[i];
-        next.insert(next.end(),{unsigned(g.x),unsigned(g.y),unsigned(g.cell_x)|(unsigned(g.cell_y)<<16),
-            c.ink->mode==OutlineMode::area?g.rgba:c.ink_rgb|0x80000000u,atlas[i],g.x0|(g.y0<<8)|(g.x1<<16)|(g.y1<<24),0u});
+        auto [entry,inserted]=resolved.try_emplace(g.tile.get());
+        if(inserted && !resolve(g.tile,entry->second))return false;
+        for_bins(bounds[i],[&](unsigned slot){
+            const unsigned index=next[slot]+next[slot+1];
+            next[index]=i;
+            ++next[slot+1];
+        });
+        const std::array record{unsigned(g.x),unsigned(g.y),unsigned(g.cell_x)|(unsigned(g.cell_y)<<16),
+            c.ink->mode==OutlineMode::area?g.rgba:c.ink_rgb|0x80000000u,entry->second,
+            g.x0|(g.y0<<8)|(g.x1<<16)|(g.y1<<24),0u};
+        std::copy(record.begin(),record.end(),next.begin()+records+7*i);
     }
     out=std::move(next);return true;
 }
