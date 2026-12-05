@@ -1606,7 +1606,12 @@ void opaque_screen_depth() {
     const auto target=::at1::vulkan_scene::VisualTarget::retain({1,width,height},1,planes->color,planes->depth,0xffffu);
     const unsigned texel=0x803060a0u;
     const At1VkRgba8MipData mip{&texel,1};
-    const auto render=[&](unsigned alpha,bool native,bool readable) {
+    auto seed=std::make_shared<OwnedScene::Seed>();
+    auto background=make_gen(width,height,width,height);
+    seed->color=background->color;at1VkTextureAddRef(seed->color);
+    seed->known_depth=SeedDepthValue{183,true};
+    auto clear_encoder=at1VkBeginEncoding(g_device);clear(clear_encoder,*background);submit(clear_encoder);
+    const auto render=[&](unsigned alpha,bool native,bool readable,bool seeded=false) {
         auto image=make_sampled_texture(g_device,At1VkTextureFormat_RGBA8Unorm,1,1,1);
         need(at1VkUploadRgba8MipChain(g_device,image->texture,1,&mip),"upload stock Screen texture");
         if (native)image->alpha=pc_material::AlphaRange::constant(128);
@@ -1614,10 +1619,11 @@ void opaque_screen_depth() {
         scene.device=g_device;scene.continuity=1;scene.projection=1.f;
         scene.width=scene.logical_w=width;scene.height=scene.logical_h=height;
         scene.clear={36,48,64,149};
+        if (seeded)scene.seed=seed;
         // Adjacent and overlapping strips, two nonzero source depths, and
         // an untouched margin expose errors in all three framebuffer planes.
         for (unsigned i=0;i<3;++i) {
-            const auto z=i==1 ? 0xf001u : 0x79abu;
+            const auto z=seeded ? 0u : i==1 ? 0xf001u : 0x79abu;
             OwnedScene::RasterSetup setup{};
             setup[0]=0xaa1au;setup[3]=PSMCT24;setup[6]=PSMZ16S;setup[7]=0x44100;
             setup[23]=0xffffu;setup[48]=z;
@@ -1660,6 +1666,10 @@ void opaque_screen_depth() {
                  direct.depth[25]==0xf001u*depth_unit,"masked alpha and covered depth samples");
         }
     }
+    const auto seeded_control=render(47,false,false,true),seeded=render(47,true,true,true);
+    need(seeded.color==seeded_control.color && seeded.depth==seeded_control.depth &&
+         seeded.exact==seeded_control.exact && seeded.exact[25]==0 && seeded.exact[width-1]==183,
+         "zero-depth sprites overwrite covered seed depth while retaining its margin");
 }
 
 void qmap_raster_depth() {

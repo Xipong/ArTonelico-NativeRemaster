@@ -1948,7 +1948,7 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
         std::vector<std::uint32_t> topology;
         std::vector<Vtx> source_vertices;
         std::vector<std::array<std::uint32_t,kHwSetup>> source_setups;
-        std::size_t world_actions{};
+        std::size_t world_actions{},zero_depth_sprite_end{};
         scene_snapshot_batch::Rect screen_writes{};
         std::optional<std::array<std::uint8_t,3>> opening_rgb;
         struct SpriteSpan { std::size_t first,end;scene_snapshot_batch::Rect area; };
@@ -10862,11 +10862,20 @@ bool OwnedScene::prepare_source(At1VkEncoder encoder) const noexcept try {
         candidate->view=upload_scene_range(device,encoder,std::as_bytes(std::span(view)),At1VkBufferUsage_Uniform);
         if(!candidate->vertices || !candidate->setups || !candidate->view)return false;
         candidate->fields=plan_held_fields(actions,candidate->bounds,field);
-        candidate->local_sprites=candidate->bounded_writers && candidate->fields.empty() &&
-            std::ranges::all_of(actions,[](const Action &action) {
-                const auto *draw=std::get_if<Draw>(&action);
-                return draw && draw->run.look.ct24_sprite && !draw->self_source && draw->texture;
-            });
+        const auto first_other=std::ranges::find_if_not(actions,[&](const Action &action) {
+            const auto *draw=std::get_if<Draw>(&action);
+            if (!draw || draw->self_source || !draw->texture) return false;
+            const auto &run=draw->run;
+            if (run.look.ct24_sprite) return true;
+            // These writers leave both cleared depth planes at exactly +0,
+            // including seams and clipped samples. A seed or a continued
+            // physical recording still needs their authored depth writes.
+            if (!run.look.ct24_depth_sprite || setup_for(*draw)[48]!=0) return false;
+            return std::ranges::all_of(std::span(held_vertices).subspan(run.first_vertex,run.vertices),
+                [](const Vtx &v){return std::bit_cast<std::uint32_t>(v.z)==0;});
+        });
+        candidate->zero_depth_sprite_end=std::size_t(first_other-actions.begin());
+        candidate->local_sprites=candidate->bounded_writers && candidate->fields.empty() && first_other==actions.end();
         // A mixed scene can have a complete HUD sprite stack after World.
         // Opaque and cutout sprites in the span use the same input-attachment
         // program as its fractional readers and preserve their ordering.
@@ -11552,6 +11561,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
     auto &replay_depth=*target.depth_owner;
     auto sprite_spans=std::span(geometry->local_sprite_spans);
     if (!color_readable)sprite_spans={};
+    const auto zero_sprite_end=!initial && !applied ? geometry->zero_depth_sprite_end : 0;
     const bool starts_local=!sprite_spans.empty() && !sprite_spans.front().first;
     const Box patch=use_prefix && !seed ? geometry->prefix_patch : Box{};
     if (!applied) {
@@ -11872,6 +11882,11 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         const auto &draw=std::get<Draw>(action);
         const auto &run=draw.run;
         auto look=run.look;
+        const bool omit_depth=i<zero_sprite_end && look.ct24_depth_sprite;
+        if (omit_depth) {
+            look.zwrite=look.ct24_depth_sprite=false;
+            look.ct24_sprite=true;
+        }
         look.hardware_z=flat_attachment_compare(run,replay_depth.exact_float_view,replay_depth.raw_upper_bound());
         if (look.hardware_z && run.snapshot_afail==2) {
             look.fused_afail=true;
@@ -11960,16 +11975,16 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         };
         const auto at=run.first_vertex;
         ++n;
-        after_draw_depth(run.look,setup_for(draw).data());
+        after_draw_depth(look,setup_for(draw).data());
         if (split_draws(look)) {
             record_split_shapes(run,look,at,paint);
         } else {
             auto count=run.vertices;
             if (!damage.area() && !snapshots && !draw.self_source && !look.hardware_z && (!local || look.ct24_sprite)) for (;i+1<actions.size();++i,++n,++joined) {
                 const auto *next=std::get_if<Draw>(&actions[i+1]);
-                if (!next || !sampled[n].area() || next->destination!=draw.destination ||
+                if (!next || (omit_depth && i+1>=zero_sprite_end) || !sampled[n].area() || next->destination!=draw.destination ||
                     (sprites ? i+1>=sprites->end : local && (next->run.vertices!=6 || setup_for(*next)[51])) || next->self_source || next->texture!=draw.texture ||
-                    !(next->run.look==look) || next->run.first_vertex!=at+count ||
+                    !(next->run.look==(omit_depth ? run.look : look)) || next->run.first_vertex!=at+count ||
                     std::memcmp(run.scissor,next->run.scissor,sizeof run.scissor)) break;
                 after_draw_depth(look,setup_for(*next).data());
                 raw_depth_write(next->run,sampled[n]);

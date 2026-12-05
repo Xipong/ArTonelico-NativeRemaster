@@ -105,7 +105,7 @@ static void retained_sprite_damage_pixels() {
     need(at1VkUploadRgba8MipChain(g_device,ink->texture,1,&mip),"upload immutable sprite texel");
     ink->alpha=pc_material::AlphaRange::constant(128);
     const auto make_scene=[&](int x,std::shared_ptr<DecodedTexture> cutout={},
-                              std::shared_ptr<DecodedTexture> front={}) {
+                              std::shared_ptr<DecodedTexture> front={},bool zero_depth=false) {
         auto scene=std::make_shared<OwnedScene>();
         scene->device=g_device;scene->continuity=1;scene->projection=1.f;
         scene->width=scene->logical_w=width;scene->height=scene->logical_h=height;
@@ -114,12 +114,15 @@ static void retained_sprite_damage_pixels() {
                               std::shared_ptr<DecodedTexture> texture={}) {
             OwnedScene::Draw draw{};
             draw.texture=texture ? texture : masked ? cutout : ink;draw.destination=true;
-            draw.run.look.native_compose=draw.run.look.ct24_sprite=draw.run.look.blend=true;
+            draw.run.look.native_compose=draw.run.look.blend=true;
+            draw.run.look.ct24_sprite=!zero_depth;
+            draw.run.look.zwrite=zero_depth;
             draw.run.look.mask=7;draw.run.shapes=1;draw.run.vertices=6;
             draw.run.scissor[2]=width;draw.run.scissor[3]=height;
             OwnedScene::RasterSetup setup{};
             setup[0]=2u|8u|16u|32u|512u|2048u|8192u;setup[3]=PSMCT24;
             setup[7]=0x44100;setup[41]=4;
+            if(zero_depth){setup[0]&=~32u;setup[23]=0xffffu;}
             if(masked){setup[15]=1;setup[42]=1u<<16;}
             const auto vertex=[&](float xx,float yy){
                 const float u=masked ? 32.f*(xx-x)/w : 8.f;
@@ -244,6 +247,11 @@ static void retained_sprite_damage_pixels() {
     need(sprite_clear_area==std::array<unsigned,4>{7,7,17,10},"clear only old and new sprite footprints");
     need(next->changed_bounds(*target)==sprite_clear_area,"published damage describes this target's completed paint");
     need(original!=changed && changed==paint(*next,nullptr),"partial and full replay give identical RGBA including overlap");
+    auto zfirst=make_scene(8,{},{},true),znext=make_scene(15,{},{},true);
+    need(paint(*zfirst,nullptr)==original && paint(*znext,zfirst.get())==changed &&
+         sprite_clear_area==std::array<unsigned,4>{7,7,17,10},
+         "zero-depth Screen stack updates only the moved footprint and preserves RGBA");
+
     need(changed[8*width+8]!=original[8*width+8] && changed[9*width+19]!=original[9*width+19],
         "sprite removed and repainted through the unchanged fractional overlay");
     // Change only the opacity certificate, keeping all GPU texels identical.
