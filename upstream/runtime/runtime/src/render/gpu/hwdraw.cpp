@@ -1944,7 +1944,7 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
             next_depth=allocate(copy_depth && !depth,At1VkTextureFormat_Depth32Float);
             if(!(color || next_color) || (copy_exact && !(exact || next_exact)) ||
                (copy_depth && !(depth || next_depth)))
-                throw std::runtime_error("Cannot allocate native feedback resource planes");
+                return false;
             if(next_color) color=next_color.release();
             if(next_exact) exact=next_exact.release();
             if(next_depth) depth=next_depth.release();
@@ -10443,14 +10443,15 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
                 capture->planes=std::make_shared<Seed>();
                 auto &planes=*capture->planes;
                 const At1VkExtent3D extent{width,height,1};
-                planes.prepare(device,extent,{{},false});
-                copy(output.color(),planes.color);
-                copy(replay_depth.integer,planes.exact);
-                copy(actual.depth,planes.depth,At1VkTextureAspect_DepthOnly);
-                planes.exact_float_view=replay_depth.exact_float_view;
-                planes.z16_range=replay_depth.z16_range;planes.z24_range=replay_depth.z24_range;
-                planes.integer_pending=replay_depth.integer_pending();
-                planes.integer_derivable=replay_depth.integer_derivable_;
+                if(planes.prepare(device,extent,{{},false})) {
+                    copy(output.color(),planes.color);
+                    copy(replay_depth.integer,planes.exact);
+                    copy(actual.depth,planes.depth,At1VkTextureAspect_DepthOnly);
+                    planes.exact_float_view=replay_depth.exact_float_view;
+                    planes.z16_range=replay_depth.z16_range;planes.z24_range=replay_depth.z24_range;
+                    planes.integer_pending=replay_depth.integer_pending();
+                    planes.integer_derivable=replay_depth.integer_derivable_;
+                } else capture->planes.reset();
             }
         }
         const auto &action=actions[i];
