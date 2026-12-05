@@ -9596,8 +9596,9 @@ void mark_world_depth(SceneDepth &depth,const WorldInstance &node,const WorldDra
 bool record_prepared_world(At1VkEncoder encoder,SceneRenderPass &world_pass,
         SceneBindings &transient_bindings,const WorldInstance &node,WorldPreparedNative &prepared,Gen &target,
         At1VkTexture color,At1VkTexture depth_view,
-        const scene_source::Camera &sample_camera) {
+        const scene_source::Camera &sample_camera,bool room_visible) {
     auto paint=prepared.paint;
+    if (room_visible && prepared.vertices<=6) paint.cull=false;
     if(!apply_qmap_support(paint,*node.material,prepared.material,node.source,node.state,sample_camera)) {
         world_pass.audit_object(node,*target.depth_owner,prepared.material,nullptr,0,0,"empty_bounds");
         return true;
@@ -9720,7 +9721,7 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         const SceneWorldDraw &sample,const scene_source::Camera &sample_camera,Gen &target,At1VkTexture color,
         At1VkTexture depth_view,bool exact_attachment_compare,const WorldModelUniform &sampled_program,
         VisualWorldUploads &uploads,At1VkTexture depth_snapshot=nullptr,
-        std::optional<scene_snapshot_batch::Rect> *content_bounds=nullptr) {
+        std::optional<scene_snapshot_batch::Rect> *content_bounds=nullptr,bool room_visible=false) {
     if (!depth_snapshot) depth_snapshot=target.depth_owner->snapshot;
     if (draw_trace::current) [[unlikely]] {
         ++draw_trace::current->source_objects;
@@ -9745,7 +9746,7 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
        world_uses_pc_material(node.prepared_native->material,*target.depth_owner,node.material->setup[23])) {
         ++uploads.prepared_worlds;
         const auto recorded=record_prepared_world(encoder,world_pass,transient_bindings,node,*node.prepared_native,target,
-            color,depth_view,sample_camera);
+            color,depth_view,sample_camera,room_visible);
 #ifdef _WIN32
         if(recorded)observe_player(node.prepared_native->paint.writes&scene_snapshot_batch::color);
 #endif
@@ -9953,6 +9954,10 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
             if(!node.prepared_native)node.prepared_native=std::make_shared<WorldPreparedNative>();
             node.prepared_native->prepare(paint,pc,key,draw_count,instances);
         }
+        // The room hierarchy already tested this member at the sampled
+        // camera. Its one or two surviving triangles can use the hardware
+        // scissor without constructing a second GPU visibility roster.
+        if (room_visible && draw_count<=6) paint.cull=false;
         if(!apply_qmap_support(paint,*node.material,pc,sample,state,sample_camera)) {
             world_pass.audit_object(node,depth,pc,nullptr,0,0,"empty_bounds");
             return true;
@@ -10985,22 +10990,24 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
     std::unordered_map<const scene_source::RoomVisibility *,std::vector<RoomSample>> room_samples;
     const scene_source::RoomVisibility *last_room{};
     const RoomSample *last_sample{};
-    const auto room_outside=[&](const SceneWorldDraw &source,const scene_source::WorldDraw &object,const scene_source::Camera &c) {
+    enum class RoomMember { untested, visible, outside };
+    const auto room_member=[&](const SceneWorldDraw &source,const scene_source::WorldDraw &object,const scene_source::Camera &c) {
         constexpr scene_source::Matrix identity{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};
         if(!source.room_visibility || source.width!=logical_w || source.height!=logical_h ||
            object.space!=scene_source::WorldSpace::billboard || object.model!=identity ||
            object.program || object.animation || object.floor_plane_count ||
            object.panorama_edge!=scene_source::PanoramaEdge::none ||
            object.source.anchor!=source.object.source.anchor ||
-           object.geometry!=source.object.geometry)return false;
+           object.geometry!=source.object.geometry)return RoomMember::untested;
         const auto matches=[&](const RoomSample &entry) {
             return entry.camera==c && entry.billboard==object.source.billboard && entry.origin==source.xy_offset;
         };
-        const auto outside=[&](const RoomSample &entry) {
-            return source.room_member<entry.visible.size() && !entry.visible[source.room_member];
+        const auto membership=[&](const RoomSample &entry) {
+            if (source.room_member>=entry.visible.size()) return RoomMember::untested;
+            return entry.visible[source.room_member] ? RoomMember::visible : RoomMember::outside;
         };
         if(last_room==source.room_visibility.get() && last_sample && matches(*last_sample))
-            return outside(*last_sample);
+            return membership(*last_sample);
         auto &samples=room_samples[source.room_visibility.get()];
         auto sample=std::find_if(samples.begin(),samples.end(),matches);
         if(sample==samples.end()) {
@@ -11011,7 +11018,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             sample=std::prev(samples.end());
         }
         last_room=source.room_visibility.get();last_sample=&*sample;
-        return outside(*sample);
+        return membership(*sample);
     };
     WorldPose pose;
     const WorldModelUniform empty_program{};
@@ -11062,6 +11069,9 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         target.logical_w=logical_w;target.logical_h=logical_h;target.x_scale=projection;target.widescreen=projection<1.f;
     }
     auto &world_cache=physical ? physical_prefix : visual_model_prefix;
+    const auto room_outside=[&](const SceneWorldDraw &source,const scene_source::WorldDraw &object,const scene_source::Camera &camera) {
+        return room_member(source,object,camera)==RoomMember::outside;
+    };
     const auto world_prefix=!cache_prefix && !applied && !trace && !draw_frame && waves.empty() &&
         (at1VkTextureGetUsage(output.color()) & At1VkTextureUsage_CopySrc) &&
         (at1VkTextureGetUsage(output.depth()) & At1VkTextureUsage_CopySrc) ?
@@ -11433,13 +11443,15 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             // Do not open/close passes or prepare GPU draws for a room member
             // proven outside the actual sampled aperture. The camera receipt
             // and content observation above still include the authored world.
-            if(room_outside(node.source,object,*pose.view))continue;
+            const auto membership=room_member(node.source,object,*pose.view);
+            if(membership==RoomMember::outside)continue;
             finish_pass(); cached_depth={};
             const auto *setup=node.material->setup.data();
             const bool attachment_compare=replay_depth.world_attachment_compare(setup[23]);
             if (!acquire_scratch()) return false;
             if (!record_world_instance(encoder,world_pass,*geometry->bindings,node,sample,*pose.view,target,
-                    output.color(),actual.depth,attachment_compare,program,uploads,depth_snapshot,&content_bounds)) return false;
+                    output.color(),actual.depth,attachment_compare,program,uploads,depth_snapshot,&content_bounds,
+                    membership==RoomMember::visible)) return false;
             continue;
         }
         const auto &draw=std::get<Draw>(action);
