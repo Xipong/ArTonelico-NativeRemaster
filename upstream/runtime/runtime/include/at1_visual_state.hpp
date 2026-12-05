@@ -5,6 +5,7 @@
 #include <atomic>
 #include <cmath>
 #include <memory>
+#include <iterator>
 #include <optional>
 #include <stdexcept>
 #include <span>
