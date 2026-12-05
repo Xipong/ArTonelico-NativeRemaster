@@ -2257,11 +2257,11 @@ fn field_blend(dst: vec3i, packed: u32) -> vec3i {
 // Each invocation owns one CT24 pixel for the complete ordered fold.
 // Only the depth outcome crosses into the attachment pass.
 @group(0) @binding(9) var field_live_color: texture_storage_2d<rgba8unorm,read_write>;
-@group(0) @binding(10) var field_live_depth: texture_2d<u32>;
+@group(0) @binding(10) var field_live_depth: texture_storage_2d<r32uint,read_write>;
 @group(0) @binding(10) var field_native_depth: texture_depth_2d;
 @group(0) @binding(11) var<storage,read_write> field_results: array<u32>;
 
-fn fold_field(at: vec2u,result_index: u32,initial_z: u32) {
+fn fold_field(at: vec2u,initial_z: u32) -> u32 {
     var rgb=vec3i(0);
     var dst_alpha=0.0;
     var z=initial_z&0xffffu;
@@ -2293,15 +2293,17 @@ fn fold_field(at: vec2u,result_index: u32,initial_z: u32) {
     if (color_written) {
         textureStore(field_live_color,vec2i(at),vec4f(vec3f(rgb)/255.0,dst_alpha));
     }
-    field_results[result_index]=select(0u,z|0x10000u,depth_written);
+    return select(0u,z|0x10000u,depth_written);
 }
 
-@compute @workgroup_size(8,8)
-fn cs_field_resolve(@builtin(global_invocation_id) id: vec3u) {
-    let bounds=field_meta[1];
-    if (any(id.xy>=bounds.zw)) { return; }
-    let at=bounds.xy+id.xy;
-    fold_field(at,id.y*bounds.z+id.x,textureLoad(field_live_depth,vec2i(at),0).r);
+@fragment
+fn fs_field_fold(@builtin(position) pos: vec4f) -> @builtin(frag_depth) f32 {
+    let at=vec2u(pos.xy);
+    let packed=fold_field(at,textureLoad(field_live_depth,vec2i(at)).r);
+    if (packed==0u) { discard; }
+    let z=packed&0xffffu;
+    textureStore(field_live_depth,vec2i(at),vec4u(z,0u,0u,0u));
+    return sample_depth(z);
 }
 
 @compute @workgroup_size(8,8)
@@ -2311,7 +2313,7 @@ fn cs_field_resolve_d32(@builtin(global_invocation_id) id: vec3u) {
     let at=bounds.xy+id.xy;
     let value=textureLoad(field_native_depth,vec2i(at),0);
     let z=u32(clamp(round(value*16777216.0),0.0,16777215.0));
-    fold_field(at,id.y*bounds.z+id.x,z);
+    field_results[id.y*bounds.z+id.x]=fold_field(at,z);
 }
 
 @vertex

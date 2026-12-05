@@ -499,7 +499,14 @@ impl RenderTargets<'_> {
                     scissor: vk::Rect2D, pad_colorless: bool) {
         let fragment = vk::PipelineStageFlags2::FRAGMENT_SHADER;
         if let Some(buffer) = &self.field_samples {
-            encoder.use_buffer(buffer, buffer_access(fragment, vk::AccessFlags2::SHADER_STORAGE_WRITE));
+            // The gather writes primitive samples. The subsequent field draw
+            // owns color and exact Z as storage images and only reads samples.
+            let access = if self.ordered_images[1].is_some() {
+                vk::AccessFlags2::SHADER_STORAGE_READ
+            } else {
+                vk::AccessFlags2::SHADER_STORAGE_WRITE
+            };
+            encoder.use_buffer(buffer, buffer_access(fragment, access));
         }
         for image in self.ordered_images.iter().flatten() {
             encoder.use_texture(image, image.range(), image_access(fragment,

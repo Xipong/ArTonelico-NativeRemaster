@@ -711,10 +711,10 @@ struct Gpu {
     bool field_dynamic_meta{};
     std::uint32_t field_storage_alignment{};
     std::uint32_t raster_view_alignment{};
-    At1VkDescriptorSetLayout field_read_layout{};
-    At1VkPipelineLayout field_write_pl{};
-    At1VkComputePipeline field_resolve{},field_resolve_d32{};
-    At1VkRenderPipeline field_write{};
+    At1VkDescriptorSetLayout field_read_layout{},field_fold_layout{};
+    At1VkPipelineLayout field_write_pl{},field_fold_pl{};
+    At1VkComputePipeline field_resolve_d32{};
+    At1VkRenderPipeline field_write{},field_fold{};
     At1VkBuffer field_results{};
     At1VkDescriptorSet field_write_group{};
     std::unordered_map<std::uint64_t,At1VkRenderPipeline> pipelines;
@@ -883,7 +883,7 @@ void compile_raster_programs() {
         std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count());
 }
 
-enum class FieldPipeline { none, gather, commit_depth };
+enum class FieldPipeline { none, gather, fold, commit_depth };
 At1VkRenderPipeline build_pipeline(const Look &l, bool depth_only, bool alpha_only,
                                   PipelineUse use,
                                   FieldPipeline field = FieldPipeline::none,WorldPath path=WorldPath::none,bool local_color=false) {
@@ -983,10 +983,11 @@ At1VkRenderPipeline build_pipeline(const Look &l, bool depth_only, bool alpha_on
         target.blend=nullptr;
         target.writeMask=gather ? At1VkColorWriteMask_None : At1VkColorWriteMask_Red;
         fs.targets=&target;
-        fs.targetCount=1;
-        fs.entryPoint=sv(gather ? "fs_field_capture" : "fs_field_write_depth");
+        const bool fold=field==FieldPipeline::fold;
+        fs.targetCount=fold ? 0u : 1u;
+        fs.entryPoint=sv(gather ? "fs_field_capture" : fold ? "fs_field_fold" : "fs_field_write_depth");
         fs.constantCount=0; fs.constants=nullptr;
-        d.layout=gather ? g_gpu.field_pl : g_gpu.field_write_pl;
+        d.layout=gather ? g_gpu.field_pl : fold ? g_gpu.field_fold_pl : g_gpu.field_write_pl;
         d.vertex.entryPoint=sv(gather ? "vs_field" : "vs_field_write");
         if (!gather) { d.vertex.bufferCount=0; d.vertex.buffers=nullptr; }
         ds.depthWriteEnabled=gather ? AT1_VK_FALSE : AT1_VK_TRUE;
@@ -1271,18 +1272,22 @@ bool prepare_field_resolve() {
         return first ? at1VkDeviceCreatePipelineLayout(c.device,&d) : nullptr;
     };
     const auto compute=layout(g.field_read_layout);
+    color.visibility=depth.visibility=At1VkShaderStage_Fragment;
+    depth.type=At1VkDescriptor_StorageImage;
+    g.field_fold_layout=make_layout(c,{color,depth});
+    g.field_fold_pl=layout(g.field_fold_layout);
+    if (g.field_fold_pl)
+        g.field_fold=build_pipeline({},false,false,PipelineUse::Draw,FieldPipeline::fold);
     g.field_write_pl=layout(write);
     if (compute) {
         auto cp=AT1_VK_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
-        cp.layout=compute; cp.compute.module=g.render_module; cp.compute.entryPoint=sv("cs_field_resolve");
-        g.field_resolve=at1VkDeviceCreateComputePipeline(c.device,&cp);
-        cp.compute.entryPoint=sv("cs_field_resolve_d32");
+        cp.layout=compute; cp.compute.module=g.render_module; cp.compute.entryPoint=sv("cs_field_resolve_d32");
         g.field_resolve_d32=at1VkDeviceCreateComputePipeline(c.device,&cp);
         at1VkPipelineLayoutRelease(compute);
     }
     if (g.field_write_pl)
         g.field_write=build_pipeline({},false,false,PipelineUse::Draw,FieldPipeline::commit_depth);
-    if (write && g.field_resolve && g.field_resolve_d32 && g.field_write) {
+    if (write && g.field_fold && g.field_resolve_d32 && g.field_write) {
         g.field_results=make_buffer(c,field_result_bytes,At1VkBufferUsage_Storage);
         if (g.field_results) {
             auto e=AT1_VK_DESCRIPTOR_SET_ENTRY_INIT;
@@ -1299,7 +1304,9 @@ bool prepare_field_resolve() {
     if (g.field_write) memlog::del_rpipe(std::exchange(g.field_write,nullptr));
     if (g.field_write_pl) at1VkPipelineLayoutRelease(std::exchange(g.field_write_pl,nullptr));
     if (g.field_resolve_d32) at1VkComputePipelineRelease(std::exchange(g.field_resolve_d32,nullptr));
-    if (g.field_resolve) at1VkComputePipelineRelease(std::exchange(g.field_resolve,nullptr));
+    if (g.field_fold) memlog::del_rpipe(std::exchange(g.field_fold,nullptr));
+    if (g.field_fold_pl) at1VkPipelineLayoutRelease(std::exchange(g.field_fold_pl,nullptr));
+    if (g.field_fold_layout) at1VkDescriptorSetLayoutRelease(std::exchange(g.field_fold_layout,nullptr));
     if (g.field_read_layout) at1VkDescriptorSetLayoutRelease(std::exchange(g.field_read_layout,nullptr));
     return false;
 }
@@ -1310,7 +1317,9 @@ At1VkDescriptorSet create_field_inputs(At1VkTexture color,At1VkTexture depth) {
     e[1].binding=10;e[1].textureView=depth;
     e[2].binding=11;e[2].buffer=g_gpu.field_results;e[2].size=field_result_bytes;
     auto desc=AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;
-    desc.layout=g_gpu.field_read_layout;desc.entryCount=std::size(e);desc.entries=e;
+    const bool integer=at1VkTextureGetFormat(depth)==At1VkTextureFormat_R32Uint;
+    desc.layout=integer ? g_gpu.field_fold_layout : g_gpu.field_read_layout;
+    desc.entryCount=integer ? 2u : 3u;desc.entries=e;
     return memlog::new_group(g_gpu.ctx->device,&desc);
 }
 
@@ -7733,9 +7742,28 @@ void record_field_resolve(At1VkEncoder enc,At1VkRenderPassDescriptor rd,At1VkDes
                           At1VkTexture color,At1VkTexture depth,scene_snapshot_batch::Rect box) {
     const unsigned offsets=g_gpu.field_dynamic_meta ? 1u : 0u;
     const auto *offset=offsets ? &metadata_offset : nullptr;
+    if (at1VkTextureGetFormat(depth)==At1VkTextureFormat_R32Uint) {
+        // One full-screen triangle owns each sample once. The final fragment
+        // folds its ordered list straight into all three scene planes.
+        rd.label=sv("native ordered field fold");
+        rd.colorAttachmentCount=0;
+        rd.orderedColor=color;
+        rd.orderedDepth=depth;
+        rd.fieldSamples=g_gpu.field_samples;
+        const auto pass=memlog::begin_render(enc,&rd);
+        NativePassCommands commands(pass);
+        commands.binding(0,inputs);
+        commands.binding(1,metadata,offset);
+        commands.scissor(box.x,box.y,box.w,box.h);
+        commands.pipeline(g_gpu.field_fold);
+        commands.draw(3,0);
+        at1VkRenderPassEnd(pass);
+        return;
+    }
+    // D32 supplies the input and is also the final depth attachment. Consume
+    // it before opening the write pass so untouched fractional Z survives.
     At1VkComputeDispatch dispatch{};
-    dispatch.pipeline=at1VkTextureGetFormat(depth)==At1VkTextureFormat_Depth32Float ?
-        g_gpu.field_resolve_d32 : g_gpu.field_resolve;
+    dispatch.pipeline=g_gpu.field_resolve_d32;
     dispatch.sets[0]={inputs,0,nullptr};
     dispatch.sets[1]={metadata,offsets,offset};
     dispatch.workgroups[0]=(box.w+7)/8;
@@ -13113,21 +13141,22 @@ void scene_shutdown(bool descriptor_caches_alive) noexcept {
     for (auto &cache:g_gpu.world_pipelines) pipelines(cache);
     release(g_gpu.field_gather,memlog::del_rpipe);
     release(g_gpu.field_write,memlog::del_rpipe);
+    release(g_gpu.field_fold,memlog::del_rpipe);
     release(g_gpu.map_ordered_pipeline,memlog::del_rpipe);
     for (auto *pipeline:{&g_gpu.world_indirect_compute,&g_gpu.world_uv_pipeline,
-                        &g_gpu.scene_canvas,&g_gpu.canvas_capture,&g_gpu.canvas_replay,&g_gpu.field_resolve,&g_gpu.field_resolve_d32})
+                        &g_gpu.scene_canvas,&g_gpu.canvas_capture,&g_gpu.canvas_replay,&g_gpu.field_resolve_d32})
         release(*pipeline,at1VkComputePipelineRelease);
     for (auto *group:{&g_gpu.world_indirect_output_group,&g_gpu.field_write_group})
         release(*group,memlog::del_group);
     for (auto *buffer:{&g_gpu.world_indirect_commands,&g_gpu.field_samples,&g_gpu.field_results})
         release(*buffer,memlog::del_buffer);
     for (auto *layout:{&g_gpu.render_pl,&g_gpu.fork_alpha_pl,&g_gpu.world_pl,&g_gpu.world_indirect_pl,
-                      &g_gpu.world_indirect_compute_pl,&g_gpu.world_uv_pl,&g_gpu.field_pl,&g_gpu.field_write_pl})
+                      &g_gpu.world_indirect_compute_pl,&g_gpu.world_uv_pl,&g_gpu.field_pl,&g_gpu.field_write_pl,&g_gpu.field_fold_pl})
         release(*layout,at1VkPipelineLayoutRelease);
     for (auto *layout:{&g_gpu.render_layout,&g_gpu.fork_alpha_layout,&g_gpu.world_layout,&g_gpu.world_camera_layout,
                       &g_gpu.map_ordered_target_layout,&g_gpu.world_indirect_input,&g_gpu.world_indirect_output,
                       &g_gpu.world_uv_inputs,&g_gpu.world_uv_outputs,&g_gpu.scene_canvas_layout,
-                      &g_gpu.canvas_capture_layout,&g_gpu.canvas_replay_layout,&g_gpu.field_layout,&g_gpu.field_read_layout})
+                      &g_gpu.canvas_capture_layout,&g_gpu.canvas_replay_layout,&g_gpu.field_layout,&g_gpu.field_read_layout,&g_gpu.field_fold_layout})
         release(*layout,at1VkDescriptorSetLayoutRelease);
     release(g_gpu.local_color_pl,at1VkPipelineLayoutRelease);
     release(g_gpu.local_color_layout,at1VkDescriptorSetLayoutRelease);
