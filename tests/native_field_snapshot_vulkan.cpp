@@ -367,16 +367,23 @@ void run_field(const char *output,std::string_view route,bool sparse,bool varied
             };
             need(observed(red,cold)==on_red && observed(red,hot)==on_red && hot<cold,
                  "keep the original terrain warm across geometry changes");
+            std::array<unsigned,3*w*h> last_position;
             for(unsigned x=1;x<=6;++x) {
                 place(x);
                 before=transfer_images;
                 const auto moved=observed(red,cold);
                 need(moved!=on_red && observed(red,hot)==moved && hot<cold && transfer_images-before==3,
                      "expired terrain must leave room for a new patch on its first visit");
+                last_position=moved;
                 place(0);
                 need(mixed->geometry==stationary && observed(red,hot)==on_red && hot<cold,
                      "returning to live terrain must retain its three original planes");
             }
+            place(6);
+            before=transfer_images;
+            need(observed(red,hot)==last_position && hot<cold && transfer_images==before,
+                 "republishing identical retired terrain must restore its three exact planes");
+            place(0);
             before=transfer_images;
             for(unsigned x=1;x<=6;++x) {
                 place(x);

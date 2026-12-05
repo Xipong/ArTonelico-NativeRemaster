@@ -1911,6 +1911,37 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
             }
             return true;
         }
+        // A bounded CPU description lets the replay recognize returning terrain
+        // after its GPU geometry has retired. Every variable-length range has
+        // its length in the stream. Compare the complete bytes on a cold hit.
+        using PrefixBytes=std::vector<std::byte>;
+        mutable std::shared_ptr<const PrefixBytes> saved_prefix;
+        std::shared_ptr<const PrefixBytes> describe_prefix() const {
+            if (saved_prefix || !prefix_words) return saved_prefix;
+            constexpr std::size_t limit=256*1024;
+            auto bytes=std::make_shared<PrefixBytes>();
+            const auto append=[&](const auto &range) {
+                const auto data=std::as_bytes(std::span(range));
+                const std::uint64_t size=data.size();
+                if (sizeof(size)>limit-bytes->size() || size>limit-bytes->size()-sizeof(size)) return false;
+                const auto length=std::as_bytes(std::span(&size,1));
+                bytes->insert(bytes->end(),length.begin(),length.end());
+                bytes->insert(bytes->end(),data.begin(),data.end());
+                return true;
+            };
+            if (!append(std::array{field_prefix,prefix_waves}) || !append(std::array{prefix_patch}) ||
+                !append(std::span(topology).first(prefix_words)) || !append(std::span(bounds).first(prefix_draws)) ||
+                !append(std::span(source_setups).first(prefix_setups)) ||
+                !append(std::span(source_vertices).first(prefix_vertices))) return {};
+            for (const auto &wave:std::span(fields).first(prefix_waves)) {
+                if (!append(wave.shapes) || !append(std::array{wave.batches.size()})) return {};
+                for (const auto &batch:wave.batches)
+                    if (!append(std::array{batch.action,batch.first,batch.count}) ||
+                        !append(std::array{batch.bounds})) return {};
+            }
+            saved_prefix=bytes;
+            return bytes;
+        }
         std::shared_ptr<SceneBindings> bindings;
         mutable std::map<std::array<std::uintptr_t,2>,
             std::shared_ptr<std::remove_pointer_t<At1VkDescriptorSet>>> field_inputs;
@@ -2052,17 +2083,25 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
         };
         const OwnedScene *recorder{};
         Operand prefix,initial;
+        std::shared_ptr<const Geometry::PrefixBytes> description;
         std::array<std::uint8_t,4> clear;
         std::vector<Operand> textures;
         std::unique_ptr<Seed> planes;
         std::uint64_t pixels{},seed_revision{};
         bool speculative{};
-        bool matches(const OwnedScene &scene) const {
-            if(clear!=scene.clear || !prefix.matches(scene.geometry->prefix_identity) || !initial.matches(scene.seed) ||
+        bool matches(const OwnedScene &scene) {
+            if(clear!=scene.clear || !initial.matches(scene.seed) ||
                 (scene.seed && seed_revision!=scene.seed->revision))return false;
+            const bool same_owner=prefix.matches(scene.geometry->prefix_identity);
+            if(!same_owner) {
+                if(!prefix.owner.expired() || !description) return false;
+                const auto returning=scene.geometry->describe_prefix();
+                if(!returning || *returning!=*description) return false;
+            }
             std::size_t texture=0;
             for(const auto &action:std::span(scene.actions).first(scene.geometry->field_prefix))
                 if(const auto *draw=std::get_if<Draw>(&action); draw && !textures[texture++].matches(draw->texture))return false;
+            if(!same_owner)prefix=scene.geometry->prefix_identity;
             return true;
         }
     };
@@ -2555,13 +2594,13 @@ struct SceneWork {
             const OwnedScene *restored_by{};
             bool first_capture_available{true};
             Entry *find(const OwnedScene &scene) {
-                // A dead geometry owner can never match another publication.
-                // Release our image references; recorded copies retain theirs.
+                // Expired image and seed operands cannot recur. A geometry
+                // can be republished with exactly the retained CPU operands.
                 const auto expired=[](const Entry::Operand &operand) {
                     return operand.address && operand.owner.expired();
                 };
                 for(auto &entry:entries)
-                    if(entry && (expired(entry->prefix) || expired(entry->initial) ||
+                    if(entry && ((expired(entry->prefix) && !entry->description) || expired(entry->initial) ||
                        std::ranges::any_of(entry->textures,expired)))entry.reset();
                 const auto at=std::find_if(entries.begin(),entries.end(),[&](const auto &entry) {
                     return entry && entry->matches(scene);
@@ -2573,13 +2612,20 @@ struct SceneWork {
             auto spare_slot() {
                 const auto empty=std::find(entries.begin(),entries.end(),nullptr);
                 if(empty!=entries.end())return empty;
+                const auto retired=std::find_if(entries.rbegin(),entries.rend(),[](const auto &entry){return entry->prefix.owner.expired();});
+                if(retired!=entries.rend())return std::prev(retired.base());
                 const auto observed=std::find_if(entries.rbegin(),entries.rend(),[](const auto &entry){return !entry->planes;});
                 return observed==entries.rend() ? entries.end() : std::prev(observed.base());
             }
             bool can_capture_first(std::uint64_t pixels,std::uint64_t limit) {
                 if(!first_capture_available || !pixels || pixels>limit/entries.size() || spare_slot()==entries.end())return false;
-                // A speculative patch may use only unclaimed storage.
+                // A first visit may reclaim retired descriptions' planes;
+                // never evict a live terrain to speculate about its replacement.
                 for(const auto &entry:entries)if(entry)limit-=entry->pixels;
+                for(auto &entry:entries|std::views::reverse) {
+                    if(pixels<=limit)break;
+                    if(entry && entry->prefix.owner.expired()) {limit+=entry->pixels;entry.reset();}
+                }
                 return pixels<=limit;
             }
             void reserve(std::uint64_t pixels,std::uint64_t limit) {
@@ -11109,6 +11155,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
                 const At1VkOrigin3D origin{area.x,area.y,0};
                 if(cached_prefix)prefixes.reserve(area.area(),frame_pixels);
                 if(planes.prepare(device,extent,{{},false})) {
+                    capture->description=geometry->describe_prefix();
                     capture->speculative=!cached_prefix;
                     capture->pixels=area.area();
                     copy_seed_plane(encoder,output.color(),planes.color,extent,At1VkTextureAspect_All,origin);
