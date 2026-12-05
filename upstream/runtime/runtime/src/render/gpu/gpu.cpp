@@ -750,6 +750,7 @@ static constexpr const char *g_shader_backend = "vulkan";
 namespace post {
 struct Job {
     At1VkEncoder enc = nullptr;
+    std::shared_ptr<std::atomic_bool> scene_prefix;
     std::uint64_t trace_frame = 0, trace_commands = 0;
     std::uint64_t frontier_frame = 0, frontier_serial = 0;
     const char *trace_route = "source-post";
@@ -1243,6 +1244,10 @@ void run(Job &j) {
     require_live_device();
     const auto frontier_queue = j.frontier_frame ? tail_trace::Clock::now() : tail_trace::Clock::time_point{};
     g_live_submissions.submit(cmd, j.trace_route, j.trace_frame, j.trace_commands);
+    if (j.scene_prefix) {
+        j.scene_prefix->store(true,std::memory_order_release);
+        j.scene_prefix.reset();
+    }
     const auto frontier_end = j.frontier_frame ? tail_trace::Clock::now() : tail_trace::Clock::time_point{};
 
     at1VkCommandBufferRelease(cmd);
@@ -1742,8 +1747,9 @@ void submit() {
     ++g_submits;
     if(wt::g_on)++wt::g_submits;
     if(ps2::hitch::on())++g_hitch_now.submits;
-    if (card_work) hw::scene_submitted();
     auto &j=post::slot();
+    j.scene_prefix=hw::take_scene_prefix_receipt();
+    if (card_work) hw::scene_submitted();
     j.enc=enc;
     j.trace_route="source-scene-post";
     j.trace_frame=trace_frame;

@@ -3080,7 +3080,10 @@ LOp &push_op(LOp::Kind kind, Gen *g) {
     return o;
 }
 
+void reset_physical_prefix() noexcept;
+
 void reset_motion_proof() noexcept {
+    reset_physical_prefix();
     LV.applied_raster={};
     LV.sealed_motion.reset();
     // Keep leased slots across cuts; a new epoch cannot allocate over the budget.
@@ -10493,6 +10496,19 @@ OwnedScene::WorldSample OwnedScene::signature(const WorldInstance &node,const sc
         o.resource,o.lifetime,o.instance,bool(o.program),bool(c.sample)};
 }
 
+bool same_raster_draw(const OwnedScene::Draw &left,const OwnedScene::Draw &right) {
+    const auto &a=left.run, &b=right.run;
+    const auto &l=a.look, &r=b.look;
+    return left.setup_index==right.setup_index && left.texture==right.texture &&
+        left.self_source==right.self_source && left.destination==right.destination &&
+        a.first_vertex==b.first_vertex && a.vertices==b.vertices && a.shapes==b.shapes &&
+        a.snapshot_afail==b.snapshot_afail && a.flat_z_compare_mask==b.flat_z_compare_mask &&
+        a.flat_zero_depth==b.flat_zero_depth && a.counts==b.counts && equal_raster_bytes(a.scissor,b.scissor) &&
+        l==r && equal_raster_bytes(l.constant,r.constant) && l.fused_afail==r.fused_afail &&
+        l.hardware_z==r.hardware_z && l.live_exact_depth==r.live_exact_depth &&
+        l.reads_fork_alpha==r.reads_fork_alpha;
+}
+
 #include "physical_world_operand.inc"
 
 std::optional<::at1::vulkan_scene::VisualReuse> OwnedScene::reuse_recording(
@@ -10536,17 +10552,7 @@ std::optional<::at1::vulkan_scene::VisualReuse> OwnedScene::reuse_recording(
                 !equal_raster_bytes(now->bounds,before->bounds))))return {};
         } else if(const auto *draw=std::get_if<Draw>(&action)) {
             if(this==old)continue;
-            const auto &other=std::get<Draw>(prior);
-            const auto &a=draw->run, &b=other.run;
-            const auto &l=a.look, &r=b.look;
-            if(draw->setup_index!=other.setup_index || draw->texture!=other.texture ||
-               draw->self_source!=other.self_source || draw->destination!=other.destination ||
-               a.first_vertex!=b.first_vertex || a.vertices!=b.vertices || a.shapes!=b.shapes ||
-               a.snapshot_afail!=b.snapshot_afail || a.flat_z_compare_mask!=b.flat_z_compare_mask ||
-               a.flat_zero_depth!=b.flat_zero_depth || a.counts!=b.counts || !equal_raster_bytes(a.scissor,b.scissor) ||
-               !(l==r) || !equal_raster_bytes(l.constant,r.constant) || l.fused_afail!=r.fused_afail ||
-               l.hardware_z!=r.hardware_z || l.live_exact_depth!=r.live_exact_depth ||
-               l.reads_fork_alpha!=r.reads_fork_alpha)return {};
+            if (!same_raster_draw(*draw,std::get<Draw>(prior)))return {};
         } else if(const auto *copy=std::get_if<Copy>(&action)) {
             if(*copy!=std::get<Copy>(prior))return {};
         } else if(const auto *authored=std::get_if<Authored>(&action)) {
@@ -10588,6 +10594,8 @@ void OwnedScene::recording_submitted(const ::at1::vulkan_scene::VisualTarget &ta
     if(recorded_color==target.color() && recorded_generation==target.generation())
         LV.replay_scratch.prefixes.submit(*this);
 }
+
+#include "physical_world_prefix.inc"
 
 // All these draws read immutable texels and at most the destination at their
 // own pixel. Replaying the full ordered stack inside the union of changed
@@ -10737,6 +10745,16 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
     if(use_prefix) {
         first=geometry->field_prefix;
         initial=cached_prefix->planes.get();
+    }
+    const auto world_prefix=physical && !applied && !trace && !draw_frame && waves.empty() &&
+        (at1VkTextureGetUsage(output.color()) & At1VkTextureUsage_CopySrc) &&
+        (at1VkTextureGetUsage(output.depth()) & At1VkTextureUsage_CopySrc) ?
+        physical_prefix.select(*this,*physical,game_time_ns) : PhysicalPrefixCache::Selection{};
+    if (world_prefix.restore) {
+        // Screen receipts are structural. World still samples its ordinary
+        // visibility, camera and content below, skipping only the raster work.
+        first=world_prefix.key->screen.size();
+        initial=world_prefix.restore.get();
     }
     auto &target=physical ? *physical : *scratch;
     if (!physical) {
@@ -10975,7 +10993,14 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         return count!=0;
     };
     std::unique_ptr<FieldPrefix> capture;
+    const auto capture_world_prefix=[&]() {
+        finish_pass();
+        if (!world_pass.close())return false;
+        physical_prefix.capture(world_prefix.key,device,encoder,output,replay_depth);
+        return true;
+    };
     for (std::size_t i=first;i<actions.size();++i) {
+        if (world_prefix.capture && i==world_prefix.key->end() && !capture_world_prefix())return false;
         if(cache_prefix && !use_prefix && i==geometry->field_prefix) {
             // No time-varying owner or source-copy operand precedes this
             // frontier. Copy the actual planes, including off-grid D32 and
@@ -11090,6 +11115,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
                 content.add(world_visual_key(node,object,computed_program ? &program : nullptr));
             }
             camera.observe(object.source.camera,projection);
+            if (world_prefix.restore && i<world_prefix.key->end())continue;
             // Do not open/close passes or prepare GPU draws for a room member
             // proven outside the actual sampled aperture. The camera receipt
             // and content observation above still include the authored world.
@@ -11214,6 +11240,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         raw_depth_write(run,draw_bounds);
         if (i+1==bounded_pass_end) finish_pass();
     }
+    if (world_prefix.capture && actions.size()==world_prefix.key->end() && !capture_world_prefix())return false;
     finish_pass();
     if (!world_pass.finish() || !uploads.finish()) return false;
     if (draw_frame) draw_frame->sealed=true;
@@ -12654,7 +12681,12 @@ void scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
     return;
 }
 
+std::shared_ptr<std::atomic_bool> take_scene_prefix_receipt() {
+    return std::exchange(live::physical_prefix.receipt,{});
+}
+
 void scene_submitted() {
+    live::physical_prefix.receipt.reset();
     using namespace live;
     LV.applied_raster={};
     // Vulkan command lists retain their own pins. Retire cache entries before native owners.
@@ -12774,6 +12806,7 @@ void scene_shutdown(bool descriptor_caches_alive) noexcept {
     LV.sealed_motion.reset();
     LV.world_states.clear(); LV.world_resources.clear(); LV.world_images.clear();
     LV.world_sample_pose_pages={}; LV.world_indirect_input_pages={};
+    reset_physical_prefix();
     LV.feedback_resources={}; LV.canvas_storage={}; LV.replay_scratch={};
     LV.retired.clear(); LV.recycled={}; LV.material_sources.clear();
     LV.shadows.clear();

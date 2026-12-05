@@ -1,4 +1,5 @@
 #pragma once
+#include <atomic>
 #include <bitset>
 // Native PC scene resources and ordered submission into the GPU command stream.
 #include <at1/vulkan.h>
@@ -334,6 +335,7 @@ struct SceneCanvasData {
     At1VkBuffer params{},data{},cache{};
 };
 void scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &scene_data={});
+std::shared_ptr<std::atomic_bool> take_scene_prefix_receipt();
 void scene_submitted();
 
 extern bool g_memlog;
