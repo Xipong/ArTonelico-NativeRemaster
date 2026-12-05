@@ -1,5 +1,6 @@
 // Native scene fixtures: source-owned color/depth and immutable image values.
 #include "render/gpu/gpu.cpp"
+#include "render/gpu/world_mesh_packing.hpp"
 #include "render/gpu/bounded_readback.hpp"
 #include "at1/effect_author.hpp"
 #include <iostream>
@@ -19,6 +20,16 @@ namespace {
 constexpr unsigned width=64,height=48,pw=157,ph=117,pitch=768,bg=0x302010;
 constexpr std::uint64_t fixture_color=0xf1c001u,fixture_depth=0xf1d001u;
 void need(bool ok,const char *why) {if(!ok)throw std::runtime_error(why);}
+[[maybe_unused]] void prepare_meshes(std::vector<scene_source::WorldMeshResource> sources) {
+    static hw::WorldMeshPacking packing;
+    const auto batch=packing.submit(std::move(sources));
+    std::shared_ptr<hw::WorldMeshUpload> upload;
+    for(std::size_t i=0;i<batch->sources.size();++i) {
+        const auto &packed=batch->wait(i);
+        while(!hw::scene_world_upload(batch->sources[i],packed,upload)) {}
+        batch->uploaded(i);
+    }
+}
 bool read_replay_buffer(At1VkBuffer source,std::uint64_t bytes,void *out) {
     if(!source || !out || !bytes || bytes>at1VkBufferGetSize(source))return false;
     auto descriptor=AT1_VK_BUFFER_DESCRIPTOR_INIT;

@@ -27,6 +27,7 @@ class WorkStream {
     alignas(64) std::size_t write_{}; // author only
     std::uint64_t next_serial_{1};
     alignas(64) std::size_t read_{}; // render owner only
+    std::size_t offset_{}; // next member of the current ordered ticket
 
     void release(Slot &slot) noexcept {
         slot.work.reset();
@@ -83,6 +84,17 @@ public:
     [[nodiscard]] Delivery consume(Ticket ticket, Stamp current, Visit &&visit,
                                    StampScope scope=StampScope::target)
         noexcept(std::is_nothrow_invocable_v<Visit, const Item &>) {
+        return resume(ticket, current, [&](const Item &item, std::size_t &) {
+            std::invoke(std::forward<Visit>(visit), item);
+            return Delivery::delivered;
+        }, scope);
+    }
+
+    // A partially consumed head retains both its credit and its payload.
+    // Recheck the stamp on each visit, including after a resize or reset.
+    template<class Visit>
+    [[nodiscard]] Delivery resume(Ticket ticket, Stamp current, Visit &&visit,
+                                  StampScope scope=StampScope::target) {
         if (!ticket.serial || ticket.slot != read_) return Delivery::unknown_ticket;
         auto &slot = slots_[read_];
         if (slot.state.load(std::memory_order_acquire) == free || slot.serial != ticket.serial)
@@ -90,15 +102,19 @@ public:
         struct Retire {
             WorkStream &stream;
             Slot &slot;
+            bool complete=true;
             ~Retire() {
+                if (!complete) return;
+                stream.offset_ = 0;
                 stream.read_ = (stream.read_ + 1) % Capacity;
                 stream.release(slot);
             }
         } retire{*this, slot};
         if (!current || slot.work->stamp.scene != current.scene ||
             (scope==StampScope::target && slot.work->stamp.layout != current.layout)) return Delivery::stale;
-        std::invoke(std::forward<Visit>(visit), std::as_const(*slot.work));
-        return Delivery::delivered;
+        const auto result = std::invoke(std::forward<Visit>(visit), std::as_const(*slot.work), offset_);
+        retire.complete = result != Delivery::partial && result != Delivery::waiting;
+        return result;
     }
 
     // Only after both owners stop. Live reset/layout changes still
@@ -106,6 +122,7 @@ public:
     void reset_quiescent() noexcept {
         for (auto &slot : slots_) release(slot);
         read_ = write_;
+        offset_ = 0;
     }
 };
 

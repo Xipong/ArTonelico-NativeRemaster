@@ -134,7 +134,7 @@ void run_paired_depth(const char *output,bool paired,bool saturated,bool mesh_on
             local->vertices.front().normal_residual=.5f;
             prepared.push_back({100000+i,world.lifetime,std::move(local)});
         }
-        hw::scene_world_prepare_batch(prepared);
+        prepare_meshes(std::move(prepared));
     }
     seed.ctx[0].test=0x30000;
     // The effect covers this color-only triangle before the first checkpoint.

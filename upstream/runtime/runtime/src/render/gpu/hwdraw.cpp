@@ -5849,85 +5849,70 @@ bool scene_world_uv_resolve(std::span<const std::shared_ptr<scene_source::WorldU
     std::fprintf(stderr,"[native UV] save failed: %s\n",error.what());return false;
 }
 
-void scene_world_prepare(const scene_source::WorldMeshResource &source) {
+// Oversized leases are private until the entire shader payload and topology
+// stream are visible. A visual sample may submit retained work between writes.
+struct WorldMeshUpload {
+    live::SceneBuffer storage,indices;
+    std::size_t words{},index{};
+    unsigned index_capacity{};
+};
+
+bool scene_world_upload(const scene_source::WorldMeshResource &source,const WorldMeshPack &packed,
+                        std::shared_ptr<WorldMeshUpload> &progress) {
     using namespace live;
-    if(!scene_source::valid(source))
-        throw std::runtime_error("Invalid resident world resource preparation");
-    LV.world_resources.get({source.lifetime,source.resource,source.geometry->variant},source.geometry,
-        [&] { return resident_mesh(source.geometry); });
-}
-
-void scene_world_prepare_batch(std::span<const scene_source::WorldMeshResource> sources) {
-    using namespace live;
-    std::uint64_t total_vertices=0;
-    for (const auto &source:sources) {
-        if (!scene_source::valid(source))
-            throw std::runtime_error("Invalid resident world resource preparation");
-        total_vertices+=source.geometry->count;
-    }
-    if(total_vertices<WorldMeshPacking::minimum_vertices || total_vertices>WorldMeshPacking::maximum_vertices) {
-        for(const auto &source:sources)scene_world_prepare(source);
-        return;
-    }
-
-    constexpr auto existing=std::numeric_limits<std::size_t>::max();
-    std::vector<std::size_t> indices,owners;
-    std::vector<WorldMeshPack> packed;
-    std::unordered_map<const scene_source::WorldGeometry *,std::size_t> seen;
-    std::size_t word_count=0,vertices_to_pack=0;
-    indices.reserve(sources.size());
-    owners.reserve(sources.size());
-    packed.reserve(sources.size());
-    seen.reserve(sources.size());
-    for(std::size_t i=0;i<sources.size();++i) {
-        const auto &source=sources[i];
-        if (LV.world_resources.contains_geometry(*source.geometry)) {
-            indices.push_back(existing);
-            continue;
-        }
-        const auto [it,inserted]=seen.try_emplace(source.geometry.get(),packed.size());
-        if (inserted) {
-            packed.emplace_back(*source.geometry);
-            owners.push_back(i);
-            word_count+=packed.back().size();
-            vertices_to_pack+=source.geometry->count;
-        }
-        indices.push_back(it->second);
-    }
-
-    if(vertices_to_pack<WorldMeshPacking::minimum_vertices || word_count>WorldGeometryPages::word_limit(LV.ctx.device)) {
-        for(const auto &source:sources)scene_world_prepare(source);
-        return;
-    }
-
-    // Keep a large model's independent new meshes in one contiguous page.
-    // The small-mesh page remains available for other ordered resources.
-    WorldGeometryPages page;
-    page.make_room(LV.ctx.device,word_count,word_count);
-    const auto reservation=page.reserve(word_count);
-    {
-        const tail_trace::Scope pack("world-mesh-pack-batch",tail_trace::source_frame+1,
-            packed.size(),word_count*sizeof(std::uint32_t));
-        static WorldMeshPacking packing;
-        packing.prepare(packed,reservation.words);
-    }
-    page.flush();
-    std::vector<std::shared_ptr<const WorldMesh>> prepared;
-    prepared.reserve(packed.size());
-    auto word=reservation.first_word;
-    for(std::size_t i=0;i<packed.size();++i) {
-        prepared.push_back(retain_world_mesh(sources[owners[i]].geometry,packed[i],reservation.storage,word));
-        word+=static_cast<std::uint32_t>(packed[i].size());
-    }
-    for(std::size_t i=0;i<sources.size();++i) {
-        const auto &source=sources[i];
-        const auto slot=indices[i];
-        LV.world_resources.get({source.lifetime,source.resource,source.geometry->variant},source.geometry,[&] {
-            // An earlier entry may have replaced the last key for an alias.
-            if(slot==existing)return resident_mesh(source.geometry);
-            return prepared[slot];
+    constexpr std::size_t chunk=16384; // 64 KiB of staging data per owner step
+    const auto key=SceneWork::WorldResourceKey{source.lifetime,source.resource,source.geometry->variant};
+    const auto pattern=world_index_pattern(source.geometry->topology);
+    auto &stream=world_index_streams[static_cast<unsigned>(pattern)];
+    if(!progress && (LV.world_resources.contains_geometry(*source.geometry) ||
+        (packed.size()<=chunk && (packed.vertex_count()<=chunk || packed.vertex_count()<=stream.capacity)))) {
+        LV.world_resources.get(key,source.geometry,[&] {
+            world_geometry_pages.make_room(LV.ctx.device,packed.size());
+            const auto reservation=world_geometry_pages.reserve(packed.size());
+            std::ranges::copy(packed.words(),reservation.words.begin());
+            return retain_world_mesh(source.geometry,packed,reservation.storage,reservation.first_word);
         });
+        return true;
     }
+    const auto allocate=[](std::size_t words,At1VkBufferUsage usage,const char *label) {
+        auto desc=AT1_VK_BUFFER_DESCRIPTOR_INIT;
+        desc.label=sv(label);desc.size=words*sizeof(std::uint32_t);
+        desc.usage=usage;desc.memory=At1VkMemory_Upload;
+        SceneBuffer buffer(memlog::new_buffer(LV.ctx.device,&desc),memlog::del_buffer);
+        if(!buffer || !at1VkBufferHostPointer(buffer.get()))
+            throw std::runtime_error("Cannot allocate world upload");
+        return buffer;
+    };
+    if(!progress) {
+        progress=std::make_shared<WorldMeshUpload>();
+        progress->storage=allocate(packed.size(),At1VkBufferUsage_Storage,"world mesh");
+    }
+    auto &upload=*progress;
+    if(upload.words<packed.size()) {
+        const auto count=std::min(chunk,packed.size()-upload.words);
+        auto *mapped=static_cast<std::uint32_t *>(at1VkBufferHostPointer(upload.storage.get()));
+        std::copy_n(packed.words().data()+upload.words,count,mapped+upload.words);
+        upload.words+=count;
+        if(upload.words<packed.size())return false;
+        if(!at1VkBufferFlush(upload.storage.get(),0,packed.words().size_bytes()))
+            throw std::runtime_error("Cannot publish world mesh");
+    }
+    if(packed.vertex_count()>stream.capacity) {
+        if(!upload.indices) {
+            upload.index_capacity=std::bit_ceil(packed.vertex_count());
+            upload.indices=allocate(upload.index_capacity,At1VkBufferUsage_Vertex,"world topology indices");
+        }
+        auto *mapped=static_cast<std::uint32_t *>(at1VkBufferHostPointer(upload.indices.get()));
+        const auto end=std::min(upload.index+chunk,std::size_t(upload.index_capacity));
+        for(;upload.index<end;++upload.index)mapped[upload.index]=world_source_index(pattern,upload.index);
+        if(end<upload.index_capacity)return false;
+        if(!at1VkBufferFlush(upload.indices.get(),0,end*sizeof(std::uint32_t)))
+            throw std::runtime_error("Cannot publish world indices");
+        stream={std::move(upload.indices),upload.index_capacity};
+    }
+    LV.world_resources.get(key,source.geometry,[&] {return retain_world_mesh(source.geometry,packed,upload.storage,0);});
+    progress.reset();
+    return true;
 }
 
 void scene_world_retire_range(std::uint32_t begin,std::uint32_t bytes,scene_source::VisualTime retired) {

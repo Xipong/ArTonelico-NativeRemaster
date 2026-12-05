@@ -64,8 +64,9 @@ void draw_world_geometry(const MaterialState &,scene_source::WorldDraw,const sce
                          std::optional<std::uint64_t> frame=std::nullopt,const scene_source::WorldActorPose *actor=nullptr,
                          const scene_source::WorldRoomView *room=nullptr,std::uint64_t texture_surface=0);
 void retire_world_geometry(std::uint32_t begin,std::uint32_t bytes,scene_source::VisualTime retired={});
-void prepare_world_geometry(const scene_source::WorldMeshResource &);
-void prepare_world_geometry_batch(std::span<const scene_source::WorldMeshResource>);
+namespace hw { class WorldMeshPack; struct WorldMeshUpload; }
+bool upload_world_mesh(const scene_source::WorldMeshResource &,const hw::WorldMeshPack &,
+                       std::shared_ptr<hw::WorldMeshUpload> &);
 void prepare_world_uv(const std::shared_ptr<scene_source::WorldUvValue> &);
 bool resolve_world_uv(std::span<const std::shared_ptr<scene_source::WorldUvValue>>,
                       std::span<std::array<std::uint32_t,2>>);

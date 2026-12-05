@@ -728,7 +728,7 @@ void pooled_geometry_pixels() {
     for (unsigned i=0;i<transient_revisions;++i) {
         auto mesh=std::make_shared<scene_source::WorldGeometry>(*first.source.geometry);
         mesh->revision=++revision;mesh->vertices[0].local[0]+=float(i+1);
-        hw::scene_world_prepare({first.source.resource,first.source.lifetime,std::move(mesh)});
+        prepare_meshes({{first.source.resource,first.source.lifetime,std::move(mesh)}});
     }
     auto mesh=std::make_shared<scene_source::WorldGeometry>(*first.source.geometry);
     mesh->revision=++revision;

@@ -3165,12 +3165,9 @@ void retire_world_geometry(std::uint32_t begin,std::uint32_t bytes,scene_source:
     hw::scene_world_retire_range(begin,bytes,retired);
 }
 
-void prepare_world_geometry(const scene_source::WorldMeshResource &source) {
-    hw::scene_world_prepare(source);
-}
-
-void prepare_world_geometry_batch(std::span<const scene_source::WorldMeshResource> sources) {
-    hw::scene_world_prepare_batch(sources);
+bool upload_world_mesh(const scene_source::WorldMeshResource &source,const hw::WorldMeshPack &packed,
+                       std::shared_ptr<hw::WorldMeshUpload> &progress) {
+    return hw::scene_world_upload(source,packed,progress);
 }
 
 void prepare_world_uv(const std::shared_ptr<scene_source::WorldUvValue> &value) {

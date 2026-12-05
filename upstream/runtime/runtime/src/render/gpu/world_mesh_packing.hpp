@@ -11,7 +11,12 @@
 #include <cstdint>
 #include <limits>
 #include <span>
-#include <system_error>
+#include <condition_variable>
+#include <deque>
+#include <exception>
+#include <memory>
+#include <mutex>
+#include <optional>
 #include <thread>
 
 namespace ps2::renderer::gpu::hw {
@@ -195,85 +200,111 @@ public:
     }
 };
 
-// A single parked helper joins the render owner for a large cold batch.
-// It sees the immutable source and its own word ranges in one renderer-owned
-// arena. The render owner waits once before uploading anything to the GPU.
-class WorldMeshPacking {
-    enum : std::uint32_t { idle,queued,packing,stop };
-    static constexpr std::size_t grain=16;
-    std::span<WorldMeshPack> pending_{};
-    std::atomic<std::size_t> cursor_{};
-    std::atomic<std::uint32_t> state_{idle};
-    bool tried_{};
-    std::thread worker_;
-
-    static void pack(std::span<WorldMeshPack> jobs) noexcept {
-        for(auto &job:jobs)job.pack();
-    }
-
-    void pack_claimed_ranges() noexcept {
-        const auto jobs=pending_;
-        for(auto first=cursor_.fetch_add(grain,std::memory_order_relaxed);first<jobs.size();
-            first=cursor_.fetch_add(grain,std::memory_order_relaxed))
-            pack(jobs.subspan(first,std::min(grain,jobs.size()-first)));
-    }
-
-    bool start() {
-        if(!tried_) {
-            tried_=true;
-            if(std::thread::hardware_concurrency()>=4) try {
-                worker_=std::thread([this] {
-                    for(;;) {
-                        state_.wait(idle,std::memory_order_acquire);
-                        std::uint32_t expected=queued;
-                        if(!state_.compare_exchange_strong(expected,packing,std::memory_order_acquire)) {
-                            if(expected==stop)return;
-                            continue;
-                        }
-                        pack_claimed_ranges();
-                        state_.store(idle,std::memory_order_release);
-                        state_.notify_one();
-                    }
-                });
-            } catch(const std::system_error &) {
-                // Thread admission may fail under system resource pressure.
-            }
+// The worker owns only immutable source geometry and CPU staging memory.
+// GPU allocation and ordered material bindings stay on the render owner.
+class WorldMeshPreparation {
+    friend class WorldMeshPacking;
+    struct Packed {
+        WorldMeshPack mesh;
+        std::unique_ptr<std::uint32_t[]> words;
+        explicit Packed(const scene_source::WorldGeometry &source)
+            :mesh(source),words(std::make_unique_for_overwrite<std::uint32_t[]>(mesh.size())) {
+            mesh.assign({words.get(),mesh.size()});
+            mesh.pack();
         }
-        return worker_.joinable();
+    };
+    std::vector<std::optional<Packed>> packed_;
+    std::atomic<std::size_t> ready_{};
+    std::atomic<bool> consumer_waiting_{};
+    std::exception_ptr error_;
+
+    void publish(std::size_t ready,void (*wake)()) noexcept {
+        ready_.store(ready,std::memory_order_seq_cst);
+        ready_.notify_one();
+        if (consumer_waiting_.exchange(false,std::memory_order_seq_cst) && wake) wake();
     }
 
 public:
-    static constexpr unsigned minimum_vertices=10240,maximum_vertices=16384;
+    const std::vector<scene_source::WorldMeshResource> sources;
+    explicit WorldMeshPreparation(std::vector<scene_source::WorldMeshResource> resources)
+        :packed_(resources.size()),sources(std::move(resources)) {}
 
-    ~WorldMeshPacking() {
-        if(worker_.joinable()) {
-            state_.store(stop,std::memory_order_release);
-            state_.notify_one();
-            worker_.join();
+    // The ring head remains live while its worker owns the next mesh. Pair the
+    // waiter arm and the prefix publication so the host cannot miss its wake.
+    const WorldMeshPack *poll(std::size_t index) {
+        auto ready=ready_.load(std::memory_order_acquire);
+        if (ready<=index) {
+            consumer_waiting_.store(true,std::memory_order_seq_cst);
+            ready=ready_.load(std::memory_order_seq_cst);
+            if (ready<=index) return nullptr;
+        }
+        if (ready==SIZE_MAX) std::rethrow_exception(error_);
+        return &packed_[index]->mesh;
+    }
+    // The deterministic, single-threaded host has no deadline to service.
+    const WorldMeshPack &wait(std::size_t index) {
+        auto ready=ready_.load(std::memory_order_acquire);
+        while (ready<=index) {
+            ready_.wait(ready,std::memory_order_acquire);
+            ready=ready_.load(std::memory_order_acquire);
+        }
+        if (ready==SIZE_MAX) std::rethrow_exception(error_);
+        return packed_[index]->mesh;
+    }
+    void uploaded(std::size_t index) { packed_[index].reset(); }
+};
+
+class WorldMeshPacking {
+    using Job=std::shared_ptr<WorldMeshPreparation>;
+    std::mutex mutex_;
+    std::condition_variable changed_;
+    std::deque<Job> jobs_;
+    bool stopping_{};
+    void (*wake_)();
+    std::thread worker_;
+
+    void run() {
+        for (;;) {
+            Job job;
+            {
+                std::unique_lock lock(mutex_);
+                changed_.wait(lock,[this] {return stopping_ || !jobs_.empty();});
+                if (stopping_) return;
+                job=std::move(jobs_.front());
+                jobs_.pop_front();
+            }
+            try {
+                for (std::size_t i=0;i<job->sources.size();++i) {
+                    job->packed_[i].emplace(*job->sources[i].geometry);
+                    job->publish(i+1,wake_);
+                }
+            } catch (...) {
+                job->error_=std::current_exception();
+                job->publish(SIZE_MAX,wake_);
+            }
         }
     }
 
-    void prepare(std::span<WorldMeshPack> jobs,std::span<std::uint32_t> words) {
-        std::uint64_t total=0;
-        for(auto &job:jobs) {
-            job.assign(words.first(job.size()));
-            words=words.subspan(job.size());
-            total+=job.geometry.count;
+public:
+    explicit WorldMeshPacking(void (*wake)()=nullptr)
+        :wake_(wake),worker_([this] {run();}) {}
+    ~WorldMeshPacking() {
+        {
+            std::lock_guard lock(mutex_);
+            stopping_=true;
         }
-        if(total<minimum_vertices || jobs.size()<2*grain || !start()) {
-            pack(jobs);
-            return;
+        changed_.notify_one();
+        worker_.join();
+    }
+
+    Job submit(std::vector<scene_source::WorldMeshResource> sources) {
+        auto job=std::make_shared<WorldMeshPreparation>(std::move(sources));
+        {
+            std::lock_guard lock(mutex_);
+            jobs_.push_back(job);
         }
-        pending_=jobs;
-        cursor_.store(0,std::memory_order_relaxed);
-        state_.store(queued,std::memory_order_release);
-        state_.notify_one();
-        pack_claimed_ranges();
-        // A runnable renderer never waits for a helper that the host has
-        // yet to schedule. The helper owns the tail only after claiming it.
-        std::uint32_t expected=queued;
-        if(!state_.compare_exchange_strong(expected,idle,std::memory_order_acquire) && expected==packing)
-            state_.wait(packing,std::memory_order_acquire);
+        changed_.notify_one();
+        return job;
     }
 };
 
