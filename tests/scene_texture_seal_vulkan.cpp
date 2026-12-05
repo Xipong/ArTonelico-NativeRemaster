@@ -113,10 +113,20 @@ void seal_solid(unsigned x,unsigned y,unsigned w,unsigned h,unsigned z,unsigned 
     queue_state(s,vertices,0);
     if (clear) seal_solid(0,0,1,1,z,color,false,bank);
 }
+// A seal retains the selected image. A pixel read also requests evaluation
+// of its visual scene while that exact bank is still the current producer.
+hw::SceneTexture seal_pixels(std::uint64_t resource=fixture_color) {
+    const auto sealed=hw::scene_seal_texture();
+    need(bool(sealed),"seal selected image for readback");
+    const auto observed=hw::scene_read_color(resource);
+    need(observed.color==sealed.color && observed.generation==sealed.generation,
+         "readback must observe the sealed color generation");
+    return sealed;
+}
 hw::SceneTexture seal_selected(unsigned frame) {
     const auto pic=hw::scene_picture({fixture_color,width,height,frame},true,true);
     need(pic.width==pw && pic.height==ph,"complete source selection");
-    auto result=hw::scene_seal_texture();
+    auto result=seal_pixels();
     need(bool(result),"immutable native seal");
     return result;
 }
@@ -174,7 +184,7 @@ void shared_depth_allocations() {
     seal_submit();
     const auto selected=hw::scene_picture({fixture_color+1,width,height,300},true);
     need(selected.width==pw+43 && selected.height==ph+47,"shared-depth bank did not seal");
-    const auto image=hw::scene_seal_texture();
+    const auto image=seal_pixels(fixture_color+1);
     need(bool(image),"shared-depth bank produced no image");
     seal_submit();
     seal_expect(image,blue);
@@ -189,7 +199,7 @@ void scale_preview_retires_attachments() {
     need(!preview_old_planes.empty(),"preview fixture could not observe any prior attachments");
     need(hw::scene_picture({fixture_color,width,height,301},true).width==preview_base_w,
          "preview did not select the old picture");
-    const auto held=hw::scene_seal_texture();
+    const auto held=seal_pixels();
     need(bool(held),"preview could not seal the old picture");
     // The source seal is still on the tape when the preview changes size.
     hw::scene_extent(preview_base_w*5/4,preview_base_h*5/4,width,height);
@@ -199,7 +209,7 @@ void scale_preview_retires_attachments() {
     seal_solid(0,0,width,height,0,blue,true);
     const auto next=hw::scene_picture({fixture_color,width,height,302},true);
     need(next.width==preview_base_w*5/4 && next.height==preview_base_h*5/4,"preview did not render the new extent");
-    const auto image=hw::scene_seal_texture();
+    const auto image=seal_pixels();
     need(bool(image),"preview did not seal the new picture");
     seal_submit();
     seal_expect(image,blue);
@@ -379,7 +389,7 @@ int seal_run() {
     seal_solid(0,0,width,height,0,red,true);
     const auto pinned=hw::scene_picture({fixture_color,width,height,204},true);
     need(pinned.width==pw+37,"fresh extent for fork fault");
-    const auto held_fork=hw::scene_seal_texture();
+    const auto held_fork=seal_pixels();
     need(bool(held_fork),"pinned color for fork fault");
     seal_submit();
     fail_fork_allocation=true;
@@ -413,7 +423,7 @@ int seal_run() {
     const auto edited=seal_selected(208);
     const auto untouched=hw::scene_picture({fixture_color+1,width,height,209},true);
     need(untouched.width==pw,"disjoint bank not available after native RGB edit");
-    const auto other=hw::scene_seal_texture();
+    const auto other=seal_pixels(fixture_color+1);
     seal_submit();
     seal_expect(held,red);
     const auto edited_pixels=seal_read(edited);

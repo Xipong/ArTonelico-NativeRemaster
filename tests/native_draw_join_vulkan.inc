@@ -6,26 +6,37 @@ struct DrawCallCensus {
 };
 DrawCallCensus *draw_call_census{};
 unsigned native_draw_calls{};
-}
-extern "C" void __real_at1VkRenderPassDraw(At1VkRenderPass,std::uint32_t,std::uint32_t,std::uint32_t,std::uint32_t);
-extern "C" void __wrap_at1VkRenderPassDraw(At1VkRenderPass pass,std::uint32_t n,std::uint32_t instances,std::uint32_t first,std::uint32_t instance) {
+template<class Draw>
+void count_draw(unsigned vertices,unsigned first,Draw draw) {
     ++native_draw_calls;
     if (auto *c=draw_call_census) {
-        c->joined_calls+=n>6;
+        c->joined_calls+=vertices>6;
         if (c->split_for_control) {
-            // Same pass, pipeline, bind group and vertices as the candidate;
-            // restore separate triangle draws without introducing a barrier.
-            for (auto off=0u;off<n;off+=3) {
+            // Keep the same material and stream; only split the triangles.
+            for (auto offset=0u;offset<vertices;offset+=3) {
                 ++c->physical_calls;
-                __real_at1VkRenderPassDraw(pass,std::min(3u,n-off),instances,first+off,instance);
+                draw(std::min(3u,vertices-offset),first+offset);
             }
             return;
         }
         ++c->physical_calls;
     }
-    __real_at1VkRenderPassDraw(pass,n,instances,first,instance);
+    draw(vertices,first);
 }
-
+}
+extern "C" void __real_at1VkRenderPassDraw(At1VkRenderPass,std::uint32_t,std::uint32_t,std::uint32_t,std::uint32_t);
+extern "C" void __wrap_at1VkRenderPassDraw(At1VkRenderPass pass,std::uint32_t n,std::uint32_t instances,std::uint32_t first,std::uint32_t instance) {
+    count_draw(n,first,[&](unsigned count,unsigned start) {
+        __real_at1VkRenderPassDraw(pass,count,instances,start,instance);
+    });
+}
+extern "C" void __real_at1VkRenderPassDrawWithState(At1VkRenderPass,const At1VkRenderDrawState *,std::uint32_t,std::uint32_t,std::uint32_t,std::uint32_t);
+extern "C" void __wrap_at1VkRenderPassDrawWithState(At1VkRenderPass pass,const At1VkRenderDrawState *state,
+        std::uint32_t n,std::uint32_t instances,std::uint32_t first,std::uint32_t instance) {
+    count_draw(n,first,[&](unsigned count,unsigned start) {
+        __real_at1VkRenderPassDrawWithState(pass,state,count,instances,start,instance);
+    });
+}
 namespace ps2::renderer::gpu {
 namespace {
 void native_draw_join_order() {
@@ -88,7 +99,7 @@ void native_draw_join_order() {
         hw::scene_position(5);
         need(hw::scene_picture({fixture_color,width,height,301},true,true).width==draw_w,
              "joined replay did not select the QHD/125% target");
-        const auto image=hw::scene_seal_texture();
+        const auto image=seal_pixels();
         need(bool(image),"joined replay did not seal color");
         hw::scene_prepare();
         auto enc=at1VkBeginEncoding(g_device);

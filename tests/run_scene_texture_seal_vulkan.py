@@ -28,7 +28,7 @@ def main():
     with ThreadPoolExecutor(3) as pool:
         objects = list(pool.map(compile_one, sources))
     binary = obj / 'scene-texture-seal'
-    wraps = ('at1VkEncoderBeginRenderPass', 'at1VkRenderPassDraw', 'at1VkSubmit',
+    wraps = ('at1VkEncoderBeginRenderPass', 'at1VkRenderPassDraw', 'at1VkRenderPassDrawWithState', 'at1VkSubmit',
              'at1VkEncoderCopyTextureToTexture', 'at1VkEncoderCopyTexturePair', 'at1VkEncoderCopyTextureToBuffer', 'at1VkDeviceCreateTexture',
              'at1VkTextureRelease')
     subprocess.run([cxx, *objects, '-Wl,--gc-sections', *['-Wl,--wrap='+name for name in wraps],

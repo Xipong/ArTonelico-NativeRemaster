@@ -74,7 +74,7 @@ void native_snapshot_batch_order() {
         hw::scene_position(serial ? ordinal+1 : 78);
         need(hw::scene_picture({fixture_color,width,height,660},true).width==w,
             "exact composition fixture didn't reach QHD");
-        const auto image=hw::scene_seal_texture();
+        const auto image=seal_pixels();
         need(bool(image),"exact composition seal");
         hw::scene_prepare();
         auto encoder=at1VkBeginEncoding(g_device);

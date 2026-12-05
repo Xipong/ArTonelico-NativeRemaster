@@ -82,7 +82,7 @@ void native_z_only_snapshot_order() {
         hw::scene_position(position+1);
         need(hw::scene_picture({fixture_color,width,height,651},true).width==w,
              "ordered triangles must reach the QHD attachment");
-        const auto image=hw::scene_seal_texture();
+        const auto image=seal_pixels();
         need(bool(image),"ordered triangles failed to seal");
         hw::scene_prepare();
         const auto encoder=at1VkBeginEncoding(g_device);
@@ -109,7 +109,7 @@ void native_z_only_snapshot_order() {
         hw::scene_position(position+1);
         need(hw::scene_picture({fixture_color,width,height,653},true).width==w,
              "depth-only writer retains the selected color");
-        const auto later=hw::scene_seal_texture();
+        const auto later=seal_pixels();
         need(later && later.color==image.color,"depth-only write must not detach published color");
         hw::scene_prepare();
         const auto depth_encoder=at1VkBeginEncoding(g_device);
@@ -203,7 +203,7 @@ void screen_source_color_dependencies() {
         }
         hw::scene_position(4);
         const auto picture=hw::scene_picture({fixture_color,width,height,654},true);
-        const auto image=hw::scene_seal_texture();
+        const auto image=seal_pixels();
         need(bool(image) && picture.width==width && picture.height==height,"read screen material fixture");
         seal_submit();
         const auto rgba=seal_read(image);
@@ -275,7 +275,7 @@ void native_live_exact_depth() {
         paint(read_only,{0,height/2,width,height/2},green,0,3);
         hw::scene_position(4);
         const auto picture=hw::scene_picture({fixture_color,width,height,655},true);
-        const auto image=hw::scene_seal_texture();
+        const auto image=seal_pixels();
         need(bool(image) && picture.width==width && picture.height==height,"read live raw Z fixture");
         before=seal_copy_plane_bytes[1];
         count_seal_work=true;seal_submit();count_seal_work=false;
@@ -321,7 +321,7 @@ void native_live_exact_depth() {
     paint(blend,{12,4,36,24},0x80008000u,300,1);
     hw::scene_position(2);
     need(hw::scene_picture({fixture_color,width,height,784},true).width==width,"seal the overlapping RGB snapshot draws");
-    const auto image=hw::scene_seal_texture();
+    const auto image=seal_pixels();
     need(bool(image),"read the overlapping RGB snapshot draws");
     const auto before=seal_copy_plane_bytes;
     count_seal_work=true;seal_submit();count_seal_work=false;
@@ -389,7 +389,7 @@ void native_alpha_tested_reverse_subtract() {
         }
         hw::scene_position(2);
         need(hw::scene_picture({fixture_color,width,height,656},true).width==width,"seal Screen subtract scene");
-        const auto image=hw::scene_seal_texture();
+        const auto image=seal_pixels();
         need(bool(image),"read Screen subtract scene");
         seal_submit();
         return Result{seal_read(image),seal_depth_read(),seal_depth_read(fixture_color,true)};
@@ -491,7 +491,7 @@ void native_mixed_party_attachment_blend() {
         hw::scene_batch(batch,false);
         hw::scene_position(2);
         need(hw::scene_picture({fixture_color,width,height,660},true).width==width,"seal the mixed party scene");
-        const auto image=hw::scene_seal_texture();
+        const auto image=seal_pixels();
         need(bool(image),"read the mixed party scene");
         const auto before=seal_copy_planes[0];
         count_seal_work=true;seal_submit();count_seal_work=false;
@@ -554,7 +554,7 @@ void native_compose_without_snapshot_order() {
         hw::scene_position(count+1);
         need(hw::scene_picture({fixture_color,width,height,652},true).width==w,
              "native ALWAYS triangles must retain the 3200x1800 attachment");
-        const auto image=hw::scene_seal_texture();
+        const auto image=seal_pixels();
         need(bool(image),"native ALWAYS triangles failed to seal");
         hw::scene_prepare();
         const auto encoder=at1VkBeginEncoding(g_device);
