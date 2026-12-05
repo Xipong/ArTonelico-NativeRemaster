@@ -1,4 +1,4 @@
-"""Admission from actual held components; no game, renderer, or copied retail data."""
+"""Subtitle results and zero video reads from the mounted catalog; synthetic assets only."""
 import hashlib
 import os
 from pathlib import Path
@@ -28,7 +28,7 @@ def observe(executable, *args):
     print(result.stdout, end='')
 
 
-def test_subtitle_admission_reads_only_at_boot(executable, tmp_path):
+def test_subtitle_admission_does_not_read_video_at_boot_or_frame(executable, tmp_path):
     good = {
         'movies/AT_OP01.SFD': bytes(range(256)) * 4097 + b'\x93',
         'movies/OP/AVAN_AT.SFD': b'a different stream' * 66501 + b'\x35',
@@ -45,8 +45,7 @@ def test_subtitle_admission_reads_only_at_boot(executable, tmp_path):
             part.parent.mkdir(parents=True, exist_ok=True)
             actual = expected[:-1] + b'\x00' if corrupt and name == 'movies/OP/AVAN_AT.SFD' else expected
             part.write_bytes(actual)
-            # Even the corrupt mount advertises the original payload hash.
-            rows.append([offset, len(expected), hashlib.sha256(expected).hexdigest(), name])
+            rows.append([offset, len(actual), hashlib.sha256(actual).hexdigest(), name])
             offset += len(expected)
             padding = bytes(-offset % SECTOR)
             if padding:
@@ -58,7 +57,7 @@ def test_subtitle_admission_reads_only_at_boot(executable, tmp_path):
         return layout
 
     one, two = (installed(tmp_path / label, corrupt) for label, corrupt in [('one', False), ('two', True)])
-    assert one.read_bytes() == two.read_bytes()
+    assert one.read_bytes() != two.read_bytes()
     elf = bytes.fromhex('2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15')
     rows = [
         (35, 24000, 640, 448, good['movies/AT_OP01.SFD']),
