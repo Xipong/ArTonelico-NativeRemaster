@@ -31,12 +31,16 @@ void seed_native_planes(unsigned color_format,unsigned depth_format,Depth depth)
     hw::scene_restore_surface_values({std::move(seed)});
 }
 
-void copy_native_planes(At1VkEncoder encoder,At1VkBuffer output,std::uint64_t offset=0,
-                        unsigned width=w,unsigned height=h) {
+auto materialize_native_planes(At1VkEncoder encoder,unsigned width,unsigned height) {
     hw::scene_export_depth(encoder,fixture_color);
     const auto surface=hw::scene_read_surface(fixture_color);
     need(bool(surface) && surface.color.width==width && surface.color.height==height,"read named native color and depth owner");
-    const std::array textures{surface.color.color,surface.integer,surface.depth};
+    return std::array{surface.color.color,surface.integer,surface.depth};
+}
+
+void copy_native_planes(At1VkEncoder encoder,At1VkBuffer output,std::uint64_t offset=0,
+                        unsigned width=w,unsigned height=h) {
+    const auto textures=materialize_native_planes(encoder,width,height);
     for(unsigned i=0;i<textures.size();++i) {
         auto from=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;from.texture=textures[i];
         if(i==2)from.aspect=At1VkTextureAspect_DepthOnly;

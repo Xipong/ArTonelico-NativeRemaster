@@ -652,7 +652,8 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
 
 // A run of overlapping destination readers must preserve the two observed
 // prefixes without rasterizing every intermediate prefix on the GPU.
-void retained_feedback_prefix_pixels(bool mixed_depth=false,unsigned width=w,unsigned height=h) {
+void retained_feedback_prefix_pixels(bool mixed_depth=false,unsigned width=w,unsigned height=h,
+                                     At1VkBuffer resident_output={},bool capture=true) {
     using namespace live;
     constexpr unsigned count=32;
     const auto pixels=std::size_t(width)*height, plane_bytes=pixels*sizeof(unsigned);
@@ -683,13 +684,15 @@ void retained_feedback_prefix_pixels(bool mixed_depth=false,unsigned width=w,uns
     start.picture_layout=authored_scene::layout.load();
     motion_begin_native(*SC.gen,start);
 
-    const auto out=gpu::make_buffer(6ull*plane_bytes,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
+    const auto out=resident_output ? resident_output :
+        gpu::make_buffer(6ull*plane_bytes,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
     const auto first_draw=world_raster_draws,first_depth_copy=world_depth_copies;
     measure_world=true;
     const auto encode_start=std::chrono::steady_clock::now();
     for(unsigned checkpoint=0;checkpoint<2;++checkpoint) {
         scene_encode(encoder,mixed_depth ? checkpoint+1 : (checkpoint+1)*count/2);
-        copy_native_planes(encoder,out,3ull*plane_bytes*checkpoint,width,height);
+        if(capture) copy_native_planes(encoder,out,3ull*plane_bytes*checkpoint,width,height);
+        else materialize_native_planes(encoder,width,height);
     }
     measure_world=false;
     const auto draws=world_raster_draws-first_draw;
@@ -701,15 +704,23 @@ void retained_feedback_prefix_pixels(bool mixed_depth=false,unsigned width=w,uns
         need(at1VkDevicePoll(g_device,true,&sequence),"wait for both QHD checkpoints");
         const auto completed=std::chrono::steady_clock::now();
         using Milliseconds=std::chrono::duration<double,std::milli>;
-        std::cout<<"feedback extent="<<width<<'x'<<height<<" readback_bytes="<<6*plane_bytes
+        std::cout<<"feedback extent="<<width<<'x'<<height<<" readback_bytes="<<(capture ? 6*plane_bytes : 0)
                  <<" encode_ms="<<Milliseconds(submit_start-encode_start).count()
                  <<" submit_to_fence_ms="<<Milliseconds(completed-submit_start).count()<<'\n';
     }
     at1VkCommandBufferRelease(command);at1VkEncoderRelease(encoder);
     scene_submitted();
+    std::cout<<"Retained feedback: "<<count<<" overlapping draws, two RGBA/Z checkpoints, "
+             <<draws<<" Vulkan draw calls, "<<world_depth_copies-first_depth_copy<<" depth snapshots\n";
+    // Two sampled prefixes and split coverage can cost several draws per
+    // input. Replaying the entire growing prefix per primitive is quadratic.
+    need(draws<=count*6,"feedback submission work exceeded the linear draw budget");
+    if(!mixed_depth)
+        need(draws<=4,"each observed solid prefix has only one surviving color and one depth writer");
+    if(!capture) return;
     std::vector<unsigned> data(6*pixels);
     need(read_replay_buffer(out,6*plane_bytes,data.data()),"read both ordered feedback checkpoints");
-    at1VkBufferRelease(out);
+    if(!resident_output) at1VkBufferRelease(out);
     for(unsigned checkpoint=0;checkpoint<2;++checkpoint) {
         const auto last=(checkpoint+1)*count/2;
         for(unsigned y=0;y<height;++y) for(unsigned x=0;x<width;++x) {
@@ -735,11 +746,20 @@ void retained_feedback_prefix_pixels(bool mixed_depth=false,unsigned width=w,uns
             }
         }
     }
-    std::cout<<"Retained feedback: "<<count<<" overlapping draws, two RGBA/Z reads, "
-             <<draws<<" Vulkan draw calls, "<<world_depth_copies-first_depth_copy<<" depth snapshots\n";
-    // Two sampled prefixes and split coverage can cost several draws per
-    // input. Replaying the entire growing prefix per primitive is quadratic.
-    need(draws<=count*6,"feedback submission work exceeded the linear draw budget");
+}
+
+void repeated_feedback_qhd(bool capture_each_frame) {
+    constexpr unsigned width=2560,height=1440;
+    const auto out=gpu::make_buffer(6ull*width*height*sizeof(unsigned),At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
+    need(bool(out),"allocate the reusable QHD checkpoint buffer");
+    for(unsigned frame=0;frame<6;++frame) {
+        // The initial and final frame check all six planes against the CPU
+        // oracle, including when the middle frames measure just rendering.
+        const bool capture=capture_each_frame || frame==0 || frame==5;
+        std::cout<<"QHD iteration "<<frame<<'\n';
+        retained_feedback_prefix_pixels(false,width,height,out,capture);
+    }
+    at1VkBufferRelease(out);
 }
 
 void partial_replay_snapshot_pixels() {
@@ -1735,6 +1755,11 @@ int main(int argc,char **argv) try {
     }
     if(argc==2 && std::string_view(argv[1])=="retained-feedback-qhd") {
         hw::retained_feedback_prefix_pixels(false,2560,1440);
+        return 0;
+    }
+    if(argc==2 && (std::string_view(argv[1])=="retained-feedback-qhd-resident" ||
+                   std::string_view(argv[1])=="retained-feedback-qhd-render")) {
+        hw::repeated_feedback_qhd(std::string_view(argv[1])=="retained-feedback-qhd-resident");
         return 0;
     }
     if(argc==2 && std::string_view(argv[1])=="retained-feedback-prefix") {
