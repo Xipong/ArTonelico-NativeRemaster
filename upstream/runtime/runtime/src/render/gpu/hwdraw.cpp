@@ -4756,7 +4756,7 @@ static live::DeferredScene *scene_retained_target(std::uint64_t resource,std::ui
     const auto it=native_targets.find(resource);
     if(it==native_targets.end())return nullptr;
     auto &bank=it->second;
-    if(!bank.owned() || !bank.gen || bank.gen->scale!=LV.ctx.scale)return nullptr;
+    if(!bank.owned() || !bank.gen || (!bank.gen->chart_pending && bank.gen->scale!=LV.ctx.scale))return nullptr;
     if(needs_depth && (!depth_resource || !bank.depth || !bank.gen->depth_owner ||
        !bank.gen->depth || bank.gen->depth_owner->resource!=depth_resource))return nullptr;
     return &bank;
@@ -6100,7 +6100,6 @@ void scene_world_draw(SceneWorldDraw draw) {
         throw std::runtime_error("World target lease allocation failed");
     SC.gen->requires_visual_scene=true;
     SC.gen->surface_layout.color=access.color; SC.gen->surface_layout.depth=access.depth;
-    invalidate_surface_versions(access.color,access.depth);
     const auto mesh=LV.world_resources.get({object.lifetime,object.resource,object.geometry->variant},object.geometry,
         [&] { return resident_mesh(object.geometry); });
     auto &parameters=previous==LV.world_states.end() ? LV.world_states.try_emplace(instance_key).first->second : previous->second;
@@ -6310,6 +6309,7 @@ void scene_world_draw(SceneWorldDraw draw) {
     auto &op=push_op(LOp::World,SC.gen.get());
     op.world=instance;
     op.surface_layout.color=access.color; op.surface_layout.depth=access.depth;
+    invalidate_surface_versions(access.color,access.depth);
     if (access.color) pointer_color_write(*op.g,object.frame);
     op.motion_marked=op.motion_owner_written=true;
     op.picture_layout=authored_scene::layout.load(std::memory_order_acquire);
@@ -6370,7 +6370,6 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
     const bool detach_backdrop=backdrop && LV.ops.size()!=fork_at;
     SC.gen->surface_layout.color=effects.color;
     SC.gen->surface_layout.depth=effects.depth;
-    invalidate_surface_versions(effects.color,effects.depth);
     const auto full_clear=[&](const std::uint32_t *r,const std::uint32_t *s,const Look &l) {
         const auto color_mask=b.color_format==1 ? 7u : 15u;
         return !l.native_compose && (r[1]&3u)==1 && !(s[0]&(2u|4u|8u|64u)) && l.ztest==0 &&
@@ -6378,7 +6377,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
             (s[10]>>16)>=SC.logical_w-1 && (s[11]>>16)>=SC.logical_h-1 &&
             f(r[4])<=0 && f(r[5])<=0 && f(r[4])+f(r[6])>=SC.logical_w && f(r[5])+f(r[7])>=SC.logical_h;
     };
-    bool opened=false;
+    bool opened=false,pending_depth=false,wrote_depth=false;
     const std::uint32_t first=0;
     const auto v0 = LV.vertices.size(), s0 = LV.setups.size(), r0 = LV.runs.size(), o0 = LV.ops.size();
     const auto fail = [&](const char *why) {
@@ -6400,6 +6399,9 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
                     (scene_copy_exact_depth(run.look) || !LV.setups[std::size_t(si)*kHwSetup+51]);
             });
         o.clear = opened;
+        o.surface_layout.depth=pending_depth || opened;
+        wrote_depth|=o.surface_layout.depth;
+        pending_depth=false;
         o.backdrop = pending_backdrop;
         o.full_color_overwrite=pending_color_overwrite;
         o.full_rgb_overwrite=pending_rgb_overwrite;
@@ -6916,6 +6918,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
             }
         }
         Run &run = LV.runs.back();
+        pending_depth|=LV.vertices.size()>vertex_begin && run.look.zwrite;
         const auto count = triangle ? 3u : 6u;
         const bool split = split_draws(run.look);
         // Split discrete cells into ordered six-vertex shapes. The uint8
@@ -7067,7 +7070,8 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
         emit(false);
     }
     // Publish shared depth only after recording the actual native writer.
-    if (LV.runs.size()!=r0) publish_shared_depth();
+    if (LV.runs.size()!=r0)invalidate_surface_versions(effects.color,wrote_depth);
+    if (wrote_depth)publish_shared_depth();
     portraits.accepted = true;
     party.accepted = true;
     if (!b.pointer_parts.empty()) {
@@ -7150,8 +7154,9 @@ struct DialogueHorizontalEdit {
 bool scene_dialogue_begin(const at1::dialogue_scene::Ticket &ticket) {
     using namespace live;
     if (scene_dialogue.bank) {scene_dialogue={};return false;}
-    if (!ticket.source || !ticket.serial || !ticket.slot || !SC.on || !SC.valid || !SC.gen ||
-        !SC.widescreen || SC.x_scale!=ticket.x_scale || SC.logical_w!=at1::ui_coordinates::source::width ||
+    if (!ticket.source || !ticket.serial || !ticket.slot || !SC.on || !SC.valid || !SC.gen)return false;
+    demand_chart(*SC.gen);
+    if (!SC.widescreen || SC.x_scale!=ticket.x_scale || SC.logical_w!=at1::ui_coordinates::source::width ||
         SC.logical_h!=at1::ui_coordinates::source::height || !ticket.shift().value_or(0))
         return false;
     scene_dialogue={ticket,SC.gen->id,LV.ops.size(),LV.runs.size(),LV.vertices.size()};
@@ -7578,9 +7583,9 @@ void scene_position(std::uint32_t commands) { live::LV.at = commands; }
 
 SceneAttachment scene_attachment() {
     using namespace live;
-    if(SC.valid && SC.gen && SC.gen->chart_pending)demand_chart(*SC.gen);
-    if (!SC.on || !SC.valid || !SC.gen || !SC.depth || SC.selection ||
-        !SC.gen->color || !SC.gen->depth || LV.prepared || LV.cursor) return {};
+    if (!SC.on || !SC.valid || !SC.gen || SC.selection || LV.prepared || LV.cursor)return {};
+    demand_chart(*SC.gen);
+    if (!SC.depth || !SC.gen->color || !SC.gen->depth)return {};
     if (!writable_scene(SC.gen.get(),SceneForkReason::authored)) return {};
     return {SC.gen->color, SC.gen->depth, SC.gen->id,
             SC.width, SC.height, SC.logical_w, SC.logical_h, SC.x_scale};
