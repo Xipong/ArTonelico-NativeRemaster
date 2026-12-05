@@ -11345,6 +11345,7 @@ bool same_raster_draw(const OwnedScene::Draw &left,const OwnedScene::Draw &right
 std::optional<::at1::vulkan_scene::VisualReuse> OwnedScene::reuse_recording(
         const ::at1::vulkan_scene::VisualScene &recording,
         const ::at1::vulkan_scene::VisualTarget &target,std::int64_t time) const {
+    ps2::visual_state::CameraSampleScope camera_scope;
     const auto *old=dynamic_cast<const OwnedScene *>(&recording);
     if(!old || !old->reusable_recording(target) || time<0 || trace || seed!=old->recorded_seed || device!=old->device ||
        continuity!=old->continuity || width!=old->width || height!=old->height || logical_w!=old->logical_w ||
@@ -11518,6 +11519,7 @@ scene_snapshot_batch::Rect OwnedScene::screen_damage(const OwnedScene &prior,std
 bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         const ::at1::vulkan_scene::VisualTarget &output,Gen *physical,std::optional<std::size_t> applied,
         const OwnedScene *prior) const try {
+    ps2::visual_state::CameraSampleScope camera_scope(nullptr,!physical);
     const auto prior_room=prior && prior->reusable_recording(output) ? prior->room_paint : RoomPaint{};
     room_paint={};
     const auto old_depth_revision=LV.replay_depth_revision;
