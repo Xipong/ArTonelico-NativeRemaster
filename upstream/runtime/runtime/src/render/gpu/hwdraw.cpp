@@ -706,6 +706,7 @@ struct Gpu {
     At1VkPipelineLayout world_uv_pl{};
     At1VkComputePipeline world_uv_pipeline{};
     At1VkShaderModule render_module = nullptr;
+    At1VkShaderModule raster_utility_module{};
     At1VkDescriptorSetLayout scene_canvas_layout = nullptr;
     At1VkComputePipeline scene_canvas = nullptr;
     At1VkDescriptorSetLayout canvas_capture_layout{},canvas_replay_layout{};
@@ -973,6 +974,8 @@ At1VkRenderPipeline build_pipeline(const Look &l, bool depth_only, bool alpha_on
     }
     if (l.reads_fork_alpha) fragment="fs_ct24_fork";
     fs.entryPoint = sv(fragment);
+    if (std::string_view(fragment)=="fs_solid_screen" || std::string_view(fragment)=="fs_solid_screen_color" ||
+        std::string_view(fragment)=="fs_ct24_fork") fs.module=g_gpu.raster_utility_module;
 
     fs.targetCount = l.live_exact_depth ? 1u : std::size(targets);
     fs.targets = targets;
@@ -994,6 +997,9 @@ At1VkRenderPipeline build_pipeline(const Look &l, bool depth_only, bool alpha_on
         d.vertex.bufferCount=1;
         d.vertex.buffers=&vbl;
     }
+    const std::string_view vertex_entry(d.vertex.entryPoint.data,d.vertex.entryPoint.length);
+    if(vertex_entry=="vs_solid_screen" || vertex_entry=="vs_ct24_fork")
+        d.vertex.module=g_gpu.raster_utility_module;
     d.primitive.topology=At1VkPrimitiveTopology_TriangleList;
     d.primitive.cullMode = At1VkCullMode_None;
     d.primitive.frontFace = At1VkFrontFace_CCW;
@@ -1006,9 +1012,11 @@ At1VkRenderPipeline build_pipeline(const Look &l, bool depth_only, bool alpha_on
         fs.targets=&integer_depth;
         fs.targetCount=field==FieldPipeline::commit_depth ? 1u : 0u;
         fs.entryPoint=sv(gather ? "fs_field_capture" : fold ? "fs_field_fold" : "fs_field_write_depth");
+        fs.module=gather ? g_gpu.render_module : g_gpu.raster_utility_module;
         fs.constantCount=0; fs.constants=nullptr;
         d.layout=gather ? g_gpu.field_pl : fold ? g_gpu.field_fold_pl : g_gpu.field_write_pl;
         d.vertex.entryPoint=sv(gather ? "vs_field" : "vs_field_write");
+        d.vertex.module=gather ? g_gpu.render_module : g_gpu.raster_utility_module;
         if (!gather) { d.vertex.bufferCount=0; d.vertex.buffers=nullptr; }
         ds.depthWriteEnabled=gather ? AT1_VK_FALSE : AT1_VK_TRUE;
         ds.depthCompare=At1VkCompareFunction_Always;
@@ -1332,7 +1340,7 @@ bool prepare_field_resolve() {
     g.field_write_pl=layout(write);
     if (compute) {
         auto cp=AT1_VK_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
-        cp.layout=compute; cp.compute.module=g.render_module; cp.compute.entryPoint=sv("cs_field_resolve_d32");
+        cp.layout=compute; cp.compute.module=g.raster_utility_module; cp.compute.entryPoint=sv("cs_field_resolve_d32");
         g.field_resolve_d32=at1VkDeviceCreateComputePipeline(c.device,&cp);
         at1VkPipelineLayoutRelease(compute);
     }
@@ -1478,6 +1486,8 @@ bool build_layouts(Context &c) {
     }
     G.render_module = at1VkCompileShader(c.device, &rmd);
     if (!G.render_module) return false;
+    G.raster_utility_module=at1VkLoadShaderProgram(c.device,At1VkShaderProgram_RasterUtility);
+    if(!G.raster_utility_module) return false;
     if (G.local_color_pl) {
         G.local_color_module=at1VkShaderColorInput(G.render_module,sv("fs_ct24_local"),1,6);
         G.local_screen_module=at1VkShaderColorInput(G.render_module,sv("fs_screen_local"),1,6);
@@ -14399,6 +14409,7 @@ void scene_shutdown(bool descriptor_caches_alive) noexcept {
     release(g_gpu.local_color_layout,at1VkDescriptorSetLayoutRelease);
     release(g_gpu.local_color_module,at1VkShaderModuleRelease);
     release(g_gpu.local_screen_module,at1VkShaderModuleRelease);
+    release(g_gpu.raster_utility_module,at1VkShaderModuleRelease);
     release(g_gpu.render_module,at1VkShaderModuleRelease);
     g_gpu.ctx=nullptr;
     LV.ctx={};

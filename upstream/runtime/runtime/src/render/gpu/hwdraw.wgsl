@@ -2204,35 +2204,6 @@ fn fs_ct24_local(in: Ct24Sprite) -> NativeOut {
     return NativeOut(ct24_over(rgba,textureLoad(current_color,vec2i(0)).rgb),raw_z);
 }
 
-// A flat fill carries finished color bytes and raw Z per primitive. The
-// CT24 fork sources only its preserved alpha from the previous generation.
-struct SolidScreen {
-    @invariant @builtin(position) pos: vec4f,
-    @location(0) @interpolate(flat) color: vec4f,
-    @location(1) @interpolate(flat) integer_depth: u32,
-}
-
-fn solid_screen(v: VIn, integer_depth: u32, clip_depth: f32) -> SolidScreen {
-    let p=v.pos/view.xy;
-    let alpha=u32(v.col.a)|select(0u,128u,(setups[setup_base(v.si)]&F_FBA)!=0u);
-    return SolidScreen(vec4f(p.x*2.0-1.0,1.0-p.y*2.0,clip_depth,1.0),
-        vec4f(v.col.rgb,f32(alpha))/255.0,integer_depth);
-}
-
-fn solid_depth(v: VIn) -> u32 {
-    let b=setup_base(v.si);
-    return min(setups[b+48u],setups[b+23u]);
-}
-
-@vertex
-fn vs_ct24_fork(v: VIn) -> SolidScreen { return solid_screen(v,solid_depth(v),v.z); }
-
-@fragment
-fn fs_ct24_fork(in: SolidScreen) -> NativeOut {
-    let alpha=textureLoad(dst_tex,vec2i(in.pos.xy),0).a;
-    return NativeOut(vec4f(in.color.rgb,alpha),in.integer_depth);
-}
-
 // Read a byte RGB bank directly. A physical bank copy has identical sample
 // centers. Interior filtered sprites retain the chart and rounding of
 // native_surface_sample, without per-tap format conversion or alpha shading.
@@ -2436,18 +2407,6 @@ fn fs_depth(raw: VOut) -> DepthOut {
     return DepthOut(color(in,s),z,sample_depth(z));
 }
 
-@vertex
-fn vs_solid_screen(v: VIn) -> SolidScreen {
-    let z=solid_depth(v);
-    return solid_screen(v,z,sample_depth(z));
-}
-
-@fragment
-fn fs_solid_screen(in: SolidScreen) -> NativeOut { return NativeOut(in.color,in.integer_depth); }
-
-@fragment
-fn fs_solid_screen_color(in: SolidScreen) -> @location(0) vec4f { return in.color; }
-
 // One disjoint segment per *primitive*, allowing its samples to be captured
 // with the normal raster coverage/interpolation without fragment ordering or
 // atomics. The first half records depth and which planes may change.
@@ -2482,92 +2441,4 @@ fn fs_field_capture(in: VOut) {
             }
         }
     }
-}
-
-fn field_fullscreen_vertex(i: u32) -> vec4f {
-    let p=vec2f(vec2u(i & 1u,i >> 1u))*4.0-vec2f(1.0);
-    return vec4f(p,0.5,1.0);
-}
-
-fn field_blend(dst: vec3i, packed: u32) -> vec3i {
-    let cs=vec3i(vec3u(packed,packed>>8u,packed>>16u)&vec3u(255u));
-    return clamp(dst+(((cs-dst)*i32(packed>>24u))>>vec3u(7u)),vec3i(0),vec3i(255));
-}
-// Each invocation owns one CT24 pixel for the complete ordered fold.
-// The packed result carries the final Z and depth-write flag.
-@group(0) @binding(9) var field_live_color: texture_storage_2d<rgba8unorm,read_write>;
-@group(0) @binding(10) var field_live_depth: texture_storage_2d<r32uint,read_write>;
-@group(0) @binding(10) var field_native_depth: texture_depth_2d;
-@group(0) @binding(11) var<storage,read_write> field_results: array<u32>;
-
-fn fold_field(at: vec2u,initial_z: u32) -> u32 {
-    var rgb=vec3i(0);
-    var dst_alpha=0.0;
-    var z=initial_z&0xffffu;
-    var color_written=false;
-    var depth_written=false;
-    for (var i=0u;i<field_meta[0].x;i++) {
-        let addr=field_address(i,at);
-        if (addr==0xffffffffu) { continue; }
-        let depth_and_gate=field_samples[addr];
-        let source_z=depth_and_gate&0xffffu;
-        if (depth_and_gate==0u || source_z<z) { continue; }
-        if ((depth_and_gate&65536u)!=0u) {
-            let packed=field_samples[arrayLength(&field_samples)/2u+addr];
-            if (!color_written) {
-                color_written=true;
-                let previous=textureLoad(field_live_color,vec2i(at));
-                rgb=vec3i(round(previous.rgb*255.0));
-                dst_alpha=previous.a;
-            }
-            rgb=field_blend(rgb,packed);
-        }
-        // Zero alpha at reference zero still owns its passing depth write.
-        if ((depth_and_gate&131072u)!=0u) { z=source_z; depth_written=true; }
-    }
-    if (color_written) {
-        textureStore(field_live_color,vec2i(at),vec4f(vec3f(rgb)/255.0,dst_alpha));
-    }
-    return select(0u,z|0x10000u,depth_written);
-}
-
-@fragment
-fn fs_field_fold(@builtin(position) pos: vec4f) -> @builtin(frag_depth) f32 {
-    let at=vec2u(pos.xy);
-    let packed=fold_field(at,textureLoad(field_live_depth,vec2i(at)).r);
-    if (packed==0u) { discard; }
-    let z=packed&0xffffu;
-    textureStore(field_live_depth,vec2i(at),vec4u(z,0u,0u,0u));
-    return sample_depth(z);
-}
-
-@compute @workgroup_size(8,8)
-fn cs_field_resolve_d32(@builtin(global_invocation_id) id: vec3u) {
-    let bounds=field_meta[1];
-    if (any(id.xy>=bounds.zw)) { return; }
-    let at=bounds.xy+id.xy;
-    let value=textureLoad(field_native_depth,vec2i(at),0);
-    let z=u32(clamp(round(value*16777216.0),0.0,16777215.0));
-    field_results[id.y*bounds.z+id.x]=fold_field(at,z);
-}
-
-@vertex
-fn vs_field_write(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
-    return field_fullscreen_vertex(i);
-}
-
-struct FieldDepthOut {
-    @location(0) integer_depth: u32,
-    @builtin(frag_depth) depth: f32,
-}
-
-@fragment
-fn fs_field_write_depth(@builtin(position) pos: vec4f) -> FieldDepthOut {
-    let bounds=field_meta[1];
-    let p=vec2u(pos.xy)-bounds.xy;
-    if (any(p>=bounds.zw)) { discard; }
-    let packed=field_results[p.y*bounds.z+p.x];
-    if (packed==0u) { discard; }
-    let z=packed&0xffffu;
-    return FieldDepthOut(z,sample_depth(z));
 }
