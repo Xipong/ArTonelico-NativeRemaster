@@ -7821,7 +7821,9 @@ scene_snapshot_batch::Rect world_sample_bounds(const WorldInstance &node,const W
     auto magnitude_basis=state.billboard;
     if constexpr (prove_empty) magnitude_basis[3]=multiply(camera.view,magnitude_basis[3],true);
     std::array<float,2> lo{INFINITY,INFINITY},hi{-INFINITY,-INFINITY};
-    for (unsigned corner=0;corner<8;++corner) {
+    // Flat field quads have only four distinct AABB corners.
+    const auto corners=node.mesh->bounds[0][2]==node.mesh->bounds[1][2] ? 4u : 8u;
+    for (unsigned corner=0;corner<corners;++corner) {
         scene_source::Vector local{};
         for (unsigned axis=0;axis<3;++axis) local[axis]=node.mesh->bounds[(corner>>axis)&1u][axis];
         local[3]=1;
@@ -7830,6 +7832,18 @@ scene_snapshot_batch::Rect world_sample_bounds(const WorldInstance &node,const W
         if (!scene_source::finite(p) || p[3]<=0.f) return box; // near crossing: GPU owns clipping
         scene_source::Vector error{};
         if constexpr (prove_empty) {
+            // The caller only tests emptiness. A projected corner inside
+            // the scissor already makes the padded AABB nonempty. Uncertain
+            // projections elsewhere in the box also keep the draw.
+            if (!corner) {
+                const float x=scene_project_x(p[0]/p[3]-state.xy_kind[0]/16.f,
+                                              unsigned(state.rect[0]),state.rect[3]);
+                const float y=p[1]/p[3]-state.xy_kind[1]/16.f;
+                const auto px=double(x)*state.parameters[1]/state.rect[0];
+                const auto py=double(y)*state.rect[2]/state.rect[1];
+                if (px>=box.x && px<double(box.x)+box.w && py>=box.y && py<double(box.y)+box.h)
+                    return box;
+            }
             // Bound either matrix grouping used by the CPU and shader, as in
             // indirect_visible. A cancellation or a near-plane crossing keeps the draw.
             const auto view_bound=multiply(billboard ? magnitude_basis : camera.view,
