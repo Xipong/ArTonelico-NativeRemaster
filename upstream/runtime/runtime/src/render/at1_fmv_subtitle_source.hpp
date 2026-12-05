@@ -9,64 +9,8 @@
 #include <chrono>
 #include <cstdio>
 #include <fstream>
-#include <memory>
-
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <windows.h>
-#include <bcrypt.h>
-#else
-#include "at1_sha256.hpp"
-#endif
 
 namespace ps2::renderer::at1_fmv {
-
-// Verify the actual held component, not the digest text in disc.at1layout.
-// This is boot work; neither the open/read nor the digest belongs on EE.
-inline subtitles::Hash subtitle_sfd_sha(const disc::NativeFile &member) {
-    constexpr std::size_t chunk = 1u << 20;
-#ifdef _WIN32
-    struct Algorithm {
-        BCRYPT_ALG_HANDLE handle{};
-        Algorithm() { BCryptOpenAlgorithmProvider(&handle,BCRYPT_SHA256_ALGORITHM,nullptr,0); }
-        ~Algorithm() { if (handle) BCryptCloseAlgorithmProvider(handle,0); }
-    };
-    static const Algorithm algorithm;
-    struct Digest {
-        BCRYPT_HASH_HANDLE handle{};
-        ~Digest() { if (handle) BCryptDestroyHash(handle); }
-    } digest;
-    if (!algorithm.handle || BCryptCreateHash(algorithm.handle,&digest.handle,nullptr,0,nullptr,0,0) < 0)
-        throw std::runtime_error("cannot start CNG SHA-256");
-#else
-    ::at1::identity::Sha256 digest;
-#endif
-    auto bytes = std::make_unique_for_overwrite<std::uint8_t[]>(std::min<std::size_t>(member.size,chunk));
-    for (std::size_t offset=0; offset<member.size;) {
-        const auto size = std::min<std::size_t>(member.size-offset,chunk);
-        member.read(offset,bytes.get(),size);
-#ifdef _WIN32
-        if (BCryptHashData(digest.handle,bytes.get(),static_cast<ULONG>(size),0) < 0)
-            throw std::runtime_error("cannot update CNG SHA-256");
-#else
-        digest.update({bytes.get(),size});
-#endif
-        offset += size;
-    }
-#ifdef _WIN32
-    subtitles::Hash result{};
-    if (BCryptFinishHash(digest.handle,result.data(),static_cast<ULONG>(result.size()),0) < 0)
-        throw std::runtime_error("cannot finish CNG SHA-256");
-    return result;
-#else
-    return digest.finish();
-#endif
-}
 
 class SubtitleSource {
     struct Admission {
@@ -101,7 +45,6 @@ public:
         if (selected.empty()) return;
         const auto start = std::chrono::steady_clock::now();
         unsigned matched = 0;
-        std::uint64_t hashed_bytes = 0;
         try {
             movies_ = load(selected);
             for (const auto &movie : movies_) try {
@@ -111,25 +54,25 @@ public:
                 const auto member = disc::find(std::string(retail->path));
                 if (!member || member->directory || !member->component || !member->mount || member->size != movie.bytes)
                     continue;
-                const auto held=disc::open_native_file(std::string(retail->path));
-                if (!held.read || held.mount!=member->mount || held.size!=member->size) continue;
-                const auto actual = subtitle_sfd_sha(held);
-                hashed_bytes += member->size;
-                const bool match = actual == movie.sha;
+                // Installed components are admitted by the mount. The importer
+                // owns byte verification; subtitle binding only compares the
+                // declared source identity, dimensions and size. No movie I/O.
+                const auto declared = disc::component_declared_sha256(*member);
+                const bool match = declared && *declared == movie.sha;
                 if (match) {
                     admission_[movie.record] = {member->mount,member->component};
                     ++matched;
                 }
                 std::fprintf(stderr,"[native-fmv-subtitles] record=%u source=%s\n",movie.record,
-                             match ? "verified" : "original (SFD identity mismatch)");
+                             match ? "bound" : "original (SFD catalog identity mismatch)");
             } catch (const std::exception &error) {
                 std::fprintf(stderr,"[native-fmv-subtitles] record=%u original: %s\n",movie.record,error.what());
             }
         } catch (const std::exception &error) {
             std::fprintf(stderr,"[native-fmv-subtitles] original: %s\n",error.what());
         }
-        std::fprintf(stderr,"[native-fmv-subtitles] prepared %u/%zu records, %llu bytes hashed, %.1f ms\n",
-                     matched,movies_.size(),static_cast<unsigned long long>(hashed_bytes),
+        std::fprintf(stderr,"[native-fmv-subtitles] prepared %u/%zu records, 0 bytes hashed, %.1f ms\n",
+                     matched,movies_.size(),
                      std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count());
     }
 
