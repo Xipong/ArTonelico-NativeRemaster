@@ -254,6 +254,27 @@ inline std::vector<std::uint8_t> linear_image(unsigned address,unsigned rows,uns
     return result;
 }
 
+// Each bank has fourteen independent source bands. Publishing the next
+// descriptor must preserve its ordering, even when the EE has not changed
+// any of the bytes or the sampling chart used by the linear projection.
+struct BandPixels {
+    ram_revision::Proof proof;
+    unsigned stride{},side{};
+    std::vector<std::uint8_t> bytes;
+    std::span<const std::uint8_t> read(unsigned address,unsigned view_width,unsigned padding) {
+        if (stride!=view_width || side!=padding) {
+            proof={};
+            stride=view_width;side=padding;
+        }
+        proof.check(address,width*band_height*3,[&] {
+            bytes=linear_image(address,band_height,stride,side);
+            return true;
+        });
+        return bytes;
+    }
+};
+inline std::array<std::array<BandPixels,height/band_height>,2> band_pixels;
+
 // Replaces only the shared author's IMAGE call. The original sprite writer
 // retains the authored tint, alpha, shift, clipping and ordered blend state.
 // The material at descriptor 1 names this immutable revision; no address
@@ -280,7 +301,7 @@ inline void publish_band(Cpu &c,unsigned band,bool old) {
         c.r[2].d[0]=0;
         return;
     }
-    const auto image=linear_image(address,band_height,view_width,side);
+    const auto image=band_pixels[unsigned(old)][band].read(address,view_width,side);
     const at1_tim2_transfer::Upload value{{descriptor,0,0},view_width,band_height,1,image};
     if(!at1_tim2_transfer::publish(c,display,value))
         throw std::runtime_error("Native backdrop image publication failed");
