@@ -20,7 +20,7 @@ struct ShaderEntry {
 struct ShaderBinary {
     words: Box<[u32]>,
     module: Option<NativeShaderModule>,
-    libraries: Mutex<BTreeMap<(vk::PipelineLayout, StageRasterState), LibrarySlot>>,
+    libraries: Mutex<BTreeMap<(Vec<vk::DescriptorSetLayout>, u32, StageRasterState), LibrarySlot>>,
 }
 
 type LibrarySlot = Arc<OnceLock<Result<Arc<StageLibrary>, String>>>;
@@ -51,17 +51,34 @@ impl Drop for NativeShaderModule {
 }
 impl ShaderBinary {
     // Each binary represents exactly one compiled entry and override set.
-    // Retaining the layout prevents a recycled Vulkan handle from aliasing
-    // another descriptor interface during this shader's lifetime.
+    // Retaining the library layout pins each descriptor set layout handle
+    // used as a cache key for the lifetime of this shader.
     fn library(
         &self,
         layout: &Arc<PipelineLayout>,
         state: StageRasterState,
-        compile: impl FnOnce() -> Result<vk::Pipeline, String>,
+        compile: impl FnOnce(vk::PipelineLayout) -> Result<vk::Pipeline, String>,
     ) -> Result<Arc<StageLibrary>, String> {
-        let slot = self.libraries.lock().entry((layout.raw, state)).or_default().clone();
+        // The pre-raster library keeps the complete public layout. Its union
+        // with the fragment library therefore retains even empty/compute-only
+        // sets in the caller's binding interface.
+        let count = match state {
+            StageRasterState::Vertex { .. } => layout.sets.len(),
+            StageRasterState::Fragment => layout.sets.iter().rposition(|set| {
+                set.entries.iter().any(|binding| binding.visibility & At1VkShaderStage_Fragment != 0)
+            }).map_or(0, |index| index + 1),
+        };
+        let sets = &layout.sets[..count];
+        let handles = sets.iter().map(|set| set.raw).collect();
+        let key = (handles, layout.push_constant_bytes, state);
+        let slot = self.libraries.lock().entry(key).or_default().clone();
         let library = slot.get_or_init(|| {
-            compile().map(|raw| Arc::new(StageLibrary { layout: layout.clone(), raw }))
+            let layout = if count == layout.sets.len() {
+                layout.clone()
+            } else {
+                unsafe { make_layout(layout.device.clone(), sets.to_vec(), layout.push_constant_bytes) }?
+            };
+            compile(layout.raw).map(|raw| Arc::new(StageLibrary { layout, raw }))
         });
         library.clone()
     }
@@ -605,10 +622,16 @@ unsafe fn make_layout(
         .stage_flags(vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT)
         .size(push_constant_bytes)];
     let raw_groups: Vec<_> = sets.iter().map(|g| g.raw).collect();
+    let flags = if device.adapter.fast_pipeline_libraries {
+        vk::PipelineLayoutCreateFlags::INDEPENDENT_SETS_EXT
+    } else {
+        vk::PipelineLayoutCreateFlags::empty()
+    };
     let raw = device
         .raw
         .create_pipeline_layout(
             &vk::PipelineLayoutCreateInfo::default()
+                .flags(flags)
                 .set_layouts(&raw_groups)
                 .push_constant_ranges(if push_constant_bytes == 0 {
                     &[]
@@ -1506,9 +1529,10 @@ pub unsafe extern "C" fn at1VkDeviceCreateRenderPipeline(
             });
             let (result, libraries) = if let Some(fragment) = shared_fragment {
                 use vk::GraphicsPipelineLibraryFlagsEXT as Parts;
-                let compile = |parts, stage: &[vk::PipelineShaderStageCreateInfo]| {
+                let compile = |parts, stage: &[vk::PipelineShaderStageCreateInfo], stage_layout| {
                     let mut subset = vk::GraphicsPipelineLibraryCreateInfoEXT::default().flags(parts);
                     let library_info = info
+                        .layout(stage_layout)
                         .flags(vk::PipelineCreateFlags::LIBRARY_KHR)
                         .stages(stage)
                         .push(&mut subset);
@@ -1522,11 +1546,11 @@ pub unsafe extern "C" fn at1VkDeviceCreateRenderPipeline(
                     front_face: raster.front_face.as_raw(),
                 };
                 let libraries = [
-                    native_vertex.library(&layout, vertex_state, || {
-                        compile(Parts::PRE_RASTERIZATION_SHADERS, &stages[..1])
+                    native_vertex.library(&layout, vertex_state, |stage_layout| {
+                        compile(Parts::PRE_RASTERIZATION_SHADERS, &stages[..1], stage_layout)
                     })?,
-                    fragment.library(&layout, StageRasterState::Fragment, || {
-                        compile(Parts::FRAGMENT_SHADER, &stages[1..])
+                    fragment.library(&layout, StageRasterState::Fragment, |stage_layout| {
+                        compile(Parts::FRAGMENT_SHADER, &stages[1..], stage_layout)
                     })?,
                 ];
                 let handles = [libraries[0].raw, libraries[1].raw];
