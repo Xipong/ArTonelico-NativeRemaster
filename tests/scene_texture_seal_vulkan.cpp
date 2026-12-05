@@ -285,9 +285,51 @@ void cached_texture_pixels() {
     }
     std::cout<<"PASS 100 ordered textured draws preserve their texture pixels\n";
 }
+// A discrete display samples the sealed physical color without requesting
+// a materialized visual scene. The discarded masked ink must never leak out.
+void discrete_masked_clear() {
+    seal_reset();
+    hw::scene_extent(width,height,width,height);
+    auto source=state(0,PSMCT24);
+    source.ctx[0].test=0x30000;
+    source.ctx[0].zbuf=0x01000180;
+    initialize_fixture_target(source);
+    hw::SceneSurfaceValue seed;
+    seed.color_resource=fixture_color;seed.depth_resource=fixture_depth;
+    seed.width=seed.logical_w=width;seed.height=seed.logical_h=height;seed.scale=1;
+    seed.color.assign(width*height,0x57010203u);
+    seed.integer.assign(width*height,0x4800u);
+    seed.depth.assign(width*height,std::bit_cast<std::uint32_t>(0.3f));
+    hw::scene_restore_surface_values({std::move(seed)});
+    submit();
+    initialize_fixture_target(source);
+    at1::native_ui::Canvas ink;
+    ink.x=8;ink.y=8;ink.width=32;ink.height=24;
+    ink.rgba.assign(ink.width*ink.height,0x80784a1bu);
+    auto chart=canvas_target(source.ctx[0]);chart.preserve_alpha=true;
+    const char *why{};
+    need(draw_native_ui(chart,ink,&why),"masked canvas");
+    submit();
+    const auto vertices=make_sprite({0,0,width,height},0x203050);
+    ++g_setup_generation;
+    draw(source,vertices.data(),vertices.size(),{});
+    emit_all();
+    need(hw::scene_picture({fixture_color,width,height,1},false,true).width==width,"discrete selection");
+    const auto image=hw::scene_seal_texture();
+    need(bool(image),"discrete seal");
+    seal_submit();
+    const auto color=seal_read(image);
+    need(std::ranges::all_of(color,[](unsigned p){return p==0x57203050u;}),"masked scanout RGBA");
+    for (const bool floating:{false,true}) {
+        const auto depth=seal_depth_read(fixture_color,floating);
+        need(std::ranges::all_of(depth,[](unsigned p){return p==0;}),"masked scanout depth");
+    }
+    seal_reset();
+}
 int seal_run() {
     need(init(Mode::primary)&&g_scale==1,"headless initialization");
     need(g_pc_scene,"production headless scene initialization");
+    discrete_masked_clear();
     hw::scene_extent(pw,ph,width,height);
     seal_solid(0,0,width,height,0,red,true);
     auto first=seal_selected(1);
