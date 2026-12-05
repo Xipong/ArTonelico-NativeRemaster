@@ -30,8 +30,8 @@ class SurfaceResampler {
     At1VkDescriptorSetLayout rgb_layout_{};
     At1VkRenderPipeline capture_pipeline_{};
     At1VkDescriptorSetLayout capture_layout_{};
-    At1VkRenderPipeline restore_pipeline_{};
-    At1VkDescriptorSetLayout restore_layout_{};
+    At1VkRenderPipeline restore_pipeline_{},restore_depth_{};
+    At1VkDescriptorSetLayout restore_layout_{},restore_depth_layout_{};
     std::uint64_t restore_buffer_limit_{};
     NativeParameterArena<12,At1VkBufferUsage_Uniform> parameters_{"native surface resize"};
     // The most recently used RGB binding owns its immutable source and full
@@ -86,6 +86,12 @@ struct Planes { @location(0) color:vec4f, @location(1) integer:u32, @builtin(fra
     let rgba=vec4u(color,color>>8u,color>>16u,color>>24u)&vec4u(255u);
     return Planes(vec4f(rgba)/255.0,source.samples[source.count+index],
                   bitcast<f32>(source.samples[source.count*2u+index]));
+}
+struct DepthPlanes { @location(0) integer:u32, @builtin(frag_depth) depth:f32, }
+@fragment fn depth_only(@builtin(position) position:vec4f)->DepthPlanes {
+    let pixel=vec2u(position.xy);
+    let index=(pixel.y-source.top)*source.width+pixel.x;
+    return DepthPlanes(source.samples[index],bitcast<f32>(source.samples[source.count+index]));
 }
 )WGSL";
     static constexpr char rgb_shader_[]=R"WGSL(
@@ -167,7 +173,7 @@ struct Image { size:vec4u, chart:vec4u, samples:array<u32>, }
     }
     static void upload_plane(At1VkDevice device, At1VkEncoder encoder, At1VkTexture target,
                              At1VkTextureAspect aspect, At1VkExtent3D extent,
-                             std::span<const std::uint32_t> samples) {
+                             std::span<const std::uint32_t> samples,std::uint32_t top=0) {
         auto desc=AT1_VK_BUFFER_DESCRIPTOR_INIT;
         desc.label={"native plane restore",20};
         desc.size=samples.size_bytes();
@@ -177,11 +183,16 @@ struct Image { size:vec4u, chart:vec4u, samples:array<u32>, }
         Buffer buffer(at1VkDeviceCreateBuffer(device,&desc),at1VkBufferRelease);
         auto *mapped=buffer ? at1VkBufferHostPointer(buffer.get()) : nullptr;
         if (!mapped) throw std::runtime_error("Cannot map native restore plane");
-        std::memcpy(mapped,samples.data(),samples.size_bytes());
+        if constexpr(std::endian::native==std::endian::little)
+            std::memcpy(mapped,samples.data(),samples.size_bytes());
+        else {
+            auto *bytes=static_cast<std::uint8_t *>(mapped);
+            for(auto word:samples)for(unsigned shift=0;shift<32;shift+=8)*bytes++=std::uint8_t(word>>shift);
+        }
         auto from=AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT;
         from.buffer=buffer.get();
         auto to=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;
-        to.texture=target;to.aspect=aspect;
+        to.texture=target;to.aspect=aspect;to.origin.y=top;
         if (!at1VkBufferFlush(buffer.get(),0,desc.size) ||
             !at1VkEncoderCopyBufferToTexture(encoder,&from,&to,&extent))
             throw std::runtime_error("Cannot record native plane restore");
@@ -309,6 +320,9 @@ struct Image { size:vec4u, chart:vec4u, samples:array<u32>, }
         auto entry=AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
         entry.visibility=At1VkShaderStage_Fragment;entry.type=At1VkDescriptor_StorageBuffer;
         restore_pipeline_=create_pipeline(descriptor,std::span(&entry,1),restore_layout_);
+        fragment.targetCount=1;fragment.targets=&targets[1];
+        fragment.entryPoint={"depth_only",10};
+        restore_depth_=create_pipeline(descriptor,std::span(&entry,1),restore_depth_layout_);
         at1VkShaderModuleRelease(module);
 
     }
@@ -337,6 +351,8 @@ public:
         if(color_resize_)at1VkRenderPipelineRelease(std::exchange(color_resize_,nullptr));
         if(layout_)at1VkDescriptorSetLayoutRelease(layout_);
         if(pipeline_)at1VkRenderPipelineRelease(pipeline_);
+        if(restore_depth_layout_)at1VkDescriptorSetLayoutRelease(std::exchange(restore_depth_layout_,nullptr));
+        if(restore_depth_)at1VkRenderPipelineRelease(std::exchange(restore_depth_,nullptr));
         if(restore_layout_)at1VkDescriptorSetLayoutRelease(restore_layout_);
         if(restore_pipeline_)at1VkRenderPipelineRelease(restore_pipeline_);
         if(rgb_layout_)at1VkDescriptorSetLayoutRelease(rgb_layout_);
@@ -497,28 +513,43 @@ public:
                  std::span<const std::uint32_t> raw_depth,
                  std::span<const std::uint32_t> float_depth_bits) {
         const auto count=std::uint64_t(width)*height;
-        if(!device || !encoder || !destination.color || !destination.integer || !destination.depth ||
-           !width || !height || count!=color.size() || count!=raw_depth.size() || count!=float_depth_bits.size())
+        const bool with_color=destination.color!=nullptr,with_depth=destination.depth!=nullptr;
+        if(!device || !encoder || (!with_color && !with_depth) || with_depth!=bool(destination.integer) ||
+           !width || !height || (with_color && count!=color.size()) ||
+           (with_depth && (count!=raw_depth.size() || count!=float_depth_bits.size())))
             throw std::invalid_argument("Invalid native surface restore planes");
         require_ready(device);
+        if(!with_depth) {
+            // Native color banks always permit transfer destinations. An alias
+            // already owns both Z representations; this upload never binds Z.
+            const auto rows=std::min<std::uint64_t>(height,restore_buffer_limit_/(4ull*width));
+            if(!rows)throw std::runtime_error("Native color restore row exceeds buffer limit");
+            for(std::uint32_t top=0;top<height;) {
+                const auto n=std::min<std::uint32_t>(rows,height-top);
+                upload_plane(device,encoder,destination.color,At1VkTextureAspect_All,{width,n,1},
+                    color.subspan(std::size_t(top)*width,std::size_t(n)*width),top);
+                top+=n;
+            }
+            return;
+        }
         // Saved words already have the native attachment formats. Keep each
         // transfer at its exact place between other writes in this encoder.
         // The fragment fallback also handles targets without transfer usage
         // and noncanonical depth words that need the raster depth clamp.
-        if (std::endian::native==std::endian::little && color.size_bytes()<=restore_buffer_limit_ &&
-            (at1VkTextureGetUsage(destination.color)&At1VkTextureUsage_CopyDst) &&
+        if (std::endian::native==std::endian::little && raw_depth.size_bytes()<=restore_buffer_limit_ &&
+            (!with_color || (at1VkTextureGetUsage(destination.color)&At1VkTextureUsage_CopyDst)) &&
             (at1VkTextureGetUsage(destination.integer)&At1VkTextureUsage_CopyDst) &&
             (at1VkTextureGetUsage(destination.depth)&At1VkTextureUsage_CopyDst)) {
             const At1VkExtent3D extent{width,height,1};
             if (float_depth_bits.front()<=0x3f800000u && uniform_plane(raw_depth) && uniform_plane(float_depth_bits)) {
-                const bool solid=uniform_plane(color);
-                if (!solid) upload_plane(device,encoder,destination.color,At1VkTextureAspect_All,extent,color);
+                const bool solid=with_color && uniform_plane(color);
+                if (with_color && !solid) upload_plane(device,encoder,destination.color,At1VkTextureAspect_All,extent,color);
                 clear_saved_planes(encoder,solid ? destination.color : nullptr,destination.integer,destination.depth,
-                                   color.front(),raw_depth.front(),std::bit_cast<float>(float_depth_bits.front()));
+                                   with_color ? color.front() : 0,raw_depth.front(),std::bit_cast<float>(float_depth_bits.front()));
                 return;
             }
             if (std::ranges::all_of(float_depth_bits,[](auto bits){return bits<=0x3f800000u;})) {
-                upload_plane(device,encoder,destination.color,At1VkTextureAspect_All,extent,color);
+                if(with_color)upload_plane(device,encoder,destination.color,At1VkTextureAspect_All,extent,color);
                 upload_plane(device,encoder,destination.integer,At1VkTextureAspect_All,extent,raw_depth);
                 upload_plane(device,encoder,destination.depth,At1VkTextureAspect_DepthOnly,extent,float_depth_bits);
                 return;
@@ -527,9 +558,10 @@ public:
         constexpr auto header_bytes=4*sizeof(std::uint32_t);
         if(restore_buffer_limit_<=header_bytes)
             throw std::runtime_error("Native surface restore exceeds storage binding limit");
+        const auto planes=with_color ? 3u : 2u;
         const auto max_samples=std::min<std::uint64_t>(
-            (restore_buffer_limit_-header_bytes)/(3*sizeof(std::uint32_t)),
-            std::numeric_limits<std::uint32_t>::max()/3u);
+            (restore_buffer_limit_-header_bytes)/(planes*sizeof(std::uint32_t)),
+            std::numeric_limits<std::uint32_t>::max()/planes);
         const auto rows=std::uint32_t(std::min<std::uint64_t>(height,max_samples/width));
         if(!rows)throw std::runtime_error("Native surface restore row exceeds storage binding limit");
         struct Bindings {
@@ -541,7 +573,7 @@ public:
             const auto used_rows=std::min(rows,height-top);
             const auto samples=std::size_t(width)*used_rows;
             const auto offset=std::size_t(width)*top;
-            const auto bytes=header_bytes+3*samples*sizeof(std::uint32_t);
+            const auto bytes=header_bytes+planes*samples*sizeof(std::uint32_t);
             auto buffer_desc=AT1_VK_BUFFER_DESCRIPTOR_INIT;
             buffer_desc.label={"native surface restore",22};
             buffer_desc.size=bytes;buffer_desc.usage=At1VkBufferUsage_Storage;
@@ -555,14 +587,18 @@ public:
             }
             const std::array<std::uint32_t,4> header{width,top,used_rows,std::uint32_t(samples)};
             std::memcpy(mapped,header.data(),header_bytes);
-            std::memcpy(mapped+4,color.data()+offset,samples*sizeof(std::uint32_t));
-            std::memcpy(mapped+4+samples,raw_depth.data()+offset,samples*sizeof(std::uint32_t));
-            std::memcpy(mapped+4+2*samples,float_depth_bits.data()+offset,samples*sizeof(std::uint32_t));
+            auto *words=mapped+4;
+            if(with_color) {
+                std::memcpy(words,color.data()+offset,samples*sizeof(std::uint32_t));
+                words+=samples;
+            }
+            std::memcpy(words,raw_depth.data()+offset,samples*sizeof(std::uint32_t));
+            std::memcpy(words+samples,float_depth_bits.data()+offset,samples*sizeof(std::uint32_t));
             if(!at1VkBufferFlush(buffer,0,bytes))throw std::runtime_error("Cannot publish native surface restore");
             auto entry=AT1_VK_DESCRIPTOR_SET_ENTRY_INIT;
             entry.binding=0;entry.buffer=buffer;entry.size=bytes;
             auto descriptor=AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;
-            descriptor.layout=restore_layout_;descriptor.entryCount=1;descriptor.entries=&entry;
+            descriptor.layout=with_color ? restore_layout_ : restore_depth_layout_;descriptor.entryCount=1;descriptor.entries=&entry;
             const auto group=at1VkDeviceCreateDescriptorSet(device,&descriptor);
             at1VkBufferRelease(buffer);
             if(!group)throw std::runtime_error("Cannot bind native surface restore planes");
@@ -580,11 +616,12 @@ public:
         depth.depthClearValue=0;
         auto pass_descriptor=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;
         pass_descriptor.label={"native surface restore",22};
-        pass_descriptor.colorAttachmentCount=colors.size();pass_descriptor.colorAttachments=colors.data();
+        pass_descriptor.colorAttachmentCount=with_color ? 2 : 1;
+        pass_descriptor.colorAttachments=with_color ? colors.data() : &colors[1];
         pass_descriptor.depthStencilAttachment=&depth;
         const auto pass=at1VkEncoderBeginRenderPass(encoder,&pass_descriptor);
         if(!pass)throw std::runtime_error("Cannot begin native surface restore");
-        at1VkRenderPassSetPipeline(pass,restore_pipeline_);
+        at1VkRenderPassSetPipeline(pass,with_color ? restore_pipeline_ : restore_depth_);
         std::uint32_t top=0;
         for(const auto group:bindings.groups) {
             const auto used_rows=std::min(rows,height-top);
