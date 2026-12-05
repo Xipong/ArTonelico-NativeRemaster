@@ -652,18 +652,26 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
 
 // A run of overlapping destination readers must preserve the two observed
 // prefixes without rasterizing every intermediate prefix on the GPU.
-void retained_feedback_prefix_pixels() {
+void retained_feedback_prefix_pixels(bool mixed_depth=false) {
     using namespace live;
     constexpr unsigned count=32, pixels=w*h, plane_bytes=pixels*sizeof(unsigned);
+    scene_position(0);
     scene_reset(true);
     scene_extent(w,h,w,h);
     initialize_fixture_target(gpu::state(0,PSMCT32));
-    const auto stamp=[](unsigned i) {
+    const auto stamp=[mixed_depth](unsigned i) {
+        if(mixed_depth) {
+            // Each row ends with a strict tie rejection over an earlier Z
+            // writer. The lower rows preserve saturated 32-bit integer Z.
+            const auto row=i%4,step=i/4,base=row>=2 ? 0xf1234500u : 0x1200u;
+            const auto alpha=step%4==0 ? 0x81000000u : 0x21000000u;
+            return Stamp{4,3+row*9,alpha|0x431200u|i,base+(step+1)/2,1u+row%3,step%2==0};
+        }
         // Odd stamps pass alpha and write color/Z. Even stamps fail alpha
         // and replace color alone. Every triangle overlaps its predecessor.
         return Stamp{4,5,(i%2 ? 0x80000000u : 0x20000000u)|0x00101800u|i,100+i,1};
     };
-    for(unsigned i=1;i<=count;++i) triangle(stamp(i),i);
+    for(unsigned i=1;i<=count;++i) triangle(stamp(i),mixed_depth ? 1+(i-1)/(count/2) : i);
     scene_prepare();
     const auto encoder=at1VkBeginEncoding(g_device);
     scene_encode(encoder,0); // initialize the source's physical planes
@@ -672,10 +680,10 @@ void retained_feedback_prefix_pixels() {
     motion_begin_native(*SC.gen,start);
 
     const auto out=gpu::make_buffer(6ull*plane_bytes,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
-    const auto first_draw=world_raster_draws;
+    const auto first_draw=world_raster_draws,first_depth_copy=world_depth_copies;
     measure_world=true;
     for(unsigned checkpoint=0;checkpoint<2;++checkpoint) {
-        scene_encode(encoder,(checkpoint+1)*count/2);
+        scene_encode(encoder,mixed_depth ? checkpoint+1 : (checkpoint+1)*count/2);
         copy_native_planes(encoder,out,3ull*plane_bytes*checkpoint);
     }
     measure_world=false;
@@ -690,17 +698,28 @@ void retained_feedback_prefix_pixels() {
     for(unsigned checkpoint=0;checkpoint<2;++checkpoint) {
         const auto last=(checkpoint+1)*count/2;
         for(unsigned y=0;y<h;++y) for(unsigned x=0;x<w;++x) {
-            const bool inside=x>=4 && y>=5 &&
-                (2*(x-4)+1)*leg_y+(2*(y-5)+1)*leg_x<2*leg_x*leg_y;
-            const auto z=inside ? stamp(last-1).z : 0u;
+            unsigned color=0,z=0;
+            for(unsigned i=1;i<=last;++i) {
+                const auto s=stamp(i);
+                if (x<s.x || y<s.y || (2*(x-s.x)+1)*leg_y+(2*(y-s.y)+1)*leg_x>=2*leg_x*leg_y ||
+                    s.z<z || (s.z==z && s.greater)) continue;
+                if((s.color>>24)>=64) {color=s.color;z=s.z;}
+                else if(s.afail==1) color=s.color;
+                else if(s.afail==2) z=s.z;
+                else color=(color&0xff000000u)|(s.color&0xffffffu);
+            }
             const auto at=checkpoint*3*pixels+y*w+x;
-            need(data[at]==(inside ? stamp(last).color : 0u) && data[at+pixels]==z &&
-                 data[at+2*pixels]==std::bit_cast<unsigned>(float(z)/16777216.f),
-                 "ordered feedback changed RGBA, integer Z or D32");
+            const auto depth=std::bit_cast<unsigned>(float(std::min(z,0xffffffu))/16777216.f);
+            if (data[at]!=color || data[at+pixels]!=z || data[at+2*pixels]!=depth) {
+                std::cerr<<"feedback checkpoint "<<last<<" pixel "<<x<<','<<y
+                         <<" actual RGBA, integer Z, D32 "<<std::hex<<data[at]<<' '<<data[at+pixels]<<' '
+                         <<data[at+2*pixels]<<" expected "<<color<<' '<<z<<' '<<depth<<std::dec<<'\n';
+                throw std::runtime_error("ordered feedback pixel mismatch");
+            }
         }
     }
     std::cout<<"Retained feedback: "<<count<<" overlapping draws, two RGBA/Z reads, "
-             <<draws<<" Vulkan draw calls\n";
+             <<draws<<" Vulkan draw calls, "<<world_depth_copies-first_depth_copy<<" depth snapshots\n";
     // Two sampled prefixes and split coverage can cost several draws per
     // input. Replaying the entire growing prefix per primitive is quadratic.
     need(draws<=count*6,"feedback submission work exceeded the linear draw budget");
@@ -1699,6 +1718,7 @@ int main(int argc,char **argv) try {
     }
     if(argc==2 && std::string_view(argv[1])=="retained-feedback-prefix") {
         hw::retained_feedback_prefix_pixels();
+        hw::retained_feedback_prefix_pixels(true);
         return 0;
     }
     if(argc==2 && std::string_view(argv[1])=="visual-scene-reuse") {

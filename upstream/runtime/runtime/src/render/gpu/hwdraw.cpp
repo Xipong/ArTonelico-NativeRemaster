@@ -602,6 +602,11 @@ bool scene_copy_exact_depth(const Look &look) {
     return look.native_compose && look.ztest != 0;
 }
 
+bool flat_attachment_compare(const Run &run,bool exact_float,bool z16_range) {
+    return exact_float && run.shapes==1 &&
+        (run.flat_z_compare_mask==~0u || (run.flat_z_compare_mask==0xffffu && z16_range));
+}
+
 bool split_draws(const Look &l) { return l.pabe_pass || l.two_pass || l.alpha_two; }
 
 bool snapshot_census_enabled() {
@@ -10070,13 +10075,16 @@ bool OwnedScene::record_at(std::int64_t game_time_ns,At1VkEncoder encoder,
         std::array<std::uint8_t,128> planes,writes;
         unsigned count=0;
         auto d=n;
+        bool paired_depth=replay_depth.exact_float_view;
+        bool z16_range=replay_depth.z16_range;
         for (auto j=i; j<actions.size() && count<boxes.size();) {
             const auto *draw=std::get_if<Draw>(&actions[j]);
             if (!draw) break;
             if (field_batch(wave_index,batch_index,j)) break;
             if (count && (first.self_source || draw->self_source)) break;
             const bool color=draw->destination;
-            const bool depth=scene_copy_exact_depth(draw->run.look);
+            const bool depth=scene_copy_exact_depth(draw->run.look) &&
+                !flat_attachment_compare(draw->run,paired_depth,z16_range);
             const auto box=sampled[d];
             const unsigned reads=unsigned(color)|unsigned(depth)<<1;
             if (!reads || !box.area()) break;
@@ -10093,6 +10101,10 @@ bool OwnedScene::record_at(std::int64_t game_time_ns,At1VkEncoder encoder,
             writes[count]=snapshot::color |
                 (draw->run.look.zwrite || draw->run.look.two_pass ? snapshot::depth : 0u);
             planes[count++]=unsigned(color)|unsigned(depth && !covered_depth(box))<<1;
+            if (writes[count-1]&snapshot::depth) {
+                paired_depth &= draw->run.look.sloped_depth;
+                z16_range &= screen_depth_upper_bound(setup_for(*draw).data())<=0xffffu;
+            }
             ++d;++j;copied_until=j;
         }
         if (count==1 && planes[0]==(snapshot::color|snapshot::depth)) {
@@ -10213,14 +10225,19 @@ bool OwnedScene::record_at(std::int64_t game_time_ns,At1VkEncoder encoder,
         }
         const auto &draw=std::get<Draw>(action);
         const auto &run=draw.run;
-        const auto &look=run.look;
-        const bool snapshots=draw.destination || scene_copy_exact_depth(look);
+        auto look=run.look;
+        look.hardware_z=flat_attachment_compare(run,replay_depth.exact_float_view,replay_depth.z16_range);
+        if (look.hardware_z && run.snapshot_afail==2) {
+            look.fused_afail=true;
+            look.two_pass=false;
+        }
+        const bool snapshots=draw.destination || (scene_copy_exact_depth(look) && !look.hardware_z);
         if (!sampled[n].area()) { ++n; continue; }
         // A raw writer may preserve cells and use a raster depth that is
         // intentionally off the integer grid. Export before that writer,
         // not afterward when conversion would lose its authoritative bits.
         if (replay_depth.integer_pending() &&
-            (look.zwrite || look.two_pass)) {
+            (run.look.zwrite || run.look.two_pass)) {
             finish_pass();
             replay_depth.ensure_integer(encoder,width,height,actual.depth);
         }
@@ -10284,12 +10301,12 @@ bool OwnedScene::record_at(std::int64_t game_time_ns,At1VkEncoder encoder,
         };
         const auto at=run.first_vertex;
         ++n;
-        after_draw_depth(look,setup_for(draw).data());
+        after_draw_depth(run.look,setup_for(draw).data());
         if (split_draws(look)) {
             record_split_shapes(run,look,at,paint);
         } else {
             auto count=run.vertices;
-            if (!snapshots && !draw.self_source) for (;i+1<actions.size();++i,++n,++joined) {
+            if (!snapshots && !draw.self_source && !look.hardware_z) for (;i+1<actions.size();++i,++n,++joined) {
                 const auto *next=std::get_if<Draw>(&actions[i+1]);
                 if (!next || next->destination || next->self_source || next->texture!=draw.texture ||
                     !(next->run.look==look) || next->run.first_vertex!=at+count ||
@@ -10891,8 +10908,7 @@ void scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                         !draw.destination_snapshot || draw.clear || draw.clear_color || draw.clear_depth ||
                         draw.run_count!=1) break;
                     const auto &run=LV.runs[draw.run_first];
-                    if (copy.copy_exact_depth && run.shapes==1 &&
-                        (run.flat_z_compare_mask==~0u || (run.flat_z_compare_mask==0xffffu && z16_range))) {
+                    if (copy.copy_exact_depth && flat_attachment_compare(run,true,z16_range)) {
                         // f32(min(Z,0xffffff))/2^24 is exact and strictly
                         // increasing below its ceiling. Every saturated old
                         // value is still greater than this flat candidate.
