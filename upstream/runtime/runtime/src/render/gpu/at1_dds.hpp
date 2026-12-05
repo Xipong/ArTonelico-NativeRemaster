@@ -113,13 +113,49 @@ struct View {
     std::uint32_t width{},height{},format{};
     std::span<const std::uint32_t> blocks;
 };
+namespace detail {
+inline std::uint32_t rgba(std::uint32_t word, std::uint32_t format) {
+    return format == 4 ? word : (word & 0xff00ff00u) | ((word & 255u) << 16) | ((word >> 16) & 255u);
+}
+
+struct Endpoints {
+    std::uint32_t first, second;
+    bool transparent;
+
+    Endpoints(std::uint32_t word, bool bc1)
+        : first(rgb565(word & 65535u)), second(rgb565(word >> 16)),
+          transparent(bc1 && (word & 65535u) <= (word >> 16)) {}
+
+    std::uint32_t color(unsigned selector) const {
+        constexpr std::uint32_t opaque = 0xff000000u;
+        switch (selector) {
+        case 0: return first | opaque;
+        case 1: return second | opaque;
+        case 2: return opaque | (transparent ? mix_rgb(first, second, 1, 1, 2) : mix_rgb(first, second, 2, 1, 3));
+        default: return transparent ? 0 : opaque | mix_rgb(first, second, 1, 2, 3);
+        }
+    }
+};
+
+inline unsigned bc3_alpha(unsigned a, unsigned b, unsigned i) {
+    if (i == 0) return a;
+    if (i == 1) return b;
+    if (a > b) return ((8 - i) * a + (i - 1) * b) / 7;
+    if (i < 6) return ((6 - i) * a + (i - 1) * b) / 5;
+    return i == 6 ? 0 : 255;
+}
+
+inline std::uint64_t alpha_word(const std::uint32_t* block) {
+    return std::uint64_t(block[1]) << 32 | block[0];
+}
+} // namespace detail
+
 inline std::uint32_t decode_texel(const View &im, std::uint32_t x, std::uint32_t y) {
     detail::require(x<im.width && y<im.height && im.format>=1 && im.format<=5,"DDS texel bounds");
     if (im.format>=4) {
         const auto offset=std::uint64_t(y)*im.width+x;
         detail::require(offset<im.blocks.size(),"DDS pixel bounds");
-        const auto v=im.blocks[static_cast<std::size_t>(offset)];
-        return im.format==4 ? v : (v&0xff00ff00u)|((v&255u)<<16)|((v>>16)&255u);
+        return detail::rgba(im.blocks[static_cast<std::size_t>(offset)], im.format);
     }
     const auto words=im.format==1 ? 2u : 4u, p=(y&3u)*4+(x&3u);
     // Native callers may construct a View without inspect()'s DDS dimension
@@ -128,21 +164,85 @@ inline std::uint32_t decode_texel(const View &im, std::uint32_t x, std::uint32_t
     const auto offset=(std::uint64_t(y/4)*row_blocks+x/4)*words;
     detail::require(offset<=im.blocks.size() && words<=im.blocks.size()-offset,"DDS block bounds");
     const auto at=static_cast<std::size_t>(offset), c=at+(im.format==1?0u:2u);
-    const auto a=im.blocks[c]&65535, b=im.blocks[c]>>16, n=(im.blocks[c+1]>>(p*2))&3u;
-    const auto ca=detail::rgb565(a), cb=detail::rgb565(b);
-    std::uint32_t rgb=n==0?ca:n==1?cb:0, alpha=255;
-    if (im.format==1 && a<=b) {
-        if (n==2) rgb=detail::mix_rgb(ca,cb,1,1,2);
-        if (n==3) alpha=0;
-    } else if (n>=2) rgb=detail::mix_rgb(ca,cb,n==2?2:1,n==2?1:2,3);
-    if (im.format==2) alpha=((im.blocks[at+p/8]>>((p%8)*4))&15u)*17u;
-    if (im.format==3) {
-        const auto a0=im.blocks[at]&255u,a1=(im.blocks[at]>>8)&255u;
-        const std::uint64_t indices=(std::uint64_t(im.blocks[at+1])<<16)|(im.blocks[at]>>16);
-        const auto ai=unsigned((indices>>(p*3))&7);
-        alpha=ai==0?a0:ai==1?a1:0;
-        if (ai>=2) alpha=a0>a1?((8-ai)*a0+(ai-1)*a1)/7:ai<6?((6-ai)*a0+(ai-1)*a1)/5:ai==6?0:255;
+    const detail::Endpoints endpoints(im.blocks[c], im.format == 1);
+    const auto color = endpoints.color((im.blocks[c + 1] >> (p * 2)) & 3u);
+    if (im.format == 1) return color;
+    const auto block = im.blocks.data() + at;
+    unsigned alpha;
+    if (im.format == 2) alpha = ((block[p / 8] >> (p % 8 * 4)) & 15u) * 17;
+    else alpha = detail::bc3_alpha(block[0] & 255u, (block[0] >> 8) & 255u,
+                                   (detail::alpha_word(block) >> (16 + p * 3)) & 7u);
+    return (color & 0xffffffu) | (alpha << 24);
+}
+
+namespace detail {
+template<unsigned Format>
+void decode_blocks(const View& image, unsigned x, unsigned y, unsigned width, unsigned height,
+                   std::span<std::uint32_t> output) {
+    constexpr unsigned words = Format == 1 ? 2 : 4;
+    const auto stride = ((std::uint64_t(image.width) + 3) / 4) * words;
+    const auto right = x + width, bottom = y + height;
+    const auto end = ((bottom - 1) / 4) * stride + std::uint64_t((right - 1) / 4 + 1) * words;
+    require(end <= image.blocks.size(), "DDS block bounds");
+    for (unsigned by = y / 4; by <= (bottom - 1) / 4; ++by) {
+        const auto first_y = std::max(y, by * 4) - by * 4;
+        const auto end_y = std::min(4u, bottom - by * 4);
+        for (unsigned bx = x / 4; bx <= (right - 1) / 4; ++bx) {
+            const auto* block = image.blocks.data() + by * stride + std::uint64_t(bx) * words;
+            const auto* rgb = block + words - 2;
+            const auto selectors = rgb[1];
+            const auto alpha_bits = Format == 1 ? 0u : alpha_word(block);
+            const Endpoints endpoints(rgb[0], Format == 1);
+            std::uint32_t colors[4];
+            for (unsigned i = 0; i < 4; ++i)
+                colors[i] = endpoints.color(i) & (Format == 1 ? 0xffffffffu : 0xffffffu);
+            std::uint32_t alphas[8];
+            if constexpr (Format == 3) {
+                for (unsigned i = 0; i < 8; ++i)
+                    alphas[i] = bc3_alpha(block[0] & 255u, (block[0] >> 8) & 255u, i) << 24;
+            }
+            const auto first_x = std::max(x, bx * 4) - bx * 4;
+            const auto end_x = std::min(4u, right - bx * 4);
+            for (unsigned row = first_y; row < end_y; ++row) {
+                auto* dest = output.data() + std::size_t(by * 4 + row - y) * width + (bx * 4 + first_x - x);
+                for (unsigned col = first_x; col < end_x; ++col) {
+                    const unsigned p = row * 4 + col;
+                    auto value = colors[(selectors >> (p * 2)) & 3u];
+                    if constexpr (Format == 2)
+                        value |= ((alpha_bits >> (p * 4)) & 15u) * 0x11000000u;
+                    if constexpr (Format == 3)
+                        value |= alphas[(alpha_bits >> (16 + p * 3)) & 7u];
+                    *dest++ = value;
+                }
+            }
+        }
     }
-    return rgb|(alpha<<24); // raw pack alpha, NOT 255->128 normalization
+}
+} // namespace detail
+
+// Decode precisely the requested crop into tightly packed output rows.
+inline void decode_region(const View& image, unsigned x, unsigned y, unsigned width, unsigned height,
+                          std::span<std::uint32_t> output) {
+    if (width == 1 && height == 1 && output.size() == 1) {
+        output.front() = decode_texel(image, x, y);
+        return;
+    }
+    detail::require(x <= image.width && y <= image.height && width <= image.width - x &&
+                    height <= image.height - y && image.format >= 1 && image.format <= 5 &&
+                    std::uint64_t(width) * height == output.size(), "DDS region bounds");
+    if (!width || !height) return;
+    switch (image.format) {
+    case 1: return detail::decode_blocks<1>(image, x, y, width, height, output);
+    case 2: return detail::decode_blocks<2>(image, x, y, width, height, output);
+    case 3: return detail::decode_blocks<3>(image, x, y, width, height, output);
+    }
+    const auto end = std::uint64_t(y + height - 1) * image.width + x + width;
+    detail::require(end <= image.blocks.size(), "DDS pixel bounds");
+    for (unsigned row = 0; row < height; ++row) {
+        const auto* src = image.blocks.data() + std::size_t(y + row) * image.width + x;
+        auto* dest = output.data() + std::size_t(row) * width;
+        if (image.format == 4) std::copy_n(src, width, dest);
+        else std::transform(src, src + width, dest, [](auto pixel) { return detail::rgba(pixel, 5); });
+    }
 }
 }
