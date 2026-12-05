@@ -168,14 +168,19 @@ void run_field(const char *output,std::string_view route,bool sparse,bool varied
         auto replay=live::make_gen(w,h,w,h);
         const auto target=::at1::vulkan_scene::VisualTarget::retain({700,w,h},701,replay->color,replay->depth,0xffffffu);
         need(bool(target),"retain field replay destination");
+        auto mixed=std::make_shared<live::OwnedScene>(*retained);
+        // A timed invisible canvas follows the static terrain. It may become
+        // visible independently, so a captured prefix must stop before it.
+        mixed->actions.emplace_back(live::OwnedScene::Canvas{});
+        mixed->geometry_current=false;
         auto preparation=at1VkBeginEncoding(g_device);
-        need(retained->prepare_source(preparation),"prepare immutable field replay");
+        need(mixed->prepare_source(preparation),"prepare immutable field replay");
         auto prepared=at1VkEncoderFinish(preparation);
         at1VkSubmit(g_device,1,&prepared);
         at1VkCommandBufferRelease(prepared);at1VkEncoderRelease(preparation);
-        for(unsigned quarter=1;quarter<=3;++quarter) {
+        const auto read_sample=[&](std::int64_t time) {
             auto sample=at1VkBeginEncoding(g_device);
-            need(retained->record_at(std::int64_t(quarter)*4'000'000,sample,*target),"record native field sample");
+            need(mixed->record_at(time,sample,*target),"record native field sample");
             const auto buffer=make_buffer(sizeof actual,At1VkBufferUsage_CopySrc|At1VkBufferUsage_CopyDst);
             auto &depth=*live::LV.replay_scratch.planes->depth_owner;
             depth.ensure_integer(sample,w,h,target->views().depth);
@@ -188,12 +193,98 @@ void run_field(const char *output,std::string_view route,bool sparse,bool varied
                 const At1VkExtent3D extent{w,h,1};at1VkEncoderCopyTextureToBuffer(sample,&src,&dst,&extent);
             }
             live::flush_world_parameters();
-            auto command=at1VkEncoderFinish(sample);at1VkSubmit(g_device,1,&command);
+            auto command=at1VkEncoderFinish(sample);
+            need(command && at1VkSubmit(g_device,1,&command),"submit native field sample");
+            mixed->recording_submitted(*target);
             at1VkCommandBufferRelease(command);at1VkEncoderRelease(sample);
             std::array<unsigned,3*w*h> sampled{};
             need(read_replay_buffer(buffer,sizeof sampled,sampled.data()),"read native field sample");
             at1VkBufferRelease(buffer);
-            need(sampled==actual,"retained field changed exact RGBA8/R32Uint/Depth32Float");
+            return sampled;
+        };
+        for(unsigned quarter=1;quarter<=3;++quarter) {
+            if(quarter==2) {
+                // A capture in an abandoned encoder must never authorize a
+                // later restore. Retry immediately at the same timestamp.
+                auto dropped=at1VkBeginEncoding(g_device);
+                need(mixed->record_at(8'000'000,dropped,*target),"record abandoned terrain sample");
+                at1VkEncoderRelease(dropped);
+            }
+            need(read_sample(std::int64_t(quarter)*4'000'000)==actual,
+                 "retained field changed exact RGBA8/R32Uint/Depth32Float");
+        }
+        // Keep every draw and material, but replace the original off-grid
+        // backdrop with a transparent clear. The uncovered corner observes
+        // all three new planes and rules out restoring the old terrain.
+        const auto original_seed=std::exchange(mixed->seed,{});
+        const auto original_clear=mixed->clear;
+        mixed->clear={};
+        const auto replaced=read_sample(12'000'000);
+        need(replaced[0]==0 && replaced[w*h]==0 && replaced[2*w*h]==0,
+             "changing the scene seed must invalidate the cached terrain");
+        need(read_sample(16'000'000)==replaced && read_sample(20'000'000)==replaced,
+             "replayed terrain must preserve both its footprint and the surrounding clear");
+        if (route=="grouped" && !varied) {
+            // The terrain is stationary on three different backgrounds. Verify
+            // each complete image and compare actual Vulkan pass counts on cold
+            // and repeated samples, even across a discarded capture.
+            const std::array<std::uint8_t,4> dark{},red{255,0,0,255},blue{0,0,255,255};
+            const auto observed=[&](auto clear,unsigned &work) {
+                mixed->clear=clear;
+                const auto before=render_passes;
+                auto result=read_sample(20'000'000);
+                work=render_passes-before;
+                return result;
+            };
+            unsigned cold{},hot{};
+            const auto on_red=observed(red,cold);
+            need(on_red[0]==0xff0000ffu && on_red!=replaced,"first red backdrop must reach every consumer");
+            auto dropped=at1VkBeginEncoding(g_device);
+            need(mixed->record_at(20'000'000,dropped,*target),"record alternate terrain before cancellation");
+            at1VkEncoderRelease(dropped);
+            need(observed(dark,hot)==replaced && hot<cold,"cancelled red capture must preserve the hot dark backdrop");
+            need(observed(red,hot)==on_red,"retry red capture after cancellation");
+            const auto on_blue=observed(blue,cold);
+            need(on_blue[0]==0xffff0000u && on_blue!=on_red,"third backdrop must be an independent image");
+            need(observed(red,hot)==on_red && hot<cold,"second complete backdrop must stay warm");
+            need(observed(blue,hot)==on_blue,"capture the third backdrop after its repeat");
+            need(observed(dark,hot)==replaced && hot<cold,"first backdrop must survive the third publication");
+            const auto dark_hot=hot;
+            need(observed(blue,hot)==on_blue && hot<cold,"third cached backdrop must preserve all three planes");
+
+            // This captured input has arbitrary pixels across the whole target.
+            // Its three full planes consume the entire terrain storage budget.
+            mixed->seed=original_seed;
+            need(observed(original_clear,cold)==actual && observed(original_clear,cold)==actual,
+                 "full seeded terrain must reproduce its independent three-plane oracle");
+            need(observed(original_clear,hot)==actual && hot<cold,"the full seeded terrain must be reusable");
+            mixed->seed.reset();
+            need(observed(dark,cold)==replaced && cold>dark_hot,"full-sized terrain must evict the old patch");
+            // Re-acquire one feedback pool allocation after its previous scene
+            // releases it. The allocation and all image handles can stay the
+            // same while a later producer replaces its color at the same time.
+            auto pooled=std::make_shared<live::OwnedScene::Seed>();
+            const auto replace_pooled_color=[&](unsigned color) {
+                need(pooled.use_count()==1,"feedback seed can be overwritten only after its readers release it");
+                const At1VkExtent3D size{w,h,1};
+                need(pooled->prepare(g_device,size,{live::SeedDepthValue{0,true},false}),"prepare pooled feedback image");
+                pooled->exact_float_view=pooled->z16_range=pooled->z24_range=true;
+                auto dst=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;dst.texture=pooled->color;
+                At1VkTexelCopyBufferLayout rows{};rows.bytesPerRow=w*4;rows.rowsPerImage=h;
+                std::array<unsigned,w*h> rgba{};rgba.fill(color);
+                at1VkUploadTexture(g_device,&dst,rgba.data(),sizeof rgba,&rows,&size);
+            };
+            replace_pooled_color(0xff221168u);
+            mixed->seed=pooled;
+            const auto orange=observed(dark,cold);
+            need(orange[0]==0xff221168u && observed(dark,cold)==orange && observed(dark,hot)==orange && hot<cold,
+                 "first version of pooled feedback must become reusable");
+            mixed->seed.reset();
+            need(observed(std::array<std::uint8_t,4>{0,255,0,255},cold)[0]==0xff00ff00u,"release old feedback readers");
+            replace_pooled_color(0xffab7981u);
+            mixed->seed=pooled;
+            const auto replacement=observed(dark,cold);
+            need(replacement[0]==0xffab7981u && replacement!=orange,"overwritten pooled feedback pixels must invalidate terrain");
         }
         std::cout<<"PASS retained field: three visual timestamps match the original color/depth.\n";
     }

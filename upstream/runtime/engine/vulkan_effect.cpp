@@ -21,7 +21,7 @@ struct EffectRenderer::Resources {
     At1VkBuffer vertices_{};
     std::uint64_t vertex_offset_{},resource_content_key_{};
     std::uint32_t vertex_count_{};
-    bool writes_scene_depth_{},supports_paired_depth_{},main_scene_load_only_{};
+    bool writes_scene_depth_{},supports_paired_depth_{},main_scene_load_only_{},scene_local_{};
     EffectTarget scene_{};
     At1VkDescriptorSet scene_sample_{};
     std::vector<EffectPlan::Sprite> sprites_;
@@ -69,6 +69,26 @@ const EffectRenderer::Resources *EffectRenderer::Recording::resources_at(std::in
     const auto after=std::upper_bound(events_.begin(),events_.end(),time_ns,
         [](auto time,const auto &event){return time<event.time_ns;});
     return after==events_.begin() ? nullptr : (after-1)->value.get();
+}
+
+bool EffectRenderer::Recording::scene_local_at(std::int64_t time) const noexcept {
+    const auto *selected=resources_at(time);
+    return !selected || selected->scene_local_;
+}
+
+bool EffectRenderer::Recording::same_scene_sample(std::int64_t time,const Recording &old,std::int64_t old_time) const noexcept {
+    const auto *selected=resources_at(time);
+    if(selected!=old.resources_at(old_time))return false;
+    if(!selected)return true;
+    if(!selected->scene_local_)return false;
+    if(this==&old && time==old_time)return true;
+    // The immutable plan includes the selected cel, materials and order.
+    // Its channels are captured by each publication and may differ even
+    // when both samples select the same resource activation.
+    const auto &current=visual_channels_.at(selected),&previous=old.visual_channels_.at(selected);
+    for(std::size_t i=0;i<current.size();++i)
+        if(current[i]->evaluate(time)!=previous[i]->evaluate(old_time))return false;
+    return true;
 }
 
 EffectRenderer::Resources::~Resources() {
@@ -192,6 +212,9 @@ std::unique_ptr<EffectRenderer::Recording> EffectRenderer::prepare(const Group &
     auto out=std::make_shared<Resources>();
     out->owner_=storage_;
     out->scene_=scene;out->scene_sample_=bindings.source[0];
+    // With just the scene target and immutable image materials, replay has
+    // no private render targets or backdrop snapshots to update.
+    out->scene_local_=source.surfaces.size()==1 && !out->scene_sample_;
     out->vertex_count_=static_cast<std::uint32_t>(plan->vertices.size());
     VisualContent content;
     content.bytes(std::as_bytes(std::span(plan->vertices)));

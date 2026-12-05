@@ -34,6 +34,8 @@ public:
         std::uint64_t source_owner() const noexcept { return source_owner_; }
         std::uint64_t source_lifetime() const noexcept { return source_lifetime_; }
         std::uint64_t content_key() const noexcept { return sampled_content_key_; }
+        bool scene_local_at(std::int64_t time_ns) const noexcept;
+        bool same_scene_sample(std::int64_t time_ns,const Recording &old,std::int64_t old_time_ns) const noexcept;
         Recording(const Recording &) = delete;
         Recording &operator=(const Recording &) = delete;
     private:

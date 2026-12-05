@@ -91,13 +91,14 @@ struct Point {
     bool operator==(const Point &) const = default;
 };
 using Triangle=std::array<Point,3>;
+constexpr double raster_pad=1.0; // Screen transform, viewport and raster rounding
 struct Footprint {
     Rect bounds; // conservative, scissored rectangle used by the original copy
     Triangle xy; // actual projected vertices in physical pixel coordinates
     bool inside; // every vertex strictly inside the viewport, beyond rounding allowance
+    double error=raster_pad; // maximum position error on either physical pixel axis
 };
 
-constexpr double raster_pad=1.0; // covers vertex f32 transform, viewport and raster subpixel rounding
 inline Point delta(Point a, Point b) { return {b.x-a.x,b.y-a.y}; }
 inline double norm1(Point a) { return std::abs(a.x)+std::abs(a.y); }
 inline double cross(Point a, Point b) { return a.x*b.y-a.y*b.x; }
@@ -109,7 +110,8 @@ inline bool disjoint(const Footprint &a, const Footprint &b) {
     // Do not reason about the shared edges or precision of a generated clip
     // vertex. Outside the viewport only the original conservative box is used.
     if (!a.inside || !b.inside) return false;
-    const auto separated=[](const Triangle &p,const Triangle &q) {
+    const auto pad=std::max(a.error,b.error);
+    const auto separated=[pad](const Triangle &p,const Triangle &q) {
         for (unsigned i=0;i<3;++i) {
             const auto u=p[i], v=p[(i+1)%3];
             const auto edge=delta(u,v);
@@ -118,9 +120,9 @@ inline bool disjoint(const Footprint &a, const Footprint &b) {
             const auto side=[&](Point r) { return cross(edge,delta(u,r)); };
             double lo=side(q[0]), hi=lo;
             for (unsigned j=1;j<3;++j) { lo=std::min(lo,side(q[j])); hi=std::max(hi,side(q[j])); }
-            const double opposite=side(p[(i+2)%3]), margin=2*raster_pad*e;
+            const double opposite=side(p[(i+2)%3]), margin=2*pad*e;
             // The fixed axis separates both triangles even after each
-            // endpoint moves by up to one pixel on each axis.
+            // endpoint moves within the certified error on each axis.
             if (lo>std::max(opposite,0.0)+margin || hi<std::min(opposite,0.0)-margin) return true;
             for (unsigned j=0;j<3;++j) {
                 const auto s=q[j], t=q[(j+1)%3];
@@ -132,7 +134,7 @@ inline bool disjoint(const Footprint &a, const Footprint &b) {
                 // when the third vertices stay on opposite sides. Bound
                 // all three terms of cross(edge+dE, vertex+dV).
                 const auto stable=[&](Point r, double value) {
-                    return std::abs(value)>2*raster_pad*(e+norm1(delta(u,r)))+8*raster_pad*raster_pad;
+                    return std::abs(value)>2*pad*(e+norm1(delta(u,r)))+8*pad*pad;
                 };
                 if ((opposite<0)!=(other<0) && stable(p[(i+2)%3],opposite) && stable(w,other)) return true;
             }

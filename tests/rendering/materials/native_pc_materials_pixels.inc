@@ -1264,7 +1264,17 @@ void hip_snapshot_bounds() {
     auto occluder=layer;
     occluder.x=16;occluder.w=6;occluder.z=250;occluder.color=0x80104090;
     auto ahead=recipe(occluder,PSMCT24,2,depth_format);
-    const auto render_model=[&](Recipe input) { return render({backdrop,ahead,input}); };
+    const auto render_model=[&](Recipe input) {
+        if (!(input.source.resource>>63)) {
+            // Equivalent model coordinates outside the bounded CPU projection.
+            // Power-of-two rescaling keeps the GPU clip positions exactly equal.
+            auto reference=std::make_shared<scene_source::WorldGeometry>(*input.source.geometry);
+            for (auto &v:reference->vertices) v.local[0]*=0x1p25f;
+            for (auto &v:input.source.model[0]) v*=0x1p-25f;
+            input.source.geometry=std::move(reference);
+        }
+        return render({backdrop,ahead,input});
+    };
     const auto depth_equal=[](const Pixels &a,const Pixels &b) {
         return a.color==b.color && std::ranges::equal(a.depth,b.depth,[](float x,float y) {
             return std::bit_cast<unsigned>(x)==std::bit_cast<unsigned>(y);
@@ -1281,6 +1291,25 @@ void hip_snapshot_bounds() {
     hip.source.instance=101;hip.source.resource=(1ull<<63)|101;
     const auto candidate=render_model(hip);
     need(depth_equal(candidate,baseline),"HiP snapshot ROI retains exact RGBA8 and D32 at overlap and alpha edges");
+    for (auto space:{scene_source::WorldSpace::world,scene_source::WorldSpace::billboard}) {
+        auto field=recipe(leaf,PSMCT24,118,depth_format);
+        field.source.space=space;
+        field.source.source.camera.view[3][0]=2.f;
+        field.source.source.camera.projection[3][1]=1.f;
+        if (space==scene_source::WorldSpace::billboard) field.source.source.anchor[0]=3.f;
+        const auto bytes=world_color_copy_bytes;
+        measure_world=true;
+        const auto expected=render_model(field);
+        const auto split_bytes=world_color_copy_bytes-bytes;
+        field.source.resource|=1ull<<63;
+        const auto actual=render_model(field);
+        const auto shared_bytes=world_color_copy_bytes-bytes-split_bytes;
+        measure_world=false;
+        need(depth_equal(expected,actual) && actual.color!=without_model.color,
+             "field triangles preserve overlapping blended colors and exact Z on the moving camera chart");
+        std::cout<<"Field framebuffer bytes, space="<<unsigned(space)
+                 <<" unrestricted="<<split_bytes<<" projected="<<shared_bytes<<'\n';
+    }
     // Identical screen coverage is not a shared-edge separation proof:
     // the second translucent primitive must see the first primitive's RGB/Z.
     auto overlap_model=model,overlap_hip=hip;

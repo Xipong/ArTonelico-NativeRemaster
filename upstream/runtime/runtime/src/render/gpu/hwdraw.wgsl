@@ -2159,21 +2159,17 @@ fn field_blend(dst: vec3i, packed: u32) -> vec3i {
     let cs=vec3i(vec3u(packed,packed>>8u,packed>>16u)&vec3u(255u));
     return clamp(dst+(((cs-dst)*i32(packed>>24u))>>vec3u(7u)),vec3i(0),vec3i(255));
 }
-// The compute pass reads the existing attachments directly. The following
-// render pass binds only this intermediate, never the live source views.
-@group(0) @binding(9) var field_live_color: texture_2d<f32>;
+// Each invocation owns one CT24 pixel for the complete ordered fold.
+// Only the depth outcome crosses into the attachment pass.
+@group(0) @binding(9) var field_live_color: texture_storage_2d<rgba8unorm,read_write>;
 @group(0) @binding(10) var field_live_depth: texture_2d<u32>;
-@group(0) @binding(11) var<storage,read_write> field_results: array<vec2u>;
+@group(0) @binding(10) var field_native_depth: texture_depth_2d;
+@group(0) @binding(11) var<storage,read_write> field_results: array<u32>;
 
-@compute @workgroup_size(8,8)
-fn cs_field_resolve(@builtin(global_invocation_id) id: vec3u) {
-    let bounds=field_meta[1];
-    if (any(id.xy>=bounds.zw)) { return; }
-    let at=bounds.xy+id.xy;
-    let result_index=id.y*bounds.z+id.x;
+fn fold_field(at: vec2u,result_index: u32,initial_z: u32) {
     var rgb=vec3i(0);
-    var z=0u;
-    var loaded_z=false;
+    var dst_alpha=0.0;
+    var z=initial_z&0xffffu;
     var color_written=false;
     var depth_written=false;
     for (var i=0u;i<field_meta[0].x;i++) {
@@ -2184,25 +2180,42 @@ fn cs_field_resolve(@builtin(global_invocation_id) id: vec3u) {
         let aref=(s.y>>24u);
         // Zero changes no RGB, but passes the alpha gate at AREF=0.
         if ((s.y&65536u)==0u || (alpha==0u && aref!=0u)) { continue; }
-        if (!loaded_z) {
-            loaded_z=true;
-            z=textureLoad(field_live_depth,vec2i(at),0).r&0xffffu;
-        }
         let source_z=s.y&0xffffu;
         if (source_z<z) { continue; }
         if (alpha!=0u) {
             if (!color_written) {
                 color_written=true;
-                rgb=vec3i(round(textureLoad(field_live_color,vec2i(at),0).rgb*255.0));
+                let previous=textureLoad(field_live_color,vec2i(at));
+                rgb=vec3i(round(previous.rgb*255.0));
+                dst_alpha=previous.a;
             }
             rgb=field_blend(rgb,s.x);
         }
         // Zero alpha at reference zero still owns its passing depth write.
         if (alpha>=aref) { z=source_z; depth_written=true; }
     }
-    let c=vec3u(rgb);
-    let packed=c.r|(c.g<<8u)|(c.b<<16u)|select(0u,0x1000000u,color_written);
-    field_results[result_index]=vec2u(packed,select(0u,z|0x10000u,depth_written));
+    if (color_written) {
+        textureStore(field_live_color,vec2i(at),vec4f(vec3f(rgb)/255.0,dst_alpha));
+    }
+    field_results[result_index]=select(0u,z|0x10000u,depth_written);
+}
+
+@compute @workgroup_size(8,8)
+fn cs_field_resolve(@builtin(global_invocation_id) id: vec3u) {
+    let bounds=field_meta[1];
+    if (any(id.xy>=bounds.zw)) { return; }
+    let at=bounds.xy+id.xy;
+    fold_field(at,id.y*bounds.z+id.x,textureLoad(field_live_depth,vec2i(at),0).r);
+}
+
+@compute @workgroup_size(8,8)
+fn cs_field_resolve_d32(@builtin(global_invocation_id) id: vec3u) {
+    let bounds=field_meta[1];
+    if (any(id.xy>=bounds.zw)) { return; }
+    let at=bounds.xy+id.xy;
+    let value=textureLoad(field_native_depth,vec2i(at),0);
+    let z=u32(clamp(round(value*16777216.0),0.0,16777215.0));
+    fold_field(at,id.y*bounds.z+id.x,z);
 }
 
 @vertex
@@ -2210,25 +2223,18 @@ fn vs_field_write(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
     return field_fullscreen_vertex(i);
 }
 
-fn field_result(pos: vec4f) -> vec2u {
+struct FieldDepthOut {
+    @location(0) integer_depth: u32,
+    @builtin(frag_depth) depth: f32,
+}
+
+@fragment
+fn fs_field_write_depth(@builtin(position) pos: vec4f) -> FieldDepthOut {
     let bounds=field_meta[1];
     let p=vec2u(pos.xy)-bounds.xy;
-    if (any(p>=bounds.zw)) { return vec2u(0u); }
-    return field_results[p.y*bounds.z+p.x];
-}
-
-@fragment
-fn fs_field_write_color(@builtin(position) pos: vec4f) -> NativeOut {
-    let packed=field_result(pos).x;
-    if ((packed&0x1000000u)==0u) { discard; }
-    let rgb=vec3u(packed,packed>>8u,packed>>16u)&vec3u(255u);
-    return NativeOut(vec4f(vec3f(rgb)/255.0,0.0),0u);
-}
-
-@fragment
-fn fs_field_write_depth(@builtin(position) pos: vec4f) -> DepthOut {
-    let packed=field_result(pos).y;
+    if (any(p>=bounds.zw)) { discard; }
+    let packed=field_results[p.y*bounds.z+p.x];
     if (packed==0u) { discard; }
     let z=packed&0xffffu;
-    return DepthOut(vec4f(0.0),z,sample_depth(z));
+    return FieldDepthOut(z,sample_depth(z));
 }

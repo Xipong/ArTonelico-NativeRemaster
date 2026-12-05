@@ -294,6 +294,7 @@ void exercise_typed_material(At1VkDevice device,At1VkDevice queue) {
         assert(work);
         const auto retained=renderer.prepare(source,target,{0,255,255});
         assert(retained);
+        assert(!work->scene_local_at(0));
         const auto encoder=at1VkBeginEncoding(device); assert(encoder);
         assert(clear.encode(encoder,{color.view,depth.view,At1VkLoadOp_Clear,{0,0,32/255.,1}},nullptr,0,{}));
         assert(renderer.record(encoder,*work));
@@ -338,6 +339,10 @@ void exercise_typed_material(At1VkDevice device,At1VkDevice queue) {
     std::get<author::HseDraw>(resident.passes.front()).transform.origin.x16=64;
     resident.time_ns=tick_ns;
     const auto right=renderer.prepare(resident,target,{0,255,255});assert(right);
+    assert(right->scene_local_at(tick_ns));
+    assert(right->same_scene_sample(tick_ns+1,*right,tick_ns));
+    assert(!right->same_scene_sample(tick_ns/2,*right,tick_ns/4));
+    assert(!right->same_scene_sample(tick_ns,*left,0));
     const Texture sampled_color(device,gpu::Painter::color_format,At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_CopySrc);
     const Texture sampled_depth(device,gpu::Painter::depth_format,At1VkTextureUsage_DepthStencilAttachment);
     const gpu::EffectTarget sampled{sampled_color.view,sampled_depth.view,nullptr,side,side,255};

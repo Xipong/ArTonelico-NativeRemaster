@@ -263,10 +263,17 @@ int main() {
         {1,16'666'666},{},actor.publish(to,{1,16'666'666}),{}});
     for(unsigned part=0;part<7;++part) {
         auto value=object(16'666'666);value.model[3][0]=float(part);
+        value.actor_opacity=std::uint8_t(16+part);
         value.placement_visual=placement;
         const auto sampled=visual_state::evaluate(value,8'333'333);
         close(sampled.source.anchor[0],3);close(sampled.model[3][0],part);
+        assert(sampled.tint>>24==value.actor_opacity);
     }
+    from.billboard[0][1]=.001f;from.billboard[1][0]=-0.f;
+    auto signed_zero=from;signed_zero.billboard[1][0]=0.f;
+    visual_state::ActorSegment exact({1,0},from,{1,10},signed_zero,false,visual_state::ActorSegment::orientation);
+    auto endpoint=object(10);exact.sample(endpoint,10);
+    assert(std::signbit(endpoint.source.billboard[1][0]) && endpoint.source.billboard[0][1]==.001f);
 
     // Authored skeletal sampling and weighted inverse-bind composition do
     // not quantize to the source publication or modify shared program state.
