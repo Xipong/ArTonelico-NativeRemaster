@@ -1832,6 +1832,7 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
         std::vector<scene_snapshot_batch::Rect> bounds;
         std::vector<HeldFieldWave> fields;
         std::size_t field_prefix{},prefix_waves{},prefix_draws{};
+        scene_snapshot_batch::Rect prefix_patch{};
         std::shared_ptr<SceneBindings> bindings;
         mutable std::map<std::array<std::uintptr_t,2>,
             std::shared_ptr<std::remove_pointer_t<At1VkDescriptorSet>>> field_inputs;
@@ -2955,9 +2956,10 @@ void motion_begin_native(Gen &g,const LOp &draw) {
 }
 
 void copy_seed_plane(At1VkEncoder enc,At1VkTexture src,At1VkTexture dst,At1VkExtent3D extent,
-                     At1VkTextureAspect aspect=At1VkTextureAspect_All) {
+                     At1VkTextureAspect aspect=At1VkTextureAspect_All,At1VkOrigin3D source={},At1VkOrigin3D destination={}) {
     auto from=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT,to=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;
     from.texture=src;to.texture=dst;from.aspect=to.aspect=aspect;
+    from.origin=source;to.origin=destination;
     LV.encoded_work=true;
     at1VkEncoderCopyTextureToTexture(enc,&from,&to,&extent);
 }
@@ -9880,6 +9882,13 @@ bool OwnedScene::prepare_source(At1VkEncoder encoder) const noexcept try {
             if(prefix<actions.size() && pixels>=std::uint64_t(width)*height) {
                 candidate->field_prefix=prefix;
                 candidate->prefix_waves=waves;candidate->prefix_draws=draws;
+                scene_snapshot_batch::Rect covered{};
+                for(const auto &box:std::span(candidate->bounds).first(draws))
+                    if(box.area())covered=scene_snapshot_batch::unite(covered,box);
+                // A full clear writes each sample once. A transfer reads
+                // and writes it. Clear plus patch moves fewer bytes when
+                // the certified footprint covers less than half the target.
+                if(covered.area()<std::uint64_t(width)*height/2)candidate->prefix_patch=covered;
             }
             std::vector<std::uint32_t> words;
             const auto alignment=std::max<std::size_t>(4,g_gpu.field_storage_alignment);
@@ -9938,12 +9947,13 @@ static bool replay_held_canvas(At1VkEncoder encoder,At1VkTexture color,
 }
 
 bool record_motion_seed(At1VkEncoder encoder,const OwnedScene::Seed &seed,
-        const ::at1::vulkan_scene::VisualTarget &output,SceneDepth &scratch) {
-    const auto layout=output.layout();
-    const At1VkExtent3D extent{layout.width,layout.height,1};
-    copy_seed_plane(encoder,seed.color,output.color(),extent);
-    if(seed.exact) copy_seed_plane(encoder,seed.exact,scratch.integer,extent);
-    if(seed.depth) copy_seed_plane(encoder,seed.depth,output.depth(),extent,At1VkTextureAspect_DepthOnly);
+        const ::at1::vulkan_scene::VisualTarget &output,SceneDepth &scratch,scene_snapshot_batch::Rect area={}) {
+    if(!area.area())area={0,0,output.layout().width,output.layout().height};
+    const At1VkExtent3D extent{area.w,area.h,1};
+    const At1VkOrigin3D destination{area.x,area.y,0};
+    copy_seed_plane(encoder,seed.color,output.color(),extent,At1VkTextureAspect_All,{},destination);
+    if(seed.exact) copy_seed_plane(encoder,seed.exact,scratch.integer,extent,At1VkTextureAspect_All,{},destination);
+    if(seed.depth) copy_seed_plane(encoder,seed.depth,output.depth(),extent,At1VkTextureAspect_DepthOnly,{},destination);
     scratch.exact_float_view=seed.exact_float_view;
     scratch.z16_range=seed.z16_range;
     scratch.z24_range=seed.z24_range;
@@ -10290,17 +10300,18 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         commands.vertices(0,vb);
     };
     auto &replay_depth=*target.depth_owner;
+    const Box patch=use_prefix && !seed ? geometry->prefix_patch : Box{};
     if (!applied) {
-        if (initial) {
-            if(!record_motion_seed(encoder,*initial,output,replay_depth)) return false;
-        } else {
+        if (!initial || patch.area()) {
             rp=pass(true);
             if (!rp) return false;
             // The first ordinary draws can share the attachment clear. Any
             // copy, compute or other pass owner closes it before recording.
-            start_vertices(rp);
+            if(initial)finish_pass();
+            else start_vertices(rp);
             replay_depth.native_clear();
         }
+        if(initial && !record_motion_seed(encoder,*initial,output,replay_depth,patch))return false;
     }
     // The replay scratch is reused with a different exclusive float plane
     // on each recording. Its range and integer-equivalence certificates
@@ -10442,11 +10453,15 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             if(repeated_prefix) {
                 capture->planes=std::make_shared<Seed>();
                 auto &planes=*capture->planes;
-                const At1VkExtent3D extent{width,height,1};
+                // A frozen external seed can carry arbitrary pixels outside
+                // the draws. Only an authored clear certifies those pixels.
+                const Box area=!seed && geometry->prefix_patch.area() ? geometry->prefix_patch : Box{0,0,width,height};
+                const At1VkExtent3D extent{area.w,area.h,1};
+                const At1VkOrigin3D origin{area.x,area.y,0};
                 if(planes.prepare(device,extent,{{},false})) {
-                    copy(output.color(),planes.color);
-                    copy(replay_depth.integer,planes.exact);
-                    copy(actual.depth,planes.depth,At1VkTextureAspect_DepthOnly);
+                    copy_seed_plane(encoder,output.color(),planes.color,extent,At1VkTextureAspect_All,origin);
+                    copy_seed_plane(encoder,replay_depth.integer,planes.exact,extent,At1VkTextureAspect_All,origin);
+                    copy_seed_plane(encoder,actual.depth,planes.depth,extent,At1VkTextureAspect_DepthOnly,origin);
                     planes.exact_float_view=replay_depth.exact_float_view;
                     planes.z16_range=replay_depth.z16_range;planes.z24_range=replay_depth.z24_range;
                     planes.integer_pending=replay_depth.integer_pending();

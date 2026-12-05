@@ -220,6 +220,8 @@ void run_field(const char *output,std::string_view route,bool sparse,bool varied
         const auto replaced=read_sample(12'000'000);
         need(replaced[0]==0 && replaced[w*h]==0 && replaced[2*w*h]==0,
              "changing the scene seed must invalidate the cached terrain");
+        need(read_sample(16'000'000)==replaced && read_sample(20'000'000)==replaced,
+             "replayed terrain must preserve both its footprint and the surrounding clear");
         std::cout<<"PASS retained field: three visual timestamps match the original color/depth.\n";
     }
     std::ofstream file(output,std::ios::binary);
