@@ -1148,7 +1148,7 @@ Rendered render_pending(bool surface, const std::function<void()> &before_presen
     }
     core_sample(Who::Render);
     crash::test_poll(crash::Thread::Gpu);
-    return renderer::render_pending([&](const renderer::DisplayPicture &picture) {
+    return renderer::render_pending(surface,[&](const renderer::DisplayPicture &picture) {
         const auto source=tail_trace::source_frame;
         {
             const tail_trace::Scope capture("render-seal-capture",source);
@@ -1158,16 +1158,7 @@ Rendered render_pending(bool surface, const std::function<void()> &before_presen
             const tail_trace::Scope prepare("render-seal-before-present",source);
             before_present();
         }
-        if (surface) {
-            const tail_trace::Scope present("render-seal-present",source);
-            renderer::present(picture);
-        }
         dump_frame(picture, renderer::present_frame());
-        // Headless rendering/readback is not a displayed image. Its marker
-        // still retires the source submission even when no copy was requested.
-        if (!surface) {
-            if (const auto source = renderer::present_pointer_source()) native_pointer_presented(source, false);
-        }
     }, budget_ms);
 }
 

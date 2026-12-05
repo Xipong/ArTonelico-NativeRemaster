@@ -80,17 +80,14 @@ bool attach_window(int kind, void *display, std::uint64_t window, void *surface,
 void resize_window(std::uint32_t width, std::uint32_t height);
 const char *configure_window_video(std::uint32_t width, std::uint32_t height,
                                    int render_percent, int present_mode, int frame_latency);
-bool present(const DisplayPicture &picture);
 void start_thread();
 void flush_and_wait();
 void post_present();
 std::uint32_t present_frame();  // the emulation frame the picture that is being presented belongs to (drawing thread)
 // The render queue's current drawing interval, independent of the newer EE clock.
 std::uint64_t input_source_frame() noexcept;
-int present_aspect();
-std::uint64_t present_pointer_source();
 std::uint32_t reset_source_timeline(std::uint64_t next_frame); // EE only; no implied support for wide state load // -1 inherited policy, 0 native4:3, 1 Hor+16:9; queued-frame-owned
-Rendered render_pending(const std::function<void(const DisplayPicture &)> &on_present, double budget_ms);
+Rendered render_pending(bool surface,const std::function<void(const DisplayPicture &)> &on_present, double budget_ms);
 std::uint64_t primitives_drawn();
 void stats();
 

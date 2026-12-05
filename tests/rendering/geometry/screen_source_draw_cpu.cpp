@@ -153,7 +153,7 @@ void check_queued_battle_draws() {
     using namespace ps2::renderer;
     namespace window=at1::window_ui;
     const auto drain=[] {
-        assert(render_pending({},1000)==ps2::Rendered::idle);
+        assert(render_pending(false,{},1000)==ps2::Rendered::idle);
         queue::role()=queue::Role::Emulation;
     };
     queue::render().start(4096);
@@ -208,7 +208,7 @@ void check_queued_battle_draws() {
     while(gpu::uploaded_meshes.size()<4) {
         const auto before=gpu::uploaded_meshes.size();
         const auto ticket=queue::render().wake_ticket();
-        const auto state=render_pending({},0);
+        const auto state=render_pending(false,{},0);
         assert(gpu::uploaded_meshes.size()<=before+1 && gpu::ui_draws==expected);
         if(state==ps2::Rendered::waiting)
             queue::render().wait_for_deadline(std::chrono::steady_clock::now()+std::chrono::milliseconds(100),ticket,true,true);

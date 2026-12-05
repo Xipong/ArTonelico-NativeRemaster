@@ -1444,18 +1444,7 @@ DisplayPicture display_picture() {
     return {turn.present_color().value,size.width,size.height};
 }
 
-static scene_source::Frame g_source_frame;
-static bool g_present_movie = false;
-static ::at1::camera::AspectRatio g_next_scene_aspect = ::at1::camera::classic_aspect;
-bool present(const DisplayPicture &picture) {
-    if (!gpu::has_surface() || !picture) {
-        if (gpu::has_surface()) gpu::advance_blank_source(g_next_scene_aspect);
-        native_pointer_presented(present_pointer_source(), false);
-        return false;
-    }
-    const gpu::DisplaySource src{picture.native_color,picture.width,picture.height,g_present_movie};
-    return gpu::present(src, g_source_frame, present_aspect(), g_next_scene_aspect);
-}
+static std::uint32_t last_source_frame;
 
 bool display(std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height) {
     return display(display_picture(),rgba,width,height);
@@ -1468,17 +1457,6 @@ bool display(const DisplayPicture &picture, std::vector<std::uint32_t> &rgba,
         return gpu::display({picture.native_color,width,height,false},rgba,width,height);
     }
     rgba.clear();width=height=0;return false;
-}
-
-// Transport credits cover completed sources in the FIFO. The render owner
-// can also hold one source locally while selecting and sealing its image.
-static std::atomic<std::uint32_t> g_received_sources{0};
-static std::uint32_t g_published_sources = 0;
-
-static void receive_source_marker() {
-    queue::render().pop();
-    g_received_sources.fetch_add(1, std::memory_order_release);
-    queue::notify(g_received_sources);
 }
 
 // Only the EE waits here. The queue publishes its request to the owner and
@@ -1518,8 +1496,6 @@ void start_thread() {
     queue::render().start();
 }
 
-int g_present_aspect = -1;
-
 namespace {
 struct QueuedPicture {
     scene_source::Frame source;
@@ -1549,9 +1525,7 @@ std::uint32_t reset_source_timeline(std::uint64_t next_frame) {
     return g_source_aspect.generation;
 }
 
-std::uint32_t present_frame() { return g_source_frame.token; }
-std::uint64_t present_pointer_source() { return native_pointer_source(g_source_frame.epoch,g_source_frame.token); }
-int present_aspect() { return g_present_aspect; }
+std::uint32_t present_frame() { return last_source_frame; }
 
 static std::uint32_t submit_source_aspect(std::uint64_t frame) {
     auto &sealed_frame = g_source_aspect.sealed_frame;
@@ -1616,11 +1590,9 @@ void post_present() {
     }
     session_timing::session.published(source.token, source.epoch);
     hitch_history::observe(hitch_history::Counter::source_publish, source.token);
-    ++g_published_sources;
-
 }
 
-Rendered render_pending(const std::function<void(const DisplayPicture &)> &on_present, double budget_ms) {
+Rendered render_pending(bool surface,const std::function<void(const DisplayPicture &)> &on_present, double budget_ms) {
     queue::role() = queue::Role::Render;
     // A diagnostic selected the exact retained source. Yield to the host's
     // ordinary deadline pump before later screen/display work can replace it.
@@ -1702,25 +1674,36 @@ Rendered render_pending(const std::function<void(const DisplayPicture &)> &on_pr
             tail_trace::source_frame = h.arg0;
             motion_ingress::render.turn(motion_ingress::range(),h.arg0,"render");
             g_render_frame=h.arg0;
-            if (gpu_on()) gpu::flush();
+            if(gpu_on() && !gpu::flush_until(deadline))delivery=Delivery::partial;
             break;
         case queue::kPresent: {
             tail_trace::source_frame = h.arg0;
-            const tail_trace::Scope seal("render-seal", h.arg0, g_received_sources.load(std::memory_order_relaxed)+1);
+            const tail_trace::Scope seal("render-seal",h.arg0);
             QueuedPicture picture;
-            {
-                const tail_trace::Scope prepare("render-seal-prepare",h.arg0);
-                std::memcpy(&picture, payload, sizeof picture);
-                session_timing::session.received(picture.source.token, picture.source.epoch);
-                receive_source_marker();
+            std::memcpy(&picture,payload,sizeof picture);
+            static bool received=false;
+            if (!received) {
+                session_timing::session.received(picture.source.token,picture.source.epoch);
                 motion_ingress::render.seal(picture.source.token);
-                g_source_frame = picture.source;
-                g_next_scene_aspect = picture.next_scene_aspect;
-                const auto aspect = h.arg1 & 3u;
-                g_present_aspect = aspect == 1 ? 0 : aspect == 2 ? 1 : -1;
-                g_present_movie = (h.arg1 & 4u) != 0;
+                received=true;
             }
-            on_present(picture.scanout);
+            if (surface && gpu::has_surface() && picture.scanout) {
+                const auto &scan=picture.scanout;
+                const gpu::DisplaySource src{scan.native_color,scan.width,scan.height,(h.arg1&4u)!=0};
+                const auto aspect=h.arg1&3u;
+                if (!gpu::publish_source_until(src,picture.source,aspect==1 ? 0 : aspect==2 ? 1 : -1,
+                                               picture.next_scene_aspect,deadline)) {
+                    delivery=Delivery::partial;
+                    break;
+                }
+            } else {
+                if (surface && gpu::has_surface()) gpu::advance_blank_source(picture.next_scene_aspect);
+                native_pointer_presented(native_pointer_source(picture.source.epoch,picture.source.token),false);
+            }
+            received=false;
+            last_source_frame=h.arg0;
+            queue::render().pop();
+            if (on_present) on_present(picture.scanout);
             draw_trace::seal_source(h.arg0);
             last_draw_seal=h.arg0;
             presented = true;

@@ -108,12 +108,12 @@ struct PendingEncounterBase {
 struct RetainedPicture {
     bool available = false, widescreen = false;
     ::at1::camera::AspectRatio aspect = ::at1::camera::classic_aspect;
-    bool pc_scene = false, texture_scene = false, source_viewport_matches = true;
+    bool source_viewport_matches = true;
     at1::dialogue_scene::Receipt side_balloon;
     desktop_input::GeometryReceipt pointer_geometry;
     std::uint64_t frame = 0;
     std::uint64_t pointer_source = 0;
-    std::uint64_t capture_frame = 0; // inline vblank has no queued pointer ACK token
+    std::uint64_t capture_frame = 0;
     host_presentation::Clock::time_point capture_deadline{};
     scene_source::Frame publication;
     std::uint32_t blit[8] = {};
@@ -294,14 +294,23 @@ At1VkSampler g_blit_sampler = nullptr;
 At1VkBuffer g_blit_params = nullptr;
 bool g_pc_scene = false;
 At1VkDescriptorSetLayout g_blit_layout = nullptr;
+struct ReleaseDescriptor {
+    void operator()(At1VkDescriptorSet group) const { at1VkDescriptorSetRelease(group); }
+};
 struct RetainedSceneTexture {
     hw::SceneTexture texture;
-    At1VkDescriptorSet group{};
+    std::unique_ptr<std::remove_pointer_t<At1VkDescriptorSet>,ReleaseDescriptor> group;
 } g_scene_texture;
-void retire_scene_texture() {
-    if (g_scene_texture.group) at1VkDescriptorSetRelease(g_scene_texture.group);
-    g_scene_texture = {};
-}
+
+// Kept private to the source FIFO until every command preceding its seal is
+// recorded. Window output continues to own the previous complete publication.
+struct PreparedSource {
+    RetainedPicture picture;
+    RetainedSceneTexture texture;
+    std::optional<hw::VisualPublication> visual;
+    std::uint64_t layout{};
+};
+std::optional<PreparedSource> prepared_source;
 // The overlay (overlay.hpp): the quick menu's panel, drawn over the game's picture in the present pass with alpha blending. Its pixels
 // sit in a storage buffer like everything else here (no texture: the same code on every native backend).
 struct Overlay {
@@ -1243,19 +1252,6 @@ struct LiveSubmissions {
     }
 } g_live_submissions;
 
-template<bool RenderOwner = false>
-void poll_finished_present() {
-    // SurfacePresent is ordered after QueueSubmit, not after CPU delivery
-    // of queue-completion callbacks. Service those callbacks after release
-    // and before this CPU owner hands the queue/bookkeeping over.
-    if constexpr (RenderOwner) {
-        wt::Scope scope(wt::kPoll);
-        g_live_submissions.poll();
-    } else {
-        g_live_submissions.poll();
-    }
-}
-
 namespace post {
 
 // The render owner publishes picture parameters before recording the reader.
@@ -1477,7 +1473,7 @@ std::unique_ptr<VisualSceneOutput> output;
 host_presentation::VisualClock clock;
 ps2::visual_state::SceneSampler scene_sampler;
 std::optional<std::int64_t> fixed_scene_time;
-std::uint64_t request{}, layout{}, rendered{}, shown{}, reused_scene{};
+std::uint64_t rendered{}, shown{}, reused_scene{};
 // A slot's serial identifies a completed scene recording. The window shader
 // also depends on the fitted rectangle and sampling mode. Issue a new tag
 // whenever either operand changes, even when a scene image is reused.
@@ -1628,43 +1624,49 @@ void reset() {
     fixed_scene_time.reset();
     clock.reset();
     scene_sampler.reset();
-    request=0;
 }
-void publish() {
-    if (const auto frame=std::exchange(request,0)) {
-        if (auto publication=hw::take_visual_scene(frame,layout,g_picture.publication.time_ns)) {
-            if (!publication->scene) {
-                const auto &source=g_scene_texture.texture;
-                // The ordered seal must name the actual selected color
-                // generation, with its immutable lease still held.
-                if (!publication->source_pixels_current || !publication->target || !source.owner ||
-                    publication->target->color()!=source.color ||
-                    publication->target->generation()!=source.generation)
-                    throw std::runtime_error("Native physical surface publication does not match the selected image");
-                fixed_scene_time.reset();
-                if (output) output->reset();
-                return;
-            }
-            if (!output) output=std::make_unique<VisualSceneOutput>(g_device,LiveSubmissions::limit);
-            fixed_scene_time=publication->fixed_sample_ns;
-            output->publish(std::move(publication->scene),publication->target);
-            // Rendering a published composition samples its owned operands.
-            // Only a discrete scanout or an explicit texture reader needs
-            // copy-on-write protection for the contents of the source bank.
-            if (!publication->source_pixels_current ||
-                publication->target->color()!=g_scene_texture.texture.color)
-                g_scene_texture.texture.owner.reset();
-        } else {
+void publish(std::optional<hw::VisualPublication> publication) {
+    if (publication) {
+        if (!publication->scene) {
+            const auto &source=g_scene_texture.texture;
+            // The ordered seal must name the actual selected color
+            // generation, with its immutable lease still held.
+            if (!publication->source_pixels_current || !publication->target || !source.owner ||
+                publication->target->color()!=source.color ||
+                publication->target->generation()!=source.generation)
+                throw std::runtime_error("Native physical surface publication does not match the selected image");
             fixed_scene_time.reset();
-            if (g_scene_texture.texture.requires_visual_scene)
-                throw std::runtime_error("native world surface has no visual owner publication");
-            // A discrete image can replace a world in the very same native
-            // surface. Classification comes from its owner, never color identity.
             if (output) output->reset();
+            return;
         }
+        if (!output) output=std::make_unique<VisualSceneOutput>(g_device,LiveSubmissions::limit);
+        fixed_scene_time=publication->fixed_sample_ns;
+        output->publish(std::move(publication->scene),publication->target);
+        // Rendering a published composition samples its owned operands.
+        // Only a discrete scanout or an explicit texture reader needs
+        // copy-on-write protection for the contents of the source bank.
+        if (!publication->source_pixels_current ||
+            publication->target->color()!=g_scene_texture.texture.color)
+            g_scene_texture.texture.owner.reset();
+    } else {
+        fixed_scene_time.reset();
+        if (g_scene_texture.texture.requires_visual_scene)
+            throw std::runtime_error("native world surface has no visual owner publication");
+        // A discrete image can replace a world in the very same native
+        // surface. Classification comes from its owner, never color identity.
+        if (output) output->reset();
     }
 }
 } // namespace visual
+
+void stage_visual_publication() {
+    if (!prepared_source || !prepared_source->layout) return;
+    auto &source=*prepared_source;
+    source.visual=hw::take_visual_scene(source.picture.frame,std::exchange(source.layout,0),
+                                       source.picture.publication.time_ns);
+}
+
+bool submit_until(std::chrono::steady_clock::time_point deadline);
 
 at1::window_ui::FittedViewport picture_viewport(const std::uint32_t *words) {
     return {static_cast<int>((g_surface_width - words[5]) / 2),
@@ -1756,7 +1758,7 @@ WindowReceipts encode_picture(At1VkEncoder enc,At1VkTexture present_texture,cons
         }
         at1VkRenderPassSetPipeline(rp,pipeline);
         at1VkRenderPassSetDescriptorSet(rp, 0, retained_group ? retained_group :
-            g_scene_texture.group, 0, nullptr);
+            g_scene_texture.group.get(), 0, nullptr);
         // Redraw pixels which became black as well as newly visible ones.
         if (!crop) {
             at1VkRenderPassDraw(rp,3,1,0,0);
@@ -1869,11 +1871,14 @@ struct EncodeFrontierTrace {
     }
 };
 
-void submit() {
+// The FIFO head owns these immutable upload rows and the native tape until
+// its last operation. A visual turn between prefixes uses its own recording.
+bool source_submit_started{};
+bool submit_until(PresentationClock::time_point deadline) {
     require_live_device();
     if (g_commands.empty() && !hw::scene_pending()) {
-        visual::publish();
-        return;
+        stage_visual_publication();
+        return true;
     }
     std::optional<draw_trace::Current> draw_scope;
     if (draw_trace::source_frame && !draw_trace::current) [[unlikely]]
@@ -1882,29 +1887,32 @@ void submit() {
         LiveStep::threshold_ms() ? frame_count() : 0;
     const tail_trace::Scope source_submit("host-submit",trace_frame,g_commands.size());
 
-    post::drain(); // reuse shared GPU command and surface state only after handoff
-    hw::memlog_tick(g_device,g_live_submissions.last,frame_count());
-    cache_flush_writes();
-    g_layered_ink.flush();
-    bool card_work;
-    {
+    const bool bounded=deadline!=PresentationClock::time_point::max();
+    if(bounded) {
+        if(!post::try_idle() || !g_live_submissions.available())return false;
+    } else post::drain();
+    const bool card_work=hw::scene_pending();
+    if(!source_submit_started) {
+        hw::memlog_tick(g_device,g_live_submissions.last,frame_count());
+        cache_flush_writes();
+        g_layered_ink.flush();
         ensure_capacity();
-        card_work = hw::scene_pending();
-        if (card_work) hw::scene_prepare(g_param_records);
-    }
-    if (ps2::hitch::on()) {
-        g_hitch_now.commands[kSceneDraw]+=g_commands.draws;
-        g_hitch_now.commands[kNativeUi]+=g_commands.canvases;
-        g_hitch_now.groups[kSceneDraw]+=g_commands.draw_groups;
-        g_hitch_now.groups[kNativeUi]+=g_commands.canvas_groups;
-        g_hitch_now.arena_bytes += g_arena.size() * 4;
+        if(card_work)hw::scene_prepare(g_param_records);
+        if(ps2::hitch::on()) {
+            g_hitch_now.commands[kSceneDraw]+=g_commands.draws;
+            g_hitch_now.commands[kNativeUi]+=g_commands.canvases;
+            g_hitch_now.groups[kSceneDraw]+=g_commands.draw_groups;
+            g_hitch_now.groups[kNativeUi]+=g_commands.canvas_groups;
+            g_hitch_now.arena_bytes+=g_arena.size()*4;
+        }
+        upload_data();
+        wt::write(g_device,g_params,0,g_param_records.data(),g_param_records.size()*kParamStride);
+        source_submit_started=true;
     }
     std::optional<EncodeFrontierTrace> frontier;
     const auto source = tail_trace::source_frame;
     if (EncodeFrontierTrace::admit(source)) frontier.emplace(source,g_serial);
     auto *const trace = frontier ? &*frontier : nullptr;
-    upload_data();
-    wt::write(g_device, g_params, 0, g_param_records.data(), g_param_records.size() * kParamStride);
     At1VkEncoder enc;
     {
         wt::Scope s(wt::kEncoder);
@@ -1913,18 +1921,18 @@ void submit() {
     const auto tail_encode_from = tail_trace::includes(trace_frame) ? tail_trace::Clock::now() : tail_trace::Clock::time_point{};
     if (trace) { trace->async=true; trace->begin=EncodeFrontierTrace::Clock::now(); }
     const auto scene_begin=trace ? EncodeFrontierTrace::Clock::now() : EncodeFrontierTrace::Clock::time_point{};
-    if(card_work) {
-        hw::scene_encode(enc,~0u,{g_group,g_params,g_data,g_cache,g_param_records});
-    }
-    g_dispatches[kSceneDraw]+=g_commands.draws;
-    g_dispatches[kNativeUi]+=g_commands.canvases;
-    if(trace) {
-        trace->records[kSceneDraw]=g_commands.draws;
-        trace->records[kNativeUi]=g_commands.canvases;
+    const bool finished=!card_work || hw::scene_encode(enc,~0u,{g_group,g_params,g_data,g_cache,g_param_records},deadline);
+    if(finished) {
+        g_dispatches[kSceneDraw]+=g_commands.draws;
+        g_dispatches[kNativeUi]+=g_commands.canvases;
+        if(trace) {
+            trace->records[kSceneDraw]=g_commands.draws;
+            trace->records[kNativeUi]=g_commands.canvases;
+        }
     }
     if(trace) {trace->phases[EncodeFrontierTrace::scene].wall=EncodeFrontierTrace::Clock::now()-scene_begin;trace->phases[EncodeFrontierTrace::scene].calls=1;}
     const auto suffix_begin=trace ? EncodeFrontierTrace::Clock::now() : EncodeFrontierTrace::Clock::time_point{};
-    visual::publish();
+    if(finished)stage_visual_publication();
     if (trace)
         trace->phases[EncodeFrontierTrace::suffix].wall=EncodeFrontierTrace::Clock::now()-suffix_begin
 ;
@@ -1936,30 +1944,35 @@ void submit() {
     // Publishing owner channels and the ordered composition can be CPU-only.
     // QueueWriteBuffer stages immutable copies for the next real submission;
     // no empty command buffer, GPU credit or fence is needed for an EE tick.
-    if (!card_work || !hw::scene_encoded_work()) {
-        at1VkEncoderRelease(enc);
+    const bool gpu_work=card_work && hw::scene_encoded_work();
+    if (gpu_work) {
+        g_live_submissions.admit("resource",trace_frame);
+        ++g_submits;
+        if(wt::g_on)++wt::g_submits;
+        if(ps2::hitch::on())++g_hitch_now.submits;
+        auto &j=post::slot();
+        j.scene_prefix=hw::take_scene_prefix_receipt();
+        j.enc=enc;
+        j.trace_route="source-scene-post";
+        j.trace_frame=trace_frame;
+        j.trace_commands=finished ? g_commands.size() : 0;
+        j.frontier_frame=trace ? trace->frame : 0;
+        j.frontier_serial=trace ? trace->serial : 0;
+    } else at1VkEncoderRelease(enc);
+    if(finished) {
         if(card_work)hw::scene_submitted();
-        g_commands={};g_param_records.clear();g_arena.clear();++g_serial;
-        return;
+        g_commands={};
+        ++g_serial;
+        g_param_records.clear();
+        g_arena.clear();
+        source_submit_started=false;
     }
-    g_live_submissions.admit("resource",trace_frame);
-    ++g_submits;
-    if(wt::g_on)++wt::g_submits;
-    if(ps2::hitch::on())++g_hitch_now.submits;
-    auto &j=post::slot();
-    j.scene_prefix=hw::take_scene_prefix_receipt();
-    if (card_work) hw::scene_submitted();
-    j.enc=enc;
-    j.trace_route="source-scene-post";
-    j.trace_frame=trace_frame;
-    j.trace_commands=g_commands.size();
-    j.frontier_frame=trace ? trace->frame : 0;
-    j.frontier_serial=trace ? trace->serial : 0;
-    post::go();
-    g_commands={};
-    ++g_serial;
-    g_param_records.clear();
-    g_arena.clear();
+    if(gpu_work)post::go();
+    return finished;
+}
+
+void submit() {
+    submit_until(PresentationClock::time_point::max());
 }
 
 // Match native_mip_pick and its conditional second tap. A varying LOD can
@@ -3376,10 +3389,10 @@ bool draw_authored_scene(const ::at1::effect_author::Group &group) {
     return hw::append_authored_scene(hw::scene_attachment(),group);
 }
 
-void flush() {
-    if (g_mode == Mode::off) return;
+bool flush_until(PresentationClock::time_point deadline) {
+    if (g_mode == Mode::off) return true;
     flush_all();
-    submit();
+    if (!submit_until(deadline))return false;
     g_hd.publish_ready();
     wt::frame();
 
@@ -3396,7 +3409,11 @@ void flush() {
         }
         for (int w = 0; w < kWhys; ++w) g_why_runs[w] = g_why_prims[w] = 0;
     }
+    return true;
+}
 
+void flush() {
+    flush_until(PresentationClock::time_point::max());
 }
 
 void wait_idle() {
@@ -3837,12 +3854,11 @@ void advance_blank_source(::at1::camera::AspectRatio next_aspect) {
     native_scene_extent(0,0,g_dense_logical_w,g_dense_logical_h,g_scene_target_wide,hardware,g_options.widescreen,next_aspect);
 }
 
-bool seal_pc_scene(const DisplaySource &src,native_video::Rect rect,std::uint32_t (&blit)[8],
-                   std::uint64_t source_frame,bool non_movie_source,bool &target_wide,bool,
-                   std::optional<::at1::camera::AspectRatio> next_scene_aspect) {
-    g_picture.texture_scene=false;g_picture.side_balloon={};g_picture.pointer_geometry.reset();
+void seal_pc_scene(PreparedSource &next,const DisplaySource &src,native_video::Rect rect,
+                   std::uint32_t (&blit)[8],std::uint64_t source_frame,bool non_movie_source,
+                   bool target_wide,::at1::camera::AspectRatio next_aspect) {
     const bool audit=capture_scene_audit(source_frame);
-    if (!g_pc_scene || !src.native_color) return false;
+    if (!g_pc_scene || !src.native_color) throw std::runtime_error("source scanout has no native surface");
     hw::scene_party_finish_source(source_frame,target_wide);
     const auto scene=hw::scene_picture({src.native_color,src.width,src.height,source_frame},
         non_movie_source,audit);
@@ -3854,24 +3870,24 @@ bool seal_pc_scene(const DisplaySource &src,native_video::Rect rect,std::uint32_
         auto owned=hw::scene_seal_texture([](At1VkTexture view,void *out) {
             auto &result=*static_cast<At1VkDescriptorSet *>(out);
             if (g_scene_texture.group && g_scene_texture.texture.color==view) {
-                at1VkDescriptorSetAddRef(g_scene_texture.group);result=g_scene_texture.group;
+                at1VkDescriptorSetAddRef(g_scene_texture.group.get());result=g_scene_texture.group.get();
             } else result=make_blit_group(view);
             return result!=nullptr;
         },&group);
+        next.texture.group.reset(group);
         if (owned) {
-            retire_scene_texture();
-            g_picture.side_balloon=owned.dialogue;g_picture.pointer_geometry=owned.geometry;
-            g_scene_texture={std::move(owned),group};
+            next.picture.side_balloon=owned.dialogue;
+            next.picture.pointer_geometry=owned.geometry;
+            next.texture.texture=std::move(owned);
             blit[0]=produced.width;blit[1]=produced.height;blit[2]=blit[3]=blit[4]=0;
-            g_picture.texture_scene=true;sealed=true;
-        } else if (group) at1VkDescriptorSetRelease(group);
+            sealed=true;
+        }
     }
-    if (!sealed) retire_scene_texture();
     if (audit) audit_scene(source_frame,sealed,non_movie_source,blit,
         sealed ? scene.reason : "native scanout texture unavailable",scene.detail,rect);
     // The completed source retains its chart. The next draw takes the next
     // source's projection and the current host drawable extent.
-    const auto next_aspect=next_scene_aspect.value_or(g_options.widescreen ? ::at1::camera::wide_aspect : ::at1::camera::classic_aspect);
+    if (!sealed) throw std::runtime_error("source scanout has no native surface picture");
     const auto hardware_rect=native_video::fit(int(g_surface_width),int(g_surface_height),next_aspect);
     auto hardware=native_video::scene_extent(hardware_rect.width,hardware_rect.height,g_render_percent);
     if (!scene_extent_fits(hardware)) hardware={};
@@ -3879,21 +3895,14 @@ bool seal_pc_scene(const DisplaySource &src,native_video::Rect rect,std::uint32_
     const bool fits=scene_extent_fits(size);
     native_scene_extent(fits?size.width:0,fits?size.height:0,src.width,src.height,
                         target_wide,hardware,g_options.widescreen,next_aspect);
-    return sealed;
 }
 
-bool present(const DisplaySource &src, scene_source::Frame publication, int aspect_override,
-             std::optional<::at1::camera::AspectRatio> next_scene_aspect) {
+void prepare_source(PreparedSource &next,const DisplaySource &src,scene_source::Frame publication,
+                    int aspect_override,::at1::camera::AspectRatio next_scene_aspect) {
+    auto &picture=next.picture;
     const auto frame=std::uint64_t(publication.token);
     const auto source=native_pointer_source(publication.epoch,publication.token);
-    require_live_device();
-    if (!g_surface) return false;
-    post::drain();
     const bool same_picture=g_picture.available && source && g_picture.pointer_source==source;
-    if (!same_picture) {
-        g_present_capture.discard(g_picture.capture_frame,"source replaced before capture");
-        retire_pending_picture(frame);
-    }
     flush_all();
     const auto encounter_retired=same_picture ? encounter::Retirement{} : encounter::retirements.take(frame);
     const auto encounter_field=encounter_retired.count>=2 && encounter_retired.count<=3
@@ -3907,65 +3916,73 @@ bool present(const DisplaySource &src, scene_source::Frame publication, int aspe
     std::uint32_t blit[8] = {src.width * g_scale, src.height * g_scale, 0u, 0u, 0u,
                                   static_cast<std::uint32_t>(rect.width), static_cast<std::uint32_t>(rect.height),
                                   native_video::presentation_options(ps2::video_options(), g_render_percent != 0)};
-    bool resolved_wide = requested_wide;
-    g_picture.aspect = source_aspect;
-    g_picture.pc_scene = seal_pc_scene(src, rect, blit, frame, aspect_override == 1, resolved_wide, aspect_override == 0, next_scene_aspect);
-    if(!g_picture.pc_scene)throw std::runtime_error("source scanout has no native surface picture");
-    // The native scene owns its presentation chart; original source coordinates remain 4:3.
-    const bool widescreen = resolved_wide;
-    if (!widescreen) g_picture.aspect = ::at1::camera::classic_aspect;
-    g_picture.source_viewport_matches = requested_wide == widescreen &&
-        (!widescreen || !next_scene_aspect || g_picture.aspect == ::at1::camera::requested_aspect());
-    post::drain(); // a flush above may itself have passed new commands to the worker
-    g_picture.available = true;
-    g_picture.frame = frame;
-    g_picture.pointer_source = source;
-    g_picture.publication=publication;
+    picture.aspect=source_aspect;
+    seal_pc_scene(next,src,rect,blit,frame,aspect_override==1,requested_wide,next_scene_aspect);
+    const bool widescreen=requested_wide;
+    picture.source_viewport_matches=!widescreen || picture.aspect==::at1::camera::requested_aspect();
+    picture.available=true;
+    picture.frame=frame;
+    picture.pointer_source=source;
+    picture.publication=publication;
+    if (same_picture) picture.window=g_picture.window;
     g_window_pictures.seal(frame);
     if (!same_picture) {
         const auto display=at1::window_ui::display();
-        g_picture.window={display,g_window_pictures.shown(display),{}};
-        const auto &hud=g_picture.window.layers[0];
+        picture.window={display,g_window_pictures.shown(display),{}};
+        const auto &hud=picture.window.layers[0];
         const auto epoch=at1::hud_source::epoch.load(std::memory_order_acquire);
         const encounter::Source field{
-            frame,native_pointer_source_timeline(source),epoch,g_scene_texture.texture.encounter_field,
+            frame,native_pointer_source_timeline(source),epoch,next.texture.texture.encounter_field,
             display,{rect.x,rect.y,int(blit[5]),int(blit[6])},{src.native_color},
-            g_picture.texture_scene && g_picture.source_viewport_matches && !src.movie_observed &&
-                !g_overlay.on && !g_picture.window.layers[1] && !g_picture.side_balloon};
+            picture.source_viewport_matches && !src.movie_observed &&
+                !g_overlay.on && !picture.window.layers[1] && !picture.side_balloon};
         auto preceding=std::exchange(g_pending_encounter_base,{});
         if (preceding.source.applies(field,hud && hud->packet.encounter_base_draws) &&
             (!hud || hud->packet.owner_epoch==epoch))
-            g_picture.window.encounter_base=std::move(preceding.layer);
+            picture.window.encounter_base=std::move(preceding.layer);
         if (hud && encounter_field && encounter_field==field.field)
             if (const auto lease=encounter::issue(field,encounter_retired,hud->packet); lease.valid())
                 g_pending_encounter_base={lease,hud};
     }
     if (!same_picture && scene_audit_includes(frame)) {
-        const auto &hud=g_picture.window.layers[0];
+        const auto &hud=picture.window.layers[0];
         std::fprintf(stderr,"[at1-native-hud-seal] frame=%llu scanout=%llu scene=%u wide=%u hud_frame=%llu hud_epoch=%llu encounter_frame=%llu\n",
             static_cast<unsigned long long>(frame),static_cast<unsigned long long>(src.native_color),
-            unsigned(g_picture.pc_scene),unsigned(widescreen),
+            1u,unsigned(widescreen),
             static_cast<unsigned long long>(hud?hud->packet.frame:0),
             static_cast<unsigned long long>(hud?hud->packet.owner_epoch:0),
-            static_cast<unsigned long long>(g_picture.window.encounter_base?g_picture.window.encounter_base->packet.frame:0));
+            static_cast<unsigned long long>(picture.window.encounter_base?picture.window.encounter_base->packet.frame:0));
     }
-    // Seal diagnostic provenance at ingest. Never sample the EE clock in a
-    // scheduled repeat or from the submit worker. Inline vblank owns the EE.
-    g_picture.capture_frame = g_present_capture.armed() ? frame : 0;
-    if (g_picture.capture_frame) g_present_capture.observe_source(g_picture.capture_frame);
-    if (!same_picture) g_picture.capture_deadline = {};
-    if (g_present_capture.requested(g_picture.capture_frame) &&
-        g_picture.capture_deadline == host_presentation::Clock::time_point{})
-        g_picture.capture_deadline = host_presentation::Clock::now() + std::chrono::seconds(2);
-    g_picture.widescreen = widescreen;
-    std::memcpy(g_picture.blit, blit, sizeof blit);
+    picture.widescreen=widescreen;
+    std::memcpy(picture.blit,blit,sizeof blit);
+    next.layout=ps2::renderer::authored_scene::layout.load(std::memory_order_acquire);
+}
 
-    visual::clock.publish(publication.epoch,publication.time_ns,
-        publication.host_time_ns,publication.period_ns);
-    visual::request=frame;
-    visual::layout=ps2::renderer::authored_scene::layout.load(std::memory_order_acquire);
+bool publish_source_until(const DisplaySource &src,scene_source::Frame publication,int aspect_override,
+                          ::at1::camera::AspectRatio next_scene_aspect,PresentationClock::time_point deadline) {
+    require_live_device();
+    if (!prepared_source) {
+        if (!post::try_idle()) return false;
+        prepare_source(prepared_source.emplace(),src,publication,aspect_override,next_scene_aspect);
+    }
+    if (!submit_until(deadline)) return false;
+    auto &next=*prepared_source;
+    const auto source=next.picture.pointer_source;
+    const bool same_picture=g_picture.available && source && g_picture.pointer_source==source;
+    if (!same_picture) {
+        g_present_capture.discard(g_picture.capture_frame,"source replaced before capture");
+        retire_pending_picture(publication.token);
+    }
+    g_picture=std::move(next.picture);
+    g_scene_texture=std::move(next.texture);
+    visual::publish(std::move(next.visual));
+    prepared_source.reset();
+    g_picture.capture_frame=g_present_capture.armed() ? publication.token : 0;
+    if (g_picture.capture_frame) g_present_capture.observe_source(g_picture.capture_frame);
+    if (g_present_capture.requested(g_picture.capture_frame))
+        g_picture.capture_deadline=host_presentation::Clock::now()+std::chrono::seconds(2);
+    visual::clock.publish(publication.epoch,publication.time_ns,publication.host_time_ns,publication.period_ns);
     if (!same_picture) g_pending_present_source.store(source);
-    submit();
     return true;
 }
 
@@ -4125,11 +4142,13 @@ void suspend_presentation() {
 }
 
 void reset_presentation() {
+    if(source_submit_started)submit();
     suspend_presentation();
     post::drain();
     visual::reset();
     g_picture={};
-    retire_scene_texture();
+    g_scene_texture={};
+    prepared_source.reset();
     g_window_pictures.reset();
     g_window_payload_pool.clear();
     g_hud_builder.reset();
@@ -4138,11 +4157,11 @@ void reset_presentation() {
     if (g_pc_scene) hw::scene_reset();
 }
 
-void start_presentation(void (*wake_render)()) {
+void start_presentation(void (*wake_render)(), void (*dispatch_sent_messages)()) {
     reset_presentation();
     hw::scene_visual_reset();
     post::render_wake=wake_render;
-    surface_worker=std::make_unique<SurfaceWorker>(wake_render);
+    surface_worker=std::make_unique<SurfaceWorker>(wake_render,dispatch_sent_messages);
 }
 
 void stop_presentation() {
@@ -4245,7 +4264,7 @@ PictureAdmission present_scheduled_picture() {
     using Encoder=std::unique_ptr<std::remove_pointer_t<At1VkEncoder>,void(*)(At1VkEncoder)>;
     Encoder image_encoder(at1VkBeginEncoding(g_device),draw_trace::release);
     if (!image_encoder) throw std::runtime_error("cannot start visual command recording");
-    const auto group=slot ? slot->group : g_scene_texture.group;
+    const auto group=slot ? slot->group : g_scene_texture.group.get();
     if (!group) throw std::runtime_error("visual presentation has no sampled image");
     if (slot && !reused && !visual::output->record(*slot,visual::completed(),scene_time,image_encoder.get(),
             !exact_time && !g_present_capture.armed() && !tail_trace::range().first))
@@ -4327,7 +4346,8 @@ static void shutdown_native(bool process_exit) noexcept {
     visual::reset();
     visual::output.reset();
     retire_pending_picture();
-    retire_scene_texture();
+    g_scene_texture={};
+    prepared_source.reset();
     g_picture={};
     g_pending_encounter_base={};
     g_window_pictures.reset();

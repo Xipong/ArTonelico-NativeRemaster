@@ -3214,7 +3214,15 @@ int run_window(const std::function<int()> &emulate) {
     code_prewarm.finish();
 #endif
     std::fprintf(stderr, "[window] presenting through the native Vulkan renderer\n");
-    ps2::renderer::gpu::start_presentation(ps2::wake_render_thread);
+#ifdef _WIN32
+    const auto dispatch_sent_messages=+[] {
+        MSG message;
+        PeekMessageW(&message,nullptr,0,0,PM_NOREMOVE|PM_QS_SENDMESSAGE);
+    };
+#else
+    constexpr void (*dispatch_sent_messages)()=nullptr;
+#endif
+    ps2::renderer::gpu::start_presentation(ps2::wake_render_thread,dispatch_sent_messages);
     // The host may receive a scene before its paced EE edge. Only its time
     // mapping crosses threads; simulation waits are unchanged and render
     // frequency never decides which EE tick may execute next.

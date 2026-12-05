@@ -25,7 +25,8 @@ public:
         Clock::time_point returned{};
     };
 
-    explicit SurfaceWorker(void (*wake)()) : wake_(wake), thread_([this] { run(); }) {}
+    explicit SurfaceWorker(void (*wake)(),void (*dispatch_sent_messages)()=nullptr)
+        : wake_(wake), dispatch_sent_messages_(dispatch_sent_messages), thread_([this] { run(); }) {}
     SurfaceWorker(const SurfaceWorker &) = delete;
     ~SurfaceWorker() {
         wait();
@@ -62,7 +63,18 @@ public:
     }
     void wait() {
         std::unique_lock lock(mutex_);
-        changed_.wait(lock, [this] { return !busy(); });
+        if (!dispatch_sent_messages_) {
+            changed_.wait(lock, [this] { return !busy(); });
+            return;
+        }
+        // A Windows driver can synchronously message the HWND during WSI.
+        // The window owner must dispatch these messages even during teardown.
+        while (busy()) {
+            lock.unlock();
+            dispatch_sent_messages_();
+            lock.lock();
+            changed_.wait_for(lock,std::chrono::milliseconds(1),[this] { return !busy(); });
+        }
     }
     void discard_acquisition() {
         if (auto result = take_image(); result && result->image.texture)
@@ -104,6 +116,7 @@ private:
     }
 
     void (*wake_)();
+    void (*dispatch_sent_messages_)();
     std::mutex mutex_;
     std::condition_variable changed_;
     std::atomic<Phase> phase_{Phase::idle};

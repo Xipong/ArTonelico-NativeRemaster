@@ -100,6 +100,7 @@ void restore_display(const ::at1::display_resources::Turn *);
 bool select_palette(const scene_source::PaletteSource &);
 void image_state(ps2::state::Stream &);
 void surface_state(ps2::state::Stream &);
+bool flush_until(std::chrono::steady_clock::time_point deadline);
 void flush();
 void wait_idle();
 bool display(const DisplaySource &src, std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height);
@@ -109,14 +110,10 @@ const char *configure_window_video(std::uint32_t width, std::uint32_t height,
                                    int render_percent, int present_mode, int frame_latency);
 bool has_surface();
 void advance_blank_source(::at1::camera::AspectRatio next_aspect);
-// The bool remains "handled by GPU", not "shown" (an acquire can be dropped).
-// Nonzero frame: acknowledge the exact submitted snapshot after native present.
-// aspect_override: -1 uses the host preference, 0 uses the original media
-// chart, 1 selects the source's native world chart.
-// The EE stamps the publication at the source edge. A time of -1 means absent.
-bool present(const DisplaySource &src, scene_source::Frame publication, int aspect_override = -1,
-             std::optional<::at1::camera::AspectRatio> next_scene_aspect = {});
-void start_presentation(void (*wake_render)());
+// Resume the ordered source seal. True publishes the complete picture and its immutable resources.
+bool publish_source_until(const DisplaySource &,scene_source::Frame,int aspect_override,
+                          ::at1::camera::AspectRatio next_aspect,std::chrono::steady_clock::time_point deadline);
+void start_presentation(void (*wake_render)(), void (*dispatch_sent_messages)());
 void stop_presentation();
 void set_visual_running(bool running);
 bool scheduled_picture_available();

@@ -67,6 +67,7 @@ bool init(Mode mode,const SurfaceTarget *) {g_current_mode=mode;return true;}
 void wait_idle() {}
 bool capture_source_pending() {return false;}
 void flush() {std::abort();}
+bool flush_until(std::chrono::steady_clock::time_point) {std::abort();}
 bool draw_authored_scene(const at1::effect_author::Group &) {std::abort();}
 void publish_display(const ::at1::display_resources::Turn &turn){published=turn;++publications;}
 void publish_surface(const ::at1::surface_resources::Turn &turn){surface=turn;}
@@ -102,7 +103,12 @@ bool surface_available=true;
 unsigned blanks{};
 bool has_surface(){return surface_available;}
 void advance_blank_source(::at1::camera::AspectRatio){++blanks;}
-bool present(const DisplaySource &source,scene_source::Frame frame,int,std::optional<::at1::camera::AspectRatio>) {
+int scanned_aspect=-1;
+bool source_ready=true;
+bool publish_source_until(const DisplaySource &source,scene_source::Frame frame,int aspect,::at1::camera::AspectRatio,
+                          std::chrono::steady_clock::time_point) {
+    if (!source_ready) return false;
+    scanned_aspect=aspect;
     scanned=source;presented_source=frame;return true;
 }
 void image_state(state::Stream &stream) {
@@ -219,8 +225,8 @@ bool present_source() {
     queue::role()=queue::Role::Emulation;
     ps2::renderer::post_present();
     bool shown=false;
-    const auto result=ps2::renderer::render_pending([&](const DisplayPicture &picture) {
-        shown=ps2::renderer::present(picture);
+    const auto result=ps2::renderer::render_pending(true,[&](const DisplayPicture &picture) {
+        shown=bool(picture) && gpu::surface_available;
     },1000);
     assert(result==ps2::Rendered::presented);
     queue::role()=queue::Role::Emulation;
@@ -248,21 +254,31 @@ void source_frames(const char *path) {
     const auto epoch=reset_source_timeline(fixture_frame);
     wide.movie_packet();
     assert(present_source());
-    assert(gpu::scanned.movie_observed && present_aspect()==0);
+    assert(gpu::scanned.movie_observed && gpu::scanned_aspect==0);
     assert(gpu::scanned.native_color==second.present_color().value);
     const auto stamped=gpu::presented_source;
-    assert(ps2::renderer::present(retained));
+    std::vector<unsigned> pixels;unsigned width{},height{};
+    assert(ps2::renderer::display(retained,pixels,width,height));
     assert(gpu::scanned.native_color==first.present_color().value);
     assert(gpu::presented_source.token==stamped.token && gpu::presented_source.epoch==stamped.epoch &&
            gpu::presented_source.time_ns==stamped.time_ns);
     assert(gpu::presented_source.token==fixture_frame && gpu::presented_source.epoch==epoch);
     ++fixture_frame;
-    assert(present_source());
-    assert(!gpu::scanned.movie_observed && present_aspect()==0);
+    ps2::renderer::post_present();
+    gpu::source_ready=false;
+    unsigned captures=0;
+    const auto capture=[&](const DisplayPicture &){++captures;};
+    assert(render_pending(true,capture,0)==ps2::Rendered::busy);
+    assert(!queue::render().empty() && !captures && gpu::presented_source.token==stamped.token);
+    gpu::source_ready=true;
+    assert(render_pending(true,capture,0)==ps2::Rendered::presented);
+    assert(queue::render().empty() && captures==1 && gpu::presented_source.token==fixture_frame);
+    queue::role()=queue::Role::Emulation;
+    assert(!gpu::scanned.movie_observed && gpu::scanned_aspect==0);
     ++fixture_frame;
     wide.observe_projection_3d(ee);
     assert(present_source());
-    assert(!gpu::scanned.movie_observed && present_aspect()==1);
+    assert(!gpu::scanned.movie_observed && gpu::scanned_aspect==1);
     fixture_frame=1;
     const auto restarted=reset_source_timeline(fixture_frame);
     assert(present_source());
