@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Time and pixel-check the same moving Field + World workload in two worktrees."""
+"""Compare Field + moving World through optional final composition, using identical inputs and byte-exact output checks."""
 import argparse
 import hashlib
 import json
+import math
 import os
 import re
 import statistics
@@ -55,17 +56,22 @@ def check_sdk(root, sdk):
         raise ValueError(f"Vulkan SDK does not match {root}")
 
 
-def plane_hashes(file, width, height, alternate_backdrop, first_frame):
+def plane_hashes(file, args, first_frame):
     planes = []
-    size = width * height * 4
+    sizes = [args.width * args.height * 4] * 3
+    if args.drawable:
+        sizes.append(args.drawable[0] * args.drawable[1] * 4)
+    count = 8 if args.alternate_backdrop or args.moving_field else 4
     with file.open("rb") as stream:
-        for frame in range(first_frame, first_frame + (8 if alternate_backdrop else 4)):
+        for frame in range(first_frame, first_frame + count):
             phase = []
-            for channel in range(3):
+            for channel, size in enumerate(sizes):
                 data = stream.read(size)
                 if len(data) != size:
                     raise ValueError("incomplete color/depth readback")
-                if alternate_backdrop and channel == 0:
+                if channel == 3 and data[3::4].count(255) != size // 4:
+                    raise ValueError(f"incorrect drawable alpha on capture frame {frame}")
+                if args.alternate_backdrop and channel == 0:
                     expected_corner = (83, 39, 121, 128) if (frame // 4) % 2 else (0, 0, 0, 128)
                     if tuple(data[:4]) != expected_corner:
                         raise ValueError(f"incorrect backdrop on capture frame {frame}")
@@ -76,11 +82,21 @@ def plane_hashes(file, width, height, alternate_backdrop, first_frame):
     for start in range(0, len(planes), 4):
         if any(len(set(channel)) != 4 for channel in zip(*planes[start:start + 4])):
             raise ValueError("four moving phases must produce distinct color, raw Z and float Z")
+    if args.moving_field and any(planes[i][0] == planes[i + 4][0] for i in range(4)):
+        raise ValueError("field motion must change visible terrain at the same World pose")
     return planes
 
 
 def measure(args, order):
     rows = {name: [] for name in order}
+    publication_frames = {name: [] for name in order}
+    options = []
+    if args.moving_field:
+        options.append("--moving-field")
+    if args.alternate_backdrop:
+        options.append("--alternate-backdrop")
+    if args.drawable:
+        options.extend(["--drawable", *map(str, args.drawable)])
     expected = None
     adapters = set()
     for pair in range(args.pairs):
@@ -94,16 +110,17 @@ def measure(args, order):
             else:
                 env.pop("AT1_TEST_SOFTWARE_ADAPTER", None)
             result = subprocess.run([work / "visual-block", str(args.width), str(args.height),
-                                     str(args.warmup), str(args.samples), planes,
-                                     *(["--alternate-backdrop"] if args.alternate_backdrop else [])],
+                                     str(args.warmup), str(args.samples), planes, *options],
                                     env=env, text=True, capture_output=True)
             log = result.stdout + result.stderr
             (work / f"pair-{pair + 1}.log").write_text(log)
             if result.returncode or "Validation Error" in log or "[at1-vulkan-validation] ERROR:" in log:
-                raise RuntimeError(log[-4000:])
+                raise RuntimeError(f"benchmark exit {result.returncode}\n{log[-4000:]}")
             adapter = re.search(r"^\[gpu\] Vulkan: (.+)$", log, re.M)
             if not adapter:
                 raise ValueError("missing Vulkan adapter identity")
+            if args.hardware and "(software device)" in adapter[1]:
+                raise ValueError(f"hardware comparison selected a software device: {adapter[1]}")
             adapters.add(adapter[1])
             if len(adapters) != 1:
                 raise ValueError("all runs must use the same Vulkan adapter")
@@ -112,21 +129,34 @@ def measure(args, order):
             if len(measured) != args.samples or [int(r[0]) for r in measured] != [
                     (i + args.warmup) % 4 for i in range(args.samples)]:
                 raise ValueError("missing samples or incorrect time sequence")
-            if name == "baseline" and any(min(map(int, r[2:])) == 0 for r in measured):
+            if name == "baseline" and not args.drawable and any(min(map(int, r[2:])) == 0 for r in measured):
                 raise ValueError("baseline must execute depth export, Field resolve and framebuffer copies")
-            hashes = plane_hashes(planes, args.width, args.height, args.alternate_backdrop,
-                                  args.warmup + args.samples)
+            hashes = plane_hashes(planes, args, args.warmup + args.samples)
             if expected is None:
                 expected = hashes
             if hashes != expected:
                 raise ValueError(f"{name} pair {pair + 1}: output differs from baseline")
             planes.unlink()
-            rows[name].extend(float(row[1]) for row in measured)
+            if args.moving_field:
+                # FULL includes rebuilding the displaced terrain on each publication.
+                full = re.findall(r"^FULL (\d+) ([\d.]+)$", result.stdout, re.M)
+                if [phase for phase, _ in full] != [row[0] for row in measured]:
+                    raise ValueError("missing publication-to-completion measurements")
+                publication_frames[name].extend(float(ms) for phase, ms in full if phase == "0")
+                rows[name].extend(float(ms) for _, ms in full)
+            else:
+                rows[name].extend(float(row[1]) for row in measured)
     def stats(times):
-        return {"total_ms": sum(times), "p50_ms": statistics.median(times),
-                "p95_ms": statistics.quantiles(times, n=100, method="inclusive")[94]}
+        quantiles = statistics.quantiles(times, n=100, method="inclusive") if len(times) > 1 else times * 99
+        return {"samples": len(times), "total_ms": sum(times), "p50_ms": statistics.median(times),
+                "p95_ms": quantiles[94], "p99_ms": quantiles[98]}
     summary = {name: stats(times) for name, times in rows.items()}
     summary["speedup"] = sum(rows["baseline"]) / sum(rows["candidate"])
+    if args.moving_field:
+        summary["publication_frames"] = {side: stats(times) for side, times in publication_frames.items()}
+    summary["drawable"] = args.drawable
+    summary["moving_field"] = args.moving_field
+    summary["minimum_speedup"] = args.min_speedup
     summary["adapter"] = next(iter(adapters))
     summary["alternate_backdrop"] = args.alternate_backdrop
     summary["extent"] = [args.width, args.height]
@@ -136,8 +166,8 @@ def measure(args, order):
     summary["samples_per_revision"] = len(rows["baseline"])
     (args.work / "result.json").write_text(json.dumps(summary, indent=2) + "\n")
     print(json.dumps(summary, indent=2))
-    if summary["speedup"] < 6:
-        raise SystemExit("Whole-block speedup is below 6x")
+    if summary["speedup"] < args.min_speedup:
+        raise SystemExit(f"Measured {summary['speedup']:.2f}x; required {args.min_speedup:g}x")
 
 
 def main():
@@ -148,7 +178,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for side in ("baseline", "candidate"):
         parser.add_argument("--" + side, type=Path, required=True)
-    parser.add_argument("--sdk", type=Path, required=True, help="revision-matched SDK from tools/build_vulkan.py")
+        parser.add_argument(f"--{side}-sdk", type=Path, help=f"SDK built from the {side} revision")
+    parser.add_argument("--sdk", type=Path, help="shared SDK if Vulkan sources match on both revisions")
     parser.add_argument("--work", type=Path, required=True)
     parser.add_argument("--compiler", default=os.environ.get("CXX", "g++"))
     parser.add_argument("--pairs", type=int, default=2)
@@ -157,15 +188,33 @@ def main():
     parser.add_argument("--width", type=int, default=2560)
     parser.add_argument("--height", type=int, default=1440)
     parser.add_argument("--threads", type=int, default=4)
-    parser.add_argument("--alternate-backdrop", action="store_true",
+    parser.add_argument("--drawable", type=int, nargs=2, metavar=("WIDTH", "HEIGHT"),
+                        help="include the production display pass to a BGRA drawable on the same GPU submission; "
+                             "e.g. --width 3200 --height 1800 --drawable 2560 1440 for 125%% QHD")
+    parser.add_argument("--min-speedup", type=float,
+                        help="required ratio of total baseline to candidate time; defaults to 10 for a drawable, 6 for scene only")
+    terrain = parser.add_mutually_exclusive_group()
+    terrain.add_argument("--moving-field", action="store_true",
+                         help="rebuild the displaced indexed terrain on every fourth sample and include its source work")
+    terrain.add_argument("--alternate-backdrop", action="store_true",
                         help="change the authored clear at every fourth visual sample and check both backdrops")
     parser.add_argument("--hardware", action="store_true")
     args = parser.parse_args()
     if min(args.pairs, args.threads, args.width, args.height) < 1 or args.samples < 4 or args.warmup < 0:
         parser.error("use positive dimensions, threads and pairs, at least four samples and nonnegative warmup")
+    if args.drawable and min(args.drawable) < 1:
+        parser.error("drawable dimensions must be positive")
+    if args.min_speedup is None:
+        args.min_speedup = 10 if args.drawable else 6
+    if not math.isfinite(args.min_speedup) or args.min_speedup <= 0:
+        parser.error("minimum speedup must be positive and finite")
     args.work = args.work.resolve()
     for name in ("baseline", "candidate"):
-        root, sdk = getattr(args, name).resolve(), args.sdk.resolve()
+        root = getattr(args, name).resolve()
+        sdk = getattr(args, name + "_sdk") or args.sdk
+        if not sdk:
+            parser.error(f"supply --{name}-sdk or --sdk")
+        sdk = sdk.resolve()
         work = args.work / name
         work.mkdir(parents=True, exist_ok=True)
         check_sdk(root, sdk)
