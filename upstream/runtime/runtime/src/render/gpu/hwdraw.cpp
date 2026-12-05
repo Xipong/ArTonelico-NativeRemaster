@@ -3551,7 +3551,13 @@ std::unique_ptr<Gen> make_gen(int w, int h, std::uint32_t logical_w = 0, std::ui
 // A leased present owns color. Recorded operations retain the old Gen and
 // its exact views, while the new generation shares the working depth plane.
 Gen *writable_scene(Gen *old, SceneForkReason reason,std::uint64_t trace_source=0) try {
-    if (!old || old->sealed_color.expired()) return old;
+    if (!old) return nullptr;
+    if (old->sealed_color.expired()) {
+        // No reader requires a fork. This writer can change the existing
+        // texture, so its next seal must identify a new paint.
+        old->sealed_color_serial=0;
+        return old;
+    }
     const hitch_history::Scope fork_trace(trace_source ? "display-bank-fork-sealed-color" : nullptr,"window",
                                          trace_source,old->color_resource,old->id,std::chrono::microseconds(250));
     std::unique_ptr<Gen> *owner = SC.gen.get() == old ? &SC.gen : nullptr;
@@ -7109,11 +7115,13 @@ live::Gen *surface_generation(std::uint64_t resource) {
 std::shared_ptr<const void> color_lease(live::Gen &generation) {
     auto owner=generation.sealed_color.lock();
     if (!owner) {
-        static std::uint64_t serial{};
         owner=std::shared_ptr<At1VkTextureImpl>(at1VkTextureAddRef(generation.color),at1VkTextureRelease);
         generation.sealed_color=owner;
-        generation.sealed_color_serial=++serial;
     }
+    // An untouched back bank can outlive every reader. Its pixel identity
+    // survives that gap even though the next reader needs a fresh lease.
+    static std::uint64_t serial{};
+    if (!generation.sealed_color_serial) generation.sealed_color_serial=++serial;
     return owner;
 }
 }

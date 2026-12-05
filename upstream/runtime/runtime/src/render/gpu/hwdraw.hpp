@@ -237,7 +237,7 @@ struct SceneTexture {
     std::uint64_t encounter_field{}; // authored field-camera generation on the sealed color
     at1::dialogue_scene::Receipt dialogue;
     desktop_input::GeometryReceipt geometry;
-    std::uint64_t color_serial{}; // immutable for one uninterrupted color lease
+    std::uint64_t color_serial{}; // identifies the color until the next writer
     explicit operator bool() const { return color && owner && generation; }
 };
 // A refused destination must not publish a seal or consume one-shot layers.
