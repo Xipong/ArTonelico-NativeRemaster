@@ -72,6 +72,11 @@ public:
     virtual void recording_submitted(const VisualTarget &) const {}
     virtual bool reusable_recording(const VisualTarget &) const noexcept { return false; }
     virtual std::optional<VisualReuse> reuse_recording(const VisualScene &, const VisualTarget &, std::int64_t) const { return {}; }
+    // The previous submission painted this same target. A producer can redraw
+    // just the parts that changed when it can prove their complete dependencies.
+    virtual bool record_over(const VisualScene &,std::int64_t time,At1VkEncoder encoder,const VisualTarget &output) const {
+        return record_at(time,encoder,output);
+    }
     virtual ~VisualScene() = default;
 };
 

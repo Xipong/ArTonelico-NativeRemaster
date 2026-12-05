@@ -1839,7 +1839,7 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
         std::vector<std::array<std::uint32_t,kHwSetup>> source_setups;
         std::size_t world_actions{};
         scene_snapshot_batch::Rect screen_writes{};
-        bool bounded_writers{true};
+        bool bounded_writers{true},local_sprites{};
         std::vector<scene_snapshot_batch::Rect> bounds;
         std::vector<HeldFieldWave> fields;
         std::size_t field_prefix{},prefix_waves{},prefix_draws{};
@@ -2130,7 +2130,14 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
         const ::at1::vulkan_scene::VisualTarget &output) const override {
         return record(time,encoder,output,nullptr);
     }
-    bool record(std::int64_t,At1VkEncoder,const ::at1::vulkan_scene::VisualTarget &,Gen *physical,std::optional<std::size_t> applied={}) const;
+    mutable std::uint64_t zero_depth_revision{};
+    bool record_over(const ::at1::vulkan_scene::VisualScene &prior,std::int64_t time,At1VkEncoder encoder,
+            const ::at1::vulkan_scene::VisualTarget &output) const override {
+        return record(time,encoder,output,nullptr,{},dynamic_cast<const OwnedScene *>(&prior));
+    }
+    scene_snapshot_batch::Rect sprite_damage(const OwnedScene &prior) const;
+    bool record(std::int64_t,At1VkEncoder,const ::at1::vulkan_scene::VisualTarget &,Gen *physical,
+        std::optional<std::size_t> applied={},const OwnedScene *prior=nullptr) const;
 
 };
 
@@ -2445,6 +2452,9 @@ struct SceneWork {
     std::uint64_t visual_uv_recording{};
     std::uint64_t motion_epoch{1}, motion_audit{};
     std::optional<VisualPublication> sealed_motion;
+    // Every recording that borrows the shared integer depth plane invalidates
+    // the preceding proof, including offscreen reads and abandoned encoders.
+    std::uint64_t replay_depth_revision{};
     struct ReplayScratch {
         At1VkDevice device{};
         std::uint32_t width{},height{};
@@ -10200,7 +10210,7 @@ bool OwnedScene::prepare_source(At1VkEncoder encoder) const noexcept try {
         const auto *sc=draw->run.scissor;
         std::array box{sc[0],sc[1],sc[2],sc[3]};
         if(vertices.empty())return false;
-        if(snapshots) {
+        if(snapshots || draw->run.look.ct24_sprite) {
             const double ratio[]{double(width)/logical_w,double(height)/logical_h};
             for(unsigned axis=0;axis<2;++axis) {
                 const auto at=[&](const Vtx &v){return double(axis ? v.y : v.x);};
@@ -10235,6 +10245,11 @@ bool OwnedScene::prepare_source(At1VkEncoder encoder) const noexcept try {
         candidate->view=upload_scene_range(device,encoder,std::as_bytes(std::span(view)),At1VkBufferUsage_Uniform);
         if(!candidate->vertices || !candidate->setups || !candidate->view)return false;
         candidate->fields=plan_held_fields(actions,candidate->bounds,field);
+        candidate->local_sprites=candidate->bounded_writers && candidate->fields.empty() &&
+            std::ranges::all_of(actions,[](const Action &action) {
+                const auto *draw=std::get_if<Draw>(&action);
+                return draw && draw->run.look.ct24_sprite && !draw->self_source && draw->texture;
+            });
         if(!candidate->fields.empty()) {
             // Only a frozen Screen prefix can precede a later pose. A field
             // wave spanning that frontier still needs its gathered fragments
@@ -10539,8 +10554,34 @@ void OwnedScene::recording_submitted(const ::at1::vulkan_scene::VisualTarget &ta
         LV.replay_scratch.prefixes.submit(*this);
 }
 
+// All these draws read immutable texels and at most the destination at their
+// own pixel. Replaying the full ordered stack inside the union of changed
+// footprints therefore reconstructs its color without touching any other pixel.
+scene_snapshot_batch::Rect OwnedScene::sprite_damage(const OwnedScene &prior) const {
+    using scene_snapshot_batch::Rect;
+    Rect damage{};
+    const auto include=[&](Rect box) {
+        if (box.area())damage=scene_snapshot_batch::unite(damage,box);
+    };
+    const auto shared=std::min(actions.size(),prior.actions.size());
+    for (std::size_t i=0;i<shared;++i) {
+        const auto &a=std::get<Draw>(actions[i]), &b=std::get<Draw>(prior.actions[i]);
+        const auto &ra=a.run, &rb=b.run;
+        if (a.texture==b.texture && a.destination==b.destination && ra.look==rb.look &&
+            ra.vertices==rb.vertices && ra.shapes==rb.shapes && equal_raster_bytes(ra.scissor,rb.scissor) &&
+            setup_for(a)==prior.setup_for(b) &&
+            !std::memcmp(held_vertices.data()+ra.first_vertex,prior.held_vertices.data()+rb.first_vertex,
+                         ra.vertices*sizeof(Vtx))) continue;
+        include(geometry->bounds[i]);include(prior.geometry->bounds[i]);
+    }
+    for (const auto &box:std::span(geometry->bounds).subspan(shared))include(box);
+    for (const auto &box:std::span(prior.geometry->bounds).subspan(shared))include(box);
+    return damage;
+}
+
 bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
-        const ::at1::vulkan_scene::VisualTarget &output,Gen *physical,std::optional<std::size_t> applied) const try {
+        const ::at1::vulkan_scene::VisualTarget &output,Gen *physical,std::optional<std::size_t> applied,
+        const OwnedScene *prior) const try {
     bounds_owner=nullptr;
     LV.replay_scratch.prefixes.pending.reset();
     LV.replay_scratch.prefixes.restored_by=nullptr;
@@ -10559,6 +10600,15 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         geometry->bounded_writers && geometry->world_actions<=64 && geometry->screen_writes.area()<pixels-pixels/4)
         content_bounds=geometry->screen_writes;
     ::at1::VisualContent content;content.add(static_content_key);
+    Box damage{};
+    if (prior && !trace && !draw_frame && !seed && !prior->seed && prior->reusable_recording(output) &&
+        prior->zero_depth_revision && prior->zero_depth_revision==LV.replay_depth_revision &&
+        device==prior->device && continuity==prior->continuity && logical_w==prior->logical_w &&
+        logical_h==prior->logical_h && projection==prior->projection && clear==prior->clear &&
+        geometry->local_sprites && prior->geometry && prior->geometry->local_sprites) {
+        damage=sprite_damage(*prior);
+        if (damage.area()>=pixels/2)damage={};
+    }
     bool content_known=!seed || seed->content_key;
     if(seed)content.add(seed->content_key);
     SampledCamera camera;
@@ -10613,7 +10663,18 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
     const WorldModelUniform empty_program{};
     auto source_copies=std::span(geometry->sampled_source_copies);
     VisualWorldUploads uploads(device,encoder,*geometry,game_time_ns);
-    const auto sampled=std::span(geometry->bounds);
+    auto sampled=std::span(geometry->bounds);
+    std::vector<Box> clipped;
+    if (damage.area()) {
+        clipped.reserve(sampled.size());
+        for (const auto box:sampled) {
+            const auto x=std::max(box.x,damage.x), y=std::max(box.y,damage.y);
+            const auto right=std::min(box.x+box.w,damage.x+damage.w);
+            const auto bottom=std::min(box.y+box.h,damage.y+damage.h);
+            clipped.push_back(right>x && bottom>y ? Box{x,y,right-x,bottom-y} : Box{});
+        }
+        sampled=clipped;
+    }
     const auto &waves=geometry->fields;
     const Seed *initial=seed.get();
     // A physical source owns every output attachment. Defer the replay pool
@@ -10622,6 +10683,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
     At1VkTexture color_snapshot{},depth_snapshot{};
     const auto acquire_scratch=[&] {
         if (scratch) return true;
+        ++LV.replay_depth_revision;
         scratch=native_replay_scratch(width,height);
         if (!scratch) return false;
         color_snapshot=LV.replay_scratch.shadow->texture;
@@ -10733,7 +10795,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
     const Box patch=use_prefix && !seed ? geometry->prefix_patch : Box{};
     if (!applied) {
         if (!initial || patch.area()) {
-            rp=pass(true);
+            rp=pass(true,false,damage);
             if (!rp) return false;
             // The first ordinary draws can share the attachment clear. Any
             // copy, compute or other pass owner closes it before recording.
@@ -10779,7 +10841,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         for (auto &old:cached_depth)
             if (snapshot::snapshot_conflict(old,snapshot::depth,bounds,snapshot::depth)) old={};
     };
-    Box frontier_area{},suffix_area{};
+    Box frontier_area{},suffix_area=damage;
     if (applied) {
         // A continued physical Screen prefix loads the prior image. All
         // draws in this suffix have conservative bounds and no other owner.
@@ -11060,7 +11122,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             start_vertices(rp);
         }
         commands.binding(0,bind);
-        if (snapshots) commands.scissor(draw_bounds.x,draw_bounds.y,draw_bounds.w,draw_bounds.h);
+        if (snapshots || damage.area()) commands.scissor(draw_bounds.x,draw_bounds.y,draw_bounds.w,draw_bounds.h);
         else commands.scissor(run.scissor);
         if (look.blend && (look.src==kConst || look.src==kInvConst || look.dst==kConst || look.dst==kInvConst)) {
             commands.blend(look.constant);
@@ -11079,7 +11141,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             record_split_shapes(run,look,at,paint);
         } else {
             auto count=run.vertices;
-            if (!snapshots && !draw.self_source && !look.hardware_z) for (;i+1<actions.size();++i,++n,++joined) {
+            if (!damage.area() && !snapshots && !draw.self_source && !look.hardware_z) for (;i+1<actions.size();++i,++n,++joined) {
                 const auto *next=std::get_if<Draw>(&actions[i+1]);
                 if (!next || next->destination || next->self_source || next->texture!=draw.texture ||
                     !(next->run.look==look) || next->run.first_vertex!=at+count ||
@@ -11099,6 +11161,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
     if (draw_frame) draw_frame->sealed=true;
     last_time_ns=game_time_ns;last_camera=camera.result();
     last_content_key=content_known ? content.key() : 0;
+    zero_depth_revision=!physical && !seed && geometry->local_sprites ? LV.replay_depth_revision : 0;
     recorded_reusable=can_reuse;
     if (can_reuse) recorded_seed=seed;
     recorded_color=output.color();recorded_generation=output.generation();

@@ -3970,7 +3970,8 @@ PictureAdmission present_visual(bool exact_time) {
     if (!image_encoder) throw std::runtime_error("cannot start visual command recording");
     const auto group=slot ? slot->group : g_scene_texture.group;
     if (!group) throw std::runtime_error("visual presentation has no sampled image");
-    if (slot && !reused && !scene->record_at(sample.time_ns,image_encoder.get(),*slot->target))
+    if (slot && !reused && !visual::output->record(*slot,visual::completed(),sample.time_ns,image_encoder.get(),
+            !exact_time && !g_present_capture.armed() && !tail_trace::range().first))
         throw std::runtime_error("visual scene rejected its render target or scene data");
     std::uint32_t words[8];
     retained_blit_words(g_picture,words);

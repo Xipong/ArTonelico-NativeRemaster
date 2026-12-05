@@ -56,6 +56,12 @@ public:
         return owner->black_content_bounds(*slot.target);
     }
 
+    bool record(Slot &slot,Fence completed,std::int64_t time,At1VkEncoder encoder,bool incremental) const {
+        if (incremental && &slot==recorded_slot_ && recording_ && slot.submitted.reached_by(completed))
+            return scene_->record_over(*recording_,time,encoder,*slot.target);
+        return scene_->record_at(time,encoder,*slot.target);
+    }
+
     void submitted(Slot &slot,Fence fence,bool reused) {
         slot.submitted=fence;
         if (reused) return; // same queue: the read extends the slot's last consumer
