@@ -87,6 +87,9 @@ struct WarmMember {
     bool primed{};
     std::once_flag once;
     std::vector<std::uint8_t> prefix;
+    // Only the playback owner reads or installs this lease, after a complete,
+    // immutable prefetch actually produced PCM. The normal cache owns its bytes.
+    std::weak_ptr<const Clip> prefetched_clip;
 
     void prepare() {
         std::call_once(once, [&] {
@@ -135,6 +138,7 @@ struct Load {
     std::shared_ptr<WarmMember> member;
     std::shared_ptr<const Clip> previous, clip;
     std::atomic<bool> ready{false};
+    bool complete_prefix{};
 
     void read() noexcept {
         try {
@@ -147,6 +151,8 @@ struct Load {
                 member->source.read(encoded.size(), storage.data() + encoded.size(),
                                     storage.size() - encoded.size());
                 encoded = storage;
+            } else {
+                complete_prefix = true;
             }
             if (previous && std::ranges::equal(encoded, previous->encoded)) {
                 clip = std::move(previous);
@@ -471,6 +477,11 @@ void fetch(unsigned index, bool immediate = false) {
     }
     slot.request = std::make_shared<Load>();
     slot.request->member = std::move(member);
+    if (auto clip = slot.request->member->prefetched_clip.lock()) {
+        slot.request->clip = std::move(clip);
+        slot.request->ready.store(true, std::memory_order_release);
+        return;
+    }
     const auto &cached = banks[slot.bank - 1].members[slot.member].cached;
     if (cached) slot.request->previous = **cached;
     if (immediate) slot.request->read();
@@ -495,6 +506,7 @@ bool ready(Slot &slot) {
     }
     slot.clip = std::move(slot.request->clip);
     replay_cache.remember(slot.clip);
+    if (slot.request->complete_prefix) slot.request->member->prefetched_clip = slot.clip;
     slot.request.reset();
     slot.phase = Phase::playing;
     return true;
