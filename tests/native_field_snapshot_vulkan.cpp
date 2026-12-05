@@ -248,6 +248,7 @@ void run_field(const char *output,std::string_view route,bool sparse,bool varied
         need(observed(red,hot)==on_red && hot<cold,"second complete backdrop must stay warm");
         need(observed(blue,hot)==on_blue,"capture the third backdrop after its repeat");
         need(observed(dark,hot)==replaced && hot<cold,"first backdrop must survive the third publication");
+        const auto dark_hot=hot;
         need(observed(blue,hot)==on_blue && hot<cold,"third cached backdrop must preserve all three planes");
 
         // This captured input has arbitrary pixels across the whole target.
@@ -257,7 +258,7 @@ void run_field(const char *output,std::string_view route,bool sparse,bool varied
              "full seeded terrain must reproduce its independent three-plane oracle");
         need(observed(original_clear,hot)==actual && hot<cold,"the full seeded terrain must be reusable");
         mixed->seed.reset();
-        need(observed(dark,cold)==replaced && cold>hot,"full-sized terrain must evict the old patch");
+        need(observed(dark,cold)==replaced && cold>dark_hot,"full-sized terrain must evict the old patch");
         std::cout<<"PASS retained field: three visual timestamps match the original color/depth.\n";
     }
     std::ofstream file(output,std::ios::binary);
