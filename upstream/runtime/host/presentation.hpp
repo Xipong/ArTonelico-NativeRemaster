@@ -88,14 +88,6 @@ public:
         const auto next=observed_deadline();
         return next!=unarmed ? next : Clock::time_point{};
     }
-    // Render-owner waits must wake for the next presentation deadline even if
-    // the EE/VU queues are empty. Round DOWN: the final sub-ms tail is yielded,
-    // never a fixed sleep that quantizes output to the source cadence.
-    int wait_timeout_ms(int maximum, Clock::time_point now = Clock::now()) const {
-        const auto next=observed_deadline();
-        if (now >= next) return 0;
-        return std::min(maximum, int(std::chrono::duration_cast<std::chrono::milliseconds>(next - now).count()));
-    }
     double work_budget_ms(double maximum, Clock::time_point now = Clock::now()) const {
         const auto next=observed_deadline();
         if (now >= next) return std::min(maximum, 0.25);
@@ -199,33 +191,6 @@ private:
     std::array<double, 240> deadline_late_{}; // bounded recent capped slots
     std::size_t deadline_used_{}, deadline_write_{};
     std::uint64_t deadline_resyncs_{};
-};
-// Render-owner metadata for ONE retained immutable picture, never a queue or
-// a read of the EE's latest frame. The caller owns the corresponding pixels.
-// Replacing an unseen picture retires its token false. A native present consumes
-// a pending token exactly once; timer-only repeats never invent pointer ACKs.
-class LatestPicture {
-public:
-    bool available() const { return available_; }
-    std::uint64_t frame() const { return frame_; }
-    template<class Ack> void replace(std::uint64_t frame, const Ack &ack) {
-        if (available_ && frame == frame_) return;
-        completed(false, ack);
-        frame_ = frame;
-        pending_ = frame != 0;
-        available_ = true;
-    }
-    template<class Ack> void completed(bool success, const Ack &ack) {
-        if (pending_) { pending_ = false; ack(frame_, success); }
-    }
-    template<class Ack> void clear(const Ack &ack) {
-        completed(false, ack);
-        available_ = false;
-        frame_ = 0;
-    }
-private:
-    std::uint64_t frame_{};
-    bool available_{}, pending_{};
 };
 // One instance shared with the native GPU completion owner, including its
 // asynchronous submit thread. Do NOT replace with one TU-local instance.

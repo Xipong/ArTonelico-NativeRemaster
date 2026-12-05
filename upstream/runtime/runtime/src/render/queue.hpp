@@ -74,7 +74,6 @@ public:
     // Take before checking external work. Unlike ring publication, wake()
     // does not change head_; the ticket carries it through to the wait.
     std::uint32_t wake_ticket() const { return posted_.load(std::memory_order_acquire); }
-    bool producer_waiting_for_space() const { return producer_waiting_.load(std::memory_order_acquire)!=0; }
     void wait_for_work(int timeout_ms);
     void wait_for_work(int timeout_ms, std::uint32_t observed_wake);
     // One precise render-owner wait, interrupted by the same wake ticket as
