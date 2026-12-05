@@ -229,7 +229,7 @@ pub(super) unsafe fn submit(
     ));
     let result = device
         .raw
-        .queue_submit2(device.queue, &[submission], vk::Fence::null());
+        .queue_submit2(*device.graphics_queue.lock(), &[submission], vk::Fence::null());
     trace_vulkan(format_args!("end vkQueueSubmit2 index={index} result={result:?}"));
     queue.submit_commands = command_infos;
     queue.submit_waits = waits;
@@ -240,8 +240,7 @@ pub(super) unsafe fn submit(
         }
         let notify = device.mark_lost();
         if device
-            .raw
-            .device_wait_idle()
+            .wait_all_queues_idle()
             .is_err_and(|e| e != vk::Result::ERROR_DEVICE_LOST)
         {
             std::mem::forget(lists);
@@ -405,7 +404,7 @@ pub(crate) fn wait_idle(device: &Device) -> bool {
     unsafe {
         let result = {
             let _queue = device.state.lock();
-            device.raw.queue_wait_idle(device.queue)
+            device.wait_all_queues_idle()
         };
         match result {
             Ok(()) => poll(device, false, None),

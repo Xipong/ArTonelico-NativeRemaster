@@ -112,6 +112,7 @@ pub(crate) struct Adapter {
     pub driver_id: vk::DriverId,
     pub memory_properties: vk::PhysicalDeviceMemoryProperties,
     pub queue_family: u32,
+    queue_count: u32,
     pub timestamp_valid_bits: u32,
     pub features: Vec<u32>,
     pub vk_features: vk::PhysicalDeviceFeatures,
@@ -152,7 +153,10 @@ pub(crate) struct ResourceCounters {
 
 pub(crate) struct Device {
     pub raw: ash::Device,
-    pub queue: vk::Queue,
+    // A queue handle has one external synchronization domain. WSI never
+    // locks staging, completion callbacks or the submission timeline.
+    pub graphics_queue: Arc<Mutex<vk::Queue>>,
+    pub present_queue: Arc<Mutex<vk::Queue>>,
     pub adapter: Arc<Adapter>,
     pub timeline: vk::Semaphore,
     pub state: Mutex<commands::QueueState>,
@@ -180,6 +184,12 @@ pub(crate) struct Device {
 unsafe impl Send for Device {}
 unsafe impl Sync for Device {}
 impl Device {
+    pub unsafe fn wait_all_queues_idle(&self) -> Result<(), vk::Result> {
+        let _graphics = self.graphics_queue.lock();
+        let _present = (!Arc::ptr_eq(&self.graphics_queue, &self.present_queue))
+            .then(|| self.present_queue.lock());
+        self.raw.device_wait_idle()
+    }
     pub fn raw(&self) -> &ash::Device {
         &self.raw
     }
@@ -611,6 +621,7 @@ unsafe fn inspect_adapter(
         driver_id: driver.driver_id,
         memory_properties: instance.raw.get_physical_device_memory_properties(physical),
         queue_family,
+        queue_count: queues[queue_family as usize].queue_count,
         timestamp_valid_bits,
         features,
         vk_features: base,
@@ -756,10 +767,11 @@ unsafe fn open_device(
     if adapter.ordered_fragment_interlock {
         extensions.push(ash::ext::fragment_shader_interlock::NAME.as_ptr());
     }
-    let priorities = [1.0];
+    let priorities = [1.0, 1.0];
+    let queue_count = if adapter.swapchain_enabled { adapter.queue_count.min(2) } else { 1 };
     let queues = [vk::DeviceQueueCreateInfo::default()
         .queue_family_index(adapter.queue_family)
-        .queue_priorities(&priorities)];
+        .queue_priorities(&priorities[..queue_count as usize])];
     let supported = adapter.vk_features;
     let vk_features = vk::PhysicalDeviceFeatures::default()
         .independent_blend(supported.independent_blend != 0)
@@ -889,7 +901,12 @@ unsafe fn open_device(
             return Err(format!("create Vulkan image allocator: {e}"));
         }
     };
-    let queue = raw.get_device_queue(adapter.queue_family, 0);
+    let graphics_queue = Arc::new(Mutex::new(raw.get_device_queue(adapter.queue_family, 0)));
+    let present_queue = if queue_count > 1 {
+        Arc::new(Mutex::new(raw.get_device_queue(adapter.queue_family, 1)))
+    } else {
+        graphics_queue.clone()
+    };
     let debug = adapter
         .instance
         .debug
@@ -900,7 +917,8 @@ unsafe fn open_device(
         .then(|| ash::ext::extended_dynamic_state3::Device::load(&adapter.instance.raw, &raw));
     Ok(Arc::new(Device {
         raw,
-        queue,
+        graphics_queue,
+        present_queue,
         timeline,
         encoder_pool: Default::default(),
         state: Mutex::new(commands::QueueState::new(timing)),

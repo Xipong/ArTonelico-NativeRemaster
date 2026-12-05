@@ -250,7 +250,7 @@ impl SurfaceFrame {
             generation
                 .device
                 .raw
-                .queue_submit2(generation.device.queue, &submits, fence)
+                .queue_submit2(*generation.device.graphics_queue.lock(), &submits, fence)
         };
         if let Err(error) = queued {
             generation.poisoned.store(true, Ordering::Release);
@@ -337,7 +337,7 @@ impl SurfaceFrame {
                     let commands = [vk::CommandBufferSubmitInfo::default().command_buffer(command)];
                     attempted_submit = true;
                     device.raw.queue_submit2(
-                        device.queue,
+                        *device.graphics_queue.lock(),
                         &[vk::SubmitInfo2::default()
                             .wait_semaphore_infos(&waits)
                             .command_buffer_infos(&commands)
@@ -488,7 +488,7 @@ impl SurfaceFrame {
         if generation.maintenance.supported() {
             present = present.push(&mut present_fences);
         }
-        let _queue = generation.device.state.lock();
+        let present_queue = generation.device.present_queue.lock();
         // Incremental present compares consecutive presentations of the whole
         // swapchain, regardless of which image was just reacquired. Zero means
         // that the caller has no complete content proof (including discard).
@@ -509,7 +509,7 @@ impl SurfaceFrame {
         ));
         let result = generation
             .loader
-            .queue_present(generation.device.queue, &present);
+            .queue_present(*present_queue, &present);
         generation.last_presented_content.store(
             if matches!(result, Ok(false)) { content } else { 0 }, Ordering::Relaxed,
         );
@@ -863,8 +863,7 @@ impl SwapchainGeneration {
             // exact presentation-completion primitive here; follow its usual
             // queue-idle teardown convention. Normal resize retirement uses
             // the successor proof instead and never reaches this wait.
-            let _queue = self.device.state.lock();
-            self.device.raw.queue_wait_idle(self.device.queue)?;
+            self.device.raw.queue_wait_idle(*self.device.present_queue.lock())?;
         }
         Ok(())
     }
