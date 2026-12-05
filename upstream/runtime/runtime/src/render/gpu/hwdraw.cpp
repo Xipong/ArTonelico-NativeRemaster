@@ -2434,6 +2434,8 @@ struct SceneShadow {
 struct Gen {
     std::uint64_t color_resource{};
     std::optional<std::uint8_t> uniform_alpha;
+    // Canvas can paint a physical color bank while keeping its alpha uniform.
+    bool masked_canvas_ink{};
     struct MotionHistory {
         std::shared_ptr<OwnedScene> native;
         std::uint64_t epoch{},layout{},depth_revision{};
@@ -2548,6 +2550,7 @@ struct LOp {
     SurfaceLayout surface_layout{};
     SceneForkReason fork_reason{};
     bool full_color_overwrite = false, full_rgb_overwrite = false;
+    bool overwrite_canvas_bank{};
     bool reads_fork_alpha = false;
     bool initialize_replaced_color = false;
     std::uint64_t picture{}, picture_layout{}; // only SceneSeal, before scene_extent
@@ -3363,7 +3366,7 @@ void reset_motion_proof() noexcept {
     // Keep leased slots across cuts; a new epoch cannot allocate over the budget.
     if (LV.motion_epoch!=UINT64_MAX) ++LV.motion_epoch;
     const auto reset=[](Gen &g) {
-        g.uniform_alpha.reset();g.motion.reset();g.published_scene.reset();g.pending_visual.reset();g.visual_dirty=false;
+        g.uniform_alpha.reset();g.masked_canvas_ink=false;g.motion.reset();g.published_scene.reset();g.pending_visual.reset();g.visual_dirty=false;
     };
     if (SC.gen) reset(*SC.gen);
     for (auto *bank:retained_scenes()) if (bank->gen) reset(*bank->gen);
@@ -12481,14 +12484,16 @@ static void resolve_uniform_clears(std::span<live::LOp> ops,std::uint32_t upto,
         if(op.after>upto)break;
         if(!op.g)continue;
         auto &alpha=op.g->uniform_alpha;
+        auto &ink=op.g->masked_canvas_ink;
         switch(op.kind) {
         case LOp::SceneFork:
         case LOp::SurfaceResize: // nearest projection clamps to an existing source pixel
             alpha=op.src->uniform_alpha;
+            ink=op.src->masked_canvas_ink;
             break;
         case LOp::SurfaceRestore: {
             const auto &color=op.surface->color;
-            alpha.reset();
+            ink=false;alpha.reset();
             if (!color.empty()) {
                 const auto first=color.front()>>24;
                 if (std::ranges::all_of(color,[first](auto pixel) {return (pixel>>24)==first;}))
@@ -12505,8 +12510,8 @@ static void resolve_uniform_clears(std::span<live::LOp> ops,std::uint32_t upto,
             break;
         }
         case LOp::Draw: {
-            if(op.motion_clear) { alpha=(*op.motion_clear)[3];break; }
-            if(op.clear || op.clear_color)alpha=0;
+            if(op.motion_clear) { alpha=(*op.motion_clear)[3];ink=false;break; }
+            if(op.clear || op.clear_color) { alpha=0;ink=false; }
             if(op.motion_seed && op.full_rgb_overwrite && op.motion_epoch==LV.motion_epoch &&
                op.picture_layout && op.run_count==1 && alpha) {
                 const auto &run=LV.runs[op.run_first];
@@ -12514,6 +12519,7 @@ static void resolve_uniform_clears(std::span<live::LOp> ops,std::uint32_t upto,
                 const auto *setup=LV.setups.data()+std::size_t(v.si&0x3fffffffu)*kHwSetup;
                 if(!setup[48]) {
                     op.motion_clear={{std::uint8_t(v.r),std::uint8_t(v.g),std::uint8_t(v.b),*alpha}};
+                    op.overwrite_canvas_bank=ink;
                     break;
                 }
             }
@@ -12529,6 +12535,7 @@ static void resolve_uniform_clears(std::span<live::LOp> ops,std::uint32_t upto,
             // preserve the destination alpha byte when its uniform is set.
             const auto row=op.param/sizeof(ScenePartyParam);
             if (row>=params.size() || !params[row][11]) alpha.reset();
+            else ink=alpha.has_value();
             break;
         }
         case LOp::SurfaceRgb24: // Both RGB24 import programs mask attachment alpha.
@@ -13314,6 +13321,28 @@ void scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                 if(!motion_write(op,op.surface_layout.depth))throw std::runtime_error("Stale visual clear");
                 motion_mark_written(op);
                 motion_begin_native(g,op);
+                if (op.overwrite_canvas_bank) {
+                    // The CT24 writer covers the physical bank and both depth planes.
+                    // A discrete scanout can retain that bank after the tape is replaced.
+                    const auto &rgba=*op.motion_clear;
+                    std::array<At1VkRenderPassColorAttachment,2> colors{
+                        AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT,AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT};
+                    auto z=AT1_VK_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
+                    const WorldAttachments target{g.color,g.depth_owner->integer,g.depth};
+                    auto desc=target.pass(colors,z);
+                    desc.label=sv("masked source clear");
+                    colors[0].clearValue={rgba[0]/255.,rgba[1]/255.,rgba[2]/255.,rgba[3]/255.};
+                    colors[0].loadOp=colors[1].loadOp=z.depthLoadOp=At1VkLoadOp_Clear;
+                    z.depthClearValue=0;
+                    const auto pass=at1VkEncoderBeginRenderPass(enc,&desc);
+                    if (!pass) throw std::runtime_error("Cannot store uniform masked source clear");
+                    at1VkRenderPassEnd(pass);
+                    g.depth_owner->native_clear();
+                    g.backdrop_pixels={};
+                    g.depth_owner->backdrop_depth_clear=true;
+                    LV.encoded_work=true;
+                    LV.applied_raster={enc,g,g.motion->native.get(),0};
+                }
                 g.pending_visual=g.motion->native;g.visual_dirty=true;
                 const ResourcePrefixStamp prefix{op.motion_epoch,op.picture_layout};
                 g.motion_clean_color=prefix;g.depth_owner->motion_clean_z=prefix;g.motion_alpha_from_mover=false;
