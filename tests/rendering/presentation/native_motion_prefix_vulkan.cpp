@@ -653,7 +653,7 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
 // A run of overlapping destination readers must preserve the two observed
 // prefixes without rasterizing every intermediate prefix on the GPU.
 void retained_feedback_prefix_pixels(bool mixed_depth=false,unsigned width=w,unsigned height=h,
-                                     At1VkBuffer resident_output={},bool capture=true) {
+                                     At1VkBuffer resident_output={},bool capture=true,bool equal_depth=false) {
     using namespace live;
     constexpr unsigned count=32;
     const auto pixels=std::size_t(width)*height, plane_bytes=pixels*sizeof(unsigned);
@@ -661,7 +661,7 @@ void retained_feedback_prefix_pixels(bool mixed_depth=false,unsigned width=w,uns
     scene_reset(true);
     scene_extent(width,height,w,h);
     initialize_fixture_target(gpu::state(0,PSMCT32));
-    const auto stamp=[mixed_depth](unsigned i) {
+    const auto stamp=[mixed_depth,equal_depth](unsigned i) {
         if(mixed_depth) {
             // An ordinary opaque draw between feedback groups writes well
             // outside their rectangles. Switching scopes must keep that ink.
@@ -674,7 +674,7 @@ void retained_feedback_prefix_pixels(bool mixed_depth=false,unsigned width=w,uns
         }
         // Odd stamps pass alpha and write color/Z. Even stamps fail alpha
         // and replace color alone. Every triangle overlaps its predecessor.
-        return Stamp{4,5,(i%2 ? 0x80000000u : 0x20000000u)|0x00101800u|i,100+i,1};
+        return Stamp{4,5,(i%2 ? 0x80000000u : 0x20000000u)|0x00101800u|i,equal_depth ? 100u : 100+i,1};
     };
     for(unsigned i=1;i<=count;++i) triangle(stamp(i),mixed_depth ? 1+(i-1)/(count/2) : i);
     scene_prepare();
@@ -715,7 +715,7 @@ void retained_feedback_prefix_pixels(bool mixed_depth=false,unsigned width=w,uns
     // Two sampled prefixes and split coverage can cost several draws per
     // input. Replaying the entire growing prefix per primitive is quadratic.
     need(draws<=count*6,"feedback submission work exceeded the linear draw budget");
-    if(!mixed_depth)
+    if(!mixed_depth && !equal_depth)
         need(draws<=4,"each observed solid prefix has only one surviving color and one depth writer");
     if(!capture) return;
     std::vector<unsigned> data(6*pixels);
@@ -748,7 +748,7 @@ void retained_feedback_prefix_pixels(bool mixed_depth=false,unsigned width=w,uns
     }
 }
 
-void repeated_feedback_qhd(bool capture_each_frame) {
+void repeated_feedback_qhd(bool capture_each_frame,bool equal_depth=false) {
     constexpr unsigned width=2560,height=1440;
     const auto out=gpu::make_buffer(6ull*width*height*sizeof(unsigned),At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
     need(bool(out),"allocate the reusable QHD checkpoint buffer");
@@ -757,7 +757,7 @@ void repeated_feedback_qhd(bool capture_each_frame) {
         // oracle, including when the middle frames measure just rendering.
         const bool capture=capture_each_frame || frame==0 || frame==5;
         std::cout<<"QHD iteration "<<frame<<'\n';
-        retained_feedback_prefix_pixels(false,width,height,out,capture);
+        retained_feedback_prefix_pixels(false,width,height,out,capture,equal_depth);
     }
     at1VkBufferRelease(out);
 }
@@ -1682,6 +1682,10 @@ int main(int argc,char **argv) try {
         hw::pc_material_test::qmap_raster_depth();
         return 0;
     }
+    if (argc==2 && std::string_view(argv[1])=="field-coverage-bench") {
+        hw::pc_material_test::field_coverage_bench();
+        return 0;
+    }
     if (argc >= 2 && argc <= 4 && std::string_view(argv[1]) == "native-pc-world-bench") {
         const auto warmup=argc>2 ? unsigned(std::stoul(argv[2])) : 1u;
         const auto samples=argc>3 ? unsigned(std::stoul(argv[3])) : 3u;
@@ -1751,6 +1755,10 @@ int main(int argc,char **argv) try {
     }
     if(argc==2 && std::string_view(argv[1])=="scene-fork-liveness") {
         hw::scene_fork_liveness_fixture();
+        return 0;
+    }
+    if(argc==2 && std::string_view(argv[1])=="retained-feedback-qhd-ties") {
+        hw::repeated_feedback_qhd(false,true);
         return 0;
     }
     if(argc==2 && std::string_view(argv[1])=="retained-feedback-qhd") {

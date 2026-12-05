@@ -1790,6 +1790,48 @@ void texture_motion() {
     std::cout<<"PASS PC materials: camera endpoints/quarter/midpoint, immutable image replacement and retained interpolation resource lifetime.\n";
 }
 
+void field_coverage_bench() {
+    initialize(PSMCT24,512,384);
+    std::vector<Recipe> field;
+    for (unsigned i=0;i<256;++i) {
+        Layer leaf;
+        leaf.x=float(i%16)*3.5f;leaf.y=float(i/16)*2.5f;
+        leaf.w=7;leaf.h=6;leaf.z=100+i;
+        leaf.image=at1_tim2_transfer::kNativeSourceBit|0x1000|(i/16);
+        leaf.linear=true;leaf.blend=Blend::over;leaf.alpha_test=true;leaf.alpha_fail=1;
+        leaf.reference=(i%4==0) ? 96 : 1;
+        const auto rgb=0x00402018u+(i/16)*0x020101u;
+        leaf.texels={rgb,0x80000000u|rgb,rgb,0x40000000u|rgb};
+        field.push_back(recipe(leaf,PSMCT24,0x4000+i));
+    }
+    for(unsigned frame=1;frame<=41;++frame) {
+        const auto cpu=std::clock();
+        auto start=std::chrono::steady_clock::now();
+        world_raster_draws=world_compute_dispatches=world_passes=0;
+        world_color_copy_bytes=world_depth_copy_bytes=0;
+        measure_world=true;
+        for(auto &item:field) {item.source.frame=frame;queue(item);}
+        submit(encode());fence();
+        auto end=std::chrono::steady_clock::now();
+        const auto elapsed_cpu=std::clock()-cpu;
+        measure_world=false;
+        if(frame>8 && frame<41)
+            std::printf("FIELD wall_ms=%.6f cpu_ms=%.6f draws=%u passes=%u dispatches=%u copy_bytes=%llu\n",
+                std::chrono::duration<double,std::milli>(end-start).count(),elapsed_cpu*1000./CLOCKS_PER_SEC,
+                world_raster_draws,world_passes,world_compute_dispatches,
+                (unsigned long long)(world_color_copy_bytes+world_depth_copy_bytes));
+    }
+    auto output=read(at1VkBeginEncoding(g_device),SC.gen->color,SC.gen->depth,512,384);
+    const auto hash=[](const auto &plane) {
+        std::uint64_t value=14695981039346656037ull;
+        for(auto byte:std::as_bytes(std::span(plane)))value=(value^std::to_integer<unsigned>(byte))*1099511628211ull;
+        return (unsigned long long)value;
+    };
+    need(!std::ranges::all_of(output.color,[&](auto c){return c==background;}) &&
+         std::ranges::any_of(output.depth,[](float z){return z>0;}),"field must draw color and depth");
+    std::printf("FIELD_PIXELS color=%016llx depth=%016llx\n",hash(output.color),hash(output.depth));
+}
+
 void benchmark(unsigned warmup,unsigned samples) {
     initialize(PSMCT24,2560,1440);
     pc_track_materials=true;
