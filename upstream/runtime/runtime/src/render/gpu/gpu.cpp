@@ -1644,6 +1644,18 @@ void reset() {
 void publish() {
     if (const auto frame=std::exchange(request,0)) {
         if (auto publication=hw::take_visual_scene(frame,layout,g_picture.publication.time_ns)) {
+            if (!publication->scene) {
+                const auto &source=g_scene_texture.texture;
+                // The ordered seal must name the actual selected color
+                // generation, with its immutable lease still held.
+                if (!publication->source_pixels_current || !publication->target || !source.owner ||
+                    publication->target->color()!=source.color ||
+                    publication->target->generation()!=source.generation)
+                    throw std::runtime_error("Native physical surface publication does not match the selected image");
+                fixed_scene_time.reset();
+                if (output) output->reset();
+                return;
+            }
             if (!output) output=std::make_unique<VisualSceneOutput>(g_device,LiveSubmissions::limit);
             fixed_scene_time=publication->fixed_sample_ns;
             output->publish(std::move(publication->scene),publication->target);
