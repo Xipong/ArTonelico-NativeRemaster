@@ -13170,6 +13170,28 @@ void scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                 if(!motion_write(op,op.surface_layout.depth))throw std::runtime_error("Stale visual clear");
                 motion_mark_written(op);
                 motion_begin_native(g,op);
+                if (op.full_rgb_overwrite && op.motion_seed) {
+                    // The CT24 writer covers the physical bank and both depth planes.
+                    // A discrete scanout can retain that bank after the tape is replaced.
+                    const auto &rgba=*op.motion_clear;
+                    std::array<At1VkRenderPassColorAttachment,2> colors{
+                        AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT,AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT};
+                    auto z=AT1_VK_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
+                    const WorldAttachments target{g.color,g.depth_owner->integer,g.depth};
+                    auto desc=target.pass(colors,z);
+                    desc.label=sv("masked source clear");
+                    colors[0].clearValue={rgba[0]/255.,rgba[1]/255.,rgba[2]/255.,rgba[3]/255.};
+                    colors[0].loadOp=colors[1].loadOp=z.depthLoadOp=At1VkLoadOp_Clear;
+                    z.depthClearValue=0;
+                    const auto pass=at1VkEncoderBeginRenderPass(enc,&desc);
+                    if (!pass) throw std::runtime_error("Cannot store uniform masked source clear");
+                    at1VkRenderPassEnd(pass);
+                    g.depth_owner->native_clear();
+                    g.backdrop_pixels={};
+                    g.depth_owner->backdrop_depth_clear=true;
+                    LV.encoded_work=true;
+                    LV.applied_raster={enc,g,g.motion->native.get(),0};
+                }
                 g.pending_visual=g.motion->native;g.visual_dirty=true;
                 const ResourcePrefixStamp prefix{op.motion_epoch,op.picture_layout};
                 g.motion_clean_color=prefix;g.depth_owner->motion_clean_z=prefix;g.motion_alpha_from_mover=false;
