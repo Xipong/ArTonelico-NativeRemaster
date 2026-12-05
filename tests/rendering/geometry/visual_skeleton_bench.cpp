@@ -8,14 +8,17 @@
 using namespace ps2::hip_pose;
 
 int main(int argc,char **argv) try {
-    if(argc!=6)throw std::runtime_error("arguments: skeletons, joints, warmup, samples, referenced joints");
+    if(argc!=6 && argc!=7)throw std::runtime_error("arguments: skeletons, joints, warmup, samples, referenced joints, optional xyz");
+    const bool xyz=argc==7 && std::string(argv[6])=="xyz";
+    if(argc==7 && !xyz)throw std::runtime_error("expected xyz");
     const unsigned actors=std::stoul(argv[1]),bones=std::stoul(argv[2]),
         warmup=std::stoul(argv[3]),samples=std::stoul(argv[4]),bindings=std::stoul(argv[5]);
     if(!bindings || bindings>bones || !actors || actors>1024 || bones<5 || bones>1024 || warmup>1000 || !samples || samples>10000)
         throw std::runtime_error("invalid skeletal workload");
-    auto order=std::make_shared<std::vector<HierarchyJoint>>();
+    std::vector<HierarchyJoint> nodes;
     std::vector<LocalJoint> start(bones,LocalJoint{{1,2,3,1},{0,0,0,0},{1,1,1,0}});
-    for(unsigned i=0;i<bones;++i)order->push_back({i,i ? (i-1)/2 : ~0u,{}});
+    for(unsigned i=0;i<bones;++i)nodes.push_back({i,i ? (i-1)/2 : ~0u,{}});
+    const auto order=std::make_shared<const SkeletonTopology>(std::move(nodes));
     const auto cpu=[] {
         timespec t{};if(clock_gettime(CLOCK_THREAD_CPUTIME_ID,&t))throw std::runtime_error("CPU clock");
         return std::int64_t(t.tv_sec)*1'000'000'000+t.tv_nsec;
@@ -25,10 +28,12 @@ int main(int argc,char **argv) try {
     for(const unsigned moving:{0u,1u,4u}) {
         auto end=start;
         for(unsigned i=0;i<bones;++i)if(moving && i%moving==0) {
-            start[i].euler[2]=float(i%7)*.1f;end[i].euler[2]=start[i].euler[2]+.1f;
+            for(unsigned axis=xyz ? 0u : 2u;axis<3;++axis) {
+                start[i].euler[axis]=float(i%7+axis)*.1f;end[i].euler[axis]=start[i].euler[axis]+.1f;
+            }
         } else start[i].euler=end[i].euler={};
         std::vector<JointTransform> exact(bones);
-        for(const auto &node:*order) {
+        for(const auto &node:order->order) {
             const auto &parent=node.parent==~0u ? identity : exact[node.parent].world;
             const auto &normal=node.parent==~0u ? identity : exact[node.parent].normal;
             exact[node.ordinal]=compose_joint(end[node.ordinal],node.pivot,parent,normal,0);

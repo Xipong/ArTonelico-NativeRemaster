@@ -75,7 +75,7 @@ void hierarchy() {
     turn.joint=1;turn.group={false,true,false};turn.times={0,120};
     turn.keys={{0,0,0,0},{0,0,float(2*pi),0}};
     clip->tracks={turn};clip->destinations={1};
-    const auto order=std::make_shared<const std::vector<HierarchyJoint>>(
+    const auto order=std::make_shared<const SkeletonTopology>(
         std::initializer_list<HierarchyJoint>{{1,~0u,{1,0,0,1}},{0,1,{}}});
     std::vector<LocalJoint> local(2,LocalJoint{{0,0,0,1},{0,0,0,0},{1,1,1,0}});
     local[0].translation={2,0,0,1};clip->sample(30u,local);
@@ -111,6 +111,37 @@ void hierarchy() {
     near(world[3][0],1+std::cos(pi/4),"source mutation changed a retained visual binding");
 }
 
+void partial_skin_palettes() {
+    const auto topology=std::make_shared<const SkeletonTopology>(std::initializer_list<HierarchyJoint>{
+        {2,~0u,{}},{0,2,{1,0,0,1}},{3,2,{}},{1,3,{}}});
+    std::vector<LocalJoint> from(5,initial()),to=from;
+    std::vector<JointTransform> exact(5,{identity,identity});
+    exact[4].world[3]={17,19,23,1}; // Clip row without a reachable Hrchy joint
+    for(unsigned j=0;j<from.size();++j)to[j].translation[0]+=float(j+1)*8.f;
+    VisualSkeletonPose pose(topology,to,exact,identity,0,{}, {1,8},
+                            std::nullopt,from,{1,0});
+    Matrix world,normal;
+    for(unsigned pass=0;pass<3;++pass) {
+        // The time stays fixed when the root changes. Read the leaf before
+        // its parent and ask for an already cached sibling again.
+        auto root=identity;root[3][0]=float(pass)*9.f;
+        auto expected=exact;
+        for(const auto &node:topology->order) {
+            auto local=from[node.ordinal];
+            local.translation[0]+=float(node.ordinal+1)*4.f;
+            const auto &parent=node.parent==~0u ? root : expected[node.parent].world;
+            const auto &parent_normal=node.parent==~0u ? identity : expected[node.parent].normal;
+            expected[node.ordinal]=compose_joint(local,node.pivot,parent,parent_normal,0);
+        }
+        for(unsigned j:{1u,4u,0u,3u,0u,2u,1u}) {
+            if(!pose.sample_under_parent(4,j,world,normal,&root) ||
+               world!=expected[j].world || normal!=expected[j].normal)
+                throw std::runtime_error("sparse skin palette differs from full hierarchy");
+            ++checks;
+        }
+    }
+}
+
 void clip_events() {
     constexpr auto tick=ps2::scene_source::nominal_tick_ns;
     const auto clip=[](float origin) {
@@ -120,7 +151,7 @@ void clip_events() {
         out->tracks={track};out->destinations={0};return out;
     };
     const auto a=clip(0),b=clip(100),c=clip(200),d=clip(300),e=clip(400);
-    const auto order=std::make_shared<const std::vector<HierarchyJoint>>(
+    const auto order=std::make_shared<const SkeletonTopology>(
         std::initializer_list<HierarchyJoint>{{0,~0u,{}}});
     SkeletonEvents events;AnimationClock clock;
     std::shared_ptr<const VisualSkeletonPose> leaf;
@@ -185,7 +216,7 @@ void clip_events() {
 void early_publication() {
     constexpr auto tick=ps2::scene_source::nominal_tick_ns;
     const auto clip=std::make_shared<AnimationClip>(); // procedural local channel, no authored track
-    const auto order=std::make_shared<const std::vector<HierarchyJoint>>(
+    const auto order=std::make_shared<const SkeletonTopology>(
         std::initializer_list<HierarchyJoint>{{0,~0u,{}}});
     SkeletonEvents events;AnimationClock clock;
     auto channel=std::make_shared<SkeletonChannel>();
@@ -275,6 +306,6 @@ void same_time_publications() {
 }
 }
 int main() {
-    curves();arbitrary_rates();source_order();hierarchy();clip_events();early_publication();same_time_publications();
+    curves();arbitrary_rates();source_order();hierarchy();partial_skin_palettes();clip_events();early_publication();same_time_publications();
     std::cout<<checks<<" authored fractional animation checks passed\n";
 }
