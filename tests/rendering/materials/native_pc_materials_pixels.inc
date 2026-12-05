@@ -1588,6 +1588,40 @@ void qmap_raster_depth_case(unsigned format,unsigned physical_w,unsigned physica
              baseline.color[clear_texel]==without_sprite.color[clear_texel] &&
              baseline.exact[clear_texel]==fixed_result.exact[clear_texel],
              "a rejected transparent texel preserves Z and follows its actual RGB blend weight");
+        // Asymmetric four-channel texels expose gather component or tap
+        // swaps. The interior includes transparent RGB, alpha fringes and
+        // coverage on both sides of AREF, up to the authored clamp edges.
+        constexpr auto indexed=at1_tim2_transfer::kNativeSourceBit|0x514d494e4bull;
+        std::array<std::uint8_t,32> indices{};
+        for (unsigned y=0;y<4;++y) for (unsigned x=0;x<8;++x)
+            indices[8*y+x]=x<3 ? 0u : 1u+(x+3*y)%4u;
+        std::array<unsigned,256> palette{};
+        palette[0]=0x00dae8b5u;palette[1]=0x7f104166u;palette[2]=0x6037cb04u;
+        palette[3]=0x5f8c361eu;palette[4]=0x279764b8u;
+        gpu::publish_image({{indexed,0,0},8,4,PSMT8,indices});
+        gpu::publish_image({{indexed+1,0,0},256,1,PSMCT32,
+            {reinterpret_cast<const std::uint8_t *>(palette.data()),sizeof palette}});
+        auto filtered=sprite;
+        auto rectangle=std::make_shared<scene_source::WorldGeometry>(*mesh);
+        rectangle->vertices[1].uv={8,4};
+        filtered.source.geometry=rectangle;filtered.source.instance+=100;
+        filtered.source.image_source={indexed,0,0};
+        filtered.source.palette_source={{indexed+1,0,0},0,256,0,0,scene_source::PaletteSource::Order::linear};
+        auto &raster=filtered.state.ctx[0];
+        raster.tex0=(1ull<<14)|(std::uint64_t(PSMT8)<<20)|(3ull<<26)|(2ull<<30)|(1ull<<34);
+        raster.tex1=(1u<<5)|(1u<<6);
+        for (const auto clamp:{5ull,10ull|(1ull<<4)|(6ull<<14)|(1ull<<24)|(2ull<<34)}) {
+            raster.clamp=clamp;
+            const auto before=covered_field_passes;
+            const auto sampled=draw(&filtered);
+            need(!module || covered_field_passes>before,"mixed indexed bilinear Qmap uses ordered coverage");
+            g_gpu.covered_field_module=nullptr;
+            const auto ordinary=draw(&filtered);
+            g_gpu.covered_field_module=module;
+            need(compare(sampled,ordinary) && sampled.exact==ordinary.exact &&
+                 sampled.color!=without_sprite.color && sampled.exact!=without_sprite.exact,
+                 "transparent, fractional and accepted Qmap texels preserve all three attachments");
+        }
         // Equal depths blend for GEQUAL, and are discarded for GREATER.
         base.z=z;
         behind=recipe(base,format,1,depth_format);
