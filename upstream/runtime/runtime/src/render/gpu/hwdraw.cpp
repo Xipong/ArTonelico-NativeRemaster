@@ -8731,7 +8731,18 @@ struct WorldPreparedNative {
     WorldPaint paint;
     pc_material::Material material;
     SceneBindingKey key;
-    WorldCameraLease camera;
+    // The held uniform and immutable mesh certify pose inputs. Only the
+    // authored chart identity and sampled camera can invalidate flat depth.
+    struct DepthSample {
+        WorldCameraUniform camera;
+        std::uint64_t resource{};
+        std::uint32_t version{},kind{};
+        bool operator==(const DepthSample &) const = default;
+    } depth_sample;
+    static DepthSample depth_signature(const scene_source::WorldDraw &object) {
+        const auto &source=object.source;
+        return {{source.camera.view,source.camera.projection},object.resource,source.version,source.kind};
+    }
     At1VkDescriptorSet source_group{},sample_group{};
     At1VkBuffer sample_pose_page{};
     unsigned vertices{},instances{};
@@ -8745,13 +8756,14 @@ struct WorldPreparedNative {
         if (sample_group) at1VkDescriptorSetRelease(std::exchange(sample_group,nullptr));
         for (auto &pipeline:paint.pipelines)
             if (pipeline) at1VkRenderPipelineRelease(std::exchange(pipeline,nullptr));
-        camera={};sample_pose_page=nullptr;ready=false;
+        sample_pose_page=nullptr;ready=false;
     }
     void prepare(const WorldPaint &source,const pc_material::Material &contract,
-                 const SceneBindingKey &binding,const WorldCameraLease &view,
+                 const SceneBindingKey &binding,const scene_source::WorldDraw &sample,
                  unsigned vertex_count,unsigned instance_count,bool flat_depth) {
         reset();
-        paint=source;material=contract;key=binding;camera=view;raster_depth=flat_depth;
+        paint=source;material=contract;key=binding;raster_depth=flat_depth;
+        if(flat_depth)depth_sample=depth_signature(sample);
         vertices=vertex_count;instances=instance_count;
         source_group=source.material;
         at1VkDescriptorSetAddRef(source_group);
@@ -9000,7 +9012,19 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
     const auto raster_depth_for=[&](const pc_material::Material &material) {
         if(!material.uses_depth() || sample.object.program || state.floor_info[0] || state.parameters[2]!=0.f)
             return false;
-        if(!flat_depth_proof)flat_depth_proof=qmap_rectangle_in_front(sample.object);
+        if(!flat_depth_proof) {
+            // Avoid re-running the double-precision corner proof for static
+            // charts. A changed camera is certified before this variant is reused.
+            if(held && node.prepared_native && node.prepared_native->ready && node.prepared_native->raster_depth) {
+                auto &prepared=*node.prepared_native;
+                const auto signature=WorldPreparedNative::depth_signature(sample.object);
+                if(signature==prepared.depth_sample)flat_depth_proof=true;
+                else {
+                    flat_depth_proof=qmap_rectangle_in_front(sample.object);
+                    if(*flat_depth_proof)prepared.depth_sample=signature;
+                }
+            } else flat_depth_proof=qmap_rectangle_in_front(sample.object);
+        }
         return *flat_depth_proof;
     };
     // A prepared material is reusable only while its depth specialization
@@ -9217,7 +9241,7 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         const auto instances=1u+unsigned(state.parameters[2]!=0.f);
         if(held && !sample.object.program && !clipped) {
             if(!node.prepared_native)node.prepared_native=std::make_shared<WorldPreparedNative>();
-            node.prepared_native->prepare(paint,pc,key,*camera,draw_count,instances,raster_depth);
+            node.prepared_native->prepare(paint,pc,key,sample.object,draw_count,instances,raster_depth);
         }
         apply_qmap_support(paint,*node.material,pc,sample,state,sample_camera);
         world_pass.audit_object(node,depth,pc,&paint,draw_count,instances,
