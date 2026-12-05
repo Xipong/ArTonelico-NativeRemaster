@@ -110,6 +110,52 @@ std::array<Pixel,width*height> readback(At1VkEncoder encoder,At1VkTexture target
     for(unsigned y=0;y<height;++y)std::memcpy(pixels.data()+y*width,data+y*pitch,width*4);
     at1VkBufferRelease(read);return pixels;
 }
+void ordered_color_attachment() {
+    if(!at1VkDeviceHasFeature(device,At1VkFeatureName_OrderedColorAttachmentRead))return;
+    auto sd=AT1_VK_SHADER_MODULE_DESCRIPTOR_INIT;
+    sd.code=text(R"(
+@group(0) @binding(0) var attachment: texture_storage_2d<rgba8unorm, read>;
+@vertex fn vertex(@builtin(vertex_index) i:u32) -> @builtin(position) vec4f {
+    let xy=array<vec2f,3>(vec2f(-1,-1),vec2f(3,-1),vec2f(-1,3));
+    return vec4f(xy[i%3u],0,1);
+}
+@fragment fn blend() -> @location(0) vec4f {
+    let previous=vec4u(round(textureLoad(attachment,vec2i(0))*255.0));
+    return vec4f(previous+vec4u(3,5,7,1))/255.0;
+}
+)");
+    const auto vs=at1VkCompileShader(device,&sd);
+    const auto fs=at1VkCompileColorInputShader(device,&sd,text("blend"),0,0);
+    assert(vs && fs);
+    const vulkan_test::NativePipelineLayout layout(device,{{vulkan_test::binding(0,At1VkDescriptor_InputAttachment,At1VkShaderStage_Fragment)}});
+    auto color=AT1_VK_COLOR_TARGET_STATE_INIT;
+    color.format=At1VkTextureFormat_RGBA8Unorm;
+    auto fragment=AT1_VK_FRAGMENT_STATE_INIT;
+    fragment.module=fs;fragment.entryPoint=text("blend");fragment.targetCount=1;fragment.targets=&color;
+    auto pd=AT1_VK_RENDER_PIPELINE_DESCRIPTOR_INIT;
+    pd.layout=layout.value;pd.vertex.module=vs;pd.vertex.entryPoint=text("vertex");pd.fragment=&fragment;
+    const auto pipeline=at1VkDeviceCreateRenderPipeline(device,&pd);assert(pipeline);
+    const auto target=texture(color.format,At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_InputAttachment|
+        At1VkTextureUsage_TextureBinding|At1VkTextureUsage_CopySrc);
+    auto entry=AT1_VK_DESCRIPTOR_SET_ENTRY_INIT;entry.binding=0;entry.textureView=target;
+    auto gd=AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;gd.layout=layout.groups[0];gd.entryCount=1;gd.entries=&entry;
+    const auto group=at1VkDeviceCreateDescriptorSet(device,&gd);assert(group);
+    auto attachment=AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT;attachment.view=target;
+    attachment.loadOp=At1VkLoadOp_Clear;attachment.storeOp=At1VkStoreOp_Store;
+    auto pass_desc=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;pass_desc.colorAttachmentCount=1;pass_desc.colorAttachments=&attachment;
+    const auto encoder=at1VkBeginEncoding(device);
+    const auto pass=at1VkEncoderBeginColorInputPass(encoder,&pass_desc);assert(pass);
+    at1VkRenderPassSetPipeline(pass,pipeline);at1VkRenderPassSetDescriptorSet(pass,0,group,0,nullptr);
+    at1VkRenderPassDraw(pass,6,1,0,0);
+    at1VkRenderPassDraw(pass,3,1,0,0);
+    at1VkRenderPassEnd(pass);
+    const auto pixels=readback(encoder,target);
+    for(const auto &pixel:pixels)assert((pixel==Pixel{9,15,21,3}));
+    at1VkDescriptorSetRelease(group);at1VkRenderPipelineRelease(pipeline);
+    at1VkShaderModuleRelease(fs);at1VkShaderModuleRelease(vs);
+    std::puts("Ordered local color read: three overlapping triangles accumulate in native primitive order.");
+}
+
 void whole_mip_chain(){
     auto desc=AT1_VK_TEXTURE_DESCRIPTOR_INIT;
     desc.size={9,5,1};
@@ -847,6 +893,7 @@ int main(int argc, char **argv){
         vulkan_test::binding(3,At1VkDescriptor_UniformBuffer,At1VkShaderStage_Fragment)}}));
     auto info = AT1_VK_DEVICE_INFO_INIT;
     assert(at1VkDeviceGetInfo(device, &info) == At1VkStatus_Success);
+    ordered_color_attachment();
     if (cache_probe) assert(info.deviceType == At1VkDeviceType_CPU);
     std::printf("Device: %.*s (%.*s) on Vulkan\n", int(info.device.length), info.device.data,
                 int(info.description.length), info.description.data);
