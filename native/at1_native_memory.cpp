@@ -75,6 +75,26 @@ bool fill_word_tail(Cpu &c, bool stored) {
     }
 }
 
+// The retail unaligned branch uses one byte store per seven EE cycles,
+// including for large fills. Keep the final iteration and every scheduler
+// poll in the byte loop. Ordinary unwatched RAM in between has no observable
+// intermediate stores.
+void fill_byte_prefix(Cpu &c) {
+    const auto address = c.r[3].w[0];
+    const auto remaining = c.r[6].w[0]; // Original counter is already decremented.
+    if (!remaining || c.budget < 7 || address >= kRamSize ||
+        c.r[2].d[0] != UINT64_MAX) return;
+    const auto bytes = std::min({remaining, static_cast<unsigned>(c.budget) / 7, kRamSize - address});
+    const auto last_page = (address + bytes - 1) >> ram_write_pages::shift;
+    for (auto page = address >> ram_write_pages::shift; page <= last_page; ++page)
+        if (ram_write_pages::load(page)) return;
+
+    fill_ram(address, c.r[5].b[0], bytes);
+    c.r[3].sd[0] = static_cast<std::int32_t>(address + bytes);
+    c.r[6].sd[0] = static_cast<std::int32_t>(remaining - bytes);
+    c.budget -= static_cast<int>(bytes * 7);
+}
+
 void finish_bytes(Cpu &c, bool resumed) {
     if (!resumed) {
         c.r[2].sd[0] = static_cast<std::int32_t>(0xffff0000u);
@@ -88,13 +108,19 @@ void finish_bytes(Cpu &c, bool resumed) {
             c.budget -= 2;
         }
     }
-    if (resumed) for (;;) {
-        st8(c.r[3].w[0], static_cast<std::uint8_t>(c.r[5].w[0]));
-        c.r[6].sd[0] = static_cast<std::int32_t>(c.r[6].w[0] - 1u);
-        c.r[3].sd[0] = static_cast<std::int32_t>(c.r[3].w[0] + 1u);
-        c.budget -= 7;
-        if (c.r[6].d[0] == c.r[2].d[0]) break;
-        if (suspend(c, Continuation::Bytes)) return;
+    if (resumed) {
+        fill_byte_prefix(c);
+        for (;;) {
+            st8(c.r[3].w[0], static_cast<std::uint8_t>(c.r[5].w[0]));
+            c.r[6].sd[0] = static_cast<std::int32_t>(c.r[6].w[0] - 1u);
+            c.r[3].sd[0] = static_cast<std::int32_t>(c.r[3].w[0] + 1u);
+            c.budget -= 7;
+            if (c.r[6].d[0] == c.r[2].d[0]) break;
+            if (c.budget < 0) {
+                if (suspend(c, Continuation::Bytes)) return;
+                fill_byte_prefix(c);
+            }
+        }
     }
     c.budget -= 2;
     const auto caller = c.r[31].w[0];

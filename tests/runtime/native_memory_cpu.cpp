@@ -118,6 +118,17 @@ int main(int argc,char**argv){try{
    run_routed(entry(address,length,0),true,0,0);
  for(unsigned address:{0x1800000u,0x1800001u,0x70000100u,0x10008000u})
   for(bool returns:{false,true})run_routed(entry(address,95,-1),returns,returns?2u:0u,0);
+ // A retail stack-buffer fill can cross onto a watched page. Compare the
+ // byte values and the CPU image at every notification to the generated AOT.
+ constexpr unsigned watched = 0x1801000;
+ scene_source::world_write_observer.store([](unsigned address,unsigned bytes) {
+     observe('W',address,bytes);
+ });
+ scene_registry_revision::watch_world_page(watched >> ram_write_pages::shift, true);
+ for (unsigned address : {watched - 63, watched + 1})
+     run_routed(entry(address,254,20000),true,0,0);
+ scene_registry_revision::watch_world_page(watched >> ram_write_pages::shift, false);
+ scene_source::world_write_observer.store(nullptr);
  for(unsigned fail_at:{1u,2u,3u,4u})
   for(unsigned address:{0x1800000u,0x10008000u})run_routed(entry(address,65,0),true,0,fail_at);
  // Resume the original 8-byte tail AFTER its previous delay-slot write.
