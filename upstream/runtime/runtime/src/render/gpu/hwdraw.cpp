@@ -11109,7 +11109,8 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             look.two_pass=false;
         }
         const bool exact_depth=scene_copy_exact_depth(look) && !look.hardware_z;
-        const bool local=color_readable && draw.destination && !draw.self_source && run.vertices==6 && look.ct24_sprite && !exact_depth;
+        const bool local=color_readable && draw.destination && !draw.self_source && run.vertices==6 &&
+            look.ct24_sprite && !exact_depth && !setup_for(draw)[51];
         const bool snapshots=(draw.destination && !local) || exact_depth;
         const auto draw_bounds=sampled[n];
         if (!draw_bounds.area()) { ++n; continue; }
@@ -11198,7 +11199,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             auto count=run.vertices;
             if (!damage.area() && !snapshots && !draw.self_source && !look.hardware_z) for (;i+1<actions.size();++i,++n,++joined) {
                 const auto *next=std::get_if<Draw>(&actions[i+1]);
-                if (!next || next->destination!=local || (local && next->run.vertices!=6) || next->self_source || next->texture!=draw.texture ||
+                if (!next || next->destination!=local || (local && (next->run.vertices!=6 || setup_for(*next)[51])) || next->self_source || next->texture!=draw.texture ||
                     !(next->run.look==look) || next->run.first_vertex!=at+count ||
                     std::memcmp(run.scissor,next->run.scissor,sizeof run.scissor)) break;
                 after_draw_depth(look,setup_for(*next).data());
