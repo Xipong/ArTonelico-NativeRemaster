@@ -81,9 +81,9 @@ inline void capture_native_span(Cpu &c,const CaptureBinding &binding) {
     const auto &bytes=result.rgb;
     if(bytes.size()!=count*tile_bytes)throw std::runtime_error("native capture was not accepted");
     at1_backdrop_source::menu_capture.append(request,base,result.raster);
-    for(unsigned offset=0;offset<bytes.size();offset+=16) {
-        Reg128 value;std::memcpy(&value,bytes.data()+offset,16);st128(destination+offset,value);
-    }
+    // The entire span completed on the same EE slice. Publish the ordered
+    // RAM write once, including every registered page that it intersects.
+    copy_to_ram(destination,bytes.data(),bytes.size());
 
     // Only the loop registers and the successful SDK return are live here.
     const auto last=first+count-1;
