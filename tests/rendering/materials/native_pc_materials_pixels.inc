@@ -1947,6 +1947,7 @@ void hip_fade_bench(bool held_prefix=false,bool visual=false,bool faded_prefix=f
         } else submit(encode());
         fence();measure_world=false;
         const auto end=std::chrono::steady_clock::now();
+        const auto elapsed_cpu=std::clock()-cpu;
         if (held_prefix && frame>=23 && frame<=25) {
             const auto &rendered=visual ? *display : *SC.gen;
             const auto probe=read(at1VkBeginEncoding(g_device),rendered.color,rendered.depth,512,384);
@@ -1967,7 +1968,7 @@ void hip_fade_bench(bool held_prefix=false,bool visual=false,bool faded_prefix=f
                 (unsigned long long)rgba_z_copy_bytes);
         if(frame>8)
             std::printf("HIP wall_ms=%.6f cpu_ms=%.6f\n",
-                std::chrono::duration<double,std::milli>(end-start).count(),(std::clock()-cpu)*1000./CLOCKS_PER_SEC);
+                std::chrono::duration<double,std::milli>(end-start).count(),elapsed_cpu*1000./CLOCKS_PER_SEC);
     }
     const auto &rendered=visual ? *display : *SC.gen;
     const auto output=read(at1VkBeginEncoding(g_device),rendered.color,rendered.depth,512,384);
