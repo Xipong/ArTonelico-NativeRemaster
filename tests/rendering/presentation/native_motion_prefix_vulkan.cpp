@@ -1796,8 +1796,9 @@ int main(int argc,char **argv) try {
         hw::pc_material_test::field_bounds_bench();
         return 0;
     }
-    if (argc==2 && std::string_view(argv[1])=="field-coverage-bench") {
-        hw::pc_material_test::field_coverage_bench();
+    if (argc==2 && (std::string_view(argv[1])=="field-coverage-bench" ||
+                    std::string_view(argv[1])=="field-coverage-moving")) {
+        hw::pc_material_test::field_coverage_bench(std::string_view(argv[1])=="field-coverage-moving");
         return 0;
     }
     if (argc==2 && std::string_view(argv[1])=="native-pc-rectangle-feedback") {

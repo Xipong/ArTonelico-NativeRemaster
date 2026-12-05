@@ -1950,7 +1950,7 @@ void hip_fade_bench() {
     std::puts("HIP_PIXELS exact color and D32 for all 128 layers");
 }
 
-void field_coverage_bench() {
+void field_coverage_bench(bool moving_tail=false) {
     initialize(PSMCT24,512,384);
     std::vector<Recipe> field;
     for (unsigned i=0;i<256;++i) {
@@ -1972,6 +1972,7 @@ void field_coverage_bench() {
             world_raster_draws=world_compute_dispatches=world_passes=0;
             world_color_copy_bytes=world_depth_copy_bytes=0;
         }
+        if(moving_tail)field.back().source.model[3][0]=frame%2 ? -4.f : 4.f;
         for(auto &item:field) {item.source.frame=frame;queue(item);}
         submit(encode());fence();
         auto end=std::chrono::steady_clock::now();

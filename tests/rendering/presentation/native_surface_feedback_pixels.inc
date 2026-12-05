@@ -114,10 +114,15 @@ void native_surface_feedback_pixels() {
         need(world_color_copies==before_copy,"culled self-sample copied a framebuffer");
         const auto before_feedback=wanted;
         const std::array swap{Sample{160,80,80,40,240,80},Sample{240,80,80,40,160,80}};
+        const auto before_bytes=world_color_copy_bytes;
+        measure_world=true;
         copy(resources->colors[1].value,swap);
         for(unsigned y=top;y<top+rows;++y)for(unsigned x=left;x<left+2*step;++x)
             wanted[y*width+x]=before_feedback[y*width+(x<left+step ? x+step : x)];
         check(wanted,"ordered feedback lost high-density samples from its preceding draw");
+        measure_world=false;
+        std::printf("SCREEN_FEEDBACK width=%u height=%u copied_bytes=%llu\n",
+            width,height,(unsigned long long)(world_color_copy_bytes-before_bytes));
         const std::array whole{Sample{0,0,logical_w,logical_h,0,0}};
         copy(resources->colors[0].value,whole);
         check(pixels[0],"whole native copy lost physical samples or widescreen side bands");
