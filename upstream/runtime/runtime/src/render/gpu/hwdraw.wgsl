@@ -685,8 +685,11 @@ fn world_vertex_output(v: WorldIndex,instance: u32,vertex_index: u32,conservativ
     // GPU homogeneous clipping owns field triangles crossing the camera plane.
     let in_front=modeled || (first.w>0.0 && second.w>0.0 && third.w>0.0);
     var clip_z=default_z;
-    if(conservative_depth && rectangle && in_front) {
-        // With W=1 the rectangle has a constant depth and zero delta.
+    // Field triangles already projected all three corners for near-plane
+    // clipping. Equal Z and W prove a zero depth delta over the entire
+    // triangle. Reuse that depth to reject hidden layers before shading.
+    let flat_field=!modeled && !particle && all(first.zw==second.zw) && all(first.zw==third.zw);
+    if(conservative_depth && in_front && (rectangle || flat_field)) {
         // Leave 32 native codes of headroom for raster interpolation.
         // The fragment still applies its exact material depth mask, so
         // using the unmasked origin here needs no extra storage read.
@@ -1431,6 +1434,15 @@ fn native_surface_wrapped_tap(tex: Tex,b: u32,pixel: vec2i,size: vec2i,mode: vec
     let addressed=vec2i(wrap_coord(cell.x,size.x,mode.x,mn.x,mx.x),wrap_coord(cell.y,size.y,mode.y,mn.y,mx.y));
     return native_surface_tap(tex,b,vec2f(addressed)+fract(uv));
 }
+fn native_surface_filter_center(b: u32, uv: vec2f) -> vec2f {
+    let logical=vec2f(f32(setups[b+44u]),f32(setups[b+45u]));
+    var position=uv/logical;
+    if(setups[b+46u]!=0u) {
+        let xs=scene_x_scale(setups[b+46u]);
+        position.x=position.x*xs+0.5*(1.0-xs);
+    }
+    return position*vec2f(textureDimensions(src_tex))-vec2f(0.5);
+}
 fn native_surface_sample(tex: Tex,b: u32,uv: vec2f,size: vec2i,mode: vec2u,mn: vec2u,mx: vec2u,linear: bool) -> vec4f {
     // Interior FST sprites have a bounded chart at level zero. Every
     // bilinear tap already names a physical texel in the captured surface.
@@ -1443,13 +1455,7 @@ fn native_surface_sample(tex: Tex,b: u32,uv: vec2f,size: vec2i,mode: vec2u,mn: v
         let addressed=vec2i(wrap_coord(cell.x,size.x,mode.x,mn.x,mx.x),wrap_coord(cell.y,size.y,mode.y,mn.y,mx.y));
         return native_surface_tap(tex,b,vec2f(addressed)+fract(uv));
     }
-    let logical=vec2f(f32(setups[b+44u]),f32(setups[b+45u]));
-    var position=uv/logical;
-    if(setups[b+46u]!=0u) {
-        let xs=scene_x_scale(setups[b+46u]);
-        position.x=position.x*xs+0.5*(1.0-xs);
-    }
-    let center=position*vec2f(textureDimensions(src_tex))-vec2f(0.5);
+    let center=native_surface_filter_center(b,uv);
     let cell=vec2i(floor(center));
     let f=center-vec2f(cell);
     if(interior) {
@@ -2078,6 +2084,26 @@ fn vs_ct24_fork(v: VIn) -> SolidScreen { return solid_screen(v,solid_depth(v),v.
 fn fs_ct24_fork(in: SolidScreen) -> NativeOut {
     let alpha=textureLoad(dst_tex,vec2i(in.pos.xy),0).a;
     return NativeOut(vec4f(in.color.rgb,alpha),in.integer_depth);
+}
+
+// Read a byte RGB bank directly. A physical bank copy has identical sample
+// centers. Interior filtered sprites retain the chart and rounding of
+// native_surface_sample, without per-tap format conversion or alpha shading.
+@fragment
+fn fs_surface_rgb(in: Ct24Sprite) -> @location(0) vec4f {
+    let b=in.setup;
+    if ((setups[b+41u] & 8u) != 0u) { return textureLoad(src_tex,vec2i(in.pos.xy),0); }
+    let size=vec2i(textureDimensions(src_tex));
+    let center=native_surface_filter_center(b,in.fixed_uv/16.0);
+    let cell=vec2i(floor(center));
+    let f=center-vec2f(cell);
+    let lo=clamp(cell,vec2i(0),size-1);
+    let hi=clamp(cell+1,vec2i(0),size-1);
+    let a=round(textureLoad(src_tex,lo,0).rgb*255.0);
+    let c=round(textureLoad(src_tex,vec2i(lo.x,hi.y),0).rgb*255.0);
+    let top=a+(round(textureLoad(src_tex,vec2i(hi.x,lo.y),0).rgb*255.0)-a)*f.x;
+    let bottom=c+(round(textureLoad(src_tex,hi,0).rgb*255.0)-c)*f.x;
+    return vec4f(floor(clamp(top+(bottom-top)*f.y+0.5,vec3f(0),vec3f(255)))/255.0,1.0);
 }
 
 @fragment

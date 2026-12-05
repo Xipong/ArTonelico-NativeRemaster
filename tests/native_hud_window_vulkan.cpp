@@ -140,8 +140,14 @@ Rendered render(std::uint64_t frame,int x,int y,int w,int h,bool &replaced,
         const auto plan=plan_window_ui(window,{x,y,w,h});
         if (plan.count) {
             VisualSceneOutput::Slot slot;
+            auto source_desc=AT1_VK_TEXTURE_DESCRIPTOR_INIT;
+            source_desc.size={16,16,1};source_desc.format=At1VkTextureFormat_RGBA8Unorm;
+            source_desc.usage=At1VkTextureUsage_ColorAttachment;
+            auto source=own<at1VkTextureRelease>(at1VkDeviceCreateTexture(g_device,&source_desc));
+            slot.target=at1::vulkan_scene::VisualTarget::retain_source({1,16,16},1,source.get(),0xffffff);
+            fixture::check(bool(slot.target),"create bounded scene target");
             slot.paint_serial=1;
-            const std::uint32_t words[8]{unsigned(w),unsigned(h),0,0,0,unsigned(w),unsigned(h),0};
+            const std::uint32_t words[8]{16,16,0,0,0,unsigned(w),unsigned(h),0};
             const auto tag=visual::blit_tag(&slot,words,plan);
             auto later=plan;
             ++later.receipts[0].frame;
@@ -293,9 +299,10 @@ int main(int argc,char **argv) {
         }
 
         g_surface_width=width;g_surface_height=height;
-        g_surface_programs={{At1VkTextureFormat_RGBA8Unorm},{At1VkTextureFormat_BGRA8Unorm}};
-        fixture::check(prepare_window_ui_programs(g_surface_programs),"prepare window compositor");
-        g_window_pipeline=g_surface_programs.front().window;
+        g_surface_format=At1VkTextureFormat_RGBA8Unorm;
+        fixture::check(select_surface_programs(),"prepare window compositor");
+        auto first_window=g_window_pipeline;
+        auto window_layout=g_window_layout;
         auto info=AT1_VK_DEVICE_INFO_INIT;
         fixture::check(at1VkDeviceGetInfo(g_device,&info)==At1VkStatus_Success,"read GPU adapter");
         const std::filesystem::path directory=argv[1];
@@ -304,8 +311,9 @@ int main(int argc,char **argv) {
         std::ofstream tickets(directory/"tickets.txt");
         unsigned frame,index=0;int x,y,w,h;bool bgra,replaced=false;
         while(std::cin>>frame>>x>>y>>w>>h>>bgra) {
-            const auto &program=g_surface_programs[bgra];
-            g_surface_format=program.format;g_window_pipeline=program.window;
+            g_surface_format=bgra ? At1VkTextureFormat_BGRA8Unorm : At1VkTextureFormat_RGBA8Unorm;
+            fixture::check(select_surface_programs() && g_window_layout==window_layout,"retain window bindings across formats");
+            fixture::check(bgra || g_window_pipeline==first_window,"reuse returning window format");
             const auto result=render(frame,x,y,w,h,replaced);
             std::ofstream out(directory/(std::to_string(index++)+".rgba"),std::ios::binary);
             out.write(reinterpret_cast<const char *>(result.pixels.data()),result.pixels.size());

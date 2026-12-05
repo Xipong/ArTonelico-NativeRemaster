@@ -326,21 +326,13 @@ private:
             const auto &h = decoder_.header();
             const auto count = h.has_loop ? stream_frames : std::min<std::uint64_t>(stream_frames, h.samples - produced);
             if (!count) return 0;
-            std::array<std::int16_t, stream_frames> left, right;
             bool read = false;
             try {
-                read = replacement->replace({0, member->member}, produced,
-                                            std::span(left).first(count), std::span(right).first(count));
+                read = replacement->read_interleaved({0, member->member}, produced, out.first(count * 2));
             } catch (const std::exception &) {
                 // The selected file can disappear or become unreadable.
             }
-            if (read) {
-                for (std::size_t i = 0; i < count; ++i) {
-                    out[i * 2] = left[i];
-                    out[i * 2 + 1] = right[i];
-                }
-                return count;
-            }
+            if (read) return count;
             // The installed original remains the content source if the
             // configured replacement can no longer publish a stereo block.
             replacement_rejected_ = true;

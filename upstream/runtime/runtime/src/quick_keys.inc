@@ -109,10 +109,13 @@ bool write_whole(const fs::path &target, const void *data, std::size_t size, std
 }
 
 bool read_whole(const fs::path &file, std::vector<std::uint8_t> &out) {
-    std::ifstream in(file, std::ios::binary);
-    if (!in) return false;
-    out.assign(std::istreambuf_iterator<char>(in), {});
-    return true;
+    std::ifstream in(file, std::ios::binary | std::ios::ate);
+    const std::streamoff size = in.tellg();
+    if (size < 0 || static_cast<std::uintmax_t>(size) > out.max_size() ||
+        size > std::numeric_limits<std::streamsize>::max() || !in.seekg(0)) return false;
+    out.resize(static_cast<std::size_t>(size));
+    if (size && !in.read(reinterpret_cast<char *>(out.data()), size)) return false;
+    return in.peek() == std::char_traits<char>::eof() && !in.bad();
 }
 
 std::string megabytes(std::size_t bytes) {

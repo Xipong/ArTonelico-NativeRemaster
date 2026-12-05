@@ -1546,6 +1546,30 @@ void textured_alpha_comparisons() {
     std::puts("PASS PC textured coverage: every comparison and fail mode writes the authored channels and depth.");
 }
 
+void point_mask_pixels() {
+    for (auto format:{PSMCT24,PSMCT32}) {
+        std::vector<Layer> layers;
+        const auto panel=[&](AlphaTest comparison,unsigned failure,unsigned failed_alpha) {
+            Layer leaf;
+            leaf.x=float(layers.size()/2)*10;leaf.y=0;leaf.w=10;leaf.h=height;
+            leaf.z=200;leaf.blend=Blend::over;leaf.alpha_test=true;leaf.reference=96;
+            leaf.alpha_compare=comparison;leaf.alpha_fail=failure;
+            leaf.image=at1_tim2_transfer::kNativeSourceBit|0x50434d6e10ull|unsigned(bool(failed_alpha));
+            leaf.texels={(failed_alpha<<24)|0x254381,0x80715929,0x80176b65,0x004f3121};
+            Layer behind;behind.x=leaf.x;behind.w=leaf.w;behind.y=4;behind.h=height-8;behind.z=150;
+            layers.push_back(leaf);layers.push_back(behind);
+        };
+        for(auto failure:{0u,1u,3u})panel(AlphaTest::at_least,failure,0);
+        panel(AlphaTest::equal,3,0);
+        panel(AlphaTest::not_equal,3,0);
+        run(layers,format,"point masks preserve RGB, stored alpha and depth",0);
+        layers.clear();
+        panel(AlphaTest::at_least,3,40);
+        run(layers,format,"replacing a mask with partial ink keeps the failed RGB blend");
+    }
+    std::puts("PASS World point masks preserve RGB, alpha and depth.");
+}
+
 void pixels() {
     for(unsigned format:{PSMCT24,PSMCT32}) {
         // Each blend recipe occupies independent pixels in one target.
@@ -1603,6 +1627,7 @@ void pixels() {
         }
         run(accumulation,format,"eight transparent layers",8);
     }
+    point_mask_pixels();
     overlapping_coverage_pixels();
     additive_depth_only_rejection();
     atlas_framebuffer_only_coverage();
@@ -1998,7 +2023,7 @@ void hip_fade_bench(bool held_prefix=false,bool visual=false,bool faded_prefix=f
     std::puts("HIP_PIXELS exact color and D32 for all 128 layers");
 }
 
-void field_coverage_bench(bool moving_tail=false) {
+void field_coverage_bench(bool moving_tail=false,bool moving_masks=false) {
     initialize(PSMCT24,512,384);
     std::vector<Recipe> field;
     for (unsigned i=0;i<256;++i) {
@@ -2010,6 +2035,11 @@ void field_coverage_bench(bool moving_tail=false) {
         leaf.reference=(i%4==0) ? 96 : 1;
         const auto rgb=0x00402018u+(i/16)*0x020101u;
         leaf.texels={rgb,0x80000000u|rgb,rgb,0x40000000u|rgb};
+        if(moving_masks) {
+            leaf.linear=false;
+            leaf.reference=96;
+            leaf.texels[3]=0x80000000u|rgb;
+        }
         field.push_back(recipe(leaf,PSMCT24,0x4000+i));
     }
     for(unsigned frame=1;frame<=41;++frame) {
@@ -2020,6 +2050,8 @@ void field_coverage_bench(bool moving_tail=false) {
             world_raster_draws=world_compute_dispatches=world_passes=0;
             world_color_copy_bytes=world_depth_copy_bytes=0;
         }
+        if(moving_masks)
+            for(auto &item:field)item.source.model[3][0]=frame%2 ? -.25f : .25f;
         if(moving_tail)field.back().source.model[3][0]=frame%2 ? -4.f : 4.f;
         for(auto &item:field) {item.source.frame=frame;queue(item);}
         submit(encode());fence();
@@ -2031,8 +2063,9 @@ void field_coverage_bench(bool moving_tail=false) {
                 world_raster_draws,world_passes,world_compute_dispatches,
                 (unsigned long long)(world_color_copy_bytes+world_depth_copy_bytes));
         if(frame>8 && frame<41)
-            std::printf("FIELD wall_ms=%.6f cpu_ms=%.6f\n",
-                std::chrono::duration<double,std::milli>(end-start).count(),elapsed_cpu*1000./CLOCKS_PER_SEC);
+            std::printf("FIELD wall_ms=%.6f cpu_ms=%.6f submit=%llu\n",
+                std::chrono::duration<double,std::milli>(end-start).count(),elapsed_cpu*1000./CLOCKS_PER_SEC,
+                static_cast<unsigned long long>(last_submission));
     }
     auto output=read(at1VkBeginEncoding(g_device),SC.gen->color,SC.gen->depth,512,384);
     const auto hash=[](const auto &plane) {
@@ -2043,6 +2076,7 @@ void field_coverage_bench(bool moving_tail=false) {
     need(!std::ranges::all_of(output.color,[&](auto c){return c==background;}) &&
          std::ranges::any_of(output.depth,[](float z){return z>0;}),"field must draw color and depth");
     std::printf("FIELD_PIXELS color=%016llx depth=%016llx\n",hash(output.color),hash(output.depth));
+    at1VkFinishQueueTiming(g_device);
 }
 
 void rectangle_feedback_pixels() {

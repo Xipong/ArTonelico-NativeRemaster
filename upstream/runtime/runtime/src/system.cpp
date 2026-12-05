@@ -120,6 +120,7 @@ bool vblank_tick();
 void service();
 void finish();
 void on_present(const renderer::DisplayPicture &picture);
+bool read_whole(const std::filesystem::path &file, std::vector<std::uint8_t> &out);
 std::string card_note(const std::filesystem::path &state_file);
 }
 
@@ -795,12 +796,11 @@ bool load_state(const std::uint8_t *data, std::size_t size) {
 }
 
 bool load_state(const std::string &path) {
-    std::ifstream in(os::path(path), std::ios::binary);
-    if (!in) {
-        std::fprintf(stderr, "[state] cannot open %s\n", path.c_str());
+    std::vector<std::uint8_t> data;
+    if (!quick::read_whole(os::path(path), data)) {
+        std::fprintf(stderr, "[state] cannot read %s\n", path.c_str());
         return false;
     }
-    const std::vector<std::uint8_t> data{std::istreambuf_iterator<char>(in), {}};
     if (!load_state(data.data(), data.size())) return false;
     quick::card_note(os::path(path));  // a state made by a quick key has a copy of its memory card beside it; says so if the card differs
     return true;

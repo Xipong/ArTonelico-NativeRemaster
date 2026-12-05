@@ -1,4 +1,4 @@
-#include "at1_sha256.hpp"
+#include "at1_retail_elf.hpp"
 #include "at1_widescreen.hpp"
 #include "at1_inventory_quantity.hpp"
 #include "at1_crafting_pointer.hpp"
@@ -70,14 +70,6 @@ constexpr auto actor_projector_bytes=[] {
     return count;
 }();
 
-using ::at1::identity::Hash;
-using ::at1::identity::sha256;
-Hash expected_hash() {
-    Hash out{};
-    const auto nibble = [](char c) { return c <= '9' ? c-'0' : c-'a'+10; };
-    for (int i = 0; i < 32; ++i) out[i] = std::uint8_t(nibble(kElfSha256[2*i])*16+nibble(kElfSha256[2*i+1]));
-    return out;
-}
 struct Witness { std::uint32_t pc, word; };
 // Original words from the EXACT JP retail ELF, not USA/prototype addresses.
 constexpr Witness witnesses[] = {
@@ -104,9 +96,6 @@ constexpr Witness encounter_witnesses[] = {
     {0x1cae50,0x0c046418},{0x1cae54,0x0240202d}, // authenticated list invocation
     {0x1149ac,0xfdae0030},{0x114a00,0xfdae0040}, // original type-0 XYZ stores
 };
-bool retail_elf(std::span<const std::uint8_t> elf) {
-    return elf.size() == 9974324 && sha256(elf) == expected_hash();
-}
 bool original_witnesses(std::span<const std::uint8_t> elf, std::span<const Witness> sites) {
     // These sites are in the exact retail's file-backed PT_LOAD, not BSS.
     for (const auto &w : sites) {
@@ -120,9 +109,14 @@ bool original_witnesses(std::span<const std::uint8_t> elf, std::span<const Witne
 } // namespace
 
 bool Patch::bind_cold_boot(std::span<const std::uint8_t> elf, std::string &error) {
+    return bind_cold_boot(RetailElf(elf), error);
+}
+
+bool Patch::bind_cold_boot(const RetailElf &source, std::string &error) {
+    const auto elf = source.bytes();
     error.clear();
     if (enabled_) { error = "widescreen already bound; cold process required"; return false; }
-    if (!retail_elf(elf)) {
+    if (elf.empty()) {
         error = "widescreen requires exact SLPS-25604 retail ELF SHA-256"; return false;
     }
     if (!original_witnesses(elf,witnesses)) {
@@ -160,6 +154,11 @@ bool Patch::actor_code_matches() noexcept {
 }
 
 bool Patch::bind_encounter_cold_boot(std::span<const std::uint8_t> elf, std::string &error) {
+    return bind_encounter_cold_boot(RetailElf(elf), error);
+}
+
+bool Patch::bind_encounter_cold_boot(const RetailElf &source, std::string &error) {
+    const auto elf = source.bytes();
     error.clear();
     if (encounter_native_bound_ || enabled_) {
         error = "encounter source already bound; cold process required"; return false;
@@ -167,7 +166,7 @@ bool Patch::bind_encounter_cold_boot(std::span<const std::uint8_t> elf, std::str
     if (!at1_encounter_hud::mounted_atlas()) {
         error = "installed AT_ENCOUNT atlas unavailable"; return false;
     }
-    if (!retail_elf(elf) || !original_witnesses(elf,encounter_witnesses)) {
+    if (elf.empty() || !original_witnesses(elf,encounter_witnesses)) {
         error = "encounter requires exact SLPS-25604 retail ELF and original RAM witnesses"; return false;
     }
     encounter_native_bound_=true;

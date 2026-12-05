@@ -1,4 +1,4 @@
-#include "at1_sha256.hpp"
+#include "at1_retail_elf.hpp"
 #include "at1_text_overlay.hpp"
 #include "at1_text_source.hpp"
 #include "at1_text_heap.hpp"
@@ -866,7 +866,9 @@ bool configure(const std::filesystem::path &package,const ColdTextElf &source_el
     }catch(const std::exception &e){error=e.what();return false;}
 }
 bool state_requires_cold_boot(){return cold_only||at1_ui_text::state_requires_cold_boot()||at1_name_text::state_requires_cold_boot();}
-bool supports_elf(std::span<const std::uint8_t> elf){return !elf.empty()&&hash(elf.data(),elf.size())==unhex(kElf);}
+bool supports_elf(std::span<const std::uint8_t> elf) { return !RetailElf(elf).bytes().empty(); }
+ColdTextElf::ColdTextElf(const RetailElf &source)
+    : bytes_(source.bytes()), supported_(!bytes_.empty()) {}
 // The draw adapter consumes the already-published original layout, not a
 // second translation lookup. Slot reuse invalidates this proof before copy.
 bool owns_dialogue_layout(std::uint32_t slot,std::uint32_t pointer) {

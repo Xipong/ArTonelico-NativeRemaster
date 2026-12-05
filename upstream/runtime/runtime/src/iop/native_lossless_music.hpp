@@ -38,6 +38,9 @@ public:
     // Never call from the device callback. No lossy transcoding/resampling.
     bool add(TrackKey, const std::filesystem::path&, std::optional<FrameLoop> = {},
              std::optional<SourceWindow> = {});
+    // Fill a private playback chunk. A failed read can leave a partial chunk
+    // in scratch; the producer publishes it only after the entire read succeeds.
+    bool read_interleaved(TrackKey, std::uint64_t frame_offset, std::span<std::int16_t> samples) const;
     // Serialized producer-thread operation (file I/O, not real-time safe).
     // Offset is an absolute playback frame supplied by the lifecycle owner; loops
     // map deterministically, so seek/restart needs no hidden cursor reset.

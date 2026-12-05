@@ -521,6 +521,21 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
         need(!output.reuse({7,repeated.first},150),"changed World scissor needs fresh fragments");
         output.publish(republished,installed);
 
+        gpu::draw_world_geometry(state,source);
+        const auto republished_node=LV.ops.back().world;
+        need(republished_node!=node,"previous recording keeps its World instance leased");
+        submitted();
+        auto republished=make_scene();
+        republished->actions.front()=OwnedScene::World{republished_node};
+        output.publish(republished,installed);
+        const auto equal=output.reuse({7,repeated.first},150);
+        need(equal && equal->slot==first,"same rigid draw on a new instance preserves the prior image");
+        auto different_clip=std::make_shared<WorldInstance>(*republished_node);
+        different_clip->scissor[2]/=2;
+        republished->actions.front()=OwnedScene::World{different_clip};
+        need(!output.reuse({7,repeated.first},150),"new World scissor invalidates previous pixels");
+        output.publish(make_scene(),installed);
+
         // A live coefficient replacement at the same game time invalidates
         // previous pixels despite identical scene and material identity.
         source.model[3][0]=shift;source.tint=0x80008000u;
@@ -1805,6 +1820,10 @@ int main(int argc,char **argv) try {
         hw::pc_material_test::qmap_raster_depth();
         return 0;
     }
+    if (argc==2 && std::string_view(argv[1])=="native-pc-point-masks") {
+        hw::pc_material_test::point_mask_pixels();
+        return 0;
+    }
     if (argc == 2 && std::string_view(argv[1]) == "native-pc-materials") {
         hw::pc_material_test::pixels();
         hw::pc_material_test::overbright();
@@ -1827,8 +1846,10 @@ int main(int argc,char **argv) try {
         return 0;
     }
     if (argc==2 && (std::string_view(argv[1])=="field-coverage-bench" ||
-                    std::string_view(argv[1])=="field-coverage-moving")) {
-        hw::pc_material_test::field_coverage_bench(std::string_view(argv[1])=="field-coverage-moving");
+                    std::string_view(argv[1])=="field-coverage-moving" ||
+                    std::string_view(argv[1])=="field-coverage-masks")) {
+        hw::pc_material_test::field_coverage_bench(std::string_view(argv[1])=="field-coverage-moving",
+            std::string_view(argv[1])=="field-coverage-masks");
         return 0;
     }
     if (argc==2 && std::string_view(argv[1])=="native-pc-rectangle-feedback") {

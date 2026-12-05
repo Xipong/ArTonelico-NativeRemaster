@@ -45,6 +45,10 @@ std::filesystem::path distribution() {
 }
 bool requested() { return !os::env("PS2_AT1_TEXT_PACKAGE").empty(); }
 bool configure_from_environment(std::span<const std::uint8_t> boot_elf, std::string &error) {
+    return configure_from_environment(ColdTextElf(boot_elf), error);
+}
+
+bool configure_from_environment(const ColdTextElf &source_elf, std::string &error) {
     error.clear();
     if (!requested()) return true;
     try {
@@ -56,7 +60,6 @@ bool configure_from_environment(std::span<const std::uint8_t> boot_elf, std::str
         const auto mode_name = os::env("PS2_AT1_TEXT_MODE");
         if (mode_name != "present" && mode_name != "observe")
             throw std::runtime_error("PS2_AT1_TEXT_MODE must explicitly be present or observe");
-        const ColdTextElf source_elf(boot_elf);
         if (!source_elf.supported())
             throw std::runtime_error("loaded retail ELF does not match the supported retail text hooks");
         const auto root = distribution();

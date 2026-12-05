@@ -30,7 +30,7 @@ RECIPE_DESKTOP_NATIVE_SOURCES = _INPUT_SOURCE_PROFILES.staged_sources('recipe_de
 
 TEXT_NATIVE_SOURCES = {
     'native/' + name: 'native/' + name
-    for name in ('at1_text_bootstrap.hpp', 'at1_text_bootstrap.cpp', 'at1_text_overlay.hpp',
+    for name in ('at1_retail_elf.hpp', 'at1_text_bootstrap.hpp', 'at1_text_bootstrap.cpp', 'at1_text_overlay.hpp',
                  'at1_text_overlay.cpp', 'at1_text_flow.hpp')
 }
 

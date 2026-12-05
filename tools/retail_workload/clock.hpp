@@ -1,6 +1,8 @@
 #pragma once
 #include "../../../native/at1_sha256.hpp"
+#include <atomic>
 #include <chrono>
+#include <time.h>
 #include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
@@ -16,6 +18,19 @@ inline void fail(const char *message) {
     std::fflush(stderr);
     std::abort();
 }
+// Only CPU consumed on the calling thread counts against wait4 process time.
+// Keep the source clock and its wake deadline intact on both arms.
+inline std::atomic<unsigned long long> limiter_cpu_ns{};
+struct LimiterWait {
+    static unsigned long long now() {
+        timespec value{};
+        if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &value)) fail("cannot read thread CPU clock");
+        return static_cast<unsigned long long>(value.tv_sec) * 1000000000ull + value.tv_nsec;
+    }
+    unsigned long long start = now();
+    ~LimiterWait() { limiter_cpu_ns.fetch_add(now() - start, std::memory_order_relaxed); }
+};
+
 // Each row identifies one real output acknowledged by the original Vulkan presenter.
 struct Image {
     unsigned long long source, epoch;

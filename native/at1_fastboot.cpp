@@ -1,5 +1,5 @@
 #include "at1_fastboot.hpp"
-#include "at1_text_overlay.hpp"
+#include "at1_retail_elf.hpp"
 #include "ps2/system.hpp"
 
 namespace ps2::at1_fastboot {
@@ -82,9 +82,14 @@ MoviePoll movie_poll_context(const Cpu &c,std::span<const std::uint8_t> ram) {
 
 bool SkipOpening::bind_cold_boot(std::span<const std::uint8_t> elf,
                                  std::span<const std::uint8_t> ram, std::string &error, bool automatic) {
+    return bind_cold_boot(RetailElf(elf), ram, error, automatic);
+}
+
+bool SkipOpening::bind_cold_boot(const RetailElf &elf, std::span<const std::uint8_t> ram,
+                                 std::string &error, bool automatic) {
     error.clear();
     if (bound_once_) { error = "opening skip requires a fresh cold process; no rearm"; return false; }
-    if (elf.size() != 9974324 || !at1_text::supports_elf(elf)) {
+    if (elf.bytes().empty()) {
         error = "opening skip requires exact JP SLPS_256.04 retail ELF SHA-256"; return false;
     }
     if (!title_source_in_place(ram) || !words_match(ram,kMovieWords)) {

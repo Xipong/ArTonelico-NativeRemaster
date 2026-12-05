@@ -7,6 +7,7 @@
 #include <span>
 #include <string>
 
+namespace ps2 { class RetailElf; }
 namespace ps2::screen_source {struct Draw;}
 namespace ps2::at1_text {
 using Tile = std::array<std::uint8_t, 24 * 12>; // low nibble = left pixel
@@ -33,6 +34,7 @@ bool supports_elf(std::span<const std::uint8_t> elf);
 class ColdTextElf {
 public:
     explicit ColdTextElf(std::span<const std::uint8_t> bytes) : bytes_(bytes) {}
+    explicit ColdTextElf(const RetailElf &source);
     ColdTextElf(const ColdTextElf &) = delete;
     ColdTextElf &operator=(const ColdTextElf &) = delete;
     std::span<const std::uint8_t> bytes() const { return bytes_; }

@@ -290,8 +290,7 @@ int bench(unsigned w,unsigned h,unsigned warmup,unsigned samples,const char *pat
         g_surface_width=drawable_w;
         g_surface_height=drawable_h;
         g_surface_format=At1VkTextureFormat_BGRA8Unorm;
-        const std::array formats{g_surface_format};
-        need(prepare_surface_programs(formats) && select_surface_programs(),"prepare display compositor");
+        need(select_surface_programs(),"prepare display compositor");
         auto desc=AT1_VK_TEXTURE_DESCRIPTOR_INIT;
         desc.size={drawable_w,drawable_h,1};
         desc.format=g_surface_format;
