@@ -60,6 +60,8 @@ extern "C" At1VkBool __wrap_at1VkDeviceHasFeature(At1VkDevice device,At1VkFeatur
     return __real_at1VkDeviceHasFeature(device,feature);
 }
 
+static At1VkTexture measured_sprite_target{};
+static unsigned sprite_color_copies{};
 static void count_world_copy(const At1VkTexelCopyTextureInfo *b,const At1VkExtent3D *n) {
     if (measure_world && at1VkTextureGetUsage(b->texture)==(At1VkTextureUsage_TextureBinding|At1VkTextureUsage_CopyDst)) {
         const auto format=at1VkTextureGetFormat(b->texture);
@@ -72,6 +74,7 @@ extern "C" void __real_at1VkEncoderCopyTextureToTexture(At1VkEncoder,const At1Vk
     const At1VkTexelCopyTextureInfo *,const At1VkExtent3D *);
 extern "C" void __wrap_at1VkEncoderCopyTextureToTexture(At1VkEncoder e,const At1VkTexelCopyTextureInfo *a,
     const At1VkTexelCopyTextureInfo *b,const At1VkExtent3D *n) {
+    if (measured_sprite_target && a->texture==measured_sprite_target) ++sprite_color_copies;
     count_world_copy(b,n);
     __real_at1VkEncoderCopyTextureToTexture(e,a,b,n);
 }
@@ -83,7 +86,6 @@ extern "C" void __wrap_at1VkEncoderCopyTexturePair(At1VkEncoder e,const At1VkTex
     count_world_copy(&b[1],n);
     __real_at1VkEncoderCopyTexturePair(e,a,b,n);
 }
-static At1VkTexture measured_sprite_target{};
 static std::array<unsigned,4> sprite_clear_area{};
 extern "C" At1VkRenderPass __wrap_at1VkEncoderBeginRenderPass(At1VkEncoder encoder,
         const At1VkRenderPassDescriptor *desc) {
