@@ -4820,7 +4820,6 @@ void scene_extent(std::uint32_t width, std::uint32_t height, std::uint32_t logic
     authored_scene::invalidate_layout();
     scene_portrait_discard(PortraitDiscard::Unsealed);
     scene_party.discard_unfinished_picture(true);
-    if (LV.replay_scratch.width!=width || LV.replay_scratch.height!=height) LV.replay_scratch={};
     scene_output=next;
     if(!SC.valid) {
         SC.width=width;SC.height=height;SC.logical_w=logical_w;SC.logical_h=logical_h;
