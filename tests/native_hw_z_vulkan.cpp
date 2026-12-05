@@ -264,7 +264,12 @@ void run_z(const char *output,std::string_view layout) {
     const unsigned mask=format==PSMZ32 ? ~0u : format==PSMZ24 ? 0xffffffu : 0xffffu;
     const auto source=format==PSMZ32 ? std::span<const Draw>(draws) : std::span<const Draw>(z16_draws);
     std::vector<Draw> sequence(source.begin(),source.end());
-    if (format==PSMZ24) for (auto &draw:sequence) draw.z+=0xff0000u;
+    for (auto &draw:sequence) {
+        if (format==PSMZ24) draw.z+=0xff0000u;
+        // The ordinary fixed material tests the native float attachment.
+        // Keep the mixed-width control on the GS masked-comparison route.
+        if (wide) draw.fixed=false;
+    }
     const auto authored_at=sequence.size()-2;
     const auto initial=[=](unsigned y) {
         if (format==PSMZ32) return y<24 ? base : far_z;
