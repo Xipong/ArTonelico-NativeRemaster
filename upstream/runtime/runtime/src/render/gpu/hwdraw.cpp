@@ -3505,10 +3505,10 @@ bool motion_draw_identity(const auto &draw) noexcept {
 void publish_visual_scene(At1VkEncoder,const LOp &op) {
     namespace scene=::at1::vulkan_scene;
     LV.sealed_motion.reset();
-    if (!op.g || !op.picture || !op.picture_layout || !op.motion_epoch) return;
+    if (!op.g || !op.picture || !op.picture_layout || (!op.motion_epoch && !op.g->visual_dirty)) return;
     auto &surface=*op.g;
     if (!surface.depth_owner || !surface.depth) return;
-    auto publication=surface.published_scene;
+    auto publication=op.motion_epoch ? surface.published_scene : surface.pending_visual;
     if (auto update=std::exchange(surface.motion,std::nullopt); update && update->native) {
         if (update->epoch!=LV.motion_epoch || update->layout!=op.picture_layout)
             throw std::runtime_error("Stale visual scene publication");
@@ -3529,8 +3529,11 @@ void publish_visual_scene(At1VkEncoder,const LOp &op) {
     if (!target) throw std::runtime_error("Visual surface ownership failed");
     struct Owner { std::shared_ptr<const void> color;scene::VisualTarget::Lease target; };
     auto owner=std::make_shared<const Owner>(Owner{surface.sealed_color.lock(),target});
+    // A discrete scanout samples its authored source time. Its physical color
+    // can still belong to an earlier lease while the scene is deferred.
+    const auto fixed_sample=op.motion_epoch ? std::nullopt : std::optional{publication->source_time_ns};
     LV.sealed_motion.emplace(VisualPublication{op.picture,op.picture_layout,LV.motion_epoch,
-        scene::VisualTarget::Lease(std::move(owner),target.get()),std::move(publication)});
+        scene::VisualTarget::Lease(std::move(owner),target.get()),std::move(publication),fixed_sample});
 }
 
 void record_motion_authored(const LOp &op,const SceneWork::AuthoredWork &work) {
@@ -7404,7 +7407,7 @@ std::optional<VisualPublication> take_visual_scene(std::uint64_t picture,std::ui
     // Admission has sole mutation authority until this first publication.
     // Repeated selection of an already published owner never rewrites it.
     auto &scene=const_cast<live::OwnedScene &>(static_cast<const live::OwnedScene &>(*sealed->scene));
-    if(!scene.events_published)scene.publish_events(game_ns);
+    if(!sealed->fixed_sample_ns && !scene.events_published)scene.publish_events(game_ns);
     return std::exchange(sealed,std::nullopt);
 }
 

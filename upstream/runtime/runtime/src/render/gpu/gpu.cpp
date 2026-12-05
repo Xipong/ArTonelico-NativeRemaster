@@ -1488,6 +1488,7 @@ At1VkDescriptorSet make_blit_group(At1VkTexture texture) {
 namespace visual {
 std::unique_ptr<VisualSceneOutput> output;
 host_presentation::VisualClock clock;
+std::optional<std::int64_t> fixed_scene_time;
 std::uint64_t request{}, layout{}, rendered{}, shown{}, reused_scene{};
 // A slot's serial identifies a completed scene recording. The window shader
 // also depends on the fitted rectangle and sampling mode. Issue a new tag
@@ -1636,6 +1637,7 @@ using Fence=::at1::vulkan_scene::VisualFence;
 Fence completed() { return {g_live_submissions.epoch,g_live_submissions.completed}; }
 void reset() {
     if (output) output->reset();
+    fixed_scene_time.reset();
     clock.reset();
     request=0;
 }
@@ -1643,8 +1645,10 @@ void publish() {
     if (const auto frame=std::exchange(request,0)) {
         if (auto publication=hw::take_visual_scene(frame,layout,g_picture.publication.time_ns)) {
             if (!output) output=std::make_unique<VisualSceneOutput>(g_device,LiveSubmissions::limit);
+            fixed_scene_time=publication->fixed_sample_ns;
             output->publish(std::move(publication->scene),std::move(publication->target));
         } else {
+            fixed_scene_time.reset();
             if (g_scene_texture.texture.requires_visual_scene)
                 throw std::runtime_error("native world surface has no visual owner publication");
             // A discrete image can replace a world in the very same native
@@ -4236,16 +4240,17 @@ PictureAdmission present_visual(bool exact_time) {
     // the camera/pose older before recording starts. There is one sampled
     // game time for the complete image, including all skeleton joints.
     const auto sample=visual::clock.sample(PresentationClock::now(),!exact_time);
+    const auto scene_time=visual::fixed_scene_time.value_or(sample.time_ns);
     const auto encode_begin=PresentationClock::now();
     const auto reused=slot && !exact_time && !g_present_capture.armed() && !tail_trace::range().first
-        ? visual::output->reuse(visual::completed(),sample.time_ns) : std::nullopt;
+        ? visual::output->reuse(visual::completed(),scene_time) : std::nullopt;
     if (reused) slot=reused->slot;
     using Encoder=std::unique_ptr<std::remove_pointer_t<At1VkEncoder>,void(*)(At1VkEncoder)>;
     Encoder image_encoder(at1VkBeginEncoding(g_device),draw_trace::release);
     if (!image_encoder) throw std::runtime_error("cannot start visual command recording");
     const auto group=slot ? slot->group : g_scene_texture.group;
     if (!group) throw std::runtime_error("visual presentation has no sampled image");
-    if (slot && !reused && !visual::output->record(*slot,visual::completed(),sample.time_ns,image_encoder.get(),
+    if (slot && !reused && !visual::output->record(*slot,visual::completed(),scene_time,image_encoder.get(),
             !exact_time && !g_present_capture.armed() && !tail_trace::range().first))
         throw std::runtime_error("visual scene rejected its render target or scene data");
     std::uint32_t words[8];
@@ -4262,7 +4267,7 @@ PictureAdmission present_visual(bool exact_time) {
     const auto pending=g_pending_present_source.exchange(0);
     const auto frame=std::uint64_t(native_pointer_source_frame(pending));
     desktop_input::VisualCamera camera;
-    if (scene) if (const auto sampled=reused ? reused->sample.camera : scene->camera_at(sample.time_ns))
+    if (scene) if (const auto sampled=reused ? reused->sample.camera : scene->camera_at(scene_time))
         camera={sampled->identity,sampled->generation,sampled->source_sample,sampled->world_to_screen,sampled->x_scale};
     start_present(pending,g_picture.pointer_source,camera);
     const auto cmd=draw_trace::finish(image_encoder.get());
