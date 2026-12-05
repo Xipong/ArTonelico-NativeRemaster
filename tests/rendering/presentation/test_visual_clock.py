@@ -58,7 +58,7 @@ int main() {
     // steps while known endpoints bracket all 240 Hz output samples.
     {
         VC clock;
-        constexpr auto period=second/60, early=8'000'000LL;
+        constexpr std::int64_t period=second/60, early=8'000'000;
         constexpr auto step=period/4;
         std::int64_t tick=-2,previous=-1;
         for(int output=0;output<240;++output) {
