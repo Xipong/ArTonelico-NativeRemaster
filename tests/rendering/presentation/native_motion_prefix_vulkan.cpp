@@ -1436,7 +1436,7 @@ void scene_fork_liveness_fixture() {
             check(2,z);check(3,std::bit_cast<unsigned>(float(z)/16777216.f));
         }
     }
-    enum class ScreenCase { full, clipped, prefix, following };
+    enum class ScreenCase { full, clipped, prefix, following, cleared, restored_zero };
     constexpr unsigned clip_left=9,clip_top=7,clip_right=width-5,clip_bottom=height-6;
     constexpr unsigned follow_color=0x1101feffu,follow_z=0u;
     const auto color_at=[](unsigned x,unsigned y) {
@@ -1450,23 +1450,28 @@ void scene_fork_liveness_fixture() {
         At1VkBuffer output;
         std::array<At1VkTexture,3> planes;
     };
-    for(constexpr bool capture=true;auto mode:{ScreenCase::full,ScreenCase::clipped,ScreenCase::prefix,ScreenCase::following}) {
+    for(constexpr bool capture=true;auto mode:{ScreenCase::full,ScreenCase::clipped,ScreenCase::prefix,
+            ScreenCase::following,ScreenCase::cleared,ScreenCase::restored_zero}) {
         // Use the entire Z16 and byte RGB range in the consecutive-writer
         // case. Its second sprite must use the ordinary material layout.
         const unsigned screen_color=mode==ScreenCase::following ? 0x7f00ff80u : next_color;
-        const unsigned screen_z=mode==ScreenCase::following ? 0xffffu : 0x345u;
+        const bool initialized=mode==ScreenCase::cleared;
+        const unsigned screen_z=initialized || mode==ScreenCase::restored_zero ? 0u :
+            mode==ScreenCase::following ? 0xffffu : 0x345u;
         scene_reset(true);
         scene_extent(width,height,width,height);
         scene_surface_bindings({SceneSurfaceBinding{fixture_color,fixture_depth,PSMCT24,PSMZ16S,width,height},{}});
-        SceneSurfaceValue seed;
-        seed.color_resource=fixture_color;seed.depth_resource=fixture_depth;
-        seed.width=seed.logical_w=width;seed.height=seed.logical_h=height;seed.scale=seed.exact_float=1;
-        for(unsigned y=0;y<height;++y) for(unsigned x=0;x<width;++x) {
-            seed.color.push_back(color_at(x,y));
-            seed.integer.push_back(z_at(x,y));
-            seed.depth.push_back(z_bits(z_at(x,y)));
+        if (!initialized) {
+            SceneSurfaceValue seed;
+            seed.color_resource=fixture_color;seed.depth_resource=fixture_depth;
+            seed.width=seed.logical_w=width;seed.height=seed.logical_h=height;seed.scale=seed.exact_float=1;
+            for(unsigned y=0;y<height;++y) for(unsigned x=0;x<width;++x) {
+                seed.color.push_back(color_at(x,y));
+                seed.integer.push_back(z_at(x,y));
+                seed.depth.push_back(z_bits(z_at(x,y)));
+            }
+            scene_restore_surface_values({std::move(seed)});
         }
-        scene_restore_surface_values({std::move(seed)});
 
         auto draw=gpu::state(0,PSMCT24,width,height);
         draw.ctx[0].zbuf=0x80u|(std::uint64_t(PSMZ16S&15u)<<24);
@@ -1530,7 +1535,7 @@ void scene_fork_liveness_fixture() {
         at1VkBufferRelease(output);
         for(unsigned y=0;y<height;++y) for(unsigned x=0;x<width;++x) {
             const unsigned i=y*width+x;
-            const auto original=color_at(x,y);
+            const auto original=initialized ? 0u : color_at(x,y);
             const bool inside=x>=clip_left && x<clip_right && y>=clip_top && y<clip_bottom;
             const bool covered=mode!=ScreenCase::clipped || inside;
             const bool following=mode==ScreenCase::following && inside;
