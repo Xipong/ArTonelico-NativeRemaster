@@ -1608,6 +1608,13 @@ struct SceneDepth {
     }
 };
 
+bool screen_writes_zero_depth(const Run &run,const std::uint32_t *setup) noexcept {
+    // One flat source origin supplies both the raw export and the fixed
+    // raster Z at every corner. Positive zero is exact through viewport
+    // mapping. A merged run may address more than one primitive setup.
+    return run.shapes==1 && !setup[48] && !setup[49];
+}
+
 std::uint32_t screen_depth_upper_bound(const std::uint32_t *setup) noexcept {
     // A flat Screen primitive writes its clamped integer origin. A wide
     // Z format alone does not invalidate a previously certified Z16 plane.
@@ -11611,9 +11618,10 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
     // on each recording. Its range and integer-equivalence certificates
     // come independently from that seed or the paired zero clear above.
     const bool seed_z16=replay_depth.exact_float_view && replay_depth.z16_range;
-    const auto after_draw_depth=[&](const Look &look,const std::uint32_t *setup) {
+    const auto after_draw_depth=[&](const Look &look,const Draw &draw) {
+        const auto *setup=setup_for(draw).data();
         if (look.zwrite || look.two_pass)
-            replay_depth.native_write(look.sloped_depth,screen_depth_upper_bound(setup));
+            replay_depth.native_write(look.sloped_depth || screen_writes_zero_depth(draw.run,setup),screen_depth_upper_bound(setup));
     };
     const bool field_storage=waves.empty() || (at1VkTextureGetUsage(actual.color)&At1VkTextureUsage_StorageBinding);
     std::size_t n=use_prefix ? geometry->prefix_draws : first, copied_until=first, batch_index=0;
@@ -11688,7 +11696,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
                 (draw->run.look.zwrite || draw->run.look.two_pass ? snapshot::depth : 0u);
             planes[count++]=unsigned(color)|unsigned(depth && !covered_depth(box))<<1;
             if (writes[count-1]&snapshot::depth) {
-                paired_depth &= draw->run.look.sloped_depth;
+                paired_depth &= draw->run.look.sloped_depth || screen_writes_zero_depth(draw->run,setup_for(*draw).data());
                 destination_bound=std::max(destination_bound,screen_depth_upper_bound(setup_for(*draw).data()));
             }
             ++d;++j;copied_until=j;
@@ -11900,7 +11908,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             // Outside the patch the three planes retain the previous result.
             // Include these writers in the range/equivalence proof used by
             // subsequent Z tests, just as in a full recording.
-            if (damage.area()) after_draw_depth(look,setup_for(draw).data());
+            if (damage.area()) after_draw_depth(look,draw);
             ++n;
             continue;
         }
@@ -11981,7 +11989,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         };
         const auto at=run.first_vertex;
         ++n;
-        after_draw_depth(look,setup_for(draw).data());
+        after_draw_depth(look,draw);
         if (split_draws(look)) {
             record_split_shapes(run,look,at,paint);
         } else {
@@ -11992,7 +12000,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
                     (sprites ? i+1>=sprites->end : local && (next->run.vertices!=6 || setup_for(*next)[51])) || next->self_source || next->texture!=draw.texture ||
                     !(next->run.look==(omit_depth ? run.look : look)) || next->run.first_vertex!=at+count ||
                     std::memcmp(run.scissor,next->run.scissor,sizeof run.scissor)) break;
-                after_draw_depth(look,setup_for(*next).data());
+                after_draw_depth(look,*next);
                 raw_depth_write(next->run,sampled[n]);
                 count+=next->run.vertices;
             }
@@ -13133,7 +13141,7 @@ void scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                 At1VkDescriptorSet group{};
                 ZCompare compare=ZCompare::snapshot;
                 unsigned depth_write_bound{};
-                bool seed_z_write{},seed_fragment_z{};
+                bool zero_depth{},seed_z_write{},seed_fragment_z{};
                 std::shared_ptr<DecodedTexture> motion_texture;
                 bool owned{},retained{};
                 ~DrawItem() {
@@ -13177,6 +13185,7 @@ void scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                     binding.op=&draw;
                     binding.run=&run;
                     binding.depth_write_bound=screen_depth_upper_bound(setup);
+                    binding.zero_depth=screen_writes_zero_depth(run,setup);
                     if (draw.reads_fork_alpha) {
                         binding.group=fork_alpha_group.release();
                         binding.owned=true;
@@ -13331,7 +13340,7 @@ void scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                                 item.seed_z_write=true;
                                 item.seed_fragment_z=look.sloped_depth || look.hardware_z;
                             }
-                            g.depth_owner->native_write(look.sloped_depth,item.depth_write_bound);
+                            g.depth_owner->native_write(look.sloped_depth || item.zero_depth,item.depth_write_bound);
                         }
                         return true;
                     }
@@ -13371,6 +13380,7 @@ void scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                         !(s.look==r.look) ||
                         s.first_vertex!=r.first_vertex+vertices || std::memcmp(s.scissor,r.scissor,sizeof r.scissor)) break;
                     item.depth_write_bound=std::max(item.depth_write_bound,next.depth_write_bound);
+                    item.zero_depth &= next.zero_depth;
                     vertices+=s.vertices;
                     ++i;
                     if (trace_copies) ++joined_runs;
