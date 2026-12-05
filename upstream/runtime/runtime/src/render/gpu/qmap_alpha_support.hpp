@@ -4,12 +4,14 @@
 #include "native_pc_material.hpp"
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <compare>
 #include <cstdint>
 #include <map>
 #include <optional>
 #include <span>
+#include <utility>
 #include <vector>
 
 namespace ps2::renderer::gpu::hw::qmap_alpha_support {
@@ -109,6 +111,26 @@ public:
     }
 
 private:
+    // Return offsets relative to the first texel. Rows are packed without
+    // padding, so the first and last word can also contain a neighboring row.
+    std::optional<std::pair<std::size_t,std::size_t>> occupied_edges(
+            std::size_t left,std::size_t right) const noexcept {
+        const auto head=left/64,tail=right/64;
+        const auto bits=[&](std::size_t word) {
+            auto value=nonzero_[word];
+            if(word==head)value&=UINT64_MAX<<(left%64);
+            if(word==tail)value&=UINT64_MAX>>(63-right%64);
+            return value;
+        };
+        auto first=head;
+        while(first<=tail && !bits(first))++first;
+        if(first>tail)return {};
+        auto last=tail;
+        while(!bits(last))--last;
+        return std::pair{64*first+std::countr_zero(bits(first))-left,
+                         64*last+63-std::countl_zero(bits(last))-left};
+    }
+
     std::optional<Bounds> scan(const Chart &chart) const {
         // Include neighboring cells at the authored UV boundary and carry a
         // further half-texel halo into the projected chart. Any uncertainty
@@ -119,29 +141,41 @@ private:
             high[axis]=int(std::floor(chart.extrema[axis+2]-.5f))+1;
         }
         if(std::uint64_t(high[0]-low[0]+1)*(high[1]-low[1]+1)>(1u<<20))return {};
-        std::vector<std::array<unsigned,2>> columns;
-        columns.reserve(high[0]-low[0]+1);
-        for(int x=low[0];x<=high[0];++x)
-            columns.push_back({chart.axes[0].address(x,width_),chart.axes[0].address(x+1,width_)});
+        // Along a chart, adjacent taps normally address adjacent texels. Split
+        // at wrap/mask discontinuities and collapse repeated clamp-edge taps.
+        struct Span { int begin,end; unsigned left,right; };
+        std::vector<Span> spans;
+        for(int x=low[0];x<=high[0]+1;++x) {
+            const unsigned texel=chart.axes[0].address(x,width_);
+            if(!spans.empty()) {
+                auto &span=spans.back();
+                const bool constant=span.left==span.right && texel==span.right;
+                const bool adjacent=span.right-span.left==unsigned(span.end-span.begin) &&
+                    texel==span.right+1;
+                if(constant || adjacent) {
+                    span.end=x;span.right=texel;
+                    continue;
+                }
+            }
+            spans.push_back({x,x,texel,texel});
+        }
 
-        std::array<int,2> first=high,last=low;
-        bool positive=false;
-        for(int y=low[1];y<=high[1];++y) {
-            const auto upper=std::size_t(chart.axes[1].address(y,height_))*width_;
-            const auto lower=std::size_t(chart.axes[1].address(y+1,height_))*width_;
-            const auto nonzero=[&](std::size_t texel) {
-                return (nonzero_[texel/64]>>(texel%64))&1u;
-            };
-            for(int x=low[0];x<=high[0];++x) {
-                const auto [left,right]=columns[x-low[0]];
-                if(!nonzero(upper+left) && !nonzero(upper+right) &&
-                   !nonzero(lower+left) && !nonzero(lower+right))continue;
-                positive=true;
-                first[0]=std::min(first[0],x);last[0]=std::max(last[0],x);
-                first[1]=std::min(first[1],y);last[1]=std::max(last[1],y);
+        std::array<int,2> first{high[0]+1,high[1]+1},last{low[0]-1,low[1]-1};
+        for(int y=low[1];y<=high[1]+1;++y) {
+            const auto row=std::size_t(chart.axes[1].address(y,height_))*width_;
+            for(const auto &span:spans) {
+                const auto edges=occupied_edges(row+span.left,row+span.right);
+                if(!edges)continue;
+                const int start=span.begin+int(edges->first);
+                const int end=span.left==span.right ? span.end : span.begin+int(edges->second);
+                // One nonzero texel supports each bilinear cell which taps it.
+                first[0]=std::min(first[0],std::max(low[0],start-1));
+                last[0]=std::max(last[0],std::min(high[0],end));
+                first[1]=std::min(first[1],std::max(low[1],y-1));
+                last[1]=std::max(last[1],std::min(high[1],y));
             }
         }
-        if(!positive)return {};
+        if(first[0]>last[0])return {};
         const Bounds area{{double(chart.extrema[0]),double(chart.extrema[1])},
                           {double(chart.extrema[2]),double(chart.extrema[3])}};
         const Bounds support{{std::max(area.low[0],double(first[0])),std::max(area.low[1],double(first[1]))},
