@@ -28,7 +28,8 @@ struct CapturedTiles {
     std::size_t offset{},length{};
 
     std::span<const std::uint8_t> rgb() const & noexcept {
-        return storage ? std::span(*storage).subspan(offset,length) : std::span<const std::uint8_t>{};
+        if(!storage || offset>storage->size() || length>storage->size()-offset)return {};
+        return std::span(*storage).subspan(offset,length);
     }
     std::span<const std::uint8_t> rgb() const && = delete;
 };
