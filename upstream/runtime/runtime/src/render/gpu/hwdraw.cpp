@@ -8470,6 +8470,7 @@ class SceneRenderPass {
     void discard_pending() {
         for (const auto &item:pending_) {
             const auto &run=item.paint;
+            if (run.indirect && !item.capacity) continue;
             at1VkDescriptorSetRelease(run.material);
             at1VkBufferRelease(run.vertices);
             if (run.camera) at1VkDescriptorSetRelease(run.camera);
@@ -8741,6 +8742,9 @@ class SceneRenderPass {
             }
         }
         pending_.push_back(item);
+        // For an indirect follower only its scalar culling data and offsets
+        // enter the roster. The bucket leader owns every bound resource.
+        if (run.indirect && !item.capacity) return true;
         // Bindings and arena pages can be evicted during subsequent source
         // admission. Keep exact resource identities until the encoder owns them.
         at1VkDescriptorSetAddRef(run.material);
