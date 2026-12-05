@@ -565,6 +565,7 @@ struct SourceCommands {
     std::uint32_t draws{},canvases{};
     std::uint64_t draw_groups{},canvas_groups{};
     std::uint32_t size() const noexcept { return draws+canvases; }
+    bool empty() const noexcept { return draws==0 && canvases==0; }
     void add(Pipeline pipeline,std::uint32_t x,std::uint32_t y) {
         if (pipeline==kSceneDraw) ++draws;
         else ++canvases;
@@ -1688,7 +1689,7 @@ struct EncodeFrontierTrace {
 
 void submit() {
     require_live_device();
-    if (!g_commands.size() && !hw::scene_pending()) {
+    if (g_commands.empty() && !hw::scene_pending()) {
         visual::publish();
         return;
     }
