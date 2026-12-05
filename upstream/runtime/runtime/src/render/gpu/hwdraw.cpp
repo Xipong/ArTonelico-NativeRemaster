@@ -2641,6 +2641,25 @@ SceneForkReplacement fork_replacement(std::span<LOp> suffix,std::uint32_t upto,c
     return {};
 }
 
+// A resize always targets a fresh color. A shared Z already has its
+// authoritative bytes. A newly allocated Z needs both representations.
+bool resize_replaced_by(const LOp &resize, LOp &writer) {
+    if(writer.g!=resize.g)return false;
+    if(writer.kind==LOp::SurfaceRestore)return true;
+    if(writer.kind!=LOp::Draw || writer.src || writer.sampled_color ||
+       writer.destination_snapshot || writer.motion_marked)return false;
+    if(writer.motion_clear) {
+        // Most motion clears are deferred. Only this path actually clears
+        // the attachments, including the proven alpha of a masked CT24 bank.
+        return writer.overwrite_canvas_bank;
+    }
+    if(resize.resize_depth && !writer.clear && !writer.clear_depth)return false;
+    if(writer.clear || writer.clear_color)return true;
+    if(!writer.full_color_overwrite || writer.motion_seed || writer.run_count!=1)return false;
+    writer.initialize_replaced_color=true;
+    return true;
+}
+
 enum class SceneForkBarrier : unsigned { encode_end, encode_boundary, color_reader, snapshot, raster_rgb24,
     raster, world, other, count };
 
@@ -12661,6 +12680,7 @@ static void resolve_uniform_clears(std::span<live::LOp> ops,std::uint32_t upto,
             else ink=alpha.has_value();
             break;
         }
+        case LOp::LayoutCut: // Changes composition ownership only.
         case LOp::SurfaceRgb24: // Both RGB24 import programs mask attachment alpha.
         case LOp::Copy:
         case LOp::SourceCopy:
@@ -12824,9 +12844,8 @@ void scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                 close_world();check_world();materialize_visual_surface(enc,*surface,op.kind==LOp::VisualResolve);
             }
         };
-        if(op.src && op.src!=op.g && op.kind!=LOp::SceneFork)resolve(op.src);
-        if(op.g && (op.kind==LOp::Copy || op.kind==LOp::SourceCopy || op.kind==LOp::VisualResolve ||
-            op.kind==LOp::SurfaceResize || op.kind==LOp::SurfaceRestore))resolve(op.g);
+        if(op.src && op.src!=op.g && op.kind!=LOp::SceneFork && op.kind!=LOp::SurfaceResize)resolve(op.src);
+        if(op.g && (op.kind==LOp::Copy || op.kind==LOp::SourceCopy || op.kind==LOp::VisualResolve))resolve(op.g);
         bool authored_depth=op.surface_layout.depth;
         switch (op.kind) {
         case LOp::LayoutCut:
@@ -13303,13 +13322,23 @@ void scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
             break;
         }
         case LOp::SurfaceResize: {
+            const bool replaced=LV.cursor<LV.ops.size() && LV.ops[LV.cursor].after<=upto &&
+                resize_replaced_by(op,LV.ops[LV.cursor]);
+            // The old color or depth can have independent readers. Preserve a
+            // deferred producer for those aliases even if the new chart is dead.
+            const auto consume=[&](Gen *source) {
+                if(source && (!replaced || !source->sealed_color.expired() || source->depth_owner.use_count()>1))
+                    resolve(source);
+            };
+            consume(op.src);
+            if(op.resize_depth!=op.src)consume(op.resize_depth);
+            if(replaced)break;
             LV.encoded_work=true;
-
             const auto chart=[](const Gen &g) {
                 return SurfaceResampler::Chart{std::uint32_t(g.w),std::uint32_t(g.h),g.x_scale};
             };
             const auto *source=op.resize_depth;
-            if(source && source!=op.src)resolve(op.resize_depth);
+
             surface_resampler.draw(LV.ctx.device,enc,
                 {op.src->color,source ? source->depth_owner->integer : nullptr,source ? source->depth : nullptr},
                 chart(*op.src),{op.g->color,source ? op.g->depth_owner->integer : nullptr,source ? op.g->depth : nullptr},
