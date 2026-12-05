@@ -341,6 +341,7 @@ int seal_run() {
     need(g_pc_scene,"production headless scene initialization");
     masked_clear_after_canvas(false);
     masked_clear_after_canvas(true);
+    std::cout<<"PASS masked source clear: immediate and deferred RGBA, R32, and D32\n";
     hw::scene_extent(pw,ph,width,height);
     seal_solid(0,0,width,height,0,red,true);
     auto first=seal_selected(1);
@@ -514,6 +515,9 @@ int seal_run() {
 }
 }
 int main() {
+    struct RendererLifetime {
+        ~RendererLifetime() { ps2::renderer::gpu::shutdown(); }
+    } renderer;
     try {
         return ps2::renderer::gpu::seal_run();
     }
