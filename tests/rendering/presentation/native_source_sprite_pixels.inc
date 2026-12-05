@@ -1,3 +1,40 @@
+// Resource activations are sampled independently of the republished instance.
+static void physical_world_operands() {
+    using namespace live;
+    auto geometry=std::make_shared<scene_source::WorldGeometry>();
+    auto mesh=std::make_shared<WorldMesh>();
+    mesh->source=geometry;
+    auto node=std::make_shared<WorldInstance>();
+    node->mesh=mesh;
+    node->source.object.geometry=geometry;
+    node->material=std::make_shared<WorldMaterial>();
+    node->texture=std::make_shared<DecodedTexture>();
+    Gen target;
+    target.w=64;target.h=48;target.logical_w=64;target.logical_h=48;
+    const OwnedScene::World first(node);
+    const auto original=physical_world_operand(first,target,1);
+    need(bool(original),"ordinary immutable World has comparable physical inputs");
+    auto next=std::make_shared<WorldInstance>(*node);
+    OwnedScene::World current(next);
+    need(physical_world_operand(current,target,2)==original,"republished World preserves the same physical inputs");
+    next->source.object.model[3][0]=9;
+    need(physical_world_operand(current,target,2)!=original,"a different sampled pose repaints World");
+    next->source.object=node->source.object;
+    next->source.object.source.camera.view[0][3]=4;
+    need(physical_world_operand(current,target,2)!=original,"a new camera repaints World");
+    next->source.object=node->source.object;
+    next->texture=std::make_shared<DecodedTexture>();
+    current.resources=std::make_shared<OwnedScene::WorldResourceEvent>(OwnedScene::WorldResourceEvent{
+        next,4,std::make_shared<OwnedScene::WorldResourceEvent>(OwnedScene::WorldResourceEvent{node,0,{}})});
+    need(physical_world_operand(current,target,3)==original && physical_world_operand(current,target,4)!=original,
+        "a decoded texture revision takes effect at its own publication time");
+    next->source.object.program=std::make_shared<scene_source::WorldModelState>();
+    need(!physical_world_operand(current,target,4),"a programmed World retains its ordinary rendering path");
+    next->source.object.program.reset();
+    current.lifetime=std::make_shared<OwnedScene::WorldLifetime>(OwnedScene::WorldLifetime{1,0,8});
+    need(!physical_world_operand(current,target,8),"World retirement forbids a stale prefix operand");
+}
+
 // Check the immutable inputs retained by two adjacent Screen paints. In this
 // material CT24 masks alpha, depth is read-only and texel RGB ignores vertex alpha.
 static void retained_source_over_sprites() {
@@ -273,6 +310,7 @@ void native_source_sprite_pixels() {
             }
         }
     }
+    physical_world_operands();
     retained_sprite_damage_pixels();
     source::enabled.store(false);
     need(!wrong_pixels,"source sprite changed nearest texels, image identity or palette generation");
