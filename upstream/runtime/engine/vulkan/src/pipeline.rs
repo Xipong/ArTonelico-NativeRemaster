@@ -20,6 +20,25 @@ struct ShaderEntry {
 struct ShaderBinary {
     words: Box<[u32]>,
     module: Option<NativeShaderModule>,
+    libraries: Mutex<BTreeMap<(vk::PipelineLayout, StageRasterState), LibrarySlot>>,
+}
+
+type LibrarySlot = Arc<OnceLock<Result<StageLibrary, String>>>;
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum StageRasterState {
+    Vertex { cull_mode: u32, front_face: i32 },
+    Fragment,
+}
+
+struct StageLibrary {
+    layout: Arc<PipelineLayout>,
+    raw: vk::Pipeline,
+}
+impl Drop for StageLibrary {
+    fn drop(&mut self) {
+        unsafe { self.layout.device.raw.destroy_pipeline(self.raw, None) }
+    }
 }
 struct NativeShaderModule {
     device: Arc<Device>,
@@ -31,6 +50,22 @@ impl Drop for NativeShaderModule {
     }
 }
 impl ShaderBinary {
+    // Each binary represents exactly one compiled entry and override set.
+    // Retaining the layout prevents a recycled Vulkan handle from aliasing
+    // another descriptor interface during this shader's lifetime.
+    fn library(
+        &self,
+        layout: &Arc<PipelineLayout>,
+        state: StageRasterState,
+        compile: impl FnOnce() -> Result<vk::Pipeline, String>,
+    ) -> Result<vk::Pipeline, String> {
+        let slot = self.libraries.lock().entry((layout.raw, state)).or_default().clone();
+        let library = slot.get_or_init(|| {
+            compile().map(|raw| StageLibrary { layout: layout.clone(), raw })
+        });
+        library.as_ref().map(|library| library.raw).map_err(Clone::clone)
+    }
+
     fn stage<'a>(
         &'a self,
         stage: vk::ShaderStageFlags,
@@ -991,6 +1026,7 @@ fn compile_stage(
     let binary = Arc::new(ShaderBinary {
         words: words.into_boxed_slice(),
         module,
+        libraries: Mutex::default(),
     });
     Ok(binary)
 }
@@ -1404,7 +1440,48 @@ pub unsafe extern "C" fn at1VkDeviceCreateRenderPipeline(
                     depth_format
                 ));
             }
-            let result = device.raw.create_graphics_pipelines(cache, &[info], None);
+            // For the engine's native raster family the vertex static state
+            // varies only by culling/front face. Depth test, write and compare
+            // are dynamic, and the single-sample fragment stage has no stencil.
+            // Input declarations and actual color/depth formats remain per PSO.
+            let shared_fragment = native_fragment.as_ref().filter(|_| {
+                desc.nativeRaster != 0
+                    && device.adapter.fast_pipeline_libraries
+                    && depth_state.stencil_test_enable == vk::FALSE
+            });
+            let result = if let Some(fragment) = shared_fragment {
+                use vk::GraphicsPipelineLibraryFlagsEXT as Parts;
+                let compile = |parts, stage: &[vk::PipelineShaderStageCreateInfo]| {
+                    let mut subset = vk::GraphicsPipelineLibraryCreateInfoEXT::default().flags(parts);
+                    let library_info = info
+                        .flags(vk::PipelineCreateFlags::LIBRARY_KHR)
+                        .stages(stage)
+                        .push(&mut subset);
+                    pipeline_result(
+                        &device,
+                        device.raw.create_graphics_pipelines(cache, &[library_info], None),
+                    )
+                };
+                let vertex_state = StageRasterState::Vertex {
+                    cull_mode: raster.cull_mode.as_raw(),
+                    front_face: raster.front_face.as_raw(),
+                };
+                let libraries = [
+                    native_vertex.library(&layout, vertex_state, || {
+                        compile(Parts::PRE_RASTERIZATION_SHADERS, &stages[..1])
+                    })?,
+                    fragment.library(&layout, StageRasterState::Fragment, || {
+                        compile(Parts::FRAGMENT_SHADER, &stages[1..])
+                    })?,
+                ];
+                let mut links = vk::PipelineLibraryCreateInfoKHR::default().libraries(&libraries);
+                let mut subset = vk::GraphicsPipelineLibraryCreateInfoEXT::default()
+                    .flags(Parts::VERTEX_INPUT_INTERFACE | Parts::FRAGMENT_OUTPUT_INTERFACE);
+                let linked = info.stages(&[]).push(&mut subset).push(&mut links);
+                device.raw.create_graphics_pipelines(cache, &[linked], None)
+            } else {
+                device.raw.create_graphics_pipelines(cache, &[info], None)
+            };
             trace_vulkan(format_args!(
                 "end vkCreateGraphicsPipelines result={:?}",
                 result

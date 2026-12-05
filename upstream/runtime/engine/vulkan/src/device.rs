@@ -117,6 +117,7 @@ pub(crate) struct Adapter {
     pub vk_features: vk::PhysicalDeviceFeatures,
     pub ordered_fragment_interlock: bool,
     pub dynamic_color_state: bool,
+    pub fast_pipeline_libraries: bool,
     pub swapchain_enabled: bool,
     pub swapchain_maintenance1: bool,
     pub swapchain_maintenance1_khr: bool,
@@ -438,6 +439,14 @@ unsafe fn inspect_adapter(
     let maintenance5_core = properties.api_version.min(instance.api_version) >= vk::API_VERSION_1_4;
     let maintenance5_khr = !maintenance5_core && has(ash::khr::maintenance5::NAME);
     let mut maintenance5 = vk::PhysicalDeviceMaintenance5FeaturesKHR::default();
+    let library_ext = has(ash::ext::graphics_pipeline_library::NAME)
+        && has(ash::khr::pipeline_library::NAME);
+    let mut library = vk::PhysicalDeviceGraphicsPipelineLibraryFeaturesEXT::default();
+    let mut library_properties = vk::PhysicalDeviceGraphicsPipelineLibraryPropertiesEXT::default();
+    if library_ext {
+        let mut props = vk::PhysicalDeviceProperties2::default().push(&mut library_properties);
+        instance.raw.get_physical_device_properties2(physical, &mut props);
+    }
     let mut interlock = vk::PhysicalDeviceFragmentShaderInterlockFeaturesEXT::default();
     let mut maintenance = vk::PhysicalDeviceSwapchainMaintenance1FeaturesKHR::default();
     let interlock_ext = has(ash::ext::fragment_shader_interlock::NAME);
@@ -457,6 +466,9 @@ unsafe fn inspect_adapter(
         .push(&mut v13);
     if maintenance5_core || maintenance5_khr {
         features2 = features2.push(&mut maintenance5);
+    }
+    if library_ext {
+        features2 = features2.push(&mut library);
     }
     if interlock_ext {
         features2 = features2.push(&mut interlock);
@@ -592,6 +604,9 @@ unsafe fn inspect_adapter(
         vk_features: base,
         ordered_fragment_interlock,
         dynamic_color_state,
+        fast_pipeline_libraries: library.graphics_pipeline_library != 0
+            && library_properties.graphics_pipeline_library_fast_linking != 0
+            && optional_feature_override("AT1_VK_PIPELINE_LIBRARIES") != Some(false),
         swapchain_enabled,
         swapchain_maintenance1: maintenance.swapchain_maintenance1 != 0,
         swapchain_maintenance1_khr: maintenance_khr,
@@ -697,6 +712,10 @@ unsafe fn open_device(
         return Err("AT1_VK_QUEUE_TIMING requires a timestamp-capable queue".into());
     }
     let mut extensions = Vec::new();
+    if adapter.fast_pipeline_libraries {
+        extensions.push(ash::ext::graphics_pipeline_library::NAME.as_ptr());
+        extensions.push(ash::khr::pipeline_library::NAME.as_ptr());
+    }
     if adapter.swapchain_enabled {
         extensions.push(ash::khr::swapchain::NAME.as_ptr());
     }
@@ -750,12 +769,17 @@ unsafe fn open_device(
         .extended_dynamic_state3_color_blend_enable(true)
         .extended_dynamic_state3_color_blend_equation(true)
         .extended_dynamic_state3_color_write_mask(true);
+    let mut library = vk::PhysicalDeviceGraphicsPipelineLibraryFeaturesEXT::default()
+        .graphics_pipeline_library(true);
     let mut info = vk::DeviceCreateInfo::default()
         .queue_create_infos(&queues)
         .enabled_extension_names(&extensions)
         .enabled_features(&vk_features)
         .push(&mut v12)
         .push(&mut v13);
+    if adapter.fast_pipeline_libraries {
+        info = info.push(&mut library);
+    }
     if adapter.dynamic_color_state {
         info = info.push(&mut dynamic_color);
     }
