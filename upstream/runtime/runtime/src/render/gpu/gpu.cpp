@@ -1443,6 +1443,7 @@ struct BlitIdentity {
 };
 std::uint64_t blit_tag(const VisualSceneOutput::Slot *slot,const std::uint32_t (&words)[8],const WindowPlan &window,
         std::uint64_t *previous_paint_tag=nullptr) {
+    if(previous_paint_tag)*previous_paint_tag=0;
     if(g_overlay.on || !window.content || (!slot && !g_picture.revision))return 0;
     static BlitIdentity previous;
     static std::uint64_t tag{},base_tag{};
