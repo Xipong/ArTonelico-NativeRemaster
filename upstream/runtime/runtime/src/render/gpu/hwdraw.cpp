@@ -1946,7 +1946,7 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
     struct Geometry {
         Buffer vertices,setups,view,metadata;
         std::uint64_t raster_content{};
-        std::vector<std::size_t> sampled_source_copies;
+        std::vector<std::size_t> sampled_source_copies,canvas_actions;
         std::vector<std::uint32_t> topology;
         std::vector<Vtx> source_vertices;
         std::vector<std::array<std::uint32_t,kHwSetup>> source_setups;
@@ -2365,7 +2365,7 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
             const ::at1::vulkan_scene::VisualTarget &output) const override {
         return record(time,encoder,output,nullptr,{},dynamic_cast<const OwnedScene *>(&prior));
     }
-    scene_snapshot_batch::Rect screen_damage(const OwnedScene &prior) const;
+    scene_snapshot_batch::Rect screen_damage(const OwnedScene &prior,std::int64_t time) const;
     bool record(std::int64_t,At1VkEncoder,const ::at1::vulkan_scene::VisualTarget &,Gen *physical,
         std::optional<std::size_t> applied={},const OwnedScene *prior=nullptr) const;
 
@@ -10826,8 +10826,9 @@ bool OwnedScene::prepare_source(At1VkEncoder encoder) const noexcept try {
         const auto *draw=std::get_if<Draw>(&action);
         if (!draw) {
             const auto *copy=std::get_if<Copy>(&action);
-            if (!copy)candidate->bounded_writers=false;
-            else source_copy=i;
+            if (copy)source_copy=i;
+            else if (std::holds_alternative<Canvas>(action))candidate->canvas_actions.push_back(i);
+            else candidate->bounded_writers=false;
             continue;
         }
         if (draw->self_source && source_copy<actions.size()) {
@@ -10888,14 +10889,6 @@ bool OwnedScene::prepare_source(At1VkEncoder encoder) const noexcept try {
                 [](const Vtx &v){return std::bit_cast<std::uint32_t>(v.z)==0;});
         });
         candidate->zero_depth_sprite_end=std::size_t(first_other-actions.begin());
-        // Screen feedback reads the fragment's own destination pixel. Both
-        // depth planes and color can be reconstructed in a subrectangle
-        // when no writer reads another destination location or runs a gather.
-        candidate->pixel_local_screen=candidate->bounded_writers && candidate->fields.empty() &&
-            candidate->bounds.size()==actions.size() && std::ranges::all_of(actions,[&](const Action &action) {
-                const auto &draw=std::get<Draw>(action);
-                return !draw.self_source && !draw.run.look.reads_fork_alpha && setup_for(draw)[3]==PSMCT24;
-            });
         // A mixed scene can have a complete HUD sprite stack after World.
         // Opaque and cutout sprites in the span use the same input-attachment
         // program as its fractional readers and preserve their ordering.
@@ -10985,6 +10978,14 @@ bool OwnedScene::prepare_source(At1VkEncoder encoder) const noexcept try {
             if(!candidate->metadata)return false;
         }
     }
+    // Both a held canvas and CT24 Screen feedback read only the destination
+    // at the pixel they write. Other action types can observe a wider region.
+    candidate->pixel_local_screen=candidate->bounded_writers && candidate->fields.empty() &&
+        std::ranges::all_of(actions,[&](const Action &action) {
+            if (std::holds_alternative<Canvas>(action))return true;
+            const auto *draw=std::get_if<Draw>(&action);
+            return draw && !draw->self_source && !draw->run.look.reads_fork_alpha && setup_for(*draw)[3]==PSMCT24;
+        });
     LV.visual_geometry.push_back(candidate);
     publish(std::move(candidate));
     return true;
@@ -11292,23 +11293,63 @@ void OwnedScene::recording_submitted(const ::at1::vulkan_scene::VisualTarget &ta
 // All these draws read immutable texels and at most the destination at their
 // own pixel. Replaying the full ordered stack inside the union of changed
 // footprints therefore reconstructs its color without touching any other pixel.
-scene_snapshot_batch::Rect OwnedScene::screen_damage(const OwnedScene &prior) const {
+scene_snapshot_batch::Rect OwnedScene::screen_damage(const OwnedScene &prior,std::int64_t time) const {
     using scene_snapshot_batch::Rect;
     Rect damage{};
     const auto include=[&](Rect box) {
         if (box.area())damage=scene_snapshot_batch::unite(damage,box);
     };
-    const auto shared=std::min(actions.size(),prior.actions.size());
-    for (std::size_t i=0;i<shared;++i) {
-        const auto &a=std::get<Draw>(actions[i]), &b=std::get<Draw>(prior.actions[i]);
+    const auto next_draw=[](std::span<const Action> &remaining) -> const Draw * {
+        while (!remaining.empty()) {
+            const auto *draw=std::get_if<Draw>(&remaining.front());
+            remaining=remaining.subspan(1);
+            if (draw)return draw;
+        }
+        return nullptr;
+    };
+    auto now=std::span<const Action>(actions),old=std::span<const Action>(prior.actions);
+    const auto shared=std::min(geometry->bounds.size(),prior.geometry->bounds.size());
+    for(std::size_t n=0;n<shared;++n) {
+        const auto &a=*next_draw(now), &b=*next_draw(old);
         const auto &ra=a.run, &rb=b.run;
         if (same_raster_draw(a,b) && setup_for(a)==prior.setup_for(b) &&
             !std::memcmp(held_vertices.data()+ra.first_vertex,prior.held_vertices.data()+rb.first_vertex,
-                         ra.vertices*sizeof(Vtx))) continue;
-        include(geometry->bounds[i]);include(prior.geometry->bounds[i]);
+                         ra.vertices*sizeof(Vtx)))continue;
+        include(geometry->bounds[n]);include(prior.geometry->bounds[n]);
     }
-    for (const auto &box:std::span(geometry->bounds).subspan(shared))include(box);
-    for (const auto &box:std::span(prior.geometry->bounds).subspan(shared))include(box);
+    for (const auto box:std::span(geometry->bounds).subspan(shared))include(box);
+    for (const auto box:std::span(prior.geometry->bounds).subspan(shared))include(box);
+    const auto &canvases=geometry->canvas_actions, &old_canvases=prior.geometry->canvas_actions;
+    if (canvases.empty() && old_canvases.empty())return damage;
+    const auto event_at=[](const OwnedScene &scene,std::size_t i,std::int64_t t) -> const CanvasEvent * {
+        const auto *event=std::get<Canvas>(scene.actions[i]).at(t);
+        return event && event->ink ? event : nullptr;
+    };
+    // An insertion or removal can move identical ink across a Draw. If its
+    // ordering changed, restore every old and new visible canvas footprint.
+    if (canvases==old_canvases) {
+        for (auto i:canvases) {
+            const auto *a=event_at(*this,i,time), *b=event_at(prior,i,prior.last_time_ns);
+            if (a && b && a->ink==b->ink && a->bounds==b->bounds)continue;
+            if (a)include(a->bounds);
+            if (b)include(b->bounds);
+        }
+    } else {
+        for (auto i:old_canvases)if (auto event=event_at(prior,i,prior.last_time_ns))include(event->bounds);
+        for (auto i:canvases)if (auto event=event_at(*this,i,time))include(event->bounds);
+    }
+    // Replaying source-over outside the restored rectangle would blend it
+    // twice. Include each intersecting dispatch, even when another canvas
+    // just enlarged the rectangle. Disjoint ink can stay on target.
+    Rect previous;
+    do {
+        if (damage.area()>=std::uint64_t(width)*height/2)break;
+        previous=damage;
+        for (auto i:canvases) {
+            const auto *event=event_at(*this,i,time);
+            if (event && scene_snapshot_batch::snapshot_conflict(damage,1,event->bounds,1))include(event->bounds);
+        }
+    } while (damage!=previous);
     return damage;
 }
 
@@ -11334,7 +11375,8 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
     std::optional<Box> content_bounds;
     const auto pixels=std::uint64_t(width)*height;
     if (!physical && !applied && !seed && !clear[0] && !clear[1] && !clear[2] &&
-        geometry->bounded_writers && geometry->world_actions<=64 && geometry->screen_writes.area()<pixels-pixels/4)
+        geometry->bounded_writers && geometry->canvas_actions.empty() && geometry->world_actions<=64 &&
+        geometry->screen_writes.area()<pixels-pixels/4)
         content_bounds=geometry->screen_writes;
     ::at1::VisualContent content;content.add(static_content_key);
     Box damage{};
@@ -11343,7 +11385,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         device==prior->device && continuity==prior->continuity && logical_w==prior->logical_w &&
         logical_h==prior->logical_h && projection==prior->projection && clear==prior->clear &&
         geometry->pixel_local_screen && prior->geometry && prior->geometry->pixel_local_screen) {
-        damage=screen_damage(*prior);
+        damage=screen_damage(*prior,game_time_ns);
         if (damage.area()>=pixels/2)damage={};
     }
     bool content_known=!seed || seed->content_key;
@@ -11797,11 +11839,12 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         if (const auto *canvas=std::get_if<Canvas>(&action)) {
             const auto *event=canvas->at(game_time_ns);
             if(!event || !event->ink)continue;
-            finish_pass();
-            ++binding_creates;
             content.add(action.index());content.add(canvas->owner.producer);content.add(canvas->owner.object);content.add(canvas->owner.part);
             content.add(event->ink->content_key);content.add(event->bounds);
             if (suffix && event->bounds.area()) *suffix=scene_snapshot_batch::unite(*suffix,event->bounds);
+            if (damage.area() && !scene_snapshot_batch::snapshot_conflict(damage,1,event->bounds,1))continue;
+            finish_pass();
+            ++binding_creates;
             const Canvas selected{event->ink,event->bounds,canvas->owner,{}};
             if (!replay_held_canvas(encoder,output.color(),selected)) return false;
             continue;

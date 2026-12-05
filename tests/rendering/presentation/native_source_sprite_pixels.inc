@@ -141,12 +141,12 @@ static void retained_sprite_damage_pixels() {
     };
     auto planes=make_gen(width,height,width,height);
     const auto target=visual::VisualTarget::retain({1,width,height},1,planes->color,planes->depth,0xffffffu);
-    const auto paint=[&](OwnedScene &scene,const OwnedScene *previous,bool ordered=true) {
+    const auto paint=[&](OwnedScene &scene,const OwnedScene *previous,bool ordered=true,std::int64_t time=1) {
         measured_sprite_target=target->color();
         sprite_color_copies=sprite_passes=0;
         sprite_clear_area.fill(~0u);
         auto enc=at1VkBeginEncoding(g_device);
-        need(previous ? scene.record_over(*previous,1,enc,*target) : scene.record_at(1,enc,*target),
+        need(previous ? scene.record_over(*previous,time,enc,*target) : scene.record_at(time,enc,*target),
             "record sprite stack");
         measured_sprite_target=nullptr;
         if (ordered && hw::g_gpu.local_color_pl) {
@@ -255,6 +255,54 @@ static void retained_sprite_damage_pixels() {
         partial[2*width*height+9*width+17]==std::bit_cast<unsigned>(91.f/16777216.f),
         "local framebuffer feedback moves raw and floating Z within the changed footprint");
     need(partial==paint(*after,nullptr,false),"partial feedback matches full RGBA, integer and floating Z");
+    scene_reset(true);
+    scene_extent(width,height,width,height);
+    const auto canvas_state=gpu::state(0,PSMCT32,width,height);
+    initialize_fixture_target(canvas_state);
+    gpu::wait_idle();
+    const auto capture_ink=[&](unsigned x,unsigned y,unsigned object) {
+        LOp start{};start.picture_layout=authored_scene::layout.load();
+        motion_begin_native(*SC.gen,start);
+        at1::native_ui::Canvas ink;
+        ink.x=x;ink.y=y;ink.width=ink.height=8;
+        ink.visual_owner={at1::native_ui::VisualProducer::dialogue,object,0};
+        ink.rgba.assign(64,0x4051ca39u);ink.rgba[8]=0;
+        need(draw_native_ui(gpu::canvas_target(canvas_state.ctx[0]),ink),"admit fractional CT32 canvas ink");
+        gpu::wait_idle();
+        auto captured=std::get<OwnedScene::Canvas>(SC.gen->motion->native->actions.back());
+        captured.events=std::make_shared<OwnedScene::CanvasEvents>(OwnedScene::CanvasEvents{{0,captured.ink,captured.bounds}});
+        return captured;
+    };
+    const auto near=capture_ink(19,12,1),moved=capture_ink(25,12,1),far=capture_ink(52,20,2);
+    const auto with_canvas=[&](int x,const OwnedScene::Canvas &caption) {
+        auto scene=feedback(x);
+        scene->actions.insert(scene->actions.begin()+2,caption); // between the moving sprite and the fractional foreground
+        scene->actions.emplace_back(far);
+        return scene;
+    };
+    auto a=with_canvas(8,near), b=with_canvas(15,near), c=with_canvas(15,moved);
+    auto toggle=moved;
+    toggle.events=std::make_shared<OwnedScene::CanvasEvents>(OwnedScene::CanvasEvents{
+        {0,moved.ink,moved.bounds},{2,{},{}},{3,moved.ink,moved.bounds}});
+    auto timed=with_canvas(15,toggle);
+    const auto check_change=[&](OwnedScene &from,OwnedScene &to,std::int64_t old_time,std::int64_t time,
+                                std::array<unsigned,4> expected_area) {
+        const auto old=paint(from,nullptr,false,old_time);
+        const auto changed=paint(to,&from,false,time);
+        need(sprite_clear_area==expected_area && to.changed_bounds(*target)==expected_area,
+             "only the changed Screen draws and intersecting visible canvas are replayed");
+        need(changed!=old && changed==paint(to,nullptr,false,time),
+             "canvas order, appearance, movement and retirement match full RGBA, R32 and D32");
+    };
+    check_change(*a,*b,1,1,{7,7,20,13});
+    check_change(*b,*c,1,1,{19,12,14,8});
+    check_change(*c,*timed,1,2,{25,12,8,8});
+    check_change(*timed,*timed,2,3,{25,12,8,8});
+    const auto edge=capture_ink(26,18,3);
+    auto chain_a=with_canvas(8,near),chain_b=with_canvas(15,near);
+    for (const auto &scene:{chain_a,chain_b})scene->actions.insert(scene->actions.begin()+1,edge);
+    // The earlier ink intersects only after the later ink extends the changed box.
+    check_change(*chain_a,*chain_b,1,1,{7,7,27,19});
     // Change only the opacity certificate, keeping all GPU texels identical.
     // Both smaller middle sprites are fully hidden beneath the fractionally
     // positioned foreground. Removing it must expose their original colors.
