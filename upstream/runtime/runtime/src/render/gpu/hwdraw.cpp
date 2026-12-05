@@ -11427,8 +11427,27 @@ static void resolve_uniform_clears(std::span<live::LOp> ops,std::uint32_t upto) 
         auto &alpha=op.g->uniform_alpha;
         switch(op.kind) {
         case LOp::SceneFork:
+        case LOp::SurfaceResize: // nearest projection clamps to an existing source pixel
             alpha=op.src->uniform_alpha;
             break;
+        case LOp::SurfaceRestore: {
+            const auto &color=op.surface->color;
+            alpha.reset();
+            if (!color.empty()) {
+                const auto first=color.front()>>24;
+                if (std::ranges::all_of(color,[first](auto pixel) {return (pixel>>24)==first;}))
+                    alpha=std::uint8_t(first);
+            }
+            break;
+        }
+        case LOp::World: {
+            // Both the native CT24 pass masks and its exact fallback must
+            // preserve stored alpha. The separate alpha-only pass writes it.
+            const auto &material=*op.world->material;
+            if (material.setup[3]!=1 || (material.look.mask&8u) || material.look.alpha_two)
+                alpha.reset();
+            break;
+        }
         case LOp::Draw: {
             if(op.motion_clear) { alpha=(*op.motion_clear)[3];break; }
             if(op.clear || op.clear_color)alpha=0;
