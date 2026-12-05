@@ -68,7 +68,7 @@ struct PhysicalPrefixCache {
     };
     Key previous,resident;
     Planes planes;
-    Receipt submitted,receipt;
+    Receipt submitted;
     std::uint64_t restores{},captures{};
 
     Selection select(const OwnedScene &scene,const Gen &target,std::int64_t time) {
@@ -110,10 +110,9 @@ struct PhysicalPrefixCache {
                  SceneDepth &depth) {
         auto value=capture_physical_planes(device,encoder,target,depth);
         if (!value)return;
-        if (!receipt)receipt=std::make_shared<std::atomic_bool>(false);
         ++captures;
         resident=std::move(key);
-        submitted=receipt;
+        submitted=LV.pending_capture();
         planes=std::move(value);
     }
 };

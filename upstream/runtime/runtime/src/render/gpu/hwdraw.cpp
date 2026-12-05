@@ -1827,7 +1827,24 @@ struct HeldFieldWave {
     Binding binding;
 };
 
+// Source text owners can resubmit the very same immutable outline while a
+// dialogue remains visible. The projected ink also depends on placement,
+// clipping, alpha policy and drawable size, including edits at scene_prepare.
+struct OutlineCapture {
+    std::weak_ptr<const at1::native_ui::InkGeometry> geometry;
+    std::uint32_t tint{},width{},height{};
+    ScenePartyParam params{};
+    std::shared_ptr<std::atomic_bool> submitted;
+    bool matches(const OutlineCapture &other) const {
+        return submitted && submitted->load(std::memory_order_acquire) &&
+            !geometry.owner_before(other.geometry) && !other.geometry.owner_before(geometry) &&
+            geometry.lock()==other.geometry.lock() && tint==other.tint &&
+            width==other.width && height==other.height && params==other.params;
+    }
+};
+
 struct HeldCanvasInk {
+    std::unique_ptr<OutlineCapture> outline;
     At1VkTexture texture{};
     At1VkBuffer header{};
     At1VkDescriptorSet capture{};
@@ -2636,8 +2653,15 @@ struct SceneWork {
             bool reusable() const { return handed_off && ink.use_count()==1; }
         };
         std::vector<Slot> slots;
+        struct Source { std::shared_ptr<const at1::native_ui::InkGeometry> geometry; std::uint32_t tint; };
+        std::vector<Source> outlines;
         std::uint64_t epoch{};
     } canvas_storage;
+    std::shared_ptr<std::atomic_bool> capture_receipt;
+    auto &pending_capture() {
+        if (!capture_receipt) capture_receipt=std::make_shared<std::atomic_bool>(false);
+        return capture_receipt;
+    }
     std::vector<std::shared_ptr<const void>> sealed_colors;
     std::size_t cursor = 0;
     std::uint32_t at = 0;
@@ -4622,14 +4646,18 @@ LOp *scene_canvas_op(Gen &original,std::uint32_t x0,std::uint32_t y0,std::uint32
 // Source recording and its later samples share these short-lived texture
 // leases. A recycled tile's preceding encoders have all been handed off to
 // the same queue before the new capture can overwrite its contents.
-std::shared_ptr<HeldCanvasInk> canvas_ink(unsigned width,unsigned height,std::uint64_t epoch) {
+std::shared_ptr<HeldCanvasInk> canvas_ink(unsigned width,unsigned height,std::uint64_t epoch,const OutlineCapture *outline,bool &reuse) {
     auto &pool=LV.canvas_storage;
     if (pool.epoch!=epoch) {
-        pool={};
+        pool.slots.clear();
         pool.epoch=epoch;
     }
     SceneWork::CanvasStorage::Slot *available=nullptr,*best=nullptr;
     for (auto &slot:pool.slots) {
+        if (outline && slot.ink && slot.ink->outline && slot.ink->outline->matches(*outline)) {
+            reuse=true;
+            return slot.ink;
+        }
         if (!slot.ink || slot.reusable()) {
             if (!available || (!available->ink && slot.ink) ||
                 (slot.ink && slot.ink->bytes()>available->ink->bytes())) available=&slot;
@@ -4639,6 +4667,7 @@ std::shared_ptr<HeldCanvasInk> canvas_ink(unsigned width,unsigned height,std::ui
     }
     if (best) {
         best->handed_off=false;
+        best->ink->outline.reset();
         return best->ink;
     }
     if (!available) available=&pool.slots.emplace_back();
@@ -4674,15 +4703,32 @@ std::shared_ptr<HeldCanvasInk> canvas_ink(unsigned width,unsigned height,std::ui
     return next;
 }
 
-const HeldCanvasInk *retain_scene_canvas(const LOp &op) {
+const HeldCanvasInk *retain_scene_canvas(const LOp &op,const SceneCanvasData &data,bool &reuse) {
     auto &gen=*op.g;
     if (!gen.motion) return nullptr;
     auto *tape=gen.motion->native.get();
     if (!op.ui_canvas || !tape || op.motion_epoch!=LV.motion_epoch || gen.motion->epoch!=op.motion_epoch ||
         !g_gpu.canvas_capture || !g_gpu.canvas_replay || !op.rect[2] || !op.rect[3])
         throw std::runtime_error("native canvas has no valid scene owner");
-    auto ink=canvas_ink(op.rect[2],op.rect[3],op.motion_epoch);
-    ink->content_key=op.canvas_content_key;
+    const auto row=op.param/sizeof(ScenePartyParam);
+    std::optional<OutlineCapture> outline;
+    if (row<LV.canvas_storage.outlines.size() && row<data.rows.size() && data.rows[row][13]==9) {
+        const auto &source=LV.canvas_storage.outlines[row];
+        if (source.geometry) {
+            outline.emplace(OutlineCapture{source.geometry,source.tint,unsigned(gen.w),unsigned(gen.h),data.rows[row],{}});
+            // This lane addresses the submission arena. The immutable glyph
+            // owner proves its contents independently of upload placement.
+            outline->params[6]=0;
+        }
+    }
+    auto ink=canvas_ink(op.rect[2],op.rect[3],op.motion_epoch,outline ? &*outline : nullptr,reuse);
+    if (!reuse) {
+        ink->content_key=op.canvas_content_key;
+        if (outline) {
+            outline->submitted=LV.pending_capture();
+            ink->outline=std::make_unique<OutlineCapture>(std::move(*outline));
+        }
+    }
     const auto capture=ink.get();
     if(!op.canvas_owner)throw std::runtime_error("native visual canvas has no author identity");
     tape->actions.emplace_back(OwnedScene::Canvas{std::move(ink),{op.rect[0],op.rect[1],op.rect[2],op.rect[3]},op.canvas_owner,{}});
@@ -4811,6 +4857,12 @@ SceneCanvas scene_canvas(const at1::native_ui::CanvasTarget &target, const at1::
         content.add(layer.x);content.add(layer.y);content.add(layer.rgba);
     }
     op->canvas_content_key=content.key();
+    if (canvas.ink) {
+        auto &outlines=LV.canvas_storage.outlines;
+        const auto row=param_offset/sizeof(ScenePartyParam);
+        if(row>=outlines.size())outlines.resize(row+1);
+        outlines[row]={canvas.ink,canvas.ink_rgb | (canvas.ink_opacity<<24)};
+    }
     op->canvas_owner=canvas.visual_owner;
     op->picture_layout=authored_scene::layout.load(std::memory_order_acquire);
     if(party) {
@@ -12071,7 +12123,12 @@ void scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                         throw std::runtime_error("cannot retain native canvas surface dependency");
                 }
             }
-            const auto capture=retain_scene_canvas(op);
+            bool reuse=false;
+            const auto capture=retain_scene_canvas(op,scene_data,reuse);
+            if (capture) {
+                surface.pending_visual=surface.motion->native;surface.visual_dirty=true;
+                if (reuse)break;
+            }
 
             At1VkComputeDispatch dispatch{};
             dispatch.pipeline=capture ? g_gpu.canvas_capture : g_gpu.scene_canvas;
@@ -12088,9 +12145,6 @@ void scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                 {.image=capture ? capture->texture : nullptr,.writable=true},
                 {.buffer=capture ? capture->header : nullptr,.writable=true}};
             at1VkEncoderDispatch(enc,&dispatch,1,uses,std::size(uses));
-            if (capture) {
-                op.g->pending_visual=op.g->motion->native;op.g->visual_dirty=true;
-            }
             break;
         }
         case LOp::SurfaceResize: {
@@ -12700,11 +12754,12 @@ void scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
 }
 
 std::shared_ptr<std::atomic_bool> take_scene_prefix_receipt() {
-    return std::exchange(live::physical_prefix.receipt,{});
+    return std::exchange(live::LV.capture_receipt,{});
 }
 
 void scene_submitted() {
-    live::physical_prefix.receipt.reset();
+    live::LV.capture_receipt.reset();
+    live::LV.canvas_storage.outlines.clear();
     using namespace live;
     LV.applied_raster={};
     // Vulkan command lists retain their own pins. Retire cache entries before native owners.
@@ -12823,6 +12878,7 @@ void scene_shutdown(bool descriptor_caches_alive) noexcept {
     LV.world_states.clear(); LV.world_resources.clear(); LV.world_images.clear();
     LV.world_sample_pose_pages={}; LV.world_indirect_input_pages={};
     reset_physical_prefix();
+    LV.capture_receipt.reset();
     LV.feedback_resources={}; LV.canvas_storage={}; LV.replay_scratch={};
     LV.retired.clear(); LV.recycled={}; LV.material_sources.clear();
     LV.shadows.clear();

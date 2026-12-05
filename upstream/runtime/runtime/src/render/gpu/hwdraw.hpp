@@ -333,6 +333,7 @@ void scene_prepare(std::span<ScenePartyParam> params={});
 struct SceneCanvasData {
     At1VkDescriptorSet descriptors{};
     At1VkBuffer params{},data{},cache{};
+    std::span<const ScenePartyParam> rows{};
 };
 void scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &scene_data={});
 std::shared_ptr<std::atomic_bool> take_scene_prefix_receipt();

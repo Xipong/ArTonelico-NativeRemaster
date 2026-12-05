@@ -1732,7 +1732,7 @@ void submit() {
     if (trace) { trace->async=true; trace->begin=EncodeFrontierTrace::Clock::now(); }
     const auto scene_begin=trace ? EncodeFrontierTrace::Clock::now() : EncodeFrontierTrace::Clock::time_point{};
     if(card_work) {
-        hw::scene_encode(enc,~0u,{g_group,g_params,g_data,g_cache});
+        hw::scene_encode(enc,~0u,{g_group,g_params,g_data,g_cache,g_param_records});
     }
     g_dispatches[kSceneDraw]+=g_commands.draws;
     g_dispatches[kNativeUi]+=g_commands.canvases;
