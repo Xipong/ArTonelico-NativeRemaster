@@ -776,7 +776,7 @@ struct RasterProgramKey {
     std::array<std::uint32_t,2> masks{};
     At1VkTextureFormat depth{};
     std::uint32_t colors{},streams{};
-    bool field_vertex{};
+    std::string_view vertex_specialization;
     bool stock_level_zero{};
     bool operator==(const RasterProgramKey &) const = default;
 };
@@ -827,7 +827,7 @@ At1VkRenderPipeline raster_material(At1VkRenderPipelineDescriptor &desc,
         .fragment_entry=desc.fragment->entryPoint.data,
         .depth=desc.depthStencil ? desc.depthStencil->format : At1VkTextureFormat_Undefined,
         .colors=std::uint32_t(desc.fragment->targetCount),.streams=std::uint32_t(desc.vertex.bufferCount),
-        .field_vertex=desc.vertex.constantCount!=0,
+        .vertex_specialization=desc.vertex.constantCount ? desc.vertex.constants[0].key.data : "",
         .stock_level_zero=stock_level_zero};
     for(unsigned i=0;i<key.colors;++i) {
         key.formats[i]=desc.fragment->targets[i].format;
@@ -1170,7 +1170,11 @@ At1VkRenderPipeline pc_pipeline_for(const pc_material::Material &material,
     // The material already owns its geometry path. Field vertices never
     // execute model programs or particle projection, including indirect draws.
     static const At1VkConstantEntry field_vertex[]{{sv("FIELD_VERTEX"),1.0},{sv("QMAP_BILLBOARD"),1.0}};
-    if (path==WorldPath::field) {
+    static const At1VkConstantEntry particle_vertex{sv("PARTICLE_VERTEX"),1.0};
+    if (path==WorldPath::particle) {
+        desc.vertex.constantCount=1;
+        desc.vertex.constants=&particle_vertex;
+    } else if (path==WorldPath::field) {
         desc.vertex.constantCount=covered_field ? 2 : 1;
         desc.vertex.constants=field_vertex;
     }
@@ -4351,7 +4355,7 @@ static void prepare_scene_pipelines() {
 }
 static void prepare_native_scene_pipelines() {
     if(!g_native_color_state)return;
-    for(const auto path:{WorldPath::field,WorldPath::model})
+    for(const auto path:{WorldPath::field,WorldPath::model,WorldPath::particle})
     for(const bool indirect:{false,true}) {
         if(indirect && !g_gpu.world_indirect)continue;
         for(const bool stock:{false,true}) {

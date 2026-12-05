@@ -330,15 +330,18 @@ fn model_vertex(vertex: ModelVertex,model: mat4x4f,p: ModelParameters) -> ModelR
 
 // Unspecified for standalone callers. Production vertex pipelines specialize
 // on the same two flags already known when binding the pose.
+// Plain particles carry a sampled emitter pose and never run a model program.
+override PARTICLE_VERTEX: bool = false;
 override FIELD_VERTEX: bool = false;
 override QMAP_BILLBOARD: bool = false;
 
 fn world_has_model() -> bool {
-    if (FIELD_VERTEX) { return false; }
+    if (FIELD_VERTEX || PARTICLE_VERTEX) { return false; }
     if(raster.world_path==4u) {return world_model.info.y!=0u;}
     return (raster.world_path&1u)!=0u;
 }
 fn world_is_particle() -> bool {
+    if (PARTICLE_VERTEX) { return true; }
     if (FIELD_VERTEX) { return false; }
     if(raster.world_path==4u) {return (u32(world_view.xy_kind.z)&4u)!=0u;}
     return (raster.world_path&2u)!=0u;
