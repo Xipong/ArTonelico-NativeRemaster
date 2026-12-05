@@ -21,6 +21,7 @@ struct WorldMeshTraits {
     std::uint32_t arity=3;
     std::uint32_t metadata_words{};
     bool normal_prefix{};
+    bool rectangle_pair{};
     bool byte_fog=true;
     unsigned alpha_min=255,alpha_max=0;
     float model_alpha_min=std::numeric_limits<float>::max();
@@ -70,6 +71,28 @@ public:
     std::span<const std::uint32_t> words() const noexcept {return words_;}
     std::span<const std::uint32_t> vertices() const noexcept {return vertices_;}
 
+    bool rectangle_pair() const noexcept {
+        using Topology=scene_source::WorldTopology;
+        const auto topology=geometry.topology;
+        const bool list=topology==Topology::triangles && geometry.count==6;
+        if (!list && !((topology==Topology::strip || topology==Topology::fan) && geometry.count==4))
+            return false;
+        const auto &low=traits.bounds[0],&high=traits.bounds[1];
+        for (const auto &bound:traits.bounds)
+            for (float value:bound) if (!(value>=-65536.f && value<=65536.f)) return false;
+        if (!traits.unit_w || low[0]==high[0] || low[1]==high[1] || low[2]!=high[2]) return false;
+        unsigned first{},second{};
+        for (unsigned i=0;i<geometry.count;++i) {
+            const auto &p=geometry.vertices[i].local;
+            if ((p[0]!=low[0] && p[0]!=high[0]) || (p[1]!=low[1] && p[1]!=high[1])) return false;
+            const unsigned bit=1u<<((p[0]==high[0]) | ((p[1]==high[1])<<1));
+            if (i<3) first|=bit;
+            if (list ? i>=3 : (i>=2 || i==(topology==Topology::strip ? 1u : 0u))) second|=bit;
+        }
+        // The only shared raster edge is the diagonal, in either winding.
+        return (first|second)==15 && ((first&second)==9 || (first&second)==6);
+    }
+
     void pack() noexcept {
         const auto local_count=local_count_;
         const auto count=geometry.count;
@@ -102,6 +125,7 @@ public:
                 write_vector(local_count*19+i*4,vertex.normal_prefix);
             }
         }
+        traits.rectangle_pair=rectangle_pair();
         for(unsigned i=count;i<local_count;++i) {
             const auto guard=i-count;
             write_vector(i*4,guard<geometry.guard_count ? geometry.guard_previous[guard] : scene_source::Vector{});

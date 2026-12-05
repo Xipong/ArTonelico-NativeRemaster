@@ -9098,6 +9098,28 @@ bool world_pc_pipelines(const WorldInstance &node,const WorldMaterialPlan &plan,
     return true;
 }
 
+// A separable affine chart maps the four local corners to two raster X
+// and two raster Y values, even after native subpixel quantization. Hardware
+// rasterization owns the common diagonal once, including at viewport edges.
+bool field_rectangle_chart(const WorldDrawParameters &state,const scene_source::Camera &camera) {
+    // These bounds keep every shader product/sum and its 12.4 scaling finite.
+    const auto bounded=[](const scene_source::Matrix &m) {
+        for (const auto &col:m) for (float value:col)
+            if (!(value>=-65536.f && value<=65536.f)) return false;
+        return true;
+    };
+    const auto affine=[&](const scene_source::Matrix &m) {
+        return bounded(m) && m[0][1]==0 && m[0][2]==0 && m[0][3]==0 &&
+               m[1][0]==0 && m[1][2]==0 && m[1][3]==0 && m[2][3]==0 && m[3][3]==1;
+    };
+    if (!affine(state.model) || !affine(camera.projection)) return false;
+    if ((unsigned(state.xy_kind[2])&1u)!=0) return affine(camera.view);
+    // Billboard X and Y come from the independent authored axes. The view
+    // transforms only the constant anchor in this shader path.
+    return affine(state.billboard) && bounded(camera.view) && camera.view[0][3]==0 && camera.view[1][3]==0 &&
+           camera.view[2][3]==0 && camera.view[3][3]==1;
+}
+
 bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,SceneBindings &transient_bindings,
         const WorldInstance &node,
         const SceneWorldDraw &sample,Gen &target,At1VkTexture color,
@@ -9362,7 +9384,10 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
     }
     // A source rectangle has one depth/sample owner across both triangles.
     // General strips/fans retain original triangle order for composition.
-    const auto step=(snapshot_color || snapshot_depth || split_draws(look)) ? node.mesh->arity : draw_count;
+    const bool split=snapshot_color || snapshot_depth || split_draws(look);
+    const bool disjoint=split && path==WorldPath::field && !clipped && !state.floor_info[1] &&
+        !state.parameters[2] && node.mesh->rectangle_pair && field_rectangle_chart(state,sample_camera);
+    const auto step=split && !disjoint ? node.mesh->arity : draw_count;
     paint.count=step;
     unsigned pipeline_count=0;
     bool valid=true;
