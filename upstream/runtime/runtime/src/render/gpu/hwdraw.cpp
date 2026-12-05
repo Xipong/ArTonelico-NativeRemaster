@@ -1940,6 +1940,7 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
     };
     std::shared_ptr<Seed> seed;
     struct FieldPrefix {
+        const OwnedScene *recorder{};
         std::shared_ptr<const Geometry> geometry;
         std::shared_ptr<const Seed> initial;
         std::array<std::uint8_t,4> clear;
@@ -1952,7 +1953,7 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
             return true;
         }
     };
-    mutable std::unique_ptr<FieldPrefix> pending_prefix;
+    mutable std::shared_ptr<const FieldPrefix> pending_prefix;
     void recording_submitted(const ::at1::vulkan_scene::VisualTarget &) const override;
     std::vector<Action> actions;
     using RasterSetup=std::array<std::uint32_t,kHwSetup>;
@@ -2334,7 +2335,7 @@ struct SceneWork {
         std::uint32_t width{},height{};
         std::unique_ptr<Gen> planes;
         std::unique_ptr<SceneShadow> shadow;
-        std::unique_ptr<OwnedScene::FieldPrefix> field_prefix;
+        std::shared_ptr<const OwnedScene::FieldPrefix> field_prefix;
     } replay_scratch;
     // Consecutive Screen reads in one source encoder can extend the three
     // actual output planes. Any intervening physical write ends the proof.
@@ -10058,7 +10059,7 @@ std::optional<::at1::vulkan_scene::VisualReuse> OwnedScene::reuse_recording(
 }
 
 void OwnedScene::recording_submitted(const ::at1::vulkan_scene::VisualTarget &target) const {
-    if(pending_prefix && recorded_color==target.color() && recorded_generation==target.generation())
+    if(pending_prefix && pending_prefix->recorder==this && recorded_color==target.color() && recorded_generation==target.generation())
         LV.replay_scratch.field_prefix=std::move(pending_prefix);
 }
 
@@ -10378,14 +10379,15 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         snapshot_groups+=count>1;
         return count!=0;
     };
-    std::unique_ptr<FieldPrefix> capture;
+    std::shared_ptr<FieldPrefix> capture;
     for (std::size_t i=first;i<actions.size();++i) {
         if(cache_prefix && !use_prefix && i==geometry->field_prefix) {
             // No time-varying owner or source-copy operand precedes this
             // frontier. Copy the actual planes, including off-grid D32 and
             // authoritative high integer bits, before the first moving draw.
             finish_pass();
-            capture=std::make_unique<FieldPrefix>();
+            capture=std::make_shared<FieldPrefix>();
+            capture->recorder=this;
             capture->geometry=geometry;
             capture->initial=seed;
             capture->clear=clear;
