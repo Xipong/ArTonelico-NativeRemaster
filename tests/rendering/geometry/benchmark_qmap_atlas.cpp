@@ -33,6 +33,15 @@ void measure(unsigned side, bool uniform, unsigned chart_count) {
                 static_cast<unsigned long long>(digest));
 }
 int main() {
+    // A reused decoding buffer may contain pixels after the declared image.
+    // Exercise mixed and uniform revisions on the same material owner.
+    hw::AtlasOpacity atlas;
+    std::array<std::uint32_t, 5> pixels{0, 0x80000000u, 0, 0, 0xff000000u};
+    const auto mixed = atlas.analyze(pixels, 2, 2);
+    if (!mixed.known || mixed.minimum != 0 || mixed.maximum != 128) return 1;
+    pixels[1] = 0;
+    if (atlas.analyze(pixels, 2, 2) != hw::pc_material::AlphaRange::constant(0) ||
+        atlas.range(0, 0, 1, 1).known) return 1;
     for (unsigned side : {32u, 128u, 512u}) {
         measure(side, false, 1);
         measure(side, false, 256);
