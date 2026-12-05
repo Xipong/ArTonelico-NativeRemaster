@@ -304,17 +304,20 @@ int main(int argc, char **argv) {
             // first callback so equal output is an audible witness on retail.
             const unsigned callbacks = retail ? 16 : 1;
             std::vector<Output> rendered(cue_counts.size() * restarts * callbacks);
-            for (unsigned pass = 0; pass < cue_counts.size(); ++pass) {
-                const auto begin = std::chrono::steady_clock::now();
+            auto replay = [&](unsigned cues, std::span<Output> output) {
                 for (unsigned i = 0; i < restarts; ++i) {
-                    const auto cue = i % cue_counts[pass];
-                    auto out = std::span(rendered).subspan((pass * restarts + i) * callbacks, callbacks);
+                    const auto cue = i % cues;
+                    auto out = output.subspan(i * callbacks, callbacks);
                     start(1, cue);
                     while (!emit_mono(out.front().data(), out.front().size())) std::this_thread::yield();
                     for (auto &more : out.subspan(1))
                         check(emit_mono(more.data(), more.size()), "cue ended before its output witness");
                     control(0, 1, cue);
                 }
+            };
+            for (unsigned pass = 0; pass < cue_counts.size(); ++pass) {
+                const auto begin = std::chrono::steady_clock::now();
+                replay(cue_counts[pass], std::span(rendered).subspan(pass * restarts * callbacks));
                 const auto seconds = std::chrono::steady_clock::now() - begin;
                 std::cout << labels[pass]
                           << std::chrono::duration<double, std::milli>(seconds).count() << '\n';
@@ -327,6 +330,19 @@ int main(int argc, char **argv) {
                               [](const Output &out) { return out != Output{}; }), "expected audible fixture");
             std::ofstream witness(argv[3], std::ios::binary);
             witness.write(reinterpret_cast<const char *>(rendered.data()), rendered.size() * sizeof(Output));
+            if (retail) {
+                auto out = std::span(rendered).first(restarts * callbacks);
+                const auto before = payload_reads.load();
+                const auto begin = std::chrono::steady_clock::now();
+                mono::initialize();
+                prefetch(1, 0, true);
+                replay(1, out);
+                mono::reset();
+                const auto time = std::chrono::steady_clock::now() - begin;
+                std::cout << "mono_prefetch_ms " << std::chrono::duration<double, std::milli>(time).count() << '\n';
+                check(payload_reads.load() == before + 1, "resident cue reread the underlying member");
+                witness.write(reinterpret_cast<const char *>(out.data()), out.size_bytes());
+            }
             check(bool(witness), "could not record mono witness");
             return 0;
         }
@@ -375,6 +391,18 @@ int main(int argc, char **argv) {
             hold_payload.notify_all();
             check(silent(), "retired AFS load published after remount");
             check(play() == changed, "remount lost current member bytes");
+            prefetch(1, 0, true);
+            const auto held_reads = payload_reads.load();
+            check(play() == changed, "prefetched cue changed samples");
+            {
+                std::fstream file(audio_root / "SSE/SSE.AFS", std::ios::binary | std::ios::in | std::ios::out);
+                file.seekp(2048 + 40 + 2);
+                file.put(static_cast<char>(0x37));
+                check(bool(file), "cannot edit prefetched fixture");
+            }
+            check(play() == changed && payload_reads.load() == held_reads, "prefetched bytes lost their lifetime");
+            prefetch(1, 1, true);
+            check(play() != changed, "replaced prefetch reused a former owner's PCM");
             mono::reset();
             return 0;
         }
