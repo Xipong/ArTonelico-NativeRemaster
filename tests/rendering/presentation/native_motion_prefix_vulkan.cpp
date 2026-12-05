@@ -501,6 +501,25 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
         need(!output.reuse({7,background.first},200),"a replacement frozen input requires rasterization");
         need(paint(*next,200,false).second==changed.second,"replacement source reaches every output pixel");
 
+        // Two ordinary present targets retain independent complete paints.
+        // A returning scene can read its first target after the other one
+        // was submitted, even if that other target is still in flight.
+        auto solid=[&](std::uint8_t red) {
+            auto scene=make_scene();
+            scene->actions.clear();
+            scene->clear={red,0,0,255};
+            return scene;
+        };
+        output.publish(solid(19),installed);
+        const auto dark=paint(*first,250,false);
+        output.publish(solid(227),installed);
+        const auto light=paint(*next,250,false);
+        need(dark.second!=light.second,"different complete paints must be observable");
+        output.publish(solid(19),installed);
+        const auto alternating=output.reuse({7,dark.first},300);
+        need(alternating && alternating->slot==first && paint(*first,300,true).second==dark.second,
+             "returning paint reused the wrong slot or replayed a complete scene");
+
         output.publish(make_scene(),visual::VisualTarget::retain_source({78,width,height},2,SC.gen->color,0xffffffu));
         need(!output.reuse({7,changed.first},150),"layout changes require a new scene image");
         output.reset();
