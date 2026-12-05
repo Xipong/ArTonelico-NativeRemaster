@@ -13,6 +13,8 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 HARNESS = HERE / "visual_block_bench.cpp"
+sys.path.insert(0, str(HERE.parents[2] / "tools"))
+from build_vulkan import fixture_library_digest
 
 
 def build(root, sdk, work, cxx):
@@ -54,6 +56,7 @@ def check_sdk(root, sdk):
              for p in (root / relative).rglob("*") if p.is_file() and "target" not in p.relative_to(root).parts}
     if receipt["sources"] != files:
         raise ValueError(f"Vulkan SDK does not match {root}")
+    return fixture_library_digest(sdk, "libat1_vulkan.so", receipt)
 
 
 def plane_hashes(file, args, first_frame):
@@ -105,6 +108,10 @@ def measure(args, order):
             planes = work / "capture.bin"
             env = os.environ | {"LP_NUM_THREADS": str(args.threads), "PS2_TILE_THREAD": "0",
                                 "XDG_RUNTIME_DIR": str(work), "XDG_CACHE_HOME": str(work / "cache")}
+            sdk = getattr(args, name + "_sdk", None)
+            if sdk:
+                lib = str(sdk / "lib")
+                env["LD_LIBRARY_PATH"] = os.pathsep.join(filter(None, (lib, env.get("LD_LIBRARY_PATH"))))
             if not args.hardware:
                 env["AT1_TEST_SOFTWARE_ADAPTER"] = "1"
             else:
@@ -164,6 +171,8 @@ def measure(args, order):
     summary["warmup_per_run"] = args.warmup
     summary["phase_plane_sha256"] = expected
     summary["samples_per_revision"] = len(rows["baseline"])
+    if hasattr(args, "sdk_hashes"):
+        summary["vulkan_library_sha256"] = args.sdk_hashes
     (args.work / "result.json").write_text(json.dumps(summary, indent=2) + "\n")
     print(json.dumps(summary, indent=2))
     if summary["speedup"] < args.min_speedup:
@@ -209,6 +218,7 @@ def main():
     if not math.isfinite(args.min_speedup) or args.min_speedup <= 0:
         parser.error("minimum speedup must be positive and finite")
     args.work = args.work.resolve()
+    args.sdk_hashes = {}
     for name in ("baseline", "candidate"):
         root = getattr(args, name).resolve()
         sdk = getattr(args, name + "_sdk") or args.sdk
@@ -217,7 +227,8 @@ def main():
         sdk = sdk.resolve()
         work = args.work / name
         work.mkdir(parents=True, exist_ok=True)
-        check_sdk(root, sdk)
+        setattr(args, name + "_sdk", sdk)
+        args.sdk_hashes[name] = check_sdk(root, sdk)
         subprocess.run([sys.executable, __file__, "--build", root, sdk, work, args.compiler], check=True)
     measure(args, ("baseline", "candidate"))
 
