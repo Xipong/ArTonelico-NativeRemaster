@@ -4656,7 +4656,7 @@ static void scene_reset_work() {
 namespace live { void reset_scene_binding_caches(); }
 
 void scene_reset(bool source_replaced) {
-    live::reset_scene_binding_caches();
+    if (source_replaced) live::reset_scene_binding_caches();
     scene_dialogue_retire();
     authored_scene::invalidate_layout();
     live::reset_motion_proof();
@@ -7765,7 +7765,7 @@ static void ensure_source_raster_upload() {
     };
     const auto setup_words=LV.setups.size();
     const std::uint64_t vb=LV.vertices.size()*sizeof(Vtx);
-    bool changed=grow(LV.vbuf,LV.vcap,vb,At1VkBufferUsage_Vertex | At1VkBufferUsage_CopyDst);
+    grow(LV.vbuf,LV.vcap,vb,At1VkBufferUsage_Vertex | At1VkBufferUsage_CopyDst);
     LV.raster_setup_bytes=setup_words*sizeof(std::uint32_t);
     // Setup rows and the exact immutable viewport share one upload. A bank
     // made for clears/copies without raster runs owns no viewport buffer.
@@ -7792,7 +7792,7 @@ static void ensure_source_raster_upload() {
         gen.raster_view_offset=offset;
     }
     const std::uint64_t sb=LV.setups.size()*sizeof(std::uint32_t);
-    changed|=grow(LV.sbuf,LV.scap,sb,At1VkBufferUsage_Storage | At1VkBufferUsage_Uniform | At1VkBufferUsage_CopyDst);
+    const bool changed=grow(LV.sbuf,LV.scap,sb,At1VkBufferUsage_Storage | At1VkBufferUsage_Uniform | At1VkBufferUsage_CopyDst);
     if (changed) ++LV.render_gen;
     if (g_memlog) memlog::S.upload_bytes += vb + sb, memlog::S.sub_upload += vb + sb;
     if (vb) at1VkUploadBuffer(c.device,LV.vbuf,0,LV.vertices.data(),vb);
@@ -8075,10 +8075,9 @@ public:
     }
 };
 
-// Raster bindings shared by compatible immutable inputs. The texture owner
-// is kept visible to TextureDecoder::cache_usage;
-// external feedback/destination snapshots never enter this cache. Clear it
-// before retiring native surface/texture owners, not several frames later.
+// Raster bindings shared by compatible resources. Decoded images stay visible
+// to TextureDecoder::cache_usage. A source descriptor that samples a real
+// depth plane is released at handoff so it cannot pin a retired attachment.
 // Fixed four-way sets avoid heap churn and a full-cache scan on every miss.
 class SourceSceneBindings {
     struct Entry {
@@ -8091,6 +8090,7 @@ class SourceSceneBindings {
     std::array<Entry,ways*sets> entries_{};
     std::uint64_t serial_{},render_gen_{};
     Entry *recent_{};
+    bool has_surface_inputs_{};
 public:
     SourceSceneBindings()=default;
     SourceSceneBindings(const SourceSceneBindings &)=delete;
@@ -8101,14 +8101,21 @@ public:
             if(entry.group)memlog::del_group(entry.group);
             entry={};
         }
-        recent_=nullptr;serial_=0;
+        recent_=nullptr;serial_=0;has_surface_inputs_=false;
+    }
+    void release_surface_inputs(At1VkTexture unused_depth) {
+        if(!std::exchange(has_surface_inputs_,false))return;
+        for(auto &entry:entries_) if(entry.group && entry.key.depth!=unused_depth) {
+            memlog::del_group(entry.group);
+            entry={};
+        }
     }
     void begin_source(std::uint64_t render_gen) {
         if(render_gen_!=render_gen) {clear();render_gen_=render_gen;}
     }
     template<class Create>
     At1VkDescriptorSet get(const SceneBindingKey &key,const std::shared_ptr<DecodedTexture> &texture,
-                         Create create,bool &hit) {
+                         Create create,bool &hit,bool surface_input=false) {
         hit=true;
         const auto use=[&](Entry &entry) {
             recent_=&entry;entry.used=++serial_;return entry.group;
@@ -8128,6 +8135,7 @@ public:
         if(!group)return nullptr;
         if(victim->group)memlog::del_group(victim->group);
         *victim={key,texture,group,0};
+        has_surface_inputs_|=surface_input;
         return use(*victim);
     }
 };
@@ -13530,10 +13538,15 @@ void scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                     if (destination_read && !shadow) throw std::runtime_error("Native destination snapshot unavailable");
                     binding.motion_texture=texture;
                     bool hit=false;
+                    // Fixed-function comparisons and depth-independent materials
+                    // consume no snapshot. Their bindings survive a bank switch.
+                    const auto look=comparison_look(run.look,binding.compare);
+                    const auto depth_input=live_exact_depth ? g.depth_owner->integer :
+                        scene_copy_exact_depth(look) && !look.hardware_z ? g.depth_owner->snapshot : LV.dummy_depth;
                     SceneBindingKey key{LV.sbuf,LV.dummy_buf,LV.sbuf,
                         texture ? texture->texture : LV.dummy_tex,
                         native_texture_decoder.sampler(texture ? setup : nullptr),source ? source : LV.dummy_tex,shadow ? shadow->texture : LV.dummy_tex,
-                        live_exact_depth ? g.depth_owner->integer : g.depth_owner->snapshot};
+                        depth_input};
                     key.setup_size=LV.raster_setup_bytes;
                     key.view_offset=g.raster_view_offset;
                     const auto create=[&] {
@@ -13554,8 +13567,9 @@ void scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                         binding.group=create();
                         binding.owned=true;
                     } else {
-                        binding.group=(!source && !shadow) ? source_bindings.get(key,texture,create,hit)
-                                                            : bindings.get(key,create,hit);
+                        binding.group=(!source && !shadow)
+                            ? source_bindings.get(key,texture,create,hit,depth_input!=LV.dummy_depth)
+                            : bindings.get(key,create,hit);
                         // A later material may evict this cache entry before
                         // encoding this draw. Pin the exact bound handles.
                         if (binding.group) {
@@ -13854,8 +13868,9 @@ void scene_submitted() {
     live::LV.canvas_storage.outlines.clear();
     using namespace live;
     LV.applied_raster={};
-    // Vulkan command lists retain their own pins. Retire cache entries before native owners.
-    source_scene_bindings().clear();
+    // The tape and its bank-specific inputs can retire together. The exact
+    // setup range, sampler and immutable texture still identify a reusable set.
+    source_scene_bindings().release_surface_inputs(LV.dummy_depth);
     scene_dialogue_cancel();
     // The async source owner drains this handoff before encoding the next
     // source. Visual evaluation submits or discards its encoder while its
