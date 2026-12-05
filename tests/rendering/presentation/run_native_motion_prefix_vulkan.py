@@ -183,6 +183,8 @@ def main():
     env = {k: v for k, v in os.environ.items() if not k.startswith(('PS2_', 'AT1_'))}
     env.update(XDG_RUNTIME_DIR=str(obj), XDG_CACHE_HOME=str(obj / 'cache'),
                AT1_TEST_SOFTWARE_ADAPTER='1', PS2_TILE_THREAD='0')
+    if os.environ.get('AT1_VK_VALIDATION') == '1':
+        env['AT1_VK_VALIDATION'] = '1'
     def run_fixture(fixture):
         output = []
         args = [binary, fixture] if fixture is not None else [binary]
@@ -194,7 +196,9 @@ def main():
             args.append(source)
             selected = env | {'AT1_RENDER_TAIL_TRACE': f'{source}:{source}', 'AT1_WORLD_DRAW_SPLIT_TRACE': '1'}
         run = subprocess.run(args, env=selected, capture_output=True, text=True, timeout=120)
-        if run.returncode or 'Validation Error' in run.stdout + run.stderr or '[gpu] graphics API: Vulkan' not in run.stdout + run.stderr:
+        log = run.stdout + run.stderr
+        if (run.returncode or 'Validation Error' in log or '[at1-vulkan-validation] ERROR:' in log
+                or '[gpu] graphics API: Vulkan' not in log):
             raise RuntimeError(f'prefix ({fixture or "all"}) '
                                f'exit {run.returncode}\n{run.stdout}{run.stderr}')
         if fixture in ('native-draw-frame', 'native-draw-sample'):

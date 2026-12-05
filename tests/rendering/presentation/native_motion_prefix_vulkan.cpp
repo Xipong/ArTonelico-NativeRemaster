@@ -11,6 +11,7 @@
 #endif
 #undef __wrap_at1VkEncoderBeginRenderPass
 #include "render/gpu/hwdraw.cpp"
+#include "render/gpu/visual_scene_output.hpp"
 #include "../materials/world_pso_warmup_vulkan.inc"
 
 namespace {
@@ -237,7 +238,7 @@ void native_depth_owner_fixture() {
     std::cout<<"Native D32 owner: retained prefix, poisoned raw reuse, saturated history and explicit integer reads preserve depth.\n";
 }
 
-void persistent_world_source_fixture(bool native_images=false,unsigned depth_format=0x30u) {
+void persistent_world_source_fixture(bool native_images=false,unsigned depth_format=0x30u,bool reuse_visual=false) {
     using namespace live;
     constexpr unsigned width=64,height=32,plane=width*height;
     constexpr unsigned depth=32;
@@ -348,6 +349,107 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
         need(world.finish(),"finish retained source draw");
         return read(encoder,*target);
     };
+    if(reuse_visual) {
+        namespace visual=at1::vulkan_scene;
+        auto channel=std::make_shared<scene_source::VisualWorldChannel>();
+        visual_state::ObjectOwner owner;
+        const auto publish=[&](std::int64_t time,bool cut=false) {
+            const scene_source::VisualTime key{1,time};
+            auto value=std::make_shared<const scene_source::VisualWorldState>(
+                scene_source::VisualWorldState{key,owner.publish(source,key,cut),{},{}});
+            channel->publish(value);
+            return value;
+        };
+        source.visual=publish(100);
+        source.visual_updates=channel;
+        gpu::draw_world_geometry(state,source);
+        const auto node=LV.ops.back().world;
+        submitted();
+        const auto make_scene=[&] {
+            auto scene=std::make_shared<OwnedScene>();
+            scene->device=g_device;scene->continuity=1;
+            scene->width=scene->logical_w=width;scene->height=scene->logical_h=height;scene->projection=1.f;
+            scene->actions.emplace_back(OwnedScene::World{node});
+            return scene;
+        };
+        auto binding=AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
+        binding.visibility=At1VkShaderStage_Fragment;
+        binding.type=At1VkDescriptor_SampledImage;
+        auto descriptor=AT1_VK_DESCRIPTOR_SET_LAYOUT_DESCRIPTOR_INIT;
+        descriptor.entryCount=1;descriptor.entries=&binding;
+        const auto layout=at1VkDeviceCreateDescriptorSetLayout(g_device,&descriptor);
+        need(layout,"create cached scene descriptor layout");
+        const auto group=[&](At1VkTexture texture) {
+            auto entry=AT1_VK_DESCRIPTOR_SET_ENTRY_INIT;
+            entry.textureView=texture;
+            auto desc=AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;
+            desc.layout=layout;desc.entryCount=1;desc.entries=&entry;
+            return at1VkDeviceCreateDescriptorSet(g_device,&desc);
+        };
+        VisualSceneOutput output(g_device,2);
+        auto installed=visual::VisualTarget::retain_source({77,width,height},1,SC.gen->color,0xffffffu);
+        need(bool(installed),"keep the source layout separate from visual target");
+        output.publish(make_scene(),installed);
+        const auto paint=[&](VisualSceneOutput::Slot &slot,std::int64_t time,bool reused) {
+            const auto buffer=gpu::make_buffer(plane*4,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
+            const auto encoder=at1VkBeginEncoding(g_device);
+            if(!reused) need(output.scene()->record_at(time,encoder,*slot.target),"paint visual owner");
+            auto from=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;from.texture=slot.target->color();
+            auto to=AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT;to.buffer=buffer;to.layout={0,width*4,height};
+            const At1VkExtent3D extent{width,height,1};
+            at1VkEncoderCopyTextureToBuffer(encoder,&from,&to,&extent);
+            const auto command=at1VkEncoderFinish(encoder);
+            need(command,"finish visual sample");
+            const auto index=at1VkSubmit(g_device,1,&command);
+            need(index,"submit visual sample");
+            output.submitted(slot,{7,index},reused);
+            at1VkCommandBufferRelease(command);at1VkEncoderRelease(encoder);
+            hw::scene_submitted();
+            std::array<unsigned,plane> rgba{};
+            need(read_replay_buffer(buffer,sizeof rgba,rgba.data()),"read exact visual RGBA");
+            at1VkBufferRelease(buffer);
+            return std::pair{index,rgba};
+        };
+        auto *first=output.prepare({7,0},group);
+        need(first,"reserve first visual target");
+        const auto original=paint(*first,100,false);
+        const auto red=expected_pose(source.tint,0);
+        need(std::equal(original.second.begin(),original.second.end(),red.begin()),"first painted scene matches triangle oracle");
+
+        output.publish(make_scene(),installed);
+        const auto reused=output.reuse({7,0},150); // new scene publication and advancing time
+        need(reused && reused->slot==first && reused->sample.camera.has_value(),"equal complete scene uses prior color with fresh camera");
+        const auto repeated=paint(*reused->slot,150,true); // no raster commands, same queue
+        need(repeated.second==original.second,"cached image must be pixel-identical");
+        need(!output.reuse({8,repeated.first},150),"a stale queue epoch must never reuse scene pixels");
+
+        // A live coefficient replacement at the same game time invalidates
+        // previous pixels despite identical scene and material identity.
+        source.model[3][0]=shift;source.tint=0x80008000u;
+        publish(150,true);
+        need(!output.reuse({7,original.first},150),"same-time moving/recolored World must redraw");
+        auto *next=output.prepare({7,original.first},group);
+        need(next && next!=first,"new contents must not overwrite retention through the reused consumer");
+        const auto changed=paint(*next,150,false);
+        const auto green=expected_pose(source.tint,shift);
+        need(std::equal(changed.second.begin(),changed.second.end(),green.begin()),"changed pose redraw matches triangle oracle");
+
+        const auto elsewhere=make_gen(width,height,width,height);
+        const auto offscreen=visual::VisualTarget::retain({77,width,height},99,elsewhere->color,elsewhere->depth,0xffffffu);
+        const auto unrelated=at1VkBeginEncoding(g_device);
+        need(offscreen && output.scene()->record_at(150,unrelated,*offscreen),"materialize same scene away from window");
+        const auto offscreen_command=at1VkEncoderFinish(unrelated);
+        need(offscreen_command && at1VkSubmit(g_device,1,&offscreen_command),"submit offscreen materialization");
+        at1VkCommandBufferRelease(offscreen_command);at1VkEncoderRelease(unrelated);hw::scene_submitted();
+        need(!output.reuse({7,changed.first},150),"a recording to an unrelated target cannot certify window pixels");
+
+        output.publish(make_scene(),visual::VisualTarget::retain_source({78,width,height},2,SC.gen->color,0xffffffu));
+        need(!output.reuse({7,changed.first},150),"layout changes require a new scene image");
+        output.reset();
+        at1VkDescriptorSetLayoutRelease(layout);
+        std::puts("PASS scene image reuse across advancing stationary publications; changed coefficients and layout redraw exactly.");
+        return;
+    }
     if(native_images) {
         // Exercise the source-resource receiver and WorldMaterial encoder.
         // Each source ID supplies its immutable pixel and palette versions.
@@ -574,20 +676,22 @@ void partial_replay_snapshot_pixels() {
                                &layout_bytes,&pixel);
     }
 
-    const auto run=[&](unsigned x,unsigned y,bool first) {
+    const auto run=[&](unsigned x,unsigned y,std::optional<Pixel> new_source) {
         const auto encoder=at1VkBeginEncoding(g_device);
-        if(first) {
+        if(new_source) {
             At1VkRenderPassColorAttachment planes[]{
                 AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT,AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT};
             planes[0].view=source->color;
-            planes[0].clearValue={16./255,50./255,84./255,118./255};
+            const auto code=(*new_source)[0];
+            const auto byte=[code](unsigned shift) { return double((code>>shift)&255u)/255.; };
+            planes[0].clearValue={byte(0),byte(8),byte(16),byte(24)};
             planes[1].view=source->depth_owner->integer;
-            planes[1].clearValue={double(raw_z),0,0,0};
+            planes[1].clearValue={double((*new_source)[1]),0,0,0};
             for(auto &plane:planes) {
                 plane.loadOp=At1VkLoadOp_Clear;plane.storeOp=At1VkStoreOp_Store;
             }
             auto pass_desc=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;
-            pass_desc.colorAttachmentCount=2;pass_desc.colorAttachments=planes;
+            pass_desc.colorAttachmentCount=2;pass_desc.colorAttachments=planes;pass_desc.snapshotFeedback=true;
             const auto pass=at1VkEncoderBeginRenderPass(encoder,&pass_desc);
             need(pass,"write the reference color and exact Z planes");
             at1VkRenderPassEnd(pass);
@@ -619,10 +723,13 @@ void partial_replay_snapshot_pixels() {
         return pixels;
     };
 
-    need(run(17,11,true)==Readback{copied,untouched,untouched,untouched},
+    need(run(17,11,copied)==Readback{copied,untouched,untouched,untouched},
          "first partial replay copy did not preserve payload and untouched RGBA/Z sentinels");
-    need(run(23,37,false)==Readback{copied,copied,untouched,untouched},
+    need(run(23,37,std::nullopt)==Readback{copied,copied,untouched,untouched},
          "next partial replay copy lost prior coverage or changed untouched RGBA/Z");
+    const Pixel changed{0xf6281bbeu,0xc3ac77ebu};
+    need(run(17,11,changed)==Readback{changed,copied,untouched,untouched},
+         "later color and exact Z writes must reach the next copy without altering unrequested pixels");
     at1VkDescriptorSetRelease(group);at1VkBufferRelease(result);
     at1VkComputePipelineRelease(pipeline);at1VkShaderModuleRelease(module);
     std::puts("PASS 3200x1800 private replay snapshots: partial RGBA/R32Uint copies preserve nonzero untouched sentinels across submissions.");
@@ -1502,6 +1609,10 @@ int main(int argc,char **argv) try {
     }
     if(argc==2 && std::string_view(argv[1])=="scene-fork-liveness") {
         hw::scene_fork_liveness_fixture();
+        return 0;
+    }
+    if(argc==2 && std::string_view(argv[1])=="visual-scene-reuse") {
+        hw::persistent_world_source_fixture(false,0x30u,true);
         return 0;
     }
     if(argc==2 && std::string_view(argv[1])=="world-persistent-source") {

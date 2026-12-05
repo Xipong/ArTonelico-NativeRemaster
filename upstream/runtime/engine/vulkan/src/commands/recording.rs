@@ -24,6 +24,20 @@ pub(super) unsafe fn texture_barrier(
         &vk::DependencyInfo::default().image_memory_barriers(&barriers),
     );
 }
+fn same_range(a: vk::ImageSubresourceRange, b: vk::ImageSubresourceRange) -> bool {
+    a.aspect_mask == b.aspect_mask && a.base_mip_level == b.base_mip_level
+        && a.level_count == b.level_count && a.base_array_layer == b.base_array_layer
+        && a.layer_count == b.layer_count
+}
+
+fn overlaps(a: vk::ImageSubresourceRange, b: vk::ImageSubresourceRange) -> bool {
+    a.aspect_mask.intersects(b.aspect_mask)
+        && a.base_mip_level < b.base_mip_level + b.level_count
+        && b.base_mip_level < a.base_mip_level + a.level_count
+        && a.base_array_layer < b.base_array_layer + b.layer_count
+        && b.base_array_layer < a.base_array_layer + a.layer_count
+}
+
 impl Encoder {
     pub(super) unsafe fn state_mut(&self) -> &mut EncoderState {
         &mut *self.state.get()
@@ -54,67 +68,105 @@ impl EncoderState {
     }
     pub(super) unsafe fn use_buffer(&mut self, buffer: &Buffer, access: BufferState) {
         self.retain_input(buffer);
+        let native = self.native.as_mut().unwrap();
         let boundary = buffer.boundary();
-        if buffer_hazard(boundary, access) {
-            self.native.as_mut().unwrap().buffer_barriers.push(vk::BufferMemoryBarrier2::default()
-                .src_stage_mask(boundary.stage).src_access_mask(boundary.access)
-                .dst_stage_mask(access.stage).dst_access_mask(access.access)
-                .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-                .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-                .buffer(buffer.raw).offset(0).size(vk::WHOLE_SIZE));
+        let before = native.pending_buffers.iter().position(|old| old.buffer == buffer.raw)
+            .map(|index| native.pending_buffers.swap_remove(index));
+        let from = before.map_or(boundary, |old| buffer_access(old.src_stage_mask, old.src_access_mask));
+        let barrier = |src: BufferState, dst: BufferState| vk::BufferMemoryBarrier2::default()
+            .src_stage_mask(src.stage).src_access_mask(src.access)
+            .dst_stage_mask(dst.stage).dst_access_mask(dst.access)
+            .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+            .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+            .buffer(buffer.raw).offset(0).size(vk::WHOLE_SIZE);
+        if buffer_hazard(from, access) {
+            // Buffers have no layout. Also publish to implicit shader/vertex
+            // readers of this operation when consuming a pending write.
+            let dst = if before.is_some() {
+                buffer_access(access.stage | boundary.stage, access.access | boundary.access)
+            } else { access };
+            native.buffer_barriers.push(barrier(from, dst));
+        }
+        let source = if before.is_some() {
+            buffer_access(access.stage | from.stage, access.access | from.access)
+        } else { access };
+        if buffer_hazard(source, boundary) {
+            native.buffer_releases.push(barrier(source, boundary));
+        }
+    }
+    pub(super) unsafe fn retain_texture(&mut self, texture: &Texture) {
+        let native = self.native.as_mut().unwrap();
+        let key = texture as *const Texture as usize;
+        if let std::collections::hash_map::Entry::Vacant(slot) = native.textures.entry(key) {
+            if texture.is_surface() { native.acquired_images.push(key); }
+            slot.insert(retain(texture));
         }
     }
     pub(super) unsafe fn use_texture(&mut self, texture: &Texture,
                                      range: vk::ImageSubresourceRange, access: TextureState) {
+        self.retain_texture(texture);
         let native = self.native.as_mut().unwrap();
-        let key = texture as *const Texture as usize;
-        if let std::collections::hash_map::Entry::Vacant(slot) = native.textures.entry(key) {
-            if texture.is_surface() {
-                native.acquired_images.push(key);
-            }
-            slot.insert(retain(texture));
-        }
         let boundary = texture.boundary();
-        if image_hazard(boundary, access) {
-            // Combined depth/stencil formats use one layout for both aspects.
-            let range = range.aspect_mask(convert::aspects(texture.format));
-            native.image_barriers.push(vk::ImageMemoryBarrier2::default()
-                .src_stage_mask(boundary.stage).src_access_mask(boundary.access)
-                .dst_stage_mask(access.stage).dst_access_mask(access.access)
-                .old_layout(boundary.layout).new_layout(access.layout)
-                .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-                .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-                .image(texture.raw).subresource_range(range));
+        // Combined depth/stencil formats use one layout for both aspects.
+        let range = range.aspect_mask(convert::aspects(texture.format));
+        let before = native.pending_images.iter().position(|old|
+            old.image == texture.raw && same_range(old.subresource_range, range))
+            .map(|index| native.pending_images.swap_remove(index));
+        let from = before.map_or(boundary, |old| image_access(old.src_stage_mask, old.src_access_mask, old.old_layout));
+        let barrier = |src: TextureState, dst: TextureState| vk::ImageMemoryBarrier2::default()
+            .src_stage_mask(src.stage).src_access_mask(src.access)
+            .dst_stage_mask(dst.stage).dst_access_mask(dst.access)
+            .old_layout(src.layout).new_layout(dst.layout)
+            .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+            .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+            .image(texture.raw).subresource_range(range);
+        if image_hazard(from, access) {
+            let dst = if before.is_some() && access.layout == boundary.layout {
+                image_access(access.stage | boundary.stage, access.access | boundary.access, access.layout)
+            } else { access };
+            native.image_barriers.push(barrier(from, dst));
+        }
+        // Keep earlier write scopes for later implicit readers, even if this
+        // operation only reads or writes a rectangle inside the same range.
+        let source = if before.is_some() {
+            image_access(access.stage | from.stage, access.access | from.access, access.layout)
+        } else { access };
+        if image_hazard(source, boundary) {
+            native.image_releases.push(barrier(source, boundary));
         }
     }
-    pub(super) unsafe fn emit_access_barriers(&self) {
-        let native = self.native.as_ref().unwrap();
+    pub(super) unsafe fn emit_access_barriers(&mut self) {
+        let native = self.native.as_mut().unwrap();
+        if native.pending_images.iter().any(|old| native.image_barriers.iter().any(|new|
+            old.image == new.image && overlaps(old.subresource_range, new.subresource_range))) {
+            // A partial overlap cannot transition directly: restore the old
+            // range first, then acquire the new range from the stable layout.
+            self.raw.cmd_pipeline_barrier2(native.command, &vk::DependencyInfo::default()
+                .image_memory_barriers(&native.pending_images));
+            native.pending_images.clear();
+        }
+        // Unmatched releases must run before this operation: render descriptor
+        // and vertex inputs may consume the declared boundary without tracking.
+        native.buffer_barriers.append(&mut native.pending_buffers);
+        native.image_barriers.append(&mut native.pending_images);
         if !native.image_barriers.is_empty() || !native.buffer_barriers.is_empty() {
             self.raw.cmd_pipeline_barrier2(native.command, &vk::DependencyInfo::default()
                 .buffer_memory_barriers(&native.buffer_barriers)
                 .image_memory_barriers(&native.image_barriers));
+            native.buffer_barriers.clear();
+            native.image_barriers.clear();
         }
     }
-    pub(super) unsafe fn end_access(&mut self) {
-        // Release exactly the ranges acquired by this operation. Multiplexed
-        // mips/layers remain one native range, with no per-subresource history.
+    pub(super) fn end_access(&mut self) {
+        // Keep only this operation's releases; the next operation may take
+        // over exact matching ranges. No command-list access history.
         let native = self.native.as_mut().unwrap();
-        for barrier in &mut native.buffer_barriers {
-            std::mem::swap(&mut barrier.src_stage_mask, &mut barrier.dst_stage_mask);
-            std::mem::swap(&mut barrier.src_access_mask, &mut barrier.dst_access_mask);
-        }
-        for barrier in &mut native.image_barriers {
-            std::mem::swap(&mut barrier.src_stage_mask, &mut barrier.dst_stage_mask);
-            std::mem::swap(&mut barrier.src_access_mask, &mut barrier.dst_access_mask);
-            std::mem::swap(&mut barrier.old_layout, &mut barrier.new_layout);
-        }
-        self.emit_access_barriers();
-        let native = self.native.as_mut().unwrap();
-        native.buffer_barriers.clear();
-        native.image_barriers.clear();
+        std::mem::swap(&mut native.pending_buffers, &mut native.buffer_releases);
+        std::mem::swap(&mut native.pending_images, &mut native.image_releases);
     }
     pub(super) unsafe fn finish(mut self) -> Result<Recorded, vk::Result> {
         if self.failed { return Err(vk::Result::ERROR_VALIDATION_FAILED_EXT); }
+        self.emit_access_barriers();
         let native = self.native.take().unwrap();
         if let Err(error) = self.raw.end_command_buffer(native.command) {
             self.native = Some(native);
@@ -165,6 +217,10 @@ pub(super) unsafe fn new_state(device: &Device) -> Result<EncoderState, vk::Resu
                 compute: compute::ComputeBindings::default(),
                 buffer_barriers: Vec::new(),
                 image_barriers: Vec::new(),
+                buffer_releases: Vec::new(),
+                image_releases: Vec::new(),
+                pending_buffers: Vec::new(),
+                pending_images: Vec::new(),
             }
         }
     };

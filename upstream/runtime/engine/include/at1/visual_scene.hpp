@@ -45,6 +45,11 @@ struct VisualCamera {
     float x_scale{1};
 };
 
+struct VisualReuse {
+    std::uint64_t content{};
+    std::optional<VisualCamera> camera;
+};
+
 // The display asks one current scene for a pose in simulation time. Each
 // object supplies its own immutable trajectory/clip. There is no second
 // finished scene, interior-slot classification or source-image deadline.
@@ -56,6 +61,11 @@ public:
     // Zero means that a producer has not certified its content. A nonzero
     // key changes with evaluated values/resources, never just output time.
     virtual std::uint64_t content_key() const noexcept { return 0; }
+    // A render owner may certify that this sample produces exactly the
+    // previously recorded scene image. An equal time/key alone proves nothing:
+    // coefficients may change at the same timestamp.
+    virtual bool reusable_recording(const VisualTarget &) const noexcept { return false; }
+    virtual std::optional<VisualReuse> reuse_recording(const VisualScene &, const VisualTarget &, std::int64_t) const { return {}; }
     virtual ~VisualScene() = default;
 };
 

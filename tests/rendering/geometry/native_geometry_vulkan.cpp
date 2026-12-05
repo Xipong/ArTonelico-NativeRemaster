@@ -127,6 +127,51 @@ void world_surface_pixels(unsigned scale) {
         "world materials must sample the ordered native surface generation");
     std::cout<<"PASS World self-sampling at "<<scale<<"x retains each ordered color generation\n";
 }
+void world_offscreen_surface_pixels() {
+    constexpr unsigned width=64,height=32;
+    native_scene_extent(width,height,width,height,false);
+    ::at1::camera::publish_x_scale(1.f);
+    ++color_owner;++depth_owner;
+    auto source=target(width,height);
+    const auto source_color=color_owner;
+    publish_target(source);
+    stock_clear(source,width,height);
+    const auto rect=[](unsigned id,unsigned x,U color) {
+        return world_shape(id,scene_source::WorldTopology::rectangle,
+            {{float(x),4},{float(x+12),24}},color);
+    };
+    constexpr U red=0x80452ca3u,green=0x8067b439u;
+    draw_world_geometry(source,rect(0xa20001,4,red));
+
+    ++color_owner;++depth_owner;
+    auto dest=target(width,height);
+    dest.ctx[0].tex0=(1ull<<14)|(6ull<<26)|(5ull<<30)|(1ull<<34)|(1ull<<35);
+    const unsigned psm=unsigned(dest.ctx[0].frame>>24)&63u;
+    const unsigned zpsm=0x30u|(unsigned(dest.ctx[0].zbuf>>24)&15u);
+    hw::scene_surface_binding({color_owner,depth_owner,psm,zpsm,width,height});
+    hw::SceneBatch setup{};
+    setup.width=width;setup.height=height;setup.color_format=psm;setup.depth_format=zpsm;
+    setup.color_resource=color_owner;setup.depth_resource=depth_owner;setup.initialize_surfaces=true;
+    hw::scene_display_target(setup);
+    stock_clear(dest,width,height);
+    const auto sample=[&](unsigned id,unsigned x) {
+        auto object=rect(id,x,0x80808080u);
+        object.prim|=16u|256u;
+        auto mesh=std::make_shared<scene_source::WorldGeometry>(*object.geometry);
+        for(unsigned i=0;i<mesh->count;++i) mesh->vertices[i].uv={8.5f,8.5f};
+        object.geometry=mesh;
+        draw_world_geometry(dest,object,nullptr,{},nullptr,nullptr,source_color);
+    };
+    sample(0xa20002,4);
+    sample(0xa20003,24);
+    draw_world_geometry(source,rect(0xa20004,4,green));
+    sample(0xa20005,44);
+    flush_all();
+    const auto pixels=color_pixels(width*4);
+    need(pixels[12*width+8]==red && pixels[12*width+28]==red && pixels[12*width+48]==green,
+        "multiple world readers keep the old offscreen image after its writer advances");
+    std::cout<<"PASS World offscreen readers see their ordered color, including after a bank rewrite\n";
+}
 void indexed_atlas_kicks() {
     constexpr unsigned width=640,height=448,palette_a=0x3000,palette_b=0x3040,texture=0x3100,depth=0x1200;
     constexpr U z=0x5500;
@@ -402,6 +447,7 @@ int run(const char *folder) {
         std::cout<<"PASS resident-world-pixels "<<width<<'x'<<height<<" projection="<<scale<<" recorded="<<picture.triangles<<'\n';
     }
     for(unsigned scale:{1u,2u})world_surface_pixels(scale);
+    world_offscreen_surface_pixels();
     indexed_atlas_kicks();
     world_z32_compare_ceiling();
     world_attachment_materials();

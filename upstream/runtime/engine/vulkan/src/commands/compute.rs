@@ -101,7 +101,7 @@ pub unsafe extern "C" fn at1VkEncoderDispatch(h: At1VkEncoder,
             let (read, layout) = if image.usage & At1VkTextureUsage_StorageBinding != 0 {
                 (vk::AccessFlags2::SHADER_STORAGE_READ | vk::AccessFlags2::SHADER_SAMPLED_READ,
                  vk::ImageLayout::GENERAL)
-            } else { (vk::AccessFlags2::SHADER_SAMPLED_READ, vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL) };
+            } else { (vk::AccessFlags2::SHADER_SAMPLED_READ, image.boundary().layout) };
             state.use_texture(image, image.range(), image_access(stage, read | write, layout));
         }
     }

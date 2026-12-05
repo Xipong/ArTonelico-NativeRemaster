@@ -281,6 +281,14 @@ def test_vulkan_shared_crate_preserves_dependency_identity_and_updates_changed_b
     assert observed[2][1] > observed[0][1]
     assert new != old and new.read_text() == 'other' and old.read_text() == 'first'
 
+    sdk = tmp_path / 'sdk'
+    obsolete = sdk / 'include/obsolete/header.h'
+    obsolete.parent.mkdir(parents=True)
+    obsolete.write_text('removed from the source tree')
+    vulkan.build(project=second, target_dir=target, sdk=sdk)
+    assert not obsolete.exists()
+    assert (sdk / 'include/at1/vulkan.h').read_text() == 'other'
+
 
 def test_native_stage_restores_current_bytes_and_rebuilds_invalid_delta(tmp_path):
     project, source = tmp_path / 'project', tmp_path / 'input'

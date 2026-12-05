@@ -30,8 +30,30 @@ public:
         scene_=std::move(scene);
         source_=std::move(source);
     }
-    void reset() noexcept { scene_.reset(); source_.reset(); }
+    void reset() noexcept { forget_recording(); scene_.reset(); source_.reset(); }
     const Scene::Lease &scene() const noexcept { return scene_; }
+
+    using Reuse=::at1::vulkan_scene::VisualReuse;
+    struct Cached {
+        Slot *slot{};
+        Reuse sample;
+    };
+
+    std::optional<Cached> reuse(Fence completed,std::int64_t time_ns) {
+        if (!recording_ || !scene_ || !source_ || !recorded_slot_ ||
+            recorded_slot_->submitted.epoch!=completed.epoch || !matches(*recorded_slot_)) return {};
+        if (auto sample=scene_->reuse_recording(*recording_,*recorded_slot_->target,time_ns))
+            return Cached{recorded_slot_,std::move(*sample)};
+        return {};
+    }
+
+    void submitted(Slot &slot,Fence fence,bool reused) {
+        slot.submitted=fence;
+        if (reused) return; // same queue: the read extends the slot's last consumer
+        if (!scene_->reusable_recording(*slot.target)) { forget_recording(); return; }
+        recording_=scene_;
+        recorded_slot_=&slot;
+    }
 
     // The render owner selects a slot before acquiring a drawable. It owns
     // this pointer through the matching submission, including the FIFO wait.
@@ -42,8 +64,7 @@ public:
         Slot *free_slot=nullptr;
         for (auto &slot:slots_) {
             if (slot.submitted.index && !slot.submitted.reached_by(completed)) continue;
-            if (slot.target && slot.target->layout()==layout &&
-                slot.target->views().depth_max==views.depth_max && slot.target->views().x_scale==views.x_scale)
+            if (matches(slot))
                 return &slot;
             if (!free_slot) free_slot=&slot;
         }
@@ -64,6 +85,7 @@ public:
         if (!target) throw std::runtime_error("cannot create visual image views");
         auto group=make_group(target->views().color);
         if (!group) throw std::runtime_error("cannot sample visual color image");
+        if (free_slot==recorded_slot_) forget_recording();
         if (free_slot->group) at1VkDescriptorSetRelease(free_slot->group);
         free_slot->group=group;
         free_slot->target=std::move(target);
@@ -73,8 +95,18 @@ public:
     }
 
 private:
+    bool matches(const Slot &slot) const noexcept {
+        return slot.target && slot.target->layout()==source_->layout() &&
+            slot.target->views().depth_max==source_->views().depth_max &&
+            slot.target->views().x_scale==source_->views().x_scale;
+    }
+    void forget_recording() noexcept {
+        recording_.reset();
+        recorded_slot_=nullptr;
+    }
     At1VkDevice device_;
-    Scene::Lease scene_;
+    Scene::Lease scene_,recording_;
+    Slot *recorded_slot_{};
     Target::Lease source_;
     std::vector<Slot> slots_;
     std::uint64_t next_generation_=std::numeric_limits<std::uint64_t>::max();
