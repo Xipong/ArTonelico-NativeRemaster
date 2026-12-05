@@ -43,10 +43,13 @@ inline bool skip_to_candidate(Cpu& c, unsigned cursor, unsigned empty_cost, std:
         set32(c.r[cursor], next);
         set32(c.r[15], next * 4);
         c.budget -= int(skipped * empty_cost);
-        if (next != ActiveRoomObjects::slot_count && c.budget < 0 && preempt(c)) {
+        if (next == ActiveRoomObjects::slot_count || c.budget >= 0) break;
+        if (preempt(c)) {
             c.pc = resume | kUnwind;
             return true;
         }
+        // Service may have moved an object or changed the active room. Only
+        // then must the next iteration query the index again.
     }
     return false;
 }
