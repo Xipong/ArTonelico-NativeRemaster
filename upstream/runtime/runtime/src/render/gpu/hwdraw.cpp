@@ -2674,6 +2674,9 @@ struct SceneWork {
     std::vector<MaterialSource> material_sources;
     std::vector<Run> runs;
     std::vector<LOp> ops;
+    std::size_t planned_clears{};
+    std::uint32_t frozen_frontier=~0u;
+    std::unordered_map<std::uint64_t,std::unordered_map<std::uint32_t,std::shared_ptr<DecodedTexture>>> frozen_sources;
     struct WorldResourceKey {
         std::uint64_t lifetime{},resource{},variant{};
         auto operator<=>(const WorldResourceKey &) const = default;
@@ -12570,8 +12573,12 @@ static void resolve_uniform_clears(std::span<live::LOp> ops,std::uint32_t upto,
     }
 }
 
-void scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &scene_data) {
+bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &scene_data,
+                  std::chrono::steady_clock::time_point deadline) {
     using namespace live;
+    using Clock=std::chrono::steady_clock;
+    const bool bounded=deadline!=Clock::time_point::max();
+    LV.encoded_work=false;
     SceneRenderPass world_pass;
     bool world_ok=true;
     const auto close_world=[&] { world_ok=world_pass.close() && world_ok; };
@@ -12580,10 +12587,19 @@ void scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
     };
     if (scene_before(upto)) scene_portrait_close(false); // direct encode cannot admit an unprepared edit
     if (scene_before(upto)) scene_commit_party(false);
-    resolve_uniform_clears(std::span(LV.ops).subspan(LV.cursor),upto,scene_data.rows);
-    // The native-density snapshot and its decoded alias/mip continuation
-    // belong to one source version. Destination refreshes cannot replace it.
-    std::unordered_map<std::uint64_t,std::unordered_map<std::uint32_t,std::shared_ptr<DecodedTexture>>> frozen_sources;
+    // Lookahead during recording uses the ordered alpha/clear facts. Run
+    // this pass once per operation, including when the source spans turns.
+    while(LV.planned_clears<LV.ops.size() && LV.ops[LV.planned_clears].after<=upto) {
+        const auto start=LV.planned_clears;
+        const auto limit=std::min(LV.ops.size(),start+64);
+        do { ++LV.planned_clears; }
+        while(LV.planned_clears<limit && LV.ops[LV.planned_clears].after<=upto);
+        resolve_uniform_clears(std::span(LV.ops).subspan(start,LV.planned_clears-start),upto,scene_data.rows);
+        if(bounded && Clock::now()>=deadline)return false;
+    }
+    // Immutable native-density/decoded operands live through all writers
+    // of the source primitive batch, including command-buffer boundaries.
+    auto &frozen_sources=LV.frozen_sources;
     draw_trace::watch(enc);
     const auto trace_frame = tail_trace::source_frame;
     const bool trace_copies = tail_trace::includes(trace_frame);
@@ -12658,14 +12674,22 @@ void scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
     std::array<ZCompare,max_group_ops> z_compare{};
     // Only entries in the selected live comparison group are read.
     std::array<RasterPipelines,max_group_ops> live_depth_pipelines{};
-    std::uint32_t source_frontier=~0u;
+    const auto first=LV.cursor;
+    std::size_t required_end{};
     while (LV.cursor < LV.ops.size() && LV.ops[LV.cursor].after <= upto) {
+        const auto *next=&LV.ops[LV.cursor];
+        // A copy and its prepared consumer share transient depth/field
+        // operands. A COW replacement may still own the preceding alpha.
+        // Submit these groups intact before an independent output can draw.
+        if(bounded && LV.cursor!=first && LV.cursor>=required_end && LV.cursor>=snapshot_group_end &&
+           (!compare_group || compare_group<next) && (!field.first || field.first<next) &&
+           !fork_alpha_group && Clock::now()>=deadline)break;
         const LOp &op = LV.ops[LV.cursor++];
-        if (op.after!=source_frontier) {
+        if (op.after!=LV.frozen_frontier) {
             // Frozen decodes belong to the original primitive batch even
             // when neighboring scene markers share a command encoder.
             frozen_sources.clear();
-            source_frontier=op.after;
+            LV.frozen_frontier=op.after;
         }
         if (op.kind!=LOp::World && op.kind!=LOp::Authored && op.kind!=LOp::WorldUv && op.kind!=LOp::Absorbed &&
             op.kind!=LOp::VisualResolve) {
@@ -12691,6 +12715,7 @@ void scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
         default: break;
         }
         if (op.snapshot_consumer_distance) {
+            required_end=std::max(required_end,LV.cursor+op.snapshot_consumer_distance);
             const auto &consumer=LV.ops[LV.cursor-1+op.snapshot_consumer_distance];
             if (retains_raster_draw(consumer)) {
                 // The retained draw takes its destination snapshot against
@@ -13838,10 +13863,14 @@ void scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
             tail_trace::event("scene-bind-groups",trace_frame,binding_creates,binding_hits,trace_start,end);
 
     }
-    if (snapshot_census && upto==~0u) snapshot_census->finish();
+    const bool finished=!scene_before(upto);
+    if (snapshot_census && upto==~0u && finished) snapshot_census->finish();
     field_params.flush();
     flush_world_parameters();
-    return;
+    // The optimization applies only within one command buffer. A later
+    // allocator can return the same encoder address for unrelated work.
+    if(!finished)LV.applied_raster={};
+    return finished;
 }
 
 std::shared_ptr<std::atomic_bool> take_scene_prefix_receipt() {
@@ -13878,6 +13907,7 @@ void scene_submitted() {
     for (auto *bank:retained_scenes()) recycle_source_snapshot(bank->gen.get());
     for (auto &old:LV.retired) recycle_source_snapshot(old.get());
     LV.ops.clear();
+    LV.planned_clears=0;LV.frozen_sources.clear();LV.frozen_frontier=~0u;
     LV.authored.clear();
     LV.sealed_colors.clear();
     LV.cursor = 0;
@@ -13965,6 +13995,7 @@ void scene_shutdown(bool descriptor_caches_alive) noexcept {
         release(op.canvas_group,memlog::del_group);
     }
     LV.ops.clear(); LV.authored.clear(); LV.sealed_colors.clear();
+    LV.planned_clears=0;LV.frozen_sources.clear();LV.frozen_frontier=~0u;
     LV.sealed_motion.reset();
     LV.world_states.clear(); LV.world_resources.clear(); LV.world_images.clear();
     LV.world_sample_pose_pages={}; LV.world_indirect_input_pages={};

@@ -380,9 +380,21 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
         need(bool(hw::scene_read_surface(SC.gen->color_resource)),
              "request resident World color and both depth planes");
         hw::scene_prepare();
-        const auto encoder=at1VkBeginEncoding(g_device);
-        hw::scene_encode(encoder,~0u);
-        return read(encoder,*SC.gen);
+        // Force every legal yield. Distinct command buffers must produce the
+        // same RGBA and both depth planes as the authored triangle oracle.
+        for(;;) {
+            const auto encoder=at1VkBeginEncoding(g_device);
+            if(hw::scene_encode(encoder,~0u,{},std::chrono::steady_clock::time_point::min()))
+                return read(encoder,*SC.gen);
+            if(hw::scene_encoded_work()) {
+                auto receipt=hw::take_scene_prefix_receipt();
+                const auto command=at1VkEncoderFinish(encoder);
+                need(command && at1VkSubmit(g_device,1,&command),"submit partial source tape");
+                at1VkCommandBufferRelease(command);
+                if(receipt)receipt->store(true,std::memory_order_release);
+            }
+            at1VkEncoderRelease(encoder);
+        }
     };
     const auto replayed=[&](const WorldInstance &node) {
         auto target=make_gen(width,height,width,height);

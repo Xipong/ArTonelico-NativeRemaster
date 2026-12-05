@@ -5,6 +5,7 @@
 #include <at1/vulkan.h>
 #include <array>
 #include <bit>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <initializer_list>
@@ -343,7 +344,8 @@ struct SceneCanvasData {
     At1VkBuffer params{},data{},cache{};
     std::span<const ScenePartyParam> rows{};
 };
-void scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &scene_data={});
+bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &scene_data={},
+                  std::chrono::steady_clock::time_point deadline=std::chrono::steady_clock::time_point::max());
 std::shared_ptr<std::atomic_bool> take_scene_prefix_receipt();
 void scene_submitted();
 
