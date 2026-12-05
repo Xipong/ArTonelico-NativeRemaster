@@ -10283,21 +10283,59 @@ void OwnedScene::publish_events(std::int64_t game_ns) {
     geometry_current=false;
 }
 
+// CT24 Screen sprites read and write only the RGB at their covered sample.
+// An opaque layer hides every earlier sprite inside both its unrounded quad
+// and its physical scissor. Keep the comparisons in those same two spaces:
+// conservative pixel bounds have a guard band and cannot certify coverage.
+struct ScreenSpriteRect {
+    float left,top,right,bottom;
+    const std::uint32_t *scissor;
+
+    bool covers(const ScreenSpriteRect &other) const {
+        if (left>other.left || top>other.top || right<other.right || bottom<other.bottom) return false;
+        for (unsigned axis=0;axis<2;++axis) {
+            if (scissor[axis]>other.scissor[axis] ||
+                scissor[axis]+scissor[axis+2]<other.scissor[axis]+other.scissor[axis+2]) return false;
+        }
+        return true;
+    }
+};
+
+std::optional<ScreenSpriteRect> screen_sprite_rect(const OwnedScene &scene,const OwnedScene::Draw &draw) {
+    const auto &run=draw.run;
+    if (!run.look.ct24_sprite || run.shapes!=1 || run.vertices!=6 || draw.self_source) return {};
+    const auto *v=scene.held_vertices.data()+run.first_vertex;
+    const auto x0=v[0].x,y0=v[0].y,x1=v[4].x,y1=v[4].y;
+    if (!(x0<x1 && y0<y1) || v[1].x!=x1 || v[1].y!=y0 || v[2].x!=x0 || v[2].y!=y1 ||
+        v[3].x!=x1 || v[3].y!=y0 || v[5].x!=x0 || v[5].y!=y1) return {};
+    return ScreenSpriteRect{x0,y0,x1,y1,run.scissor};
+}
+
 // Between observations, later full-color writes at greater Z cover all the
 // samples admitted by an earlier write with the same geometry. Keep the
 // last depth writer as well when the last color writer has Z masked.
 void cull_covered_screen_draws(const OwnedScene &scene,std::span<scene_snapshot_batch::Rect> bounds) {
     const OwnedScene::Draw *next=nullptr;
     bool later_writes_depth=false;
+    std::optional<ScreenSpriteRect> opaque;
     auto n=bounds.size();
     for (auto at=scene.actions.rbegin();at!=scene.actions.rend();++at) {
         const auto &action=*at;
         const auto *draw=std::get_if<OwnedScene::Draw>(&action);
-        if (!draw) { next=nullptr; continue; }
+        if (!draw) { next=nullptr; opaque.reset(); continue; }
         auto &area=bounds[--n];
         const auto &run=draw->run;
         const auto &look=run.look;
         const auto &setup=scene.setup_for(*draw);
+        if (look.ct24_sprite && !draw->self_source) {
+            if (const auto rect=screen_sprite_rect(scene,*draw)) {
+                if (opaque && opaque->covers(*rect)) area={};
+                else if (look.direct_color && setup[51]==2) opaque=rect;
+            }
+            next=nullptr;
+            continue;
+        }
+        opaque.reset();
         // solid_screen proves fixed coverage without a per-pixel alpha or
         // scanline test. The flat Z32 proof excludes slopes and saturation.
         if (!look.solid_screen || look.mask!=15 || run.flat_z_compare_mask!=~0u ||
@@ -11427,7 +11465,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             auto count=run.vertices;
             if (!damage.area() && !snapshots && !draw.self_source && !look.hardware_z) for (;i+1<actions.size();++i,++n,++joined) {
                 const auto *next=std::get_if<Draw>(&actions[i+1]);
-                if (!next || next->destination!=local || (local && (next->run.vertices!=6 || setup_for(*next)[51])) || next->self_source || next->texture!=draw.texture ||
+                if (!next || !sampled[n].area() || next->destination!=local || (local && (next->run.vertices!=6 || setup_for(*next)[51])) || next->self_source || next->texture!=draw.texture ||
                     !(next->run.look==look) || next->run.first_vertex!=at+count ||
                     std::memcmp(run.scissor,next->run.scissor,sizeof run.scissor)) break;
                 after_draw_depth(look,setup_for(*next).data());

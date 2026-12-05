@@ -103,14 +103,16 @@ static void retained_sprite_damage_pixels() {
     const At1VkRgba8MipData mip{&texel,1};
     need(at1VkUploadRgba8MipChain(g_device,ink->texture,1,&mip),"upload immutable sprite texel");
     ink->alpha=pc_material::AlphaRange::constant(128);
-    const auto make_scene=[&](int x,std::shared_ptr<DecodedTexture> cutout={}) {
+    const auto make_scene=[&](int x,std::shared_ptr<DecodedTexture> cutout={},
+                              std::shared_ptr<DecodedTexture> front={}) {
         auto scene=std::make_shared<OwnedScene>();
         scene->device=g_device;scene->continuity=1;scene->projection=1.f;
         scene->width=scene->logical_w=width;scene->height=scene->logical_h=height;
         scene->clear={8,16,36,90};
-        const auto sprite=[&](float x,float y,float w,float h,float red,float alpha,bool masked=false) {
+        const auto sprite=[&](float x,float y,float w,float h,float red,float alpha,bool masked=false,
+                              std::shared_ptr<DecodedTexture> texture={}) {
             OwnedScene::Draw draw{};
-            draw.texture=masked ? cutout : ink;draw.destination=true;
+            draw.texture=texture ? texture : masked ? cutout : ink;draw.destination=true;
             draw.run.look.native_compose=draw.run.look.ct24_sprite=draw.run.look.blend=true;
             draw.run.look.mask=7;draw.run.shapes=1;draw.run.vertices=6;
             draw.run.scissor[2]=width;draw.run.scissor[3]=height;
@@ -130,6 +132,7 @@ static void retained_sprite_damage_pixels() {
         sprite(float(x),8,8,8,250,128);
         sprite(12,6,11,11,0,64);
         if(cutout)sprite(32,5,12,8,220,128,true);
+        if(front)sprite(5.25f,4.75f,22,15,180,128,false,front);
         return scene;
     };
     auto planes=make_gen(width,height,width,height);
@@ -171,6 +174,19 @@ static void retained_sprite_damage_pixels() {
     need(original!=changed && changed==paint(*next,nullptr),"partial and full replay give identical RGBA including overlap");
     need(changed[8*width+8]!=original[8*width+8] && changed[9*width+19]!=original[9*width+19],
         "sprite removed and repainted through the unchanged fractional overlay");
+    // Change only the opacity certificate, keeping all GPU texels identical.
+    // Both smaller middle sprites are fully hidden beneath the fractionally
+    // positioned foreground. Removing it must expose their original colors.
+    auto unknown=make_sampled_texture(g_device,At1VkTextureFormat_RGBA8Unorm,1,1,1);
+    need(at1VkUploadRgba8MipChain(g_device,unknown->texture,1,&mip),"upload reference foreground texel");
+    auto layered=make_scene(15,{},ink),uncertified=make_scene(15,{},unknown);
+    const auto layers=paint(*layered,nullptr);
+    need(layers==paint(*uncertified,nullptr),"opaque cover preserves every RGBA sample of the blended reference");
+    need(!layered->geometry->bounds[1].area() && !layered->geometry->bounds[2].area() &&
+         uncertified->geometry->bounds[1].area() && uncertified->geometry->bounds[2].area(),
+         "only certified opaque coverage removes both earlier sprites");
+    paint(*layered,nullptr);
+    need(paint(*next,layered.get())==changed,"uncovering a retained layer restores the obscured samples");
     const std::array mask_pixels{0x00808080u,0x80808080u};
     const At1VkRgba8MipData mask_mip{mask_pixels.data(),mask_pixels.size()};
     const auto masked=[&](bool certify) {
