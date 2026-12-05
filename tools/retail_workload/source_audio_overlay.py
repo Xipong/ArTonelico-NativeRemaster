@@ -2,6 +2,7 @@
 from pathlib import Path
 
 SOURCE_AUDIO = Path('upstream/runtime/runtime/src/iop/at1_mono_audio.cpp')
+WINDOW = Path('upstream/runtime/host/window.cpp')
 SOURCE_AUDIO_HEADER = Path('upstream/runtime/host/retail_workload_source_audio.hpp')
 
 def render(source):
@@ -11,7 +12,8 @@ def render(source):
             raise ValueError(f'native ADX observer anchor changed: {old!r}')
         source = source.replace(old, new)
     source = ('#include "../../../host/retail_workload_source_audio.hpp"\n'
-              'namespace { at1::workload_clock::SourceAudioClock native_adx_clock; }\n' + source)
+              'namespace { at1::workload_clock::SourceAudioClock native_adx_clock; }\n'
+              'void at1::workload_clock::finish_native_adx_clock() { native_adx_clock.finish(); }\n' + source)
     replace('ready.store(true, std::memory_order_release);\n    }\n};\n\nclass Loader',
             'ready.store(true, std::memory_order_release);\n        ready.notify_all();\n    }\n};\n\nclass Loader')
     replace('if (!chunk.ready.load(std::memory_order_acquire)) {', '''const auto available = native_adx_clock.available(
@@ -42,6 +44,15 @@ def render(source):
 def install(root):
     source = root / SOURCE_AUDIO
     source.write_text(render(source.read_text()))
+    # The threaded PLAYER intentionally uses _Exit after draining its owners.
+    # The mixer has joined at this point, so its last real block is observable.
+    window = root / WINDOW
+    text = window.read_text()
+    boundary = '    g_frame_log.finish();  // _Exit bypasses the guard in threaded player builds.'
+    if text.count(boundary) != 1:
+        raise ValueError('Native PLAYER shutdown anchor changed')
+    text = text.replace(boundary, '    at1::workload_clock::finish_native_adx_clock();\n' + boundary)
+    window.write_text('#include "retail_workload_source_audio.hpp"\n' + text)
     header = root / SOURCE_AUDIO_HEADER
     with header.open('xb') as target:
         target.write(Path(__file__).with_name('source_audio_clock.hpp').read_bytes())

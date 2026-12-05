@@ -37,6 +37,11 @@ class RetailSourceAudioClock(unittest.TestCase):
             self.assertNotEqual(incomplete.returncode, 0)
             self.assertIn('incomplete ADX decision replay', incomplete.stderr)
 
+            run('RECORD', 'player', 'threaded-player')
+            fast = run('REPLAY', 'player', 'threaded-player')
+            self.assertEqual(fast.stderr.count('[source-audio-clock] lane='), 2)
+            self.assertEqual((directory / 'player.sources.tsv').read_bytes(), (directory / 'full.sources.tsv').read_bytes())
+
             run('RECORD', 'empty', 'empty')
             self.assertEqual((directory / 'empty.sources.tsv').read_bytes(), b'')
             empty = run('REPLAY', 'empty', 'empty')

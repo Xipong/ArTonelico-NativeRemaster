@@ -26,7 +26,7 @@ class SourceAudioClock {
     unsigned long long block_{}, tick_{};
     unsigned frames_{};
     std::array<Counts,2> counts_{};
-    bool record_{}, replay_{};
+    bool record_{}, replay_{}, finished_{};
 
     [[noreturn]] void fail(const char *reason) const {
         std::fprintf(stderr,"[source-audio-clock] error=%s event=%zu block=%llu tick=%llu\n",
@@ -58,8 +58,11 @@ public:
         std::fclose(file);
     }
 
-    ~SourceAudioClock() {
-        if (!record_ && !replay_) return;
+    ~SourceAudioClock() { finish(); }
+
+    void finish() {
+        if (finished_ || (!record_ && !replay_)) return;
+        finished_=true;
         if (record_) {
             auto *file=std::fopen(path_.c_str(),"wx");
             if (!file) fail("cannot create ADX decision tape");
@@ -112,5 +115,7 @@ public:
         return visible;
     }
 };
+
+void finish_native_adx_clock();
 
 }

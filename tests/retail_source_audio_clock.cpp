@@ -31,5 +31,11 @@ int main(int argc,char **argv) {
         if (!check('V',1,2,mode=="wrong-cue" ? 76:75,n==1,n==0))return 2;
         if (!check('M',0,0,26,n!=2,n==2))return 3;
     }
-    return waits==(replay ? 3u:0u) ? 0:4;
+    const int result=waits==(replay ? 3u:0u) ? 0:4;
+    if (mode=="threaded-player") {
+        recorder.finish();
+        recorder.finish();
+        std::_Exit(result);
+    }
+    return result;
 }
