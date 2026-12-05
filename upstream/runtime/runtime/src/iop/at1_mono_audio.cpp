@@ -119,23 +119,53 @@ Bank open_bank(unsigned bank) {
     return result;
 }
 
+struct Clip {
+    std::uint32_t bank{}, ordinal{}, sample_rate{};
+    std::vector<std::uint8_t> encoded;
+    std::vector<std::int16_t> pcm;
+};
+
+// Keep up to four small, completed clips from this mount. A replay still
+// reads its entire selected member. Changed bytes and failed reads must never
+// be masked by resident PCM, even when the ordinal and file size match.
+constexpr std::size_t replay_clip_limit = 2u << 20;
+std::array<std::shared_ptr<const Clip>, 4> recent_clips;
+std::size_t next_clip{};
+
 struct Load {
     std::shared_ptr<WarmMember> member;
-    std::vector<std::int16_t> pcm;
-    std::uint32_t sample_rate{};
+    std::shared_ptr<const Clip> previous, clip;
     std::atomic<bool> ready{false};
 
     void read() noexcept {
         try {
             if (member->primed) member->prepare();
-            std::vector<std::uint8_t> encoded(member->source.size);
-            const auto reused = member->prefix.size();
-            std::copy(member->prefix.begin(), member->prefix.end(), encoded.begin());
-            if (reused < encoded.size())
-                member->source.read(reused, encoded.data() + reused, encoded.size() - reused);
-            sample_rate = iop::native_adx::decode_mono(encoded, pcm);
+            std::vector<std::uint8_t> storage;
+            std::span<const std::uint8_t> encoded = member->prefix;
+            if (encoded.size() != member->source.size) {
+                storage.resize(member->source.size);
+                std::copy(encoded.begin(), encoded.end(), storage.begin());
+                member->source.read(encoded.size(), storage.data() + encoded.size(),
+                                    storage.size() - encoded.size());
+                encoded = storage;
+            }
+            if (previous && std::ranges::equal(encoded, previous->encoded)) {
+                clip = std::move(previous);
+            } else {
+                auto result = std::make_shared<Clip>();
+                result->sample_rate = iop::native_adx::decode_mono(encoded, result->pcm);
+                if (result->sample_rate) {
+                    result->bank = member->bank;
+                    result->ordinal = member->member;
+                    if (encoded.size() + result->pcm.size() * sizeof(std::int16_t) <= replay_clip_limit) {
+                        if (storage.empty()) result->encoded = member->prefix;
+                        else result->encoded = std::move(storage);
+                    }
+                    clip = std::move(result);
+                }
+            }
         } catch (const std::exception &) {
-            pcm.clear();
+            clip.reset();
         }
         ready.store(true, std::memory_order_release);
     }
@@ -326,7 +356,7 @@ struct Slot {
     std::int32_t gain{180};
     bool paused{};
     std::shared_ptr<Load> request;
-    std::vector<std::int16_t> pcm;
+    std::shared_ptr<const Clip> clip;
 };
 
 struct MusicSlot {
@@ -379,7 +409,7 @@ void silence(Slot &slot) {
     const unsigned index = static_cast<unsigned>(&slot - slots.data());
     if (slot.request && loader) loader->set(index, {});
     slot.request.reset();
-    slot.pcm = std::vector<std::int16_t>{};
+    slot.clip.reset();
     slot.phase = Phase::ended;
 }
 
@@ -392,27 +422,42 @@ void fetch(unsigned index, bool immediate = false) {
     }
     slot.request = std::make_shared<Load>();
     slot.request->member = std::move(member);
+    for (const auto &clip : recent_clips)
+        if (clip && clip->bank == slot.bank && clip->ordinal == slot.member) {
+            slot.request->previous = clip;
+            break;
+        }
     if (immediate) slot.request->read();
     else loader->set(index, [request = slot.request] { request->read(); });
 }
 
 bool ready(Slot &slot) {
     if (!slot.request || !slot.request->ready.load(std::memory_order_acquire)) return false;
-    if (slot.request->member->source.mount != mount || !slot.request->sample_rate) {
+    if (slot.request->member->source.mount != mount || !slot.request->clip) {
         silence(slot);
         return false;
     }
     // CRI_ADXI +0x98a8 computes a Q15 source step. The 2x path
     // (+0xa3bc) emits its last carried sample after the last midpoint.
-    const auto rate = slot.request->sample_rate;
+    const auto rate = slot.request->clip->sample_rate;
     slot.sample_step = rate * phase_one / mixer_rate;
-    const auto source_extent = std::uint64_t(slot.request->pcm.size()) * phase_one;
+    const auto source_extent = std::uint64_t(slot.request->clip->pcm.size()) * phase_one;
     slot.output_limit = (source_extent + slot.sample_step - 1) / slot.sample_step + (rate == mixer_rate / 2);
     if (slot.output_frame >= slot.output_limit) {
         silence(slot);
         return false;
     }
-    slot.pcm = std::move(slot.request->pcm);
+    slot.clip = std::move(slot.request->clip);
+    if (!slot.clip->encoded.empty()) {
+        auto found = std::find_if(recent_clips.begin(), recent_clips.end(), [&](const auto &entry) {
+            return entry && entry->bank == slot.bank && entry->ordinal == slot.member;
+        });
+        if (found == recent_clips.end()) {
+            found = recent_clips.begin() + next_clip;
+            next_clip = (next_clip + 1) % recent_clips.size();
+        }
+        *found = slot.clip;
+    }
     slot.request.reset();
     slot.phase = Phase::playing;
     return true;
@@ -513,13 +558,14 @@ bool mix(std::int32_t (*bus)[2], std::size_t frames) {
         // Both retail paths start with a carried zero. The fractional-rate
         // path (+0xaca8) advances the source only when the phase crosses 1.
         const auto count = std::min(frames, slot.output_limit - slot.output_frame);
+        const auto &pcm = slot.clip->pcm;
         auto phase = std::uint64_t(slot.output_frame) * slot.sample_step;
         for (std::size_t i = 0; i < count; ++i, phase += slot.sample_step) {
             const auto index = phase >> 15;
             const auto fraction = static_cast<std::int32_t>(phase & (phase_one - 1));
-            const std::int32_t previous = index ? slot.pcm[index - 1] : 0;
+            const std::int32_t previous = index ? pcm[index - 1] : 0;
             auto sample = previous;
-            if (fraction) sample += ((slot.pcm[index] - previous) * fraction) >> 15;
+            if (fraction) sample += ((pcm[index] - previous) * fraction) >> 15;
             const auto output = (sample * slot.gain) >> 8;
             bus[i][0] += output;
             bus[i][1] += output;
@@ -562,6 +608,8 @@ void reset() {
     music = {};
     banks = {};
     warm.reset();
+    recent_clips = {};
+    next_clip = 0;
     game_tick = mount = 0;
     initialized = false;
     iop::spu2::set_native_stream_input(nullptr);

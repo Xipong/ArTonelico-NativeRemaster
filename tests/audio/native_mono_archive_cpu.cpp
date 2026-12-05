@@ -288,6 +288,37 @@ disc::NativeFile disc::open_native_stream_member(std::uint32_t index) {
 
 int main(int argc, char **argv) {
     try {
+        if (argc == 3 && std::string_view(argv[1]) == "--replay") {
+            audio_root = argv[2];
+            mono::initialize();
+            const auto play = [] {
+                start(1, 0);
+                const auto first = wait_for_audio();
+                control(0, 1, 0);
+                return first;
+            };
+            const auto original = play();
+            check(original != Output{} && play() == original, "replaying changed the PCM");
+            // Mutate the first ADX block in place, keeping size, ordinal and mount.
+            {
+                std::fstream file(audio_root / "SSE/SSE.AFS", std::ios::binary | std::ios::in | std::ios::out);
+                file.seekp(2048 + 40 + 2);
+                file.put(static_cast<char>(0x53));
+                check(bool(file), "cannot change fixture payload");
+            }
+            const auto changed = play();
+            check(changed != original && play() == changed, "replay published stale PCM after a same-sized edit");
+            truncate_mount = mount;
+            truncate_payload = true;
+            const auto reads = payload_reads.load();
+            start(1, 0);
+            wait_for_reads(reads + 1);
+            check(silent(), "failed member read published cached PCM");
+            control(0, 1, 0);
+            check(play() == changed, "failed replay poisoned the next read");
+            mono::reset();
+            return 0;
+        }
         check(argc >= 4, "expected installed game data, game volume table and lossless pack");
         const std::filesystem::path game_data = argv[1];
         std::string error;
