@@ -64,6 +64,9 @@ public:
     // A render owner may certify that this sample produces exactly the
     // previously recorded scene image. An equal time/key alone proves nothing:
     // coefficients may change at the same timestamp.
+    // GPU-produced scene inputs become readable only after their creating
+    // command buffer enters the queue. Dropping a recording publishes nothing.
+    virtual void recording_submitted(const VisualTarget &) const {}
     virtual bool reusable_recording(const VisualTarget &) const noexcept { return false; }
     virtual std::optional<VisualReuse> reuse_recording(const VisualScene &, const VisualTarget &, std::int64_t) const { return {}; }
     virtual ~VisualScene() = default;

@@ -1807,6 +1807,7 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
         std::size_t world_actions{};
         std::vector<scene_snapshot_batch::Rect> bounds;
         std::vector<HeldFieldWave> fields;
+        std::size_t field_prefix{},prefix_waves{};
         std::shared_ptr<SceneBindings> bindings;
         mutable std::map<std::array<std::uintptr_t,2>,
             std::shared_ptr<std::remove_pointer_t<At1VkDescriptorSet>>> field_inputs;
@@ -1930,6 +1931,21 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
         }
     };
     std::shared_ptr<Seed> seed;
+    struct FieldPrefix {
+        std::shared_ptr<const Geometry> geometry;
+        std::shared_ptr<const Seed> initial;
+        std::array<std::uint8_t,4> clear;
+        std::vector<std::shared_ptr<const DecodedTexture>> textures;
+        std::shared_ptr<Seed> planes;
+        bool matches(const OwnedScene &scene) const {
+            if(geometry!=scene.geometry || initial!=scene.seed || clear!=scene.clear)return false;
+            for(std::size_t i=0;i<textures.size();++i)
+                if(textures[i]!=std::get<Draw>(scene.actions[i]).texture)return false;
+            return true;
+        }
+    };
+    mutable std::unique_ptr<FieldPrefix> pending_prefix;
+    void recording_submitted(const ::at1::vulkan_scene::VisualTarget &) const override;
     std::vector<Action> actions;
     using RasterSetup=std::array<std::uint32_t,kHwSetup>;
     std::vector<RasterSetup> held_setups;
@@ -2310,6 +2326,7 @@ struct SceneWork {
         std::uint32_t width{},height{};
         std::unique_ptr<Gen> planes;
         std::unique_ptr<SceneShadow> shadow;
+        std::unique_ptr<OwnedScene::FieldPrefix> field_prefix;
     } replay_scratch;
     // Consecutive Screen reads in one source encoder can extend the three
     // actual output planes. Any intervening physical write ends the proof.
@@ -2899,6 +2916,7 @@ void motion_begin_native(Gen &g,const LOp &draw) {
     native->texture_keys.clear();native->bytes=native->texture_bytes=0;
     native->has_source_copy=false;native->source_time_ns=0;native->events_published=false;native->continuity=native->picture=0;
     native->last_time_ns=-1;native->last_camera.reset();native->last_content_key=0;
+    native->pending_prefix.reset();
     native->recorded_reusable=false;native->recorded_seed.reset();native->recorded_worlds.clear();native->recorded_programs.clear();
     native->device=LV.ctx.device;
     native->width=g.w; native->height=g.h;
@@ -3322,7 +3340,7 @@ Gen *native_replay_scratch(std::uint32_t width,std::uint32_t height) {
     // optional encoder before recording another, on this same queue. A
     // submitted command retains its resources and queue order precedes the
     // next overwrite. None of these planes is in an output/source lease.
-    pool={ctx.device,width,height,{},{}};
+    pool={ctx.device,width,height,{},{},{}};
     constexpr std::uint64_t limit=96ull<<20;
     const auto pixels=std::uint64_t(width)*height;
     if (!pixels || pixels>limit/16) return nullptr;
@@ -9706,7 +9724,7 @@ bool OwnedScene::prepare_source(At1VkEncoder encoder) const noexcept try {
             topology.push_back((*world)->mesh->count);topology.push_back((*world)->mesh->arity);
         } else if(const auto *draw=std::get_if<Draw>(&action)) {
             const auto &r=draw->run;const auto &l=r.look;
-            topology.insert(topology.end(),{r.first_vertex,r.vertices,r.shapes,r.snapshot_afail,r.flat_z_compare_mask,
+            topology.insert(topology.end(),{draw->setup_index,r.first_vertex,r.vertices,r.shapes,r.snapshot_afail,r.flat_z_compare_mask,
                 std::uint32_t(r.flat_zero_depth),std::uint32_t(draw->self_source),std::uint32_t(draw->destination),
                 std::uint32_t(l.ok)|(std::uint32_t(l.skip)<<1)|(std::uint32_t(l.two_pass)<<2)|(std::uint32_t(l.alpha_out)<<3)|
                 (std::uint32_t(l.zwrite)<<4)|(std::uint32_t(l.alpha_two)<<5)|(std::uint32_t(l.blend)<<6)|
@@ -9792,6 +9810,27 @@ bool OwnedScene::prepare_source(At1VkEncoder encoder) const noexcept try {
         if(!candidate->vertices || !candidate->setups || !candidate->view)return false;
         candidate->fields=plan_held_fields(actions,candidate->bounds,field);
         if(!candidate->fields.empty()) {
+            // Only a frozen Screen prefix can precede a later pose. A field
+            // wave spanning that frontier still needs its gathered fragments
+            // for subsequent resolves, so it cannot be skipped as a unit.
+            const auto end=std::find_if(actions.begin(),actions.end(),[](const auto &action){
+                const auto *draw=std::get_if<Draw>(&action);
+                return !draw || draw->self_source;
+            });
+            const auto prefix=static_cast<std::size_t>(end-actions.begin());
+            std::uint64_t pixels=0;
+            std::size_t waves=0;
+            for(const auto &wave:candidate->fields) {
+                if(wave.batches.front().action>=prefix)break;
+                if(wave.batches.back().action>=prefix) {pixels=0;break;}
+                pixels+=wave.pixels;++waves;
+            }
+            // Restoring three full planes is worthwhile only for a dense
+            // prefix. A complete still image has its own presentation lease.
+            if(end!=actions.end() && pixels>=std::uint64_t(width)*height) {
+                candidate->field_prefix=prefix;
+                candidate->prefix_waves=waves;
+            }
             std::vector<std::uint32_t> words;
             const auto alignment=std::max<std::size_t>(4,g_gpu.field_storage_alignment);
             const auto append=[&](std::span<const std::array<std::uint32_t,8>> shapes,scene_snapshot_batch::Rect bounds={}) {
@@ -10006,9 +10045,15 @@ std::optional<::at1::vulkan_scene::VisualReuse> OwnedScene::reuse_recording(
     return ::at1::vulkan_scene::VisualReuse{old->last_content_key,camera.result()};
 }
 
+void OwnedScene::recording_submitted(const ::at1::vulkan_scene::VisualTarget &target) const {
+    if(pending_prefix && recorded_color==target.color() && recorded_generation==target.generation())
+        LV.replay_scratch.field_prefix=std::move(pending_prefix);
+}
+
 bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         const ::at1::vulkan_scene::VisualTarget &output,Gen *physical,std::optional<std::size_t> applied) const try {
-    const auto first=applied.value_or(0);
+    pending_prefix.reset();
+    auto first=applied.value_or(0);
     if (!encoder || game_time_ns<0 || device!=LV.ctx.device ||
         output.layout().width!=width || output.layout().height!=height || output.views().x_scale!=projection || !prepare_source(encoder)) return false;
     const auto draw_frame=draw_trace::open("visual",picture,0,game_time_ns,0);
@@ -10076,7 +10121,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
     VisualWorldUploads uploads(device,encoder,*geometry,game_time_ns);
     const auto sampled=std::span(geometry->bounds);
     const auto &waves=geometry->fields;
-    const auto &initial=seed;
+    const Seed *initial=seed.get();
     // A physical source owns every output attachment. Defer the replay pool
     // until a Screen snapshot or World draw uses it. Display targets borrow R32.
     Gen *scratch=nullptr;
@@ -10090,6 +10135,18 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         return true;
     };
     if (!physical && !acquire_scratch()) return false;
+    // Physical readbacks have independently owned depth history; only the
+    // ordinary display recording publishes a cache after queue submission.
+    const bool cache_prefix=!physical && !applied && !draw_frame && geometry->field_prefix &&
+        (at1VkTextureGetUsage(output.depth())&At1VkTextureUsage_CopySrc) &&
+        (at1VkTextureGetUsage(output.color())&At1VkTextureUsage_CopySrc);
+    const auto &cached_prefix=LV.replay_scratch.field_prefix;
+    const bool repeated_prefix=cache_prefix && cached_prefix && cached_prefix->matches(*this);
+    const bool use_prefix=repeated_prefix && cached_prefix->planes;
+    if(use_prefix) {
+        first=geometry->field_prefix;
+        initial=cached_prefix->planes.get();
+    }
     auto &target=physical ? *physical : *scratch;
     if (!physical) {
         target.logical_w=logical_w;target.logical_h=logical_h;target.x_scale=projection;target.widescreen=projection<1.f;
@@ -10199,7 +10256,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         if (look.zwrite || look.two_pass)
             replay_depth.native_write(look.sloped_depth,screen_depth_upper_bound(setup));
     };
-    std::size_t n=first, copied_until=first, wave_index=0, batch_index=0;
+    std::size_t n=first, copied_until=first, wave_index=use_prefix ? geometry->prefix_waves : 0, batch_index=0;
     const auto field_batch=[&](std::size_t w,std::size_t b,std::size_t i) -> const HeldFieldWave::Batch* {
         if (w==waves.size()) return nullptr;
         const auto &batch=waves[w].batches[b];
@@ -10308,7 +10365,35 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         snapshot_groups+=count>1;
         return count!=0;
     };
+    std::unique_ptr<FieldPrefix> capture;
     for (std::size_t i=first;i<actions.size();++i) {
+        if(cache_prefix && !use_prefix && i==geometry->field_prefix) {
+            // No time-varying owner or source-copy operand precedes this
+            // frontier. Copy the actual planes, including off-grid D32 and
+            // authoritative high integer bits, before the first moving draw.
+            finish_pass();
+            capture=std::make_unique<FieldPrefix>();
+            capture->geometry=geometry;
+            capture->initial=seed;
+            capture->clear=clear;
+            capture->textures.reserve(i);
+            for(const auto &a:actions.first(i))capture->textures.push_back(std::get<Draw>(a).texture);
+            // Record the operands on their first observation. A one-off
+            // publication pays neither a GPU allocation nor a capture copy.
+            if(repeated_prefix) {
+                capture->planes=std::make_shared<Seed>();
+                auto &planes=*capture->planes;
+                const At1VkExtent3D extent{width,height,1};
+                planes.prepare(device,extent,{{},false});
+                copy(output.color(),planes.color);
+                copy(replay_depth.integer,planes.exact);
+                copy(actual.depth,planes.depth,At1VkTextureAspect_DepthOnly);
+                planes.exact_float_view=replay_depth.exact_float_view;
+                planes.z16_range=replay_depth.z16_range;planes.z24_range=replay_depth.z24_range;
+                planes.integer_pending=replay_depth.integer_pending();
+                planes.integer_derivable=replay_depth.integer_derivable_;
+            }
+        }
         const auto &action=actions[i];
         if (const auto *c=std::get_if<Copy>(&action); c && *c==Copy::source &&
             (source_copies.empty() || source_copies.front()!=i)) continue;
@@ -10512,6 +10597,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
     recorded_reusable=can_reuse;
     if (can_reuse) recorded_seed=seed;
     recorded_color=output.color();recorded_generation=output.generation();
+    pending_prefix=std::move(capture);
     if(!can_reuse) { recorded_worlds.clear(); recorded_programs.clear(); }
     if (trace) {
         const auto ms=std::chrono::duration<double,std::milli>(tail_trace::Clock::now()-begin).count();
