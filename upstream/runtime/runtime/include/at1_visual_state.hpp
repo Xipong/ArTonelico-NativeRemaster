@@ -470,21 +470,17 @@ inline bool evaluate_camera(Camera &out,const scene_source::VisualWorldState &st
     return true;
 }
 inline void evaluate_into(WorldDraw &draw,VisualTime time) {
-    auto primary=draw.visual;
-    if(draw.visual_updates) {
-        const auto current=draw.visual_updates->lease();
-        const auto epoch=time.epoch ? time.epoch : primary ? primary->time.epoch : 0;
-        if(current && current->covers({epoch,time.time_ns}))primary=current;
-    }
-    std::shared_ptr<const scene_source::VisualWorldState> parent;
-    if(draw.placement_updates) {
-        const auto current=draw.placement_updates->lease();
-        const auto epoch=time.epoch ? time.epoch : primary ? primary->time.epoch :
-            draw.placement_visual ? draw.placement_visual->time.epoch : 0;
-        if(current && current->covers({epoch,time.time_ns}))parent=current;
-    }
+    const auto current=draw.visual_updates ? draw.visual_updates->lease() : nullptr;
+    const auto *primary=draw.visual.get();
+    const auto epoch=time.epoch ? time.epoch : primary ? primary->time.epoch : 0;
+    if(current && current->covers({epoch,time.time_ns}))primary=current.get();
+    const auto parent=draw.placement_updates ? draw.placement_updates->lease() : nullptr;
+    const auto parent_epoch=time.epoch ? time.epoch : primary ? primary->time.epoch :
+        draw.placement_visual ? draw.placement_visual->time.epoch : 0;
+    const auto *live_parent=parent && parent->covers({parent_epoch,time.time_ns}) ? parent.get() : nullptr;
     bool has_camera=false;
-    for(const auto &state:{primary,draw.placement_visual,parent}) {
+    // Each pointer stays pinned by the draw or by this operation's live lease.
+    for(const auto *state:{primary,draw.placement_visual.get(),live_parent}) {
         if(!state || (time.epoch && state->time.epoch!=time.epoch))continue;
         if(state->object)state->object->sample(draw,time.time_ns);
         if(state->actor)state->actor->sample(draw,time.time_ns);
