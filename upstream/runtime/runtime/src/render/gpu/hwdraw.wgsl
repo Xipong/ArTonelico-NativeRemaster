@@ -1235,6 +1235,23 @@ fn native_decoded_linear(level: u32,uv: vec2f,size: vec2i,mode: vec2u,mn: vec2u,
     return top+(bottom-top)*f.y;
 }
 
+// Some native sprite charts address original GS cells or restrict taps to
+// an atlas rectangle. The regular shader and its CT24 specialization use the
+// same address calculation before reading the decoded texture.
+fn decoded_point(b: u32, source: u32, pos: vec2f, uv: vec2f, size: vec2i,
+                 mode: vec2u, mn: vec2u, mx: vec2u, world_bounds: vec4f) -> vec4f {
+    var xy=vec2i(floor(uv));
+    if ((source&64u)!=0u) { xy=indexed_composite_cell(pos,b); }
+    if ((source&4u)!=0u) {
+        let bounds=vec2u(setups[b+42u],setups[b+43u]);
+        let low=select(vec2i(bounds&vec2u(65535u)),vec2i(world_bounds.xy),(source&262144u)!=0u);
+        let high=select(vec2i(bounds>>vec2u(16u)),vec2i(world_bounds.zw),(source&262144u)!=0u);
+        xy=clamp(xy,low,high);
+    }
+    return native_decoded_tap(0u,vec2i(wrap_coord(xy.x,size.x,mode.x,mn.x,mx.x),
+                                        wrap_coord(xy.y,size.y,mode.y,mn.y,mx.y)));
+}
+
 struct NativeMip {
     level: u32,
     fraction: f32,
@@ -1618,19 +1635,8 @@ fn source_rgba(in: VOut, b: u32, dsx: vec3f, dsy: vec3f, field: bool) -> vec4i {
                 t = pc_hd_sample(b,vec2<f32>(u,vv),linear,in.world_uv_bounds,exact_texel_filter);
             }
         } else if ((flags & F_BILINEAR) == 0u) {
-            var xy = vec2<i32>(floor(vec2<f32>(u, vv)));
-            if ((source & 64u) != 0u) {
-                xy = indexed_composite_cell(in.pos.xy, b);
-            }
-            if ((source & 4u) != 0u) {
-                let bounds = vec2<u32>(setups[b + 42u], setups[b + 43u]);
-                let low=select(vec2i(bounds & vec2u(65535u)),vec2i(in.world_uv_bounds.xy),(source&262144u)!=0u);
-                let high=select(vec2i(bounds >> vec2u(16u)),vec2i(in.world_uv_bounds.zw),(source&262144u)!=0u);
-                xy = clamp(xy,low,high);
-            }
-            let x = u32(wrap_coord(xy.x, sw, mu, minu, maxu));
-            let y = u32(wrap_coord(xy.y, sh, mv, minv, maxv));
-            t = native_decoded_tap(0u,vec2i(i32(x),i32(y)));
+            t=decoded_point(b,source,in.pos.xy,vec2f(u,vv),vec2i(sw,sh),vec2u(mu,mv),
+                vec2u(minu,minv),vec2u(maxu,maxv),in.world_uv_bounds);
         } else {
             let uv = vec2<f32>(u, vv);
             let size = vec2<i32>(sw, sh);
@@ -1959,6 +1965,53 @@ struct NativeOut {
 fn fs(raw: VOut) -> NativeOut {
     let in=discrete_fragment(raw);
     return NativeOut(color(in,shade(in)),source_depth(in));
+}
+
+// The sprite admission excludes alpha/depth tests and masked RGB bits.
+struct Ct24Sprite {
+    @invariant @builtin(position) pos: vec4f,
+    @location(0) @interpolate(linear) color: vec4f,
+    @location(1) @interpolate(linear) fixed_uv: vec2f,
+    @location(2) @interpolate(flat) setup: u32,
+}
+
+@vertex
+fn vs_ct24_sprite(v: VIn) -> Ct24Sprite {
+    let p=v.pos/view.xy;
+    return Ct24Sprite(vec4f(p.x*2.0-1.0,1.0-p.y*2.0,v.z,1.0),v.col,v.st.xy,setup_base(v.si));
+}
+
+@fragment
+fn fs_ct24_sprite(in: Ct24Sprite) -> @location(0) vec4f {
+    let b=in.setup;
+    let source=setups[b+41u];
+    let descriptor=setups[b+15u];
+    let size=vec2i(vec2u(1u)<<vec2u(descriptor&255u,descriptor>>8u));
+    let wrap=setups[b+7u]>>24u;
+    let modes=vec2u(wrap&3u,(wrap>>2u)&3u);
+    let region=vec2u(setups[b+18u],setups[b+19u]);
+    let lo=region&vec2u(65535u);
+    let hi=region>>vec2u(16u);
+    var uv=in.fixed_uv/16.0;
+    if ((source&32u)!=0u) {
+        let bound=vec2u(setups[b+42u],setups[b+43u]);
+        uv=clamp(uv,vec2f(bound&vec2u(65535u))+0.5,vec2f(bound>>vec2u(16u))+0.5);
+    }
+    var texel:vec4f;
+    if ((setups[b]&F_BILINEAR)!=0u) {
+        texel=pc_round_sample(native_decoded_linear(0u,uv,size,modes,lo,hi,false));
+    } else {
+        texel=decoded_point(b,source,in.pos.xy,uv,size,modes,lo,hi,vec4f(0.0));
+    }
+    let rgba=clamp((vec4i(texel)*vec4i(in.color+0.001))>>vec4u(7u),vec4i(0),vec4i(255));
+    var rgb:vec3i;
+    if (setups[b+51u]==3u) {
+        rgb=(rgba.rgb*rgba.a)>>vec3u(7u);
+    } else {
+        let previous=vec3i(round(textureLoad(dst_tex,vec2i(in.pos.xy),0).rgb*255.0));
+        rgb=(((rgba.rgb-previous)*rgba.a)>>vec3u(7u))+previous;
+    }
+    return vec4f(vec3f(clamp(rgb,vec3i(0),vec3i(255))),f32(rgba.a))/255.0;
 }
 
 // A flat fill carries finished color bytes and raw Z per primitive. The
