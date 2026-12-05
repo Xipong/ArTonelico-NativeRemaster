@@ -248,7 +248,7 @@ struct Proof {
     bool bounded_source_weight{},dual_source{};
     RgbRange source_rgb{};
     int atlas_coverage{-1};
-    bool zero_source_weight{};
+    bool zero_source_weight{},only_zero_can_fail{};
     constexpr bool operator==(const Proof &) const = default;
 };
 
@@ -361,7 +361,7 @@ constexpr Material compile_proven(const AuthoredRaster &raster,Proof proof) {
     // A zero source weight contributes no RGB to these equations. If only
     // zero can fail, FB_ONLY/RGB_ONLY has no attachment effect on failure:
     // keep the accepted color/Z draw and its original filtered alpha test.
-    const bool fails_only_zero=
+    const bool fails_only_zero=proof.only_zero_can_fail ||
         (raster.alpha==AlphaCompare::greater_equal && raster.reference==1) ||
         ((raster.alpha==AlphaCompare::greater || raster.alpha==AlphaCompare::not_equal) && !raster.reference);
     const bool zero_keeps_rgb=result.source_weight && (result.intent==Intent::source_over ||

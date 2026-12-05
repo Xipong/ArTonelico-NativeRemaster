@@ -1572,6 +1572,15 @@ void pixels() {
             Layer behind;behind.y=24;behind.h=20;behind.z=150;behind.color=0x806b2517u;
             run({leaf,behind},format,fail==0?"cutout":fail==1?"FB_ONLY core/fringe":fail==2?"ZB_ONLY core/fringe":"RGB_ONLY core/fringe");
         }
+        for (bool linear:{false,true}) {
+            Layer leaf;leaf.z=200;leaf.blend=Blend::over;
+            leaf.alpha_test=true;leaf.alpha_fail=1;leaf.reference=64;leaf.linear=linear;
+            leaf.image=at1_tim2_transfer::kNativeSourceBit|(0x50434d1080ull+unsigned(linear));
+            leaf.texels={0x802060a0u,0x002060a0u,0x002060a0u,0x802060a0u};
+            Layer behind;behind.y=24;behind.h=20;behind.z=150;behind.color=0x806b2517u;
+            run({leaf,behind},format,linear ? "filtered binary opacity retains its FB_ONLY fringe" :
+                                             "binary point opacity preserves rejected color and depth");
+        }
         // Port the zero-alpha depth hazard from the ordered-field experiment.
         // RGB source-over is a no-op, but passing alpha=0 still writes Z.
         // An FB_ONLY alpha failure at the same Z must leave the later layer visible.

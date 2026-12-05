@@ -9472,6 +9472,7 @@ pc_material::Proof world_pc_proof(const WorldInstance &node,
     const auto &raster=material.authored;
     pc_material::Inputs inputs{.dual_source=g_gpu.pc_dual_source};
     pc_material::AlphaRange atlas_alpha;
+    bool only_zero_can_fail=false;
     if (raster.needs_opacity()) {
         auto vertices=pc_material::AlphaRange{node.mesh->alpha_min,node.mesh->alpha_max,true};
         if (state.floor_info[0]) vertices=pc_material::AlphaRange::constant(128);
@@ -9485,6 +9486,19 @@ pc_material::Proof world_pc_proof(const WorldInstance &node,
         const auto tint=sample.object.tint>>24;
         inputs.source_alpha=pc_material::shaded_alpha(raster,
             texture ? texture->alpha : pc_material::AlphaRange{},vertices,tint);
+        // With unfiltered level-zero stock texels the sampled opacity is
+        // exactly 0 or 128. A failed FB_ONLY/RGB_ONLY sample can disappear
+        // when its source weight is zero. Check the nonzero texel against
+        // the sampled pose's full vertex/tint range before dropping a gate.
+        constexpr unsigned point_bounds=4u|32u|262144u; // clamp UV or texel address, preserve the fetched value
+        if (texture && texture->binary_level_zero && !material.replacement && !node.sampled_surface &&
+            !(material.setup[41]&~point_bounds) && !material.setup[52] && !(raster.flags&16384u) &&
+            (raster.alpha_fail==1 || raster.alpha_fail==3) &&
+            (raster.texture_opacity==pc_material::TextureOpacity::modulate ||
+             raster.texture_opacity==pc_material::TextureOpacity::replace)) {
+            const auto opaque=pc_material::shaded_alpha(raster,pc_material::AlphaRange::constant(128),vertices,tint);
+            only_zero_can_fail=pc_material::coverage(raster.alpha,raster.reference,opaque)==1;
+        }
         if (material.atlas_alpha.known && raster.alpha_fail==1 &&
             !sample.object.program && !state.floor_info[0] &&
             sample.object.geometry==node.source.object.geometry &&
@@ -9498,6 +9512,7 @@ pc_material::Proof world_pc_proof(const WorldInstance &node,
             sample.object.tint,bounded_fog);
     }
     auto proof=pc_material::prove(raster,inputs);
+    proof.only_zero_can_fail=only_zero_can_fail;
     if (proof.coverage_outcome==-1 && atlas_alpha.known) {
         proof.atlas_coverage=pc_material::coverage(raster.alpha,raster.reference,atlas_alpha);
         // A palette may have overbright entries elsewhere. This original
