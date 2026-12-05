@@ -74,7 +74,14 @@ constexpr std::size_t replay_budget = 8u << 20;
 
 struct Member {
     std::uint32_t offset{}, bytes{};
-    std::optional<ClipList::iterator> cached{};
+    ClipList::iterator cached{};
+    std::uint32_t epoch{};
+    std::uint8_t uses{};
+    bool resident{};
+
+    unsigned recent_uses(std::uint32_t now) const {
+        return unsigned(uses) >> std::min(8u, now - epoch);
+    }
 };
 struct Bank {
     disc::NativeFile file;
@@ -387,6 +394,7 @@ public:
         for (auto &clip : resident_) clip.reset();
         spare_.splice(spare_.end(), resident_);
         bytes_ = 0;
+        publications_ = 0;
     }
 
     void initialize() {
@@ -397,29 +405,44 @@ public:
     }
 
     void remember(const std::shared_ptr<const Clip> &clip) {
-        auto &entry = banks[clip->bank - 1].members[clip->ordinal].cached;
-        if (entry) {
-            if (**entry == clip) {
-                resident_.splice(resident_.begin(), resident_, *entry);
+        auto &member = banks[clip->bank - 1].members[clip->ordinal];
+        const auto epoch = publications_++ / 512;
+        const auto previous_uses = member.recent_uses(epoch);
+        member.uses = static_cast<std::uint8_t>(std::min(255u, previous_uses + 1));
+        member.epoch = epoch;
+        if (member.resident) {
+            if (*member.cached == clip) {
+                resident_.splice(resident_.begin(), resident_, member.cached);
                 return;
             }
-            discard(*entry);
+            discard(member.cached);
         }
         const auto weight = clip->footprint();
         if (clip->encoded.empty() || weight > replay_budget) return;
-        while (spare_.empty() || bytes_ > replay_budget - weight)
-            discard(std::prev(resident_.end()));
+        // Sequential scans larger than the cache otherwise evict every clip
+        // just before its next playback. Admit on pressure only when previous
+        // demand exceeds that of each entry which the new clip would replace.
+        auto occupied = bytes_;
+        auto oldest = resident_.end();
+        while (occupied > replay_budget - weight || (spare_.empty() && oldest == resident_.end())) {
+            const auto &victim = *--oldest;
+            if (banks[victim->bank - 1].members[victim->ordinal].recent_uses(epoch) >= previous_uses)
+                return;
+            occupied -= victim->footprint();
+        }
+        while (bytes_ > occupied) discard(std::prev(resident_.end()));
         const auto node = spare_.begin();
         *node = clip;
         resident_.splice(resident_.begin(), spare_, node);
-        entry = node;
+        member.cached = node;
+        member.resident = true;
         bytes_ += weight;
     }
 
 private:
     void discard(ClipList::iterator node) {
         const auto &clip = *node;
-        banks[clip->bank - 1].members[clip->ordinal].cached.reset();
+        banks[clip->bank - 1].members[clip->ordinal].resident = false;
         bytes_ -= clip->footprint();
         node->reset();
         spare_.splice(spare_.begin(), resident_, node);
@@ -427,6 +450,7 @@ private:
 
     ClipList resident_, spare_;
     std::size_t bytes_{};
+    std::uint32_t publications_{};
 };
 ReplayCache replay_cache;
 std::array<Slot, slot_count> slots;
@@ -482,8 +506,8 @@ void fetch(unsigned index, bool immediate = false) {
         slot.request->ready.store(true, std::memory_order_release);
         return;
     }
-    const auto &cached = banks[slot.bank - 1].members[slot.member].cached;
-    if (cached) slot.request->previous = **cached;
+    const auto &range = banks[slot.bank - 1].members[slot.member];
+    if (range.resident) slot.request->previous = *range.cached;
     if (immediate) slot.request->read();
     else loader->set(index, [request = slot.request] { request->read(); });
 }
