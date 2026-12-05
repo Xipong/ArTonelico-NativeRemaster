@@ -8924,6 +8924,7 @@ public:
     bool finish() {
         return !destination_ || at1VkEncoderSealUpload(encoder_,destination_,used_);
     }
+    bool started() const { return started_; }
     unsigned slices() const { return slices_; }
     unsigned slot() const { return slot_; }
     std::uint64_t payload_bytes() const { return payload_; }
@@ -9331,12 +9332,10 @@ public:
     SceneRenderPass(const SceneRenderPass &) = delete;
     ~SceneRenderPass() { discard_pending();end_pass(); }
     void begin_object() { traced_visible_on_cpu_=false; }
-    void interrupt_for_uv_compute() {
-        // The UV dependency can only write its own storage buffer. Any
-        // attachment snapshots already taken are still valid after it, and
-        // queued native draws own immutable input slices. Resolve the new
-        // dependency before their shared visibility/raster section instead
-        // of draining that section for every authored UV value.
+    void interrupt_for_independent_input() {
+        // UV compute and first-use parameter reservation do not touch the
+        // attachments. End the native scope without invalidating snapshots
+        // or draining the pending visibility/raster section.
         end_pass();
     }
     bool close(unsigned reasons=world_split_order) {
@@ -9869,7 +9868,7 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
     std::optional<WorldModelUniform> bound_program;
     const auto uv=sample.object.program && sample.object.program->uv ?
         sample_world_uv_value(encoder,sample.object.program->uv,uploads.time_ns,uploads.recording,
-            [&] {world_pass.interrupt_for_uv_compute();}) : nullptr;
+            [&] {world_pass.interrupt_for_independent_input();}) : nullptr;
     if(uv) {
         auto &bound=bound_program.emplace(sampled_program);
         bound.info[2]=unsigned(uv->value.slice.offset/16);
@@ -9962,6 +9961,8 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
     const bool dirty_program=&program!=&node.program_state && program!=node.program_state;
     const bool dynamic_parameters=dirty_state || dirty_program;
     if(dynamic_parameters) {
+        // Resident draws can open the pass before its first sampled pose.
+        if(!uploads.poses.started())world_pass.interrupt_for_independent_input();
         if(!uploads.start_poses())return false;
         if(dirty_state)uniform=uploads.poses.append(pose());
         if(dirty_program)program_uniform=uploads.poses.append(program);
@@ -12157,7 +12158,7 @@ void scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
         case LOp::VisualResolve: break;
         case LOp::Absorbed: break;
         case LOp::WorldUv:
-            resolve_world_uv_value(enc,op.world_uv,[&] { world_pass.interrupt_for_uv_compute(); });
+            resolve_world_uv_value(enc,op.world_uv,[&] { world_pass.interrupt_for_independent_input(); });
             break;
         case LOp::Authored: {
             const auto &work=LV.authored[op.param];
