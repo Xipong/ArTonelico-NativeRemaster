@@ -352,6 +352,18 @@ constexpr Material compile_proven(const AuthoredRaster &raster,Proof proof) {
                 return effect(Effect::unbounded_color);
         }
     }
+    // A zero source weight contributes no RGB to these equations. If only
+    // zero can fail, FB_ONLY/RGB_ONLY has no attachment effect on failure:
+    // keep the accepted color/Z draw and its original filtered alpha test.
+    const bool fails_only_zero=
+        (raster.alpha==AlphaCompare::greater_equal && raster.reference==1) ||
+        ((raster.alpha==AlphaCompare::greater || raster.alpha==AlphaCompare::not_equal) && !raster.reference);
+    const bool zero_keeps_rgb=result.source_weight && (result.intent==Intent::source_over ||
+        result.intent==Intent::additive || result.intent==Intent::subtractive);
+    if (fails_only_zero && zero_keeps_rgb && (fail==3 || (fail==1 && !(color_mask&8u)))) {
+        if (outcome==0 || (fail==1 && proof.atlas_coverage==0)) return result;
+        if (count==2) count=1;
+    }
     // FB_ONLY has the same RGB operation on both outcomes but writes
     // depth only on acceptance. An authored atlas chart can establish one
     // outcome with the original sampling and color arithmetic.
