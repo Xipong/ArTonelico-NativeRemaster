@@ -7856,11 +7856,11 @@ scene_snapshot_batch::Rect world_sample_bounds(const WorldInstance &node,const W
     return clamp_world_sample_bounds(box,state,lo,hi);
 }
 
-// Input charts of the ordinary HiP model programs are model_compose(camera,
-// model) followed by model_product and the 16-bit GS coordinate conversion.
+// The ordinary model vertex program composes its camera and object transform.
+// Its fixed-point XY chart depends only on those uniforms and the geometry.
 // Snapshot sampling is pixel-local, so a conservative raster box covers
 // both previous attachments without changing their ordered update.
-class HipSnapshotProjection {
+class WorldSnapshotProjection {
     struct Interval {
         double center{},error{};
         double low() const {return center-error;}
@@ -7949,7 +7949,7 @@ public:
             std::ranges::all_of(std::array{state.rect[0],state.rect[1],state.rect[2],state.parameters[1]},
                 [](float extent) {return extent>=1 && extent<=16384;});
     }
-    HipSnapshotProjection(const WorldUniform &state,const WorldModelUniform &model)
+    WorldSnapshotProjection(const WorldUniform &state,const WorldModelUniform &model)
         :clip_(model.clip),check_clip_(model.info[0]!=0),
          check_winding_(model.info[0]==1 || model.info[0]==2 || model.info[0]==3 || model.info[0]==6 || model.info[0]==9) {
         constexpr std::array rows{0u,1u,3u};
@@ -9354,20 +9354,19 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
     const auto &geometry=*node.mesh->source;
     const auto topology=geometry.topology;
     using Topology=scene_source::WorldTopology;
-    std::optional<HipSnapshotProjection> hip_bounds;
-    if (path==WorldPath::model && sample.object.space==scene_source::WorldSpace::world &&
-        (sample.object.resource>>63)!=0 && (snapshot_color || snapshot_depth) &&
+    std::optional<WorldSnapshotProjection> projected;
+    if (path==WorldPath::model && (snapshot_color || snapshot_depth) &&
         paint.count==3 && instances==1 &&
         (topology==Topology::triangles || topology==Topology::strip || topology==Topology::fan) &&
-        HipSnapshotProjection::supports(state,program))
-        hip_bounds.emplace(state,program);
-    if (hip_bounds) {
+        WorldSnapshotProjection::supports(state,program))
+        projected.emplace(state,program);
+    if (projected) {
         // One immutable frontier suffices for adjacent pixel-disjoint
         // primitives. The expanded triangle list can then be issued as a
         // contiguous draw per pipeline, including split FB_ONLY passes.
         // Bound both admission work and copy area; never bridge overlaps
         // or increase logical copy traffic to save a render pass.
-        std::array<HipSnapshotProjection::Primitive,8> batch;
+        std::array<WorldSnapshotProjection::Primitive,8> batch;
         unsigned count=0,start=0;
         scene_snapshot_batch::Rect combined{};
         std::uint64_t pixels=0;
@@ -9379,7 +9378,7 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         };
         paint.instance=0;
         for (unsigned at=0;at<draw_count;at+=3) {
-            auto primitive=hip_bounds->primitive(bounds,state,geometry,at/3);
+            auto primitive=projected->primitive(bounds,state,geometry,at/3);
             const auto box=primitive.footprint.bounds;
             if (!box.area()) {
                 if (!flush()) return false;
@@ -9388,7 +9387,7 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
             if (count && (count==batch.size() ||
                 scene_snapshot_batch::unite(combined,box).area()>pixels+box.area() ||
                 !std::ranges::all_of(std::span(batch).first(count),[&](const auto &prior) {
-                    return HipSnapshotProjection::disjoint(prior,primitive,geometry);
+                    return WorldSnapshotProjection::disjoint(prior,primitive,geometry);
                 }))) {
                 if (!flush()) return false;
             }

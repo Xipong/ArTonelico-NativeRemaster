@@ -1255,7 +1255,17 @@ void hip_snapshot_bounds() {
     auto occluder=layer;
     occluder.x=16;occluder.w=6;occluder.z=250;occluder.color=0x80104090;
     auto ahead=recipe(occluder,PSMCT24,2,depth_format);
-    const auto render_model=[&](Recipe input) { return render({backdrop,ahead,input}); };
+    const auto render_model=[&](Recipe input) {
+        if (!(input.source.resource>>63)) {
+            // Equivalent model coordinates outside the bounded CPU projection.
+            // Power-of-two rescaling keeps the GPU clip positions exactly equal.
+            auto reference=std::make_shared<scene_source::WorldGeometry>(*input.source.geometry);
+            for (auto &v:reference->vertices) v.local[0]*=0x1p25f;
+            for (auto &v:input.source.model[0]) v*=0x1p-25f;
+            input.source.geometry=std::move(reference);
+        }
+        return render({backdrop,ahead,input});
+    };
     const auto depth_equal=[](const Pixels &a,const Pixels &b) {
         return a.color==b.color && std::ranges::equal(a.depth,b.depth,[](float x,float y) {
             return std::bit_cast<unsigned>(x)==std::bit_cast<unsigned>(y);
