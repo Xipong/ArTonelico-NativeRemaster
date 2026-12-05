@@ -652,12 +652,13 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
 
 // A run of overlapping destination readers must preserve the two observed
 // prefixes without rasterizing every intermediate prefix on the GPU.
-void retained_feedback_prefix_pixels(bool mixed_depth=false) {
+void retained_feedback_prefix_pixels(bool mixed_depth=false,unsigned width=w,unsigned height=h) {
     using namespace live;
-    constexpr unsigned count=32, pixels=w*h, plane_bytes=pixels*sizeof(unsigned);
+    constexpr unsigned count=32;
+    const auto pixels=std::size_t(width)*height, plane_bytes=pixels*sizeof(unsigned);
     scene_position(0);
     scene_reset(true);
-    scene_extent(w,h,w,h);
+    scene_extent(width,height,w,h);
     initialize_fixture_target(gpu::state(0,PSMCT32));
     const auto stamp=[mixed_depth](unsigned i) {
         if(mixed_depth) {
@@ -685,33 +686,46 @@ void retained_feedback_prefix_pixels(bool mixed_depth=false) {
     const auto out=gpu::make_buffer(6ull*plane_bytes,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
     const auto first_draw=world_raster_draws,first_depth_copy=world_depth_copies;
     measure_world=true;
+    const auto encode_start=std::chrono::steady_clock::now();
     for(unsigned checkpoint=0;checkpoint<2;++checkpoint) {
         scene_encode(encoder,mixed_depth ? checkpoint+1 : (checkpoint+1)*count/2);
-        copy_native_planes(encoder,out,3ull*plane_bytes*checkpoint);
+        copy_native_planes(encoder,out,3ull*plane_bytes*checkpoint,width,height);
     }
     measure_world=false;
     const auto draws=world_raster_draws-first_draw;
     const auto command=at1VkEncoderFinish(encoder);
-    need(command && at1VkSubmit(g_device,1,&command),"submit overlapping feedback readers");
+    const auto submit_start=std::chrono::steady_clock::now();
+    const auto sequence=at1VkSubmit(g_device,1,&command);
+    need(command && sequence,"submit overlapping feedback readers");
+    if (width!=w || height!=h) {
+        need(at1VkDevicePoll(g_device,true,&sequence),"wait for both QHD checkpoints");
+        const auto completed=std::chrono::steady_clock::now();
+        using Milliseconds=std::chrono::duration<double,std::milli>;
+        std::cout<<"feedback extent="<<width<<'x'<<height<<" readback_bytes="<<6*plane_bytes
+                 <<" encode_ms="<<Milliseconds(submit_start-encode_start).count()
+                 <<" submit_to_fence_ms="<<Milliseconds(completed-submit_start).count()<<'\n';
+    }
     at1VkCommandBufferRelease(command);at1VkEncoderRelease(encoder);
     scene_submitted();
-    std::array<unsigned,6*pixels> data{};
-    need(read_replay_buffer(out,sizeof data,data.data()),"read both ordered feedback checkpoints");
+    std::vector<unsigned> data(6*pixels);
+    need(read_replay_buffer(out,6*plane_bytes,data.data()),"read both ordered feedback checkpoints");
     at1VkBufferRelease(out);
     for(unsigned checkpoint=0;checkpoint<2;++checkpoint) {
         const auto last=(checkpoint+1)*count/2;
-        for(unsigned y=0;y<h;++y) for(unsigned x=0;x<w;++x) {
+        for(unsigned y=0;y<height;++y) for(unsigned x=0;x<width;++x) {
             unsigned color=0,z=0;
             for(unsigned i=1;i<=last;++i) {
                 const auto s=stamp(i);
-                if (x<s.x || y<s.y || (2*(x-s.x)+1)*leg_y+(2*(y-s.y)+1)*leg_x>=2*leg_x*leg_y ||
+                const auto dx=(2ll*x+1)*w-2ll*s.x*width;
+                const auto dy=(2ll*y+1)*h-2ll*s.y*height;
+                if (dx<0 || dy<0 || dx*leg_y*height+dy*leg_x*width>=2ll*leg_x*leg_y*width*height ||
                     s.z<z || (s.z==z && s.greater)) continue;
                 if((s.color>>24)>=64) {color=s.color;z=s.z;}
                 else if(s.afail==1) color=s.color;
                 else if(s.afail==2) z=s.z;
                 else color=(color&0xff000000u)|(s.color&0xffffffu);
             }
-            const auto at=checkpoint*3*pixels+y*w+x;
+            const auto at=checkpoint*3*pixels+y*width+x;
             const auto depth=std::bit_cast<unsigned>(float(std::min(z,0xffffffu))/16777216.f);
             if (data[at]!=color || data[at+pixels]!=z || data[at+2*pixels]!=depth) {
                 std::cerr<<"feedback checkpoint "<<last<<" pixel "<<x<<','<<y
@@ -1717,6 +1731,10 @@ int main(int argc,char **argv) try {
     }
     if(argc==2 && std::string_view(argv[1])=="scene-fork-liveness") {
         hw::scene_fork_liveness_fixture();
+        return 0;
+    }
+    if(argc==2 && std::string_view(argv[1])=="retained-feedback-qhd") {
+        hw::retained_feedback_prefix_pixels(false,2560,1440);
         return 0;
     }
     if(argc==2 && std::string_view(argv[1])=="retained-feedback-prefix") {
