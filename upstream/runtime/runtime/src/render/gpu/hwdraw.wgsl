@@ -854,24 +854,18 @@ fn indirect_visible(candidate: WorldIndirectCandidate) -> bool {
     let box_lo=candidate.low.xyz;
     let box_hi=candidate.high.xyz;
     if (!all(box_lo<=box_hi) || !all(abs(box_lo)<vec3f(1e20)) || !all(abs(box_hi)<vec3f(1e20))) {return true;}
-    var model=world_view.model;
-    var magnitude_model=indirect_abs_matrix(model);
-    var basis=world_view.billboard;
-    var magnitude_basis=indirect_abs_matrix(basis);
+    let model=world_view.model;
     let billboard=(u32(world_view.xy_kind.z)&1u)==0u;
-    let magnitude_view=indirect_abs_matrix(world_camera.view);
-    let magnitude_projection=indirect_abs_matrix(world_camera.projection);
-    var chart=model_compose(world_camera.projection,world_camera.view);
-    var magnitude_chart=model_compose(magnitude_projection,magnitude_view);
     let separate=billboard || world_view.floor_info.y!=0u;
+    var chart: mat4x4f;
     if (billboard) {
+        var basis=world_view.billboard;
         basis[3]=model_product(world_camera.view,basis[3]);
-        magnitude_basis[3]=model_product(magnitude_view,magnitude_basis[3]);
         chart=model_compose(world_camera.projection,basis);
-        magnitude_chart=model_compose(magnitude_projection,magnitude_basis);
-    } else if (!separate) {
+    } else if (separate) {
+        chart=model_compose(world_camera.projection,world_camera.view);
+    } else {
         chart=model_compose(world_camera.projection,model_compose(world_camera.view,model));
-        magnitude_chart=model_compose(magnitude_projection,model_compose(magnitude_view,magnitude_model));
     }
     let logical=world_view.rect.xy;
     let physical=vec2f(world_view.parameters.y,world_view.rect.z);
@@ -879,17 +873,42 @@ fn indirect_visible(candidate: WorldIndirectCandidate) -> bool {
     let scissor=vec4f(candidate.scissor);
     let start=scissor.xy*logical/physical;
     let end=(scissor.xy+scissor.zw)*logical/physical;
+    var first=vec4f(box_lo,1.0);
+    if(separate) {first=model_product(model,first);}
+    let first_clip=model_product(chart,first);
+    // One interior corner clears all four exclusion planes. The uncertainty
+    // envelope only expands its footprint; invalid charts are kept as well.
+    if(first_clip.w>0.0) {
+        let point=world_aperture((trunc((first_clip.xy/first_clip.w)*16.0)-world_view.xy_kind.xy)/16.0);
+        if(all(point>=start) && all(point<=end)) {return true;}
+    }
+    let magnitude_model=indirect_abs_matrix(model);
+    let magnitude_view=indirect_abs_matrix(world_camera.view);
+    let magnitude_projection=indirect_abs_matrix(world_camera.projection);
+    var magnitude_chart: mat4x4f;
+    if (billboard) {
+        var basis=indirect_abs_matrix(world_view.billboard);
+        basis[3]=model_product(magnitude_view,basis[3]);
+        magnitude_chart=model_compose(magnitude_projection,basis);
+    } else if (separate) {
+        magnitude_chart=model_compose(magnitude_projection,magnitude_view);
+    } else {
+        magnitude_chart=model_compose(magnitude_projection,model_compose(magnitude_view,magnitude_model));
+    }
     var outside=vec4<bool>(true);
     // The upper and lower faces of a flat mesh have the same corners.
     let corners=select(8u,4u,box_lo.z==box_hi.z);
     for (var corner=0u;corner<corners;corner++) {
         let local=vec4f(select(box_lo,box_hi,(vec3u(corner)&vec3u(1u,2u,4u))!=vec3u(0u)),1.0);
-        var clip=model_product(chart,local);
-        var magnitude=model_product(magnitude_chart,abs(local));
-        if (separate) {
-            clip=model_product(chart,model_product(model,local));
-            magnitude=model_product(magnitude_chart,model_product(magnitude_model,abs(local)));
+        var clip=first_clip;
+        if(corner!=0u) {
+            var transformed=local;
+            if(separate) {transformed=model_product(model,local);}
+            clip=model_product(chart,transformed);
         }
+        var transformed_magnitude=abs(local);
+        if(separate) {transformed_magnitude=model_product(magnitude_model,transformed_magnitude);}
+        let magnitude=model_product(magnitude_chart,transformed_magnitude);
         // The large error envelope includes matrix composition, translation,
         // truncation and the native raster chart. Do not divide at the pole.
         let error=magnitude*0.000244140625+vec4f(0.000001);
