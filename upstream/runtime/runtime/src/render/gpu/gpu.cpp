@@ -292,12 +292,12 @@ std::uint32_t g_frame_latency = 0;  // pictures the swap chain may keep in fligh
 std::uint32_t g_surface_width = 0, g_surface_height = 0;
 struct SurfacePrograms {
     At1VkTextureFormat format{};
-    At1VkRenderPipeline blit{},native_size{},window{},overlay{};
+    At1VkRenderPipeline blit{},native_size{},area{},window{},overlay{};
 };
 // One device owns every advertised output-format program and each compositor's
 // canonical descriptor layout. Active handles below borrow from this table.
 std::vector<SurfacePrograms> g_surface_programs;
-At1VkRenderPipeline g_blit = nullptr, g_native_size_blit = nullptr;
+At1VkRenderPipeline g_blit = nullptr, g_native_size_blit = nullptr, g_area_blit = nullptr;
 At1VkSampler g_blit_sampler = nullptr;
 At1VkBuffer g_blit_params = nullptr;
 bool g_pc_scene = false;
@@ -1469,8 +1469,13 @@ WindowReceipts encode_picture(At1VkEncoder enc,At1VkTexture present_texture,cons
     const auto rect=picture_viewport(words);
     at1VkRenderPassSetViewport(rp, static_cast<float>(rect.x), static_cast<float>(rect.y),
                                     static_cast<float>(rect.width), static_cast<float>(rect.height), 0.0f, 1.0f);
-    const bool native_size=(words[7]&0x80000000u) && words[0]==words[5] && words[1]==words[6];
-    at1VkRenderPassSetPipeline(rp,native_size ? g_native_size_blit : g_blit);
+    auto pipeline=g_blit;
+    if(words[7]&0x80000000u) {
+        if(words[0]==words[5] && words[1]==words[6]) pipeline=g_native_size_blit;
+        else if(g_area_blit && ((4*words[0]==5*words[5] && 4*words[1]==5*words[6]) ||
+                               (2*words[0]==3*words[5] && 2*words[1]==3*words[6]))) pipeline=g_area_blit;
+    }
+    at1VkRenderPassSetPipeline(rp,pipeline);
     at1VkRenderPassSetDescriptorSet(rp, 0, retained_group ? retained_group :
         g_scene_texture.group, 0, nullptr);
     at1VkRenderPassDraw(rp, 3, 1, 0, 0);
@@ -2224,6 +2229,8 @@ namespace {
 struct SurfaceFragment {
     const char *entry;
     At1VkRenderPipeline SurfacePrograms::*slot;
+    const char *vertex="vs";
+    bool unorm_only{};
 };
 bool create_surface_programs(const char *shader,At1VkDescriptorSetLayout bindings,
         std::span<SurfacePrograms> programs,std::initializer_list<SurfaceFragment> fragments,bool blending) {
@@ -2243,12 +2250,15 @@ bool create_surface_programs(const char *shader,At1VkDescriptorSetLayout binding
     auto fragment=AT1_VK_FRAGMENT_STATE_INIT;
     fragment.module=module;fragment.targetCount=1;fragment.targets=&color;
     auto descriptor=AT1_VK_RENDER_PIPELINE_DESCRIPTOR_INIT;
-    descriptor.layout=layout;descriptor.vertex.module=module;descriptor.vertex.entryPoint=view("vs");
+    descriptor.layout=layout;descriptor.vertex.module=module;
     descriptor.fragment=&fragment;
     bool ready=true;
     for(auto &program:programs) {
         color.format=program.format;
-        for(const auto &[entry,slot]:fragments) {
+        for(const auto &[entry,slot,vertex,unorm_only]:fragments) {
+            if(unorm_only && program.format!=At1VkTextureFormat_BGRA8Unorm &&
+               program.format!=At1VkTextureFormat_RGBA8Unorm)continue;
+            descriptor.vertex.entryPoint=view(vertex);
             fragment.entryPoint=view(entry);
             program.*slot=at1VkDeviceCreateRenderPipeline(g_device,&descriptor);
             if(!(program.*slot)) {ready=false;break;}
@@ -3310,7 +3320,7 @@ bool attach_surface(const SurfaceTarget &target) {
 static bool select_surface_programs() {
     const auto program=std::ranges::find(g_surface_programs,g_surface_format,&SurfacePrograms::format);
     if(program==g_surface_programs.end())return false;
-    g_blit=program->blit;g_native_size_blit=program->native_size;g_window_pipeline=program->window;g_overlay.pipeline=program->overlay;
+    g_blit=program->blit;g_native_size_blit=program->native_size;g_area_blit=program->area;g_window_pipeline=program->window;g_overlay.pipeline=program->overlay;
     return g_blit && g_native_size_blit && g_window_pipeline && g_overlay.pipeline;
 }
 
@@ -3719,7 +3729,7 @@ static bool prepare_surface_programs(std::span<const At1VkTextureFormat> formats
     g_blit_sampler=at1VkDeviceCreateSampler(g_device,&sampler);
     At1VkDescriptorSetLayoutEntry blit[]{
         {0,At1VkShaderStage_Fragment,At1VkDescriptor_Sampler},
-        {1,At1VkShaderStage_Fragment,At1VkDescriptor_UniformBuffer},
+        {1,At1VkShaderStage_Vertex|At1VkShaderStage_Fragment,At1VkDescriptor_UniformBuffer},
         {2,At1VkShaderStage_Fragment,At1VkDescriptor_SampledImage},
     };
     auto layout=AT1_VK_DESCRIPTOR_SET_LAYOUT_DESCRIPTOR_INIT;layout.entryCount=std::size(blit);layout.entries=blit;
@@ -3733,7 +3743,8 @@ static bool prepare_surface_programs(std::span<const At1VkTextureFormat> formats
     const auto started=std::chrono::steady_clock::now();
     auto blit_programs=std::async(std::launch::async,[] {
         return create_surface_programs(kBlitShader,g_blit_layout,g_surface_programs,
-            {{"fs",&SurfacePrograms::blit},{"fs_native_size",&SurfacePrograms::native_size}},false);
+            {{"fs",&SurfacePrograms::blit},{"fs_native_size",&SurfacePrograms::native_size},
+             {"fs_area",&SurfacePrograms::area,"vs_area",true}},false);
     });
     auto window_programs=std::async(std::launch::async,[] {return prepare_window_ui_programs(g_surface_programs);});
     const bool overlay_ready=create_surface_programs(kOverlayShader,g_overlay.layout,g_surface_programs,{{"fs",&SurfacePrograms::overlay}},true);
@@ -3743,7 +3754,8 @@ static bool prepare_surface_programs(std::span<const At1VkTextureFormat> formats
     post::g_blit_valid=false;
     g_overlay.rect=make_optional_overlay_buffer(16,At1VkBufferUsage_Uniform|At1VkBufferUsage_CopyDst);
     if(!g_blit_params || !g_overlay.rect)return false;
-    std::fprintf(stderr,"[gpu] surface programs=%zu prepared in %.2f ms\n",g_surface_programs.size()*4,
+    std::fprintf(stderr,"[gpu] surface programs=%zu prepared in %.2f ms\n",g_surface_programs.size()*4 + std::count_if(g_surface_programs.begin(),g_surface_programs.end(),
+            [](const SurfacePrograms &p){return bool(p.area);}),
         std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-started).count());
     return true;
 }
@@ -4034,8 +4046,8 @@ static void shutdown_native(bool process_exit) noexcept {
         if (handle) destroy(std::exchange(handle,nullptr));
     };
     for(auto &program:g_surface_programs)
-        for(auto *handle:{&program.blit,&program.native_size,&program.window,&program.overlay})release(*handle,at1VkRenderPipelineRelease);
-    g_surface_programs.clear();g_blit=g_native_size_blit=g_window_pipeline=g_overlay.pipeline=nullptr;
+        for(auto *handle:{&program.blit,&program.native_size,&program.area,&program.window,&program.overlay})release(*handle,at1VkRenderPipelineRelease);
+    g_surface_programs.clear();g_blit=g_native_size_blit=g_area_blit=g_window_pipeline=g_overlay.pipeline=nullptr;
     release(g_overlay.group,at1VkDescriptorSetRelease);
     release(g_overlay.layout,at1VkDescriptorSetLayoutRelease);
     release(g_overlay.pixels,at1VkBufferRelease);
