@@ -89,6 +89,9 @@ void native_leases() {
     require(f.decoder.acquire(texture)->texture==handle,
             "a live native result is reused after replacement cache pressure");
     require(allocations==before,"a retained native result is not allocated again");
+    const auto alias=f.native(77,8,8,0x80446688u);
+    require(alias.images[0]->id!=texture.images[0]->id && f.decoder.acquire(alias)==retained &&
+            allocations==before,"identical pixels from a different transfer must share the resident GPU image");
     expect(f.gpu,handle,0x80446688u);
     require(f.decoder.cache_usage().bytes>=retained->bytes,
             "live native leases remain part of the decoded memory usage");
