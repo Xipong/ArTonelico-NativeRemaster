@@ -16,6 +16,7 @@
 #include <cstdint>
 #include <cstring>
 #include <memory>
+#include <mutex>
 #include <numbers>
 #include <optional>
 #include <ranges>
@@ -172,11 +173,33 @@ struct LocalJoint {
 static_assert(sizeof(LocalJoint)==48);
 
 enum class Interpolation : unsigned { linear, step=1, hermite=4, bezier=8, hold=16 };
+// The EE and visual readers share decoded controls. The first reader of
+// each cubic interval converts its controls to coefficients in place.
+class CubicKeys {
+    mutable std::vector<Vector> coefficients_;
+    std::unique_ptr<std::once_flag[]> ready_;
+    unsigned stride_;
+    Interpolation interpolation_;
+public:
+    CubicKeys(std::vector<Vector> keys,unsigned stride,Interpolation interpolation)
+        :coefficients_(std::move(keys)),ready_(std::make_unique<std::once_flag[]>(coefficients_.size()/stride)),
+         stride_(stride),interpolation_(interpolation) {}
+    const Vector *interval(unsigned index) const {
+        auto *values=coefficients_.data()+index*stride_;
+        std::call_once(ready_[index],[&] {
+            constexpr Matrix hermite{{{2,-3,0,1},{-2,3,0,0},{1,-2,1,0},{1,-1,0,0}}};
+            constexpr Matrix bezier{{{-1,3,-3,1},{3,-6,3,0},{-3,3,0,0},{1,0,0,0}}};
+            const auto &basis=interpolation_==Interpolation::hermite ? hermite : bezier;
+            for(unsigned i=0;i<stride_;++i)values[i]=project(basis,values[i]);
+        });
+        return values;
+    }
+};
+
 struct Track {
     Interpolation interpolation{};
     std::array<bool,3> group{};
     std::vector<Word> times;
-    std::vector<Vector> keys;
     bool ordered{};
     unsigned joint{};
 
@@ -195,28 +218,35 @@ struct Track {
         return interpolation==Interpolation::hermite || interpolation==Interpolation::bezier;
     }
     unsigned groups() const { return unsigned(group[0])+unsigned(group[1])+unsigned(group[2]); }
+    void set_keys(std::vector<Vector> values) {
+        if(cubic() && !values.empty()) {
+            cubic_keys=std::make_shared<const CubicKeys>(std::move(values),3u*groups(),interpolation);
+            keys.clear();
+        } else {
+            keys=std::move(values);
+            cubic_keys.reset();
+        }
+    }
+    bool has_keys() const noexcept {return bool(cubic_keys) || !keys.empty();}
     template<class Time> void sample(LocalJoint &local,Time frame) const {
-        if (keys.empty()) return;
+        if (!has_keys()) return;
         const auto index=interval(frame);
         const auto active=groups();
-        const auto first=index*active*(cubic() ? 3u : 1u);
         const bool step=interpolation==Interpolation::step || times.size()==1;
         float t=0.f;
         if (!step) {
             Word fcr=0;
             t=value(fp::ee::div(fcr,bits(float(frame-times[index])),bits(float(times[index+1]-times[index]))));
         }
-        constexpr Matrix hermite{{{2,-3,0,1},{-2,3,0,0},{1,-2,1,0},{1,-1,0,0}}};
-        constexpr Matrix bezier{{{-1,3,-3,1},{3,-6,3,0},{-3,3,0,0},{1,0,0,0}}};
+        const auto *polynomials=cubic_keys ? cubic_keys->interval(index) : nullptr;
         constexpr std::array channels{&LocalJoint::translation,&LocalJoint::euler,&LocalJoint::scale};
-        unsigned component=first;
+        unsigned component=index*active;
         for (unsigned g=0;g<group.size();++g) {
             if (!group[g]) continue;
             Vector sampled{};
-            if (cubic()) {
-                const auto &curve=interpolation==Interpolation::hermite ? hermite : bezier;
+            if (polynomials) {
                 for (unsigned axis=0;axis<3;++axis) {
-                    const auto p=project(curve,keys[component++]);
+                    const auto &p=*polynomials++;
                     sampled[axis]=((p[0]*t+p[1])*t+p[2])*t+p[3];
                 }
             } else {
@@ -231,6 +261,9 @@ struct Track {
             local.*channels[g]=sampled;
         }
     }
+private:
+    std::vector<Vector> keys;
+    std::shared_ptr<const CubicKeys> cubic_keys;
 };
 
 // One immutable decoded clip serves both the 60 Hz simulation and arbitrary
@@ -620,7 +653,7 @@ public:
         if(clock_.clip) {
             auto authored=source_;
             for(const auto &track:clock_.clip->tracks)
-                if(!track.keys.empty())for(unsigned group=0;group<track.group.size();++group)
+                if(track.has_keys())for(unsigned group=0;group<track.group.size();++group)
                     if(track.group[group])owner_channels_[track.joint][group]=false;
             clock_.clip->sample(clock_.frame,authored);
             for(unsigned i=0;i<source_.size();++i) {
@@ -1051,8 +1084,9 @@ struct Animation {
                 track.group={bool(flags&0x200u),bool(flags&0xfc00u),bool(flags&0x10000u)};
                 const auto vectors=std::uint64_t(count)*track.groups()*(track.cubic() ? 3u : 1u);
                 if (vectors) extent(params,16ull*vectors);
-                track.keys.reserve(vectors);
-                for (unsigned key=0;key<vectors;++key) track.keys.push_back(read<Vector>(params+16*key));
+                std::vector<Vector> keys;keys.reserve(vectors);
+                for (unsigned key=0;key<vectors;++key) keys.push_back(read<Vector>(params+16*key));
+                track.set_keys(std::move(keys));
             }
             tracks.push_back(std::move(track));
         }
