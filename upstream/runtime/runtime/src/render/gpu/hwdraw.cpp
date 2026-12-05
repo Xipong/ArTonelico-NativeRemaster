@@ -10768,6 +10768,24 @@ const SceneWorldDraw &OwnedScene::sample_world(WorldPose &sample,const World &wo
     return pose;
 }
 
+// A new source tick can allocate a fresh node for an unchanged field mesh.
+// Compare the immutable raster operands; the sampled camera, placement, tint
+// and visibility still have to match the actual previous recording below.
+bool same_field_resources(const WorldInstance &a,const WorldInstance &b) {
+    const auto &x=a.source,&y=b.source;
+    const auto &u=x.object,&v=y.object;
+    return !u.program && !v.program && !a.sampled_surface && !b.sampled_surface &&
+        u.space!=scene_source::WorldSpace::particle && u.space==v.space &&
+        !u.floor_plane_count && !v.floor_plane_count &&
+        u.panorama_edge==scene_source::PanoramaEdge::none && v.panorama_edge==u.panorama_edge &&
+        a.mesh==b.mesh && a.material==b.material && a.texture==b.texture && a.scissor==b.scissor &&
+        u.geometry==v.geometry && u.source.local==v.source.local && u.source.kind==v.source.kind &&
+        u.source.version==v.source.version && x.native_image==y.native_image && x.replacement==y.replacement &&
+        x.room_visibility==y.room_visibility && x.room_member==y.room_member &&
+        x.width==y.width && x.height==y.height && x.xy_offset==y.xy_offset &&
+        x.setup==y.setup && x.mipmaps==y.mipmaps && a.state==b.state;
+}
+
 bool OwnedScene::WorldSample::matches(const scene_source::WorldDraw &o,const scene_source::Camera &view) const noexcept {
     if(!equal_raster_bytes(*camera,CameraInputs(view)))return false;
     if(local)return equal_raster_bytes(*local,LocalInputs(o));
@@ -10829,7 +10847,7 @@ std::optional<::at1::vulkan_scene::VisualReuse> OwnedScene::reuse_recording(
             const auto &painted=old->recorded_worlds[world_index++];
             if(!world->visible(time)) { if(painted.node)return {}; continue; }
             const auto &node=world->resource_at(time);
-            if(&node!=painted.node)return {};
+            if(!painted.node || (&node!=painted.node && !same_field_resources(node,*painted.node)))return {};
             const auto &object=sample_world(pose,*world,node,time).object;
             if(object.program && object.program->uv)return {};
             if(!painted.matches(object,*pose.view))return {};

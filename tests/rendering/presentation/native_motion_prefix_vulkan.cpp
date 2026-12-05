@@ -504,12 +504,22 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
         const auto red=expected_pose(source.tint,0);
         need(std::equal(original.second.begin(),original.second.end(),red.begin()),"first painted scene matches triangle oracle");
 
-        output.publish(make_scene(),installed);
+        const auto republished=make_scene();
+        auto field=std::make_shared<WorldInstance>(*node);
+        republished->actions.front()=OwnedScene::World{field};
+        output.publish(republished,installed);
         const auto reused=output.reuse({7,0},150); // new scene publication and advancing time
         need(reused && reused->slot==first && reused->sample.camera.has_value(),"equal complete scene uses prior color with fresh camera");
         const auto repeated=paint(*reused->slot,150,true); // no raster commands, same queue
         need(repeated.second==original.second,"cached image must be pixel-identical");
         need(!output.reuse({8,repeated.first},150),"a stale queue epoch must never reuse scene pixels");
+        auto clipped=std::make_shared<WorldInstance>(*field);
+        --clipped->scissor[2];
+        auto different_scissor=make_scene();
+        different_scissor->actions.front()=OwnedScene::World{clipped};
+        output.publish(different_scissor,installed);
+        need(!output.reuse({7,repeated.first},150),"changed World scissor needs fresh fragments");
+        output.publish(republished,installed);
 
         // A live coefficient replacement at the same game time invalidates
         // previous pixels despite identical scene and material identity.
