@@ -285,9 +285,63 @@ void cached_texture_pixels() {
     }
     std::cout<<"PASS 100 ordered textured draws preserve their texture pixels\n";
 }
+// A discrete display samples the sealed physical color without requesting
+// a materialized visual scene. The discarded masked ink must never leak out.
+void masked_clear_after_canvas(bool paint_ink) {
+    seal_reset();
+    hw::scene_extent(width,height,width,height);
+    auto source=state(0,PSMCT24);
+    source.ctx[0].test=0x30000;
+    source.ctx[0].zbuf=0x01000180;
+    initialize_fixture_target(source);
+    hw::SceneSurfaceValue seed;
+    seed.color_resource=fixture_color;seed.depth_resource=fixture_depth;
+    seed.width=seed.logical_w=width;seed.height=seed.logical_h=height;seed.scale=1;
+    seed.color.assign(width*height,0x57010203u);
+    seed.integer.assign(width*height,0x4800u);
+    seed.depth.assign(width*height,std::bit_cast<std::uint32_t>(0.3f));
+    hw::scene_restore_surface_values({std::move(seed)});
+    submit();
+    initialize_fixture_target(source);
+    if (paint_ink) {
+        at1::native_ui::Canvas ink;
+        ink.x=8;ink.y=8;ink.width=32;ink.height=24;
+        ink.rgba.assign(ink.width*ink.height,0x80784a1bu);
+        auto chart=canvas_target(source.ctx[0]);chart.preserve_alpha=true;
+        const char *why{};
+        need(draw_native_ui(chart,ink,&why),"masked canvas");
+        submit();
+    }
+    // seal_submit queues directly on Vulkan. Submit the restore and canvas first.
+    post::drain();
+    const auto vertices=make_sprite({0,0,width,height},0x203050);
+    ++g_setup_generation;
+    draw(source,vertices.data(),vertices.size(),{});
+    emit_all();
+    need(hw::scene_picture({fixture_color,width,height,1},!paint_ink,true).width==width,"select masked clear");
+    const auto image=hw::scene_seal_texture();
+    need(bool(image),"seal masked clear");
+    const auto prior_passes=render_passes;
+    seal_submit();
+    if (!paint_ink) {
+        need(render_passes==prior_passes,"an unobserved visual clear needs no source raster pass");
+        need(bool(hw::scene_read_color(fixture_color)),"observe the previously deferred clear");
+        seal_submit();
+    }
+    const auto color=seal_read(image);
+    need(std::ranges::all_of(color,[](unsigned p){return p==0x57203050u;}),"masked scanout RGBA");
+    for (const bool floating:{false,true}) {
+        const auto depth=seal_depth_read(fixture_color,floating);
+        need(std::ranges::all_of(depth,[](unsigned p){return p==0;}),"masked scanout depth");
+    }
+    seal_reset();
+}
 int seal_run() {
     need(init(Mode::primary)&&g_scale==1,"headless initialization");
     need(g_pc_scene,"production headless scene initialization");
+    masked_clear_after_canvas(false);
+    masked_clear_after_canvas(true);
+    std::cout<<"PASS masked source clear: immediate and deferred RGBA, R32, and D32\n";
     hw::scene_extent(pw,ph,width,height);
     seal_solid(0,0,width,height,0,red,true);
     auto first=seal_selected(1);
@@ -461,6 +515,9 @@ int seal_run() {
 }
 }
 int main() {
+    struct RendererLifetime {
+        ~RendererLifetime() { ps2::renderer::gpu::shutdown(); }
+    } renderer;
     try {
         return ps2::renderer::gpu::seal_run();
     }

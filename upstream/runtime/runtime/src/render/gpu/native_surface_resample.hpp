@@ -12,6 +12,7 @@
 #include <cstring>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <span>
 #include <stdexcept>
 #include <vector>
@@ -114,9 +115,15 @@ struct Image { size:vec4u, chart:vec4u, samples:array<u32>, }
 }
 )WGSL";
     static void record_rgb(At1VkEncoder encoder,At1VkTexture destination,
-                           At1VkRenderPipeline pipeline,At1VkDescriptorSet group) {
+                           At1VkRenderPipeline pipeline,At1VkDescriptorSet group,
+                           std::optional<std::array<std::uint8_t,4>> clear) {
         auto color=AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT;
-        color.view=destination;color.loadOp=At1VkLoadOp_Load;color.storeOp=At1VkStoreOp_Store;
+        color.view=destination;color.storeOp=At1VkStoreOp_Store;
+        color.loadOp=clear ? At1VkLoadOp_Clear : At1VkLoadOp_Load;
+        if (clear) {
+            const auto &c=*clear;
+            color.clearValue={c[0]/255.,c[1]/255.,c[2]/255.,c[3]/255.};
+        }
         auto descriptor=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;
         descriptor.label={"native RGB surface update",25};
         descriptor.colorAttachmentCount=1;descriptor.colorAttachments=&color;
@@ -357,19 +364,19 @@ public:
     // storage is immutable and independent of the destination attachment.
     void rgb24(At1VkDevice device,At1VkEncoder encoder,At1VkTexture destination,
                Chart target,std::uint32_t width,std::uint32_t height,const ::at1::hd::BlockPayload &pixels,
-               bool surround=false) {
+               bool surround=false,std::optional<std::array<std::uint8_t,4>> clear={}) {
         record_image(device,encoder,destination,target,width,height,{pixels.data(),pixels.size()},
-                     surround,pixels.storage_identity().lock());
+                     surround,pixels.storage_identity().lock(),clear);
     }
     void rgb24(At1VkDevice device,At1VkEncoder encoder,At1VkTexture destination,
                Chart target,std::uint32_t width,std::uint32_t height,std::span<const std::uint32_t> pixels,
-               bool surround=false) {
-        record_image(device,encoder,destination,target,width,height,pixels,surround,{});
+               bool surround=false,std::optional<std::array<std::uint8_t,4>> clear={}) {
+        record_image(device,encoder,destination,target,width,height,pixels,surround,{},clear);
     }
 private:
     void record_image(At1VkDevice device,At1VkEncoder encoder,At1VkTexture destination,
                       Chart target,std::uint32_t width,std::uint32_t height,std::span<const std::uint32_t> pixels,
-                      bool surround,std::shared_ptr<const void> owner) {
+                      bool surround,std::shared_ptr<const void> owner,std::optional<std::array<std::uint8_t,4>> clear) {
         if(!device || !encoder || !destination || !width || !height || !target.width || !target.height ||
            !(target.x_scale>0.f && target.x_scale<=1.f) || pixels.size()!=std::uint64_t(width)*height)
             throw std::invalid_argument("Invalid native RGB surface upload");
@@ -382,7 +389,7 @@ private:
             surround?::at1::backdrop::surround_fade:0u,packed_color,0};
         if(owner && rgb_source_==owner && rgb_header_==header) {
             at1VkDescriptorSetAddRef(rgb_group_);
-            record_rgb(encoder,destination,rgb_pipeline_,rgb_group_);
+            record_rgb(encoder,destination,rgb_pipeline_,rgb_group_,clear);
             return;
         }
         const auto bytes=(header_words+pixels.size())*sizeof(std::uint32_t);
@@ -415,13 +422,14 @@ private:
             rgb_source_=std::move(owner);
             rgb_header_=header;
         }
-        record_rgb(encoder,destination,rgb_pipeline_,group);
+        record_rgb(encoder,destination,rgb_pipeline_,group,clear);
     }
 public:
     // Sample the held raster at the destination's pixel centers. The RGB
     // attachment mask preserves the target's alpha, with no depth attachment.
     void copy_rgb(At1VkDevice device,At1VkEncoder encoder,At1VkTexture source,
-                  float source_scale,At1VkTexture destination,Chart target) {
+                  float source_scale,At1VkTexture destination,Chart target,
+                  std::optional<std::array<std::uint8_t,4>> clear={}) {
         require_ready(device);
         const std::array<std::uint32_t,8> chart{
             std::bit_cast<std::uint32_t>(float(target.width)),std::bit_cast<std::uint32_t>(float(target.height)),
@@ -434,7 +442,7 @@ public:
         descriptor.layout=capture_layout_;descriptor.entryCount=entries.size();descriptor.entries=entries.data();
         const auto group=at1VkDeviceCreateDescriptorSet(device,&descriptor);
         if(!group)throw std::runtime_error("Cannot bind captured menu color");
-        record_rgb(encoder,destination,capture_pipeline_,group);
+        record_rgb(encoder,destination,capture_pipeline_,group,clear);
     }
     // Recorded work retains immutable upload buffers. In particular, restoring
     // another surface before submission cannot replace the first one's data.

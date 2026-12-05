@@ -503,9 +503,8 @@ std::string unique_name(const fs::path &dir, const std::string &name) {
 std::string card_note(const fs::path &state_file) {
     if (g_options.memcard_path.empty()) return {};
     const fs::path copy = with_suffix(state_file, ".ps2");
-    std::vector<std::uint8_t> saved, current;
-    if (!read_whole(copy, saved) || !memory_card_image(current, true)) return {};
-    if (saved == current) return {};
+    std::vector<std::uint8_t> saved;
+    if (!read_whole(copy, saved) || !iop::sio2::card_differs(saved)) return {};
     std::fprintf(stderr, "[state] note: the memory card is not the one that was in use when %s was saved.\n", os::utf8(state_file.filename()).c_str());
     std::fprintf(stderr, "[state]       The card was not changed, so saves made since then stay on it. To go back to the card of that\n");
     std::fprintf(stderr, "[state]       moment, close the game and copy %s over %s.\n", os::utf8(copy).c_str(), g_options.memcard_path.c_str());

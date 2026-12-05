@@ -252,6 +252,11 @@ int main(int argc, char **argv) {
 
     std::vector<std::uint8_t> before, after;
     assert(device::card_image(before, true));
+    assert(!device::card_differs(before));
+    assert(device::card_differs(std::span(before).first(before.size()-1)));
+    before.back() ^= 1;
+    assert(device::card_differs(before));
+    before.back() ^= 1;
     // The game's write completion means the actual card file is durable.
     assert(disk_image(argv[1])==before);
     const auto temp=std::filesystem::path(std::string(argv[1])+".tmp");

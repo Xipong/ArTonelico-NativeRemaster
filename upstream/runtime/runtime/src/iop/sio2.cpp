@@ -942,8 +942,8 @@ CardPersistence persist_card(CardWriteReceipt &receipt,bool wait,bool hurry=fals
                     auto image=c.data;
                     const auto revision=c.revision;
                     c.writer_revision=revision;
-                    c.writer=std::async(std::launch::async,[&c,image=std::move(image),revision,hurry]() mutable {
-                        return publish_card(c,std::move(image),revision,hurry);
+                    c.writer=std::async(std::launch::async,[image=std::move(image),revision,hurry]() mutable {
+                        return publish_card(g_card,std::move(image),revision,hurry);
                     }).share();
                     receipt=c.writer;
                     c.quiet=0;
@@ -1038,6 +1038,11 @@ int save_card_after_crash(const char **where) {
     if (!os::replace_file(c.crash_file, c.data.data(), c.data.size())) return 3;
     if (where) *where = c.crash_file.c_str();
     return 1;
+}
+
+bool card_differs(std::span<const std::uint8_t> saved) {
+    const std::lock_guard hold(g_card.lock);
+    return g_card.present && !std::ranges::equal(g_card.data, saved);
 }
 
 // A copy of the card as the game sees it now: the file is written 50 frames after a change, so it can be behind. With wait false the
