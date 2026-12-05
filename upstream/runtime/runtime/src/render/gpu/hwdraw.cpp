@@ -12550,7 +12550,7 @@ void scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
             }
         }
         if (op.g && (op.kind==LOp::World ||
-            op.kind==LOp::Authored || op.kind==LOp::SceneCanvas || op.kind==LOp::SurfaceResize ||
+            op.kind==LOp::Authored || op.kind==LOp::SurfaceResize ||
             op.kind==LOp::SurfaceRestore)) {
             op.g->backdrop_pixels={};
             if(op.g->depth_owner)op.g->depth_owner->backdrop_depth_clear=false;
@@ -13007,6 +13007,11 @@ void scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
             if (capture) {
                 surface.pending_visual=surface.motion->native;surface.visual_dirty=true;
                 if (reuse)break;
+            } else {
+                // Only direct ink writes this physical color bank. Capturing
+                // or appending retained ink leaves the backdrop and shared Z
+                // intact until an actual reader materializes the composition.
+                surface.backdrop_pixels={};
             }
 
             At1VkComputeDispatch dispatch{};
