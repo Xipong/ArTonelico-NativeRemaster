@@ -146,12 +146,24 @@ extern "C" At1VkRenderPipeline __wrap_at1VkCreateRasterMaterial(At1VkRenderPipel
     else pc_material_pipelines.erase(material);
     return material;
 }
+#ifdef AT1_BENCH_VISIBILITY
+namespace {
+At1VkEncoder visibility_encoder{};
+unsigned visibility_batches{};
+}
+#endif
 extern "C" void __real_at1VkEncoderDispatch(At1VkEncoder,const At1VkComputeDispatch *,std::size_t,const At1VkComputeUse *,std::size_t);
 extern "C" void __wrap_at1VkEncoderDispatch(At1VkEncoder encoder,const At1VkComputeDispatch *dispatches,std::size_t count,
                                               const At1VkComputeUse *uses,std::size_t use_count) {
     if(measure_world)world_compute_dispatches+=count;
     if(measure_world && count && dispatches[0].pipeline==ps2::renderer::gpu::hw::g_gpu.world_indirect_compute)
         visibility_dependencies+=use_count;
+#ifdef AT1_BENCH_VISIBILITY
+    if(visibility_encoder && count && dispatches[0].pipeline==ps2::renderer::gpu::hw::g_gpu.world_indirect_compute) {
+        for(unsigned i=0;i<visibility_batches;++i)
+            __real_at1VkEncoderDispatch(visibility_encoder,dispatches,count,uses,use_count);
+    }
+#endif
     __real_at1VkEncoderDispatch(encoder,dispatches,count,uses,use_count);
 }
 namespace ps2::renderer::gpu::hw {

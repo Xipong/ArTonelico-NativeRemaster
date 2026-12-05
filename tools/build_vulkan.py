@@ -168,18 +168,36 @@ def _build(*, project, target, target_dir, sdk, linker, cargo, jobs, dlltool):
         sdk.mkdir(parents=True, exist_ok=True)
         workspace.sync_tree(staged / 'upstream/runtime/engine/vulkan/include', sdk / 'include')
         (sdk / 'lib').mkdir(exist_ok=True)
+        fixture_libraries = {}
         for name in (library.name, 'at1_vulkan.dll', 'libat1_vulkan.dll.a',
                      'libat1_vulkan.so', 'libat1_vulkan.dylib'):
             source = directory / name
             if source.is_file():
-                shutil.copy2(source, sdk / 'lib' / name)
+                destination = sdk / 'lib' / name
+                shutil.copy2(source, destination)
+                with destination.open('rb') as stream:
+                    fixture_libraries[name] = hashlib.file_digest(stream, 'sha256').hexdigest()
         record = {'implementation': 'at1-vulkan', 'target': target,
                   'cargo_lock_sha256': hashlib.sha256(lock.read_bytes()).hexdigest(),
-                  'library_sha256': library_sha,
+                  'library_sha256': library_sha, 'fixture_libraries': fixture_libraries,
                   'sources': inputs}
         (sdk / 'build-receipt.json').write_text(json.dumps(record, indent=2) + '\n')
         library = sdk / 'lib' / library.name
     return library
+
+
+def fixture_library_digest(sdk, name, receipt):
+    """Check the SDK archive and the loaded shared library when its digest is available."""
+    directory = Path(sdk) / 'lib'
+    archive_name = 'at1_vulkan.lib' if 'msvc' in (receipt.get('target') or '') else 'libat1_vulkan.a'
+    with (directory / archive_name).open('rb') as stream:
+        if hashlib.file_digest(stream, 'sha256').hexdigest() != receipt['library_sha256']:
+            raise ValueError(f'Vulkan archive does not match the build receipt in {sdk}')
+    with (directory / name).open('rb') as stream:
+        digest = hashlib.file_digest(stream, 'sha256').hexdigest()
+    if 'fixture_libraries' in receipt and receipt['fixture_libraries'].get(name) != digest:
+        raise ValueError(f'{name} does not match the build receipt in {sdk}')
+    return digest
 
 
 def main():

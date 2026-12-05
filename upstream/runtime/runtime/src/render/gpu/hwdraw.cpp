@@ -9151,7 +9151,7 @@ bool world_uses_pc_material(const pc_material::Material &material,const SceneDep
         (mask<=0xffffffu && depth.supports_native_compare(mask)));
 }
 
-void apply_qmap_support(WorldPaint &paint,const WorldMaterial &owner,const pc_material::Material &material,
+bool apply_qmap_support(WorldPaint &paint,const WorldMaterial &owner,const pc_material::Material &material,
         const SceneWorldDraw &draw,const WorldUniform &state,
         const scene_source::Camera &camera) noexcept {
     constexpr scene_source::Matrix identity{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};
@@ -9165,9 +9165,10 @@ void apply_qmap_support(WorldPaint &paint,const WorldMaterial &owner,const pc_ma
        material.intent!=pc_material::Intent::source_over || material.pass_count!=2 ||
        sample.geometry!=owner.qmap_geometry || sample.uv_transform!=std::array{1.f,1.f,0.f,0.f} ||
        sample.space!=scene_source::WorldSpace::billboard || sample.model!=identity ||
-       sample.source.billboard!=billboard || sample.program || sample.floor_plane_count || state.parameters[2]!=0.f)return;
+       sample.source.billboard!=billboard || sample.program || sample.floor_plane_count || state.parameters[2]!=0.f)return true;
     paint.scissor=qmap_alpha_support::project(*owner.qmap_support,state.billboard[3],camera,state.rect,
                                              state.parameters[1],state.xy_kind,paint.scissor);
+    return paint.scissor[2] && paint.scissor[3];
 }
 
 void mark_world_depth(SceneDepth &depth,const WorldInstance &node,const WorldDrawParameters &state,
@@ -9190,6 +9191,10 @@ bool record_prepared_world(At1VkEncoder encoder,SceneRenderPass &world_pass,
         At1VkTexture color,At1VkTexture depth_view,
         const scene_source::Camera &sample_camera) {
     auto paint=prepared.paint;
+    if(!apply_qmap_support(paint,*node.material,prepared.material,node.source,node.state,sample_camera)) {
+        world_pass.audit_object(node,*target.depth_owner,prepared.material,nullptr,0,0,"empty_bounds");
+        return true;
+    }
     const auto &uniform=node.uniform.slice;
     paint.material_offsets[0]=static_cast<std::uint32_t>(uniform.offset);
     if(paint.indirect) paint.pose_page=uniform.buffer;
@@ -9217,7 +9222,6 @@ bool record_prepared_world(At1VkEncoder encoder,SceneRenderPass &world_pass,
     paint.camera=camera->group.get();
     paint.camera_offset=static_cast<std::uint32_t>(camera->slice.offset);
     if(paint.indirect)paint.camera_page=camera->slice.buffer;
-    apply_qmap_support(paint,*node.material,prepared.material,node.source,node.state,sample_camera);
     world_pass.audit_object(node,*target.depth_owner,prepared.material,&paint,prepared.vertices,prepared.instances,"prepared");
     const WorldAttachments attachments{color,nullptr,depth_view,nullptr,nullptr};
     const auto first=paint.first;
@@ -9505,7 +9509,10 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
             if(!node.prepared_native)node.prepared_native=std::make_shared<WorldPreparedNative>();
             node.prepared_native->prepare(paint,pc,key,draw_count,instances);
         }
-        apply_qmap_support(paint,*node.material,pc,sample,state,sample_camera);
+        if(!apply_qmap_support(paint,*node.material,pc,sample,state,sample_camera)) {
+            world_pass.audit_object(node,depth,pc,nullptr,0,0,"empty_bounds");
+            return true;
+        }
         world_pass.audit_object(node,depth,pc,&paint,draw_count,instances,
             indirect ? "indirect" : "native_direct");
         for(paint.instance=0;paint.instance<instances;++paint.instance)

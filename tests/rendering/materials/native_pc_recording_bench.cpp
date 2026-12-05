@@ -1,6 +1,7 @@
 // Standalone benchmark translation unit; the linked support objects must
 // come from the same revision as AT1_BENCH_FIXTURE.
 #define AT1_NATIVE_PC_ONLY
+#define AT1_BENCH_VISIBILITY
 #define main material_fixture_main
 #include AT1_BENCH_FIXTURE
 #undef main
@@ -54,16 +55,23 @@ int recording_benchmark(int argc,char **argv) {
     const unsigned samples=argc>1 ? unsigned(std::stoul(argv[1])) : 50;
     const unsigned warmup=argc>2 ? unsigned(std::stoul(argv[2])) : 16;
     const unsigned instances=argc>3 ? unsigned(std::stoul(argv[3])) : 1100;
+    const unsigned texture_run=argc>5 ? unsigned(std::stoul(argv[5])) : 0;
+    visibility_batches=argc>4 ? unsigned(std::stoul(argv[4])) : 0;
+    need(visibility_batches<=64,"bounded isolated visibility repetitions");
     need(samples && samples<=1000 && warmup<=100 && instances && instances<=2200,"bounded recording benchmark inputs");
     need(gpu::init(Mode::primary) && g_pc_scene,"headless benchmark renderer initialization");
     initialize(PSMCT32);
     need(g_gpu.world_indirect && g_gpu.world_indirect_count,"counted indirect benchmark capabilities");
     auto base=shared_recipe(PSMCT32,0x8101,at1_tim2_transfer::kNativeSourceBit|0x50434d8101ull);
+    // Alternate real texture bindings in runs; run=1 forces singleton
+    // raster buckets, while zero keeps one resident atlas.
+    const auto alternate=texture_run ? shared_recipe(PSMCT32,0x8102,base.layer.image+1) : base;
     std::vector<Recipe> recipes;
     std::vector<Layer> expected;
     std::vector<std::shared_ptr<const WorldInstance>> left,right;
     for(unsigned i=0;i<instances;++i) {
-        auto item=base;item.source.instance=0x10000+i;
+        auto item=texture_run && ((i/texture_run)&1u) ? alternate : base;
+        item.source.instance=0x10000+i;
         item.source.model[3]={i%37==0 ? 2000.f : float(4+(i%5)*8),
             float(4+((i/5)%3)*12),float((i%3)*8),1};
         expected.push_back(describe(item,i,2));
@@ -104,6 +112,10 @@ int recording_benchmark(int argc,char **argv) {
     verify();
     const auto record=[&](unsigned index,bool timed) {
         const auto encoder=at1VkBeginEncoding(g_device);
+        if(visibility_batches) {
+            visibility_encoder=at1VkBeginEncoding(g_device);
+            need(visibility_encoder,"allocate the isolated visibility encoder");
+        }
         const unsigned quarter=1+index%3;
         const auto cpu_begin=thread_cpu_ns();
         const auto begin=std::chrono::steady_clock::now();
@@ -125,6 +137,17 @@ int recording_benchmark(int argc,char **argv) {
         const auto finish_submit_cpu_us=double(cpu_submitted-cpu_submit_begin)/1000.;
         fence();
         const auto completed=std::chrono::steady_clock::now();
+        // The source submission has published the exact inputs used here. All
+        // descriptors, offsets and visible-scene resources were recorded while
+        // live. Isolate that culling batch from the framebuffer and readbacks.
+        if (visibility_encoder) {
+            const auto visibility_begin=std::chrono::steady_clock::now();
+            submit(std::exchange(visibility_encoder,nullptr));
+            fence();
+            if(timed)std::printf("BENCH_VISIBILITY index=%u batches=%u completed_us=%.3f\n",
+                index,visibility_batches,std::chrono::duration<double,std::micro>(
+                    std::chrono::steady_clock::now()-visibility_begin).count()/visibility_batches);
+        }
         if(timed)std::printf("BENCH_RECORD index=%u quarter=%u record_us=%.3f finish_submit_us=%.3f record_cpu_us=%.3f finish_submit_cpu_us=%.3f completed_us=%.3f\n",
             index,quarter,record_us,finish_submit_us,record_cpu_us,finish_submit_cpu_us,std::chrono::duration<double,std::micro>(completed-begin).count());
     };

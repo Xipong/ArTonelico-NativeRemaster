@@ -141,6 +141,8 @@ def verify_draw_frame(stdout, stderr):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--optimize', action='store_true', help='compile the production renderer with -O2')
+    parser.add_argument('--build-jobs', type=int, choices=range(1, 4), default=3,
+                        help='parallel compiler processes (use 1 on memory-constrained hosts)')
     parser.add_argument('--pc-material-only', action='store_true', help='exclude unrelated fixtures when comparing old production revisions')
     parser.add_argument('--hardware', action='store_true', help='use the production Vulkan adapter selection')
     parser.add_argument('--build-only', action='store_true', help='build the fixture binary without running a case')
@@ -168,7 +170,7 @@ def main():
         subprocess.run([cxx, *flags, '-c', source, '-o', target], check=True, timeout=240 if args.optimize else 150)
         return target
 
-    with ThreadPoolExecutor(3) as pool:
+    with ThreadPoolExecutor(args.build_jobs) as pool:
         objects = list(pool.map(compile_one, sources))
     binary = obj / 'native-motion-prefix'
     wraps = ('at1VkEncoderBeginRenderPass', 'at1VkSubmit', 'at1VkEncoderCopyTextureToTexture', 'at1VkEncoderCopyTexturePair',

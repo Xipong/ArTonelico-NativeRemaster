@@ -84,6 +84,7 @@ public:
         unsigned first{},second{};
         for (unsigned i=0;i<geometry.count;++i) {
             const auto &p=geometry.vertices[i].local;
+            if (p[2]!=low[2] || p[3]!=1.f) return false;
             if ((p[0]!=low[0] && p[0]!=high[0]) || (p[1]!=low[1] && p[1]!=high[1])) return false;
             const unsigned bit=1u<<((p[0]==high[0]) | ((p[1]==high[1])<<1));
             if (i<3) first|=bit;
