@@ -438,7 +438,18 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
         };
         auto *first=output.prepare({7,0},group);
         need(first,"reserve first visual target");
+        const auto verify_bounds=[&](const auto &slot,const auto &pixels) {
+            const auto proof=output.scene()->black_content_bounds(*slot.target);
+            need(proof.has_value(),"rigid World triangle must have a bounded black border");
+            const auto [left,top,w,h]=*proof;
+            need(w<width && h<height,"small triangle must retain a proper subrectangle");
+            for(unsigned y=0;y<height;++y)for(unsigned x=0;x<width;++x)
+                if(x<left || y<top || x>=left+w || y>=top+h)
+                    need(!(pixels[y*width+x]&0xffffffu),"outside the certified rectangle must be exactly black");
+            return *proof;
+        };
         const auto original=paint(*first,100,false);
+        const auto first_bounds=verify_bounds(*first,original.second);
         const auto red=expected_pose(source.tint,0);
         need(std::equal(original.second.begin(),original.second.end(),red.begin()),"first painted scene matches triangle oracle");
 
@@ -457,6 +468,11 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
         auto *next=output.prepare({7,original.first},group);
         need(next && next!=first,"new contents must not overwrite retention through the reused consumer");
         const auto changed=paint(*next,150,false);
+        const auto moved_bounds=verify_bounds(*next,changed.second);
+        need(moved_bounds[0]>first_bounds[0],"rigid bounds follow the sampled pose");
+        const auto other_generation=visual::VisualTarget::retain(next->target->layout(),next->target->generation()+1,
+            next->target->color(),next->target->depth(),0xffffffu);
+        need(!output.scene()->black_content_bounds(*other_generation),"same texture with a new generation retires the proof");
         const auto green=expected_pose(source.tint,shift);
         need(std::equal(changed.second.begin(),changed.second.end(),green.begin()),"changed pose redraw matches triangle oracle");
 
@@ -468,6 +484,7 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
         need(offscreen_command && at1VkSubmit(g_device,1,&offscreen_command),"submit offscreen materialization");
         at1VkCommandBufferRelease(offscreen_command);at1VkEncoderRelease(unrelated);hw::scene_submitted();
         need(!output.reuse({7,changed.first},150),"a recording to an unrelated target cannot certify window pixels");
+        need(!output.scene()->black_content_bounds(*next->target),"recording elsewhere retires the old target proof");
 
         // The two frozen inputs carry different complete pictures, both with an unknown content hash.
         const auto frozen=[](At1VkTexture color) {
@@ -487,6 +504,7 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
         output.publish(seeded(first_seed),installed);
         const auto background=paint(*next,150,false);
         need(background.second==original.second,"frozen source supplies every output pixel");
+        need(!output.scene()->black_content_bounds(*next->target),"seed can color pixels anywhere on the target");
         output.publish(seeded(first_seed),installed);
         const auto held=output.reuse({7,background.first},200);
         need(held && paint(*held->slot,200,true).second==original.second,"reusing the same frozen input preserves the image");
