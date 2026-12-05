@@ -79,7 +79,7 @@ def main():
         print(result.stdout, end='', flush=True)
         meshes.append(image.read_bytes())
     assert meshes[0] == meshes[1], 'batched and first-use meshes must render identical RGBA8/R32Uint/Depth32Float'
-    for layout in ('32', '16s'):
+    for layout in ('32', '16s', '16', '24', '16-wide', '24-wide'):
         image = out / f'compare-{layout}'
         result = subprocess.run([binary, image, 'compare', layout], env=env,
                                 capture_output=True, text=True, timeout=120)

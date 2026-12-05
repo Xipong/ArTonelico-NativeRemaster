@@ -44,16 +44,16 @@ constexpr Draw z16_draws[]{
     {3,30,0x10000u,0x906789ab}
 };
 
-void record(const Draw &s,unsigned at,bool z16) {
+void record(const Draw &s,unsigned at,unsigned format) {
     auto gs=state(0,PSMCT24);
     gs.prim=3;
     auto &c=gs.ctx[0];
     c.frame |= std::uint64_t(s.mask)<<32;
-    c.zbuf=(z16 ? 0x0a000000ull : 0ull) | (std::uint64_t(s.zmask)<<32);
+    c.zbuf=(std::uint64_t(format&15u)<<24) | (std::uint64_t(s.zmask)<<32);
     c.test=s.greater ? 0x70000u : 0x50000u;
     if (s.afail) c.test|=(s.afail<<12) | (64u<<4) | (5u<<1) | 1u;
     if (s.blend) { gs.prim|=64u; c.alpha=0x64u | (64ull<<32); } // (Cs-Cd)*64/128+Cd
-    else if (z16 && !s.fixed) gs.prim|=64u; // effective source-only ABE, still native composition with Z
+    else if (format!=PSMZ32 && !s.fixed) gs.prim|=64u; // effective source-only ABE, still native composition with Z
     std::array<Vertex,3> v{};
     for (unsigned i=0;i<v.size();++i) {
         v[i].x=16*(s.x+(i==1 ? leg_x : 0)); v[i].y=16*(s.y+(i==2 ? leg_y : 0));
@@ -190,7 +190,7 @@ void run_paired_depth(const char *output,bool paired,bool saturated,bool mesh_on
     append(2,12,0,20,h,ceiling,ceiling,{0,1,0,1},false); // depth test succeeds, depth writes disabled
     append(2,40,0,48,h,ceiling,ceiling,{1,1,0,1}); // equality at saturation must retain high bits
     constexpr Draw probe{24,4,0x40f000u,0x90aabbcc,0,1,false,false,true,true};
-    record(probe,3,false);
+    record(probe,3,PSMZ32);
     append(4,4,0,60,h,ceiling,ceiling,{0,0,1,1});
     auto overwrite=state(0,PSMCT24);
     overwrite.ctx[0].zbuf=0;
@@ -254,14 +254,24 @@ void run_paired_depth(const char *output,bool paired,bool saturated,bool mesh_on
     std::cout<<"PASS paired authored-depth oracle, including ordered native depth reader and alpha failures\n";
 }
 
-void run_z(const char *output,bool z16) {
+void run_z(const char *output,std::string_view layout) {
     need(init(Mode::primary) && g_scale==1 && g_pc_scene,"production headless scene initialization");
     hw::scene_extent(w,h,w,h);
-    const auto sequence=z16 ? std::span<const Draw>(z16_draws) : std::span<const Draw>(draws);
+    const bool wide=layout.ends_with("-wide");
+    if (wide) layout.remove_suffix(5);
+    need(layout=="32" || layout=="24" || layout=="16" || layout=="16s","unsupported compare layout");
+    const unsigned format=layout=="32" ? PSMZ32 : layout=="24" ? PSMZ24 : layout=="16" ? PSMZ16 : PSMZ16S;
+    const unsigned mask=format==PSMZ32 ? ~0u : format==PSMZ24 ? 0xffffffu : 0xffffu;
+    const auto source=format==PSMZ32 ? std::span<const Draw>(draws) : std::span<const Draw>(z16_draws);
+    std::vector<Draw> sequence(source.begin(),source.end());
+    if (format==PSMZ24) for (auto &draw:sequence) draw.z+=0xff0000u;
     const auto authored_at=sequence.size()-2;
-    const auto initial=[z16](unsigned y) { return z16 ? (y<24 ? base16 : 0xffffu) : (y<24 ? base : far_z); };
-    seed_native_planes(PSMCT24,z16?PSMZ16S:PSMZ32,initial);
-    record(sequence[0],0,z16);
+    const auto initial=[=](unsigned y) {
+        if (format==PSMZ32) return y<24 ? base : far_z;
+        return y<24 ? mask-3 : wide ? far_z : mask;
+    };
+    seed_native_planes(PSMCT24,format,initial);
+    record(sequence[0],0,format);
     const auto attachment=hw::scene_attachment();
     for (unsigned i=1;i<sequence.size();++i) {
         if (i==authored_at) {
@@ -282,9 +292,10 @@ void run_z(const char *output,bool z16) {
                 at1VkRenderPassEnd(pass);
             },hw::SceneDepthAccess::may_write),"ordered off-grid authored depth");
         }
-        record(sequence[i],i,z16);
+        record(sequence[i],i,format);
     }
     hw::scene_prepare();
+    ps2::tail_trace::source_frame=1;
     auto enc=at1VkBeginEncoding(g_device);
     constexpr std::size_t bytes=w*h*sizeof(unsigned);
     auto buf=make_buffer(2*bytes*plane_count,At1VkBufferUsage_CopySrc|At1VkBufferUsage_CopyDst);
@@ -326,7 +337,6 @@ void run_z(const char *output,bool z16) {
                 if(y<24) { depth=0x200000u; fdepth=off_grid; }
             }
             const auto &s=sequence[i];
-            const auto mask=z16 ? 0xffffu : ~0u;
             const auto src_z=std::min(s.z,mask), old_z=depth&mask;
             if (x<s.x || y<s.y || (2*(x-s.x)+1)*leg_y+(2*(y-s.y)+1)*leg_x>=2*leg_x*leg_y ||
                 src_z<old_z || (s.greater && src_z==old_z)) continue;
@@ -344,17 +354,17 @@ void run_z(const char *output,bool z16) {
         }
         check(1);
     }
-    std::cout<<"PASS native CT24/"<<(z16 ? "Z16S" : "Z32")
+    std::cout<<"PASS native CT24/"<<"Z"<<layout<<(wide ? " wide seed" : "")
              <<"; 3072 exact samples/plane at each of two checkpoints\n";
 }
 }
 }
 
 int main(int argc,char **argv) try {
-    if(argc!=4)throw std::runtime_error("usage: native-hw-z OUTPUT paired|sync baseline|saturated|mesh-only OR OUTPUT compare 32|16s");
+    if(argc!=4)throw std::runtime_error("usage: native-hw-z OUTPUT paired|sync baseline|saturated|mesh-only OR OUTPUT compare 32|24|16|16s (append -wide for a mixed-width seed)");
     const std::string_view route=argv[2],seed=argv[3];
     if(route=="compare")
-        ps2::renderer::gpu::run_z(argv[1],seed=="16s");
+        ps2::renderer::gpu::run_z(argv[1],seed);
     else ps2::renderer::gpu::run_paired_depth(argv[1],route=="paired",seed=="saturated",seed=="mesh-only");
     return 0;
 } catch (const std::exception &e) { std::cerr<<e.what()<<'\n';return 1; }
