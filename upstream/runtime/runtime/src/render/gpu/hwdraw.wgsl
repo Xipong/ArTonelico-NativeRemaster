@@ -1247,6 +1247,36 @@ fn native_decoded_linear(level: u32,uv: vec2f,size: vec2i,mode: vec2u,mn: vec2u,
     return top+(bottom-top)*f.y;
 }
 
+// For an interior level-zero footprint, a component gather returns the same
+// four UNORM texels as the exact GS filter. A rejected zero-weight FB_ONLY
+// sample has no color or depth effect, so its RGB texels need never be read.
+fn gather_linear(taps: vec4f,f: vec2f) -> f32 {
+    let t=round(taps*255.0);
+    let top=t.w+(t.z-t.w)*f.x;
+    let bottom=t.x+(t.y-t.x)*f.x;
+    return top+(bottom-top)*f.y;
+}
+fn covered_linear(uv: vec2f,size: vec2i,mode: vec2u,mn: vec2u,mx: vec2u) -> vec4f {
+    let center=uv-0.5;
+    let cell=vec2i(floor(center));
+    let extent=vec2i(textureDimensions(decoded_tex));
+    let region=mode==vec2u(2u);
+    if (any(mode==vec2u(3u)) || any(cell<vec2i(0)) || any(cell>=min(size,extent)-1) ||
+        any(region & ((cell<vec2i(mn)) | (cell>=vec2i(mx))))) {
+        return native_decoded_linear(0u,uv,size,mode,mn,mx,true);
+    }
+    // Sample exactly between the four texel centers so the gather never
+    // depends on subpixel filtering precision or the sampler's address mode.
+    let position=vec2f(cell+1)/vec2f(extent);
+    let f=center-vec2f(cell);
+    let alpha=gather_linear(textureGather(3,decoded_tex,decoded_sampler,position),f);
+    if (alpha+0.5<1.0) { discard; }
+    let r=gather_linear(textureGather(0,decoded_tex,decoded_sampler,position),f);
+    let g=gather_linear(textureGather(1,decoded_tex,decoded_sampler,position),f);
+    let b=gather_linear(textureGather(2,decoded_tex,decoded_sampler,position),f);
+    return vec4f(r,g,b,alpha);
+}
+
 // Some native sprite charts address original GS cells or restrict taps to
 // an atlas rectangle. The regular shader and its CT24 specialization use the
 // same address calculation before reading the decoded texture.
@@ -1540,7 +1570,7 @@ fn captured_backdrop_band(tex: Tex,b: u32,uv: vec2f,linear: bool) -> vec4f {
 // Built-in textures with a single sampled level and no anisotropic footprint
 // use the same GS address chart, tap precision, modulation and fog below.
 override stock_level_zero: bool = false;
-fn source_rgba(in: VOut, b: u32, dsx: vec3f, dsy: vec3f, field: bool) -> vec4i {
+fn source_rgba(in: VOut, b: u32, dsx: vec3f, dsy: vec3f, field: bool, covered: bool) -> vec4i {
     let flags = setups[b];
     let modes = setups[b + 7u];
     var r = i32(in.col.x + 0.001);
@@ -1684,7 +1714,12 @@ fn source_rgba(in: VOut, b: u32, dsx: vec3f, dsy: vec3f, field: bool) -> vec4i {
             let mx = vec2<u32>(maxu, maxv);
             var footprint = Footprint(1u, vec2<f32>(0.0));
             if (material) { footprint = pc_material_footprint(dx, dy); }
-            if (footprint.count == 1u) {
+            if (covered && stock_level_zero && exact_texel_filter && textureNumLevels(decoded_tex)==1u &&
+                (flags&(F_TCC|F_ATE))==(F_TCC|F_ATE) && (modes&0x330007u)==5u && (setups[b+8u]&255u)>0u && raster.pc_premultiply==1u) {
+                // MODULATE/TCC maps zero texture alpha to zero source weight.
+                // GEQUAL with a positive AREF rejects it and retains both Z views.
+                t = pc_round_sample(covered_linear(uv,size,mode,mn,mx));
+            } else if (footprint.count == 1u) {
                 t = pc_round_sample(native_decoded_linear(0u, uv, size, mode, mn, mx,exact_texel_filter));
             } else {
                 var sum = vec4<f32>(0.0);
@@ -1745,7 +1780,7 @@ fn source_rgba(in: VOut, b: u32, dsx: vec3f, dsy: vec3f, field: bool) -> vec4i {
 }
 
 fn shade_source(in: VOut, b: u32, dsx: vec3f, dsy: vec3f) -> vec4i {
-    return source_rgba(in,b,dsx,dsy,false);
+    return source_rgba(in,b,dsx,dsy,false,false);
 }
 
 fn discrete_fragment(raw: VOut) -> VOut {
@@ -2247,7 +2282,7 @@ fn fs_covered_field(sample: FieldBillboard) -> CoveredFieldOut {
         previous=textureLoad(current_integer_depth,vec2i(0)).x;
         if (z<=previous) { discard; }
     }
-    let rgb=shade_source(in,b,dx,dy);
+    let rgb=source_rgba(in,b,dx,dy,false,true);
     let blended=pc_source_blend(rgb,b);
     let output=pc_material_color(blended);
     // D32 stores the exact Z16 and compares GREATER_EQUAL. On acceptance
@@ -2327,7 +2362,7 @@ fn fs_field_capture(in: VOut) {
         // field_capture_material admits native MODULATE with a conditional alpha test
         // and no source chart. scene_material_af excludes its alpha blend and test.
         let b=setup_base(in.si);
-        let c=vec4u(source_rgba(in,b,vec3f(0.0),vec3f(0.0),true));
+        let c=vec4u(source_rgba(in,b,vec3f(0.0),vec3f(0.0),true,false));
         let alpha=c.a&255u;
         let writes_depth=alpha>=(setups[b+8u]&255u);
         // The cleared sample belongs exclusively to this primitive. A
