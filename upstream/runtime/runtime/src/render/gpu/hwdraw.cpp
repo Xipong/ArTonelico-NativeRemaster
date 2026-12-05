@@ -1957,6 +1957,7 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
         std::size_t world_actions{},zero_depth_sprite_end{};
         scene_snapshot_batch::Rect screen_writes{};
         std::optional<std::array<std::uint8_t,3>> opening_rgb;
+        bool opening_preserves_black_clear{};
         struct SpriteSpan { std::size_t first,end;scene_snapshot_batch::Rect area; };
         std::vector<SpriteSpan> local_sprite_spans;
         bool bounded_writers{true},pixel_local_screen{},raster_only{};
@@ -10758,6 +10759,23 @@ void cull_covered_screen_draws(const OwnedScene &scene,std::span<scene_snapshot_
     }
 }
 
+// Both retail opening materials write RGB black and positive zero Z. The
+// source-over form has unit weight. CT24 preserves destination alpha even
+// when it varies per sample. On a fresh black clear coverage is immaterial.
+bool preserves_black_clear(const OwnedScene::Draw &draw,std::span<const Vtx> vertices,
+                           const OwnedScene::RasterSetup &setup) {
+    const auto &look=draw.run.look;
+    const bool opaque=setup[0]==0x0a00u && setup[7]==0x100u;
+    const bool over=setup[0]==0xaa08u && setup[7]==0x44100u;
+    if ((!opaque && !over) || !look.zwrite || look.ztest || split_draws(look) || look.mask!=7 ||
+        look.reads_fork_alpha || draw.texture || draw.self_source || setup[3]!=PSMCT24 || setup[4] ||
+        setup[6]!=PSMZ16S || setup[23]!=0xffffu || setup[51]>1 ||
+        vertices.size()!=6 || !screen_writes_zero_depth(draw.run,setup.data())) return false;
+    return std::ranges::all_of(vertices,[](const Vtx &v) {
+        return v.z==0.f && v.r==0.f && v.g==0.f && v.b==0.f && v.a==128.f;
+    });
+}
+
 // Check the emitted CT24 rectangle: its projection must cover the actual
 // drawable, and its RGB must be independent of the preserved alpha and Z.
 std::optional<std::array<std::uint8_t,3>> opening_screen_rgb(const OwnedScene::Draw &draw,
@@ -10884,7 +10902,10 @@ bool OwnedScene::prepare_source(At1VkEncoder encoder) const noexcept try {
         const auto *sc=draw->run.scissor;
         std::array box{sc[0],sc[1],sc[2],sc[3]};
         if(vertices.empty())return false;
-        if (!i) candidate->opening_rgb=opening_screen_rgb(*draw,vertices,setup_for(*draw),width,height,logical_w,logical_h);
+        if (!i) {
+            candidate->opening_rgb=opening_screen_rgb(*draw,vertices,setup_for(*draw),width,height,logical_w,logical_h);
+            candidate->opening_preserves_black_clear=preserves_black_clear(*draw,vertices,setup_for(*draw));
+        }
         if(snapshots || draw->run.look.ct24_sprite || draw->run.look.ct24_depth_sprite) {
             const double ratio[]{double(width)/logical_w,double(height)/logical_h};
             for(unsigned axis=0;axis<2;++axis) {
@@ -11577,8 +11598,10 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
     const auto actual=output.views();
     At1VkRenderPassColorAttachment colors[2]{AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT,AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT};
     colors[0].view=actual.color;colors[1].view=target.depth_owner->integer;
-    const bool fold_opening=!first && !initial && !applied && geometry->opening_rgb && waves.empty();
-    const auto rgb=fold_opening ? *geometry->opening_rgb : std::array{clear[0],clear[1],clear[2]};
+    const std::array clear_rgb{clear[0],clear[1],clear[2]};
+    const bool black_opening=geometry->opening_preserves_black_clear && clear_rgb==std::array<std::uint8_t,3>{};
+    const bool fold_opening=!first && !initial && !applied && (geometry->opening_rgb || black_opening) && waves.empty();
+    const auto rgb=fold_opening ? geometry->opening_rgb.value_or(clear_rgb) : clear_rgb;
     colors[0].clearValue={rgb[0]/255.,rgb[1]/255.,rgb[2]/255.,clear[3]/255.};
     for(auto &color:colors)color.storeOp=At1VkStoreOp_Store;
     auto z=AT1_VK_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
