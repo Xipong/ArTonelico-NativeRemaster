@@ -39,21 +39,25 @@ static void retained_sprite_damage_pixels() {
     const At1VkRgba8MipData mip{&texel,1};
     need(at1VkUploadRgba8MipChain(g_device,ink->texture,1,&mip),"upload immutable sprite texel");
     ink->alpha=pc_material::AlphaRange::constant(128);
-    const auto make_scene=[&](int x) {
+    const auto make_scene=[&](int x,std::shared_ptr<DecodedTexture> cutout={}) {
         auto scene=std::make_shared<OwnedScene>();
         scene->device=g_device;scene->continuity=1;scene->projection=1.f;
         scene->width=scene->logical_w=width;scene->height=scene->logical_h=height;
         scene->clear={8,16,36,90};
-        const auto sprite=[&](float x,float y,float w,float h,float red,float alpha) {
+        const auto sprite=[&](float x,float y,float w,float h,float red,float alpha,bool masked=false) {
             OwnedScene::Draw draw{};
-            draw.texture=ink;draw.destination=true;
+            draw.texture=masked ? cutout : ink;draw.destination=true;
             draw.run.look.native_compose=draw.run.look.ct24_sprite=draw.run.look.blend=true;
             draw.run.look.mask=7;draw.run.shapes=1;draw.run.vertices=6;
             draw.run.scissor[2]=width;draw.run.scissor[3]=height;
             OwnedScene::RasterSetup setup{};
             setup[0]=2u|8u|16u|32u|512u|2048u|8192u;setup[3]=PSMCT24;
             setup[7]=0x44100;setup[41]=4;
-            const auto vertex=[&](float xx,float yy){return Vtx{xx,yy,0,red,128,48,alpha,8,8,1,0,0};};
+            if(masked){setup[15]=1;setup[42]=1u<<16;}
+            const auto vertex=[&](float xx,float yy){
+                const float u=masked ? 32.f*(xx-x)/w : 8.f;
+                return Vtx{xx,yy,0,red,128,48,alpha,u,8,1,0,0};
+            };
             const std::array vertices{vertex(x,y),vertex(x+w,y),vertex(x,y+h),
                                       vertex(x+w,y),vertex(x+w,y+h),vertex(x,y+h)};
             scene->hold_draw(draw,setup.data(),vertices);
@@ -61,6 +65,7 @@ static void retained_sprite_damage_pixels() {
         sprite(1,1,62,30,10,128);
         sprite(float(x),8,8,8,250,128);
         sprite(12,6,11,11,0,64);
+        if(cutout)sprite(32,5,12,8,220,128,true);
         return scene;
     };
     auto planes=make_gen(width,height,width,height);
@@ -94,6 +99,23 @@ static void retained_sprite_damage_pixels() {
     need(original!=changed && changed==paint(*next,nullptr),"partial and full replay give identical RGBA including overlap");
     need(changed[8*width+8]!=original[8*width+8] && changed[9*width+19]!=original[9*width+19],
         "sprite removed and repainted through the unchanged fractional overlay");
+    const std::array mask_pixels{0x00808080u,0x80808080u};
+    const At1VkRgba8MipData mask_mip{mask_pixels.data(),mask_pixels.size()};
+    const auto masked=[&](bool certify) {
+        auto mask=make_sampled_texture(g_device,At1VkTextureFormat_RGBA8Unorm,2,1,1);
+        need(at1VkUploadRgba8MipChain(g_device,mask->texture,1,&mask_mip),"upload masked sprite");
+        mask->alpha=pc_material::alpha_range(mask_pixels,certify ? &mask->binary_level_zero : nullptr);
+        return make_scene(15,mask);
+    };
+    auto reference=masked(false),cutout=masked(true);
+    need(reference->held_setups.back()[51]==0 && cutout->held_setups.back()[51]==5,
+        "only certified binary point samples replace the destination snapshot");
+    const auto result=paint(*cutout,nullptr);
+    need(result==paint(*reference,nullptr) && (result[6*width+33]&255u)==10 && (result[6*width+42]&255u)==220,
+        "transparent and opaque texels match the signed destination blend");
+    bool binary=true;
+    pc_material::alpha_range(std::array{0u,0x40000000u,0x80000000u},&binary);
+    need(!binary,"an intermediate alpha invalidates the binary classification");
 }
 
 // Source sprites carry immutable image/palette selections through the actual
