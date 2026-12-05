@@ -125,6 +125,35 @@ fn resident_ink_nibble(tile: u32, x: i32, y: i32) -> u32 {
     let n = u32(y*96+x);
     return (cache[tile+n/8u] >> ((n%8u)*4u)) & 15u;
 }
+struct ResidentOutline {
+    origin: vec2<i32>, cells: vec2<i32>, first: vec2<i32>, last: vec2<i32>, tile: u32, color: u32,
+}
+fn resident_outline(q: u32) -> ResidentOutline {
+    let origin = vec2<i32>(bitcast<i32>(data[q]),bitcast<i32>(data[q+1u]));
+    let cells = vec2<i32>(i32(data[q+2u]&65535u),i32(data[q+2u]>>16u));
+    let color = data[q+3u];
+    let tile = data[q+4u];
+    let box = data[q+5u];
+    let first = vec2<i32>(i32(box&255u),i32((box>>8u)&255u));
+    let last = vec2<i32>(i32((box>>16u)&255u),i32(box>>24u));
+    return ResidentOutline(origin,cells,first,last,tile,color);
+}
+fn resident_area_alpha(g: ResidentOutline, p: vec2<i32>) -> u32 {
+    let lo = max(p*384-g.origin,g.first*g.cells);
+    let hi = min((p+vec2<i32>(1))*384-g.origin,g.last*g.cells);
+    if (any(hi<=lo)) {return 0u;}
+    let begin=lo/g.cells;
+    let end=(hi+g.cells-vec2<i32>(1))/g.cells;
+    var coverage=0u;
+    for(var sy=begin.y;sy<end.y;sy+=1) {
+        let wy=min(hi.y,(sy+1)*g.cells.y)-max(lo.y,sy*g.cells.y);
+        for(var sx=begin.x;sx<end.x;sx+=1) {
+            let wx=min(hi.x,(sx+1)*g.cells.x)-max(lo.x,sx*g.cells.x);
+            coverage+=resident_ink_nibble(g.tile,sx,sy)*u32(wx*wy);
+        }
+    }
+    return (coverage*(g.color>>24u)+1105920u)/2211840u;
+}
 fn resident_ink_fill(p: vec2<i32>) -> u32 {
     if (any(p < vec2<i32>(0)) ||
         any(p >= vec2<i32>(i32(prm(4u))*4,i32(prm(5u))*4))) { return 0u; }
@@ -137,40 +166,21 @@ fn resident_ink_fill(p: vec2<i32>) -> u32 {
     var pixel = 0u;
     for (var i=0u; i<count; i+=1u) {
         let q = base+data[base+1u]+data[base+refs+i]*7u;
-        let origin = vec2<i32>(bitcast<i32>(data[q]),bitcast<i32>(data[q+1u]));
-        let cells = vec2<i32>(i32(data[q+2u]&65535u),i32(data[q+2u]>>16u));
-        let color = data[q+3u];
-        let tile = data[q+4u];
-        let box = data[q+5u];
-        let first = vec2<i32>(i32(box&255u),i32((box>>8u)&255u));
-        let last = vec2<i32>(i32((box>>16u)&255u),i32(box>>24u));
+        let g=resident_outline(q);
         var alpha = 0u;
         if (kind==0u) {
-            let lo = max(p*384-origin,first*cells);
-            let hi = min((p+vec2<i32>(1))*384-origin,last*cells);
-            if (any(hi<=lo)) {continue;}
-            let begin=lo/cells;
-            let end=(hi+cells-vec2<i32>(1))/cells;
-            var coverage=0u;
-            for(var sy=begin.y;sy<end.y;sy+=1) {
-                let wy=min(hi.y,(sy+1)*cells.y)-max(lo.y,sy*cells.y);
-                for(var sx=begin.x;sx<end.x;sx+=1) {
-                    let wx=min(hi.x,(sx+1)*cells.x)-max(lo.x,sx*cells.x);
-                    coverage+=resident_ink_nibble(tile,sx,sy)*u32(wx*wy);
-                }
-            }
-            alpha=(coverage*(color>>24u)+1105920u)/2211840u;
+            alpha=resident_area_alpha(g,p);
             if(alpha!=0u && alpha>=pixel>>24u) {
-                pixel=(color&0xffffffu)|(alpha<<24u);
+                pixel=(g.color&0xffffffu)|(alpha<<24u);
             }
         } else {
-            let center=p*384+vec2<i32>(192)-origin;
-            if(any(center<first*cells)||any(center>=last*cells)){continue;}
-            let at=center/cells;
-            let a=resident_ink_nibble(tile,at.x,at.y);
+            let center=p*384+vec2<i32>(192)-g.origin;
+            if(any(center<g.first*g.cells)||any(center>=g.last*g.cells)){continue;}
+            let at=center/g.cells;
+            let a=resident_ink_nibble(g.tile,at.x,at.y);
             if(a!=0u) {
                 alpha=(a*opacity+7u)/15u;
-                pixel=max(pixel,(color&0xffffffu)|(alpha<<24u));
+                pixel=max(pixel,(g.color&0xffffffu)|(alpha<<24u));
             }
         }
     }
@@ -254,6 +264,27 @@ fn pc_scene_canvas_source(sample: vec2<u32>) -> vec4<u32> {
     let upper = hi * f32(density);
     let begin = vec2<u32>(floor(lower));
     let finish = vec2<u32>(ceil(upper));
+    // An output pixel often sees a single spatial bin. Its ordered
+    // glyph list is then the same for every supersample of area ink.
+    var single_area=false;
+    var outline: ResidentOutline;
+    if (mode==9u && all(begin/64u==(finish-1u)/64u)) {
+        let base=prm(6u);
+        if (data[base+2u]==0u) {
+            let bin=base+4u+(begin.y/64u*data[base]+begin.x/64u)*2u;
+            let count=data[bin+1u];
+            if (count==0u) { return canvas_panel(vec4<u32>(0u),center); }
+            if (count==1u) {
+                let q=base+data[base+1u]+data[base+data[bin]]*7u;
+                outline=resident_outline(q);
+                single_area=true;
+                if (any(vec2<i32>(finish)*384<=outline.origin+outline.first*outline.cells) ||
+                    any(vec2<i32>(begin)*384>=outline.origin+outline.last*outline.cells)) {
+                    return canvas_panel(vec4<u32>(0u),center);
+                }
+            }
+        }
+    }
     var rgb = vec3<f32>(0.0);
     var alpha = 0.0;
     for (var sy = begin.y; sy < finish.y; sy += 1u) {
@@ -262,7 +293,9 @@ fn pc_scene_canvas_source(sample: vec2<u32>) -> vec4<u32> {
             let wx = min(upper.x, f32(sx + 1u)) - max(lower.x, f32(sx));
             let p = vec2<u32>(sx, sy);
             var src: u32;
-            if (mode == 9u) {
+            if (single_area) {
+                src=(outline.color&0xffffffu)|(resident_area_alpha(outline,vec2<i32>(p))<<24u);
+            } else if (mode == 9u) {
                 src = resident_ink_at(p);
             } else if (mode == 8u) {
                 src = native_ui_ink_at(p);
