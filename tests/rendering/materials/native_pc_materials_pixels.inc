@@ -1944,7 +1944,11 @@ void rectangle_feedback_pixels() {
             mesh->vertices[3]=vertices[topology==Topology::strip ? 4 : 2];
         }
         mesh->topology=topology;
-        if (transform==1) item.source.model[3][0]=-20; // viewport clipped
+        if (transform==1) {
+            item.source.model[3][0]=-20; // viewport clipped
+            mesh->guard_count=2;
+            mesh->guard_previous={scene_source::Vector{-100,80,50,1},scene_source::Vector{100,-60,90,1}};
+        }
         if (transform==2) {item.source.model[0][0]=-1;item.source.model[3][0]=60;}
         if (transform==3) { // Fold the far vertex onto the opposite triangle.
             const unsigned far=topology==Topology::triangles ? 4 : 3;
