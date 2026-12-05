@@ -1,4 +1,4 @@
-#include "native_image_resources.hpp"
+#include "native_image_binding.hpp"
 #include <cstdlib>
 #include <iostream>
 #include <string_view>
@@ -41,6 +41,15 @@ static void lifetime() {
     const auto other_object = owner.upload({43, 3, 5}, {2, 1, 0}, payload);
     check(other_part->id != changed->id && other_bank->id != changed->id && other_object->id != changed->id &&
           other_part->id != other_bank->id, "independent authored resources share an identity");
+    check(other_part->pixels==changed->pixels && other_bank->pixels==changed->pixels &&
+          old->pixels!=changed->pixels, "logical aliases did not share exactly the same immutable texels");
+    Texture original,alias;
+    original.images[0]=changed; alias.images[0]=other_part;
+    original.width=alias.width=2;original.height=alias.height=1;
+    check(original.key()!=alias.key() && original.decoded_key()==alias.decoded_key(),
+          "decoded allocation identity crossed logical lifetime or missed equal pixels");
+    --alias.width;
+    check(original.decoded_key()!=alias.decoded_key(),"two distinct crops shared a decoded allocation");
     owner.release(source);
     check(!owner.find(source), "released resource stayed live");
     const auto reloaded = owner.upload(source, {2, 1, 0}, payload);
@@ -61,16 +70,18 @@ static void padding() {
     std::vector<std::uint8_t> payload{0x21, 0x43, 0xa5, 0x77, 0x88};
     const auto first = owner.upload(key, {5, 1, 0x14}, payload);
     const auto first_save = owner.snapshot();
-    check(first && first->samples == std::vector<std::uint32_t>{1, 2, 3, 4, 5}, "nibble order changed");
+    check(first && first->pixels->samples == std::vector<std::uint32_t>{1, 2, 3, 4, 5}, "nibble order changed");
     payload[2] = 0xf5; payload[3] = 0; payload[4] = 0;
     check(owner.upload(key, {5, 1, 0x14}, payload) == first, "padding created an image version");
     payload[2] = 0xf6;
     const auto next = owner.upload(key, {5, 1, 0x14}, payload);
-    check(next != first && next->samples.back() == 6 && first->samples.back() == 5, "meaningful final nibble ignored");
+    check(next != first && next->pixels->samples.back() == 6 && first->pixels->samples.back() == 5, "meaningful final nibble ignored");
     check(first_save.at(0).pixels==std::vector<std::uint8_t>{0x21,0x43,0x05} &&
           owner.snapshot().at(0).pixels==std::vector<std::uint8_t>{0x21,0x43,0x06},
           "source bytes retained padding or lost their immutable revision");
     const auto reshaped = owner.upload(key, {1, 5, 0x14}, payload);
+    check(next->pixels!=first->pixels && reshaped->pixels!=next->pixels,
+          "a hash match hid a meaningful nibble or row-stride change");
     check(reshaped != next && reshaped->id == next->id && reshaped->revision != next->revision,
           "changed resource shape reused the old version");
     const std::vector<std::uint8_t> rgb{1, 2, 3, 4, 5, 6, 9};
@@ -274,7 +285,7 @@ static void ordered_upload() {
           "unobservable transfer padding closed an ordered draw batch");
     bytes[0]=0xf5;
     const auto second=owner.upload_ordered(key,layout,bytes,before_change);
-    check(barriers==1 && first->samples[0]==4 && second->samples[0]==5 && second->id==first->id,
+    check(barriers==1 && first->pixels->samples[0]==4 && second->pixels->samples[0]==5 && second->id==first->id,
           "changed contents were not published after the ordering barrier");
 
     const auto unrelated=owner.upload({2,0,0},layout,bytes);
@@ -285,7 +296,7 @@ static void ordered_upload() {
     check(!owner.release_object_ordered(99,before_retire) && barriers==1,
           "retiring a missing object closed an ordered draw batch");
     check(owner.release_object_ordered(1,before_retire) && barriers==2 && !owner.find(key) &&
-          owner.find({2,0,0})==unrelated && second->samples[0]==5,"retirement crossed an owner or invalidated a recorded lease");
+          owner.find({2,0,0})==unrelated && second->pixels->samples[0]==5,"retirement crossed an owner or invalidated a recorded lease");
     check(!owner.release_if_ordered([](SourceKey source){return source.object==1;},before_retire) && barriers==2,
           "empty filtered retirement closed an ordered draw batch");
 }

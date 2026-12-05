@@ -15,9 +15,11 @@ static Bytes read(const char *file) {
 }
 
 static void matches_native_clut(const src::IndexedImage &atlas) {
+    auto pixels=std::make_shared<native_image::ImagePixels>();
+    pixels->samples.assign(atlas.indices.begin(),atlas.indices.end());
     const native_image::Image image{
         .width=atlas.width, .height=atlas.height, .format=0x13,
-        .samples={atlas.indices.begin(),atlas.indices.end()},
+        .pixels=std::move(pixels),
     };
     native_image::Palette palette;
     std::ranges::copy(atlas.palette,palette.entries.begin());

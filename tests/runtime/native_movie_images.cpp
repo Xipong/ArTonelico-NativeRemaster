@@ -82,7 +82,7 @@ bool draw(Cpu &,const screen_source::Draw &value) {
     assert(column<source_width/16);
     current.resize(std::size_t(upload_height)*64);
     for(unsigned y=0;y<upload_height;++y)
-        std::memcpy(current.data()+y*64,image->samples.data()+y*image->width+column*16,64);
+        std::memcpy(current.data()+y*64,image->pixels->samples.data()+y*image->width+column*16,64);
     rows.push_back(current);draws.push_back(value);return true;
 }
 void flush(Cpu &c) {
@@ -187,10 +187,10 @@ Cpu execute() {
     for(unsigned i=0;i<100 && c.pc!=returned;++i) {
         if(c.pc==paused) {
             if(std::exchange(restore_on_pause,false)) {
-                const auto saved=registry.snapshot();const auto before=retained.back()->samples;
+                const auto saved=registry.snapshot();const auto before=retained.back()->pixels->samples;
                 const auto id=retained.back()->id;
                 registry.restore(saved);retained.push_back(registry.find({descriptor,0,0}));
-                assert(retained.back()->id!=id && retained.back()->samples==before);
+                assert(retained.back()->id!=id && retained.back()->pixels->samples==before);
                 movie::native::image={};
             }
             c.pc=c.r[31].w[0];
@@ -236,18 +236,18 @@ void ordinary(bool alternate=false) {
 }
 void lifetime() {
     seed(true,640,448);execute();const auto old=retained[0];
-    const auto old_samples=old->samples;
+    const auto old_samples=old->pixels->samples;
     execute();assert(retained.size()==2 && retained.back()==old);
     st32(decoded,ld32(decoded)^0x00ffffff);execute();
     const auto changed=retained.back();
     assert(changed!=old && changed->id==old->id && changed->revision!=old->revision);
-    assert(old->samples==old_samples && changed->samples[0]==(old_samples[0]^0x00ffffff));
+    assert(old->pixels->samples==old_samples && changed->pixels->samples[0]==(old_samples[0]^0x00ffffff));
     // A real descriptor lifetime reset revokes only the next lookup, never
     // the already retained image from a queued consumer.
     registry.release_object(descriptor);execute();
-    assert(retained.back()->id!=changed->id && old->samples==old_samples);
+    assert(retained.back()->id!=changed->id && old->pixels->samples==old_samples);
     seed(true,320,224);execute();
-    assert(old->samples==old_samples && old->id!=retained[0]->id);
+    assert(old->pixels->samples==old_samples && old->id!=retained[0]->id);
 }
 void geometry() {
     const auto change=[] {

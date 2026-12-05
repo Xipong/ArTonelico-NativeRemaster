@@ -277,7 +277,7 @@ public:
     // TEX0. Pad irregular mip chains and extend their edge texels so a native
     // mip can store every authored ceil-halved source level.
     std::shared_ptr<DecodedTexture> acquire(const native_image::Texture &source) {
-        const auto key=source.key();
+        const auto key=source.decoded_key();
         if(auto value=reuse(owned_,key))return value;
         const hitch_history::Scope prepare("texture-prepare","window",tail_trace::source_frame,
             source.images[0] ? source.images[0]->id : 0,std::uint64_t(source.width)*source.height);
@@ -304,10 +304,10 @@ public:
             const auto &image=*source.images[i];
             std::span<const std::uint32_t> words;
             if(image.raw_rgba() && w==physical_w && h==physical_h && w==image.width &&
-               h<=image.height && std::uint64_t(image.width)*image.height==image.samples.size()) {
+               h<=image.height && std::uint64_t(image.width)*image.height==image.pixels->samples.size()) {
                 // Source leases outlive the synchronous Vulkan copy into queue staging.
                 // A vertical crop is a prefix; a narrower row or padded mip is not.
-                words=std::span(image.samples).first(std::size_t(w)*h);
+                words=std::span(image.pixels->samples).first(std::size_t(w)*h);
             } else {
                 auto decoded=native_image::decode(image,source.palette.get(),
                     std::uint64_t(source.texa&255u)|(std::uint64_t((source.texa>>8)&255u)<<32),

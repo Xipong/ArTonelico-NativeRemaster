@@ -11,6 +11,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <deque>
 #include <functional>
 #include <limits>
 #include <map>
@@ -18,6 +19,7 @@
 #include <optional>
 #include <span>
 #include <stdexcept>
+#include <string_view>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -43,20 +45,25 @@ struct SavedImage {
 // Sample values are linear, row-major and unexpanded. An indexed image owns
 // indices independently of the palette selected by any particular material.
 // IDs identify a source lifetime; revisions identify immutable contents.
-struct Image {
-    std::uint64_t id{}, revision{};
-    std::uint32_t width{}, height{}, format{};
+struct ImagePixels {
+    std::uint64_t revision{};
     std::vector<std::uint32_t> samples;
     // Only formats whose wire bytes differ from the samples need separate
     // packed storage (for identity/checkpoint). CT32 and Z32 on little-endian
     // hosts already own those exact bytes in the aligned sample allocation.
     std::vector<std::uint8_t> packed{};
+};
+struct Image {
+    std::uint64_t id{}, revision{};
+    std::uint32_t width{}, height{}, format{};
+    std::shared_ptr<const ImagePixels> pixels;
     bool raw_rgba() const noexcept { return format == 0 || format == 0x30; }
     bool word_backed() const noexcept { return std::endian::native == std::endian::little && raw_rgba(); }
     std::span<const std::uint8_t> source_bytes() const noexcept {
+        if (!pixels)return {};
         if (word_backed())
-            return {reinterpret_cast<const std::uint8_t *>(samples.data()),samples.size()*sizeof(samples[0])};
-        return packed;
+            return {reinterpret_cast<const std::uint8_t *>(pixels->samples.data()),pixels->samples.size()*sizeof(std::uint32_t)};
+        return pixels->packed;
     }
 };
 
@@ -97,6 +104,32 @@ class Registry {
     std::uint64_t next_id_{1}, next_revision_{1};
     std::uint64_t image_generation_{1};
     unsigned palette_insertions_{};
+
+    // Transfers can retire a source and immediately republish its pixels
+    // under a different object. Keep a bounded history of proven values
+    // independently of logical source lifetimes and decoded GPU residency.
+    using PixelHistory=std::multimap<std::size_t,std::shared_ptr<const Image>>;
+    PixelHistory pixel_history_;
+    std::deque<PixelHistory::iterator> pixel_order_;
+    std::size_t pixel_bytes_{};
+    static constexpr std::size_t pixel_budget=16u<<20;
+    static std::size_t pixel_charge(const ImagePixels &pixels) {
+        return pixels.samples.size()*sizeof(std::uint32_t)+pixels.packed.size();
+    }
+    void remember_pixels(std::size_t hash,const std::shared_ptr<const Image> &image) {
+        const auto bytes=pixel_charge(*image->pixels);
+        if (bytes>pixel_budget)return;
+        while (pixel_bytes_+bytes>pixel_budget || pixel_order_.size()>=1024) {
+            const auto oldest=pixel_order_.front();
+            pixel_bytes_-=pixel_charge(*oldest->second->pixels);
+            pixel_history_.erase(oldest);
+            pixel_order_.pop_front();
+        }
+        pixel_order_.emplace_back();
+        try { pixel_order_.back()=pixel_history_.emplace(hash,image); }
+        catch (...) { pixel_order_.pop_back(); throw; }
+        pixel_bytes_+=bytes;
+    }
 
     static std::uint64_t take(std::uint64_t &next) {
         if (!next) throw std::overflow_error("Native image identity exhausted");
@@ -180,6 +213,7 @@ public:
     void clear() {
         if (!images_.empty()) change_images();
         images_.clear(); palettes_.clear(); palette_insertions_ = 0;
+        pixel_order_.clear(); pixel_history_.clear(); pixel_bytes_=0;
         // Retained consumers can outlive a reset; never reuse their IDs.
     }
 
@@ -209,26 +243,43 @@ public:
         before_change();
         auto value = std::make_shared<Image>();
         value->width = upload.width; value->height = upload.height; value->format = upload.format;
-        value->samples.resize(static_cast<std::size_t>(count));
-        if (value->word_backed()) {
-            // Transfer payloads need not be aligned. Never cast guest bytes to words.
-            std::memcpy(value->samples.data(),bytes.data(),bytes.size());
-        } else {
-            for (std::size_t i = 0; i < value->samples.size(); ++i) {
-                if (bits == 4) {
-                    value->samples[i] = (bytes[i / 2] >> ((i & 1u) * 4)) & 15u;
-                } else {
-                    std::uint32_t sample = 0;
-                    for (unsigned byte = 0; byte < bits / 8; ++byte)
-                        sample |= std::uint32_t(bytes[i * (bits / 8) + byte]) << (byte * 8);
-                    value->samples[i] = sample;
-                }
-            }
-            value->packed.assign(bytes.begin(),bytes.end());
-            if (odd_nibble) value->packed.back() &= 15u;
-        }
         value->id = previous == images_.end() ? take(next_id_) : previous->second->id;
         value->revision = take(next_revision_);
+        // The last byte of an odd four-bit transfer includes an undefined
+        // padding nibble. The equality check below verifies its low nibble.
+        const auto hash=std::hash<std::string_view>{}({
+            reinterpret_cast<const char *>(bytes.data()),bytes.size()-unsigned(odd_nibble)});
+        const auto [first,last]=pixel_history_.equal_range(hash);
+        for (auto it=first;it!=last;++it) {
+            if (payload_equal(*it->second,upload,bytes,odd_nibble)) {
+                value->pixels=it->second->pixels;
+                break;
+            }
+        }
+        if (!value->pixels) {
+            auto pixels=std::make_shared<ImagePixels>();
+            pixels->revision=value->revision;
+            pixels->samples.resize(static_cast<std::size_t>(count));
+            if (value->word_backed()) {
+                // Transfer payloads need not be aligned. Never cast guest bytes to words.
+                std::memcpy(pixels->samples.data(),bytes.data(),bytes.size());
+            } else {
+                for (std::size_t i = 0; i < pixels->samples.size(); ++i) {
+                    if (bits == 4) {
+                        pixels->samples[i] = (bytes[i / 2] >> ((i & 1u) * 4)) & 15u;
+                    } else {
+                        std::uint32_t sample = 0;
+                        for (unsigned byte = 0; byte < bits / 8; ++byte)
+                            sample |= std::uint32_t(bytes[i * (bits / 8) + byte]) << (byte * 8);
+                        pixels->samples[i] = sample;
+                    }
+                }
+                pixels->packed.assign(bytes.begin(),bytes.end());
+                if (odd_nibble) pixels->packed.back() &= 15u;
+            }
+            value->pixels=std::move(pixels);
+            remember_pixels(hash,value);
+        }
         change_images();
         images_.insert_or_assign(key, value);
         return value;
@@ -265,7 +316,7 @@ public:
     std::shared_ptr<const Palette> load_palette(const std::shared_ptr<const Palette> &parent,
                                               const Image &source, PalettePatch patch) {
         const auto count = std::uint64_t(source.width) * source.height;
-        if (!palette_format(source.format) || !source.width || !source.height || count != source.samples.size() ||
+        if (!source.pixels || !palette_format(source.format) || !source.width || !source.height || count != source.pixels->samples.size() ||
             patch.first >= 512 || !patch.count || patch.count > 512 ||
             (patch.order == PaletteOrder::csm1_4 && patch.count != 16) ||
             (patch.order == PaletteOrder::csm1_8 && patch.count != 256) ||
@@ -284,7 +335,7 @@ public:
             }
             if (x >= source.width || y >= source.height) return {};
             const auto destination = (patch.first + k) & 511u;
-            entries[destination] = source.samples[static_cast<std::size_t>(y * source.width + x)];
+            entries[destination] = source.pixels->samples[static_cast<std::size_t>(y * source.width + x)];
             valid.set(destination);
         }
         return intern_palette(entries, valid);
@@ -297,8 +348,8 @@ public:
 inline std::optional<std::vector<std::uint32_t>> decode(const Image &image, const Palette *palette,
         std::uint64_t texa, bool aem, std::uint32_t width, std::uint32_t height,
         std::uint32_t palette_storage_format = 0, std::uint32_t palette_first = 0) {
-    if (!width || !height || width > image.width || height > image.height || !bits_per_sample(image.format) ||
-        std::uint64_t(image.width) * image.height != image.samples.size()) return {};
+    if (!image.pixels || !width || !height || width > image.width || height > image.height || !bits_per_sample(image.format) ||
+        std::uint64_t(image.width) * image.height != image.pixels->samples.size()) return {};
     const auto psm = image.format;
     const bool four = psm == 0x14 || psm == 0x24 || psm == 0x2c;
     const bool indexed = four || psm == 0x13 || psm == 0x1b;
@@ -327,7 +378,7 @@ inline std::optional<std::vector<std::uint32_t>> decode(const Image &image, cons
                 lookup = rgba.data();
             }
             for (unsigned y = 0; y < height; ++y) {
-                const auto *row = image.samples.data() + std::size_t(y) * image.width;
+                const auto *row = image.pixels->samples.data() + std::size_t(y) * image.width;
                 std::transform(row, row + width, result.data() + std::size_t(y) * width,
                     [&](auto index) { return lookup[index & (colors - 1)]; });
             }
@@ -335,7 +386,7 @@ inline std::optional<std::vector<std::uint32_t>> decode(const Image &image, cons
         }
     }
     for (unsigned y = 0; y < height; ++y) for (unsigned x = 0; x < width; ++x) {
-        auto value = image.samples[std::size_t(y) * image.width + x];
+        auto value = image.pixels->samples[std::size_t(y) * image.width + x];
         if (indexed) {
             const auto entry = palette_first + (value & (four ? 15u : 255u));
             if (!palette->valid[entry]) return {};
