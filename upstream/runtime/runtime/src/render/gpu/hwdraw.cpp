@@ -11755,9 +11755,9 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             for (unsigned k=0;k<count;++k) {
                 // Older writes cannot change a later snapshot hoisted into
                 // this frontier. Color/depth dependencies stay independent.
+                if (!snapshot::snapshot_conflict(boxes[k],writes[k],box,reads)) continue;
                 const auto &previous=std::get<Draw>(actions[i+k]);
-                if (snapshot::snapshot_conflict(boxes[k],writes[k],box,reads) &&
-                    !adjacent_screen_strips(*this,previous,*draw) &&
+                if (!adjacent_screen_strips(*this,previous,*draw) &&
                     !(k+1==count && adjacent_screen_triangles(*this,previous,*draw))) {
                     ordered=false;break;
                 }
