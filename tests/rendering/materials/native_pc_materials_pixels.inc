@@ -1790,6 +1790,36 @@ void texture_motion() {
     std::cout<<"PASS PC materials: camera endpoints/quarter/midpoint, immutable image replacement and retained interpolation resource lifetime.\n";
 }
 
+void field_bounds_bench() {
+    WorldInstance node;
+    auto mesh=std::make_shared<WorldMesh>();
+    node.mesh=mesh;
+    node.scissor={0,0,2560,1440};
+    mesh->bounds={scene_source::Vector{0,0,0,1},scene_source::Vector{28,32,0,1}};
+    WorldUniform pose{};
+    pose.model=pose.billboard=identity;
+    pose.rect={640,448,1440,1};pose.parameters[1]=2560;
+    scene_source::Camera camera{};
+    camera.view=camera.projection=identity;
+    for(unsigned frame=0;frame<108;++frame) {
+        const auto start=std::chrono::steady_clock::now();
+        const auto cpu=std::clock();
+        unsigned visible=0,expected=0;
+        for(unsigned i=0;i<1024;++i) {
+            const bool outside=i%5==0;
+            pose.billboard[3][0]=outside ? -150.f : float((i*17+frame)%590);
+            pose.billboard[3][1]=float((i*41+frame)%400);
+            visible+=world_sample_bounds<true>(node,pose,camera).area()!=0;
+            expected+=!outside;
+        }
+        const auto elapsed_cpu=std::clock()-cpu;
+        const auto wall=std::chrono::steady_clock::now()-start;
+        need(visible==expected,"field visibility changed at a sampled pose");
+        if(frame>=8)std::printf("BOUNDS wall_us=%.3f process_cpu_us=%.3f visible=%u\n",
+            std::chrono::duration<double,std::micro>(wall).count(),elapsed_cpu*1.e6/CLOCKS_PER_SEC,visible);
+    }
+}
+
 void field_coverage_bench() {
     initialize(PSMCT24,512,384);
     std::vector<Recipe> field;
