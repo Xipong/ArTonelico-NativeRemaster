@@ -222,6 +222,21 @@ void run() {
             setup[52]=0;setup[41]=1048576u;
             assert(!coverage::authored_chart(setup.data(),uv));
             setup[41]=0;
+            if (!irregular) {
+                auto rectangle=geometry;
+                rectangle.vertices[1]=rectangle.vertices[3];
+                rectangle.vertices.resize(2);
+                rectangle.count=2;
+                rectangle.topology=scene::WorldTopology::rectangle;
+                const auto sprite_uv=coverage::source_uv(rectangle);
+                assert(sprite_uv==uv);
+                setup[41]=4u|262144u;
+                assert(coverage::authored_chart(setup.data(),sprite_uv)==chart);
+                setup[41]=0;
+                const auto sprite_bounds=coverage::local_bounds(rectangle,sprite_uv,*support);
+                assert(sprite_bounds && sprite_bounds->original==bounds->original &&
+                       sprite_bounds->support==bounds->support);
+            }
 
             for(const auto hor_plus:{1.f,.75f,.5625f})for(unsigned width:{641u,1599u}) {
                 const std::array viewport{640.f,448.f,float(width/2+21),hor_plus};

@@ -6052,10 +6052,12 @@ void scene_world_draw(SceneWorldDraw draw) {
         }
         const auto raster=pc_material::decode(words.data());
         std::optional<qmap_alpha_support::Chart> qmap_chart;
-        if(qmap && object.source.kind==scene_source::qmap_quad && draw.native_image &&
+        const auto &mesh_shape=*object.geometry;
+        const bool billboard_chart=(mesh_shape.topology==scene_source::WorldTopology::rectangle && mesh_shape.count==2) ||
+            (mesh_shape.topology==scene_source::WorldTopology::strip && mesh_shape.count==4);
+        if(qmap && billboard_chart && draw.native_image &&
            draw.native_image->levels==1 && draw.native_image->palette && !draw.replacement &&
            !object.program && !object.floor_plane_count &&
-           object.geometry->topology==scene_source::WorldTopology::strip && object.geometry->count==4 &&
            qmap_alpha_support::zero_opacity_is_inert(raster)) {
             qmap_chart=qmap_alpha_support::authored_chart(words.data(),qmap_alpha_support::source_uv(*object.geometry));
         }
