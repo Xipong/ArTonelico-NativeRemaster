@@ -964,7 +964,10 @@ At1VkRenderPipeline build_pipeline(const Look &l, bool depth_only, bool alpha_on
     d.layout = local_color ? g_gpu.local_color_pl : world ? g_gpu.world_pl :
         l.reads_fork_alpha ? g_gpu.fork_alpha_pl : g_gpu.render_pl;
     d.vertex.module = g_gpu.render_module;
-    d.vertex.entryPoint = sv(l.reads_fork_alpha ? "vs_ct24_fork" : l.sloped_depth ? "vs_depth" : "vs");
+    // Both fragment-depth programs write the complete D32 value. Screen
+    // vertices still carry v.z as the depth delta, and the fixed in-range
+    // clip Z preserves the same coverage for flat attachment comparisons.
+    d.vertex.entryPoint = sv(l.reads_fork_alpha ? "vs_ct24_fork" : fragment_depth ? "vs_depth" : "vs");
     d.vertex.bufferCount = 1;
     d.vertex.buffers = &vbl;
     if (solid_screen) d.vertex.entryPoint=sv("vs_solid_screen");
