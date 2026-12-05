@@ -1707,6 +1707,7 @@ constexpr auto floor_polygon_words=sizeof(FloorPolygon)/sizeof(std::uint32_t);
 using FloorPolygonWords=std::array<std::uint32_t,floor_polygon_words>;
 NativeParameterArena<floor_polygon_words,At1VkBufferUsage_Storage> world_floor_polygons{"world clipped floor corners"};
 SceneBuffer world_floor_indices;
+SceneBuffer world_identity_roster;
 // Only the operation words are immutable CPU data. UV values can be
 // produced by compute and must not be overwritten by a deferred upload.
 NativeParameterArena<4,At1VkBufferUsage_Uniform> world_uv_operations;
@@ -4198,7 +4199,7 @@ void scene_reset(bool source_replaced) {
         live::world_materials.reset();
         live::LV.world_sample_pose_pages={};live::LV.world_indirect_input_pages={};
         live::world_parameters.reset();
-        live::world_floor_polygons.reset();live::world_floor_indices.reset();
+        live::world_floor_polygons.reset();live::world_floor_indices.reset();live::world_identity_roster.reset();
         live::world_camera_leases={};live::next_world_camera=live::last_world_camera=0;live::world_cameras.reset();
         live::world_models.reset();live::field_model_parameters={};
         for(auto &arena:live::world_uv_values)arena.reset();
@@ -7395,9 +7396,9 @@ public:
         state_.blend={value,value,value,value};
         constant_set_=true;state_.setBlend=true;
     }
-    void draw(std::uint32_t count,std::uint32_t first,std::uint32_t instance=0) {
+    void draw(std::uint32_t count,std::uint32_t first,std::uint32_t instance=0,std::uint32_t instances=1) {
         draw_trace::direct_draw();
-        at1VkRenderPassDrawWithState(pass_,&state_,count,1,first,instance);
+        at1VkRenderPassDrawWithState(pass_,&state_,count,instances,first,instance);
         state_.setPipeline=state_.setBlend=state_.setScissor=false;
         state_.setMask=state_.vertexMask=0;
     }
@@ -8339,17 +8340,21 @@ struct WorldPaint {
         return {mesh_bounds[0],mesh_bounds[1],scissor,{count,first,instance,unsigned(cull)},
             {material_offsets[0]/4,camera_offset/4,setup_words,0}};
     }
-    void paint_indirect(NativePassCommands &commands,At1VkDescriptorSet input,std::uint32_t offset,
+    void paint_bucket(NativePassCommands &commands,At1VkDescriptorSet input,std::uint32_t offset,
                         unsigned first_candidate,unsigned candidates,unsigned draw_capacity,unsigned bucket,
-                        std::uint64_t command_base) const {
+                        std::uint64_t command_base,At1VkBuffer identity) const {
         commands.vertices(0,vertices);
-        commands.vertices(1,g_gpu.world_indirect_commands,command_base+world_indirect_roster_offset,
+        commands.vertices(1,identity ? identity : g_gpu.world_indirect_commands,identity ? 0 : command_base+world_indirect_roster_offset,
                           world_indirect_roster_bytes);
         commands.binding(0,material,material_offsets.data(),material_offsets.size());
         commands.binding(1,input,&offset);
         commands.scissor(scissor.data());
         if (blend) commands.blend(blend_constant);
         commands.pipeline(pipelines[0]);
+        if (identity) {
+            commands.draw(count,first,first_candidate,candidates);
+            return;
+        }
         commands.draw_indirect(g_gpu.world_indirect_commands,command_base+16ull*first_candidate,draw_capacity,
                                command_base+16ull*(world_indirect_limit+bucket),candidates);
     }
@@ -8421,7 +8426,7 @@ public:
         previous_.reset();
     }
     void bucket(const WorldPaint &run,unsigned ordinal,unsigned capacity,
-                unsigned flush=0,unsigned block=0,unsigned bucket=0) {
+                unsigned flush=0,unsigned block=0,unsigned bucket=0,bool instanced=false) {
         unsigned reasons=frontier_;
         if (previous_) {
             reasons|=previous_->bucket_splits<true>(run);
@@ -8441,7 +8446,7 @@ public:
                     "start=%u reasons=%u kind=%s flush=%u block=%u bucket=%u records=%u\n",
                     id.route,draw_trace::number(id.source),draw_trace::number(id.next),
                     draw_trace::number(id.serial),draw_trace::number(stream_),ordinal,
-                    previous_ordinal_,unsigned(start),reasons,run.indirect ? "indirect" : "direct",
+                    previous_ordinal_,unsigned(start),reasons,instanced ? "instanced" : run.indirect ? "indirect" : "direct",
                     flush,block,bucket,capacity);
             }
         }
@@ -8646,6 +8651,7 @@ class SceneRenderPass {
     WorldAttachments pending_target_{};
     At1VkEncoder pending_encoder_{};
     unsigned pending_block_count_{},pending_bucket_start_{};
+    bool fixed_roster_{true};
     std::optional<ReplayParameterSlab> indirect_upload_;
     At1VkEncoder indirect_encoder_{};
     std::array<SceneBuffer,1> spill_page_{};
@@ -8663,6 +8669,7 @@ class SceneRenderPass {
         }
         pending_.clear();pending_encoder_=nullptr;
         pending_block_count_=0;
+        fixed_roster_=true;
     }
     bool seal_indirect_input() {
         const bool ok=!indirect_upload_ || indirect_upload_->finish();
@@ -8812,12 +8819,28 @@ class SceneRenderPass {
         const auto blocks=pending_block_count_;
         [[maybe_unused]] const auto draw_flush=draw_trace::current ? ++draw_trace::current->indirect_flushes : 0;
         if (blocks) end_pass(world_split_block);
+        // With no cullable candidates and a single mesh range per material,
+        // the compute pass would emit one instanced draw per bucket and an
+        // identity roster. Use the authored ranges directly.
+        At1VkBuffer identity{};
+        if (blocks && fixed_roster_) {
+            if (!world_identity_roster) {
+                constexpr auto indices=[] {
+                    std::array<std::uint32_t,world_indirect_limit> result{};
+                    for (unsigned i=0;i<result.size();++i) result[i]=i;
+                    return result;
+                }();
+                world_identity_roster=resident_buffer(std::span<const std::uint32_t>(indices),
+                    At1VkBufferUsage_Vertex,"world identity roster");
+            }
+            identity=world_identity_roster.get();
+        }
         // Upload and prepare all immutable inputs before opening either GPU
         // pass. Each dispatch owns a separate output window, so none can
         // overwrite commands that an earlier raster bucket still needs.
         for (unsigned i=0;i<blocks;++i)
             if (!prepare_indirect(encoder,i,prepared[i])) return false;
-        if (blocks) {
+        if (blocks && !identity) {
             // Every block owns a disjoint output window. The encoder records
             // their shared input/output dependency once before this batch.
             std::array<At1VkComputeDispatch,world_indirect_block_limit> dispatches{};
@@ -8863,10 +8886,14 @@ class SceneRenderPass {
                 continue;
             }
             const auto &batch=prepared[item.block];
-            run.paint_indirect(commands_,batch.input,batch.offset,item.candidate,item.capacity,item.draw_capacity,
-                item.bucket,item.block*world_indirect_bytes);
+            run.paint_bucket(commands_,batch.input,batch.offset,item.candidate,item.capacity,item.draw_capacity,
+                item.bucket,item.block*world_indirect_bytes,identity);
+            if (identity) {
+                ++native_draws;
+                if (auto *frame=draw_trace::current) frame->uncullable_candidates-=item.capacity;
+            }
             if (draw_audit_) draw_audit_->bucket(run,first_ordinal+static_cast<unsigned>(at),item.capacity,
-                draw_flush,item.block,item.bucket);
+                draw_flush,item.block,item.bucket,identity!=nullptr);
             at+=item.capacity;
         }
         discard_pending();
@@ -8917,6 +8944,7 @@ class SceneRenderPass {
             else input_page.first=at;
             input_page.last=at;
             item.block=block;
+            if (run.cull) fixed_roster_=false;
             item.candidate=input_page.candidates++;
             if (at && pending_.back().paint.indirect &&
                 pending_.back().block==block && pending_.back().paint.same_bucket(run)) {
@@ -8925,7 +8953,10 @@ class SceneRenderPass {
                 // Removing culled candidates cannot create more contiguous
                 // vertex-range runs than the complete authored sequence.
                 const auto &previous=pending_.back().paint;
-                bucket.draw_capacity+=previous.first!=run.first || previous.count!=run.count;
+                if (previous.first!=run.first || previous.count!=run.count) {
+                    ++bucket.draw_capacity;
+                    fixed_roster_=false;
+                }
             } else {
                 pending_bucket_start_=at;
                 item.bucket=input_page.buckets++;
@@ -12456,7 +12487,7 @@ void scene_shutdown(bool descriptor_caches_alive) noexcept {
     world_geometry_pages.reset(); world_material_buffers.clear(); world_materials.reset();
     world_parameters.reset(); world_models.reset(); field_model_parameters={};
     world_camera_leases={}; next_world_camera=last_world_camera=0; world_cameras.reset();
-    world_floor_polygons.reset(); world_floor_indices.reset();
+    world_floor_polygons.reset(); world_floor_indices.reset(); world_identity_roster.reset();
     for (auto &arena:world_uv_values) arena.reset();
     world_uv_operations.reset(); world_uv_constants.reset(); world_uv_literals.clear(); field_params.reset();
 
