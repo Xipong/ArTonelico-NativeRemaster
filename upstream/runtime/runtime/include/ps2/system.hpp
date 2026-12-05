@@ -144,6 +144,7 @@ std::uint32_t picture_frame();  // the emulation frame of the picture render_pen
 enum class Rendered { idle, presented, busy };
 Rendered render_pending(bool surface, const std::function<void(const std::uint32_t *rgba, std::uint32_t width, std::uint32_t height)> &copy,
                         const std::function<void()> &before_present, double budget_ms);
+bool render_source_backlogged(); // render owner
 void wait_render_work(int timeout_ms);
 std::uint32_t render_wake_ticket();
 void wait_render_work(int timeout_ms, std::uint32_t observed_wake);

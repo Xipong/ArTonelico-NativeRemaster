@@ -4179,6 +4179,14 @@ bool scheduled_picture_available() {
         !g_device_lost.load(std::memory_order_acquire);
 }
 
+bool scheduled_picture_already_shown() {
+    return scheduled_picture_available() && g_picture.revision &&
+        g_retained_presented.load(std::memory_order_acquire) == g_picture.revision &&
+        g_presented_overlay_revision.load(std::memory_order_acquire) == g_overlay_revision &&
+        !g_pending_present_source.load(std::memory_order_acquire) &&
+        !g_present_capture.armed() && !surface_recovery_pending();
+}
+
 PictureAdmission present_scheduled_picture(bool redraw) {
     (void)redraw; // overlays participate in the same display invocation
     if (!scheduled_picture_available()) return PictureAdmission::no_work;

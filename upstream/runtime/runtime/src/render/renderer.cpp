@@ -1467,10 +1467,15 @@ bool display(const DisplayPicture &picture, std::vector<std::uint32_t> &rgba,
     rgba.clear();width=height=0;return false;
 }
 
-// Transport credits cover completed sources in the FIFO. The render owner
-// can also hold one source locally while selecting and sealing its image.
+// Count completed source frames at the transport, independently of display ACKs.
 static std::atomic<std::uint32_t> g_received_sources{0};
-static std::uint32_t g_published_sources = 0;
+static std::atomic<std::uint32_t> g_published_sources{0};
+
+bool render_source_backlogged() {
+    const auto received = g_received_sources.load(std::memory_order_relaxed);
+    const auto published = g_published_sources.load(std::memory_order_relaxed);
+    return published - received >= 2 || queue::render().producer_waiting_for_space();
+}
 
 static void receive_source_marker() {
     queue::render().pop();
@@ -1624,12 +1629,12 @@ void post_present() {
     {
         const tail_trace::Scope enqueue("ee-present-enqueue", frame);
         const hitch_history::Scope publish("source-enqueue", "ee", frame, source.token, queued_aspect);
+        // Make the credit visible before the ring can expose its marker.
+        g_published_sources.fetch_add(1, std::memory_order_relaxed);
         queue::render().post_boundary({queue::kPresent, source.token, queued_aspect | (movie ? 4u : 0u), picture});
     }
     session_timing::session.published(source.token, source.epoch);
     hitch_history::observe(hitch_history::Counter::source_publish, source.token);
-    ++g_published_sources;
-
 }
 
 Rendered render_pending(const std::function<void(const DisplayPicture &)> &on_present, double budget_ms) {

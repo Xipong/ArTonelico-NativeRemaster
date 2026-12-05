@@ -3366,8 +3366,14 @@ int run_window(const std::function<int()> &emulate) {
             const bool visible = g_window && !(SDL_GetWindowFlags(g_window)&(SDL_WINDOW_MINIMIZED|SDL_WINDOW_HIDDEN));
             ps2::renderer::gpu::set_scheduled_surface_visible(visible);
             ps2::renderer::gpu::set_visual_running(visible && !g_menu.is_open() && !g_overlay_on);
-            service_gpu_presentation(false,trace_slow || trace_prior ? present_trace.get() : nullptr,true);
-            budget=host_presentation::boundary.work_budget_ms(8.0);
+            // When source work has backed up, give it one bounded turn before
+            // repeating an image that already reached the display. The normal
+            // post-render pump still runs and a source seal ends this turn.
+            if (!visible || !ps2::render_source_backlogged() ||
+                !ps2::renderer::gpu::scheduled_picture_already_shown()) {
+                service_gpu_presentation(false,trace_slow || trace_prior ? present_trace.get() : nullptr,true);
+                budget=host_presentation::boundary.work_budget_ms(budget);
+            }
         }
         const bool capture_held = capture_holds_source();
         const auto render_begin = trace_window ? WaitLog::Clock::now() : WaitLog::Clock::time_point{};

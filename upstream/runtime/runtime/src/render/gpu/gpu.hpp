@@ -120,6 +120,7 @@ void set_scheduled_surface_visible(bool visible);
 // Source publications update the scene; they do not reserve display turns.
 void set_visual_running(bool running);
 bool scheduled_picture_available();
+bool scheduled_picture_already_shown(); // render owner, including its window overlay
 enum class PictureAdmission { no_work, deferred, pending, completed, rejected };
 using PresentationClock = std::chrono::steady_clock;
 PictureAdmission present_scheduled_picture(bool redraw=false);
