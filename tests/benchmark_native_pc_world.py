@@ -106,7 +106,7 @@ def main():
         manifest = {p.relative_to(source).as_posix(): digest(p.read_bytes())
                     for p in (source / 'upstream/runtime/engine/vulkan').rglob('*') if p.is_file()}
         report['vulkan_sha256'][revision] = digest(library.read_bytes())
-        if manifest != receipt['sources'] or receipt['library_sha256'] != report['vulkan_sha256'][revision]:
+        if manifest != receipt['sources'] or receipt['library_sha256'] != digest((sdk / 'lib/libat1_vulkan.a').read_bytes()):
             raise ValueError(f'Vulkan SDK {sdk} does not match source revision {revision}')
         build_env = env | {'AGENT_OBJ_DIR': str(obj), 'AT1_LINUX_VULKAN_ROOT': str(sdk)}
         run(['python3', str(source / RUNNER), '--optimize', '--pc-material-only', '--build-only'], cwd=source,
