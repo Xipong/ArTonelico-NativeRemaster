@@ -58,13 +58,12 @@ fn export_depth(at:vec2<i32>,value:f32)->u32 {
 }
 )WGSL" : R"WGSL(
 @group(0) @binding(2) var output_depth:texture_storage_2d<r32uint,read_write>;
-fn old_depth(at:vec2<i32>)->u32 { return textureLoad(output_depth,at).x; }
-)WGSL";
-        if (!derive) source+=R"WGSL(
 fn export_depth(at:vec2<i32>,value:f32)->u32 {
-    let old=old_depth(at);
-    let unchanged=f32(min(old,0xffffffu))/16777216.0;
-    return select(u32(clamp(round(value*16777216.0),0.0,16777215.0)),old,value==unchanged);
+    // Only the D32 ceiling represents more than one exact integer.
+    if (value==16777215.0/16777216.0) {
+        return max(0xffffffu,textureLoad(output_depth,at).x);
+    }
+    return u32(clamp(round(value*16777216.0),0.0,16777215.0));
 }
 )WGSL";
         source+=R"WGSL(
