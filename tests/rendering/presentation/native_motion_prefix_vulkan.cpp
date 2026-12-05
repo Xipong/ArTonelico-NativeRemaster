@@ -1705,6 +1705,7 @@ void scene_fork_recycled_color_fixture() {
 }
 
 #include "portrait_dialogue_vulkan.inc"
+#include "projected_dialogue_ink.inc"
 #include "native_display_resource_pixels.inc"
 #include "native_surface_feedback_pixels.inc"
 #include "native_source_image_pixels.inc"
@@ -1855,6 +1856,10 @@ int main(int argc,char **argv) try {
     }
     if (argc == 2 && std::string_view(argv[1]) == "native-pc-translation") {
         hw::pc_translation_test::instance_motion();
+        return 0;
+    }
+    if (argc==2 && std::string_view(argv[1])=="projected-dialogue-ink") {
+        hw::projected_dialogue_ink();
         return 0;
     }
     if (argc == 2 && std::string_view(argv[1]) == "resident-materials") {
