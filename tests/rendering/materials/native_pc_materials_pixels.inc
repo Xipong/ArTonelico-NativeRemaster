@@ -1731,20 +1731,22 @@ void opaque_screen_depth() {
          "zero-depth sprites overwrite covered seed depth while retaining its margin");
     auto texture=make_sampled_texture(g_device,At1VkTextureFormat_RGBA8Unorm,1,1,1);
     need(at1VkUploadRgba8MipChain(g_device,texture->texture,1,&mip),"upload raw triangle texture");
-    const auto triangles=[&](bool descending,bool barrier,bool pull_edge) {
+    const auto triangles=[&](bool descending,bool barrier,bool pull_edge,bool depth_test) {
         OwnedScene scene;
         scene.device=g_device;scene.continuity=1;scene.projection=1.f;scene.seed=seed;
         scene.width=scene.logical_w=width;scene.height=scene.logical_h=height;
         const std::array<unsigned,3> first=descending ? std::array{0u,1u,3u} : std::array{0u,1u,2u};
         const std::array<unsigned,3> second=descending ? std::array{0u,2u,3u} : std::array{2u,1u,3u};
         for (unsigned i=0;i<3;++i) {
-            const unsigned z=200u+i*157u;
+            const unsigned z=depth_test ? 514u-i*157u : 200u+i*157u;
             OwnedScene::RasterSetup setup{};
             setup[0]=0xaa1au;setup[3]=PSMCT24;setup[6]=PSMZ16S;setup[7]=0x44100;
             setup[23]=0xffffu;setup[48]=z;
+            if (depth_test) { setup[0]|=64u;setup[7]=0x44215;setup[8]=64; } // GEQUAL Z and framebuffer-only alpha failure
             OwnedScene::Draw draw{};
             draw.texture=texture;draw.destination=true;draw.run.shapes=1;draw.run.vertices=3;
-            draw.run.look.native_compose=draw.run.look.zwrite=true;draw.run.look.mask=7;
+            draw.run.look=classify(setup.data(),true);
+            if (draw.run.look.two_pass) draw.run.counts={3};
             draw.run.scissor[2]=width;draw.run.scissor[3]=height;
             std::array<Vtx,3> vertices;
             // Both diagonals lie on sample centers, with the outer rectangle
@@ -1754,24 +1756,27 @@ void opaque_screen_depth() {
                 float x=6.5f+float(order[n]&1u)*20.f;
                 const float y=7.5f+float(order[n]>>1)*20.f;
                 if (pull_edge && i==1 && n==0)x+=2;
-                vertices[n]={x,y,float(z)*depth_unit,float(48+i*71),128,94,47,8,8,1,0,0};
+                vertices[n]={x,y,float(z)*depth_unit,float(48+i*71),128,94,(depth_test && i!=1) ? 96.f : 47.f,8,8,1,0,0};
             }
             if (barrier && i)scene.actions.emplace_back(OwnedScene::Canvas{});
             scene.hold_draw(draw,setup.data(),vertices);
         }
         auto encoder=at1VkBeginEncoding(g_device);
-        measured_sprite_target=target->color();sprite_color_copies=0;
+        measure_world=true;world_color_copies=world_depth_copies=0;
         need(scene.record_at(1,encoder,*target),"record adjacent raw Screen triangles");
-        measured_sprite_target=nullptr;
-        need(sprite_color_copies==(barrier || pull_edge ? 3u : 2u),"only matching opposite diagonal halves can observe the same framebuffer snapshot");
+        measure_world=false;
+        const auto expected=barrier || pull_edge ? 3u : 2u;
+        need(world_color_copies==expected && world_depth_copies==(depth_test ? expected : 0u),
+             "only matching opposite diagonal halves can share the previous RGB and Z");
         auto pixels=read(encoder,target->color(),planes->depth,width,height,LV.replay_scratch.planes->depth_owner->integer);
         scene.recording_submitted(*target);
         return pixels;
     };
-    for (bool descending:{false,true}) for (bool pull_edge:{false,true}) {
-        const auto reference=triangles(descending,true,pull_edge),paired=triangles(descending,false,pull_edge);
+    for (bool descending:{false,true}) for (bool pull_edge:{false,true}) for (bool depth_test:{false,true}) {
+        const auto reference=triangles(descending,true,pull_edge,depth_test),paired=triangles(descending,false,pull_edge,depth_test);
         need(reference.color==paired.color && reference.exact==paired.exact && reference.depth==paired.depth &&
-             paired.exact[0]==183 && std::ranges::count(paired.exact,357u)>0 && std::ranges::count(paired.exact,514u)>0,
+             paired.exact[0]==183 && std::ranges::count(paired.exact,514u)>0 &&
+             (depth_test ? std::ranges::count(paired.exact,200u)==0 : std::ranges::count(paired.exact,357u)>0),
              "both diagonals retain every blended pixel and both depth planes over nonzero prior Z");
     }
 
