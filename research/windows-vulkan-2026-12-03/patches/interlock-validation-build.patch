@@ -1,0 +1,12 @@
+diff --git a/native/hal/src/interlock.rs b/native/hal/src/interlock.rs
+index caf40077fa81c63432d06d5b257b8ccb71dd744e..d5ef8cd1bc875597b775201c391af0f6138fe467 100644
+--- a/native/hal/src/interlock.rs
++++ b/native/hal/src/interlock.rs
+@@ -161 +161,6 @@ impl Shader {
+-        lower(&words, &ordered_images).ok_or("unexpected SPIR-V shape for ordered fragment".into())
++        let result=lower(&words, &ordered_images).ok_or("unexpected SPIR-V shape for ordered fragment".to_owned())?;
++        if let Some(path)=std::env::var_os("AT1_QA_LOCAL_SPIRV_OUTPUT") {
++            let bytes: Vec<_>=result.iter().flat_map(|word| word.to_le_bytes()).collect();
++            std::fs::write(path,bytes).map_err(|error| error.to_string())?;
++        }
++        Ok(result)

@@ -1,0 +1,17 @@
+{
+  "player_sha256": "f7b4ff6e7d330820ecaf4a026e1f7c316e7fc14cfde4a8df85f72cee001fd517",
+  "enqueue_marker": 1420,
+  "sdl_marker": 1420,
+  "ee_latch_frame": 1421,
+  "ee_event_sequence": 13,
+  "sio2_frame": 1421,
+  "sdl_clock_resolution_ms": 1,
+  "sdl_clock_correlation_bracket_ms": 0.0,
+  "enqueue_to_latch_ms": 14.1338,
+  "sdl_to_latch_estimate_ms": 14.1148,
+  "sdl_to_sio2_estimate_ms": 28.7073,
+  "effect_source": 1422,
+  "display_mode": "Composed: Flip",
+  "sdl_to_display_estimate_ms": 54.71,
+  "enqueue_to_display_ms": 54.729
+}

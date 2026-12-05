@@ -1,0 +1,1436 @@
+{
+  "at1-runs\\qhd-125-clock-a1r": {
+    "player_sha256": "9d7534767ff0ba30bdec03f38b5d973b256d42d25c623bcfabe7c1c0fe1c996d",
+    "source_window": [
+      1420,
+      1533
+    ],
+    "route": {
+      "boot_manifest_sha256": "717d5661480febef1f183f62c885725c2b38cf73908495b21e392495896e6ff1",
+      "inputs": [
+        "375:start:8",
+        "470:circle:8",
+        "550:circle:8",
+        "855:circle:8",
+        "950:circle:8",
+        "1420:down+right:114"
+      ],
+      "viewport": [
+        2560,
+        1440,
+        125,
+        "1",
+        "0"
+      ],
+      "skip_opening": "1"
+    },
+    "gpu_adapter": "[gpu] AMD Radeon RX 6800 XT (AMD proprietary driver 26.11.2 (AMD proprietary shader compiler) (direct wgpu-hal)) on Vulkan",
+    "process_cpu_seconds": 14.234375,
+    "ee_timing_ms": {
+      "wall_ms": {
+        "n": 114,
+        "p50": 16.65,
+        "p95": 16.94,
+        "p99": 16.95,
+        "max": 17.01
+      },
+      "cpu_ms": {
+        "n": 114,
+        "p50": 0.0,
+        "p95": 46.88,
+        "p99": 46.88,
+        "max": 46.88
+      },
+      "wait_window_ms": {
+        "n": 114,
+        "p50": 0.12,
+        "p95": 0.16,
+        "p99": 0.23,
+        "max": 0.28
+      },
+      "wait_sound_ms": {
+        "n": 114,
+        "p50": 14.355,
+        "p95": 14.76,
+        "p99": 14.88,
+        "max": 14.99
+      }
+    },
+    "counts": {
+      "application_acked": 114,
+      "duplicate_acks": 0,
+      "unmatched_present_starts": 0,
+      "displayed_unique_originals": 114,
+      "extra_displayed_source_matches": 0,
+      "displayed_originals_missing": 0,
+      "displayed_source_gaps_over_20_ms": 33
+    },
+    "rates": {
+      "displayed_unique_per_second": 59.862
+    },
+    "display_modes": {
+      "Composed: Flip": 114
+    },
+    "distributions_ms": {
+      "stamp_to_deadline_ms": {
+        "n": 114,
+        "p50": 16.7169,
+        "p95": 17.034,
+        "p99": 17.1409,
+        "max": 17.2187
+      },
+      "application_ack_gap_ms": {
+        "n": 114,
+        "p50": 16.8781,
+        "p95": 23.388,
+        "p99": 26.0569,
+        "max": 28.3472
+      },
+      "present_to_display_ms": {
+        "n": 114,
+        "p50": 8.3452,
+        "p95": 12.7697,
+        "p99": 12.9418,
+        "max": 13.0327
+      },
+      "present_to_render_complete_ms": {
+        "n": 114,
+        "p50": 0.4965,
+        "p95": 1.5549,
+        "p99": 3.2069,
+        "max": 3.7863
+      },
+      "render_complete_to_display_ms": {
+        "n": 114,
+        "p50": 7.7902,
+        "p95": 12.2892,
+        "p99": 12.3998,
+        "max": 12.519
+      },
+      "publish_to_display_ms": {
+        "n": 114,
+        "p50": 43.8773,
+        "p95": 44.9809,
+        "p99": 48.9153,
+        "max": 49.1095
+      },
+      "previous_ee_edge_to_display_ms": {
+        "n": 114,
+        "p50": 46.8221,
+        "p95": 47.1192,
+        "p99": 51.0545,
+        "max": 51.0592
+      },
+      "displayed_source_gap_ms": {
+        "n": 114,
+        "p50": 16.6709,
+        "p95": 20.863,
+        "p99": 24.9903,
+        "max": 25.0103
+      },
+      "present_start_gap_ms": {
+        "n": 114,
+        "p50": 16.8522,
+        "p95": 23.589,
+        "p99": 26.6497,
+        "max": 28.3157
+      },
+      "surface_acquire_ms": {
+        "n": 114,
+        "p50": 0.7066,
+        "p95": 6.2299,
+        "p99": 7.9104,
+        "max": 8.3558
+      }
+    },
+    "phase_rows": [
+      {
+        "frame": 1420,
+        "phase_ms": 16.795,
+        "admission_late_ms": 0.1064
+      },
+      {
+        "frame": 1421,
+        "phase_ms": 16.7011,
+        "admission_late_ms": 0.0326
+      },
+      {
+        "frame": 1422,
+        "phase_ms": 16.5507,
+        "admission_late_ms": 0.4279
+      },
+      {
+        "frame": 1423,
+        "phase_ms": 16.8125,
+        "admission_late_ms": 0.0469
+      },
+      {
+        "frame": 1424,
+        "phase_ms": 16.711,
+        "admission_late_ms": 0.2015
+      },
+      {
+        "frame": 1425,
+        "phase_ms": 16.7811,
+        "admission_late_ms": 0.0987
+      },
+      {
+        "frame": 1426,
+        "phase_ms": 16.7658,
+        "admission_late_ms": 0.118
+      },
+      {
+        "frame": 1427,
+        "phase_ms": 16.7078,
+        "admission_late_ms": 0.0028
+      },
+      {
+        "frame": 1428,
+        "phase_ms": 16.552,
+        "admission_late_ms": 0.155
+      },
+      {
+        "frame": 1429,
+        "phase_ms": 16.5658,
+        "admission_late_ms": 0.2337
+      },
+      {
+        "frame": 1430,
+        "phase_ms": 16.5964,
+        "admission_late_ms": 0.1663
+      },
+      {
+        "frame": 1431,
+        "phase_ms": 16.577,
+        "admission_late_ms": 0.1548
+      },
+      {
+        "frame": 1432,
+        "phase_ms": 16.5636,
+        "admission_late_ms": 0.106
+      },
+      {
+        "frame": 1433,
+        "phase_ms": 16.5183,
+        "admission_late_ms": 0.3108
+      },
+      {
+        "frame": 1434,
+        "phase_ms": 16.6952,
+        "admission_late_ms": 0.1508
+      },
+      {
+        "frame": 1435,
+        "phase_ms": 16.7296,
+        "admission_late_ms": 0.0922
+      },
+      {
+        "frame": 1436,
+        "phase_ms": 16.7224,
+        "admission_late_ms": 0.2149
+      },
+      {
+        "frame": 1437,
+        "phase_ms": 16.7765,
+        "admission_late_ms": 0.1835
+      },
+      {
+        "frame": 1438,
+        "phase_ms": 16.8165,
+        "admission_late_ms": 0.0915
+      },
+      {
+        "frame": 1439,
+        "phase_ms": 16.7025,
+        "admission_late_ms": 0.1372
+      },
+      {
+        "frame": 1440,
+        "phase_ms": 16.6515,
+        "admission_late_ms": 0.6315
+      },
+      {
+        "frame": 1441,
+        "phase_ms": 17.112,
+        "admission_late_ms": 0.013
+      },
+      {
+        "frame": 1442,
+        "phase_ms": 16.9713,
+        "admission_late_ms": 0.1501
+      },
+      {
+        "frame": 1443,
+        "phase_ms": 16.9851,
+        "admission_late_ms": 0.0804
+      },
+      {
+        "frame": 1444,
+        "phase_ms": 16.8675,
+        "admission_late_ms": 0.0668
+      },
+      {
+        "frame": 1445,
+        "phase_ms": 16.7535,
+        "admission_late_ms": 0.0316
+      },
+      {
+        "frame": 1446,
+        "phase_ms": 16.6217,
+        "admission_late_ms": 0.1847
+      },
+      {
+        "frame": 1447,
+        "phase_ms": 16.6602,
+        "admission_late_ms": 0.198
+      },
+      {
+        "frame": 1448,
+        "phase_ms": 16.6506,
+        "admission_late_ms": 0.1164
+      },
+      {
+        "frame": 1449,
+        "phase_ms": 16.5758,
+        "admission_late_ms": 0.1613
+      },
+      {
+        "frame": 1450,
+        "phase_ms": 16.564,
+        "admission_late_ms": 0.4294
+      },
+      {
+        "frame": 1451,
+        "phase_ms": 16.8373,
+        "admission_late_ms": 0.0598
+      },
+      {
+        "frame": 1452,
+        "phase_ms": 16.7584,
+        "admission_late_ms": 0.0378
+      },
+      {
+        "frame": 1453,
+        "phase_ms": 16.6747,
+        "admission_late_ms": 0.2773
+      },
+      {
+        "frame": 1454,
+        "phase_ms": 16.769,
+        "admission_late_ms": 0.4886
+      },
+      {
+        "frame": 1455,
+        "phase_ms": 17.0915,
+        "admission_late_ms": 0.0878
+      },
+      {
+        "frame": 1456,
+        "phase_ms": 17.0308,
+        "admission_late_ms": 0.0838
+      },
+      {
+        "frame": 1457,
+        "phase_ms": 16.9043,
+        "admission_late_ms": 0.2004
+      },
+      {
+        "frame": 1458,
+        "phase_ms": 16.9111,
+        "admission_late_ms": 0.0889
+      },
+      {
+        "frame": 1459,
+        "phase_ms": 16.8242,
+        "admission_late_ms": 0.3338
+      },
+      {
+        "frame": 1460,
+        "phase_ms": 16.9994,
+        "admission_late_ms": 0.0423
+      },
+      {
+        "frame": 1461,
+        "phase_ms": 16.9002,
+        "admission_late_ms": 0.0778
+      },
+      {
+        "frame": 1462,
+        "phase_ms": 16.8541,
+        "admission_late_ms": 0.0716
+      },
+      {
+        "frame": 1463,
+        "phase_ms": 16.7403,
+        "admission_late_ms": 0.0317
+      },
+      {
+        "frame": 1464,
+        "phase_ms": 16.6038,
+        "admission_late_ms": 0.1436
+      },
+      {
+        "frame": 1465,
+        "phase_ms": 16.5963,
+        "admission_late_ms": 0.0505
+      },
+      {
+        "frame": 1466,
+        "phase_ms": 16.4339,
+        "admission_late_ms": 0.1068
+      },
+      {
+        "frame": 1467,
+        "phase_ms": 16.3449,
+        "admission_late_ms": 0.5549
+      },
+      {
+        "frame": 1468,
+        "phase_ms": 16.7216,
+        "admission_late_ms": 0.12
+      },
+      {
+        "frame": 1469,
+        "phase_ms": 16.6807,
+        "admission_late_ms": 0.136
+      },
+      {
+        "frame": 1470,
+        "phase_ms": 16.673,
+        "admission_late_ms": 0.1751
+      },
+      {
+        "frame": 1471,
+        "phase_ms": 16.7216,
+        "admission_late_ms": 0.204
+      },
+      {
+        "frame": 1472,
+        "phase_ms": 16.7375,
+        "admission_late_ms": 0.0204
+      },
+      {
+        "frame": 1473,
+        "phase_ms": 16.5869,
+        "admission_late_ms": 0.1757
+      },
+      {
+        "frame": 1474,
+        "phase_ms": 16.6086,
+        "admission_late_ms": 0.3076
+      },
+      {
+        "frame": 1475,
+        "phase_ms": 16.7794,
+        "admission_late_ms": 0.0371
+      },
+      {
+        "frame": 1476,
+        "phase_ms": 16.6184,
+        "admission_late_ms": 0.0922
+      },
+      {
+        "frame": 1477,
+        "phase_ms": 16.53,
+        "admission_late_ms": 0.5568
+      },
+      {
+        "frame": 1478,
+        "phase_ms": 16.9234,
+        "admission_late_ms": 0.2395
+      },
+      {
+        "frame": 1479,
+        "phase_ms": 17.0168,
+        "admission_late_ms": 0.1142
+      },
+      {
+        "frame": 1480,
+        "phase_ms": 16.9232,
+        "admission_late_ms": 0.0938
+      },
+      {
+        "frame": 1481,
+        "phase_ms": 16.8263,
+        "admission_late_ms": 0.0629
+      },
+      {
+        "frame": 1482,
+        "phase_ms": 16.7161,
+        "admission_late_ms": 0.1024
+      },
+      {
+        "frame": 1483,
+        "phase_ms": 16.6624,
+        "admission_late_ms": 0.0526
+      },
+      {
+        "frame": 1484,
+        "phase_ms": 16.5762,
+        "admission_late_ms": 0.5038
+      },
+      {
+        "frame": 1485,
+        "phase_ms": 16.8797,
+        "admission_late_ms": 0.0724
+      },
+      {
+        "frame": 1486,
+        "phase_ms": 16.769,
+        "admission_late_ms": 0.1145
+      },
+      {
+        "frame": 1487,
+        "phase_ms": 16.7176,
+        "admission_late_ms": 0.1587
+      },
+      {
+        "frame": 1488,
+        "phase_ms": 16.7278,
+        "admission_late_ms": 0.2935
+      },
+      {
+        "frame": 1489,
+        "phase_ms": 16.811,
+        "admission_late_ms": 0.0393
+      },
+      {
+        "frame": 1490,
+        "phase_ms": 16.6572,
+        "admission_late_ms": 0.2987
+      },
+      {
+        "frame": 1491,
+        "phase_ms": 16.78,
+        "admission_late_ms": 0.0819
+      },
+      {
+        "frame": 1492,
+        "phase_ms": 16.7032,
+        "admission_late_ms": 0.0032
+      },
+      {
+        "frame": 1493,
+        "phase_ms": 16.5652,
+        "admission_late_ms": 0.2419
+      },
+      {
+        "frame": 1494,
+        "phase_ms": 16.6831,
+        "admission_late_ms": 0.1097
+      },
+      {
+        "frame": 1495,
+        "phase_ms": 16.6073,
+        "admission_late_ms": 0.1913
+      },
+      {
+        "frame": 1496,
+        "phase_ms": 16.6304,
+        "admission_late_ms": 0.0927
+      },
+      {
+        "frame": 1497,
+        "phase_ms": 16.5718,
+        "admission_late_ms": 0.3976
+      },
+      {
+        "frame": 1498,
+        "phase_ms": 16.7565,
+        "admission_late_ms": 0.1815
+      },
+      {
+        "frame": 1499,
+        "phase_ms": 16.7426,
+        "admission_late_ms": 0.2133
+      },
+      {
+        "frame": 1500,
+        "phase_ms": 16.7776,
+        "admission_late_ms": 0.4829
+      },
+      {
+        "frame": 1501,
+        "phase_ms": 17.0996,
+        "admission_late_ms": 0.1848
+      },
+      {
+        "frame": 1502,
+        "phase_ms": 17.1409,
+        "admission_late_ms": 0.2042
+      },
+      {
+        "frame": 1503,
+        "phase_ms": 17.2187,
+        "admission_late_ms": 0.0034
+      },
+      {
+        "frame": 1504,
+        "phase_ms": 17.034,
+        "admission_late_ms": 0.0918
+      },
+      {
+        "frame": 1505,
+        "phase_ms": 16.955,
+        "admission_late_ms": 0.1424
+      },
+      {
+        "frame": 1506,
+        "phase_ms": 16.9439,
+        "admission_late_ms": 0.0831
+      },
+      {
+        "frame": 1507,
+        "phase_ms": 16.8112,
+        "admission_late_ms": 0.1116
+      },
+      {
+        "frame": 1508,
+        "phase_ms": 16.725,
+        "admission_late_ms": 0.0992
+      },
+      {
+        "frame": 1509,
+        "phase_ms": 16.6434,
+        "admission_late_ms": 0.0955
+      },
+      {
+        "frame": 1510,
+        "phase_ms": 16.5753,
+        "admission_late_ms": 0.5012
+      },
+      {
+        "frame": 1511,
+        "phase_ms": 16.9302,
+        "admission_late_ms": 0.0377
+      },
+      {
+        "frame": 1512,
+        "phase_ms": 16.8388,
+        "admission_late_ms": 0.0847
+      },
+      {
+        "frame": 1513,
+        "phase_ms": 16.8122,
+        "admission_late_ms": 0.084
+      },
+      {
+        "frame": 1514,
+        "phase_ms": 16.7228,
+        "admission_late_ms": 0.1362
+      },
+      {
+        "frame": 1515,
+        "phase_ms": 16.703,
+        "admission_late_ms": 0.0604
+      },
+      {
+        "frame": 1516,
+        "phase_ms": 16.5457,
+        "admission_late_ms": 0.2003
+      },
+      {
+        "frame": 1517,
+        "phase_ms": 16.5456,
+        "admission_late_ms": 0.4453
+      },
+      {
+        "frame": 1518,
+        "phase_ms": 16.8078,
+        "admission_late_ms": 0.0925
+      },
+      {
+        "frame": 1519,
+        "phase_ms": 16.7342,
+        "admission_late_ms": 0.0826
+      },
+      {
+        "frame": 1520,
+        "phase_ms": 16.6683,
+        "admission_late_ms": 0.0405
+      },
+      {
+        "frame": 1521,
+        "phase_ms": 16.5776,
+        "admission_late_ms": 0.1111
+      },
+      {
+        "frame": 1522,
+        "phase_ms": 16.5746,
+        "admission_late_ms": 0.2216
+      },
+      {
+        "frame": 1523,
+        "phase_ms": 16.6205,
+        "admission_late_ms": 0.138
+      },
+      {
+        "frame": 1524,
+        "phase_ms": 16.6001,
+        "admission_late_ms": 0.1543
+      },
+      {
+        "frame": 1525,
+        "phase_ms": 16.6132,
+        "admission_late_ms": 0.1078
+      },
+      {
+        "frame": 1526,
+        "phase_ms": 16.5181,
+        "admission_late_ms": 0.2487
+      },
+      {
+        "frame": 1527,
+        "phase_ms": 16.5813,
+        "admission_late_ms": 0.3232
+      },
+      {
+        "frame": 1528,
+        "phase_ms": 16.7361,
+        "admission_late_ms": 0.046
+      },
+      {
+        "frame": 1529,
+        "phase_ms": 16.6311,
+        "admission_late_ms": 0.0569
+      },
+      {
+        "frame": 1530,
+        "phase_ms": 16.5542,
+        "admission_late_ms": 0.1873
+      },
+      {
+        "frame": 1531,
+        "phase_ms": 16.6251,
+        "admission_late_ms": 0.173
+      },
+      {
+        "frame": 1532,
+        "phase_ms": 16.62,
+        "admission_late_ms": 0.2001
+      },
+      {
+        "frame": 1533,
+        "phase_ms": 16.6593,
+        "admission_late_ms": 0.375
+      }
+    ]
+  },
+  "at1-runs\\qhd-125-clock-b1": {
+    "player_sha256": "4d56b1cd6c774d5e1df91c884d23aefd30336dbd21463f538797c4dacb10f607",
+    "source_window": [
+      1420,
+      1533
+    ],
+    "route": {
+      "boot_manifest_sha256": "717d5661480febef1f183f62c885725c2b38cf73908495b21e392495896e6ff1",
+      "inputs": [
+        "375:start:8",
+        "470:circle:8",
+        "550:circle:8",
+        "855:circle:8",
+        "950:circle:8",
+        "1420:down+right:114"
+      ],
+      "viewport": [
+        2560,
+        1440,
+        125,
+        "1",
+        "0"
+      ],
+      "skip_opening": "1"
+    },
+    "gpu_adapter": "[gpu] AMD Radeon RX 6800 XT (AMD proprietary driver 26.11.2 (AMD proprietary shader compiler) (direct wgpu-hal)) on Vulkan",
+    "process_cpu_seconds": 14.921875,
+    "ee_timing_ms": {
+      "wall_ms": {
+        "n": 114,
+        "p50": 16.65,
+        "p95": 16.96,
+        "p99": 16.98,
+        "max": 17.02
+      },
+      "cpu_ms": {
+        "n": 114,
+        "p50": 0.0,
+        "p95": 46.88,
+        "p99": 46.88,
+        "max": 62.5
+      },
+      "wait_window_ms": {
+        "n": 114,
+        "p50": 0.11,
+        "p95": 0.14,
+        "p99": 0.16,
+        "max": 0.2
+      },
+      "wait_sound_ms": {
+        "n": 114,
+        "p50": 14.38,
+        "p95": 14.9,
+        "p99": 15.08,
+        "max": 15.13
+      }
+    },
+    "counts": {
+      "application_acked": 114,
+      "duplicate_acks": 0,
+      "unmatched_present_starts": 0,
+      "displayed_unique_originals": 114,
+      "extra_displayed_source_matches": 0,
+      "displayed_originals_missing": 0,
+      "displayed_source_gaps_over_20_ms": 32
+    },
+    "rates": {
+      "displayed_unique_per_second": 59.864
+    },
+    "display_modes": {
+      "Composed: Flip": 114
+    },
+    "distributions_ms": {
+      "stamp_to_deadline_ms": {
+        "n": 114,
+        "p50": 0.0,
+        "p95": 0.0,
+        "p99": 0.0,
+        "max": 0.0
+      },
+      "application_ack_gap_ms": {
+        "n": 114,
+        "p50": 16.7455,
+        "p95": 21.6544,
+        "p99": 22.0551,
+        "max": 23.7257
+      },
+      "present_to_display_ms": {
+        "n": 114,
+        "p50": 8.1569,
+        "p95": 12.4186,
+        "p99": 12.6642,
+        "max": 13.0833
+      },
+      "present_to_render_complete_ms": {
+        "n": 114,
+        "p50": 0.5172,
+        "p95": 1.9136,
+        "p99": 3.9261,
+        "max": 4.8211
+      },
+      "render_complete_to_display_ms": {
+        "n": 114,
+        "p50": 7.5669,
+        "p95": 11.8631,
+        "p99": 12.1507,
+        "max": 12.5269
+      },
+      "publish_to_display_ms": {
+        "n": 114,
+        "p50": 26.8567,
+        "p95": 27.9552,
+        "p99": 28.0769,
+        "max": 35.7156
+      },
+      "previous_ee_edge_to_display_ms": {
+        "n": 114,
+        "p50": 29.4755,
+        "p95": 29.9324,
+        "p99": 30.0147,
+        "max": 38.1202
+      },
+      "displayed_source_gap_ms": {
+        "n": 114,
+        "p50": 16.6695,
+        "p95": 20.8502,
+        "p99": 20.8715,
+        "max": 29.1977
+      },
+      "present_start_gap_ms": {
+        "n": 114,
+        "p50": 16.5694,
+        "p95": 21.6084,
+        "p99": 22.09,
+        "max": 23.6538
+      },
+      "surface_acquire_ms": {
+        "n": 114,
+        "p50": 0.3732,
+        "p95": 5.511,
+        "p99": 6.3771,
+        "max": 7.887
+      }
+    },
+    "phase_rows": [
+      {
+        "frame": 1420,
+        "phase_ms": 0.0,
+        "admission_late_ms": 0.0976
+      },
+      {
+        "frame": 1421,
+        "phase_ms": 0.0,
+        "admission_late_ms": 0.0784
+      },
+      {
+        "frame": 1422,
+        "phase_ms": 0.0,
+        "admission_late_ms": 0.0725
+      },
+      {
+        "frame": 1423,
+        "phase_ms": 0.0,
+        "admission_late_ms": 0.0371
+      },
+      {
+        "frame": 1424,
+        "phase_ms": 0.0,
+        "admission_late_ms": 0.0482
+      },
+      {
+        "frame": 1425,
+        "phase_ms": 0.0,
+        "admission_late_ms": 0.0733
+      },
+      {
+        "frame": 1426,
+        "phase_ms": 0.0,
+        "admission_late_ms": 0.0796
+      },
+      {
+        "frame": 1427,
+        "phase_ms": 0.0,
+        "admission_late_ms": 0.1058
+      },
+      {
+        "frame": 1428,
+        "phase_ms": 0.0,
+        "admission_late_ms": 0.2506
+      },
+      {
+        "frame": 1429,
+        "phase_ms": 0.0,
+        "admission_late_ms": 0.215
+      },
+      {
+        "frame": 1430,
+        "phase_ms": 0.0,
+        "admission_late_ms": 0.2675
+      },
+      {
+        "frame": 1431,
+        "phase_ms": 0.0,
+        "admission_late_ms": 0.2269
+      },
+      {
+        "frame": 1432,
+        "phase_ms": 0.0,
+        "admission_late_ms": 0.1133
+      },
+      {
+        "frame": 1433,
+        "phase_ms": 0.0,
+        "admission_late_ms": 0.0873
+      },
+      {
+        "frame": 1434,
+        "phase_ms": 0.0,
+        "admission_late_ms": 0.1161
+      },
+      {
+        "frame": 1435,
+        "phase_ms": 0.0,
+        "admission_late_ms": 0.1381
+      },
+      {
+        "frame": 1436,
+        "phase_ms": 0.0,
+        "admission_late_ms": 0.1393
+      },
+      {
+        "frame": 1437,
+        "phase_ms": 0.0,
+        "admission_late_ms": 0.2881
+      },
+      {
+        "frame": 1438,
+        "phase_ms": 0.0,
+        "admission_late_ms": 0.143
+      },
+      {
+        "frame": 1439,
+        "phase_ms": 0.0,
+        "admission_late_ms": 0.2033
+      },
+      {
+        "frame": 1440,
+        "phase_ms": 0.0,
+        "admission_late_ms": 0.1041
+      },
+      {
+        "frame": 1441,
+        "phase_ms": 0.0,
+        "admission_late_ms": 0.0543
+      },
+      {
+        "frame": 1442,
+        "phase_ms": 0.0,
+        "admission_late_ms": 0.0572
+      },
+      {
+        "frame": 1443,
+        "phase_ms": 0.0,
+        "admission_late_ms": 0.0646
+      },
+      {
+        "frame": 1444,
+        "phase_ms": 0.0,
+        "admission_late_ms": 0.1003
+      },
+      {
+        "frame": 1445,
+        "phase_ms": 0.0,
+        "admission_late_ms": 0.2631
+      },
+      {
+        "frame": 1446,
+        "phase_ms": 0.0,
+        "admission_late_ms": 0.1842
+      },
+      {
+        "frame": 1447,
+        "phase_ms": 0.0,
+        "admission_late_ms": 0.0422
+      },
+      {
+        "frame": 1448,
+        "phase_ms": 0.0,
+        "admission_late_ms": 0.053
+      },
+      {
+        "frame": 1449,
+        "phase_ms": 0.0,
+        "admission_late_ms": 0.3324
+      },
+      {
+        "frame": 1450,
+        "phase_ms": 0.0,
+        "admission_late_ms": 0.1847
+      },
+      {
+        "frame": 1451,
+        "phase_ms": 0.0,
+        "admission_late_ms": 0.0787
+      },
+      {
+        "frame": 1452,
+        "phase_ms": 0.0,
+        "admission_late_ms": 0.0659
+      },
+      {
+        "frame": 1453,
+        "phase_ms": 0.0,
+        "admission_late_ms": 0.0178
+      },
+      {
+        "frame": 1454,
+        "phase_ms": 0.0,
+        "admission_late_ms": 0.047
+      },
+      {
+        "frame": 1455,
+        "phase_ms": 0.0,
+        "admission_late_ms": 0.9702
+      },
+      {
+        "frame": 1456,
+        "phase_ms": 0.0,
+        "admission_late_ms": 0.0998
+      },
+      {
+        "frame": 1457,
+        "phase_ms": 0.0,
+        "admission_late_ms": 0.0601
+      },
+      {
+        "frame": 1458,
+        "phase_ms": 0.0,
+        "admission_late_ms": 0.0562
+      },
+      {
+        "frame": 1459,
+        "phase_ms": 0.0,
+        "admission_late_ms": 0.2924
+      },
+      {
+        "frame": 1460,
+        "phase_ms": 0.0,
+        "admission_late_ms": 0.1136
+      },
+      {
+        "frame": 1461,
+        "phase_ms": 0.0,
+        "admission_late_ms": 0.0826
+      },
+      {
+        "frame": 1462,
+        "phase_ms": 0.0,
+        "admission_late_ms": 0.0634
+      },
+      {
+        "frame": 1463,
+        "phase_ms": 0.0,
+        "admission_late_ms": 0.3043
+      },
+      {
+        "frame": 1464,
+        "phase_ms": 0.0,
+        "admission_late_ms": 0.213
+      },
+      {
+        "frame": 1465,
+        "phase_ms": 0.0,
+        "admission_late_ms": 0.0651
+      },
+      {
+        "frame": 1466,
+        "phase_ms": 0.0,
+        "admission_late_ms": 0.0421
+      },
+      {
+        "frame": 1467,
+        "phase_ms": 0.0,
+        "admission_late_ms": 0.0554
+      },
+      {
+        "frame": 1468,
+        "phase_ms": 0.0,
+        "admission_late_ms": 0.6231
+      },
+      {
+        "frame": 1469,
+        "phase_ms": 0.0,
+        "admission_late_ms": 0.0893
+      },
+      {
+        "frame": 1470,
+        "phase_ms": 0.0,
+        "admission_late_ms": 0.0611
+      },
+      {
+        "frame": 1471,
+        "phase_ms": 0.0,
+        "admission_late_ms": 0.0369
+      },
+      {
+        "frame": 1472,
+        "phase_ms": 0.0,
+        "admission_late_ms": 0.0433
+      },
+      {
+        "frame": 1473,
+        "phase_ms": 0.0,
+        "admission_late_ms": 0.2754
+      },
+      {
+        "frame": 1474,
+        "phase_ms": 0.0,
+        "admission_late_ms": 0.1483
+      },
+      {
+        "frame": 1475,
+        "phase_ms": 0.0,
+        "admission_late_ms": 0.1157
+      },
+      {
+        "frame": 1476,
+        "phase_ms": 0.0,
+        "admission_late_ms": 0.0786
+      },
+      {
+        "frame": 1477,
+        "phase_ms": 0.0,
+        "admission_late_ms": 0.0755
+      },
+      {
+        "frame": 1478,
+        "phase_ms": 0.0,
+        "admission_late_ms": 0.3141
+      },
+      {
+        "frame": 1479,
+        "phase_ms": 0.0,
+        "admission_late_ms": 0.0355
+      },
+      {
+        "frame": 1480,
+        "phase_ms": 0.0,
+        "admission_late_ms": 0.3345
+      },
+      {
+        "frame": 1481,
+        "phase_ms": 0.0,
+        "admission_late_ms": 0.2723
+      },
+      {
+        "frame": 1482,
+        "phase_ms": 0.0,
+        "admission_late_ms": 0.5838
+      },
+      {
+        "frame": 1483,
+        "phase_ms": 0.0,
+        "admission_late_ms": 0.3679
+      },
+      {
+        "frame": 1484,
+        "phase_ms": 0.0,
+        "admission_late_ms": 0.0466
+      },
+      {
+        "frame": 1485,
+        "phase_ms": 0.0,
+        "admission_late_ms": 0.0726
+      },
+      {
+        "frame": 1486,
+        "phase_ms": 0.0,
+        "admission_late_ms": 0.0742
+      },
+      {
+        "frame": 1487,
+        "phase_ms": 0.0,
+        "admission_late_ms": 0.155
+      },
+      {
+        "frame": 1488,
+        "phase_ms": 0.0,
+        "admission_late_ms": 0.0648
+      },
+      {
+        "frame": 1489,
+        "phase_ms": 0.0,
+        "admission_late_ms": 0.0773
+      },
+      {
+        "frame": 1490,
+        "phase_ms": 0.0,
+        "admission_late_ms": 0.321
+      },
+      {
+        "frame": 1491,
+        "phase_ms": 0.0,
+        "admission_late_ms": 0.3453
+      },
+      {
+        "frame": 1492,
+        "phase_ms": 0.0,
+        "admission_late_ms": 0.1608
+      },
+      {
+        "frame": 1493,
+        "phase_ms": 0.0,
+        "admission_late_ms": 0.2909
+      },
+      {
+        "frame": 1494,
+        "phase_ms": 0.0,
+        "admission_late_ms": 0.1742
+      },
+      {
+        "frame": 1495,
+        "phase_ms": 0.0,
+        "admission_late_ms": 0.0589
+      },
+      {
+        "frame": 1496,
+        "phase_ms": 0.0,
+        "admission_late_ms": 0.0559
+      },
+      {
+        "frame": 1497,
+        "phase_ms": 0.0,
+        "admission_late_ms": 0.3574
+      },
+      {
+        "frame": 1498,
+        "phase_ms": 0.0,
+        "admission_late_ms": 0.2331
+      },
+      {
+        "frame": 1499,
+        "phase_ms": 0.0,
+        "admission_late_ms": 0.1359
+      },
+      {
+        "frame": 1500,
+        "phase_ms": 0.0,
+        "admission_late_ms": 0.0698
+      },
+      {
+        "frame": 1501,
+        "phase_ms": 0.0,
+        "admission_late_ms": 0.041
+      },
+      {
+        "frame": 1502,
+        "phase_ms": 0.0,
+        "admission_late_ms": 0.0697
+      },
+      {
+        "frame": 1503,
+        "phase_ms": 0.0,
+        "admission_late_ms": 0.2792
+      },
+      {
+        "frame": 1504,
+        "phase_ms": 0.0,
+        "admission_late_ms": 0.0851
+      },
+      {
+        "frame": 1505,
+        "phase_ms": 0.0,
+        "admission_late_ms": 0.084
+      },
+      {
+        "frame": 1506,
+        "phase_ms": 0.0,
+        "admission_late_ms": 0.0852
+      },
+      {
+        "frame": 1507,
+        "phase_ms": 0.0,
+        "admission_late_ms": 0.0458
+      },
+      {
+        "frame": 1508,
+        "phase_ms": 0.0,
+        "admission_late_ms": 0.2863
+      },
+      {
+        "frame": 1509,
+        "phase_ms": 0.0,
+        "admission_late_ms": 0.2828
+      },
+      {
+        "frame": 1510,
+        "phase_ms": 0.0,
+        "admission_late_ms": 0.0468
+      },
+      {
+        "frame": 1511,
+        "phase_ms": 0.0,
+        "admission_late_ms": 0.1981
+      },
+      {
+        "frame": 1512,
+        "phase_ms": 0.0,
+        "admission_late_ms": 0.161
+      },
+      {
+        "frame": 1513,
+        "phase_ms": 0.0,
+        "admission_late_ms": 0.2452
+      },
+      {
+        "frame": 1514,
+        "phase_ms": 0.0,
+        "admission_late_ms": 0.1499
+      },
+      {
+        "frame": 1515,
+        "phase_ms": 0.0,
+        "admission_late_ms": 0.0899
+      },
+      {
+        "frame": 1516,
+        "phase_ms": 0.0,
+        "admission_late_ms": 0.0631
+      },
+      {
+        "frame": 1517,
+        "phase_ms": 0.0,
+        "admission_late_ms": 0.0559
+      },
+      {
+        "frame": 1518,
+        "phase_ms": 0.0,
+        "admission_late_ms": 0.3415
+      },
+      {
+        "frame": 1519,
+        "phase_ms": 0.0,
+        "admission_late_ms": 0.0407
+      },
+      {
+        "frame": 1520,
+        "phase_ms": 0.0,
+        "admission_late_ms": 0.0403
+      },
+      {
+        "frame": 1521,
+        "phase_ms": 0.0,
+        "admission_late_ms": 0.0559
+      },
+      {
+        "frame": 1522,
+        "phase_ms": 0.0,
+        "admission_late_ms": 0.1995
+      },
+      {
+        "frame": 1523,
+        "phase_ms": 0.0,
+        "admission_late_ms": 0.3181
+      },
+      {
+        "frame": 1524,
+        "phase_ms": 0.0,
+        "admission_late_ms": 0.2073
+      },
+      {
+        "frame": 1525,
+        "phase_ms": 0.0,
+        "admission_late_ms": 0.0925
+      },
+      {
+        "frame": 1526,
+        "phase_ms": 0.0,
+        "admission_late_ms": 0.1813
+      },
+      {
+        "frame": 1527,
+        "phase_ms": 0.0,
+        "admission_late_ms": 0.1295
+      },
+      {
+        "frame": 1528,
+        "phase_ms": 0.0,
+        "admission_late_ms": 0.0387
+      },
+      {
+        "frame": 1529,
+        "phase_ms": 0.0,
+        "admission_late_ms": 0.0631
+      },
+      {
+        "frame": 1530,
+        "phase_ms": 0.0,
+        "admission_late_ms": 0.2879
+      },
+      {
+        "frame": 1531,
+        "phase_ms": 0.0,
+        "admission_late_ms": 0.0543
+      },
+      {
+        "frame": 1532,
+        "phase_ms": 0.0,
+        "admission_late_ms": 0.0469
+      },
+      {
+        "frame": 1533,
+        "phase_ms": 0.0,
+        "admission_late_ms": 0.0564
+      }
+    ]
+  }
+}

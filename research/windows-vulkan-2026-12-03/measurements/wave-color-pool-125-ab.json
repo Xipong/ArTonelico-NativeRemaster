@@ -1,0 +1,120 @@
+{
+  "at1-runs\\wave-color-pool-125-a": {
+    "player_sha256": "f35ee9fd12eb762f50fbdb7f4ca8b761ff54069417311ed3bf4772ed041e3e4c",
+    "ee_cycles": 152378190237,
+    "ee": {
+      "n": 30999,
+      "p50": 16.66,
+      "p95": 16.93,
+      "p99": 17.09,
+      "max": 54.07
+    },
+    "application_ack": {
+      "n": 30990,
+      "p50": 16.6609,
+      "p95": 17.1804,
+      "p99": 17.7716,
+      "max": 42.3942
+    },
+    "history": {
+      "windows": 3,
+      "windows_omitted": 0,
+      "active_omitted": 0,
+      "collected_until": 101700634650000
+    },
+    "ack_gaps_over_30_ms": 9,
+    "allocation_count": 6,
+    "large_blocks_bytes": {
+      "67108864": 2,
+      "134217728": 1,
+      "268435456": 3
+    },
+    "allocation_sum_ms": 137.5731,
+    "source_intervals": {
+      "9383": {
+        "ack_gap_ms": 16.6323,
+        "allocations_in_gap": []
+      },
+      "24462": {
+        "ack_gap_ms": 16.339,
+        "allocations_in_gap": []
+      },
+      "25981": {
+        "ack_gap_ms": 16.5489,
+        "allocations_in_gap": []
+      },
+      "27330": {
+        "ack_gap_ms": 42.3942,
+        "allocations_in_gap": [
+          {
+            "begin_ns": 101639242471800,
+            "end_ns": 101639268454000,
+            "bytes": 268435456,
+            "result": 0,
+            "duration_ms": 25.9822
+          }
+        ]
+      },
+      "27331": {
+        "ack_gap_ms": 12.4006,
+        "allocations_in_gap": []
+      }
+    },
+    "source_id_gaps": []
+  },
+  "at1-runs\\wave-color-pool-125-b": {
+    "player_sha256": "cce39c0d8f085d393c81766e5ad2eee80e6a1a6dd3e00e5e3957a401ac9affeb",
+    "ee_cycles": 152378190237,
+    "ee": {
+      "n": 30999,
+      "p50": 16.66,
+      "p95": 16.93,
+      "p99": 17.09,
+      "max": 41.71
+    },
+    "application_ack": {
+      "n": 30990,
+      "p50": 16.6611,
+      "p95": 17.2111,
+      "p99": 17.9287,
+      "max": 48.9879
+    },
+    "history": {
+      "windows": 3,
+      "windows_omitted": 0,
+      "active_omitted": 0,
+      "collected_until": 102332864985200
+    },
+    "ack_gaps_over_30_ms": 6,
+    "allocation_count": 5,
+    "large_blocks_bytes": {
+      "67108864": 2,
+      "134217728": 1,
+      "268435456": 2
+    },
+    "allocation_sum_ms": 93.7927,
+    "source_intervals": {
+      "9383": {
+        "ack_gap_ms": 16.4464,
+        "allocations_in_gap": []
+      },
+      "24462": {
+        "ack_gap_ms": 16.8088,
+        "allocations_in_gap": []
+      },
+      "25981": {
+        "ack_gap_ms": 16.6228,
+        "allocations_in_gap": []
+      },
+      "27330": {
+        "ack_gap_ms": 16.4171,
+        "allocations_in_gap": []
+      },
+      "27331": {
+        "ack_gap_ms": 16.6458,
+        "allocations_in_gap": []
+      }
+    },
+    "source_id_gaps": []
+  }
+}

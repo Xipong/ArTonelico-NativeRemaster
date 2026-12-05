@@ -1,0 +1,453 @@
+{
+  "at1-runs\\bank-hint-125-a1": {
+    "mode": "Performance",
+    "ee_cycles": 1186531369,
+    "player_sha256": "71b3adbfb8bd995e6ab58fd926d82219de897a136658d1f23a5c8920fc2389e7",
+    "frame8": {
+      "frame": 8,
+      "wall_ms": 51.23,
+      "cpu_ms": 0.0,
+      "wait_window_ms": 0.11,
+      "wait_sound_ms": 0.0,
+      "shapes": 0.0,
+      "audio_ms": 15.0
+    },
+    "ee": {
+      "n": 239,
+      "p50": 16.7,
+      "p95": 16.99,
+      "p99": 20.02,
+      "max": 51.23
+    },
+    "application_ack": {
+      "n": 232,
+      "p50": 16.7013,
+      "p95": 17.2326,
+      "p99": 17.4527,
+      "max": 22.9642
+    },
+    "allocations_at_least_200_us": [
+      {
+        "size_bytes": 134217728,
+        "ms": 18.5185,
+        "result": 0
+      },
+      {
+        "size_bytes": 268435456,
+        "ms": 32.444,
+        "result": 0
+      },
+      {
+        "size_bytes": 67108864,
+        "ms": 14.3466,
+        "result": 0
+      }
+    ],
+    "allocation_ms": 65.3091,
+    "map_times_ms_at_least_200_us": [
+      2.5768
+    ]
+  },
+  "at1-runs\\bank-hint-125-b1": {
+    "mode": "MemoryUsage",
+    "ee_cycles": 1186531369,
+    "player_sha256": "71b3adbfb8bd995e6ab58fd926d82219de897a136658d1f23a5c8920fc2389e7",
+    "frame8": {
+      "frame": 8,
+      "wall_ms": 24.79,
+      "cpu_ms": 0.0,
+      "wait_window_ms": 0.11,
+      "wait_sound_ms": 0.0,
+      "shapes": 0.0,
+      "audio_ms": 37.0
+    },
+    "ee": {
+      "n": 239,
+      "p50": 16.62,
+      "p95": 17.1,
+      "p99": 20.11,
+      "max": 24.79
+    },
+    "application_ack": {
+      "n": 232,
+      "p50": 16.6395,
+      "p95": 17.1053,
+      "p99": 17.4045,
+      "max": 22.532
+    },
+    "allocations_at_least_200_us": [
+      {
+        "size_bytes": 16777216,
+        "ms": 2.5884,
+        "result": 0
+      },
+      {
+        "size_bytes": 8388608,
+        "ms": 1.7445,
+        "result": 0
+      },
+      {
+        "size_bytes": 33554432,
+        "ms": 5.1587,
+        "result": 0
+      },
+      {
+        "size_bytes": 33554432,
+        "ms": 5.5257,
+        "result": 0
+      },
+      {
+        "size_bytes": 24707440,
+        "ms": 3.6976,
+        "result": 0
+      },
+      {
+        "size_bytes": 25100640,
+        "ms": 4.0897,
+        "result": 0
+      },
+      {
+        "size_bytes": 24707440,
+        "ms": 4.2002,
+        "result": 0
+      },
+      {
+        "size_bytes": 24576000,
+        "ms": 4.07,
+        "result": 0
+      },
+      {
+        "size_bytes": 4194304,
+        "ms": 2.4597,
+        "result": 0
+      },
+      {
+        "size_bytes": 24707440,
+        "ms": 4.1283,
+        "result": 0
+      },
+      {
+        "size_bytes": 23040000,
+        "ms": 4.3505,
+        "result": 0
+      },
+      {
+        "size_bytes": 8388608,
+        "ms": 2.3575,
+        "result": 0
+      },
+      {
+        "size_bytes": 24707440,
+        "ms": 3.622,
+        "result": 0
+      },
+      {
+        "size_bytes": 24576000,
+        "ms": 3.6758,
+        "result": 0
+      },
+      {
+        "size_bytes": 23040000,
+        "ms": 3.3845,
+        "result": 0
+      }
+    ],
+    "allocation_ms": 55.0531,
+    "map_times_ms_at_least_200_us": [
+      0.2478,
+      1.1988,
+      0.3578,
+      1.2104
+    ]
+  },
+  "at1-runs\\bank-hint-125-c1": {
+    "mode": "Manual { suballocated_device_memory_block_size: 33554432..134217728 }",
+    "ee_cycles": 1186531369,
+    "player_sha256": "71b3adbfb8bd995e6ab58fd926d82219de897a136658d1f23a5c8920fc2389e7",
+    "frame8": {
+      "frame": 8,
+      "wall_ms": 26.09,
+      "cpu_ms": 0.0,
+      "wait_window_ms": 0.12,
+      "wait_sound_ms": 0.0,
+      "shapes": 0.0,
+      "audio_ms": 15.0
+    },
+    "ee": {
+      "n": 239,
+      "p50": 16.65,
+      "p95": 16.97,
+      "p99": 20.02,
+      "max": 26.09
+    },
+    "application_ack": {
+      "n": 232,
+      "p50": 16.639,
+      "p95": 17.2769,
+      "p99": 17.6231,
+      "max": 22.3876
+    },
+    "allocations_at_least_200_us": [
+      {
+        "size_bytes": 33554432,
+        "ms": 4.8845,
+        "result": 0
+      },
+      {
+        "size_bytes": 67108864,
+        "ms": 9.322,
+        "result": 0
+      },
+      {
+        "size_bytes": 134217728,
+        "ms": 18.1681,
+        "result": 0
+      },
+      {
+        "size_bytes": 16777216,
+        "ms": 5.4677,
+        "result": 0
+      },
+      {
+        "size_bytes": 33554432,
+        "ms": 6.1309,
+        "result": 0
+      },
+      {
+        "size_bytes": 134217728,
+        "ms": 17.4557,
+        "result": 0
+      }
+    ],
+    "allocation_ms": 61.4289,
+    "map_times_ms_at_least_200_us": [
+      0.716,
+      1.5258
+    ]
+  },
+  "at1-runs\\bank-hint-125-c2-retry": {
+    "mode": "Manual { suballocated_device_memory_block_size: 33554432..134217728 }",
+    "ee_cycles": 1186531369,
+    "player_sha256": "71b3adbfb8bd995e6ab58fd926d82219de897a136658d1f23a5c8920fc2389e7",
+    "frame8": {
+      "frame": 8,
+      "wall_ms": 28.31,
+      "cpu_ms": 0.0,
+      "wait_window_ms": 0.11,
+      "wait_sound_ms": 0.0,
+      "shapes": 0.0,
+      "audio_ms": 37.0
+    },
+    "ee": {
+      "n": 239,
+      "p50": 16.67,
+      "p95": 17.04,
+      "p99": 20.7,
+      "max": 37.21
+    },
+    "application_ack": {
+      "n": 232,
+      "p50": 16.6649,
+      "p95": 17.3836,
+      "p99": 18.9136,
+      "max": 23.3936
+    },
+    "allocations_at_least_200_us": [
+      {
+        "size_bytes": 33554432,
+        "ms": 5.1495,
+        "result": 0
+      },
+      {
+        "size_bytes": 67108864,
+        "ms": 10.8877,
+        "result": 0
+      },
+      {
+        "size_bytes": 134217728,
+        "ms": 19.4163,
+        "result": 0
+      },
+      {
+        "size_bytes": 16777216,
+        "ms": 5.4927,
+        "result": 0
+      },
+      {
+        "size_bytes": 33554432,
+        "ms": 6.9189,
+        "result": 0
+      },
+      {
+        "size_bytes": 134217728,
+        "ms": 18.2022,
+        "result": 0
+      }
+    ],
+    "allocation_ms": 66.0673,
+    "map_times_ms_at_least_200_us": [
+      1.1713,
+      2.2375
+    ]
+  },
+  "at1-runs\\bank-hint-125-b2": {
+    "mode": "MemoryUsage",
+    "ee_cycles": 1186531369,
+    "player_sha256": "71b3adbfb8bd995e6ab58fd926d82219de897a136658d1f23a5c8920fc2389e7",
+    "frame8": {
+      "frame": 8,
+      "wall_ms": 23.13,
+      "cpu_ms": 0.0,
+      "wait_window_ms": 0.11,
+      "wait_sound_ms": 0.0,
+      "shapes": 0.0,
+      "audio_ms": 37.0
+    },
+    "ee": {
+      "n": 239,
+      "p50": 16.64,
+      "p95": 16.96,
+      "p99": 19.9,
+      "max": 29.09
+    },
+    "application_ack": {
+      "n": 232,
+      "p50": 16.6176,
+      "p95": 17.2208,
+      "p99": 17.9827,
+      "max": 19.1876
+    },
+    "allocations_at_least_200_us": [
+      {
+        "size_bytes": 16777216,
+        "ms": 2.5476,
+        "result": 0
+      },
+      {
+        "size_bytes": 8388608,
+        "ms": 1.8948,
+        "result": 0
+      },
+      {
+        "size_bytes": 33554432,
+        "ms": 5.3441,
+        "result": 0
+      },
+      {
+        "size_bytes": 33554432,
+        "ms": 5.3952,
+        "result": 0
+      },
+      {
+        "size_bytes": 24707440,
+        "ms": 3.7211,
+        "result": 0
+      },
+      {
+        "size_bytes": 25100640,
+        "ms": 3.7567,
+        "result": 0
+      },
+      {
+        "size_bytes": 24707440,
+        "ms": 3.7815,
+        "result": 0
+      },
+      {
+        "size_bytes": 24576000,
+        "ms": 3.6908,
+        "result": 0
+      },
+      {
+        "size_bytes": 4194304,
+        "ms": 2.5185,
+        "result": 0
+      },
+      {
+        "size_bytes": 24707440,
+        "ms": 3.5965,
+        "result": 0
+      },
+      {
+        "size_bytes": 8388608,
+        "ms": 4.0463,
+        "result": 0
+      },
+      {
+        "size_bytes": 23040000,
+        "ms": 3.7241,
+        "result": 0
+      },
+      {
+        "size_bytes": 24707440,
+        "ms": 3.6176,
+        "result": 0
+      },
+      {
+        "size_bytes": 24576000,
+        "ms": 3.6923,
+        "result": 0
+      },
+      {
+        "size_bytes": 23040000,
+        "ms": 3.3374,
+        "result": 0
+      }
+    ],
+    "allocation_ms": 54.6645,
+    "map_times_ms_at_least_200_us": [
+      0.3497,
+      1.0522,
+      0.9436
+    ]
+  },
+  "at1-runs\\bank-hint-125-a2": {
+    "mode": "Performance",
+    "ee_cycles": 1186531369,
+    "player_sha256": "71b3adbfb8bd995e6ab58fd926d82219de897a136658d1f23a5c8920fc2389e7",
+    "frame8": {
+      "frame": 8,
+      "wall_ms": 49.7,
+      "cpu_ms": 0.0,
+      "wait_window_ms": 0.12,
+      "wait_sound_ms": 0.0,
+      "shapes": 0.0,
+      "audio_ms": 15.0
+    },
+    "ee": {
+      "n": 239,
+      "p50": 16.69,
+      "p95": 17.08,
+      "p99": 20.32,
+      "max": 49.7
+    },
+    "application_ack": {
+      "n": 232,
+      "p50": 16.6766,
+      "p95": 17.3572,
+      "p99": 17.9579,
+      "max": 25.1981
+    },
+    "allocations_at_least_200_us": [
+      {
+        "size_bytes": 134217728,
+        "ms": 17.9459,
+        "result": 0
+      },
+      {
+        "size_bytes": 268435456,
+        "ms": 29.5505,
+        "result": 0
+      },
+      {
+        "size_bytes": 67108864,
+        "ms": 14.0596,
+        "result": 0
+      }
+    ],
+    "allocation_ms": 61.556,
+    "map_times_ms_at_least_200_us": [
+      3.7504
+    ]
+  }
+}

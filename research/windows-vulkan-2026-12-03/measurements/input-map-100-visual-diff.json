@@ -1,0 +1,64 @@
+[
+  {
+    "frame": 1418,
+    "different_pixels": 0
+  },
+  {
+    "frame": 1420,
+    "different_pixels": 0
+  },
+  {
+    "frame": 1421,
+    "different_pixels": 0
+  },
+  {
+    "frame": 1422,
+    "different_pixels": 112221,
+    "rectangle": [
+      1948,
+      1077,
+      2560,
+      1440
+    ]
+  },
+  {
+    "frame": 1423,
+    "different_pixels": 164779,
+    "rectangle": [
+      1098,
+      774,
+      2560,
+      1440
+    ]
+  },
+  {
+    "frame": 1424,
+    "different_pixels": 56503,
+    "rectangle": [
+      1098,
+      773,
+      1462,
+      1012
+    ]
+  },
+  {
+    "frame": 1426,
+    "different_pixels": 110246,
+    "rectangle": [
+      1099,
+      32,
+      1790,
+      1012
+    ]
+  },
+  {
+    "frame": 1432,
+    "different_pixels": 112342,
+    "rectangle": [
+      1097,
+      32,
+      1790,
+      1012
+    ]
+  }
+]

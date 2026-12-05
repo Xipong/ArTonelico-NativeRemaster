@@ -1,0 +1,11 @@
+{
+  "file_format_version": "1.2.0",
+  "layer": {
+    "name": "VK_LAYER_AT1_ResourceTiming",
+    "type": "GLOBAL",
+    "library_path": ".\\resource_timing.dll",
+    "api_version": "1.4.328",
+    "implementation_version": "1",
+    "description": "Local timing of Vulkan resource and surface calls"
+  }
+}

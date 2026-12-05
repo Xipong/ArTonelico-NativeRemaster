@@ -1,0 +1,76 @@
+{
+  "at1-runs\\bank-vulkan-open-125": [
+    {
+      "phase": "display-bank-make-gen",
+      "a": 3200,
+      "b": 1800,
+      "ms": 50.3285,
+      "contained_vulkan_calls": [
+        {
+          "api": "vkAllocateMemory",
+          "tid": 82644,
+          "ms": 32.6068,
+          "result": 0,
+          "detail": 268435456,
+          "offset_ms": 0.117
+        },
+        {
+          "api": "vkAllocateMemory",
+          "tid": 82644,
+          "ms": 14.598,
+          "result": 0,
+          "detail": 67108864,
+          "offset_ms": 33.0835
+        },
+        {
+          "api": "vkMapMemory",
+          "tid": 82644,
+          "ms": 2.5821,
+          "result": 0,
+          "detail": 4294967295,
+          "offset_ms": 47.6931
+        }
+      ]
+    },
+    {
+      "phase": "display-bank-allocate-float-depth",
+      "a": 3200,
+      "b": 1800,
+      "ms": 32.6751,
+      "contained_vulkan_calls": [
+        {
+          "api": "vkAllocateMemory",
+          "tid": 82644,
+          "ms": 32.6068,
+          "result": 0,
+          "detail": 268435456,
+          "offset_ms": 0.0153
+        }
+      ]
+    },
+    {
+      "phase": "display-bank-write-view-uniform",
+      "a": 3200,
+      "b": 1800,
+      "ms": 17.5037,
+      "contained_vulkan_calls": [
+        {
+          "api": "vkAllocateMemory",
+          "tid": 82644,
+          "ms": 14.598,
+          "result": 0,
+          "detail": 67108864,
+          "offset_ms": 0.2597
+        },
+        {
+          "api": "vkMapMemory",
+          "tid": 82644,
+          "ms": 2.5821,
+          "result": 0,
+          "detail": 4294967295,
+          "offset_ms": 14.8693
+        }
+      ]
+    }
+  ]
+}
