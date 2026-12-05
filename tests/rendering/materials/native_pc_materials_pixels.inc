@@ -30,8 +30,10 @@ void submit(At1VkEncoder encoder) {
     flush_world_parameters();
     const auto command=draw_trace::finish(encoder);
     need(command,"finish PC material frame");
+    const auto receipt=hw::take_scene_prefix_receipt();
     last_submission=at1VkSubmit(g_device,1,&command);
     need(last_submission!=0,"submit PC material frame");
+    if(receipt)receipt->store(true,std::memory_order_release);
     if(tail_trace::range().first)draw_trace::pending().submit(g_device,last_submission,std::span(&command,1));
     at1VkCommandBufferRelease(command);at1VkEncoderRelease(encoder);
     hw::scene_submitted();
