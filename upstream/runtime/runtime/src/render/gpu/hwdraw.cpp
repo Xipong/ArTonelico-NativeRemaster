@@ -8783,13 +8783,13 @@ class SceneRenderPass {
         }
     };
 
-    bool prepare_indirect(At1VkEncoder encoder,unsigned index,PreparedIndirect &prepared) {
+    bool prepare_indirect(At1VkEncoder encoder,unsigned index,PreparedIndirect &prepared,bool identity) {
         const auto &input_page=pending_blocks_[index];
         using Words=std::array<std::uint32_t,4>;
         const auto count=input_page.candidates;
-        const unsigned ranges_begin=fixed_roster_ ? count : 5*count;
+        const unsigned ranges_begin=identity ? count : 5*count;
         const Words header{input_page.buckets,index,ranges_begin,count};
-        const auto bytes=sizeof(header)+(ranges_begin+(fixed_roster_ ? 0 : input_page.buckets))*sizeof(Words);
+        const auto bytes=sizeof(header)+(ranges_begin+(identity ? 0 : input_page.buckets))*sizeof(Words);
         const auto slice=upload_indirect(encoder,bytes,[&](std::byte *out) {
             std::memcpy(out,&header,sizeof(header));
             auto *instances=out+sizeof(header);
@@ -8801,7 +8801,7 @@ class SceneRenderPass {
                 const auto &paint=item.paint;
                 const Words instance{paint.material_offsets[0]/4,paint.camera_offset/4,paint.setup_words,paint.instance};
                 std::memcpy(instances+i*sizeof(instance),&instance,sizeof(instance));
-                if (!fixed_roster_) {
+                if (!identity) {
                     const WorldVisibilityInput input{paint.mesh_bounds[0],paint.mesh_bounds[1],paint.scissor,
                         {paint.count,paint.first,0,unsigned(paint.cull)}};
                     std::memcpy(visibility+i*sizeof(input),&input,sizeof(input));
@@ -8866,7 +8866,7 @@ class SceneRenderPass {
         // pass. Each dispatch owns a separate output window, so none can
         // overwrite commands that an earlier raster bucket still needs.
         for (unsigned i=0;i<blocks;++i)
-            if (!prepare_indirect(encoder,i,prepared[i])) return false;
+            if (!prepare_indirect(encoder,i,prepared[i],identity!=nullptr)) return false;
         if (blocks && !identity) {
             // Every block owns a disjoint output window. The encoder records
             // their shared input/output dependency once before this batch.
