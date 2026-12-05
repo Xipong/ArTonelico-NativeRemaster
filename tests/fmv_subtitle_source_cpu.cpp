@@ -5,7 +5,6 @@
 #include <cassert>
 #include <filesystem>
 #include <iostream>
-#include <map>
 #ifndef _WIN32
 #include <sys/stat.h>
 #include <unistd.h>
@@ -40,29 +39,6 @@ void no_reads() {
 #endif
 }
 
-void exact_reads(const fs::path &layout) {
-#ifndef _WIN32
-    std::map<ino_t,std::size_t> consumed;
-    for (const auto &read : reads) {
-        assert(read.size && read.size<=1u<<20);
-        auto &used = consumed[read.inode];
-        assert(read.offset==static_cast<off_t>(used));
-        used += read.size;
-    }
-    for (const auto name : {"movies/AT_OP01.SFD","movies/OP/AVAN_AT.SFD"}) {
-        const auto file = layout.parent_path()/name;
-        struct stat st{};
-        assert(!stat(file.c_str(),&st));
-        assert(consumed.at(st.st_ino)==fs::file_size(file));
-        consumed.erase(st.st_ino);
-    }
-    assert(consumed.empty()); // no unselected, absent or invalid-geometry track read
-    reads.clear();
-#else
-    (void)layout;
-#endif
-}
-
 void first_picture(const SubtitleSource &input, unsigned record, unsigned rate) {
     const auto *track=input.find(record,0,rate);
     assert(track && track->record==record);
@@ -87,9 +63,7 @@ int main(int argc, char **argv) {
     no_reads();
     if (mode=="retail") {
         input.prepare(ps2::os::utf8(pack));
-#ifndef _WIN32
-        reads.clear(); // actual reads are expected only in prepare
-#endif
+        no_reads();
         assert(argc>=6);
         std::array<bool,104> expected{};
         for (int i=4; i<argc; ++i) expected.at(std::stoul(ps2::os::utf8(fs::path(argv[i]))))=true;
@@ -104,7 +78,7 @@ int main(int argc, char **argv) {
     const auto movie93 = *disc::find("movie/op/avan_at.sfd");
     assert(movie35.component && movie93.component && movie35.component!=movie93.component && movie35.mount==movie93.mount);
     input.prepare(ps2::os::utf8(pack));
-    exact_reads(one);
+    no_reads();
     first_picture(input,35,24000);
     first_picture(input,93,30000);
     for (unsigned bad : {41u,94u,97u,104u}) assert(!input.bound(bad));
@@ -112,13 +86,13 @@ int main(int argc, char **argv) {
 
     disc::close();
     assert(!input.bound(35) && !input.bound(93));
-    mount(two); // byte-identical index and unchanged ordinals, but one physical SFD differs
+    mount(two); // same ordinals, a different declared SFD identity
     const auto replacement = *disc::find("movie/op/avan_at.sfd");
     assert(replacement.mount!=movie93.mount && replacement.component==movie93.component);
     assert(!input.bound(35) && !input.bound(93));
     no_reads();
     input.prepare(ps2::os::utf8(pack));
-    exact_reads(two);
+    no_reads();
     first_picture(input,35,24000);
     assert(!input.bound(93));
     no_reads();
@@ -127,9 +101,9 @@ int main(int argc, char **argv) {
     assert(!input.bound(35));
     no_reads();
     input.prepare(ps2::os::utf8(pack));
-    exact_reads(two);
+    no_reads();
     input.prepare({});
     assert(!input.bound(35));
     no_reads();
-    std::cout << "PASS two components, first cue, chunked boot reads, no frame reads, remount, corrupt SFD and invalid pack fallback\n";
+    std::cout << "PASS two components, first cue, zero movie reads at boot and frame, remount, catalog mismatch and invalid pack fallback\n";
 }
