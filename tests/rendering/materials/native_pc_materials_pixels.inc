@@ -1387,6 +1387,28 @@ void qmap_raster_depth_case(unsigned format,unsigned physical_w,unsigned physica
          painted.color[blocked]!=without_sprite.color[blocked],
          "color-only ALWAYS paints through existing depth");
 
+    // A one-pass rectangle can share an indirect program with triangles.
+    // Its conservative raster bound deliberately exceeds its exact Z;
+    // neither strict comparison nor the stored D32 may use that bound.
+    Layer solid=base;
+    solid.z=z;solid.compare=3;solid.color=0x80e21b56u;
+    auto flat=recipe(solid,format,102);
+    auto flat_mesh=std::make_shared<scene_source::WorldGeometry>(*flat.source.geometry);
+    flat_mesh->topology=scene_source::WorldTopology::rectangle;
+    flat_mesh->vertices[1]=flat_mesh->vertices[4];
+    flat_mesh->vertices.resize(2);flat_mesh->count=2;
+    flat.source.geometry=flat_mesh;
+    flat.source.space=scene_source::WorldSpace::billboard;
+    flat.source.source.kind=scene_source::qmap_rectangle;
+    flat.source.prim=(flat.source.prim&~7u)|6u|256u;
+    flat.state.prim=flat.source.prim;
+    const auto one_pass=draw(&flat);
+    need(one_pass.depth[pass]==z*depth_unit &&
+         one_pass.depth[blocked]==(z+1)*depth_unit &&
+         one_pass.color[pass]!=without_sprite.color[pass] &&
+         one_pass.color[blocked]==without_sprite.color[blocked],
+         "one-pass rectangle uses exact late GREATER depth, not the conservative bound");
+
     for (const unsigned kind:{0u,2u,4u}) {
         sprite.source.instance+=1;
         sprite.source.resource=scene_source::field_qmap_resource|(std::uint64_t(kind)<<48)|100u;

@@ -557,7 +557,7 @@ fn world_reflected_xy(clip: vec4f) -> vec3f {
 
 struct WorldIndex { @location(0) source: u32, }
 
-fn world_discrete_vertex(corner_index: u32,vertex_index: u32) -> VOut {
+fn world_discrete_vertex(corner_index: u32,vertex_index: u32,clip_z: f32) -> VOut {
     let primitive=world_view.metadata_words+(vertex_index/6u)*6u;
     var a=world_vertex(world_local_word(primitive));
     let b=world_vertex(world_local_word(primitive+1u));
@@ -574,7 +574,7 @@ fn world_discrete_vertex(corner_index: u32,vertex_index: u32) -> VOut {
     var pose: VIn;
     pose.pos=world_aperture(select(low,high,corner!=vec2u(0u)));
     pose.col=a.color;pose.st=a.stq;pose.fog=a.fog;
-    var out=vertex_in_rect(pose,0.5,world_view.rect.xy);
+    var out=vertex_in_rect(pose,clip_z,world_view.rect.xy);
     let z=world_depth(a.clip);
     out.world_depth_origin_plus_one=z+1u;
     out.line_xy=vec4f(start,end);
@@ -592,7 +592,7 @@ fn floor_position(index: u32) -> vec4f {
     return bitcast<vec4f>(world_uv_right[world_view.floor_info.z+index*2u]);
 }
 
-fn floor_vertex(vertex_index: u32) -> VOut {
+fn floor_vertex(vertex_index: u32,clip_z: f32) -> VOut {
     var out: VOut;
     let triangle=vertex_index/3u;
     let indices=vec3u(0u,triangle+1u,triangle+2u);
@@ -617,17 +617,22 @@ fn floor_vertex(vertex_index: u32) -> VOut {
     pose.st=vec3f(uv*q,stq.z*q);
     if((setups[world_setup_base]&F_FST)!=0u) {pose.st=vec3f(uv*16.0,1.0);}
     pose.si=select(0u,MATERIAL_AF,(setups[world_setup_base+41u]&1048576u)!=0u);
-    out=vertex_in_rect(pose,0.5,world_view.rect.xy);
+    out=vertex_in_rect(pose,clip_z,world_view.rect.xy);
     out.world_depth_origin_plus_one=origin+1u;
     return out;
 }
 
-fn world_vertex_output(v: WorldIndex,instance: u32,vertex_index: u32) -> VOut {
-    if(world_view.floor_info.x!=0u) {return floor_vertex(vertex_index);}
+fn world_vertex_output(v: WorldIndex,instance: u32,vertex_index: u32,conservative_depth: bool) -> VOut {
+    // All exact World depth exports are at most 0xffffff / 2^24.
+    // The full-range bound is also valid for clipped/sloped/discrete geometry.
+    // Keep Z proportional to W across homogeneous clipping; rejected
+    // primitives retain their original out-of-volume sentinel.
+    let default_z=select(0.5,1.0,conservative_depth);
+    if(world_view.floor_info.x!=0u) {return floor_vertex(vertex_index,default_z);}
     // The bound stream spans many immutable meshes. Primitive ordinals stay
     // local even though direct and GPU-generated draws use absolute vertices.
     let local_vertex_index=vertex_index-world_view.floor_info.z;
-    if(world_view.xy_kind.w>=2.0) {return world_discrete_vertex(v.source,local_vertex_index);}
+    if(world_view.xy_kind.w>=2.0) {return world_discrete_vertex(v.source,local_vertex_index,default_z);}
     let rectangle=world_view.xy_kind.w==1.0;
     let primitive=world_view.metadata_words+(local_vertex_index/select(3u,6u,rectangle))*6u;
     let first_index=world_local_word(primitive);
@@ -641,6 +646,10 @@ fn world_vertex_output(v: WorldIndex,instance: u32,vertex_index: u32) -> VOut {
     let model_clip=modeled && world_model.info.x!=0u && world_model.info.x!=5u;
     var xy=world_xy(source.clip);
     var uv_bounds=vec4f(0.0);
+    // Sprites use the second corner's integer depth for all six vertices.
+    // Compute it once instead of projecting the same depth twice.
+    let vertex_z=world_depth(source.clip);
+    var z_origin=vertex_z;
     if(rectangle) {
         let a=world_vertex(first_index);
         first=a.clip;
@@ -659,13 +668,12 @@ fn world_vertex_output(v: WorldIndex,instance: u32,vertex_index: u32) -> VOut {
             if(source_index!=third_index) {third=world_clip_index(third_index);}
         }
         if((setups[world_setup_base]&1u)==0u && source_index!=third_index) {source.color=world_vertex(third_index).color;}
+        // Particles retain their vertex depth origin.
+        z_origin=world_depth(select(first,source.clip,particle));
     }
-    // Sprites use the second corner's depth. Particles retain each
-    // vertex's depth origin even if model clipping uses other vertices.
-    let z_origin=world_depth(select(first,source.clip,rectangle || particle));
     var pose: VIn;
     pose.pos=xy;
-    pose.z=f32(i32(world_depth(source.clip))-i32(z_origin));
+    pose.z=f32(i32(vertex_z)-i32(z_origin));
     pose.col=source.color;pose.fog=source.fog;pose.st=source.stq;
     pose.si=select(0u,MATERIAL_AF,(setups[world_setup_base+41u]&1048576u)!=0u);
     if(!rectangle && (setups[world_setup_base]&(F_ATE|1u))==(F_ATE|1u) && (setups[world_setup_base+7u]&7u)>1u) {
@@ -674,10 +682,18 @@ fn world_vertex_output(v: WorldIndex,instance: u32,vertex_index: u32) -> VOut {
         let c=world_vertex_alpha(third_index);
         if(a!=b || a!=c) {pose.si|=TRUNCATE_TEST_ALPHA;}
     }
-    var out=vertex_in_rect(pose,0.5,world_view.rect.xy);
     // Front-facing primitives retain the source's exact affine raster chart.
     // GPU homogeneous clipping owns field triangles crossing the camera plane.
     let in_front=modeled || (first.w>0.0 && second.w>0.0 && third.w>0.0);
+    var clip_z=default_z;
+    if(conservative_depth && rectangle && in_front) {
+        // With W=1 the rectangle has a constant depth and zero delta.
+        // Leave 32 native codes of headroom for raster interpolation.
+        // The fragment still applies its exact material depth mask, so
+        // using the unmasked origin here needs no extra storage read.
+        clip_z=min(1.0,(f32(z_origin)+32.0)*(1.0/16777216.0));
+    }
+    var out=vertex_in_rect(pose,clip_z,world_view.rect.xy);
     out.pos*=select(source.clip.w,1.0,in_front);
     out.world_depth_origin_plus_one=z_origin+1u;
     out.world_uv_bounds=uv_bounds;
@@ -689,18 +705,27 @@ fn world_vertex_output(v: WorldIndex,instance: u32,vertex_index: u32) -> VOut {
         if(reflected.z==0.0) {out.pos=vec4f(-2.0,-2.0,-1.0,1.0);}
         else {
             let p=reflected.xy/world_view.rect.xy;
-            out.pos=vec4f(p.x*2.0-1.0,1.0-p.y*2.0,0.5,1.0);
+            out.pos=vec4f(p.x*2.0-1.0,1.0-p.y*2.0,default_z,1.0);
         }
     }
     return out;
 }
 
-@vertex
-fn vs_world(v: WorldIndex,@builtin(instance_index) instance: u32,@builtin(vertex_index) vertex_index: u32) -> VOut {
+fn direct_world_vertex(v: WorldIndex,instance: u32,vertex_index: u32,conservative_depth: bool) -> VOut {
     world_setup_base=0u;
     world_view=world_view_uniform;
     world_camera=world_camera_uniform;
-    return world_vertex_output(v,instance,vertex_index);
+    return world_vertex_output(v,instance,vertex_index,conservative_depth);
+}
+
+@vertex
+fn vs_world(v: WorldIndex,@builtin(instance_index) instance: u32,@builtin(vertex_index) vertex_index: u32) -> VOut {
+    return direct_world_vertex(v,instance,vertex_index,false);
+}
+
+@vertex
+fn vs_pc_world(v: WorldIndex,@builtin(instance_index) instance: u32,@builtin(vertex_index) vertex_index: u32) -> VOut {
+    return direct_world_vertex(v,instance,vertex_index,true);
 }
 
 // The input is an ordered candidate roster, not executable draw arguments.
@@ -752,14 +777,23 @@ fn indirect_load_pose(candidate: WorldIndirectCandidate) {
     world_camera=WorldCamera(indirect_camera_matrix(j),indirect_camera_matrix(j+16u));
 }
 
-@vertex
-fn vs_world_indirect(v: WorldIndex,@location(1) candidate_id: u32,@builtin(vertex_index) vertex_index: u32) -> VOut {
+fn indirect_world_vertex(v: WorldIndex,candidate_id: u32,vertex_index: u32,conservative_depth: bool) -> VOut {
     let candidate=indirect_input.candidates[candidate_id];
     indirect_load_pose(candidate);
     world_setup_base=candidate.offsets.z;
-    var out=world_vertex_output(v,candidate.geometry.z,vertex_index);
+    var out=world_vertex_output(v,candidate.geometry.z,vertex_index,conservative_depth);
     out.si|=WORLD_SETUP_WORDS|world_setup_base;
     return out;
+}
+
+@vertex
+fn vs_world_indirect(v: WorldIndex,@location(1) candidate_id: u32,@builtin(vertex_index) vertex_index: u32) -> VOut {
+    return indirect_world_vertex(v,candidate_id,vertex_index,false);
+}
+
+@vertex
+fn vs_pc_world_indirect(v: WorldIndex,@location(1) candidate_id: u32,@builtin(vertex_index) vertex_index: u32) -> VOut {
+    return indirect_world_vertex(v,candidate_id,vertex_index,true);
 }
 
 fn indirect_abs_matrix(m: mat4x4f) -> mat4x4f {
@@ -1948,6 +1982,17 @@ fn sample_depth(z: u32) -> f32 {
     return f32(min(z,0xffffffu))/16777216.0;
 }
 
+// Every World producer supplies a 24-bit origin plus one. For a finite
+// delta, clamping it to +/- 2^24 before the signed add gives exactly the
+// same final 24-bit depth as the generic 32-bit saturating source operation.
+// Avoid the generic screen-origin selection and overflow branches on every
+// PC fragment. The authored depth mask is still applied before normalization.
+fn pc_world_depth(in: VOut) -> f32 {
+    let delta=i32(clamp(floor(in.depth_delta),-16777216.0,16777216.0));
+    let z=u32(max(0,i32(in.world_depth_origin_plus_one)-1+delta));
+    return sample_depth(min(z,setups[setup_base(in.si)+23u]));
+}
+
 struct DepthOut {
     @location(0) c: vec4<f32>,
     @location(1) integer_depth: u32,
@@ -2015,10 +2060,13 @@ fn pc_material_color(in: VOut) -> vec4f {
     return rgba;
 }
 
-@fragment
+// Reverse-Z uses GREATER/GREATER_EQUAL. DepthLess permits an early
+// rejection against the conservative upper bound, while exact late depth
+// and alpha coverage still own writes. Do not force EarlyFragmentTests.
+@fragment @early_depth_test(less_equal)
 fn fs_pc_material(raw: VOut) -> ColorDepthOut {
     let in=discrete_fragment(raw);
-    return ColorDepthOut(pc_material_color(in),sample_depth(source_depth(in)));
+    return ColorDepthOut(pc_material_color(in),pc_world_depth(in));
 }
 
 @fragment

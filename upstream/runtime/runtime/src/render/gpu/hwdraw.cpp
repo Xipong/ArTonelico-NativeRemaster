@@ -1019,10 +1019,10 @@ struct PcDualOutput {
     @location(0) @blend_src(1) weight: vec4f,
     @builtin(frag_depth) depth: f32,
 }
-@fragment fn fs_pc_dual(raw: VOut) -> PcDualOutput {
+@fragment @early_depth_test(less_equal) fn fs_pc_dual(raw: VOut) -> PcDualOutput {
     let in=discrete_fragment(raw);
     let source=pc_material_source(in);
-    return PcDualOutput(source.color,vec4f(source.weight),sample_depth(source_depth(in)));
+    return PcDualOutput(source.color,vec4f(source.weight),pc_world_depth(in));
 }
 struct PcDualColor {
     @location(0) @blend_src(0) color: vec4f,
@@ -1094,7 +1094,12 @@ At1VkRenderPipeline pc_pipeline_for(const pc_material::Material &material,
     desc.label=sv(indirect ? "native indirect world material" : "native world material");
     desc.layout=indirect ? g_gpu.world_indirect_pl : g_gpu.world_pl;
     desc.vertex.module=module;
-    desc.vertex.entryPoint=sv(indirect ? "vs_world_indirect" : "vs_world");
+    // Depth-independent programs keep their original vertex path. Every
+    // depth-dependent material in this route shares one conservative program;
+    // no per-object eligibility bit participates in the raster bucket key.
+    desc.vertex.entryPoint=sv(color_only ?
+        (indirect ? "vs_world_indirect" : "vs_world") :
+        (indirect ? "vs_pc_world_indirect" : "vs_pc_world"));
     desc.vertex.bufferCount=indirect ? 2 : 1;desc.vertex.buffers=vertices.data();
     desc.primitive.topology=At1VkPrimitiveTopology_TriangleList;
     desc.primitive.cullMode=At1VkCullMode_None;desc.primitive.frontFace=At1VkFrontFace_CCW;
