@@ -99,6 +99,9 @@ private:
 // one's place in one step (move_replacing above). A crash, a kill, a power cut or a full disk in the middle leaves the old file
 // as it was, plus a stray .tmp file that the next write overwrites.
 // Returns false (and why, if asked) when the file was not replaced; the old file is then untouched.
+using FileWriter = bool (*)(std::FILE *, const void *) noexcept;
+// The producer writes the complete byte sequence into the same durable staging file.
+bool replace_file_from(const std::string &target, FileWriter writer, const void *source, std::string *why = nullptr);
 bool replace_file(const std::string &target, const void *data, std::size_t size, std::string *why = nullptr);
 
 }
