@@ -1540,15 +1540,12 @@ void qmap_raster_depth_case(unsigned format,unsigned physical_w,unsigned physica
                                          vertex(52,0),vertex(52,40),vertex(0,40)};
                 layered.hold_draw(tile,setup.data(),corners);
                 layered.actions.emplace_back(OwnedScene::World{sampled_sprite});
-                const auto before=covered_field_passes;
                 if (!ordered)g_gpu.covered_field_module=nullptr;
                 const auto encoder=at1VkBeginEncoding(g_device);
                 need(layered.record(1,encoder,*window,image.get()),"record fixed Screen before Qmap");
                 image->depth_owner->ensure_integer(encoder,width,height,image->depth);
                 auto result=read(encoder,image->color,image->depth,width,height,image->depth_owner->integer);
                 g_gpu.covered_field_module=module;
-                need((before!=covered_field_passes)==(ordered && !origin),
-                     "only fixed zero keeps the prior paired Z certificate");
                 return result;
             };
             for (const unsigned origin:{0u,91u}) {

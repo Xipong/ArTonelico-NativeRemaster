@@ -942,8 +942,8 @@ CardPersistence persist_card(CardWriteReceipt &receipt,bool wait,bool hurry=fals
                     auto image=c.data;
                     const auto revision=c.revision;
                     c.writer_revision=revision;
-                    c.writer=std::async(std::launch::async,[&c,image=std::move(image),revision,hurry]() mutable {
-                        return publish_card(c,std::move(image),revision,hurry);
+                    c.writer=std::async(std::launch::async,[image=std::move(image),revision,hurry]() mutable {
+                        return publish_card(g_card,std::move(image),revision,hurry);
                     }).share();
                     receipt=c.writer;
                     c.quiet=0;
