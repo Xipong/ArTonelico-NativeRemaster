@@ -292,18 +292,22 @@ int main(int argc, char **argv) {
             audio_root = argv[2];
             mono::initialize();
             constexpr std::size_t restarts = 300;
-            std::vector<Output> rendered(2 * restarts);
-            for (unsigned pass = 0; pass < 2; ++pass) {
+            // At 131,072 samples the complete decoded+encoded working sets
+            // for these three routes are 1.60 MiB, 0.32 MiB and 20.50 MiB.
+            constexpr std::array cue_counts{5u, 1u, 64u};
+            constexpr std::array labels{"mono_rotating_ms ", "mono_replay_ms ", "mono_over_budget_ms "};
+            std::vector<Output> rendered(cue_counts.size() * restarts);
+            for (unsigned pass = 0; pass < cue_counts.size(); ++pass) {
                 const auto begin = std::chrono::steady_clock::now();
                 for (unsigned i = 0; i < restarts; ++i) {
-                    const auto cue = pass ? 0 : i % 5;
+                    const auto cue = i % cue_counts[pass];
                     auto &out = rendered[pass * restarts + i];
                     start(1, cue);
                     while (!emit_mono(out.data(), out.size())) std::this_thread::yield();
                     control(0, 1, cue);
                 }
                 const auto seconds = std::chrono::steady_clock::now() - begin;
-                std::cout << (pass ? "mono_replay_ms " : "mono_rotating_ms ")
+                std::cout << labels[pass]
                           << std::chrono::duration<double, std::milli>(seconds).count() << '\n';
             }
             check(payload_reads.load() == rendered.size(), "replay did not validate every input");
@@ -346,6 +350,19 @@ int main(int argc, char **argv) {
             check(silent(), "failed member read published cached PCM");
             control(0, 1, 0);
             check(play() == changed, "failed replay poisoned the next read");
+            // Hold the old mount's read after it gets a private lease.
+            // Rebuild playback and its LRU while that worker is outstanding.
+            hold_payload = true;
+            const auto started = payload_reads.load();
+            start(1, 0);
+            wait_for_reads(started + 1);
+            mono::reset();
+            ++mount;
+            mono::initialize();
+            hold_payload = false;
+            hold_payload.notify_all();
+            check(silent(), "retired AFS load published after remount");
+            check(play() == changed, "remount lost current member bytes");
             mono::reset();
             return 0;
         }
