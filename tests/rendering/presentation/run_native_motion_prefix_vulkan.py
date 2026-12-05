@@ -206,6 +206,8 @@ def main():
                                f'exit {run.returncode}\n{run.stdout}{run.stderr}')
         if fixture in ('native-draw-frame', 'native-draw-sample'):
             verify_draw_frame(run.stdout, run.stderr)
+        if fixture == 'retained-feedback-qhd':
+            output.extend(line + '\n' for line in run.stderr.splitlines() if line.startswith('[gpu] Vulkan:'))
         output.extend(line + '\n' for line in run.stdout.splitlines()
                       if not line.startswith('[draw-object-witness] '))
         output.extend(line + '\n' for line in run.stderr.splitlines()
