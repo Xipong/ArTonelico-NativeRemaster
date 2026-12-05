@@ -1606,10 +1606,10 @@ void opaque_screen_depth() {
     const auto target=::at1::vulkan_scene::VisualTarget::retain({1,width,height},1,planes->color,planes->depth,0xffffu);
     const unsigned texel=0x803060a0u;
     const At1VkRgba8MipData mip{&texel,1};
-    const auto render=[&](bool certify) {
+    const auto render=[&](bool specialized,bool fade=false) {
         auto image=make_sampled_texture(g_device,At1VkTextureFormat_RGBA8Unorm,1,1,1);
         need(at1VkUploadRgba8MipChain(g_device,image->texture,1,&mip),"upload stock Screen texture");
-        if (certify)image->alpha=pc_material::AlphaRange::constant(128);
+        if (specialized && !fade)image->alpha=pc_material::AlphaRange::constant(128);
         OwnedScene scene;
         scene.device=g_device;scene.continuity=1;scene.projection=1.f;
         scene.width=scene.logical_w=width;scene.height=scene.logical_h=height;
@@ -1619,15 +1619,19 @@ void opaque_screen_depth() {
         for (unsigned i=0;i<3;++i) {
             const auto z=i==1 ? 0xf001u : 0x79abu;
             OwnedScene::RasterSetup setup{};
-            setup[0]=0xaa1au;setup[3]=PSMCT24;setup[6]=PSMZ16S;setup[7]=0x44100;
+            setup[0]=fade ? 0xaa08u : 0xaa1au;setup[3]=PSMCT24;setup[6]=PSMZ16S;setup[7]=0x44100;
             setup[23]=0xffffu;setup[48]=z;
             OwnedScene::Draw draw{};
-            draw.texture=image;draw.destination=true;draw.run.shapes=1;draw.run.vertices=6;
+            if (!fade)draw.texture=image;
+            draw.destination=true;draw.run.shapes=1;draw.run.vertices=6;
             auto &look=draw.run.look;
             look.native_compose=look.zwrite=true;look.mask=7;
+            look.ct24_depth_sprite=fade && specialized;
             draw.run.scissor[2]=width;draw.run.scissor[3]=height;
             const auto vertex=[&](float x,float y) {
-                return Vtx{x,y,float(z)*depth_unit,float(64+i*32),128,128,128,8,8,1,0,0};
+                constexpr std::array fade_alpha{4.f,0.f,191.f};
+                return Vtx{x,y,float(z)*depth_unit,float(64+i*32),fade ? 0.f : 128.f,128,
+                           fade ? fade_alpha[i] : 128.f,8,8,1,0,0};
             };
             const float x=i==2 ? 16.f : float(i*20);
             const float y=i==2 ? 6.f : 0.f;
@@ -1635,14 +1639,14 @@ void opaque_screen_depth() {
                                       vertex(x+20,y),vertex(x+20,y+20),vertex(x,y+20)};
             scene.hold_draw(draw,setup.data(),vertices);
             const auto &held=std::get<OwnedScene::Draw>(scene.actions.back());
-            need(held.run.look.opaque_depth_sprite==certify && held.destination!=certify,
+            need(held.run.look.ct24_depth_sprite==specialized && held.destination==(fade || !specialized),
                  "only a proven opaque sprite drops its destination read");
         }
         const auto encoder=at1VkBeginEncoding(g_device);
         measured_sprite_target=target->color();sprite_color_copies=0;
         need(scene.record_at(1,encoder,*target),"record depth-writing Screen strips");
         measured_sprite_target=nullptr;
-        need((sprite_color_copies==0)==certify,"opaque strips run without a destination snapshot");
+        need((sprite_color_copies==0)==(specialized && !fade),"opaque strips run without a destination snapshot");
         auto result=read(encoder,target->color(),planes->depth,width,height,LV.replay_scratch.planes->depth_owner->integer);
         scene.recording_submitted(*target);
         return result;
@@ -1653,6 +1657,12 @@ void opaque_screen_depth() {
     need(direct.exact[25]==0xf001u && direct.exact[width*7+25]==0x79abu &&
          direct.exact[width-1]==0 && (direct.color[25]>>24)==149u &&
          direct.depth[25]==0xf001u*depth_unit,"opaque, masked alpha and covered depth samples");
+    const auto reference=render(false,true),fade=render(true,true);
+    need(fade.color==reference.color && fade.exact==reference.exact && fade.depth==reference.depth,
+         "fractional Screen fades retain every RGBA, raw Z and D32 sample");
+    need(fade.exact[25]==0xf001u && fade.depth[25]==0xf001u*depth_unit &&
+         fade.color[25]==fade.color[width-1] && fade.color[width*7+25]!=fade.color[25],
+         "zero opacity writes depth and overlapping fades change the destination RGB");
 }
 
 void qmap_raster_depth() {
