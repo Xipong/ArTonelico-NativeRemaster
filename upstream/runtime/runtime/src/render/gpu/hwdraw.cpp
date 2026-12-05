@@ -680,6 +680,9 @@ struct Gpu {
     Context *ctx = nullptr;
     At1VkDescriptorSetLayout render_layout = nullptr;
     At1VkPipelineLayout render_pl = nullptr;
+    At1VkDescriptorSetLayout local_color_layout{};
+    At1VkPipelineLayout local_color_pl{};
+    At1VkShaderModule local_color_module{};
     At1VkDescriptorSetLayout fork_alpha_layout = nullptr;
     At1VkPipelineLayout fork_alpha_pl = nullptr;
     At1VkDescriptorSetLayout world_layout = nullptr;
@@ -740,9 +743,9 @@ At1VkBlendFactor factor_of(std::uint32_t f) {
     }
 }
 
-std::uint64_t pipe_key(const Look &l, bool depth_only, bool alpha_only) {
+std::uint64_t pipe_key(const Look &l, bool depth_only, bool alpha_only,bool local_color=false) {
     return (l.blend ? 1u : 0u) | (l.src << 1) | (l.dst << 4) | (l.op << 7) | (l.ztest << 9) | ((l.zwrite ? 1u : 0u) << 11) | (l.mask << 12) | ((l.two_pass ? 1u : 0u) << 16) | ((depth_only ? 1u : 0u) << 17) | ((alpha_only ? 1u : 0u) << 18) | (std::uint32_t(l.direct_color)<<19) | (l.premul << 20) | ((l.fix ? 1u : 0u) << 22) | ((l.scene_rgba8 ? 1u : 0u) << 23) | (l.pabe_pass << 24) | ((l.gs_source_over ? 1u : 0u) << 26) | (std::uint32_t(l.sloped_depth) << 28) | (std::uint32_t(l.native_compose)<<29) | (std::uint32_t(l.fused_afail)<<30) | (std::uint32_t(l.hardware_z)<<31) | (std::uint64_t(l.live_exact_depth)<<32) |
-        (std::uint64_t(l.reads_fork_alpha)<<33) | (std::uint64_t(l.solid_screen)<<34) | (std::uint64_t(l.ct24_sprite)<<35);
+        (std::uint64_t(l.reads_fork_alpha)<<33) | (std::uint64_t(l.solid_screen)<<34) | (std::uint64_t(l.ct24_sprite)<<35) | (std::uint64_t(local_color)<<36);
 }
 
 bool writes_depth(const Look &l, bool depth_only, bool alpha_only) {
@@ -883,7 +886,7 @@ void compile_raster_programs() {
 enum class FieldPipeline { none, gather, commit_depth };
 At1VkRenderPipeline build_pipeline(const Look &l, bool depth_only, bool alpha_only,
                                   PipelineUse use,
-                                  FieldPipeline field = FieldPipeline::none,WorldPath path=WorldPath::none) {
+                                  FieldPipeline field = FieldPipeline::none,WorldPath path=WorldPath::none,bool local_color=false) {
     const bool world=path!=WorldPath::none;
     At1VkVertexAttribute attrs[6] = {};
     const At1VkTextureFormat formats[6] = {At1VkTextureFormat_RG32Float, At1VkTextureFormat_R32Float, At1VkTextureFormat_RGBA32Float, At1VkTextureFormat_RGB32Float, At1VkTextureFormat_R32Float, At1VkTextureFormat_R32Uint};
@@ -949,13 +952,15 @@ At1VkRenderPipeline build_pipeline(const Look &l, bool depth_only, bool alpha_on
     const bool solid_screen=l.solid_screen && (l.hardware_z || !l.ztest);
     if (solid_screen) fragment=write_integer_depth ? "fs_solid_screen" : "fs_solid_screen_color";
     if (l.ct24_sprite) fragment="fs_ct24_sprite";
+    if (local_color) { fs.module=g_gpu.local_color_module;fragment="fs_ct24_local"; }
     if (l.reads_fork_alpha) fragment="fs_ct24_fork";
     fs.entryPoint = sv(fragment);
 
     fs.targetCount = l.live_exact_depth ? 1u : std::size(targets);
     fs.targets = targets;
     At1VkRenderPipelineDescriptor d = AT1_VK_RENDER_PIPELINE_DESCRIPTOR_INIT;
-    d.layout = world ? g_gpu.world_pl : l.reads_fork_alpha ? g_gpu.fork_alpha_pl : g_gpu.render_pl;
+    d.layout = local_color ? g_gpu.local_color_pl : world ? g_gpu.world_pl :
+        l.reads_fork_alpha ? g_gpu.fork_alpha_pl : g_gpu.render_pl;
     d.vertex.module = g_gpu.render_module;
     d.vertex.entryPoint = sv(l.reads_fork_alpha ? "vs_ct24_fork" : l.sloped_depth ? "vs_depth" : "vs");
     d.vertex.bufferCount = 1;
@@ -994,11 +999,11 @@ At1VkRenderPipeline build_pipeline(const Look &l, bool depth_only, bool alpha_on
 }
 
 At1VkRenderPipeline pipeline_for(const Look &l, bool depth_only, bool alpha_only,
-                                WorldPath path=WorldPath::none) {
-    const auto key = pipe_key(l, depth_only, alpha_only);
+                                WorldPath path=WorldPath::none,bool local_color=false) {
+    const auto key=pipe_key(l,depth_only,alpha_only,local_color);
     auto &pipelines = pipeline_cache(path);
     if (const auto it = pipelines.find(key); it != pipelines.end()) return it->second;
-    const auto pipeline = build_pipeline(l, depth_only, alpha_only, PipelineUse::Draw, FieldPipeline::none, path);
+    const auto pipeline = build_pipeline(l, depth_only, alpha_only, PipelineUse::Draw, FieldPipeline::none, path,local_color);
     if (pipeline) pipelines.emplace(key, pipeline);
     return pipeline;
 }
@@ -1339,6 +1344,14 @@ bool build_layouts(Context &c) {
         return at1VkDeviceCreatePipelineLayout(c.device, &d);
     };
     G.render_pl = pipeline_layout({G.render_layout});
+    if (g_native_color_state && at1VkDeviceHasFeature(c.device,At1VkFeatureName_OrderedColorAttachmentRead)) {
+        auto input=AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
+        input.binding=6;input.visibility=At1VkShaderStage_Fragment;input.type=At1VkDescriptor_InputAttachment;
+        G.local_color_layout=make_layout(c,{input});
+        if (!G.local_color_layout) return false;
+        G.local_color_pl=pipeline_layout({G.render_layout,G.local_color_layout});
+        if (!G.local_color_pl) return false;
+    }
     // The full CT24 raster needs only its flat setup, view and retained
     // alpha. Do not expand the general Screen layout or bind unused images,
     // a sampler, geometry arena or destination-depth snapshot.
@@ -1400,6 +1413,10 @@ bool build_layouts(Context &c) {
         G.pc_depth_entry = "fs_pc_material";
     }
     G.render_module = at1VkCompileShader(c.device, &rmd);
+    if (G.local_color_pl) {
+        G.local_color_module=at1VkCompileColorInputShader(c.device,&rmd,sv("fs_ct24_local"),1,6);
+        if (!G.local_color_module) return false;
+    }
     return G.render_module != nullptr;
 }
 
@@ -3383,6 +3400,7 @@ std::unique_ptr<Gen> make_gen(int w, int h, std::uint32_t logical_w = 0, std::ui
     td.mipLevelCount = 1;
     td.format = At1VkTextureFormat_RGBA8Unorm;
     td.usage = At1VkTextureUsage_ColorAttachment | At1VkTextureUsage_StorageBinding | At1VkTextureUsage_TextureBinding | At1VkTextureUsage_CopySrc;
+    if (g_gpu.local_color_pl) td.usage |= At1VkTextureUsage_InputAttachment;
     if (logical_w) td.usage |= At1VkTextureUsage_CopyDst;
     const auto create = [&] {
         if (!g->color) {
@@ -4055,6 +4073,8 @@ static void prepare_scene_pipelines() {
         Look sprite;
         sprite.ct24_sprite=true;
         build_pipeline(sprite,false,false,PipelineUse::Collect);
+        if (g_gpu.local_color_pl) build_pipeline(sprite,false,false,PipelineUse::Collect,
+            FieldPipeline::none,WorldPath::none,true);
     }
     build_pipeline(fork_alpha_look(),false,false,PipelineUse::Collect);
 }
@@ -10746,9 +10766,9 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         desc.renderArea[2]=area.w;desc.renderArea[3]=area.h;
         return desc;
     };
-    const auto pass=[&](bool clear_pass,bool snapshot_feedback=false,Box area={}) {
+    const auto pass=[&](bool clear_pass,bool snapshot_feedback=false,Box area={},bool local=false) {
         const auto desc=pass_descriptor(clear_pass,snapshot_feedback,area);
-        return at1VkEncoderBeginRenderPass(encoder,&desc);
+        return local ? at1VkEncoderBeginColorInputPass(encoder,&desc) : at1VkEncoderBeginRenderPass(encoder,&desc);
     };
     const auto end_pass=[](At1VkRenderPass &rp) {
         if (rp) { at1VkRenderPassEnd(rp); rp=nullptr; }
@@ -10798,7 +10818,21 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
     } render{end_pass};
     auto &rp=render.pass;
     NativePassCommands commands(nullptr);
-    const auto finish_pass=[&] { end_pass(rp); commands.reset(); };
+    bool local_scope=false;
+    const auto finish_pass=[&] { end_pass(rp); commands.reset();local_scope=false; };
+    const bool color_readable=g_gpu.local_color_pl && (at1VkTextureGetUsage(actual.color)&At1VkTextureUsage_InputAttachment);
+    std::unique_ptr<std::remove_pointer_t<At1VkDescriptorSet>,decltype(&memlog::del_group)>
+        local_binding(nullptr,&memlog::del_group);
+    const auto bind_local=[&]{
+        if (!local_binding) {
+            auto entry=AT1_VK_DESCRIPTOR_SET_ENTRY_INIT;
+            entry.binding=6;entry.textureView=actual.color;
+            auto desc=AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;
+            desc.layout=g_gpu.local_color_layout;desc.entryCount=1;desc.entries=&entry;
+            local_binding.reset(memlog::new_group(device,&desc));
+        }
+        return local_binding.get();
+    };
     SceneRenderPass world_pass;
     const auto start_vertices=[&](At1VkRenderPass p) {
         commands.reset(p);
@@ -11075,7 +11109,8 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             look.two_pass=false;
         }
         const bool exact_depth=scene_copy_exact_depth(look) && !look.hardware_z;
-        const bool snapshots=draw.destination || exact_depth;
+        const bool local=color_readable && draw.destination && !draw.self_source && run.vertices==6 && look.ct24_sprite && !exact_depth;
+        const bool snapshots=(draw.destination && !local) || exact_depth;
         const auto draw_bounds=sampled[n];
         if (!draw_bounds.area()) { ++n; continue; }
         if (const auto *batch=field_batch(wave_index,batch_index,i)) {
@@ -11125,16 +11160,23 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             replay_depth.ensure_integer(encoder,width,height,actual.depth);
         }
         if (snapshots && i>=copied_until && (!acquire_scratch() || !snapshot_frontier(i,draw))) return false;
-        const auto bind=bind_for(draw,draw.destination,exact_depth);
+        if (rp && local_scope!=local) finish_pass();
+        const auto bind=bind_for(draw,draw.destination && !local,exact_depth);
         if (!bind) return false;
         if (!rp) {
             const auto area=snapshots && frontier_area.area() ? frontier_area : suffix_area;
-            rp=pass(false,snapshots,area);
+            rp=pass(false,snapshots,area,local);
+            local_scope=local;
             if (!rp) return false;
             bounded_pass_end=snapshots && frontier_area.area() ? copied_until : 0;
             start_vertices(rp);
         }
         commands.binding(0,bind);
+        if (local) {
+            const auto group=bind_local();
+            if (!group) return false;
+            commands.binding(1,group);
+        }
         if (snapshots || damage.area()) commands.scissor(draw_bounds.x,draw_bounds.y,draw_bounds.w,draw_bounds.h);
         else commands.scissor(run.scissor);
         if (look.blend && (look.src==kConst || look.src==kInvConst || look.dst==kConst || look.dst==kInvConst)) {
@@ -11156,14 +11198,14 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             auto count=run.vertices;
             if (!damage.area() && !snapshots && !draw.self_source && !look.hardware_z) for (;i+1<actions.size();++i,++n,++joined) {
                 const auto *next=std::get_if<Draw>(&actions[i+1]);
-                if (!next || next->destination || next->self_source || next->texture!=draw.texture ||
+                if (!next || next->destination!=local || (local && next->run.vertices!=6) || next->self_source || next->texture!=draw.texture ||
                     !(next->run.look==look) || next->run.first_vertex!=at+count ||
                     std::memcmp(run.scissor,next->run.scissor,sizeof run.scissor)) break;
                 after_draw_depth(look,setup_for(*next).data());
                 raw_depth_write(next->run,sampled[n]);
                 count+=next->run.vertices;
             }
-            paint(pipeline_for(look,false,false),look,false,false,at,count);
+            paint(pipeline_for(look,false,false,WorldPath::none,local),look,false,false,at,count);
         }
         if (!valid) return false;
         raw_depth_write(run,draw_bounds);
@@ -12755,6 +12797,9 @@ void scene_shutdown(bool descriptor_caches_alive) noexcept {
                       &g_gpu.world_uv_inputs,&g_gpu.world_uv_outputs,&g_gpu.scene_canvas_layout,
                       &g_gpu.canvas_capture_layout,&g_gpu.canvas_replay_layout,&g_gpu.field_layout,&g_gpu.field_read_layout})
         release(*layout,at1VkDescriptorSetLayoutRelease);
+    release(g_gpu.local_color_pl,at1VkPipelineLayoutRelease);
+    release(g_gpu.local_color_layout,at1VkDescriptorSetLayoutRelease);
+    release(g_gpu.local_color_module,at1VkShaderModuleRelease);
     release(g_gpu.render_module,at1VkShaderModuleRelease);
     g_gpu.ctx=nullptr;
     LV.ctx={};

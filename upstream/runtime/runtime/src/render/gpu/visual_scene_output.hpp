@@ -93,6 +93,7 @@ public:
         desc.usage=At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_TextureBinding|At1VkTextureUsage_CopySrc|
             At1VkTextureUsage_CopyDst|At1VkTextureUsage_StorageBinding;
         using Texture=std::unique_ptr<std::remove_pointer_t<At1VkTexture>,decltype(&at1VkTextureRelease)>;
+        if (at1VkDeviceHasFeature(device_,At1VkFeatureName_OrderedColorAttachmentRead)) desc.usage|=At1VkTextureUsage_InputAttachment;
         Texture color(at1VkDeviceCreateTexture(device_,&desc),at1VkTextureRelease);
         desc.format=::at1::vulkan_scene::Painter::depth_format;
         desc.usage=At1VkTextureUsage_DepthStencilAttachment|At1VkTextureUsage_TextureBinding|At1VkTextureUsage_CopyDst|At1VkTextureUsage_CopySrc;
