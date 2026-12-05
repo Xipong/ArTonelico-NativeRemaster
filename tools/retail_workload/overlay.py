@@ -6,12 +6,13 @@ fails here instead of silently omitting a clock, a drain, or a drawable.
 from pathlib import Path
 
 GPU = Path('upstream/runtime/runtime/src/render/gpu/gpu.cpp')
+WORKER = GPU.with_name("surface_worker.hpp")
 WINDOW = Path('upstream/runtime/host/window.cpp')
 HEADER = Path('upstream/runtime/host/retail_workload_clock.hpp')
 
 
 def transform(which, source, software):
-    prefix = '#include "../../../../host/retail_workload_clock.hpp"\n' if which == 'gpu' else '#include "retail_workload_clock.hpp"\n'
+    prefix = '#include "../../../../host/retail_workload_clock.hpp"\n' if which in ('gpu', 'worker') else '#include "retail_workload_clock.hpp"\n'
     s = prefix + source
 
     def edit(before, after, count=1):
@@ -24,33 +25,25 @@ def transform(which, source, software):
         if software:
             restricted = 'const bool software_probe = !target && std::getenv("AT1_TEST_SOFTWARE_ADAPTER") != nullptr;'
             edit(restricted, restricted.replace('!target && ', ''))
-        edit('    if (!g_scheduled_presentation) {\n        post::drain();', '''    auto &test_clock = ::at1::workload_clock::images();
-    if (test_clock.active) {
-        if (!g_scheduled_presentation) ::at1::workload_clock::fail("requires production scheduled renderer");
-        if (test_clock.i < test_clock.schedule.size() && test_clock.schedule[test_clock.i].source < frame)
-            ::at1::workload_clock::fail("recorded source was missed");
-        test_clock.presenting = true;
-        while (test_clock.i < test_clock.schedule.size() && test_clock.schedule[test_clock.i].source == frame) {
-            const auto result = present_visual(false);
-            if (result == PictureAdmission::completed) ++test_clock.i;
-            else if (result == PictureAdmission::deferred) {
-                ::at1::workload_clock::LimiterWait measured_wait;
-                std::this_thread::sleep_for(std::chrono::microseconds(250));
-            } else if (result == PictureAdmission::pending)
-                std::this_thread::sleep_for(std::chrono::microseconds(250));
-            else ::at1::workload_clock::fail("recorded native present refused");
-        }
-        test_clock.presenting = false;
-    } else if (!g_scheduled_presentation) {
-        post::drain();''')
+        # The ordinary scheduler keeps the selected source available until its
+        # last recorded output returns from WSI. Ingest never drives Present.
         edit('bool scheduled_picture_available() {', """bool scheduled_picture_available() {
-    // The replay only owns displays directly admitted for a recorded source.
-    // Report idle to the ordinary source/wake wait between those displays.
-    if (::at1::workload_clock::images().active && !::at1::workload_clock::images().presenting) return false;""")
-        edit('PictureAdmission present_visual(bool exact_time) {\n    require_live_device();', '''PictureAdmission present_visual(bool exact_time) {
-    auto &test_clock = ::at1::workload_clock::images();
-    if (test_clock.active && !test_clock.presenting) return PictureAdmission::no_work;
-    require_live_device();''')
+    const auto &clock=::at1::workload_clock::images();
+    if (clock.active && !clock.due(g_picture.frame)) return false;""")
+        edit('bool capture_source_pending() {', """bool capture_source_pending() {
+    const auto &clock=::at1::workload_clock::images();
+    if (clock.active) {
+        collect_display();
+        if (g_picture.available && clock.due(g_picture.frame)) return true;
+    }""")
+        edit('    acknowledge_present(image,shown,result->returned);', """    acknowledge_present(image,shown,result->returned);
+    auto &clock=::at1::workload_clock::images();
+    if (clock.active) {
+        if (!shown || !clock.due(frame)) ::at1::workload_clock::fail("recorded present failed");
+        ++clock.i;
+    }""")
+        edit('PictureAdmission present_scheduled_picture() {', """PictureAdmission present_scheduled_picture() {
+    const auto &test_clock=::at1::workload_clock::images();""")
         edit('const auto sample=visual::clock.sample(PresentationClock::now(),!exact_time);', '''auto sample=visual::clock.sample(PresentationClock::now(),!exact_time);
     if (test_clock.active) {
         const auto recorded = test_clock.schedule[test_clock.i];
@@ -67,7 +60,7 @@ def transform(which, source, software):
             edit(release, finish + '\n' + release)
         edit('namespace ps2::renderer::gpu {', '''namespace ps2::renderer::gpu {
 namespace {
-std::uint64_t workload_acquired{}, workload_presented{}, workload_visual_completed{};
+std::uint64_t workload_visual_completed{};
 bool workload_queue_timing() {
     static const bool enabled=[] {
         const auto *value=std::getenv("AT1_VK_QUEUE_TIMING");
@@ -76,12 +69,6 @@ bool workload_queue_timing() {
     return enabled;
 }
 }''')
-        # Every successful native acquisition produces a public texture. The runner
-        # also requires one successful Present for each visual journal entry.
-        acquire = '        at1VkSurfaceGetCurrentTexture(g_surface,true,&drawable);'
-        edit(acquire, acquire + '\n        if (drawable.texture) ++workload_acquired;')
-        present = '        result=at1VkSurfacePresent(g_surface);'
-        edit(present, present + '\n        if (result==At1VkStatus_Success) ++workload_presented;')
         edit('void finish_visual_output() {','''void finish_visual_output() {
     ::at1::workload_clock::images().finish();
     if (g_device && workload_queue_timing()) {
@@ -93,7 +80,7 @@ bool workload_queue_timing() {
         std::fprintf(stderr,"[workload-queue-retired] visual=%llu final=%llu acquired=%llu presented=%llu\n",
             static_cast<unsigned long long>(workload_visual_completed),
             static_cast<unsigned long long>(at1VkDeviceGetCompletedSubmissionIndex(g_device)),
-            static_cast<unsigned long long>(workload_acquired), static_cast<unsigned long long>(workload_presented));
+            ::at1::workload_clock::wsi_acquired.load(), ::at1::workload_clock::wsi_presented.load());
     }
 ''' + release)
 
@@ -127,8 +114,13 @@ bool workload_queue_timing() {
             }
         }
         const auto pending=g_pending_present_source.exchange(0);''')
-        edit('    if (g_present_capture.pending()) g_present_capture.complete(g_device,index,shown);','''    if (g_present_capture.pending()) g_present_capture.complete(g_device,index,shown);
-        if (g_replay_output_capture.pending()) g_replay_output_capture.complete(g_device,index,shown);''')
+        edit('    if (g_present_capture.pending()) g_present_capture.complete(g_device,image.index,shown);','''    if (g_present_capture.pending()) g_present_capture.complete(g_device,image.index,shown);
+        if (g_replay_output_capture.pending()) g_replay_output_capture.complete(g_device,image.index,shown);''')
+    elif which == 'worker':
+        acquire = '                at1VkSurfaceGetCurrentTexture(surface_, true, &acquisition_.image);'
+        edit(acquire, acquire + '\n                if (acquisition_.image.texture) ++::at1::workload_clock::wsi_acquired;')
+        present = '                completion_.status = at1VkSurfacePresent(surface_);'
+        edit(present, present + '\n                if (completion_.status == At1VkStatus_Success) ++::at1::workload_clock::wsi_presented;')
     elif which == 'window':
         edit('void wait_until(std::uint64_t target) {', '''void wait_until(std::uint64_t target) {
     ::at1::workload_clock::LimiterWait measured_wait;''')
@@ -140,10 +132,10 @@ bool workload_queue_timing() {
         edit('g_pipe->frame(audio_seconds());',"::at1::workload_clock::audio().event('F',0,audio_seconds(),nullptr,[](double stamp){g_pipe->frame(stamp);});",2)
         # Adaptive tempo subtracts time spent in host pacing and menus. These
         # durations affect the PCM even when push/render timestamps agree.
-        for elapsed in ('waited', 'audio_seconds() - since'):
+        for elapsed, count in [('waited', 2), ('audio_seconds() - since', 1)]:
             original = f'g_pipe->note_wait({elapsed});'
             edit(original, f"::at1::workload_clock::audio().event('W', 0, {elapsed}, nullptr, "
-                           "[](double duration){g_pipe->note_wait(duration);});", 2)
+                           "[](double duration){g_pipe->note_wait(duration);});", count)
         edit('g_pipe->push(samples, frames, now);',"::at1::workload_clock::audio().event('P',unsigned(frames),now,nullptr,[&](double stamp){g_pipe->push(samples, frames, stamp);},samples);")
         edit('g_pipe->render(reinterpret_cast<std::int16_t *>(stream), static_cast<std::size_t>(length) / 4, audio_seconds(), mix_beep);',
              """::at1::workload_clock::audio().event('C',unsigned(length),audio_seconds(),stream,[&](double stamp){
@@ -158,8 +150,10 @@ bool workload_queue_timing() {
 
 def install(tree, software):
     gpu = transform("gpu", (tree / GPU).read_text(), software)
+    worker = transform("worker", (tree / WORKER).read_text(), software)
     window = transform("window", (tree / WINDOW).read_text(), software)
     with (tree / HEADER).open("xb") as target:
         target.write(Path(__file__).with_name("clock.hpp").read_bytes())
+    (tree / WORKER).write_text(worker)
     (tree / GPU).write_text(gpu)
     (tree / WINDOW).write_text(window)
