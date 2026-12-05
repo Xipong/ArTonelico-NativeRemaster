@@ -7488,6 +7488,12 @@ static SourceSceneBindings &world_scene_bindings() {
     static SourceSceneBindings instance;
     return instance;
 }
+static SourceSceneBindings &world_candidate_bindings() {
+    // A roster offset changes each dispatch. The three buffers and their
+    // descriptor layout persist across recordings on the same device.
+    static SourceSceneBindings instance;
+    return instance;
+}
 static FieldMetadataGroups &source_field_metadata_groups() {
     // Only the arena page descriptor is persistent; FieldBatch itself
     // contains raw pointers into the current tape and must stay local.
@@ -7497,6 +7503,7 @@ static FieldMetadataGroups &source_field_metadata_groups() {
 void reset_scene_binding_caches() {
     source_scene_bindings().clear();
     world_scene_bindings().clear();
+    world_candidate_bindings().clear();
     source_field_metadata_groups().reset();
 }
 
@@ -8458,7 +8465,6 @@ class SceneRenderPass {
     std::optional<ReplayParameterSlab> indirect_upload_;
     At1VkEncoder indirect_encoder_{};
     std::array<SceneBuffer,1> spill_page_{};
-    SceneBindings indirect_bindings_;
     std::optional<WorldDrawBucketAudit> draw_audit_;
 
     void discard_pending() {
@@ -8559,7 +8565,11 @@ class SceneRenderPass {
         At1VkDescriptorSet input{};
         At1VkBuffer candidates_page{};
         std::uint32_t offset{};
-        ~PreparedIndirect() { if (input) at1VkDescriptorSetRelease(input); }
+        bool owns_spill{};
+        ~PreparedIndirect() {
+            if (owns_spill) memlog::del_group(input);
+            else if (input) at1VkDescriptorSetRelease(input);
+        }
     };
 
     bool prepare_indirect(At1VkEncoder encoder,unsigned index,PreparedIndirect &prepared) {
@@ -8579,7 +8589,7 @@ class SceneRenderPass {
         SceneBindingKey key{};
         key.arena=slice.buffer;key.view=input_page.pose;key.program=input_page.camera;
         bool hit=false;
-        const auto input=indirect_bindings_.get(key,[&] {
+        const auto create=[&] {
             std::array<At1VkDescriptorSetEntry,3> entries{
                 AT1_VK_DESCRIPTOR_SET_ENTRY_INIT,AT1_VK_DESCRIPTOR_SET_ENTRY_INIT,AT1_VK_DESCRIPTOR_SET_ENTRY_INIT};
             entries[0].binding=3;entries[0].buffer=key.arena;entries[0].size=sizeof(WorldIndirectBlock);
@@ -8588,11 +8598,14 @@ class SceneRenderPass {
             auto desc=AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;
             desc.layout=g_gpu.world_indirect_input;desc.entryCount=entries.size();desc.entries=entries.data();
             return memlog::new_group(LV.ctx.device,&desc);
-        },hit);
+        };
+        // A spill page belongs only to this recording. Keep persistent entries
+        // for reusable roster pages and pin each selected set until submission.
+        const bool reusable=slice.buffer!=spill_page_[0].get();
+        const auto input=reusable ? world_candidate_bindings().get(key,{},create,hit) : create();
         if (!input) return false;
-        // More than eight pages can be prepared before recording. Pin each
-        // exact descriptor across the small bind-group cache's evictions.
-        at1VkDescriptorSetAddRef(input);
+        if (reusable) at1VkDescriptorSetAddRef(input);
+        else prepared.owns_spill=true;
         prepared.candidates=input_page.candidates;prepared.buckets=input_page.buckets;
         prepared.input=input;prepared.candidates_page=slice.buffer;prepared.offset=static_cast<std::uint32_t>(slice.offset);
         return true;
