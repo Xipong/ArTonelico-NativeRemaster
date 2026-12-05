@@ -301,17 +301,30 @@ const std::uint8_t *take_bytes(std::uint8_t (&shifted)[N]) {
 }
 
 void decode_block(std::int16_t *out, int channel, bool intra, std::uint32_t qsc) {
-    int coef[64] = {};
-    int index = 0;
+    int f[64] = {};
+    int sum = 0, index = 0;
     const DctLookup &table = intra && intra_vlc_one() ? tables().dct1 : tables().dct0;
     const bool table_one = &table == &tables().dct1;
     const bool mp1 = mpeg1();
+    const std::uint8_t *scan = alternate_scan() ? kAlternate : kZigzag;
+    const std::uint8_t *weights = intra ? g_intra_iq : g_nonintra_iq;
+    const int scale = mp1 || !nonlinear_q() ? static_cast<int>(qsc) * 2 : kNonLinearScale[qsc & 31u];
+    // The VLC run already skips every omitted coefficient. Dequantize only its endpoint.
+    const auto store_ac = [&](int k, int level) {
+        if (!level) return;
+        const int r = scan[k];
+        const int sign = level > 0 ? 1 : -1;
+        int x = (intra ? 2 * level : 2 * level + sign) * weights[r] * scale / 32;
+        if (mp1 && x && !(x & 1)) x -= sign;
+        f[r] = std::clamp(x, -2048, 2047);
+        sum += f[r];
+    };
     if (intra) {
         g_dc[channel] = static_cast<std::int16_t>(g_dc[channel] + read_dc_diff(channel));
-        coef[0] = g_dc[channel];
+        sum = f[0] = std::clamp(g_dc[channel] * (8 >> dc_precision()), -2048, 2047);
         index = 1;
     } else if (available() >= 16 ? (window(g_bit) >> 63) != 0 : peek(1) != 0) {
-        coef[0] = get(2) & 1u ? -1 : 1;
+        store_ac(0, get(2) & 1u ? -1 : 1);
         index = 1;
     }
     for (;;) {
@@ -356,7 +369,7 @@ void decode_block(std::int16_t *out, int channel, bool intra, std::uint32_t qsc)
                 g_bit += used;
                 index += run;
                 if (index >= 64) throw BadCode{};
-                coef[index++] = level;
+                store_ac(index++, level);
                 continue;
             }
         }
@@ -370,31 +383,9 @@ void decode_block(std::int16_t *out, int channel, bool intra, std::uint32_t qsc)
         read_coefficient(table, run, level);
         index += run;
         if (index >= 64) throw BadCode{};
-        coef[index++] = level;
+        store_ac(index++, level);
     }
-    const std::uint8_t *scan = alternate_scan() ? kAlternate : kZigzag;
-    const std::uint8_t *weights = intra ? g_intra_iq : g_nonintra_iq;
-    const int scale = mpeg1() || !nonlinear_q() ? static_cast<int>(qsc) * 2 : kNonLinearScale[qsc & 31u];
-    int f[64] = {};
-    int sum = 0;
-    // The coefficients are stored at rising positions, so everything from `index` on is zero (and a zero is skipped below anyway)
-    for (int k = 0; k < index; ++k) {
-        const int v = coef[k];
-        const int r = scan[k];
-        int x;
-        if (intra && k == 0) {
-            x = v * (8 >> dc_precision());
-        } else {
-            if (!v) continue;
-            const int sign = v > 0 ? 1 : -1;
-            x = intra ? (v * weights[r] * scale * 2) / 32 : ((2 * v + sign) * weights[r] * scale) / 32;
-            if (mpeg1() && x && !(x & 1)) x -= sign;
-        }
-        x = std::clamp(x, -2048, 2047);
-        f[r] = x;
-        sum += x;
-    }
-    if (!mpeg1() && !(sum & 1)) f[63] += f[63] & 1 ? -1 : 1;
+    if (!mp1 && !(sum & 1)) f[63] += f[63] & 1 ? -1 : 1;
     idct(f, out);
 }
 
