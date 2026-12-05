@@ -31,9 +31,15 @@ fn vs(@builtin(vertex_index) i: u32) -> VertexOut {
     return o;
 }
 
+// Preserve WGSL's byte / 255 normalization through weighted averages. A
+// direct UNORM load can differ by one float ULP at a half-byte rounding tie.
+fn rgba8_texel(at: vec2i) -> vec4f {
+    return round(textureLoad(native_scene, at, 0) * 255.0) / 255.0;
+}
+
 fn texel(x: i32, y: i32) -> vec4<f32> {
     let at = clamp(vec2<i32>(x,y),vec2<i32>(0),vec2<i32>(i32(blit.width)-1,i32(blit.height)-1));
-    return unpack4x8unorm(pack4x8unorm(textureLoad(native_scene,at,0)));
+    return rgba8_texel(at);
 }
 
 // Three ways to enlarge the picture to the window (bit 2 below). Sharp (the default of bit 1 = 0): every PS2 pixel stays a hard square and only
@@ -231,16 +237,37 @@ fn reduced_scene(uv: vec2<f32>) -> vec3<f32> {
     return sum / f32(n.x * n.y);
 }
 
+// At exact 125%, 150% and 200%, each output pixel covers two source texels
+// per axis. For ratio (d+1)/d the first index is p + floor(p/d). Keep the
+// overlap weights and summation order of the general resolve.
+fn resolve_four(pixel: vec2u, size: vec2u, out_size: vec2u, shift: u32) -> vec3f {
+    let first = vec2i(pixel + (pixel >> vec2u(shift)));
+    let unit = out_size >> vec2u(shift);
+    let phase = pixel & vec2u((1u << shift) - 1u);
+    let near = out_size - phase * unit;
+    let far = size - near;
+    var rgb = rgba8_texel(first).rgb * f32(near.x * near.y);
+    rgb += rgba8_texel(first + vec2i(1, 0)).rgb * f32(far.x * near.y);
+    rgb += rgba8_texel(first + vec2i(0, 1)).rgb * f32(near.x * far.y);
+    rgb += rgba8_texel(first + vec2i(1, 1)).rgb * f32(far.x * far.y);
+    return rgb / f32(size.x * size.y);
+}
+
 // Output-driven resolve: exact covered GS samples on either reducing axis.
 // An equal axis takes one texel only; an enlarging axis retains hard interiors,
 // blending only across an original sample boundary. The input is the composited
 // GS display field, not an independently blurred depth/UI/alpha surface.
 fn output_resolve(uv: vec2<f32>, size: vec2<u32>, out_size: vec2<u32>) -> vec3<f32> {
     let pixel = vec2<u32>(clamp(floor(uv * vec2<f32>(out_size)), vec2<f32>(0.0), vec2<f32>(out_size) - 1.0));
-    if (all(size == out_size)) { return scene_texel(i32(pixel.x), i32(pixel.y)); }
+    // The retained scene is RGBA8Unorm. This path writes its RGB bytes directly.
+    if (all(size == out_size)) { return textureLoad(native_scene, vec2i(pixel), 0).rgb; }
     // Bounded work for tiny windows. DISPLAY is at most 2048*6 per axis;
     // guard the interval products as well as the number of loop iterations.
     if (any(out_size > vec2<u32>(65535u)) || any(size > out_size * 8u)) { return reduced_scene(uv); }
+    let extra = size - out_size;
+    if (all(extra * 4u == out_size)) { return resolve_four(pixel, size, out_size, 2u); }
+    if (all(extra * 2u == out_size)) { return resolve_four(pixel, size, out_size, 1u); }
+    if (all(extra == out_size)) { return resolve_four(pixel, size, out_size, 0u); }
     let lo = pixel * size;
     let hi = lo + size;
     let first = lo / out_size;
