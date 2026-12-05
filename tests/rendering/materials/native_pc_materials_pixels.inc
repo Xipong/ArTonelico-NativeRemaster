@@ -1820,6 +1820,63 @@ void field_bounds_bench() {
     }
 }
 
+// A held HiP layer can be fully faded while an overlapping layer still
+// paints. Alternate visibility at publication to exercise material proof reuse.
+void hip_fade_bench() {
+    initialize(PSMCT24,512,384,0x3au);
+    auto program=std::make_shared<scene_source::WorldModelState>();
+    program->program=7;program->normal=program->camera=identity;program->clip={0,0,0,1000};
+    std::vector<Recipe> actors;
+    for(unsigned i=0;i<128;++i) {
+        Layer layer;
+        layer.x=float(i%16)*3.5f+1;layer.y=float(i/16)*4.5f+1;
+        layer.w=9;layer.h=8;layer.z=100+i;
+        layer.blend=Blend::over;layer.alpha_test=true;layer.alpha_fail=1;layer.reference=64;
+        layer.image=at1_tim2_transfer::kNativeSourceBit|0x3000|(i/8);
+        layer.texels.fill(0x80684828u+(i/8)*0x10203u);
+        auto item=recipe(layer,PSMCT24,i+1,0x3au);
+        auto geometry=std::make_shared<scene_source::WorldGeometry>(*item.source.geometry);
+        for(auto &v:geometry->vertices)v.extra={128,128,128,128};
+        item.source.resource|=1ull<<63;
+        item.source.geometry=geometry;item.source.program=program;
+        actors.push_back(std::move(item));
+    }
+    for(unsigned frame=1;frame<=40;++frame) {
+        const auto cpu=std::clock();
+        const auto start=std::chrono::steady_clock::now();
+        world_raster_draws=world_compute_dispatches=world_passes=0;
+        world_color_copy_bytes=world_depth_copy_bytes=0;measure_world=true;
+        for(unsigned i=0;i<actors.size();++i) {
+            auto &item=actors[i];
+            item.source.frame=frame;
+            item.source.tint=(i+frame)%4==0 ? 0x80808080u : 0x00808080u;
+            queue(item);
+        }
+        submit(encode());fence();measure_world=false;
+        const auto end=std::chrono::steady_clock::now();
+        if(frame>8)
+            std::printf("HIP wall_ms=%.6f cpu_ms=%.6f draws=%u passes=%u dispatches=%u copy_bytes=%llu\n",
+                std::chrono::duration<double,std::milli>(end-start).count(),(std::clock()-cpu)*1000./CLOCKS_PER_SEC,
+                world_raster_draws,world_passes,world_compute_dispatches,
+                (unsigned long long)(world_color_copy_bytes+world_depth_copy_bytes));
+    }
+    const auto output=read(at1VkBeginEncoding(g_device),SC.gen->color,SC.gen->depth,512,384);
+    for(unsigned y=0;y<384;++y)for(unsigned x=0;x<512;++x) {
+        unsigned color=background;
+        float z=0;
+        for(unsigned i=0;i<actors.size();i+=4) {
+            const auto &layer=actors[i].layer;
+            const auto sx=(x+.5f)/8,sy=(y+.5f)/8;
+            if(sx>=layer.x && sx<layer.x+layer.w && sy>=layer.y && sy<layer.y+layer.h) {
+                color=(background&0xff000000u)|(layer.texels[0]&0xffffffu);
+                z=layer.z*depth_unit;
+            }
+        }
+        need(output.color[y*512+x]==color && output.depth[y*512+x]==z,"HiP fade color/depth mismatch");
+    }
+    std::puts("HIP_PIXELS exact color and D32 for all 128 layers");
+}
+
 void field_coverage_bench() {
     initialize(PSMCT24,512,384);
     std::vector<Recipe> field;
