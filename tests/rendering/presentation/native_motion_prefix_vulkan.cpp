@@ -1920,8 +1920,9 @@ int main(int argc,char **argv) try {
         for(unsigned format:{0x30u,0x32u,0x3au})hw::persistent_world_source_fixture(true,format);
         return 0;
     }
-    if(argc==2 && std::string_view(argv[1])=="native-surface-feedback") {
-        hw::native_surface_feedback_pixels();
+    if(argc==2 && (std::string_view(argv[1])=="native-surface-feedback" ||
+                   std::string_view(argv[1])=="screen-feedback-bench")) {
+        hw::native_surface_feedback_pixels(std::string_view(argv[1])=="screen-feedback-bench");
         return 0;
     }
     if(argc==2 && std::string_view(argv[1])=="native-display-surfaces") {
