@@ -192,6 +192,19 @@ static void retained_sprite_damage_pixels() {
             (result.front()>>24)==87,"folded CT24 matches native color arithmetic and keeps original alpha");
         measure_world=false;
     }
+    auto hud=make_scene(15,ink);
+    hud->actions.erase(hud->actions.begin());
+    const auto hud_expected=paint(*hud,nullptr);
+    auto mixed=std::make_shared<OwnedScene>(*hud);
+    mixed->actions.insert(mixed->actions.begin(),OwnedScene::Canvas{});
+    mixed->geometry_current=false;
+    need(paint(*mixed,nullptr,false)==hud_expected,"mixed scene preserves opaque and fractional HUD bytes");
+    if (hw::g_gpu.local_color_pl) {
+        const auto &spans=mixed->geometry->local_sprite_spans;
+        need(sprite_passes==2 && sprite_color_copies==0 && spans.size()==1 &&
+            spans[0].area.area()<width*height/2,
+            "a bounded HUD shares one ordered pass after the scene clear");
+    }
     auto first=make_scene(8),next=make_scene(15);
     const auto original=paint(*first,nullptr);
     const auto changed=paint(*next,first.get());

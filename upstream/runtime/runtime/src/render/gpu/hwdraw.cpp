@@ -1937,7 +1937,9 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
         std::size_t world_actions{};
         scene_snapshot_batch::Rect screen_writes{};
         std::optional<std::array<std::uint8_t,3>> opening_rgb;
-        bool bounded_writers{true},local_sprites{},ordered_sprites{},raster_only{};
+        struct SpriteSpan { std::size_t first,end;scene_snapshot_batch::Rect area; };
+        std::vector<SpriteSpan> local_sprite_spans;
+        bool bounded_writers{true},local_sprites{},raster_only{};
         std::vector<scene_snapshot_batch::Rect> bounds;
         std::vector<HeldFieldWave> fields;
         std::size_t field_prefix{},prefix_waves{},prefix_draws{};
@@ -10750,17 +10752,24 @@ bool OwnedScene::prepare_source(At1VkEncoder encoder) const noexcept try {
                 const auto *draw=std::get_if<Draw>(&action);
                 return draw && draw->run.look.ct24_sprite && !draw->self_source && draw->texture;
             });
-        if (candidate->local_sprites) {
-            // Keep opaque, additive and cutout draws together with fractional
-            // source-over. Each destination reader must be a single sprite.
-            bool reads_color=false;
-            for (std::size_t i=0;i<actions.size();++i) {
-                const auto &draw=std::get<Draw>(actions[i]);
-                if (!draw.destination || !candidate->bounds[i].area()) continue;
-                if (draw.run.vertices!=6 || setup_for(draw)[51]) {reads_color=false;break;}
-                reads_color=true;
+        // A mixed scene can have a complete HUD sprite stack after World.
+        // Opaque and cutout sprites in the span use the same input-attachment
+        // program as its fractional readers and preserve their ordering.
+        for (std::size_t i=0,n=0;i<actions.size();) {
+            const auto first=i;
+            scene_snapshot_batch::Rect area{};
+            bool reads=false;
+            for (;i<actions.size();++i,++n) {
+                const auto *draw=std::get_if<Draw>(&actions[i]);
+                if (!draw || !draw->run.look.ct24_sprite || draw->self_source || !draw->texture ||
+                    (draw->destination && (draw->run.vertices!=6 || setup_for(*draw)[51]))) break;
+                if (const auto box=candidate->bounds[n];box.area()) {
+                    area=scene_snapshot_batch::unite(area,box);
+                    reads|=draw->destination;
+                }
             }
-            candidate->ordered_sprites=reads_color;
+            if (reads)candidate->local_sprite_spans.push_back({first,i,area});
+            if (i<actions.size()) { n+=std::holds_alternative<Draw>(actions[i]);++i; }
         }
         if(!candidate->fields.empty()) {
             // Only a frozen Screen prefix can precede a later pose. A field
@@ -11418,12 +11427,14 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         commands.vertices(0,vb);
     };
     auto &replay_depth=*target.depth_owner;
-    const bool ordered_sprites=color_readable && geometry->ordered_sprites;
+    auto sprite_spans=std::span(geometry->local_sprite_spans);
+    if (!color_readable)sprite_spans={};
+    const bool starts_local=!sprite_spans.empty() && !sprite_spans.front().first;
     const Box patch=use_prefix && !seed ? geometry->prefix_patch : Box{};
     if (!applied) {
         if (!initial || patch.area()) {
-            rp=pass(true,false,damage,ordered_sprites);
-            local_scope=ordered_sprites;
+            rp=pass(true,false,damage,starts_local);
+            local_scope=starts_local;
             if (!rp) return false;
             // The first ordinary draws can share the attachment clear. Any
             // copy, compute or other pass owner closes it before recording.
@@ -11566,6 +11577,9 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
     };
     if (fold_opening) { ++first; ++n; }
     for (std::size_t i=first;i<actions.size();++i) {
+        while (!sprite_spans.empty() && sprite_spans.front().end<=i) sprite_spans=sprite_spans.subspan(1);
+        const auto *sprites=!sprite_spans.empty() && sprite_spans.front().first<=i ? &sprite_spans.front() : nullptr;
+        if (rp && bounded_pass_end && i>=bounded_pass_end) { finish_pass();bounded_pass_end=0; }
         if (world_prefix.capture && i==world_prefix.key->end() && !capture_world_prefix())return false;
         if(cache_prefix && !use_prefix && i==geometry->field_prefix) {
             // No time-varying owner or source-copy operand precedes this
@@ -11710,7 +11724,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             look.two_pass=false;
         }
         const bool exact_depth=scene_copy_exact_depth(look) && !look.hardware_z;
-        const bool local=ordered_sprites || (color_readable && draw.destination && !draw.self_source && run.vertices==6 &&
+        const bool local=sprites || (color_readable && draw.destination && !draw.self_source && run.vertices==6 &&
             look.ct24_sprite && !exact_depth && !setup_for(draw)[51]);
         const bool snapshots=(draw.destination && !local) || exact_depth;
         const auto draw_bounds=sampled[n];
@@ -11764,11 +11778,12 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         const auto bind=bind_for(draw,draw.destination && !local,exact_depth);
         if (!bind) return false;
         if (!rp) {
-            const auto area=snapshots && frontier_area.area() ? frontier_area : suffix_area;
+            const auto area=snapshots && frontier_area.area() ? frontier_area :
+                suffix_area.area() ? suffix_area : sprites ? sprites->area : Box{};
             rp=pass(false,snapshots,area,local);
             local_scope=local;
             if (!rp) return false;
-            bounded_pass_end=snapshots && frontier_area.area() ? copied_until : 0;
+            bounded_pass_end=snapshots && frontier_area.area() ? copied_until : sprites ? sprites->end : 0;
             start_vertices(rp);
         }
         commands.binding(0,bind);
@@ -11799,7 +11814,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             if (!damage.area() && !snapshots && !draw.self_source && !look.hardware_z) for (;i+1<actions.size();++i,++n,++joined) {
                 const auto *next=std::get_if<Draw>(&actions[i+1]);
                 if (!next || !sampled[n].area() || next->destination!=draw.destination ||
-                    (local && !ordered_sprites && (next->run.vertices!=6 || setup_for(*next)[51])) || next->self_source || next->texture!=draw.texture ||
+                    (sprites ? i+1>=sprites->end : local && (next->run.vertices!=6 || setup_for(*next)[51])) || next->self_source || next->texture!=draw.texture ||
                     !(next->run.look==look) || next->run.first_vertex!=at+count ||
                     std::memcmp(run.scissor,next->run.scissor,sizeof run.scissor)) break;
                 after_draw_depth(look,setup_for(*next).data());
