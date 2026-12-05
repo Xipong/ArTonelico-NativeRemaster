@@ -1474,6 +1474,7 @@ std::optional<SeedDepthValue> full_z16s_seed(std::span<const Vtx> vertices,
     return SeedDepthValue{raw,fragment_z || !origin};
 }
 struct SceneDepth {
+    bool backdrop_depth_clear{};
     std::uint64_t resource{};
     // The same physical Z plane can be shared by several color banks.
     std::uint64_t motion_revision{};
@@ -1513,6 +1514,7 @@ struct SceneDepth {
     }
     void mark_native_depth_write(std::uint32_t mask=0xffffffu,bool quantized=false,
                                  scene_snapshot_batch::Rect bounds={}) noexcept {
+        backdrop_depth_clear=false;
         if (!integer_pending_) {
             integer_derivable_=z24_range;
             dirty_integer_=exact_float_view ? bounds : scene_snapshot_batch::Rect{};
@@ -1540,6 +1542,7 @@ struct SceneDepth {
         return exact_float_view && supports_native_compare(mask);
     }
     void native_write(bool paired,std::uint32_t upper_bound) noexcept {
+        backdrop_depth_clear=false;
         exact_float_view &= paired;
         z16_range &= upper_bound<=0xffffu;
         z24_range &= upper_bound<=0xffffffu;
@@ -2343,6 +2346,14 @@ struct Gen {
     std::uint64_t source_snapshot_bytes = 0;
     std::uint64_t id = 0;  // never reused, so a cached bind group can name the picture it samples
     At1VkTexture color = nullptr, depth = nullptr;
+    // A physical RGB result survives a logical clear that nobody observed.
+    // Keep the proof with its backing allocation as display banks rotate.
+    struct BackdropPixels {
+        std::weak_ptr<const void> words;
+        float x_scale{};
+        bool surround{};
+        std::uint8_t alpha{};
+    } backdrop_pixels;
     std::weak_ptr<const void> sealed_color;
     std::uint64_t sealed_color_serial{};
     std::shared_ptr<SceneDepth> depth_owner;
@@ -3518,6 +3529,7 @@ std::unique_ptr<Gen> make_gen(int w, int h, std::uint32_t logical_w = 0, std::ui
             entry->logical_w != logical_w || entry->logical_h != logical_h || entry->scale != c.scale) continue;
         auto spare = std::move(entry);
         g->color = std::exchange(spare->color, nullptr);
+        g->backdrop_pixels=std::move(spare->backdrop_pixels);
         if (depth && spare->depth_owner && spare->depth_owner.use_count() == 1) {
             g->depth_owner = std::move(spare->depth_owner);
             g->depth = g->depth_owner->texture;
@@ -11538,6 +11550,11 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
     return false;
 }
 
+bool has_clear_only(const Gen &surface) {
+    const auto &scene=surface.pending_visual;
+    return surface.depth_owner && surface.visual_dirty && scene && !scene->seed && scene->actions.empty();
+}
+
 void materialize_visual_surface(At1VkEncoder encoder,Gen &surface,bool observed) {
     if (!surface.visual_dirty) return;
     LV.encoded_work=true;
@@ -11559,6 +11576,8 @@ void materialize_visual_surface(At1VkEncoder encoder,Gen &surface,bool observed)
     }
     if (!output || !scene->record(scene->source_time_ns,encoder,*output,&surface,applied))
         throw std::runtime_error("Native visual surface materialization failed");
+    surface.backdrop_pixels={};
+    if(surface.depth_owner)surface.depth_owner->backdrop_depth_clear=has_clear_only(surface);
     if (observed && raster) LV.applied_raster={encoder,surface,scene.get(),scene->actions.size()};
     surface.visual_dirty=false;
 }
@@ -11893,6 +11912,12 @@ void scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                 continue;
             }
         }
+        if (op.g && (op.kind==LOp::World ||
+            op.kind==LOp::Authored || op.kind==LOp::SceneCanvas || op.kind==LOp::SurfaceResize ||
+            op.kind==LOp::SurfaceRestore)) {
+            op.g->backdrop_pixels={};
+            if(op.g->depth_owner)op.g->depth_owner->backdrop_depth_clear=false;
+        }
         if (LV.applied_raster.surface && op.kind!=LOp::VisualResolve && op.kind!=LOp::Absorbed) {
             const bool logical_clear=op.kind==LOp::Draw && op.motion_clear && !LV.applied_raster.scene;
             if (op.g!=LV.applied_raster.surface || (!logical_clear && !retains_raster_draw(op)))
@@ -11905,7 +11930,7 @@ void scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
         };
         if(op.src && op.src!=op.g && op.kind!=LOp::SceneFork)resolve(op.src);
         if(op.g && (op.kind==LOp::Copy || op.kind==LOp::SourceCopy || op.kind==LOp::VisualResolve ||
-            op.kind==LOp::SurfaceResize || op.kind==LOp::SurfaceRgb24 || op.kind==LOp::SurfaceRestore))resolve(op.g);
+            op.kind==LOp::SurfaceResize || op.kind==LOp::SurfaceRestore))resolve(op.g);
         bool authored_depth=op.surface_layout.depth;
         switch (op.kind) {
         case LOp::VisualResolve: break;
@@ -12381,8 +12406,21 @@ void scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
             break;
         }
         case LOp::SurfaceRgb24: {
+            auto &g=*op.g;
+            auto &prior=g.backdrop_pixels;
+            const auto words=op.rgb24 ? op.rgb24->blocks.storage_identity().lock() : nullptr;
+            const auto alpha=has_clear_only(g) ? std::optional{g.pending_visual->clear[3]} : std::nullopt;
+            if (words && alpha && g.depth_owner->backdrop_depth_clear && prior.words.lock()==words &&
+                prior.x_scale==g.x_scale && prior.surround==op.rgb24_surround && prior.alpha==*alpha) {
+                // The following complete RGB overwrite hides the held clear.
+                // Its alpha, D32, and integer depth are already in the bank.
+                g.visual_dirty=false;
+                break;
+            }
+            resolve(&g);
+            prior={};
+            if(words && alpha)prior={words,g.x_scale,op.rgb24_surround,*alpha};
             LV.encoded_work=true;
-
             const SurfaceResampler::Chart target{std::uint32_t(op.g->w),std::uint32_t(op.g->h),op.g->x_scale};
             if(const auto &raster=op.rgb24_raster) {
                 if(raster->color==op.g->color)throw std::logic_error("Captured color aliases the menu target");
@@ -12440,6 +12478,7 @@ void scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                 initialize->initialize_replaced_color=true;
                 break;
             }
+            op.g->backdrop_pixels={};
             auto from = AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;
             auto to = AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;
             from.texture = op.src->color;
@@ -12535,6 +12574,8 @@ void scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                 g.pending_visual=g.motion->native;g.visual_dirty=true;
                 break;
             } else resolve(&g);
+            g.backdrop_pixels={};
+            if (g.depth_owner)g.depth_owner->backdrop_depth_clear=false;
             // A physical resource writer replaces the previous publication.
             // Only a newly owned composition may be selected after this write.
             g.published_scene.reset();g.pending_visual.reset();g.visual_dirty=false;

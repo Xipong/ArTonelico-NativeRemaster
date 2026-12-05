@@ -36,6 +36,10 @@ void native_surface_capture_pixels() {
         for(unsigned bank=0;bank<2;++bank) {
             gpu::publish_display(owner.turn(bank,{true,0x80000000u,0},true));gpu::wait_idle();
             need(SC.gen && SC.gen->w==int(width) && SC.gen->h==int(height),"capture source physical extent");
+            // The patterned fixture writes directly to the physical texture.
+            // Finish its preceding logical clear before injecting the samples.
+            hw::scene_read_color(resources->colors[bank].value);
+            gpu::wait_idle();
             // Fixture input: a complete native color producer has just marked
             // the surface dirty. Give its physical samples distinct values.
             std::vector<unsigned> pixels(std::size_t(width)*height);
@@ -250,6 +254,28 @@ void native_surface_capture_pixels() {
         gpu::publish_display(owner.turn(8,{true,0x80abc987u,0x2468u}));
         check_solid(0,0xabc987u);check_solid(1,0x29a4d3u);
         check_depth(0x2468u,float(0x2468u)/16777216.f,false);
+
+        // A rotating display can receive the same immutable RGB upload after
+        // every clear. A write through the other bank changes their shared Z.
+        const auto backdrop=std::make_shared<const std::vector<std::uint32_t>>(
+            logical_w*logical_h,0x00314159u);
+        const auto changed=std::make_shared<const std::vector<std::uint32_t>>(
+            logical_w*logical_h,0x00271828u);
+        for(unsigned tick=8;tick<=16;++tick) {
+            const auto turn=owner.turn(tick,{true,0x80616161u,tick==13 ? 0x4321u : 0u});
+            gpu::publish_display(turn);
+            const auto bank=turn.resources->colors[turn.draw_bank].value;
+            const auto pixels=tick==16 ? changed : backdrop;
+            gpu::upload_surface_pixels(bank,logical_w,logical_h,pixels,true,{});
+            gpu::wait_idle();
+            const auto physical=hw::scene_read_surface(bank);
+            need(physical && (read_sample(physical.color.color,width/2,height/2)&0xffffffu)==pixels->front(),
+                 "backdrop reused pixels from a previous immutable image");
+            const auto z=tick==13 ? 0x4321u : 0u;
+            need(read_sample(physical.integer,width/2,height/2)==z &&
+                 read_sample(physical.depth,width/2,height/2,true)==std::bit_cast<unsigned>(float(z)/16777216.f),
+                 "repeated RGB backdrop lost a shared depth clear");
+        }
     }
     std::cout<<"Native surface capture at "<<g_scale<<"x: both banks, sample zero, wide chart, interleaved writes, held leases, resize and restore preserve RGB and depth.\n";
 }
