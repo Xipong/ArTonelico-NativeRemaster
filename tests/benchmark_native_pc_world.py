@@ -133,7 +133,7 @@ def main():
             runtime = source / f'timing-{repeat + 1}'
             runtime.mkdir(mode=0o700)
             result = run([str(binaries[revision]), 'native-pc-world-bench', str(args.warmup), str(args.samples), str(args.instances)],
-                         cwd=source, env=env | {'XDG_RUNTIME_DIR': str(runtime), 'XDG_CACHE_HOME': str(runtime / 'cache')},
+                         cwd=source, env=env | {'XDG_RUNTIME_DIR': str(runtime), 'XDG_CACHE_HOME': str(source / 'runtime/cache')},
                          log=source / f'timing-{repeat + 1}.log')
             identity = next((line for line in result.stderr.splitlines() if line.startswith('[gpu] Vulkan:')), '')
             if not identity or (adapter is not None and adapter != identity):
