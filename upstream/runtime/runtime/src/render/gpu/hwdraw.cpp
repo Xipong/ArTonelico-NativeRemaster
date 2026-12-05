@@ -10648,7 +10648,9 @@ const SceneWorldDraw &OwnedScene::sample_world(WorldPose &sample,const World &wo
         };
         // A skin, particle camera, live object channel or a retained segment
         // with two different times must keep using the full sampler.
-        node.held_local=!a.animation && !a.program && a.space!=scene_source::WorldSpace::particle &&
+        const bool held_program=!a.program || (!a.visual && !a.placement_visual &&
+            std::ranges::none_of(a.program->blend_animation,[](const auto &bone){return bool(bone.animation);}));
+        node.held_local=!a.animation && held_program && a.space!=scene_source::WorldSpace::particle &&
             !a.visual_updates && !a.placement_updates && held(a.visual) && held(a.placement_visual) &&
             equal_raster_bytes(LocalInputs(a),LocalInputs(b));
     }
@@ -11282,8 +11284,9 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             const auto &node=world->resource_at(game_time_ns);
             const auto &sample=sample_world(pose,*world,node,game_time_ns);
             std::optional<WorldModelUniform> computed_program;
-            if(sample.object.program)computed_program=world_model_uniform(sample.object);
-            const auto &program=computed_program ? *computed_program : empty_program;
+            const bool source_program=sample.object.program && !sample.object.program->uv && &sample==&node.source;
+            if(sample.object.program && !source_program)computed_program=world_model_uniform(sample.object);
+            const auto &program=source_program ? node.program_state : computed_program ? *computed_program : empty_program;
             const auto &object=sample.object;
             if(object.program && object.program->uv)can_reuse=false;
             if(can_reuse) {
@@ -11292,7 +11295,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             }
             if(content_known) {
                 content.add(action.index());
-                content.add(world_visual_key(node,object,*pose.view,computed_program ? &program : nullptr));
+                content.add(world_visual_key(node,object,*pose.view,object.program ? &program : nullptr));
             }
             camera.observe(*pose.view,projection);
             if (world_prefix.restore && i<world_prefix.key->end())continue;
