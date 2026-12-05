@@ -49,8 +49,11 @@ def main():
                                         '--end-of-options', args.revision + '^{commit}'], text=True).strip()
     tree_sha = subprocess.check_output(['git','-C',repo,'rev-parse',revision + '^{tree}'], text=True).strip()
     subprocess.run(['git', '-C', repo, 'worktree', 'add', '--detach', tree, revision], check=True)
-    patched = [GPU, WORKER, WINDOW, HEADER, SOURCE_AUDIO, SOURCE_AUDIO_HEADER]
-    original = {str(p): sha256(tree / p) for p in (GPU, WORKER, WINDOW, SOURCE_AUDIO)}
+    owners = [GPU, WINDOW, SOURCE_AUDIO]
+    if (tree / WORKER).is_file():
+        owners.append(WORKER)
+    patched = [*owners, HEADER, SOURCE_AUDIO_HEADER]
+    original = {str(p): sha256(tree / p) for p in owners}
     install(tree, args.software)
     install_source_audio(tree)
     generator = tree / 'tools/build_vulkan.py'

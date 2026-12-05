@@ -30,21 +30,32 @@ def transform(which, source, software):
         edit('bool scheduled_picture_available() {', """bool scheduled_picture_available() {
     const auto &clock=::at1::workload_clock::images();
     if (clock.active && !clock.due(g_picture.frame)) return false;""")
+        split_surface = 'void collect_display() {' in source
+        before_hold = '        collect_display();\n' if split_surface else ''
         edit('bool capture_source_pending() {', """bool capture_source_pending() {
     const auto &clock=::at1::workload_clock::images();
     if (clock.active) {
-        collect_display();
-        if (g_picture.available && clock.due(g_picture.frame)) return true;
+""" + before_hold + """        if (g_picture.available && clock.due(g_picture.frame)) return true;
     }""")
-        edit('    acknowledge_present(image,shown,result->returned);', """    acknowledge_present(image,shown,result->returned);
+        # The historical benchmark arm may return its WSI receipt on the
+        # window thread. Both arms consume a recorded row at real completion.
+        index = 'image.index' if split_surface else 'index'
+        frame = 'frame' if split_surface else 'g_picture.frame'
+        capture = f'    if (g_present_capture.pending()) g_present_capture.complete(g_device,{index},shown);'
+        edit(capture, capture + f"""
+    if (g_replay_output_capture.pending()) g_replay_output_capture.complete(g_device,{index},shown);
     auto &clock=::at1::workload_clock::images();
-    if (clock.active) {
-        if (!shown || !clock.due(frame)) ::at1::workload_clock::fail("recorded present failed");
+    if (clock.active) {{
+        if (!shown || !clock.due({frame})) ::at1::workload_clock::fail("recorded present failed");
         ++clock.i;
-    }""")
-        edit('PictureAdmission present_scheduled_picture() {', """PictureAdmission present_scheduled_picture() {
-    const auto &test_clock=::at1::workload_clock::images();""")
-        edit('const auto sample=visual::clock.sample(PresentationClock::now(),!exact_time);', '''auto sample=visual::clock.sample(PresentationClock::now(),!exact_time);
+    }}""")
+        if not split_surface:
+            acquire = '        at1VkSurfaceGetCurrentTexture(g_surface,true,&drawable);'
+            edit(acquire, acquire + '\n        if (drawable.texture) ++::at1::workload_clock::wsi_acquired;')
+            present = '        result=at1VkSurfacePresent(g_surface);'
+            edit(present, present + '\n        if (result == At1VkStatus_Success) ++::at1::workload_clock::wsi_presented;')
+        edit('const auto sample=visual::clock.sample(PresentationClock::now(),!exact_time);', '''const auto &test_clock=::at1::workload_clock::images();
+    auto sample=visual::clock.sample(PresentationClock::now(),!exact_time);
     if (test_clock.active) {
         const auto recorded = test_clock.schedule[test_clock.i];
         if (recorded.source != g_picture.frame || recorded.epoch != sample.epoch)
@@ -114,8 +125,6 @@ bool workload_queue_timing() {
             }
         }
         const auto pending=g_pending_present_source.exchange(0);''')
-        edit('    if (g_present_capture.pending()) g_present_capture.complete(g_device,image.index,shown);','''    if (g_present_capture.pending()) g_present_capture.complete(g_device,image.index,shown);
-        if (g_replay_output_capture.pending()) g_replay_output_capture.complete(g_device,image.index,shown);''')
     elif which == 'worker':
         acquire = '                at1VkSurfaceGetCurrentTexture(surface_, true, &acquisition_.image);'
         edit(acquire, acquire + '\n                if (acquisition_.image.texture) ++::at1::workload_clock::wsi_acquired;')
@@ -132,7 +141,8 @@ bool workload_queue_timing() {
         edit('g_pipe->frame(audio_seconds());',"::at1::workload_clock::audio().event('F',0,audio_seconds(),nullptr,[](double stamp){g_pipe->frame(stamp);});",2)
         # Adaptive tempo subtracts time spent in host pacing and menus. These
         # durations affect the PCM even when push/render timestamps agree.
-        for elapsed, count in [('waited', 2), ('audio_seconds() - since', 1)]:
+        has_inline_pacing = 'void on_vblank() {' in source
+        for elapsed, count in [('waited', 2), ('audio_seconds() - since', 2 if has_inline_pacing else 1)]:
             original = f'g_pipe->note_wait({elapsed});'
             edit(original, f"::at1::workload_clock::audio().event('W', 0, {elapsed}, nullptr, "
                            "[](double duration){g_pipe->note_wait(duration);});", count)
@@ -150,10 +160,11 @@ bool workload_queue_timing() {
 
 def install(tree, software):
     gpu = transform("gpu", (tree / GPU).read_text(), software)
-    worker = transform("worker", (tree / WORKER).read_text(), software)
+    worker = transform("worker", (tree / WORKER).read_text(), software) if (tree / WORKER).exists() else None
     window = transform("window", (tree / WINDOW).read_text(), software)
     with (tree / HEADER).open("xb") as target:
         target.write(Path(__file__).with_name("clock.hpp").read_bytes())
-    (tree / WORKER).write_text(worker)
+    if worker is not None:
+        (tree / WORKER).write_text(worker)
     (tree / GPU).write_text(gpu)
     (tree / WINDOW).write_text(window)
