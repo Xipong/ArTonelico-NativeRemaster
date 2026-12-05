@@ -178,6 +178,17 @@ int main() {
     auto after_rest=resting.publish(step,{1,1'016'666'666},false,2);
     after_rest->sample(step,1'008'333'333);close(step.model[3][0],1);
 
+    // A source may rewrite the final observation more than once. Both
+    // writes interpolate from the preceding observation, then leases diverge.
+    resting.observe({1,1'033'333'332});
+    resting.observe({1,1'049'999'998});
+    auto replacement=step;replacement.model[3][0]=4;
+    auto first_edit=resting.publish(replacement,{1,1'049'999'998},false,3);
+    replacement.model[3][0]=8;
+    auto second_edit=resting.publish(replacement,{1,1'049'999'998},false,4);
+    first_edit->sample(replacement,1'041'666'665);close(replacement.model[3][0],3);
+    second_edit->sample(replacement,1'041'666'665);close(replacement.model[3][0],5);
+
     // Floor clipping and authored UV scroll belong to the geometry owner,
     // including the exact source anchors. Neither is frozen to output Hz.
     visual_state::ObjectOwner floor_owner;

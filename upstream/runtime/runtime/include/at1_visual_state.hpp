@@ -348,10 +348,14 @@ class ObjectOwner {
     CoefficientHistory<ObjectSegment> history_;
     std::shared_ptr<const ObjectCurve> curve_;
     std::uint64_t serial_{};
-    bool stationary_{};
+    bool stationary_{},observed_{};
 public:
     const std::shared_ptr<const ObjectCurve> &publish(const WorldDraw &draw,VisualTime time,bool cut=false,
                                                     std::uint64_t serial=0,unsigned fields=ObjectCurve::all) {
+        // A later author at the exact observation timestamp can replace that
+        // key several times. Pin the previous endpoint before its first edit.
+        if(observed_ && time==time_)previous_=last_;
+        observed_=false;
         ObjectValues value(draw);
         // The particle owner publishes motion separately from projected fog.
         // A moving particle cannot start a new fog curve on its own.
@@ -374,13 +378,13 @@ public:
         return curve_;
     }
     void reset() noexcept {
-        last_.reset();previous_.reset();time_={};previous_time_={};serial_=0;stationary_=false;history_.reset();curve_.reset();
+        last_.reset();previous_.reset();time_={};previous_time_={};serial_=0;stationary_=false;observed_=false;history_.reset();curve_.reset();
     }
     // A native owner has observed the same coefficients at this source time.
     // Advancing the observation requires neither a new curve nor resources.
     void observe(VisualTime time) noexcept {
         if(!last_ || !ordered(time_,time))return;
-        previous_=last_;previous_time_=time_;time_=time;stationary_=true;
+        previous_time_=time_;time_=time;stationary_=true;observed_=true;
     }
 };
 
@@ -388,13 +392,15 @@ struct ActorSegment {
     enum Field :unsigned {placement=1,orientation=2,appearance=4,all=7};
     VisualTime begin,end;
     scene_source::WorldActorPose from,to;
-    TransformKey from_basis,to_basis;
+    std::optional<ObjectSegment::Motion> orientation_motion;
     bool continuous{};
     unsigned fields{};
     ActorSegment(VisualTime first,const scene_source::WorldActorPose &a,VisualTime last,
                const scene_source::WorldActorPose &b,bool cut,unsigned selected)
-        :begin(first),end(last),from(a),to(b),from_basis(basis_key(a.billboard)),to_basis(basis_key(b.billboard)),
-         continuous(!cut && ordered(first,last)),fields(selected) {}
+        :begin(first),end(last),from(a),to(b),continuous(!cut && ordered(first,last)),fields(selected) {
+        if(continuous && (fields&orientation) && a.billboard!=b.billboard)
+            orientation_motion.emplace(a.billboard,b.billboard);
+    }
     // Only the render owner samples leaves. The EE publishes new leaves;
     // it never accesses this derived pose. Part opacity stays independent.
     mutable std::int64_t cached_time{-1};
@@ -406,8 +412,10 @@ struct ActorSegment {
             if(cached_time!=time_ns) {
                 if(fields&placement)cached.anchor=mix(from.anchor,to.anchor,t);
                 if(fields&orientation) {
-                    const auto basis=transform(from_basis,to_basis,t);
-                    cached.billboard={basis[0],basis[1],basis[2]};
+                    if(orientation_motion) {
+                        const auto basis=orientation_motion->at(t);
+                        cached.billboard={basis[0],basis[1],basis[2]};
+                    } else cached.billboard=from.billboard;
                 }
                 if(fields&appearance)cached.rgba=mix_tint(from.rgba,to.rgba,t);
                 cached_time=time_ns;
