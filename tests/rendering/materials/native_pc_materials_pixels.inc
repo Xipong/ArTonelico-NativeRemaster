@@ -1782,6 +1782,68 @@ void opaque_screen_depth() {
 
 }
 
+void screen_level_zero_pixels() {
+    OwnedScene::RasterSetup setup{};
+    setup[0]=2u;setup[41]=4u|32u;
+    need(screen_uses_decoded_level_zero(setup.data(),false,false),"point atlas and bounded linear charts retain level zero");
+    for (unsigned chart:{4194304u,4096u,8u,16u}) {
+        setup[41]=chart;
+        need(!screen_uses_decoded_level_zero(setup.data(),false,false),"attachment and feedback charts retain their own sampler");
+    }
+    setup[41]=0;setup[52]=1;
+    need(!screen_uses_decoded_level_zero(setup.data(),false,false),"mip filtering retains all levels");
+    setup[52]=0;
+    need(!screen_uses_decoded_level_zero(setup.data(),true,false) &&
+         !screen_uses_decoded_level_zero(setup.data(),false,true),"replacement and anisotropic sampling retain their full footprints");
+    auto planes=make_gen(width,height,width,height);
+    const auto target=::at1::vulkan_scene::VisualTarget::retain({1,width,height},1,planes->color,planes->depth,0xffffu);
+    auto back=make_gen(width,height,width,height);
+    auto seed=std::make_shared<OwnedScene::Seed>();
+    seed->color=back->color;at1VkTextureAddRef(seed->color);seed->known_depth=SeedDepthValue{19,true};
+    const auto clear_encoder=at1VkBeginEncoding(g_device);clear(clear_encoder,*back);submit(clear_encoder);
+    const std::array<unsigned,8> texels{0x00727a44u,0x803148f9u,0x3f38be31u,0xe9217c88u,
+                                        0xc9582430u,0x40712d01u,0x818ef937u,0x06401030u};
+    auto image=make_sampled_texture(g_device,At1VkTextureFormat_RGBA8Unorm,4,2,1);
+    const At1VkRgba8MipData mip{texels.data(),texels.size()};
+    need(at1VkUploadRgba8MipChain(g_device,image->texture,1,&mip),"upload indexed color and alpha samples");
+    const auto render=[&](bool stock,bool linear,bool fixed_uv,bool depth_write) {
+        setup={};
+        setup[0]=2u|4u|8u|64u|512u|2048u|8192u;
+        if (linear) setup[0]|=16384u;
+        if (fixed_uv) setup[0]|=16u;
+        if (!depth_write) setup[0]|=32u;
+        setup[3]=PSMCT24;setup[6]=PSMZ16;setup[7]=0x44215u;setup[8]=64u;
+        setup[14]=19;setup[15]=0x102;setup[21]=0x805036;setup[23]=0xffffu;setup[48]=245u;
+        OwnedScene scene;scene.device=g_device;scene.continuity=1;scene.projection=1.f;
+        scene.width=scene.logical_w=width;scene.height=scene.logical_h=height;scene.seed=seed;
+        OwnedScene::Draw draw{};draw.texture=image;draw.destination=true;
+        auto &run=draw.run;run.shapes=1;run.vertices=3;run.scissor[2]=width;run.scissor[3]=height;
+        run.look=classify(setup.data(),true);run.look.stock_level_zero=stock;
+        run.look.sloped_depth=linear && depth_write;setup[49]=run.look.sloped_depth;
+        if (run.look.two_pass) run.counts={3};
+        const auto vertex=[&](float x,float y,float u,float v,float fog) {
+            const float q=fixed_uv ? 1.f : 0.75f;
+            return Vtx{x,y,run.look.sloped_depth ? 0.f : 245.f*depth_unit,97,119,84,128,fixed_uv ? 16*u : u*q/4,
+                fixed_uv ? 16*v : v*q/2,q,fog,0};
+        };
+        const std::array tri{vertex(3.5f,2.5f,-1.25f,.25f,29),vertex(57.5f,8.5f,8.5f,-.5f,189),
+                             vertex(17.5f,43.5f,.5f,5.7f,89)};
+        scene.hold_draw(draw,setup.data(),tri);
+        const auto encoder=at1VkBeginEncoding(g_device);
+        need(scene.record_at(1,encoder,*target),"record projected raw Screen texture");
+        auto pixels=read(encoder,target->color(),planes->depth,width,height,LV.replay_scratch.planes->depth_owner->integer);
+        scene.recording_submitted(*target);
+        return pixels;
+    };
+    for (bool linear:{false,true}) for (bool fixed_uv:{false,true}) for (bool write:{false,true}) {
+        const auto full=render(false,linear,fixed_uv,write),stock=render(true,linear,fixed_uv,write);
+        need(full.color==stock.color && full.exact==stock.exact && full.depth==stock.depth &&
+             std::ranges::any_of(stock.color,[&](unsigned c){return c!=stock.color.front();}) &&
+             bool(std::ranges::count(stock.exact,245u))==write,
+             "point/bilinear Screen textures preserve projected UV, coverage, fog, blends and both depth planes");
+    }
+}
+
 void qmap_raster_depth() {
     qmap_raster_depth_case(PSMCT24,width,height,true);
     qmap_raster_depth_case(PSMCT24,width,height);
