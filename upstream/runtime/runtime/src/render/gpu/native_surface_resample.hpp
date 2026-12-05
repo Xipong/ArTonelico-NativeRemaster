@@ -398,12 +398,11 @@ public:
         std::array<At1VkRenderPassColorAttachment,2> colors;
         for(auto &color:colors) {
             color=AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT;
-            color.loadOp=At1VkLoadOp_Clear;color.storeOp=At1VkStoreOp_Store;
+            color.loadOp=At1VkLoadOp_Undefined;color.storeOp=At1VkStoreOp_Store;
         }
         colors[0].view=destination.color;colors[1].view=destination.integer;
         auto depth=AT1_VK_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
-        depth.view=destination.depth;depth.depthLoadOp=At1VkLoadOp_Clear;depth.depthStoreOp=At1VkStoreOp_Store;
-        depth.depthClearValue=0;
+        depth.view=destination.depth;depth.depthLoadOp=At1VkLoadOp_Undefined;depth.depthStoreOp=At1VkStoreOp_Store;
         auto pass_descriptor=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;
         pass_descriptor.label={"native surface resize",21};
         pass_descriptor.colorAttachmentCount=unsigned(color_write)+unsigned(depth_write);
