@@ -38,19 +38,16 @@ std::uint32_t decode_mono(std::span<const std::uint8_t> member, std::vector<std:
                                     static_cast<std::int16_t>(-c * c * 4096)};
     History history{static_cast<std::int16_t>(signed16(h + 24)),
                     static_cast<std::int16_t>(signed16(h + 26))};
-    std::vector<std::int16_t> decoded(samples);
-    std::size_t position = 0;
+    std::vector<std::int16_t> decoded(blocks * samples_per_block);
     for (std::uint64_t block = 0; block < blocks; ++block) {
         const auto *p = h + offset + block * block_bytes;
         const auto header = ::at1::audio::adx::Header::read(std::span<const std::uint8_t, 2>{p, 2}, 0, 0, 0);
         if (header.end) return 0;
-        const auto pcm = decode_block(std::span<const std::uint8_t, 16>{p + 2, 16},
-                                      header.scale, coefficients, history);
-        const auto count = std::min<std::size_t>(samples_per_block, samples - position);
-        std::copy_n(pcm.pcm.begin(), count, decoded.begin() + position);
-        history = pcm.history;
-        position += count;
+        history = decode_block_into(std::span<const std::uint8_t, 16>{p + 2, 16},
+                                    header.scale, coefficients, history,
+                                    std::span<std::int16_t, 32>{decoded.data() + block * samples_per_block, 32});
     }
+    decoded.resize(samples);
     out = std::move(decoded);
     return rate;
 }
