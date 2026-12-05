@@ -110,15 +110,17 @@ pub(crate) struct ShaderModule {
     color_input: Option<(naga::ResourceBinding, naga::StorageFormat)>,
     entries: Vec<ShaderEntry>,
 }
-struct DescriptorPage {
-    raw: vk::DescriptorPool,
-    free: u32,
+#[derive(Default)]
+struct DescriptorPools {
+    pages: Vec<vk::DescriptorPool>,
+    unallocated_in_last: u32,
+    available: Vec<vk::DescriptorSet>,
 }
 pub(crate) struct DescriptorSetLayout {
     pub device: Arc<Device>,
     pub raw: vk::DescriptorSetLayout,
     pub entries: Vec<At1VkDescriptorSetLayoutEntry>,
-    pools: Mutex<Vec<DescriptorPage>>,
+    pools: Mutex<DescriptorPools>,
 }
 pub(crate) struct PipelineLayout {
     pub device: Arc<Device>,
@@ -131,7 +133,6 @@ pub(crate) struct DescriptorSet {
     pub device: Arc<Device>,
     pub raw: vk::DescriptorSet,
     pub layout: Arc<DescriptorSetLayout>,
-    pool: vk::DescriptorPool,
     resources: Vec<BindingResource>,
     /// Dynamic buffer bounds in ascending binding-number order.
     pub dynamic: Vec<(u64, u64, u64, u64)>,
@@ -264,8 +265,8 @@ impl Drop for ShaderModule {
 impl Drop for DescriptorSetLayout {
     fn drop(&mut self) {
         unsafe {
-            for page in self.pools.get_mut().drain(..) {
-                self.device.raw.destroy_descriptor_pool(page.raw, None);
+            for pool in self.pools.get_mut().pages.drain(..) {
+                self.device.raw.destroy_descriptor_pool(pool, None);
             }
             self.device
                 .raw
@@ -290,23 +291,11 @@ impl Drop for PipelineLayout {
 }
 impl Drop for DescriptorSet {
     fn drop(&mut self) {
-        unsafe {
-            let mut pools = self.layout.pools.lock();
-            if self
-                .device
-                .raw
-                .free_descriptor_sets(self.pool, &[self.raw])
-                .is_ok()
-            {
-                if let Some(page) = pools.iter_mut().find(|p| p.raw == self.pool) {
-                    page.free += 1;
-                }
-            }
-            self.device
-                .counters
-                .descriptor_sets
-                .fetch_sub(1, Ordering::Relaxed);
-        }
+        // Recorded commands retain the wrapper through timeline completion.
+        // Once its final owner releases it, the next complete descriptor write
+        // may reuse the native set without retaining any of the old resources.
+        self.layout.pools.lock().available.push(self.raw);
+        self.device.counters.descriptor_sets.fetch_sub(1, Ordering::Relaxed);
     }
 }
 impl Drop for ComputePipeline {
@@ -514,21 +503,25 @@ pub unsafe extern "C" fn at1VkCompileOrderedFragmentShader(
 }
 
 impl DescriptorSetLayout {
-    unsafe fn allocate(&self) -> Result<(vk::DescriptorPool, vk::DescriptorSet), String> {
+    unsafe fn allocate(&self) -> Result<vk::DescriptorSet, String> {
         const SETS: u32 = 64;
         let layouts = [self.raw];
         let mut pools = self.pools.lock();
-        for page in pools.iter_mut().filter(|p| p.free != 0) {
+        if let Some(set) = pools.available.pop() {
+            return Ok(set);
+        }
+        if pools.unallocated_in_last != 0 {
+            let pool = *pools.pages.last().unwrap();
             let info = vk::DescriptorSetAllocateInfo::default()
-                .descriptor_pool(page.raw)
+                .descriptor_pool(pool)
                 .set_layouts(&layouts);
             match self.device.raw.allocate_descriptor_sets(&info) {
                 Ok(sets) => {
-                    page.free -= 1;
-                    return Ok((page.raw, sets[0]));
+                    pools.unallocated_in_last -= 1;
+                    return Ok(sets[0]);
                 }
                 Err(vk::Result::ERROR_OUT_OF_POOL_MEMORY | vk::Result::ERROR_FRAGMENTED_POOL) => {
-                    page.free = 0
+                    pools.unallocated_in_last = 0
                 }
                 Err(e) => return Err(format!("Vulkan descriptor allocation: {e}")),
             }
@@ -548,8 +541,7 @@ impl DescriptorSetLayout {
             .collect();
         let info = vk::DescriptorPoolCreateInfo::default()
             .max_sets(SETS)
-            .pool_sizes(&sizes)
-            .flags(vk::DescriptorPoolCreateFlags::FREE_DESCRIPTOR_SET);
+            .pool_sizes(&sizes);
         let pool = self
             .device
             .raw
@@ -560,11 +552,9 @@ impl DescriptorSetLayout {
             .set_layouts(&layouts);
         match self.device.raw.allocate_descriptor_sets(&info) {
             Ok(sets) => {
-                pools.push(DescriptorPage {
-                    raw: pool,
-                    free: SETS - 1,
-                });
-                Ok((pool, sets[0]))
+                pools.pages.push(pool);
+                pools.unallocated_in_last = SETS - 1;
+                Ok(sets[0])
             }
             Err(e) => {
                 self.device.raw.destroy_descriptor_pool(pool, None);
@@ -613,7 +603,7 @@ unsafe fn make_bgl(
         device,
         raw,
         entries,
-        pools: Mutex::new(Vec::new()),
+        pools: Mutex::new(DescriptorPools::default()),
     }))
 }
 #[no_mangle]
@@ -862,7 +852,7 @@ pub unsafe extern "C" fn at1VkDeviceCreateDescriptorSet(
                 };
                 writes_data.push((binding.binding, ty, is_buffer, index));
             }
-            let (pool, raw) = layout.allocate()?;
+            let raw = layout.allocate()?;
             let writes: Vec<_> = writes_data
                 .iter()
                 .map(|&(binding, ty, buffer, index)| {
@@ -883,7 +873,6 @@ pub unsafe extern "C" fn at1VkDeviceCreateDescriptorSet(
                 device: device.clone(),
                 raw,
                 layout,
-                pool,
                 resources,
                 dynamic,
             }))
