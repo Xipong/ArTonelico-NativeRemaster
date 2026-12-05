@@ -333,6 +333,10 @@ int main(int argc, char **argv) {
             const auto reads = payload_reads.load();
             start(1, 0);
             wait_for_reads(reads + 1);
+            // The same loader reaches this next request only after the failed
+            // read has finished. Exercise the ready result at the mixer boundary.
+            prefetch(1, 1, false);
+            wait_for_reads(reads + 2);
             check(silent(), "failed member read published cached PCM");
             control(0, 1, 0);
             check(play() == changed, "failed replay poisoned the next read");
