@@ -10031,7 +10031,6 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
     };
     SceneWorldDraw pose;
     const WorldModelUniform empty_program{};
-    const auto &plan=geometry->plan;
     auto source_copies=std::span(geometry->sampled_source_copies);
     VisualWorldUploads uploads(device,encoder,*geometry,game_time_ns);
     const auto sampled=std::span(geometry->bounds);
