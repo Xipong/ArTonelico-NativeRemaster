@@ -1252,6 +1252,12 @@ void at1VkRenderPipelineRelease(At1VkRenderPipeline renderPipeline);
 void at1VkSamplerRelease(At1VkSampler sampler);
 void at1VkShaderModuleRelease(At1VkShaderModule shaderModule);
 void at1VkSurfaceConfigure(At1VkSurface surface, At1VkSurfaceConfiguration const * config);
+/* Request full, unclipped ownership of each image across successful presentations. */
+void at1VkSurfaceConfigurePreservingContents(At1VkSurface surface, At1VkSurfaceConfiguration const * config);
+/* Declare the opaque identity of all pixels in this acquisition after submission.
+ * Returns the last successfully presented identity for the same retained image,
+ * or zero for unknown contents. A caller must still submit and present the image. */
+uint64_t at1VkTextureSetPresentationContent(At1VkTexture texture, uint64_t content);
 At1VkStatus at1VkSurfaceGetCapabilities(At1VkSurface surface, At1VkDevice device, At1VkSurfaceCapabilities * capabilities);
 /* wait=false never blocks on frame admission or acquire. Exactly one successful
  * submission may use an acquired image; all its command buffers belong to that
