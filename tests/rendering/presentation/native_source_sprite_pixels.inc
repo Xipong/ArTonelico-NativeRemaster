@@ -30,6 +30,71 @@ static void retained_source_over_sprites() {
     need(scene.actions.size()==4 && scene.held_setups.back()[51]==0,"mixed texel alpha retains the destination");
 }
 
+static void retained_sprite_damage_pixels() {
+    using namespace live;
+    namespace visual=::at1::vulkan_scene;
+    constexpr unsigned width=64,height=32;
+    auto ink=make_sampled_texture(g_device,At1VkTextureFormat_RGBA8Unorm,1,1,1);
+    const unsigned texel=0x80808080;
+    const At1VkRgba8MipData mip{&texel,1};
+    need(at1VkUploadRgba8MipChain(g_device,ink->texture,1,&mip),"upload immutable sprite texel");
+    ink->alpha=pc_material::AlphaRange::constant(128);
+    const auto make_scene=[&](int x) {
+        auto scene=std::make_shared<OwnedScene>();
+        scene->device=g_device;scene->continuity=1;scene->projection=1.f;
+        scene->width=scene->logical_w=width;scene->height=scene->logical_h=height;
+        scene->clear={8,16,36,90};
+        const auto sprite=[&](float x,float y,float w,float h,float red,float alpha) {
+            OwnedScene::Draw draw{};
+            draw.texture=ink;draw.destination=true;
+            draw.run.look.native_compose=draw.run.look.ct24_sprite=draw.run.look.blend=true;
+            draw.run.look.mask=7;draw.run.shapes=1;draw.run.vertices=6;
+            draw.run.scissor[2]=width;draw.run.scissor[3]=height;
+            OwnedScene::RasterSetup setup{};
+            setup[0]=2u|8u|16u|32u|512u|2048u|8192u;setup[3]=PSMCT24;
+            setup[7]=0x44100;setup[41]=4;
+            const auto vertex=[&](float xx,float yy){return Vtx{xx,yy,0,red,128,48,alpha,8,8,1,0,0};};
+            const std::array vertices{vertex(x,y),vertex(x+w,y),vertex(x,y+h),
+                                      vertex(x+w,y),vertex(x+w,y+h),vertex(x,y+h)};
+            scene->hold_draw(draw,setup.data(),vertices);
+        };
+        sprite(1,1,62,30,10,128);
+        sprite(float(x),8,8,8,250,128);
+        sprite(12,6,11,11,0,64);
+        return scene;
+    };
+    auto planes=make_gen(width,height,width,height);
+    const auto target=visual::VisualTarget::retain({1,width,height},1,planes->color,planes->depth,0xffffffu);
+    const auto paint=[&](OwnedScene &scene,const OwnedScene *previous) {
+        measured_sprite_target=target->color();
+        sprite_clear_area.fill(~0u);
+        auto enc=at1VkBeginEncoding(g_device);
+        need(previous ? scene.record_over(*previous,1,enc,*target) : scene.record_at(1,enc,*target),
+            "record sprite stack");
+        measured_sprite_target=nullptr;
+        const auto buffer=gpu::make_buffer(width*height*4,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
+        auto src=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;src.texture=target->color();
+        auto dst=AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT;dst.buffer=buffer;dst.layout={0,width*4,height};
+        const At1VkExtent3D extent{width,height,1};
+        at1VkEncoderCopyTextureToBuffer(enc,&src,&dst,&extent);
+        const auto commands=at1VkEncoderFinish(enc);
+        need(commands && at1VkSubmit(g_device,1,&commands),"submit sprite stack and readback");
+        scene.recording_submitted(*target);
+        at1VkCommandBufferRelease(commands);at1VkEncoderRelease(enc);hw::scene_submitted();
+        std::array<unsigned,width*height> pixels;
+        need(read_replay_buffer(buffer,sizeof pixels,pixels.data()),"read all sprite stack pixels");
+        at1VkBufferRelease(buffer);
+        return pixels;
+    };
+    auto first=make_scene(8),next=make_scene(15);
+    const auto original=paint(*first,nullptr);
+    const auto changed=paint(*next,first.get());
+    need(sprite_clear_area==std::array<unsigned,4>{7,7,17,10},"clear only old and new sprite footprints");
+    need(original!=changed && changed==paint(*next,nullptr),"partial and full replay give identical RGBA including overlap");
+    need(changed[8*width+8]!=original[8*width+8] && changed[9*width+19]!=original[9*width+19],
+        "sprite removed and repainted through the unchanged fractional overlay");
+}
+
 // Source sprites carry immutable image/palette selections through the actual
 // generic scene recorder. The same TEX0 may select independent resources.
 void native_source_sprite_pixels() {
@@ -177,6 +242,7 @@ void native_source_sprite_pixels() {
             }
         }
     }
+    retained_sprite_damage_pixels();
     source::enabled.store(false);
     need(!wrong_pixels,"source sprite changed nearest texels, image identity or palette generation");
     std::cout<<"native source sprite pixels PASS: CT32/CT16/CT16S/T8, palette revisions, mirrored/stretched draws and linear atlas edges\n";

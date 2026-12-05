@@ -83,8 +83,13 @@ extern "C" void __wrap_at1VkEncoderCopyTexturePair(At1VkEncoder e,const At1VkTex
     count_world_copy(&b[1],n);
     __real_at1VkEncoderCopyTexturePair(e,a,b,n);
 }
+static At1VkTexture measured_sprite_target{};
+static std::array<unsigned,4> sprite_clear_area{};
 extern "C" At1VkRenderPass __wrap_at1VkEncoderBeginRenderPass(At1VkEncoder encoder,
         const At1VkRenderPassDescriptor *desc) {
+    if (measured_sprite_target && desc && desc->colorAttachmentCount &&
+        desc->colorAttachments[0].view==measured_sprite_target && desc->colorAttachments[0].loadOp==At1VkLoadOp_Clear)
+        std::copy_n(desc->renderArea,4,sprite_clear_area.begin());
     if (measure_world && desc && desc->label.data) {
         const auto &label=desc->label;
         const auto name=label.length==AT1_VK_STRLEN ? std::string_view(label.data) : std::string_view(label.data,label.length);
