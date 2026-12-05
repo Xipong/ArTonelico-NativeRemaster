@@ -1922,7 +1922,7 @@ void field_bounds_bench() {
             const bool outside=i%5==0;
             pose.billboard[3][0]=outside ? -150.f : float((i*17+frame)%590);
             pose.billboard[3][1]=float((i*41+frame)%400);
-            visible+=world_sample_bounds<true>(node,pose,camera).area()!=0;
+            visible+=world_sample_bounds<WorldBoundsUse::visibility_test>(node,pose,camera).area()!=0;
             expected+=!outside;
         }
         const auto elapsed_cpu=std::clock()-cpu;

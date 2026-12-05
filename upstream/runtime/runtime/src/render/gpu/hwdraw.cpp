@@ -8311,7 +8311,8 @@ scene_snapshot_batch::Rect particle_sample_bounds(scene_snapshot_batch::Rect box
 // Project the immutable resource's bounds to limit ordered snapshots.
 // Both source and sampled draws project and rasterize the fan's surviving
 // corners on the GPU.
-template<bool prove_empty=false>
+enum class WorldBoundsUse { snapshot, visibility_test, restore };
+template<WorldBoundsUse use=WorldBoundsUse::snapshot>
 scene_snapshot_batch::Rect world_sample_bounds(const WorldInstance &node,const WorldUniform &state,
                                                 const scene_source::Camera &camera) {
     const auto &clip=node.scissor;
@@ -8326,7 +8327,7 @@ scene_snapshot_batch::Rect world_sample_bounds(const WorldInstance &node,const W
     auto basis=state.billboard;
     basis[3]=multiply(camera.view,basis[3]);
     auto magnitude_basis=state.billboard;
-    if constexpr (prove_empty) magnitude_basis[3]=multiply(camera.view,magnitude_basis[3],true);
+    if constexpr (use!=WorldBoundsUse::snapshot) magnitude_basis[3]=multiply(camera.view,magnitude_basis[3],true);
     std::array<float,2> lo{INFINITY,INFINITY},hi{-INFINITY,-INFINITY};
     // Flat field quads have only four distinct AABB corners.
     const auto corners=node.mesh->bounds[0][2]==node.mesh->bounds[1][2] ? 4u : 8u;
@@ -8338,11 +8339,10 @@ scene_snapshot_batch::Rect world_sample_bounds(const WorldInstance &node,const W
         const auto p=multiply(camera.projection,view);
         if (!scene_source::finite(p) || p[3]<=0.f) return box; // near crossing: GPU owns clipping
         scene_source::Vector error{};
-        if constexpr (prove_empty) {
-            // The caller only tests emptiness. A projected corner inside
-            // the scissor already makes the padded AABB nonempty. Uncertain
-            // projections elsewhere in the box also keep the draw.
-            if (!corner) {
+        if constexpr (use!=WorldBoundsUse::snapshot) {
+            // An emptiness query can stop at any covered corner. Repairing
+            // a visual slot needs the full conservative projected interval.
+            if (use==WorldBoundsUse::visibility_test && !corner) {
                 const float x=scene_project_x(p[0]/p[3]-state.xy_kind[0]/16.f,
                                               unsigned(state.rect[0]),state.rect[3]);
                 const float y=p[1]/p[3]-state.xy_kind[1]/16.f;
@@ -8364,7 +8364,7 @@ scene_snapshot_batch::Rect world_sample_bounds(const WorldInstance &node,const W
             float value=(projected*16.f-state.xy_kind[axis])/16.f;
             if (!axis) value=scene_project_x(value,unsigned(state.rect[0]),state.rect[3]);
             float padding=0.f;
-            if constexpr (prove_empty) {
+            if constexpr (use!=WorldBoundsUse::snapshot) {
                 const float quotient=(error[axis]+std::abs(projected)*error[3])/(p[3]-error[3]);
                 const float aperture=axis ? 1.f : state.rect[3];
                 // The shader snaps to 1/16 logical pixel before applying the aperture.
@@ -9662,7 +9662,7 @@ void mark_world_depth(SceneDepth &depth,const WorldInstance &node,const WorldDra
     // demand. Reduced authored scissors already bound the hardware writes.
     if (affine && sc==node.scissor && depth.needs_depth_bounds(bounds) && node.mesh->unit_w &&
         !state.parameters[2] && state.xy_kind[3]<2.f) {
-        bounds=world_sample_bounds<true>(node,state,camera);
+        bounds=world_sample_bounds<WorldBoundsUse::visibility_test>(node,state,camera);
         if (!bounds.area()) return;
     }
     depth.mark_native_depth_write(node.material->setup[23],true,bounds);
@@ -9862,7 +9862,7 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         scene_snapshot_batch::Rect bounds{s[0],s[1],s[2],s[3]};
         if (!sample.object.program && sample.object.space!=scene_source::WorldSpace::particle &&
             node.mesh->unit_w && !state.floor_info[0] && !state.parameters[2] && state.xy_kind[3]<2.f)
-            bounds=world_sample_bounds(node,state,sample_camera);
+            bounds=world_sample_bounds<WorldBoundsUse::restore>(node,state,sample_camera);
         if (bounds.area()) *suffix=scene_snapshot_batch::unite(*suffix,bounds);
     }
     const bool held=&state==&node.state;
@@ -9961,7 +9961,7 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
     // projection cannot reach the scissor in either coverage pass.
     if (native && pc.pass_count>1 && path==WorldPath::field && !clipped &&
         node.mesh->unit_w && !state.parameters[2] && state.xy_kind[3]<2.f &&
-        !world_sample_bounds<true>(node,state,sample_camera).area()) {
+        !world_sample_bounds<WorldBoundsUse::visibility_test>(node,state,sample_camera).area()) {
         world_pass.audit_object(node,depth,pc,nullptr,0,0,"outside_scissor");
         return true;
     }
