@@ -1917,13 +1917,13 @@ void field_coverage_bench() {
     std::printf("FIELD_PIXELS color=%016llx depth=%016llx\n",hash(output.color),hash(output.depth));
 }
 
-void benchmark(unsigned warmup,unsigned samples) {
+void benchmark(unsigned warmup,unsigned samples,unsigned instances) {
     initialize(PSMCT24,2560,1440);
     pc_track_materials=true;
     need(at1VkTextureGetWidth(SC.gen->color)==2560 && at1VkTextureGetHeight(SC.gen->color)==1440,
          "World benchmark must allocate a native QHD attachment");
     std::vector<Recipe> recipes;
-    for(unsigned i=0;i<32;++i) {
+    for(unsigned i=0;i<instances;++i) {
         Layer layer;layer.x=2+(i*7)%46;layer.y=2+(i*11)%30;layer.w=16;layer.h=14;layer.z=100+i;
         layer.color=((i%4?64u:128u)<<24)|(0x00483b24u+i*0x00010305u);layer.blend=Blend::over;
         layer.alpha_test=true;layer.alpha_fail=1;layer.reference=64;
@@ -1941,19 +1941,26 @@ void benchmark(unsigned warmup,unsigned samples) {
     };
     constexpr unsigned batch=4;
     for(unsigned i=0;i<warmup;++i) {for(unsigned j=0;j<batch;++j)render_frame();fence();}
-    std::cout<<"WORLD_WORKLOAD width=2560 height=1440 meshes=32 triangles=64 batch="<<batch
+    std::cout<<"WORLD_WORKLOAD width=2560 height=1440 meshes="<<instances<<" triangles="<<2*instances<<" batch="<<batch
         <<" warmup="<<warmup<<" samples="<<samples<<" readback=0\n";
     for(unsigned i=0;i<samples;++i) {
         world_color_copies=world_depth_copies=world_raster_draws=world_passes=world_field_passes=world_compute_dispatches=0;
         world_color_copy_bytes=world_depth_copy_bytes=0;pc_material_draws=0;
         measure_world=true;
+        const auto cpu_time=[] {
+            timespec stamp{};
+            need(clock_gettime(CLOCK_THREAD_CPUTIME_ID,&stamp)==0,"World recording thread CPU clock");
+            return stamp.tv_sec*1000.+stamp.tv_nsec/1e6;
+        };
+        const auto start_cpu=cpu_time();
         const auto start=std::chrono::steady_clock::now();
         for(unsigned j=0;j<batch;++j)render_frame();
-        const auto submitted=std::chrono::steady_clock::now();fence();
+        const auto submitted=std::chrono::steady_clock::now();
+        const auto cpu_ms=cpu_time()-start_cpu;fence();
         const auto completed=std::chrono::steady_clock::now();measure_world=false;
         using Ms=std::chrono::duration<double,std::milli>;
         std::cout<<"WORLD_SAMPLE "<<Ms(submitted-start).count()/batch<<' '<<Ms(completed-start).count()/batch
-            <<" color_copies="<<world_color_copies<<" depth_copies="<<world_depth_copies
+            <<' '<<cpu_ms/batch<<" color_copies="<<world_color_copies<<" depth_copies="<<world_depth_copies
             <<" color_bytes="<<world_color_copy_bytes<<" depth_bytes="<<world_depth_copy_bytes
             <<" raster_draws="<<world_raster_draws<<" passes="<<world_passes
             <<" field_passes="<<world_field_passes<<" dispatches="<<world_compute_dispatches
