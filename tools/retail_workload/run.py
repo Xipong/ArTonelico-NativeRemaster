@@ -138,6 +138,25 @@ def guest_witness(folder, frames, advanced):
             'ee_checkpoints':len(checks), 'pad_changes':len(pads)}
 
 
+def queue_cost(text, outputs):
+    times = check_journal(text, '[at1-gpu-queue]', r'\[at1-gpu-queue\] begin samples=(\d+) period_ns=[\d.eE+-]+',
+                          r'\[at1-gpu-queue\] end samples=(\d+)', r'\[at1-gpu-queue\] submit=(\d+) elapsed_ns=(\d+)',
+                          'Vulkan retirements')
+    marks = re.findall(r'^\[workload-queue-retired\] visual=(\d+) final=(\d+) acquired=(\d+) presented=(\d+)$', text, re.M)
+    if len(marks) != 1:
+        raise ValueError('Missing or duplicated final Vulkan retirement')
+    visual, final, acquired, presented = map(int, marks[0])
+    if final != len(times) or visual > final or any(int(row[1]) != i for i, row in enumerate(times, 1)):
+        raise ValueError('Vulkan timestamps do not cover every retired submission')
+    if acquired != presented or presented != outputs:
+        raise ValueError('Vulkan acquired drawables differ from successful presentations')
+    elapsed = sum(int(row[2]) for row in times)
+    if elapsed <= 0:
+        raise ValueError('Vulkan timestamps contain no measured work')
+    return {'gpu_ns':elapsed, 'gpu_submissions':final, 'gpu_shutdown_submissions':final - visual,
+            'wsi_acquired':acquired, 'wsi_presented':presented}
+
+
 def inspect(folder, frames, advanced, gpu):
     log = folder / 'native.log'
     text = log.read_text(errors='replace')
@@ -182,14 +201,7 @@ def inspect(folder, frames, advanced, gpu):
             raise ValueError('Missing guest SPU stream checksum')
         result['spu_pcm_sha256'] = producer[0]
     if gpu:
-        times = check_journal(text, '[at1-gpu-queue]', r'\[at1-gpu-queue\] begin samples=(\d+) period_ns=[\d.eE+-]+',
-                              r'\[at1-gpu-queue\] end samples=(\d+)', r'\[at1-gpu-queue\] submit=(\d+) elapsed_ns=(\d+)',
-                              'Vulkan retirements')
-        if [int(r[1]) for r in times] != sorted({int(r[1]) for r in times}):
-            raise ValueError('Invalid Vulkan submission indices')
-        result['gpu_ns'] = sum(int(r[2]) for r in times)
-        if result['gpu_ns'] <= 0:
-            raise ValueError('Vulkan timestamps contain no measured work')
+        result.update(queue_cost(text, len(rows)))
     return result, rows
 
 

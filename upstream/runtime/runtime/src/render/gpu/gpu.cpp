@@ -4234,7 +4234,6 @@ void save_vulkan_pipeline_cache() {
 #endif
 
 void finish_visual_output() {
-    at1VkFinishQueueTiming(g_device);
     host_presentation::finish_visual_journal();
     std::fprintf(stderr,"[visual-output] evaluated=%llu presented=%llu owner_history_ns=%lld scene_reused=%llu\n",
         static_cast<unsigned long long>(visual::rendered),static_cast<unsigned long long>(visual::shown),
@@ -4318,6 +4317,7 @@ static void shutdown_native(bool process_exit) noexcept {
     for (auto *buffer:{&g_params,&g_data,&g_cache}) release(*buffer,at1VkBufferRelease);
     if (g_surface) at1VkSurfaceUnconfigure(g_surface);
     release(g_surface,at1VkSurfaceRelease);
+    at1VkFinishQueueTiming(g_device);
     release(g_device,at1VkDeviceRelease);
     release(g_instance,at1VkInstanceRelease);
     g_pc_scene=false;

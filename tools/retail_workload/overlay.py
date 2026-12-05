@@ -58,7 +58,44 @@ def transform(which, source, software):
             ::at1::workload_clock::fail("recorded picture provenance differs");
         sample.time_ns = recorded.game_ns;
     }''')
-        edit('void finish_visual_output() {','void finish_visual_output() {\n    ::at1::workload_clock::images().finish();')
+        # Historical builds finalized the query pools before renderer/surface teardown.
+        finish = '    at1VkFinishQueueTiming(g_device);'
+        release = '    release(g_device,at1VkDeviceRelease);'
+        early = 'void finish_visual_output() {\n' + finish
+        if early in s:
+            edit(early, 'void finish_visual_output() {')
+            edit(release, finish + '\n' + release)
+        edit('namespace ps2::renderer::gpu {', '''namespace ps2::renderer::gpu {
+namespace {
+std::uint64_t workload_acquired{}, workload_presented{}, workload_visual_completed{};
+bool workload_queue_timing() {
+    static const bool enabled=[] {
+        const auto *value=std::getenv("AT1_VK_QUEUE_TIMING");
+        return value && std::strcmp(value,"1")==0;
+    }();
+    return enabled;
+}
+}''')
+        # Every successful native acquisition produces a public texture. The runner
+        # also requires one successful Present for each visual journal entry.
+        acquire = '        at1VkSurfaceGetCurrentTexture(g_surface,true,&drawable);'
+        edit(acquire, acquire + '\n        if (drawable.texture) ++workload_acquired;')
+        present = '        result=at1VkSurfacePresent(g_surface);'
+        edit(present, present + '\n        if (result==At1VkStatus_Success) ++workload_presented;')
+        edit('void finish_visual_output() {','''void finish_visual_output() {
+    ::at1::workload_clock::images().finish();
+    if (g_device && workload_queue_timing()) {
+        if (!at1VkDevicePoll(g_device,true,nullptr)) ::at1::workload_clock::fail("visual queue retirement failed");
+        workload_visual_completed=at1VkDeviceGetCompletedSubmissionIndex(g_device);
+    }''')
+        edit(finish + '\n' + release, finish + r'''
+    if (workload_queue_timing()) {
+        std::fprintf(stderr,"[workload-queue-retired] visual=%llu final=%llu acquired=%llu presented=%llu\n",
+            static_cast<unsigned long long>(workload_visual_completed),
+            static_cast<unsigned long long>(at1VkDeviceGetCompletedSubmissionIndex(g_device)),
+            static_cast<unsigned long long>(workload_acquired), static_cast<unsigned long long>(workload_presented));
+    }
+''' + release)
 
         edit('present_capture::Capture g_present_capture;', '''present_capture::Capture g_replay_output_capture;
     const bool g_replay_every_output=std::getenv("AT1_TEST_EVERY_OUTPUT")!=nullptr;

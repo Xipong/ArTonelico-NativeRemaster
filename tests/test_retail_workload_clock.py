@@ -11,12 +11,39 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools/retail_workload'))
 from overlay import install
-from run import guest_witness
+from run import guest_witness, queue_cost
 from drawable_proof import consume
 
 
 @unittest.skipUnless(shutil.which('c++') and sys.platform == 'linux', 'requires a native C++20 compiler')
 class RetailClockTest(unittest.TestCase):
+    def test_queue_timing_includes_the_last_shutdown_submission(self):
+        log = ('[at1-gpu-queue] begin samples=2 period_ns=1\n'
+               '[at1-gpu-queue] submit=1 elapsed_ns=8\n'
+               '[at1-gpu-queue] submit=2 elapsed_ns=12\n'
+               '[at1-gpu-queue] end samples=2\n'
+               '[workload-queue-retired] visual=1 final=2 acquired=1 presented=1\n')
+        expected = {'gpu_ns':20, 'gpu_submissions':2, 'gpu_shutdown_submissions':1,
+                    'wsi_acquired':1, 'wsi_presented':1}
+        self.assertEqual(queue_cost(log, 1), expected)
+        for old, new in [('submit=1', 'submit=0'), ('final=2', 'final=3'), ('acquired=1', 'acquired=2')]:
+            with self.subTest(new=new), self.assertRaises(ValueError):
+                queue_cost(log.replace(old, new), 1)
+
+    def test_current_and_historical_renderers_report_after_surface_release(self):
+        from overlay import GPU, transform
+        current = (ROOT / GPU).read_text()
+        finish = '    at1VkFinishQueueTiming(g_device);'
+        final = '    release(g_surface,at1VkSurfaceRelease);\n'
+        self.assertIn(final + finish, current)
+        early = 'void finish_visual_output() {\n'
+        historical = current.replace(final + finish + '\n', final).replace(early, early + finish + '\n')
+        observed = transform('gpu', current, False)
+        self.assertEqual(transform('gpu', historical, False), observed)
+        self.assertLess(observed.index(final), observed.index(finish))
+        self.assertLess(observed.index(finish), observed.index('[workload-queue-retired]'))
+        self.assertLess(observed.index('[workload-queue-retired]'), observed.index('    release(g_device,at1VkDeviceRelease);'))
+
     def test_every_present_is_hashed_even_when_only_one_picture_is_retained(self):
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)
