@@ -1459,36 +1459,65 @@ struct BlitIdentity {
     bool discrete{};
     bool operator==(const BlitIdentity &) const = default;
 };
-std::uint64_t blit_tag(const VisualSceneOutput::Slot *slot,const std::uint32_t (&words)[8],const WindowPlan &window,
-        std::uint64_t *previous_paint_tag=nullptr) {
-    if(previous_paint_tag)*previous_paint_tag=0;
+using PaintRect=std::array<unsigned,4>;
+struct Paint {
+    BlitIdentity identity;
+    std::uint64_t tag{},parent{};
+    PaintRect changed{};
+};
+std::array<Paint,8> recent_paints{};
+std::uint64_t issued_paints{};
+
+std::uint64_t blit_tag(const VisualSceneOutput::Slot *slot,const std::uint32_t (&words)[8],const WindowPlan &window) {
     if(g_overlay.on || !window.content || (!slot && !g_scene_texture.texture.color_serial))return 0;
-    // Remember a few completed paints: alternating native display banks can
-    // return while the matching pixels still occupy an acquired image.
-    struct Paint { BlitIdentity identity; std::uint64_t tag{}; };
-    static std::array<Paint,8> recent{};
-    static std::uint64_t issued{};
-    const auto find=[&](const BlitIdentity &identity) -> std::uint64_t {
-        for (std::size_t i=0;i<std::min<std::uint64_t>(recent.size(),issued);++i) {
-            const auto &paint=recent[(issued-1-i)%recent.size()];
+    const auto find=[](const BlitIdentity &identity) -> std::uint64_t {
+        for (std::size_t i=0;i<std::min<std::uint64_t>(recent_paints.size(),issued_paints);++i) {
+            const auto &paint=recent_paints[(issued_paints-1-i)%recent_paints.size()];
             if (paint.identity==identity) return paint.tag;
         }
         return 0;
     };
     BlitIdentity current{slot ? slot->paint_serial : g_scene_texture.texture.color_serial,std::to_array(words),
         g_surface_width,g_surface_height,window.draws,!slot};
-    auto tag=find(current);
-    if (previous_paint_tag && slot && slot->changed_pixels && !window.count && slot->base_paint_serial) {
+    if (const auto tag=find(current))return tag;
+    Paint paint{current,issued_paints+1};
+    if (slot && slot->changed_pixels && !window.count && slot->base_paint_serial && slot->target &&
+        slot->target->layout().width==words[0] && slot->target->layout().height==words[1]) {
         auto base=current;
         base.paint=slot->base_paint_serial;
-        *previous_paint_tag=find(base);
+        const auto &box=*slot->changed_pixels;
+        if (box[0]<=words[0] && box[1]<=words[1] &&
+            box[2]<=words[0]-box[0] && box[3]<=words[1]-box[1]) {
+            paint.parent=find(base);
+            paint.changed=box;
+        }
     }
-    if (!tag) {
-        tag=issued+1;
-        recent[issued%recent.size()]={current,tag};
-        issued=tag;
+    recent_paints[issued_paints%recent_paints.size()]=paint;
+    return ++issued_paints;
+}
+
+// An acquired image can be several presentations behind the sampled slot.
+// Follow only certified changes in the same sampling chart. An overwritten
+// ring entry or a different history requires an ordinary full paint.
+std::optional<PaintRect> damage_since(std::uint64_t current,std::uint64_t acquired) {
+    if (!acquired || acquired>=current)return {};
+    PaintRect bounds{};
+    while (current!=acquired) {
+        const auto &paint=recent_paints[(current-1)%recent_paints.size()];
+        if (paint.tag!=current || !paint.parent || paint.parent<acquired)return {};
+        const auto &box=paint.changed;
+        if (box[2] && box[3]) {
+            if (!bounds[2])bounds=box;
+            else {
+                const auto right=std::max(bounds[0]+bounds[2],box[0]+box[2]);
+                const auto bottom=std::max(bounds[1]+bounds[3],box[1]+box[3]);
+                bounds[0]=std::min(bounds[0],box[0]);bounds[1]=std::min(bounds[1],box[1]);
+                bounds[2]=right-bounds[0];bounds[3]=bottom-bounds[1];
+            }
+        }
+        current=paint.parent;
     }
-    return tag;
+    return bounds;
 }
 using Fence=::at1::vulkan_scene::VisualFence;
 Fence completed() { return {g_live_submissions.epoch,g_live_submissions.completed}; }
@@ -1561,8 +1590,7 @@ WindowReceipts encode_picture(At1VkEncoder enc,At1VkTexture present_texture,cons
     wt::Scope s(wt::kRenderPass);
     const auto rect=picture_viewport(words);
     const auto window=plan_window_ui(picture.window,rect);
-    std::uint64_t base_tag{};
-    const auto tag=(&picture==&g_picture) ? visual::blit_tag(slot,words,window,&base_tag) : 0;
+    const auto tag=(&picture==&g_picture) ? visual::blit_tag(slot,words,window) : 0;
     const bool preserved=tag && at1VkEncoderReusePresentation(enc,present_texture,tag);
     At1VkRenderPass rp=nullptr;
     if(!preserved) {
@@ -1571,10 +1599,10 @@ WindowReceipts encode_picture(At1VkEncoder enc,At1VkTexture present_texture,cons
         // Screen rectangle. Both the unclipped image and the sampling chart
         // must match; source bounds alone say nothing about an acquired image.
         std::optional<std::array<unsigned,4>> damage;
-        if (base_tag && slot && slot->target && slot->changed_pixels &&
-            slot->target->layout().width==words[0] && slot->target->layout().height==words[1] &&
-            at1VkTextureSetPresentationContent(present_texture,tag)==base_tag)
-            damage=nonblack_scissor(words,*slot->changed_pixels,rect);
+        if (tag && slot && slot->changed_pixels && !window.count) {
+            const auto prior=at1VkTextureSetPresentationContent(present_texture,tag);
+            if (const auto box=visual::damage_since(tag,prior))damage=nonblack_scissor(words,*box,rect);
+        }
         if (damage && (!(*damage)[2] || !(*damage)[3]))damage.reset();
         const auto crop=damage ? damage : black_bounds ? nonblack_scissor(words,*black_bounds,rect) : std::nullopt;
         const bool covers_drawable=!crop && rect.width==int(g_surface_width) && rect.height==int(g_surface_height);
