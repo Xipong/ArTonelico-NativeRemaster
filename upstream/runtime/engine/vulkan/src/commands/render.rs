@@ -33,6 +33,7 @@ pub(super) struct RenderState {
     depth_format: Option<vk::Format>,
     extent: vk::Extent2D,
     pipeline: Option<Arc<RenderPipeline>>,
+    applied_material: Option<Arc<RenderPipeline>>,
     sets: [Option<BoundDescriptorSet>; MAX_DESCRIPTOR_SETS as usize],
     vertices: [Option<VertexRange>; MAX_VERTEX_BUFFERS as usize],
     scissor: vk::Rect2D,
@@ -156,6 +157,7 @@ pub unsafe extern "C" fn at1VkEncoderBeginRenderPass(
         depth_format: targets.depth.as_ref().map(|depth| depth.view.format),
         extent,
         pipeline: None,
+        applied_material: None,
         sets: std::array::from_fn(|_| None),
         vertices: std::array::from_fn(|_| None),
         scissor,
@@ -613,22 +615,59 @@ impl RenderState {
         }
         if self.material_dirty {
             if let Some(material) = &pipeline.raster {
-                let parameters = std::slice::from_raw_parts(
-                    material.parameters.as_ptr().cast::<u8>(),
-                    std::mem::size_of_val(&material.parameters));
-                device.raw.cmd_push_constants(command, pipeline.layout.raw,
-                    vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT,
-                    0, parameters);
-                device.raw.cmd_set_depth_test_enable(command, material.depth_test);
-                device.raw.cmd_set_depth_write_enable(command, material.depth_write);
-                device.raw.cmd_set_depth_compare_op(command, material.depth_compare);
+                let prev_pipeline = self.applied_material.as_ref();
+                let prev = prev_pipeline.and_then(|p| p.raster.as_ref());
+                if prev_pipeline.is_none_or(|p| !Arc::ptr_eq(&p.layout, &pipeline.layout))
+                    || prev.is_none_or(|m| m.parameters != material.parameters)
+                {
+                    let parameters = std::slice::from_raw_parts(
+                        material.parameters.as_ptr().cast::<u8>(),
+                        std::mem::size_of_val(&material.parameters),
+                    );
+                    device.raw.cmd_push_constants(
+                        command,
+                        pipeline.layout.raw,
+                        vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT,
+                        0,
+                        parameters,
+                    );
+                }
+                if prev.is_none_or(|m| m.depth_test != material.depth_test) {
+                    device.raw.cmd_set_depth_test_enable(command, material.depth_test);
+                }
+                if prev.is_none_or(|m| m.depth_write != material.depth_write) {
+                    device.raw.cmd_set_depth_write_enable(command, material.depth_write);
+                }
+                if prev.is_none_or(|m| m.depth_compare != material.depth_compare) {
+                    device.raw.cmd_set_depth_compare_op(command, material.depth_compare);
+                }
                 if let Some(color) = &device.dynamic_color {
                     if !material.blend_enable.is_empty() {
-                        color.cmd_set_color_blend_enable(command, 0, &material.blend_enable);
-                        color.cmd_set_color_blend_equation(command, 0, &material.blend_equations);
-                        color.cmd_set_color_write_mask(command, 0, &material.write_masks);
+                        if prev.is_none_or(|m| m.blend_enable != material.blend_enable) {
+                            color.cmd_set_color_blend_enable(command, 0, &material.blend_enable);
+                        }
+                        let equations_differ = prev.is_none_or(|m| {
+                            m.blend_equations.len() != material.blend_equations.len()
+                                || m.blend_equations.iter().zip(&material.blend_equations).any(|(a, b)| {
+                                    a.src_color_blend_factor != b.src_color_blend_factor
+                                        || a.dst_color_blend_factor != b.dst_color_blend_factor
+                                        || a.color_blend_op != b.color_blend_op
+                                        || a.src_alpha_blend_factor != b.src_alpha_blend_factor
+                                        || a.dst_alpha_blend_factor != b.dst_alpha_blend_factor
+                                        || a.alpha_blend_op != b.alpha_blend_op
+                                })
+                        });
+                        if equations_differ {
+                            color.cmd_set_color_blend_equation(command, 0, &material.blend_equations);
+                        }
+                        if prev.is_none_or(|m| m.write_masks != material.write_masks) {
+                            color.cmd_set_color_write_mask(command, 0, &material.write_masks);
+                        }
                     }
                 }
+                self.applied_material = Some(pipeline.clone());
+            } else {
+                self.applied_material = None;
             }
             self.material_dirty = false;
         }

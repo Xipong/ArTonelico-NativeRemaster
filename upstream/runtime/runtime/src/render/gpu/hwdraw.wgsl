@@ -774,6 +774,17 @@ fn vs_world_indirect(v: WorldIndex,@location(1) candidate_id: u32,@builtin(verte
     return out;
 }
 
+@vertex
+fn vs_world_indirect_raster_depth(v: WorldIndex,@location(1) candidate_id: u32,@builtin(vertex_index) vertex_index: u32) -> VOut {
+    let candidate=indirect_input.candidates[candidate_id];
+    indirect_load_pose(candidate);
+    world_setup_base=candidate.offsets.z;
+    var out=world_vertex_output(v,candidate.geometry.z,vertex_index);
+    out.si|=WORLD_SETUP_WORDS|world_setup_base;
+    out.pos.z=sample_depth(min(out.world_depth_origin_plus_one-1u,setups[world_setup_base+23u]));
+    return out;
+}
+
 fn indirect_abs_matrix(m: mat4x4f) -> mat4x4f {
     return mat4x4f(abs(m[0]),abs(m[1]),abs(m[2]),abs(m[3]));
 }
@@ -1131,7 +1142,7 @@ fn source_texture_has_alpha_test(b: u32) -> bool {
            (flags&(F_PABE|F_ABE))==(F_PABE|F_ABE);
 }
 
-fn pc_hd_sample(b: u32, uv: vec2<f32>, linear: bool,world_bounds: vec4f) -> vec4<f32> {
+fn pc_hd_sample(b: u32, uv: vec2<f32>, linear: bool,world_bounds: vec4f,exact: bool) -> vec4<f32> {
     let t = pc_hd_texture(b);
     let p = (uv - vec2<f32>(t.origin)) * vec2<f32>(t.scale);
     if (!linear || (t.format&256u)!=0u) {
@@ -1151,14 +1162,14 @@ fn pc_hd_sample(b: u32, uv: vec2<f32>, linear: bool,world_bounds: vec4f) -> vec4
         }
         return pc_hd_tap(t, tap);
     }
-    return pc_round_sample(pc_hd_linear(t,p,!source_texture_has_alpha_test(b) && pc_hd_direct(t)));
+    return pc_round_sample(pc_hd_linear(t,p,!exact && pc_hd_direct(t)));
 }
 
-fn pc_hd_material(b: u32, uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>) -> vec4<f32> {
+fn pc_hd_material(b: u32, uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, exact: bool) -> vec4<f32> {
     let t = pc_hd_texture(b);
     let scale = vec2<f32>(t.scale);
     let p = (uv - vec2<f32>(t.origin)) * scale;
-    let direct=!source_texture_has_alpha_test(b) && pc_hd_direct(t);
+    let direct=!exact && pc_hd_direct(t);
     let footprint = pc_material_footprint(dx * scale, dy * scale);
     if (footprint.count == 1u) { return pc_round_sample(pc_hd_linear(t,p,direct)); }
     var sum = vec4<f32>(0.0);
@@ -1580,9 +1591,9 @@ fn shade_source(in: VOut, b: u32, dsx: vec3f, dsy: vec3f) -> vec4i {
         } else if ((raster.pc_scene_rgba8!=0u)) {
             let format=setups[b+59u];
             if (material && (format&256u)==0u) {
-                t = pc_hd_material(b, vec2<f32>(u,vv), dx, dy);
+                t = pc_hd_material(b, vec2<f32>(u,vv), dx, dy, exact_texel_filter);
             } else {
-                t = pc_hd_sample(b,vec2<f32>(u,vv),linear,in.world_uv_bounds);
+                t = pc_hd_sample(b,vec2<f32>(u,vv),linear,in.world_uv_bounds,exact_texel_filter);
             }
         } else if ((flags & F_BILINEAR) == 0u) {
             var xy = vec2<i32>(floor(vec2<f32>(u, vv)));

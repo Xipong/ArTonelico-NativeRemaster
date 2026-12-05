@@ -1073,7 +1073,9 @@ At1VkRenderPipeline pc_pipeline_for(const pc_material::Material &material,
     parameters[15]=unsigned(path);
     auto fragment=AT1_VK_FRAGMENT_STATE_INIT;
     fragment.module=module;
-    fragment.entryPoint=sv(raster_depth ?
+    const bool no_frag_depth=raster_depth ||
+        (!pass.depth_write && material.depth==pc_material::DepthCompare::always);
+    fragment.entryPoint=sv(no_frag_depth ?
         (pass.dual_source ? "fs_pc_dual_raster_depth" : "fs_pc_raster_depth") :
         (pass.dual_source ? "fs_pc_dual" : "fs_pc_material"));
     fragment.targetCount=1;fragment.targets=&color;
@@ -1087,11 +1089,14 @@ At1VkRenderPipeline pc_pipeline_for(const pc_material::Material &material,
     vertices[0].arrayStride=sizeof(std::uint32_t);vertices[0].attributeCount=1;vertices[0].attributes=&index;
     vertices[1]=vertices[0];vertices[1].stepMode=At1VkVertexStepMode_Instance;vertices[1].attributes=&candidate;
     auto desc=AT1_VK_RENDER_PIPELINE_DESCRIPTOR_INIT;
-    desc.label=sv(raster_depth ? "native Qmap raster depth material" :
+    desc.label=sv(raster_depth ?
+        (indirect ? "native indirect Qmap raster depth material" : "native Qmap raster depth material") :
         indirect ? "native indirect world material" : "native world material");
     desc.layout=indirect ? g_gpu.world_indirect_pl : g_gpu.world_pl;
     desc.vertex.module=module;
-    desc.vertex.entryPoint=sv(raster_depth ? "vs_world_raster_depth" : indirect ? "vs_world_indirect" : "vs_world");
+    desc.vertex.entryPoint=sv(raster_depth ?
+        (indirect ? "vs_world_indirect_raster_depth" : "vs_world_raster_depth") :
+        indirect ? "vs_world_indirect" : "vs_world");
     desc.vertex.bufferCount=indirect ? 2 : 1;desc.vertex.buffers=vertices.data();
     desc.primitive.topology=At1VkPrimitiveTopology_TriangleList;
     desc.primitive.cullMode=At1VkCullMode_None;desc.primitive.frontFace=At1VkFrontFace_CCW;
@@ -1556,6 +1561,7 @@ struct WorldMaterialPlan {
     pc_material::Material material;
     std::optional<pc_material::Proof> proof;
     mutable std::array<std::array<At1VkRenderPipeline,4>,world_path_count> pipelines{};
+    mutable std::array<std::array<At1VkRenderPipeline,4>,world_path_count> raster_pipelines{};
 };
 struct WorldMaterial {
     std::array<std::uint32_t,kHwSetup> setup{};
@@ -1624,8 +1630,8 @@ struct WorldCameraLease {
     NativeBufferSlice slice;
     std::shared_ptr<std::remove_pointer_t<At1VkDescriptorSet>> group;
 };
-std::array<WorldCameraLease,8> world_camera_leases;
-unsigned next_world_camera{};
+std::array<WorldCameraLease,32> world_camera_leases;
+unsigned next_world_camera{},last_world_camera{};
 struct WorldModelUniform {
     std::array<std::uint32_t,4> info{};
     scene_source::Matrix camera{},normal{};
@@ -3688,7 +3694,7 @@ static void prepare_native_scene_pipelines() {
     if(!g_native_color_state)return;
     if(g_gpu.pc_dual_source)prepare_pc_dual_program();
     for(const bool dual:{false,true})for(const bool indirect:{false,true})for(const bool raster_depth:{false,true}) {
-        if((dual && !g_gpu.pc_dual_source) || (indirect && (!g_gpu.world_indirect || raster_depth)))continue;
+        if((dual && !g_gpu.pc_dual_source) || (indirect && !g_gpu.world_indirect))continue;
         pc_material::Material material;
         pc_material::CoveragePass pass;pass.color_mask=15;pass.dual_source=dual;
         pc_pipeline_for(material,pass,WorldPath::field,false,PipelineUse::Collect,indirect,raster_depth);
@@ -3920,7 +3926,7 @@ void scene_reset(bool source_replaced) {
         live::LV.world_sample_pose_pages={};live::LV.world_indirect_input_pages={};
         live::world_parameters.reset();
         live::world_floor_polygons.reset();live::world_floor_indices.reset();
-        live::world_camera_leases={};live::next_world_camera=0;live::world_cameras.reset();
+        live::world_camera_leases={};live::next_world_camera=live::last_world_camera=0;live::world_cameras.reset();
         live::world_models.reset();live::field_model_parameters={};
         for(auto &arena:live::world_uv_values)arena.reset();
         live::world_uv_operations.reset();live::world_uv_constants.reset();
@@ -4940,8 +4946,12 @@ live::WorldParameters upload_world_parameters(const live::WorldDrawParameters &s
 const live::WorldCameraLease *world_camera_parameters(const scene_source::Camera &camera) {
     using namespace live;
     const WorldCameraUniform state{camera.view,camera.projection};
-    for (const auto &lease:world_camera_leases)
-        if(lease.group && lease.state==state)return &lease;
+    if (const auto &recent=world_camera_leases[last_world_camera]; recent.group && recent.state==state)
+        return &recent;
+    for (unsigned i=0;i<world_camera_leases.size();++i) {
+        const auto &lease=world_camera_leases[i];
+        if(lease.group && lease.state==state) { last_world_camera=i; return &lease; }
+    }
     using Words=std::array<std::uint32_t,sizeof(state)/sizeof(std::uint32_t)>;
     const auto slice=world_cameras.upload(g_gpu.ctx->device,std::bit_cast<Words>(state));
     auto page=std::ranges::find_if(world_camera_leases,[&](const auto &lease) {
@@ -4957,9 +4967,11 @@ const live::WorldCameraLease *world_camera_parameters(const scene_source::Camera
         if(!binding)return nullptr;
         group={binding,memlog::del_group};
     }
-    auto &lease=world_camera_leases[next_world_camera];
+    const auto slot=next_world_camera;
+    auto &lease=world_camera_leases[slot];
     lease={state,slice,std::move(group)};
-    next_world_camera=(next_world_camera+1)%world_camera_leases.size();
+    last_world_camera=slot;
+    next_world_camera=(slot+1)%world_camera_leases.size();
     return &lease;
 }
 
@@ -7185,38 +7197,50 @@ struct SceneBindingKeyHash {
         h = mix(h,k.setup_offset);
         h = mix(h,k.setup_size);
         h = mix(h,k.view_offset);
-        return h;
+        std::uint64_t z = static_cast<std::uint64_t>(h);
+        z ^= z >> 30;
+        z *= 0xbf58476d1ce4e5b9ull;
+        z ^= z >> 27;
+        z *= 0x94d049bb133111ebull;
+        z ^= z >> 31;
+        return static_cast<std::size_t>(z);
     }
 };
 
 class SceneBindings {
     struct Entry { SceneBindingKey key{}; At1VkDescriptorSet group{}; std::uint64_t used{}; };
-    std::array<Entry,8> entries_{};
+    static constexpr unsigned ways=4, sets=32;
+    std::array<Entry,ways*sets> entries_{};
     std::uint64_t serial_{};
-    unsigned recent_{};
+    Entry *recent_{};
 public:
     SceneBindings() = default;
     SceneBindings(const SceneBindings &) = delete;
-    ~SceneBindings() { for (auto &entry:entries_) if (entry.group) memlog::del_group(entry.group); }
+    ~SceneBindings() {
+        if (!recent_) return;
+        for (auto &entry:entries_) if (entry.group) memlog::del_group(entry.group);
+    }
 
     template<class Create>
     At1VkDescriptorSet get(const SceneBindingKey &key, Create create, bool &hit) {
         hit=true;
-        const auto use=[&](unsigned i) {
-            recent_=i; entries_[i].used=++serial_; return entries_[i].group;
+        const auto use=[&](Entry &entry) {
+            recent_=&entry; entry.used=++serial_; return entry.group;
         };
-        if (const auto &last=entries_[recent_]; last.group && last.key==key) return use(recent_);
-        unsigned victim=0;
-        for (unsigned i=0;i<entries_.size();++i) {
-            const auto &entry=entries_[i];
-            if (entry.group && entry.key==key) return use(i);
-            if (!entry.group || (entries_[victim].group && entry.used<entries_[victim].used)) victim=i;
+        if (recent_ && recent_->group && recent_->key==key) return use(*recent_);
+        auto *set=entries_.data()+(SceneBindingKeyHash{}(key)&(sets-1))*ways;
+        auto *victim=set;
+        for (unsigned i=0;i<ways;++i) {
+            auto &entry=set[i];
+            if (entry.group && entry.key==key) return use(entry);
+            if (!entry.group || (victim->group && entry.used<victim->used)) victim=&entry;
         }
         hit=false;
-        auto &entry=entries_[victim];
-        if (entry.group) memlog::del_group(std::exchange(entry.group,nullptr));
-        entry={key,create(),0};
-        return use(victim);
+        const auto group=create();
+        if (!group) return nullptr;
+        if (victim->group) memlog::del_group(std::exchange(victim->group,nullptr));
+        *victim={key,group,0};
+        return use(*victim);
     }
 };
 
@@ -7224,7 +7248,7 @@ public:
 // is kept visible to TextureDecoder::cache_usage;
 // external feedback/destination snapshots never enter this cache. Clear it
 // before retiring native surface/texture owners, not several frames later.
-// Fixed four-way sets avoid heap churn and a full-cache scan on every miss.
+// Fixed set-associative buckets avoid heap churn and a full-cache scan on every miss.
 class SourceSceneBindings {
     struct Entry {
         SceneBindingKey key{};
@@ -7232,7 +7256,7 @@ class SourceSceneBindings {
         At1VkDescriptorSet group{};
         std::uint64_t used{};
     };
-    static constexpr unsigned ways=4, sets=8;
+    static constexpr unsigned ways=8, sets=64;
     std::array<Entry,ways*sets> entries_{};
     std::uint64_t serial_{},render_gen_{};
     Entry *recent_{};
@@ -8872,7 +8896,7 @@ bool qmap_rectangle_in_front(const scene_source::WorldDraw &object) {
 bool world_pc_pipelines(const WorldInstance &node,const WorldMaterialPlan &plan,
         WorldPath path,std::array<At1VkRenderPipeline,4> &out,bool raster_depth=false) {
     const auto &material=plan.material;
-    auto &resident=raster_depth ? out : plan.pipelines[static_cast<unsigned>(path)];
+    auto &resident=(raster_depth ? plan.raster_pipelines : plan.pipelines)[static_cast<unsigned>(path)];
     if (!resident[0] && material.pass_count) {
         std::array<At1VkRenderPipeline,4> pipelines{};
         for(unsigned i=0;i<material.pass_count;++i) {
@@ -8886,6 +8910,32 @@ bool world_pc_pipelines(const WorldInstance &node,const WorldMaterialPlan &plan,
     return true;
 }
 
+bool matches_held_world_uniform(const SceneWorldDraw &sample,const WorldInstance &node,const Gen &target) {
+    const auto &object=sample.object;
+    const auto &held=node.source.object;
+    const auto &state=node.state;
+    return !object.floor_plane_count &&
+        object.space!=scene_source::WorldSpace::particle &&
+        object.panorama_edge==scene_source::PanoramaEdge::none &&
+        held.panorama_edge==scene_source::PanoramaEdge::none &&
+        state.parameters[2]==0.f &&
+        float(target.logical_w)==state.rect[0] &&
+        float(target.logical_h)==state.rect[1] &&
+        float(target.h)==state.rect[2] &&
+        target.x_scale==state.rect[3] &&
+        float(target.w)==state.parameters[1] &&
+        sample.xy_offset==node.source.xy_offset &&
+        object.space==held.space &&
+        object.tint==held.tint &&
+        object.fog==held.fog &&
+        object.uv_transform==held.uv_transform &&
+        object.model==held.model &&
+        object.source.anchor==held.source.anchor &&
+        object.source.billboard==held.source.billboard &&
+        (object.geometry==held.geometry ||
+         (object.geometry->topology==held.geometry->topology && object.geometry->count==held.geometry->count));
+}
+
 bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,SceneBindings &transient_bindings,
         const WorldInstance &node,
         const SceneWorldDraw &sample,Gen &target,At1VkTexture color,
@@ -8895,9 +8945,6 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         ++draw_trace::current->source_objects;
         world_pass.begin_object();
     }
-    const auto evaluated=world_uniform(sample,target,*node.mesh);
-    const auto &state=evaluated==node.state ? node.state : evaluated;
-    const bool held=&state==&node.state;
     const auto &sample_camera=sample.object.source.camera;
 #ifdef _WIN32
     const auto observe_player=[&](bool writes_rgb) {
@@ -8910,6 +8957,20 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         }
     };
 #endif
+    if(!sample.object.program && !node.state.floor_info[0] && node.prepared_native && node.prepared_native->ready &&
+       matches_held_world_uniform(sample,node,target) &&
+       world_uses_pc_material(node.prepared_native->material,*target.depth_owner,node.material->setup[23])) {
+        ++uploads.prepared_worlds;
+        const auto recorded=record_prepared_world(encoder,world_pass,node,*node.prepared_native,target,
+            color,depth_view,sample_camera);
+#ifdef _WIN32
+        if(recorded)observe_player(node.prepared_native->paint.writes&scene_snapshot_batch::color);
+#endif
+        return recorded;
+    }
+    const auto evaluated=world_uniform(sample,target,*node.mesh);
+    const auto &state=evaluated==node.state ? node.state : evaluated;
+    const bool held=&state==&node.state;
     if(held && !sample.object.program && !state.floor_info[0] && node.prepared_native && node.prepared_native->ready &&
        world_uses_pc_material(node.prepared_native->material,*target.depth_owner,node.material->setup[23])) {
         ++uploads.prepared_worlds;
@@ -9072,7 +9133,7 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
     bool observe_rgb=false;
 #endif
     if(native) {
-        const bool raster_depth=path==WorldPath::field && !clipped && state.parameters[2]==0.f && pc.pass_count==2 &&
+        const bool raster_depth=path==WorldPath::field && !clipped && state.parameters[2]==0.f &&
             qmap_rectangle_in_front(sample.object);
         if(!world_pc_pipelines(node,pc_plan,path,paint.pipelines,raster_depth))return false;
         using Factor=pc_material::Factor;
@@ -9110,7 +9171,7 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         }
         bool hit=false;
         auto &recording_bindings=dynamic_parameters ? uploads.materials : transient_bindings;
-        if(!dynamic_parameters && node.texture==node.material->texture) {
+        if((!dynamic_parameters || !node.material->sampled_surface) && node.texture==node.material->texture) {
             const auto &texture=node.material->replacement ? node.material->replacement->texture : node.texture;
             paint.material=world_scene_bindings().get(key,texture,[&]{return create_scene_material_group(key);},hit);
         } else paint.material=recording_bindings.get(key,[&]{return create_scene_material_group(key);},hit);
@@ -9126,7 +9187,7 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         }
         apply_qmap_support(paint,*node.material,pc,sample,state,sample_camera);
         world_pass.audit_object(node,depth,pc,&paint,draw_count,instances,
-            raster_depth ? "native_direct_raster_depth" : indirect ? "indirect" : "native_direct");
+            indirect ? "indirect" : raster_depth ? "native_direct_raster_depth" : "native_direct");
         for(paint.instance=0;paint.instance<instances;++paint.instance)
             for(paint.first=first_vertex;paint.first-first_vertex<draw_count;paint.first+=paint.count)
                 if(!world_pass.record(encoder,attachments,paint))return false;
@@ -9183,7 +9244,7 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
     if (!valid) return false;
     bool hit=false;
     auto &recording_bindings=dynamic_parameters ? uploads.materials : transient_bindings;
-    if (!dynamic_parameters && !destination && !exact && node.texture==node.material->texture) {
+    if ((!dynamic_parameters || !node.material->sampled_surface) && !destination && !exact && node.texture==node.material->texture) {
         const auto &texture=node.material->replacement ? node.material->replacement->texture : node.texture;
         paint.material=world_scene_bindings().get(key,texture,[&]{return create_scene_material_group(key);},hit);
     } else paint.material=recording_bindings.get(key,[&]{return create_scene_material_group(key);},hit);
@@ -9672,6 +9733,13 @@ bool OwnedScene::record_at(std::int64_t game_time_ns,At1VkEncoder encoder,
         std::vector<std::uint8_t> visible;
     };
     std::unordered_map<const scene_source::RoomVisibility *,std::vector<RoomSample>> room_samples;
+    struct LastRoomSample {
+        const scene_source::RoomVisibility *visibility{};
+        scene_source::Matrix view{},projection{};
+        scene_source::Basis billboard{};
+        std::array<std::uint32_t,2> origin{};
+        const std::vector<std::uint8_t> *visible{};
+    } last_room;
     const auto room_outside=[&](const SceneWorldDraw &source,const scene_source::WorldDraw &object) {
         constexpr scene_source::Matrix identity{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};
         if(!source.room_visibility || source.width!=logical_w || source.height!=logical_h ||
@@ -9681,9 +9749,19 @@ bool OwnedScene::record_at(std::int64_t game_time_ns,At1VkEncoder encoder,
            object.source.anchor!=source.object.source.anchor ||
            object.geometry!=source.object.geometry)return false;
         const auto &c=object.source.camera;
+        if(last_room.visibility==source.room_visibility.get() &&
+           last_room.origin==source.xy_offset &&
+           last_room.view==c.view && last_room.projection==c.projection &&
+           last_room.billboard==object.source.billboard) {
+            return last_room.visible && source.room_member<last_room.visible->size() &&
+                !(*last_room.visible)[source.room_member];
+        }
         const auto aperture=scene_source::RoomAperture::make(c,object.source.billboard,
             {logical_w,logical_h,projection},source.xy_offset);
-        if(!aperture)return false;
+        if(!aperture) {
+            last_room={source.room_visibility.get(),c.view,c.projection,object.source.billboard,source.xy_offset,nullptr};
+            return false;
+        }
         auto &samples=room_samples[source.room_visibility.get()];
         auto sample=std::find_if(samples.begin(),samples.end(),[&](const auto &entry) {
             return entry.view==c.view && entry.projection==c.projection && entry.origin==source.xy_offset;
@@ -9693,6 +9771,7 @@ bool OwnedScene::record_at(std::int64_t game_time_ns,At1VkEncoder encoder,
                 source.room_visibility->visible_mask({aperture,aperture})});
             sample=std::prev(samples.end());
         }
+        last_room={source.room_visibility.get(),c.view,c.projection,object.source.billboard,source.xy_offset,&sample->visible};
         return source.room_member<sample->visible.size() && !sample->visible[source.room_member];
     };
     const auto &plan=geometry->plan;
@@ -9860,6 +9939,13 @@ bool OwnedScene::record_at(std::int64_t game_time_ns,At1VkEncoder encoder,
         snapshot_groups+=count>1;
         return count!=0;
     };
+    struct CachedCameraMatrix {
+        bool valid{};
+        scene_source::Matrix view{},projection{};
+        std::array<float,16> world_to_screen{};
+    } cached_camera_matrix;
+    SceneWorldDraw pose;
+    const WorldModelUniform empty_program{};
     for (std::size_t i=0;i<actions.size();++i) {
         const auto &action=actions[i];
         if (!std::holds_alternative<World>(action) && !std::holds_alternative<Authored>(action) &&
@@ -9918,8 +10004,9 @@ bool OwnedScene::record_at(std::int64_t game_time_ns,At1VkEncoder encoder,
         if (const auto world=std::get_if<World>(&action)) {
             if(!world->visible(game_time_ns))continue;
             const auto &node=world->resource_at(game_time_ns);
-            auto pose=node.source;
-            pose.object=visual_state::evaluate(world->object->source.object,game_time_ns);
+            pose=node.source;
+            if(&world->object->source!=&node.source)pose.object=world->object->source.object;
+            visual_state::evaluate_into(pose.object,{0,game_time_ns});
             // Numeric channels use the current owner's trajectory while the
             // mesh, atlas and material obey their own activation event.
             pose.object.geometry=node.source.object.geometry;
@@ -9928,7 +10015,9 @@ bool OwnedScene::record_at(std::int64_t game_time_ns,At1VkEncoder encoder,
             if(bool(pose.object.program)!=bool(node.source.object.program) ||
                (pose.object.program && pose.object.program->program!=node.source.object.program->program))
                 pose.object.program=node.source.object.program;
-            const auto program=world_model_uniform(pose.object);
+            std::optional<WorldModelUniform> computed_program;
+            if(pose.object.program)computed_program=world_model_uniform(pose.object);
+            const auto &program=computed_program ? *computed_program : empty_program;
             const auto &object=pose.object;
             content.add(action.index());content.add(object.resource);content.add(object.lifetime);content.add(object.instance);
             content.add(object.geometry->revision);content.add(object.geometry->variant);
@@ -9940,9 +10029,13 @@ bool OwnedScene::record_at(std::int64_t game_time_ns,At1VkEncoder encoder,
             content.add(program);
             const auto &c=object.source.camera;
             if(scene_source::valid(c)) {
-                const auto matrix=scene_camera::multiply(c.projection,c.view);
+                if(!cached_camera_matrix.valid || cached_camera_matrix.view!=c.view ||
+                   cached_camera_matrix.projection!=c.projection) {
+                    const auto matrix=scene_camera::multiply(c.projection,c.view);
+                    cached_camera_matrix={true,c.view,c.projection,std::bit_cast<std::array<float,16>>(matrix)};
+                }
                 const ::at1::vulkan_scene::VisualCamera receipt{c.identity,c.generation,c.sample,
-                    std::bit_cast<std::array<float,16>>(matrix),projection};
+                    cached_camera_matrix.world_to_screen,projection};
                 if(!camera)camera=receipt;
                 else camera_consistent &= camera->identity==receipt.identity && camera->generation==receipt.generation &&
                     camera->world_to_screen==receipt.world_to_screen;
