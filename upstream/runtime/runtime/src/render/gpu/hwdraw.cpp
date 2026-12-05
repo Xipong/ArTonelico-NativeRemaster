@@ -11408,7 +11408,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
     const auto world_prefix=!cache_prefix && !applied && !trace && !draw_frame && waves.empty() &&
         (at1VkTextureGetUsage(output.color()) & At1VkTextureUsage_CopySrc) &&
         (at1VkTextureGetUsage(output.depth()) & At1VkTextureUsage_CopySrc) ?
-        world_cache.select(*this,target,game_time_ns,room_outside,!physical) : PhysicalPrefixCache::Selection{};
+        world_cache.select(*this,target,game_time_ns,room_outside,!physical,physical ? visual_model_prefix : physical_prefix) : PhysicalPrefixCache::Selection{};
     if (world_prefix.restore) {
         // Screen receipts are structural. World still samples its ordinary
         // visibility, camera and content below, skipping only the raster work.
@@ -11958,7 +11958,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
     last_time_ns=game_time_ns;last_camera=camera.result();
     last_content_key=content_known ? content.key() : 0;
     if (suffix && suffix->area()<pixels/2 && (world_prefix.restore || model_capture)) {
-        room_paint.background=world_cache.planes;
+        room_paint.background=world_prefix.restore ? world_prefix.restore : world_cache.planes;
         room_paint.depth_revision=LV.replay_depth_revision;
         room_paint.suffix=*suffix;
     }

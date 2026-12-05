@@ -2,17 +2,16 @@
 // A capture owns the exact three attachment planes at the prefix boundary.
 // Source objects, captures, and display tickets retain independent lifetimes.
 struct PhysicalPaintBase {
-    std::array<std::uint32_t,9> layout;
+    std::array<std::uint32_t,7> layout;
     std::array<std::uint8_t,4> clear;
     std::shared_ptr<const OwnedScene::Seed> seed;
     std::uint64_t seed_revision{};
     bool operator==(const PhysicalPaintBase &) const = default;
 };
-PhysicalPaintBase physical_paint_base(const OwnedScene &scene,const Gen &target) {
+PhysicalPaintBase physical_paint_base(const OwnedScene &scene) {
     PhysicalPaintBase out;
     out.layout={scene.width,scene.height,scene.logical_w,scene.logical_h,scene.scale,
-        std::bit_cast<std::uint32_t>(scene.projection),target.surface_layout.color_format,
-        target.surface_layout.depth_format,std::bit_cast<std::uint32_t>(g_round)};
+        std::bit_cast<std::uint32_t>(scene.projection),std::bit_cast<std::uint32_t>(g_round)};
     out.clear=scene.clear;
     out.seed=scene.seed;
     out.seed_revision=scene.seed ? scene.seed->revision : 0;
@@ -74,7 +73,7 @@ struct PhysicalPrefixCache {
     bool previous_probe{};
 
     Selection select(const OwnedScene &scene,const Gen &target,std::int64_t time,const auto &room_outside,
-                     bool visual=false) {
+                     bool visual,const PhysicalPrefixCache &other) {
         // Three copies can cost more than a short batch. Bound speculative
         // storage and only capture a substantial World layer after it recurs.
         constexpr unsigned minimum_worlds=8;
@@ -88,11 +87,11 @@ struct PhysicalPrefixCache {
         const auto &opening=std::get<OwnedScene::World>(*first_world);
         if (!opening.object)return {};
         const auto kind=opening->source.object.source.kind;
-        const bool room=visual && (kind==scene_source::qmap_rectangle || kind==scene_source::qmap_quad);
+        const bool room=kind==scene_source::qmap_rectangle || kind==scene_source::qmap_quad;
         if (visual && !room && !opening->source.object.program)return {};
         std::vector<PrefixWorldSample> samples;
         auto key=std::make_shared<PhysicalPrefixKey>();
-        key->base=physical_paint_base(scene,target);
+        key->base=physical_paint_base(scene);
         for (auto action=scene.actions.begin();action!=first_world;++action) {
             const auto &draw=std::get<OwnedScene::Draw>(*action);
             const auto &setup=scene.setup_for(draw);
@@ -103,30 +102,36 @@ struct PhysicalPrefixCache {
         const auto same_start=[&](const Key &old) {
             return old && key->base==old->base && key->screen==old->screen;
         };
-        bool can_restore=same_start(resident) && submitted->load(std::memory_order_acquire);
+        // Both recorders run the same tape into RGBA8, R32Uint and D32. The
+        // authored surface formats belong to each draw's material. Only a
+        // submitted three-plane capture can be consumed by the other recorder.
+        const auto ready=[&](const PhysicalPrefixCache &cache) {
+            return same_start(cache.resident) && cache.submitted->load(std::memory_order_acquire);
+        };
+        const auto *cached=ready(*this) ? this : ready(other) ? &other : nullptr;
         const auto full_size=std::size_t(it-first_world);
         const bool comparable=same_start(previous);
         const auto opening_size=comparable ? minimum_worlds : full_size;
-        if (!can_restore)key->world.reserve(opening_size);
+        if (!cached)key->world.reserve(opening_size);
         OwnedScene::WorldPose pose;
         std::size_t restored=0;
         for (auto action=first_world;action!=it;++action) {
             const auto index=std::size_t(action-first_world);
-            const auto &prior=can_restore ? resident : previous;
+            const auto &prior=cached ? cached->resident : previous;
             const auto *value=prior && index<prior->world.size() ? &prior->world[index] : nullptr;
             auto operand=physical_world_operand(pose,std::get<OwnedScene::World>(*action),target,time,room_outside,value,room ? &samples : nullptr);
             if (!operand)break;
-            if(can_restore && resident->world[index]==*operand) {
-                if(++restored==resident->world.size()) {
+            if(cached && cached->resident->world[index]==*operand) {
+                if(++restored==cached->resident->world.size()) {
                     ++restores;
-                    return {resident,planes,false,std::move(samples)};
+                    return {cached->resident,cached->planes,false,std::move(samples)};
                 }
                 continue;
             }
-            if(can_restore) {
+            if(cached) {
                 key->world.reserve(index<minimum_worlds ? opening_size : full_size);
-                key->world.assign(resident->world.begin(),resident->world.begin()+index);
-                can_restore=false;
+                key->world.assign(cached->resident->world.begin(),cached->resident->world.begin()+index);
+                cached=nullptr;
             }
             key->world.push_back(std::move(*operand));
             // When the opening itself moves, no suffix could form a useful
@@ -140,10 +145,10 @@ struct PhysicalPrefixCache {
                 key->world.reserve(full_size);
             }
         }
-        if(can_restore) {
+        if(cached) {
             // The new tape ended before the cached prefix did. Only the
             // comparable leading operands can become a shorter capture.
-            key->world.assign(resident->world.begin(),resident->world.begin()+restored);
+            key->world.assign(cached->resident->world.begin(),cached->resident->world.begin()+restored);
         }
         if(key->world.size()<minimum_worlds)return {};
         // A stable opening after a moving spell gets one complete observation
