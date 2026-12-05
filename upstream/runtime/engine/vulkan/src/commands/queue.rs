@@ -139,8 +139,9 @@ pub(super) unsafe fn submit(
                     if !texture.surface_frame().unwrap().needs_initial_layout() { continue; }
                     let boundary = texture.boundary();
                     let from = TextureState { stage: boundary.stage, ..TextureState::NEW };
-                    texture_barrier(&device.raw, state.command(), texture,
-                        image_range(texture, 0, 0), from, boundary);
+                    let barriers = [image_barrier(texture, image_range(texture, 0, 0), from, boundary)];
+                    device.raw.cmd_pipeline_barrier2(state.command(),
+                        &vk::DependencyInfo::default().image_memory_barriers(&barriers));
                 }
                 match state.finish() {
                     Ok(record) => start = Some(record),

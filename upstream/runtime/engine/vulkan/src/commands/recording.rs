@@ -1,14 +1,12 @@
 use super::*;
 
-pub(super) unsafe fn texture_barrier(
-    raw: &ash::Device,
-    command: vk::CommandBuffer,
+pub(super) fn image_barrier(
     texture: &Texture,
     range: vk::ImageSubresourceRange,
     from: TextureState,
     to: TextureState,
-) {
-    let barriers = [vk::ImageMemoryBarrier2::default()
+) -> vk::ImageMemoryBarrier2<'static> {
+    vk::ImageMemoryBarrier2::default()
         .src_stage_mask(from.stage)
         .src_access_mask(from.access)
         .dst_stage_mask(to.stage)
@@ -18,11 +16,7 @@ pub(super) unsafe fn texture_barrier(
         .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
         .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
         .image(texture.raw)
-        .subresource_range(range)];
-    raw.cmd_pipeline_barrier2(
-        command,
-        &vk::DependencyInfo::default().image_memory_barriers(&barriers),
-    );
+        .subresource_range(range)
 }
 fn same_range(a: vk::ImageSubresourceRange, b: vk::ImageSubresourceRange) -> bool {
     a.aspect_mask == b.aspect_mask && a.base_mip_level == b.base_mip_level
@@ -131,18 +125,11 @@ impl EncoderState {
             old.image == texture.raw && same_range(old.subresource_range, range))
             .map(|index| native.pending_images.swap_remove(index));
         let from = before.map_or(boundary, |old| image_access(old.src_stage_mask, old.src_access_mask, old.old_layout));
-        let barrier = |src: TextureState, dst: TextureState| vk::ImageMemoryBarrier2::default()
-            .src_stage_mask(src.stage).src_access_mask(src.access)
-            .dst_stage_mask(dst.stage).dst_access_mask(dst.access)
-            .old_layout(src.layout).new_layout(dst.layout)
-            .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-            .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-            .image(texture.raw).subresource_range(range);
         if image_hazard(from, access) {
             let dst = if before.is_some() && access.layout == boundary.layout {
                 image_access(access.stage | boundary.stage, access.access | boundary.access, access.layout)
             } else { access };
-            native.image_barriers.push(barrier(from, dst));
+            native.image_barriers.push(image_barrier(texture, range, from, dst));
         }
         // Keep earlier write scopes for later implicit readers, even if this
         // operation only reads or writes a rectangle inside the same range.
@@ -150,7 +137,7 @@ impl EncoderState {
             image_access(access.stage | from.stage, access.access | from.access, access.layout)
         } else { access };
         if image_hazard(source, boundary) {
-            native.image_releases.push(barrier(source, boundary));
+            native.image_releases.push(image_barrier(texture, range, source, boundary));
         }
     }
     pub(super) unsafe fn emit_access_barriers(&mut self) {
