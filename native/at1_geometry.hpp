@@ -193,9 +193,11 @@ private:
     };
     static constexpr unsigned cell_shift=8;
     static constexpr unsigned cells_per_page=1u<<(scene_source::world_page_shift-cell_shift);
+    static constexpr unsigned linear_page_limit=8;
     struct CellIndex {
         std::array<unsigned,cells_per_page+1> offsets{};
         std::vector<unsigned> members;
+        bool dirty{};
     };
     struct Page {
         std::vector<PageEntry> entries;
@@ -216,18 +218,23 @@ private:
         return std::lower_bound(page.begin(),page.end(),address,
             [](const PageEntry &item,std::uint32_t key){return item.source<key;});
     }
+    static auto covered_cells(unsigned number,unsigned source,unsigned bytes) noexcept {
+        const auto begin=number<<scene_source::world_page_shift;
+        const auto end=begin+(1u<<scene_source::world_page_shift);
+        return std::pair{(std::max(begin,source)-begin)>>cell_shift,
+            (std::min(end,source+bytes)-1-begin)>>cell_shift};
+    }
+    static unsigned cell_count(unsigned number,unsigned source,unsigned bytes) noexcept {
+        if(!bytes)return 0;
+        const auto [first,last]=covered_cells(number,source,bytes);
+        return last-first+1;
+    }
     static void reindex(Page &page,unsigned number) noexcept {
         if(!page.index)return;
         auto &index=*page.index;
         index.offsets.fill(0);
-        const auto begin=number<<scene_source::world_page_shift;
-        const auto end=begin+(1u<<scene_source::world_page_shift);
-        const auto cells=[&](const PageEntry &entry) {
-            return std::pair{(std::max(begin,entry.source)-begin)>>cell_shift,
-                (std::min(end,entry.source+entry.entry->bytes)-1-begin)>>cell_shift};
-        };
         for(const auto &entry:page.entries) {
-            const auto [first,last]=cells(entry);
+            const auto [first,last]=covered_cells(number,entry.source,entry.entry->bytes);
             for(auto cell=first;cell<=last;++cell)++index.offsets[cell+1];
         }
         for(unsigned cell=1;cell<index.offsets.size();++cell)index.offsets[cell]+=index.offsets[cell-1];
@@ -235,9 +242,22 @@ private:
         index.members.resize(index.offsets.back());
         auto cursor=index.offsets;
         for(unsigned i=0;i<page.entries.size();++i) {
-            const auto [first,last]=cells(page.entries[i]);
+            const auto &entry=page.entries[i];
+            const auto [first,last]=covered_cells(number,entry.source,entry.entry->bytes);
             for(auto cell=first;cell<=last;++cell)index.members[cursor[cell]++]=i;
         }
+        index.dirty=false;
+    }
+    static void update_extent(Page &page,unsigned number,unsigned source,unsigned old_bytes,unsigned new_bytes) noexcept {
+        if(!page.index)return;
+        const auto previous=cell_count(number,source,old_bytes), count=cell_count(number,source,new_bytes);
+        if(previous==count)return;
+        // Reserve the exact storage used by the next write before publishing
+        // this source. Indexing each intermediate registry would repeatedly
+        // walk the same leases during room or model admission.
+        auto &index=*page.index;
+        index.members.resize(index.members.size()-previous+count);
+        index.dirty=true;
     }
     Entry *find(std::uint32_t address) const noexcept {
         if(page_at(address)>=pages_.size())return nullptr;
@@ -267,7 +287,7 @@ public:
             auto &owner=pages_[page];
             if(owner.entries.empty())continue;
             owner.entries.clear();
-            if(owner.index){owner.index->members.clear();owner.index->offsets.fill(0);}
+            if(owner.index){owner.index->members.clear();owner.index->offsets.fill(0);owner.index->dirty=false;}
             if(observer_)scene_registry_revision::watch_world_page(page,false);
         }
         epoch_=world_epoch.load(std::memory_order_acquire);
@@ -278,7 +298,7 @@ public:
         if(!bytes || begin>=end)return;
         const auto first=page_at(begin),last=page_at(unsigned(end-1));
         for(auto page=first;page<=last;++page) {
-            const auto &owner=pages_[page];
+            auto &owner=pages_[page];
             const auto &leases=owner.entries;
             if(leases.empty())continue;
             auto visit=[&](const PageEntry &at) {
@@ -303,21 +323,24 @@ public:
             const auto page_begin=page<<scene_source::world_page_shift;
             const auto cell_first=(std::max(begin,page_begin)-page_begin)>>cell_shift;
             const auto cell_last=(std::min(unsigned(end),page_begin+(1u<<scene_source::world_page_shift))-1-page_begin)>>cell_shift;
-            if(cell_last-cell_first>1) {
+            if(!owner.index || cell_last-cell_first>1) {
                 // Bulk DMA sees each page lease once; walking cell membership
                 // would revisit large model parts in every covered cell.
                 for(const auto &item:leases) {
                     if(item.source>=end)break;
                     if(item.source+item.entry->bytes>begin)visit(item);
                 }
-            } else for(auto cell=cell_first;cell<=cell_last;++cell) {
+            } else {
+                if(owner.index->dirty)reindex(owner,page);
                 const auto &index=*owner.index;
-                for(auto i=index.offsets[cell];i<index.offsets[cell+1];++i) {
-                    const auto &item=leases[index.members[i]];
-                    if(item.source>=end)break;
-                    if(item.source+item.entry->bytes<=begin ||
-                       (cell!=cell_first && item.source<page_begin+(cell<<cell_shift)))continue;
-                    visit(item);
+                for(auto cell=cell_first;cell<=cell_last;++cell) {
+                    for(auto i=index.offsets[cell];i<index.offsets[cell+1];++i) {
+                        const auto &item=leases[index.members[i]];
+                        if(item.source>=end)break;
+                        if(item.source+item.entry->bytes<=begin ||
+                           (cell!=cell_first && item.source<page_begin+(cell<<cell_shift)))continue;
+                        visit(item);
+                    }
                 }
             }
         }
@@ -549,7 +572,19 @@ private:
             auto &leases=owner.entries;
             if((!known || page_index>prior_last) && leases.size()==leases.capacity())
                 leases.reserve(2*leases.capacity()+1);
-            if(!owner.index)owner.index=std::make_unique<CellIndex>();
+            if(!owner.index) {
+                // Sparse pages are cheaper to visit in address order. Start
+                // indexing once this page owns enough overlapping candidates.
+                if(leases.size()<linear_page_limit)continue;
+                auto index=std::make_unique<CellIndex>();
+                unsigned members=0;
+                for(const auto &lease:leases)
+                    members+=cell_count(page_index,lease.source,lease.entry->bytes);
+                index->members.reserve(members+cells_per_page);
+                index->members.resize(members);
+                index->dirty=true;
+                owner.index=std::move(index);
+            }
             auto &members=owner.index->members;
             if(members.size()+cells_per_page>members.capacity())
                 members.reserve(2*members.capacity()+cells_per_page);
@@ -565,20 +600,21 @@ private:
             const bool untracked=leases.empty();
             const auto at=position(leases,address);
             leases.insert(at,PageEntry{address,entry});
-            reindex(owner,page_index);
+            update_extent(owner,page_index,address,0,extent);
             if(observer_ && untracked)scene_registry_revision::watch_world_page(page_index,true);
         };
         // All potentially throwing reservations and view allocation completed
         // above. Refresh every retained page as well as newly covered pages:
         // growth/shrink within one page also changes its interval bound.
+        const auto previous_extent=entry->bytes;
         entry->bytes=extent;
         if(!known) {
             entry->lifetime=++lifetime_;
             if(observer_)scene_source::world_write_observer.store(observer_,std::memory_order_relaxed);
             insert(first);
         }
-        if(known)for(auto page_index=first;page_index<=std::min(last,prior_last);++page_index) {
-            reindex(pages_[page_index],page_index);
+        if(known && previous_extent!=extent)for(auto page_index=first;page_index<=std::min(last,prior_last);++page_index) {
+            update_extent(pages_[page_index],page_index,address,previous_extent,extent);
         }
         for(auto page_index=prior_last+1;page_index<=last;++page_index)insert(page_index);
         for(auto page_index=last+1;page_index<=prior_last;++page_index)remove_page(page_index,address);
