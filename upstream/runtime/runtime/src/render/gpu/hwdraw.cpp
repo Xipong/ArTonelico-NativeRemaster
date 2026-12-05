@@ -2107,7 +2107,6 @@ struct LOp {
     SurfaceLayout surface_layout{};
     SceneForkReason fork_reason{};
     bool full_color_overwrite = false, full_rgb_overwrite = false;
-    bool solid_screen = false; // constant RGBA and raw Z, with no fragment-side operations
     bool reads_fork_alpha = false;
     bool initialize_replaced_color = false;
     std::uint64_t picture{}, picture_layout{}; // only SceneSeal, before scene_extent
