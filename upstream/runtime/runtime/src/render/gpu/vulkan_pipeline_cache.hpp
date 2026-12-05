@@ -59,8 +59,11 @@ inline std::vector<std::uint8_t> load() {
 // The PLAYER has already entered its exclusively owned user-data directory.
 // Return whether a successful exit should publish the driver's accumulated cache.
 inline bool enable(At1VkDevice device) {
-    const auto mode = os::env("AT1_VK_PIPELINE_CACHE");
-    if (mode.empty() || mode == "off") return false;
+    auto mode = os::env("AT1_VK_PIPELINE_CACHE");
+    // Normal PLAYER launches reuse driver-bound programs. Keep explicit cold
+    // and profiling runs available without making every player launch cold.
+    if (mode.empty()) mode = "persist";
+    if (mode == "off") return false;
     const bool write = mode == "record" || mode == "persist";
     const bool read = mode == "replay" || mode == "persist";
     if (!write && !read) {
