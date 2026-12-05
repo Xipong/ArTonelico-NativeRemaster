@@ -64,7 +64,7 @@ def plane_hashes(file, args, first_frame):
     sizes = [args.width * args.height * 4] * 3
     if args.drawable:
         sizes.append(args.drawable[0] * args.drawable[1] * 4)
-    count = 8 if args.alternate_backdrop or args.moving_field or args.changing_roster else 4
+    count = 16 if args.changing_roster else 8 if args.alternate_backdrop or args.moving_field else 4
     with file.open("rb") as stream:
         for frame in range(first_frame, first_frame + count):
             phase = []
@@ -87,6 +87,13 @@ def plane_hashes(file, args, first_frame):
             raise ValueError("four moving phases must produce distinct color, raw Z and float Z")
     if (args.moving_field or args.changing_roster) and any(planes[i][0] == planes[i + 4][0] for i in range(4)):
         raise ValueError("each publication must change visible pixels at the same sampled pose")
+    if args.changing_roster:
+        for i in range(8):
+            # At AREF=255 the translucent terrain loses its depth write.
+            # Changing the clear, vertices or scissor changes the RGB image.
+            channel = 1 if i % 4 == 1 else 0
+            if planes[i][channel] == planes[i + 8][channel]:
+                raise ValueError(f"terrain mutation {i} produced the unchanged prefix")
     return planes
 
 

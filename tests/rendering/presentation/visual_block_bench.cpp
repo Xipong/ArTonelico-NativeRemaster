@@ -299,7 +299,8 @@ int bench(unsigned w,unsigned h,unsigned warmup,unsigned samples,const char *pat
     std::ofstream oracle(path,std::ios::binary);
     need(bool(oracle),"open per-phase oracle");
     std::shared_ptr<OwnedScene> published=scene;
-    for(unsigned frame=0;frame<warmup+samples+(alternate_backdrop || moving_field || changing_roster ? 8 : 4);++frame) {
+    const unsigned captures=changing_roster ? 16 : alternate_backdrop || moving_field ? 8 : 4;
+    for(unsigned frame=0;frame<warmup+samples+captures;++frame) {
         unsigned phase=frame%4;
         const auto time=std::int64_t(phase)*4'000'000;
         const auto overall_start=std::chrono::steady_clock::now();
@@ -319,6 +320,26 @@ int bench(unsigned w,unsigned h,unsigned warmup,unsigned samples,const char *pat
             need(first!=published->actions.end() && std::distance(first,published->actions.end())>remove,
                 "changing roster needs the actors and final feedback draw");
             published->actions.erase(first,first+remove);
+            // Repeat the same eight rosters and poses with changed Field
+            // inputs. These extra readbacks follow every timed sample.
+            if (frame>=warmup+samples+8) {
+                switch ((frame-warmup-samples)%4) {
+                case 0:
+                    published->clear={91,17,63,128};
+                    break;
+                case 1:
+                    for (auto &setup:published->held_setups) setup[8]=255;
+                    break;
+                case 2:
+                    for (auto &vertex:published->held_vertices) vertex.x+=32;
+                    break;
+                case 3:
+                    for (auto &action:published->actions)
+                        if (auto *draw=std::get_if<OwnedScene::Draw>(&action))
+                            draw->run.scissor[2]=std::min(draw->run.scissor[2],w/5);
+                    break;
+                }
+            }
         }
         const auto &current=moving_field || changing_roster ? published : ((frame/4)%2 ? next : scene);
         if(!phase || changing_roster)display.publish(current,source);
