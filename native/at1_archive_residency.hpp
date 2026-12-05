@@ -22,12 +22,11 @@ class Cache {
     struct Job {
         std::promise<Lease> result;
         std::shared_future<Lease> ready = result.get_future().share();
-        std::size_t bytes;
-        explicit Job(std::size_t count) : bytes(count) {}
     };
     struct Entry {
         Lease resident;
-        std::shared_ptr<Job> pending;
+        std::size_t loading_bytes{};
+        std::shared_ptr<Job> waiters;
         Entry *older{}, *newer{};
     };
 public:
@@ -46,8 +45,7 @@ public:
             throw std::runtime_error("invalid resident archive member");
         try { validate(); }
         catch (...) { invalidate(ordinal); throw; }
-        std::shared_ptr<Job> job;
-        bool producer = false;
+        std::shared_future<Lease> pending;
         {
             const std::lock_guard lock(mutex_);
             auto &entry = entries_[ordinal];
@@ -60,41 +58,47 @@ public:
                 }
                 return entry.resident;
             }
-            job = entry.pending;
-            if (job && job->bytes != bytes)
-                throw std::runtime_error("pending archive extent changed");
-            if (!job) {
-                job = std::make_shared<Job>(bytes);
-                entry.pending = job;
-                producer = true;
+            if (entry.loading_bytes) {
+                if (entry.loading_bytes != bytes)
+                    throw std::runtime_error("pending archive extent changed");
+                // A cold request runs synchronously. Allocate a shared result
+                // only when another caller really joins this particular load.
+                if (!entry.waiters) entry.waiters = std::make_shared<Job>();
+                pending = entry.waiters->ready;
+            } else {
+                entry.loading_bytes = bytes;
             }
         }
-        if (producer) {
-            try {
-                auto result = std::make_shared<Bytes>(bytes);
-                read(result->data());
-                validate();
-                {
-                    const std::lock_guard lock(mutex_);
-                    auto &entry = entries_[ordinal];
-                    entry.pending.reset();
-                    if (bytes <= budget_) {
-                        make_room(bytes);
-                        entry.resident = result;
-                        append(entry);
-                        resident_bytes_ += bytes;
-                    }
-                }
-                job->result.set_value(std::move(result));
-            } catch (...) {
-                {
-                    const std::lock_guard lock(mutex_);
-                    entries_[ordinal].pending.reset();
-                }
-                job->result.set_exception(std::current_exception());
+        if (pending.valid()) return pending.get();
+
+        Lease result;
+        std::exception_ptr failure;
+        try {
+            auto staging = std::make_shared<Bytes>(bytes);
+            read(staging->data());
+            validate();
+            result = std::move(staging);
+        } catch (...) { failure = std::current_exception(); }
+
+        std::shared_ptr<Job> waiters;
+        {
+            const std::lock_guard lock(mutex_);
+            auto &entry = entries_[ordinal];
+            entry.loading_bytes = 0;
+            waiters = std::move(entry.waiters);
+            if (result && bytes <= budget_) {
+                make_room(bytes);
+                entry.resident = result;
+                append(entry);
+                resident_bytes_ += bytes;
             }
         }
-        return job->ready.get();
+        if (failure) {
+            if (waiters) waiters->result.set_exception(failure);
+            std::rethrow_exception(failure);
+        }
+        if (waiters) waiters->result.set_value(result);
+        return result;
     }
 
     std::size_t resident_bytes() const {
