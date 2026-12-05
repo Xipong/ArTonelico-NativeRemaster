@@ -12214,7 +12214,8 @@ public:
 // from its color bank. If that whole byte plane has one known value, the
 // complete result is an authored clear and needs no physical snapshot.
 // Follow the ordered tape before batching, including reads and COW forks.
-static void resolve_uniform_clears(std::span<live::LOp> ops,std::uint32_t upto) {
+static void resolve_uniform_clears(std::span<live::LOp> ops,std::uint32_t upto,
+                                   std::span<const ScenePartyParam> params) {
     using namespace live;
     for(auto &op:ops) {
         if(op.after>upto)break;
@@ -12263,6 +12264,13 @@ static void resolve_uniform_clears(std::span<live::LOp> ops,std::uint32_t upto) 
             }
             break;
         }
+        case LOp::SceneCanvas: {
+            // Direct and retained ink share the same source-over shader and
+            // preserve the destination alpha byte when its uniform is set.
+            const auto row=op.param/sizeof(ScenePartyParam);
+            if (row>=params.size() || !params[row][11]) alpha.reset();
+            break;
+        }
         case LOp::SurfaceRgb24: // Both RGB24 import programs mask attachment alpha.
         case LOp::Copy:
         case LOp::SourceCopy:
@@ -12287,7 +12295,7 @@ void scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
     };
     if (scene_before(upto)) scene_portrait_close(false); // direct encode cannot admit an unprepared edit
     if (scene_before(upto)) scene_commit_party(false);
-    resolve_uniform_clears(std::span(LV.ops).subspan(LV.cursor),upto);
+    resolve_uniform_clears(std::span(LV.ops).subspan(LV.cursor),upto,scene_data.rows);
     // The native-density snapshot and its decoded alias/mip continuation
     // belong to one source version. Destination refreshes cannot replace it.
     std::unordered_map<std::uint64_t,std::unordered_map<std::uint32_t,std::shared_ptr<DecodedTexture>>> frozen_sources;

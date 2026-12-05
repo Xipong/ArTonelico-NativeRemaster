@@ -254,9 +254,43 @@ static void retained_sprite_damage_pixels() {
     need(!binary,"an intermediate alpha invalidates the binary classification");
 }
 
+// The source and replay canvas shaders both select their alpha lane from
+// uniform word 11. Follow that lane across a restored bank and its COW fork.
+static void canvas_then_rgb24_clear() {
+    using namespace live;
+    const auto vertex=std::uint32_t(LV.vertices.size()),run=std::uint32_t(LV.runs.size());
+    const auto setup_words=LV.setups.size();
+    LV.setups.resize(setup_words+kHwSetup);
+    LV.vertices.push_back({.r=13,.g=27,.b=41,.si=std::uint32_t(setup_words/kHwSetup)});
+    LV.runs.emplace_back().first_vertex=vertex;
+    std::array<ScenePartyParam,2> params{};
+    params[1][11]=1;
+    for(const bool uniform:{false,true})for(const unsigned canvas:{0u,1u}) {
+        Gen original,fork;
+        auto saved=std::make_shared<SceneSurfaceValue>();
+        saved->color={0x57010203u,uniform ? 0x57234567u : 0x81234567u};
+        std::array<LOp,4> ops{};
+        ops[0].kind=LOp::SurfaceRestore;ops[0].g=&original;ops[0].surface=saved;
+        ops[1].kind=LOp::SceneCanvas;ops[1].g=&original;ops[1].param=canvas*sizeof(ScenePartyParam);
+        ops[2].kind=LOp::SceneFork;ops[2].src=&original;ops[2].g=&fork;
+        auto &clear=ops[3];clear.kind=LOp::Draw;clear.g=&fork;clear.picture_layout=1;
+        clear.motion_seed=true;clear.full_rgb_overwrite=true;clear.motion_epoch=LV.motion_epoch;
+        clear.run_first=run;clear.run_count=1;
+        resolve_uniform_clears(ops,~0u,params);
+        if(uniform && canvas) {
+            need(clear.motion_clear==std::array<std::uint8_t,4>{13,27,41,87},
+                "masked canvas keeps the restored alpha for the next RGB24 clear");
+        } else {
+            need(!clear.motion_clear,"mixed or writable alpha requires the original physical prefix");
+        }
+    }
+    LV.runs.pop_back();LV.vertices.pop_back();LV.setups.resize(setup_words);
+}
+
 // Source sprites carry immutable image/palette selections through the actual
 // generic scene recorder. The same TEX0 may select independent resources.
 void native_source_sprite_pixels() {
+    canvas_then_rgb24_clear();
     retained_source_over_sprites();
     namespace display=::at1::display_resources;
     namespace source=::at1::hud_source;
