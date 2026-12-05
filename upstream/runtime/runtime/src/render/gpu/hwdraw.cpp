@@ -9634,8 +9634,14 @@ void cull_covered_screen_draws(const OwnedScene &scene,std::span<scene_snapshot_
             continue;
         }
         const auto same_coverage=[&] {
-            if (!next || setup[48]>=scene.setup_for(*next)[48] || run.vertices!=next->run.vertices ||
-                !std::ranges::equal(run.scissor,next->run.scissor)) return false;
+            if (!next || run.vertices!=next->run.vertices) return false;
+            const auto next_z=scene.setup_for(*next)[48];
+            if (setup[48]>next_z || (setup[48]==next_z && next->run.look.ztest!=1)) return false;
+            for (unsigned axis=0;axis<2;++axis) {
+                const auto *later=next->run.scissor;
+                if (later[axis]>run.scissor[axis] ||
+                    later[axis]+later[axis+2]<run.scissor[axis]+run.scissor[axis+2]) return false;
+            }
             const auto vertices=std::span(scene.held_vertices);
             return std::ranges::equal(vertices.subspan(run.first_vertex,run.vertices),
                 vertices.subspan(next->run.first_vertex,run.vertices),
