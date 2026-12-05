@@ -1455,6 +1455,9 @@ struct SceneDepth {
     // not a second output of every native draw.
     bool integer_pending_ = false;
     bool integer_derivable_ = false;
+    bool sampled_integer_ = false;
+    // Empty while pending means the source may have changed anywhere.
+    scene_snapshot_batch::Rect dirty_integer_{};
     bool integer_pending() const noexcept { return integer_pending_; }
     bool raw_fits_mask(std::uint32_t mask) const noexcept {
         return mask==~0u || (mask==0xffffu && z16_range) || (mask==0xffffffu && z24_range);
@@ -1464,8 +1467,21 @@ struct SceneDepth {
         // fractional authored depth need not have an equivalent integer.
         return z16_range || (mask==0xffffffu && z24_range);
     }
-    void mark_native_depth_write(std::uint32_t mask=0xffffffu,bool quantized=false) noexcept {
-        if (!integer_pending_) integer_derivable_=z24_range;
+    bool needs_depth_bounds(scene_snapshot_batch::Rect scissor) const noexcept {
+        if (!sampled_integer_ || !integer_pending_) return sampled_integer_ && exact_float_view;
+        const auto dirty=dirty_integer_;
+        if (!dirty.area()) return false;
+        return scissor.x<dirty.x || scissor.y<dirty.y ||
+            scissor.x+scissor.w>dirty.x+dirty.w || scissor.y+scissor.h>dirty.y+dirty.h;
+    }
+    void mark_native_depth_write(std::uint32_t mask=0xffffffu,bool quantized=false,
+                                 scene_snapshot_batch::Rect bounds={}) noexcept {
+        if (!integer_pending_) {
+            integer_derivable_=z24_range;
+            dirty_integer_=exact_float_view ? bounds : scene_snapshot_batch::Rect{};
+        } else if (dirty_integer_.area()) {
+            dirty_integer_=bounds.area() ? scene_snapshot_batch::unite(dirty_integer_,bounds) : scene_snapshot_batch::Rect{};
+        }
         integer_pending_=true;
         exact_float_view &= quantized;
         z16_range &= mask<=0xffffu;
@@ -2401,8 +2417,10 @@ void SceneDepth::ensure_integer(At1VkEncoder encoder,unsigned width,unsigned hei
         throw std::runtime_error("Native integer depth export has no source");
     // One descriptor belongs to this exact-depth owner. Repeated samples of
     // the same private D32 output reuse it; a different view replaces it.
-    native_depth_sync.sync_authored_depth(encoder,floating,integer,width,height,integer_derivable_,export_binding);
-    if(trace)tail_trace::event("scene-depth-export",frame,integer_derivable_,std::uint64_t(width)*height,
+    sampled_integer_=true;
+    const auto box=dirty_integer_.area() ? dirty_integer_ : scene_snapshot_batch::Rect{0,0,width,height};
+    native_depth_sync.sync_authored_depth(encoder,floating,integer,box,integer_derivable_,export_binding);
+    if(trace)tail_trace::event("scene-depth-export",frame,integer_derivable_,box.area(),
         begin,tail_trace::Clock::now());
     integer_pending_=integer_derivable_=false;
 }
@@ -9049,6 +9067,21 @@ void apply_qmap_support(WorldPaint &paint,const WorldMaterial &owner,const pc_ma
                                              state.parameters[1],state.xy_kind,paint.scissor);
 }
 
+void mark_world_depth(SceneDepth &depth,const WorldInstance &node,const WorldDrawParameters &state,
+                      const scene_source::Camera &camera,const WorldPaint &paint,bool affine) {
+    const auto &sc=paint.scissor;
+    scene_snapshot_batch::Rect bounds{sc[0],sc[1],sc[2],sc[3]};
+    if (!bounds.area()) return;
+    // Only spend CPU projection work on a depth owner with real integer
+    // demand. Reduced authored scissors already bound the hardware writes.
+    if (affine && sc==node.scissor && depth.needs_depth_bounds(bounds) && node.mesh->unit_w &&
+        !state.parameters[2] && state.xy_kind[3]<2.f) {
+        bounds=world_sample_bounds<true>(node,state,camera);
+        if (!bounds.area()) return;
+    }
+    depth.mark_native_depth_write(node.material->setup[23],true,bounds);
+}
+
 bool record_prepared_world(At1VkEncoder encoder,SceneRenderPass &world_pass,
         SceneBindings &transient_bindings,const WorldInstance &node,WorldPreparedNative &prepared,Gen &target,
         At1VkTexture color,At1VkTexture depth_view,
@@ -9089,7 +9122,7 @@ bool record_prepared_world(At1VkEncoder encoder,SceneRenderPass &world_pass,
         for(paint.first=first;paint.first<first+prepared.vertices;paint.first+=paint.count)
             if(!world_pass.record(encoder,attachments,paint))return false;
     if(paint.writes&scene_snapshot_batch::depth)
-        target.depth_owner->mark_native_depth_write(node.material->setup[23],true);
+        mark_world_depth(*target.depth_owner,node,node.state,sample_camera,paint,(unsigned(node.state.xy_kind[2])&4u)==0);
     return true;
 }
 
@@ -9353,7 +9386,8 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         for(paint.instance=0;paint.instance<instances;++paint.instance)
             for(paint.first=first_vertex;paint.first-first_vertex<draw_count;paint.first+=paint.count)
                 if(!world_pass.record(encoder,attachments,paint))return false;
-        if(paint.writes&scene_snapshot_batch::depth)depth.mark_native_depth_write(depth_mask,true);
+        if(paint.writes&scene_snapshot_batch::depth)
+            mark_world_depth(depth,node,state,sample_camera,paint,path==WorldPath::field && !clipped);
 #ifdef _WIN32
         observe_player(observe_rgb);
 #endif
@@ -9913,6 +9947,8 @@ bool record_motion_seed(At1VkEncoder encoder,const OwnedScene::Seed &seed,
     scratch.exact_float_view=seed.exact_float_view;
     scratch.z16_range=seed.z16_range;
     scratch.z24_range=seed.z24_range;
+    // A derivable seed can omit the complete integer plane.
+    scratch.dirty_integer_={};
     scratch.integer_pending_=seed.integer_pending;
     scratch.integer_derivable_=seed.integer_derivable;
     if(!seed.known_depth) return true;
@@ -11383,6 +11419,7 @@ void scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                 {std::uint32_t(op.src->w),std::uint32_t(op.src->h),op.src->x_scale},
                 {op.g->color,op.g->depth_owner->integer,op.g->depth},
                 {std::uint32_t(op.g->w),std::uint32_t(op.g->h),op.g->x_scale});
+            op.g->depth_owner->dirty_integer_={};
             op.g->depth_owner->integer_pending_=op.src->depth_owner->integer_pending();
             op.g->depth_owner->integer_derivable_=op.src->depth_owner->integer_derivable_;
             op.g->depth_owner->exact_float_view=op.src->depth_owner->exact_float_view;
