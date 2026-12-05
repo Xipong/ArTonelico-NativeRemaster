@@ -380,7 +380,7 @@ GPU получает размер, формат и immutable owner. Старые
 материалы у конкретных авторов. EE CSR/IMR, field и Vblank остаются игровой
 синхронизацией в `graphics_sync`. Эмуляция FINISH/SIGNAL, BUSDIR, графические
 регистровые вершины, VRAM и CLUT-память удалены. Графический payload не проходит VU/VIF/DMA/GIF assembler;
-единственный raster pass выполняет Vulkan. `native_canvas.wgsl` обслуживает
+единственный raster pass выполняет Vulkan. `engine/vulkan/shaders/canvas*.comp` обслуживает
 canvas; transfer/CLUT/resolve shader и raw command execution удалены.
 
 Обычные SDK DMA helpers остаются для реальных CPU-операций. В частности,

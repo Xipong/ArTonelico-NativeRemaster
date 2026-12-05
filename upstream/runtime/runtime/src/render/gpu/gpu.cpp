@@ -80,7 +80,6 @@
 #include <pthread.h>
 #endif
 
-extern const char kNativeCanvasShader[];
 
 namespace ps2::renderer::gpu {
 
@@ -2281,7 +2280,7 @@ bool init(Mode m, const SurfaceTarget *target) {
         return false;
     }
     std::fprintf(stderr, "[gpu] graphics API: Vulkan\n");
-    std::fprintf(stderr, "[gpu] shader route: WGSL -> Naga -> SPIR-V -> native Vulkan\n");
+    std::fprintf(stderr, "[gpu] shader route: offline SPIR-V (presentation/canvas), WGSL/Naga (remaining raster/materials) -> native Vulkan\n");
     // Namespace-owned scenes predate the dynamically loaded Vulkan layers.
     // Retire their resources before those layers' process-exit destructors.
     static const bool shutdown_registered=[] {
@@ -2334,21 +2333,6 @@ bool init(Mode m, const SurfaceTarget *target) {
     At1VkDescriptorSetLayoutDescriptor ld=AT1_VK_DESCRIPTOR_SET_LAYOUT_DESCRIPTOR_INIT;
     ld.entryCount=3;ld.entries=le;g_layout=at1VkDeviceCreateDescriptorSetLayout(g_device,&ld);
 
-    // Native text coverage has its own immutable-buffer composition program.
-    At1VkShaderModuleDescriptor md = AT1_VK_SHADER_MODULE_DESCRIPTOR_INIT;
-    md.code = view(kNativeCanvasShader);
-    const auto compile_start = std::chrono::steady_clock::now();
-    // All compiler lanes join before this module can be released.
-    const auto module = std::unique_ptr<std::remove_pointer_t<At1VkShaderModule>, decltype([](At1VkShaderModule value) {
-        at1VkShaderModuleRelease(value);
-    })>(
-        at1VkCompileShader(g_device, &md));
-    if (!module) {
-        std::fprintf(stderr, "[gpu] shader module creation failed on %s; refusing partial renderer\n", g_shader_backend);
-        throw std::runtime_error("GPU shader module creation failed");
-    }
-    std::fprintf(stderr, "[shader-startup] backend=%s compiler=%s stage=module ms=%.0f\n", g_shader_backend, "naga",
-                 std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - compile_start).count());
     // Explicit caption groups also work without an editable text table.
     // Compile the material lane when any such group can publish a canvas.
     battle::active = battle::requested(os::env("PS2_AT1_NATIVE_LABELS"),os::env("PS2_AT1_BATTLE_TEXT"),
@@ -2357,8 +2341,7 @@ bool init(Mode m, const SurfaceTarget *target) {
     ensure_capacity();
 
     if (window_scene) {
-        hw::Context hc{g_device, g_layout, g_scale, kNativeCanvasShader, post::drain, g_discrete_adapter};
-        hc.startup_canvas_module=module.get();
+        hw::Context hc{g_device, g_layout, g_scale, post::drain, g_discrete_adapter};
         g_pc_scene = hw::scene_init(hc);
         if (!g_pc_scene) throw std::runtime_error("native PC scene initialization failed");
         hw::scene_visual_reset();

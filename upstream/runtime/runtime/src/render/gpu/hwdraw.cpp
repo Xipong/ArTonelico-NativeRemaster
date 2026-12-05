@@ -4415,10 +4415,7 @@ static void make_scene_canvas_pipeline(Context &ctx) {
     layout_desc.descriptorSetLayoutCount = std::size(groups);
     layout_desc.descriptorSetLayouts = groups;
     const auto layout = at1VkDeviceCreatePipelineLayout(ctx.device, &layout_desc);
-    auto mod_desc = AT1_VK_SHADER_MODULE_DESCRIPTOR_INIT;
-    mod_desc.code = sv(ctx.canvas_shader);
-    const auto module = ctx.startup_canvas_module ? ctx.startup_canvas_module :
-        at1VkCompileShader(ctx.device, &mod_desc);
+    const auto module = at1VkLoadShaderProgram(ctx.device, At1VkShaderProgram_Canvas);
     if (layout && module) {
         auto desc = AT1_VK_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
         desc.layout = layout;
@@ -4468,7 +4465,7 @@ static void make_scene_canvas_pipeline(Context &ctx) {
             if (replay) at1VkDescriptorSetLayoutRelease(replay);
         }
     }
-    if (!ctx.startup_canvas_module) at1VkShaderModuleRelease(module);
+    at1VkShaderModuleRelease(module);
 }
 
 // Finite shader/attachment signatures, derived from the renderer's semantic
@@ -4560,9 +4557,6 @@ static bool init_scene(Context &ctx) {
     LV.world_sample_pose_pages={};LV.world_indirect_input_pages={};
     LV.world_images.clear();LV.world_image_cursor={};
     LV.ctx = ctx;
-    // The production startup owner keeps the borrowed module alive through
-    // this call; never leave its handle or address-table span in live state.
-    LV.ctx.startup_canvas_module=nullptr;
     g_gpu.ctx = &LV.ctx;
     g_native_color_state=at1VkDeviceHasFeature(ctx.device,At1VkFeatureName_DynamicColorState);
     g_gpu.pc_dual_source=g_native_color_state && at1VkDeviceHasFeature(ctx.device,At1VkFeatureName_DualSourceBlending);

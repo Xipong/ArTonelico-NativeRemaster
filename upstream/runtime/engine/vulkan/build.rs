@@ -29,7 +29,7 @@ struct Entry {
     name: &'static str,
     stage: &'static str,
     file: &'static str,
-    bindings: &'static [(u32, &'static str)],
+    bindings: &'static [(u32, u32, &'static str)],
 }
 
 const FULLSCREEN: Entry = Entry {
@@ -38,55 +38,66 @@ const FULLSCREEN: Entry = Entry {
 
 const PROGRAMS: &[(&str, &[Entry])] = &[
     ("CaptureRgb", &[Entry { name: "capture", stage: "Compute", file: "capture_rgb.comp",
-        bindings: &[(0, "SAMPLED_IMAGE"), (1, "STORAGE_BUFFER"), (2, "STORAGE_BUFFER")] }]),
+        bindings: &[(0, 0, "SAMPLED_IMAGE"), (0, 1, "STORAGE_BUFFER"), (0, 2, "STORAGE_BUFFER")] }]),
     ("DepthExport", &[Entry { name: "main", stage: "Compute", file: "depth_export.comp",
-        bindings: &[(0, "SAMPLED_IMAGE"), (1, "UNIFORM_BUFFER"), (2, "STORAGE_IMAGE")] }]),
+        bindings: &[(0, 0, "SAMPLED_IMAGE"), (0, 1, "UNIFORM_BUFFER"), (0, 2, "STORAGE_IMAGE")] }]),
     ("DepthPreserve", &[Entry { name: "main", stage: "Compute", file: "depth_preserve.comp",
-        bindings: &[(0, "SAMPLED_IMAGE"), (1, "UNIFORM_BUFFER"), (2, "STORAGE_IMAGE")] }]),
+        bindings: &[(0, 0, "SAMPLED_IMAGE"), (0, 1, "UNIFORM_BUFFER"), (0, 2, "STORAGE_IMAGE")] }]),
     ("SurfaceResize", &[
         FULLSCREEN,
         Entry { name: "fragment", stage: "Fragment", file: "surface_resize.frag",
-            bindings: &[(0, "SAMPLED_IMAGE"), (1, "SAMPLED_IMAGE"), (2, "SAMPLED_IMAGE"), (3, "UNIFORM_BUFFER")] },
+            bindings: &[(0, 0, "SAMPLED_IMAGE"), (0, 1, "SAMPLED_IMAGE"), (0, 2, "SAMPLED_IMAGE"), (0, 3, "UNIFORM_BUFFER")] },
         Entry { name: "color_only", stage: "Fragment", file: "surface_resize_color.frag",
-            bindings: &[(0, "SAMPLED_IMAGE"), (3, "UNIFORM_BUFFER")] },
+            bindings: &[(0, 0, "SAMPLED_IMAGE"), (0, 3, "UNIFORM_BUFFER")] },
         Entry { name: "depth_only", stage: "Fragment", file: "surface_resize_depth.frag",
-            bindings: &[(1, "SAMPLED_IMAGE"), (2, "SAMPLED_IMAGE"), (3, "UNIFORM_BUFFER")] },
+            bindings: &[(0, 1, "SAMPLED_IMAGE"), (0, 2, "SAMPLED_IMAGE"), (0, 3, "UNIFORM_BUFFER")] },
     ]),
     ("SurfaceRestore", &[
         FULLSCREEN,
         Entry { name: "fragment", stage: "Fragment", file: "surface_restore.frag",
-            bindings: &[(0, "STORAGE_BUFFER")] },
+            bindings: &[(0, 0, "STORAGE_BUFFER")] },
         Entry { name: "depth_only", stage: "Fragment", file: "surface_restore_depth.frag",
-            bindings: &[(0, "STORAGE_BUFFER")] },
+            bindings: &[(0, 0, "STORAGE_BUFFER")] },
     ]),
     ("SurfaceRgb", &[
         FULLSCREEN,
         Entry { name: "fragment", stage: "Fragment", file: "surface_rgb.frag",
-            bindings: &[(0, "STORAGE_BUFFER")] },
+            bindings: &[(0, 0, "STORAGE_BUFFER")] },
         Entry { name: "captured", stage: "Fragment", file: "surface_captured.frag",
-            bindings: &[(1, "SAMPLED_IMAGE"), (2, "UNIFORM_BUFFER")] },
+            bindings: &[(0, 1, "SAMPLED_IMAGE"), (0, 2, "UNIFORM_BUFFER")] },
     ]),
     ("WindowUi", &[
         Entry { name: "vs", stage: "Vertex", file: "window_ui.vert",
-            bindings: &[(0, "UNIFORM_BUFFER"), (1, "STORAGE_BUFFER")] },
+            bindings: &[(0, 0, "UNIFORM_BUFFER"), (0, 1, "STORAGE_BUFFER")] },
         Entry { name: "fs", stage: "Fragment", file: "window_ui.frag",
-            bindings: &[(0, "UNIFORM_BUFFER"), (1, "STORAGE_BUFFER"), (2, "STORAGE_BUFFER")] },
+            bindings: &[(0, 0, "UNIFORM_BUFFER"), (0, 1, "STORAGE_BUFFER"), (0, 2, "STORAGE_BUFFER")] },
     ]),
     ("Blit", &[
         Entry { name: "vs", stage: "Vertex", file: "blit.vert", bindings: &[] },
         Entry { name: "vs_area", stage: "Vertex", file: "blit_area.vert",
-            bindings: &[(1, "UNIFORM_BUFFER")] },
+            bindings: &[(0, 1, "UNIFORM_BUFFER")] },
         Entry { name: "fs", stage: "Fragment", file: "blit.frag",
-            bindings: &[(1, "UNIFORM_BUFFER"), (2, "SAMPLED_IMAGE")] },
+            bindings: &[(0, 1, "UNIFORM_BUFFER"), (0, 2, "SAMPLED_IMAGE")] },
         Entry { name: "fs_native_size", stage: "Fragment", file: "blit_native_size.frag",
-            bindings: &[(0, "SAMPLER"), (2, "SAMPLED_IMAGE")] },
+            bindings: &[(0, 0, "SAMPLER"), (0, 2, "SAMPLED_IMAGE")] },
         Entry { name: "fs_area", stage: "Fragment", file: "blit_area.frag",
-            bindings: &[(0, "SAMPLER"), (2, "SAMPLED_IMAGE")] },
+            bindings: &[(0, 0, "SAMPLER"), (0, 2, "SAMPLED_IMAGE")] },
     ]),
     ("Overlay", &[
         Entry { name: "vs", stage: "Vertex", file: "fullscreen.vert", bindings: &[] },
         Entry { name: "fs", stage: "Fragment", file: "overlay.frag",
-            bindings: &[(0, "STORAGE_BUFFER"), (1, "UNIFORM_BUFFER")] },
+            bindings: &[(0, 0, "STORAGE_BUFFER"), (0, 1, "UNIFORM_BUFFER")] },
+    ]),
+    ("Canvas", &[
+        Entry { name: "pc_scene_canvas", stage: "Compute", file: "canvas.comp",
+            bindings: &[(0,2,"UNIFORM_BUFFER"), (0,3,"STORAGE_BUFFER"), (0,6,"STORAGE_BUFFER"),
+                        (1,0,"STORAGE_IMAGE"), (1,2,"STORAGE_BUFFER")] },
+        Entry { name: "pc_scene_canvas_capture", stage: "Compute", file: "canvas_capture.comp",
+            bindings: &[(0,2,"UNIFORM_BUFFER"), (0,3,"STORAGE_BUFFER"), (0,6,"STORAGE_BUFFER"),
+                        (1,0,"STORAGE_IMAGE"), (1,2,"STORAGE_BUFFER"),
+                        (2,0,"STORAGE_IMAGE"), (2,1,"STORAGE_BUFFER")] },
+        Entry { name: "pc_scene_canvas_replay", stage: "Compute", file: "canvas_replay.comp",
+            bindings: &[(0,7,"STORAGE_IMAGE"), (0,8,"SAMPLED_IMAGE"), (0,10,"UNIFORM_BUFFER")] },
     ]),
 ];
 
@@ -112,8 +123,8 @@ fn run_shader_tool(command: &mut std::process::Command) {
         String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
 }
 
-// Inspect descriptor decorations during the build, not in the game. Every
-// program currently has one set; reject stale metadata rather than allowing
+// Inspect descriptor decorations during the build, not in the game.
+// Reject stale metadata rather than allowing
 // an optimized-away or newly introduced binding to drift from the host ABI.
 fn check_shader_bindings(words: &[u32], entry: &Entry) {
     use std::collections::{BTreeMap, BTreeSet};
@@ -135,7 +146,7 @@ fn check_shader_bindings(words: &[u32], entry: &Entry) {
     }
     let actual: BTreeSet<_> = bindings.iter().map(|(id, binding)|
         (*sets.get(id).expect("descriptor set decoration"), *binding)).collect();
-    let expected: BTreeSet<_> = entry.bindings.iter().map(|&(binding, _)| (0, binding)).collect();
+    let expected: BTreeSet<_> = entry.bindings.iter().map(|&(set, binding, _)| (set, binding)).collect();
     assert_eq!(actual, expected, "descriptor metadata mismatch: {}", entry.file);
 }
 
@@ -172,8 +183,8 @@ fn build_shader_programs(root: &std::path::Path) {
                 binaries.insert(entry.file, id);
                 id
             };
-            let bindings = entry.bindings.iter().map(|(binding, kind)|
-                format!("(0,{binding},vk::DescriptorType::{kind})")).collect::<Vec<_>>().join(",");
+            let bindings = entry.bindings.iter().map(|(set, binding, kind)|
+                format!("({set},{binding},vk::DescriptorType::{kind})")).collect::<Vec<_>>().join(",");
             writeln!(metadata, "PreparedEntry {{ name: {:?}, stage: naga::ShaderStage::{}, bindings: &[{}], words: SHADER_{} }},",
                 entry.name, entry.stage, bindings, id).unwrap();
         }

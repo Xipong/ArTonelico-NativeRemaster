@@ -1,0 +1,13 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x=8,local_size_y=8) in;
+#include "canvas_source.glsl"
+#include "canvas_blend.glsl"
+void main() {
+    if (any(greaterThanEqual(gl_GlobalInvocationID.xy,uvec2(prm(21u),prm(22u))))) return;
+    uvec2 p = gl_GlobalInvocationID.xy+uvec2(prm(19u),prm(20u));
+    uvec4 ink = pc_scene_canvas_source(p);
+    if (ink.a == 0u) return;
+    uvec4 dst = uvec4(roundEven(imageLoad(pc_scene_color,ivec2(p))*255.0));
+    imageStore(pc_scene_color,ivec2(p),pc_scene_canvas_over(dst,ink,prm(11u)));
+}

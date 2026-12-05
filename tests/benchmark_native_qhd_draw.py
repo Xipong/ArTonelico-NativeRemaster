@@ -30,7 +30,7 @@ RUNTIME = Path('upstream/runtime')
 GPU = RUNTIME / 'runtime/src/render/gpu'
 SOURCE_DIRS = (RUNTIME / 'runtime/src', RUNTIME / 'runtime/include', RUNTIME / 'engine',
                RUNTIME / 'host', Path('native'))
-SHADERS = {'kNativeCanvasShader': 'native_canvas.wgsl', 'kHwShader': 'hwdraw.wgsl'}
+SHADERS = {'kHwShader': 'hwdraw.wgsl'}
 PROGRAM = Path(__file__).with_name('native_qhd_draw_bench.cpp')
 SETTINGS = {'PS2_RENDER_PERCENT': '100', 'PS2_TILE_THREAD': '0'}
 
