@@ -2108,6 +2108,7 @@ struct SceneShadow {
 
 struct Gen {
     std::uint64_t color_resource{};
+    std::optional<std::uint8_t> uniform_alpha;
     struct MotionHistory {
         std::shared_ptr<OwnedScene> native;
         std::uint64_t epoch{},layout{},depth_revision{};
@@ -2282,8 +2283,8 @@ SceneForkReplacement fork_replacement(std::span<LOp> suffix,std::uint32_t upto,c
             op.g->depth_owner!=destination.depth_owner) continue;
         if (op.kind!=LOp::Draw || op.g!=&destination || op.src || op.destination_snapshot)
             return {nullptr,&op};
-        if (op.clear || op.clear_color ||
-            (op.full_color_overwrite && (!op.motion_marked || op.motion_seed || op.motion_clear)))
+        if (op.clear || op.clear_color || op.motion_clear ||
+            (op.full_color_overwrite && (!op.motion_marked || op.motion_seed)))
             return {first_draw ? first_draw : &op,nullptr};
         // An RGB replacement must directly initialize the new attachment.
         // Keep any earlier operation or motion reader in its original order.
@@ -3002,7 +3003,9 @@ void reset_motion_proof() noexcept {
     LV.sealed_motion.reset();
     // Keep leased slots across cuts; a new epoch cannot allocate over the budget.
     if (LV.motion_epoch!=UINT64_MAX) ++LV.motion_epoch;
-    const auto reset=[](Gen &g) {g.motion.reset();g.published_scene.reset();g.pending_visual.reset();g.visual_dirty=false;};
+    const auto reset=[](Gen &g) {
+        g.uniform_alpha.reset();g.motion.reset();g.published_scene.reset();g.pending_visual.reset();g.visual_dirty=false;
+    };
     if (SC.gen) reset(*SC.gen);
     for (auto *bank:retained_scenes()) if (bank->gen) reset(*bank->gen);
     for (auto &old:LV.retired) reset(*old);
@@ -11236,6 +11239,54 @@ public:
 };
 } // namespace
 
+// A CT24 clear replaces RGB and Z while preserving the actual alpha byte
+// from its color bank. If that whole byte plane has one known value, the
+// complete result is an authored clear and needs no physical snapshot.
+// Follow the ordered tape before batching, including reads and COW forks.
+static void resolve_uniform_clears(std::span<live::LOp> ops,std::uint32_t upto) {
+    using namespace live;
+    for(auto &op:ops) {
+        if(op.after>upto)break;
+        if(!op.g)continue;
+        auto &alpha=op.g->uniform_alpha;
+        switch(op.kind) {
+        case LOp::SceneFork:
+            alpha=op.src->uniform_alpha;
+            break;
+        case LOp::Draw: {
+            if(op.motion_clear) { alpha=(*op.motion_clear)[3];break; }
+            if(op.clear || op.clear_color)alpha=0;
+            if(op.motion_seed && op.full_rgb_overwrite && op.motion_epoch==LV.motion_epoch &&
+               op.picture_layout && op.run_count==1 && alpha) {
+                const auto &run=LV.runs[op.run_first];
+                const auto &v=LV.vertices[run.first_vertex];
+                const auto *setup=LV.setups.data()+std::size_t(v.si&0x3fffffffu)*kHwSetup;
+                if(!setup[48]) {
+                    op.motion_clear={{std::uint8_t(v.r),std::uint8_t(v.g),std::uint8_t(v.b),*alpha}};
+                    break;
+                }
+            }
+            if (alpha) {
+                const auto runs=std::span(LV.runs).subspan(op.run_first,op.run_count);
+                if(std::ranges::any_of(runs,[](const Run &r) { return (r.look.mask&8u) || r.look.alpha_two; }))
+                    alpha.reset();
+            }
+            break;
+        }
+        case LOp::SurfaceRgb24: // Both RGB24 import programs mask attachment alpha.
+        case LOp::Copy:
+        case LOp::SourceCopy:
+        case LOp::VisualResolve:
+        case LOp::SceneSeal:
+        case LOp::WorldUv:
+        case LOp::Absorbed:
+            break;
+        default:
+            alpha.reset();
+        }
+    }
+}
+
 void scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &scene_data) {
     using namespace live;
     SceneRenderPass world_pass;
@@ -11246,6 +11297,7 @@ void scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
     };
     if (scene_before(upto)) scene_portrait_close(false); // direct encode cannot admit an unprepared edit
     if (scene_before(upto)) scene_commit_party(false);
+    resolve_uniform_clears(std::span(LV.ops).subspan(LV.cursor),upto);
     // The native-density snapshot and its decoded alias/mip continuation
     // belong to one source version. Destination refreshes cannot replace it.
     std::unordered_map<std::uint64_t,std::unordered_map<std::uint32_t,std::shared_ptr<DecodedTexture>>> frozen_sources;
