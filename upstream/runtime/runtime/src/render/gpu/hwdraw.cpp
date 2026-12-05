@@ -10493,6 +10493,8 @@ OwnedScene::WorldSample OwnedScene::signature(const WorldInstance &node,const sc
         o.resource,o.lifetime,o.instance,bool(o.program),bool(c.sample)};
 }
 
+#include "physical_world_operand.inc"
+
 std::optional<::at1::vulkan_scene::VisualReuse> OwnedScene::reuse_recording(
         const ::at1::vulkan_scene::VisualScene &recording,
         const ::at1::vulkan_scene::VisualTarget &target,std::int64_t time) const {
