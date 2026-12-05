@@ -370,7 +370,7 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
         SceneBindings bindings;
         OwnedScene::Geometry geometry;
         VisualWorldUploads uploads(g_device,encoder,geometry,0);
-        need(record_world_instance(encoder,world,bindings,node,node.source,*target,
+        need(record_world_instance(encoder,world,bindings,node,node.source,node.source.object.source.camera,*target,
                 target->color,target->depth,false,world_model_uniform(node.source.object),uploads),"render a retained source pose");
         need(world.finish(),"finish retained source draw");
         return read(encoder,*target);
