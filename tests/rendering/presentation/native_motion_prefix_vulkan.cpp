@@ -31,7 +31,7 @@ struct IndirectCall {
 };
 std::vector<IndirectCall> *capture_indirect_calls{};
 At1VkEncoder captured_pass_encoder{};
-std::uint64_t world_color_copy_bytes{},world_depth_copy_bytes{};
+std::uint64_t world_color_copy_bytes{},world_depth_copy_bytes{},rgba_z_copy_bytes{};
 unsigned world_compute_dispatches{}, visibility_dependencies{};
 enum class LimitedWorldCaps { none, storage_buffers, dynamic_storage, indirect_feature, indirect_minimum };
 LimitedWorldCaps limited_world_caps{};
@@ -64,9 +64,12 @@ extern "C" At1VkBool __wrap_at1VkDeviceHasFeature(At1VkDevice device,At1VkFeatur
 static At1VkTexture measured_sprite_target{};
 static unsigned sprite_color_copies{};
 static void count_world_copy(const At1VkTexelCopyTextureInfo *b,const At1VkExtent3D *n) {
-    if (measure_world && at1VkTextureGetUsage(b->texture)==(At1VkTextureUsage_TextureBinding|At1VkTextureUsage_CopyDst)) {
-        const auto format=at1VkTextureGetFormat(b->texture);
-        const auto bytes=std::uint64_t(n->width)*n->height*4;
+    if (!measure_world)return;
+    const auto format=at1VkTextureGetFormat(b->texture);
+    const auto bytes=std::uint64_t(n->width)*n->height*n->depthOrArrayLayers*4;
+    if (format==At1VkTextureFormat_RGBA8Unorm || format==At1VkTextureFormat_R32Uint ||
+        format==At1VkTextureFormat_Depth32Float)rgba_z_copy_bytes+=bytes;
+    if (at1VkTextureGetUsage(b->texture)==(At1VkTextureUsage_TextureBinding|At1VkTextureUsage_CopyDst)) {
         if (format==At1VkTextureFormat_RGBA8Unorm) { ++world_color_copies; world_color_copy_bytes+=bytes; }
         if (format==At1VkTextureFormat_R32Uint) { ++world_depth_copies; world_depth_copy_bytes+=bytes; }
     }

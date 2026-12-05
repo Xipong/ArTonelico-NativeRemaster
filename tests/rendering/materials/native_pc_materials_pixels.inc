@@ -1921,7 +1921,7 @@ void hip_fade_bench(bool held_prefix=false,bool visual=false) {
         measure_world=frame==8;
         if(measure_world) {
             world_raster_draws=world_compute_dispatches=world_passes=0;
-            world_color_copy_bytes=world_depth_copy_bytes=0;
+            rgba_z_copy_bytes=0;
         }
         if (held_prefix)actors.front().source.program=frame==24 ? clipped : program;
         for(unsigned i=0;i<actors.size();++i) {
@@ -1959,9 +1959,9 @@ void hip_fade_bench(bool held_prefix=false,bool visual=false) {
                  "model program transition must change both visual attachments at its source tick");
         }
         if(frame==8)
-            std::printf("HIP_COUNTS draws=%u passes=%u dispatches=%u copy_bytes=%llu\n",
+            std::printf("HIP_COUNTS draws=%u passes=%u dispatches=%u rgba_z_copy_bytes=%llu\n",
                 world_raster_draws,world_passes,world_compute_dispatches,
-                (unsigned long long)(world_color_copy_bytes+world_depth_copy_bytes));
+                (unsigned long long)rgba_z_copy_bytes);
         if(frame>8)
             std::printf("HIP wall_ms=%.6f cpu_ms=%.6f\n",
                 std::chrono::duration<double,std::milli>(end-start).count(),(std::clock()-cpu)*1000./CLOCKS_PER_SEC);
