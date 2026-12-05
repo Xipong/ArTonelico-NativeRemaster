@@ -1168,6 +1168,9 @@ void atlas_framebuffer_only_coverage() {
             vertex.uv[0]=format==0x13u ? left+vertex.uv[0]*8 : left+1+vertex.uv[0]*6;
             vertex.uv[1]=top+vertex.uv[1]*(bottom+1);
         }
+        // Retail Qmap meshes keep unused vertex storage after the authored
+        // count. Those UVs cannot introduce other atlas cells into the draw.
+        geometry->vertices.resize(scene_source::world_vertex_capacity);
         draw.source.geometry=std::move(geometry);
         if (format==0x13u) draw.source.atlas_cell=std::array{int(left),int(top),int(left+7),int(bottom)};
         else draw.source.resource=scene_source::field_qmap_resource|0x0001000000110020ull;

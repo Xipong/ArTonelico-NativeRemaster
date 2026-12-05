@@ -6043,7 +6043,7 @@ void scene_world_draw(SceneWorldDraw draw) {
             !object.floor_plane_count) {
             const auto &first=object.geometry->vertices.front().uv;
             std::array<float,4> uv{first[0],first[1],first[0],first[1]};
-            for (const auto &vertex:object.geometry->vertices) for (unsigned axis=0;axis<2;++axis) {
+            for (const auto &vertex:std::span(object.geometry->vertices).first(object.geometry->count)) for (unsigned axis=0;axis<2;++axis) {
                 uv[axis]=std::min(uv[axis],vertex.uv[axis]);
                 uv[axis+2]=std::max(uv[axis+2],vertex.uv[axis]);
             }
