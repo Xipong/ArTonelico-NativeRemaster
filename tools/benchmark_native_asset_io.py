@@ -75,7 +75,7 @@ def make_sse(directory, samples):
     with (directory / 'SSE.AFS').open('wb') as archive:
         offset = 2048
         for i in range(count):
-            payload = adx if i == 0 else adx[:40]
+            payload = adx if i < 5 else adx[:40]
             struct.pack_into('<II', catalog, 8 + i * 8, offset, len(payload))
             archive.seek(offset)
             archive.write(payload)

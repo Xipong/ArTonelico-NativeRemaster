@@ -291,15 +291,21 @@ int main(int argc, char **argv) {
         if (argc == 4 && std::string_view(argv[1]) == "--benchmark-replay") {
             audio_root = argv[2];
             mono::initialize();
-            std::vector<Output> rendered(300);
-            const auto begin = std::chrono::steady_clock::now();
-            for (auto &out : rendered) {
-                start(1, 0);
-                while (!emit_mono(out.data(), out.size())) std::this_thread::yield();
-                control(0, 1, 0);
+            constexpr std::size_t restarts = 300;
+            std::vector<Output> rendered(2 * restarts);
+            for (unsigned pass = 0; pass < 2; ++pass) {
+                const auto begin = std::chrono::steady_clock::now();
+                for (unsigned i = 0; i < restarts; ++i) {
+                    const auto cue = pass ? 0 : i % 5;
+                    auto &out = rendered[pass * restarts + i];
+                    start(1, cue);
+                    while (!emit_mono(out.data(), out.size())) std::this_thread::yield();
+                    control(0, 1, cue);
+                }
+                const auto seconds = std::chrono::steady_clock::now() - begin;
+                std::cout << (pass ? "mono_replay_ms " : "mono_rotating_ms ")
+                          << std::chrono::duration<double, std::milli>(seconds).count() << '\n';
             }
-            const auto seconds = std::chrono::steady_clock::now() - begin;
-            std::cout << "mono_replay_ms " << std::chrono::duration<double, std::milli>(seconds).count() << '\n';
             check(payload_reads.load() == rendered.size(), "replay did not validate every input");
             check(rendered.front() != Output{}, "expected audible fixture");
             std::ofstream witness(argv[3], std::ios::binary);
