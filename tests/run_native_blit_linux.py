@@ -115,9 +115,9 @@ class VulkanBlit:
     def close(self):
         self.lib.blit_close(self.handle)
 
-    def __call__(self, a, w, h, scissor=None):
+    def __call__(self, a, w, h, scissor=None, *, options=0):
         sh, sw, _ = a.shape
-        params = self.Params(sw, sh, 0, 0, 0, w, h, 0)
+        params = self.Params(sw, sh, 0, 0, 0, w, h, options)
         crop = self.Scissor(*scissor) if scissor else None
         pixels = np.empty((h, w, 4), dtype=np.uint8)
         if not self.lib.blit_read(self.handle, a.ctypes.data, ctypes.byref(params), crop,
@@ -157,6 +157,19 @@ def check_pixels(render, args):
         else: assert np.array_equal(got,reconstruction(a,w,h))
         crop=render(a,w,h,scissor=(1,1,w-2,h-2));assert np.array_equal(crop[1:-1,1:-1],got[1:-1,1:-1]);assert np.all(crop[0]==0) and np.all(crop[-1]==0)
         records.append({'source':[sw,sh],'output':[w,h],'area':area,'scissor':'PASS'})
+    # The primary player's output-driven flag takes a different resolve path.
+    # Include rounded viewport dimensions beside each exact user-facing ratio.
+    for sw, sh, w, h in [(60, 44, 60, 44), (75, 55, 60, 44), (90, 66, 60, 44),
+                          (120, 88, 60, 44), (77, 57, 61, 45), (92, 68, 61, 45),
+                          (75, 56, 60, 44)]:
+        source = rng.integers(0, 256, (sh, sw, 4), dtype=np.uint8)
+        pixels = render(source, w, h, options=0x80000000)
+        expected = oracle(source, w, h)
+        error = float(np.abs(pixels[:, :, :3] - expected).max())
+        assert error <= 0.501, (sw, sh, w, h, error)
+        assert np.all(pixels[:, :, 3] == 255)
+        records.append({'output_driven': True, 'source': [sw, sh], 'output': [w, h],
+                        'max_error_lsb': error})
     return records
 
 
