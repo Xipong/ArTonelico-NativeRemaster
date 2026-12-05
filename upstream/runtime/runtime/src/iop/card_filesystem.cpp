@@ -11,8 +11,9 @@
 
 namespace ps2::card {
 
-Image::Image(std::vector<std::uint8_t> bytes)
+Image::Image(std::vector<std::uint8_t> bytes,bool ecc_verified)
     : original_(std::make_shared<const std::vector<std::uint8_t>>(std::move(bytes))), blocks_(block_count) {
+    if (!ecc_verified) unchecked_ecc_.fill(UINT64_MAX);
     if (original_->size()!=std::size_t(page_count)*page_bytes)
         throw std::invalid_argument("invalid mounted memory card size");
 }
@@ -157,6 +158,7 @@ public:
         for (auto &[number, bytes] : pending_) {
             iop::sio2::page_ecc(bytes.data(), bytes.data() + page_size);
             std::ranges::copy(bytes, image.edit_page(number));
+            image.page_ecc_verified(number,true);
         }
     }
 

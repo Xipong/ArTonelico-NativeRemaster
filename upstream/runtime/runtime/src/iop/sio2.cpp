@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <bit>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -301,16 +302,21 @@ void page_ecc(const std::uint8_t *data, std::uint8_t *spare) {
 // it writes and checks it on every read; so on a whole card each page that is not erased (the last spare byte 0xFF, which mcman does
 // not check either) fits its ECC, and page 0 is erased (a new card) or the superblock of a formatted 8 MB card. A file that was cut
 // short and padded, filled with zeros by a power cut, or written over by something else fails here; mymc and PCSX2 cards pass.
-static std::string card_page_problem(auto &&page_at) {
+static std::string card_page_problem(auto &&page_at,auto &&unchecked) {
     std::size_t bad = 0, first_bad = 0;
-    for (std::size_t page = 0; page < kPages; ++page) {
-        const std::uint8_t *p = page_at(page), *spare = p + 512;
-        if (spare[15] == 0xFF) continue;
-        for (int i = 0; i < 4; ++i)
-            if (!chunk_readable(p + i * 128, spare + i * 3)) {
-                if (!bad++) first_bad = page;
-                break;
+    static_assert(kPages%64==0);
+    for (unsigned word=0;word<kPages/64;++word) {
+        for (auto mask=unchecked(word);mask;mask&=mask-1) {
+            const auto page=word*64+std::countr_zero(mask);
+            const auto *p=page_at(page), *spare=p+512;
+            if (spare[15]==0xff) continue;
+            for (int i=0;i<4;++i) {
+                if (!chunk_readable(p+i*128,spare+i*3)) {
+                    if (!bad++) first_bad=page;
+                    break;
+                }
             }
+        }
     }
     if (bad) return std::to_string(bad) + " page(s) do not fit their error-check bytes (ECC), the first is page " + std::to_string(first_bad);
     const auto *data=page_at(0);
@@ -326,7 +332,7 @@ static std::string card_page_problem(auto &&page_at) {
 
 std::string card_problem(const std::uint8_t *data, std::size_t size) {
     if (size != kCardBytes) return "it has " + std::to_string(size) + " bytes, a card has " + std::to_string(kCardBytes);
-    return card_page_problem([&](std::size_t page) {return data+page*kPageBytes;});
+    return card_page_problem([&](std::size_t page) {return data+page*kPageBytes;},[](unsigned) {return UINT64_MAX;});
 }
 
 namespace {
@@ -639,6 +645,7 @@ void load_card() {
     std::vector<std::uint8_t> data;
     c.file = named;
     CardFile got = read_card_file(named, data, why);
+    bool damaged_mount=false;
     if (pc_default && got == CardFile::missing) {
         if (!os::path_without_links(target) || !no_card_history(target)) {
             std::fprintf(stderr, "[mc] default card is missing, but its path or neighboring card files need attention; no card is created: %s\n", named.c_str());
@@ -660,6 +667,7 @@ void load_card() {
             data.swap(restored);
             got = CardFile::good;
         } else if (got == CardFile::damaged && data.size() == kCardBytes) {
+            damaged_mount=true;
             const std::string aside = keep_damaged(named, why);
             if (!aside.empty())
                 std::fprintf(stderr, "[mc]          There is no good backup, so it is used as it is; a copy of it is kept as %s.\n", aside.c_str());
@@ -689,7 +697,7 @@ void load_card() {
         std::fprintf(stderr, "[mc] note: %s holds the card as it was when the program crashed on an earlier run; %s is the last card written normally.\n",
                      c.crash_file.c_str(), c.file.c_str());
     if (got != CardFile::good) data.assign(kCardBytes,0xff);
-    c.data=card::Image(std::move(data));
+    c.data=card::Image(std::move(data),!damaged_mount);
     c.present = true;
     std::fprintf(stderr, "[mc] card in slot 1: %s%s\n", c.file.c_str(), got == CardFile::good ? "" : " (new, unformatted)");
 }
@@ -760,6 +768,8 @@ void memory_card(std::size_t at, std::uint32_t out_size) {
                     std::copy_n(in.data()+3+first,size-first,next);
                 }
                 std::copy_n(in.data()+3,first,begin);
+                for (auto page=c.address/kPageBytes;page<=(c.address+size-1)/kPageBytes;++page)
+                    c.data.page_ecc_verified(page,false);
                 c.address+=size;
             }
         }
@@ -792,7 +802,11 @@ void memory_card(std::size_t at, std::uint32_t out_size) {
     case 0x82: {
         ++c.erases;
         const std::size_t block = c.address / (static_cast<std::size_t>(kPageBytes) * kBlockPages) * kPageBytes * kBlockPages;
-        if (block<kCardBytes) std::fill_n(c.data.edit_page(block/kPageBytes),card::Image::block_bytes,0xff);
+        if (block<kCardBytes) {
+            const auto first=block/kPageBytes;
+            std::fill_n(c.data.edit_page(first),card::Image::block_bytes,0xff);
+            for (unsigned i=0;i<kBlockPages;++i) c.data.page_ecc_verified(first+i,true);
+        }
         ++c.revision;
         c.dirty = true;
         c.quiet = 0;
@@ -886,7 +900,8 @@ bool replace_card_image(const std::string &path,const card::Image &image) {
 }
 
 bool write_card_file(Card &c,const card::Image &image,bool hurry) {
-    const std::string problem=card_page_problem([&](unsigned page) {return image.page(page);});
+    const std::string problem=card_page_problem([&](unsigned page) {return image.page(page);},
+        [&](unsigned word) {return image.unchecked_ecc(word);});
     static bool said = false;
     if (!problem.empty() && !said) std::fprintf(stderr, "[mc] warning: the card the game has now fails the check (%s); the card file is copied before it is replaced\n", problem.c_str());
     said = said || !problem.empty();
@@ -1191,7 +1206,7 @@ card::Status delete_card_entry(std::string_view path) {
 card::Status format_card(bool formatted) {
     std::lock_guard hold(g_card.lock);
     if (!g_card.present) return card::Status::absent;
-    g_card.data=card::Image(formatted ? formatted_pc_card() : std::vector<std::uint8_t>(kCardBytes,0xff));
+    g_card.data=card::Image(formatted ? formatted_pc_card() : std::vector<std::uint8_t>(kCardBytes,0xff),true);
     card_changed(card::Status::ok);
     return card::Status::ok;
 }

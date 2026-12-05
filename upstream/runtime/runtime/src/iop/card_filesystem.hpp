@@ -18,10 +18,18 @@ public:
     static constexpr unsigned page_bytes=528, page_count=0x4000, block_pages=16;
     static constexpr unsigned block_bytes=block_pages*page_bytes, block_count=page_count/block_pages;
     Image() = default;
-    explicit Image(std::vector<std::uint8_t> bytes);
+    explicit Image(std::vector<std::uint8_t> bytes,bool ecc_verified);
     bool mounted() const noexcept { return bool(original_); }
     const std::uint8_t *page(unsigned number) const noexcept;
     std::uint8_t *edit_page(unsigned number);
+
+    void page_ecc_verified(unsigned page,bool verified) noexcept {
+        auto &word=unchecked_ecc_[page/64];
+        const auto mask=std::uint64_t{1}<<(page%64);
+        if (verified) word&=~mask;
+        else word|=mask;
+    }
+    std::uint64_t unchecked_ecc(unsigned word) const noexcept { return unchecked_ecc_[word]; }
 
     // Coalesce untouched neighbors from the mounted image into one file write.
     bool visit_regions(auto &&visit) const {
@@ -41,6 +49,9 @@ private:
     using Block=std::array<std::uint8_t,block_bytes>;
     std::shared_ptr<const std::vector<std::uint8_t>> original_;
     std::vector<std::shared_ptr<Block>> blocks_;
+    // Pages with newly generated ECC, erased pages and verified mounted
+    // pages keep their proof until a raw write replaces their bytes.
+    std::array<std::uint64_t,page_count/64> unchecked_ecc_{};
 };
 
 enum class Status { ok, absent, unformatted, corrupt, missing, exists, denied, full, range };
