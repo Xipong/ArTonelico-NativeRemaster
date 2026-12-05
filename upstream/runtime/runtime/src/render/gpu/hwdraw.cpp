@@ -708,7 +708,7 @@ struct Gpu {
     At1VkDescriptorSetLayout field_read_layout{};
     At1VkPipelineLayout field_write_pl{};
     At1VkComputePipeline field_resolve{};
-    std::array<At1VkRenderPipeline,2> field_write{};
+    At1VkRenderPipeline field_write{};
     At1VkBuffer field_results{};
     At1VkDescriptorSet field_write_group{};
     std::unordered_map<std::uint64_t,At1VkRenderPipeline> pipelines;
@@ -876,7 +876,7 @@ void compile_raster_programs() {
         std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count());
 }
 
-enum class FieldPipeline { none, gather, commit_color, commit_depth };
+enum class FieldPipeline { none, gather, commit_depth };
 At1VkRenderPipeline build_pipeline(const Look &l, bool depth_only, bool alpha_only,
                                   PipelineUse use,
                                   FieldPipeline field = FieldPipeline::none,WorldPath path=WorldPath::none) {
@@ -968,20 +968,17 @@ At1VkRenderPipeline build_pipeline(const Look &l, bool depth_only, bool alpha_on
     d.fragment = &fs;
     if (field != FieldPipeline::none) {
         const bool gather=field==FieldPipeline::gather;
-        const bool color=field==FieldPipeline::commit_color;
-        const bool depth=field==FieldPipeline::commit_depth;
-        auto field_targets=std::array{ct,integer_depth};
-        field_targets[0].blend=nullptr;
-        field_targets[0].writeMask=color ? 7u : 0u;
-        field_targets[1].writeMask=depth ? At1VkColorWriteMask_Red : At1VkColorWriteMask_None;
-        fs.targets=field_targets.data();
-        fs.targetCount=gather ? 1 : 2;
-        fs.entryPoint=sv(gather ? "fs_field_capture" : color ? "fs_field_write_color" : "fs_field_write_depth");
+        auto target=gather ? ct : integer_depth;
+        target.blend=nullptr;
+        target.writeMask=gather ? At1VkColorWriteMask_None : At1VkColorWriteMask_Red;
+        fs.targets=&target;
+        fs.targetCount=1;
+        fs.entryPoint=sv(gather ? "fs_field_capture" : "fs_field_write_depth");
         fs.constantCount=0; fs.constants=nullptr;
         d.layout=gather ? g_gpu.field_pl : g_gpu.field_write_pl;
         d.vertex.entryPoint=sv(gather ? "vs_field" : "vs_field_write");
         if (!gather) { d.vertex.bufferCount=0; d.vertex.buffers=nullptr; }
-        ds.depthWriteEnabled=depth ? AT1_VK_TRUE : AT1_VK_FALSE;
+        ds.depthWriteEnabled=gather ? AT1_VK_FALSE : AT1_VK_TRUE;
         ds.depthCompare=At1VkCompareFunction_Always;
         d.depthStencil=gather ? nullptr : &ds;
         parameters={};parameters[15]=4;
@@ -1146,6 +1143,8 @@ At1VkDescriptorSetLayout make_layout(Context &c, std::initializer_list<At1VkDesc
 
 constexpr unsigned field_batch_max=16;
 constexpr std::uint64_t field_sample_bytes=32u<<20;
+// At most one result word per captured two-word sample in an admitted union.
+constexpr std::uint64_t field_result_bytes=field_sample_bytes/2;
 using FieldMetadata=std::array<std::uint32_t,8+8*field_batch_max>;
 // The surviving Screen field resolver reads immutable CPU metadata.
 NativeParameterArena<std::tuple_size_v<FieldMetadata>,At1VkBufferUsage_Storage> field_params;
@@ -1250,7 +1249,7 @@ bool prepare_field_resolve() {
     auto color=AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT, depth=AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
     color.binding=9; depth.binding=10;
     color.visibility=depth.visibility=At1VkShaderStage_Compute;
-    color.type=At1VkDescriptor_SampledImage;
+    color.type=At1VkDescriptor_StorageImage;
     depth.type=At1VkDescriptor_SampledImage;
     auto result=AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
     result.binding=11; result.visibility=At1VkShaderStage_Compute;
@@ -1272,15 +1271,13 @@ bool prepare_field_resolve() {
         g.field_resolve=at1VkDeviceCreateComputePipeline(c.device,&cp);
         at1VkPipelineLayoutRelease(compute);
     }
-    if (g.field_write_pl) {
-        g.field_write[0]=build_pipeline({},false,false,PipelineUse::Draw,FieldPipeline::commit_color);
-        g.field_write[1]=build_pipeline({},false,false,PipelineUse::Draw,FieldPipeline::commit_depth);
-    }
-    if (write && g.field_resolve && g.field_write[0] && g.field_write[1]) {
-        g.field_results=make_buffer(c,field_sample_bytes,At1VkBufferUsage_Storage);
+    if (g.field_write_pl)
+        g.field_write=build_pipeline({},false,false,PipelineUse::Draw,FieldPipeline::commit_depth);
+    if (write && g.field_resolve && g.field_write) {
+        g.field_results=make_buffer(c,field_result_bytes,At1VkBufferUsage_Storage);
         if (g.field_results) {
             auto e=AT1_VK_DESCRIPTOR_SET_ENTRY_INIT;
-            e.binding=11; e.buffer=g.field_results; e.size=field_sample_bytes;
+            e.binding=11; e.buffer=g.field_results; e.size=field_result_bytes;
             auto bg=AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;
             bg.layout=write; bg.entryCount=1; bg.entries=&e;
             g.field_write_group=memlog::new_group(c.device,&bg);
@@ -1290,7 +1287,7 @@ bool prepare_field_resolve() {
     if (g.field_write_group) return true;
     if (g.field_write_group) memlog::del_group(std::exchange(g.field_write_group,nullptr));
     if (g.field_results) memlog::del_buffer(std::exchange(g.field_results,nullptr));
-    for (auto &p:g.field_write) if (p) memlog::del_rpipe(std::exchange(p,nullptr));
+    if (g.field_write) memlog::del_rpipe(std::exchange(g.field_write,nullptr));
     if (g.field_write_pl) at1VkPipelineLayoutRelease(std::exchange(g.field_write_pl,nullptr));
     if (g.field_resolve) at1VkComputePipelineRelease(std::exchange(g.field_resolve,nullptr));
     if (g.field_read_layout) at1VkDescriptorSetLayoutRelease(std::exchange(g.field_read_layout,nullptr));
@@ -1301,7 +1298,7 @@ At1VkDescriptorSet create_field_inputs(At1VkTexture color,At1VkTexture depth) {
     At1VkDescriptorSetEntry e[]{AT1_VK_DESCRIPTOR_SET_ENTRY_INIT,AT1_VK_DESCRIPTOR_SET_ENTRY_INIT,AT1_VK_DESCRIPTOR_SET_ENTRY_INIT};
     e[0].binding=9;e[0].textureView=color;
     e[1].binding=10;e[1].textureView=depth;
-    e[2].binding=11;e[2].buffer=g_gpu.field_results;e[2].size=field_sample_bytes;
+    e[2].binding=11;e[2].buffer=g_gpu.field_results;e[2].size=field_result_bytes;
     auto desc=AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;
     desc.layout=g_gpu.field_read_layout;desc.entryCount=std::size(e);desc.entries=e;
     return memlog::new_group(g_gpu.ctx->device,&desc);
@@ -7335,20 +7332,20 @@ void record_field_resolve(At1VkEncoder enc,At1VkRenderPassDescriptor rd,At1VkDes
     dispatch.workgroups[1]=(box.h+7)/8;
     dispatch.workgroups[2]=1;
     const At1VkComputeUse uses[]{
-        {.buffer=params}, {.buffer=g_gpu.field_samples}, {.image=color}, {.image=depth},
+        {.buffer=params}, {.buffer=g_gpu.field_samples}, {.image=color,.writable=true}, {.image=depth},
         {.buffer=g_gpu.field_results,.writable=true}};
     at1VkEncoderDispatch(enc,&dispatch,1,uses,std::size(uses));
 
-    rd.label=sv("native ordered field resolve");
+    rd.label=sv("native ordered field depth");
+    rd.colorAttachments+=1;
+    rd.colorAttachmentCount=1;
     const auto pass=memlog::begin_render(enc,&rd);
     NativePassCommands commands(pass);
     commands.binding(0,g_gpu.field_write_group);
     commands.binding(1,metadata,offset);
     commands.scissor(box.x,box.y,box.w,box.h);
-    for (const auto pipeline:g_gpu.field_write) {
-        commands.pipeline(pipeline);
-        commands.draw(3,0);
-    }
+    commands.pipeline(g_gpu.field_write);
+    commands.draw(3,0);
     at1VkRenderPassEnd(pass);
 }
 
@@ -10256,7 +10253,10 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         if (look.zwrite || look.two_pass)
             replay_depth.native_write(look.sloped_depth,screen_depth_upper_bound(setup));
     };
-    std::size_t n=first, copied_until=first, wave_index=use_prefix ? geometry->prefix_waves : 0, batch_index=0;
+    const bool field_storage=waves.empty() || (at1VkTextureGetUsage(actual.color)&At1VkTextureUsage_StorageBinding);
+    std::size_t n=first, copied_until=first, batch_index=0;
+    std::size_t wave_index=use_prefix ? geometry->prefix_waves : 0;
+    if(!field_storage) wave_index=waves.size();
     const auto field_batch=[&](std::size_t w,std::size_t b,std::size_t i) -> const HeldFieldWave::Batch* {
         if (w==waves.size()) return nullptr;
         const auto &batch=waves[w].batches[b];
@@ -11726,7 +11726,7 @@ void scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                 record_field_resolve(enc,rd,field.metadata.group,field.metadata.offset,field.metadata.params,
                                      field.live_inputs,field.input_color,field.input_depth,field.bounds);
                 field.reset();
-                if (trace_copies) { render_passes+=2; batched_ops+=op_count; draw_calls+=run_count+2; }
+                if (trace_copies) { render_passes+=2; batched_ops+=op_count; draw_calls+=run_count+1; }
             } else {
             const SceneEncodeTime::Scope timed(scene_time,SceneEncodeTime::raster);
             At1VkRenderPass rp = memlog::begin_render(enc, &rd);
@@ -12102,7 +12102,7 @@ void scene_shutdown(bool descriptor_caches_alive) noexcept {
     raster_programs.clear();
     for (auto &cache:g_gpu.world_pipelines) pipelines(cache);
     release(g_gpu.field_gather,memlog::del_rpipe);
-    for (auto &pipeline:g_gpu.field_write) release(pipeline,memlog::del_rpipe);
+    release(g_gpu.field_write,memlog::del_rpipe);
     release(g_gpu.map_ordered_pipeline,memlog::del_rpipe);
     for (auto *pipeline:{&g_gpu.world_indirect_compute,&g_gpu.world_uv_pipeline,
                         &g_gpu.scene_canvas,&g_gpu.canvas_capture,&g_gpu.canvas_replay,&g_gpu.field_resolve})
