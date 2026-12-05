@@ -2025,8 +2025,10 @@ fn vs_ct24_sprite(v: VIn) -> Ct24Sprite {
     return Ct24Sprite(vec4f(p.x*2.0-1.0,1.0-p.y*2.0,v.z,1.0),v.col,v.st.xy,setup_base(v.si));
 }
 
-fn ct24_texel(in: Ct24Sprite) -> vec4i {
+fn ct24_sprite_rgba(in: Ct24Sprite) -> vec4i {
     let b=in.setup;
+    let tint=vec4i(in.color+0.001);
+    if ((setups[b]&F_TME)==0u) { return tint; }
     let source=setups[b+41u];
     let descriptor=setups[b+15u];
     let size=vec2i(vec2u(1u)<<vec2u(descriptor&255u,descriptor>>8u));
@@ -2046,7 +2048,7 @@ fn ct24_texel(in: Ct24Sprite) -> vec4i {
     } else {
         texel=decoded_point(b,source,in.pos.xy,uv,size,modes,lo,hi,vec4f(0.0));
     }
-    return clamp((vec4i(texel)*vec4i(in.color+0.001))>>vec4u(7u),vec4i(0),vec4i(255));
+    return clamp((vec4i(texel)*tint)>>vec4u(7u),vec4i(0),vec4i(255));
 }
 fn ct24_over(rgba: vec4i, destination: vec3f) -> vec4f {
     let previous=vec3i(round(destination*255.0));
@@ -2063,7 +2065,7 @@ fn ct24_source(rgba: vec4i, mode: u32) -> vec4f {
 }
 @fragment
 fn fs_ct24_sprite(in: Ct24Sprite) -> @location(0) vec4f {
-    let rgba=ct24_texel(in);
+    let rgba=ct24_sprite_rgba(in);
     let mode=setups[in.setup+51u];
     if (mode!=0u) { return ct24_source(rgba,mode); }
     return ct24_over(rgba,textureLoad(dst_tex,vec2i(in.pos.xy),0).rgb);
@@ -2071,14 +2073,14 @@ fn fs_ct24_sprite(in: Ct24Sprite) -> @location(0) vec4f {
 // The fixed-function rasterizer writes the same flat D32 carried by position.
 @fragment
 fn fs_opaque_depth_sprite(in: Ct24Sprite) -> NativeOut {
-    let rgb=ct24_texel(in);
+    let rgb=ct24_sprite_rgba(in);
     let raw_z=min(setups[in.setup+48u],setups[in.setup+23u]);
     return NativeOut(vec4f(rgb)/255.0,raw_z);
 }
 
 @fragment
 fn fs_ct24_local(in: Ct24Sprite) -> NativeOut {
-    let rgba=ct24_texel(in);
+    let rgba=ct24_sprite_rgba(in);
     let mode=setups[in.setup+51u];
     let raw_z=min(setups[in.setup+48u],setups[in.setup+23u]);
     if (mode!=0u) { return NativeOut(ct24_source(rgba,mode),raw_z); }

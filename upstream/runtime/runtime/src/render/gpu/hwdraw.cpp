@@ -6583,17 +6583,21 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
             !l.zwrite && !l.ztest && !l.native_compose && !l.blend && l.mask==7u &&
             !((modes>>20)&3u) && (modes>>28)<2 && (r[13]&0xffffffu)==0x808080u &&
             !w[52] && (physical_bank_copy || ((s[0]&16384u) && (w[41]&kSurfaceOnlySource)));
-        // CT24 HUD and title sprites use decoded level zero and fixed UV.
-        // Retain the ordered destination snapshot for source-over and the
-        // attachment's unit-add blend for premultiplied source contribution.
-        constexpr unsigned sprite_flags=2u|8u|16u|512u|2048u|8192u;
+        // CT24 fades and decoded HUD sprites share the same exact color
+        // equation and flat Z. Only a textured sprite needs fixed UVs.
+        constexpr unsigned blend_flags=8u|512u|2048u|8192u;
+        const unsigned texture_flags=(s[0]&2u) ? (2u|16u) : 0u;
         constexpr unsigned sprite_charts=4u|32u|64u|1024u|8192u|16384u;
         const auto sprite_modes=modes&0xf0ffffffu; // wrap modes stay material inputs
-        l.ct24_sprite=g_native_color_state && ordinary && primitive_kind==1 && plain_material &&
-            l.native_compose && !l.zwrite && !l.sloped_depth && !l.ztest && l.mask==7 &&
+        const bool ct24_over_sprite=g_native_color_state && ordinary && primitive_kind==1 && plain_material &&
+            l.native_compose && !l.sloped_depth && !l.ztest && l.mask==7 &&
             s[3]==PSMCT24 && !s[4] && !w[40] && !(w[41]&~sprite_charts) && !w[52] &&
-            (s[0]&~(32u|16384u|32768u))==sprite_flags &&
+            (s[0]&~(32u|16384u|32768u))==(blend_flags|texture_flags) &&
             ((sprite_modes==0x44100u && !w[51]) || (sprite_modes==0x48100u && w[51]==3u));
+        l.ct24_sprite=ct24_over_sprite && !l.zwrite;
+        // A flat untextured fade still writes Z at zero opacity. Keep its
+        // ordered destination read and export both depth representations.
+        l.ct24_depth_sprite=ct24_over_sprite && l.zwrite && !texture_flags && !w[51];
         if (!pipelines_ok(l)) return fail("pipeline unavailable");
         if (LV.runs.size() == pending || !(LV.runs.back().look == l) ||
             (LV.vertices[LV.runs.back().first_vertex].si&0x3fffffffu)!=si ||
