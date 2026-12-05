@@ -176,6 +176,46 @@ static void retained_sprite_damage_pixels() {
         at1VkBufferRelease(buffer);
         return pixels;
     };
+    {
+        OwnedScene screen;
+        screen.device=g_device;screen.continuity=1;screen.projection=1;
+        screen.width=screen.logical_w=width;screen.height=screen.logical_h=height;
+        screen.clear={83,75,49,167};
+        const auto layer=[&](std::array<unsigned,4> texels,unsigned alpha) {
+            auto texture=make_sampled_texture(g_device,At1VkTextureFormat_RGBA8Unorm,4,1,1);
+            const At1VkRgba8MipData mip{texels.data(),texels.size()};
+            need(at1VkUploadRgba8MipChain(g_device,texture->texture,1,&mip),"upload independent strip image");
+            texture->alpha=pc_material::AlphaRange::constant(128);
+            OwnedScene::Draw draw{};
+            draw.texture=texture;draw.destination=true;
+            auto &run=draw.run;run.look.native_compose=run.look.ct24_sprite=run.look.blend=true;
+            run.look.mask=7;run.shapes=1;run.vertices=6;
+            run.scissor[2]=width;run.scissor[3]=height;
+            OwnedScene::RasterSetup setup{};
+            setup[0]=2u|8u|16u|32u|512u|2048u|8192u;setup[3]=PSMCT24;setup[7]=0x44100;
+            setup[15]=2;setup[41]=4;setup[42]=3u<<16;
+            const auto vertex=[&](float x,float y) {
+                return Vtx{x,y,0,71,249,128,float(alpha),64.f-64.f*x/width,8,1,0,0};
+            };
+            const std::array v{vertex(2,3),vertex(width-2,3),vertex(2,height-3),
+                vertex(width-2,3),vertex(width-2,height-3),vertex(2,height-3)};
+            screen.hold_draw(draw,setup.data(),v);
+        };
+        layer({0x80ccff10,0x801b080a,0x802ab83d,0x80ffd300},128);
+        layer({0x800c2bf7,0x80f04070,0x800707f8,0x805cb324},171);
+        auto &front=std::get<OwnedScene::Draw>(screen.actions.at(1));
+        need(front.blends_previous_sprite,"same-chart fractional strip has an opaque predecessor");
+        measure_world=true;
+        const auto start=world_raster_draws;
+        const auto fused=paint(screen,nullptr,false);
+        need(world_raster_draws==start+1,"two source images require one raster draw");
+        front.blends_previous_sprite=false;
+        const auto separate=paint(screen,nullptr,false);
+        need(world_raster_draws==start+3 && separate==fused &&
+            (fused[width*4+8]>>24)==167 && fused[width*4+8]!=fused[0],
+            "paired strips preserve all RGB, alpha and depth samples across the viewport");
+        measure_world=false;
+    }
     for (bool direct:{false,true}) {
         OwnedScene scene;
         scene.device=g_device;scene.continuity=1;scene.projection=1.f;
