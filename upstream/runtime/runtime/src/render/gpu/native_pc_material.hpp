@@ -244,6 +244,7 @@ struct Proof {
     bool bounded_source_weight{},dual_source{};
     RgbRange source_rgb{};
     int atlas_coverage{-1};
+    bool zero_source_weight{};
     constexpr bool operator==(const Proof &) const = default;
 };
 
@@ -259,7 +260,8 @@ constexpr Proof prove(const AuthoredRaster &raster,Inputs inputs={}) {
          ((alpha==AlphaCompare::less_equal || alpha==AlphaCompare::equal) && reference<=128));
     return {coverage(alpha,reference,inputs.source_alpha),
             bounded_on_pass || (inputs.source_alpha.known && inputs.source_alpha.maximum<=128),
-            inputs.dual_source,inputs.source_rgb};
+            inputs.dual_source,inputs.source_rgb,-1,
+            raster.blends_rgb() && !raster.blend_c && inputs.source_alpha.known && !inputs.source_alpha.maximum};
 }
 
 constexpr Material compile_proven(const AuthoredRaster &raster,Proof proof) {
@@ -352,6 +354,18 @@ constexpr Material compile_proven(const AuthoredRaster &raster,Proof proof) {
                 return effect(Effect::unbounded_color);
         }
     }
+    // A zero source weight contributes no RGB to these equations. If only
+    // zero can fail, FB_ONLY/RGB_ONLY has no attachment effect on failure:
+    // keep the accepted color/Z draw and its original filtered alpha test.
+    const bool fails_only_zero=
+        (raster.alpha==AlphaCompare::greater_equal && raster.reference==1) ||
+        ((raster.alpha==AlphaCompare::greater || raster.alpha==AlphaCompare::not_equal) && !raster.reference);
+    const bool zero_keeps_rgb=result.source_weight && (result.intent==Intent::source_over ||
+        result.intent==Intent::additive || result.intent==Intent::subtractive);
+    if (fails_only_zero && zero_keeps_rgb && (fail==3 || (fail==1 && !(color_mask&8u)))) {
+        if (outcome==0 || (fail==1 && proof.atlas_coverage==0)) return result;
+        if (count==2) count=1;
+    }
     // FB_ONLY has the same RGB operation on both outcomes but writes
     // depth only on acceptance. An authored atlas chart can establish one
     // outcome with the original sampling and color arithmetic.
@@ -361,6 +375,11 @@ constexpr Material compile_proven(const AuthoredRaster &raster,Proof proof) {
         result.exact_texel_filter=true;
         count=1;
     }
+    // Fully faded models and particles can remain in the scene while their
+    // author continues animating them. A color-only RGB pass with zero
+    // contribution leaves both the framebuffer and the depth buffer intact.
+    if (proof.zero_source_weight && zero_keeps_rgb && count==1 &&
+        !coverage_passes[0].depth_write && !(coverage_passes[0].color_mask&8u)) return result;
     if (result.intent==Intent::opaque && count==1 && coverage_passes[0].gate==Gate::passed)
         result.intent=Intent::cutout;
     // A rejected ZB_ONLY fragment still writes depth. Zero shader color

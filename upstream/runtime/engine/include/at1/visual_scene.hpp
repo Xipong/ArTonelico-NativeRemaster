@@ -57,6 +57,9 @@ class VisualScene {
 public:
     using Lease = std::shared_ptr<const VisualScene>;
     virtual bool record_at(std::int64_t game_time_ns, At1VkEncoder, const VisualTarget &) const = 0;
+    // Half-open raster rectangle (x, y, width, height). RGB outside it is
+    // exactly zero for this recording. An empty rectangle certifies all black.
+    virtual std::optional<std::array<std::uint32_t,4>> black_content_bounds(const VisualTarget &) const noexcept { return {}; }
     virtual std::optional<VisualCamera> camera_at(std::int64_t) const noexcept { return {}; }
     // Zero means that a producer has not certified its content. A nonzero
     // key changes with evaluated values/resources, never just output time.
@@ -64,6 +67,9 @@ public:
     // A render owner may certify that this sample produces exactly the
     // previously recorded scene image. An equal time/key alone proves nothing:
     // coefficients may change at the same timestamp.
+    // GPU-produced scene inputs become readable only after their creating
+    // command buffer enters the queue. Dropping a recording publishes nothing.
+    virtual void recording_submitted(const VisualTarget &) const {}
     virtual bool reusable_recording(const VisualTarget &) const noexcept { return false; }
     virtual std::optional<VisualReuse> reuse_recording(const VisualScene &, const VisualTarget &, std::int64_t) const { return {}; }
     virtual ~VisualScene() = default;

@@ -294,6 +294,7 @@ void exercise_typed_material(At1VkDevice device,At1VkDevice queue) {
         assert(work);
         const auto retained=renderer.prepare(source,target,{0,255,255});
         assert(retained);
+        assert(!work->scene_local_at(0));
         const auto encoder=at1VkBeginEncoding(device); assert(encoder);
         assert(clear.encode(encoder,{color.view,depth.view,At1VkLoadOp_Clear,{0,0,32/255.,1}},nullptr,0,{}));
         assert(renderer.record(encoder,*work));
@@ -338,6 +339,10 @@ void exercise_typed_material(At1VkDevice device,At1VkDevice queue) {
     std::get<author::HseDraw>(resident.passes.front()).transform.origin.x16=64;
     resident.time_ns=tick_ns;
     const auto right=renderer.prepare(resident,target,{0,255,255});assert(right);
+    assert(right->scene_local_at(tick_ns));
+    assert(right->same_scene_sample(tick_ns+1,*right,tick_ns));
+    assert(!right->same_scene_sample(tick_ns/2,*right,tick_ns/4));
+    assert(!right->same_scene_sample(tick_ns,*left,0));
     const Texture sampled_color(device,gpu::Painter::color_format,At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_CopySrc);
     const Texture sampled_depth(device,gpu::Painter::depth_format,At1VkTextureUsage_DepthStencilAttachment);
     const gpu::EffectTarget sampled{sampled_color.view,sampled_depth.view,nullptr,side,side,255};
@@ -1147,7 +1152,48 @@ void exercise_vertex_stream(At1VkDevice device,At1VkDevice queue) {
 }
 } // namespace
 
-int main() {
+#ifdef CLOCK_THREAD_CPUTIME_ID
+void benchmark_effect_publication(At1VkDevice device,unsigned groups,unsigned parts,unsigned warmup,unsigned samples) {
+    assert(groups && groups<=256 && parts && parts<=32 && warmup>=3 && samples && samples<=1000);
+    gpu::EffectRenderer renderer;
+    assert(renderer.init(device,gpu::NearDepth::large));
+    const Texture color(device,gpu::Painter::color_format,At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_CopySrc);
+    const Texture depth(device,gpu::Painter::depth_format,At1VkTextureUsage_DepthStencilAttachment);
+    const gpu::EffectTarget target{color.view,depth.view,nullptr,side,side,255};
+    auto atlas=std::make_shared<at1::hse_source::IndexedImage>();
+    atlas->indices.resize(atlas->width*atlas->height,1);
+    atlas->palette[1]=0x001f;
+    auto pose=std::make_shared<at1::hse_source::Pose>();
+    for(unsigned i=0;i<parts;++i)
+        pose->parts.push_back({.offset=28+unsigned(i*8),.image=8,.width=2,.height=side,
+            .x=128,.y=128,.x_scale=4096,.y_scale=4096});
+    author::Group source;
+    source.lifetime=source.generation=source.visual_epoch=1;
+    source.surfaces.push_back({{0,0,side,side}});
+    source.images.push_back({8,author::Image::Indexed{atlas},1});
+    source.passes.emplace_back(author::HseDraw{0,pose,{{0,-8}},100,{},0,{}});
+    const auto cpu=[] {
+        timespec t{};assert(clock_gettime(CLOCK_THREAD_CPUTIME_ID,&t)==0);
+        return std::int64_t(t.tv_sec)*1'000'000'000+t.tv_nsec;
+    };
+    for(unsigned tick=0;tick<warmup+samples;++tick) {
+        const auto begin_cpu=cpu();
+        const auto begin=std::chrono::steady_clock::now();
+        for(unsigned i=0;i<groups;++i) {
+            source.owner=i+1;
+            source.time_ns=tick*tick_ns+i*100;
+            std::get<author::HseDraw>(source.passes.front()).transform.origin.x16=(tick%3)*8;
+            const auto held=renderer.prepare(source,target,{0,255,255});
+            assert(held);
+        }
+        const auto wall=std::chrono::duration<double,std::micro>(std::chrono::steady_clock::now()-begin).count();
+        const auto used=double(cpu()-begin_cpu)/1000.;
+        if(tick>=warmup)std::printf("EFFECT_PUBLISH groups=%u parts=%u wall_us=%.3f cpu_us=%.3f\n",groups,parts,wall,used);
+    }
+}
+#endif
+
+int main([[maybe_unused]] int argc,[[maybe_unused]] char **argv) {
     const auto instance=at1VkCreateInstance(nullptr); assert(instance);
 
     At1VkDevice device{};
@@ -1164,6 +1210,15 @@ int main() {
     assert(at1VkDeviceGetInfo(device,&info)==At1VkStatus_Success);
     std::cout<<"Vulkan adapter: "<<std::string_view(info.description.data,info.description.length)<<'\n';
     const auto queue=device; assert(queue);
+#ifdef CLOCK_THREAD_CPUTIME_ID
+    if(argc==6 && std::string_view(argv[1])=="owner-bench") {
+        benchmark_effect_publication(device,std::stoul(argv[2]),std::stoul(argv[3]),
+            std::stoul(argv[4]),std::stoul(argv[5]));
+        at1VkDevicePoll(device,true,nullptr);assert(!errors.load());
+        at1VkDeviceRelease(device);at1VkInstanceRelease(instance);
+        return 0;
+    }
+#endif
     exercise(device,queue);
     exercise_typed_material(device,queue);
     exercise_sprite_publication(device,queue);

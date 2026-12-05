@@ -1,0 +1,237 @@
+#!/usr/bin/env python3
+"""Compare Field + moving World through optional final composition, using identical inputs and byte-exact output checks."""
+import argparse
+import hashlib
+import json
+import math
+import os
+import re
+import statistics
+import subprocess
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+HARNESS = HERE / "visual_block_bench.cpp"
+sys.path.insert(0, str(HERE.parents[2] / "tools"))
+from build_vulkan import fixture_library_digest
+
+
+def build(root, sdk, work, cxx):
+    # Each build imports and compiles the selected revision's shader embedder.
+    # Keep its module state local to this process.
+    sys.path.insert(0, str(root / "tests"))
+    from vulkan_test_support import G, R, painter_sources
+
+    engine = R.parent / "engine"
+    sources = [HARNESS, G / "authored_painter.cpp"]
+    sources.extend(p for p in painter_sources(work) if p.name != "hwdraw.cpp")
+    sources.extend(engine / (n + ".cpp") for n in (
+        "vulkan_scene", "material_pipeline", "texture_resource_manager", "vulkan_effect",
+        "scene_renderer", "hse_geometry"))
+    flags = ["-std=c++20", "-O1", "-g0", "-ffp-contract=off", "-ffunction-sections",
+             "-fdata-sections", "-pthread", "-UNDEBUG"]
+    if "g++" in Path(cxx).name:
+        flags.extend(["--param=ggc-min-expand=10", "--param=ggc-min-heapsize=32768"])
+    includes = [work, G, R / "src", R / "include", root / "native", root / "tests",
+                engine / "include", sdk / "include"]
+    flags.extend("-I" + str(path) for path in includes)
+    objects = []
+    for source in sources:
+        obj = work / (source.stem + ".o")
+        subprocess.run([cxx, *flags, "-c", source, "-o", obj], check=True)
+        objects.append(obj)
+    observers = re.findall(r"\b__real_(at1Vk\w+)", subprocess.check_output(
+        ["nm", "-u", objects[0]], text=True))
+    subprocess.run([cxx, *objects, "-Wl,--gc-sections",
+                    *["-Wl,--wrap=" + name for name in sorted(set(observers))],
+                    "-pthread", sdk / "lib/libat1_vulkan.so", "-Wl,-rpath," + str(sdk / "lib"),
+                    "-o", work / "visual-block"], check=True)
+
+
+def check_sdk(root, sdk):
+    relative = Path("upstream/runtime/engine/vulkan")
+    receipt = json.loads((sdk / "build-receipt.json").read_text())
+    files = {p.relative_to(root).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
+             for p in (root / relative).rglob("*") if p.is_file() and "target" not in p.relative_to(root).parts}
+    if receipt["sources"] != files:
+        raise ValueError(f"Vulkan SDK does not match {root}")
+    return fixture_library_digest(sdk, "libat1_vulkan.so", receipt)
+
+
+def plane_hashes(file, args, first_frame):
+    planes = []
+    sizes = [args.width * args.height * 4] * 3
+    if args.drawable:
+        sizes.append(args.drawable[0] * args.drawable[1] * 4)
+    count = 8 if args.alternate_backdrop or args.moving_field else 4
+    with file.open("rb") as stream:
+        for frame in range(first_frame, first_frame + count):
+            phase = []
+            for channel, size in enumerate(sizes):
+                data = stream.read(size)
+                if len(data) != size:
+                    raise ValueError("incomplete color/depth readback")
+                if channel == 3 and data[3::4].count(255) != size // 4:
+                    raise ValueError(f"incorrect drawable alpha on capture frame {frame}")
+                if args.alternate_backdrop and channel == 0:
+                    expected_corner = (83, 39, 121, 128) if (frame // 4) % 2 else (0, 0, 0, 128)
+                    if tuple(data[:4]) != expected_corner:
+                        raise ValueError(f"incorrect backdrop on capture frame {frame}")
+                phase.append(hashlib.sha256(data).hexdigest())
+            planes.append(phase)
+        if stream.read(1):
+            raise ValueError("extra data after last phase")
+    for start in range(0, len(planes), 4):
+        if any(len(set(channel)) != 4 for channel in zip(*planes[start:start + 4])):
+            raise ValueError("four moving phases must produce distinct color, raw Z and float Z")
+    if args.moving_field and any(planes[i][0] == planes[i + 4][0] for i in range(4)):
+        raise ValueError("field motion must change visible terrain at the same World pose")
+    return planes
+
+
+def measure(args, order):
+    rows = {name: [] for name in order}
+    publication_frames = {name: [] for name in order}
+    options = []
+    if args.moving_field:
+        options.append("--moving-field")
+    if args.alternate_backdrop:
+        options.append("--alternate-backdrop")
+    if args.drawable:
+        options.extend(["--drawable", *map(str, args.drawable)])
+    expected = None
+    adapters = set()
+    for pair in range(args.pairs):
+        for name in (order if pair % 2 == 0 else order[::-1]):
+            work = args.work / name
+            planes = work / "capture.bin"
+            env = os.environ | {"LP_NUM_THREADS": str(args.threads), "PS2_TILE_THREAD": "0",
+                                "XDG_RUNTIME_DIR": str(work), "XDG_CACHE_HOME": str(work / "cache")}
+            sdk = getattr(args, name + "_sdk", None)
+            if sdk:
+                lib = str(sdk / "lib")
+                env["LD_LIBRARY_PATH"] = os.pathsep.join(filter(None, (lib, env.get("LD_LIBRARY_PATH"))))
+            if not args.hardware:
+                env["AT1_TEST_SOFTWARE_ADAPTER"] = "1"
+            else:
+                env.pop("AT1_TEST_SOFTWARE_ADAPTER", None)
+            result = subprocess.run([work / "visual-block", str(args.width), str(args.height),
+                                     str(args.warmup), str(args.samples), planes, *options],
+                                    env=env, text=True, capture_output=True)
+            log = result.stdout + result.stderr
+            (work / f"pair-{pair + 1}.log").write_text(log)
+            if result.returncode or "Validation Error" in log or "[at1-vulkan-validation] ERROR:" in log:
+                raise RuntimeError(f"benchmark exit {result.returncode}\n{log[-4000:]}")
+            adapter = re.search(r"^\[gpu\] Vulkan: (.+)$", log, re.M)
+            if not adapter:
+                raise ValueError("missing Vulkan adapter identity")
+            if args.hardware and "(software device)" in adapter[1]:
+                raise ValueError(f"hardware comparison selected a software device: {adapter[1]}")
+            adapters.add(adapter[1])
+            if len(adapters) != 1:
+                raise ValueError("all runs must use the same Vulkan adapter")
+            measured = re.findall(r"^SAMPLE (\d+) ([\d.]+) exports=(\d+) folds=(\d+) color_copies=(\d+)$",
+                                  result.stdout, re.M)
+            if len(measured) != args.samples or [int(r[0]) for r in measured] != [
+                    (i + args.warmup) % 4 for i in range(args.samples)]:
+                raise ValueError("missing samples or incorrect time sequence")
+            if name == "baseline" and not args.drawable and any(min(map(int, r[2:])) == 0 for r in measured):
+                raise ValueError("baseline must execute depth export, Field resolve and framebuffer copies")
+            hashes = plane_hashes(planes, args, args.warmup + args.samples)
+            if expected is None:
+                expected = hashes
+            if hashes != expected:
+                raise ValueError(f"{name} pair {pair + 1}: output differs from baseline")
+            planes.unlink()
+            if args.moving_field:
+                # FULL includes rebuilding the displaced terrain on each publication.
+                full = re.findall(r"^FULL (\d+) ([\d.]+)$", result.stdout, re.M)
+                if [phase for phase, _ in full] != [row[0] for row in measured]:
+                    raise ValueError("missing publication-to-completion measurements")
+                publication_frames[name].extend(float(ms) for phase, ms in full if phase == "0")
+                rows[name].extend(float(ms) for _, ms in full)
+            else:
+                rows[name].extend(float(row[1]) for row in measured)
+    def stats(times):
+        quantiles = statistics.quantiles(times, n=100, method="inclusive") if len(times) > 1 else times * 99
+        return {"samples": len(times), "total_ms": sum(times), "p50_ms": statistics.median(times),
+                "p95_ms": quantiles[94], "p99_ms": quantiles[98]}
+    summary = {name: stats(times) for name, times in rows.items()}
+    summary["speedup"] = sum(rows["baseline"]) / sum(rows["candidate"])
+    if args.moving_field:
+        summary["publication_frames"] = {side: stats(times) for side, times in publication_frames.items()}
+    summary["drawable"] = args.drawable
+    summary["moving_field"] = args.moving_field
+    summary["minimum_speedup"] = args.min_speedup
+    summary["adapter"] = next(iter(adapters))
+    summary["alternate_backdrop"] = args.alternate_backdrop
+    summary["extent"] = [args.width, args.height]
+    summary["pairs"] = args.pairs
+    summary["warmup_per_run"] = args.warmup
+    summary["phase_plane_sha256"] = expected
+    summary["samples_per_revision"] = len(rows["baseline"])
+    if hasattr(args, "sdk_hashes"):
+        summary["vulkan_library_sha256"] = args.sdk_hashes
+    (args.work / "result.json").write_text(json.dumps(summary, indent=2) + "\n")
+    print(json.dumps(summary, indent=2))
+    if summary["speedup"] < args.min_speedup:
+        raise SystemExit(f"Measured {summary['speedup']:.2f}x; required {args.min_speedup:g}x")
+
+
+def main():
+    if len(sys.argv) == 6 and sys.argv[1] == "--build":
+        root, sdk, work = map(Path, sys.argv[2:5])
+        build(root, sdk, work, sys.argv[5])
+        return
+    parser = argparse.ArgumentParser(description=__doc__)
+    for side in ("baseline", "candidate"):
+        parser.add_argument("--" + side, type=Path, required=True)
+        parser.add_argument(f"--{side}-sdk", type=Path, help=f"SDK built from the {side} revision")
+    parser.add_argument("--sdk", type=Path, help="shared SDK if Vulkan sources match on both revisions")
+    parser.add_argument("--work", type=Path, required=True)
+    parser.add_argument("--compiler", default=os.environ.get("CXX", "g++"))
+    parser.add_argument("--pairs", type=int, default=2)
+    parser.add_argument("--samples", type=int, default=16)
+    parser.add_argument("--warmup", type=int, default=8)
+    parser.add_argument("--width", type=int, default=2560)
+    parser.add_argument("--height", type=int, default=1440)
+    parser.add_argument("--threads", type=int, default=4)
+    parser.add_argument("--drawable", type=int, nargs=2, metavar=("WIDTH", "HEIGHT"),
+                        help="include the production display pass to a BGRA drawable on the same GPU submission; "
+                             "e.g. --width 3200 --height 1800 --drawable 2560 1440 for 125%% QHD")
+    parser.add_argument("--min-speedup", type=float,
+                        help="required ratio of total baseline to candidate time; defaults to 10 for a drawable, 6 for scene only")
+    terrain = parser.add_mutually_exclusive_group()
+    terrain.add_argument("--moving-field", action="store_true",
+                         help="rebuild the displaced indexed terrain on every fourth sample and include its source work")
+    terrain.add_argument("--alternate-backdrop", action="store_true",
+                        help="change the authored clear at every fourth visual sample and check both backdrops")
+    parser.add_argument("--hardware", action="store_true")
+    args = parser.parse_args()
+    if min(args.pairs, args.threads, args.width, args.height) < 1 or args.samples < 4 or args.warmup < 0:
+        parser.error("use positive dimensions, threads and pairs, at least four samples and nonnegative warmup")
+    if args.drawable and min(args.drawable) < 1:
+        parser.error("drawable dimensions must be positive")
+    if args.min_speedup is None:
+        args.min_speedup = 10 if args.drawable else 6
+    if not math.isfinite(args.min_speedup) or args.min_speedup <= 0:
+        parser.error("minimum speedup must be positive and finite")
+    args.work = args.work.resolve()
+    args.sdk_hashes = {}
+    for name in ("baseline", "candidate"):
+        root = getattr(args, name).resolve()
+        sdk = getattr(args, name + "_sdk") or args.sdk
+        if not sdk:
+            parser.error(f"supply --{name}-sdk or --sdk")
+        sdk = sdk.resolve()
+        work = args.work / name
+        work.mkdir(parents=True, exist_ok=True)
+        setattr(args, name + "_sdk", sdk)
+        args.sdk_hashes[name] = check_sdk(root, sdk)
+        subprocess.run([sys.executable, __file__, "--build", root, sdk, work, args.compiler], check=True)
+    measure(args, ("baseline", "candidate"))
+
+
+if __name__ == "__main__":
+    main()

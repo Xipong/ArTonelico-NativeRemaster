@@ -6,9 +6,15 @@
 #include <charconv>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <stdexcept>
 #include <string_view>
 #include <vector>
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <time.h>
+#endif
 
 namespace ps2::renderer {
 std::uint32_t g_setup_generation{};
@@ -27,6 +33,19 @@ constexpr U background = 0xff182c41, check_a = 0xff9b6b33, check_b = 0xff26bd6d;
 constexpr U batch_size = 8;
 
 void need(bool ok, const char *message) { if (!ok) throw std::runtime_error(message); }
+
+double thread_cpu_ms() {
+#ifdef _WIN32
+    FILETIME created,exited,kernel,user;
+    need(GetThreadTimes(GetCurrentThread(),&created,&exited,&kernel,&user),"thread CPU clock");
+    const auto ticks=[](FILETIME t){return (std::uint64_t(t.dwHighDateTime)<<32)|t.dwLowDateTime;};
+    return double(ticks(kernel)+ticks(user))*0.0001;
+#else
+    timespec t{};
+    need(clock_gettime(CLOCK_THREAD_CPUTIME_ID,&t)==0,"thread CPU clock");
+    return t.tv_sec*1000.+t.tv_nsec*0.000001;
+#endif
+}
 
 template <std::size_t N>
 void primitive(U kind, const std::array<std::array<int, 2>, N> &positions, U color,
@@ -186,10 +205,13 @@ void prove_adapter() {
                 info.vendorID, info.deviceID, info.deviceType, info.apiVersion,
                 int(sv(info.device).size()), sv(info.device).data(), int(sv(info.description).size()), sv(info.description).data());
     std::fflush(stdout);
-#ifdef _WIN32
-    need(info.vendorID == 0x1002 && info.deviceID == 0x73bf && info.deviceType == At1VkDeviceType_DiscreteGPU &&
-         sv(info.device).find("RX 6800 XT") != std::string_view::npos, "expected physical RX 6800 XT");
-#endif
+    const auto *requested = std::getenv("AT1_TEST_SOFTWARE_ADAPTER");
+    if (requested && std::string_view(requested) == "1") {
+        need(info.deviceType == At1VkDeviceType_CPU, "software benchmark requires a CPU Vulkan device");
+    } else {
+        need(info.deviceType == At1VkDeviceType_DiscreteGPU || info.deviceType == At1VkDeviceType_IntegratedGPU,
+             "hardware benchmark requires a physical Vulkan GPU");
+    }
 
     need(!g_surface && g_scale == 1, "surface or noncanonical GS scale");
 }
@@ -228,14 +250,16 @@ int main(int argc, char **argv) try {
         fence();
     }
     using Dur = std::chrono::duration<double, std::milli>;
-    std::vector<std::array<double, 2>> times(samples);
+    std::vector<std::array<double, 3>> times(samples);
     for (auto &sample : times) {
+        const auto cpu = thread_cpu_ms();
         const auto start = Clock::now();
         for (U phase = 0; phase < batch_size; ++phase) render(phase);
         const auto submitted = Clock::now();
+        const auto cpu_elapsed = thread_cpu_ms() - cpu;
         fence();
         const auto completed = Clock::now();
-        sample = {Dur(submitted - start).count(), Dur(completed - start).count()};
+        sample = {Dur(submitted - start).count(), Dur(completed - start).count(), cpu_elapsed};
     }
     // No staging, mapping or printf in the timed loop. Compare a fresh phase
     // zero and also check the last phase that was actually timed.
@@ -246,7 +270,7 @@ int main(int argc, char **argv) try {
     need(before == after, "phase zero changed after benchmark");
     std::printf("TEXTURE %ux%u warmup=%u batch=%u samples=%u workload=%s hash0=%016llx hash7=%016llx\n",
                 qhd_w, qhd_h, warmup, batch_size, samples, argv[1], (unsigned long long)after, (unsigned long long)last);
-    for (const auto &sample : times) std::printf("SAMPLE %.6f %.6f\n", sample[0], sample[1]);
+    for (const auto &sample : times) std::printf("SAMPLE %.6f %.6f %.6f\n", sample[0], sample[1], sample[2]);
     return 0;
 } catch (const std::exception &e) {
     std::fprintf(stderr, "FAIL: %s\n", e.what());

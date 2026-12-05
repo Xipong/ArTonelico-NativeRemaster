@@ -742,8 +742,7 @@ struct WorldIndirectCandidate {
 }
 struct WorldIndirectBlock {
     header: vec4u,
-    buckets: array<vec4u,128>,
-    candidates: array<WorldIndirectCandidate,128>,
+    records: array<vec4u,768>,
 }
 @group(1) @binding(3) var<storage,read> indirect_input: WorldIndirectBlock;
 @group(1) @binding(4) var<storage,read> indirect_poses: array<u32>;
@@ -777,8 +776,15 @@ fn indirect_load_pose(candidate: WorldIndirectCandidate) {
     world_camera=WorldCamera(indirect_camera_matrix(j),indirect_camera_matrix(j+16u));
 }
 
+fn indirect_candidate(index: u32) -> WorldIndirectCandidate {
+    let i=5u*index;
+    return WorldIndirectCandidate(bitcast<vec4f>(indirect_input.records[i]),
+        bitcast<vec4f>(indirect_input.records[i+1u]),indirect_input.records[i+2u],
+        indirect_input.records[i+3u],indirect_input.records[i+4u]);
+}
+
 fn indirect_world_vertex(v: WorldIndex,candidate_id: u32,vertex_index: u32,conservative_depth: bool) -> VOut {
-    let candidate=indirect_input.candidates[candidate_id];
+    let candidate=indirect_candidate(candidate_id);
     indirect_load_pose(candidate);
     world_setup_base=candidate.offsets.z;
     var out=world_vertex_output(v,candidate.geometry.z,vertex_index,conservative_depth);
@@ -835,7 +841,9 @@ fn indirect_visible(candidate: WorldIndirectCandidate) -> bool {
     let start=scissor.xy*logical/physical;
     let end=(scissor.xy+scissor.zw)*logical/physical;
     var outside=vec4<bool>(true);
-    for (var corner=0u;corner<8u;corner++) {
+    // The upper and lower faces of a flat mesh have the same corners.
+    let corners=select(8u,4u,box_lo.z==box_hi.z);
+    for (var corner=0u;corner<corners;corner++) {
         let local=vec4f(select(box_lo,box_hi,(vec3u(corner)&vec3u(1u,2u,4u))!=vec3u(0u)),1.0);
         var clip=model_product(chart,local);
         var magnitude=model_product(magnitude_chart,abs(local));
@@ -854,8 +862,10 @@ fn indirect_visible(candidate: WorldIndirectCandidate) -> bool {
         if (!all(abs(point)<vec2f(1e20)) || !all(padding<vec2f(1e20))) {return true;}
         outside=vec4<bool>(outside.x && point.x+padding.x<start.x,outside.y && point.y+padding.y<start.y,
             outside.z && point.x-padding.x>end.x,outside.w && point.y-padding.y>end.y);
+        // Each remaining corner can only clear another exclusion plane.
+        if (!any(outside)) {return true;}
     }
-    return !any(outside);
+    return false;
 }
 
 @compute @workgroup_size(64)
@@ -863,13 +873,13 @@ fn generate_world_indirect(@builtin(global_invocation_id) id: vec3u) {
     let bucket=id.x;
     if (bucket>=indirect_input.header.x) {return;}
     let block=indirect_input.header.y;
-    let range=indirect_input.buckets[bucket];
+    let range=indirect_input.records[indirect_input.header.z+bucket];
     var draws=0u;
     var visible=0u;
     var draw=vec4u(0u);
     for (var n=0u;n<range.y;n++) {
         let index=range.x+n;
-        let candidate=indirect_input.candidates[index];
+        let candidate=indirect_candidate(index);
         if (indirect_visible(candidate)) {
             let instance=range.x+visible;
             indirect_output[block].roster[instance]=index;
@@ -2112,9 +2122,10 @@ fn fs_solid_screen_color(in: SolidScreen) -> @location(0) vec4f { return in.colo
 
 // One disjoint segment per *primitive*, allowing its samples to be captured
 // with the normal raster coverage/interpolation without fragment ordering or
-// atomics. A validity bit in the cleared second word owns presence.
+// atomics. The first half of the arena holds depth and the validity bit.
+// A covered sample overwrites its color in the second half before resolve.
 @group(1) @binding(0) var<storage,read> field_meta: array<vec4u>;
-@group(1) @binding(1) var<storage,read_write> field_samples: array<vec2u>;
+@group(1) @binding(1) var<storage,read_write> field_samples: array<u32>;
 
 fn field_address(shape: u32, at: vec2u) -> u32 {
     let r=field_meta[2u+2u*shape];
@@ -2135,7 +2146,8 @@ fn fs_field_capture(in: VOut) -> @location(0) vec4f {
         let packed=c.r|(c.g<<8u)|(c.b<<16u)|(c.a<<24u);
         // 16-bit Z, validity bit, 8-bit AREF.
         let depth_and_gate=source_depth(in)|65536u|((setups[b+8u]&255u)<<24u);
-        field_samples[at]=vec2u(packed,depth_and_gate);
+        field_samples[at]=depth_and_gate;
+        field_samples[arrayLength(&field_samples)/2u+at]=packed;
     }
     return vec4f(0.0); // color write mask is zero
 }
@@ -2149,50 +2161,64 @@ fn field_blend(dst: vec3i, packed: u32) -> vec3i {
     let cs=vec3i(vec3u(packed,packed>>8u,packed>>16u)&vec3u(255u));
     return clamp(dst+(((cs-dst)*i32(packed>>24u))>>vec3u(7u)),vec3i(0),vec3i(255));
 }
-// The compute pass reads the existing attachments directly. The following
-// render pass binds only this intermediate, never the live source views.
-@group(0) @binding(9) var field_live_color: texture_2d<f32>;
+// Each invocation owns one CT24 pixel for the complete ordered fold.
+// Only the depth outcome crosses into the attachment pass.
+@group(0) @binding(9) var field_live_color: texture_storage_2d<rgba8unorm,read_write>;
 @group(0) @binding(10) var field_live_depth: texture_2d<u32>;
-@group(0) @binding(11) var<storage,read_write> field_results: array<vec2u>;
+@group(0) @binding(10) var field_native_depth: texture_depth_2d;
+@group(0) @binding(11) var<storage,read_write> field_results: array<u32>;
+
+fn fold_field(at: vec2u,result_index: u32,initial_z: u32) {
+    var rgb=vec3i(0);
+    var dst_alpha=0.0;
+    var z=initial_z&0xffffu;
+    var color_written=false;
+    var depth_written=false;
+    for (var i=0u;i<field_meta[0].x;i++) {
+        let addr=field_address(i,at);
+        if (addr==0xffffffffu) { continue; }
+        let depth_and_gate=field_samples[addr];
+        let source_z=depth_and_gate&0xffffu;
+        if ((depth_and_gate&65536u)==0u || source_z<z) { continue; }
+        let packed=field_samples[arrayLength(&field_samples)/2u+addr];
+        let alpha=packed>>24u;
+        let aref=depth_and_gate>>24u;
+        // Zero changes no RGB, but passes the alpha gate at AREF=0.
+        if (alpha==0u && aref!=0u) { continue; }
+        if (alpha!=0u) {
+            if (!color_written) {
+                color_written=true;
+                let previous=textureLoad(field_live_color,vec2i(at));
+                rgb=vec3i(round(previous.rgb*255.0));
+                dst_alpha=previous.a;
+            }
+            rgb=field_blend(rgb,packed);
+        }
+        // Zero alpha at reference zero still owns its passing depth write.
+        if (alpha>=aref) { z=source_z; depth_written=true; }
+    }
+    if (color_written) {
+        textureStore(field_live_color,vec2i(at),vec4f(vec3f(rgb)/255.0,dst_alpha));
+    }
+    field_results[result_index]=select(0u,z|0x10000u,depth_written);
+}
 
 @compute @workgroup_size(8,8)
 fn cs_field_resolve(@builtin(global_invocation_id) id: vec3u) {
     let bounds=field_meta[1];
     if (any(id.xy>=bounds.zw)) { return; }
     let at=bounds.xy+id.xy;
-    let result_index=id.y*bounds.z+id.x;
-    var rgb=vec3i(0);
-    var z=0u;
-    var loaded_z=false;
-    var color_written=false;
-    var depth_written=false;
-    for (var i=0u;i<field_meta[0].x;i++) {
-        let addr=field_address(i,at);
-        if (addr==0xffffffffu) { continue; }
-        let s=field_samples[addr];
-        let alpha=s.x>>24u;
-        let aref=(s.y>>24u);
-        // Zero changes no RGB, but passes the alpha gate at AREF=0.
-        if ((s.y&65536u)==0u || (alpha==0u && aref!=0u)) { continue; }
-        if (!loaded_z) {
-            loaded_z=true;
-            z=textureLoad(field_live_depth,vec2i(at),0).r&0xffffu;
-        }
-        let source_z=s.y&0xffffu;
-        if (source_z<z) { continue; }
-        if (alpha!=0u) {
-            if (!color_written) {
-                color_written=true;
-                rgb=vec3i(round(textureLoad(field_live_color,vec2i(at),0).rgb*255.0));
-            }
-            rgb=field_blend(rgb,s.x);
-        }
-        // Zero alpha at reference zero still owns its passing depth write.
-        if (alpha>=aref) { z=source_z; depth_written=true; }
-    }
-    let c=vec3u(rgb);
-    let packed=c.r|(c.g<<8u)|(c.b<<16u)|select(0u,0x1000000u,color_written);
-    field_results[result_index]=vec2u(packed,select(0u,z|0x10000u,depth_written));
+    fold_field(at,id.y*bounds.z+id.x,textureLoad(field_live_depth,vec2i(at),0).r);
+}
+
+@compute @workgroup_size(8,8)
+fn cs_field_resolve_d32(@builtin(global_invocation_id) id: vec3u) {
+    let bounds=field_meta[1];
+    if (any(id.xy>=bounds.zw)) { return; }
+    let at=bounds.xy+id.xy;
+    let value=textureLoad(field_native_depth,vec2i(at),0);
+    let z=u32(clamp(round(value*16777216.0),0.0,16777215.0));
+    fold_field(at,id.y*bounds.z+id.x,z);
 }
 
 @vertex
@@ -2200,25 +2226,18 @@ fn vs_field_write(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
     return field_fullscreen_vertex(i);
 }
 
-fn field_result(pos: vec4f) -> vec2u {
+struct FieldDepthOut {
+    @location(0) integer_depth: u32,
+    @builtin(frag_depth) depth: f32,
+}
+
+@fragment
+fn fs_field_write_depth(@builtin(position) pos: vec4f) -> FieldDepthOut {
     let bounds=field_meta[1];
     let p=vec2u(pos.xy)-bounds.xy;
-    if (any(p>=bounds.zw)) { return vec2u(0u); }
-    return field_results[p.y*bounds.z+p.x];
-}
-
-@fragment
-fn fs_field_write_color(@builtin(position) pos: vec4f) -> NativeOut {
-    let packed=field_result(pos).x;
-    if ((packed&0x1000000u)==0u) { discard; }
-    let rgb=vec3u(packed,packed>>8u,packed>>16u)&vec3u(255u);
-    return NativeOut(vec4f(vec3f(rgb)/255.0,0.0),0u);
-}
-
-@fragment
-fn fs_field_write_depth(@builtin(position) pos: vec4f) -> DepthOut {
-    let packed=field_result(pos).y;
+    if (any(p>=bounds.zw)) { discard; }
+    let packed=field_results[p.y*bounds.z+p.x];
     if (packed==0u) { discard; }
     let z=packed&0xffffu;
-    return DepthOut(vec4f(0.0),z,sample_depth(z));
+    return FieldDepthOut(z,sample_depth(z));
 }

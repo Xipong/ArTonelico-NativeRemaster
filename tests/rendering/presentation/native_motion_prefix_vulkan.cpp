@@ -1,3 +1,4 @@
+#include <ctime>
 #include "../../native_pipeline_layout.hpp"
 // Native Vulkan prefix copies and the renderer's retained endpoint leases.
 #include "at1_display_resources.hpp"
@@ -30,7 +31,7 @@ struct IndirectCall {
 std::vector<IndirectCall> *capture_indirect_calls{};
 At1VkEncoder captured_pass_encoder{};
 std::uint64_t world_color_copy_bytes{},world_depth_copy_bytes{};
-unsigned world_compute_dispatches{};
+unsigned world_compute_dispatches{}, visibility_dependencies{};
 enum class LimitedWorldCaps { none, storage_buffers, dynamic_storage, indirect_feature, indirect_minimum };
 LimitedWorldCaps limited_world_caps{};
 
@@ -145,10 +146,24 @@ extern "C" At1VkRenderPipeline __wrap_at1VkCreateRasterMaterial(At1VkRenderPipel
     else pc_material_pipelines.erase(material);
     return material;
 }
+#ifdef AT1_BENCH_VISIBILITY
+namespace {
+At1VkEncoder visibility_encoder{};
+unsigned visibility_batches{};
+}
+#endif
 extern "C" void __real_at1VkEncoderDispatch(At1VkEncoder,const At1VkComputeDispatch *,std::size_t,const At1VkComputeUse *,std::size_t);
 extern "C" void __wrap_at1VkEncoderDispatch(At1VkEncoder encoder,const At1VkComputeDispatch *dispatches,std::size_t count,
                                               const At1VkComputeUse *uses,std::size_t use_count) {
     if(measure_world)world_compute_dispatches+=count;
+    if(measure_world && count && dispatches[0].pipeline==ps2::renderer::gpu::hw::g_gpu.world_indirect_compute)
+        visibility_dependencies+=use_count;
+#ifdef AT1_BENCH_VISIBILITY
+    if(visibility_encoder && count && dispatches[0].pipeline==ps2::renderer::gpu::hw::g_gpu.world_indirect_compute) {
+        for(unsigned i=0;i<visibility_batches;++i)
+            __real_at1VkEncoderDispatch(visibility_encoder,dispatches,count,uses,use_count);
+    }
+#endif
     __real_at1VkEncoderDispatch(encoder,dispatches,count,uses,use_count);
 }
 namespace ps2::renderer::gpu::hw {
@@ -355,7 +370,7 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
         SceneBindings bindings;
         OwnedScene::Geometry geometry;
         VisualWorldUploads uploads(g_device,encoder,geometry,0);
-        need(record_world_instance(encoder,world,bindings,node,node.source,*target,
+        need(record_world_instance(encoder,world,bindings,node,node.source,node.source.object.source.camera,*target,
                 target->color,target->depth,false,world_model_uniform(node.source.object),uploads),"render a retained source pose");
         need(world.finish(),"finish retained source draw");
         return read(encoder,*target);
@@ -423,7 +438,18 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
         };
         auto *first=output.prepare({7,0},group);
         need(first,"reserve first visual target");
+        const auto verify_bounds=[&](const auto &slot,const auto &pixels) {
+            const auto proof=output.scene()->black_content_bounds(*slot.target);
+            need(proof.has_value(),"rigid World triangle must have a bounded black border");
+            const auto [left,top,w,h]=*proof;
+            need(w<width && h<height,"small triangle must retain a proper subrectangle");
+            for(unsigned y=0;y<height;++y)for(unsigned x=0;x<width;++x)
+                if(x<left || y<top || x>=left+w || y>=top+h)
+                    need(!(pixels[y*width+x]&0xffffffu),"outside the certified rectangle must be exactly black");
+            return *proof;
+        };
         const auto original=paint(*first,100,false);
+        const auto first_bounds=verify_bounds(*first,original.second);
         const auto red=expected_pose(source.tint,0);
         need(std::equal(original.second.begin(),original.second.end(),red.begin()),"first painted scene matches triangle oracle");
 
@@ -442,6 +468,11 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
         auto *next=output.prepare({7,original.first},group);
         need(next && next!=first,"new contents must not overwrite retention through the reused consumer");
         const auto changed=paint(*next,150,false);
+        const auto moved_bounds=verify_bounds(*next,changed.second);
+        need(moved_bounds[0]>first_bounds[0],"rigid bounds follow the sampled pose");
+        const auto other_generation=visual::VisualTarget::retain(next->target->layout(),next->target->generation()+1,
+            next->target->color(),next->target->depth(),0xffffffu);
+        need(!output.scene()->black_content_bounds(*other_generation),"same texture with a new generation retires the proof");
         const auto green=expected_pose(source.tint,shift);
         need(std::equal(changed.second.begin(),changed.second.end(),green.begin()),"changed pose redraw matches triangle oracle");
 
@@ -453,6 +484,7 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
         need(offscreen_command && at1VkSubmit(g_device,1,&offscreen_command),"submit offscreen materialization");
         at1VkCommandBufferRelease(offscreen_command);at1VkEncoderRelease(unrelated);hw::scene_submitted();
         need(!output.reuse({7,changed.first},150),"a recording to an unrelated target cannot certify window pixels");
+        need(!output.scene()->black_content_bounds(*next->target),"recording elsewhere retires the old target proof");
 
         // The two frozen inputs carry different complete pictures, both with an unknown content hash.
         const auto frozen=[](At1VkTexture color) {
@@ -472,6 +504,7 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
         output.publish(seeded(first_seed),installed);
         const auto background=paint(*next,150,false);
         need(background.second==original.second,"frozen source supplies every output pixel");
+        need(!output.scene()->black_content_bounds(*next->target),"seed can color pixels anywhere on the target");
         output.publish(seeded(first_seed),installed);
         const auto held=output.reuse({7,background.first},200);
         need(held && paint(*held->slot,200,true).second==original.second,"reusing the same frozen input preserves the image");
@@ -653,7 +686,7 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
 // A run of overlapping destination readers must preserve the two observed
 // prefixes without rasterizing every intermediate prefix on the GPU.
 void retained_feedback_prefix_pixels(bool mixed_depth=false,unsigned width=w,unsigned height=h,
-                                     At1VkBuffer resident_output={},bool capture=true) {
+                                     At1VkBuffer resident_output={},bool capture=true,bool equal_depth=false) {
     using namespace live;
     constexpr unsigned count=32;
     const auto pixels=std::size_t(width)*height, plane_bytes=pixels*sizeof(unsigned);
@@ -661,7 +694,7 @@ void retained_feedback_prefix_pixels(bool mixed_depth=false,unsigned width=w,uns
     scene_reset(true);
     scene_extent(width,height,w,h);
     initialize_fixture_target(gpu::state(0,PSMCT32));
-    const auto stamp=[mixed_depth](unsigned i) {
+    const auto stamp=[mixed_depth,equal_depth](unsigned i) {
         if(mixed_depth) {
             // An ordinary opaque draw between feedback groups writes well
             // outside their rectangles. Switching scopes must keep that ink.
@@ -674,7 +707,7 @@ void retained_feedback_prefix_pixels(bool mixed_depth=false,unsigned width=w,uns
         }
         // Odd stamps pass alpha and write color/Z. Even stamps fail alpha
         // and replace color alone. Every triangle overlaps its predecessor.
-        return Stamp{4,5,(i%2 ? 0x80000000u : 0x20000000u)|0x00101800u|i,100+i,1};
+        return Stamp{4,5,(i%2 ? 0x80000000u : 0x20000000u)|0x00101800u|i,equal_depth ? 100u : 100+i,1};
     };
     for(unsigned i=1;i<=count;++i) triangle(stamp(i),mixed_depth ? 1+(i-1)/(count/2) : i);
     scene_prepare();
@@ -715,7 +748,7 @@ void retained_feedback_prefix_pixels(bool mixed_depth=false,unsigned width=w,uns
     // Two sampled prefixes and split coverage can cost several draws per
     // input. Replaying the entire growing prefix per primitive is quadratic.
     need(draws<=count*6,"feedback submission work exceeded the linear draw budget");
-    if(!mixed_depth)
+    if(!mixed_depth && !equal_depth)
         need(draws<=4,"each observed solid prefix has only one surviving color and one depth writer");
     if(!capture) return;
     std::vector<unsigned> data(6*pixels);
@@ -748,7 +781,7 @@ void retained_feedback_prefix_pixels(bool mixed_depth=false,unsigned width=w,uns
     }
 }
 
-void repeated_feedback_qhd(bool capture_each_frame) {
+void repeated_feedback_qhd(bool capture_each_frame,bool equal_depth=false) {
     constexpr unsigned width=2560,height=1440;
     const auto out=gpu::make_buffer(6ull*width*height*sizeof(unsigned),At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
     need(bool(out),"allocate the reusable QHD checkpoint buffer");
@@ -757,7 +790,7 @@ void repeated_feedback_qhd(bool capture_each_frame) {
         // oracle, including when the middle frames measure just rendering.
         const bool capture=capture_each_frame || frame==0 || frame==5;
         std::cout<<"QHD iteration "<<frame<<'\n';
-        retained_feedback_prefix_pixels(false,width,height,out,capture);
+        retained_feedback_prefix_pixels(false,width,height,out,capture,equal_depth);
     }
     at1VkBufferRelease(out);
 }
@@ -1620,6 +1653,9 @@ void scene_fork_recycled_color_fixture() {
 #include "../materials/native_pc_geometry_pixels.inc"
 #include "../materials/native_pc_depth_domain_pixels.inc"
 #include "../materials/native_pc_transition_pixels.inc"
+#if defined(CLOCK_THREAD_CPUTIME_ID)
+#include "visual_roster_bench.inc"
+#endif
 #include "../materials/native_pc_translation_pixels.inc"
 #endif
 
@@ -1638,6 +1674,12 @@ int main(int argc,char **argv) try {
         ~RendererLifetime() { ps2::renderer::gpu::shutdown(); }
     } renderer_lifetime;
     using namespace ps2::renderer::gpu;
+#if defined(CLOCK_THREAD_CPUTIME_ID) && !defined(AT1_NATIVE_PC_ONLY)
+    if(argc==5 && std::string_view(argv[1])=="visual-roster-bench") {
+        hw::visual_roster_bench(std::stoul(argv[2]),std::stoul(argv[3]),std::stoul(argv[4]));
+        return 0;
+    }
+#endif
     if (argc==2) {
         const std::string_view fixture=argv[1];
         if(fixture=="native-pc-limited-storage")limited_world_caps=LimitedWorldCaps::storage_buffers;
@@ -1682,11 +1724,35 @@ int main(int argc,char **argv) try {
         hw::pc_material_test::qmap_raster_depth();
         return 0;
     }
-    if (argc >= 2 && argc <= 4 && std::string_view(argv[1]) == "native-pc-world-bench") {
+    if (argc==2 && std::string_view(argv[1])=="hip-fade-bench") {
+        hw::pc_material_test::hip_fade_bench();
+        return 0;
+    }
+    if (argc==2 && std::string_view(argv[1])=="field-bounds-bench") {
+        hw::pc_material_test::field_bounds_bench();
+        return 0;
+    }
+    if (argc==2 && std::string_view(argv[1])=="field-coverage-bench") {
+        hw::pc_material_test::field_coverage_bench();
+        return 0;
+    }
+    if (argc==2 && std::string_view(argv[1])=="native-pc-rectangle-feedback") {
+        hw::pc_material_test::rectangle_feedback_pixels();
+        return 0;
+    }
+    if (argc==3 && std::string_view(argv[1])=="native-pc-world-pixels") {
+        const auto instances=unsigned(std::stoul(argv[2]));
+        need(instances && instances<=2200,"bounded World mesh count");
+        hw::pc_material_test::benchmark(0,0,instances,true);
+        return 0;
+    }
+    if (argc >= 2 && argc <= 5 && std::string_view(argv[1]) == "native-pc-world-bench") {
         const auto warmup=argc>2 ? unsigned(std::stoul(argv[2])) : 1u;
         const auto samples=argc>3 ? unsigned(std::stoul(argv[3])) : 3u;
         need(warmup && warmup<=20 && samples && samples<=100,"bounded World benchmark sample counts");
-        hw::pc_material_test::benchmark(warmup,samples);
+        const auto instances=argc>4 ? unsigned(std::stoul(argv[4])) : 32u;
+        need(instances && instances<=2200,"bounded World mesh count");
+        hw::pc_material_test::benchmark(warmup,samples,instances);
         return 0;
     }
 #ifndef AT1_NATIVE_PC_ONLY
@@ -1751,6 +1817,10 @@ int main(int argc,char **argv) try {
     }
     if(argc==2 && std::string_view(argv[1])=="scene-fork-liveness") {
         hw::scene_fork_liveness_fixture();
+        return 0;
+    }
+    if(argc==2 && std::string_view(argv[1])=="retained-feedback-qhd-ties") {
+        hw::repeated_feedback_qhd(false,true);
         return 0;
     }
     if(argc==2 && std::string_view(argv[1])=="retained-feedback-qhd") {

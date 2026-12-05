@@ -311,7 +311,6 @@ void limited_device_pixels() {
     std::puts("PASS limited World device: startup, textured overlap and D32 depth match the independent oracle.");
 }
 
-#ifndef AT1_NATIVE_PC_ONLY
 // Inspect the standard non-indexed GPU indirect ABI at the Vulkan boundary.
 struct IndirectWork { unsigned draws{},instances{},direct_calls{},api_calls{},counted_calls{},backend_calls{}; };
 
@@ -836,7 +835,6 @@ void indirect_sections_pixels() {
     std::puts("PASS ordered World sections retain coverage, depth, camera leases and culled instances across pages.");
 }
 
-#endif
 
 void model_pixels() {
     constexpr unsigned source_color_program=6,material_fade_program=9;
@@ -1136,17 +1134,18 @@ void atlas_framebuffer_only_coverage() {
     // The full decoded image mixes alpha. The first, second, and third charts
     // respectively have only accepted samples, only rejected samples, and a
     // rejected bilinear neighbor just outside the author-supplied V rows.
+    // The fourth chart has zero opacity over its complete filter footprint.
     constexpr auto image=at1_tim2_transfer::kNativeSourceBit|0x50434d4154ull;
     constexpr auto palette=image+1;
     constexpr unsigned texture_width=32,texture_height=16;
     constexpr unsigned opaque=0x80684828u,fringe=0x20684828u;
     std::array<std::uint8_t,texture_width*texture_height> indices{};
     for (unsigned y=0;y<texture_height;++y) for (unsigned x=0;x<texture_width;++x)
-        indices[y*texture_width+x]=x<8 || (x>=16 && x<24 && y<8) ? 1u : 2u;
+        indices[y*texture_width+x]=x>=24 ? 3u : x<8 || (x>=16 && x<24 && y<8) ? 1u : 2u;
     std::array<unsigned,256> entries{};
-    entries[1]=opaque;entries[2]=fringe;
+    entries[1]=opaque;entries[2]=fringe;entries[3]=0x00684828u;
     constexpr unsigned depth_format=0x3au; // Z16S, as in the field source.
-    for (const unsigned format:{0x13u,0x1bu}) for (unsigned block=0;block<3;++block) {
+    for (const unsigned format:{0x13u,0x1bu}) for (unsigned block=0;block<4;++block) {
         initialize(PSMCT24,width,height,depth_format);
         gpu::publish_image({{image,0,0},texture_width,texture_height,format,indices});
         gpu::publish_image({{palette,0,0},256,1,PSMCT32,
@@ -1180,16 +1179,53 @@ void atlas_framebuffer_only_coverage() {
         context.tex0=(1ull<<14)|(std::uint64_t(format)<<20)|(5ull<<26)|(4ull<<30)|(1ull<<34);
         context.tex1=(1u<<5)|(1u<<6);
 
+        if(format==0x1bu && block==3) {
+            auto placement=draw;
+            auto shape=std::make_shared<scene_source::WorldGeometry>(*draw.source.geometry);
+            for(unsigned i=0;i<4;++i)shape->vertices[i].uv={float(i%2)*32.f,float(i/2)*16.f};
+            placement.source.geometry=shape;
+            placement.source.space=scene_source::WorldSpace::billboard;
+            for(unsigned i=0;i<4;++i)placement.source.source.camera.projection[i][i]=1024.f;
+            for(unsigned left_edge:{0u,54u}) {
+                placement.state.ctx[0].scissor=left_edge|(63ull<<16)|(47ull<<48);
+                measure_world=true;
+                const auto before_crop=world_raster_draws;
+                const auto cropped=render({placement});
+                const auto issued=world_raster_draws-before_crop;
+                measure_world=false;
+                auto uncropped=placement;
+                uncropped.source.resource=0x3311;uncropped.source.instance=0x3311;
+                measure_world=true;
+                const auto before_full=world_raster_draws;
+                const auto full=render({uncropped});
+                const auto reference_calls=world_raster_draws-before_full;
+                measure_world=false;
+                need(cropped.color==full.color && cropped.depth==full.depth,"Qmap support matches original sampler");
+                if(left_edge)need(!issued && std::ranges::all_of(full.color,[](auto c){return c==background;}) &&
+                    std::ranges::all_of(full.depth,[](auto z){return z==0.f;}),"visible Qmap margin must be inert");
+                else need(issued && std::ranges::any_of(full.depth,[](auto z){return z>0.f;}),"visible Qmap interior");
+                std::cout<<"QMAP_SUPPORT left="<<left_edge<<" draws="<<issued<<" reference="<<reference_calls<<'\n';
+            }
+        }
+        const auto before=world_raster_draws;
+        measure_world=true;
         const auto actual=render({draw});
+        measure_world=false;
+        const auto draws=world_raster_draws-before;
 
         // Feed the same sampler and texels through a source without the Qmap
         // coverage proof. That route keeps both outcomes for exact comparison.
         draw.source.resource=1001;draw.source.instance=1001;draw.source.atlas_cell.reset();
+        const auto before_reference=world_raster_draws;
+        measure_world=true;
         const auto baseline=render({draw});
+        measure_world=false;
+        const auto reference_draws=world_raster_draws-before_reference;
+        if(block==3)need(!draws,"fully transparent atlas cell issued raster work");
         need(actual.color==baseline.color && actual.depth==baseline.depth,
              "atlas metadata must not change RGBA8 or D32");
-        if (block<2) {
-            leaf.color=block==0 ? opaque : fringe;
+        if (block!=2) {
+            leaf.color=entries[block==0 ? 1 : block==1 ? 2 : 3];
             oracle(actual,std::span(&leaf,1),PSMCT24,"sealed atlas FB_ONLY retains exact color and depth",0);
         } else {
             const auto upper=5*width+10,lower=43*width+10;
@@ -1206,7 +1242,8 @@ void atlas_framebuffer_only_coverage() {
                      return std::abs(a-b)<=1;
                  }),"outside bilinear atlas row still affects the original RGB and depth gate");
         }
-        std::cout<<"PASS atlas FB_ONLY format="<<format<<" block="<<block<<" exact RGBA and depth\n";
+        std::cout<<"PASS atlas FB_ONLY format="<<format<<" block="<<block<<" exact RGBA and depth, draws="<<draws
+                 <<" reference_draws="<<reference_draws<<'\n';
     }
 }
 
@@ -1255,7 +1292,17 @@ void hip_snapshot_bounds() {
     auto occluder=layer;
     occluder.x=16;occluder.w=6;occluder.z=250;occluder.color=0x80104090;
     auto ahead=recipe(occluder,PSMCT24,2,depth_format);
-    const auto render_model=[&](Recipe input) { return render({backdrop,ahead,input}); };
+    const auto render_model=[&](Recipe input) {
+        if (!(input.source.resource>>63)) {
+            // Equivalent model coordinates outside the bounded CPU projection.
+            // Power-of-two rescaling keeps the GPU clip positions exactly equal.
+            auto reference=std::make_shared<scene_source::WorldGeometry>(*input.source.geometry);
+            for (auto &v:reference->vertices) v.local[0]*=0x1p25f;
+            for (auto &v:input.source.model[0]) v*=0x1p-25f;
+            input.source.geometry=std::move(reference);
+        }
+        return render({backdrop,ahead,input});
+    };
     const auto depth_equal=[](const Pixels &a,const Pixels &b) {
         return a.color==b.color && std::ranges::equal(a.depth,b.depth,[](float x,float y) {
             return std::bit_cast<unsigned>(x)==std::bit_cast<unsigned>(y);
@@ -1272,6 +1319,25 @@ void hip_snapshot_bounds() {
     hip.source.instance=101;hip.source.resource=(1ull<<63)|101;
     const auto candidate=render_model(hip);
     need(depth_equal(candidate,baseline),"HiP snapshot ROI retains exact RGBA8 and D32 at overlap and alpha edges");
+    for (auto space:{scene_source::WorldSpace::world,scene_source::WorldSpace::billboard}) {
+        auto field=recipe(leaf,PSMCT24,118,depth_format);
+        field.source.space=space;
+        field.source.source.camera.view[3][0]=2.f;
+        field.source.source.camera.projection[3][1]=1.f;
+        if (space==scene_source::WorldSpace::billboard) field.source.source.anchor[0]=3.f;
+        const auto bytes=world_color_copy_bytes;
+        measure_world=true;
+        const auto expected=render_model(field);
+        const auto split_bytes=world_color_copy_bytes-bytes;
+        field.source.resource|=1ull<<63;
+        const auto actual=render_model(field);
+        const auto shared_bytes=world_color_copy_bytes-bytes-split_bytes;
+        measure_world=false;
+        need(depth_equal(expected,actual) && actual.color!=without_model.color,
+             "field triangles preserve overlapping blended colors and exact Z on the moving camera chart");
+        std::cout<<"Field framebuffer bytes, space="<<unsigned(space)
+                 <<" unrestricted="<<split_bytes<<" projected="<<shared_bytes<<'\n';
+    }
     // Identical screen coverage is not a shared-edge separation proof:
     // the second translucent primitive must see the first primitive's RGB/Z.
     auto overlap_model=model,overlap_hip=hip;
@@ -1790,16 +1856,219 @@ void texture_motion() {
     std::cout<<"PASS PC materials: camera endpoints/quarter/midpoint, immutable image replacement and retained interpolation resource lifetime.\n";
 }
 
-void benchmark(unsigned warmup,unsigned samples) {
+void field_bounds_bench() {
+    WorldInstance node;
+    auto mesh=std::make_shared<WorldMesh>();
+    node.mesh=mesh;
+    node.scissor={0,0,2560,1440};
+    mesh->bounds={scene_source::Vector{0,0,0,1},scene_source::Vector{28,32,0,1}};
+    WorldUniform pose{};
+    pose.model=pose.billboard=identity;
+    pose.rect={640,448,1440,1};pose.parameters[1]=2560;
+    scene_source::Camera camera{};
+    camera.view=camera.projection=identity;
+    for(unsigned frame=0;frame<108;++frame) {
+        const auto start=std::chrono::steady_clock::now();
+        const auto cpu=std::clock();
+        unsigned visible=0,expected=0;
+        for(unsigned i=0;i<1024;++i) {
+            const bool outside=i%5==0;
+            pose.billboard[3][0]=outside ? -150.f : float((i*17+frame)%590);
+            pose.billboard[3][1]=float((i*41+frame)%400);
+            visible+=world_sample_bounds<true>(node,pose,camera).area()!=0;
+            expected+=!outside;
+        }
+        const auto elapsed_cpu=std::clock()-cpu;
+        const auto wall=std::chrono::steady_clock::now()-start;
+        need(visible==expected,"field visibility changed at a sampled pose");
+        if(frame>=8)std::printf("BOUNDS wall_us=%.3f process_cpu_us=%.3f visible=%u\n",
+            std::chrono::duration<double,std::micro>(wall).count(),elapsed_cpu*1.e6/CLOCKS_PER_SEC,visible);
+    }
+}
+
+// A held HiP layer can be fully faded while an overlapping layer still
+// paints. Alternate visibility at publication to exercise material proof reuse.
+void hip_fade_bench() {
+    initialize(PSMCT24,512,384,0x3au);
+    auto program=std::make_shared<scene_source::WorldModelState>();
+    program->program=7;program->normal=program->camera=identity;program->clip={0,0,0,1000};
+    std::vector<Recipe> actors;
+    for(unsigned i=0;i<128;++i) {
+        Layer layer;
+        layer.x=float(i%16)*3.5f+1;layer.y=float(i/16)*4.5f+1;
+        layer.w=9;layer.h=8;layer.z=100+i;
+        layer.blend=Blend::over;layer.alpha_test=true;layer.alpha_fail=1;layer.reference=64;
+        layer.image=at1_tim2_transfer::kNativeSourceBit|0x3000|(i/8);
+        layer.texels.fill(0x80684828u+(i/8)*0x10203u);
+        auto item=recipe(layer,PSMCT24,i+1,0x3au);
+        auto geometry=std::make_shared<scene_source::WorldGeometry>(*item.source.geometry);
+        for(auto &v:geometry->vertices)v.extra={128,128,128,128};
+        item.source.resource|=1ull<<63;
+        item.source.geometry=geometry;item.source.program=program;
+        actors.push_back(std::move(item));
+    }
+    for(unsigned frame=1;frame<=40;++frame) {
+        const auto cpu=std::clock();
+        const auto start=std::chrono::steady_clock::now();
+        measure_world=frame==8;
+        if(measure_world) {
+            world_raster_draws=world_compute_dispatches=world_passes=0;
+            world_color_copy_bytes=world_depth_copy_bytes=0;
+        }
+        for(unsigned i=0;i<actors.size();++i) {
+            auto &item=actors[i];
+            item.source.frame=frame;
+            item.source.tint=(i+frame)%4==0 ? 0x80808080u : 0x00808080u;
+            queue(item);
+        }
+        submit(encode());fence();measure_world=false;
+        const auto end=std::chrono::steady_clock::now();
+        if(frame==8)
+            std::printf("HIP_COUNTS draws=%u passes=%u dispatches=%u copy_bytes=%llu\n",
+                world_raster_draws,world_passes,world_compute_dispatches,
+                (unsigned long long)(world_color_copy_bytes+world_depth_copy_bytes));
+        if(frame>8)
+            std::printf("HIP wall_ms=%.6f cpu_ms=%.6f\n",
+                std::chrono::duration<double,std::milli>(end-start).count(),(std::clock()-cpu)*1000./CLOCKS_PER_SEC);
+    }
+    const auto output=read(at1VkBeginEncoding(g_device),SC.gen->color,SC.gen->depth,512,384);
+    for(unsigned y=0;y<384;++y)for(unsigned x=0;x<512;++x) {
+        unsigned color=background;
+        float z=0;
+        for(unsigned i=0;i<actors.size();i+=4) {
+            const auto &layer=actors[i].layer;
+            const auto sx=(x+.5f)/8,sy=(y+.5f)/8;
+            if(sx>=layer.x && sx<layer.x+layer.w && sy>=layer.y && sy<layer.y+layer.h) {
+                color=(background&0xff000000u)|(layer.texels[0]&0xffffffu);
+                z=layer.z*depth_unit;
+            }
+        }
+        need(output.color[y*512+x]==color && output.depth[y*512+x]==z,"HiP fade color/depth mismatch");
+    }
+    std::puts("HIP_PIXELS exact color and D32 for all 128 layers");
+}
+
+void field_coverage_bench() {
+    initialize(PSMCT24,512,384);
+    std::vector<Recipe> field;
+    for (unsigned i=0;i<256;++i) {
+        Layer leaf;
+        leaf.x=float(i%16)*3.5f;leaf.y=float(i/16)*2.5f;
+        leaf.w=7;leaf.h=6;leaf.z=100+i;
+        leaf.image=at1_tim2_transfer::kNativeSourceBit|0x1000|(i/16);
+        leaf.linear=true;leaf.blend=Blend::over;leaf.alpha_test=true;leaf.alpha_fail=1;
+        leaf.reference=(i%4==0) ? 96 : 1;
+        const auto rgb=0x00402018u+(i/16)*0x020101u;
+        leaf.texels={rgb,0x80000000u|rgb,rgb,0x40000000u|rgb};
+        field.push_back(recipe(leaf,PSMCT24,0x4000+i));
+    }
+    for(unsigned frame=1;frame<=41;++frame) {
+        const auto cpu=std::clock();
+        auto start=std::chrono::steady_clock::now();
+        measure_world=frame==8;
+        if(measure_world) {
+            world_raster_draws=world_compute_dispatches=world_passes=0;
+            world_color_copy_bytes=world_depth_copy_bytes=0;
+        }
+        for(auto &item:field) {item.source.frame=frame;queue(item);}
+        submit(encode());fence();
+        auto end=std::chrono::steady_clock::now();
+        const auto elapsed_cpu=std::clock()-cpu;
+        measure_world=false;
+        if(frame==8)
+            std::printf("FIELD_COUNTS draws=%u passes=%u dispatches=%u copy_bytes=%llu\n",
+                world_raster_draws,world_passes,world_compute_dispatches,
+                (unsigned long long)(world_color_copy_bytes+world_depth_copy_bytes));
+        if(frame>8 && frame<41)
+            std::printf("FIELD wall_ms=%.6f cpu_ms=%.6f\n",
+                std::chrono::duration<double,std::milli>(end-start).count(),elapsed_cpu*1000./CLOCKS_PER_SEC);
+    }
+    auto output=read(at1VkBeginEncoding(g_device),SC.gen->color,SC.gen->depth,512,384);
+    const auto hash=[](const auto &plane) {
+        std::uint64_t value=14695981039346656037ull;
+        for(auto byte:std::as_bytes(std::span(plane)))value=(value^std::to_integer<unsigned>(byte))*1099511628211ull;
+        return (unsigned long long)value;
+    };
+    need(!std::ranges::all_of(output.color,[&](auto c){return c==background;}) &&
+         std::ranges::any_of(output.depth,[](float z){return z>0;}),"field must draw color and depth");
+    std::printf("FIELD_PIXELS color=%016llx depth=%016llx\n",hash(output.color),hash(output.depth));
+}
+
+void rectangle_feedback_pixels() {
+    using Topology=scene_source::WorldTopology;
+    unsigned identity=0x6500;
+    for (auto topology:{Topology::triangles,Topology::strip,Topology::fan})
+    for (unsigned transform=0;transform<7;++transform) {
+        Layer layer;layer.blend=Blend::over;layer.color=0xb06c5990;
+        auto item=recipe(layer,PSMCT24,identity++);
+        auto mesh=std::make_shared<scene_source::WorldGeometry>(*item.source.geometry);
+        const auto vertices=mesh->vertices;
+        // Native strip order A B C D, native fan A B D C.
+        if (topology!=Topology::triangles) {
+            mesh->count=4;
+            mesh->vertices[2]=vertices[topology==Topology::strip ? 2 : 4];
+            mesh->vertices[3]=vertices[topology==Topology::strip ? 4 : 2];
+        }
+        mesh->topology=topology;
+        if (transform==1) {
+            item.source.model[3][0]=-20; // viewport clipped
+            mesh->guard_count=2;
+            mesh->guard_previous={scene_source::Vector{-100,80,50,1},scene_source::Vector{100,-60,90,1}};
+        }
+        if (transform==2) {item.source.model[0][0]=-1;item.source.model[3][0]=60;}
+        if (transform==3) { // Fold the far vertex onto the opposite triangle.
+            const unsigned far=topology==Topology::triangles ? 4 : 3;
+            mesh->vertices[far].local=mesh->vertices[topology==Topology::fan ? 1 : 0].local;
+        }
+        if (transform==4) item.source.model[1][0]=.125f;
+        if (transform==5) {
+            auto &projection=item.source.source.camera.projection;
+            projection[0][3]=.01f;projection[3][3]=.8f;
+        }
+        if (transform==6) {
+            auto &projection=item.source.source.camera.projection;
+            projection[0][3]=.02f;projection[3][3]=-.3f;
+            projection[0][0]=projection[1][1]=.3f;
+        }
+        item.source.geometry=mesh;
+        const auto render=[&](bool separate) {
+            initialize(PSMCT24);
+            if (!separate) queue(item);
+            else for (unsigned tri=0;tri<2;++tri) {
+                const std::array<unsigned,3> indices=tri==0 ? std::array{0u,1u,2u} :
+                    topology==Topology::triangles ? std::array{3u,4u,5u} :
+                    topology==Topology::strip ? std::array{1u,2u,3u} : std::array{0u,2u,3u};
+                auto piece=std::make_shared<scene_source::WorldGeometry>(*mesh);
+                piece->topology=Topology::triangles;piece->count=3;
+                for(unsigned j=0;j<3;++j)piece->vertices[j]=mesh->vertices[indices[j]];
+                auto single=item;single.source.instance=single.source.resource=identity++;
+                single.source.geometry=piece;
+                queue(single);
+            }
+            return read(encode(),SC.gen->color,SC.gen->depth);
+        };
+        const auto reference=render(true);
+        const auto combined=render(false);
+        if (!std::ranges::any_of(reference.depth,[](float z){return z>0;}) ||
+            combined.color!=reference.color || combined.depth!=reference.depth) {
+            std::cerr<<"World feedback rectangle: topology="<<unsigned(topology)<<" transform="<<transform
+                <<" changed RGBA="<<(combined.color!=reference.color)<<" changed D32="<<(combined.depth!=reference.depth)
+                <<" max reference Z="<<*std::ranges::max_element(reference.depth)<<'\n';
+            throw std::runtime_error("World feedback rectangle disagrees with individually painted triangles");
+        }
+    }
+    std::puts("PASS World feedback rectangles: 21 list/strip/fan RGBA/D32 comparisons, including folded, clipped, mirrored, sheared, perspective and near-crossing geometry.");
+}
+
+void benchmark(unsigned warmup,unsigned samples,unsigned instances,bool check_pixels=false) {
     initialize(PSMCT24,2560,1440);
-    pc_track_materials=true;
     need(at1VkTextureGetWidth(SC.gen->color)==2560 && at1VkTextureGetHeight(SC.gen->color)==1440,
          "World benchmark must allocate a native QHD attachment");
     std::vector<Recipe> recipes;
-    for(unsigned i=0;i<32;++i) {
+    for(unsigned i=0;i<instances;++i) {
         Layer layer;layer.x=2+(i*7)%46;layer.y=2+(i*11)%30;layer.w=16;layer.h=14;layer.z=100+i;
         layer.color=((i%4?64u:128u)<<24)|(0x00483b24u+i*0x00010305u);layer.blend=Blend::over;
-        layer.alpha_test=true;layer.alpha_fail=1;layer.reference=64;
+        layer.alpha_test=true;layer.alpha_fail=1;layer.reference=33+i%64;
         recipes.push_back(recipe(layer,PSMCT24,0x4000+i));
     }
     std::uint64_t frame=0;
@@ -1812,25 +2081,56 @@ void benchmark(unsigned warmup,unsigned samples) {
         }
         submit(encode());
     };
+    if(check_pixels) {
+        // Phase four has the identity camera. Check one interior physical
+        // sample per logical pixel against the authored raster equations.
+        for(unsigned i=0;i<4;++i)render_frame();
+        const auto pixels=read(at1VkBeginEncoding(g_device),SC.gen->color,SC.gen->depth,2560,1440);
+        Pixels logical;
+        for(unsigned y=0;y<height;++y)for(unsigned x=0;x<width;++x) {
+            const auto at=(y*30+15)*2560+x*40+20;
+            logical.color.push_back(pixels.color[at]);
+            logical.depth.push_back(pixels.depth[at]);
+        }
+        std::vector<Layer> layers;
+        for(const auto &item:recipes) layers.push_back(item.layer);
+        oracle(logical,layers,PSMCT24,"dense QHD World RGBA/D32",3);
+        ::at1::VisualContent color,depth;
+        color.bytes(std::as_bytes(std::span(pixels.color)));
+        depth.bytes(std::as_bytes(std::span(pixels.depth)));
+        std::cout<<"WORLD_PIXELS color="<<color.key()<<" d32="<<depth.key()<<'\n';
+        return;
+    }
     constexpr unsigned batch=4;
     for(unsigned i=0;i<warmup;++i) {for(unsigned j=0;j<batch;++j)render_frame();fence();}
-    std::cout<<"WORLD_WORKLOAD width=2560 height=1440 meshes=32 triangles=64 batch="<<batch
+    std::cout<<"WORLD_WORKLOAD width=2560 height=1440 meshes="<<instances<<" materials="<<std::min(instances,64u)<<" triangles="<<2*instances<<" batch="<<batch
         <<" warmup="<<warmup<<" samples="<<samples<<" readback=0\n";
+    world_color_copies=world_depth_copies=world_raster_draws=world_passes=world_field_passes=world_compute_dispatches=0;
+    world_color_copy_bytes=world_depth_copy_bytes=0;pc_material_draws=0;
+    pc_track_materials=measure_world=true;
+    for(unsigned j=0;j<batch;++j)render_frame();
+    fence();
+    pc_track_materials=measure_world=false;
+    std::cout<<"WORLD_COUNTS frames="<<batch<<" color_copies="<<world_color_copies<<" depth_copies="<<world_depth_copies
+        <<" color_bytes="<<world_color_copy_bytes<<" depth_bytes="<<world_depth_copy_bytes
+        <<" raster_draws="<<world_raster_draws<<" passes="<<world_passes
+        <<" field_passes="<<world_field_passes<<" dispatches="<<world_compute_dispatches
+        <<" pc_material_draws="<<pc_material_draws<<'\n';
     for(unsigned i=0;i<samples;++i) {
-        world_color_copies=world_depth_copies=world_raster_draws=world_passes=world_field_passes=world_compute_dispatches=0;
-        world_color_copy_bytes=world_depth_copy_bytes=0;pc_material_draws=0;
-        measure_world=true;
+        const auto cpu_time=[] {
+            timespec stamp{};
+            need(clock_gettime(CLOCK_THREAD_CPUTIME_ID,&stamp)==0,"World recording thread CPU clock");
+            return stamp.tv_sec*1000.+stamp.tv_nsec/1e6;
+        };
+        const auto start_cpu=cpu_time();
         const auto start=std::chrono::steady_clock::now();
         for(unsigned j=0;j<batch;++j)render_frame();
-        const auto submitted=std::chrono::steady_clock::now();fence();
-        const auto completed=std::chrono::steady_clock::now();measure_world=false;
+        const auto submitted=std::chrono::steady_clock::now();
+        const auto cpu_ms=cpu_time()-start_cpu;fence();
+        const auto completed=std::chrono::steady_clock::now();
         using Ms=std::chrono::duration<double,std::milli>;
         std::cout<<"WORLD_SAMPLE "<<Ms(submitted-start).count()/batch<<' '<<Ms(completed-start).count()/batch
-            <<" color_copies="<<world_color_copies<<" depth_copies="<<world_depth_copies
-            <<" color_bytes="<<world_color_copy_bytes<<" depth_bytes="<<world_depth_copy_bytes
-            <<" raster_draws="<<world_raster_draws<<" passes="<<world_passes
-            <<" field_passes="<<world_field_passes<<" dispatches="<<world_compute_dispatches
-            <<" pc_material_draws="<<pc_material_draws<<'\n';
+            <<' '<<cpu_ms/batch<<'\n';
     }
 }
 } // namespace pc_material_test

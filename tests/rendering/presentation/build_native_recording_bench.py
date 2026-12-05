@@ -3,8 +3,8 @@
 
 First build run_native_motion_prefix_vulkan.py --optimize --build-only for the
 selected source tree. This command reuses those supporting objects and builds
-only the benchmark translation unit. The selected tree must contain the
-native-pc-batching fixture. AT1_LINUX_VULKAN_ROOT identifies the same Vulkan SDK.
+only the benchmark translation unit. Use the same fixture root for both sides
+of an A/B comparison. AT1_LINUX_VULKAN_ROOT identifies the matching Vulkan SDK.
 """
 import argparse
 import hashlib
@@ -15,18 +15,19 @@ from pathlib import Path
 import subprocess
 
 ROOT = Path(__file__).resolve().parents[3]
-SOURCE = ROOT / 'tests/rendering/materials/native_pc_recording_bench.cpp'
-
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--source-root', type=Path, default=ROOT)
+    parser.add_argument('--source-root', type=Path, default=ROOT, help='production sources used for this binary')
+    parser.add_argument('--fixture-root', type=Path, default=ROOT, help='checkout providing shared benchmark inputs and observers')
     parser.add_argument('--objects', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--compiler', default=os.environ.get('CXX', 'clang++'))
     args = parser.parse_args()
     root = args.source_root.resolve(strict=True)
+    fixture_root = args.fixture_root.resolve(strict=True)
+    source = fixture_root / 'tests/rendering/materials/native_pc_recording_bench.cpp'
     objects = args.objects.resolve(strict=True)
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
@@ -35,15 +36,15 @@ def main():
     runtime = root / 'upstream/runtime/runtime'
     gpu = runtime / 'src/render/gpu'
     engine = root / 'upstream/runtime/engine'
-    fixture = root / 'tests/rendering/presentation/native_motion_prefix_vulkan.cpp'
+    fixture = fixture_root / 'tests/rendering/presentation/native_motion_prefix_vulkan.cpp'
     flags = ['-std=c++20', '-O2', '-UNDEBUG', '-ffp-contract=off',
              '-ffunction-sections', '-fdata-sections', '-pthread',
              '-DAT1_BENCH_FIXTURE="' + str(fixture) + '"',
              *['-I' + str(p) for p in (objects, gpu, runtime / 'src', runtime / 'include',
-                                     root / 'native', root / 'tests', engine / 'include', sdk / 'include')]]
+                                     root / 'native', fixture_root / 'tests', engine / 'include', sdk / 'include')]]
     obj = output / 'recording_bench.o'
     binary = output / 'recording-bench'
-    subprocess.run([args.compiler, *flags, '-c', SOURCE, '-o', obj], check=True, timeout=300)
+    subprocess.run([args.compiler, *flags, '-c', source, '-o', obj], check=True, timeout=300)
     # The fixture owns its call observers. Derive link wrapping from the actual
     # object so its observer set stays exact for the selected source revision.
     undefined = subprocess.check_output(['nm', '-u', obj], text=True)
@@ -55,15 +56,23 @@ def main():
     subprocess.run([args.compiler, obj, *support, '-Wl,--gc-sections',
                     *['-Wl,--wrap=' + name for name in observers], '-pthread', library,
                     '-Wl,-rpath,' + str(library.parent), '-o', binary], check=True, timeout=90)
+    # The fixture embeds WGSL as a C string. Verify the linked shader itself
+    # before attributing a measurement to the selected production checkout.
+    shader = gpu / 'hwdraw.wgsl'
+    if shader.read_text().encode() + b'\0' not in binary.read_bytes():
+        raise ValueError(f'{binary} does not embed the World shader from {root}')
     sha = lambda p: hashlib.sha256(p.read_bytes()).hexdigest()
     tracked = ('upstream/runtime/runtime/src/render/gpu/hwdraw.cpp',
                'upstream/runtime/runtime/src/render/gpu/hwdraw.wgsl',
                'upstream/runtime/runtime/src/render/gpu/native_parameter_arena.hpp',
-               'tests/rendering/presentation/native_motion_prefix_vulkan.cpp',
-               'tests/rendering/materials/native_pc_batching_pixels.inc')
+               'upstream/runtime/runtime/include/at1_visual_state.hpp',
+               'upstream/runtime/runtime/include/at1_hip_game_pose.hpp')
+    fixtures = (fixture, source, source.with_name('native_pc_batching_pixels.inc'),
+                source.with_name('native_pc_materials_pixels.inc'), fixture_root / 'tests/native_scene_consumer_vulkan.cpp')
     revision = subprocess.run(['git', 'rev-parse', 'HEAD'], cwd=root, text=True, capture_output=True)
     manifest = dict(head=revision.stdout.strip() if revision.returncode == 0 else None,
-                    benchmark_sha256=sha(SOURCE), binary_sha256=sha(binary), library_sha256=sha(library),
+                    benchmark_sha256=sha(source), fixture_sha256={p.relative_to(fixture_root).as_posix(): sha(p) for p in fixtures},
+                    binary_sha256=sha(binary), library_sha256=sha(library),
                     source_hashes={p: sha(root / p) for p in tracked},
                     support_objects={p.name: sha(p) for p in support}, native_observers=observers, flags=flags)
     (output / 'manifest.json').write_text(json.dumps(manifest, indent=2) + '\n')

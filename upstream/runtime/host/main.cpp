@@ -687,7 +687,14 @@ static int run_game(int argc, char **argv) {
         return 1;
     }
     boot_mark("mount-ready");
-    ps2::renderer::at1_fmv::prepare_subtitle_source();
+    // The selected subtitle pack authenticates its installed movies. Overlap
+    // those reads with window/device creation and join before the first EE tick.
+    std::future<void> subtitle_prepare;
+    const auto *subtitle_pack=std::getenv("PS2_AT1_MOVIE_SUBTITLES");
+    if (window && subtitle_pack && *subtitle_pack)
+        subtitle_prepare=std::async(ps2::renderer::at1_fmv::prepare_subtitle_source);
+    else
+        ps2::renderer::at1_fmv::prepare_subtitle_source();
 
     struct BootRead {
         std::vector<std::uint8_t> bytes;
@@ -723,6 +730,7 @@ static int run_game(int argc, char **argv) {
     register_generated_vu0();
     const auto emulate = [&]() -> int {
         boot_mark("graphics-ready");
+        if (subtitle_prepare.valid()) subtitle_prepare.get();
         ps2::crash::enter_thread(ps2::crash::Thread::Game);  // the emulation thread (named again in ps2::run, the same name)
         ps2::crash::test_here("emu");
         std::uint32_t entry = 0;

@@ -28,7 +28,7 @@ namespace ps2::renderer::at1_fmv {
 
 // Verify the actual held component, not the digest text in disc.at1layout.
 // This is boot work; neither the open/read nor the digest belongs on EE.
-inline subtitles::Hash subtitle_sfd_sha(const disc::Entry &member) {
+inline subtitles::Hash subtitle_sfd_sha(const disc::NativeFile &member) {
     constexpr std::size_t chunk = 1u << 20;
 #ifdef _WIN32
     struct Algorithm {
@@ -49,7 +49,7 @@ inline subtitles::Hash subtitle_sfd_sha(const disc::Entry &member) {
     auto bytes = std::make_unique_for_overwrite<std::uint8_t[]>(std::min<std::size_t>(member.size,chunk));
     for (std::size_t offset=0; offset<member.size;) {
         const auto size = std::min<std::size_t>(member.size-offset,chunk);
-        disc::read_native_file(member,offset,bytes.get(),size);
+        member.read(offset,bytes.get(),size);
 #ifdef _WIN32
         if (BCryptHashData(digest.handle,bytes.get(),static_cast<ULONG>(size),0) < 0)
             throw std::runtime_error("cannot update CNG SHA-256");
@@ -111,7 +111,9 @@ public:
                 const auto member = disc::find(std::string(retail->path));
                 if (!member || member->directory || !member->component || !member->mount || member->size != movie.bytes)
                     continue;
-                const auto actual = subtitle_sfd_sha(*member);
+                const auto held=disc::open_native_file(std::string(retail->path));
+                if (!held.read || held.mount!=member->mount || held.size!=member->size) continue;
+                const auto actual = subtitle_sfd_sha(held);
                 hashed_bytes += member->size;
                 const bool match = actual == movie.sha;
                 if (match) {

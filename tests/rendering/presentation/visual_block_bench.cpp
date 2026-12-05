@@ -1,0 +1,373 @@
+// One ordered scene with a CT24/Z16S field, moving World geometry, a
+// framebuffer-reading material and an integer-depth consumer. No swapchain.
+#include "native_scene_consumer_vulkan.cpp"
+#include "render/gpu/hwdraw.cpp"
+#include "render/gpu/visual_scene_output.hpp"
+
+#include <fstream>
+#include <set>
+
+namespace {
+std::set<At1VkComputePipeline> export_pipelines,field_pipelines;
+struct Counts {unsigned depth{},field{},world_color_copies{};};
+Counts *counting{};
+}
+
+extern "C" At1VkComputePipeline __real_at1VkDeviceCreateComputePipeline(At1VkDevice,const At1VkComputePipelineDescriptor *);
+extern "C" At1VkComputePipeline __wrap_at1VkDeviceCreateComputePipeline(At1VkDevice dev,const At1VkComputePipelineDescriptor *desc) {
+    auto pipeline=__real_at1VkDeviceCreateComputePipeline(dev,desc);
+    if(pipeline && desc && desc->compute.entryPoint.data) {
+        auto entry=desc->compute.entryPoint;
+        std::string_view name(entry.data,entry.length==AT1_VK_STRLEN ? std::strlen(entry.data) : entry.length);
+        if(name.starts_with("cs_field_resolve"))field_pipelines.insert(pipeline);
+    }
+    if(pipeline && desc && desc->label.data) {
+        const auto label=desc->label;
+        const std::string_view name(label.data,label.length==AT1_VK_STRLEN ? std::strlen(label.data) : label.length);
+        if(name=="native depth export" || name=="native authored depth")export_pipelines.insert(pipeline);
+    }
+    return pipeline;
+}
+
+extern "C" void __real_at1VkEncoderDispatch(At1VkEncoder,const At1VkComputeDispatch *,std::size_t,const At1VkComputeUse *,std::size_t);
+extern "C" void __wrap_at1VkEncoderDispatch(At1VkEncoder enc,const At1VkComputeDispatch *work,std::size_t count,const At1VkComputeUse *uses,std::size_t n) {
+    if(counting)for(std::size_t i=0;i<count;++i) {
+        counting->depth+=export_pipelines.contains(work[i].pipeline);
+        counting->field+=field_pipelines.contains(work[i].pipeline);
+    }
+    __real_at1VkEncoderDispatch(enc,work,count,uses,n);
+}
+
+namespace {
+void observe_copy(At1VkTexture target) {
+    if(counting && at1VkTextureGetFormat(target)==At1VkTextureFormat_RGBA8Unorm &&
+       at1VkTextureGetUsage(target)==(At1VkTextureUsage_TextureBinding|At1VkTextureUsage_CopyDst))
+        ++counting->world_color_copies;
+}
+}
+
+extern "C" void __real_at1VkEncoderCopyTextureToTexture(At1VkEncoder,const At1VkTexelCopyTextureInfo *,const At1VkTexelCopyTextureInfo *,const At1VkExtent3D *);
+extern "C" void __wrap_at1VkEncoderCopyTextureToTexture(At1VkEncoder enc,const At1VkTexelCopyTextureInfo *src,const At1VkTexelCopyTextureInfo *dst,const At1VkExtent3D *size) {
+    observe_copy(dst->texture);
+    __real_at1VkEncoderCopyTextureToTexture(enc,src,dst,size);
+}
+extern "C" void __real_at1VkEncoderCopyTexturePair(At1VkEncoder,const At1VkTexelCopyTextureInfo *,const At1VkTexelCopyTextureInfo *,const At1VkExtent3D *);
+extern "C" void __wrap_at1VkEncoderCopyTexturePair(At1VkEncoder enc,const At1VkTexelCopyTextureInfo *src,const At1VkTexelCopyTextureInfo *dst,const At1VkExtent3D *size) {
+    observe_copy(dst[0].texture);observe_copy(dst[1].texture);
+    __real_at1VkEncoderCopyTexturePair(enc,src,dst,size);
+}
+
+namespace ps2::renderer::gpu {
+namespace {
+
+using namespace hw::live;
+namespace scene_api=::at1::vulkan_scene;
+constexpr unsigned logical_w=640,logical_h=448,layers=24,objects=40;
+constexpr unsigned layout_id=700;
+constexpr scene_source::Matrix identity{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};
+
+At1VkSubmissionIndex finish(At1VkEncoder encoder) {
+    flush_world_parameters();
+    auto cmd=at1VkEncoderFinish(encoder);
+    need(cmd,"finish mixed scene");
+    auto submitted=at1VkSubmit(g_device,1,&cmd);
+    need(submitted,"submit mixed scene");
+    at1VkCommandBufferRelease(cmd);
+    at1VkEncoderRelease(encoder);
+    hw::scene_submitted();
+    return submitted;
+}
+
+State field_state() {
+    auto draw=state(0,PSMCT24,logical_w,logical_h);
+    draw.prim=0x43u;
+    draw.ctx[0].zbuf=0x0a000000u;
+    draw.ctx[0].alpha=0x44u|(128ull<<32);
+    draw.ctx[0].test=0x50000u|(1u<<12)|(64u<<4)|(5u<<1)|1u;
+    return draw;
+}
+
+void queue_field(unsigned terrain_x_offset) {
+    auto draw=field_state();
+    draw.prim=0x173u;
+    draw.texa=1u<<15;draw.fogcol=0x5f9182u;
+    auto &context=draw.ctx[0];
+    context.tex0=(1ull<<14)|(std::uint64_t(PSMT8H)<<20)|(1ull<<26)|(1ull<<30)|(1ull<<34);
+    context.tex1=1u<<5;
+    constexpr std::uint64_t image_id=at1_tim2_transfer::kNativeSourceBit|0xf51001u;
+    constexpr std::uint64_t palette_id=at1_tim2_transfer::kNativeSourceBit|0xf51002u;
+    const std::array<std::uint8_t,4> indices{1,1,1,1};
+    std::array<std::uint32_t,256> colors{};colors[1]=0x808e471fu;
+    publish_image({{image_id,0,0},2,2,PSMT8H,indices});
+    publish_image({{palette_id,0,0},256,1,PSMCT32,{reinterpret_cast<const std::uint8_t *>(colors.data()),sizeof colors}});
+    const scene_source::PaletteSource palette{{palette_id,0,0},0,256,0,0,scene_source::PaletteSource::Order::linear};
+    std::array<unsigned,kSetupWords> setup{};make_setup(draw,draw.prim,setup.data());
+    const auto image=bind_native_image(setup.data(),nullptr,{image_id,0,0},palette);
+    need(bool(image),"immutable indexed field image");
+    for(unsigned i=0;i<layers;++i) {
+        const unsigned x=70+terrain_x_offset+i%3,y=40+i%5;
+        std::array<Vertex,3> triangle{};
+        for(unsigned j=0;j<3;++j) {
+            auto &p=triangle[j];
+            p.x=16*(x+(j==1 ? 200 : 0));p.y=16*(y+(j==2 ? 180 : 0));
+            p.z=30+i+(j==1 ? 32 : 0);p.q=1;p.r=20+i*8;p.g=140-i*4;p.b=244-i*3;
+            p.a=(i%3==0 ? 32 : 96);p.f=255;
+        }
+        draw.ctx[0].test=0x50000u|(1u<<12)|((64u+i%4)<<4)|(5u<<1)|1u;
+        queue_vertices(draw,triangle,2,image);
+    }
+}
+
+void queue_actors() {
+    auto mesh=std::make_shared<scene_source::WorldGeometry>();
+    mesh->revision=1;mesh->count=6;mesh->topology=scene_source::WorldTopology::triangles;
+    constexpr std::array<std::array<unsigned,2>,6> corners{{{0,0},{22,0},{0,18},{22,0},{22,18},{0,18}}};
+    for(unsigned i=0;i<corners.size();++i) {
+        mesh->vertices[i].local={float(corners[i][0]),float(corners[i][1]),200.f,1.f};
+        mesh->vertices[i].rgba=0x80808080u;
+    }
+    for(unsigned i=0;i<objects;++i) {
+        const bool feedback=i+1==objects;
+        auto draw=field_state();
+        draw.prim=feedback ? 0x43u : 3u;
+        // The arbitrary bit mask needs the exact destination RGB before this draw.
+        if(feedback)draw.ctx[0].frame|=0x00000f00ull<<32;
+        draw.ctx[0].test=0x50000;
+        scene_source::WorldDraw source;
+        source.instance=100+i;source.resource=77;source.lifetime=55;source.frame=1;
+        source.geometry=mesh;source.prim=draw.prim;source.space=scene_source::WorldSpace::world;
+        source.source.version=scene_source::qmap_version;source.source.kind=scene_source::actor_strip;
+        source.source.camera.identity=source.source.camera.generation=source.source.camera.sample=1;
+        source.source.camera.view=source.source.camera.projection=identity;
+        source.model=identity;source.tint=0x80324278u+i;
+        source.model[3]={float(75+(i%10)*37),float(68+(i/10)*39),float(i),1.f};
+        visual_state::ObjectOwner owner;
+        owner.publish(source,{1,0});
+        source.model[3][0]+=16;
+        source.visual=std::make_shared<const scene_source::VisualWorldState>(
+            scene_source::VisualWorldState{{1,16'000'000},owner.publish(source,{1,16'000'000}),{},{}});
+        draw_world_geometry(draw,source);
+        need(!LV.ops.empty() && bool(LV.ops.back().world),"World draw missing");
+    }
+}
+
+struct SamplerGroup {
+    At1VkDescriptorSetLayout layout{};
+    SamplerGroup() {
+        auto entry=AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
+        entry.visibility=At1VkShaderStage_Fragment;entry.type=At1VkDescriptor_SampledImage;
+        auto desc=AT1_VK_DESCRIPTOR_SET_LAYOUT_DESCRIPTOR_INIT;
+        desc.entries=&entry;desc.entryCount=1;
+        layout=at1VkDeviceCreateDescriptorSetLayout(g_device,&desc);
+        need(layout,"create visual sampling layout");
+    }
+    At1VkDescriptorSet operator()(At1VkTexture image) const {
+        auto entry=AT1_VK_DESCRIPTOR_SET_ENTRY_INIT;entry.textureView=image;
+        auto desc=AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;desc.layout=layout;desc.entries=&entry;desc.entryCount=1;
+        return at1VkDeviceCreateDescriptorSet(g_device,&desc);
+    }
+    ~SamplerGroup(){at1VkDescriptorSetLayoutRelease(layout);}
+};
+
+std::shared_ptr<OwnedScene> make_scene(unsigned w,unsigned h,unsigned terrain_x_offset=0) {
+    hw::scene_extent(w,h,logical_w,logical_h);
+    initialize_fixture_target(field_state());
+    hw::scene_prepare();
+    auto encoder=at1VkBeginEncoding(g_device);hw::scene_encode(encoder,~0u);finish(encoder);
+    auto &surface=*SC.gen;
+    LOp opening{};opening.picture_layout=layout_id;
+    opening.motion_clear=std::array<std::uint8_t,4>{0,0,0,128};
+    motion_begin_native(surface,opening);
+    queue_field(terrain_x_offset);
+    // Seal the ordered Screen prefix before adding the downstream World
+    // writers. Keep its captured geometry, material leases and action order.
+    auto &z=*surface.depth_owner;
+    surface.motion_clean_color=z.motion_clean_z={LV.motion_epoch,layout_id};
+    for(auto &op:LV.ops) { op.picture=1;op.picture_layout=layout_id;op.motion_epoch=LV.motion_epoch; }
+    hw::scene_prepare();
+    encoder=at1VkBeginEncoding(g_device);hw::scene_encode(encoder,~0u);finish(encoder);
+    need(surface.motion && surface.motion->native,"retain Field prefix");
+    auto scene=std::make_shared<OwnedScene>(*surface.motion->native);
+    queue_actors();
+    for(const auto &op:LV.ops)if(op.world)scene->actions.emplace_back(OwnedScene::World{op.world});
+    for(auto &op:LV.ops) {
+        op.picture=1;op.picture_layout=layout_id;op.motion_epoch=LV.motion_epoch;
+    }
+    hw::scene_prepare();
+    encoder=at1VkBeginEncoding(g_device);hw::scene_encode(encoder,~0u);
+    scene->geometry_current=false;
+    need(scene->prepare_source(encoder),"prepare mixed scene resources");
+    auto submitted=finish(encoder);
+    need(at1VkDevicePoll(g_device,true,&submitted),"complete mixed publication");
+    need(scene->geometry->world_actions==objects && !scene->geometry->fields.empty(),
+         "mixed scene must contain native World objects and ordered Field waves");
+    return scene;
+}
+
+// Read the scene planes and optional final drawable after the timed fence. Capture one
+// copy of every sampled phase; compare whole files across revisions.
+using PixelBounds=std::array<std::uint32_t,4>;
+void capture(std::ostream &out,const scene_api::VisualTarget &target,SceneDepth &depth,At1VkTexture drawable,
+             const std::optional<PixelBounds> &bounds) {
+    const auto w=target.layout().width,h=target.layout().height;
+    const std::uint64_t bytes=std::uint64_t(w)*h*4;
+    const auto display_bytes=drawable ? std::uint64_t(g_surface_width)*g_surface_height*4 : 0;
+    auto buffer=make_buffer(bytes*3+display_bytes,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
+    auto enc=at1VkBeginEncoding(g_device);
+    const auto floating=target.views().depth;
+    // The baseline window depth supports sampling. Export at identical
+    // texel centers into a transfer-capable target on both revisions.
+    auto copy=make_gen(w,h,w,h);
+    surface_resampler.draw(g_device,enc,{target.color(),depth.integer,floating},{w,h,1.f},
+                           {copy->color,copy->depth_owner->integer,copy->depth},{w,h,1.f});
+    unsigned plane=0;
+    for(auto texture:{copy->color,copy->depth_owner->integer,copy->depth}) {
+        auto from=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;from.texture=texture;
+        if(plane==2)from.aspect=At1VkTextureAspect_DepthOnly;
+        auto to=AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT;to.buffer=buffer;
+        to.layout={bytes*plane++,w*4,h};
+        const At1VkExtent3D size{w,h,1};
+        at1VkEncoderCopyTextureToBuffer(enc,&from,&to,&size);
+    }
+    if (drawable) {
+        auto from=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;from.texture=drawable;
+        auto to=AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT;to.buffer=buffer;
+        to.layout={bytes*3,g_surface_width*4,g_surface_height};
+        const At1VkExtent3D extent{g_surface_width,g_surface_height,1};
+        at1VkEncoderCopyTextureToBuffer(enc,&from,&to,&extent);
+    }
+    finish(enc);
+    std::vector<char> pixels(bytes*3+display_bytes);
+    need(read_replay_buffer(buffer,pixels.size(),pixels.data()),"read all mixed-scene planes");
+    at1VkBufferRelease(buffer);
+    if (bounds) {
+        const auto [left,top,width,height]=*bounds;
+        need(left<=w && top<=h && width<=w-left && height<=h-top,"valid certified source bounds");
+        for (unsigned y=0;y<h;++y) for (unsigned x=0;x<w;++x) {
+            if (y>=top && y-top<height && x>=left && x-left<width) continue;
+            const auto *rgb=pixels.data()+(std::size_t(y)*w+x)*4;
+            need(!rgb[0] && !rgb[1] && !rgb[2],"all pixels outside certified bounds must be black");
+        }
+        std::printf("SOURCE_BOUNDS %u %u %u %u\n",left,top,width,height);
+    }
+    out.write(pixels.data(),pixels.size());
+}
+
+int bench(unsigned w,unsigned h,unsigned warmup,unsigned samples,const char *path,bool alternate_backdrop,bool moving_field,
+          unsigned drawable_w,unsigned drawable_h) {
+    need(init(Mode::primary),"initialize native renderer");
+    const auto scene=make_scene(w,h);
+    // Successive EE publications can hold the same resource-backed field while
+    // World samples move between them. Alternate two such owners at each tick.
+    const auto next=std::make_shared<OwnedScene>(*scene);
+    next->picture=scene->picture+1;
+    if(alternate_backdrop) {
+        next->clear={83,39,121,128};
+        next->geometry_current=false;
+        const auto encoder=at1VkBeginEncoding(g_device);
+        need(next->prepare_source(encoder),"prepare second backdrop publication");
+        const auto submitted=finish(encoder);
+        need(at1VkDevicePoll(g_device,true,&submitted),"complete second backdrop publication");
+    }
+    using Texture=std::unique_ptr<std::remove_pointer_t<At1VkTexture>,decltype(&at1VkTextureRelease)>;
+    Texture drawable(nullptr,at1VkTextureRelease);
+    RetainedPicture picture{};
+    std::uint32_t words[8]{};
+    SamplerGroup scene_sampler;
+    if (drawable_w && drawable_h) {
+        g_surface_width=drawable_w;
+        g_surface_height=drawable_h;
+        g_surface_format=At1VkTextureFormat_BGRA8Unorm;
+        const std::array formats{g_surface_format};
+        need(prepare_surface_programs(formats) && select_surface_programs(),"prepare display compositor");
+        auto desc=AT1_VK_TEXTURE_DESCRIPTOR_INIT;
+        desc.size={drawable_w,drawable_h,1};
+        desc.format=g_surface_format;
+        desc.usage=At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_CopySrc;
+        drawable.reset(at1VkDeviceCreateTexture(g_device,&desc));
+        need(bool(drawable),"create offscreen presentation target");
+        const auto fit=native_video::fit(int(drawable_w),int(drawable_h),at1::camera::AspectRatio{int(w),int(h)});
+        words[0]=w; words[1]=h; words[5]=unsigned(fit.width); words[6]=unsigned(fit.height);
+        words[7]=native_video::presentation_options(0,true);
+        std::printf("DISPLAY scene=%ux%u viewport=%ux%u drawable=%ux%u format=BGRA8Unorm\n",
+                    w,h,words[5],words[6],drawable_w,drawable_h);
+    }
+    auto group=[&](At1VkTexture color) { return drawable ? make_blit_group(color) : scene_sampler(color); };
+    VisualSceneOutput display(g_device,2);
+    const auto source=scene_api::VisualTarget::retain_source({layout_id,w,h},1,SC.gen->color,0xffffffu,SC.gen->x_scale);
+    At1VkSubmissionIndex completed{};
+    std::ofstream oracle(path,std::ios::binary);
+    need(bool(oracle),"open per-phase oracle");
+    std::shared_ptr<OwnedScene> published=scene;
+    for(unsigned frame=0;frame<warmup+samples+(alternate_backdrop || moving_field ? 8 : 4);++frame) {
+        unsigned phase=frame%4;
+        const auto time=std::int64_t(phase)*4'000'000;
+        const auto overall_start=std::chrono::steady_clock::now();
+        if (moving_field && !phase) {
+            published=make_scene(w,h,((frame/4)%2)*125);
+            published->picture=frame/4+1;
+        }
+        const auto &current=moving_field ? published : ((frame/4)%2 ? next : scene);
+        if(!phase)display.publish(current,source);
+        Counts counts;counting=&counts;
+        const auto start=std::chrono::steady_clock::now();
+        const auto reuse=display.reuse({1,completed},time);
+        auto *slot=reuse ? reuse->slot : display.prepare({1,completed},group);
+        need(slot && !reuse,"moving World requires a new raster");
+        const auto encoder=at1VkBeginEncoding(g_device);
+        need(current->record_at(time,encoder,*slot->target),"record complete mixed scene");
+        auto &depth=*LV.replay_scratch.planes->depth_owner;
+        const bool needed_depth_export=depth.integer_pending();
+        depth.ensure_integer(encoder,w,h,slot->target->views().depth);
+        std::optional<PixelBounds> bounds;
+        if (drawable) {
+            post::write_picture_uniform(words);
+            auto content=current->content_key();
+            // Build this same fixture against revisions before and after the
+            // recorded scene could certify its untouched black background.
+            [&](const auto &output) {
+                if constexpr(requires { output.black_content_bounds(*slot,false,w,h); }) {
+                    auto certified=output.black_content_bounds(*slot,false,w,h);
+                    encode_picture(encoder,drawable.get(),picture,words,slot->group,content,certified);
+                    bounds=certified;
+                } else
+                    encode_picture(encoder,drawable.get(),picture,words,slot->group,content);
+            }(display);
+        }
+        completed=finish(encoder);
+        display.submitted(*slot,{1,completed},false);
+        need(at1VkDevicePoll(g_device,true,&completed),"retire whole mixed scene");
+        const auto elapsed=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
+        const auto total=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-overall_start).count();
+        counting=nullptr;
+        if (moving_field && frame>=warmup && frame<warmup+samples)
+            std::printf("FULL %u %.6f\n",phase,total);
+        if(frame>=warmup && frame<warmup+samples)
+            std::printf("SAMPLE %u %.6f exports=%u folds=%u color_copies=%u\n",phase,elapsed,counts.depth,counts.field,counts.world_color_copies);
+        if(frame>=warmup+samples)capture(oracle,*slot->target,depth,drawable.get(),bounds);
+        if(!frame)std::printf("SCENE %ux%u field_layers=%u worlds=%u waves=%zu final_depth_pending=%d\n",
+            w,h,layers,objects,scene->geometry->fields.size(),needed_depth_export);
+    }
+    need(bool(oracle),"write all pixel oracles");
+    return 0;
+}
+}
+}
+
+int main(int argc,char **argv) try {
+    if (argc<6) throw std::runtime_error("usage: visual-block WIDTH HEIGHT WARMUP SAMPLES PLANES [--moving-field|--alternate-backdrop] [--drawable WIDTH HEIGHT]");
+    bool alternate_backdrop=false,moving_field=false;
+    unsigned drawable_w=0,drawable_h=0;
+    for (int i=6;i<argc;++i) {
+        const std::string_view option=argv[i];
+        if (option=="--alternate-backdrop") alternate_backdrop=true;
+        else if (option=="--moving-field") moving_field=true;
+        else if (option=="--drawable" && i+2<argc) {
+            drawable_w=std::stoul(argv[++i]); drawable_h=std::stoul(argv[++i]);
+            if (!drawable_w || !drawable_h) throw std::runtime_error("empty drawable");
+        } else throw std::runtime_error("unknown or incomplete benchmark option");
+    }
+    if (moving_field && alternate_backdrop) throw std::runtime_error("use one terrain workload");
+    struct Lifetime {~Lifetime(){ps2::renderer::gpu::shutdown();}} lifetime;
+    return ps2::renderer::gpu::bench(std::stoul(argv[1]),std::stoul(argv[2]),std::stoul(argv[3]),std::stoul(argv[4]),argv[5],alternate_backdrop,moving_field,drawable_w,drawable_h);
+} catch(const std::exception &e) {std::cerr<<e.what()<<'\n';return 1;}

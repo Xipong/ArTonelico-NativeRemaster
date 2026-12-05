@@ -21,7 +21,7 @@ struct EffectRenderer::Resources {
     At1VkBuffer vertices_{};
     std::uint64_t vertex_offset_{},resource_content_key_{};
     std::uint32_t vertex_count_{};
-    bool writes_scene_depth_{},supports_paired_depth_{},main_scene_load_only_{};
+    bool writes_scene_depth_{},supports_paired_depth_{},main_scene_load_only_{},scene_local_{};
     EffectTarget scene_{};
     At1VkDescriptorSet scene_sample_{};
     std::vector<EffectPlan::Sprite> sprites_;
@@ -40,6 +40,7 @@ struct EffectRenderer::Storage {
     std::map<SpriteKey,EffectVisualState> visual_states;
     std::map<std::uint64_t,std::vector<ResourceEvent>> resource_events;
     std::uint64_t visual_epoch{};
+    std::int64_t oldest_publication_ns=INT64_MAX;
     mutable At1VkTexture sampled_scene{};
     mutable At1VkDescriptorSet sampled_material{};
     ~Storage() {
@@ -68,6 +69,26 @@ const EffectRenderer::Resources *EffectRenderer::Recording::resources_at(std::in
     const auto after=std::upper_bound(events_.begin(),events_.end(),time_ns,
         [](auto time,const auto &event){return time<event.time_ns;});
     return after==events_.begin() ? nullptr : (after-1)->value.get();
+}
+
+bool EffectRenderer::Recording::scene_local_at(std::int64_t time) const noexcept {
+    const auto *selected=resources_at(time);
+    return !selected || selected->scene_local_;
+}
+
+bool EffectRenderer::Recording::same_scene_sample(std::int64_t time,const Recording &old,std::int64_t old_time) const noexcept {
+    const auto *selected=resources_at(time);
+    if(selected!=old.resources_at(old_time))return false;
+    if(!selected)return true;
+    if(!selected->scene_local_)return false;
+    if(this==&old && time==old_time)return true;
+    // The immutable plan includes the selected cel, materials and order.
+    // Its channels are captured by each publication and may differ even
+    // when both samples select the same resource activation.
+    const auto &current=visual_channels_.at(selected),&previous=old.visual_channels_.at(selected);
+    for(std::size_t i=0;i<current.size();++i)
+        if(current[i]->evaluate(time)!=previous[i]->evaluate(old_time))return false;
+    return true;
 }
 
 EffectRenderer::Resources::~Resources() {
@@ -191,6 +212,9 @@ std::unique_ptr<EffectRenderer::Recording> EffectRenderer::prepare(const Group &
     auto out=std::make_shared<Resources>();
     out->owner_=storage_;
     out->scene_=scene;out->scene_sample_=bindings.source[0];
+    // With just the scene target and immutable image materials, replay has
+    // no private render targets or backdrop snapshots to update.
+    out->scene_local_=source.surfaces.size()==1 && !out->scene_sample_;
     out->vertex_count_=static_cast<std::uint32_t>(plan->vertices.size());
     VisualContent content;
     content.bytes(std::as_bytes(std::span(plan->vertices)));
@@ -236,6 +260,7 @@ std::unique_ptr<EffectRenderer::Recording> EffectRenderer::prepare(const Group &
                                out->vertex_count_,out->passes_)) return {};
     if(s.visual_epoch!=source.visual_epoch) {
         s.visual_states.clear();s.resource_events.clear();s.visual_epoch=source.visual_epoch;
+        s.oldest_publication_ns=INT64_MAX;
     }
     if(const auto prior=s.resource_events.find(source.owner);prior!=s.resource_events.end() &&
         !prior->second.empty() && prior->second.back().time_ns<=source.time_ns) {
@@ -292,12 +317,22 @@ std::unique_ptr<EffectRenderer::Recording> EffectRenderer::prepare(const Group &
     // already queued recordings own their resources and numeric keys.
     if(source.time_ns>=0) {
         const auto oldest=source.time_ns-ps2::scene_source::visual_history_ns;
-        std::erase_if(s.visual_states,[&](const auto &entry) {
-            return entry.second.current_ns>=0 && entry.second.current_ns<oldest;
-        });
-        std::erase_if(s.resource_events,[&](const auto &entry) {
-            return !entry.second.empty() && entry.second.back().time_ns<oldest;
-        });
+        // Updates can move the oldest owner's timestamp forward. Keep a
+        // conservative lower bound until any owner could actually expire.
+        s.oldest_publication_ns=std::min(s.oldest_publication_ns,source.time_ns);
+        if(s.oldest_publication_ns<oldest) {
+            s.oldest_publication_ns=INT64_MAX;
+            const auto expired=[&](std::int64_t stamp) {
+                if(stamp<0)return false;
+                if(stamp<oldest)return true;
+                s.oldest_publication_ns=std::min(s.oldest_publication_ns,stamp);
+                return false;
+            };
+            std::erase_if(s.visual_states,[&](const auto &entry) {return expired(entry.second.current_ns);});
+            std::erase_if(s.resource_events,[&](const auto &entry) {
+                return !entry.second.empty() && expired(entry.second.back().time_ns);
+            });
+        }
     }
     return recording;
 }

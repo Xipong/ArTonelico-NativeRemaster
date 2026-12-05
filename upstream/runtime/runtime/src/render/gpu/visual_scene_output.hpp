@@ -47,9 +47,18 @@ public:
         return {};
     }
 
+    std::optional<std::array<std::uint32_t,4>> black_content_bounds(const Slot &slot,bool reused,
+            std::uint32_t width,std::uint32_t height) const noexcept {
+        const auto &owner=reused ? recording_ : scene_;
+        if (!owner || !slot.target || slot.target->layout().width!=width || slot.target->layout().height!=height)
+            return {};
+        return owner->black_content_bounds(*slot.target);
+    }
+
     void submitted(Slot &slot,Fence fence,bool reused) {
         slot.submitted=fence;
         if (reused) return; // same queue: the read extends the slot's last consumer
+        scene_->recording_submitted(*slot.target);
         if (!scene_->reusable_recording(*slot.target)) { forget_recording(); return; }
         recording_=scene_;
         recorded_slot_=&slot;
@@ -78,7 +87,7 @@ public:
         using Texture=std::unique_ptr<std::remove_pointer_t<At1VkTexture>,decltype(&at1VkTextureRelease)>;
         Texture color(at1VkDeviceCreateTexture(device_,&desc),at1VkTextureRelease);
         desc.format=::at1::vulkan_scene::Painter::depth_format;
-        desc.usage=At1VkTextureUsage_DepthStencilAttachment|At1VkTextureUsage_TextureBinding|At1VkTextureUsage_CopyDst;
+        desc.usage=At1VkTextureUsage_DepthStencilAttachment|At1VkTextureUsage_TextureBinding|At1VkTextureUsage_CopyDst|At1VkTextureUsage_CopySrc;
         Texture depth(at1VkDeviceCreateTexture(device_,&desc),at1VkTextureRelease);
         if (!color || !depth) throw std::runtime_error("cannot allocate visual color/depth images");
         auto target=Target::retain(layout,next_generation_,color.get(),depth.get(),views.depth_max,views.x_scale);

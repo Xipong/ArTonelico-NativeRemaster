@@ -1,15 +1,16 @@
 #!/usr/bin/env python3
 """Build/run the native QHD draw component from Git snapshots (WSL driver).
 
-Use isolated AGENT_OBJ_DIR and AGENT_OUT_DIR. Windows/Vulkan refuses all hardware besides
-RX 6800 XT. --platform linux is an explicit, noncomparable
-software adapter run. No client, SDL, game data, surface or window.
+Use isolated AGENT_OBJ_DIR and AGENT_OUT_DIR. Both platforms record the physical
+adapter identity. Linux also supports an explicitly requested CPU Vulkan device.
+No client, SDL, game data, surface or window.
 --compare REF alternates fresh baseline and candidate processes on one adapter.
 """
 import argparse
 import base64
 import hashlib
 import json
+import math
 import os
 import re
 import shlex
@@ -23,6 +24,7 @@ from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools'))
+from build_vulkan import fixture_library_digest
 from windows_toolchain import SDK_ROOT, powershell_command, require_compiler
 RUNTIME = Path('upstream/runtime')
 GPU = RUNTIME / 'runtime/src/render/gpu'
@@ -58,7 +60,7 @@ def ps_quote(value):
     return "'" + str(value).replace("'", "''") + "'"
 
 
-def build(ref, data, args, work, bench, boundary):
+def build(ref, data, args, sdk, work, bench, boundary):
     work.mkdir()
     bound = work / 'bound'
     bound.mkdir()
@@ -80,7 +82,6 @@ def build(ref, data, args, work, bench, boundary):
                                                      'vulkan_effect', 'scene_renderer', 'hse_geometry', 'visual_scene'))]
     windows = args.platform == 'windows'
     path = win if windows else str
-    sdk = args.sdk
     compiler = shlex.split(args.cxx)
     lib = sdk / ('lib/libat1_vulkan.dll.a' if windows else 'lib/libat1_vulkan.so')
     flags = ['-std=c++20', '-DAT1_NATIVE_VULKAN_WITH_RENDERER', '-O2', '-DNDEBUG', '-ffp-contract=off', '-ffunction-sections', '-fdata-sections',
@@ -135,7 +136,7 @@ def run(binary, args, workload):
         if args.software_vulkan:
             env['AT1_TEST_SOFTWARE_ADAPTER'] = '1'
         if args.vulkan_icd:
-            env['VK_ICD_FILENAMES'] = args.vulkan_icd
+            env['VK_DRIVER_FILES'] = args.vulkan_icd
         command = [binary, *argv]
     # A software adapter rasterizes eight full QHD frames in each batch.
     # Allow for startup and the two additional frames used for pixel checks.
@@ -152,17 +153,21 @@ def run(binary, args, workload):
                       if 'shader route:' in line or 'shader compiler:' in line]
     texture_hashes = re.findall(r'hash[07]=([0-9a-f]{16})', texture)
     rows = [list(map(float, line.split()[1:])) for line in stdout.splitlines() if line.startswith('SAMPLE ')]
-    if len(texture_hashes) != 2 or len(rows) != args.samples or any(not 0 < a <= b for a, b in rows):
+    if len(texture_hashes) != 2 or len(rows) != args.samples or any(not 0 < a <= b or cpu < 0 for a, b, cpu in rows):
         raise RuntimeError(f'invalid benchmark output:\n{stdout}\n{stderr}')
     return {'adapter': adapter, 'compiler_route': settings_proof, 'texture': texture, 'hashes': texture_hashes,
             'batch_ms': rows}
 
 
 def metrics(rows):
-    # Batch end is checked by a queue completion callback; neither metric is
-    # a pure GPU timestamp. Median across batches, per workload iteration.
-    return dict(zip(('host_encode_submit_ms', 'queue_completed_ms'),
-                    [statistics.median(column) / 8 for column in zip(*rows)]))
+    # Each observation is the per-frame mean of one eight-frame batch.
+    result = {}
+    for name, column in zip(('host_encode_submit_ms', 'queue_completed_ms', 'record_thread_cpu_ms'), zip(*rows)):
+        values = sorted(value / 8 for value in column)
+        result[name] = statistics.median(values)
+        for percentile in (95, 99):
+            result[f'{name}_p{percentile}'] = values[math.ceil(len(values) * percentile / 100) - 1]
+    return result
 
 
 def main():
@@ -172,9 +177,10 @@ def main():
 
     p.add_argument('--platform', choices=('windows', 'linux'), default='windows')
     p.add_argument('--sdk', type=Path, help='Vulkan SDK (or AT1_VULKAN_ROOT / AT1_LINUX_VULKAN_ROOT)')
+    p.add_argument('--compare-sdk', type=Path, help='candidate Vulkan SDK for --compare')
     p.add_argument('--cxx', help='compiler command (or AT1_WINDOWS_CXX / CXX)')
     p.add_argument('--software-vulkan', action='store_true', help='explicit Linux software adapter run')
-    p.add_argument('--vulkan-icd', default=os.environ.get('VK_ICD_FILENAMES'), help='explicit Vulkan driver manifest')
+    p.add_argument('--vulkan-icd', default=os.environ.get('VK_DRIVER_FILES') or os.environ.get('VK_ICD_FILENAMES'), help='explicit Vulkan driver manifest')
     p.add_argument('--warmup', type=int, default=8, help='untimed 8-iteration batches in each process')
     p.add_argument('--samples', type=int, default=20, help='timed 8-iteration batches in each process')
     p.add_argument('--repeats', type=int, default=3, help='fresh processes per workload/ref; A/B then B/A')
@@ -204,6 +210,19 @@ def main():
     revisions = ([resolve(args.ref), resolve(args.compare)] if args.compare else [resolve(args.ref)])
     if len(revisions) != len(set(revisions)):
         p.error('candidate is identical to the baseline revision')
+    if args.compare_sdk and not args.compare:
+        p.error('--compare-sdk requires --compare')
+    sdks = {ref: args.sdk for ref in revisions}
+    if args.compare_sdk:
+        sdks[revisions[1]] = args.compare_sdk.resolve(strict=True)
+    libraries = {}
+    for ref, sdk in sdks.items():
+        receipt = json.loads((sdk / 'build-receipt.json').read_text())
+        sources = receipt['sources']
+        libraries[ref] = fixture_library_digest(sdk, 'at1_vulkan.dll' if windows else 'libat1_vulkan.so', receipt)
+        actual = read_cmd('git', 'ls-tree', '-r', '--name-only', ref, 'upstream/runtime/engine/vulkan').decode().splitlines()
+        if set(actual) != set(sources) or any(sha(read_cmd('git', 'show', f'{ref}:{name}')) != sources[name] for name in actual):
+            p.error(f'SDK at {sdk} does not match Vulkan sources at {ref}')
     archives = {ref: archive(ref) for ref in revisions}
 
     bench = PROGRAM.read_bytes()
@@ -213,9 +232,9 @@ def main():
                   benchmark_sha256=sha(bench), runner_sha256=sha(Path(__file__).read_bytes()),
                   boundary_sha256=sha(boundary), source_archives_sha256={ref: sha(data) for ref, data in archives.items()},
                   compiler=read_cmd(*shlex.split(args.cxx), '--version').decode(),
-                  vulkan_sha256=sha((args.sdk / ('lib/at1_vulkan.dll' if windows else 'lib/libat1_vulkan.so')).read_bytes()),
+                  vulkan_sha256=libraries,
                   measurements=[])
-    binaries = {ref: build(ref, archives[ref], args, Path(os.environ['AGENT_OBJ_DIR']) / ref[:12], bench, boundary)
+    binaries = {ref: build(ref, archives[ref], args, sdks[ref], Path(os.environ['AGENT_OBJ_DIR']) / ref[:12], bench, boundary)
                 for ref in revisions}
     adapter = None
     for workload in ('resident', 'stream'):

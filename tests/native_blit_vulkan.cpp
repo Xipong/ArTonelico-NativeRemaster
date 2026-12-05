@@ -32,6 +32,8 @@ struct BlitProbe {
     Owned<At1VkDevice, at1VkDeviceRelease> device;
     std::unique_ptr<vulkan_test::NativePipelineLayout> layout;
     Owned<At1VkRenderPipeline, at1VkRenderPipelineRelease> pipeline;
+    Owned<At1VkRenderPipeline, at1VkRenderPipelineRelease> native_size, area;
+    Owned<At1VkSampler, at1VkSamplerRelease> point_sampler;
     std::string name;
 
     explicit BlitProbe(const char *shader) {
@@ -63,11 +65,21 @@ struct BlitProbe {
         pipeline_desc.fragment = &fragment;
         pipeline_desc.primitive.topology = At1VkPrimitiveTopology_TriangleList;
         layout.reset(new vulkan_test::NativePipelineLayout(device.get(),{{
+            vulkan_test::binding(0,At1VkDescriptor_Sampler),
             vulkan_test::binding(1,At1VkDescriptor_UniformBuffer),
             vulkan_test::binding(2,At1VkDescriptor_SampledImage)}}));
         pipeline_desc.layout=layout->value;
         pipeline.reset(at1VkDeviceCreateRenderPipeline(device.get(), &pipeline_desc));
-        require(bool(pipeline), "blit pipeline creation failed");
+        fragment.entryPoint = text("fs_native_size");
+        native_size.reset(at1VkDeviceCreateRenderPipeline(device.get(), &pipeline_desc));
+        pipeline_desc.vertex.entryPoint = text("vs_area");
+        fragment.entryPoint = text("fs_area");
+        area.reset(at1VkDeviceCreateRenderPipeline(device.get(), &pipeline_desc));
+        auto sampler = AT1_VK_SAMPLER_DESCRIPTOR_INIT;
+        sampler.minFilter = sampler.magFilter = At1VkFilterMode_Nearest;
+        sampler.addressModeU = sampler.addressModeV = At1VkAddressMode_ClampToEdge;
+        point_sampler.reset(at1VkDeviceCreateSampler(device.get(), &sampler));
+        require(pipeline && native_size && area && point_sampler, "blit programs or sampler unavailable");
     }
 
     Owned<At1VkTexture, at1VkTextureRelease> texture(At1VkExtent3D size, At1VkTextureUsage usage) {
@@ -112,9 +124,11 @@ struct BlitProbe {
         at1VkUploadTexture(device.get(),&destination,fields,field_bytes,&rows,&source_size);
         Owned<At1VkTexture,at1VkTextureRelease> source_view(at1VkTextureAddRef(uploaded.get()));
         require(bool(source_view),"blit input view");
-        std::array<At1VkDescriptorSetEntry,2> entries{AT1_VK_DESCRIPTOR_SET_ENTRY_INIT,AT1_VK_DESCRIPTOR_SET_ENTRY_INIT};
+        std::array<At1VkDescriptorSetEntry,3> entries{AT1_VK_DESCRIPTOR_SET_ENTRY_INIT,AT1_VK_DESCRIPTOR_SET_ENTRY_INIT,
+                                                       AT1_VK_DESCRIPTOR_SET_ENTRY_INIT};
         entries[0].binding=1;entries[0].buffer=params_gpu.get();
         entries[1].binding=2;entries[1].textureView=source_view.get();
+        entries[2].binding=0;entries[2].sampler=point_sampler.get();
         auto group_desc = AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;
         group_desc.layout = layout->groups[0];
         group_desc.entryCount = entries.size();
@@ -138,7 +152,10 @@ struct BlitProbe {
         {
             const auto pass = at1VkEncoderBeginRenderPass(encoder.get(), &desc);
             require(bool(pass), "begin blit pass");
-            at1VkRenderPassSetPipeline(pass, pipeline.get());
+            const bool exact = (params[7] & 0x80000000u) && sw == w && sh == h;
+            const bool fractional = (params[7] & 0x80000000u) &&
+                ((4 * sw == 5 * w && 4 * sh == 5 * h) || (2 * sw == 3 * w && 2 * sh == 3 * h));
+            at1VkRenderPassSetPipeline(pass, exact ? native_size.get() : fractional ? area.get() : pipeline.get());
             at1VkRenderPassSetDescriptorSet(pass, 0, group.get(), 0, nullptr);
             if (scissor)
                 at1VkRenderPassSetScissorRect(pass, scissor[0], scissor[1], scissor[2], scissor[3]);

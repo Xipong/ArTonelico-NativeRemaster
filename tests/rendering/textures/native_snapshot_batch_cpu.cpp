@@ -113,6 +113,15 @@ int main() {
     const batch::Footprint a{box,{{{2,2},{18,2},{2,18}}},true};
     const batch::Footprint b{box,{{{18,2},{18,18},{2,18}}},true};
     assert(batch::disjoint(a,b)); // boxes are identical; diagonal crosses sample centers
+    auto wide_error=b;
+    wide_error.error=4;
+    assert(!batch::disjoint(a,wide_error)); // perturbation can reverse a thin shared edge
+    auto large_a=a,large_b=wide_error;
+    for (auto *shape:{&large_a,&large_b}) {
+        shape->bounds={0,0,320,320};
+        for (auto &p:shape->xy) { p.x*=16; p.y*=16; }
+    }
+    assert(batch::disjoint(large_a,large_b));
     auto reverse=b;
     std::reverse(reverse.xy.begin(),reverse.xy.end());
     assert(batch::disjoint(a,reverse));

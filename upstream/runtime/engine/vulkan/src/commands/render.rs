@@ -731,27 +731,10 @@ impl RenderState {
             }
             self.material_dirty = false;
         }
-        for index in 0..MAX_DESCRIPTOR_SETS as usize {
-            if pipeline.used_sets & (1 << index) == 0 { continue; }
-            let bit = 1 << index;
-            if (self.sets_dirty | !self.applied_sets) & bit != 0 {
-                let bound = self.sets[index].as_mut().unwrap();
-                device.raw.cmd_bind_descriptor_sets(
-                    command,
-                    vk::PipelineBindPoint::GRAPHICS,
-                    pipeline.layout.raw,
-                    index as u32,
-                    &[bound.set.raw],
-                    &bound.offsets,
-                );
-                if !bound.retained {
-                    encoder.keep(Keep::Group(bound.set.clone()));
-                    bound.retained = true;
-                }
-                self.applied_sets |= bit;
-                self.sets_dirty &= !bit;
-            }
-        }
+        let dirty = pipeline.used_sets & (self.sets_dirty | !self.applied_sets);
+        bind_sets(encoder, vk::PipelineBindPoint::GRAPHICS, pipeline.layout.raw, &mut self.sets, dirty);
+        self.applied_sets |= dirty;
+        self.sets_dirty &= !dirty;
         let mut slots = self.vertices_dirty & pipeline.used_vertex_slots;
         self.vertices_dirty &= !slots;
         while slots != 0 {
