@@ -112,6 +112,9 @@ struct PhysicalPrefixCache {
         const auto full_size=std::size_t(it-first_world);
         const bool comparable=same_start(previous);
         const auto opening_size=comparable ? minimum_worlds : full_size;
+        // Observation-only probes cannot yield a replay plan. Only retain a
+        // sampled pose when this draw could supply a restored or new capture.
+        auto *capture_samples=room && (cached || (comparable && !previous_probe)) ? &samples : nullptr;
         if (!cached)key->world.reserve(opening_size);
         OwnedScene::WorldPose pose;
         std::size_t restored=0;
@@ -119,7 +122,7 @@ struct PhysicalPrefixCache {
             const auto index=std::size_t(action-first_world);
             const auto &prior=cached ? cached->resident : previous;
             const auto *value=prior && index<prior->world.size() ? &prior->world[index] : nullptr;
-            auto operand=physical_world_operand(pose,std::get<OwnedScene::World>(*action),target,time,room_outside,value,room ? &samples : nullptr);
+            auto operand=physical_world_operand(pose,std::get<OwnedScene::World>(*action),target,time,room_outside,value,capture_samples);
             if (!operand)break;
             if(cached && cached->resident->world[index]==*operand) {
                 if(++restored==cached->resident->world.size()) {
