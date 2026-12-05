@@ -2016,8 +2016,7 @@ fn ct24_over(rgba: vec4i, destination: vec3f) -> vec4f {
     let rgb=(((rgba.rgb-previous)*rgba.a)>>vec3u(7u))+previous;
     return vec4f(vec3f(clamp(rgb,vec3i(0),vec3i(255))),f32(rgba.a))/255.0;
 }
-@fragment
-fn fs_ct24_sprite(in: Ct24Sprite) -> @location(0) vec4f {
+fn ct24_sprite_color(in: Ct24Sprite) -> vec4f {
     let rgba=ct24_texel(in);
     let color_mode=setups[in.setup+51u];
     if (color_mode==2u || color_mode==5u) {
@@ -2030,6 +2029,14 @@ fn fs_ct24_sprite(in: Ct24Sprite) -> @location(0) vec4f {
     }
     return ct24_over(rgba,textureLoad(dst_tex,vec2i(in.pos.xy),0).rgb);
 }
+@fragment
+fn fs_ct24_sprite(in: Ct24Sprite) -> @location(0) vec4f { return ct24_sprite_color(in); }
+
+@fragment
+fn fs_ct24_sprite_z(in: Ct24Sprite) -> NativeOut {
+    return NativeOut(ct24_sprite_color(in),min(setups[in.setup+48u],setups[in.setup+23u]));
+}
+
 @fragment
 fn fs_ct24_local(in: Ct24Sprite) -> @location(0) vec4f {
     return ct24_over(ct24_texel(in),textureLoad(current_color,vec2i(0)).rgb);

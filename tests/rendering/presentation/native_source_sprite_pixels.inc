@@ -92,6 +92,14 @@ static void retained_source_over_sprites() {
     need(changed.setup_index==2 && scene.setup_for(changed).back()==setup.back() &&
          scene.held_vertices[changed.run.first_vertex].si==(0xc0000000u|changed.setup_index),
          "a changed setup keeps its new index and both vertex flags");
+    draw.run.look.zwrite=true;
+    setup[0]&=~32u;
+    const auto count=scene.actions.size();
+    paint(0);paint(128);
+    need(scene.actions.size()==count+2 && std::get<OwnedScene::Draw>(scene.actions[count]).run.look.zwrite &&
+         std::get<OwnedScene::Draw>(scene.actions.back()).run.look.zwrite &&
+         std::get<OwnedScene::Draw>(scene.actions.back()).destination,
+         "transparent and mixed-alpha sprites still update depth without discarding fragments");
 }
 
 static void retained_sprite_damage_pixels() {
@@ -210,6 +218,7 @@ void native_source_sprite_pixels() {
         const bool indexed=format==PSMT8,packed16=format==PSMCT16 || format==PSMCT16S;
         const bool atlas_edges=transform==4 || transform==6;
         const bool blended=transform>=5;
+        const bool writes_depth=transform==5 && format==PSMCT32;
         constexpr unsigned clear=0x80123456u, alpha=93u;
         const auto texel=[&](unsigned version,unsigned x,unsigned y) {
             if(!atlas_edges)return pixel(version,x,y);
@@ -231,6 +240,7 @@ void native_source_sprite_pixels() {
         context.native_width=width;context.native_height=height;
         context.frame=140u|(10ull<<16)|(std::uint64_t(PSMCT24)<<24);
         context.zbuf=280u|(std::uint64_t(PSMZ16S&15u)<<24)|(1ull<<32);
+        if(writes_depth)context.zbuf&=~(1ull<<32);
         context.xyoffset=(1728u*16u)|(std::uint64_t(1824u*16u)<<32);
         context.scissor=(std::uint64_t(width-1)<<16)|(std::uint64_t(height-1)<<48);
         // Deliberately alias the destination in the old address model.
@@ -275,6 +285,7 @@ void native_source_sprite_pixels() {
             auto vertices=gpu::make_sprite({double(1728+ordinal*32),1824,size,size,
                 u,transform==2?31.5:.5,du,transform==2?-16.:16.},0x80808080u);
             if(blended)for(auto &vertex:vertices)vertex.a=alpha;
+            if(writes_depth)for(auto &vertex:vertices)vertex.z=0x497au;
 
             source::TextureSource sample{context.tex0,{object,0,0},{}};
             if(indexed)sample.palette={{palette_id,1,bank},0,256,0,0,scene_source::PaletteSource::Order::index8};
@@ -298,10 +309,32 @@ void native_source_sprite_pixels() {
             if(blended && hw::g_native_color_state) {
                 hw::Look expected;
                 expected.native_compose=expected.ct24_sprite=expected.blend=true;
-                expected.mask=7;
+                expected.mask=7;expected.zwrite=writes_depth;
                 if(transform==6) { expected.dst=hw::kOne;expected.premul=1; }
                 need(hw::g_gpu.pipelines.contains(hw::pipe_key(expected,false,false)),
                      "native source draw selects the CT24 sprite shader");
+            }
+            if(writes_depth && !ordinal) {
+                const auto bank=resources->colors[0].value;
+                const auto surface=hw::scene_read_surface(bank);
+                const auto encoder=at1VkBeginEncoding(g_device);
+                const auto buffer=gpu::make_buffer(512,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
+                hw::scene_export_depth(encoder,bank);
+                for(unsigned plane=0;plane<2;++plane) {
+                    auto src=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;
+                    src.texture=plane ? surface.depth : surface.integer;src.origin={8,8,0};
+                    if(plane)src.aspect=At1VkTextureAspect_DepthOnly;
+                    auto dst=AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT;dst.buffer=buffer;dst.layout={plane*256u,256,1};
+                    const At1VkExtent3D one{1,1,1};at1VkEncoderCopyTextureToBuffer(encoder,&src,&dst,&one);
+                }
+                const auto command=at1VkEncoderFinish(encoder);
+                need(command && at1VkSubmit(g_device,1,&command),"submit flat sprite depth read");
+                at1VkCommandBufferRelease(command);at1VkEncoderRelease(encoder);
+                std::array<unsigned,65> words{};
+                need(read_replay_buffer(buffer,sizeof words,words.data()) && words.front()==0x497au &&
+                     words.back()==std::bit_cast<unsigned>(float(0x497a)/16777216.f),
+                     "CT24 textured sprite preserves exact R32 and fixed-function D32");
+                at1VkBufferRelease(buffer);
             }
             const auto version=ordinal==1 ? 2u : ordinal==3 && !atlas_edges ? 3u : 1u;
             for(unsigned y=0;y<16;++y)for(unsigned x=0;x<16;++x) {

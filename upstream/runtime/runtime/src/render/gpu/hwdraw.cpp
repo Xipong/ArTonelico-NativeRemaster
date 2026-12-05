@@ -277,7 +277,7 @@ struct Look {
     bool live_exact_depth = false; // integer Z sampled without an integer render attachment
     bool surface_rgb = false;
     bool solid_screen = false; // constant RGBA and raw Z, with no fragment-side operations
-    bool ct24_sprite = false; // textured Screen color with no depth or coverage side effects
+    bool ct24_sprite = false; // fixed-UV color and optional flat depth, without coverage tests
     bool reads_fork_alpha = false; // first CT24 draw reads alpha from the preceding generation
     unsigned pabe_pass = 0; // 1: blended alpha-bit7, 2: unblended complement; exact scene only
     bool operator==(const Look &o) const {
@@ -952,7 +952,7 @@ At1VkRenderPipeline build_pipeline(const Look &l, bool depth_only, bool alpha_on
         (fragment_depth ? "fs_color_depth" : "fs_color");
     const bool solid_screen=l.solid_screen && (l.hardware_z || !l.ztest);
     if (solid_screen) fragment=write_integer_depth ? "fs_solid_screen" : "fs_solid_screen_color";
-    if (l.ct24_sprite) fragment="fs_ct24_sprite";
+    if (l.ct24_sprite) fragment=write_integer_depth ? "fs_ct24_sprite_z" : "fs_ct24_sprite";
     if (l.surface_rgb) fragment="fs_surface_rgb";
     if (local_color) { fs.module=g_gpu.local_color_module;fragment="fs_ct24_local"; }
     if (l.reads_fork_alpha) fragment="fs_ct24_fork";
@@ -2149,15 +2149,17 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
         auto &look=draw.run.look;
         if (look.ct24_sprite && !setup[51] && draw.texture && !draw.self_source &&
             draw.run.shapes==1 && !vertices.empty()) {
-            if (repeats_opaque_sprite(draw,setup,vertices)) return;
+            // Z writes on every covered sample, including fully transparent
+            // texels. Only the RGB destination read disappears at alpha 128.
+            if (!look.zwrite && repeats_opaque_sprite(draw,setup,vertices)) return;
             const auto vertex=vertices.front().a;
             if (vertex>=0 && vertex<=255 && std::trunc(vertex)==vertex &&
                 std::ranges::all_of(vertices,[&](const Vtx &v){return v.a==vertex;})) {
                 const auto opacity=pc_material::shaded_alpha(pc_material::decode(setup),draw.texture->alpha,
                     pc_material::AlphaRange::constant(static_cast<unsigned>(vertex)),128);
-                if (opacity==pc_material::AlphaRange::constant(0)) return;
+                if (!look.zwrite && opacity==pc_material::AlphaRange::constant(0)) return;
                 if (opacity==pc_material::AlphaRange::constant(128)) source_mode=2;
-                else if (!(setup[0]&16384u) && vertex==128.f && draw.texture->binary_level_zero)
+                else if (!look.zwrite && !(setup[0]&16384u) && vertex==128.f && draw.texture->binary_level_zero)
                     source_mode=5; // a point sample either preserves the destination or replaces RGB
                 if (source_mode) {
                     draw.destination=false;
@@ -4227,6 +4229,8 @@ static void prepare_scene_pipelines() {
         build_pipeline(sprite,false,false,PipelineUse::Collect);
         if (g_gpu.local_color_pl) build_pipeline(sprite,false,false,PipelineUse::Collect,
             FieldPipeline::none,WorldPath::none,true);
+        sprite.zwrite=true;
+        build_pipeline(sprite,false,false,PipelineUse::Collect);
     }
     build_pipeline(fork_alpha_look(),false,false,PipelineUse::Collect);
 }
@@ -6477,13 +6481,13 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
         // CT24 HUD and title sprites use decoded level zero and fixed UV.
         // Retain the ordered destination snapshot for source-over and the
         // attachment's unit-add blend for premultiplied source contribution.
-        constexpr unsigned sprite_flags=2u|8u|16u|32u|512u|2048u|8192u;
+        constexpr unsigned sprite_flags=2u|8u|16u|512u|2048u|8192u;
         constexpr unsigned sprite_charts=4u|32u|64u|1024u|8192u|16384u;
         const auto sprite_modes=modes&0xf0ffffffu; // wrap modes stay material inputs
         l.ct24_sprite=g_native_color_state && ordinary && primitive_kind==1 && plain_material &&
-            l.native_compose && !l.sloped_depth && !l.zwrite && !l.ztest && l.mask==7 &&
+            l.native_compose && !l.sloped_depth && !l.ztest && l.mask==7 &&
             s[3]==PSMCT24 && !s[4] && !w[40] && !(w[41]&~sprite_charts) && !w[52] &&
-            (s[0]&~(16384u|32768u))==sprite_flags &&
+            (s[0]&~(32u|16384u|32768u))==sprite_flags &&
             ((sprite_modes==0x44100u && !w[51]) || (sprite_modes==0x48100u && w[51]==3u));
         if (!pipelines_ok(l)) return fail("pipeline unavailable");
         if (LV.runs.size() == pending || !(LV.runs.back().look == l) ||
@@ -10540,7 +10544,7 @@ bool OwnedScene::prepare_source(At1VkEncoder encoder) const noexcept try {
         candidate->local_sprites=candidate->bounded_writers && candidate->fields.empty() &&
             std::ranges::all_of(actions,[](const Action &action) {
                 const auto *draw=std::get_if<Draw>(&action);
-                return draw && draw->run.look.ct24_sprite && !draw->self_source && draw->texture;
+                return draw && draw->run.look.ct24_sprite && !draw->run.look.zwrite && !draw->self_source && draw->texture;
             });
         if(!candidate->fields.empty()) {
             // Only a frozen Screen prefix can precede a later pose. A field
@@ -11439,7 +11443,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         }
         const bool exact_depth=scene_copy_exact_depth(look) && !look.hardware_z;
         const bool local=color_readable && draw.destination && !draw.self_source && run.vertices==6 &&
-            look.ct24_sprite && !exact_depth && !setup_for(draw)[51];
+            look.ct24_sprite && !look.zwrite && !exact_depth && !setup_for(draw)[51];
         const bool snapshots=(draw.destination && !local) || exact_depth;
         const auto draw_bounds=sampled[n];
         if (!draw_bounds.area()) { ++n; continue; }
