@@ -9958,16 +9958,18 @@ bool OwnedScene::record_at(std::int64_t game_time_ns,At1VkEncoder encoder,
     for(auto &color:colors)color.storeOp=At1VkStoreOp_Store;
     auto z=AT1_VK_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
     z.view=actual.depth;z.depthStoreOp=At1VkStoreOp_Store;z.depthClearValue=0;
-    const auto pass_descriptor=[&](bool clear_pass,bool snapshot_feedback=false) {
+    const auto pass_descriptor=[&](bool clear_pass,bool snapshot_feedback=false,Box area={}) {
         for(auto &color:colors)color.loadOp=clear_pass ? At1VkLoadOp_Clear : At1VkLoadOp_Load;
         z.depthLoadOp=clear_pass ? At1VkLoadOp_Clear : At1VkLoadOp_Load;
         auto desc=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;
         desc.colorAttachmentCount=2;desc.colorAttachments=colors;desc.depthStencilAttachment=&z;
         desc.snapshotFeedback=snapshot_feedback;
+        desc.renderArea[0]=area.x;desc.renderArea[1]=area.y;
+        desc.renderArea[2]=area.w;desc.renderArea[3]=area.h;
         return desc;
     };
-    const auto pass=[&](bool clear_pass,bool snapshot_feedback=false) {
-        const auto desc=pass_descriptor(clear_pass,snapshot_feedback);
+    const auto pass=[&](bool clear_pass,bool snapshot_feedback=false,Box area={}) {
+        const auto desc=pass_descriptor(clear_pass,snapshot_feedback,area);
         return at1VkEncoderBeginRenderPass(encoder,&desc);
     };
     const auto end_pass=[](At1VkRenderPass &rp) {
@@ -10059,13 +10061,13 @@ bool OwnedScene::record_at(std::int64_t game_time_ns,At1VkEncoder encoder,
                 box.x+box.w<=old.x+old.w && box.y+box.h<=old.y+old.h;
         });
     };
-    const auto raw_depth_write=[&](const Run &run) {
+    const auto raw_depth_write=[&](const Run &run,Box bounds) {
         if (!run.look.zwrite && !run.look.two_pass) return;
-        const auto *sc=run.scissor;
-        const Box bounds{sc[0],sc[1],sc[2],sc[3]};
         for (auto &old:cached_depth)
             if (snapshot::snapshot_conflict(old,snapshot::depth,bounds,snapshot::depth)) old={};
     };
+    Box frontier_area{};
+    std::size_t bounded_pass_end=0;
     const auto snapshot_frontier=[&](std::size_t i,const Draw &first) {
         // Merge adjacent reads when earlier draws cannot alter their plane
         // within the guarded sample rectangles. Keep every consumer ordered.
@@ -10107,6 +10109,16 @@ bool OwnedScene::record_at(std::int64_t game_time_ns,At1VkEncoder encoder,
             }
             ++d;++j;copied_until=j;
         }
+        // Only narrow a pass when the next operation already closes it.
+        // A subsequent color consumer always takes a real copy before drawing.
+        // Ordinary followers retain the full pass and can still batch.
+        const auto next=i+count;
+        const auto *following=next<actions.size() ? std::get_if<Draw>(&actions[next]) : nullptr;
+        const bool ends=next==actions.size() || (following && following->destination && sampled[d].area()) ||
+            (!source_copies.empty() && source_copies.front()==next);
+        frontier_area={};
+        if (ends) for (auto box:std::span(boxes).first(count))
+            frontier_area=snapshot::unite(frontier_area,box);
         if (count==1 && planes[0]==(snapshot::color|snapshot::depth)) {
             finish_pass();
             replay_depth.ensure_integer(encoder,width,height,actual.depth);
@@ -10232,7 +10244,8 @@ bool OwnedScene::record_at(std::int64_t game_time_ns,At1VkEncoder encoder,
             look.two_pass=false;
         }
         const bool snapshots=draw.destination || (scene_copy_exact_depth(look) && !look.hardware_z);
-        if (!sampled[n].area()) { ++n; continue; }
+        const auto draw_bounds=sampled[n];
+        if (!draw_bounds.area()) { ++n; continue; }
         // A raw writer may preserve cells and use a raster depth that is
         // intentionally off the integer grid. Export before that writer,
         // not afterward when conversion would lose its authoritative bits.
@@ -10269,7 +10282,7 @@ bool OwnedScene::record_at(std::int64_t game_time_ns,At1VkEncoder encoder,
                 ++binding_creates;
             }
             if(!inputs)return false;
-            record_field_resolve(encoder,pass_descriptor(false),field_binding,0,metadata,inputs.get(),
+            record_field_resolve(encoder,pass_descriptor(false,true,batch->bounds),field_binding,0,metadata,inputs.get(),
                                  actual.color,target.depth_owner->integer,batch->bounds);
             cached_depth={};
             // Gathered fragments retain tape order; one compute fold supplies
@@ -10283,12 +10296,15 @@ bool OwnedScene::record_at(std::int64_t game_time_ns,At1VkEncoder encoder,
         const auto bind=bind_for(draw,draw.destination);
         if (!bind) return false;
         if (!rp) {
-            rp=pass(false,snapshots);
+            const auto area=snapshots ? frontier_area : Box{};
+            rp=pass(false,snapshots,area);
             if (!rp) return false;
+            bounded_pass_end=area.area() ? copied_until : 0;
             start_vertices(rp);
         }
         commands.binding(0,bind);
-        commands.scissor(run.scissor);
+        if (snapshots) commands.scissor(draw_bounds.x,draw_bounds.y,draw_bounds.w,draw_bounds.h);
+        else commands.scissor(run.scissor);
         if (look.blend && (look.src==kConst || look.src==kInvConst || look.dst==kConst || look.dst==kInvConst)) {
             commands.blend(look.constant);
         }
@@ -10312,13 +10328,14 @@ bool OwnedScene::record_at(std::int64_t game_time_ns,At1VkEncoder encoder,
                     !(next->run.look==look) || next->run.first_vertex!=at+count ||
                     std::memcmp(run.scissor,next->run.scissor,sizeof run.scissor)) break;
                 after_draw_depth(look,setup_for(*next).data());
-                raw_depth_write(next->run);
+                raw_depth_write(next->run,sampled[n]);
                 count+=next->run.vertices;
             }
             paint(pipeline_for(look,false,false),look,false,false,at,count);
         }
         if (!valid) return false;
-        raw_depth_write(run);
+        raw_depth_write(run,draw_bounds);
+        if (i+1==bounded_pass_end) finish_pass();
     }
     finish_pass();
     if (!world_pass.finish() || !uploads.finish()) return false;
