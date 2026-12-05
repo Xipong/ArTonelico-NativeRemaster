@@ -204,6 +204,20 @@ void native_surface_capture_pixels() {
             }
         };
         gpu::wait_idle();check_depth();
+        {
+            // Only bank one visits the intermediate chart. Bank zero's
+            // color is still compatible on return, but authoritative Z is
+            // now on the other chart. It must not be copied or replaced.
+            const auto retained=hw::scene_read_color(resources->colors[0].value);
+            hw::scene_extent(width+64u*g_scale,height+32u*g_scale,logical_w,logical_h,wide,wide?.75f:1.f);
+            check_solid(1,0x29a4d3u);
+            hw::scene_extent(width,height,logical_w,logical_h,wide,wide?.75f:1.f);
+            check_solid(0,0x6b2517u);
+            const auto joined=hw::scene_read_color(resources->colors[0].value);
+            need(joined.color==retained.color,"compatible color was replaced while joining shared depth");
+            check_solid(1,0x29a4d3u);
+            check_depth();
+        }
         hw::scene_extent(width+64u*g_scale,height+32u*g_scale,logical_w,logical_h,wide,wide?.75f:1.f);
         check_solid(0,0x6b2517u);check_solid(1,0x29a4d3u);
         check_depth();
@@ -215,6 +229,15 @@ void native_surface_capture_pixels() {
             saved_corners[bank]=read_sample(color.color,0,0);
         }
         ps2::state::Writer saved;gpu::surface_state(saved);
+        {
+            gpu::wait_idle();
+            const auto before=at1VkDeviceGetCompletedSubmissionIndex(g_device);
+            ps2::state::Writer repeated;gpu::surface_state(repeated);
+            gpu::wait_idle();
+            need(repeated.out==saved.out,"unchanged checkpoint changed its serialized pixels");
+            need(at1VkDeviceGetCompletedSubmissionIndex(g_device)==before,
+                 "unchanged checkpoint submitted another GPU readback");
+        }
         const auto saved_owner=owner.snapshot();
         const auto saved_turn=owner.turn(6,{false,0,0});
         gpu::publish_display(owner.turn(6,{true,0x80eeddccu,0}));
@@ -241,6 +264,14 @@ void native_surface_capture_pixels() {
         auto restored_turn=saved_turn;restored_turn.resources=owner.current();
         gpu::restore_display(&restored_turn);
         ps2::state::Reader restore(saved.out.data(),saved.out.size());gpu::surface_state(restore);
+        {
+            const auto before=at1VkDeviceGetCompletedSubmissionIndex(g_device);
+            ps2::state::Writer cold;gpu::surface_state(cold);
+            gpu::wait_idle();
+            need(cold.out==saved.out,"unused restored banks changed their checkpoint bytes");
+            need(at1VkDeviceGetCompletedSubmissionIndex(g_device)==before,
+                 "saving unused restored banks submitted GPU materialization");
+        }
         need(!gpu::display(obsolete,screenshot,screenshot_width,screenshot_height) &&
              screenshot.empty() && !screenshot_width && !screenshot_height,
              "capture of a retired display returned stale pixels after state replacement");
