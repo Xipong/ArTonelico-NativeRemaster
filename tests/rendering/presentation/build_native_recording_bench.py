@@ -56,10 +56,17 @@ def main():
     subprocess.run([args.compiler, obj, *support, '-Wl,--gc-sections',
                     *['-Wl,--wrap=' + name for name in observers], '-pthread', library,
                     '-Wl,-rpath,' + str(library.parent), '-o', binary], check=True, timeout=90)
+    # The fixture embeds WGSL as a C string. Verify the linked shader itself
+    # before attributing a measurement to the selected production checkout.
+    shader = gpu / 'hwdraw.wgsl'
+    if shader.read_text().encode() + b'\0' not in binary.read_bytes():
+        raise ValueError(f'{binary} does not embed the World shader from {root}')
     sha = lambda p: hashlib.sha256(p.read_bytes()).hexdigest()
     tracked = ('upstream/runtime/runtime/src/render/gpu/hwdraw.cpp',
                'upstream/runtime/runtime/src/render/gpu/hwdraw.wgsl',
-               'upstream/runtime/runtime/src/render/gpu/native_parameter_arena.hpp')
+               'upstream/runtime/runtime/src/render/gpu/native_parameter_arena.hpp',
+               'upstream/runtime/runtime/include/at1_visual_state.hpp',
+               'upstream/runtime/runtime/include/at1_hip_game_pose.hpp')
     fixtures = (fixture, source, source.with_name('native_pc_batching_pixels.inc'),
                 source.with_name('native_pc_materials_pixels.inc'), fixture_root / 'tests/native_scene_consumer_vulkan.cpp')
     revision = subprocess.run(['git', 'rev-parse', 'HEAD'], cwd=root, text=True, capture_output=True)

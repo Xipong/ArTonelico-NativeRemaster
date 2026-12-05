@@ -1779,6 +1779,7 @@ struct WorldInstance {
     mutable WorldModelUniform program_state;
     mutable WorldParameters program_uniform;
     mutable std::shared_ptr<WorldPreparedNative> prepared_native;
+    mutable std::optional<bool> held_local;
 };
 void reset_world_preparation(WorldInstance &);
 
@@ -2017,18 +2018,41 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
     mutable std::optional<::at1::vulkan_scene::VisualCamera> last_camera;
     // Exact inputs actually painted, not a hash of the old source or a
     // resample of it. Live coefficient channels can write at the same time.
+    struct LocalInputs {
+        scene_source::Matrix model;
+        scene_source::Vector anchor,uv;
+        scene_source::Basis billboard;
+        scene_source::WorldParticleState particle;
+        std::array<scene_source::Vector,scene_source::floor_clip_capacity> planes;
+        std::uint64_t resource,lifetime,instance;
+        std::uint32_t tint,floor_count;
+        float fog;
+        std::uint32_t programmed;
+        explicit LocalInputs(const scene_source::WorldDraw &o):model(o.model),anchor(o.source.anchor),
+            uv(o.uv_transform),billboard(o.source.billboard),particle(o.particle),planes(o.floor_planes),
+            resource(o.resource),lifetime(o.lifetime),instance(o.instance),tint(o.tint),
+            floor_count(o.floor_plane_count),fog(o.fog),programmed(bool(o.program)) {}
+    };
+    struct CameraInputs {
+        scene_source::Matrix view,projection;
+        scene_source::Vector eye,bias_zoom;
+        scene_source::Basis axes;
+        std::uint64_t identity,generation,available;
+        explicit CameraInputs(const scene_source::Camera &c):view(c.view),projection(c.projection),
+            eye(c.eye),bias_zoom(c.bias_zoom),axes(c.axes),identity(c.identity),generation(c.generation),available(bool(c.sample)) {}
+    };
+    static_assert(sizeof(LocalInputs)==64+32+48+96+scene_source::floor_clip_capacity*16+24+16);
+    static_assert(sizeof(CameraInputs)==128+32+48+24);
     struct WorldSample {
         const WorldInstance *node{};
-        scene_source::Matrix model{},view{},projection{};
-        scene_source::Vector anchor{},uv_transform{},eye{},bias_zoom{};
-        scene_source::Basis billboard{},camera_axes{};
-        scene_source::WorldParticleState particle{};
-        std::array<scene_source::Vector,scene_source::floor_clip_capacity> floor_planes{};
-        std::uint32_t tint{},floor_count{};
-        float fog{};
-        std::uint64_t camera_identity{},camera_generation{},resource{},lifetime{},instance{};
-        bool programmed{},camera_available{};
-        bool equals(const WorldSample &) const noexcept;
+        std::optional<CameraInputs> camera;
+        std::optional<LocalInputs> local;
+        WorldSample()=default;
+        WorldSample(const WorldInstance &value,const scene_source::WorldDraw &object,const scene_source::Camera &view)
+            :node(&value),camera(std::in_place,view) {
+            if(&object!=&value.source.object)local.emplace(object);
+        }
+        bool matches(const scene_source::WorldDraw &,const scene_source::Camera &) const noexcept;
     };
     mutable std::vector<WorldSample> recorded_worlds;
     mutable std::vector<WorldModelUniform> recorded_programs;
@@ -2053,8 +2077,12 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
     }
     // The snapshot pool rewrites a slot only after its last reader releases it.
     mutable std::shared_ptr<const Seed> recorded_seed;
-    static void sample_world(SceneWorldDraw &,const World &,const WorldInstance &,std::int64_t);
-    static WorldSample signature(const WorldInstance &,const scene_source::WorldDraw &);
+    struct WorldPose {
+        SceneWorldDraw sampled;
+        scene_source::Camera camera;
+        const scene_source::Camera *view{};
+    };
+    static const SceneWorldDraw &sample_world(WorldPose &,const World &,const WorldInstance &,std::int64_t);
     bool reusable_recording(const ::at1::vulkan_scene::VisualTarget &target) const noexcept override {
         // The same composition can also materialize an offscreen source in
         // another encoder. Its proof must never be attached to a display slot.
@@ -9123,6 +9151,7 @@ struct WorldPreparedNative {
 };
 
 void reset_world_preparation(WorldInstance &node) {
+    node.held_local.reset();
     if(node.prepared_native)node.prepared_native->reset();
 }
 
@@ -9332,10 +9361,9 @@ bool field_rectangle_chart(const WorldDrawParameters &state,const scene_source::
 // Every admitted primitive uses the same mesh source and evaluated uniforms
 // as the draw below, including a change of resource at the sampled time.
 void include_world_writes(std::optional<scene_snapshot_batch::Rect> &area,const WorldInstance &node,
-        const SceneWorldDraw &sample,const WorldDrawParameters &state) {
+        const SceneWorldDraw &sample,const scene_source::Camera &camera,const WorldDrawParameters &state) {
     using Box=scene_snapshot_batch::Rect;
     const auto &mesh=*node.mesh->source;
-    const auto &camera=sample.object.source.camera;
     if(sample.object.program || sample.object.space!=scene_source::WorldSpace::world ||
        !node.mesh->unit_w || mesh.topology!=scene_source::WorldTopology::triangles ||
        mesh.count>24 || mesh.count!=node.mesh->count || mesh.count%3 ||
@@ -9353,9 +9381,20 @@ void include_world_writes(std::optional<scene_snapshot_batch::Rect> &area,const 
     if(area->area()>=pixels-pixels/4)area.reset();
 }
 
+// Only the non-particle, immutable local sampler returns the original draw.
+// Panorama extension also depends on the output's widescreen mode.
+const WorldDrawParameters &sampled_world_uniform(std::optional<WorldDrawParameters> &evaluated,
+        const WorldInstance &node,const SceneWorldDraw &sample,const Gen &target) {
+    const std::array rect{float(target.logical_w),float(target.logical_h),float(target.h),target.x_scale};
+    if(&sample!=&node.source || !node.held_local.value_or(false) || node.state.rect!=rect ||
+       node.state.parameters[1]!=float(target.w) || sample.object.panorama_edge!=scene_source::PanoramaEdge::none)
+        evaluated=world_uniform(sample,target,*node.mesh);
+    return evaluated && !(*evaluated==node.state) ? *evaluated : node.state;
+}
+
 bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,SceneBindings &transient_bindings,
         const WorldInstance &node,
-        const SceneWorldDraw &sample,Gen &target,At1VkTexture color,
+        const SceneWorldDraw &sample,const scene_source::Camera &sample_camera,Gen &target,At1VkTexture color,
         At1VkTexture depth_view,bool exact_attachment_compare,const WorldModelUniform &sampled_program,
         VisualWorldUploads &uploads,At1VkTexture depth_snapshot=nullptr,
         std::optional<scene_snapshot_batch::Rect> *content_bounds=nullptr) {
@@ -9364,11 +9403,10 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         ++draw_trace::current->source_objects;
         world_pass.begin_object();
     }
-    const auto evaluated=world_uniform(sample,target,*node.mesh);
-    const auto &state=evaluated==node.state ? node.state : evaluated;
-    if(content_bounds && *content_bounds)include_world_writes(*content_bounds,node,sample,state);
+    std::optional<WorldDrawParameters> evaluated;
+    const auto &state=sampled_world_uniform(evaluated,node,sample,target);
+    if(content_bounds && *content_bounds)include_world_writes(*content_bounds,node,sample,sample_camera,state);
     const bool held=&state==&node.state;
-    const auto &sample_camera=sample.object.source.camera;
 #ifdef _WIN32
     const auto observe_player=[&](bool writes_rgb) {
         // The ordinary field player has entered RGB recording for this color.
@@ -10276,7 +10314,19 @@ struct SampledCamera {
 };
 }
 
-void OwnedScene::sample_world(SceneWorldDraw &pose,const World &world,const WorldInstance &node,std::int64_t time) {
+const SceneWorldDraw &OwnedScene::sample_world(WorldPose &sample,const World &world,const WorldInstance &node,std::int64_t time) {
+    if(world.object.get()==&node && node.held_local.value_or(false)) {
+        // The authored mesh-local state was checked against its only held
+        // coefficient value. Camera leases can still advance independently.
+        const auto &o=node.source.object;
+        sample.view=&o.source.camera;
+        for(const auto *state:{o.visual.get(),o.placement_visual.get()})
+            if(state && visual_state::evaluate_camera(sample.camera,*state,time)) {
+                sample.view=&sample.camera;break;
+            }
+        return node.source;
+    }
+    auto &pose=sample.sampled;
     pose=node.source;
     if(&world.object->source!=&node.source)pose.object=world.object->source.object;
     visual_state::evaluate_into(pose.object,{0,time});
@@ -10288,28 +10338,27 @@ void OwnedScene::sample_world(SceneWorldDraw &pose,const World &world,const Worl
     if(bool(pose.object.program)!=bool(node.source.object.program) ||
        (pose.object.program && pose.object.program->program!=node.source.object.program->program))
         pose.object.program=node.source.object.program;
+    sample.view=&pose.object.source.camera;
+    if(world.object.get()==&node && !node.held_local.has_value()) {
+        const auto &a=node.source.object,&b=pose.object;
+        const auto held=[](const auto &state) {
+            return !state || ((!state->object || state->object->held()) && (!state->actor || state->actor->held()));
+        };
+        // A skin, particle camera, live object channel or a retained segment
+        // with two different times must keep using the full sampler.
+        node.held_local=!a.animation && !a.program && a.space!=scene_source::WorldSpace::particle &&
+            !a.visual_updates && !a.placement_updates && held(a.visual) && held(a.placement_visual) &&
+            equal_raster_bytes(LocalInputs(a),LocalInputs(b));
+    }
+    return pose;
 }
 
-bool OwnedScene::WorldSample::equals(const WorldSample &b) const noexcept {
-    if(node!=b.node)return false;
-    if(!node)return true;
-    return tint==b.tint && floor_count==b.floor_count && camera_identity==b.camera_identity &&
-        camera_generation==b.camera_generation && resource==b.resource && lifetime==b.lifetime &&
-        instance==b.instance && programmed==b.programmed && camera_available==b.camera_available &&
-        equal_raster_bytes(fog,b.fog) &&
-        equal_raster_bytes(model,b.model) && equal_raster_bytes(view,b.view) &&
-        equal_raster_bytes(projection,b.projection) && equal_raster_bytes(anchor,b.anchor) &&
-        equal_raster_bytes(uv_transform,b.uv_transform) && equal_raster_bytes(billboard,b.billboard) &&
-        equal_raster_bytes(eye,b.eye) && equal_raster_bytes(bias_zoom,b.bias_zoom) &&
-        equal_raster_bytes(camera_axes,b.camera_axes) && equal_raster_bytes(particle,b.particle) &&
-        equal_raster_bytes(floor_planes,b.floor_planes);
-}
-
-OwnedScene::WorldSample OwnedScene::signature(const WorldInstance &node,const scene_source::WorldDraw &o) {
-    const auto &c=o.source.camera;
-    return {&node,o.model,c.view,c.projection,o.source.anchor,o.uv_transform,c.eye,c.bias_zoom,o.source.billboard,
-        c.axes,o.particle,o.floor_planes,o.tint,o.floor_plane_count,o.fog,c.identity,c.generation,
-        o.resource,o.lifetime,o.instance,bool(o.program),bool(c.sample)};
+bool OwnedScene::WorldSample::matches(const scene_source::WorldDraw &o,const scene_source::Camera &view) const noexcept {
+    if(!equal_raster_bytes(*camera,CameraInputs(view)))return false;
+    if(local)return equal_raster_bytes(*local,LocalInputs(o));
+    // The recording retains node's immutable source itself as its exact
+    // numeric evidence. A different owner must still compare value-for-value.
+    return &o==&node->source.object || equal_raster_bytes(LocalInputs(node->source.object),LocalInputs(o));
 }
 
 std::optional<::at1::vulkan_scene::VisualReuse> OwnedScene::reuse_recording(
@@ -10330,7 +10379,7 @@ std::optional<::at1::vulkan_scene::VisualReuse> OwnedScene::reuse_recording(
                                              held_vertices.size()*sizeof(Vtx)))))return {};
     SampledCamera camera;
     std::size_t world_index=0,program_index=0;
-    SceneWorldDraw pose;
+    WorldPose pose;
     for(std::size_t i=0;i<actions.size();++i) {
         const auto &action=actions[i], &prior=old->actions[i];
         if(action.index()!=prior.index())return {};
@@ -10339,12 +10388,11 @@ std::optional<::at1::vulkan_scene::VisualReuse> OwnedScene::reuse_recording(
             if(!world->visible(time)) { if(painted.node)return {}; continue; }
             const auto &node=world->resource_at(time);
             if(&node!=painted.node)return {};
-            sample_world(pose,*world,node,time);
-            const auto &object=pose.object;
+            const auto &object=sample_world(pose,*world,node,time).object;
             if(object.program && object.program->uv)return {};
-            if(!signature(node,object).equals(painted))return {};
+            if(!painted.matches(object,*pose.view))return {};
             if(object.program && !(world_model_uniform(object)==old->recorded_programs[program_index++]))return {};
-            camera.observe(object.source.camera,projection);
+            camera.observe(*pose.view,projection);
         } else if(const auto *canvas=std::get_if<Canvas>(&action)) {
             const auto *now=canvas->at(time), *before=std::get<Canvas>(prior).at(old->last_time_ns);
             const auto shown=now && now->ink, was=before && before->ink;
@@ -10379,7 +10427,7 @@ std::optional<::at1::vulkan_scene::VisualReuse> OwnedScene::reuse_recording(
 // record to the existing bulk digest; source pointers, optional storage and
 // padding from the C++ WorldDraw never enter the identity.
 std::uint64_t world_visual_key(const WorldInstance &node,const scene_source::WorldDraw &o,
-        const WorldModelUniform *program) noexcept {
+        const scene_source::Camera &camera,const WorldModelUniform *program) noexcept {
     struct Inputs {
         std::array<std::uint64_t,7> resources;
         scene_source::Matrix local,model,view,projection;
@@ -10395,7 +10443,7 @@ std::uint64_t world_visual_key(const WorldInstance &node,const scene_source::Wor
     const Inputs inputs{
         {o.resource,o.lifetime,o.instance,o.geometry->revision,o.geometry->variant,
          node.sampled_surface ? node.sampled_surface.generation : 0,program ? XXH3_64bits(program,sizeof(*program)) : 0},
-        o.source.local,o.model,o.source.camera.view,o.source.camera.projection,o.source.anchor,
+        o.source.local,o.model,camera.view,camera.projection,o.source.anchor,
         o.uv_transform,o.source.billboard,o.particle,o.floor_planes,o.tint,o.floor_plane_count,
         o.fog,std::uint32_t(bool(node.sampled_surface))};
     return XXH3_64bits(&inputs,sizeof(inputs));
@@ -10447,7 +10495,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
     std::unordered_map<const scene_source::RoomVisibility *,std::vector<RoomSample>> room_samples;
     const scene_source::RoomVisibility *last_room{};
     const RoomSample *last_sample{};
-    const auto room_outside=[&](const SceneWorldDraw &source,const scene_source::WorldDraw &object) {
+    const auto room_outside=[&](const SceneWorldDraw &source,const scene_source::WorldDraw &object,const scene_source::Camera &c) {
         constexpr scene_source::Matrix identity{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};
         if(!source.room_visibility || source.width!=logical_w || source.height!=logical_h ||
            object.space!=scene_source::WorldSpace::billboard || object.model!=identity ||
@@ -10455,7 +10503,6 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
            object.panorama_edge!=scene_source::PanoramaEdge::none ||
            object.source.anchor!=source.object.source.anchor ||
            object.geometry!=source.object.geometry)return false;
-        const auto &c=object.source.camera;
         const auto matches=[&](const RoomSample &entry) {
             return entry.camera==c && entry.billboard==object.source.billboard && entry.origin==source.xy_offset;
         };
@@ -10476,7 +10523,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         last_room=source.room_visibility.get();last_sample=&*sample;
         return outside(*sample);
     };
-    SceneWorldDraw pose;
+    WorldPose pose;
     const WorldModelUniform empty_program{};
     auto source_copies=std::span(geometry->sampled_source_copies);
     VisualWorldUploads uploads(device,encoder,*geometry,game_time_ns);
@@ -10831,30 +10878,30 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
                 continue;
             }
             const auto &node=world->resource_at(game_time_ns);
-            sample_world(pose,*world,node,game_time_ns);
+            const auto &sample=sample_world(pose,*world,node,game_time_ns);
             std::optional<WorldModelUniform> computed_program;
-            if(pose.object.program)computed_program=world_model_uniform(pose.object);
+            if(sample.object.program)computed_program=world_model_uniform(sample.object);
             const auto &program=computed_program ? *computed_program : empty_program;
-            const auto &object=pose.object;
+            const auto &object=sample.object;
             if(object.program && object.program->uv)can_reuse=false;
             if(can_reuse) {
-                recorded_worlds.push_back(signature(node,object));
+                recorded_worlds.emplace_back(node,object,*pose.view);
                 if(object.program)recorded_programs.push_back(program);
             }
             if(content_known) {
                 content.add(action.index());
-                content.add(world_visual_key(node,object,computed_program ? &program : nullptr));
+                content.add(world_visual_key(node,object,*pose.view,computed_program ? &program : nullptr));
             }
-            camera.observe(object.source.camera,projection);
+            camera.observe(*pose.view,projection);
             // Do not open/close passes or prepare GPU draws for a room member
             // proven outside the actual sampled aperture. The camera receipt
             // and content observation above still include the authored world.
-            if(room_outside(node.source,object))continue;
+            if(room_outside(node.source,object,*pose.view))continue;
             finish_pass(); cached_depth={};
             const auto *setup=node.material->setup.data();
             const bool attachment_compare=replay_depth.world_attachment_compare(setup[23]);
             if (!acquire_scratch()) return false;
-            if (!record_world_instance(encoder,world_pass,*geometry->bindings,node,pose,target,
+            if (!record_world_instance(encoder,world_pass,*geometry->bindings,node,sample,*pose.view,target,
                     output.color(),actual.depth,attachment_compare,program,uploads,depth_snapshot,&content_bounds)) return false;
             continue;
         }
