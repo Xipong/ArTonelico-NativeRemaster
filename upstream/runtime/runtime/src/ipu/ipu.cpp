@@ -11,6 +11,7 @@
 #include "ps2/system.hpp"
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <cmath>
 #include <cstdio>
@@ -133,17 +134,15 @@ void dump_input(const std::uint8_t *bytes, std::size_t n) {
 std::size_t g_dump_pos = 0;
 void dump_bits_to(std::size_t end);
 
-bool pull() {
-    std::uint8_t q[16];
-    if (!dmac::ipu_pull(q)) return false;
-    dump_input(q, 16);
-    g_in.insert(g_in.end(), q, q + 16);
-    return true;
-}
-
 bool refill_to(std::size_t end_bit) {
-    while (g_in.size() * 8 < end_bit)
-        if (!pull()) return false;
+    const std::size_t end_byte = end_bit / 8 + (end_bit % 8 != 0);
+    while (g_in.size() < end_byte) {
+        const std::size_t missing = end_byte - g_in.size();
+        const auto bytes = dmac::ipu_pull(1 + (missing - 1) / 16);
+        if (bytes.empty()) return false;
+        dump_input(bytes.data(), bytes.size());
+        g_in.insert(g_in.end(), bytes.begin(), bytes.end());
+    }
     return true;
 }
 
@@ -234,7 +233,7 @@ void commit() {
 }
 
 void top_up() {
-    while (g_in.size() < kFifoBytes && pull()) {}
+    refill_to(kFifoBytes * 8);
 }
 
 unsigned dc_precision() { return (g_ctrl >> 16) & 3u; }
@@ -301,17 +300,30 @@ const std::uint8_t *take_bytes(std::uint8_t (&shifted)[N]) {
 }
 
 void decode_block(std::int16_t *out, int channel, bool intra, std::uint32_t qsc) {
-    int coef[64] = {};
-    int index = 0;
+    int f[64] = {};
+    int sum = 0, index = 0;
     const DctLookup &table = intra && intra_vlc_one() ? tables().dct1 : tables().dct0;
     const bool table_one = &table == &tables().dct1;
     const bool mp1 = mpeg1();
+    const std::uint8_t *scan = alternate_scan() ? kAlternate : kZigzag;
+    const std::uint8_t *weights = intra ? g_intra_iq : g_nonintra_iq;
+    const int scale = mp1 || !nonlinear_q() ? static_cast<int>(qsc) * 2 : kNonLinearScale[qsc & 31u];
+    // The VLC run already skips every omitted coefficient. Dequantize only its endpoint.
+    const auto store_ac = [&](int k, int level) {
+        if (!level) return;
+        const int r = scan[k];
+        const int sign = level > 0 ? 1 : -1;
+        int x = (intra ? 2 * level : 2 * level + sign) * weights[r] * scale / 32;
+        if (mp1 && x && !(x & 1)) x -= sign;
+        f[r] = std::clamp(x, -2048, 2047);
+        sum += f[r];
+    };
     if (intra) {
         g_dc[channel] = static_cast<std::int16_t>(g_dc[channel] + read_dc_diff(channel));
-        coef[0] = g_dc[channel];
+        sum = f[0] = std::clamp(g_dc[channel] * (8 >> dc_precision()), -2048, 2047);
         index = 1;
     } else if (available() >= 16 ? (window(g_bit) >> 63) != 0 : peek(1) != 0) {
-        coef[0] = get(2) & 1u ? -1 : 1;
+        store_ac(0, get(2) & 1u ? -1 : 1);
         index = 1;
     }
     for (;;) {
@@ -356,7 +368,7 @@ void decode_block(std::int16_t *out, int channel, bool intra, std::uint32_t qsc)
                 g_bit += used;
                 index += run;
                 if (index >= 64) throw BadCode{};
-                coef[index++] = level;
+                store_ac(index++, level);
                 continue;
             }
         }
@@ -370,31 +382,10 @@ void decode_block(std::int16_t *out, int channel, bool intra, std::uint32_t qsc)
         read_coefficient(table, run, level);
         index += run;
         if (index >= 64) throw BadCode{};
-        coef[index++] = level;
+        store_ac(index++, level);
     }
-    const std::uint8_t *scan = alternate_scan() ? kAlternate : kZigzag;
-    const std::uint8_t *weights = intra ? g_intra_iq : g_nonintra_iq;
-    const int scale = mpeg1() || !nonlinear_q() ? static_cast<int>(qsc) * 2 : kNonLinearScale[qsc & 31u];
-    int f[64] = {};
-    int sum = 0;
-    // The coefficients are stored at rising positions, so everything from `index` on is zero (and a zero is skipped below anyway)
-    for (int k = 0; k < index; ++k) {
-        const int v = coef[k];
-        const int r = scan[k];
-        int x;
-        if (intra && k == 0) {
-            x = v * (8 >> dc_precision());
-        } else {
-            if (!v) continue;
-            const int sign = v > 0 ? 1 : -1;
-            x = intra ? (v * weights[r] * scale * 2) / 32 : ((2 * v + sign) * weights[r] * scale) / 32;
-            if (mpeg1() && x && !(x & 1)) x -= sign;
-        }
-        x = std::clamp(x, -2048, 2047);
-        f[r] = x;
-        sum += x;
-    }
-    if (!mpeg1() && !(sum & 1)) f[63] += f[63] & 1 ? -1 : 1;
+    if (intra && index == 1 && idct_intra_dc(f[0], out)) return;
+    if (!mp1 && !(sum & 1)) f[63] += f[63] & 1 ? -1 : 1;
     idct(f, out);
 }
 
@@ -500,9 +491,32 @@ void convert_block_avx2(const std::uint8_t *raw, std::uint8_t *dst) {
 }
 #endif
 
+// A studio-black macroblock has a single exact RGBA value at every sample.
+// Check the whole input, including both chroma planes; an edge pixel can
+// differ even when the luma plane is flat.
+bool convert_studio_black(const std::uint8_t *raw, std::uint8_t *dst, bool rgb16) {
+    static constexpr auto black = [] {
+        std::array<std::uint8_t, 384> block{};
+        std::fill_n(block.begin(), 256, 16);
+        std::fill(block.begin() + 256, block.end(), 128);
+        return block;
+    }();
+    if (std::memcmp(raw, black.data(), black.size()) != 0) return false;
+    const std::uint8_t alpha = g_th0 ? 0 : g_th1 ? 0x40 : 0x80;
+    if (rgb16) {
+        const std::uint16_t pixel = alpha == 0x80 ? 0x8000u : 0;
+        for (int i = 0; i < 256; ++i) std::memcpy(dst + 2 * i, &pixel, sizeof pixel);
+    } else {
+        const std::uint8_t pixel[4] = {0, 0, 0, alpha};
+        for (int i = 0; i < 256; ++i) std::memcpy(dst + 4 * i, pixel, sizeof pixel);
+    }
+    return true;
+}
+
 void convert(const std::uint8_t *raw, bool rgb16) {
     const std::size_t at = g_out.size();
     g_out.resize(at + (rgb16 ? 512 : 1024));
+    if (convert_studio_black(raw, g_out.data() + at, rgb16)) return;
 #if defined(__AVX2__)
     if (rgb16) convert_block_avx2<true>(raw, g_out.data() + at);
     else convert_block_avx2<false>(raw, g_out.data() + at);

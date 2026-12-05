@@ -65,6 +65,28 @@ void native_display_resource_pixels() {
         hw::scene_extent(width,height,width,height);
         hw::scene_surface_bindings({});
     };
+    {
+        gpu::VisualSceneOutput::Slot slot;
+        gpu::WindowPlan window{};
+        window.content=1;
+        std::uint32_t words[8]={width,height,0,0,0,width,height,0x80000000u};
+        slot.paint_serial=0x100000001ull;
+        const auto first=gpu::visual::blit_tag(&slot,words,window);
+        ++slot.paint_serial;
+        const auto second=gpu::visual::blit_tag(&slot,words,window);
+        --slot.paint_serial;
+        need(first && second!=first && gpu::visual::blit_tag(&slot,words,window)==first,
+             "alternating scene recordings preserve the identity of each previous paint");
+        slot.base_paint_serial=slot.paint_serial;
+        slot.paint_serial+=2;
+        slot.changed_pixels=std::array<unsigned,4>{0,0,8,8};
+        std::uint64_t base_tag{};
+        const auto partial=gpu::visual::blit_tag(&slot,words,window,&base_tag);
+        need(partial!=first && partial!=second && base_tag==first,"damage uses its exact older paint");
+        words[7]^=4u;
+        need(gpu::visual::blit_tag(&slot,words,window,&base_tag)!=partial && !base_tag,
+             "changing the filter invalidates pixel and damage identities");
+    }
     std::array<Pixels,clears.size()> expected;
     // Disabled clears retain this color and the latest shared depth.
     std::array<unsigned,2> color{};
@@ -95,6 +117,8 @@ void native_display_resource_pixels() {
         if(counter==2 || counter==3) {
             held[bank]=hw::scene_seal_texture();
             need(bool(held[bank]),"retain native display color for a delayed present");
+            need(held[bank].color_serial && hw::scene_seal_texture().color_serial==held[bank].color_serial,
+                 "two seals of the same immutable color have one display identity");
             held_pixels[bank].assign(expected[counter].begin(),expected[counter].begin()+plane);
         }
         const auto actual=current();
@@ -123,9 +147,13 @@ void native_display_resource_pixels() {
             hw::scene_display_target(selected);
             need(current()==expected[counter],"reselecting a native target changed its color or depth");
         }
-        if((counter==5 || counter==6) && held[bank])
+        if((counter==5 || counter==6) && held[bank]) {
             need(hw::scene_attachment().generation!=held[bank].generation,
                  "writing a published display color did not detach its allocation");
+            select(bank,turn.draw_color().value,counter+1u);
+            need(hw::scene_seal_texture().color_serial!=held[bank].color_serial,
+                 "rewritten color reused an earlier display identity");
+        }
         for(unsigned old=0;old<held.size();++old)if(held[old])
             need(read(held[old].color)==held_pixels[old],"a new display turn changed a held previous color");
     }

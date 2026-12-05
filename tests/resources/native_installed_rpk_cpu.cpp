@@ -87,9 +87,11 @@ int main(int argc, char **argv) try {
     const Handle boot(open(argv[4], O_RDONLY | O_NOFOLLOW | O_CLOEXEC));
     const Handle tree(open(argv[2], O_RDONLY | O_NOFOLLOW | O_DIRECTORY | O_CLOEXEC));
     std::size_t opens = 0;
-    const auto opener = [&](std::string_view name) {
+    const auto opener = [&](std::string_view name, rpk::FileInfo &identity) {
         ++opens;
-        return open_member(tree.fd(), name);
+        auto file = open_member(tree.fd(), name);
+        identity = inspect(file);
+        return file;
     };
     refuses([&] { rpk::Bank<Handle> corrupt(boot, opener, inspect, corrupt_read); }, "corrupt catalog admitted");
     check(opens == 0, "member opened before catalog was authenticated");

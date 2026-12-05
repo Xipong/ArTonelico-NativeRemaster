@@ -30,8 +30,10 @@ void submit(At1VkEncoder encoder) {
     flush_world_parameters();
     const auto command=draw_trace::finish(encoder);
     need(command,"finish PC material frame");
+    const auto receipt=hw::take_scene_prefix_receipt();
     last_submission=at1VkSubmit(g_device,1,&command);
     need(last_submission!=0,"submit PC material frame");
+    if(receipt)receipt->store(true,std::memory_order_release);
     if(tail_trace::range().first)draw_trace::pending().submit(g_device,last_submission,std::span(&command,1));
     at1VkCommandBufferRelease(command);at1VkEncoderRelease(encoder);
     hw::scene_submitted();
@@ -1888,10 +1890,12 @@ void field_bounds_bench() {
 
 // A held HiP layer can be fully faded while an overlapping layer still
 // paints. Alternate visibility at publication to exercise material proof reuse.
-void hip_fade_bench() {
+void hip_fade_bench(bool held_prefix=false,bool visual=false,bool faded_prefix=false) {
     initialize(PSMCT24,512,384,0x3au);
     auto program=std::make_shared<scene_source::WorldModelState>();
     program->program=7;program->normal=program->camera=identity;program->clip={0,0,0,1000};
+    const auto clipped=std::make_shared<scene_source::WorldModelState>(*program);
+    clipped->clip[3]=0.f;
     std::vector<Recipe> actors;
     for(unsigned i=0;i<128;++i) {
         Layer layer;
@@ -1907,35 +1911,72 @@ void hip_fade_bench() {
         item.source.geometry=geometry;item.source.program=program;
         actors.push_back(std::move(item));
     }
+    const auto display=visual ? make_gen(512,384,width,height) : nullptr;
+    const auto target=visual ? ::at1::vulkan_scene::VisualTarget::retain({1,512,384},display->id,
+        display->color,display->depth,0xffffffu) : nullptr;
+    if (visual) need(bool(target),"retain independent HiP target");
     for(unsigned frame=1;frame<=40;++frame) {
         const auto cpu=std::clock();
         const auto start=std::chrono::steady_clock::now();
         measure_world=frame==8;
         if(measure_world) {
             world_raster_draws=world_compute_dispatches=world_passes=0;
-            world_color_copy_bytes=world_depth_copy_bytes=0;
+            rgba_z_copy_bytes=0;
         }
+        if (held_prefix)actors.front().source.program=frame==24 ? clipped : program;
         for(unsigned i=0;i<actors.size();++i) {
             auto &item=actors[i];
             item.source.frame=frame;
-            item.source.tint=(i+frame)%4==0 ? 0x80808080u : 0x00808080u;
+            // A held room model can precede the moving character sections.
+            const auto phase=held_prefix && i+8<actors.size() ? 0u : frame;
+            item.source.tint=(i+phase)%4==0 && !(faded_prefix && i+8<actors.size()) ? 0x80808080u : 0x00808080u;
             queue(item);
         }
-        submit(encode());fence();measure_world=false;
+        if (visual) {
+            submit(encode(true,background,false));
+            const auto scene=take_world_capture(frame);
+            if (frame==2) {
+                const auto abandoned=at1VkBeginEncoding(g_device);
+                need(scene->record_at(0,abandoned,*target),"record provisional HiP prefix");
+                at1VkEncoderRelease(abandoned);
+            }
+            const auto encoder=at1VkBeginEncoding(g_device);
+            need(scene->record_at(0,encoder,*target),"record independent HiP scene");
+            submit(encoder);
+            scene->recording_submitted(*target);
+        } else submit(encode());
+        fence();measure_world=false;
         const auto end=std::chrono::steady_clock::now();
+        const auto elapsed_cpu=std::clock()-cpu;
+        if (held_prefix && frame>=23 && frame<=25) {
+            const auto &rendered=visual ? *display : *SC.gen;
+            const auto probe=read(at1VkBeginEncoding(g_device),rendered.color,rendered.depth,512,384);
+            const unsigned offset=12*512+12;
+            // This pixel belongs only to the opening model. Its shader clip
+            // changes at tick 24 and restores the original mesh at tick 25.
+            const bool hidden=frame==24 || faded_prefix;
+            const auto expected=hidden ? background : (background&0xff000000u)|(actors.front().layer.texels[0]&0xffffffu);
+            need(probe.color[offset]==expected &&
+                 probe.depth[offset]==(hidden ? 0.f : actors.front().layer.z*depth_unit),
+                 "model program transition must change both visual attachments at its source tick");
+        }
+        if(frame==8 && faded_prefix)
+            need(world_raster_draws>0 && rgba_z_copy_bytes==0,"a faded leading model must not add attachment restores");
         if(frame==8)
-            std::printf("HIP_COUNTS draws=%u passes=%u dispatches=%u copy_bytes=%llu\n",
+            std::printf("HIP_COUNTS draws=%u passes=%u dispatches=%u rgba_z_copy_bytes=%llu\n",
                 world_raster_draws,world_passes,world_compute_dispatches,
-                (unsigned long long)(world_color_copy_bytes+world_depth_copy_bytes));
+                (unsigned long long)rgba_z_copy_bytes);
         if(frame>8)
             std::printf("HIP wall_ms=%.6f cpu_ms=%.6f\n",
-                std::chrono::duration<double,std::milli>(end-start).count(),(std::clock()-cpu)*1000./CLOCKS_PER_SEC);
+                std::chrono::duration<double,std::milli>(end-start).count(),elapsed_cpu*1000./CLOCKS_PER_SEC);
     }
-    const auto output=read(at1VkBeginEncoding(g_device),SC.gen->color,SC.gen->depth,512,384);
+    const auto &rendered=visual ? *display : *SC.gen;
+    const auto output=read(at1VkBeginEncoding(g_device),rendered.color,rendered.depth,512,384);
     for(unsigned y=0;y<384;++y)for(unsigned x=0;x<512;++x) {
         unsigned color=background;
         float z=0;
         for(unsigned i=0;i<actors.size();i+=4) {
+            if(faded_prefix && i+8<actors.size())continue;
             const auto &layer=actors[i].layer;
             const auto sx=(x+.5f)/8,sy=(y+.5f)/8;
             if(sx>=layer.x && sx<layer.x+layer.w && sy>=layer.y && sy<layer.y+layer.h) {
@@ -1948,7 +1989,7 @@ void hip_fade_bench() {
     std::puts("HIP_PIXELS exact color and D32 for all 128 layers");
 }
 
-void field_coverage_bench() {
+void field_coverage_bench(bool moving_tail=false) {
     initialize(PSMCT24,512,384);
     std::vector<Recipe> field;
     for (unsigned i=0;i<256;++i) {
@@ -1970,6 +2011,7 @@ void field_coverage_bench() {
             world_raster_draws=world_compute_dispatches=world_passes=0;
             world_color_copy_bytes=world_depth_copy_bytes=0;
         }
+        if(moving_tail)field.back().source.model[3][0]=frame%2 ? -4.f : 4.f;
         for(auto &item:field) {item.source.frame=frame;queue(item);}
         submit(encode());fence();
         auto end=std::chrono::steady_clock::now();

@@ -1,5 +1,7 @@
 // Exercise the public Layout reader, not the split-bank implementation in isolation.
 #include "at1_game_data_layout.hpp"
+#include "at1_installed_rpk.hpp"
+#include <algorithm>
 #include <array>
 #include <fstream>
 #include <iostream>
@@ -21,5 +23,37 @@ int main(int argc, char **argv) {
     catch (const std::runtime_error &) { if (disk != *event) return 1; }
     const auto entry = layout.archive_member("Event/1.evd");
     if (!entry || layout.archive_resource(*entry) != event) return 1;
-    return 0;
+    const auto root = std::filesystem::path(argv[1]).parent_path() / "assets/rpk";
+    std::array<bool, ps2::at1::installed_rpk::member_count> seen{};
+    for (const auto &file : std::filesystem::recursive_directory_iterator(root)) {
+        if (!file.is_regular_file()) continue;
+        const auto name = file.path().lexically_relative(root).generic_string();
+        const auto member = layout.archive_member(name);
+        if (!member || member->ordinal >= seen.size() || seen[member->ordinal] ||
+            member->bytes != file.file_size()) return 1;
+        seen[member->ordinal] = true;
+    }
+    if (std::ranges::find(seen, false) != seen.end()) return 1;
+#ifdef __linux__
+    // Even if the replacement ancestor points at the *same* inode, a cached
+    // read must still authenticate the whole path.
+    std::filesystem::rename(root / "Event", root / "saved-events");
+    std::filesystem::create_directory_symlink("saved-events", root / "Event");
+    try { layout.archive_resource(*entry); return 1; }
+    catch (const std::runtime_error &) {}
+    std::filesystem::remove(root / "Event");
+    std::filesystem::rename(root / "saved-events", root / "Event");
+    if (*layout.archive_resource(*entry) != disk) return 1;
+#endif
+    expected.close();
+    const auto leaf = root / "Event/1.evd";
+    std::filesystem::rename(leaf, root / "original.evd");
+    {
+        std::ofstream replacement(leaf, std::ios::binary);
+        replacement.write(reinterpret_cast<const char *>(disk.data()), disk.size());
+        if (!replacement) return 1;
+    }
+    try { layout.named_resource("Event/1.evd", size); return 1; }
+    catch (const std::runtime_error &) {}
+    return *event == disk ? 0 : 1;
 }

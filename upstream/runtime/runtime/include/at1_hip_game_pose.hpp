@@ -16,6 +16,7 @@
 #include <cstdint>
 #include <cstring>
 #include <memory>
+#include <mutex>
 #include <numbers>
 #include <optional>
 #include <ranges>
@@ -172,11 +173,33 @@ struct LocalJoint {
 static_assert(sizeof(LocalJoint)==48);
 
 enum class Interpolation : unsigned { linear, step=1, hermite=4, bezier=8, hold=16 };
+// The EE and visual readers share decoded controls. The first reader of
+// each cubic interval converts its controls to coefficients in place.
+class CubicKeys {
+    mutable std::vector<Vector> coefficients_;
+    std::unique_ptr<std::once_flag[]> ready_;
+    unsigned stride_;
+    Interpolation interpolation_;
+public:
+    CubicKeys(std::vector<Vector> keys,unsigned stride,Interpolation interpolation)
+        :coefficients_(std::move(keys)),ready_(std::make_unique<std::once_flag[]>(coefficients_.size()/stride)),
+         stride_(stride),interpolation_(interpolation) {}
+    const Vector *interval(unsigned index) const {
+        auto *values=coefficients_.data()+index*stride_;
+        std::call_once(ready_[index],[&] {
+            constexpr Matrix hermite{{{2,-3,0,1},{-2,3,0,0},{1,-2,1,0},{1,-1,0,0}}};
+            constexpr Matrix bezier{{{-1,3,-3,1},{3,-6,3,0},{-3,3,0,0},{1,0,0,0}}};
+            const auto &basis=interpolation_==Interpolation::hermite ? hermite : bezier;
+            for(unsigned i=0;i<stride_;++i)values[i]=project(basis,values[i]);
+        });
+        return values;
+    }
+};
+
 struct Track {
     Interpolation interpolation{};
     std::array<bool,3> group{};
     std::vector<Word> times;
-    std::vector<Vector> keys;
     bool ordered{};
     unsigned joint{};
 
@@ -195,28 +218,43 @@ struct Track {
         return interpolation==Interpolation::hermite || interpolation==Interpolation::bezier;
     }
     unsigned groups() const { return unsigned(group[0])+unsigned(group[1])+unsigned(group[2]); }
-    template<class Time> void sample(LocalJoint &local,Time frame) const {
-        if (keys.empty()) return;
+    void set_keys(std::vector<Vector> values) {
+        if(cubic() && !values.empty()) {
+            cubic_keys=std::make_shared<const CubicKeys>(std::move(values),3u*groups(),interpolation);
+            keys.clear();
+        } else {
+            keys=std::move(values);
+            cubic_keys.reset();
+        }
+    }
+    bool has_keys() const noexcept {return bool(cubic_keys) || !keys.empty();}
+    struct Phase {unsigned index;float t;};
+    bool stepped() const {return interpolation==Interpolation::step || times.size()==1;}
+    template<class Time> Phase locate(Time frame) const {
         const auto index=interval(frame);
-        const auto active=groups();
-        const auto first=index*active*(cubic() ? 3u : 1u);
-        const bool step=interpolation==Interpolation::step || times.size()==1;
         float t=0.f;
-        if (!step) {
+        if (!stepped()) {
             Word fcr=0;
             t=value(fp::ee::div(fcr,bits(float(frame-times[index])),bits(float(times[index+1]-times[index]))));
         }
-        constexpr Matrix hermite{{{2,-3,0,1},{-2,3,0,0},{1,-2,1,0},{1,-1,0,0}}};
-        constexpr Matrix bezier{{{-1,3,-3,1},{3,-6,3,0},{-3,3,0,0},{1,0,0,0}}};
+        return {index,t};
+    }
+    template<class Time> void sample(LocalJoint &local,Time frame) const {
+        if(has_keys())sample(local,locate(frame));
+    }
+    void sample(LocalJoint &local,Phase phase) const {
+        const auto [index,t]=phase;
+        const auto active=groups();
+        const bool step=stepped();
+        const auto *polynomials=cubic_keys ? cubic_keys->interval(index) : nullptr;
         constexpr std::array channels{&LocalJoint::translation,&LocalJoint::euler,&LocalJoint::scale};
-        unsigned component=first;
+        unsigned component=index*active;
         for (unsigned g=0;g<group.size();++g) {
             if (!group[g]) continue;
             Vector sampled{};
-            if (cubic()) {
-                const auto &curve=interpolation==Interpolation::hermite ? hermite : bezier;
+            if (polynomials) {
                 for (unsigned axis=0;axis<3;++axis) {
-                    const auto p=project(curve,keys[component++]);
+                    const auto &p=*polynomials++;
                     sampled[axis]=((p[0]*t+p[1])*t+p[2])*t+p[3];
                 }
             } else {
@@ -231,6 +269,9 @@ struct Track {
             local.*channels[g]=sampled;
         }
     }
+private:
+    std::vector<Vector> keys;
+    std::shared_ptr<const CubicKeys> cubic_keys;
 };
 
 // One immutable decoded clip serves both the 60 Hz simulation and arbitrary
@@ -240,17 +281,92 @@ struct AnimationClip {
     std::vector<Track> tracks;
     std::vector<unsigned> destinations;
 
-    template<class Time> void sample(Time frame,std::span<LocalJoint> joints) const {
-        for(const auto &track:tracks) {
-            const auto end=track.times.empty() ? 0u : track.times.back();
-            if constexpr(std::is_integral_v<Time>)frame=end ? frame%end : 0u;
-            else {
-                frame=end ? std::fmod(frame,double(end)) : 0.;
-                if(frame<0.)frame+=end;
-            }
-            track.sample(joints[track.joint],frame);
+    AnimationClip()=default;
+    AnimationClip(std::vector<Track> authored,unsigned joint_count)
+        :tracks(std::move(authored)),joint_tracks_(joint_count),bindings_(tracks.size()) {
+        // A wrapped cursor is nonnegative and below its previous modulus.
+        // The first negative fractional input can round up to the modulus
+        // when adding the period; retain its first equal-period reduction.
+        for(unsigned i=0;i<tracks.size();++i) {
+            const auto &times=tracks[i].times;
+            const auto period=times.empty() ? 0u : times.back();
+            if(periods_.empty() || period<periods_.back() ||
+               (period && periods_.size()==1 && period==periods_.back()))
+                periods_.push_back(period);
+            auto &binding=bindings_[i];
+            binding.clock=unsigned(periods_.size()-1);
+            // Adjacent tracks often share authored time keys. Compare the
+            // complete grid once, including its cursor reduction and step mode.
+            if(i && binding.clock==bindings_[i-1].clock &&
+               tracks[i].ordered==tracks[i-1].ordered && tracks[i].stepped()==tracks[i-1].stepped() &&
+               times==tracks[i-1].times)
+                binding.grid=bindings_[i-1].grid;
+            else binding.grid=i;
+        }
+        for(auto i=tracks.size();i--;) {
+            const auto &track=tracks[i];
+            auto &joint=joint_tracks_.at(track.joint);
+            bindings_[i].next=joint.first;
+            joint.first=unsigned(i);
+            if(track.has_keys())for(unsigned g=0;g<3;++g)joint.keyed[g]|=track.group[g];
+        }
+        for(unsigned i=0;i<joint_count;++i)if(joint_tracks_[i].first!=~0u)destinations.push_back(i);
+    }
+    template<class Time> static Time wrap(Time frame,Word period) {
+        if(!period)return 0;
+        if constexpr(std::is_integral_v<Time>)return frame%period;
+        else {
+            if(frame>=0 && frame<period)return frame;
+            const auto cursor=std::fmod(frame,double(period));
+            return cursor<0 ? cursor+period : cursor;
         }
     }
+    struct IntervalCache {
+        unsigned grid=~0u;
+        Track::Phase phase{};
+
+        template<class Time> void sample(const Track &track,unsigned next_grid,Time frame,LocalJoint &local) {
+            if(!track.has_keys())return;
+            if(grid!=next_grid) {
+                grid=next_grid;
+                phase=track.locate(frame);
+            }
+            track.sample(local,phase);
+        }
+    };
+    template<class Time> void sample(Time frame,std::span<LocalJoint> joints) const {
+        IntervalCache interval;
+        unsigned clock=~0u;
+        for(unsigned i=0;i<tracks.size();++i) {
+            const auto &track=tracks[i];
+            const auto &binding=bindings_[i];
+            if(clock!=binding.clock) {
+                clock=binding.clock;
+                frame=wrap(frame,periods_[clock]);
+            }
+            interval.sample(track,binding.grid,frame,joints[track.joint]);
+        }
+    }
+    void visual_clocks(double frame,std::vector<double> &cursors) const {
+        cursors.resize(periods_.size());
+        for(std::size_t i=0;i<periods_.size();++i)cursors[i]=frame=wrap(frame,periods_[i]);
+    }
+    void sample_joint(unsigned joint,std::span<const double> clocks,LocalJoint &local,IntervalCache &interval) const {
+        if(joint>=joint_tracks_.size())return;
+        for(auto i=joint_tracks_[joint].first;i!=~0u;i=bindings_[i].next)
+            interval.sample(tracks[i],bindings_[i].grid,clocks[bindings_[i].clock],local);
+    }
+    void sample_joint(unsigned joint,std::span<const double> clocks,LocalJoint &local) const {
+        IntervalCache interval;
+        sample_joint(joint,clocks,local,interval);
+    }
+    const std::array<bool,3> &keyed_channels(unsigned joint) const {return joint_tracks_[joint].keyed;}
+private:
+    struct Binding {unsigned clock{},next{},grid{};};
+    struct JointTracks {unsigned first=~0u;std::array<bool,3> keyed{};};
+    std::vector<Word> periods_;
+    std::vector<JointTracks> joint_tracks_;
+    std::vector<Binding> bindings_;
 };
 
 struct AnimationClock {
@@ -279,7 +395,7 @@ inline scene_source::VisualTime visual_time() {
 struct JointChannels {
     struct Row {
         LocalJoint local;
-        unsigned parent;
+        unsigned parent, next_edit{};
         std::uint64_t modified{};
     };
     mutable std::vector<Row> rows;
@@ -287,7 +403,11 @@ struct JointChannels {
     mutable std::uint64_t generation{}, revision{};
     mutable unsigned rotation_order{};
     mutable AnimationClock animation;
-    mutable std::uint64_t animation_revision{};
+    // EE-only Anime outputs before subsequent camera/procedural edits. Visual
+    // publications compare these values and never retain the mutable storage.
+    mutable std::vector<LocalJoint> clip_sample;
+    mutable unsigned first_edit=~0u;
+    mutable std::uint64_t clip_sample_revision{},animation_revision{};
 
     void import(unsigned block) const {
         const auto count=row_count(block);
@@ -303,15 +423,28 @@ struct JointChannels {
         rows=std::move(imported);
         rotation_order=ld32(block+8)&0xfc0u;
         generation=revision=at1_geometry::world_resources.next_revision();
-        animation={};animation_revision=0;
+        animation={};clip_sample.clear();first_edit=~0u;clip_sample_revision=animation_revision=0;
         layout.sample();
+    }
+
+    void update(Row &row,const LocalJoint &local) const {
+        row.local=local;
+        row.modified=revision=at1_geometry::world_resources.next_revision();
     }
 
     void replace(unsigned index,const LocalJoint &local) const {
         auto &row=rows.at(index);
         if(!std::memcmp(&row.local,&local,sizeof(local)))return;
-        row.local=local;
-        row.modified=revision=at1_geometry::world_resources.next_revision();
+        if(animation.clip && row.modified<=clip_sample_revision) {
+            row.next_edit=first_edit;
+            first_edit=index;
+        }
+        update(row,local);
+    }
+
+    void apply_animation(unsigned index,const LocalJoint &local) const {
+        auto &row=rows[index];
+        if(std::memcmp(&row.local,&local,sizeof(local)))update(row,local);
     }
 };
 
@@ -551,7 +684,8 @@ class VisualSkeletonPose final : public scene_source::WorldAnimation {
     AnimationClock clock_;
     scene_source::VisualTime source_time_;
     unsigned rotation_order_{};
-    mutable std::vector<LocalJoint> locals_;
+    mutable std::vector<double> visual_clocks_;
+    mutable AnimationClip::IntervalCache visual_interval_;
     struct SampledJoint {
         JointTransform pose;
         std::uint64_t revision{};
@@ -568,7 +702,7 @@ public:
             std::vector<LocalJoint> source,std::vector<JointTransform> exact,
             Matrix parent,unsigned rotation_order,AnimationClock clock,scene_source::VisualTime time,
             std::optional<ParentMotion> motion={},std::vector<LocalJoint> previous={},
-            scene_source::VisualTime previous_time={})
+            scene_source::VisualTime previous_time={},std::span<const LocalJoint> authored={})
         : topology_(std::move(order)),source_(std::move(source)),exact_(std::move(exact)),
           owner_channels_(source_.size(),{true,true,true}),previous_(std::move(previous)),
           previous_time_(previous_time),parent_(motion ? std::move(*motion) : ParentMotion{time,time,
@@ -579,18 +713,20 @@ public:
             previous_=source_;previous_time_=time;
         }
         if(clock_.clip) {
-            locals_=source_;
-            for(const auto &track:clock_.clip->tracks)
-                if(!track.keys.empty())for(unsigned group=0;group<track.group.size();++group)
-                    if(track.group[group])owner_channels_[track.joint][group]=false;
-            clock_.clip->sample(clock_.frame,locals_);
-            for(unsigned i=0;i<source_.size();++i) {
-                // Camera-facing and procedural authors run after Anime.
-                // Those edits stay with their local-channel owner; blending
-                // whole world matrices would shorten articulated limbs.
-                owner_channels_[i][0]|=source_[i].translation!=locals_[i].translation;
-                owner_channels_[i][1]|=source_[i].euler!=locals_[i].euler;
-                owner_channels_[i][2]|=source_[i].scale!=locals_[i].scale;
+            std::vector<LocalJoint> sampled;
+            if(authored.empty()) {
+                sampled=source_;
+                clock_.clip->sample(clock_.frame,sampled);
+                authored=sampled;
+            }
+            if(authored.size()!=source_.size())throw std::logic_error("Invalid Anime joint channel count");
+            for(const auto i:clock_.clip->destinations) {
+                const auto &keyed=clock_.clip->keyed_channels(i);
+                // Each channel retains its final author, including an edit
+                // that returned to the exact animation value at the same tick.
+                owner_channels_[i]={!keyed[0] || source_[i].translation!=authored[i].translation,
+                    !keyed[1] || source_[i].euler!=authored[i].euler,
+                    !keyed[2] || source_[i].scale!=authored[i].scale};
             }
         }
     }
@@ -617,9 +753,9 @@ public:
             exact_sample_=phase_==1.f && root_.world==parent_.to.exact &&
                 (!clock_.clip || clock_.rate==0. || time==source_time_.time_ns);
             if(!exact_sample_ && clock_.clip) {
-                locals_=source_;
                 const auto frame=double(clock_.frame)+double(time-source_time_.time_ns)*clock_.rate/1.e9;
-                clock_.clip->sample(frame,locals_);
+                clock_.clip->visual_clocks(frame,visual_clocks_);
+                visual_interval_={};
             }
             ++revision_;
             sampled_time_=game_time_ns;
@@ -633,7 +769,8 @@ public:
     }
 private:
     LocalJoint local_at(unsigned joint) const {
-        auto local=clock_.clip ? locals_[joint] : source_[joint];
+        auto local=source_[joint];
+        if(clock_.clip)clock_.clip->sample_joint(joint,visual_clocks_,local,visual_interval_);
         const auto &from=previous_[joint],&to=source_[joint];
         const auto fields=owner_channels_[joint];
         if(fields[0])local.translation=visual_state::mix(from.translation,to.translation,phase_);
@@ -832,7 +969,7 @@ struct Hierarchy {
             visual_state::TransformKey(cut ? world : parent_matrix),visual_state::TransformKey(world)};
         auto visual=std::make_shared<VisualSkeletonPose>(order,channels,pose->rows,
             world,joints.rotation_order,joints.animation,time,motion,
-            previous_channels,previous_time);
+            previous_channels,previous_time,joints.clip_sample);
         const auto publication=std::make_shared<const SkeletonPublication>(SkeletonPublication{
             time,visual_events.publish(std::move(visual),joints.animation,time,motion,cut)});
         if(!pose->animation_updates)pose->animation_updates=std::make_shared<SkeletonChannel>();
@@ -974,19 +1111,16 @@ inline bool update_hierarchy_node(unsigned node) {
 
 struct Animation {
     mutable std::shared_ptr<const AnimationClip> clip;
-    mutable std::vector<LocalJoint> sampled;
     mutable std::array<Word,5> binding{};
     mutable bool decoded{};
     mutable bool valid{};
-    mutable std::uint64_t joint_generation{}, joint_revision{};
-    mutable std::optional<Word> sampled_frame;
+    mutable std::uint64_t joint_generation{};
     void decode(const std::array<Word,5> &link,const JointChannels &joints) const {
-        auto result=std::make_shared<AnimationClip>();
         const auto track_header=link[0], modes=link[2], times=link[3], values=link[4];
         const auto count=ld32(track_header+12);
-        std::vector<bool> destinations(joints.rows.size());
+        std::vector<Track> tracks;
         extent(track_header,16ull+16ull*count);
-        result->tracks.reserve(count);
+        tracks.reserve(count);
         bool complete=true;
         for (unsigned i=0;i<count;++i) {
             const auto row=read<std::array<Word,4>>(track_header+16+16*i);
@@ -1013,21 +1147,17 @@ struct Animation {
                 track.group={bool(flags&0x200u),bool(flags&0xfc00u),bool(flags&0x10000u)};
                 const auto vectors=std::uint64_t(count)*track.groups()*(track.cubic() ? 3u : 1u);
                 if (vectors) extent(params,16ull*vectors);
-                track.keys.reserve(vectors);
-                for (unsigned key=0;key<vectors;++key) track.keys.push_back(read<Vector>(params+16*key));
+                std::vector<Vector> keys;keys.reserve(vectors);
+                for (unsigned key=0;key<vectors;++key) keys.push_back(read<Vector>(params+16*key));
+                track.set_keys(std::move(keys));
             }
-            destinations[target]=true;
-            result->tracks.push_back(std::move(track));
+            tracks.push_back(std::move(track));
         }
-        for(unsigned joint=0;joint<destinations.size();++joint)
-            if(destinations[joint])result->destinations.push_back(joint);
-        clip=std::move(result);
-        sampled.resize(joints.rows.size());
+        clip=std::make_shared<const AnimationClip>(std::move(tracks),joints.rows.size());
         binding=link;
         joint_generation=joints.generation;
         valid=complete;
         decoded=true;
-        sampled_frame.reset();
     }
     bool sample(unsigned state, Word frame,bool external_clock=false) const {
         auto link=read<std::array<Word,5>>(state);
@@ -1035,16 +1165,32 @@ struct Animation {
         const auto &joints=joint_channels(link[1]);
         if (!decoded || joint_generation!=joints.generation || binding!=link) decode(link,joints);
         const auto time=visual_time();
-        if(joints.animation.clip!=clip || joints.animation.frame!=frame || joints.animation.source!=time) {
+        const bool same_frame=joints.animation.clip==clip && joints.animation.frame==frame;
+        if(!same_frame) {
+            auto &sampled=joints.clip_sample;
+            sampled.resize(joints.rows.size());
+            for(const auto joint:clip->destinations)sampled[joint]=joints.rows[joint].local;
+            clip->sample(frame,sampled);
+            for(const auto joint:clip->destinations)joints.apply_animation(joint,sampled[joint]);
+        } else {
+            // Anime reasserts only channels it authored. All other rows still
+            // hold this frame's last sample; a camera or script can edit any axis.
+            for(auto joint=joints.first_edit;joint!=~0u;joint=joints.rows[joint].next_edit) {
+                auto local=joints.rows[joint].local;
+                const auto &sample=joints.clip_sample[joint];
+                const auto &keyed=clip->keyed_channels(joint);
+                if(keyed[0])local.translation=sample.translation;
+                if(keyed[1])local.euler=sample.euler;
+                if(keyed[2])local.scale=sample.scale;
+                joints.apply_animation(joint,local);
+            }
+        }
+        joints.first_edit=~0u;
+        joints.clip_sample_revision=joints.revision;
+        if(!same_frame || joints.animation.source!=time) {
             joints.animation.publish(clip,frame,time,external_clock);
             joints.animation_revision=at1_geometry::world_resources.next_revision();
         }
-        if (sampled_frame==frame && joint_revision==joints.revision) return valid;
-        sampled_frame=frame;
-        for(unsigned joint=0;joint<joints.rows.size();++joint)sampled[joint]=joints.rows[joint].local;
-        clip->sample(frame,sampled);
-        for(const auto joint:clip->destinations)joints.replace(joint,sampled[joint]);
-        joint_revision=joints.revision;
         return valid;
     }
 };

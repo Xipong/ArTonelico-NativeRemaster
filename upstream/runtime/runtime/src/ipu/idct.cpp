@@ -31,6 +31,16 @@ const Cosines &tables() {
 
 }  // namespace
 
+bool idct_intra_dc(int dc, std::int16_t *out) {
+    // DC contributes dc/8 everywhere. For even DC, MPEG-2 mismatch control may
+    // add the (7,7) coefficient, whose contribution is strictly below 1/4 pixel.
+    // Only exact half-pixel DC levels can then round differently across the block.
+    if ((dc & 7) == 4) return false;
+    const auto pixel = static_cast<std::int16_t>(std::clamp((dc + 4) >> 3, -256, 255));
+    std::fill_n(out, 64, pixel);
+    return true;
+}
+
 void idct_plain(const int *in, std::int16_t *out) {
     // Same sums in the same order as the plain 8 x 8 x 8 version, but the terms whose coefficient is zero are left out: such a term adds
     // +0.0 or -0.0, and a sum that starts at +0.0 is never -0.0 (round to nearest), so the sum and the picture stay bit for bit the

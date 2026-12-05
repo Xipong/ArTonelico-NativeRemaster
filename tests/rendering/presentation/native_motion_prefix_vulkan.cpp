@@ -1,4 +1,5 @@
 #include <ctime>
+#include "../../native_ink_reference.hpp"
 #include "../../native_pipeline_layout.hpp"
 // Native Vulkan prefix copies and the renderer's retained endpoint leases.
 #include "at1_display_resources.hpp"
@@ -30,7 +31,7 @@ struct IndirectCall {
 };
 std::vector<IndirectCall> *capture_indirect_calls{};
 At1VkEncoder captured_pass_encoder{};
-std::uint64_t world_color_copy_bytes{},world_depth_copy_bytes{};
+std::uint64_t world_color_copy_bytes{},world_depth_copy_bytes{},rgba_z_copy_bytes{};
 unsigned world_compute_dispatches{}, visibility_dependencies{};
 enum class LimitedWorldCaps { none, storage_buffers, dynamic_storage, indirect_feature, indirect_minimum };
 LimitedWorldCaps limited_world_caps{};
@@ -63,9 +64,12 @@ extern "C" At1VkBool __wrap_at1VkDeviceHasFeature(At1VkDevice device,At1VkFeatur
 static At1VkTexture measured_sprite_target{};
 static unsigned sprite_color_copies{};
 static void count_world_copy(const At1VkTexelCopyTextureInfo *b,const At1VkExtent3D *n) {
-    if (measure_world && at1VkTextureGetUsage(b->texture)==(At1VkTextureUsage_TextureBinding|At1VkTextureUsage_CopyDst)) {
-        const auto format=at1VkTextureGetFormat(b->texture);
-        const auto bytes=std::uint64_t(n->width)*n->height*4;
+    if (!measure_world)return;
+    const auto format=at1VkTextureGetFormat(b->texture);
+    const auto bytes=std::uint64_t(n->width)*n->height*n->depthOrArrayLayers*4;
+    if (format==At1VkTextureFormat_RGBA8Unorm || format==At1VkTextureFormat_R32Uint ||
+        format==At1VkTextureFormat_Depth32Float)rgba_z_copy_bytes+=bytes;
+    if (at1VkTextureGetUsage(b->texture)==(At1VkTextureUsage_TextureBinding|At1VkTextureUsage_CopyDst)) {
         if (format==At1VkTextureFormat_RGBA8Unorm) { ++world_color_copies; world_color_copy_bytes+=bytes; }
         if (format==At1VkTextureFormat_R32Uint) { ++world_depth_copies; world_depth_copy_bytes+=bytes; }
     }
@@ -1705,6 +1709,7 @@ void scene_fork_recycled_color_fixture() {
 }
 
 #include "portrait_dialogue_vulkan.inc"
+#include "projected_dialogue_ink.inc"
 #include "native_display_resource_pixels.inc"
 #include "native_surface_feedback_pixels.inc"
 #include "native_source_image_pixels.inc"
@@ -1788,16 +1793,21 @@ int main(int argc,char **argv) try {
         hw::pc_material_test::qmap_raster_depth();
         return 0;
     }
-    if (argc==2 && std::string_view(argv[1])=="hip-fade-bench") {
-        hw::pc_material_test::hip_fade_bench();
+    if (argc==2 && (std::string_view(argv[1])=="hip-fade-bench" ||
+                    std::string_view(argv[1])=="hip-held-bench" || std::string_view(argv[1])=="hip-visual-held-bench" ||
+                    std::string_view(argv[1])=="hip-visual-faded-prefix")) {
+        const auto name=std::string_view(argv[1]);
+        const bool faded=name=="hip-visual-faded-prefix";
+        hw::pc_material_test::hip_fade_bench(name!="hip-fade-bench",faded || name=="hip-visual-held-bench",faded);
         return 0;
     }
     if (argc==2 && std::string_view(argv[1])=="field-bounds-bench") {
         hw::pc_material_test::field_bounds_bench();
         return 0;
     }
-    if (argc==2 && std::string_view(argv[1])=="field-coverage-bench") {
-        hw::pc_material_test::field_coverage_bench();
+    if (argc==2 && (std::string_view(argv[1])=="field-coverage-bench" ||
+                    std::string_view(argv[1])=="field-coverage-moving")) {
+        hw::pc_material_test::field_coverage_bench(std::string_view(argv[1])=="field-coverage-moving");
         return 0;
     }
     if (argc==2 && std::string_view(argv[1])=="native-pc-rectangle-feedback") {
@@ -1854,6 +1864,10 @@ int main(int argc,char **argv) try {
     }
     if (argc == 2 && std::string_view(argv[1]) == "native-pc-translation") {
         hw::pc_translation_test::instance_motion();
+        return 0;
+    }
+    if (argc==2 && std::string_view(argv[1])=="projected-dialogue-ink") {
+        hw::projected_dialogue_ink();
         return 0;
     }
     if (argc == 2 && std::string_view(argv[1]) == "resident-materials") {
@@ -1914,8 +1928,9 @@ int main(int argc,char **argv) try {
         for(unsigned format:{0x30u,0x32u,0x3au})hw::persistent_world_source_fixture(true,format);
         return 0;
     }
-    if(argc==2 && std::string_view(argv[1])=="native-surface-feedback") {
-        hw::native_surface_feedback_pixels();
+    if(argc==2 && (std::string_view(argv[1])=="native-surface-feedback" ||
+                   std::string_view(argv[1])=="screen-feedback-bench")) {
+        hw::native_surface_feedback_pixels(std::string_view(argv[1])=="screen-feedback-bench");
         return 0;
     }
     if(argc==2 && std::string_view(argv[1])=="native-display-surfaces") {

@@ -254,7 +254,7 @@ void capture(std::ostream &out,const scene_api::VisualTarget &target,SceneDepth 
 }
 
 int bench(unsigned w,unsigned h,unsigned warmup,unsigned samples,const char *path,bool alternate_backdrop,bool moving_field,bool changing_roster,
-          unsigned drawable_w,unsigned drawable_h) {
+          unsigned drawable_w,unsigned drawable_h,unsigned look) {
     need(init(Mode::primary),"initialize native renderer");
     const auto scene=make_scene(w,h);
     // Successive EE publications can hold the same resource-backed field while
@@ -288,7 +288,7 @@ int bench(unsigned w,unsigned h,unsigned warmup,unsigned samples,const char *pat
         need(bool(drawable),"create offscreen presentation target");
         const auto fit=native_video::fit(int(drawable_w),int(drawable_h),at1::camera::AspectRatio{int(w),int(h)});
         words[0]=w; words[1]=h; words[5]=unsigned(fit.width); words[6]=unsigned(fit.height);
-        words[7]=native_video::presentation_options(0,true);
+        words[7]=native_video::presentation_options(look,true);
         std::printf("DISPLAY scene=%ux%u viewport=%ux%u drawable=%ux%u format=BGRA8Unorm\n",
                     w,h,words[5],words[6],drawable_w,drawable_h);
     }
@@ -386,6 +386,9 @@ int bench(unsigned w,unsigned h,unsigned warmup,unsigned samples,const char *pat
         if(frame>=warmup && frame<warmup+samples)
             std::printf("SAMPLE %u %.6f exports=%u folds=%u color_copies=%u\n",phase,elapsed,counts.depth,counts.field,counts.world_color_copies);
         if(frame>=warmup+samples)capture(oracle,*slot->target,depth,drawable.get(),bounds);
+        if(!frame)std::printf("SOURCE draws=%zu setup_rows=%zu setup_bytes=%zu\n",
+            scene->geometry->bounds.size(),scene->held_setups.size(),
+            scene->held_setups.size()*sizeof(OwnedScene::RasterSetup));
         if(!frame)std::printf("SCENE %ux%u field_layers=%u worlds=%u waves=%zu final_depth_pending=%d\n",
             w,h,layers,objects,scene->geometry->fields.size(),needed_depth_export);
     }
@@ -396,9 +399,9 @@ int bench(unsigned w,unsigned h,unsigned warmup,unsigned samples,const char *pat
 }
 
 int main(int argc,char **argv) try {
-    if (argc<6) throw std::runtime_error("usage: visual-block WIDTH HEIGHT WARMUP SAMPLES PLANES_OR_DASH [--moving-field|--alternate-backdrop|--changing-roster] [--drawable WIDTH HEIGHT]");
+    if (argc<6) throw std::runtime_error("usage: visual-block WIDTH HEIGHT WARMUP SAMPLES PLANES_OR_DASH [--moving-field|--alternate-backdrop|--changing-roster] [--drawable WIDTH HEIGHT] [--look BITS]");
     bool alternate_backdrop=false,moving_field=false,changing_roster=false;
-    unsigned drawable_w=0,drawable_h=0;
+    unsigned drawable_w=0,drawable_h=0,look=0;
     for (int i=6;i<argc;++i) {
         const std::string_view option=argv[i];
         if (option=="--alternate-backdrop") alternate_backdrop=true;
@@ -407,9 +410,12 @@ int main(int argc,char **argv) try {
         else if (option=="--drawable" && i+2<argc) {
             drawable_w=std::stoul(argv[++i]); drawable_h=std::stoul(argv[++i]);
             if (!drawable_w || !drawable_h) throw std::runtime_error("empty drawable");
+        } else if (option=="--look" && i+1<argc) {
+            look=std::stoul(argv[++i]);
+            if(look>7)throw std::runtime_error("invalid presentation look");
         } else throw std::runtime_error("unknown or incomplete benchmark option");
     }
     if (unsigned(moving_field)+unsigned(alternate_backdrop)+unsigned(changing_roster)>1) throw std::runtime_error("use one terrain workload");
     struct Lifetime {~Lifetime(){ps2::renderer::gpu::shutdown();}} lifetime;
-    return ps2::renderer::gpu::bench(std::stoul(argv[1]),std::stoul(argv[2]),std::stoul(argv[3]),std::stoul(argv[4]),argv[5],alternate_backdrop,moving_field,changing_roster,drawable_w,drawable_h);
+    return ps2::renderer::gpu::bench(std::stoul(argv[1]),std::stoul(argv[2]),std::stoul(argv[3]),std::stoul(argv[4]),argv[5],alternate_backdrop,moving_field,changing_roster,drawable_w,drawable_h,look);
 } catch(const std::exception &e) {std::cerr<<e.what()<<'\n';return 1;}

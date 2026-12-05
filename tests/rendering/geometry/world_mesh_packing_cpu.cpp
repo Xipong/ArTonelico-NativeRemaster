@@ -56,21 +56,24 @@ void shader_payload() {
     const std::array expected{0u,0u,0u,3u,4u,kind, 1u,1u,1u,0u,3u,kind, 2u,2u,2u,1u,0u,kind};
     assert(std::ranges::equal(packed.words().subspan(m.metadata_words),expected));
     const std::array indices{0u,1u,2u,1u,3u,2u, 0u,1u,2u,1u,3u,2u, 0u,1u,2u,1u,3u,2u};
-    assert(std::ranges::equal(packed.vertices(),indices));
+    assert(packed.vertex_count()==indices.size());
+    for(unsigned i=0;i<indices.size();++i)
+        assert(world_source_index(world_index_pattern(shape.topology),i)==indices[i]);
 }
 
 void source_topologies() {
     const auto indices=[](Topology topology,unsigned count) {
         const auto shape=geometry(topology,count);
         const ReferencePack payload(shape);
-        const auto values=payload.mesh.vertices();
-        return std::vector(values.begin(),values.end());
+        std::vector<std::uint32_t> values(payload.mesh.vertex_count());
+        for(unsigned i=0;i<values.size();++i)values[i]=world_source_index(world_index_pattern(topology),i);
+        return values;
     };
     assert((indices(Topology::triangles,6)==std::vector{0u,1u,2u,3u,4u,5u}));
     assert((indices(Topology::fan,5)==std::vector{0u,1u,2u,0u,2u,3u,0u,3u,4u}));
     const auto shape=geometry(Topology::strip,4);
     const ReferencePack strip(shape);
-    assert(std::ranges::equal(strip.mesh.vertices(),std::array{0u,1u,2u,1u,2u,3u}));
+    assert(std::ranges::equal(indices(Topology::strip,4),std::array{0u,1u,2u,1u,2u,3u}));
     assert(strip.mesh.words()[strip.mesh.traits.metadata_words+11]==(unsigned(Topology::strip)|256u));
     const auto quad=std::vector{0u,1u,2u,1u,3u,2u,0u,1u,2u,1u,3u,2u};
     assert(indices(Topology::lines,4)==quad && indices(Topology::line_strip,3)==quad &&
@@ -102,7 +105,7 @@ void independent_cold_meshes() {
         for(unsigned i=0;i<geometries.size();++i) {
             const ReferencePack image(*geometries[i]);
             assert(std::ranges::equal(image.mesh.words(),batch[i].words()) &&
-                   std::ranges::equal(image.mesh.vertices(),batch[i].vertices()) &&
+                   image.mesh.vertex_count()==batch[i].vertex_count() &&
                    image.mesh.traits==batch[i].traits);
         }
     }

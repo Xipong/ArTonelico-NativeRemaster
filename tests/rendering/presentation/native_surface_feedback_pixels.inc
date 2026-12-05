@@ -1,6 +1,11 @@
+namespace pc_material_test {
+void submit(At1VkEncoder);
+void fence();
+}
+
 // Named surface reads preserve native physical samples at different drawable
 // densities and projections. Source pixels are deliberately not guest cells.
-void native_surface_feedback_pixels() {
+void native_surface_feedback_pixels(bool measure_frames=false) {
     namespace display=::at1::display_resources;
     using namespace live;
     constexpr unsigned logical_w=640,logical_h=448,depth_block=280u*32u;
@@ -53,10 +58,13 @@ void native_surface_feedback_pixels() {
         };
         struct Sample {unsigned x,y,w,h,u,v;};
         const auto copy=[&](std::uint64_t source,std::span<const Sample> samples,unsigned sampler=PSMCT24,
-                            bool partial_mask=false,bool clip_scissor=false) {
+                            bool partial_mask=false,bool clip_scissor=false,
+                            bool fractional_linear=false,bool region_clamp=false) {
             chart();
             auto state=gpu::state(blocks[1],PSMCT24,logical_w,logical_h);
             state.prim=0x116;state.texa=0x8000000080ull;
+            if(fractional_linear)state.ctx[0].tex1=(1ull<<5)|(1ull<<6);
+            if(region_clamp)state.ctx[0].clamp=2ull|(2ull<<2)|(1023ull<<14)|(511ull<<34);
             if (partial_mask) state.ctx[0].frame|=1ull<<32;
             state.ctx[0].zbuf=(depth_block/32)|(std::uint64_t(PSMZ16S&15u)<<24)|(1ull<<32);
             state.ctx[0].scissor=(std::uint64_t(logical_w-1)<<16)|
@@ -70,8 +78,8 @@ void native_surface_feedback_pixels() {
                 for(unsigned axis=0;axis<2;++axis) {
                     r[4+axis]=std::bit_cast<unsigned>(float(axis?p.y:p.x));
                     r[6+axis]=std::bit_cast<unsigned>(float(axis?p.h:p.w));
-                    r[15+axis]=std::bit_cast<unsigned>(float((axis?p.v:p.u)*16+8));
-                    r[18+axis]=std::bit_cast<unsigned>(float(((axis?p.v:p.u)+(axis?p.h:p.w))*16+8));
+                    r[15+axis]=std::bit_cast<unsigned>(float((axis?p.v:p.u)*16+(fractional_linear ? 13 : 8)));
+                    r[18+axis]=std::bit_cast<unsigned>(float(((axis?p.v:p.u)+(axis?p.h:p.w))*16+(fractional_linear ? 13 : 8)));
                 }
                 r[11]=255u<<8;r[13]=0x80808080u;r[20]=std::bit_cast<unsigned>(1.f);
             }
@@ -114,14 +122,66 @@ void native_surface_feedback_pixels() {
         need(world_color_copies==before_copy,"culled self-sample copied a framebuffer");
         const auto before_feedback=wanted;
         const std::array swap{Sample{160,80,80,40,240,80},Sample{240,80,80,40,160,80}};
+        const auto before_bytes=world_color_copy_bytes;
+        measure_world=true;
         copy(resources->colors[1].value,swap);
         for(unsigned y=top;y<top+rows;++y)for(unsigned x=left;x<left+2*step;++x)
             wanted[y*width+x]=before_feedback[y*width+(x<left+step ? x+step : x)];
         check(wanted,"ordered feedback lost high-density samples from its preceding draw");
+        measure_world=false;
+        std::printf("SCREEN_FEEDBACK width=%u height=%u copied_bytes=%llu\n",
+            width,height,(unsigned long long)(world_color_copy_bytes-before_bytes));
         const std::array whole{Sample{0,0,logical_w,logical_h,0,0}};
         copy(resources->colors[0].value,whole);
         check(pixels[0],"whole native copy lost physical samples or widescreen side bands");
 
+        // Both wrap policies address the same interior texels. The region
+        // clamp takes the general chart and supplies an independent image
+        // for all fractional taps on both the wide and standard projection.
+        copy(resources->colors[1].value,swap,PSMCT24,false,false,true,true);
+        const auto general=read();
+        copy(resources->colors[0].value,whole);
+        copy(resources->colors[1].value,swap,PSMCT24,false,false,true,false);
+        check(general,"interior bilinear feedback disagrees with the general surface chart");
+        // The first two sprites sample independent parts of the old image.
+        // The third needs the first sprite's newly written color. Compare a
+        // single batch with a submitted boundary after each sprite.
+        const std::array chain{Sample{100,80,40,40,320,200},Sample{170,80,40,40,325,205},
+                               Sample{240,80,40,40,100,80}};
+        copy(resources->colors[0].value,whole);
+        for(const auto &piece:chain) {
+            copy(resources->colors[1].value,std::span(&piece,1),PSMCT24,false,false,true);
+            read();
+        }
+        const auto serial=read();
+        copy(resources->colors[0].value,whole);
+        copy(resources->colors[1].value,chain,PSMCT24,false,false,true);
+        check(serial,"grouped feedback crossed an intervening write");
+        copy(resources->colors[0].value,whole);
+        copy(resources->colors[1].value,swap,PSMCT24,false,false,true,false);
+        if(measure_frames && density==2 && wide) {
+            for(unsigned frame=0;frame<28;++frame) {
+                std::array<Sample,32> patches;
+                for(unsigned i=0;i<patches.size();++i)
+                    patches[i]={80+40*(i%8),40+64*(i/8),32,32,96+(11*i+frame)%240,80+(3*i+frame)%160};
+                const auto before=render_passes;
+                const auto start=std::chrono::steady_clock::now();
+                const auto cpu=std::clock();
+                copy(resources->colors[1].value,patches,PSMCT24,false,false,true);
+                hw::scene_prepare();
+                const auto encoder=at1VkBeginEncoding(g_device);
+                hw::scene_encode(encoder,~0u);
+                pc_material_test::submit(encoder);
+                pc_material_test::fence();
+                if(frame>=4)std::printf("SCREEN wall_ms=%.6f cpu_ms=%.6f passes=%u\n",
+                    std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count(),
+                    (std::clock()-cpu)*1000./CLOCKS_PER_SEC,render_passes-before);
+            }
+            std::uint64_t hash=14695981039346656037ull;
+            for(unsigned color:read())hash=(hash^color)*1099511628211ull;
+            std::printf("SCREEN_PIXELS %016llx\n",(unsigned long long)hash);
+        }
+        copy(resources->colors[0].value,whole);
         // The battle transition samples an RGBA5551 capture with the
         // authored CT16S sampler, while the native owner publishes CT16.
         namespace offscreen=::at1::surface_resources;

@@ -11,5 +11,8 @@ namespace ps2::ipu {
 void idct(const int *in, std::int16_t *out);
 void idct_plain(const int *in, std::int16_t *out);
 
+// Writes a uniform DC-only intra block when MPEG mismatch control and rounding permit it.
+bool idct_intra_dc(int dc, std::int16_t *out);
+
 }  // namespace ps2::ipu
 

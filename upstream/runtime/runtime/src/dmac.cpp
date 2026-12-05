@@ -387,14 +387,14 @@ void resume(int ch) {
     run_chain(ch);
 }
 
-bool ipu_pull(std::uint8_t *qword) {
+std::span<const std::uint8_t> ipu_pull(std::size_t max_qwords) {
     Channel &c = g_ch[4];
-    if (!(c.chcr & 0x100u)) return false;
+    if (!max_qwords || !(c.chcr & 0x100u)) return {};
     const bool chain = ((c.chcr >> 2) & 3u) == 1;
     while (!c.qwc) {
         if (!chain || c.tag_end) {
             finish(4);
-            return false;
+            return {};
         }
         std::uint64_t tag;
         std::memcpy(&tag, source(c.tadr), 8);
@@ -418,13 +418,21 @@ bool ipu_pull(std::uint8_t *qword) {
         c.qwc = qwc;
         if (!qwc && c.tag_end) {
             finish(4);
-            return false;
+            return {};
         }
     }
-    std::memcpy(qword, source(c.madr), 16);
-    c.madr += 16;
-    if (!--c.qwc && (!chain || c.tag_end)) finish(4);
-    return true;
+    // Only base RAM is contiguous up to this bound. SPR, VU windows and
+    // mirrored addresses keep the device's per-qword translation.
+    std::size_t n = 1;
+    if (c.madr < kRamSize) {
+        const std::size_t aligned = c.madr & (kRamSize - 16);
+        n = std::min({max_qwords, static_cast<std::size_t>(c.qwc), (kRamSize - aligned) / 16});
+    }
+    const auto *bytes = source(c.madr);
+    c.madr += static_cast<std::uint32_t>(n * 16);
+    c.qwc -= static_cast<std::uint32_t>(n);
+    if (!c.qwc && (!chain || c.tag_end)) finish(4);
+    return {bytes, n * 16};
 }
 
 bool ipu_push(const std::uint8_t *qword) {

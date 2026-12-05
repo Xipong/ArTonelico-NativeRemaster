@@ -429,10 +429,7 @@ At1VkBuffer g_params = nullptr, g_data = nullptr;
 std::uint64_t g_params_size = 0, g_data_size = 0;
 At1VkDescriptorSetLayout g_layout = nullptr;
 At1VkDescriptorSet g_group = nullptr;
-struct Command {
-    Pipeline pipeline;
-    std::uint32_t x, y;
-};
+
 
 // PS2_HITCH_LOG=<ms>: what the graphics chip was given between two pictures (commands and workgroups per kind, bytes of data), kept for the
 // last few pictures, so a slow hand-over can say what the chip was busy with (the Intel driver has no timestamp queries here).
@@ -562,7 +559,23 @@ inline void write(At1VkDevice device, At1VkBuffer buffer, std::uint64_t offset, 
 }
 }  // namespace wt
 
-std::vector<Command> g_commands;
+// Scene operations retain their source-order position. Only the diagnostics
+// consume per-pipeline totals after the recording has been submitted.
+struct SourceCommands {
+    std::uint32_t draws{},canvases{};
+    std::uint64_t draw_groups{},canvas_groups{};
+    std::uint32_t size() const noexcept { return draws+canvases; }
+    bool empty() const noexcept { return draws==0 && canvases==0; }
+    void add(Pipeline pipeline,std::uint32_t x,std::uint32_t y) {
+        if (pipeline==kSceneDraw) ++draws;
+        else ++canvases;
+        if (ps2::hitch::on()) {
+            const auto count=std::uint64_t(x)*y;
+            if (pipeline==kSceneDraw) draw_groups+=count;
+            else canvas_groups+=count;
+        }
+    }
+} g_commands;
 std::vector<std::array<std::uint32_t, kParamStride / 4>> g_param_records;
 struct Arena {
     std::unique_ptr<std::uint32_t[]> words;
@@ -851,7 +864,7 @@ std::uint32_t push_params(const std::initializer_list<std::uint32_t> values) {
 void dispatch_linear(Pipeline p, std::uint32_t items) {
     const std::uint32_t groups = (items + 63) / 64;
     if (!groups) return;
-    g_commands.push_back({p, std::min(groups, 1024u), (groups + 1023) / 1024});
+    g_commands.add(p,std::min(groups,1024u),(groups+1023)/1024);
 }
 
 constexpr std::uint32_t kCacheWords = 4u << 20;
@@ -1028,7 +1041,7 @@ void flush_batch() {
         g_why = kWhyFlush;
     }
     // Retain the command frontier used by the ordered native scene and diagnostics.
-    g_commands.push_back({kSceneDraw, std::min(prims, 1024u), (prims + 1023) / 1024});
+    g_commands.add(kSceneDraw,std::min(prims,1024u),(prims+1023)/1024);
     reset_batch();
 }
 
@@ -1449,21 +1462,32 @@ struct BlitIdentity {
 std::uint64_t blit_tag(const VisualSceneOutput::Slot *slot,const std::uint32_t (&words)[8],const WindowPlan &window,
         std::uint64_t *previous_paint_tag=nullptr) {
     if(previous_paint_tag)*previous_paint_tag=0;
-    if(g_overlay.on || !window.content || (!slot && !g_picture.revision))return 0;
-    static BlitIdentity previous;
-    static std::uint64_t tag{},base_tag{};
-    // A discrete publication pins an immutable color generation through all
-    // of its displays. UI revisions certify byte-identical payloads, while
-    // the current source frame still receives its own presentation tickets.
-    const BlitIdentity current{slot ? slot->paint_serial : g_picture.revision,std::to_array(words),
+    if(g_overlay.on || !window.content || (!slot && !g_scene_texture.texture.color_serial))return 0;
+    // Remember a few completed paints: alternating native display banks can
+    // return while the matching pixels still occupy an acquired image.
+    struct Paint { BlitIdentity identity; std::uint64_t tag{}; };
+    static std::array<Paint,8> recent{};
+    static std::uint64_t issued{};
+    const auto find=[&](const BlitIdentity &identity) -> std::uint64_t {
+        for (std::size_t i=0;i<std::min<std::uint64_t>(recent.size(),issued);++i) {
+            const auto &paint=recent[(issued-1-i)%recent.size()];
+            if (paint.identity==identity) return paint.tag;
+        }
+        return 0;
+    };
+    BlitIdentity current{slot ? slot->paint_serial : g_scene_texture.texture.color_serial,std::to_array(words),
         g_surface_width,g_surface_height,window.draws,!slot};
-    if(current!=previous) {
+    auto tag=find(current);
+    if (previous_paint_tag && slot && slot->changed_pixels && !window.count && slot->base_paint_serial) {
         auto base=current;
-        if (slot)base.paint=slot->base_paint_serial;
-        base_tag=(slot && slot->changed_pixels && !window.count && base==previous) ? tag : 0;
-        previous=current;++tag;
+        base.paint=slot->base_paint_serial;
+        *previous_paint_tag=find(base);
     }
-    if(previous_paint_tag)*previous_paint_tag=base_tag;
+    if (!tag) {
+        tag=issued+1;
+        recent[issued%recent.size()]={current,tag};
+        issued=tag;
+    }
     return tag;
 }
 using Fence=::at1::vulkan_scene::VisualFence;
@@ -1500,18 +1524,27 @@ bool window_fits_drawable(at1::ui_coordinates::DisplayMetrics display) {
         display.drawable_width==int(g_surface_width) && display.drawable_height==int(g_surface_height);
 }
 
-// The pass already clears the drawable to opaque black. Pixel centres in
-// these area/point modes observe only the corresponding source footprint.
+// Black outside a certified scene box can be left to the attachment clear.
+// When repainting a changed box on a retained image, include every fragment
+// whose filter could read a changed texel, including directional AA taps.
 std::optional<std::array<unsigned,4>> nonblack_scissor(const std::uint32_t (&words)[8],
         const std::array<unsigned,4> &box,at1::window_ui::FittedViewport viewport) {
     const unsigned sw=words[0],sh=words[1],dw=words[5],dh=words[6];
-    if (!(words[7]&0x80000000u) || !sw || !sh || !dw || !dh || dw>sw || dh>sh ||
+    if (!(words[7]&0x80000000u) || !sw || !sh || !dw || !dh ||
         sw>8ull*dw || sh>8ull*dh || dw>65535 || dh>65535) return {};
     if (box[0]>sw || box[1]>sh || box[2]>sw-box[0] || box[3]>sh-box[1]) return {};
     if (!box[2] || !box[3]) return std::array<unsigned,4>{};
-    const auto interval=[](unsigned start,unsigned extent,unsigned src,unsigned dst) {
-        const auto lo=std::uint64_t(start)*dst/src;
-        const auto hi=(std::uint64_t(start+extent)*dst+src-1)/src;
+    // Reduction integrates the actual source interval on both axes. At
+    // unity the player uses a point sample. Enlargement uses at most the
+    // adjacent texel, two with cubic sharpening, or three more for edge AA.
+    unsigned radius=0;
+    if(sw<=dw && sh<=dh && (sw<dw || sh<dh))
+        radius=words[7]&1u ? 4u : words[7]&4u ? 2u : 1u;
+    const auto interval=[=](unsigned start,unsigned extent,unsigned src,unsigned dst) {
+        const auto first=start-std::min(start,radius);
+        const auto end=std::min<std::uint64_t>(src,std::uint64_t(start)+extent+radius);
+        const auto lo=std::uint64_t(first)*dst/src;
+        const auto hi=(end*dst+src-1)/src;
         // Include an output pixel on either edge for raster UV rounding.
         return std::pair{unsigned(lo ? lo-1 : 0),unsigned(std::min<std::uint64_t>(dst,hi+1))};
     };
@@ -1543,7 +1576,11 @@ WindowReceipts encode_picture(At1VkEncoder enc,At1VkTexture present_texture,cons
             at1VkTextureSetPresentationContent(present_texture,tag)==base_tag)
             damage=nonblack_scissor(words,*slot->changed_pixels,rect);
         if (damage && (!(*damage)[2] || !(*damage)[3]))damage.reset();
-        color.view=present_texture;color.loadOp=damage ? At1VkLoadOp_Load : At1VkLoadOp_Clear;
+        const auto crop=damage ? damage : black_bounds ? nonblack_scissor(words,*black_bounds,rect) : std::nullopt;
+        const bool covers_drawable=!crop && rect.width==int(g_surface_width) && rect.height==int(g_surface_height);
+        color.view=present_texture;
+        // The opaque full-screen triangle defines every color and alpha lane.
+        color.loadOp=damage ? At1VkLoadOp_Load : covers_drawable ? At1VkLoadOp_Undefined : At1VkLoadOp_Clear;
         color.storeOp=At1VkStoreOp_Store;
         color.clearValue={0.0,0.0,0.0,1.0};
         auto rd=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;
@@ -1562,7 +1599,6 @@ WindowReceipts encode_picture(At1VkEncoder enc,At1VkTexture present_texture,cons
         at1VkRenderPassSetDescriptorSet(rp, 0, retained_group ? retained_group :
             g_scene_texture.group, 0, nullptr);
         // Redraw pixels which became black as well as newly visible ones.
-        const auto crop=damage ? damage : black_bounds ? nonblack_scissor(words,*black_bounds,rect) : std::nullopt;
         if (!crop) {
             at1VkRenderPassDraw(rp,3,1,0,0);
         } else if ((*crop)[2] && (*crop)[3]) {
@@ -1647,7 +1683,9 @@ struct EncodeFrontierTrace {
     Clock::time_point begin{}, end{};
     bool async{};
     std::array<Sample,phase_count> phases{};
-    std::array<unsigned,kPipelines> records{}, transfers{}, exports{};
+    // The log format has eight historical slots. The two live kinds occupy
+    // the first two; the remaining entries are zero.
+    std::array<unsigned,8> records{}, transfers{}, exports{};
     EncodeFrontierTrace(std::uint64_t frame_, std::uint64_t serial_) : frame(frame_), serial(serial_) {}
     ~EncodeFrontierTrace() {
         // This runs after the final encoder was handed off/submitted. The
@@ -1696,10 +1734,10 @@ void submit() {
         if (card_work) hw::scene_prepare(g_param_records);
     }
     if (ps2::hitch::on()) {
-        for (const Command &c : g_commands) {
-            ++g_hitch_now.commands[c.pipeline];
-            g_hitch_now.groups[c.pipeline] += static_cast<std::uint64_t>(c.x) * c.y;
-        }
+        g_hitch_now.commands[kSceneDraw]+=g_commands.draws;
+        g_hitch_now.commands[kNativeUi]+=g_commands.canvases;
+        g_hitch_now.groups[kSceneDraw]+=g_commands.draw_groups;
+        g_hitch_now.groups[kNativeUi]+=g_commands.canvas_groups;
         g_hitch_now.arena_bytes += g_arena.size() * 4;
     }
     std::optional<EncodeFrontierTrace> frontier;
@@ -1717,11 +1755,13 @@ void submit() {
     if (trace) { trace->async=true; trace->begin=EncodeFrontierTrace::Clock::now(); }
     const auto scene_begin=trace ? EncodeFrontierTrace::Clock::now() : EncodeFrontierTrace::Clock::time_point{};
     if(card_work) {
-        hw::scene_encode(enc,~0u,{g_group,g_params,g_data,g_cache});
+        hw::scene_encode(enc,~0u,{g_group,g_params,g_data,g_cache,g_param_records});
     }
-    for(const auto &command:g_commands) {
-        ++g_dispatches[command.pipeline];
-        if(trace)++trace->records[command.pipeline];
+    g_dispatches[kSceneDraw]+=g_commands.draws;
+    g_dispatches[kNativeUi]+=g_commands.canvases;
+    if(trace) {
+        trace->records[kSceneDraw]=g_commands.draws;
+        trace->records[kNativeUi]=g_commands.canvases;
     }
     if(trace) {trace->phases[EncodeFrontierTrace::scene].wall=EncodeFrontierTrace::Clock::now()-scene_begin;trace->phases[EncodeFrontierTrace::scene].calls=1;}
     const auto suffix_begin=trace ? EncodeFrontierTrace::Clock::now() : EncodeFrontierTrace::Clock::time_point{};
@@ -1740,7 +1780,7 @@ void submit() {
     if (!card_work || !hw::scene_encoded_work()) {
         at1VkEncoderRelease(enc);
         if(card_work)hw::scene_submitted();
-        g_commands.clear();g_param_records.clear();g_arena.clear();++g_serial;
+        g_commands={};g_param_records.clear();g_arena.clear();++g_serial;
         return;
     }
     g_live_submissions.admit("resource",trace_frame);
@@ -1757,7 +1797,7 @@ void submit() {
     j.frontier_frame=trace ? trace->frame : 0;
     j.frontier_serial=trace ? trace->serial : 0;
     post::go();
-    g_commands.clear();
+    g_commands={};
     ++g_serial;
     g_param_records.clear();
     g_arena.clear();

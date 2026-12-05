@@ -14,6 +14,9 @@ def test_source_membership_is_independent_of_draw_visibility(tmp_path):
 #include <cassert>
 #include <vector>
 namespace ps2 {
+alignas(16) std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};
+std::uint32_t slow_ld32(std::uint32_t){std::abort();}
+std::uint16_t slow_ld16(std::uint32_t){std::abort();}
 std::uint64_t cycles{};
 std::uint64_t now() {return cycles;}
 }
@@ -44,6 +47,33 @@ int main() {
     cycles=3*(kEeClock/60);
     registry::source_register(registry::original_base+slot*4,0);
     assert(deaths.size()==2 && deaths.back().cycles==cycles && !owner.address && !owner.birth_time.epoch);
+    // The transform changes after a long rest. Every part starts moving
+    // at the previous simulation observation, including the sparse ordinal.
+    cycles=4*(kEeClock/60);
+    registry::source_register(registry::original_base+slot*4,address);
+    const auto put=[](unsigned a,float value){std::memcpy(g_ram+a,&value,sizeof(value));};
+    put(address+64+140,1);put(address+64+144,1);
+    Cpu cpu{};cpu.r[16].w[0]=address;
+    auto &actor=capture::actor_scene::actors[slot];
+    capture::actor_scene::Parameters local{};
+    local.sprites=true;local.sx=local.sy=std::bit_cast<unsigned>(1.f);
+    at1_actor_projection::SourcePart part{};part.width=8;part.height=12;part.x_scale=part.y_scale=4096;
+    for(unsigned ordinal:{0u,9u})assert(capture::actor_scene::prepare_part(actor,ordinal,part,local,1));
+    auto prior=actor.parts[9].draw;
+    for(unsigned tick=5;tick<=20;++tick) {
+        cycles=tick*(kEeClock/60);
+        if(tick==20)put(address+64+140,3);
+        capture::actor_scene::simulation_updated(cpu);
+    }
+    auto sampled=actor.parts[9].draw;
+    const auto &state=sampled.visual;
+    const auto begin=scene_source::source_time_ns(19*(kEeClock/60),kEeClock);
+    const auto end=scene_source::source_time_ns(cycles,kEeClock);
+    state->object->sample(sampled,begin);assert(sampled.model==prior.model);
+    state->object->sample(sampled,end);assert(sampled.model==actor.parts[9].draw.model);
+    assert(sampled.model!=prior.model);
+    auto earlier=sampled;state->object->sample(earlier,begin+(end-begin)/2);
+    assert(earlier.model!=prior.model && earlier.model!=sampled.model);
     capture::configure(false);
     at1_geometry::world_retire.store(nullptr);
 }

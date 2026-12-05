@@ -288,10 +288,128 @@ disc::NativeFile disc::open_native_stream_member(std::uint32_t index) {
 
 int main(int argc, char **argv) {
     try {
+        const bool retail = argc == 4 && std::string_view(argv[1]) == "--benchmark-retail";
+        if (retail || (argc == 4 && std::string_view(argv[1]) == "--benchmark-replay")) {
+            audio_root = argv[2];
+            const auto begin_route = std::chrono::steady_clock::now();
+            mono::initialize();
+            const auto mounted = std::chrono::steady_clock::now() - begin_route;
+            std::cout << "mono_initialize_ms " << std::chrono::duration<double, std::milli>(mounted).count() << '\n';
+            constexpr std::size_t restarts = 300;
+            // At 131,072 samples the complete decoded+encoded working sets
+            // for these three routes are 1.60 MiB, 0.32 MiB and 20.50 MiB.
+            constexpr std::array cue_counts{5u, 1u, 64u};
+            constexpr std::array labels{"mono_rotating_ms ", "mono_replay_ms ", "mono_over_budget_ms "};
+            // SSE cue zero opens with silence. Publish its attack as well as the
+            // first callback so equal output is an audible witness on retail.
+            const unsigned callbacks = retail ? 16 : 1;
+            std::vector<Output> rendered(cue_counts.size() * restarts * callbacks);
+            auto replay = [&](unsigned cues, std::span<Output> output) {
+                for (unsigned i = 0; i < restarts; ++i) {
+                    const auto cue = i % cues;
+                    auto out = output.subspan(i * callbacks, callbacks);
+                    start(1, cue);
+                    while (!emit_mono(out.front().data(), out.front().size())) std::this_thread::yield();
+                    for (auto &more : out.subspan(1))
+                        check(emit_mono(more.data(), more.size()), "cue ended before its output witness");
+                    control(0, 1, cue);
+                }
+            };
+            for (unsigned pass = 0; pass < cue_counts.size(); ++pass) {
+                const auto begin = std::chrono::steady_clock::now();
+                replay(cue_counts[pass], std::span(rendered).subspan(pass * restarts * callbacks));
+                const auto seconds = std::chrono::steady_clock::now() - begin;
+                std::cout << labels[pass]
+                          << std::chrono::duration<double, std::milli>(seconds).count() << '\n';
+            }
+            mono::reset();
+            const auto complete = std::chrono::steady_clock::now() - begin_route;
+            std::cout << "mono_total_ms " << std::chrono::duration<double, std::milli>(complete).count() << '\n';
+            check(payload_reads.load() == cue_counts.size() * restarts, "replay did not validate every input");
+            check(std::any_of(rendered.begin(), rendered.begin() + callbacks,
+                              [](const Output &out) { return out != Output{}; }), "expected audible fixture");
+            std::ofstream witness(argv[3], std::ios::binary);
+            witness.write(reinterpret_cast<const char *>(rendered.data()), rendered.size() * sizeof(Output));
+            if (retail) {
+                auto out = std::span(rendered).first(restarts * callbacks);
+                const auto before = payload_reads.load();
+                const auto begin = std::chrono::steady_clock::now();
+                mono::initialize();
+                prefetch(1, 0, true);
+                replay(1, out);
+                mono::reset();
+                const auto time = std::chrono::steady_clock::now() - begin;
+                std::cout << "mono_prefetch_ms " << std::chrono::duration<double, std::milli>(time).count() << '\n';
+                check(payload_reads.load() == before + 1, "resident cue reread the underlying member");
+                witness.write(reinterpret_cast<const char *>(out.data()), out.size_bytes());
+            }
+            check(bool(witness), "could not record mono witness");
+            return 0;
+        }
+        if (argc == 3 && std::string_view(argv[1]) == "--replay") {
+            audio_root = argv[2];
+            mono::initialize();
+            const auto play = [] {
+                start(1, 0);
+                const auto first = wait_for_audio();
+                control(0, 1, 0);
+                return first;
+            };
+            const auto original = play();
+            check(original != Output{} && play() == original, "replaying changed the PCM");
+            // Mutate the first ADX block in place, keeping size, ordinal and mount.
+            {
+                std::fstream file(audio_root / "SSE/SSE.AFS", std::ios::binary | std::ios::in | std::ios::out);
+                file.seekp(2048 + 40 + 2);
+                file.put(static_cast<char>(0x53));
+                check(bool(file), "cannot change fixture payload");
+            }
+            const auto changed = play();
+            check(changed != original && play() == changed, "replay published stale PCM after a same-sized edit");
+            truncate_mount = mount;
+            truncate_payload = true;
+            const auto reads = payload_reads.load();
+            start(1, 0);
+            wait_for_reads(reads + 1);
+            // The same loader reaches this next request only after the failed
+            // read has finished. Exercise the ready result at the mixer boundary.
+            prefetch(1, 1, false);
+            wait_for_reads(reads + 2);
+            check(silent(), "failed member read published cached PCM");
+            control(0, 1, 0);
+            check(play() == changed, "failed replay poisoned the next read");
+            // Hold the old mount's read after it gets a private lease.
+            // Rebuild playback and its LRU while that worker is outstanding.
+            hold_payload = true;
+            const auto started = payload_reads.load();
+            start(1, 0);
+            wait_for_reads(started + 1);
+            mono::reset();
+            ++mount;
+            mono::initialize();
+            hold_payload = false;
+            hold_payload.notify_all();
+            check(silent(), "retired AFS load published after remount");
+            check(play() == changed, "remount lost current member bytes");
+            prefetch(1, 0, true);
+            const auto held_reads = payload_reads.load();
+            check(play() == changed, "prefetched cue changed samples");
+            {
+                std::fstream file(audio_root / "SSE/SSE.AFS", std::ios::binary | std::ios::in | std::ios::out);
+                file.seekp(2048 + 40 + 2);
+                file.put(static_cast<char>(0x37));
+                check(bool(file), "cannot edit prefetched fixture");
+            }
+            check(play() == changed && payload_reads.load() == held_reads, "prefetched bytes lost their lifetime");
+            prefetch(1, 1, true);
+            check(play() != changed, "replaced prefetch reused a former owner's PCM");
+            mono::reset();
+            return 0;
+        }
         check(argc >= 4, "expected installed game data, game volume table and lossless pack");
         const std::filesystem::path game_data = argv[1];
         std::string error;
-        if (!installed.open(game_data, error)) throw std::runtime_error(error);
+        if (!installed.open(game_data / "disc.at1layout", error)) throw std::runtime_error(error);
         audio_root = game_data / "audio";
         std::array<std::uint8_t, 4 * 1000> gain_table{};
         std::ifstream gains(argv[2], std::ios::binary);

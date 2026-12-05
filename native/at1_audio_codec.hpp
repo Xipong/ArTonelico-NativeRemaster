@@ -34,20 +34,27 @@ struct DecodedBlock {
     std::array<std::int16_t, 32> pcm;
     History history;
 };
+inline History decode_block_into(std::span<const std::uint8_t,16> payload, std::uint16_t scale,
+                                 Coefficients coefficients, History history, std::span<std::int16_t,32> out) {
+    std::int32_t newest = history.newest, older = history.older;
+    const auto next_sample = [&](std::int32_t delta) {
+        const auto predicted = prediction(coefficients.newest * newest, coefficients.older * older);
+        older = newest;
+        newest = std::clamp(sample_sum(predicted, std::uint32_t(delta), scale), -32768, 32767);
+        return static_cast<std::int16_t>(newest);
+    };
+    for (unsigned i = 0; i < payload.size(); ++i) {
+        const auto byte = payload[i];
+        out[2 * i] = next_sample(int((byte >> 4) ^ 8) - 8);
+        out[2 * i + 1] = next_sample(int((byte & 15) ^ 8) - 8);
+    }
+    return {static_cast<std::int16_t>(newest), static_cast<std::int16_t>(older)};
+}
+
 inline DecodedBlock decode_block(std::span<const std::uint8_t,16> payload, std::uint16_t scale,
                                 Coefficients coefficients, History history) {
-    DecodedBlock block{};
-    for (unsigned sample = 0; sample < block.pcm.size(); ++sample) {
-        const unsigned byte = payload[sample / 2];
-        const unsigned nibble = sample % 2 ? byte & 15 : byte >> 4;
-        const auto delta = int(nibble) - (nibble >= 8 ? 16 : 0);
-        const auto predicted = prediction(coefficients.newest * history.newest,
-                                          coefficients.older * history.older);
-        const auto pcm = std::clamp(sample_sum(predicted, std::uint32_t(delta), scale), -32768, 32767);
-        history = {std::int16_t(pcm), history.newest};
-        block.pcm[sample] = history.newest;
-    }
-    block.history = history;
+    DecodedBlock block;
+    block.history = decode_block_into(payload, scale, coefficients, history, block.pcm);
     return block;
 }
 }

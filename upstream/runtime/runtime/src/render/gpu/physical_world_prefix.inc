@@ -23,10 +23,13 @@ std::shared_ptr<const OwnedScene::Seed> capture_physical_planes(At1VkDevice devi
         const ::at1::vulkan_scene::VisualTarget &target,SceneDepth &depth) {
     const At1VkExtent3D extent{target.layout().width,target.layout().height,1};
     auto value=std::make_shared<OwnedScene::Seed>();
-    if (!value->prepare(device,extent,{{},false}))return {};
-    depth.ensure_integer(encoder,extent.width,extent.height,target.depth());
+    const bool derive=depth.integer_pending() && depth.integer_derivable_;
+    if (!value->prepare(device,extent,{{},derive}))return {};
+    // D32 alone owns a derivable raw plane. A later integer reader exports
+    // it on demand. A saturated history still needs its exact integer bytes.
+    if (!derive)depth.ensure_integer(encoder,extent.width,extent.height,target.depth());
     copy_seed_plane(encoder,target.color(),value->color,extent);
-    copy_seed_plane(encoder,depth.integer,value->exact,extent);
+    if (value->exact)copy_seed_plane(encoder,depth.integer,value->exact,extent);
     copy_seed_plane(encoder,target.depth(),value->depth,extent,At1VkTextureAspect_DepthOnly);
     value->exact_float_view=depth.exact_float_view;
     value->z16_range=depth.z16_range;
@@ -65,10 +68,12 @@ struct PhysicalPrefixCache {
     };
     Key previous,resident;
     Planes planes;
-    Receipt submitted,receipt;
+    Receipt submitted;
     std::uint64_t restores{},captures{};
+    bool previous_probe{};
 
-    Selection select(const OwnedScene &scene,const Gen &target,std::int64_t time) {
+    Selection select(const OwnedScene &scene,const Gen &target,std::int64_t time,const auto &room_outside,
+                     bool require_models=false) {
         // Three copies can cost more than a short batch. Bound speculative
         // storage and only capture a substantial World layer after it recurs.
         constexpr unsigned minimum_worlds=8;
@@ -79,6 +84,8 @@ struct PhysicalPrefixCache {
         const auto first_world=it;
         while (it!=scene.actions.end() && std::holds_alternative<OwnedScene::World>(*it))++it;
         if (it-first_world<minimum_worlds || first_world-scene.actions.begin()>16)return {};
+        const auto &opening=std::get<OwnedScene::World>(*first_world);
+        if (require_models && (!opening.object || !opening->source.object.program))return {};
         auto key=std::make_shared<PhysicalPrefixKey>();
         key->base=physical_paint_base(scene,target);
         for (auto action=scene.actions.begin();action!=first_world;++action) {
@@ -88,31 +95,84 @@ struct PhysicalPrefixCache {
             const auto vertices=std::span(scene.held_vertices).subspan(draw.run.first_vertex,draw.run.vertices);
             key->screen.push_back({draw,setup,{vertices.begin(),vertices.end()}});
         }
-        key->world.reserve(it-first_world);
+        const auto same_start=[&](const Key &old) {
+            return old && key->base==old->base && key->screen==old->screen;
+        };
+        bool can_restore=same_start(resident) && submitted->load(std::memory_order_acquire);
+        const auto full_size=std::size_t(it-first_world);
+        const bool comparable=same_start(previous);
+        const auto opening_size=comparable ? minimum_worlds : full_size;
+        if (!can_restore)key->world.reserve(opening_size);
+        OwnedScene::WorldPose pose;
+        std::size_t restored=0;
         for (auto action=first_world;action!=it;++action) {
-            auto operand=physical_world_operand(std::get<OwnedScene::World>(*action),target,time);
-            if (!operand)return {};
+            const auto index=std::size_t(action-first_world);
+            const auto &prior=can_restore ? resident : previous;
+            const auto *value=prior && index<prior->world.size() ? &prior->world[index] : nullptr;
+            auto operand=physical_world_operand(pose,std::get<OwnedScene::World>(*action),target,time,room_outside,value);
+            if (!operand)break;
+            if(can_restore && resident->world[index]==*operand) {
+                if(++restored==resident->world.size()) {
+                    ++restores;
+                    return {resident,planes,false};
+                }
+                continue;
+            }
+            if(can_restore) {
+                key->world.reserve(index<minimum_worlds ? opening_size : full_size);
+                key->world.assign(resident->world.begin(),resident->world.begin()+index);
+                can_restore=false;
+            }
             key->world.push_back(std::move(*operand));
+            // When the opening itself moves, no suffix could form a useful
+            // prefix. Recheck only the minimum opening on the next frame.
+            if (key->world.size()==minimum_worlds && comparable) {
+                if (!std::ranges::equal(key->world,std::span(previous->world).first(minimum_worlds))) {
+                    previous=std::move(key);
+                    previous_probe=true;
+                    return {};
+                }
+                key->world.reserve(full_size);
+            }
         }
-        if (resident && submitted->load(std::memory_order_acquire) && *resident==*key) {
-            ++restores;
-            return {resident,planes,false};
+        if(can_restore) {
+            // The new tape ended before the cached prefix did. Only the
+            // comparable leading operands can become a shorter capture.
+            key->world.assign(resident->world.begin(),resident->world.begin()+restored);
         }
-        if (previous && *previous==*key)return {previous,{},true};
+        if(key->world.size()<minimum_worlds)return {};
+        // A stable opening after a moving spell gets one complete observation
+        // before capture, so recovery can retain the entire room.
+        if(comparable && !previous_probe) {
+            const auto common=std::ranges::mismatch(previous->world,key->world);
+            const auto matched=std::size_t(common.in2-key->world.begin());
+            const auto visible=std::span(key->world).first(matched);
+            // Clipped members and fully faded native materials submit no
+            // raster work. Restoring whole attachments would only add copies.
+            const auto draws=[](const auto &op) {
+                return op.mesh && (!op.recipe.hardware() || op.recipe.pass_count!=0);
+            };
+            if(matched>=minimum_worlds && std::ranges::count_if(visible,draws)>=minimum_worlds) {
+                key->world.resize(matched);
+                previous=key;
+                return {std::move(key),{},true};
+            }
+        }
         previous=std::move(key);
+        previous_probe=false;
         return {};
     }
 
-    void capture(Key key,At1VkDevice device,At1VkEncoder encoder,const ::at1::vulkan_scene::VisualTarget &target,
-                 SceneDepth &depth) {
+    Receipt capture(Key key,At1VkDevice device,At1VkEncoder encoder,const ::at1::vulkan_scene::VisualTarget &target,
+                    SceneDepth &depth,bool source) {
         auto value=capture_physical_planes(device,encoder,target,depth);
-        if (!value)return;
-        if (!receipt)receipt=std::make_shared<std::atomic_bool>(false);
+        if (!value)return {};
         ++captures;
         resident=std::move(key);
-        submitted=receipt;
+        submitted=source ? LV.pending_capture() : std::make_shared<std::atomic_bool>(false);
         planes=std::move(value);
+        return submitted;
     }
 };
-PhysicalPrefixCache physical_prefix;
-void reset_physical_prefix() noexcept {physical_prefix={};}
+PhysicalPrefixCache physical_prefix,visual_model_prefix;
+void reset_physical_prefix() noexcept {physical_prefix={};visual_model_prefix={};}

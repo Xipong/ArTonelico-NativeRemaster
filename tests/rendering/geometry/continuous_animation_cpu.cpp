@@ -17,7 +17,8 @@ LocalJoint initial() {return {{13,17,19,1},{0,0,0,0},{1,1,1,0}};}
 Track translation(Interpolation mode) {
     Track out;
     out.interpolation=mode;out.group={true,false,false};out.ordered=true;
-    out.times={0,4};out.keys={{0,0,0,1},{8,-4,12,1}};
+    out.times={0,4};
+    if(!out.cubic())out.set_keys({{0,0,0,1},{8,-4,12,1}});
     return out;
 }
 void curves() {
@@ -25,8 +26,8 @@ void curves() {
     auto step=translation(Interpolation::step);
     auto hermite=translation(Interpolation::hermite);
     auto bezier=translation(Interpolation::bezier);
-    hermite.keys={{0,8,2,4},{0,0,0,0},{0,0,0,0}};
-    bezier.keys={{0,2,6,8},{0,0,0,0},{0,0,0,0}};
+    hermite.set_keys({{0,8,2,4},{0,0,0,0},{0,0,0,0}});
+    bezier.set_keys({{0,2,6,8},{0,0,0,0},{0,0,0,0}});
     for(double frame:{0.,.125,.7,1.,1.5,2.,2.875,3.9,4.}) {
         auto value=initial();linear.sample(value,frame);
         near(value.translation[0],2*frame,"fractional linear translation");
@@ -43,8 +44,7 @@ void curves() {
     }
 }
 void arbitrary_rates() {
-    AnimationClip clip;
-    clip.tracks={translation(Interpolation::linear)};clip.destinations={0};
+    AnimationClip clip({translation(Interpolation::linear)},1);
     for(double rate:{70.,73.,117.,144.,165.,170.,239.76}) {
         for(unsigned output=0;output<1000;++output) {
             const auto time=output/rate,frame=time*60.;
@@ -56,25 +56,50 @@ void arbitrary_rates() {
     near(joints[0].translation[0],7.5,"previous time wraps within the authored clip");
 }
 void source_order() {
-    AnimationClip clip;
     auto first=translation(Interpolation::linear);
-    first.times={0,10};first.keys={{0,0,0,1},{10,0,0,1}};
-    auto second=first;second.joint=1;second.times={0,6};second.keys[1][0]=6;
-    auto last=first;last.group={false,false,true};last.keys={{1,1,1,0},{11,11,11,0}};
-    clip.tracks={first,second,last};clip.destinations={0,1};
+    first.times={0,10};first.set_keys({{0,0,0,1},{10,0,0,1}});
+    auto second=first;second.joint=1;second.times={0,6};second.set_keys({{0,0,0,1},{6,0,0,1}});
+    auto last=first;last.group={false,false,true};last.set_keys({{1,1,1,0},{11,11,11,0}});
+    AnimationClip clip({first,second,last},2);
     std::array joints{initial(),initial()};clip.sample(17.5,joints);
     near(joints[0].translation[0],7.5,"first track receives first cursor reduction");
     near(joints[1].translation[0],1.5,"later joint receives the authored reduced cursor");
     near(joints[0].scale[0],2.5,"later channel keeps graph ordering");
+    auto repeat=first;repeat.joint=2;
+    auto empty=first;empty.times.clear();empty.set_keys({});
+    auto stepped=repeat;stepped.interpolation=Interpolation::step;
+    auto unordered=second;unordered.ordered=false;unordered.times={7,2};
+    AnimationClip mixed({first,repeat,repeat,stepped,second,unordered,unordered,last,empty,repeat},3);
+    for(double frame:{-100.25,-1e-28,-0.,0.,7.5,17.5,300.}) {
+        std::array expected{initial(),initial(),initial()};
+        auto native_frame=frame;
+        for(const auto &track:mixed.tracks) {
+            native_frame=mixed.wrap(native_frame,track.times.empty() ? 0u : track.times.back());
+            track.sample(expected[track.joint],native_frame);
+        }
+        std::array bulk{initial(),initial(),initial()};
+        mixed.sample(frame,bulk);
+        if(std::memcmp(bulk.data(),expected.data(),sizeof(bulk)))
+            throw std::runtime_error("clip changed a shared authored key interval");
+        std::vector<double> clocks;
+        mixed.visual_clocks(frame,clocks);
+        AnimationClip::IntervalCache interval;
+        for(unsigned joint=0;joint<expected.size();++joint) {
+            auto actual=initial();
+            mixed.sample_joint(joint,clocks,actual,interval);
+            if(std::memcmp(&expected[joint],&actual,sizeof(actual)))
+                throw std::runtime_error("sparse clip lost a preceding track's cursor reduction");
+        }
+    }
+
 }
 
 void hierarchy() {
     constexpr double pi=3.14159265358979323846;
-    auto clip=std::make_shared<AnimationClip>();
     auto turn=translation(Interpolation::linear);
     turn.joint=1;turn.group={false,true,false};turn.times={0,120};
-    turn.keys={{0,0,0,0},{0,0,float(2*pi),0}};
-    clip->tracks={turn};clip->destinations={1};
+    turn.set_keys({{0,0,0,0},{0,0,float(2*pi),0}});
+    auto clip=std::make_shared<AnimationClip>(std::vector{turn},2);
     const auto order=std::make_shared<const SkeletonTopology>(
         std::initializer_list<HierarchyJoint>{{1,~0u,{1,0,0,1}},{0,1,{}}});
     std::vector<LocalJoint> local(2,LocalJoint{{0,0,0,1},{0,0,0,0},{1,1,1,0}});
@@ -145,10 +170,9 @@ void partial_skin_palettes() {
 void clip_events() {
     constexpr auto tick=ps2::scene_source::nominal_tick_ns;
     const auto clip=[](float origin) {
-        auto out=std::make_shared<AnimationClip>();
         auto track=translation(Interpolation::linear);
-        track.times={0,60};track.keys={{origin,0,0,1},{origin+60,0,0,1}};
-        out->tracks={track};out->destinations={0};return out;
+        track.times={0,60};track.set_keys({{origin,0,0,1},{origin+60,0,0,1}});
+        return std::make_shared<AnimationClip>(std::vector{track},1);
     };
     const auto a=clip(0),b=clip(100),c=clip(200),d=clip(300),e=clip(400);
     const auto order=std::make_shared<const SkeletonTopology>(

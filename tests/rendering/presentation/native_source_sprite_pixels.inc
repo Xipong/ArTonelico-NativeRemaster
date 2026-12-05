@@ -11,28 +11,46 @@ static void physical_world_operands() {
     node->texture=std::make_shared<DecodedTexture>();
     Gen target;
     target.w=64;target.h=48;target.logical_w=64;target.logical_h=48;
+    OwnedScene::WorldPose pose;
+    const auto operand=[&](const OwnedScene::World &world,std::int64_t time) {
+        return physical_world_operand(pose,world,target,time,[](const auto &,const auto &,const auto &){return false;});
+    };
     const OwnedScene::World first(node);
-    const auto original=physical_world_operand(first,target,1);
+    const auto original=operand(first,1);
     need(bool(original),"ordinary immutable World has comparable physical inputs");
     auto next=std::make_shared<WorldInstance>(*node);
     OwnedScene::World current(next);
-    need(physical_world_operand(current,target,2)==original,"republished World preserves the same physical inputs");
+    need(operand(current,2)==original,"republished World preserves the same physical inputs");
     next->source.object.model[3][0]=9;
-    need(physical_world_operand(current,target,2)!=original,"a different sampled pose repaints World");
+    need(operand(current,2)!=original,"a different sampled pose repaints World");
     next->source.object=node->source.object;
     next->source.object.source.camera.view[0][3]=4;
-    need(physical_world_operand(current,target,2)!=original,"a new camera repaints World");
+    need(operand(current,2)!=original,"a new camera repaints World");
     next->source.object=node->source.object;
     next->texture=std::make_shared<DecodedTexture>();
     current.resources=std::make_shared<OwnedScene::WorldResourceEvent>(OwnedScene::WorldResourceEvent{
         next,4,std::make_shared<OwnedScene::WorldResourceEvent>(OwnedScene::WorldResourceEvent{node,0,{}})});
-    need(physical_world_operand(current,target,3)==original && physical_world_operand(current,target,4)!=original,
+    need(operand(current,3)==original && operand(current,4)!=original,
         "a decoded texture revision takes effect at its own publication time");
     next->source.object.program=std::make_shared<scene_source::WorldModelState>();
-    need(!physical_world_operand(current,target,4),"a programmed World retains its ordinary rendering path");
+    const auto first_program=operand(current,4);
+    need(first_program && first_program->program,"a rigid model binds its actual shader constants");
+    const auto same=physical_world_operand(pose,current,target,4,[](const auto &...){return false;},&*first_program);
+    need(same==first_program,"equal sampled model constants reuse their physical operand");
+    auto model=std::make_shared<scene_source::WorldModelState>(*next->source.object.program);
+    model->color[1]=0.5f;
+    next->source.object.program=model;
+    const auto changed=physical_world_operand(pose,current,target,4,[](const auto &...){return false;},&*first_program);
+    need(changed && changed!=first_program,"a recolored model invalidates the previous prefix");
+    model->uv=std::make_shared<scene_source::WorldUvValue>();
+    need(!operand(current,4),"a live UV source must be sampled by the ordinary renderer");
+    model->uv.reset();
+    next->source.object.visual_updates=std::make_shared<scene_source::VisualWorldChannel>();
+    need(!operand(current,4),"a live same-timestamp pose cannot certify a frozen raster prefix");
+    next->source.object.visual_updates.reset();
     next->source.object.program.reset();
     current.lifetime=std::make_shared<OwnedScene::WorldLifetime>(OwnedScene::WorldLifetime{1,0,8});
-    need(!physical_world_operand(current,target,8),"World retirement forbids a stale prefix operand");
+    need(!operand(current,8),"World retirement forbids a stale prefix operand");
 }
 
 // Check the immutable inputs retained by two adjacent Screen paints. In this
@@ -65,6 +83,15 @@ static void retained_source_over_sprites() {
     texture=std::make_shared<DecodedTexture>();
     texture->alpha={0,128,true};draw.texture=texture;paint(128);paint(47);
     need(scene.actions.size()==4 && scene.held_setups.back()[51]==0,"mixed texel alpha retains the destination");
+    const auto &third=std::get<OwnedScene::Draw>(scene.actions[2]);
+    const auto &fourth=std::get<OwnedScene::Draw>(scene.actions[3]);
+    need(third.setup_index==fourth.setup_index && scene.held_setups.size()==2,
+         "retained draws share the same effective raster setup");
+    ++setup.back();vertices[0].si=0xc0000000u;paint(67);
+    const auto &changed=std::get<OwnedScene::Draw>(scene.actions.back());
+    need(changed.setup_index==2 && scene.setup_for(changed).back()==setup.back() &&
+         scene.held_vertices[changed.run.first_vertex].si==(0xc0000000u|changed.setup_index),
+         "a changed setup keeps its new index and both vertex flags");
 }
 
 static void retained_sprite_damage_pixels() {

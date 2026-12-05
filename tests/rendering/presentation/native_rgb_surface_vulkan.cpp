@@ -36,12 +36,13 @@ struct Context {
 struct Target {
     std::array<At1VkTexture,3> textures{};
     std::array<At1VkTexture,3> views{};
-    explicit Target(At1VkDevice device) {
+    explicit Target(At1VkDevice device, bool allow_transfer=true) {
         constexpr std::array formats{At1VkTextureFormat_RGBA8Unorm,At1VkTextureFormat_R32Uint,At1VkTextureFormat_Depth32Float};
         auto descriptor=AT1_VK_TEXTURE_DESCRIPTOR_INIT;descriptor.size={width,height,1};
         for(unsigned i=0;i<3;++i) {
             descriptor.usage=(i==2 ? At1VkTextureUsage_DepthStencilAttachment : At1VkTextureUsage_ColorAttachment) |
                 At1VkTextureUsage_CopySrc|At1VkTextureUsage_TextureBinding;
+            if (allow_transfer) descriptor.usage|=At1VkTextureUsage_CopyDst;
             descriptor.format=formats[i];textures[i]=at1VkDeviceCreateTexture(device,&descriptor);assert(textures[i]);
             views[i]=at1VkTextureAddRef(textures[i]);assert(views[i]);
         }
@@ -82,7 +83,7 @@ struct Readback {
 }
 int main() {
     Context context;
-    Target centered(context.device),full(context.device),surround(context.device);
+    Target centered(context.device,false),full(context.device),surround(context.device);
     Target scene(context.device),fading(context.device);
     hw::SurfaceResampler surfaces;
     surfaces.prepare(context.device);
@@ -95,6 +96,15 @@ int main() {
     const auto encoder=at1VkBeginEncoding(context.device);assert(encoder);
     for(const auto *target:{&centered,&full,&surround,&fading})
         surfaces.restore(context.device,encoder,target->attachments(),width,height,before[0],before[1],before[2]);
+    Target solid(context.device);
+    Pixels flat;
+    flat[0].fill(0xe9194eb7u);
+    flat[1].fill(0xfc000123u);
+    flat[2].fill(std::bit_cast<std::uint32_t>(.375f));
+    surfaces.restore(context.device,encoder,solid.attachments(),width,height,flat[0],flat[1],flat[2]);
+    Readback flat_read(context,solid,encoder);
+    surfaces.restore(context.device,encoder,solid.attachments(),width,height,before[0],flat[1],flat[2]);
+    Readback mixed_read(context,solid,encoder);
     auto fine=before[0];
     for(unsigned i=0;i<fine.size();++i)
         fine[i]=0xf0000080u|((73u*i)<<8)|(i%2u?0x00800000u:0x00190000u);
@@ -131,6 +141,9 @@ int main() {
     const auto b=full_read.pixels(context,producing);
     const auto projected=projected_read.pixels(context,producing);
     const auto reused=reused_read.pixels(context,producing);
+    assert(flat_read.pixels(context,producing)==flat);
+    flat[0]=before[0];
+    assert(mixed_read.pixels(context,producing)==flat);
     const auto c=surround_read.pixels(context,producing);
     const auto d=fading_read.pixels(context,producing);
     // The projected center remains unchanged. The two outer strips continue

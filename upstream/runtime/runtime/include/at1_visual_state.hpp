@@ -118,23 +118,30 @@ inline TransformKey basis_key(const Basis &basis) noexcept {
 template<class Segment> class CoefficientHistory {
 public:
     using Leaf=std::shared_ptr<const Segment>;
-    std::span<const Leaf> view() const noexcept {return leaves_;}
-    void append(Leaf leaf) {
+    using View=std::span<const Leaf>;
+    CoefficientHistory(Leaf leaf,const CoefficientHistory *previous) {
+        View prior=previous ? previous->view() : View{};
         const auto time=leaf->end;
-        if(!leaves_.empty()) {
-            const auto prior=leaves_.back()->end;
-            if(time.epoch!=prior.epoch || time.time_ns<prior.time_ns)leaves_.clear();
-            else if(time.time_ns==prior.time_ns)leaves_.pop_back();
+        if(!prior.empty()) {
+            const auto last=prior.back()->end;
+            if(time.epoch!=last.epoch || time.time_ns<last.time_ns)prior={};
+            else if(time.time_ns==last.time_ns)prior=prior.first(prior.size()-1);
         }
-        // Retain the segment crossing the oldest supported sample as well
-        // as later segments. Same-time source writes coalesce into one event.
+        // Preserve the interval crossing the oldest supported sample.
         const auto oldest=time.time_ns-scene_source::visual_history_ns;
-        while(leaves_.size()>1 && leaves_[1]->end.time_ns<=oldest)leaves_.erase(leaves_.begin());
-        leaves_.push_back(std::move(leaf));
+        while(prior.size()>1 && prior[1]->end.time_ns<=oldest)prior=prior.subspan(1);
+        size_=prior.size()+1;
+        if(size_>inline_.size())overflow_=std::make_unique<Leaf[]>(size_);
+        auto *out=overflow_ ? overflow_.get() : inline_.data();
+        std::copy(prior.begin(),prior.end(),out);
+        out[prior.size()]=std::move(leaf);
     }
-    void reset() noexcept {leaves_.clear();}
+    View view() const noexcept {return {overflow_ ? overflow_.get() : inline_.data(),size_};}
 private:
-    std::vector<Leaf> leaves_;
+    // Two ticks of history and the preceding endpoint fit inline at 60 Hz.
+    std::array<Leaf,3> inline_{};
+    std::unique_ptr<Leaf[]> overflow_;
+    std::size_t size_{};
 };
 template<class Segment>
 const Segment &coefficient_at(std::span<const std::shared_ptr<const Segment>> leaves,std::int64_t time_ns) noexcept {
@@ -199,35 +206,34 @@ public:
 };
 
 class CameraCurve {
-    std::vector<std::shared_ptr<const CameraSegment>> segments_;
+    CoefficientHistory<CameraSegment> segments_;
 public:
     CameraCurve(const Camera &from,const Camera &to,bool cut)
-        :segments_{std::make_shared<const CameraSegment>(from,to,cut)} {}
-    explicit CameraCurve(std::span<const std::shared_ptr<const CameraSegment>> leaves)
-        :segments_(leaves.begin(),leaves.end()) {}
+        :CameraCurve(std::make_shared<const CameraSegment>(from,to,cut),nullptr) {}
+    CameraCurve(std::shared_ptr<const CameraSegment> leaf,const CameraCurve *previous)
+        :segments_(std::move(leaf),previous ? &previous->segments_ : nullptr) {}
     const Camera &sample(std::int64_t time_ns) const noexcept {
-        return coefficient_at<CameraSegment>(segments_,time_ns).sample(time_ns);
+        return coefficient_at<CameraSegment>(segments_.view(),time_ns).sample(time_ns);
     }
-    std::uint64_t epoch() const noexcept {return segments_.back()->end.epoch;}
-    bool covers(std::int64_t time_ns) const noexcept {return covers_time<CameraSegment>(segments_,time_ns);}
+    std::uint64_t epoch() const noexcept {return segments_.view().back()->end.epoch;}
+    bool covers(std::int64_t time_ns) const noexcept {return covers_time<CameraSegment>(segments_.view(),time_ns);}
 };
 class CameraOwner {
     Camera last_{},previous_{};
-    CoefficientHistory<CameraSegment> history_;
     std::shared_ptr<const CameraCurve> curve_;
     std::shared_ptr<CoefficientChannel<CameraCurve>> updates_;
 public:
     const std::shared_ptr<const CameraCurve> &publish(Camera camera,bool cut=false) {
         if(curve_ && camera==last_ && !cut)return curve_;
         if(camera.time!=last_.time)previous_=last_;
-        history_.append(std::make_shared<const CameraSegment>(previous_,camera,cut));
-        curve_=std::make_shared<const CameraCurve>(history_.view());
+        auto leaf=std::make_shared<const CameraSegment>(previous_,camera,cut);
+        curve_=std::make_shared<const CameraCurve>(std::move(leaf),curve_.get());
         if(!updates_)updates_=std::make_shared<CoefficientChannel<CameraCurve>>();
         updates_->publish(curve_);
         last_=std::move(camera);
         return curve_;
     }
-    void reset() noexcept {last_={};previous_={};history_.reset();curve_.reset();updates_.reset();}
+    void reset() noexcept {last_={};previous_={};curve_.reset();updates_.reset();}
     const std::shared_ptr<const CameraCurve> &current() const noexcept {return curve_;}
     std::shared_ptr<const CoefficientChannel<CameraCurve>> updates() const noexcept {return updates_;}
 };
@@ -261,25 +267,50 @@ struct ObjectValues {
 struct ObjectSegment {
     enum Field :unsigned {model=1,placement=2,particle=4,appearance=8,clipping=16,fog=32,all=63};
     VisualTime begin,end;
-    ObjectValues from,to;
     struct Motion {
         TransformKey from,to;
         Motion(const Matrix &a,const Matrix &b):from(a),to(b) {}
         Motion(const Basis &a,const Basis &b):from(basis_key(a)),to(basis_key(b)) {}
         Matrix at(float t) const noexcept {return transform(from,to,t);}
     };
-    std::optional<Motion> model_motion,billboard_motion,attachment_motion;
     bool continuous{};
-    unsigned fields{all};
+    unsigned fields{};
+    ObjectSegment(VisualTime first,VisualTime last,bool cut,unsigned selected)
+        :begin(first),end(last),continuous(!cut && ordered(first,last)),fields(selected) {}
+    virtual ~ObjectSegment()=default;
+    virtual void sample(WorldDraw &,std::int64_t) const noexcept=0;
+};
 
-    ObjectSegment(VisualTime first,const ObjectValues &a,VisualTime last,const ObjectValues &b,bool cut,unsigned selected=all)
-        :begin(first),end(last),from(a),to(b),continuous(!cut && ordered(first,last)),fields(selected) {
+struct FogSegment final : ObjectSegment {
+    float from,to;
+    FogSegment(VisualTime first,float a,VisualTime last,float b,bool cut)
+        :ObjectSegment(first,last,cut,fog),from(a),to(b) {}
+    void sample(WorldDraw &draw,std::int64_t time) const noexcept override {
+        draw.fog=std::lerp(from,to,continuous_phase(begin,end,time,continuous));
+    }
+};
+struct ModelSegment final : ObjectSegment {
+    Matrix held;
+    std::optional<Motion> motion;
+    ModelSegment(VisualTime first,const Matrix &a,VisualTime last,const Matrix &b,bool cut)
+        :ObjectSegment(first,last,cut,model),held(a) {
+        if(a!=b)motion.emplace(a,b);
+    }
+    void sample(WorldDraw &draw,std::int64_t time) const noexcept override {
+        draw.model=motion ? motion->at(continuous_phase(begin,end,time,continuous)) : held;
+    }
+};
+struct ObjectChannels final : ObjectSegment {
+    ObjectValues from,to;
+    std::optional<Motion> model_motion,billboard_motion,attachment_motion;
+    ObjectChannels(VisualTime first,const ObjectValues &a,VisualTime last,const ObjectValues &b,bool cut,unsigned selected)
+        :ObjectSegment(first,last,cut,selected),from(a),to(b) {
         if((fields&model) && a.model!=b.model)model_motion.emplace(a.model,b.model);
         if((fields&placement) && a.billboard!=b.billboard)billboard_motion.emplace(a.billboard,b.billboard);
         if((fields&particle) && a.particle.camera_transform!=b.particle.camera_transform)
             attachment_motion.emplace(a.particle.camera_transform,b.particle.camera_transform);
     }
-    void sample(WorldDraw &draw,std::int64_t time_ns) const noexcept {
+    void sample(WorldDraw &draw,std::int64_t time_ns) const noexcept override {
         const auto t=continuous_phase(begin,end,time_ns,continuous);
         if(fields&model)draw.model=model_motion ? model_motion->at(t) : from.model;
         if(fields&placement) {
@@ -330,28 +361,32 @@ struct ObjectCurve {
         particle=ObjectSegment::particle,appearance=ObjectSegment::appearance,clipping=ObjectSegment::clipping,fog=ObjectSegment::fog,
         all=ObjectSegment::all;
     unsigned fields{};
-    explicit ObjectCurve(std::span<const std::shared_ptr<const ObjectSegment>> leaves)
-        :fields(leaves.back()->fields),segments_(leaves.begin(),leaves.end()) {}
+    ObjectCurve(std::shared_ptr<const ObjectSegment> leaf,const ObjectCurve *previous)
+        :fields(leaf->fields),segments_(std::move(leaf),previous ? &previous->segments_ : nullptr) {}
     void sample(WorldDraw &draw,std::int64_t time_ns) const noexcept {
-        coefficient_at<ObjectSegment>(segments_,time_ns).sample(draw,time_ns);
+        coefficient_at<ObjectSegment>(segments_.view(),time_ns).sample(draw,time_ns);
     }
     bool held() const noexcept {
-        return segments_.size()==1 && !ordered(segments_.front()->begin,segments_.front()->end);
+        const auto leaves=segments_.view();
+        return leaves.size()==1 && !ordered(leaves.front()->begin,leaves.front()->end);
     }
-    bool covers(std::int64_t time_ns) const noexcept {return covers_time<ObjectSegment>(segments_,time_ns);}
+    bool covers(std::int64_t time_ns) const noexcept {return covers_time<ObjectSegment>(segments_.view(),time_ns);}
 private:
-    std::vector<std::shared_ptr<const ObjectSegment>> segments_;
+    CoefficientHistory<ObjectSegment> segments_;
 };
 class ObjectOwner {
     std::optional<ObjectValues> last_,previous_;
     VisualTime time_{},previous_time_{};
-    CoefficientHistory<ObjectSegment> history_;
     std::shared_ptr<const ObjectCurve> curve_;
     std::uint64_t serial_{};
-    bool stationary_{};
+    bool stationary_{},observed_{};
 public:
     const std::shared_ptr<const ObjectCurve> &publish(const WorldDraw &draw,VisualTime time,bool cut=false,
                                                     std::uint64_t serial=0,unsigned fields=ObjectCurve::all) {
+        // A later author at the exact observation timestamp can replace that
+        // key several times. Pin the previous endpoint before its first edit.
+        if(observed_ && time==time_)previous_=last_;
+        observed_=false;
         ObjectValues value(draw);
         // The particle owner publishes motion separately from projected fog.
         // A moving particle cannot start a new fog curve on its own.
@@ -366,21 +401,27 @@ public:
             if(fields==ObjectCurve::fog)last_=std::move(value);
             time_=time;serial_=serial;return curve_;
         }
-        auto leaf=std::make_shared<const ObjectSegment>(previous_time_,previous_ ? *previous_ : value,time,value,cut,fields);
-        stationary_=leaf->from==leaf->to;
-        history_.append(std::move(leaf));
-        curve_=std::make_shared<const ObjectCurve>(history_.view());
+        const auto &from=previous_ ? *previous_ : value;
+        stationary_=from==value;
+        std::shared_ptr<const ObjectSegment> leaf;
+        if(fields==ObjectCurve::fog)
+            leaf=std::make_shared<const FogSegment>(previous_time_,from.fog,time,value.fog,cut);
+        else if(fields==ObjectCurve::model)
+            leaf=std::make_shared<const ModelSegment>(previous_time_,from.model,time,value.model,cut);
+        else
+            leaf=std::make_shared<const ObjectChannels>(previous_time_,from,time,value,cut,fields);
+        curve_=std::make_shared<const ObjectCurve>(std::move(leaf),curve_.get());
         last_=std::move(value);time_=time;serial_=serial;
         return curve_;
     }
     void reset() noexcept {
-        last_.reset();previous_.reset();time_={};previous_time_={};serial_=0;stationary_=false;history_.reset();curve_.reset();
+        last_.reset();previous_.reset();time_={};previous_time_={};serial_=0;stationary_=false;observed_=false;curve_.reset();
     }
     // A native owner has observed the same coefficients at this source time.
     // Advancing the observation requires neither a new curve nor resources.
     void observe(VisualTime time) noexcept {
         if(!last_ || !ordered(time_,time))return;
-        previous_=last_;previous_time_=time_;time_=time;stationary_=true;
+        previous_time_=time_;time_=time;stationary_=true;observed_=true;
     }
 };
 
@@ -388,13 +429,15 @@ struct ActorSegment {
     enum Field :unsigned {placement=1,orientation=2,appearance=4,all=7};
     VisualTime begin,end;
     scene_source::WorldActorPose from,to;
-    TransformKey from_basis,to_basis;
+    std::optional<ObjectSegment::Motion> orientation_motion;
     bool continuous{};
     unsigned fields{};
     ActorSegment(VisualTime first,const scene_source::WorldActorPose &a,VisualTime last,
                const scene_source::WorldActorPose &b,bool cut,unsigned selected)
-        :begin(first),end(last),from(a),to(b),from_basis(basis_key(a.billboard)),to_basis(basis_key(b.billboard)),
-         continuous(!cut && ordered(first,last)),fields(selected) {}
+        :begin(first),end(last),from(a),to(b),continuous(!cut && ordered(first,last)),fields(selected) {
+        if(continuous && (fields&orientation) && a.billboard!=b.billboard)
+            orientation_motion.emplace(a.billboard,b.billboard);
+    }
     // Only the render owner samples leaves. The EE publishes new leaves;
     // it never accesses this derived pose. Part opacity stays independent.
     mutable std::int64_t cached_time{-1};
@@ -406,8 +449,10 @@ struct ActorSegment {
             if(cached_time!=time_ns) {
                 if(fields&placement)cached.anchor=mix(from.anchor,to.anchor,t);
                 if(fields&orientation) {
-                    const auto basis=transform(from_basis,to_basis,t);
-                    cached.billboard={basis[0],basis[1],basis[2]};
+                    if(orientation_motion) {
+                        const auto basis=orientation_motion->at(t);
+                        cached.billboard={basis[0],basis[1],basis[2]};
+                    } else cached.billboard=from.billboard;
                 }
                 if(fields&appearance)cached.rgba=mix_tint(from.rgba,to.rgba,t);
                 cached_time=time_ns;
@@ -425,29 +470,29 @@ struct ActorSegment {
 struct ActorCurve {
     static constexpr unsigned placement=ActorSegment::placement,orientation=ActorSegment::orientation,
         appearance=ActorSegment::appearance,all=ActorSegment::all;
-    explicit ActorCurve(std::span<const std::shared_ptr<const ActorSegment>> leaves)
-        :segments_(leaves.begin(),leaves.end()) {}
+    ActorCurve(std::shared_ptr<const ActorSegment> leaf,const ActorCurve *previous)
+        :segments_(std::move(leaf),previous ? &previous->segments_ : nullptr) {}
     void sample(WorldDraw &draw,std::int64_t time_ns) const noexcept {
-        coefficient_at<ActorSegment>(segments_,time_ns).sample(draw,time_ns);
+        coefficient_at<ActorSegment>(segments_.view(),time_ns).sample(draw,time_ns);
     }
     bool held() const noexcept {
-        return segments_.size()==1 && !ordered(segments_.front()->begin,segments_.front()->end);
+        const auto leaves=segments_.view();
+        return leaves.size()==1 && !ordered(leaves.front()->begin,leaves.front()->end);
     }
-    bool covers(std::int64_t time_ns) const noexcept {return covers_time<ActorSegment>(segments_,time_ns);}
+    bool covers(std::int64_t time_ns) const noexcept {return covers_time<ActorSegment>(segments_.view(),time_ns);}
 private:
-    std::vector<std::shared_ptr<const ActorSegment>> segments_;
+    CoefficientHistory<ActorSegment> segments_;
 };
 class ActorOwner {
     scene_source::WorldActorPose last_{},previous_{};
     VisualTime time_{},previous_time_{};
-    CoefficientHistory<ActorSegment> history_;
     std::shared_ptr<const ActorCurve> curve_;
 public:
     const std::shared_ptr<const ActorCurve> &publish(const scene_source::WorldActorPose &pose,VisualTime time,bool cut=false,
                                                    unsigned fields=ActorCurve::all) {
         if(time!=time_) {previous_=last_;previous_time_=time_;}
-        history_.append(std::make_shared<const ActorSegment>(previous_time_,previous_,time,pose,cut,fields));
-        curve_=std::make_shared<const ActorCurve>(history_.view());
+        auto leaf=std::make_shared<const ActorSegment>(previous_time_,previous_,time,pose,cut,fields);
+        curve_=std::make_shared<const ActorCurve>(std::move(leaf),curve_.get());
         time_=time;last_=pose;return curve_;
     }
 };

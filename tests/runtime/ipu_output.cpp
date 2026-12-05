@@ -6,7 +6,9 @@
 #include "ps2/system.hpp"
 #include "vu_micro.hpp"
 
+#include <algorithm>
 #include <array>
+#include <cstring>
 #include <cassert>
 #include <cstdlib>
 
@@ -20,7 +22,7 @@ void schedule(int, std::uint64_t, std::function<void()>) { std::abort(); }
 namespace vu { void code_changed() { std::abort(); } }
 namespace dmac {
 // Programmed I/O only. The guest reads every result from the output FIFO.
-bool ipu_pull(std::uint8_t*) { return false; }
+std::span<const std::uint8_t> ipu_pull(std::size_t) { return {}; }
 std::size_t ipu_push_many(const std::uint8_t*, std::size_t) { return 0; }
 }
 namespace hw {
@@ -114,7 +116,45 @@ void check_table_cursor(std::uint32_t load, unsigned bytes) {
     assert(ld32(command + 0x30) == expected);
 }
 
+void check_studio_black() {
+    using namespace ps2;
+    constexpr unsigned command = 0x10002000;
+    for (bool rgb16 : {false, true}) {
+        for (auto [th0, th1] : {std::pair{0,0}, {0,1}, {1,0}, {10,20}}) {
+            for (unsigned changed : {384u,255u,319u,383u}) {
+                std::array<std::uint8_t,384> raw;
+                std::fill_n(raw.begin(),256,16);
+                std::fill(raw.begin()+256,raw.end(),128);
+                if (changed < raw.size()) raw[changed] += 16;
+                ipu::reset();
+                st32(command,0x90000000u | (unsigned(th1)<<16) | unsigned(th0));
+                st32(command,0x70000001u | (unsigned(rgb16)<<27));
+                for (unsigned i=0;i<raw.size();i+=16) ipu::write_fifo(raw.data()+i);
+                std::array<std::uint8_t,1024> bytes{};
+                const unsigned stride=rgb16 ? 2 : 4;
+                for (unsigned i=0;i<256*stride;i+=16) ipu::read_fifo(bytes.data()+i);
+                for (unsigned i=0;i<256;++i) {
+                    const unsigned chroma=(i/32)*8+(i%16)/2;
+                    const int y=149*(int(raw[i])-16), cb=int(raw[256+chroma])-128, cr=int(raw[320+chroma])-128;
+                    const auto channel=[](int value){return std::clamp((value+64)>>7,0,255);};
+                    const int r=channel(y+204*cr), g=channel(y-50*cb-104*cr), b=channel(y+258*cb);
+                    const int maximum=std::max({r,g,b}), a=maximum<th0 ? 0 : maximum<th1 ? 64 : 128;
+                    const auto *pixel=bytes.data()+i*stride;
+                    if (rgb16) {
+                        std::uint16_t packed;
+                        std::memcpy(&packed,pixel,sizeof packed);
+                        assert(packed==((r>>3)|((g>>3)<<5)|((b>>3)<<10)|(a==128 ? 0x8000 : 0)));
+                    } else {
+                        assert(pixel[0]==r && pixel[1]==g && pixel[2]==b && pixel[3]==a);
+                    }
+                }
+            }
+        }
+    }
+}
+
 int main() {
+    check_studio_black();
     check_table_cursor(0x50000000u, 64);
     check_table_cursor(0x60000000u, 32);
     for (unsigned offset = 0; offset < 8; ++offset) {

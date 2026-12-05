@@ -26,6 +26,10 @@
 #include <cerrno>
 #include <fcntl.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
+#if __has_include(<linux/openat2.h>)
+#include <linux/openat2.h>
+#endif
 #include <unistd.h>
 #endif
 
@@ -77,7 +81,8 @@ BY_HANDLE_FILE_INFORMATION checked_file_info(const Handle &handle, bool director
     return info;
 }
 
-Handle checked_handle(const fs::path &path, bool directory, bool *either_kind = nullptr) {
+Handle checked_handle(const fs::path &path, bool directory, bool *either_kind = nullptr,
+                      BY_HANDLE_FILE_INFORMATION *observed = nullptr) {
     // Open the final object itself, not the target of a junction/symlink.
     // No delete sharing: a validated directory cannot be swapped out while
     // opening a descendant by name. Keep these handles until admission ends.
@@ -92,6 +97,7 @@ Handle checked_handle(const fs::path &path, bool directory, bool *either_kind = 
         fail(directory ? "missing, unsafe or unreadable directory" : "missing, unsafe or unreadable regular file");
     const auto info = checked_file_info(handle, directory, either_kind != nullptr);
     if (either_kind) *either_kind = bool(info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY);
+    if (observed) *observed = info;
     return handle;
 }
 
@@ -133,7 +139,8 @@ public:
 
     bool is_unc() const { return path_.native().starts_with(L"\\\\?\\UNC\\"); }
 
-    Handle file(const fs::path &name, bool *either_kind = nullptr, Admission *admission = nullptr) const {
+    Handle file(const fs::path &name, bool *either_kind = nullptr, Admission *admission = nullptr,
+                BY_HANDLE_FILE_INFORMATION *observed = nullptr) const {
         std::vector<Handle> directories;
         auto path = path_;
         for (const auto &part : name.parent_path()) {
@@ -158,7 +165,7 @@ public:
             }
             directories.push_back(checked_handle(path, true));
         }
-        return checked_handle(path / name.filename(), false, either_kind);
+        return checked_handle(path / name.filename(), false, either_kind, observed);
     }
 private:
     fs::path path_;
@@ -217,14 +224,7 @@ public:
     }
 
     Handle file(const fs::path &name, bool *either_kind = nullptr, Admission * = nullptr) const {
-        auto directory = root_.get();
-        Handle child(invalid_handle);
-        for (const auto &part : name.parent_path()) {
-            child = directory_at(directory, part);
-            directory = child.get();
-        }
-        // O_NONBLOCK prevents a crafted FIFO from blocking before fstat.
-        Handle handle(openat(directory, name.filename().c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK));
+        auto handle = open_leaf(name);
         if (!handle) fail("missing, unsafe or unreadable regular file");
         if (either_kind) {
             struct stat info{};
@@ -233,7 +233,39 @@ public:
         }
         return handle;
     }
+    // RPK names are terminated strings in the authenticated catalog. Feed
+    // them straight to the same confined lookup on every live validation.
+    Handle catalog_file(const char *name) const {
+        if (auto result = open_beneath(name)) return std::move(*result);
+        return file(fs::path(name));
+    }
 private:
+    static constexpr int leaf_flags = O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK;
+    std::optional<Handle> open_beneath(const char *name) const {
+#if defined(SYS_openat2) && defined(RESOLVE_NO_SYMLINKS)
+        static thread_local bool supported = true;
+        if (supported) {
+            constexpr open_how how{leaf_flags, 0, RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS};
+            const int fd = static_cast<int>(syscall(SYS_openat2, root_.get(), name, &how, sizeof(how)));
+            if (fd >= 0) return Handle(fd);
+            if (errno != ENOSYS && errno != EPERM) fail("missing or unsafe installed path");
+            supported = false;
+        }
+#endif
+        return std::nullopt;
+    }
+    Handle open_leaf(const fs::path &name) const {
+        if (name.has_parent_path()) {
+            if (auto result = open_beneath(name.c_str())) return std::move(*result);
+        }
+        auto directory = root_.get();
+        Handle child(invalid_handle);
+        for (const auto &part : name.parent_path()) {
+            child = directory_at(directory, part);
+            directory = child.get();
+        }
+        return Handle(openat(directory, name.filename().c_str(), leaf_flags));
+    }
     Handle root_;
 };
 
@@ -256,15 +288,18 @@ void read_file(const Handle &file, std::uint64_t offset, char *out, std::size_t 
 }
 #endif
 
-installed_rpk::FileInfo rpk_file_info(const Handle &file) {
 #ifdef _WIN32
-    BY_HANDLE_FILE_INFORMATION info{};
-    if (!GetFileInformationByHandle(file.get(), &info) ||
-        (info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT))) fail("invalid RPK member");
+installed_rpk::FileInfo rpk_identity(const BY_HANDLE_FILE_INFORMATION &info) {
     auto pair = [](DWORD hi, DWORD lo) { return (std::uint64_t(hi) << 32) | lo; };
     return {pair(info.nFileSizeHigh, info.nFileSizeLow), info.dwVolumeSerialNumber,
             pair(info.nFileIndexHigh, info.nFileIndexLow),
             pair(info.ftLastWriteTime.dwHighDateTime, info.ftLastWriteTime.dwLowDateTime), 0};
+}
+#endif
+
+installed_rpk::FileInfo rpk_file_info(const Handle &file) {
+#ifdef _WIN32
+    return rpk_identity(checked_file_info(file, false));
 #else
     struct stat s{};
     if (fstat(file.get(), &s) || !S_ISREG(s.st_mode) || s.st_size < 0) fail("invalid RPK member");
@@ -356,9 +391,12 @@ struct Layout::State {
 
     Layout::ArchiveLease archive_resource(Layout::ArchiveMember member) const {
         if (!named_bank) fail("RPK bank unavailable");
+        // Read through the verified handle. The cache reopens the path after a
+        // cold read to detect changed data or a replaced ancestor before admission.
+        Handle source(invalid_handle);
         return archive.acquire(member.ordinal, member.bytes,
-            [&] { named_bank->validate_member(member.ordinal, member.bytes); },
-            [&](auto *out) { named_bank->read_member(member.ordinal, 0, reinterpret_cast<char *>(out), member.bytes); });
+            [&] { source = named_bank->open_member(member.ordinal, member.bytes); },
+            [&](auto *out) { read_file(source, 0, reinterpret_cast<char *>(out), member.bytes); });
     }
 #endif
 };
@@ -456,7 +494,17 @@ bool Layout::open(const std::filesystem::path &path, std::string &why) {
                 if (row.name == installed_rpk::component_path) {
                     if (!is_rpk(i)) fail("invalid source identity for installed resources");
                     auto pinned = std::make_shared<SafeRoot>(path.parent_path() / fs::path(installed_rpk::physical_path));
-                    auto open = [pinned](std::string_view name) { return pinned->file(fs::path(name)); };
+                    auto open = [pinned](const char *name, installed_rpk::FileInfo &identity) {
+#ifdef _WIN32
+                        BY_HANDLE_FILE_INFORMATION observed{};
+                        auto file = pinned->file(fs::path(name), nullptr, nullptr, &observed);
+                        identity = rpk_identity(observed);
+#else
+                        auto file = pinned->catalog_file(name);
+                        identity = rpk_file_info(file);
+#endif
+                        return file;
+                    };
                     candidate->named_bank = std::make_unique<installed_rpk::Bank<Handle>>(root.file("boot.elf"), open, rpk_file_info, read_file);
                     return file;
                 }

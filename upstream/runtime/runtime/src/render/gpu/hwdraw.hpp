@@ -237,6 +237,7 @@ struct SceneTexture {
     std::uint64_t encounter_field{}; // authored field-camera generation on the sealed color
     at1::dialogue_scene::Receipt dialogue;
     desktop_input::GeometryReceipt geometry;
+    std::uint64_t color_serial{}; // immutable for one uninterrupted color lease
     explicit operator bool() const { return color && owner && generation; }
 };
 // A refused destination must not publish a seal or consume one-shot layers.
@@ -333,6 +334,7 @@ void scene_prepare(std::span<ScenePartyParam> params={});
 struct SceneCanvasData {
     At1VkDescriptorSet descriptors{};
     At1VkBuffer params{},data{},cache{};
+    std::span<const ScenePartyParam> rows{};
 };
 void scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &scene_data={});
 std::shared_ptr<std::atomic_bool> take_scene_prefix_receipt();

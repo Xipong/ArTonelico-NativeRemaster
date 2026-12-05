@@ -274,7 +274,7 @@ def build_helper():
 
 def verified_source_files(identity: dict) -> dict:
     """Committed native files and reviewed patches have equal provenance."""
-    if identity.get('binding_format') != 'at1-source-tree-v1' or 'source_files' not in identity:
+    if not isinstance(identity, dict) or identity.get('binding_format') != 'at1-source-tree-v1' or 'source_files' not in identity:
         fail('complete current source-tree inventory required')
     files = identity['source_files']
     if (set(identity) != {'revision', 'root_prefix', 'modified_files', 'source_files',
@@ -1787,8 +1787,9 @@ def verify_archive(path: Path) -> dict:
             if actual != set(expected):
                 different = sorted(actual.symmetric_difference(expected))
                 fail('archive complete runtime source inventory mismatch: ' + ', '.join(different[:8]))
-            if any(manifest['files'][name].get('sha256') != value for name, value in expected.items()):
-                fail('archive complete runtime source binding mismatch')
+            changed = [name for name, value in expected.items() if manifest['files'][name].get('sha256') != value]
+            if changed:
+                fail('archive complete runtime source binding mismatch: ' + ', '.join(sorted(changed)[:8]))
         startup_sources = provenance.get('project_build_inputs', {}).get('launcher_sources', {})
         if kind == 'player':
             if (provenance.get('entrypoint') != EMBEDDED_PLAYER_ENTRY

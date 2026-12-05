@@ -852,6 +852,40 @@ class ExportTests(unittest.TestCase):
                 path.unlink()
         self.bind_source(self.runtime, 'runtime-text-binding')
 
+    def test_complete_build_profile_rejects_wholly_removed_module_groups(self):
+        builder = port.build_helper()
+        groups = {
+            'HD': builder.HD_NATIVE_SOURCES,
+            'resource/audio': builder.SLICE_NATIVE_SOURCES,
+            'component data': builder.GAME_DATA_NATIVE_SOURCES,
+            'settings': {name: name for name in ('native/at1_player_settings.hpp',
+                                                  'native/at1_pc_settings_model.hpp',
+                                                  'native/at1_pc_settings_text.hpp')},
+        }
+        with mock.patch.object(builder, '__file__', str(self.project / 'tools/build_windows.py')):
+            builder.validate_native_sources(self.runtime)
+            for group, members in groups.items():
+                files = {self.project / name for name in members}
+                files.update(self.runtime / staged for name, staged in members.items() if name != staged)
+                original = {path: path.read_bytes() for path in files}
+                try:
+                    for path in files:
+                        path.unlink()
+                    with self.subTest(group=group), self.assertRaisesRegex(ValueError, 'source missing or not regular'):
+                        builder.validate_native_sources(self.runtime)
+                finally:
+                    for path, data in original.items():
+                        path.write_bytes(data)
+
+    def test_archive_cannot_drop_a_native_stage_and_its_receipt_together(self):
+        self.call()
+        for mode, filename in port.build_helper().NATIVE_TRANSFORMS:
+            member = 'diagnostics/build/' + filename
+            changed = self.rewrite_archive({member: None},
+                lambda m, stage=mode: m['provenance']['native_pipeline'].pop(stage))
+            with self.subTest(stage=mode), self.assertRaisesRegex(ValueError, 'complete native producer inventory mismatch'):
+                port.verify_archive(changed)
+
     def test_every_native_producer_is_required_for_player_export(self):
         original = json.loads(json.dumps(self.native_receipt))
         for mode, _ in port.build_helper().NATIVE_TRANSFORMS:

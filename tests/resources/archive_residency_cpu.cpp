@@ -72,6 +72,7 @@ int main() try {
     };
     auto load = std::async(std::launch::async, [&] { return concurrent.acquire(0, 8, [] {}, blocked_read); });
     started.get();
+    rejects([&] { concurrent.acquire(0, 4, [] {}, [](auto *) {}); });
     auto join = std::async(std::launch::async, [&] {
         return concurrent.acquire(0, 8, [&] { joined.set_value(); }, blocked_read);
     });

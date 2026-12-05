@@ -14,9 +14,32 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tools'))
 import instrument_audio_units as source
+from benchmark_native_asset_io import make_sse
 
 
-def test_native_mono_archive(tmp_path):
+@pytest.fixture(scope='module')
+def native_mono_fixture(tmp_path_factory):
+    fixture = tmp_path_factory.mktemp('mono-binary') / 'native-mono'
+    runtime = ROOT / 'upstream/runtime/runtime'
+    subprocess.run([
+        *shlex.split(os.environ.get('CXX', 'c++')), '-std=c++20', '-O1', '-g', '-pthread',
+        '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-no-pie',
+        *('-I' + str(path) for path in (ROOT / 'native', runtime / 'include', runtime / 'src/iop')),
+        str(ROOT / 'tests/audio/native_mono_archive_cpu.cpp'), str(ROOT / 'native/at1_game_data_layout.cpp'),
+        str(runtime / 'src/iop/at1_mono_audio.cpp'),
+        *(str(runtime / 'src/iop' / name) for name in ('native_adx.cpp', 'native_lossless_game.cpp', 'native_lossless_music.cpp')),
+        '-o', str(fixture),
+    ], check=True, timeout=120)
+    return fixture
+
+
+def test_replayed_mono_uses_current_member_bytes(tmp_path, native_mono_fixture):
+    make_sse(tmp_path / 'SSE', 32 * 64)
+    subprocess.run([native_mono_fixture, '--replay', tmp_path], check=True, timeout=30,
+                   env=dict(os.environ, ASAN_OPTIONS='detect_leaks=0:halt_on_error=1'))
+
+
+def test_native_mono_archive(tmp_path, request):
     aot = os.environ.get('AT1_GENERATED')
     media = os.environ.get('AT1_INSTALLED_TEST_DATA')
     if not aot or not media:
@@ -48,16 +71,6 @@ def test_native_mono_archive(tmp_path):
                             f'0 45 "cue.{extension}" - - - -\n', encoding='utf-8')
         manifests.append(str(manifest))
 
-    fixture = tmp_path / 'native-mono'
-    runtime = ROOT / 'upstream/runtime/runtime'
-    subprocess.run([
-        *shlex.split(os.environ.get('CXX', 'c++')), '-std=c++20', '-O1', '-g', '-pthread',
-        '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-no-pie',
-        *('-I' + str(path) for path in (ROOT / 'native', runtime / 'include', runtime / 'src/iop')),
-        str(ROOT / 'tests/audio/native_mono_archive_cpu.cpp'), str(ROOT / 'native/at1_game_data_layout.cpp'),
-        str(runtime / 'src/iop/at1_mono_audio.cpp'),
-        *(str(runtime / 'src/iop' / name) for name in ('native_adx.cpp', 'native_lossless_game.cpp', 'native_lossless_music.cpp')),
-        '-o', str(fixture),
-    ], check=True, timeout=120)
+    fixture = request.getfixturevalue('native_mono_fixture')
     subprocess.run([str(fixture), str(media), str(gain_fixture), *manifests], check=True, timeout=60,
                    env=dict(os.environ, ASAN_OPTIONS='detect_leaks=0:halt_on_error=1'))

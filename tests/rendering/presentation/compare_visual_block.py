@@ -100,6 +100,8 @@ def plane_hashes(file, args, first_frame):
 def measure(args, order):
     rows = {name: [] for name in order}
     publication_frames = {name: [] for name in order}
+    source_preparation = {name: [] for name in order}
+    look = getattr(args, "look", 0)
     options = []
     if args.changing_roster:
         options.append("--changing-roster")
@@ -109,6 +111,8 @@ def measure(args, order):
         options.append("--alternate-backdrop")
     if args.drawable:
         options.extend(["--drawable", *map(str, args.drawable)])
+        if look:
+            options.extend(["--look", str(look)])
     expected = None
     adapters = set()
     for pair in range(args.pairs):
@@ -145,7 +149,10 @@ def measure(args, order):
             if len(measured) != args.samples or [int(r[0]) for r in measured] != [
                     (i + args.warmup) % 4 for i in range(args.samples)]:
                 raise ValueError("missing samples or incorrect time sequence")
-            if name == "baseline" and not args.drawable and any(min(map(int, r[2:])) == 0 for r in measured):
+            # Each operation must be exercised by the workload. An unchanged
+            # visual sample can legitimately restore a previously resolved field.
+            if name == "baseline" and not args.drawable and any(
+                    not any(int(row[column]) for row in measured) for column in (2, 3, 4)):
                 raise ValueError("baseline must execute depth export, Field resolve and framebuffer copies")
             hashes = plane_hashes(planes, args, args.warmup + args.samples)
             if expected is None:
@@ -159,6 +166,9 @@ def measure(args, order):
                 if [phase for phase, _ in full] != [row[0] for row in measured]:
                     raise ValueError("missing publication-to-completion measurements")
                 publication_frames[name].extend(float(ms) for phase, ms in full if args.changing_roster or phase == "0")
+                for (phase, total), sample in zip(full, measured):
+                    if args.changing_roster or phase == "0":
+                        source_preparation[name].append(float(total) - float(sample[1]))
                 rows[name].extend(float(ms) for _, ms in full)
             else:
                 rows[name].extend(float(row[1]) for row in measured)
@@ -170,7 +180,9 @@ def measure(args, order):
     summary["speedup"] = sum(rows["baseline"]) / sum(rows["candidate"])
     if args.moving_field or args.changing_roster:
         summary["publication_frames"] = {side: stats(times) for side, times in publication_frames.items()}
+        summary["preparation_before_render_ms"] = {side: stats(times) for side, times in source_preparation.items()}
     summary["drawable"] = args.drawable
+    summary["look"] = look
     summary["moving_field"] = args.moving_field
     summary["changing_roster"] = args.changing_roster
     summary["minimum_speedup"] = args.min_speedup
@@ -207,6 +219,8 @@ def main():
     parser.add_argument("--width", type=int, default=2560)
     parser.add_argument("--height", type=int, default=1440)
     parser.add_argument("--threads", type=int, default=4)
+    parser.add_argument("--look", type=int, choices=range(8), default=0,
+                        help="presentation look bits: edge AA (1), soft (2) and sharp (4)")
     parser.add_argument("--drawable", type=int, nargs=2, metavar=("WIDTH", "HEIGHT"),
                         help="include the production display pass to a BGRA drawable on the same GPU submission; "
                              "e.g. --width 3200 --height 1800 --drawable 2560 1440 for 125%% QHD")
@@ -225,6 +239,8 @@ def main():
         parser.error("use positive dimensions, threads and pairs, at least four samples and nonnegative warmup")
     if args.drawable and min(args.drawable) < 1:
         parser.error("drawable dimensions must be positive")
+    if args.look and not args.drawable:
+        parser.error("--look requires --drawable")
     if args.min_speedup is None:
         args.min_speedup = 10 if args.drawable else 6
     if not math.isfinite(args.min_speedup) or args.min_speedup <= 0:
