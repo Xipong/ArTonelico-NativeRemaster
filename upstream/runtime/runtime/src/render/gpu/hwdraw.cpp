@@ -2427,7 +2427,7 @@ struct Gen {
         std::weak_ptr<const void> words;
         float x_scale{};
         bool surround{};
-        std::uint8_t alpha{};
+        std::array<std::uint8_t,4> clear{};
     } backdrop_pixels;
     std::weak_ptr<const void> sealed_color;
     std::uint64_t sealed_color_serial{};
@@ -12865,26 +12865,30 @@ void scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
             auto &g=*op.g;
             auto &prior=g.backdrop_pixels;
             const auto words=op.rgb24 ? op.rgb24->blocks.storage_identity().lock() : nullptr;
-            const auto alpha=has_clear_only(g) ? std::optional{g.pending_visual->clear[3]} : std::nullopt;
-            if (words && alpha && g.depth_owner->backdrop_depth_clear && prior.words.lock()==words &&
-                prior.x_scale==g.x_scale && prior.surround==op.rgb24_surround && prior.alpha==*alpha) {
-                // The following complete RGB overwrite hides the held clear.
-                // Its alpha, D32, and integer depth are already in the bank.
+            const auto clear=has_clear_only(g) ? std::optional{g.pending_visual->clear} : std::nullopt;
+            const bool depth_ready=clear && g.depth_owner->backdrop_depth_clear;
+            if (words && depth_ready && prior.words.lock()==words && prior.x_scale==g.x_scale &&
+                prior.surround==op.rgb24_surround && prior.clear==*clear) {
                 g.visual_dirty=false;
                 break;
             }
-            resolve(&g);
+            // A raw RGB image can discard fragments outside its chart and both
+            // import programs mask alpha. The attachment clear supplies those
+            // lanes directly when the shared depth already contains its clear.
+            if (depth_ready) g.visual_dirty=false;
+            else resolve(&g);
             prior={};
-            if(words && alpha)prior={words,g.x_scale,op.rgb24_surround,*alpha};
+            if(words && clear)prior={words,g.x_scale,op.rgb24_surround,*clear};
+            const auto color_clear=depth_ready ? clear : std::nullopt;
             LV.encoded_work=true;
             const SurfaceResampler::Chart target{std::uint32_t(op.g->w),std::uint32_t(op.g->h),op.g->x_scale};
             if(const auto &raster=op.rgb24_raster) {
                 if(raster->color==op.g->color)throw std::logic_error("Captured color aliases the menu target");
                 surface_resampler.copy_rgb(LV.ctx.device,enc,raster->color,
-                    raster->x_scale,op.g->color,target);
+                    raster->x_scale,op.g->color,target,color_clear);
             } else {
                 surface_resampler.rgb24(LV.ctx.device,enc,op.g->color,target,
-                    op.rgb24->width,op.rgb24->height,op.rgb24->blocks,op.rgb24_surround);
+                    op.rgb24->width,op.rgb24->height,op.rgb24->blocks,op.rgb24_surround,color_clear);
             }
             break;
         }
