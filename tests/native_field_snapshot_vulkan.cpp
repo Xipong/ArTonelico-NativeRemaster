@@ -168,14 +168,19 @@ void run_field(const char *output,std::string_view route,bool sparse,bool varied
         auto replay=live::make_gen(w,h,w,h);
         const auto target=::at1::vulkan_scene::VisualTarget::retain({700,w,h},701,replay->color,replay->depth,0xffffffu);
         need(bool(target),"retain field replay destination");
+        auto mixed=std::make_shared<live::OwnedScene>(*retained);
+        // A timed invisible canvas follows the static terrain. It may become
+        // visible independently, so a captured prefix must stop before it.
+        mixed->actions.emplace_back(live::OwnedScene::Canvas{});
+        mixed->geometry_current=false;
         auto preparation=at1VkBeginEncoding(g_device);
-        need(retained->prepare_source(preparation),"prepare immutable field replay");
+        need(mixed->prepare_source(preparation),"prepare immutable field replay");
         auto prepared=at1VkEncoderFinish(preparation);
         at1VkSubmit(g_device,1,&prepared);
         at1VkCommandBufferRelease(prepared);at1VkEncoderRelease(preparation);
-        for(unsigned quarter=1;quarter<=3;++quarter) {
+        const auto read_sample=[&](std::int64_t time) {
             auto sample=at1VkBeginEncoding(g_device);
-            need(retained->record_at(std::int64_t(quarter)*4'000'000,sample,*target),"record native field sample");
+            need(mixed->record_at(time,sample,*target),"record native field sample");
             const auto buffer=make_buffer(sizeof actual,At1VkBufferUsage_CopySrc|At1VkBufferUsage_CopyDst);
             auto &depth=*live::LV.replay_scratch.planes->depth_owner;
             depth.ensure_integer(sample,w,h,target->views().depth);
@@ -188,13 +193,33 @@ void run_field(const char *output,std::string_view route,bool sparse,bool varied
                 const At1VkExtent3D extent{w,h,1};at1VkEncoderCopyTextureToBuffer(sample,&src,&dst,&extent);
             }
             live::flush_world_parameters();
-            auto command=at1VkEncoderFinish(sample);at1VkSubmit(g_device,1,&command);
+            auto command=at1VkEncoderFinish(sample);
+            need(command && at1VkSubmit(g_device,1,&command),"submit native field sample");
+            mixed->recording_submitted(*target);
             at1VkCommandBufferRelease(command);at1VkEncoderRelease(sample);
             std::array<unsigned,3*w*h> sampled{};
             need(read_replay_buffer(buffer,sizeof sampled,sampled.data()),"read native field sample");
             at1VkBufferRelease(buffer);
-            need(sampled==actual,"retained field changed exact RGBA8/R32Uint/Depth32Float");
+            return sampled;
+        };
+        for(unsigned quarter=1;quarter<=3;++quarter) {
+            if(quarter==2) {
+                // A capture in an abandoned encoder must never authorize a
+                // later restore. Retry immediately at the same timestamp.
+                auto dropped=at1VkBeginEncoding(g_device);
+                need(mixed->record_at(8'000'000,dropped,*target),"record abandoned terrain sample");
+                at1VkEncoderRelease(dropped);
+            }
+            need(read_sample(std::int64_t(quarter)*4'000'000)==actual,
+                 "retained field changed exact RGBA8/R32Uint/Depth32Float");
         }
+        // Keep every draw and material, but replace the original off-grid
+        // backdrop with a transparent clear. The uncovered corner observes
+        // all three new planes and rules out restoring the old terrain.
+        mixed->seed.reset();mixed->clear={};
+        const auto replaced=read_sample(12'000'000);
+        need(replaced[0]==0 && replaced[w*h]==0 && replaced[2*w*h]==0,
+             "changing the scene seed must invalidate the cached terrain");
         std::cout<<"PASS retained field: three visual timestamps match the original color/depth.\n";
     }
     std::ofstream file(output,std::ios::binary);
