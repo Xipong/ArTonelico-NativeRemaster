@@ -6730,6 +6730,8 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
         const bool full_exact_depth_write=solid_depth && SC.x_scale==1.f && LV.vertices.size()==vertex_begin+6 &&
             !sc[0] && !sc[1] && sc[2]==SC.width && sc[3]==SC.height;
         emit(feedback,bank_copy,band.raster); // source and destination bindings have independent ownership
+        if (feedback && (w[41]&kSurfaceOnlySource) && !copy_destination && primitive_kind==1)
+            scene_sprite_destination(r,full_surface,sc,LV.ops.back().rect,0);
         if (snapshot) {
             // Admission emits at most the frozen source and destination copy
             // for this draw. Other readers have their own ordered operations.
@@ -12103,6 +12105,44 @@ void scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                 const bool flat=!vertices.empty() && std::ranges::all_of(vertices,
                     [&](const auto &v) { return v.z==vertices.front().z; });
                 snapshot_census->add(copy,draw,run,s,flat,planes,unsigned(z_compare[i]));
+            }
+            // A frozen Screen chart samples its own earlier color plane.
+            // Hoist reads only while no preceding draw could have written
+            // the requested texels. The draws retain their original order.
+            if(op.kind==LOp::SourceCopy && !op.g->motion && LV.ops.size()-begin>=4) {
+                std::array<batch::Rect,max_group_ops> reads,writes;
+                unsigned members=0;
+                for(auto at=begin;members<max_group_ops && at+1<LV.ops.size();at+=2) {
+                    const auto &copy=LV.ops[at], &draw=LV.ops[at+1];
+                    if(copy.kind!=LOp::SourceCopy || copy.snapshot_consumer_distance!=1 ||
+                       copy.g!=op.g || copy.after!=op.after || draw.kind!=LOp::Draw || draw.after!=op.after ||
+                       draw.g!=op.g || draw.src!=op.g || !draw.src_frozen || draw.run_count!=1 ||
+                       draw.clear || draw.clear_color || draw.clear_depth || draw.motion_marked ||
+                       draw.motion_clear || draw.motion_seed || draw.motion_reset_color || draw.motion_reset_z ||
+                       draw.destination_snapshot || draw.initialize_replaced_color || !rect(draw).area() ||
+                       !same_planes(draw.surface_layout,op.surface_layout))break;
+                    const auto read=rect(copy);
+                    if(std::ranges::any_of(std::span(writes).first(members),[&](batch::Rect write) {
+                        return batch::snapshot_conflict(write,batch::color,read,batch::color);
+                    }))break;
+                    reads[members]=read;
+                    writes[members++]=rect(draw);
+                }
+                // An additional consumer without its own source event can
+                // require a decoded continuation of the last frozen image.
+                for(auto at=begin+2*members;members>1 && at<LV.ops.size() && LV.ops[at].after==op.after;++at) {
+                    const auto &next=LV.ops[at];
+                    if(next.kind==LOp::SourceCopy && next.g==op.g)break;
+                    if(next.kind==LOp::Draw && next.src==op.g && next.src_frozen)members=0;
+                }
+                if(members>1) {
+                    snapshot_group_end=begin+2*members;
+                    batch::emit_copy_regions(std::span(reads).first(members),[&](batch::Rect read){emit_copy(read,0);});
+                    if(trace_copies){++snapshot_groups;snapshot_shapes+=members;}
+                    // Every admitted chart samples the frozen surface directly.
+                    frozen_sources.erase(op.g->id);
+                    break;
+                }
             }
             if (field.metadata) {
                 snapshot_group_end=begin+2*count;
