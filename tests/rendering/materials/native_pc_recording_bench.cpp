@@ -1,5 +1,5 @@
-// Standalone benchmark translation unit; the linked support objects must
-// come from the same revision as AT1_BENCH_FIXTURE.
+// Keep the fixture identical across A/B builds. Compile and link each side
+// against the production headers, support objects and Vulkan SDK for that side.
 #define AT1_NATIVE_PC_ONLY
 #define AT1_BENCH_VISIBILITY
 #define main material_fixture_main
