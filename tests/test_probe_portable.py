@@ -133,8 +133,9 @@ def test_bundled_launch_requires_default_discovery_and_actual_mount(monkeypatch)
     assert module.planned_files_match(plan,root)
     for key in ('boot_elf','disc_layout'):
         assert not module.planned_files_match(dict(plan,**{key:plan[key].replace('PC Install','Other')}),root)
-    mount='[disc] '+plan['disc_layout']+': 118 installed files, 1847248 compatibility sectors\n'
+    mount='[disc] '+plan['disc_layout']+': 118 installed files\n'
     assert module.mounted_from(mount,root)
+    assert module.mounted_from(mount.replace('files\n', 'files, 1847248 compatibility sectors\n'),root)
     assert not module.mounted_from('',root)
     assert not module.mounted_from(mount+mount.replace('PC Install','Other'),root)
 
@@ -324,7 +325,7 @@ def public_probe(tmp_path, monkeypatch):
                     +NATIVE+
                     '[window-stats] ee=1200 presents=600 failed=600 capped=600\n'
                     '[gpu] presenting with Fifo (the surface offers Fifo, Immediate), frame latency 2\n'
-                    f'[disc] {source}/disc.at1layout: 118 installed files, 1847248 compatibility sectors\n')
+                    f'[disc] {source}/disc.at1layout: 118 installed files\n')
             if translated:
                 text += ('[at1-text] configured source-bound mode=present\n'
                          '[at1-ui] targets=264 unique_seen=3 draw=3 metrics=12 refusals=0\n')

@@ -93,7 +93,7 @@ def planned_files_match(plan: dict, source: str) -> bool:
 
 
 def mounted_from(text: str, source: str) -> bool:
-    mounted = re.findall(r'^\[disc\] (.+): [0-9]+ installed files, [0-9]+ compatibility sectors\s*$', text, re.M)
+    mounted = re.findall(r'^\[disc\] ([^\r\n]+): [1-9][0-9]* installed files(?:, [0-9]+ compatibility sectors)?\r?$', text, re.M)
     return bool(mounted) and all(_windows_path(p) == _windows_path(ntpath.join(source, 'disc.at1layout')) for p in mounted)
 
 
