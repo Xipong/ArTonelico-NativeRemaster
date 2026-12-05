@@ -1607,7 +1607,7 @@ public:
             const auto capacity=std::max<std::uint64_t>(count,std::min<std::uint64_t>(maximum,preferred));
             auto desc=AT1_VK_BUFFER_DESCRIPTOR_INIT;
             desc.label=sv("world geometry page");desc.size=capacity*sizeof(std::uint32_t);
-            desc.usage=At1VkBufferUsage_Storage|At1VkBufferUsage_Vertex|At1VkBufferUsage_CopyDst;
+            desc.usage=At1VkBufferUsage_Storage|At1VkBufferUsage_CopyDst;
             SceneBuffer page(memlog::new_buffer(device,&desc),memlog::del_buffer);
             if(!page)throw std::runtime_error("Cannot allocate resident world geometry page");
             if(cpu_capacity_<capacity) {
@@ -1628,11 +1628,16 @@ public:
     }
 };
 WorldGeometryPages world_geometry_pages;
+struct WorldIndexStream {
+    SceneBuffer buffer;
+    unsigned capacity{};
+};
+std::array<WorldIndexStream,4> world_index_streams;
 
 struct WorldMesh : WorldMeshTraits {
     std::shared_ptr<const scene_source::WorldGeometry> source;
-    SceneBuffer storage;
-    std::uint32_t count{},first_vertex{},local_words{};
+    SceneBuffer storage,indices;
+    std::uint32_t count{},local_words{};
     mutable std::unique_ptr<WorldFloorClip> floor_clip;
     mutable std::shared_ptr<SceneBindings> uv_bindings;
 };
@@ -1684,7 +1689,7 @@ struct WorldUniform {
     std::array<float,4> xy_kind{},tint{},uv_transform{};
     std::array<float,3> parameters{};
     std::uint32_t metadata_words{};
-    // Active planes, source corners, clipped vec4 offset or first vertex,
+    // Active planes, source corners, clipped polygon vec4 offset,
     // and the immutable geometry's local word offset in its shared page.
     std::array<std::uint32_t,4> floor_info{};
     bool operator==(const WorldUniform &other) const {return !std::memcmp(this,&other,sizeof(*this));}
@@ -4434,7 +4439,7 @@ void scene_reset(bool source_replaced) {
     if(source_replaced) {
         live::source_color_reads.clear();
         live::LV.world_resources.clear();live::LV.world_states.clear();
-        live::world_geometry_pages.reset();
+        live::world_geometry_pages.reset();live::world_index_streams={};
         live::LV.world_images.clear();live::LV.world_image_cursor={};
         live::world_material_buffers.clear();live::world_material_cursor={};live::world_material_device=nullptr;
         live::world_materials.reset();
@@ -5312,7 +5317,7 @@ live::WorldDrawParameters world_uniform(const SceneWorldDraw &draw,const live::G
         object.geometry->topology==scene_source::WorldTopology::fan && object.geometry->count==4;
     state.parameters={object.fog/255.f,float(target.w),extend ? float(object.panorama_edge) : 0.f};
     state.metadata_words=mesh.metadata_words;
-    state.floor_info[2]=mesh.first_vertex;state.floor_info[3]=mesh.local_words;
+    state.floor_info[3]=mesh.local_words;
     if (object.floor_plane_count) {
         state.floor_info[1]=object.geometry->count;
         for (unsigned i=0;i<object.floor_plane_count;++i) {
@@ -5551,8 +5556,17 @@ std::shared_ptr<const live::WorldMesh> retain_world_mesh(
     mesh->source=source;
     mesh->storage=storage;
     mesh->local_words=first_word;
-    mesh->first_vertex=first_word+static_cast<std::uint32_t>(packed.words().size());
-    mesh->count=static_cast<std::uint32_t>(packed.vertices().size());
+    mesh->count=packed.vertex_count();
+    const auto pattern=world_index_pattern(source->topology);
+    auto &stream=world_index_streams[static_cast<unsigned>(pattern)];
+    if (mesh->count>stream.capacity) {
+        const auto capacity=std::bit_ceil(mesh->count);
+        std::vector<std::uint32_t> indices(capacity);
+        for (unsigned i=0;i<capacity;++i) indices[i]=world_source_index(pattern,i);
+        stream.buffer=resident_buffer(std::span<const std::uint32_t>(indices),At1VkBufferUsage_Vertex,"world topology indices");
+        stream.capacity=capacity;
+    }
+    mesh->indices=stream.buffer;
     return mesh;
 }
 
@@ -7976,7 +7990,7 @@ std::shared_ptr<WorldUvResident> materialize_world_uv(At1VkEncoder encoder,
     const auto resident=LV.world_resources.get(key,object.geometry,[&] { return resident_mesh(object.geometry); });
     const auto &mesh=*resident;
     WorldUniform state{};state.model=model;state.metadata_words=mesh.metadata_words;
-    state.floor_info[2]=mesh.first_vertex;state.floor_info[3]=mesh.local_words;
+    state.floor_info[3]=mesh.local_words;
     state.xy_kind[2]=float(1u|(mesh.normal_prefix ? 2u : 0u));
     program.info[2]=program.info[3]=0;
     if(dependency) {
@@ -9813,9 +9827,7 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
     const auto &z=depth;
     const WorldAttachments attachments{color,native || look.live_exact_depth ? nullptr : z.integer,depth_view,shadow ? shadow->texture : nullptr,depth_snapshot};
     WorldPaint paint;
-    paint.vertices=clipped ? world_floor_indices.get() : node.mesh->storage.get();
-    const auto first_vertex=clipped ? 0u : node.mesh->first_vertex;
-    paint.first=first_vertex;
+    paint.vertices=clipped ? world_floor_indices.get() : node.mesh->indices.get();
     paint.material_offsets={static_cast<std::uint32_t>(uniform.offset),static_cast<std::uint32_t>(program_uniform.offset)};
     paint.camera=camera->group.get();
     paint.camera_offset=camera_offset;
@@ -9885,7 +9897,7 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         world_pass.audit_object(node,depth,pc,&paint,draw_count,instances,
             indirect ? "indirect" : "native_direct");
         for(paint.instance=0;paint.instance<instances;++paint.instance)
-            for(paint.first=first_vertex;paint.first-first_vertex<draw_count;paint.first+=paint.count)
+            for(paint.first=0;paint.first<draw_count;paint.first+=paint.count)
                 if(!world_pass.record(encoder,attachments,paint))return false;
         if(paint.writes&scene_snapshot_batch::depth)
             mark_world_depth(depth,node,state,sample_camera,paint,path==WorldPath::field && !clipped);
@@ -9980,7 +9992,7 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         std::uint64_t pixels=0;
         const auto flush=[&] {
             if (!count) return true;
-            paint.first=first_vertex+start;paint.count=count*3;paint.bounds=combined;
+            paint.first=start;paint.count=count*3;paint.bounds=combined;
             count=0;combined={};pixels=0;
             return world_pass.record(encoder,attachments,paint);
         };
@@ -10007,7 +10019,7 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         if (!flush()) return false;
     } else {
         for (paint.instance=0;paint.instance<instances;++paint.instance)
-        for (paint.first=first_vertex;paint.first-first_vertex<draw_count;paint.first+=paint.count)
+        for (paint.first=0;paint.first<draw_count;paint.first+=paint.count)
             if (!world_pass.record(encoder,attachments,paint)) return false;
     }
     if(paint.writes&scene_snapshot_batch::depth)
@@ -12979,7 +12991,7 @@ void scene_shutdown(bool descriptor_caches_alive) noexcept {
     for (auto *buffer:{&LV.vbuf,&LV.sbuf,&LV.dummy_buf}) release(*buffer,memlog::del_buffer);
     for (auto *texture:{&LV.dummy_tex,&LV.dummy_depth}) release(*texture,memlog::del_texture);
     native_texture_decoder.reset(); native_depth_sync.reset(); surface_resampler.reset();
-    world_geometry_pages.reset(); world_material_buffers.clear(); world_materials.reset();
+    world_geometry_pages.reset(); world_index_streams={}; world_material_buffers.clear(); world_materials.reset();
     world_parameters.reset(); world_models.reset(); field_model_parameters={};
     world_camera_leases={}; next_world_camera=last_world_camera=0; world_cameras.reset();
     world_floor_polygons.reset(); world_floor_indices.reset(); world_identity_roster.reset();

@@ -630,12 +630,10 @@ fn world_vertex_output(v: WorldIndex,instance: u32,vertex_index: u32,conservativ
     // primitives retain their original out-of-volume sentinel.
     let default_z=select(0.5,1.0,conservative_depth);
     if(world_view.floor_info.x!=0u) {return floor_vertex(vertex_index,default_z);}
-    // The bound stream spans many immutable meshes. Primitive ordinals stay
-    // local even though direct and GPU-generated draws use absolute vertices.
-    let local_vertex_index=vertex_index-world_view.floor_info.z;
-    if(world_view.xy_kind.w>=2.0) {return world_discrete_vertex(v.source,local_vertex_index,default_z);}
+    // Each topology stream starts at local vertex zero for every mesh.
+    if(world_view.xy_kind.w>=2.0) {return world_discrete_vertex(v.source,vertex_index,default_z);}
     let rectangle=world_view.xy_kind.w==1.0;
-    let primitive=world_view.metadata_words+(local_vertex_index/select(3u,6u,rectangle))*6u;
+    let primitive=world_view.metadata_words+(vertex_index/select(3u,6u,rectangle))*6u;
     let first_index=world_local_word(primitive);
     let second_index=world_local_word(primitive+1u);
     let third_index=world_local_word(primitive+2u);

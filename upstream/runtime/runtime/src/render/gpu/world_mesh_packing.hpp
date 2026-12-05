@@ -30,12 +30,36 @@ struct WorldMeshTraits {
     bool operator==(const WorldMeshTraits &) const = default;
 };
 
+// Emitted source indices depend only on topology. A longer stream extends
+// exactly the same prefix, independent of normals, poses or vertex data.
+enum class WorldIndexPattern : unsigned { triangles, strip, fan, quad };
+
+constexpr WorldIndexPattern world_index_pattern(scene_source::WorldTopology topology) {
+    using Topology=scene_source::WorldTopology;
+    switch (topology) {
+    case Topology::triangles: return WorldIndexPattern::triangles;
+    case Topology::strip: return WorldIndexPattern::strip;
+    case Topology::fan: return WorldIndexPattern::fan;
+    default: return WorldIndexPattern::quad;
+    }
+}
+
+constexpr std::uint32_t world_source_index(WorldIndexPattern pattern,unsigned vertex) {
+    constexpr std::array quad{0u,1u,2u,1u,3u,2u};
+    switch (pattern) {
+    case WorldIndexPattern::triangles: return vertex;
+    case WorldIndexPattern::strip: return vertex/3+vertex%3;
+    case WorldIndexPattern::fan: return vertex%3 ? vertex/3+vertex%3 : 0;
+    default: return quad[vertex%6];
+    }
+}
+
 // Validated immutable input, one nonoverlapping output range. Preparing a
 // job writes the shader layout without allocating or using the GPU owner.
 class WorldMeshPack {
     using Topology=scene_source::WorldTopology;
     unsigned local_count_,primitive_count_;
-    std::span<std::uint32_t> words_,vertices_;
+    std::span<std::uint32_t> words_;
 
 public:
     const scene_source::WorldGeometry &geometry;
@@ -62,14 +86,13 @@ public:
     }
 
     std::size_t size() const noexcept {
-        return traits.metadata_words+(6u+traits.arity)*primitive_count_;
+        return traits.metadata_words+6u*primitive_count_;
     }
     void assign(std::span<std::uint32_t> storage) noexcept {
-        words_=storage.first(traits.metadata_words+6u*primitive_count_);
-        vertices_=storage.subspan(words_.size(),traits.arity*primitive_count_);
+        words_=storage.first(size());
     }
     std::span<const std::uint32_t> words() const noexcept {return words_;}
-    std::span<const std::uint32_t> vertices() const noexcept {return vertices_;}
+    unsigned vertex_count() const noexcept {return traits.arity*primitive_count_;}
 
     bool rectangle_pair() const noexcept {
         using Topology=scene_source::WorldTopology;
@@ -150,9 +173,6 @@ public:
             const auto parity=topology==Topology::strip && (ordinal&1u) ? 256u : 0u;
             const std::array payload{a,b,c,previous(1),previous(2),unsigned(topology)|parity};
             std::ranges::copy(payload,words_.begin()+traits.metadata_words+ordinal*6);
-            const auto first=vertices_.begin()+ordinal*traits.arity;
-            if(traits.arity==6)std::ranges::copy(std::array{0u,1u,2u,1u,3u,2u},first);
-            else std::ranges::copy(std::array{a,b,c},first);
             ++ordinal;
         };
         switch(topology) {
