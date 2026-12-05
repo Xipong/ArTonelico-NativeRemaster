@@ -37,7 +37,7 @@ struct Ticket {
 static_assert(std::is_trivially_copyable_v<Ticket>);
 
 enum class Publish { queued, invalid_stamp, full, bus_refused, exhausted };
-enum class Delivery { delivered, stale, unknown_ticket };
+enum class Delivery { delivered, stale, unknown_ticket, partial, waiting };
 enum class StampScope { target, source };
 
 // SPSC storage, not a FIFO or a scheduler: only consumption of a marker from

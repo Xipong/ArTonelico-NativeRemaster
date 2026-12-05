@@ -230,7 +230,7 @@ impl SurfaceFrame {
             }
         };
         let queued = {
-            let _queue = generation.device.state.lock();
+            let graphics = generation.device.graphics_queue.lock();
             // Submission preflight and mark_submitted use this same lock.
             // A concurrent final public release must not select the acquire
             // semaphore just before a successful submission consumes it.
@@ -250,7 +250,7 @@ impl SurfaceFrame {
             generation
                 .device
                 .raw
-                .queue_submit2(generation.device.queue, &submits, fence)
+                .queue_submit2(*graphics, &submits, fence)
         };
         if let Err(error) = queued {
             generation.poisoned.store(true, Ordering::Release);
@@ -288,7 +288,7 @@ impl SurfaceFrame {
         let generation = &self.generation;
         let device = &generation.device;
         let work = {
-            let _queue = device.state.lock();
+            let graphics = device.graphics_queue.lock();
             if generation.poisoned.load(Ordering::Acquire) {
                 return Err(vk::Result::ERROR_DEVICE_LOST);
             }
@@ -337,7 +337,7 @@ impl SurfaceFrame {
                     let commands = [vk::CommandBufferSubmitInfo::default().command_buffer(command)];
                     attempted_submit = true;
                     device.raw.queue_submit2(
-                        device.queue,
+                        *graphics,
                         &[vk::SubmitInfo2::default()
                             .wait_semaphore_infos(&waits)
                             .command_buffer_infos(&commands)
@@ -488,7 +488,7 @@ impl SurfaceFrame {
         if generation.maintenance.supported() {
             present = present.push(&mut present_fences);
         }
-        let _queue = generation.device.state.lock();
+        let present_queue = generation.device.present_queue.lock();
         // Incremental present compares consecutive presentations of the whole
         // swapchain, regardless of which image was just reacquired. Zero means
         // that the caller has no complete content proof (including discard).
@@ -509,7 +509,7 @@ impl SurfaceFrame {
         ));
         let result = generation
             .loader
-            .queue_present(generation.device.queue, &present);
+            .queue_present(*present_queue, &present);
         generation.last_presented_content.store(
             if matches!(result, Ok(false)) { content } else { 0 }, Ordering::Relaxed,
         );
@@ -863,8 +863,7 @@ impl SwapchainGeneration {
             // exact presentation-completion primitive here; follow its usual
             // queue-idle teardown convention. Normal resize retirement uses
             // the successor proof instead and never reaches this wait.
-            let _queue = self.device.state.lock();
-            self.device.raw.queue_wait_idle(self.device.queue)?;
+            self.device.raw.queue_wait_idle(*self.device.present_queue.lock())?;
         }
         Ok(())
     }

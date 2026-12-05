@@ -5,6 +5,7 @@
 #include <at1/vulkan.h>
 #include <array>
 #include <bit>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <initializer_list>
@@ -185,8 +186,10 @@ struct SceneWorldDraw {
 // Requires a source accepted by scene_source::valid, as supplied by
 // gpu::draw_world_geometry; the render-owner adapter does not mutate it.
 void scene_world_draw(SceneWorldDraw);
-void scene_world_prepare(const scene_source::WorldMeshResource &);
-void scene_world_prepare_batch(std::span<const scene_source::WorldMeshResource>);
+class WorldMeshPack;
+struct WorldMeshUpload;
+bool scene_world_upload(const scene_source::WorldMeshResource &,const WorldMeshPack &,
+                        std::shared_ptr<WorldMeshUpload> &);
 void scene_world_uv_prepare(std::shared_ptr<scene_source::WorldUvValue>);
 bool scene_world_uv_resolve(std::span<const std::shared_ptr<scene_source::WorldUvValue>>,
                            std::span<std::array<std::uint32_t,2>>);
@@ -341,7 +344,8 @@ struct SceneCanvasData {
     At1VkBuffer params{},data{},cache{};
     std::span<const ScenePartyParam> rows{};
 };
-void scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &scene_data={});
+bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &scene_data={},
+                  std::chrono::steady_clock::time_point deadline=std::chrono::steady_clock::time_point::max());
 std::shared_ptr<std::atomic_bool> take_scene_prefix_receipt();
 void scene_submitted();
 

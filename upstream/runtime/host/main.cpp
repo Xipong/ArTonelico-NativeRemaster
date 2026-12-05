@@ -511,15 +511,10 @@ static void log_machine() {
     std::fprintf(stderr, "[cpu] %s: %s\n", name.c_str(), detail);
 }
 
-// The window run's threads without a window (PS2_THREADS=1): this thread draws, and a worker runs emulation.
-// The emulation waits for the drawing as in a window (post_present lets it run two pictures ahead), nothing is shown.
-// --frames-dir works too: the pictures are read back here, on the drawing side, at the same frames as in a run with one thread, under the
-// same names (a picture that cannot be shown, such as one while the display is off, is skipped).
+// Headless capture uses the same published source marker as the window.
 static int run_threads_headless(const std::function<int()> &emulate) {
     ps2::init_graphics();
     ps2::g_options.on_vblank = [] { ps2::post_present(); };
-    const std::string pictures = ps2::g_options.frames_dir;
-    ps2::g_options.frames_dir.clear();  // the emulation thread must not read the picture back itself
     ps2::start_render_thread();
     std::atomic<bool> done{false};
     int result = 0;
@@ -529,24 +524,23 @@ static int run_threads_headless(const std::function<int()> &emulate) {
         done.store(true);
         ps2::wake_render_thread();
     });
-    const std::function<void(const std::uint32_t *, std::uint32_t, std::uint32_t)> none, save = [&](const std::uint32_t *rgba, std::uint32_t width, std::uint32_t height) {
-        if (!ps2::frame_capture_requested(ps2::picture_frame())) return;
-        char name[48];
-        std::snprintf(name, sizeof name, "/frame_%05u.ppm", ps2::picture_frame());
-        if (std::FILE *f = ps2::os::open(pictures + name, "wb")) {
-            std::fprintf(f, "P6\n%u %u\n255\n", width, height);
-            for (std::uint32_t i = 0; i < width * height; ++i) {
-                const std::uint8_t px[3] = {static_cast<std::uint8_t>(rgba[i]), static_cast<std::uint8_t>(rgba[i] >> 8), static_cast<std::uint8_t>(rgba[i] >> 16)};
-                std::fwrite(px, 1, 3, f);
-            }
-            std::fclose(f);
+    const bool drain=!ps2::g_options.frames_dir.empty();
+    for (;;) {
+        const auto ticket=ps2::render_wake_ticket();
+        const bool finished=done.load();
+        if (finished && !drain) break;
+        const auto state=ps2::render_pending(false,{},8.0);
+        if (ps2::render_waiting(state)) {
+            const auto interval=state==ps2::Rendered::waiting_gpu ? ps2::gpu_fence_poll_interval : std::chrono::milliseconds(4);
+            const auto deadline=std::chrono::steady_clock::now()+interval;
+            if (!ps2::wait_render_deadline(deadline,ticket,true,true))
+                std::this_thread::sleep_until(deadline);
+        } else if (state==ps2::Rendered::idle) {
+            if (finished) break;
+            ps2::wait_render_work(4,ticket);
         }
-    };
-    while (!done.load())
-        if (ps2::render_pending(false, pictures.empty() ? none : save, nullptr, 8.0) == ps2::Rendered::idle) ps2::wait_render_work(4);
+    }
     emulation.join();
-    if (!pictures.empty())
-        while (ps2::render_pending(false, save, nullptr, 8.0) != ps2::Rendered::idle) {}
     ps2::report_render_statistics();
     ps2::renderer::gpu::shutdown();
     ps2::tail_trace::finish_events(stderr);
@@ -1055,7 +1049,7 @@ static int run_game(int argc, char **argv) {
     }
     // PS2_THREADS=1: a headless run with the two threads of a window run (emulation and drawing) so that replays and
     // tests can cover the path a player's window takes (docs/sh2.md).
-    if (ps2::os::env("PS2_THREADS") == "1") {
+    if (!ps2::g_options.frames_dir.empty() || ps2::os::env("PS2_THREADS") == "1") {
         log_machine();
         return run_threads_headless(emulate);
     }

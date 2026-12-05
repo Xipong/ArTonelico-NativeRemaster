@@ -1576,9 +1576,9 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
     };
     const auto mesh_before=world_mesh_allocations,bytes_before=world_mesh_bytes,texture_before=world_texture_allocations;
     if(model_program==8) {
-        hw::scene_world_prepare({first,first,geometry});
+        prepare_meshes({{first,first,geometry}});
 
-        hw::scene_world_prepare({first,first,geometry});
+        prepare_meshes({{first,first,geometry}});
 
     }
     const auto [left,left_pose,left_z]=frame(first,source(0),true);

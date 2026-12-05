@@ -310,6 +310,33 @@ static void ordered_upload() {
           "empty filtered retirement closed an ordered draw batch");
 }
 
+static void resumable_upload() {
+    Registry owner;
+    constexpr SourceKey key{77};
+    constexpr Upload layout{1025,513,0x14};
+    const auto count=layout.width*layout.height;
+    std::vector<std::uint8_t> bytes((count+1)/2,0x21);
+    const auto first=owner.upload(key,layout,bytes);
+    bytes.back()=0xf4;
+    {
+        auto interrupted=owner.begin_upload(key,layout,bytes,[] {});
+        check(!interrupted.advance(),"large source comparison never yielded");
+    }
+    check(owner.find(key)==first && first->pixels->samples.back()==1,"cancelled source leaked staged texels");
+    auto replacement=owner.begin_upload(key,layout,bytes,[] {});
+    unsigned turns=0;
+    while(!replacement.advance()) {
+        ++turns;
+        check(owner.find(key)==first,"an unfinished image replaced the retained source");
+    }
+    const auto next=replacement.result();
+    check(turns && next->pixels->samples.size()==count && next->pixels->samples.back()==4 &&
+          next->pixels->samples[count-2]==2 && next->source_bytes().back()==4,
+          "partial decode lost its cursor or padding mask");
+    const auto alias=owner.upload({78},layout,bytes);
+    check(alias->pixels==next->pixels,"independent source could not reuse the completed pixel revision");
+}
+
 int main(int argc, char **argv) {
     if (argc != 2) return 2;
     const std::string_view test = argv[1];
@@ -319,7 +346,7 @@ int main(int argc, char **argv) {
     else if (test == "palette-inheritance") palette_inheritance();
     else if (test == "indexed-colors") indexed_colors();
     else if (test == "invalidity") invalidity();
-    else if (test == "ordered-upload") ordered_upload();
+    else if (test == "ordered-upload") {ordered_upload();resumable_upload();}
     else return 2;
     std::cout << "PASS " << test << '\n';
 }

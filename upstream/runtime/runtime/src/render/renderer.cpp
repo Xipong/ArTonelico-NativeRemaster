@@ -30,6 +30,8 @@
 #include "../kernel.hpp"
 #include "../dmac.hpp"
 #include "gpu/gpu.hpp"
+#include "gpu/world_mesh_packing.hpp"
+#include "gpu/native_image_resources.hpp"
 #include "at1_fmv_subtitle_source.hpp"
 #include "../../../host/presentation.hpp"
 
@@ -76,7 +78,6 @@ namespace {
 // concrete scanout ID, independently of later display turns on either thread.
 std::optional<::at1::display_resources::Turn> g_native_display_control;
 std::optional<::at1::display_resources::Turn> g_native_display_render;
-visual_state::CameraFrame g_source_cameras; // render owner (inline EE without the queue)
 ::at1::surface_resources::Lease g_native_surface;
 struct WorldMaterialBinding {
     scene_source::ImageSource image;
@@ -261,6 +262,7 @@ struct FieldSchedules {
 FieldSchedules g_field_schedules;
 
 struct ImageUploadWork {
+    mutable gpu::hw::native_image::Publication publication; // ordered render consumer
     at1_tim2_transfer::SourceIdentity source;
     std::uint32_t width,height,format;
     std::vector<std::uint8_t> pixels;
@@ -279,9 +281,13 @@ struct ImageUploadWork {
 };
 struct ImageRetirement {std::uint64_t object;};
 using SurfaceUploadWork=at1_backdrop_source::SurfaceImage;
-using WorldPreparation=std::variant<std::shared_ptr<scene_source::WorldUvValue>,scene_source::WorldMeshResource,
+struct MeshPreparation {
+    std::shared_ptr<gpu::hw::WorldMeshPreparation> job;
+    mutable std::shared_ptr<gpu::hw::WorldMeshUpload> upload; // render owner only
+};
+using WorldPreparation=std::variant<std::shared_ptr<scene_source::WorldUvValue>,MeshPreparation,
                                     ImageUploadWork,ImageRetirement,::at1::display_resources::Turn,SurfaceUploadWork,
-                                    ::at1::surface_resources::Turn,at1_geometry::WorldMeshBatch>;
+                                    ::at1::surface_resources::Turn>;
 // A field transition can prepare hundreds of resources while the preceding
 // frame is rendering. Give those preparations their own space and allow two
 // source bursts of draws. Both streams deliver through the same ordered bus;
@@ -374,9 +380,8 @@ bool submit_world_batch(Cpu &cpu,unsigned writer,std::vector<scene_source::World
     return submit_world_work(g_world_draws,0,WorldWork{std::move(draws)});
 }
 
-void draw_retained_world_batch(const RetainedWorldBatch &work,bool raster) {
-    for(const auto &draw:work.lease->draws())
-        draw_world(*draw,raster,&work.camera,work.frame,work.visual);
+void draw_member(const RetainedWorldBatch &work,std::size_t index,bool raster) {
+    draw_world(*work.lease->draws()[index],raster,&work.camera,work.frame,work.visual);
 }
 
 bool submit_world_retained(Cpu &,unsigned,const std::shared_ptr<const at1_geometry::WorldBatchLease> &lease,
@@ -386,57 +391,38 @@ bool submit_world_retained(Cpu &,unsigned,const std::shared_ptr<const at1_geomet
     if(!queue::active()) {
         if(tail_trace::range().first)draw_trace::begin_source(last_draw_seal+1);
         const draw_trace::Current trace(draw_trace::source_frame);
-        draw_retained_world_batch(work,true);
+        for(std::size_t i=0;i<lease->draws().size();++i)draw_member(work,i,true);
         return true;
     }
     return submit_world_work(g_world_draws,0,WorldWork{std::move(work)});
 }
 
-void draw_placement_run(const FieldPlacementRun &run,bool raster,const scene_source::WorldActorPose *actor=nullptr) {
-    const auto &camera=*run.camera;
-    const auto frame=run.frame.value_or(camera.sample);
-    if (auto *trace=draw_trace::current) [[unlikely]] {
-        if (run.frame) {
-            ++trace->placement_rosters;
-            trace->placement_roster_draws+=run.count;
-        } else {
-            ++trace->field_placement_runs;
-            trace->field_placement_run_draws+=run.count;
-        }
-    }
-    if (!run.schedule) {
-        draw_field_placement(*run.first,camera,frame,raster,actor,nullptr,run.visual);
-        return;
-    }
-    for (const auto &instance:std::span(*run.schedule).first(run.count))
-        draw_field_placement(*instance,camera,frame,raster,actor,nullptr,run.visual);
+void draw_member(const FieldPlacementRun &run,std::size_t index,bool raster,
+                 const scene_source::WorldActorPose *actor=nullptr) {
+    const auto &instance=run.schedule ? (*run.schedule)[index] : run.first;
+    draw_field_placement(*instance,*run.camera,run.frame.value_or(run.camera->sample),raster,actor,nullptr,run.visual);
 }
 
-void draw_placement_run(const ActorPlacementRun &run,bool raster) {
-    draw_placement_run(run.placements,raster,&run.pose);
+void draw_member(const ActorPlacementRun &run,std::size_t index,bool raster) {
+    draw_member(run.placements,index,raster,&run.pose);
 }
 
-void draw_placement_run(const RoomPlacementRun &run,bool raster) {
-    // Keep source material order and carry the room index to the sampled
-    // renderer. Source-camera rejection would drop newly visible geometry.
+void draw_member(const RoomPlacementRun &run,std::size_t index,bool raster) {
     auto view=run.view;
-    for(unsigned index=run.first;index<run.first+run.count;++index) {
-        view.member=index;
-        draw_field_placement((*run.roster)[index],*run.camera,run.camera->sample,raster,
-                             nullptr,&view,run.visual);
-    }
-    if(auto *trace=draw_trace::current) [[unlikely]] {
-        ++trace->placement_rosters;
-        trace->placement_roster_draws+=run.count;
-    }
+    view.member=run.first+index;
+    draw_field_placement((*run.roster)[view.member],*run.camera,run.camera->sample,raster,nullptr,&view,run.visual);
 }
+
+std::size_t member_count(const FieldPlacementRun &run) {return run.count;}
+std::size_t member_count(const ActorPlacementRun &run) {return run.placements.count;}
+std::size_t member_count(const RoomPlacementRun &run) {return run.count;}
 
 template<class Run>
 bool submit_placement_run(Run run) {
     if (!queue::active()) {
         if (tail_trace::range().first) draw_trace::begin_source(last_draw_seal+1);
         const draw_trace::Current trace(draw_trace::source_frame);
-        draw_placement_run(run,true);
+        for(std::size_t i=0;i<member_count(run);++i)draw_member(run,i,true);
         return true;
     }
     return submit_world_work(g_world_draws,0,WorldWork{std::move(run)});
@@ -616,19 +602,24 @@ bool prepare_world_uv(Cpu &,unsigned,const std::shared_ptr<scene_source::WorldUv
     return submit_world_work(g_world_preparations,1,WorldPreparation{value});
 }
 
-bool prepare_world_geometry(const scene_source::WorldMeshResource &source) {
-    if (!gpu_on() || !scene_source::valid(source)) return false;
-    if (!queue::active()) { gpu::prepare_world_geometry(source); return true; }
-    return submit_world_work(g_world_preparations,2,WorldPreparation{source});
-}
-
 bool prepare_world_geometry_batch(at1_geometry::WorldMeshBatch &&sources) {
-    if(sources.size()==1)return prepare_world_geometry(sources.front());
     if(!gpu_on() || sources.empty() || sources.size()>at1_geometry::world_mesh_batch_limit ||
        !std::ranges::all_of(sources,[](const auto &source) {return scene_source::valid(source);}))return false;
-    if(!queue::active()) {gpu::prepare_world_geometry_batch(sources);return true;}
-    constexpr auto marker=std::variant_size_v<WorldPreparation>;
-    return submit_world_work(g_world_preparations,marker,WorldPreparation{std::move(sources)});
+    static gpu::hw::WorldMeshPacking packing(+[] {queue::render().wake();});
+    MeshPreparation work{packing.submit(std::move(sources)),{}};
+    if(!queue::active()) {
+        for(std::size_t i=0;i<work.job->sources.size();++i) {
+            const auto &mesh=work.job->wait(i);
+            while(!gpu::upload_world_mesh(work.job->sources[i],mesh,work.upload)) {}
+            work.job->uploaded(i);
+        }
+        return true;
+    }
+    return submit_world_work(g_world_preparations,2,WorldPreparation{std::move(work)});
+}
+
+bool prepare_world_geometry(const scene_source::WorldMeshResource &source) {
+    return prepare_world_geometry_batch({source});
 }
 
 bool submit_source_image(Cpu &,unsigned,const at1_tim2_transfer::Upload &source) {
@@ -659,62 +650,87 @@ bool submit_surface_image(Cpu &,const at1_backdrop_source::SurfaceImage &source)
     return submit_world_work(g_world_preparations,6,WorldPreparation{SurfaceUploadWork{source}});
 }
 
-void consume_world_geometry(const queue::Header &header,const std::uint8_t *payload) {
+using authored_scene::transport::Delivery;
+using SourceDeadline=std::chrono::steady_clock::time_point;
+
+// Check the deadline inside retained rosters as well as between bus messages.
+// Keeping the ticket at the FIFO head preserves material inheritance and leases.
+template<class Draw>
+Delivery draw_members(std::size_t count,std::size_t &next,SourceDeadline deadline,Draw draw) {
+    do { draw(next++); } while(next<count && std::chrono::steady_clock::now()<deadline);
+    return next==count ? Delivery::delivered : Delivery::partial;
+}
+
+Delivery consume_world_geometry(const queue::Header &header,const std::uint8_t *payload,SourceDeadline deadline) {
     using namespace authored_scene::transport;
     if (header.bytes!=sizeof(Ticket) || header.arg1>std::variant_size_v<WorldPreparation>)
         throw std::logic_error("invalid world scene marker");
     Ticket ticket;
     std::memcpy(&ticket,payload,sizeof ticket);
-    // A resize can revoke the raster target while preserving ordered material
-    // writes. A different world epoch revokes both.
     const auto stamp=world_stamp(header.arg1);
     const auto current=header.arg0 ? Stamp{} : stamp;
     const auto status=header.arg1==0
-        ? g_world_draws.consume(ticket,current,[&](const auto &work) {
+        ? g_world_draws.resume(ticket,current,[&](const auto &work,std::size_t &next) {
             const bool raster=work.stamp.layout==stamp.layout;
+            auto *trace=draw_trace::current;
             if(const auto *world=std::get_if<scene_source::WorldDraw>(&work.group))draw_world(*world,raster);
             else if(const auto *draws=std::get_if<std::vector<scene_source::WorldDraw>>(&work.group)) {
-                if (draw_trace::current) [[unlikely]] {
-                    ++draw_trace::current->world_batches;
-                    draw_trace::current->world_batch_draws+=draws->size();
-                }
-                for (const auto &draw:*draws) draw_world(draw,raster);
+                if(trace && !next){++trace->world_batches;trace->world_batch_draws+=draws->size();}
+                return draw_members(draws->size(),next,deadline,[&](auto i) {draw_world((*draws)[i],raster);});
+            } else if(const auto *retained=std::get_if<RetainedWorldBatch>(&work.group)) {
+                const auto count=retained->lease->draws().size();
+                if(trace && !next){++trace->world_batches;trace->world_batch_draws+=count;}
+                return draw_members(count,next,deadline,[&](auto i) {draw_member(*retained,i,raster);});
+            } else {
+                const auto placements=[&](const auto &run,bool field) {
+                    const auto count=member_count(run);
+                    if(trace && !next) {
+                        if(field){++trace->field_placement_runs;trace->field_placement_run_draws+=count;}
+                        else {++trace->placement_rosters;trace->placement_roster_draws+=count;}
+                    }
+                    return draw_members(count,next,deadline,[&](auto i) {draw_member(run,i,raster);});
+                };
+                if(const auto *run=std::get_if<FieldPlacementRun>(&work.group))return placements(*run,!run->frame);
+                if(const auto *actor=std::get_if<ActorPlacementRun>(&work.group))return placements(*actor,false);
+                if(const auto *room=std::get_if<RoomPlacementRun>(&work.group))return placements(*room,false);
+                if(const auto *screen=std::get_if<screen_source::Draw>(&work.group))draw_screen(*screen,raster);
+                else apply_world_material(std::get<scene_source::WorldMaterial>(work.group));
             }
-            else if(const auto *retained=std::get_if<RetainedWorldBatch>(&work.group)) {
-                if (draw_trace::current) [[unlikely]] {
-                    ++draw_trace::current->world_batches;
-                    draw_trace::current->world_batch_draws+=retained->lease->draws().size();
-                }
-                draw_retained_world_batch(*retained,raster);
-            }
-            else if(const auto *run=std::get_if<FieldPlacementRun>(&work.group)) draw_placement_run(*run,raster);
-            else if(const auto *actor=std::get_if<ActorPlacementRun>(&work.group)) draw_placement_run(*actor,raster);
-            else if(const auto *room=std::get_if<RoomPlacementRun>(&work.group)) draw_placement_run(*room,raster);
-            else if(const auto *screen=std::get_if<screen_source::Draw>(&work.group))draw_screen(*screen,raster);
-            else apply_world_material(std::get<scene_source::WorldMaterial>(work.group));
+            return Delivery::delivered;
         },StampScope::source)
-        : g_world_preparations.consume(ticket,current,[&](const auto &work) {
+        : g_world_preparations.resume(ticket,current,[&](const auto &work,std::size_t &next) {
             if (work.group.index()+1!=header.arg1) throw std::logic_error("world scene marker type mismatch");
             if (const auto *value=std::get_if<std::shared_ptr<scene_source::WorldUvValue>>(&work.group))
                 gpu::prepare_world_uv(*value);
-            else if(const auto *value=std::get_if<scene_source::WorldMeshResource>(&work.group))
-                gpu::prepare_world_geometry(*value);
-            else if(const auto *value=std::get_if<ImageUploadWork>(&work.group))
-                gpu::publish_image(value->view(),value->words.get());
-            else if(const auto *value=std::get_if<ImageRetirement>(&work.group))
+            else if(const auto *mesh=std::get_if<MeshPreparation>(&work.group)) {
+                do {
+                    const auto *ready=mesh->job->poll(next);
+                    if(!ready)return Delivery::waiting;
+                    if(gpu::upload_world_mesh(mesh->job->sources[next],*ready,mesh->upload))
+                        mesh->job->uploaded(next++);
+                    if(next==mesh->job->sources.size())return Delivery::delivered;
+                } while(std::chrono::steady_clock::now()<deadline);
+                return Delivery::partial;
+            } else if(const auto *value=std::get_if<ImageUploadWork>(&work.group)) {
+                const auto source=value->view();
+                do {
+                    if(gpu::publish_image_step(source,value->words.get(),value->publication))return Delivery::delivered;
+                } while(std::chrono::steady_clock::now()<deadline);
+                return Delivery::partial;
+            } else if(const auto *value=std::get_if<ImageRetirement>(&work.group))
                 retire_image_binding(value->object);
             else if(const auto *value=std::get_if<::at1::display_resources::Turn>(&work.group))
                 apply_native_display(*value);
-            else if(const auto *value=std::get_if<::at1::surface_resources::Turn>(&work.group))
-                apply_native_surface(*value);
             else if(const auto *surface=std::get_if<SurfaceUploadWork>(&work.group))
                 gpu::upload_surface_pixels(surface->target.value,surface->width,surface->height,surface->pixels,surface->surround,surface->raster);
-            else gpu::prepare_world_geometry_batch(std::get<at1_geometry::WorldMeshBatch>(work.group));
+            else apply_native_surface(std::get<::at1::surface_resources::Turn>(work.group));
+            return Delivery::delivered;
         },StampScope::source);
     if (status==Delivery::unknown_ticket)
         throw std::logic_error("expired world scene marker");
     if (header.arg0)
         throw std::logic_error("world scene object overtook an unfinished material transfer");
+    return status;
 }
 
 // Saving resolves native UV history once, after prior ordered scene work.
@@ -1311,7 +1327,6 @@ void init() { init_for_window(nullptr); }
 
 void render_reset() {
 
-    g_source_cameras={};
     init();
     g_state={};
     g_world_material_bindings={};g_second_material_context=false;
@@ -1324,7 +1339,6 @@ void render_reset() {
 // A source reset discards material and surface ownership.
 void soft_reset() {
 
-    g_source_cameras={};
     g_state={};
     g_world_material_bindings={};g_second_material_context=false;
     g_native_display_render.reset();g_native_surface.reset();
@@ -1430,32 +1444,7 @@ DisplayPicture display_picture() {
     return {turn.present_color().value,size.width,size.height};
 }
 
-// The no-queue path owns the same source-frame lifecycle as kPresent.
-static void stamp_direct_present();
-static scene_source::Frame g_source_frame;
-static bool g_present_movie = false;
-static ::at1::camera::AspectRatio g_next_scene_aspect = ::at1::camera::classic_aspect;
-bool present() {
-    stamp_direct_present();
-    draw_trace::begin_source(g_source_frame.token);
-    const auto frame=draw_trace::source_frame;
-    const draw_trace::Current trace(frame);
-    const auto ok=present(display_picture());
-    draw_trace::seal_source(g_source_frame.token);
-    last_draw_seal=g_source_frame.token;
-    draw_trace::begin_source(last_draw_seal+1);
-    return ok;
-}
-
-bool present(const DisplayPicture &picture) {
-    if (!gpu::has_surface() || !picture) {
-        if (gpu::has_surface()) gpu::advance_blank_source(g_next_scene_aspect);
-        native_pointer_presented(present_pointer_source(), false);
-        return false;
-    }
-    const gpu::DisplaySource src{picture.native_color,picture.width,picture.height,g_present_movie};
-    return gpu::present(src, g_source_frame, present_aspect(), g_next_scene_aspect,&g_source_cameras);
-}
+static std::uint32_t last_source_frame;
 
 bool display(std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height) {
     return display(display_picture(),rgba,width,height);
@@ -1468,17 +1457,6 @@ bool display(const DisplayPicture &picture, std::vector<std::uint32_t> &rgba,
         return gpu::display({picture.native_color,width,height,false},rgba,width,height);
     }
     rgba.clear();width=height=0;return false;
-}
-
-// Transport credits cover completed sources in the FIFO. The render owner
-// can also hold one source locally while selecting and sealing its image.
-static std::atomic<std::uint32_t> g_received_sources{0};
-static std::uint32_t g_published_sources = 0;
-
-static void receive_source_marker() {
-    queue::render().pop();
-    g_received_sources.fetch_add(1, std::memory_order_release);
-    queue::notify(g_received_sources);
 }
 
 // Only the EE waits here. The queue publishes its request to the owner and
@@ -1518,8 +1496,6 @@ void start_thread() {
     queue::render().start();
 }
 
-int g_present_aspect = -1;
-
 namespace {
 struct QueuedPicture {
     scene_source::Frame source;
@@ -1553,9 +1529,7 @@ std::uint32_t reset_source_timeline(std::uint64_t next_frame) {
     return g_source_aspect.generation;
 }
 
-std::uint32_t present_frame() { return g_source_frame.token; }
-std::uint64_t present_pointer_source() { return native_pointer_source(g_source_frame.epoch,g_source_frame.token); }
-int present_aspect() { return g_present_aspect; }
+std::uint32_t present_frame() { return last_source_frame; }
 
 static std::uint32_t submit_source_aspect(std::uint64_t frame) {
     auto &sealed_frame = g_source_aspect.sealed_frame;
@@ -1600,22 +1574,6 @@ static std::uint32_t submit_source_aspect(std::uint64_t frame) {
     return queued_aspect;
 }
 
-static void stamp_direct_present() {
-    const auto frame = frame_count();
-    const auto aspect = submit_source_aspect(frame);
-    g_source_frame = {static_cast<std::uint32_t>(frame),g_source_aspect.generation,
-        scene_source::source_time_ns(ps2::now(),kEeClock),
-        std::chrono::duration_cast<std::chrono::nanoseconds>(host_presentation::Clock::now().time_since_epoch()).count(),
-        1'000'000'000/(g_options.pal ? 50 : 60)};
-    g_source_cameras=field_camera::seal_visual_cameras(g_source_frame.time_ns);
-    session_timing::session.ready(g_source_frame.token, g_source_frame.epoch);
-    session_timing::session.published(g_source_frame.token, g_source_frame.epoch);
-    session_timing::session.received(g_source_frame.token, g_source_frame.epoch);
-    g_present_aspect = aspect == 1 ? 0 : aspect == 2 ? 1 : -1;
-    g_present_movie = at1_widescreen::session().take_movie_packet();
-    g_next_scene_aspect = ::at1::camera::latch_aspect();
-}
-
 void post_present() {
     const auto frame = frame_count();
     const auto queued_aspect = submit_source_aspect(frame);
@@ -1652,11 +1610,9 @@ void post_present() {
     }
     session_timing::session.published(source.token, source.epoch);
     hitch_history::observe(hitch_history::Counter::source_publish, source.token);
-    ++g_published_sources;
-
 }
 
-Rendered render_pending(const std::function<void(const DisplayPicture &)> &on_present, double budget_ms) {
+Rendered render_pending(bool surface,const std::function<void(const DisplayPicture &)> &on_present, double budget_ms) {
     queue::role() = queue::Role::Render;
     // A diagnostic selected the exact retained source. Yield to the host's
     // ordinary deadline pump before later screen/display work can replace it.
@@ -1664,6 +1620,8 @@ Rendered render_pending(const std::function<void(const DisplayPicture &)> &on_pr
     queue::Header h;
     const std::uint8_t *payload = nullptr;
     const auto start = std::chrono::steady_clock::now();
+    const auto deadline = start + std::chrono::duration_cast<SourceDeadline::duration>(
+        std::chrono::duration<double,std::milli>(budget_ms));
     // PS2_HITCH_LOG=<ms>: per picture, how long the window thread worked on each kind of message (wall clock and its own CPU time), and any
     // single message that took longer than the limit (docs/hitches.md). The picture's lines are printed when it is handed to the screen.
     static double busy[16] = {};
@@ -1676,8 +1634,10 @@ Rendered render_pending(const std::function<void(const DisplayPicture &)> &on_pr
         // every complete FIFO message so the single display deadline stays
         // independent of source publication frequency.
         const auto now = n == 1 ? start : std::chrono::steady_clock::now();
-        if (n > 1 && std::chrono::duration<double, std::milli>(now - start).count() >= budget_ms) return Rendered::busy;
+        if (n > 1 && now>=deadline) return Rendered::busy;
         bool presented = false;
+        auto delivery=Delivery::delivered;
+        auto source_progress=gpu::SourceProgress::complete;
         hitch::Clock::time_point step_start{};
         double step_cpu = 0;
         if (hitch_on) {
@@ -1700,7 +1660,7 @@ Rendered render_pending(const std::function<void(const DisplayPicture &)> &on_pr
                                           std::chrono::microseconds(250));
         switch (h.type) {
         case queue::kWorldScene:
-            consume_world_geometry(h,payload);
+            delivery=consume_world_geometry(h,payload,deadline);
             break;
         case queue::kWorldUvResolve:
             consume_world_uv_readback(h,payload);
@@ -1735,32 +1695,47 @@ Rendered render_pending(const std::function<void(const DisplayPicture &)> &on_pr
             tail_trace::source_frame = h.arg0;
             motion_ingress::render.turn(motion_ingress::range(),h.arg0,"render");
             g_render_frame=h.arg0;
-            if (gpu_on()) gpu::flush();
+            if(gpu_on())source_progress=gpu::flush_until(deadline);
             break;
         case queue::kPresent: {
             tail_trace::source_frame = h.arg0;
-            const tail_trace::Scope seal("render-seal", h.arg0, g_received_sources.load(std::memory_order_relaxed)+1);
-            QueuedPicture picture;
-            {
-                const tail_trace::Scope prepare("render-seal-prepare",h.arg0);
-                using namespace authored_scene::transport;
-                Ticket ticket{};
-                if(h.bytes!=sizeof ticket)throw std::runtime_error("invalid native source marker");
-                std::memcpy(&ticket,payload,sizeof ticket);
-                if(g_queued_pictures.consume(ticket,{1,1},[&](const auto &work){picture=work.group;})!=Delivery::delivered ||
-                   picture.source.token!=h.arg0)
-                    throw std::runtime_error("native source marker lost its owner");
-                session_timing::session.received(picture.source.token, picture.source.epoch);
-                receive_source_marker();
-                motion_ingress::render.seal(picture.source.token);
-                g_source_frame = picture.source;
-                g_source_cameras=std::move(picture.cameras);
-                g_next_scene_aspect = picture.next_scene_aspect;
-                const auto aspect = h.arg1 & 3u;
-                g_present_aspect = aspect == 1 ? 0 : aspect == 2 ? 1 : -1;
-                g_present_movie = (h.arg1 & 4u) != 0;
-            }
-            on_present(picture.scanout);
+            const tail_trace::Scope seal("render-seal",h.arg0);
+            using namespace authored_scene::transport;
+            Ticket ticket{};
+            if(h.bytes!=sizeof ticket)throw std::runtime_error("invalid native source marker");
+            std::memcpy(&ticket,payload,sizeof ticket);
+            DisplayPicture scanout;
+            // The FIFO marker and its source/camera lease retire together.
+            // A retry revisits the original ticket even across a new EE epoch.
+            const auto consumed=g_queued_pictures.resume(ticket,{1,1},[&](const auto &work,std::size_t &received) {
+                const auto &picture=work.group;
+                if(picture.source.token!=h.arg0)throw std::runtime_error("native source marker lost its owner");
+                if(!received) {
+                    const tail_trace::Scope prepare("render-seal-prepare",h.arg0);
+                    session_timing::session.received(picture.source.token,picture.source.epoch);
+                    motion_ingress::render.seal(picture.source.token);
+                    received=1;
+                }
+                if(surface && gpu::has_surface() && picture.scanout) {
+                    const auto &scan=picture.scanout;
+                    const gpu::DisplaySource src{scan.native_color,scan.width,scan.height,(h.arg1&4u)!=0};
+                    const auto aspect=h.arg1&3u;
+                    source_progress=gpu::publish_source_until(src,picture.source,aspect==1 ? 0 : aspect==2 ? 1 : -1,
+                                                              picture.next_scene_aspect,picture.cameras,deadline);
+                    if(source_progress==gpu::SourceProgress::more)return Delivery::partial;
+                    if(source_progress!=gpu::SourceProgress::complete)return Delivery::waiting;
+                } else {
+                    if(surface && gpu::has_surface())gpu::advance_blank_source(picture.next_scene_aspect);
+                    native_pointer_presented(native_pointer_source(picture.source.epoch,picture.source.token),false);
+                }
+                scanout=picture.scanout;
+                return Delivery::delivered;
+            });
+            if(consumed==Delivery::partial || consumed==Delivery::waiting)break;
+            if(consumed!=Delivery::delivered)throw std::runtime_error("native source marker lost its ticket");
+            last_source_frame=h.arg0;
+            queue::render().pop();
+            if(on_present)on_present(scanout);
             draw_trace::seal_source(h.arg0);
             last_draw_seal=h.arg0;
             presented = true;
@@ -1830,6 +1805,14 @@ Rendered render_pending(const std::function<void(const DisplayPicture &)> &on_pr
             }
         }
         if (presented) return Rendered::presented;
+        switch(source_progress) {
+        case gpu::SourceProgress::waiting_gpu: return Rendered::waiting_gpu;
+        case gpu::SourceProgress::waiting_worker: return Rendered::waiting;
+        case gpu::SourceProgress::more: return Rendered::busy;
+        case gpu::SourceProgress::complete: break;
+        }
+        if (delivery==Delivery::waiting) return Rendered::waiting;
+        if (delivery==Delivery::partial) return Rendered::busy;
         queue::render().pop();
     }
     return Rendered::idle;

@@ -87,32 +87,43 @@ void independent_cold_meshes() {
         shape.vertices.front().extra[3]=float(i);
         geometry_pages.push_back(std::move(shape));
     }
-    std::vector<const source::WorldGeometry *> geometries;
-    for(const auto &page:geometry_pages)geometries.push_back(&page);
+    std::vector<source::WorldMeshResource> resources;
+    for(auto &page:geometry_pages) {
+        auto geometry=std::make_shared<const source::WorldGeometry>(std::move(page));
+        resources.push_back({resources.size()+1,1,std::move(geometry)});
+    }
     WorldMeshPacking packing;
-    std::vector<WorldMeshPack> batch;
-    batch.reserve(geometries.size());
     for(unsigned round=0;round<6;++round) {
-        std::ranges::rotate(geometries,geometries.begin()+35);
-        batch.clear();
-        std::size_t words=0;
-        for(const auto *geometry:geometries) {
-            batch.emplace_back(*geometry);
-            words+=batch.back().size();
-        }
-        std::vector<std::uint32_t> page(words,0xbeef127f);
-        packing.prepare(batch,page);
-        for(unsigned i=0;i<geometries.size();++i) {
-            const ReferencePack image(*geometries[i]);
-            assert(std::ranges::equal(image.mesh.words(),batch[i].words()) &&
-                   image.mesh.vertex_count()==batch[i].vertex_count() &&
-                   image.mesh.traits==batch[i].traits);
+        std::ranges::rotate(resources,resources.begin()+35);
+        const auto job=packing.submit(resources);
+        for(unsigned i=0;i<resources.size();++i) {
+            const auto &packed=job->wait(i);
+            assert(job->poll(i)==&packed);
+            const ReferencePack image(*resources[i].geometry);
+            assert(std::ranges::equal(image.mesh.words(),packed.words()) &&
+                   image.mesh.vertex_count()==packed.vertex_count() &&
+                   image.mesh.traits==packed.traits);
+            job->uploaded(i);
         }
     }
+}
+void cancelled_preparation() {
+    // Drop a transition while the next large mesh is waiting for staging
+    // capacity. A following independent publication must still complete.
+    WorldMeshPacking packing;
+    auto large=std::make_shared<const source::WorldGeometry>(geometry(Topology::points,100000));
+    auto cancelled=packing.submit({{1,1,large},{2,1,large},{3,1,large}});
+    assert(cancelled->wait(0).size()>0);
+    cancelled.reset();
+    auto small=std::make_shared<const source::WorldGeometry>(geometry(Topology::triangles,3));
+    auto next=packing.submit({{4,1,small}});
+    assert(next->wait(0).traits.bounds[0]==ReferencePack(*small).mesh.traits.bounds[0]);
+    next->uploaded(0);
 }
 }
 
 int main() {
+    cancelled_preparation();
     shader_payload();
     source_topologies();
     independent_cold_meshes();
