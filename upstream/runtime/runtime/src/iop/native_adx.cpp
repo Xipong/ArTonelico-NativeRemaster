@@ -13,8 +13,6 @@ std::uint32_t be32(const std::uint8_t *p) { return (std::uint32_t(be16(p)) << 16
 std::int32_t signed16(const std::uint8_t *p) {
     const auto v = be16(p); return v < 32768 ? v : std::int32_t(v) - 65536;
 }
-// Explicit floor division: do not depend on signed right shift or overflow.
-std::int64_t floor12(std::int64_t v) { return v >= 0 ? v / 4096 : -((-v + 4095) / 4096); }
 }
 std::uint32_t decode_mono(std::span<const std::uint8_t> member, std::vector<std::int16_t> &out) {
     using namespace ::at1::audio::adx;
@@ -155,8 +153,10 @@ bool Decoder::decode_block() {
         for (unsigned i = 0; i < 32; ++i) {
             const unsigned nibble = (p[2+i/2] >> ((i&1) ? 0 : 4)) & 15;
             const auto delta = nibble < 8 ? std::int32_t(nibble) : std::int32_t(nibble)-16;
-            const auto predictor = floor12(std::int64_t(coef_[0])*hist[0] + std::int64_t(coef_[1])*hist[1]);
-            const auto sample = std::clamp(std::int64_t(delta)*scale + predictor, std::int64_t(-32768), std::int64_t(32767));
+            // Histories are signed 16-bit, and the two Q12 coefficients
+            // have magnitudes <= 8192 and 4096. Their sum fits in int32_t.
+            const auto predictor = (coef_[0] * hist[0] + coef_[1] * hist[1]) >> 12;
+            const auto sample = std::clamp(delta * scale + predictor, -32768, 32767);
             hist[1] = hist[0]; hist[0] = std::int32_t(sample);
             state_.pcm[i*2+ch] = std::int16_t(sample);
         }
@@ -178,9 +178,18 @@ std::size_t Decoder::render(std::span<std::int16_t> out) {
         }
         if (state_.position == header_.samples) { status_ = Status::completed; break; }
         if (state_.cursor == 32 && !decode_block()) break;
-        out[frames*2] = state_.pcm[state_.cursor*2];
-        out[frames*2+1] = state_.pcm[state_.cursor*2+1];
-        ++frames; ++state_.cursor; ++state_.position; ++rendered_;
+        auto stop = header_.samples;
+        if (header_.has_loop && !loop_saved_ && state_.position < header_.loop_start)
+            stop = header_.loop_start;
+        else if (looping_ && header_.has_loop && state_.position < header_.loop_end)
+            stop = header_.loop_end;
+        const auto count = std::min({out.size() / 2 - frames, std::size_t(32 - state_.cursor),
+                                     std::size_t(stop - state_.position)});
+        std::copy_n(state_.pcm.data() + state_.cursor * 2, count * 2, out.data() + frames * 2);
+        frames += count;
+        state_.cursor += count;
+        state_.position += count;
+        rendered_ += count;
     }
     if (state_.position == header_.samples && !(looping_ && header_.has_loop && header_.loop_end == header_.samples))
         status_ = Status::completed;
