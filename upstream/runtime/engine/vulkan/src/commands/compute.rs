@@ -49,17 +49,7 @@ impl ComputeBindings {
             device.raw.cmd_bind_pipeline(command, vk::PipelineBindPoint::COMPUTE, pipeline.raw);
             encoder.keep(Keep::Compute(pipeline.clone()));
         }
-        for index in 0..MAX_DESCRIPTOR_SETS as usize {
-            if pipeline.used_sets & (1 << index) == 0 { continue; }
-            if dirty & (1 << index) != 0 {
-                let bound = self.sets[index].as_mut().unwrap();
-                device.raw.cmd_bind_descriptor_sets(command, vk::PipelineBindPoint::COMPUTE,
-                    pipeline.layout.raw, index as u32, &[bound.set.raw], &bound.offsets);
-                if !bound.retained {
-                    encoder.keep(Keep::Group(bound.set.clone())); bound.retained = true;
-                }
-            }
-        }
+        bind_sets(encoder, vk::PipelineBindPoint::COMPUTE, pipeline.layout.raw, &mut self.sets, dirty);
         device.raw.cmd_dispatch(command, dispatch.workgroups[0], dispatch.workgroups[1], dispatch.workgroups[2]);
     }
 }

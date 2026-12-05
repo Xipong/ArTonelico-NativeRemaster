@@ -215,6 +215,7 @@ pub(super) unsafe fn new_state(device: &Device) -> Result<EncoderState, vk::Resu
                 keep: Vec::new(),
                 uploads: Vec::new(),
                 compute: compute::ComputeBindings::default(),
+                bind_offsets: Vec::new(),
                 buffer_barriers: Vec::new(),
                 image_barriers: Vec::new(),
                 buffer_releases: Vec::new(),
@@ -310,6 +311,39 @@ pub unsafe extern "C" fn at1VkEncoderRelease(handle: At1VkEncoder) {
 #[no_mangle]
 pub unsafe extern "C" fn at1VkCommandBufferRelease(handle: At1VkCommandBuffer) {
     release::<CommandBuffer, _>(handle);
+}
+
+/// Vulkan accepts consecutive descriptor sets and all their dynamic offsets in
+/// one command. Clean or unused slots split the run, preserving their bindings.
+pub(super) unsafe fn bind_sets(
+    encoder: &mut EncoderState,
+    point: vk::PipelineBindPoint,
+    layout: vk::PipelineLayout,
+    sets: &mut [Option<BoundDescriptorSet>],
+    mut dirty: u64,
+) {
+    let native = encoder.native.as_mut().unwrap();
+    while dirty != 0 {
+        let first = dirty.trailing_zeros();
+        let count = (dirty >> first).trailing_ones() as usize;
+        let range = &mut sets[first as usize..first as usize + count];
+        let mut handles = [vk::DescriptorSet::null(); MAX_DESCRIPTOR_SETS as usize];
+        if count > 1 { native.bind_offsets.clear(); }
+        for (handle, slot) in handles.iter_mut().zip(range.iter_mut()) {
+            let bound = slot.as_mut().unwrap();
+            *handle = bound.set.raw;
+            if count > 1 { native.bind_offsets.extend_from_slice(&bound.offsets); }
+            if !bound.retained {
+                native.keep.push(Keep::Group(bound.set.clone()));
+                bound.retained = true;
+            }
+        }
+        let offsets = if count == 1 { &range[0].as_ref().unwrap().offsets }
+                      else { &native.bind_offsets };
+        encoder.raw.cmd_bind_descriptor_sets(native.command, point, layout, first,
+            &handles[..count], offsets);
+        dirty &= !(((1 << count) - 1) << first);
+    }
 }
 
 pub(super) fn validate_set(

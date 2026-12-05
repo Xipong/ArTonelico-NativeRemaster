@@ -119,6 +119,7 @@ pub(crate) struct PooledEncoder {
     keep: Vec<Keep>,
     uploads: Vec<UploadLease>,
     compute: compute::ComputeBindings,
+    bind_offsets: Vec<u32>,
     buffer_barriers: Vec<vk::BufferMemoryBarrier2<'static>>,
     image_barriers: Vec<vk::ImageMemoryBarrier2<'static>>,
     buffer_releases: Vec<vk::BufferMemoryBarrier2<'static>>,
