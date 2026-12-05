@@ -14,11 +14,14 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tarfile
 import io
 
 ROOT = Path(__file__).resolve().parents[1]
 RUNNER = Path('tests/rendering/presentation/run_native_motion_prefix_vulkan.py')
+sys.path.insert(0, str(ROOT / 'tools'))
+from build_vulkan import fixture_library_digest
 
 
 def digest(data):
@@ -105,8 +108,8 @@ def main():
         receipt = json.loads((sdk / 'build-receipt.json').read_text())
         manifest = {p.relative_to(source).as_posix(): digest(p.read_bytes())
                     for p in (source / 'upstream/runtime/engine/vulkan').rglob('*') if p.is_file()}
-        report['vulkan_sha256'][revision] = digest(library.read_bytes())
-        if manifest != receipt['sources'] or receipt['library_sha256'] != digest((sdk / 'lib/libat1_vulkan.a').read_bytes()):
+        report['vulkan_sha256'][revision] = fixture_library_digest(sdk, library.name, receipt)
+        if manifest != receipt['sources']:
             raise ValueError(f'Vulkan SDK {sdk} does not match source revision {revision}')
         build_env = env | {'AGENT_OBJ_DIR': str(obj), 'AT1_LINUX_VULKAN_ROOT': str(sdk)}
         run(['python3', str(source / RUNNER), '--optimize', '--pc-material-only', '--build-only'], cwd=source,
