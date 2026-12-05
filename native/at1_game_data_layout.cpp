@@ -81,7 +81,8 @@ BY_HANDLE_FILE_INFORMATION checked_file_info(const Handle &handle, bool director
     return info;
 }
 
-Handle checked_handle(const fs::path &path, bool directory, bool *either_kind = nullptr) {
+Handle checked_handle(const fs::path &path, bool directory, bool *either_kind = nullptr,
+                      BY_HANDLE_FILE_INFORMATION *observed = nullptr) {
     // Open the final object itself, not the target of a junction/symlink.
     // No delete sharing: a validated directory cannot be swapped out while
     // opening a descendant by name. Keep these handles until admission ends.
@@ -96,6 +97,7 @@ Handle checked_handle(const fs::path &path, bool directory, bool *either_kind = 
         fail(directory ? "missing, unsafe or unreadable directory" : "missing, unsafe or unreadable regular file");
     const auto info = checked_file_info(handle, directory, either_kind != nullptr);
     if (either_kind) *either_kind = bool(info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY);
+    if (observed) *observed = info;
     return handle;
 }
 
@@ -137,7 +139,8 @@ public:
 
     bool is_unc() const { return path_.native().starts_with(L"\\\\?\\UNC\\"); }
 
-    Handle file(const fs::path &name, bool *either_kind = nullptr, Admission *admission = nullptr) const {
+    Handle file(const fs::path &name, bool *either_kind = nullptr, Admission *admission = nullptr,
+                BY_HANDLE_FILE_INFORMATION *observed = nullptr) const {
         std::vector<Handle> directories;
         auto path = path_;
         for (const auto &part : name.parent_path()) {
@@ -162,7 +165,7 @@ public:
             }
             directories.push_back(checked_handle(path, true));
         }
-        return checked_handle(path / name.filename(), false, either_kind);
+        return checked_handle(path / name.filename(), false, either_kind, observed);
     }
 private:
     fs::path path_;
@@ -275,15 +278,18 @@ void read_file(const Handle &file, std::uint64_t offset, char *out, std::size_t 
 }
 #endif
 
-installed_rpk::FileInfo rpk_file_info(const Handle &file) {
 #ifdef _WIN32
-    BY_HANDLE_FILE_INFORMATION info{};
-    if (!GetFileInformationByHandle(file.get(), &info) ||
-        (info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT))) fail("invalid RPK member");
+installed_rpk::FileInfo rpk_identity(const BY_HANDLE_FILE_INFORMATION &info) {
     auto pair = [](DWORD hi, DWORD lo) { return (std::uint64_t(hi) << 32) | lo; };
     return {pair(info.nFileSizeHigh, info.nFileSizeLow), info.dwVolumeSerialNumber,
             pair(info.nFileIndexHigh, info.nFileIndexLow),
             pair(info.ftLastWriteTime.dwHighDateTime, info.ftLastWriteTime.dwLowDateTime), 0};
+}
+#endif
+
+installed_rpk::FileInfo rpk_file_info(const Handle &file) {
+#ifdef _WIN32
+    return rpk_identity(checked_file_info(file, false));
 #else
     struct stat s{};
     if (fstat(file.get(), &s) || !S_ISREG(s.st_mode) || s.st_size < 0) fail("invalid RPK member");
@@ -473,7 +479,17 @@ bool Layout::open(const std::filesystem::path &path, std::string &why) {
                 if (row.name == installed_rpk::component_path) {
                     if (!is_rpk(i)) fail("invalid source identity for installed resources");
                     auto pinned = std::make_shared<SafeRoot>(path.parent_path() / fs::path(installed_rpk::physical_path));
-                    auto open = [pinned](std::string_view name) { return pinned->file(fs::path(name)); };
+                    auto open = [pinned](std::string_view name, installed_rpk::FileInfo &identity) {
+#ifdef _WIN32
+                        BY_HANDLE_FILE_INFORMATION observed{};
+                        auto file = pinned->file(fs::path(name), nullptr, nullptr, &observed);
+                        identity = rpk_identity(observed);
+#else
+                        auto file = pinned->file(fs::path(name));
+                        identity = rpk_file_info(file);
+#endif
+                        return file;
+                    };
                     candidate->named_bank = std::make_unique<installed_rpk::Bank<Handle>>(root.file("boot.elf"), open, rpk_file_info, read_file);
                     return file;
                 }

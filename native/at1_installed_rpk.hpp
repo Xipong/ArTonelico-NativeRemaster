@@ -49,14 +49,14 @@ struct MemberInfo {
 
 // The mount supplies an owning, persistent no-follow opening capability for
 // slash-separated paths relative to its physical RPK tree, including parents.
-// No member handles are retained. Admission and every span inspect a single
-// open leaf and release it before the next one. Live reads use the shared
+// The opener returns the identity of the handle it just checked. Member
+// handles live only for admission or the current read. Live reads use the shared
 // mount lifetime lock and positioned I/O. Failed requests can dirty out; the
 // guest-facing caller stages bytes before publishing them.
 template<class Handle>
 class Bank {
 public:
-    using OpenFile = std::function<Handle(std::string_view)>;
+    using OpenFile = std::function<Handle(std::string_view, FileInfo &)>;
     using InspectFile = FileInfo (*)(const Handle &);
     using ReadFile = void (*)(const Handle &, std::uint64_t, char *, std::size_t);
 
@@ -81,8 +81,8 @@ public:
         for (std::size_t i = 0; i < member_count; ++i) {
             const auto *record = catalog.data() + i * 12;
             const auto *path = names + (word(record) - 0x8fc408u);
-            const auto file = open_(path);
-            const auto info = inspect_(file);
+            FileInfo info{};
+            const auto file = open_(path, info);
             if (info.size != word(record + 8))
                 throw std::runtime_error(std::string("installed RPK member size mismatch: ") + path);
             named_.emplace(path, i);
@@ -125,8 +125,9 @@ private:
         FileInfo info;
     };
     Handle open_verified(const Member &member) const {
-        auto file = open_(member.path);
-        if (inspect_(file) != member.info)
+        FileInfo info{};
+        auto file = open_(member.path, info);
+        if (info != member.info)
             throw std::runtime_error("installed RPK member changed since admission: " + member.path);
         return file;
     }
