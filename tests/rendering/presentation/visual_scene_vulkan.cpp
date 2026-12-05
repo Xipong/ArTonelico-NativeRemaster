@@ -176,7 +176,15 @@ void repeated_visual_output(At1VkDevice device) {
     Output output(device,2);
     Texture source(device,gpu::Painter::color_format,At1VkTextureUsage_ColorAttachment);
     auto source_target=gpu::VisualTarget::retain_source({1,width,height},1,source.image,0xffffff);
-    output.publish(std::make_shared<TimedClear>(),source_target);
+    // A chart can be published from a temporary bank lease. No visual
+    // output samples that bank, even when two display images are in flight.
+    std::weak_ptr<const gpu::VisualTarget> bank;
+    {
+        auto temporary=gpu::VisualTarget::retain_source({1,width,height},1,source.image,0xffffff);
+        bank=temporary;
+        output.publish(std::make_shared<TimedClear>(),temporary);
+    }
+    assert(bank.expired());
 
     auto binding=AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
     binding.visibility=At1VkShaderStage_Fragment;

@@ -1643,7 +1643,11 @@ void publish() {
     if (const auto frame=std::exchange(request,0)) {
         if (auto publication=hw::take_visual_scene(frame,layout,g_picture.publication.time_ns)) {
             if (!output) output=std::make_unique<VisualSceneOutput>(g_device,LiveSubmissions::limit);
-            output->publish(std::move(publication->scene),std::move(publication->target));
+            output->publish(std::move(publication->scene),publication->target);
+            // Rendering a published composition samples its owned operands.
+            // Only a discrete scanout or an explicit texture reader needs
+            // copy-on-write protection for the contents of the source bank.
+            g_scene_texture.texture.owner.reset();
         } else {
             if (g_scene_texture.texture.requires_visual_scene)
                 throw std::runtime_error("native world surface has no visual owner publication");

@@ -28,14 +28,16 @@ public:
 
     VisualSceneOutput(At1VkDevice device,unsigned submission_limit)
         :device_(device),slots_(submission_limit) {}
-    void publish(Scene::Lease scene,Target::Lease source) {
+    void publish(Scene::Lease scene,const Target::Lease &source) {
         if (!scene || !source) throw std::invalid_argument("incomplete visual scene publication");
         scene_=std::move(scene);
-        source_=std::move(source);
+        layout_=source->layout();
+        depth_max_=source->views().depth_max;
+        x_scale_=source->views().x_scale;
     }
     void reset() noexcept {
         for (auto &slot:slots_)slot.recording.reset();
-        last_slot_=nullptr;scene_.reset();source_.reset();
+        last_slot_=nullptr;scene_.reset();
     }
     const Scene::Lease &scene() const noexcept { return scene_; }
 
@@ -46,7 +48,7 @@ public:
     };
 
     std::optional<Cached> reuse(Fence completed,std::int64_t time_ns) {
-        if (!scene_ || !source_)return {};
+        if (!scene_)return {};
         const auto cached=[&](Slot &slot) -> std::optional<Cached> {
             if (!slot.recording || slot.submitted.epoch!=completed.epoch || !matches(slot))return {};
             if (auto sample=scene_->reuse_recording(*slot.recording,*slot.target,time_ns))
@@ -85,9 +87,8 @@ public:
     // The render owner selects a slot before acquiring a drawable. It owns
     // this pointer through the matching submission, including the FIFO wait.
     Slot *prepare(Fence completed, auto &&make_group) {
-        if (!source_) return nullptr;
-        const auto layout=source_->layout();
-        const auto views=source_->views();
+        if (!scene_) return nullptr;
+        const auto layout=layout_;
         if (last_slot_ && last_slot_->submitted.reached_by(completed) && matches(*last_slot_))
             return last_slot_;
         Slot *free_slot=nullptr;
@@ -111,7 +112,7 @@ public:
         desc.usage=At1VkTextureUsage_DepthStencilAttachment|At1VkTextureUsage_TextureBinding|At1VkTextureUsage_CopyDst|At1VkTextureUsage_CopySrc;
         Texture depth(at1VkDeviceCreateTexture(device_,&desc),at1VkTextureRelease);
         if (!color || !depth) throw std::runtime_error("cannot allocate visual color/depth images");
-        auto target=Target::retain(layout,next_generation_,color.get(),depth.get(),views.depth_max,views.x_scale);
+        auto target=Target::retain(layout,next_generation_,color.get(),depth.get(),depth_max_,x_scale_);
         if (!target) throw std::runtime_error("cannot create visual image views");
         auto group=make_group(target->views().color);
         if (!group) throw std::runtime_error("cannot sample visual color image");
@@ -128,14 +129,16 @@ public:
 
 private:
     bool matches(const Slot &slot) const noexcept {
-        return slot.target && slot.target->layout()==source_->layout() &&
-            slot.target->views().depth_max==source_->views().depth_max &&
-            slot.target->views().x_scale==source_->views().x_scale;
+        return slot.target && slot.target->layout()==layout_ &&
+            slot.target->views().depth_max==depth_max_ &&
+            slot.target->views().x_scale==x_scale_;
     }
     At1VkDevice device_;
     Scene::Lease scene_;
     Slot *last_slot_{};
-    Target::Lease source_;
+    ::at1::vulkan_scene::VisualLayout layout_{};
+    std::uint32_t depth_max_{};
+    float x_scale_{};
     std::vector<Slot> slots_;
     std::uint64_t next_generation_=std::numeric_limits<std::uint64_t>::max();
 };
