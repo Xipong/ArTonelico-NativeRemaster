@@ -1883,6 +1883,7 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
     // meshes and authored effect states never enter this vertex allocation.
     struct Geometry {
         Buffer vertices,setups,view,metadata;
+        std::uint64_t raster_content{};
         std::vector<std::size_t> sampled_source_copies;
         std::vector<std::uint32_t> topology;
         std::vector<Vtx> source_vertices;
@@ -10318,8 +10319,6 @@ bool OwnedScene::prepare_source(At1VkEncoder encoder) const noexcept try {
     topology.insert(topology.end(),{width,height,logical_w,logical_h,scale,std::bit_cast<std::uint32_t>(projection)});
     ::at1::VisualContent content;
     content.add(width);content.add(height);content.add(logical_w);content.add(logical_h);content.add(projection);content.add(clear);
-    content.bytes(std::as_bytes(std::span(held_vertices)));
-    content.bytes(std::as_bytes(std::span(held_setups)));
     std::size_t leading_actions=0,leading_topology_words=0;
     for(const auto &action:actions) {
         topology.push_back(static_cast<std::uint32_t>(action.index()));
@@ -10352,7 +10351,12 @@ bool OwnedScene::prepare_source(At1VkEncoder encoder) const noexcept try {
             leading_topology_words=topology.size();
         }
     }
-    static_content_key=content.key();
+    const auto publish=[&](std::shared_ptr<const Geometry> prepared) {
+        if (prepared->raster_content) content.add(prepared->raster_content);
+        static_content_key=content.key();
+        geometry=std::move(prepared);
+        geometry_current=true;
+    };
     for(auto at=LV.visual_geometry.begin();at!=LV.visual_geometry.end();) {
         const auto cached=at->lock();
         if(!cached) {at=LV.visual_geometry.erase(at);continue;}
@@ -10360,11 +10364,19 @@ bool OwnedScene::prepare_source(At1VkEncoder encoder) const noexcept try {
         if(cached->topology==topology && cached->source_setups==held_setups &&
             cached->source_vertices.size()==held_vertices.size() &&
             (held_vertices.empty() || !std::memcmp(cached->source_vertices.data(),held_vertices.data(),held_vertices.size()*sizeof(Vtx)))) {
-            geometry=cached;geometry_current=true;return true;
+            publish(cached);return true;
         }
     }
     auto candidate=std::make_shared<Geometry>();
     candidate->topology=topology;candidate->source_vertices=held_vertices;candidate->source_setups=held_setups;
+    if (!held_vertices.empty() || !held_setups.empty()) {
+        // These immutable bytes have already been compared on a cache hit.
+        // Only new raster geometry needs a fresh content fingerprint.
+        ::at1::VisualContent raster;
+        raster.bytes(std::as_bytes(std::span(held_vertices)));
+        raster.bytes(std::as_bytes(std::span(held_setups)));
+        candidate->raster_content=raster.key();
+    }
     candidate->bindings=std::make_shared<SceneBindings>();
     std::vector<std::uint8_t> field;
     const auto draw_capacity=std::min(actions.size(),held_vertices.size());
@@ -10505,7 +10517,7 @@ bool OwnedScene::prepare_source(At1VkEncoder encoder) const noexcept try {
         }
     }
     LV.visual_geometry.push_back(candidate);
-    geometry=std::move(candidate);geometry_current=true;
+    publish(std::move(candidate));
     return true;
 } catch(const std::bad_alloc &) {return false;}
 
