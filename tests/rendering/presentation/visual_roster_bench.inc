@@ -6,7 +6,7 @@ void visual_roster_bench(unsigned count,unsigned warmup,unsigned samples) {
         warmup<=1000,"bounded visual roster benchmark inputs");
     using Node=std::shared_ptr<const WorldInstance>;
     std::vector<Node> original(count),replacement(count);
-    const auto node=[count](unsigned id) {
+    const auto node=[count](unsigned id) -> Node {
         auto value=std::make_shared<WorldInstance>();
         value->source.object.lifetime=1;
         value->source.object.instance=id;
