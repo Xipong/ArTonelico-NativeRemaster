@@ -325,7 +325,7 @@ uvec4 pc_scene_canvas_source(uvec2 sample_pos) {
             } else {
                 src = data[prm(6u) + sy * width * density + sx];
             }
-            uint a = float(src >> 24u) * wx * wy;
+            float a = float(src >> 24u) * wx * wy;
             alpha += a;
             rgb += vec3(float(src & 255u), float((src >> 8u) & 255u), float((src >> 16u) & 255u)) * a;
         }
