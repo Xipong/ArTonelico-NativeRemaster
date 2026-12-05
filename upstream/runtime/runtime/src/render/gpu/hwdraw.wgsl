@@ -268,6 +268,21 @@ fn model_gloss(vertex: ModelVertex,model: mat4x4f,p: ModelParameters) -> vec4f {
     rgb=rgb+model_light_color(diffuse,p)*p.coefficients[0].xyz;
     return vec4f(min(rgb,vec3f(255.0)),p.coefficients[0].w);
 }
+fn model_skin_matrix(weights: vec4f,p: ModelParameters) -> mat4x4f {
+    var blend=mat4x4f();
+    for(var column=0u;column<4u;column++) {
+        var sum=p.blend[0][column]*weights.x;
+        sum=sum+p.blend[1][column]*weights.y;
+        sum=sum+p.blend[2][column]*weights.z;
+        blend[column]=sum+p.blend[3][column]*weights.w;
+    }
+    return blend;
+}
+fn model_skin_position(position: vec4f,model: mat4x4f,blend: mat4x4f,remaining: f32) -> vec4f {
+    let original=model_product(model,position);
+    let weighted=model_product(blend,position);
+    return vec4f(weighted.xyz+original.xyz*remaining,1.0);
+}
 fn model_vertex(vertex: ModelVertex,model: mat4x4f,p: ModelParameters) -> ModelResult {
     let program=p.info.x;
     var result: ModelResult;
@@ -279,16 +294,8 @@ fn model_vertex(vertex: ModelVertex,model: mat4x4f,p: ModelParameters) -> ModelR
         // ST.ZW; its fifth weight is the remaining base-pose contribution.
         let weights=vec4f(vertex.position.w,vertex.normal.w,vertex.stq.zw);
         let remaining=1.0-(((weights.x+weights.y)+weights.z)+weights.w);
-        var blend=mat4x4f();
-        for(var column=0u;column<4u;column++) {
-            var sum=p.blend[0][column]*weights.x;
-            sum=sum+p.blend[1][column]*weights.y;
-            sum=sum+p.blend[2][column]*weights.z;
-            blend[column]=sum+p.blend[3][column]*weights.w;
-        }
-        let original=model_product(model,position);
-        let weighted=model_product(blend,position);
-        position=vec4f(weighted.xyz+original.xyz*remaining,1.0);
+        let blend=model_skin_matrix(weights,p);
+        position=model_skin_position(position,model,blend,remaining);
         for(var column=0u;column<3u;column++) {normal[column]=normal[column]*remaining+blend[column];}
         result.clip=model_product(p.camera,position);
         source_stq.z=1.0;
@@ -414,13 +421,29 @@ fn resolve_world_uv() {
     world_uv_result[world_uv_operation.z]=vec4u(result,0u,0u);
 }
 
-fn world_clip_index(index: u32) -> vec4f {
+fn world_unskinned_clip(index: u32) -> vec4f {
+    let local=world_local_vec4(index*4u);
     if(world_has_model()) {
-        if(world_model.info.x==5u) {return world_model_vertex(index).clip;}
-        let local=world_local_vec4(index*4u);
         return model_product(model_compose(world_model.camera,world_view.model),vec4f(local.xyz,1.0));
     }
-    return world_clip(world_local_vec4(index*4u));
+    return world_clip(local);
+}
+
+// A weighted triangle needs its first vertex's depth as the common interpolation
+// origin. Position depends on the five envelope weights; the normal recurrence,
+// texture animation and lighting are only required for a shaded vertex.
+fn world_primitive_origin(index: u32) -> vec4f {
+    if(!world_has_model() || world_model.info.x!=5u) {return world_unskinned_clip(index);}
+    let count=world_source_count();
+    let at=index*4u;
+    let local=world_local_vec4(at);
+    let normal_w=bitcast<f32>(world_local_word(count*4u+at+3u));
+    let stq=world_local_vec4(count*12u+at);
+    let weights=vec4f(local.w,normal_w,stq.zw);
+    let remaining=1.0-(((weights.x+weights.y)+weights.z)+weights.w);
+    let blend=model_skin_matrix(weights,world_model);
+    let point=model_skin_position(vec4f(local.xyz,1.0),world_view.model,blend,remaining);
+    return model_product(world_model.camera,point);
 }
 
 struct WorldVertexResult {
@@ -499,10 +522,10 @@ fn world_model_visible(primitive: u32,first: vec4f,second: vec4f,third: vec4f) -
     if(program==4u) {
         // This source program keeps its three-vertex clip history even
         // across descriptor boundaries and for points, lines and sprites.
-        a=world_clip_index(world_local_word(primitive+4u));
-        b=world_clip_index(world_local_word(primitive+3u));
+        a=world_unskinned_clip(world_local_word(primitive+4u));
+        b=world_unskinned_clip(world_local_word(primitive+3u));
     } else if(kind==6u) {
-        a=world_clip_index(0u);b=first;
+        a=world_unskinned_clip(0u);b=first;
     }
     let p=a.xy*model_reciprocal(a.w);
     let q=b.xy*model_reciprocal(b.w);
@@ -671,10 +694,10 @@ fn world_vertex_output(v: WorldIndex,instance: u32,vertex_index: u32,conservativ
         }
         source.stq=vec3f(select(a.stq.xy,source.stq.xy,corner!=vec2u(0u)),source.stq.z);
     } else {
-        if((!particle || model_clip) && source_index!=first_index) {first=world_clip_index(first_index);}
+        if((!particle || model_clip) && source_index!=first_index) {first=world_primitive_origin(first_index);}
         if((!modeled && !particle) || model_clip) {
-            if(source_index!=second_index) {second=world_clip_index(second_index);}
-            if(source_index!=third_index) {third=world_clip_index(third_index);}
+            if(source_index!=second_index) {second=world_unskinned_clip(second_index);}
+            if(source_index!=third_index) {third=world_unskinned_clip(third_index);}
         }
         if(flat) {source.color=other.color;}
         // Particles retain their vertex depth origin.
