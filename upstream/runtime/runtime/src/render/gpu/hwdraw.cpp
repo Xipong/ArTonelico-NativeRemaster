@@ -1978,6 +1978,7 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
         std::vector<Operand> textures;
         std::unique_ptr<Seed> planes;
         std::uint64_t pixels{},seed_revision{};
+        bool speculative{};
         bool matches(const OwnedScene &scene) const {
             if(clear!=scene.clear || !geometry.matches(scene.geometry) || !initial.matches(scene.seed) ||
                 (scene.seed && seed_revision!=scene.seed->revision))return false;
@@ -2375,13 +2376,27 @@ struct SceneWork {
             // the cache or evict an image merely to allocate backing.
             std::array<std::unique_ptr<Entry>,4> entries;
             std::unique_ptr<Entry> pending;
-            const Entry *find(const OwnedScene &scene) {
+            const OwnedScene *restored_by{};
+            bool first_capture_available{true};
+            Entry *find(const OwnedScene &scene) {
                 const auto at=std::find_if(entries.begin(),entries.end(),[&](const auto &entry) {
                     return entry && entry->matches(scene);
                 });
                 if(at==entries.end())return nullptr;
                 std::rotate(entries.begin(),at,std::next(at));
                 return entries.front().get();
+            }
+            auto spare_slot() {
+                const auto empty=std::find(entries.begin(),entries.end(),nullptr);
+                if(empty!=entries.end())return empty;
+                const auto observed=std::find_if(entries.rbegin(),entries.rend(),[](const auto &entry){return !entry->planes;});
+                return observed==entries.rend() ? entries.end() : std::prev(observed.base());
+            }
+            bool can_capture_first(std::uint64_t pixels,std::uint64_t limit) {
+                if(!first_capture_available || !pixels || pixels>limit/entries.size() || spare_slot()==entries.end())return false;
+                // A speculative patch may use only unclaimed storage.
+                for(const auto &entry:entries)if(entry)limit-=entry->pixels;
+                return pixels<=limit;
             }
             void reserve(std::uint64_t pixels,std::uint64_t limit) {
                 // Every capture owns exactly three 4-byte planes. Charge
@@ -2393,9 +2408,24 @@ struct SceneWork {
                 }
             }
             void submit(const OwnedScene &scene) {
+                if(restored_by==&scene) {
+                    restored_by=nullptr;
+                    if(auto *entry=find(scene); entry && entry->speculative) {
+                        entry->speculative=false;
+                        first_capture_available=true;
+                    }
+                }
                 if(!pending || pending->recorder!=&scene)return;
+                if(pending->planes) {
+                    // A repeated operand set proves that capture is useful.
+                    // A first-visit capture needs its own submitted restore
+                    // before another first visit may allocate. Older warm
+                    // entries cannot grant this permission repeatedly.
+                    first_capture_available=!pending->speculative;
+                    for(auto &entry:entries)if(entry)entry->speculative=false;
+                }
                 if(!find(scene)) {
-                    auto slot=std::find(entries.begin(),entries.end(),nullptr);
+                    auto slot=spare_slot();
                     if(slot==entries.end())slot=std::prev(entries.end());
                     std::rotate(entries.begin(),slot,std::next(slot));
                 }
@@ -10166,6 +10196,7 @@ void OwnedScene::recording_submitted(const ::at1::vulkan_scene::VisualTarget &ta
 bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         const ::at1::vulkan_scene::VisualTarget &output,Gen *physical,std::optional<std::size_t> applied) const try {
     LV.replay_scratch.prefixes.pending.reset();
+    LV.replay_scratch.prefixes.restored_by=nullptr;
     auto first=applied.value_or(0);
     if (!encoder || game_time_ns<0 || device!=LV.ctx.device ||
         output.layout().width!=width || output.layout().height!=height || output.views().x_scale!=projection || !prepare_source(encoder)) return false;
@@ -10496,18 +10527,18 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             capture->textures.reserve(geometry->prefix_draws);
             for(const auto &a:actions.first(i))
                 if(const auto *draw=std::get_if<Draw>(&a))capture->textures.push_back(draw->texture);
-            // Record the operands on their first observation. A one-off
-            // publication pays neither a GPU allocation nor a capture copy.
-            if(cached_prefix) {
+            // Only an authored clear certifies the pixels outside a patch.
+            const Box patch=!seed ? geometry->prefix_patch : Box{};
+            const auto frame_pixels=std::uint64_t(width)*height;
+            if(cached_prefix || prefixes.can_capture_first(patch.area(),frame_pixels)) {
                 capture->planes=std::make_unique<Seed>();
                 auto &planes=*capture->planes;
-                // A frozen external seed can carry arbitrary pixels outside
-                // the draws. Only an authored clear certifies those pixels.
-                const Box area=!seed && geometry->prefix_patch.area() ? geometry->prefix_patch : Box{0,0,width,height};
+                const Box area=patch.area() ? patch : Box{0,0,width,height};
                 const At1VkExtent3D extent{area.w,area.h,1};
                 const At1VkOrigin3D origin{area.x,area.y,0};
-                prefixes.reserve(area.area(),std::uint64_t(width)*height);
+                if(cached_prefix)prefixes.reserve(area.area(),frame_pixels);
                 if(planes.prepare(device,extent,{{},false})) {
+                    capture->speculative=!cached_prefix;
                     capture->pixels=area.area();
                     copy_seed_plane(encoder,output.color(),planes.color,extent,At1VkTextureAspect_All,origin);
                     copy_seed_plane(encoder,replay_depth.integer,planes.exact,extent,At1VkTextureAspect_All,origin);
@@ -10725,6 +10756,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
     if (can_reuse) recorded_seed=seed;
     recorded_color=output.color();recorded_generation=output.generation();
     prefixes.pending=std::move(capture);
+    if(use_prefix && cached_prefix->speculative)prefixes.restored_by=this;
     if(!can_reuse) { recorded_worlds.clear(); recorded_programs.clear(); }
     if (trace) {
         const auto ms=std::chrono::duration<double,std::milli>(tail_trace::Clock::now()-begin).count();
