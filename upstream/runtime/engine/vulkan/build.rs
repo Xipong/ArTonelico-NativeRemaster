@@ -32,6 +32,10 @@ struct Entry {
     bindings: &'static [(u32, &'static str)],
 }
 
+const FULLSCREEN: Entry = Entry {
+    name: "vertex", stage: "Vertex", file: "fullscreen.vert", bindings: &[],
+};
+
 const PROGRAMS: &[(&str, &[Entry])] = &[
     ("CaptureRgb", &[Entry { name: "capture", stage: "Compute", file: "capture_rgb.comp",
         bindings: &[(0, "SAMPLED_IMAGE"), (1, "STORAGE_BUFFER"), (2, "STORAGE_BUFFER")] }]),
@@ -39,6 +43,29 @@ const PROGRAMS: &[(&str, &[Entry])] = &[
         bindings: &[(0, "SAMPLED_IMAGE"), (1, "UNIFORM_BUFFER"), (2, "STORAGE_IMAGE")] }]),
     ("DepthPreserve", &[Entry { name: "main", stage: "Compute", file: "depth_preserve.comp",
         bindings: &[(0, "SAMPLED_IMAGE"), (1, "UNIFORM_BUFFER"), (2, "STORAGE_IMAGE")] }]),
+    ("SurfaceResize", &[
+        FULLSCREEN,
+        Entry { name: "fragment", stage: "Fragment", file: "surface_resize.frag",
+            bindings: &[(0, "SAMPLED_IMAGE"), (1, "SAMPLED_IMAGE"), (2, "SAMPLED_IMAGE"), (3, "UNIFORM_BUFFER")] },
+        Entry { name: "color_only", stage: "Fragment", file: "surface_resize_color.frag",
+            bindings: &[(0, "SAMPLED_IMAGE"), (3, "UNIFORM_BUFFER")] },
+        Entry { name: "depth_only", stage: "Fragment", file: "surface_resize_depth.frag",
+            bindings: &[(1, "SAMPLED_IMAGE"), (2, "SAMPLED_IMAGE"), (3, "UNIFORM_BUFFER")] },
+    ]),
+    ("SurfaceRestore", &[
+        FULLSCREEN,
+        Entry { name: "fragment", stage: "Fragment", file: "surface_restore.frag",
+            bindings: &[(0, "STORAGE_BUFFER")] },
+        Entry { name: "depth_only", stage: "Fragment", file: "surface_restore_depth.frag",
+            bindings: &[(0, "STORAGE_BUFFER")] },
+    ]),
+    ("SurfaceRgb", &[
+        FULLSCREEN,
+        Entry { name: "fragment", stage: "Fragment", file: "surface_rgb.frag",
+            bindings: &[(0, "STORAGE_BUFFER")] },
+        Entry { name: "captured", stage: "Fragment", file: "surface_captured.frag",
+            bindings: &[(1, "SAMPLED_IMAGE"), (2, "UNIFORM_BUFFER")] },
+    ]),
 ];
 
 fn shader_tool(name: &str, variable: &str) -> std::path::PathBuf {

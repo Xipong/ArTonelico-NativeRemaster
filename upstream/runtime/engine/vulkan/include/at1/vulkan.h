@@ -851,6 +851,9 @@ typedef enum At1VkShaderProgram {
     At1VkShaderProgram_CaptureRgb = 1,
     At1VkShaderProgram_DepthExport = 2,
     At1VkShaderProgram_DepthPreserve = 3,
+    At1VkShaderProgram_SurfaceResize = 4,
+    At1VkShaderProgram_SurfaceRestore = 5,
+    At1VkShaderProgram_SurfaceRgb = 6,
 } At1VkShaderProgram;
 
 typedef struct At1VkShaderModuleDescriptor {
