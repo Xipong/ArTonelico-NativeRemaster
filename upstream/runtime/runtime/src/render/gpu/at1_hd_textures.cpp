@@ -1072,9 +1072,13 @@ std::shared_ptr<const TextureSnapshot> Consumer::snapshot_native_region(const Re
         }
         if (replacement) {
             result->source=replacement->source;result->art_profile=replacement->art_profile;
-            result->pixels.resize(std::size_t(width) * height);
-            dds::decode_region({replacement->width, replacement->height, replacement->format, replacement->blocks},
-                               pixels.x, pixels.y, width, height, result->pixels);
+            if (width == 1 && height == 1) {
+                result->pixels.push_back(decode_texel(*replacement, pixels.x, pixels.y));
+            } else {
+                result->pixels.resize(std::size_t(width) * height);
+                dds::decode_region({replacement->width, replacement->height, replacement->format, replacement->blocks},
+                                   pixels.x, pixels.y, width, height, result->pixels);
+            }
         }
         if (status) *status=SnapshotStatus::ready;
         return result;
