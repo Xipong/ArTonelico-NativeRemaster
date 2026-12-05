@@ -12515,12 +12515,18 @@ void scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
             unsigned count=1;
             field.reset();
             const auto &g=*op.g;
-            const auto shape=[&](std::size_t at,bool composed_only=true) -> const Run* {
+            const auto shape=[&](std::size_t at,bool composed_only=true,const Gen *source=nullptr) -> const Run* {
                 const auto &copy=LV.ops[at], &draw=LV.ops[at+1];
-                if (copy.kind!=LOp::Copy || (composed_only && !copy.snapshot_shape) || copy.g!=op.g || copy.after!=op.after ||
+                if (draw.src!=source) return nullptr;
+                // Within a run of read-only Z tests only the destination color changes.
+                // A different physical bank can supply the same source for every draw.
+                if (source && (source->visual_dirty || !source->color || source->color==g.color ||
+                    source->color_resource==g.color_resource || draw.src_frozen ||
+                    draw.initialize_replaced_color || draw.reads_fork_alpha)) return nullptr;
+                if (copy.kind!=LOp::Copy || (composed_only && !source && !copy.snapshot_shape) || copy.g!=op.g || copy.after!=op.after ||
                     draw.kind!=LOp::Draw || draw.g!=op.g || draw.after!=op.after || draw.run_count!=1 ||
                     !draw.destination_snapshot || draw.clear || draw.clear_color || draw.clear_depth ||
-                    draw.motion_seed || draw.motion_reset_color || draw.motion_reset_z || draw.src || draw.sampled_color ||
+                    draw.motion_seed || draw.motion_reset_color || draw.motion_reset_z || draw.sampled_color ||
                     !same_planes(draw.surface_layout,op.surface_layout)) return nullptr;
                 if (at!=begin && draw.motion_marked && !LV.ops[begin+1].motion_marked &&
                     (!g.motion || !g.motion->native || g.motion->depth_revision!=g.depth_owner->motion_revision)) return nullptr;
@@ -12533,7 +12539,7 @@ void scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
             // With no destination texture taps, overlap cannot require a
             // copy or a render-pass break.
             const auto reads_live_depth=[&](std::size_t at) {
-                const auto *run=shape(at);
+                const auto *run=shape(at,true,LV.ops[begin+1].src);
                 const auto &copy=LV.ops[at];
                 return run && !run->look.zwrite && !split_draws(run->look) &&
                     copy.copy_exact_depth && !copy.copy_color;
