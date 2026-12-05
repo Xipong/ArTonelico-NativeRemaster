@@ -67,7 +67,7 @@ bool init(Mode mode,const SurfaceTarget *) {g_current_mode=mode;return true;}
 void wait_idle() {}
 bool capture_source_pending() {return false;}
 void flush() {std::abort();}
-bool flush_until(std::chrono::steady_clock::time_point) {std::abort();}
+SourceProgress flush_until(std::chrono::steady_clock::time_point) {std::abort();}
 bool draw_authored_scene(const at1::effect_author::Group &) {std::abort();}
 void publish_display(const ::at1::display_resources::Turn &turn){published=turn;++publications;}
 void publish_surface(const ::at1::surface_resources::Turn &turn){surface=turn;}
@@ -104,12 +104,12 @@ unsigned blanks{};
 bool has_surface(){return surface_available;}
 void advance_blank_source(::at1::camera::AspectRatio){++blanks;}
 int scanned_aspect=-1;
-bool source_ready=true;
-bool publish_source_until(const DisplaySource &source,scene_source::Frame frame,int aspect,::at1::camera::AspectRatio,
+SourceProgress source_progress=SourceProgress::complete;
+SourceProgress publish_source_until(const DisplaySource &source,scene_source::Frame frame,int aspect,::at1::camera::AspectRatio,
                           std::chrono::steady_clock::time_point) {
-    if (!source_ready) return false;
+    if (source_progress!=SourceProgress::complete) return source_progress;
     scanned_aspect=aspect;
-    scanned=source;presented_source=frame;return true;
+    scanned=source;presented_source=frame;return SourceProgress::complete;
 }
 void image_state(state::Stream &stream) {
     if(stream.loading())restored_in_order.push_back(RestoreStep::images);
@@ -265,12 +265,16 @@ void source_frames(const char *path) {
     assert(gpu::presented_source.token==fixture_frame && gpu::presented_source.epoch==epoch);
     ++fixture_frame;
     ps2::renderer::post_present();
-    gpu::source_ready=false;
+    gpu::source_progress=gpu::SourceProgress::more;
     unsigned captures=0;
     const auto capture=[&](const DisplayPicture &){++captures;};
     assert(render_pending(true,capture,0)==ps2::Rendered::busy);
     assert(!queue::render().empty() && !captures && gpu::presented_source.token==stamped.token);
-    gpu::source_ready=true;
+    gpu::source_progress=gpu::SourceProgress::waiting_worker;
+    assert(render_pending(true,capture,0)==ps2::Rendered::waiting);
+    gpu::source_progress=gpu::SourceProgress::waiting_gpu;
+    assert(render_pending(true,capture,0)==ps2::Rendered::waiting_gpu);
+    gpu::source_progress=gpu::SourceProgress::complete;
     assert(render_pending(true,capture,0)==ps2::Rendered::presented);
     assert(queue::render().empty() && captures==1 && gpu::presented_source.token==fixture_frame);
     queue::role()=queue::Role::Emulation;

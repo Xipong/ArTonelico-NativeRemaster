@@ -139,7 +139,11 @@ void publish_render_work();
 void report_render_statistics();
 void post_present();
 std::uint32_t picture_frame();  // the emulation frame of the picture render_pending is presenting now
-enum class Rendered { idle, presented, busy, waiting };
+enum class Rendered { idle, presented, busy, waiting, waiting_gpu };
+inline bool render_waiting(Rendered state) noexcept {
+    return state==Rendered::waiting || state==Rendered::waiting_gpu;
+}
+inline constexpr auto gpu_fence_poll_interval=std::chrono::microseconds(250);
 Rendered render_pending(bool surface, const std::function<void()> &before_present, double budget_ms);
 void wait_render_work(int timeout_ms);
 std::uint32_t render_wake_ticket();

@@ -1492,20 +1492,21 @@ void service_gpu_presentation(ps2::tail_trace::WindowPresentTrace *trace=nullptr
     if (trace) trace->decision(ps2::picture_frame(),true,result,false,begin,host_presentation::boundary.deadline());
 }
 
-void wait_for_render_event(std::uint32_t ticket, bool held_head) {
+void wait_for_render_event(std::uint32_t ticket, bool held_head, bool awaiting_gpu) {
     using Clock=host_presentation::Clock;
     const auto now=Clock::now();
     auto until=now+std::chrono::milliseconds(4); // SDL input/service interval
+    if(awaiting_gpu)until=now+ps2::gpu_fence_poll_interval;
     if (window_visible() && ps2::renderer::gpu::scheduled_picture_available() &&
         !ps2::renderer::gpu::waiting_for_surface()) {
         const auto due=host_presentation::boundary.deadline();
         // A due slot with no free GPU recording target must poll its fence.
-        until=std::min(until,due>now ? due : now+std::chrono::microseconds(250));
+        until=std::min(until,due>now ? due : now+ps2::gpu_fence_poll_interval);
     }
     if (!ps2::wait_render_deadline(until,ticket,held_head,true)) {
         const auto ms=std::chrono::duration_cast<std::chrono::milliseconds>(until-Clock::now()).count();
-        if (ms<=0) std::this_thread::yield();
-        else if (held_head) std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+        if (held_head) std::this_thread::sleep_until(until);
+        else if (ms<=0) std::this_thread::yield();
         else ps2::wait_render_work(int(ms),ticket);
     }
 }
@@ -3310,7 +3311,7 @@ int run_window(const std::function<int()> &emulate) {
                                                 std::chrono::milliseconds(1));
             return ps2::render_pending(true, show_speed, budget);
         }();
-        const bool idle = rendered == ps2::Rendered::idle || rendered == ps2::Rendered::waiting;
+        const bool idle = rendered == ps2::Rendered::idle || ps2::render_waiting(rendered);
         const auto marker = trace_window || hitch_history ? ps2::picture_frame() : 0;
         const bool trace_marker = trace_window && ps2::tail_trace::includes(marker);
         if (trace_slow || trace_marker) {
@@ -3325,7 +3326,7 @@ int run_window(const std::function<int()> &emulate) {
             const ps2::hitch_history::Scope wait("window-wait", "window", marker, observed_wake, 0,
                                                 std::chrono::milliseconds(1));
             const auto wait_begin = trace_slow || trace_marker ? WaitLog::Clock::now() : WaitLog::Clock::time_point{};
-            wait_for_render_event(observed_wake,capture_held || rendered==ps2::Rendered::waiting);
+            wait_for_render_event(observed_wake,capture_held || ps2::render_waiting(rendered),rendered==ps2::Rendered::waiting_gpu);
             if (wait_begin != WaitLog::Clock::time_point{}) {
                 const auto now = WaitLog::Clock::now();
                 const auto wake_after = ps2::render_wake_ticket();
@@ -3355,7 +3356,7 @@ int run_window(const std::function<int()> &emulate) {
             const bool capture_held=ps2::renderer::gpu::capture_source_pending();
             const auto state=capture_held ? ps2::Rendered::waiting : ps2::render_pending(true,{},1.0);
             if (state==ps2::Rendered::idle) break;
-            if (state==ps2::Rendered::waiting) wait_for_render_event(ticket,true);
+            if (ps2::render_waiting(state)) wait_for_render_event(ticket,true,state==ps2::Rendered::waiting_gpu);
         }
     }
     // Read the native display while the scene still owns its selected surface.

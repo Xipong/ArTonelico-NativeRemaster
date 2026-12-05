@@ -1678,7 +1678,7 @@ void stage_visual_publication() {
                                        source.picture.publication.time_ns);
 }
 
-bool submit_until(std::chrono::steady_clock::time_point deadline);
+SourceProgress submit_until(std::chrono::steady_clock::time_point deadline);
 
 at1::window_ui::FittedViewport picture_viewport(const std::uint32_t *words) {
     return {static_cast<int>((g_surface_width - words[5]) / 2),
@@ -1886,12 +1886,12 @@ struct EncodeFrontierTrace {
 // The FIFO head owns these immutable upload rows and the native tape until
 // its last operation. A visual turn between prefixes uses its own recording.
 bool source_submit_started{};
-bool submit_until(PresentationClock::time_point deadline) {
+SourceProgress submit_until(PresentationClock::time_point deadline) {
     require_live_device();
     if (g_commands.empty() && !hw::scene_pending()) {
         submission_turns.cancel(SubmissionTurns::Work::source);
         stage_visual_publication();
-        return true;
+        return SourceProgress::complete;
     }
     std::optional<draw_trace::Current> draw_scope;
     if (draw_trace::source_frame && !draw_trace::current) [[unlikely]]
@@ -1902,7 +1902,8 @@ bool submit_until(PresentationClock::time_point deadline) {
 
     const bool bounded=deadline!=PresentationClock::time_point::max();
     if(bounded) {
-        if(!can_record(SubmissionTurns::Work::source))return false;
+        if(!can_record(SubmissionTurns::Work::source))
+            return post::try_idle() ? SourceProgress::waiting_gpu : SourceProgress::waiting_worker;
     } else {
         submission_turns.cancel(SubmissionTurns::Work::source);
         post::drain();
@@ -1984,7 +1985,7 @@ bool submit_until(PresentationClock::time_point deadline) {
         source_submit_started=false;
     }
     if(gpu_work)post::go();
-    return finished;
+    return finished ? SourceProgress::complete : SourceProgress::more;
 }
 
 void submit() {
@@ -3405,10 +3406,10 @@ bool draw_authored_scene(const ::at1::effect_author::Group &group) {
     return hw::append_authored_scene(hw::scene_attachment(),group);
 }
 
-bool flush_until(PresentationClock::time_point deadline) {
-    if (g_mode == Mode::off) return true;
+SourceProgress flush_until(PresentationClock::time_point deadline) {
+    if (g_mode == Mode::off) return SourceProgress::complete;
     flush_all();
-    if (!submit_until(deadline))return false;
+    if (auto progress=submit_until(deadline); progress!=SourceProgress::complete)return progress;
     g_hd.publish_ready();
     wt::frame();
 
@@ -3425,7 +3426,7 @@ bool flush_until(PresentationClock::time_point deadline) {
         }
         for (int w = 0; w < kWhys; ++w) g_why_runs[w] = g_why_prims[w] = 0;
     }
-    return true;
+    return SourceProgress::complete;
 }
 
 void flush() {
@@ -3974,14 +3975,14 @@ void prepare_source(PreparedSource &next,const DisplaySource &src,scene_source::
     next.layout=ps2::renderer::authored_scene::layout.load(std::memory_order_acquire);
 }
 
-bool publish_source_until(const DisplaySource &src,scene_source::Frame publication,int aspect_override,
+SourceProgress publish_source_until(const DisplaySource &src,scene_source::Frame publication,int aspect_override,
                           ::at1::camera::AspectRatio next_scene_aspect,PresentationClock::time_point deadline) {
     require_live_device();
     if (!prepared_source) {
-        if (!post::try_idle()) return false;
+        if (!post::try_idle()) return SourceProgress::waiting_worker;
         prepare_source(prepared_source.emplace(),src,publication,aspect_override,next_scene_aspect);
     }
-    if (!submit_until(deadline)) return false;
+    if (auto progress=submit_until(deadline); progress!=SourceProgress::complete)return progress;
     auto &next=*prepared_source;
     const auto source=next.picture.pointer_source;
     const bool same_picture=g_picture.available && source && g_picture.pointer_source==source;
@@ -3999,7 +4000,7 @@ bool publish_source_until(const DisplaySource &src,scene_source::Frame publicati
         g_picture.capture_deadline=host_presentation::Clock::now()+std::chrono::seconds(2);
     visual::clock.publish(publication.epoch,publication.time_ns,publication.host_time_ns,publication.period_ns);
     if (!same_picture) g_pending_present_source.store(source);
-    return true;
+    return SourceProgress::complete;
 }
 
 namespace {

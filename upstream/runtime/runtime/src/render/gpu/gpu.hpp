@@ -100,7 +100,8 @@ void restore_display(const ::at1::display_resources::Turn *);
 bool select_palette(const scene_source::PaletteSource &);
 void image_state(ps2::state::Stream &);
 void surface_state(ps2::state::Stream &);
-bool flush_until(std::chrono::steady_clock::time_point deadline);
+enum class SourceProgress { complete, more, waiting_worker, waiting_gpu };
+SourceProgress flush_until(std::chrono::steady_clock::time_point deadline);
 void flush();
 void wait_idle();
 bool display(const DisplaySource &src, std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height);
@@ -111,7 +112,7 @@ const char *configure_window_video(std::uint32_t width, std::uint32_t height,
 bool has_surface();
 void advance_blank_source(::at1::camera::AspectRatio next_aspect);
 // Resume the ordered source seal. True publishes the complete picture and its immutable resources.
-bool publish_source_until(const DisplaySource &,scene_source::Frame,int aspect_override,
+SourceProgress publish_source_until(const DisplaySource &,scene_source::Frame,int aspect_override,
                           ::at1::camera::AspectRatio next_aspect,std::chrono::steady_clock::time_point deadline);
 void start_presentation(void (*wake_render)(), void (*dispatch_sent_messages)());
 void stop_presentation();

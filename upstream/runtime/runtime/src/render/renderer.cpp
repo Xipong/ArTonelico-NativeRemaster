@@ -1617,6 +1617,7 @@ Rendered render_pending(bool surface,const std::function<void(const DisplayPictu
         if (n > 1 && now>=deadline) return Rendered::busy;
         bool presented = false;
         auto delivery=Delivery::delivered;
+        auto source_progress=gpu::SourceProgress::complete;
         hitch::Clock::time_point step_start{};
         double step_cpu = 0;
         if (hitch_on) {
@@ -1674,7 +1675,7 @@ Rendered render_pending(bool surface,const std::function<void(const DisplayPictu
             tail_trace::source_frame = h.arg0;
             motion_ingress::render.turn(motion_ingress::range(),h.arg0,"render");
             g_render_frame=h.arg0;
-            if(gpu_on() && !gpu::flush_until(deadline))delivery=Delivery::partial;
+            if(gpu_on())source_progress=gpu::flush_until(deadline);
             break;
         case queue::kPresent: {
             tail_trace::source_frame = h.arg0;
@@ -1691,11 +1692,9 @@ Rendered render_pending(bool surface,const std::function<void(const DisplayPictu
                 const auto &scan=picture.scanout;
                 const gpu::DisplaySource src{scan.native_color,scan.width,scan.height,(h.arg1&4u)!=0};
                 const auto aspect=h.arg1&3u;
-                if (!gpu::publish_source_until(src,picture.source,aspect==1 ? 0 : aspect==2 ? 1 : -1,
-                                               picture.next_scene_aspect,deadline)) {
-                    delivery=Delivery::partial;
-                    break;
-                }
+                source_progress=gpu::publish_source_until(src,picture.source,aspect==1 ? 0 : aspect==2 ? 1 : -1,
+                                                          picture.next_scene_aspect,deadline);
+                if(source_progress!=gpu::SourceProgress::complete)break;
             } else {
                 if (surface && gpu::has_surface()) gpu::advance_blank_source(picture.next_scene_aspect);
                 native_pointer_presented(native_pointer_source(picture.source.epoch,picture.source.token),false);
@@ -1773,6 +1772,12 @@ Rendered render_pending(bool surface,const std::function<void(const DisplayPictu
             }
         }
         if (presented) return Rendered::presented;
+        switch(source_progress) {
+        case gpu::SourceProgress::waiting_gpu: return Rendered::waiting_gpu;
+        case gpu::SourceProgress::waiting_worker: return Rendered::waiting;
+        case gpu::SourceProgress::more: return Rendered::busy;
+        case gpu::SourceProgress::complete: break;
+        }
         if (delivery==Delivery::waiting) return Rendered::waiting;
         if (delivery==Delivery::partial) return Rendered::busy;
         queue::render().pop();
