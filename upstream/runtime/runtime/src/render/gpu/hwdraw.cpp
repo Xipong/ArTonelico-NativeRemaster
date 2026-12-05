@@ -3533,8 +3533,12 @@ void publish_visual_scene(At1VkEncoder,const LOp &op) {
     if (!target) throw std::runtime_error("Visual surface ownership failed");
     struct Owner { std::shared_ptr<const void> color;scene::VisualTarget::Lease target; };
     auto owner=std::make_shared<const Owner>(Owner{surface.sealed_color.lock(),target});
+    // The real source reader already painted every ordered Screen operation.
+    // Bind the receipt to these color pixels, never to a reused bank address.
+    const bool physical_raster=!surface.visual_dirty && publication->geometry_current &&
+        publication->geometry->raster_only && publication->reusable_recording(*target);
     LV.sealed_motion.emplace(VisualPublication{op.picture,op.picture_layout,LV.motion_epoch,
-        scene::VisualTarget::Lease(std::move(owner),target.get()),std::move(publication)});
+        scene::VisualTarget::Lease(std::move(owner),target.get()),std::move(publication),physical_raster});
 }
 
 void record_motion_authored(const LOp &op,const SceneWork::AuthoredWork &work) {
@@ -7412,6 +7416,8 @@ std::optional<VisualPublication> take_visual_scene(std::uint64_t picture,std::ui
     // Repeated selection of an already published owner never rewrites it.
     auto &scene=const_cast<live::OwnedScene &>(static_cast<const live::OwnedScene &>(*sealed->scene));
     if(!scene.events_published)scene.publish_events(game_ns);
+    // Retirements may insert time-dependent owners in a newly sealed Screen.
+    sealed->source_pixels_current &= scene.geometry_current;
     return std::exchange(sealed,std::nullopt);
 }
 
@@ -10606,8 +10612,8 @@ void OwnedScene::publish_events(std::int64_t game_ns) {
         }
         ++at;
     }
+    if (!retiring.empty() || !geometry || !geometry->raster_only)geometry_current=false;
     insert_retired_actions(actions,retiring);
-    geometry_current=false;
 }
 
 // CT24 Screen sprites read and write only the RGB at their covered sample.

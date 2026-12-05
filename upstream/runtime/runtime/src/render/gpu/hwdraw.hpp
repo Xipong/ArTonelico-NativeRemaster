@@ -303,6 +303,7 @@ struct VisualPublication {
     std::uint64_t picture{}, layout{}, continuity{};
     ::at1::vulkan_scene::VisualTarget::Lease target;
     ::at1::vulkan_scene::VisualScene::Lease scene;
+    bool source_pixels_current{};
 };
 // Visual evaluation is always active. Reset only at an owner/device boundary.
 void scene_visual_reset() noexcept;

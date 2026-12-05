@@ -1647,7 +1647,7 @@ void publish() {
             // Rendering a published composition samples its owned operands.
             // Only a discrete scanout or an explicit texture reader needs
             // copy-on-write protection for the contents of the source bank.
-            g_scene_texture.texture.owner.reset();
+            if (!publication->source_pixels_current)g_scene_texture.texture.owner.reset();
         } else {
             if (g_scene_texture.texture.requires_visual_scene)
                 throw std::runtime_error("native world surface has no visual owner publication");
@@ -4206,7 +4206,9 @@ PictureAdmission present_visual(bool exact_time) {
     g_live_submissions.admit("visual",g_picture.frame);
     auto scene=visual::output ? visual::output->scene() : nullptr;
     VisualSceneOutput::Slot *slot=nullptr;
-    if (scene) {
+    // A static scene whose source reader already forced the raster keeps its
+    // color lease. Present those exact pixels with the ordinary window layers.
+    if (scene && !g_scene_texture.texture.owner) {
         if (!visual::clock.available()) return PictureAdmission::pending;
         slot=visual::output->prepare(visual::completed(),make_blit_group);
         if (!slot) {

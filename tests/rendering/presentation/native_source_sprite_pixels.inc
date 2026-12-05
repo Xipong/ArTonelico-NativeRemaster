@@ -193,6 +193,38 @@ static void retained_sprite_damage_pixels() {
             (result.front()>>24)==87,"folded CT24 matches native color arithmetic and keeps original alpha");
         measure_world=false;
     }
+    {
+        auto screen=make_scene(15);
+        const auto reference=paint(*screen,nullptr);
+        auto bank=make_gen(width,height,width,height);
+        bank->x_scale=screen->projection;
+        bank->published_scene=bank->pending_visual=screen;
+        bank->visual_dirty=true;
+        LOp seal{};
+        seal.g=bank.get();seal.picture=1;seal.picture_layout=1;seal.motion_epoch=LV.motion_epoch;
+        const auto enc=at1VkBeginEncoding(g_device);
+        const auto publication=[&] {
+            publish_visual_scene(enc,seal);
+            return take_visual_scene(seal.picture,seal.picture_layout,1);
+        };
+        const auto deferred=publication();
+        need(deferred && !deferred->source_pixels_current,"an unpainted bank needs visual rasterization");
+        materialize_visual_surface(enc,*bank,true);
+        const auto painted=publication();
+        need(painted && painted->source_pixels_current,"an observed Screen presents its immutable source pixels");
+        const auto buffer=gpu::make_buffer(width*height*4,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
+        auto src=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;src.texture=painted->target->color();
+        auto dst=AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT;dst.buffer=buffer;dst.layout={0,width*4,height};
+        const At1VkExtent3D extent{width,height,1};
+        at1VkEncoderCopyTextureToBuffer(enc,&src,&dst,&extent);
+        const auto command=at1VkEncoderFinish(enc);
+        need(command && at1VkSubmit(g_device,1,&command),"submit observed Screen source");
+        at1VkCommandBufferRelease(command);at1VkEncoderRelease(enc);hw::scene_submitted();
+        std::array<unsigned,width*height> physical;
+        need(read_replay_buffer(buffer,sizeof physical,physical.data()) && physical==reference,
+             "observed Screen source matches independent color and alpha across the whole image");
+        at1VkBufferRelease(buffer);
+    }
     auto hud=make_scene(15,ink);
     hud->actions.erase(hud->actions.begin());
     const auto hud_expected=paint(*hud,nullptr);
