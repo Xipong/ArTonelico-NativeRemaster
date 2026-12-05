@@ -1,6 +1,39 @@
+// Check the immutable inputs retained by two adjacent Screen paints. In this
+// material CT24 masks alpha, depth is read-only and texel RGB ignores vertex alpha.
+static void retained_source_over_sprites() {
+    using namespace live;
+    OwnedScene scene;
+    auto texture=std::make_shared<DecodedTexture>();
+    texture->alpha=pc_material::AlphaRange::constant(128);
+    OwnedScene::RasterSetup setup{};
+    setup[0]=2u|8u|16u|32u|512u|2048u|8192u;
+    setup[3]=PSMCT24;setup[7]=0x44100;
+    OwnedScene::Draw draw{};
+    draw.texture=texture;draw.destination=true;
+    draw.run.look.native_compose=draw.run.look.ct24_sprite=true;
+    draw.run.look.mask=7;draw.run.shapes=1;draw.run.vertices=6;
+    std::array<Vtx,6> vertices{};
+    const auto paint=[&](unsigned alpha) {
+        for(auto &v:vertices)v.a=float(alpha);
+        scene.hold_draw(draw,setup.data(),vertices);
+    };
+    paint(0);
+    need(scene.actions.empty(),"zero source-over leaves the original CT24 bytes in place");
+    paint(128);paint(47);paint(207);
+    need(scene.actions.size()==1 && scene.held_setups[0][51]==2 &&
+        !std::get<OwnedScene::Draw>(scene.actions[0]).destination,"same RGB never needs a second blend");
+    vertices[0].s+=0.5f;paint(47);
+    need(scene.actions.size()==2 && std::get<OwnedScene::Draw>(scene.actions.back()).destination,
+        "different texel coordinates retain fractional source-over");
+    texture=std::make_shared<DecodedTexture>();
+    texture->alpha={0,128,true};draw.texture=texture;paint(128);paint(47);
+    need(scene.actions.size()==4 && scene.held_setups.back()[51]==0,"mixed texel alpha retains the destination");
+}
+
 // Source sprites carry immutable image/palette selections through the actual
 // generic scene recorder. The same TEX0 may select independent resources.
 void native_source_sprite_pixels() {
+    retained_source_over_sprites();
     namespace display=::at1::display_resources;
     namespace source=::at1::hud_source;
     constexpr unsigned width=640,height=448,texture_size=16;
