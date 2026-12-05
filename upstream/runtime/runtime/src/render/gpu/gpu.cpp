@@ -10,6 +10,7 @@
 #include "hwdraw.hpp"
 #include "visual_scene_output.hpp"
 #include "surface_worker.hpp"
+#include "submission_turns.hpp"
 #include "at1/visual_content.hpp"
 #include "../../../../host/visual_clock.hpp"
 #include "../../../../host/visual_timing.hpp"
@@ -815,6 +816,7 @@ struct State {
 };
 State *g_state = nullptr;  // made at the first hand-over and never freed (a detached thread may still wait on it at exit)
 void (*render_wake)(){}; // render owner only; copied into each native job
+bool try_idle();
 void drain();
 std::uint32_t g_blit_written[8] = {};
 bool g_blit_valid = false;
@@ -1251,6 +1253,16 @@ struct LiveSubmissions {
         collect();
     }
 } g_live_submissions;
+
+SubmissionTurns submission_turns; // single recording owner
+bool can_record(SubmissionTurns::Work work) {
+    unsigned free=0;
+    if (post::try_idle() && g_live_submissions.available()) {
+        const auto limit=g_present_capture.armed() ? LiveSubmissions::capture_limit : LiveSubmissions::limit;
+        free=limit-g_live_submissions.size;
+    }
+    return submission_turns.admit(work,free);
+}
 
 namespace post {
 
@@ -1877,6 +1889,7 @@ bool source_submit_started{};
 bool submit_until(PresentationClock::time_point deadline) {
     require_live_device();
     if (g_commands.empty() && !hw::scene_pending()) {
+        submission_turns.cancel(SubmissionTurns::Work::source);
         stage_visual_publication();
         return true;
     }
@@ -1889,8 +1902,11 @@ bool submit_until(PresentationClock::time_point deadline) {
 
     const bool bounded=deadline!=PresentationClock::time_point::max();
     if(bounded) {
-        if(!post::try_idle() || !g_live_submissions.available())return false;
-    } else post::drain();
+        if(!can_record(SubmissionTurns::Work::source))return false;
+    } else {
+        submission_turns.cancel(SubmissionTurns::Work::source);
+        post::drain();
+    }
     const bool card_work=hw::scene_pending();
     if(!source_submit_started) {
         hw::memlog_tick(g_device,g_live_submissions.last,frame_count());
@@ -4133,6 +4149,7 @@ void set_overlay(const std::uint32_t *rgba, std::uint32_t width, std::uint32_t h
 }
 
 void suspend_presentation() {
+    submission_turns.cancel(SubmissionTurns::Work::visual);
     drain_surface();
     at1::window_ui::reset_presented();
     g_present_capture.discard(g_picture.capture_frame,"presentation suspended");
@@ -4142,6 +4159,7 @@ void suspend_presentation() {
 }
 
 void reset_presentation() {
+    submission_turns={};
     if(source_submit_started)submit();
     suspend_presentation();
     post::drain();
@@ -4216,8 +4234,11 @@ PictureAdmission present_scheduled_picture() {
     if (g_present_inflight.load(std::memory_order_acquire)) return PictureAdmission::pending;
     if (surface_recovery_pending()) configure_surface();
     surface_worker->acquire(g_surface);
-    if (!host_presentation::boundary.ready()) return PictureAdmission::deferred;
-    if (surface_worker->busy() || !post::try_idle() || !g_live_submissions.available())
+    if (!host_presentation::boundary.ready()) {
+        submission_turns.cancel(SubmissionTurns::Work::visual);
+        return PictureAdmission::deferred;
+    }
+    if (surface_worker->busy() || !can_record(SubmissionTurns::Work::visual))
         return PictureAdmission::pending;
     const bool exact_time=g_present_capture.requested(g_picture.capture_frame);
     auto scene=visual::output ? visual::output->scene() : nullptr;

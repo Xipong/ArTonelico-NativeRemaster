@@ -1,4 +1,5 @@
 #include "surface_worker.hpp"
+#include "submission_turns.hpp"
 
 #include <cassert>
 #include <semaphore>
@@ -27,7 +28,26 @@ extern "C" void at1VkTextureRelease(At1VkTexture texture) {
     ++releases;
 }
 
+void saturated_queue() {
+    using Turns=ps2::renderer::gpu::SubmissionTurns;
+    using Work=Turns::Work;
+    for (auto delayed:{Work::source,Work::visual}) {
+        const auto other=delayed==Work::source ? Work::visual : Work::source;
+        Turns turns;
+        assert(!turns.admit(delayed,0));
+        assert(!turns.admit(other,1));
+        assert(turns.admit(delayed,1));
+        assert(turns.admit(other,1));
+        assert(!turns.admit(delayed,0));
+        assert(turns.admit(other,2) && turns.admit(delayed,1));
+        assert(!turns.admit(delayed,0));
+        turns.cancel(delayed);
+        assert(turns.admit(other,1));
+    }
+}
+
 int main() {
+    saturated_queue();
     SurfaceWorker worker([] {wakes.release();});
     auto surface=reinterpret_cast<At1VkSurface>(13);
     worker.acquire(surface);
