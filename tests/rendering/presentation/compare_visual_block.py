@@ -55,22 +55,27 @@ def check_sdk(root, sdk):
         raise ValueError(f"Vulkan SDK does not match {root}")
 
 
-def plane_hashes(file, width, height):
+def plane_hashes(file, width, height, alternate_backdrop, first_frame):
     planes = []
     size = width * height * 4
     with file.open("rb") as stream:
-        for _ in range(4):
+        for frame in range(first_frame, first_frame + (8 if alternate_backdrop else 4)):
             phase = []
-            for _ in range(3):
+            for channel in range(3):
                 data = stream.read(size)
                 if len(data) != size:
                     raise ValueError("incomplete color/depth readback")
+                if alternate_backdrop and channel == 0:
+                    expected_corner = (83, 39, 121, 128) if (frame // 4) % 2 else (0, 0, 0, 128)
+                    if tuple(data[:4]) != expected_corner:
+                        raise ValueError(f"incorrect backdrop on capture frame {frame}")
                 phase.append(hashlib.sha256(data).hexdigest())
             planes.append(phase)
         if stream.read(1):
             raise ValueError("extra data after last phase")
-    if any(len(set(channel)) != 4 for channel in zip(*planes)):
-        raise ValueError("four moving phases must produce distinct color, raw Z and float Z")
+    for start in range(0, len(planes), 4):
+        if any(len(set(channel)) != 4 for channel in zip(*planes[start:start + 4])):
+            raise ValueError("four moving phases must produce distinct color, raw Z and float Z")
     return planes
 
 
@@ -89,7 +94,8 @@ def measure(args, order):
             else:
                 env.pop("AT1_TEST_SOFTWARE_ADAPTER", None)
             result = subprocess.run([work / "visual-block", str(args.width), str(args.height),
-                                     str(args.warmup), str(args.samples), planes],
+                                     str(args.warmup), str(args.samples), planes,
+                                     *(["--alternate-backdrop"] if args.alternate_backdrop else [])],
                                     env=env, text=True, capture_output=True)
             log = result.stdout + result.stderr
             (work / f"pair-{pair + 1}.log").write_text(log)
@@ -108,7 +114,8 @@ def measure(args, order):
                 raise ValueError("missing samples or incorrect time sequence")
             if name == "baseline" and any(min(map(int, r[2:])) == 0 for r in measured):
                 raise ValueError("baseline must execute depth export, Field resolve and framebuffer copies")
-            hashes = plane_hashes(planes, args.width, args.height)
+            hashes = plane_hashes(planes, args.width, args.height, args.alternate_backdrop,
+                                  args.warmup + args.samples)
             if expected is None:
                 expected = hashes
             if hashes != expected:
@@ -121,6 +128,7 @@ def measure(args, order):
     summary = {name: stats(times) for name, times in rows.items()}
     summary["speedup"] = sum(rows["baseline"]) / sum(rows["candidate"])
     summary["adapter"] = next(iter(adapters))
+    summary["alternate_backdrop"] = args.alternate_backdrop
     summary["extent"] = [args.width, args.height]
     summary["pairs"] = args.pairs
     summary["warmup_per_run"] = args.warmup
@@ -149,6 +157,8 @@ def main():
     parser.add_argument("--width", type=int, default=2560)
     parser.add_argument("--height", type=int, default=1440)
     parser.add_argument("--threads", type=int, default=4)
+    parser.add_argument("--alternate-backdrop", action="store_true",
+                        help="change the authored clear at every fourth visual sample and check both backdrops")
     parser.add_argument("--hardware", action="store_true")
     args = parser.parse_args()
     if min(args.pairs, args.threads, args.width, args.height) < 1 or args.samples < 4 or args.warmup < 0:

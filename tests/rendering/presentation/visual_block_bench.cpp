@@ -233,20 +233,28 @@ void capture(std::ostream &out,const scene_api::VisualTarget &target,SceneDepth 
     out.write(pixels.data(),pixels.size());
 }
 
-int bench(unsigned w,unsigned h,unsigned warmup,unsigned samples,const char *path) {
+int bench(unsigned w,unsigned h,unsigned warmup,unsigned samples,const char *path,bool alternate_backdrop) {
     need(init(Mode::primary),"initialize native renderer");
     const auto scene=make_scene(w,h);
     // Successive EE publications can hold the same resource-backed field while
     // World samples move between them. Alternate two such owners at each tick.
     const auto next=std::make_shared<OwnedScene>(*scene);
     next->picture=scene->picture+1;
+    if(alternate_backdrop) {
+        next->clear={83,39,121,128};
+        next->geometry_current=false;
+        const auto encoder=at1VkBeginEncoding(g_device);
+        need(next->prepare_source(encoder),"prepare second backdrop publication");
+        const auto submitted=finish(encoder);
+        need(at1VkDevicePoll(g_device,true,&submitted),"complete second backdrop publication");
+    }
     SamplerGroup group;
     VisualSceneOutput display(g_device,2);
     const auto source=scene_api::VisualTarget::retain_source({layout_id,w,h},1,SC.gen->color,0xffffffu,SC.gen->x_scale);
     At1VkSubmissionIndex completed{};
     std::ofstream oracle(path,std::ios::binary);
     need(bool(oracle),"open per-phase oracle");
-    for(unsigned frame=0;frame<warmup+samples+4;++frame) {
+    for(unsigned frame=0;frame<warmup+samples+(alternate_backdrop ? 8 : 4);++frame) {
         unsigned phase=frame%4;
         const auto time=std::int64_t(phase)*4'000'000;
         const auto &current=(frame/4)%2 ? next : scene;
@@ -279,7 +287,9 @@ int bench(unsigned w,unsigned h,unsigned warmup,unsigned samples,const char *pat
 }
 
 int main(int argc,char **argv) try {
-    if(argc!=6)throw std::runtime_error("usage: visual-block WIDTH HEIGHT WARMUP SAMPLES PLANES");
+    const bool alternate_backdrop=argc==7 && std::string_view(argv[6])=="--alternate-backdrop";
+    if(argc!=6 && !alternate_backdrop)
+        throw std::runtime_error("usage: visual-block WIDTH HEIGHT WARMUP SAMPLES PLANES [--alternate-backdrop]");
     struct Lifetime {~Lifetime(){ps2::renderer::gpu::shutdown();}} lifetime;
-    return ps2::renderer::gpu::bench(std::stoul(argv[1]),std::stoul(argv[2]),std::stoul(argv[3]),std::stoul(argv[4]),argv[5]);
+    return ps2::renderer::gpu::bench(std::stoul(argv[1]),std::stoul(argv[2]),std::stoul(argv[3]),std::stoul(argv[4]),argv[5],alternate_backdrop);
 } catch(const std::exception &e) {std::cerr<<e.what()<<'\n';return 1;}
