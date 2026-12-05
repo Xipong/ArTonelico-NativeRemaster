@@ -344,7 +344,9 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
         flush_world_parameters();
         const auto commands=at1VkEncoderFinish(encoder);
         need(commands,"finish persistent source pixels");
-        at1VkSubmit(g_device,1,&commands);
+        const auto prefix_receipt=hw::take_scene_prefix_receipt();
+        need(at1VkSubmit(g_device,1,&commands),"submit persistent source pixels");
+        if (prefix_receipt)prefix_receipt->store(true,std::memory_order_release);
         at1VkCommandBufferRelease(commands);at1VkEncoderRelease(encoder);
         hw::scene_submitted();
         need(read_replay_buffer(output,sizeof pixels,pixels.data()),"read persistent source color and both Z planes");
@@ -405,6 +407,33 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
             scene->actions.emplace_back(OwnedScene::World{node});
             return scene;
         };
+        auto physical_scene=make_scene();
+        for (unsigned i=1;i<8;++i)physical_scene->actions.emplace_back(OwnedScene::World{node});
+        const auto physical_paint=[&](bool submit) {
+            const auto target=make_gen(width,height,width,height);
+            const auto window=visual::VisualTarget::retain({1,width,height},target->id,
+                target->color,target->depth,0xffffffu);
+            const auto encoder=at1VkBeginEncoding(g_device);
+            need(window && physical_scene->record(100,encoder,*window,target.get()),
+                 "record a physical World prefix");
+            if (submit)return read(encoder,*target);
+            at1VkEncoderRelease(encoder);hw::scene_submitted();
+            return std::array<unsigned,plane*3>{};
+        };
+        reset_physical_prefix();
+        const auto full_planes=physical_paint(true);
+        physical_paint(false);
+        need(physical_prefix.captures==1 && !physical_prefix.submitted->load(),
+             "abandoned capture cannot supply physical attachments");
+        need(physical_paint(true)==full_planes && physical_prefix.captures==2,
+             "fresh recording of an abandoned prefix must reproduce all three planes");
+        need(physical_paint(true)==full_planes && physical_prefix.restores==1,
+             "replayed static World must reproduce RGBA and both depth planes on a different target");
+        physical_scene->clear[3]=147;
+        need(physical_paint(true)!=full_planes && physical_prefix.restores==1,
+             "different starting alpha must invalidate all cached World planes");
+        reset_physical_prefix();
+
         auto binding=AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
         binding.visibility=At1VkShaderStage_Fragment;
         binding.type=At1VkDescriptor_SampledImage;
