@@ -125,6 +125,9 @@ void surface_state(ps2::state::Stream &state) {
     std::vector<hw::SceneSurfaceRead> leases;
     flush_all();
     if(state.saving()) {
+        // Retire source work and its expired publishers before enumerating the
+        // live checkpoint owners. Resolves appended below share a second tape.
+        if(!g_commands.empty() || hw::scene_pending())submit();
         const auto plane_index=[&](At1VkTexture texture,unsigned width,unsigned height,At1VkTextureAspect aspect) {
             // A shared native Z allocation has one pair of physical textures even
             // when several serialized color owners reference its data.
@@ -155,7 +158,8 @@ void surface_state(ps2::state::Stream &state) {
         // Complete ordered scene reads first. Export the final integer Z and
         // copy each distinct plane in one submission, on the ordinary budget.
         if(!read_surface_planes(planes,[&](At1VkEncoder encoder) {
-            for(auto &value:values)value.exact_float=hw::scene_export_depth(encoder,value.color_resource);
+            for(std::size_t i=0;i<leases.size();++i)
+                values[i].exact_float=leases[i].export_depth(encoder);
         }))throw std::runtime_error("Cannot capture native surface state");
     }
     state.tag("surfaces");

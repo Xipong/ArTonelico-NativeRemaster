@@ -256,18 +256,21 @@ struct SceneColorRead {
     explicit operator bool() const { return color && owner && resource && generation; }
 };
 SceneColorRead scene_read_color(std::uint64_t resource);
+namespace live {struct SceneDepth;}
 struct SceneSurfaceRead {
     SceneColorRead color;
     At1VkTexture integer{},depth{};
-    std::shared_ptr<const void> depth_owner;
+    std::shared_ptr<live::SceneDepth> depth_owner;
     std::uint64_t depth_resource{};
     bool exact_float{},widescreen{};
     explicit operator bool() const { return color && integer && depth && depth_owner && depth_resource; }
+    // The caller has submitted the ordered color resolve for this lease.
+    bool export_depth(At1VkEncoder) const;
 };
 SceneSurfaceRead scene_read_surface(std::uint64_t resource);
 // Explicit checkpoint/raw-depth consumer. Encode after pending scene work
-// on the normal queue. Return whether the exported depth has an exact float view.
-bool scene_export_depth(At1VkEncoder,std::uint64_t resource);
+// on the normal queue.
+void scene_export_depth(At1VkEncoder,std::uint64_t resource);
 struct SceneSurfaceValue {
     std::uint64_t color_resource{},depth_resource{};
     std::uint32_t width{},height{},logical_w{},logical_h{},scale{},exact_float{},widescreen{};

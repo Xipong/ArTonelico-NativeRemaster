@@ -7439,13 +7439,17 @@ SceneSurfaceRead scene_read_surface(std::uint64_t resource) {
         depth->exact_float_view,selected->widescreen};
 }
 
-bool scene_export_depth(At1VkEncoder encoder,std::uint64_t resource) {
+bool SceneSurfaceRead::export_depth(At1VkEncoder encoder) const {
+    depth_owner->ensure_integer(encoder,color.width,color.height,depth);
+    return depth_owner->exact_float_view;
+}
+
+void scene_export_depth(At1VkEncoder encoder,std::uint64_t resource) {
     auto *selected=surface_generation(resource);
     if (!selected || !selected->depth_owner || !selected->depth_owner->resource)
         throw std::runtime_error("Native surface depth export has no published owner");
     live::materialize_visual_surface(encoder,*selected,true);
     selected->depth_owner->ensure_integer(encoder,unsigned(selected->w),unsigned(selected->h));
-    return selected->depth_owner->exact_float_view;
 }
 
 void scene_restore_surface_values(std::vector<SceneSurfaceValue> values) {
