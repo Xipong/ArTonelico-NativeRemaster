@@ -1,5 +1,6 @@
 // Standalone benchmark translation unit; the linked support objects must
 // come from the same revision as AT1_BENCH_FIXTURE.
+#define AT1_NATIVE_PC_ONLY
 #define main material_fixture_main
 #include AT1_BENCH_FIXTURE
 #undef main
@@ -7,6 +8,7 @@
 
 namespace ps2::renderer::gpu::hw {
 namespace {
+#include "native_pc_batching_pixels.inc"
 namespace pc_batching_test {
 std::uint64_t thread_cpu_ns() {
     timespec stamp{};
@@ -20,7 +22,6 @@ int recording_benchmark(int argc,char **argv) {
     need(samples && samples<=1000 && warmup<=100 && instances && instances<=2200,"bounded recording benchmark inputs");
     need(gpu::init(Mode::primary) && g_pc_scene,"headless benchmark renderer initialization");
     initialize(PSMCT32);
-    hw::scene_motion_capture(true);
     need(g_gpu.world_indirect && g_gpu.world_indirect_count,"counted indirect benchmark capabilities");
     auto base=shared_recipe(PSMCT32,0x8101,at1_tim2_transfer::kNativeSourceBit|0x50434d8101ull);
     std::vector<Recipe> recipes;
@@ -48,26 +49,19 @@ int recording_benchmark(int argc,char **argv) {
         background&255u,(background>>8)&255u,(background>>16)&255u,background>>24};
     motion_begin_native(*staging,opening);
     auto &frame=*staging->motion->native;frame.picture=1;
-    const auto append=[](OrderedSceneFrame &to,const auto &nodes) {
-        for(const auto &node:nodes) {
-            to.world_nodes.emplace(OrderedSceneFrame::WorldKey{
-                node->source.object.lifetime,node->source.object.instance},node);
-            to.actions.emplace_back(node);
-        }
-    };
-    append(frame,left);
-    auto next=frame;next.identity=std::make_shared<const unsigned>(0);next.picture=2;
-    next.world_nodes.clear();next.actions.clear();append(next,right);
-    const auto output=::at1::vulkan_scene::HeldSceneTarget::retain({0x504342,width,height},0x504342,
+    for(const auto &node:left)frame.actions.emplace_back(OwnedScene::World{node});
+    auto next=frame;next.picture=2;next.actions.clear();
+    for(const auto &node:right)next.actions.emplace_back(OwnedScene::World{node});
+    // Author continuous input channels once. Timed samples use the same
+    // persistent composition and normal record_at entry point as presentation.
+    fixture_curve(frame,next);
+    const auto output=::at1::vulkan_scene::VisualTarget::retain({0x504342,width,height},0x504342,
         staging->color,staging->depth,0xffffffu);
     need(bool(output),"benchmark retained target");
-    auto preparation=at1VkBeginEncoding(g_device);
-    need(frame.prepare_pair(next,preparation),"benchmark source pair preparation");
-    submit(preparation);fence();
     const auto verify=[&] {
         for(unsigned quarter=1;quarter<=3;++quarter) {
             const auto encoder=at1VkBeginEncoding(g_device);
-            need(frame.record_sample(next,{quarter,4},encoder,*output),"benchmark oracle sample");
+            need(frame.record_at(fixture_time({quarter,4}),encoder,*output),"benchmark oracle sample");
             oracle(read(encoder,output->color(),output->depth()),expected,PSMCT32,
                 "benchmark independent sampled color and depth",3,float(quarter)*2);
         }
@@ -78,7 +72,7 @@ int recording_benchmark(int argc,char **argv) {
         const unsigned quarter=1+index%3;
         const auto cpu_begin=thread_cpu_ns();
         const auto begin=std::chrono::steady_clock::now();
-        const bool ok=frame.record_sample(next,{quarter,4},encoder,*output);
+        const bool ok=frame.record_at(fixture_time({quarter,4}),encoder,*output);
         const auto end=std::chrono::steady_clock::now();
         const auto cpu_end=thread_cpu_ns();
         need(ok,"benchmark sample recording");
@@ -95,17 +89,19 @@ int recording_benchmark(int argc,char **argv) {
         const auto record_cpu_us=double(cpu_end-cpu_begin)/1000.;
         const auto finish_submit_cpu_us=double(cpu_submitted-cpu_submit_begin)/1000.;
         fence();
-        if(timed)std::printf("BENCH_RECORD index=%u quarter=%u record_us=%.3f finish_submit_us=%.3f record_cpu_us=%.3f finish_submit_cpu_us=%.3f\n",
-            index,quarter,record_us,finish_submit_us,record_cpu_us,finish_submit_cpu_us);
+        const auto completed=std::chrono::steady_clock::now();
+        if(timed)std::printf("BENCH_RECORD index=%u quarter=%u record_us=%.3f finish_submit_us=%.3f record_cpu_us=%.3f finish_submit_cpu_us=%.3f completed_us=%.3f\n",
+            index,quarter,record_us,finish_submit_us,record_cpu_us,finish_submit_cpu_us,std::chrono::duration<double,std::micro>(completed-begin).count());
     };
     for(unsigned i=0;i<warmup;++i)record(i,false);
-    world_indirect_calls=world_indirect_capacity=0;
+    std::vector<IndirectCall> indirect;
+    capture_indirect_calls=&indirect;
     world_raster_draws=world_passes=world_compute_dispatches=0;
-    measure_world=true;frame.trace=true;
+    measure_world=true;
     record(1,false);
-    measure_world=false;frame.trace=false;
+    measure_world=false;capture_indirect_calls=nullptr;
     std::printf("BENCH_COUNTS instances=%u buckets=%u passes=%u dispatches=%u draws=%u\n",
-        instances,world_indirect_calls,world_passes,world_compute_dispatches,world_raster_draws);
+        instances,unsigned(indirect.size()),world_passes,world_compute_dispatches,world_raster_draws);
     for(unsigned i=0;i<samples;++i)record(i,true);
     verify();
     std::printf("BENCH_ACCEPT samples=%u warmup=%u original_oracles=2 sampled_oracles=6 dimensions=%ux%u\n",

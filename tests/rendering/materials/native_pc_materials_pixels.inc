@@ -311,7 +311,6 @@ void limited_device_pixels() {
     std::puts("PASS limited World device: startup, textured overlap and D32 depth match the independent oracle.");
 }
 
-#ifndef AT1_NATIVE_PC_ONLY
 // Inspect the standard non-indexed GPU indirect ABI at the Vulkan boundary.
 struct IndirectWork { unsigned draws{},instances{},direct_calls{},api_calls{},counted_calls{},backend_calls{}; };
 
@@ -836,7 +835,6 @@ void indirect_sections_pixels() {
     std::puts("PASS ordered World sections retain coverage, depth, camera leases and culled instances across pages.");
 }
 
-#endif
 
 void model_pixels() {
     constexpr unsigned source_color_program=6,material_fade_program=9;
