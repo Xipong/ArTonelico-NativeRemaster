@@ -59,6 +59,35 @@ owned draw and the corresponding old raster no longer executes. Keep control
 animation, order and the remaining consumers' data correct; an image with
 `route=native` does not in itself prove source ownership or complete geometry.
 
+## Whole-process cost of a scripted route
+
+Run the following from WSL with both installed Windows players. Copy each
+runtime's own `build-receipt.json` beside its executable. Use the same installed
+game data, the same QA card if loading a save, and source-frame numbers at which
+each drawable should be compared. For example, the following timed route starts
+at boot and issues three button presses.
+
+```bash
+python tools/benchmark_player_cost.py \
+  --before /path/to/base-player --before-sha "$BASE_SHA" \
+  --after /path/to/candidate-player --after-sha "$CANDIDATE_SHA" \
+  --game-data /path/to/game-data --qa-card-evidence /path/to/qa-card.zip \
+  --frames 664 --press 375:start:8 --press 470:circle:8 --press 550:circle:8 \
+  --present-frame 600 --present-frame 650 --output /path/to/new-results
+```
+
+The default is 2560×1440 at 100% and a 60 Hz presentation cap. The driver first
+compares decoded pixels at the requested source frames. It then alternates the
+two builds across three CPU/GPU run pairs, each with fresh process and user
+data. Within each CPU or GPU pair, both revisions must deliver the same source
+frame sequence and number of successful presents. Each archive records its
+settings and executable digest. `comparison.json` retains wall time, lifetime
+Windows process CPU and native queue timestamps reported after GPU retirement.
+The default gate requires both median paired cost ratios to reach 10× on this
+route. Supply additional routes for workloads such as field movement and
+battle. Visual agreement covers the sampled frames. CPU and GPU runs are
+separate because timestamp collection changes submission overhead.
+
 ## Timing in a separate run
 
 Repeat the same route without capture, readback, scene audit, dummy audio or

@@ -362,8 +362,8 @@ def parse_args():
         p.error('--pipeline-timing requires normal audio, frame timing, an exact present mode, and no hitch trace')
     if a.scene_audit and (a.frame_timing or a.scene_audit[1] > a.frames):
         p.error('--scene-audit requires a range within --frames and no --frame-timing')
-    if a.real_audio and not a.frame_timing:
-        p.error('--real-audio requires --frame-timing')
+    if a.real_audio and not (a.frame_timing or a.present_frame):
+        p.error('--real-audio requires timing or an explicit drawable capture')
     if a.hitch_ms is not None and (not a.frame_timing or not 40 <= a.hitch_ms <= 1000):
         p.error('--hitch-ms requires --frame-timing and a threshold of 40..1000 ms')
     if a.qa_clut_observe and a.hitch_ms is None:
