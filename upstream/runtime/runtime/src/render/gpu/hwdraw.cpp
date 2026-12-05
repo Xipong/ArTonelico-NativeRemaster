@@ -9626,6 +9626,21 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
 #endif
         return recorded;
     }
+    auto look=node.material->look;
+    auto &depth=*target.depth_owner;
+    const auto &pc_plan=world_pc_material(node,sample,state,sampled_program);
+    const auto &pc=pc_plan.material;
+    // Narrow raw-domain effects can reinterpret the old depth bits. Their
+    // explicit dependency is distinct from ordinary PC occlusion. A native
+    // material always writes the one D32 attachment used by authored effects.
+    const auto depth_mask=node.material->setup[23];
+    const bool native=world_uses_pc_material(pc,depth,depth_mask);
+    if(native && !pc.pass_count) {
+        world_pass.audit_object(node,depth,pc,nullptr,0,0,"empty_output");
+        return true;
+    }
+    // UV evaluation can record compute and split a World pass. A fully
+    // faded HiP part has no color or depth consumer for that sampled value.
     std::optional<WorldModelUniform> bound_program;
     const auto uv=sample.object.program && sample.object.program->uv ?
         sample_world_uv_value(encoder,sample.object.program->uv,uploads.time_ns,uploads.recording,
@@ -9639,19 +9654,6 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
     const bool particle=(unsigned(state.xy_kind[2])&4u)!=0;
     const auto path=particle ? (program.info[1] ? WorldPath::particle_model : WorldPath::particle) :
                    (program.info[1] ? WorldPath::model : WorldPath::field);
-    auto look=node.material->look;
-    auto &depth=*target.depth_owner;
-    const auto &pc_plan=world_pc_material(node,sample,state,program);
-    const auto &pc=pc_plan.material;
-    // Narrow raw-domain effects can reinterpret the old depth bits. Their
-    // explicit dependency is distinct from ordinary PC occlusion. A native
-    // material always writes the one D32 attachment used by authored effects.
-    const auto depth_mask=node.material->setup[23];
-    const bool native=world_uses_pc_material(pc,depth,depth_mask);
-    if(native && !pc.pass_count) {
-        world_pass.audit_object(node,depth,pc,nullptr,0,0,"empty_output");
-        return true;
-    }
     // The depth owner certifies when D32 gives the same comparison as exact
     // integer Z. Source and sampled frames use that same material contract.
     if (!native && look.native_compose && look.ztest && exact_attachment_compare)
