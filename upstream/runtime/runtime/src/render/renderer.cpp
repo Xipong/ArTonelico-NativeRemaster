@@ -76,6 +76,7 @@ namespace {
 // concrete scanout ID, independently of later display turns on either thread.
 std::optional<::at1::display_resources::Turn> g_native_display_control;
 std::optional<::at1::display_resources::Turn> g_native_display_render;
+visual_state::CameraFrame g_source_cameras; // render owner (inline EE without the queue)
 ::at1::surface_resources::Lease g_native_surface;
 struct WorldMaterialBinding {
     scene_source::ImageSource image;
@@ -1310,6 +1311,7 @@ void init() { init_for_window(nullptr); }
 
 void render_reset() {
 
+    g_source_cameras={};
     init();
     g_state={};
     g_world_material_bindings={};g_second_material_context=false;
@@ -1322,6 +1324,7 @@ void render_reset() {
 // A source reset discards material and surface ownership.
 void soft_reset() {
 
+    g_source_cameras={};
     g_state={};
     g_world_material_bindings={};g_second_material_context=false;
     g_native_display_render.reset();g_native_surface.reset();
@@ -1451,7 +1454,7 @@ bool present(const DisplayPicture &picture) {
         return false;
     }
     const gpu::DisplaySource src{picture.native_color,picture.width,picture.height,g_present_movie};
-    return gpu::present(src, g_source_frame, present_aspect(), g_next_scene_aspect);
+    return gpu::present(src, g_source_frame, present_aspect(), g_next_scene_aspect,&g_source_cameras);
 }
 
 bool display(std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height) {
@@ -1522,7 +1525,11 @@ struct QueuedPicture {
     scene_source::Frame source;
     DisplayPicture scanout;
     ::at1::camera::AspectRatio next_scene_aspect;
+    visual_state::CameraFrame cameras;
 };
+// One owned item per existing kPresent marker, bounded by the same 4096
+// slots as the ordered bus. No extra message or source buffering is needed.
+authored_scene::transport::WorkStream<4096,QueuedPicture> g_queued_pictures{queue::notify};
 // EE only. Guest clocks are serialized; this host generation never is.
 struct SourceAspectTimeline {
     std::uint64_t sealed_frame{};
@@ -1600,6 +1607,7 @@ static void stamp_direct_present() {
         scene_source::source_time_ns(ps2::now(),kEeClock),
         std::chrono::duration_cast<std::chrono::nanoseconds>(host_presentation::Clock::now().time_since_epoch()).count(),
         1'000'000'000/(g_options.pal ? 50 : 60)};
+    g_source_cameras=field_camera::seal_visual_cameras(g_source_frame.time_ns);
     session_timing::session.ready(g_source_frame.token, g_source_frame.epoch);
     session_timing::session.published(g_source_frame.token, g_source_frame.epoch);
     session_timing::session.received(g_source_frame.token, g_source_frame.epoch);
@@ -1619,12 +1627,28 @@ void post_present() {
         scene_source::source_time_ns(ps2::now(),kEeClock),
         std::chrono::duration_cast<std::chrono::nanoseconds>(host.time_since_epoch()).count(),
         std::chrono::duration_cast<std::chrono::nanoseconds>(period).count()};
-    const QueuedPicture picture{source,display_picture(),::at1::camera::latch_aspect()};
+    QueuedPicture picture{source,display_picture(),::at1::camera::latch_aspect(),field_camera::seal_visual_cameras(source.time_ns)};
     session_timing::session.ready(source.token, source.epoch);
     {
         const tail_trace::Scope enqueue("ee-present-enqueue", frame);
         const hitch_history::Scope publish("source-enqueue", "ee", frame, source.token, queued_aspect);
-        queue::render().post_boundary({queue::kPresent, source.token, queued_aspect | (movie ? 4u : 0u), picture});
+        // The marker still seals exactly this source; the work stream owns
+        // the nontrivial camera leases until the existing marker is received.
+        // Source epochs are carried by the picture itself, including resets.
+        using namespace authored_scene::transport;
+        for(;;) {
+            const auto status=g_queued_pictures.try_publish({1,1},std::move(picture),
+                [=](const Ticket &ticket) noexcept {
+                    try {
+                        queue::render().post_boundary({queue::kPresent,source.token,queued_aspect | (movie ? 4u : 0u),ticket});
+                        return true;
+                    } catch(...) {return false;}
+                });
+            if(status==Publish::queued)break;
+            if(status!=Publish::full)throw std::runtime_error("native source publication failed");
+            queue::render().flush();
+            g_queued_pictures.wait_for_space(queue::wait);
+        }
     }
     session_timing::session.published(source.token, source.epoch);
     hitch_history::observe(hitch_history::Counter::source_publish, source.token);
@@ -1719,11 +1743,18 @@ Rendered render_pending(const std::function<void(const DisplayPicture &)> &on_pr
             QueuedPicture picture;
             {
                 const tail_trace::Scope prepare("render-seal-prepare",h.arg0);
-                std::memcpy(&picture, payload, sizeof picture);
+                using namespace authored_scene::transport;
+                Ticket ticket{};
+                if(h.bytes!=sizeof ticket)throw std::runtime_error("invalid native source marker");
+                std::memcpy(&ticket,payload,sizeof ticket);
+                if(g_queued_pictures.consume(ticket,{1,1},[&](const auto &work){picture=work.group;})!=Delivery::delivered ||
+                   picture.source.token!=h.arg0)
+                    throw std::runtime_error("native source marker lost its owner");
                 session_timing::session.received(picture.source.token, picture.source.epoch);
                 receive_source_marker();
                 motion_ingress::render.seal(picture.source.token);
                 g_source_frame = picture.source;
+                g_source_cameras=std::move(picture.cameras);
                 g_next_scene_aspect = picture.next_scene_aspect;
                 const auto aspect = h.arg1 & 3u;
                 g_present_aspect = aspect == 1 ? 0 : aspect == 2 ? 1 : -1;

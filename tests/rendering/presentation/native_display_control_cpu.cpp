@@ -101,7 +101,8 @@ bool surface_available=true;
 unsigned blanks{};
 bool has_surface(){return surface_available;}
 void advance_blank_source(::at1::camera::AspectRatio){++blanks;}
-bool present(const DisplaySource &source,scene_source::Frame frame,int,std::optional<::at1::camera::AspectRatio>) {
+bool present(const DisplaySource &source,scene_source::Frame frame,int,std::optional<::at1::camera::AspectRatio>,
+             const visual_state::CameraFrame *) {
     scanned=source;presented_source=frame;return true;
 }
 void image_state(state::Stream &stream) {

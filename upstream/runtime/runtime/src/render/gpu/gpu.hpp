@@ -21,6 +21,7 @@ namespace ps2::at1_tim2_transfer { struct SourceIdentity; struct Upload; }
 namespace at1::surface_resources { struct Turn; }
 namespace at1::display_resources { struct Turn; struct CaptureSpan; }
 namespace ps2::state { class Stream; }
+namespace ps2::visual_state { struct CameraFrame; }
 namespace at1::effect_author { struct Group; }
 namespace at1::battle_numbers { struct Draw; }
 
@@ -111,7 +112,8 @@ void advance_blank_source(::at1::camera::AspectRatio next_aspect);
 // chart, 1 selects the source's native world chart.
 // The EE stamps the publication at the source edge. A time of -1 means absent.
 bool present(const DisplaySource &src, scene_source::Frame publication = {}, int aspect_override = -1,
-             std::optional<::at1::camera::AspectRatio> next_scene_aspect = {});
+             std::optional<::at1::camera::AspectRatio> next_scene_aspect = {},
+             const visual_state::CameraFrame *camera_frame = nullptr);
 // Render owner only. An open deadline can present with the source submission;
 // otherwise ingest and let the independent host deadline pump the retained one.
 void set_scheduled_presentation(bool enabled, void (*wake_render)() = nullptr);
