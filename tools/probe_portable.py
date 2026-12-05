@@ -279,7 +279,7 @@ def collect_frame_evidence(a, out, timing_path, present_dir, snapshot):
                     continue
                 presents.append(dict(info, file=png))
                 generated.append(png)
-        else:
+        elif not a.pipeline_timing:
             from PIL import Image
             with Image.open(snapshot) as image:
                 image.save(out / 'last-frame.png')
@@ -357,12 +357,12 @@ def parse_args():
         p.error('a QA card fixture is incompatible with first-save creation')
     if a.frame_timing and a.frames < 2:
         p.error('frame timing requires at least two refreshes')
-    if a.pipeline_timing and (not a.frame_timing or not a.real_audio or
+    if a.pipeline_timing and (not a.real_audio or a.frames < 2 or a.present_frame or a.scene_audit or
                               not a.present_mode or a.present_mode == 'auto' or a.hitch_ms is not None):
-        p.error('--pipeline-timing requires normal audio, frame timing, an exact present mode, and no hitch trace')
+        p.error('--pipeline-timing requires normal audio, two or more frames, an exact present mode and no capture or hitch trace')
     if a.scene_audit and (a.frame_timing or a.scene_audit[1] > a.frames):
         p.error('--scene-audit requires a range within --frames and no --frame-timing')
-    if a.real_audio and not (a.frame_timing or a.present_frame):
+    if a.real_audio and not (a.pipeline_timing or a.frame_timing or a.present_frame):
         p.error('--real-audio requires timing or an explicit drawable capture')
     if a.hitch_ms is not None and (not a.frame_timing or not 40 <= a.hitch_ms <= 1000):
         p.error('--hitch-ms requires --frame-timing and a threshold of 40..1000 ms')
@@ -468,7 +468,7 @@ def main() -> int:
         native += ['--present-dir', winpath(present_dir)]
         for frame in a.present_frame:
             native += ['--present-frame', str(frame)]
-    else:
+    elif not a.pipeline_timing:
         native += ['--snapshot', winpath(snapshot)]
     config = {'executable': native[0], 'command_line': subprocess.list2cmdline(native),
               # Deliberately not the payload cwd: the launcher must resolve itself.

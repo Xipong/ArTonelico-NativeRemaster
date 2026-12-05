@@ -489,3 +489,16 @@ def test_presentation_settings_keep_output_cap_display_and_history_separate():
         'requested_cap': 170, 'desktop_mode_hz': 240, 'owner_history_ticks': 1}
     assert module.presentation_settings(settings.replace('requested_cap=170', 'requested_cap=70'))['requested_cap'] == 70
     assert module.presentation_settings(settings.replace('desktop_mode_hz=240', '')) == {}
+
+
+def test_process_cost_probe_omits_per_refresh_diagnostics_and_gpu_readback(public_probe):
+    audio = '[audio] default output speakers (wasapi); callback PCM16 stereo 48000 Hz\n'
+    code, report = public_probe('--real-audio', '--present-mode', 'fifo', '--pipeline-timing', 'cpu',
+                                extra_log=audio)
+    assert code == 0
+    assert report['capture'] is None and report['frame_timing'] is None
+    cfg = json.loads((Path(module.os.environ['AGENT_OUT_DIR']) / 'private-launch.json').read_text())
+    assert cfg['environment']['AT1_SOURCE_ACK_ROUTE'] == '1'
+    assert cfg['environment']['AT1_VK_QUEUE_TIMING'] == '0'
+    assert 'AT1_VISUAL_TIMING' not in cfg['environment']
+    assert '--frame-timing' not in cfg['command_line'] and '--snapshot' not in cfg['command_line']

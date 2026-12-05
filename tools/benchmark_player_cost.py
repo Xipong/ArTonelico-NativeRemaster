@@ -155,7 +155,7 @@ def main():
             order = tuple(roots) if (index + (mode == 'gpu')) % 2 == 0 else tuple(reversed(roots))
             for label in order:
                 paths[mode][label] = run_probe(roots[label], a.output / label / f'{mode}-{index+1}',
-                                               common, ['--frame-timing', '--pipeline-timing', mode])
+                                               common, ['--pipeline-timing', mode])
         pairs.append(check_pair(paths, builds, settings))
     ratios = cost_ratios(pairs)
     result = {'builds': builds, 'settings': settings, 'captured_pixels': pixels, 'pairs': pairs,
