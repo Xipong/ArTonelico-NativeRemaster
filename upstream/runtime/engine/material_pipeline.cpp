@@ -1,7 +1,9 @@
 #include "at1/material_pipeline.hpp"
 #include "at1/vulkan_scene.hpp"
 
+#include <algorithm>
 #include <cstddef>
+#include <vector>
 #include <string>
 #include <string_view>
 
@@ -274,9 +276,15 @@ constexpr At1VkBlendComponent blend(At1VkBlendFactor src, At1VkBlendFactor dst) 
     return {At1VkBlendOperation_Add, src, dst};
 }
 
+struct MaterialProgram {
+    At1VkPipelineLayout layout;
+    std::string_view fragment;
+    At1VkRenderPipeline pipeline;
+};
+
 At1VkRenderPipeline pipeline(At1VkDevice device, At1VkShaderModule module,
                             At1VkPipelineLayout layout, Paint paint, NearDepth near_depth, bool depth_write,
-                            bool sprite=false,bool paired_depth=false) {
+                            bool sprite,bool paired_depth,std::vector<MaterialProgram> *programs) {
     const bool solid = paint == Paint::solid;
     const bool coverage = reads_backdrop(paint);
     const bool rgb_only = samples_straight(paint) || coverage;
@@ -331,7 +339,27 @@ At1VkRenderPipeline pipeline(At1VkDevice device, At1VkShaderModule module,
     desc.primitive.cullMode = At1VkCullMode_None;
     desc.depthStencil = &depth;
     desc.fragment = &fragment;
-    return at1VkDeviceCreateRenderPipeline(device, &desc);
+    if (!programs) return at1VkDeviceCreateRenderPipeline(device,&desc);
+
+    // Within each vertex family the entry and layout identify the shader and
+    // attachment interface. Blend, write mask and depth policy are per draw.
+    const std::string_view entry(fragment.entryPoint.data,fragment.entryPoint.length);
+    const auto program=std::find_if(programs->begin(),programs->end(),[&](const MaterialProgram &p) {
+        return p.layout==layout && p.fragment==entry;
+    });
+    if(program==programs->end()) {
+        desc.nativeRaster=AT1_VK_TRUE;
+        const auto first=at1VkDeviceCreateRenderPipeline(device,&desc);
+        if(first)programs->push_back({layout,entry,first});
+        return first;
+    }
+    At1VkRasterMaterialState state{};
+    state.colors=colors;
+    state.colorCount=fragment.targetCount;
+    state.depthTestEnabled=AT1_VK_TRUE;
+    state.depthWriteEnabled=depth.depthWriteEnabled;
+    state.depthCompare=depth.depthCompare;
+    return at1VkCreateRasterMaterial(program->pipeline,&state);
 }
 } // namespace
 
@@ -405,8 +433,10 @@ bool MaterialPipeline::init(At1VkDevice device, NearDepth depth) {
         reset();
         return false;
     }
+    const bool dynamic=at1VkDeviceHasFeature(device,At1VkFeatureName_DynamicColorState);
     const auto make_layout=[&](std::span<const At1VkDescriptorSetLayout> groups) {
         auto desc=AT1_VK_PIPELINE_LAYOUT_DESCRIPTOR_INIT;
+        if(dynamic)desc.pushConstantBytes=AT1_VK_RASTER_PARAMETER_WORDS*sizeof(std::uint32_t);
         desc.descriptorSetLayouts=groups.data();
         desc.descriptorSetLayoutCount=groups.size();
         return at1VkDeviceCreatePipelineLayout(device,&desc);
@@ -427,36 +457,36 @@ bool MaterialPipeline::init(At1VkDevice device, NearDepth depth) {
         reset();
         return false;
     }
-    const auto create = [&](Pipelines &set, std::string_view code, bool sprite=false) {
-        auto module_desc = AT1_VK_SHADER_MODULE_DESCRIPTOR_INIT;
-        module_desc.code = name(code);
-        const auto module = at1VkCompileShader(device, &module_desc);
-        bool ready = module != nullptr;
-        if (module) {
-            for (unsigned i = 0; ready && i < set.size(); ++i) {
-                for (unsigned write = 0; ready && write < set[i].size(); ++write) {
-                    auto &variant = set[i][write];
-                    const auto paint=static_cast<Paint>(i);
-                    const auto bindings=reads_backdrop(paint)
-                        ? (sprite ? sprite_coverage_layout : coverage_layout) : (sprite ? sprite_layout : layout);
-                    variant=pipeline(device,module,bindings,paint,depth_,write!=0,sprite);
-                    ready = variant != nullptr;
-                }
+    std::string code(shader);
+    code.append(sprite_vertex);
+    auto module_desc = AT1_VK_SHADER_MODULE_DESCRIPTOR_INIT;
+    module_desc.code = name(code);
+    const auto module = at1VkCompileShader(device,&module_desc);
+    const auto create = [&](Pipelines &set, bool sprite) {
+        std::vector<MaterialProgram> programs;
+        auto *shared=dynamic ? &programs : nullptr;
+        for (unsigned i=0;i<set.size();++i) {
+            const auto paint=static_cast<Paint>(i);
+            const auto bindings=reads_backdrop(paint)
+                ? (sprite ? sprite_coverage_layout : coverage_layout) : (sprite ? sprite_layout : layout);
+            for (unsigned write=0;write<set[i].size();++write) {
+                auto &variant=set[i][write];
+                variant=pipeline(device,module,bindings,paint,depth_,write!=0,sprite,false,shared);
+                if(!variant)return false;
             }
-            if (ready && depth_==NearDepth::large) {
-                for (unsigned write=0;ready && write<2;++write) {
-                    auto &p=paired_source_over_[sprite][write];
-                    p=pipeline(device,module,sprite ? sprite_layout : layout,Paint::source_over,depth_,
-                        write!=0,sprite,true);
-                    ready=p!=nullptr;
-                }
-            }
-            at1VkShaderModuleRelease(module);
         }
-        return ready;
+        if(depth_==NearDepth::large) {
+            for(unsigned write=0;write<2;++write) {
+                auto &paired=paired_source_over_[sprite][write];
+                paired=pipeline(device,module,sprite ? sprite_layout : layout,Paint::source_over,depth_,
+                                write!=0,sprite,true,shared);
+                if(!paired)return false;
+            }
+        }
+        return true;
     };
-    bool ready = create(pipelines_, shader, false);
-    if(ready) { std::string code(shader);code.append(sprite_vertex);ready=create(sprite_pipelines_,code,true); }
+    const bool ready = module && create(pipelines_,false) && create(sprite_pipelines_,true);
+    if(module)at1VkShaderModuleRelease(module);
     release_layouts();
     if (!ready) reset();
     return ready;
