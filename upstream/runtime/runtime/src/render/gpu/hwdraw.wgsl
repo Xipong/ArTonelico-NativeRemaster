@@ -1992,8 +1992,10 @@ fn vs_ct24_sprite(v: VIn) -> Ct24Sprite {
     return Ct24Sprite(vec4f(p.x*2.0-1.0,1.0-p.y*2.0,v.z,1.0),v.col,v.st.xy,setup_base(v.si));
 }
 
-fn ct24_texel(in: Ct24Sprite) -> vec4i {
+fn ct24_source(in: Ct24Sprite) -> vec4i {
     let b=in.setup;
+    let tint=vec4i(in.color+0.001);
+    if ((setups[b]&F_TME)==0u) { return tint; }
     let source=setups[b+41u];
     let descriptor=setups[b+15u];
     let size=vec2i(vec2u(1u)<<vec2u(descriptor&255u,descriptor>>8u));
@@ -2013,7 +2015,7 @@ fn ct24_texel(in: Ct24Sprite) -> vec4i {
     } else {
         texel=decoded_point(b,source,in.pos.xy,uv,size,modes,lo,hi,vec4f(0.0));
     }
-    return clamp((vec4i(texel)*vec4i(in.color+0.001))>>vec4u(7u),vec4i(0),vec4i(255));
+    return clamp((vec4i(texel)*tint)>>vec4u(7u),vec4i(0),vec4i(255));
 }
 fn ct24_over(rgba: vec4i, destination: vec3f) -> vec4f {
     let previous=vec3i(round(destination*255.0));
@@ -2021,7 +2023,7 @@ fn ct24_over(rgba: vec4i, destination: vec3f) -> vec4f {
     return vec4f(vec3f(clamp(rgb,vec3i(0),vec3i(255))),f32(rgba.a))/255.0;
 }
 fn ct24_sprite_color(in: Ct24Sprite) -> vec4f {
-    let rgba=ct24_texel(in);
+    let rgba=ct24_source(in);
     let color_mode=setups[in.setup+51u];
     if (color_mode==2u || color_mode==5u) {
         if (color_mode==5u && rgba.a==0) { discard; }
@@ -2043,7 +2045,7 @@ fn fs_ct24_sprite_z(in: Ct24Sprite) -> NativeOut {
 
 @fragment
 fn fs_ct24_local(in: Ct24Sprite) -> @location(0) vec4f {
-    return ct24_over(ct24_texel(in),textureLoad(current_color,vec2i(0)).rgb);
+    return ct24_over(ct24_source(in),textureLoad(current_color,vec2i(0)).rgb);
 }
 
 // A flat fill carries finished color bytes and raw Z per primitive. The
