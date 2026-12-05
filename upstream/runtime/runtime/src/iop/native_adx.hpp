@@ -50,7 +50,7 @@ private:
         unsigned cursor{32};
     };
     bool fail(const char *message);
-    bool decode_block();
+    bool decode_block(std::span<std::int16_t,64> pcm);
     Source source_;
     Header header_{};
     State state_{}, loop_state_{};

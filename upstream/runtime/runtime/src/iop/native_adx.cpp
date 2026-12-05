@@ -137,28 +137,37 @@ void Decoder::pause(bool value) {
 void Decoder::stop() {
     if (status_ != Status::empty && status_ != Status::error) status_ = Status::stopped;
 }
-bool Decoder::decode_block() {
-    std::array<std::uint8_t, 36> block{};
+bool Decoder::decode_block(std::span<std::int16_t,64> pcm) {
+    std::array<std::uint8_t, 36> block;
     const auto offset = header_.data_offset + std::uint64_t(state_.next_block)*36;
     if (offset > source_.bytes || block.size() > source_.bytes-offset || !source_.read(offset, block))
         return fail("audio block read");
-    if ((be16(block.data()) | be16(block.data()+18)) & 0x8000) return fail("premature end marker");
-    for (unsigned ch = 0; ch < 2; ++ch) {
-        const auto *p = block.data()+ch*18;
-        const auto scale = std::int32_t(be16(p))+1;
-        auto &hist = state_.history[ch];
-        for (unsigned i = 0; i < 32; ++i) {
-            const unsigned nibble = (p[2+i/2] >> ((i&1) ? 0 : 4)) & 15;
-            const auto delta = nibble < 8 ? std::int32_t(nibble) : std::int32_t(nibble)-16;
-            // Histories are signed 16-bit, and the two Q12 coefficients
-            // have magnitudes <= 8192 and 4096. Their sum fits in int32_t.
-            const auto predictor = (coef_[0] * hist[0] + coef_[1] * hist[1]) >> 12;
-            const auto sample = std::clamp(delta * scale + predictor, -32768, 32767);
-            hist[1] = hist[0]; hist[0] = std::int32_t(sample);
-            state_.pcm[i*2+ch] = std::int16_t(sample);
-        }
+    const auto left_header = be16(block.data()), right_header = be16(block.data()+18);
+    if ((left_header | right_header) & 0x8000) return fail("premature end marker");
+    const std::int32_t left_scale = left_header + 1, right_scale = right_header + 1;
+    auto [left, previous_left] = state_.history[0];
+    auto [right, previous_right] = state_.history[1];
+    const auto sample = [&](int nibble, std::int32_t scale, std::int32_t recent, std::int32_t older) {
+        // Signed 16-bit histories and Q12 coefficients bounded by 8192 and
+        // 4096 keep both products, their sum and the final sample in int32_t.
+        const auto predictor = (coef_[0] * recent + coef_[1] * older) >> 12;
+        return std::clamp(((nibble ^ 8) - 8) * scale + predictor, -32768, 32767);
+    };
+    for (unsigned i = 0; i < 16; ++i) {
+        const auto l = block[i+2], r = block[i+20];
+        previous_left = sample(l >> 4, left_scale, left, previous_left);
+        previous_right = sample(r >> 4, right_scale, right, previous_right);
+        pcm[4*i] = static_cast<std::int16_t>(previous_left);
+        pcm[4*i+1] = static_cast<std::int16_t>(previous_right);
+        left = sample(l & 15, left_scale, previous_left, left);
+        right = sample(r & 15, right_scale, previous_right, right);
+        pcm[4*i+2] = static_cast<std::int16_t>(left);
+        pcm[4*i+3] = static_cast<std::int16_t>(right);
     }
-    ++state_.next_block; state_.cursor = 0; return true;
+    state_.history[0] = {left,previous_left};
+    state_.history[1] = {right,previous_right};
+    ++state_.next_block;
+    return true;
 }
 std::size_t Decoder::render(std::span<std::int16_t> out) {
     if (status_ != Status::playing || out.size()%2) return 0;
@@ -174,17 +183,26 @@ std::size_t Decoder::render(std::span<std::int16_t> out) {
             state_ = loop_state_; ++loops_;
         }
         if (state_.position == header_.samples) { status_ = Status::completed; break; }
-        if (state_.cursor == 32 && !decode_block()) break;
         auto stop = header_.samples;
         if (header_.has_loop && !loop_saved_ && state_.position < header_.loop_start)
             stop = header_.loop_start;
         else if (looping_ && header_.has_loop && state_.position < header_.loop_end)
             stop = header_.loop_end;
-        const auto count = std::min({out.size() / 2 - frames, std::size_t(32 - state_.cursor),
-                                     std::size_t(stop - state_.position)});
-        std::copy_n(state_.pcm.data() + state_.cursor * 2, count * 2, out.data() + frames * 2);
+        auto count = std::min(out.size() / 2 - frames, std::size_t(stop - state_.position));
+        auto destination = out.subspan(frames * 2);
+        if (state_.cursor == 32 && count >= 32) {
+            if (!decode_block(destination.first<64>())) break;
+            count = 32;
+        } else {
+            if (state_.cursor == 32) {
+                if (!decode_block(state_.pcm)) break;
+                state_.cursor = 0;
+            }
+            count = std::min(count, std::size_t(32 - state_.cursor));
+            std::copy_n(state_.pcm.data() + state_.cursor * 2, count * 2, destination.data());
+            state_.cursor += count;
+        }
         frames += count;
-        state_.cursor += count;
         state_.position += count;
         rendered_ += count;
     }
