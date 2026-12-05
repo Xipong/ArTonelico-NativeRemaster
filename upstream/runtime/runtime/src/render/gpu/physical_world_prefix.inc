@@ -1,6 +1,41 @@
 // A discrete scene often repaints the same room before its actors and HUD.
 // A capture owns the exact three attachment planes at the prefix boundary.
 // Source objects, captures, and display tickets retain independent lifetimes.
+struct PhysicalPaintBase {
+    std::array<std::uint32_t,9> layout;
+    std::array<std::uint8_t,4> clear;
+    std::shared_ptr<const OwnedScene::Seed> seed;
+    std::uint64_t seed_revision{};
+    bool operator==(const PhysicalPaintBase &) const = default;
+};
+PhysicalPaintBase physical_paint_base(const OwnedScene &scene,const Gen &target) {
+    PhysicalPaintBase out;
+    out.layout={scene.width,scene.height,scene.logical_w,scene.logical_h,scene.scale,
+        std::bit_cast<std::uint32_t>(scene.projection),target.surface_layout.color_format,
+        target.surface_layout.depth_format,std::bit_cast<std::uint32_t>(g_round)};
+    out.clear=scene.clear;
+    out.seed=scene.seed;
+    out.seed_revision=scene.seed ? scene.seed->revision : 0;
+    return out;
+}
+
+std::shared_ptr<const OwnedScene::Seed> capture_physical_planes(At1VkDevice device,At1VkEncoder encoder,
+        const ::at1::vulkan_scene::VisualTarget &target,SceneDepth &depth) {
+    const At1VkExtent3D extent{target.layout().width,target.layout().height,1};
+    auto value=std::make_shared<OwnedScene::Seed>();
+    if (!value->prepare(device,extent,{{},false}))return {};
+    depth.ensure_integer(encoder,extent.width,extent.height,target.depth());
+    copy_seed_plane(encoder,target.color(),value->color,extent);
+    copy_seed_plane(encoder,depth.integer,value->exact,extent);
+    copy_seed_plane(encoder,target.depth(),value->depth,extent,At1VkTextureAspect_DepthOnly);
+    value->exact_float_view=depth.exact_float_view;
+    value->z16_range=depth.z16_range;
+    value->z24_range=depth.z24_range;
+    value->integer_pending=depth.integer_pending();
+    value->integer_derivable=depth.integer_derivable_;
+    return value;
+}
+
 struct PhysicalPrefixKey {
     struct Screen {
         OwnedScene::Draw draw;
@@ -12,10 +47,7 @@ struct PhysicalPrefixKey {
                 (vertices.empty() || !std::memcmp(vertices.data(),other.vertices.data(),vertices.size()*sizeof(Vtx)));
         }
     };
-    std::array<std::uint32_t,9> layout;
-    std::array<std::uint8_t,4> clear;
-    std::shared_ptr<const OwnedScene::Seed> seed;
-    std::uint64_t seed_revision{};
+    PhysicalPaintBase base;
     std::vector<Screen> screen;
     std::vector<PhysicalWorldOperand> world;
     bool operator==(const PhysicalPrefixKey &) const =default;
@@ -48,12 +80,7 @@ struct PhysicalPrefixCache {
         while (it!=scene.actions.end() && std::holds_alternative<OwnedScene::World>(*it))++it;
         if (it-first_world<minimum_worlds || first_world-scene.actions.begin()>16)return {};
         auto key=std::make_shared<PhysicalPrefixKey>();
-        key->layout={scene.width,scene.height,scene.logical_w,scene.logical_h,scene.scale,
-            std::bit_cast<std::uint32_t>(scene.projection),target.surface_layout.color_format,
-            target.surface_layout.depth_format,std::bit_cast<std::uint32_t>(g_round)};
-        key->clear=scene.clear;
-        key->seed=scene.seed;
-        key->seed_revision=scene.seed ? scene.seed->revision : 0;
+        key->base=physical_paint_base(scene,target);
         for (auto action=scene.actions.begin();action!=first_world;++action) {
             const auto &draw=std::get<OwnedScene::Draw>(*action);
             const auto &setup=scene.setup_for(draw);
@@ -78,18 +105,8 @@ struct PhysicalPrefixCache {
 
     void capture(Key key,At1VkDevice device,At1VkEncoder encoder,const ::at1::vulkan_scene::VisualTarget &target,
                  SceneDepth &depth) {
-        const At1VkExtent3D extent{target.layout().width,target.layout().height,1};
-        auto value=std::make_shared<OwnedScene::Seed>();
-        if (!value->prepare(device,extent,{{},false}))return;
-        depth.ensure_integer(encoder,extent.width,extent.height,target.depth());
-        copy_seed_plane(encoder,target.color(),value->color,extent);
-        copy_seed_plane(encoder,depth.integer,value->exact,extent);
-        copy_seed_plane(encoder,target.depth(),value->depth,extent,At1VkTextureAspect_DepthOnly);
-        value->exact_float_view=depth.exact_float_view;
-        value->z16_range=depth.z16_range;
-        value->z24_range=depth.z24_range;
-        value->integer_pending=depth.integer_pending();
-        value->integer_derivable=depth.integer_derivable_;
+        auto value=capture_physical_planes(device,encoder,target,depth);
+        if (!value)return;
         if (!receipt)receipt=std::make_shared<std::atomic_bool>(false);
         ++captures;
         resident=std::move(key);
