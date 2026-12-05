@@ -2027,10 +2027,48 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
     std::vector<RasterSetup> held_setups;
     std::vector<Vtx> held_vertices;
     const RasterSetup &setup_for(const Draw &draw) const { return held_setups[draw.setup_index]; }
+    // The previous sprite wrote its exact source RGB at every covered sample.
+    // Reapplying the same sample with (Cs-Cd)*As/128+Cd leaves every byte
+    // unchanged, including when As is greater than one. No Z or alpha is writable.
+    bool repeats_opaque_sprite(const Draw &draw,const std::uint32_t *setup,std::span<const Vtx> vertices) const {
+        const auto *last=actions.empty() ? nullptr : std::get_if<Draw>(&actions.back());
+        if (!last || !last->run.look.ct24_sprite || !last->run.look.direct_color ||
+            last->texture!=draw.texture || last->run.vertices!=vertices.size() ||
+            !std::ranges::equal(last->run.scissor,draw.run.scissor)) return false;
+        const auto &prior=setup_for(*last);
+        if (prior[51]!=2 || !std::equal(prior.begin(),prior.begin()+51,setup) ||
+            !std::equal(prior.begin()+52,prior.end(),setup+52)) return false;
+        const auto painted=std::span(held_vertices).subspan(last->run.first_vertex,vertices.size());
+        return std::ranges::equal(painted,vertices,[](Vtx before,Vtx after) {
+            before.a=after.a;
+            before.si &= 0xc0000000u;after.si &= 0xc0000000u;
+            return !std::memcmp(&before,&after,sizeof(Vtx));
+        });
+    }
     void hold_draw(Draw draw,const std::uint32_t *setup,std::span<const Vtx> vertices) {
+        bool opaque=false;
+        auto &look=draw.run.look;
+        if (look.ct24_sprite && !setup[51] && draw.texture && !draw.self_source &&
+            draw.run.shapes==1 && !vertices.empty()) {
+            if (repeats_opaque_sprite(draw,setup,vertices)) return;
+            const auto vertex=vertices.front().a;
+            if (vertex>=0 && vertex<=255 && std::trunc(vertex)==vertex &&
+                std::ranges::all_of(vertices,[&](const Vtx &v){return v.a==vertex;})) {
+                const auto opacity=pc_material::shaded_alpha(pc_material::decode(setup),draw.texture->alpha,
+                    pc_material::AlphaRange::constant(static_cast<unsigned>(vertex)),128);
+                if (opacity==pc_material::AlphaRange::constant(0)) return;
+                opaque=opacity==pc_material::AlphaRange::constant(128);
+                if (opaque) {
+                    draw.destination=false;
+                    look.direct_color=true;
+                    look.blend=false;look.src=kOne;look.dst=kZero;look.op=0;
+                }
+            }
+        }
         draw.setup_index=static_cast<std::uint32_t>(held_setups.size());
         draw.run.first_vertex=static_cast<std::uint32_t>(held_vertices.size());
         std::copy_n(setup,kHwSetup,held_setups.emplace_back().begin());
+        if (opaque) held_setups.back()[51]=2; // unblended source, attachment preserves alpha
         const auto first=held_vertices.insert(held_vertices.end(),vertices.begin(),vertices.end());
         for (auto v=first;v!=held_vertices.end();++v)
             v->si=(v->si&0xc0000000u)|draw.setup_index;

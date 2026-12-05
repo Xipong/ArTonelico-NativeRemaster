@@ -2005,7 +2005,9 @@ fn fs_ct24_sprite(in: Ct24Sprite) -> @location(0) vec4f {
     }
     let rgba=clamp((vec4i(texel)*vec4i(in.color+0.001))>>vec4u(7u),vec4i(0),vec4i(255));
     var rgb:vec3i;
-    if (setups[b+51u]==3u) {
+    if (setups[b+51u]==2u) {
+        rgb=rgba.rgb;
+    } else if (setups[b+51u]==3u) {
         rgb=(rgba.rgb*rgba.a)>>vec3u(7u);
     } else {
         let previous=vec3i(round(textureLoad(dst_tex,vec2i(in.pos.xy),0).rgb*255.0));
