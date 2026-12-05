@@ -10136,7 +10136,9 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         } else {
             rp=pass(true);
             if (!rp) return false;
-            end_pass(rp);
+            // The first ordinary draws can share the attachment clear. Any
+            // copy, compute or other pass owner closes it before recording.
+            start_vertices(rp);
             replay_depth.native_clear();
         }
     }
@@ -10173,7 +10175,13 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         for (auto &old:cached_depth)
             if (snapshot::snapshot_conflict(old,snapshot::depth,bounds,snapshot::depth)) old={};
     };
-    Box frontier_area{};
+    Box frontier_area{},suffix_area{};
+    if (first) {
+        // A continued physical Screen prefix loads the prior image. All
+        // draws in this suffix have conservative bounds and no other owner.
+        for (const auto &box:sampled.subspan(first))
+            if (box.area()) suffix_area=snapshot::unite(suffix_area,box);
+    }
     std::size_t bounded_pass_end=0;
     const auto snapshot_frontier=[&](std::size_t i,const Draw &first) {
         // Merge adjacent reads when earlier draws cannot alter their plane
@@ -10402,10 +10410,10 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         const auto bind=bind_for(draw,draw.destination);
         if (!bind) return false;
         if (!rp) {
-            const auto area=snapshots ? frontier_area : Box{};
+            const auto area=snapshots && frontier_area.area() ? frontier_area : suffix_area;
             rp=pass(false,snapshots,area);
             if (!rp) return false;
-            bounded_pass_end=area.area() ? copied_until : 0;
+            bounded_pass_end=snapshots && frontier_area.area() ? copied_until : 0;
             start_vertices(rp);
         }
         commands.binding(0,bind);
