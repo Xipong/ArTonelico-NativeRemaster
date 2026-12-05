@@ -16,13 +16,13 @@ struct SurfaceImage {
     ::at1::display_resources::Lease resources;
     ::at1::display_resources::SurfaceId target;
     unsigned width{},height{};
-    std::span<const std::uint8_t> rgb;
+    std::shared_ptr<const std::vector<std::uint32_t>> pixels;
     bool surround{};
     ::at1::display_resources::RasterLease raster{};
     bool valid() const noexcept {
         return resources && target && (target==resources->colors[0] || target==resources->colors[1]) &&
             width==resources->spec.width && height==resources->spec.height &&
-            (raster ? rgb.empty() : rgb.size()==std::size_t(width)*height*3);
+            (raster ? !pixels : pixels && pixels->size()==std::size_t(width)*height);
     }
 };
 using SurfaceSubmit=bool (*)(Cpu &,const SurfaceImage &);
@@ -176,11 +176,39 @@ inline void initialize(Cpu &c) {
     c.budget-=22+(height/band_height)*32+5;c.pc=c.r[31].w[0];
 }
 
+// Decode directly to the shader's immutable word layout. The guest keeps its
+// tiled RGB bank and may write any part of it between publications. Store and
+// DMA page revisions also cover aliases and timeline replacement.
+struct SurfacePixels {
+    ram_revision::Proof proof;
+    std::shared_ptr<const std::vector<std::uint32_t>> words;
+    auto read(unsigned address) {
+        auto decode=[&] {
+            auto next=std::make_shared<std::vector<std::uint32_t>>(width*height);
+            for(unsigned y=0;y<height;++y)for(unsigned col=0;col<columns;++col) {
+                const auto offset=((y/tile)*columns+col)*tile_bytes+(y%tile)*tile*3;
+                const auto *rgb=PS2_RAM+address+offset;
+                auto *row=next->data()+y*width+col*tile;
+                for(unsigned x=0;x<tile;++x,rgb+=3)
+                    row[x]=rgb[0]|(unsigned(rgb[1])<<8)|(unsigned(rgb[2])<<16);
+            }
+            words=std::move(next);
+            return true;
+        };
+        // All publishers execute on the EE owner. If a concurrent store
+        // invalidated the proof, this publication still owns its decoded
+        // words and the following read revalidates the source.
+        proof.check(address,rgb_bytes,decode);
+        return words;
+    }
+};
+inline SurfacePixels surface_pixels;
+
 inline void release(Cpu &c) {
     require_source();
     const auto consume=at1_tim2_transfer::retire.load(std::memory_order_acquire);
     if(!consume)throw std::runtime_error("Native backdrop retirement is not installed");
-    menu_capture={};prepared_band={};
+    menu_capture={};prepared_band={};surface_pixels={};
     at1_tim2_transfer::invalidate(descriptor);
     consume(c,descriptor);
 }
@@ -278,7 +306,7 @@ inline void publish_surface(Cpu &c) {
     const auto address=pixels(current_offset,width*height*3);
     const bool menu_fade=caller==0x2befd8 || caller==0x2cdd34;
     const auto raster=menu_fade ? captured_menu(resources,address-current_offset) : nullptr;
-    const auto image=raster ? std::vector<std::uint8_t>{} : linear_image(address,height,width);
+    const auto image=raster ? nullptr : surface_pixels.read(address);
     const SurfaceImage value{resources,resources->colors[bank],width,height,image,surround,raster};
     const auto submit=surface_submit.load(std::memory_order_acquire);
     if(!value.valid() || !submit || !submit(c,value))

@@ -2907,20 +2907,27 @@ void upload_surface_rgb24(std::uint64_t resource,unsigned width,unsigned height,
         (raster ? !rgb.empty() : rgb.size()!=std::size_t(width)*height*3))
         throw std::invalid_argument("invalid native surface RGB image");
     if(raster) {
-        flush_all();
-        hw::scene_position(static_cast<std::uint32_t>(g_commands.size()));
-        hw::scene_surface_rgb24(resource,width,height,{},surround,std::move(raster));
+        upload_surface_pixels(resource,width,height,{},surround,std::move(raster));
         return;
     }
-    auto image=std::make_shared<at1::hd::Image>();
-    image->width=width;image->height=height;image->format=4;
-    std::vector<std::uint32_t> pixels(std::size_t(width)*height);
-    for (std::size_t i=0;i<pixels.size();++i)
-        pixels[i]=std::uint32_t(rgb[3*i])|(std::uint32_t(rgb[3*i+1])<<8)|(std::uint32_t(rgb[3*i+2])<<16);
-    image->blocks=std::move(pixels);
+    auto pixels=std::make_shared<std::vector<std::uint32_t>>(std::size_t(width)*height);
+    for(std::size_t i=0;i<pixels->size();++i)
+        (*pixels)[i]=std::uint32_t(rgb[3*i])|(std::uint32_t(rgb[3*i+1])<<8)|(std::uint32_t(rgb[3*i+2])<<16);
+    upload_surface_pixels(resource,width,height,std::move(pixels),surround,{});
+}
+
+void upload_surface_pixels(std::uint64_t resource,unsigned width,unsigned height,
+                           std::shared_ptr<const std::vector<std::uint32_t>> pixels,bool surround,
+                           ::at1::display_resources::RasterLease raster) {
+    std::shared_ptr<at1::hd::Image> image;
+    if(pixels) {
+        image=std::make_shared<at1::hd::Image>();
+        image->width=width;image->height=height;image->format=4;
+        image->blocks=at1::hd::BlockPayload(std::move(pixels));
+    }
     flush_all();
     hw::scene_position(static_cast<std::uint32_t>(g_commands.size()));
-    hw::scene_surface_rgb24(resource,width,height,std::move(image),surround);
+    hw::scene_surface_rgb24(resource,width,height,std::move(image),surround,std::move(raster));
 }
 
 void publish_image(const at1_tim2_transfer::Upload &source) {
