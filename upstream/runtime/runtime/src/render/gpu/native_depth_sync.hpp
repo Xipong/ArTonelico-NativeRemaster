@@ -28,7 +28,7 @@ public:
         }
     };
 private:
-    NativeParameterArena<4,At1VkBufferUsage_Uniform> regions_{"depth export regions"};
+    NativeParameterArena<8,At1VkBufferUsage_Uniform> regions_{"depth export regions"};
     At1VkDevice device_{};
     At1VkDescriptorSetLayout depth_sync_layout_[2]{};
     At1VkComputePipeline depth_sync_pipeline_[2]{};
@@ -53,11 +53,13 @@ private:
         if (depth_sync_pipeline_[mode]) return true;
         std::string source=R"WGSL(
 @group(0) @binding(0) var source:texture_depth_2d;
-@group(0) @binding(1) var<uniform> region:vec4<u32>;
+struct Export { region:vec4u, preserve_float:u32, }
+@group(0) @binding(1) var<uniform> params:Export;
 )WGSL";
         source+=derive ? R"WGSL(
 @group(0) @binding(2) var output_depth:texture_storage_2d<r32uint,write>;
 fn export_depth(at:vec2<i32>,value:f32)->u32 {
+    if (params.preserve_float!=0u) { return bitcast<u32>(value); }
     return u32(clamp(round(value*16777216.0),0.0,16777215.0));
 }
 )WGSL" : R"WGSL(
@@ -73,8 +75,8 @@ fn export_depth(at:vec2<i32>,value:f32)->u32 {
         source+=R"WGSL(
 @compute @workgroup_size(8,8)
 fn main(@builtin(global_invocation_id) id:vec3<u32>) {
-    if(any(id.xy>=region.zw)) {return;}
-    let at=vec2<i32>(region.xy+id.xy);
+    if(any(id.xy>=params.region.zw)) {return;}
+    let at=vec2<i32>(params.region.xy+id.xy);
     textureStore(output_depth,at,vec4<u32>(export_depth(at,textureLoad(source,at,0)),0u,0u,0u));
 }
 )WGSL";
@@ -108,11 +110,11 @@ public:
     // observe a second invocation's store. Unchanged saturated cells keep
     // the full raw integer value, including bits outside the 24-bit grid.
     void sync_authored_depth(At1VkEncoder encoder,At1VkTexture source,At1VkTexture target,
-                             scene_snapshot_batch::Rect box,bool derive,CachedGroup &cache) {
+                             scene_snapshot_batch::Rect box,bool derive,CachedGroup &cache,bool preserve_float=false) {
         const unsigned mode=unsigned(derive);
         if(!depth_sync_pipeline_[mode]) throw std::runtime_error("Native depth export unavailable");
         const auto layout=depth_sync_layout_[mode];
-        const auto region=regions_.upload(device_,{box.x,box.y,box.w,box.h});
+        const auto region=regions_.upload(device_,{box.x,box.y,box.w,box.h,unsigned(preserve_float)});
         regions_.flush();
         if(!cache.group || cache.layout!=layout || cache.source!=source || cache.target!=target || cache.regions!=region.buffer) {
             At1VkDescriptorSetEntry e[3]={AT1_VK_DESCRIPTOR_SET_ENTRY_INIT,AT1_VK_DESCRIPTOR_SET_ENTRY_INIT,

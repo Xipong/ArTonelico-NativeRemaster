@@ -1088,9 +1088,9 @@ struct PcDualColor {
 
 At1VkRenderPipeline pc_pipeline_for(const pc_material::Material &material,
         const pc_material::CoveragePass &pass,WorldPath path,bool replacement,PipelineUse use,
-        bool indirect=false,bool covered_field=false,bool stock_level_zero=false) {
+        bool indirect=false,bool covered_field=false,bool stock_level_zero=false,bool floating_input=false) {
     const auto key=pc_pipeline_key(material,pass,path,replacement)|(std::uint64_t(indirect)<<27)|
-        (std::uint64_t(covered_field)<<33)|(std::uint64_t(stock_level_zero)<<34);
+        (std::uint64_t(covered_field)<<33)|(std::uint64_t(stock_level_zero)<<34)|(std::uint64_t(floating_input)<<35);
     if(const auto found=g_gpu.pc_pipelines.find(key);found!=g_gpu.pc_pipelines.end())return found->second;
 
     // An unused secondary blend source leaves the first output untouched.
@@ -1119,7 +1119,7 @@ At1VkRenderPipeline pc_pipeline_for(const pc_material::Material &material,
         material.depth==pc_material::DepthCompare::greater ? At1VkCompareFunction_Greater :
         material.depth==pc_material::DepthCompare::greater_equal ? At1VkCompareFunction_GreaterEqual : At1VkCompareFunction_Always;
     RasterParameters parameters{};
-    parameters[2]=replacement;parameters[10]=1;parameters[11]=unsigned(pass.gate);
+    parameters[2]=replacement;parameters[9]=floating_input;parameters[10]=1;parameters[11]=unsigned(pass.gate);
     parameters[12]=material.exact_texel_filter;
     parameters[13]=pass.alpha_only ? 0u : unsigned(material.premultiply);
     parameters[14]=material.uses_alpha_factor() && !pass.alpha_only && !pass.dual_source;
@@ -9457,10 +9457,14 @@ public:
         commands_.reset(pass_);
         return pass_;
     }
+    bool continues_covered_field(At1VkEncoder encoder,const WorldAttachments &target,At1VkDescriptorSet input) const {
+        return ordered_targets_==input && pass_encoder_==encoder && pending_.empty() &&
+            views_==std::array{target.exact,target.color,target.depth};
+    }
     bool begin_covered_field(At1VkEncoder encoder,const WorldAttachments &target,At1VkDescriptorSet input,
                              const At1VkColor *clear=nullptr) {
         const std::array views{target.exact,target.color,target.depth};
-        if (!clear && ordered_targets_==input && pass_encoder_==encoder && views_==views && pending_.empty())return true;
+        if (!clear && continues_covered_field(encoder,target,input))return true;
         if (!close(world_split_order | world_split_depth))return false;
         std::array<At1VkRenderPassColorAttachment,2> colors{
             AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT,AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT};
@@ -9784,8 +9788,7 @@ At1VkDescriptorSet covered_depth_input(SceneDepth &depth) {
 }
 
 // Evaluate both outcomes of a stock field material in raster order. The
-// existing D32 must be an exact Z16 value so retaining raw Z on the failed
-// alpha outcome also reproduces its original D32 bits.
+// failed opacity gate preserves the original D32, including fractional values.
 std::optional<bool> covered_field(At1VkEncoder encoder,SceneRenderPass &pass,Gen &target,
         const WorldInstance &node,const pc_material::Material &material,WorldPaint &paint,
         At1VkTexture color,At1VkTexture floating,unsigned vertices,unsigned instances) {
@@ -9796,23 +9799,38 @@ std::optional<bool> covered_field(At1VkEncoder encoder,SceneRenderPass &pass,Gen
         node.source.object.program || node.source.object.space!=scene_source::WorldSpace::billboard ||
         node.material->replacement || node.sampled_surface || !node.mesh->unit_w || node.state.xy_kind[3]>=2.f ||
         vertices!=6 || instances!=1 ||
-        !depth.z16_range || !depth.exact_float_view ||
+        !depth.z16_range ||
         !(at1VkTextureGetUsage(depth.integer)&At1VkTextureUsage_InputAttachment) ||
         node.material->setup[23]!=0xffffu || material.pass_count!=2 || paint.indirect ||
         material.depth==pc_material::DepthCompare::always || a.gate!=Gate::passed || b.gate!=Gate::failed ||
         a.color_mask!=7 || b.color_mask!=a.color_mask || !a.depth_write || b.depth_write ||
         a.alpha_only || b.alpha_only || a.dual_source || b.dual_source) return {};
-    if (depth.integer_pending()) {
+    const auto input=covered_depth_input(depth);
+    const WorldAttachments target_views{color,depth.integer,floating};
+    if (!input)return false;
+    if (!depth.exact_float_view) {
+        if (!(at1VkTextureGetUsage(floating)&At1VkTextureUsage_TextureBinding) ||
+            (depth.integer_pending() && !depth.integer_derivable_))return {};
+        if (!pass.continues_covered_field(encoder,target_views,input)) {
+            if (!pass.close(world_split_depth))return false;
+            // This attachment now carries a lossless copy of the incoming D32.
+            // Subsequent billboards read it in raster order. An ordinary integer
+            // reader derives its original representation from the final D32.
+            native_depth_sync.sync_authored_depth(encoder,floating,depth.integer,{0,0,unsigned(target.w),unsigned(target.h)},
+                true,depth.export_binding,true);
+            depth.mark_native_depth_write(0xffffu,true);
+            depth.dirty_integer_={};
+        }
+    } else if (depth.integer_pending()) {
         if (!depth.integer_derivable_)return {};
         if (!pass.close(world_split_depth))return false;
         depth.ensure_integer(encoder,target.w,target.h,floating);
     }
-    const auto input=covered_depth_input(depth);
     const auto pipeline=pc_pipeline_for(material,a,WorldPath::field,false,PipelineUse::Draw,false,true,
-        can_use_stock_level_zero(*node.material));
-    if (!pipeline || !input)return false;
+        can_use_stock_level_zero(*node.material),!depth.exact_float_view);
+    if (!pipeline)return false;
     pass.audit_object(node,depth,material,&paint,vertices,instances,"ordered_coverage");
-    return pass.record_covered_field(encoder,{color,depth.integer,floating},input,pipeline,paint,vertices);
+    return pass.record_covered_field(encoder,target_views,input,pipeline,paint,vertices);
 }
 
 bool record_prepared_world(At1VkEncoder encoder,SceneRenderPass &world_pass,

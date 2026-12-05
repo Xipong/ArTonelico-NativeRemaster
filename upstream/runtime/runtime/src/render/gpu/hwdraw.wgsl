@@ -2252,12 +2252,17 @@ fn fs_covered_field(sample: FieldBillboard) -> CoveredFieldOut {
     let dx=dpdxFine(in.st);
     let dy=dpdyFine(in.st);
     let previous=textureLoad(current_integer_depth,vec2i(0)).x;
-    let z=u32(pc_world_depth(in)*16777216.0);
+    // A nonquantized prefix carries the original D32 bits through the fold.
+    let floating_input=raster.hardware_z!=0u;
+    let old_z=select(sample_depth(previous),bitcast<f32>(previous),floating_input);
+    let z=pc_world_depth(in);
     let test=(setups[b+7u]>>8u)&3u;
-    if (z<previous || (test==3u && z==previous)) { discard; }
+    if (z<old_z || (test==3u && z==old_z)) { discard; }
     let rgb=shade_source(in,b,dx,dy);
-    let next=select(previous,z,pc_coverage(u32(rgb.a),b));
-    return CoveredFieldOut(next,pc_material_color(pc_source_blend(rgb,b)),sample_depth(next));
+    let accepted=pc_coverage(u32(rgb.a),b);
+    let new_word=select(u32(z*16777216.0),bitcast<u32>(z),floating_input);
+    let next=select(previous,new_word,accepted);
+    return CoveredFieldOut(next,pc_material_color(pc_source_blend(rgb,b)),select(old_z,z,accepted));
 }
 
 // Reverse-Z uses GREATER/GREATER_EQUAL. DepthLess permits an early
