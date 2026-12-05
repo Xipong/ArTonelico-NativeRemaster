@@ -12,6 +12,8 @@
 #include <vector>
 #ifdef AT1_TEST_XLIB
 #include <X11/Xlib.h>
+#include <X11/Xutil.h>
+#include <chrono>
 #endif
 
 static void require(bool value, const char *message) {
@@ -596,6 +598,21 @@ struct X11Window {
         XMapWindow(display, window);
         XSync(display, False);
     }
+    bool shows(unsigned long pixel) const {
+        const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(2);
+        do {
+            auto *image=XGetImage(display,window,0,0,64,64,AllPlanes,ZPixmap);
+            require(image,"read displayed X11 window");
+            bool matches=true;
+            for(int y=0;y<image->height && matches;++y)
+                for(int x=0;x<image->width;++x)
+                    if(XGetPixel(image,x,y)!=pixel) { matches=false;break; }
+            XDestroyImage(image);
+            if(matches)return true;
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        } while (std::chrono::steady_clock::now()<deadline);
+        return false;
+    }
     X11Window(const X11Window &) = delete;
     X11Window &operator=(const X11Window &) = delete;
     ~X11Window() {
@@ -724,6 +741,27 @@ static void surface_acquisition(Context &c, const X11Window &x11) {
         at1VkTextureRelease(texture);
     }
     require(hits,"a reacquired image retains its tag and all pixels");
+    // Read the display server's window after each presentation. Pre-present
+    // Vulkan readback cannot detect a wrongly shortened damage region.
+    struct Display { std::uint64_t tag; bool white; };
+    const Display displays[]{{21,true},{21,true},{22,false},{21,true},{0,false},{21,true},{21,true}};
+    for(const auto &frame:displays) {
+        color.view=acquire();
+        at1VkTextureSetPresentationContent(color.view,frame.tag);
+        color.loadOp=At1VkLoadOp_Clear;
+        color.clearValue=frame.white ? At1VkColor{1,1,1,1} : At1VkColor{0,0,0,1};
+        pass_desc.renderArea[2]=pass_desc.renderArea[3]=0;
+        const auto encoder=c.encoder();
+        const auto paint=at1VkEncoderBeginRenderPass(encoder,&pass_desc);
+        require(paint,"record displayed color");
+        at1VkRenderPassEnd(paint);
+        require(c.submit(c.finish(encoder)) && at1VkSurfacePresent(surface)==At1VkStatus_Success,
+                "present colored window");
+        const auto pixel=frame.white ? WhitePixel(x11.display,DefaultScreen(x11.display)) :
+                                       BlackPixel(x11.display,DefaultScreen(x11.display));
+        require(x11.shows(pixel),"every displayed pixel matches the current frame");
+        at1VkTextureRelease(color.view);
+    }
     at1VkSurfaceConfigure(surface,&config);
     const auto fresh=acquire();
     require(at1VkTextureSetPresentationContent(fresh,tag)==0,"ordinary reconfiguration discards old content tags");
