@@ -1565,7 +1565,11 @@ WindowReceipts encode_picture(At1VkEncoder enc,At1VkTexture present_texture,cons
             at1VkTextureSetPresentationContent(present_texture,tag)==base_tag)
             damage=nonblack_scissor(words,*slot->changed_pixels,rect);
         if (damage && (!(*damage)[2] || !(*damage)[3]))damage.reset();
-        color.view=present_texture;color.loadOp=damage ? At1VkLoadOp_Load : At1VkLoadOp_Clear;
+        const auto crop=damage ? damage : black_bounds ? nonblack_scissor(words,*black_bounds,rect) : std::nullopt;
+        const bool covers_drawable=!crop && rect.width==int(g_surface_width) && rect.height==int(g_surface_height);
+        color.view=present_texture;
+        // The opaque full-screen triangle defines every color and alpha lane.
+        color.loadOp=damage ? At1VkLoadOp_Load : covers_drawable ? At1VkLoadOp_Undefined : At1VkLoadOp_Clear;
         color.storeOp=At1VkStoreOp_Store;
         color.clearValue={0.0,0.0,0.0,1.0};
         auto rd=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;
@@ -1584,7 +1588,6 @@ WindowReceipts encode_picture(At1VkEncoder enc,At1VkTexture present_texture,cons
         at1VkRenderPassSetDescriptorSet(rp, 0, retained_group ? retained_group :
             g_scene_texture.group, 0, nullptr);
         // Redraw pixels which became black as well as newly visible ones.
-        const auto crop=damage ? damage : black_bounds ? nonblack_scissor(words,*black_bounds,rect) : std::nullopt;
         if (!crop) {
             at1VkRenderPassDraw(rp,3,1,0,0);
         } else if ((*crop)[2] && (*crop)[3]) {
