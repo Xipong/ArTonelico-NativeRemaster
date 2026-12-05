@@ -116,6 +116,7 @@ struct RetainedPicture {
     std::uint64_t capture_frame = 0; // inline vblank has no queued pointer ACK token
     host_presentation::Clock::time_point capture_deadline{};
     scene_source::Frame publication;
+    visual_state::CameraFrame cameras;
     std::uint32_t blit[8] = {};
     WindowPicture window;
 } g_picture;
@@ -3891,7 +3892,8 @@ bool seal_pc_scene(const DisplaySource &src,native_video::Rect rect,std::uint32_
 namespace { PictureAdmission present_visual(bool exact_time=false); }
 
 bool present(const DisplaySource &src, scene_source::Frame publication, int aspect_override,
-             std::optional<::at1::camera::AspectRatio> next_scene_aspect) {
+             std::optional<::at1::camera::AspectRatio> next_scene_aspect,
+             const visual_state::CameraFrame *camera_frame) {
     const auto frame=std::uint64_t(publication.token);
     const auto source=native_pointer_source(publication.epoch,publication.token);
     require_live_device();
@@ -3930,6 +3932,7 @@ bool present(const DisplaySource &src, scene_source::Frame publication, int aspe
     g_picture.frame = frame;
     g_picture.pointer_source = source;
     g_picture.publication=publication;
+    g_picture.cameras=camera_frame ? *camera_frame : visual_state::CameraFrame{};
     g_picture.revision=g_retained_revision.fetch_add(1,std::memory_order_relaxed)+1;
     g_window_pictures.seal(frame);
     if (!same_picture) {
@@ -4253,8 +4256,12 @@ PictureAdmission present_visual(bool exact_time) {
     // game time for the complete image, including all skeleton joints.
     const auto sample=visual::clock.sample(PresentationClock::now(),!exact_time);
     const auto scene_time=visual::fixed_scene_time.value_or(sample.time_ns);
-    ps2::visual_state::CameraSampleScope camera_scope(
-        !exact_time && !visual::fixed_scene_time ? &visual::camera_sampler : nullptr);
+    // The acquired drawable samples the same source-sealed owner histories
+    // in the reuse probe and the final record. An old fixed physical surface
+    // instead uses its own authored camera bindings.
+    ps2::visual_state::CameraSampleScope camera_scope(&visual::camera_sampler,true,
+        visual::fixed_scene_time ? std::span<const visual_state::CameraBinding>{} : g_picture.cameras.view(),
+        {},scene_time);
     const auto encode_begin=PresentationClock::now();
     const auto reused=slot && !exact_time && !g_present_capture.armed() && !tail_trace::range().first
         ? visual::output->reuse(visual::completed(),scene_time) : std::nullopt;

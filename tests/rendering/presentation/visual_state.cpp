@@ -74,8 +74,10 @@ int main() {
         draw.visual=std::make_shared<const VisualWorldState>(VisualWorldState{
             {1,0},{},{},moving.current(),moving.updates()});
         moving.publish(camera(16'666'666,2));
+        visual_state::CameraFrame sealed;
+        sealed.bindings[sealed.count++]=moving.seal(16'666'666);
         {
-            visual_state::CameraSampleScope scope(&sampler);
+            visual_state::CameraSampleScope scope(&sampler,true,sealed.view());
             close(visual_state::evaluate(draw,8'333'333).source.camera.eye[0],.5);
             auto edit=camera(16'666'666,3);
             edit.eye[0]=2;
@@ -88,24 +90,59 @@ int main() {
         }
         for(unsigned tick=2;tick<10;++tick)
             moving.publish(camera(std::int64_t(tick)*16'666'666,tick+2));
-        {
-            visual_state::CameraSampleScope scope(&sampler);
-            close(visual_state::evaluate(draw,12'500'000).source.camera.eye[0],.75);
+        auto later_draw=draw;
+        later_draw.visual=std::make_shared<const VisualWorldState>(VisualWorldState{
+            {1,149'999'994},{},{},moving.current(),moving.updates()});
+        // No earlier rendered output is needed to preserve the interval.
+        // The queued source owns it, even when the first draw has only its
+        // birth pose and the other draw has a newer, non-covering history.
+        for(bool reverse:{false,true}) {
+            visual_state::CameraSampler fresh;
+            visual_state::CameraSampleScope scope(&fresh,true,sealed.view());
+            const auto &first=reverse ? later_draw : draw;
+            const auto &second=reverse ? draw : later_draw;
+            close(visual_state::evaluate(first,12'500'000).source.camera.eye[0],.75);
+            close(visual_state::evaluate(second,12'500'000).source.camera.eye[0],.75);
         }
+        sealed.bindings[0]=moving.seal(149'999'994);
         {
-            visual_state::CameraSampleScope scope(&sampler);
+            visual_state::CameraSampleScope scope(&sampler,true,sealed.view());
             close(visual_state::evaluate(draw,145'833'327).source.camera.eye[0],8.75);
         }
         sampler.reset();
         auto cut=camera(0,1,2);
         cut.time.epoch=2;
         moving.publish(cut,true);
+        assert(moving.updates()!=sealed.bindings[0].channel);
         draw.visual=std::make_shared<const VisualWorldState>(VisualWorldState{
             {2,0},{},{},moving.current(),moving.updates()});
         {
             visual_state::CameraSampleScope scope(&sampler);
             close(visual_state::evaluate(draw,0).source.camera.eye[0],0);
         }
+    }
+
+    // A source seal can fall between camera keys. Its closing coefficient
+    // remains available even after the producer compacts the live history.
+    {
+        visual_state::CameraOwner moving;
+        auto draw=object(0);
+        moving.publish(draw.source.camera);
+        draw.visual=std::make_shared<const VisualWorldState>(VisualWorldState{
+            {1,0},{},{},moving.current(),moving.updates()});
+        moving.publish(camera(16'666'666,2));
+        visual_state::CameraFrame sealed;
+        sealed.bindings[sealed.count++]=moving.seal(20'000'000);
+        // Same-time publication after the seal must not rewrite its endpoint.
+        auto edit=camera(16'666'666,3);
+        edit.eye[0]=2;
+        edit.view=scene_camera::view_from_pose(edit.axes,edit.eye,edit.bias_zoom);
+        moving.publish(edit);
+        for(unsigned tick=2;tick<10;++tick)
+            moving.publish(camera(std::int64_t(tick)*16'666'666,tick+3));
+        visual_state::CameraSampler sampler;
+        visual_state::CameraSampleScope scope(&sampler,true,sealed.view(),{},20'000'000);
+        close(visual_state::evaluate(draw,20'000'000).source.camera.eye[0],1.2);
     }
 
     // Independent output rates sample the same owner timeline. Neither a

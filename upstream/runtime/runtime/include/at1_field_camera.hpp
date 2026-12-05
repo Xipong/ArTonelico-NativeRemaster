@@ -118,7 +118,7 @@ struct Publication {
     std::shared_ptr<const scene_source::Camera> lease{};
     visual_state::CameraOwner visual{};
 };
-inline std::array<Publication,16> cameras{};
+inline std::array<Publication,visual_state::CameraFrame::capacity> cameras{};
 inline std::uint64_t producer_epoch{}, publication_serial{};
 inline std::uint32_t generation_serial{};
 inline unsigned next{};
@@ -334,6 +334,18 @@ visual_updates(const scene_source::Camera &camera) noexcept {
         if(publication.camera.identity==camera.identity && publication.camera.generation==camera.generation &&
            publication.camera.sample==camera.sample)return publication.visual.updates();
     return {};
+}
+// Called once at the EE source boundary, before later camera publications
+// can compact the interval needed by this queued source. No draw traversal.
+inline visual_state::CameraFrame seal_visual_cameras(std::int64_t time_ns) {
+    visual_state::CameraFrame frame;
+    if(!current_epoch())return frame;
+    for(auto &publication:cameras) {
+        const auto &curve=publication.visual.current();
+        if(curve && curve->epoch()==scene_source::visual_epoch)
+            frame.bindings[frame.count++]=publication.visual.seal(time_ns);
+    }
+    return frame;
 }
 inline const std::shared_ptr<const scene_source::Camera> *hold_matrices_lease(
     unsigned context,const scene_source::Matrix &view,const scene_source::Matrix &projection) {
