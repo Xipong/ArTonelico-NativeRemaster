@@ -2399,6 +2399,10 @@ struct SceneWork {
             const OwnedScene *restored_by{};
             bool first_capture_available{true};
             Entry *find(const OwnedScene &scene) {
+                // A dead geometry owner can never match another publication.
+                // Release our image references; recorded copies retain theirs.
+                for(auto &entry:entries)
+                    if(entry && entry->geometry.owner.expired())entry.reset();
                 const auto at=std::find_if(entries.begin(),entries.end(),[&](const auto &entry) {
                     return entry && entry->matches(scene);
                 });
