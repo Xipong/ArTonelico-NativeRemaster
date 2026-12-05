@@ -1073,7 +1073,9 @@ At1VkRenderPipeline pc_pipeline_for(const pc_material::Material &material,
     parameters[15]=unsigned(path);
     auto fragment=AT1_VK_FRAGMENT_STATE_INIT;
     fragment.module=module;
-    fragment.entryPoint=sv(raster_depth ?
+    const bool no_frag_depth=raster_depth ||
+        (!pass.depth_write && material.depth==pc_material::DepthCompare::always);
+    fragment.entryPoint=sv(no_frag_depth ?
         (pass.dual_source ? "fs_pc_dual_raster_depth" : "fs_pc_raster_depth") :
         (pass.dual_source ? "fs_pc_dual" : "fs_pc_material"));
     fragment.targetCount=1;fragment.targets=&color;
@@ -1087,11 +1089,14 @@ At1VkRenderPipeline pc_pipeline_for(const pc_material::Material &material,
     vertices[0].arrayStride=sizeof(std::uint32_t);vertices[0].attributeCount=1;vertices[0].attributes=&index;
     vertices[1]=vertices[0];vertices[1].stepMode=At1VkVertexStepMode_Instance;vertices[1].attributes=&candidate;
     auto desc=AT1_VK_RENDER_PIPELINE_DESCRIPTOR_INIT;
-    desc.label=sv(raster_depth ? "native Qmap raster depth material" :
+    desc.label=sv(raster_depth ?
+        (indirect ? "native indirect Qmap raster depth material" : "native Qmap raster depth material") :
         indirect ? "native indirect world material" : "native world material");
     desc.layout=indirect ? g_gpu.world_indirect_pl : g_gpu.world_pl;
     desc.vertex.module=module;
-    desc.vertex.entryPoint=sv(raster_depth ? "vs_world_raster_depth" : indirect ? "vs_world_indirect" : "vs_world");
+    desc.vertex.entryPoint=sv(raster_depth ?
+        (indirect ? "vs_world_indirect_raster_depth" : "vs_world_raster_depth") :
+        indirect ? "vs_world_indirect" : "vs_world");
     desc.vertex.bufferCount=indirect ? 2 : 1;desc.vertex.buffers=vertices.data();
     desc.primitive.topology=At1VkPrimitiveTopology_TriangleList;
     desc.primitive.cullMode=At1VkCullMode_None;desc.primitive.frontFace=At1VkFrontFace_CCW;
