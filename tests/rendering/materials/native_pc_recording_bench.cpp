@@ -168,6 +168,7 @@ int recording_benchmark(int argc,char **argv) {
     measure_world=true;
     record(1,false);
     measure_world=false;capture_indirect_calls=nullptr;
+    need(!visibility_batches || world_compute_dispatches,"isolated visibility requires a recorded compute workload");
     std::printf("BENCH_COUNTS instances=%u buckets=%u passes=%u dispatches=%u draws=%u descriptor_sets=%u descriptor_entries=%u sealed_pages=%u sealed_bytes=%" PRIu64 " buffer_refs=%u set_refs=%u visibility_dependencies=%u\n",
         instances,unsigned(indirect.size()),world_passes,world_compute_dispatches,world_raster_draws,
         created_sets,descriptor_entries,sealed_pages,sealed_bytes,buffer_refs,set_refs,visibility_dependencies);
