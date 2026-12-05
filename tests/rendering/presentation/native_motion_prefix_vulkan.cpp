@@ -461,16 +461,35 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
         const auto visual_target=make_gen(width,height,width,height);
         const auto room_window=visual::VisualTarget::retain({1,width,height},visual_target->id,
             visual_target->color,visual_target->depth,0xffffffu);
-        const auto room_paint=[&] {
+        const auto room_paint=[&](const OwnedScene &scene,const OwnedScene *prior=nullptr) {
             const auto encoder=at1VkBeginEncoding(g_device);
-            need(room->record_at(100,encoder,*room_window),"paint Qmap background");
+            need(prior ? scene.record_over(*prior,100,encoder,*room_window) : scene.record_at(100,encoder,*room_window),
+                 "paint Qmap background");
             const auto pixels=read(encoder,*visual_target,LV.replay_scratch.planes->depth_owner.get());
-            room->recording_submitted(*room_window);
+            scene.recording_submitted(*room_window);
             return pixels;
         };
-        const auto room_planes=room_paint();
-        need(room_paint()==room_planes && visual_model_prefix.captures==1,"capture held visual Qmap background");
-        need(room_paint()==room_planes && visual_model_prefix.restores==1,"restore Qmap color and both depth planes");
+        const auto room_planes=room_paint(*room);
+        need(room_paint(*room)==room_planes && visual_model_prefix.captures==1,"capture held visual Qmap background");
+        need(room_paint(*room)==room_planes && visual_model_prefix.restores==1,"restore Qmap color and both depth planes");
+
+        auto actor=source;
+        actor.visual.reset();actor.visual_updates.reset();
+        actor.tint=0x80800000u;
+        actor.model[3]={24,0,16,1};
+        gpu::draw_world_geometry(state,actor);
+        auto occupied=std::make_shared<OwnedScene>(*room);
+        occupied->actions.emplace_back(OwnedScene::World{LV.ops.back().world});
+        occupied->geometry_current=false;
+        submitted();
+        need(room_paint(*occupied,room.get())!=room_planes,"foreground actor must change visible samples");
+        const auto before=rgba_z_copy_bytes;
+        measure_world=true;
+        const auto vacated=room_paint(*room,occupied.get());
+        measure_world=false;
+        const auto bytes=rgba_z_copy_bytes-before;
+        need(vacated==room_planes && bytes && bytes<plane*8,
+             "remove actor by repairing only its prior footprint in the background planes");
         reset_physical_prefix();
 
         auto binding=AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
