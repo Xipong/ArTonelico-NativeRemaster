@@ -429,10 +429,7 @@ At1VkBuffer g_params = nullptr, g_data = nullptr;
 std::uint64_t g_params_size = 0, g_data_size = 0;
 At1VkDescriptorSetLayout g_layout = nullptr;
 At1VkDescriptorSet g_group = nullptr;
-struct Command {
-    Pipeline pipeline;
-    std::uint32_t x, y;
-};
+
 
 // PS2_HITCH_LOG=<ms>: what the graphics chip was given between two pictures (commands and workgroups per kind, bytes of data), kept for the
 // last few pictures, so a slow hand-over can say what the chip was busy with (the Intel driver has no timestamp queries here).
@@ -562,7 +559,22 @@ inline void write(At1VkDevice device, At1VkBuffer buffer, std::uint64_t offset, 
 }
 }  // namespace wt
 
-std::vector<Command> g_commands;
+// Scene operations retain their source-order position. Only the diagnostics
+// consume per-pipeline totals after the recording has been submitted.
+struct SourceCommands {
+    std::uint32_t draws{},canvases{};
+    std::uint64_t draw_groups{},canvas_groups{};
+    std::uint32_t size() const noexcept { return draws+canvases; }
+    void add(Pipeline pipeline,std::uint32_t x,std::uint32_t y) {
+        if (pipeline==kSceneDraw) ++draws;
+        else ++canvases;
+        if (ps2::hitch::on()) {
+            const auto count=std::uint64_t(x)*y;
+            if (pipeline==kSceneDraw) draw_groups+=count;
+            else canvas_groups+=count;
+        }
+    }
+} g_commands;
 std::vector<std::array<std::uint32_t, kParamStride / 4>> g_param_records;
 struct Arena {
     std::unique_ptr<std::uint32_t[]> words;
@@ -851,7 +863,7 @@ std::uint32_t push_params(const std::initializer_list<std::uint32_t> values) {
 void dispatch_linear(Pipeline p, std::uint32_t items) {
     const std::uint32_t groups = (items + 63) / 64;
     if (!groups) return;
-    g_commands.push_back({p, std::min(groups, 1024u), (groups + 1023) / 1024});
+    g_commands.add(p,std::min(groups,1024u),(groups+1023)/1024);
 }
 
 constexpr std::uint32_t kCacheWords = 4u << 20;
@@ -1028,7 +1040,7 @@ void flush_batch() {
         g_why = kWhyFlush;
     }
     // Retain the command frontier used by the ordered native scene and diagnostics.
-    g_commands.push_back({kSceneDraw, std::min(prims, 1024u), (prims + 1023) / 1024});
+    g_commands.add(kSceneDraw,std::min(prims,1024u),(prims+1023)/1024);
     reset_batch();
 }
 
@@ -1647,7 +1659,9 @@ struct EncodeFrontierTrace {
     Clock::time_point begin{}, end{};
     bool async{};
     std::array<Sample,phase_count> phases{};
-    std::array<unsigned,kPipelines> records{}, transfers{}, exports{};
+    // The log format has eight historical slots. The two live kinds occupy
+    // the first two; the remaining entries are zero.
+    std::array<unsigned,8> records{}, transfers{}, exports{};
     EncodeFrontierTrace(std::uint64_t frame_, std::uint64_t serial_) : frame(frame_), serial(serial_) {}
     ~EncodeFrontierTrace() {
         // This runs after the final encoder was handed off/submitted. The
@@ -1674,7 +1688,7 @@ struct EncodeFrontierTrace {
 
 void submit() {
     require_live_device();
-    if (g_commands.empty() && !hw::scene_pending()) {
+    if (!g_commands.size() && !hw::scene_pending()) {
         visual::publish();
         return;
     }
@@ -1696,10 +1710,10 @@ void submit() {
         if (card_work) hw::scene_prepare(g_param_records);
     }
     if (ps2::hitch::on()) {
-        for (const Command &c : g_commands) {
-            ++g_hitch_now.commands[c.pipeline];
-            g_hitch_now.groups[c.pipeline] += static_cast<std::uint64_t>(c.x) * c.y;
-        }
+        g_hitch_now.commands[kSceneDraw]+=g_commands.draws;
+        g_hitch_now.commands[kNativeUi]+=g_commands.canvases;
+        g_hitch_now.groups[kSceneDraw]+=g_commands.draw_groups;
+        g_hitch_now.groups[kNativeUi]+=g_commands.canvas_groups;
         g_hitch_now.arena_bytes += g_arena.size() * 4;
     }
     std::optional<EncodeFrontierTrace> frontier;
@@ -1719,9 +1733,11 @@ void submit() {
     if(card_work) {
         hw::scene_encode(enc,~0u,{g_group,g_params,g_data,g_cache});
     }
-    for(const auto &command:g_commands) {
-        ++g_dispatches[command.pipeline];
-        if(trace)++trace->records[command.pipeline];
+    g_dispatches[kSceneDraw]+=g_commands.draws;
+    g_dispatches[kNativeUi]+=g_commands.canvases;
+    if(trace) {
+        trace->records[kSceneDraw]=g_commands.draws;
+        trace->records[kNativeUi]=g_commands.canvases;
     }
     if(trace) {trace->phases[EncodeFrontierTrace::scene].wall=EncodeFrontierTrace::Clock::now()-scene_begin;trace->phases[EncodeFrontierTrace::scene].calls=1;}
     const auto suffix_begin=trace ? EncodeFrontierTrace::Clock::now() : EncodeFrontierTrace::Clock::time_point{};
@@ -1740,7 +1756,7 @@ void submit() {
     if (!card_work || !hw::scene_encoded_work()) {
         at1VkEncoderRelease(enc);
         if(card_work)hw::scene_submitted();
-        g_commands.clear();g_param_records.clear();g_arena.clear();++g_serial;
+        g_commands={};g_param_records.clear();g_arena.clear();++g_serial;
         return;
     }
     g_live_submissions.admit("resource",trace_frame);
@@ -1757,7 +1773,7 @@ void submit() {
     j.frontier_frame=trace ? trace->frame : 0;
     j.frontier_serial=trace ? trace->serial : 0;
     post::go();
-    g_commands.clear();
+    g_commands={};
     ++g_serial;
     g_param_records.clear();
     g_arena.clear();
