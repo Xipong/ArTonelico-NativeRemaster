@@ -1513,18 +1513,27 @@ bool window_fits_drawable(at1::ui_coordinates::DisplayMetrics display) {
         display.drawable_width==int(g_surface_width) && display.drawable_height==int(g_surface_height);
 }
 
-// The pass already clears the drawable to opaque black. Pixel centres in
-// these area/point modes observe only the corresponding source footprint.
+// Black outside a certified scene box can be left to the attachment clear.
+// When repainting a changed box on a retained image, include every fragment
+// whose filter could read a changed texel, including directional AA taps.
 std::optional<std::array<unsigned,4>> nonblack_scissor(const std::uint32_t (&words)[8],
         const std::array<unsigned,4> &box,at1::window_ui::FittedViewport viewport) {
     const unsigned sw=words[0],sh=words[1],dw=words[5],dh=words[6];
-    if (!(words[7]&0x80000000u) || !sw || !sh || !dw || !dh || dw>sw || dh>sh ||
+    if (!(words[7]&0x80000000u) || !sw || !sh || !dw || !dh ||
         sw>8ull*dw || sh>8ull*dh || dw>65535 || dh>65535) return {};
     if (box[0]>sw || box[1]>sh || box[2]>sw-box[0] || box[3]>sh-box[1]) return {};
     if (!box[2] || !box[3]) return std::array<unsigned,4>{};
-    const auto interval=[](unsigned start,unsigned extent,unsigned src,unsigned dst) {
-        const auto lo=std::uint64_t(start)*dst/src;
-        const auto hi=(std::uint64_t(start+extent)*dst+src-1)/src;
+    // Reduction integrates the actual source interval on both axes. At
+    // unity the player uses a point sample. Enlargement uses at most the
+    // adjacent texel, two with cubic sharpening, or three more for edge AA.
+    unsigned radius=0;
+    if(sw<=dw && sh<=dh && (sw<dw || sh<dh))
+        radius=words[7]&1u ? 4u : words[7]&4u ? 2u : 1u;
+    const auto interval=[=](unsigned start,unsigned extent,unsigned src,unsigned dst) {
+        const auto first=start-std::min(start,radius);
+        const auto end=std::min<std::uint64_t>(src,std::uint64_t(start)+extent+radius);
+        const auto lo=std::uint64_t(first)*dst/src;
+        const auto hi=(end*dst+src-1)/src;
         // Include an output pixel on either edge for raster UV rounding.
         return std::pair{unsigned(lo ? lo-1 : 0),unsigned(std::min<std::uint64_t>(dst,hi+1))};
     };
