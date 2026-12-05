@@ -177,16 +177,20 @@ inline bool battle_atlas_ready(SourceIdentity image,SourceIdentity palette) {
     const auto proof=palettes.find(palette.bank);
     return proof!=palettes.end() && proof->second.compatible;
 }
-inline bool publish(Cpu &c,unsigned display,const Upload &value) {
-    const auto consume=submit.load(std::memory_order_acquire);
+template<class Sink>
+inline bool publish_with(Cpu &c,unsigned display,const Upload &value,Sink consume) {
     const auto epoch=publication_epoch.load(std::memory_order_acquire);
-    if(!value.valid() || !consume || !consume(c,display,value))return false;
+    if(!value.valid() || !consume(c,display,value))return false;
     auto &values=publications();
     if(source_memory_revision::ram_generation && epoch && epoch==publication_epoch.load(std::memory_order_acquire)) {
         values.sources.insert(value.source);
         if(value.source.object==battle_atlas_descriptor) values.battle_atlas.publish(value);
     }
     return true;
+}
+inline bool publish(Cpu &c,unsigned display,const Upload &value) {
+    const auto consume=submit.load(std::memory_order_acquire);
+    return consume && publish_with(c,display,value,consume);
 }
 inline void invalidate(std::uint64_t object,unsigned part=2) {
     auto &values=publications();

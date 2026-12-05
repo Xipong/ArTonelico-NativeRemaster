@@ -160,6 +160,26 @@ def queue_cost(times, visuals, from_source=None):
     return result
 
 
+def retired_queue_cost(text, outputs, from_source=None):
+    times = check_journal(text, '[at1-gpu-queue]', r'\[at1-gpu-queue\] begin samples=(\d+) period_ns=[\d.eE+-]+',
+                          r'\[at1-gpu-queue\] end samples=(\d+)', r'\[at1-gpu-queue\] submit=(\d+) elapsed_ns=(\d+)',
+                          'Vulkan retirements')
+    marks = re.findall(r'^\[workload-queue-retired\] visual=(\d+) final=(\d+) acquired=(\d+) presented=(\d+)$', text, re.M)
+    if len(marks) != 1:
+        raise ValueError('Missing or duplicated final Vulkan retirement')
+    visual, final, acquired, presented = map(int, marks[0])
+    if final != len(times) or visual > final or any(int(row[1]) != i for i, row in enumerate(times, 1)):
+        raise ValueError('Vulkan timestamps do not cover every retired submission')
+    if acquired != presented or presented != len(outputs):
+        raise ValueError('Vulkan acquired drawables differ from successful presentations')
+    if outputs[-1]['submit'] > visual:
+        raise ValueError('Displayed output exceeds the visual retirement')
+    # The final journal covers all queue work, including any shutdown drain.
+    costs = queue_cost(times, outputs, from_source)
+    return {**costs, 'gpu_submissions':final, 'gpu_shutdown_submissions':final - visual,
+            'wsi_acquired':acquired, 'wsi_presented':presented}
+
+
 def inspect(folder, frames, advanced, gpu, from_source=None):
     log = folder / 'native.log'
     text = log.read_text(errors='replace')
@@ -204,10 +224,7 @@ def inspect(folder, frames, advanced, gpu, from_source=None):
             raise ValueError('Missing guest SPU stream checksum')
         result['spu_pcm_sha256'] = producer[0]
     if gpu:
-        times = check_journal(text, '[at1-gpu-queue]', r'\[at1-gpu-queue\] begin samples=(\d+) period_ns=[\d.eE+-]+',
-                              r'\[at1-gpu-queue\] end samples=(\d+)', r'\[at1-gpu-queue\] submit=(\d+) elapsed_ns=(\d+)',
-                              'Vulkan retirements')
-        result.update(queue_cost(times, rows, from_source))
+        result.update(retired_queue_cost(text, rows, from_source))
     return result, rows
 
 

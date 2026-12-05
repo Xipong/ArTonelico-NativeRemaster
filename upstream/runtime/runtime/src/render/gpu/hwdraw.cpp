@@ -278,10 +278,11 @@ struct Look {
     bool surface_rgb = false;
     bool solid_screen = false; // constant RGBA and raw Z, with no fragment-side operations
     bool ct24_sprite = false; // textured Screen color with no depth or coverage side effects
+    bool opaque_depth_sprite = false; // writes sampled RGB and both flat depth representations
     bool reads_fork_alpha = false; // first CT24 draw reads alpha from the preceding generation
     unsigned pabe_pass = 0; // 1: blended alpha-bit7, 2: unblended complement; exact scene only
     bool operator==(const Look &o) const {
-        return ok == o.ok && skip == o.skip && two_pass == o.two_pass && alpha_out == o.alpha_out && alpha_two == o.alpha_two && zwrite == o.zwrite && src == o.src && dst == o.dst && op == o.op && blend == o.blend && premul == o.premul && fix == o.fix && ztest == o.ztest && mask == o.mask && constant == o.constant && scene_rgba8 == o.scene_rgba8 && pabe_pass == o.pabe_pass && gs_source_over == o.gs_source_over && native_compose == o.native_compose && direct_color == o.direct_color && sloped_depth == o.sloped_depth && solid_screen == o.solid_screen && ct24_sprite == o.ct24_sprite && surface_rgb == o.surface_rgb;
+        return ok == o.ok && skip == o.skip && two_pass == o.two_pass && alpha_out == o.alpha_out && alpha_two == o.alpha_two && zwrite == o.zwrite && src == o.src && dst == o.dst && op == o.op && blend == o.blend && premul == o.premul && fix == o.fix && ztest == o.ztest && mask == o.mask && constant == o.constant && scene_rgba8 == o.scene_rgba8 && pabe_pass == o.pabe_pass && gs_source_over == o.gs_source_over && native_compose == o.native_compose && direct_color == o.direct_color && sloped_depth == o.sloped_depth && solid_screen == o.solid_screen && ct24_sprite == o.ct24_sprite && opaque_depth_sprite == o.opaque_depth_sprite && surface_rgb == o.surface_rgb;
     }
 };
 
@@ -682,7 +683,8 @@ struct Gpu {
     At1VkDescriptorSetLayout render_layout = nullptr;
     At1VkPipelineLayout render_pl = nullptr;
     At1VkDescriptorSetLayout local_color_layout{};
-    At1VkPipelineLayout local_color_pl{};
+    At1VkPipelineLayout local_color_pl{},covered_field_pl{};
+    At1VkShaderModule covered_field_module{};
     At1VkShaderModule local_color_module{};
     At1VkDescriptorSetLayout fork_alpha_layout = nullptr;
     At1VkPipelineLayout fork_alpha_pl = nullptr;
@@ -746,7 +748,7 @@ At1VkBlendFactor factor_of(std::uint32_t f) {
 
 std::uint64_t pipe_key(const Look &l, bool depth_only, bool alpha_only,bool local_color=false) {
     return (l.blend ? 1u : 0u) | (l.src << 1) | (l.dst << 4) | (l.op << 7) | (l.ztest << 9) | ((l.zwrite ? 1u : 0u) << 11) | (l.mask << 12) | ((l.two_pass ? 1u : 0u) << 16) | ((depth_only ? 1u : 0u) << 17) | ((alpha_only ? 1u : 0u) << 18) | (std::uint32_t(l.direct_color)<<19) | (l.premul << 20) | ((l.fix ? 1u : 0u) << 22) | ((l.scene_rgba8 ? 1u : 0u) << 23) | (l.pabe_pass << 24) | ((l.gs_source_over ? 1u : 0u) << 26) | (std::uint32_t(l.sloped_depth) << 28) | (std::uint32_t(l.native_compose)<<29) | (std::uint32_t(l.fused_afail)<<30) | (std::uint32_t(l.hardware_z)<<31) | (std::uint64_t(l.live_exact_depth)<<32) |
-        (std::uint64_t(l.reads_fork_alpha)<<33) | (std::uint64_t(l.solid_screen)<<34) | (std::uint64_t(l.ct24_sprite)<<35) | (std::uint64_t(local_color)<<36) | (std::uint64_t(l.surface_rgb)<<37);
+        (std::uint64_t(l.reads_fork_alpha)<<33) | (std::uint64_t(l.solid_screen)<<34) | (std::uint64_t(l.ct24_sprite)<<35) | (std::uint64_t(local_color)<<36) | (std::uint64_t(l.opaque_depth_sprite)<<37) | (std::uint64_t(l.surface_rgb)<<38);
 }
 
 bool writes_depth(const Look &l, bool depth_only, bool alpha_only) {
@@ -773,6 +775,8 @@ struct RasterProgramKey {
     std::array<std::uint32_t,2> masks{};
     At1VkTextureFormat depth{};
     std::uint32_t colors{},streams{};
+    bool field_vertex{};
+    bool stock_level_zero{};
     bool operator==(const RasterProgramKey &) const = default;
 };
 // Vulkan consumes descriptors synchronously. A startup request owns every
@@ -815,13 +819,15 @@ using RasterParameters=std::array<std::uint32_t,AT1_VK_RASTER_PARAMETER_WORDS>;
 // A source material is a small immutable value. Only initialization creates
 // Vulkan programs; recording selects a precompiled signature and copies values.
 At1VkRenderPipeline raster_material(At1VkRenderPipelineDescriptor &desc,
-        const RasterParameters &parameters,PipelineUse use) {
+        const RasterParameters &parameters,PipelineUse use,bool stock_level_zero=false) {
     desc.nativeRaster=true;
     RasterProgramKey key{.layout=desc.layout,.vertex=desc.vertex.module,
         .fragment=desc.fragment->module,.vertex_entry=desc.vertex.entryPoint.data,
         .fragment_entry=desc.fragment->entryPoint.data,
         .depth=desc.depthStencil ? desc.depthStencil->format : At1VkTextureFormat_Undefined,
-        .colors=std::uint32_t(desc.fragment->targetCount),.streams=std::uint32_t(desc.vertex.bufferCount)};
+        .colors=std::uint32_t(desc.fragment->targetCount),.streams=std::uint32_t(desc.vertex.bufferCount),
+        .field_vertex=desc.vertex.constantCount!=0,
+        .stock_level_zero=stock_level_zero};
     for(unsigned i=0;i<key.colors;++i) {
         key.formats[i]=desc.fragment->targets[i].format;
         key.masks[i]=g_native_color_state ? 0u : desc.fragment->targets[i].writeMask;
@@ -953,6 +959,7 @@ At1VkRenderPipeline build_pipeline(const Look &l, bool depth_only, bool alpha_on
     const bool solid_screen=l.solid_screen && (l.hardware_z || !l.ztest);
     if (solid_screen) fragment=write_integer_depth ? "fs_solid_screen" : "fs_solid_screen_color";
     if (l.ct24_sprite) fragment="fs_ct24_sprite";
+    if (l.opaque_depth_sprite) fragment="fs_opaque_depth_sprite";
     if (l.surface_rgb) fragment="fs_surface_rgb";
     if (local_color) { fs.module=g_gpu.local_color_module;fragment="fs_ct24_local"; }
     if (l.reads_fork_alpha) fragment="fs_ct24_fork";
@@ -971,7 +978,7 @@ At1VkRenderPipeline build_pipeline(const Look &l, bool depth_only, bool alpha_on
     d.vertex.bufferCount = 1;
     d.vertex.buffers = &vbl;
     if (solid_screen) d.vertex.entryPoint=sv("vs_solid_screen");
-    if (l.ct24_sprite || l.surface_rgb) d.vertex.entryPoint=sv("vs_ct24_sprite");
+    if (l.ct24_sprite || l.opaque_depth_sprite || l.surface_rgb) d.vertex.entryPoint=sv("vs_ct24_sprite");
     if (world) {
         d.vertex.entryPoint=sv("vs_world");
         d.vertex.bufferCount=1;
@@ -1076,8 +1083,9 @@ struct PcDualColor {
 
 At1VkRenderPipeline pc_pipeline_for(const pc_material::Material &material,
         const pc_material::CoveragePass &pass,WorldPath path,bool replacement,PipelineUse use,
-        bool indirect=false) {
-    const auto key=pc_pipeline_key(material,pass,path,replacement)|(std::uint64_t(indirect)<<27);
+        bool indirect=false,bool covered_field=false,bool stock_level_zero=false) {
+    const auto key=pc_pipeline_key(material,pass,path,replacement)|(std::uint64_t(indirect)<<27)|
+        (std::uint64_t(covered_field)<<33)|(std::uint64_t(stock_level_zero)<<34);
     if(const auto found=g_gpu.pc_pipelines.find(key);found!=g_gpu.pc_pipelines.end())return found->second;
 
     // An unused secondary blend source leaves the first output untouched.
@@ -1115,6 +1123,23 @@ At1VkRenderPipeline pc_pipeline_for(const pc_material::Material &material,
     fragment.module=g_gpu.render_module;
     fragment.entryPoint=sv(color_only ? g_gpu.pc_color_entry : g_gpu.pc_depth_entry);
     fragment.targetCount=1;fragment.targets=&color;
+    std::array<At1VkColorTargetState,2> covered_targets{AT1_VK_COLOR_TARGET_STATE_INIT,color};
+    if (covered_field) {
+        covered_targets[0].format=At1VkTextureFormat_R32Uint;
+        covered_targets[0].writeMask=1;
+        fragment.module=g_gpu.covered_field_module;
+        fragment.entryPoint=sv("fs_covered_field");
+        fragment.targets=covered_targets.data();fragment.targetCount=covered_targets.size();
+        // A failed alpha test re-emits the current Z. It passes equality
+        // here, while the shader still applies the material's exact Z test.
+        depth.depthCompare=At1VkCompareFunction_GreaterEqual;
+        depth.depthWriteEnabled=AT1_VK_TRUE;
+    }
+
+    if (stock_level_zero) {
+        static const At1VkConstantEntry level_zero{sv("stock_level_zero"),1.0};
+        fragment.constants=&level_zero;fragment.constantCount=1;
+    }
 
     auto index=AT1_VK_VERTEX_ATTRIBUTE_INIT;
     index.format=At1VkTextureFormat_R32Uint;index.shaderLocation=0;
@@ -1126,19 +1151,22 @@ At1VkRenderPipeline pc_pipeline_for(const pc_material::Material &material,
     vertices[1]=vertices[0];vertices[1].stepMode=At1VkVertexStepMode_Instance;vertices[1].attributes=&candidate;
     auto desc=AT1_VK_RENDER_PIPELINE_DESCRIPTOR_INIT;
     desc.label=sv(indirect ? "native indirect world material" : "native world material");
-    desc.layout=indirect ? g_gpu.world_indirect_pl : g_gpu.world_pl;
+    desc.layout=covered_field ? g_gpu.covered_field_pl : indirect ? g_gpu.world_indirect_pl : g_gpu.world_pl;
     desc.vertex.module=g_gpu.render_module;
-    // Depth-independent programs keep their original vertex path. Every
-    // depth-dependent material in this route shares one conservative program;
-    // no per-object eligibility bit participates in the raster bucket key.
-    desc.vertex.entryPoint=sv(color_only ?
-        (indirect ? "vs_world_indirect" : "vs_world") :
-        (indirect ? "vs_pc_world_indirect" : "vs_pc_world"));
+    // The material already owns its geometry path. Field vertices never
+    // execute model programs or particle projection, including indirect draws.
+    static const At1VkConstantEntry field_vertex[]{{sv("FIELD_VERTEX"),1.0},{sv("QMAP_BILLBOARD"),1.0}};
+    if (path==WorldPath::field) {
+        desc.vertex.constantCount=covered_field ? 2 : 1;
+        desc.vertex.constants=field_vertex;
+    }
+    // Keep a single conservative transform for each vertex interface.
+    desc.vertex.entryPoint=sv(covered_field ? "vs_covered_field" : indirect ? "vs_world_indirect" : "vs_world");
     desc.vertex.bufferCount=indirect ? 2 : 1;desc.vertex.buffers=vertices.data();
     desc.primitive.topology=At1VkPrimitiveTopology_TriangleList;
     desc.primitive.cullMode=At1VkCullMode_None;desc.primitive.frontFace=At1VkFrontFace_CCW;
     desc.depthStencil=&depth;desc.fragment=&fragment;
-    const auto result=raster_material(desc,parameters,use);
+    const auto result=raster_material(desc,parameters,use,stock_level_zero);
     if(result && use!=PipelineUse::Program && use!=PipelineUse::Collect)g_gpu.pc_pipelines.emplace(key,result);
 
     return result;
@@ -1388,6 +1416,10 @@ bool build_layouts(Context &c) {
     auto camera=model;camera.binding=2;
     G.world_camera_layout=make_layout(c,{camera});
     G.world_pl=pipeline_layout({G.world_layout,G.world_camera_layout});
+    if (G.local_color_layout && at1VkDeviceHasFeature(c.device,At1VkFeatureName_IndependentBlend)) {
+        G.covered_field_pl=pipeline_layout({G.world_layout,G.world_camera_layout,G.local_color_layout});
+        if (!G.covered_field_pl)return false;
+    }
     if (G.world_indirect) {
         auto candidates=AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
         candidates.binding=3; candidates.visibility=At1VkShaderStage_Vertex|At1VkShaderStage_Compute;
@@ -1428,6 +1460,10 @@ bool build_layouts(Context &c) {
     if (G.local_color_pl) {
         G.local_color_module=at1VkCompileColorInputShader(c.device,&rmd,sv("fs_ct24_local"),1,6);
         if (!G.local_color_module) return false;
+    }
+    if (G.covered_field_pl) {
+        G.covered_field_module=at1VkCompileColorInputShader(c.device,&rmd,sv("fs_covered_field"),2,6);
+        if (!G.covered_field_module) return false;
     }
     return G.render_module != nullptr;
 }
@@ -1560,8 +1596,10 @@ struct SceneDepth {
     }
     At1VkTexture texture{};
     At1VkTexture integer{}, snapshot{};
+    At1VkDescriptorSet local_input{};
     NativeDepthSync::CachedGroup export_binding;
     ~SceneDepth() {
+        if (local_input)memlog::del_group(local_input);
         export_binding.reset();
         if (snapshot) memlog::del_texture(snapshot);
         if (integer) memlog::del_texture(integer);
@@ -1906,7 +1944,10 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
         std::vector<std::array<std::uint32_t,kHwSetup>> source_setups;
         std::size_t world_actions{};
         scene_snapshot_batch::Rect screen_writes{};
-        bool bounded_writers{true},local_sprites{},ordered_sprites{},raster_only{};
+        std::optional<std::array<std::uint8_t,3>> opening_rgb;
+        struct SpriteSpan { std::size_t first,end;scene_snapshot_batch::Rect area; };
+        std::vector<SpriteSpan> local_sprite_spans;
+        bool bounded_writers{true},local_sprites{},raster_only{};
         std::vector<scene_snapshot_batch::Rect> bounds;
         std::vector<HeldFieldWave> fields;
         std::size_t field_prefix{},prefix_waves{},prefix_draws{};
@@ -2154,6 +2195,19 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
             return !std::memcmp(&before,&after,sizeof(Vtx));
         });
     }
+    // A decoded image with alpha=128 leaves RGB independent of the destination
+    // in (Cs-Cd)*As/128+Cd. Both depth writes still belong to this sprite.
+    static bool opaque_depth_draw(const Draw &draw,const std::uint32_t *s,std::span<const Vtx> vertices) {
+        const auto &look=draw.run.look;
+        if (!look.zwrite || look.ztest || look.sloped_depth || !look.native_compose || look.scene_rgba8 ||
+            !draw.destination || draw.self_source || !draw.texture || draw.run.shapes!=1 || vertices.size()!=6 ||
+            !g_native_color_state || look.mask!=7 || s[3]!=PSMCT24 || s[4] || s[40] || s[49] || s[51] || s[52]) return false;
+        constexpr unsigned fixed_uv_over=2u|8u|16u|512u|2048u|8192u;
+        constexpr unsigned charts=4u|32u|64u|1024u|8192u|16384u;
+        if ((s[0]&~(16384u|32768u))!=fixed_uv_over || (s[7]&0xf0ffffffu)!=0x44100u || (s[41]&~charts)) return false;
+        return draw.texture->alpha==pc_material::AlphaRange::constant(128) &&
+            std::ranges::all_of(vertices,[](const Vtx &v){return v.a==128.f;});
+    }
     void hold_draw(Draw draw,const std::uint32_t *setup,std::span<const Vtx> vertices) {
         unsigned source_mode=0;
         auto &look=draw.run.look;
@@ -2175,6 +2229,12 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
                     look.blend=false;look.src=kOne;look.dst=kZero;look.op=0;
                 }
             }
+        }
+        if (opaque_depth_draw(draw,setup,vertices)) {
+            source_mode=2;
+            draw.destination=false;
+            look.direct_color=look.opaque_depth_sprite=true;
+            look.blend=false;look.src=kOne;look.dst=kZero;look.op=0;
         }
         const unsigned effective_mode=source_mode ? source_mode : setup[51];
         if (held_setups.empty() || !same_setup(held_setups.back(),setup,effective_mode)) {
@@ -3510,6 +3570,7 @@ void make_depth(Gen &g,bool working_float=true,std::uint64_t trace_source=0) {
     td.format = At1VkTextureFormat_R32Uint;
     td.usage = At1VkTextureUsage_ColorAttachment | At1VkTextureUsage_TextureBinding |
         At1VkTextureUsage_StorageBinding | At1VkTextureUsage_CopySrc | At1VkTextureUsage_CopyDst;
+    if (g_gpu.covered_field_pl) td.usage|=At1VkTextureUsage_InputAttachment;
     auto &exact = *g.depth_owner;
     {
         const hitch_history::Scope allocate(trace_source ? "display-bank-allocate-integer-depth" : nullptr,
@@ -4243,6 +4304,9 @@ static void prepare_scene_pipelines() {
         build_pipeline(solid,false,false,PipelineUse::Collect);
     }
     if (g_native_color_state) {
+        Look opaque;
+        opaque.zwrite=opaque.opaque_depth_sprite=true;
+        build_pipeline(opaque,false,false,PipelineUse::Collect);
         Look sprite;
         Look rgb;rgb.surface_rgb=true;rgb.mask=7;
         build_pipeline(rgb,false,false,PipelineUse::Collect);
@@ -4250,20 +4314,27 @@ static void prepare_scene_pipelines() {
         build_pipeline(sprite,false,false,PipelineUse::Collect);
         if (g_gpu.local_color_pl) build_pipeline(sprite,false,false,PipelineUse::Collect,
             FieldPipeline::none,WorldPath::none,true);
+        sprite.zwrite=true;
+        build_pipeline(sprite,false,false,PipelineUse::Collect);
     }
     build_pipeline(fork_alpha_look(),false,false,PipelineUse::Collect);
 }
 static void prepare_native_scene_pipelines() {
     if(!g_native_color_state)return;
+    for(const auto path:{WorldPath::field,WorldPath::model})
     for(const bool indirect:{false,true}) {
         if(indirect && !g_gpu.world_indirect)continue;
-        pc_material::Material material;
-        pc_material::CoveragePass pass;pass.color_mask=15;
-        // A depth-independent pass needs neither a depth test nor an export.
-        // Depth-dependent passes share the ordinary exact fragment-depth path.
-        pc_pipeline_for(material,pass,WorldPath::field,false,PipelineUse::Collect,indirect);
-        pass.depth_write=true;
-        pc_pipeline_for(material,pass,WorldPath::field,false,PipelineUse::Collect,indirect);
+        for(const bool stock:{false,true}) {
+            pc_material::Material material;
+            pc_material::CoveragePass pass;pass.color_mask=15;
+            // A depth-independent pass needs neither a depth test nor an export.
+            // Depth-dependent passes share the ordinary exact fragment-depth path.
+            pc_pipeline_for(material,pass,path,false,PipelineUse::Collect,indirect,false,stock);
+            pass.depth_write=true;
+            pc_pipeline_for(material,pass,path,false,PipelineUse::Collect,indirect,false,stock);
+            if (path==WorldPath::field && !indirect && g_gpu.covered_field_module)
+                pc_pipeline_for(material,pass,path,false,PipelineUse::Collect,false,true,stock);
+        }
     }
 }
 
@@ -6500,13 +6571,13 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
         // CT24 HUD and title sprites use decoded level zero and fixed UV.
         // Retain the ordered destination snapshot for source-over and the
         // attachment's unit-add blend for premultiplied source contribution.
-        constexpr unsigned sprite_flags=2u|8u|16u|32u|512u|2048u|8192u;
+        constexpr unsigned sprite_flags=2u|8u|16u|512u|2048u|8192u;
         constexpr unsigned sprite_charts=4u|32u|64u|1024u|8192u|16384u;
         const auto sprite_modes=modes&0xf0ffffffu; // wrap modes stay material inputs
         l.ct24_sprite=g_native_color_state && ordinary && primitive_kind==1 && plain_material &&
-            l.native_compose && !l.sloped_depth && !l.zwrite && !l.ztest && l.mask==7 &&
+            l.native_compose && !l.zwrite && !l.sloped_depth && !l.ztest && l.mask==7 &&
             s[3]==PSMCT24 && !s[4] && !w[40] && !(w[41]&~sprite_charts) && !w[52] &&
-            (s[0]&~(16384u|32768u))==sprite_flags &&
+            (s[0]&~(32u|16384u|32768u))==sprite_flags &&
             ((sprite_modes==0x44100u && !w[51]) || (sprite_modes==0x48100u && w[51]==3u));
         if (!pipelines_ok(l)) return fail("pipeline unavailable");
         if (LV.runs.size() == pending || !(LV.runs.back().look == l) ||
@@ -8285,7 +8356,8 @@ scene_snapshot_batch::Rect particle_sample_bounds(scene_snapshot_batch::Rect box
 // Project the immutable resource's bounds to limit ordered snapshots.
 // Both source and sampled draws project and rasterize the fan's surviving
 // corners on the GPU.
-template<bool prove_empty=false>
+enum class WorldBoundsUse { snapshot, visibility_test, restore };
+template<WorldBoundsUse use=WorldBoundsUse::snapshot>
 scene_snapshot_batch::Rect world_sample_bounds(const WorldInstance &node,const WorldUniform &state,
                                                 const scene_source::Camera &camera) {
     const auto &clip=node.scissor;
@@ -8300,7 +8372,7 @@ scene_snapshot_batch::Rect world_sample_bounds(const WorldInstance &node,const W
     auto basis=state.billboard;
     basis[3]=multiply(camera.view,basis[3]);
     auto magnitude_basis=state.billboard;
-    if constexpr (prove_empty) magnitude_basis[3]=multiply(camera.view,magnitude_basis[3],true);
+    if constexpr (use!=WorldBoundsUse::snapshot) magnitude_basis[3]=multiply(camera.view,magnitude_basis[3],true);
     std::array<float,2> lo{INFINITY,INFINITY},hi{-INFINITY,-INFINITY};
     // Flat field quads have only four distinct AABB corners.
     const auto corners=node.mesh->bounds[0][2]==node.mesh->bounds[1][2] ? 4u : 8u;
@@ -8312,11 +8384,10 @@ scene_snapshot_batch::Rect world_sample_bounds(const WorldInstance &node,const W
         const auto p=multiply(camera.projection,view);
         if (!scene_source::finite(p) || p[3]<=0.f) return box; // near crossing: GPU owns clipping
         scene_source::Vector error{};
-        if constexpr (prove_empty) {
-            // The caller only tests emptiness. A projected corner inside
-            // the scissor already makes the padded AABB nonempty. Uncertain
-            // projections elsewhere in the box also keep the draw.
-            if (!corner) {
+        if constexpr (use!=WorldBoundsUse::snapshot) {
+            // An emptiness query can stop at any covered corner. Repairing
+            // a visual slot needs the full conservative projected interval.
+            if (use==WorldBoundsUse::visibility_test && !corner) {
                 const float x=scene_project_x(p[0]/p[3]-state.xy_kind[0]/16.f,
                                               unsigned(state.rect[0]),state.rect[3]);
                 const float y=p[1]/p[3]-state.xy_kind[1]/16.f;
@@ -8338,7 +8409,7 @@ scene_snapshot_batch::Rect world_sample_bounds(const WorldInstance &node,const W
             float value=(projected*16.f-state.xy_kind[axis])/16.f;
             if (!axis) value=scene_project_x(value,unsigned(state.rect[0]),state.rect[3]);
             float padding=0.f;
-            if constexpr (prove_empty) {
+            if constexpr (use!=WorldBoundsUse::snapshot) {
                 const float quotient=(error[axis]+std::abs(projected)*error[3])/(p[3]-error[3]);
                 const float aperture=axis ? 1.f : state.rect[3];
                 // The shader snaps to 1/16 logical pixel before applying the aperture.
@@ -9369,6 +9440,43 @@ public:
         commands_.reset(pass_);
         return pass_;
     }
+    bool begin_covered_field(At1VkEncoder encoder,const WorldAttachments &target,At1VkDescriptorSet input,
+                             const At1VkColor *clear=nullptr) {
+        const std::array views{target.exact,target.color,target.depth};
+        if (!clear && ordered_targets_==input && pass_encoder_==encoder && views_==views && pending_.empty())return true;
+        if (!close(world_split_order | world_split_depth))return false;
+        std::array<At1VkRenderPassColorAttachment,2> colors{
+            AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT,AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT};
+        auto z=AT1_VK_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
+        auto desc=target.pass(colors,z);
+        if (clear) {
+            colors[0].clearValue=*clear;
+            colors[0].loadOp=colors[1].loadOp=z.depthLoadOp=At1VkLoadOp_Clear;
+            z.depthClearValue=0.f;
+        }
+        std::swap(colors[0],colors[1]);
+        desc.label=sv("Qmap framebuffer-only coverage");
+        pass_=at1VkEncoderBeginColorInputPass(encoder,&desc);
+        if (!pass_)return false;
+        pass_encoder_=encoder;views_=views;ordered_targets_=input;commands_.reset(pass_);
+        at1VkRenderPassSetDescriptorSet(pass_,2,input,0,nullptr);
+        ++pass_count;
+        return true;
+    }
+    bool record_covered_field(At1VkEncoder encoder,const WorldAttachments &target,At1VkDescriptorSet input,
+                              At1VkRenderPipeline pipeline,const WorldPaint &paint,unsigned vertices) {
+        if (!begin_covered_field(encoder,target,input))return false;
+        commands_.pipeline(pipeline);
+        commands_.binding(0,paint.material,paint.material_offsets.data(),paint.material_offsets.size());
+        commands_.binding(1,paint.camera,&paint.camera_offset);
+        commands_.vertices(0,paint.vertices);commands_.scissor(paint.scissor.data());
+        if (paint.blend)commands_.blend(paint.blend_constant);
+        commands_.draw(vertices,paint.first,paint.instance);
+        ++draw_count;++native_draws;
+        if (auto *frame=draw_trace::current) ++frame->visible_on_cpu;
+        if (draw_audit_)draw_audit_->direct(paint,draw_count-1,1);
+        return true;
+    }
     bool record_map_ordered(At1VkEncoder encoder,At1VkTexture depth_view,At1VkTexture color,At1VkTexture exact,
                             At1VkDescriptorSet targets,
                             const WorldPaint &run) {
@@ -9629,10 +9737,65 @@ void mark_world_depth(SceneDepth &depth,const WorldInstance &node,const WorldDra
     // demand. Reduced authored scissors already bound the hardware writes.
     if (affine && sc==node.scissor && depth.needs_depth_bounds(bounds) && node.mesh->unit_w &&
         !state.parameters[2] && state.xy_kind[3]<2.f) {
-        bounds=world_sample_bounds<true>(node,state,camera);
+        bounds=world_sample_bounds<WorldBoundsUse::visibility_test>(node,state,camera);
         if (!bounds.area()) return;
     }
     depth.mark_native_depth_write(node.material->setup[23],true,bounds);
+}
+
+bool can_use_stock_level_zero(const WorldMaterial &material) {
+    const auto &words=material.setup;
+    if (!(words[0]&2u)) return true; // untextured color never enters the sampler
+    constexpr unsigned surface_or_feedback=4194304u|4096u|8u|16u;
+    if (!material.native_image || material.replacement || words[52] || (words[41]&surface_or_feedback)) return false;
+    // The native anisotropic footprint is only enabled for direct color.
+    // Indexed atlases retain their authored bilinear taps at every scale.
+    const auto format=words[14];
+    const bool direct=format==PSMCT32 || format==PSMCT24 || format==PSMCT16 || format==PSMCT16S;
+    return !direct || words[41]!=1048576u || !(words[0]&16384u);
+}
+
+At1VkDescriptorSet covered_depth_input(SceneDepth &depth) {
+    if (!depth.local_input) {
+        auto entry=AT1_VK_DESCRIPTOR_SET_ENTRY_INIT;
+        entry.binding=6;entry.textureView=depth.integer;
+        auto desc=AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;
+        desc.layout=g_gpu.local_color_layout;desc.entryCount=1;desc.entries=&entry;
+        depth.local_input=memlog::new_group(LV.ctx.device,&desc);
+    }
+    return depth.local_input;
+}
+
+// Evaluate both outcomes of a stock field material in raster order. The
+// existing D32 must be an exact Z16 value so retaining raw Z on the failed
+// alpha outcome also reproduces its original D32 bits.
+std::optional<bool> covered_field(At1VkEncoder encoder,SceneRenderPass &pass,Gen &target,
+        const WorldInstance &node,const pc_material::Material &material,WorldPaint &paint,
+        At1VkTexture color,At1VkTexture floating,unsigned vertices,unsigned instances) {
+    using Gate=pc_material::Gate;
+    auto &depth=*target.depth_owner;
+    const auto &a=material.passes[0],&b=material.passes[1];
+    if (!g_gpu.covered_field_module || node.source.object.source.version!=scene_source::qmap_version ||
+        node.source.object.program || node.source.object.space!=scene_source::WorldSpace::billboard ||
+        node.material->replacement || node.sampled_surface || !node.mesh->unit_w || node.state.xy_kind[3]>=2.f ||
+        vertices!=6 || instances!=1 ||
+        !depth.z16_range || !depth.exact_float_view ||
+        !(at1VkTextureGetUsage(depth.integer)&At1VkTextureUsage_InputAttachment) ||
+        node.material->setup[23]!=0xffffu || material.pass_count!=2 || paint.indirect ||
+        material.depth==pc_material::DepthCompare::always || a.gate!=Gate::passed || b.gate!=Gate::failed ||
+        a.color_mask!=7 || b.color_mask!=a.color_mask || !a.depth_write || b.depth_write ||
+        a.alpha_only || b.alpha_only || a.dual_source || b.dual_source) return {};
+    if (depth.integer_pending()) {
+        if (!depth.integer_derivable_)return {};
+        if (!pass.close(world_split_depth))return false;
+        depth.ensure_integer(encoder,target.w,target.h,floating);
+    }
+    const auto input=covered_depth_input(depth);
+    const auto pipeline=pc_pipeline_for(material,a,WorldPath::field,false,PipelineUse::Draw,false,true,
+        can_use_stock_level_zero(*node.material));
+    if (!pipeline || !input)return false;
+    pass.audit_object(node,depth,material,&paint,vertices,instances,"ordered_coverage");
+    return pass.record_covered_field(encoder,{color,depth.integer,floating},input,pipeline,paint,vertices);
 }
 
 bool record_prepared_world(At1VkEncoder encoder,SceneRenderPass &world_pass,
@@ -9672,6 +9835,8 @@ bool record_prepared_world(At1VkEncoder encoder,SceneRenderPass &world_pass,
     paint.camera=camera->group.get();
     paint.camera_offset=static_cast<std::uint32_t>(camera->slice.offset);
     if(paint.indirect)paint.camera_page=camera->slice.buffer;
+    if (const auto folded=covered_field(encoder,world_pass,target,node,prepared.material,paint,
+            color,depth_view,prepared.vertices,prepared.instances))return *folded;
     world_pass.audit_object(node,*target.depth_owner,prepared.material,&paint,prepared.vertices,prepared.instances,"prepared");
     const WorldAttachments attachments{color,nullptr,depth_view,nullptr,nullptr};
     const auto first=paint.first;
@@ -9691,7 +9856,7 @@ bool world_pc_pipelines(const WorldInstance &node,const WorldMaterialPlan &plan,
         std::array<At1VkRenderPipeline,4> pipelines{};
         for(unsigned i=0;i<material.pass_count;++i) {
             pipelines[i]=pc_pipeline_for(material,material.passes[i],path,bool(node.material->replacement),PipelineUse::Draw,
-                g_gpu.world_indirect && material.pass_count==1);
+                g_gpu.world_indirect && material.pass_count==1,false,can_use_stock_level_zero(*node.material));
             if(!pipelines[i])return false;
         }
         resident=pipelines;
@@ -9825,7 +9990,7 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         scene_snapshot_batch::Rect bounds{s[0],s[1],s[2],s[3]};
         if (!sample.object.program && sample.object.space!=scene_source::WorldSpace::particle &&
             node.mesh->unit_w && !state.floor_info[0] && !state.parameters[2] && state.xy_kind[3]<2.f)
-            bounds=world_sample_bounds(node,state,sample_camera);
+            bounds=world_sample_bounds<WorldBoundsUse::restore>(node,state,sample_camera);
         if (bounds.area()) *suffix=scene_snapshot_batch::unite(*suffix,bounds);
     }
     const bool held=&state==&node.state;
@@ -9924,7 +10089,7 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
     // projection cannot reach the scissor in either coverage pass.
     if (native && pc.pass_count>1 && path==WorldPath::field && !clipped &&
         node.mesh->unit_w && !state.parameters[2] && state.xy_kind[3]<2.f &&
-        !world_sample_bounds<true>(node,state,sample_camera).area()) {
+        !world_sample_bounds<WorldBoundsUse::visibility_test>(node,state,sample_camera).area()) {
         world_pass.audit_object(node,depth,pc,nullptr,0,0,"outside_scissor");
         return true;
     }
@@ -9961,8 +10126,6 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
     const bool dirty_program=&program!=&node.program_state && program!=node.program_state;
     const bool dynamic_parameters=dirty_state || dirty_program;
     if(dynamic_parameters) {
-        // Resident draws can open the pass before its first sampled pose.
-        if(!uploads.poses.started())world_pass.interrupt_for_independent_input();
         if(!uploads.start_poses())return false;
         if(dirty_state)uniform=uploads.poses.append(pose());
         if(dirty_program)program_uniform=uploads.poses.append(program);
@@ -10061,6 +10224,14 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         if(!apply_world_coverage(paint,node,pc,sample,state,sample_camera)) {
             world_pass.audit_object(node,depth,pc,nullptr,0,0,"empty_bounds");
             return true;
+        }
+        if (path==WorldPath::field && !clipped) {
+            if (const auto folded=covered_field(encoder,world_pass,target,node,pc,paint,color,depth_view,draw_count,instances)) {
+#ifdef _WIN32
+                if (*folded)observe_player(observe_rgb);
+#endif
+                return *folded;
+            }
         }
         world_pass.audit_object(node,depth,pc,&paint,draw_count,instances,
             indirect ? "indirect" : "native_direct");
@@ -10513,6 +10684,36 @@ void cull_covered_screen_draws(const OwnedScene &scene,std::span<scene_snapshot_
     }
 }
 
+// Check the emitted CT24 rectangle: its projection must cover the actual
+// drawable, and its RGB must be independent of the preserved alpha and Z.
+std::optional<std::array<std::uint8_t,3>> opening_screen_rgb(const OwnedScene::Draw &draw,
+        std::span<const Vtx> vertices,const OwnedScene::RasterSetup &setup,
+        unsigned width,unsigned height,unsigned logical_w,unsigned logical_h) {
+    const auto &run=draw.run;
+    const auto &look=run.look;
+    if (!look.native_compose || look.mask!=7 || look.ztest || look.zwrite || split_draws(look) ||
+        draw.texture || draw.self_source || draw.destination || run.shapes!=1 || vertices.size()!=6 ||
+        setup[3]!=PSMCT24 || setup[4] || setup[51]!=1 || setup[7]!=0x44100u ||
+        (setup[0]&(2u|4u|64u|128u|1024u|65536u)) || !(setup[0]&2048u) ||
+        look.src!=kOne || look.dst!=kZero || look.op || look.reads_fork_alpha || look.solid_screen || look.ct24_sprite ||
+        run.scissor[0] || run.scissor[1] || run.scissor[2]!=width || run.scissor[3]!=height) return {};
+    const auto &a=vertices[0],&d=vertices[4];
+    if (!(a.x<=0.f && a.y<=0.f && d.x>=float(logical_w) && d.y>=float(logical_h))) return {};
+    const std::array<float,6> x{a.x,d.x,a.x,d.x,d.x,a.x},y{a.y,a.y,d.y,a.y,d.y,d.y};
+    for (unsigned i=0;i<6;++i) {
+        const auto &v=vertices[i];
+        if (v.x!=x[i] || v.y!=y[i] || !std::isfinite(v.x) || !std::isfinite(v.y) || !(v.z>=0.f && v.z<=1.f) ||
+            v.r!=a.r || v.g!=a.g || v.b!=a.b || v.a!=a.a || v.si!=a.si) return {};
+    }
+    for (float value:{a.r,a.g,a.b,a.a})
+        if (!(value>=0.f && value<=255.f) || std::trunc(value)!=value) return {};
+    // Mode 1 supplies zero destination to native_shaded. In its source-over
+    // equation only the source scaled by its byte alpha survives.
+    const auto factor=(setup[0]&8u) && !look.direct_color ? unsigned(a.a) : 128u;
+    const auto channel=[&](float v) { return std::uint8_t(std::min(255u,unsigned(v)*factor/128u)); };
+    return std::array{channel(a.r),channel(a.g),channel(a.b)};
+}
+
 bool OwnedScene::prepare_source(At1VkEncoder encoder) const noexcept try {
     if(!encoder || device!=LV.ctx.device)return false;
     if(geometry_current)return true;
@@ -10536,7 +10737,7 @@ bool OwnedScene::prepare_source(At1VkEncoder encoder) const noexcept try {
                 (std::uint32_t(l.fix)<<7)|(std::uint32_t(l.scene_rgba8)<<8)|(std::uint32_t(l.gs_source_over)<<9)|
                 (std::uint32_t(l.native_compose)<<10)|(std::uint32_t(l.direct_color)<<11)|
                 (std::uint32_t(l.sloped_depth)<<13)|(std::uint32_t(l.fused_afail)<<14)|(std::uint32_t(l.hardware_z)<<15)|
-                (std::uint32_t(l.live_exact_depth)<<16)|(std::uint32_t(l.reads_fork_alpha)<<17)|(std::uint32_t(l.solid_screen)<<18)|(std::uint32_t(l.ct24_sprite)<<19)|(std::uint32_t(l.surface_rgb)<<20),
+                (std::uint32_t(l.live_exact_depth)<<16)|(std::uint32_t(l.reads_fork_alpha)<<17)|(std::uint32_t(l.solid_screen)<<18)|(std::uint32_t(l.ct24_sprite)<<19)|(std::uint32_t(l.opaque_depth_sprite)<<20)|(std::uint32_t(l.surface_rgb)<<21),
                 l.src,l.dst,l.op,l.premul,l.ztest,l.mask,std::bit_cast<std::uint32_t>(l.constant),l.pabe_pass,
                 r.scissor[0],r.scissor[1],r.scissor[2],r.scissor[3],static_cast<std::uint32_t>(r.counts.size())});
             for(const auto count:r.counts)topology.push_back(count);
@@ -10608,7 +10809,8 @@ bool OwnedScene::prepare_source(At1VkEncoder encoder) const noexcept try {
         const auto *sc=draw->run.scissor;
         std::array box{sc[0],sc[1],sc[2],sc[3]};
         if(vertices.empty())return false;
-        if(snapshots || draw->run.look.ct24_sprite) {
+        if (!i) candidate->opening_rgb=opening_screen_rgb(*draw,vertices,setup_for(*draw),width,height,logical_w,logical_h);
+        if(snapshots || draw->run.look.ct24_sprite || draw->run.look.opaque_depth_sprite) {
             const double ratio[]{double(width)/logical_w,double(height)/logical_h};
             for(unsigned axis=0;axis<2;++axis) {
                 const auto at=[&](const Vtx &v){return double(axis ? v.y : v.x);};
@@ -10648,17 +10850,24 @@ bool OwnedScene::prepare_source(At1VkEncoder encoder) const noexcept try {
                 const auto *draw=std::get_if<Draw>(&action);
                 return draw && draw->run.look.ct24_sprite && !draw->self_source && draw->texture;
             });
-        if (candidate->local_sprites) {
-            // Keep opaque, additive and cutout draws together with fractional
-            // source-over. Each destination reader must be a single sprite.
-            bool reads_color=false;
-            for (std::size_t i=0;i<actions.size();++i) {
-                const auto &draw=std::get<Draw>(actions[i]);
-                if (!draw.destination || !candidate->bounds[i].area()) continue;
-                if (draw.run.vertices!=6 || setup_for(draw)[51]) {reads_color=false;break;}
-                reads_color=true;
+        // A mixed scene can have a complete HUD sprite stack after World.
+        // Opaque and cutout sprites in the span use the same input-attachment
+        // program as its fractional readers and preserve their ordering.
+        for (std::size_t i=0,n=0;i<actions.size();) {
+            const auto first=i;
+            scene_snapshot_batch::Rect area{};
+            bool reads=false;
+            for (;i<actions.size();++i,++n) {
+                const auto *draw=std::get_if<Draw>(&actions[i]);
+                if (!draw || !draw->run.look.ct24_sprite || draw->self_source || !draw->texture ||
+                    (draw->destination && (draw->run.vertices!=6 || setup_for(*draw)[51]))) break;
+                if (const auto box=candidate->bounds[n];box.area()) {
+                    area=scene_snapshot_batch::unite(area,box);
+                    reads|=draw->destination;
+                }
             }
-            candidate->ordered_sprites=reads_color;
+            if (reads)candidate->local_sprite_spans.push_back({first,i,area});
+            if (i<actions.size()) { n+=std::holds_alternative<Draw>(actions[i]);++i; }
         }
         if(!candidate->fields.empty()) {
             // Only a frozen Screen prefix can precede a later pose. A field
@@ -11238,7 +11447,9 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
     const auto actual=output.views();
     At1VkRenderPassColorAttachment colors[2]{AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT,AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT};
     colors[0].view=actual.color;colors[1].view=target.depth_owner->integer;
-    colors[0].clearValue={clear[0]/255.,clear[1]/255.,clear[2]/255.,clear[3]/255.};
+    const bool fold_opening=!first && !initial && !applied && geometry->opening_rgb && waves.empty();
+    const auto rgb=fold_opening ? *geometry->opening_rgb : std::array{clear[0],clear[1],clear[2]};
+    colors[0].clearValue={rgb[0]/255.,rgb[1]/255.,rgb[2]/255.,clear[3]/255.};
     for(auto &color:colors)color.storeOp=At1VkStoreOp_Store;
     auto z=AT1_VK_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
     z.view=actual.depth;z.depthStoreOp=At1VkStoreOp_Store;z.depthClearValue=0;
@@ -11322,17 +11533,35 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         commands.vertices(0,vb);
     };
     auto &replay_depth=*target.depth_owner;
-    const bool ordered_sprites=color_readable && geometry->ordered_sprites;
+    auto sprite_spans=std::span(geometry->local_sprite_spans);
+    if (!color_readable)sprite_spans={};
+    const bool starts_local=!sprite_spans.empty() && !sprite_spans.front().first;
     const Box patch=use_prefix && !seed ? geometry->prefix_patch : Box{};
     if (!applied) {
         if (!initial || patch.area()) {
-            rp=pass(true,false,damage,ordered_sprites);
-            local_scope=ordered_sprites;
-            if (!rp) return false;
-            // The first ordinary draws can share the attachment clear. Any
-            // copy, compute or other pass owner closes it before recording.
-            if(initial)finish_pass();
-            else start_vertices(rp);
+            const auto start=std::size_t(fold_opening);
+            const auto *opening=!initial && !damage.area() && start<actions.size() ?
+                std::get_if<World>(&actions[start]) : nullptr;
+            const auto *object=opening && opening->object && opening->visible(game_time_ns) ?
+                &opening->resource_at(game_time_ns).source.object : nullptr;
+            const bool qmap=object && g_gpu.covered_field_module &&
+                (at1VkTextureGetUsage(replay_depth.integer)&At1VkTextureUsage_InputAttachment) &&
+                object->space==scene_source::WorldSpace::billboard && !object->program &&
+                object->source.version==scene_source::qmap_version &&
+                (object->source.kind==scene_source::qmap_rectangle || object->source.kind==scene_source::qmap_quad);
+            if (const auto input=qmap ? covered_depth_input(replay_depth) : nullptr) {
+                // The Vulkan recorder starts rendering lazily. A compatible
+                // World consumes this clear in its own pass. Switching owners
+                // or finishing an empty scene ends it and executes the clear.
+                if (!world_pass.begin_covered_field(encoder,{actual.color,replay_depth.integer,actual.depth},
+                        input,&colors[0].clearValue))return false;
+            } else {
+                rp=pass(true,false,damage,starts_local);
+                local_scope=starts_local;
+                if (!rp) return false;
+                if(initial)finish_pass();
+                else start_vertices(rp);
+            }
             replay_depth.native_clear();
         }
         if (initial) {
@@ -11468,7 +11697,11 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         if (!physical)model_capture=std::move(submission);
         return true;
     };
+    if (fold_opening) { ++first; ++n; }
     for (std::size_t i=first;i<actions.size();++i) {
+        while (!sprite_spans.empty() && sprite_spans.front().end<=i) sprite_spans=sprite_spans.subspan(1);
+        const auto *sprites=!sprite_spans.empty() && sprite_spans.front().first<=i ? &sprite_spans.front() : nullptr;
+        if (rp && bounded_pass_end && i>=bounded_pass_end) { finish_pass();bounded_pass_end=0; }
         if (world_prefix.capture && i==world_prefix.key->end() && !capture_world_prefix())return false;
         if(cache_prefix && !use_prefix && i==geometry->field_prefix) {
             // No time-varying owner or source-copy operand precedes this
@@ -11615,7 +11848,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             look.two_pass=false;
         }
         const bool exact_depth=scene_copy_exact_depth(look) && !look.hardware_z;
-        const bool local=ordered_sprites || (color_readable && draw.destination && !draw.self_source && run.vertices==6 &&
+        const bool local=sprites || (color_readable && draw.destination && !draw.self_source && run.vertices==6 &&
             look.ct24_sprite && !exact_depth && !setup_for(draw)[51]);
         const bool snapshots=(draw.destination && !local) || exact_depth;
         const auto draw_bounds=sampled[n];
@@ -11669,11 +11902,12 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         const auto bind=bind_for(draw,draw.destination && !local,exact_depth);
         if (!bind) return false;
         if (!rp) {
-            const auto area=snapshots && frontier_area.area() ? frontier_area : suffix_area;
+            const auto area=snapshots && frontier_area.area() ? frontier_area :
+                suffix_area.area() ? suffix_area : sprites ? sprites->area : Box{};
             rp=pass(false,snapshots,area,local);
             local_scope=local;
             if (!rp) return false;
-            bounded_pass_end=snapshots && frontier_area.area() ? copied_until : 0;
+            bounded_pass_end=snapshots && frontier_area.area() ? copied_until : sprites ? sprites->end : 0;
             start_vertices(rp);
         }
         commands.binding(0,bind);
@@ -11704,7 +11938,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             if (!damage.area() && !snapshots && !draw.self_source && !look.hardware_z) for (;i+1<actions.size();++i,++n,++joined) {
                 const auto *next=std::get_if<Draw>(&actions[i+1]);
                 if (!next || !sampled[n].area() || next->destination!=draw.destination ||
-                    (local && !ordered_sprites && (next->run.vertices!=6 || setup_for(*next)[51])) || next->self_source || next->texture!=draw.texture ||
+                    (sprites ? i+1>=sprites->end : local && (next->run.vertices!=6 || setup_for(*next)[51])) || next->self_source || next->texture!=draw.texture ||
                     !(next->run.look==look) || next->run.first_vertex!=at+count ||
                     std::memcmp(run.scissor,next->run.scissor,sizeof run.scissor)) break;
                 after_draw_depth(look,setup_for(*next).data());
@@ -13394,6 +13628,8 @@ void scene_shutdown(bool descriptor_caches_alive) noexcept {
                       &g_gpu.world_uv_inputs,&g_gpu.world_uv_outputs,&g_gpu.scene_canvas_layout,
                       &g_gpu.canvas_capture_layout,&g_gpu.canvas_replay_layout,&g_gpu.field_layout,&g_gpu.field_read_layout,&g_gpu.field_fold_layout})
         release(*layout,at1VkDescriptorSetLayoutRelease);
+    release(g_gpu.covered_field_module,at1VkShaderModuleRelease);
+    release(g_gpu.covered_field_pl,at1VkPipelineLayoutRelease);
     release(g_gpu.local_color_pl,at1VkPipelineLayoutRelease);
     release(g_gpu.local_color_layout,at1VkDescriptorSetLayoutRelease);
     release(g_gpu.local_color_module,at1VkShaderModuleRelease);

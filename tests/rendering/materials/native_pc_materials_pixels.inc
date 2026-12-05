@@ -1411,15 +1411,17 @@ void hip_snapshot_bounds() {
     std::puts("PASS HiP shared edges, ordered overlap, strips, winding and clipping preserve exact RGBA8 and D32.");
 }
 
-void qmap_raster_depth_case(unsigned format,unsigned physical_w,unsigned physical_h) {
-    initialize(format,physical_w,physical_h);
-    constexpr unsigned z=0x9abcde,opaque=0x80684828u,fringe=0x20684828u;
+void qmap_raster_depth_case(unsigned format,unsigned physical_w,unsigned physical_h,bool check_local=false) {
+    const auto depth_format=check_local ? 0x32u : 0x31u;
+    initialize(format,physical_w,physical_h,depth_format);
+    const unsigned z=check_local ? 0xabceu : 0x9abcdeu;
+    constexpr unsigned opaque=0x80684828u,fringe=0x20684828u;
     Layer leaf;
     leaf.z=z;leaf.blend=Blend::over;
     leaf.alpha_test=true;leaf.alpha_fail=1;leaf.reference=96;
     leaf.image=at1_tim2_transfer::kNativeSourceBit|0x514d415044ull;
     leaf.texels={opaque,fringe,opaque,fringe};
-    auto sprite=recipe(leaf,format,100);
+    auto sprite=recipe(leaf,format,100,depth_format);
     auto mesh=std::make_shared<scene_source::WorldGeometry>(*sprite.source.geometry);
     mesh->topology=scene_source::WorldTopology::rectangle;
     mesh->vertices[1]=mesh->vertices[4];
@@ -1435,30 +1437,117 @@ void qmap_raster_depth_case(unsigned format,unsigned physical_w,unsigned physica
 
     Layer base=leaf; base.image=0;base.alpha_test=false;base.blend=Blend::replace;
     base.z=z-1;base.color=0x80322117u;
-    Layer blocker=base;blocker.x=28;blocker.w=8;blocker.z=z+1;blocker.color=0x80123964u;
-    auto behind=recipe(base,format,1),ahead=recipe(blocker,format,2);
+    Layer blocker=base;blocker.x=28;blocker.w=8;blocker.z=z+(check_local ? 128 : 1);blocker.color=0x80123964u;
+    auto behind=recipe(base,format,1,depth_format),ahead=recipe(blocker,format,2,depth_format);
+    std::shared_ptr<const WorldInstance> sampled_sprite;
     const auto draw=[&](const Recipe *item) {
         queue(behind);queue(ahead);
-        if (item) gpu::draw_world_geometry(item->state,item->source);
-        return read(encode(),SC.gen->color,SC.gen->depth,physical_w,physical_h);
+        if (item) {
+            gpu::draw_world_geometry(item->state,item->source);
+            if (check_local) {
+                sampled_sprite=live::LV.ops.back().world;
+                const auto &material=*sampled_sprite->material;
+                need(material.native_image && can_use_stock_level_zero(material),
+                     "stock texture in ordered Qmap coverage uses the level-zero program");
+                live::WorldMaterial probe;probe.native_image=material.native_image;
+                probe.setup=material.setup;probe.setup[52]=1;
+                need(!can_use_stock_level_zero(probe),"mipped images keep the general sampler");
+                probe.setup[52]=0;
+                for (unsigned flag:{8u,16u,4096u,4194304u}) {
+                    probe.setup[41]=flag;
+                    need(!can_use_stock_level_zero(probe),"framebuffer sources keep their native address chart");
+                }
+                probe.setup[0]|=16384u;probe.setup[41]=1048576u;probe.setup[14]=PSMCT32;
+                need(!can_use_stock_level_zero(probe),"direct-color anisotropic footprints keep all samples");
+                probe.setup[14]=PSMT8;
+                need(can_use_stock_level_zero(probe),"indexed textures retain their authored bilinear taps");
+            }
+        }
+        const auto encoder=encode();
+        if(check_local)SC.gen->depth_owner->ensure_integer(encoder,physical_w,physical_h,SC.gen->depth);
+        return read(encoder,SC.gen->color,SC.gen->depth,physical_w,physical_h,
+                    check_local ? SC.gen->depth_owner->integer : nullptr);
     };
     const auto compare=[](const Pixels &a,const Pixels &b) {
         return a.color==b.color && std::ranges::equal(a.depth,b.depth,[](float x,float y) {
             return std::bit_cast<unsigned>(x)==std::bit_cast<unsigned>(y);
         });
     };
+    const auto local_passes=covered_field_passes;
     const auto baseline=draw(&sprite);
     const auto at=[&](unsigned x,unsigned y) {
         return y*physical_h/height*physical_w+x*physical_w/width;
     };
     const auto pass=at(20,12),fail=at(44,12),blocked=at(31,12);
     need(baseline.depth[pass]==z*depth_unit && baseline.depth[fail]==(z-1)*depth_unit &&
-         baseline.depth[blocked]==(z+1)*depth_unit,"fixture exercises second-corner Z, FB_ONLY and occlusion");
+         baseline.depth[blocked]==blocker.z*depth_unit,"fixture exercises second-corner Z, FB_ONLY and occlusion");
     const auto without_sprite=draw(nullptr);
     need(baseline.color[pass]!=without_sprite.color[pass] &&
          baseline.color[fail]!=without_sprite.color[fail] &&
          baseline.color[blocked]==without_sprite.color[blocked],
          "fixture exercises both color outcomes and an occluded overlap");
+
+    if(check_local) {
+        auto module=std::exchange(g_gpu.covered_field_module,nullptr);
+        if(module)need(covered_field_passes>local_passes,"overlapping FB_ONLY material used ordered integer depth");
+        const auto control=draw(&sprite);
+        g_gpu.covered_field_module=module;
+        need(compare(baseline,control) && baseline.exact==control.exact,
+             "one Qmap raster preserves all color, R32, and D32 samples against both coverage passes");
+        if (module) {
+            OwnedScene scene;
+            scene.device=g_device;scene.continuity=1;scene.projection=1.f;
+            scene.width=scene.logical_w=width;scene.height=scene.logical_h=height;
+            scene.clear={13,29,47,199};scene.actions.emplace_back(OwnedScene::World{sampled_sprite});
+            const auto image=make_gen(width,height,width,height);
+            const auto window=::at1::vulkan_scene::VisualTarget::retain({1,width,height},image->id,image->color,image->depth,0xffffffu);
+            const auto replay=[&] {
+                const auto encoder=at1VkBeginEncoding(g_device);
+                need(scene.record(1,encoder,*window,image.get()),"record first World after clear");
+                image->depth_owner->ensure_integer(encoder,width,height,image->depth);
+                return read(encoder,image->color,image->depth,width,height,image->depth_owner->integer);
+            };
+            const auto clears=covered_clear_passes,passes=covered_field_passes;
+            const auto fused=replay();
+            need(covered_clear_passes==clears+1 && covered_field_passes==passes+1,
+                "one Qmap pass owns both initialization and the first coverage raster");
+            g_gpu.covered_field_module=nullptr;
+            const auto separate=replay();
+            g_gpu.covered_field_module=module;
+            need(compare(fused,separate) && fused.exact==separate.exact && fused.color.front()==0xc72f1d0du,
+                "first Qmap preserves authored RGBA and both Z planes including empty background");
+            auto outside=std::make_shared<WorldInstance>(*sampled_sprite);
+            outside->prepared_native.reset();
+            outside->scissor={physical_w,0,0,physical_h};
+            scene.actions[0]=OwnedScene::World{outside};
+            scene.geometry_current=false;
+            const auto draws=world_raster_draws,empty_clears=covered_clear_passes;
+            measure_world=true;
+            const auto empty=replay();
+            measure_world=false;
+            need(covered_clear_passes==empty_clears+1,"culled first Qmap retains a full attachment clear");
+            need(world_raster_draws==draws,"first Qmap outside the viewport issues no raster");
+            need(std::ranges::all_of(empty.color,[](auto c){return c==0xc72f1d0du;}) &&
+                std::ranges::all_of(empty.depth,[](auto d){return d==0.f;}) &&
+                std::ranges::all_of(empty.exact,[](auto z){return !z;}),
+                "a culled first Qmap still clears the whole previously occupied color and both depth planes");
+        }
+        // Equal depths blend for GEQUAL, and are discarded for GREATER.
+        base.z=z;
+        behind=recipe(base,format,1,depth_format);
+        const auto equal=draw(&sprite);
+        auto strict=sprite;
+        strict.state.ctx[0].test|=1u<<17;
+        const auto rejected=draw(&strict);
+        g_gpu.covered_field_module=nullptr;
+        const auto equal_control=draw(&sprite);
+        const auto strict_control=draw(&strict);
+        g_gpu.covered_field_module=module;
+        need(compare(equal,equal_control) && equal.exact==equal_control.exact &&
+             compare(rejected,strict_control) && rejected.exact==strict_control.exact &&
+             equal.color[pass]!=rejected.color[pass],"ordered Qmap depth equality and strict rejection");
+        return;
+    }
 
     // A color-only ALWAYS pass must paint even behind an existing occluder
     // and leave every stored depth sample untouched.
@@ -1512,7 +1601,62 @@ void qmap_raster_depth_case(unsigned format,unsigned physical_w,unsigned physica
              <<(format==PSMCT32)<<" extent="<<physical_w<<"x"<<physical_h<<'\n';
 }
 
+void opaque_screen_depth() {
+    auto planes=make_gen(width,height,width,height);
+    const auto target=::at1::vulkan_scene::VisualTarget::retain({1,width,height},1,planes->color,planes->depth,0xffffu);
+    const unsigned texel=0x803060a0u;
+    const At1VkRgba8MipData mip{&texel,1};
+    const auto render=[&](bool certify) {
+        auto image=make_sampled_texture(g_device,At1VkTextureFormat_RGBA8Unorm,1,1,1);
+        need(at1VkUploadRgba8MipChain(g_device,image->texture,1,&mip),"upload stock Screen texture");
+        if (certify)image->alpha=pc_material::AlphaRange::constant(128);
+        OwnedScene scene;
+        scene.device=g_device;scene.continuity=1;scene.projection=1.f;
+        scene.width=scene.logical_w=width;scene.height=scene.logical_h=height;
+        scene.clear={36,48,64,149};
+        // Adjacent and overlapping strips, two nonzero source depths, and
+        // an untouched margin expose errors in all three framebuffer planes.
+        for (unsigned i=0;i<3;++i) {
+            const auto z=i==1 ? 0xf001u : 0x79abu;
+            OwnedScene::RasterSetup setup{};
+            setup[0]=0xaa1au;setup[3]=PSMCT24;setup[6]=PSMZ16S;setup[7]=0x44100;
+            setup[23]=0xffffu;setup[48]=z;
+            OwnedScene::Draw draw{};
+            draw.texture=image;draw.destination=true;draw.run.shapes=1;draw.run.vertices=6;
+            auto &look=draw.run.look;
+            look.native_compose=look.zwrite=true;look.mask=7;
+            draw.run.scissor[2]=width;draw.run.scissor[3]=height;
+            const auto vertex=[&](float x,float y) {
+                return Vtx{x,y,float(z)*depth_unit,float(64+i*32),128,128,128,8,8,1,0,0};
+            };
+            const float x=i==2 ? 16.f : float(i*20);
+            const float y=i==2 ? 6.f : 0.f;
+            const std::array vertices{vertex(x,y),vertex(x+20,y),vertex(x,y+20),
+                                      vertex(x+20,y),vertex(x+20,y+20),vertex(x,y+20)};
+            scene.hold_draw(draw,setup.data(),vertices);
+            const auto &held=std::get<OwnedScene::Draw>(scene.actions.back());
+            need(held.run.look.opaque_depth_sprite==certify && held.destination!=certify,
+                 "only a proven opaque sprite drops its destination read");
+        }
+        const auto encoder=at1VkBeginEncoding(g_device);
+        measured_sprite_target=target->color();sprite_color_copies=0;
+        need(scene.record_at(1,encoder,*target),"record depth-writing Screen strips");
+        measured_sprite_target=nullptr;
+        need((sprite_color_copies==0)==certify,"opaque strips run without a destination snapshot");
+        auto result=read(encoder,target->color(),planes->depth,width,height,LV.replay_scratch.planes->depth_owner->integer);
+        scene.recording_submitted(*target);
+        return result;
+    };
+    const auto control=render(false),direct=render(true);
+    need(direct.color==control.color && direct.exact==control.exact && direct.depth==control.depth,
+         "depth-writing Screen strips retain RGBA, raw Z, and D32");
+    need(direct.exact[25]==0xf001u && direct.exact[width*7+25]==0x79abu &&
+         direct.exact[width-1]==0 && (direct.color[25]>>24)==149u &&
+         direct.depth[25]==0xf001u*depth_unit,"opaque, masked alpha and covered depth samples");
+}
+
 void qmap_raster_depth() {
+    qmap_raster_depth_case(PSMCT24,width,height,true);
     qmap_raster_depth_case(PSMCT24,width,height);
     if (g_gpu.pc_dual_source) qmap_raster_depth_case(PSMCT32,width*5/4,height*5/4);
 }
@@ -1911,7 +2055,7 @@ void field_bounds_bench() {
             const bool outside=i%5==0;
             pose.billboard[3][0]=outside ? -150.f : float((i*17+frame)%590);
             pose.billboard[3][1]=float((i*41+frame)%400);
-            visible+=world_sample_bounds<true>(node,pose,camera).area()!=0;
+            visible+=world_sample_bounds<WorldBoundsUse::visibility_test>(node,pose,camera).area()!=0;
             expected+=!outside;
         }
         const auto elapsed_cpu=std::clock()-cpu;

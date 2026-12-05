@@ -506,7 +506,7 @@ pub unsafe extern "C" fn at1VkEncoderReserveUpload(
     capacity: u64,
 ) -> *mut c_void {
     let encoder = ref_handle::<Encoder, _>(h);
-    let Some(state) = encoder.outside_pass() else { return ptr::null_mut(); };
+    let Some(state) = encoder.upload_state() else { return ptr::null_mut(); };
     let buffer = clone_handle::<Buffer, _>(b);
     if !same_device(&encoder.device, &buffer.device)
         || buffer.memory != At1VkMemory_Upload || capacity == 0 || capacity > buffer.size
@@ -527,7 +527,7 @@ pub unsafe extern "C" fn at1VkEncoderSealUpload(
     bytes: u64,
 ) -> At1VkBool {
     let encoder = ref_handle::<Encoder, _>(h);
-    let Some(state) = encoder.outside_pass() else { return 0; };
+    let Some(state) = encoder.upload_state() else { return 0; };
     let Some(upload) = state.native.as_mut().unwrap().uploads.iter_mut()
         .find(|p| Arc::as_ptr(&p.buffer) == b.cast()) else {
         fail(&encoder.device, "Upload page has no recording owner"); return 0;

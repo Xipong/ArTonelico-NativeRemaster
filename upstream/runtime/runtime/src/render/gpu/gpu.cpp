@@ -1505,6 +1505,7 @@ struct WindowPaint {
     BlitIdentity identity;
     std::uint64_t tag{}, scene_parent{};
     PaintRect scene_delta{};
+    bool fitted_only{};
     std::array<WindowLayerPaint,3> layers{};
 };
 std::array<WindowPaint,8> recent_paints{};
@@ -1613,10 +1614,23 @@ std::uint64_t blit_tag(const VisualSceneOutput::Slot *slot,const std::uint32_t (
         }
         const WindowRect rect{int((g_surface_width-words[5])/2),int((g_surface_height-words[6])/2),
                               int(words[5]),int(words[6])};
+        paint.fitted_only=std::ranges::all_of(window.draws,[](const auto &draw) {
+            return !draw.draws || draw.hud;
+        });
         for (unsigned i=0;i<window.count;++i) paint.layers[i]=window.layer_paint(i,rect);
         issued=tag;
     }
     return tag;
+}
+// The centered aperture is the only region ever painted by a fitted HUD
+// and its background. A modal layer or an overlay can also paint the bars.
+bool retained_black_bars(std::uint64_t current,std::uint64_t acquired) {
+    if (!current || !acquired)return false;
+    const auto &now=recent_paints[(current-1)%recent_paints.size()];
+    const auto &old=recent_paints[(acquired-1)%recent_paints.size()];
+    return now.tag==current && old.tag==acquired && now.fitted_only && old.fitted_only &&
+        now.identity.width==old.identity.width && now.identity.height==old.identity.height &&
+        now.identity.words[5]==old.identity.words[5] && now.identity.words[6]==old.identity.words[6];
 }
 using Fence=::at1::vulkan_scene::VisualFence;
 Fence completed() { return {g_live_submissions.epoch,g_live_submissions.completed}; }
@@ -1704,10 +1718,11 @@ WindowReceipts encode_picture(At1VkEncoder enc,At1VkTexture present_texture,cons
         const auto *old=scene_damage ? visual::window_paint(previous) : nullptr;
         const auto damage=visual::changed_window_layers(previous,tag,rect,old ? old->identity.paint : 0,scene_damage);
         const auto crop=damage ? damage : black_bounds ? nonblack_scissor(words,*black_bounds,rect) : std::nullopt;
-        const bool covers_drawable=!crop && rect.width==int(g_surface_width) && rect.height==int(g_surface_height);
+        const bool full_aperture=rect.width==int(g_surface_width) && rect.height==int(g_surface_height);
+        const bool keep_bars=!damage && !crop && !full_aperture && visual::retained_black_bars(tag,previous);
         color.view=present_texture;
         // The opaque full-screen triangle defines every color and alpha lane.
-        color.loadOp=damage ? At1VkLoadOp_Load : covers_drawable ? At1VkLoadOp_Undefined : At1VkLoadOp_Clear;
+        color.loadOp=damage ? At1VkLoadOp_Load : !crop && (full_aperture || keep_bars) ? At1VkLoadOp_Undefined : At1VkLoadOp_Clear;
         color.storeOp=At1VkStoreOp_Store;
         color.clearValue={0.0,0.0,0.0,1.0};
         auto rd=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;
@@ -1715,6 +1730,9 @@ WindowReceipts encode_picture(At1VkEncoder enc,At1VkTexture present_texture,cons
         if (damage) {
             std::ranges::copy(*damage,rd.renderArea);
             window_clip=WindowRect{int((*damage)[0]),int((*damage)[1]),int((*damage)[2]),int((*damage)[3])};
+        } else if (keep_bars) {
+            const visual::PaintRect aperture{unsigned(rect.x),unsigned(rect.y),unsigned(rect.width),unsigned(rect.height)};
+            std::ranges::copy(aperture,rd.renderArea);
         }
         rp=at1VkEncoderBeginRenderPass(enc,&rd);
         at1VkRenderPassSetViewport(rp, static_cast<float>(rect.x), static_cast<float>(rect.y),
@@ -3180,14 +3198,16 @@ void upload_surface_pixels(std::uint64_t resource,unsigned width,unsigned height
     hw::scene_surface_rgb24(resource,width,height,std::move(image),surround,std::move(raster));
 }
 
-void publish_image(const at1_tim2_transfer::Upload &source) {
+void publish_image(const at1_tim2_transfer::Upload &source) {publish_image(source,nullptr);}
+
+void publish_image(const at1_tim2_transfer::Upload &source,std::vector<std::uint32_t> *owned_words) {
     if(!source.valid())throw std::logic_error("invalid authored image resource");
     // Admitted sprite and world draws own the image and palette revisions they
     // resolved. Later draws see publications in FIFO order and identical
     // payloads retain the existing revision.
     if(!g_pc_scene || source.width>2048 || source.height>2048 ||
        !g_native_images.upload({source.source.object,source.source.part,source.source.bank},
-                               {source.width,source.height,source.format},source.pixels))
+                               {source.width,source.height,source.format},source.pixels,owned_words))
         throw std::runtime_error("Cannot publish native image resource");
     if(++g_image_publications==64) {
         std::erase_if(g_image_bindings,[](const auto &entry){return entry.second.expired();});
@@ -4299,7 +4319,6 @@ void save_vulkan_pipeline_cache() {
 #endif
 
 void finish_visual_output() {
-    at1VkFinishQueueTiming(g_device);
     host_presentation::finish_visual_journal();
     std::fprintf(stderr,"[visual-output] evaluated=%llu presented=%llu owner_history_ns=%lld scene_reused=%llu\n",
         static_cast<unsigned long long>(visual::rendered),static_cast<unsigned long long>(visual::shown),
@@ -4383,6 +4402,7 @@ static void shutdown_native(bool process_exit) noexcept {
     for (auto *buffer:{&g_params,&g_data,&g_cache}) release(*buffer,at1VkBufferRelease);
     if (g_surface) at1VkSurfaceUnconfigure(g_surface);
     release(g_surface,at1VkSurfaceRelease);
+    at1VkFinishQueueTiming(g_device);
     release(g_device,at1VkDeviceRelease);
     release(g_instance,at1VkInstanceRelease);
     g_pc_scene=false;

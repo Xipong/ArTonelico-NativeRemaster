@@ -92,6 +92,7 @@ static void retained_source_over_sprites() {
     need(changed.setup_index==2 && scene.setup_for(changed).back()==setup.back() &&
          scene.held_vertices[changed.run.first_vertex].si==(0xc0000000u|changed.setup_index),
          "a changed setup keeps its new index and both vertex flags");
+
 }
 
 static void retained_sprite_damage_pixels() {
@@ -137,7 +138,7 @@ static void retained_sprite_damage_pixels() {
     };
     auto planes=make_gen(width,height,width,height);
     const auto target=visual::VisualTarget::retain({1,width,height},1,planes->color,planes->depth,0xffffffu);
-    const auto paint=[&](OwnedScene &scene,const OwnedScene *previous) {
+    const auto paint=[&](OwnedScene &scene,const OwnedScene *previous,bool ordered=true) {
         measured_sprite_target=target->color();
         sprite_color_copies=sprite_passes=0;
         sprite_clear_area.fill(~0u);
@@ -145,7 +146,7 @@ static void retained_sprite_damage_pixels() {
         need(previous ? scene.record_over(*previous,1,enc,*target) : scene.record_at(1,enc,*target),
             "record sprite stack");
         measured_sprite_target=nullptr;
-        if (hw::g_gpu.local_color_pl) {
+        if (ordered && hw::g_gpu.local_color_pl) {
             need(sprite_color_copies==0 && sprite_passes==1,
                 "opaque, masked and blended sprites share the attachment clear and one ordered color pass");
             Look over;
@@ -167,6 +168,44 @@ static void retained_sprite_damage_pixels() {
         at1VkBufferRelease(buffer);
         return pixels;
     };
+    for (bool direct:{false,true}) {
+        OwnedScene scene;
+        scene.device=g_device;scene.continuity=1;scene.projection=1.f;
+        scene.width=scene.logical_w=width;scene.height=scene.logical_h=height;
+        scene.clear={210,199,188,87};
+        OwnedScene::Draw draw{};
+        draw.run.shapes=1;draw.run.vertices=6;draw.run.scissor[2]=width;draw.run.scissor[3]=height;
+        draw.run.look.native_compose=draw.run.look.blend=true;
+        draw.run.look.direct_color=direct;draw.run.look.mask=7;
+        OwnedScene::RasterSetup setup{};
+        setup[0]=0xaa28u;setup[3]=PSMCT24;setup[7]=0x44100;setup[51]=1;
+        const auto vertex=[](float x,float y){return Vtx{x,y,0,122,82,30,64,0,0,1,0,0};};
+        const std::array vertices{vertex(0,0),vertex(width,0),vertex(0,height),
+            vertex(width,0),vertex(width,height),vertex(0,height)};
+        scene.hold_draw(draw,setup.data(),vertices);
+        measure_world=true;
+        const auto draws=world_raster_draws;
+        const auto result=paint(scene,nullptr,false);
+        need(scene.geometry->opening_rgb && world_raster_draws==draws,"opening RGB is written by the attachment clear");
+        auto normal=std::make_shared<OwnedScene::Geometry>(*scene.geometry);
+        normal->opening_rgb.reset();scene.geometry=normal;
+        need(result==paint(scene,nullptr,false) && world_raster_draws==draws+1 &&
+            (result.front()>>24)==87,"folded CT24 matches native color arithmetic and keeps original alpha");
+        measure_world=false;
+    }
+    auto hud=make_scene(15,ink);
+    hud->actions.erase(hud->actions.begin());
+    const auto hud_expected=paint(*hud,nullptr);
+    auto mixed=std::make_shared<OwnedScene>(*hud);
+    mixed->actions.insert(mixed->actions.begin(),OwnedScene::Canvas{});
+    mixed->geometry_current=false;
+    need(paint(*mixed,nullptr,false)==hud_expected,"mixed scene preserves opaque and fractional HUD bytes");
+    if (hw::g_gpu.local_color_pl) {
+        const auto &spans=mixed->geometry->local_sprite_spans;
+        need(sprite_passes==2 && sprite_color_copies==0 && spans.size()==1 &&
+            spans[0].area.area()<width*height/2,
+            "a bounded HUD shares one ordered pass after the scene clear");
+    }
     auto first=make_scene(8),next=make_scene(15);
     const auto original=paint(*first,nullptr);
     const auto changed=paint(*next,first.get());
@@ -227,6 +266,7 @@ void native_source_sprite_pixels() {
         const bool indexed=format==PSMT8,packed16=format==PSMCT16 || format==PSMCT16S;
         const bool atlas_edges=transform==4 || transform==6;
         const bool blended=transform>=5;
+        const bool writes_depth=transform==5 && format==PSMCT32;
         constexpr unsigned clear=0x80123456u, alpha=93u;
         const auto texel=[&](unsigned version,unsigned x,unsigned y) {
             if(!atlas_edges)return pixel(version,x,y);
@@ -248,6 +288,7 @@ void native_source_sprite_pixels() {
         context.native_width=width;context.native_height=height;
         context.frame=140u|(10ull<<16)|(std::uint64_t(PSMCT24)<<24);
         context.zbuf=280u|(std::uint64_t(PSMZ16S&15u)<<24)|(1ull<<32);
+        if(writes_depth)context.zbuf&=~(1ull<<32);
         context.xyoffset=(1728u*16u)|(std::uint64_t(1824u*16u)<<32);
         context.scissor=(std::uint64_t(width-1)<<16)|(std::uint64_t(height-1)<<48);
         // Deliberately alias the destination in the old address model.
@@ -292,6 +333,7 @@ void native_source_sprite_pixels() {
             auto vertices=gpu::make_sprite({double(1728+ordinal*32),1824,size,size,
                 u,transform==2?31.5:.5,du,transform==2?-16.:16.},0x80808080u);
             if(blended)for(auto &vertex:vertices)vertex.a=alpha;
+            if(writes_depth)for(auto &vertex:vertices)vertex.z=0x497au;
 
             source::TextureSource sample{context.tex0,{object,0,0},{}};
             if(indexed)sample.palette={{palette_id,1,bank},0,256,0,0,scene_source::PaletteSource::Order::index8};
@@ -312,13 +354,27 @@ void native_source_sprite_pixels() {
             const auto actual=gpu::capture_span({resources,resources->colors[0],ordinal*2,1}).rgb;
             need(actual.size()==768,
                 "capture source-owned sprite after image retirement");
-            if(blended && hw::g_native_color_state) {
-                hw::Look expected;
-                expected.native_compose=expected.ct24_sprite=expected.blend=true;
-                expected.mask=7;
-                if(transform==6) { expected.dst=hw::kOne;expected.premul=1; }
-                need(hw::g_gpu.pipelines.contains(hw::pipe_key(expected,false,false)),
-                     "native source draw selects the CT24 sprite shader");
+            if(writes_depth && !ordinal) {
+                const auto bank=resources->colors[0].value;
+                const auto surface=hw::scene_read_surface(bank);
+                const auto encoder=at1VkBeginEncoding(g_device);
+                const auto buffer=gpu::make_buffer(512,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
+                hw::scene_export_depth(encoder,bank);
+                for(unsigned plane=0;plane<2;++plane) {
+                    auto src=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;
+                    src.texture=plane ? surface.depth : surface.integer;src.origin={8,8,0};
+                    if(plane)src.aspect=At1VkTextureAspect_DepthOnly;
+                    auto dst=AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT;dst.buffer=buffer;dst.layout={plane*256u,256,1};
+                    const At1VkExtent3D one{1,1,1};at1VkEncoderCopyTextureToBuffer(encoder,&src,&dst,&one);
+                }
+                const auto command=at1VkEncoderFinish(encoder);
+                need(command && at1VkSubmit(g_device,1,&command),"submit flat sprite depth read");
+                at1VkCommandBufferRelease(command);at1VkEncoderRelease(encoder);
+                std::array<unsigned,65> words{};
+                need(read_replay_buffer(buffer,sizeof words,words.data()) && words.front()==0x497au &&
+                     words.back()==std::bit_cast<unsigned>(float(0x497a)/16777216.f),
+                     "CT24 textured sprite preserves exact R32 and fixed-function D32");
+                at1VkBufferRelease(buffer);
             }
             const auto version=ordinal==1 ? 2u : ordinal==3 && !atlas_edges ? 3u : 1u;
             for(unsigned y=0;y<16;++y)for(unsigned x=0;x<16;++x) {

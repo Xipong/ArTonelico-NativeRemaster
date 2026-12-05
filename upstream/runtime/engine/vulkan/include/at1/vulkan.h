@@ -230,6 +230,7 @@ typedef enum At1VkFeatureName {
     At1VkFeatureName_MultiDrawIndirectCount = 0x00030026,
     At1VkFeatureName_DynamicColorState = 0x00030027,
     At1VkFeatureName_OrderedColorAttachmentRead = 0x00030028,
+    At1VkFeatureName_IndependentBlend = 0x00030029,
 
 } At1VkFeatureName;
 
@@ -1299,7 +1300,7 @@ void at1VkSetLogLevel(At1VkLogLevel level);
 At1VkBool at1VkDeviceHasOrderedFragmentInterlock(At1VkDevice device);
 /* Trusted WGSL. The fragment must execute the empty ordered_fragment_begin/end marker calls
  * exactly once in order, and access its shared storage images inside that section. */
-/* A WGSL read-only rgba8 storage image, loaded at (0,0) by this fragment
+/* A WGSL read-only rgba8unorm or r32uint storage image, loaded at (0,0) by this fragment
  * entry, reads the current fragment's ordered color attachment zero. */
 At1VkShaderModule at1VkCompileColorInputShader(At1VkDevice device, At1VkShaderModuleDescriptor const * descriptor, At1VkStringView entryPoint, uint32_t group, uint32_t binding);
 At1VkShaderModule at1VkCompileOrderedFragmentShader(At1VkDevice device, At1VkShaderModuleDescriptor const * descriptor, At1VkStringView entryPoint);

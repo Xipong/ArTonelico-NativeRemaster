@@ -23,6 +23,15 @@ static void equals(const std::optional<std::vector<std::uint32_t>> &actual,
 
 static void lifetime() {
     Registry owner;
+    if constexpr (std::endian::native==std::endian::little) {
+        std::vector<std::uint32_t> movie{0x80123456,0x80654321};
+        const auto *allocation=movie.data();
+        const std::span<const std::uint8_t> bytes{reinterpret_cast<const std::uint8_t *>(allocation),8};
+        const auto image=owner.upload({13}, {2,1,0},bytes,&movie);
+        check(image && image->pixels->samples.data()==allocation, "movie publication copied its owned allocation");
+        owner.release_object(13);
+        equals(decode(*image,nullptr,0,false,2,1),{0x80123456,0x80654321},"retired movie lost its retained frame");
+    }
     const SourceKey source{42, 3, 5};
     std::vector<std::uint8_t> payload{4, 3, 2, 1, 0xff, 0xfe, 0xfd, 0xfc};
     const auto old = owner.upload(source, {2, 1, 0}, payload);

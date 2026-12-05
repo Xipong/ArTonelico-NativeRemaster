@@ -568,14 +568,7 @@ impl RenderTargets<'_> {
             *native = match color {
                 None => vk::RenderingAttachmentInfo::default(),
                 Some(color) => {
-                    let clear = if matches!(
-                        color.view.format,
-                        vk::Format::R32_UINT
-                            | vk::Format::R8_UINT
-                            | vk::Format::R16_UINT
-                            | vk::Format::R32G32_UINT
-                            | vk::Format::R32G32B32A32_UINT
-                    ) {
+                    let clear = if convert::unsigned_color(color.view.format) {
                         vk::ClearValue {
                             color: vk::ClearColorValue {
                                 uint32: [

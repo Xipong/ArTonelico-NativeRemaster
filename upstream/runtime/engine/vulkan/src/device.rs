@@ -576,6 +576,7 @@ unsafe fn inspect_adapter(
     let mut features = Vec::new();
     for (supported, name) in [
         (dynamic_color_state, At1VkFeatureName_DynamicColorState),
+        (base.independent_blend != 0, At1VkFeatureName_IndependentBlend),
         (color_input_ext && local_read.dynamic_rendering_local_read != 0
             && raster_order.rasterization_order_color_attachment_access != 0,
             At1VkFeatureName_OrderedColorAttachmentRead),
@@ -1680,6 +1681,7 @@ mod tests {
         }
         capabilities.swapchain_maintenance1 = false;
         capabilities.vk_features.independent_blend = vk::FALSE;
+        capabilities.features.retain(|&feature| feature != At1VkFeatureName_IndependentBlend);
         let device = open_device(
             adapter,
             &At1VkDeviceDescriptor {

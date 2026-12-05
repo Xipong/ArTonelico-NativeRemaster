@@ -42,6 +42,17 @@ impl Encoder {
     pub(super) unsafe fn state_mut(&self) -> &mut EncoderState {
         &mut *self.state.get()
     }
+    // Upload leases only protect host-visible memory through submission.
+    // No Vulkan command or pass state changes while reserving or publishing one.
+    pub(super) unsafe fn upload_state(&self) -> Option<&mut EncoderState> {
+        let state = self.state_mut();
+        if state.native.is_some() && !state.failed {
+            return Some(state);
+        }
+        state.failed = true;
+        fail(&self.device, "Upload requires a recording encoder");
+        None
+    }
     pub(super) unsafe fn outside_pass(&self) -> Option<&mut EncoderState> {
         let state = self.state_mut();
         if state.native.is_some() && (*self.pass.get()).is_none() && !state.failed {
