@@ -78,13 +78,21 @@ bool move_replacing(const std::string &from, const std::string &to, std::string 
 }
 
 bool replace_file(const std::string &target, const void *data, std::size_t size, std::string *why) {
+    struct Bytes { const void *data; std::size_t size; } bytes{data,size};
+    return replace_file_from(target,[](std::FILE *f,const void *source) noexcept {
+        const auto &bytes=*static_cast<const Bytes *>(source);
+        return !bytes.size || std::fwrite(bytes.data,1,bytes.size,f)==bytes.size;
+    },&bytes,why);
+}
+
+bool replace_file_from(const std::string &target, FileWriter writer, const void *source, std::string *why) {
     const std::string temp = target + ".tmp";
     std::FILE *f = open(temp, "wb");
     if (!f) {
         if (why) *why = "cannot create " + temp;
         return false;
     }
-    bool ok = size == 0 || std::fwrite(data, 1, size, f) == size;
+    bool ok = writer(f,source);
     ok = std::fflush(f) == 0 && ok;
 #ifdef _WIN32
     ok = _commit(_fileno(f)) == 0 && ok;

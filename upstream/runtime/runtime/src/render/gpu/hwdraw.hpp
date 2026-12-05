@@ -259,17 +259,34 @@ struct SceneColorRead {
     explicit operator bool() const { return color && owner && resource && generation; }
 };
 SceneColorRead scene_read_color(std::uint64_t resource);
+namespace live {struct SceneDepth;}
 struct SceneSurfaceRead {
     SceneColorRead color;
     At1VkTexture integer{},depth{};
-    std::shared_ptr<const void> depth_owner;
+    std::shared_ptr<live::SceneDepth> depth_owner;
     std::uint64_t depth_resource{};
     bool exact_float{},widescreen{};
     explicit operator bool() const { return color && integer && depth && depth_owner && depth_resource; }
+    // The caller has submitted the ordered color resolve for this lease.
+    bool export_depth(At1VkEncoder) const;
 };
 SceneSurfaceRead scene_read_surface(std::uint64_t resource);
+// Completed checkpoint bytes, owned by the exact color generation or shared
+// depth allocation. The storage may be mapped readback memory. These leases
+// never retain the source texture or acquire permission to write it.
+struct SceneCheckpointPlane {
+    std::shared_ptr<const void> storage;
+    std::span<const std::uint32_t> pixels;
+    explicit operator bool() const noexcept {return storage && !pixels.empty();}
+};
+struct SceneCheckpointPlanes {
+    std::array<SceneCheckpointPlane,3> planes;
+    bool exact_float{};
+};
+SceneCheckpointPlanes scene_checkpoint_planes(const SceneSurfaceRead &);
+void scene_publish_checkpoint_planes(const SceneSurfaceRead &,const SceneCheckpointPlanes &);
 // Explicit checkpoint/raw-depth consumer. Encode after pending scene work
-// and before scene_read_surface; submit through the normal queue owner.
+// on the normal queue.
 void scene_export_depth(At1VkEncoder,std::uint64_t resource);
 struct SceneSurfaceValue {
     std::uint64_t color_resource{},depth_resource{};
@@ -277,10 +294,15 @@ struct SceneSurfaceValue {
     float x_scale{1};
     std::vector<std::uint32_t> color,integer,depth;
 };
+// A checkpoint is a CPU consumer, not a graphics reader. A bank whose
+// color and authoritative shared depth have never been admitted can be
+// serialized from its existing validated values without Vulkan allocation.
+struct SceneSavedSurface {
+    std::shared_ptr<const SceneSurfaceValue> color,depth;
+    explicit operator bool() const noexcept {return color && depth;}
+};
+SceneSavedSurface scene_saved_surface(std::uint64_t resource);
 void scene_restore_surface_values(std::vector<SceneSurfaceValue>);
-// Re-establish the published resources at a state/extent boundary, before
-// another writer or reader can address them. Never called by capture.
-void scene_restore_surfaces();
 void scene_reset(bool source_replaced = false);
 
 void scene_position(std::uint32_t commands);

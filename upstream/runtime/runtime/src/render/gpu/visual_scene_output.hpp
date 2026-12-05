@@ -92,13 +92,27 @@ public:
         if (last_slot_ && last_slot_->submitted.reached_by(completed) && matches(*last_slot_))
             return last_slot_;
         Slot *free_slot=nullptr;
+        Slot *same_extent=nullptr;
         for (auto &slot:slots_) {
             if (slot.submitted.index && !slot.submitted.reached_by(completed)) continue;
             if (matches(slot))
                 return &slot;
             if (!free_slot) free_slot=&slot;
+            if (slot.target && slot.target->layout().width==layout.width &&
+                slot.target->layout().height==layout.height) same_extent=&slot;
         }
         if (!free_slot) return nullptr;
+
+        // All slots have the same device, formats and usages. A new chart
+        // needs its own recording identity, but can keep these completed
+        // attachments and the descriptor that samples their color image.
+        if (same_extent) {
+            auto target=Target::retain(layout,next_generation_,same_extent->target->color(),
+                same_extent->target->depth(),depth_max_,x_scale_);
+            if (!target) throw std::runtime_error("cannot bind existing visual images to the new layout");
+            replace_target(*same_extent,std::move(target));
+            return same_extent;
+        }
 
         auto desc=AT1_VK_TEXTURE_DESCRIPTOR_INIT;
         desc.size={layout.width,layout.height,1};
@@ -116,18 +130,22 @@ public:
         if (!target) throw std::runtime_error("cannot create visual image views");
         auto group=make_group(target->views().color);
         if (!group) throw std::runtime_error("cannot sample visual color image");
-        free_slot->recording.reset();
-        free_slot->paint_serial=free_slot->base_paint_serial=0;
-        free_slot->changed_pixels.reset();
         if (free_slot->group) at1VkDescriptorSetRelease(free_slot->group);
         free_slot->group=group;
-        free_slot->target=std::move(target);
-        free_slot->submitted={};
-        --next_generation_;
+        replace_target(*free_slot,std::move(target));
         return free_slot;
     }
 
 private:
+    void replace_target(Slot &slot,Target::Lease target) noexcept {
+        slot.recording.reset();
+        slot.paint_serial=slot.base_paint_serial=0;
+        slot.changed_pixels.reset();
+        slot.target=std::move(target);
+        slot.submitted={};
+        --next_generation_;
+    }
+
     bool matches(const Slot &slot) const noexcept {
         return slot.target && slot.target->layout()==layout_ &&
             slot.target->views().depth_max==depth_max_ &&

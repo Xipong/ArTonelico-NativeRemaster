@@ -552,11 +552,12 @@ pub(crate) unsafe fn initialize_texture(device: &Arc<Device>, texture: &Arc<Text
     }
     let state = queue.pending.as_mut().unwrap();
     let native = state.native.as_mut().unwrap();
-    let boundary = texture.boundary();
-    let range = vk::ImageSubresourceRange::default()
-        .aspect_mask(convert::aspects(texture.format)).base_mip_level(0)
-        .level_count(texture.mip_count).base_array_layer(0).layer_count(texture.layers());
-    texture_barrier(&device.raw, native.command, texture, range, TextureState::NEW, boundary);
+    // An exact first upload takes over this pending transition directly
+    // from UNDEFINED. Other images reach their stable layouts in one batch
+    // before the next operation or, at latest, when the upload list finishes.
+    native.pending_images.push(image_barrier(
+        texture, texture.range(), TextureState::NEW, texture.boundary(),
+    ));
     native.keep.push(Keep::Image(texture.clone()));
     Ok(())
 }

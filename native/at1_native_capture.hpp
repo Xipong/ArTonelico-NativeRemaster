@@ -1,6 +1,7 @@
 #pragma once
 #include "at1_backdrop_layout.hpp"
 #include "at1_display_resources.hpp"
+#include <span>
 #include <vector>
 
 namespace ps2::renderer::gpu::hw { struct SceneColorRead; }
@@ -22,8 +23,15 @@ struct RasterBand {
 };
 
 struct CapturedTiles {
-    std::vector<std::uint8_t> rgb;
+    std::shared_ptr<const std::vector<std::uint8_t>> storage;
     RasterLease raster;
+    std::size_t offset{},length{};
+
+    std::span<const std::uint8_t> rgb() const & noexcept {
+        if(!storage || offset>storage->size() || length>storage->size()-offset)return {};
+        return std::span(*storage).subspan(offset,length);
+    }
+    std::span<const std::uint8_t> rgb() const && = delete;
 };
 
 // Consecutive tiles in the backdrop buffer's row-major tile order.

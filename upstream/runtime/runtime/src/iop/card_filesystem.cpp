@@ -6,9 +6,44 @@
 #include <cstring>
 #include <map>
 #include <optional>
+#include <stdexcept>
 #include <utility>
 
 namespace ps2::card {
+
+Image::Image(std::vector<std::uint8_t> bytes,bool ecc_verified)
+    : original_(std::make_shared<const std::vector<std::uint8_t>>(std::move(bytes))), blocks_(block_count) {
+    if (!ecc_verified) unchecked_ecc_.fill(UINT64_MAX);
+    if (original_->size()!=std::size_t(page_count)*page_bytes)
+        throw std::invalid_argument("invalid mounted memory card size");
+}
+
+const std::uint8_t *Image::page(unsigned number) const noexcept {
+    const auto &block=blocks_[number/block_pages];
+    return block ? block->data()+(number%block_pages)*page_bytes : original_->data()+number*page_bytes;
+}
+
+std::uint8_t *Image::edit_page(unsigned number) {
+    const auto index=number/block_pages;
+    auto &block=blocks_[index];
+    if (block.use_count()!=1) {
+        auto copy=std::make_shared_for_overwrite<Block>();
+        std::copy_n(page(index*block_pages),block_bytes,copy->begin());
+        block=std::move(copy);
+    }
+    return block->data()+(number%block_pages)*page_bytes;
+}
+
+void Image::erase_block(unsigned index) {
+    static const auto erased=[] {
+        auto block=std::make_shared_for_overwrite<Block>();
+        block->fill(0xff);
+        return block;
+    }();
+    blocks_[index]=erased;
+    for (unsigned i=0;i<block_pages;++i) page_ecc_verified(index*block_pages+i,true);
+}
+
 namespace {
 
 constexpr unsigned page_size = 512;
@@ -20,7 +55,10 @@ constexpr unsigned fat_entries = cluster_size / 4;
 constexpr unsigned page_count = 2 * cluster_count;
 constexpr unsigned live = 0x8000, regular = 0x10, directory = 0x20;
 constexpr std::uint32_t fat_free = 0x7fffffff, fat_end = 0xffffffff, fat_allocated = 0x80000000;
-using Page = std::array<std::uint8_t, page_stride>;
+struct PendingPage {
+    std::array<std::uint8_t,page_stride> bytes;
+    std::uint8_t *destination{};
+};
 
 unsigned read16(const std::uint8_t *p) {
     return unsigned{p[0]} | (unsigned{p[1]} << 8);
@@ -80,28 +118,29 @@ struct Directory {
 
 class Volume {
 public:
-    explicit Volume(std::span<const std::uint8_t> image) : image_(image) {
-        if (image.empty()) {
+    explicit Volume(const Image &image) : image_(image) {
+        if (!image.mounted()) {
             status = Status::absent;
             return;
         }
-        if (image.size() != page_count * page_stride) return;
+        static_assert(page_stride==Image::page_bytes && page_count==Image::page_count);
+        const auto *super=image.page(0);
         constexpr std::string_view signature = "Sony PS2 Memory Card Format ";
-        if (!std::equal(signature.begin(), signature.end(), image.begin())) {
-            if (std::all_of(image.begin(), image.begin() + page_stride, [](auto byte) { return byte == 0xff; }))
+        if (!std::equal(signature.begin(), signature.end(), super)) {
+            if (std::all_of(super, super + page_stride, [](auto byte) { return byte == 0xff; }))
                 status = Status::unformatted;
             return;
         }
-        if (read16(image.data() + 40) != page_size || read16(image.data() + 42) != 2 ||
-            read32(image.data() + 48) != cluster_count) return;
-        base = read32(image.data() + 52);
-        size = read32(image.data() + 56);
-        root = read32(image.data() + 60);
+        if (read16(super + 40) != page_size || read16(super + 42) != 2 ||
+            read32(super + 48) != cluster_count) return;
+        base = read32(super + 52);
+        size = read32(super + 56);
+        root = read32(super + 60);
         if (base == 0 || base >= cluster_count || size == 0 || size > cluster_count - base || root >= size) return;
 
         std::bitset<cluster_count> metadata;
         for (unsigned index = 0; index * fat_entries < size; ++index) {
-            const auto indirect = read32(image.data() + 80 + (index / fat_entries) * 4);
+            const auto indirect = read32(super + 80 + (index / fat_entries) * 4);
             if (indirect == 0 || indirect >= base) return;
             const auto offset = (index % fat_entries) * 4;
             const auto table = read32(page(2 * indirect + offset / page_size) + offset % page_size);
@@ -117,19 +156,25 @@ public:
 
     const std::uint8_t *page(unsigned number) const {
         const auto modified = pending_.find(number);
-        return modified == pending_.end() ? image_.data() + number * page_stride : modified->second.data();
+        return modified == pending_.end() ? image_.page(number) : modified->second.bytes.data();
     }
 
     std::uint8_t *edit(unsigned number) {
         auto [modified, inserted] = pending_.try_emplace(number);
-        if (inserted) std::copy_n(image_.data() + number * page_stride, page_stride, modified->second.begin());
-        return modified->second.data();
+        if (inserted) std::copy_n(image_.page(number), page_stride, modified->second.bytes.begin());
+        return modified->second.bytes.data();
     }
 
-    void publish(std::span<std::uint8_t> image) {
-        for (auto &[number, bytes] : pending_) {
-            iop::sio2::page_ecc(bytes.data(), bytes.data() + page_size);
-            std::ranges::copy(bytes, image.begin() + number * page_stride);
+    void publish(Image &image) {
+        // The image lock keeps these pointers private through the commit.
+        // A failed allocation leaves every page and ECC proof untouched.
+        for (auto &[number,edit]:pending_) {
+            edit.destination=image.edit_page(number);
+            iop::sio2::page_ecc(edit.bytes.data(),edit.bytes.data()+page_size);
+        }
+        for (const auto &[number,edit]:pending_) {
+            std::ranges::copy(edit.bytes,edit.destination);
+            image.page_ecc_verified(number,true);
         }
     }
 
@@ -236,9 +281,9 @@ public:
 
 private:
     unsigned fat_base(unsigned cluster) const { return fat_[cluster / fat_entries] * 2; }
-    std::span<const std::uint8_t> image_;
+    const Image &image_;
     std::vector<unsigned> fat_;
-    std::map<unsigned, Page> pending_;
+    std::map<unsigned, PendingPage> pending_;
     unsigned first_free_{};
 };
 
@@ -266,7 +311,7 @@ unsigned file_page(const Volume &volume, const std::vector<unsigned> &clusters, 
 
 }
 
-Result free_clusters(std::span<const std::uint8_t> image) {
+Result free_clusters(const Image &image) {
     const Volume volume(image);
     if (volume.status != Status::ok) return {volume.status};
     unsigned available = 0;
@@ -275,7 +320,7 @@ Result free_clusters(std::span<const std::uint8_t> image) {
     return {Status::ok, available};
 }
 
-static Result scan_directory(std::span<const std::uint8_t> image, std::string_view pattern, std::size_t skip,
+static Result scan_directory(const Image &image, std::string_view pattern, std::size_t skip,
                              std::optional<std::span<Entry>> entries) {
     const Volume volume(image);
     Directory dir;
@@ -296,15 +341,15 @@ static Result scan_directory(std::span<const std::uint8_t> image, std::string_vi
     return {Status::ok, count};
 }
 
-Result list(std::span<const std::uint8_t> image, std::string_view pattern, std::size_t skip, std::span<Entry> entries) {
+Result list(const Image &image, std::string_view pattern, std::size_t skip, std::span<Entry> entries) {
     return scan_directory(image, pattern, skip, entries);
 }
 
-Result count(std::span<const std::uint8_t> image, std::string_view pattern, std::size_t skip) {
+Result count(const Image &image, std::string_view pattern, std::size_t skip) {
     return scan_directory(image, pattern, skip, std::nullopt);
 }
 
-Status stat(std::span<const std::uint8_t> image, std::string_view path, Entry &entry) {
+Status stat(const Image &image, std::string_view path, Entry &entry) {
     const Volume volume(image);
     Directory dir;
     const auto parent = volume.parent(path, dir);
@@ -316,7 +361,7 @@ Status stat(std::span<const std::uint8_t> image, std::string_view path, Entry &e
     return Status::ok;
 }
 
-Result read(std::span<const std::uint8_t> image, std::string_view path, std::size_t position,
+Result read(const Image &image, std::string_view path, std::size_t position,
             std::span<std::uint8_t> destination) {
     const Volume volume(image);
     Directory dir;
@@ -342,7 +387,7 @@ Result read(std::span<const std::uint8_t> image, std::string_view path, std::siz
     return {Status::ok, size};
 }
 
-Result write(std::span<std::uint8_t> image, std::string_view path, std::size_t position,
+Result write(Image &image, std::string_view path, std::size_t position,
              std::span<const std::uint8_t> source, const Timestamp &now) {
     Volume volume(image);
     Directory dir;
@@ -391,7 +436,7 @@ Result write(std::span<std::uint8_t> image, std::string_view path, std::size_t p
     return {Status::ok, source.size()};
 }
 
-Status mkdir(std::span<std::uint8_t> image, std::string_view path, const Timestamp &now) {
+Status mkdir(Image &image, std::string_view path, const Timestamp &now) {
     Volume volume(image);
     Directory dir;
     const auto parent = volume.parent(path, dir);
@@ -410,7 +455,7 @@ Status mkdir(std::span<std::uint8_t> image, std::string_view path, const Timesta
     return Status::ok;
 }
 
-Status create(std::span<std::uint8_t> image, std::string_view path, const Timestamp &now) {
+Status create(Image &image, std::string_view path, const Timestamp &now) {
     Volume volume(image);
     Directory dir;
     const auto parent = volume.parent(path, dir);
@@ -425,7 +470,7 @@ Status create(std::span<std::uint8_t> image, std::string_view path, const Timest
     return Status::ok;
 }
 
-Status set_directory_mode(std::span<std::uint8_t> image, std::string_view path, std::uint16_t mode) {
+Status set_directory_mode(Image &image, std::string_view path, std::uint16_t mode) {
     Volume volume(image);
     Directory dir;
     const auto parent = volume.parent(path, dir);
@@ -440,7 +485,7 @@ Status set_directory_mode(std::span<std::uint8_t> image, std::string_view path, 
     return Status::ok;
 }
 
-Status erase(std::span<std::uint8_t> image, std::string_view path, const Timestamp &now) {
+Status erase(Image &image, std::string_view path, const Timestamp &now) {
     Volume volume(image);
     Directory dir;
     const auto parent = volume.parent(path, dir);
