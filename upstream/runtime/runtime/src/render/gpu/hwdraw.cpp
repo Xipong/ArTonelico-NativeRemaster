@@ -1679,8 +1679,8 @@ public:
             throw std::runtime_error("Cannot query resident world geometry limits");
         return std::min(limits.maxBufferSize,limits.maxStorageBufferBindingSize)/sizeof(std::uint32_t);
     }
-    void make_room(At1VkDevice device,std::size_t count,
-                   std::size_t preferred=1u<<18) {
+    void make_room(At1VkDevice device,std::size_t count) {
+        constexpr auto preferred=1u<<18;
         if(device_!=device) {reset();device_=device;}
         if(!page_ || count>capacity_-used_) {
             flush();
@@ -5856,6 +5856,7 @@ bool scene_world_uv_resolve(std::span<const std::shared_ptr<scene_source::WorldU
 // stream are visible. A visual sample may submit retained work between writes.
 struct WorldMeshUpload {
     live::SceneBuffer storage,indices;
+    std::unique_ptr<std::uint32_t[]> index_block;
     std::size_t words{},index{};
     unsigned index_capacity{};
 };
@@ -5880,10 +5881,9 @@ bool scene_world_upload(const scene_source::WorldMeshResource &source,const Worl
     const auto allocate=[](std::size_t words,At1VkBufferUsage usage,const char *label) {
         auto desc=AT1_VK_BUFFER_DESCRIPTOR_INIT;
         desc.label=sv(label);desc.size=words*sizeof(std::uint32_t);
-        desc.usage=usage;desc.memory=At1VkMemory_Upload;
+        desc.usage=usage|At1VkBufferUsage_CopyDst;
         SceneBuffer buffer(memlog::new_buffer(LV.ctx.device,&desc),memlog::del_buffer);
-        if(!buffer || !at1VkBufferHostPointer(buffer.get()))
-            throw std::runtime_error("Cannot allocate world upload");
+        if(!buffer)throw std::runtime_error("Cannot allocate world upload");
         return buffer;
     };
     if(!progress) {
@@ -5893,24 +5893,23 @@ bool scene_world_upload(const scene_source::WorldMeshResource &source,const Worl
     auto &upload=*progress;
     if(upload.words<packed.size()) {
         const auto count=std::min(chunk,packed.size()-upload.words);
-        auto *mapped=static_cast<std::uint32_t *>(at1VkBufferHostPointer(upload.storage.get()));
-        std::copy_n(packed.words().data()+upload.words,count,mapped+upload.words);
+        at1VkUploadBuffer(LV.ctx.device,upload.storage.get(),upload.words*sizeof(std::uint32_t),
+            packed.words().data()+upload.words,count*sizeof(std::uint32_t));
         upload.words+=count;
         if(upload.words<packed.size())return false;
-        if(!at1VkBufferFlush(upload.storage.get(),0,packed.words().size_bytes()))
-            throw std::runtime_error("Cannot publish world mesh");
     }
     if(packed.vertex_count()>stream.capacity) {
         if(!upload.indices) {
             upload.index_capacity=std::bit_ceil(packed.vertex_count());
             upload.indices=allocate(upload.index_capacity,At1VkBufferUsage_Vertex,"world topology indices");
+            upload.index_block=std::make_unique_for_overwrite<std::uint32_t[]>(std::min(chunk,std::size_t(upload.index_capacity)));
         }
-        auto *mapped=static_cast<std::uint32_t *>(at1VkBufferHostPointer(upload.indices.get()));
-        const auto end=std::min(upload.index+chunk,std::size_t(upload.index_capacity));
-        for(;upload.index<end;++upload.index)mapped[upload.index]=world_source_index(pattern,upload.index);
-        if(end<upload.index_capacity)return false;
-        if(!at1VkBufferFlush(upload.indices.get(),0,end*sizeof(std::uint32_t)))
-            throw std::runtime_error("Cannot publish world indices");
+        const auto count=std::min(chunk,upload.index_capacity-upload.index);
+        for(std::size_t i=0;i<count;++i)upload.index_block[i]=world_source_index(pattern,upload.index+i);
+        at1VkUploadBuffer(LV.ctx.device,upload.indices.get(),upload.index*sizeof(std::uint32_t),
+            upload.index_block.get(),count*sizeof(std::uint32_t));
+        upload.index+=count;
+        if(upload.index<upload.index_capacity)return false;
         stream={std::move(upload.indices),upload.index_capacity};
     }
     LV.world_resources.get(key,source.geometry,[&] {return retain_world_mesh(source.geometry,packed,upload.storage,0);});

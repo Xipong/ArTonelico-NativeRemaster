@@ -204,11 +204,40 @@ public:
 // GPU allocation and ordered material bindings stay on the render owner.
 class WorldMeshPreparation {
     friend class WorldMeshPacking;
+    // Keep preparation ahead of the current source without retaining a second
+    // packed copy of the whole transition. A single larger mesh can progress
+    // once all earlier credits have retired.
+    struct Staging {
+        static constexpr std::size_t word_limit=(8u<<20)/sizeof(std::uint32_t);
+        static constexpr std::size_t stopped=std::size_t{1}<<(std::numeric_limits<std::size_t>::digits-1);
+        std::atomic<std::size_t> used{};
+        bool claim(std::size_t words) {
+            auto seen=used.load();
+            while(!(seen&stopped)) {
+                if(!seen || words<=word_limit-std::min(seen,word_limit)) {
+                    if(used.compare_exchange_weak(seen,seen+words))return true;
+                } else {
+                    used.wait(seen);
+                    seen=used.load();
+                }
+            }
+            return false;
+        }
+        void release(std::size_t words) {used.fetch_sub(words);used.notify_one();}
+        void stop() {used.fetch_or(stopped);used.notify_one();}
+    };
     struct Packed {
         WorldMeshPack mesh;
         std::unique_ptr<std::uint32_t[]> words;
-        explicit Packed(const scene_source::WorldGeometry &source)
-            :mesh(source),words(std::make_unique_for_overwrite<std::uint32_t[]>(mesh.size())) {
+        std::shared_ptr<Staging> credit;
+        explicit Packed(const scene_source::WorldGeometry &source) :mesh(source) {}
+        Packed(Packed &&)=default;
+        ~Packed() {
+            words.reset();
+            if(credit)credit->release(mesh.size());
+        }
+        void prepare() {
+            words=std::make_unique_for_overwrite<std::uint32_t[]>(mesh.size());
             mesh.assign({words.get(),mesh.size()});
             mesh.pack();
         }
@@ -258,29 +287,44 @@ class WorldMeshPacking {
     using Job=std::shared_ptr<WorldMeshPreparation>;
     std::mutex mutex_;
     std::condition_variable changed_;
-    std::deque<Job> jobs_;
+    std::deque<std::weak_ptr<WorldMeshPreparation>> jobs_;
+    std::shared_ptr<WorldMeshPreparation::Staging> staging_=std::make_shared<WorldMeshPreparation::Staging>();
     bool stopping_{};
     void (*wake_)();
     std::thread worker_;
 
     void run() {
         for (;;) {
-            Job job;
+            std::weak_ptr<WorldMeshPreparation> pending;
             {
                 std::unique_lock lock(mutex_);
                 changed_.wait(lock,[this] {return stopping_ || !jobs_.empty();});
                 if (stopping_) return;
-                job=std::move(jobs_.front());
+                pending=std::move(jobs_.front());
                 jobs_.pop_front();
             }
             try {
-                for (std::size_t i=0;i<job->sources.size();++i) {
-                    job->packed_[i].emplace(*job->sources[i].geometry);
+                for(std::size_t i=0;;++i) {
+                    auto job=pending.lock();
+                    if(!job || i==job->sources.size())break;
+                    const auto geometry=job->sources[i].geometry;
+                    // Releasing the ticket here lets cancellation return its
+                    // earlier staging credits even while this thread is parked.
+                    job.reset();
+                    WorldMeshPreparation::Packed packed(*geometry);
+                    if(!staging_->claim(packed.mesh.size()))return;
+                    packed.credit=staging_;
+                    job=pending.lock();
+                    if(!job)break;
+                    packed.prepare();
+                    job->packed_[i].emplace(std::move(packed));
                     job->publish(i+1,wake_);
                 }
             } catch (...) {
-                job->error_=std::current_exception();
-                job->publish(SIZE_MAX,wake_);
+                if(auto job=pending.lock()) {
+                    job->error_=std::current_exception();
+                    job->publish(SIZE_MAX,wake_);
+                }
             }
         }
     }
@@ -294,6 +338,7 @@ public:
             stopping_=true;
         }
         changed_.notify_one();
+        staging_->stop();
         worker_.join();
     }
 

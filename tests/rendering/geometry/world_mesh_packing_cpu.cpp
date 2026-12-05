@@ -107,9 +107,23 @@ void independent_cold_meshes() {
         }
     }
 }
+void cancelled_preparation() {
+    // Drop a transition while the next large mesh is waiting for staging
+    // capacity. A following independent publication must still complete.
+    WorldMeshPacking packing;
+    auto large=std::make_shared<const source::WorldGeometry>(geometry(Topology::points,100000));
+    auto cancelled=packing.submit({{1,1,large},{2,1,large},{3,1,large}});
+    assert(cancelled->wait(0).size()>0);
+    cancelled.reset();
+    auto small=std::make_shared<const source::WorldGeometry>(geometry(Topology::triangles,3));
+    auto next=packing.submit({{4,1,small}});
+    assert(next->wait(0).traits.bounds[0]==ReferencePack(*small).mesh.traits.bounds[0]);
+    next->uploaded(0);
+}
 }
 
 int main() {
+    cancelled_preparation();
     shader_payload();
     source_topologies();
     independent_cold_meshes();
