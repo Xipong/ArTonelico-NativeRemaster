@@ -12701,7 +12701,6 @@ static void resolve_uniform_clears(std::span<live::LOp> ops,std::uint32_t upto,
             else ink=alpha.has_value();
             break;
         }
-        case LOp::LayoutCut: // Changes composition ownership only.
         case LOp::SurfaceRgb24: // Both RGB24 import programs mask attachment alpha.
         case LOp::Copy:
         case LOp::SourceCopy:
