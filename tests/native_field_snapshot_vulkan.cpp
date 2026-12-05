@@ -322,6 +322,40 @@ void run_field(const char *output,std::string_view route,bool sparse,bool varied
                 need(observed(red,hot)==on_red && hot<cold,"old warm backdrop must stay usable");
             }
             need(transfer_images==before,"unique publications interleaved with old hot hits must allocate no more terrain images");
+
+            live::LV.replay_scratch.prefixes={};
+            const auto stationary=mixed->geometry;
+            const auto vertices=mixed->held_vertices;
+            const auto place=[&](unsigned offset) {
+                mixed->held_vertices=vertices;
+                for(auto &v:mixed->held_vertices)v.x+=float(offset);
+                mixed->geometry_current=false;
+                auto encoder=at1VkBeginEncoding(g_device);
+                need(mixed->prepare_source(encoder),"prepare translated terrain geometry");
+                auto commands=at1VkEncoderFinish(encoder);
+                need(commands && at1VkSubmit(g_device,1,&commands),"submit translated terrain geometry");
+                at1VkCommandBufferRelease(commands);at1VkEncoderRelease(encoder);
+            };
+            need(observed(red,cold)==on_red && observed(red,hot)==on_red && hot<cold,
+                 "keep the original terrain warm across geometry changes");
+            for(unsigned x=1;x<=6;++x) {
+                place(x);
+                before=transfer_images;
+                const auto moved=observed(red,cold);
+                need(moved!=on_red && observed(red,hot)==moved && hot<cold && transfer_images-before==3,
+                     "expired terrain must leave room for a new patch on its first visit");
+                place(0);
+                need(mixed->geometry==stationary && observed(red,hot)==on_red && hot<cold,
+                     "returning to live terrain must retain its three original planes");
+            }
+            before=transfer_images;
+            for(unsigned x=1;x<=6;++x) {
+                place(x);
+                need(observed(blue,cold)!=on_blue,"new positions must reach all three planes");
+                place(0);
+                need(observed(red,hot)==on_red && hot<cold,"live terrain must outlast unobserved positions");
+            }
+            need(transfer_images-before==3,"expiring unobserved terrain must not renew its capture allowance");
         }
         std::cout<<"PASS retained field: three visual timestamps match the original color/depth.\n";
     }
