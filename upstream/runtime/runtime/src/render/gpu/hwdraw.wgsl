@@ -2112,9 +2112,10 @@ fn fs_solid_screen_color(in: SolidScreen) -> @location(0) vec4f { return in.colo
 
 // One disjoint segment per *primitive*, allowing its samples to be captured
 // with the normal raster coverage/interpolation without fragment ordering or
-// atomics. A validity bit in the cleared second word owns presence.
+// atomics. The first half of the arena holds depth and the validity bit.
+// A covered sample overwrites its color in the second half before resolve.
 @group(1) @binding(0) var<storage,read> field_meta: array<vec4u>;
-@group(1) @binding(1) var<storage,read_write> field_samples: array<vec2u>;
+@group(1) @binding(1) var<storage,read_write> field_samples: array<u32>;
 
 fn field_address(shape: u32, at: vec2u) -> u32 {
     let r=field_meta[2u+2u*shape];
@@ -2135,7 +2136,8 @@ fn fs_field_capture(in: VOut) -> @location(0) vec4f {
         let packed=c.r|(c.g<<8u)|(c.b<<16u)|(c.a<<24u);
         // 16-bit Z, validity bit, 8-bit AREF.
         let depth_and_gate=source_depth(in)|65536u|((setups[b+8u]&255u)<<24u);
-        field_samples[at]=vec2u(packed,depth_and_gate);
+        field_samples[at]=depth_and_gate;
+        field_samples[arrayLength(&field_samples)/2u+at]=packed;
     }
     return vec4f(0.0); // color write mask is zero
 }
@@ -2165,13 +2167,14 @@ fn fold_field(at: vec2u,result_index: u32,initial_z: u32) {
     for (var i=0u;i<field_meta[0].x;i++) {
         let addr=field_address(i,at);
         if (addr==0xffffffffu) { continue; }
-        let s=field_samples[addr];
-        let alpha=s.x>>24u;
-        let aref=(s.y>>24u);
+        let depth_and_gate=field_samples[addr];
+        let source_z=depth_and_gate&0xffffu;
+        if ((depth_and_gate&65536u)==0u || source_z<z) { continue; }
+        let packed=field_samples[arrayLength(&field_samples)/2u+addr];
+        let alpha=packed>>24u;
+        let aref=depth_and_gate>>24u;
         // Zero changes no RGB, but passes the alpha gate at AREF=0.
-        if ((s.y&65536u)==0u || (alpha==0u && aref!=0u)) { continue; }
-        let source_z=s.y&0xffffu;
-        if (source_z<z) { continue; }
+        if (alpha==0u && aref!=0u) { continue; }
         if (alpha!=0u) {
             if (!color_written) {
                 color_written=true;
@@ -2179,7 +2182,7 @@ fn fold_field(at: vec2u,result_index: u32,initial_z: u32) {
                 rgb=vec3i(round(previous.rgb*255.0));
                 dst_alpha=previous.a;
             }
-            rgb=field_blend(rgb,s.x);
+            rgb=field_blend(rgb,packed);
         }
         // Zero alpha at reference zero still owns its passing depth write.
         if (alpha>=aref) { z=source_z; depth_written=true; }

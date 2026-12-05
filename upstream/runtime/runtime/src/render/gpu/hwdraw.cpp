@@ -10661,7 +10661,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             const auto &wave=waves[wave_index];
             if (!batch_index) {
                 if (!bind_field(wave.binding)) return false;
-                at1VkEncoderClearBuffer(encoder,g_gpu.field_samples,0,wave.pixels*8);
+                at1VkEncoderClearBuffer(encoder,g_gpu.field_samples,0,wave.pixels*sizeof(std::uint32_t));
                 std::size_t next_batch=0;
                 record_field_gather(encoder,pass_descriptor(false),field_binding,0,vb,wave.shapes.size(),
                     [&](unsigned index) {
@@ -11410,7 +11410,7 @@ void scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
             }
             if (field.metadata) {
                 snapshot_group_end=begin+2*count;
-                at1VkEncoderClearBuffer(enc,g_gpu.field_samples,0,field.sample_count*8);
+                at1VkEncoderClearBuffer(enc,g_gpu.field_samples,0,field.sample_count*sizeof(std::uint32_t));
                 if (trace_copies) {
                     ++field_groups; field_shapes+=count;
                     field_elided_bytes+=field.sample_count*8;
