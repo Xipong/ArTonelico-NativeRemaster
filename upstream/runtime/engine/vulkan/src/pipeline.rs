@@ -76,7 +76,10 @@ impl ShaderBinary {
             let layout = if count == layout.sets.len() {
                 layout.clone()
             } else {
-                unsafe { make_layout(layout.device.clone(), sets.to_vec(), layout.push_constant_bytes) }?
+                unsafe {
+                    make_layout(layout.device.clone(), sets.to_vec(), layout.push_constant_bytes,
+                                vk::PipelineLayoutCreateFlags::INDEPENDENT_SETS_EXT)
+                }?
             };
             compile(layout.raw).map(|raw| Arc::new(StageLibrary { layout, raw }))
         });
@@ -122,6 +125,7 @@ pub(crate) struct PipelineLayout {
     pub raw: vk::PipelineLayout,
     pub sets: Vec<Arc<DescriptorSetLayout>>,
     pub push_constant_bytes: u32,
+    library_layout: OnceLock<Result<Arc<PipelineLayout>, String>>,
 }
 pub(crate) struct DescriptorSet {
     pub device: Arc<Device>,
@@ -606,6 +610,7 @@ unsafe fn make_layout(
     device: Arc<Device>,
     sets: Vec<Arc<DescriptorSetLayout>>,
     push_constant_bytes: u32,
+    flags: vk::PipelineLayoutCreateFlags,
 ) -> Result<Arc<PipelineLayout>, String> {
     if sets.len() > device.adapter.properties.limits.max_bound_descriptor_sets.min(MAX_DESCRIPTOR_SETS) as usize {
         return Err("pipeline layout exceeds descriptor-set limit".into());
@@ -622,11 +627,6 @@ unsafe fn make_layout(
         .stage_flags(vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT)
         .size(push_constant_bytes)];
     let raw_groups: Vec<_> = sets.iter().map(|g| g.raw).collect();
-    let flags = if device.adapter.fast_pipeline_libraries {
-        vk::PipelineLayoutCreateFlags::INDEPENDENT_SETS_EXT
-    } else {
-        vk::PipelineLayoutCreateFlags::empty()
-    };
     let raw = device
         .raw
         .create_pipeline_layout(
@@ -650,6 +650,7 @@ unsafe fn make_layout(
         raw,
         sets,
         push_constant_bytes,
+        library_layout: OnceLock::new(),
     }))
 }
 #[no_mangle]
@@ -677,7 +678,7 @@ pub unsafe extern "C" fn at1VkDeviceCreatePipelineLayout(
                     }
                 })
                 .collect::<Result<Vec<_>, _>>()?;
-            make_layout(device.clone(), sets, desc.pushConstantBytes)
+            make_layout(device.clone(), sets, desc.pushConstantBytes, vk::PipelineLayoutCreateFlags::empty())
         })(),
     )
 }
@@ -1478,6 +1479,21 @@ pub unsafe extern "C" fn at1VkDeviceCreateRenderPipeline(
             } else {
                 color_formats.as_slice()
             };
+            let shared_fragment = native_fragment.as_ref().filter(|_| {
+                desc.nativeRaster != 0
+                    && device.adapter.fast_pipeline_libraries
+                    && depth_state.stencil_test_enable == vk::FALSE
+            });
+            // INDEPENDENT_SETS_EXT belongs to the linked graphics program. The
+            // public layout can also be used to create and bind compute pipelines.
+            let layout = if shared_fragment.is_some() {
+                layout.library_layout.get_or_init(|| {
+                    make_layout(layout.device.clone(), layout.sets.clone(), layout.push_constant_bytes,
+                                vk::PipelineLayoutCreateFlags::INDEPENDENT_SETS_EXT)
+                }).clone()?
+            } else {
+                layout
+            };
             let mut rendering = vk::PipelineRenderingCreateInfo::default()
                 .color_attachment_formats(native_colors)
                 .depth_attachment_format(depth_format.unwrap_or(vk::Format::UNDEFINED))
@@ -1522,11 +1538,6 @@ pub unsafe extern "C" fn at1VkDeviceCreateRenderPipeline(
             // varies only by culling/front face. Depth test, write and compare
             // are dynamic, and the single-sample fragment stage has no stencil.
             // Input declarations and actual color/depth formats remain per PSO.
-            let shared_fragment = native_fragment.as_ref().filter(|_| {
-                desc.nativeRaster != 0
-                    && device.adapter.fast_pipeline_libraries
-                    && depth_state.stencil_test_enable == vk::FALSE
-            });
             let (result, libraries) = if let Some(fragment) = shared_fragment {
                 use vk::GraphicsPipelineLibraryFlagsEXT as Parts;
                 let compile = |parts, stage: &[vk::PipelineShaderStageCreateInfo], stage_layout| {
