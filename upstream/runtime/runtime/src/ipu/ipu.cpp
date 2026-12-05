@@ -133,17 +133,15 @@ void dump_input(const std::uint8_t *bytes, std::size_t n) {
 std::size_t g_dump_pos = 0;
 void dump_bits_to(std::size_t end);
 
-bool pull() {
-    std::uint8_t q[16];
-    if (!dmac::ipu_pull(q)) return false;
-    dump_input(q, 16);
-    g_in.insert(g_in.end(), q, q + 16);
-    return true;
-}
-
 bool refill_to(std::size_t end_bit) {
-    while (g_in.size() * 8 < end_bit)
-        if (!pull()) return false;
+    const std::size_t end_byte = end_bit / 8 + (end_bit % 8 != 0);
+    while (g_in.size() < end_byte) {
+        const std::size_t missing = end_byte - g_in.size();
+        const auto bytes = dmac::ipu_pull(1 + (missing - 1) / 16);
+        if (bytes.empty()) return false;
+        dump_input(bytes.data(), bytes.size());
+        g_in.insert(g_in.end(), bytes.begin(), bytes.end());
+    }
     return true;
 }
 
@@ -234,7 +232,7 @@ void commit() {
 }
 
 void top_up() {
-    while (g_in.size() < kFifoBytes && pull()) {}
+    refill_to(kFifoBytes * 8);
 }
 
 unsigned dc_precision() { return (g_ctrl >> 16) & 3u; }

@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <span>
 
 namespace ps2::state {
 class Stream;
@@ -19,7 +20,8 @@ void enable_write(std::uint32_t v);
 std::uint32_t read(std::uint32_t a);
 void write(std::uint32_t a, std::uint32_t v);
 void resume(int ch);
-bool ipu_pull(std::uint8_t *qword);
+// The IPU consumes this DMA source view on the same EE thread before another device runs.
+std::span<const std::uint8_t> ipu_pull(std::size_t max_qwords);
 bool ipu_push(const std::uint8_t *qword);
 std::size_t ipu_push_many(const std::uint8_t *qwords, std::size_t count);
 

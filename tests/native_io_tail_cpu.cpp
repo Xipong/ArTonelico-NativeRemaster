@@ -1,3 +1,4 @@
+#include "dmac.hpp"
 #include "ipu/ipu.hpp"
 #include "ps2/disc.hpp"
 
@@ -18,7 +19,7 @@ std::uint64_t now() { return 0; }
 void schedule(int, std::uint64_t, std::function<void()>) { assert(false); }
 namespace hw { void intc_raise(unsigned) {} }
 namespace dmac {
-bool ipu_pull(std::uint8_t *) { return false; }
+std::span<const std::uint8_t> ipu_pull(std::size_t) { return {}; }
 std::size_t ipu_push_many(const std::uint8_t *, std::size_t) { return 0; }
 }
 }

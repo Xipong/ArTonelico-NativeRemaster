@@ -29,7 +29,7 @@ std::uint64_t scheduled_at(int) { return UINT64_MAX; }
 void schedule(int,std::uint64_t,std::function<void()>) { unexpected(); }
 namespace ipu {
 void reset() {}
-void dma_started(int) { unexpected(); }
+void dma_started(int channel) { if (channel != 4) unexpected(); }
 unsigned read32(unsigned) { unexpected(); }
 void write32(unsigned,unsigned) { unexpected(); }
 void write_fifo(const std::uint8_t *) { unexpected(); }
@@ -109,6 +109,48 @@ void graphics_ports() {
     dmac::write(dma2,0x101);
     assert(!(dmac::read(dma2)&0x100u) && (hw::read32(0x1000e010)&4u));
     refuses([&]{hw::read128(0x10005000,raw);},"unowned graphics FIFO read");
+}
+
+void ipu_dma_input() {
+    constexpr unsigned channel = 0x1000b400, irq = 0x1000e010;
+    const auto start = [&](unsigned address, unsigned qwc) {
+        hw::reset();
+        dmac::write(channel + 0x10, address);
+        dmac::write(channel + 0x20, qwc);
+        dmac::write(channel, 0x101);
+    };
+    start(0x4000, 4);
+    assert(dmac::ipu_pull(0).empty());
+    const auto first = dmac::ipu_pull(3);
+    assert(first.data() == g_ram + 0x4000 && first.size() == 48);
+    assert(dmac::read(channel + 0x10) == 0x4030 && dmac::read(channel + 0x20) == 1);
+    assert(!(hw::read32(irq) & 16));
+    const auto last = dmac::ipu_pull(20);
+    assert(last.data() == g_ram + 0x4030 && last.size() == 16);
+    assert((hw::read32(irq) & 16) && dmac::ipu_pull(1).empty());
+
+    start(kRamSize - 16, 2);
+    assert(dmac::ipu_pull(2).data() == g_ram + kRamSize - 16);
+    assert(dmac::ipu_pull(1).data() == g_ram);
+    start(0x80000000u + kScratchpadSize - 16, 2);
+    assert(dmac::ipu_pull(2).data() == g_spr + kScratchpadSize - 16);
+    assert(dmac::ipu_pull(1).data() == g_spr);
+
+    // A REF, an empty CNT, then one inline END qword. Do not consume
+    // the next tag until another request actually needs its data.
+    hw::reset();
+    const std::uint64_t ref = (std::uint64_t{0x6000} << 32) | 0x30000002u;
+    const std::uint64_t cnt = 0x10000000u, end = 0x70000001u;
+    std::memcpy(g_ram + 0x5000, &ref, 8);
+    std::memcpy(g_ram + 0x5010, &cnt, 8);
+    std::memcpy(g_ram + 0x5020, &end, 8);
+    dmac::write(channel + 0x30, 0x5000);
+    dmac::write(channel, 0x105);
+    const auto payload = dmac::ipu_pull(24);
+    assert(payload.data() == g_ram + 0x6000 && payload.size() == 32);
+    assert(!(hw::read32(irq) & 16) && dmac::read(channel + 0x30) == 0x5010);
+    assert(dmac::ipu_pull(24).data() == g_ram + 0x5030);
+    assert((hw::read32(irq) & 16) && dmac::ipu_pull(24).empty());
 }
 
 void video_interrupts() {
@@ -198,6 +240,6 @@ void owned_source_writes() {
 }
 
 int main() {
-    graphics_ports();video_interrupts();ee_control();owned_source_writes();
+    graphics_ports();ipu_dma_input();video_interrupts();ee_control();owned_source_writes();
     std::puts("graphics boundary: raw rejection, EE controls/IRQ/checkpoint and owned source writes PASS");
 }

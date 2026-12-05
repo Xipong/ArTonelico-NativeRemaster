@@ -20,7 +20,7 @@ void schedule(int, std::uint64_t, std::function<void()>) { std::abort(); }
 namespace vu { void code_changed() { std::abort(); } }
 namespace dmac {
 // Programmed I/O only. The guest reads every result from the output FIFO.
-bool ipu_pull(std::uint8_t*) { return false; }
+std::span<const std::uint8_t> ipu_pull(std::size_t) { return {}; }
 std::size_t ipu_push_many(const std::uint8_t*, std::size_t) { return 0; }
 }
 namespace hw {
