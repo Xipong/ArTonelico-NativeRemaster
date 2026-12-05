@@ -368,8 +368,8 @@ struct ActorSegment {
                const scene_source::WorldActorPose &b,bool cut,unsigned selected)
         :begin(first),end(last),from(a),to(b),from_basis(basis_key(a.billboard)),to_basis(basis_key(b.billboard)),
          continuous(!cut && ordered(first,last)),fields(selected) {}
-    // Parts share the owner's interpolated transform and tint. Opacity is
-    // part-specific and is applied only after sampling the shared channels.
+    // Only the render owner samples leaves. The EE publishes new leaves;
+    // it never accesses this derived pose. Part opacity stays independent.
     mutable std::int64_t cached_time{-1};
     mutable scene_source::WorldActorPose cached{};
     void sample(WorldDraw &draw,std::int64_t time_ns) const noexcept {
@@ -393,8 +393,10 @@ struct ActorSegment {
             }
             pose=&cached;
         }
-        if(fields&placement)draw.source.anchor=pose->anchor;
-        if(fields&orientation)draw.source.billboard=pose->billboard;
+        // mix() and transform() retain the first exact value when both
+        // endpoints compare equal, including differently signed zeroes.
+        if(fields&placement)draw.source.anchor=t==1 && from.anchor==to.anchor ? from.anchor : pose->anchor;
+        if(fields&orientation)draw.source.billboard=t==1 && from.billboard==to.billboard ? from.billboard : pose->billboard;
         if(fields&appearance)
             draw.tint=(pose->rgba&0xffffffu)|((((pose->rgba>>24)*draw.actor_opacity)/128u)<<24);
     }
