@@ -34,7 +34,7 @@ void projected_dialogue_ink() {
         need(actions.size()==1 && std::holds_alternative<OwnedScene::Canvas>(actions[0]),"projected ink action");
         return std::get<OwnedScene::Canvas>(actions[0]);
     };
-    const auto check=[&](const OwnedScene::Canvas &held,unsigned expected_ink) {
+    const auto read_pixels=[&](const OwnedScene::Canvas &held) {
         const auto target=make_gen(w,h,w,h);
         auto enc=at1VkBeginEncoding(g_device);
         auto color=AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT;
@@ -56,6 +56,10 @@ void projected_dialogue_ink() {
         std::vector<unsigned> pixels(w*h);
         need(read_replay_buffer(out,w*h*4,pixels.data()),"read projected ink");
         at1VkBufferRelease(out);
+        return pixels;
+    };
+    const auto check=[&](const OwnedScene::Canvas &held,unsigned expected_ink) {
+        const auto pixels=read_pixels(held);
         for (unsigned y=0;y<h;++y) for(unsigned x=0;x<w;++x) {
             const bool covered=x>=unsigned(canvas.x) && y>=unsigned(canvas.y) &&
                 x<unsigned(canvas.x)+320 && y<unsigned(canvas.y)+80 &&
@@ -103,6 +107,39 @@ void projected_dialogue_ink() {
     const auto transitions=std::chrono::duration<double,std::milli>(
         std::chrono::steady_clock::now()-transition_begin).count();
     check(frame(),0x80804020u+changes-1);
+    // Exercise empty, single and overlapping bins with fractional ink edges.
+    // Reduce the independent 4x CPU oracle to the output pixel lattice.
+    auto patterned=std::make_shared<ui::HighGlyph>();
+    for (unsigned i=0;i<patterned->size();++i) (*patterned)[i]=(i*31+i/11)&255;
+    auto overlap=std::make_shared<ui::InkGeometry>();
+    overlap->glyphs={{patterned,-1234,2055,225,312,3,1,89,84,0x715110cc},
+                     {patterned,7*1536,6*1536+87,382,198,4,5,87,91,0x6533aa12},
+                     {patterned,47*1536+79,14*1536,243,401,0,0,96,80,0x80349651}};
+    canvas.ink=overlap;canvas.width=80;canvas.height=48;
+    const auto lattice=::ink_reference::raster(canvas);
+    const auto pixels=read_pixels(frame());
+    for (unsigned y=0;y<h;++y) for (unsigned x=0;x<w;++x) {
+        unsigned alpha=0;
+        std::array<unsigned,3> weighted{};
+        if (x>=unsigned(canvas.x) && x<unsigned(canvas.x)+canvas.width &&
+            y>=unsigned(canvas.y) && y<unsigned(canvas.y)+canvas.height) {
+            for (unsigned sy=0;sy<4;++sy) for (unsigned sx=0;sx<4;++sx) {
+                const auto value=lattice.rgba[((y-canvas.y)*4+sy)*canvas.width*4+(x-canvas.x)*4+sx];
+                alpha+=value>>24;
+                for (unsigned c=0;c<3;++c) weighted[c]+=((value>>(8*c))&255u)*(value>>24);
+            }
+        }
+        const unsigned opacity=(alpha+8)/16;
+        unsigned expected=0xff000000u;
+        if (opacity) {
+            expected=opacity<<24;
+            for (unsigned c=0;c<3;++c) {
+                const auto rgb=(weighted[c]+alpha/2)/alpha;
+                expected|=(rgb*opacity>>7)<<(8*c);
+            }
+        }
+        need(pixels[y*w+x]==expected,"fractional and overlapping projected ink");
+    }
     std::printf("PROJECTED_INK held_frames=%u completed_ms=%.6f changed_frames=%u completed_ms=%.6f\n",
                 repeats,ms,changes,transitions);
 }

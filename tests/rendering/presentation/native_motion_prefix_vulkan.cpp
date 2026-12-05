@@ -1,4 +1,5 @@
 #include <ctime>
+#include "../../native_ink_reference.hpp"
 #include "../../native_pipeline_layout.hpp"
 // Native Vulkan prefix copies and the renderer's retained endpoint leases.
 #include "at1_display_resources.hpp"
