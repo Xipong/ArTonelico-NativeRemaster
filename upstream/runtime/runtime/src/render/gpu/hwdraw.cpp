@@ -10050,14 +10050,23 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
     const auto sampled=std::span(geometry->bounds);
     const auto &waves=geometry->fields;
     const auto &initial=seed;
-    const auto scratch=native_replay_scratch(width,height);
-    if(!scratch)return false;
-    // A source read already owns all three output planes. Only a display
-    // recording borrows an integer plane in addition to its RGBA and D32.
+    // A physical source owns every output attachment. Defer the replay pool
+    // until a Screen snapshot or World draw uses it. Display targets borrow R32.
+    Gen *scratch=nullptr;
+    At1VkTexture color_snapshot{},depth_snapshot{};
+    const auto acquire_scratch=[&] {
+        if (scratch) return true;
+        scratch=native_replay_scratch(width,height);
+        if (!scratch) return false;
+        color_snapshot=LV.replay_scratch.shadow->texture;
+        depth_snapshot=scratch->depth_owner->snapshot;
+        return true;
+    };
+    if (!physical && !acquire_scratch()) return false;
     auto &target=physical ? *physical : *scratch;
-    const auto *shadow=LV.replay_scratch.shadow.get();
-    const auto depth_snapshot=scratch->depth_owner->snapshot;
-    scratch->logical_w=logical_w;scratch->logical_h=logical_h;scratch->x_scale=projection;scratch->widescreen=projection<1.f;
+    if (!physical) {
+        target.logical_w=logical_w;target.logical_h=logical_h;target.x_scale=projection;target.widescreen=projection<1.f;
+    }
     unsigned binding_creates=0,field_groups=0,field_members=0,gather_passes=0,snapshot_groups=0,joined=0;
     unsigned authored_depth_deferred=0;
     const auto vb=geometry->vertices ? geometry->vertices.get() : LV.dummy_buf;
@@ -10103,12 +10112,14 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
     const auto copy=[&](At1VkTexture src,At1VkTexture dst,At1VkTextureAspect aspect=At1VkTextureAspect_All) {
         copy_box(src,dst,{0,0,width,height},aspect);
     };
-    const auto bind_for=[&](const Draw &draw,bool destination) -> At1VkDescriptorSet {
+    const auto bind_for=[&](const Draw &draw,bool destination,bool exact_depth) -> At1VkDescriptorSet {
+        if (draw.self_source && !acquire_scratch()) return nullptr;
         const SceneBindingKey key{sb,LV.dummy_buf,view,
             draw.texture ? draw.texture->texture : LV.dummy_tex,
             native_texture_decoder.sampler(draw.texture ? setup_for(draw).data() : nullptr),
             draw.self_source ? scratch->source_snapshot : LV.dummy_tex,
-            destination ? shadow->texture : LV.dummy_tex,depth_snapshot};
+            destination ? color_snapshot : LV.dummy_tex,
+            exact_depth ? depth_snapshot : LV.dummy_depth};
         if(!key.source || !key.destination)return nullptr;
         bool hit=false;
         return geometry->bindings->get(key,[&]{++binding_creates;return create_scene_material_group(key);},hit);
@@ -10248,7 +10259,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         if (count==1 && planes[0]==(snapshot::color|snapshot::depth)) {
             finish_pass();
             replay_depth.ensure_integer(encoder,width,height,actual.depth);
-            copy_snapshot_box(encoder,boxes[0],output.color(),shadow->texture,
+            copy_snapshot_box(encoder,boxes[0],output.color(),color_snapshot,
                               target.depth_owner->integer,depth_snapshot);
             cached_depth[next_depth++ % cached_depth.size()]=boxes[0];
             return true;
@@ -10263,7 +10274,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             if (plane) replay_depth.ensure_integer(encoder,width,height,actual.depth);
             scene_snapshot_batch::emit_copy_regions(std::span(regions).first(used),[&](Box region) {
                 copy_box(plane ? target.depth_owner->integer : output.color(),
-                         plane ? depth_snapshot : shadow->texture,region,At1VkTextureAspect_All);
+                         plane ? depth_snapshot : color_snapshot,region,At1VkTextureAspect_All);
                 if (plane) cached_depth[next_depth++ % cached_depth.size()]=region;
             });
         }
@@ -10292,7 +10303,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             finish_pass();
             if (*c==Copy::source) {
                 source_copies=source_copies.subspan(1);
-                if (!scratch->source_snapshot) return false;
+                if (!acquire_scratch()) return false;
                 copy(output.color(),scratch->source_snapshot);
             }
             continue;
@@ -10356,6 +10367,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             finish_pass(); cached_depth={};
             const auto *setup=node.material->setup.data();
             const bool attachment_compare=replay_depth.world_attachment_compare(setup[23]);
+            if (!acquire_scratch()) return false;
             if (!record_world_instance(encoder,world_pass,*geometry->bindings,node,pose,target,
                     output.color(),actual.depth,attachment_compare,program,uploads,depth_snapshot)) return false;
             continue;
@@ -10368,7 +10380,8 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             look.fused_afail=true;
             look.two_pass=false;
         }
-        const bool snapshots=draw.destination || (scene_copy_exact_depth(look) && !look.hardware_z);
+        const bool exact_depth=scene_copy_exact_depth(look) && !look.hardware_z;
+        const bool snapshots=draw.destination || exact_depth;
         const auto draw_bounds=sampled[n];
         if (!draw_bounds.area()) { ++n; continue; }
         // A raw writer may preserve cells and use a raster depth that is
@@ -10391,7 +10404,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
                         while(index>=wave.batches[next_batch].first+wave.batches[next_batch].count)++next_batch;
                         const auto &b=wave.batches[next_batch];
                         const auto &draw=std::get<Draw>(actions[b.action+index-b.first]);
-                        const auto material=bind_for(draw,false);
+                        const auto material=bind_for(draw,false,false);
                         if(!material)throw std::runtime_error("Cannot bind retained field source");
                         return OrderedFieldDraw{draw.run.scissor,draw.run.vertices,draw.run.first_vertex,material};
                     });
@@ -10417,8 +10430,8 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             advance_field(wave_index,batch_index);
             continue;
         }
-        if (snapshots && i>=copied_until && !snapshot_frontier(i,draw)) return false;
-        const auto bind=bind_for(draw,draw.destination);
+        if (snapshots && i>=copied_until && (!acquire_scratch() || !snapshot_frontier(i,draw))) return false;
+        const auto bind=bind_for(draw,draw.destination,exact_depth);
         if (!bind) return false;
         if (!rp) {
             const auto area=snapshots && frontier_area.area() ? frontier_area : suffix_area;
