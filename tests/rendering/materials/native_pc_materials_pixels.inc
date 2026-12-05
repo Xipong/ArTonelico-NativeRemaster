@@ -1437,7 +1437,7 @@ void qmap_raster_depth_case(unsigned format,unsigned physical_w,unsigned physica
 
     Layer base=leaf; base.image=0;base.alpha_test=false;base.blend=Blend::replace;
     base.z=z-1;base.color=0x80322117u;
-    Layer blocker=base;blocker.x=28;blocker.w=8;blocker.z=z+1;blocker.color=0x80123964u;
+    Layer blocker=base;blocker.x=28;blocker.w=8;blocker.z=z+(check_local ? 128 : 1);blocker.color=0x80123964u;
     auto behind=recipe(base,format,1,depth_format),ahead=recipe(blocker,format,2,depth_format);
     const auto draw=[&](const Recipe *item) {
         queue(behind);queue(ahead);
@@ -1478,7 +1478,7 @@ void qmap_raster_depth_case(unsigned format,unsigned physical_w,unsigned physica
     };
     const auto pass=at(20,12),fail=at(44,12),blocked=at(31,12);
     need(baseline.depth[pass]==z*depth_unit && baseline.depth[fail]==(z-1)*depth_unit &&
-         baseline.depth[blocked]==(z+1)*depth_unit,"fixture exercises second-corner Z, FB_ONLY and occlusion");
+         baseline.depth[blocked]==blocker.z*depth_unit,"fixture exercises second-corner Z, FB_ONLY and occlusion");
     const auto without_sprite=draw(nullptr);
     need(baseline.color[pass]!=without_sprite.color[pass] &&
          baseline.color[fail]!=without_sprite.color[fail] &&
@@ -1492,6 +1492,20 @@ void qmap_raster_depth_case(unsigned format,unsigned physical_w,unsigned physica
         g_gpu.covered_field_module=module;
         need(compare(baseline,control) && baseline.exact==control.exact,
              "one Qmap raster preserves all color, R32, and D32 samples against both coverage passes");
+        // Equal depths blend for GEQUAL, and are discarded for GREATER.
+        base.z=z;
+        behind=recipe(base,format,1,depth_format);
+        const auto equal=draw(&sprite);
+        auto strict=sprite;
+        strict.state.ctx[0].test|=1u<<17;
+        const auto rejected=draw(&strict);
+        g_gpu.covered_field_module=nullptr;
+        const auto equal_control=draw(&sprite);
+        const auto strict_control=draw(&strict);
+        g_gpu.covered_field_module=module;
+        need(compare(equal,equal_control) && equal.exact==equal_control.exact &&
+             compare(rejected,strict_control) && rejected.exact==strict_control.exact &&
+             equal.color[pass]!=rejected.color[pass],"ordered Qmap depth equality and strict rejection");
         return;
     }
 

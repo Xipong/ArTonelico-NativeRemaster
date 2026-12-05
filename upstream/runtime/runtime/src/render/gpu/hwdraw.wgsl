@@ -2216,7 +2216,10 @@ struct CoveredFieldOut {
     @location(1) color: vec4f,
     @builtin(frag_depth) depth: f32,
 }
-@fragment fn fs_covered_field(sample: FieldBillboard) -> CoveredFieldOut {
+// Accepted samples only replace depth with the source Z or a previous Z
+// that passed its comparison. Both are bounded by the original raster Z.
+@fragment @early_depth_test(less_equal)
+fn fs_covered_field(sample: FieldBillboard) -> CoveredFieldOut {
     var in: VOut;
     in.pos=sample.pos;in.col=sample.col;in.st=sample.st;in.fog=sample.fog;in.si=sample.si;
     in.depth_delta=sample.depth_delta;in.world_depth_origin_plus_one=sample.world_depth_origin_plus_one;

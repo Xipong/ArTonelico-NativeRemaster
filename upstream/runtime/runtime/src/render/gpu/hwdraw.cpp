@@ -1125,7 +1125,9 @@ At1VkRenderPipeline pc_pipeline_for(const pc_material::Material &material,
         fragment.module=g_gpu.covered_field_module;
         fragment.entryPoint=sv("fs_covered_field");
         fragment.targets=covered_targets.data();fragment.targetCount=covered_targets.size();
-        depth.depthCompare=At1VkCompareFunction_Always;
+        // A failed alpha test re-emits the current Z. It passes equality
+        // here, while the shader still applies the material's exact Z test.
+        depth.depthCompare=At1VkCompareFunction_GreaterEqual;
         depth.depthWriteEnabled=AT1_VK_TRUE;
     }
 
