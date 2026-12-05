@@ -1535,6 +1535,21 @@ void qmap_raster_depth_case(unsigned format,unsigned physical_w,unsigned physica
                 std::ranges::all_of(empty.exact,[](auto z){return !z;}),
                 "a culled first Qmap still clears the whole previously occupied color and both depth planes");
         }
+        // RGB of a transparent texel still contributes with nonzero FIX.
+        // The same zero-alpha sample leaves all three planes alone when its
+        // own alpha controls the blend.
+        auto fixed=sprite;
+        fixed.state.ctx[0].alpha=0x64u|(64ull<<32); // (Cs-Cd)*FIX/128+Cd
+        const auto fixed_result=draw(&fixed);
+        g_gpu.covered_field_module=nullptr;
+        const auto fixed_reference=draw(&fixed);
+        g_gpu.covered_field_module=module;
+        const auto clear_texel=at(44,36);
+        need(compare(fixed_result,fixed_reference) && fixed_result.exact==fixed_reference.exact &&
+             fixed_result.color[clear_texel]!=without_sprite.color[clear_texel] &&
+             baseline.color[clear_texel]==without_sprite.color[clear_texel] &&
+             baseline.exact[clear_texel]==fixed_result.exact[clear_texel],
+             "a rejected transparent texel preserves Z and follows its actual RGB blend weight");
         // Equal depths blend for GEQUAL, and are discarded for GREATER.
         base.z=z;
         behind=recipe(base,format,1,depth_format);
