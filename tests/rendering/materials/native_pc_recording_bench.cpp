@@ -63,9 +63,19 @@ int recording_benchmark(int argc,char **argv) {
     initialize(PSMCT32);
     need(g_gpu.world_indirect && g_gpu.world_indirect_count,"counted indirect benchmark capabilities");
     auto base=shared_recipe(PSMCT32,0x8101,at1_tim2_transfer::kNativeSourceBit|0x50434d8101ull);
+    const bool homogeneous=argc==7 && std::string_view(argv[6])=="homogeneous";
+    need(argc<=6 || homogeneous,"unsupported World workload");
     // Alternate real texture bindings in runs; run=1 forces singleton
     // raster buckets, while zero keeps one resident atlas.
-    const auto alternate=texture_run ? shared_recipe(PSMCT32,0x8102,base.layer.image+1) : base;
+    auto alternate=texture_run ? shared_recipe(PSMCT32,0x8102,base.layer.image+1) : base;
+    if (homogeneous) {
+        // Scaling all four local coordinates preserves projected pixels and
+        // depths while exercising the general homogeneous geometry path.
+        auto mesh=std::make_shared<scene_source::WorldGeometry>(*base.source.geometry);
+        for(auto &vertex:std::span(mesh->vertices).first(mesh->count))
+            for(auto &coordinate:vertex.local)coordinate*=2.f;
+        base.source.geometry=alternate.source.geometry=std::move(mesh);
+    }
     std::vector<Recipe> recipes;
     std::vector<Layer> expected;
     std::vector<std::shared_ptr<const WorldInstance>> left,right;

@@ -43,6 +43,8 @@ def main():
                         help='time an isolated submission of N copies of the exact visibility workload')
     parser.add_argument('--texture-run', type=int, default=0,
                         help='alternate between two texture bindings every N instances (0 keeps one)')
+    parser.add_argument('--homogeneous', action='store_true',
+                        help='use equivalent non-unit-W coordinates for the entire World roster')
     args = parser.parse_args()
     if not 0 <= args.visibility_batches <= 64 or args.texture_run < 0:
         parser.error('expected visibility-batches 0..64 and a nonnegative texture-run')
@@ -65,6 +67,8 @@ def main():
             env = common | dict(XDG_RUNTIME_DIR=str(work / 'run'), XDG_CACHE_HOME=str(work / 'cache'))
             command = [str(binaries[side]), str(args.samples), str(args.warmup), str(args.instances),
                        str(args.visibility_batches), str(args.texture_run)]
+            if args.homogeneous:
+                command.append('homogeneous')
             begin = time.monotonic()
             run = subprocess.run(command, env=env, capture_output=True, text=True,
                                  timeout=max(180, args.samples * 3))
@@ -99,7 +103,7 @@ def main():
                                                    *[phase + '_us' for phase in phases]])
         writer.writeheader(); writer.writerows(rows)
     summary = dict(pairs=args.pairs, samples_per_process=args.samples, warmup_per_process=args.warmup,
-                   instances=args.instances, texture_run=args.texture_run, visibility_batches=args.visibility_batches,
+                   instances=args.instances, homogeneous=args.homogeneous, texture_run=args.texture_run, visibility_batches=args.visibility_batches,
                    lp_num_threads=4, percentile='linear interpolation; no samples dropped',
                    scope=('submit through fence, per visibility-only batch using the recorded scene inputs'
                           if args.visibility_batches else 'record_at and finish/submit, plus completed wall time; readbacks excluded'),
