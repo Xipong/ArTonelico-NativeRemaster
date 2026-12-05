@@ -9635,6 +9635,43 @@ void OwnedScene::publish_events(std::int64_t game_ns) {
     geometry_current=false;
 }
 
+// Between observations, later full-color writes at greater Z cover all the
+// samples admitted by an earlier write with the same geometry. Keep the
+// last depth writer as well when the last color writer has Z masked.
+void cull_covered_screen_draws(const OwnedScene &scene,std::span<scene_snapshot_batch::Rect> bounds) {
+    const OwnedScene::Draw *next=nullptr;
+    bool later_writes_depth=false;
+    auto n=bounds.size();
+    for (auto at=scene.actions.rbegin();at!=scene.actions.rend();++at) {
+        const auto &action=*at;
+        const auto *draw=std::get_if<OwnedScene::Draw>(&action);
+        if (!draw) { next=nullptr; continue; }
+        auto &area=bounds[--n];
+        const auto &run=draw->run;
+        const auto &look=run.look;
+        const auto &setup=scene.setup_for(*draw);
+        // solid_screen proves fixed coverage without a per-pixel alpha or
+        // scanline test. The flat Z32 proof excludes slopes and saturation.
+        if (!look.solid_screen || look.mask!=15 || run.flat_z_compare_mask!=~0u ||
+            run.shapes!=1 || draw->self_source || draw->destination || !area.area()) {
+            next=nullptr;
+            continue;
+        }
+        const auto same_coverage=[&] {
+            if (!next || setup[48]>=scene.setup_for(*next)[48] || run.vertices!=next->run.vertices ||
+                !std::ranges::equal(run.scissor,next->run.scissor)) return false;
+            const auto vertices=std::span(scene.held_vertices);
+            return std::ranges::equal(vertices.subspan(run.first_vertex,run.vertices),
+                vertices.subspan(next->run.first_vertex,run.vertices),
+                [](const Vtx &a,const Vtx &b){return a.x==b.x && a.y==b.y;});
+        }();
+        if (!same_coverage) later_writes_depth=false;
+        else if (!look.zwrite || later_writes_depth) area={};
+        later_writes_depth |= look.zwrite;
+        next=draw;
+    }
+}
+
 bool OwnedScene::prepare_source(At1VkEncoder encoder) const noexcept try {
     if(!encoder || device!=LV.ctx.device)return false;
     if(geometry_current)return true;
@@ -9730,6 +9767,7 @@ bool OwnedScene::prepare_source(At1VkEncoder encoder) const noexcept try {
         if(!ready)return false;
     }
     if(!held_vertices.empty()) {
+        cull_covered_screen_draws(*this,candidate->bounds);
         candidate->vertices=upload_scene_range(device,encoder,std::as_bytes(std::span(held_vertices)),At1VkBufferUsage_Vertex);
         candidate->setups=upload_scene_range(device,encoder,std::as_bytes(std::span(held_setups)),At1VkBufferUsage_Storage);
         const std::array<float,4> view{float(logical_w),float(logical_h),float(height),0};
