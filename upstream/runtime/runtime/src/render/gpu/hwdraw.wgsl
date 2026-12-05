@@ -1397,6 +1397,14 @@ fn native_frame_merge(value: vec4u, previous: vec4u, mask: u32, format: u32) -> 
 
 // A rendered texture is a normal native image with an explicit chart. Its
 // point/bilinear addressing is independent of the destination projection.
+fn native_surface_pixel(tex: Tex,b: u32,pixel: vec2i) -> vec4f {
+    let value=vec4u(round(textureLoad(src_tex,pixel,0)*255.0));
+    let format=setups[b+47u]&15u;
+    var raw=value.r|(value.g<<8u)|(value.b<<16u)|(value.a<<24u);
+    if (format==2u || format==10u) { raw=native_pack16(value); }
+    return unpack(convert(tex,raw));
+}
+
 fn native_surface_tap(tex: Tex, b: u32, uv: vec2f) -> vec4f {
     let dimensions=vec2i(textureDimensions(src_tex));
     let logical=vec2f(f32(setups[b+44u]),f32(setups[b+45u]));
@@ -1409,11 +1417,7 @@ fn native_surface_tap(tex: Tex, b: u32, uv: vec2f) -> vec4f {
         position.x=position.x*xs+0.5*(1.0-xs);
     }
     let pixel=clamp(vec2i(floor(position*vec2f(dimensions))),vec2i(0),dimensions-vec2i(1));
-    let value=vec4u(round(textureLoad(src_tex,pixel,0)*255.0));
-    let format=setups[b+47u]&15u;
-    var raw=value.r|(value.g<<8u)|(value.b<<16u)|(value.a<<24u);
-    if (format==2u || format==10u) { raw=native_pack16(value); }
-    return unpack(convert(tex,raw));
+    return native_surface_pixel(tex,b,pixel);
 }
 
 fn native_surface_wrapped_tap(tex: Tex,b: u32,pixel: vec2i,size: vec2i,mode: vec2u,mn: vec2u,mx: vec2u) -> vec4f {
@@ -1430,7 +1434,13 @@ fn native_surface_wrapped_tap(tex: Tex,b: u32,pixel: vec2i,size: vec2i,mode: vec
     return native_surface_tap(tex,b,vec2f(addressed)+fract(uv));
 }
 fn native_surface_sample(tex: Tex,b: u32,uv: vec2f,size: vec2i,mode: vec2u,mn: vec2u,mx: vec2u,linear: bool) -> vec4f {
+    // Interior FST sprites have a bounded chart at level zero. Every
+    // bilinear tap already names a physical texel in the captured surface.
+    let interior=(setups[b+41u]&2097152u)!=0u && setups[b+52u]==0u;
     if(!linear) {
+        if(interior && all(uv>=vec2f(0.0)) && all(uv<vec2f(size))) {
+            return native_surface_tap(tex,b,uv);
+        }
         let cell=vec2i(floor(uv));
         let addressed=vec2i(wrap_coord(cell.x,size.x,mode.x,mn.x,mx.x),wrap_coord(cell.y,size.y,mode.y,mn.y,mx.y));
         return native_surface_tap(tex,b,vec2f(addressed)+fract(uv));
@@ -1444,6 +1454,16 @@ fn native_surface_sample(tex: Tex,b: u32,uv: vec2f,size: vec2i,mode: vec2u,mn: v
     let center=position*vec2f(textureDimensions(src_tex))-vec2f(0.5);
     let cell=vec2i(floor(center));
     let f=center-vec2f(cell);
+    if(interior) {
+        let last=vec2i(textureDimensions(src_tex))-1;
+        let lo=clamp(cell,vec2i(0),last);
+        let hi=clamp(cell+1,vec2i(0),last);
+        let a=native_surface_pixel(tex,b,lo);
+        let c=native_surface_pixel(tex,b,vec2i(lo.x,hi.y));
+        let top=a+(native_surface_pixel(tex,b,vec2i(hi.x,lo.y))-a)*f.x;
+        let bottom=c+(native_surface_pixel(tex,b,hi)-c)*f.x;
+        return pc_round_sample(top+(bottom-top)*f.y);
+    }
     let a=native_surface_wrapped_tap(tex,b,cell,size,mode,mn,mx);
     let c=native_surface_wrapped_tap(tex,b,cell+vec2i(0,1),size,mode,mn,mx);
     let top=a+(native_surface_wrapped_tap(tex,b,cell+vec2i(1,0),size,mode,mn,mx)-a)*f.x;
