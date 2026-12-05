@@ -1638,7 +1638,7 @@ void opaque_screen_depth() {
             const auto vertex=[&](float x,float y) {
                 return Vtx{x,y,float(z)*depth_unit,float(64+i*32),128,128,float(alpha),8,8,1,0,0};
             };
-            const float x=i==2 ? 16.f : float(i*20);
+            const float x=i==2 ? 16.f : 0.5f+float(i*20);
             const float y=i==2 ? 6.f : 0.f;
             const std::array vertices{vertex(x,y),vertex(x+20,y),vertex(x,y+20),
                                       vertex(x+20,y),vertex(x+20,y+20),vertex(x,y+20)};
@@ -1654,6 +1654,9 @@ void opaque_screen_depth() {
         measured_sprite_target=nullptr;
         const bool copied=!native || (alpha!=128 && !(local && readable));
         need((sprite_color_copies>0)==copied,"ordered Screen blend consumes the current destination sample in place");
+        if (copied && !readable)
+            need(sprite_color_copies==(native ? 2u : 3u),
+                 "adjacent strips share a snapshot while the overlapping strip observes their blended RGB");
         auto result=read(encoder,target->color(),planes->depth,width,height,LV.replay_scratch.planes->depth_owner->integer);
         scene.recording_submitted(*target);
         return result;

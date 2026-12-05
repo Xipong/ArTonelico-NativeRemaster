@@ -10628,12 +10628,30 @@ struct ScreenSpriteRect {
 
 std::optional<ScreenSpriteRect> screen_sprite_rect(const OwnedScene &scene,const OwnedScene::Draw &draw) {
     const auto &run=draw.run;
-    if (!run.look.ct24_sprite || run.shapes!=1 || run.vertices!=6 || draw.self_source) return {};
+    if (!(run.look.ct24_sprite || run.look.ct24_depth_sprite) || run.shapes!=1 || run.vertices!=6 || draw.self_source) return {};
     const auto *v=scene.held_vertices.data()+run.first_vertex;
     const auto x0=v[0].x,y0=v[0].y,x1=v[4].x,y1=v[4].y;
     if (!(x0<x1 && y0<y1) || v[1].x!=x1 || v[1].y!=y0 || v[2].x!=x0 || v[2].y!=y1 ||
         v[3].x!=x1 || v[3].y!=y0 || v[5].x!=x0 || v[5].y!=y1) return {};
     return ScreenSpriteRect{x0,y0,x1,y1,run.scissor};
+}
+
+// Conservative copy boxes include a one-pixel apron. Two CT24 strips that
+// share an unclipped invariant edge have exclusive raster sample ownership,
+// even when that edge falls directly on a sample center.
+bool adjacent_screen_strips(const OwnedScene &scene,const OwnedScene::Draw &a,const OwnedScene::Draw &b) {
+    if (a.run.look.ct24_depth_sprite!=b.run.look.ct24_depth_sprite) return false;
+    const auto x=screen_sprite_rect(scene,a),y=screen_sprite_rect(scene,b);
+    if (!x || !y) return false;
+    const bool vertical=x->top==y->top && x->bottom==y->bottom && (x->right==y->left || y->right==x->left);
+    const bool horizontal=x->left==y->left && x->right==y->right && (x->bottom==y->top || y->bottom==x->top);
+    if (!vertical && !horizontal) return false;
+    const auto unclipped=[&](const OwnedScene::Draw &draw,const ScreenSpriteRect &rect) {
+        return rect.left>=0 && rect.top>=0 && rect.right<=scene.logical_w && rect.bottom<=scene.logical_h &&
+            std::ranges::all_of(std::span(scene.held_vertices).subspan(draw.run.first_vertex,draw.run.vertices),
+                [](const Vtx &v){return v.z>=0 && v.z<=1;});
+    };
+    return unclipped(a,*x) && unclipped(b,*y);
 }
 
 // Between observations, later full-color writes at greater Z cover all the
@@ -11654,7 +11672,8 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             for (unsigned k=0;k<count;++k) {
                 // Older writes cannot change a later snapshot hoisted into
                 // this frontier. Color/depth dependencies stay independent.
-                if (snapshot::snapshot_conflict(boxes[k],writes[k],box,reads)) {
+                if (snapshot::snapshot_conflict(boxes[k],writes[k],box,reads) &&
+                    !adjacent_screen_strips(*this,std::get<Draw>(actions[i+k]),*draw)) {
                     ordered=false;break;
                 }
             }
