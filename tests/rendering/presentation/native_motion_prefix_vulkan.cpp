@@ -2012,6 +2012,7 @@ int main(int argc,char **argv) try {
     }
     if(argc==2 && std::string_view(argv[1])=="native-source-sprites") {
         hw::native_source_sprite_pixels();
+        hw::pc_material_test::opaque_screen_depth();
         return 0;
     }
     if(argc==2 && (std::string_view(argv[1])=="native-surface-capture" ||

@@ -1547,6 +1547,60 @@ void qmap_raster_depth_case(unsigned format,unsigned physical_w,unsigned physica
              <<(format==PSMCT32)<<" extent="<<physical_w<<"x"<<physical_h<<'\n';
 }
 
+void opaque_screen_depth() {
+    auto planes=make_gen(width,height,width,height);
+    const auto target=::at1::vulkan_scene::VisualTarget::retain({1,width,height},1,planes->color,planes->depth,0xffffu);
+    const unsigned texel=0x803060a0u;
+    const At1VkRgba8MipData mip{&texel,1};
+    const auto render=[&](bool certify) {
+        auto image=make_sampled_texture(g_device,At1VkTextureFormat_RGBA8Unorm,1,1,1);
+        need(at1VkUploadRgba8MipChain(g_device,image->texture,1,&mip),"upload stock Screen texture");
+        if (certify)image->alpha=pc_material::AlphaRange::constant(128);
+        OwnedScene scene;
+        scene.device=g_device;scene.continuity=1;scene.projection=1.f;
+        scene.width=scene.logical_w=width;scene.height=scene.logical_h=height;
+        scene.clear={36,48,64,149};
+        // Adjacent and overlapping strips, two nonzero source depths, and
+        // an untouched margin expose errors in all three framebuffer planes.
+        for (unsigned i=0;i<3;++i) {
+            const auto z=i==1 ? 0xf001u : 0x79abu;
+            OwnedScene::RasterSetup setup{};
+            setup[0]=0xaa1au;setup[3]=PSMCT24;setup[6]=PSMZ16S;setup[7]=0x44100;
+            setup[23]=0xffffu;setup[48]=z;
+            OwnedScene::Draw draw{};
+            draw.texture=image;draw.destination=true;draw.run.shapes=1;draw.run.vertices=6;
+            auto &look=draw.run.look;
+            look.native_compose=look.zwrite=true;look.mask=7;
+            draw.run.scissor[2]=width;draw.run.scissor[3]=height;
+            const auto vertex=[&](float x,float y) {
+                return Vtx{x,y,float(z)*depth_unit,float(64+i*32),128,128,128,8,8,1,0,0};
+            };
+            const float x=i==2 ? 16.f : float(i*20);
+            const float y=i==2 ? 6.f : 0.f;
+            const std::array vertices{vertex(x,y),vertex(x+20,y),vertex(x,y+20),
+                                      vertex(x+20,y),vertex(x+20,y+20),vertex(x,y+20)};
+            scene.hold_draw(draw,setup.data(),vertices);
+            const auto &held=std::get<OwnedScene::Draw>(scene.actions.back());
+            need(held.run.look.opaque_depth_sprite==certify && held.destination!=certify,
+                 "only a proven opaque sprite drops its destination read");
+        }
+        const auto encoder=at1VkBeginEncoding(g_device);
+        measured_sprite_target=target->color();sprite_color_copies=0;
+        need(scene.record_at(1,encoder,*target),"record depth-writing Screen strips");
+        measured_sprite_target=nullptr;
+        need((sprite_color_copies==0)==certify,"opaque strips run without a destination snapshot");
+        auto result=read(encoder,target->color(),planes->depth,width,height,LV.replay_scratch.planes->depth_owner->integer);
+        scene.recording_submitted(*target);
+        return result;
+    };
+    const auto control=render(false),direct=render(true);
+    need(direct.color==control.color && direct.exact==control.exact && direct.depth==control.depth,
+         "depth-writing Screen strips retain RGBA, raw Z, and D32");
+    need(direct.exact[25]==0xf001u && direct.exact[width*7+25]==0x79abu &&
+         direct.exact[width-1]==0 && (direct.color[25]>>24)==149u &&
+         direct.depth[25]==0xf001u*depth_unit,"opaque, masked alpha and covered depth samples");
+}
+
 void qmap_raster_depth() {
     qmap_raster_depth_case(PSMCT24,width,height,true);
     qmap_raster_depth_case(PSMCT24,width,height);
