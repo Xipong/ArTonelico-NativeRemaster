@@ -1983,7 +1983,7 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
         const ::at1::vulkan_scene::VisualTarget &output) const override {
         return record(time,encoder,output,nullptr);
     }
-    bool record(std::int64_t,At1VkEncoder,const ::at1::vulkan_scene::VisualTarget &,Gen *physical,std::size_t first=0) const;
+    bool record(std::int64_t,At1VkEncoder,const ::at1::vulkan_scene::VisualTarget &,Gen *physical,std::optional<std::size_t> applied={}) const;
 
 };
 
@@ -2308,8 +2308,16 @@ struct SceneWork {
     struct AppliedRaster {
         At1VkEncoder encoder{};
         Gen *surface{};
-        const OwnedScene *scene{};
+        const OwnedScene *scene{}; // null for a fresh three-plane zero clear
         std::size_t draws{};
+        std::array<At1VkTexture,3> planes{};
+
+        AppliedRaster()=default;
+        AppliedRaster(At1VkEncoder enc,Gen &g,const OwnedScene *recorded,std::size_t count)
+            : encoder(enc),surface(&g),scene(recorded),draws(count),planes{g.color,g.depth_owner->integer,g.depth} {}
+        bool matches(At1VkEncoder enc,Gen &g) const {
+            return encoder==enc && surface==&g && planes==std::array{g.color,g.depth_owner->integer,g.depth};
+        }
     } applied_raster;
     struct FeedbackResources {
         struct Slot {
@@ -2866,7 +2874,9 @@ void motion_begin(Gen &g,std::uint64_t layout) {
 }
 
 void motion_begin_native(Gen &g,const LOp &draw) {
-    LV.applied_raster={};
+    // A new tape invalidates its predecessor's draws. A fresh, untouched
+    // physical clear belongs to the output planes, independently of the tape.
+    if (LV.applied_raster.scene || LV.applied_raster.surface!=&g) LV.applied_raster={};
     if (g.motion && g.motion->native && g.motion->native->has_parts())
         ++g.motion_reseeded;
     const auto rgba=draw.motion_clear.value_or(std::array<std::uint8_t,4>{});
@@ -9981,7 +9991,8 @@ std::optional<::at1::vulkan_scene::VisualReuse> OwnedScene::reuse_recording(
 }
 
 bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
-        const ::at1::vulkan_scene::VisualTarget &output,Gen *physical,std::size_t first) const try {
+        const ::at1::vulkan_scene::VisualTarget &output,Gen *physical,std::optional<std::size_t> applied) const try {
+    const auto first=applied.value_or(0);
     if (!encoder || game_time_ns<0 || device!=LV.ctx.device ||
         output.layout().width!=width || output.layout().height!=height || output.views().x_scale!=projection || !prepare_source(encoder)) return false;
     const auto draw_frame=draw_trace::open("visual",picture,0,game_time_ns,0);
@@ -10130,7 +10141,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         commands.vertices(0,vb);
     };
     auto &replay_depth=*target.depth_owner;
-    if (!first) {
+    if (!applied) {
         if (initial) {
             if(!record_motion_seed(encoder,*initial,output,replay_depth)) return false;
         } else {
@@ -10176,7 +10187,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             if (snapshot::snapshot_conflict(old,snapshot::depth,bounds,snapshot::depth)) old={};
     };
     Box frontier_area{},suffix_area{};
-    if (first) {
+    if (applied) {
         // A continued physical Screen prefix loads the prior image. All
         // draws in this suffix have conservative bounds and no other owner.
         for (const auto &box:sampled.subspan(first))
@@ -10502,11 +10513,14 @@ void materialize_visual_surface(At1VkEncoder encoder,Gen &surface,bool observed)
     // from its authored seed, as must a gather wave spanning the boundary.
     const bool raster=scene->geometry->bounds.size()==scene->actions.size() && scene->geometry->fields.empty();
     const auto prior=std::exchange(LV.applied_raster,{});
-    const auto first=raster && prior.encoder==encoder && prior.surface==&surface && prior.scene==scene.get()
-        ? prior.draws : 0u;
-    if (!output || !scene->record(scene->source_time_ns,encoder,*output,&surface,first))
+    std::optional<std::size_t> applied;
+    if (raster && prior.matches(encoder,surface)) {
+        if (prior.scene==scene.get()) applied=prior.draws;
+        else if (!prior.scene && !scene->seed && scene->clear==std::array<std::uint8_t,4>{}) applied=0;
+    }
+    if (!output || !scene->record(scene->source_time_ns,encoder,*output,&surface,applied))
         throw std::runtime_error("Native visual surface materialization failed");
-    if (observed && raster) LV.applied_raster={encoder,&surface,scene.get(),scene->actions.size()};
+    if (observed && raster) LV.applied_raster={encoder,surface,scene.get(),scene->actions.size()};
     surface.visual_dirty=false;
 }
 
@@ -10772,9 +10786,11 @@ void scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                 continue;
             }
         }
-        if (LV.applied_raster.surface && op.kind!=LOp::VisualResolve && op.kind!=LOp::Absorbed &&
-            (op.g!=LV.applied_raster.surface || !retains_raster_draw(op)))
-            LV.applied_raster={};
+        if (LV.applied_raster.surface && op.kind!=LOp::VisualResolve && op.kind!=LOp::Absorbed) {
+            const bool logical_clear=op.kind==LOp::Draw && op.motion_clear && !LV.applied_raster.scene;
+            if (op.g!=LV.applied_raster.surface || (!logical_clear && !retains_raster_draw(op)))
+                LV.applied_raster={};
+        }
         const auto resolve=[&](Gen *surface) {
             if(surface && surface->visual_dirty) {
                 close_world();check_world();materialize_visual_surface(enc,*surface,op.kind==LOp::VisualResolve);
@@ -11662,6 +11678,8 @@ void scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                 draw(pipeline,look,false,false,r.first_vertex,vertices);
             }
             at1VkRenderPassEnd(rp);
+            if (op_count==1 && !run_count && op.clear_color && op.clear_depth && !live_exact_depth)
+                LV.applied_raster={enc,g,nullptr,0};
             }
             {
                 unsigned slot=0;

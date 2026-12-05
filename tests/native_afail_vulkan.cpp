@@ -90,23 +90,40 @@ void retained_screen_overwrite_pixels() {
     auto clear=state(0,PSMCT32);
     clear.ctx[0].zbuf=0;
     clear.ctx[0].test=0x30000; // unconditional color and Z=0 over the entire target
-    queue_state(clear,make_sprite({0,0,w,h},0),0);
+    // A physical producer writes the freshly initialized bank before this
+    // composition requests zero. Both its RGBA and Z must be observable.
+    initialize_fixture_target(clear);
+    auto image=std::make_shared<::at1::hd::Image>();
+    image->width=w;image->height=h;image->format=4;image->blocks=std::vector<std::uint32_t>(w*h,0x7c1428u);
+    hw::scene_surface_rgb24(fixture_color,w,h,std::move(image));
+    triangle({42,4,0xe1375359u,500,0},1);
+    auto zero=make_sprite({0,0,w,h},0);
+    for (auto &v:zero) v.a=0;
+    queue_state(clear,zero,2);
     for (unsigned i=0;i<std::size(layers);++i)
-        triangle(layers[i].stamp,i+1,layers[i].scan_mask,layers[i].left);
+        triangle(layers[i].stamp,i+3,layers[i].scan_mask,layers[i].left);
     hw::scene_prepare();
     const auto encoder=at1VkBeginEncoding(g_device);
+    std::array<unsigned,3*w*h> pixels{},before_clear{};
+    const auto usage=At1VkBufferUsage_CopySrc|At1VkBufferUsage_CopyDst;
+    const auto buffer=make_buffer(sizeof pixels,usage),before=make_buffer(sizeof before_clear,usage);
+    hw::scene_encode(encoder,1);
+    copy_native_planes(encoder,before);
     hw::scene_encode(encoder,~0u);
-    std::array<unsigned,3*w*h> pixels{};
-    const auto buffer=make_buffer(sizeof pixels,At1VkBufferUsage_CopySrc|At1VkBufferUsage_CopyDst);
     copy_native_planes(encoder,buffer);
     const auto commands=at1VkEncoderFinish(encoder);
     need(commands && at1VkSubmit(g_device,1,&commands),"submit retained Screen coverage");
     at1VkCommandBufferRelease(commands);at1VkEncoderRelease(encoder);
     hw::scene_submitted();
     need(read_replay_buffer(buffer,sizeof pixels,pixels.data()),"read retained Screen coverage");
-    at1VkBufferRelease(buffer);
+    need(read_replay_buffer(before,sizeof before_clear,before_clear.data()),"read intervening physical writes");
+    at1VkBufferRelease(before);at1VkBufferRelease(buffer);
+    constexpr auto touched=4*w+42;
+    need((before_clear[0]&0xffffffu)==0x7c1428u && before_clear[touched]==0xe1375359u &&
+         before_clear[touched+w*h]==500 && before_clear[touched+2*w*h]==std::bit_cast<unsigned>(500.f/16777216.f),
+         "the intervening RGB upload and depth writer reached the physical surface");
     for (unsigned y=0;y<h;++y) for (unsigned x=0;x<w;++x) {
-        unsigned color=0x80000000u,depth=0;
+        unsigned color=0,depth=0;
         for (const auto &layer:layers) {
             const auto &stamp=layer.stamp;
             if (x<layer.left || x<stamp.x || y<stamp.y ||
