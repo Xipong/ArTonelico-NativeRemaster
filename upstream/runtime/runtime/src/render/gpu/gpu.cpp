@@ -1441,16 +1441,23 @@ struct BlitIdentity {
     bool discrete{};
     bool operator==(const BlitIdentity &) const = default;
 };
-std::uint64_t blit_tag(const VisualSceneOutput::Slot *slot,const std::uint32_t (&words)[8],const WindowPlan &window) {
+std::uint64_t blit_tag(const VisualSceneOutput::Slot *slot,const std::uint32_t (&words)[8],const WindowPlan &window,
+        std::uint64_t *previous_paint_tag=nullptr) {
     if(g_overlay.on || !window.content || (!slot && !g_picture.revision))return 0;
     static BlitIdentity previous;
-    static std::uint64_t tag{};
+    static std::uint64_t tag{},base_tag{};
     // A discrete publication pins an immutable color generation through all
     // of its displays. UI revisions certify byte-identical payloads, while
     // the current source frame still receives its own presentation tickets.
     const BlitIdentity current{slot ? slot->paint_serial : g_picture.revision,std::to_array(words),
         g_surface_width,g_surface_height,window.draws,!slot};
-    if(current!=previous) {previous=current;++tag;}
+    if(current!=previous) {
+        auto base=current;
+        if (slot)base.paint=slot->base_paint_serial;
+        base_tag=(slot && slot->changed_pixels && !window.count && base==previous) ? tag : 0;
+        previous=current;++tag;
+    }
+    if(previous_paint_tag)*previous_paint_tag=base_tag;
     return tag;
 }
 using Fence=::at1::vulkan_scene::VisualFence;
@@ -1515,15 +1522,27 @@ WindowReceipts encode_picture(At1VkEncoder enc,At1VkTexture present_texture,cons
     wt::Scope s(wt::kRenderPass);
     const auto rect=picture_viewport(words);
     const auto window=plan_window_ui(picture.window,rect);
-    const auto tag=(&picture==&g_picture) ? visual::blit_tag(slot,words,window) : 0;
+    std::uint64_t base_tag{};
+    const auto tag=(&picture==&g_picture) ? visual::blit_tag(slot,words,window,&base_tag) : 0;
     const bool preserved=tag && at1VkEncoderReusePresentation(enc,present_texture,tag);
     At1VkRenderPass rp=nullptr;
     if(!preserved) {
         auto color=AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT;
-        color.view=present_texture;color.loadOp=At1VkLoadOp_Clear;color.storeOp=At1VkStoreOp_Store;
+        // A complete previous paint can also serve as a base for a changed
+        // Screen rectangle. Both the unclipped image and the sampling chart
+        // must match; source bounds alone say nothing about an acquired image.
+        std::optional<std::array<unsigned,4>> damage;
+        if (base_tag && slot && slot->target && slot->changed_pixels &&
+            slot->target->layout().width==words[0] && slot->target->layout().height==words[1] &&
+            at1VkTextureSetPresentationContent(present_texture,tag)==base_tag)
+            damage=nonblack_scissor(words,*slot->changed_pixels,rect);
+        if (damage && (!(*damage)[2] || !(*damage)[3]))damage.reset();
+        color.view=present_texture;color.loadOp=damage ? At1VkLoadOp_Load : At1VkLoadOp_Clear;
+        color.storeOp=At1VkStoreOp_Store;
         color.clearValue={0.0,0.0,0.0,1.0};
         auto rd=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;
         rd.colorAttachmentCount=1;rd.colorAttachments=&color;
+        if (damage)std::ranges::copy(*damage,rd.renderArea);
         rp=at1VkEncoderBeginRenderPass(enc,&rd);
         at1VkRenderPassSetViewport(rp, static_cast<float>(rect.x), static_cast<float>(rect.y),
                                         static_cast<float>(rect.width), static_cast<float>(rect.height), 0.0f, 1.0f);
@@ -1536,7 +1555,8 @@ WindowReceipts encode_picture(At1VkEncoder enc,At1VkTexture present_texture,cons
         at1VkRenderPassSetPipeline(rp,pipeline);
         at1VkRenderPassSetDescriptorSet(rp, 0, retained_group ? retained_group :
             g_scene_texture.group, 0, nullptr);
-        const auto crop=black_bounds ? nonblack_scissor(words,*black_bounds,rect) : std::nullopt;
+        // Redraw pixels which became black as well as newly visible ones.
+        const auto crop=damage ? damage : black_bounds ? nonblack_scissor(words,*black_bounds,rect) : std::nullopt;
         if (!crop) {
             at1VkRenderPassDraw(rp,3,1,0,0);
         } else if ((*crop)[2] && (*crop)[3]) {
@@ -3998,7 +4018,11 @@ PictureAdmission present_visual(bool exact_time) {
     post::write_picture_uniform(words);
     auto content=reused ? reused->sample.content : scene ? scene->content_key() : 0;
     const auto bounds=slot ? visual::output->black_content_bounds(*slot,bool(reused),words[0],words[1]) : std::nullopt;
-    if(slot && !reused)slot->paint_serial=visual::rendered+1;
+    if(slot && !reused) {
+        slot->base_paint_serial=slot->paint_serial;
+        slot->paint_serial=visual::rendered+1;
+        slot->changed_pixels=scene->changed_bounds(*slot->target);
+    }
     g_encoded_window_receipts=encode_picture(image_encoder.get(),drawable.texture,g_picture,words,group,content,bounds,slot);
     const auto pending=g_pending_present_source.exchange(0);
     const auto frame=std::uint64_t(native_pointer_source_frame(pending));

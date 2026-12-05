@@ -16,7 +16,8 @@ public:
     struct Slot {
         Target::Lease target;
         Fence submitted;
-        std::uint64_t paint_serial{};
+        std::uint64_t paint_serial{},base_paint_serial{};
+        std::optional<std::array<std::uint32_t,4>> changed_pixels;
         At1VkDescriptorSet group{};
         Slot() = default;
         Slot(const Slot &) = delete;

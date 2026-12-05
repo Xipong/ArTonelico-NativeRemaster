@@ -2138,6 +2138,11 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
         return record(time,encoder,output,nullptr);
     }
     mutable std::uint64_t zero_depth_revision{};
+    mutable scene_snapshot_batch::Rect recorded_damage{};
+    std::optional<std::array<std::uint32_t,4>> changed_bounds(const ::at1::vulkan_scene::VisualTarget &target) const noexcept override {
+        if (!recorded_damage.area() || !reusable_recording(target))return {};
+        return std::array{recorded_damage.x,recorded_damage.y,recorded_damage.w,recorded_damage.h};
+    }
     bool record_over(const ::at1::vulkan_scene::VisualScene &prior,std::int64_t time,At1VkEncoder encoder,
             const ::at1::vulkan_scene::VisualTarget &output) const override {
         return record(time,encoder,output,nullptr,{},dynamic_cast<const OwnedScene *>(&prior));
@@ -11167,6 +11172,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
     if (draw_frame) draw_frame->sealed=true;
     last_time_ns=game_time_ns;last_camera=camera.result();
     last_content_key=content_known ? content.key() : 0;
+    recorded_damage=damage;
     zero_depth_revision=!physical && !seed && geometry->local_sprites ? LV.replay_depth_revision : 0;
     recorded_reusable=can_reuse;
     if (can_reuse) recorded_seed=seed;

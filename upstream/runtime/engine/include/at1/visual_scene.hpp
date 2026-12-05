@@ -77,6 +77,8 @@ public:
     virtual bool record_over(const VisualScene &,std::int64_t time,At1VkEncoder encoder,const VisualTarget &output) const {
         return record_at(time,encoder,output);
     }
+    // Changed source pixels relative to this target before its latest record_over.
+    virtual std::optional<std::array<std::uint32_t,4>> changed_bounds(const VisualTarget &) const noexcept { return {}; }
     virtual ~VisualScene() = default;
 };
 
