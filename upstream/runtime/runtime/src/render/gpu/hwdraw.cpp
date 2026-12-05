@@ -2053,7 +2053,7 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
         });
     }
     void hold_draw(Draw draw,const std::uint32_t *setup,std::span<const Vtx> vertices) {
-        bool opaque=false;
+        unsigned source_mode=0;
         auto &look=draw.run.look;
         if (look.ct24_sprite && !setup[51] && draw.texture && !draw.self_source &&
             draw.run.shapes==1 && !vertices.empty()) {
@@ -2064,8 +2064,10 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
                 const auto opacity=pc_material::shaded_alpha(pc_material::decode(setup),draw.texture->alpha,
                     pc_material::AlphaRange::constant(static_cast<unsigned>(vertex)),128);
                 if (opacity==pc_material::AlphaRange::constant(0)) return;
-                opaque=opacity==pc_material::AlphaRange::constant(128);
-                if (opaque) {
+                if (opacity==pc_material::AlphaRange::constant(128)) source_mode=2;
+                else if (!(setup[0]&16384u) && vertex==128.f && draw.texture->binary_level_zero)
+                    source_mode=5; // a point sample either preserves the destination or replaces RGB
+                if (source_mode) {
                     draw.destination=false;
                     look.direct_color=true;
                     look.blend=false;look.src=kOne;look.dst=kZero;look.op=0;
@@ -2075,7 +2077,7 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
         draw.setup_index=static_cast<std::uint32_t>(held_setups.size());
         draw.run.first_vertex=static_cast<std::uint32_t>(held_vertices.size());
         std::copy_n(setup,kHwSetup,held_setups.emplace_back().begin());
-        if (opaque) held_setups.back()[51]=2; // unblended source, attachment preserves alpha
+        if (source_mode)held_setups.back()[51]=source_mode;
         const auto first=held_vertices.insert(held_vertices.end(),vertices.begin(),vertices.end());
         for (auto v=first;v!=held_vertices.end();++v)
             v->si=(v->si&0xc0000000u)|draw.setup_index;

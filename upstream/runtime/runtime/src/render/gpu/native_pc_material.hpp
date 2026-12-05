@@ -22,14 +22,18 @@ struct AlphaRange {
 };
 
 // Call while admitting immutable decoded texels, never while recording a draw.
-inline AlphaRange alpha_range(std::span<const std::uint32_t> rgba) {
+inline AlphaRange alpha_range(std::span<const std::uint32_t> rgba,bool *binary=nullptr) {
+    if (binary)*binary=false;
     if (rgba.empty()) return {};
     AlphaRange result{255,0,true};
+    unsigned alpha_bits=0;
     for (const auto pixel:rgba) {
         const auto alpha=pixel>>24;
+        alpha_bits|=alpha;
         result.minimum=std::min(result.minimum,alpha);
         result.maximum=std::max(result.maximum,alpha);
     }
+    if (binary)*binary=(alpha_bits&127u)==0;
     return result;
 }
 constexpr AlphaRange unite(AlphaRange a,AlphaRange b) {
