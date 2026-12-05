@@ -57,6 +57,7 @@
 extern const char kHwShader[];
 
 #include <algorithm>
+#include <ranges>
 #include <array>
 #include <bit>
 #include <bitset>
@@ -1838,6 +1839,28 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
         std::vector<HeldFieldWave> fields;
         std::size_t field_prefix{},prefix_waves{},prefix_draws{};
         scene_snapshot_batch::Rect prefix_patch{};
+        // Share identity only after comparing the frozen operands of a complete
+        // Screen prefix. The token owns no mesh, descriptor or image.
+        std::shared_ptr<const char> prefix_identity;
+        std::size_t prefix_words{},prefix_vertices{},prefix_setups{};
+        bool same_field_prefix(const Geometry &other) const {
+            if (!prefix_words || prefix_words!=other.prefix_words || prefix_draws!=other.prefix_draws ||
+                prefix_vertices!=other.prefix_vertices || prefix_setups!=other.prefix_setups ||
+                field_prefix!=other.field_prefix || prefix_waves!=other.prefix_waves ||
+                prefix_patch!=other.prefix_patch) return false;
+            if (!std::equal(topology.begin(),topology.begin()+prefix_words,other.topology.begin()) ||
+                !std::equal(bounds.begin(),bounds.begin()+prefix_draws,other.bounds.begin()) ||
+                !std::equal(source_setups.begin(),source_setups.begin()+prefix_setups,other.source_setups.begin()) ||
+                std::memcmp(source_vertices.data(),other.source_vertices.data(),prefix_vertices*sizeof(Vtx)))
+                return false;
+            for (std::size_t i=0;i<prefix_waves;++i) {
+                const auto &a=fields[i], &b=other.fields[i];
+                if (a.shapes!=b.shapes || !std::ranges::equal(a.batches,b.batches,[](const auto &x,const auto &y) {
+                    return x.action==y.action && x.first==y.first && x.count==y.count && x.bounds==y.bounds;
+                })) return false;
+            }
+            return true;
+        }
         std::shared_ptr<SceneBindings> bindings;
         mutable std::map<std::array<std::uintptr_t,2>,
             std::shared_ptr<std::remove_pointer_t<At1VkDescriptorSet>>> field_inputs;
@@ -1978,14 +2001,14 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
             }
         };
         const OwnedScene *recorder{};
-        Operand geometry,initial;
+        Operand prefix,initial;
         std::array<std::uint8_t,4> clear;
         std::vector<Operand> textures;
         std::unique_ptr<Seed> planes;
         std::uint64_t pixels{},seed_revision{};
         bool speculative{};
         bool matches(const OwnedScene &scene) const {
-            if(clear!=scene.clear || !geometry.matches(scene.geometry) || !initial.matches(scene.seed) ||
+            if(clear!=scene.clear || !prefix.matches(scene.geometry->prefix_identity) || !initial.matches(scene.seed) ||
                 (scene.seed && seed_revision!=scene.seed->revision))return false;
             std::size_t texture=0;
             for(const auto &action:std::span(scene.actions).first(scene.geometry->field_prefix))
@@ -10042,6 +10065,7 @@ bool OwnedScene::prepare_source(At1VkEncoder encoder) const noexcept try {
     content.add(width);content.add(height);content.add(logical_w);content.add(logical_h);content.add(projection);content.add(clear);
     content.bytes(std::as_bytes(std::span(held_vertices)));
     content.bytes(std::as_bytes(std::span(held_setups)));
+    std::size_t leading_actions=0,leading_topology_words=0;
     for(const auto &action:actions) {
         topology.push_back(static_cast<std::uint32_t>(action.index()));
         // Time-dependent owners contribute only their selected state below.
@@ -10065,6 +10089,11 @@ bool OwnedScene::prepare_source(At1VkEncoder encoder) const noexcept try {
             content.add(draw->self_source);content.add(draw->destination);
         } else if(const auto *copy=std::get_if<Copy>(&action)) {
             topology.push_back(static_cast<std::uint32_t>(*copy));content.add(*copy);
+        }
+        if (&action==actions.data()+leading_actions &&
+            (std::holds_alternative<Draw>(action) || std::holds_alternative<Copy>(action))) {
+            ++leading_actions;
+            leading_topology_words=topology.size();
         }
     }
     static_content_key=content.key();
@@ -10147,11 +10176,13 @@ bool OwnedScene::prepare_source(At1VkEncoder encoder) const noexcept try {
             // Only a frozen Screen prefix can precede a later pose. A field
             // wave spanning that frontier still needs its gathered fragments
             // for subsequent resolves, so it cannot be skipped as a unit.
-            std::size_t prefix=0,draws=0;
+            std::size_t prefix=0,draws=0,vertices=0,setups=0;
             for(;prefix<actions.size();++prefix) {
                 if(const auto *draw=std::get_if<Draw>(&actions[prefix])) {
                     if(draw->self_source)break;
                     ++draws;
+                    vertices=std::max(vertices,std::size_t(draw->run.first_vertex)+draw->run.vertices);
+                    setups=std::max(setups,std::size_t(draw->setup_index)+1);
                 } else if(const auto *copy=std::get_if<Copy>(&actions[prefix])) {
                     // Unobserved copies have no output. A sampled source
                     // snapshot must still exist for its later consumer.
@@ -10177,6 +10208,21 @@ bool OwnedScene::prepare_source(At1VkEncoder encoder) const noexcept try {
                 // and writes it. Clear plus patch moves fewer bytes when
                 // the certified footprint covers less than half the target.
                 if(covered.area()<std::uint64_t(width)*height/2)candidate->prefix_patch=covered;
+                if (prefix==leading_actions) {
+                    candidate->prefix_words=leading_topology_words;
+                    candidate->prefix_vertices=vertices;
+                    candidate->prefix_setups=setups;
+                    // Four geometries cover the cache's maximum number of
+                    // resident prefixes without scanning older publications.
+                    for (const auto &weak:LV.visual_geometry | std::views::reverse | std::views::take(4)) {
+                        auto prior=weak.lock();
+                        if (prior && candidate->same_field_prefix(*prior)) {
+                            candidate->prefix_identity=prior->prefix_identity;
+                            break;
+                        }
+                    }
+                }
+                if (!candidate->prefix_identity) candidate->prefix_identity=std::make_shared<const char>(0);
             }
             std::vector<std::uint32_t> words;
             const auto alignment=std::max<std::size_t>(4,g_gpu.field_storage_alignment);
@@ -10763,7 +10809,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             finish_pass();
             capture=std::make_unique<FieldPrefix>();
             capture->recorder=this;
-            capture->geometry=geometry;
+            capture->prefix=geometry->prefix_identity;
             capture->initial=seed;
             capture->seed_revision=seed ? seed->revision : 0;
             capture->clear=clear;
