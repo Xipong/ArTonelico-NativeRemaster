@@ -1140,11 +1140,11 @@ void atlas_framebuffer_only_coverage() {
     constexpr unsigned opaque=0x80684828u,fringe=0x20684828u;
     std::array<std::uint8_t,texture_width*texture_height> indices{};
     for (unsigned y=0;y<texture_height;++y) for (unsigned x=0;x<texture_width;++x)
-        indices[y*texture_width+x]=x<8 || (x>=16 && x<24 && y<8) ? 1u : 2u;
+        indices[y*texture_width+x]=x>=24 ? 3u : x<8 || (x>=16 && x<24 && y<8) ? 1u : 2u;
     std::array<unsigned,256> entries{};
-    entries[1]=opaque;entries[2]=fringe;
+    entries[1]=opaque;entries[2]=fringe;entries[3]=0x00684828u;
     constexpr unsigned depth_format=0x3au; // Z16S, as in the field source.
-    for (const unsigned format:{0x13u,0x1bu}) for (unsigned block=0;block<3;++block) {
+    for (const unsigned format:{0x13u,0x1bu}) for (unsigned block=0;block<4;++block) {
         initialize(PSMCT24,width,height,depth_format);
         gpu::publish_image({{image,0,0},texture_width,texture_height,format,indices});
         gpu::publish_image({{palette,0,0},256,1,PSMCT32,
@@ -1178,7 +1178,11 @@ void atlas_framebuffer_only_coverage() {
         context.tex0=(1ull<<14)|(std::uint64_t(format)<<20)|(5ull<<26)|(4ull<<30)|(1ull<<34);
         context.tex1=(1u<<5)|(1u<<6);
 
+        const auto before=world_raster_draws;
+        measure_world=true;
         const auto actual=render({draw});
+        measure_world=false;
+        const auto draws=world_raster_draws-before;
 
         // Feed the same sampler and texels through a source without the Qmap
         // coverage proof. That route keeps both outcomes for exact comparison.
@@ -1186,8 +1190,8 @@ void atlas_framebuffer_only_coverage() {
         const auto baseline=render({draw});
         need(actual.color==baseline.color && actual.depth==baseline.depth,
              "atlas metadata must not change RGBA8 or D32");
-        if (block<2) {
-            leaf.color=block==0 ? opaque : fringe;
+        if (block!=2) {
+            leaf.color=entries[block==0 ? 1 : block==1 ? 2 : 3];
             oracle(actual,std::span(&leaf,1),PSMCT24,"sealed atlas FB_ONLY retains exact color and depth",0);
         } else {
             const auto upper=5*width+10,lower=43*width+10;
@@ -1204,7 +1208,7 @@ void atlas_framebuffer_only_coverage() {
                      return std::abs(a-b)<=1;
                  }),"outside bilinear atlas row still affects the original RGB and depth gate");
         }
-        std::cout<<"PASS atlas FB_ONLY format="<<format<<" block="<<block<<" exact RGBA and depth\n";
+        std::cout<<"PASS atlas FB_ONLY format="<<format<<" block="<<block<<" exact RGBA and depth, draws="<<draws<<'\n';
     }
 }
 
