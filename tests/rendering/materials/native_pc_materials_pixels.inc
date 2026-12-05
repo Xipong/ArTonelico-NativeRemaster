@@ -1519,6 +1519,44 @@ void qmap_raster_depth_case(unsigned format,unsigned physical_w,unsigned physica
             g_gpu.covered_field_module=module;
             need(compare(fused,separate) && fused.exact==separate.exact && fused.color.front()==0xc72f1d0du,
                 "first Qmap preserves authored RGBA and both Z planes including empty background");
+            // A partial Screen writer leaves the clear visible and exercises
+            // the ordinary fixed-function D32 path before the field material.
+            const auto after_screen=[&](unsigned origin,bool ordered) {
+                OwnedScene layered;
+                layered.device=g_device;layered.continuity=1;layered.projection=1.f;
+                layered.width=layered.logical_w=width;layered.height=layered.logical_h=height;
+                layered.clear=scene.clear;
+                OwnedScene::RasterSetup setup{};
+                setup[0]=512u|2048u;setup[3]=PSMCT24;setup[6]=PSMZ16S;
+                setup[7]=1u<<8;setup[23]=0xffffu;setup[48]=origin;
+                OwnedScene::Draw tile{};
+                tile.run.look.zwrite=true;tile.run.look.mask=7;
+                tile.run.shapes=1;tile.run.vertices=6;
+                tile.run.scissor[2]=width;tile.run.scissor[3]=height;
+                const auto vertex=[&](float x,float y) {
+                    return Vtx{x,y,float(origin)*depth_unit,90,110,130,128,0,0,1,0,0};
+                };
+                const std::array corners{vertex(0,0),vertex(52,0),vertex(0,40),
+                                         vertex(52,0),vertex(52,40),vertex(0,40)};
+                layered.hold_draw(tile,setup.data(),corners);
+                layered.actions.emplace_back(OwnedScene::World{sampled_sprite});
+                const auto before=covered_field_passes;
+                if (!ordered)g_gpu.covered_field_module=nullptr;
+                const auto encoder=at1VkBeginEncoding(g_device);
+                need(layered.record(1,encoder,*window,image.get()),"record fixed Screen before Qmap");
+                image->depth_owner->ensure_integer(encoder,width,height,image->depth);
+                auto result=read(encoder,image->color,image->depth,width,height,image->depth_owner->integer);
+                g_gpu.covered_field_module=module;
+                need((before!=covered_field_passes)==(ordered && !origin),
+                     "only fixed zero keeps the prior paired Z certificate");
+                return result;
+            };
+            for (const unsigned origin:{0u,91u}) {
+                const auto checked=after_screen(origin,true),split=after_screen(origin,false);
+                need(compare(checked,split) && checked.exact==split.exact &&
+                     checked.exact.front()==origin && checked.depth.front()==origin*depth_unit,
+                     "Screen followed by Qmap preserves RGBA, raw Z and all D32 bits");
+            }
             auto outside=std::make_shared<WorldInstance>(*sampled_sprite);
             outside->prepared_native.reset();
             outside->scissor={physical_w,0,0,physical_h};
