@@ -296,10 +296,17 @@ int bench(unsigned w,unsigned h,unsigned warmup,unsigned samples,const char *pat
     VisualSceneOutput display(g_device,2);
     const auto source=scene_api::VisualTarget::retain_source({layout_id,w,h},1,SC.gen->color,0xffffffu,SC.gen->x_scale);
     At1VkSubmissionIndex completed{};
-    std::ofstream oracle(path,std::ios::binary);
-    need(bool(oracle),"open per-phase oracle");
+    // A separate process-lifetime timing run can use '-' to omit the oracle
+    // frames and readbacks. It still retires every requested frame and shuts
+    // down the renderer before the process exits.
+    const bool readback=std::string_view(path)!="-";
+    std::ofstream oracle;
+    if (readback) {
+        oracle.open(path,std::ios::binary);
+        need(bool(oracle),"open per-phase oracle");
+    }
     std::shared_ptr<OwnedScene> published=scene;
-    const unsigned captures=changing_roster ? 16 : alternate_backdrop || moving_field ? 8 : 4;
+    const unsigned captures=readback ? (changing_roster ? 16 : alternate_backdrop || moving_field ? 8 : 4) : 0;
     for(unsigned frame=0;frame<warmup+samples+captures;++frame) {
         unsigned phase=frame%4;
         const auto time=std::int64_t(phase)*4'000'000;
@@ -389,7 +396,7 @@ int bench(unsigned w,unsigned h,unsigned warmup,unsigned samples,const char *pat
 }
 
 int main(int argc,char **argv) try {
-    if (argc<6) throw std::runtime_error("usage: visual-block WIDTH HEIGHT WARMUP SAMPLES PLANES [--moving-field|--alternate-backdrop|--changing-roster] [--drawable WIDTH HEIGHT]");
+    if (argc<6) throw std::runtime_error("usage: visual-block WIDTH HEIGHT WARMUP SAMPLES PLANES_OR_DASH [--moving-field|--alternate-backdrop|--changing-roster] [--drawable WIDTH HEIGHT]");
     bool alternate_backdrop=false,moving_field=false,changing_roster=false;
     unsigned drawable_w=0,drawable_h=0;
     for (int i=6;i<argc;++i) {
