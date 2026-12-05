@@ -5,6 +5,7 @@
 #include <cassert>
 #include <cmath>
 #include <cstdint>
+#include <limits>
 #include <vector>
 
 namespace {
@@ -148,7 +149,8 @@ void compare_packed_support() {
                      coverage::AddressAxis{16,v,v==3 ? 5u : 1u,v==3 ? 2u : 11u}}};
                 const coverage::Bounds visible{{chart.extrema[0],chart.extrema[1]},
                                                 {chart.extrema[2],chart.extrema[3]}};
-                coverage::Bounds touched{{1e9,1e9},{-1e9,-1e9}};
+                constexpr auto infinity=std::numeric_limits<double>::infinity();
+                coverage::Bounds touched{{infinity,infinity},{-infinity,-infinity}};
                 bool any=false;
                 for(int y=-4;y<=14;++y) for(int x=start-2;x<=start+66;++x) {
                     bool hit=false;

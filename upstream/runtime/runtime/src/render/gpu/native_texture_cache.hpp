@@ -52,9 +52,10 @@ public:
     pc_material::AlphaRange analyze(std::span<const std::uint32_t> words,unsigned width,unsigned height) {
         // Uniform opacity is completely described by the texture's material
         // range. It needs neither per-tile bounds nor a bilinear support map.
-        if(!words.empty()) {
-            const auto alpha=words.front()>>24;
-            if(std::ranges::all_of(words,[alpha](auto rgba){return (rgba>>24)==alpha;})) {
+        const auto image=words.first(std::size_t(width)*height);
+        if(!image.empty()) {
+            const auto alpha=image.front()>>24;
+            if(std::ranges::all_of(image,[alpha](auto rgba){return (rgba>>24)==alpha;})) {
                 *this={};
                 return pc_material::AlphaRange::constant(alpha);
             }
