@@ -2262,9 +2262,13 @@ fn fs_covered_field(sample: FieldBillboard) -> CoveredFieldOut {
     if (z<old_z || (test==3u && z==old_z)) { discard; }
     let rgb=shade_source(in,b,dx,dy);
     let accepted=pc_coverage(u32(rgb.a),b);
+    let blended=pc_source_blend(rgb,b);
+    // On FB_ONLY failure, zero-weight source-over preserves RGB and both
+    // depth representations. CT24 keeps the destination alpha throughout.
+    if (!accepted && blended.weight==0.0 && raster.pc_premultiply==1u) { discard; }
     let new_word=select(u32(z*16777216.0),bitcast<u32>(z),floating_input);
     let next=select(previous,new_word,accepted);
-    return CoveredFieldOut(next,pc_material_color(pc_source_blend(rgb,b)),select(old_z,z,accepted));
+    return CoveredFieldOut(next,pc_material_color(blended),select(old_z,z,accepted));
 }
 
 // Reverse-Z uses GREATER/GREATER_EQUAL. DepthLess permits an early
