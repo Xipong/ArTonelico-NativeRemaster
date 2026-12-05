@@ -1911,7 +1911,7 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
     std::array<std::uint8_t,4> clear{};
     struct Seed {
         At1VkTexture color{},depth{},exact{};
-        std::uint64_t content_key{};
+        std::uint64_t content_key{},revision{};
         bool exact_float_view{},z16_range{},z24_range{};
         bool integer_pending{};
         bool integer_derivable{};
@@ -1952,6 +1952,9 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
             if(!copy_exact && exact) at1VkTextureRelease(std::exchange(exact,nullptr));
             if(!copy_depth && depth) at1VkTextureRelease(std::exchange(depth,nullptr));
             known_depth=plan.known;
+            // Rewriting a pooled allocation starts a new content version
+            // before any transfer is recorded, even if the encoder is dropped.
+            ++revision;
             return true;
         }
     };
@@ -1974,9 +1977,10 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
         std::array<std::uint8_t,4> clear;
         std::vector<Operand> textures;
         std::unique_ptr<Seed> planes;
-        std::uint64_t pixels{};
+        std::uint64_t pixels{},seed_revision{};
         bool matches(const OwnedScene &scene) const {
-            if(clear!=scene.clear || !geometry.matches(scene.geometry) || !initial.matches(scene.seed))return false;
+            if(clear!=scene.clear || !geometry.matches(scene.geometry) || !initial.matches(scene.seed) ||
+                (scene.seed && seed_revision!=scene.seed->revision))return false;
             std::size_t texture=0;
             for(const auto &action:std::span(scene.actions).first(scene.geometry->field_prefix))
                 if(const auto *draw=std::get_if<Draw>(&action); draw && !textures[texture++].matches(draw->texture))return false;
@@ -10487,6 +10491,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             capture->recorder=this;
             capture->geometry=geometry;
             capture->initial=seed;
+            capture->seed_revision=seed ? seed->revision : 0;
             capture->clear=clear;
             capture->textures.reserve(geometry->prefix_draws);
             for(const auto &a:actions.first(i))
