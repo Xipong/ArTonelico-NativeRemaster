@@ -14,6 +14,7 @@ struct Blit {
     options: u32,
 }
 
+@group(0) @binding(0) var point_sampler: sampler;
 @group(0) @binding(1) var<uniform> blit: Blit;
 @group(0) @binding(2) var native_scene: texture_2d<f32>;
 
@@ -259,8 +260,6 @@ fn resolve_four(pixel: vec2u, size: vec2u, out_size: vec2u, shift: u32) -> vec3f
 // GS display field, not an independently blurred depth/UI/alpha surface.
 fn output_resolve(uv: vec2<f32>, size: vec2<u32>, out_size: vec2<u32>) -> vec3<f32> {
     let pixel = vec2<u32>(clamp(floor(uv * vec2<f32>(out_size)), vec2<f32>(0.0), vec2<f32>(out_size) - 1.0));
-    // The retained scene is RGBA8Unorm. This path writes its RGB bytes directly.
-    if (all(size == out_size)) { return textureLoad(native_scene, vec2i(pixel), 0).rgb; }
     // Bounded work for tiny windows. DISPLAY is at most 2048*6 per axis;
     // guard the interval products as well as the number of loop iterations.
     if (any(out_size > vec2<u32>(65535u)) || any(size > out_size * 8u)) { return reduced_scene(uv); }
@@ -283,12 +282,18 @@ fn output_resolve(uv: vec2<f32>, size: vec2<u32>, out_size: vec2<u32>) -> vec3<f
     return sum / f32(size.x * size.y);
 }
 
+// Equal extents map every viewport pixel centre to its retained scene texel.
+@fragment
+fn fs_native_size(in: VertexOut) -> @location(0) vec4f {
+    return vec4f(textureSampleLevel(native_scene, point_sampler, in.uv, 0.0).rgb, 1.0);
+}
+
 @fragment
 fn fs(in: VertexOut) -> @location(0) vec4<f32> {
     var c: vec3<f32>;
     let size = vec2<u32>(blit.width, blit.height);
     let out_size = vec2<u32>(blit.out_width, blit.out_height);
-    if ((blit.options & 0x80000000u) != 0u && (any(size > out_size) || all(size == out_size))) {
+    if ((blit.options & 0x80000000u) != 0u && any(size > out_size)) {
         return vec4<f32>(clamp(output_resolve(in.uv, size, out_size), vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
     }
     if (blit.width > blit.out_width + blit.out_width / 16u || blit.height > blit.out_height + blit.out_height / 16u) {
