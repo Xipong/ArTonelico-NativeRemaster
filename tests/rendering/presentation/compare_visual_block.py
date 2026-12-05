@@ -77,6 +77,7 @@ def plane_hashes(file, width, height):
 def measure(args, order):
     rows = {name: [] for name in order}
     expected = None
+    adapters = set()
     for pair in range(args.pairs):
         for name in (order if pair % 2 == 0 else order[::-1]):
             work = args.work / name
@@ -94,6 +95,12 @@ def measure(args, order):
             (work / f"pair-{pair + 1}.log").write_text(log)
             if result.returncode or "Validation Error" in log or "[at1-vulkan-validation] ERROR:" in log:
                 raise RuntimeError(log[-4000:])
+            adapter = re.search(r"^\[gpu\] Vulkan: (.+)$", log, re.M)
+            if not adapter:
+                raise ValueError("missing Vulkan adapter identity")
+            adapters.add(adapter[1])
+            if len(adapters) != 1:
+                raise ValueError("all runs must use the same Vulkan adapter")
             measured = re.findall(r"^SAMPLE (\d+) ([\d.]+) exports=(\d+) folds=(\d+) color_copies=(\d+)$",
                                   result.stdout, re.M)
             if len(measured) != args.samples or [int(r[0]) for r in measured] != [
@@ -113,10 +120,16 @@ def measure(args, order):
                 "p95_ms": statistics.quantiles(times, n=100, method="inclusive")[94]}
     summary = {name: stats(times) for name, times in rows.items()}
     summary["speedup"] = sum(rows["baseline"]) / sum(rows["candidate"])
+    summary["adapter"] = next(iter(adapters))
+    summary["extent"] = [args.width, args.height]
+    summary["pairs"] = args.pairs
+    summary["warmup_per_run"] = args.warmup
     summary["phase_plane_sha256"] = expected
     summary["samples_per_revision"] = len(rows["baseline"])
     (args.work / "result.json").write_text(json.dumps(summary, indent=2) + "\n")
     print(json.dumps(summary, indent=2))
+    if summary["speedup"] < 6:
+        raise SystemExit("Whole-block speedup is below 6x")
 
 
 def main():
