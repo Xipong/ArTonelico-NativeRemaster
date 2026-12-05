@@ -104,6 +104,7 @@ namespace ipu {void decode_event(){std::abort();}}
 namespace iop {
 void vblank(bool){std::abort();}
 namespace sio2 {
+bool card_differs(std::span<const std::uint8_t>) {return false;}
 void flush_cards(){std::abort();}
 }
 }

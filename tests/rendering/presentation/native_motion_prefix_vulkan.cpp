@@ -432,12 +432,14 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
         };
         auto physical_scene=make_scene();
         for (unsigned i=1;i<8;++i)physical_scene->actions.emplace_back(OwnedScene::World{node});
-        const auto physical_paint=[&](bool submit) {
+        const auto physical_paint=[&](bool submit,const OwnedScene *scene=nullptr) {
             const auto target=make_gen(width,height,width,height);
+            target->surface_layout.color_format=1;target->surface_layout.depth_format=depth_format;
             const auto window=visual::VisualTarget::retain({1,width,height},target->id,
                 target->color,target->depth,0xffffffu);
             const auto encoder=at1VkBeginEncoding(g_device);
-            need(window && physical_scene->record(100,encoder,*window,target.get()),
+            const auto &tape=scene ? *scene : *physical_scene;
+            need(window && tape.record(100,encoder,*window,target.get()),
                  "record a physical World prefix");
             if (submit)return read(encoder,*target);
             at1VkEncoderRelease(encoder);hw::scene_submitted();
@@ -480,6 +482,10 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
         need(room_paint(*room)==room_planes && visual_model_prefix.captures==1,"capture held visual Qmap background");
         need(room_paint(*room)==room_planes && visual_model_prefix.restores==1,"restore Qmap color and both depth planes");
 
+        const auto before_source=physical_prefix.restores;
+        need(physical_paint(true,room.get())==room_planes && physical_prefix.restores==before_source+1 &&
+             physical_prefix.captures==0,"first source read takes the submitted visual room on all three planes");
+
         auto actor=source;
         actor.visual.reset();actor.visual_updates.reset();
         actor.tint=0x80800000u;
@@ -499,6 +505,11 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
         need(vacated==room_planes && bytes && bytes<plane*8 && damage &&
              (*damage)[2]<width && (*damage)[3]<height,
              "remove actor by repairing only its prior footprint in the background planes");
+        reset_physical_prefix();
+        need(physical_paint(true,room.get())==room_planes && physical_paint(true,room.get())==room_planes,
+             "publish physical room after a cold transition");
+        need(room_paint(*room)==room_planes && visual_model_prefix.restores==1 && visual_model_prefix.captures==0,
+             "first visual sample takes the submitted physical room");
         reset_physical_prefix();
 
         auto binding=AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
@@ -1709,6 +1720,70 @@ void scene_fork_liveness_fixture() {
         }
     }
 
+    {
+        using namespace live;
+        scene_reset(true);
+        scene_extent(width,height,width,height);
+        auto rgba=gpu::state(0,PSMCT32,width,height);
+        rgba.ctx[0].zbuf=0x80u|(1ull<<32);
+        initialize_fixture_target(rgba);
+        const auto prior=color_lease(*SC.gen);
+        auto *old=SC.gen.get();
+        const auto layout=authored_scene::layout.load();
+        constexpr std::int64_t source_ns=1234;
+        const auto encoder=at1VkBeginEncoding(g_device);
+        encode(encoder);
+        LOp begin{};
+        begin.picture_layout=layout;
+        begin.motion_clear=std::array<std::uint8_t,4>{0x0d,0x17,0x32,0x9a};
+        motion_begin_native(*old,begin);
+        old->pending_visual=old->motion->native;
+        old->motion->native->source_time_ns=source_ns;
+        old->visual_dirty=old->requires_visual_scene=true;
+        const auto output=gpu::make_buffer(4*plane*4,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
+        emit(rgba,depth_rect,next_color,0,1);
+        const auto bank=SC.gen.get();
+        need(bank!=old && bank->depth_owner==old->depth_owner,"start a new display generation sharing source depth");
+        // Give both physical colors known values before the pending rectangle is published.
+        const auto poison=[&](Gen &g,unsigned red) {
+            auto a=AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT;
+            a.view=g.color;a.clearValue={red/255.,0,0,1};a.loadOp=At1VkLoadOp_Clear;a.storeOp=At1VkStoreOp_Store;
+            auto desc=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;desc.colorAttachments=&a;desc.colorAttachmentCount=1;
+            at1VkRenderPassEnd(at1VkEncoderBeginRenderPass(encoder,&desc));
+        };
+        poison(*old,1);poison(*bank,2);
+        std::array<std::unique_ptr<Gen>,2> displayed;
+        for(unsigned i=0;i<displayed.size();++i) {
+            const unsigned picture=41+i;
+            need(scene_picture({fixture_color,width,height,picture},false).width==width,"select discrete display bank");
+            const auto lease=scene_seal_texture();
+            need(bool(lease),"retain discrete display bank");
+            encode(encoder);
+            auto frame=take_visual_scene(picture,layout,source_ns+17'000'000*(i+1));
+            need(frame && frame->fixed_sample_ns==source_ns,"keep the authored time on a discrete display");
+            displayed[i]=make_gen(width,height,width,height);
+            const auto window=::at1::vulkan_scene::VisualTarget::retain({layout,width,height},displayed[i]->id,
+                displayed[i]->color,displayed[i]->depth,0xffffffu);
+            need(window && frame->scene->record_at(*frame->fixed_sample_ns,encoder,*window),"paint the selected discrete recipe");
+            copy_plane(encoder,output,displayed[i]->color,i);
+        }
+        copy_plane(encoder,output,old->color,2);
+        copy_plane(encoder,output,bank->color,3);
+        finish(encoder);
+        std::array<unsigned,4*plane> pixels{};
+        need(read_replay_buffer(output,sizeof pixels,pixels.data()),"read two discrete samples and both source generations");
+        at1VkBufferRelease(output);
+        for(unsigned y=0;y<height;++y)for(unsigned x=0;x<width;++x) {
+            const unsigned i=y*width+x;
+            const bool inside=x>=depth_rect.x && x<depth_rect.x+depth_rect.w &&
+                y>=depth_rect.y && y<depth_rect.y+depth_rect.h;
+            const auto expected=inside ? next_color : old_color;
+            need(pixels[i]==expected && pixels[plane+i]==expected,"discrete display samples the retained rectangle and clear");
+            need(pixels[2*plane+i]==0xff000001u && pixels[3*plane+i]==0xff000002u,
+                 "displaying a dirty recipe wrote an unused physical color");
+        }
+    }
+
     std::puts("PASS SceneFork: full and clipped CT24 Screen preserve stored alpha, both Z planes, ordered readers, and held color");
 }
 
@@ -2027,6 +2102,8 @@ int main(int argc,char **argv) try {
     if(argc==2 && std::string_view(argv[1])=="native-source-sprites") {
         hw::native_source_sprite_pixels();
         hw::pc_material_test::opaque_screen_depth();
+        hw::pc_material_test::screen_level_zero_pixels();
+        hw::pc_material_test::retained_canvas_backdrop_pixels();
         return 0;
     }
     if(argc==2 && (std::string_view(argv[1])=="native-surface-capture" ||

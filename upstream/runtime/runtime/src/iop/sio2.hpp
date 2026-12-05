@@ -41,6 +41,7 @@ void flush_cards();
 bool flush_cards_now(bool hurry);
 bool card_write_failed() noexcept;
 bool card_image(std::vector<std::uint8_t> &out, bool wait);
+bool card_differs(std::span<const std::uint8_t> saved);
 // a card image (16384 pages of 528 bytes): what is wrong with it, empty when it is whole; the 16 spare bytes of a page's 512 data bytes
 std::string card_problem(const std::uint8_t *data, std::size_t size);
 void page_ecc(const std::uint8_t *data, std::uint8_t *spare);

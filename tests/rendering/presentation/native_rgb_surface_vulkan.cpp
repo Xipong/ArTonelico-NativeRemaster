@@ -134,6 +134,9 @@ int main() {
     Readback centered_read(context,centered,encoder),full_read(context,full,encoder);
     Readback surround_read(context,surround,encoder);
     Readback fading_read(context,fading,encoder);
+    const std::array<std::uint8_t,4> clear{0x25,0x47,0xa8,0x89};
+    surfaces.rgb24(context.device,encoder,centered.views[0],{width,height,.5f},4,2,immutable,false,clear);
+    Readback cleared_read(context,centered,encoder);
     const auto command=at1VkEncoderFinish(encoder);assert(command);
     const auto producing=at1VkSubmit(context.device,1,&command);assert(producing);
     at1VkCommandBufferRelease(command);at1VkEncoderRelease(encoder);
@@ -146,6 +149,7 @@ int main() {
     assert(mixed_read.pixels(context,producing)==flat);
     const auto c=surround_read.pixels(context,producing);
     const auto d=fading_read.pixels(context,producing);
+    const auto cleared=cleared_read.pixels(context,producing);
     // The projected center remains unchanged. The two outer strips continue
     // the adjacent authored edge toward a low-contrast common background.
     constexpr std::array<unsigned,width> ambient_rgb{
@@ -154,6 +158,9 @@ int main() {
     for(unsigned y=0;y<height;++y)for(unsigned x=0;x<width;++x) {
         const auto i=y*width+x;
         const auto rgb=x<2 || x>=6 ? before[0][i]&0xffffffu : original[(y/2)*4+x-2]&0xffffffu;
+        const auto clear_rgb=x<2 || x>=6 ? 0x00a84725u : original[(y/2)*4+x-2]&0xffffffu;
+        assert(cleared[0][i]==(0x89000000u|clear_rgb));
+        assert(cleared[1][i]==before[1][i] && cleared[2][i]==before[2][i]);
         assert(reused[0][i]==((before[0][i]&0xff000000u)|rgb));
         assert(a[0][i]==((before[0][i]&0xff000000u)|rgb));
         assert(projected[0][i]==((before[0][i]&0xff000000u)|(original[(y/2)*4+x/2]&0xffffffu)));

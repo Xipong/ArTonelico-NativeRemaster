@@ -268,6 +268,21 @@ fn model_gloss(vertex: ModelVertex,model: mat4x4f,p: ModelParameters) -> vec4f {
     rgb=rgb+model_light_color(diffuse,p)*p.coefficients[0].xyz;
     return vec4f(min(rgb,vec3f(255.0)),p.coefficients[0].w);
 }
+fn model_skin_matrix(weights: vec4f,p: ModelParameters) -> mat4x4f {
+    var blend=mat4x4f();
+    for(var column=0u;column<4u;column++) {
+        var sum=p.blend[0][column]*weights.x;
+        sum=sum+p.blend[1][column]*weights.y;
+        sum=sum+p.blend[2][column]*weights.z;
+        blend[column]=sum+p.blend[3][column]*weights.w;
+    }
+    return blend;
+}
+fn model_skin_position(position: vec4f,model: mat4x4f,blend: mat4x4f,remaining: f32) -> vec4f {
+    let original=model_product(model,position);
+    let weighted=model_product(blend,position);
+    return vec4f(weighted.xyz+original.xyz*remaining,1.0);
+}
 fn model_vertex(vertex: ModelVertex,model: mat4x4f,p: ModelParameters) -> ModelResult {
     let program=p.info.x;
     var result: ModelResult;
@@ -279,16 +294,8 @@ fn model_vertex(vertex: ModelVertex,model: mat4x4f,p: ModelParameters) -> ModelR
         // ST.ZW; its fifth weight is the remaining base-pose contribution.
         let weights=vec4f(vertex.position.w,vertex.normal.w,vertex.stq.zw);
         let remaining=1.0-(((weights.x+weights.y)+weights.z)+weights.w);
-        var blend=mat4x4f();
-        for(var column=0u;column<4u;column++) {
-            var sum=p.blend[0][column]*weights.x;
-            sum=sum+p.blend[1][column]*weights.y;
-            sum=sum+p.blend[2][column]*weights.z;
-            blend[column]=sum+p.blend[3][column]*weights.w;
-        }
-        let original=model_product(model,position);
-        let weighted=model_product(blend,position);
-        position=vec4f(weighted.xyz+original.xyz*remaining,1.0);
+        let blend=model_skin_matrix(weights,p);
+        position=model_skin_position(position,model,blend,remaining);
         for(var column=0u;column<3u;column++) {normal[column]=normal[column]*remaining+blend[column];}
         result.clip=model_product(p.camera,position);
         source_stq.z=1.0;
@@ -330,15 +337,18 @@ fn model_vertex(vertex: ModelVertex,model: mat4x4f,p: ModelParameters) -> ModelR
 
 // Unspecified for standalone callers. Production vertex pipelines specialize
 // on the same two flags already known when binding the pose.
+// Plain particles carry a sampled emitter pose and never run a model program.
+override PARTICLE_VERTEX: bool = false;
 override FIELD_VERTEX: bool = false;
 override QMAP_BILLBOARD: bool = false;
 
 fn world_has_model() -> bool {
-    if (FIELD_VERTEX) { return false; }
+    if (FIELD_VERTEX || PARTICLE_VERTEX) { return false; }
     if(raster.world_path==4u) {return world_model.info.y!=0u;}
     return (raster.world_path&1u)!=0u;
 }
 fn world_is_particle() -> bool {
+    if (PARTICLE_VERTEX) { return true; }
     if (FIELD_VERTEX) { return false; }
     if(raster.world_path==4u) {return (u32(world_view.xy_kind.z)&4u)!=0u;}
     return (raster.world_path&2u)!=0u;
@@ -414,13 +424,29 @@ fn resolve_world_uv() {
     world_uv_result[world_uv_operation.z]=vec4u(result,0u,0u);
 }
 
-fn world_clip_index(index: u32) -> vec4f {
+fn world_unskinned_clip(index: u32) -> vec4f {
+    let local=world_local_vec4(index*4u);
     if(world_has_model()) {
-        if(world_model.info.x==5u) {return world_model_vertex(index).clip;}
-        let local=world_local_vec4(index*4u);
         return model_product(model_compose(world_model.camera,world_view.model),vec4f(local.xyz,1.0));
     }
-    return world_clip(world_local_vec4(index*4u));
+    return world_clip(local);
+}
+
+// A weighted triangle needs its first vertex's depth as the common interpolation
+// origin. Position depends on the five envelope weights; the normal recurrence,
+// texture animation and lighting are only required for a shaded vertex.
+fn world_primitive_origin(index: u32) -> vec4f {
+    if(!world_has_model() || world_model.info.x!=5u) {return world_unskinned_clip(index);}
+    let count=world_source_count();
+    let at=index*4u;
+    let local=world_local_vec4(at);
+    let normal_w=bitcast<f32>(world_local_word(count*4u+at+3u));
+    let stq=world_local_vec4(count*12u+at);
+    let weights=vec4f(local.w,normal_w,stq.zw);
+    let remaining=1.0-(((weights.x+weights.y)+weights.z)+weights.w);
+    let blend=model_skin_matrix(weights,world_model);
+    let point=model_skin_position(vec4f(local.xyz,1.0),world_view.model,blend,remaining);
+    return model_product(world_model.camera,point);
 }
 
 struct WorldVertexResult {
@@ -499,10 +525,10 @@ fn world_model_visible(primitive: u32,first: vec4f,second: vec4f,third: vec4f) -
     if(program==4u) {
         // This source program keeps its three-vertex clip history even
         // across descriptor boundaries and for points, lines and sprites.
-        a=world_clip_index(world_local_word(primitive+4u));
-        b=world_clip_index(world_local_word(primitive+3u));
+        a=world_unskinned_clip(world_local_word(primitive+4u));
+        b=world_unskinned_clip(world_local_word(primitive+3u));
     } else if(kind==6u) {
-        a=world_clip_index(0u);b=first;
+        a=world_unskinned_clip(0u);b=first;
     }
     let p=a.xy*model_reciprocal(a.w);
     let q=b.xy*model_reciprocal(b.w);
@@ -564,10 +590,8 @@ fn world_reflected_xy(clip: vec4f) -> vec3f {
 
 struct WorldIndex { @location(0) source: u32, }
 
-fn world_discrete_vertex(corner_index: u32,vertex_index: u32,clip_z: f32) -> VOut {
-    let primitive=world_view.metadata_words+(vertex_index/6u)*6u;
-    var a=world_vertex(world_local_word(primitive));
-    let b=world_vertex(world_local_word(primitive+1u));
+fn world_discrete_vertex(corner_index: u32,primitive: u32,clip_z: f32,first: WorldVertexResult,b: WorldVertexResult) -> VOut {
+    var a=first;
     if((setups[world_setup_base]&1u)==0u) {a.color=b.color;}
     var start=world_logical_xy(a.clip);
     var end=world_logical_xy(b.clip);
@@ -637,14 +661,20 @@ fn world_vertex_output(v: WorldIndex,instance: u32,vertex_index: u32,conservativ
     let default_z=select(0.5,1.0,conservative_depth);
     if(!QMAP_BILLBOARD && world_view.floor_info.x!=0u) {return floor_vertex(vertex_index,default_z);}
     // Each topology stream starts at local vertex zero for every mesh.
-    if(!QMAP_BILLBOARD && world_view.xy_kind.w>=2.0) {return world_discrete_vertex(v.source,vertex_index,default_z);}
+    let discrete=!QMAP_BILLBOARD && world_view.xy_kind.w>=2.0;
     let rectangle=world_view.xy_kind.w==1.0;
-    let primitive=world_view.metadata_words+(vertex_index/select(3u,6u,rectangle))*6u;
+    let primitive=world_view.metadata_words+(vertex_index/select(3u,6u,rectangle || discrete))*6u;
     let first_index=world_local_word(primitive);
     let second_index=world_local_word(primitive+1u);
     let third_index=world_local_word(primitive+2u);
-    let source_index=select(v.source,second_index,rectangle);
+    let source_index=select(select(v.source,second_index,rectangle),first_index,discrete);
+    let flat=(setups[world_setup_base]&1u)==0u && source_index!=third_index;
+    let extra=rectangle || discrete || flat;
+    let other_index=select(select(third_index,first_index,rectangle),second_index,discrete);
     var source=world_vertex(source_index);
+    var other: WorldVertexResult;
+    if(extra) {other=world_vertex(other_index);}
+    if(discrete) {return world_discrete_vertex(v.source,primitive,default_z,source,other);}
     var first=source.clip;var second=source.clip;var third=source.clip;
     let modeled=world_has_model();
     let particle=world_is_particle();
@@ -656,7 +686,7 @@ fn world_vertex_output(v: WorldIndex,instance: u32,vertex_index: u32,conservativ
     let vertex_z=world_depth(source.clip);
     var z_origin=vertex_z;
     if(rectangle) {
-        let a=world_vertex(first_index);
+        let a=other;
         first=a.clip;
         let corner=vec2u(v.source)&vec2u(1u,2u);
         xy=select(world_xy(first),world_xy(second),corner!=vec2u(0u));
@@ -667,12 +697,12 @@ fn world_vertex_output(v: WorldIndex,instance: u32,vertex_index: u32,conservativ
         }
         source.stq=vec3f(select(a.stq.xy,source.stq.xy,corner!=vec2u(0u)),source.stq.z);
     } else {
-        if((!particle || model_clip) && source_index!=first_index) {first=world_clip_index(first_index);}
+        if((!particle || model_clip) && source_index!=first_index) {first=world_primitive_origin(first_index);}
         if((!modeled && !particle) || model_clip) {
-            if(source_index!=second_index) {second=world_clip_index(second_index);}
-            if(source_index!=third_index) {third=world_clip_index(third_index);}
+            if(source_index!=second_index) {second=world_unskinned_clip(second_index);}
+            if(source_index!=third_index) {third=world_unskinned_clip(third_index);}
         }
-        if((setups[world_setup_base]&1u)==0u && source_index!=third_index) {source.color=world_vertex(third_index).color;}
+        if(flat) {source.color=other.color;}
         // Particles retain their vertex depth origin.
         z_origin=world_depth(select(first,source.clip,particle));
     }
@@ -827,24 +857,18 @@ fn indirect_visible(candidate: WorldIndirectCandidate) -> bool {
     let box_lo=candidate.low.xyz;
     let box_hi=candidate.high.xyz;
     if (!all(box_lo<=box_hi) || !all(abs(box_lo)<vec3f(1e20)) || !all(abs(box_hi)<vec3f(1e20))) {return true;}
-    var model=world_view.model;
-    var magnitude_model=indirect_abs_matrix(model);
-    var basis=world_view.billboard;
-    var magnitude_basis=indirect_abs_matrix(basis);
+    let model=world_view.model;
     let billboard=(u32(world_view.xy_kind.z)&1u)==0u;
-    let magnitude_view=indirect_abs_matrix(world_camera.view);
-    let magnitude_projection=indirect_abs_matrix(world_camera.projection);
-    var chart=model_compose(world_camera.projection,world_camera.view);
-    var magnitude_chart=model_compose(magnitude_projection,magnitude_view);
     let separate=billboard || world_view.floor_info.y!=0u;
+    var chart: mat4x4f;
     if (billboard) {
+        var basis=world_view.billboard;
         basis[3]=model_product(world_camera.view,basis[3]);
-        magnitude_basis[3]=model_product(magnitude_view,magnitude_basis[3]);
         chart=model_compose(world_camera.projection,basis);
-        magnitude_chart=model_compose(magnitude_projection,magnitude_basis);
-    } else if (!separate) {
+    } else if (separate) {
+        chart=model_compose(world_camera.projection,world_camera.view);
+    } else {
         chart=model_compose(world_camera.projection,model_compose(world_camera.view,model));
-        magnitude_chart=model_compose(magnitude_projection,model_compose(magnitude_view,magnitude_model));
     }
     let logical=world_view.rect.xy;
     let physical=vec2f(world_view.parameters.y,world_view.rect.z);
@@ -852,17 +876,42 @@ fn indirect_visible(candidate: WorldIndirectCandidate) -> bool {
     let scissor=vec4f(candidate.scissor);
     let start=scissor.xy*logical/physical;
     let end=(scissor.xy+scissor.zw)*logical/physical;
+    var first=vec4f(box_lo,1.0);
+    if(separate) {first=model_product(model,first);}
+    let first_clip=model_product(chart,first);
+    // One interior corner clears all four exclusion planes. The uncertainty
+    // envelope only expands its footprint; invalid charts are kept as well.
+    if(first_clip.w>0.0) {
+        let point=world_aperture((trunc((first_clip.xy/first_clip.w)*16.0)-world_view.xy_kind.xy)/16.0);
+        if(all(point>=start) && all(point<=end)) {return true;}
+    }
+    let magnitude_model=indirect_abs_matrix(model);
+    let magnitude_view=indirect_abs_matrix(world_camera.view);
+    let magnitude_projection=indirect_abs_matrix(world_camera.projection);
+    var magnitude_chart: mat4x4f;
+    if (billboard) {
+        var basis=indirect_abs_matrix(world_view.billboard);
+        basis[3]=model_product(magnitude_view,basis[3]);
+        magnitude_chart=model_compose(magnitude_projection,basis);
+    } else if (separate) {
+        magnitude_chart=model_compose(magnitude_projection,magnitude_view);
+    } else {
+        magnitude_chart=model_compose(magnitude_projection,model_compose(magnitude_view,magnitude_model));
+    }
     var outside=vec4<bool>(true);
     // The upper and lower faces of a flat mesh have the same corners.
     let corners=select(8u,4u,box_lo.z==box_hi.z);
     for (var corner=0u;corner<corners;corner++) {
         let local=vec4f(select(box_lo,box_hi,(vec3u(corner)&vec3u(1u,2u,4u))!=vec3u(0u)),1.0);
-        var clip=model_product(chart,local);
-        var magnitude=model_product(magnitude_chart,abs(local));
-        if (separate) {
-            clip=model_product(chart,model_product(model,local));
-            magnitude=model_product(magnitude_chart,model_product(magnitude_model,abs(local)));
+        var clip=first_clip;
+        if(corner!=0u) {
+            var transformed=local;
+            if(separate) {transformed=model_product(model,local);}
+            clip=model_product(chart,transformed);
         }
+        var transformed_magnitude=abs(local);
+        if(separate) {transformed_magnitude=model_product(magnitude_model,transformed_magnitude);}
+        let magnitude=model_product(magnitude_chart,transformed_magnitude);
         // The large error envelope includes matrix composition, translation,
         // truncation and the native raster chart. Do not divide at the pole.
         let error=magnitude*0.000244140625+vec4f(0.000001);
@@ -1247,11 +1296,41 @@ fn native_decoded_linear(level: u32,uv: vec2f,size: vec2i,mode: vec2u,mn: vec2u,
     return top+(bottom-top)*f.y;
 }
 
+// For an interior level-zero footprint, a component gather returns the same
+// four UNORM texels as the exact GS filter. A rejected zero-weight FB_ONLY
+// sample has no color or depth effect, so its RGB texels need never be read.
+fn gather_linear(taps: vec4f,f: vec2f) -> f32 {
+    let t=round(taps*255.0);
+    let top=t.w+(t.z-t.w)*f.x;
+    let bottom=t.x+(t.y-t.x)*f.x;
+    return top+(bottom-top)*f.y;
+}
+fn covered_linear(uv: vec2f,size: vec2i,mode: vec2u,mn: vec2u,mx: vec2u) -> vec4f {
+    let center=uv-0.5;
+    let cell=vec2i(floor(center));
+    let extent=vec2i(textureDimensions(decoded_tex));
+    let region=mode==vec2u(2u);
+    if (any(mode==vec2u(3u)) || any(cell<vec2i(0)) || any(cell>=min(size,extent)-1) ||
+        any(region & ((cell<vec2i(mn)) | (cell>=vec2i(mx))))) {
+        return native_decoded_linear(0u,uv,size,mode,mn,mx,true);
+    }
+    // Sample exactly between the four texel centers so the gather never
+    // depends on subpixel filtering precision or the sampler's address mode.
+    let position=vec2f(cell+1)/vec2f(extent);
+    let f=center-vec2f(cell);
+    let alpha=gather_linear(textureGather(3,decoded_tex,decoded_sampler,position),f);
+    if (alpha+0.5<1.0) { discard; }
+    let r=gather_linear(textureGather(0,decoded_tex,decoded_sampler,position),f);
+    let g=gather_linear(textureGather(1,decoded_tex,decoded_sampler,position),f);
+    let b=gather_linear(textureGather(2,decoded_tex,decoded_sampler,position),f);
+    return vec4f(r,g,b,alpha);
+}
+
 // Some native sprite charts address original GS cells or restrict taps to
 // an atlas rectangle. The regular shader and its CT24 specialization use the
 // same address calculation before reading the decoded texture.
-fn decoded_point(b: u32, source: u32, pos: vec2f, uv: vec2f, size: vec2i,
-                 mode: vec2u, mn: vec2u, mx: vec2u, world_bounds: vec4f) -> vec4f {
+fn decoded_point_cell(b: u32, source: u32, pos: vec2f, uv: vec2f, size: vec2i,
+                 mode: vec2u, mn: vec2u, mx: vec2u, world_bounds: vec4f) -> vec2i {
     var xy=vec2i(floor(uv));
     if ((source&64u)!=0u) { xy=indexed_composite_cell(pos,b); }
     if ((source&4u)!=0u) {
@@ -1260,8 +1339,12 @@ fn decoded_point(b: u32, source: u32, pos: vec2f, uv: vec2f, size: vec2i,
         let high=select(vec2i(bounds>>vec2u(16u)),vec2i(world_bounds.zw),(source&262144u)!=0u);
         xy=clamp(xy,low,high);
     }
-    return native_decoded_tap(0u,vec2i(wrap_coord(xy.x,size.x,mode.x,mn.x,mx.x),
-                                        wrap_coord(xy.y,size.y,mode.y,mn.y,mx.y)));
+    return vec2i(wrap_coord(xy.x,size.x,mode.x,mn.x,mx.x),
+                 wrap_coord(xy.y,size.y,mode.y,mn.y,mx.y));
+}
+fn decoded_point(b: u32, source: u32, pos: vec2f, uv: vec2f, size: vec2i,
+                 mode: vec2u, mn: vec2u, mx: vec2u, world_bounds: vec4f) -> vec4f {
+    return native_decoded_tap(0u,decoded_point_cell(b,source,pos,uv,size,mode,mn,mx,world_bounds));
 }
 
 struct NativeMip {
@@ -1364,8 +1447,9 @@ fn source_depth(in: VOut) -> u32 {
     return min(z,setups[setup+23u]);
 }
 
-fn native_destination(in: VOut) -> vec4u {
-    return vec4u(round(clamp(textureLoad(dst_tex,vec2i(in.pos.xy),0),vec4f(0.0),vec4f(1.0))*255.0));
+fn destination_sample(in: VOut, local: bool, attachment: vec4f) -> vec4f {
+    if (local) { return attachment; }
+    return textureLoad(dst_tex,vec2i(in.pos.xy),0);
 }
 
 fn native_rgb_operand(selector: u32, source: vec3i, destination: vec3i) -> vec3i {
@@ -1540,7 +1624,8 @@ fn captured_backdrop_band(tex: Tex,b: u32,uv: vec2f,linear: bool) -> vec4f {
 // Built-in textures with a single sampled level and no anisotropic footprint
 // use the same GS address chart, tap precision, modulation and fog below.
 override stock_level_zero: bool = false;
-fn source_rgba(in: VOut, b: u32, dsx: vec3f, dsy: vec3f, field: bool) -> vec4i {
+override captured_band_only: bool = false;
+fn source_rgba(in: VOut, b: u32, dsx: vec3f, dsy: vec3f, field: bool, covered: bool) -> vec4i {
     let flags = setups[b];
     let modes = setups[b + 7u];
     var r = i32(in.col.x + 0.001);
@@ -1617,7 +1702,9 @@ fn source_rgba(in: VOut, b: u32, dsx: vec3f, dsy: vec3f, field: bool) -> vec4i {
         let exact_texel_filter=field || (source_texture_has_alpha_test(b) &&
             (!(raster.pc_material!=0u) || ((raster.pc_coverage!=0u || (raster.pc_exact_texel_filter!=0u)) && (flags&F_TCC)!=0u)));
         let mip=native_mip_pick(b,select(in.st.z,1.0,(flags&F_FST)!=0u),linear);
-        if ((source & 4194304u) != 0u) {
+        if (captured_band_only) {
+            t=captured_backdrop_band(tex,b,in.st.xy/16.0,linear);
+        } else if ((source & 4194304u) != 0u) {
             t=captured_backdrop_band(tex,b,vec2f(u,vv),mip.linear);
         } else if (!stock_level_zero && !replacement && setups[b+52u]!=0u && (mip.level!=0u || mip.fraction!=0.0 || (source&4096u)==0u)) {
             let uv=vec2f(u,vv);
@@ -1684,7 +1771,12 @@ fn source_rgba(in: VOut, b: u32, dsx: vec3f, dsy: vec3f, field: bool) -> vec4i {
             let mx = vec2<u32>(maxu, maxv);
             var footprint = Footprint(1u, vec2<f32>(0.0));
             if (material) { footprint = pc_material_footprint(dx, dy); }
-            if (footprint.count == 1u) {
+            if (covered && stock_level_zero && exact_texel_filter && textureNumLevels(decoded_tex)==1u &&
+                (flags&(F_TCC|F_ATE))==(F_TCC|F_ATE) && (modes&0x330007u)==5u && (setups[b+8u]&255u)>0u && raster.pc_premultiply==1u) {
+                // MODULATE/TCC maps zero texture alpha to zero source weight.
+                // GEQUAL with a positive AREF rejects it and retains both Z views.
+                t = pc_round_sample(covered_linear(uv,size,mode,mn,mx));
+            } else if (footprint.count == 1u) {
                 t = pc_round_sample(native_decoded_linear(0u, uv, size, mode, mn, mx,exact_texel_filter));
             } else {
                 var sum = vec4<f32>(0.0);
@@ -1745,7 +1837,7 @@ fn source_rgba(in: VOut, b: u32, dsx: vec3f, dsy: vec3f, field: bool) -> vec4i {
 }
 
 fn shade_source(in: VOut, b: u32, dsx: vec3f, dsy: vec3f) -> vec4i {
-    return source_rgba(in,b,dsx,dsy,false);
+    return source_rgba(in,b,dsx,dsy,false,false);
 }
 
 fn discrete_fragment(raw: VOut) -> VOut {
@@ -1844,7 +1936,7 @@ fn native_shaded(in: VOut,b: u32,rgba: vec4i,previous: vec4u,keep_alpha: bool,ke
     return s;
 }
 
-fn shade(in: VOut) -> Shaded {
+fn shade_screen(in: VOut, local: bool, attachment: vec4f) -> Shaded {
     // Keep derivatives before all setup-dependent branches and discards.
     let dsx=dpdxFine(in.st);
     let dsy=dpdyFine(in.st);
@@ -1861,7 +1953,7 @@ fn shade(in: VOut) -> Shaded {
     var previous=vec4u(0u);
     if (raster.bmode>=5u) {
         if (raster.bmode==5u) {
-            if (native_color_mode==0u) { previous=native_destination(in); }
+            if (native_color_mode==0u) { previous=vec4u(round(clamp(destination_sample(in,local,attachment),vec4f(0.0),vec4f(1.0))*255.0)); }
             if ((flags&F_DATE)!=0u && (((previous.a&128u)!=0u)!=((flags&F_DATM)!=0u))) { discard; }
         }
         if (!(raster.hardware_z!=0u) && (flags&F_ZTE)!=0u) {
@@ -1956,7 +2048,7 @@ fn shade(in: VOut) -> Shaded {
     if (raster.bmode >= 5u) {
         return native_shaded(in,b,rgba,previous,keep_alpha,keep_depth);
     } else if (raster.bmode == 4u) {
-        let dst = vec3<i32>(round(textureLoad(dst_tex, vec2<i32>(in.pos.xy), 0).rgb * 255.0));
+        let dst = vec3<i32>(round(destination_sample(in,local,attachment).rgb * 255.0));
         let src = vec3<i32>(r, g, bl);
         // As is the shaded GS value, not the clamped Vulkan blend factor.
         // Shift the signed difference before clamping the final RGB.
@@ -1983,6 +2075,10 @@ fn shade(in: VOut) -> Shaded {
         native_alpha_fail_depth); // FBA forces the stored alpha's top bit
     s.awrite = select(1.0, 0.0, keep_alpha);
     return s;
+}
+
+fn shade(in: VOut) -> Shaded {
+    return shade_screen(in,false,vec4f(0.0));
 }
 
 fn color(in: VOut, s: Shaded) -> vec4<f32> {
@@ -2020,8 +2116,10 @@ fn vs_ct24_sprite(v: VIn) -> Ct24Sprite {
     return Ct24Sprite(vec4f(p.x*2.0-1.0,1.0-p.y*2.0,v.z,1.0),v.col,v.st.xy,setup_base(v.si));
 }
 
-fn ct24_texel(in: Ct24Sprite) -> vec4i {
+fn ct24_sprite_rgba(in: Ct24Sprite) -> vec4i {
     let b=in.setup;
+    let tint=vec4i(in.color+0.001);
+    if ((setups[b]&F_TME)==0u) { return tint; }
     let source=setups[b+41u];
     let descriptor=setups[b+15u];
     let size=vec2i(vec2u(1u)<<vec2u(descriptor&255u,descriptor>>8u));
@@ -2041,7 +2139,7 @@ fn ct24_texel(in: Ct24Sprite) -> vec4i {
     } else {
         texel=decoded_point(b,source,in.pos.xy,uv,size,modes,lo,hi,vec4f(0.0));
     }
-    return clamp((vec4i(texel)*vec4i(in.color+0.001))>>vec4u(7u),vec4i(0),vec4i(255));
+    return clamp((vec4i(texel)*tint)>>vec4u(7u),vec4i(0),vec4i(255));
 }
 fn ct24_over(rgba: vec4i, destination: vec3f) -> vec4f {
     let previous=vec3i(round(destination*255.0));
@@ -2057,26 +2155,53 @@ fn ct24_source(rgba: vec4i, mode: u32) -> vec4f {
     return vec4f(rgba)/255.0;
 }
 @fragment
+fn fs_ct24_pair(in: Ct24Sprite) -> @location(0) vec4f {
+    let b=in.setup;
+    let source=setups[b+41u];
+    let size=vec2i(vec2u(1u)<<vec2u(setups[b+15u]&255u,setups[b+15u]>>8u));
+    let flags=setups[b+7u]>>24u;
+    let modes=vec2u(flags&3u,(flags>>2u)&3u);
+    let region=vec2u(setups[b+18u],setups[b+19u]);
+    var uv=in.fixed_uv/16.0;
+    if ((source&32u)!=0u) {
+        let bound=vec2u(setups[b+42u],setups[b+43u]);
+        uv=clamp(uv,vec2f(bound&vec2u(65535u))+0.5,vec2f(bound>>vec2u(16u))+0.5);
+    }
+    let xy=decoded_point_cell(b,source,in.pos.xy,uv,size,modes,region&vec2u(65535u),region>>vec2u(16u),vec4f(0.0));
+    let tint=vec4i(in.color+0.001);
+    let under_cell=clamp(xy,vec2i(0),vec2i(textureDimensions(dst_tex))-vec2i(1));
+    let under=vec3i(round(textureLoad(dst_tex,under_cell,0).rgb*255.0));
+    let base=clamp((under*tint.rgb)>>vec3u(7u),vec3i(0),vec3i(255));
+    let over=clamp((vec4i(native_decoded_tap(0u,xy))*tint)>>vec4u(7u),vec4i(0),vec4i(255));
+    let rgb=base+(((over.rgb-base)*over.a)>>vec3u(7u));
+    return vec4f(vec3f(clamp(rgb,vec3i(0),vec3i(255))),f32(over.a))/255.0;
+}
+
+@fragment
 fn fs_ct24_sprite(in: Ct24Sprite) -> @location(0) vec4f {
-    let rgba=ct24_texel(in);
+    let rgba=ct24_sprite_rgba(in);
     let mode=setups[in.setup+51u];
     if (mode!=0u) { return ct24_source(rgba,mode); }
     return ct24_over(rgba,textureLoad(dst_tex,vec2i(in.pos.xy),0).rgb);
 }
 // The fixed-function rasterizer writes the same flat D32 carried by position.
 @fragment
-fn fs_opaque_depth_sprite(in: Ct24Sprite) -> NativeOut {
-    let rgb=ct24_texel(in);
+fn fs_ct24_depth_sprite(in: Ct24Sprite) -> NativeOut {
+    let rgba=ct24_sprite_rgba(in);
     let raw_z=min(setups[in.setup+48u],setups[in.setup+23u]);
-    return NativeOut(vec4f(rgb)/255.0,raw_z);
+    if (setups[in.setup+51u]==0u) {
+        return NativeOut(ct24_over(rgba,textureLoad(dst_tex,vec2i(in.pos.xy),0).rgb),raw_z);
+    }
+    return NativeOut(vec4f(rgba)/255.0,raw_z);
 }
 
 @fragment
-fn fs_ct24_local(in: Ct24Sprite) -> @location(0) vec4f {
-    let rgba=ct24_texel(in);
+fn fs_ct24_local(in: Ct24Sprite) -> NativeOut {
+    let rgba=ct24_sprite_rgba(in);
     let mode=setups[in.setup+51u];
-    if (mode!=0u) { return ct24_source(rgba,mode); }
-    return ct24_over(rgba,textureLoad(current_color,vec2i(0)).rgb);
+    let raw_z=min(setups[in.setup+48u],setups[in.setup+23u]);
+    if (mode!=0u) { return NativeOut(ct24_source(rgba,mode),raw_z); }
+    return NativeOut(ct24_over(rgba,textureLoad(current_color,vec2i(0)).rgb),raw_z);
 }
 
 // A flat fill carries finished color bytes and raw Z per primitive. The
@@ -2132,6 +2257,12 @@ fn fs_surface_rgb(in: Ct24Sprite) -> @location(0) vec4f {
 fn fs_color(raw: VOut) -> @location(0) vec4f {
     let in=discrete_fragment(raw);
     return color(in,shade(in));
+}
+
+@fragment
+fn fs_screen_local(raw: VOut) -> @location(0) vec4f {
+    let in=discrete_fragment(raw);
+    return color(in,shade_screen(in,true,textureLoad(current_color,vec2i(0))));
 }
 
 fn sample_depth(z: u32) -> f32 {
@@ -2239,13 +2370,38 @@ fn fs_covered_field(sample: FieldBillboard) -> CoveredFieldOut {
     let b=setup_base(in.si);
     let dx=dpdxFine(in.st);
     let dy=dpdyFine(in.st);
-    let previous=textureLoad(current_integer_depth,vec2i(0)).x;
+    if (raster.hardware_z!=0u) {
+        let previous=textureLoad(current_integer_depth,vec2i(0)).x;
+        let old_z=bitcast<f32>(previous);
+        let z=pc_world_depth(in);
+        let test=(setups[b+7u]>>8u)&3u;
+        if (z<old_z || (test==3u && z==old_z)) { discard; }
+        let rgb=source_rgba(in,b,dx,dy,false,true);
+        let accepted=pc_coverage(u32(rgb.a),b);
+        let blended=pc_source_blend(rgb,b);
+        if (!accepted && blended.weight==0.0 && raster.pc_premultiply==1u) { discard; }
+        return CoveredFieldOut(select(previous,bitcast<u32>(z),accepted),pc_material_color(blended),select(old_z,z,accepted));
+    }
     let z=u32(pc_world_depth(in)*16777216.0);
-    let test=(setups[b+7u]>>8u)&3u;
-    if (z<previous || (test==3u && z==previous)) { discard; }
-    let rgb=shade_source(in,b,dx,dy);
-    let next=select(previous,z,pc_coverage(u32(rgb.a),b));
-    return CoveredFieldOut(next,pc_material_color(pc_source_blend(rgb,b)),sample_depth(next));
+    let strict=((setups[b+7u]>>8u)&3u)==3u;
+    var previous=0u;
+    if (strict) {
+        previous=textureLoad(current_integer_depth,vec2i(0)).x;
+        if (z<=previous) { discard; }
+    }
+    let rgb=source_rgba(in,b,dx,dy,false,true);
+    let blended=pc_source_blend(rgb,b);
+    let output=pc_material_color(blended);
+    // D32 stores the exact Z16 and compares GREATER_EQUAL. On acceptance
+    // it tests and writes source Z directly, including equal-depth ties.
+    if (pc_coverage(u32(rgb.a),b)) { return CoveredFieldOut(z,output,sample_depth(z)); }
+    // FB_ONLY with zero source-over weight preserves all three attachments.
+    if (blended.weight==0.0 && raster.pc_premultiply==1u) { discard; }
+    if (!strict) {
+        previous=textureLoad(current_integer_depth,vec2i(0)).x;
+        if (z<previous) { discard; }
+    }
+    return CoveredFieldOut(previous,output,sample_depth(previous));
 }
 
 // Reverse-Z uses GREATER/GREATER_EQUAL. DepthLess permits an early
@@ -2313,7 +2469,7 @@ fn fs_field_capture(in: VOut) {
         // field_capture_material admits native MODULATE with a conditional alpha test
         // and no source chart. scene_material_af excludes its alpha blend and test.
         let b=setup_base(in.si);
-        let c=vec4u(source_rgba(in,b,vec3f(0.0),vec3f(0.0),true));
+        let c=vec4u(source_rgba(in,b,vec3f(0.0),vec3f(0.0),true,false));
         let alpha=c.a&255u;
         let writes_depth=alpha>=(setups[b+8u]&255u);
         // The cleared sample belongs exclusively to this primitive. A

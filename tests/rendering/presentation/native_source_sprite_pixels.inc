@@ -105,7 +105,7 @@ static void retained_sprite_damage_pixels() {
     need(at1VkUploadRgba8MipChain(g_device,ink->texture,1,&mip),"upload immutable sprite texel");
     ink->alpha=pc_material::AlphaRange::constant(128);
     const auto make_scene=[&](int x,std::shared_ptr<DecodedTexture> cutout={},
-                              std::shared_ptr<DecodedTexture> front={}) {
+                              std::shared_ptr<DecodedTexture> front={},bool zero_depth=false,bool cursor=true) {
         auto scene=std::make_shared<OwnedScene>();
         scene->device=g_device;scene->continuity=1;scene->projection=1.f;
         scene->width=scene->logical_w=width;scene->height=scene->logical_h=height;
@@ -114,12 +114,15 @@ static void retained_sprite_damage_pixels() {
                               std::shared_ptr<DecodedTexture> texture={}) {
             OwnedScene::Draw draw{};
             draw.texture=texture ? texture : masked ? cutout : ink;draw.destination=true;
-            draw.run.look.native_compose=draw.run.look.ct24_sprite=draw.run.look.blend=true;
+            draw.run.look.native_compose=draw.run.look.blend=true;
+            draw.run.look.ct24_sprite=!zero_depth;
+            draw.run.look.zwrite=zero_depth;
             draw.run.look.mask=7;draw.run.shapes=1;draw.run.vertices=6;
             draw.run.scissor[2]=width;draw.run.scissor[3]=height;
             OwnedScene::RasterSetup setup{};
             setup[0]=2u|8u|16u|32u|512u|2048u|8192u;setup[3]=PSMCT24;
             setup[7]=0x44100;setup[41]=4;
+            if(zero_depth){setup[0]&=~32u;setup[23]=0xffffu;}
             if(masked){setup[15]=1;setup[42]=1u<<16;}
             const auto vertex=[&](float xx,float yy){
                 const float u=masked ? 32.f*(xx-x)/w : 8.f;
@@ -130,7 +133,7 @@ static void retained_sprite_damage_pixels() {
             scene->hold_draw(draw,setup.data(),vertices);
         };
         sprite(1,1,62,30,10,128);
-        sprite(float(x),8,8,8,250,128);
+        if (cursor)sprite(float(x),8,8,8,250,128);
         sprite(12,6,11,11,0,64);
         if(cutout)sprite(32,5,12,8,220,128,true);
         if(front)sprite(5.25f,4.75f,22,15,180,128,false,front);
@@ -138,12 +141,12 @@ static void retained_sprite_damage_pixels() {
     };
     auto planes=make_gen(width,height,width,height);
     const auto target=visual::VisualTarget::retain({1,width,height},1,planes->color,planes->depth,0xffffffu);
-    const auto paint=[&](OwnedScene &scene,const OwnedScene *previous,bool ordered=true) {
+    const auto paint=[&](OwnedScene &scene,const OwnedScene *previous,bool ordered=true,std::int64_t time=1) {
         measured_sprite_target=target->color();
         sprite_color_copies=sprite_passes=0;
         sprite_clear_area.fill(~0u);
         auto enc=at1VkBeginEncoding(g_device);
-        need(previous ? scene.record_over(*previous,1,enc,*target) : scene.record_at(1,enc,*target),
+        need(previous ? scene.record_over(*previous,time,enc,*target) : scene.record_at(time,enc,*target),
             "record sprite stack");
         measured_sprite_target=nullptr;
         if (ordered && hw::g_gpu.local_color_pl) {
@@ -154,20 +157,65 @@ static void retained_sprite_damage_pixels() {
             need(hw::g_gpu.pipelines.contains(hw::pipe_key(over,false,false,true)),
                  "retained sprite stack selects the ordered attachment pipeline");
         }
-        const auto buffer=gpu::make_buffer(width*height*4,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
-        auto src=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;src.texture=target->color();
-        auto dst=AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT;dst.buffer=buffer;dst.layout={0,width*4,height};
-        const At1VkExtent3D extent{width,height,1};
-        at1VkEncoderCopyTextureToBuffer(enc,&src,&dst,&extent);
+        const auto buffer=gpu::make_buffer(3*width*height*4,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
+        const std::array images{target->color(),LV.replay_scratch.planes->depth_owner->integer,target->depth()};
+        for (unsigned i=0;i<images.size();++i) {
+            auto src=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;src.texture=images[i];
+            if (i==2) src.aspect=At1VkTextureAspect_DepthOnly;
+            auto dst=AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT;
+            dst.buffer=buffer;dst.layout={i*width*height*4,width*4,height};
+            const At1VkExtent3D extent{width,height,1};
+            at1VkEncoderCopyTextureToBuffer(enc,&src,&dst,&extent);
+        }
         const auto commands=at1VkEncoderFinish(enc);
         need(commands && at1VkSubmit(g_device,1,&commands),"submit sprite stack and readback");
         scene.recording_submitted(*target);
         at1VkCommandBufferRelease(commands);at1VkEncoderRelease(enc);hw::scene_submitted();
-        std::array<unsigned,width*height> pixels;
+        std::array<unsigned,3*width*height> pixels;
         need(read_replay_buffer(buffer,sizeof pixels,pixels.data()),"read all sprite stack pixels");
         at1VkBufferRelease(buffer);
         return pixels;
     };
+    {
+        OwnedScene screen;
+        screen.device=g_device;screen.continuity=1;screen.projection=1;
+        screen.width=screen.logical_w=width;screen.height=screen.logical_h=height;
+        screen.clear={83,75,49,167};
+        const auto layer=[&](std::array<unsigned,4> texels,unsigned alpha) {
+            auto texture=make_sampled_texture(g_device,At1VkTextureFormat_RGBA8Unorm,4,1,1);
+            const At1VkRgba8MipData mip{texels.data(),texels.size()};
+            need(at1VkUploadRgba8MipChain(g_device,texture->texture,1,&mip),"upload independent strip image");
+            texture->alpha=pc_material::AlphaRange::constant(128);
+            OwnedScene::Draw draw{};
+            draw.texture=texture;draw.destination=true;
+            auto &run=draw.run;run.look.native_compose=run.look.ct24_sprite=run.look.blend=true;
+            run.look.mask=7;run.shapes=1;run.vertices=6;
+            run.scissor[2]=width;run.scissor[3]=height;
+            OwnedScene::RasterSetup setup{};
+            setup[0]=2u|8u|16u|32u|512u|2048u|8192u;setup[3]=PSMCT24;setup[7]=0x44100;
+            setup[15]=2;setup[41]=4;setup[42]=3u<<16;
+            const auto vertex=[&](float x,float y) {
+                return Vtx{x,y,0,71,249,128,float(alpha),64.f-64.f*x/width,8,1,0,0};
+            };
+            const std::array v{vertex(2,3),vertex(width-2,3),vertex(2,height-3),
+                vertex(width-2,3),vertex(width-2,height-3),vertex(2,height-3)};
+            screen.hold_draw(draw,setup.data(),v);
+        };
+        layer({0x80ccff10,0x801b080a,0x802ab83d,0x80ffd300},128);
+        layer({0x800c2bf7,0x80f04070,0x800707f8,0x805cb324},171);
+        auto &front=std::get<OwnedScene::Draw>(screen.actions.at(1));
+        need(front.blends_previous_sprite,"same-chart fractional strip has an opaque predecessor");
+        measure_world=true;
+        const auto start=world_raster_draws;
+        const auto fused=paint(screen,nullptr,false);
+        need(world_raster_draws==start+1,"two source images require one raster draw");
+        front.blends_previous_sprite=false;
+        const auto separate=paint(screen,nullptr,false);
+        need(world_raster_draws==start+3 && separate==fused &&
+            (fused[width*4+8]>>24)==167 && fused[width*4+8]!=fused[0],
+            "paired strips preserve all RGB, alpha and depth samples across the viewport");
+        measure_world=false;
+    }
     for (bool direct:{false,true}) {
         OwnedScene scene;
         scene.device=g_device;scene.continuity=1;scene.projection=1.f;
@@ -193,6 +241,42 @@ static void retained_sprite_damage_pixels() {
             (result.front()>>24)==87,"folded CT24 matches native color arithmetic and keeps original alpha");
         measure_world=false;
     }
+    {
+        auto screen=make_scene(15);
+        const auto reference=paint(*screen,nullptr);
+        auto bank=make_gen(width,height,width,height);
+        bank->x_scale=screen->projection;
+        bank->published_scene=bank->pending_visual=screen;
+        bank->visual_dirty=true;
+        LOp seal{};
+        seal.g=bank.get();seal.picture=1;seal.picture_layout=1;seal.motion_epoch=LV.motion_epoch;
+        const auto enc=at1VkBeginEncoding(g_device);
+        const auto publication=[&] {
+            publish_visual_scene(enc,seal);
+            return take_visual_scene(seal.picture,seal.picture_layout,1);
+        };
+        const auto deferred=publication();
+        need(deferred && !deferred->source_pixels_current,"an unpainted bank needs visual rasterization");
+        publish_visual_scene(enc,seal);
+        materialize_visual_surface(enc,*bank,true);
+        const auto late=take_visual_scene(seal.picture,seal.picture_layout,1);
+        need(late && late->source_pixels_current,"a source read after seal supplies the same display");
+        const auto painted=publication();
+        need(painted && painted->source_pixels_current,"an observed Screen presents its immutable source pixels");
+        const auto buffer=gpu::make_buffer(width*height*4,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
+        auto src=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;src.texture=painted->target->color();
+        auto dst=AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT;dst.buffer=buffer;dst.layout={0,width*4,height};
+        const At1VkExtent3D extent{width,height,1};
+        at1VkEncoderCopyTextureToBuffer(enc,&src,&dst,&extent);
+        const auto command=at1VkEncoderFinish(enc);
+        need(command && at1VkSubmit(g_device,1,&command),"submit observed Screen source");
+        at1VkCommandBufferRelease(command);at1VkEncoderRelease(enc);hw::scene_submitted();
+        std::array<unsigned,width*height> physical;
+        need(read_replay_buffer(buffer,sizeof physical,physical.data()) &&
+             std::equal(physical.begin(),physical.end(),reference.begin()),
+             "observed Screen source matches independent color and alpha across the whole image");
+        at1VkBufferRelease(buffer);
+    }
     auto hud=make_scene(15,ink);
     hud->actions.erase(hud->actions.begin());
     const auto hud_expected=paint(*hud,nullptr);
@@ -212,8 +296,95 @@ static void retained_sprite_damage_pixels() {
     need(sprite_clear_area==std::array<unsigned,4>{7,7,17,10},"clear only old and new sprite footprints");
     need(next->changed_bounds(*target)==sprite_clear_area,"published damage describes this target's completed paint");
     need(original!=changed && changed==paint(*next,nullptr),"partial and full replay give identical RGBA including overlap");
+    auto zfirst=make_scene(8,{},{},true),znext=make_scene(15,{},{},true);
+    need(paint(*zfirst,nullptr)==original && paint(*znext,zfirst.get())==changed &&
+         sprite_clear_area==std::array<unsigned,4>{7,7,17,10},
+         "zero-depth Screen stack updates only the moved footprint and preserves RGBA");
+
     need(changed[8*width+8]!=original[8*width+8] && changed[9*width+19]!=original[9*width+19],
         "sprite removed and repainted through the unchanged fractional overlay");
+    auto hidden=make_scene(15,{},{},false,false);
+    const auto background=paint(*hidden,nullptr);
+    need(paint(*next,hidden.get())==changed && sprite_clear_area==std::array<unsigned,4>{14,7,10,10},
+         "inserting a cursor before a stationary overlay redraws only the cursor footprint");
+    need(paint(*hidden,next.get())==background && sprite_clear_area==std::array<unsigned,4>{14,7,10,10},
+         "removing a cursor restores the color and depth under the stationary overlay");
+    // Moving a depth-writing sprite changes the color a later read sees and
+    // whether its Z test passes. Neighboring pixels must retain all three planes.
+    const auto feedback=[&](int x) {
+        auto scene=make_scene(x,{},{},true);
+        unsigned ordinal=0;
+        for (auto &action:scene->actions) {
+            auto &draw=std::get<OwnedScene::Draw>(action);
+            auto &run=draw.run;
+            auto setup=scene->setup_for(draw);
+            setup[7]=0x44200;setup[48]=++ordinal==2 ? 91 : 43;setup[51]=0;
+            draw.destination=true;
+            run.look.ct24_depth_sprite=run.look.direct_color=false;
+            run.look.native_compose=run.look.zwrite=run.look.sloped_depth=true;
+            run.look.ztest=1;
+            draw.setup_index=static_cast<unsigned>(scene->held_setups.size());
+            scene->held_setups.push_back(setup);
+            for(auto &v:std::span(scene->held_vertices).subspan(run.first_vertex,run.vertices)) v.si=draw.setup_index;
+        }
+        return scene;
+    };
+    auto before=feedback(8),after=feedback(15);
+    paint(*before,nullptr,false);
+    const auto partial=paint(*after,before.get(),false);
+    need(sprite_clear_area==std::array<unsigned,4>{7,7,17,10} &&
+        partial[width*height+9*width+17]==91 && partial[width*height+9*width+9]==43 &&
+        partial[2*width*height+9*width+17]==std::bit_cast<unsigned>(91.f/16777216.f),
+        "local framebuffer feedback moves raw and floating Z within the changed footprint");
+    need(partial==paint(*after,nullptr,false),"partial feedback matches full RGBA, integer and floating Z");
+    scene_reset(true);
+    scene_extent(width,height,width,height);
+    const auto canvas_state=gpu::state(0,PSMCT32,width,height);
+    initialize_fixture_target(canvas_state);
+    gpu::wait_idle();
+    const auto capture_ink=[&](unsigned x,unsigned y,unsigned object) {
+        LOp start{};start.picture_layout=authored_scene::layout.load();
+        motion_begin_native(*SC.gen,start);
+        at1::native_ui::Canvas ink;
+        ink.x=x;ink.y=y;ink.width=ink.height=8;
+        ink.visual_owner={at1::native_ui::VisualProducer::dialogue,object,0};
+        ink.rgba.assign(64,0x4051ca39u);ink.rgba[8]=0;
+        need(draw_native_ui(gpu::canvas_target(canvas_state.ctx[0]),ink),"admit fractional CT32 canvas ink");
+        gpu::wait_idle();
+        auto captured=std::get<OwnedScene::Canvas>(SC.gen->motion->native->actions.back());
+        captured.events=std::make_shared<OwnedScene::CanvasEvents>(OwnedScene::CanvasEvents{{0,captured.ink,captured.bounds}});
+        return captured;
+    };
+    const auto near=capture_ink(19,12,1),moved=capture_ink(25,12,1),far=capture_ink(52,20,2);
+    const auto with_canvas=[&](int x,const OwnedScene::Canvas &caption) {
+        auto scene=feedback(x);
+        scene->actions.insert(scene->actions.begin()+2,caption); // between the moving sprite and the fractional foreground
+        scene->actions.emplace_back(far);
+        return scene;
+    };
+    auto a=with_canvas(8,near), b=with_canvas(15,near), c=with_canvas(15,moved);
+    auto toggle=moved;
+    toggle.events=std::make_shared<OwnedScene::CanvasEvents>(OwnedScene::CanvasEvents{
+        {0,moved.ink,moved.bounds},{2,{},{}},{3,moved.ink,moved.bounds}});
+    auto timed=with_canvas(15,toggle);
+    const auto check_change=[&](OwnedScene &from,OwnedScene &to,std::int64_t old_time,std::int64_t time,
+                                std::array<unsigned,4> expected_area) {
+        const auto old=paint(from,nullptr,false,old_time);
+        const auto changed=paint(to,&from,false,time);
+        need(sprite_clear_area==expected_area && to.changed_bounds(*target)==expected_area,
+             "only the changed Screen draws and intersecting visible canvas are replayed");
+        need(changed!=old && changed==paint(to,nullptr,false,time),
+             "canvas order, appearance, movement and retirement match full RGBA, R32 and D32");
+    };
+    check_change(*a,*b,1,1,{7,7,20,13});
+    check_change(*b,*c,1,1,{19,12,14,8});
+    check_change(*c,*timed,1,2,{25,12,8,8});
+    check_change(*timed,*timed,2,3,{25,12,8,8});
+    const auto edge=capture_ink(26,18,3);
+    auto chain_a=with_canvas(8,near),chain_b=with_canvas(15,near);
+    for (const auto &scene:{chain_a,chain_b})scene->actions.insert(scene->actions.begin()+1,edge);
+    // The earlier ink intersects only after the later ink extends the changed box.
+    check_change(*chain_a,*chain_b,1,1,{7,7,27,19});
     // Change only the opacity certificate, keeping all GPU texels identical.
     // Both smaller middle sprites are fully hidden beneath the fractionally
     // positioned foreground. Removing it must expose their original colors.
@@ -227,6 +398,19 @@ static void retained_sprite_damage_pixels() {
          "only certified opaque coverage removes both earlier sprites");
     paint(*layered,nullptr);
     need(paint(*next,layered.get())==changed,"uncovering a retained layer restores the obscured samples");
+    // The fractional overlay has a distinct setup from the two opaque draws.
+    // Its old neutral texel is an independent reference for the untextured tint.
+    for (bool specialized : {false, true}) {
+        auto fade_scene=make_scene(8);
+        auto &fade=std::get<OwnedScene::Draw>(fade_scene->actions.back());
+        auto &setup=fade_scene->held_setups.at(fade.setup_index);
+        need(setup[51]==0,"the fade reads the previous RGB");
+        setup[0]&=~(2u|16u);
+        fade.texture.reset();
+        fade.run.look.ct24_sprite=specialized;
+        need(paint(*fade_scene,nullptr,false)==original,
+             "untextured CT24 tint preserves every signed source-over result");
+    }
     const std::array mask_pixels{0x00808080u,0x80808080u};
     const At1VkRgba8MipData mask_mip{mask_pixels.data(),mask_pixels.size()};
     const auto masked=[&](bool certify) {
@@ -246,9 +430,43 @@ static void retained_sprite_damage_pixels() {
     need(!binary,"an intermediate alpha invalidates the binary classification");
 }
 
+// The source and replay canvas shaders both select their alpha lane from
+// uniform word 11. Follow that lane across a restored bank and its COW fork.
+static void canvas_then_rgb24_clear() {
+    using namespace live;
+    const auto vertex=std::uint32_t(LV.vertices.size()),run=std::uint32_t(LV.runs.size());
+    const auto setup_words=LV.setups.size();
+    LV.setups.resize(setup_words+kHwSetup);
+    LV.vertices.push_back({.r=13,.g=27,.b=41,.si=std::uint32_t(setup_words/kHwSetup)});
+    LV.runs.emplace_back().first_vertex=vertex;
+    std::array<ScenePartyParam,2> params{};
+    params[1][11]=1;
+    for(const bool uniform:{false,true})for(const unsigned canvas:{0u,1u}) {
+        Gen original,fork;
+        auto saved=std::make_shared<SceneSurfaceValue>();
+        saved->color={0x57010203u,uniform ? 0x57234567u : 0x81234567u};
+        std::array<LOp,4> ops{};
+        ops[0].kind=LOp::SurfaceRestore;ops[0].g=&original;ops[0].surface=saved;
+        ops[1].kind=LOp::SceneCanvas;ops[1].g=&original;ops[1].param=canvas*sizeof(ScenePartyParam);
+        ops[2].kind=LOp::SceneFork;ops[2].src=&original;ops[2].g=&fork;
+        auto &clear=ops[3];clear.kind=LOp::Draw;clear.g=&fork;clear.picture_layout=1;
+        clear.motion_seed=true;clear.full_rgb_overwrite=true;clear.motion_epoch=LV.motion_epoch;
+        clear.run_first=run;clear.run_count=1;
+        resolve_uniform_clears(ops,~0u,params);
+        if(uniform && canvas) {
+            need(clear.motion_clear==std::array<std::uint8_t,4>{13,27,41,87},
+                "masked canvas keeps the restored alpha for the next RGB24 clear");
+        } else {
+            need(!clear.motion_clear,"mixed or writable alpha requires the original physical prefix");
+        }
+    }
+    LV.runs.pop_back();LV.vertices.pop_back();LV.setups.resize(setup_words);
+}
+
 // Source sprites carry immutable image/palette selections through the actual
 // generic scene recorder. The same TEX0 may select independent resources.
 void native_source_sprite_pixels() {
+    canvas_then_rgb24_clear();
     retained_source_over_sprites();
     namespace display=::at1::display_resources;
     namespace source=::at1::hud_source;

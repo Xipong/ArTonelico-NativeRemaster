@@ -134,7 +134,8 @@ void ordered_color_attachment(bool integer) {
 )";
     sd.code=text(source.c_str());
     const auto vs=at1VkCompileShader(device,&sd);
-    const auto fs=at1VkCompileColorInputShader(device,&sd,text("blend"),0,0);
+    const auto fs=integer ? at1VkShaderColorInput(vs,text("blend"),0,0) :
+        at1VkCompileColorInputShader(device,&sd,text("blend"),0,0);
     assert(vs && fs);
     const vulkan_test::NativePipelineLayout layout(device,{{vulkan_test::binding(0,At1VkDescriptor_InputAttachment,At1VkShaderStage_Fragment)}});
     auto color=AT1_VK_COLOR_TARGET_STATE_INIT;

@@ -20,6 +20,10 @@ using Point=std::array<double,2>;
 using UvQuad=std::array<std::array<float,2>,4>;
 
 inline UvQuad source_uv(const scene_source::WorldGeometry &geometry) noexcept {
+    if (geometry.topology==scene_source::WorldTopology::rectangle) {
+        const auto &a=geometry.vertices[0].uv,&b=geometry.vertices[1].uv;
+        return {a,std::array{b[0],a[1]},std::array{a[0],b[1]},b};
+    }
     return {geometry.vertices[0].uv,geometry.vertices[1].uv,
             geometry.vertices[2].uv,geometry.vertices[3].uv};
 }
@@ -63,7 +67,9 @@ inline std::optional<Chart> authored_chart(const std::uint32_t *setup,const UvQu
     // Alternate source sampling, anisotropic footprints and mip selection
     // require a different footprint. This chart describes only mip 0 and
     // its original four bilinear taps.
-    if((setup[0]&textured_fixed_linear)!=textured_fixed_linear || setup[41] || setup[52])return {};
+    constexpr unsigned continuous_rectangle=4u|262144u; // bounds for point sampling only
+    if((setup[0]&textured_fixed_linear)!=textured_fixed_linear ||
+       (setup[41] && setup[41]!=continuous_rectangle) || setup[52])return {};
     Chart chart;
     for(unsigned axis=0;axis<2;++axis) {
         const auto exponent=(setup[15]>>(axis*8))&255u;
@@ -202,15 +208,21 @@ struct LocalFootprint {
 inline std::optional<LocalFootprint> local_bounds(const scene_source::WorldGeometry &geometry,
         const UvQuad &uv,const Bounds &support) noexcept {
     using Topology=scene_source::WorldTopology;
-    if(geometry.count!=4 || geometry.topology!=Topology::strip || geometry.guard_count)return {};
+    const bool rectangle=geometry.topology==Topology::rectangle && geometry.count==2;
+    if((!rectangle && (geometry.topology!=Topology::strip || geometry.count!=4)) || geometry.guard_count)return {};
     Bounds original{{INFINITY,INFINITY},{-INFINITY,-INFINITY}};
     Bounds result=original;
+    std::array<Point,4> positions;
     for(unsigned i=0;i<4;++i) {
-        const auto &p=geometry.vertices[i].local;
-        if(p[3]!=1.f || !(std::abs(p[0])<=0x1p14f && std::abs(p[1])<=0x1p14f))return {};
+        // Sprite triangles are expanded from opposite corners by selecting
+        // X and Y independently, just like their authored FST coordinates.
+        const auto &x=geometry.vertices[rectangle ? i&1u : i].local;
+        const auto &y=geometry.vertices[rectangle ? i>>1u : i].local;
+        if(x[3]!=1.f || y[3]!=1.f || !(std::abs(x[0])<=0x1p14f && std::abs(y[1])<=0x1p14f))return {};
+        positions[i]={x[0],y[1]};
         for(unsigned axis=0;axis<2;++axis) {
-            original.low[axis]=std::min(original.low[axis],double(p[axis]));
-            original.high[axis]=std::max(original.high[axis],double(p[axis]));
+            original.low[axis]=std::min(original.low[axis],positions[i][axis]);
+            original.high[axis]=std::max(original.high[axis],positions[i][axis]);
         }
     }
     constexpr std::array triangles{std::array{0u,1u,2u},std::array{1u,2u,3u}};
@@ -246,9 +258,9 @@ inline std::optional<LocalFootprint> local_bounds(const scene_source::WorldGeome
             const auto b=cross(points[2],points[0],polygon[i])/determinant;
             const auto c=cross(points[0],points[1],polygon[i])/determinant;
             for(unsigned axis=0;axis<2;++axis) {
-                const double x=geometry.vertices[triangle[0]].local[axis];
-                const double y=geometry.vertices[triangle[1]].local[axis];
-                const double z=geometry.vertices[triangle[2]].local[axis];
+                const double x=positions[triangle[0]][axis];
+                const double y=positions[triangle[1]][axis];
+                const double z=positions[triangle[2]][axis];
                 const auto projected=x+(y-x)*b+(z-x)*c;
                 result.low[axis]=std::min(result.low[axis],projected);
                 result.high[axis]=std::max(result.high[axis],projected);

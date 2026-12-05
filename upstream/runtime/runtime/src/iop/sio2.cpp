@@ -1040,6 +1040,11 @@ int save_card_after_crash(const char **where) {
     return 1;
 }
 
+bool card_differs(std::span<const std::uint8_t> saved) {
+    const std::lock_guard hold(g_card.lock);
+    return g_card.present && !std::ranges::equal(g_card.data, saved);
+}
+
 // A copy of the card as the game sees it now: the file is written 50 frames after a change, so it can be behind. With wait false the
 // card is given up after a moment when a card command holds it (the report of a hanging game must not hang too).
 bool card_image(std::vector<std::uint8_t> &out, bool wait) {

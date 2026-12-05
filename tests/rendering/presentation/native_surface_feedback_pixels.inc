@@ -39,13 +39,16 @@ void native_surface_feedback_pixels(bool measure_frames=false) {
             SceneDisplay request{resources->colors[bank].value,logical_w,logical_h,bank+1u};
             need(hw::scene_picture(request,true,true).width==width,"select physical feedback source");
         }
-        const auto read=[&] {
+        const auto read=[&](unsigned plane=0) {
             hw::scene_prepare();
             std::vector<unsigned> result(std::size_t(width)*height);
             const auto buffer=gpu::make_buffer(result.size()*4,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
             const auto encoder=at1VkBeginEncoding(g_device);
             hw::scene_encode(encoder,~0u);
-            auto from=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;from.texture=SC.gen->color;
+            auto from=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;
+            if(plane==1)SC.gen->depth_owner->ensure_integer(encoder,width,height);
+            from.texture=plane==1 ? SC.gen->depth_owner->integer : plane==2 ? SC.gen->depth : SC.gen->color;
+            if(plane==2)from.aspect=At1VkTextureAspect_DepthOnly;
             auto to=AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT;to.buffer=buffer;
             to.layout={0,width*4,height};
             const At1VkExtent3D extent{width,height,1};
@@ -59,7 +62,7 @@ void native_surface_feedback_pixels(bool measure_frames=false) {
         struct Sample {unsigned x,y,w,h,u,v;};
         const auto copy=[&](std::uint64_t source,std::span<const Sample> samples,unsigned sampler=PSMCT24,
                             bool partial_mask=false,bool clip_scissor=false,
-                            bool fractional_linear=false,bool region_clamp=false,bool additive=false) {
+                            bool fractional_linear=false,bool region_clamp=false,bool additive=false,bool test_depth=false) {
             chart();
             auto state=gpu::state(blocks[1],PSMCT24,logical_w,logical_h);
             state.prim=0x116;state.texa=0x8000000080ull;
@@ -68,6 +71,7 @@ void native_surface_feedback_pixels(bool measure_frames=false) {
                 state.ctx[0].alpha=0x48; // Cs*As/128 + Cd
             }
             if(fractional_linear)state.ctx[0].tex1=(1ull<<5)|(1ull<<6);
+            if(test_depth)state.ctx[0].test=(1ull<<16)|(2ull<<17); // read-only GEQUAL
             if(region_clamp)state.ctx[0].clamp=2ull|(2ull<<2)|(1023ull<<14)|(511ull<<34);
             if (partial_mask) state.ctx[0].frame|=1ull<<32;
             state.ctx[0].zbuf=(depth_block/32)|(std::uint64_t(PSMZ16S&15u)<<24)|(1ull<<32);
@@ -85,13 +89,14 @@ void native_surface_feedback_pixels(bool measure_frames=false) {
                     r[15+axis]=std::bit_cast<unsigned>(float((axis?p.v:p.u)*16+(fractional_linear ? 13 : 8)));
                     r[18+axis]=std::bit_cast<unsigned>(float(((axis?p.v:p.u)+(axis?p.h:p.w))*16+(fractional_linear ? 13 : 8)));
                 }
+                if(test_depth)r[24]=p.x/20%4>=2 ? 0x5677u : 0x5678u;
                 r[11]=255u<<8;r[13]=additive ? 0x40808080u : 0x80808080u;r[20]=std::bit_cast<unsigned>(1.f);
             }
             material.surface=source;
             SceneBatch draw{};
             draw.prims=rectangles.front().data();draw.prim_count=rectangles.size();
             draw.materials={&material,1};draw.width=logical_w;draw.height=logical_h;draw.color_format=PSMCT24;
-            draw.depth_format=PSMZ16S;draw.maxx=logical_w-1;draw.maxy=logical_h-1;
+            draw.zte=test_depth;draw.depth_format=PSMZ16S;draw.maxx=logical_w-1;draw.maxy=logical_h-1;
             draw.color_resource=resources->colors[1].value;draw.depth_resource=resources->depth.value;
             hw::scene_batch(draw,false);
         };
@@ -203,6 +208,45 @@ void native_surface_feedback_pixels(bool measure_frames=false) {
             at1VkFinishQueueTiming(g_device);
             std::printf("SCREEN_PIXELS %016llx\n",(unsigned long long)hash);
         }
+        copy(resources->colors[0].value,whole);
+        // Ordered strips read an independent bank and compare with the same
+        // unwritten integer depth. Overlap, rejected fragments and changing
+        // source coordinates make incorrect binding or draw order observable.
+        std::array<Sample,32> strips;
+        for(unsigned i=0;i<strips.size();++i)
+            strips[i]={20u*i,0,std::min(48u,logical_w-20u*i),logical_h,(13u*i)%512u,0};
+        const auto paint=[&](std::span<const Sample> s) {
+            copy(resources->colors[0].value,s,PSMCT24,false,false,false,false,true,true);
+        };
+        const auto initial_integer=read(1),initial_depth=read(2);
+        need(initial_integer[width*height/2]==0x5678u,"cross-bank fixture requires nonzero integer depth");
+        for(const auto &strip:strips) {
+            paint(std::span(&strip,1));
+            hw::scene_prepare();
+            const auto encoder=at1VkBeginEncoding(g_device);
+            hw::scene_encode(encoder,~0u);
+            pc_material_test::submit(encoder);
+        }
+        const auto reference=read();
+        need(reference!=pixels[0],"depth-tested cross-bank strips must paint accepted pixels");
+        if(!wide) {
+            const auto rejected=std::size_t(13*density)*width+72*density;
+            need(reference[rejected]==pixels[0][rejected],"cross-bank GEQUAL painted a rejected strip");
+        }
+        copy(resources->colors[0].value,whole);
+        read();
+        const auto old_passes=render_passes,old_draws=world_raster_draws;
+        const auto old_color_copies=world_color_copies,old_depth_copies=world_depth_copies;
+        measure_world=true;
+        paint(strips);
+        check(reference,"read-only cross-bank grouping changed the complete RGBA image");
+        measure_world=false;
+        if(g_native_color_state)
+            need(render_passes==old_passes+1 && world_raster_draws==old_draws+1 &&
+                 world_color_copies==old_color_copies && world_depth_copies==old_depth_copies,
+                 "independent cross-bank strips require one draw and no target snapshots");
+        need(read(1)==initial_integer && read(2)==initial_depth,
+            "cross-bank GEQUAL changed a read-only depth plane");
         copy(resources->colors[0].value,whole);
         // The battle transition samples an RGBA5551 capture with the
         // authored CT16S sampler, while the native owner publishes CT16.
