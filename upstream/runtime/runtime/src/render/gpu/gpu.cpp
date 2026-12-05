@@ -3877,6 +3877,8 @@ bool seal_pc_scene(const DisplaySource &src,native_video::Rect rect,std::uint32_
             retire_scene_texture();
             g_picture.side_balloon=owned.dialogue;g_picture.pointer_geometry=owned.geometry;
             g_scene_texture={std::move(owned),group};
+            // This seal precedes the next writer's layout change on the tape.
+            visual::layout=authored_scene::layout.load(std::memory_order_acquire);
             blit[0]=produced.width;blit[1]=produced.height;blit[2]=blit[3]=blit[4]=0;
             g_picture.texture_scene=true;sealed=true;
         } else if (group) at1VkDescriptorSetRelease(group);
@@ -3983,7 +3985,6 @@ bool present(const DisplaySource &src, scene_source::Frame publication, int aspe
     visual::clock.publish(publication.epoch,publication.time_ns,
         publication.host_time_ns>0 ? publication.host_time_ns : host_ns,publication.period_ns);
     visual::request=frame;
-    visual::layout=ps2::renderer::authored_scene::layout.load(std::memory_order_acquire);
     if (!same_picture) g_pending_present_source.store(source);
     submit();
     if (!g_scheduled_presentation) {
