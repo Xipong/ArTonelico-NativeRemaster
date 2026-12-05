@@ -290,7 +290,10 @@ int main(int argc, char **argv) {
     try {
         if (argc == 4 && std::string_view(argv[1]) == "--benchmark-replay") {
             audio_root = argv[2];
+            const auto begin_route = std::chrono::steady_clock::now();
             mono::initialize();
+            const auto mounted = std::chrono::steady_clock::now() - begin_route;
+            std::cout << "mono_initialize_ms " << std::chrono::duration<double, std::milli>(mounted).count() << '\n';
             constexpr std::size_t restarts = 300;
             // At 131,072 samples the complete decoded+encoded working sets
             // for these three routes are 1.60 MiB, 0.32 MiB and 20.50 MiB.
@@ -310,12 +313,14 @@ int main(int argc, char **argv) {
                 std::cout << labels[pass]
                           << std::chrono::duration<double, std::milli>(seconds).count() << '\n';
             }
+            mono::reset();
+            const auto complete = std::chrono::steady_clock::now() - begin_route;
+            std::cout << "mono_total_ms " << std::chrono::duration<double, std::milli>(complete).count() << '\n';
             check(payload_reads.load() == rendered.size(), "replay did not validate every input");
             check(rendered.front() != Output{}, "expected audible fixture");
             std::ofstream witness(argv[3], std::ios::binary);
             witness.write(reinterpret_cast<const char *>(rendered.data()), rendered.size() * sizeof(Output));
             check(bool(witness), "could not record mono witness");
-            mono::reset();
             return 0;
         }
         if (argc == 3 && std::string_view(argv[1]) == "--replay") {
