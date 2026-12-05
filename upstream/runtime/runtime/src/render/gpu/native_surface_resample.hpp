@@ -167,6 +167,34 @@ struct Image { size:vec4u, chart:vec4u, samples:array<u32>, }
             !at1VkEncoderCopyBufferToTexture(encoder,&from,&to,&extent))
             throw std::runtime_error("Cannot record native plane restore");
     }
+    static bool uniform_plane(std::span<const std::uint32_t> samples) {
+        return std::memcmp(samples.data(),samples.data()+1,samples.size_bytes()-sizeof(std::uint32_t))==0;
+    }
+    static void clear_saved_planes(At1VkEncoder encoder,At1VkTexture color,At1VkTexture integer,
+                                   At1VkTexture depth,std::uint32_t rgba,std::uint32_t raw,float floating) {
+        std::array<At1VkRenderPassColorAttachment,2> colors{};
+        unsigned n=0;
+        if (color) {
+            auto &attachment=colors[n++];
+            attachment=AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT;
+            attachment.view=color;
+            attachment.loadOp=At1VkLoadOp_Clear;attachment.storeOp=At1VkStoreOp_Store;
+            attachment.clearValue={double(rgba&255u)/255,double((rgba>>8)&255u)/255,
+                                   double((rgba>>16)&255u)/255,double(rgba>>24)/255};
+        }
+        auto &exact=colors[n++];
+        exact=AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT;
+        exact.view=integer;exact.loadOp=At1VkLoadOp_Clear;exact.storeOp=At1VkStoreOp_Store;
+        exact.clearValue.r=raw;
+        auto z=AT1_VK_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
+        z.view=depth;z.depthLoadOp=At1VkLoadOp_Clear;z.depthStoreOp=At1VkStoreOp_Store;
+        z.depthClearValue=floating;
+        auto desc=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;
+        desc.colorAttachments=colors.data();desc.colorAttachmentCount=n;desc.depthStencilAttachment=&z;
+        const auto pass=at1VkEncoderBeginRenderPass(encoder,&desc);
+        if (!pass) throw std::runtime_error("Cannot clear constant saved surface planes");
+        at1VkRenderPassEnd(pass);
+    }
     void require_ready(At1VkDevice device) const {
         if(device_!=device || !pipeline_ || !rgb_pipeline_ || !capture_pipeline_ || !restore_pipeline_)
             throw std::logic_error("native surface programs must be prepared before recording");
@@ -428,13 +456,21 @@ public:
         if (std::endian::native==std::endian::little && color.size_bytes()<=restore_buffer_limit_ &&
             (at1VkTextureGetUsage(destination.color)&At1VkTextureUsage_CopyDst) &&
             (at1VkTextureGetUsage(destination.integer)&At1VkTextureUsage_CopyDst) &&
-            (at1VkTextureGetUsage(destination.depth)&At1VkTextureUsage_CopyDst) &&
-            std::ranges::all_of(float_depth_bits,[](auto bits){return bits<=0x3f800000u;})) {
+            (at1VkTextureGetUsage(destination.depth)&At1VkTextureUsage_CopyDst)) {
             const At1VkExtent3D extent{width,height,1};
-            upload_plane(device,encoder,destination.color,At1VkTextureAspect_All,extent,color);
-            upload_plane(device,encoder,destination.integer,At1VkTextureAspect_All,extent,raw_depth);
-            upload_plane(device,encoder,destination.depth,At1VkTextureAspect_DepthOnly,extent,float_depth_bits);
-            return;
+            if (float_depth_bits.front()<=0x3f800000u && uniform_plane(raw_depth) && uniform_plane(float_depth_bits)) {
+                const bool solid=uniform_plane(color);
+                if (!solid) upload_plane(device,encoder,destination.color,At1VkTextureAspect_All,extent,color);
+                clear_saved_planes(encoder,solid ? destination.color : nullptr,destination.integer,destination.depth,
+                                   color.front(),raw_depth.front(),std::bit_cast<float>(float_depth_bits.front()));
+                return;
+            }
+            if (std::ranges::all_of(float_depth_bits,[](auto bits){return bits<=0x3f800000u;})) {
+                upload_plane(device,encoder,destination.color,At1VkTextureAspect_All,extent,color);
+                upload_plane(device,encoder,destination.integer,At1VkTextureAspect_All,extent,raw_depth);
+                upload_plane(device,encoder,destination.depth,At1VkTextureAspect_DepthOnly,extent,float_depth_bits);
+                return;
+            }
         }
         constexpr auto header_bytes=4*sizeof(std::uint32_t);
         if(restore_buffer_limit_<=header_bytes)
