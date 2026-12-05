@@ -488,7 +488,9 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
         const auto vacated=room_paint(*room,occupied.get());
         measure_world=false;
         const auto bytes=rgba_z_copy_bytes-before;
-        need(vacated==room_planes && bytes && bytes<plane*8,
+        const auto damage=room->changed_bounds(*room_window);
+        need(vacated==room_planes && bytes && bytes<plane*8 && damage &&
+             (*damage)[2]<width && (*damage)[3]<height,
              "remove actor by repairing only its prior footprint in the background planes");
         reset_physical_prefix();
 

@@ -11634,6 +11634,10 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         room_paint.suffix=*suffix;
     }
     recorded_damage=damage;
+    if (previous_suffix && suffix) {
+        const auto changed=suffix->area() ? scene_snapshot_batch::unite(*previous_suffix,*suffix) : *previous_suffix;
+        if (changed.area()<pixels/2) recorded_damage=changed;
+    }
     zero_depth_revision=!physical && !seed && geometry->local_sprites ? LV.replay_depth_revision : 0;
     recorded_reusable=can_reuse;
     if (can_reuse) recorded_seed=seed;
