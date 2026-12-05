@@ -561,6 +561,23 @@ Look classify(const std::uint32_t *s, bool decodable) {
     return result;
 }
 
+// The untextured Screen shader compares the interpolated vertex alpha before
+// FBA. A sprite has one color, and a triangle with equal vertex alphas has
+// the same byte at every covered sample. Select the existing ALWAYS/NEVER
+// material so color and depth writes use the ordinary single-pass masks.
+bool resolve_screen_alpha(const std::uint32_t *r,const SceneRasterState &source,
+                         std::array<std::uint32_t,kSetupWords> &resolved) {
+    const auto *s=source.data();
+    const auto primitive=r[1]&255u, comparison=s[7]&7u;
+    if ((s[0]&(64u|2u))!=64u || comparison<=1 || primitive>1) return false;
+    const auto alpha=r[13]>>24;
+    if (primitive==0 && ((r[12]>>24)!=alpha || (r[14]>>24)!=alpha)) return false;
+    const bool pass=pc_material::passes_alpha(pc_material::AlphaCompare(comparison),alpha,s[8]&255u);
+    resolved=source.words;
+    resolved[7]=(s[7]&~7u)|unsigned(pass);
+    return true;
+}
+
 // AT1's field marker uses bilinear T8/CT16 with TEXA and MODULATE/RGBA.
 // In this family TEXA provides a bound even without reading the palette.
 // Only pay for a destination read when the shaded alpha can exceed 0x80;
@@ -5723,12 +5740,15 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
         // A proven non-writer needs no texture, depth attachment, pipeline or
         // replacement even when its effective material is supported.
         if (ordinary && scene_no_attachment_write(s)) continue;
-        if (s != last_classified_setup) {
+        std::array<std::uint32_t,kSetupWords> resolved;
+        const bool resolved_alpha=resolve_screen_alpha(r,material.raster,resolved);
+        if (resolved_alpha) s=resolved.data();
+        if (resolved_alpha || s != last_classified_setup) {
             const auto &replacement=material.replacement;
             if(replacement && ((s[0]&2u)==0 || !scene_replacement_payload(replacement)))
                 return fail("replacement image bounds or format");
             classified = classify(s, decodable_of(s));
-            last_classified_setup = s;
+            last_classified_setup = resolved_alpha ? nullptr : s;
         }
         // Reuse the source setup result and keep per-shape changes local.
         Look l = classified;
@@ -5815,9 +5835,13 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
         const bool source_rgb=!(s[0]&8u) || unit_source_over ||
             (a<3u && b_op<3u && c<3u && d==0u && (a==b_op || (c==2u && (s[9]&255u)==0u)));
         if (g_native_color_state && plain_material && l.native_compose && !(s[0]&128u) && source_rgb) {
-            // CT24 preserves physical alpha with its attachment write mask.
-            // Alpha-tested CT32 can still preserve alpha within the shader.
-            const bool ct32=s[3]==0u && !(s[0]&(64u|65536u));
+            // FB_ONLY writes RGBA on either outcome. KEEP and ZB_ONLY discard
+            // failed color. Only conditional RGB_ONLY needs the previous alpha.
+            const auto test=(s[0]&64u) ? modes&7u : 1u;
+            const bool rgb_only=test!=1 && ((modes>>4)&3u)==3;
+            const bool ct32=s[3]==0u && !(s[0]&65536u) &&
+                (!rgb_only || test==0 || (s[4]>>24)==255u);
+            if (ct32 && rgb_only && test==0) l.mask&=7u;
             const bool ct24=s[3]==1u;
             if (ct32 || ct24) {
                 unsigned channels=0;
