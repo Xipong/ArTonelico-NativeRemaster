@@ -23,10 +23,13 @@ std::shared_ptr<const OwnedScene::Seed> capture_physical_planes(At1VkDevice devi
         const ::at1::vulkan_scene::VisualTarget &target,SceneDepth &depth) {
     const At1VkExtent3D extent{target.layout().width,target.layout().height,1};
     auto value=std::make_shared<OwnedScene::Seed>();
-    if (!value->prepare(device,extent,{{},false}))return {};
-    depth.ensure_integer(encoder,extent.width,extent.height,target.depth());
+    const bool derive=depth.integer_pending() && depth.integer_derivable_;
+    if (!value->prepare(device,extent,{{},derive}))return {};
+    // D32 alone owns a derivable raw plane. A later integer reader exports
+    // it on demand. A saturated history still needs its exact integer bytes.
+    if (!derive)depth.ensure_integer(encoder,extent.width,extent.height,target.depth());
     copy_seed_plane(encoder,target.color(),value->color,extent);
-    copy_seed_plane(encoder,depth.integer,value->exact,extent);
+    if (value->exact)copy_seed_plane(encoder,depth.integer,value->exact,extent);
     copy_seed_plane(encoder,target.depth(),value->depth,extent,At1VkTextureAspect_DepthOnly);
     value->exact_float_view=depth.exact_float_view;
     value->z16_range=depth.z16_range;
