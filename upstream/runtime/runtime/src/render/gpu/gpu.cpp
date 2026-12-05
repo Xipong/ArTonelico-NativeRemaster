@@ -1463,20 +1463,31 @@ std::uint64_t blit_tag(const VisualSceneOutput::Slot *slot,const std::uint32_t (
         std::uint64_t *previous_paint_tag=nullptr) {
     if(previous_paint_tag)*previous_paint_tag=0;
     if(g_overlay.on || !window.content || (!slot && !g_scene_texture.texture.color_serial))return 0;
-    static BlitIdentity previous;
-    static std::uint64_t tag{},base_tag{};
-    // A discrete publication pins an immutable color generation through all
-    // of its displays. UI revisions certify byte-identical payloads, while
-    // the current source frame still receives its own presentation tickets.
-    const BlitIdentity current{slot ? slot->paint_serial : g_scene_texture.texture.color_serial,std::to_array(words),
+    // Remember a few completed paints: alternating native display banks can
+    // return while the matching pixels still occupy an acquired image.
+    struct Paint { BlitIdentity identity; std::uint64_t tag{}; };
+    static std::array<Paint,8> recent{};
+    static std::uint64_t issued{};
+    const auto find=[&](const BlitIdentity &identity) -> std::uint64_t {
+        for (std::size_t i=0;i<std::min<std::uint64_t>(recent.size(),issued);++i) {
+            const auto &paint=recent[(issued-1-i)%recent.size()];
+            if (paint.identity==identity) return paint.tag;
+        }
+        return 0;
+    };
+    BlitIdentity current{slot ? slot->paint_serial : g_scene_texture.texture.color_serial,std::to_array(words),
         g_surface_width,g_surface_height,window.draws,!slot};
-    if(current!=previous) {
+    auto tag=find(current);
+    if (previous_paint_tag && slot && slot->changed_pixels && !window.count && slot->base_paint_serial) {
         auto base=current;
-        if (slot)base.paint=slot->base_paint_serial;
-        base_tag=(slot && slot->changed_pixels && !window.count && base==previous) ? tag : 0;
-        previous=current;++tag;
+        base.paint=slot->base_paint_serial;
+        *previous_paint_tag=find(base);
     }
-    if(previous_paint_tag)*previous_paint_tag=base_tag;
+    if (!tag) {
+        tag=issued+1;
+        recent[issued%recent.size()]={current,tag};
+        issued=tag;
+    }
     return tag;
 }
 using Fence=::at1::vulkan_scene::VisualFence;
