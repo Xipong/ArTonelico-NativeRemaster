@@ -1134,6 +1134,7 @@ void atlas_framebuffer_only_coverage() {
     // The full decoded image mixes alpha. The first, second, and third charts
     // respectively have only accepted samples, only rejected samples, and a
     // rejected bilinear neighbor just outside the author-supplied V rows.
+    // The fourth chart has zero opacity over its complete filter footprint.
     constexpr auto image=at1_tim2_transfer::kNativeSourceBit|0x50434d4154ull;
     constexpr auto palette=image+1;
     constexpr unsigned texture_width=32,texture_height=16;
@@ -1187,7 +1188,12 @@ void atlas_framebuffer_only_coverage() {
         // Feed the same sampler and texels through a source without the Qmap
         // coverage proof. That route keeps both outcomes for exact comparison.
         draw.source.resource=1001;draw.source.instance=1001;draw.source.atlas_cell.reset();
+        const auto before_reference=world_raster_draws;
+        measure_world=true;
         const auto baseline=render({draw});
+        measure_world=false;
+        const auto reference_draws=world_raster_draws-before_reference;
+        if(block==3)need(!draws,"fully transparent atlas cell issued raster work");
         need(actual.color==baseline.color && actual.depth==baseline.depth,
              "atlas metadata must not change RGBA8 or D32");
         if (block!=2) {
@@ -1208,7 +1214,8 @@ void atlas_framebuffer_only_coverage() {
                      return std::abs(a-b)<=1;
                  }),"outside bilinear atlas row still affects the original RGB and depth gate");
         }
-        std::cout<<"PASS atlas FB_ONLY format="<<format<<" block="<<block<<" exact RGBA and depth, draws="<<draws<<'\n';
+        std::cout<<"PASS atlas FB_ONLY format="<<format<<" block="<<block<<" exact RGBA and depth, draws="<<draws
+                 <<" reference_draws="<<reference_draws<<'\n';
     }
 }
 
