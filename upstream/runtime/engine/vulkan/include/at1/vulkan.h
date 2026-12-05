@@ -182,6 +182,7 @@ typedef enum At1VkDescriptorType {
     At1VkDescriptor_StorageBuffer = 7,
     At1VkDescriptor_DynamicUniformBuffer = 8,
     At1VkDescriptor_DynamicStorageBuffer = 9,
+    At1VkDescriptor_InputAttachment = 10,
 } At1VkDescriptorType;
 
 typedef enum At1VkCompareFunction {
@@ -228,6 +229,7 @@ typedef enum At1VkFeatureName {
     At1VkFeatureName_IndirectFirstInstance = 0x00030025,
     At1VkFeatureName_MultiDrawIndirectCount = 0x00030026,
     At1VkFeatureName_DynamicColorState = 0x00030027,
+    At1VkFeatureName_OrderedColorAttachmentRead = 0x00030028,
 
 } At1VkFeatureName;
 
@@ -433,6 +435,7 @@ static const At1VkTextureUsage At1VkTextureUsage_StorageBinding = 0x8;
 
 static const At1VkTextureUsage At1VkTextureUsage_ColorAttachment = 0x10;
 static const At1VkTextureUsage At1VkTextureUsage_DepthStencilAttachment = 0x20;
+static const At1VkTextureUsage At1VkTextureUsage_InputAttachment = 0x80;
 
 typedef void (*At1VkDeviceLostCallback)(At1VkDevice  device, At1VkStringView message, void* userdata1);
 
@@ -1183,6 +1186,7 @@ void at1VkEncoderInsertDebugMarker(At1VkEncoder encoder, At1VkStringView label);
  * or explicitly ordered by the shader's native interlock; dependencies between
  * separate draws belong at an explicit scope boundary. */
 /* The pass borrows its encoder until End. Releasing the encoder cancels unfinished recording. */
+At1VkRenderPass at1VkEncoderBeginColorInputPass(At1VkEncoder commandEncoder, At1VkRenderPassDescriptor const * descriptor);
 At1VkRenderPass at1VkEncoderBeginRenderPass(At1VkEncoder commandEncoder, At1VkRenderPassDescriptor const * descriptor);
 void at1VkEncoderClearBuffer(At1VkEncoder commandEncoder, At1VkBuffer buffer, uint64_t offset, uint64_t size);
 /* A native Upload page has one recording/submission owner. Reservation returns
@@ -1289,6 +1293,9 @@ void at1VkSetLogLevel(At1VkLogLevel level);
 At1VkBool at1VkDeviceHasOrderedFragmentInterlock(At1VkDevice device);
 /* Trusted WGSL. The fragment must execute the empty ordered_fragment_begin/end marker calls
  * exactly once in order, and access its shared storage images inside that section. */
+/* A WGSL read-only rgba8 storage image, loaded at (0,0) by this fragment
+ * entry, reads the current fragment's ordered color attachment zero. */
+At1VkShaderModule at1VkCompileColorInputShader(At1VkDevice device, At1VkShaderModuleDescriptor const * descriptor, At1VkStringView entryPoint, uint32_t group, uint32_t binding);
 At1VkShaderModule at1VkCompileOrderedFragmentShader(At1VkDevice device, At1VkShaderModuleDescriptor const * descriptor, At1VkStringView entryPoint);
 void at1VkFinishQueueTiming(At1VkDevice device);
 

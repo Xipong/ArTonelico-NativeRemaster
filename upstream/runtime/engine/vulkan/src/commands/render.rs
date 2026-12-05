@@ -73,6 +73,15 @@ pub unsafe extern "C" fn at1VkEncoderBeginRenderPass(
     handle: At1VkEncoder,
     desc: *const At1VkRenderPassDescriptor,
 ) -> At1VkRenderPass {
+    begin_render_pass(handle, desc, false)
+}
+#[no_mangle]
+pub unsafe extern "C" fn at1VkEncoderBeginColorInputPass(
+    handle: At1VkEncoder, desc: *const At1VkRenderPassDescriptor,
+) -> At1VkRenderPass {
+    begin_render_pass(handle, desc, true)
+}
+unsafe fn begin_render_pass(handle: At1VkEncoder, desc: *const At1VkRenderPassDescriptor, local_color: bool) -> At1VkRenderPass {
     if handle.is_null() {
         return ptr::null_mut();
     }
@@ -95,7 +104,8 @@ pub unsafe extern "C" fn at1VkEncoderBeginRenderPass(
     let colors = std::array::from_fn(|i| attachments.get(i).and_then(|a| {
             (!a.view.is_null()).then(|| {
                 let view = ref_handle::<Texture, _>(a.view);
-                let layout = if desc.snapshotFeedback != 0 && view.boundary().layout == vk::ImageLayout::GENERAL {
+                let layout = if i == 0 && local_color { vk::ImageLayout::RENDERING_LOCAL_READ_KHR }
+                else if desc.snapshotFeedback != 0 && view.boundary().layout == vk::ImageLayout::GENERAL {
                     vk::ImageLayout::GENERAL
                 } else {
                     vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL
@@ -180,6 +190,11 @@ pub unsafe extern "C" fn at1VkEncoderBeginRenderPass(
     }
     if let Some(buffer) = field_samples {
         locked.retain_input(buffer);
+    }
+    if local_color && (!encoder.device.has_feature(At1VkFeatureName_OrderedColorAttachmentRead)
+        || !colors[0].as_ref().is_some_and(|c| c.view.usage & At1VkTextureUsage_InputAttachment != 0)) {
+        render_error(&encoder.device, locked, "missing local input attachment");
+        return ptr::null_mut();
     }
     let targets = RenderTargets { colors, depth, field_samples, ordered_images };
     *encoder.pass.get() = Some(RenderState {
@@ -493,8 +508,12 @@ impl RenderTargets<'_> {
         }
         for color in self.colors.iter().flatten() {
             encoder.use_texture(color.view, color.view.range(), image_access(
-                vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
-                vk::AccessFlags2::COLOR_ATTACHMENT_READ | vk::AccessFlags2::COLOR_ATTACHMENT_WRITE,
+                vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT | if color.layout == vk::ImageLayout::RENDERING_LOCAL_READ_KHR {
+                    vk::PipelineStageFlags2::FRAGMENT_SHADER
+                } else { vk::PipelineStageFlags2::empty() },
+                vk::AccessFlags2::COLOR_ATTACHMENT_READ | vk::AccessFlags2::COLOR_ATTACHMENT_WRITE |
+                    if color.layout == vk::ImageLayout::RENDERING_LOCAL_READ_KHR { vk::AccessFlags2::INPUT_ATTACHMENT_READ }
+                    else { vk::AccessFlags2::empty() },
                 color.layout,
             ));
         }
@@ -650,6 +669,16 @@ impl RenderState {
             render_error(device, encoder, "Missing render pipeline");
             return false;
         };
+        if let Some(binding) = pipeline.color_input {
+            let source = self.sets.get(binding.group as usize).and_then(Option::as_ref)
+                .and_then(|slot| slot.set.input_attachment(binding.binding));
+            let attachment = self.targets.colors[0].as_ref().filter(|color|
+                color.layout == vk::ImageLayout::RENDERING_LOCAL_READ_KHR);
+            if !source.zip(attachment).is_some_and(|(image, color)| ptr::eq(image, color.view)) {
+                render_error(device, encoder, "Ordered color input must bind the current attachment");
+                return false;
+            }
+        }
         if pipeline.used_vertex_slots & !self.vertex_slots != 0 {
             render_error(device, encoder, "Missing vertex stream");
             return false;

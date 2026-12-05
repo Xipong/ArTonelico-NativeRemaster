@@ -448,6 +448,10 @@ unsafe fn inspect_adapter(
         let mut props = vk::PhysicalDeviceProperties2::default().push(&mut library_properties);
         instance.raw.get_physical_device_properties2(physical, &mut props);
     }
+    let color_input_ext = has(ash::khr::dynamic_rendering_local_read::NAME)
+        && has(ash::ext::rasterization_order_attachment_access::NAME);
+    let mut local_read = vk::PhysicalDeviceDynamicRenderingLocalReadFeaturesKHR::default();
+    let mut raster_order = vk::PhysicalDeviceRasterizationOrderAttachmentAccessFeaturesEXT::default();
     let mut interlock = vk::PhysicalDeviceFragmentShaderInterlockFeaturesEXT::default();
     let mut maintenance = vk::PhysicalDeviceSwapchainMaintenance1FeaturesKHR::default();
     let interlock_ext = has(ash::ext::fragment_shader_interlock::NAME);
@@ -470,6 +474,9 @@ unsafe fn inspect_adapter(
     }
     if library_ext {
         features2 = features2.push(&mut library);
+    }
+    if color_input_ext {
+        features2 = features2.push(&mut local_read).push(&mut raster_order);
     }
     if interlock_ext {
         features2 = features2.push(&mut interlock);
@@ -569,6 +576,9 @@ unsafe fn inspect_adapter(
     let mut features = Vec::new();
     for (supported, name) in [
         (dynamic_color_state, At1VkFeatureName_DynamicColorState),
+        (color_input_ext && local_read.dynamic_rendering_local_read != 0
+            && raster_order.rasterization_order_color_attachment_access != 0,
+            At1VkFeatureName_OrderedColorAttachmentRead),
         (
             base.texture_compression_bc != 0,
             At1VkFeatureName_TextureCompressionBC,
@@ -714,6 +724,11 @@ unsafe fn open_device(
         return Err("AT1_VK_QUEUE_TIMING requires a timestamp-capable queue".into());
     }
     let mut extensions = Vec::new();
+    let ordered_color = adapter.has_feature(At1VkFeatureName_OrderedColorAttachmentRead);
+    if ordered_color {
+        extensions.push(ash::khr::dynamic_rendering_local_read::NAME.as_ptr());
+        extensions.push(ash::ext::rasterization_order_attachment_access::NAME.as_ptr());
+    }
     if adapter.fast_pipeline_libraries {
         extensions.push(ash::ext::graphics_pipeline_library::NAME.as_ptr());
         extensions.push(ash::khr::pipeline_library::NAME.as_ptr());
@@ -776,12 +791,19 @@ unsafe fn open_device(
         .extended_dynamic_state3_color_write_mask(true);
     let mut library = vk::PhysicalDeviceGraphicsPipelineLibraryFeaturesEXT::default()
         .graphics_pipeline_library(true);
+    let mut local_read = vk::PhysicalDeviceDynamicRenderingLocalReadFeaturesKHR::default()
+        .dynamic_rendering_local_read(true);
+    let mut raster_order = vk::PhysicalDeviceRasterizationOrderAttachmentAccessFeaturesEXT::default()
+        .rasterization_order_color_attachment_access(true);
     let mut info = vk::DeviceCreateInfo::default()
         .queue_create_infos(&queues)
         .enabled_extension_names(&extensions)
         .enabled_features(&vk_features)
         .push(&mut v12)
         .push(&mut v13);
+    if ordered_color {
+        info = info.push(&mut local_read).push(&mut raster_order);
+    }
     if adapter.fast_pipeline_libraries {
         info = info.push(&mut library);
     }

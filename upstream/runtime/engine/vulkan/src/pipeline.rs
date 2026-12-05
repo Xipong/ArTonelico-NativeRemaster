@@ -87,6 +87,7 @@ pub(crate) struct ShaderModule {
     pub device: Arc<Device>,
     source: interlock::Shader,
     ordered_fragment: bool,
+    color_input: Option<naga::ResourceBinding>,
     entries: Vec<ShaderEntry>,
 }
 struct DescriptorPage {
@@ -114,6 +115,15 @@ pub(crate) struct DescriptorSet {
     /// Dynamic buffer bounds in ascending binding-number order.
     pub dynamic: Vec<(u64, u64, u64, u64)>,
 }
+impl DescriptorSet {
+    pub(crate) fn input_attachment(&self, binding: u32) -> Option<&Texture> {
+        let index = self.layout.entries.binary_search_by_key(&binding, |entry| entry.binding).ok()?;
+        match self.resources.get(index)? {
+            BindingResource::Texture(image) => Some(image),
+            _ => None,
+        }
+    }
+}
 enum BindingResource {
     Buffer(Arc<Buffer>),
     Texture(Arc<Texture>),
@@ -127,6 +137,7 @@ pub(crate) struct ComputePipeline {
 }
 pub(crate) struct RenderProgram {
     _libraries: Option<[Arc<StageLibrary>; 2]>,
+    pub color_input: Option<naga::ResourceBinding>,
     pub device: Arc<Device>,
     pub raw: vk::Pipeline,
     pub layout: Arc<PipelineLayout>,
@@ -359,6 +370,7 @@ unsafe fn create_shader(
         source: interlock::Shader { module, info },
         entries,
         ordered_fragment: false,
+        color_input: None,
     }))
 }
 #[no_mangle]
@@ -371,6 +383,37 @@ pub unsafe extern "C" fn at1VkCompileShader(
     }
     let device = clone_handle::<Device, _>(device);
     created(&device, create_shader(device.clone(), descriptor))
+}
+#[no_mangle]
+pub unsafe extern "C" fn at1VkCompileColorInputShader(
+    handle: At1VkDevice, descriptor: *const At1VkShaderModuleDescriptor,
+    entry: At1VkStringView, group: u32, binding: u32,
+) -> At1VkShaderModule {
+    if handle.is_null() { return ptr::null_mut(); }
+    let device = clone_handle::<Device, _>(handle);
+    created(&device, (|| {
+        if !device.has_feature(At1VkFeatureName_OrderedColorAttachmentRead) {
+            return Err("ordered attachment read unavailable".into());
+        }
+        let mut module = create_shader(device.clone(), descriptor)?;
+        let shader = Arc::get_mut(&mut module).ok_or("new shader is shared")?;
+        let name = str_view(entry);
+        shader.entries.retain(|item| item.stage == naga::ShaderStage::Fragment && item.name == name);
+        let [entry] = shader.entries.as_mut_slice() else { return Err("missing local fragment entry".into()); };
+        let slot = naga::ResourceBinding { group, binding };
+        let bindings = entry.bindings.as_mut().map_err(|e| e.clone())?;
+        let (_, kind) = bindings.iter_mut().find(|(key, _)| *key == slot).ok_or("unused attachment binding")?;
+        if *kind != vk::DescriptorType::STORAGE_IMAGE { return Err("expected a storage image local input".into()); }
+        let variable = shader.source.module.global_variables.iter().map(|(_, v)| v)
+            .find(|v| v.binding == Some(slot) && matches!(shader.source.module.types[v.ty].inner,
+                naga::TypeInner::Image { dim: naga::ImageDimension::D2, arrayed: false,
+                    class: naga::ImageClass::Storage { format: naga::StorageFormat::Rgba8Unorm,
+                        access: naga::StorageAccess::LOAD } }));
+        if variable.is_none() { return Err("local color input requires read-only rgba8unorm".into()); }
+        *kind = vk::DescriptorType::INPUT_ATTACHMENT;
+        shader.color_input = Some(slot);
+        Ok(module)
+    })())
 }
 #[no_mangle]
 pub unsafe extern "C" fn at1VkCompileOrderedFragmentShader(
@@ -405,6 +448,7 @@ pub unsafe extern "C" fn at1VkCompileOrderedFragmentShader(
                 device: device.clone(),
                 source: ordered,
                 ordered_fragment: true,
+                color_input: None,
                 entries: vec![ShaderEntry {
                     name,
                     stage: naga::ShaderStage::Fragment,
@@ -730,13 +774,15 @@ pub unsafe extern "C" fn at1VkDeviceCreateDescriptorSet(
                         resources.push(BindingResource::Sampler(sampler));
                         (false, index)
                     }
-                    vk::DescriptorType::SAMPLED_IMAGE | vk::DescriptorType::STORAGE_IMAGE => {
+                    vk::DescriptorType::SAMPLED_IMAGE | vk::DescriptorType::STORAGE_IMAGE | vk::DescriptorType::INPUT_ATTACHMENT => {
                         if input.textureView.is_null() {
                             return Err("image descriptor is null".into());
                         }
                         let view = clone_handle::<Texture, _>(input.textureView);
                         same_device(&device, &view.device)?;
-                        let required = if ty == vk::DescriptorType::STORAGE_IMAGE {
+                        let required = if ty == vk::DescriptorType::INPUT_ATTACHMENT {
+                            At1VkTextureUsage_InputAttachment
+                        } else if ty == vk::DescriptorType::STORAGE_IMAGE {
                             At1VkTextureUsage_StorageBinding
                         } else {
                             At1VkTextureUsage_TextureBinding
@@ -744,7 +790,9 @@ pub unsafe extern "C" fn at1VkDeviceCreateDescriptorSet(
                         if view.usage & required == 0 {
                             return Err("image usage does not permit the requested descriptor".into());
                         }
-                        let image_layout = view.boundary().layout;
+                        let image_layout = if ty == vk::DescriptorType::INPUT_ATTACHMENT {
+                            vk::ImageLayout::RENDERING_LOCAL_READ_KHR
+                        } else { view.boundary().layout };
                         let index = image_infos.len();
                         image_infos.push(
                             vk::DescriptorImageInfo::default()
@@ -999,6 +1047,9 @@ fn compile_stage(
         )
         .map_err(|e| format!("SPIR-V emission: {e}"))?
     };
+    let words = if let Some(binding) = shader.color_input {
+        crate::color_input::lower(&words, binding)?
+    } else { words };
     let module = if shader.device.maintenance5 {
         None
     } else {
@@ -1324,7 +1375,10 @@ pub unsafe extern "C" fn at1VkDeviceCreateRenderPipeline(
                 return Err("independentBlend is required for differing color attachment blend states or write masks".into());
             }
             let blend =
-                vk::PipelineColorBlendStateCreateInfo::default().attachments(&blend_attachments);
+                vk::PipelineColorBlendStateCreateInfo::default().attachments(&blend_attachments)
+                .flags(if fragment.is_some_and(|(_, shader, _)| shader.color_input.is_some()) {
+                    vk::PipelineColorBlendStateCreateFlags::RASTERIZATION_ORDER_ATTACHMENT_ACCESS_EXT
+                } else { vk::PipelineColorBlendStateCreateFlags::empty() });
             let mut depth_state = vk::PipelineDepthStencilStateCreateInfo::default();
             let (mut depth_format, mut stencil_format) = (None, vk::Format::UNDEFINED);
             if let Some(depth) = desc.depthStencil.as_ref() {
@@ -1500,6 +1554,7 @@ pub unsafe extern "C" fn at1VkDeviceCreateRenderPipeline(
                 raster: raster_state,
                 program: Arc::new(RenderProgram {
                     _libraries: libraries,
+                    color_input: fragment.and_then(|(_, shader, _)| shader.color_input),
                     device: device.clone(),
                     raw,
                     layout,
