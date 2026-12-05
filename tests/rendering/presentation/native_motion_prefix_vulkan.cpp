@@ -454,6 +454,31 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
         at1VkCommandBufferRelease(offscreen_command);at1VkEncoderRelease(unrelated);hw::scene_submitted();
         need(!output.reuse({7,changed.first},150),"a recording to an unrelated target cannot certify window pixels");
 
+        // The two frozen inputs carry different complete pictures, both with an unknown content hash.
+        const auto frozen=[](At1VkTexture color) {
+            auto seed=std::make_shared<OwnedScene::Seed>();
+            at1VkTextureAddRef(color);
+            seed->color=color;
+            seed->known_depth=SeedDepthValue{0,true};
+            return seed;
+        };
+        const auto seeded=[&](const auto &seed) {
+            auto scene=make_scene();
+            scene->actions.clear();
+            scene->seed=seed;
+            return scene;
+        };
+        const auto first_seed=frozen(first->target->color());
+        output.publish(seeded(first_seed),installed);
+        const auto background=paint(*next,150,false);
+        need(background.second==original.second,"frozen source supplies every output pixel");
+        output.publish(seeded(first_seed),installed);
+        const auto held=output.reuse({7,background.first},200);
+        need(held && paint(*held->slot,200,true).second==original.second,"reusing the same frozen input preserves the image");
+        output.publish(seeded(frozen(offscreen->color())),installed);
+        need(!output.reuse({7,background.first},200),"a replacement frozen input requires rasterization");
+        need(paint(*next,200,false).second==changed.second,"replacement source reaches every output pixel");
+
         output.publish(make_scene(),visual::VisualTarget::retain_source({78,width,height},2,SC.gen->color,0xffffffu));
         need(!output.reuse({7,changed.first},150),"layout changes require a new scene image");
         output.reset();

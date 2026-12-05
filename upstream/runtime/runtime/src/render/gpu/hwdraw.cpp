@@ -1939,6 +1939,8 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
     mutable At1VkTexture recorded_color{};
     mutable std::uint64_t recorded_generation{};
     mutable bool recorded_reusable{};
+    // The snapshot pool rewrites a slot only after its last reader releases it.
+    mutable std::shared_ptr<const Seed> recorded_seed;
     static SceneWorldDraw sample_world(const World &,const WorldInstance &,std::int64_t);
     static WorldSample signature(const WorldInstance &,const scene_source::WorldDraw &);
     bool reusable_recording(const ::at1::vulkan_scene::VisualTarget &target) const noexcept override {
@@ -2841,7 +2843,7 @@ void motion_begin_native(Gen &g,const LOp &draw) {
     native->texture_keys.clear();native->bytes=native->texture_bytes=0;
     native->has_source_copy=false;native->source_time_ns=0;native->events_published=false;native->continuity=native->picture=0;
     native->last_time_ns=-1;native->last_camera.reset();native->last_content_key=0;
-    native->recorded_reusable=false;native->recorded_worlds.clear();native->recorded_programs.clear();
+    native->recorded_reusable=false;native->recorded_seed.reset();native->recorded_worlds.clear();native->recorded_programs.clear();
     native->device=LV.ctx.device;
     native->width=g.w; native->height=g.h;
     native->logical_w=g.logical_w; native->logical_h=g.logical_h;
@@ -9817,7 +9819,7 @@ std::optional<::at1::vulkan_scene::VisualReuse> OwnedScene::reuse_recording(
         const ::at1::vulkan_scene::VisualScene &recording,
         const ::at1::vulkan_scene::VisualTarget &target,std::int64_t time) const {
     const auto *old=dynamic_cast<const OwnedScene *>(&recording);
-    if(!old || !old->reusable_recording(target) || time<0 || trace || seed || device!=old->device ||
+    if(!old || !old->reusable_recording(target) || time<0 || trace || seed!=old->recorded_seed || device!=old->device ||
        continuity!=old->continuity || width!=old->width || height!=old->height || logical_w!=old->logical_w ||
        logical_h!=old->logical_h || scale!=old->scale || projection!=old->projection || clear!=old->clear ||
        actions.size()!=old->actions.size())return {};
@@ -9885,9 +9887,9 @@ bool OwnedScene::record_at(std::int64_t game_time_ns,At1VkEncoder encoder,
     bool content_known=!seed || seed->content_key;
     if(seed)content.add(seed->content_key);
     SampledCamera camera;
-    recorded_reusable=false;
+    recorded_reusable=false;recorded_seed.reset();
     recorded_worlds.clear();recorded_programs.clear();
-    bool can_reuse=!seed && !trace && !draw_frame && std::ranges::none_of(actions,[](const auto &action) {
+    bool can_reuse=!trace && !draw_frame && std::ranges::none_of(actions,[](const auto &action) {
         return std::holds_alternative<Authored>(action);
     });
 #ifdef _WIN32
@@ -10307,6 +10309,7 @@ bool OwnedScene::record_at(std::int64_t game_time_ns,At1VkEncoder encoder,
     last_time_ns=game_time_ns;last_camera=camera.result();
     last_content_key=content_known ? content.key() : 0;
     recorded_reusable=can_reuse;
+    if (can_reuse) recorded_seed=seed;
     recorded_color=output.color();recorded_generation=output.generation();
     if(!can_reuse) { recorded_worlds.clear(); recorded_programs.clear(); }
     if (trace) {
