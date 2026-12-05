@@ -103,6 +103,21 @@ void stereo(const char *path, std::ostream &witness) {
         }
     }
     std::cout << "stereo_ms " << elapsed(start) << '\n';
+    const auto seek_start = Clock::now();
+    for (unsigned i = 0; i < 120; ++i) {
+        Decoder decoder;
+        if (!decoder.open(source)) throw std::runtime_error(decoder.error());
+        const auto samples = decoder.header().samples;
+        const bool loop = decoder.header().has_loop && i % 2;
+        decoder.set_looping(loop);
+        const auto target = std::uint64_t(samples) * ((i * 17) % 97) / 97 + (loop ? samples * 2ull : 0);
+        if (!decoder.seek_playback(target) || decoder.rendered_frames() != target)
+            throw std::runtime_error("retail restore seek failed");
+        const auto frames = decoder.render(std::span(pcm).first(512));
+        if (frames != 256) throw std::runtime_error("short seek witness");
+        witness.write(reinterpret_cast<const char *>(pcm.data()), frames * 4);
+    }
+    std::cout << "stereo_seek_ms " << elapsed(seek_start) << '\n';
 }
 }
 
