@@ -184,8 +184,27 @@ pub(crate) struct Device {
 unsafe impl Send for Device {}
 unsafe impl Sync for Device {}
 impl Device {
-    pub unsafe fn wait_all_queues_idle(&self) -> Result<(), vk::Result> {
-        let _graphics = self.graphics_queue.lock();
+    /// Reserve the native queue and its bookkeeping as one transaction. Waiting
+    /// for the display must leave uploads free; waiting for uploads must leave
+    /// the native queue available to the display worker.
+    pub fn lock_submission(&self) -> (
+        parking_lot::MutexGuard<'_, vk::Queue>,
+        parking_lot::MutexGuard<'_, commands::QueueState>,
+    ) {
+        loop {
+            let graphics = self.graphics_queue.lock();
+            if let Some(state) = self.state.try_lock() {
+                return (graphics, state);
+            }
+            drop(graphics);
+            drop(self.state.lock());
+        }
+    }
+
+    pub unsafe fn wait_all_queues_idle(
+        &self,
+        _graphics: &parking_lot::MutexGuard<'_, vk::Queue>,
+    ) -> Result<(), vk::Result> {
         let _present = (!Arc::ptr_eq(&self.graphics_queue, &self.present_queue))
             .then(|| self.present_queue.lock());
         self.raw.device_wait_idle()

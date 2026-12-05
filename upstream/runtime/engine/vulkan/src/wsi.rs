@@ -230,7 +230,7 @@ impl SurfaceFrame {
             }
         };
         let queued = {
-            let _queue = generation.device.state.lock();
+            let graphics = generation.device.graphics_queue.lock();
             // Submission preflight and mark_submitted use this same lock.
             // A concurrent final public release must not select the acquire
             // semaphore just before a successful submission consumes it.
@@ -250,7 +250,7 @@ impl SurfaceFrame {
             generation
                 .device
                 .raw
-                .queue_submit2(*generation.device.graphics_queue.lock(), &submits, fence)
+                .queue_submit2(*graphics, &submits, fence)
         };
         if let Err(error) = queued {
             generation.poisoned.store(true, Ordering::Release);
@@ -288,7 +288,7 @@ impl SurfaceFrame {
         let generation = &self.generation;
         let device = &generation.device;
         let work = {
-            let _queue = device.state.lock();
+            let graphics = device.graphics_queue.lock();
             if generation.poisoned.load(Ordering::Acquire) {
                 return Err(vk::Result::ERROR_DEVICE_LOST);
             }
@@ -337,7 +337,7 @@ impl SurfaceFrame {
                     let commands = [vk::CommandBufferSubmitInfo::default().command_buffer(command)];
                     attempted_submit = true;
                     device.raw.queue_submit2(
-                        *device.graphics_queue.lock(),
+                        *graphics,
                         &[vk::SubmitInfo2::default()
                             .wait_semaphore_infos(&waits)
                             .command_buffer_infos(&commands)

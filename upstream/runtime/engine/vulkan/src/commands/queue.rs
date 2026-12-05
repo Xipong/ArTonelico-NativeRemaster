@@ -2,12 +2,13 @@ use super::*;
 
 fn fail_submission(
     device: &Device,
+    graphics: parking_lot::MutexGuard<'_, vk::Queue>,
     queue: parking_lot::MutexGuard<'_, QueueState>,
     message: &str,
 ) -> u64 {
     // Release native queue ownership before invoking caller-controlled loss handling.
     let notify = device.mark_lost();
-    drop(queue);
+    drop((queue, graphics));
     if notify {
         device.notify_lost(message);
     }
@@ -18,7 +19,7 @@ pub(super) unsafe fn submit(
     device: &Arc<Device>,
     handles: &[At1VkCommandBuffer],
 ) -> u64 {
-    let mut queue = device.state.lock();
+    let (graphics, mut queue) = device.lock_submission();
     if device.lost.load(Ordering::Acquire) {
         return 0;
     }
@@ -59,23 +60,24 @@ pub(super) unsafe fn submit(
         Ok(())
     })();
     if let Err(message) = preflight {
-        drop(queue);
+        drop((queue, graphics));
         fail(device, message);
         return 0;
     }
     let mut lists = Vec::with_capacity(handles.len() + 2);
-    if let Some(pending) = queue.pending.take() {
+    if let Some(mut pending) = queue.pending.take() {
         match pending.finish() {
             Ok(recorded) => lists.push(recorded),
             Err(error) => {
                 if error == vk::Result::ERROR_DEVICE_LOST {
                     return fail_submission(
                         device,
+                        graphics,
                         queue,
                         "Vulkan device lost while finishing uploads",
                     );
                 }
-                drop(queue);
+                drop((queue, graphics));
                 driver_error(device, error);
                 return 0;
             }
@@ -91,7 +93,7 @@ pub(super) unsafe fn submit(
     let index = match queue.last.checked_add(1) {
         Some(index) => index,
         None => {
-            return fail_submission(device, queue, "Timeline submission index exhausted");
+            return fail_submission(device, graphics, queue, "Timeline submission index exhausted");
         }
     };
     let timing_pair = if let Some(timing) = queue.timing.as_mut() {
@@ -111,6 +113,7 @@ pub(super) unsafe fn submit(
             Err(error) => {
                 return fail_submission(
                     device,
+                    graphics,
                     queue,
                     &format!("Cannot encode final transitions: {error}"),
                 );
@@ -127,7 +130,7 @@ pub(super) unsafe fn submit(
         texture.surface_frame().unwrap().needs_initial_layout());
     if timing_pair.is_some() || initialize_surface {
         match new_state(device) {
-            Ok(state) => {
+            Ok(mut state) => {
                 if let Some((pool, query)) = timing_pair {
                     device.raw.cmd_reset_query_pool(state.command(), pool, query, 2);
                     device.raw.cmd_write_timestamp2(state.command(),
@@ -145,23 +148,24 @@ pub(super) unsafe fn submit(
                 match state.finish() {
                     Ok(record) => start = Some(record),
                     Err(error) => {
-                        return fail_submission(device, queue,
+                        return fail_submission(device, graphics, queue,
                             &format!("Cannot finish submission prologue: {error}"));
                     }
                 }
             }
             Err(error) => {
-                return fail_submission(device, queue,
+                return fail_submission(device, graphics, queue,
                     &format!("Cannot encode submission prologue: {error}"));
             }
         }
     }
     let tail = match tail.take() {
-        Some(state) => match state.finish() {
+        Some(mut state) => match state.finish() {
             Ok(record) => Some(record),
             Err(error) => {
                 return fail_submission(
                     device,
+                    graphics,
                     queue,
                     &format!("Cannot finish submitted batch: {error}"),
                 );
@@ -229,7 +233,7 @@ pub(super) unsafe fn submit(
     ));
     let result = device
         .raw
-        .queue_submit2(*device.graphics_queue.lock(), &[submission], vk::Fence::null());
+        .queue_submit2(*graphics, &[submission], vk::Fence::null());
     trace_vulkan(format_args!("end vkQueueSubmit2 index={index} result={result:?}"));
     queue.submit_commands = command_infos;
     queue.submit_waits = waits;
@@ -240,7 +244,7 @@ pub(super) unsafe fn submit(
         }
         let notify = device.mark_lost();
         if device
-            .wait_all_queues_idle()
+            .wait_all_queues_idle(&graphics)
             .is_err_and(|e| e != vk::Result::ERROR_DEVICE_LOST)
         {
             std::mem::forget(lists);
@@ -248,7 +252,7 @@ pub(super) unsafe fn submit(
             std::mem::forget(start);
             std::mem::forget(device.clone());
         }
-        drop(queue);
+        drop((queue, graphics));
         if notify {
             device.notify_lost(&format!("vkQueueSubmit2 failed: {error}"));
         }
@@ -276,6 +280,7 @@ pub(super) unsafe fn submit(
     if timing_pair.is_some() {
         queue.timing.as_mut().unwrap().record(index);
     }
+    drop((queue, graphics));
     index
 }
 #[no_mangle]
@@ -403,8 +408,8 @@ unsafe fn cancel_lost(device: &Device) {
 pub(crate) fn wait_idle(device: &Device) -> bool {
     unsafe {
         let result = {
-            let _queue = device.state.lock();
-            device.wait_all_queues_idle()
+            let (graphics, _queue) = device.lock_submission();
+            device.wait_all_queues_idle(&graphics)
         };
         match result {
             Ok(()) => poll(device, false, None),
@@ -469,8 +474,53 @@ mod tests {
     ) {
         let device = ref_handle::<Device, _>(handle);
         assert!(device.lost.load(Ordering::Acquire));
+        assert!(device.graphics_queue.try_lock().is_some());
         assert_eq!(at1VkDeviceGetCompletedSubmissionIndex(handle), 0);
         (&*userdata.cast::<std::sync::atomic::AtomicUsize>()).fetch_add(1, Ordering::Relaxed);
+    }
+
+    #[test]
+    #[ignore = "requires a Vulkan 1.3+ device"]
+    fn waiting_submit_leaves_the_other_queue_owner_free() {
+        use std::{sync::mpsc, time::Duration};
+
+        unsafe {
+            let context = at1VkCreateInstance(ptr::null());
+            assert!(!context.is_null());
+            let handle = at1VkCreateDevice(context, ptr::null());
+            assert!(!handle.is_null());
+            let device = clone_handle::<Device, _>(handle);
+            for present_busy in [true, false] {
+                // Model a single native queue, even on a multi-queue adapter.
+                let present = present_busy.then(|| device.graphics_queue.lock());
+                let upload = (!present_busy).then(|| device.state.lock());
+                let worker_device = device.clone();
+                let (started, entering) = mpsc::channel();
+                let (sent, receipt) = mpsc::channel();
+                let worker = std::thread::spawn(move || {
+                    started.send(()).unwrap();
+                    sent.send(submit(&worker_device, &[])).unwrap();
+                });
+                entering.recv().unwrap();
+                let blocked = receipt.recv_timeout(Duration::from_millis(30)).is_err();
+                let deadline = Duration::from_millis(100);
+                let other_free = if present_busy {
+                    device.state.try_lock_for(deadline).is_some()
+                } else {
+                    device.graphics_queue.try_lock_for(deadline).is_some()
+                };
+                drop((present, upload));
+                worker.join().unwrap();
+                assert!(blocked);
+                assert!(other_free, "waiting submit held the other owner, present_busy={present_busy}");
+                let index = receipt.recv().unwrap();
+                assert_eq!(index, if present_busy { 1 } else { 2 });
+                assert!(poll(&device, true, Some(index)));
+            }
+            drop(device);
+            at1VkDeviceRelease(handle);
+            at1VkInstanceRelease(context);
+        }
     }
 
     #[test]
