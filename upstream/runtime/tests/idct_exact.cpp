@@ -114,6 +114,20 @@ int main(int argc, char **argv) {
         std::fill(in, in + 64, 0);
         in[0] = v;
         check(in, "dc");
+        std::int16_t flat[64], reference[64];
+        if (ps2::ipu::idct_intra_dc(v, flat)) {
+            for (bool mpeg2 : {false, true}) {
+                in[63] = mpeg2 && !(v & 1);
+                old_idct(in, reference);
+                if (std::memcmp(flat, reference, sizeof flat)) {
+                    std::fprintf(stderr, "FAIL DC shortcut at %d (MPEG-%d)\n", v, mpeg2 ? 2 : 1);
+                    return 1;
+                }
+            }
+        } else if ((v & 7) != 4) {
+            std::fprintf(stderr, "FAIL missing uniform DC block at %d\n", v);
+            return 1;
+        }
         in[63] = 1;  // the mismatch control's usual partner of a DC-only block
         check(in, "dc+63");
         in[63] = -1;

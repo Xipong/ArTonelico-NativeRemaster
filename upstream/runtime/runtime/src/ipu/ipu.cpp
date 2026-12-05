@@ -385,6 +385,7 @@ void decode_block(std::int16_t *out, int channel, bool intra, std::uint32_t qsc)
         if (index >= 64) throw BadCode{};
         store_ac(index++, level);
     }
+    if (intra && index == 1 && idct_intra_dc(f[0], out)) return;
     if (!mp1 && !(sum & 1)) f[63] += f[63] & 1 ? -1 : 1;
     idct(f, out);
 }
