@@ -138,11 +138,22 @@ unsafe fn begin_render_pass(handle: At1VkEncoder, desc: *const At1VkRenderPassDe
     });
     let views = colors.iter().flatten().map(|color| (color.view, At1VkTextureUsage_ColorAttachment))
         .chain(depth.iter().map(|attachment| (attachment.view, At1VkTextureUsage_DepthStencilAttachment)));
-    let Some((first, _)) = views.clone().next() else {
-        render_error(&encoder.device, locked, "Render pass requires an attachment");
-        return ptr::null_mut();
+    let mut extent = if let Some((view, _)) = views.clone().next() {
+        vk::Extent2D { width: view.size.width, height: view.size.height }
+    } else {
+        // Storage-only field capture rasterizes in scene coordinates. No
+        // attachment contributes an extent or needs an image dependency.
+        let [x, y, width, height] = desc.renderArea;
+        let limits = &encoder.device.adapter.properties.limits;
+        if desc.fieldSamples.is_null() || desc.colorAttachmentCount != 0 || local_color
+            || x != 0 || y != 0 || width == 0 || height == 0
+            || width > limits.max_framebuffer_width || height > limits.max_framebuffer_height
+        {
+            render_error(&encoder.device, locked, "Invalid attachmentless field raster extent");
+            return ptr::null_mut();
+        }
+        vk::Extent2D { width, height }
     };
-    let mut extent = vk::Extent2D { width: first.size.width, height: first.size.height };
     for (index, (view, usage)) in views.clone().enumerate() {
         if !same_device(&encoder.device, &view.device)
             || view.usage & usage == 0

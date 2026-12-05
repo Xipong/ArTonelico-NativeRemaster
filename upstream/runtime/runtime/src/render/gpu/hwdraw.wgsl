@@ -2229,7 +2229,7 @@ fn field_address(shape: u32, at: vec2u) -> u32 {
 }
 
 @fragment
-fn fs_field_capture(in: VOut) -> @location(0) vec4f {
+fn fs_field_capture(in: VOut) {
     let at=field_address(in.field_index,vec2u(in.pos.xy));
     if (at!=0xffffffffu) {
         // field_capture_material admits native MODULATE with a conditional alpha test
@@ -2248,7 +2248,6 @@ fn fs_field_capture(in: VOut) -> @location(0) vec4f {
             }
         }
     }
-    return vec4f(0.0); // color write mask is zero
 }
 
 fn field_fullscreen_vertex(i: u32) -> vec4f {
@@ -2261,7 +2260,7 @@ fn field_blend(dst: vec3i, packed: u32) -> vec3i {
     return clamp(dst+(((cs-dst)*i32(packed>>24u))>>vec3u(7u)),vec3i(0),vec3i(255));
 }
 // Each invocation owns one CT24 pixel for the complete ordered fold.
-// Only the depth outcome crosses into the attachment pass.
+// The packed result carries the final Z and depth-write flag.
 @group(0) @binding(9) var field_live_color: texture_storage_2d<rgba8unorm,read_write>;
 @group(0) @binding(10) var field_live_depth: texture_storage_2d<r32uint,read_write>;
 @group(0) @binding(10) var field_native_depth: texture_depth_2d;

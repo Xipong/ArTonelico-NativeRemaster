@@ -979,12 +979,10 @@ At1VkRenderPipeline build_pipeline(const Look &l, bool depth_only, bool alpha_on
     d.fragment = &fs;
     if (field != FieldPipeline::none) {
         const bool gather=field==FieldPipeline::gather;
-        auto target=gather ? ct : integer_depth;
-        target.blend=nullptr;
-        target.writeMask=gather ? At1VkColorWriteMask_None : At1VkColorWriteMask_Red;
-        fs.targets=&target;
         const bool fold=field==FieldPipeline::fold;
-        fs.targetCount=fold ? 0u : 1u;
+        integer_depth.writeMask=At1VkColorWriteMask_Red;
+        fs.targets=&integer_depth;
+        fs.targetCount=field==FieldPipeline::commit_depth ? 1u : 0u;
         fs.entryPoint=sv(gather ? "fs_field_capture" : fold ? "fs_field_fold" : "fs_field_write_depth");
         fs.constantCount=0; fs.constants=nullptr;
         d.layout=gather ? g_gpu.field_pl : fold ? g_gpu.field_fold_pl : g_gpu.field_write_pl;
@@ -7713,16 +7711,17 @@ struct OrderedFieldDraw {
     At1VkDescriptorSet material{};
 };
 
-// Source frames and sampled poses use the same gather, ordered compute fold,
-// and attachment commit. Inputs and metadata are retained by their owners.
+// Gathering reads material textures and writes disjoint fragment records.
+// Scene planes are first accessed by the ordered fold.
 template<class At>
-void record_field_gather(At1VkEncoder enc,At1VkRenderPassDescriptor rd,At1VkDescriptorSet metadata,
+void record_field_gather(At1VkEncoder enc,unsigned width,unsigned height,At1VkDescriptorSet metadata,
                          std::uint32_t metadata_offset,At1VkBuffer vertices,unsigned count,At at) {
     const auto *offset=g_gpu.field_dynamic_meta ? &metadata_offset : nullptr;
+    auto rd=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;
     rd.label=sv("native field gather");
     rd.fieldSamples=g_gpu.field_samples;
-    rd.colorAttachmentCount=1;
-    rd.depthStencilAttachment=nullptr;
+    rd.renderArea[2]=width;
+    rd.renderArea[3]=height;
     const auto pass=memlog::begin_render(enc,&rd);
     NativePassCommands commands(pass);
     commands.vertices(0,vertices);
@@ -11475,7 +11474,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
                 if (!bind_field(wave.binding)) return false;
                 at1VkEncoderClearBuffer(encoder,g_gpu.field_samples,0,wave.pixels*sizeof(std::uint32_t));
                 std::size_t next_batch=0;
-                record_field_gather(encoder,pass_descriptor(false),field_binding,0,vb,wave.shapes.size(),
+                record_field_gather(encoder,width,height,field_binding,0,vb,wave.shapes.size(),
                     [&](unsigned index) {
                         while(index>=wave.batches[next_batch].first+wave.batches[next_batch].count)++next_batch;
                         const auto &b=wave.batches[next_batch];
@@ -11499,8 +11498,6 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             record_field_resolve(encoder,pass_descriptor(false,true,batch->bounds),field_binding,0,metadata,inputs.get(),
                                  actual.color,field_depth,batch->bounds);
             cached_depth={};
-            // Gathered fragments retain tape order; one compute fold supplies
-            // both exact native Z and color to the attachment commit.
             ++field_groups;field_members+=batch->count;
             i+=batch->count-1;n+=batch->count;
             advance_field(wave_index,batch_index);
@@ -12176,7 +12173,7 @@ void scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                     batch::Rect admitted_bounds{};
                     for (auto at=begin; members<field_batch_max && at+1<LV.ops.size();at+=2) {
                         const auto *run=shape(at,false);
-                        if (!run) break;
+                        if (!run || LV.ops[at+1].initialize_replaced_color) break;
                         const auto &copy=LV.ops[at];
                         const auto *s=texture_setup(*run).second;
                         if (!copy.copy_color || !copy.copy_exact_depth || !field_capture_material(*run,s)) break;
@@ -12802,7 +12799,7 @@ void scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                 const auto field_depth=g.depth_owner->field_source(enc,unsigned(g.w),unsigned(g.h),g.depth);
                 if (!field.bind_live(g.color,field_depth))
                     throw std::runtime_error("Cannot bind native field resolve inputs");
-                record_field_gather(enc,rd,field.metadata.group,field.metadata.offset,LV.vbuf,run_count,
+                record_field_gather(enc,g.w,g.h,field.metadata.group,field.metadata.offset,LV.vbuf,run_count,
                     [&](unsigned i) {
                         const auto &item=items[i];
                         const auto &run=*item.run;
