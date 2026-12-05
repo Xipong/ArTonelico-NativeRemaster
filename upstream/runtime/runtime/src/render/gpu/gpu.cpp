@@ -2877,15 +2877,16 @@ std::optional<scene_source::RoomViewport> room_viewport(const Context &context) 
     return hw::scene_room_viewport(context.native_color,context.native_depth,context.native_width,context.native_height);
 }
 
-void draw_world_geometry(const MaterialState &state,const scene_source::WorldDraw &source,const scene_source::Camera *camera,
+void draw_world_geometry(const MaterialState &state,scene_source::WorldDraw object,const scene_source::Camera *camera,
                          std::optional<std::uint64_t> frame,const scene_source::WorldActorPose *actor,
                          const scene_source::WorldRoomView *room,std::uint64_t texture_surface) {
+    hw::SceneWorldDraw draw{std::move(object)};
+    const auto &source=draw.object;
     if (!g_pc_scene || !scene_source::valid(source,camera))
         throw std::logic_error("invalid persistent scene submission");
     // Bind the current native target and immutable source material before drawing.
     emit_all();
-    hw::SceneWorldDraw draw;
-    draw.object=source;
+    const auto original_tint=source.tint;
     if (camera) {
         draw.object.frame=frame.value_or(camera->sample);
         draw.object.source.camera=*camera;
@@ -2894,7 +2895,7 @@ void draw_world_geometry(const MaterialState &state,const scene_source::WorldDra
     if (room) {
         draw.object.source.billboard=room->billboard;
         draw.object.tint=room->authored_alpha
-            ? (room->rgba&0xffffffu)|(source.tint&0xff000000u) : room->rgba;
+            ? (room->rgba&0xffffffu)|(original_tint&0xff000000u) : room->rgba;
         draw.object.fog=room->fog;
         draw.room_visibility=room->visibility;
         draw.room_member=room->member;
@@ -2949,7 +2950,7 @@ void draw_world_geometry(const MaterialState &state,const scene_source::WorldDra
         g_hd.refuse();
     }
     hw::scene_position(static_cast<std::uint32_t>(g_commands.size()));
-    hw::scene_world_draw(draw);
+    hw::scene_world_draw(std::move(draw));
 
 }
 

@@ -493,15 +493,14 @@ bool submit_ordered_placement(const std::shared_ptr<const scene_source::WorldDra
     // The author validates the instance at replacement and leases the matching
     // camera publication independently.
     if (!gpu_on() || !instance || !camera) return false;
-    const auto visual=g_visual_owners.camera(*camera);
     if (!queue::active()) {
         if (tail_trace::range().first) draw_trace::begin_source(last_draw_seal+1);
         const draw_trace::Current trace(draw_trace::source_frame);
-        draw_field_placement(*instance,*camera,frame.value_or(camera->sample),true,nullptr,nullptr,visual);
+        draw_field_placement(*instance,*camera,frame.value_or(camera->sample),true,nullptr,nullptr,g_visual_owners.camera(*camera));
         return true;
     }
     if (!coalesce)
-        return submit_world_work(g_world_draws,0,WorldWork{FieldPlacementRun{camera,instance,{},1,frame,owner,visual}});
+        return submit_world_work(g_world_draws,0,WorldWork{FieldPlacementRun{camera,instance,{},1,frame,owner,g_visual_owners.camera(*camera)}});
     if (queue::role()!=queue::Role::Emulation) return false;
     auto &ring=queue::render();
     const auto stamp=world_stamp(0);
@@ -515,8 +514,8 @@ bool submit_ordered_placement(const std::shared_ptr<const scene_source::WorldDra
     finish_field_placements();
     g_field_schedules.admit(stamp.scene);
     DeferredWorldWork<WorldWork> deferred;
-    const FieldPlacementRun run{camera,instance,{},1,frame,owner,visual};
-    if (!submit_world_work(g_world_draws,0,WorldWork{run},&deferred)) return false;
+    FieldPlacementRun run{camera,instance,{},1,frame,owner,g_visual_owners.camera(*camera)};
+    if (!submit_world_work(g_world_draws,0,WorldWork{std::move(run)},&deferred)) return false;
     g_field_placements={&ring,std::get_if<FieldPlacementRun>(deferred.item),stamp,deferred.receipt,{}};
     return true;
 }
@@ -1141,7 +1140,7 @@ void draw_field_placement(const scene_source::WorldDraw &instance,const scene_so
         auto publication=instance;
         publication.placement_visual=std::move(visual);
         const auto &binding=g_world_material_bindings[(instance.prim>>9)&1u];
-        gpu::draw_world_geometry(g_state,publication,&camera,frame,actor,room,binding.surface);
+        gpu::draw_world_geometry(g_state,std::move(publication),&camera,frame,actor,room,binding.surface);
     }
 }
 
@@ -1178,7 +1177,7 @@ void draw_world(const scene_source::WorldDraw &draw,bool raster,const scene_sour
     auto resolved=draw;
     if(visual)resolved.placement_visual=std::move(visual);
     resolved.image_source=binding.image;resolved.palette_source=binding.palette;resolved.mip_sources=binding.mips;
-    gpu::draw_world_geometry(g_state,resolved,camera,frame,nullptr,nullptr,binding.surface);
+    gpu::draw_world_geometry(g_state,std::move(resolved),camera,frame,nullptr,nullptr,binding.surface);
 }
 
 // Decoded once from the authored material record, separately from local

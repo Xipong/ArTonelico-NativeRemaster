@@ -5763,7 +5763,7 @@ static void scene_physical_scissor(const std::uint32_t *s,std::uint32_t *sc) {
         axis(s[11],SC.logical_h,SC.height,sc+1,sc+3);
 }
 
-void scene_world_draw(const SceneWorldDraw &draw) {
+void scene_world_draw(SceneWorldDraw draw) {
     using namespace live;
     const auto &object=draw.object;
     if (draw_trace::current) [[unlikely]] ++draw_trace::current->source_objects;
@@ -5986,7 +5986,7 @@ void scene_world_draw(const SceneWorldDraw &draw) {
         parameters.instances.push_back(instance);
     }
     reset_world_preparation(*instance);
-    instance->source=draw; instance->mesh=mesh; instance->material=parameters.material;
+    instance->mesh=mesh; instance->material=parameters.material;
     instance->sampled_surface=std::move(surface);
 #ifdef _WIN32
     // The resolved player pose carries the render owner's immutable source token
@@ -6010,8 +6010,8 @@ void scene_world_draw(const SceneWorldDraw &draw) {
         }
         instance->uniform=parameters.uniform;
     }
-    instance->program_state=world_model_uniform(object);
     if(object.program) {
+        instance->program_state=world_model_uniform(object);
         // A queued native UV dependency resolves before this node is encoded.
         // Its final numeric lease participates in the original uniform key;
         // do not upload an intermediate unbound model state first.
@@ -6021,6 +6021,7 @@ void scene_world_draw(const SceneWorldDraw &draw) {
         }
         instance->program_uniform=parameters.program_uniform;
     } else {
+        if(instance->source.object.program)instance->program_state={};
         if(!field_model_parameters)field_model_parameters=upload_world_model({});
         instance->program_uniform=field_model_parameters;
     }
@@ -6037,6 +6038,7 @@ void scene_world_draw(const SceneWorldDraw &draw) {
     if (access.color && (object.resource&0xff00000000000000ull)==scene_source::field_qmap_resource &&
         object.source.version==scene_source::qmap_version)
         op.g->encounter_field=object.source.camera.generation;
+    instance->source=std::move(draw);
     SC.triangles+=mesh->count/3;
 }
 
