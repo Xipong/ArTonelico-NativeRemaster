@@ -1544,6 +1544,7 @@ fn captured_backdrop_band(tex: Tex,b: u32,uv: vec2f,linear: bool) -> vec4f {
 // Built-in textures with a single sampled level and no anisotropic footprint
 // use the same GS address chart, tap precision, modulation and fog below.
 override stock_level_zero: bool = false;
+override captured_band_only: bool = false;
 fn source_rgba(in: VOut, b: u32, dsx: vec3f, dsy: vec3f, field: bool) -> vec4i {
     let flags = setups[b];
     let modes = setups[b + 7u];
@@ -1621,7 +1622,9 @@ fn source_rgba(in: VOut, b: u32, dsx: vec3f, dsy: vec3f, field: bool) -> vec4i {
         let exact_texel_filter=field || (source_texture_has_alpha_test(b) &&
             (!(raster.pc_material!=0u) || ((raster.pc_coverage!=0u || (raster.pc_exact_texel_filter!=0u)) && (flags&F_TCC)!=0u)));
         let mip=native_mip_pick(b,select(in.st.z,1.0,(flags&F_FST)!=0u),linear);
-        if ((source & 4194304u) != 0u) {
+        if (captured_band_only) {
+            t=captured_backdrop_band(tex,b,in.st.xy/16.0,linear);
+        } else if ((source & 4194304u) != 0u) {
             t=captured_backdrop_band(tex,b,vec2f(u,vv),mip.linear);
         } else if (!stock_level_zero && !replacement && setups[b+52u]!=0u && (mip.level!=0u || mip.fraction!=0.0 || (source&4096u)==0u)) {
             let uv=vec2f(u,vv);

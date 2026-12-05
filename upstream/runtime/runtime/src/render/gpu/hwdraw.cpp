@@ -275,6 +275,7 @@ struct Look {
     bool fused_afail = false; // pipeline variant selected only while encoding a proven snapshot pair
     bool hardware_z = false; // exact Z32 compare via the certified Depth32Float view
     bool live_exact_depth = false; // integer Z sampled without an integer render attachment
+    bool captured_band = false; // fixed UVs into a sealed display band
     bool stock_screen = false; // decoded level zero, without a surface or anisotropic source
     bool surface_rgb = false;
     bool solid_screen = false; // constant RGBA and raw Z, with no fragment-side operations
@@ -283,7 +284,7 @@ struct Look {
     bool reads_fork_alpha = false; // first CT24 draw reads alpha from the preceding generation
     unsigned pabe_pass = 0; // 1: blended alpha-bit7, 2: unblended complement; exact scene only
     bool operator==(const Look &o) const {
-        return ok == o.ok && skip == o.skip && two_pass == o.two_pass && alpha_out == o.alpha_out && alpha_two == o.alpha_two && zwrite == o.zwrite && src == o.src && dst == o.dst && op == o.op && blend == o.blend && premul == o.premul && fix == o.fix && ztest == o.ztest && mask == o.mask && constant == o.constant && scene_rgba8 == o.scene_rgba8 && pabe_pass == o.pabe_pass && gs_source_over == o.gs_source_over && native_compose == o.native_compose && direct_color == o.direct_color && sloped_depth == o.sloped_depth && solid_screen == o.solid_screen && ct24_sprite == o.ct24_sprite && ct24_depth_sprite == o.ct24_depth_sprite && surface_rgb == o.surface_rgb && stock_screen == o.stock_screen;
+        return ok == o.ok && skip == o.skip && two_pass == o.two_pass && alpha_out == o.alpha_out && alpha_two == o.alpha_two && zwrite == o.zwrite && src == o.src && dst == o.dst && op == o.op && blend == o.blend && premul == o.premul && fix == o.fix && ztest == o.ztest && mask == o.mask && constant == o.constant && scene_rgba8 == o.scene_rgba8 && pabe_pass == o.pabe_pass && gs_source_over == o.gs_source_over && native_compose == o.native_compose && direct_color == o.direct_color && sloped_depth == o.sloped_depth && solid_screen == o.solid_screen && ct24_sprite == o.ct24_sprite && ct24_depth_sprite == o.ct24_depth_sprite && surface_rgb == o.surface_rgb && stock_screen == o.stock_screen && captured_band == o.captured_band;
     }
 };
 
@@ -749,7 +750,7 @@ At1VkBlendFactor factor_of(std::uint32_t f) {
 
 std::uint64_t pipe_key(const Look &l, bool depth_only, bool alpha_only,bool local_color=false) {
     return (l.blend ? 1u : 0u) | (l.src << 1) | (l.dst << 4) | (l.op << 7) | (l.ztest << 9) | ((l.zwrite ? 1u : 0u) << 11) | (l.mask << 12) | ((l.two_pass ? 1u : 0u) << 16) | ((depth_only ? 1u : 0u) << 17) | ((alpha_only ? 1u : 0u) << 18) | (std::uint32_t(l.direct_color)<<19) | (l.premul << 20) | ((l.fix ? 1u : 0u) << 22) | ((l.scene_rgba8 ? 1u : 0u) << 23) | (l.pabe_pass << 24) | ((l.gs_source_over ? 1u : 0u) << 26) | (std::uint32_t(l.sloped_depth) << 28) | (std::uint32_t(l.native_compose)<<29) | (std::uint32_t(l.fused_afail)<<30) | (std::uint32_t(l.hardware_z)<<31) | (std::uint64_t(l.live_exact_depth)<<32) |
-        (std::uint64_t(l.reads_fork_alpha)<<33) | (std::uint64_t(l.solid_screen)<<34) | (std::uint64_t(l.ct24_sprite)<<35) | (std::uint64_t(local_color)<<36) | (std::uint64_t(l.ct24_depth_sprite)<<37) | (std::uint64_t(l.surface_rgb)<<38) | (std::uint64_t(l.stock_screen)<<39);
+        (std::uint64_t(l.reads_fork_alpha)<<33) | (std::uint64_t(l.solid_screen)<<34) | (std::uint64_t(l.ct24_sprite)<<35) | (std::uint64_t(local_color)<<36) | (std::uint64_t(l.ct24_depth_sprite)<<37) | (std::uint64_t(l.surface_rgb)<<38) | (std::uint64_t(l.stock_screen)<<39) | (std::uint64_t(l.captured_band)<<40);
 }
 
 bool writes_depth(const Look &l, bool depth_only, bool alpha_only) {
@@ -777,7 +778,7 @@ struct RasterProgramKey {
     At1VkTextureFormat depth{};
     std::uint32_t colors{},streams{};
     std::string_view vertex_specialization;
-    bool stock_level_zero{};
+    std::string_view fragment_specialization;
     bool operator==(const RasterProgramKey &) const = default;
 };
 // Vulkan consumes descriptors synchronously. A startup request owns every
@@ -820,7 +821,7 @@ using RasterParameters=std::array<std::uint32_t,AT1_VK_RASTER_PARAMETER_WORDS>;
 // A source material is a small immutable value. Only initialization creates
 // Vulkan programs; recording selects a precompiled signature and copies values.
 At1VkRenderPipeline raster_material(At1VkRenderPipelineDescriptor &desc,
-        const RasterParameters &parameters,PipelineUse use,bool stock_level_zero=false) {
+        const RasterParameters &parameters,PipelineUse use) {
     desc.nativeRaster=true;
     RasterProgramKey key{.layout=desc.layout,.vertex=desc.vertex.module,
         .fragment=desc.fragment->module,.vertex_entry=desc.vertex.entryPoint.data,
@@ -828,7 +829,7 @@ At1VkRenderPipeline raster_material(At1VkRenderPipelineDescriptor &desc,
         .depth=desc.depthStencil ? desc.depthStencil->format : At1VkTextureFormat_Undefined,
         .colors=std::uint32_t(desc.fragment->targetCount),.streams=std::uint32_t(desc.vertex.bufferCount),
         .vertex_specialization=desc.vertex.constantCount ? desc.vertex.constants[0].key.data : "",
-        .stock_level_zero=stock_level_zero};
+        .fragment_specialization=desc.fragment->constantCount ? desc.fragment->constants[0].key.data : ""};
     for(unsigned i=0;i<key.colors;++i) {
         key.formats[i]=desc.fragment->targets[i].format;
         key.masks[i]=g_native_color_state ? 0u : desc.fragment->targets[i].writeMask;
@@ -1014,13 +1015,20 @@ At1VkRenderPipeline build_pipeline(const Look &l, bool depth_only, bool alpha_on
     }
     // The stock Screen fragment cannot sample a rendered surface, a replacement
     // image or a mip chain. Preserve the original sampler chart and arithmetic.
-    const bool stock=l.stock_screen && !world && (!local_color || !l.ct24_sprite) &&
+    const bool stock=l.stock_screen && !world &&
         !l.solid_screen && !l.ct24_sprite && !l.ct24_depth_sprite && !l.surface_rgb && !l.reads_fork_alpha;
     if (stock) {
         static const At1VkConstantEntry level_zero{sv("stock_level_zero"),1.0};
         fs.constants=&level_zero;fs.constantCount=1;
     }
-    return raster_material(d,parameters,use,stock);
+    // The capture producer owns a sealed RGB band with fixed UVs and a
+    // single sampled level. Its shader still uses captured_backdrop_band
+    // for padding, widescreen coordinates, TEXA and the native filter.
+    if (l.captured_band && !world && std::string_view(fragment)=="fs_color") {
+        static const At1VkConstantEntry band{sv("captured_band_only"),1.0};
+        fs.constants=&band;fs.constantCount=1;
+    }
+    return raster_material(d,parameters,use);
 }
 
 At1VkRenderPipeline pipeline_for(const Look &l, bool depth_only, bool alpha_only,
@@ -1184,7 +1192,7 @@ At1VkRenderPipeline pc_pipeline_for(const pc_material::Material &material,
     desc.primitive.topology=At1VkPrimitiveTopology_TriangleList;
     desc.primitive.cullMode=At1VkCullMode_None;desc.primitive.frontFace=At1VkFrontFace_CCW;
     desc.depthStencil=&depth;desc.fragment=&fragment;
-    const auto result=raster_material(desc,parameters,use,stock_level_zero);
+    const auto result=raster_material(desc,parameters,use);
     if(result && use!=PipelineUse::Program && use!=PipelineUse::Collect)g_gpu.pc_pipelines.emplace(key,result);
 
     return result;
@@ -4333,6 +4341,9 @@ static void prepare_scene_pipelines() {
         build_pipeline(solid,false,false,PipelineUse::Collect);
     }
     if (g_native_color_state) {
+        Look band;
+        band.native_compose=band.captured_band=true;
+        build_pipeline(band,false,false,PipelineUse::Collect);
         Look depth_sprite;
         depth_sprite.zwrite=depth_sprite.ct24_depth_sprite=depth_sprite.direct_color=true;
         build_pipeline(depth_sprite,false,false,PipelineUse::Collect);
@@ -6619,6 +6630,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
         l.ct24_depth_sprite=ct24_over_sprite && l.zwrite && !texture_flags && !w[51];
         const bool anisotropic=!feedback && scene_material_af(s,r,rgba8);
         constexpr unsigned surface_charts=4194304u|4096u|8u|16u;
+        l.captured_band=g_native_color_state && bool(band) && w[41]==4194304u && !w[52];
         l.stock_screen=g_native_color_state && !l.scene_rgba8 && !anisotropic && !w[52] &&
             !(w[41]&surface_charts) && (!charted_source && !replacement);
         if (!pipelines_ok(l)) return fail("pipeline unavailable");
@@ -10799,7 +10811,7 @@ bool OwnedScene::prepare_source(At1VkEncoder encoder) const noexcept try {
                 (std::uint32_t(l.fix)<<7)|(std::uint32_t(l.scene_rgba8)<<8)|(std::uint32_t(l.gs_source_over)<<9)|
                 (std::uint32_t(l.native_compose)<<10)|(std::uint32_t(l.direct_color)<<11)|
                 (std::uint32_t(l.sloped_depth)<<13)|(std::uint32_t(l.fused_afail)<<14)|(std::uint32_t(l.hardware_z)<<15)|
-                (std::uint32_t(l.live_exact_depth)<<16)|(std::uint32_t(l.reads_fork_alpha)<<17)|(std::uint32_t(l.solid_screen)<<18)|(std::uint32_t(l.ct24_sprite)<<19)|(std::uint32_t(l.ct24_depth_sprite)<<20)|(std::uint32_t(l.surface_rgb)<<21)|(std::uint32_t(l.stock_screen)<<22),
+                (std::uint32_t(l.live_exact_depth)<<16)|(std::uint32_t(l.reads_fork_alpha)<<17)|(std::uint32_t(l.solid_screen)<<18)|(std::uint32_t(l.ct24_sprite)<<19)|(std::uint32_t(l.ct24_depth_sprite)<<20)|(std::uint32_t(l.surface_rgb)<<21)|(std::uint32_t(l.stock_screen)<<22)|(std::uint32_t(l.captured_band)<<23),
                 l.src,l.dst,l.op,l.premul,l.ztest,l.mask,std::bit_cast<std::uint32_t>(l.constant),l.pabe_pass,
                 r.scissor[0],r.scissor[1],r.scissor[2],r.scissor[3],static_cast<std::uint32_t>(r.counts.size())});
             for(const auto count:r.counts)topology.push_back(count);
