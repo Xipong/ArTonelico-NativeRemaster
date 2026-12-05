@@ -3710,9 +3710,7 @@ Gen *native_replay_scratch(std::uint32_t width,std::uint32_t height) {
     make_depth(*planes,false); // the float plane belongs to the exclusive output
     auto shadow=std::make_unique<SceneShadow>();
     if (!create_shadow(*shadow,width,height)) return nullptr;
-    make_source_snapshot(*planes,false);
-    if (!planes->depth_owner->integer || !planes->depth_owner->snapshot ||
-        !planes->source_snapshot) return nullptr;
+    if (!planes->depth_owner->integer || !planes->depth_owner->snapshot) return nullptr;
     pool.shadow=std::move(shadow);
     pool.planes=std::move(planes);
     return pool.planes.get();
@@ -6253,6 +6251,11 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
         // Placement belongs to the individual record, even when its batch also carries HUD members.
         const bool fixed_placement=!portrait && !part && !b.wide_only && !feedback && !bank_copy;
         const bool plain_material=fixed_placement && !l.scene_rgba8;
+        // A named surface supplies the source texel separately, including
+        // the frozen source of a self-read. The color equation and write mask
+        // decide independently whether the old destination color is needed.
+        const bool ordinary_color=plain_material ||
+            (ordinary && !b.wide_only && charted_source && !l.scene_rgba8);
         const bool flat_source_z=(triangle && f(r[25])==0.f && f(r[26])==0.f) || primitive_kind==1;
         const bool compare_candidate=plain_material && l.native_compose && l.ztest && flat_source_z;
         const bool flat_z32=compare_candidate && s[6]==PSMZ32 && s[23]==~0u && r[24]<0xffffffu;
@@ -6263,7 +6266,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
         const bool flat_narrow=compare_candidate && narrow_format && (l.sloped_depth || !l.zwrite);
         // No color output can affect Z; DATE is the only destination
         // color test that remains when every channel is masked.
-        bool depth_snapshot_only=plain_material && l.native_compose && !l.mask && !(s[0]&128u);
+        bool depth_snapshot_only=ordinary_color && l.native_compose && !l.mask && !(s[0]&128u);
         const auto modes=s[7];
         const auto a=(modes>>12)&3u,b_op=(modes>>14)&3u,c=(modes>>16)&3u,d=(modes>>18)&3u;
         // Every vertex of an untextured rectangle uses the second endpoint's
@@ -6272,7 +6275,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
             ((modes>>12)&0x3ffu)==0x44u;
         const bool source_rgb=!(s[0]&8u) || unit_source_over ||
             (a<3u && b_op<3u && c<3u && d==0u && (a==b_op || (c==2u && (s[9]&255u)==0u)));
-        if (g_native_color_state && plain_material && l.native_compose && !(s[0]&128u) && source_rgb) {
+        if (g_native_color_state && ordinary_color && l.native_compose && !(s[0]&128u) && source_rgb) {
             // FB_ONLY writes RGBA on either outcome. KEEP and ZB_ONLY discard
             // failed color. Only conditional RGB_ONLY needs the previous alpha.
             const auto test=(s[0]&64u) ? modes&7u : 1u;
@@ -6299,7 +6302,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
                     depth_snapshot_only=true;
             }
         }
-        const unsigned attachment_color=plain_material && (triangle || primitive_kind==1)
+        const unsigned attachment_color=ordinary_color && (triangle || primitive_kind==1)
             ? native_attachment_blend(s,l) : 0;
         // Flat byte fills carry their finished color and exact depth on the
         // primitive. Channel masks, write enables and eligible depth tests
@@ -6338,11 +6341,6 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
             ? portrait_shift(portrait->source.family,SC.gen->logical_w,SC.gen->x_scale) : 0.f;
         PortraitPiece shifted;
 
-        const auto destination_snapshot_failure = [&]() -> const char * {
-            const char *failure=nullptr;
-            scene_shadow(*SC.gen,true,&failure);
-            return failure;
-        };
         std::size_t first_snapshot{};
         if (snapshot) {
             std::uint32_t destination[4]{};
@@ -6355,13 +6353,9 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
                 if (scene_sprite_destination(r,false,sc,moved,dx))
                     std::copy_n(moved,4,shifted.copy_rect.begin());
             }
-            if (copy_destination && !l.native_compose)
-                if (const auto why = destination_snapshot_failure()) return fail(why);
             emit(false); // all earlier draws must execute before the snapshot
             first_snapshot=LV.ops.size();
             if (feedback) {
-                make_source_snapshot(*SC.gen);
-                if(!SC.gen->source_snapshot) return fail("native source snapshot allocation");
                 auto &source_copy=push_op(LOp::SourceCopy,SC.gen.get());
                 source_copy.rect[0]=source_copy.rect[1]=0;
                 source_copy.rect[2]=SC.width;source_copy.rect[3]=SC.height;
@@ -6590,8 +6584,6 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
             // frozen source, but precedes this draw. Each required plane uses
             // the same physical rectangle at the unchanged destination origin.
             if (copy_destination) {
-                if (!depth_snapshot_only)
-                    if (const auto why = destination_snapshot_failure()) return fail(why);
                 if (dx) {
                     shifted.copy=LV.ops.size();
                     const auto [left,right,clipped_x]=covered_axis(lo[0]+dx,hi[0]+dx,0);
@@ -11272,6 +11264,8 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             finish_pass();
             source_copies=source_copies.subspan(1);
             if (!acquire_scratch()) return false;
+            make_source_snapshot(*scratch,false);
+            if (!scratch->source_snapshot) return false;
             copy_box(output.color(),scratch->source_snapshot,c->source,At1VkTextureAspect_All);
             continue;
         }
@@ -11944,7 +11938,6 @@ void scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
         case LOp::SourceCopy:
         case LOp::Copy: {  // source and destination reads own independent ordered snapshots
             if (!op.rect[2] || !op.rect[3]) break;
-            prepare_raster();
             LV.encoded_work=true;
 
             if (op.kind==LOp::SourceCopy && op.g->motion && op.g->motion->native) {
@@ -11961,11 +11954,18 @@ void scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                 const auto from=plane==2 ? depth->integer : op.g->color;
                 At1VkTexture to;
                 if (plane==1) {
-                    const auto *shadow=scene_shadow(*op.g);
-                    if (!shadow) throw std::runtime_error("Native destination snapshot unavailable");
+                    const char *failure=nullptr;
+                    const auto *shadow=scene_shadow(*op.g,true,&failure);
+                    if (!shadow) throw std::runtime_error(failure);
                     to=shadow->texture;
+                } else if (plane==2) {
+                    to=depth->snapshot;
                 } else {
-                    to=plane==2 ? depth->snapshot : op.g->source_snapshot;
+                    // Retained Screen draws capture against their eventual
+                    // output. Only a physical source read needs this image.
+                    make_source_snapshot(*op.g);
+                    to=op.g->source_snapshot;
+                    if (!to) throw std::runtime_error("Native source snapshot allocation failed");
                 }
                 copy_snapshot_box(enc,r,from,to,with_depth ? depth->integer : nullptr,with_depth ? depth->snapshot : nullptr);
                 if (trace_copies) {
@@ -12681,6 +12681,17 @@ void scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
             rd.colorAttachmentCount = live_exact_depth ? 1u : 2u;
             rd.colorAttachments = colors;
             rd.depthStencilAttachment = &depth;
+            // Self-sampling Screen sprites with a certified footprint read the
+            // frozen image. Only their destination rectangles need attachment
+            // loads/stores, even when several independent sources were hoisted.
+            const bool frozen_sprites=op.src_frozen && op.rect[2] && op.rect[3] &&
+                !op.clear && !op.clear_color && !op.clear_depth && !op.initialize_replaced_color;
+            if (frozen_sprites) {
+                scene_snapshot_batch::Rect area{op.rect[0],op.rect[1],op.rect[2],op.rect[3]};
+                for (auto member:std::span(ordered).subspan(1,op_count-1))
+                    area=scene_snapshot_batch::unite(area,{member->rect[0],member->rect[1],member->rect[2],member->rect[3]});
+                rd.renderArea[0]=area.x;rd.renderArea[1]=area.y;rd.renderArea[2]=area.w;rd.renderArea[3]=area.h;
+            }
             if (op.clear || op.clear_depth) g.depth_owner->native_clear();
             if (field.first==&op) {
                 const SceneEncodeTime::Scope timed(scene_time,SceneEncodeTime::raster);
@@ -12759,12 +12770,12 @@ void scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                 // state keep their raster order in one draw. Legal render-pass
                 // groups already protect texture reads against earlier writes.
                 auto vertices=r.vertices;
-                const bool join_draws=live_exact_depth ||
+                const bool join_draws=live_exact_depth || frozen_sprites ||
                     (ordinary(*item.op) && !r.look.gs_source_over && !r.look.native_compose);
                 while (group && join_draws && i+1<run_count) {
                     const auto &next=items[i+1];
                     const auto &s=*next.run;
-                    if ((!live_exact_depth && item.op!=next.op && !ordinary(*next.op)) || next.group!=group ||
+                    if ((!live_exact_depth && !frozen_sprites && item.op!=next.op && !ordinary(*next.op)) || next.group!=group ||
                         !(s.look==r.look) ||
                         s.first_vertex!=r.first_vertex+vertices || std::memcmp(s.scissor,r.scissor,sizeof r.scissor)) break;
                     item.depth_write_bound=std::max(item.depth_write_bound,next.depth_write_bound);
