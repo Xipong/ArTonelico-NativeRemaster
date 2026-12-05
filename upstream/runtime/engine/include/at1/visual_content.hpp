@@ -17,16 +17,6 @@ public:
     template<class T> void add(const T &value) noexcept requires std::is_trivially_copyable_v<T> {
         bytes(std::as_bytes(std::span(&value,1)));
     }
-    // FNV-1a with a zero byte only multiplies the accumulator. For a known
-    // empty fixed-size field the compiler can combine every multiply exactly.
-    template<std::size_t N> void zero_bytes() noexcept {
-        constexpr auto multiplier=[] {
-            std::uint64_t result=1;
-            for(std::size_t i=0;i<N;++i)result*=1099511628211ull;
-            return result;
-        }();
-        value_*=multiplier;
-    }
     std::uint64_t key() const noexcept { return value_ ? value_ : 1; }
 };
 }

@@ -16,6 +16,8 @@
 #include "at1_window_ui.hpp"
 #include "sprite_texture_bounds.hpp"
 #include "at1_hd_textures.hpp"
+#define XXH_INLINE_ALL
+#include "at1_hd_xxhash.h"
 
 #include "ps2/at1_tail_trace.hpp"
 #include "ps2/at1_hitch_history.hpp"
@@ -10060,6 +10062,32 @@ std::optional<::at1::vulkan_scene::VisualReuse> OwnedScene::reuse_recording(
     return ::at1::vulkan_scene::VisualReuse{old->last_content_key,camera.result()};
 }
 
+// The display content key describes numeric inputs only. Feed one packed
+// record to the existing bulk digest; source pointers, optional storage and
+// padding from the C++ WorldDraw never enter the identity.
+std::uint64_t world_visual_key(const WorldInstance &node,const scene_source::WorldDraw &o,
+        const WorldModelUniform *program) noexcept {
+    struct Inputs {
+        std::array<std::uint64_t,7> resources;
+        scene_source::Matrix local,model,view,projection;
+        scene_source::Vector anchor,uv;
+        scene_source::Basis billboard;
+        scene_source::WorldParticleState particle;
+        std::array<scene_source::Vector,scene_source::floor_clip_capacity> planes;
+        std::uint32_t tint,floor_count;
+        float fog;
+        std::uint32_t sampled_surface;
+    };
+    static_assert(sizeof(Inputs)==7*8+4*64+2*16+48+96+scene_source::floor_clip_capacity*16+4*4);
+    const Inputs inputs{
+        {o.resource,o.lifetime,o.instance,o.geometry->revision,o.geometry->variant,
+         node.sampled_surface ? node.sampled_surface.generation : 0,program ? XXH3_64bits(program,sizeof(*program)) : 0},
+        o.source.local,o.model,o.source.camera.view,o.source.camera.projection,o.source.anchor,
+        o.uv_transform,o.source.billboard,o.particle,o.floor_planes,o.tint,o.floor_plane_count,
+        o.fog,std::uint32_t(bool(node.sampled_surface))};
+    return XXH3_64bits(&inputs,sizeof(inputs));
+}
+
 bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         const ::at1::vulkan_scene::VisualTarget &output,Gen *physical,std::optional<std::size_t> applied) const try {
     const auto first=applied.value_or(0);
@@ -10434,15 +10462,10 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
                 recorded_worlds.push_back(signature(node,object));
                 if(object.program)recorded_programs.push_back(program);
             }
-            content.add(action.index());content.add(object.resource);content.add(object.lifetime);content.add(object.instance);
-            content.add(object.geometry->revision);content.add(object.geometry->variant);
-            if(node.sampled_surface)content.add(node.sampled_surface.generation);
-            content.add(object.source.local);content.add(object.source.anchor);content.add(object.source.billboard);
-            content.add(object.source.camera.view);content.add(object.source.camera.projection);
-            content.add(object.model);content.add(object.tint);content.add(object.fog);content.add(object.particle);
-            content.add(object.floor_plane_count);content.add(object.floor_planes);content.add(object.uv_transform);
-            if(computed_program)content.add(program);
-            else content.zero_bytes<sizeof(WorldModelUniform)>();
+            if(content_known) {
+                content.add(action.index());
+                content.add(world_visual_key(node,object,computed_program ? &program : nullptr));
+            }
             camera.observe(object.source.camera,projection);
             // Do not open/close passes or prepare GPU draws for a room member
             // proven outside the actual sampled aperture. The camera receipt
