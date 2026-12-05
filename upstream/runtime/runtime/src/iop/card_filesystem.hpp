@@ -22,6 +22,7 @@ public:
     bool mounted() const noexcept { return bool(original_); }
     const std::uint8_t *page(unsigned number) const noexcept;
     std::uint8_t *edit_page(unsigned number);
+    void erase_block(unsigned block);
 
     void page_ecc_verified(unsigned page,bool verified) noexcept {
         auto &word=unchecked_ecc_[page/64];

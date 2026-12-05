@@ -34,6 +34,16 @@ std::uint8_t *Image::edit_page(unsigned number) {
     return block->data()+(number%block_pages)*page_bytes;
 }
 
+void Image::erase_block(unsigned index) {
+    static const auto erased=[] {
+        auto block=std::make_shared_for_overwrite<Block>();
+        block->fill(0xff);
+        return block;
+    }();
+    blocks_[index]=erased;
+    for (unsigned i=0;i<block_pages;++i) page_ecc_verified(index*block_pages+i,true);
+}
+
 namespace {
 
 constexpr unsigned page_size = 512;

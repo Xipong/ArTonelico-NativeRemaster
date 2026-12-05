@@ -801,12 +801,7 @@ void memory_card(std::size_t at, std::uint32_t out_size) {
     }
     case 0x82: {
         ++c.erases;
-        const std::size_t block = c.address / (static_cast<std::size_t>(kPageBytes) * kBlockPages) * kPageBytes * kBlockPages;
-        if (block<kCardBytes) {
-            const auto first=block/kPageBytes;
-            std::fill_n(c.data.edit_page(first),card::Image::block_bytes,0xff);
-            for (unsigned i=0;i<kBlockPages;++i) c.data.page_ecc_verified(first+i,true);
-        }
+        if (c.address<kCardBytes) c.data.erase_block(c.address/card::Image::block_bytes);
         ++c.revision;
         c.dirty = true;
         c.quiet = 0;
