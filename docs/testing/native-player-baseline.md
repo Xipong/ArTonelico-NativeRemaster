@@ -150,6 +150,10 @@ Pass `--x-server-pid` and `--pulse-pid` to charge dedicated X11 and PulseAudio
 servers, including final output retirement (`xdpyinfo` and `pactl` must be
 on PATH). Use the same `--lock` for competing jobs on the benchmark host.
 The default threshold is 10 for each of the three median paired ratios.
+Use `--gpu-only --factor 2` to require a 50% reduction in the sum of Vulkan
+submission times. This mode retains the complete image and replay checks.
+Use the same queue-timing implementation on both builds. The opening timestamp
+follows swapchain image availability and the closing timestamp precedes Present.
 A single route, software device or selected set of images describes that
 specific workload. Retain the seed, per-run receipt, log and captured files
 when evaluating additional scenes or hardware.

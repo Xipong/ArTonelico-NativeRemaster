@@ -309,6 +309,8 @@ def main():
     parser.add_argument('--rtc', type=int, default=1660000000)
     parser.add_argument('--pairs', type=int, default=3)
     parser.add_argument('--factor', type=float, default=10)
+    parser.add_argument('--gpu-only', action='store_true',
+                        help='Compare whole-run Vulkan queue timestamp totals on the replayed workload')
     parser.add_argument('--timeout', type=int, default=3600, help='Seconds per whole game process')
     parser.add_argument('--x-server-pid', type=int, help='CPU accounting for a private X server')
     parser.add_argument('--pulse-pid', type=int, help='CPU accounting for a private PulseAudio server')
@@ -345,10 +347,11 @@ def main():
     after = run(args, args.after, 'after-capture', 'capture', files, reference)
     if before['all_output_sha256'] != after['all_output_sha256'] or before['pixels'] != after['pixels']:
         raise ValueError('Decoded display pixels or native source metadata differ')
+    modes = ('gpu',) if args.gpu_only else ('cpu', 'gpu')
     pairs = []
     for index in range(args.pairs):
         pair = {}
-        for mode in ('cpu','gpu'):
+        for mode in modes:
             sides = [('before',args.before),('after',args.after)]
             if (index + (mode == 'gpu')) % 2:
                 sides.reverse()
