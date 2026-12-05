@@ -116,24 +116,40 @@ void battle_party_pixels() {
         gpu::flush_all();
         hud::publish_party(ticket,ordinal);
         scene_party_finish_source(frame,wide);
-        const auto present=[&](std::uint64_t color) {
+        const auto pitch=(width*4+255u)&~255u;
+        const auto presented_pixels=[&](std::uint64_t color) {
             const auto picture=scene_picture({color,logical_w,logical_h,frame},true,true);
             auto owned=scene_seal_texture();
             need(picture.width==width && bool(owned),"battle party picture was not sealed");
             gpu::submit();
-            return owned;
-        };
-        const auto pitch=(width*4+255u)&~255u;
-        const auto read=[&](At1VkTexture texture) {
+            gpu::post::drain(); // Order the source encoder before display and readback.
+            const auto time=std::int64_t(frame)*visual_state::tick_ns;
+            const auto layout=ps2::renderer::authored_scene::layout.load();
+            const auto publication=take_visual_scene(frame,layout,time);
+            need(bool(publication)==(color==fixture_color),"only the party bank publishes a visual scene");
             const auto buffer=gpu::make_buffer(std::uint64_t(pitch)*height,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
             const auto encoder=at1VkBeginEncoding(g_device);
-            auto from=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;from.texture=texture;
+            auto from=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;
+            from.texture=owned.color;
+            std::unique_ptr<live::Gen> output;
+            ::at1::vulkan_scene::VisualTarget::Lease target;
+            if (publication) {
+                // As in the player, visible captions come from published game-time
+                // canvas events rendered into an independent display target.
+                output=live::make_gen(width,height,logical_w,logical_h);
+                need(bool(output),"allocate party display target");
+                target=::at1::vulkan_scene::VisualTarget::retain(publication->target->layout(),output->id,
+                    output->color,output->depth,0xffffffu,scale);
+                need(target && publication->scene->record_at(time,encoder,*target),"render the published party scene");
+                from.texture=target->color();
+            }
             auto to=AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT;to.buffer=buffer;to.layout.bytesPerRow=pitch;
             to.layout.rowsPerImage=height;
             const At1VkExtent3D size{width,height,1};
             at1VkEncoderCopyTextureToBuffer(encoder,&from,&to,&size);
             const auto commands=at1VkEncoderFinish(encoder);
             need(commands && at1VkSubmit(g_device,1,&commands),"copy battle party color");
+            if (publication) publication->scene->recording_submitted(*target);
             at1VkCommandBufferRelease(commands);at1VkEncoderRelease(encoder);
             std::vector<unsigned> pixels(pitch/4*height);
             need(read_replay_buffer(buffer,std::uint64_t(pitch)*height,pixels.data()),"battle party color readback");
@@ -141,16 +157,14 @@ void battle_party_pixels() {
             return pixels;
         };
         if (alternate) {
-            const auto old=present(scanout_bank);
-            const auto unmodified=read(old.color);
+            const auto unmodified=presented_pixels(scanout_bank);
             for (unsigned y=0;y<height;++y)
                 need(std::ranges::all_of(std::span(unmodified).subspan(y*pitch/4,width),[](unsigned rgba) {
                     return (rgba&0xffffffu)==scanout_background;
                 }),"party dock changed the bank still being scanned out");
             ++frame; // the bank with the completed authored batch scans out next
         }
-        const auto drawn=present(fixture_color);
-        const auto pixels=read(drawn.color);
+        const auto pixels=presented_pixels(fixture_color);
         const auto at=[&](int x,int y) {
             const auto px=unsigned(at1::camera::project_x(x,logical_w,scale)*width/logical_w);
             return pixels[(pitch/4)*(y*height/logical_h)+px]&0xffffffu;
@@ -385,6 +399,7 @@ void qhd_portrait_dialogue_pixels() {
         need(fade ? !painted : painted.shown_at(invocation) && painted.dx == shift,
              "dialogue input receipt belongs to the interactive picture");
         ps2::renderer::gpu::submit();
+        ps2::renderer::gpu::post::drain(); // The independent readback must follow the source encoder.
         const auto encoder=at1VkBeginEncoding(g_device);
         copy_scene_color(encoder,buffer,pitch);
         const auto command=at1VkEncoderFinish(encoder);
