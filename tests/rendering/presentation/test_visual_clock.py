@@ -54,6 +54,27 @@ int main() {
         assert(clock.sample(host(origin+30*second)).time_ns==second);
         clock.reset(); assert(!clock.sample(host(origin)));
     }
+    // A jittering source handoff should not create repeated/long visual
+    // steps while known endpoints bracket all 240 Hz output samples.
+    {
+        VC clock;
+        constexpr auto period=second/60, early=8'000'000LL;
+        constexpr auto step=period/4;
+        std::int64_t tick=-2,previous=-1;
+        for(int output=0;output<240;++output) {
+            const auto elapsed=output*step;
+            while(tick*period<=elapsed+early) {
+                const auto game=second+tick*period;
+                const auto jitter=tick%2 ? 3'000'000 : -3'000'000;
+                clock.publish(1,game,origin+tick*period+jitter,period);
+                ++tick;
+            }
+            const auto current=clock.sample(host(origin+elapsed)).time_ns;
+            if(previous>=0)
+                assert(std::abs(current-previous-step)<=period/32+2);
+            previous=current;
+        }
+    }
     VC future;
     future.publish(3,second,origin+second,second/60);
     assert(future.sample(host(origin+second-second/120)).time_ns==second-second/60-second/120);
