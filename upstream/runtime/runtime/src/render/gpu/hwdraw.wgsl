@@ -2153,18 +2153,13 @@ fn field_blend(dst: vec3i, packed: u32) -> vec3i {
 // Only the depth outcome crosses into the attachment pass.
 @group(0) @binding(9) var field_live_color: texture_storage_2d<rgba8unorm,read_write>;
 @group(0) @binding(10) var field_live_depth: texture_2d<u32>;
+@group(0) @binding(10) var field_native_depth: texture_depth_2d;
 @group(0) @binding(11) var<storage,read_write> field_results: array<u32>;
 
-@compute @workgroup_size(8,8)
-fn cs_field_resolve(@builtin(global_invocation_id) id: vec3u) {
-    let bounds=field_meta[1];
-    if (any(id.xy>=bounds.zw)) { return; }
-    let at=bounds.xy+id.xy;
-    let result_index=id.y*bounds.z+id.x;
+fn fold_field(at: vec2u,result_index: u32,initial_z: u32) {
     var rgb=vec3i(0);
     var dst_alpha=0.0;
-    var z=0u;
-    var loaded_z=false;
+    var z=initial_z&0xffffu;
     var color_written=false;
     var depth_written=false;
     for (var i=0u;i<field_meta[0].x;i++) {
@@ -2175,10 +2170,6 @@ fn cs_field_resolve(@builtin(global_invocation_id) id: vec3u) {
         let aref=(s.y>>24u);
         // Zero changes no RGB, but passes the alpha gate at AREF=0.
         if ((s.y&65536u)==0u || (alpha==0u && aref!=0u)) { continue; }
-        if (!loaded_z) {
-            loaded_z=true;
-            z=textureLoad(field_live_depth,vec2i(at),0).r&0xffffu;
-        }
         let source_z=s.y&0xffffu;
         if (source_z<z) { continue; }
         if (alpha!=0u) {
@@ -2197,6 +2188,24 @@ fn cs_field_resolve(@builtin(global_invocation_id) id: vec3u) {
         textureStore(field_live_color,vec2i(at),vec4f(vec3f(rgb)/255.0,dst_alpha));
     }
     field_results[result_index]=select(0u,z|0x10000u,depth_written);
+}
+
+@compute @workgroup_size(8,8)
+fn cs_field_resolve(@builtin(global_invocation_id) id: vec3u) {
+    let bounds=field_meta[1];
+    if (any(id.xy>=bounds.zw)) { return; }
+    let at=bounds.xy+id.xy;
+    fold_field(at,id.y*bounds.z+id.x,textureLoad(field_live_depth,vec2i(at),0).r);
+}
+
+@compute @workgroup_size(8,8)
+fn cs_field_resolve_d32(@builtin(global_invocation_id) id: vec3u) {
+    let bounds=field_meta[1];
+    if (any(id.xy>=bounds.zw)) { return; }
+    let at=bounds.xy+id.xy;
+    let value=textureLoad(field_native_depth,vec2i(at),0);
+    let z=u32(clamp(round(value*16777216.0),0.0,16777215.0));
+    fold_field(at,id.y*bounds.z+id.x,z);
 }
 
 @vertex

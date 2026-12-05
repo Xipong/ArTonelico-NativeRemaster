@@ -707,7 +707,7 @@ struct Gpu {
     std::uint32_t raster_view_alignment{};
     At1VkDescriptorSetLayout field_read_layout{};
     At1VkPipelineLayout field_write_pl{};
-    At1VkComputePipeline field_resolve{};
+    At1VkComputePipeline field_resolve{},field_resolve_d32{};
     At1VkRenderPipeline field_write{};
     At1VkBuffer field_results{};
     At1VkDescriptorSet field_write_group{};
@@ -1269,11 +1269,13 @@ bool prepare_field_resolve() {
         auto cp=AT1_VK_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
         cp.layout=compute; cp.compute.module=g.render_module; cp.compute.entryPoint=sv("cs_field_resolve");
         g.field_resolve=at1VkDeviceCreateComputePipeline(c.device,&cp);
+        cp.compute.entryPoint=sv("cs_field_resolve_d32");
+        g.field_resolve_d32=at1VkDeviceCreateComputePipeline(c.device,&cp);
         at1VkPipelineLayoutRelease(compute);
     }
     if (g.field_write_pl)
         g.field_write=build_pipeline({},false,false,PipelineUse::Draw,FieldPipeline::commit_depth);
-    if (write && g.field_resolve && g.field_write) {
+    if (write && g.field_resolve && g.field_resolve_d32 && g.field_write) {
         g.field_results=make_buffer(c,field_result_bytes,At1VkBufferUsage_Storage);
         if (g.field_results) {
             auto e=AT1_VK_DESCRIPTOR_SET_ENTRY_INIT;
@@ -1289,6 +1291,7 @@ bool prepare_field_resolve() {
     if (g.field_results) memlog::del_buffer(std::exchange(g.field_results,nullptr));
     if (g.field_write) memlog::del_rpipe(std::exchange(g.field_write,nullptr));
     if (g.field_write_pl) at1VkPipelineLayoutRelease(std::exchange(g.field_write_pl,nullptr));
+    if (g.field_resolve_d32) at1VkComputePipelineRelease(std::exchange(g.field_resolve_d32,nullptr));
     if (g.field_resolve) at1VkComputePipelineRelease(std::exchange(g.field_resolve,nullptr));
     if (g.field_read_layout) at1VkDescriptorSetLayoutRelease(std::exchange(g.field_read_layout,nullptr));
     return false;
@@ -1471,6 +1474,14 @@ struct SceneDepth {
     // The caller must close attachment passes first. Replay supplies its
     // private D32 output; the reusable scratch owner has no float texture.
     void ensure_integer(At1VkEncoder,unsigned width,unsigned height,At1VkTexture floating=nullptr);
+    // Field writes quantized 16-bit depth to both planes. A deferred 24-bit
+    // export therefore remains valid across the complete ordered fold.
+    At1VkTexture field_source(At1VkEncoder encoder,unsigned width,unsigned height,At1VkTexture floating) {
+        if (integer_pending_ && integer_derivable_ &&
+            (at1VkTextureGetUsage(floating)&At1VkTextureUsage_TextureBinding)) return floating;
+        ensure_integer(encoder,width,height,floating);
+        return integer;
+    }
     bool world_attachment_compare(std::uint32_t mask) const noexcept {
         // Z32 can saturate but still orders above a certified Z16 destination.
         return exact_float_view && supports_native_compare(mask);
@@ -7325,7 +7336,8 @@ void record_field_resolve(At1VkEncoder enc,At1VkRenderPassDescriptor rd,At1VkDes
     const unsigned offsets=g_gpu.field_dynamic_meta ? 1u : 0u;
     const auto *offset=offsets ? &metadata_offset : nullptr;
     At1VkComputeDispatch dispatch{};
-    dispatch.pipeline=g_gpu.field_resolve;
+    dispatch.pipeline=at1VkTextureGetFormat(depth)==At1VkTextureFormat_Depth32Float ?
+        g_gpu.field_resolve_d32 : g_gpu.field_resolve;
     dispatch.sets[0]={inputs,0,nullptr};
     dispatch.sets[1]={metadata,offsets,offset};
     dispatch.workgroups[0]=(box.w+7)/8;
@@ -10500,14 +10512,6 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         const bool snapshots=draw.destination || exact_depth;
         const auto draw_bounds=sampled[n];
         if (!draw_bounds.area()) { ++n; continue; }
-        // A raw writer may preserve cells and use a raster depth that is
-        // intentionally off the integer grid. Export before that writer,
-        // not afterward when conversion would lose its authoritative bits.
-        if (replay_depth.integer_pending() &&
-            (run.look.zwrite || run.look.two_pass)) {
-            finish_pass();
-            replay_depth.ensure_integer(encoder,width,height,actual.depth);
-        }
         if (const auto *batch=field_batch(wave_index,batch_index,i)) {
             finish_pass();
             const auto &wave=waves[wave_index];
@@ -10526,18 +10530,18 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
                     });
                 ++gather_passes;
             }
-            replay_depth.ensure_integer(encoder,width,height,actual.depth);
+            const auto field_depth=replay_depth.field_source(encoder,width,height,actual.depth);
             if (!bind_field(batch->binding)) return false;
             const std::array key{reinterpret_cast<std::uintptr_t>(actual.color),
-                                 reinterpret_cast<std::uintptr_t>(target.depth_owner->integer)};
+                                 reinterpret_cast<std::uintptr_t>(field_depth)};
             auto &inputs=geometry->field_inputs[key];
             if(!inputs) {
-                inputs={create_field_inputs(actual.color,target.depth_owner->integer),memlog::del_group};
+                inputs={create_field_inputs(actual.color,field_depth),memlog::del_group};
                 ++binding_creates;
             }
             if(!inputs)return false;
             record_field_resolve(encoder,pass_descriptor(false,true,batch->bounds),field_binding,0,metadata,inputs.get(),
-                                 actual.color,target.depth_owner->integer,batch->bounds);
+                                 actual.color,field_depth,batch->bounds);
             cached_depth={};
             // Gathered fragments retain tape order; one compute fold supplies
             // both exact native Z and color to the attachment commit.
@@ -10545,6 +10549,14 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             i+=batch->count-1;n+=batch->count;
             advance_field(wave_index,batch_index);
             continue;
+        }
+        // A raw writer may preserve cells and use a raster depth that is
+        // intentionally off the integer grid. Export before that writer,
+        // not afterward when conversion would lose its authoritative bits.
+        if (replay_depth.integer_pending() &&
+            (run.look.zwrite || run.look.two_pass)) {
+            finish_pass();
+            replay_depth.ensure_integer(encoder,width,height,actual.depth);
         }
         if (snapshots && i>=copied_until && (!acquire_scratch() || !snapshot_frontier(i,draw))) return false;
         const auto bind=bind_for(draw,draw.destination,exact_depth);
@@ -11144,8 +11156,8 @@ void scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                         meta[0]=admitted;
                         meta[4]=admitted_bounds.x; meta[5]=admitted_bounds.y;
                         meta[6]=admitted_bounds.w; meta[7]=admitted_bounds.h;
-                        g.depth_owner->ensure_integer(enc,unsigned(g.w),unsigned(g.h));
-                        if (!field.bind_live(g.color,g.depth_owner->integer))
+                        const auto field_depth=g.depth_owner->field_source(enc,unsigned(g.w),unsigned(g.h),g.depth);
+                        if (!field.bind_live(g.color,field_depth))
                             throw std::runtime_error("Cannot bind native field resolve inputs");
                         auto group=source_field_metadata_groups().bind(meta);
                         if (!group) throw std::runtime_error("Cannot bind native field metadata");
@@ -11691,7 +11703,7 @@ void scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                 }
             }
             if (op.motion_marked) motion_prefix_before_draw(enc,op,true);
-            if (!(op.clear || op.clear_depth) && g.depth_owner->integer_pending() &&
+            if (field.first!=&op && !(op.clear || op.clear_depth) && g.depth_owner->integer_pending() &&
                 std::any_of(items,items+run_count,[](const DrawItem &item) {
                     const auto &look=item.run->look;
                     return look.zwrite || look.two_pass;
@@ -12107,7 +12119,7 @@ void scene_shutdown(bool descriptor_caches_alive) noexcept {
     release(g_gpu.field_write,memlog::del_rpipe);
     release(g_gpu.map_ordered_pipeline,memlog::del_rpipe);
     for (auto *pipeline:{&g_gpu.world_indirect_compute,&g_gpu.world_uv_pipeline,
-                        &g_gpu.scene_canvas,&g_gpu.canvas_capture,&g_gpu.canvas_replay,&g_gpu.field_resolve})
+                        &g_gpu.scene_canvas,&g_gpu.canvas_capture,&g_gpu.canvas_replay,&g_gpu.field_resolve,&g_gpu.field_resolve_d32})
         release(*pipeline,at1VkComputePipelineRelease);
     for (auto *group:{&g_gpu.world_indirect_output_group,&g_gpu.field_write_group})
         release(*group,memlog::del_group);
