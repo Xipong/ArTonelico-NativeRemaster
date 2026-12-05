@@ -237,7 +237,7 @@ static void retained_sprite_damage_pixels() {
         setup[0]&=~(2u|16u);
         fade.texture.reset();
         fade.run.look.ct24_sprite=specialized;
-        need(paint(*fade_scene,nullptr)==original,
+        need(paint(*fade_scene,nullptr,false)==original,
              "untextured CT24 tint preserves every signed source-over result");
     }
     const std::array mask_pixels{0x00808080u,0x80808080u};
