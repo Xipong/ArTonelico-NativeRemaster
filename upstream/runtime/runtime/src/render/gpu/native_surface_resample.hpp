@@ -24,8 +24,8 @@ namespace ps2::renderer::gpu::hw {
 class SurfaceResampler {
     At1VkDevice device_{};
     At1VkShaderModule rgb_module_{};
-    At1VkRenderPipeline pipeline_{}, color_resize_{};
-    At1VkDescriptorSetLayout layout_{}, color_layout_{};
+    At1VkRenderPipeline pipeline_{}, color_resize_{}, depth_resize_{};
+    At1VkDescriptorSetLayout layout_{}, color_layout_{}, depth_layout_{};
     At1VkRenderPipeline rgb_pipeline_{};
     At1VkDescriptorSetLayout rgb_layout_{};
     At1VkRenderPipeline capture_pipeline_{};
@@ -58,6 +58,11 @@ fn source_pixel(position:vec2f, plane:vec4f)->vec2i {
 }
 @fragment fn color_only(@builtin(position) position:vec4f)->@location(0) vec4f {
     return textureLoad(source_color,source_pixel(position.xy,chart.source),0);
+}
+struct DepthPlanes { @location(0) integer:u32, @builtin(frag_depth) depth:f32, }
+@fragment fn depth_only(@builtin(position) position:vec4f)->DepthPlanes {
+    let pixel=source_pixel(position.xy,chart.depth);
+    return DepthPlanes(textureLoad(source_integer,pixel,0).x,textureLoad(source_depth,pixel,0));
 }
 @fragment fn fragment(@builtin(position) position:vec4f)->Planes {
     let color_pixel=source_pixel(position.xy,chart.source);
@@ -273,6 +278,10 @@ struct Image { size:vec4u, chart:vec4u, samples:array<u32>, }
         fragment.targetCount=1;
         const std::array color_entries{entries[0],entries[3]};
         color_resize_=create_pipeline(descriptor,color_entries,color_layout_);
+        descriptor.depthStencil=&depth;
+        fragment.entryPoint={"depth_only",10};
+        fragment.targets=&targets[1];
+        depth_resize_=create_pipeline(descriptor,std::span(entries).subspan(1),depth_layout_);
         at1VkShaderModuleRelease(module);
 
     }
@@ -322,6 +331,8 @@ public:
         if(rgb_group_)at1VkDescriptorSetRelease(std::exchange(rgb_group_,nullptr));
         rgb_source_.reset();
         if(rgb_module_)at1VkShaderModuleRelease(std::exchange(rgb_module_,nullptr));
+        if(depth_layout_)at1VkDescriptorSetLayoutRelease(std::exchange(depth_layout_,nullptr));
+        if(depth_resize_)at1VkRenderPipelineRelease(std::exchange(depth_resize_,nullptr));
         if(color_layout_)at1VkDescriptorSetLayoutRelease(std::exchange(color_layout_,nullptr));
         if(color_resize_)at1VkRenderPipelineRelease(std::exchange(color_resize_,nullptr));
         if(layout_)at1VkDescriptorSetLayoutRelease(layout_);
@@ -356,9 +367,16 @@ public:
         auto descriptor=AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;
         const bool depth_write=destination.depth!=nullptr;
         const std::array color_entries{entries[0],entries[3]};
-        descriptor.layout=depth_write ? layout_ : color_layout_;
-        descriptor.entryCount=depth_write ? entries.size() : color_entries.size();
-        descriptor.entries=depth_write ? entries.data() : color_entries.data();
+        const bool color_write=destination.color!=nullptr;
+        auto bindings=std::span<const At1VkDescriptorSetEntry>{entries};
+        descriptor.layout=layout_;
+        auto pipeline=pipeline_;
+        if(!depth_write) {
+            bindings=color_entries;descriptor.layout=color_layout_;pipeline=color_resize_;
+        } else if(!color_write) {
+            bindings=bindings.subspan(1);descriptor.layout=depth_layout_;pipeline=depth_resize_;
+        }
+        descriptor.entryCount=bindings.size();descriptor.entries=bindings.data();
         const auto group=at1VkDeviceCreateDescriptorSet(device,&descriptor);
         if(!group)throw std::runtime_error("Cannot bind native surface resize");
         std::array<At1VkRenderPassColorAttachment,2> colors;
@@ -372,14 +390,15 @@ public:
         depth.depthClearValue=0;
         auto pass_descriptor=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;
         pass_descriptor.label={"native surface resize",21};
-        pass_descriptor.colorAttachmentCount=depth_write ? 2 : 1;pass_descriptor.colorAttachments=colors.data();
+        pass_descriptor.colorAttachmentCount=unsigned(color_write)+unsigned(depth_write);
+        pass_descriptor.colorAttachments=color_write ? colors.data() : &colors[1];
         pass_descriptor.depthStencilAttachment=depth_write ? &depth : nullptr;
         const auto pass=at1VkEncoderBeginRenderPass(encoder,&pass_descriptor);
         if(!pass) {
             at1VkDescriptorSetRelease(group);
             throw std::runtime_error("Cannot begin native surface resize");
         }
-        at1VkRenderPassSetPipeline(pass,depth_write ? pipeline_ : color_resize_);
+        at1VkRenderPassSetPipeline(pass,pipeline);
         at1VkRenderPassSetDescriptorSet(pass,0,group,0,nullptr);
         draw_trace::direct_draw();
         at1VkRenderPassDraw(pass,3,1,0,0);

@@ -5342,6 +5342,35 @@ static SceneOutput target_chart(const SceneSurfaceBinding &binding,unsigned colo
             binding.width,binding.height,false,::at1::camera::classic_x_scale};
 }
 
+static bool matches_chart(const Gen &g,const SceneOutput &chart) {
+    return g.w==int(chart.width) && g.h==int(chart.height) && g.scale==LV.ctx.scale &&
+        g.x_scale==chart.x_scale && g.widescreen==chart.widescreen;
+}
+
+static Gen *depth_producer(std::uint64_t resource,const SceneOutput &chart) {
+    Gen *source=nullptr;
+    const auto consider=[&](Gen *g,bool valid) {
+        if(!valid || !g || !g->depth_owner || g->depth_owner->resource!=resource ||
+           g->logical_w!=chart.logical_w || g->logical_h!=chart.logical_h)return;
+        if(!source || (matches_chart(*g,chart) && !matches_chart(*source,chart)) ||
+           (g->depth_owner==source->depth_owner && g->color_resource==g->depth_owner->last_writer_color))
+            source=g;
+    };
+    if(SC.valid)consider(SC.gen.get(),SC.depth);
+    for(auto *bank:retained_scenes())if(bank->owned())consider(bank->gen.get(),bank->depth);
+    return source;
+}
+
+static void publish_chart_depth(const Gen &owner) {
+    const auto mark_old=[&](Gen *g,bool &valid) {
+        if(valid && g && g->depth_owner->resource==owner.depth_owner->resource && g->depth_owner!=owner.depth_owner) {
+            valid=false;g->chart_pending=true;
+        }
+    };
+    if(SC.valid)mark_old(SC.gen.get(),SC.depth);
+    for(auto *bank:retained_scenes())if(bank->owned())mark_old(bank->gen.get(),bank->depth);
+}
+
 Gen *demand_chart(Gen &old) {
     if(!old.chart_pending)return &old;
     const auto binding=std::ranges::find(source_surfaces,old.color_resource,&SceneSurfaceBinding::color);
@@ -5352,28 +5381,15 @@ Gen *demand_chart(Gen &old) {
     auto &slot=native_targets.at(old.color_resource);
     auto &owner=current ? SC.gen : slot.gen;
     auto &depth_valid=current ? SC.depth : slot.depth;
-    const auto matches=[&](const Gen &g) {
-        return g.w==int(chart.width) && g.h==int(chart.height) && g.scale==LV.ctx.scale &&
-            g.x_scale==chart.x_scale && g.widescreen==chart.widescreen;
-    };
-    if(matches(old) && depth_valid) {
+    if(matches_chart(old,chart) && depth_valid) {
         old.chart_pending=false;
         return &old;
     }
     // A different display bank may already have migrated or written this
     // shared Z identity. A late color consumer cannot overwrite its result.
-    Gen *depth_source=depth_valid ? &old : nullptr;
-    const auto consider=[&](Gen *g,bool valid) {
-        if(!valid || !g || g==&old || g->depth_owner->resource!=binding->depth ||
-           g->logical_w!=old.logical_w || g->logical_h!=old.logical_h)return;
-        if(!depth_source || (matches(*g) && !matches(*depth_source)) ||
-           (g->depth_owner==depth_source->depth_owner && g->color_resource==g->depth_owner->last_writer_color))
-            depth_source=g;
-    };
-    if(SC.valid)consider(SC.gen.get(),SC.depth);
-    for(auto *bank:retained_scenes())if(bank->owned())consider(bank->gen.get(),bank->depth);
+    auto *depth_source=depth_producer(binding->depth,chart);
     if(!depth_source)throw std::runtime_error("Native chart change has no current depth owner");
-    const bool share=matches(*depth_source);
+    const bool share=matches_chart(*depth_source,chart);
     auto next=make_gen(chart.width,chart.height,old.logical_w,old.logical_h,!share);
     if(!next || !next->color)throw std::runtime_error("Cannot allocate native chart color");
     if(share) {next->depth_owner=depth_source->depth_owner;next->depth=next->depth_owner->texture;}
@@ -5395,13 +5411,7 @@ Gen *demand_chart(Gen &old) {
     depth_valid=true;
     // Only the new physical plane represents this chart from here on.
     // An idle sibling keeps its color and picks up current Z on demand.
-    const auto mark_old=[&](Gen *g,bool &valid) {
-        if(valid && g && g->depth_owner->resource==binding->depth && g->depth_owner!=owner->depth_owner) {
-            valid=false;g->chart_pending=true;
-        }
-    };
-    if(SC.valid)mark_old(SC.gen.get(),SC.depth);
-    for(auto *bank:retained_scenes())if(bank->owned())mark_old(bank->gen.get(),bank->depth);
+    publish_chart_depth(*owner);
     if(current) {
         SC.width=chart.width;SC.height=chart.height;SC.widescreen=chart.widescreen;SC.x_scale=chart.x_scale;
     }
@@ -5457,16 +5467,8 @@ static void scene_bind_target(const SceneBatch &b) {
         SC.width=width;SC.height=height;
         // Resolve depth authority before allocating the color bank. A bank
         // sharing physical Z needs none of the three new depth textures.
-        std::shared_ptr<SceneDepth> shared_depth;
-        for(const auto *bank:retained_scenes()) {
-            if(!bank->owned() || !bank->depth || !bank->gen || !bank->gen->depth_owner ||
-               bank->gen->depth_owner->resource!=depth_resource ||
-               bank->gen->w!=int(SC.width) || bank->gen->h!=int(SC.height) ||
-               bank->gen->logical_w!=SC.logical_w || bank->gen->logical_h!=SC.logical_h ||
-               bank->gen->widescreen!=wide || bank->gen->x_scale!=x_scale) continue;
-            shared_depth=bank->gen->depth_owner;
-            break;
-        }
+        auto *depth_source=depth_producer(depth_resource,chart);
+        const auto shared_depth=depth_source && matches_chart(*depth_source,chart) ? depth_source->depth_owner : nullptr;
         SC.valid=SC.depth=false;
         SC.gen=make_gen(SC.width,SC.height,SC.logical_w,SC.logical_h,!shared_depth,false,
                         b.trace_display_bank ? b.input_source : 0);
@@ -5489,14 +5491,21 @@ static void scene_bind_target(const SceneBatch &b) {
             fork.src=color_source;
             fork.fork_reason=SceneForkReason::target_rebind;
         }
-        if(!color_source || !shared_depth) {
+        if(depth_source && !shared_depth) {
+            auto &resize=push_op(LOp::SurfaceResize,SC.gen.get());
+            resize.surface_layout.color=false;
+            resize.resize_depth=depth_source;
+            SC.gen->depth_owner->last_writer_color=color_resource;
+            publish_chart_depth(*SC.gen);
+        }
+        if(!color_source || !depth_source) {
             if(b.initialize_surfaces) {
                 auto &initialize=push_op(LOp::Draw,SC.gen.get());
                 initialize.clear_color=initialize.motion_reset_color=!color_source;
-                initialize.clear_depth=initialize.motion_reset_z=!shared_depth;
-                if(!shared_depth)SC.gen->depth_owner->last_writer_color=color_resource;
+                initialize.clear_depth=initialize.motion_reset_z=!depth_source;
+                if(!depth_source)SC.gen->depth_owner->last_writer_color=color_resource;
                 initialize.surface_layout.color=!color_source;
-                initialize.surface_layout.depth=!shared_depth;
+                initialize.surface_layout.depth=!depth_source;
                 initialize.picture_layout=authored_scene::layout.load(std::memory_order_acquire);
             } else {
                 throw std::runtime_error("Native target: surface was not initialized by its owner (color=" +
@@ -12638,6 +12647,7 @@ static void resolve_uniform_clears(std::span<live::LOp> ops,std::uint32_t upto,
         switch(op.kind) {
         case LOp::SceneFork:
         case LOp::SurfaceResize: // nearest projection clamps to an existing source pixel
+            if(!op.src)break;
             alpha=op.src->uniform_alpha;
             ink=op.src->masked_canvas_ink;
             break;
@@ -13348,8 +13358,9 @@ void scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
             const auto *source=op.resize_depth;
 
             surface_resampler.draw(LV.ctx.device,enc,
-                {op.src->color,source ? source->depth_owner->integer : nullptr,source ? source->depth : nullptr},
-                chart(*op.src),{op.g->color,source ? op.g->depth_owner->integer : nullptr,source ? op.g->depth : nullptr},
+                {op.src ? op.src->color : nullptr,source ? source->depth_owner->integer : nullptr,source ? source->depth : nullptr},
+                chart(op.src ? *op.src : *source),
+                {op.src ? op.g->color : nullptr,source ? op.g->depth_owner->integer : nullptr,source ? op.g->depth : nullptr},
                 chart(*op.g),source ? chart(*source) : chart(*op.src));
             if(source) {
                 auto &z=*op.g->depth_owner;
