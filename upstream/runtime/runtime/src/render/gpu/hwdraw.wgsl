@@ -2129,8 +2129,7 @@ fn pc_material_source(in: VOut) -> PcSource {
     return PcSource(vec4f(rgb,f32(stored)/255.0),weight);
 }
 
-fn pc_material_color(in: VOut) -> vec4f {
-    let source=pc_material_source(in);
+fn pc_material_color(source: PcSource) -> vec4f {
     var rgba=source.color;
     if ((raster.pc_factor_alpha!=0u)) { rgba.a=source.weight; }
     return rgba;
@@ -2142,12 +2141,12 @@ fn pc_material_color(in: VOut) -> vec4f {
 @fragment @early_depth_test(less_equal)
 fn fs_pc_material(raw: VOut) -> ColorDepthOut {
     let in=discrete_fragment(raw);
-    return ColorDepthOut(pc_material_color(in),pc_world_depth(in));
+    return ColorDepthOut(pc_material_color(pc_material_source(in)),pc_world_depth(in));
 }
 
 @fragment
 fn fs_pc_color_only(raw: VOut) -> @location(0) vec4f {
-    return pc_material_color(discrete_fragment(raw));
+    return pc_material_color(pc_material_source(discrete_fragment(raw)));
 }
 
 @fragment

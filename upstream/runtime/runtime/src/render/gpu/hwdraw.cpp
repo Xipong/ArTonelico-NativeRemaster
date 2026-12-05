@@ -716,7 +716,8 @@ struct Gpu {
     At1VkDescriptorSet field_write_group{};
     std::unordered_map<std::uint64_t,At1VkRenderPipeline> pipelines;
     std::array<std::unordered_map<std::uint64_t,At1VkRenderPipeline>,world_path_count> world_pipelines;
-    At1VkShaderModule pc_dual_module{};
+    const char *pc_color_entry{};
+    const char *pc_depth_entry{};
     std::unordered_map<std::uint64_t,At1VkRenderPipeline> pc_pipelines;
     bool pc_dual_source{};
 } g_gpu;
@@ -1038,7 +1039,7 @@ std::uint64_t pc_pipeline_key(const pc_material::Material &material,
         (std::uint64_t(premultiply)<<30);
 }
 
-void prepare_pc_dual_program() {
+std::string dual_source_shader() {
     std::string source="enable dual_source_blending;\n";
     source+=kHwShader;
     source+=R"WGSL(
@@ -1050,7 +1051,7 @@ struct PcDualOutput {
 @fragment @early_depth_test(less_equal) fn fs_pc_dual(raw: VOut) -> PcDualOutput {
     let in=discrete_fragment(raw);
     let source=pc_material_source(in);
-    return PcDualOutput(source.color,vec4f(source.weight),pc_world_depth(in));
+    return PcDualOutput(pc_material_color(source),vec4f(source.weight),pc_world_depth(in));
 }
 struct PcDualColor {
     @location(0) @blend_src(0) color: vec4f,
@@ -1058,14 +1059,10 @@ struct PcDualColor {
 }
 @fragment fn fs_pc_dual_color_only(raw: VOut) -> PcDualColor {
     let source=pc_material_source(discrete_fragment(raw));
-    return PcDualColor(source.color,vec4f(source.weight));
+    return PcDualColor(pc_material_color(source),vec4f(source.weight));
 }
 )WGSL";
-    auto desc=AT1_VK_SHADER_MODULE_DESCRIPTOR_INIT;
-    desc.label=sv("native material color and coverage");
-    desc.code={source.data(),source.size()};
-    g_gpu.pc_dual_module=at1VkCompileShader(g_gpu.ctx->device,&desc);
-    if(!g_gpu.pc_dual_module)throw std::runtime_error("Cannot compile native dual-source program");
+    return source;
 }
 
 At1VkRenderPipeline pc_pipeline_for(const pc_material::Material &material,
@@ -1074,8 +1071,10 @@ At1VkRenderPipeline pc_pipeline_for(const pc_material::Material &material,
     const auto key=pc_pipeline_key(material,pass,path,replacement)|(std::uint64_t(indirect)<<27);
     if(const auto found=g_gpu.pc_pipelines.find(key);found!=g_gpu.pc_pipelines.end())return found->second;
 
-    const auto module=pass.dual_source ? g_gpu.pc_dual_module : g_gpu.render_module;
-    if(!module)throw std::logic_error("native material shader interface was not initialized");
+    // An unused secondary blend source leaves the first output untouched.
+    // Keep a single fragment interface per device; the actual blend factors
+    // and choice of stored/factor alpha still belong to each material.
+    if(!g_gpu.render_module)throw std::logic_error("native material shader interface was not initialized");
     auto blend=AT1_VK_BLEND_STATE_INIT;
     using Op=pc_material::Operation;
     blend.color.operation=material.operation==Op::subtract ? At1VkBlendOperation_Subtract :
@@ -1104,10 +1103,8 @@ At1VkRenderPipeline pc_pipeline_for(const pc_material::Material &material,
     parameters[14]=material.uses_alpha_factor() && !pass.alpha_only && !pass.dual_source;
     parameters[15]=unsigned(path);
     auto fragment=AT1_VK_FRAGMENT_STATE_INIT;
-    fragment.module=module;
-    fragment.entryPoint=sv(color_only ?
-        (pass.dual_source ? "fs_pc_dual_color_only" : "fs_pc_color_only") :
-        (pass.dual_source ? "fs_pc_dual" : "fs_pc_material"));
+    fragment.module=g_gpu.render_module;
+    fragment.entryPoint=sv(color_only ? g_gpu.pc_color_entry : g_gpu.pc_depth_entry);
     fragment.targetCount=1;fragment.targets=&color;
 
     auto index=AT1_VK_VERTEX_ATTRIBUTE_INIT;
@@ -1121,7 +1118,7 @@ At1VkRenderPipeline pc_pipeline_for(const pc_material::Material &material,
     auto desc=AT1_VK_RENDER_PIPELINE_DESCRIPTOR_INIT;
     desc.label=sv(indirect ? "native indirect world material" : "native world material");
     desc.layout=indirect ? g_gpu.world_indirect_pl : g_gpu.world_pl;
-    desc.vertex.module=module;
+    desc.vertex.module=g_gpu.render_module;
     // Depth-independent programs keep their original vertex path. Every
     // depth-dependent material in this route shares one conservative program;
     // no per-object eligibility bit participates in the raster bucket key.
@@ -1391,7 +1388,17 @@ bool build_layouts(Context &c) {
     G.world_uv_pl=pipeline_layout({G.world_uv_inputs,G.world_uv_outputs});
 
     At1VkShaderModuleDescriptor rmd = AT1_VK_SHADER_MODULE_DESCRIPTOR_INIT;
-    rmd.code = sv(kHwShader);
+    std::string source;
+    if (G.pc_dual_source) {
+        source = dual_source_shader();
+        rmd.code = {source.data(),source.size()};
+        G.pc_color_entry = "fs_pc_dual_color_only";
+        G.pc_depth_entry = "fs_pc_dual";
+    } else {
+        rmd.code = sv(kHwShader);
+        G.pc_color_entry = "fs_pc_color_only";
+        G.pc_depth_entry = "fs_pc_material";
+    }
     G.render_module = at1VkCompileShader(c.device, &rmd);
     return G.render_module != nullptr;
 }
@@ -4046,11 +4053,10 @@ static void prepare_scene_pipelines() {
 }
 static void prepare_native_scene_pipelines() {
     if(!g_native_color_state)return;
-    if(g_gpu.pc_dual_source)prepare_pc_dual_program();
-    for(const bool dual:{false,true})for(const bool indirect:{false,true}) {
-        if((dual && !g_gpu.pc_dual_source) || (indirect && !g_gpu.world_indirect))continue;
+    for(const bool indirect:{false,true}) {
+        if(indirect && !g_gpu.world_indirect)continue;
         pc_material::Material material;
-        pc_material::CoveragePass pass;pass.color_mask=15;pass.dual_source=dual;
+        pc_material::CoveragePass pass;pass.color_mask=15;
         // A depth-independent pass needs neither a depth test nor an export.
         // Depth-dependent passes share the ordinary exact fragment-depth path.
         pc_pipeline_for(material,pass,WorldPath::field,false,PipelineUse::Collect,indirect);
@@ -12742,7 +12748,6 @@ void scene_shutdown(bool descriptor_caches_alive) noexcept {
                       &g_gpu.canvas_capture_layout,&g_gpu.canvas_replay_layout,&g_gpu.field_layout,&g_gpu.field_read_layout})
         release(*layout,at1VkDescriptorSetLayoutRelease);
     release(g_gpu.render_module,at1VkShaderModuleRelease);
-    release(g_gpu.pc_dual_module,at1VkShaderModuleRelease);
     g_gpu.ctx=nullptr;
     LV.ctx={};
 }
