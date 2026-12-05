@@ -138,11 +138,22 @@ unsafe fn begin_render_pass(handle: At1VkEncoder, desc: *const At1VkRenderPassDe
     });
     let views = colors.iter().flatten().map(|color| (color.view, At1VkTextureUsage_ColorAttachment))
         .chain(depth.iter().map(|attachment| (attachment.view, At1VkTextureUsage_DepthStencilAttachment)));
-    let Some((first, _)) = views.clone().next() else {
-        render_error(&encoder.device, locked, "Render pass requires an attachment");
-        return ptr::null_mut();
+    let mut extent = if let Some((view, _)) = views.clone().next() {
+        vk::Extent2D { width: view.size.width, height: view.size.height }
+    } else {
+        // Storage-only field capture rasterizes in scene coordinates. No
+        // attachment contributes an extent or needs an image dependency.
+        let [x, y, width, height] = desc.renderArea;
+        let limits = &encoder.device.adapter.properties.limits;
+        if desc.fieldSamples.is_null() || desc.colorAttachmentCount != 0 || local_color
+            || x != 0 || y != 0 || width == 0 || height == 0
+            || width > limits.max_framebuffer_width || height > limits.max_framebuffer_height
+        {
+            render_error(&encoder.device, locked, "Invalid attachmentless field raster extent");
+            return ptr::null_mut();
+        }
+        vk::Extent2D { width, height }
     };
-    let mut extent = vk::Extent2D { width: first.size.width, height: first.size.height };
     for (index, (view, usage)) in views.clone().enumerate() {
         if !same_device(&encoder.device, &view.device)
             || view.usage & usage == 0
@@ -499,7 +510,14 @@ impl RenderTargets<'_> {
                     scissor: vk::Rect2D, pad_colorless: bool) {
         let fragment = vk::PipelineStageFlags2::FRAGMENT_SHADER;
         if let Some(buffer) = &self.field_samples {
-            encoder.use_buffer(buffer, buffer_access(fragment, vk::AccessFlags2::SHADER_STORAGE_WRITE));
+            // The gather writes primitive samples. The subsequent field draw
+            // owns color and exact Z as storage images and only reads samples.
+            let access = if self.ordered_images[1].is_some() {
+                vk::AccessFlags2::SHADER_STORAGE_READ
+            } else {
+                vk::AccessFlags2::SHADER_STORAGE_WRITE
+            };
+            encoder.use_buffer(buffer, buffer_access(fragment, access));
         }
         for image in self.ordered_images.iter().flatten() {
             encoder.use_texture(image, image.range(), image_access(fragment,
@@ -550,14 +568,7 @@ impl RenderTargets<'_> {
             *native = match color {
                 None => vk::RenderingAttachmentInfo::default(),
                 Some(color) => {
-                    let clear = if matches!(
-                        color.view.format,
-                        vk::Format::R32_UINT
-                            | vk::Format::R8_UINT
-                            | vk::Format::R16_UINT
-                            | vk::Format::R32G32_UINT
-                            | vk::Format::R32G32B32A32_UINT
-                    ) {
+                    let clear = if convert::unsigned_color(color.view.format) {
                         vk::ClearValue {
                             color: vk::ClearColorValue {
                                 uint32: [

@@ -24,6 +24,8 @@ struct Image {
     std::vector<std::uint32_t> pixels;
 };
 inline thread_local Image image;
+using SubmitPixels=bool (*)(Cpu &,unsigned,const at1_tim2_transfer::Upload &,std::vector<std::uint32_t> &&);
+inline std::atomic<SubmitPixels> submit_pixels{};
 inline bool span(unsigned address,std::uint64_t bytes) noexcept {
     return address && address<=kRamSize && bytes<=kRamSize-address;
 }
@@ -141,7 +143,14 @@ inline void begin_native(Cpu &c) {
         std::copy_n(last,view_width,out.pixels.data()+std::size_t(y)*view_width);
     const at1_tim2_transfer::Upload value{{image_descriptor,0,0},view_width,view_height,0,
         {reinterpret_cast<const std::uint8_t *>(out.pixels.data()),out.pixels.size()*4}};
-    if(!at1_tim2_transfer::publish(c,ld32(loop+16),value))
+    // Transfer the image allocation to the render queue. Ordinary image
+    // subscribers that only accept a borrowed view copy before returning.
+    const auto submit=native::submit_pixels.load(std::memory_order_acquire);
+    const auto display=ld32(loop+16);
+    const bool published=submit ? at1_tim2_transfer::publish_with(c,display,value,
+        [&](Cpu &cpu,unsigned owner,const auto &upload){return submit(cpu,owner,upload,std::move(out.pixels));})
+        : at1_tim2_transfer::publish(c,display,value);
+    if(!published)
         throw std::runtime_error("Native movie image publication failed");
     st64(image_descriptor+32,(tex0&~(15ull<<26))|(std::uint64_t(std::bit_width(view_width)-1)<<26));
 }

@@ -21,20 +21,18 @@ std::uint32_t le32(const unsigned char* p) { return p[0]|(std::uint32_t(p[1])<<8
 std::uint16_t le16(const unsigned char* p) { return p[0]|(std::uint16_t(p[1])<<8); }
 bool tag(const unsigned char* p,const char* s) { return p[0]==s[0]&&p[1]==s[1]&&p[2]==s[2]&&p[3]==s[3]; }
 std::uint64_t key(TrackKey k) { return (std::uint64_t(k.archive)<<32)|k.member; }
-// Source24 -> existing mixer16 only. Deterministic nearest-even conversion,
-// no per-channel noise, resampling or extra playback cursor. int64 avoids
-// abs(INT32_MIN), signed shifts and overflow at positive full-scale rounding.
+// PCM24 and FLAC both provide a left-aligned signed sample. Round its low
+// word to nearest even in the same signed domain, including negative ties.
 std::int16_t mixer16(std::int32_t fullscale) {
-    const auto wide=std::int64_t(fullscale),magnitude=wide<0?-wide:wide;
-    auto rounded=magnitude/65536;const auto remainder=magnitude%65536;
-    if(remainder>32768||(remainder==32768&&(rounded&1)))++rounded;
-    const auto value=wide<0?-rounded:rounded;
-    return static_cast<std::int16_t>(std::clamp<std::int64_t>(value,-32768,32767));
+    const auto high = fullscale >> 16;
+    const auto low = static_cast<std::uint16_t>(fullscale);
+    const int increment = (low + 0x7fff + (high & 1)) >> 16;
+    return static_cast<std::int16_t>(std::min(high + increment, 32767));
 }
 std::int16_t pcm24(const unsigned char* p) {
-    const std::uint32_t raw=std::uint32_t(p[0])|(std::uint32_t(p[1])<<8)|(std::uint32_t(p[2])<<16);
-    const auto signed24=raw&0x800000?std::int64_t(raw)-0x1000000:std::int64_t(raw);
-    return mixer16(static_cast<std::int32_t>(signed24*256));
+    const auto aligned = (std::uint32_t(p[0]) << 8) | (std::uint32_t(p[1]) << 16) |
+                         (std::uint32_t(p[2]) << 24);
+    return mixer16(std::bit_cast<std::int32_t>(aligned));
 }
 #include "native_lossless_reader.inc"
 
@@ -158,30 +156,47 @@ bool LosslessMusicCatalog::replace(TrackKey track,std::uint64_t offset,std::span
     const auto l=reinterpret_cast<std::uintptr_t>(left.data()),r=reinterpret_cast<std::uintptr_t>(right.data());
     const auto bytes=left.size_bytes();
     if(l<r ? r-l<bytes : l-r<bytes) return false;
-    auto it=impl_->sources.find(key(track));if(it==impl_->sources.end()) return false;
-    auto& s=it->second;
-    if(!s.loop&&(offset>s.playback_frames||left.size()>s.playback_frames-offset)) return false;
-    if(!impl_->activate(s))return false;
-    std::array<unsigned char,max_block_frames*6> raw;
-    std::array<drflac_int16,max_block_frames*2> decoded;
-    std::size_t done=0;
-    // Map once, then advance inside the bounded source domain: UINT64_MAX
-    // playback offsets cannot overflow when crossing a loop boundary.
-    auto frame=offset;
-    if(s.loop&&frame>=s.loop->end) frame=s.loop->begin+(frame-s.loop->begin)%(s.loop->end-s.loop->begin);
-    while(done<left.size()) {
-        const auto end=s.loop?s.loop->end:s.playback_frames;
-        const auto count=static_cast<std::size_t>(std::min<std::uint64_t>(left.size()-done,end-frame));
-        if(!count) return false;
-        if(s.flac) {
-            if(!s.read_flac_cached(s.source_begin+frame,decoded.data()+done*2,count,s.source_begin+end)) return false;
-        } else if(!s.read(s.data+(s.source_begin+frame)*s.frame_bytes(),raw.data()+done*s.frame_bytes(),count*s.frame_bytes())) return false;
-        done+=count;frame+=count;
-        if(s.loop&&frame==s.loop->end) frame=s.loop->begin;
+    std::array<std::int16_t,max_block_frames*2> scratch;
+    if (!read_interleaved(track,offset,std::span(scratch).first(2*left.size()))) return false;
+    for (std::size_t i=0;i<left.size();++i) {
+        left[i]=scratch[2*i];
+        right[i]=scratch[2*i+1];
     }
-    for(std::size_t i=0;i<left.size();++i) {
-        left[i]=s.flac?decoded[i*2]:s.source_bits==24?pcm24(raw.data()+i*6):std::bit_cast<std::int16_t>(le16(raw.data()+i*4));
-        right[i]=s.flac?decoded[i*2+1]:s.source_bits==24?pcm24(raw.data()+i*6+3):std::bit_cast<std::int16_t>(le16(raw.data()+i*4+2));
+    return true;
+}
+
+bool LosslessMusicCatalog::read_interleaved(TrackKey track, std::uint64_t offset,
+                                            std::span<std::int16_t> samples) const {
+    if (samples.empty() || samples.size()%2 || samples.size()>max_block_frames*2) return false;
+    const auto frames = samples.size()/2;
+    const auto it = impl_->sources.find(key(track));
+    if (it == impl_->sources.end()) return false;
+    auto &s = it->second;
+    if (!s.loop && (offset > s.playback_frames || frames > s.playback_frames-offset)) return false;
+    if (!impl_->activate(s)) return false;
+    // Map once before advancing within the source window to avoid overflow
+    // even when the supplied playback offset is UINT64_MAX.
+    auto frame = offset;
+    if (s.loop && frame >= s.loop->end)
+        frame = s.loop->begin + (frame-s.loop->begin)%(s.loop->end-s.loop->begin);
+    while (!samples.empty()) {
+        const auto end = s.loop ? s.loop->end : s.playback_frames;
+        const auto count = std::min<std::size_t>(samples.size()/2, end-frame);
+        const auto at = s.source_begin + frame;
+        auto chunk = samples.first(count*2);
+        if (s.flac) {
+            if (!s.read_flac_cached(at,chunk.data(),count,s.source_begin+end)) return false;
+        } else if (s.source_bits == 16 && std::endian::native == std::endian::little) {
+            if (!s.read(s.data + at*4,reinterpret_cast<unsigned char *>(chunk.data()),chunk.size_bytes())) return false;
+        } else {
+            std::array<unsigned char,max_block_frames*6> raw;
+            if (!s.read(s.data + at*s.frame_bytes(),raw.data(),count*s.frame_bytes())) return false;
+            for (std::size_t i=0;i<chunk.size();++i)
+                chunk[i] = s.source_bits == 24 ? pcm24(raw.data()+i*3) : std::bit_cast<std::int16_t>(le16(raw.data()+i*2));
+        }
+        samples = samples.subspan(chunk.size());
+        frame += count;
+        if (s.loop && frame == end) frame=s.loop->begin;
     }
     return true;
 }

@@ -163,8 +163,9 @@ static void host_ranges(Context &c) {
     std::puts("PASS persistent host ranges: explicit initialization, publication and exact readback receipts");
 }
 
-static At1VkTexture texture(Context &c, At1VkTextureFormat format, At1VkTextureUsage usage, unsigned layers = 1, unsigned mips = 1) {
+static At1VkTexture texture(Context &c, At1VkTextureFormat format, At1VkTextureUsage usage, unsigned layers = 1, unsigned mips = 1, bool track = false) {
     auto d = AT1_VK_TEXTURE_DESCRIPTOR_INIT; d.size = {4, 4, layers}; d.format = format; d.usage = usage; d.mipLevelCount = mips;
+    d.trackDisplayPaint=track;
     auto t = at1VkDeviceCreateTexture(c.device, &d); require(t, "texture creation"); return t;
 }
 static At1VkTexelCopyTextureInfo image(At1VkTexture texture, unsigned mip = 0, unsigned layer = 0) {
@@ -309,7 +310,9 @@ static void reused_scene_targets(Context &c) {
     // passes, read by transfer, then reused in another submission. Record the
     // consumer first to ensure the recorder never relies on CPU record order.
     auto color=texture(c,At1VkTextureFormat_RGBA8Unorm,At1VkTextureUsage_ColorAttachment
-        |At1VkTextureUsage_StorageBinding|At1VkTextureUsage_CopySrc);
+        |At1VkTextureUsage_StorageBinding|At1VkTextureUsage_CopySrc,1,1,true);
+    const auto first_version=at1VkTextureDisplayPaint(color);
+    require(!first_version,"unwritten allocation has no submitted paint");
     auto depth=texture(c,At1VkTextureFormat_Depth32Float,At1VkTextureUsage_DepthStencilAttachment
         |At1VkTextureUsage_CopySrc);
     auto receipt=c.buffer(4096,At1VkBufferUsage_CopyDst,At1VkMemory_Readback);
@@ -337,6 +340,7 @@ static void reused_scene_targets(Context &c) {
     copy_read(c,consumer,color,receipt,2048);
     copy_read(c,consumer,depth,receipt,3072);
     auto reads=c.finish(consumer);
+    require(!at1VkTextureDisplayPaint(color),"unsubmitted color write invalidates the proof");
 
     auto producer=c.encoder();
     ca.clearValue={0,0,1,1}; da.depthClearValue=1.0f;
@@ -345,7 +349,10 @@ static void reused_scene_targets(Context &c) {
     paint(producer,true);
     paint(producer,false);
     c.submit(c.finish(producer));
+    require(!at1VkTextureDisplayPaint(color),"another writer remains unsubmitted");
     const auto fence=c.submit(reads);
+    const auto painted=at1VkTextureDisplayPaint(color);
+    require(painted && painted!=first_version,"queued color writes receive a new version");
     const auto bytes=c.read(receipt,4096,fence);
     for (unsigned y=0;y<4;++y) for (unsigned x=0;x<4;++x) {
         const auto offset=y*256+x*4;
@@ -358,6 +365,14 @@ static void reused_scene_targets(Context &c) {
         std::memcpy(&second,bytes.data()+3072+offset,4);
         require(first==0.25f && second==0.75f,"load and readback preserve the correct scene depth");
     }
+    auto reader=c.encoder();
+    copy_read(c,reader,color,receipt,0);
+    require(at1VkTextureDisplayPaint(color)==painted,"reading a picture preserves its version");
+    at1VkEncoderRelease(reader);
+    auto abandoned=c.encoder();
+    paint(abandoned,true);
+    at1VkEncoderRelease(abandoned);
+    require(at1VkTextureDisplayPaint(color)==painted,"discarded writer restores the submitted paint");
     at1VkTextureRelease(depth); at1VkTextureRelease(color); at1VkBufferRelease(receipt);
     std::puts("PASS reused scene targets: adjacent loads, explicit copy, reverse recording order");
 }
@@ -921,7 +936,7 @@ static void reader_publication(Context &c) {
             "a transfer read must not consume visibility needed by a later shader reader");
 
     auto td = AT1_VK_TEXTURE_DESCRIPTOR_INIT;
-    td.size = {1,1,1}; td.format = At1VkTextureFormat_R32Uint;
+    td.size = {1,1,1}; td.format = At1VkTextureFormat_R32Uint; td.trackDisplayPaint = true;
     td.usage = At1VkTextureUsage_StorageBinding | At1VkTextureUsage_TextureBinding | At1VkTextureUsage_CopySrc;
     const auto image = at1VkDeviceCreateTexture(c.device, &td);
     const auto view = at1VkTextureAddRef(image);
@@ -949,11 +964,30 @@ static void reader_publication(Context &c) {
     second = c.encoder(); image_reader.dispatch(second, {texture_entry, buffer_entry(1, result)}, {{.image=image},{.buffer=result,.writable=true}});
     at1VkEncoderCopyBufferToBuffer(second, result, 0, receipt, 12, 4);
     const auto image_consumer = c.finish(second);
-    c.submit(image_producer); const auto image_fence = c.submit(image_consumer);
+    require(!at1VkTextureDisplayPaint(image), "unsubmitted writers cannot certify display pixels");
+    c.submit(image_producer);
+    const auto paint = at1VkTextureDisplayPaint(image);
+    require(paint, "a submitted image writer establishes a paint");
+    const auto image_fence = c.submit(image_consumer);
+    require(at1VkTextureDisplayPaint(image)==paint, "sampling preserves the submitted paint");
     const auto image_bytes = c.read(receipt, 16, image_fence);
     const std::uint32_t expected[]{0x1234abcd, 0x1234abcd, 0x5678abcd, 0x5678abcd};
     require(std::memcmp(image_bytes.data(), expected, sizeof expected) == 0,
             "an image transfer read must preserve publication to a later sampled reader");
+    const auto pending_write = [&] {
+        const auto encoder = c.encoder();
+        image_writer.dispatch(encoder, {texture_entry}, {{.image=image,.writable=true}});
+        return encoder;
+    };
+    const auto abandoned = pending_write();
+    const auto recorded = c.finish(pending_write());
+    at1VkEncoderRelease(abandoned);
+    require(!at1VkTextureDisplayPaint(image), "an outstanding command list still owns a writer");
+    at1VkCommandBufferRelease(recorded);
+    require(at1VkTextureDisplayPaint(image)==paint, "abandoning all writers restores the prior paint");
+    require(c.submit(c.finish(pending_write())), "submit the replacement paint");
+    const auto next = at1VkTextureDisplayPaint(image);
+    require(next && next!=paint, "each submitted writer retires its predecessor's paint");
     at1VkTextureRelease(view); at1VkTextureRelease(image);
     at1VkBufferRelease(source); at1VkBufferRelease(result); at1VkBufferRelease(receipt);
     std::puts("PASS write publication survives transfer reads before later-list shader readers");

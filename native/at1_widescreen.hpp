@@ -17,6 +17,7 @@
 // Native wide scene and UI composition for the authenticated JP retail source.
 // The wide viewport is owned by the renderer. The ordinary battle draw may
 // fit its derived view before either copy is composed for rendering.
+namespace ps2 { class RetailElf; }
 namespace ps2::at1_widescreen {
 inline constexpr char kElfSha256[] = "2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15";
 inline constexpr std::uint32_t kProjection3dObservationPc = 0x003424c0;
@@ -91,8 +92,10 @@ public:
     // EE owner only: AFTER load_elf, BEFORE boot/guest execution. Verifies the
     // complete ELF hash and original RAM witnesses without changing guest data.
     // Default is disabled; no hot toggle, state restore or warm ELF reload.
+    bool bind_cold_boot(const RetailElf &source, std::string &error);
     bool bind_cold_boot(std::span<const std::uint8_t> elf, std::string &error);
     // The installed field HUD needs its original source, not Hor+ projection.
+    bool bind_encounter_cold_boot(const RetailElf &source, std::string &error);
     bool bind_encounter_cold_boot(std::span<const std::uint8_t> elf, std::string &error);
     bool enabled() const noexcept { return enabled_; }
     bool native_ui_active() const noexcept { return compose_ui(); }

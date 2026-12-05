@@ -217,15 +217,17 @@ public:
         // Retained consumers can outlive a reset; never reuse their IDs.
     }
 
-    std::shared_ptr<const Image> upload(SourceKey key, Upload upload, std::span<const std::uint8_t> bytes) {
-        return upload_ordered(key,upload,bytes,[] {});
+    std::shared_ptr<const Image> upload(SourceKey key, Upload upload, std::span<const std::uint8_t> bytes,
+                                        std::vector<std::uint32_t> *owned_words=nullptr) {
+        return upload_ordered(key,upload,bytes,[] {},owned_words);
     }
 
     // Recorded draws must keep the previous revision. A byte-identical
     // publication needs no ordering barrier because it creates no new value.
     template<class BeforeChange>
     std::shared_ptr<const Image> upload_ordered(SourceKey key, Upload upload,
-                                               std::span<const std::uint8_t> bytes, BeforeChange before_change) {
+                                               std::span<const std::uint8_t> bytes, BeforeChange before_change,
+                                               std::vector<std::uint32_t> *owned_words=nullptr) {
         const auto bits = bits_per_sample(upload.format);
         const auto count = std::uint64_t(upload.width) * upload.height;
         const auto max_samples = std::vector<std::uint32_t>{}.max_size();
@@ -259,11 +261,15 @@ public:
         if (!value->pixels) {
             auto pixels=std::make_shared<ImagePixels>();
             pixels->revision=value->revision;
-            pixels->samples.resize(static_cast<std::size_t>(count));
-            if (value->word_backed()) {
+            if (value->word_backed() && owned_words && owned_words->size()==count &&
+                bytes.data()==reinterpret_cast<const std::uint8_t *>(owned_words->data())) {
+                pixels->samples=std::move(*owned_words);
+            } else if (value->word_backed()) {
+                pixels->samples.resize(static_cast<std::size_t>(count));
                 // Transfer payloads need not be aligned. Never cast guest bytes to words.
                 std::memcpy(pixels->samples.data(),bytes.data(),bytes.size());
             } else {
+                pixels->samples.resize(static_cast<std::size_t>(count));
                 for (std::size_t i = 0; i < pixels->samples.size(); ++i) {
                     if (bits == 4) {
                         pixels->samples[i] = (bytes[i / 2] >> ((i & 1u) * 4)) & 15u;

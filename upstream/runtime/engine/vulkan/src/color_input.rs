@@ -36,7 +36,8 @@ pub fn lower(code: &[u32], binding: naga::ResourceBinding) -> Result<Vec<u32>, S
         (op == Op::TypeImage && a.first() == Some(&image)).then_some(a)).ok_or("missing color input type")?;
     // OpTypeImage operands after the dimension are Depth, Arrayed, MS and Sampled.
     if description.len() != 8 || description[2] != Dim::Dim2D as u32 ||
-        description[3..7] != [0,0,0,2] || description[7] != ImageFormat::Rgba8 as u32 {
+        description[3..7] != [0,0,0,2] ||
+        !matches!(ImageFormat::from_u32(description[7]), Some(ImageFormat::Rgba8 | ImageFormat::R32ui)) {
         return Err("expected a single-sampled 2D storage image".into());
     }
     // Other variables can share both the emitted image type and its pointer.

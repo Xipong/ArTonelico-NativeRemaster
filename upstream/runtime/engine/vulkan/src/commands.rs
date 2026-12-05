@@ -116,6 +116,7 @@ pub(crate) struct PooledEncoder {
     buffers: FastMap<usize, Arc<Buffer>>,
     textures: FastMap<usize, Arc<Texture>>,
     acquired_images: Vec<usize>,
+    display_writes: Vec<usize>,
     keep: Vec<Keep>,
     uploads: Vec<UploadLease>,
     compute: compute::ComputeBindings,
@@ -159,6 +160,9 @@ impl Drop for Recorded {
                     .reset_command_pool(native.pool, vk::CommandPoolResetFlags::empty());
             }
             native.buffers.clear();
+            for key in native.display_writes.drain(..) {
+                native.textures[&key].display_paint.as_ref().unwrap().writers.fetch_sub(1, Ordering::Release);
+            }
             native.textures.clear();
             native.acquired_images.clear();
             native.keep.clear();

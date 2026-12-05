@@ -8,6 +8,7 @@
 #include "ps2/memory.hpp"
 #include "ps2/system.hpp"
 #include "at1_text_overlay.hpp"
+#include "at1_retail_elf.hpp"
 #include "at1_text_bootstrap.hpp"
 #include "at1_ui_text.hpp"
 #include "at1_texture_labels.hpp"
@@ -713,6 +714,12 @@ static int run_game(int argc, char **argv) {
     };
     std::future<BootRead> boot_read;
     std::optional<BootRead> early_elf;
+    std::optional<ps2::RetailElf> retail_elf;
+    const auto prepare_boot = [&] {
+        if (early_elf) return;
+        early_elf = boot_read.valid() ? boot_read.get() : read_boot();
+        retail_elf.emplace(early_elf->bytes);
+    };
     std::optional<std::uint32_t> early_entry;
     // Joining on early exit happens before early_elf (the worker's input) dies.
     std::future<std::pair<bool, std::string>> text_prepare;
@@ -736,7 +743,7 @@ static int run_game(int argc, char **argv) {
         std::uint32_t entry = 0;
         // Load and bind the SAME byte buffer, not a second path read after
         // the image was loaded. Keep this bounded and Unicode-native.
-        if (!early_elf) early_elf = boot_read.valid() ? boot_read.get() : read_boot();
+        prepare_boot();
         auto &elf_input = *early_elf;
         if (elf_input.error) {
             std::fprintf(stderr, "[at1-wide] %s\n", elf_input.error);
@@ -752,16 +759,11 @@ static int run_game(int argc, char **argv) {
         }
         // Segments are in EE RAM; retain this buffer until the native source checks finish.
         std::string text_error;
-        // supports_elf computes SHA-256 over THIS loaded byte buffer. Its true
-        // result proves that the computed digest equals the pinned retail value;
-        // a launcher/path/serial assertion alone is not used as the pointer bind.
-        if (!ps2::at1_text::supports_elf(loaded_bytes) ||
+        if (retail_elf->bytes().empty() ||
             !ps2::at1_desktop_pointer::session().bind_cold_boot(ps2::at1_pointer::retail_sha256)) {
             std::fprintf(stderr, "[at1-pointer] actual boot ELF binding failed\n");
             return 2;
         }
-        // The successful supports_elf check above computed the hash from the
-        // SAME bytes just loaded into EE, not from a filename/launcher assertion.
         const auto verified_loaded_elf_sha256 = ps2::at1_pointer::retail_sha256;
         boot_mark("ee-elf-bound");
         const auto resource_path = install_dir / "fonts.at1res";
@@ -901,7 +903,7 @@ static int run_game(int argc, char **argv) {
             return 2;
         }
         if (opening_cold) {
-            if (!ps2::at1_fastboot::session().bind_cold_boot(loaded_bytes, {ps2::g_ram, ps2::kRamSize},
+            if (!ps2::at1_fastboot::session().bind_cold_boot(*retail_elf, {ps2::g_ram, ps2::kRamSize},
                                                          text_error, skip_title_opening)) {
                 std::fprintf(stderr, "[at1-fastboot] startup binding refused: %s\n", text_error.c_str());
                 return 2;
@@ -912,7 +914,7 @@ static int run_game(int argc, char **argv) {
         if (ps2::g_options.widescreen) {
             // Authenticate the original source producers before enabling the
             // native view. Binding and camera observations never patch EE data.
-            if (!ps2::at1_widescreen::session().bind_cold_boot(loaded_bytes, text_error)) {
+            if (!ps2::at1_widescreen::session().bind_cold_boot(*retail_elf, text_error)) {
                 std::fprintf(stderr, "[at1-wide] startup refused: %s\n", text_error.c_str());
                 return 2;
             }
@@ -920,7 +922,7 @@ static int run_game(int argc, char **argv) {
         } else if (window && opening_cold) {
             // The authored field HUD is a window layer even in classic 4:3.
             // Binding does not activate Hor+, its frame owner, or GS edits.
-            if (!ps2::at1_widescreen::session().bind_encounter_cold_boot(loaded_bytes, text_error))
+            if (!ps2::at1_widescreen::session().bind_encounter_cold_boot(*retail_elf, text_error))
                 std::fprintf(stderr, "[at1-encounter-source] classic startup fallback: %s\n", text_error.c_str());
         }
         // Bind text, UI and names to the already loaded ELF and the installed
@@ -932,7 +934,7 @@ static int run_game(int argc, char **argv) {
             if (!ok) text_error = std::move(reason);
         } else {
             boot_mark("text-bind-begin");
-            text_ok = ps2::at1_text::configure_from_environment(loaded_bytes, text_error);
+            text_ok = ps2::at1_text::configure_from_environment(ps2::at1_text::ColdTextElf(*retail_elf), text_error);
             boot_mark("text-bind-end");
         }
         if (!text_ok) {
@@ -943,6 +945,7 @@ static int run_game(int argc, char **argv) {
             std::fprintf(stderr, "[at1-text] startup state loading requires a new cold process; memory cards unchanged\n");
             return 2;
         }
+        retail_elf.reset();
         std::vector<std::uint8_t>().swap(direct_elf);
         boot_mark("ee-boot");
         ps2::boot(entry, args);
@@ -1022,7 +1025,7 @@ static int run_game(int argc, char **argv) {
     if (window) {
 #ifdef _WIN32
         if (load_path.empty() && ps2::g_options.replay_path.empty() && ps2::at1_text::requested()) {
-            early_elf = boot_read.valid() ? boot_read.get() : read_boot();
+            prepare_boot();
             if (early_elf->error) {
                 std::fprintf(stderr, "[at1-wide] %s\n", early_elf->error);
                 return 2;
@@ -1037,10 +1040,10 @@ static int run_game(int argc, char **argv) {
             }
             early_entry = entry;
             try {
-                text_prepare = std::async(std::launch::async, [&early_elf, boot_mark] {
+                text_prepare = std::async(std::launch::async, [&retail_elf, boot_mark] {
                     boot_mark("text-bind-begin");
                     std::string why;
-                    const bool ok = ps2::at1_text::configure_from_environment(early_elf->bytes, why);
+                    const bool ok = ps2::at1_text::configure_from_environment(ps2::at1_text::ColdTextElf(*retail_elf), why);
                     boot_mark("text-bind-end");
                     return std::pair(ok, std::move(why));
                 });

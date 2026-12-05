@@ -59,10 +59,14 @@ void native_surface_feedback_pixels(bool measure_frames=false) {
         struct Sample {unsigned x,y,w,h,u,v;};
         const auto copy=[&](std::uint64_t source,std::span<const Sample> samples,unsigned sampler=PSMCT24,
                             bool partial_mask=false,bool clip_scissor=false,
-                            bool fractional_linear=false,bool region_clamp=false) {
+                            bool fractional_linear=false,bool region_clamp=false,bool additive=false) {
             chart();
             auto state=gpu::state(blocks[1],PSMCT24,logical_w,logical_h);
             state.prim=0x116;state.texa=0x8000000080ull;
+            if(additive) {
+                state.prim|=0x40;
+                state.ctx[0].alpha=0x48; // Cs*As/128 + Cd
+            }
             if(fractional_linear)state.ctx[0].tex1=(1ull<<5)|(1ull<<6);
             if(region_clamp)state.ctx[0].clamp=2ull|(2ull<<2)|(1023ull<<14)|(511ull<<34);
             if (partial_mask) state.ctx[0].frame|=1ull<<32;
@@ -81,7 +85,7 @@ void native_surface_feedback_pixels(bool measure_frames=false) {
                     r[15+axis]=std::bit_cast<unsigned>(float((axis?p.v:p.u)*16+(fractional_linear ? 13 : 8)));
                     r[18+axis]=std::bit_cast<unsigned>(float(((axis?p.v:p.u)+(axis?p.h:p.w))*16+(fractional_linear ? 13 : 8)));
                 }
-                r[11]=255u<<8;r[13]=0x80808080u;r[20]=std::bit_cast<unsigned>(1.f);
+                r[11]=255u<<8;r[13]=additive ? 0x40808080u : 0x80808080u;r[20]=std::bit_cast<unsigned>(1.f);
             }
             material.surface=source;
             SceneBatch draw{};
@@ -111,6 +115,20 @@ void native_surface_feedback_pixels(bool measure_frames=false) {
         for(unsigned y=top;y<top+rows;++y)for(unsigned x=left;x<left+step;++x)
             wanted[y*width+x]=pixels[0][(y-40*density)*width+x-step];
         check(wanted,"native source sampling lost physical color detail");
+        const auto before_blend=world_color_copies;
+        measure_world=true;
+        copy(resources->colors[0].value,patch,PSMCT24,false,false,false,false,true);
+        for(unsigned y=top;y<top+rows;++y)for(unsigned x=left;x<left+step;++x) {
+            const auto source=pixels[0][(y-40*density)*width+x-step];
+            auto &dest=wanted[y*width+x];
+            for(unsigned shift:{0u,8u,16u}) {
+                const auto result=std::min(255u,((dest>>shift)&255u)+(((source>>shift)&255u)>>1u));
+                dest=(dest&~(255u<<shift))|(result<<shift);
+            }
+        }
+        check(wanted,"additive named surface lost CT24 color or rounding");
+        measure_world=false;
+        if(g_native_color_state)need(world_color_copies==before_blend,"additive named surface copied destination color");
         const std::array clipped{Sample{160,logical_h/2,80,40,80,40}};
         const std::array beyond_edge{Sample{160,logical_h+16,80,40,80,40}};
         const auto before_copy=world_color_copies;
@@ -164,7 +182,8 @@ void native_surface_feedback_pixels(bool measure_frames=false) {
                 std::array<Sample,32> patches;
                 for(unsigned i=0;i<patches.size();++i)
                     patches[i]={80+40*(i%8),40+64*(i/8),32,32,96+(11*i+frame)%240,80+(3*i+frame)%160};
-                const auto before=render_passes;
+                const auto before=render_passes,draws_before=world_raster_draws;
+                measure_world=true;
                 const auto start=std::chrono::steady_clock::now();
                 const auto cpu=std::clock();
                 copy(resources->colors[1].value,patches,PSMCT24,false,false,true);
@@ -173,12 +192,15 @@ void native_surface_feedback_pixels(bool measure_frames=false) {
                 hw::scene_encode(encoder,~0u);
                 pc_material_test::submit(encoder);
                 pc_material_test::fence();
-                if(frame>=4)std::printf("SCREEN wall_ms=%.6f cpu_ms=%.6f passes=%u\n",
+                measure_world=false;
+                if(frame>=4)std::printf("SCREEN wall_ms=%.6f cpu_ms=%.6f passes=%u draws=%u submit=%llu\n",
                     std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count(),
-                    (std::clock()-cpu)*1000./CLOCKS_PER_SEC,render_passes-before);
+                    (std::clock()-cpu)*1000./CLOCKS_PER_SEC,render_passes-before,world_raster_draws-draws_before,
+                    (unsigned long long)at1VkDeviceGetCompletedSubmissionIndex(g_device));
             }
             std::uint64_t hash=14695981039346656037ull;
             for(unsigned color:read())hash=(hash^color)*1099511628211ull;
+            at1VkFinishQueueTiming(g_device);
             std::printf("SCREEN_PIXELS %016llx\n",(unsigned long long)hash);
         }
         copy(resources->colors[0].value,whole);

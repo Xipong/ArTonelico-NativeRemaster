@@ -184,7 +184,7 @@ struct SceneWorldDraw {
 };
 // Requires a source accepted by scene_source::valid, as supplied by
 // gpu::draw_world_geometry; the render-owner adapter does not mutate it.
-void scene_world_draw(const SceneWorldDraw &);
+void scene_world_draw(SceneWorldDraw);
 void scene_world_prepare(const scene_source::WorldMeshResource &);
 void scene_world_prepare_batch(std::span<const scene_source::WorldMeshResource>);
 void scene_world_uv_prepare(std::shared_ptr<scene_source::WorldUvValue>);
@@ -237,7 +237,7 @@ struct SceneTexture {
     std::uint64_t encounter_field{}; // authored field-camera generation on the sealed color
     at1::dialogue_scene::Receipt dialogue;
     desktop_input::GeometryReceipt geometry;
-    std::uint64_t color_serial{}; // immutable for one uninterrupted color lease
+    std::uint64_t color_serial{}; // identifies the color until the next writer
     explicit operator bool() const { return color && owner && generation; }
 };
 // A refused destination must not publish a seal or consume one-shot layers.

@@ -15,9 +15,19 @@ struct PhysicalWorldOperand {
     bool operator==(const PhysicalWorldOperand &) const = default;
 };
 
+// A room's mutable camera channel can publish at the same timestamp. Keep
+// the exact observation used to choose a cached visual background for its
+// subsequent raster and presentation receipt.
+struct PrefixWorldSample {
+    const SceneWorldDraw *source{};
+    std::unique_ptr<SceneWorldDraw> evaluated;
+    scene_source::Camera camera;
+    const SceneWorldDraw &draw() const { return evaluated ? *evaluated : *source; }
+};
+
 std::optional<PhysicalWorldOperand> physical_world_operand(
         OwnedScene::WorldPose &pose,const OwnedScene::World &world,const Gen &target,std::int64_t time,const auto &room_outside,
-        const PhysicalWorldOperand *prior=nullptr) {
+        const PhysicalWorldOperand *prior=nullptr,std::vector<PrefixWorldSample> *samples=nullptr) {
     if (time<0 || !world.object || !world.visible(time)) return {};
     const auto &node=world.resource_at(time);
     if (!node.mesh || !node.mesh->source || !node.material || node.sampled_surface ||
@@ -26,6 +36,12 @@ std::optional<PhysicalWorldOperand> physical_world_operand(
     if (node.player_qa_source && at1_input_response::enabled()) return {};
 #endif
     const auto &sample=OwnedScene::sample_world(pose,world,node,time);
+    if (samples) {
+        auto &saved=samples->emplace_back();
+        saved.source=&node.source;
+        saved.camera=*pose.view;
+        if (&sample!=saved.source) saved.evaluated=std::make_unique<SceneWorldDraw>(sample);
+    }
     // A culled member contributes no samples to any attachment. The recording
     // shares this exact sampled aperture with the remaining World actions.
     if(room_outside(node.source,sample.object,*pose.view))return PhysicalWorldOperand{};
@@ -40,6 +56,7 @@ std::optional<PhysicalWorldOperand> physical_world_operand(
             return {};
     }
     if (!sample.object.geometry) return {};
+    resolve_world_texture(node);
     const auto &material=*node.material;
     const auto &texture=material.replacement ? material.replacement->texture : node.texture;
     if ((material.replacement || sample.native_image) && !texture) return {};

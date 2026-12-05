@@ -42,6 +42,17 @@ impl Encoder {
     pub(super) unsafe fn state_mut(&self) -> &mut EncoderState {
         &mut *self.state.get()
     }
+    // Upload leases only protect host-visible memory through submission.
+    // No Vulkan command or pass state changes while reserving or publishing one.
+    pub(super) unsafe fn upload_state(&self) -> Option<&mut EncoderState> {
+        let state = self.state_mut();
+        if state.native.is_some() && !state.failed {
+            return Some(state);
+        }
+        state.failed = true;
+        fail(&self.device, "Upload requires a recording encoder");
+        None
+    }
     pub(super) unsafe fn outside_pass(&self) -> Option<&mut EncoderState> {
         let state = self.state_mut();
         if state.native.is_some() && (*self.pass.get()).is_none() && !state.failed {
@@ -106,6 +117,13 @@ impl EncoderState {
                                      range: vk::ImageSubresourceRange, access: TextureState) {
         self.retain_texture(texture);
         let native = self.native.as_mut().unwrap();
+        if let Some(paint) = &texture.display_paint {
+            let key = texture as *const Texture as usize;
+            if writes(access.access) && !native.display_writes.contains(&key) {
+                paint.writers.fetch_add(1, Ordering::AcqRel);
+                native.display_writes.push(key);
+            }
+        }
         let boundary = texture.boundary();
         // Combined depth/stencil formats use one layout for both aspects.
         let range = range.aspect_mask(convert::aspects(texture.format));
@@ -212,6 +230,7 @@ pub(super) unsafe fn new_state(device: &Device) -> Result<EncoderState, vk::Resu
                 buffers: FastMap::default(),
                 textures: FastMap::default(),
                 acquired_images: Vec::new(),
+                display_writes: Vec::new(),
                 keep: Vec::new(),
                 uploads: Vec::new(),
                 compute: compute::ComputeBindings::default(),

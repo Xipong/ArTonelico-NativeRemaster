@@ -60,7 +60,7 @@ void draw(const State &s, const Vertex *v, int count, const at1::hud_source::Tex
 void draw_raster_band(const State &,const Vertex *,const ::at1::display_resources::RasterBand &);
 std::optional<scene_source::RoomViewport> room_viewport(const Context &);
 // Direct, ordered source object: transforms/camera never rebuild local vertices.
-void draw_world_geometry(const MaterialState &,const scene_source::WorldDraw &,const scene_source::Camera *camera=nullptr,
+void draw_world_geometry(const MaterialState &,scene_source::WorldDraw,const scene_source::Camera *camera=nullptr,
                          std::optional<std::uint64_t> frame=std::nullopt,const scene_source::WorldActorPose *actor=nullptr,
                          const scene_source::WorldRoomView *room=nullptr,std::uint64_t texture_surface=0);
 void retire_world_geometry(std::uint32_t begin,std::uint32_t bytes,scene_source::VisualTime retired={});
@@ -80,6 +80,7 @@ bool draw_battle_numbers(const at1::native_ui::CanvasTarget &, const at1::battle
 bool draw_window_ui(const at1::window_ui::Canvas &, const char **reason = nullptr);
 bool prepend_authored_hud(const at1::window_ui::Canvas &);
 void publish_image(const at1_tim2_transfer::Upload &);
+void publish_image(const at1_tim2_transfer::Upload &,std::vector<std::uint32_t> *owned_words);
 // Full logical surface update; the native owner preserves its alpha and depth.
 void upload_surface_rgb24(std::uint64_t resource,unsigned width,unsigned height,
                           std::span<const std::uint8_t> rgb,bool surround=false,

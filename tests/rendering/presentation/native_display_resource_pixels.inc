@@ -66,7 +66,11 @@ void native_display_resource_pixels() {
         hw::scene_surface_bindings({});
     };
     {
+        const auto gen=make_gen(width,height,width,height);
         gpu::VisualSceneOutput::Slot slot;
+        slot.target=::at1::vulkan_scene::VisualTarget::retain({1,width,height},gen->id,
+            gen->color,gen->depth,0xffffffu);
+        need(slot.target!=nullptr,"allocate a tracked paint target");
         gpu::WindowPlan window{};
         window.content=1;
         std::uint32_t words[8]={width,height,0,0,0,width,height,0x80000000u};
@@ -80,11 +84,18 @@ void native_display_resource_pixels() {
         slot.base_paint_serial=slot.paint_serial;
         slot.paint_serial+=2;
         slot.changed_pixels=std::array<unsigned,4>{0,0,8,8};
-        std::uint64_t base_tag{};
-        const auto partial=gpu::visual::blit_tag(&slot,words,window,&base_tag);
-        need(partial!=first && partial!=second && base_tag==first,"damage uses its exact older paint");
+        const auto partial=gpu::visual::blit_tag(&slot,words,window);
+        using gpu::visual::damage_since;
+        need(partial!=first && partial!=second && damage_since(partial,first)==slot.changed_pixels,
+             "damage uses its exact older paint");
+        slot.base_paint_serial=slot.paint_serial++;
+        slot.changed_pixels=std::array<unsigned,4>{5,9,10,7};
+        const auto latest=gpu::visual::blit_tag(&slot,words,window);
+        need(damage_since(latest,first)==std::array<unsigned,4>{0,0,15,16},
+             "a swapchain image two paints behind needs both changed rectangles");
+        need(!damage_since(latest,second),"an unrelated paint cannot supply preserved pixels");
         words[7]^=4u;
-        need(gpu::visual::blit_tag(&slot,words,window,&base_tag)!=partial && !base_tag,
+        need(!damage_since(gpu::visual::blit_tag(&slot,words,window),latest),
              "changing the filter invalidates pixel and damage identities");
     }
     std::array<Pixels,clears.size()> expected;

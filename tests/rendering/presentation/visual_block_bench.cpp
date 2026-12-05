@@ -29,6 +29,18 @@ extern "C" At1VkComputePipeline __wrap_at1VkDeviceCreateComputePipeline(At1VkDev
     return pipeline;
 }
 
+extern "C" void __real_at1VkRenderPassDrawWithState(At1VkRenderPass,const At1VkRenderDrawState *,std::uint32_t,std::uint32_t,std::uint32_t,std::uint32_t);
+extern "C" void __wrap_at1VkRenderPassDrawWithState(At1VkRenderPass pass,const At1VkRenderDrawState *state,
+        std::uint32_t vertices,std::uint32_t instances,std::uint32_t first,std::uint32_t instance) {
+    // The same harness also builds against the earlier compute-only renderer.
+    if(counting && state->setPipeline) {
+        [&](const auto &gpu) {
+            if constexpr(requires {gpu.field_fold;})counting->field+=state->pipeline==gpu.field_fold;
+        }(ps2::renderer::gpu::hw::g_gpu);
+    }
+    __real_at1VkRenderPassDrawWithState(pass,state,vertices,instances,first,instance);
+}
+
 extern "C" void __real_at1VkEncoderDispatch(At1VkEncoder,const At1VkComputeDispatch *,std::size_t,const At1VkComputeUse *,std::size_t);
 extern "C" void __wrap_at1VkEncoderDispatch(At1VkEncoder enc,const At1VkComputeDispatch *work,std::size_t count,const At1VkComputeUse *uses,std::size_t n) {
     if(counting)for(std::size_t i=0;i<count;++i) {
@@ -278,8 +290,7 @@ int bench(unsigned w,unsigned h,unsigned warmup,unsigned samples,const char *pat
         g_surface_width=drawable_w;
         g_surface_height=drawable_h;
         g_surface_format=At1VkTextureFormat_BGRA8Unorm;
-        const std::array formats{g_surface_format};
-        need(prepare_surface_programs(formats) && select_surface_programs(),"prepare display compositor");
+        need(select_surface_programs(),"prepare display compositor");
         auto desc=AT1_VK_TEXTURE_DESCRIPTOR_INIT;
         desc.size={drawable_w,drawable_h,1};
         desc.format=g_surface_format;

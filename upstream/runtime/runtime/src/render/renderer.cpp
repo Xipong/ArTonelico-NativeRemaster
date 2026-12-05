@@ -266,7 +266,15 @@ struct ImageUploadWork {
     explicit ImageUploadWork(const at1_tim2_transfer::Upload &value)
         :source(value.source),width(value.width),height(value.height),format(value.format),
          pixels(value.pixels.begin(),value.pixels.end()) {}
-    at1_tim2_transfer::Upload view() const {return {source,width,height,format,pixels};}
+    std::unique_ptr<std::vector<std::uint32_t>> words;
+    ImageUploadWork(const at1_tim2_transfer::Upload &value,std::vector<std::uint32_t> &&rgba)
+        :source(value.source),width(value.width),height(value.height),format(value.format),
+         words(std::make_unique<std::vector<std::uint32_t>>(std::move(rgba))) {}
+    at1_tim2_transfer::Upload view() const {
+        if(words)return {source,width,height,format,
+            {reinterpret_cast<const std::uint8_t *>(words->data()),words->size()*sizeof(std::uint32_t)}};
+        return {source,width,height,format,pixels};
+    }
 };
 struct ImageRetirement {std::uint64_t object;};
 using SurfaceUploadWork=at1_backdrop_source::SurfaceImage;
@@ -493,15 +501,14 @@ bool submit_ordered_placement(const std::shared_ptr<const scene_source::WorldDra
     // The author validates the instance at replacement and leases the matching
     // camera publication independently.
     if (!gpu_on() || !instance || !camera) return false;
-    const auto visual=g_visual_owners.camera(*camera);
     if (!queue::active()) {
         if (tail_trace::range().first) draw_trace::begin_source(last_draw_seal+1);
         const draw_trace::Current trace(draw_trace::source_frame);
-        draw_field_placement(*instance,*camera,frame.value_or(camera->sample),true,nullptr,nullptr,visual);
+        draw_field_placement(*instance,*camera,frame.value_or(camera->sample),true,nullptr,nullptr,g_visual_owners.camera(*camera));
         return true;
     }
     if (!coalesce)
-        return submit_world_work(g_world_draws,0,WorldWork{FieldPlacementRun{camera,instance,{},1,frame,owner,visual}});
+        return submit_world_work(g_world_draws,0,WorldWork{FieldPlacementRun{camera,instance,{},1,frame,owner,g_visual_owners.camera(*camera)}});
     if (queue::role()!=queue::Role::Emulation) return false;
     auto &ring=queue::render();
     const auto stamp=world_stamp(0);
@@ -515,8 +522,8 @@ bool submit_ordered_placement(const std::shared_ptr<const scene_source::WorldDra
     finish_field_placements();
     g_field_schedules.admit(stamp.scene);
     DeferredWorldWork<WorldWork> deferred;
-    const FieldPlacementRun run{camera,instance,{},1,frame,owner,visual};
-    if (!submit_world_work(g_world_draws,0,WorldWork{run},&deferred)) return false;
+    FieldPlacementRun run{camera,instance,{},1,frame,owner,g_visual_owners.camera(*camera)};
+    if (!submit_world_work(g_world_draws,0,WorldWork{std::move(run)},&deferred)) return false;
     g_field_placements={&ring,std::get_if<FieldPlacementRun>(deferred.item),stamp,deferred.receipt,{}};
     return true;
 }
@@ -629,6 +636,12 @@ bool submit_source_image(Cpu &,unsigned,const at1_tim2_transfer::Upload &source)
     return submit_world_work(g_world_preparations,3,WorldPreparation{ImageUploadWork{source}});
 }
 
+bool submit_movie_pixels(Cpu &,unsigned,const at1_tim2_transfer::Upload &source,std::vector<std::uint32_t> &&rgba) {
+    if(!gpu_on() || !source.valid())return false;
+    if(!queue::active()) {gpu::publish_image(source,&rgba);return true;}
+    return submit_world_work(g_world_preparations,3,WorldPreparation{ImageUploadWork{source,std::move(rgba)}});
+}
+
 void retire_source_images(Cpu &,std::uint64_t object) {
     if(!gpu_on())return;
     if(!queue::active()) {retire_image_binding(object);return;}
@@ -686,7 +699,7 @@ void consume_world_geometry(const queue::Header &header,const std::uint8_t *payl
             else if(const auto *value=std::get_if<scene_source::WorldMeshResource>(&work.group))
                 gpu::prepare_world_geometry(*value);
             else if(const auto *value=std::get_if<ImageUploadWork>(&work.group))
-                gpu::publish_image(value->view());
+                gpu::publish_image(value->view(),value->words.get());
             else if(const auto *value=std::get_if<ImageRetirement>(&work.group))
                 retire_image_binding(value->object);
             else if(const auto *value=std::get_if<::at1::display_resources::Turn>(&work.group))
@@ -1141,7 +1154,7 @@ void draw_field_placement(const scene_source::WorldDraw &instance,const scene_so
         auto publication=instance;
         publication.placement_visual=std::move(visual);
         const auto &binding=g_world_material_bindings[(instance.prim>>9)&1u];
-        gpu::draw_world_geometry(g_state,publication,&camera,frame,actor,room,binding.surface);
+        gpu::draw_world_geometry(g_state,std::move(publication),&camera,frame,actor,room,binding.surface);
     }
 }
 
@@ -1178,7 +1191,7 @@ void draw_world(const scene_source::WorldDraw &draw,bool raster,const scene_sour
     auto resolved=draw;
     if(visual)resolved.placement_visual=std::move(visual);
     resolved.image_source=binding.image;resolved.palette_source=binding.palette;resolved.mip_sources=binding.mips;
-    gpu::draw_world_geometry(g_state,resolved,camera,frame,nullptr,nullptr,binding.surface);
+    gpu::draw_world_geometry(g_state,std::move(resolved),camera,frame,nullptr,nullptr,binding.surface);
 }
 
 // Decoded once from the authored material record, separately from local
@@ -1273,6 +1286,7 @@ static void init_for_window([[maybe_unused]] const WindowTarget *target) {
     at1_geometry::world_mesh_prepare.store(prepare_world_geometry,std::memory_order_release);
     at1_geometry::world_mesh_prepare_batch.store(prepare_world_geometry_batch,std::memory_order_release);
     at1_tim2_transfer::submit.store(submit_source_image,std::memory_order_release);
+    at1_fmv::native::submit_pixels.store(submit_movie_pixels,std::memory_order_release);
     at1_tim2_transfer::retire.store(retire_source_images,std::memory_order_release);
     at1_backdrop_source::surface_submit.store(submit_surface_image,std::memory_order_release);
     ::at1::display_resources::consumer.store(submit_native_display,std::memory_order_release);

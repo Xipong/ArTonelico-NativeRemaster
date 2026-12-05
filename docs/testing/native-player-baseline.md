@@ -120,7 +120,11 @@ python tools/retail_workload/run.py --before run/base --after run/candidate \
 ```
 
 Run on an idle host with a visible SDL window and an active stereo audio
-device. Both binaries use fresh per-process shader caches. Native defaults for
+device. Both binaries use fresh per-process shader caches by default. Add
+`--warm-shader-cache` to copy each revision’s driver cache from its complete
+capture replay into each timed run. This measures gameplay after shader
+compilation and keeps all submission times, including any remaining stalls.
+Native defaults for
 the allocator and driver thread pool are inherited. For software Vulkan,
 build both sides with `--software` and select the same loader ICD in the
 environment. Report the actual adapter and audio backend alongside all ratios.
@@ -150,6 +154,13 @@ Pass `--x-server-pid` and `--pulse-pid` to charge dedicated X11 and PulseAudio
 servers, including final output retirement (`xdpyinfo` and `pactl` must be
 on PATH). Use the same `--lock` for competing jobs on the benchmark host.
 The default threshold is 10 for each of the three median paired ratios.
+Use `--gpu-only --factor 2` to require a 50% reduction in the sum of Vulkan
+submission times. This mode retains the complete image and replay checks. Add
+`--gpu-from-source 1600` to require the same reduction for a room reached
+during a boot route. This interval includes every submission after the last
+visual preceding the requested tick through final queue retirement.
+Use the same queue-timing implementation on both builds. The opening timestamp
+follows swapchain image availability and the closing timestamp precedes Present.
 A single route, software device or selected set of images describes that
 specific workload. Retain the seed, per-run receipt, log and captured files
 when evaluating additional scenes or hardware.

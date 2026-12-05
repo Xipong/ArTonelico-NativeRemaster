@@ -134,9 +134,22 @@ impl TextureState {
         layout: vk::ImageLayout::UNDEFINED,
     };
 }
+#[derive(Default)]
+pub(crate) struct DisplayPaint {
+    pub writers: std::sync::atomic::AtomicUsize,
+    pub serial: std::sync::atomic::AtomicU64,
+}
+impl DisplayPaint {
+    pub fn submitted(&self) {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        self.serial.store(NEXT.fetch_add(1, Ordering::Relaxed), Ordering::Release);
+        self.writers.fetch_sub(1, Ordering::Release);
+    }
+}
 pub(crate) struct Texture {
     pub raw: vk::Image,
     pub storage: TextureStorage,
+    pub display_paint: Option<DisplayPaint>,
     pub device: Arc<Device>,
     // This ABI only creates 2D and 2D-array images; depth is the array count.
     pub size: vk::Extent3D,
@@ -704,6 +717,7 @@ unsafe fn create_texture(
     let mut texture = Texture {
         raw,
         storage: TextureStorage::Owned(Some(allocation)),
+        display_paint: (d.trackDisplayPaint != 0).then(DisplayPaint::default),
         device: device.clone(),
         size,
         mip_count: d.mipLevelCount,
@@ -875,6 +889,14 @@ pub unsafe extern "C" fn at1VkTextureGetDepthOrArrayLayers(h: At1VkTexture) -> u
 #[no_mangle]
 pub unsafe extern "C" fn at1VkTextureGetMipLevelCount(h: At1VkTexture) -> u32 {
     ref_handle::<Texture, _>(h).mip_count
+}
+#[no_mangle]
+pub unsafe extern "C" fn at1VkTextureDisplayPaint(h: At1VkTexture) -> u64 {
+    let Some(texture) = h.cast::<Texture>().as_ref() else { return 0 };
+    match &texture.display_paint {
+        Some(paint) if paint.writers.load(Ordering::Acquire) == 0 => paint.serial.load(Ordering::Acquire),
+        _ => 0,
+    }
 }
 #[no_mangle]
 pub unsafe extern "C" fn at1VkTextureGetUsage(h: At1VkTexture) -> At1VkTextureUsage {

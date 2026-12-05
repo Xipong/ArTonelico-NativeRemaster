@@ -6,6 +6,7 @@
 
 // Source-bound JP title-opening input alias / opt-in skip, never a global FMV
 // switch. Both modes use the same four certified AOT sites and native cleanup.
+namespace ps2 { class RetailElf; }
 namespace ps2::at1_fastboot {
 inline constexpr std::uint32_t kTitleMovieEntry = 0x0014c8bc;
 inline constexpr std::uint32_t kMovieLoopEntry = 0x0014cfe4;
@@ -24,6 +25,8 @@ public:
     bool bind_cold_boot(std::span<const std::uint8_t> actual_boot_elf,
                         std::span<const std::uint8_t> ram, std::string &error,
                         bool automatic = true);
+    bool bind_cold_boot(const RetailElf &elf, std::span<const std::uint8_t> ram,
+                        std::string &error, bool automatic = true);
     void cancel() noexcept;
     Phase phase() const noexcept { return phase_; }
     // Only automatic skip retains the historical permanent warm-state/replay
