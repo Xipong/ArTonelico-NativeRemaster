@@ -46,7 +46,7 @@ def prepare(root: Path, archives: Path) -> None:
 
 
 def runtime_environment(root: Path, runtime: Path, multiarch: str,
-                        inherited: dict[str, str]) -> dict[str, str]:
+                        inherited: dict[str, str], validation_root: Path | None = None) -> dict[str, str]:
     root = root.resolve()
     runtime = runtime.resolve()
     if inherited.get('MESA_VK_VERSION_OVERRIDE'):
@@ -59,9 +59,11 @@ def runtime_environment(root: Path, runtime: Path, multiarch: str,
     icd = json.loads(drivers[0].read_text())
     original = Path(icd['ICD']['library_path'])
     library = root / original.relative_to('/') if original.is_absolute() else libdir / original
-    layers = root / 'usr/share/vulkan/explicit_layer.d'
+    validation_root = validation_root.resolve() if validation_root else root
+    layers = validation_root / 'usr/share/vulkan/explicit_layer.d'
+    validation_library = validation_root / 'usr/lib' / multiarch / 'libVkLayer_khronos_validation.so'
     required = [library, libdir / 'libvulkan.so.1',
-                libdir / 'libVkLayer_khronos_validation.so',
+                validation_library,
                 layers / 'VkLayer_khronos_validation.json',
                 root / 'usr/include/X11/Xlib.h', libdir / 'libX11.so']
     required += [root / 'usr/bin' / name for name in ('vulkaninfo', 'Xvfb', 'xvfb-run', 'xauth')]
@@ -74,7 +76,7 @@ def runtime_environment(root: Path, runtime: Path, multiarch: str,
     driver = runtime / 'lvp.json'
     driver.write_text(json.dumps(icd) + '\n')
     validation = json.loads((layers / 'VkLayer_khronos_validation.json').read_text())
-    validation['layer']['library_path'] = str(libdir / 'libVkLayer_khronos_validation.so')
+    validation['layer']['library_path'] = str(validation_library)
     relocated_layers = runtime / 'layers'
     relocated_layers.mkdir(exist_ok=True)
     (relocated_layers / 'VkLayer_khronos_validation.json').write_text(json.dumps(validation) + '\n')
@@ -106,8 +108,8 @@ def verify_summary(summary: str) -> dict:
 
 
 def configure(root: Path, runtime: Path, multiarch: str,
-              inherited: dict[str, str]) -> tuple[dict[str, str], dict]:
-    environment = runtime_environment(root, runtime, multiarch, inherited)
+              inherited: dict[str, str], validation_root: Path | None = None) -> tuple[dict[str, str], dict]:
+    environment = runtime_environment(root, runtime, multiarch, inherited, validation_root)
     probe = subprocess.run([str(root.resolve() / 'usr/bin/vulkaninfo'), '--summary'],
                            env=environment, text=True, capture_output=True, timeout=30)
     print(probe.stdout, end='')
@@ -115,6 +117,12 @@ def configure(root: Path, runtime: Path, multiarch: str,
     if probe.returncode:
         raise RuntimeError(f'Vulkan runtime probe failed ({probe.returncode}): {probe.stderr}')
     result = verify_summary(probe.stdout)
+    if validation_root is not None:
+        layer = re.search(r'^VK_LAYER_KHRONOS_validation[ \t]+[^\n]*?\b(\d+\.\d+\.\d+)[ \t]+version[ \t]+\d+',
+                          probe.stdout, re.M)
+        if not layer or tuple(map(int, layer[1].split('.'))) < (1, 4, 363):
+            raise RuntimeError('Vulkan validation layer 1.4.363 or newer was not enumerated')
+        result['validation_layer_api'] = tuple(map(int, layer[1].split('.')))
     (runtime / 'vulkan-runtime.json').write_text(json.dumps(result, indent=2) + '\n')
     return environment, result
 
@@ -126,6 +134,7 @@ def main() -> None:
     parser.add_argument('--archives', required=True, type=Path)
     parser.add_argument('--runtime', type=Path)
     parser.add_argument('--sdk', type=Path)
+    parser.add_argument('--validation-layer-root', type=Path)
     args = parser.parse_args()
     if args.operation == 'prepare':
         prepare(args.root, args.archives)
@@ -135,7 +144,7 @@ def main() -> None:
     if not (args.root / RECEIPT).is_file():
         prepare(args.root, args.archives)
     multiarch = subprocess.check_output(['gcc', '-print-multiarch'], text=True).strip()
-    environment, _ = configure(args.root, args.runtime, multiarch, dict(os.environ))
+    environment, _ = configure(args.root, args.runtime, multiarch, dict(os.environ), args.validation_layer_root)
     environment['AT1_LINUX_VULKAN_ROOT'] = str(args.sdk.resolve())
     with open(os.environ['GITHUB_ENV'], 'a') as output:
         for name in ('AT1_LINUX_VULKAN_ROOT', 'XDG_RUNTIME_DIR', 'LD_LIBRARY_PATH',

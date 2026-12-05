@@ -7,9 +7,19 @@ struct MaterialEndpoint {
 
 void initialize_material_motion(unsigned format) {
     initialize(format);
-    // The logical CT24 source preserves the hidden attachment alpha.
-    submit(encode(true));
-
+    // Restore through the source owner: a raw Vulkan clear bypasses the state
+    // describing the hidden alpha kept by the subsequent CT24 RGB fill.
+    SceneSurfaceValue seed;
+    seed.color_resource=fixture_color;seed.depth_resource=fixture_depth;
+    seed.width=seed.logical_w=width;seed.height=seed.logical_h=height;seed.scale=seed.exact_float=1;
+    seed.color.resize(width*height,background);
+    seed.integer.resize(width*height,0);
+    seed.depth.resize(width*height,0);
+    scene_restore_surface_values({std::move(seed)});
+    auto initial=gpu::state(0,format,width,height);
+    initial.ctx[0].zbuf=std::uint64_t(PSMZ16&15u)<<24;
+    initialize_fixture_target(initial);
+    submit(encode(false,background,false));
 }
 
 MaterialEndpoint seal_material_endpoint(std::uint64_t picture) {

@@ -66,6 +66,23 @@ class VulkanRuntimeTests(unittest.TestCase):
         self.assertEqual(json.loads((self.runtime / 'vulkan-runtime.json').read_text())['loader_api'],
                          [1, 4, 341])
 
+    def test_an_explicit_layer_keeps_the_loader_and_rejects_an_old_validator(self):
+        root = self.root.parent / 'validation'
+        library = root / 'usr/lib' / TRIPLE / 'libVkLayer_khronos_validation.so'
+        self.write(library, 'new layer')
+        self.write(root / 'usr/share/vulkan/explicit_layer.d/VkLayer_khronos_validation.json',
+                   json.dumps({'layer': {'library_path': library.name}}))
+        with self.assertRaisesRegex(RuntimeError, 'validation layer 1.4.363'):
+            ci.configure(self.root, self.runtime, TRIPLE, dict(os.environ), root)
+        probe = self.root / 'usr/bin/vulkaninfo'
+        with probe.open('a') as f:
+            f.write("print('VK_LAYER_KHRONOS_validation Khronos Validation Layer 1.4.363  version 1')\n")
+        env, report = ci.configure(self.root, self.runtime, TRIPLE, dict(os.environ), root)
+        self.assertEqual(report['validation_layer_api'], (1, 4, 363))
+        relocated = Path(env['VK_LAYER_PATH']) / 'VkLayer_khronos_validation.json'
+        self.assertEqual(json.loads(relocated.read_text())['layer']['library_path'], str(library))
+        self.assertEqual(env['LD_LIBRARY_PATH'].split(':')[0], str(self.libdir))
+
     def test_manifest_version_cannot_hide_an_old_loader_or_device(self):
         for loader, device in [('1.3.275', '1.4.354'), ('1.4.341', '1.3.290')]:
             with self.subTest(loader=loader, device=device):
