@@ -194,11 +194,15 @@ pub(super) unsafe fn submit(
     for texture in &surfaces {
         let frame = texture.surface_frame().unwrap();
         if let Some(semaphore) = frame.acquire_wait() {
-            waits.push(
-                vk::SemaphoreSubmitInfo::default()
-                    .semaphore(semaphore)
-                    .stage_mask(texture.boundary().stage),
-            );
+            // A display may hold the image until a previous presentation retires.
+            // In a timing capture that wait must complete before the opening
+            // TOP_OF_PIPE timestamp, even when the first image use is much later.
+            let stage = if timing_pair.is_some() {
+                vk::PipelineStageFlags2::ALL_COMMANDS
+            } else {
+                texture.boundary().stage
+            };
+            waits.push(vk::SemaphoreSubmitInfo::default().semaphore(semaphore).stage_mask(stage));
         }
         signals.push(
             vk::SemaphoreSubmitInfo::default()
