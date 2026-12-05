@@ -277,6 +277,14 @@ struct SceneSurfaceValue {
     float x_scale{1};
     std::vector<std::uint32_t> color,integer,depth;
 };
+// A checkpoint is a CPU consumer, not a graphics reader. A bank whose
+// color and authoritative shared depth have never been admitted can be
+// serialized from its existing validated values without Vulkan allocation.
+struct SceneSavedSurface {
+    std::shared_ptr<const SceneSurfaceValue> color,depth;
+    explicit operator bool() const noexcept {return color && depth;}
+};
+SceneSavedSurface scene_saved_surface(std::uint64_t resource);
 void scene_restore_surface_values(std::vector<SceneSurfaceValue>);
 void scene_reset(bool source_replaced = false);
 

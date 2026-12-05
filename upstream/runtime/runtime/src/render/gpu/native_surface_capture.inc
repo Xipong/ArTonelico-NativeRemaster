@@ -122,8 +122,21 @@ void surface_state(ps2::state::Stream &state) {
     std::vector<hw::SceneSurfaceValue> values;
     std::vector<hw::SceneSurfaceBinding> bindings;
     std::vector<SurfacePlaneReadback> planes;
-    std::vector<std::array<std::size_t,3>> plane_indices;
-    std::vector<hw::SceneSurfaceRead> leases;
+    struct CheckpointSurface {
+        hw::SceneSavedSurface saved;
+        hw::SceneSurfaceRead live;
+        std::array<std::size_t,3> plane_indices{};
+    };
+    std::vector<CheckpointSurface> sources;
+    const auto plane_pixels=[&](std::size_t surface,unsigned slot) -> std::span<const std::uint32_t> {
+        const auto &source=sources[surface];
+        if(source.saved) {
+            if(slot==0)return source.saved.color->color;
+            if(slot==1)return source.saved.depth->integer;
+            return source.saved.depth->depth;
+        }
+        return planes[source.plane_indices[slot]].pixels;
+    };
     flush_all();
     if(state.saving()) {
         // Retire source work and its expired publishers before enumerating the
@@ -142,25 +155,36 @@ void surface_state(ps2::state::Stream &state) {
         };
         for(const auto &binding:hw::scene_surface_bindings()) {
             if(!binding.color)continue;
-            auto surface=hw::scene_read_surface(binding.color);
-            if(!surface)throw std::runtime_error("native surface snapshot has no live resource");
             bindings.push_back(binding);
-            const auto &image=surface.color;
             auto &value=values.emplace_back();
+            auto &source=sources.emplace_back();
+            source.saved=hw::scene_saved_surface(binding.color);
+            if(source.saved) {
+                const auto &c=*source.saved.color;
+                const auto &z=*source.saved.depth;
+                value.color_resource=c.color_resource;value.depth_resource=c.depth_resource;
+                value.width=c.width;value.height=c.height;
+                value.logical_w=c.logical_w;value.logical_h=c.logical_h;value.scale=c.scale;
+                value.x_scale=c.x_scale;value.widescreen=c.widescreen;value.exact_float=z.exact_float;
+                continue;
+            }
+            source.live=hw::scene_read_surface(binding.color);
+            const auto &surface=source.live;
+            if(!surface)throw std::runtime_error("native surface snapshot has no live resource");
+            const auto &image=surface.color;
             value.color_resource=image.resource;value.depth_resource=surface.depth_resource;
             value.width=image.width;value.height=image.height;
             value.logical_w=image.logical_w;value.logical_h=image.logical_h;value.scale=image.scale;
             value.x_scale=image.x_scale;value.widescreen=surface.widescreen;
-            plane_indices.push_back({plane_index(image.color,image.width,image.height,At1VkTextureAspect_All),
+            source.plane_indices={plane_index(image.color,image.width,image.height,At1VkTextureAspect_All),
                 plane_index(surface.integer,image.width,image.height,At1VkTextureAspect_All),
-                plane_index(surface.depth,image.width,image.height,At1VkTextureAspect_DepthOnly)});
-            leases.push_back(std::move(surface));
+                plane_index(surface.depth,image.width,image.height,At1VkTextureAspect_DepthOnly)};
         }
         // Complete ordered scene reads first. Export the final integer Z and
         // copy each distinct plane in one submission, on the ordinary budget.
         if(!read_surface_planes(planes,[&](At1VkEncoder encoder) {
-            for(std::size_t i=0;i<leases.size();++i)
-                values[i].exact_float=leases[i].export_depth(encoder);
+            for(std::size_t i=0;i<sources.size();++i)
+                if(!sources[i].saved)values[i].exact_float=sources[i].live.export_depth(encoder);
         }))throw std::runtime_error("Cannot capture native surface state");
     }
     state.tag("surfaces");
@@ -184,13 +208,17 @@ void surface_state(ps2::state::Stream &state) {
            value.exact_float>1 || value.widescreen>1)
             throw std::runtime_error("invalid native surface snapshot");
         if(state.saving()) {
-            // Keep the existing wire format. Shared planes are serialized
-            // directly from the same mapped bytes at each original position.
-            for(auto index:plane_indices[written++]) {
-                auto pixels=planes[index].pixels;
+            // Keep the existing wire format. A writer only reads its
+            // input bytes; cold CPU values and mapped Vulkan planes are
+            // borrowed without another vector copy.
+            const auto expected=std::size_t(value.width)*value.height;
+            for(unsigned slot=0;slot<3;++slot) {
+                auto pixels=plane_pixels(written,slot);
+                if(pixels.size()!=expected)throw std::runtime_error("incomplete checkpoint plane");
                 state.count(pixels.size());
-                state.bytes(pixels.data(),pixels.size_bytes());
+                state.bytes(const_cast<std::uint32_t *>(pixels.data()),pixels.size_bytes());
             }
+            ++written;
             return;
         }
         state.vec(value.color);state.vec(value.integer);state.vec(value.depth);
@@ -208,8 +236,8 @@ void surface_state(ps2::state::Stream &state) {
             if(bindings[j].color==b.color)throw std::runtime_error("duplicate native color state");
             if(values[j].depth_resource!=v.depth_resource)continue;
             const auto same_plane=[&](unsigned slot) {
-                const auto a=plane_indices[j][slot],b=plane_indices[i][slot];
-                return a==b || std::ranges::equal(planes[a].pixels,planes[b].pixels);
+                const auto a=plane_pixels(j,slot),b=plane_pixels(i,slot);
+                return a.size()==b.size() && (a.data()==b.data() || std::ranges::equal(a,b));
             };
             if(values[j].width!=v.width || values[j].height!=v.height ||
                (state.saving() ? (!same_plane(1) || !same_plane(2)) :

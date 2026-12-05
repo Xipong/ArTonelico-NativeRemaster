@@ -7606,6 +7606,20 @@ void scene_export_depth(At1VkEncoder encoder,std::uint64_t resource) {
     selected->depth_owner->ensure_integer(encoder,unsigned(selected->w),unsigned(selected->h));
 }
 
+SceneSavedSurface scene_saved_surface(std::uint64_t resource) {
+    using namespace live;
+    const auto color=saved_colors.find(resource);
+    if(color==saved_colors.end())return {};
+    const auto depth=saved_depths.find(color->second->depth_resource);
+    // Admission of any sibling consumes the saved depth owner. Never use
+    // a historical checkpoint Z when a live writer may have replaced it.
+    if(depth==saved_depths.end())return {};
+    const auto &c=*color->second;
+    const auto &z=*depth->second;
+    if(c.width!=z.width || c.height!=z.height)return {};
+    return {color->second,depth->second};
+}
+
 void scene_restore_surface_values(std::vector<SceneSurfaceValue> values) {
     using namespace live;
     scene_reset(true);
