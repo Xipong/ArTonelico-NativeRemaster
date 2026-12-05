@@ -1415,7 +1415,7 @@ bool build_layouts(Context &c) {
     auto camera=model;camera.binding=2;
     G.world_camera_layout=make_layout(c,{camera});
     G.world_pl=pipeline_layout({G.world_layout,G.world_camera_layout});
-    if (G.local_color_layout) {
+    if (G.local_color_layout && at1VkDeviceHasFeature(c.device,At1VkFeatureName_IndependentBlend)) {
         G.covered_field_pl=pipeline_layout({G.world_layout,G.world_camera_layout,G.local_color_layout});
         if (!G.covered_field_pl)return false;
     }
@@ -1458,8 +1458,11 @@ bool build_layouts(Context &c) {
     G.render_module = at1VkCompileShader(c.device, &rmd);
     if (G.local_color_pl) {
         G.local_color_module=at1VkCompileColorInputShader(c.device,&rmd,sv("fs_ct24_local"),1,6);
+        if (!G.local_color_module) return false;
+    }
+    if (G.covered_field_pl) {
         G.covered_field_module=at1VkCompileColorInputShader(c.device,&rmd,sv("fs_covered_field"),2,6);
-        if (!G.local_color_module || !G.covered_field_module) return false;
+        if (!G.covered_field_module) return false;
     }
     return G.render_module != nullptr;
 }

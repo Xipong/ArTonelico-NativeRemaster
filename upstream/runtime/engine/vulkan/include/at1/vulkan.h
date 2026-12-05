@@ -230,6 +230,7 @@ typedef enum At1VkFeatureName {
     At1VkFeatureName_MultiDrawIndirectCount = 0x00030026,
     At1VkFeatureName_DynamicColorState = 0x00030027,
     At1VkFeatureName_OrderedColorAttachmentRead = 0x00030028,
+    At1VkFeatureName_IndependentBlend = 0x00030029,
 
 } At1VkFeatureName;
 
