@@ -2481,6 +2481,9 @@ struct Gen {
     std::uint32_t logical_w = 0, logical_h = 0, scale = 0;
     bool widescreen = false;
     bool obsolete_extent = false;
+    // The render owner changes the layout epoch at a cut. Untouched banks
+    // keep their last writer, including its immutable visual operands.
+    std::uint64_t admitted_layout=authored_scene::layout.load(std::memory_order_relaxed);
     bool chart_pending = false;
     float x_scale = ::at1::camera::classic_x_scale;
     SurfaceLayout surface_layout{};
@@ -4756,7 +4759,8 @@ static live::DeferredScene *scene_retained_target(std::uint64_t resource,std::ui
     const auto it=native_targets.find(resource);
     if(it==native_targets.end())return nullptr;
     auto &bank=it->second;
-    if(!bank.owned() || !bank.gen || (!bank.gen->chart_pending && bank.gen->scale!=LV.ctx.scale))return nullptr;
+    if(!bank.owned() || !bank.gen || (bank.gen->admitted_layout==authored_scene::layout.load(std::memory_order_relaxed) &&
+       !bank.gen->chart_pending && bank.gen->scale!=LV.ctx.scale))return nullptr;
     if(needs_depth && (!depth_resource || !bank.depth || !bank.gen->depth_owner ||
        !bank.gen->depth || bank.gen->depth_owner->resource!=depth_resource))return nullptr;
     return &bank;
@@ -4808,15 +4812,6 @@ void scene_extent(std::uint32_t width, std::uint32_t height, std::uint32_t logic
     authored_scene::invalidate_layout();
     scene_portrait_discard(PortraitDiscard::Unsealed);
     scene_party.discard_unfinished_picture(true);
-    // A layout cut ends the old composition in command order. The bank's
-    // pixels (or their deferred producer) still belong to the last writer.
-    const auto cut=[](Gen &g) {
-        g.chart_pending=true;
-        g.dialogue_paint={};g.portrait_paint={};
-        push_op(LOp::LayoutCut,&g);
-    };
-    if(SC.valid && SC.gen)cut(*SC.gen);
-    for(auto *bank:retained_scenes())if(bank->owned() && bank->gen)cut(*bank->gen);
     if (LV.replay_scratch.width!=width || LV.replay_scratch.height!=height) LV.replay_scratch={};
     scene_output=next;
     if(!SC.valid) {
@@ -5372,6 +5367,14 @@ static void publish_chart_depth(const Gen &owner) {
 }
 
 Gen *demand_chart(Gen &old) {
+    const auto layout=authored_scene::layout.load(std::memory_order_relaxed);
+    if(old.admitted_layout!=layout) {
+        // All prior accesses are already on the tape. Cut this generation
+        // immediately before its first access in the new composition.
+        push_op(LOp::LayoutCut,&old);
+        old.admitted_layout=layout;
+        old.chart_pending=true;
+    }
     if(!old.chart_pending)return &old;
     const auto binding=std::ranges::find(source_surfaces,old.color_resource,&SceneSurfaceBinding::color);
     if(binding==source_surfaces.end())return &old;
