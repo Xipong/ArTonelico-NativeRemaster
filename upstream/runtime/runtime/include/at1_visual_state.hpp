@@ -58,6 +58,16 @@ inline Vector mix(const Vector &a,const Vector &b,float t) noexcept {
     for(unsigned i=0;i<4;++i)out[i]=std::lerp(a[i],b[i],t);
     return out;
 }
+inline std::uint32_t mix_tint(std::uint32_t from,std::uint32_t to,float t) noexcept {
+    if(from==to || t==0)return from;
+    if(t==1)return to;
+    std::uint32_t tint{};
+    for(unsigned shift=0;shift<32;shift+=8) {
+        const auto channel=std::lround(std::lerp(float((from>>shift)&255),float((to>>shift)&255),t));
+        tint|=std::uint32_t(std::clamp(channel,0l,255l))<<shift;
+    }
+    return tint;
+}
 inline Vector rotation(const Vector &a,const Vector &source,float t) noexcept {
     auto b=source;
     auto cosine=scene_camera::detail::dot(a,b,4);
@@ -252,31 +262,42 @@ struct ObjectSegment {
     enum Field :unsigned {model=1,placement=2,particle=4,appearance=8,clipping=16,fog=32,all=63};
     VisualTime begin,end;
     ObjectValues from,to;
-    TransformKey from_model,to_model,from_basis,to_basis,from_attachment,to_attachment;
+    struct Motion {
+        TransformKey from,to;
+        Motion(const Matrix &a,const Matrix &b):from(a),to(b) {}
+        Motion(const Basis &a,const Basis &b):from(basis_key(a)),to(basis_key(b)) {}
+        Matrix at(float t) const noexcept {return transform(from,to,t);}
+    };
+    std::optional<Motion> model_motion,billboard_motion,attachment_motion;
     bool continuous{};
     unsigned fields{all};
 
     ObjectSegment(VisualTime first,const ObjectValues &a,VisualTime last,const ObjectValues &b,bool cut,unsigned selected=all)
-        :begin(first),end(last),from(a),to(b),from_model(a.model),to_model(b.model),
-         from_basis(basis_key(a.billboard)),to_basis(basis_key(b.billboard)),
-         from_attachment(a.particle.camera_transform),to_attachment(b.particle.camera_transform),
-         continuous(!cut && ordered(first,last)),fields(selected) {}
+        :begin(first),end(last),from(a),to(b),continuous(!cut && ordered(first,last)),fields(selected) {
+        if((fields&model) && a.model!=b.model)model_motion.emplace(a.model,b.model);
+        if((fields&placement) && a.billboard!=b.billboard)billboard_motion.emplace(a.billboard,b.billboard);
+        if((fields&particle) && a.particle.camera_transform!=b.particle.camera_transform)
+            attachment_motion.emplace(a.particle.camera_transform,b.particle.camera_transform);
+    }
     void sample(WorldDraw &draw,std::int64_t time_ns) const noexcept {
         const auto t=continuous_phase(begin,end,time_ns,continuous);
-        if(fields&model)draw.model=transform(from_model,to_model,t);
+        if(fields&model)draw.model=model_motion ? model_motion->at(t) : from.model;
         if(fields&placement) {
             draw.source.anchor=mix(from.anchor,to.anchor,t);
-            const auto basis=transform(from_basis,to_basis,t);
-            draw.source.billboard={basis[0],basis[1],basis[2]};
+            if(billboard_motion) {
+                const auto basis=billboard_motion->at(t);
+                draw.source.billboard={basis[0],basis[1],basis[2]};
+            } else draw.source.billboard=from.billboard;
         }
         if(fields&particle) {
         draw.particle.translation=mix(from.particle.translation,to.particle.translation,t);
-        draw.particle.camera_transform=transform(from_attachment,to_attachment,t);
+        draw.particle.camera_transform=attachment_motion ? attachment_motion->at(t) : from.particle.camera_transform;
         // Authored particle extents are linear; its angle follows the shortest
         // arc rather than a chord that changes the quad's area during a turn.
         draw.particle.extent_rotation=mix(from.particle.extent_rotation,to.particle.extent_rotation,t);
-        if(t>0 && t<1) {
-            const auto &a=from.particle.extent_rotation,&b=to.particle.extent_rotation;
+        const auto &a=from.particle.extent_rotation,&b=to.particle.extent_rotation;
+        if(t>0 && t<1 && (a[2]!=1.f || b[2]!=1.f ||
+                std::bit_cast<std::uint32_t>(a[3]) || std::bit_cast<std::uint32_t>(b[3]))) {
             const auto angle=std::atan2(a[3],a[2]);
             const auto delta=std::remainder(std::atan2(b[3],b[2])-angle,2*std::acos(-1.f));
             draw.particle.extent_rotation[2]=std::cos(angle+t*delta);
@@ -284,11 +305,7 @@ struct ObjectSegment {
         }
         }
         if(fields&appearance) {
-        draw.tint=0;
-        for(unsigned shift=0;shift<32;shift+=8) {
-            const auto channel=std::lround(std::lerp(float((from.tint>>shift)&255),float((to.tint>>shift)&255),t));
-            draw.tint|=std::uint32_t(std::clamp(channel,0l,255l))<<shift;
-        }
+        draw.tint=mix_tint(from.tint,to.tint,t);
         const auto uv_phase=from.uv_mapping==to.uv_mapping ? t : continuous_phase(begin,end,time_ns,false);
         draw.uv_transform=mix(from.uv_transform,to.uv_transform,uv_phase);
         }
@@ -333,13 +350,20 @@ public:
     const std::shared_ptr<const ObjectCurve> &publish(const WorldDraw &draw,VisualTime time,bool cut=false,
                                                     std::uint64_t serial=0,unsigned fields=ObjectCurve::all) {
         ObjectValues value(draw);
-        if(curve_ && fields==curve_->fields && time==time_ && serial && serial==serial_ && value==*last_ && !cut)
+        // The particle owner publishes motion separately from projected fog.
+        // A moving particle cannot start a new fog curve on its own.
+        const bool same_owner=curve_ && fields==curve_->fields && time.epoch==time_.epoch && !cut;
+        const bool unchanged=same_owner && (fields==ObjectCurve::fog ? value.fog==last_->fog : value==*last_);
+        if(unchanged && time==time_ && serial && serial==serial_) {
+            if(fields==ObjectCurve::fog)last_=std::move(value);
             return curve_;
+        }
         if(time!=time_) {previous_=last_;previous_time_=time_;}
-        if(curve_ && fields==curve_->fields && time.epoch==time_.epoch && value==*last_ && stationary_ && !cut) {
+        if(unchanged && (stationary_ || (fields==ObjectCurve::fog && time.time_ns>=time_.time_ns))) {
+            if(fields==ObjectCurve::fog)last_=std::move(value);
             time_=time;serial_=serial;return curve_;
         }
-        auto leaf=std::make_shared<const ObjectSegment>(previous_time_,previous_.value_or(value),time,value,cut,fields);
+        auto leaf=std::make_shared<const ObjectSegment>(previous_time_,previous_ ? *previous_ : value,time,value,cut,fields);
         stationary_=leaf->from==leaf->to;
         history_.append(std::move(leaf));
         curve_=std::make_shared<const ObjectCurve>(history_.view());
@@ -376,11 +400,7 @@ struct ActorSegment {
             draw.source.billboard={basis[0],basis[1],basis[2]};
         }
         if(fields&appearance) {
-        std::uint32_t tint{};
-        for(unsigned shift=0;shift<32;shift+=8) {
-            const auto channel=std::lround(std::lerp(float((from.rgba>>shift)&255),float((to.rgba>>shift)&255),t));
-            tint|=std::uint32_t(std::clamp(channel,0l,255l))<<shift;
-        }
+        const auto tint=mix_tint(from.rgba,to.rgba,t);
         draw.tint=(tint&0xffffffu)|((((tint>>24)*draw.actor_opacity)/128u)<<24);
         }
     }
