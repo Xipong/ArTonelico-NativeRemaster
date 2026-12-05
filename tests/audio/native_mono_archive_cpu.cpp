@@ -381,7 +381,7 @@ int main(int argc, char **argv) {
         check(argc >= 4, "expected installed game data, game volume table and lossless pack");
         const std::filesystem::path game_data = argv[1];
         std::string error;
-        if (!installed.open(game_data, error)) throw std::runtime_error(error);
+        if (!installed.open(game_data / "disc.at1layout", error)) throw std::runtime_error(error);
         audio_root = game_data / "audio";
         std::array<std::uint8_t, 4 * 1000> gain_table{};
         std::ifstream gains(argv[2], std::ios::binary);
