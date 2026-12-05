@@ -92,14 +92,7 @@ static void retained_source_over_sprites() {
     need(changed.setup_index==2 && scene.setup_for(changed).back()==setup.back() &&
          scene.held_vertices[changed.run.first_vertex].si==(0xc0000000u|changed.setup_index),
          "a changed setup keeps its new index and both vertex flags");
-    draw.run.look.zwrite=true;
-    setup[0]&=~32u;
-    const auto count=scene.actions.size();
-    paint(0);paint(128);
-    need(scene.actions.size()==count+2 && std::get<OwnedScene::Draw>(scene.actions[count]).run.look.zwrite &&
-         std::get<OwnedScene::Draw>(scene.actions.back()).run.look.zwrite &&
-         std::get<OwnedScene::Draw>(scene.actions.back()).destination,
-         "transparent and mixed-alpha sprites still update depth without discarding fragments");
+
 }
 
 static void retained_sprite_damage_pixels() {
@@ -111,14 +104,16 @@ static void retained_sprite_damage_pixels() {
     const At1VkRgba8MipData mip{&texel,1};
     need(at1VkUploadRgba8MipChain(g_device,ink->texture,1,&mip),"upload immutable sprite texel");
     ink->alpha=pc_material::AlphaRange::constant(128);
-    const auto make_scene=[&](int x,std::shared_ptr<DecodedTexture> cutout={}) {
+    const auto make_scene=[&](int x,std::shared_ptr<DecodedTexture> cutout={},
+                              std::shared_ptr<DecodedTexture> front={}) {
         auto scene=std::make_shared<OwnedScene>();
         scene->device=g_device;scene->continuity=1;scene->projection=1.f;
         scene->width=scene->logical_w=width;scene->height=scene->logical_h=height;
         scene->clear={8,16,36,90};
-        const auto sprite=[&](float x,float y,float w,float h,float red,float alpha,bool masked=false) {
+        const auto sprite=[&](float x,float y,float w,float h,float red,float alpha,bool masked=false,
+                              std::shared_ptr<DecodedTexture> texture={}) {
             OwnedScene::Draw draw{};
-            draw.texture=masked ? cutout : ink;draw.destination=true;
+            draw.texture=texture ? texture : masked ? cutout : ink;draw.destination=true;
             draw.run.look.native_compose=draw.run.look.ct24_sprite=draw.run.look.blend=true;
             draw.run.look.mask=7;draw.run.shapes=1;draw.run.vertices=6;
             draw.run.scissor[2]=width;draw.run.scissor[3]=height;
@@ -138,20 +133,22 @@ static void retained_sprite_damage_pixels() {
         sprite(float(x),8,8,8,250,128);
         sprite(12,6,11,11,0,64);
         if(cutout)sprite(32,5,12,8,220,128,true);
+        if(front)sprite(5.25f,4.75f,22,15,180,128,false,front);
         return scene;
     };
     auto planes=make_gen(width,height,width,height);
     const auto target=visual::VisualTarget::retain({1,width,height},1,planes->color,planes->depth,0xffffffu);
-    const auto paint=[&](OwnedScene &scene,const OwnedScene *previous) {
+    const auto paint=[&](OwnedScene &scene,const OwnedScene *previous,bool ordered=true) {
         measured_sprite_target=target->color();
-        sprite_color_copies=0;
+        sprite_color_copies=sprite_passes=0;
         sprite_clear_area.fill(~0u);
         auto enc=at1VkBeginEncoding(g_device);
         need(previous ? scene.record_over(*previous,1,enc,*target) : scene.record_at(1,enc,*target),
             "record sprite stack");
         measured_sprite_target=nullptr;
-        if (hw::g_gpu.local_color_pl) {
-            need(sprite_color_copies==0,"ordered sprite stack encodes no destination snapshot");
+        if (ordered && hw::g_gpu.local_color_pl) {
+            need(sprite_color_copies==0 && sprite_passes==1,
+                "opaque, masked and blended sprites share the attachment clear and one ordered color pass");
             Look over;
             over.native_compose=over.ct24_sprite=over.blend=true;over.mask=7;
             need(hw::g_gpu.pipelines.contains(hw::pipe_key(over,false,false,true)),
@@ -171,6 +168,44 @@ static void retained_sprite_damage_pixels() {
         at1VkBufferRelease(buffer);
         return pixels;
     };
+    for (bool direct:{false,true}) {
+        OwnedScene scene;
+        scene.device=g_device;scene.continuity=1;scene.projection=1.f;
+        scene.width=scene.logical_w=width;scene.height=scene.logical_h=height;
+        scene.clear={210,199,188,87};
+        OwnedScene::Draw draw{};
+        draw.run.shapes=1;draw.run.vertices=6;draw.run.scissor[2]=width;draw.run.scissor[3]=height;
+        draw.run.look.native_compose=draw.run.look.blend=true;
+        draw.run.look.direct_color=direct;draw.run.look.mask=7;
+        OwnedScene::RasterSetup setup{};
+        setup[0]=0xaa28u;setup[3]=PSMCT24;setup[7]=0x44100;setup[51]=1;
+        const auto vertex=[](float x,float y){return Vtx{x,y,0,122,82,30,64,0,0,1,0,0};};
+        const std::array vertices{vertex(0,0),vertex(width,0),vertex(0,height),
+            vertex(width,0),vertex(width,height),vertex(0,height)};
+        scene.hold_draw(draw,setup.data(),vertices);
+        measure_world=true;
+        const auto draws=world_raster_draws;
+        const auto result=paint(scene,nullptr,false);
+        need(scene.geometry->opening_rgb && world_raster_draws==draws,"opening RGB is written by the attachment clear");
+        auto normal=std::make_shared<OwnedScene::Geometry>(*scene.geometry);
+        normal->opening_rgb.reset();scene.geometry=normal;
+        need(result==paint(scene,nullptr,false) && world_raster_draws==draws+1 &&
+            (result.front()>>24)==87,"folded CT24 matches native color arithmetic and keeps original alpha");
+        measure_world=false;
+    }
+    auto hud=make_scene(15,ink);
+    hud->actions.erase(hud->actions.begin());
+    const auto hud_expected=paint(*hud,nullptr);
+    auto mixed=std::make_shared<OwnedScene>(*hud);
+    mixed->actions.insert(mixed->actions.begin(),OwnedScene::Canvas{});
+    mixed->geometry_current=false;
+    need(paint(*mixed,nullptr,false)==hud_expected,"mixed scene preserves opaque and fractional HUD bytes");
+    if (hw::g_gpu.local_color_pl) {
+        const auto &spans=mixed->geometry->local_sprite_spans;
+        need(sprite_passes==2 && sprite_color_copies==0 && spans.size()==1 &&
+            spans[0].area.area()<width*height/2,
+            "a bounded HUD shares one ordered pass after the scene clear");
+    }
     auto first=make_scene(8),next=make_scene(15);
     const auto original=paint(*first,nullptr);
     const auto changed=paint(*next,first.get());
@@ -179,6 +214,19 @@ static void retained_sprite_damage_pixels() {
     need(original!=changed && changed==paint(*next,nullptr),"partial and full replay give identical RGBA including overlap");
     need(changed[8*width+8]!=original[8*width+8] && changed[9*width+19]!=original[9*width+19],
         "sprite removed and repainted through the unchanged fractional overlay");
+    // Change only the opacity certificate, keeping all GPU texels identical.
+    // Both smaller middle sprites are fully hidden beneath the fractionally
+    // positioned foreground. Removing it must expose their original colors.
+    auto unknown=make_sampled_texture(g_device,At1VkTextureFormat_RGBA8Unorm,1,1,1);
+    need(at1VkUploadRgba8MipChain(g_device,unknown->texture,1,&mip),"upload reference foreground texel");
+    auto layered=make_scene(15,{},ink),uncertified=make_scene(15,{},unknown);
+    const auto layers=paint(*layered,nullptr);
+    need(layers==paint(*uncertified,nullptr),"opaque cover preserves every RGBA sample of the blended reference");
+    need(!layered->geometry->bounds[1].area() && !layered->geometry->bounds[2].area() &&
+         uncertified->geometry->bounds[1].area() && uncertified->geometry->bounds[2].area(),
+         "only certified opaque coverage removes both earlier sprites");
+    paint(*layered,nullptr);
+    need(paint(*next,layered.get())==changed,"uncovering a retained layer restores the obscured samples");
     // The fractional overlay has a distinct setup from the two opaque draws.
     // Its old neutral texel is an independent reference for the untextured tint.
     for (bool specialized : {false, true}) {
@@ -319,14 +367,6 @@ void native_source_sprite_pixels() {
             const auto actual=gpu::capture_span({resources,resources->colors[0],ordinal*2,1}).rgb;
             need(actual.size()==768,
                 "capture source-owned sprite after image retirement");
-            if(blended && hw::g_native_color_state) {
-                hw::Look expected;
-                expected.native_compose=expected.ct24_sprite=expected.blend=true;
-                expected.mask=7;expected.zwrite=writes_depth;
-                if(transform==6) { expected.dst=hw::kOne;expected.premul=1; }
-                need(hw::g_gpu.pipelines.contains(hw::pipe_key(expected,false,false)),
-                     "native source draw selects the CT24 sprite shader");
-            }
             if(writes_depth && !ordinal) {
                 const auto bank=resources->colors[0].value;
                 const auto surface=hw::scene_read_surface(bank);

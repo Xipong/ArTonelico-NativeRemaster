@@ -12,6 +12,11 @@ pub(crate) fn aspects(format: vk::Format) -> vk::ImageAspectFlags {
     }
 }
 
+pub(crate) fn unsigned_color(format: vk::Format) -> bool {
+    matches!(format, vk::Format::R8_UINT | vk::Format::R16_UINT | vk::Format::R32_UINT |
+        vk::Format::R32G32_UINT | vk::Format::R32G32B32A32_UINT)
+}
+
 /// Width, height and byte size of one storage block. Depth/stencil copies select
 /// their aspect separately; D32S8's depth plane is a four-byte float.
 pub(crate) fn block_info(format: vk::Format) -> Option<(u32, u32, u32)> {

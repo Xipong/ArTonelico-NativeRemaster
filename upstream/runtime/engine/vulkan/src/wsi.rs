@@ -1452,7 +1452,7 @@ pub unsafe extern "C" fn at1VkSurfaceGetCurrentTexture(
                 return;
             }
             let texture = Arc::new(Texture {
-                content: None,
+                display_paint: None,
                 raw: generation.images[image as usize],
                 device: generation.device.clone(),
                 size: vk::Extent3D {

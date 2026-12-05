@@ -194,11 +194,15 @@ pub(super) unsafe fn submit(
     for texture in &surfaces {
         let frame = texture.surface_frame().unwrap();
         if let Some(semaphore) = frame.acquire_wait() {
-            waits.push(
-                vk::SemaphoreSubmitInfo::default()
-                    .semaphore(semaphore)
-                    .stage_mask(texture.boundary().stage),
-            );
+            // A display may hold the image until a previous presentation retires.
+            // In a timing capture that wait must complete before the opening
+            // TOP_OF_PIPE timestamp, even when the first image use is much later.
+            let stage = if timing_pair.is_some() {
+                vk::PipelineStageFlags2::ALL_COMMANDS
+            } else {
+                texture.boundary().stage
+            };
+            waits.push(vk::SemaphoreSubmitInfo::default().semaphore(semaphore).stage_mask(stage));
         }
         signals.push(
             vk::SemaphoreSubmitInfo::default()
@@ -251,6 +255,12 @@ pub(super) unsafe fn submit(
         }
         return 0;
     }
+    for list in &mut lists {
+        let native = list.native.as_mut().unwrap();
+        for key in native.display_writes.drain(..) {
+            native.textures[&key].display_paint.as_ref().unwrap().submitted();
+        }
+    }
     queue.last = index;
     for texture in &surfaces {
         texture.surface_frame().unwrap().mark_submitted(index);
@@ -262,11 +272,6 @@ pub(super) unsafe fn submit(
     }
     if let Some(record) = start {
         lists.push(record);
-    }
-    // Subsequent queue submissions observe these writes in order. The command
-    // lists continue retaining the textures themselves until fence retirement.
-    for list in &mut lists {
-        list.native.as_mut().unwrap().image_writes.clear();
     }
     queue.inflight.push_back(Submission { index, lists, tail });
     if timing_pair.is_some() {

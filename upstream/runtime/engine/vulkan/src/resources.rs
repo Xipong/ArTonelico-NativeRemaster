@@ -134,38 +134,22 @@ impl TextureState {
         layout: vk::ImageLayout::UNDEFINED,
     };
 }
-// A version names an image in device queue order, across leases of the same
-// Vulkan allocation. Overlapping command lists keep the proof unavailable
-// until every writer was submitted or discarded.
-pub(crate) struct ImageContent {
-    version: u64,
-    pending: usize,
+#[derive(Default)]
+pub(crate) struct DisplayPaint {
+    pub writers: std::sync::atomic::AtomicUsize,
+    pub serial: std::sync::atomic::AtomicU64,
 }
-impl ImageContent {
-    fn next_version() -> u64 {
+impl DisplayPaint {
+    pub fn submitted(&self) {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    }
-    fn new() -> Self { Self { version: Self::next_version(), pending: 0 } }
-}
-pub(crate) struct ImageWrite(pub Arc<Mutex<ImageContent>>);
-impl ImageWrite {
-    pub(crate) fn begin(content: &Arc<Mutex<ImageContent>>) -> Self {
-        content.lock().pending += 1;
-        Self(content.clone())
-    }
-}
-impl Drop for ImageWrite {
-    fn drop(&mut self) {
-        let mut state = self.0.lock();
-        state.pending -= 1;
-        if state.pending == 0 { state.version = ImageContent::next_version(); }
+        self.serial.store(NEXT.fetch_add(1, Ordering::Relaxed), Ordering::Release);
+        self.writers.fetch_sub(1, Ordering::Release);
     }
 }
 pub(crate) struct Texture {
-    pub content: Option<Arc<Mutex<ImageContent>>>,
     pub raw: vk::Image,
     pub storage: TextureStorage,
+    pub display_paint: Option<DisplayPaint>,
     pub device: Arc<Device>,
     // This ABI only creates 2D and 2D-array images; depth is the array count.
     pub size: vk::Extent3D,
@@ -731,9 +715,9 @@ unsafe fn create_texture(
     device.debug_name(raw, &label);
     device.counters.textures.fetch_add(1, Ordering::Relaxed);
     let mut texture = Texture {
-        content: (d.trackContent != 0).then(|| Arc::new(Mutex::new(ImageContent::new()))),
         raw,
         storage: TextureStorage::Owned(Some(allocation)),
+        display_paint: (d.trackDisplayPaint != 0).then(DisplayPaint::default),
         device: device.clone(),
         size,
         mip_count: d.mipLevelCount,
@@ -856,14 +840,6 @@ pub unsafe extern "C" fn at1VkDeviceCreateSampler(
 reference_api!(Buffer, at1VkBufferRelease, At1VkBuffer, at1VkBufferAddRef);
 reference_api!(Sampler, at1VkSamplerRelease, At1VkSampler);
 #[no_mangle]
-pub unsafe extern "C" fn at1VkTextureContentVersion(h: At1VkTexture) -> u64 {
-    if h.is_null() { return 0; }
-    let texture = ref_handle::<Texture, _>(h);
-    let Some(content) = &texture.content else { return 0 };
-    let state = content.lock();
-    if state.pending == 0 { state.version } else { 0 }
-}
-#[no_mangle]
 pub unsafe extern "C" fn at1VkTextureAddRef(h: At1VkTexture) -> At1VkTexture {
     if h.is_null() {
         return h;
@@ -913,6 +889,14 @@ pub unsafe extern "C" fn at1VkTextureGetDepthOrArrayLayers(h: At1VkTexture) -> u
 #[no_mangle]
 pub unsafe extern "C" fn at1VkTextureGetMipLevelCount(h: At1VkTexture) -> u32 {
     ref_handle::<Texture, _>(h).mip_count
+}
+#[no_mangle]
+pub unsafe extern "C" fn at1VkTextureDisplayPaint(h: At1VkTexture) -> u64 {
+    let Some(texture) = h.cast::<Texture>().as_ref() else { return 0 };
+    match &texture.display_paint {
+        Some(paint) if paint.writers.load(Ordering::Acquire) == 0 => paint.serial.load(Ordering::Acquire),
+        _ => 0,
+    }
 }
 #[no_mangle]
 pub unsafe extern "C" fn at1VkTextureGetUsage(h: At1VkTexture) -> At1VkTextureUsage {

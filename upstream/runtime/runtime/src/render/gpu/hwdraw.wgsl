@@ -99,6 +99,7 @@ struct ModelParameters {
 @group(0) @binding(5) var decoded_sampler: sampler;
 @group(0) @binding(6) var src_tex: texture_2d<f32>;  // independent native source image or frozen source snapshot
 @group(0) @binding(7) var dst_tex: texture_2d<f32>;  // immutable destination at this primitive's ordered frontier
+@group(2) @binding(6) var current_integer_depth: texture_storage_2d<r32uint,read>;
 @group(1) @binding(6) var current_color: texture_storage_2d<rgba8unorm,read>;
 @group(0) @binding(8) var dst_depth: texture_2d<u32>; // exact integer Z at the same frontier
 
@@ -329,18 +330,23 @@ fn model_vertex(vertex: ModelVertex,model: mat4x4f,p: ModelParameters) -> ModelR
 
 // Unspecified for standalone callers. Production vertex pipelines specialize
 // on the same two flags already known when binding the pose.
+override FIELD_VERTEX: bool = false;
+override QMAP_BILLBOARD: bool = false;
+
 fn world_has_model() -> bool {
+    if (FIELD_VERTEX) { return false; }
     if(raster.world_path==4u) {return world_model.info.y!=0u;}
     return (raster.world_path&1u)!=0u;
 }
 fn world_is_particle() -> bool {
+    if (FIELD_VERTEX) { return false; }
     if(raster.world_path==4u) {return (u32(world_view.xy_kind.z)&4u)!=0u;}
     return (raster.world_path&2u)!=0u;
 }
 
 fn world_clip(local: vec4f) -> vec4f {
     if(world_is_particle()) {return particle_clip(local);}
-    if ((u32(world_view.xy_kind.z)&1u)==0u) {
+    if (QMAP_BILLBOARD || (u32(world_view.xy_kind.z)&1u)==0u) {
         var anchor=world_view.billboard[3];
         let camera_anchor=model_product(world_camera.view,anchor);
         let basis=mat4x4f(world_view.billboard[0],world_view.billboard[1],world_view.billboard[2],camera_anchor);
@@ -627,9 +633,9 @@ fn world_vertex_output(v: WorldIndex,instance: u32,vertex_index: u32,conservativ
     // Keep Z proportional to W across homogeneous clipping; rejected
     // primitives retain their original out-of-volume sentinel.
     let default_z=select(0.5,1.0,conservative_depth);
-    if(world_view.floor_info.x!=0u) {return floor_vertex(vertex_index,default_z);}
+    if(!QMAP_BILLBOARD && world_view.floor_info.x!=0u) {return floor_vertex(vertex_index,default_z);}
     // Each topology stream starts at local vertex zero for every mesh.
-    let discrete=world_view.xy_kind.w>=2.0;
+    let discrete=!QMAP_BILLBOARD && world_view.xy_kind.w>=2.0;
     let rectangle=world_view.xy_kind.w==1.0;
     let primitive=world_view.metadata_words+(vertex_index/select(3u,6u,rectangle || discrete))*6u;
     let first_index=world_local_word(primitive);
@@ -717,12 +723,34 @@ fn world_vertex_output(v: WorldIndex,instance: u32,vertex_index: u32,conservativ
     return out;
 }
 
-@vertex
-fn vs_world(v: WorldIndex,@builtin(instance_index) instance: u32,@builtin(vertex_index) vertex_index: u32) -> VOut {
+fn direct_world_vertex(v: WorldIndex,instance: u32,vertex_index: u32) -> VOut {
     world_setup_base=0u;
     world_view=world_view_uniform;
     world_camera=world_camera_uniform;
     return world_vertex_output(v,instance,vertex_index,true);
+}
+
+@vertex
+fn vs_world(v: WorldIndex,@builtin(instance_index) instance: u32,@builtin(vertex_index) vertex_index: u32) -> VOut {
+    return direct_world_vertex(v,instance,vertex_index);
+}
+
+// An ordinary billboard carries its original sample coordinates through the
+// rasterizer. Discrete points, lines and floor polygons use their full interface.
+struct FieldBillboard {
+    @invariant @builtin(position) pos: vec4f,
+    @location(0) @interpolate(linear) col: vec4f,
+    @location(1) @interpolate(linear) st: vec3f,
+    @location(2) @interpolate(linear) fog: f32,
+    @location(3) @interpolate(flat) si: u32,
+    @location(4) @interpolate(linear) depth_delta: f32,
+    @location(7) @interpolate(flat) world_depth_origin_plus_one: u32,
+    @location(8) @interpolate(flat) world_uv_bounds: vec4f,
+}
+@vertex
+fn vs_covered_field(v: WorldIndex,@builtin(vertex_index) vertex_index: u32) -> FieldBillboard {
+    let p=direct_world_vertex(v,0u,vertex_index);
+    return FieldBillboard(p.pos,p.col,p.st,p.fog,p.si,p.depth_delta,p.world_depth_origin_plus_one,p.world_uv_bounds);
 }
 
 // The input is an ordered candidate roster, not executable draw arguments.
@@ -1513,6 +1541,9 @@ fn captured_backdrop_band(tex: Tex,b: u32,uv: vec2f,linear: bool) -> vec4f {
     return pc_round_sample(mix(upper,lower,frac.y));
 }
 
+// Built-in textures with a single sampled level and no anisotropic footprint
+// use the same GS address chart, tap precision, modulation and fog below.
+override stock_level_zero: bool = false;
 fn source_rgba(in: VOut, b: u32, dsx: vec3f, dsy: vec3f, field: bool) -> vec4i {
     let flags = setups[b];
     let modes = setups[b + 7u];
@@ -1548,8 +1579,9 @@ fn source_rgba(in: VOut, b: u32, dsx: vec3f, dsy: vec3f, field: bool) -> vec4i {
         let sw = i32(1u << tw);
         let sh = i32(1u << th);
         let tex = load_tex(b);
-        let source = select(setups[b + 41u], 0u, field);
-        let replacement = !field && raster.pc_scene_rgba8!=0u;
+        let source_flags = select(setups[b + 41u], 0u, field);
+        let source = source_flags & select(0xffffffffu,~(4194304u|4096u|8u|16u),stock_level_zero);
+        let replacement = !stock_level_zero && !field && raster.pc_scene_rgba8!=0u;
         if ((source & 32u) != 0u) {
             // Stock 1:1 sprites such as the title's 640x32 upload strips use
             // half-texel endpoints. Native subpixels past the last GS sample
@@ -1563,7 +1595,7 @@ fn source_rgba(in: VOut, b: u32, dsx: vec3f, dsy: vec3f, field: bool) -> vec4i {
         }
         let linear = (flags & F_BILINEAR) != 0u;
         let direct_color = tex.tpsm == 0u || tex.tpsm == 1u || tex.tpsm == 2u || tex.tpsm == 0x0Au;
-        let material = !field && (in.si & MATERIAL_AF) != 0u && (source & ~1048576u) == 0u && linear &&
+        let material = !stock_level_zero && !field && (in.si & MATERIAL_AF) != 0u && (source & ~1048576u) == 0u && linear &&
                        (flags & F_ZTE) != 0u && ((modes >> 8u) & 2u) != 0u && (replacement || direct_color);
         var dx = vec2<f32>(0.0);
         var dy = vec2<f32>(0.0);
@@ -1591,7 +1623,7 @@ fn source_rgba(in: VOut, b: u32, dsx: vec3f, dsy: vec3f, field: bool) -> vec4i {
         let mip=native_mip_pick(b,select(in.st.z,1.0,(flags&F_FST)!=0u),linear);
         if ((source & 4194304u) != 0u) {
             t=captured_backdrop_band(tex,b,vec2f(u,vv),mip.linear);
-        } else if (!replacement && setups[b+52u]!=0u && (mip.level!=0u || mip.fraction!=0.0 || (source&4096u)==0u)) {
+        } else if (!stock_level_zero && !replacement && setups[b+52u]!=0u && (mip.level!=0u || mip.fraction!=0.0 || (source&4096u)==0u)) {
             let uv=vec2f(u,vv);
             let size=vec2i(sw,sh);
             let mode=vec2u(mu,mv);
@@ -1992,7 +2024,7 @@ fn vs_ct24_sprite(v: VIn) -> Ct24Sprite {
     return Ct24Sprite(vec4f(p.x*2.0-1.0,1.0-p.y*2.0,v.z,1.0),v.col,v.st.xy,setup_base(v.si));
 }
 
-fn ct24_source(in: Ct24Sprite) -> vec4i {
+fn ct24_sprite_rgba(in: Ct24Sprite) -> vec4i {
     let b=in.setup;
     let tint=vec4i(in.color+0.001);
     if ((setups[b]&F_TME)==0u) { return tint; }
@@ -2022,30 +2054,35 @@ fn ct24_over(rgba: vec4i, destination: vec3f) -> vec4f {
     let rgb=(((rgba.rgb-previous)*rgba.a)>>vec3u(7u))+previous;
     return vec4f(vec3f(clamp(rgb,vec3i(0),vec3i(255))),f32(rgba.a))/255.0;
 }
-fn ct24_sprite_color(in: Ct24Sprite) -> vec4f {
-    let rgba=ct24_source(in);
-    let color_mode=setups[in.setup+51u];
-    if (color_mode==2u || color_mode==5u) {
-        if (color_mode==5u && rgba.a==0) { discard; }
-        return vec4f(rgba)/255.0;
-    }
-    if (color_mode==3u) {
+fn ct24_source(rgba: vec4i, mode: u32) -> vec4f {
+    if (mode==5u && rgba.a==0) { discard; }
+    if (mode==3u) {
         let rgb=(rgba.rgb*rgba.a)>>vec3u(7u);
         return vec4f(vec3f(min(rgb,vec3i(255))),f32(rgba.a))/255.0;
     }
-    return ct24_over(rgba,textureLoad(dst_tex,vec2i(in.pos.xy),0).rgb);
+    return vec4f(rgba)/255.0;
 }
 @fragment
-fn fs_ct24_sprite(in: Ct24Sprite) -> @location(0) vec4f { return ct24_sprite_color(in); }
-
+fn fs_ct24_sprite(in: Ct24Sprite) -> @location(0) vec4f {
+    let rgba=ct24_sprite_rgba(in);
+    let mode=setups[in.setup+51u];
+    if (mode!=0u) { return ct24_source(rgba,mode); }
+    return ct24_over(rgba,textureLoad(dst_tex,vec2i(in.pos.xy),0).rgb);
+}
+// The fixed-function rasterizer writes the same flat D32 carried by position.
 @fragment
-fn fs_ct24_sprite_z(in: Ct24Sprite) -> NativeOut {
-    return NativeOut(ct24_sprite_color(in),min(setups[in.setup+48u],setups[in.setup+23u]));
+fn fs_opaque_depth_sprite(in: Ct24Sprite) -> NativeOut {
+    let rgb=ct24_sprite_rgba(in);
+    let raw_z=min(setups[in.setup+48u],setups[in.setup+23u]);
+    return NativeOut(vec4f(rgb)/255.0,raw_z);
 }
 
 @fragment
 fn fs_ct24_local(in: Ct24Sprite) -> @location(0) vec4f {
-    return ct24_over(ct24_source(in),textureLoad(current_color,vec2i(0)).rgb);
+    let rgba=ct24_sprite_rgba(in);
+    let mode=setups[in.setup+51u];
+    if (mode!=0u) { return ct24_source(rgba,mode); }
+    return ct24_over(rgba,textureLoad(current_color,vec2i(0)).rgb);
 }
 
 // A flat fill carries finished color bytes and raw Z per primitive. The
@@ -2151,15 +2188,7 @@ struct PcSource {
     color: vec4f,
     weight: f32,
 }
-fn pc_material_source(in: VOut) -> PcSource {
-    let b=setup_base(in.si);
-    let dsx=dpdxFine(in.st);
-    let dsy=dpdyFine(in.st);
-    if (in.line_info.x<0.0) { discard; }
-    let source=shade_source(in,b,dsx,dsy);
-    let accepted=pc_coverage(u32(source.a),b);
-    if ((raster.pc_coverage==1u && !accepted) || (raster.pc_coverage==2u && accepted)) { discard; }
-    if (raster.pc_coverage==3u && !accepted) { return PcSource(vec4f(0.0),0.0); }
+fn pc_source_blend(source: vec4i,b: u32) -> PcSource {
     let alpha=u32(source.a)&255u;
     let factor=(setups[b+7u]>>16u)&3u;
     var strength=128; // the RGB24 destination has opaque coverage
@@ -2181,10 +2210,48 @@ fn pc_material_source(in: VOut) -> PcSource {
     return PcSource(vec4f(rgb,f32(stored)/255.0),weight);
 }
 
+fn pc_material_source(in: VOut) -> PcSource {
+    let b=setup_base(in.si);
+    let dsx=dpdxFine(in.st);
+    let dsy=dpdyFine(in.st);
+    if (in.line_info.x<0.0) { discard; }
+    let source=shade_source(in,b,dsx,dsy);
+    let accepted=pc_coverage(u32(source.a),b);
+    if ((raster.pc_coverage==1u && !accepted) || (raster.pc_coverage==2u && accepted)) { discard; }
+    if (raster.pc_coverage==3u && !accepted) { return PcSource(vec4f(0.0),0.0); }
+    return pc_source_blend(source,b);
+}
 fn pc_material_color(source: PcSource) -> vec4f {
     var rgba=source.color;
     if ((raster.pc_factor_alpha!=0u)) { rgba.a=source.weight; }
     return rgba;
+}
+
+// CT24 FB_ONLY always blends RGB after a successful Z test. The alpha
+// comparison selects the depth written to both exact representations.
+struct CoveredFieldOut {
+    @location(0) raw: u32,
+    @location(1) color: vec4f,
+    @builtin(frag_depth) depth: f32,
+}
+// Accepted samples only replace depth with the source Z or a previous Z
+// that passed its comparison. Both are bounded by the original raster Z.
+@fragment @early_depth_test(less_equal)
+fn fs_covered_field(sample: FieldBillboard) -> CoveredFieldOut {
+    var in: VOut;
+    in.pos=sample.pos;in.col=sample.col;in.st=sample.st;in.fog=sample.fog;in.si=sample.si;
+    in.depth_delta=sample.depth_delta;in.world_depth_origin_plus_one=sample.world_depth_origin_plus_one;
+    in.world_uv_bounds=sample.world_uv_bounds;
+    let b=setup_base(in.si);
+    let dx=dpdxFine(in.st);
+    let dy=dpdyFine(in.st);
+    let previous=textureLoad(current_integer_depth,vec2i(0)).x;
+    let z=u32(pc_world_depth(in)*16777216.0);
+    let test=(setups[b+7u]>>8u)&3u;
+    if (z<previous || (test==3u && z==previous)) { discard; }
+    let rgb=shade_source(in,b,dx,dy);
+    let next=select(previous,z,pc_coverage(u32(rgb.a),b));
+    return CoveredFieldOut(next,pc_material_color(pc_source_blend(rgb,b)),sample_depth(next));
 }
 
 // Reverse-Z uses GREATER/GREATER_EQUAL. DepthLess permits an early
@@ -2233,8 +2300,8 @@ fn fs_solid_screen_color(in: SolidScreen) -> @location(0) vec4f { return in.colo
 
 // One disjoint segment per *primitive*, allowing its samples to be captured
 // with the normal raster coverage/interpolation without fragment ordering or
-// atomics. The first half of the arena holds depth and the validity bit.
-// A covered sample overwrites its color in the second half before resolve.
+// atomics. The first half records depth and which planes may change.
+// Only samples that contribute RGB have a payload in the second half.
 @group(1) @binding(0) var<storage,read> field_meta: array<vec4u>;
 @group(1) @binding(1) var<storage,read_write> field_samples: array<u32>;
 
@@ -2246,20 +2313,25 @@ fn field_address(shape: u32, at: vec2u) -> u32 {
 }
 
 @fragment
-fn fs_field_capture(in: VOut) -> @location(0) vec4f {
+fn fs_field_capture(in: VOut) {
     let at=field_address(in.field_index,vec2u(in.pos.xy));
     if (at!=0xffffffffu) {
         // field_capture_material admits native MODULATE with a conditional alpha test
         // and no source chart. scene_material_af excludes its alpha blend and test.
         let b=setup_base(in.si);
         let c=vec4u(source_rgba(in,b,vec3f(0.0),vec3f(0.0),true));
-        let packed=c.r|(c.g<<8u)|(c.b<<16u)|(c.a<<24u);
-        // 16-bit Z, validity bit, 8-bit AREF.
-        let depth_and_gate=source_depth(in)|65536u|((setups[b+8u]&255u)<<24u);
-        field_samples[at]=depth_and_gate;
-        field_samples[arrayLength(&field_samples)/2u+at]=packed;
+        let alpha=c.a&255u;
+        let writes_depth=alpha>=(setups[b+8u]&255u);
+        // The cleared sample belongs exclusively to this primitive. A
+        // transparent FB_ONLY failure leaves both planes untouched. At
+        // AREF=0 it still contributes Z without a color payload.
+        if (alpha!=0u || writes_depth) {
+            field_samples[at]=source_depth(in)|select(0u,65536u,alpha!=0u)|select(0u,131072u,writes_depth);
+            if (alpha!=0u) {
+                field_samples[arrayLength(&field_samples)/2u+at]=c.r|(c.g<<8u)|(c.b<<16u)|(alpha<<24u);
+            }
+        }
     }
-    return vec4f(0.0); // color write mask is zero
 }
 
 fn field_fullscreen_vertex(i: u32) -> vec4f {
@@ -2272,13 +2344,13 @@ fn field_blend(dst: vec3i, packed: u32) -> vec3i {
     return clamp(dst+(((cs-dst)*i32(packed>>24u))>>vec3u(7u)),vec3i(0),vec3i(255));
 }
 // Each invocation owns one CT24 pixel for the complete ordered fold.
-// Only the depth outcome crosses into the attachment pass.
+// The packed result carries the final Z and depth-write flag.
 @group(0) @binding(9) var field_live_color: texture_storage_2d<rgba8unorm,read_write>;
-@group(0) @binding(10) var field_live_depth: texture_2d<u32>;
+@group(0) @binding(10) var field_live_depth: texture_storage_2d<r32uint,read_write>;
 @group(0) @binding(10) var field_native_depth: texture_depth_2d;
 @group(0) @binding(11) var<storage,read_write> field_results: array<u32>;
 
-fn fold_field(at: vec2u,result_index: u32,initial_z: u32) {
+fn fold_field(at: vec2u,initial_z: u32) -> u32 {
     var rgb=vec3i(0);
     var dst_alpha=0.0;
     var z=initial_z&0xffffu;
@@ -2289,13 +2361,9 @@ fn fold_field(at: vec2u,result_index: u32,initial_z: u32) {
         if (addr==0xffffffffu) { continue; }
         let depth_and_gate=field_samples[addr];
         let source_z=depth_and_gate&0xffffu;
-        if ((depth_and_gate&65536u)==0u || source_z<z) { continue; }
-        let packed=field_samples[arrayLength(&field_samples)/2u+addr];
-        let alpha=packed>>24u;
-        let aref=depth_and_gate>>24u;
-        // Zero changes no RGB, but passes the alpha gate at AREF=0.
-        if (alpha==0u && aref!=0u) { continue; }
-        if (alpha!=0u) {
+        if (depth_and_gate==0u || source_z<z) { continue; }
+        if ((depth_and_gate&65536u)!=0u) {
+            let packed=field_samples[arrayLength(&field_samples)/2u+addr];
             if (!color_written) {
                 color_written=true;
                 let previous=textureLoad(field_live_color,vec2i(at));
@@ -2305,20 +2373,22 @@ fn fold_field(at: vec2u,result_index: u32,initial_z: u32) {
             rgb=field_blend(rgb,packed);
         }
         // Zero alpha at reference zero still owns its passing depth write.
-        if (alpha>=aref) { z=source_z; depth_written=true; }
+        if ((depth_and_gate&131072u)!=0u) { z=source_z; depth_written=true; }
     }
     if (color_written) {
         textureStore(field_live_color,vec2i(at),vec4f(vec3f(rgb)/255.0,dst_alpha));
     }
-    field_results[result_index]=select(0u,z|0x10000u,depth_written);
+    return select(0u,z|0x10000u,depth_written);
 }
 
-@compute @workgroup_size(8,8)
-fn cs_field_resolve(@builtin(global_invocation_id) id: vec3u) {
-    let bounds=field_meta[1];
-    if (any(id.xy>=bounds.zw)) { return; }
-    let at=bounds.xy+id.xy;
-    fold_field(at,id.y*bounds.z+id.x,textureLoad(field_live_depth,vec2i(at),0).r);
+@fragment
+fn fs_field_fold(@builtin(position) pos: vec4f) -> @builtin(frag_depth) f32 {
+    let at=vec2u(pos.xy);
+    let packed=fold_field(at,textureLoad(field_live_depth,vec2i(at)).r);
+    if (packed==0u) { discard; }
+    let z=packed&0xffffu;
+    textureStore(field_live_depth,vec2i(at),vec4u(z,0u,0u,0u));
+    return sample_depth(z);
 }
 
 @compute @workgroup_size(8,8)
@@ -2328,7 +2398,7 @@ fn cs_field_resolve_d32(@builtin(global_invocation_id) id: vec3u) {
     let at=bounds.xy+id.xy;
     let value=textureLoad(field_native_depth,vec2i(at),0);
     let z=u32(clamp(round(value*16777216.0),0.0,16777215.0));
-    fold_field(at,id.y*bounds.z+id.x,z);
+    field_results[id.y*bounds.z+id.x]=fold_field(at,z);
 }
 
 @vertex

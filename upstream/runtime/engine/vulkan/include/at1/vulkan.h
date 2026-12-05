@@ -230,6 +230,7 @@ typedef enum At1VkFeatureName {
     At1VkFeatureName_MultiDrawIndirectCount = 0x00030026,
     At1VkFeatureName_DynamicColorState = 0x00030027,
     At1VkFeatureName_OrderedColorAttachmentRead = 0x00030028,
+    At1VkFeatureName_IndependentBlend = 0x00030029,
 
 } At1VkFeatureName;
 
@@ -901,8 +902,7 @@ typedef struct At1VkTextureDescriptor {
     uint32_t mipLevelCount;
     // Private scene scratch: repeatedly copied and sampled, not an attachment.
     uint32_t sceneSnapshot;
-    // Issue a physical content version for queue-ordered image reuse.
-    uint32_t trackContent;
+    uint32_t trackDisplayPaint;
 } At1VkTextureDescriptor;
 
 #define AT1_VK_TEXTURE_DESCRIPTOR_INIT AT1_VK_MAKE_INIT_STRUCT(At1VkTextureDescriptor, { \
@@ -1283,9 +1283,10 @@ At1VkTextureFormat at1VkTextureGetFormat(At1VkTexture texture);
 uint32_t at1VkTextureGetHeight(At1VkTexture texture);
 uint32_t at1VkTextureGetMipLevelCount(At1VkTexture texture);
 At1VkTextureUsage at1VkTextureGetUsage(At1VkTexture texture);
+// Identity of the last submitted paint. Zero while an unsubmitted writer
+// owns this image. Compare under the renderer's ordinary queue ownership.
+uint64_t at1VkTextureDisplayPaint(At1VkTexture texture);
 uint32_t at1VkTextureGetWidth(At1VkTexture texture);
-// Zero if untracked or if any recorded writer has not reached the queue.
-uint64_t at1VkTextureContentVersion(At1VkTexture texture);
 At1VkTexture at1VkTextureAddRef(At1VkTexture texture);
 void at1VkTextureRelease(At1VkTexture texture);
 void at1VkGetResourceCounts(At1VkDevice device, At1VkResourceCounts *counts);
@@ -1299,7 +1300,7 @@ void at1VkSetLogLevel(At1VkLogLevel level);
 At1VkBool at1VkDeviceHasOrderedFragmentInterlock(At1VkDevice device);
 /* Trusted WGSL. The fragment must execute the empty ordered_fragment_begin/end marker calls
  * exactly once in order, and access its shared storage images inside that section. */
-/* A WGSL read-only rgba8 storage image, loaded at (0,0) by this fragment
+/* A WGSL read-only rgba8unorm or r32uint storage image, loaded at (0,0) by this fragment
  * entry, reads the current fragment's ordered color attachment zero. */
 At1VkShaderModule at1VkCompileColorInputShader(At1VkDevice device, At1VkShaderModuleDescriptor const * descriptor, At1VkStringView entryPoint, uint32_t group, uint32_t binding);
 At1VkShaderModule at1VkCompileOrderedFragmentShader(At1VkDevice device, At1VkShaderModuleDescriptor const * descriptor, At1VkStringView entryPoint);

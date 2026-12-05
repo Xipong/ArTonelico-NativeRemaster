@@ -333,6 +333,24 @@ struct WindowLayer {
     // Reused with byte/field-identical shown payloads. Source receipt changes
     // alone never create a visual change, and output never scans the atlas.
     std::uint64_t content_revision{};
+    std::vector<std::uint64_t> quad_revisions;
+    void update_quad_revisions(const at1::window_ui::Packet &next,const WindowLayer *shown,
+                               std::uint64_t revision,std::size_t first=0) {
+        quad_revisions.resize(next.draws.size(),revision);
+        if (shown && shown->packet.space==next.space) {
+            const auto &old=shown->packet;
+            const auto count=std::min(old.draws.size(),next.draws.size());
+            for (auto i=first;i<count;++i) {
+                auto draw=next.draws[i];
+                const auto offset=draw.offset;
+                draw.offset=old.draws[i].offset;
+                if (draw==old.draws[i] &&
+                    (!draw.side || next.atlas.same_block(offset,old.atlas,draw.offset)))
+                    quad_revisions[i]=shown->quad_revisions[i];
+            }
+        }
+        content_revision=revision;
+    }
     // Presentation tickets belong to a source frame; unchanged GPU data does not.
     struct Payload {
         At1VkDescriptorSet group=nullptr;
@@ -412,15 +430,31 @@ struct WindowDraw {
     bool hud{};
     bool operator==(const WindowDraw &) const = default;
 };
+using WindowRect=at1::window_ui::FittedViewport;
+WindowRect intersect_window(WindowRect a,WindowRect b) {
+    const auto x=std::max(a.x,b.x),y=std::max(a.y,b.y);
+    return {x,y,std::max(0,std::min(a.x+a.width,b.x+b.width)-x),
+                std::max(0,std::min(a.y+a.height,b.y+b.height)-y)};
+}
+WindowRect unite_window(WindowRect a,WindowRect b) {
+    if (!a.width || !a.height) return b;
+    if (!b.width || !b.height) return a;
+    const auto x=std::min(a.x,b.x),y=std::min(a.y,b.y);
+    return {x,y,std::max(a.x+a.width,b.x+b.width)-x,std::max(a.y+a.height,b.y+b.height)-y};
+}
+struct WindowLayerPaint {
+    struct Quad { std::uint64_t revision; WindowRect bounds; };
+    std::vector<Quad> quads;
+    WindowRect bounds{};
+};
 struct WindowPlan {
     std::array<WindowDraw,3> draws{}; // carried base, HUD and modal
-    std::array<const WindowLayer::Payload *,3> payloads{};
-    std::array<const at1::window_ui::Packet *,3> packets{};
+    std::array<const WindowLayer *,3> layers{};
     unsigned count{};
     WindowReceipts receipts{};
     std::uint64_t content{};
-    using Scissor=std::array<unsigned,4>;
-    void record(At1VkRenderPass,at1::window_ui::FittedViewport,const std::optional<Scissor> &clip={}) const;
+    WindowLayerPaint layer_paint(unsigned,const WindowRect &) const;
+    void record(At1VkRenderPass,WindowRect,std::optional<WindowRect> clip={}) const;
 };
 WindowPlan plan_window_ui(const WindowPicture &,at1::window_ui::FittedViewport);
 WindowReceipts g_encoded_window_receipts{}; // sync completion only; async copies into its job
@@ -1463,109 +1497,130 @@ struct BlitIdentity {
     std::array<std::uint32_t,8> words{};
     unsigned width{},height{};
     std::array<WindowDraw,3> layers{};
-    bool discrete{},physical{};
+    bool discrete{},submitted_paint{};
     bool operator==(const BlitIdentity &) const = default;
 };
 using PaintRect=std::array<unsigned,4>;
-struct Paint {
+struct WindowPaint {
     BlitIdentity identity;
-    std::uint64_t tag{},parent{};
-    PaintRect changed{};
-    // Drawable rows possibly covered by fitted HUD quads, in half-open
-    // coordinates. A modal window does not have this clipping contract.
-    std::optional<std::array<unsigned,2>> hud_rows;
+    std::uint64_t tag{}, scene_parent{};
+    PaintRect scene_delta{};
+    bool fitted_only{};
+    std::array<WindowLayerPaint,3> layers{};
 };
-std::array<Paint,8> recent_paints{};
-std::uint64_t issued_paints{};
-
+std::array<WindowPaint,8> recent_paints{};
+std::uint64_t paints_issued{};
+const WindowPaint *window_paint(std::uint64_t tag) {
+    if (!tag) return nullptr;
+    const auto &paint=recent_paints[(tag-1)%recent_paints.size()];
+    return paint.tag==tag ? &paint : nullptr;
+}
+bool same_scene_chart(const BlitIdentity &a,const BlitIdentity &b) {
+    return !a.discrete && !b.discrete && a.width==b.width && a.height==b.height && a.words==b.words;
+}
+// Recover only the scene damage; HUD differences are computed independently
+// from the actual old and new window paints, even across intervening HUDs.
+std::optional<PaintRect> damage_since(std::uint64_t current,std::uint64_t acquired) {
+    const auto *old=window_paint(acquired),*next=window_paint(current);
+    if (!old || !next || !same_scene_chart(old->identity,next->identity) ||
+        old->identity.paint>=next->identity.paint) return {};
+    WindowRect combined{};
+    for (std::size_t hops=0;hops<recent_paints.size();++hops) {
+        const auto parent=next->scene_parent;
+        if (!parent || parent>=next->identity.paint || parent<old->identity.paint) return {};
+        const auto &[x,y,w,h]=next->scene_delta;
+        combined=unite_window(combined,{int(x),int(y),int(w),int(h)});
+        if (parent==old->identity.paint)
+            return PaintRect{unsigned(combined.x),unsigned(combined.y),unsigned(combined.width),unsigned(combined.height)};
+        const auto found=std::find_if(recent_paints.begin(),recent_paints.end(),[&](const auto &candidate) {
+            return candidate.tag && candidate.identity.paint==parent && candidate.scene_parent &&
+                   same_scene_chart(candidate.identity,old->identity);
+        });
+        if (found==recent_paints.end()) return {};
+        next=&*found;
+    }
+    return {};
+}
+std::optional<std::array<unsigned,4>> changed_window_layers(std::uint64_t previous,std::uint64_t current,
+        WindowRect viewport,std::uint64_t scene_base=0,
+        std::optional<std::array<unsigned,4>> scene_damage={}) {
+    const auto *a=window_paint(previous),*b=window_paint(current);
+    if (!a || !b) return {};
+    const auto &old=a->identity,&next=b->identity;
+    if (old.discrete!=next.discrete || old.submitted_paint!=next.submitted_paint || old.words!=next.words ||
+        old.width!=next.width || old.height!=next.height) return {};
+    WindowRect changed{};
+    if (old.paint!=next.paint) {
+        if (old.discrete || !scene_base || old.paint!=scene_base || !scene_damage) return {};
+        const auto &[x,y,w,h]=*scene_damage;
+        changed={int(x),int(y),int(w),int(h)};
+    }
+    for (unsigned i=0;i<next.layers.size();++i) {
+        if (old.layers[i]==next.layers[i]) continue;
+        const auto &before=a->layers[i],&after=b->layers[i];
+        if (old.layers[i].hud!=next.layers[i].hud ||
+            old.layers[i].first_instance!=next.layers[i].first_instance ||
+            before.quads.size()!=after.quads.size()) {
+            changed=unite_window(changed,unite_window(before.bounds,after.bounds));
+            continue;
+        }
+        // Shader order is significant for overlapping transparent siblings.
+        // A revision travels only down the same ordinal of a shown layer.
+        for (std::size_t j=0;j<after.quads.size();++j) {
+            if (before.quads[j].revision!=after.quads[j].revision)
+                changed=unite_window(changed,unite_window(before.quads[j].bounds,after.quads[j].bounds));
+        }
+    }
+    // The scene triangle restores the old HUD underneath its new one. A
+    // modal extending into the black bars needs the ordinary attachment clear.
+    if (!changed.width || !changed.height || changed.x<viewport.x || changed.y<viewport.y ||
+        changed.x+changed.width>viewport.x+viewport.width || changed.y+changed.height>viewport.y+viewport.height ||
+        (changed.width==viewport.width && changed.height==viewport.height)) return {};
+    return std::array<unsigned,4>{unsigned(changed.x),unsigned(changed.y),unsigned(changed.width),unsigned(changed.height)};
+}
 std::uint64_t blit_tag(const VisualSceneOutput::Slot *slot,const std::uint32_t (&words)[8],const WindowPlan &window) {
     if(g_overlay.on || !window.content || (!slot && !g_scene_texture.texture.color_serial))return 0;
-    const auto find=[](const BlitIdentity &identity) -> std::uint64_t {
-        for (std::size_t i=0;i<std::min<std::uint64_t>(recent_paints.size(),issued_paints);++i) {
-            const auto &paint=recent_paints[(issued_paints-1-i)%recent_paints.size()];
+    // Remember a few completed paints: alternating native display banks can
+    // return while the matching pixels still occupy an acquired image.
+    auto &recent=recent_paints;
+    auto &issued=paints_issued;
+    const auto find=[&](const BlitIdentity &identity) -> std::uint64_t {
+        for (std::size_t i=0;i<std::min<std::uint64_t>(recent.size(),issued);++i) {
+            const auto &paint=recent[(issued-1-i)%recent.size()];
             if (paint.identity==identity) return paint.tag;
         }
         return 0;
     };
-    BlitIdentity current{slot ? slot->paint_serial : g_scene_texture.texture.color_serial,std::to_array(words),
-        g_surface_width,g_surface_height,window.draws,!slot};
-    // A new guest lease can select exactly the same GPU bytes. While a
-    // writer is unsubmitted, the uninterrupted lease remains the proof.
-    if (!slot) if (const auto physical=at1VkTextureContentVersion(g_scene_texture.texture.color)) {
-        current.paint=physical;
-        current.physical=true;
-    }
-    if (const auto tag=find(current))return tag;
-    Paint paint{.identity=current,.tag=issued_paints+1,.hud_rows=std::nullopt};
-    if (slot && slot->changed_pixels && !window.count && slot->base_paint_serial && slot->target &&
-        slot->target->layout().width==words[0] && slot->target->layout().height==words[1]) {
-        auto base=current;
-        base.paint=slot->base_paint_serial;
-        const auto &box=*slot->changed_pixels;
-        if (box[0]<=words[0] && box[1]<=words[1] &&
-            box[2]<=words[0]-box[0] && box[3]<=words[1]-box[1]) {
-            paint.parent=find(base);
-            paint.changed=box;
-        }
-    }
-    if (words[6] && words[6]<=g_surface_height && g_surface_height<=65535) {
-        const auto top=(g_surface_height-words[6])/2u;
-        unsigned first=top+words[6],last=top;
-        bool fitted=true;
-        for (unsigned i=0;i<window.count;++i) {
-            const auto *packet=window.packets[i];
-            if (!window.draws[i].hud || !packet || !(packet->space.height>0)) { fitted=false;break; }
-            // All HUD anchor modes share the same vertical transform. Bound
-            // the whole layer, including an older retained encounter prefix.
-            // Expand for the shader's floor/ceil and float raster rounding.
-            const double scale=double(words[6])/float(packet->space.height);
-            for (const auto &draw:packet->draws) {
-                const auto row=[&](double v) { return top+unsigned(std::clamp(v,0.,double(words[6]))); };
-                first=std::min(first,row(std::floor(draw.top*scale)-2));
-                last=std::max(last,row(std::ceil(draw.bottom*scale)+2));
+    // Acquiring writable access to a source bank can publish a new World
+    // recipe without drawing into the discrete color plane. Only an actual
+    // Vulkan writer replaces those pixels. A queued writer leaves the
+    // immutable source lease as the conservative identity for this output.
+    const auto submitted=slot ? 0 : at1VkTextureDisplayPaint(g_scene_texture.texture.color);
+    BlitIdentity current{slot ? slot->paint_serial : submitted ? submitted : g_scene_texture.texture.color_serial,
+        std::to_array(words),g_surface_width,g_surface_height,window.draws,!slot,bool(submitted)};
+    auto tag=find(current);
+    if (!tag) {
+        tag=issued+1;
+        auto &paint=recent[issued%recent.size()];
+        paint={current,tag};
+        if (slot && slot->changed_pixels && slot->base_paint_serial && slot->target &&
+            slot->target->layout().width==words[0] && slot->target->layout().height==words[1]) {
+            const auto &box=*slot->changed_pixels;
+            if (box[0]<=words[0] && box[1]<=words[1] &&
+                box[2]<=words[0]-box[0] && box[3]<=words[1]-box[1]) {
+                paint.scene_parent=slot->base_paint_serial;
+                paint.scene_delta=box;
             }
         }
-        if (fitted)paint.hud_rows=std::array{first,last};
+        const WindowRect rect{int((g_surface_width-words[5])/2),int((g_surface_height-words[6])/2),
+                              int(words[5]),int(words[6])};
+        paint.fitted_only=std::ranges::all_of(window.draws,[](const auto &draw) {
+            return !draw.draws || draw.hud;
+        });
+        for (unsigned i=0;i<window.count;++i) paint.layers[i]=window.layer_paint(i,rect);
+        issued=tag;
     }
-    recent_paints[issued_paints%recent_paints.size()]=paint;
-    return ++issued_paints;
-}
-
-// An acquired image can be several presentations behind the sampled slot.
-// Follow only certified changes in the same sampling chart. An overwritten
-// ring entry or a different history requires an ordinary full paint.
-std::optional<PaintRect> damage_since(std::uint64_t current,std::uint64_t acquired) {
-    if (!acquired || acquired>=current)return {};
-    PaintRect bounds{};
-    while (current!=acquired) {
-        const auto &paint=recent_paints[(current-1)%recent_paints.size()];
-        if (paint.tag!=current || !paint.parent || paint.parent<acquired)return {};
-        const auto &box=paint.changed;
-        if (box[2] && box[3]) {
-            if (!bounds[2])bounds=box;
-            else {
-                const auto right=std::max(bounds[0]+bounds[2],box[0]+box[2]);
-                const auto bottom=std::max(bounds[1]+bounds[3],box[1]+box[3]);
-                bounds[0]=std::min(bounds[0],box[0]);bounds[1]=std::min(bounds[1],box[1]);
-                bounds[2]=right-bounds[0];bounds[3]=bottom-bounds[1];
-            }
-        }
-        current=paint.parent;
-    }
-    return bounds;
-}
-std::optional<PaintRect> hud_damage(std::uint64_t current,std::uint64_t acquired,at1::window_ui::FittedViewport rect) {
-    if (!current || !acquired || current==acquired)return {};
-    const auto &now=recent_paints[(current-1)%recent_paints.size()];
-    const auto &old=recent_paints[(acquired-1)%recent_paints.size()];
-    if (now.tag!=current || old.tag!=acquired || !now.hud_rows || !old.hud_rows)return {};
-    auto base=old.identity;
-    base.layers=now.identity.layers;
-    if (base!=now.identity)return {};
-    const auto top=std::min((*now.hud_rows)[0],(*old.hud_rows)[0]);
-    const auto end=std::max((*now.hud_rows)[1],(*old.hud_rows)[1]);
-    if (top>=end || end-top>=unsigned(rect.height))return {};
-    return PaintRect{unsigned(rect.x),top,unsigned(rect.width),end-top};
+    return tag;
 }
 // The centered aperture is the only region ever painted by a fitted HUD
 // and its background. A modal layer or an overlay can also paint the bars.
@@ -1573,7 +1628,7 @@ bool retained_black_bars(std::uint64_t current,std::uint64_t acquired) {
     if (!current || !acquired)return false;
     const auto &now=recent_paints[(current-1)%recent_paints.size()];
     const auto &old=recent_paints[(acquired-1)%recent_paints.size()];
-    return now.tag==current && old.tag==acquired && now.hud_rows && old.hud_rows &&
+    return now.tag==current && old.tag==acquired && now.fitted_only && old.fitted_only &&
         now.identity.width==old.identity.width && now.identity.height==old.identity.height &&
         now.identity.words[5]==old.identity.words[5] && now.identity.words[6]==old.identity.words[6];
 }
@@ -1651,26 +1706,20 @@ WindowReceipts encode_picture(At1VkEncoder enc,At1VkTexture present_texture,cons
     const auto tag=(&picture==&g_picture) ? visual::blit_tag(slot,words,window) : 0;
     const bool preserved=tag && at1VkEncoderReusePresentation(enc,present_texture,tag);
     At1VkRenderPass rp=nullptr;
-    std::optional<visual::PaintRect> hud_clip;
+    std::optional<WindowRect> window_clip;
     if(!preserved) {
         auto color=AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT;
         // A complete previous paint can also serve as a base for a changed
         // Screen rectangle. Both the unclipped image and the sampling chart
         // must match; source bounds alone say nothing about an acquired image.
-        std::optional<std::array<unsigned,4>> damage;
-        const auto prior=tag ? at1VkTextureSetPresentationContent(present_texture,tag) : 0;
-        if (prior) {
-            if (slot && slot->changed_pixels && !window.count)
-                if (const auto box=visual::damage_since(tag,prior))damage=nonblack_scissor(words,*box,rect);
-            if (!damage) {
-                hud_clip=visual::hud_damage(tag,prior,rect);
-                damage=hud_clip;
-            }
-        }
-        if (damage && (!(*damage)[2] || !(*damage)[3]))damage.reset();
+        const auto previous=tag ? at1VkTextureSetPresentationContent(present_texture,tag) : 0;
+        std::optional<std::array<unsigned,4>> scene_damage;
+        if (const auto box=visual::damage_since(tag,previous))scene_damage=nonblack_scissor(words,*box,rect);
+        const auto *old=scene_damage ? visual::window_paint(previous) : nullptr;
+        const auto damage=visual::changed_window_layers(previous,tag,rect,old ? old->identity.paint : 0,scene_damage);
         const auto crop=damage ? damage : black_bounds ? nonblack_scissor(words,*black_bounds,rect) : std::nullopt;
         const bool full_aperture=rect.width==int(g_surface_width) && rect.height==int(g_surface_height);
-        const bool keep_bars=!damage && !full_aperture && visual::retained_black_bars(tag,prior);
+        const bool keep_bars=!damage && !crop && !full_aperture && visual::retained_black_bars(tag,previous);
         color.view=present_texture;
         // The opaque full-screen triangle defines every color and alpha lane.
         color.loadOp=damage ? At1VkLoadOp_Load : !crop && (full_aperture || keep_bars) ? At1VkLoadOp_Undefined : At1VkLoadOp_Clear;
@@ -1678,8 +1727,10 @@ WindowReceipts encode_picture(At1VkEncoder enc,At1VkTexture present_texture,cons
         color.clearValue={0.0,0.0,0.0,1.0};
         auto rd=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;
         rd.colorAttachmentCount=1;rd.colorAttachments=&color;
-        if (damage)std::ranges::copy(*damage,rd.renderArea);
-        else if (keep_bars) {
+        if (damage) {
+            std::ranges::copy(*damage,rd.renderArea);
+            window_clip=WindowRect{int((*damage)[0]),int((*damage)[1]),int((*damage)[2]),int((*damage)[3])};
+        } else if (keep_bars) {
             const visual::PaintRect aperture{unsigned(rect.x),unsigned(rect.y),unsigned(rect.width),unsigned(rect.height)};
             std::ranges::copy(aperture,rd.renderArea);
         }
@@ -1704,7 +1755,7 @@ WindowReceipts encode_picture(At1VkEncoder enc,At1VkTexture present_texture,cons
             at1VkRenderPassSetScissorRect(rp,0,0,g_surface_width,g_surface_height);
         }
     }
-    if(!preserved)window.record(rp,rect,hud_clip);
+    if(!preserved)window.record(rp,rect,window_clip);
     const auto window_content=window.content;
     at1::VisualContent content;
     content.add(content_key);content.add(words[0]);content.add(words[1]);
@@ -2523,8 +2574,7 @@ WindowPlan plan_window_ui(const WindowPicture &window,at1::window_ui::FittedView
         const auto instances=hud ? at1::window_ui::hud_fitted_instances(window.display,fitted)
                                  : std::optional<std::uint32_t>{0};
         if(!instances)return false;
-        plan.packets[plan.count]=&layer.packet;
-        plan.payloads[plan.count]=layer.gpu.get();
+        plan.layers[plan.count]=&layer;
         plan.draws[plan.count++]={layer.content_revision,draws,*instances,hud};
         known=known && layer.content_revision;
         content.add(layer.content_revision);content.add(draws);content.add(hud);content.add(*instances);
@@ -2542,7 +2592,38 @@ WindowPlan plan_window_ui(const WindowPicture &window,at1::window_ui::FittedView
     return plan;
 }
 
-void WindowPlan::record(At1VkRenderPass pass,at1::window_ui::FittedViewport fitted,const std::optional<Scissor> &clip) const {
+WindowLayerPaint WindowPlan::layer_paint(unsigned index,const WindowRect &fitted) const {
+    const auto &draw=draws[index];
+    const WindowRect full{0,0,int(g_surface_width),int(g_surface_height)};
+    const auto clip=draw.hud ? fitted : full;
+    const auto &layer=*layers[index];
+    const auto &packet=layer.packet;
+    const auto trim=(draw.first_instance>>at1::window_ui::draw_index_bits)&32767u;
+    const bool letterbox=draw.first_instance&at1::window_ui::letterbox_bit;
+    const float scale=letterbox ? float(full.height-trim)/full.height : 1.f;
+    const float sx=float(full.width)/packet.space.width*scale, sy=float(full.height)/packet.space.height*scale;
+    WindowLayerPaint result;
+    result.quads.reserve(draw.draws);
+    for (unsigned i=0;i<draw.draws;++i) {
+        const auto &quad=packet.draws[i];
+        const float anchor=1.f-.5f*float((quad.side>>28)&3u);
+        const float dx=letterbox ? anchor*full.width*(1.f-scale) : float(trim/2)-anchor*trim;
+        const float dy=letterbox ? float(trim/2) : 0.f;
+        // Include a pixel on either edge for host/shader f32 raster rounding.
+        // Clip before converting: off-window geometry is valid.
+        const auto edge=[](float x,int limit) {return std::clamp(x,0.f,float(limit));};
+        const int x=int(std::floor(edge(quad.left*sx+dx,full.width)))-1;
+        const int y=int(std::floor(edge(quad.top*sy+dy,full.height)))-1;
+        const int right=int(std::ceil(edge(quad.right*sx+dx,full.width)))+1;
+        const int bottom=int(std::ceil(edge(quad.bottom*sy+dy,full.height)))+1;
+        const auto bounds=intersect_window({x,y,right-x,bottom-y},clip);
+        result.bounds=unite_window(result.bounds,bounds);
+        result.quads.push_back({layer.quad_revisions[i],bounds});
+    }
+    return result;
+}
+
+void WindowPlan::record(At1VkRenderPass pass,WindowRect fitted,std::optional<WindowRect> clip) const {
     if (!count)return;
     at1VkRenderPassSetViewport(pass,0,0,float(g_surface_width),float(g_surface_height),0,1);
     at1VkRenderPassSetPipeline(pass,g_window_pipeline);
@@ -2551,15 +2632,15 @@ void WindowPlan::record(At1VkRenderPass pass,at1::window_ui::FittedViewport fitt
     for(unsigned i=0;i<count;++i) {
         const auto &draw=draws[i];
         if(previous_hud!=draw.hud) {
-            if(clip)at1VkRenderPassSetScissorRect(pass,(*clip)[0],(*clip)[1],(*clip)[2],(*clip)[3]);
-            else if(draw.hud)at1VkRenderPassSetScissorRect(pass,unsigned(fitted.x),unsigned(fitted.y),
-                                                           unsigned(fitted.width),unsigned(fitted.height));
-            else at1VkRenderPassSetScissorRect(pass,0,0,g_surface_width,g_surface_height);
+            auto area=draw.hud ? fitted : WindowRect{0,0,int(g_surface_width),int(g_surface_height)};
+            if (clip) area=intersect_window(area,*clip);
+            at1VkRenderPassSetScissorRect(pass,unsigned(area.x),unsigned(area.y),unsigned(area.width),unsigned(area.height));
             previous_hud=draw.hud;
         }
-        if(group!=payloads[i]->group)
-            at1VkRenderPassSetDescriptorSet(pass,0,group=payloads[i]->group,0,nullptr);
-        g_window_payload_pool.record(payloads[i]);
+        const auto *payload=layers[i]->gpu.get();
+        if(group!=payload->group)
+            at1VkRenderPassSetDescriptorSet(pass,0,group=payload->group,0,nullptr);
+        g_window_payload_pool.record(payload);
         at1VkRenderPassDraw(pass,6,draw.draws,0,draw.first_instance);
     }
 }
@@ -2587,6 +2668,7 @@ bool draw_window_ui(const at1::window_ui::Canvas &canvas,const char **reason) {
             auto layer=std::make_shared<WindowLayer>();
             layer->packet=std::move(packet);layer->gpu=shown->gpu;
             layer->content_revision=shown->content_revision;
+            layer->quad_revisions=shown->quad_revisions;
             return g_window_pictures.stage(std::move(layer)) || refuse("window-source-retired");
         }
         if(auto *pending=g_window_pictures.pending_hud(packet);
@@ -2596,13 +2678,14 @@ bool draw_window_ui(const at1::window_ui::Canvas &canvas,const char **reason) {
             const auto draws=pending->packet.draws.size(),pixels=pending->packet.atlas.size();
             const auto draw_offset=draws*sizeof(at1::window_ui::Draw);
             const auto atlas_offset=pixels*sizeof(std::uint32_t);
+            pending->update_quad_revisions(packet,shown.get(),++g_window_content_revision,draws);
             at1VkUploadBuffer(g_device,pending->gpu->draws,draw_offset,packet.draws.data()+draws,draw_bytes-draw_offset);
             if(atlas_bytes>atlas_offset)
                 packet.atlas.visit(pixels,[&](std::size_t offset,std::span<const std::uint32_t> block){
                     at1VkUploadBuffer(g_device,pending->gpu->atlas,offset*sizeof(std::uint32_t),block.data(),block.size_bytes());
                 });
             pending->packet=std::move(packet);
-            pending->content_revision=++g_window_content_revision;return true;
+            return true;
         }
         auto layer=std::make_shared<WindowLayer>();layer->packet=std::move(packet);
         const bool pooled=canvas.layer==at1::window_ui::Layer::hud;
@@ -2646,7 +2729,7 @@ bool draw_window_ui(const at1::window_ui::Canvas &canvas,const char **reason) {
         // A late/dropped source cannot overwrite a retained page. Once sealed
         // a layer is immutable; an encoded async job owns its references.
         layer->gpu=std::move(payload);
-        layer->content_revision=++g_window_content_revision;
+        layer->update_quad_revisions(layer->packet,shown.get(),++g_window_content_revision);
         if(!g_window_pictures.stage(std::move(layer)))return refuse("window-source-retired");
         return true;
     } catch(const std::bad_alloc &) {return refuse("window-payload-allocation");}

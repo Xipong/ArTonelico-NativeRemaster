@@ -22,7 +22,7 @@ bool pc_track_materials{};
 unsigned pc_material_draws{};
 std::unordered_set<At1VkRenderPipeline> pc_material_pipelines;
 unsigned world_color_copies{},world_depth_copies{},world_passes{},world_field_passes{};
-unsigned world_raster_draws{};
+unsigned world_raster_draws{},covered_field_passes{},covered_clear_passes{};
 struct IndirectCall {
     At1VkEncoder encoder{};
     At1VkBuffer arguments{},counts{};
@@ -91,11 +91,29 @@ extern "C" void __wrap_at1VkEncoderCopyTexturePair(At1VkEncoder e,const At1VkTex
     __real_at1VkEncoderCopyTexturePair(e,a,b,n);
 }
 static std::array<unsigned,4> sprite_clear_area{};
+static unsigned sprite_passes{};
+static void observe_sprite_pass(const At1VkRenderPassDescriptor *desc) {
+    if (!measured_sprite_target || !desc || !desc->colorAttachmentCount ||
+        desc->colorAttachments[0].view!=measured_sprite_target) return;
+    ++sprite_passes;
+    if (desc->colorAttachments[0].loadOp==At1VkLoadOp_Clear)
+        std::copy_n(desc->renderArea,4,sprite_clear_area.begin());
+}
+extern "C" At1VkRenderPass __real_at1VkEncoderBeginColorInputPass(At1VkEncoder,const At1VkRenderPassDescriptor *);
+extern "C" At1VkRenderPass __wrap_at1VkEncoderBeginColorInputPass(At1VkEncoder encoder,const At1VkRenderPassDescriptor *desc) {
+    observe_sprite_pass(desc);
+    if (desc && desc->colorAttachmentCount==2 &&
+        at1VkTextureGetFormat(desc->colorAttachments[0].view)==At1VkTextureFormat_R32Uint) {
+        ++covered_field_passes;
+        covered_clear_passes+=desc->colorAttachments[0].loadOp==At1VkLoadOp_Clear &&
+            desc->colorAttachments[1].loadOp==At1VkLoadOp_Clear && desc->depthStencilAttachment &&
+            desc->depthStencilAttachment->depthLoadOp==At1VkLoadOp_Clear;
+    }
+    return __real_at1VkEncoderBeginColorInputPass(encoder,desc);
+}
 extern "C" At1VkRenderPass __wrap_at1VkEncoderBeginRenderPass(At1VkEncoder encoder,
         const At1VkRenderPassDescriptor *desc) {
-    if (measured_sprite_target && desc && desc->colorAttachmentCount &&
-        desc->colorAttachments[0].view==measured_sprite_target && desc->colorAttachments[0].loadOp==At1VkLoadOp_Clear)
-        std::copy_n(desc->renderArea,4,sprite_clear_area.begin());
+    observe_sprite_pass(desc);
     if (measure_world && desc && desc->label.data) {
         const auto &label=desc->label;
         const auto name=label.length==AT1_VK_STRLEN ? std::string_view(label.data) : std::string_view(label.data,label.length);
@@ -332,12 +350,13 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
     source.source.camera.view=source.source.camera.projection=identity;
     source.tint=0x80000080u;
 
-    const auto read=[&](At1VkEncoder encoder,const Gen &target) {
-        target.depth_owner->ensure_integer(encoder,width,height,target.depth);
+    const auto read=[&](At1VkEncoder encoder,const Gen &target,SceneDepth *visual_depth=nullptr) {
+        auto &depth=visual_depth ? *visual_depth : *target.depth_owner;
+        depth.ensure_integer(encoder,width,height,target.depth);
         std::array<unsigned,plane*3> pixels{};
         const auto output=gpu::make_buffer(sizeof pixels,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
         unsigned lane=0;
-        for(const auto texture:{target.color,target.depth_owner->integer,target.depth}) {
+        for(const auto texture:{target.color,depth.integer,target.depth}) {
             auto from=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;from.texture=texture;
             if(lane==2)from.aspect=At1VkTextureAspect_DepthOnly;
             auto to=AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT;to.buffer=output;
@@ -438,6 +457,50 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
              "different starting alpha must invalidate all cached World planes");
         reset_physical_prefix();
 
+        auto room_source=source;
+        room_source.source.kind=scene_source::qmap_quad;
+        room_source.space=scene_source::WorldSpace::billboard;
+        room_source.source.billboard={identity[0],identity[1],identity[2]};
+        gpu::draw_world_geometry(state,room_source);
+        auto room=make_scene();
+        room->actions.assign(8,OwnedScene::World{LV.ops.back().world});
+        submitted();
+        const auto visual_target=make_gen(width,height,width,height);
+        const auto room_window=visual::VisualTarget::retain({1,width,height},visual_target->id,
+            visual_target->color,visual_target->depth,0xffffffu);
+        const auto room_paint=[&](const OwnedScene &scene,const OwnedScene *prior=nullptr) {
+            const auto encoder=at1VkBeginEncoding(g_device);
+            need(prior ? scene.record_over(*prior,100,encoder,*room_window) : scene.record_at(100,encoder,*room_window),
+                 "paint Qmap background");
+            const auto pixels=read(encoder,*visual_target,LV.replay_scratch.planes->depth_owner.get());
+            scene.recording_submitted(*room_window);
+            return pixels;
+        };
+        const auto room_planes=room_paint(*room);
+        need(room_paint(*room)==room_planes && visual_model_prefix.captures==1,"capture held visual Qmap background");
+        need(room_paint(*room)==room_planes && visual_model_prefix.restores==1,"restore Qmap color and both depth planes");
+
+        auto actor=source;
+        actor.visual.reset();actor.visual_updates.reset();
+        actor.tint=0x80800000u;
+        actor.model[3]={24,0,16,1};
+        gpu::draw_world_geometry(state,actor);
+        auto occupied=std::make_shared<OwnedScene>(*room);
+        occupied->actions.emplace_back(OwnedScene::World{LV.ops.back().world});
+        occupied->geometry_current=false;
+        submitted();
+        need(room_paint(*occupied,room.get())!=room_planes,"foreground actor must change visible samples");
+        const auto before=rgba_z_copy_bytes;
+        measure_world=true;
+        const auto vacated=room_paint(*room,occupied.get());
+        measure_world=false;
+        const auto bytes=rgba_z_copy_bytes-before;
+        const auto damage=room->changed_bounds(*room_window);
+        need(vacated==room_planes && bytes && bytes<plane*8 && damage &&
+             (*damage)[2]<width && (*damage)[3]<height,
+             "remove actor by repairing only its prior footprint in the background planes");
+        reset_physical_prefix();
+
         auto binding=AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
         binding.visibility=At1VkShaderStage_Fragment;
         binding.type=At1VkDescriptor_SampledImage;
@@ -493,26 +556,25 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
         const auto red=expected_pose(source.tint,0);
         need(std::equal(original.second.begin(),original.second.end(),red.begin()),"first painted scene matches triangle oracle");
 
-        output.publish(make_scene(),installed);
-        const auto reused=output.reuse({7,0},150); // new scene publication and advancing time
-        need(reused && reused->slot==first && reused->sample.camera.has_value(),"equal complete scene uses prior color with fresh camera");
-        const auto repeated=paint(*reused->slot,150,true); // no raster commands, same queue
-        need(repeated.second==original.second,"cached image must be pixel-identical");
-        need(!output.reuse({8,repeated.first},150),"a stale queue epoch must never reuse scene pixels");
-
         gpu::draw_world_geometry(state,source);
         const auto republished_node=LV.ops.back().world;
         need(republished_node!=node,"previous recording keeps its World instance leased");
         submitted();
-        auto republished=make_scene();
+        const auto republished=make_scene();
         republished->actions.front()=OwnedScene::World{republished_node};
         output.publish(republished,installed);
-        const auto equal=output.reuse({7,repeated.first},150);
-        need(equal && equal->slot==first,"same rigid draw on a new instance preserves the prior image");
-        auto different_clip=std::make_shared<WorldInstance>(*republished_node);
-        different_clip->scissor[2]/=2;
-        republished->actions.front()=OwnedScene::World{different_clip};
-        need(!output.reuse({7,repeated.first},150),"new World scissor invalidates previous pixels");
+        const auto reused=output.reuse({7,0},150); // new scene publication and advancing time
+        need(reused && reused->slot==first && reused->sample.camera.has_value(),
+             "same rigid draw on a new instance preserves prior pixels and supplies the sampled camera");
+        const auto repeated=paint(*reused->slot,150,true); // no raster commands, same queue
+        need(repeated.second==original.second,"cached image must be pixel-identical");
+        need(!output.reuse({8,repeated.first},150),"a stale queue epoch must never reuse scene pixels");
+        auto clipped=std::make_shared<WorldInstance>(*republished_node);
+        --clipped->scissor[2];
+        auto different_scissor=make_scene();
+        different_scissor->actions.front()=OwnedScene::World{clipped};
+        output.publish(different_scissor,installed);
+        need(!output.reuse({7,repeated.first},150),"changed World scissor needs fresh fragments");
         output.publish(make_scene(),installed);
 
         // A live coefficient replacement at the same game time invalidates
@@ -1964,6 +2026,7 @@ int main(int argc,char **argv) try {
     }
     if(argc==2 && std::string_view(argv[1])=="native-source-sprites") {
         hw::native_source_sprite_pixels();
+        hw::pc_material_test::opaque_screen_depth();
         return 0;
     }
     if(argc==2 && (std::string_view(argv[1])=="native-surface-capture" ||

@@ -138,7 +138,29 @@ def guest_witness(folder, frames, advanced):
             'ee_checkpoints':len(checks), 'pad_changes':len(pads)}
 
 
-def queue_cost(text, outputs):
+def queue_cost(times, visuals, from_source=None):
+    durations = [int(row[2]) for row in times]
+    if [int(row[1]) for row in times] != list(range(1, len(times) + 1)) or visuals[-1]['submit'] > len(times):
+        raise ValueError('Missing Vulkan submission interval')
+    total = sum(durations)
+    if total <= 0:
+        raise ValueError('Vulkan timestamps contain no measured work')
+    result = {'gpu_ns': total}
+    if from_source is not None:
+        previous = 0
+        for output in visuals:
+            if output['source'] >= from_source:
+                break
+            previous = output['submit']
+        else:
+            raise ValueError('No displayed source reached the requested GPU interval')
+        result['gpu_from_source_ns'] = sum(durations[previous:])
+        if not result['gpu_from_source_ns']:
+            raise ValueError('Requested GPU interval contains no measured work')
+    return result
+
+
+def retired_queue_cost(text, outputs, from_source=None):
     times = check_journal(text, '[at1-gpu-queue]', r'\[at1-gpu-queue\] begin samples=(\d+) period_ns=[\d.eE+-]+',
                           r'\[at1-gpu-queue\] end samples=(\d+)', r'\[at1-gpu-queue\] submit=(\d+) elapsed_ns=(\d+)',
                           'Vulkan retirements')
@@ -148,16 +170,17 @@ def queue_cost(text, outputs):
     visual, final, acquired, presented = map(int, marks[0])
     if final != len(times) or visual > final or any(int(row[1]) != i for i, row in enumerate(times, 1)):
         raise ValueError('Vulkan timestamps do not cover every retired submission')
-    if acquired != presented or presented != outputs:
+    if acquired != presented or presented != len(outputs):
         raise ValueError('Vulkan acquired drawables differ from successful presentations')
-    elapsed = sum(int(row[2]) for row in times)
-    if elapsed <= 0:
-        raise ValueError('Vulkan timestamps contain no measured work')
-    return {'gpu_ns':elapsed, 'gpu_submissions':final, 'gpu_shutdown_submissions':final - visual,
+    if outputs[-1]['submit'] > visual:
+        raise ValueError('Displayed output exceeds the visual retirement')
+    # The final journal covers all queue work, including any shutdown drain.
+    costs = queue_cost(times, outputs, from_source)
+    return {**costs, 'gpu_submissions':final, 'gpu_shutdown_submissions':final - visual,
             'wsi_acquired':acquired, 'wsi_presented':presented}
 
 
-def inspect(folder, frames, advanced, gpu):
+def inspect(folder, frames, advanced, gpu, from_source=None):
     log = folder / 'native.log'
     text = log.read_text(errors='replace')
     stats = presentation_statistics(text)
@@ -201,16 +224,19 @@ def inspect(folder, frames, advanced, gpu):
             raise ValueError('Missing guest SPU stream checksum')
         result['spu_pcm_sha256'] = producer[0]
     if gpu:
-        result.update(queue_cost(text, len(rows)))
+        result.update(retired_queue_cost(text, rows, from_source))
     return result, rows
 
 
-def run(args, build, label, mode, fixture, reference=None):
+def run(args, build, label, mode, fixture, reference=None, shader_seed=None):
     folder = args.out / label
     folder.mkdir()
     user, cache = folder / 'user', folder / 'cache'
     user.mkdir()
-    cache.mkdir()
+    if shader_seed is None:
+        cache.mkdir()
+    else:
+        shutil.copytree(shader_seed, cache)
     stop, advanced = args.frames, args.frames
     exe = build / 'ps2run'
     command = [exe, args.game_data, '--window', '--frames', str(stop), '--rtc', str(args.rtc),
@@ -287,7 +313,7 @@ def run(args, build, label, mode, fixture, reference=None):
                 outputs = reader.result()
         else:
             cost = measure(command, env, folder, args)
-    results, rows = inspect(folder, stop, advanced, mode == 'gpu')
+    results, rows = inspect(folder, stop, advanced, mode == 'gpu', getattr(args, 'gpu_from_source', None))
     results.update(decoder_witness(folder, args.out/'seed/audio-clock.tsv.sources.tsv'))
     results['guest'] = guest_witness(folder, stop, advanced)
     results['final_card_sha256'] = sha256(user / 'card.ps2')
@@ -329,6 +355,12 @@ def main():
     parser.add_argument('--rtc', type=int, default=1660000000)
     parser.add_argument('--pairs', type=int, default=3)
     parser.add_argument('--factor', type=float, default=10)
+    parser.add_argument('--gpu-only', action='store_true',
+                        help='Compare whole-run Vulkan queue timestamp totals on the replayed workload')
+    parser.add_argument('--warm-shader-cache', action='store_true',
+                        help='Start every measured run with the driver cache populated by that build’s capture replay')
+    parser.add_argument('--gpu-from-source', type=int,
+                        help='Also require the GPU reduction from the first display at or after this EE tick')
     parser.add_argument('--timeout', type=int, default=3600, help='Seconds per whole game process')
     parser.add_argument('--x-server-pid', type=int, help='CPU accounting for a private X server')
     parser.add_argument('--pulse-pid', type=int, help='CPU accounting for a private PulseAudio server')
@@ -339,6 +371,8 @@ def main():
     if (min(args.frames,args.width,args.height,args.pairs,args.timeout) <= 0 or not 0 < args.factor < float('inf')
             or (args.state and not args.card)):
         parser.error('Use positive extents, count, timeout, factor and the matching card for a resume')
+    if args.gpu_from_source is not None and not 0 <= args.gpu_from_source <= args.frames:
+        parser.error('The first source of the GPU interval must fall within the replay')
     for key in ('before','after','game_data','out','state','card'):
         if value := getattr(args,key):
             setattr(args,key,value.resolve())
@@ -365,16 +399,20 @@ def main():
     after = run(args, args.after, 'after-capture', 'capture', files, reference)
     if before['all_output_sha256'] != after['all_output_sha256'] or before['pixels'] != after['pixels']:
         raise ValueError('Decoded display pixels or native source metadata differ')
+    modes = ('gpu',) if args.gpu_only else ('cpu', 'gpu')
     pairs = []
     for index in range(args.pairs):
         pair = {}
-        for mode in ('cpu','gpu'):
+        for mode in modes:
             sides = [('before',args.before),('after',args.after)]
             if (index + (mode == 'gpu')) % 2:
                 sides.reverse()
-            results = {name: run(args, build, f'{name}-{mode}-{index+1}', mode, files, reference)
+            results = {name: run(args, build, f'{name}-{mode}-{index+1}', mode, files, reference,
+                                 args.out / f'{name}-capture/cache' if args.warm_shader_cache else None)
                        for name, build in sides}
             metrics = ('active_cpu_seconds','combined_active_cpu_seconds') if mode == 'cpu' else ('gpu_ns',)
+            if mode == 'gpu' and args.gpu_from_source is not None:
+                metrics += ('gpu_from_source_ns',)
             for key in metrics:
                 pair[key] = [results[name][key] for name in ('before','after')]
         pairs.append(pair)
@@ -384,6 +422,7 @@ def main():
             raise ValueError('Game-data contents changed during the comparison')
     ratios = {k:statistics.median(p[k][0]/p[k][1] for p in pairs) for k in pairs[0]}
     result = {'pairs':pairs, 'median_paired_factors':ratios, 'required':args.factor,
+              'shader_cache':'warm' if args.warm_shader_cache else 'cold', 'gpu_from_source':args.gpu_from_source,
               'checked_drawables':before['checked_drawables'], 'all_output_sha256':before['all_output_sha256'],
               'passed':min(ratios.values()) >= args.factor}
     write_json(args.out/'comparison.json', result)

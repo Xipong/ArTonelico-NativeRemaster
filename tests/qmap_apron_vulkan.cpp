@@ -2,6 +2,7 @@
 // Ordinary GPU command owner and Vulkan recorder: real field strips, color/depth and source ownership.
 #include "native_scene_consumer_vulkan.cpp"
 #include "at1_scene_capture.hpp"
+#include "at1_room_visibility.hpp"
 #include "at1_scene_camera.hpp"
 #include <string_view>
 #include <unordered_map>
@@ -1233,6 +1234,8 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
     if(modeled)source_prim=discrete ? 0x58u+discrete-1u : 0x5cu; // Lit textures, no FGE.
     ApronWorldOwner owner;
     const auto layout=authored_scene::layout.load();
+    const auto room=affine ? std::make_shared<RoomVisibility>(
+        std::array{RoomBounds::placement(*geometry,source(0).anchor,0)}) : nullptr;
     const auto frame=[&](std::uint64_t token,const Qmap &q,bool claimed,double time=0,ApronWorldOwner *control_owner=nullptr) {
         auto &author=control_owner ? *control_owner : owner;
         hw::scene_visual_audit(token);
@@ -1461,7 +1464,10 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
                 object.instance=first+i;
                 if(affine)object.tint=tint_for(i);
                 author.publish(object);
-                draw_world_geometry(field,object);
+                // Fresh control publications use the ordinary GPU visibility
+                // path for the same meshes, tints and sampled camera.
+                const WorldRoomView member{q.billboard,object.tint,false,object.fog,room,0};
+                draw_world_geometry(field,object,nullptr,std::nullopt,nullptr,room && !control_owner ? &member : nullptr);
             }
         } else if(particle==1) {
             const std::array diagonal{v[0],v[3]};apron_draw(field,diagonal.data(),2,source_image);
