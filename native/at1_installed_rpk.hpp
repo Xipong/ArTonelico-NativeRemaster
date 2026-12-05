@@ -7,7 +7,8 @@
 #include <cstdint>
 #include <cstring>
 #include <functional>
-#include <map>
+#include <memory>
+#include <unordered_map>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -56,7 +57,7 @@ struct MemberInfo {
 template<class Handle>
 class Bank {
 public:
-    using OpenFile = std::function<Handle(std::string_view, FileInfo &)>;
+    using OpenFile = std::function<Handle(const char *, FileInfo &)>;
     using InspectFile = FileInfo (*)(const Handle &);
     using ReadFile = void (*)(const Handle &, std::uint64_t, char *, std::size_t);
 
@@ -65,7 +66,8 @@ public:
         // The shipped EE reads this same catalog. Authenticate only its two
         // slices instead of reopening 10 MiB of ELF or storing a second index.
         constexpr std::size_t records_size = member_count * 12, names_size = 67894;
-        std::vector<std::uint8_t> catalog(records_size + names_size);
+        auto storage = std::make_shared<std::vector<std::uint8_t>>(records_size + names_size);
+        auto &catalog = *storage;
         read_file_(boot, 0x2e7d88, reinterpret_cast<char *>(catalog.data()), records_size);
         read_file_(boot, 0x7fd408, reinterpret_cast<char *>(catalog.data() + records_size), names_size);
         constexpr ::at1::identity::Hash sha{
@@ -76,7 +78,11 @@ public:
             return std::uint32_t(p[0]) | std::uint32_t(p[1]) << 8 |
                    std::uint32_t(p[2]) << 16 | std::uint32_t(p[3]) << 24;
         };
+        // Keep the authenticated NUL-terminated spelling once. Both ordinal
+        // and name lookup use views into this mount's immutable catalog.
+        catalog_ = std::move(storage);
         members_.reserve(member_count);
+        named_.reserve(member_count);
         const auto *names = reinterpret_cast<const char *>(catalog.data() + records_size);
         for (std::size_t i = 0; i < member_count; ++i) {
             const auto *record = catalog.data() + i * 12;
@@ -85,8 +91,9 @@ public:
             const auto file = open_(path, info);
             if (info.size != word(record + 8))
                 throw std::runtime_error(std::string("installed RPK member size mismatch: ") + path);
-            named_.emplace(path, i);
-            members_.push_back({word(record + 8), path, info});
+            const std::string_view name(path);
+            named_.emplace(name, i);
+            members_.push_back({word(record + 8), name, info});
         }
     }
 
@@ -107,7 +114,7 @@ public:
         const auto file = open_verified(member);
         read_file_(file, offset, out, size);
         if (inspect_(file) != member.info)
-            throw std::runtime_error("installed RPK member changed while reading: " + member.path);
+            throw std::runtime_error("installed RPK member changed while reading: " + std::string(member.path));
     }
 
     // Resident payloads still authenticate the current leaf and its ancestors.
@@ -121,17 +128,18 @@ public:
 private:
     struct Member {
         std::uint32_t bytes;
-        std::string path;
+        std::string_view path;
         FileInfo info;
     };
     Handle open_verified(const Member &member) const {
         FileInfo info{};
-        auto file = open_(member.path, info);
+        auto file = open_(member.path.data(), info);
         if (info != member.info)
-            throw std::runtime_error("installed RPK member changed since admission: " + member.path);
+            throw std::runtime_error("installed RPK member changed since admission: " + std::string(member.path));
         return file;
     }
-    std::map<std::string, std::size_t, std::less<>> named_;
+    std::shared_ptr<const std::vector<std::uint8_t>> catalog_;
+    std::unordered_map<std::string_view, std::size_t> named_;
     OpenFile open_;
     InspectFile inspect_;
     ReadFile read_file_;

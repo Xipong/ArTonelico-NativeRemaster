@@ -233,28 +233,38 @@ public:
         }
         return handle;
     }
+    // RPK names are terminated strings in the authenticated catalog. Feed
+    // them straight to the same confined lookup on every live validation.
+    Handle catalog_file(const char *name) const {
+        if (auto result = open_beneath(name)) return std::move(*result);
+        return file(fs::path(name));
+    }
 private:
-    Handle open_leaf(const fs::path &name) const {
-        constexpr int flags = O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK;
+    static constexpr int leaf_flags = O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK;
+    std::optional<Handle> open_beneath(const char *name) const {
 #if defined(SYS_openat2) && defined(RESOLVE_NO_SYMLINKS)
-        // Ask the kernel to check all components in one name lookup. Older
-        // kernels and sandboxed hosts retain the no-follow openat walk.
         static thread_local bool supported = true;
-        if (supported && name.has_parent_path()) {
-            constexpr open_how how{flags, 0, RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS};
-            const int fd = static_cast<int>(syscall(SYS_openat2, root_.get(), name.c_str(), &how, sizeof(how)));
+        if (supported) {
+            constexpr open_how how{leaf_flags, 0, RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS};
+            const int fd = static_cast<int>(syscall(SYS_openat2, root_.get(), name, &how, sizeof(how)));
             if (fd >= 0) return Handle(fd);
             if (errno != ENOSYS && errno != EPERM) fail("missing or unsafe installed path");
             supported = false;
         }
 #endif
+        return std::nullopt;
+    }
+    Handle open_leaf(const fs::path &name) const {
+        if (name.has_parent_path()) {
+            if (auto result = open_beneath(name.c_str())) return std::move(*result);
+        }
         auto directory = root_.get();
         Handle child(invalid_handle);
         for (const auto &part : name.parent_path()) {
             child = directory_at(directory, part);
             directory = child.get();
         }
-        return Handle(openat(directory, name.filename().c_str(), flags));
+        return Handle(openat(directory, name.filename().c_str(), leaf_flags));
     }
     Handle root_;
 };
@@ -479,13 +489,13 @@ bool Layout::open(const std::filesystem::path &path, std::string &why) {
                 if (row.name == installed_rpk::component_path) {
                     if (!is_rpk(i)) fail("invalid source identity for installed resources");
                     auto pinned = std::make_shared<SafeRoot>(path.parent_path() / fs::path(installed_rpk::physical_path));
-                    auto open = [pinned](std::string_view name, installed_rpk::FileInfo &identity) {
+                    auto open = [pinned](const char *name, installed_rpk::FileInfo &identity) {
 #ifdef _WIN32
                         BY_HANDLE_FILE_INFORMATION observed{};
                         auto file = pinned->file(fs::path(name), nullptr, nullptr, &observed);
                         identity = rpk_identity(observed);
 #else
-                        auto file = pinned->file(fs::path(name));
+                        auto file = pinned->catalog_file(name);
                         identity = rpk_file_info(file);
 #endif
                         return file;
