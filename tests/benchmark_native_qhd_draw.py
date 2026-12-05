@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Build/run the native QHD draw component from Git snapshots (WSL driver).
 
-Use isolated AGENT_OBJ_DIR and AGENT_OUT_DIR. Windows/Vulkan refuses all hardware besides
-RX 6800 XT. --platform linux is an explicit, noncomparable
-software adapter run. No client, SDL, game data, surface or window.
+Use isolated AGENT_OBJ_DIR and AGENT_OUT_DIR. Both platforms record the physical
+adapter identity. Linux also supports an explicitly requested CPU Vulkan device.
+No client, SDL, game data, surface or window.
 --compare REF alternates fresh baseline and candidate processes on one adapter.
 """
 import argparse

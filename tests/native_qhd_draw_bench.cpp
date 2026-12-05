@@ -6,6 +6,7 @@
 #include <charconv>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <stdexcept>
 #include <string_view>
 #include <vector>
@@ -204,10 +205,13 @@ void prove_adapter() {
                 info.vendorID, info.deviceID, info.deviceType, info.apiVersion,
                 int(sv(info.device).size()), sv(info.device).data(), int(sv(info.description).size()), sv(info.description).data());
     std::fflush(stdout);
-#ifdef _WIN32
-    need(info.vendorID == 0x1002 && info.deviceID == 0x73bf && info.deviceType == At1VkDeviceType_DiscreteGPU &&
-         sv(info.device).find("RX 6800 XT") != std::string_view::npos, "expected physical RX 6800 XT");
-#endif
+    const auto *requested = std::getenv("AT1_TEST_SOFTWARE_ADAPTER");
+    if (requested && std::string_view(requested) == "1") {
+        need(info.deviceType == At1VkDeviceType_CPU, "software benchmark requires a CPU Vulkan device");
+    } else {
+        need(info.deviceType == At1VkDeviceType_DiscreteGPU || info.deviceType == At1VkDeviceType_IntegratedGPU,
+             "hardware benchmark requires a physical Vulkan GPU");
+    }
 
     need(!g_surface && g_scale == 1, "surface or noncanonical GS scale");
 }
