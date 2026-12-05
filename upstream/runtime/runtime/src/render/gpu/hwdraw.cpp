@@ -10661,6 +10661,34 @@ bool adjacent_screen_strips(const OwnedScene &scene,const OwnedScene::Draw &a,co
     return unclipped(a,*x) && unclipped(b,*y);
 }
 
+// Raw Screen triangles use the same xy expression and clip w=1 in vs and
+// vs_depth. Complementary halves of an unclipped axis-aligned rectangle
+// therefore share one invariant edge, including samples exactly on it.
+// Axis alignment keeps the halves disjoint after subpixel rounding as well.
+bool adjacent_screen_triangles(const OwnedScene &scene,const OwnedScene::Draw &a,const OwnedScene::Draw &b) {
+    const auto raw=[&](const OwnedScene::Draw &draw) {
+        const auto &r=draw.run;const auto &l=r.look;
+        return r.vertices==3 && r.shapes==1 && l.native_compose && !draw.self_source && !l.reads_fork_alpha &&
+            !l.solid_screen && !l.ct24_sprite && !l.ct24_depth_sprite && !l.surface_rgb && !l.scene_rgba8 &&
+            scene.setup_for(draw)[3]==PSMCT24;
+    };
+    if (!raw(a) || !raw(b))return false;
+    const auto *v=scene.held_vertices.data()+a.run.first_vertex;
+    const float left=std::min({v[0].x,v[1].x,v[2].x}),right=std::max({v[0].x,v[1].x,v[2].x});
+    const float top=std::min({v[0].y,v[1].y,v[2].y}),bottom=std::max({v[0].y,v[1].y,v[2].y});
+    if (!(0<=left && left<right && right<=scene.logical_w && 0<=top && top<bottom && bottom<=scene.logical_h))return false;
+    const auto corners=[&](const OwnedScene::Draw &draw) {
+        unsigned mask=0;
+        for(const auto &p:std::span(scene.held_vertices).subspan(draw.run.first_vertex,3)) {
+            if ((p.x!=left && p.x!=right) || (p.y!=top && p.y!=bottom) || !(p.z>=0 && p.z<=1))return 0u;
+            mask|=1u<<(unsigned(p.x==right)+2u*unsigned(p.y==bottom));
+        }
+        return mask;
+    };
+    const auto first=corners(a),second=corners(b),edge=first&second;
+    return (first|second)==15 && (edge==0b1001 || edge==0b0110);
+}
+
 // Between observations, later full-color writes at greater Z cover all the
 // samples admitted by an earlier write with the same geometry. Keep the
 // last depth writer as well when the last color writer has Z masked.
@@ -11727,8 +11755,10 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             for (unsigned k=0;k<count;++k) {
                 // Older writes cannot change a later snapshot hoisted into
                 // this frontier. Color/depth dependencies stay independent.
+                const auto &previous=std::get<Draw>(actions[i+k]);
                 if (snapshot::snapshot_conflict(boxes[k],writes[k],box,reads) &&
-                    !adjacent_screen_strips(*this,std::get<Draw>(actions[i+k]),*draw)) {
+                    !adjacent_screen_strips(*this,previous,*draw) &&
+                    !(k+1==count && adjacent_screen_triangles(*this,previous,*draw))) {
                     ordered=false;break;
                 }
             }
