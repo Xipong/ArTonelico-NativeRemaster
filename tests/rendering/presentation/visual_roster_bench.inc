@@ -1,0 +1,57 @@
+// CPU-only. Publish a room followed by a room that retains every other object
+// and replaces the rest. Previous-room objects remain visible until the event.
+void visual_roster_bench(unsigned count,unsigned warmup,unsigned samples) {
+    using namespace live;
+    need(count>=2 && count<=16384 && !(count%2) && samples && samples<=10000 &&
+        warmup<=1000,"bounded visual roster benchmark inputs");
+    using Node=std::shared_ptr<const WorldInstance>;
+    std::vector<Node> original(count),replacement(count);
+    const auto node=[count](unsigned id) {
+        auto value=std::make_shared<WorldInstance>();
+        value->source.object.lifetime=1;
+        value->source.object.instance=id;
+        value->source.object.birth_time={1,id>=count ? scene_source::nominal_tick_ns : 0};
+        return value;
+    };
+    for(unsigned i=0;i<count;++i) {
+        original[i]=node(i);
+        replacement[i]=i%2 ? original[i] : node(count+i);
+    }
+    constexpr std::int64_t event=scene_source::nominal_tick_ns;
+    const auto cpu_now=[] {
+        timespec t{};
+        need(clock_gettime(CLOCK_THREAD_CPUTIME_ID,&t)==0,"roster CPU clock");
+        return t.tv_sec*1'000'000'000LL+t.tv_nsec;
+    };
+    const auto run=[&](unsigned sample,bool measure,bool inspect) {
+        LV.visual_roster.clear();
+        OwnedScene first,second;
+        first.continuity=second.continuity=1;
+        for(const auto &object:original)first.actions.emplace_back(object);
+        for(const auto &object:replacement)second.actions.emplace_back(object);
+        first.publish_events(0);
+        const auto cpu=cpu_now();
+        const auto begin=std::chrono::steady_clock::now();
+        second.publish_events(event);
+        const auto wall_us=std::chrono::duration<double,std::micro>(std::chrono::steady_clock::now()-begin).count();
+        const auto cpu_us=double(cpu_now()-cpu)/1000.;
+        if(measure)std::printf("ROSTER sample=%u wall_us=%.3f cpu_us=%.3f\n",sample,wall_us,cpu_us);
+        if(!inspect)return;
+        std::vector<Node> expected=replacement;
+        for(unsigned i=0;i<count;i+=2)expected.insert(expected.begin()+i,original[i]);
+        need(second.actions.size()==expected.size(),"retired world count");
+        for(std::size_t i=0;i<expected.size();++i) {
+            const auto &world=std::get<OwnedScene::World>(second.actions[i]);
+            const auto id=expected[i]->source.object.instance;
+            need(world.object==expected[i],"retained object ordering");
+            need(world.visible(event-1)==(id<count) && world.visible(event)==(id>=count || id%2),
+                "exact visual membership around room event");
+        }
+    };
+    run(0,false,true);
+    for(unsigned i=0;i<warmup;++i)run(i,false,false);
+    for(unsigned i=0;i<samples;++i)run(i,true,false);
+    run(0,false,true);
+    LV.visual_roster.clear();
+    std::printf("ROSTER_ACCEPT published=%u retiring=%u action_bytes=%zu\n",count,count/2,sizeof(OwnedScene::Action));
+}

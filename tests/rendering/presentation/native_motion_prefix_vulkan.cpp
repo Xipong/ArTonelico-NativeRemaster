@@ -1620,6 +1620,9 @@ void scene_fork_recycled_color_fixture() {
 #include "../materials/native_pc_geometry_pixels.inc"
 #include "../materials/native_pc_depth_domain_pixels.inc"
 #include "../materials/native_pc_transition_pixels.inc"
+#if defined(CLOCK_THREAD_CPUTIME_ID)
+#include "visual_roster_bench.inc"
+#endif
 #include "../materials/native_pc_translation_pixels.inc"
 #endif
 
@@ -1638,6 +1641,12 @@ int main(int argc,char **argv) try {
         ~RendererLifetime() { ps2::renderer::gpu::shutdown(); }
     } renderer_lifetime;
     using namespace ps2::renderer::gpu;
+#if defined(CLOCK_THREAD_CPUTIME_ID) && !defined(AT1_NATIVE_PC_ONLY)
+    if(argc==5 && std::string_view(argv[1])=="visual-roster-bench") {
+        hw::visual_roster_bench(std::stoul(argv[2]),std::stoul(argv[3]),std::stoul(argv[4]));
+        return 0;
+    }
+#endif
     if (argc==2) {
         const std::string_view fixture=argv[1];
         if(fixture=="native-pc-limited-storage")limited_world_caps=LimitedWorldCaps::storage_buffers;
