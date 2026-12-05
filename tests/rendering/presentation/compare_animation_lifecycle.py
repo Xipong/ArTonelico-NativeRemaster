@@ -14,6 +14,8 @@ def main():
     parser.add_argument('baseline', type=Path)
     parser.add_argument('candidate', type=Path)
     parser.add_argument('--pairs', type=int, default=6)
+    workloads = ('linear', 'mixed', 'bezier', 'actors', 'callbacks')
+    parser.add_argument('--workload', choices=workloads, action='append')
     args = parser.parse_args()
     if args.pairs < 1:
         parser.error('--pairs must be positive')
@@ -28,7 +30,7 @@ def main():
                             fixture, '-Wl,--gc-sections', '-o', binary], cwd=getattr(args, side), check=True)
             binaries.append(binary)
         results = {}
-        for workload in ('linear', 'mixed', 'bezier', 'actors'):
+        for workload in args.workload or workloads:
             hashes = set()
             rows = {}
             for pair in range(args.pairs):

@@ -113,6 +113,82 @@ void skeletons(std::string_view mode) {
         start=cpu_us();
     }
 }
+// Source-format Anime and Hrchy nodes exercise the complete callback route,
+// including resource imports, procedural joint edits, retained bindings and
+// re-entry into another clip on the same Joint allocation.
+struct GuestSkeleton {
+    unsigned state,hierarchy,joints,results;
+};
+template<class T> void write_guest(unsigned address,const T &value) {
+    std::memcpy(g_ram+address,&value,sizeof(value));
+}
+GuestSkeleton guest_skeleton(unsigned actor) {
+    const auto base=0x100000+actor*0x30000;
+    const auto joints=base+0x1000,results=base+0x3000,tracks=base+0x7000;
+    const auto modes=base+0x7700,times=base+0x7900,values=base+0x7b00,keys=base+0x8000;
+    const std::array binding{tracks,joints,modes,times,values};
+    write_guest(base,binding);write_guest(base+64,binding);
+    write_guest(base+128,std::array{joints,results,0u,0u});
+    write_guest(joints+12,joint_count);write_guest(results+12,joint_count);
+    write_guest(tracks+12,joint_count);
+    for(unsigned key=0;key<9;++key)write_guest(keys+key*4,key*8);
+    for(unsigned j=0;j<joint_count;++j) {
+        const bool linear=j%4;
+        const bool translation_only=j%11==5;
+        const auto row=joints+block_header+j*joint_stride;
+        write_guest(row,LocalJoint{{1,2,3,1},{0,0,0,0},{1,1,1,0}});
+        write_guest(row+52,j ? (j-1)/2 : ~0u);
+        const auto destination=j && j%13==0 ? j-1 : j;
+        write_guest(tracks+16+j*16,std::array{destination,9u,j,j});
+        write_guest(modes+4*j,unsigned(linear ? Interpolation::linear : Interpolation::bezier));
+        write_guest(times+4*j,keys);
+        const auto data=base+0x9010+j*0x580;
+        write_guest(values+4*j,data);
+        write_guest(data-16,translation_only ? 0x200u : 0x11200u);
+        const auto stride=(translation_only ? 1u : 3u)*(linear ? 1u : 3u);
+        for(unsigned k=0;k<9;++k)for(unsigned c=0;c<stride;++c) {
+            const float value=float((actor+j+c+k)%13)*.0131f;
+            write_guest(data+16*(k*stride+c),Vector{value,value+1.1f,value-2.2f,value+.211f});
+        }
+    }
+    return {base,base+128,joints,results};
+}
+void skeletal_callbacks() {
+    std::array<GuestSkeleton,skeleton_count> models;
+    for(unsigned actor=0;actor<skeleton_count;++actor)models[actor]=guest_skeleton(actor);
+    for(unsigned step=0;step<40;++step) {
+        auto start=cpu_us();
+        cycles=(step+1)*(kEeClock/60);
+        for(const auto &model:models) {
+            const auto state=model.state+64*((step/10)%2);
+            if(sample_animation(state,step+1))throw std::runtime_error("Anime refused authored controls");
+            const auto &channels=joint_channels(model.joints);
+            constexpr unsigned edited=joint_count-1;
+            const auto keyed=channels.rows[edited].local;
+            auto override=keyed;
+            override.euler[0]+=.0625f;
+            if(step%3)channels.replace(edited,override);
+            update_hierarchy(model.hierarchy,0);
+            if(step%6==1) {
+                channels.replace(edited,keyed); // same-time return to the clip
+                update_hierarchy(model.hierarchy,0);
+            }
+            if(step%8==5) {
+                if(sample_animation(state,step+1))throw std::runtime_error("Anime refused a repeated frame");
+                update_hierarchy(model.hierarchy,0); // reapply Anime after the edit
+            }
+            const auto pose=clip_transforms(model.results)->animation;
+            for(unsigned frame=1;frame<=4;++frame)for(unsigned binding=0;binding<4;++binding) {
+                Matrix world,normal;
+                if(!pose->sample(visual_time().time_ns-period+frame*period/4,joint_count-1-binding,world,normal))
+                    throw std::runtime_error("missing published callback pose");
+                hash_matrix(world);hash_matrix(normal);
+            }
+        }
+        if(step==39)at1_geometry::world_resources.clear();
+        sample_time(step%10==0,start);
+    }
+}
 void store_float(unsigned address,float value) { std::memcpy(g_ram+address,&value,sizeof(value)); }
 void field_actors() {
     namespace capture=at1_scene_capture;
@@ -164,6 +240,7 @@ int main(int argc,char **argv) {
     if(argc!=2)return 2;
     const std::string_view workload=argv[1];
     if(workload=="actors")field_actors();
+    else if(workload=="callbacks")skeletal_callbacks();
     else if(workload=="bezier" || workload=="mixed" || workload=="linear")skeletons(workload);
     else return 2;
     std::printf("hash %016llx\n",static_cast<unsigned long long>(digest));
