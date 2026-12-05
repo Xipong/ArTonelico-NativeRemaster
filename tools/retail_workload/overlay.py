@@ -33,7 +33,10 @@ def transform(which, source, software):
         while (test_clock.i < test_clock.schedule.size() && test_clock.schedule[test_clock.i].source == frame) {
             const auto result = present_visual(false);
             if (result == PictureAdmission::completed) ++test_clock.i;
-            else if (result == PictureAdmission::pending || result == PictureAdmission::deferred)
+            else if (result == PictureAdmission::deferred) {
+                ::at1::workload_clock::LimiterWait measured_wait;
+                std::this_thread::sleep_for(std::chrono::microseconds(250));
+            } else if (result == PictureAdmission::pending)
                 std::this_thread::sleep_for(std::chrono::microseconds(250));
             else ::at1::workload_clock::fail("recorded native present refused");
         }
@@ -92,9 +95,11 @@ def transform(which, source, software):
     elif which == 'window':
         edit('void wait_until(std::uint64_t target) {', '''void wait_until(std::uint64_t target) {
     ::at1::workload_clock::LimiterWait measured_wait;''')
-        edit('    emulation.join();', '''    emulation.join();
-    std::fprintf(stderr, "[workload-cost] limiter_cpu_ns=%llu\\n",
-                 ::at1::workload_clock::limiter_cpu_ns.load());''')
+        # The render owner can still replay paced images after the EE exits.
+        close = '    // Read the native display while the scene still owns its selected surface.'
+        edit(close, '''    std::fprintf(stderr, "[workload-cost] limiter_cpu_ns=%llu\\n",
+                 ::at1::workload_clock::limiter_cpu_ns.load());
+''' + close)
         edit('g_pipe->frame(audio_seconds());',"::at1::workload_clock::audio().event('F',0,audio_seconds(),nullptr,[](double stamp){g_pipe->frame(stamp);});",2)
         # Adaptive tempo subtracts time spent in host pacing and menus. These
         # durations affect the PCM even when push/render timestamps agree.
