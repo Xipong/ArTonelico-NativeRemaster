@@ -32,7 +32,17 @@ static void physical_world_operands() {
     need(operand(current,3)==original && operand(current,4)!=original,
         "a decoded texture revision takes effect at its own publication time");
     next->source.object.program=std::make_shared<scene_source::WorldModelState>();
-    need(!operand(current,4),"a programmed World retains its ordinary rendering path");
+    const auto first_program=operand(current,4);
+    need(first_program && first_program->program,"a rigid model binds its actual shader constants");
+    const auto same=physical_world_operand(current,target,4,[](const auto &...){return false;},&*first_program);
+    need(same==first_program,"equal sampled model constants reuse their physical operand");
+    auto model=std::make_shared<scene_source::WorldModelState>(*next->source.object.program);
+    model->color[1]=0.5f;
+    next->source.object.program=model;
+    const auto changed=physical_world_operand(current,target,4,[](const auto &...){return false;},&*first_program);
+    need(changed && changed!=first_program,"a recolored model invalidates the previous prefix");
+    model->uv=std::make_shared<scene_source::WorldUvValue>();
+    need(!operand(current,4),"a live UV source must be sampled by the ordinary renderer");
     next->source.object.program.reset();
     current.lifetime=std::make_shared<OwnedScene::WorldLifetime>(OwnedScene::WorldLifetime{1,0,8});
     need(!operand(current,8),"World retirement forbids a stale prefix operand");

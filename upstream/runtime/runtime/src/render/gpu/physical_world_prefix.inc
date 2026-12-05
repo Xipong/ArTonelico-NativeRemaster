@@ -70,6 +70,7 @@ struct PhysicalPrefixCache {
     Planes planes;
     Receipt submitted;
     std::uint64_t restores{},captures{};
+    bool previous_probe{};
 
     Selection select(const OwnedScene &scene,const Gen &target,std::int64_t time,const auto &room_outside) {
         // Three copies can cost more than a short batch. Bound speculative
@@ -96,11 +97,14 @@ struct PhysicalPrefixCache {
         };
         bool can_restore=same_start(resident) && submitted->load(std::memory_order_acquire);
         if (!can_restore)key->world.reserve(it-first_world);
+        const bool comparable=same_start(previous);
         std::size_t restored=0;
         for (auto action=first_world;action!=it;++action) {
-            auto operand=physical_world_operand(std::get<OwnedScene::World>(*action),target,time,room_outside);
-            if (!operand)break;
             const auto index=std::size_t(action-first_world);
+            const auto &prior=can_restore ? resident : previous;
+            const auto *value=prior && index<prior->world.size() ? &prior->world[index] : nullptr;
+            auto operand=physical_world_operand(std::get<OwnedScene::World>(*action),target,time,room_outside,value);
+            if (!operand)break;
             if(can_restore && resident->world[index]==*operand) {
                 if(++restored==resident->world.size()) {
                     ++restores;
@@ -114,6 +118,14 @@ struct PhysicalPrefixCache {
                 can_restore=false;
             }
             key->world.push_back(std::move(*operand));
+            // When the opening itself moves, no suffix could form a useful
+            // prefix. Recheck only the minimum opening on the next frame.
+            if (key->world.size()==minimum_worlds && comparable &&
+                !std::ranges::equal(key->world,std::span(previous->world).first(minimum_worlds))) {
+                previous=std::move(key);
+                previous_probe=true;
+                return {};
+            }
         }
         if(can_restore) {
             // The new tape ended before the cached prefix did. Only the
@@ -121,7 +133,9 @@ struct PhysicalPrefixCache {
             key->world.assign(resident->world.begin(),resident->world.begin()+restored);
         }
         if(key->world.size()<minimum_worlds)return {};
-        if(same_start(previous)) {
+        // A stable opening after a moving spell gets one complete observation
+        // before capture, so recovery can retain the entire room.
+        if(comparable && !previous_probe) {
             const auto common=std::ranges::mismatch(previous->world,key->world);
             const auto matched=std::size_t(common.in2-key->world.begin());
             const auto visible=std::span(key->world).first(matched);
@@ -133,6 +147,7 @@ struct PhysicalPrefixCache {
             }
         }
         previous=std::move(key);
+        previous_probe=false;
         return {};
     }
 
