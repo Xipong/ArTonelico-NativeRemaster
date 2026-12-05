@@ -28,25 +28,7 @@ public:
         if (epoch_ != epoch) {
             last_ = {};
             epoch_ = epoch;
-        } else {
-            if (game_ns < source_ns_) return; // stale queue message
-            if (game_ns == source_ns_ && period_ns == period_ns_) return;
-            const auto game_delta = game_ns - source_ns_;
-            const auto host_delta = host_ns - host_ns_;
-            // Regular 60 Hz observations can have a jittery host anchor
-            // (producer wake-up, audio pacing, queue handoff). Correct phase
-            // gradually rather than skipping/holding several 240 Hz samples
-            // every time the source publishes. A real stall or cadence change
-            // still reanchors immediately; no additional history is required.
-            if (running_ && period_ns == period_ns_ &&
-                game_delta >= period_ns / 2 && game_delta - period_ns <= period_ns / 2 &&
-                host_delta >= 0 && host_delta - period_ns <= period_ns &&
-                host_ns_ <= INT64_MAX - game_delta) {
-                const auto predicted = host_ns_ + game_delta;
-                const auto max_adjust = std::max<std::int64_t>(1,period_ns / 32);
-                host_ns = predicted + std::clamp(host_ns - predicted,-max_adjust,max_adjust);
-            }
-        }
+        } else if (game_ns < source_ns_) return; // stale queue message
         source_ns_ = game_ns;
         host_ns_ = host_ns;
         period_ns_ = period_ns;

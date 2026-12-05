@@ -562,9 +562,12 @@ public:
                 entry.selected=std::move(current);
             } else {
                 entry.selected=state.camera;
+                // Coverage takes precedence over the newest endpoint. A
+                // compacted captured curve may start after this sample.
                 if(entry.retained && entry.retained->epoch()==entry.epoch &&
                    entry.retained->covers(time) &&
                    (!entry.selected || entry.selected->epoch()!=entry.epoch ||
+                    !entry.selected->covers(time) ||
                     entry.retained->end_time_ns()>=entry.selected->end_time_ns()))
                     entry.selected=entry.retained;
             }
