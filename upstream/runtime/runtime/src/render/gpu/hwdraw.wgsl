@@ -2028,23 +2028,27 @@ fn ct24_over(rgba: vec4i, destination: vec3f) -> vec4f {
     let rgb=(((rgba.rgb-previous)*rgba.a)>>vec3u(7u))+previous;
     return vec4f(vec3f(clamp(rgb,vec3i(0),vec3i(255))),f32(rgba.a))/255.0;
 }
-@fragment
-fn fs_ct24_sprite(in: Ct24Sprite) -> @location(0) vec4f {
-    let rgba=ct24_texel(in);
-    let color_mode=setups[in.setup+51u];
-    if (color_mode==2u || color_mode==5u) {
-        if (color_mode==5u && rgba.a==0) { discard; }
-        return vec4f(rgba)/255.0;
-    }
-    if (color_mode==3u) {
+fn ct24_source(rgba: vec4i, mode: u32) -> vec4f {
+    if (mode==5u && rgba.a==0) { discard; }
+    if (mode==3u) {
         let rgb=(rgba.rgb*rgba.a)>>vec3u(7u);
         return vec4f(vec3f(min(rgb,vec3i(255))),f32(rgba.a))/255.0;
     }
+    return vec4f(rgba)/255.0;
+}
+@fragment
+fn fs_ct24_sprite(in: Ct24Sprite) -> @location(0) vec4f {
+    let rgba=ct24_texel(in);
+    let mode=setups[in.setup+51u];
+    if (mode!=0u) { return ct24_source(rgba,mode); }
     return ct24_over(rgba,textureLoad(dst_tex,vec2i(in.pos.xy),0).rgb);
 }
 @fragment
 fn fs_ct24_local(in: Ct24Sprite) -> @location(0) vec4f {
-    return ct24_over(ct24_texel(in),textureLoad(current_color,vec2i(0)).rgb);
+    let rgba=ct24_texel(in);
+    let mode=setups[in.setup+51u];
+    if (mode!=0u) { return ct24_source(rgba,mode); }
+    return ct24_over(rgba,textureLoad(current_color,vec2i(0)).rgb);
 }
 
 // A flat fill carries finished color bytes and raw Z per primitive. The

@@ -1890,7 +1890,7 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
         std::vector<std::array<std::uint32_t,kHwSetup>> source_setups;
         std::size_t world_actions{};
         scene_snapshot_batch::Rect screen_writes{};
-        bool bounded_writers{true},local_sprites{},raster_only{};
+        bool bounded_writers{true},local_sprites{},ordered_sprites{},raster_only{};
         std::vector<scene_snapshot_batch::Rect> bounds;
         std::vector<HeldFieldWave> fields;
         std::size_t field_prefix{},prefix_waves{},prefix_draws{};
@@ -10499,6 +10499,18 @@ bool OwnedScene::prepare_source(At1VkEncoder encoder) const noexcept try {
                 const auto *draw=std::get_if<Draw>(&action);
                 return draw && draw->run.look.ct24_sprite && !draw->self_source && draw->texture;
             });
+        if (candidate->local_sprites) {
+            // Keep opaque, additive and cutout draws together with fractional
+            // source-over. Each destination reader must be a single sprite.
+            bool reads_color=false;
+            for (std::size_t i=0;i<actions.size();++i) {
+                const auto &draw=std::get<Draw>(actions[i]);
+                if (!draw.destination || !candidate->bounds[i].area()) continue;
+                if (draw.run.vertices!=6 || setup_for(draw)[51]) {reads_color=false;break;}
+                reads_color=true;
+            }
+            candidate->ordered_sprites=reads_color;
+        }
         if(!candidate->fields.empty()) {
             // Only a frozen Screen prefix can precede a later pose. A field
             // wave spanning that frontier still needs its gathered fragments
@@ -11096,10 +11108,12 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         commands.vertices(0,vb);
     };
     auto &replay_depth=*target.depth_owner;
+    const bool ordered_sprites=color_readable && geometry->ordered_sprites;
     const Box patch=use_prefix && !seed ? geometry->prefix_patch : Box{};
     if (!applied) {
         if (!initial || patch.area()) {
-            rp=pass(true,false,damage);
+            rp=pass(true,false,damage,ordered_sprites);
+            local_scope=ordered_sprites;
             if (!rp) return false;
             // The first ordinary draws can share the attachment clear. Any
             // copy, compute or other pass owner closes it before recording.
@@ -11375,8 +11389,8 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             look.two_pass=false;
         }
         const bool exact_depth=scene_copy_exact_depth(look) && !look.hardware_z;
-        const bool local=color_readable && draw.destination && !draw.self_source && run.vertices==6 &&
-            look.ct24_sprite && !exact_depth && !setup_for(draw)[51];
+        const bool local=ordered_sprites || (color_readable && draw.destination && !draw.self_source && run.vertices==6 &&
+            look.ct24_sprite && !exact_depth && !setup_for(draw)[51]);
         const bool snapshots=(draw.destination && !local) || exact_depth;
         const auto draw_bounds=sampled[n];
         if (!draw_bounds.area()) { ++n; continue; }
@@ -11465,7 +11479,8 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             auto count=run.vertices;
             if (!damage.area() && !snapshots && !draw.self_source && !look.hardware_z) for (;i+1<actions.size();++i,++n,++joined) {
                 const auto *next=std::get_if<Draw>(&actions[i+1]);
-                if (!next || !sampled[n].area() || next->destination!=local || (local && (next->run.vertices!=6 || setup_for(*next)[51])) || next->self_source || next->texture!=draw.texture ||
+                if (!next || !sampled[n].area() || next->destination!=draw.destination ||
+                    (local && !ordered_sprites && (next->run.vertices!=6 || setup_for(*next)[51])) || next->self_source || next->texture!=draw.texture ||
                     !(next->run.look==look) || next->run.first_vertex!=at+count ||
                     std::memcmp(run.scissor,next->run.scissor,sizeof run.scissor)) break;
                 after_draw_depth(look,setup_for(*next).data());

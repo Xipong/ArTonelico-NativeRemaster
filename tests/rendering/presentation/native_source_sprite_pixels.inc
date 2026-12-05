@@ -139,14 +139,15 @@ static void retained_sprite_damage_pixels() {
     const auto target=visual::VisualTarget::retain({1,width,height},1,planes->color,planes->depth,0xffffffu);
     const auto paint=[&](OwnedScene &scene,const OwnedScene *previous) {
         measured_sprite_target=target->color();
-        sprite_color_copies=0;
+        sprite_color_copies=sprite_passes=0;
         sprite_clear_area.fill(~0u);
         auto enc=at1VkBeginEncoding(g_device);
         need(previous ? scene.record_over(*previous,1,enc,*target) : scene.record_at(1,enc,*target),
             "record sprite stack");
         measured_sprite_target=nullptr;
         if (hw::g_gpu.local_color_pl) {
-            need(sprite_color_copies==0,"ordered sprite stack encodes no destination snapshot");
+            need(sprite_color_copies==0 && sprite_passes==1,
+                "opaque, masked and blended sprites share the attachment clear and one ordered color pass");
             Look over;
             over.native_compose=over.ct24_sprite=over.blend=true;over.mask=7;
             need(hw::g_gpu.pipelines.contains(hw::pipe_key(over,false,false,true)),
