@@ -846,6 +846,13 @@ typedef struct At1VkRenderPassColorAttachment {
     AT1_VK_COLOR_INIT AT1_VK_COMMA \
 })
 
+/* Build-validated programs with immutable SPIR-V and descriptor metadata. */
+typedef enum At1VkShaderProgram {
+    At1VkShaderProgram_CaptureRgb = 1,
+    At1VkShaderProgram_DepthExport = 2,
+    At1VkShaderProgram_DepthPreserve = 3,
+} At1VkShaderProgram;
+
 typedef struct At1VkShaderModuleDescriptor {
     At1VkStringView label;
     At1VkStringView code;
@@ -1217,6 +1224,7 @@ At1VkPipelineLayout at1VkDeviceCreatePipelineLayout(At1VkDevice device, At1VkPip
 At1VkRenderPipeline at1VkDeviceCreateRenderPipeline(At1VkDevice device, At1VkRenderPipelineDescriptor const * descriptor);
 At1VkRenderPipeline at1VkCreateRasterMaterial(At1VkRenderPipeline program, At1VkRasterMaterialState const * state);
 At1VkSampler at1VkDeviceCreateSampler(At1VkDevice device, At1VkSamplerDescriptor const * descriptor);
+At1VkShaderModule at1VkLoadShaderProgram(At1VkDevice device, At1VkShaderProgram program);
 At1VkShaderModule at1VkCompileShader(At1VkDevice device, At1VkShaderModuleDescriptor const * descriptor);
 At1VkTexture at1VkDeviceCreateTexture(At1VkDevice device, At1VkTextureDescriptor const * descriptor);
 At1VkBool at1VkDeviceHasFeature(At1VkDevice device, At1VkFeatureName feature);

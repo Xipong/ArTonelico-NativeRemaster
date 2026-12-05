@@ -72,6 +72,8 @@ python3 tools/build_windows.py \
 
 ## Сборка Vulkan renderer
 
+Для сборки подготовленных Vulkan shader programs нужны **host** `glslangValidator` и `spirv-val` (Linux/WSL: `glslang-tools`, `spirv-tools`; Windows: Vulkan SDK). Cargo компилирует GLSL, оптимизирует и валидирует SPIR-V, проверяет привязки и встраивает слова в библиотеку. Инструменты ищутся через `AT1_GLSLANG` / `AT1_SPIRV_VAL`, `VULKAN_SDK` или PATH; их не нужно поставлять с игрой. Мигрированные capture RGB и depth export/preserve не содержат исходного кода в runtime. Остальные программы пока используют прежний маршрут.
+
 Рендерер использует Rust + `ash`, Naga → SPIR-V и `gpu-allocator` из
 [`upstream/runtime/engine/vulkan/Cargo.lock`](upstream/runtime/engine/vulkan/Cargo.lock). Игровой C++ обращается к
 нативным командам Vulkan через внутренний интерфейс C++/Rust в

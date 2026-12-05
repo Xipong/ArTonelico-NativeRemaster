@@ -4,7 +4,7 @@ use crate::ffi::*;
 use crate::*;
 use ash::vk::{self, TaggedStructure};
 use naga::back::{spv, PipelineConstants};
-use std::{collections::BTreeMap, ffi::CString, ptr, sync::OnceLock};
+use std::{borrow::Cow, collections::BTreeMap, ffi::CString, ptr, sync::OnceLock};
 
 type ShaderBindings = Vec<(naga::ResourceBinding, vk::DescriptorType)>;
 type StageConstants = Vec<(String, u64)>;
@@ -12,13 +12,32 @@ struct ShaderEntry {
     name: String,
     stage: naga::ShaderStage,
     bindings: Result<ShaderBindings, String>,
+    prepared: Option<PreparedShader>,
     // Owned by the caller's WGSL module. On a device without maintenance5,
     // each specialized entry also caches its native shader module, avoiding
     // repeated driver-object creation for fixed-function pipeline variants.
     spirv: Mutex<BTreeMap<StageConstants, Arc<OnceLock<Result<Arc<ShaderBinary>, String>>>>>,
 }
+struct PreparedShader {
+    words: &'static [u32],
+    // A native driver object and graphics-library owner, never a source compiler.
+    binary: OnceLock<Result<Arc<ShaderBinary>, String>>,
+}
+impl ShaderEntry {
+    fn driver_name(&self) -> &str {
+        if self.prepared.is_some() { "main" } else { &self.name }
+    }
+}
+struct PreparedEntry {
+    name: &'static str,
+    stage: naga::ShaderStage,
+    bindings: &'static [(u32, u32, vk::DescriptorType)],
+    words: &'static [u32],
+}
+include!(concat!(env!("OUT_DIR"), "/shader_programs.rs"));
+
 struct ShaderBinary {
-    words: Box<[u32]>,
+    words: Cow<'static, [u32]>,
     module: Option<NativeShaderModule>,
     libraries: Mutex<BTreeMap<(Vec<vk::DescriptorSetLayout>, u32, StageRasterState), LibrarySlot>>,
 }
@@ -105,7 +124,7 @@ impl ShaderBinary {
 }
 pub(crate) struct ShaderModule {
     pub device: Arc<Device>,
-    source: Arc<interlock::Shader>,
+    source: Option<Arc<interlock::Shader>>,
     ordered_fragment: bool,
     color_input: Option<(naga::ResourceBinding, naga::StorageFormat)>,
     entries: Vec<ShaderEntry>,
@@ -368,6 +387,7 @@ unsafe fn create_shader(
             name: entry.name.clone(),
             stage: entry.stage,
             bindings: shader_bindings(&module, info.get_entry_point(index)),
+            prepared: None,
             spirv: Mutex::new(BTreeMap::new()),
         })
         .collect();
@@ -377,7 +397,7 @@ unsafe fn create_shader(
         .fetch_add(1, Ordering::Relaxed);
     Ok(Arc::new(ShaderModule {
         device,
-        source: Arc::new(interlock::Shader { module, info }),
+        source: Some(Arc::new(interlock::Shader { module, info })),
         entries,
         ordered_fragment: false,
         color_input: None,
@@ -393,6 +413,30 @@ pub unsafe extern "C" fn at1VkCompileShader(
     }
     let device = clone_handle::<Device, _>(device);
     created(&device, create_shader(device.clone(), descriptor))
+}
+/// Load a finite, build-validated program. The runtime cannot supply source,
+/// request new variants or rewrite the embedded words through this API.
+#[no_mangle]
+pub unsafe extern "C" fn at1VkLoadShaderProgram(
+    handle: At1VkDevice, program: At1VkShaderProgram,
+) -> At1VkShaderModule {
+    if handle.is_null() { return ptr::null_mut(); }
+    let device = clone_handle::<Device, _>(handle);
+    let Some(prepared) = prepared_program(program) else {
+        return created::<ShaderModule, _>(&device, Err("unknown prepared shader program".into()));
+    };
+    let entries = prepared.iter().map(|entry| ShaderEntry {
+        name: entry.name.into(),
+        stage: entry.stage,
+        bindings: Ok(entry.bindings.iter().map(|&(group, binding, kind)|
+            (naga::ResourceBinding { group, binding }, kind)).collect()),
+        prepared: Some(PreparedShader { words: entry.words, binary: OnceLock::new() }),
+        spirv: Mutex::new(BTreeMap::new()),
+    }).collect();
+    device.counters.shader_modules.fetch_add(1, Ordering::Relaxed);
+    arc_handle(Arc::new(ShaderModule {
+        device, source: None, ordered_fragment: false, color_input: None, entries,
+    }))
 }
 fn color_input_shader(
     shader: &ShaderModule, name: String, group: u32, binding: u32,
@@ -410,9 +454,10 @@ fn color_input_shader(
     let mut bindings = entry.bindings.clone()?;
     let (_, kind) = bindings.iter_mut().find(|(key, _)| *key == slot).ok_or("unused attachment binding")?;
     if *kind != vk::DescriptorType::STORAGE_IMAGE { return Err("expected a storage image local input".into()); }
-    let format = shader.source.module.global_variables.iter().find_map(|(_, v)| {
+    let source = shader.source.as_ref().ok_or("prepared programs declare attachment inputs at build time")?;
+    let format = source.module.global_variables.iter().find_map(|(_, v)| {
         if v.binding != Some(slot) { return None; }
-        match shader.source.module.types[v.ty].inner {
+        match source.module.types[v.ty].inner {
             naga::TypeInner::Image { dim: naga::ImageDimension::D2, arrayed: false,
                 class: naga::ImageClass::Storage {
                     format: format @ (naga::StorageFormat::Rgba8Unorm | naga::StorageFormat::R32Uint),
@@ -429,6 +474,7 @@ fn color_input_shader(
         color_input: Some((slot, format)),
         entries: vec![ShaderEntry {
             name, stage: entry.stage, bindings: Ok(bindings),
+            prepared: None,
             spirv: Mutex::new(BTreeMap::new()),
         }],
     }))
@@ -488,13 +534,14 @@ pub unsafe extern "C" fn at1VkCompileOrderedFragmentShader(
                 .fetch_add(1, Ordering::Relaxed);
             Ok(Arc::new(ShaderModule {
                 device: device.clone(),
-                source: Arc::new(ordered),
+                source: Some(Arc::new(ordered)),
                 ordered_fragment: true,
                 color_input: None,
                 entries: vec![ShaderEntry {
                     name,
                     stage: naga::ShaderStage::Fragment,
                     bindings,
+                    prepared: None,
                     spirv: Mutex::new(BTreeMap::new()),
                 }],
             }))
@@ -984,6 +1031,14 @@ fn emit_stage(
     constants: &PipelineConstants,
 ) -> Result<Arc<ShaderBinary>, String> {
     let entry = &shader.entries[index];
+    if let Some(prepared) = &entry.prepared {
+        if !constants.is_empty() {
+            return Err("prepared shader program has no runtime overrides".into());
+        }
+        return prepared.binary.get_or_init(|| native_binary(
+            shader, entry, Cow::Borrowed(prepared.words)
+        )).clone();
+    }
     let mut key: StageConstants = constants
         .iter()
         .map(|(name, value)| (name.clone(), value.to_bits()))
@@ -1003,6 +1058,7 @@ fn compile_stage(
     entry: &ShaderEntry,
     constants: &PipelineConstants,
 ) -> Result<Arc<ShaderBinary>, String> {
+    let source = shader.source.as_ref().ok_or("missing shader source")?;
     let mut binding_map = spv::BindingMap::new();
     // Vulkan descriptors use the shader's group/binding numbers without remapping.
     // The pipeline layout is validated before reaching this point; extra unused
@@ -1018,7 +1074,7 @@ fn compile_stage(
         );
     }
     let words = if shader.ordered_fragment {
-        let words = shader.source.emit(&entry.name, constants, binding_map)?;
+        let words = source.emit(&entry.name, constants, binding_map)?;
         // Write the exact specialized module before entering any native shader
         // or pipeline creation call. The ICD may terminate the process there.
         if let Some(path) = std::env::var_os("AT1_VK_ORDERED_SPIRV_DUMP") {
@@ -1034,8 +1090,8 @@ fn compile_stage(
         words
     } else {
         let (module, info) = naga::back::pipeline_constants::process_overrides(
-            &shader.source.module,
-            &shader.source.info,
+            &source.module,
+            &source.info,
             Some((entry.stage, &entry.name)),
             constants,
         )
@@ -1095,6 +1151,12 @@ fn compile_stage(
     let words = if let Some((binding, _)) = shader.color_input {
         crate::color_input::lower(&words, binding)?
     } else { words };
+    native_binary(shader, entry, Cow::Owned(words))
+}
+
+fn native_binary(
+    shader: &ShaderModule, entry: &ShaderEntry, words: Cow<'static, [u32]>,
+) -> Result<Arc<ShaderBinary>, String> {
     let module = if shader.device.maintenance5 {
         None
     } else {
@@ -1121,7 +1183,7 @@ fn compile_stage(
         })
     };
     let binary = Arc::new(ShaderBinary {
-        words: words.into_boxed_slice(),
+        words,
         module,
         libraries: Mutex::default(),
     });
@@ -1178,7 +1240,7 @@ pub unsafe extern "C" fn at1VkDeviceCreateComputePipeline(
                 index,
                 &constants(desc.compute.constants, desc.compute.constantCount)?,
             )?;
-            let entry = CString::new(shader.entries[index].name.as_str())
+            let entry = CString::new(shader.entries[index].driver_name())
                 .map_err(|_| "shader entry contains NUL")?;
             // Inline SPIR-V is selected only when maintenance5 was enabled;
             // baseline devices use the entry's cached VkShaderModule instead.
@@ -1274,7 +1336,7 @@ pub unsafe extern "C" fn at1VkDeviceCreateRenderPipeline(
                 vertex_index,
                 &constants(desc.vertex.constants, desc.vertex.constantCount)?,
             )?;
-            let vertex_name = CString::new(vertex.entries[vertex_index].name.as_str())
+            let vertex_name = CString::new(vertex.entries[vertex_index].driver_name())
                 .map_err(|_| "vertex entry contains NUL")?;
             let native_fragment = if let Some((f, shader, index)) = fragment {
                 Some(emit_stage(
@@ -1287,7 +1349,7 @@ pub unsafe extern "C" fn at1VkDeviceCreateRenderPipeline(
             };
             let fragment_name = fragment
                 .map(|(_, shader, index)| {
-                    CString::new(shader.entries[index].name.as_str())
+                    CString::new(shader.entries[index].driver_name())
                         .map_err(|_| "fragment entry contains NUL")
                 })
                 .transpose()?;

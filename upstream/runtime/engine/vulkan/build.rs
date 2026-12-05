@@ -1,6 +1,7 @@
 fn main() {
     let root = std::path::PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap());
     let header = root.join("include/at1/vulkan.h");
+    build_shader_programs(&root);
     println!("cargo:rerun-if-changed={}", header.display());
     for name in ["LIBCLANG_PATH", "CLANG_PATH", "LLVM_CONFIG_PATH"] {
         println!("cargo:rerun-if-env-changed={name}");
@@ -21,4 +22,115 @@ fn main() {
             std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap()).join("ffi.rs"),
         )
         .expect("write bindings");
+}
+
+#[derive(Clone, Copy)]
+struct Entry {
+    name: &'static str,
+    stage: &'static str,
+    file: &'static str,
+    bindings: &'static [(u32, &'static str)],
+}
+
+const PROGRAMS: &[(&str, &[Entry])] = &[
+    ("CaptureRgb", &[Entry { name: "capture", stage: "Compute", file: "capture_rgb.comp",
+        bindings: &[(0, "SAMPLED_IMAGE"), (1, "STORAGE_BUFFER"), (2, "STORAGE_BUFFER")] }]),
+    ("DepthExport", &[Entry { name: "main", stage: "Compute", file: "depth_export.comp",
+        bindings: &[(0, "SAMPLED_IMAGE"), (1, "UNIFORM_BUFFER"), (2, "STORAGE_IMAGE")] }]),
+    ("DepthPreserve", &[Entry { name: "main", stage: "Compute", file: "depth_preserve.comp",
+        bindings: &[(0, "SAMPLED_IMAGE"), (1, "UNIFORM_BUFFER"), (2, "STORAGE_IMAGE")] }]),
+];
+
+fn shader_tool(name: &str, variable: &str) -> std::path::PathBuf {
+    println!("cargo:rerun-if-env-changed={variable}");
+    if let Some(path) = std::env::var_os(variable) {
+        return path.into();
+    }
+    println!("cargo:rerun-if-env-changed=VULKAN_SDK");
+    if let Some(sdk) = std::env::var_os("VULKAN_SDK") {
+        let path = std::path::PathBuf::from(sdk)
+            .join(if cfg!(windows) { "Bin" } else { "bin" })
+            .join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+        if path.is_file() { return path; }
+    }
+    name.into()
+}
+
+fn run_shader_tool(command: &mut std::process::Command) {
+    let output = command.output().unwrap_or_else(|e|
+        panic!("cannot execute {command:?}: {e}; install the host Vulkan SDK shader tools"));
+    assert!(output.status.success(), "{command:?} failed:\n{}\n{}",
+        String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+}
+
+// Inspect descriptor decorations during the build, not in the game. Every
+// program currently has one set; reject stale metadata rather than allowing
+// an optimized-away or newly introduced binding to drift from the host ABI.
+fn check_shader_bindings(words: &[u32], entry: &Entry) {
+    use std::collections::{BTreeMap, BTreeSet};
+    assert!(words.len() >= 5 && words[0] == 0x07230203, "invalid SPIR-V header");
+    let (mut sets, mut bindings) = (BTreeMap::new(), BTreeMap::new());
+    let mut i = 5;
+    while i < words.len() {
+        let count = (words[i] >> 16) as usize;
+        assert!(count > 0 && i + count <= words.len(), "malformed SPIR-V instruction");
+        // OpDecorate; Binding = 33, DescriptorSet = 34.
+        if words[i] & 0xffff == 71 && count == 4 {
+            match words[i+2] {
+                33 => { bindings.insert(words[i+1], words[i+3]); },
+                34 => { sets.insert(words[i+1], words[i+3]); },
+                _ => {}
+            }
+        }
+        i += count;
+    }
+    let actual: BTreeSet<_> = bindings.iter().map(|(id, binding)|
+        (*sets.get(id).expect("descriptor set decoration"), *binding)).collect();
+    let expected: BTreeSet<_> = entry.bindings.iter().map(|&(binding, _)| (0, binding)).collect();
+    assert_eq!(actual, expected, "descriptor metadata mismatch: {}", entry.file);
+}
+
+fn build_shader_programs(root: &std::path::Path) {
+    use std::fmt::Write;
+    let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
+    let shaders = root.join("shaders");
+    println!("cargo:rerun-if-changed={}", shaders.display());
+    let glslang = shader_tool("glslangValidator", "AT1_GLSLANG");
+    let validator = shader_tool("spirv-val", "AT1_SPIRV_VAL");
+    let mut generated = String::new();
+    let mut arms = String::new();
+    let mut binaries = std::collections::BTreeMap::new();
+    for &(program, entries) in PROGRAMS {
+        let mut metadata = String::new();
+        for entry in entries {
+            let id = if let Some(&id) = binaries.get(entry.file) { id } else {
+                let id = binaries.len();
+                let source = shaders.join(entry.file);
+                let spv = out.join(format!("shader_{id}.spv"));
+                // Vulkan 1.3 devices accept SPIR-V 1.3; don't introduce a
+                // feature requirement just because the build SDK is newer.
+                run_shader_tool(std::process::Command::new(&glslang)
+                    .args(["-V", "--target-env", "vulkan1.1", "-Os", "-o"])
+                    .arg(&spv).arg(&source));
+                run_shader_tool(std::process::Command::new(&validator)
+                    .args(["--target-env", "vulkan1.3"]).arg(&spv));
+                let bytes = std::fs::read(&spv).expect("read compiled shader");
+                assert_eq!(bytes.len() % 4, 0, "SPIR-V word alignment");
+                let words: Vec<u32> = bytes.chunks_exact(4)
+                    .map(|w| u32::from_le_bytes(w.try_into().unwrap())).collect();
+                check_shader_bindings(&words, entry);
+                writeln!(generated, "static SHADER_{id}: &[u32] = &{words:?};").unwrap();
+                binaries.insert(entry.file, id);
+                id
+            };
+            let bindings = entry.bindings.iter().map(|(binding, kind)|
+                format!("(0,{binding},vk::DescriptorType::{kind})")).collect::<Vec<_>>().join(",");
+            writeln!(metadata, "PreparedEntry {{ name: {:?}, stage: naga::ShaderStage::{}, bindings: &[{}], words: SHADER_{} }},",
+                entry.name, entry.stage, bindings, id).unwrap();
+        }
+        writeln!(generated, "static PROGRAM_{program}: &[PreparedEntry] = &[{metadata}];").unwrap();
+        writeln!(arms, "At1VkShaderProgram_{program} => Some(PROGRAM_{program}),").unwrap();
+    }
+    writeln!(generated, "fn prepared_program(program: At1VkShaderProgram) -> Option<&'static [PreparedEntry]> {{ match program {{ {arms} _ => None }} }}").unwrap();
+    std::fs::write(out.join("shader_programs.rs"), generated).expect("write native shader registry");
 }
