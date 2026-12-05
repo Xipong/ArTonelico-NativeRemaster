@@ -129,6 +129,49 @@ unsigned compare_pixels(const scene::WorldGeometry &geometry,const coverage::UvQ
     return rejected;
 }
 
+// Check every returned edge against individual bilinear cells, including
+// charts that cross packed-word, texture, repeat and region boundaries.
+void compare_packed_support() {
+    for(const unsigned width:{1u,15u,63u,64u,65u,133u}) {
+        constexpr unsigned height=13;
+        for(unsigned phase:{0u,1u,2u,3u}) {
+            coverage::Image image;
+            assert(image.allocate(width,height));
+            const auto opaque=[&](unsigned x,unsigned y) {
+                return (x+width*y+phase*29)%67==0;
+            };
+            for(unsigned y=0;y<height;++y) for(unsigned x=0;x<width;++x)
+                if(opaque(x,y))image.set_nonzero(y*width+x);
+            for(unsigned u=0;u<4;++u) for(unsigned v=0;v<4;++v) for(int start:{-9,0,4,67}) {
+                const coverage::Chart chart{{start+.25f,-2.5f,start+65.75f,14.25f},
+                    {coverage::AddressAxis{128,u,u==3 ? 85u : 2u,u==3 ? 8u : 105u},
+                     coverage::AddressAxis{16,v,v==3 ? 5u : 1u,v==3 ? 2u : 11u}}};
+                const coverage::Bounds visible{{chart.extrema[0],chart.extrema[1]},
+                                                {chart.extrema[2],chart.extrema[3]}};
+                coverage::Bounds touched{{1e9,1e9},{-1e9,-1e9}};
+                bool any=false;
+                for(int y=-4;y<=14;++y) for(int x=start-2;x<=start+66;++x) {
+                    bool hit=false;
+                    for(int dy:{0,1}) for(int dx:{0,1})
+                        hit|=opaque(chart.axes[0].address(x+dx,width),chart.axes[1].address(y+dy,height));
+                    if(!hit)continue;
+                    any=true;
+                    touched.low[0]=std::min(touched.low[0],double(x));
+                    touched.low[1]=std::min(touched.low[1],double(y));
+                    touched.high[0]=std::max(touched.high[0],double(x+2));
+                    touched.high[1]=std::max(touched.high[1],double(y+2));
+                }
+                for(unsigned axis=0;axis<2;++axis) {
+                    touched.low[axis]=std::max(touched.low[axis],visible.low[axis]);
+                    touched.high[axis]=std::min(touched.high[axis],visible.high[axis]);
+                }
+                const auto expected=any && touched!=visible ? std::optional{touched} : std::nullopt;
+                assert(image.support(chart)==expected);
+            }
+        }
+    }
+}
+
 void run() {
     constexpr Pixel prior{32,20};
     assert(reference_overlay(prior,0,500)==prior);
@@ -200,4 +243,4 @@ void run() {
 }
 }
 
-int main() {run();}
+int main() {compare_packed_support();run();}
