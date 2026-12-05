@@ -8974,8 +8974,17 @@ pc_material::Proof world_pc_proof(const WorldInstance &node,
             sample.object.tint,bounded_fog);
     }
     auto proof=pc_material::prove(raster,inputs);
-    if (proof.coverage_outcome==-1 && atlas_alpha.known)
+    if (proof.coverage_outcome==-1 && atlas_alpha.known) {
         proof.atlas_coverage=pc_material::coverage(raster.alpha,raster.reference,atlas_alpha);
+        // A palette may have overbright entries elsewhere. This original
+        // cell's entire filter footprint, including its neighbours, is zero.
+        if (proof.atlas_coverage==0 && !atlas_alpha.maximum && raster.color_mask==7 &&
+            raster.blend_a==0 && raster.blend_b==1 && raster.blend_c==0 && raster.blend_d==1 &&
+            node.texture==material.texture && sample.native_image==material.native_image && !sample.replacement) {
+            proof.zero_source_weight=true;
+            proof.bounded_source_weight=true;
+        }
+    }
     if (source) node.source_pc_proof=proof;
     return proof;
 }

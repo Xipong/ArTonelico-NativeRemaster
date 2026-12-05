@@ -362,11 +362,6 @@ constexpr Material compile_proven(const AuthoredRaster &raster,Proof proof) {
         ((raster.alpha==AlphaCompare::greater || raster.alpha==AlphaCompare::not_equal) && !raster.reference);
     const bool zero_keeps_rgb=result.source_weight && (result.intent==Intent::source_over ||
         result.intent==Intent::additive || result.intent==Intent::subtractive);
-    // Fully faded models and particles can remain in the scene while their
-    // author continues animating them. A color-only RGB pass with zero
-    // contribution leaves both the framebuffer and the depth buffer intact.
-    if (proof.zero_source_weight && zero_keeps_rgb && count==1 &&
-        !coverage_passes[0].depth_write && !(coverage_passes[0].color_mask&8u)) return result;
     if (fails_only_zero && zero_keeps_rgb && (fail==3 || (fail==1 && !(color_mask&8u)))) {
         if (outcome==0 || (fail==1 && proof.atlas_coverage==0)) return result;
         if (count==2) count=1;
@@ -380,6 +375,11 @@ constexpr Material compile_proven(const AuthoredRaster &raster,Proof proof) {
         result.exact_texel_filter=true;
         count=1;
     }
+    // Fully faded models and particles can remain in the scene while their
+    // author continues animating them. A color-only RGB pass with zero
+    // contribution leaves both the framebuffer and the depth buffer intact.
+    if (proof.zero_source_weight && zero_keeps_rgb && count==1 &&
+        !coverage_passes[0].depth_write && !(coverage_passes[0].color_mask&8u)) return result;
     if (result.intent==Intent::opaque && count==1 && coverage_passes[0].gate==Gate::passed)
         result.intent=Intent::cutout;
     // A rejected ZB_ONLY fragment still writes depth. Zero shader color
