@@ -9518,6 +9518,41 @@ OwnedScene::Buffer upload_scene_range(At1VkDevice device,At1VkEncoder encoder,
     return buffer;
 }
 
+// Retired owners keep their old insertion ordinal in the new composition.
+// Equal ordinals insert before earlier entries at the same position. Merge
+// in source order so replacing a room never shifts the live tape per owner.
+void insert_retired_actions(std::vector<OwnedScene::Action> &actions,
+        std::vector<std::pair<std::size_t,OwnedScene::Action>> &retired) {
+    if(retired.empty())return;
+    if(retired.size()==1) {
+        auto &[ordinal,action]=retired.front();
+        actions.insert(actions.begin()+std::min(ordinal,actions.size()),std::move(action));
+        return;
+    }
+    std::ranges::stable_sort(retired,{},[](const auto &entry){return entry.first;});
+    using Action=OwnedScene::Action;
+    std::vector<Action> merged;
+    const auto total=actions.size()+retired.size();
+    merged.reserve(total);
+    auto live=actions.begin();
+    std::vector<Action *> pending;
+    const auto emit_until=[&](std::size_t ordinal) {
+        while(!pending.empty() && merged.size()<ordinal) {
+            merged.push_back(std::move(*pending.back()));
+            pending.pop_back();
+        }
+        const auto count=std::min(std::size_t(actions.end()-live),ordinal-merged.size());
+        merged.insert(merged.end(),std::make_move_iterator(live),std::make_move_iterator(live+count));
+        live+=count;
+    };
+    for(auto &[ordinal,action]:retired) {
+        emit_until(ordinal);
+        pending.push_back(&action);
+    }
+    emit_until(total);
+    actions=std::move(merged);
+}
+
 void OwnedScene::publish_events(std::int64_t game_ns) {
     if(game_ns<0)throw std::runtime_error("Visual owner publication has no game time");
     source_time_ns=game_ns;events_published=true;
@@ -9620,8 +9655,7 @@ void OwnedScene::publish_events(std::int64_t game_ns) {
         }
         ++at;
     }
-    std::ranges::stable_sort(retiring,{},[](const auto &entry){return entry.first;});
-    for(auto &entry:retiring)actions.insert(actions.begin()+std::min(entry.first,actions.size()),std::move(entry.second));
+    insert_retired_actions(actions,retiring);
     geometry_current=false;
 }
 

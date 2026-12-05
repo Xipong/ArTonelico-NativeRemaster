@@ -48,6 +48,27 @@ void visual_roster_bench(unsigned count,unsigned warmup,unsigned samples) {
                 "exact visual membership around room event");
         }
     };
+    // Two consecutive removals may carry the same ordinal from different
+    // published rooms. Also exercise clamping after the last live action.
+    {
+        OwnedScene a,b,c;
+        a.continuity=b.continuity=c.continuity=2;
+        for(unsigned i=0;i<6;++i)a.actions.emplace_back(node(10+i));
+        a.publish_events(0);
+        b.actions.emplace_back(node(16));
+        b.actions.emplace_back(node(11));
+        b.publish_events(event);
+        c.actions.emplace_back(node(17));
+        c.publish_events(2*event);
+        // The roster is ordered by identity. Replaying ordinal inserts puts
+        // 16 before 10 at zero, 11 at one, and appends the remaining retirements.
+        const std::array<unsigned,8> expected{16,11,12,13,14,15,10,17};
+        need(c.actions.size()==expected.size(),"cross-room roster size");
+        for(unsigned i=0;i<expected.size();++i) {
+            const auto &world=std::get<OwnedScene::World>(c.actions[i]);
+            need(world.object->source.object.instance==expected[i],"cross-room roster ordering");
+        }
+    }
     run(0,false,true);
     for(unsigned i=0;i<warmup;++i)run(i,false,false);
     for(unsigned i=0;i<samples;++i)run(i,true,false);
