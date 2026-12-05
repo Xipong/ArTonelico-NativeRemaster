@@ -685,7 +685,7 @@ struct Gpu {
     At1VkDescriptorSetLayout local_color_layout{};
     At1VkPipelineLayout local_color_pl{},covered_field_pl{};
     At1VkShaderModule covered_field_module{};
-    At1VkShaderModule local_color_module{};
+    At1VkShaderModule local_color_module{},local_screen_module{};
     At1VkDescriptorSetLayout fork_alpha_layout = nullptr;
     At1VkPipelineLayout fork_alpha_pl = nullptr;
     At1VkDescriptorSetLayout world_layout = nullptr;
@@ -961,7 +961,10 @@ At1VkRenderPipeline build_pipeline(const Look &l, bool depth_only, bool alpha_on
     if (l.ct24_sprite) fragment="fs_ct24_sprite";
     if (l.opaque_depth_sprite) fragment="fs_opaque_depth_sprite";
     if (l.surface_rgb) fragment="fs_surface_rgb";
-    if (local_color) { fs.module=g_gpu.local_color_module;fragment="fs_ct24_local"; }
+    if (local_color) {
+        fs.module=l.ct24_sprite ? g_gpu.local_color_module : g_gpu.local_screen_module;
+        fragment=l.ct24_sprite ? "fs_ct24_local" : "fs_screen_local";
+    }
     if (l.reads_fork_alpha) fragment="fs_ct24_fork";
     fs.entryPoint = sv(fragment);
 
@@ -1459,7 +1462,8 @@ bool build_layouts(Context &c) {
     G.render_module = at1VkCompileShader(c.device, &rmd);
     if (G.local_color_pl) {
         G.local_color_module=at1VkCompileColorInputShader(c.device,&rmd,sv("fs_ct24_local"),1,6);
-        if (!G.local_color_module) return false;
+        G.local_screen_module=at1VkCompileColorInputShader(c.device,&rmd,sv("fs_screen_local"),1,6);
+        if (!G.local_color_module || !G.local_screen_module) return false;
     }
     if (G.covered_field_pl) {
         G.covered_field_module=at1VkCompileColorInputShader(c.device,&rmd,sv("fs_covered_field"),2,6);
@@ -4312,8 +4316,11 @@ static void prepare_scene_pipelines() {
         build_pipeline(rgb,false,false,PipelineUse::Collect);
         sprite.ct24_sprite=true;
         build_pipeline(sprite,false,false,PipelineUse::Collect);
-        if (g_gpu.local_color_pl) build_pipeline(sprite,false,false,PipelineUse::Collect,
-            FieldPipeline::none,WorldPath::none,true);
+        if (g_gpu.local_color_pl) {
+            build_pipeline(sprite,false,false,PipelineUse::Collect,FieldPipeline::none,WorldPath::none,true);
+            Look screen;screen.native_compose=true;
+            build_pipeline(screen,false,false,PipelineUse::Collect,FieldPipeline::none,WorldPath::none,true);
+        }
         sprite.zwrite=true;
         build_pipeline(sprite,false,false,PipelineUse::Collect);
     }
@@ -11613,6 +11620,18 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             if (box.area()) suffix_area=snapshot::unite(suffix_area,box);
     }
     std::size_t bounded_pass_end=0;
+    // A single Screen triangle or six-vertex cell touches each sample at most once.
+    // Its destination is the current pixel in primitive order. No frozen plane
+    // is needed for the integer blend, channel mask or destination alpha test.
+    const auto local_screen=[&](const Draw &draw,const Look &look) {
+        const auto &run=draw.run;
+        const auto &setup=setup_for(draw);
+        return color_readable && draw.destination && !draw.self_source && run.shapes==1 &&
+            (run.vertices==3 || run.vertices==6) && look.native_compose && !look.ztest &&
+            !look.zwrite && !split_draws(look) && !look.reads_fork_alpha && !look.solid_screen &&
+            !look.surface_rgb && !look.opaque_depth_sprite && !look.ct24_sprite &&
+            (!(setup[0]&65536u) || (setup[3]!=PSMCT16 && setup[3]!=PSMCT16S));
+    };
     const auto snapshot_frontier=[&](std::size_t i,const Draw &first) {
         // Merge adjacent reads when earlier draws cannot alter their plane
         // within the guarded sample rectangles. Keep every consumer ordered.
@@ -11628,7 +11647,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             const auto *draw=std::get_if<Draw>(&actions[j]);
             if (!draw) break;
             if (field_batch(wave_index,batch_index,j)) break;
-            if (count && (first.self_source || draw->self_source)) break;
+            if (count && (first.self_source || draw->self_source || local_screen(*draw,draw->run.look))) break;
             const bool color=draw->destination;
             const bool depth=scene_copy_exact_depth(draw->run.look) &&
                 !flat_attachment_compare(draw->run,paired_depth,destination_bound);
@@ -11848,7 +11867,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             look.two_pass=false;
         }
         const bool exact_depth=scene_copy_exact_depth(look) && !look.hardware_z;
-        const bool local=sprites || (color_readable && draw.destination && !draw.self_source && run.vertices==6 &&
+        const bool local=sprites || local_screen(draw,look) || (color_readable && draw.destination && !draw.self_source && run.vertices==6 &&
             look.ct24_sprite && !exact_depth && !setup_for(draw)[51]);
         const bool snapshots=(draw.destination && !local) || exact_depth;
         const auto draw_bounds=sampled[n];
@@ -11935,7 +11954,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             record_split_shapes(run,look,at,paint);
         } else {
             auto count=run.vertices;
-            if (!damage.area() && !snapshots && !draw.self_source && !look.hardware_z) for (;i+1<actions.size();++i,++n,++joined) {
+            if (!damage.area() && !snapshots && !draw.self_source && !look.hardware_z && (!local || look.ct24_sprite)) for (;i+1<actions.size();++i,++n,++joined) {
                 const auto *next=std::get_if<Draw>(&actions[i+1]);
                 if (!next || !sampled[n].area() || next->destination!=draw.destination ||
                     (sprites ? i+1>=sprites->end : local && (next->run.vertices!=6 || setup_for(*next)[51])) || next->self_source || next->texture!=draw.texture ||
@@ -13633,6 +13652,7 @@ void scene_shutdown(bool descriptor_caches_alive) noexcept {
     release(g_gpu.local_color_pl,at1VkPipelineLayoutRelease);
     release(g_gpu.local_color_layout,at1VkDescriptorSetLayoutRelease);
     release(g_gpu.local_color_module,at1VkShaderModuleRelease);
+    release(g_gpu.local_screen_module,at1VkShaderModuleRelease);
     release(g_gpu.render_module,at1VkShaderModuleRelease);
     g_gpu.ctx=nullptr;
     LV.ctx={};

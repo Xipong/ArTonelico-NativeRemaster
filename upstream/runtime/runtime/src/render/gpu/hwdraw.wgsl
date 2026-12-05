@@ -1364,8 +1364,9 @@ fn source_depth(in: VOut) -> u32 {
     return min(z,setups[setup+23u]);
 }
 
-fn native_destination(in: VOut) -> vec4u {
-    return vec4u(round(clamp(textureLoad(dst_tex,vec2i(in.pos.xy),0),vec4f(0.0),vec4f(1.0))*255.0));
+fn destination_sample(in: VOut, local: bool, attachment: vec4f) -> vec4f {
+    if (local) { return attachment; }
+    return textureLoad(dst_tex,vec2i(in.pos.xy),0);
 }
 
 fn native_rgb_operand(selector: u32, source: vec3i, destination: vec3i) -> vec3i {
@@ -1844,7 +1845,7 @@ fn native_shaded(in: VOut,b: u32,rgba: vec4i,previous: vec4u,keep_alpha: bool,ke
     return s;
 }
 
-fn shade(in: VOut) -> Shaded {
+fn shade_screen(in: VOut, local: bool, attachment: vec4f) -> Shaded {
     // Keep derivatives before all setup-dependent branches and discards.
     let dsx=dpdxFine(in.st);
     let dsy=dpdyFine(in.st);
@@ -1861,7 +1862,7 @@ fn shade(in: VOut) -> Shaded {
     var previous=vec4u(0u);
     if (raster.bmode>=5u) {
         if (raster.bmode==5u) {
-            if (native_color_mode==0u) { previous=native_destination(in); }
+            if (native_color_mode==0u) { previous=vec4u(round(clamp(destination_sample(in,local,attachment),vec4f(0.0),vec4f(1.0))*255.0)); }
             if ((flags&F_DATE)!=0u && (((previous.a&128u)!=0u)!=((flags&F_DATM)!=0u))) { discard; }
         }
         if (!(raster.hardware_z!=0u) && (flags&F_ZTE)!=0u) {
@@ -1956,7 +1957,7 @@ fn shade(in: VOut) -> Shaded {
     if (raster.bmode >= 5u) {
         return native_shaded(in,b,rgba,previous,keep_alpha,keep_depth);
     } else if (raster.bmode == 4u) {
-        let dst = vec3<i32>(round(textureLoad(dst_tex, vec2<i32>(in.pos.xy), 0).rgb * 255.0));
+        let dst = vec3<i32>(round(destination_sample(in,local,attachment).rgb * 255.0));
         let src = vec3<i32>(r, g, bl);
         // As is the shaded GS value, not the clamped Vulkan blend factor.
         // Shift the signed difference before clamping the final RGB.
@@ -1983,6 +1984,10 @@ fn shade(in: VOut) -> Shaded {
         native_alpha_fail_depth); // FBA forces the stored alpha's top bit
     s.awrite = select(1.0, 0.0, keep_alpha);
     return s;
+}
+
+fn shade(in: VOut) -> Shaded {
+    return shade_screen(in,false,vec4f(0.0));
 }
 
 fn color(in: VOut, s: Shaded) -> vec4<f32> {
@@ -2132,6 +2137,12 @@ fn fs_surface_rgb(in: Ct24Sprite) -> @location(0) vec4f {
 fn fs_color(raw: VOut) -> @location(0) vec4f {
     let in=discrete_fragment(raw);
     return color(in,shade(in));
+}
+
+@fragment
+fn fs_screen_local(raw: VOut) -> @location(0) vec4f {
+    let in=discrete_fragment(raw);
+    return color(in,shade_screen(in,true,textureLoad(current_color,vec2i(0))));
 }
 
 fn sample_depth(z: u32) -> f32 {
