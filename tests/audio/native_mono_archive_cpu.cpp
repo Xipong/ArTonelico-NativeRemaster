@@ -288,7 +288,8 @@ disc::NativeFile disc::open_native_stream_member(std::uint32_t index) {
 
 int main(int argc, char **argv) {
     try {
-        if (argc == 4 && std::string_view(argv[1]) == "--benchmark-replay") {
+        const bool retail = argc == 4 && std::string_view(argv[1]) == "--benchmark-retail";
+        if (retail || (argc == 4 && std::string_view(argv[1]) == "--benchmark-replay")) {
             audio_root = argv[2];
             const auto begin_route = std::chrono::steady_clock::now();
             mono::initialize();
@@ -299,14 +300,19 @@ int main(int argc, char **argv) {
             // for these three routes are 1.60 MiB, 0.32 MiB and 20.50 MiB.
             constexpr std::array cue_counts{5u, 1u, 64u};
             constexpr std::array labels{"mono_rotating_ms ", "mono_replay_ms ", "mono_over_budget_ms "};
-            std::vector<Output> rendered(cue_counts.size() * restarts);
+            // SSE cue zero opens with silence. Publish its attack as well as the
+            // first callback so equal output is an audible witness on retail.
+            const unsigned callbacks = retail ? 16 : 1;
+            std::vector<Output> rendered(cue_counts.size() * restarts * callbacks);
             for (unsigned pass = 0; pass < cue_counts.size(); ++pass) {
                 const auto begin = std::chrono::steady_clock::now();
                 for (unsigned i = 0; i < restarts; ++i) {
                     const auto cue = i % cue_counts[pass];
-                    auto &out = rendered[pass * restarts + i];
+                    auto out = std::span(rendered).subspan((pass * restarts + i) * callbacks, callbacks);
                     start(1, cue);
-                    while (!emit_mono(out.data(), out.size())) std::this_thread::yield();
+                    while (!emit_mono(out.front().data(), out.front().size())) std::this_thread::yield();
+                    for (auto &more : out.subspan(1))
+                        check(emit_mono(more.data(), more.size()), "cue ended before its output witness");
                     control(0, 1, cue);
                 }
                 const auto seconds = std::chrono::steady_clock::now() - begin;
@@ -316,8 +322,9 @@ int main(int argc, char **argv) {
             mono::reset();
             const auto complete = std::chrono::steady_clock::now() - begin_route;
             std::cout << "mono_total_ms " << std::chrono::duration<double, std::milli>(complete).count() << '\n';
-            check(payload_reads.load() == rendered.size(), "replay did not validate every input");
-            check(rendered.front() != Output{}, "expected audible fixture");
+            check(payload_reads.load() == cue_counts.size() * restarts, "replay did not validate every input");
+            check(std::any_of(rendered.begin(), rendered.begin() + callbacks,
+                              [](const Output &out) { return out != Output{}; }), "expected audible fixture");
             std::ofstream witness(argv[3], std::ios::binary);
             witness.write(reinterpret_cast<const char *>(rendered.data()), rendered.size() * sizeof(Output));
             check(bool(witness), "could not record mono witness");

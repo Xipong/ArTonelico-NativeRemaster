@@ -1,13 +1,14 @@
 """Compare public installed-RPK, mono AFS restart and stereo ADX workloads.
 
 Run with --baseline /path/to/pinned/checkout and optionally --candidate PATH.
-The RPK roster comes from the checked-in ELF. All member contents are synthetic.
+Pass --game-data for the installed retail media. Without it, member contents are synthetic.
 --pairs alternates execution order; the JSON includes timings and witness hashes.
 """
 import argparse
 import hashlib
 import json
 import os
+import resource
 from pathlib import Path
 import shlex
 import shutil
@@ -101,11 +102,31 @@ def build(checkout, output):
                     '-o', output / 'mono'], check=True)
 
 
+def retail_inputs(data):
+    from at1_iso_root import SOURCE_INDEX_SHA256
+    layout = data / 'disc.at1layout'
+    if hashlib.sha256(layout.read_bytes()).hexdigest() != SOURCE_INDEX_SHA256:
+        raise ValueError('retail layout digest does not match')
+    audio = data / 'audio'
+    # Choose one complete looped stereo cue deterministically. The full-track
+    # workload publishes every sample and includes playback over its loop end.
+    looped = []
+    for path in (audio / 'STREAM/STREAM.AFS').glob('*.adx'):
+        with path.open('rb') as track:
+            header = track.read(62)
+        if len(header) == 62 and struct.unpack_from('>I', header, 36)[0] == 1:
+            looped.append((struct.unpack_from('>I', header, 12)[0], path))
+    if not looped:
+        raise ValueError('no installed looped stereo ADX track')
+    return layout, audio, min(looped)[1]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--baseline', type=Path, required=True)
     parser.add_argument('--candidate', type=Path, default=PROJECT)
     parser.add_argument('--pairs', type=int, default=7)
+    parser.add_argument('--game-data', type=Path, help='read-only installed retail component directory')
     args = parser.parse_args()
     if args.pairs < 1:
         parser.error('--pairs must be positive')
@@ -114,10 +135,18 @@ def main():
     revisions = {}
     with tempfile.TemporaryDirectory(prefix='at1-assets-') as folder:
         data = Path(folder)
-        layout = make_rpk(data, args.baseline / 'game-data/boot.elf')
-        make_sse(data / 'SSE', 131072)
-        track = data / 'stereo.adx'
-        track.write_bytes(make_adx(131087, 2))
+        if args.game_data:
+            layout, audio, track = retail_inputs(args.game_data.resolve())
+            names = [name for _, _, name in rpk._elf_rows((layout.parent / 'boot.elf').read_bytes())
+                     if name.lower().endswith('.lzr')]
+            roster = data / 'lzr-roster.txt'
+            roster.write_text(''.join(name + '\n' for name in names), encoding='ascii')
+        else:
+            layout = make_rpk(data, args.baseline / 'game-data/boot.elf')
+            audio = data
+            make_sse(audio / 'SSE', 131072)
+            track = data / 'stereo.adx'
+            track.write_bytes(make_adx(131087, 2))
         for side in timings:
             checkout = getattr(args, side).resolve()
             revisions[side] = subprocess.check_output(['git', '-C', checkout, 'rev-parse', 'HEAD'], text=True).strip()
@@ -126,19 +155,29 @@ def main():
         for n in range(args.pairs):
             for side in (list(timings) if n % 2 == 0 else reversed(timings)):
                 result = {}
-                for exe, inputs in [('files', [layout, track]), ('mono', ['--benchmark-replay', data])]:
+                for exe, inputs in [('files', [layout, track]), ('mono', ['--benchmark-retail' if args.game_data else '--benchmark-replay', audio])]:
                     witness = data / (exe + '.bin')
-                    text = subprocess.check_output([data / side / exe, *inputs, witness], text=True, timeout=60)
+                    command = [data / side / exe, *inputs, witness]
+                    if exe == 'files' and args.game_data:
+                        command.append(roster)
+                    before = resource.getrusage(resource.RUSAGE_CHILDREN)
+                    text = subprocess.check_output(command, text=True, timeout=180)
+                    after = resource.getrusage(resource.RUSAGE_CHILDREN)
+                    result[exe + '_process_cpu_ms'] = 1000 * (
+                        after.ru_utime - before.ru_utime + after.ru_stime - before.ru_stime)
                     for line in text.splitlines():
                         key, value = line.split()
                         result[key] = float(value)
-                    digest = hashlib.sha256(witness.read_bytes()).hexdigest()
+                    with witness.open('rb') as output:
+                        digest = hashlib.file_digest(output, 'sha256').hexdigest()
                     if hashes.setdefault(exe, digest) != digest:
                         raise RuntimeError(f'{side} {exe} returned different output')
                 timings[side].append(result)
     median = {side: {k: statistics.median(row[k] for row in rows) for k in rows[0]}
               for side, rows in timings.items()}
-    print(json.dumps({'sha': revisions, 'output_sha256': hashes, 'runs_ms': timings, 'median_ms': median},
+    print(json.dumps({'sha': revisions, 'inputs': 'retail' if args.game_data else 'synthetic',
+                      'stereo_track': track.name, 'rpk_lzr_assets': len(names) if args.game_data else 0,
+                      'output_sha256': hashes, 'runs_ms': timings, 'median_ms': median},
                      indent=2))
 
 

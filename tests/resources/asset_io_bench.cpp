@@ -1,4 +1,5 @@
 #include "at1_game_data_layout.hpp"
+#include "at1_native_lzr.hpp"
 #include "native_adx.hpp"
 
 #include <algorithm>
@@ -45,6 +46,34 @@ void events(const char *path, std::ostream &witness) {
     }
 }
 
+void compressed_resources(const char *layout_path, const char *roster, std::ostream &witness) {
+    std::ifstream names_file(roster);
+    std::vector<std::string> names;
+    for (std::string name; std::getline(names_file, name);) names.push_back(name);
+    if (!names_file.eof() || names.empty()) throw std::runtime_error("missing retail LZR roster");
+
+    ps2::at1::data::Layout layout;
+    std::string why;
+    if (!layout.open(layout_path, why)) throw std::runtime_error(why);
+    for (int pass = 0; pass < 2; ++pass) {
+        std::vector<std::vector<std::uint8_t>> decoded;
+        decoded.reserve(names.size());
+        const auto start = Clock::now();
+        for (const auto &name : names) {
+            const auto encoded = layout.named_resource(name, 128u << 20);
+            if (!encoded) throw std::runtime_error("missing retail LZR resource: " + name);
+            decoded.push_back(ps2::at1_native_lzr::decode(*encoded, 128u << 20));
+        }
+        std::cout << (pass ? "rpk_lzr_warm_ms " : "rpk_lzr_cold_ms ") << elapsed(start) << '\n';
+        // Witness serialization follows publication of all decoded resources.
+        for (const auto &asset : decoded) {
+            const std::uint64_t length = asset.size();
+            witness.write(reinterpret_cast<const char *>(&length), sizeof(length));
+            witness.write(reinterpret_cast<const char *>(asset.data()), asset.size());
+        }
+    }
+}
+
 void stereo(const char *path, std::ostream &witness) {
     using namespace ps2::iop::native_adx;
     std::ifstream input(path, std::ios::binary);
@@ -78,9 +107,10 @@ void stereo(const char *path, std::ostream &witness) {
 }
 
 int main(int argc, char **argv) {
-    if (argc != 4) return 2;
+    if (argc != 4 && argc != 5) return 2;
     std::ofstream witness(argv[3], std::ios::binary);
     witness.exceptions(std::ios::badbit | std::ios::failbit);
     events(argv[1], witness);
+    if (argc == 5) compressed_resources(argv[1], argv[4], witness);
     stereo(argv[2], witness);
 }
