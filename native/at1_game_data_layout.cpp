@@ -355,9 +355,12 @@ struct Layout::State {
 
     Layout::ArchiveLease archive_resource(Layout::ArchiveMember member) const {
         if (!named_bank) fail("RPK bank unavailable");
+        // Read through the verified handle. The cache reopens the path after a
+        // cold read to detect changed data or a replaced ancestor before admission.
+        Handle source(invalid_handle);
         return archive.acquire(member.ordinal, member.bytes,
-            [&] { named_bank->validate_member(member.ordinal, member.bytes); },
-            [&](auto *out) { named_bank->read_member(member.ordinal, 0, reinterpret_cast<char *>(out), member.bytes); });
+            [&] { source = named_bank->open_member(member.ordinal, member.bytes); },
+            [&](auto *out) { read_file(source, 0, reinterpret_cast<char *>(out), member.bytes); });
     }
 #endif
 };

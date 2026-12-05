@@ -103,18 +103,19 @@ public:
         const auto length = member.bytes;
         if (offset > length || size > length - offset || (size && !out))
             fail("read outside named member");
-        if (size) read_member(member, offset, out, size);
+        if (!size) return;
+        const auto file = open_verified(member);
+        read_file_(file, offset, out, size);
+        if (inspect_(file) != member.info)
+            throw std::runtime_error("installed RPK member changed while reading: " + member.path);
     }
 
     // Resident payloads still authenticate the current leaf and its ancestors.
     // A changed file or substituted path cannot reuse bytes from admission.
-    void validate_member(std::uint32_t ordinal, std::size_t size) const {
+    Handle open_member(std::uint32_t ordinal, std::size_t size) const {
         if (ordinal >= members_.size() || size != members_[ordinal].bytes)
             fail("wrong named archive member extent");
-        const auto &member = members_[ordinal];
-        const auto file = open_(member.path);
-        if (inspect_(file) != member.info)
-            throw std::runtime_error("installed RPK member changed since admission: " + member.path);
+        return open_verified(members_[ordinal]);
     }
 
 private:
@@ -123,13 +124,11 @@ private:
         std::string path;
         FileInfo info;
     };
-    void read_member(const Member &member, std::uint64_t offset, char *dest, std::size_t size) const {
-        const auto file = open_(member.path);
+    Handle open_verified(const Member &member) const {
+        auto file = open_(member.path);
         if (inspect_(file) != member.info)
             throw std::runtime_error("installed RPK member changed since admission: " + member.path);
-        read_file_(file, offset, dest, size);
-        if (inspect_(file) != member.info)
-            throw std::runtime_error("installed RPK member changed while reading: " + member.path);
+        return file;
     }
     std::map<std::string, std::size_t, std::less<>> named_;
     OpenFile open_;
