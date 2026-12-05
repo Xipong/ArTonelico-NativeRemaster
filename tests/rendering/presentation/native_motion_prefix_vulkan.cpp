@@ -1794,9 +1794,11 @@ int main(int argc,char **argv) try {
         return 0;
     }
     if (argc==2 && (std::string_view(argv[1])=="hip-fade-bench" ||
-                    std::string_view(argv[1])=="hip-held-bench" || std::string_view(argv[1])=="hip-visual-held-bench")) {
+                    std::string_view(argv[1])=="hip-held-bench" || std::string_view(argv[1])=="hip-visual-held-bench" ||
+                    std::string_view(argv[1])=="hip-visual-faded-prefix")) {
         const auto name=std::string_view(argv[1]);
-        hw::pc_material_test::hip_fade_bench(name!="hip-fade-bench",name=="hip-visual-held-bench");
+        const bool faded=name=="hip-visual-faded-prefix";
+        hw::pc_material_test::hip_fade_bench(name!="hip-fade-bench",faded || name=="hip-visual-held-bench",faded);
         return 0;
     }
     if (argc==2 && std::string_view(argv[1])=="field-bounds-bench") {

@@ -1890,7 +1890,7 @@ void field_bounds_bench() {
 
 // A held HiP layer can be fully faded while an overlapping layer still
 // paints. Alternate visibility at publication to exercise material proof reuse.
-void hip_fade_bench(bool held_prefix=false,bool visual=false) {
+void hip_fade_bench(bool held_prefix=false,bool visual=false,bool faded_prefix=false) {
     initialize(PSMCT24,512,384,0x3au);
     auto program=std::make_shared<scene_source::WorldModelState>();
     program->program=7;program->normal=program->camera=identity;program->clip={0,0,0,1000};
@@ -1929,7 +1929,7 @@ void hip_fade_bench(bool held_prefix=false,bool visual=false) {
             item.source.frame=frame;
             // A held room model can precede the moving character sections.
             const auto phase=held_prefix && i+8<actors.size() ? 0u : frame;
-            item.source.tint=(i+phase)%4==0 ? 0x80808080u : 0x00808080u;
+            item.source.tint=(i+phase)%4==0 && !(faded_prefix && i+8<actors.size()) ? 0x80808080u : 0x00808080u;
             queue(item);
         }
         if (visual) {
@@ -1953,11 +1953,14 @@ void hip_fade_bench(bool held_prefix=false,bool visual=false) {
             const unsigned offset=12*512+12;
             // This pixel belongs only to the opening model. Its shader clip
             // changes at tick 24 and restores the original mesh at tick 25.
-            const auto expected=frame==24 ? background : (background&0xff000000u)|(actors.front().layer.texels[0]&0xffffffu);
+            const bool hidden=frame==24 || faded_prefix;
+            const auto expected=hidden ? background : (background&0xff000000u)|(actors.front().layer.texels[0]&0xffffffu);
             need(probe.color[offset]==expected &&
-                 probe.depth[offset]==(frame==24 ? 0.f : actors.front().layer.z*depth_unit),
+                 probe.depth[offset]==(hidden ? 0.f : actors.front().layer.z*depth_unit),
                  "model program transition must change both visual attachments at its source tick");
         }
+        if(frame==8 && faded_prefix)
+            need(world_raster_draws>0 && rgba_z_copy_bytes==0,"a faded leading model must not add attachment restores");
         if(frame==8)
             std::printf("HIP_COUNTS draws=%u passes=%u dispatches=%u rgba_z_copy_bytes=%llu\n",
                 world_raster_draws,world_passes,world_compute_dispatches,
@@ -1972,6 +1975,7 @@ void hip_fade_bench(bool held_prefix=false,bool visual=false) {
         unsigned color=background;
         float z=0;
         for(unsigned i=0;i<actors.size();i+=4) {
+            if(faded_prefix && i+8<actors.size())continue;
             const auto &layer=actors[i].layer;
             const auto sx=(x+.5f)/8,sy=(y+.5f)/8;
             if(sx>=layer.x && sx<layer.x+layer.w && sy>=layer.y && sy<layer.y+layer.h) {

@@ -147,8 +147,12 @@ struct PhysicalPrefixCache {
             const auto common=std::ranges::mismatch(previous->world,key->world);
             const auto matched=std::size_t(common.in2-key->world.begin());
             const auto visible=std::span(key->world).first(matched);
-            // A run of clipped room members costs no raster work to repeat.
-            if(matched>=minimum_worlds && std::ranges::count_if(visible,[](const auto &op){return bool(op.mesh);})>=minimum_worlds) {
+            // Clipped members and fully faded native materials submit no
+            // raster work. Restoring whole attachments would only add copies.
+            const auto draws=[](const auto &op) {
+                return op.mesh && (!op.recipe.hardware() || op.recipe.pass_count!=0);
+            };
+            if(matched>=minimum_worlds && std::ranges::count_if(visible,draws)>=minimum_worlds) {
                 key->world.resize(matched);
                 previous=key;
                 return {std::move(key),{},true};
