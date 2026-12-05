@@ -445,11 +445,15 @@ static void canvas_then_rgb24_clear() {
         Gen original,fork;
         auto saved=std::make_shared<SceneSurfaceValue>();
         saved->color={0x57010203u,uniform ? 0x57234567u : 0x81234567u};
-        std::array<LOp,4> ops{};
+        std::array<LOp,5> ops{};
         ops[0].kind=LOp::SurfaceRestore;ops[0].g=&original;ops[0].surface=saved;
-        ops[1].kind=LOp::SceneCanvas;ops[1].g=&original;ops[1].param=canvas*sizeof(ScenePartyParam);
-        ops[2].kind=LOp::SceneFork;ops[2].src=&original;ops[2].g=&fork;
-        auto &clear=ops[3];clear.kind=LOp::Draw;clear.g=&fork;clear.picture_layout=1;
+        ops[0].surface_layout.color=true;
+        // An independent depth restore must not discard the color alpha proof.
+        ops[1].kind=LOp::SurfaceRestore;ops[1].g=&original;ops[1].surface=saved;
+        ops[1].surface_layout.color=false;ops[1].surface_layout.depth=true;
+        ops[2].kind=LOp::SceneCanvas;ops[2].g=&original;ops[2].param=canvas*sizeof(ScenePartyParam);
+        ops[3].kind=LOp::SceneFork;ops[3].src=&original;ops[3].g=&fork;
+        auto &clear=ops[4];clear.kind=LOp::Draw;clear.g=&fork;clear.picture_layout=1;
         clear.motion_seed=true;clear.full_rgb_overwrite=true;clear.motion_epoch=LV.motion_epoch;
         clear.run_first=run;clear.run_count=1;
         resolve_uniform_clears(ops,~0u,params);
