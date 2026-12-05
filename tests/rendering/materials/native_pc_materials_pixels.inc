@@ -2002,7 +2002,7 @@ void retained_canvas_backdrop_pixels() {
         measured_sprite_target=nullptr;
         return sprite_passes;
     };
-    const auto ink=[&] {
+    const auto ink=[&](bool publish=true) {
         logical_clear();
         at1::native_ui::Canvas label;
         label.x=3;label.y=4;label.width=label.height=8;
@@ -2011,7 +2011,7 @@ void retained_canvas_backdrop_pixels() {
         need(draw_native_ui(gpu::canvas_target(state.ctx[0]),label),"publish retained CT32 ink above a physical RGB backdrop");
         gpu::wait_idle();
         need(SC.gen->motion && SC.gen->motion->native->actions.size()==1,"label captured independently");
-        SC.gen->motion->native->publish_events(1);
+        if (publish) SC.gen->motion->native->publish_events(1);
     };
     const auto physical=[&](bool observe) {
         auto encoder=at1VkBeginEncoding(g_device);
@@ -2036,6 +2036,26 @@ void retained_canvas_backdrop_pixels() {
     const auto restored=physical(false);
     need(restored.color==original.color && restored.depth==original.depth && restored.exact==original.exact,
          "restore after an observed canvas reproduces all three planes");
+    // Source readback can force the same held label before the display clock
+    // publishes any history. Both routes must composite the captured ink.
+    ink(false);
+    const auto encoder=at1VkBeginEncoding(g_device);
+    LOp select{};
+    select.g=SC.gen.get();select.picture=42;select.picture_layout=authored_scene::layout.load();
+    publish_visual_scene(encoder,select);
+    auto frame=take_visual_scene(select.picture,select.picture_layout,17'000'000);
+    need(frame && frame->fixed_sample_ns && !frame->source_pixels_current,
+         "unpainted Canvas needs a source-time composition, not the physical bank");
+    auto window=make_gen(width,height,width,height);
+    const auto target=::at1::vulkan_scene::VisualTarget::retain(
+        {select.picture_layout,width,height},window->id,window->color,window->depth,0xffffffu);
+    need(target && frame->scene->record_at(*frame->fixed_sample_ns,encoder,*target),"sample discrete Canvas");
+    const auto discrete=read(encoder,target->color(),target->depth(),width,height,
+                             LV.replay_scratch.planes->depth_owner->integer);
+    const auto unpublished=physical(true);
+    need(discrete.color==seen.color && discrete.exact==seen.exact && discrete.depth==seen.depth &&
+         unpublished.color==seen.color && unpublished.exact==seen.exact && unpublished.depth==seen.depth,
+         "ordered reads and discrete scanout preserve untimed Canvas ink and both depth planes");
 }
 
 void qmap_raster_depth() {

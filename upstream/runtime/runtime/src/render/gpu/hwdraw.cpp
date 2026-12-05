@@ -2057,11 +2057,21 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
         scene_snapshot_batch::Rect bounds;
         at1::native_ui::VisualOwner owner{};
         std::shared_ptr<const CanvasEvents> events;
-        const CanvasEvent *at(std::int64_t time_ns) const noexcept {
-            if(!events)return nullptr;
+        struct Sample {
+            const HeldCanvasInk *ink{};
+            scene_snapshot_batch::Rect bounds{};
+            explicit operator bool() const noexcept { return ink; }
+        };
+        Sample sample(std::int64_t time_ns) const noexcept {
+            // Ordered source reads and discrete scanout can record the tape
+            // before the independent visual clock publishes its event roster.
+            // There is no event history to query yet; use the captured ink.
+            if(!events)return {ink.get(),bounds};
             const auto next=std::upper_bound(events->begin(),events->end(),time_ns,
                 [](auto time,const auto &event){return time<event.activation_ns;});
-            return next==events->begin() ? nullptr : &*std::prev(next);
+            if(next==events->begin())return {};
+            const auto &event=*std::prev(next);
+            return {event.ink.get(),event.bounds};
         }
     };
     struct WorldResourceEvent {
@@ -11128,9 +11138,7 @@ bool OwnedScene::prepare_source(At1VkEncoder encoder) const noexcept try {
 } catch(const std::bad_alloc &) {return false;}
 
 static bool replay_held_canvas(At1VkEncoder encoder,At1VkTexture color,
-                               const OwnedScene::Canvas &canvas) {
-    const auto &ink=*canvas.ink;
-    const auto &r=canvas.bounds;
+                               const HeldCanvasInk &ink,scene_snapshot_batch::Rect r) {
     if (!g_gpu.canvas_replay) return false;
     At1VkDescriptorSetEntry entries[]{AT1_VK_DESCRIPTOR_SET_ENTRY_INIT,AT1_VK_DESCRIPTOR_SET_ENTRY_INIT,
                                      AT1_VK_DESCRIPTOR_SET_ENTRY_INIT};
@@ -11376,11 +11384,10 @@ std::optional<::at1::vulkan_scene::VisualReuse> OwnedScene::reuse_recording(
             if(object.program && !(world_model_uniform(object)==old->recorded_programs[program_index++]))return {};
             camera.observe(*pose.view,projection);
         } else if(const auto *canvas=std::get_if<Canvas>(&action)) {
-            const auto *now=canvas->at(time), *before=std::get<Canvas>(prior).at(old->last_time_ns);
-            const auto shown=now && now->ink, was=before && before->ink;
-            if(shown!=was || (shown && (now->ink!=before->ink ||
+            const auto now=canvas->sample(time),before=std::get<Canvas>(prior).sample(old->last_time_ns);
+            if(bool(now)!=bool(before) || (now && (now.ink!=before.ink ||
                 canvas->owner!=std::get<Canvas>(prior).owner ||
-                !equal_raster_bytes(now->bounds,before->bounds))))return {};
+                !equal_raster_bytes(now.bounds,before.bounds))))return {};
         } else if(const auto *draw=std::get_if<Draw>(&action)) {
             if(this==old)continue;
             if (!same_raster_draw(*draw,std::get<Draw>(prior)))return {};
@@ -11474,22 +11481,21 @@ scene_snapshot_batch::Rect OwnedScene::screen_damage(const OwnedScene &prior,std
     for (const auto box:std::span(prior.geometry->bounds).subspan(shared,old_end-shared))include(box);
     const auto &canvases=geometry->canvas_actions, &old_canvases=prior.geometry->canvas_actions;
     if (canvases.empty() && old_canvases.empty())return damage;
-    const auto event_at=[](const OwnedScene &scene,std::size_t i,std::int64_t t) -> const CanvasEvent * {
-        const auto *event=std::get<Canvas>(scene.actions[i]).at(t);
-        return event && event->ink ? event : nullptr;
+    const auto event_at=[](const OwnedScene &scene,std::size_t i,std::int64_t t) {
+        return std::get<Canvas>(scene.actions[i]).sample(t);
     };
     // An insertion or removal can move identical ink across a Draw. If its
     // ordering changed, restore every old and new visible canvas footprint.
     if (canvases==old_canvases) {
         for (auto i:canvases) {
-            const auto *a=event_at(*this,i,time), *b=event_at(prior,i,prior.last_time_ns);
-            if (a && b && a->ink==b->ink && a->bounds==b->bounds)continue;
-            if (a)include(a->bounds);
-            if (b)include(b->bounds);
+            const auto a=event_at(*this,i,time),b=event_at(prior,i,prior.last_time_ns);
+            if (a && b && a.ink==b.ink && a.bounds==b.bounds)continue;
+            if (a)include(a.bounds);
+            if (b)include(b.bounds);
         }
     } else {
-        for (auto i:old_canvases)if (auto event=event_at(prior,i,prior.last_time_ns))include(event->bounds);
-        for (auto i:canvases)if (auto event=event_at(*this,i,time))include(event->bounds);
+        for (auto i:old_canvases)if (auto event=event_at(prior,i,prior.last_time_ns))include(event.bounds);
+        for (auto i:canvases)if (auto event=event_at(*this,i,time))include(event.bounds);
     }
     // Replaying source-over outside the restored rectangle would blend it
     // twice. Include each intersecting dispatch, even when another canvas
@@ -11499,8 +11505,8 @@ scene_snapshot_batch::Rect OwnedScene::screen_damage(const OwnedScene &prior,std
         if (damage.area()>=std::uint64_t(width)*height/2)break;
         previous=damage;
         for (auto i:canvases) {
-            const auto *event=event_at(*this,i,time);
-            if (event && scene_snapshot_batch::snapshot_conflict(damage,1,event->bounds,1))include(event->bounds);
+            const auto event=event_at(*this,i,time);
+            if (event && scene_snapshot_batch::snapshot_conflict(damage,1,event.bounds,1))include(event.bounds);
         }
     } while (damage!=previous);
     return damage;
@@ -12010,16 +12016,15 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             !world_pass.close()) return false;
 
         if (const auto *canvas=std::get_if<Canvas>(&action)) {
-            const auto *event=canvas->at(game_time_ns);
-            if(!event || !event->ink)continue;
+            const auto event=canvas->sample(game_time_ns);
+            if(!event)continue;
             content.add(action.index());content.add(canvas->owner.producer);content.add(canvas->owner.object);content.add(canvas->owner.part);
-            content.add(event->ink->content_key);content.add(event->bounds);
-            if (suffix && event->bounds.area()) *suffix=scene_snapshot_batch::unite(*suffix,event->bounds);
-            if (damage.area() && !scene_snapshot_batch::snapshot_conflict(damage,1,event->bounds,1))continue;
+            content.add(event.ink->content_key);content.add(event.bounds);
+            if (suffix && event.bounds.area()) *suffix=scene_snapshot_batch::unite(*suffix,event.bounds);
+            if (damage.area() && !scene_snapshot_batch::snapshot_conflict(damage,1,event.bounds,1))continue;
             finish_pass();
             ++binding_creates;
-            const Canvas selected{event->ink,event->bounds,canvas->owner,{}};
-            if (!replay_held_canvas(encoder,output.color(),selected)) return false;
+            if (!replay_held_canvas(encoder,output.color(),*event.ink,event.bounds)) return false;
             continue;
         }
         if (const auto c=std::get_if<Copy>(&action)) {

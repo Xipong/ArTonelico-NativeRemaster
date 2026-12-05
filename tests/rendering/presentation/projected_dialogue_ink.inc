@@ -43,7 +43,7 @@ void projected_dialogue_ink() {
         auto desc=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;
         desc.colorAttachments=&color;desc.colorAttachmentCount=1;
         at1VkRenderPassEnd(at1VkEncoderBeginRenderPass(enc,&desc));
-        need(replay_held_canvas(enc,target->color,held),"replay projected ink");
+        need(replay_held_canvas(enc,target->color,*held.ink,held.bounds),"replay projected ink");
         auto out=gpu::make_buffer(w*h*4,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
         auto src=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;src.texture=target->color;
         auto dst=AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT;
