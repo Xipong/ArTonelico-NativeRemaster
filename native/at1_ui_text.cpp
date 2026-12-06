@@ -106,7 +106,7 @@ struct Scope {
     std::uint32_t sp,object,original,pointer,frame;
     std::size_t target;
     std::uint64_t copy_generation{};
-    bool recipe_heading{};
+    bool composed_heading{};
     std::uint32_t caption_anchor{};
     std::uint16_t caption_cell{};
     unsigned help_page=~0u;
@@ -155,8 +155,8 @@ struct State {
     RecipeMessage recipe,heading,crafting_heading;
     PickupMessage pickup;
     bool heading_ready{};
-    Target heading_draw;
-    Bytes heading_saved;
+    Target composed_draw;
+    Bytes composed_saved;
     ram_revision::Proof font_proof{};
 } state;
 Counters stats;
@@ -456,22 +456,11 @@ void commit_recipe_heading(const Cpu &c,std::uint32_t pc) {
         c.r[16].w[0]==h.source && c.r[2].w[0]==h.jp.size()-1 && recipe_call_binding(edge) && equal(h.source,h.jp);
     if(!state.heading_ready)state.heading={};
 }
+bool draw_composed_heading(const Cpu &c,std::uint32_t o,std::uint32_t source,
+                           std::size_t row,Bytes bytes,unsigned max_width=0);
+
 bool draw_recipe_heading(const Cpu &c,std::uint32_t o,const RecipeMessage &h) {
-    const auto sp=c.r[29].w[0];
-    if(!binding() || c.r[28].w[0]!=0xa7ea70 || !state.heading_saved.empty() || state.scopes.size()>=64 || h.ru.size()>511 || !recipe_plain_name(h.ru))return false;
-    Target draw;draw.target=h.ru;
-    for(std::uint32_t i=0;i+1<draw.target.size();i+=2)draw.ordinary.push_back(i);
-    if(!admission(draw,o))return false;
-    // Type 16 uses the text object at SP+656. A different type owns the
-    // disjoint SP+1232 object. Borrow its unused bytes only for this draw;
-    // the original draw epilogue restores them, including on AOT resume.
-    draw.pointer=sp+1232;
-    state.heading_saved.assign(g_ram+draw.pointer,g_ram+draw.pointer+draw.target.size());
-    for(std::size_t i=0;i<draw.target.size();++i)st8(draw.pointer+i,draw.target[i]);
-    st32(o,draw.pointer);
-    state.scopes.push_back({sp,o,h.source,draw.pointer,2160,h.format,0,true});
-    state.heading_draw=std::move(draw);++stats.draws;++stats.matched;state.targets[h.format].seen=true;
-    return true;
+    return draw_composed_heading(c,o,h.source,h.format,h.ru);
 }
 bool begin_recipe_heading(const Cpu &c,std::uint32_t o) {
     if(!state.heading_ready || c.r[31].w[0]!=0x117640 || c.r[21].w[0]!=0x427e60)return false;
@@ -1030,6 +1019,88 @@ unsigned proportional_advance(unsigned cell,unsigned scale,unsigned advance) {
     return cell*scale*advance/2400;
 }
 
+bool draw_composed_heading(const Cpu &c,std::uint32_t o,std::uint32_t source,
+                           std::size_t row,Bytes bytes,unsigned max_width) {
+    const auto sp=c.r[29].w[0];
+    if(!binding() || c.r[28].w[0]!=0xa7ea70 || !state.composed_saved.empty() ||
+       state.scopes.size()>=64 || bytes.size()>511 || !recipe_plain_name(bytes))return false;
+    Target draw;draw.target=std::move(bytes);
+    for(std::uint32_t i=0;i+1<draw.target.size();i+=2)draw.ordinary.push_back(i);
+    if(!admission(draw,o))return false;
+    // The Type 15/16 objects live at SP+464/656. Borrow the disjoint
+    // SP+1232 object through the original draw epilogue, including AOT resume.
+    draw.pointer=sp+1232;
+    Scope scope{sp,o,source,draw.pointer,2160,row,0,true};
+    auto cell=unsigned(ld16(o+22));
+    if(max_width) {
+        unsigned units=24; // the final glyph still occupies one full cell
+        for(std::size_t i=0;i+1<draw.ordinary.size();++i) {
+            const auto code=std::uint16_t(draw.target[2*i]*256u+draw.target[2*i+1]);
+            const auto metric=glyph_metric(code);
+            units+=metric==state.metrics.end()?24u:unsigned(metric->second.advance);
+        }
+        const auto fitted=std::min(cell,max_width*24/units);
+        if(!fitted)return false;
+        if(fitted!=cell) {
+            scope.caption_cell=cell;
+            scope.caption_anchor=ld32(o+8);
+            cell=fitted;
+        }
+    }
+    state.composed_saved.assign(g_ram+draw.pointer,g_ram+draw.pointer+draw.target.size());
+    state.scopes.push_back(scope);
+    for(std::size_t i=0;i<draw.target.size();++i)st8(draw.pointer+i,draw.target[i]);
+    st32(o,draw.pointer);
+    if(scope.caption_cell)st16(o+22,cell);
+    state.composed_draw=std::move(draw);++stats.draws;++stats.matched;state.targets[row].seen=true;
+    return true;
+}
+
+bool begin_reward_heading(const Cpu &c,std::uint32_t o) {
+    constexpr unsigned widget=0x4a4788,name_table=0x6f2620,enemy_count=171;
+    constexpr unsigned suffix_table=0x8bc0b4,suffix_base=0xa79b60;
+    constexpr unsigned result_count=432,row_base=96,row_size=96,name_offset=12,name_capacity=23;
+    const auto sp=c.r[29].w[0];
+    if(state.mode!=at1_text::Mode::present || !state.proportional ||
+       c.r[31].w[0]!=0x117640 || c.r[21].w[0]!=widget ||
+       o!=sp+464 || !span(sp,2272) || ld64(sp+2216)!=0x1163f4 ||
+       ld64(sp+2256)!=0x323e8c || ld16(widget+12)!=15)return false;
+
+    // The producer at 323b68 formats the name and optional A–D suffix into
+    // a result row. The Type 15 widget carries that copy, losing its ELF key.
+    const auto owner=ld64(sp+2248), index=ld64(sp+2192);
+    if(owner>=kRamSize || !span(std::uint32_t(owner),result_count+2) || index>=4 ||
+       index>=ld16(owner+result_count))return false;
+    const auto result=std::uint32_t(owner)+row_base+row_size*unsigned(index);
+    const auto source=result+name_offset;
+    if(result+row_size>kRamSize || ld32(widget+24)!=source || ld32(o)!=source)return false;
+    const auto enemy=ld16(result+8), variant=ld16(result+10);
+    if(enemy>=enemy_count || variant>=5)return false;
+    const auto suffix=ld32(suffix_table+4*variant);
+    if(suffix!=suffix_base+8*variant)return false;
+    const auto suffix_size=variant?2u:0u;
+    if((variant && (ld8(suffix)!=0x82 || ld8(suffix+1)!=0x5f+variant)) || ld8(suffix+suffix_size))return false;
+
+    const auto row=find_source(ld32(name_table+64*enemy));
+    if(row==state.targets.size())return false;
+    const auto &name=state.targets[row];
+    if(name.external || name.format || !name.controls.empty() || !recipe_plain_name(name.target) ||
+       name.original.size()+suffix_size>name_capacity ||
+       !equal(source,std::span(name.original).first(name.original.size()-1)) ||
+       !equal(source+name.original.size()-1,{g_ram+suffix,suffix_size+1}))return false;
+
+    // The adjacent Type 25 header plate is 206 pixels wide. Leave the same
+    // inset on both sides while preserving the original vertical cell.
+    constexpr unsigned plate=widget-48;
+    const auto inset=int(ld16(widget+4))-int(ld16(plate+4));
+    if(ld16(plate+12)!=25 || ld32(plate+16)!=206 || inset!=2 ||
+       (ld8(o+4)&15) || ld16(o+26) || ld16(o+48) || ld16(o+174)!=100 || ld16(o+176)!=100)return false;
+    auto heading=name.target;
+    heading.pop_back();
+    heading.insert(heading.end(),g_ram+suffix,g_ram+suffix+suffix_size+1);
+    return draw_composed_heading(c,o,source,row,std::move(heading),(206-2*inset)*16);
+}
+
 constexpr unsigned attack_template=0x4a3b28, attack_widget_stride=48;
 constexpr unsigned attack_cell=20*16, attack_inset=27, attack_shadow_x=2, attack_max_width=640;
 struct AttackCaptionLayout {unsigned plate_width, cell, ink_width;};
@@ -1193,10 +1264,10 @@ void metric(Cpu &c,std::uint32_t pc) {
         c.r[15].sd[0]=proportional_advance(d,scale,unsigned(it->second.advance));
         ++stats.metric_advances;
     };
-    if(!state.heading_saved.empty() && start==state.heading_draw.pointer) {
-        require(std::any_of(state.scopes.begin(),state.scopes.end(),[&](const auto &s){return s.recipe_heading&&s.object==text;}),
-                "Recipe heading metric escaped its widget frame; terminate session");
-        apply(state.heading_draw);return;
+    if(!state.composed_saved.empty() && start==state.composed_draw.pointer) {
+        require(std::any_of(state.scopes.begin(),state.scopes.end(),[&](const auto &s){return s.composed_heading&&s.object==text;}),
+                "Composed heading metric escaped its widget frame; terminate session");
+        apply(state.composed_draw);return;
     }
     if(state.base && start>=state.base) {
         const auto row=indexed_row(state.static_blob_offsets,start-state.base);
@@ -1237,12 +1308,13 @@ void end(Cpu &c,std::uint32_t pc) {
         } else if(s.copy_generation) {
             auto *b=find_copy(s.object);
             require(b && b->generation==s.copy_generation,"UI copied-dialogue scope generation drift; terminate session");
-        } else if(s.recipe_heading) {
-            require(equal(s.pointer,state.heading_draw.target) && state.heading_draw.pointer==s.pointer &&
-                    state.heading_saved.size()==state.heading_draw.target.size(),"Recipe heading scoped bytes drift; terminate session");
+        } else if(s.composed_heading) {
+            require(equal(s.pointer,state.composed_draw.target) && state.composed_draw.pointer==s.pointer &&
+                    state.composed_saved.size()==state.composed_draw.target.size(),"Composed heading scoped bytes drift; terminate session");
             st32(s.object,s.original);
-            for(std::size_t at=0;at<state.heading_saved.size();++at)st8(s.pointer+at,state.heading_saved[at]);
-            state.heading_saved.clear();state.heading_draw={};
+            if(s.caption_cell)st16(s.object+22,s.caption_cell);
+            for(std::size_t at=0;at<state.composed_saved.size();++at)st8(s.pointer+at,state.composed_saved[at]);
+            state.composed_saved.clear();state.composed_draw={};
         } else {
             require(equal(s.pointer,state.targets[s.target].target),"UI scoped immutable buffer drift; terminate session");
             st32(s.object,s.original);
@@ -2285,7 +2357,7 @@ bool observe(Cpu &c,std::uint32_t pc) {
     }
     if(pc!=0x132af0 && pc!=0x13233c)return false;
     auto o=object(c,pc);if(!span(o,180))return false;
-    if(pc==0x13233c && (begin_crafting_heading(c,o) || begin_recipe_heading(c,o)))return false;
+    if(pc==0x13233c && (begin_reward_heading(c,o) || begin_crafting_heading(c,o) || begin_recipe_heading(c,o)))return false;
     if(state.mode==at1_text::Mode::present)if(auto *b=find_copy(o)) {
         require(binding() && c.r[28].w[0]==0xa7ea70 && state.scopes.size()<64,
             "published UI copied-dialogue consumer binding drift; terminate session");
