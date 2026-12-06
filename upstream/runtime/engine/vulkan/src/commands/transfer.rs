@@ -69,9 +69,7 @@ pub unsafe extern "C" fn at1VkEncoderClearBuffer(
             vk::AccessFlags2::TRANSFER_WRITE,
         ));
     state.emit_access_barriers();
-    state
-        .raw
-        .cmd_fill_buffer(state.command(), buffer.raw, offset, size, 0);
+    state.emit(Command::Fill(buffer.raw, offset, size));
     state.end_access();
 }
 #[no_mangle]
@@ -110,16 +108,8 @@ pub unsafe extern "C" fn at1VkEncoderCopyBufferToBuffer(
         &destination,
         copy_destination());
     state.emit_access_barriers();
-    state.raw.cmd_copy_buffer(
-        state.command(),
-        source.raw,
-        destination.raw,
-        &[vk::BufferCopy {
-            src_offset,
-            dst_offset,
-            size: bytes,
-        }],
-    );
+    state.emit(Command::CopyBuffer(source.raw, destination.raw,
+        vk::BufferCopy { src_offset, dst_offset, size: bytes }));
     state.end_access();
 }
 struct ImageRegion {
@@ -295,10 +285,7 @@ pub unsafe extern "C" fn at1VkEncoderCopyBufferToTexture(
         state.use_buffer(&buffer, copy_source());
         state.use_texture(&region.texture, region.range, image_destination());
         state.emit_access_barriers();
-        state.raw.cmd_copy_buffer_to_image(
-            state.command(), buffer.raw, region.texture.raw,
-            vk::ImageLayout::TRANSFER_DST_OPTIMAL, &[region.region],
-        );
+        state.copy_image(packet::ImageCopy::ToImage(buffer.raw, region.texture.raw, region.region));
         state.end_access();
         Ok(())
     })();
@@ -344,13 +331,7 @@ pub unsafe extern "C" fn at1VkEncoderCopyTextureToBuffer(
             &buffer,
             copy_destination());
         state.emit_access_barriers();
-        state.raw.cmd_copy_image_to_buffer(
-            state.command(),
-            region.texture.raw,
-            vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
-            buffer.raw,
-            &[region.region],
-        );
+        state.copy_image(packet::ImageCopy::ToBuffer(region.texture.raw, buffer.raw, region.region));
         state.end_access();
         Ok(())
     })();
@@ -417,21 +398,15 @@ impl TextureCopy {
         state.use_texture(&self.dest.texture, self.dest.range, self.write);
     }
 
-    unsafe fn record(&self, state: &EncoderState) {
+    unsafe fn record(&self, state: &mut EncoderState) {
         let copy = vk::ImageCopy::default()
             .src_subresource(self.source.region.image_subresource)
             .src_offset(self.source.region.image_offset)
             .dst_subresource(self.dest.region.image_subresource)
             .dst_offset(self.dest.region.image_offset)
             .extent(self.source.region.image_extent);
-        state.raw.cmd_copy_image(
-            state.command(),
-            self.source.texture.raw,
-            self.read.layout,
-            self.dest.texture.raw,
-            self.write.layout,
-            &[copy],
-        );
+        state.copy_image(packet::ImageCopy::Image(self.source.texture.raw, self.read.layout,
+            self.dest.texture.raw, self.write.layout, copy));
     }
 }
 

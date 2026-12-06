@@ -1247,6 +1247,9 @@ At1VkDescriptorSet at1VkDeviceCreateDescriptorSet(At1VkDevice device, At1VkDescr
 At1VkDescriptorSetLayout at1VkDeviceCreateDescriptorSetLayout(At1VkDevice device, At1VkDescriptorSetLayoutDescriptor const * descriptor);
 At1VkBuffer at1VkDeviceCreateBuffer(At1VkDevice device, At1VkBufferDescriptor const * descriptor);
 At1VkEncoder at1VkBeginEncoding(At1VkDevice device);
+/* Validate operands and retain their allocations now. The sole owner may hand
+ * this encoder to another thread, where Finish records its native commands. */
+At1VkEncoder at1VkBeginDeferredEncoding(At1VkDevice device);
 At1VkComputePipeline at1VkDeviceCreateComputePipeline(At1VkDevice device, At1VkComputePipelineDescriptor const * descriptor);
 At1VkPipelineLayout at1VkDeviceCreatePipelineLayout(At1VkDevice device, At1VkPipelineLayoutDescriptor const * descriptor);
 At1VkRenderPipeline at1VkDeviceCreateRenderPipeline(At1VkDevice device, At1VkRenderPipelineDescriptor const * descriptor);
