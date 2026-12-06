@@ -10325,7 +10325,7 @@ std::optional<bool> covered_field(At1VkEncoder encoder,SceneRenderPass &pass,Gen
 bool record_prepared_world(At1VkEncoder encoder,SceneRenderPass &world_pass,
         SceneBindings &transient_bindings,const WorldInstance &node,const WorldDrawPreparation &preparation,WorldPreparedNative &prepared,Gen &target,
         At1VkTexture color,At1VkTexture depth_view,
-        const scene_source::Camera &sample_camera,bool room_visible,const auto &write_bounds) {
+        const scene_source::Camera &sample_camera,bool room_visible,const auto &write_bounds,const auto &own_raster) {
     auto paint=prepared.paint;
     if (room_visible && prepared.vertices<=6) paint.cull=false;
     if(!apply_world_coverage(paint,node,prepared.material,node.source,preparation.state,sample_camera)) {
@@ -10360,13 +10360,17 @@ bool record_prepared_world(At1VkEncoder encoder,SceneRenderPass &world_pass,
     paint.camera_offset=static_cast<std::uint32_t>(camera->slice.offset);
     if(paint.indirect)paint.camera_page=camera->slice.buffer;
     if (const auto folded=covered_field(encoder,world_pass,target,node,preparation.state,prepared.material,paint,
-            color,depth_view,prepared.vertices,prepared.instances))return *folded;
+            color,depth_view,prepared.vertices,prepared.instances)) {
+        if(*folded)own_raster(paint);
+        return *folded;
+    }
     world_pass.audit_object(node,*target.depth_owner,prepared.material,&paint,prepared.vertices,prepared.instances,"prepared");
     const WorldAttachments attachments{color,nullptr,depth_view,nullptr,nullptr};
     const auto first=paint.first;
     for(paint.instance=0;paint.instance<prepared.instances;++paint.instance)
         for(paint.first=first;paint.first<first+prepared.vertices;paint.first+=paint.count)
             if(!world_pass.record(encoder,attachments,paint))return false;
+    own_raster(paint);
     if(paint.writes&scene_snapshot_batch::depth)
         mark_world_depth(*target.depth_owner,node,preparation.state,paint,(unsigned(preparation.state.xy_kind[2])&4u)==0,write_bounds);
     return true;
@@ -10513,32 +10517,41 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         world_pass.audit_object(node,depth,plan->material,nullptr,0,0,"empty_output");
         return true;
     }
-    // Color composition, slot repair and raw Z export observe writes from
-    // the same sampled mesh. Keep its conservative footprint for this draw.
+    // Only the route that admits real raster writes owns a footprint.
+    // In particular, a clipped floor or empty prepared coverage must not
+    // evict a reusable Field background before the next sampled output.
     using Box=scene_snapshot_batch::Rect;
     std::optional<Box> write_footprint;
-    if(content_bounds && *content_bounds) {
-        write_footprint=projected_triangle_writes(node,sample,sample_camera,state);
-        if (!write_footprint)content_bounds->reset();
-        else if (write_footprint->area()) {
-            auto &area=**content_bounds;
-            area=scene_snapshot_batch::unite(area,*write_footprint);
-            const auto pixels=std::uint64_t(target.w)*target.h;
-            if(area.area()>=pixels-pixels/4)content_bounds->reset();
-        }
-    }
     const auto write_bounds=[&] {
         if(!write_footprint)write_footprint=world_sample_bounds<WorldBoundsUse::restore>(node,state,sample_camera);
         return *write_footprint;
     };
-    if (suffix) {
-        const auto &s=node.scissor;
-        scene_snapshot_batch::Rect bounds{s[0],s[1],s[2],s[3]};
-        if (!sample.object.program && sample.object.space!=scene_source::WorldSpace::particle &&
-            node.mesh->unit_w && !state.floor_info[0] && !state.parameters[2] && state.xy_kind[3]<2.f)
-            bounds=write_bounds();
-        if (bounds.area()) *suffix=scene_snapshot_batch::unite(*suffix,bounds);
-    }
+    const auto own_raster=[&](const WorldPaint &paint) {
+        if(!paint.writes || ((!content_bounds || !*content_bounds) && !suffix))return;
+        const auto &s=paint.scissor;
+        const Box scissor{s[0],s[1],s[2],s[3]};
+        // Only the full regular World triangle chart certifies black
+        // exterior coverage. The repair receipt can conservatively fall back
+        // to the actual raster scissor for other programs and clipped fans.
+        const bool content=content_bounds && *content_bounds;
+        const auto footprint=content ? projected_triangle_writes(node,sample,sample_camera,state) : std::nullopt;
+        if(footprint)write_footprint=*footprint;
+        if(content && (paint.writes&scene_snapshot_batch::color)) {
+            if (!footprint)content_bounds->reset();
+            else if (const auto bounds=scene_snapshot_batch::intersection(*footprint,scissor); bounds.area()) {
+                auto &area=**content_bounds;
+                area=scene_snapshot_batch::unite(area,bounds);
+                const auto pixels=std::uint64_t(target.w)*target.h;
+                if(area.area()>=pixels-pixels/4)content_bounds->reset();
+            }
+        }
+        if(suffix) {
+            const bool regular=!sample.object.program && sample.object.space!=scene_source::WorldSpace::particle &&
+                node.mesh->unit_w && !state.floor_info[0] && !state.parameters[2] && state.xy_kind[3]<2.f;
+            const auto bounds=regular ? scene_snapshot_batch::intersection(write_bounds(),scissor) : scissor;
+            if(bounds.area())*suffix=scene_snapshot_batch::unite(*suffix,bounds);
+        }
+    };
 #ifdef _WIN32
     const auto observe_player=[&](bool writes_rgb) {
         // The ordinary field player has entered RGB recording for this color.
@@ -10553,7 +10566,7 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
     if(prepared) {
         ++uploads.prepared_worlds;
         const auto recorded=record_prepared_world(encoder,world_pass,transient_bindings,node,preparation,*preparation.prepared_native,target,
-            color,depth_view,sample_camera,room_visible,write_bounds);
+            color,depth_view,sample_camera,room_visible,write_bounds,own_raster);
 #ifdef _WIN32
         if(recorded)observe_player(preparation.prepared_native->paint.writes&scene_snapshot_batch::color);
 #endif
@@ -10764,6 +10777,7 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         }
         if (path==WorldPath::field && !clipped) {
             if (const auto folded=covered_field(encoder,world_pass,target,node,state,pc,paint,color,depth_view,draw_count,instances)) {
+                if(*folded)own_raster(paint);
 #ifdef _WIN32
                 if (*folded)observe_player(observe_rgb);
 #endif
@@ -10775,6 +10789,7 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         for(paint.instance=0;paint.instance<instances;++paint.instance)
             for(paint.first=0;paint.first<draw_count;paint.first+=paint.count)
                 if(!world_pass.record(encoder,attachments,paint)) throw std::runtime_error("Cannot record World attachment or indirect batch");
+        own_raster(paint);
         if(paint.writes&scene_snapshot_batch::depth)
             mark_world_depth(depth,node,state,paint,path==WorldPath::field && !clipped,write_bounds);
 #ifdef _WIN32
@@ -10792,6 +10807,7 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         paint.writes=scene_snapshot_batch::color | scene_snapshot_batch::depth;
         world_pass.audit_object(node,depth,pc,&paint,draw_count,1,"map_ordered_interlock");
         if (!world_pass.record_map_ordered(encoder,depth_view,color,depth.integer,ordered_targets,paint)) throw std::runtime_error("Cannot record World ordered map attachment pass");
+        own_raster(paint);
         depth.native_write(true,depth_mask);
         return true;
     }
@@ -10866,10 +10882,12 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         unsigned count=0,start=0;
         scene_snapshot_batch::Rect combined{};
         std::uint64_t pixels=0;
+        bool recorded=false;
         const auto flush=[&] {
             if (!count) return true;
             paint.first=start;paint.count=count*3;paint.bounds=combined;
             count=0;combined={};pixels=0;
+            recorded=true;
             return world_pass.record(encoder,attachments,paint);
         };
         paint.instance=0;
@@ -10893,10 +10911,12 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
             pixels+=box.area();
         }
         if (!flush()) throw std::runtime_error("Cannot close World snapshot batch");
+        if(recorded)own_raster(paint);
     } else {
         for (paint.instance=0;paint.instance<instances;++paint.instance)
         for (paint.first=0;paint.first<draw_count;paint.first+=paint.count)
             if (!world_pass.record(encoder,attachments,paint)) throw std::runtime_error("Cannot record World attachment or indirect batch");
+        own_raster(paint);
     }
     if(paint.writes&scene_snapshot_batch::depth)
         depth.native_write(look.sloped_depth,depth_mask);

@@ -12,8 +12,10 @@ namespace {
 std::set<At1VkComputePipeline> export_pipelines,field_pipelines;
 struct Counts {unsigned depth{},field{},world_color_copies{};};
 Counts *counting{};
-enum class Outlier { none, hidden, visible };
+enum class Outlier { none, hidden, visible, floor_hidden, floor_visible };
 Outlier outlier{};
+bool floor_outlier() { return outlier==Outlier::floor_hidden || outlier==Outlier::floor_visible; }
+bool visible_outlier() { return outlier==Outlier::visible || outlier==Outlier::floor_visible; }
 }
 
 extern "C" At1VkComputePipeline __real_at1VkDeviceCreateComputePipeline(At1VkDevice,const At1VkComputePipelineDescriptor *);
@@ -172,7 +174,7 @@ void queue_actors() {
         // The same mesh can write or produce no raster passes. The distant
         // source must still be admitted, irrespective of its sampled material.
         const auto reference=outlier==Outlier::hidden ? 193u : 64u;
-        draw.ctx[0].test=distant ? (0x50001u|(6u<<1)|(reference<<4)) : 0x50000u;
+        draw.ctx[0].test=distant && !floor_outlier() ? (0x50001u|(6u<<1)|(reference<<4)) : 0x50000u;
         scene_source::WorldDraw source;
         source.instance=100+i;source.resource=77;source.lifetime=55;source.frame=1;
         source.geometry=mesh;source.prim=draw.prim;source.space=scene_source::WorldSpace::world;
@@ -181,7 +183,19 @@ void queue_actors() {
         source.source.camera.view=source.source.camera.projection=identity;
         source.model=identity;source.tint=0x80324278u+i;
         source.model[3]={float(75+(i%10)*37),float(68+(i/10)*39),float(i),1.f};
-        if(distant)source.model[3]={550.f,414.f,float(i),1.f};
+        if(distant) {
+            source.model[3]={550.f,414.f,float(i),1.f};
+            if(floor_outlier()) {
+                auto floor=std::make_shared<scene_source::WorldGeometry>(*mesh);
+                floor->variant=1; floor->count=4; floor->topology=scene_source::WorldTopology::fan;
+                floor->vertices[2]=mesh->vertices[4];floor->vertices[3]=mesh->vertices[5];
+                source.geometry=std::move(floor);
+                source.floor_plane_count=1;
+                // This source is admitted in both cases. The later sampled
+                // polygon is either empty or clipped by the same plane.
+                source.floor_planes[0]={1,0,0,visible_outlier() ? -560.f : -600.f};
+            }
+        }
         visual_state::ObjectOwner owner;
         owner.publish(source,{1,0});
         source.model[3][0]+=16;
@@ -290,7 +304,7 @@ void capture(std::ostream &out,const scene_api::VisualTarget &target,SceneDepth 
         bool ink=false;
         for(unsigned y=h*7/8;y<h && !ink;++y) for(unsigned x=w*3/4;x<w && !ink;++x)
             ink=std::memcmp(pixels.data()+(std::size_t(y)*w+x)*4,background,3)!=0;
-        need(ink==(outlier==Outlier::visible),"sampled World outlier visibility differs from the pixels");
+        need(ink==visible_outlier(),"sampled World outlier visibility differs from the pixels");
     }
     if (bounds) {
         const auto [left,top,width,height]=*bounds;
@@ -487,7 +501,7 @@ int bench(unsigned w,unsigned h,unsigned warmup,unsigned samples,const char *pat
 }
 
 int main(int argc,char **argv) try {
-    if (argc<6) throw std::runtime_error("usage: visual-block WIDTH HEIGHT WARMUP SAMPLES PLANES_OR_DASH [--moving-field|--alternate-backdrop|--changing-roster] [--drawable WIDTH HEIGHT] [--look BITS] [--incremental] [--outlier hidden|visible]");
+    if (argc<6) throw std::runtime_error("usage: visual-block WIDTH HEIGHT WARMUP SAMPLES PLANES_OR_DASH [--moving-field|--alternate-backdrop|--changing-roster] [--drawable WIDTH HEIGHT] [--look BITS] [--incremental] [--outlier hidden|visible|floor-hidden|floor-visible]");
     bool alternate_backdrop=false,moving_field=false,changing_roster=false,incremental=false;
     unsigned drawable_w=0,drawable_h=0,look=0;
     for (int i=6;i<argc;++i) {
@@ -500,7 +514,9 @@ int main(int argc,char **argv) try {
             const std::string_view mode=argv[++i];
             if (mode=="hidden")outlier=Outlier::hidden;
             else if (mode=="visible")outlier=Outlier::visible;
-            else throw std::runtime_error("outlier must be hidden or visible");
+            else if (mode=="floor-hidden")outlier=Outlier::floor_hidden;
+            else if (mode=="floor-visible")outlier=Outlier::floor_visible;
+            else throw std::runtime_error("outlier must be hidden, visible, floor-hidden or floor-visible");
         }
         else if (option=="--drawable" && i+2<argc) {
             drawable_w=std::stoul(argv[++i]); drawable_h=std::stoul(argv[++i]);
