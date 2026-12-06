@@ -301,8 +301,10 @@ void masked_clear_after_canvas(bool paint_ink) {
     seed.integer.assign(width*height,0x4800u);
     seed.depth.assign(width*height,std::bit_cast<std::uint32_t>(0.3f));
     hw::scene_restore_surface_values({std::move(seed)});
-    submit();
+    // Restored banks acquire their GPU planes on the first target binding.
+    // Submit that restore before measuring passes belonging to the later clear.
     initialize_fixture_target(source);
+    submit();
     if (paint_ink) {
         at1::native_ui::Canvas ink;
         ink.x=8;ink.y=8;ink.width=32;ink.height=24;
