@@ -12433,7 +12433,9 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             const auto shared=share ? world_pass.open_effects(encoder,actual.color,exact_view,actual.depth,writes) : nullptr;
             if (share && !shared) throw std::runtime_error("Cannot open shared effect pass");
             const auto exact=share ? exact_view : depth.exact_attachment();
-            if (!renderer.record_at(encoder,selected,game_time_ns,actual,exact,shared)) throw std::runtime_error("Cannot record sampled effect resources into scene attachments");
+            const char *invariant{};
+            if (!renderer.record_at(encoder,selected,game_time_ns,actual,exact,shared,&invariant))
+                throw std::runtime_error(invariant);
             if(const auto key=selected.content_key()) {content.add(action.index());content.add(key);}
             depth.after(encoder);
             authored_depth_deferred+=depth.write==SceneAuthoredDepth::Write::deferred;

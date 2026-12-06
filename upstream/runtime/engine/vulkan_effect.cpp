@@ -409,8 +409,14 @@ bool EffectRenderer::record(At1VkEncoder encoder,const Recording &recording,At1V
 }
 
 bool EffectRenderer::record_at(At1VkEncoder encoder,const Recording &recording,std::int64_t game_time_ns,
-                                EffectTarget output,At1VkTexture exact_depth,At1VkRenderPass scene_pass) const {
-    if (!encoder || game_time_ns<0) return false;
+                                EffectTarget output,At1VkTexture exact_depth,At1VkRenderPass scene_pass,const char **failure) const {
+    const auto reject=[failure](const char *invariant) {
+        if(failure)*failure=invariant;
+        return false;
+    };
+    if(failure)*failure=nullptr;
+    if(!encoder)return reject("Sampled effect has no command encoder");
+    if(game_time_ns<0)return reject("Sampled effect has negative game time");
     const auto selected=recording.resources_at(game_time_ns);
     if(!selected) {
         // This effect has not been born at the sampled game time.
@@ -418,15 +424,19 @@ bool EffectRenderer::record_at(At1VkEncoder encoder,const Recording &recording,s
         recording.sampled_content_key_=content.key();return true;
     }
     const auto &resource=*selected;
-    if ((exact_depth && !resource.supports_paired_depth_) ||
-        (scene_pass && (!exact_depth || !resource.supports_paired_depth_ || !resource.main_scene_load_only_))) return false;
+    if(exact_depth && !resource.supports_paired_depth_)
+        return reject("Sampled effect material cannot write paired exact depth");
+    if(scene_pass && (!exact_depth || !resource.main_scene_load_only_))
+        return reject("Sampled effect cannot join an open scene pass with these attachments or load operations");
     const auto owner=std::static_pointer_cast<const Storage>(resource.owner_.lock());
-    if(!owner || !output.color || !output.depth || !same_chart(output,resource.scene_))return false;
+    if(!owner)return reject("Sampled effect device owner retired before recording");
+    if(!output.color || !output.depth)return reject("Sampled effect has no output color or depth attachment");
+    if(!same_chart(output,resource.scene_))return reject("Sampled effect chart differs from its publication");
     At1VkDescriptorSet scene_material{};
     if(resource.scene_sample_ && output.color!=resource.scene_.color) {
         if(owner->sampled_scene!=output.color) {
             const auto material=owner->painter.create_material(owner->device,output.color,false);
-            if(!material)return false;
+            if(!material)return reject("Cannot bind the sampled effect backdrop to its output color");
             if(owner->sampled_material)at1VkDescriptorSetRelease(owner->sampled_material);
             if(owner->sampled_scene)at1VkTextureRelease(owner->sampled_scene);
             owner->sampled_material=material;owner->sampled_scene=output.color;at1VkTextureAddRef(output.color);
@@ -440,7 +450,8 @@ bool EffectRenderer::record_at(At1VkEncoder encoder,const Recording &recording,s
         recording.sampled_time_ns_=-1;
         prepared.clear();
         const auto channels=recording.visual_channels_.find(selected);
-        if(channels==recording.visual_channels_.end())return false;
+        if(channels==recording.visual_channels_.end() || channels->second.size()!=resource.sprites_.size())
+            return reject("Sampled effect resource has an incomplete sprite-channel roster");
         auto upload=owner->geometry.sprite_batch(owner->painter.materials());
         VisualContent content;content.add(resource.resource_content_key_);
         for (std::size_t i=0;i<resource.sprites_.size();++i) {
@@ -452,7 +463,7 @@ bool EffectRenderer::record_at(At1VkEncoder encoder,const Recording &recording,s
             sampled.state=state;sampled.authored_clip=false;sampled.state.clip={};
             if(prepared.empty())prepared.resize(resource.sprites_.size());
             prepared[i]=upload.prepare(sampled,true);
-            if(!prepared[i])return false;
+            if(!prepared[i])return reject("Cannot upload sampled sprite parameters");
         }
         recording.sampled_content_key_=content.key();
         recording.sampled_time_ns_=game_time_ns;
@@ -464,7 +475,9 @@ bool EffectRenderer::record_at(At1VkEncoder encoder,const Recording &recording,s
         {.vertices=resource.vertices_,.vertex_offset=resource.vertex_offset_},resource.vertex_count_,resource.passes_,
         resource.scene_.color,resource.scene_.depth,output.color,output.depth,
         scene_material || !sprites.empty() ? &substitutions : nullptr};
-    return owner->painter.encode_recordings(encoder,std::span(&view,1),output.depth,exact_depth,scene_pass);
+    if(!owner->painter.encode_recordings(encoder,std::span(&view,1),output.depth,exact_depth,scene_pass))
+        return reject("Cannot encode sampled effect passes with their verified draw bindings");
+    return true;
 }
 
 bool EffectRenderer::record_batch(At1VkEncoder encoder,std::span<const Recording *const> ordered,

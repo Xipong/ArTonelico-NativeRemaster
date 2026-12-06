@@ -120,6 +120,11 @@ void exercise_effect_chart_change(At1VkDevice device,At1VkDevice queue) {
     verify(*second,narrowed,tick_ns/2,red,2);
     verify(*second,narrowed,tick_ns,blue,2);
     verify(*first,full,0,red,0);
+    const auto encoder=at1VkBeginEncoding(device);assert(encoder);
+    const char *invariant{};
+    assert(!renderer.record_at(encoder,*first,0,narrowed,{},{},&invariant));
+    assert(invariant && std::string_view(invariant)=="Sampled effect chart differs from its publication");
+    at1VkEncoderRelease(encoder);
 }
 
 void exercise_image_ordinals(At1VkDevice device,At1VkDevice queue) {
