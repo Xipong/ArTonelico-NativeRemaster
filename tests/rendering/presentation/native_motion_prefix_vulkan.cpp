@@ -42,10 +42,25 @@ LimitedWorldCaps limited_world_caps{};
 #ifndef AT1_NATIVE_PC_ONLY
 // Independently hold native command recording and the admitted driver submission.
 namespace {
+struct HeldVisualSubmit;
+HeldVisualSubmit *held_visual{};
 struct HeldVisualSubmit {
     At1VkSubmissionAdmissionCallback admitted{};
     void *userdata{};
-    std::binary_semaphore recording{0}, release_recording{0}, submitting{0}, release_driver{0};
+    std::binary_semaphore recording{0},submitting{0};
+    std::counting_semaphore<2> release_recording{0},release_driver{0};
+    HeldVisualSubmit() { held_visual=this; }
+    ~HeldVisualSubmit() {
+        if (held_visual==this) {
+            release_recording.release();
+            release_driver.release();
+            finish();
+        }
+    }
+    void finish() {
+        ps2::renderer::gpu::post::drain();
+        held_visual=nullptr;
+    }
     bool timed_out{},hold_recording{true};
     static void hold(At1VkSubmissionIndex index,void *data) {
         auto &turn=*static_cast<HeldVisualSubmit *>(data);
@@ -54,7 +69,6 @@ struct HeldVisualSubmit {
         if (!turn.release_driver.try_acquire_for(std::chrono::seconds(5))) turn.timed_out=true;
     }
 };
-HeldVisualSubmit *held_visual{};
 }
 extern "C" At1VkCommandBuffer __real_at1VkEncoderFinish(At1VkEncoder);
 extern "C" At1VkCommandBuffer __wrap_at1VkEncoderFinish(At1VkEncoder encoder) {
@@ -134,7 +148,6 @@ static void staged_source_during_visual_submit() {
         need(at1VkDeviceObserveCompletedPrefix(g_device,older)==older &&
              at1VkDeviceGetCompletedSubmissionIndex(g_device)<older,"timeline advances without draining the receipt ledger");
         HeldVisualSubmit held;
-        held_visual=&held;
         if (source_first) record_source(); else record_visual();
         held.recording.acquire();
         const bool older_unpolled=at1VkDeviceGetCompletedSubmissionIndex(g_device)<older;
@@ -147,8 +160,7 @@ static void staged_source_during_visual_submit() {
         held.submitting.acquire();
         const auto visual_index=surface.admission();
         held.release_driver.release();
-        post::drain();
-        held_visual=nullptr;
+        held.finish();
         need(older_unpolled && both_recorded && visual_index && !held.timed_out,
              "both encoders must finish CPU handoff while the first recording is held");
         wait_idle();
@@ -2233,6 +2245,7 @@ void scene_fork_recycled_color_fixture() {
 
 #ifndef AT1_NATIVE_PC_ONLY
 #include "../textures/resident_texture_alias_vulkan.cpp"
+#include "scheduled_picture_vulkan.inc"
 #endif
 
 int main(int argc,char **argv) try {
@@ -2445,6 +2458,10 @@ int main(int argc,char **argv) try {
     }
     if(argc==2 && std::string_view(argv[1])=="world-source-images") {
         hw::native_source_image_pixels();
+        return 0;
+    }
+    if(argc==2 && std::string_view(argv[1])=="scheduled-picture") {
+        scheduled_picture_pixels();
         return 0;
     }
     if(argc==2 && std::string_view(argv[1])=="native-source-sprites") {
