@@ -1680,7 +1680,7 @@ void seed_pool_fixture() {
         const auto lease=std::make_shared<int>();
         g.sealed_color=lease;
         const auto op=begin_prefix(encoder,g,token,layout);
-        live::publish_visual_scene(encoder,op);
+        live::publish_visual_scene(op);
         auto frame=hw::take_visual_scene(token,layout,std::int64_t(token)*16'666'666);
         need(frame && frame->scene && frame->target,"real sealed native endpoint");
         return std::move(*frame);
@@ -2137,7 +2137,7 @@ void scene_fork_liveness_fixture() {
         // A later layout can select this old color without changing the
         // coordinate chart that owns its pending geometry.
         ++seal.picture_layout;
-        publish_visual_scene(encoder,seal);
+        publish_visual_scene(seal);
         need(!take_visual_scene(seal.picture+1,seal.picture_layout,source_ns),"reject the wrong display token");
         auto deferred=take_visual_scene(seal.picture,seal.picture_layout,source_ns+17'000'000);
         need(deferred && deferred->scene && deferred->target->layout().generation==layout && deferred->fixed_sample_ns==source_ns &&
@@ -2153,7 +2153,7 @@ void scene_fork_liveness_fixture() {
         for(const bool continuous:{true,false}) {
             ++seal.picture;
             seal.motion_epoch=continuous ? LV.motion_epoch : 0;
-            publish_visual_scene(encoder,seal);
+            publish_visual_scene(seal);
             auto physical=take_visual_scene(seal.picture,seal.picture_layout,source_ns+34'000'000);
             need(physical && !physical->scene && physical->source_pixels_current &&
                  physical->target && physical->target->color()==bank->color &&
@@ -2164,7 +2164,7 @@ void scene_fork_liveness_fixture() {
         ++seal.picture;
         bank->visual_dirty=true;
         bool rejected=false;
-        try { publish_visual_scene(encoder,seal); }
+        try { publish_visual_scene(seal); }
         catch (const std::runtime_error &) { rejected=true; }
         need(rejected,"reject a dirty surface with no authored composition");
         bank->visual_dirty=false;

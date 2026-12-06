@@ -2798,7 +2798,7 @@ struct SceneWork {
     std::vector<MaterialSource> material_sources;
     std::vector<Run> runs;
     std::vector<LOp> ops;
-    std::size_t planned_clears{};
+    std::size_t planned_clears{}, device_work_end{};
     std::uint32_t frozen_frontier=~0u;
     std::unordered_map<std::uint64_t,std::unordered_map<std::uint32_t,std::shared_ptr<DecodedTexture>>> frozen_sources;
     struct WorldResourceKey {
@@ -3745,7 +3745,7 @@ bool motion_draw_identity(const auto &draw) noexcept {
     return draw.motion_part && draw.motion_lifetime;
 }
 
-void publish_visual_scene(At1VkEncoder,const LOp &op) {
+void publish_visual_scene(const LOp &op) {
     namespace scene=::at1::vulkan_scene;
     LV.sealed_motion.reset();
     if (!op.g || !op.picture || !op.picture_layout) return;
@@ -7988,6 +7988,7 @@ bool scene_append(std::uint64_t generation, std::shared_ptr<const void> owned, R
 }
 
 bool scene_pending() { return live::SC.on && live::LV.cursor < live::LV.ops.size(); }
+bool scene_needs_encoder() noexcept { return live::LV.cursor<live::LV.device_work_end; }
 bool scene_encoded_work() noexcept { return live::LV.encoded_work; }
 
 std::size_t pending_world_draws() {
@@ -13235,8 +13236,13 @@ bool scene_plan_until(std::uint32_t upto,std::span<const ScenePartyParam> params
     while(LV.planned_clears<LV.ops.size() && LV.ops[LV.planned_clears].after<=upto) {
         const auto start=LV.planned_clears;
         const auto limit=std::min(LV.ops.size(),start+64);
-        do { ++LV.planned_clears; }
-        while(LV.planned_clears<limit && LV.ops[LV.planned_clears].after<=upto);
+        do {
+            const auto &op=LV.ops[LV.planned_clears++];
+            // Seals and layout cuts only publish or release CPU-owned leases.
+            // An absorbed draw can still name a source requiring an ordered resolve.
+            if (op.src || (op.kind!=LOp::SceneSeal && op.kind!=LOp::LayoutCut && op.kind!=LOp::Absorbed))
+                LV.device_work_end=LV.planned_clears;
+        } while(LV.planned_clears<limit && LV.ops[LV.planned_clears].after<=upto);
         resolve_uniform_clears(std::span(LV.ops).subspan(start,LV.planned_clears-start),upto,params);
         if(bounded && Clock::now()>=deadline)return false;
     }
@@ -13261,7 +13267,7 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
     // Immutable native-density/decoded operands live through all writers
     // of the source primitive batch, including command-buffer boundaries.
     auto &frozen_sources=LV.frozen_sources;
-    draw_trace::watch(enc);
+    if (enc) draw_trace::watch(enc);
     const auto trace_frame = tail_trace::source_frame;
     const bool trace_copies = tail_trace::includes(trace_frame);
     std::optional<SceneEncodeTime> timings;
@@ -14015,7 +14021,7 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
         }
         case LOp::SceneSeal: {
 
-            publish_visual_scene(enc,op);
+            publish_visual_scene(op);
             break;
         }
         case LOp::World: {
@@ -14592,7 +14598,7 @@ void scene_submitted() {
     for (auto *bank:retained_scenes()) recycle_source_snapshot(bank->gen.get());
     for (auto &old:LV.retired) recycle_source_snapshot(old.get());
     LV.ops.clear();
-    LV.planned_clears=0;LV.frozen_sources.clear();LV.frozen_frontier=~0u;
+    LV.planned_clears=LV.device_work_end=0;LV.frozen_sources.clear();LV.frozen_frontier=~0u;
     LV.authored.clear();
     LV.sealed_colors.clear();
     LV.cursor = 0;
@@ -14689,7 +14695,7 @@ void scene_shutdown(bool descriptor_caches_alive) noexcept {
         release(op.canvas_group,memlog::del_group);
     }
     LV.ops.clear(); LV.authored.clear(); LV.sealed_colors.clear();
-    LV.planned_clears=0;LV.frozen_sources.clear();LV.frozen_frontier=~0u;
+    LV.planned_clears=LV.device_work_end=0;LV.frozen_sources.clear();LV.frozen_frontier=~0u;
     LV.sealed_motion.reset();
     LV.world_states.clear(); LV.world_resources.clear(); LV.world_images.clear();
     LV.world_sample_pose_pages={}; LV.world_indirect_input_pages={};

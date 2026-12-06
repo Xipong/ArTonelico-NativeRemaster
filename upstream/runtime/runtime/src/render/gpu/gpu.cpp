@@ -1942,8 +1942,11 @@ SourceProgress submit_until(PresentationClock::time_point deadline) {
         }
         if(!hw::scene_plan_until(~0u,g_param_records,deadline))return SourceProgress::more;
     }
-    if(bounded) {
-        if(!can_record(SubmissionTurns::Work::source))
+    const bool device_work=card_work && hw::scene_needs_encoder();
+    if (!device_work) {
+        submission_turns.cancel(SubmissionTurns::Work::source);
+    } else if (bounded) {
+        if (!can_record(SubmissionTurns::Work::source))
             return post::try_idle() ? SourceProgress::waiting_gpu : SourceProgress::waiting_worker;
     } else {
         submission_turns.cancel(SubmissionTurns::Work::source);
@@ -1971,8 +1974,8 @@ SourceProgress submit_until(PresentationClock::time_point deadline) {
     const auto source = tail_trace::source_frame;
     if (EncodeFrontierTrace::admit(source)) frontier.emplace(source,g_serial);
     auto *const trace = frontier ? &*frontier : nullptr;
-    At1VkEncoder enc;
-    {
+    At1VkEncoder enc{};
+    if (device_work) {
         wt::Scope s(wt::kEncoder);
         enc = at1VkBeginEncoding(g_device);
     }
@@ -2015,7 +2018,7 @@ SourceProgress submit_until(PresentationClock::time_point deadline) {
         j.trace_commands=finished ? g_commands.size() : 0;
         j.frontier_frame=trace ? trace->frame : 0;
         j.frontier_serial=trace ? trace->serial : 0;
-    } else at1VkEncoderRelease(enc);
+    } else if (enc) at1VkEncoderRelease(enc);
     if(finished) {
         if(card_work)hw::scene_submitted();
         g_commands={};

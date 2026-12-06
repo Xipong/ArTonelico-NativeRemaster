@@ -98,8 +98,29 @@ void scheduled_picture_pixels() {
 
     set_visual_running(true);
     present();check(96,72,0xff00);
+    // Hold the driver again at steady dimensions. A source upload fills the
+    // other slot and the following publication selects its unchanged bank.
+    HeldVisualSubmit full;
+    present();
+    full.recording.acquire();
+    picture(0x8000ff00,25'000'000);
+    need(post::g_state->outstanding()==2,"both existing submission slots are held");
+    // Re-select the same pixels at a new EE time. A seal publishes the
+    // original bank even when the driver cannot accept another submission.
+    const scene_source::Frame next_source{0,1,33'333'334};
+    const auto seal=publish_source_until({pages->colors[0].value,640,448},next_source,0,
+        ::at1::camera::classic_aspect,{},{},PresentationClock::now()+std::chrono::milliseconds(30));
+    need(seal==SourceProgress::complete && g_picture.publication.token==next_source.token &&
+         g_picture.publication.time_ns==next_source.time_ns && post::g_state->outstanding()==2,
+         "publish metadata with both credits held, without admitting a third GPU job");
+    full.release_recording.release();
+    full.submitting.acquire();
+    full.release_driver.release();
+    full.finish();
+    check(96,72,0xff00);
+    present();check(96,72,0xff00);
     reset_presentation();
-    picture(0x80ff0000,33'333'334);present();check(96,72,0xff0000);
+    picture(0x80ff0000,50'000'001);present();check(96,72,0xff0000);
     request_surface_recovery(SurfaceRecovery::surface);
     present();check(96,72,0xff0000);
     need(scheduled_surfaces==2,"replace the retired native surface");

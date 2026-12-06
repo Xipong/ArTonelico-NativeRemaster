@@ -359,12 +359,12 @@ static void retained_sprite_damage_pixels() {
         seal.g=bank.get();seal.picture=1;seal.picture_layout=layout;seal.motion_epoch=LV.motion_epoch;
         const auto enc=at1VkBeginEncoding(g_device);
         const auto publication=[&] {
-            publish_visual_scene(enc,seal);
+            publish_visual_scene(seal);
             return take_visual_scene(seal.picture,seal.picture_layout,1);
         };
         const auto deferred=publication();
         need(deferred && !deferred->source_pixels_current,"an unpainted bank needs visual rasterization");
-        publish_visual_scene(enc,seal);
+        publish_visual_scene(seal);
         materialize_visual_surface(enc,*bank,true);
         const auto late=take_visual_scene(seal.picture,seal.picture_layout,1);
         need(late && late->source_pixels_current,"a source read after seal supplies the same display");
@@ -526,7 +526,7 @@ static void retained_sprite_damage_pixels() {
         source->source_time_ns=1;
         LOp seal{};
         seal.g=bank.get();seal.picture=81;seal.picture_layout=layout;
-        publish_visual_scene(nullptr,seal);
+        publish_visual_scene(seal);
         const auto fixed=take_visual_scene(seal.picture,layout,1);
         need(fixed && fixed->fixed_sample_ns==1,"receive fixed canvas tape");
         const auto &fixed_scene=static_cast<const OwnedScene &>(*fixed->scene);
@@ -534,7 +534,7 @@ static void retained_sprite_damage_pixels() {
              fixed_scene.held_vertices.empty() && fixed_scene.held_setups.empty() && fixed_scene.topology.empty(),
              "fixed roster leases frozen Screen geometry without another raster payload");
         ++seal.picture;
-        publish_visual_scene(nullptr,seal);
+        publish_visual_scene(seal);
         const auto repeated=take_visual_scene(seal.picture,layout,1);
         need(repeated && repeated->scene==fixed->scene,"repeated selection retains the same fixed roster");
         // A SceneFork can transfer an open tape to a sibling while the bank
@@ -542,7 +542,7 @@ static void retained_sprite_damage_pixels() {
         LOp copy{};copy.rect[2]=width;copy.rect[3]=height;
         retain_source_copy(*source,copy);
         ++seal.picture;
-        publish_visual_scene(nullptr,seal);
+        publish_visual_scene(seal);
         const auto revised=take_visual_scene(seal.picture,layout,1);
         need(revised && revised->scene!=fixed->scene &&
              static_cast<const OwnedScene &>(*revised->scene).actions.size()==fixed_scene.actions.size()+1,
@@ -550,7 +550,7 @@ static void retained_sprite_damage_pixels() {
         bank->published_scene=source;
         seal.motion_epoch=LV.motion_epoch;
         ++seal.picture;
-        publish_visual_scene(nullptr,seal);
+        publish_visual_scene(seal);
         const auto live=take_visual_scene(seal.picture,layout,2);
         need(live && !live->fixed_sample_ns,"promote the bank to timed canvas visibility");
         const auto &live_scene=static_cast<const OwnedScene &>(*live->scene);

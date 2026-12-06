@@ -364,6 +364,8 @@ bool scene_append(std::uint64_t generation, std::shared_ptr<const void> owned, R
                   const ::at1::effect_author::Group *recipe=nullptr,
                   std::shared_ptr<const ::at1::vulkan_scene::EffectRenderer::Recording> resident={});
 bool scene_pending();
+// After planning, the remaining tape may consist entirely of publication metadata.
+bool scene_needs_encoder() noexcept;
 // True only if this prepared source update encoded resource work. CPU-only
 // scene publication requires no GPU submission. Query before scene_submitted.
 bool scene_encoded_work() noexcept;

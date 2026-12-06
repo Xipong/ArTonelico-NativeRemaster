@@ -2053,7 +2053,7 @@ void retained_canvas_backdrop_pixels() {
     const auto encoder=at1VkBeginEncoding(g_device);
     LOp select{};
     select.g=SC.gen.get();select.picture=42;select.picture_layout=authored_scene::layout.load();
-    publish_visual_scene(encoder,select);
+    publish_visual_scene(select);
     auto frame=take_visual_scene(select.picture,select.picture_layout,17'000'000);
     need(frame && frame->fixed_sample_ns && !frame->source_pixels_current,
          "unpainted Canvas needs a source-time composition, not the physical bank");
