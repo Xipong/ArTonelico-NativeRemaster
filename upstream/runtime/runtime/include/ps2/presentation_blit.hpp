@@ -23,7 +23,10 @@ inline constexpr std::uint32_t kMaxResolveOutputExtent = 65535;
 // Values are the ABI of the "resolve_mode" scalar in blit.wgsl.
 // The CPU selects the general fragment algorithm; the shader does not
 // independently reclassify dimensions or choose a different sampling footprint.
-enum class ResolveMode : std::uint32_t { reconstruct = 0, exact_area = 1, bounded_reduction = 2 };
+enum class ResolveMode : std::uint32_t {
+    reconstruct = 0, exact_area = 1, bounded_reduction = 2, float_area = 3,
+    exact_double = 4, exact_five_four = 5, exact_three_two = 6
+};
 enum class BlitPipeline { general, native_size, fractional_area };
 
 struct BlitParams {
@@ -54,20 +57,39 @@ struct BlitParams {
             std::uint64_t(source_height) * target_height <= std::numeric_limits<std::uint32_t>::max() &&
             std::uint64_t(source_width) * source_height <= std::numeric_limits<std::uint32_t>::max();
     }
+    // Resolve classification is shared by the optimized entry point, its
+    // general implementation and the uniform. No per-fragment ratio tests.
+    constexpr bool supports_float_area() const {
+        return target_width && target_height &&
+            source_width >= target_width && source_height >= target_height &&
+            source_width <= std::uint64_t(kMaxResolveReduction) * target_width &&
+            source_height <= std::uint64_t(kMaxResolveReduction) * target_height;
+    }
+    constexpr ResolveMode reduction_mode() const {
+        return supports_float_area() ? ResolveMode::float_area : ResolveMode::bounded_reduction;
+    }
     constexpr ResolveMode resolve_mode() const {
-        if (output_driven() && reducing())
-            return supports_exact_area() ? ResolveMode::exact_area : ResolveMode::bounded_reduction;
+        if (output_driven() && reducing()) {
+            if (!supports_exact_area()) return reduction_mode();
+            if (4ull * source_width == 5ull * target_width && 4ull * source_height == 5ull * target_height)
+                return ResolveMode::exact_five_four;
+            if (2ull * source_width == 3ull * target_width && 2ull * source_height == 3ull * target_height)
+                return ResolveMode::exact_three_two;
+            if (source_width == 2ull * target_width && source_height == 2ull * target_height)
+                return ResolveMode::exact_double;
+            return ResolveMode::exact_area;
+        }
         // The non-output-driven look uses its original 1/16 reduction threshold.
         if (source_width > std::uint64_t(target_width) + target_width / 16u ||
             source_height > std::uint64_t(target_height) + target_height / 16u)
-            return ResolveMode::bounded_reduction;
+            return reduction_mode();
         return ResolveMode::reconstruct;
     }
     constexpr BlitPipeline pipeline() const {
         if (!output_driven()) return BlitPipeline::general;
         if (unity()) return BlitPipeline::native_size;
-        if ((4ull * source_width == 5ull * target_width && 4ull * source_height == 5ull * target_height) ||
-            (2ull * source_width == 3ull * target_width && 2ull * source_height == 3ull * target_height))
+        const auto mode=resolve_mode();
+        if (mode == ResolveMode::exact_five_four || mode == ResolveMode::exact_three_two)
             return BlitPipeline::fractional_area;
         return BlitPipeline::general;
     }

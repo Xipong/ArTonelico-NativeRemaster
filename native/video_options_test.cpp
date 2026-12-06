@@ -95,8 +95,17 @@ int main(int argc, char **argv) {
     static_assert(v::project_affected_region({801,640,100,80,v::kOutputDriven},{1,1,1,1},viewport).kind == K::full);
     static_assert(v::blit_uniform({37,17,19,29,v::kOutputDriven}).resolve_mode == M::exact_area);
     static_assert(v::blit_uniform({106,80,100,80,0}).resolve_mode == M::reconstruct);
-    static_assert(v::blit_uniform({107,80,100,80,0}).resolve_mode == M::bounded_reduction);
-    static_assert(v::blit_uniform({100000,100,65535,80,v::kOutputDriven}).resolve_mode == M::bounded_reduction);
+    static_assert(v::blit_uniform({107,80,100,80,0}).resolve_mode == M::float_area);
+    static_assert(v::blit_uniform({37,17,19,29,0}).resolve_mode == M::bounded_reduction);
+    static_assert(v::blit_uniform({801,640,100,80,0}).resolve_mode == M::bounded_reduction);
+    static_assert(v::blit_uniform({125,100,100,80,v::kOutputDriven}).resolve_mode == M::exact_five_four);
+    static_assert(v::blit_uniform({150,120,100,80,v::kOutputDriven}).resolve_mode == M::exact_three_two);
+    static_assert(v::blit_uniform({200,160,100,80,v::kOutputDriven}).resolve_mode == M::exact_double);
+    static_assert(v::blit_uniform({125,101,100,80,v::kOutputDriven}).resolve_mode == M::exact_area);
+    // A non-representable integer interval must not select the specialized pipeline.
+    constexpr v::BlitParams huge_ratio{100000,100000,80000,80000,v::kOutputDriven};
+    static_assert(huge_ratio.pipeline() == P::general && huge_ratio.resolve_mode() == M::float_area);
+    static_assert(v::blit_uniform({100000,100,65535,80,v::kOutputDriven}).resolve_mode == M::float_area);
     constexpr v::BlitParams up{50,40,100,80,v::kOutputDriven | v::kEdgeAA};
     static_assert(v::project_affected_region(up,{20,15,2,2},viewport).rect == v::PixelRect{51,31,22,22});
     std::cout << "native video contracts PASS\n";
