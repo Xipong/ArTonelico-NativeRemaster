@@ -73,29 +73,29 @@ void native_display_resource_pixels() {
         need(slot.target!=nullptr,"allocate a tracked paint target");
         gpu::WindowPlan window{};
         window.content=1;
-        std::uint32_t words[8]={width,height,0,0,0,width,height,0x80000000u};
+        ps2::native_video::BlitParams params{width,height,width,height,ps2::native_video::kOutputDriven};
         slot.paint_serial=0x100000001ull;
-        const auto first=gpu::visual::blit_tag(&slot,words,window);
+        const auto first=gpu::visual::blit_tag(&slot,params,window);
         ++slot.paint_serial;
-        const auto second=gpu::visual::blit_tag(&slot,words,window);
+        const auto second=gpu::visual::blit_tag(&slot,params,window);
         --slot.paint_serial;
-        need(first && second!=first && gpu::visual::blit_tag(&slot,words,window)==first,
+        need(first && second!=first && gpu::visual::blit_tag(&slot,params,window)==first,
              "alternating scene recordings preserve the identity of each previous paint");
         slot.base_paint_serial=slot.paint_serial;
         slot.paint_serial+=2;
         slot.changed_pixels=std::array<unsigned,4>{0,0,8,8};
-        const auto partial=gpu::visual::blit_tag(&slot,words,window);
+        const auto partial=gpu::visual::blit_tag(&slot,params,window);
         using gpu::visual::damage_since;
-        need(partial!=first && partial!=second && damage_since(partial,first)==slot.changed_pixels,
+        need(partial!=first && partial!=second && damage_since(partial,first)==ps2::native_video::PixelRect::from_array(*slot.changed_pixels),
              "damage uses its exact older paint");
         slot.base_paint_serial=slot.paint_serial++;
         slot.changed_pixels=std::array<unsigned,4>{5,9,10,7};
-        const auto latest=gpu::visual::blit_tag(&slot,words,window);
-        need(damage_since(latest,first)==std::array<unsigned,4>{0,0,15,16},
+        const auto latest=gpu::visual::blit_tag(&slot,params,window);
+        need(damage_since(latest,first)==ps2::native_video::PixelRect{0,0,15,16},
              "a swapchain image two paints behind needs both changed rectangles");
         need(!damage_since(latest,second),"an unrelated paint cannot supply preserved pixels");
-        words[7]^=4u;
-        need(!damage_since(gpu::visual::blit_tag(&slot,words,window),latest),
+        params.options^=ps2::native_video::kCubicLook;
+        need(!damage_since(gpu::visual::blit_tag(&slot,params,window),latest),
              "changing the filter invalidates pixel and damage identities");
     }
     std::array<Pixels,clears.size()> expected;
