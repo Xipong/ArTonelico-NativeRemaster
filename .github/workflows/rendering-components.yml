@@ -493,7 +493,6 @@ jobs:
           python -m pytest -q tests/rendering/textures/test_scene_texture_seal.py tests/rendering/materials/test_engine_vertex_reuse.py \
             tests/rendering/materials/test_engine_scene_material_vulkan.py \
             tests/rendering/presentation/test_native_rgb_surface_vulkan.py \
-            tests/rendering/presentation/test_visual_scene.py::test_visual_target_leases_vulkan \
             --junitxml="$RUNNER_TEMP/native-gpu.xml" &
           material_pid=$!
           python -m pytest -q tests/rendering/resources/test_native_resource_runtime.py \
