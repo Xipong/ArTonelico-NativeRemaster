@@ -361,6 +361,76 @@ static void rectangular_clears(Context &c) {
     std::puts("PASS rectangular color, integer and native depth clears, immediate and deferred");
 }
 
+static void discard_rectangles_and_restore_seed(Context &c) {
+    const std::array formats{At1VkTextureFormat_RGBA8Unorm,At1VkTextureFormat_R32Uint,At1VkTextureFormat_Depth32Float};
+    std::array<At1VkTexture,3> targets{},seed{};
+    for(unsigned i=0;i<3;++i) {
+        const auto usage=i==2 ? At1VkTextureUsage_DepthStencilAttachment : At1VkTextureUsage_ColorAttachment;
+        targets[i]=texture(c,formats[i],usage|At1VkTextureUsage_CopySrc|At1VkTextureUsage_CopyDst);
+        seed[i]=texture(c,formats[i],usage|At1VkTextureUsage_CopySrc);
+    }
+    const auto output=c.buffer(3072,At1VkBufferUsage_CopyDst,At1VkMemory_Readback);
+    At1VkRenderPassColorAttachment colors[]{AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT,AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT};
+    auto depth=AT1_VK_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
+    for(auto &color:colors)color.storeOp=At1VkStoreOp_Store;
+    depth.depthStoreOp=At1VkStoreOp_Store;
+    auto desc=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;
+    desc.colorAttachments=colors;desc.colorAttachmentCount=2;desc.depthStencilAttachment=&depth;
+    const auto paint=[&](At1VkEncoder e,const auto &views,At1VkColor color,unsigned raw,float z) {
+        colors[0].view=views[0];colors[1].view=views[1];depth.view=views[2];
+        colors[0].loadOp=colors[1].loadOp=depth.depthLoadOp=At1VkLoadOp_Clear;
+        colors[0].clearValue=color;colors[1].clearValue.r=raw;depth.depthClearValue=z;
+        const auto pass=at1VkEncoderBeginRenderPass(e,&desc);
+        require(pass,"initialize sparse seed planes");at1VkRenderPassEnd(pass);
+    };
+    const auto prepare=c.encoder();
+    paint(prepare,seed,{0,0,1,1},0xfedcba98u,0.75f);
+    c.submit(c.finish(prepare));
+    const At1VkRect2D ring[]{{1,1,3,1},{1,3,3,1},{1,2,1,1},{3,2,1,1}};
+    for(bool deferred:{false,true}) for(unsigned discard=0;discard<8;++discard) {
+        const auto e=deferred ? at1VkBeginDeferredEncoding(c.device) : c.encoder();
+        paint(e,targets,{1,0,0,1},0x12345678u,0.25f);
+        const auto load=[&](unsigned plane){return (discard & (1u<<plane)) ? At1VkLoadOp_Undefined : At1VkLoadOp_Load;};
+        colors[0].loadOp=load(0);colors[1].loadOp=load(1);depth.depthLoadOp=load(2);
+        colors[0].clearValue={0,1,0,1};colors[1].clearValue.r=0xabcdef01u;depth.depthClearValue=0.5f;
+        require(at1VkEncoderClearRenderRectangles(e,&desc,0,nullptr),"empty discard preserves initialized pixels");
+        require(at1VkEncoderClearRenderRectangles(e,&desc,std::size(ring),ring),"clear ring with independent attachment load policies");
+        // Only discarded holes receive replacement pixels. A LOAD hole must
+        // preserve its original bits without any seed write.
+        for(unsigned plane=0;plane<3;++plane) if(discard & (1u<<plane)) {
+            auto from=image(seed[plane]),to=image(targets[plane]);
+            to.origin={2,2,0};
+            if(plane==2)from.aspect=to.aspect=At1VkTextureAspect_DepthOnly;
+            const At1VkExtent3D extent{1,1,1};
+            at1VkEncoderCopyTextureToTexture(e,&from,&to,&extent);
+        }
+        for(unsigned plane=0;plane<3;++plane)copy_read(c,e,targets[plane],output,plane*1024);
+        const auto bytes=c.read(output,3072,c.submit(c.finish(e)));
+        for(unsigned y=0;y<4;++y)for(unsigned x=0;x<4;++x) {
+            const bool hole=x==2 && y==2;
+            const bool cleared=x>=1 && y>=1 && !hole;
+            const auto offset=y*256+x*4;
+            const std::uint8_t red[]{255,0,0,255},green[]{0,255,0,255},blue[]{0,0,255,255};
+            std::uint32_t bits{};float z{};
+            std::memcpy(&bits,bytes.data()+1024+offset,4);std::memcpy(&z,bytes.data()+2048+offset,4);
+            require(!std::memcmp(bytes.data()+offset,cleared?green:hole && (discard&1)?blue:red,4)
+                && bits==(cleared?0xabcdef01u:hole && (discard&2)?0xfedcba98u:0x12345678u)
+                && z==(cleared?0.5f:hole && (discard&4)?0.75f:0.25f),
+                "read correct color and both depth planes at the ring, untouched border and restored hole");
+        }
+    }
+    const auto readonly=c.encoder();
+    depth.depthReadOnly=true;c.expect_validation=true;
+    const auto errors=c.validations;
+    require(!at1VkEncoderClearRenderRectangles(readonly,&desc,4,ring) && c.validations==errors+1,
+            "reject rectangular writes to readonly native depth");
+    at1VkEncoderRelease(readonly);c.expect_validation=false;
+    for(auto target:targets)at1VkTextureRelease(target);
+    for(auto sample:seed)at1VkTextureRelease(sample);
+    at1VkBufferRelease(output);
+    std::puts("PASS sparse LOAD/discard across 8 per-plane policies, three seed writes, immediate and deferred");
+}
+
 static void reused_scene_targets(Context &c) {
     // The same storage-capable color and depth targets are loaded in adjacent
     // passes, read by transfer, then reused in another submission. Record the
@@ -1063,7 +1133,7 @@ int main(int argc,char**argv){
         upload_reservation(c);
         reader_publication(c);
         reused_scene_targets(c);
-        host_ranges(c);textures(c);upload_pages(c);attachments(c);rectangular_clears(c);released_device_recordings(c);error_callback_reentry(c);concurrent_submissions(c);concurrent_completion(c);completion(c);
+        host_ranges(c);textures(c);upload_pages(c);attachments(c);rectangular_clears(c);discard_rectangles_and_restore_seed(c);released_device_recordings(c);error_callback_reentry(c);concurrent_submissions(c);concurrent_completion(c);completion(c);
 #ifdef AT1_TEST_XLIB
         if (x11.display) surface_acquisition(c, x11);
 #endif
