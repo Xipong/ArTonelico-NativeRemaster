@@ -64,7 +64,7 @@ const PROGRAMS: &[(&str, &[Entry])] = &[
     ("SurfaceRgb", &[
         FULLSCREEN,
         Entry { name: "fragment", stage: "Fragment", file: "surface_rgb.frag",
-            bindings: &[(0, 0, "STORAGE_BUFFER")] },
+            bindings: &[(0, 1, "SAMPLED_IMAGE"), (0, 2, "UNIFORM_BUFFER")] },
         Entry { name: "captured", stage: "Fragment", file: "surface_captured.frag",
             bindings: &[(0, 1, "SAMPLED_IMAGE"), (0, 2, "UNIFORM_BUFFER")] },
     ]),

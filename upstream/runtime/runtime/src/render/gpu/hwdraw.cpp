@@ -13900,8 +13900,9 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                 surface_resampler.copy_rgb(LV.ctx.device,enc,raster->color,
                     raster->x_scale,op.g->color,target,color_clear);
             } else {
+                const auto source=native_texture_decoder.acquire_rgb_surface(op.rgb24);
                 surface_resampler.rgb24(LV.ctx.device,enc,op.g->color,target,
-                    op.rgb24->width,op.rgb24->height,op.rgb24->blocks,op.rgb24_surround,color_clear);
+                    source->texture,op.rgb24_surround,color_clear);
             }
             replace_owner();
             break;

@@ -443,7 +443,19 @@ public:
         return value;
     }
 
+    std::shared_ptr<DecodedTexture> acquire_rgb_surface(const HdImage &source) {
+        return materialize_replacement(source,false);
+    }
+
     std::shared_ptr<DecodedTexture> acquire_replacement(const HdImage &source,bool exact_alpha) {
+        auto value=materialize_replacement(source,exact_alpha);
+        if(!value->alpha.known)
+            value->alpha=pc_material::alpha_range({source->blocks.data(),source->blocks.size()});
+        return value;
+    }
+
+private:
+    std::shared_ptr<DecodedTexture> materialize_replacement(const HdImage &source,bool exact_alpha) {
         const bool compressed=source->format<=3;
         // BC3 hardware interpolation can move an integer alpha across a
         // coverage/PABE boundary. Decode that material once during admission.
@@ -476,11 +488,11 @@ public:
         auto value=sampled(layout,words.size_bytes());
         upload_sampled_texture(device_,value->texture,0,width,height,words);
         value->bytes=words.size_bytes();
-        // Native compressed sampling is bounded by bytes. Uncompressed and
-        // already transcoded replacements can retain their tighter range at
-        // the same one-time upload boundary; BC blocks are never decoded only
-        // to make a material classification less conservative.
-        if (!compressed || transcode) value->alpha=pc_material::alpha_range(words);
+        // An RGB-only consumer never examines alpha. Original uncompressed
+        // words are still available when a material first needs their bounds.
+        // Transcoded words are temporary and must be classified here.
+        if(transcode)value->alpha=pc_material::alpha_range(words);
+        else if(!compressed)value->alpha={};
         remember(replacements_,key,value,key.payload,layout);
         return value;
     }

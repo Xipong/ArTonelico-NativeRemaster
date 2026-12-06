@@ -3,7 +3,6 @@
 #include "ps2/at1_draw_trace.hpp"
 #include "native_parameter_arena.hpp"
 #include "at1_backdrop_layout.hpp"
-#include "at1_hd_textures.hpp"
 #include <at1/vulkan.h>
 #include <array>
 #include <bit>
@@ -34,10 +33,9 @@ class SurfaceResampler {
     At1VkDescriptorSetLayout restore_layout_{},restore_depth_layout_{};
     std::uint64_t restore_buffer_limit_{};
     NativeParameterArena<12,At1VkBufferUsage_Uniform> parameters_{"native surface resize"};
-    // The most recently used RGB binding owns its immutable source and full
-    // projection header. Each encoded command retains its own descriptor.
-    std::shared_ptr<const void> rgb_source_;
-    std::array<std::uint32_t,8> rgb_header_{};
+    // rgb_group_ retains its sampled texture and the immutable chart slice.
+    At1VkTexture rgb_source_{};
+    std::array<std::uint32_t,12> rgb_chart_{};
     At1VkDescriptorSet rgb_group_{};
     static void record_rgb(At1VkEncoder encoder,At1VkTexture destination,
                            At1VkRenderPipeline pipeline,At1VkDescriptorSet group,
@@ -154,12 +152,9 @@ class SurfaceResampler {
         std::array<At1VkDescriptorSetLayoutEntry,2> entries{
             AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT,AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT};
         for(auto &entry:entries)entry.visibility=At1VkShaderStage_Fragment;
-        const bool capture=&pipeline==&capture_pipeline_;
-        if(capture) {
-            entries[0].binding=1;entries[0].type=At1VkDescriptor_SampledImage;
-            entries[1].binding=2;entries[1].type=At1VkDescriptor_UniformBuffer;
-        } else entries[0].type=At1VkDescriptor_StorageBuffer;
-        pipeline=create_pipeline(descriptor,std::span(entries).first(capture?2:1),layout);
+        entries[0].binding=1;entries[0].type=At1VkDescriptor_SampledImage;
+        entries[1].binding=2;entries[1].type=At1VkDescriptor_UniformBuffer;
+        pipeline=create_pipeline(descriptor,entries,layout);
 
     }
     void initialize(At1VkDevice device) {
@@ -244,7 +239,7 @@ public:
     void reset() {
         parameters_.reset();
         if(rgb_group_)at1VkDescriptorSetRelease(std::exchange(rgb_group_,nullptr));
-        rgb_source_.reset();
+        rgb_source_=nullptr;
         if(rgb_module_)at1VkShaderModuleRelease(std::exchange(rgb_module_,nullptr));
         if(depth_layout_)at1VkDescriptorSetLayoutRelease(std::exchange(depth_layout_,nullptr));
         if(depth_resize_)at1VkRenderPipelineRelease(std::exchange(depth_resize_,nullptr));
@@ -320,69 +315,41 @@ public:
         at1VkRenderPassDraw(pass,3,1,0,0);
         at1VkRenderPassEnd(pass);at1VkDescriptorSetRelease(group);
     }
-    // A logical image overwrites only RGB in its native projection. Source
-    // storage is immutable and independent of the destination attachment.
+    // The decoder owns the published texels. A resize or a surround change
+    // updates the sampling chart without republishing the image.
     void rgb24(At1VkDevice device,At1VkEncoder encoder,At1VkTexture destination,
-               Chart target,std::uint32_t width,std::uint32_t height,const ::at1::hd::BlockPayload &pixels,
-               bool surround=false,std::optional<std::array<std::uint8_t,4>> clear={}) {
-        record_image(device,encoder,destination,target,width,height,{pixels.data(),pixels.size()},
-                     surround,pixels.storage_identity().lock(),clear);
-    }
-    void rgb24(At1VkDevice device,At1VkEncoder encoder,At1VkTexture destination,
-               Chart target,std::uint32_t width,std::uint32_t height,std::span<const std::uint32_t> pixels,
-               bool surround=false,std::optional<std::array<std::uint8_t,4>> clear={}) {
-        record_image(device,encoder,destination,target,width,height,pixels,surround,{},clear);
-    }
-private:
-    void record_image(At1VkDevice device,At1VkEncoder encoder,At1VkTexture destination,
-                      Chart target,std::uint32_t width,std::uint32_t height,std::span<const std::uint32_t> pixels,
-                      bool surround,std::shared_ptr<const void> owner,std::optional<std::array<std::uint8_t,4>> clear) {
-        if(!device || !encoder || !destination || !width || !height || !target.width || !target.height ||
-           !(target.x_scale>0.f && target.x_scale<=1.f) || pixels.size()!=std::uint64_t(width)*height)
-            throw std::invalid_argument("Invalid native RGB surface upload");
+               Chart target,At1VkTexture source,bool surround=false,
+               std::optional<std::array<std::uint8_t,4>> clear={}) {
+        if(!device || !encoder || !destination || !source || !target.width || !target.height ||
+           !(target.x_scale>0.f && target.x_scale<=1.f))
+            throw std::invalid_argument("Invalid native RGB surface");
         require_ready(device);
-        constexpr auto header_words=8u;
-        constexpr auto surround_color=::at1::backdrop::surround_color;
-        constexpr auto packed_color=surround_color[0]|(surround_color[1]<<8)|(surround_color[2]<<16);
-        const std::array<std::uint32_t,header_words> header{
-            width,height,target.width,target.height,std::bit_cast<std::uint32_t>(target.x_scale),
-            surround?::at1::backdrop::surround_fade:0u,packed_color,0};
-        if(owner && rgb_source_==owner && rgb_header_==header) {
-            at1VkDescriptorSetAddRef(rgb_group_);
-            record_rgb(encoder,destination,rgb_pipeline_,rgb_group_,clear);
-            return;
-        }
-        const auto bytes=(header_words+pixels.size())*sizeof(std::uint32_t);
-        auto descriptor=AT1_VK_BUFFER_DESCRIPTOR_INIT;
-        descriptor.label={"native RGB surface image",24};descriptor.size=bytes;
-        descriptor.usage=At1VkBufferUsage_Storage;descriptor.memory=At1VkMemory_Upload;
-        const auto buffer=at1VkDeviceCreateBuffer(device,&descriptor);
-        if(!buffer)throw std::runtime_error("Cannot allocate native RGB surface image");
-        auto *mapped=static_cast<std::uint32_t *>(at1VkBufferHostPointer(buffer));
-        if(!mapped) {
-            at1VkBufferRelease(buffer);
-            throw std::runtime_error("Cannot map native RGB surface image");
-        }
-        std::memcpy(mapped,header.data(),sizeof(header));
-        std::memcpy(mapped+header_words,pixels.data(),pixels.size_bytes());
-        if(!at1VkBufferFlush(buffer,0,bytes)) {
-            at1VkBufferRelease(buffer);
-            throw std::runtime_error("Cannot publish native RGB surface image");
-        }
-        auto entry=AT1_VK_DESCRIPTOR_SET_ENTRY_INIT;entry.buffer=buffer;entry.size=bytes;
-        auto binding=AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;
-        binding.layout=rgb_layout_;binding.entryCount=1;binding.entries=&entry;
-        const auto group=at1VkDeviceCreateDescriptorSet(device,&binding);
-        at1VkBufferRelease(buffer);
-        if(!group)throw std::runtime_error("Cannot bind native RGB surface image");
-        if(owner) {
-            at1VkDescriptorSetAddRef(group);
+        constexpr auto color=::at1::backdrop::surround_color;
+        const std::array<std::uint32_t,12> chart{target.width,target.height,
+            std::bit_cast<std::uint32_t>(target.x_scale),surround?::at1::backdrop::surround_fade:0u,
+            color[0]|(color[1]<<8)|(color[2]<<16)};
+        if(source!=rgb_source_ || chart!=rgb_chart_) {
+            const auto group=bind_rgb(device,rgb_layout_,source,chart);
             if(rgb_group_)at1VkDescriptorSetRelease(rgb_group_);
             rgb_group_=group;
-            rgb_source_=std::move(owner);
-            rgb_header_=header;
+            rgb_source_=source;
+            rgb_chart_=chart;
         }
-        record_rgb(encoder,destination,rgb_pipeline_,group,clear);
+        at1VkDescriptorSetAddRef(rgb_group_);
+        record_rgb(encoder,destination,rgb_pipeline_,rgb_group_,clear);
+    }
+private:
+    At1VkDescriptorSet bind_rgb(At1VkDevice device,At1VkDescriptorSetLayout layout,
+                                At1VkTexture source,const std::array<std::uint32_t,12> &chart) {
+        std::array<At1VkDescriptorSetEntry,2> entries{AT1_VK_DESCRIPTOR_SET_ENTRY_INIT,AT1_VK_DESCRIPTOR_SET_ENTRY_INIT};
+        entries[0].binding=1;entries[0].textureView=source;
+        entries[1].binding=2;parameters_.upload(device,chart).bind(entries[1]);
+        parameters_.flush();
+        auto descriptor=AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;
+        descriptor.layout=layout;descriptor.entryCount=entries.size();descriptor.entries=entries.data();
+        const auto group=at1VkDeviceCreateDescriptorSet(device,&descriptor);
+        if(!group)throw std::runtime_error("Cannot bind native RGB surface");
+        return group;
     }
 public:
     // Sample the held raster at the destination's pixel centers. The RGB
@@ -394,14 +361,7 @@ public:
         const std::array<std::uint32_t,12> chart{
             std::bit_cast<std::uint32_t>(float(target.width)),std::bit_cast<std::uint32_t>(float(target.height)),
             std::bit_cast<std::uint32_t>(source_scale),std::bit_cast<std::uint32_t>(target.x_scale)};
-        std::array<At1VkDescriptorSetEntry,2> entries{AT1_VK_DESCRIPTOR_SET_ENTRY_INIT,AT1_VK_DESCRIPTOR_SET_ENTRY_INIT};
-        entries[0].binding=1;entries[0].textureView=source;
-        entries[1].binding=2;parameters_.upload(device,chart).bind(entries[1]);
-        parameters_.flush();
-        auto descriptor=AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;
-        descriptor.layout=capture_layout_;descriptor.entryCount=entries.size();descriptor.entries=entries.data();
-        const auto group=at1VkDeviceCreateDescriptorSet(device,&descriptor);
-        if(!group)throw std::runtime_error("Cannot bind captured menu color");
+        const auto group=bind_rgb(device,capture_layout_,source,chart);
         record_rgb(encoder,destination,capture_pipeline_,group,clear);
     }
     // Recorded work retains immutable upload buffers. In particular, restoring
