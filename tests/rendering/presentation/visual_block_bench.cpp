@@ -353,15 +353,16 @@ int bench(unsigned w,unsigned h,unsigned warmup,unsigned samples,const char *pat
     const auto wall_ms=[](auto from,auto to) {
         return std::chrono::duration<double,std::milli>(to-from).count();
     };
-    const auto cpu_ms=[] {
+    const auto cpu_ms=[](clockid_t clock) {
         timespec now{};
-        need(clock_gettime(CLOCK_THREAD_CPUTIME_ID,&now)==0,"read benchmark recording-thread CPU clock");
+        need(clock_gettime(clock,&now)==0,"read benchmark CPU clock");
         return double(now.tv_sec)*1000.+double(now.tv_nsec)/1e6;
     };
     for(unsigned frame=0;frame<warmup+samples+captures;++frame) {
         unsigned phase=frame%4;
         const auto time=std::int64_t(phase)*4'000'000;
-        const auto cpu_start=cpu_ms();
+        const auto process_start=cpu_ms(CLOCK_PROCESS_CPUTIME_ID);
+        const auto cpu_start=cpu_ms(CLOCK_THREAD_CPUTIME_ID);
         const auto overall_start=std::chrono::steady_clock::now();
         if (moving_field && !phase) {
             published=make_scene(w,h,((frame/4)%2)*125);
@@ -440,7 +441,8 @@ int bench(unsigned w,unsigned h,unsigned warmup,unsigned samples,const char *pat
         const auto submitted=std::chrono::steady_clock::now();
         need(at1VkDevicePoll(g_device,true,&completed),"retire whole mixed scene");
         const auto retired=std::chrono::steady_clock::now();
-        const auto cpu_end=cpu_ms();
+        const auto cpu_end=cpu_ms(CLOCK_THREAD_CPUTIME_ID);
+        const auto process_end=cpu_ms(CLOCK_PROCESS_CPUTIME_ID);
         const auto elapsed=wall_ms(start,retired);
         const auto total=wall_ms(overall_start,retired);
         counting=nullptr;
@@ -449,9 +451,9 @@ int bench(unsigned w,unsigned h,unsigned warmup,unsigned samples,const char *pat
         if(frame>=warmup && frame<warmup+samples) {
             std::printf("SAMPLE %u %.6f exports=%u folds=%u color_copies=%u\n",phase,elapsed,counts.depth,counts.field,counts.world_color_copies);
             std::printf("RECEIPT %u %llu\n",phase,static_cast<unsigned long long>(completed));
-            std::printf("STAGES %u %.6f %.6f %.6f %.6f %.6f\n",phase,
+            std::printf("STAGES %u %.6f %.6f %.6f %.6f %.6f %.6f\n",phase,
                 wall_ms(overall_start,start),wall_ms(start,recorded),
-                wall_ms(recorded,submitted),wall_ms(submitted,retired),cpu_end-cpu_start);
+                wall_ms(recorded,submitted),wall_ms(submitted,retired),cpu_end-cpu_start,process_end-process_start);
         }
         if(frame>=warmup+samples)capture(oracle,*slot->target,depth,drawable.get(),bounds);
         if(!frame)std::printf("SOURCE draws=%zu setup_rows=%zu setup_bytes=%zu\n",

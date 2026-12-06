@@ -170,7 +170,7 @@ def measure(args, order, *, queue_trace=False, incremental=False):
             if hashes != expected:
                 raise ValueError(f"{name} pair {pair + 1}: output differs from baseline")
             planes.unlink()
-            timed = re.findall(r"^STAGES (\d+) ([\d.]+) ([\d.]+) ([\d.]+) ([\d.]+) ([\d.]+)$",
+            timed = re.findall(r"^STAGES (\d+) ([\d.]+) ([\d.]+) ([\d.]+) ([\d.]+) ([\d.]+) ([\d.]+)$",
                                result.stdout, re.M)
             if [r[0] for r in timed] != [r[0] for r in measured]:
                 raise ValueError("missing or reordered frame-stage measurements")
@@ -190,10 +190,10 @@ def measure(args, order, *, queue_trace=False, incremental=False):
                 if any(receipt not in gpu_times for receipt in ids):
                     raise ValueError("missing native GPU timestamps for measured frames")
             run_rows = []
-            for index, (phase, publication, recording, submit, retirement, cpu) in enumerate(timed):
-                values = list(map(float, (publication, recording, submit, retirement, cpu)))
+            for index, (phase, publication, recording, submit, retirement, cpu, process_cpu) in enumerate(timed):
+                values = list(map(float, (publication, recording, submit, retirement, cpu, process_cpu)))
                 row = dict(zip(("publication_ms", "recording_ms", "submit_ms", "retirement_ms",
-                                "recording_thread_cpu_ms"), values))
+                                "recording_thread_cpu_ms", "process_cpu_ms"), values))
                 row.update(pair=pair + 1, frame=args.warmup + index, phase=int(phase), receipt=ids[index],
                            total_ms=sum(values[:4]), measured_ms=float(measured[index][1]))
                 if queue_trace:
@@ -218,9 +218,9 @@ def measure(args, order, *, queue_trace=False, incremental=False):
             else:
                 rows[name].extend(float(row[1]) for row in measured)
     def stats(times):
-        quantiles = statistics.quantiles(times, n=100, method="inclusive") if len(times) > 1 else times * 99
+        quantiles = statistics.quantiles(times, n=1000, method="inclusive") if len(times) > 1 else times * 999
         return {"samples": len(times), "total_ms": sum(times), "p50_ms": statistics.median(times),
-                "p95_ms": quantiles[94], "p99_ms": quantiles[98]}
+                "p95_ms": quantiles[949], "p99_ms": quantiles[989], "p999_ms": quantiles[998]}
     summary = {name: stats(times) for name, times in rows.items()}
     summary["speedup"] = sum(rows["baseline"]) / sum(rows["candidate"])
     summary["p99_ratio"] = summary["candidate"]["p99_ms"] / summary["baseline"]["p99_ms"]
@@ -228,7 +228,7 @@ def measure(args, order, *, queue_trace=False, incremental=False):
     # In a roster/moving Field run use the full publication interval.
     rank_key = "total_ms" if args.moving_field or args.changing_roster else "measured_ms"
     stage_keys = ("publication_ms", "recording_ms", "submit_ms", "retirement_ms",
-                  "recording_thread_cpu_ms")
+                  "recording_thread_cpu_ms", "process_cpu_ms")
     if queue_trace:
         stage_keys += ("gpu_ms",)
     summary["stages"] = {name: {key: stats([row[key] for row in samples])
