@@ -1275,7 +1275,7 @@ bool can_record(SubmissionTurns::Work work) {
         // The active command owns one credit. The preceding native fence
         // is the only other possible owner, even if recording has stalled.
         const auto previous=post::g_state->previous_fence.load(std::memory_order_acquire);
-        if (!previous || previous<=at1VkDeviceGetCompletedSubmissionIndex(g_device))
+        if (at1VkDeviceObserveCompletedPrefix(g_device,previous)==previous)
             free=limit-queued;
     }
     return submission_turns.admit(work,free);
@@ -4298,9 +4298,11 @@ PictureAdmission present_scheduled_picture() {
         if (!visual::clock.available()) return PictureAdmission::pending;
         slot=visual::output->prepare(visual::completed(),make_blit_group);
         if (!slot) {
-            at1VkDevicePoll(g_device,false,nullptr);
+            const auto submitted=post::try_idle() ? g_live_submissions.last :
+                post::g_state->previous_fence.load(std::memory_order_acquire);
+            const auto complete=at1VkDeviceObserveCompletedPrefix(g_device,submitted);
             require_live_device();
-            slot=visual::output->prepare(visual::completed(),make_blit_group);
+            slot=visual::output->prepare({g_live_submissions.epoch,complete},make_blit_group);
             if (!slot) return PictureAdmission::pending;
         }
     }

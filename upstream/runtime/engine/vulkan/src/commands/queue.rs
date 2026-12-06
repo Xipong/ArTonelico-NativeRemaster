@@ -530,6 +530,25 @@ pub unsafe extern "C" fn at1VkDeviceGetCompletedSubmissionIndex(
     ref_handle::<Device, _>(h).completed.load(Ordering::Acquire)
 }
 
+#[no_mangle]
+pub unsafe extern "C" fn at1VkDeviceObserveCompletedPrefix(
+    handle: At1VkDevice,
+    submitted: At1VkSubmissionIndex,
+) -> At1VkSubmissionIndex {
+    let device = ref_handle::<Device, _>(handle);
+    let cached = device.completed.load(Ordering::Acquire);
+    if cached >= submitted { return submitted; }
+    // The recording owner knows this receipt was returned. Polling the
+    // unrelated submitter's driver call or its callback ledger is unnecessary.
+    match device.raw.get_semaphore_counter_value(device.timeline) {
+        Ok(value) => value.min(submitted).max(cached),
+        Err(error) => {
+            driver_error(device, error);
+            cached
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

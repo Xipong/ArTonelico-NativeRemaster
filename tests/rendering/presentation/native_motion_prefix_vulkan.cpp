@@ -121,10 +121,23 @@ static void staged_source_during_visual_submit() {
             need(progress==SourceProgress::complete,"record physical FIFO encoder at the ordered head");
         };
 
+        // Leave an older submission unpolled. Its physical completion must
+        // free a credit even while the next native worker is stopped.
+        auto older_encoder=at1VkBeginEncoding(g_device);
+        auto older_command=at1VkEncoderFinish(older_encoder);
+        const auto older=g_live_submissions.submit(older_command);
+        at1VkCommandBufferRelease(older_command);
+        at1VkEncoderRelease(older_encoder);
+        const auto timeout=PresentationClock::now()+std::chrono::seconds(5);
+        while (at1VkDeviceObserveCompletedPrefix(g_device,older)<older && PresentationClock::now()<timeout)
+            std::this_thread::yield();
+        need(at1VkDeviceObserveCompletedPrefix(g_device,older)==older &&
+             at1VkDeviceGetCompletedSubmissionIndex(g_device)<older,"timeline advances without draining the receipt ledger");
         HeldVisualSubmit held;
         held_visual=&held;
         if (source_first) record_source(); else record_visual();
         held.recording.acquire();
+        const bool older_unpolled=at1VkDeviceGetCompletedSubmissionIndex(g_device)<older;
         if (source_first) record_visual(); else record_source();
         const bool both_recorded=post::g_state->outstanding()==2 && !surface.admission() &&
             !can_record(SubmissionTurns::Work::visual) && !can_record(SubmissionTurns::Work::source);
@@ -136,7 +149,7 @@ static void staged_source_during_visual_submit() {
         held.release_driver.release();
         post::drain();
         held_visual=nullptr;
-        need(both_recorded && visual_index && !held.timed_out,
+        need(older_unpolled && both_recorded && visual_index && !held.timed_out,
              "both encoders must finish CPU handoff while the first recording is held");
         wait_idle();
         need(source_first ? g_live_submissions.last==visual_index : g_live_submissions.last>visual_index,

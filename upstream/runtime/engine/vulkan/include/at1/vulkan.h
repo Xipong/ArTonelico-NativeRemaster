@@ -1343,6 +1343,9 @@ At1VkSubmissionIndex at1VkSubmitWithAdmission(At1VkDevice device, size_t command
 At1VkBool at1VkDevicePoll(At1VkDevice device, At1VkBool wait, At1VkSubmissionIndex const *submissionIndex);
 /* Last fence completion already observed by the Vulkan; never polls or waits itself. */
 At1VkSubmissionIndex at1VkDeviceGetCompletedSubmissionIndex(At1VkDevice device);
+// Sample the native timeline up to a previously returned submission index.
+// This does not wait, reclaim resources, or run completion callbacks.
+At1VkSubmissionIndex at1VkDeviceObserveCompletedPrefix(At1VkDevice device, At1VkSubmissionIndex submitted);
 void at1VkSetLogCallback(At1VkLogCallback callback, void *userdata);
 void at1VkSetLogLevel(At1VkLogLevel level);
 /* Ordered single-sample access to RGBA8Unorm and R32Uint storage images. */
