@@ -225,7 +225,9 @@ std::shared_ptr<OwnedScene> make_scene(unsigned w,unsigned h,unsigned terrain_x_
     prepare_publication(*scene,encoder);
     auto submitted=finish(encoder);
     need(at1VkDevicePoll(g_device,true,&submitted),"complete mixed publication");
-    need(scene->geometry->world_actions==objects && !scene->geometry->fields.empty(),
+    need(std::ranges::count_if(scene->actions,[](const auto &action) {
+        return std::holds_alternative<OwnedScene::World>(action);
+    })==objects && !scene->geometry->fields.empty(),
          "mixed scene must contain native World objects and ordered Field waves");
     return scene;
 }
