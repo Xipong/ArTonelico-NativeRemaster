@@ -16,6 +16,7 @@ from pathlib import Path
 import unicodedata
 import re
 import struct
+from functools import cache
 import os
 import shlex
 import shutil
@@ -26,6 +27,17 @@ import numpy as np
 from extract_texture_localization import ELF_SHA256, decode_tm2, preview_rgba, sha
 
 KEY = re.compile(r'[0-9a-f]+-[0-9a-f]+(?:-r\d+x\d+)?-[0-9a-f]{8}')
+
+
+@cache
+def bc3_alpha_indices():
+    # Subtracting a block's minimum leaves only two unsigned byte inputs:
+    # endpoint distance and sample distance from that minimum. BC3 uses
+    # the endpoints first, then six descending integer interpolants.
+    distances = np.arange(256, dtype=np.int16)
+    palette = distances[:, None] * np.array([7, 0, 6, 5, 4, 3, 2, 1], dtype=np.int16) // 7
+    error = np.abs(distances[None, :, None] - palette[:, None, :])
+    return error.argmin(axis=2).astype(np.uint8)
 
 
 def encode_bc3(image):
@@ -40,16 +52,20 @@ def encode_bc3(image):
     # (in particular raw GS 0/128) and choose nearest legal interpolation.
     # The stock encoder can shift edge alpha by >25 at raw-opacity128.
     alpha=np.asarray(image.getchannel('A'),dtype=np.int16)
-    block=128
-    for y in range(0,image.height,4):
-        for x in range(0,image.width,4):
-            values=alpha[y:y+4,x:x+4].reshape(16)
-            a0,a1=int(values.max()),int(values.min())
-            palette=[a0,a1]+[((7-i)*a0+i*a1)//7 for i in range(1,7)] if a0>a1 else [a0]*8
-            indices=np.abs(values[:,None]-np.array(palette)[None,:]).argmin(axis=1)
-            packed=sum(int(v)<<(3*i) for i,v in enumerate(indices))
-            data[block:block+8]=bytes((a0,a1))+packed.to_bytes(6,'little')
-            block+=16
+    blocks = np.frombuffer(data, dtype=np.uint8, offset=128).reshape(image.height//4, image.width//4, 16)
+    selectors = bc3_alpha_indices()
+    shifts = np.arange(0, 48, 3, dtype=np.uint64)
+    for row, encoded in enumerate(blocks):
+        # Each row of values is one 4x4 BC3 block in row-major pixel order.
+        # Bound temporary storage to one block-row even for the largest DDS.
+        values = alpha[row*4:row*4+4].reshape(4, -1, 4).transpose(1, 0, 2).reshape(-1, 16)
+        maximum = values.max(axis=1)
+        minimum = values.min(axis=1)
+        nearest = selectors[(maximum-minimum)[:, None], values-minimum[:, None]]
+        packed = (nearest.astype(np.uint64) << shifts).sum(axis=1, dtype=np.uint64)
+        encoded[:, 0] = maximum
+        encoded[:, 1] = minimum
+        encoded[:, 2:8] = packed.astype('<u8', copy=False).view(np.uint8).reshape(-1, 8)[:, :6]
     if data[84:88]!=b'DXT5' or len(data)!=128+image.width*image.height:
         raise ValueError('encoder did not produce exact legacy BC3')
     return bytes(data)
@@ -287,25 +303,34 @@ def proof_sheet(source, master, decoded, title):
 
 def build(source_dir, recipe_path, witness_path, fontpath, output):
     source_dir,output=Path(source_dir),Path(output)
-    catalog=json.loads((source_dir/'catalog.json').read_text())
-    if catalog['elf_sha256']!=ELF_SHA256:raise ValueError('source catalog binding')
-    witness=json.loads(Path(witness_path).read_text());keys={r['id']:r for r in witness['rows']}
-    recipes=json.loads(Path(recipe_path).read_text())['assets']
+    def decoded_rows(data):
+        catalog=json.loads(data)
+        if catalog['elf_sha256']!=ELF_SHA256:raise ValueError('source catalog binding')
+        return {r['id']:r for r in catalog['entries'] if r.get('status')=='decoded'}
+    catalog_data=(source_dir/'catalog.json').read_bytes()
+    witness_data=Path(witness_path).read_bytes()
+    recipe_data=Path(recipe_path).read_bytes()
+    source_identities=dict(catalog_sha256=sha(catalog_data), recipe_sha256=sha(recipe_data),
+                           key_witness_sha256=sha(witness_data))
+    catalogs={source_dir:decoded_rows(catalog_data)}
+    keys={r['id']:r for r in json.loads(witness_data)['rows']}
+    recipes=json.loads(recipe_data)['assets']
+    del catalog_data, witness_data, recipe_data
     if not 1<=len(recipes)<=4096:raise ValueError('nonempty bounded asset recipes required')
     rows=[];checks=[]
     for recipe in recipes:
         subdir=recipe.get('source_subdir','')
         if subdir and not re.fullmatch('[A-Za-z0-9_-]+',subdir):raise ValueError('unsafe source subdirectory')
         source_base=source_dir/subdir
-        local_catalog=json.loads((source_base/'catalog.json').read_text()) if subdir else catalog
-        if local_catalog['elf_sha256']!=ELF_SHA256:raise ValueError('source subcatalog binding')
-        rows_byid={r['id']:r for r in local_catalog['entries'] if r.get('status')=='decoded'}
-        ident=recipe['id'];row=rows_byid[ident]
+        if source_base not in catalogs:
+            catalogs[source_base]=decoded_rows((source_base/'catalog.json').read_bytes())
+        ident=recipe['id'];row=catalogs[source_base][ident]
         raw=(source_base/row['source_tm2']).read_bytes()
-        if sha(raw)!=row['decoded_sha256']:raise ValueError('source TIM2 drift')
+        source_sha=sha(raw)
+        if source_sha!=row['decoded_sha256']:raise ValueError('source TIM2 drift')
         source,meta=decode_tm2(raw)
         witnessrow=keys.get(ident)
-        if not witnessrow or witnessrow['source_sha256']!=sha(raw) or not KEY.fullmatch(witnessrow['key']):
+        if not witnessrow or witnessrow['source_sha256']!=source_sha or not KEY.fullmatch(witnessrow['key']):
             raise ValueError('missing native-source key witness; leave unsupported asset unmapped')
         key=witnessrow['key'];scale=recipe.get('scale',4)
         master,fit,allowed=author(source,recipe['text_regions'],fontpath,scale,recipe['style'])
@@ -343,9 +368,7 @@ def build(source_dir, recipe_path, witness_path, fontpath, output):
     if len({r['key'] for r in rows})!=len(rows):raise ValueError('duplicate native keys')
     manifest=dict(format='at1-texture-localization-v1',locale='ru',elf_sha256=ELF_SHA256,
         scope='bounded source-bound bitmap atlases; full-level native CPU upload keys only; not 90-minute coverage or game draw acceptance',
-        source_identities=dict(catalog_sha256=sha((source_dir/'catalog.json').read_bytes()),
-            recipe_sha256=sha(Path(recipe_path).read_bytes()),key_witness_sha256=sha(Path(witness_path).read_bytes()),
-            font_sha256=sha(Path(fontpath).read_bytes())),textures=rows)
+        source_identities={**source_identities,'font_sha256':sha(Path(fontpath).read_bytes())},textures=rows)
     (output/'delivery'/'texture-localization.json').write_text(json.dumps(manifest,ensure_ascii=False,indent=2)+'\n')
     report=dict(format='at1-texture-localization-validation-v1',assets=len(rows),
         translated_regions=sum(len(r['text_regions']) for r in rows),dds='legacy BC3/DXT5 single base level',
@@ -408,15 +431,17 @@ def build_format_variants(source_dir, inventory_path, witness_path, base_deliver
         if not source.is_relative_to(source_dir.resolve()):
             raise ValueError('source outside inventory root')
         raw = source.read_bytes()
-        if sha(raw) != witness['source_sha256'] or sha(raw) != source_row['decoded_sha256']:
+        source_sha = sha(raw)
+        if source_sha != witness['source_sha256'] or source_sha != source_row['decoded_sha256']:
             raise ValueError('source TIM2 drift')
         data = (base_delivery/base['path']).read_bytes()
-        if len(data) != base['size'] or sha(data) != base['sha256']:
+        dds_sha = sha(data)
+        if len(data) != base['size'] or dds_sha != base['sha256']:
             raise ValueError('authored DDS drift')
         # The helper validates the ORIGINAL header before permitting this family.
         family = (0x14, 0x24, 0x2c) if raw[35] == 4 else (0x13, 0x1b)
-        asset = dict(id=ident, original_key=base['key'], source_sha256=sha(raw),
-                     dds_sha256=sha(data), translated_regions=len(base['text_regions']), keys=[])
+        asset = dict(id=ident, original_key=base['key'], source_sha256=source_sha,
+                     dds_sha256=dds_sha, translated_regions=len(base['text_regions']), keys=[])
         for psm in family:
             key, _, _ = probe(source, psm)
             if psm == family[0] and key != base['key']:
@@ -434,7 +459,7 @@ def build_format_variants(source_dir, inventory_path, witness_path, base_deliver
             if loaded != key:
                 raise ValueError('native key changed on locale readback')
             rows.append(dict(base, key=key, path='textures/'+key+'.dds'))
-            records.append(dict(id=ident, psm=f'{psm:02x}', key=key, source_sha256=sha(raw),
+            records.append(dict(id=ident, psm=f'{psm:02x}', key=key, source_sha256=source_sha,
                                 stdout=stdout, stderr=stderr, actual_game_draw_observed=False))
             asset['keys'].append(key)
         assets.append(asset)

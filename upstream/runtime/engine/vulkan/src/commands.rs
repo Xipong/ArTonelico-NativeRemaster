@@ -12,10 +12,13 @@ use std::{
 };
 
 mod compute;
+mod packet;
+use packet::Command;
 mod queue;
 mod recording;
 mod render;
 mod transfer;
+mod upload_stream;
 pub(crate) use queue::{drain, finish_timing};
 use recording::*;
 pub(crate) use transfer::initialize_texture;
@@ -110,6 +113,7 @@ enum Keep {
 
 /// Idle pools contain Vulkan handles and reusable CPU capacity, never device leases.
 pub(crate) type EncoderPool = Arc<Mutex<Vec<PooledEncoder>>>;
+#[derive(Default)]
 pub(crate) struct PooledEncoder {
     pool: vk::CommandPool,
     command: vk::CommandBuffer,
@@ -121,6 +125,7 @@ pub(crate) struct PooledEncoder {
     uploads: Vec<UploadLease>,
     compute: compute::ComputeBindings,
     bind_offsets: Vec<u32>,
+    packet: packet::Packet,
     buffer_barriers: Vec<vk::BufferMemoryBarrier2<'static>>,
     image_barriers: Vec<vk::ImageMemoryBarrier2<'static>>,
     buffer_releases: Vec<vk::BufferMemoryBarrier2<'static>>,
@@ -130,8 +135,10 @@ pub(crate) struct PooledEncoder {
 }
 pub(crate) unsafe fn destroy_pool(pool: &EncoderPool, device: &Device) {
     for native in pool.lock().drain(..) {
-        device.raw.destroy_command_pool(native.pool, None);
-        device.counters.encoders.fetch_sub(1, Ordering::Relaxed);
+        if native.pool != vk::CommandPool::null() {
+            device.raw.destroy_command_pool(native.pool, None);
+            device.counters.encoders.fetch_sub(1, Ordering::Relaxed);
+        }
     }
 }
 
@@ -154,11 +161,10 @@ struct Recorded {
 impl Drop for Recorded {
     fn drop(&mut self) {
         if let Some(mut native) = self.native.take() {
-            unsafe {
-                let _ = self
-                    .raw
-                    .reset_command_pool(native.pool, vk::CommandPoolResetFlags::empty());
+            if native.pool != vk::CommandPool::null() && !native.packet.deferred {
+                unsafe { let _ = self.raw.reset_command_pool(native.pool, vk::CommandPoolResetFlags::empty()); }
             }
+            native.packet.clear();
             native.buffers.clear();
             for key in native.display_writes.drain(..) {
                 native.textures[&key].display_paint.as_ref().unwrap().writers.fetch_sub(1, Ordering::Release);
@@ -257,7 +263,7 @@ impl UploadCut {
 enum UploadSource {
     #[default]
     Device,
-    Sealed(UploadCut),
+    Sealed { source: UploadCut, recording: Option<UploadCut> },
 }
 pub(crate) struct CommandBuffer {
     // Immutable even after a competing submission takes the one-shot record.

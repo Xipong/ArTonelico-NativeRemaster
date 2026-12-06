@@ -58,7 +58,7 @@ std::optional<PhysicalWorldOperand> physical_world_operand(
     if (!sample.object.geometry) return {};
     resolve_world_texture(node);
     const auto &material=*node.material;
-    const auto &texture=material.replacement ? material.replacement->texture : node.texture;
+    const auto &texture=material.replacement ? material.replacement->texture : node.sampled_texture();
     if ((material.replacement || sample.native_image) && !texture) return {};
     std::optional<WorldDrawParameters> evaluated;
     const auto &parameters=sampled_world_uniform(evaluated,node,sample,target,physical);

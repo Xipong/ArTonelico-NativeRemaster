@@ -44,13 +44,12 @@ impl ComputeBindings {
                 encoder.failed = true; return;
             }
         }
-        let command = encoder.command();
         if changed {
-            device.raw.cmd_bind_pipeline(command, vk::PipelineBindPoint::COMPUTE, pipeline.raw);
+            encoder.emit(Command::Pipeline(vk::PipelineBindPoint::COMPUTE, pipeline.raw));
             encoder.keep(Keep::Compute(pipeline.clone()));
         }
         bind_sets(encoder, vk::PipelineBindPoint::COMPUTE, pipeline.layout.raw, &mut self.sets, dirty);
-        device.raw.cmd_dispatch(command, dispatch.workgroups[0], dispatch.workgroups[1], dispatch.workgroups[2]);
+        encoder.emit(Command::Dispatch(dispatch.workgroups));
     }
 }
 #[no_mangle]
@@ -116,6 +115,8 @@ pub unsafe extern "C" fn at1VkEncoderInsertDebugMarker(h: At1VkEncoder, label: A
     let encoder = ref_handle::<Encoder, _>(h);
     let state = encoder.state_mut();
     if state.native.is_some() && !state.failed {
-        encoder.device.command_label(state.command(), &str_view(label));
+        if encoder.device.debug.is_some() {
+            state.emit(Command::Label(encoder.device.clone(), str_view(label)));
+        }
     }
 }

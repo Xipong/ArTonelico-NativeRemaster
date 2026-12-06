@@ -8,10 +8,12 @@ import sys
 import tempfile
 import unittest
 import subprocess
+import numpy as np
 from PIL import Image
 P=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(P/'tools'))
 from extract_texture_localization import ELF_SHA256, sha
+from build_texture_localization import encode_bc3
 FONT=P/'assets/fonts/mplusrounded1c/MPLUSRounded1c-Medium.ttf'
 
 
@@ -25,6 +27,25 @@ def tm2(colors=16):
 
 
 class TextureAuthoring(unittest.TestCase):
+    def test_bc3_alpha_palette_ties_and_packing_across_block_rows(self):
+        # Exercise every endpoint distance, every input inside each interval
+        # and both zeros and nonzero endpoints. Decode the produced selectors.
+        rgba = np.zeros((256*4, 19*4, 4), dtype=np.uint8)
+        expected = bytearray()
+        for distance in range(256):
+            low = 255-distance if distance%2 else 0
+            high = low+distance
+            palette = [high,low]+[((7-i)*high+i*low)//7 for i in range(1,7)]
+            for column in range(19):
+                values = [low,high]+[low+min(distance,column*14+i) for i in range(14)]
+                rgba[distance*4:distance*4+4,column*4:column*4+4,3] = np.reshape(values,(4,4))
+                indices = [min(range(8),key=lambda i: abs(palette[i]-v)) for v in values]
+                bits = sum(idx << (3*i) for i,idx in enumerate(indices))
+                expected.extend(bytes([high,low])+bits.to_bytes(6,'little'))
+        blocks = encode_bc3(Image.fromarray(rgba))[128:]
+        actual = b''.join(blocks[offset:offset+8] for offset in range(0,len(blocks),16))
+        self.assertEqual(actual,expected)
+
     def test_build_and_inspect_a_translated_menu_texture(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

@@ -25,6 +25,26 @@ auto own(Handle handle) {
     return std::unique_ptr<std::remove_pointer_t<Handle>,decltype(Release)>(handle,Release);
 }
 
+void verify_suspended_present() {
+    namespace timing=ps2::session_timing;
+    const auto before=host_presentation::boundary.snapshot().presents;
+    const auto source_samples=timing::session.snapshot(timing::Metric::source_to_present).samples;
+    const auto image_samples=timing::session.snapshot(timing::Metric::image_to_present).samples;
+    DisplayReceipt receipt{};
+    receipt.visible=receipt.ack_source=ps2::native_pointer_source(1,42);
+    timing::session.image_selected(42,1,1,42,0);
+    receipt.timing=timing::session.ready(42,1);
+    g_present_inflight=true;
+    // Suspension already consumed the source token while WSI was blocked.
+    g_inflight_present_source=0;
+    acknowledge_present(receipt,true,{At1VkStatus_Success,SurfaceWorker::Clock::now(),true});
+    fixture::check(host_presentation::boundary.snapshot().presents==before+1,
+                   "late successful Present still counts at the WSI boundary");
+    fixture::check(timing::session.snapshot(timing::Metric::source_to_present).samples==source_samples &&
+                   timing::session.snapshot(timing::Metric::image_to_present).samples==image_samples,
+                   "late WSI success must not resurrect a suspended source or image");
+}
+
 void reference(const char *directory) {
     const auto &canvas=ps2::renderer::gpu::g_hud_builder.pending();
     std::ofstream out(std::string(directory)+"/reference.json");out<<std::setprecision(17);
@@ -299,6 +319,16 @@ int main(int argc,char **argv) {
             else resize_surface(width,height);
             return 0;
         }
+
+        verify_suspended_present();
+        for (int i=0; i<6; ++i) note_acquire(At1VkSurfaceGetCurrentTextureStatus_Timeout,1000.0);
+        fixture::check(!surface_recovery_pending(),"a busy drawable must retain its swapchain");
+        note_acquire(At1VkSurfaceGetCurrentTextureStatus_Outdated,0.0);
+        fixture::check(g_surface_recovery.exchange(SurfaceRecovery::none)==SurfaceRecovery::swapchain,
+                       "an outdated drawable must request a new swapchain");
+        note_acquire(At1VkSurfaceGetCurrentTextureStatus_Lost,0.0);
+        fixture::check(g_surface_recovery.exchange(SurfaceRecovery::none)==SurfaceRecovery::surface,
+                       "a lost native surface must request replacement");
 
         g_surface_width=width;g_surface_height=height;
         g_surface_format=At1VkTextureFormat_RGBA8Unorm;

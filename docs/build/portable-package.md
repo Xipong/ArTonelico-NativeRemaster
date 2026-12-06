@@ -81,7 +81,7 @@ python3 tools/package_port.py --player \
 | `--ru-opening-edits FILE` | Редактируемый UTF-8 текст, привязанный к RU пакету |
 | `--native-labels-package FILE` | Каталог `AT1LBL3` со встроенным TTF Days One и отдельная лицензия. [Сборка каталога](../localization/native-texture-labels.md#compile-and-use) |
 | `--ru-battle-text FILE` | Боевые подписи; нужны каталог заголовков и оба RU пакета |
-| `--texture-localization DIR` | Перечисленные в manifest локализованные DDS |
+| `--texture-localization DIR` | Манифест перевода и единый банк `localization/ru-opening/textures/locale.at1dds` из проверенных DDS |
 | `--native-resources DIR` | Подготовленный пакет `fonts.at1res` |
 
 Языковой контент передаётся явными входами. Пользовательские художественные DDS хранятся отдельно, путь к паку можно указать в INI. Полнота и пригодность перевода не подтверждаются одной проверкой ZIP.

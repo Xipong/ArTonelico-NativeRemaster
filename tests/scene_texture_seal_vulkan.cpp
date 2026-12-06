@@ -41,6 +41,11 @@ extern "C" void __wrap_at1VkEncoderCopyTexturePair(At1VkEncoder e,const At1VkTex
     count_seal_copy(&a[1],n);
     __real_at1VkEncoderCopyTexturePair(e,a,b,n);
 }
+extern "C" void __real_at1VkEncoderCopyTextureTriple(At1VkEncoder,const At1VkTexelCopyTextureInfo *,const At1VkTexelCopyTextureInfo *,const At1VkExtent3D *);
+extern "C" void __wrap_at1VkEncoderCopyTextureTriple(At1VkEncoder e,const At1VkTexelCopyTextureInfo *a,const At1VkTexelCopyTextureInfo *b,const At1VkExtent3D *n) {
+    for(unsigned i=0;i<3;++i)count_seal_copy(&a[i],n);
+    __real_at1VkEncoderCopyTextureTriple(e,a,b,n);
+}
 extern "C" At1VkTexture __real_at1VkDeviceCreateTexture(At1VkDevice,const At1VkTextureDescriptor *);
 extern "C" At1VkTexture __wrap_at1VkDeviceCreateTexture(At1VkDevice d,const At1VkTextureDescriptor *desc) {
     const bool rgba=desc->format==At1VkTextureFormat_RGBA8Unorm;

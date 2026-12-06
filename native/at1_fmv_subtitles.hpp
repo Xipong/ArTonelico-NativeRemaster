@@ -79,7 +79,7 @@ inline bool read_matte(Matte &matte, std::size_t extent, std::span<const std::ui
 
 // Walk only literal bytes. Long blank regions consume one control byte each
 // and never need a materialized per-picture mask.
-inline void erase_matte(const Matte &matte, unsigned left, unsigned columns, std::span<std::uint32_t> pixels) {
+inline void erase_matte(const Matte &matte, unsigned left, unsigned columns, std::span<std::uint32_t> pixels, std::size_t pitch=width) {
     unsigned cursor = 0;
     auto runs = matte.runs;
     while (!runs.empty()) {
@@ -91,7 +91,7 @@ inline void erase_matte(const Matte &matte, unsigned left, unsigned columns, std
                 unsigned bits = runs[n];
                 if (!bits) continue;
                 const unsigned i = cursor+n;
-                const auto base = (matte.y+i/columns)*width + left + 8*(i%columns);
+                const auto base = (matte.y+i/columns)*pitch + left + 8*(i%columns);
                 while (bits) {
                     pixels[base+std::countr_zero(bits)] &= 0xff000000u;
                     bits &= bits-1;
@@ -300,19 +300,19 @@ inline bool eligible_row(std::span<const std::uint32_t> pixels, bool rim) {
     return true;
 }
 inline bool apply(const scrolling_ink::Atlas &atlas, const Cast &cast, unsigned picture,
-                  std::span<std::uint32_t> pixels) {
+                  std::span<std::uint32_t> pixels, std::size_t pitch) {
     if (picture<first || picture>=stop) return false;
     const int dy=shift(picture);
     const int top=std::max(0,y0+dy), bottom=std::min(int(height),y1+dy);
     for (int y=top;y<bottom;++y) {
         const int ref=y-dy;
-        if (!protected_row(ref) && !eligible_row(pixels.subspan(y*width,width),ref<rim_end)) return false;
+        if (!protected_row(ref) && !eligible_row(pixels.subspan(y*pitch,width),ref<rim_end)) return false;
     }
     bool changed=false;
     for (int y=top;y<bottom;++y) {
         const int ref=y-dy;
         if (protected_row(ref)) continue;
-        auto row=pixels.subspan(y*width,width);
+        auto row=pixels.subspan(y*pitch,width);
         const bool rim=ref<rim_end;
         for (unsigned x=rim ? old_x0 : x0; x<(rim ? old_x1 : x1); ++x) {
             if (row[x]&0xffffffu) { row[x]&=0xff000000u; changed=true; }
@@ -379,14 +379,14 @@ inline bool read(Track &track, std::span<const std::uint8_t> &input) {
     input=input.subspan(header+n);
     return true;
 }
-inline bool apply(const Track &track, unsigned picture, std::span<std::uint32_t> pixels) {
+inline bool apply(const Track &track, unsigned picture, std::span<std::uint32_t> pixels, std::size_t pitch) {
     if (picture>=stop) return false;
     const int dy=scrolling_ink::shift(reference,picture,slope);
     const auto clip=[](int y){ return std::clamp(y,0,int(height)); };
     // Inspect both complete visible bands before modifying either. RGB in the
     // RPE gap and around the logo is not sampled or written at all.
     for (const auto &[a,b]:bands) for (int y=clip(a+dy);y<clip(b+dy);++y) {
-        const auto row=pixels.subspan(y*width,width);
+        const auto row=pixels.subspan(y*pitch,width);
         for (unsigned x=0;x<width;++x) {
             const unsigned rgb=row[x]&0xffffffu;
             if (rgb && (x<x0 || x>=x1 || rgb!=(rgb&255)*0x010101u)) return false;
@@ -394,7 +394,7 @@ inline bool apply(const Track &track, unsigned picture, std::span<std::uint32_t>
     }
     bool changed=false;
     for (const auto &[a,b]:bands) for (int y=clip(a+dy);y<clip(b+dy);++y) {
-        auto row=pixels.subspan(y*width,width);
+        auto row=pixels.subspan(y*pitch,width);
         for (unsigned x=x0;x<x1;++x) {
             if (row[x]&0xffffffu) { row[x]&=0xff000000u; changed=true; }
         }
@@ -459,7 +459,7 @@ inline bool read(Track &track,std::span<const std::uint8_t> &input) {
     return true;
 }
 
-inline bool apply(const Track &,unsigned picture,std::span<std::uint32_t> pixels);
+inline bool apply(const Track &,unsigned picture,std::span<std::uint32_t> pixels, std::size_t pitch);
 } // namespace ending99
 
 struct Movie {
@@ -622,7 +622,7 @@ inline std::uint32_t blend(std::uint32_t pixel, unsigned gray, unsigned a) {
 }
 
 namespace ending99 {
-inline bool apply(const Track &track,unsigned picture,std::span<std::uint32_t> pixels) {
+inline bool apply(const Track &track,unsigned picture,std::span<std::uint32_t> pixels, std::size_t pitch) {
     if(picture>=stop)return false;
     // The independently registered slope is 0.86878 decoded rows per source
     // picture. Interpolate coverage vertically, including clipped edge rows.
@@ -662,7 +662,7 @@ inline bool apply(const Track &track,unsigned picture,std::span<std::uint32_t> p
             const auto edge=coverage(track.keyline,key,key_above);
             const bool replace=pixel_at(track.matte,matte,x)||(fraction&&pixel_at(track.matte,matte_above,x));
             if(!replace&&!text&&!edge)continue;
-            auto &dst=pixels[y*width+x0+x];
+            auto &dst=pixels[y*pitch+x0+x];
             auto rgb=dst;
             if(replace) {
                 rgb=dst&0xff000000u;
@@ -689,16 +689,17 @@ inline bool apply(const Track &track,unsigned picture,std::span<std::uint32_t> p
 // Recover only missing glyph pixels, using the surround from THIS source
 // frame. Use the endpoint pair with the gentlest local color gradient.
 inline void recover(std::span<std::uint32_t> pixels, std::span<const std::uint8_t> mask,
-                    unsigned width, unsigned height, unsigned x, unsigned y) {
+                    unsigned width, unsigned height, unsigned x, unsigned y, std::size_t pitch) {
     constexpr unsigned distance = 48; // two-line crossfade / dilated shadow can exceed 12px
-    const auto axis = [&](unsigned back, unsigned forward, unsigned stride) {
+    const auto axis = [&](unsigned back, unsigned forward, unsigned stride, std::size_t pixel_step) {
         std::array<unsigned,3> value{};
         const auto i = y*width+x;
         unsigned l=1,r=1;
         while (l<=back && mask[i-l*stride]) ++l;
         while (r<=forward && mask[i+r*stride]) ++r;
         if (l>back || r>forward) return value;
-        const auto left=pixels[i-l*stride], right=pixels[i+r*stride];
+        const auto at=y*pitch+x;
+        const auto left=pixels[at-l*pixel_step], right=pixels[at+r*pixel_step];
         unsigned diff=0;
         for (unsigned s : {0u,8u,16u}) {
             const unsigned a=(left>>s)&255u,b=(right>>s)&255u;
@@ -709,10 +710,10 @@ inline void recover(std::span<std::uint32_t> pixels, std::span<const std::uint8_
         value[2]=1;
         return value;
     };
-    const auto h=axis(std::min(distance,x),std::min(distance,width-1-x),1);
-    const auto v=axis(std::min(distance,y),std::min(distance,height-1-y),width);
+    const auto h=axis(std::min(distance,x),std::min(distance,width-1-x),1,1);
+    const auto v=axis(std::min(distance,y),std::min(distance,height-1-y),width,pitch);
     if (!h[2] && !v[2]) return;
-    auto &p=pixels[y*width+x];
+    auto &p=pixels[y*pitch+x];
     const auto estimate=!v[2] || (h[2] && h[1]<=v[1]) ? h[0] : v[0];
     const auto opacity=mask[y*width+x];
     std::uint32_t result=p&0xff000000u;
@@ -726,13 +727,14 @@ inline void recover(std::span<std::uint32_t> pixels, std::span<const std::uint8_
 // shards across the blown-out core. Read endpoints in the CURRENT frame and
 // only outside the union of active glyph masks, never across time.
 inline void recover_light(std::span<std::uint32_t> pixels, std::span<const std::uint8_t> mask,
-                          int width, int height, int x, int y) {
+                          int width, int height, int x, int y, std::ptrdiff_t pitch) {
     struct Pair { unsigned score, rgb; };
     constexpr int directions[][2]={{1,0},{0,1},{1,1},{1,-1},{1,2},{1,-2},{2,1},{2,-1}};
     constexpr unsigned cost_per_step[]={3,3,4,4,7,7,7,7};
     std::array<Pair,8> pairs{};
     unsigned best=0xffffu;
     const auto index=y*width+x;
+    const auto at=y*pitch+x;
     for (unsigned d=0; d<pairs.size(); ++d) {
         const auto dx=directions[d][0], dy=directions[d][1];
         const auto step=dx+dy*width;
@@ -746,7 +748,8 @@ inline void recover_light(std::span<std::uint32_t> pixels, std::span<const std::
         };
         const auto l=seek(-1), r=seek(1);
         if (!l || !r) { pairs[d].score=0xffffu; continue; }
-        const auto left=pixels[index-l*step], right=pixels[index+r*step];
+        const auto pixel_step=dx+dy*pitch;
+        const auto left=pixels[at-l*pixel_step], right=pixels[at+r*pixel_step];
         unsigned score=cost_per_step[d]*unsigned(l+r), rgb=0;
         for (unsigned s : {0u,8u,16u}) {
             const unsigned a=(left>>s)&255u, b=(right>>s)&255u;
@@ -756,7 +759,7 @@ inline void recover_light(std::span<std::uint32_t> pixels, std::span<const std::
         best=std::min(best,score);
         pairs[d]={score,rgb};
     }
-    if (best==0xffffu) { recover(pixels,mask,width,height,x,y); return; }
+    if (best==0xffffu) { recover(pixels,mask,width,height,x,y,pitch); return; }
     unsigned total=0, channels[3]{};
     for (const auto &p : pairs) {
         if (p.score>=best+64) continue;
@@ -766,13 +769,13 @@ inline void recover_light(std::span<std::uint32_t> pixels, std::span<const std::
         for (unsigned k=0; k<3; ++k) channels[k]+=weight*((p.rgb>>(8*k))&255u);
     }
     const auto a=mask[index];
-    const auto old=pixels[index];
+    const auto old=pixels[at];
     auto out=old&0xff000000u;
     for (unsigned k=0; k<3; ++k) {
         const auto estimate=(channels[k]+total/2)/total;
         out|=((estimate*a+((old>>(8*k))&255u)*(255-a)+127)/255)<<(8*k);
     }
-    pixels[index]=out;
+    pixels[at]=out;
 }
 
 // Visible columns in sprite space. Check signed placement before either
@@ -786,7 +789,7 @@ inline Placement placement(const Patch &p, unsigned picture, unsigned width) {
 }
 
 namespace ending94 {
-inline bool apply(const Cast &cast, unsigned picture, std::span<std::uint32_t> pixels) {
+inline bool apply(const Cast &cast, unsigned picture, std::span<std::uint32_t> pixels, std::size_t pitch) {
     if (picture>=end) return false;
     const auto &matte=cast.mattes[picture];
     // Only the already neutral plate is eligible. Refuse, before editing any
@@ -794,10 +797,10 @@ inline bool apply(const Cast &cast, unsigned picture, std::span<std::uint32_t> p
     const auto top=std::clamp(row(66,picture),0,int(height));
     const auto bottom=std::clamp(row(546,picture),0,int(height));
     for (int y=top;y<bottom;++y) for (unsigned i=0;i<w;++i) {
-        const auto rgb=pixels[y*width+x+i]&0xffffffu;
+        const auto rgb=pixels[y*pitch+x+i]&0xffffffu;
         if (rgb!=(rgb&255)*0x010101u) return false;
     }
-    erase_matte(matte,x,w/8,pixels);
+    erase_matte(matte,x,w/8,pixels,pitch);
     const int origin=row(75,picture)-1;
     bool changed=!matte.runs.empty();
     for (int y=std::max(0,origin); y<std::min(int(height),origin+int(h)); ++y) {
@@ -805,7 +808,7 @@ inline bool apply(const Cast &cast, unsigned picture, std::span<std::uint32_t> p
         for (unsigned i=0;i<w;++i) {
             const unsigned a=(cast.ink[(y-origin)*w+i]*cast.fade[y]+127)/255;
             if (a) {
-                auto &dst=pixels[y*width+x+i];
+                auto &dst=pixels[y*pitch+x+i];
                 dst=blend(dst,255,a);
                 changed=true;
             }
@@ -816,22 +819,22 @@ inline bool apply(const Cast &cast, unsigned picture, std::span<std::uint32_t> p
 }
 
 namespace ending94::vocal {
-inline bool apply(const Track &track, const Cast &cast, unsigned picture, std::span<std::uint32_t> pixels) {
+inline bool apply(const Track &track, const Cast &cast, unsigned picture, std::span<std::uint32_t> pixels, std::size_t pitch) {
     if (picture<begin || picture>=stop) return false;
     const auto [top,bottom]=lane(picture);
     for (unsigned y=top;y<bottom;++y) for (unsigned i=0;i<w;++i) {
-        const auto rgb=pixels[y*width+x+i]&0xffffffu;
+        const auto rgb=pixels[y*pitch+x+i]&0xffffffu;
         if (rgb!=(rgb&255)*0x010101u) return false;
     }
     const auto &m=track.mattes[picture-begin];
-    erase_matte(m,x,w/8,pixels);
+    erase_matte(m,x,w/8,pixels,pitch);
     const int origin=row(635,picture)-1;
     for (int y=std::max(int(top),origin); y<std::min(int(bottom),origin+int(h)); ++y) {
         if (!cast.fade[y]) continue;
         for (unsigned i=0;i<w;++i) {
             const unsigned a=(track.ink[(y-origin)*w+i]*cast.fade[y]+127)/255;
             if (a) {
-                auto &dst=pixels[y*width+x+i];
+                auto &dst=pixels[y*pitch+x+i];
                 dst=blend(dst,255,a);
             }
         }
@@ -845,18 +848,19 @@ inline bool apply(const Track &track, const Cast &cast, unsigned picture, std::s
 // GS alpha, or any texel outside raster coverage.
 inline bool apply(const Movie &movie, unsigned record, unsigned picture, unsigned rate,
                   unsigned width, unsigned height, std::span<std::uint32_t> pixels,
-                  bool card_outline = false) try {
+                  bool card_outline = false, unsigned row_pitch=0) try {
+    const std::size_t pitch=row_pitch ? row_pitch : width;
     if (movie.record != record || movie.rate != rate || picture >= movie.frames ||
-        movie.width != width || movie.height != height || pixels.size() != width*height) return false;
-    if (movie.ending31) return !card_outline && ending95::apply(*movie.ending31,picture,pixels);
-    if (movie.shurelia) return !card_outline && ending99::apply(*movie.shurelia,picture,pixels);
+        movie.width != width || movie.height != height || pitch<width || pixels.size()!=std::uint64_t(pitch)*height) return false;
+    if (movie.ending31) return !card_outline && ending95::apply(*movie.ending31,picture,pixels,pitch);
+    if (movie.shurelia) return !card_outline && ending99::apply(*movie.shurelia,picture,pixels,pitch);
     if (movie.cast) {
         if (card_outline) return false;
         // STAFF scans unmodified decoded source RGB; its owned lane is
         // disjoint from both earlier layers even during the vocal overlap.
-        const bool staff=movie.staff && ending94::staff::apply(*movie.staff,*movie.cast,picture,pixels);
-        const bool cast=ending94::apply(*movie.cast,picture,pixels);
-        const bool vocal=movie.vocal && ending94::vocal::apply(*movie.vocal,*movie.cast,picture,pixels);
+        const bool staff=movie.staff && ending94::staff::apply(*movie.staff,*movie.cast,picture,pixels,pitch);
+        const bool cast=ending94::apply(*movie.cast,picture,pixels,pitch);
+        const bool vocal=movie.vocal && ending94::vocal::apply(*movie.vocal,*movie.cast,picture,pixels,pitch);
         return cast || vocal || staff;
     }
     if (movie.patches.empty()) return false;
@@ -878,8 +882,9 @@ inline bool apply(const Movie &movie, unsigned record, unsigned picture, unsigne
     // vertical step in recover_light is two rows, so both ends of the search
     // remain visible at the edges of the active subtitle band.
     const auto top=miny-std::min(miny,2u), bottom=std::min(height,maxy+2u);
-    const auto band=pixels.subspan(top*width,(bottom-top)*width);
-    std::vector<std::uint8_t> mask(band.size()), light_mask(light ? band.size() : 0);
+    const auto band=pixels.subspan(top*pitch,(bottom-top)*pitch);
+    const auto mask_size=(bottom-top)*width;
+    std::vector<std::uint8_t> mask(mask_size), light_mask(light ? mask_size : 0);
     for (const auto &p : movie.patches) {
         if (p.first>picture) break;
         if (picture>=p.end || !p.opacity[picture-p.first]) continue;
@@ -900,8 +905,8 @@ inline bool apply(const Movie &movie, unsigned record, unsigned picture, unsigne
     for (unsigned y=miny-top;y<maxy-top;++y) for (unsigned x=minx;x<maxx;++x) {
         const auto i=y*width+x;
         if (!mask[i]) continue;
-        if (!light_mask.empty() && light_mask[i]) recover_light(band,mask,width,bottom-top,x,y);
-        else recover(band,mask,width,bottom-top,x,y);
+        if (!light_mask.empty() && light_mask[i]) recover_light(band,mask,width,bottom-top,x,y,pitch);
+        else recover(band,mask,width,bottom-top,x,y,pitch);
     }
     for (const auto &p : movie.patches) {
         if (p.first>picture) break;
@@ -911,7 +916,7 @@ inline bool apply(const Movie &movie, unsigned record, unsigned picture, unsigne
         const auto at=placement(p,picture,width);
         for (unsigned y=0;y<p.h;++y) for (unsigned x=at.begin;x<at.end;++x) {
             const unsigned a=(p.la[(y*p.w+x)*2+1]*opacity+127)/255;
-            auto &pixel=pixels[(p.y+y)*width+at.x+(x-at.begin)];
+            auto &pixel=pixels[(p.y+y)*pitch+at.x+(x-at.begin)];
             // 320x224 location cards have compact native letterforms and
             // high-contrast outlines. Derive a one-source-pixel outline
             // from the existing ink channel, clipped to the authored cell.

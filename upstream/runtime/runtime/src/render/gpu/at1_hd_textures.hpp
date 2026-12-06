@@ -219,6 +219,7 @@ private:
     struct Cached {
         std::shared_ptr<Image> image;
         std::shared_ptr<Payload> payload;
+        std::size_t user_index{}; // position in payload->users while attached
         const std::string *key = nullptr;
         std::uint64_t used = 0;
         bool pending = false;
@@ -233,7 +234,13 @@ private:
         Cached &operator=(const Cached &) = delete;
         Cached(Cached &&) = delete;
         Cached &operator=(Cached &&) = delete;
-        ~Cached() { if (payload) std::erase(payload->users,this); }
+        ~Cached() {
+            if (!payload) return;
+            auto &users = payload->users;
+            users[user_index] = users.back();
+            users[user_index]->user_index = user_index;
+            users.pop_back();
+        }
     };
     struct Intake;
     class Worker;

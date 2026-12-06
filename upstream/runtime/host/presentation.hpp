@@ -119,25 +119,37 @@ public:
     }
     void ee_vblank() { ee_.fetch_add(1, std::memory_order_relaxed); }
     Snapshot snapshot() const {
-        std::lock_guard lock(mutex_);
-        Snapshot s{ee_.load(std::memory_order_relaxed), presents_, failed_, capped_, intervals_, interval_ms_, 0, 0};
-        if (used_) {
-            auto sorted = gaps_;
-            std::sort(sorted.begin(), sorted.begin() + used_);
-            s.median_ms = (sorted[(used_ - 1) / 2] + sorted[used_ / 2]) / 2;
-            s.p95_ms = sorted[(used_ * 95 + 99) / 100 - 1];
-            s.p99_ms = sorted[(used_ * 99 + 99) / 100 - 1];
-            s.max_ms = sorted[used_ - 1];
+        Snapshot s{};
+        decltype(gaps_) gaps;
+        decltype(deadline_late_) lateness;
+        {
+            std::lock_guard lock(mutex_);
+            s.ee = ee_.load(std::memory_order_relaxed);
+            s.presents = presents_;
+            s.failed = failed_;
+            s.capped = capped_;
+            s.intervals = intervals_;
+            s.interval_ms = interval_ms_;
+            s.session_max_ms = session_max_ms_;
             s.recent_intervals = used_;
-        }
-        s.session_max_ms = session_max_ms_;
-        s.deadline_resyncs = deadline_resyncs_;
-        if (deadline_used_) {
-            auto sorted = deadline_late_;
-            std::sort(sorted.begin(), sorted.begin() + deadline_used_);
             s.deadline_samples = deadline_used_;
-            s.deadline_p95_ms = sorted[(deadline_used_ * 95 + 99) / 100 - 1];
-            s.deadline_p99_ms = sorted[(deadline_used_ * 99 + 99) / 100 - 1];
+            s.deadline_resyncs = deadline_resyncs_;
+            std::copy_n(gaps_.begin(), used_, gaps.begin());
+            std::copy_n(deadline_late_.begin(), deadline_used_, lateness.begin());
+        }
+        // The SDL overlay can sort its copy without delaying admission or WSI
+        // completion on the graphics owner.
+        if (const auto n = s.recent_intervals) {
+            std::sort(gaps.begin(), gaps.begin() + n);
+            s.median_ms = (gaps[(n - 1) / 2] + gaps[n / 2]) / 2;
+            s.p95_ms = gaps[(n * 95 + 99) / 100 - 1];
+            s.p99_ms = gaps[(n * 99 + 99) / 100 - 1];
+            s.max_ms = gaps[n - 1];
+        }
+        if (const auto n = s.deadline_samples) {
+            std::sort(lateness.begin(), lateness.begin() + n);
+            s.deadline_p95_ms = lateness[(n * 95 + 99) / 100 - 1];
+            s.deadline_p99_ms = lateness[(n * 99 + 99) / 100 - 1];
         }
         return s;
     }

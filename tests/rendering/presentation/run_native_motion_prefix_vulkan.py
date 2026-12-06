@@ -179,13 +179,13 @@ def main():
     with ThreadPoolExecutor(args.build_jobs) as pool:
         objects = list(pool.map(compile_one, sources))
     binary = obj / 'native-motion-prefix'
-    wraps = ('at1VkEncoderBeginRenderPass', 'at1VkEncoderBeginColorInputPass', 'at1VkSubmit', 'at1VkEncoderCopyTextureToTexture', 'at1VkEncoderCopyTexturePair',
+    wraps = ('at1VkEncoderBeginRenderPass', 'at1VkEncoderBeginColorInputPass', 'at1VkSubmit', 'at1VkEncoderCopyTextureToTexture', 'at1VkEncoderCopyTexturePair', 'at1VkEncoderCopyTextureTriple',
              'at1VkDeviceGetLimits', 'at1VkDeviceHasFeature',
              'at1VkEncoderDispatch', 'at1VkRenderPassDrawWithState',
              'at1VkRenderPassDrawIndirectWithState', 'at1VkRenderPassDrawIndirectCountWithState',
              'at1VkDeviceCreateRenderPipeline','at1VkCreateRasterMaterial')
     if not args.pc_material_only:
-        wraps += ('at1VkSubmitWithAdmission',)
+        wraps += ('at1VkSubmitWithAdmission', 'at1VkEncoderFinish')
     subprocess.run([cxx, *objects, '-Wl,--gc-sections', *['-Wl,--wrap=' + name for name in wraps],
                     '-pthread', library, '-Wl,-rpath,' + str(library.parent), '-o', binary], check=True, timeout=90)
     if args.build_only:

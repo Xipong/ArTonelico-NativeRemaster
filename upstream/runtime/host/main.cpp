@@ -728,7 +728,6 @@ static int run_game(int argc, char **argv) {
 
     if (window && !open_window(fullscreen)) return 1;
     if (window) boot_mark("window-ready");
-    if (window) ps2::crash::enter_thread(ps2::crash::Thread::Gpu);  // this thread shows the pictures from now on
     register_generated_code();
     register_generated_vu0();
     const auto emulate = [&]() -> int {

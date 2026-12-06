@@ -1883,7 +1883,8 @@ void opaque_screen_depth() {
         if (middle_color)ink(false,95);
         ink(!over,0);
         const auto first=at1VkBeginEncoding(g_device);
-        need(scene.prepare_source(first) && scene.geometry->black_clear_prefix==(middle_color ? 1u : 2u),
+        scene.prepare_source();
+        need(scene.geometry->black_clear_prefix==(middle_color ? 1u : 2u),
              "black zero Screen is independent of preserved destination alpha");
         need(at1VkEncoderSealPendingUploads(first),"seal the first consumer of the immutable geometry");
         at1VkEncoderRelease(first);

@@ -244,7 +244,20 @@ static void retained_sprite_damage_pixels() {
     };
     auto planes=make_gen(width,height,width,height);
     const auto target=visual::VisualTarget::retain({layout,width,height},1,planes->color,planes->depth,0xffffffu);
-    const auto paint=[&](OwnedScene &scene,const OwnedScene *previous,bool ordered=true,std::int64_t time=1) {
+    const auto read_planes=[&](At1VkEncoder enc,At1VkTexture color,At1VkTexture exact,At1VkTexture depth) {
+        const auto buffer=gpu::make_buffer(3*width*height*4,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
+        const std::array images{color,exact,depth};
+        for (unsigned i=0;i<images.size();++i) {
+            auto src=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;src.texture=images[i];
+            if (i==2) src.aspect=At1VkTextureAspect_DepthOnly;
+            auto dst=AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT;
+            dst.buffer=buffer;dst.layout={i*width*height*4,width*4,height};
+            const At1VkExtent3D extent{width,height,1};
+            at1VkEncoderCopyTextureToBuffer(enc,&src,&dst,&extent);
+        }
+        return buffer;
+    };
+    const auto paint=[&](const OwnedScene &scene,const OwnedScene *previous,bool ordered=true,std::int64_t time=1) {
         measured_sprite_target=target->color();
         sprite_color_copies=sprite_passes=0;
         sprite_clear_area.fill(~0u);
@@ -260,16 +273,7 @@ static void retained_sprite_damage_pixels() {
             need(hw::g_gpu.pipelines.contains(hw::pipe_key(over,false,false,true)),
                  "retained sprite stack selects the ordered attachment pipeline");
         }
-        const auto buffer=gpu::make_buffer(3*width*height*4,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
-        const std::array images{target->color(),LV.replay_scratch.planes->depth_owner->integer,target->depth()};
-        for (unsigned i=0;i<images.size();++i) {
-            auto src=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;src.texture=images[i];
-            if (i==2) src.aspect=At1VkTextureAspect_DepthOnly;
-            auto dst=AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT;
-            dst.buffer=buffer;dst.layout={i*width*height*4,width*4,height};
-            const At1VkExtent3D extent{width,height,1};
-            at1VkEncoderCopyTextureToBuffer(enc,&src,&dst,&extent);
-        }
+        const auto buffer=read_planes(enc,target->color(),LV.replay_scratch.planes->depth_owner->integer,target->depth());
         const auto commands=at1VkEncoderFinish(enc);
         need(commands && at1VkSubmit(g_device,1,&commands),"submit sprite stack and readback");
         scene.recording_submitted(*target);
@@ -383,6 +387,46 @@ static void retained_sprite_damage_pixels() {
              "observed Screen source matches independent color and alpha across the whole image");
         at1VkBufferRelease(buffer);
     }
+    {
+        auto first=make_scene(8);
+        auto second=make_scene(24);
+        const auto expected_a=paint(*first,nullptr,false);
+        const auto expected_b=paint(*second,nullptr,false);
+        need(expected_a!=expected_b,"different cursor positions produce distinguishable reference images");
+
+        auto bank=make_gen(width,height,width,height);
+        bank->x_scale=second->projection;
+        bank->pending_visual=second;bank->visual_dirty=true;
+        auto scene_a=at1VkBeginDeferredEncoding(g_device);
+        need(scene_a && at1VkEncoderSealPendingUploads(scene_a),"seal the visual source dependency");
+        ::at1::vulkan::UploadStream stream(g_device);
+        auto recording=stream.record(scene_a);
+        need(first->record_at(1,scene_a,*target),"plan the first image with its own recording uploads");
+        const auto buffer_a=read_planes(scene_a,target->color(),LV.replay_scratch.planes->depth_owner->integer,target->depth());
+        recording.seal();
+
+        // The native visual command buffer does not exist yet. The FIFO can
+        // record a different physical image including its exact depth export.
+        const auto fifo=at1VkBeginEncoding(g_device);
+        materialize_visual_surface(fifo,*bank,true);
+        const auto buffer_b=read_planes(fifo,bank->color,bank->depth_owner->integer,bank->depth);
+        need(at1VkEncoderSealPendingUploads(fifo),"seal the second image's source uploads");
+        At1VkCommandBuffer commands_a{};
+        std::thread visual_recorder([&]{commands_a=at1VkEncoderFinish(scene_a);});
+        const auto commands_b=at1VkEncoderFinish(fifo);
+        visual_recorder.join();
+        const std::array ordered{commands_a,commands_b};
+        need(commands_a && commands_b && at1VkSubmit(g_device,ordered.size(),ordered.data()),
+             "submit the delayed visual and independent FIFO encoders in publication order");
+        for(auto commands:ordered)at1VkCommandBufferRelease(commands);
+        at1VkEncoderRelease(fifo);at1VkEncoderRelease(scene_a);
+        std::array<unsigned,3*width*height> actual_a,actual_b;
+        need(read_replay_buffer(buffer_a,sizeof actual_a,actual_a.data()) &&
+             read_replay_buffer(buffer_b,sizeof actual_b,actual_b.data()) &&
+             actual_a==expected_a && actual_b==expected_b,
+             "deferred visual and FIFO recording preserve every RGBA, exact Z and floating Z sample");
+        at1VkBufferRelease(buffer_a);at1VkBufferRelease(buffer_b);
+    }
     auto hud=make_scene(15,ink);
     hud->actions.erase(hud->actions.begin());
     const auto hud_expected=paint(*hud,nullptr);
@@ -468,6 +512,52 @@ static void retained_sprite_damage_pixels() {
         scene->actions.emplace_back(far);
         return scene;
     };
+    {
+        auto source=with_canvas(15,near);
+        // The physical tape has an authored canvas, before the live roster
+        // installs its visibility event. Hold the first publication across promotion.
+        for (auto &action:source->actions)
+            if (auto *canvas=std::get_if<OwnedScene::Canvas>(&action))canvas->events.reset();
+        const auto full=paint(*source,nullptr,false,1);
+        auto bank=make_gen(width,height,width,height);
+        const auto color=color_lease(*bank);
+        bank->pending_visual=source;
+        bank->requires_visual_scene=bank->visual_dirty=true;
+        source->source_time_ns=1;
+        LOp seal{};
+        seal.g=bank.get();seal.picture=81;seal.picture_layout=layout;
+        publish_visual_scene(nullptr,seal);
+        const auto fixed=take_visual_scene(seal.picture,layout,1);
+        need(fixed && fixed->fixed_sample_ns==1,"receive fixed canvas tape");
+        const auto &fixed_scene=static_cast<const OwnedScene &>(*fixed->scene);
+        need(fixed_scene.geometry==source->geometry && !fixed_scene.raster_vertices().empty() &&
+             fixed_scene.held_vertices.empty() && fixed_scene.held_setups.empty() && fixed_scene.topology.empty(),
+             "fixed roster leases frozen Screen geometry without another raster payload");
+        ++seal.picture;
+        publish_visual_scene(nullptr,seal);
+        const auto repeated=take_visual_scene(seal.picture,layout,1);
+        need(repeated && repeated->scene==fixed->scene,"repeated selection retains the same fixed roster");
+        // A SceneFork can transfer an open tape to a sibling while the bank
+        // still holds its pending source. Append a legal framebuffer snapshot.
+        LOp copy{};copy.rect[2]=width;copy.rect[3]=height;
+        retain_source_copy(*source,copy);
+        ++seal.picture;
+        publish_visual_scene(nullptr,seal);
+        const auto revised=take_visual_scene(seal.picture,layout,1);
+        need(revised && revised->scene!=fixed->scene &&
+             static_cast<const OwnedScene &>(*revised->scene).actions.size()==fixed_scene.actions.size()+1,
+             "a write after a fixed selection seals the new roster independently");
+        bank->published_scene=source;
+        seal.motion_epoch=LV.motion_epoch;
+        ++seal.picture;
+        publish_visual_scene(nullptr,seal);
+        const auto live=take_visual_scene(seal.picture,layout,2);
+        need(live && !live->fixed_sample_ns,"promote the bank to timed canvas visibility");
+        const auto &live_scene=static_cast<const OwnedScene &>(*live->scene);
+        need(paint(live_scene,nullptr,false,1)!=full,"new roster observes canvas activation at time two");
+        need(paint(fixed_scene,nullptr,false,1)==full,"previous fixed publication retains all canvas pixels");
+        need(paint(live_scene,nullptr,false,2)==full,"live canvas paints the same RGBA and depth at activation");
+    }
     auto a=with_canvas(8,near), b=with_canvas(15,near), c=with_canvas(15,moved);
     auto toggle=moved;
     toggle.events=std::make_shared<OwnedScene::CanvasEvents>(OwnedScene::CanvasEvents{

@@ -81,7 +81,14 @@ builds/ArTonelicoNative/private/localization/ru-opening/texture-localization/
   sources/, masters/, proofs/, freeze.json, HANDOFF.md
 ```
 
-**Для `--texture-localization DIR` передавать именно `.../texture-localization/delivery`, не весь authoring root.** В delivery находятся только manifest и перечисленные DDS; исходники, листы и отчёты намеренно снаружи. Пакетный путь — `localization/ru-opening/textures/*.dds` и соседний `texture-localization.json`.
+В `--texture-localization DIR` передайте каталог `delivery` с
+`texture-localization.json` и перечисленными в нём DDS. Упаковщик проверяет
+размер, SHA-256 и геометрию каждого файла. В PLAYER он записывает единый
+банк `localization/ru-opening/textures/locale.at1dds` и сохраняет манифест
+в `localization/ru-opening/texture-localization.json`. Пути `textures/*.dds`
+в манифесте указывают на входные файлы автора.
+[Форматы поставки и пределы загрузки](../docs/content/textures/hd-textures.md)
+
 
 Подготовлены **8 DDS / 47 переведённых прямоугольников**:
 

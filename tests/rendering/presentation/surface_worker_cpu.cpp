@@ -86,9 +86,12 @@ int main() {
     assert(acquired && acquired->image.texture==image && !worker.take_image());
 
     worker.begin_submission();
-    SurfaceWorker::admitted(42,&worker);
-    assert(worker.wait_for_admission()==42);
     worker.present(surface,image);
+    // Native command recording may still be blocked before a fence exists.
+    // The source thread returned and WSI retains the acquired drawable.
+    assert(!worker.admission() && worker.busy() && !entered.try_acquire());
+    SurfaceWorker::admitted(42,&worker);
+    assert(worker.admission()==42);
     // The submit driver still owns this drawable. The source caller already
     // returned, and WSI must not call Present until the accepted receipt.
     assert(worker.busy() && releases==0 && !entered.try_acquire() && !worker.take_completion());
@@ -111,7 +114,7 @@ int main() {
     worker.begin_submission();
     SurfaceWorker::admitted(43,&worker);
     worker.accepted(SurfaceWorker::Clock::now()); // fast driver returns before WSI dispatch
-    assert(worker.wait_for_admission()==43);
+    assert(worker.admission()==43);
     worker.present(surface,image);
     entered.acquire();
     const auto hidden=SurfaceWorker::Clock::now();
@@ -169,4 +172,35 @@ int main() {
     wakes.acquire();
     assert(worker.replacing() && worker.take_replacement()==replacement && !worker.replacing());
     assert(worker.can_update() && !worker.take_replacement());
+
+    // Shutdown drains an already scheduled drawable even when native command
+    // recording has not yet produced its fence and the panel was suspended.
+    worker.acquire(surface);
+    entered.acquire();
+    proceed.release();
+    worker.wait();
+    assert(worker.take_image()->image.texture==image);
+    worker.begin_submission();
+    worker.present(surface,image);
+    worker.retire_receipt();
+    assert(!worker.can_update() && !worker.admission());
+    std::binary_semaphore draining(0),drained(0);
+    std::thread shutdown([&] {
+        draining.release();
+        worker.wait();
+        drained.release();
+    });
+    draining.acquire();
+    assert(!drained.try_acquire());
+    SurfaceWorker::admitted(44,&worker);
+    assert(!drained.try_acquire());
+    worker.accepted(SurfaceWorker::Clock::now());
+    entered.acquire();
+    assert(!drained.try_acquire() && !worker.can_update());
+    proceed.release();
+    drained.acquire();
+    shutdown.join();
+    const auto final=worker.take_completion();
+    assert(final && final->retired && worker.admission()==44 &&
+           releases==5 && worker.can_update());
 }

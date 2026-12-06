@@ -69,9 +69,7 @@ pub unsafe extern "C" fn at1VkEncoderClearBuffer(
             vk::AccessFlags2::TRANSFER_WRITE,
         ));
     state.emit_access_barriers();
-    state
-        .raw
-        .cmd_fill_buffer(state.command(), buffer.raw, offset, size, 0);
+    state.emit(Command::Fill(buffer.raw, offset, size));
     state.end_access();
 }
 #[no_mangle]
@@ -110,16 +108,8 @@ pub unsafe extern "C" fn at1VkEncoderCopyBufferToBuffer(
         &destination,
         copy_destination());
     state.emit_access_barriers();
-    state.raw.cmd_copy_buffer(
-        state.command(),
-        source.raw,
-        destination.raw,
-        &[vk::BufferCopy {
-            src_offset,
-            dst_offset,
-            size: bytes,
-        }],
-    );
+    state.emit(Command::CopyBuffer(source.raw, destination.raw,
+        vk::BufferCopy { src_offset, dst_offset, size: bytes }));
     state.end_access();
 }
 struct ImageRegion {
@@ -295,10 +285,7 @@ pub unsafe extern "C" fn at1VkEncoderCopyBufferToTexture(
         state.use_buffer(&buffer, copy_source());
         state.use_texture(&region.texture, region.range, image_destination());
         state.emit_access_barriers();
-        state.raw.cmd_copy_buffer_to_image(
-            state.command(), buffer.raw, region.texture.raw,
-            vk::ImageLayout::TRANSFER_DST_OPTIMAL, &[region.region],
-        );
+        state.copy_image(packet::ImageCopy::ToImage(buffer.raw, region.texture.raw, region.region));
         state.end_access();
         Ok(())
     })();
@@ -344,13 +331,7 @@ pub unsafe extern "C" fn at1VkEncoderCopyTextureToBuffer(
             &buffer,
             copy_destination());
         state.emit_access_barriers();
-        state.raw.cmd_copy_image_to_buffer(
-            state.command(),
-            region.texture.raw,
-            vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
-            buffer.raw,
-            &[region.region],
-        );
+        state.copy_image(packet::ImageCopy::ToBuffer(region.texture.raw, buffer.raw, region.region));
         state.end_access();
         Ok(())
     })();
@@ -417,27 +398,21 @@ impl TextureCopy {
         state.use_texture(&self.dest.texture, self.dest.range, self.write);
     }
 
-    unsafe fn record(&self, state: &EncoderState) {
+    unsafe fn record(&self, state: &mut EncoderState) {
         let copy = vk::ImageCopy::default()
             .src_subresource(self.source.region.image_subresource)
             .src_offset(self.source.region.image_offset)
             .dst_subresource(self.dest.region.image_subresource)
             .dst_offset(self.dest.region.image_offset)
             .extent(self.source.region.image_extent);
-        state.raw.cmd_copy_image(
-            state.command(),
-            self.source.texture.raw,
-            self.read.layout,
-            self.dest.texture.raw,
-            self.write.layout,
-            &[copy],
-        );
+        state.copy_image(packet::ImageCopy::Image(self.source.texture.raw, self.read.layout,
+            self.dest.texture.raw, self.write.layout, copy));
     }
 }
 
-// A scene snapshot may require two independently allocated planes at exactly
-// the same draw boundary. Acquire both before issuing either copy, so the
-// first transfer cannot publish the other plane back to its shader readers.
+// A scene snapshot can require several independently allocated planes at
+// the same draw boundary. Acquire the entire group before any copy; release
+// the group together, without serial barriers between independent planes.
 unsafe fn copy_textures<const N: usize>(
     h: At1VkEncoder,
     src: *const [At1VkTexelCopyTextureInfo; N],
@@ -452,25 +427,25 @@ unsafe fn copy_textures<const N: usize>(
     };
     let prepare = |index: usize| TextureCopy::prepare(&encoder.device, &src[index], &dst[index], size);
     let result = (|| {
-        let first = prepare(0)?;
-        let second = if N == 2 {
-            let second = prepare(1)?;
-            for a in [&first.source, &first.dest] {
-                for b in [&second.source, &second.dest] {
-                    if a.texture.raw == b.texture.raw {
-                        return Err("Paired texture copies require independent images");
+        let mut copies: [Option<TextureCopy>; N] = std::array::from_fn(|_| None);
+        // Validate every member, including cross-plane aliases, before
+        // acquiring any resource or changing the encoder's command stream.
+        for index in 0..N {
+            let copy = prepare(index)?;
+            for prior in copies[..index].iter().flatten() {
+                for a in [&prior.source, &prior.dest] {
+                    for b in [&copy.source, &copy.dest] {
+                        if a.texture.raw == b.texture.raw {
+                            return Err("Grouped texture copies require independent images");
+                        }
                     }
                 }
             }
-            Some(second)
-        } else {
-            None
-        };
-        first.acquire(state);
-        if let Some(other) = &second { other.acquire(state); }
+            copies[index] = Some(copy);
+        }
+        for copy in copies.iter().flatten() { copy.acquire(state); }
         state.emit_access_barriers();
-        first.record(state);
-        if let Some(other) = &second { other.record(state); }
+        for copy in copies.iter().flatten() { copy.record(state); }
         state.end_access();
         Ok(())
     })();
@@ -498,6 +473,16 @@ pub unsafe extern "C" fn at1VkEncoderCopyTexturePair(
     size: *const At1VkExtent3D,
 ) {
     copy_textures::<2>(h, src.cast(), dst.cast(), size);
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn at1VkEncoderCopyTextureTriple(
+    h: At1VkEncoder,
+    src: *const At1VkTexelCopyTextureInfo,
+    dst: *const At1VkTexelCopyTextureInfo,
+    size: *const At1VkExtent3D,
+) {
+    copy_textures::<3>(h, src.cast(), dst.cast(), size);
 }
 #[no_mangle]
 pub unsafe extern "C" fn at1VkEncoderReserveUpload(
@@ -546,7 +531,10 @@ pub unsafe extern "C" fn at1VkEncoderSealUpload(
 /// The allocation owner establishes its native image layout once. Contents are
 /// undefined until the engine explicitly uploads, clears or writes them.
 pub(crate) unsafe fn initialize_texture(device: &Arc<Device>, texture: &Arc<Texture>) -> Result<(), String> {
-    let mut queue = device.uploads.lock();
+    upload_stream::with_batch(device, |queue| initialize_image(queue, device, texture))
+}
+
+unsafe fn initialize_image(queue: &mut UploadBatch, device: &Arc<Device>, texture: &Arc<Texture>) -> Result<(), String> {
     if device.lost.load(Ordering::Acquire) { return Err("Image initialization on a lost device".into()); }
     if queue.pending.is_none() {
         queue.pending = Some(new_state(device).map_err(|e| format!("Image initialization commands: {e}"))?);
@@ -688,13 +676,13 @@ pub unsafe extern "C" fn at1VkUploadBuffer(
         fail(&device, "Invalid queued buffer write");
         return 0;
     }
-    let result = record_buffer_upload(
-        &mut device.uploads.lock(),
+    let result = upload_stream::with_batch(&device, |batch| record_buffer_upload(
+        batch,
         &device,
         &buffer,
         offset,
         slice(data.cast(), size),
-    );
+    ));
     if let Err(message) = result {
         fail(&device, message);
         return 0;
@@ -762,13 +750,13 @@ pub unsafe extern "C" fn at1VkUploadTexture(
         {
             return Err("Invalid queued image write".into());
         }
-        record_image_upload(
-            &mut device.uploads.lock(),
+        upload_stream::with_batch(&device, |batch| record_image_upload(
+            batch,
             &device,
             region,
             slice(data.cast(), data_size),
             layout,
-        )
+        ))
     })();
     if let Err(message) = result {
         fail(&device, message);
@@ -810,7 +798,7 @@ pub unsafe extern "C" fn at1VkUploadRgba8MipChain(
             return 0;
         }
     }
-    let result = record_mip_chain(&mut device.uploads.lock(), &device, &texture, mips);
+    let result = upload_stream::with_batch(&device, |batch| record_mip_chain(batch, &device, &texture, mips));
     if let Err(message) = result {
         fail(&device, message);
         return 0;

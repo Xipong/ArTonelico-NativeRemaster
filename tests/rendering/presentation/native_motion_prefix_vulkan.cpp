@@ -40,20 +40,43 @@ LimitedWorldCaps limited_world_caps{};
 }
 
 #ifndef AT1_NATIVE_PC_ONLY
-// Hold the real graphics queue between the reservation and vkQueueSubmit2.
+// Independently hold native command recording and the admitted driver submission.
 namespace {
+struct HeldVisualSubmit;
+HeldVisualSubmit *held_visual{};
 struct HeldVisualSubmit {
     At1VkSubmissionAdmissionCallback admitted{};
     void *userdata{};
-    std::binary_semaphore release{0};
-    bool timed_out{};
+    std::binary_semaphore recording{0},submitting{0};
+    std::counting_semaphore<2> release_recording{0},release_driver{0};
+    HeldVisualSubmit() { held_visual=this; }
+    ~HeldVisualSubmit() {
+        if (held_visual==this) {
+            release_recording.release();
+            release_driver.release();
+            finish();
+        }
+    }
+    void finish() {
+        ps2::renderer::gpu::post::drain();
+        held_visual=nullptr;
+    }
+    bool timed_out{},hold_recording{true};
     static void hold(At1VkSubmissionIndex index,void *data) {
         auto &turn=*static_cast<HeldVisualSubmit *>(data);
         turn.admitted(index,turn.userdata);
-        turn.timed_out=!turn.release.try_acquire_for(std::chrono::seconds(5));
+        turn.submitting.release();
+        if (!turn.release_driver.try_acquire_for(std::chrono::seconds(5))) turn.timed_out=true;
     }
 };
-HeldVisualSubmit *held_visual{};
+}
+extern "C" At1VkCommandBuffer __real_at1VkEncoderFinish(At1VkEncoder);
+extern "C" At1VkCommandBuffer __wrap_at1VkEncoderFinish(At1VkEncoder encoder) {
+    if (auto *held=held_visual;held && std::exchange(held->hold_recording,false)) {
+        held->recording.release();
+        if (!held->release_recording.try_acquire_for(std::chrono::seconds(5))) held->timed_out=true;
+    }
+    return __real_at1VkEncoderFinish(encoder);
 }
 extern "C" At1VkSubmissionIndex __real_at1VkSubmitWithAdmission(At1VkDevice,std::size_t,
     const At1VkCommandBuffer *,At1VkSubmissionAdmissionCallback,void *);
@@ -69,37 +92,95 @@ extern "C" At1VkSubmissionIndex __wrap_at1VkSubmitWithAdmission(At1VkDevice devi
 
 namespace ps2::renderer::gpu {
 static void staged_source_during_visual_submit() {
-    post::drain();
+    using namespace ::at1::display_resources;
+    constexpr unsigned w=640,h=448;
+    hw::scene_extent(w,h,w,h);
+    Owner owner;
+    const auto pages=owner.initialize(0xade000,1,{w,h,ColorFormat::rgb8,DepthFormat::unsigned16},{w,h,true,false});
+    publish_display(owner.turn(0,{true,0x80442810u,0},true));
+    wait_idle();
     g_live_submissions.admit();
     At1VkBufferDescriptor desc=AT1_VK_BUFFER_DESCRIPTOR_INIT;
     desc.size=4;desc.usage=At1VkBufferUsage_CopyDst;desc.memory=At1VkMemory_Readback;
     using Buffer=std::unique_ptr<std::remove_pointer_t<At1VkBuffer>,decltype(&at1VkBufferRelease)>;
     Buffer buffer(at1VkDeviceCreateBuffer(g_device,&desc),at1VkBufferRelease);
     need(bool(buffer),"create cross-owner upload readback");
-    const std::uint32_t visual=11,source=22;
-    at1VkUploadBuffer(g_device,buffer.get(),0,&visual,sizeof visual);
+    auto input_desc=AT1_VK_BUFFER_DESCRIPTOR_INIT;
+    input_desc.size=4;
+    input_desc.usage=At1VkBufferUsage_CopySrc|At1VkBufferUsage_CopyDst;
+    Buffer input(at1VkDeviceCreateBuffer(g_device,&input_desc),at1VkBufferRelease);
+    need(bool(input),"create visual copy source");
     SurfaceWorker surface(nullptr);
-    HeldVisualSubmit held;
-    held_visual=&held;
-    const auto index=post::submit_visual(at1VkBeginEncoding(g_device),1,
-        {1,1,1,SurfaceWorker::Clock::now(),false,&surface});
-    const bool driver_outstanding=!post::try_idle();
-    at1VkUploadBuffer(g_device,buffer.get(),0,&source,sizeof source);
-    held.release.release();
-    post::drain();
-    held_visual=nullptr;
-    need(index && driver_outstanding && !held.timed_out,"FIFO must stage during visual driver submission");
-    const auto result=[&](At1VkSubmissionIndex fence) {
-        need(fence && at1VkDevicePoll(g_device,true,&fence),"complete staged upload");
-        need(at1VkBufferInvalidate(buffer.get(),0,4),"invalidate staged upload readback");
+    ::at1::vulkan::UploadStream stream(g_device);
+    for (bool source_first:{false,true}) {
+        const std::uint32_t visual=11,source=source_first ? 33 : 22;
+        const auto record_visual=[&] {
+            need(can_record(SubmissionTurns::Work::visual),"reserve visual recording credit");
+            auto encoder=at1VkBeginDeferredEncoding(g_device);
+            need(encoder && at1VkEncoderSealPendingUploads(encoder),"freeze source prefix");
+            auto uploads=stream.record(encoder);
+            if (!source_first) at1VkUploadBuffer(g_device,input.get(),0,&visual,sizeof visual);
+            at1VkEncoderCopyBufferToBuffer(encoder,input.get(),0,buffer.get(),0,4);
+            uploads.seal();
+            post::submit_visual(encoder,1,{1,1,1,SurfaceWorker::Clock::now(),false,&surface});
+        };
+        const auto record_source=[&] {
+            at1VkUploadBuffer(g_device,input.get(),0,&source,sizeof source);
+            std::vector<std::uint8_t> rgb(w*h*3,std::uint8_t(source));
+            upload_surface_rgb24(pages->colors[0].value,w,h,rgb);
+            SourceProgress progress;
+            do {
+                progress=submit_until(PresentationClock::now()+std::chrono::milliseconds(30));
+            } while (progress==SourceProgress::more);
+            need(progress==SourceProgress::complete,"record physical FIFO encoder at the ordered head");
+        };
+
+        // Leave an older submission unpolled. Its physical completion must
+        // free a credit even while the next native worker is stopped.
+        auto older_encoder=at1VkBeginEncoding(g_device);
+        auto older_command=at1VkEncoderFinish(older_encoder);
+        const auto older=g_live_submissions.submit(older_command);
+        at1VkCommandBufferRelease(older_command);
+        at1VkEncoderRelease(older_encoder);
+        const auto timeout=PresentationClock::now()+std::chrono::seconds(5);
+        while (at1VkDeviceObserveCompletedPrefix(g_device,older)<older && PresentationClock::now()<timeout)
+            std::this_thread::yield();
+        need(at1VkDeviceObserveCompletedPrefix(g_device,older)==older &&
+             at1VkDeviceGetCompletedSubmissionIndex(g_device)<older,"timeline advances without draining the receipt ledger");
+        HeldVisualSubmit held;
+        if (source_first) record_source(); else record_visual();
+        held.recording.acquire();
+        const bool older_unpolled=at1VkDeviceGetCompletedSubmissionIndex(g_device)<older;
+        if (source_first) record_visual(); else record_source();
+        const bool both_recorded=post::g_state->outstanding()==2 && !surface.admission() &&
+            !can_record(SubmissionTurns::Work::visual) && !can_record(SubmissionTurns::Work::source);
+        submission_turns.cancel(SubmissionTurns::Work::visual);
+        submission_turns.cancel(SubmissionTurns::Work::source);
+        held.release_recording.release();
+        held.submitting.acquire();
+        const auto visual_index=surface.admission();
+        held.release_driver.release();
+        held.finish();
+        need(older_unpolled && both_recorded && visual_index && !held.timed_out,
+             "both encoders must finish CPU handoff while the first recording is held");
+        wait_idle();
+        need(source_first ? g_live_submissions.last==visual_index : g_live_submissions.last>visual_index,
+             "neither recording may overtake its predecessor");
+
+        need(at1VkBufferInvalidate(buffer.get(),0,4),"invalidate visual copy readback");
         const auto *mapped=at1VkBufferHostPointer(buffer.get());
-        need(mapped,"map staged upload readback");
-        std::uint32_t value;
+        std::uint32_t value{};
+        need(mapped,"map visual output");
         std::memcpy(&value,mapped,sizeof value);
-        return value;
-    };
-    need(result(index)==visual,"first submission must own only the sealed visual uploads");
-    need(result(at1VkSubmit(g_device,0,nullptr))==source,"next submission must own the following FIFO uploads");
+        need(value==(source_first ? source : visual),"visual copy must read the ordered source revision");
+        std::vector<std::uint32_t> rgba;
+        unsigned width{},height{};
+        need(display({pages->colors[0].value,w,h},rgba,width,height) && width==w && height==h &&
+             std::ranges::all_of(rgba,[source](unsigned pixel) {return (pixel&0xffffffu)==source*0x010101u;}),
+             "source color must contain every physical raster pixel");
+    }
+    restore_display(nullptr);
+    hw::scene_reset(true);
 }
 }
 
@@ -153,10 +234,24 @@ extern "C" void __real_at1VkEncoderCopyTexturePair(At1VkEncoder,const At1VkTexel
     const At1VkTexelCopyTextureInfo *,const At1VkExtent3D *);
 extern "C" void __wrap_at1VkEncoderCopyTexturePair(At1VkEncoder e,const At1VkTexelCopyTextureInfo *a,
     const At1VkTexelCopyTextureInfo *b,const At1VkExtent3D *n) {
-    count_world_copy(&b[0],n);
-    count_world_copy(&b[1],n);
+    for(unsigned i=0;i<2;++i) {
+        if (measured_sprite_target && a[i].texture==measured_sprite_target) ++sprite_color_copies;
+        count_world_copy(&b[i],n);
+    }
     __real_at1VkEncoderCopyTexturePair(e,a,b,n);
 }
+#ifdef AT1_VK_HAS_TEXTURE_COPY_TRIPLE
+extern "C" void __real_at1VkEncoderCopyTextureTriple(At1VkEncoder,const At1VkTexelCopyTextureInfo *,
+    const At1VkTexelCopyTextureInfo *,const At1VkExtent3D *);
+extern "C" void __wrap_at1VkEncoderCopyTextureTriple(At1VkEncoder e,const At1VkTexelCopyTextureInfo *a,
+    const At1VkTexelCopyTextureInfo *b,const At1VkExtent3D *n) {
+    for(unsigned i=0;i<3;++i) {
+        if (measured_sprite_target && a[i].texture==measured_sprite_target) ++sprite_color_copies;
+        count_world_copy(&b[i],n);
+    }
+    __real_at1VkEncoderCopyTextureTriple(e,a,b,n);
+}
+#endif
 static std::array<unsigned,4> sprite_clear_area{};
 static unsigned sprite_passes{};
 static void observe_sprite_pass(const At1VkRenderPassDescriptor *desc) {
@@ -463,27 +558,46 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
             at1VkEncoderRelease(encoder);
         }
     };
-    const auto replayed=[&](const WorldInstance &node) {
+    const auto replayed=[&](const WorldInstance &node,bool verify_bounded_export=false) {
         auto target=make_gen(width,height,width,height);
-        const auto encoder=at1VkBeginEncoding(g_device);
-        At1VkRenderPassColorAttachment colors[]{AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT,AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT};
-        colors[0].view=target->color;colors[1].view=target->depth_owner->integer;
-        for(auto &color:colors) {color.loadOp=At1VkLoadOp_Clear;color.storeOp=At1VkStoreOp_Store;}
-        auto depth=AT1_VK_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
-        depth.view=target->depth;depth.depthLoadOp=At1VkLoadOp_Clear;depth.depthStoreOp=At1VkStoreOp_Store;
-        depth.depthClearValue=0.f;
-        auto pass=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;
-        pass.colorAttachmentCount=2;pass.colorAttachments=colors;pass.depthStencilAttachment=&depth;
-        const auto clear=at1VkEncoderBeginRenderPass(encoder,&pass);
-        at1VkRenderPassEnd(clear);
-        if(depth_format==0x32u || depth_format==0x3au)target->depth_owner->native_clear();
-        SceneRenderPass world;
-        SceneBindings bindings;
-        VisualWorldUploads uploads(g_device,encoder,0);
-        need(record_world_instance(encoder,world,bindings,node,node.source,node.source.object.source.camera,*target,
-                target->color,target->depth,false,world_model_uniform(node.source.object),uploads),"render a retained source pose");
-        need(world.finish(),"finish retained source draw");
-        return read(encoder,*target);
+        const auto paint=[&](bool bounded) {
+            const auto encoder=at1VkBeginEncoding(g_device);
+            At1VkRenderPassColorAttachment colors[]{AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT,AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT};
+            colors[0].view=target->color;colors[1].view=target->depth_owner->integer;
+            for(auto &color:colors) {color.loadOp=At1VkLoadOp_Clear;color.storeOp=At1VkStoreOp_Store;}
+            auto depth=AT1_VK_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
+            depth.view=target->depth;depth.depthLoadOp=At1VkLoadOp_Clear;depth.depthStoreOp=At1VkStoreOp_Store;
+            depth.depthClearValue=0.f;
+            auto pass=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;
+            pass.colorAttachmentCount=2;pass.colorAttachments=colors;pass.depthStencilAttachment=&depth;
+            const auto clear=at1VkEncoderBeginRenderPass(encoder,&pass);
+            at1VkRenderPassEnd(clear);
+            if(depth_format==0x32u || depth_format==0x3au)target->depth_owner->native_clear();
+            SceneRenderPass world;
+            SceneBindings bindings;
+            VisualWorldUploads uploads(g_device,encoder,0);
+            need(record_world_instance(encoder,world,bindings,node,node.source,node.source.object.source.camera,*target,
+                    target->color,target->depth,false,world_model_uniform(node.source.object),uploads),"render a retained source pose");
+            need(world.finish(),"finish retained source draw");
+            if(bounded) {
+                const auto &z=*target->depth_owner;
+                need(z.integer_pending() && z.dirty_integer_.area()>0 &&
+                     z.dirty_integer_.area()<plane/2,
+                     "a visible World triangle must not schedule a full scissor integer-depth export");
+            }
+            return read(encoder,*target);
+        };
+        const auto pixels=paint(false);
+        if(verify_bounded_export) {
+            need(target->depth_owner->sampled_integer_,
+                 "first native World paint must serve an actual integer-depth reader");
+            // Reuse the same depth owner after an integer read. The paired
+            // clear establishes both planes before the next World write.
+            // Compare every pixel, including those outside the export.
+            need(paint(true)==pixels,
+                 "bounded World depth export preserves RGBA, exact R32 and D32");
+        }
+        return pixels;
     };
     if(reuse_visual) {
         {
@@ -630,6 +744,8 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
         occupied->geometry_current=false;
         submitted();
         need(room_paint(*occupied,room.get())!=room_planes,"foreground actor must change visible samples");
+        need(occupied->geometry==room->geometry && occupied->world_actions==room->world_actions+1,
+             "a terminal World roster edit preserves the frozen raster plan but owns its actual count");
         const auto before=rgba_z_copy_bytes;
         measure_world=true;
         const auto vacated=room_paint(*room,occupied.get());
@@ -708,7 +824,7 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
         auto installed=visual::VisualTarget::retain_source({77,width,height},1,SC.gen->color,0xffffffu);
         need(bool(installed),"keep the source layout separate from visual target");
         output.publish(make_scene(),installed);
-        const auto paint=[&](VisualSceneOutput::Slot &slot,std::int64_t time,bool reused) {
+        const auto paint=[&](VisualSceneOutput::Slot &slot,std::int64_t time,bool reused,bool replace=false) {
             const auto buffer=gpu::make_buffer(plane*4,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
             const auto encoder=at1VkBeginEncoding(g_device);
             if(!reused) need(output.scene()->record_at(time,encoder,*slot.target),"paint visual owner");
@@ -716,11 +832,17 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
             auto to=AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT;to.buffer=buffer;to.layout={0,width*4,height};
             const At1VkExtent3D extent{width,height,1};
             at1VkEncoderCopyTextureToBuffer(encoder,&from,&to,&extent);
+            const auto recording=output.submission(slot,reused);
+            if (replace) output.publish(make_scene(),installed);
             const auto command=at1VkEncoderFinish(encoder);
             need(command,"finish visual sample");
             const auto index=at1VkSubmit(g_device,1,&command);
             need(index,"submit visual sample");
-            output.submitted(slot,{7,index},reused);
+            output.submitted(recording,{7,index});
+            if (replace) {
+                need(slot.recording==recording.scene && slot.recording!=output.scene(),
+                     "an admission after FIFO publication belongs to the recorded scene");
+            }
             at1VkCommandBufferRelease(command);at1VkEncoderRelease(encoder);
             hw::scene_submitted();
             std::array<unsigned,plane> rgba{};
@@ -731,7 +853,7 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
         auto *first=output.prepare({7,0},group);
         need(first,"reserve first visual target");
         const auto verify_bounds=[&](const auto &slot,const auto &pixels) {
-            const auto proof=output.scene()->black_content_bounds(*slot.target);
+            const auto proof=slot.recording->black_content_bounds(*slot.target);
             need(proof.has_value(),"rigid World triangle must have a bounded black border");
             const auto [left,top,w,h]=*proof;
             need(w<width && h<height,"small triangle must retain a proper subrectangle");
@@ -740,7 +862,7 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
                     need(!(pixels[y*width+x]&0xffffffu),"outside the certified rectangle must be exactly black");
             return *proof;
         };
-        const auto original=paint(*first,100,false);
+        const auto original=paint(*first,100,false,true);
         const auto first_bounds=verify_bounds(*first,original.second);
         const auto red=expected_pose(source.tint,0);
         need(std::equal(original.second.begin(),original.second.end(),red.begin()),"first painted scene matches triangle oracle");
@@ -966,7 +1088,7 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
                 held.push_back(LV.ops.back().world);
                 submitted();
                 previous_poses.push_back(expected_pose(original,offset));
-                expect_pixels(replayed(*held.back()),previous_poses.back(),
+                expect_pixels(replayed(*held.back(),frame==0 && depth_format!=0x30u),previous_poses.back(),
                               "native World image follows its camera and exact Z on the covered samples");
                 for(unsigned prior=0;prior+1<held.size();++prior)
                     need(replayed(*held[prior])==previous_poses[prior],"camera update changed a retained native World pose");
@@ -1551,16 +1673,7 @@ void seed_pool_fixture() {
         live::motion_prefix_before_draw(encoder,op,true);
         const bool captured=g.motion && g.motion->native && g.motion->native->seed;
         need(captured==admitted,"bounded production prefix");
-        if (!captured) return op;
-        auto &t=*g.motion->native;
-        // Prefix ownership is independent of the legacy raster command
-        // stream. A stable world instance admits the source; this fixture
-        // verifies the retained planes, so it does not draw that instance.
-        auto instance=std::make_shared<live::WorldInstance>();
-        instance->source.object.instance=1;
-        instance->source.object.lifetime=1;
-        instance->source.object.source.camera.identity=1;
-        t.actions.emplace_back(OwnedScene::World{std::move(instance)});
+        // The retained seed itself is the complete, drawable composition.
         return op;
     };
     const auto capture=[&](At1VkEncoder encoder,live::Gen &g,unsigned token,std::uint64_t layout) {
@@ -2167,6 +2280,7 @@ void scene_fork_recycled_color_fixture() {
 
 #ifndef AT1_NATIVE_PC_ONLY
 #include "../textures/resident_texture_alias_vulkan.cpp"
+#include "scheduled_picture_vulkan.inc"
 #endif
 
 int main(int argc,char **argv) try {
@@ -2379,6 +2493,10 @@ int main(int argc,char **argv) try {
     }
     if(argc==2 && std::string_view(argv[1])=="world-source-images") {
         hw::native_source_image_pixels();
+        return 0;
+    }
+    if(argc==2 && std::string_view(argv[1])=="scheduled-picture") {
+        scheduled_picture_pixels();
         return 0;
     }
     if(argc==2 && std::string_view(argv[1])=="native-source-sprites") {
