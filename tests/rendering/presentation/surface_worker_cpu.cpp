@@ -86,9 +86,12 @@ int main() {
     assert(acquired && acquired->image.texture==image && !worker.take_image());
 
     worker.begin_submission();
-    SurfaceWorker::admitted(42,&worker);
-    assert(worker.wait_for_admission()==42);
     worker.present(surface,image);
+    // Native command recording may still be blocked before a fence exists.
+    // The source thread returned and WSI retains the acquired drawable.
+    assert(!worker.admission() && worker.busy() && !entered.try_acquire());
+    SurfaceWorker::admitted(42,&worker);
+    assert(worker.admission()==42);
     // The submit driver still owns this drawable. The source caller already
     // returned, and WSI must not call Present until the accepted receipt.
     assert(worker.busy() && releases==0 && !entered.try_acquire() && !worker.take_completion());
@@ -111,7 +114,7 @@ int main() {
     worker.begin_submission();
     SurfaceWorker::admitted(43,&worker);
     worker.accepted(SurfaceWorker::Clock::now()); // fast driver returns before WSI dispatch
-    assert(worker.wait_for_admission()==43);
+    assert(worker.admission()==43);
     worker.present(surface,image);
     entered.acquire();
     const auto hidden=SurfaceWorker::Clock::now();

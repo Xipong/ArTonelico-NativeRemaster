@@ -37,6 +37,7 @@ public:
         x_scale_=source->views().x_scale;
     }
     void reset() noexcept {
+        ++reset_epoch_;
         for (auto &slot:slots_) {
             slot.recording.reset();
             if (slot.target)slot.target->recording.reset();
@@ -83,12 +84,29 @@ public:
             std::to_string(slot.target->generation())+" for layout "+std::to_string(layout_.generation));
     }
 
-    void submitted(Slot &slot,Fence fence,bool reused) {
+    // FIFO publication may select another scene before Vulkan admits this
+    // recording. Retain the exact owner, including across a display reset.
+    struct Submission {
+        Slot *slot{};
+        Scene::Lease scene;
+        std::uint64_t reset_epoch{};
+        bool reused{};
+    };
+    Submission submission(Slot &slot,bool reused) const {
+        return {&slot,scene_,reset_epoch_,reused};
+    }
+    void submitted(const Submission &recording,Fence fence) {
+        auto &slot=*recording.slot;
         slot.submitted=fence;
+        if (recording.reset_epoch!=reset_epoch_) return;
         last_slot_=&slot;
-        if (reused) return; // same queue: the read extends the slot's last consumer
-        scene_->recording_submitted(*slot.target);
-        slot.recording=scene_->reusable_recording(*slot.target) ? scene_ : nullptr;
+        if (recording.reused) return;
+        recording.scene->recording_submitted(*slot.target);
+        slot.recording=recording.scene->reusable_recording(*slot.target) ? recording.scene : nullptr;
+    }
+
+    void submitted(Slot &slot,Fence fence,bool reused) {
+        submitted(submission(slot,reused),fence);
     }
 
     // The render owner selects a slot before acquiring a drawable. It owns
@@ -160,6 +178,7 @@ private:
     At1VkDevice device_;
     Scene::Lease scene_;
     Slot *last_slot_{};
+    std::uint64_t reset_epoch_{};
     ::at1::vulkan_scene::VisualLayout layout_{};
     std::uint32_t depth_max_{};
     float x_scale_{};

@@ -25,6 +25,7 @@ public:
         At1VkStatus status{};
         Clock::time_point submitted{},returned{};
         bool retired{};
+        std::int64_t native_record_cpu_ns{-1};
     };
 
     explicit SurfaceWorker(void (*wake)(),void (*dispatch_sent_messages)()=nullptr)
@@ -51,29 +52,23 @@ public:
         return result;
     }
     // There is exactly one acquired drawable. Its recorder can release the
-    // source FIFO after admission, while WSI waits for native acceptance.
+    // source FIFO while native command recording and admission are pending.
     void begin_submission() {
         std::lock_guard lock(mutex_);
-        admitted_.reset();
+        admitted_.store(0,std::memory_order_relaxed);
         accepted_={};
     }
     static void admitted(At1VkSubmissionIndex index,void *userdata) {
-        auto &worker=*static_cast<SurfaceWorker *>(userdata);
-        {
-            std::lock_guard lock(worker.mutex_);
-            worker.admitted_=index;
-        }
-        worker.changed_.notify_all();
+        static_cast<SurfaceWorker *>(userdata)->admitted_.store(index,std::memory_order_release);
     }
-    At1VkSubmissionIndex wait_for_admission() {
-        std::unique_lock lock(mutex_);
-        changed_.wait(lock,[this] {return admitted_.has_value();});
-        return *admitted_;
+    At1VkSubmissionIndex admission() const {
+        return admitted_.load(std::memory_order_acquire);
     }
-    void accepted(Clock::time_point time) {
+    void accepted(Clock::time_point time,std::int64_t native_record_cpu_ns=-1) {
         {
             std::lock_guard lock(mutex_);
             accepted_=time;
+            completion_.native_record_cpu_ns=native_record_cpu_ns;
         }
         changed_.notify_all();
     }
@@ -224,7 +219,7 @@ private:
     std::atomic<Phase> phase_{Phase::idle};
     At1VkSurface surface_{};
     At1VkTexture submitted_{};
-    std::optional<At1VkSubmissionIndex> admitted_;
+    std::atomic<At1VkSubmissionIndex> admitted_{};
     Clock::time_point accepted_{};
     std::uint64_t frame_{};
     At1VkInstance instance_{};

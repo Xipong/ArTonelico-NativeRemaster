@@ -185,7 +185,7 @@ def main():
              'at1VkRenderPassDrawIndirectWithState', 'at1VkRenderPassDrawIndirectCountWithState',
              'at1VkDeviceCreateRenderPipeline','at1VkCreateRasterMaterial')
     if not args.pc_material_only:
-        wraps += ('at1VkSubmitWithAdmission',)
+        wraps += ('at1VkSubmitWithAdmission', 'at1VkEncoderFinish')
     subprocess.run([cxx, *objects, '-Wl,--gc-sections', *['-Wl,--wrap=' + name for name in wraps],
                     '-pthread', library, '-Wl,-rpath,' + str(library.parent), '-o', binary], check=True, timeout=90)
     if args.build_only:
