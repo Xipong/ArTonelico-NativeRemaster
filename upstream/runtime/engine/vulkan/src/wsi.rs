@@ -48,6 +48,10 @@ struct SurfaceState {
     texture: Option<Arc<Texture>>,
     next_slot: usize,
     unavailable: u32,
+    // A positive client request raced a compositor-owned zero extent. Keep
+    // the adapter until an acquire observes restoration, even before the
+    // first generation exists. An explicit zero-size request stays dormant.
+    occluded_device: Option<Arc<Device>>,
 }
 
 impl Default for SurfaceState {
@@ -58,6 +62,7 @@ impl Default for SurfaceState {
             texture: None,
             next_slot: 0,
             unavailable: At1VkSurfaceGetCurrentTextureStatus_Error,
+            occluded_device: None,
         }
     }
 }
@@ -528,6 +533,20 @@ impl SurfaceFrame {
     }
 }
 
+enum ConfigureError {
+    Minimized,
+    Driver(vk::Result),
+    Contract(&'static str),
+}
+
+impl From<vk::Result> for ConfigureError {
+    fn from(error: vk::Result) -> Self { Self::Driver(error) }
+}
+
+impl From<&'static str> for ConfigureError {
+    fn from(message: &'static str) -> Self { Self::Contract(message) }
+}
+
 impl SwapchainGeneration {
     unsafe fn create(
         surface: &Surface,
@@ -535,7 +554,7 @@ impl SwapchainGeneration {
         config: &At1VkSurfaceConfiguration,
         old: Option<&Arc<Self>>,
         preserve_pixels: bool,
-    ) -> Result<Arc<Self>, String> {
+    ) -> Result<Arc<Self>, ConfigureError> {
         if !device.swapchain_enabled {
             return Err(
                 "window rendering requires VK_KHR_swapchain; headless rendering does not".into(),
@@ -547,20 +566,16 @@ impl SwapchainGeneration {
         let loader = &surface.instance.surface_loader;
         let physical = device.adapter.raw;
         if !loader
-            .get_physical_device_surface_support(physical, device.adapter.queue_family, surface.raw)
-            .map_err(|error| error.to_string())?
+            .get_physical_device_surface_support(physical, device.adapter.queue_family, surface.raw)?
         {
             return Err("the selected graphics queue cannot present to this surface".into());
         }
         let caps = loader
-            .get_physical_device_surface_capabilities(physical, surface.raw)
-            .map_err(|error| error.to_string())?;
+            .get_physical_device_surface_capabilities(physical, surface.raw)?;
         let formats = loader
-            .get_physical_device_surface_formats(physical, surface.raw)
-            .map_err(|error| error.to_string())?;
+            .get_physical_device_surface_formats(physical, surface.raw)?;
         let modes = loader
-            .get_physical_device_surface_present_modes(physical, surface.raw)
-            .map_err(|error| error.to_string())?;
+            .get_physical_device_surface_present_modes(physical, surface.raw)?;
         let format = vk::Format::from_raw(config.format as i32);
         if !srgb_formats(&formats).contains(&config.format) {
             return Err("surface format is unavailable in the sRGB nonlinear color space".into());
@@ -575,6 +590,9 @@ impl SwapchainGeneration {
         if usage.is_empty() || config.usage & !(caps.supported_usage_flags.as_raw() & WINDOW_USAGE) != 0 {
             return Err("surface image usage is not supported".into());
         }
+        if caps.max_image_extent.width == 0 || caps.max_image_extent.height == 0 {
+            return Err(ConfigureError::Minimized);
+        }
         let extent = if caps.current_extent.width == u32::MAX {
             vk::Extent2D {
                 width: config
@@ -588,7 +606,7 @@ impl SwapchainGeneration {
             caps.current_extent
         };
         if extent.width == 0 || extent.height == 0 {
-            return Err("surface is minimized".into());
+            return Err(ConfigureError::Minimized);
         }
         let latency = config.maximumFrameLatency.clamp(1, MAX_FRAME_SLOTS);
         let mut image_count = latency.saturating_add(1).max(caps.min_image_count);
@@ -635,7 +653,7 @@ impl SwapchainGeneration {
         ));
         let result = loader.create_swapchain(&create, None);
         trace_vulkan(format_args!("end vkCreateSwapchainKHR result={result:?}"));
-        let raw = result.map_err(|error| error.to_string())?;
+        let raw = result?;
         let mut generation = Self {
             raw,
             loader,
@@ -660,8 +678,7 @@ impl SwapchainGeneration {
         };
         generation.images = generation
             .loader
-            .get_swapchain_images(raw)
-            .map_err(|error| error.to_string())?;
+            .get_swapchain_images(raw)?;
         if generation.images.is_empty() {
             return Err("Vulkan returned a swapchain without images".into());
         }
@@ -689,8 +706,7 @@ impl SwapchainGeneration {
                                         .layer_count(1),
                                 ),
                             None,
-                        )
-                        .map_err(|error| error.to_string())?,
+                        )?,
                 );
                 generation.device.counters.texture_views.fetch_add(1, Ordering::Relaxed);
             }
@@ -704,16 +720,14 @@ impl SwapchainGeneration {
                 generation
                     .device
                     .raw
-                    .create_semaphore(&vk::SemaphoreCreateInfo::default(), None)
-                    .map_err(|error| error.to_string())?,
+                    .create_semaphore(&vk::SemaphoreCreateInfo::default(), None)?,
             );
         }
         for _ in 0..slot_count {
             let acquire = generation
                 .device
                 .raw
-                .create_semaphore(&vk::SemaphoreCreateInfo::default(), None)
-                .map_err(|error| error.to_string())?;
+                .create_semaphore(&vk::SemaphoreCreateInfo::default(), None)?;
             let fence = if generation.maintenance.supported() {
                 match generation
                     .device
@@ -723,7 +737,7 @@ impl SwapchainGeneration {
                     Ok(fence) => fence,
                     Err(error) => {
                         generation.device.raw.destroy_semaphore(acquire, None);
-                        return Err(error.to_string());
+                        return Err(error.into());
                     }
                 }
             } else {
@@ -1282,6 +1296,7 @@ unsafe fn configure(
     let device = clone_handle::<Device, _>(config.device);
     let mut state = surface.state.lock();
     state.unavailable = At1VkSurfaceGetCurrentTextureStatus_Error;
+    state.occluded_device = None;
     if let Err(error) = state.discard_current() {
         drop(state);
         device.report_error(
@@ -1324,17 +1339,27 @@ unsafe fn configure(
             state.unavailable = 0;
             state.reap_retired();
         }
-        Err(message) => {
-            // The current extent can become zero independently of the
-            // requested window size (for example during a Win32 minimize).
-            if message == "surface is minimized" {
-                state.unavailable = At1VkSurfaceGetCurrentTextureStatus_Occluded;
-            }
+        Err(ConfigureError::Minimized) => {
+            state.unavailable = At1VkSurfaceGetCurrentTextureStatus_Occluded;
+            state.occluded_device = Some(device);
+        }
+        Err(ConfigureError::Driver(vk::Result::ERROR_OUT_OF_DATE_KHR)) => {
+            state.unavailable = At1VkSurfaceGetCurrentTextureStatus_Outdated;
+        }
+        Err(ConfigureError::Driver(vk::Result::ERROR_SURFACE_LOST_KHR)) => {
+            state.unavailable = At1VkSurfaceGetCurrentTextureStatus_Lost;
+        }
+        Err(ConfigureError::Driver(vk::Result::ERROR_DEVICE_LOST)) => {
             drop(state);
-            device.report_error(
-                At1VkErrorType_Validation,
-                &format!("configure swapchain: {message}"),
-            );
+            device.device_lost("device lost configuring swapchain");
+        }
+        Err(ConfigureError::Driver(code)) => {
+            drop(state);
+            device.report_error(At1VkErrorType_Internal, &format!("configure swapchain: {code}"));
+        }
+        Err(ConfigureError::Contract(message)) => {
+            drop(state);
+            device.report_error(At1VkErrorType_Validation, &format!("configure swapchain: {message}"));
         }
     }
 }
@@ -1347,6 +1372,7 @@ pub unsafe extern "C" fn at1VkSurfaceUnconfigure(surface: At1VkSurface) {
     let surface = ref_handle::<Surface, _>(surface);
     let mut state = surface.state.lock();
     state.unavailable = At1VkSurfaceGetCurrentTextureStatus_Error;
+    state.occluded_device = None;
     if let Err(error) = state.discard_current() {
         eprintln!("[at1-vulkan] unconfigure surface: {error}");
     }
@@ -1389,6 +1415,37 @@ pub unsafe extern "C" fn at1VkSurfaceGetCurrentTexture(
     } else {
         surface.state.lock()
     };
+    if let Some(device) = state.occluded_device.as_ref() {
+        // SDL can restore a window to exactly its old size without a resize
+        // notification. Query WSI on its worker, then let the normal owner
+        // configure the replacement generation from its latest settings.
+        let caps = surface.instance.surface_loader.get_physical_device_surface_capabilities(
+            device.adapter.raw, surface.raw,
+        );
+        match caps {
+            Ok(caps) if caps.current_extent.width == 0 || caps.current_extent.height == 0 ||
+                    caps.max_image_extent.width == 0 || caps.max_image_extent.height == 0 => {}
+            Ok(_) | Err(vk::Result::ERROR_OUT_OF_DATE_KHR) => {
+                state.unavailable = At1VkSurfaceGetCurrentTextureStatus_Outdated;
+                state.occluded_device = None;
+            }
+            Err(vk::Result::ERROR_SURFACE_LOST_KHR) => {
+                state.unavailable = At1VkSurfaceGetCurrentTextureStatus_Lost;
+                state.occluded_device = None;
+            }
+            Err(error) => {
+                let device = state.occluded_device.take().unwrap();
+                state.unavailable = At1VkSurfaceGetCurrentTextureStatus_Error;
+                drop(state);
+                if error == vk::Result::ERROR_DEVICE_LOST {
+                    device.device_lost("device lost checking occluded surface");
+                } else {
+                    device.report_error(At1VkErrorType_Internal, &format!("check occluded surface: {error}"));
+                }
+                return;
+            }
+        }
+    }
     if state.unavailable != 0 {
         out.status = state.unavailable;
         return;

@@ -9,6 +9,9 @@ static std::binary_semaphore entered(0), proceed(0);
 static std::counting_semaphore<> wakes(0);
 static At1VkTexture image=reinterpret_cast<At1VkTexture>(17);
 static unsigned releases{};
+static At1VkSurface replacement = reinterpret_cast<At1VkSurface>(19);
+static At1VkSurface old_surface{};
+static At1VkSurfaceConfiguration observed_config{};
 static auto present_status=At1VkStatus_Outdated;
 static auto acquisition_status=At1VkSurfaceGetCurrentTextureStatus_SuccessOptimal;
 
@@ -27,6 +30,21 @@ extern "C" At1VkStatus at1VkSurfacePresent(At1VkSurface) {
 extern "C" void at1VkTextureRelease(At1VkTexture texture) {
     assert(texture==image);
     ++releases;
+}
+
+extern "C" void at1VkSurfaceConfigurePreservingContents(At1VkSurface, const At1VkSurfaceConfiguration *config) {
+    observed_config = *config;
+    entered.release();
+    proceed.acquire();
+}
+extern "C" void at1VkSurfaceRelease(At1VkSurface surface) {
+    assert(surface == old_surface);
+    entered.release();
+    proceed.acquire();
+}
+extern "C" At1VkSurface at1VkCreateSurface(At1VkInstance, const At1VkSurfaceDescriptor *descriptor) {
+    assert(descriptor->kind == At1VkNativeSurfaceKind_Win32);
+    return replacement;
 }
 
 void saturated_queue() {
@@ -106,5 +124,37 @@ int main() {
     entered.acquire();
     worker.wait();
     worker.discard_acquisition();
+    worker.wait();
     assert(!worker.take_image() && releases==3);
+    wakes.acquire(); // timeout
+    wakes.acquire(); // acquired, then discarded
+    wakes.acquire(); // discard returned
+
+    // A resize arriving during acquire preserves the source thread and the
+    // single drawable limit. The stale image is released on the WSI thread.
+    worker.acquire(surface);
+    entered.acquire();
+    assert(!worker.can_update());
+    proceed.release();
+    wakes.acquire();
+    assert(worker.can_update() && worker.acquired_status()==acquisition_status);
+    auto config = AT1_VK_SURFACE_CONFIGURATION_INIT;
+    config.width = 1224; config.height = 768;
+    worker.configure(surface, config);
+    config.width = 640;
+    entered.acquire();
+    assert(releases==4 && observed_config.width==1224 && observed_config.height==768);
+    assert(worker.busy() && !worker.can_update() && !worker.take_image());
+    worker.acquire(surface);
+    proceed.release();
+    wakes.acquire();
+
+    old_surface = surface;
+    worker.replace(surface, nullptr, {At1VkNativeSurfaceKind_Win32, nullptr, nullptr, 1});
+    entered.acquire(); // old surface final retirement can block in the driver
+    assert(worker.replacing() && !worker.can_update() && !worker.take_replacement());
+    proceed.release();
+    wakes.acquire();
+    assert(worker.replacing() && worker.take_replacement()==replacement && !worker.replacing());
+    assert(worker.can_update() && !worker.take_replacement());
 }

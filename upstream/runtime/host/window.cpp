@@ -2067,12 +2067,8 @@ void poll() {
         }
 #endif
         if (e.type == SDL_WINDOWEVENT) {
-            if (e.window.event == SDL_WINDOWEVENT_SIZE_CHANGED || e.window.event == SDL_WINDOWEVENT_RESIZED ||
-                e.window.event == SDL_WINDOWEVENT_MINIMIZED || e.window.event == SDL_WINDOWEVENT_HIDDEN ||
-                e.window.event == SDL_WINDOWEVENT_DISPLAY_CHANGED)
-            // A window notice is not a gameplay suspension. Publishing a
-            // transient false here retires the ACK and any queued click even
-            // for ENTER/EXPOSED. State handles actual focus/geometry changes.
+            // Update focus and drawable once, before the cursor, controller
+            // and menu handlers observe this window event.
             g_desktop.handle(e, !g_menu.is_open() && !g_port_gate[0].blocked(), ps2::g_options.widescreen, ps2::frames_run());
             if(e.window.event==SDL_WINDOWEVENT_FOCUS_LOST||e.window.event==SDL_WINDOWEVENT_MINIMIZED) {
                 if(g_settings.tick(SDL_GetTicks(),false,set_player_video))menu_paint();
@@ -2094,12 +2090,12 @@ void poll() {
         const bool menu_owned = system_controls_event(e) || menu_event(e);
         drain_native_actions();
         if (menu_owned) {
-            g_desktop.handle(e, false, ps2::g_options.widescreen, ps2::frames_run());
+            if (e.type != SDL_WINDOWEVENT) g_desktop.handle(e, false, ps2::g_options.widescreen, ps2::frames_run());
             drain_native_actions();
             continue;
         }
         g_desktop.validate_pointer_pulses(ps2::frames_run());
-        g_desktop.handle(e, !g_menu.is_open() && !g_port_gate[0].blocked(), ps2::g_options.widescreen, ps2::frames_run());
+        if (e.type != SDL_WINDOWEVENT) g_desktop.handle(e, !g_menu.is_open() && !g_port_gate[0].blocked(), ps2::g_options.widescreen, ps2::frames_run());
         const auto pad_id = g_pads[0] ? SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(g_pads[0])) : -1;
         const auto pad_family = g_pads[0] ? at1_host_input::family(SDL_GameControllerGetType(g_pads[0]),
             SDL_GetHintBoolean(SDL_HINT_GAMECONTROLLER_USE_BUTTON_LABELS, SDL_TRUE)) : ps2::at1_input_prompts::Device::unknown_pad;

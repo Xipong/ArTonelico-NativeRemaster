@@ -32,6 +32,7 @@ class HostPresentation(unittest.TestCase):
         runtime = ROOT / 'upstream/runtime'
         subprocess.run(compiler + ['-std=c++20', '-Wall', '-Wextra', '-Werror', '-pthread',
                                   '-I' + str(runtime / 'runtime/src/render/gpu'),
+                                  '-I' + str(runtime / 'runtime/include'),
                                   '-I' + str(runtime / 'engine/vulkan/include'),
                                   str(ROOT / 'tests/rendering/presentation/surface_worker_cpu.cpp'),
                                   '-o', str(binary)], check=True, timeout=120)

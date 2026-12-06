@@ -22,7 +22,7 @@ bool draw_original_hud(const State &state,const Vertex *vertices,int count,const
     const auto &pair=*proof;
     at1::hud_bridge::Draw draw;
     const auto refused=[](){g_hud_refused.fetch_add(1,std::memory_order_relaxed);return false;};
-    if(g_mode!=Mode::primary || !g_device || !g_surface ||
+    if(g_mode!=Mode::primary || !g_device || !has_surface() ||
        !at1::hud_bridge::admit(state,vertices,count,pair,draw))return refused();
 
     // Commit preceding ordered work before publishing this window layer.
@@ -94,7 +94,7 @@ bool draw_hud_caption(const at1::native_ui::CanvasTarget &target,const at1::nati
     const auto fail=[&](const char *why){if(reason)*reason=why;g_hud_refused.fetch_add(1,std::memory_order_relaxed);return false;};
     const auto *proof=at1::hud_source::active;
     if(!proof || !at1::hud_source::current(*proof) || !canvas.source_paint || canvas.glyph_mode ||
-       g_mode!=Mode::primary || !g_device || !g_surface)return fail("window-hud-caption-owner");
+       g_mode!=Mode::primary || !g_device || !has_surface())return fail("window-hud-caption-owner");
     const auto &paint=*canvas.source_paint;
     const auto owns=[&](std::uint64_t source,int x,int y) {
         return int(source&65535u)-1728*16==x && int((source>>16)&65535u)-1824*16==y &&
