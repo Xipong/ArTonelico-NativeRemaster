@@ -28,3 +28,8 @@ The [caption fixtures](../../../tests/ui/test_native_battle_captions.py) check b
 Confirm the asset and source owner before changing typography. [inspect_battle_typography_sources.py](../../../tools/inspect_battle_typography_sources.py) identifies pinned retail inputs. [compare_battle_typography.py](../../../tools/compare_battle_typography.py) compares artwork coverage and bounds; a localized DDS or screenshot is not the original source.
 
 Check source geometry, tint, alpha, depth and viewport before changing a font. Acceptance needs matching live battle states, submenu and background changes, transitions, reset/load and non-caption pixels. CPU fixtures and [offscreen readback](native-ui-render-slice.md#verification) establish narrower contracts.
+
+Set `AT1_BATTLE_ATLAS_EXTENT` to the original 10,267-byte compressed battle
+atlas to exercise the metrics command with eight authored 4× RGBA name images.
+The test checks ink bounds, alpha threshold and centroid from the JSON report.
+[Metrics regression](../../../tests/ui/test_battle_typography_metrics.py).
