@@ -52,6 +52,24 @@ def inventory(elf_path, rpk_path):
     return rows
 
 
+_LOW_NIBBLES = bytes(value & 15 for value in range(256))
+_HIGH_NIBBLES = bytes(value >> 4 for value in range(256))
+
+
+def indexed_rgba(raw, size, palette, packed):
+    if packed:
+        # TIM indices are a linear low-nibble-first stream, including images
+        # with odd row width whose next row starts in the same source byte.
+        indices = bytearray(2 * len(raw))
+        indices[::2] = raw.translate(_LOW_NIBBLES)
+        indices[1::2] = raw.translate(_HIGH_NIBBLES)
+    else:
+        indices = raw
+    image = Image.frombytes('P', size, indices)
+    image.putpalette(palette, 'RGBA')
+    return image.convert('RGBA')
+
+
 def decode_tm2(data):
     if len(data) < 64 or data[:4] != b'TIM2' or struct.unpack_from('<H', data, 6)[0] != 1 or data[5] != 0:
         raise ValueError('unsupported TIM2 count/alignment')
@@ -73,11 +91,11 @@ def decode_tm2(data):
     palette = [clut[i:i+4] for i in range(0, cs, 4)]
     if it == 5 and not (ct & 128):
         palette = [palette[(i & ~24) | ((i & 8) << 1) | ((i & 16) >> 1)] for i in range(256)]
-    indices = raw if it == 5 else bytes(n for b in raw for n in (b & 15, b >> 4))
-    image = Image.frombytes('RGBA', (width, height), b''.join(palette[i] for i in indices))
+    palette = b''.join(palette)
+    image = indexed_rgba(raw, (width, height), palette, it == 4)
     meta = dict(width=width, height=height, image_type=it, clut_type=ct,
                 tex0=f'{tex0:016x}', tex1=f'{tex1:016x}', image_offset=16+hs,
-                image_size=ims, clut_size=cs, clut_rgba_sha256=sha(b''.join(palette)),
+                image_size=ims, clut_size=cs, clut_rgba_sha256=sha(palette),
                 raw_image_sha256=sha(raw), alpha_extrema=list(image.getchannel('A').getextrema()))
     return image, meta
 
@@ -109,8 +127,7 @@ def decode_tim(data):
         c = struct.unpack_from('<H', data, 20+i*2)[0]
         palette.append(bytes(((c & 31)*255//31, ((c>>5)&31)*255//31,
                              ((c>>10)&31)*255//31, 128 if c else 0)))
-    indices = raw if flags == 9 else bytes(n for b in raw for n in (b & 15, b >> 4))
-    image = Image.frombytes('RGBA', (width, ih), b''.join(palette[i] for i in indices))
+    image = indexed_rgba(raw, (width, ih), b''.join(palette), flags == 8)
     return image, dict(width=width,height=ih,image_type='TIM4' if flags==8 else 'TIM8',
         clut_banks=ch, preview_clut_bank=0, alpha_certification='UNVERIFIED-original-TIM-conversion-needed',
         alpha_extrema=list(image.getchannel('A').getextrema()), raw_image_sha256=sha(raw))

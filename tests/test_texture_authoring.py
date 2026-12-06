@@ -33,6 +33,25 @@ class TextureAuthoring(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'unsupported'):decode_tm2(tm2(32))
         with self.assertRaises(ValueError):decode_tm2(tm2()[:-1])
 
+    def test_bc3_alpha_palette_ties_and_packing_across_block_rows(self):
+        # Exercise every endpoint distance, every input inside each interval
+        # and both zeros and nonzero endpoints. Decode the produced selectors.
+        rgba = np.zeros((256*4, 19*4, 4), dtype=np.uint8)
+        expected = bytearray()
+        for distance in range(256):
+            low = 255-distance if distance%2 else 0
+            high = low+distance
+            palette = [high,low]+[((7-i)*high+i*low)//7 for i in range(1,7)]
+            for column in range(19):
+                values = [low,high]+[low+min(distance,column*14+i) for i in range(14)]
+                rgba[distance*4:distance*4+4,column*4:column*4+4,3] = np.reshape(values,(4,4))
+                indices = [min(range(8),key=lambda i: abs(palette[i]-v)) for v in values]
+                bits = sum(idx << (3*i) for i,idx in enumerate(indices))
+                expected.extend(bytes([high,low])+bits.to_bytes(6,'little'))
+        blocks = encode_bc3(Image.fromarray(rgba))[128:]
+        actual = b''.join(blocks[offset:offset+8] for offset in range(0,len(blocks),16))
+        self.assertEqual(actual,expected)
+
     def test_dds_bc3_dimensions_header_alpha_extrema_and_error(self):
         alpha=np.array([0,1,10,23,44,67,88,98,104,107,117,124,126,127,128,128],dtype=np.uint8).reshape(4,4)
         rgba=np.zeros((4,4,4),dtype=np.uint8);rgba[:,:,:3]=[81,81,120];rgba[:,:,3]=alpha
