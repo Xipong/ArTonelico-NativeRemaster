@@ -69,6 +69,13 @@ extern "C" void __wrap_at1VkEncoderCopyTexturePair(At1VkEncoder enc,const At1VkT
     observe_copy(dst[0].texture);observe_copy(dst[1].texture);
     __real_at1VkEncoderCopyTexturePair(enc,src,dst,size);
 }
+#ifdef AT1_VK_HAS_TEXTURE_COPY_TRIPLE
+extern "C" void __real_at1VkEncoderCopyTextureTriple(At1VkEncoder,const At1VkTexelCopyTextureInfo *,const At1VkTexelCopyTextureInfo *,const At1VkExtent3D *);
+extern "C" void __wrap_at1VkEncoderCopyTextureTriple(At1VkEncoder enc,const At1VkTexelCopyTextureInfo *src,const At1VkTexelCopyTextureInfo *dst,const At1VkExtent3D *size) {
+    for(unsigned i=0;i<3;++i)observe_copy(dst[i].texture);
+    __real_at1VkEncoderCopyTextureTriple(enc,src,dst,size);
+}
+#endif
 
 namespace ps2::renderer::gpu {
 namespace {
