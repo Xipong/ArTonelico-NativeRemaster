@@ -22,7 +22,9 @@ using Lease = std::shared_ptr<const Bytes>;
 class Cache {
     struct Job {
         std::promise<Lease> result;
-        std::shared_future<Lease> ready = result.get_future().share();
+        std::shared_future<Lease> ready;
+
+        Job() : ready(result.get_future().share()) {}
     };
     // Owned by the synchronous reader until it removes this request from
     // the entry. Only the loader touches waiters after publishing ready.
