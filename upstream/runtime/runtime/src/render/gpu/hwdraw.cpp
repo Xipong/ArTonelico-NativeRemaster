@@ -1868,8 +1868,6 @@ struct WorldUvResident final : scene_source::WorldUvLease {
 };
 std::map<std::array<std::uint32_t,2>,std::weak_ptr<const WorldUvNumber>> world_uv_literals;
 std::array<std::uint32_t,2> world_uv_literal_cursor{};
-std::shared_ptr<const WorldUvResident> resolve_world_uv_value(At1VkEncoder,
-    const std::shared_ptr<scene_source::WorldUvValue> &,const std::function<void()> &before_compute={});
 WorldParameters field_model_parameters;
 struct WorldPreparedNative;
 struct WorldDrawPreparation {
@@ -8738,8 +8736,7 @@ std::shared_ptr<WorldUvResident> materialize_world_uv(At1VkEncoder encoder,
     return result;
 }
 
-std::shared_ptr<const WorldUvResident> resolve_world_uv_value(At1VkEncoder encoder,
-        const std::shared_ptr<scene_source::WorldUvValue> &value,const std::function<void()> &before_compute) {
+std::shared_ptr<const WorldUvResident> resolve_world_uv_value(const std::shared_ptr<scene_source::WorldUvValue> &value) {
     if(!value)return {};
     std::shared_ptr<const scene_source::WorldUvExpression> expression;
     {
@@ -8753,7 +8750,7 @@ std::shared_ptr<const WorldUvResident> resolve_world_uv_value(At1VkEncoder encod
     if(!expression)throw std::runtime_error("Native UV value has no source or resident lease");
     // A later visual sample may move a dependency, so retain its render
     // binding while the source expression is available.
-    if(expression->program)resolve_world_uv_value(encoder,expression->program->uv,before_compute);
+    if(expression->program)resolve_world_uv_value(expression->program->uv);
     auto result=resident_world_uv_words(scene_source::world_uv_words(value).value());
     // Only a producer within this source frame can move with its camera.
     // Older untouched history is a captured numeric value, not another scene.
@@ -8781,7 +8778,7 @@ using WorldUvSamples=std::unordered_map<std::shared_ptr<const WorldUvResident>,s
 std::shared_ptr<const WorldUvResident> sample_world_uv_value(At1VkEncoder encoder,
         const std::shared_ptr<scene_source::WorldUvValue> &value,std::int64_t time_ns,
         WorldUvSamples &samples,const std::function<void()> &before_compute) {
-    const auto source=resolve_world_uv_value(encoder,value,before_compute);
+    const auto source=resolve_world_uv_value(value);
     if(!source || !source->sampled_source)return source;
     if(auto prior=samples.find(source);prior!=samples.end())return prior->second;
     const auto &expression=*source->sampled_source;
@@ -13326,9 +13323,10 @@ bool scene_plan_until(std::uint32_t upto,std::span<const ScenePartyParam> params
         const auto limit=std::min(LV.ops.size(),start+64);
         do {
             const auto &op=LV.ops[LV.planned_clears++];
-            // Seals and layout cuts only publish or release CPU-owned leases.
+            // Seals, layout cuts and authored UV endpoints only publish or release host-owned values.
             // An absorbed draw can still name a source requiring an ordered resolve.
-            if (op.src || (op.kind!=LOp::SceneSeal && op.kind!=LOp::LayoutCut && op.kind!=LOp::Absorbed))
+            if (op.src || (op.kind!=LOp::SceneSeal && op.kind!=LOp::LayoutCut &&
+                           op.kind!=LOp::WorldUv && op.kind!=LOp::Absorbed))
                 LV.device_work_end=LV.planned_clears;
         } while(LV.planned_clears<limit && LV.ops[LV.planned_clears].after<=upto);
         resolve_uniform_clears(std::span(LV.ops).subspan(start,LV.planned_clears-start),upto,params);
@@ -13528,7 +13526,7 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
             break;
         case LOp::Absorbed: break;
         case LOp::WorldUv:
-            resolve_world_uv_value(enc,op.world_uv,[&] { world_pass.interrupt_for_independent_input(); });
+            resolve_world_uv_value(op.world_uv);
             break;
         case LOp::Authored: {
             const auto &work=LV.authored[op.param];
