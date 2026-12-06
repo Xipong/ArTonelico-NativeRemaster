@@ -8,6 +8,7 @@
 #include "ps2/memory.hpp"
 #include <cassert>
 #include <cstring>
+#include <future>
 #include <iostream>
 #include <source_location>
 #include <stdexcept>
@@ -251,6 +252,22 @@ void party_with_hidden_burst() {
         if(draw.hud)check(hud::current(*draw.hud) && draw.hud->first.family==hud::Family::party_card);
     }
 }
+void viewport_during_present_ack() {
+    const at1::ui_coordinates::DisplayMetrics initial{640,448,1280,896,29};
+    auto resized=initial;
+    resized.drawable_width=1920;
+    window_ui::publish_display(initial);
+    check(window_ui::display()==initial);
+    window_ui::publish_display(resized);
+    // A paused acknowledgement owns the same mutex as actual Present.
+    // Even a new reader with no cached viewport must see the completed resize.
+    std::unique_lock pending(window_ui::display_mutex);
+    auto reader=std::async(std::launch::async,[]{return window_ui::display();});
+    const auto status=reader.wait_for(std::chrono::seconds(3));
+    pending.unlock();
+    check(reader.get()==resized && status==std::future_status::ready);
+    check(window_ui::display()==resized);
+}
 void native_resource_identity() {
     auto texture=draw_values().texture;check(hud::valid(texture));
     texture.palette.image={at1_tim2_transfer::kNativeSourceBit|8,1,3};texture.palette.count=16;
@@ -365,7 +382,7 @@ int main() try {
     }
     begin();auto s=panel(hp,2);hud::enabled=false;reject(s);
     begin();s=panel(hp,2);window_ui::publish_display({});reject(s);
-    pointer_group_source();native_resource_identity();party_with_hidden_burst();
+    viewport_during_present_ack();pointer_group_source();native_resource_identity();party_with_hidden_burst();
     std::cout<<"NATIVE_HUD_SOURCE PASS primitives="<<primitives<<" owner_refusals="<<rejections<<" checks="<<checks
         <<" source_values=immutable pointer_roster=complete CPU_RAM=unchanged\n";
 } catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}
