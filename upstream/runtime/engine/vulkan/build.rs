@@ -184,25 +184,81 @@ fn run_shader_tool(command: &mut std::process::Command) {
 // an optimized-away or newly introduced binding to drift from the host ABI.
 fn check_shader_bindings(words: &[u32], entry: &Entry) {
     use std::collections::{BTreeMap, BTreeSet};
+
+    #[derive(Clone, Copy)]
+    enum Type {
+        Sampler,
+        Image { dim: u32, sampled: u32 },
+        Struct,
+        Pointer { storage: u32, pointee: u32 },
+    }
+
     assert!(words.len() >= 5 && words[0] == 0x07230203, "invalid SPIR-V header");
-    let (mut sets, mut bindings) = (BTreeMap::new(), BTreeMap::new());
+    let (mut sets, mut bindings, mut types, mut variables) =
+        (BTreeMap::new(), BTreeMap::new(), BTreeMap::new(), BTreeMap::new());
+    let (mut block, mut buffer_block) = (BTreeSet::new(), BTreeSet::new());
+    let mut entry_points = 0;
+    let execution_model = match entry.stage {
+        "Vertex" => 0,
+        "Fragment" => 4,
+        "Compute" => 5,
+        _ => panic!("unsupported stage: {}", entry.stage),
+    };
     let mut i = 5;
     while i < words.len() {
         let count = (words[i] >> 16) as usize;
         assert!(count > 0 && i + count <= words.len(), "malformed SPIR-V instruction");
-        // OpDecorate; Binding = 33, DescriptorSet = 34.
-        if words[i] & 0xffff == 71 && count == 4 {
-            match words[i+2] {
-                33 => { bindings.insert(words[i+1], words[i+3]); },
-                34 => { sets.insert(words[i+1], words[i+3]); },
-                _ => {}
+        let inst = &words[i..i+count];
+        // Inspect only the interface of the validated, optimized module.
+        match words[i] & 0xffff {
+            15 => { // OpEntryPoint
+                entry_points += 1;
+                assert!(count >= 5 && inst[1] == execution_model
+                    && inst[3] == u32::from_le_bytes(*b"main") && inst[4] == 0,
+                    "entry-point ABI mismatch: {}", entry.file);
             }
+            25 => { types.insert(inst[1], Type::Image { dim: inst[3], sampled: inst[7] }); }
+            26 => { types.insert(inst[1], Type::Sampler); }
+            30 => { types.insert(inst[1], Type::Struct); }
+            32 => { types.insert(inst[1], Type::Pointer { storage: inst[2], pointee: inst[3] }); }
+            59 => { variables.insert(inst[2], (inst[1], inst[3])); }
+            71 => match inst[2] { // OpDecorate
+                2 => { block.insert(inst[1]); }
+                3 => { buffer_block.insert(inst[1]); }
+                33 => { bindings.insert(inst[1], inst[3]); }
+                34 => { sets.insert(inst[1], inst[3]); }
+                _ => {}
+            },
+            _ => {}
         }
         i += count;
     }
-    let actual: BTreeSet<_> = bindings.iter().map(|(id, binding)|
-        (*sets.get(id).expect("descriptor set decoration"), *binding)).collect();
-    let expected: BTreeSet<_> = entry.bindings.iter().map(|&(set, binding, _)| (set, binding)).collect();
+    assert_eq!(entry_points, 1, "expected exactly one entry point: {}", entry.file);
+    assert_eq!(sets.len(), bindings.len(), "incomplete descriptor decorations: {}", entry.file);
+    let mut actual = BTreeMap::new();
+    for (id, binding) in bindings {
+        let set = *sets.get(&id).expect("descriptor set decoration");
+        let &(pointer, storage) = variables.get(&id).expect("descriptor variable");
+        let &Type::Pointer { storage: pointer_storage, pointee } =
+            types.get(&pointer).expect("descriptor pointer type")
+            else { panic!("descriptor is not a pointer: {}", entry.file); };
+        assert_eq!(pointer_storage, storage, "descriptor storage class mismatch");
+        let kind = match (storage, types.get(&pointee)) {
+            (0, Some(Type::Sampler)) => "SAMPLER",
+            (0, Some(Type::Image { dim: 6, .. })) => "INPUT_ATTACHMENT",
+            (0, Some(Type::Image { sampled: 1, .. })) => "SAMPLED_IMAGE",
+            (0, Some(Type::Image { sampled: 2, .. })) => "STORAGE_IMAGE",
+            (2, Some(Type::Struct)) if buffer_block.contains(&pointee) => "STORAGE_BUFFER",
+            (2, Some(Type::Struct)) if block.contains(&pointee) => "UNIFORM_BUFFER",
+            (12, Some(Type::Struct)) if block.contains(&pointee) => "STORAGE_BUFFER",
+            _ => panic!("unsupported descriptor {set}:{binding} in {}", entry.file),
+        };
+        assert!(actual.insert((set, binding), kind).is_none(),
+            "duplicate descriptor {set}:{binding}: {}", entry.file);
+    }
+    let expected: BTreeMap<_, _> = entry.bindings.iter()
+        .map(|&(set, binding, kind)| ((set, binding), kind)).collect();
+    assert_eq!(expected.len(), entry.bindings.len(), "duplicate registry descriptor");
     assert_eq!(actual, expected, "descriptor metadata mismatch: {}", entry.file);
 }
 
@@ -219,7 +275,12 @@ fn build_shader_programs(root: &std::path::Path) {
     for &(program, entries) in PROGRAMS {
         let mut metadata = String::new();
         for entry in entries {
-            let id = if let Some(&id) = binaries.get(entry.file) { id } else {
+            let id = if let Some(&(id, previous)) = binaries.get(entry.file) {
+                let previous: &Entry = previous;
+                assert_eq!(previous.stage, entry.stage, "shared stage mismatch: {}", entry.file);
+                assert_eq!(previous.bindings, entry.bindings, "shared descriptor mismatch: {}", entry.file);
+                id
+            } else {
                 let id = binaries.len();
                 let source = shaders.join(entry.file);
                 let spv = out.join(format!("shader_{id}.spv"));
@@ -236,7 +297,7 @@ fn build_shader_programs(root: &std::path::Path) {
                     .map(|w| u32::from_le_bytes(w.try_into().unwrap())).collect();
                 check_shader_bindings(&words, entry);
                 writeln!(generated, "static SHADER_{id}: &[u32] = &{words:?};").unwrap();
-                binaries.insert(entry.file, id);
+                binaries.insert(entry.file, (id, entry));
                 id
             };
             let bindings = entry.bindings.iter().map(|(set, binding, kind)|
