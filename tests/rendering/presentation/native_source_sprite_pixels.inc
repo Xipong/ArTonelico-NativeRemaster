@@ -563,6 +563,47 @@ static void retained_sprite_damage_pixels() {
     toggle.events=std::make_shared<OwnedScene::CanvasEvents>(OwnedScene::CanvasEvents{
         {0,moved.ink,moved.bounds},{2,{},{}},{3,moved.ink,moved.bounds}});
     auto timed=with_canvas(15,toggle);
+    {
+        const auto expected=paint(*timed,nullptr,false,1);
+        timed->source_time_ns=1;
+        auto bank=make_gen(width,height,width,height);
+        bank->defer_visual(timed);
+        const auto enc=at1VkBeginEncoding(g_device);
+        measure_world=true;
+        const auto before=world_raster_draws;
+        materialize_visual_surface(enc,*bank,true);
+        measure_world=false;
+        need(world_raster_draws==before,"a physical read reuses the submitted Canvas and Screen raster");
+        const auto &receipt=bank->source_paint.recording;
+        need(receipt && !bank->source_paint.raster_current &&
+             timed->reuse_recording(*timed,*receipt,3) && !timed->reuse_recording(*timed,*receipt,2),
+             "source color reuse follows Canvas visibility at the requested sample");
+        const auto buffer=read_planes(enc,bank->color,bank->depth_owner->integer,bank->depth);
+        const auto commands=at1VkEncoderFinish(enc);
+        need(commands && at1VkSubmit(g_device,1,&commands),"submit ordered physical scene transfer");
+        at1VkCommandBufferRelease(commands);at1VkEncoderRelease(enc);
+        std::array<unsigned,3*width*height> actual;
+        need(read_replay_buffer(buffer,sizeof actual,actual.data()) && actual==expected,
+             "the source reader receives the submitted RGBA, R32 and D32 samples");
+        at1VkBufferRelease(buffer);
+        hw::scene_submitted();
+
+        // The active visual slot still holds time one. Source time two hides
+        // the ink, so the physical reader must execute the new scene itself.
+        timed->source_time_ns=2;
+        bank->defer_visual(timed);
+        const auto changed=at1VkBeginEncoding(g_device);
+        measure_world=true;
+        materialize_visual_surface(changed,*bank,true);
+        measure_world=false;
+        const auto new_receipt=bank->source_paint.recording;
+        need(world_raster_draws>before && new_receipt &&
+             timed->reuse_recording(*timed,*new_receipt,2) && !timed->reuse_recording(*timed,*new_receipt,3),
+             "the independently painted physical sample presents only its actual operands");
+        const auto updated=at1VkEncoderFinish(changed);
+        need(updated && at1VkSubmit(g_device,1,&updated),"submit the changed physical operands");
+        at1VkCommandBufferRelease(updated);at1VkEncoderRelease(changed);hw::scene_submitted();
+    }
     const auto check_change=[&](OwnedScene &from,OwnedScene &to,std::int64_t old_time,std::int64_t time,
                                 std::array<unsigned,4> expected_area) {
         const auto old=paint(from,nullptr,false,old_time);
