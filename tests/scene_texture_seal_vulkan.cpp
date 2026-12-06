@@ -359,7 +359,7 @@ int seal_run() {
         ++*static_cast<unsigned *>(count);
         return false;
     }, &destination_attempts);
-    need(!refused_destination && destination_attempts==1 && preview.audit_bank,
+    need(!refused_destination && destination_attempts==1 && preview.generation,
          "refused destination must leave a reversible source selection");
     // A refused consumer leaves the native working color available to the
     // next producer. Its partial write must preserve the untouched half.
@@ -431,11 +431,23 @@ int seal_run() {
     count_seal_work=false;
     need(!fail_color_allocation && allocation_refused,"allocation fault was not refused");
     const auto refused=hw::scene_picture({fixture_color,width,height,202},true);
-    need(!refused.width && !hw::scene_seal_texture(),"failed allocation published a source");
+    need(!refused.selected() && !refused.width,"failed allocation published a source");
+    try {
+        (void)hw::scene_seal_texture();
+        throw std::runtime_error("missing selected target accepted");
+    } catch(const std::logic_error &error) {
+        const std::string_view message=error.what();
+        need(message.find("no selected target")!=message.npos && message.find("frame=202")!=message.npos,
+             "missing target diagnostic omitted the selection or frame");
+    }
     seal_submit(); seal_expect(latest,blue);
     seal_reset();hw::scene_extent(pw,ph,width,height);
     seal_solid(0,0,width,height,0,red,true);
     auto recovered=seal_selected(203); seal_submit(); seal_expect(recovered,red);
+    const auto wrong=hw::scene_picture({fixture_color,width+1,height,203},true);
+    need(wrong.selection==hw::ScenePicture::Selection::logical_extent && wrong.generation==recovered.generation &&
+         wrong.owner_width==width && wrong.owner_height==height,"wrong scanout extent lost its actual color owner");
+
 
     // A fresh retained-color fork may get an error handle, not nullptr.
     // Use an extent with no recyclable color and fail only the next create.

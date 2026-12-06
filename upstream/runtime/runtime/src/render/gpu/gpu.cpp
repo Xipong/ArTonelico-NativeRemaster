@@ -3597,11 +3597,15 @@ static std::uint64_t scene_copy_pitch(native_video::SceneExtent extent) {
     return (std::uint64_t(extent.width)*4+255)&~255ull;
 }
 
-static bool scene_extent_fits(native_video::SceneExtent extent) {
+static const char *scene_extent_error(native_video::SceneExtent extent) {
+    if (!extent.width || !extent.height) return "empty native scene extent";
+    if (extent.width>g_video_limits.maxTextureDimension2D || extent.height>g_video_limits.maxTextureDimension2D)
+        return "native scene extent exceeds the Vulkan image limit";
     const auto limit=std::min(g_video_limits.maxBufferSize,g_video_limits.maxStorageBufferBindingSize);
-    return extent.width && extent.height && extent.width<=g_video_limits.maxTextureDimension2D &&
-        extent.height<=g_video_limits.maxTextureDimension2D && scene_copy_pitch(extent)<=limit/extent.height;
+    if (scene_copy_pitch(extent)>limit/extent.height) return "native scene copy exceeds the Vulkan buffer limit";
+    return nullptr;
 }
+static bool scene_extent_fits(native_video::SceneExtent extent) { return !scene_extent_error(extent); }
 
 static bool window_scene_extents_fit(std::uint32_t width, std::uint32_t height, int percent) {
     // Admit both the original 4:3 movie source and the configured scene aspect.
@@ -3830,18 +3834,12 @@ bool scene_audit_includes(std::uint64_t frame) {
 }
 }
 
-static native_video::Rect original_output_rect() {
-    return native_video::fit(static_cast<int>(g_surface_width), static_cast<int>(g_surface_height), false);
-}
-
-static void audit_scene(std::uint64_t frame, bool sealed, bool non_movie_source,
-                        const native_video::BlitParams &blit, const char *reason,
-                        const std::uint32_t (&detail)[6], const native_video::Rect &candidate) {
-    const auto fitted = sealed ? candidate : original_output_rect();
-    std::fprintf(stderr, "[at1-scene-audit] frame=%llu route=%s raster=%ux%u viewport=%ux%u fitted=%dx%d+%d,%d wide_source=%u detail=%x,%x,%x,%x,%x,%x reason=%s\n",
-                 static_cast<unsigned long long>(frame), sealed ? "native" : "source-import", blit.source_width, blit.source_height, blit.target_width, blit.target_height,
-                 fitted.width, fitted.height, fitted.x, fitted.y,
-                 unsigned(non_movie_source), detail[0], detail[1], detail[2], detail[3], detail[4], detail[5], reason);
+static void audit_scene(std::uint64_t frame,bool non_movie_source,
+                        const native_video::BlitParams &blit,const hw::ScenePicture &scene,const native_video::Rect &rect) {
+    const auto &d=scene.detail;
+    std::fprintf(stderr, "[at1-scene-audit] frame=%llu route=native raster=%ux%u viewport=%ux%u fitted=%dx%d+%d,%d wide_source=%u detail=%x,%x,%x,%x,%x,%x reason=%s\n",
+                 static_cast<unsigned long long>(frame),blit.source_width,blit.source_height,blit.target_width,blit.target_height,
+                 rect.width,rect.height,rect.x,rect.y,unsigned(non_movie_source),d[0],d[1],d[2],d[3],d[4],d[5],scene.reason());
 }
 
 void advance_blank_source(::at1::camera::AspectRatio next_aspect) {
@@ -3865,30 +3863,34 @@ void seal_pc_scene(PreparedSource &next,const DisplaySource &src,native_video::R
                    native_video::BlitParams &blit,std::uint64_t source_frame,bool non_movie_source,
                    bool target_wide,::at1::camera::AspectRatio next_aspect) {
     const bool audit=capture_scene_audit(source_frame);
-    if (!g_pc_scene || !src.native_color) throw std::runtime_error("source scanout has no native surface");
+    const auto fail=[&](const char *reason,const hw::ScenePicture &scene={}) {
+        char detail[448];
+        std::snprintf(detail,sizeof detail,
+            "Native source publication: %s (frame=%llu color=%llu source=%ux%u owner=%llu logical=%ux%u "
+            "scene=%ux%u drawable=%ux%u image_limit=%u buffer_limit=%llu)",
+            reason,static_cast<unsigned long long>(source_frame),static_cast<unsigned long long>(src.native_color),src.width,src.height,
+            static_cast<unsigned long long>(scene.generation),scene.owner_width,scene.owner_height,scene.width,scene.height,
+            g_surface_width,g_surface_height,g_video_limits.maxTextureDimension2D,
+            static_cast<unsigned long long>(std::min(g_video_limits.maxBufferSize,g_video_limits.maxStorageBufferBindingSize)));
+        throw std::logic_error(detail);
+    };
+    if (!g_pc_scene) fail("native scene recorder is unavailable");
+    if (!src.native_color) fail("scanout has no source color identity");
     hw::scene_party_finish_source(source_frame,target_wide);
     const auto scene=hw::scene_picture({src.native_color,src.width,src.height,source_frame},
         non_movie_source,audit);
-    const native_video::SceneExtent produced{scene.width,scene.height};
-    bool sealed=false;
-    if (scene_extent_fits(produced) && g_blit_layout) {
-        hw::scene_position(static_cast<std::uint32_t>(g_commands.size()));
-        if (auto owned=hw::scene_seal_texture()) {
-            next.picture.side_balloon=owned.dialogue;
-            next.picture.pointer_geometry=owned.geometry;
-            next.texture.texture=std::move(owned);
-            // The seal owns the old chart. native_scene_extent below sets
-            // the next writer's chart, not the sealed publication's identity.
-            next.layout=ps2::renderer::authored_scene::layout.load(std::memory_order_acquire);
-            blit.source_width=produced.width;blit.source_height=produced.height;
-            sealed=true;
-        }
-    }
-    if (audit) audit_scene(source_frame,sealed,non_movie_source,blit,
-        sealed ? scene.reason : "native scanout texture unavailable",scene.detail,rect);
-    // The completed source retains its chart. The next draw takes the next
-    // source's projection and the current host drawable extent.
-    if (!sealed) throw std::runtime_error("source scanout has no native surface picture");
+    if (!scene.selected()) fail(scene.reason(),scene);
+    if (const auto error=scene_extent_error({scene.width,scene.height})) fail(error,scene);
+    if (!g_blit_layout) fail("presentation descriptor layout is unavailable",scene);
+    hw::scene_position(static_cast<std::uint32_t>(g_commands.size()));
+    auto owned=hw::scene_seal_texture();
+    next.picture.side_balloon=owned.dialogue;
+    next.picture.pointer_geometry=owned.geometry;
+    next.texture.texture=std::move(owned);
+    // The sealed bank keeps the chart in which it was produced.
+    next.layout=ps2::renderer::authored_scene::layout.load(std::memory_order_acquire);
+    blit.source_width=scene.width;blit.source_height=scene.height;
+    if (audit) audit_scene(source_frame,non_movie_source,blit,scene,rect);
     const auto hardware_rect=native_video::fit(int(g_surface_width),int(g_surface_height),next_aspect);
     auto hardware=native_video::scene_extent(hardware_rect.width,hardware_rect.height,g_render_percent);
     if (!scene_extent_fits(hardware)) hardware={};

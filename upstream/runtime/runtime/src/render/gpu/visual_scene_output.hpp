@@ -113,7 +113,6 @@ public:
         if (same_extent) {
             auto target=Target::retain(layout,next_generation_,same_extent->target->color(),
                 same_extent->target->depth(),depth_max_,x_scale_);
-            if (!target) throw std::runtime_error("cannot bind existing visual images to the new layout");
             replace_target(*same_extent,std::move(target));
             return same_extent;
         }
@@ -131,7 +130,6 @@ public:
         Texture depth(at1VkDeviceCreateTexture(device_,&desc),at1VkTextureRelease);
         if (!color || !depth) throw std::runtime_error("cannot allocate visual color/depth images");
         auto target=Target::retain(layout,next_generation_,color.get(),depth.get(),depth_max_,x_scale_);
-        if (!target) throw std::runtime_error("cannot create visual image views");
         auto group=make_group(target->views().color);
         if (!group) throw std::runtime_error("cannot sample visual color image");
         if (free_slot->group) at1VkDescriptorSetRelease(free_slot->group);

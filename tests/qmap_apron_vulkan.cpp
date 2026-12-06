@@ -237,7 +237,7 @@ void wide_clear_scanout() {
     };
     const auto capture=[&](std::uint64_t bp,unsigned token) {
         const auto scene=hw::scene_picture(source(bp,token),true,true);
-        need(scene.width==w && scene.height==h && scene.audit_bank,"wide source not published");
+        need(scene.width==w && scene.height==h && scene.generation,"wide source not published");
         auto buffer=make_buffer(std::uint64_t(pitch)*h,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
         hw::scene_position(static_cast<unsigned>(g_commands.size()));
         seal_scene_pixels(buffer,pitch);
@@ -1546,7 +1546,7 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
         const auto depth_view=hw::scene_attachment().depth;
         const auto picture=hw::scene_picture({fixture_color,w,h,token},claimed,true);
         if (picture.width!=w || picture.height!=h) {
-            std::cerr<<"Qmap picture "<<token<<" "<<picture.reason<<" "<<picture.width<<'x'<<picture.height<<" detail";
+            std::cerr<<"Qmap picture "<<token<<" "<<picture.reason()<<" "<<picture.width<<'x'<<picture.height<<" detail";
             for (auto d:picture.detail) std::cerr<<' '<<std::hex<<d;
             std::cerr<<std::dec<<'\n';
         }

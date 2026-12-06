@@ -3719,7 +3719,6 @@ void publish_visual_scene(At1VkEncoder,const LOp &op) {
     const auto target=scene::VisualTarget::retain_source(
         {chart,std::uint32_t(surface.w),std::uint32_t(surface.h)},surface.id,
         surface.color,0xffffffu,surface.x_scale);
-    if (!target) throw std::runtime_error("Visual surface ownership failed");
     struct Owner { std::shared_ptr<const void> color;scene::VisualTarget::Lease target; };
     auto owner=std::make_shared<const Owner>(Owner{std::move(color_owner),target});
     if (!publication) {
@@ -7266,9 +7265,11 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
 
 ScenePicture scene_picture(const SceneDisplay &d, bool non_movie_source, bool audit) {
     using namespace live;
+    const Gen *color_owner=nullptr;
     const auto compatible=[&](const Gen *g) {
-        return g && g->color && d.color_resource && g->color_resource==d.color_resource &&
-            d.width==g->logical_w && d.height==g->logical_h;
+        if (!g || !d.color_resource || g->color_resource!=d.color_resource) return false;
+        color_owner=g;
+        return g->color && d.width==g->logical_w && d.height==g->logical_h;
     };
     if(!saved_colors.empty())admit_saved_color(d.color_resource);
     DeferredScene *bank=nullptr;
@@ -7292,11 +7293,19 @@ ScenePicture scene_picture(const SceneDisplay &d, bool non_movie_source, bool au
             current ? SC.triangles : bank->triangles,current ? SC.rgba8_draws : bank->rgba8_draws,
             current ? SC.sprites : bank->sprites,current ? SC.canvases : bank->canvases};
     }
-    if(audit) {
-        picture.reason=SC.selection ? current ? "native target" : "native retained target" : "native surface unavailable";
-        picture.audit_bank=SC.selection ? SC.selection->id : 0;
-        if(!SC.selection) std::copy_n(SC.culprit,6,picture.detail);
+    const auto *owner=SC.selection ? SC.selection : color_owner;
+    if(owner) {
+        picture.generation=owner->id;
+        picture.owner_width=owner->logical_w;picture.owner_height=owner->logical_h;
     }
+    using Selection=ScenePicture::Selection;
+    if(SC.selection) picture.selection=current ? Selection::current : Selection::retained;
+    else if(owner) {
+        if(!owner->color) picture.selection=Selection::no_image;
+        else if(owner->logical_w!=d.width || owner->logical_h!=d.height) picture.selection=Selection::logical_extent;
+        else picture.selection=Selection::no_chart;
+    }
+    if(audit && !SC.selection) std::copy_n(SC.culprit,6,picture.detail);
     return picture;
 }
 
@@ -7759,22 +7768,30 @@ void scene_restore_surface_values(std::vector<SceneSurfaceValue> values) {
     }
 }
 
-SceneTexture scene_seal_texture(SceneTextureDestination destination, void *context) try {
+SceneTexture scene_seal_texture(SceneTextureDestination destination, void *context) {
     using namespace live;
     auto *selected = SC.selection;
-    if (!selected || !selected->color) return {};
+    const auto fail=[&](const char *reason) {
+        char detail[288];
+        std::snprintf(detail,sizeof detail,"Native scanout seal: %s (frame=%llu target=%llu color=%llu extent=%dx%d)",
+            reason,static_cast<unsigned long long>(SC.boundary),static_cast<unsigned long long>(selected?selected->id:0),
+            static_cast<unsigned long long>(selected?selected->color_resource:0),selected?selected->w:0,selected?selected->h:0);
+        throw std::logic_error(detail);
+    };
+    if (!selected) fail("no selected target");
+    if (!selected->id) fail("missing target generation");
+    if (!selected->color) fail("selected target has no color image");
     auto owner=color_lease(*selected);
+    if (!owner) fail("cannot retain selected color image");
     // No partially published party/portrait seal if the tape cannot grow.
     LV.ops.reserve(LV.ops.size()+1);
     LV.sealed_colors.reserve(LV.sealed_colors.size()+1);
     if (destination && !destination(selected->color, context)) return {};
-    scene_seal_selection();
-    LV.sealed_colors.push_back(owner);
-    selected->sealed_color = owner;
-    // The selected bank, not the newest EE snapshot, owns input geometry.
+    const auto side=scene_dialogue_selected();
+    // The selected bank owns input geometry. Complete its potentially
+    // allocating projection before appending the seal to the ordered tape.
     // A retained, unwritten color keeps this exact immutable source payload.
     if (!selected->pointer_geometry && SC.non_movie_source) {
-        const auto side=scene_dialogue_selected();
         const auto frame=side ? side.source : selected->pointer_roster.source;
         const auto source=at1::presented_geometry::find(frame);
         const bool balloon=source && side && source->dialogue_serial==side.serial &&
@@ -7782,12 +7799,15 @@ SceneTexture scene_seal_texture(SceneTextureDestination destination, void *conte
         if (source && (balloon || selected->pointer_roster.complete(*source)))
             selected->pointer_geometry=at1::presented_geometry::project(source,selected->id,selected->x_scale,balloon?side.dx:0);
     }
+    scene_seal_selection();
+    LV.sealed_colors.push_back(owner);
+    selected->sealed_color=owner;
     return {selected->color,std::move(owner),selected->id,
         static_cast<std::uint32_t>(selected->w),static_cast<std::uint32_t>(selected->h),
         SC.non_movie_source && selected->requires_visual_scene,
-        selected->encounter_field,scene_dialogue_selected(),SC.non_movie_source?selected->pointer_geometry:desktop_input::GeometryReceipt{},
+        selected->encounter_field,side,SC.non_movie_source?selected->pointer_geometry:desktop_input::GeometryReceipt{},
         selected->sealed_color_serial};
-} catch (const std::bad_alloc &) { return {}; }
+}
 
 std::uint64_t scene_encounter_field(std::uint64_t resource) {
     if(const auto *g=surface_generation(resource,false))return g->encounter_field;
@@ -12735,7 +12755,7 @@ void materialize_visual_surface(At1VkEncoder encoder,Gen &surface,bool observed)
         if (prior.scene==scene.get()) applied=prior.draws;
         else if (!prior.scene && !scene->seed && scene->clear==std::array<std::uint8_t,4>{}) applied=0;
     }
-    if (!output || !scene->record(scene->source_time_ns,encoder,*output,physical,applied))
+    if (!scene->record(scene->source_time_ns,encoder,*output,physical,applied))
         throw std::runtime_error("Native visual surface materialization failed");
     // A source reader can also follow the display seal in the same command
     // buffer. Its color lease keeps these exact pixels through presentation.

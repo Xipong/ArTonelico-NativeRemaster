@@ -13,6 +13,7 @@
 #include <iostream>
 #include <iterator>
 #include <memory>
+#include <stdexcept>
 #include <string_view>
 #include <vector>
 
@@ -125,8 +126,16 @@ void target_leases(At1VkDevice device) {
         independent=gpu::VisualTarget::retain(layout,3,other_color.image,other_depth.image,0xffffff);
         assert(owned && alias && independent);
         assert(!owned->disjoint(*alias) && owned->disjoint(*independent));
-        assert(!gpu::VisualTarget::retain({1,width+1,height},4,color.image,depth.image,0xffffff));
-        assert(!gpu::VisualTarget::retain(layout,4,color.image,depth.image,0xffffff,0));
+        const auto invalid_target=[&](gpu::VisualLayout chart,float projection,std::string_view invariant) {
+            try {
+                gpu::VisualTarget::retain(chart,4,color.image,depth.image,0xffffff,projection);
+            } catch(const std::invalid_argument &error) {
+                return std::string_view(error.what()).find(invariant)!=std::string_view::npos;
+            }
+            return false;
+        };
+        assert(invalid_target({1,width+1,height},1,"color attachment: image extent mismatch"));
+        assert(invalid_target(layout,0,"color attachment: invalid projection scale"));
     }
     // All producer handles are gone. The leased target remains writable and
     // independent of the next output target until its final reader releases it.
