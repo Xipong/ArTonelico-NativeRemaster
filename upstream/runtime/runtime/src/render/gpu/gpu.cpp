@@ -153,25 +153,26 @@ struct DisplayReceipt {
 
 void acknowledge_present(const DisplayReceipt &image, bool success, const SurfaceWorker::Completion &completion) {
     if (!g_present_inflight.exchange(false)) return; // terminal loss and completion cannot both retire it
-    const auto live_source=g_inflight_present_source.exchange(0);
-    const auto source=image.ack_source;
-    if (const auto visible=image.visible; success && visible) {
-        if (!completion.retired) desktop_input::pointer_bridge().shown_scene(
+    const auto source=g_inflight_present_source.exchange(0);
+    const bool shown=success && !completion.retired;
+    if (const auto visible=image.visible; shown && visible) {
+        desktop_input::pointer_bridge().shown_scene(
             native_pointer_source_timeline(visible),native_pointer_source_frame(visible),
             image.camera,image.viewport_matches ? image.geometry : desktop_input::GeometryReceipt{},1);
-        session_timing::session.image_visible(image.timing,completion.returned);
+        // A tracked source publishes its image together with its ACK below.
+        if (!image.ack_source) session_timing::session.image_visible(image.timing,completion.returned);
     }
-    host_presentation::completed(success,native_pointer_source_frame(source),completion.returned);
-    at1::window_ui::commit_presented(image.window,success && !completion.retired);
-    auto side=image.side;
     const auto scanout=native_pointer_source_frame(source);
+    // A successful native Present still counts after suspension. Its revoked
+    // source cannot produce a second ACK or publish stale image provenance.
+    host_presentation::completed(success,shown ? scanout : 0,completion.returned);
+    at1::window_ui::commit_presented(image.window,shown);
+    auto side=image.side;
     if (!side.shown_at(scanout)) side={};
-    if (live_source) native_pointer_presented(live_source,success,image.viewport_matches,image.geometry);
-    if (source) {
-        session_timing::session.acknowledged(image.timing,success,completion.returned);
-        if (success) hitch_history::observe(hitch_history::Counter::original_ack, scanout);
-    }
-    if (success && image.viewport_matches && side && tail_trace::includes(scanout)) {
+    if (source) native_pointer_presented(source,shown,image.viewport_matches,image.geometry);
+    if (image.ack_source) session_timing::session.acknowledged(image.timing,shown,completion.returned);
+    if (shown && source) hitch_history::observe(hitch_history::Counter::original_ack, scanout);
+    if (shown && source && image.viewport_matches && side && tail_trace::includes(scanout)) {
         std::fprintf(stderr,"[dialogue-side-present] timeline=%llu source=%llu paint=%llu generation=%llu slot=%x serial=%llu dx=%d x_scale=%.8f\n",
             static_cast<unsigned long long>(native_pointer_source_timeline(source)),
             static_cast<unsigned long long>(scanout),static_cast<unsigned long long>(side.source),
