@@ -12393,11 +12393,21 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             // The clipped Field seed supplies every plane inside its rectangle.
             // Only the remainder of the disturbed background needs the authored clear.
             const Box dirty=previous_suffix.value_or(Box{0,0,width,height});
+            std::array<At1VkRect2D,4> rectangles;
+            std::size_t count=0;
             scene_snapshot_batch::outside(dirty,patch,[&](Box area) {
-                auto clear_pass=pass(true,false,area);
+                rectangles[count++]={area.x,area.y,area.w,area.h};
+            });
+            if (count==1) {
+                const auto &r=rectangles.front();
+                auto clear_pass=pass(true,false,{r.x,r.y,r.width,r.height});
                 if(!clear_pass)throw std::runtime_error("Cannot clear uncovered Field background");
                 end_pass(clear_pass);
-            });
+            } else if (count) {
+                const auto desc=pass_descriptor(false,false,dirty);
+                if(!at1VkEncoderClearRenderRectangles(encoder,&desc,count,rectangles.data()))
+                    throw std::runtime_error("Cannot clear uncovered Field background");
+            }
             if (dirty.area())replay_depth.native_clear();
         }
         if (initial) {
