@@ -152,8 +152,24 @@ mod tests {
             assert_eq!(read(),[1,2,3,4]);
             submit_and_wait(&[]);
             assert_eq!(read(),[1,2,3,5]);
+            // Teardown may cancel a pending packet after its allocating thread
+            // and public device handle have already retired. Only the private
+            // stream should retain the cancelled upload and its destination.
+            let pending = at1VkDeviceCreateUploadStream(handle);
+            let abandoned = at1VkBeginDeferredEncoding(handle);
+            assert_eq!(at1VkEncoderSealPendingUploads(abandoned),1);
+            assert_eq!(at1VkUploadStreamEnter(pending,abandoned),1);
+            write(handle,raw,0,&[99]);
+            assert_eq!(at1VkUploadStreamLeave(pending,abandoned),1);
+            at1VkEncoderRelease(abandoned);
+            let live_buffer = Arc::downgrade(&buffer);
+            let live_device = Arc::downgrade(&device);
             drop((buffer,device));
             at1VkDeviceRelease(handle);
+            assert!(live_buffer.upgrade().is_some());
+            at1VkUploadStreamRelease(pending);
+            assert!(live_buffer.upgrade().is_none());
+            assert!(live_device.upgrade().is_none());
             at1VkInstanceRelease(instance);
         }
     }
