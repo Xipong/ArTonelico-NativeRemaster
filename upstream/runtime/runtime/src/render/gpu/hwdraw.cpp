@@ -13471,6 +13471,7 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                 auto &surface=*op.g;
                 surface.requires_visual_scene=true;
                 if (!surface.motion) {
+                    close_world();check_world();
                     motion_begin_native(surface,op);
                     if (!motion_snapshot_seed(enc,surface)) throw std::runtime_error("Cannot retain authored surface dependency");
                 }
@@ -13538,7 +13539,7 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
         case LOp::SourceCopy:
         case LOp::Copy: {  // source and destination reads own independent ordered snapshots
             if (!op.rect[2] || !op.rect[3]) break;
-            if (op.kind==LOp::Copy || op.copy_exact_depth) resolve_depth(op.g);
+            if (op.copy_exact_depth) resolve_depth(op.g);
             LV.encoded_work=true;
 
             if (op.kind==LOp::SourceCopy && op.g->motion && op.g->motion->native) {
@@ -13551,7 +13552,11 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
             const auto emit_copy=[&](batch::Rect r, unsigned plane,bool with_depth=false) {
                 const SceneEncodeTime::Scope timed(scene_time,SceneEncodeTime::snapshot);
                 const auto &depth=op.g->depth_owner;
-                if (with_depth || plane==2) depth->ensure_integer(enc,unsigned(op.g->w),unsigned(op.g->h));
+                if (with_depth || plane==2) {
+                    // A later member of a grouped color copy can also request Z.
+                    resolve_depth(op.g);
+                    depth->ensure_integer(enc,unsigned(op.g->w),unsigned(op.g->h));
+                }
                 const auto from=plane==2 ? depth->integer : op.g->color;
                 At1VkTexture to;
                 if (plane==1) {
@@ -14084,6 +14089,7 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                 check_world();
             }
             if (!g.motion) {
+                close_world();check_world();
                 motion_begin_native(g,op);
                 if (!motion_snapshot_seed(enc,g)) throw std::runtime_error("Cannot retain native surface resource");
             }
@@ -14700,8 +14706,9 @@ void scene_submitted() {
     std::erase_if(withdrawn_targets,[](std::uint64_t color) {
         const auto it=native_targets.find(color);
         if(it==native_targets.end())return true;
-        const auto &bank=it->second;
+        auto &bank=it->second;
         if(bank.owned() || (bank.gen && bank.gen.get()==SC.selection))return false;
+        if(bank.gen)LV.retired.push_back(std::move(bank.gen));
         native_targets.erase(it);
         return true;
     });

@@ -528,6 +528,18 @@ void native_depth_owner_fixture() {
     for (unsigned i=0;i<observations;++i)
         need(std::ranges::all_of(results[i],[&](unsigned pixel){return pixel==expected[i];}),
              "late color and shared depth must retain their independent ordered pixels");
+    // Unregistering the most recent color does not end the lifetime of
+    // shared depth. The survivor's later read still observes that producer.
+    sibling->defer_visual(first);
+    LV.retired.push_back(std::move(sibling));
+    scene_submitted();
+    encoder=at1VkBeginEncoding(g_device);
+    queue_visual_read(*target,true);
+    scene_encode(encoder,~0u);
+    const auto after_retirement=read(encoder,*target->depth_owner,target->depth);
+    need(std::ranges::all_of(after_retirement,[](unsigned pixel){return pixel==0xabcdef12u;}),
+         "retiring the last color writer lost a live sibling's depth");
+    scene_submitted();
     std::cout<<"Native D32 owner: retained prefix, poisoned raw reuse, saturated history and explicit integer reads preserve depth.\n";
 }
 
