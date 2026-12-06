@@ -56,12 +56,46 @@ int main() {
         });
         entered.wait(false);
         auto reader = std::async(std::launch::async, [&] { return get(1); });
+        // A request for the just-validated member also completes while
+        // the original loader is stopped freeing its first LRU victim.
+        auto same_member = admission_bytes ? std::async(std::launch::async, [&] {
+            return cache.acquire(2, admission_bytes, [] {}, [](auto *) { assert(false); });
+        }) : std::future<Lease>{};
+        const bool published = !same_member.valid() ||
+            same_member.wait_for(std::chrono::seconds(3)) == std::future_status::ready;
         const bool completed = reader.wait_for(std::chrono::seconds(3)) == std::future_status::ready;
         released = true;
         released.notify_all();
         writer.get();
         assert(reader.get() == retained && completed);
+        if (same_member.valid()) assert(published && same_member.get()->back() == 3);
         assert(cache.resident_bytes() == (admission_bytes ? 16 : 8));
         target = nullptr;
     }
+    // The old request finishes freeing victims after a newer validation has
+    // revoked its backing. The next successful read owns the resident entry.
+    Cache changed(3, 16);
+    const auto fill = [&](unsigned ordinal, unsigned bytes, unsigned value) {
+        return changed.acquire(ordinal, bytes, [] {}, [=](auto *out) {
+            std::fill_n(out, bytes, std::uint8_t(value));
+        });
+    };
+    auto first = fill(0, 8, 1);
+    fill(1, 8, 2);
+    entered = released = false;
+    target = first->data();
+    first.reset();
+    auto old = std::async(std::launch::async, [&] { return fill(2, 16, 3); });
+    entered.wait(false);
+    try {
+        changed.acquire(2, 16, [] { throw std::runtime_error("backing changed"); }, [](auto *) {});
+        assert(false);
+    } catch (const std::runtime_error &) {}
+    auto fresh = fill(2, 16, 4);
+    released = true;
+    released.notify_all();
+    assert(old.get()->back() == 3 && fresh->back() == 4);
+    assert(fill(2, 16, 5) == fresh && changed.resident_bytes() == 16);
+    target = nullptr;
+
 }
