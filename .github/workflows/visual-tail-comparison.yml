@@ -68,16 +68,16 @@ jobs:
             cat /proc/self/cgroup
             cat /sys/fs/cgroup/cpu.max || true
           } > "$out/environment.txt"
-          # CI hosts share physical resources. Publish evidence without declaring
-          # a noisy single runner a correctness gate. The report retains the
-          # actual speedup, p99 ratio, every phase hash and the slowest frames.
+          # This evidence job is scoped to PR 326. A noisy runner can fail
+          # the performance criterion, but no failed result is hidden: the
+          # report and raw logs are preserved even when the ratio regresses.
           python -B tests/rendering/presentation/compare_visual_block.py \
             --baseline comparison-baseline --candidate . \
             --baseline-sdk "$RUNNER_TEMP/visual-baseline-sdk" \
             --candidate-sdk "$AT1_LINUX_VULKAN_ROOT" \
             --work "$out/roster" --width 640 --height 448 --drawable 640 448 \
             --changing-roster --threads 2 --warmup 32 --samples 384 --pairs 4 \
-            --min-speedup 0.000001
+            --min-speedup 1 --max-p99-ratio 1
       - name: Preserve paired measurements and raw logs
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
