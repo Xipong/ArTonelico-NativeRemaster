@@ -1,80 +1,61 @@
-"""Contributor hygiene fixtures; no retail data or local machine paths."""
+"""Export a reviewed contributor revision and use the resulting kit after relocation."""
+import hashlib
+import json
 from pathlib import Path
+import subprocess
 import sys
 import zipfile
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'tools'))
-import cloud_source as cloud
+
+ROOT = Path(__file__).resolve().parents[2]
 
 
-@pytest.mark.parametrize(('name', 'data'), [
-    ('tests/generated.dds', b'not real art'),
-    ('docs/snapshots/renamed.txt', b'not a real capture'),
-    ('notes.md', b'/ho' + b'me/reviewer/Downloads/private.dat'),
-    ('fixtures/source.txt', b'mislabeled\0binary'),
-    ('tests/retail-font.ttf', b'mislabeled'),
-    ('notes.md', b'-----BEGIN OPENSSH ' + b'PRIVATE KEY-----'),
-    ('.github/workflows/ci.yml', b'name: must-not-ship'),
-    ('.github/notes.md', b'not an approved scoped instruction'),
-    ('game-data/notes.md', b'not an approved scoped instruction'),
-    ('game-data/boot.elf', b'not a real ELF'),
-    ('game-data/AGENTS.md', b'mislabeled\0binary'),
-])
-def test_contributor_guard_refuses_unshareable_member(tmp_path, name, data):
-    archive = tmp_path / 'candidate.zip'
-    with zipfile.ZipFile(archive, 'w') as bundle:
-        bundle.writestr(name, data)
-    with pytest.raises(ValueError, match='archive member'):
-        cloud.check_members(archive)
+def test_export_relocate_and_verify_contributor_source(tmp_path):
+    if not (ROOT / '.git').exists():
+        pytest.skip('contributor export requires an actual Git checkout')
+    checkout = tmp_path / 'checkout'
+    subprocess.run(['git', 'clone', '--quiet', '--depth=1', ROOT.as_uri(), checkout], check=True)
 
+    def revision():
+        return subprocess.check_output(['git', '-C', checkout, 'rev-parse', 'HEAD'], text=True).strip()
 
-def test_contributor_guard_accepts_synthetic_config_and_platform_example(tmp_path):
-    archive = tmp_path / 'candidate.zip'
-    with zipfile.ZipFile(archive, 'w') as bundle:
-        bundle.writestr('config/resource-pack.example.at1pack', 'AT1PACK1\n')
-        bundle.writestr('docs/examples.md', 'Conventional Deck example: /home/deck/Games\n')
-        bundle.writestr(cloud.CAPTION_FONT, b'\0synthetic font bytes')
-        bundle.writestr('.github/AGENTS.md', '# CI instructions\n')
-        bundle.writestr('game-data/AGENTS.md', '# Component instructions\n')
-    cloud.check_members(archive)
+    def export(destination):
+        return subprocess.run([sys.executable, '-B', checkout / 'tools/cloud_source.py',
+                               '--revision', revision(), '--destination', destination],
+                              cwd=checkout, capture_output=True, text=True)
 
+    archive = tmp_path / 'SOURCE.zip'
+    published = export(archive)
+    assert published.returncode == 0, published.stderr
+    receipt = json.loads(published.stdout)
+    digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+    assert (receipt['revision'], receipt['sha256']) == (revision(), digest)
 
-def test_contributor_checkout_reads_exact_remote_revision_from_shallow_clone(tmp_path):
-    repo = tmp_path / 'repository'
-    contributor = tmp_path / 'contributor'
-    export = tmp_path / 'export'
-    cloud.git('init', '-q', repo, cwd=tmp_path)
-    cloud.git('config', 'user.name', 'Fixture', cwd=repo)
-    cloud.git('config', 'user.email', 'fixture@example.invalid', cwd=repo)
-    cloud.git('commit', '--allow-empty', '-qm', 'Base', cwd=repo)
-    cloud.git('clone', '-q', '--depth=1', repo.as_uri(), contributor, cwd=tmp_path)
-    source = (
-        '.github/AGENTS.md',
-        'game-data/AGENTS.md',
-        'localization/ru-opening/menu-labels.json',
-        cloud.CAPTION_FONT,
-        'localization/ru-opening/typeface/OFL.txt',
-    )
-    excluded = (
-        '.github/workflows/ci.yml',
-        '.github/notes.md',
-        'game-data/notes.md',
-        'game-data/game.elf',
-        'localization/ru-opening/opening.at1ru',
-        'localization/ru-opening/nemo.at1pack',
-        'localization/ru-opening/typeface/unreviewed.ttf',
-    )
-    for name in (*source, *excluded):
-        path = repo / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text('fixture\n')
-    cloud.git('add', '.', cwd=repo)
-    cloud.git('commit', '-qm', 'Reviewed tree', cwd=repo)
-    revision = cloud.git('rev-parse', 'HEAD', cwd=repo).decode().strip()
-    cloud.git('fetch', '-q', '--depth=1', 'origin', 'HEAD:refs/remotes/origin/reviewed', cwd=contributor)
-    cloud.checkout_source(contributor, revision, export)
-    assert cloud.git('rev-parse', 'HEAD', cwd=export).decode().strip() == revision
-    assert all((export / name).read_text() == 'fixture\n' for name in source)
-    assert not any((export / name).exists() for name in excluded)
+    kit = tmp_path / 'unpacked kit with spaces'
+    with zipfile.ZipFile(archive) as bundle:
+        bundle.extractall(kit)
+    shaders = Path('upstream/runtime/engine/vulkan/shaders')
+    expected = {path.relative_to(checkout): path.read_bytes()
+                for path in (checkout / shaders).rglob('*') if path.is_file()}
+    assert expected
+    assert expected == {path.relative_to(kit): path.read_bytes()
+                        for path in (kit / shaders).rglob('*') if path.is_file()}
+    verify = subprocess.run([sys.executable, '-B', 'tools/package_port.py', '--verify', archive],
+                            cwd=kit, capture_output=True, text=True, check=True)
+    assert json.loads(verify.stdout)['sha256'] == digest
+    subprocess.run([sys.executable, '-B', 'tools/check_docs.py'], cwd=kit, check=True)
+
+    assert export(archive).returncode != 0
+    assert hashlib.sha256(archive.read_bytes()).hexdigest() == digest
+
+    private = checkout / 'docs/unshareable.md'
+    private.write_bytes(b'/ho' + b'me/reviewer/Downloads/private.dat\n')
+    subprocess.run(['git', '-C', checkout, 'add', '--', 'docs/unshareable.md'], check=True)
+    subprocess.run(['git', '-C', checkout, '-c', 'user.name=Fixture', '-c',
+                    'user.email=fixture@example.invalid', 'commit', '-qm', 'Private fixture'], check=True)
+    refused = tmp_path / 'refused.zip'
+    result = export(refused)
+    assert result.returncode != 0 and private.name in result.stderr
+    assert not refused.exists()

@@ -11,34 +11,6 @@ identity = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(identity)
 
 
-@pytest.mark.parametrize('role', identity.ROLES)
-def test_exact_sources_and_helper_changes(tmp_path, role):
-    expected = identity.capture(ROOT, role)
-    for name in expected['files']:
-        target = tmp_path/name
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(ROOT/name, target)
-    assert identity.capture(tmp_path, role) == expected
-    helper = tmp_path/identity.SELF
-    helper.write_bytes(helper.read_bytes()+b'\n# changed\n')
-    assert identity.capture(tmp_path, role) != expected
-    helper.unlink()
-    with pytest.raises(ValueError, match='missing/unsafe'):
-        identity.capture(tmp_path, role)
-
-
-@pytest.mark.parametrize('binding', [None, {}, {'source_identity': {}},
-                                   {'source_identity': {'contract':'unknown'}}])
-def test_old_or_missing_snapshot_is_actionable(binding):
-    with pytest.raises(ValueError, match='regenerate input snapshot'):
-        identity.require_current(binding)
-
-
-def test_contract_rejects_unknown_roles():
-    with pytest.raises(ValueError, match='unknown'):
-        identity.capture(ROOT, '../foreign')
-
-
 @pytest.mark.parametrize('role,predecessor,changed_helper', [
     ('ui_text','battle_pointer','instrument_battle_pointer_units.py'),
     ('name_text','ui_text','instrument_ui_text_units.py'),

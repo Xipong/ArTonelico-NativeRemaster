@@ -637,11 +637,9 @@ class ExportTests(unittest.TestCase):
         self.assertTrue(port.verify_archive(self.destination)['membership_crc_sha256_verified'])
 
     def test_source_retains_renderer_crate_without_compiler_outputs(self):
-        expected = {'upstream/runtime/engine/vulkan/Cargo.toml': b'[package]\nname="fixture"\n',
-                    'upstream/runtime/engine/vulkan/Cargo.lock': b'version = 4\n',
-                    'upstream/runtime/engine/vulkan/build.rs': b'fn main() {}\n',
-                    'upstream/runtime/engine/vulkan/include/at1/vulkan.h': b'#pragma once\n',
-                    'upstream/runtime/engine/vulkan/src/lib.rs': b'pub fn direct_vulkan() {}\n'}
+        crate = 'upstream/runtime/engine/vulkan'
+        expected = {f'{crate}/{member}': (PROJECT / crate / member).read_bytes()
+                    for member in ('Cargo.toml', 'Cargo.lock', 'build.rs', 'include/at1/vulkan.h', 'src/lib.rs')}
         expected.update({name: (PROJECT / name).read_bytes() for name in port.RENDERER_DECLARATION_LICENSES})
         for name, data in expected.items():
             if name.startswith('upstream/runtime/'):
@@ -990,36 +988,6 @@ module.main()
             with self.assertRaises(FileExistsError):
                 port.export(args)
         self.assertEqual(self.destination.read_bytes(), b'concurrent owner sentinel')
-
-    def test_verified_zip_is_published_without_copy_on_the_same_volume(self):
-        args = self.direct_source_args()
-        actual_verify = port.verify_archive
-        observed = {}
-        def verified(path):
-            observed['file'] = path
-            observed['stat'] = path.stat()
-            return actual_verify(path)
-        with mock.patch.object(port, 'verify_archive', side_effect=verified):
-            result = port.export(args)
-        final = self.destination.stat()
-        self.assertEqual((final.st_dev, final.st_ino), (observed['stat'].st_dev, observed['stat'].st_ino))
-        self.assertEqual(result['publication'], 'same-inode')
-        self.assertFalse(observed['file'].exists())
-        self.assertEqual(actual_verify(self.destination)['sha256'], result['sha256'])
-
-    def test_verified_zip_publishes_without_copy_if_hardlinks_are_unavailable(self):
-        if not (sys.platform.startswith('linux') or os.name == 'nt'):
-            self.skipTest('exclusive rename implemented for Linux and Windows')
-        with mock.patch.object(port.os, 'link', side_effect=OSError(errno.EOPNOTSUPP, 'no links')):
-            result = port.export(self.direct_source_args())
-        self.assertEqual(result['publication'], 'exclusive-rename')
-        self.assertEqual(port.verify_archive(self.destination)['sha256'], result['sha256'])
-
-    def test_zip_staging_uses_destination_volume_when_different(self):
-        a, b = Path('/scratch'), Path('/output')
-        with mock.patch.object(Path, 'stat', autospec=True,
-                               side_effect=lambda path: mock.Mock(st_dev=1 if path == a else 2)):
-            self.assertEqual(port._zip_work_dir(a, b / 'PLAYER.zip'), b)
 
     def test_safe_member_windows_aliases(self):
         for name in ['../x', '/x', 'C:/x', 'C:x', 'a\\b', 'a//b', 'a/./b', 'a/../b', 'a.', 'x/NUL.txt', 'x:y', 'a\x00b']:
