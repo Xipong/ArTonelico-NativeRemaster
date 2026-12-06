@@ -1044,9 +1044,55 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
         }
         at1VkEncoderRelease(wrong_chart);
         need(rejected,"a retained World scene identifies its own chart before recording");
+
+        for(unsigned rate:{60u,120u,240u}) {
+            output.reset();
+            constexpr std::int64_t tick=16'666'668;
+            const auto steps=rate/60;
+            auto terrain=std::make_shared<WorldInstance>(*node);
+            auto &object=terrain->source.object;
+            auto camera=object.source.camera;
+            camera.time={1,0};
+            camera.axes={identity[0],identity[1],identity[2]};
+            camera.eye={0,0,0,1};camera.bias_zoom={0,0,1,0};
+            visual_state::CameraOwner author;
+            author.publish(camera);
+            const auto earlier=author.seal(1);
+            ++camera.sample;camera.time.time_ns=tick;
+            camera.eye[0]=-16.f;camera.view[3][0]=16.f;
+            author.publish(camera);
+            object.visual=std::make_shared<const scene_source::VisualWorldState>(
+                scene_source::VisualWorldState{{1,0},{},{},earlier.curve,earlier.channel});
+            object.visual_updates.reset();
+            auto motion=make_scene();
+            motion->actions.front()=OwnedScene::World{terrain};
+            motion->camera_sources={earlier};
+            output.publish(motion,installed);
+            auto *slot=output.prepare({7,at1VkDeviceGetCompletedSubmissionIndex(g_device)},group);
+            need(slot,"allocate visual output for the sealed camera trajectory");
+            bool revised=false;
+            for(unsigned step=0;step<=steps;++step) {
+                const auto time=tick*step/steps;
+                if(time>tick/2 && !revised) {
+                    // This edit is a discrete event at the original timestamp.
+                    // It may not pull an already emitted intermediate view back.
+                    ++camera.sample;
+                    camera.eye[0]=-10.f;camera.view[3][0]=10.f;
+                    author.publish(camera);
+                    revised=true;
+                }
+                const auto seal=revised ? author.seal(tick) : earlier;
+                visual_state::SceneSampleScope viewing(nullptr,false,{&seal,1},{},time);
+                const auto frame=paint(*slot,time,false);
+                const auto expected=expected_pose(object.tint,step==steps ? 10.f : float(16*step)/steps);
+                if(!std::equal(frame.second.begin(),frame.second.end(),expected.begin()))
+                    throw std::runtime_error("World pixels differ from the sealed camera at "+std::to_string(rate)+
+                        " FPS, sample "+std::to_string(step));
+            }
+        }
         output.reset();
         at1VkDescriptorSetLayoutRelease(layout);
-        std::puts("PASS scene image reuse across advancing stationary publications; changed coefficients and layout redraw exactly.");
+        std::puts("PASS scene reuse, layout changes and sealed World camera pixels at 60, 120 and 240 FPS sample times.");
         return;
     }
     if(native_images) {
