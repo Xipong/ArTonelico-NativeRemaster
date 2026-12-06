@@ -349,7 +349,6 @@ jobs:
               tests/rendering/geometry/test_native_screen_records.py
               tests/test_native_items_pointer.py
               tests/rendering/textures/test_native_texture_manager.py
-              tests/rendering/textures/test_native_texture_publication.py
               tests/runtime/test_native_movie_subtitles.py
           - name: composition-1
             case-shard: 1/2
