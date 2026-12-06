@@ -1065,7 +1065,7 @@ bool draw_composed_heading(const Cpu &c,std::uint32_t o,std::uint32_t source,
 
 bool begin_reward_heading(const Cpu &c,std::uint32_t o) {
     constexpr unsigned widget=0x4a4788,name_table=0x6f2620,enemy_count=171;
-    constexpr unsigned suffix_table=0x8bc0b4,suffix_base=0xa79b60;
+    constexpr unsigned suffix_table=0x8bc0b0,suffix_base=0xa79b60;
     constexpr unsigned result_count=432,row_base=96,row_size=96,name_offset=12,name_capacity=23;
     const auto sp=c.r[29].w[0];
     if(state.mode!=at1_text::Mode::present || !state.proportional ||
@@ -1081,12 +1081,16 @@ bool begin_reward_heading(const Cpu &c,std::uint32_t o) {
     const auto result=std::uint32_t(owner)+row_base+row_size*unsigned(index);
     const auto source=result+name_offset;
     if(result+row_size>kRamSize || ld32(widget+24)!=source || ld32(o)!=source)return false;
-    const auto enemy=ld16(result+8), variant=ld16(result+10);
-    if(enemy>=enemy_count || variant>=5)return false;
-    const auto suffix=ld32(suffix_table+4*variant);
-    if(suffix!=suffix_base+8*variant)return false;
-    const auto suffix_size=variant?2u:0u;
-    if((variant && (ld8(suffix)!=0x82 || ld8(suffix+1)!=0x5f+variant)) || ld8(suffix+suffix_size))return false;
+    const auto enemy=ld16(result+8);
+    // The retail producer sign-extends the variant at 323b48 and loads
+    // table[variant+1] in the formatter's delay slot at 323b6c. A single
+    // enemy stores -1; variants 0 through 3 are the letters A through D.
+    const auto suffix_index=unsigned(std::int16_t(ld16(result+10))+1);
+    if(enemy>=enemy_count || suffix_index>=5)return false;
+    const auto suffix=ld32(suffix_table+4*suffix_index);
+    if(suffix!=suffix_base+8*suffix_index)return false;
+    const auto suffix_size=suffix_index?2u:0u;
+    if((suffix_index && (ld8(suffix)!=0x82 || ld8(suffix+1)!=0x5f+suffix_index)) || ld8(suffix+suffix_size))return false;
 
     const auto row=find_source(ld32(name_table+64*enemy));
     if(row==state.targets.size())return false;
