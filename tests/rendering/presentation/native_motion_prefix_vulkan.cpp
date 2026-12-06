@@ -1,4 +1,5 @@
 #include <ctime>
+#include <semaphore>
 #include "../../native_ink_reference.hpp"
 #include "../../native_pipeline_layout.hpp"
 // Native Vulkan prefix copies and the renderer's retained endpoint leases.
@@ -37,6 +38,72 @@ enum class LimitedWorldCaps { none, storage_buffers, dynamic_storage, indirect_f
 LimitedWorldCaps limited_world_caps{};
 
 }
+
+#ifndef AT1_NATIVE_PC_ONLY
+// Hold the real graphics queue between the reservation and vkQueueSubmit2.
+namespace {
+struct HeldVisualSubmit {
+    At1VkSubmissionAdmissionCallback admitted{};
+    void *userdata{};
+    std::binary_semaphore release{0};
+    bool timed_out{};
+    static void hold(At1VkSubmissionIndex index,void *data) {
+        auto &turn=*static_cast<HeldVisualSubmit *>(data);
+        turn.admitted(index,turn.userdata);
+        turn.timed_out=!turn.release.try_acquire_for(std::chrono::seconds(5));
+    }
+};
+HeldVisualSubmit *held_visual{};
+}
+extern "C" At1VkSubmissionIndex __real_at1VkSubmitWithAdmission(At1VkDevice,std::size_t,
+    const At1VkCommandBuffer *,At1VkSubmissionAdmissionCallback,void *);
+extern "C" At1VkSubmissionIndex __wrap_at1VkSubmitWithAdmission(At1VkDevice device,std::size_t count,
+    const At1VkCommandBuffer *commands,At1VkSubmissionAdmissionCallback admitted,void *userdata) {
+    if (auto *held=held_visual) {
+        held->admitted=admitted;
+        held->userdata=userdata;
+        return __real_at1VkSubmitWithAdmission(device,count,commands,HeldVisualSubmit::hold,held);
+    }
+    return __real_at1VkSubmitWithAdmission(device,count,commands,admitted,userdata);
+}
+
+namespace ps2::renderer::gpu {
+static void staged_source_during_visual_submit() {
+    post::drain();
+    g_live_submissions.admit();
+    At1VkBufferDescriptor desc=AT1_VK_BUFFER_DESCRIPTOR_INIT;
+    desc.size=4;desc.usage=At1VkBufferUsage_CopyDst;desc.memory=At1VkMemory_Readback;
+    using Buffer=std::unique_ptr<std::remove_pointer_t<At1VkBuffer>,decltype(&at1VkBufferRelease)>;
+    Buffer buffer(at1VkDeviceCreateBuffer(g_device,&desc),at1VkBufferRelease);
+    need(bool(buffer),"create cross-owner upload readback");
+    const std::uint32_t visual=11,source=22;
+    at1VkUploadBuffer(g_device,buffer.get(),0,&visual,sizeof visual);
+    SurfaceWorker surface(nullptr);
+    HeldVisualSubmit held;
+    held_visual=&held;
+    const auto index=post::submit_visual(at1VkBeginEncoding(g_device),1,
+        {1,1,1,SurfaceWorker::Clock::now(),false,&surface});
+    const bool driver_outstanding=!post::try_idle();
+    at1VkUploadBuffer(g_device,buffer.get(),0,&source,sizeof source);
+    held.release.release();
+    post::drain();
+    held_visual=nullptr;
+    need(index && driver_outstanding && !held.timed_out,"FIFO must stage during visual driver submission");
+    const auto result=[&](At1VkSubmissionIndex fence) {
+        need(fence && at1VkDevicePoll(g_device,true,&fence),"complete staged upload");
+        need(at1VkBufferInvalidate(buffer.get(),0,4),"invalidate staged upload readback");
+        const auto *mapped=at1VkBufferHostPointer(buffer.get());
+        need(mapped,"map staged upload readback");
+        std::uint32_t value;
+        std::memcpy(&value,mapped,sizeof value);
+        return value;
+    };
+    need(result(index)==visual,"first submission must own only the sealed visual uploads");
+    need(result(at1VkSubmit(g_device,0,nullptr))==source,"next submission must own the following FIFO uploads");
+}
+}
+
+#endif
 
 extern "C" At1VkStatus __real_at1VkDeviceGetLimits(At1VkDevice,At1VkLimits *);
 extern "C" At1VkStatus __wrap_at1VkDeviceGetLimits(At1VkDevice device,At1VkLimits *limits) {
@@ -2243,6 +2310,7 @@ int main(int argc,char **argv) try {
         return 0;
     }
     if(argc==2 && std::string_view(argv[1])=="native-source-sprites") {
+        staged_source_during_visual_submit();
         hw::native_source_sprite_pixels();
         hw::pc_material_test::opaque_screen_depth();
         hw::pc_material_test::screen_level_zero_pixels();
