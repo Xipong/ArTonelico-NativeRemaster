@@ -2378,6 +2378,7 @@ void scene_fork_recycled_color_fixture() {
 
 #ifndef AT1_NATIVE_PC_ONLY
 #include "../textures/resident_texture_alias_vulkan.cpp"
+#include "../geometry/world_uv_endpoint_vulkan.inc"
 #endif
 
 int main(int argc,char **argv) try {
@@ -2595,6 +2596,9 @@ int main(int argc,char **argv) try {
     if(argc==2 && std::string_view(argv[1])=="scheduled-picture") {
         scheduled_picture_pixels();
         return 0;
+    }
+    if(argc==2 && std::string_view(argv[1])=="world-uv-endpoints") {
+        world_uv_endpoint_parity(g_device);return 0;
     }
     if(argc==2 && std::string_view(argv[1])=="native-source-sprites") {
         staged_source_during_visual_submit();
