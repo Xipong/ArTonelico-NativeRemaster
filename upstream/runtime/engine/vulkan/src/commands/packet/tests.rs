@@ -98,3 +98,96 @@ fn each_recorder_reaches_gpu_readback_while_other_native_recording_is_blocked() 
         at1VkInstanceRelease(instance);
     }
 }
+
+
+#[test]
+#[ignore = "requires a Vulkan 1.3+ device"]
+fn three_plane_copy_is_one_dependency_and_preserves_every_attachment() {
+    unsafe {
+        let instance = at1VkCreateInstance(ptr::null());
+        let handle = at1VkCreateDevice(instance, ptr::null());
+        assert!(!handle.is_null());
+        let device = clone_handle::<Device, _>(handle);
+        let extent = At1VkExtent3D { width: 2, height: 2, depthOrArrayLayers: 1 };
+        let formats = [At1VkTextureFormat_RGBA8Unorm, At1VkTextureFormat_R32Uint,
+            At1VkTextureFormat_Depth32Float];
+        let make_images = || formats.map(|format| {
+            let image = at1VkDeviceCreateTexture(handle, &At1VkTextureDescriptor {
+                size: extent, mipLevelCount: 1, format,
+                usage: At1VkTextureUsage_CopySrc | At1VkTextureUsage_CopyDst,
+                ..Default::default()
+            });
+            assert!(!image.is_null());
+            image
+        });
+        let source = make_images();
+        let target = make_images();
+        let regions = |images: [At1VkTexture; 3]| std::array::from_fn::<_, 3, _>(|i|
+            At1VkTexelCopyTextureInfo {
+                texture: images[i],
+                aspect: if i == 2 { At1VkTextureAspect_DepthOnly } else { At1VkTextureAspect_All },
+                ..Default::default()
+            });
+        let src = regions(source);
+        let dst = regions(target);
+        let words = [
+            [0xff112233u32, 0x7f445566, 0x00010203, 0xfeabcdef],
+            [0, 0x12345678, u32::MAX, 0x80000000],
+            [0.125f32.to_bits(), 0.25f32.to_bits(), 0.5f32.to_bits(), 1.0f32.to_bits()],
+        ];
+        for (region, data) in src.iter().zip(&words) {
+            assert_ne!(transfer::at1VkUploadTexture(handle, region, data.as_ptr().cast(),
+                std::mem::size_of_val(data), &At1VkTexelCopyBufferLayout::default(), &extent), 0);
+        }
+        let init = queue::submit(&device, &[]);
+        assert_ne!(init, 0);
+        assert!(queue::poll(&device, true, Some(init)));
+        let output = resources::create_buffer_named(device.clone(), 48,
+            At1VkBufferUsage_CopyDst, At1VkMemory_Readback, "three exact scene planes").unwrap();
+        for deferred in [false, true] {
+            let enc = if deferred { at1VkBeginDeferredEncoding(handle) } else { at1VkBeginEncoding(handle) };
+            assert!(!enc.is_null());
+            transfer::at1VkEncoderCopyTextureTriple(enc, src.as_ptr(), dst.as_ptr(), &extent);
+            if deferred {
+                let state = &*ref_handle::<Encoder, _>(enc).state.get();
+                let packet = &state.native.as_ref().unwrap().packet;
+                // Copy-only sources already own their read layout. All
+                // three destinations acquire their write layouts together.
+                assert_eq!(packet.entries.len(), 4);
+                assert!(matches!(&packet.entries[0], Entry::Barriers(b, i) if b.is_empty() && i.len() == 3));
+                assert!(packet.entries[1..].iter().all(|e| matches!(e, Entry::ImageCopy(_))));
+            }
+            for (i, region) in dst.iter().enumerate() {
+                transfer::at1VkEncoderCopyTextureToBuffer(enc, region, &At1VkTexelCopyBufferInfo {
+                    buffer: Arc::as_ptr(&output).cast_mut().cast(),
+                    layout: At1VkTexelCopyBufferLayout { offset: (i * 16) as u64, ..Default::default() },
+                }, &extent);
+            }
+            let commands = at1VkEncoderFinish(enc);
+            assert!(!commands.is_null());
+            let fence = queue::submit(&device, &[commands]);
+            assert_ne!(fence, 0);
+            assert!(queue::poll(&device, true, Some(fence)));
+            output.invalidate(0, 48).unwrap();
+            assert_eq!(*output.mapped_ptr().unwrap().as_ptr().cast::<[[u32; 4]; 3]>(), words);
+            at1VkCommandBufferRelease(commands);
+            at1VkEncoderRelease(enc);
+        }
+        // A bad third member must reject the entire group before emitting
+        // a native copy or retaining any of the earlier members.
+        let invalid = at1VkBeginDeferredEncoding(handle);
+        let mut aliased = dst;
+        aliased[2] = aliased[0];
+        let mut matching_source = src;
+        matching_source[2] = matching_source[0];
+        transfer::at1VkEncoderCopyTextureTriple(invalid, matching_source.as_ptr(), aliased.as_ptr(), &extent);
+        let state = &*ref_handle::<Encoder, _>(invalid).state.get();
+        let native = state.native.as_ref().unwrap();
+        assert!(state.failed && native.packet.entries.is_empty() && native.textures.is_empty());
+        at1VkEncoderRelease(invalid);
+        for image in source.into_iter().chain(target) { at1VkTextureRelease(image); }
+        drop((output, device));
+        at1VkDeviceRelease(handle);
+        at1VkInstanceRelease(instance);
+    }
+}
