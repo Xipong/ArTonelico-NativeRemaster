@@ -129,6 +129,7 @@ struct SceneDisplay {
 void scene_surface_bindings(const std::array<SceneSurfaceBinding,2> &);
 void scene_surface_binding(const SceneSurfaceBinding &);
 void scene_surface_owner(std::uint64_t,std::weak_ptr<const void>);
+void scene_display_bindings(const ::at1::display_resources::Lease &,const std::array<SceneSurfaceBinding,2> &);
 std::vector<SceneSurfaceBinding> scene_surface_bindings();
 // Sole raster owner for display and offscreen native resources.
 bool scene_init(Context &ctx);

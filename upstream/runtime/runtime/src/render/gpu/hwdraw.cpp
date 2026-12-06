@@ -3148,6 +3148,7 @@ std::map<std::uint64_t,DeferredScene> native_targets;
 // its bank. Only those withdrawn identities need a later handoff check.
 std::vector<std::uint64_t> withdrawn_targets;
 std::vector<SceneSurfaceBinding> source_surfaces;
+::at1::display_resources::Lease registered_display;
 std::map<std::uint64_t,std::shared_ptr<const SceneSurfaceValue>> saved_colors,saved_depths;
 std::map<std::uint64_t,std::weak_ptr<const void>> surface_owners;
 // Borrow the retained owners in the original order. Callers may update a
@@ -5450,6 +5451,7 @@ void scene_surface_bindings(const std::array<SceneSurfaceBinding,2> &bindings) {
     for(const auto &[color,bank]:live::native_targets)
         if(std::ranges::find(bindings,color,&SceneSurfaceBinding::color)==bindings.end())
             withdrawn.push_back(color);
+    live::registered_display.reset();
     live::source_surfaces.assign(bindings.begin(),bindings.end());
     live::surface_owners.clear();
 }
@@ -5471,6 +5473,18 @@ void scene_surface_owner(std::uint64_t resource,std::weak_ptr<const void> owner)
     if(owner.expired() || !live::native_targets.contains(resource))
         throw std::runtime_error("native surface lifetime is not available");
     live::surface_owners[resource]=std::move(owner);
+}
+void scene_display_bindings(const ::at1::display_resources::Lease &owner,
+                            const std::array<SceneSurfaceBinding,2> &bindings) {
+    // The immutable lease identifies both banks independently of the current
+    // draw/scanout selection. Registry replacement invalidates this receipt.
+    auto &registered=live::registered_display;
+    if(registered==owner)return;
+    for(const auto &binding:bindings) {
+        scene_surface_binding(binding);
+        scene_surface_owner(binding.color,owner);
+    }
+    registered=owner;
 }
 std::vector<SceneSurfaceBinding> scene_surface_bindings() {return live::source_surfaces;}
 
@@ -14655,7 +14669,7 @@ void scene_shutdown(bool descriptor_caches_alive) noexcept {
     for (auto &slot:LV.free_sources) slot.storage.reset();
     LV.last_shadow=nullptr;
     native_targets.clear();withdrawn_targets.clear();
-    source_surfaces.clear(); surface_owners.clear(); saved_colors.clear(); saved_depths.clear();
+    registered_display.reset();source_surfaces.clear(); surface_owners.clear(); saved_colors.clear(); saved_depths.clear();
     SC.gen.reset(); SC.selection=nullptr; SC.on=SC.valid=false;
     for (auto *buffer:{&LV.vbuf,&LV.sbuf,&LV.dummy_buf}) release(*buffer,memlog::del_buffer);
     for (auto *texture:{&LV.dummy_tex,&LV.dummy_depth}) release(*texture,memlog::del_texture);

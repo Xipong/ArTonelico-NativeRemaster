@@ -135,6 +135,9 @@ void native_display_resource_pixels() {
         const auto bank=turn.draw_bank;
         need(turn.draw_color()==first->colors[bank] && turn.present_color()==first->colors[bank^1u],
              "native display bank selection changed resource identities");
+        // Replace the registry while the same source still owns both banks.
+        // Its next turn must register both without losing their pixels or Z.
+        if(counter==2)hw::scene_surface_bindings({});
         gpu::publish_display(turn);
         SceneDisplay wrong{0xfeed000000000001ull,width,height,counter+1u};
         need(!hw::scene_picture(wrong,true,true).width,"display ignored its explicit surface ID");

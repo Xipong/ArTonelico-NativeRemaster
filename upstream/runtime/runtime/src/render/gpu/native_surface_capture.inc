@@ -268,9 +268,9 @@ void surface_state(ps2::state::Stream &state) {
         hw::scene_surface_bindings({});
         for(const auto &binding:bindings) {
             hw::scene_surface_binding(binding);
-            if(g_native_display && (binding.color==g_native_display->resources->colors[0].value ||
-                binding.color==g_native_display->resources->colors[1].value))
-                hw::scene_surface_owner(binding.color,g_native_display->resources);
+            if(g_display_resources && (binding.color==g_display_resources->colors[0].value ||
+                binding.color==g_display_resources->colors[1].value))
+                hw::scene_surface_owner(binding.color,g_display_resources);
             else for(const auto &[object,lease] : ::at1::surface_resources::owners)
                 if(binding.color==lease->color.value)hw::scene_surface_owner(binding.color,lease);
         }

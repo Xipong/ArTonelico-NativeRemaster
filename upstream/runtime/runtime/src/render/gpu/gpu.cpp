@@ -749,7 +749,7 @@ struct PaletteView {
 // not the lifetime of that draw's temporary binding, owns the prepared view.
 std::map<PaletteViewKey,PaletteView> g_palette_views;
 unsigned g_image_publications{};
-std::optional<::at1::display_resources::Turn> g_native_display;
+::at1::display_resources::Lease g_display_resources;
 struct SurfaceReadback {
     hw::SceneColorRead image;
     std::shared_ptr<const std::vector<std::uint8_t>> rgb;
@@ -2281,7 +2281,7 @@ bool init(Mode m, const SurfaceTarget *target) {
     authored_scene::wide_geometry_owner.store(false,std::memory_order_release);
     if (m == Mode::off) return false;
     reset_native_images();
-    g_native_display.reset();hw::scene_surface_bindings({});
+    g_display_resources.reset();hw::scene_surface_bindings({});
     g_surface_readbacks={};
     struct Startup {
         bool completed = false;
@@ -3321,7 +3321,7 @@ void image_state(ps2::state::Stream &state) {
 }
 
 void restore_display(const ::at1::display_resources::Turn *turn) {
-    g_native_display=turn ? std::optional{*turn} : std::nullopt;
+    g_display_resources=turn ? turn->resources : nullptr;
     std::array<hw::SceneSurfaceBinding,2> bindings{};
     if(turn)for(unsigned bank=0;bank<2;++bank)
         bindings[bank]={turn->resources->colors[bank].value,turn->resources->depth.value,
@@ -3340,7 +3340,6 @@ static void publish_target(const hw::SceneSurfaceBinding &target,
                                         target.color,g_batch.prims.size()/kPrimWords,std::chrono::microseconds(250));
         flush_all();
     }
-    hw::scene_surface_binding(target);
     hw::SceneBatch clear{};
     hw::SceneMaterial material{};
     using Raster = hw::SceneRasterState;
@@ -3386,7 +3385,7 @@ void publish_display(const ::at1::display_resources::Turn &turn) {
        turn.resources->spec!=source::SurfaceSpec{640,448,source::ColorFormat::rgb8,source::DepthFormat::unsigned16} ||
        turn.viewport!=source::Viewport{0,0,640,448})
         throw std::logic_error("invalid authored display resource");
-    g_native_display=turn;
+    g_display_resources=turn.resources;
     std::array<hw::SceneSurfaceBinding,2> bindings{};
     const auto source_frame=ps2::renderer::input_source_frame();
     const auto flags=turn.draw_bank | (unsigned(turn.initializing)<<1) | (unsigned(turn.clear.enabled)<<2);
@@ -3397,9 +3396,8 @@ void publish_display(const ::at1::display_resources::Turn &turn) {
         for(unsigned bank=0;bank<2;++bank) {
             bindings[bank]={turn.resources->colors[bank].value,turn.resources->depth.value,
                 PSMCT24,PSMZ16S,turn.resources->spec.width,turn.resources->spec.height};
-            hw::scene_surface_binding(bindings[bank]);
-            hw::scene_surface_owner(bindings[bank].color,turn.resources);
         }
+        hw::scene_display_bindings(turn.resources,bindings);
     }
     publish_target(bindings[turn.draw_bank],turn.viewport,turn.clear,turn.initializing,true);
 }
@@ -3413,6 +3411,7 @@ void publish_surface(const ::at1::surface_resources::Turn &turn) {
     const auto color=r.spec.color==C::rgba8 ? PSMCT32 : r.spec.color==C::rgb8 ? PSMCT24 : PSMCT16;
     const auto depth=r.spec.depth==D::unsigned32 ? PSMZ32 : r.spec.depth==D::unsigned24 ? PSMZ24 : PSMZ16S;
     const hw::SceneSurfaceBinding binding{r.color.value,r.depth.value,color,depth,r.spec.width,r.spec.height,false};
+    hw::scene_surface_binding(binding);
     publish_target(binding,turn.viewport,turn.clear,turn.initializing,false);
     hw::scene_surface_owner(binding.color,turn.resources);
 }
@@ -4405,7 +4404,7 @@ static void shutdown_native(bool process_exit) noexcept {
     g_pending_encounter_base={};
     g_window_pictures.reset();
     g_window_payload_pool.clear();
-    g_native_display.reset();
+    g_display_resources.reset();
     g_surface_readbacks={};
     g_capture_readback.reset();
     g_layered_ink={};
