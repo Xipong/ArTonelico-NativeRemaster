@@ -83,8 +83,6 @@ namespace port { void complete_embedded_window(int code) noexcept; }
 #include "keymap_file.hpp"
 #include "settings.hpp"
 #include "at1_system_menu.hpp"
-#include "at1_font_raster.hpp"
-#include "at1_font_profiles.hpp"
 #include "ps2/crash.hpp"
 #include "ps2/hitch.hpp"
 #include "ps2/at1_hitch_history.hpp"
@@ -2974,6 +2972,7 @@ bool open_window(bool fullscreen) {
     }
     try {
         ps2::at1_system_menu::prepare_pc_font(ps2::os::path(base_path.get()));
+        quickmenu::use_font(ps2::at1_system_menu::bundled_pc_glyph, !ps2::os::env("PS2_AT1_TEXT_PACKAGE").empty());
     } catch (const std::exception &error) {
         std::fprintf(stderr, "[settings] Cannot prepare the bundled settings font: %s\n", error.what());
         g_cursor.release();
@@ -3035,27 +3034,6 @@ bool open_window(bool fullscreen) {
     SDL_ShowWindow(g_window);
     SDL_RaiseWindow(g_window);
     g_desktop.bind(g_window);
-    if (char *base = SDL_GetBasePath()) {
-        #ifdef _WIN32
-        std::string error;
-        bool ready = false;
-        try {
-            const auto root = ps2::os::path(base);
-            const auto catalog = ::at1::font_profiles::load(root);
-            const auto font = catalog.find({})->config<ps2::at1_text::NativeFontConfig>(root);
-            ready = quickmenu::configure_font([&](char32_t ch,quickmenu::Glyph &glyph) {
-                ps2::at1_text::NativeGlyphMetrics metrics;
-                const bool ok = ps2::at1_text::font_backend::rasterize(ch,font,glyph.tile,error,&metrics,1);
-                glyph.advance = metrics.advance; return ok;
-            });
-        } catch (const std::exception &e) {
-            error = e.what();
-            quickmenu::configure_font([](char32_t, quickmenu::Glyph &) { return false; });
-        }
-        if(!ready)std::fprintf(stderr,"[settings] private RU font unavailable; English bitmap fallback: %s\n",error.c_str());
-#endif
-        SDL_free(base);
-    }
 #ifdef _WIN32
     SDL_SysWMinfo wm_info;
     SDL_VERSION(&wm_info.version);

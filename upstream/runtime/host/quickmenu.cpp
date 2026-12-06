@@ -3,7 +3,6 @@
 
 #include <algorithm>
 #include <cstring>
-#include <map>
 #include <limits>
 
 namespace quickmenu {
@@ -114,7 +113,7 @@ constexpr int kEntries = 8;
 constexpr Command kCommands[kEntries] = {Command::resume, Command::save, Command::load, Command::look,
                                        Command::sharp_2d, Command::keys, Command::change_keys, Command::quit};
 constexpr const char *kKeys[kEntries] = {"F1", "F5", "F8", "F2", "", "", "", ""};
-std::map<char32_t,Glyph> g_glyphs;
+GlyphProvider g_font = nullptr;
 bool g_russian = false;
 template<class Visit> void visit_text(std::string_view text,Visit &&visit) {
     for(std::size_t at=0;at<text.size();) {
@@ -126,8 +125,8 @@ template<class Visit> void visit_text(std::string_view text,Visit &&visit) {
 int ui_width(std::string_view text) {
     int width=0;
     visit_text(text,[&](char32_t ch) {
-        const auto it=g_glyphs.find(ch);
-        const int advance=it==g_glyphs.end()?12:it->second.advance;
+        const auto *glyph = g_font ? g_font(ch) : nullptr;
+        const int advance=glyph ? glyph->advance : 12;
         width+=std::min(advance,std::numeric_limits<int>::max()-width);
     });
     return width;
@@ -154,8 +153,8 @@ std::string fit_control_text(std::string text,int pixels) {
     // the entire string once per removed character.
     while(end<text.size()){
         const auto scalar=at1::utf8::next(text,end);
-        const auto glyph=g_glyphs.find(scalar.value);
-        const int advance=glyph==g_glyphs.end()?12:glyph->second.advance;
+        const auto *glyph = g_font ? g_font(scalar.value) : nullptr;
+        const int advance=glyph ? glyph->advance : 12;
         if(advance>budget-used)break;
         used+=advance;end+=scalar.bytes;
     }
@@ -175,11 +174,11 @@ struct Canvas {
     Picture &p;
     void ui_text(int x,int y,int s,const std::string &line,std::uint32_t color) {
         visit_text(line,[&](char32_t ch) {
-            const auto it=g_glyphs.find(ch);
-            if(it==g_glyphs.end()) { bitmap_letter(x,y+4*s,s*2,ch,color);x+=12*s;return; }
-            const auto &g=it->second;
+            const auto *glyph = g_font ? g_font(ch) : nullptr;
+            if(!glyph) { bitmap_letter(x,y+4*s,s*2,ch,color);x+=12*s;return; }
+            const auto &g=*glyph;
             for(int row=0;row<24;++row)for(int col=0;col<24;++col){
-                const int byte=g.tile[row*12+col/2];const int alpha=((col&1)?byte>>4:byte&15)*17;
+                const int byte=g.alpha4[row*12+col/2];const int alpha=((col&1)?byte>>4:byte&15)*17;
                 if(!alpha)continue;
                 for(int dy=0;dy<s;++dy)for(int dx=0;dx<s;++dx){
                     const int px=x+col*s+dx,py=y+row*s+dy;if(px<0||px>=p.width||py<0||py>=p.height)continue;
@@ -238,15 +237,9 @@ std::string entry_text(int i,const Values &v,bool quit_armed,bool localized) {
 
 }  // namespace
 
-bool configure_font(GlyphProvider provider) {
-    std::map<char32_t,Glyph> next;
-    for(char32_t ch=32;ch<=0x451;++ch) {
-        if(ch>126 && ch!=0x401 && ch<0x410)continue;
-        if(ch>0x44f && ch!=0x451)continue;
-        Glyph glyph;if(!provider(ch,glyph)||glyph.advance<1||glyph.advance>24){g_glyphs.clear();g_russian=false;return false;}
-        next[ch]=glyph;
-    }
-    g_glyphs=std::move(next);g_russian=true;return true;
+void use_font(GlyphProvider font, bool russian) {
+    g_font = font;
+    g_russian = russian;
 }
 std::string_view player_text(std::string_view english, std::string_view russian) {
     return g_russian && !russian.empty() ? russian : english;
