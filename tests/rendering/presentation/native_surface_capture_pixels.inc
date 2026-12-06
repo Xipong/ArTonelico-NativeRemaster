@@ -76,6 +76,9 @@ void native_surface_capture_pixels() {
                 }
             }
         };
+        // Keep both mapped image versions through a later bank write and pack.
+        const auto first_zero=gpu::capture_span({resources,resources->colors[0],0,1});
+        const auto first_one=gpu::capture_span({resources,resources->colors[1],0,1});
         check_pattern(0,608,32,4);check_pattern(1,320,224);
         check_pattern(0,624,432);check_pattern(1,0,0);
         const auto held=hw::scene_read_color(resources->colors[0].value);
@@ -94,6 +97,12 @@ void native_surface_capture_pixels() {
         };
         gpu::publish_display(owner.turn(2,{true,0x80315273u,0x1234u}));
         check_solid(0,0x315273u);
+        const unsigned original_x=wide ? (21u+4480u*g_scale)/40u : 0u;
+        for(const auto *captured:{&first_zero,&first_one}) {
+            const auto expected=bytes(sample(original_x,0,captured==&first_one));
+            need(std::ranges::equal(captured->rgb().first(3),expected),
+                 "a later capture reused a mapping with outstanding tile readers");
+        }
         need(read_sample(held.color,held_x,held_y)==old,"later writer changed a held capture lease");
         const auto cleared=hw::scene_read_color(resources->colors[0].value);
         gpu::upload_surface_rgb24(resources->colors[0].value,logical_w,logical_h,{},true,snapshot);
