@@ -84,7 +84,7 @@ python tools/index_hd_pack.py index "$PACK" --source-elf "$ELF" \
 python tools/index_hd_pack.py verify "$OUT" --pack-root "$PACK" --source-elf "$ELF"
 ```
 
-Не переименовывайте US-пак как JP: равенство отдельных ключей не означает совместимость всего пака. Файловый индекс не доказывает попадание в игре. Для проверки выбора слоя и отказов — [override tests](../../../tests/rendering/textures/test_texture_overrides.py), для формата — [DDS](../../../tests/rendering/textures/test_lossless_dds.py), для provenance — [ресурс → upload → отрисовка](../../../tests/resources/test_resource_provenance.py). Для видимого дефекта нужны фактический draw, его UV/CLUT и сравнение исходной сцены с паком и без него; счётчик загрузок и FPS этого не заменяют.
+Не переименовывайте US-пак как JP: равенство отдельных ключей не означает совместимость всего пака. Файловый индекс не доказывает попадание в игре. Для проверки выбора слоя и отказов — [override tests](../../../tests/rendering/textures/test_texture_overrides.py), для формата — [DDS](../../../tests/rendering/textures/test_hd_quality.py), для provenance — [ресурс → upload → отрисовка](../../../tests/resources/test_resource_provenance.py). Для видимого дефекта нужны фактический draw, его UV/CLUT и сравнение исходной сцены с паком и без него; счётчик загрузок и FPS этого не заменяют.
 
 ## Как различить исходный арт, выборку и финальный вывод
 

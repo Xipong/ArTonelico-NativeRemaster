@@ -131,7 +131,7 @@ python -B tests/run_portable.py --compiler clang++ --aot \
   --suite test_instrument_authored_effect.py --suite test_effect_recipe.py \
   --suite test_effect_plain_plan.py --suite test_effect_projected_hse.py \
   --suite test_effect_projection.py --suite test_effect_source_trace.py \
-  --suite test_effect_surface_source.py --suite test_effect_graph_state.py \
+  --suite test_effect_surface_source.py \
   --output "$results"
 
 # С AT1_ELF, AT1_SYSTEM_MENU_GENERATED, AT1_LINUX_VULKAN_ROOT и Vulkan:

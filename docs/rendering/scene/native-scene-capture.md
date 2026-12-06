@@ -153,7 +153,7 @@ Capture наблюдает исходные объекты и упорядоче
 
 ```sh
 AT1_GENERATED=/path/to/raw AT1_ELF=/path/to/boot.elf python -m pytest -q tests/rendering/geometry/test_native_scene_registry.py tests/test_scene_capture.py
-python -m pytest -q tests/test_scene_transport.py tests/rendering/presentation/test_presentation_exchange.py
+python -m pytest -q tests/test_scene_capture.py tests/rendering/presentation/test_present_capture.py
 # Отдельно с закреплённым AT1_LINUX_VULKAN_ROOT и отдельными рабочими каталогами:
 python -B tests/run_qmap_apron_vulkan.py --world-motion-only
 ```
