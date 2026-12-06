@@ -997,7 +997,7 @@ At1VkRenderPipeline build_pipeline(const Look &l, bool depth_only, bool alpha_on
         d.vertex.bufferCount=1;
         d.vertex.buffers=&vbl;
     }
-    const std::string_view vertex_entry(d.vertex.entryPoint.data,d.vertex.entryPoint.length);
+    const std::string_view vertex_entry(d.vertex.entryPoint.data);
     if(vertex_entry=="vs_solid_screen" || vertex_entry=="vs_ct24_fork")
         d.vertex.module=g_gpu.raster_utility_module;
     d.primitive.topology=At1VkPrimitiveTopology_TriangleList;

@@ -30,7 +30,8 @@ RUNTIME = Path('upstream/runtime')
 GPU = RUNTIME / 'runtime/src/render/gpu'
 SOURCE_DIRS = (RUNTIME / 'runtime/src', RUNTIME / 'runtime/include', RUNTIME / 'engine',
                RUNTIME / 'host', Path('native'))
-SHADERS = {'kHwShader': 'hwdraw.wgsl'}
+SHADERS = {'kNativeCanvasShader': 'native_canvas.wgsl', 'kHwShader': 'hwdraw.wgsl',
+           'kBlitShader': 'blit.wgsl', 'kWindowUiShader': 'window_ui.wgsl'}
 PROGRAM = Path(__file__).with_name('native_qhd_draw_bench.cpp')
 SETTINGS = {'PS2_RENDER_PERCENT': '100', 'PS2_TILE_THREAD': '0'}
 
@@ -72,7 +73,7 @@ def build(ref, data, args, sdk, work, bench, boundary):
     bounds.write_bytes(boundary)
     shader = work / 'shaders.cpp'
     shader.write_bytes(b'\n'.join(f'extern const char {sym}[]=R"AT1('.encode() + (bound / GPU / name).read_bytes()
-                                 + b')AT1";' for sym, name in SHADERS.items()))
+                                 + b')AT1";' for sym, name in SHADERS.items() if (bound / GPU / name).is_file()))
     engine = bound / RUNTIME / 'engine'
     runtime = bound / RUNTIME / 'runtime'
     sources = [source, bounds, shader,
