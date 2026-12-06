@@ -58,6 +58,10 @@ class Events {
     using Heap = std::vector<Event>;
     Heap hardware_, software_;
 
+    Heap &heap_for(const Job &job) {
+        return job.kind == kJobSpuTick || job.kind == kJobDmaDone ? hardware_ : software_;
+    }
+
     bool software_first(bool software_enabled) const {
         return software_enabled && !software_.empty() &&
                (hardware_.empty() || hardware_.front() > software_.front());
@@ -65,7 +69,7 @@ class Events {
 
 public:
     void push(Event event) {
-        auto &heap = event.job.kind == kJobSpuTick || event.job.kind == kJobDmaDone ? hardware_ : software_;
+        auto &heap = heap_for(event.job);
         heap.push_back(std::move(event));
         std::push_heap(heap.begin(), heap.end(), std::greater<Event>{});
     }
@@ -84,6 +88,39 @@ public:
             Event due = std::move(heap.back());
             heap.pop_back();
             consume(std::move(due));
+        }
+    }
+
+    void state(ps2::state::Stream &s) {
+        const auto count = s.count(hardware_.size() + software_.size());
+        const auto transfer = [&s](Event &event) {
+            s.pod(event.at);
+            s.pod(event.seq);
+            s.pod(event.job);
+        };
+        if (s.saving()) {
+            // Preserve historical (cycle, sequence) wire order. No callback
+            // or heap needs to be copied or drained to encode these records.
+            std::vector<Event *> ordered;
+            ordered.reserve(count);
+            for (Heap *heap : {&hardware_, &software_}) {
+                for (auto &event : *heap) {
+                    if (!event.job.kind) throw std::runtime_error("an IOP event cannot be saved");
+                    ordered.push_back(&event);
+                }
+            }
+            std::sort(ordered.begin(), ordered.end(), [](const Event *a, const Event *b) { return *b > *a; });
+            for (Event *event : ordered) transfer(*event);
+        } else {
+            Events restored;
+            for (std::uint32_t i = 0; i < count; ++i) {
+                Event event{};
+                transfer(event);
+                restored.heap_for(event.job).push_back(std::move(event));
+            }
+            for (Heap *heap : {&restored.hardware_, &restored.software_})
+                std::make_heap(heap->begin(), heap->end(), std::greater<Event>{});
+            *this = std::move(restored);
         }
     }
 
@@ -903,23 +940,7 @@ void state(ps2::state::Stream &s) {
     s.map(g_libraries);
     s.map(g_used);
     s.map(g_interrupts);
-    std::vector<Event> events;
-    if (s.saving()) {
-        auto pending = g_events;
-        pending.consume_through(UINT64_MAX, true, [&](Event &&event) {
-            if (!event.job.kind) throw std::runtime_error("an IOP event cannot be saved");
-            events.push_back(std::move(event));
-        });
-    }
-    s.vec(events, [&s](Event &e) {
-        s.pod(e.at);
-        s.pod(e.seq);
-        s.pod(e.job);
-    });
-    if (s.loading()) {
-        g_events.clear();
-        for (const Event &e : events) g_events.push(e);
-    }
+    g_events.state(s);
     s.pod(g_current);
     s.pod(g_next_thread);
     s.pod(g_next_module);
