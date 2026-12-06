@@ -4,7 +4,7 @@
 
 ## Входы
 
-SOURCE содержит port/runtime/tooling sources, текущую документацию и лицензии. Он исключает retail ELF, generated game C++, игровые архивы и компилированные переводные пакеты. PLAYER содержит проверенный Windows runtime, его DLL, fonts/cursors, настройки и явно выбранные игровые/локализационные данные. Состав текущего Git checkout шире состава SOURCE.
+SOURCE содержит port/runtime/tooling sources, текущую документацию и лицензии. Он исключает retail ELF, generated game C++, игровые архивы и компилированные переводные пакеты. PLAYER содержит проверенный Windows runtime, его DLL, fonts, встроенный в EXE курсор, настройки и явно выбранные игровые/локализационные данные. Состав текущего Git checkout шире состава SOURCE.
 
 У каждого нового архива свой `package-manifest.json`: inventory размеров и SHA-256, source identity, producer receipts и provenance.
 

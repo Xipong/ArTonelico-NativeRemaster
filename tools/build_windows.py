@@ -1346,13 +1346,16 @@ def main() -> int:
         (payload / 'ArTonelico.exe').chmod(0o755)
         for dll in runtime_dlls:
             shutil.copy2(dll, payload / dll.name)
-        for name in receipt.get('cursor_assets', {}):
+        # Older source trees still consume loose files. Embedded cursors
+        # are bound as build inputs, not members of the runtime payload.
+        loose_cursors = () if 'cmake/embed-cursors.cmake' in source.get('source_files', {}) else receipt.get('cursor_assets', {})
+        for name in loose_cursors:
             (payload / name).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(project / name, payload / name)
         if 'font_assets' in receipt:
             font_profile_tools().install(project, payload, receipt['font_assets'])
         payload_names = ([p.name for p in payload.iterdir() if p.is_file()]
-                         + list(receipt.get('cursor_assets', {})) + list(receipt.get('font_assets', {})))
+                         + list(loose_cursors) + list(receipt.get('font_assets', {})))
         receipt['payload'] = {name: file_binding(payload / name) for name in payload_names}
         receipt['timings']['validation_publish_seconds'] = round(time.monotonic() - validation_started, 3)
         receipt['status'] = 'built'

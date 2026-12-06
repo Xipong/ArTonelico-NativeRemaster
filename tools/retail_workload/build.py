@@ -82,7 +82,9 @@ def main():
         raise ValueError('AOT inputs changed during the native build')
     exe = out / 'ps2run'
     shutil.copy2(build / 'ps2run', exe)
-    shutil.copytree(tree / 'assets/cursors', out / 'assets/cursors')
+    embedded_cursors = (tree / 'upstream/runtime/cmake/embed-cursors.cmake').is_file()
+    if not embedded_cursors:
+        shutil.copytree(tree / 'assets/cursors', out / 'assets/cursors')
     fonts = tree / 'assets/fonts'
     if fonts.is_dir():
         shutil.copytree(fonts, out / 'assets/fonts')
@@ -96,7 +98,8 @@ def main():
         'cmake_cache_sha256': sha256(build / 'CMakeCache.txt'), 'vulkan_sdk': sdk_receipt,
         'original': original, 'instrumented': {str(p): sha256(tree / p) for p in patched},
         'observer': {name: sha256(TOOLS / name) for name in ('overlay.py', 'clock.hpp', 'source_audio_overlay.py', 'source_audio_clock.hpp')},
-        'generated': inputs, 'cursor_assets': tree_files(out / 'assets/cursors'),
+        'generated': inputs, 'cursor_assets': tree_files(tree / 'assets/cursors'),
+        'cursor_storage': 'embedded' if embedded_cursors else 'loose',
         'font_assets': tree_files(out / 'assets/fonts'),
     })
 

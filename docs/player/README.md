@@ -12,7 +12,7 @@
 | `SDL2.dll`, `libc++.dll`, `libunwind.dll`, `libwinpthread-1.dll` | Зависимости из того же PLAYER |
 | `config/launcher-defaults.ini` | Базовые настройки комплекта |
 | `game-data/` | `boot.elf`, `disc.at1layout`, установленные ресурсы, звук, ролики и системные компоненты |
-| `assets/fonts/`, `assets/cursors/` | Комплектные шрифты, лицензии и курсоры |
+| `assets/fonts/` | Комплектные шрифты и лицензии; курсоры встроены в EXE |
 | `localization/` | Каталог PC Settings и установленные языковые пакеты |
 | `licenses/` | Лицензии поставленных компонентов |
 | `user-data/` | Создаваемые игрой настройки, сохранения и журналы |
