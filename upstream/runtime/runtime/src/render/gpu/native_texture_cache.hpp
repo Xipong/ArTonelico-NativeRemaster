@@ -143,6 +143,8 @@ inline void upload_sampled_texture(At1VkDevice device,At1VkTexture texture,unsig
 }
 
 class TextureDecoder {
+    using ReleaseBindings=void (*)(const std::shared_ptr<DecodedTexture> &);
+    ReleaseBindings release_cached_bindings_{};
     At1VkDevice device_{};
     std::array<At1VkSampler,4> linear_samplers_{};
     bool supports_bc_{};
@@ -265,7 +267,10 @@ class TextureDecoder {
         const auto [begin,end]=storage_.equal_range(layout);
         for(auto candidate=begin;candidate!=end;++candidate) {
             auto &entry=*candidate->second;
-            if(!entry.source.expired() || entry.retained.use_count()!=1)continue;
+            if(!entry.source.expired())continue;
+            if(entry.retained.use_count()!=1 && release_cached_bindings_)
+                release_cached_bindings_(entry.retained);
+            if(entry.retained.use_count()!=1)continue;
             if(auto texture=at1VkTakeRetiredSampledTexture(&entry.retained->texture,
                     layout.format,layout.width,layout.height,layout.levels)) {
                 unretain(entry);
@@ -292,7 +297,8 @@ public:
         for(const auto &[key,entry]:replacements_)if(!entry.resident.expired())live+=entry.bytes;
         return {live,budget_evictions_};
     }
-    TextureDecoder()=default;
+    explicit TextureDecoder(ReleaseBindings release_cached_bindings=nullptr)
+        :release_cached_bindings_(release_cached_bindings) {}
     TextureDecoder(const TextureDecoder &)=delete;
     TextureDecoder &operator=(const TextureDecoder &)=delete;
     ~TextureDecoder() {reset();}

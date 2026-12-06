@@ -3022,7 +3022,8 @@ struct SceneAuthoredDepth {
 };
 
 SurfaceResampler surface_resampler;
-TextureDecoder native_texture_decoder;
+void release_retired_texture_bindings(const std::shared_ptr<DecodedTexture> &);
+TextureDecoder native_texture_decoder{release_retired_texture_bindings};
 
 
 struct Scene {
@@ -8407,6 +8408,15 @@ public:
             entry={};
         }
     }
+    long pins(const DecodedTexture *texture) const {
+        return std::ranges::count_if(entries_,[&](const Entry &entry) {return entry.texture.get()==texture;});
+    }
+    void release_texture(const DecodedTexture *texture) {
+        for(auto &entry:entries_) if(entry.texture.get()==texture) {
+            memlog::del_group(entry.group);
+            entry={};
+        }
+    }
     void begin_source(std::uint64_t render_gen) {
         if(render_gen_!=render_gen) {clear();render_gen_=render_gen;}
     }
@@ -8446,6 +8456,16 @@ static SourceSceneBindings &world_scene_bindings() {
     // and interpolated frames, with actual resources retained by the group.
     static SourceSceneBindings instance;
     return instance;
+}
+// A cached descriptor is a lookup aid. Once the source retires and no
+// recorded scene owns this decoded value, drop just its cached descriptors.
+// Encoded and in-flight Vulkan work still retains its own sets and image.
+void release_retired_texture_bindings(const std::shared_ptr<DecodedTexture> &texture) {
+    auto &screen=source_scene_bindings();
+    auto &world=world_scene_bindings();
+    if(texture.use_count()!=1+screen.pins(texture.get())+world.pins(texture.get()))return;
+    screen.release_texture(texture.get());
+    world.release_texture(texture.get());
 }
 static SourceSceneBindings &world_candidate_bindings() {
     // A roster offset changes each dispatch. The three buffers and their
