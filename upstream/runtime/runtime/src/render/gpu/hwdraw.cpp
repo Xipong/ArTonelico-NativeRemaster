@@ -1840,8 +1840,6 @@ struct WorldUvResident final : scene_source::WorldUvLease {
     WorldParameters value;
     std::shared_ptr<const WorldUvNumber> number;
     std::shared_ptr<const scene_source::WorldUvExpression> sampled_source;
-    mutable std::uint64_t visual_recording{};
-    mutable std::shared_ptr<const WorldUvResident> evaluated;
 };
 struct WorldUvCalculation {
     std::shared_ptr<const scene_source::WorldGeometry> geometry;
@@ -2833,7 +2831,6 @@ struct SceneWork {
     std::map<std::pair<at1::native_ui::VisualOwner,std::size_t>,CanvasRosterEntry> canvas_roster;
     std::uint64_t visual_roster_revision{};
     OwnedScene::Chart visual_roster_chart{};
-    std::uint64_t visual_uv_recording{};
     std::uint64_t motion_epoch{1}, motion_audit{};
     std::optional<VisualPublication> sealed_motion;
     // Every recording that borrows the shared integer depth plane invalidates
@@ -8717,12 +8714,15 @@ std::shared_ptr<const WorldUvResident> retained_world_uv_value(
     return resident;
 }
 
+// A sampled UV expression may write a new value on this encoder. Only the
+// other draws in this recording can consume that value before submission.
+using WorldUvSamples=std::unordered_map<std::shared_ptr<const WorldUvResident>,std::shared_ptr<const WorldUvResident>>;
 std::shared_ptr<const WorldUvResident> sample_world_uv_value(At1VkEncoder encoder,
         const std::shared_ptr<scene_source::WorldUvValue> &value,std::int64_t time_ns,
-        std::uint64_t recording,const std::function<void()> &before_compute) {
+        WorldUvSamples &samples,const std::function<void()> &before_compute) {
     const auto source=resolve_world_uv_value(encoder,value,before_compute);
     if(!source || !source->sampled_source)return source;
-    if(source->visual_recording==recording && source->evaluated)return source->evaluated;
+    if(auto prior=samples.find(source);prior!=samples.end())return prior->second;
     const auto &expression=*source->sampled_source;
     std::shared_ptr<const WorldUvResident> sampled=source;
     if(expression.kind==scene_source::WorldUvExpression::Kind::constant) {
@@ -8740,17 +8740,14 @@ std::shared_ptr<const WorldUvResident> sample_world_uv_value(At1VkEncoder encode
         visual_state::evaluate_into(object,{0,time_ns});
         const auto program=world_model_uniform(object);
         const auto dependency=expression.program ? sample_world_uv_value(encoder,expression.program->uv,
-            time_ns,recording,before_compute) : nullptr;
+            time_ns,samples,before_compute) : nullptr;
         scene_source::WorldDraw original;
         original.program=expression.program;original.source.camera=expression.camera;original.visual=expression.visual;
         const auto original_dependency=expression.program ? retained_world_uv_value(expression.program->uv) : nullptr;
         if(object.model!=expression.model || program!=world_model_uniform(original) || dependency!=original_dependency)
             sampled=materialize_world_uv(encoder,expression,program,object.model,dependency,before_compute,false);
     }
-    source->visual_recording=recording;
-    // A computed result belongs to this encoder only. A discarded recording
-    // cannot publish an unwritten numeric value into a later output.
-    source->evaluated=sampled==source ? nullptr : sampled;
+    samples.emplace(source,sampled);
     return sampled;
 }
 
@@ -9475,12 +9472,12 @@ struct VisualWorldUploads {
     SceneBindings materials;
     unsigned prepared_worlds{};
     std::int64_t time_ns{};
-    std::uint64_t recording{};
+    WorldUvSamples uv_samples;
 
     VisualWorldUploads(At1VkDevice device,At1VkEncoder encoder,
                        std::int64_t game_time_ns)
         : poses(device,encoder,At1VkBufferUsage_Uniform|At1VkBufferUsage_Storage,LV.world_sample_pose_pages,"replay world uniform"),
-          time_ns(game_time_ns),recording(++LV.visual_uv_recording) {}
+          time_ns(game_time_ns) {}
 
     bool finish() { return poses.finish(); }
 };
@@ -10498,7 +10495,7 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
     // faded HiP part has no color or depth consumer for that sampled value.
     std::optional<WorldModelUniform> bound_program;
     const auto uv=sample.object.program && sample.object.program->uv ?
-        sample_world_uv_value(encoder,sample.object.program->uv,uploads.time_ns,uploads.recording,
+        sample_world_uv_value(encoder,sample.object.program->uv,uploads.time_ns,uploads.uv_samples,
             [&] {world_pass.interrupt_for_independent_input();}) : nullptr;
     if(uv) {
         auto &bound=bound_program.emplace(sampled_program);

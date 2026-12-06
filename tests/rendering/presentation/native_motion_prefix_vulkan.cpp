@@ -486,6 +486,31 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
         return read(encoder,*target);
     };
     if(reuse_visual) {
+        {
+            struct Clip final : scene_source::WorldUvAnimation {
+                mutable unsigned evaluations{};
+                std::array<std::uint32_t,2> sample(std::int64_t time) const override {
+                    ++evaluations;
+                    return {std::uint32_t(time),0};
+                }
+            };
+            const auto clip=std::make_shared<Clip>();
+            const auto expression=std::make_shared<scene_source::WorldUvExpression>();
+            expression->frame=1;expression->literal_animation=clip;
+            const auto value=std::make_shared<scene_source::WorldUvValue>();
+            value->frame=expression->frame;value->source=expression;
+            const auto a=at1VkBeginEncoding(g_device),b=at1VkBeginEncoding(g_device);
+            WorldUvSamples first,second;
+            const auto left=sample_world_uv_value(a,value,10,first,{});
+            const auto right=sample_world_uv_value(b,value,20,second,{});
+            need(left && right && left!=right && sample_world_uv_value(a,value,10,first,{})==left &&
+                 clip->evaluations==2,"overlapping recordings keep independent sampled UV operands");
+            at1VkEncoderRelease(b);
+            second.clear();
+            need(sample_world_uv_value(a,value,10,first,{})==left && clip->evaluations==2,
+                 "discarding another encoder preserves the first UV evaluation");
+            at1VkEncoderRelease(a);
+        }
         namespace visual=at1::vulkan_scene;
         auto channel=std::make_shared<scene_source::VisualWorldChannel>();
         visual_state::ObjectOwner owner;
