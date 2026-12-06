@@ -99,12 +99,6 @@ using WorldUvResolve=bool (*)(std::span<const std::shared_ptr<scene_source::Worl
                              std::span<std::array<std::uint32_t,2>>);
 inline std::atomic<WorldUvPrepare> world_uv_prepare{};
 inline std::atomic<WorldUvResolve> world_uv_resolve{};
-using WorldMeshPrepare=bool (*)(const scene_source::WorldMeshResource &);
-inline std::atomic<WorldMeshPrepare> world_mesh_prepare{};
-using WorldMeshBatch=std::vector<scene_source::WorldMeshResource>;
-using WorldMeshBatchPrepare=bool (*)(WorldMeshBatch &&);
-inline std::atomic<WorldMeshBatchPrepare> world_mesh_prepare_batch{};
-inline constexpr std::size_t world_mesh_batch_limit=256;
 inline auto &world_epoch=scene_source::world_epoch;
 
 // CPU ownership of immutable authored meshes. Revisions follow writes to the
@@ -522,9 +516,8 @@ public:
     }
     template<class Read,class Decode>
     std::shared_ptr<const scene_source::WorldGeometry> get(
-            std::uint32_t source,unsigned bytes,Read &&read,Decode &&decode,
-            std::uint64_t resource=0) {
-        const auto [lease,lifetime]=source_view(source,bytes,key<GeometryView>());
+            std::uint32_t source,unsigned bytes,Read &&read,Decode &&decode) {
+        const auto lease=source_view(source,bytes,key<GeometryView>()).first;
         if(!lease)return {};
         auto &view=*lease;
         if(!view.dirty() && view.geometry)return view.geometry;
@@ -537,8 +530,6 @@ public:
         if(!decode(*geometry,input))return {};
         geometry->revision=++revision_;
         if(!scene_source::valid(*geometry))return {};
-        if(resource)if(const auto prepare=world_mesh_prepare.load(std::memory_order_acquire))
-            if(!prepare({resource,lifetime,geometry}))return {};
         view.source.assign(input.begin(),input.end());
         view.geometry=std::move(geometry);view.mark_clean();
         return view.geometry;

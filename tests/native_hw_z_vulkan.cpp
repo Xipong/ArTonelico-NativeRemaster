@@ -122,18 +122,17 @@ void run_paired_depth(const char *output,bool paired,bool saturated,bool mesh_on
     world.source.camera.identity=world.source.camera.generation=world.source.camera.sample=1;
     world.source.camera.view=world.source.camera.projection=identity;
     if(paired) {
-        // The depth/color witness consumes the mesh in the middle of a
-        // cold geometry page. The synchronous route admits it at first use.
-        std::vector<scene_source::WorldMeshResource> prepared;
-        for(unsigned i=0;i<224;++i) {
-            if(i==112)prepared.push_back({world.resource,world.lifetime,geometry});
-            auto local=std::make_shared<scene_source::WorldGeometry>();
-            local->revision=1;local->topology=scene_source::WorldTopology::triangles;local->count=48;
-            local->vertices.resize(local->count);
-            local->vertices.front().normal_residual=.5f;
-            prepared.push_back({100000+i,world.lifetime,std::move(local)});
-        }
-        prepare_meshes(std::move(prepared));
+        // A real first reader takes the beginning of the page. Its degenerate
+        // triangles leave color and depth untouched for the witness below.
+        auto local=std::make_shared<scene_source::WorldGeometry>();
+        local->revision=1;local->topology=scene_source::WorldTopology::triangles;local->count=48;
+        local->vertices.resize(local->count);
+        for(auto &vertex:local->vertices)vertex.local={0,0,1,1};
+        local->vertices.front().normal_residual=.5f;
+        auto padding=world;
+        padding.instance=padding.resource=100000;
+        padding.geometry=std::move(local);
+        draw_world_geometry(seed,std::move(padding),nullptr);
     }
     seed.ctx[0].test=0x30000;
     // The effect covers this color-only triangle before the first checkpoint.

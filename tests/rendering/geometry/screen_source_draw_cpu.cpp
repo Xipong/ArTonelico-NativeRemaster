@@ -1,8 +1,7 @@
 #include "at1_screen_source.hpp"
 #include "at1_tim2_transfer.hpp"
 #include "at1_surface_resources.hpp"
-#include "at1_geometry.hpp"
-#include "render/gpu/world_mesh_packing.hpp"
+#include "at1_qmap_atlas.hpp"
 #include "at1_battle_numbers.hpp"
 #include "ps2/cpu.hpp"
 #include "render/gpu/gpu.hpp"
@@ -28,13 +27,6 @@ extern std::vector<std::string> ui_draws;
 extern unsigned cancelled_dialogues;
 extern std::vector<std::uint64_t> retirements;
 std::vector<std::uint32_t> canvas_pixels;
-std::vector<std::uint64_t> uploaded_meshes;
-bool upload_world_mesh(const scene_source::WorldMeshResource &source,const hw::WorldMeshPack &packed,
-                       std::shared_ptr<hw::WorldMeshUpload> &) {
-    assert(&packed.geometry==source.geometry.get() && packed.words().size()==packed.size());
-    uploaded_meshes.push_back(source.resource);
-    return true;
-}
 bool allow_canvas=true;
 bool fail_draw=false;
 void draw(const State &material,const Vertex *vertices,int count,const at1::hud_source::TextureSource &image,std::uint32_t) {
@@ -196,29 +188,16 @@ void check_queued_battle_draws() {
     assert(primitives_drawn()==1 && source_texture(0).tex0==(1u<<20));
     assert(gpu::ui_draws==expected && gpu::cancelled_dialogues==1);
 
-    // A zero-duration turn admits one member. Later UI must stay behind the
-    // entire ticket, including any interval waiting for cold CPU preparation.
-    ps2::at1_geometry::WorldMeshBatch meshes;
-    for(unsigned i=1;i<=4;++i) {
-        auto geometry=std::make_shared<ps2::scene_source::WorldGeometry>();
-        geometry->count=3;geometry->revision=1;geometry->vertices.resize(3);
-        geometry->topology=ps2::scene_source::WorldTopology::triangles;
-        meshes.push_back({i,1,std::move(geometry)});
+    // Register immutable source meshes while graphics is parked. A later UI
+    // draw has no mesh dependency and can complete on its first FIFO turn.
+    for(unsigned i=0;i<32;++i) {
+        const auto geometry=ps2::at1_qmap_atlas::world_geometry<1>(0x10000+64*i);
+        assert(geometry && geometry->count==4 && geometry->vertices[0].local[3]==1);
     }
-    assert(ps2::at1_geometry::world_mesh_prepare_batch.load()(std::move(meshes)));
     assert(at1::native_ui::submitter.load()({3,4,1,1,{0x80666666}}));
     queue::render().flush();
-    while(gpu::uploaded_meshes.size()<4) {
-        const auto before=gpu::uploaded_meshes.size();
-        const auto ticket=queue::render().wake_ticket();
-        const auto state=render_pending(false,{},0);
-        assert(gpu::uploaded_meshes.size()<=before+1 && gpu::ui_draws==expected);
-        if(state==ps2::Rendered::waiting)
-            queue::render().wait_for_deadline(std::chrono::steady_clock::now()+std::chrono::milliseconds(100),ticket,true,true);
-        else assert(state==ps2::Rendered::busy);
-    }
-    drain();
-    assert((gpu::uploaded_meshes==std::vector<std::uint64_t>{1,2,3,4}));
+    (void)render_pending(false,{},0);
+    queue::role()=queue::Role::Emulation;
     assert(gpu::canvas_pixels==std::vector<std::uint32_t>{0x80666666});
 
     // The render owner is paused for a full descriptor teardown and a large

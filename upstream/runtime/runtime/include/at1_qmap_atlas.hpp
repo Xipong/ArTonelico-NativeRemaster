@@ -68,7 +68,7 @@ inline std::shared_ptr<const scene_source::WorldGeometry> world_geometry(unsigne
         [](scene_source::WorldGeometry &mesh,std::span<const std::uint8_t> data) {
             at1_qmap_records::decode(mesh,Kind,data.data());
             return true;
-        },(0x51ull<<56)|(std::uint64_t(Kind)<<48)|record);
+        });
 }
 
 // A location's placement survives its individual source pictures. The RAM

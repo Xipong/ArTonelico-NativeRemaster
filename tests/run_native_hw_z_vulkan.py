@@ -80,7 +80,7 @@ def main():
             raise RuntimeError(f'cold World/{route} exit {result.returncode}\n{result.stdout}{result.stderr}')
         print(result.stdout, end='', flush=True)
         meshes.append(image.read_bytes())
-    assert meshes[0] == meshes[1], 'batched and first-use meshes must render identical RGBA8/R32Uint/Depth32Float'
+    assert meshes[0] == meshes[1], 'geometry page offsets must render identical RGBA8/R32Uint/Depth32Float'
     for layout in ('32', '16s', '16', '24', '16-wide', '24-wide'):
         image = out / f'compare-{layout}'
         result = subprocess.run([binary, image, 'compare', layout], env=env | {'AT1_RENDER_TAIL_TRACE': '1:1'},

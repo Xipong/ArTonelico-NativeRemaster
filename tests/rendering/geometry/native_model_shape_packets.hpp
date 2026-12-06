@@ -19,7 +19,6 @@ bool collecting_source{};
 std::vector<scene_source::WorldDraw> resident_draws;
 std::size_t resident_publications{};
 std::vector<std::shared_ptr<const at1_geometry::WorldBatchLease>> resident_rosters;
-std::vector<scene_source::WorldMeshResource> prepared_meshes;
 }
 
 namespace ps2 {
@@ -452,26 +451,9 @@ void retained_model_roster() {
 void resident_models() {
     for(unsigned kind=0;kind<=6;++kind)
         for(const auto count:{3u,16u,49u,50u,97u,129u})compare_batches(kind,{5,count,48});
-    prepared_meshes.clear();
-    at1_geometry::world_mesh_prepare_batch.store(+[](at1_geometry::WorldMeshBatch &&meshes) {
-        for(const auto &mesh:meshes) {
-            check(scene_source::valid(mesh),"load preparation lost its render resource");
-            prepared_meshes.push_back(mesh);
-        }
-        return true;
-    });
     const auto descriptors=model_source(4,{129,49,49},true);
     const auto original=hip_scene::prepare_part(shape_state,0);
     const auto first=original->meshes[0].geometry;
-    check(prepared_meshes.size()==original->meshes.size(),"load preparation did not publish every raster mesh exactly once");
-    for(unsigned i=0;i<original->meshes.size();++i) {
-        const auto &mesh=original->meshes[i];const auto &prepared=prepared_meshes[i];
-        check(prepared.geometry==mesh.geometry&&
-              prepared.resource==((std::uint64_t(0x80000000u|mesh.batch)<<32)|mesh.address)&&
-              prepared.lifetime!=0,
-              "load preparation used a raw source lease or different draw identity");
-    }
-    const auto load_meshes=prepared_meshes.size();
     at1_geometry::world_submit.store(collect_resident);
     at1_geometry::world_batch_submit.store(collect_model_group);
     at1_geometry::world_retained_submit.store(collect_model_roster);
@@ -488,8 +470,10 @@ void resident_models() {
           "one ordered Shape instance published separately for each mesh");
     for(unsigned i=0;i<resident_draws.size();++i) {
         check(std::uint32_t(resident_draws[i].instance)==i+1,"source mesh placements share an instance identity");
-        check(resident_draws[i].resource==prepared_meshes[i].resource &&
-              resident_draws[i].lifetime==prepared_meshes[i].lifetime,
+        const auto &mesh=original->meshes[i];
+        check(resident_draws[i].geometry==mesh.geometry && resident_draws[i].resource==
+              ((std::uint64_t(0x80000000u|mesh.batch)<<32)|mesh.address) &&
+              resident_draws[i].lifetime==original->lifetime && original->lifetime,
               "native draw did not retain the prepared resource lifetime");
     }
     for(const auto &draw:resident_draws)
@@ -504,7 +488,8 @@ void resident_models() {
     translate_model(8.f);st32(common_source+48,bits(12));
     resident_draws.clear();c.r[4].w[0]=shape_node;c.r[5].w[0]=3;resident_callback::run(c);
     check(resident_draws[0].geometry==first&&resident_draws[0].model!=old_model&&resident_draws[0].program->camera!=old_camera,"camera and pose rebuilt immutable geometry");
-    check(prepared_meshes.size()==load_meshes,"camera, pose or material republished GPU geometry");
+    for(unsigned i=0;i<resident_draws.size();++i)
+        check(resident_draws[i].geometry==original->meshes[i].geometry,"pose changed a resident geometry lease");
     check(resident_draws[0].program->coefficients[0][0]==.375f&&resident_draws[0].material!=original_material&&
           resident_draws[0].material->values.contexts[0].texture_value==0x40000000,"dirty material and coefficient parameters");
     // Native publication completes at the source boundary. A checkpoint
@@ -539,14 +524,13 @@ void resident_models() {
     // A vertex edit changes only dependent immutable batches; old frames keep
     // their strong lease and do not observe mutable guest storage.
     const auto source_x=hip_scene::read<float>(descriptors[0]+16);
-    const auto before_updates=prepared_meshes.size();
     st32(descriptors[0]+16,bits(source_x+2));
     const auto changed=hip_scene::prepare_part(shape_state,0);
     check(changed!=before&&changed->meshes[0].geometry!=immutable,"actual vertex edit did not publish a new lease");
     unsigned replacements=0;
     for(unsigned i=0;i<changed->meshes.size();++i)
         replacements+=changed->meshes[i].geometry!=before->meshes[i].geometry;
-    check(prepared_meshes.size()==before_updates+replacements,"dirty preparation republished unchanged GPU meshes");
+    check(replacements && replacements<changed->meshes.size(),"one vertex replaced unrelated geometry");
     check(immutable->vertices[0].local[0]==source_x,"source edit mutated an in-flight frame");
     // Two separated stores enclose a clean authored mesh inside the parent's
     // dirty interval. Its native value must remain reusable without a second
@@ -588,12 +572,10 @@ void resident_models() {
     st32(authored_part+4,complete_words);
     check(hip_scene::prepare_part(shape_state,0)->meshes.back().geometry->count==3,
           "restored part extent did not recover its owned geometry");
-    const auto lifetime=prepared_meshes.back().lifetime;
-    const auto prepared_before_reload=prepared_meshes.size();
+    const auto lifetime=resized->lifetime;
     at1_geometry::world_resources.release(authored_shape,0x30000);
     const auto reloaded=hip_scene::prepare_part(shape_state,0);
-    check(reloaded!=resized && prepared_meshes.size()>prepared_before_reload &&
-          prepared_meshes[prepared_before_reload].lifetime!=lifetime,
+    check(reloaded!=resized && reloaded->lifetime && reloaded->lifetime!=lifetime,
           "allocation reuse retained model identity");
     // An empty source section still owns its material; it has no vertices
     // or primitive tail to reconstruct just to preserve that state change.
@@ -612,7 +594,6 @@ void resident_models() {
     at1_geometry::world_batch_submit.store(nullptr);
     at1_geometry::world_retained_submit.store(nullptr);
     at1_geometry::world_uv_prepare.store(nullptr);at1_geometry::world_uv_resolve.store(nullptr);
-    at1_geometry::world_mesh_prepare_batch.store(nullptr);prepared_meshes.clear();
 }
 }
 

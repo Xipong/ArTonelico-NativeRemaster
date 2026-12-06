@@ -1564,12 +1564,6 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
         at1VkBufferRelease(buf);return words;
     };
     const auto mesh_before=world_mesh_allocations,bytes_before=world_mesh_bytes,texture_before=world_texture_allocations;
-    if(model_program==8) {
-        prepare_meshes({{first,first,geometry}});
-
-        prepare_meshes({{first,first,geometry}});
-
-    }
     const auto [left,left_pose,left_z]=frame(first,source(0),true);
 
     const auto mesh_uploaded=world_mesh_allocations,material_uploaded=world_material_allocations;

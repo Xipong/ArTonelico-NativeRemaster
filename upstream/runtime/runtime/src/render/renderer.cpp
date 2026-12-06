@@ -30,7 +30,6 @@
 #include "../kernel.hpp"
 #include "../dmac.hpp"
 #include "gpu/gpu.hpp"
-#include "gpu/world_mesh_packing.hpp"
 #include "gpu/native_image_resources.hpp"
 #include "at1_fmv_subtitle_source.hpp"
 #include "../../../host/presentation.hpp"
@@ -293,11 +292,7 @@ struct ImageUploadWork {
     }
 };
 using SurfaceUploadWork=at1_backdrop_source::SurfaceImage;
-struct MeshPreparation {
-    std::shared_ptr<gpu::hw::WorldMeshPreparation> job;
-    mutable std::shared_ptr<gpu::hw::WorldMeshUpload> upload; // render owner only
-};
-using WorldPreparation=std::variant<std::shared_ptr<scene_source::WorldUvValue>,MeshPreparation,
+using WorldPreparation=std::variant<std::shared_ptr<scene_source::WorldUvValue>,
                                     ImageUploadWork,::at1::display_resources::Turn,SurfaceUploadWork,
                                     ::at1::surface_resources::Turn>;
 // A field transition can prepare hundreds of resources while the preceding
@@ -670,26 +665,6 @@ bool prepare_world_uv(Cpu &,unsigned,const std::shared_ptr<scene_source::WorldUv
     return submit_preparation(value);
 }
 
-bool prepare_world_geometry_batch(at1_geometry::WorldMeshBatch &&sources) {
-    if(!gpu_on() || sources.empty() || sources.size()>at1_geometry::world_mesh_batch_limit ||
-       !std::ranges::all_of(sources,[](const auto &source) {return scene_source::valid(source);}))return false;
-    static gpu::hw::WorldMeshPacking packing(+[] {queue::render().wake();});
-    MeshPreparation work{packing.submit(std::move(sources)),{}};
-    if(!queue::active()) {
-        for(std::size_t i=0;i<work.job->sources.size();++i) {
-            const auto &mesh=work.job->wait(i);
-            while(!gpu::upload_world_mesh(work.job->sources[i],mesh,work.upload)) {}
-            work.job->uploaded(i);
-        }
-        return true;
-    }
-    return submit_preparation(std::move(work));
-}
-
-bool prepare_world_geometry(const scene_source::WorldMeshResource &source) {
-    return prepare_world_geometry_batch({source});
-}
-
 bool submit_source_image(Cpu &,unsigned,const at1_tim2_transfer::Upload &source) {
     if(!gpu_on() || !source.valid())return false;
     if(!queue::active()) {gpu::publish_image(source);return true;}
@@ -775,20 +750,11 @@ Delivery consume_world_geometry(const queue::Header &header,const std::uint8_t *
             }
             return Delivery::delivered;
         },StampScope::source)
-        : g_world_preparations.resume(ticket,current,[&](const auto &work,std::size_t &next) {
+        : g_world_preparations.resume(ticket,current,[&](const auto &work,std::size_t &) {
             if (work.group.index()+1!=header.arg1) throw std::logic_error("world scene marker type mismatch");
             if (const auto *value=std::get_if<std::shared_ptr<scene_source::WorldUvValue>>(&work.group))
                 gpu::prepare_world_uv(*value);
-            else if(const auto *mesh=std::get_if<MeshPreparation>(&work.group)) {
-                do {
-                    const auto *ready=mesh->job->poll(next);
-                    if(!ready)return Delivery::waiting;
-                    if(gpu::upload_world_mesh(mesh->job->sources[next],*ready,mesh->upload))
-                        mesh->job->uploaded(next++);
-                    if(next==mesh->job->sources.size())return Delivery::delivered;
-                } while(std::chrono::steady_clock::now()<deadline);
-                return Delivery::partial;
-            } else if(const auto *value=std::get_if<ImageUploadWork>(&work.group)) {
+            else if(const auto *value=std::get_if<ImageUploadWork>(&work.group)) {
                 const auto source=value->view();
                 do {
                     if(gpu::publish_image_step(source,&value->words,value->publication,&value->pixels))return Delivery::delivered;
@@ -1385,8 +1351,6 @@ static void init_for_window([[maybe_unused]] const WindowTarget *target) {
     at1_geometry::world_retire.store(retire_world_geometry,std::memory_order_release);
     at1_geometry::world_uv_prepare.store(prepare_world_uv,std::memory_order_release);
     at1_geometry::world_uv_resolve.store(resolve_world_uv,std::memory_order_release);
-    at1_geometry::world_mesh_prepare.store(prepare_world_geometry,std::memory_order_release);
-    at1_geometry::world_mesh_prepare_batch.store(prepare_world_geometry_batch,std::memory_order_release);
     at1_tim2_transfer::submit.store(submit_source_image,std::memory_order_release);
     at1_fmv::native::submit_pixels.store(submit_movie_pixels,std::memory_order_release);
     at1_tim2_transfer::retire.store(retire_source_images,std::memory_order_release);

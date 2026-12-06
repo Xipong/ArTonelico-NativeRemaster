@@ -183,10 +183,6 @@ struct SceneWorldDraw {
 // Requires a source accepted by scene_source::valid, as supplied by
 // gpu::draw_world_geometry; the render-owner adapter does not mutate it.
 void scene_world_draw(SceneWorldDraw);
-class WorldMeshPack;
-struct WorldMeshUpload;
-bool scene_world_upload(const scene_source::WorldMeshResource &,const WorldMeshPack &,
-                        std::shared_ptr<WorldMeshUpload> &);
 void scene_world_uv_prepare(std::shared_ptr<scene_source::WorldUvValue>);
 bool scene_world_uv_resolve(std::span<const std::shared_ptr<scene_source::WorldUvValue>>,
                            std::span<std::array<std::uint32_t,2>>);

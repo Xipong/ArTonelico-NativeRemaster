@@ -3207,11 +3207,6 @@ void retire_world_geometry(std::uint32_t begin,std::uint32_t bytes,scene_source:
     hw::scene_world_retire_range(begin,bytes,retired);
 }
 
-bool upload_world_mesh(const scene_source::WorldMeshResource &source,const hw::WorldMeshPack &packed,
-                       std::shared_ptr<hw::WorldMeshUpload> &progress) {
-    return hw::scene_world_upload(source,packed,progress);
-}
-
 void prepare_world_uv(const std::shared_ptr<scene_source::WorldUvValue> &value) {
     emit_all();
     hw::scene_position(static_cast<std::uint32_t>(g_commands.size()));
