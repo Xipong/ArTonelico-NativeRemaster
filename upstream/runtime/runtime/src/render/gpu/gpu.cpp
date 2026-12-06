@@ -785,10 +785,8 @@ using native_storage::Words;
 
 static constexpr const char *g_shader_backend = "vulkan";
 
-// The handoff owns one already-recorded source encoder and its prefix receipt.
-// Vulkan retains its referenced handles in the encoder. The window owner may
-// build the next FIFO tape and seal its CPU metadata while that handoff runs;
-// shared GPU upload pages and the next submission remain ordered at admission.
+// The submit worker owns the recorded encoder, including its sealed transfers.
+// The producer can stage new FIFO resources while the worker issues this job.
 namespace post {
 struct VisualTurn {
     std::uint64_t output{},epoch{};
@@ -1415,7 +1413,13 @@ Job &slot() {
 }
 
 void go() {
-    g_state->job.render_wake=render_wake;
+    auto &job=g_state->job;
+    if (!at1VkEncoderSealPendingUploads(job.enc)) {
+        ::ps2::terminal_log::report("[gpu] Cannot seal Vulkan uploads: route=%s frame=%llu\n",
+            job.trace_route,static_cast<unsigned long long>(job.trace_frame));
+        exit_failed_presentation();
+    }
+    job.render_wake=render_wake;
     g_state->busy.store(State::working,std::memory_order_release);
     wake_owner();
 }
