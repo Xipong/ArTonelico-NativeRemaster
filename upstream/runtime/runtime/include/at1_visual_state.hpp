@@ -243,7 +243,7 @@ class CameraOwner {
     Camera last_{},previous_{};
     std::shared_ptr<const CameraCurve> curve_;
     std::shared_ptr<CameraChannel> updates_;
-    bool forward_pending_{};
+    bool forward_pending_{},cut_at_time_{};
     // Same-timestamp edits can supersede an endpoint already sealed for a
     // consumer. Keep only weak references to those distinct sealed curves.
     std::vector<std::weak_ptr<const CameraCurve>> pending_;
@@ -255,13 +255,16 @@ public:
         if(curve_ && camera==last_ && !cut)return curve_;
         const bool advanced=camera.time!=last_.time;
         if(advanced)previous_=last_;
-        auto leaf=std::make_shared<const CameraSegment>(previous_,camera,cut);
+        // Coalescing an endpoint must not erase the discontinuity that
+        // admitted it. Only a distinct source timestamp starts a new event.
+        cut_at_time_=cut || (!advanced && cut_at_time_);
+        auto leaf=std::make_shared<const CameraSegment>(previous_,camera,cut_at_time_);
         if(advanced) {
             for(const auto &weak:pending_)if(auto closing=weak.lock()) {
                 // Use the ordinary owner coefficient whenever possible. A
                 // same-time revision must not alter an older sealed endpoint.
                 if(closing->endpoint()==previous_)closing->forward_.publish(leaf);
-                else closing->forward_.publish(std::make_shared<const CameraSegment>(closing->endpoint(),camera,cut));
+                else closing->forward_.publish(std::make_shared<const CameraSegment>(closing->endpoint(),camera,cut_at_time_));
             }
             pending_.clear();
         }
@@ -288,7 +291,7 @@ public:
     }
     void reset() noexcept {
         last_={};previous_={};curve_.reset();updates_.reset();
-        forward_pending_=false;pending_.clear();
+        forward_pending_=false;cut_at_time_=false;pending_.clear();
     }
     const std::shared_ptr<const CameraCurve> &current() const noexcept {return curve_;}
     std::shared_ptr<const CameraChannel> updates() const noexcept {return updates_;}
@@ -444,7 +447,7 @@ class ObjectOwner {
     VisualTime time_{},previous_time_{};
     std::shared_ptr<const ObjectCurve> curve_;
     std::uint64_t serial_{};
-    bool stationary_{},observed_{};
+    bool stationary_{},observed_{},cut_at_time_{};
 public:
     const std::shared_ptr<const ObjectCurve> &publish(const WorldDraw &draw,VisualTime time,bool cut=false,
                                                     std::uint64_t serial=0,unsigned fields=ObjectCurve::all) {
@@ -452,6 +455,7 @@ public:
         // key several times. Pin the previous endpoint before its first edit.
         if(observed_ && time==time_)previous_=last_;
         observed_=false;
+        cut_at_time_=cut || (time==time_ && cut_at_time_);
         ObjectValues value(draw);
         // The particle owner publishes motion separately from projected fog.
         // A moving particle cannot start a new fog curve on its own.
@@ -470,23 +474,23 @@ public:
         stationary_=from==value;
         std::shared_ptr<const ObjectSegment> leaf;
         if(fields==ObjectCurve::fog)
-            leaf=std::make_shared<const FogSegment>(previous_time_,from.fog,time,value.fog,cut);
+            leaf=std::make_shared<const FogSegment>(previous_time_,from.fog,time,value.fog,cut_at_time_);
         else if(fields==ObjectCurve::model)
-            leaf=std::make_shared<const ModelSegment>(previous_time_,from.model,time,value.model,cut);
+            leaf=std::make_shared<const ModelSegment>(previous_time_,from.model,time,value.model,cut_at_time_);
         else
-            leaf=std::make_shared<const ObjectChannels>(previous_time_,from,time,value,cut,fields);
+            leaf=std::make_shared<const ObjectChannels>(previous_time_,from,time,value,cut_at_time_,fields);
         curve_=std::make_shared<const ObjectCurve>(std::move(leaf),curve_.get());
         last_=std::move(value);time_=time;serial_=serial;
         return curve_;
     }
     void reset() noexcept {
-        last_.reset();previous_.reset();time_={};previous_time_={};serial_=0;stationary_=false;observed_=false;curve_.reset();
+        last_.reset();previous_.reset();time_={};previous_time_={};serial_=0;stationary_=false;observed_=false;cut_at_time_=false;curve_.reset();
     }
     // A native owner has observed the same coefficients at this source time.
     // Advancing the observation requires neither a new curve nor resources.
     void observe(VisualTime time) noexcept {
         if(!last_ || !ordered(time_,time))return;
-        previous_time_=time_;time_=time;stationary_=true;observed_=true;
+        previous_time_=time_;time_=time;stationary_=true;observed_=true;cut_at_time_=false;
     }
 };
 
@@ -552,11 +556,13 @@ class ActorOwner {
     scene_source::WorldActorPose last_{},previous_{};
     VisualTime time_{},previous_time_{};
     std::shared_ptr<const ActorCurve> curve_;
+    bool cut_at_time_{};
 public:
     const std::shared_ptr<const ActorCurve> &publish(const scene_source::WorldActorPose &pose,VisualTime time,bool cut=false,
                                                    unsigned fields=ActorCurve::all) {
+        cut_at_time_=cut || (time==time_ && cut_at_time_);
         if(time!=time_) {previous_=last_;previous_time_=time_;}
-        auto leaf=std::make_shared<const ActorSegment>(previous_time_,previous_,time,pose,cut,fields);
+        auto leaf=std::make_shared<const ActorSegment>(previous_time_,previous_,time,pose,cut_at_time_,fields);
         curve_=std::make_shared<const ActorCurve>(std::move(leaf),curve_.get());
         time_=time;last_=pose;return curve_;
     }
