@@ -14572,6 +14572,8 @@ void scene_submitted() {
     ++LV.shadow_recording;
     // Invalid targets have no remaining draw or scanout proof. Encoded work
     // and the alias bridge retain their own references.
+    const auto registered=surface_owners.size();
+    decltype(saved_depths) orphaned_depths;
     for(auto it=surface_owners.begin();it!=surface_owners.end();) {
         if(!it->second.expired() || (SC.gen && SC.gen->color_resource==it->first) ||
            (SC.selection && SC.selection->color_resource==it->first)) {++it;continue;}
@@ -14581,13 +14583,21 @@ void scene_submitted() {
             native_targets.erase(bank);
         }
         if(auto saved=saved_colors.find(color);saved!=saved_colors.end()) {
-            const auto depth=saved->second->depth_resource;
+            orphaned_depths.insert(saved_depths.extract(saved->second->depth_resource));
             saved_colors.erase(saved);
-            if(std::ranges::none_of(source_surfaces,[&](const auto &s){return s.color!=color && s.depth==depth;}))
-                saved_depths.erase(depth);
         }
-        std::erase_if(source_surfaces,[&](const auto &surface){return surface.color==color;});
         it=surface_owners.erase(it);
+    }
+    if(surface_owners.size()!=registered) {
+        // Compact the published order once for the whole retirement. An
+        // untouched sibling still owns its checkpoint Z, even if another
+        // color just expired. Move its existing map node back without copying
+        // or reallocating the plane; only unclaimed nodes are destroyed.
+        std::erase_if(source_surfaces,[&](const auto &surface) {
+            if(surface.color && !native_targets.contains(surface.color))return true;
+            if(!orphaned_depths.empty())saved_depths.insert(orphaned_depths.extract(surface.depth));
+            return false;
+        });
     }
     std::erase_if(withdrawn_targets,[](std::uint64_t color) {
         const auto it=native_targets.find(color);

@@ -126,6 +126,32 @@ void native_display_resource_pixels() {
              "handoff retires only withdrawn, unowned targets");
         hw::scene_surface_bindings({});
     }
+    {
+        auto expired=std::make_shared<int>(1),survivor=std::make_shared<int>(2);
+        const SceneSurfaceBinding first{0x12345010,0x12345210,PSMCT24,PSMZ16S,16,16,false};
+        auto sibling=first,alone=first;
+        ++sibling.color;
+        alone.color+=2;++alone.depth;
+        std::vector<SceneSurfaceValue> checkpoint;
+        for(const auto &binding:{first,sibling,alone}) {
+            hw::scene_surface_binding(binding);
+            hw::scene_surface_owner(binding.color,expired);
+            auto &value=checkpoint.emplace_back();
+            value.color_resource=binding.color;value.depth_resource=binding.depth;
+            value.width=value.height=value.logical_w=value.logical_h=16;
+            value.x_scale=1;value.scale=1;
+            value.color.assign(256,0x123456);value.integer.assign(256,0);value.depth.assign(256,0);
+        }
+        hw::scene_restore_surface_values(std::move(checkpoint));
+        hw::scene_surface_owner(sibling.color,survivor);
+        const auto retained_depth=hw::scene_saved_surface(sibling.color).depth;
+        expired.reset();
+        hw::scene_submitted();
+        need(!hw::scene_saved_surface(first.color) && !hw::scene_saved_surface(alone.color) &&
+             retained_depth && hw::scene_saved_surface(sibling.color).depth==retained_depth &&
+             !saved_depths.contains(alone.depth),"retiring colors preserves the exact surviving checkpoint Z");
+        reset();
+    }
     display::Owner owner;
     const auto first=owner.initialize(0xade000,1,spec,scanout);
     std::array<SceneTexture,2> held;
