@@ -772,7 +772,7 @@ jobs:
           VK_INSTANCE_LAYERS: VK_LAYER_KHRONOS_validation
           VK_VALIDATION_VALIDATE_SYNC: 1
         run: |
-          AGENT_OBJ_DIR="$RUNNER_TEMP/at1-world-indirect" python -B tests/rendering/presentation/run_native_motion_prefix_vulkan.py native-pc-indirect native-pc-limited-storage native-pc-no-dynamic-storage native-pc-no-indirect native-pc-indirect-minimum native-pc-batching native-pc-sections native-draw-frame native-draw-sample scheduled-picture native-source-sprites native-pc-translation native-pc-materials native-map-interlock native-hip-snapshot-bounds native-pc-depth-domain native-pc-transitions scene-fork-liveness visual-scene-reuse world-persistent-source world-native-images native-program-closure native-program-immutable-color native-program-init-failure
+          AGENT_OBJ_DIR="$RUNNER_TEMP/at1-world-indirect" python -B tests/rendering/presentation/run_native_motion_prefix_vulkan.py native-pc-indirect native-pc-limited-storage native-pc-no-dynamic-storage native-pc-no-indirect native-pc-indirect-minimum native-pc-batching native-pc-sections native-draw-frame native-draw-sample scheduled-picture native-source-sprites native-pc-translation native-pc-materials native-map-interlock native-hip-snapshot-bounds native-pc-depth-domain native-depth-owner partial-replay-snapshots native-pc-transitions scene-fork-liveness visual-scene-reuse world-persistent-source world-native-images native-program-closure native-program-immutable-color native-program-init-failure
           mkdir -p "$RUNNER_TEMP/at1-field"
           AGENT_OBJ_DIR="$RUNNER_TEMP/at1-field" AGENT_OUT_DIR="$RUNNER_TEMP/at1-field" python -B tests/run_native_hw_z_vulkan.py --field
       - name: Preserve smoke results
