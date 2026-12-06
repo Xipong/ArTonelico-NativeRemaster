@@ -220,6 +220,8 @@ static Calls paired(Cpu &c, unsigned stop = kReturn, unsigned depth = 0) {
     return total;
 }
 static void compare_leaf(const Stream &stream, int budget) {
+    require(at1_native_lzr::decode(stream.encode(), stream.expected.size()) == stream.expected,
+            "host-owned LZR output");
     auto c = leaf(stream, budget); paired(c, 0x103a80);
     require(ld32(kFrame + 4) == stream.expected.size(), context + " leaf output size");
     require(stream.expected.empty() || !std::memcmp(g_ram + kDestination, stream.expected.data(), stream.expected.size()), context + " independent output");
