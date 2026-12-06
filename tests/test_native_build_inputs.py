@@ -254,8 +254,6 @@ def test_source_archive_checks_canonical_identity_digest(source_export, field, v
 @pytest.mark.parametrize('alteration', ['header', 'profile'])
 def test_resource_manifest_gate_refuses_changed_generation_inputs(source_export, alteration):
     test = source_export
-    original = build.resource_manifest_binding(test.project)
-    assert original['format'] == 'at1-resource-manifest-v1'
     if alteration == 'header':
         path = test.project / 'native/at1_resource_manifest.hpp'
         path.write_bytes(path.read_bytes() + b'// changed generated header\n')
@@ -264,5 +262,10 @@ def test_resource_manifest_gate_refuses_changed_generation_inputs(source_export,
         record = json.loads(path.read_text())
         record['loader']['minimum_allocation'] += 16
         path.write_text(json.dumps(record))
-    with pytest.raises(ValueError, match='manifest'):
-        build.resource_manifest_binding(test.project)
+    result = subprocess.run([sys.executable, '-B', ROOT / 'tools/package_port.py', '--source-only',
+                             '--project', test.project, '--runtime-source', test.runtime,
+                             '--runtime-binding', test.runtime_binding, '--destination', test.destination],
+                            capture_output=True, text=True)
+    assert result.returncode != 0
+    assert 'manifest' in json.loads(result.stdout)['error'].lower()
+    assert not test.destination.exists()

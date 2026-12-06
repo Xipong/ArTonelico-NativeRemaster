@@ -1,6 +1,7 @@
 """Export a reviewed contributor revision and use the resulting kit after relocation."""
 import hashlib
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -42,10 +43,12 @@ def test_export_relocate_and_verify_contributor_source(tmp_path):
     assert expected
     assert expected == {path.relative_to(kit): path.read_bytes()
                         for path in (kit / shaders).rglob('*') if path.is_file()}
+    env = dict(os.environ)
+    env.pop('PYTHONPATH', None)
     verify = subprocess.run([sys.executable, '-B', 'tools/package_port.py', '--verify', archive],
-                            cwd=kit, capture_output=True, text=True, check=True)
+                            cwd=kit, env=env, capture_output=True, text=True, check=True)
     assert json.loads(verify.stdout)['sha256'] == digest
-    subprocess.run([sys.executable, '-B', 'tools/check_docs.py'], cwd=kit, check=True)
+    subprocess.run([sys.executable, '-B', 'tools/check_docs.py'], cwd=kit, env=env, check=True)
 
     assert export(archive).returncode != 0
     assert hashlib.sha256(archive.read_bytes()).hexdigest() == digest
