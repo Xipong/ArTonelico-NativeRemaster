@@ -2,16 +2,24 @@ const SHARPNESS: f32 = 0.14;
 // Smooth edges: how slanted an edge must be (smaller direction part / larger one) and how far along it the blend may reach.
 const EDGE_SLANT: f32 = 0.04;
 const EDGE_REACH: f32 = 6.0;
+// CPU-selected modes and look flags; see ps2/presentation_blit.hpp.
+const LOOK_EDGE_AA: u32 = 1u;
+const LOOK_SOFT: u32 = 2u;
+const LOOK_CUBIC: u32 = 4u;
+const RESOLVE_EXACT_AREA: u32 = 1u;
+const RESOLVE_BOUNDED_REDUCTION: u32 = 2u;
+const RESOLVE_FLOAT_AREA: u32 = 3u;
+const RESOLVE_EXACT_DOUBLE: u32 = 4u;
+const RESOLVE_EXACT_FIVE_FOUR: u32 = 5u;
+const RESOLVE_EXACT_THREE_TWO: u32 = 6u;
 
 struct Blit {
     width: u32,
     height: u32,
-    current: u32,
-    previous: u32,
-    blend: u32,
     out_width: u32,
     out_height: u32,
     options: u32,
+    resolve_mode: u32,
 }
 
 @group(0) @binding(0) var point_sampler: sampler;
@@ -52,7 +60,7 @@ fn sample(uv: vec2<f32>) -> vec4<f32> {
     let size = vec2<f32>(f32(blit.width), f32(blit.height));
     let t = uv * size;
     var p: vec2<f32>;
-    if ((blit.options & 6u) != 0u) {
+    if ((blit.options & (LOOK_SOFT | LOOK_CUBIC)) != 0u) {
         p = t - 0.5;
     } else {
         let scale = max(floor(vec2<f32>(f32(blit.out_width), f32(blit.out_height)) / size), vec2<f32>(1.0));
@@ -199,35 +207,31 @@ fn smooth_at(p: vec2<f32>) -> vec3<f32> {
     return mix(top, bottom, f.y);
 }
 
-// A picture bigger than the window (an upscaled one in a smaller window): the looks above enlarge, and reading a few source pixels
-// per screen pixel skips the rest, which put jagged steps along thin edges such as text. Here every screen pixel is the average of
-// the source area it covers. Ordinary reductions integrate exact sample coverage;
-// extreme/mixed-axis reductions retain 2 to 6 smooth reads each way below.
+// Ordinary reductions integrate the actual high-resolution raster. The
+// host admits this path only when both axes have a bounded reduction.
+fn float_area_scene(uv: vec2<f32>) -> vec3<f32> {
+    let size = vec2<f32>(f32(blit.width), f32(blit.height));
+    let out_size = vec2<f32>(f32(blit.out_width), f32(blit.out_height));
+    let pixel = clamp(floor(uv * out_size), vec2<f32>(0.0), out_size - 1.0);
+    let lo = pixel * size / out_size;
+    let hi = (pixel + 1.0) * size / out_size;
+    let first = vec2<i32>(floor(lo));
+    let last = vec2<i32>(ceil(hi));
+    var sum = vec3<f32>(0.0);
+    for (var y = first.y; y < last.y; y += 1) {
+        let wy = min(hi.y, f32(y + 1)) - max(lo.y, f32(y));
+        for (var x = first.x; x < last.x; x += 1) {
+            let wx = min(hi.x, f32(x + 1)) - max(lo.x, f32(x));
+            sum += scene_texel(x, y) * (wx * wy);
+        }
+    }
+    return sum / ((hi.x - lo.x) * (hi.y - lo.y));
+}
+
+// Extreme or mixed-axis reductions use the original bounded smooth reads.
 fn reduced_scene(uv: vec2<f32>) -> vec3<f32> {
     let size = vec2<f32>(f32(blit.width), f32(blit.height));
     let footprint = size / vec2<f32>(f32(blit.out_width), f32(blit.out_height));
-    // Resolve actual high-resolution raster samples, not a second bilinear
-    // reconstruction. In UHD, X is often already 1:1 while only Y shrinks;
-    // smoothing X here erased native detail even with a full-width target.
-    // Bound work for pathological tiny windows, retaining the old bounded
-    // reconstruction below for >8:1 reduction or a mixed enlargement axis.
-    if (all(footprint >= vec2<f32>(1.0)) && all(footprint <= vec2<f32>(8.0))) {
-        let out_size = vec2<f32>(f32(blit.out_width), f32(blit.out_height));
-        let pixel = clamp(floor(uv * out_size), vec2<f32>(0.0), out_size - 1.0);
-        let lo = pixel * size / out_size;
-        let hi = (pixel + 1.0) * size / out_size;
-        let first = vec2<i32>(floor(lo));
-        let last = vec2<i32>(ceil(hi));
-        var sum = vec3<f32>(0.0);
-        for (var y = first.y; y < last.y; y += 1) {
-            let wy = min(hi.y, f32(y + 1)) - max(lo.y, f32(y));
-            for (var x = first.x; x < last.x; x += 1) {
-                let wx = min(hi.x, f32(x + 1)) - max(lo.x, f32(x));
-                sum += scene_texel(x, y) * (wx * wy);
-            }
-        }
-        return sum / ((hi.x - lo.x) * (hi.y - lo.y));
-    }
     let n = vec2<i32>(clamp(ceil(footprint) + 1.0, vec2<f32>(2.0), vec2<f32>(6.0)));
     let centre = uv * size - 0.5;
     var sum = vec3<f32>(0.0);
@@ -262,13 +266,10 @@ fn resolve_four(pixel: vec2u, size: vec2u, out_size: vec2u, shift: u32) -> vec3f
 // GS display field, not an independently blurred depth/UI/alpha surface.
 fn output_resolve(uv: vec2<f32>, size: vec2<u32>, out_size: vec2<u32>) -> vec3<f32> {
     let pixel = vec2<u32>(clamp(floor(uv * vec2<f32>(out_size)), vec2<f32>(0.0), vec2<f32>(out_size) - 1.0));
-    // Bounded work for tiny windows. DISPLAY is at most 2048*6 per axis;
-    // guard the interval products as well as the number of loop iterations.
-    if (any(out_size > vec2<u32>(65535u)) || any(size > out_size * 8u)) { return reduced_scene(uv); }
-    let extra = size - out_size;
-    if (all(extra * 4u == out_size)) { return resolve_four(pixel, size, out_size, 2u); }
-    if (all(extra * 2u == out_size)) { return resolve_four(pixel, size, out_size, 1u); }
-    if (all(extra == out_size)) { return resolve_four(pixel, size, out_size, 0u); }
+    // The CPU admits this integer-overlap path only within its resolve limits.
+    if (blit.resolve_mode == RESOLVE_EXACT_FIVE_FOUR) { return resolve_four(pixel, size, out_size, 2u); }
+    if (blit.resolve_mode == RESOLVE_EXACT_THREE_TWO) { return resolve_four(pixel, size, out_size, 1u); }
+    if (blit.resolve_mode == RESOLVE_EXACT_DOUBLE) { return resolve_four(pixel, size, out_size, 0u); }
     let lo = pixel * size;
     let hi = lo + size;
     let first = lo / out_size;
@@ -296,7 +297,7 @@ struct AreaVertex {
 fn vs_area(@builtin(vertex_index) i: u32) -> AreaVertex {
     let screen = vs_triangle(i);
     let uv = screen.uv;
-    let period = select(4u, 2u, blit.width * 2u == blit.out_width * 3u);
+    let period = select(4u, 2u, blit.resolve_mode == RESOLVE_EXACT_THREE_TWO);
     return AreaVertex(screen.position,
         uv - 0.5 / vec2f(vec2u(blit.width, blit.height)),
         uv * vec2f(vec2u(blit.out_width, blit.out_height)),
@@ -328,18 +329,22 @@ fn fs(in: VertexOut) -> @location(0) vec4<f32> {
     var c: vec3<f32>;
     let size = vec2<u32>(blit.width, blit.height);
     let out_size = vec2<u32>(blit.out_width, blit.out_height);
-    if ((blit.options & 0x80000000u) != 0u && any(size > out_size)) {
+    if (blit.resolve_mode == RESOLVE_EXACT_AREA || blit.resolve_mode == RESOLVE_EXACT_DOUBLE ||
+        blit.resolve_mode == RESOLVE_EXACT_FIVE_FOUR || blit.resolve_mode == RESOLVE_EXACT_THREE_TWO) {
         return vec4<f32>(clamp(output_resolve(in.uv, size, out_size), vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
     }
-    if (blit.width > blit.out_width + blit.out_width / 16u || blit.height > blit.out_height + blit.out_height / 16u) {
+    if (blit.resolve_mode == RESOLVE_FLOAT_AREA) {
+        return vec4<f32>(clamp(float_area_scene(in.uv), vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
+    }
+    if (blit.resolve_mode == RESOLVE_BOUNDED_REDUCTION) {
         return vec4<f32>(clamp(reduced_scene(in.uv), vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
     }
-    if ((blit.options & 4u) != 0u) {
+    if ((blit.options & LOOK_CUBIC) != 0u) {
         c = sharp_scene(in.uv);
     } else {
         c = scene(in.uv);
     }
-    if ((blit.options & 1u) != 0u) { c = edge_aa(in.uv, c); }
+    if ((blit.options & LOOK_EDGE_AA) != 0u) { c = edge_aa(in.uv, c); }
     return vec4<f32>(clamp(c, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
 }
 

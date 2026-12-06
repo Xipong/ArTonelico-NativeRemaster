@@ -284,7 +284,7 @@ int bench(unsigned w,unsigned h,unsigned warmup,unsigned samples,const char *pat
     using Texture=std::unique_ptr<std::remove_pointer_t<At1VkTexture>,decltype(&at1VkTextureRelease)>;
     Texture drawable(nullptr,at1VkTextureRelease);
     RetainedPicture picture{};
-    std::uint32_t words[8]{};
+    decltype(picture.blit) params{};
     SamplerGroup scene_sampler;
     if (drawable_w && drawable_h) {
         g_surface_width=drawable_w;
@@ -298,10 +298,18 @@ int bench(unsigned w,unsigned h,unsigned warmup,unsigned samples,const char *pat
         drawable.reset(at1VkDeviceCreateTexture(g_device,&desc));
         need(bool(drawable),"create offscreen presentation target");
         const auto fit=native_video::fit(int(drawable_w),int(drawable_h),at1::camera::AspectRatio{int(w),int(h)});
-        words[0]=w; words[1]=h; words[5]=unsigned(fit.width); words[6]=unsigned(fit.height);
-        words[7]=native_video::presentation_options(look,true);
+        // This benchmark is also compiled against historical renderer checkouts.
+        // Adapt only its input ABI, never the production sampling algorithm.
+        [&]<class Params>(Params &p) {
+            const auto flags=native_video::presentation_options(look,true);
+            if constexpr(requires {p.source_width;p.target_width;})
+                p={w,h,unsigned(fit.width),unsigned(fit.height),flags};
+            else {
+                p[0]=w;p[1]=h;p[5]=unsigned(fit.width);p[6]=unsigned(fit.height);p[7]=flags;
+            }
+        }(params);
         std::printf("DISPLAY scene=%ux%u viewport=%ux%u drawable=%ux%u format=BGRA8Unorm\n",
-                    w,h,words[5],words[6],drawable_w,drawable_h);
+                    w,h,unsigned(fit.width),unsigned(fit.height),drawable_w,drawable_h);
     }
     auto group=[&](At1VkTexture color) { return drawable ? make_blit_group(color) : scene_sampler(color); };
     VisualSceneOutput display(g_device,2);
@@ -373,17 +381,17 @@ int bench(unsigned w,unsigned h,unsigned warmup,unsigned samples,const char *pat
         depth.ensure_integer(encoder,w,h,slot->target->views().depth);
         std::optional<PixelBounds> bounds;
         if (drawable) {
-            post::write_picture_uniform(words);
+            post::write_picture_uniform(params);
             auto content=current->content_key();
             // Build this same fixture against revisions before and after the
             // recorded scene could certify its untouched black background.
             [&](const auto &output) {
                 if constexpr(requires { output.black_content_bounds(*slot,false,w,h); }) {
                     auto certified=output.black_content_bounds(*slot,false,w,h);
-                    encode_picture(encoder,drawable.get(),picture,words,slot->group,content,certified);
+                    encode_picture(encoder,drawable.get(),picture,params,slot->group,content,certified);
                     bounds=certified;
                 } else
-                    encode_picture(encoder,drawable.get(),picture,words,slot->group,content);
+                    encode_picture(encoder,drawable.get(),picture,params,slot->group,content);
             }(display);
         }
         completed=finish(encoder);

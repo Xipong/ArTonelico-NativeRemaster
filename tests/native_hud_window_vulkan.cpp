@@ -147,30 +147,31 @@ Rendered render(std::uint64_t frame,int x,int y,int w,int h,bool &replaced,
             slot.target=at1::vulkan_scene::VisualTarget::retain_source({1,16,16},1,source.get(),0xffffff);
             fixture::check(bool(slot.target),"create bounded scene target");
             slot.paint_serial=1;
-            const std::uint32_t words[8]{16,16,0,0,0,unsigned(w),unsigned(h),0};
-            const auto tag=visual::blit_tag(&slot,words,plan);
+            const ps2::native_video::BlitParams params{16,16,unsigned(w),unsigned(h),0};
+            const auto tag=visual::blit_tag(&slot,params,plan);
             auto later=plan;
             ++later.receipts[0].frame;
-            fixture::check(tag && visual::blit_tag(&slot,words,later)==tag,"new ticket preserves identical visible UI");
+            fixture::check(tag && visual::blit_tag(&slot,params,later)==tag,"new ticket preserves identical visible UI");
             ++later.draws[0].first_instance;
-            fixture::check(visual::blit_tag(&slot,words,later)!=tag,"changed HUD placement invalidates window pixels");
+            fixture::check(visual::blit_tag(&slot,params,later)!=tag,"changed HUD placement invalidates window pixels");
             WindowPlan empty;
             empty.drawable=plan.drawable;
             empty.content=1;
-            const auto base=visual::blit_tag(&slot,words,empty);
+            const auto base=visual::blit_tag(&slot,params,empty);
             slot.base_paint_serial=slot.paint_serial++;
             slot.changed_pixels=std::array<unsigned,4>{8,7,5,4};
             const WindowRect fitted{x,y,w,h};
-            const std::array<unsigned,4> delta{unsigned(x+8),unsigned(y+7),5,4};
+            const ps2::native_video::PixelRect delta{unsigned(x+8),unsigned(y+7),5,4};
+            const auto region=ps2::native_video::RepaintRegion::clipped(delta);
             const auto damage=[&](std::uint64_t previous,std::uint64_t next) {
-                return visual::changed_window_layers(previous,next,fitted,slot.base_paint_serial,delta);
+                return visual::changed_window_layers(previous,next,fitted,slot.base_paint_serial,region);
             };
-            fixture::check(damage(base,visual::blit_tag(&slot,words,empty))==delta,
+            fixture::check(damage(base,visual::blit_tag(&slot,params,empty))==delta,
                 "bounded scene damage restores the matching background");
-            fixture::check(damage(tag,visual::blit_tag(&slot,words,plan))==delta,
+            fixture::check(damage(tag,visual::blit_tag(&slot,params,plan))==delta,
                 "an unchanged HUD can be replayed only inside the scene damage");
-            fixture::check(!visual::changed_window_layers(tag,visual::blit_tag(&slot,words,plan),fitted,
-                slot.paint_serial,delta),"a different visual base requires a full repaint");
+            fixture::check(!visual::changed_window_layers(tag,visual::blit_tag(&slot,params,plan),fitted,
+                slot.paint_serial,region),"a different visual base requires a full repaint");
         }
         plan.record(pass,{x,y,w,h},clip);
         const auto receipts=plan.receipts;
@@ -229,9 +230,9 @@ void verify_changed_quads() {
         g_window_pictures.seal(canvas.frame);
         WindowPicture picture{display,g_window_pictures.shown(display),{}};
         const auto plan=plan_window_ui(picture,fit,{320,180});
-        const std::uint32_t words[8]{240,180,0,0,0,240,180,0};
+        const ps2::native_video::BlitParams params{240,180,240,180,0};
         VisualSceneOutput::Slot slot;slot.paint_serial=9;
-        return visual::blit_tag(&slot,words,plan);
+        return visual::blit_tag(&slot,params,plan);
     };
     bool replaced=true;
     const auto raster=[&](std::optional<WindowRect> clip={}) {
@@ -243,7 +244,7 @@ void verify_changed_quads() {
         ++canvas.frame;
         const auto next_tag=stage();
         const auto damage=visual::changed_window_layers(prior_tag,next_tag,fit);
-        fixture::check(damage && (*damage)[2]<=max_width && (*damage)[3]<=max_height,
+        fixture::check(damage && damage->width<=max_width && damage->height<=max_height,
                        "HUD update exceeded the changed sprites");
         const auto [x,y,w,h]=*damage;
         auto full=raster();
