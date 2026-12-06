@@ -13,7 +13,7 @@ namespace ps2::scene_trace {
 
 enum class Stage {
     authored, sealed, sealed_camera, source_received, source_scene, published, clock, segment,
-    sampled, record, raster, world, reuse, output, blit, present
+    sampled, record, raster, world, reuse, output, blit, present, camera_focus_probe
 };
 
 struct Columns {
@@ -37,6 +37,7 @@ inline constexpr Columns columns[]{
     {"output", {"requested_scene_ns","bank","target","paint","parent_paint","scene_content","window_content","reuse","source_reuse","bank_serial"}},
     {"blit", {"swapchain","image","tag","previous_tag","preserved","redraw","window_ui","overlay"}},
     {"present", {"submission","submitted_ns","returned_ns","status","succeeded","retired"}},
+    {"camera-focus-probe", {}},
 };
 
 using Fields=std::array<std::uint64_t,10>;
