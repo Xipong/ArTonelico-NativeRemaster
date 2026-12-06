@@ -27,11 +27,11 @@ class SubtitleSource {
         const auto size = file.extent();
         if (size < 44 || size > subtitles::max_pack_size)
             throw std::runtime_error("subtitle pack size outside format bounds");
-        const auto bytes = std::make_unique_for_overwrite<std::uint8_t[]>(size);
+        const auto bytes = std::make_shared_for_overwrite<std::uint8_t[]>(size);
         file.read_exact(bytes.get(),size,delivered);
         if (file.extent() != size) throw std::runtime_error("subtitle pack extent changed during read");
         read_ms = std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
-        auto parsed = subtitles::parse({bytes.get(),static_cast<std::size_t>(size)});
+        auto parsed = subtitles::parse(bytes,static_cast<std::size_t>(size));
         if (!parsed) throw std::runtime_error("subtitle pack format or ELF identity mismatch");
         return std::move(*parsed);
     }

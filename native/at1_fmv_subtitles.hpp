@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <initializer_list>
+#include <memory>
 #include <new>
 #include <optional>
 #include <span>
@@ -31,12 +32,12 @@ inline unsigned source_picture(std::uint32_t time, unsigned scale) {
 
 struct Patch {
     unsigned first, end, x, y, w, h; // [first,end), decoded lattice coordinates
-    std::vector<std::uint8_t> la; // V1 gray/coverage; V2 erase mask/target ink
-    std::vector<std::uint8_t> opacity; // opacity at each decoded picture
+    std::span<const std::uint8_t> la; // V1 gray/coverage; V2 erase mask/target ink
+    std::span<const std::uint8_t> opacity; // opacity at each decoded picture
     // V3 ticker only: one checked signed horizontal origin per CRI frame.
     std::vector<std::int16_t> origin;
     // V4 AVAN history only: coverage of the dark keyline, before white ink.
-    std::vector<std::uint8_t> outline;
+    std::span<const std::uint8_t> outline;
 };
 // The first authored credit group of exactly retail Movie/94. No generic
 // vertical-video mode: these coordinates are the measured cast-roll lattice.
@@ -77,7 +78,7 @@ inline bool read_matte(std::vector<std::uint8_t> &bits, std::size_t extent,
 }
 struct Cast {
     std::array<std::uint8_t,height> fade{};
-    std::vector<std::uint8_t> ink;
+    std::span<const std::uint8_t> ink;
     std::vector<Matte> mattes;
 };
 inline bool read(Cast &cast, std::span<const std::uint8_t> &in) {
@@ -93,7 +94,7 @@ inline bool read(Cast &cast, std::span<const std::uint8_t> &in) {
     std::copy_n(p+8,height,cast.fade.begin());
     if (std::any_of(cast.fade.begin(),cast.fade.begin()+8,[](unsigned i){return i!=0;}) ||
         std::any_of(cast.fade.begin()+440,cast.fade.end(),[](unsigned i){return i!=0;})) return false;
-    cast.ink.assign(p+8+height,p+table);
+    cast.ink=in.subspan(8+height,w*h);
     // Preserve all inter-row gaps; the moving canvas has no background.
     constexpr std::array<unsigned,15> starts{0,38,89,115,141,192,218,243,269,294,320,345,371,397,449};
     for (unsigned y=0,j=0;y<h;++y) {
@@ -129,7 +130,7 @@ namespace vocal {
 inline constexpr unsigned begin=297, stop=602, x=304, w=216, h=134;
 inline constexpr std::array<unsigned,5> starts{0,39,64,90,115};
 struct Track {
-    std::vector<std::uint8_t> ink;
+    std::span<const std::uint8_t> ink;
     std::vector<Matte> mattes;
 };
 inline std::pair<unsigned,unsigned> lane(unsigned picture) {
@@ -147,7 +148,7 @@ inline bool read(Track &track, std::span<const std::uint8_t> &in) {
     const auto *p=in.data();
     const auto offset=[&](unsigned i) { return word(p+table+4*i); };
     if (offset(0) || !offset(n) || offset(n)>in.size()-data) return false;
-    track.ink.assign(p+header,p+table);
+    track.ink=in.subspan(header,w*h);
     for (unsigned y=0,j=0;y<h;++y) {
         if (j+1<starts.size() && y==starts[j+1]) ++j;
         if (y>=starts[j]+19 && std::any_of(track.ink.begin()+y*w,track.ink.begin()+(y+1)*w,
@@ -184,11 +185,13 @@ namespace scrolling_ink {
 struct Line { unsigned x, offset, size; };
 struct Atlas {
     std::vector<Line> lines;
-    std::vector<std::uint8_t> ink;
+    std::span<const std::uint8_t> ink;
 };
 inline bool read(Atlas &atlas, std::span<const std::uint8_t> body,
                  unsigned width, std::span<const std::uint8_t> owned) {
+    atlas.ink=body;
     atlas.lines.reserve(owned.size());
+    bool have_ink=false;
     for (auto use : owned) {
         if (body.size()<4) return false;
         const unsigned x=body[0] | (unsigned(body[1])<<8);
@@ -196,11 +199,11 @@ inline bool read(Atlas &atlas, std::span<const std::uint8_t> body,
         body=body.subspan(4);
         if (x>width || n>width-x || n>body.size()) return false;
         if (n ? (!use || !body.front() || !body[n-1]) : x!=0) return false;
-        atlas.lines.push_back({x,unsigned(atlas.ink.size()),n});
-        atlas.ink.insert(atlas.ink.end(),body.begin(),body.begin()+n);
+        atlas.lines.push_back({x,unsigned(atlas.ink.size()-body.size()),n});
+        have_ink |= n!=0;
         body=body.subspan(n);
     }
-    return body.empty() && !atlas.ink.empty();
+    return body.empty() && have_ink;
 }
 inline constexpr int shift(unsigned reference, unsigned picture, int millipixels) {
     const int n=(int(reference)-int(picture))*millipixels+500;
@@ -395,7 +398,7 @@ inline constexpr Hash sfd_sha{
     0x8b,0xdb,0x13,0x81,0x35,0xe3,0x85,0x1a,0x2f,0x4a,0xb4,0x92,0x6c,0x6f,0xf0,0xe8};
 struct Track {
     scrolling_ink::Atlas matte,ink,keyline;
-    std::array<std::vector<std::uint8_t>,2> plates;
+    std::array<std::span<const std::uint8_t>,2> plates;
     std::array<std::uint8_t,height> edge_fade{};
     std::array<std::uint8_t,stop> scene_fade{};
 };
@@ -412,9 +415,10 @@ inline bool read(Track &track,std::span<const std::uint8_t> &input) {
     };
     if(!take(track.edge_fade)||!take(track.scene_fade))return false;
     for(unsigned i=0;i<track.plates.size();++i) {
-        auto &plate=track.plates[i];
-        plate.resize((plate_x1-plate_x0)*(plate_bottom[i]-plate_y0)*3);
-        if(!take(plate))return false;
+        const auto bytes=(plate_x1-plate_x0)*(plate_bottom[i]-plate_y0)*3;
+        if (input.size()<bytes) return false;
+        track.plates[i]=input.first(bytes);
+        input=input.subspan(bytes);
     }
     std::array<std::uint8_t,y1-y0> rows{};
     rows.fill(1);
@@ -433,6 +437,9 @@ inline bool apply(const Track &,unsigned picture,std::span<std::uint32_t> pixels
 } // namespace ending99
 
 struct Movie {
+    // Uncompressed sprites, opacities, credits lines and background plates
+    // live in this immutable wire allocation for the lifetime of every copy.
+    std::shared_ptr<const std::uint8_t[]> wire;
     unsigned record, rate, frames, bytes, width, height;
     Hash sha;
     std::vector<Patch> patches;
@@ -443,8 +450,10 @@ struct Movie {
     std::optional<ending99::Track> shurelia;
 };
 
-inline std::optional<std::vector<Movie>> parse(std::span<const std::uint8_t> input) {
-    if (input.size() > max_pack_size || input.size() < 44) return {};
+inline std::optional<std::vector<Movie>> parse(
+        std::shared_ptr<const std::uint8_t[]> wire, std::size_t size) {
+    if (!wire || size > max_pack_size || size < 44) return {};
+    std::span<const std::uint8_t> input(wire.get(),size);
     constexpr std::array<std::uint8_t,8> magic{'A','T','1','F','M','V','0','9'};
     const auto get_array = [&]<std::size_t N>(std::array<std::uint8_t,N> &out) {
         if (input.size() < N) return false;
@@ -470,6 +479,7 @@ inline std::optional<std::vector<Movie>> parse(std::span<const std::uint8_t> inp
     constexpr unsigned high_bit = 0x80000000u;
     for (unsigned i = 0; i < count; ++i) {
         Movie m{};
+        m.wire=wire;
         unsigned patches{};
         if (!get(m.record,m.rate,m.frames,m.bytes,m.width,m.height) || !get_array(m.sha) || !get(patches)) return {};
         if (i && result.back().record >= m.record) return {};
@@ -538,18 +548,18 @@ inline std::optional<std::vector<Movie>> parse(std::span<const std::uint8_t> inp
             }
             const auto size = p.w*p.h*2u;
             if (size > input.size()) return {};
-            p.la.assign(input.begin(),input.begin()+size);
+            p.la=input.first(size);
             input = input.subspan(size);
             if (light) {
                 if (input.size() < size/2) return {};
                 const auto coverage=input.first(size/2);
                 if (std::none_of(coverage.begin(),coverage.end(),[](std::uint8_t v){ return v != 0; })) return {};
-                p.outline.assign(coverage.begin(),coverage.end());
+                p.outline=coverage;
                 input = input.subspan(size/2);
             }
             const auto frames = p.end-p.first;
             if (input.size() < frames || !input.front() || !input[frames-1]) return {};
-            p.opacity.assign(input.begin(),input.begin()+frames);
+            p.opacity=input.first(frames);
             input = input.subspan(frames);
             if (ticker) {
                 if (input.size() < frames*2 ||
