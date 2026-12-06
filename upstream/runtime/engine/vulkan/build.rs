@@ -54,13 +54,6 @@ const PROGRAMS: &[(&str, &[Entry])] = &[
         Entry { name: "depth_only", stage: "Fragment", file: "surface_resize_depth.frag",
             bindings: &[(0, 1, "SAMPLED_IMAGE"), (0, 2, "SAMPLED_IMAGE"), (0, 3, "UNIFORM_BUFFER")] },
     ]),
-    ("SurfaceRestore", &[
-        FULLSCREEN,
-        Entry { name: "fragment", stage: "Fragment", file: "surface_restore.frag",
-            bindings: &[(0, 0, "STORAGE_BUFFER")] },
-        Entry { name: "depth_only", stage: "Fragment", file: "surface_restore_depth.frag",
-            bindings: &[(0, 0, "STORAGE_BUFFER")] },
-    ]),
     ("SurfaceRgb", &[
         Entry { name: "vertex", stage: "Vertex", file: "surface_rgb.vert",
             bindings: &[(0, 2, "STORAGE_BUFFER")] },
