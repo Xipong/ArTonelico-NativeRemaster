@@ -1,6 +1,7 @@
 #include "iop/kernel.hpp"
 #include "iop/hw.hpp"
 #include "kernel.hpp"
+#include "ps2/state.hpp"
 
 #include <algorithm>
 #include <array>
@@ -14,6 +15,7 @@
 // The executing guest consumes its budget; the test drives interrupt masking.
 namespace ps2::iop {
 Cpu g_cpu{};
+std::uint8_t g_ram[kRamSize];
 void execute(Cpu &, std::int64_t &budget) { budget = 0; }
 int hw::next_pending_interrupt() { return -1; }
 void hw::acknowledge_interrupt(unsigned) {}
@@ -33,6 +35,33 @@ void mark(const Job &job) {
     if (job.b) schedule(now(), Job{kJobDmaDone, job.b});
 }
 void advance(unsigned cycles) { run(cycles * kClockDivider); }
+
+void checkpoint() {
+    const auto at = now();
+    interrupt_state(true);
+    schedule(at, Job{kJobFsvComplete, 1});
+    schedule(at, Job{kJobSpuTick, 2});
+    schedule(at + 2, Job{kJobFsvComplete, 3});
+    schedule(at + 2, Job{kJobDmaDone, 4});
+    advance(1);
+    assert((events == std::vector<unsigned>{2}));
+    ps2::state::Writer saved;
+    ps2::iop::kernel::state(saved);
+    for (unsigned run = 0; run < 2; ++run) {
+        if (run) {
+            ps2::state::Reader reader(saved.out.data(), saved.out.size());
+            ps2::iop::kernel::state(reader);
+            assert(interrupts_suspended() && now() == at + 1);
+        }
+        events.clear();
+        advance(1);
+        advance(1);
+        assert((events == std::vector<unsigned>{4}));
+        interrupt_state(false);
+        advance(1);
+        assert((events == std::vector<unsigned>{4, 1, 3}));
+    }
+}
 
 void exercise(bool masked) {
     const auto at = now();
@@ -69,6 +98,7 @@ int main(int argc, char **) {
     register_job(kJobDmaDone, mark);
     start_thread(create_thread(0x1000, 0x400, 8, 0, 0, 0), 0);
     advance(1);
+    checkpoint();
     const unsigned samples = argc > 1 ? 12000 : 8;
     for (bool masked : {false, true}) {
         std::vector<double> elapsed;

@@ -75,12 +75,16 @@ public:
         return heap.empty() ? nullptr : &heap.front();
     }
 
-    Event pop(bool software_enabled = true) {
-        auto &heap = software_first(software_enabled) ? software_ : hardware_;
-        std::pop_heap(heap.begin(), heap.end(), std::greater<Event>{});
-        Event due = std::move(heap.back());
-        heap.pop_back();
-        return due;
+    template<class F>
+    void consume_through(const std::uint64_t &now, bool software_enabled, F consume) {
+        for (;;) {
+            auto &heap = software_first(software_enabled) ? software_ : hardware_;
+            if (heap.empty() || heap.front().at > now) return;
+            std::pop_heap(heap.begin(), heap.end(), std::greater<Event>{});
+            Event due = std::move(heap.back());
+            heap.pop_back();
+            consume(std::move(due));
+        }
     }
 
     void clear() {
@@ -681,13 +685,11 @@ void run(std::uint64_t ee_cycles) {
         // running: a game that enters a critical section to wait for a voice transfer or a
         // DMA to finish (Dynasty Warriors 4 does, polling a voice's NAX) must not deadlock.
         const bool deliverable = !g_suspended || !running || running->status != kRun;
-        while (const auto *next = g_events.next(deliverable)) {
-            if (next->at > g_now) break;
-            auto due = g_events.pop(deliverable);
+        g_events.consume_through(g_now, deliverable, [](Event &&due) {
             const cost::Timer job_time(cost::kIopJobs);
             if (due.job.kind) g_jobs[due.job.kind](due.job);
             else due.action();
-        }
+        });
         if (deliverable) {
             deliver_interrupts();
             if (g_switch) do_switch();
@@ -904,10 +906,10 @@ void state(ps2::state::Stream &s) {
     std::vector<Event> events;
     if (s.saving()) {
         auto pending = g_events;
-        while (const auto *next = pending.next()) {
-            if (!next->job.kind) throw std::runtime_error("an IOP event cannot be saved");
-            events.push_back(pending.pop());
-        }
+        pending.consume_through(UINT64_MAX, true, [&](Event &&event) {
+            if (!event.job.kind) throw std::runtime_error("an IOP event cannot be saved");
+            events.push_back(std::move(event));
+        });
     }
     s.vec(events, [&s](Event &e) {
         s.pod(e.at);
