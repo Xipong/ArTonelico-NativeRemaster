@@ -7,6 +7,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <future>
 #include <memory>
 #include <mutex>
 #include <stdexcept>
@@ -55,13 +56,15 @@ public:
     struct Result final : at1::display_resources::CapturePixels {
         At1VkDevice device;
         Buffer buffer;
-        At1VkSubmissionIndex producing{};
+        std::promise<At1VkSubmissionIndex> submitted;
+        const std::shared_future<At1VkSubmissionIndex> receipt=submitted.get_future().share();
         std::uint64_t frame;
         mutable std::once_flag ready;
         Result(At1VkDevice d,Buffer b,std::uint64_t f):device(d),buffer(std::move(b)),frame(f) {}
         std::span<const std::uint8_t> read() const override {
             std::call_once(ready,[this] {
                 const hitch_history::Scope wait("capture-readback-wait","capture",frame,bytes);
+                const auto producing=receipt.get();
                 if(!producing || (at1VkDeviceGetCompletedSubmissionIndex(device)<producing &&
                    !at1VkDevicePoll(device,true,&producing)) || !at1VkBufferInvalidate(buffer.get(),0,bytes))
                     throw std::runtime_error("Cannot read completed native capture");

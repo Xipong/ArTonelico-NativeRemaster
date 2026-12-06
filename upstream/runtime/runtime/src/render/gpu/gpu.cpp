@@ -805,6 +805,7 @@ struct Job {
     At1VkEncoder enc = nullptr;
     std::optional<VisualTurn> visual;
     std::shared_ptr<std::atomic_bool> scene_prefix;
+    std::shared_ptr<CaptureReadback::Result> capture;
     std::uint64_t trace_frame = 0, trace_commands = 0;
     std::uint64_t frontier_frame = 0, frontier_serial = 0;
     const char *trace_route = "source-post";
@@ -1316,6 +1317,7 @@ void run(Job &j) {
     g_live_submissions.collect();
     const auto index=g_live_submissions.submit(cmd,j.trace_route,j.trace_frame,j.trace_commands,
         j.visual ? j.visual->surface : nullptr);
+    if(j.capture)std::exchange(j.capture,{})->submitted.set_value(index);
     if (const auto visual=std::exchange(j.visual,std::nullopt)) {
         const auto submitted=SurfaceWorker::Clock::now();
         visual->surface->accepted(submitted,cpu_begin>0. && cpu_end>=cpu_begin
@@ -1736,7 +1738,7 @@ void stage_visual_publication() {
                                        source.picture.publication.time_ns);
 }
 
-SourceProgress submit_until(std::chrono::steady_clock::time_point deadline);
+SourceProgress submit_until(std::chrono::steady_clock::time_point deadline,SurfaceReadback *capture=nullptr);
 
 at1::window_ui::FittedViewport picture_viewport(const native_video::BlitParams &params,native_video::SceneExtent drawable) {
     return {static_cast<int>((drawable.width - params.target_width) / 2),
@@ -1920,10 +1922,11 @@ struct EncodeFrontierTrace {
 // its last operation. A visual turn between prefixes uses its own recording.
 enum class SourceStage { unprepared, prepared, uploaded };
 SourceStage source_stage=SourceStage::unprepared;
-SourceProgress submit_until(PresentationClock::time_point deadline) {
+SourceProgress submit_until(PresentationClock::time_point deadline,SurfaceReadback *capture) {
     require_live_device();
     const bool bounded=deadline!=PresentationClock::time_point::max();
-    if (g_commands.empty() && !hw::scene_pending()) {
+    const bool source_work=!g_commands.empty() || hw::scene_pending();
+    if (!source_work && !capture) {
         submission_turns.cancel(SubmissionTurns::Work::source);
         stage_visual_publication();
         return SourceProgress::complete;
@@ -1945,7 +1948,7 @@ SourceProgress submit_until(PresentationClock::time_point deadline) {
         }
         if(!hw::scene_plan_until(~0u,g_param_records,deadline))return SourceProgress::more;
     }
-    const bool device_work=card_work && hw::scene_needs_encoder();
+    const bool device_work=capture || (card_work && hw::scene_needs_encoder());
     if (!device_work) {
         submission_turns.cancel(SubmissionTurns::Work::source);
     } else if (bounded) {
@@ -1956,7 +1959,7 @@ SourceProgress submit_until(PresentationClock::time_point deadline) {
         post::drain();
         g_live_submissions.admit("resource",trace_frame);
     }
-    if(source_stage!=SourceStage::uploaded) {
+    if(source_work && source_stage!=SourceStage::uploaded) {
         const auto last=post::try_idle() ? g_live_submissions.last : post::g_state->previous_fence.load(std::memory_order_relaxed);
         hw::memlog_tick(g_device,last,frame_count());
         cache_flush_writes();
@@ -1999,7 +2002,7 @@ SourceProgress submit_until(PresentationClock::time_point deadline) {
     }
     if(trace) {trace->phases[EncodeFrontierTrace::scene].wall=EncodeFrontierTrace::Clock::now()-scene_begin;trace->phases[EncodeFrontierTrace::scene].calls=1;}
     const auto suffix_begin=trace ? EncodeFrontierTrace::Clock::now() : EncodeFrontierTrace::Clock::time_point{};
-    if(finished)stage_visual_publication();
+    if(finished && source_work)stage_visual_publication();
     if (trace)
         trace->phases[EncodeFrontierTrace::suffix].wall=EncodeFrontierTrace::Clock::now()-suffix_begin
 ;
@@ -2011,21 +2014,34 @@ SourceProgress submit_until(PresentationClock::time_point deadline) {
     // Publishing owner channels and the ordered composition can be CPU-only.
     // QueueWriteBuffer stages immutable copies for the next real submission;
     // no empty command buffer, GPU credit or fence is needed for an EE tick.
-    const bool gpu_work=card_work && hw::scene_encoded_work();
+    std::shared_ptr<CaptureReadback::Result> pixels;
+    if(finished && capture) {
+        const auto &image=capture->image;
+        try {
+            pixels=g_capture_readback.encode(enc,image.color,image.width,image.height,
+                image.scale,image.x_scale,frame_count());
+        } catch(...) {
+            if(enc)at1VkEncoderRelease(enc);
+            throw;
+        }
+        capture->rgb=pixels;
+    }
+    const bool gpu_work=pixels || (card_work && hw::scene_encoded_work());
     if (gpu_work) {
         ++g_submits;
         if(wt::g_on)++wt::g_submits;
         if(ps2::hitch::on())++g_hitch_now.submits;
         auto &j=post::slot();
-        j.scene_prefix=hw::take_scene_prefix_receipt();
+        j.scene_prefix=card_work ? hw::take_scene_prefix_receipt() : nullptr;
+        j.capture=std::move(pixels);
         j.enc=enc;
-        j.trace_route="source-scene-post";
+        j.trace_route=capture ? "capture" : "source-scene-post";
         j.trace_frame=trace_frame;
         j.trace_commands=finished ? g_commands.size() : 0;
         j.frontier_frame=trace ? trace->frame : 0;
         j.frontier_serial=trace ? trace->serial : 0;
     } else if (enc) at1VkEncoderRelease(enc);
-    if(finished) {
+    if(finished && source_work) {
         if(card_work)hw::scene_submitted();
         g_commands={};
         ++g_serial;
