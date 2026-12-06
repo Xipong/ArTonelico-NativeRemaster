@@ -501,6 +501,35 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
         gpu::draw_world_geometry(state,source);
         const auto node=LV.ops.back().world;
         submitted();
+        // Each recorder can hold the same source at a different viewport.
+        // A following publication of identical parameters keeps each GPU lease.
+        {
+            WorldInstance copy=*node;
+            Gen chart;
+            chart.w=chart.logical_w=width;chart.h=chart.logical_h=height;chart.x_scale=1.f;
+            const auto sample=[&](bool physical) {
+                auto &preparation=copy.preparation(physical);
+                std::optional<WorldDrawParameters> evaluated;
+                const auto &pose=sampled_world_uniform(evaluated,copy,copy.source,chart,physical);
+                need(&pose==&preparation.state && pose.parameters[1]==float(chart.w),
+                     "World recorder owns the held pose for its actual viewport");
+                return world_source_parameters(preparation).slice;
+            };
+            const auto display_pose=sample(false);
+            chart.w=2*width;
+            const auto source_pose=sample(true);
+            need(display_pose.buffer && source_pose.buffer &&
+                 (display_pose.buffer!=source_pose.buffer || display_pose.offset!=source_pose.offset) &&
+                 copy.preparations.visual.state.parameters[1]==float(width),
+                 "materializing the wider source preserves the display pose and its bytes");
+            reset_world_preparation(copy);
+            const auto source_again=sample(true);
+            chart.w=width;
+            const auto display_again=sample(false);
+            need(display_again.buffer==display_pose.buffer && display_again.offset==display_pose.offset &&
+                 source_again.buffer==source_pose.buffer && source_again.offset==source_pose.offset,
+                 "equal republished poses retain each recorder's exact uniform slice");
+        }
         const auto make_scene=[&] {
             auto scene=std::make_shared<OwnedScene>();
             scene->device=g_device;scene->continuity=1;

@@ -1856,6 +1856,25 @@ std::shared_ptr<const WorldUvResident> resolve_world_uv_value(At1VkEncoder,
     const std::shared_ptr<scene_source::WorldUvValue> &,const std::function<void()> &before_compute={});
 WorldParameters field_model_parameters;
 struct WorldPreparedNative;
+struct WorldDrawPreparation {
+    WorldDrawParameters state;
+    WorldParameters uniform;
+    std::optional<pc_material::Proof> source_pc_proof;
+    std::shared_ptr<WorldPreparedNative> prepared_native;
+    std::optional<bool> held_local;
+    bool pending_source_pose{true};
+    void republish();
+};
+struct WorldDrawPreparations {
+    WorldDrawPreparation visual;
+    std::unique_ptr<WorldDrawPreparation> physical;
+    // An authored copy may replace its texture, chart or scissor.
+    WorldDrawPreparations()=default;
+    WorldDrawPreparations(const WorldDrawPreparations &) {}
+    WorldDrawPreparations &operator=(const WorldDrawPreparations &) {
+        visual={};physical.reset();return *this;
+    }
+};
 struct WorldInstance {
     SceneWorldDraw source;
 #ifdef _WIN32
@@ -1866,15 +1885,15 @@ struct WorldInstance {
     // The paint owns exact sampled color; the cached material owns only its chart.
     SceneColorRead sampled_surface;
     mutable std::shared_ptr<DecodedTexture> texture;
-    mutable std::optional<pc_material::Proof> source_pc_proof;
     std::array<std::uint32_t,4> scissor{};
-    mutable WorldDrawParameters state;
-    mutable WorldParameters uniform;
-    mutable bool pending_source_pose{};
-    mutable WorldModelUniform program_state;
-    mutable WorldParameters program_uniform;
-    mutable std::shared_ptr<WorldPreparedNative> prepared_native;
-    mutable std::optional<bool> held_local;
+    WorldModelUniform program_state;
+    WorldParameters program_uniform;
+    mutable WorldDrawPreparations preparations;
+    WorldDrawPreparation &preparation(bool physical) const {
+        if (!physical)return preparations.visual;
+        if (!preparations.physical)preparations.physical=std::make_unique<WorldDrawPreparation>();
+        return *preparations.physical;
+    }
 };
 void reset_world_preparation(WorldInstance &);
 
@@ -2400,7 +2419,7 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
         scene_source::Camera camera;
         const scene_source::Camera *view{};
     };
-    static const SceneWorldDraw &sample_world(WorldPose &,const World &,const WorldInstance &,std::int64_t);
+    static const SceneWorldDraw &sample_world(WorldPose &,const World &,const WorldInstance &,std::int64_t,bool physical=false);
     bool reusable_recording(const ::at1::vulkan_scene::VisualTarget &target) const noexcept override {
         const auto *paint=paint_for(target);
         return paint && paint->submitted && paint->reusable;
@@ -6411,8 +6430,6 @@ void scene_world_draw(SceneWorldDraw draw) {
     // Decoding belongs to this draw's immutable image lease. A
     // reused untextured/replacement pose must not retain its previous texels.
     instance->texture.reset();
-    instance->source_pc_proof.reset();
-    instance->pending_source_pose=true;
     if(object.program) {
         instance->program_state=world_model_uniform(object);
         // A queued native UV dependency resolves before this node is encoded.
@@ -10023,16 +10040,22 @@ struct WorldPreparedNative {
     }
 };
 
+void WorldDrawPreparation::republish() {
+    held_local.reset();source_pc_proof.reset();pending_source_pose=true;
+    if(prepared_native)prepared_native->reset();
+    // Preserve the immutable slice until the new chart has been evaluated.
+}
 void reset_world_preparation(WorldInstance &node) {
-    node.held_local.reset();
-    if(node.prepared_native)node.prepared_native->reset();
+    node.preparations.visual.republish();
+    if(node.preparations.physical)node.preparations.physical->republish();
 }
 
 pc_material::Proof world_pc_proof(const WorldInstance &node,
-        const SceneWorldDraw &sample,const WorldDrawParameters &state,const WorldModelUniform &program) {
+        const SceneWorldDraw &sample,const WorldDrawParameters &state,const WorldModelUniform &program,
+        WorldDrawPreparation &preparation) {
     // A held pose owns immutable opacity inputs, including the decoded view.
-    const bool source=&sample==&node.source && &state==&node.state && &program==&node.program_state;
-    if (source && node.source_pc_proof) return *node.source_pc_proof;
+    const bool source=&sample==&node.source && &state==&preparation.state && &program==&node.program_state;
+    if (source && preparation.source_pc_proof) return *preparation.source_pc_proof;
     const auto &material=*node.material;
     const auto &raster=material.authored;
     pc_material::Inputs inputs{.dual_source=g_gpu.pc_dual_source};
@@ -10101,15 +10124,15 @@ pc_material::Proof world_pc_proof(const WorldInstance &node,
             proof.bounded_source_weight=true;
         }
     }
-    if (source) node.source_pc_proof=proof;
+    if (source) preparation.source_pc_proof=proof;
     return proof;
 }
 
 const WorldMaterialPlan &world_pc_material(const WorldInstance &node,
-        const SceneWorldDraw &sample,const WorldDrawParameters &state,const WorldModelUniform &program) {
+        const SceneWorldDraw &sample,const WorldDrawParameters &state,const WorldModelUniform &program,bool physical=false) {
     auto &owner=*node.material;
     if (!owner.authored.pose_dependent()) return owner.pc_plans[0];
-    const auto proof=world_pc_proof(node,sample,state,program);
+    const auto proof=world_pc_proof(node,sample,state,program,node.preparation(physical));
     auto &current=owner.pc_plans[owner.pc_current];
     if (current.proof==proof) return current;
     const auto alternate=1u-owner.pc_current;
@@ -10205,14 +10228,14 @@ At1VkDescriptorSet covered_depth_input(SceneDepth &depth) {
 // Evaluate both outcomes of a stock field material in raster order. The
 // failed opacity gate preserves the original D32, including fractional values.
 std::optional<bool> covered_field(At1VkEncoder encoder,SceneRenderPass &pass,Gen &target,
-        const WorldInstance &node,const pc_material::Material &material,WorldPaint &paint,
+        const WorldInstance &node,const WorldDrawParameters &state,const pc_material::Material &material,WorldPaint &paint,
         At1VkTexture color,At1VkTexture floating,unsigned vertices,unsigned instances) {
     using Gate=pc_material::Gate;
     auto &depth=*target.depth_owner;
     const auto &a=material.passes[0],&b=material.passes[1];
     if (!g_gpu.covered_field_module || node.source.object.source.version!=scene_source::qmap_version ||
         node.source.object.program || node.source.object.space!=scene_source::WorldSpace::billboard ||
-        node.material->replacement || node.sampled_surface || !node.mesh->unit_w || node.state.xy_kind[3]>=2.f ||
+        node.material->replacement || node.sampled_surface || !node.mesh->unit_w || state.xy_kind[3]>=2.f ||
         vertices!=6 || instances!=1 ||
         !depth.z16_range ||
         !(at1VkTextureGetUsage(depth.integer)&At1VkTextureUsage_InputAttachment) ||
@@ -10249,16 +10272,16 @@ std::optional<bool> covered_field(At1VkEncoder encoder,SceneRenderPass &pass,Gen
 }
 
 bool record_prepared_world(At1VkEncoder encoder,SceneRenderPass &world_pass,
-        SceneBindings &transient_bindings,const WorldInstance &node,WorldPreparedNative &prepared,Gen &target,
+        SceneBindings &transient_bindings,const WorldInstance &node,const WorldDrawPreparation &preparation,WorldPreparedNative &prepared,Gen &target,
         At1VkTexture color,At1VkTexture depth_view,
         const scene_source::Camera &sample_camera,bool room_visible) {
     auto paint=prepared.paint;
     if (room_visible && prepared.vertices<=6) paint.cull=false;
-    if(!apply_world_coverage(paint,node,prepared.material,node.source,node.state,sample_camera)) {
+    if(!apply_world_coverage(paint,node,prepared.material,node.source,preparation.state,sample_camera)) {
         world_pass.audit_object(node,*target.depth_owner,prepared.material,nullptr,0,0,"empty_bounds");
         return true;
     }
-    const auto &uniform=node.uniform.slice;
+    const auto &uniform=preparation.uniform.slice;
     paint.material_offsets[0]=static_cast<std::uint32_t>(uniform.offset);
     if(paint.indirect) paint.pose_page=uniform.buffer;
     if(paint.indirect || world_pass.audits_draws()) {
@@ -10285,7 +10308,7 @@ bool record_prepared_world(At1VkEncoder encoder,SceneRenderPass &world_pass,
     paint.camera=camera->group.get();
     paint.camera_offset=static_cast<std::uint32_t>(camera->slice.offset);
     if(paint.indirect)paint.camera_page=camera->slice.buffer;
-    if (const auto folded=covered_field(encoder,world_pass,target,node,prepared.material,paint,
+    if (const auto folded=covered_field(encoder,world_pass,target,node,preparation.state,prepared.material,paint,
             color,depth_view,prepared.vertices,prepared.instances))return *folded;
     world_pass.audit_object(node,*target.depth_owner,prepared.material,&paint,prepared.vertices,prepared.instances,"prepared");
     const WorldAttachments attachments{color,nullptr,depth_view,nullptr,nullptr};
@@ -10294,7 +10317,7 @@ bool record_prepared_world(At1VkEncoder encoder,SceneRenderPass &world_pass,
         for(paint.first=first;paint.first<first+prepared.vertices;paint.first+=paint.count)
             if(!world_pass.record(encoder,attachments,paint))return false;
     if(paint.writes&scene_snapshot_batch::depth)
-        mark_world_depth(*target.depth_owner,node,node.state,sample_camera,paint,(unsigned(node.state.xy_kind[2])&4u)==0);
+        mark_world_depth(*target.depth_owner,node,preparation.state,sample_camera,paint,(unsigned(preparation.state.xy_kind[2])&4u)==0);
     return true;
 }
 
@@ -10365,24 +10388,25 @@ void include_world_writes(std::optional<scene_snapshot_batch::Rect> &area,const 
 // Only the non-particle, immutable local sampler returns the original draw.
 // Panorama extension also depends on the output's widescreen mode.
 const WorldDrawParameters &sampled_world_uniform(std::optional<WorldDrawParameters> &evaluated,
-        const WorldInstance &node,const SceneWorldDraw &sample,const Gen &target) {
+        const WorldInstance &node,const SceneWorldDraw &sample,const Gen &target,bool physical=false) {
+    auto &preparation=node.preparation(physical);
     // A source can be overwritten or retired without ever being sampled.
     // Bind its reference pose to the first actual viewport. Later viewports
     // and interpolated poses take the normal evaluation and comparison below.
-    if(node.pending_source_pose) {
+    if(preparation.pending_source_pose) {
         const auto state=world_uniform(node.source,target,*node.mesh);
         // Only the last owner can recycle this instance. Its uniform slice
         // can survive the next publication if the complete pose still agrees.
-        if(node.uniform && node.state!=state)node.uniform={};
-        node.state=state;
-        node.pending_source_pose=false;
-        if(&sample==&node.source)return node.state;
+        if(preparation.uniform && preparation.state!=state)preparation.uniform={};
+        preparation.state=state;
+        preparation.pending_source_pose=false;
+        if(&sample==&node.source)return preparation.state;
     }
     const std::array rect{float(target.logical_w),float(target.logical_h),float(target.h),target.x_scale};
-    if(&sample!=&node.source || !node.held_local.value_or(false) || node.state.rect!=rect ||
-       node.state.parameters[1]!=float(target.w) || sample.object.panorama_edge!=scene_source::PanoramaEdge::none)
+    if(&sample!=&node.source || !preparation.held_local.value_or(false) || preparation.state.rect!=rect ||
+       preparation.state.parameters[1]!=float(target.w) || sample.object.panorama_edge!=scene_source::PanoramaEdge::none)
         evaluated=world_uniform(sample,target,*node.mesh);
-    return evaluated && !(*evaluated==node.state) ? *evaluated : node.state;
+    return evaluated && !(*evaluated==preparation.state) ? *evaluated : preparation.state;
 }
 
 void resolve_world_texture(const WorldInstance &node) {
@@ -10405,9 +10429,9 @@ void resolve_world_texture(const WorldInstance &node) {
     node.texture=material.texture;
 }
 
-const WorldParameters &world_source_parameters(const WorldInstance &node) {
-    if(!node.uniform)node.uniform=upload_world_parameters(node.state);
-    return node.uniform;
+const WorldParameters &world_source_parameters(WorldDrawPreparation &preparation) {
+    if(!preparation.uniform)preparation.uniform=upload_world_parameters(preparation.state);
+    return preparation.uniform;
 }
 
 bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,SceneBindings &transient_bindings,
@@ -10417,6 +10441,7 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         VisualWorldUploads &uploads,At1VkTexture depth_snapshot=nullptr,
         std::optional<scene_snapshot_batch::Rect> *content_bounds=nullptr,bool room_visible=false,
         scene_snapshot_batch::Rect *suffix=nullptr,bool physical=false) {
+    auto &preparation=node.preparation(physical);
     resolve_world_texture(node);
     if (!depth_snapshot) depth_snapshot=target.depth_owner->snapshot;
     if (draw_trace::current) [[unlikely]] {
@@ -10424,7 +10449,7 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         world_pass.begin_object();
     }
     std::optional<WorldDrawParameters> evaluated;
-    const auto &state=sampled_world_uniform(evaluated,node,sample,target);
+    const auto &state=sampled_world_uniform(evaluated,node,sample,target,physical);
     if(content_bounds && *content_bounds)include_world_writes(*content_bounds,node,sample,sample_camera,state);
     if (suffix) {
         const auto &s=node.scissor;
@@ -10434,7 +10459,7 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
             bounds=world_sample_bounds<WorldBoundsUse::restore>(node,state,sample_camera);
         if (bounds.area()) *suffix=scene_snapshot_batch::unite(*suffix,bounds);
     }
-    const bool held=&state==&node.state;
+    const bool held=&state==&preparation.state;
 #ifdef _WIN32
     const auto observe_player=[&](bool writes_rgb) {
         // The ordinary field player has entered RGB recording for this color.
@@ -10446,19 +10471,19 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         }
     };
 #endif
-    if(held && !sample.object.program && !state.floor_info[0] && node.prepared_native && node.prepared_native->ready &&
-       world_uses_pc_material(node.prepared_native->material,*target.depth_owner,node.material->setup[23])) {
+    if(held && !sample.object.program && !state.floor_info[0] && preparation.prepared_native && preparation.prepared_native->ready &&
+       world_uses_pc_material(preparation.prepared_native->material,*target.depth_owner,node.material->setup[23])) {
         ++uploads.prepared_worlds;
-        const auto recorded=record_prepared_world(encoder,world_pass,transient_bindings,node,*node.prepared_native,target,
+        const auto recorded=record_prepared_world(encoder,world_pass,transient_bindings,node,preparation,*preparation.prepared_native,target,
             color,depth_view,sample_camera,room_visible);
 #ifdef _WIN32
-        if(recorded)observe_player(node.prepared_native->paint.writes&scene_snapshot_batch::color);
+        if(recorded)observe_player(preparation.prepared_native->paint.writes&scene_snapshot_batch::color);
 #endif
         return recorded;
     }
     auto look=node.material->look;
     auto &depth=*target.depth_owner;
-    const auto &pc_plan=world_pc_material(node,sample,state,sampled_program);
+    const auto &pc_plan=world_pc_material(node,sample,state,sampled_program,physical);
     const auto &pc=pc_plan.material;
     // Narrow raw-domain effects can reinterpret the old depth bits. Their
     // explicit dependency is distinct from ordinary PC occlusion. A native
@@ -10539,7 +10564,7 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         return true;
     }
     const NativeBufferSlice *floor_corners=nullptr;
-    auto uniform=!clipped && held ? world_source_parameters(node).slice : NativeBufferSlice{};
+    auto uniform=!clipped && held ? world_source_parameters(preparation).slice : NativeBufferSlice{};
     auto draw_count=node.mesh->count;
     if (clipped) {
         auto &floor=world_floor_clip(*node.mesh,state);
@@ -10661,8 +10686,8 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
             material_lease(paint.material,at1VkDescriptorSetRelease);
         const auto instances=1u+unsigned(state.parameters[2]!=0.f);
         if(held && !sample.object.program && !clipped) {
-            if(!node.prepared_native)node.prepared_native=std::make_shared<WorldPreparedNative>();
-            node.prepared_native->prepare(paint,pc,key,draw_count,instances);
+            if(!preparation.prepared_native)preparation.prepared_native=std::make_shared<WorldPreparedNative>();
+            preparation.prepared_native->prepare(paint,pc,key,draw_count,instances);
         }
         // The room hierarchy already tested this member at the sampled
         // camera. Its one or two surviving triangles can use the hardware
@@ -10673,7 +10698,7 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
             return true;
         }
         if (path==WorldPath::field && !clipped) {
-            if (const auto folded=covered_field(encoder,world_pass,target,node,pc,paint,color,depth_view,draw_count,instances)) {
+            if (const auto folded=covered_field(encoder,world_pass,target,node,state,pc,paint,color,depth_view,draw_count,instances)) {
 #ifdef _WIN32
                 if (*folded)observe_player(observe_rgb);
 #endif
@@ -11615,14 +11640,16 @@ struct SampledCamera {
 };
 }
 
-const SceneWorldDraw &OwnedScene::sample_world(WorldPose &sample,const World &world,const WorldInstance &node,std::int64_t time) {
+const SceneWorldDraw &OwnedScene::sample_world(WorldPose &sample,const World &world,const WorldInstance &node,
+        std::int64_t time,bool physical) {
+    auto &preparation=node.preparation(physical);
     const auto &source=node.source.object;
-    if (world.object.get()==&node && !node.held_local.has_value() && source.program &&
+    if (world.object.get()==&node && !preparation.held_local.has_value() && source.program &&
         !source.animation && !source.visual && !source.placement_visual && !source.visual_updates &&
         !source.placement_updates && source.space!=scene_source::WorldSpace::particle &&
         std::ranges::none_of(source.program->blend_animation,[](const auto &bone){return bool(bone.animation);}))
-        node.held_local=true;
-    if(world.object.get()==&node && node.held_local.value_or(false)) {
+        preparation.held_local=true;
+    if(world.object.get()==&node && preparation.held_local.value_or(false)) {
         // The authored mesh-local state was checked against its only held
         // coefficient value. Camera leases can still advance independently.
         const auto &o=node.source.object;
@@ -11657,14 +11684,14 @@ const SceneWorldDraw &OwnedScene::sample_world(WorldPose &sample,const World &wo
        (pose.object.program && pose.object.program->program!=node.source.object.program->program))
         pose.object.program=node.source.object.program;
     sample.view=&pose.object.source.camera;
-    if(world.object.get()==&node && !node.held_local.has_value()) {
+    if(world.object.get()==&node && !preparation.held_local.has_value()) {
         const auto &a=node.source.object,&b=pose.object;
         const auto held=[](const auto &state) {
             return !state || ((!state->object || state->object->held()) && (!state->actor || state->actor->held()));
         };
         // A skin, particle camera, live object channel or a retained segment
         // with two different times must keep using the full sampler.
-        node.held_local=!a.animation && !a.program && a.space!=scene_source::WorldSpace::particle &&
+        preparation.held_local=!a.animation && !a.program && a.space!=scene_source::WorldSpace::particle &&
             !a.visual_updates && !a.placement_updates && held(a.visual) && held(a.placement_visual) &&
             equal_raster_bytes(LocalInputs(a),LocalInputs(b));
     }
@@ -12497,7 +12524,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             const auto *saved=world_prefix.key && i<world_prefix.key->end() && index<world_prefix.samples.size()
                 ? &world_prefix.samples[index] : nullptr;
             if (saved) pose.view=&saved->camera;
-            const auto &sample=saved ? saved->draw() : sample_world(pose,*world,node,game_time_ns);
+            const auto &sample=saved ? saved->draw() : sample_world(pose,*world,node,game_time_ns,bool(physical));
             std::optional<WorldModelUniform> computed_program;
             const bool source_program=sample.object.program && !sample.object.program->uv && &sample==&node.source;
             if(sample.object.program && !source_program)computed_program=world_model_uniform(sample.object);

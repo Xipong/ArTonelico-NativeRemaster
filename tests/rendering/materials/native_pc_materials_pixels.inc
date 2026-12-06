@@ -1554,7 +1554,6 @@ void qmap_raster_depth_case(unsigned format,unsigned physical_w,unsigned physica
                      "Screen followed by Qmap preserves RGBA, raw Z and all D32 bits");
             }
             auto outside=std::make_shared<WorldInstance>(*sampled_sprite);
-            outside->prepared_native.reset();
             outside->scissor={physical_w,0,0,physical_h};
             scene.actions[0]=OwnedScene::World{outside};
             scene.geometry_current=false;

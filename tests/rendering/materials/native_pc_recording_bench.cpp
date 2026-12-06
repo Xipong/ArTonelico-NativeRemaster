@@ -84,7 +84,14 @@ void verify_sampling_viewport(Node node) {
     node.source.setup[2]=640;node.source.setup[10]=639u<<16;
     Gen target;
     target.w=640;target.h=448;target.logical_w=640;target.logical_h=448;target.x_scale=.75f;
-    node.state=world_uniform(node.source,target,*node.mesh);
+    const auto set_source_pose=[&] {
+        if constexpr(requires{node.preparation(false);}) {
+            auto &owner=node.preparation(false);
+            owner.state=world_uniform(node.source,target,*node.mesh);
+            owner.pending_source_pose=false;
+        } else node.state=world_uniform(node.source,target,*node.mesh);
+    };
+    set_source_pose();
     const auto verify=[&](float extension) {
         std::optional<WorldDrawParameters> value;
         if constexpr(requires{sampled_world_uniform(value,node,node.source,target);})
@@ -102,7 +109,7 @@ void verify_sampling_viewport(Node node) {
     target.logical_w-=64;verify(0);
     target.w=640;target.h=448;target.logical_w=640;target.logical_h=448;target.x_scale=.75f;
     node.source.object.panorama_edge=scene_source::PanoramaEdge::left;
-    node.state=world_uniform(node.source,target,*node.mesh);
+    set_source_pose();
     target.widescreen=true;verify(float(scene_source::PanoramaEdge::left));
 }
 

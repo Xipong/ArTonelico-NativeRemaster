@@ -122,7 +122,7 @@ struct PhysicalPrefixCache {
             const auto index=std::size_t(action-first_world);
             const auto &prior=cached ? cached->resident : previous;
             const auto *value=prior && index<prior->world.size() ? &prior->world[index] : nullptr;
-            auto operand=physical_world_operand(pose,std::get<OwnedScene::World>(*action),target,time,room_outside,value,capture_samples);
+            auto operand=physical_world_operand(pose,std::get<OwnedScene::World>(*action),target,time,room_outside,value,capture_samples,!visual);
             if (!operand)break;
             if(cached && cached->resident->world[index]==*operand) {
                 if(++restored==cached->resident->world.size()) {
