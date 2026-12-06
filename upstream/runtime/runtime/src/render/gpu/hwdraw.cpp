@@ -11923,9 +11923,9 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         const ::at1::vulkan_scene::VisualTarget &output,Gen *physical,std::optional<std::size_t> applied,
         const OwnedScene *prior,SourcePaint *source_paint) const try {
     ps2::visual_state::SceneSampleScope sample_scope(nullptr,!physical,{},camera_sources,game_time_ns);
-    const auto *prior_paint=prior ? prior->paint_for(output) : nullptr;
+    const auto *prior_paint=!physical && prior ? prior->paint_for(output) : nullptr;
     const auto prior_room=prior_paint && prior_paint->submitted && prior_paint->reusable ? prior_paint->room : RoomPaint{};
-    const auto old_depth_revision=LV.replay_depth_revision;
+    const auto old_depth_revision=physical ? 0 : LV.replay_depth_revision;
     if (!physical) {
         LV.replay_scratch.prefixes.pending.reset();
         LV.replay_scratch.prefixes.restored_by=nullptr;
@@ -12393,11 +12393,15 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         return count!=0;
     };
     std::unique_ptr<FieldPrefix> capture;
+    auto room_background=world_prefix.restore;
     const auto capture_world_prefix=[&]() {
         finish_pass();
         if (!world_pass.close()) throw std::runtime_error("Cannot close World pass for prefix capture");
-        auto submission=world_cache.capture(world_prefix.key,device,encoder,output,replay_depth,physical!=nullptr);
-        if (paint)paint->model_capture=std::move(submission);
+        const auto captured=world_cache.capture(world_prefix.key,device,encoder,output,replay_depth,physical!=nullptr);
+        if (paint && captured) {
+            paint->model_capture=captured->submitted;
+            room_background=captured->planes;
+        }
     };
     first+=folded_draws;n+=folded_draws;
     for (std::size_t i=first;i<actions.size();++i) try {
@@ -12704,8 +12708,8 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         }
     } else {
         paint->sample={content_key,camera.result()};paint->time=game_time_ns;
-        if (suffix && suffix->area()<pixels/2 && (world_prefix.restore || paint->model_capture)) {
-            paint->room.background=world_prefix.restore ? world_prefix.restore : world_cache.planes;
+        if (suffix && suffix->area()<pixels/2 && room_background) {
+            paint->room.background=room_background;
             paint->room.depth_revision=LV.replay_depth_revision;
             paint->room.suffix=*suffix;
         }

@@ -580,9 +580,11 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
         reset_physical_prefix();
         const auto full_planes=physical_paint(true);
         physical_paint(false);
-        need(physical_prefix.captures==1 && !physical_prefix.submitted->load(),
+        const auto abandoned=physical_prefix.published.load();
+        need(physical_prefix.captures==1 && abandoned && !abandoned->submitted->load(),
              "abandoned capture cannot supply physical attachments");
-        need(physical_paint(true)==full_planes && physical_prefix.captures==2,
+        need(physical_paint(true)==full_planes && physical_prefix.captures==2 &&
+             physical_prefix.published.load()!=abandoned && !abandoned->submitted->load(),
              "fresh recording of an abandoned prefix must reproduce all three planes");
         need(physical_paint(true)==full_planes && physical_prefix.restores==1,
              "replayed static World must reproduce RGBA and both depth planes on a different target");
