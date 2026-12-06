@@ -635,8 +635,8 @@ void draw_sample_telemetry(unsigned frame_id) {
 // Every publication has its own geometry. Nonzero local/vertex offsets,
 // multiple primitive records, a culled hole and retained old publications
 // must preserve their authored pixels when the shared pages roll over.
-void start_world_capture(unsigned layout) {
-    LOp opening{};opening.picture_layout=layout;
+void start_world_capture() {
+    LOp opening{};opening.picture_layout=authored_scene::layout.load();
     opening.motion_clear=std::array<std::uint8_t,4>{background&255u,(background>>8)&255u,
         (background>>16)&255u,background>>24};
     motion_begin_native(*SC.gen,opening);
@@ -654,8 +654,7 @@ std::shared_ptr<OwnedScene> take_world_capture(unsigned picture) {
 void pooled_geometry_pixels() {
     initialize(PSMCT24);
 
-    constexpr unsigned picture_layout=0x50434d;
-    start_world_capture(picture_layout);
+    start_world_capture();
 
     using Topology=scene_source::WorldTopology;
     constexpr std::array topologies{
@@ -741,7 +740,7 @@ void pooled_geometry_pixels() {
     hw::scene_world_retire_range(first_resource,topologies.size());
 
     const auto staging=make_gen(width,height,width,height);
-    const auto target=::at1::vulkan_scene::VisualTarget::retain({picture_layout,width,height},picture_layout,
+    const auto target=::at1::vulkan_scene::VisualTarget::retain({frame->layout_generation,width,height},staging->id,
         staging->color,staging->depth,0xffffffu);
     need(bool(target),"retain World geometry replay target");
     const auto sample=at1VkBeginEncoding(g_device);
