@@ -737,12 +737,12 @@ pub unsafe extern "C" fn at1VkUploadTexture(
     data_size: usize,
     layout: *const At1VkTexelCopyBufferLayout,
     size: *const At1VkExtent3D,
-) {
+) -> At1VkBool {
     let device = clone_handle::<Device, _>(q);
     let (Some(dst), Some(layout), Some(size)) = (dst.as_ref(), layout.as_ref(), size.as_ref())
     else {
         fail(&device, "Missing queued texture descriptor");
-        return;
+        return 0;
     };
     let result = (|| {
         let region = image_region(dst, size).map_err(str::to_string)?;
@@ -762,7 +762,9 @@ pub unsafe extern "C" fn at1VkUploadTexture(
     })();
     if let Err(message) = result {
         fail(&device, message);
+        return 0;
     }
+    1
 }
 #[no_mangle]
 pub unsafe extern "C" fn at1VkUploadRgba8MipChain(
@@ -793,38 +795,54 @@ pub unsafe extern "C" fn at1VkUploadRgba8MipChain(
             return 0;
         }
     }
-    let mut queue = device.uploads.lock();
-    for (level, mip) in mips.iter().enumerate() {
-        let size = At1VkExtent3D {
-            width: (texture.size.width >> level).max(1),
-            height: (texture.size.height >> level).max(1),
-            depthOrArrayLayers: 1,
-        };
-        let info = At1VkTexelCopyTextureInfo {
-            texture: t,
-            mipLevel: level as u32,
-            origin: At1VkOrigin3D::default(),
-            aspect: At1VkTextureAspect_All,
-        };
-        let layout = At1VkTexelCopyBufferLayout {
-            offset: 0,
-            bytesPerRow: size.width * 4,
-            rowsPerImage: size.height,
-        };
-        let region = image_region(&info, &size).unwrap();
-        if let Err(message) = record_image_upload(
-            &mut queue,
-            &device,
-            region,
-            slice(mip.pixels.cast(), mip.wordCount * 4),
-            &layout,
-        ) {
-            // Error handlers may inspect submission completion on this
-            // device; never invoke caller code while holding its queue lock.
-            drop(queue);
-            fail(&device, message);
-            return 0;
-        }
+    let result = record_mip_chain(&mut device.uploads.lock(), &device, &texture, mips);
+    if let Err(message) = result {
+        fail(&device, message);
+        return 0;
     }
     1
+}
+
+unsafe fn record_mip_chain(
+    queue: &mut UploadBatch,
+    device: &Arc<Device>,
+    texture: &Texture,
+    mips: &[At1VkRgba8MipData],
+) -> Result<(), String> {
+    // A 2D image with u32 dimensions has at most 32 mip levels. Keep the
+    // normal staging page sizes even when a chain crosses page boundaries.
+    let mut regions = [vk::BufferImageCopy::default(); u32::BITS as usize];
+    let mut buffers = [vk::Buffer::null(); u32::BITS as usize];
+    for (level, mip) in mips.iter().enumerate() {
+        let bytes = mip.wordCount.checked_mul(4).ok_or("Mip upload size overflow")?;
+        let (page, offset) = queue.stage(device, bytes as u64, 4)?;
+        ptr::copy_nonoverlapping(mip.pixels.cast::<u8>(),
+            page.mapped_ptr().unwrap().as_ptr().add(offset as usize), bytes);
+        page.flush(offset, bytes as u64).map_err(|e| format!("Flush mip upload: {e}"))?;
+        buffers[level] = page.raw;
+        regions[level] = vk::BufferImageCopy::default().buffer_offset(offset)
+            .image_subresource(vk::ImageSubresourceLayers::default()
+                .aspect_mask(vk::ImageAspectFlags::COLOR).mip_level(level as u32).layer_count(1))
+            .image_extent(vk::Extent3D {
+                width: (texture.size.width >> level).max(1),
+                height: (texture.size.height >> level).max(1),
+                depth: 1,
+            });
+        if level == 0 || buffers[level - 1] != page.raw {
+            queue.pending.as_mut().unwrap().keep(Keep::Upload(page));
+        }
+    }
+
+    let state = queue.pending.as_mut().unwrap();
+    state.use_texture(texture, texture.range(), image_destination());
+    state.emit_access_barriers();
+    let mut first = 0;
+    for group in buffers[..mips.len()].chunk_by(|a, b| a == b) {
+        let end = first + group.len();
+        device.raw.cmd_copy_buffer_to_image(state.command(), group[0], texture.raw,
+            vk::ImageLayout::TRANSFER_DST_OPTIMAL, &regions[first..end]);
+        first = end;
+    }
+    state.end_access();
+    Ok(())
 }

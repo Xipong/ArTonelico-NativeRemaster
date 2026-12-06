@@ -113,7 +113,7 @@ void retired_sampled_storage() {
     at1VkEncoderCopyTextureToBuffer(commands.get(),&src,&dst,&extent);
     original={};
     pixels_owner.reset();
-    f.images.clear();
+    f.images.release({1}); // leave the CPU content history intact
     const auto next=f.native(2,8,8,0x80222222u);
     auto next_gpu=f.decoder.acquire(next);
     std::array<std::uint32_t,64> seen{};
@@ -136,7 +136,7 @@ void same_layout_retirement() {
         values[i]=f.decoder.acquire(sources[i]);
     }
     expect(f.gpu,values[0]->texture,0x80400000u); // complete every admission upload
-    f.images.clear(); // only the explicitly held sources retain the old pixel identities
+    // The registry still holds CPU history when the next revision arrives.
     for(unsigned i=0;i<count;++i) {
         expect(f.gpu,values[i]->texture,0x80400000u+i);
         values[i].reset();

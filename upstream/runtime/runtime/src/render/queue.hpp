@@ -5,12 +5,13 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <memory>
 #include <type_traits>
 
 namespace ps2::renderer::queue {
 
-enum Type : std::uint32_t { kReset, kSoftReset, kVblank, kPresent, kState, kFlush, kNativeUi, kAuthoredScene, kWorldScene, kWorldRetire, kWorldUvResolve, kNativeDialogue, kNativeCapture };
+enum Type : std::uint32_t { kReset, kSoftReset, kVblank, kPresent, kState, kFlush, kNativeUi, kAuthoredScene, kWorldScene, kWorldRetire, kWorldUvResolve, kNativeDialogue, kNativeCapture, kImageRetire, kRestoreDisplay };
 
 enum class Role { Emulation, Render };
 
@@ -55,6 +56,16 @@ public:
     [[nodiscard]] std::uint64_t defer_post(Message message);
     bool can_extend(std::uint64_t receipt) const noexcept {
         return receipt && receipt==write_ && receipt!=published_;
+    }
+    template<class T>
+    bool append_unpublished(std::uint64_t receipt,const T &value) noexcept {
+        static_assert(std::is_trivially_copyable_v<T>);
+        if (!can_extend(receipt)) return false;
+        auto &slot=buffer_[(receipt-1)&mask_];
+        if (slot.header.bytes+sizeof value>slot.payload.size()) return false;
+        std::memcpy(slot.payload.data()+slot.header.bytes,&value,sizeof value);
+        slot.header.bytes+=sizeof value;
+        return true;
     }
     void finish_deferred(std::uint64_t receipt) {
         if (can_extend(receipt) && (!holding_ || write_ - published_ >= kBatchMessages)) publish();

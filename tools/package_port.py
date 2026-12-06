@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import ast
 import configparser
+from contextlib import nullcontext
 import errno
 from functools import cache
 import hashlib
@@ -371,12 +372,13 @@ def pe_imports(path: Path) -> dict:
 
 
 class Payload:
-    def __init__(self):
+    def __init__(self, archive=None):
+        self.archive = archive
         self.files = {}
         self.inventory = {}
         self.folded = set()
 
-    def add(self, name: str, value: Path | bytes | memoryview, *, component_binding: dict | None = None):
+    def add(self, name: str, value: Path | bytes | memoryview | TextureBank, *, component_binding: dict | None = None):
         safe_name(name)
         if name.casefold() in self.folded:
             fail('duplicate/case-colliding payload member: ' + name)
@@ -386,6 +388,12 @@ class Payload:
             if value.stat().st_size != component_binding['size']:
                 fail('game-data payload changed after producer validation: ' + name)
             inventory = dict(component_binding)
+        elif isinstance(value, TextureBank):
+            # Generate the verified member straight into the unpublished archive.
+            # A check or final receipt pass needs the same bytes only for hashing.
+            writer = self.archive.open(package_member_info(name), 'w', force_zip64=True) if self.archive else nullcontext(None)
+            with writer as output:
+                inventory = value.write(output)
         elif isinstance(value, Path):
             inventory = binding(value)
         else:
@@ -1059,12 +1067,46 @@ def texture_bank_directory(rows):
     return struct.pack('<8sII',b'AT1DDS01',len(entries),len(index))+index
 
 
-def check_texture_member(row, data):
-    if len(data)!=row['size'] or hashlib.sha256(data).hexdigest()!=row['sha256']:
-        fail('localized texture content/receipt drift: '+row['key'])
-    if (data[:4]!=b'DDS ' or struct.unpack_from('<I',data,4)[0]!=124 or
-            struct.unpack_from('<II',data,12)!=(row['height'],row['width'])):
+def stream_texture_member(row, source, bank_hash, output=None):
+    digest = hashlib.sha256()
+    remaining = row['size']
+    header = source.read(128)
+    chunk = header
+    while chunk:
+        digest.update(chunk)
+        if bank_hash is not None:
+            bank_hash.update(chunk)
+        if output is not None:
+            output.write(chunk)
+        remaining -= len(chunk)
+        if not remaining:
+            break
+        chunk = source.read(min(remaining, 1 << 20))
+    if remaining or digest.hexdigest() != row['sha256']:
+        fail('localized texture content/receipt drift: ' + row['key'])
+    if (len(header) != 128 or header[:4] != b'DDS ' or struct.unpack_from('<I', header, 4)[0] != 124 or
+            struct.unpack_from('<II', header, 12) != (row['height'], row['width'])):
         fail('localized texture DDS header/dimensions')
+
+
+class TextureBank:
+    def __init__(self, root, rows):
+        self.root = root
+        self.rows = sorted(rows, key=lambda row: row['key'])
+
+    def write(self, output):
+        directory = texture_bank_directory(self.rows)
+        bank_hash = hashlib.sha256(directory)
+        if output is not None:
+            output.write(directory)
+        size = len(directory)
+        for row in self.rows:
+            with contained(self.root, row['path']).open('rb') as source:
+                stream_texture_member(row, source, bank_hash, output)
+                if source.read(1):
+                    fail('localized texture content/receipt drift (extent changed): ' + row['key'])
+            size += row['size']
+        return {'size': size, 'sha256': bank_hash.hexdigest()}
 
 
 def add_texture_localization(payload,provenance,args,native,canonical):
@@ -1077,19 +1119,7 @@ def add_texture_localization(payload,provenance,args,native,canonical):
     path=contained(root,'texture-localization.json')
     doc=texture_locale_manifest(path.read_bytes())
     payload.file(root,'texture-localization.json',TEXTURE_LOCALE_MANIFEST)
-    rows=sorted(doc['textures'],key=lambda row:row['key'])
-    directory=texture_bank_directory(rows)
-    bank=memoryview(bytearray(len(directory)+sum(row['size'] for row in rows)))
-    bank[:len(directory)]=directory
-    offset=len(directory)
-    for row in rows:
-        member=bank[offset:offset+row['size']]
-        with contained(root,row['path']).open('rb') as source:
-            if source.readinto(member)!=len(member) or source.read(1):
-                fail('localized texture content/receipt drift (extent changed): '+row['key'])
-        check_texture_member(row,member)
-        offset+=len(member)
-    payload.add(TEXTURE_LOCALE_BANK,bank.toreadonly())
+    payload.add(TEXTURE_LOCALE_BANK, TextureBank(root, doc['textures']))
     files={name:payload.inventory[name] for name in (TEXTURE_LOCALE_MANIFEST,TEXTURE_LOCALE_BANK)}
     paths=list(root.rglob('*'))
     if any(p.is_symlink() for p in paths):fail('texture localization symlink refused')
@@ -1100,7 +1130,7 @@ def add_texture_localization(payload,provenance,args,native,canonical):
         'elf_sha256':RESOURCE_ELF_SHA,'files':files,'coverage_verified':False}
 
 
-def prepare(args):
+def prepare(args, archive=None):
     # The production archive has one native renderer and one embedded entry.
     if any(getattr(args, key, None) is not None for key in ('gs_source', 'gs_binding', 'gs_build', 'launcher_build')):
         fail('retired external GS/sidecar launcher package input')
@@ -1122,7 +1152,7 @@ def prepare(args):
         if not args.player:
             fail('--game-data is native PLAYER-only')
         require_component_data_input(game_data)
-    payload = Payload()
+    payload = Payload(archive)
     runtime = source_identity(args.runtime_source, args.runtime_binding, args.project)
     native_receipt = contained(args.runtime_build, 'build-receipt.json') if args.player else None
     native = load_json(native_receipt) if args.player else {}
@@ -1928,9 +1958,7 @@ def verify_archive(path: Path) -> dict:
                     if source.read(len(directory))!=directory:fail('localized texture bank directory mismatch')
                     bank_hash=hashlib.sha256(directory)
                     for row in rows:
-                        data=source.read(row['size'])
-                        check_texture_member(row,data)
-                        bank_hash.update(data)
+                        stream_texture_member(row,source,bank_hash)
                 if manifest['files'][TEXTURE_LOCALE_BANK]!={'size':size,'sha256':bank_hash.hexdigest()}:
                     fail('archive content hash mismatch: '+TEXTURE_LOCALE_BANK)
                 verified_texture_payloads.add(TEXTURE_LOCALE_BANK)
@@ -1939,7 +1967,9 @@ def verify_archive(path: Path) -> dict:
                     name='localization/ru-opening/'+row['path']
                     if manifest['files'].get(name)!={k:row[k] for k in ('size','sha256')}:
                         fail('texture localization archive source binding mismatch')
-                    with archive.open(name) as source:check_texture_member(row,source.read(row['size']+1))
+                    with archive.open(name) as source:
+                        stream_texture_member(row,source,None)
+                        if source.read(1):fail('localized texture content/receipt drift: '+row['key'])
                     verified_texture_payloads.add(name)
         if 'frontend_sources' in provenance or any(name in names for name in
                 ('native/at1_launcher_frontend.hpp', 'native/at1_launcher_frontend.cpp', 'ArTonelicoLauncher.exe')):
@@ -2321,6 +2351,17 @@ def _zip_work_dir(scratch: Path, destination: Path) -> Path:
     return scratch if scratch.stat().st_dev == destination.parent.stat().st_dev else destination.parent
 
 
+def package_member_info(name, value=None):
+    info = zipfile.ZipInfo(name, date_time=(2020, 1, 1, 0, 0, 0))
+    info.compress_type = zipfile.ZIP_DEFLATED
+    if name.startswith('game-data/') and name != 'game-data/fonts.at1res':
+        # Encoded game archives/video dominate this large payload.
+        info._compresslevel = 1
+    mode = 0o755 if isinstance(value, Path) and value.stat().st_mode & 0o111 else 0o644
+    info.external_attr = (stat.S_IFREG | mode) << 16
+    return info
+
+
 def export(args) -> dict:
     destination = args.destination.absolute()
     if destination.exists() or destination.is_symlink():
@@ -2334,8 +2375,8 @@ def export(args) -> dict:
                  args.vulkan_notices, args.sdl_root, args.mingw_root):
         if root is not None and destination.resolve().is_relative_to(root.resolve()):
             fail('destination must be outside input trees')
-    payload, manifest = prepare(args)
     if args.check:
+        payload, manifest = prepare(args)
         return {'status': 'checked-only', 'kind': manifest['kind'], 'files': len(payload.files) + 1,
                 'manifest_sha256': hashlib.sha256(json.dumps(manifest, sort_keys=True).encode()).hexdigest(),
                 'dependencies': manifest['dependencies'], 'provenance': manifest['provenance'], 'archive_created': False}
@@ -2351,15 +2392,11 @@ def export(args) -> dict:
         with tempfile.NamedTemporaryFile(dir=work_dir, prefix='.at1-publish-', suffix='.zip', delete=False) as stream:
             temporary = Path(stream.name)
         with zipfile.ZipFile(temporary, 'w', compression=zipfile.ZIP_DEFLATED, compresslevel=6, allowZip64=True) as archive:
+            payload, manifest = prepare(args, archive)
             for name, value in sorted(payload.files.items()):
-                info = zipfile.ZipInfo(name, date_time=(2020, 1, 1, 0, 0, 0))
-                info.compress_type = zipfile.ZIP_DEFLATED
-                if name.startswith('game-data/') and name != 'game-data/fonts.at1res':
-                    # Encoded game archives/video dominate this large payload;
-                    # fast compression avoids spending the iteration on ZIP CPU.
-                    info._compresslevel = 1
-                mode = 0o755 if isinstance(value, Path) and value.stat().st_mode & 0o111 else 0o644
-                info.external_attr = (stat.S_IFREG | mode) << 16
+                if isinstance(value, TextureBank):
+                    continue  # already emitted and hashed by its producer
+                info = package_member_info(name, value)
                 with archive.open(info, 'w', force_zip64=True) as output:
                     if isinstance(value, Path):
                         with value.open('rb') as source:

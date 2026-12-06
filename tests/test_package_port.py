@@ -637,10 +637,9 @@ class ExportTests(unittest.TestCase):
         self.assertTrue(port.verify_archive(self.destination)['membership_crc_sha256_verified'])
 
     def test_source_retains_renderer_crate_without_compiler_outputs(self):
-        crate = 'upstream/runtime/engine/vulkan'
-        expected = {f'{crate}/{member}': (PROJECT / crate / member).read_bytes()
-                    for member in ('Cargo.toml', 'Cargo.lock', 'build.rs', 'include/at1/vulkan.h', 'src/lib.rs')}
-        expected.update({name: (PROJECT / name).read_bytes() for name in port.RENDERER_DECLARATION_LICENSES})
+        crate = 'upstream/runtime/engine/vulkan/'
+        names = [crate + path for path in ('Cargo.toml', 'Cargo.lock', 'build.rs', 'include/at1/vulkan.h', 'src/lib.rs')]
+        expected = {name: (PROJECT / name).read_bytes() for name in (*names, *port.RENDERER_DECLARATION_LICENSES)}
         for name, data in expected.items():
             if name.startswith('upstream/runtime/'):
                 put(self.runtime, name.removeprefix('upstream/runtime/'), data)

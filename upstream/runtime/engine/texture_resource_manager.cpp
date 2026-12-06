@@ -88,7 +88,11 @@ bool ImageMaterial::upload_reusing(const MaterialPipeline &materials,At1VkDevice
     auto layout=AT1_VK_TEXEL_COPY_BUFFER_LAYOUT_INIT;
     layout.bytesPerRow=width*4;
     layout.rowsPerImage=height;
-    at1VkUploadTexture(device,&dst,rgba.data(),rgba.size(),&layout,&desc.size);
+    if (!at1VkUploadTexture(device,&dst,rgba.data(),rgba.size(),&layout,&desc.size)) {
+        at1VkDescriptorSetRelease(group);
+        at1VkTextureRelease(texture);
+        return false;
+    }
     texture_=texture;
     group_=group;
     encoding_=encoding;

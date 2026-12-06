@@ -1708,7 +1708,7 @@ mod tests {
             data_size: usize,
             layout: *const At1VkTexelCopyBufferLayout,
             size: *const At1VkExtent3D,
-        );
+        ) -> At1VkBool;
         fn at1VkDevicePoll(
             device: At1VkDevice,
             wait: At1VkBool,
