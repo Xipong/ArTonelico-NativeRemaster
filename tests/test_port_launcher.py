@@ -316,6 +316,26 @@ class LauncherTests(LauncherFixture):
         self.assertEqual(ini.read_bytes(), original)
         self.assertEqual(list(data.iterdir()), [ini])
 
+    def test_confirmed_refresh_rate_survives_cancel_and_player_restart(self):
+        compiler = shutil.which('c++')
+        if not compiler:
+            self.skipTest('requires a native C++ compiler for the host settings session')
+        user = self.root / 'refresh settings'
+        session = self.root / 'edit-refresh-settings'
+        subprocess.run([compiler, '-std=c++20', '-I' + str(PROJECT / 'upstream/runtime/host'),
+                        '-I' + str(PROJECT / 'native'), PROJECT / 'tests/refresh_settings_cpu.cpp',
+                        '-o', session], check=True)
+        settings = user / 'player-settings.ini'
+        subprocess.run([session, settings], check=True)
+        saved = settings.read_bytes()
+        options = ['--dry-run', '--user-data', builder.winpath(user)]
+        for override, expected in (([], '170'), (['--fps-limit', '75'], '75'), ([], '170')):
+            result, plan = self.call(*options, *override)
+            self.assertEqual(result.returncode, 0, plan)
+            self.assertEqual(plan['environment']['PS2_PRESENT_FPS'], expected)
+            self.assertEqual(plan['environment']['PS2_NO_LIMIT'], '0')
+            self.assertEqual(settings.read_bytes(), saved)
+
     def test_atomic_player_settings_commit_failure_and_reparse(self):
         data = self.root / 'atomic-player'; data.mkdir()
         target = data / 'player-settings.ini'

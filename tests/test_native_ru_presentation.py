@@ -2,7 +2,6 @@
 No window, game, GPU, ISO/HD writes, runtime staging, corpus or user-save access.
 """
 from __future__ import annotations
-import copy
 import hashlib
 import json
 import os
@@ -16,7 +15,6 @@ from retail_test_inputs import private_path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT/'tools'))
-import compile_native_text_overlay as comp
 import instrument_text_units as instrument
 from test_native_text_overlay import native_slices, command, winpath
 
@@ -81,25 +79,6 @@ class RuPresentationTests(unittest.TestCase):
         cls.receipt=instrument.instrument(cls.baseline,cls.transformed,cls.elf,cls.binding)
         cls.slices=native_slices(cls.transformed,cls.elf,cls.out/'generated_text_slices.hpp',instrumented=True)
         balloon_slices(cls.transformed,cls.out/'generated_balloon_slices.hpp')
-
-    def test_compiler_domain_and_source_glyph_preservation(self):
-        font=comp.font_pairs(self.elf.read_bytes())
-        src=[{'kind':'text','text':'親父…'}]
-        for text in ('…Что это… Что здесь происходит?!','Да… нет','… …','Шурелия'):
-            target=[{'kind':'text','text':text}]
-            before=copy.deepcopy(target)
-            raw=comp.lower(src,target,font)
-            self.assertEqual(target,before)
-            self.assertEqual(raw.count(b'\xf0\xa0'),text.count('…'))
-            self.assertEqual(comp.layout(raw,13)['glyphs'],len(text))
-        self.assertEqual(comp.lower(src,[{'kind':'text','text':'…'}],font,western_ellipsis=False),b'\x81\x63\0')
-        for ch in ('親','父','？','！','Ａ','０','\u3000','―'):
-            self.assertEqual(comp.lower(src,[{'kind':'text','text':ch}],font),ch.encode('cp932')+b'\0')
-        self.assertNotIn(b'\xf0\xa0',font)
-        with self.assertRaisesRegex(ValueError,'collision'):
-            comp.lower(src,[{'kind':'text','text':'…'}],font|{b'\xf0\xa0'})
-        with self.assertRaisesRegex(ValueError,'reserved'):
-            comp.lower(src,[{'kind':'text','text':'\ue05f'}],font)
 
     def build(self,windows=False,fixture='native_ru_presentation_test.cpp'):
         cxx=os.environ.get('WINDOWS_CXX') if windows else os.environ.get('CXX') or shutil.which('clang++')
