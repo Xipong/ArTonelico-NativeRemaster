@@ -338,9 +338,22 @@ void native_surface_capture_pixels() {
             auto encoder=at1VkBeginEncoding(g_device);
             auto z=AT1_VK_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
             z.view=paired.depth;z.depthLoadOp=At1VkLoadOp_Clear;z.depthStoreOp=At1VkStoreOp_Store;
-            z.depthClearValue=3.5f/16777216.f;
+            // Earlier wide-chart clears cover only their authored viewport.
+            // Seed the entire allocation so this test starts from a proven
+            // paired value, including the exterior texels at higher density.
+            constexpr unsigned sentinel=7;
+            auto raw=AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT;
+            raw.view=paired.integer;raw.loadOp=At1VkLoadOp_Clear;raw.storeOp=At1VkStoreOp_Store;
+            raw.clearValue.r=sentinel;
+            z.depthClearValue=float(sentinel)/16777216.f;
             auto desc=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;desc.depthStencilAttachment=&z;
+            desc.colorAttachments=&raw;desc.colorAttachmentCount=1;
             auto pass=at1VkEncoderBeginRenderPass(encoder,&desc);
+            need(pass,"seed the complete checkpoint depth allocation");at1VkRenderPassEnd(pass);
+            paired.depth_owner->native_clear();
+            desc.colorAttachments=nullptr;desc.colorAttachmentCount=0;
+            z.depthClearValue=3.5f/16777216.f;
+            pass=at1VkEncoderBeginRenderPass(encoder,&desc);
             need(pass,"begin a raster-only depth write");at1VkRenderPassEnd(pass);
             auto command=at1VkEncoderFinish(encoder);
             need(command && at1VkSubmit(g_device,1,&command),"submit a raster-only depth write");
@@ -348,9 +361,15 @@ void native_surface_capture_pixels() {
             paired.depth_owner->mark_native_depth_write();
             ps2::state::Writer raster;gpu::surface_state(raster);
             const auto captured=hw::scene_checkpoint_planes(paired);
-            need(captured.raster_depth && !captured.planes[1] && captured.planes[2] &&
-                 paired.depth_owner->integer_pending() && read_sample(paired.integer,0,0)==0,
-                 "raster-only checkpoint exports and reads no integer plane");
+            const auto physical_raw=read_sample(paired.integer,0,0);
+            const bool preserved=captured.raster_depth && !captured.planes[1] && captured.planes[2] &&
+                                 paired.depth_owner->integer_pending() && physical_raw==sentinel;
+            if(!preserved)std::cerr<<"checkpoint "<<paired.color.width<<'x'<<paired.color.height
+                <<" wide="<<wide<<" canonical="<<captured.raster_depth
+                <<" raw_words="<<captured.planes[1].pixels.size()<<" raster_words="<<captured.planes[2].pixels.size()
+                <<" pending="<<paired.depth_owner->integer_pending()<<" raw="<<physical_raw
+                <<" expected sentinel="<<sentinel<<'\n';
+            need(preserved,"raster-only checkpoint exports and reads no integer plane");
             ps2::state::Writer v55;v55.format_version=55;gpu::surface_state(v55);
             need(v55.out.size()==raster.out.size()+std::uint64_t(paired.color.width)*paired.color.height*4,
                  "checkpoint stores one depth payload for both color owners");
