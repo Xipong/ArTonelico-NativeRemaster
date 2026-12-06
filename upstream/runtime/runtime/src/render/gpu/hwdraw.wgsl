@@ -1410,38 +1410,3 @@ fn fs_depth(raw: VOut) -> DepthOut {
     return DepthOut(color(in,s),z,sample_depth(z));
 }
 
-// One disjoint segment per *primitive*, allowing its samples to be captured
-// with the normal raster coverage/interpolation without fragment ordering or
-// atomics. The first half records depth and which planes may change.
-// Only samples that contribute RGB have a payload in the second half.
-@group(1) @binding(0) var<storage,read> field_meta: array<vec4u>;
-@group(1) @binding(1) var<storage,read_write> field_samples: array<u32>;
-
-fn field_address(shape: u32, at: vec2u) -> u32 {
-    let r=field_meta[2u+2u*shape];
-    let p=at-r.xy;
-    if (any(p>=r.zw)) { return 0xffffffffu; }
-    return field_meta[3u+2u*shape].x+p.y*r.z+p.x;
-}
-
-@fragment
-fn fs_field_capture(in: VOut) {
-    let at=field_address(in.field_index,vec2u(in.pos.xy));
-    if (at!=0xffffffffu) {
-        // field_capture_material admits native MODULATE with a conditional alpha test
-        // and no source chart. scene_material_af excludes its alpha blend and test.
-        let b=setup_base(in.si);
-        let c=vec4u(source_rgba(in,b,vec3f(0.0),vec3f(0.0),true,false));
-        let alpha=c.a&255u;
-        let writes_depth=alpha>=(setups[b+8u]&255u);
-        // The cleared sample belongs exclusively to this primitive. A
-        // transparent FB_ONLY failure leaves both planes untouched. At
-        // AREF=0 it still contributes Z without a color payload.
-        if (alpha!=0u || writes_depth) {
-            field_samples[at]=source_depth(in)|select(0u,65536u,alpha!=0u)|select(0u,131072u,writes_depth);
-            if (alpha!=0u) {
-                field_samples[arrayLength(&field_samples)/2u+at]=c.r|(c.g<<8u)|(c.b<<16u)|(alpha<<24u);
-            }
-        }
-    }
-}

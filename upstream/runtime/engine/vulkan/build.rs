@@ -113,6 +113,9 @@ const PROGRAMS: &[(&str, &[Entry])] = &[
                         (0,5,"SAMPLER"), (1,6,"INPUT_ATTACHMENT")] },
     ]),
     ("RasterUtility", &[
+        Entry { name: "fs_field_capture", stage: "Fragment", file: "field_capture.frag",
+            bindings: &[(0,0,"STORAGE_BUFFER"), (0,2,"UNIFORM_BUFFER"), (0,4,"SAMPLED_IMAGE"),
+                        (0,5,"SAMPLER"), (0,6,"SAMPLED_IMAGE"), (1,0,"STORAGE_BUFFER"), (1,1,"STORAGE_BUFFER")] },
         Entry { name: "vs_world", stage: "Vertex", file: "world.vert",
             bindings: &[(0,0,"STORAGE_BUFFER"), (0,1,"STORAGE_BUFFER"), (0,2,"UNIFORM_BUFFER"), (0,9,"UNIFORM_BUFFER"),
                         (0,10,"STORAGE_BUFFER"), (0,11,"STORAGE_BUFFER"), (1,2,"UNIFORM_BUFFER")] },
@@ -305,6 +308,12 @@ fn check_shader_bindings(words: &[u32], entry: &Entry) -> Vec<(u32,u32,&'static 
         } else { &[(0,2), (1,2)][..] };
         for slot in required {
             assert!(actual.contains_key(slot), "missing world pose descriptor: {}: {:?}", entry.file, slot);
+        }
+    } else if entry.name == "fs_field_capture" {
+        assert!(actual.iter().all(|(slot,kind)| expected.get(slot)==Some(kind)),
+            "field capture descriptor outside host ABI: {:?}",actual);
+        for slot in [(0,0), (1,0), (1,1)] {
+            assert!(actual.contains_key(&slot), "missing required field capture descriptor {:?}",slot);
         }
     } else {
         assert_eq!(actual, expected, "descriptor metadata mismatch: {}", entry.file);

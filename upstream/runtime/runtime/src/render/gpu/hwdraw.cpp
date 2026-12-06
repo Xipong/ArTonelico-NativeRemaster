@@ -1012,7 +1012,7 @@ At1VkRenderPipeline build_pipeline(const Look &l, bool depth_only, bool alpha_on
         fs.targets=&integer_depth;
         fs.targetCount=field==FieldPipeline::commit_depth ? 1u : 0u;
         fs.entryPoint=sv(gather ? "fs_field_capture" : fold ? "fs_field_fold" : "fs_field_write_depth");
-        fs.module=gather ? g_gpu.render_module : g_gpu.raster_utility_module;
+        fs.module=g_gpu.raster_utility_module;
         fs.constantCount=0; fs.constants=nullptr;
         d.layout=gather ? g_gpu.field_pl : fold ? g_gpu.field_fold_pl : g_gpu.field_write_pl;
         d.vertex.entryPoint=sv(gather ? "vs_field" : "vs_field_write");

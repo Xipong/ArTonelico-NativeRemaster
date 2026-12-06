@@ -1,3 +1,5 @@
+#ifndef AT1_RASTER_VARYINGS_GLSL
+#define AT1_RASTER_VARYINGS_GLSL
 // Shared raster interface for the generic Screen and World programs.
 // Locations, interpolation and precision are the native material ABI.
 struct RasterVertex {
@@ -17,3 +19,4 @@ struct RasterVertex {
     vec4 line_color1;
     vec4 line_info;
 };
+#endif
