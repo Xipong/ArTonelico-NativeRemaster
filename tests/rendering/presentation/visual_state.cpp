@@ -210,7 +210,7 @@ static void authored_camera_reads() {
         visual_state::SceneSampleScope output(nullptr,false,{},recording,time);
         check(edit);
         {
-            visual_state::SceneSampleScope physical(nullptr,false,{},recording,time,visual_state::CameraHistory::authored);
+            visual_state::SceneSampleScope physical(nullptr,false,{},recording,time,visual_state::SceneHistory::authored);
             check(draw.source.camera);
         }
         check(edit);

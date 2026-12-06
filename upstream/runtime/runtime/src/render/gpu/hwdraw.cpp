@@ -2086,15 +2086,17 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
         scene_snapshot_batch::Rect bounds;
         at1::native_ui::VisualOwner owner{};
         std::shared_ptr<const CanvasEvents> events;
+        bool authored=true;
         struct Sample {
             const HeldCanvasInk *ink{};
             scene_snapshot_batch::Rect bounds{};
             explicit operator bool() const noexcept { return ink; }
         };
-        Sample sample(std::int64_t time_ns) const noexcept {
+        Sample sample(std::int64_t time_ns,bool authored_only=false) const noexcept {
             // Ordered source reads and discrete scanout can record the tape
             // before the independent visual clock publishes its event roster.
             // There is no event history to query yet; use the captured ink.
+            if(authored_only)return authored ? Sample{ink.get(),bounds} : Sample{};
             if(!events)return {ink.get(),bounds};
             const auto next=std::upper_bound(events->begin(),events->end(),time_ns,
                 [](auto time,const auto &event){return time<event.activation_ns;});
@@ -2121,6 +2123,7 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
             std::shared_ptr<const WorldInstance> object;
         };
         std::shared_ptr<const std::vector<Membership>> prior_memberships;
+        bool authored=true;
         World(std::shared_ptr<const WorldInstance> value) :object(std::move(value)) {}
         const WorldInstance *operator->() const {return object.get();}
         const WorldInstance &operator*() const {return *object;}
@@ -2129,7 +2132,8 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
                 if(visual_state::world_visible(entry.life,time))return &entry;
             return nullptr;
         }
-        bool visible(std::int64_t time_ns) const {
+        bool visible(std::int64_t time_ns,bool authored_only=false) const {
+            if(authored_only)return authored;
             return !lifetime || visual_state::world_visible(lifetime,time_ns) || prior_at(time_ns);
         }
         void initialize_lifetime(bool fixed=false) {
@@ -2142,7 +2146,8 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
                 birth.time_ns>=0 ? birth.time_ns : 0,lifetime ? lifetime->retirement() : INT64_MAX,
                 fixed,lifetime && lifetime->explicit_retirement);
         }
-        const WorldInstance &resource_at(std::int64_t time_ns) const {
+        const WorldInstance &resource_at(std::int64_t time_ns,bool authored_only=false) const {
+            if(authored_only)return *object;
             auto event=resources.get();
             const auto *value=object.get();
             if(lifetime && !visual_state::world_visible(lifetime,time_ns))
@@ -2159,6 +2164,7 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
     std::int64_t source_time_ns{};
     std::vector<visual_state::CameraBinding> camera_sources;
     bool events_published{},fixed_lifetimes{};
+    bool authored_only() const noexcept {return fixed_lifetimes && !events_published;}
     // A fixed source can later enter the live roster. Preserve the fixed
     // recording's action order and membership while the source is promoted.
     std::shared_ptr<const OwnedScene> fixed_publication;
@@ -7904,7 +7910,7 @@ std::optional<VisualPublication> take_visual_scene(std::uint64_t picture,std::ui
     // Geometry, pipelines and immutable uploads belong to this source seal.
     // A physical reader and a visual sample may now inspect it simultaneously.
     scene.prepare_source();
-    if (!scene.events_published && sealed->fixed_sample_ns) {
+    if (sealed->fixed_sample_ns) {
         if (!scene.fixed_publication) {
             auto snapshot=live::acquire_composition();
             snapshot->capture_fixed(scene);
@@ -11093,7 +11099,9 @@ void insert_retired_actions(std::vector<OwnedScene::Action> &actions,
 
 void OwnedScene::publish_events(std::int64_t game_ns) {
     if(game_ns<0)throw std::runtime_error("Visual owner publication has no game time");
-    source_time_ns=game_ns;events_published=true;
+    // The marker schedules the visual roster. The ordered source tape
+    // retains its own authored time for fixed output and later readbacks.
+    events_published=true;
     // Chart changes retire the roster. Resource changes within a chart are
     // exact-time owner events and retain the resources needed by the clock.
     const auto next_chart=chart();
@@ -11215,6 +11223,7 @@ void OwnedScene::publish_events(std::int64_t game_ns) {
             for(const auto &state:{object.visual,object.placement_visual})
                 if(state)visual_state::remember_camera(camera_sources,*state);
             retiring.emplace_back(entry.ordinal,entry.world);
+            std::get<World>(retiring.back().second).authored=false;
         }
         ++at;
     }
@@ -11226,6 +11235,7 @@ void OwnedScene::publish_events(std::int64_t game_ns) {
                 at=LV.canvas_roster.erase(at);continue;
             }
             retiring.emplace_back(entry.ordinal,entry.canvas);
+            std::get<Canvas>(retiring.back().second).authored=false;
         }
         ++at;
     }
@@ -11949,10 +11959,11 @@ bool same_raster_draw(const OwnedScene::Draw &left,const OwnedScene::Draw &right
 std::optional<::at1::vulkan_scene::VisualReuse> OwnedScene::reuse_recording(
         const ::at1::vulkan_scene::VisualScene &recording,
         const ::at1::vulkan_scene::VisualTarget &target,std::int64_t time) const {
-    const auto camera_history=fixed_lifetimes && !events_published ?
-        visual_state::CameraHistory::authored : visual_state::CameraHistory::visual;
-    ps2::visual_state::SceneSampleScope sample_scope(nullptr,true,{},camera_sources,time,camera_history);
+    const auto scene_history=fixed_lifetimes && !events_published ?
+        visual_state::SceneHistory::authored : visual_state::SceneHistory::visual;
+    ps2::visual_state::SceneSampleScope sample_scope(nullptr,true,{},camera_sources,time,scene_history);
     const auto *old=dynamic_cast<const OwnedScene *>(&recording);
+    const bool authored_samples=authored_only();
     const auto *paint=old ? old->paint_for(target) : nullptr;
     if(!paint || !paint->submitted || !paint->reusable || time<0 || trace || seed!=paint->seed || device!=old->device ||
        chart()!=old->chart() || clear!=old->clear ||
@@ -11990,8 +12001,8 @@ std::optional<::at1::vulkan_scene::VisualReuse> OwnedScene::reuse_recording(
         if(action.index()!=prior.index())return {};
         if(const auto *world=std::get_if<World>(&action)) {
             const auto &painted=paint->worlds[world_index++];
-            if(!world->visible(time)) { if(painted.node)return {}; continue; }
-            const auto &node=world->resource_at(time);
+            if(!world->visible(time,authored_samples)) { if(painted.node)return {}; continue; }
+            const auto &node=world->resource_at(time,authored_samples);
             if(!painted.node || (&node!=painted.node && !same_rigid_world_draw(node,*painted.node)))return {};
             const auto &object=sample_world(pose,*world,node,time).object;
             if(object.program && object.program->uv)return {};
@@ -11999,7 +12010,8 @@ std::optional<::at1::vulkan_scene::VisualReuse> OwnedScene::reuse_recording(
             if(object.program && !(world_model_uniform(object)==paint->programs[program_index++]))return {};
             camera.observe(*pose.view,projection);
         } else if(const auto *canvas=std::get_if<Canvas>(&action)) {
-            const auto now=canvas->sample(time),before=std::get<Canvas>(prior).sample(paint->time);
+            const auto now=canvas->sample(time,authored_samples),
+                before=std::get<Canvas>(prior).sample(paint->time,old->authored_only());
             if(bool(now)!=bool(before) || (now && (now.ink!=before.ink ||
                 canvas->owner!=std::get<Canvas>(prior).owner ||
                 !equal_raster_bytes(now.bounds,before.bounds))))return {};
@@ -12100,7 +12112,7 @@ scene_snapshot_batch::Rect OwnedScene::screen_damage(const OwnedScene &prior,std
     const auto &canvases=geometry->canvas_actions, &old_canvases=prior.geometry->canvas_actions;
     if (canvases.empty() && old_canvases.empty())return damage;
     const auto event_at=[](const OwnedScene &scene,std::size_t i,std::int64_t t) {
-        return std::get<Canvas>(scene.actions[i]).sample(t);
+        return std::get<Canvas>(scene.actions[i]).sample(t,scene.authored_only());
     };
     // An insertion or removal can move identical ink across a Draw. If its
     // ordering changed, restore every old and new visible canvas footprint.
@@ -12133,9 +12145,10 @@ scene_snapshot_batch::Rect OwnedScene::screen_damage(const OwnedScene &prior,std
 bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         const ::at1::vulkan_scene::VisualTarget &output,Gen *physical,std::optional<std::size_t> applied,
         const OwnedScene *prior,SourcePaint *source_paint) const try {
-    const auto camera_history=physical || (fixed_lifetimes && !events_published) ?
-        visual_state::CameraHistory::authored : visual_state::CameraHistory::visual;
-    ps2::visual_state::SceneSampleScope sample_scope(nullptr,!physical,{},camera_sources,game_time_ns,camera_history);
+    const bool authored_samples=physical || authored_only();
+    const auto scene_history=authored_samples ?
+        visual_state::SceneHistory::authored : visual_state::SceneHistory::visual;
+    ps2::visual_state::SceneSampleScope sample_scope(nullptr,!physical,{},camera_sources,game_time_ns,scene_history);
     const auto *prior_paint=!physical && prior ? prior->paint_for(output) : nullptr;
     const auto prior_room=prior_paint && prior_paint->submitted && prior_paint->reusable ? prior_paint->room : RoomPaint{};
     const auto old_depth_revision=physical ? 0 : LV.replay_depth_revision;
@@ -12698,7 +12711,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             !world_pass.close()) throw std::runtime_error("Cannot close the current World pass");
 
         if (const auto *canvas=std::get_if<Canvas>(&action)) {
-            const auto event=canvas->sample(game_time_ns);
+            const auto event=canvas->sample(game_time_ns,authored_samples);
             if(!event)continue;
             content.add(action.index());content.add(canvas->owner.producer);content.add(canvas->owner.object);content.add(canvas->owner.part);
             content.add(event.ink->content_key);content.add(event.bounds);
@@ -12750,11 +12763,11 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             continue;
         }
         if (const auto world=std::get_if<World>(&action)) {
-            if(!world->visible(game_time_ns)) {
+            if(!world->visible(game_time_ns,authored_samples)) {
                 if(paint && can_reuse)paint->worlds.emplace_back();
                 continue;
             }
-            const auto &node=world->resource_at(game_time_ns);
+            const auto &node=world->resource_at(game_time_ns,authored_samples);
             const auto index=world_prefix.key ? i-world_prefix.key->screen.size() : 0;
             const auto *saved=world_prefix.key && i<world_prefix.key->end() && index<world_prefix.samples.size()
                 ? &world_prefix.samples[index] : nullptr;

@@ -557,6 +557,32 @@ static void retained_sprite_damage_pixels() {
         need(paint(live_scene,nullptr,false,1)!=full,"new roster observes canvas activation at time two");
         need(paint(fixed_scene,nullptr,false,1)==full,"previous fixed publication retains all canvas pixels");
         need(paint(live_scene,nullptr,false,2)==full,"live canvas paints the same RGBA and depth at activation");
+        seal.motion_epoch=0;
+        ++seal.picture;
+        publish_visual_scene(seal);
+        const auto unselected=take_visual_scene(seal.picture,layout,3);
+        need(unselected && unselected->fixed_sample_ns==1,"reselected bank keeps its authored timestamp after live display");
+        const auto &reselected=static_cast<const OwnedScene &>(*unselected->scene);
+        need(paint(reselected,nullptr,false,*unselected->fixed_sample_ns)==full,
+             "reselected fixed bank paints authored ink and depth before its live Canvas activation");
+
+        auto following=feedback(15);
+        following->source_time_ns=2;
+        bank->pending_visual=bank->published_scene=following;
+        const auto clean=paint(*following,nullptr,false,2);
+        ++seal.picture;
+        seal.motion_epoch=LV.motion_epoch;
+        publish_visual_scene(seal);
+        const auto fading=take_visual_scene(seal.picture,layout,3);
+        need(fading && paint(*following,nullptr,false,2)!=clean,"live output keeps the old visible ink until retirement");
+        ++seal.picture;
+        seal.motion_epoch=0;
+        publish_visual_scene(seal);
+        const auto physical=take_visual_scene(seal.picture,layout,4);
+        need(physical && physical->fixed_sample_ns==2,"reselected replacement keeps its authored time");
+        const auto &replacement=static_cast<const OwnedScene &>(*physical->scene);
+        need(paint(replacement,nullptr,false,*physical->fixed_sample_ns)==clean,
+             "a fixed bank with no authored Canvas never imports live roster ink");
     }
     auto a=with_canvas(8,near), b=with_canvas(15,near), c=with_canvas(15,moved);
     auto toggle=moved;
