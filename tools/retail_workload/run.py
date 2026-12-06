@@ -34,6 +34,8 @@ def checked_build(directory):
         raise ValueError(f'Executable differs from build receipt in {directory}')
     if tree_files(directory / 'assets/cursors') != receipt['cursor_assets']:
         raise ValueError(f'Cursor assets differ from build receipt in {directory}')
+    if 'font_assets' in receipt and tree_files(directory / 'assets/fonts') != receipt['font_assets']:
+        raise ValueError(f'Font assets differ from build receipt in {directory}')
     return receipt
 
 
