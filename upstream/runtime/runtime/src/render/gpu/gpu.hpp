@@ -67,8 +67,6 @@ void draw_world_geometry(const MaterialState &,scene_source::WorldDraw,const sce
                          const scene_source::WorldRoomView *room=nullptr,std::uint64_t texture_surface=0);
 void retire_world_geometry(std::uint32_t begin,std::uint32_t bytes,scene_source::VisualTime retired={});
 void prepare_world_uv(const std::shared_ptr<scene_source::WorldUvValue> &);
-bool resolve_world_uv(std::span<const std::shared_ptr<scene_source::WorldUvValue>>,
-                      std::span<std::array<std::uint32_t,2>>);
 // Append an already authored group to this native scene position. This
 // returns staging success, not permission to replace calls to the old author.
 bool draw_authored_scene(const ::at1::effect_author::Group &);

@@ -303,6 +303,7 @@ struct ReleaseDescriptor {
 };
 struct RetainedSceneTexture {
     hw::SceneTexture texture;
+    ::at1::vulkan_scene::VisualTarget::Lease source_recording;
     std::uint64_t content{};
     std::unique_ptr<std::remove_pointer_t<At1VkDescriptorSet>,ReleaseDescriptor> group;
 } g_scene_texture;
@@ -753,7 +754,7 @@ unsigned g_image_publications{};
 ::at1::display_resources::Lease g_display_resources;
 struct SurfaceReadback {
     hw::SceneColorRead image;
-    std::shared_ptr<const std::vector<std::uint8_t>> rgb;
+    std::shared_ptr<const ::at1::display_resources::CapturePixels> rgb;
     ::at1::display_resources::RasterLease raster;
 };
 std::array<SurfaceReadback,2> g_surface_readbacks;
@@ -804,6 +805,7 @@ struct Job {
     At1VkEncoder enc = nullptr;
     std::optional<VisualTurn> visual;
     std::shared_ptr<std::atomic_bool> scene_prefix;
+    std::shared_ptr<CaptureReadback::Result> capture;
     std::uint64_t trace_frame = 0, trace_commands = 0;
     std::uint64_t frontier_frame = 0, frontier_serial = 0;
     const char *trace_route = "source-post";
@@ -1315,6 +1317,7 @@ void run(Job &j) {
     g_live_submissions.collect();
     const auto index=g_live_submissions.submit(cmd,j.trace_route,j.trace_frame,j.trace_commands,
         j.visual ? j.visual->surface : nullptr);
+    if(j.capture)std::exchange(j.capture,{})->submitted.set_value(index);
     if (const auto visual=std::exchange(j.visual,std::nullopt)) {
         const auto submitted=SurfaceWorker::Clock::now();
         visual->surface->accepted(submitted,cpu_begin>0. && cpu_end>=cpu_begin
@@ -1698,9 +1701,11 @@ void publish(std::optional<hw::VisualPublication> publication) {
         fixed_scene_time=publication->fixed_sample_ns;
         g_scene_texture.content=publication->source_content;
         output->publish(std::move(publication->scene),publication->target);
-        // Deferred composition owns its operands and paints a visual output
-        // slot. It does not need a descriptor for the discrete source color.
-        if (!publication->source_pixels_current || publication->target->color()!=source.color) {
+        if (!publication->source_pixels_current)
+            g_scene_texture.source_recording=std::move(publication->source_recording);
+        if ((!publication->source_pixels_current && !g_scene_texture.source_recording) ||
+            publication->target->color()!=source.color || publication->target->generation()!=source.generation) {
+            g_scene_texture.source_recording.reset();
             source.owner.reset();
             g_scene_texture.group.reset();
             return;
@@ -1733,7 +1738,7 @@ void stage_visual_publication() {
                                        source.picture.publication.time_ns);
 }
 
-SourceProgress submit_until(std::chrono::steady_clock::time_point deadline);
+SourceProgress submit_until(std::chrono::steady_clock::time_point deadline,SurfaceReadback *capture=nullptr);
 
 at1::window_ui::FittedViewport picture_viewport(const native_video::BlitParams &params,native_video::SceneExtent drawable) {
     return {static_cast<int>((drawable.width - params.target_width) / 2),
@@ -1917,10 +1922,11 @@ struct EncodeFrontierTrace {
 // its last operation. A visual turn between prefixes uses its own recording.
 enum class SourceStage { unprepared, prepared, uploaded };
 SourceStage source_stage=SourceStage::unprepared;
-SourceProgress submit_until(PresentationClock::time_point deadline) {
+SourceProgress submit_until(PresentationClock::time_point deadline,SurfaceReadback *capture) {
     require_live_device();
     const bool bounded=deadline!=PresentationClock::time_point::max();
-    if (g_commands.empty() && !hw::scene_pending()) {
+    const bool source_work=!g_commands.empty() || hw::scene_pending();
+    if (!source_work && !capture) {
         submission_turns.cancel(SubmissionTurns::Work::source);
         stage_visual_publication();
         return SourceProgress::complete;
@@ -1942,7 +1948,7 @@ SourceProgress submit_until(PresentationClock::time_point deadline) {
         }
         if(!hw::scene_plan_until(~0u,g_param_records,deadline))return SourceProgress::more;
     }
-    const bool device_work=card_work && hw::scene_needs_encoder();
+    const bool device_work=capture || (card_work && hw::scene_needs_encoder());
     if (!device_work) {
         submission_turns.cancel(SubmissionTurns::Work::source);
     } else if (bounded) {
@@ -1953,7 +1959,7 @@ SourceProgress submit_until(PresentationClock::time_point deadline) {
         post::drain();
         g_live_submissions.admit("resource",trace_frame);
     }
-    if(source_stage!=SourceStage::uploaded) {
+    if(source_work && source_stage!=SourceStage::uploaded) {
         const auto last=post::try_idle() ? g_live_submissions.last : post::g_state->previous_fence.load(std::memory_order_relaxed);
         hw::memlog_tick(g_device,last,frame_count());
         cache_flush_writes();
@@ -1996,7 +2002,7 @@ SourceProgress submit_until(PresentationClock::time_point deadline) {
     }
     if(trace) {trace->phases[EncodeFrontierTrace::scene].wall=EncodeFrontierTrace::Clock::now()-scene_begin;trace->phases[EncodeFrontierTrace::scene].calls=1;}
     const auto suffix_begin=trace ? EncodeFrontierTrace::Clock::now() : EncodeFrontierTrace::Clock::time_point{};
-    if(finished)stage_visual_publication();
+    if(finished && source_work)stage_visual_publication();
     if (trace)
         trace->phases[EncodeFrontierTrace::suffix].wall=EncodeFrontierTrace::Clock::now()-suffix_begin
 ;
@@ -2008,21 +2014,34 @@ SourceProgress submit_until(PresentationClock::time_point deadline) {
     // Publishing owner channels and the ordered composition can be CPU-only.
     // QueueWriteBuffer stages immutable copies for the next real submission;
     // no empty command buffer, GPU credit or fence is needed for an EE tick.
-    const bool gpu_work=card_work && hw::scene_encoded_work();
+    std::shared_ptr<CaptureReadback::Result> pixels;
+    if(finished && capture) {
+        const auto &image=capture->image;
+        try {
+            pixels=g_capture_readback.encode(enc,image.color,image.width,image.height,
+                image.scale,image.x_scale,frame_count());
+        } catch(...) {
+            if(enc)at1VkEncoderRelease(enc);
+            throw;
+        }
+        capture->rgb=pixels;
+    }
+    const bool gpu_work=pixels || (card_work && hw::scene_encoded_work());
     if (gpu_work) {
         ++g_submits;
         if(wt::g_on)++wt::g_submits;
         if(ps2::hitch::on())++g_hitch_now.submits;
         auto &j=post::slot();
-        j.scene_prefix=hw::take_scene_prefix_receipt();
+        j.scene_prefix=card_work ? hw::take_scene_prefix_receipt() : nullptr;
+        j.capture=std::move(pixels);
         j.enc=enc;
-        j.trace_route="source-scene-post";
+        j.trace_route=capture ? "capture" : "source-scene-post";
         j.trace_frame=trace_frame;
         j.trace_commands=finished ? g_commands.size() : 0;
         j.frontier_frame=trace ? trace->frame : 0;
         j.frontier_serial=trace ? trace->serial : 0;
     } else if (enc) at1VkEncoderRelease(enc);
-    if(finished) {
+    if(finished && source_work) {
         if(card_work)hw::scene_submitted();
         g_commands={};
         ++g_serial;
@@ -3216,15 +3235,6 @@ void prepare_world_uv(const std::shared_ptr<scene_source::WorldUvValue> &value) 
     hw::scene_world_uv_prepare(value);
 }
 
-bool resolve_world_uv(std::span<const std::shared_ptr<scene_source::WorldUvValue>> values,
-                      std::span<std::array<std::uint32_t,2>> result) {
-    // Save-state boundary only. Submit every preceding native value before
-    // the renderer materializes the remaining retained UV slots and reads them.
-    flush_all();
-    submit();
-    return hw::scene_world_uv_resolve(values,result);
-}
-
 namespace {
 #include "native_image_ingress.inc"
 }
@@ -4275,7 +4285,7 @@ PictureAdmission present_scheduled_picture() {
     VisualSceneOutput::Slot *slot=nullptr;
     // A static scene whose source reader already forced the raster keeps its
     // color lease. Present those exact pixels with the ordinary window layers.
-    if (scene && !g_scene_texture.texture.owner) {
+    if (scene && (!g_scene_texture.texture.owner || g_scene_texture.source_recording)) {
         if (!visual::clock.available()) return PictureAdmission::pending;
         slot=visual::output->prepare(visual::completed(),make_blit_group);
         if (!slot) {
@@ -4315,8 +4325,11 @@ PictureAdmission present_scheduled_picture() {
         {},scene_time);
     const auto encode_begin=PresentationClock::now();
     const double cpu_begin_ms=host_presentation::visual_journal() ? hitch::thread_cpu_ms() : 0.;
-    const auto reused=slot && !exact_time && !g_present_capture.armed() && !tail_trace::range().first
-        ? visual::output->reuse(visual::completed(),scene_time) : std::nullopt;
+    const bool allow_reuse=!exact_time && !g_present_capture.armed() && !tail_trace::range().first;
+    const auto source_sample=allow_reuse && scene && g_scene_texture.source_recording
+        ? scene->reuse_recording(*scene,*g_scene_texture.source_recording,scene_time) : std::nullopt;
+    if (source_sample) slot=nullptr;
+    const auto reused=slot && allow_reuse ? visual::output->reuse(visual::completed(),scene_time) : std::nullopt;
     if (reused) slot=reused->slot;
     using Encoder=std::unique_ptr<std::remove_pointer_t<At1VkEncoder>,void(*)(At1VkEncoder)>;
     Encoder image_encoder(at1VkBeginDeferredEncoding(g_device),draw_trace::release);
@@ -4327,10 +4340,10 @@ PictureAdmission present_scheduled_picture() {
     if (!group) throw std::runtime_error("visual presentation has no sampled image");
     if (slot && !reused)
         visual::output->record(*slot,visual::completed(),scene_time,image_encoder.get(),
-            !exact_time && !g_present_capture.armed() && !tail_trace::range().first);
+            allow_reuse);
     const auto params=retained_blit_params(g_picture,drawable.texture);
     post::write_picture_uniform(params);
-    const auto painted=reused ? reused->sample : slot ? scene->recorded_sample(*slot->target,scene_time) :
+    const auto painted=source_sample ? *source_sample : reused ? reused->sample : slot ? scene->recorded_sample(*slot->target,scene_time) :
         ::at1::vulkan_scene::VisualReuse{g_scene_texture.content,{}};
     auto content=painted.content;
     const auto bounds=slot ? visual::output->black_content_bounds(*slot,bool(reused),params.source_width,params.source_height) : std::nullopt;
@@ -4349,10 +4362,10 @@ PictureAdmission present_scheduled_picture() {
     g_present_inflight.store(true);
     surface_worker->begin_submission(g_surface,drawable.texture);
     post::submit_visual(image_encoder.release(),g_picture.frame,
-        {visual::rendered+1,sample.epoch,sample.time_ns,encode_begin,bool(reused),surface_worker.get()});
+        {visual::rendered+1,sample.epoch,sample.time_ns,encode_begin,bool(reused || source_sample),surface_worker.get()});
     const double cpu_end_ms=cpu_begin_ms > 0. ? hitch::thread_cpu_ms() : 0.;
     ++visual::rendered;
-    visual::reused_scene+=bool(reused);
+    visual::reused_scene+=bool(reused || source_sample);
     ++g_submits;
     display_receipt={g_picture.pointer_source,pending,visual::rendered,sample.epoch,content,0,sample.time_ns,
         camera,receipts,g_picture.source_viewport_matches,g_picture.side_balloon,g_picture.pointer_geometry,

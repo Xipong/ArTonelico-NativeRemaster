@@ -69,7 +69,8 @@ def main():
     alpha_edge = words(alpha_bits & 0xffffffff, alpha_bits >> 32, 0x07e0f800, 0)
     for flags, label in ((64, 'alpha_test'), (8 | 1024, 'pabe')):
         setups = [0] * 60
-        setups[0], setups[7], setups[15] = flags, 5, 2 | (2 << 8)
+        setups[0] = flags | 2 | 8192  # TME + TCC consume the texture alpha.
+        setups[7], setups[15] = 5, 2 | (2 << 8)
         setups[52:60] = [0, 4, 4, 0, 0, 4, 4, 3]
         probe_args = struct.pack('<I2f', True, 1.75, 1.75)
         inputs.append(probe_input(words(*setups) + probe_args, words(0), 3, 4, 4, alpha_edge, 1, 1))

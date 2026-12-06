@@ -117,3 +117,11 @@ def test_retail_aot_native_surface_capture(raw_dir, tmp_path):
     changed[0x1344ac-0xff000] ^= 1
     with pytest.raises(ValueError, match='capture ELF source drift'):
         native_capture.instrument_unit(all_units['000D'], changed)
+
+
+def test_retained_raster_tracks_guest_edits(tmp_path):
+    exe = tmp_path / 'capture-ram-edits'
+    subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-O2', '-pthread',
+                    '-I' + str(ROOT / 'native'), '-I' + str(ROOT / 'upstream/runtime/runtime/include'),
+                    str(ROOT / 'tests/native_capture_ram_edits.cpp'), '-o', exe], check=True)
+    subprocess.run([exe], check=True)

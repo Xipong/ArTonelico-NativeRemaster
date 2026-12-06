@@ -448,10 +448,9 @@ void keymap_scenario(const std::filesystem::path &directory) {
 
 namespace {
 std::optional<at1::pc_settings_text::Catalog> installed;
-at1::native_ui::Raster bitmap=nullptr;
 }
-void ps2::at1_system_menu::host_set_pc_settings_text(at1::pc_settings_text::Catalog catalog,at1::native_ui::Raster raster) {
-    installed=std::move(catalog);bitmap=raster;
+void ps2::at1_system_menu::host_set_pc_settings_text(at1::pc_settings_text::Catalog catalog) {
+    installed=std::move(catalog);
 }
 void text_scenario(const std::filesystem::path &directory) {
     const std::filesystem::path settings = directory / "player-settings.ini";
@@ -463,12 +462,8 @@ void text_scenario(const std::filesystem::path &directory) {
         out << "AT1-PC-SETTINGS-LANG 1\nsettings.title = Native options\n";
     }
     load_pc_settings_text(settings);
-    assert(installed && bitmap && !std::filesystem::exists(settings));
+    assert(installed && !std::filesystem::exists(settings));
     std::u32string line;assert(at1::pc_settings::russian_line(0,"PC SETTINGS",line,&*installed) && line==U"Native options");
-    at1::native_ui::Glyph glyph;
-    assert(bitmap(U'A', glyph) && glyph.advance == 12);
-    assert(std::any_of(glyph.alpha4.begin(), glyph.alpha4.end(), [](auto a) { return a != 0; }));
-    assert(!bitmap(U'Ж', glyph));
 
     installed.reset();
     {

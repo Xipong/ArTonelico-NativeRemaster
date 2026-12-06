@@ -1,0 +1,36 @@
+// Verify the font a window receives from a delivered, executable-relative asset tree.
+#define STB_TRUETYPE_IMPLEMENTATION
+#include "stb_truetype.h"
+#include "at1_system_menu.hpp"
+
+#include <algorithm>
+#include <cassert>
+#include <iostream>
+#include <set>
+
+int main(int argc, char **argv) {
+    if (argc != 3) return 2;
+    const std::string_view mode = argv[2];
+    namespace page = ps2::at1_system_menu;
+    try {
+        page::prepare_pc_font(argv[1]);
+    } catch (const std::exception &error) {
+        std::cerr << error.what() << '\n';
+        return mode == "reject" ? 0 : 1;
+    }
+    if (mode == "reject") return 1;
+    std::set<std::array<std::uint8_t,288>> letters;
+    for (char32_t c = 32; c <= U'ё'; ++c) {
+        const bool cyrillic = c == U'Ё' || c == U'ё' || (c >= U'А' && c <= U'я');
+        const auto *glyph = page::bundled_pc_glyph(c);
+        if (c > 126 && !cyrillic) { assert(!glyph); continue; }
+        assert(glyph && glyph->advance > 0 && glyph->advance <= 24);
+        const bool ink = std::any_of(glyph->alpha4.begin(), glyph->alpha4.end(), [](auto b){ return b != 0; });
+        assert(ink == (c != U' '));
+        if (cyrillic) letters.insert(glyph->alpha4);
+        at1::native_ui::Glyph drawn;
+        assert(page::rasterize_pc_glyph(c, drawn));
+        assert(drawn.alpha4 == glyph->alpha4 && drawn.advance == glyph->advance);
+    }
+    assert(letters.size() == 66);
+}

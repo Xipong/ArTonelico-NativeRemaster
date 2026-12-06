@@ -33,12 +33,16 @@ inline std::atomic<SurfaceSubmit> surface_submit{};
 struct MenuCapture {
     ::at1::display_resources::Lease resources;
     ::at1::display_resources::RasterLease raster;
+    std::shared_ptr<const ::at1::display_resources::CapturePixels> tiles;
     unsigned base{},next{};
+    ram_revision::Proof contents{};
 
     void append(const ::at1::display_resources::CaptureSpan &span,unsigned buffer,
-                const ::at1::display_resources::RasterLease &image) {
-        if(!span.first_tile) *this={span.resources,image,buffer,0};
-        if(!image || resources!=span.resources || base!=buffer || raster!=image || next!=span.first_tile) {
+                const ::at1::display_resources::CapturedTiles &capture) {
+        if(!span.first_tile)*this={span.resources,capture.raster,capture.storage,buffer};
+        if(!capture.raster || !tiles || resources!=span.resources || base!=buffer || raster!=capture.raster ||
+           tiles!=capture.storage || next!=span.first_tile || capture.offset!=next*tile_bytes ||
+           capture.length!=span.count*tile_bytes) {
             *this={};
             return;
         }
@@ -54,8 +58,16 @@ inline PreparedBand prepared_band;
 
 inline ::at1::display_resources::RasterLease captured_menu(
     const ::at1::display_resources::Lease &resources,unsigned base) {
-    return resources && menu_capture.resources==resources && menu_capture.base==base &&
-        menu_capture.next==tile_count ? menu_capture.raster : nullptr;
+    auto &menu=menu_capture;
+    if(!resources || menu.resources!=resources || menu.base!=base || menu.next!=tile_count)return {};
+    const auto address=base+current_offset;
+    // A menu may update the guest RGB after a scheduler boundary or after
+    // capture completes. Admit the native raster only for those exact bytes.
+    const bool match=menu.contents.check(address,rgb_bytes,[&] {
+        const auto captured=menu.tiles->read();
+        return captured.size()==rgb_bytes && !std::memcmp(captured.data(),PS2_RAM+address,rgb_bytes);
+    });
+    return match ? menu.raster : nullptr;
 }
 
 inline void require_source() {

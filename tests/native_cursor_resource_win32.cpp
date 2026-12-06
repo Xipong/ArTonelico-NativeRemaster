@@ -56,7 +56,7 @@ static int worker(const wchar_t *directory){
         auto *window=SDL_CreateWindow("AT1 NO GAME cursor resource proof",0,0,960,540,SDL_WINDOW_HIDDEN|SDL_WINDOW_ALLOW_HIGHDPI|SDL_WINDOW_RESIZABLE);
         require(window!=nullptr,SDL_GetError());
         {
-            at1_host_input::Cursor c;require(c.load((out/L"assets/cursors").string()),"production cursor resource load");
+            at1_host_input::Cursor c;require(c.initialize(),"production cursor resource load");
             c.update_owned(true,true,48);hidden_start=SDL_ShowCursor(SDL_QUERY)==SDL_DISABLE;require(hidden_start,"keyboard startup must hide cursor");
             SDL_Event motion{};motion.type=SDL_MOUSEMOTION;motion.motion.windowID=SDL_GetWindowID(window);motion.motion.xrel=1;
             require(SDL_PushEvent(&motion)==1,"SDL mouse queue");SDL_Event e{};

@@ -87,18 +87,13 @@ int main() {
         "AT1-PC-SETTINGS-LANG 1\nsettings.title = Lab options\n",
         at1::pc_settings::text_fields);
     check(edits && !edits->empty());
-    page::host_set_pc_settings_text(*edits, +[](char32_t scalar, ui::Glyph &glyph) {
-        if(scalar<32 || scalar>=127)return false;
-        glyph.advance=12;
-        glyph.alpha4[0]=0xff; // distinguish the optional bitmap at the synthetic sink
-        return true;
-    });
+    page::host_set_pc_settings_text(*edits);
     const auto title_address=h+page::strings_offset;
     const std::vector title_before(ps2::g_ram+title_address, ps2::g_ram+title_address+61);
     draw();
     check(captured.glyphs.front().glyph.alpha4[0]=='L'); // localized title from the prepared face
     check(std::equal(title_before.begin(),title_before.end(),ps2::g_ram+title_address));
-    page::host_set_pc_settings_text({}, nullptr);
+    page::host_set_pc_settings_text({});
     auto seal=[&](bool success=true){
         ++ps2::pc_frame;
         co.on_frame_submitted(std::span<const std::uint8_t>(ps2::g_ram,ps2::kRamSize),ps2::pc_frame);

@@ -16,7 +16,7 @@ struct VisualLayout {
 
 // A normal render target, leased through its final queued consumer. Scene
 // resources never retain another completed image to reconstruct their pose.
-class VisualTarget {
+class VisualTarget : public std::enable_shared_from_this<VisualTarget> {
 public:
     using Lease = std::shared_ptr<const VisualTarget>;
     static Lease retain(VisualLayout, std::uint64_t generation, At1VkTexture color, At1VkTexture depth,

@@ -32,7 +32,13 @@ def build(exe, fixture, *extra, wraps=(), sanitize=False):
     host = RUNTIME / 'host'
     runtime = RUNTIME / 'runtime'
     compiler = shlex.split(os.environ.get('CXX') or 'c++')
-    includes = [host, runtime/'include', runtime/'src', runtime/'src/iop', RUNTIME/'engine/include', ROOT/'native']
+    generated = exe.parent / 'generated'
+    subprocess.run(['cmake', f'-DAT1_CURSOR_ASSETS={ROOT / "assets/cursors"}',
+                    f'-DAT1_CURSOR_HEADER={generated / "at1_cursor_art.hpp"}',
+                    '-P', RUNTIME / 'cmake/embed-cursors.cmake'],
+                   check=True, timeout=30)
+    includes = [generated, host, runtime/'include', runtime/'src', runtime/'src/iop',
+                RUNTIME/'engine/include', ROOT/'native']
     subprocess.run([*compiler, '-std=c++20', '-O1', '-ffunction-sections', '-fdata-sections',
                     *(['-fsanitize=undefined', '-fno-sanitize-recover=all'] if sanitize else []),
                     *('-Wl,--wrap=' + name for name in wraps), *cflags, *['-I'+str(p) for p in includes],

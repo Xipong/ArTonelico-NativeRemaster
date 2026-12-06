@@ -83,8 +83,6 @@ namespace port { void complete_embedded_window(int code) noexcept; }
 #include "keymap_file.hpp"
 #include "settings.hpp"
 #include "at1_system_menu.hpp"
-#include "at1_font_raster.hpp"
-#include "at1_font_profiles.hpp"
 #include "ps2/crash.hpp"
 #include "ps2/hitch.hpp"
 #include "ps2/at1_hitch_history.hpp"
@@ -1089,14 +1087,7 @@ void load_pc_settings_text(const std::filesystem::path &settings_path) {
         data.resize(std::size_t(file.gcount()));
         auto catalog = ::at1::pc_settings_text::Catalog::parse(data, ::at1::pc_settings::text_fields);
         if (!catalog || catalog->empty()) return;
-        ps2::at1_system_menu::host_set_pc_settings_text(std::move(*catalog), +[](char32_t c, ::at1::native_ui::Glyph &out) {
-            quickmenu::Glyph bitmap;
-            if (!quickmenu::bitmap_glyph(c, bitmap)) return false;
-            out = {};
-            out.alpha4 = bitmap.tile;
-            out.advance = bitmap.advance;
-            return true;
-        });
+        ps2::at1_system_menu::host_set_pc_settings_text(std::move(*catalog));
     } catch (const std::exception &error) {
         std::fprintf(stderr, "[settings] PC text override unavailable: %s\n", error.what());
     }
@@ -1119,6 +1110,13 @@ constexpr std::array<keymap::Action, keymap::kChangeableCount> system_control_ac
 constexpr unsigned system_control_rows = 4;
 constexpr unsigned system_control_pages = system_control_actions.size() / system_control_rows;
 static_assert(system_control_pages * system_control_rows == system_control_actions.size());
+
+bool russian_text_active() {
+    // A resource manifest can choose its text package independently of the
+    // saved language preference and of edits waiting for the next launch.
+    static const bool selected = !ps2::os::env("PS2_AT1_TEXT_PACKAGE").empty();
+    return selected;
+}
 
 bool content_packs_available() {
 #if defined(_WIN32) && defined(AT1_EMBEDDED_PLAYER)
@@ -1227,11 +1225,7 @@ ps2::at1_system_menu::HostView system_settings_view() {
     result.aspect_pending=video.widescreen!=g_settings.boot.widescreen;
     result.language_managed=video.language!=at1_player_settings::Language::unspecified && !g_settings.path.empty();
     result.next_russian=video.language==at1_player_settings::Language::russian_opening;
-    // A resource manifest can select Russian independently of the stored
-    // language preference. Read the launcher-owned runtime choice, not the
-    // draft (which may change while this page is open).
-    static const bool japanese = ps2::os::env("PS2_AT1_TEXT_PACKAGE").empty();
-    result.japanese=japanese;
+    result.japanese=!russian_text_active();
     result.language_pending=video.language!=g_settings.boot.language;
     result.russian_available=g_settings.russian_available;
     using WallTextures = at1_player_settings::WallTextures;
@@ -2973,11 +2967,24 @@ bool open_window(bool fullscreen) {
         std::fprintf(stderr, "SDL: %s\n", SDL_GetError());
         return false;
     }
+    const std::unique_ptr<char, decltype(&SDL_free)> base_path(SDL_GetBasePath(), SDL_free);
+    if (!base_path) {
+        std::fprintf(stderr, "[settings] Cannot resolve the executable directory: %s\n", SDL_GetError());
+        SDL_Quit();
+        return false;
+    }
+    try {
+        ps2::at1_system_menu::prepare_pc_font(ps2::os::path(base_path.get()));
+        quickmenu::use_font(ps2::at1_system_menu::bundled_pc_glyph, russian_text_active());
+    } catch (const std::exception &error) {
+        std::fprintf(stderr, "[settings] Cannot prepare the bundled settings font: %s\n", error.what());
+        SDL_Quit();
+        return false;
+    }
     // button layouts for pads SDL does not know by itself: a gamecontrollerdb.txt next to ps2run (SDL_GAMECONTROLLERCONFIG_FILE
     // and SDL_GAMECONTROLLERCONFIG work too)
-    if (char *base = SDL_GetBasePath()) {
-        const std::string db = std::string(base) + "gamecontrollerdb.txt";
-        SDL_free(base);
+    {
+        const std::string db = std::string(base_path.get()) + "gamecontrollerdb.txt";
         if (SDL_RWops *file = SDL_RWFromFile(db.c_str(), "rb")) std::fprintf(stderr, "[pad] %d button layouts from %s\n", SDL_GameControllerAddMappingsFromRW(file, 1), db.c_str());
     }
     if (!script.empty()) load_pad_script(script);
@@ -3029,29 +3036,6 @@ bool open_window(bool fullscreen) {
     SDL_ShowWindow(g_window);
     SDL_RaiseWindow(g_window);
     g_desktop.bind(g_window);
-    if (char *base = SDL_GetBasePath()) {
-        if (!g_cursor.load(std::string(base) + "assets/cursors"))
-            std::fprintf(stderr, "[cursor] incomplete native cursor assets; SDL arrow fallback\n");
-        #ifdef _WIN32
-        std::string error;
-        bool ready = false;
-        try {
-            const auto root = ps2::os::path(base);
-            const auto catalog = ::at1::font_profiles::load(root);
-            const auto font = catalog.find({})->config<ps2::at1_text::NativeFontConfig>(root);
-            ready = quickmenu::configure_font([&](char32_t ch,quickmenu::Glyph &glyph) {
-                ps2::at1_text::NativeGlyphMetrics metrics;
-                const bool ok = ps2::at1_text::font_backend::rasterize(ch,font,glyph.tile,error,&metrics,1);
-                glyph.advance = metrics.advance; return ok;
-            });
-        } catch (const std::exception &e) {
-            error = e.what();
-            quickmenu::configure_font([](char32_t, quickmenu::Glyph &) { return false; });
-        }
-        if(!ready)std::fprintf(stderr,"[settings] private RU font unavailable; English bitmap fallback: %s\n",error.c_str());
-#endif
-        SDL_free(base);
-    }
 #ifdef _WIN32
     SDL_SysWMinfo wm_info;
     SDL_VERSION(&wm_info.version);
@@ -3100,6 +3084,8 @@ bool open_window(bool fullscreen) {
     g_pipe->request_muted(g_live_video.audio_background==1&&!g_desktop.focused());
     start_audio_output();
     open_available_pads();
+    if (!g_cursor.initialize())
+        std::fprintf(stderr, "[cursor] Color cursor unavailable for some sizes; using the system pointer for those sizes\n");
     g_cursor.update(g_window); // keyboard-only startup creates no mouse intent
     g_notice_text = kStartNotice;
     std::fprintf(stderr, "[menu] the quick menu: F1%s on the keyboard, hold Select then press Start (or Guide) on a controller\n",

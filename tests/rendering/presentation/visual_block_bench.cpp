@@ -9,8 +9,12 @@
 #include <time.h>
 
 namespace {
-std::set<At1VkComputePipeline> export_pipelines,field_pipelines;
-struct Counts {unsigned depth{},field{},world_color_copies{};};
+std::set<At1VkComputePipeline> export_pipelines,legacy_field_resolvers;
+struct Counts {
+    unsigned depth{},world_color_copies{};
+    unsigned gathers{},raster_folds{},ordered_passes{},compute_folds{},depth_commits{};
+    unsigned resolved_batches() const {return raster_folds+ordered_passes+compute_folds;}
+};
 Counts *counting{};
 enum class Outlier { none, hidden, visible, floor_hidden, floor_visible, feedback_floor_hidden, feedback_floor_visible };
 Outlier outlier{};
@@ -25,7 +29,7 @@ extern "C" At1VkComputePipeline __wrap_at1VkDeviceCreateComputePipeline(At1VkDev
     if(pipeline && desc && desc->compute.entryPoint.data) {
         auto entry=desc->compute.entryPoint;
         std::string_view name(entry.data,entry.length==AT1_VK_STRLEN ? std::strlen(entry.data) : entry.length);
-        if(name.starts_with("cs_field_resolve"))field_pipelines.insert(pipeline);
+        if(name.starts_with("cs_field_resolve"))legacy_field_resolvers.insert(pipeline);
     }
     if(pipeline && desc && desc->label.data) {
         const auto label=desc->label;
@@ -39,9 +43,14 @@ extern "C" void __real_at1VkRenderPassDrawWithState(At1VkRenderPass,const At1VkR
 extern "C" void __wrap_at1VkRenderPassDrawWithState(At1VkRenderPass pass,const At1VkRenderDrawState *state,
         std::uint32_t vertices,std::uint32_t instances,std::uint32_t first,std::uint32_t instance) {
     // The same harness also builds against the earlier compute-only renderer.
-    if(counting && state->setPipeline) {
+    if(counting && state->setPipeline && state->pipeline) {
         [&](const auto &gpu) {
-            if constexpr(requires {gpu.field_fold;})counting->field+=state->pipeline==gpu.field_fold;
+            if constexpr(requires {gpu.field_gather;})counting->gathers+=state->pipeline==gpu.field_gather;
+            if constexpr(requires {gpu.field_gather_d32;})counting->gathers+=state->pipeline==gpu.field_gather_d32;
+            if constexpr(requires {gpu.field_fold;})counting->raster_folds+=state->pipeline==gpu.field_fold;
+            if constexpr(requires {gpu.field_fold_d32;})counting->raster_folds+=state->pipeline==gpu.field_fold_d32;
+            if constexpr(requires {gpu.field_ordered;})counting->ordered_passes+=state->pipeline==gpu.field_ordered;
+            if constexpr(requires {gpu.field_write;})counting->depth_commits+=state->pipeline==gpu.field_write;
         }(ps2::renderer::gpu::hw::g_gpu);
     }
     __real_at1VkRenderPassDrawWithState(pass,state,vertices,instances,first,instance);
@@ -51,7 +60,7 @@ extern "C" void __real_at1VkEncoderDispatch(At1VkEncoder,const At1VkComputeDispa
 extern "C" void __wrap_at1VkEncoderDispatch(At1VkEncoder enc,const At1VkComputeDispatch *work,std::size_t count,const At1VkComputeUse *uses,std::size_t n) {
     if(counting)for(std::size_t i=0;i<count;++i) {
         counting->depth+=export_pipelines.contains(work[i].pipeline);
-        counting->field+=field_pipelines.contains(work[i].pipeline);
+        counting->compute_folds+=legacy_field_resolvers.contains(work[i].pipeline);
     }
     __real_at1VkEncoderDispatch(enc,work,count,uses,n);
 }
@@ -484,7 +493,9 @@ int bench(unsigned w,unsigned h,unsigned warmup,unsigned samples,const char *pat
         if ((moving_field || changing_roster) && frame>=warmup && frame<warmup+samples)
             std::printf("FULL %u %.6f\n",phase,total);
         if(frame>=warmup && frame<warmup+samples) {
-            std::printf("SAMPLE %u %.6f exports=%u folds=%u color_copies=%u\n",phase,elapsed,counts.depth,counts.field,counts.world_color_copies);
+            std::printf("SAMPLE %u %.6f exports=%u folds=%u color_copies=%u gathers=%u raster_folds=%u ordered_passes=%u compute_folds=%u depth_commits=%u\n",
+                        phase,elapsed,counts.depth,counts.resolved_batches(),counts.world_color_copies,
+                        counts.gathers,counts.raster_folds,counts.ordered_passes,counts.compute_folds,counts.depth_commits);
             std::printf("RECEIPT %u %llu\n",phase,static_cast<unsigned long long>(completed));
             std::printf("STAGES %u %.6f %.6f %.6f %.6f %.6f %.6f\n",phase,
                 wall_ms(overall_start,start),wall_ms(start,recorded),

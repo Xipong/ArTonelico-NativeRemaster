@@ -3,7 +3,6 @@
 
 #include <algorithm>
 #include <cstring>
-#include <map>
 #include <limits>
 
 namespace quickmenu {
@@ -114,7 +113,7 @@ constexpr int kEntries = 8;
 constexpr Command kCommands[kEntries] = {Command::resume, Command::save, Command::load, Command::look,
                                        Command::sharp_2d, Command::keys, Command::change_keys, Command::quit};
 constexpr const char *kKeys[kEntries] = {"F1", "F5", "F8", "F2", "", "", "", ""};
-std::map<char32_t,Glyph> g_glyphs;
+GlyphProvider g_font = nullptr;
 bool g_russian = false;
 template<class Visit> void visit_text(std::string_view text,Visit &&visit) {
     for(std::size_t at=0;at<text.size();) {
@@ -123,12 +122,12 @@ template<class Visit> void visit_text(std::string_view text,Visit &&visit) {
         at+=scalar.bytes;
     }
 }
-int ui_width(std::string_view text) {
+int ui_width(std::string_view text, int divisor=1) {
     int width=0;
     visit_text(text,[&](char32_t ch) {
-        const auto it=g_glyphs.find(ch);
-        const int advance=it==g_glyphs.end()?12:it->second.advance;
-        width+=std::min(advance,std::numeric_limits<int>::max()-width);
+        const auto *glyph = g_font ? g_font(ch) : nullptr;
+        const int advance=glyph ? glyph->advance : 12;
+        width+=std::min((advance+divisor-1)/divisor,std::numeric_limits<int>::max()-width);
     });
     return width;
 }
@@ -154,8 +153,8 @@ std::string fit_control_text(std::string text,int pixels) {
     // the entire string once per removed character.
     while(end<text.size()){
         const auto scalar=at1::utf8::next(text,end);
-        const auto glyph=g_glyphs.find(scalar.value);
-        const int advance=glyph==g_glyphs.end()?12:glyph->second.advance;
+        const auto *glyph = g_font ? g_font(scalar.value) : nullptr;
+        const int advance=glyph ? glyph->advance : 12;
         if(advance>budget-used)break;
         used+=advance;end+=scalar.bytes;
     }
@@ -173,13 +172,23 @@ constexpr std::uint32_t kPanel = rgba(12, 14, 20, 215), kFrame = rgba(96, 104, 1
 
 struct Canvas {
     Picture &p;
-    void ui_text(int x,int y,int s,const std::string &line,std::uint32_t color) {
+    void ui_text(int x,int y,int s,const std::string &line,std::uint32_t color,int divisor=1) {
         visit_text(line,[&](char32_t ch) {
-            const auto it=g_glyphs.find(ch);
-            if(it==g_glyphs.end()) { bitmap_letter(x,y+4*s,s*2,ch,color);x+=12*s;return; }
-            const auto &g=it->second;
-            for(int row=0;row<24;++row)for(int col=0;col<24;++col){
-                const int byte=g.tile[row*12+col/2];const int alpha=((col&1)?byte>>4:byte&15)*17;
+            const auto *glyph = g_font ? g_font(ch) : nullptr;
+            if (!glyph) {
+                bitmap_letter(x,y+(4/divisor)*s,(2/divisor)*s,ch,color);
+                x+=(12/divisor)*s;
+                return;
+            }
+            const auto &g=*glyph;
+            for(int row=0;row<24/divisor;++row)for(int col=0;col<24/divisor;++col){
+                unsigned coverage = 0;
+                for (int dy=0;dy<divisor;++dy) for (int dx=0;dx<divisor;++dx) {
+                    const int px=col*divisor+dx, py=row*divisor+dy;
+                    const int byte=g.alpha4[py*12+px/2];
+                    coverage += (px&1) ? byte>>4 : byte&15;
+                }
+                const int alpha=int(coverage*17)/(divisor*divisor);
                 if(!alpha)continue;
                 for(int dy=0;dy<s;++dy)for(int dx=0;dx<s;++dx){
                     const int px=x+col*s+dx,py=y+row*s+dy;if(px<0||px>=p.width||py<0||py>=p.height)continue;
@@ -191,7 +200,7 @@ struct Canvas {
                     dest=out;
                 }
             }
-            x+=g.advance*s;
+            x+=((g.advance+divisor-1)/divisor)*s;
         });
     }
 
@@ -209,8 +218,8 @@ struct Canvas {
     void text(int x,int y,int s,std::string_view line,std::uint32_t color) {
         visit_text(line,[&](char32_t ch) {bitmap_letter(x,y,s,ch,color);x+=6*s;});
     }
-    void menu_text(bool configured,int x,int y,int s,const std::string &line,std::uint32_t color) {
-        if (configured) ui_text(x,y,s,line,color);
+    void menu_text(bool configured,int x,int y,int s,const std::string &line,std::uint32_t color,int divisor=1) {
+        if (configured) ui_text(x,y,s,line,color,divisor);
         else text(x,y,s,line,color);
     }
 };
@@ -238,28 +247,9 @@ std::string entry_text(int i,const Values &v,bool quit_armed,bool localized) {
 
 }  // namespace
 
-bool bitmap_glyph(char32_t scalar, Glyph &out) {
-    if (scalar < 32 || scalar >= 127) return false;
-    out = {};
-    const auto *pattern = kFont[scalar - 32];
-    for (unsigned y = 0; y < 8; ++y)
-        for (unsigned x = 0; x < 5; ++x)
-            if (pattern[y * 6 + x] == '#') {
-                const auto row = (4 + 2 * y) * 12 + x;
-                out.tile[row] = out.tile[row + 12] = 0xff;
-            }
-    return true;
-}
-
-bool configure_font(GlyphProvider provider) {
-    std::map<char32_t,Glyph> next;
-    for(char32_t ch=32;ch<=0x451;++ch) {
-        if(ch>126 && ch!=0x401 && ch<0x410)continue;
-        if(ch>0x44f && ch!=0x451)continue;
-        Glyph glyph;if(!provider(ch,glyph)||glyph.advance<1||glyph.advance>24){g_glyphs.clear();g_russian=false;return false;}
-        next[ch]=glyph;
-    }
-    g_glyphs=std::move(next);g_russian=true;return true;
+void use_font(GlyphProvider font, bool russian) {
+    g_font = font;
+    g_russian = russian;
 }
 std::string_view player_text(std::string_view english, std::string_view russian) {
     return g_russian && !russian.empty() ? russian : english;
@@ -431,15 +421,15 @@ void Menu::draw(int window_width, int window_height, const Values &values, Pictu
         return;
     }
     const int pad=8,bar_pad=5;
-    bool configured=g_russian;
-    auto width=configured ? ui_width : bitmap_width;
+    const bool configured=g_russian;
+    int divisor=1;
+    const auto width=[&](std::string_view text){return configured ? ui_width(text,divisor) : bitmap_width(text);};
     int ink_height=8,overhang=0,bar_h=14,units_w=0,units_h=0;
     std::string lines[kEntries],title,hint;
     const auto layout=[&] {
         const auto label=[&](const char *ru,const char *en){return configured ? ru : en;};
-        width=configured ? ui_width : bitmap_width;
-        ink_height=configured ? 24 : 8;
-        overhang=configured ? 24 : 0;
+        ink_height=configured ? 24/divisor : 8;
+        overhang=configured ? 24/divisor : 0;
         bar_h=ink_height+6;
         title=label("Быстрое меню: игра на паузе","Quick menu - the game waits");
         hint=values.confirm_key+": OK    F1 / Esc / "+values.cancel_key+label(": назад",": back");
@@ -455,10 +445,10 @@ void Menu::draw(int window_width, int window_height, const Values &values, Pictu
         units_h=pad+ink_height+12+kEntries*bar_h+11+ink_height+pad;
         return fit_panel(window_width,window_height,units_w,units_h,6)>0;
     };
-    // Keep the original compact menu available if the larger font cannot fit.
+    // A small window uses a half-size sample of the same localized glyphs.
     if (!layout()) {
         if (!configured) {out={};return;}
-        configured=false;
+        divisor=2;
         if (!layout()) {out={};return;}
     }
     const int s = std::max(1,fit_panel(int(std::int64_t(window_width)*23/25),
@@ -475,7 +465,7 @@ void Menu::draw(int window_width, int window_height, const Values &values, Pictu
     c.fill(0, 0, frame, out.height, kFrame);
     c.fill(out.width - frame, 0, frame, out.height, kFrame);
     int y = pad * s;
-    c.menu_text(configured,(pad+bar_pad)*s,y,s,title,kTitle);
+    c.menu_text(configured,(pad+bar_pad)*s,y,s,title,kTitle,divisor);
     y += (ink_height+6)*s;
     c.fill(pad * s, y, out.width - 2 * pad * s, std::max(1, s / 2), kFrame);
     y += 6 * s;
@@ -486,15 +476,15 @@ void Menu::draw(int window_width, int window_height, const Values &values, Pictu
     for (int i = 0; i < kEntries; ++i) {
         const bool lit = i == selected_;
         if (lit) c.fill(pad * s, y, out.width - 2 * pad * s, bar_h * s, kBar);
-        c.menu_text(configured,(pad+bar_pad)*s,y+3*s,s,lines[i],lit?kBarText:kText);
+        c.menu_text(configured,(pad+bar_pad)*s,y+3*s,s,lines[i],lit?kBarText:kText,divisor);
         const std::string key = kKeys[i];
-        c.menu_text(configured,out.width-(pad+bar_pad+width(key)+overhang-1)*s,y+3*s,s,key,lit?kBarDim:kDim);
+        c.menu_text(configured,out.width-(pad+bar_pad+width(key)+overhang-1)*s,y+3*s,s,key,lit?kBarDim:kDim,divisor);
         y += bar_h * s;
     }
     y += 5 * s;
     c.fill(pad * s, y, out.width - 2 * pad * s, std::max(1, s / 2), kFrame);
     y += 6 * s;
-    c.menu_text(configured,(pad+bar_pad)*s,y,s,hint,kDim);
+    c.menu_text(configured,(pad+bar_pad)*s,y,s,hint,kDim,divisor);
 }
 
 void Menu::draw_note(int window_width, int window_height, const std::string &text, Picture &out) {

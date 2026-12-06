@@ -1223,6 +1223,7 @@ def prepare(args, archive=None):
         provenance['entrypoint'] = EMBEDDED_PLAYER_ENTRY
         provenance['native_pipeline'] = native_pipeline(args, native, payload)
     cursor_files = CURSOR_FILES if 'host/at1_cursor.hpp' in bound else ()
+    loose_cursors = () if 'cmake/embed-cursors.cmake' in bound else cursor_files
     if cursor_files:
         provenance['cursor_assets'] = {name: binding(contained(args.project, name)) for name in cursor_files}
         if not args.player:
@@ -1261,7 +1262,7 @@ def prepare(args, archive=None):
         if font_reader_sha:
             if native.get('font_assets') != font_assets:
                 fail('font profile producer/canonical asset binding mismatch')
-        add_runtime_payload(payload, args.runtime_build, native, (*RUNTIME_FILES, *cursor_files),
+        add_runtime_payload(payload, args.runtime_build, native, (*RUNTIME_FILES, *loose_cursors),
                             font_assets if font_reader_sha else ())
         if cursor_files and native.get('cursor_assets') != provenance['cursor_assets']:
             fail('cursor producer/canonical asset binding mismatch')
@@ -2035,10 +2036,15 @@ def verify_archive(path: Path) -> dict:
         if 'host/at1_cursor.hpp' in bound or cursors is not None:
             if not isinstance(cursors, dict) or set(cursors) != set(CURSOR_FILES):
                 fail('cursor archive inventory mismatch')
-            required.update(CURSOR_FILES)
-            for name in CURSOR_FILES:
-                if name in names and manifest['files'][name] != cursors[name]:
-                    fail('cursor archive source binding mismatch: ' + name)
+            if any(not valid_positive_binding(value) for value in cursors.values()):
+                fail('invalid cursor source binding')
+            if manifest['kind'] == 'source' or 'cmake/embed-cursors.cmake' not in bound:
+                required.update(CURSOR_FILES)
+                for name in CURSOR_FILES:
+                    if name in names and manifest['files'][name] != cursors[name]:
+                        fail('cursor archive source binding mismatch: ' + name)
+            elif any(name.startswith('assets/cursors/') for name in names):
+                fail('embedded cursor PLAYER must not contain loose cursor assets')
             if manifest['kind'] == 'source':
                 required.update(('assets/cursors/at1-crystal.svg', 'tools/build_input_cursor.py'))
         if manifest['kind'] == 'player':

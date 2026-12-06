@@ -8,6 +8,13 @@
 
 // Measure work at the real Vulkan API boundary, not cache entries or handles.
 static std::uint64_t allocation_calls{}, uploaded_bytes{};
+// The decoder must produce the same integer pixels on devices without BC.
+static bool disable_bc{};
+extern "C" At1VkBool __real_at1VkDeviceHasFeature(At1VkDevice,At1VkFeatureName);
+extern "C" At1VkBool __wrap_at1VkDeviceHasFeature(At1VkDevice device,At1VkFeatureName feature) {
+    if(disable_bc && feature==At1VkFeatureName_TextureCompressionBC)return false;
+    return __real_at1VkDeviceHasFeature(device,feature);
+}
 extern "C" At1VkBool __real_at1VkUploadTexture(At1VkDevice, const At1VkTexelCopyTextureInfo*,
     const void*, size_t, const At1VkTexelCopyBufferLayout*, const At1VkExtent3D*);
 extern "C" At1VkBool __wrap_at1VkUploadTexture(At1VkDevice device, const At1VkTexelCopyTextureInfo *dst,
@@ -338,6 +345,46 @@ void alpha_bounds() {
             "exact-alpha BC3 upload changed edge pixels or material opacity");
 }
 
+void bc_admission() {
+    Fixture f;
+    const bool native_bc=at1VkDeviceHasFeature(f.gpu.device.get(),At1VkFeatureName_TextureCompressionBC);
+    const std::array formats{At1VkTextureFormat_BC1RGBAUnorm,At1VkTextureFormat_BC2RGBAUnorm,
+                             At1VkTextureFormat_BC3RGBAUnorm};
+    for(unsigned format=1;format<=3;++format) {
+        auto image=std::make_shared<at1::hd::Image>();
+        image->width=3;image->height=4;image->format=format;
+        // BC1 transparent selector, explicit BC2 nibbles and all BC3 selectors near PABE's 128.
+        std::vector<std::uint32_t> block;
+        if(format!=1)block={0x88887f80,0xfac688fa};
+        block.insert(block.end(),{0xffff0000,0xe4e4e4e4});
+        image->blocks=std::move(block);
+        const auto ordinary=f.decoder.acquire_replacement(image,false);
+        require(at1VkTextureGetFormat(ordinary->texture)==(native_bc ? formats[format-1] : At1VkTextureFormat_RGBA8Unorm),
+                "ordinary material uses supported sampled format");
+        const auto gated=f.decoder.acquire_replacement(image,true);
+        if(native_bc && format!=3)require(gated==ordinary,"BC1 and BC2 alpha are exact in hardware");
+        else {
+            if(!native_bc)require(gated==ordinary,"all consumers share one uncompressed upload without BC support");
+            std::vector<std::uint32_t> expected;
+            for(unsigned y=0;y<image->height;++y)for(unsigned x=0;x<image->width;++x)
+                expected.push_back(at1::hd::decode_texel(*image,x,y));
+            require(at1VkTextureGetFormat(gated->texture)==At1VkTextureFormat_RGBA8Unorm &&
+                    pixels(f.gpu,gated->texture)==expected && gated->alpha==hw::pc_material::alpha_range(expected),
+                    "expanded BC pixels and their material alpha bounds must be exact");
+        }
+        std::array<std::uint32_t,60> setup{};
+        for(unsigned tfx=0;tfx<4;++tfx) for(auto gate : {64u,8u|1024u}) {
+            setup[7]=(tfx<<20)|5u;
+            for(const auto texture_flags : {0u,2u,8192u,2u|8192u}) {
+                setup[0]=texture_flags|gate;
+                const auto selected=f.decoder.acquire_replacement(image,hw::replacement_requires_exact_alpha(setup.data()));
+                require(selected==(texture_flags==(2u|8192u) ? gated : ordinary),
+                        "use the integer BC3 image only when the comparison reads texture alpha");
+            }
+        }
+    }
+}
+
 using namespace source;
 static std::vector<std::uint8_t> words(std::span<const std::uint32_t> input, unsigned bytes = 4) {
     std::vector<std::uint8_t> result;
@@ -523,6 +570,7 @@ int main(int argc,char **argv) {
     else if(test=="oversized-native")oversized(false);
     else if(test=="oversized-replacement")oversized(true);
     else if(test=="alpha-bounds")alpha_bounds();
+    else if(test=="bc-admission" || test=="bc-unavailable"){disable_bc=test=="bc-unavailable";bc_admission();}
     else if(test=="shared-palette")shared_palette_retirement();
     else if(test=="decoder-reuse")decoder_reuse();
     else if(test=="direct-upload")direct_upload();

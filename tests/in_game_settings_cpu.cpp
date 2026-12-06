@@ -5,6 +5,7 @@
 #include "quickmenu.hpp"
 #ifdef SETTINGS_NATIVE_FONT
 #include "at1_font_raster.hpp"
+#include <map>
 #endif
 #include <fstream>
 #include <cassert>
@@ -73,15 +74,21 @@ int main(int argc,char **argv){
         for(auto pixel:picture.rgba){const char rgb[]{char(pixel&255),char((pixel>>8)&255),char((pixel>>16)&255)};image.write(rgb,3);}
         assert(image.good());
     };
-    write_image("controls-panel-en.ppm"); // Developer controls use the English bitmap fallback
+    write_image("controls-panel-en.ppm"); // English developer controls
     assert(argc==3);
     ps2::at1_text::NativeFontConfig font;font.file=argv[2];font.face="Rounded Mplus 1c Medium";font.weight=500;font.em=20;font.baseline=19;
-    assert(quickmenu::configure_font([&](char32_t ch,quickmenu::Glyph &glyph){
+    static std::map<char32_t,at1::native_ui::Glyph> glyphs;
+    for (char32_t ch=32; ch<=U'ё'; ++ch) {
+        if (ch>126 && ch!=U'Ё' && ch!=U'ё' && (ch<U'А' || ch>U'я')) continue;
+        auto &glyph=glyphs[ch];
         std::string error;ps2::at1_text::NativeGlyphMetrics metrics;
-        const bool ok=ps2::at1_text::font_backend::rasterize(ch,font,glyph.tile,error,&metrics,1);
-        if(!ok)std::cerr<<"font failure "<<unsigned(ch)<<": "<<error<<'\n';
-        glyph.advance=metrics.advance;return ok;
-    }));
+        assert(ps2::at1_text::font_backend::rasterize(ch,font,glyph.alpha4,error,&metrics,1));
+        glyph.advance=metrics.advance;
+    }
+    quickmenu::use_font([](char32_t ch) -> const at1::native_ui::Glyph * {
+        const auto found=glyphs.find(ch);
+        return found==glyphs.end()?nullptr:&found->second;
+    }, true);
     menu.draw(1280,800,values,picture);
     write_image("controls-panel-ru.ppm"); // RU, real project font, no HWND
 #endif
