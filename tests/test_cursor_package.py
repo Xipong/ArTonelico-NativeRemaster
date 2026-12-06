@@ -2,6 +2,7 @@
 import importlib.util
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -96,6 +97,14 @@ def test_cursor_generator_rejects_invalid_source(tmp_path):
     header = tmp_path / 'generated dir' / 'at1_cursor_art.hpp'
     generate_cursor_header(assets, header)
     valid = header.read_bytes()
+    for size in (32, 48, 64):
+        block = valid.split(f'rgba{size}[] = {{'.encode(), 1)[1].split(b'};', 1)[0]
+        pixels = bytes(int(value, 16) for value in re.findall(rb'0x([0-9a-f]{2})', block))
+        assert pixels == (assets / f'at1-crystal-{size}.rgba').read_bytes()[20:]
+    timestamp = header.stat().st_mtime_ns
+    generate_cursor_header(assets, header)
+    assert header.read_bytes() == valid and header.stat().st_mtime_ns == timestamp
+    header.unlink()
     generate_cursor_header(assets, header)
     assert header.read_bytes() == valid
     member = assets / 'at1-crystal-64.rgba'
