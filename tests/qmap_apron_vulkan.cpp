@@ -2059,7 +2059,8 @@ void world_uv_history_regression() {
     const std::vector<std::array<unsigned,2>> expected{{bits(.25f),bits(.125f)},
         {bits(.375f),bits(.4375f)},{257u,0xfffffffeu},{130u,0xffffffe4u},{bits(8.125f),bits(-1.75f)},
         {bits(.4375f),bits(.59375f)},{bits(.25f),0xfeffffffu},{0x80000000u,0x7fc01234u}};
-    const auto submissions=queue_submits,dispatches=world_uv_dispatches;
+    const auto submissions=queue_submits;
+    const auto dispatches=world_uv_dispatches;
     need(*world_uv_words(values[6])==expected[6],"recursive UV endpoint lost its predecessor's raw bits");
     for(std::size_t i=0;i<values.size();++i)output[i]=world_uv_words(values[i]).value();
     need(output==expected,"authored UV generated/raw values changed source bits");
