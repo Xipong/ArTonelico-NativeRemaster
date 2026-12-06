@@ -141,7 +141,7 @@ const PROGRAMS: &[(&str, &[Entry])] = &[
     ("RasterUtility", &[
         Entry { name: "fs_field_capture", stage: "Fragment", file: "field_capture.frag",
             bindings: &[(0,0,"STORAGE_BUFFER"), (0,2,"UNIFORM_BUFFER"), (0,4,"SAMPLED_IMAGE"),
-                        (0,5,"SAMPLER"), (0,6,"SAMPLED_IMAGE"), (1,0,"STORAGE_BUFFER"), (1,1,"STORAGE_BUFFER")] },
+                        (0,5,"SAMPLER"), (0,6,"SAMPLED_IMAGE"), (1,0,"STORAGE_BUFFER"), (1,1,"STORAGE_BUFFER"), (2,11,"SAMPLED_IMAGE")] },
         Entry { name: "vs_world", stage: "Vertex", file: "world.vert",
             bindings: &[(0,0,"STORAGE_BUFFER"), (0,1,"STORAGE_BUFFER"), (0,2,"UNIFORM_BUFFER"), (0,9,"UNIFORM_BUFFER"),
                         (0,10,"STORAGE_BUFFER"), (0,11,"STORAGE_BUFFER"), (1,2,"UNIFORM_BUFFER")] },
@@ -199,11 +199,6 @@ const PROGRAMS: &[(&str, &[Entry])] = &[
         Entry { name: "fs_field_fold", stage: "Fragment", file: "field_fold.frag",
             bindings: &[(0,9,"STORAGE_IMAGE"), (0,10,"STORAGE_IMAGE"),
                         (1,0,"STORAGE_BUFFER"), (1,1,"STORAGE_BUFFER")] },
-        Entry { name: "cs_field_resolve_d32", stage: "Compute", file: "field_resolve.comp",
-            bindings: &[(0,9,"STORAGE_IMAGE"), (0,10,"SAMPLED_IMAGE"), (0,11,"STORAGE_BUFFER"),
-                        (1,0,"STORAGE_BUFFER"), (1,1,"STORAGE_BUFFER")] },
-        Entry { name: "fs_field_write_depth", stage: "Fragment", file: "field_write.frag",
-            bindings: &[(0,11,"STORAGE_BUFFER"), (1,0,"STORAGE_BUFFER")] },
     ]),
     ("Canvas", &[
         Entry { name: "pc_scene_canvas", stage: "Compute", file: "canvas.comp",
@@ -347,7 +342,7 @@ fn check_shader_bindings(words: &[u32], entry: &Entry) -> Vec<(u32,u32,&'static 
     } else if entry.name == "fs_field_capture" {
         assert!(actual.iter().all(|(slot,kind)| expected.get(slot)==Some(kind)),
             "field capture descriptor outside host ABI: {:?}",actual);
-        for slot in [(0,0), (1,0), (1,1)] {
+        for slot in [(0,0), (1,0), (1,1), (2,11)] {
             assert!(actual.contains_key(&slot), "missing required field capture descriptor {:?}",slot);
         }
     } else {
