@@ -104,6 +104,41 @@ void native_leases() {
     expect(f.gpu,handle,0x80446688u);
 }
 
+void retired_sampled_storage() {
+    Fixture f;
+    auto original=f.native(1,8,8,0x80446688u);
+    auto pixels_owner=f.decoder.acquire(original);
+    const auto handle=pixels_owner->texture;
+    expect(f.gpu,handle,0x80446688u);
+    // The encoded read owns this exact revision until submission completes.
+    const auto readback=f.gpu.buffer(256,At1VkBufferUsage_CopyDst,nullptr,At1VkMemory_Readback);
+    Encoder commands(at1VkBeginEncoding(f.gpu.device.get()));
+    auto src=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;
+    src.texture=handle;
+    auto dst=AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT;
+    dst.buffer=readback.get();
+    dst.layout={0,32,8};
+    const At1VkExtent3D extent{8,8,1};
+    at1VkEncoderCopyTextureToBuffer(commands.get(),&src,&dst,&extent);
+    original={};
+    pixels_owner.reset();
+    f.images.clear();
+    const auto next=f.native(2,8,8,0x80222222u);
+    auto next_gpu=f.decoder.acquire(next);
+    require(next_gpu->texture!=handle,"an encoded but unsubmitted reader retains its texels");
+    std::array<std::uint32_t,64> seen{};
+    f.gpu.read_buffer(readback.get(),256,seen.data(),f.gpu.submit(commands.get()));
+    require(std::ranges::all_of(seen,[](auto pixel){return pixel==0x80446688u;}),
+            "an older GPU command observes its complete original image");
+    const auto third=f.native(3,8,8,0x80654321u);
+    const auto before=allocations;
+    auto recycled=f.decoder.acquire(third);
+    require(recycled->texture==handle && before==allocations,
+            "expired source and retired submission transfer the matching physical allocation");
+    expect(f.gpu,recycled->texture,0x80654321u);
+    expect(f.gpu,next_gpu->texture,0x80222222u);
+}
+
 void replacement_leases() {
     Fixture f;
     const auto image=f.replacement(8,8,0x80abcde0u);
@@ -356,6 +391,7 @@ int main(int argc,char **argv) {
     if(argc!=2)return 2;
     const std::string_view test=argv[1];
     if(test=="native-leases")native_leases();
+    else if(test=="retired-storage")retired_sampled_storage();
     else if(test=="replacement-leases")replacement_leases();
     else if(test=="oversized-native")oversized(false);
     else if(test=="oversized-replacement")oversized(true);

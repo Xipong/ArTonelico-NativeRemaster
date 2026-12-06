@@ -33,7 +33,7 @@ def texture_cache(tmp_path_factory):
     return binary
 
 
-@pytest.mark.parametrize("case", ["native-leases", "replacement-leases",
+@pytest.mark.parametrize("case", ["native-leases", "replacement-leases", "retired-storage",
                                  "oversized-native", "oversized-replacement", "alpha-bounds",
                                  "direct-upload", "decoder-reuse", "decoder-eviction"])
 def test_native_texture_cache_consumers(texture_cache, case):

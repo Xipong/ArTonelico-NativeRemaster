@@ -1289,6 +1289,10 @@ uint64_t at1VkTextureDisplayPaint(At1VkTexture texture);
 uint32_t at1VkTextureGetWidth(At1VkTexture texture);
 At1VkTexture at1VkTextureAddRef(At1VkTexture texture);
 void at1VkTextureRelease(At1VkTexture texture);
+// Transfer an exclusively held, matching sampled allocation for a complete new upload.
+// A descriptor, pending command, submitted command or other owner prevents reuse.
+At1VkTexture at1VkTakeRetiredSampledTexture(At1VkTexture * owner, At1VkTextureFormat format,
+                                           uint32_t width, uint32_t height, uint32_t mipCount);
 void at1VkGetResourceCounts(At1VkDevice device, At1VkResourceCounts *counts);
 At1VkSubmissionIndex at1VkSubmit(At1VkDevice device, size_t commandCount, At1VkCommandBuffer const *commands);
 At1VkBool at1VkDevicePoll(At1VkDevice device, At1VkBool wait, At1VkSubmissionIndex const *submissionIndex);
