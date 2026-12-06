@@ -16,6 +16,7 @@ mod queue;
 mod recording;
 mod render;
 mod transfer;
+mod upload_stream;
 pub(crate) use queue::{drain, finish_timing};
 use recording::*;
 pub(crate) use transfer::initialize_texture;
@@ -257,7 +258,7 @@ impl UploadCut {
 enum UploadSource {
     #[default]
     Device,
-    Sealed(UploadCut),
+    Sealed { source: UploadCut, recording: Option<UploadCut> },
 }
 pub(crate) struct CommandBuffer {
     // Immutable even after a competing submission takes the one-shot record.

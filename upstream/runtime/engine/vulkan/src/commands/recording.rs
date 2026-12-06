@@ -292,7 +292,7 @@ pub unsafe extern "C" fn at1VkEncoderSealPendingUploads(handle: At1VkEncoder) ->
     if encoder.outside_pass().is_none() || encoder.device.lost.load(Ordering::Acquire) { return 0; }
     let uploads = &mut *encoder.uploads.get();
     if matches!(uploads, UploadSource::Device) {
-        *uploads = UploadSource::Sealed(encoder.device.uploads.lock().seal());
+        *uploads = UploadSource::Sealed { source: encoder.device.uploads.lock().seal(), recording: None };
     }
     1
 }

@@ -71,8 +71,9 @@ unsafe fn submit_with(
             let record = recorded
                 .as_ref()
                 .ok_or("Command list was already submitted")?;
-            if let UploadSource::Sealed(cut) = &command.uploads {
-                cut.validate(&mut resources, &mut seen)?;
+            if let UploadSource::Sealed { source, recording } = &command.uploads {
+                source.validate(&mut resources, &mut seen)?;
+                if let Some(cut) = recording { cut.validate(&mut resources, &mut seen)?; }
             }
             resources(record.native.as_ref().unwrap())?;
         }
@@ -113,7 +114,10 @@ unsafe fn submit_with(
             let command = ref_handle::<CommandBuffer, _>(handle);
             match &command.uploads {
                 UploadSource::Device => finish_live(&mut lists)?,
-                UploadSource::Sealed(cut) => cut.finish_into(&mut lists)?,
+                UploadSource::Sealed { source, recording } => {
+                    source.finish_into(&mut lists)?;
+                    if let Some(cut) = recording { cut.finish_into(&mut lists)?; }
+                }
             }
             lists.push((&mut *command.recorded.get()).take().unwrap());
         }

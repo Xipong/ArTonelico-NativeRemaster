@@ -546,7 +546,10 @@ pub unsafe extern "C" fn at1VkEncoderSealUpload(
 /// The allocation owner establishes its native image layout once. Contents are
 /// undefined until the engine explicitly uploads, clears or writes them.
 pub(crate) unsafe fn initialize_texture(device: &Arc<Device>, texture: &Arc<Texture>) -> Result<(), String> {
-    let mut queue = device.uploads.lock();
+    upload_stream::with_batch(device, |queue| initialize_image(queue, device, texture))
+}
+
+unsafe fn initialize_image(queue: &mut UploadBatch, device: &Arc<Device>, texture: &Arc<Texture>) -> Result<(), String> {
     if device.lost.load(Ordering::Acquire) { return Err("Image initialization on a lost device".into()); }
     if queue.pending.is_none() {
         queue.pending = Some(new_state(device).map_err(|e| format!("Image initialization commands: {e}"))?);
@@ -688,13 +691,13 @@ pub unsafe extern "C" fn at1VkUploadBuffer(
         fail(&device, "Invalid queued buffer write");
         return 0;
     }
-    let result = record_buffer_upload(
-        &mut device.uploads.lock(),
+    let result = upload_stream::with_batch(&device, |batch| record_buffer_upload(
+        batch,
         &device,
         &buffer,
         offset,
         slice(data.cast(), size),
-    );
+    ));
     if let Err(message) = result {
         fail(&device, message);
         return 0;
@@ -762,13 +765,13 @@ pub unsafe extern "C" fn at1VkUploadTexture(
         {
             return Err("Invalid queued image write".into());
         }
-        record_image_upload(
-            &mut device.uploads.lock(),
+        upload_stream::with_batch(&device, |batch| record_image_upload(
+            batch,
             &device,
             region,
             slice(data.cast(), data_size),
             layout,
-        )
+        ))
     })();
     if let Err(message) = result {
         fail(&device, message);
@@ -810,7 +813,7 @@ pub unsafe extern "C" fn at1VkUploadRgba8MipChain(
             return 0;
         }
     }
-    let result = record_mip_chain(&mut device.uploads.lock(), &device, &texture, mips);
+    let result = upload_stream::with_batch(&device, |batch| record_mip_chain(batch, &device, &texture, mips));
     if let Err(message) = result {
         fail(&device, message);
         return 0;

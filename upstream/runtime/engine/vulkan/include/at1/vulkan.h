@@ -100,6 +100,7 @@ typedef struct At1VkBufferImpl* At1VkBuffer;
 typedef struct At1VkCommandBufferImpl* At1VkCommandBuffer;
 
 typedef struct At1VkEncoderImpl* At1VkEncoder;
+typedef struct At1VkUploadStreamImpl* At1VkUploadStream;
 
 typedef struct At1VkComputePipelineImpl* At1VkComputePipeline;
 
@@ -1229,6 +1230,16 @@ void at1VkEncoderCopyTexturePair(At1VkEncoder encoder, At1VkTexelCopyTextureInfo
  * leaves the captured device uploads, including image initialization, in
  * author order for the next packet that consumes that prefix. */
 At1VkBool at1VkEncoderSealPendingUploads(At1VkEncoder encoder);
+/* A recording worker owns a stream for the lifetime of its private resources.
+ * First seal the source encoder's device uploads on the publishing thread.
+ * Between Enter and Leave, this thread's device writes and image initializations
+ * belong to the stream. Leave attaches them after the sealed source prefix.
+ * Pass a null encoder to Leave to cancel. Its private writes then precede
+ * the next consumer of this stream. A scope is exclusive and thread-affine. */
+At1VkUploadStream at1VkDeviceCreateUploadStream(At1VkDevice device);
+void at1VkUploadStreamRelease(At1VkUploadStream stream);
+At1VkBool at1VkUploadStreamEnter(At1VkUploadStream stream, At1VkEncoder encoder);
+At1VkBool at1VkUploadStreamLeave(At1VkUploadStream stream, At1VkEncoder encoder);
 At1VkCommandBuffer at1VkEncoderFinish(At1VkEncoder commandEncoder);
 void at1VkEncoderRelease(At1VkEncoder commandEncoder);
 void at1VkComputePipelineRelease(At1VkComputePipeline computePipeline);
