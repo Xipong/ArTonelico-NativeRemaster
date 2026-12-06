@@ -354,6 +354,11 @@ void native_surface_capture_pixels() {
             ps2::state::Writer v55;v55.format_version=55;gpu::surface_state(v55);
             need(v55.out.size()==raster.out.size()+std::uint64_t(paired.color.width)*paired.color.height*4,
                  "checkpoint stores one depth payload for both color owners");
+            ps2::state::Reader truncated(raster.out.data(),raster.out.size()-1);
+            bool rejected=false;
+            try { gpu::surface_state(truncated); } catch (const std::runtime_error &) { rejected=true; }
+            ps2::state::Writer intact;gpu::surface_state(intact);
+            need(rejected && intact.out==raster.out,"a truncated compact checkpoint preserves every live owner");
             ps2::state::Reader restore_raster(raster.out.data(),raster.out.size());
             gpu::surface_state(restore_raster);restore_raster.require_end();
             ps2::state::Writer cold;gpu::surface_state(cold);
