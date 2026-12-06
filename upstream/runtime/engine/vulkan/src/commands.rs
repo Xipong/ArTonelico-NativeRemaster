@@ -291,23 +291,20 @@ struct Submission {
 struct UploadPage {
     buffer: Arc<Buffer>,
     cursor: u64,
-    sealed: bool,
 }
 #[derive(Default)]
 pub(crate) struct UploadBatch {
     pending: Option<EncoderState>,
     cut: UploadCut,
     pages: Vec<UploadPage>,
+    // Only the prefix belongs to pending. Each page is retained once by its
+    // command list, through cancellation or GPU retirement.
+    active_pages: usize,
 }
 impl UploadBatch {
     fn take_pending(&mut self) -> Option<EncoderState> {
-        let pending = self.pending.take()?;
-        for page in &mut self.pages {
-            if page.cursor > 0 {
-                page.sealed = true;
-            }
-        }
-        Some(pending)
+        self.active_pages = 0;
+        self.pending.take()
     }
 
     fn seal(&mut self) -> UploadCut {

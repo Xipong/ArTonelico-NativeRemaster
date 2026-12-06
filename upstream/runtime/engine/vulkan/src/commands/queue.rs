@@ -449,7 +449,7 @@ unsafe fn cancel_lost(device: &Device) {
         (
             std::mem::take(&mut queue.callbacks),
             std::mem::take(&mut queue.inflight),
-            staged.pending.take(),
+            staged.take_pending(),
             std::mem::take(&mut staged.cut),
             std::mem::take(&mut staged.pages),
         )
@@ -501,11 +501,9 @@ pub(crate) unsafe fn drain(device: &Arc<Device>) {
     if flush { submit(device, &[]); }
     if wait_idle(device) {
         let mut uploads = device.uploads.lock();
-        let pending = uploads.pending.is_some();
-        // Preserve actual upload leases and pending bytes, not empty
-        // reusable pages that would otherwise pin the device.
-        uploads.pages.retain(|page| Arc::strong_count(&page.buffer) > 1 ||
-            (!page.sealed && pending && page.cursor != 0));
+        // The entire active prefix has a lease in its recorder. Retaining
+        // leased pages preserves it even if another producer started writing.
+        uploads.pages.retain(|page| Arc::strong_count(&page.buffer) > 1);
     }
 }
 pub(crate) unsafe fn finish_timing(device: &Device) {
@@ -839,7 +837,7 @@ mod tests {
                 let batch = device.uploads.lock();
                 assert!(batch.pending.is_some());
                 assert_eq!(batch.pages.len(), 2);
-                assert!(batch.pages[0].sealed && !batch.pages[1].sealed);
+                assert_eq!(batch.active_pages, 1);
                 assert_eq!(device.state.lock().last, 0);
             }
             staged.send(()).unwrap();

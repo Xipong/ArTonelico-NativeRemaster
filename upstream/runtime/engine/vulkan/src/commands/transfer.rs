@@ -557,57 +557,43 @@ impl UploadBatch {
         device: &Arc<Device>,
         bytes: u64,
         alignment: u64,
-    ) -> Result<(Arc<Buffer>, u64), String> {
+    ) -> Result<(&Buffer, u64), String> {
         if device.lost.load(Ordering::Acquire) { return Err("Cannot stage an upload on a lost device".into()); }
         let alignment = alignment.max(4);
-        let mut found = None;
-        for (index, page) in self.pages.iter_mut().enumerate() {
-            // Every recorded copy retains its staging buffer. A sealed page
-            // belongs to that packet until cancellation or timeline retirement.
-            // Acquire exclusive ownership before writing mapped bytes again.
-            if page.sealed && Arc::get_mut(&mut page.buffer).is_some() {
-                page.cursor = 0;
-                page.sealed = false;
-            }
-            if !page.sealed {
-                let offset = page.cursor.div_ceil(alignment) * alignment;
-                if offset
-                    .checked_add(bytes)
-                    .is_some_and(|end| end <= page.buffer.size)
-                {
-                    found = Some((index, offset));
-                    break;
-                }
+        for index in 0..self.active_pages {
+            let page = &self.pages[index];
+            let offset = page.cursor.div_ceil(alignment) * alignment;
+            if let Some(end) = offset.checked_add(bytes).filter(|&end| end <= page.buffer.size) {
+                let page = &mut self.pages[index];
+                page.cursor = end;
+                return Ok((&page.buffer, offset));
             }
         }
-        let (index, offset) = match found {
-            Some(value) => value,
+
+        // A page from an earlier list can only be reclaimed after its last
+        // recording/submission lease is gone. Active pages already have one.
+        let idle = self.pages[self.active_pages..].iter_mut().position(|page|
+            bytes <= page.buffer.size && Arc::get_mut(&mut page.buffer).is_some());
+        let index = match idle {
+            Some(relative) => self.active_pages + relative,
             None => {
-                let capacity = bytes
-                    .max(1024 * 1024)
-                    .checked_next_power_of_two()
+                let capacity = bytes.max(1024 * 1024).checked_next_power_of_two()
                     .ok_or("Upload page size overflow")?;
-                let buffer = resources::create_buffer_named(
-                    device.clone(),
-                    capacity,
-                    At1VkBufferUsage_CopySrc,
-                    At1VkMemory_Upload,
-                    "native transfer upload",
-                )?;
-                self.pages.push(UploadPage {
-                    buffer,
-                    cursor: 0,
-                    sealed: false,
-                });
-                (self.pages.len() - 1, 0)
+                let buffer = resources::create_buffer_named(device.clone(), capacity,
+                    At1VkBufferUsage_CopySrc, At1VkMemory_Upload, "native transfer upload")?;
+                self.pages.push(UploadPage { buffer, cursor: 0 });
+                self.pages.len() - 1
             }
         };
-        self.pages[index].cursor = offset + bytes;
         if self.pending.is_none() {
-            self.pending =
-                Some(new_state(device).map_err(|e| format!("Create upload commands: {e}"))?);
+            self.pending = Some(new_state(device).map_err(|e| format!("Create upload commands: {e}"))?);
         }
-        Ok((self.pages[index].buffer.clone(), offset))
+        self.pages.swap(self.active_pages, index);
+        let page = &mut self.pages[self.active_pages];
+        self.pending.as_mut().unwrap().keep(Keep::Upload(page.buffer.clone()));
+        self.active_pages += 1;
+        page.cursor = bytes;
+        Ok((&page.buffer, 0))
     }
 }
 pub(super) unsafe fn record_buffer_upload(
@@ -632,15 +618,15 @@ pub(super) unsafe fn record_buffer_upload(
     // Host writes/flush finish before vkQueueSubmit2, which makes them available
     // to the copy. Upload pages retire before reuse; no HOST->COPY barrier is
     // needed for each write. The destination is released to its readers after this copy.
+    let source_buffer = staging.raw;
     let state = queue.pending.as_mut().unwrap();
-    state.keep(Keep::Upload(staging.clone()));
     state.use_buffer(
         buffer,
         copy_destination());
     state.emit_access_barriers();
     device.raw.cmd_copy_buffer(
         state.command(),
-        staging.raw,
+        source_buffer,
         buffer.raw,
         &[vk::BufferCopy {
             src_offset: source,
@@ -707,10 +693,10 @@ unsafe fn record_image_upload(
         .flush(offset, bytes)
         .map_err(|e| format!("Flush texture upload: {e}"))?;
     region.region.buffer_offset = offset;
+    let source_buffer = staging.raw;
     let state = queue.pending.as_mut().unwrap();
     // The queued upload's flushed host writes precede submission. Only the
     // destination image's layout and GPU dependencies need explicit barriers.
-    state.keep(Keep::Upload(staging.clone()));
     state.use_texture(
         &region.texture,
         region.range,
@@ -718,7 +704,7 @@ unsafe fn record_image_upload(
     state.emit_access_barriers();
     device.raw.cmd_copy_buffer_to_image(
         state.command(),
-        staging.raw,
+        source_buffer,
         region.texture.raw,
         vk::ImageLayout::TRANSFER_DST_OPTIMAL,
         &[region.region],
@@ -831,9 +817,6 @@ unsafe fn record_mip_chain(
                 height: (texture.size.height >> level).max(1),
                 depth: 1,
             });
-        if level == 0 || buffers[level - 1] != page.raw {
-            queue.pending.as_mut().unwrap().keep(Keep::Upload(page));
-        }
     }
 
     let state = queue.pending.as_mut().unwrap();
