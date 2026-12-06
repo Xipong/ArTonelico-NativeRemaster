@@ -294,6 +294,52 @@ int main() {
         }
     }
 
+    // A composed actor observes one complete local publication. An EE turn
+    // between two part samples cannot advance the second part independently.
+    // A retired chart retains its model and UV; a new chart does not morph it.
+    {
+        const auto channel=std::make_shared<VisualWorldChannel>();
+        const VisualTime first{1,100},second{1,200};
+        auto head=object(0),body=object(0),turned=object(0);
+        head.actor_local_revision=1;body.actor_local_revision=2;turned.actor_local_revision=3;
+        head.model[3][0]=10;body.model[3][0]=30;turned.model[3][0]=-30;
+        head.uv_transform={4,8,2,3};body.uv_transform={8,4,20,30};
+        turned.uv_transform={-8,4,40,30};
+        visual_state::ObjectOwner head_owner,body_owner,turned_owner;
+        const auto capture=[&](WorldDraw &draw,visual_state::ObjectOwner &owner,VisualTime time) {
+            draw.visual_updates=channel;
+            draw.visual=std::make_shared<const VisualWorldState>(VisualWorldState{
+                time,owner.publish(draw,time,false,0,visual_state::ObjectCurve::model),{},{}});
+        };
+        capture(head,head_owner,first);capture(body,body_owner,first);
+        const auto original_head=head,original_body=body;
+        const auto publish=[&](VisualTime time,ActorPartCurves parts) {
+            channel->publish(std::make_shared<const VisualWorldState>(VisualWorldState{
+                time,{},{},{},{},std::make_shared<const ActorPartCurves>(std::move(parts))}));
+        };
+        publish(first,{{1,INT64_MAX,head.visual->object},{2,INT64_MAX,body.visual->object}});
+        {
+            visual_state::SceneSampleScope scope;
+            close(visual_state::evaluate(original_head,second).model[3][0],10);
+            head.model[3][0]=20;body.model[3][0]=60;
+            capture(head,head_owner,second);capture(body,body_owner,second);
+            publish(second,{{1,INT64_MAX,head.visual->object},{2,INT64_MAX,body.visual->object}});
+            close(visual_state::evaluate(original_body,second).model[3][0],30);
+        }
+        {
+            visual_state::SceneSampleScope scope;
+            close(visual_state::evaluate(original_head,150).model[3][0],15);
+            close(visual_state::evaluate(original_body,150).model[3][0],45);
+        }
+        capture(turned,turned_owner,second);
+        publish(second,{{1,INT64_MAX,head.visual->object},{2,second.time_ns,body.visual->object},
+                        {3,INT64_MAX,turned.visual->object}});
+        const auto before=visual_state::evaluate(original_body,150);
+        close(before.model[3][0],45);assert(before.uv_transform==original_body.uv_transform);
+        const auto after=visual_state::evaluate(turned,second);
+        close(after.model[3][0],-30);assert(after.uv_transform==turned.uv_transform);
+    }
+
     // Repeated native serials are observations, including a long rest before
     // motion starts. They must advance the beginning of the next segment.
     visual_state::ObjectOwner resting;

@@ -306,7 +306,7 @@ def instrument_battle_body(name, text):
     elif name == "unit_000A.cpp":
         arms = ((0x1281e4, "strip"), (0x128598, "rotated_strip"))
         end = "\nL_00128740:\n"
-        text = exact(text, end, end + BATTLE_BODY_FINISH)
+        text = exact(text, end, end + "    ps2::at1_scene_capture::actor_scene::finish_actor(c);\n" + BATTLE_BODY_FINISH)
     else:
         return text
     for at,shape in arms:
