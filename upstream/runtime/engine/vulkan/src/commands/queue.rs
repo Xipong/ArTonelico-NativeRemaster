@@ -794,8 +794,10 @@ mod tests {
                     // while the driver is blocked on this submission.
                     staging.recv_timeout(limit).unwrap();
                     worker.raw.queue_submit2(graphics, &[info], vk::Fence::null())?;
-                    worker.raw.wait_semaphores(&vk::SemaphoreWaitInfo::default()
-                        .semaphores(&[worker.timeline]).values(&[1]), u64::MAX)?;
+                    // The GPU can signal before submit publishes its command
+                    // ownership. Even a witnessed native completion must not
+                    // release that unpublished receipt through the host API.
+                    assert!(worker.wait_for_timeline(1, u64::MAX)?);
                     signalled.send(()).unwrap();
                     committing.recv_timeout(limit).unwrap();
                     Ok(())
