@@ -380,6 +380,10 @@ static void decoder_reuse() {
 static void direct_upload() {
     Fixture f;
     auto &decoder=f.decoder;
+    require(!at1VkUploadTexture(nullptr,nullptr,nullptr,0,nullptr,nullptr) &&
+            !at1VkUploadRgba8MipChain(nullptr,nullptr,0,nullptr) &&
+            !at1VkUploadRgba8MipChain(f.gpu.device.get(),nullptr,0,nullptr),
+            "missing upload handles are rejected before reading source memory");
     for(auto format:{0u,0x30u}) {
         Registry owner;
         const std::array<std::uint32_t,9> texels{
@@ -406,6 +410,12 @@ static void direct_upload() {
             texels[6],texels[7],texels[8],texels[8],texels[6],texels[7],texels[8],texels[8]};
         require(pixels(f.gpu,whole->texture)==padded && std::ranges::equal(pixels(f.gpu,whole->texture,1),lower),
               "mixed mip chain lost padding or crossed a backing allocation");
+        const std::array<std::uint32_t,16> different{};
+        At1VkRgba8MipData chain[]{{different.data(),different.size()},{lower.data(),lower.size()-1}};
+        require(!at1VkUploadRgba8MipChain(f.gpu.device.get(),whole->texture,2,chain) &&
+                pixels(f.gpu,whole->texture)==padded &&
+                std::ranges::equal(pixels(f.gpu,whole->texture,1),lower),
+                "invalid final mip must leave all published levels intact");
         t.levels=1;t.width=2;t.height=3;
         const auto crop=decoder.acquire(t);
         require(pixels(f.gpu,crop->texture)==std::vector<std::uint32_t>{

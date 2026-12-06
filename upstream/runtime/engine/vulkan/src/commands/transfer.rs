@@ -740,6 +740,7 @@ pub unsafe extern "C" fn at1VkUploadTexture(
     layout: *const At1VkTexelCopyBufferLayout,
     size: *const At1VkExtent3D,
 ) -> At1VkBool {
+    if q.is_null() { return 0; }
     let device = clone_handle::<Device, _>(q);
     let (Some(dst), Some(layout), Some(size)) = (dst.as_ref(), layout.as_ref(), size.as_ref())
     else {
@@ -750,7 +751,7 @@ pub unsafe extern "C" fn at1VkUploadTexture(
         let region = image_region(dst, size).map_err(str::to_string)?;
         if !same_device(&device, &region.texture.device)
             || region.texture.usage & At1VkTextureUsage_CopyDst == 0
-            || data.is_null()
+            || data.is_null() || data_size > isize::MAX as usize
         {
             return Err("Invalid queued image write".into());
         }
@@ -775,7 +776,12 @@ pub unsafe extern "C" fn at1VkUploadRgba8MipChain(
     count: u32,
     mips: *const At1VkRgba8MipData,
 ) -> At1VkBool {
+    if q.is_null() { return 0; }
     let device = clone_handle::<Device, _>(q);
+    if t.is_null() {
+        fail(&device, "Missing RGBA8 mip texture");
+        return 0;
+    }
     let texture = clone_handle::<Texture, _>(t);
     if !same_device(&device, &texture.device)
         || texture.layers() != 1
