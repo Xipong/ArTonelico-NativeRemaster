@@ -214,6 +214,28 @@ void run_field(const char *output,std::string_view route,bool sparse,bool varied
         auto prepared=at1VkEncoderFinish(preparation);
         at1VkSubmit(g_device,1,&prepared);
         at1VkCommandBufferRelease(prepared);at1VkEncoderRelease(preparation);
+        {
+            // The action plan must be rebuilt when a later visibility owner
+            // enters the composition. None of the four frozen Screen/Field
+            // storage ranges have changed. Exercise more distinct rosters
+            // than the recent-geometry window and read back the final one.
+            const auto baseline=mixed->geometry;
+            need(baseline && baseline->vertices && baseline->setups && baseline->view &&
+                 baseline->metadata,"mixed scene has all four immutable GPU operands");
+            for (unsigned count=1;count<=8;++count) {
+                auto roster=std::make_shared<live::OwnedScene>(*mixed);
+                roster->actions.emplace_back(live::OwnedScene::Canvas{});
+                roster->geometry_current=false;
+                roster->prepare_source();
+                need(roster->geometry!=mixed->geometry &&
+                     roster->geometry->vertices==baseline->vertices &&
+                     roster->geometry->setups==baseline->setups &&
+                     roster->geometry->view==baseline->view &&
+                     roster->geometry->metadata==baseline->metadata,
+                     "changing the action roster must not reconstruct unchanged Screen or Field uploads");
+                mixed=std::move(roster);
+            }
+        }
         const auto read_sample=[&](std::int64_t time) {
             auto sample=at1VkBeginEncoding(g_device);
             need(mixed->record_at(time,sample,*target),"record native field sample");
@@ -356,11 +378,18 @@ void run_field(const char *output,std::string_view route,bool sparse,bool varied
             const auto stationary=mixed->geometry;
             const auto vertices=mixed->held_vertices;
             const auto place=[&](unsigned offset) {
+                const auto prior=mixed->geometry;
                 mixed->held_vertices=vertices;
                 for(auto &v:mixed->held_vertices)v.x+=float(offset);
                 mixed->geometry_current=false;
                 auto encoder=at1VkBeginEncoding(g_device);
                 mixed->prepare_source();
+                if (prior!=mixed->geometry) {
+                    need(prior->vertices!=mixed->geometry->vertices,
+                         "different raster vertex bytes must not alias their old upload");
+                    need(prior->setups==mixed->geometry->setups && prior->view==mixed->geometry->view,
+                         "moving vertices must not invalidate unchanged setup and viewport buffers");
+                }
                 auto commands=at1VkEncoderFinish(encoder);
                 need(commands && at1VkSubmit(g_device,1,&commands),"submit translated terrain geometry");
                 at1VkCommandBufferRelease(commands);at1VkEncoderRelease(encoder);
