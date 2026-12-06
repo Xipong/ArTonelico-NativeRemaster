@@ -77,7 +77,7 @@ jobs:
             --candidate-sdk "$AT1_LINUX_VULKAN_ROOT" \
             --work "$out/roster" --width 640 --height 448 --drawable 640 448 \
             --changing-roster --threads 2 --warmup 32 --samples 384 --pairs 4 \
-            --min-speedup 1 --max-p99-ratio 1
+            --min-speedup 1 --max-p99-ratio 1 --trace-queue
       - name: Preserve paired measurements and raw logs
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -86,6 +86,8 @@ jobs:
           path: |
             ${{ runner.temp }}/visual-tail/environment.txt
             ${{ runner.temp }}/visual-tail/roster/result.json
+            ${{ runner.temp }}/visual-tail/roster/queue-result.json
             ${{ runner.temp }}/visual-tail/roster/*/pair-*.log
+            ${{ runner.temp }}/visual-tail/roster/*/queue-pair-*.log
           if-no-files-found: warn
           retention-days: 7
