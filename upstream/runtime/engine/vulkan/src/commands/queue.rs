@@ -19,7 +19,16 @@ pub(super) unsafe fn submit(
     device: &Arc<Device>,
     handles: &[At1VkCommandBuffer],
 ) -> u64 {
-    let (graphics, mut queue) = device.lock_submission();
+    submit_with(device, handles, |graphics, info|
+        device.raw.queue_submit2(graphics, &[info], vk::Fence::null()))
+}
+
+unsafe fn submit_with(
+    device: &Arc<Device>,
+    handles: &[At1VkCommandBuffer],
+    issue: impl FnOnce(vk::Queue, vk::SubmitInfo2<'_>) -> Result<(), vk::Result>,
+) -> u64 {
+    let (graphics, mut staged) = device.lock_submission();
     if device.lost.load(Ordering::Acquire) {
         return 0;
     }
@@ -54,32 +63,36 @@ pub(super) unsafe fn submit(
                 .ok_or("Command list was already submitted")?;
             resources(record.native.as_ref().unwrap())?;
         }
-        if let Some(pending) = &queue.pending {
+        if let Some(pending) = &staged.pending {
             resources(pending.native.as_ref().unwrap())?;
         }
         Ok(())
     })();
     if let Err(message) = preflight {
-        drop((queue, graphics));
+        drop((staged, graphics));
         fail(device, message);
         return 0;
     }
+    let mut queue = device.state.lock();
+    let index = match queue.last.checked_add(1) {
+        Some(index) => index,
+        None => {
+            drop(staged);
+            return fail_submission(device, graphics, queue, "Timeline submission index exhausted");
+        }
+    };
+    // All transfers up to this admission belong to index. The next source may
+    // start a new upload batch throughout native recording, submission and
+    // receipt publication, without claiming any of these staging pages.
+    let pending = staged.seal(index);
+    drop(staged);
     let mut lists = Vec::with_capacity(handles.len() + 2);
-    if let Some(mut pending) = queue.pending.take() {
+    if let Some(mut pending) = pending {
         match pending.finish() {
             Ok(recorded) => lists.push(recorded),
             Err(error) => {
-                if error == vk::Result::ERROR_DEVICE_LOST {
-                    return fail_submission(
-                        device,
-                        graphics,
-                        queue,
-                        "Vulkan device lost while finishing uploads",
-                    );
-                }
-                drop((queue, graphics));
-                driver_error(device, error);
-                return 0;
+                return fail_submission(device, graphics, queue,
+                    &format!("Cannot finish sealed upload commands: {error}"));
             }
         }
     }
@@ -90,12 +103,6 @@ pub(super) unsafe fn submit(
                 .unwrap(),
         );
     }
-    let index = match queue.last.checked_add(1) {
-        Some(index) => index,
-        None => {
-            return fail_submission(device, graphics, queue, "Timeline submission index exhausted");
-        }
-    };
     let timing_pair = if let Some(timing) = queue.timing.as_mut() {
         match timing.next(&device.raw) {
             Ok(pair) => Some(pair),
@@ -232,13 +239,11 @@ pub(super) unsafe fn submit(
         waits.len(),
         signals.len()
     ));
-    let result = device
-        .raw
-        .queue_submit2(*graphics, &[submission], vk::Fence::null());
+    // Graphics ownership orders native submissions and their receipts. Polls
+    // and callback registration need only the last committed queue state.
+    drop(queue);
+    let result = issue(*graphics, submission);
     trace_vulkan(format_args!("end vkQueueSubmit2 index={index} result={result:?}"));
-    queue.submit_commands = command_infos;
-    queue.submit_waits = waits;
-    queue.submit_signals = signals;
     if let Err(error) = result {
         for texture in &surfaces {
             texture.surface_frame().unwrap().mark_submission_failed();
@@ -253,7 +258,7 @@ pub(super) unsafe fn submit(
             std::mem::forget(start);
             std::mem::forget(device.clone());
         }
-        drop((queue, graphics));
+        drop(graphics);
         if notify {
             device.notify_lost(&format!("vkQueueSubmit2 failed: {error}"));
         }
@@ -265,14 +270,13 @@ pub(super) unsafe fn submit(
             native.textures[&key].display_paint.as_ref().unwrap().submitted();
         }
     }
+    let mut queue = device.state.lock();
+    queue.submit_commands = command_infos;
+    queue.submit_waits = waits;
+    queue.submit_signals = signals;
     queue.last = index;
     for texture in &surfaces {
         texture.surface_frame().unwrap().mark_submitted(index);
-    }
-    for page in &mut queue.uploads {
-        if page.retire == 0 && page.cursor > 0 {
-            page.retire = index;
-        }
     }
     if let Some(record) = start {
         lists.push(record);
@@ -357,7 +361,10 @@ pub(crate) unsafe fn poll(device: &Device, wait: bool, target: Option<u64>) -> b
     let mut queue = device.state.lock();
     // Counter samples can arrive at this lock out of time order; all
     // writers retire under this mutex and the published prefix is monotonic.
-    let completed = device.completed.load(Ordering::Relaxed).max(value);
+    // A fast GPU can already have signalled the submission whose driver
+    // call has not returned. Only published receipts may retire their pages,
+    // invoke callbacks or become visible to readers.
+    let completed = device.completed.load(Ordering::Relaxed).max(value.min(queue.last));
     device.completed.store(completed, Ordering::Release);
     let mut retired = Vec::new();
     while queue.inflight.front().is_some_and(|s| s.index <= completed) {
@@ -387,12 +394,15 @@ pub(crate) unsafe fn poll(device: &Device, wait: bool, target: Option<u64>) -> b
 }
 unsafe fn cancel_lost(device: &Device) {
     let (callbacks, submissions, pending, uploads) = {
+        // A submit that reported success must publish its owned command lists
+        // before cancellation drains them. Invoke callbacks after both locks.
+        let (_graphics, mut staged) = device.lock_submission();
         let mut queue = device.state.lock();
         (
             std::mem::take(&mut queue.callbacks),
             std::mem::take(&mut queue.inflight),
-            queue.pending.take(),
-            std::mem::take(&mut queue.uploads),
+            staged.pending.take(),
+            std::mem::take(&mut staged.pages),
         )
     };
     drop(submissions);
@@ -411,10 +421,14 @@ unsafe fn cancel_lost(device: &Device) {
 pub(crate) fn wait_idle(device: &Device) -> bool {
     unsafe {
         let result = {
-            let (graphics, _queue) = device.lock_submission();
+            let graphics = device.graphics_queue.lock();
             device.wait_all_queues_idle(&graphics)
         };
         match result {
+            Ok(()) if device.lost.load(Ordering::Acquire) => {
+                cancel_lost(device);
+                true
+            }
             Ok(()) => poll(device, false, None),
             Err(vk::Result::ERROR_DEVICE_LOST) => {
                 device.device_lost("Vulkan device lost during teardown");
@@ -429,20 +443,23 @@ pub(crate) fn wait_idle(device: &Device) -> bool {
     }
 }
 pub(crate) unsafe fn drain(device: &Arc<Device>) {
-    if device.state.lock().pending.is_some() {
+    if device.uploads.lock().pending.is_some() {
         submit(device, &[]);
     }
     if wait_idle(device) {
-        device.state.lock().uploads.clear();
+        let completed = device.completed.load(Ordering::Acquire);
+        device.uploads.lock().pages.retain(|page| page.retire == 0 || page.retire > completed);
     }
 }
 pub(crate) unsafe fn finish_timing(device: &Device) {
+    // Keep a pending driver's timestamp pair alive through its receipt commit.
+    let graphics = device.graphics_queue.lock();
     let mut queue = device.state.lock();
     if device.completed.load(Ordering::Acquire) < queue.last {
         return;
     }
     if let Some(mut timing) = queue.timing.take() {
-        drop(queue);
+        drop((queue, graphics));
         timing.report(device);
         timing.destroy(&device.raw);
     }
@@ -478,6 +495,8 @@ mod tests {
         let device = ref_handle::<Device, _>(handle);
         assert!(device.lost.load(Ordering::Acquire));
         assert!(device.graphics_queue.try_lock().is_some());
+        assert!(device.uploads.try_lock().is_some());
+        assert!(device.state.try_lock().is_some());
         assert_eq!(at1VkDeviceGetCompletedSubmissionIndex(handle), 0);
         (&*userdata.cast::<std::sync::atomic::AtomicUsize>()).fetch_add(1, Ordering::Relaxed);
     }
@@ -496,7 +515,7 @@ mod tests {
             for present_busy in [true, false] {
                 // Model a single native queue, even on a multi-queue adapter.
                 let present = present_busy.then(|| device.graphics_queue.lock());
-                let upload = (!present_busy).then(|| device.state.lock());
+                let upload = (!present_busy).then(|| device.uploads.lock());
                 let worker_device = device.clone();
                 let (started, entering) = mpsc::channel();
                 let (sent, receipt) = mpsc::channel();
@@ -508,7 +527,7 @@ mod tests {
                 let blocked = receipt.recv_timeout(Duration::from_millis(30)).is_err();
                 let deadline = Duration::from_millis(100);
                 let other_free = if present_busy {
-                    device.state.try_lock_for(deadline).is_some()
+                    device.uploads.try_lock_for(deadline).is_some()
                 } else {
                     device.graphics_queue.try_lock_for(deadline).is_some()
                 };
@@ -522,7 +541,7 @@ mod tests {
             }
             // Reading a completed GPU prefix while preparing a HUD or a
             // source is independent of unrelated upload / submission work.
-            let staging = device.state.lock();
+            let staging = device.uploads.lock();
             let reader = device.clone();
             let (sent, receipt) = mpsc::channel();
             let observer = std::thread::spawn(move ||
@@ -535,6 +554,86 @@ mod tests {
             drop(device);
             at1VkDeviceRelease(handle);
             at1VkInstanceRelease(context);
+        }
+    }
+
+    #[test]
+    #[ignore = "requires a Vulkan 1.3+ device"]
+    fn submit_driver_wait_leaves_uploads_independent_and_preserves_the_receipt() {
+        use std::{sync::mpsc, time::Duration};
+
+        unsafe {
+            let instance = at1VkCreateInstance(ptr::null());
+            assert!(!instance.is_null());
+            let handle = at1VkCreateDevice(instance, ptr::null());
+            assert!(!handle.is_null());
+            let device = clone_handle::<Device, _>(handle);
+            let buffer = resources::create_buffer_named(device.clone(), 4, At1VkBufferUsage_CopyDst,
+                At1VkMemory_Readback, "queue receipt test").unwrap();
+            transfer::record_buffer_upload(&mut device.uploads.lock(), &device, &buffer, 0, &[11; 4]).unwrap();
+
+            let (entered, entering) = mpsc::channel();
+            let (staged, staging) = mpsc::channel();
+            let (signalled, signalling) = mpsc::channel();
+            let (commit, committing) = mpsc::channel();
+            let (published, publishing) = mpsc::channel();
+            let limit = Duration::from_secs(5);
+            let worker = device.clone();
+            let thread = std::thread::spawn(move || {
+                let receipt = submit_with(&worker, &[], |graphics, info| {
+                    entered.send(()).unwrap();
+                    // An ordinary image allocation and upload must finish
+                    // while the driver is blocked on this submission.
+                    staging.recv_timeout(limit).unwrap();
+                    worker.raw.queue_submit2(graphics, &[info], vk::Fence::null())?;
+                    worker.raw.wait_semaphores(&vk::SemaphoreWaitInfo::default()
+                        .semaphores(&[worker.timeline]).values(&[1]), u64::MAX)?;
+                    signalled.send(()).unwrap();
+                    committing.recv_timeout(limit).unwrap();
+                    Ok(())
+                });
+                published.send(receipt).unwrap();
+            });
+            entering.recv_timeout(limit).unwrap();
+            let texture = at1VkDeviceCreateTexture(handle, &At1VkTextureDescriptor {
+                size: At1VkExtent3D { width: 16, height: 16, depthOrArrayLayers: 1 },
+                mipLevelCount: 1,
+                format: At1VkTextureFormat_RGBA8Unorm,
+                usage: At1VkTextureUsage_TextureBinding | At1VkTextureUsage_CopyDst,
+                ..Default::default()
+            });
+            assert!(!texture.is_null());
+            transfer::record_buffer_upload(&mut device.uploads.lock(), &device, &buffer, 0, &[22; 4]).unwrap();
+            {
+                let batch = device.uploads.lock();
+                assert!(batch.pending.is_some());
+                assert_eq!(batch.pages.len(), 2);
+                assert_eq!((batch.pages[0].retire, batch.pages[1].retire), (1, 0));
+                assert_eq!(device.state.lock().last, 0);
+            }
+            staged.send(()).unwrap();
+            signalling.recv_timeout(limit).unwrap();
+            assert!(poll(&device, false, None));
+            assert_eq!(at1VkDeviceGetCompletedSubmissionIndex(handle), 0);
+            let next_producer = device.uploads.lock();
+            commit.send(()).unwrap();
+            let first_receipt = publishing.recv_timeout(limit);
+            drop(next_producer);
+            thread.join().unwrap();
+            assert_eq!(first_receipt.unwrap(), 1);
+            assert!(poll(&device, true, Some(1)));
+            let read = || {
+                buffer.invalidate(0, 4).unwrap();
+                *buffer.mapped_ptr().unwrap().as_ptr().cast::<[u8; 4]>()
+            };
+            assert_eq!(read(), [11; 4]);
+            assert_eq!(submit(&device, &[]), 2);
+            assert!(poll(&device, true, Some(2)));
+            assert_eq!(read(), [22; 4]);
+            at1VkTextureRelease(texture);
+            drop((buffer, device));
+            at1VkDeviceRelease(handle);
+            at1VkInstanceRelease(instance);
         }
     }
 

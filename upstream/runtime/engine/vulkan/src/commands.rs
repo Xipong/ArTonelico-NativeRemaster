@@ -228,10 +228,23 @@ struct UploadPage {
     cursor: u64,
     retire: u64,
 }
+#[derive(Default)]
+pub(crate) struct UploadBatch {
+    pending: Option<EncoderState>,
+    pages: Vec<UploadPage>,
+}
+impl UploadBatch {
+    fn seal(&mut self, index: u64) -> Option<EncoderState> {
+        for page in &mut self.pages {
+            if page.retire == 0 && page.cursor > 0 {
+                page.retire = index;
+            }
+        }
+        self.pending.take()
+    }
+}
 pub(crate) struct QueueState {
     pub last: u64,
-    pending: Option<EncoderState>,
-    uploads: Vec<UploadPage>,
     inflight: VecDeque<Submission>,
     callbacks: VecDeque<DoneCallback>,
     submit_commands: Vec<vk::CommandBufferSubmitInfo<'static>>,
@@ -244,8 +257,6 @@ impl QueueState {
     pub(crate) fn new(timing: bool) -> Self {
         Self {
             last: 0,
-            pending: None,
-            uploads: Vec::new(),
             inflight: VecDeque::new(),
             callbacks: VecDeque::new(),
             submit_commands: Vec::new(),
@@ -255,9 +266,7 @@ impl QueueState {
         }
     }
     pub(crate) fn destroy(&mut self, device: &ash::Device) {
-        self.pending.take();
         self.inflight.clear();
-        self.uploads.clear();
         self.callbacks.clear();
         if let Some(mut timing) = self.timing.take() {
             unsafe {

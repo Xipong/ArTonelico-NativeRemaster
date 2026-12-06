@@ -163,6 +163,7 @@ pub(crate) struct Device {
     // of an unrelated upload allocation or in-progress driver submission.
     pub completed: std::sync::atomic::AtomicU64,
     pub state: Mutex<commands::QueueState>,
+    pub uploads: Mutex<commands::UploadBatch>,
     pub encoder_pool: commands::EncoderPool,
     // The allocator's ash::Device is non-owning. Free its blocks before the
     // Vulkan device, including empty cached blocks, in Device::drop.
@@ -187,20 +188,20 @@ pub(crate) struct Device {
 unsafe impl Send for Device {}
 unsafe impl Sync for Device {}
 impl Device {
-    /// Reserve the native queue and its bookkeeping as one transaction. Waiting
+    /// Seal pending writes in native submission order. Waiting
     /// for the display must leave uploads free; waiting for uploads must leave
     /// the native queue available to the display worker.
     pub fn lock_submission(&self) -> (
         parking_lot::MutexGuard<'_, vk::Queue>,
-        parking_lot::MutexGuard<'_, commands::QueueState>,
+        parking_lot::MutexGuard<'_, commands::UploadBatch>,
     ) {
         loop {
             let graphics = self.graphics_queue.lock();
-            if let Some(state) = self.state.try_lock() {
-                return (graphics, state);
+            if let Some(staged) = self.uploads.try_lock() {
+                return (graphics, staged);
             }
             drop(graphics);
-            drop(self.state.lock());
+            drop(self.uploads.lock());
         }
     }
 
@@ -274,6 +275,7 @@ impl Drop for Device {
             // All GPU-referenced Arc resources have already been retired by
             // release/drain. This final idle is teardown only, never per frame.
             let _ = self.raw.device_wait_idle();
+            *self.uploads.get_mut() = commands::UploadBatch::default();
             self.state.get_mut().destroy(&self.raw);
             commands::destroy_pool(&self.encoder_pool, self);
             if let Some(cache) = self.pipeline_cache.get_mut().take() {
@@ -945,6 +947,7 @@ unsafe fn open_device(
         encoder_pool: Default::default(),
         completed: std::sync::atomic::AtomicU64::new(0),
         state: Mutex::new(commands::QueueState::new(timing)),
+        uploads: Mutex::new(commands::UploadBatch::default()),
         allocator: Mutex::new(ManuallyDrop::new(allocator)),
         image_allocator: Mutex::new(ManuallyDrop::new(image_allocator)),
         description: format!(

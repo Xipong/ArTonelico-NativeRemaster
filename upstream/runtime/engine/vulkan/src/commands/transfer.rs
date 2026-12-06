@@ -546,7 +546,8 @@ pub unsafe extern "C" fn at1VkEncoderSealUpload(
 /// The allocation owner establishes its native image layout once. Contents are
 /// undefined until the engine explicitly uploads, clears or writes them.
 pub(crate) unsafe fn initialize_texture(device: &Arc<Device>, texture: &Arc<Texture>) -> Result<(), String> {
-    let mut queue = device.state.lock();
+    let mut queue = device.uploads.lock();
+    if device.lost.load(Ordering::Acquire) { return Err("Image initialization on a lost device".into()); }
     if queue.pending.is_none() {
         queue.pending = Some(new_state(device).map_err(|e| format!("Image initialization commands: {e}"))?);
     }
@@ -562,17 +563,18 @@ pub(crate) unsafe fn initialize_texture(device: &Arc<Device>, texture: &Arc<Text
     Ok(())
 }
 
-impl QueueState {
+impl UploadBatch {
     pub(super) unsafe fn stage(
         &mut self,
         device: &Arc<Device>,
         bytes: u64,
         alignment: u64,
     ) -> Result<(Arc<Buffer>, u64), String> {
+        if device.lost.load(Ordering::Acquire) { return Err("Cannot stage an upload on a lost device".into()); }
         let alignment = alignment.max(4);
         let mut found = None;
         let completed = device.completed.load(Ordering::Acquire);
-        for (index, page) in self.uploads.iter_mut().enumerate() {
+        for (index, page) in self.pages.iter_mut().enumerate() {
             if page.retire != 0 && page.retire <= completed {
                 page.cursor = 0;
                 page.retire = 0;
@@ -602,24 +604,24 @@ impl QueueState {
                     At1VkMemory_Upload,
                     "native transfer upload",
                 )?;
-                self.uploads.push(UploadPage {
+                self.pages.push(UploadPage {
                     buffer,
                     cursor: 0,
                     retire: 0,
                 });
-                (self.uploads.len() - 1, 0)
+                (self.pages.len() - 1, 0)
             }
         };
-        self.uploads[index].cursor = offset + bytes;
+        self.pages[index].cursor = offset + bytes;
         if self.pending.is_none() {
             self.pending =
                 Some(new_state(device).map_err(|e| format!("Create upload commands: {e}"))?);
         }
-        Ok((self.uploads[index].buffer.clone(), offset))
+        Ok((self.pages[index].buffer.clone(), offset))
     }
 }
 pub(super) unsafe fn record_buffer_upload(
-    queue: &mut QueueState,
+    queue: &mut UploadBatch,
     device: &Arc<Device>,
     buffer: &Arc<Buffer>,
     offset: u64,
@@ -680,7 +682,7 @@ pub unsafe extern "C" fn at1VkUploadBuffer(
         return;
     }
     let result = record_buffer_upload(
-        &mut device.state.lock(),
+        &mut device.uploads.lock(),
         &device,
         &buffer,
         offset,
@@ -691,7 +693,7 @@ pub unsafe extern "C" fn at1VkUploadBuffer(
     }
 }
 unsafe fn record_image_upload(
-    queue: &mut QueueState,
+    queue: &mut UploadBatch,
     device: &Arc<Device>,
     mut region: ImageRegion,
     data: &[u8],
@@ -751,7 +753,7 @@ pub unsafe extern "C" fn at1VkUploadTexture(
             return Err("Invalid queued image write".into());
         }
         record_image_upload(
-            &mut device.state.lock(),
+            &mut device.uploads.lock(),
             &device,
             region,
             slice(data.cast(), data_size),
@@ -791,7 +793,7 @@ pub unsafe extern "C" fn at1VkUploadRgba8MipChain(
             return 0;
         }
     }
-    let mut queue = device.state.lock();
+    let mut queue = device.uploads.lock();
     for (level, mip) in mips.iter().enumerate() {
         let size = At1VkExtent3D {
             width: (texture.size.width >> level).max(1),
