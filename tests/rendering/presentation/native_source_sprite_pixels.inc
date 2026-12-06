@@ -18,37 +18,46 @@ static void physical_world_operands() {
     const OwnedScene::World first(node);
     const auto original=operand(first,1);
     need(bool(original),"ordinary immutable World has comparable physical inputs");
-    auto next=std::make_shared<WorldInstance>(*node);
-    OwnedScene::World current(next);
-    need(operand(current,2)==original,"republished World preserves the same physical inputs");
-    next->source.object.model[3][0]=9;
-    need(operand(current,2)!=original,"a different sampled pose repaints World");
-    next->source.object=node->source.object;
-    next->source.object.source.camera.view[0][3]=4;
-    need(operand(current,2)!=original,"a new camera repaints World");
-    next->source.object=node->source.object;
-    next->texture=std::make_shared<DecodedTexture>();
+    // Published World operands are immutable. The FIFO only recycles an
+    // instance after all readers release it and resets its preparation then.
+    const auto publish=[&](const WorldInstance &prior,auto edit) {
+        auto next=std::make_shared<WorldInstance>(prior);
+        edit(*next);
+        return OwnedScene::World{std::move(next)};
+    };
+    const auto identical=publish(*node,[](auto &){});
+    need(operand(identical,2)==original,"republished World preserves the same physical inputs");
+    const auto moved=publish(*identical.object,[](auto &value){value.source.object.model[3][0]=9;});
+    const auto camera=publish(*identical.object,[](auto &value){value.source.object.source.camera.view[0][3]=4;});
+    need(operand(moved,2)!=original && operand(identical,2)==original,"a different sampled pose repaints World");
+    need(operand(camera,2)!=original && operand(first,2)==original,"a new camera repaints World");
+    auto current=publish(*node,[](auto &value){value.texture=std::make_shared<DecodedTexture>();});
     current.resources=std::make_shared<OwnedScene::WorldResourceEvent>(OwnedScene::WorldResourceEvent{
-        next,4,std::make_shared<OwnedScene::WorldResourceEvent>(OwnedScene::WorldResourceEvent{node,0,{}})});
+        current.object,4,std::make_shared<OwnedScene::WorldResourceEvent>(OwnedScene::WorldResourceEvent{node,0,{}})});
     need(operand(current,3)==original && operand(current,4)!=original,
         "a decoded texture revision takes effect at its own publication time");
-    next->source.object.program=std::make_shared<scene_source::WorldModelState>();
-    const auto first_program=operand(current,4);
+    const auto rigid=publish(*current.object,[](auto &value){
+        value.source.object.program=std::make_shared<scene_source::WorldModelState>();
+    });
+    const auto first_program=operand(rigid,4);
     need(first_program && first_program->program,"a rigid model binds its actual shader constants");
-    const auto same=physical_world_operand(pose,current,target,4,[](const auto &...){return false;},&*first_program);
+    const auto same=physical_world_operand(pose,rigid,target,4,[](const auto &...){return false;},&*first_program);
     need(same==first_program,"equal sampled model constants reuse their physical operand");
-    auto model=std::make_shared<scene_source::WorldModelState>(*next->source.object.program);
-    model->color[1]=0.5f;
-    next->source.object.program=model;
-    const auto changed=physical_world_operand(pose,current,target,4,[](const auto &...){return false;},&*first_program);
+    const auto recolored=publish(*rigid.object,[](auto &value){
+        auto model=std::make_shared<scene_source::WorldModelState>(*value.source.object.program);
+        model->color[1]=0.5f;value.source.object.program=std::move(model);
+    });
+    const auto changed=physical_world_operand(pose,recolored,target,4,[](const auto &...){return false;},&*first_program);
     need(changed && changed!=first_program,"a recolored model invalidates the previous prefix");
-    model->uv=std::make_shared<scene_source::WorldUvValue>();
-    need(!operand(current,4),"a live UV source must be sampled by the ordinary renderer");
-    model->uv.reset();
-    next->source.object.visual_updates=std::make_shared<scene_source::VisualWorldChannel>();
-    need(!operand(current,4),"a live same-timestamp pose cannot certify a frozen raster prefix");
-    next->source.object.visual_updates.reset();
-    next->source.object.program.reset();
+    const auto live_uv=publish(*recolored.object,[](auto &value){
+        auto model=std::make_shared<scene_source::WorldModelState>(*value.source.object.program);
+        model->uv=std::make_shared<scene_source::WorldUvValue>();value.source.object.program=std::move(model);
+    });
+    need(!operand(live_uv,4),"a live UV source must be sampled by the ordinary renderer");
+    const auto live_pose=publish(*recolored.object,[](auto &value){
+        value.source.object.visual_updates=std::make_shared<scene_source::VisualWorldChannel>();
+    });
+    need(!operand(live_pose,4),"a live same-timestamp pose cannot certify a frozen raster prefix");
     current.lifetime=std::make_shared<OwnedScene::WorldLifetime>(1,0,8);
     need(!operand(current,8),"World retirement forbids a stale prefix operand");
     current.lifetime=std::make_shared<OwnedScene::WorldLifetime>(1,0);
