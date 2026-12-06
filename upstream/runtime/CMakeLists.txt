@@ -380,6 +380,9 @@ if(PS2_GENERATED)
     at1_apply_player_optimization(ps2game)
 
     add_executable(ps2run host/main.cpp host/crash.cpp)  # crash.cpp: the lines a crash writes to the log
+    if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        target_link_options(ps2run PRIVATE -Wl,--build-id)
+    endif()
     at1_apply_player_optimization(ps2run)
     target_link_libraries(ps2run PRIVATE ps2game ps2runtime)
     if(NOT WIN32)

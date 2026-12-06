@@ -1,4 +1,5 @@
 #include "crash.hpp"
+#include "build_identity.hpp"
 #include "ps2/at1_tail_trace.hpp"
 #include "ps2/crash.hpp"
 #include "ps2/terminal_log.hpp"
@@ -674,6 +675,7 @@ static int run_game(int argc, char **argv) {
         ps2::g_options.on_exit = [] { g_log.stop(); };
         std::atexit([] { g_log.stop(); });
     }
+    ps2::host::log_build_identity(stderr);
     ps2::crash::test_here("main");
 
     boot_mark("mount-begin");
