@@ -4409,7 +4409,8 @@ PictureAdmission present_scheduled_picture() {
         scene_trace::graphics(scene_trace::Stage::output,
             {scene_trace::ns(slot || source_sample || visual::fixed_scene_time ? scene_time : -1),g_picture.scanout_color,
              slot ? slot->target->generation() : g_scene_texture.texture.generation,slot ? slot->paint_serial : 0,
-             slot ? slot->base_paint_serial : 0,painted.content,content,bool(reused || source_sample)});
+             slot ? slot->base_paint_serial : 0,painted.content,content,bool(reused || source_sample),bool(source_sample),
+             g_scene_texture.texture.color_serial});
     uploads.seal();
     const auto pending=g_pending_present_source.exchange(0);
     desktop_input::VisualCamera camera;

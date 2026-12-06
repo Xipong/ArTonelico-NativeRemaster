@@ -34,7 +34,7 @@ inline constexpr Columns columns[]{
     {"raster", {"scene_ns","target","content","world_prefix","screen_prefix","damage_pixels","physical","reuse_eligible"}},
     {"world", {"scene_ns","action","space","resource","instance","visibility","clip_planes","route","qmap_kind","model_program"}},
     {"reuse", {"requested_ns","painted_ns","scene_picture","painted_picture","target","content"}},
-    {"output", {"requested_scene_ns","bank","target","paint","parent_paint","scene_content","window_content","reuse"}},
+    {"output", {"requested_scene_ns","bank","target","paint","parent_paint","scene_content","window_content","reuse","source_reuse","bank_serial"}},
     {"blit", {"swapchain","image","tag","previous_tag","preserved","redraw","window_ui","overlay"}},
     {"present", {"submission","submitted_ns","returned_ns","status","succeeded","retired"}},
 };
