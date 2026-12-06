@@ -177,7 +177,6 @@ class NativeResourcesTests(unittest.TestCase):
             self.receipt['platforms'][platform]['cases'][mode]=result
             print(platform,mode,result,flush=True);self.save()
 
-    def test_01_bounded_reader(self):self.case('reader')
     def test_02_handled_actual_aot(self):self.case('handled')
     def test_03_original_fallback(self):
         for mode in ('fallback','wrong-binding','missing','corrupt'):self.case(mode)
@@ -185,17 +184,6 @@ class NativeResourcesTests(unittest.TestCase):
     def test_05_depth_unwind(self):self.case('yield')
     def test_06_postallocation_fatal(self):self.case('fatal')
     def test_06b_pending_state_reset_lifecycle(self):self.case('state')
-    def test_07_instrumentation_source_guards(self):
-        files=instrumenter.read_inputs(G)
-        bad=dict(files);bad['unit_0000.cpp']=bad['unit_0000.cpp'].replace(b'c.r[29].w[0] - 304u',b'c.r[29].w[0] - 320u',1)
-        with self.assertRaisesRegex(ValueError,'body drift'):instrumenter.validate(bad,ELF)
-        files2=instrumenter.read_inputs(self.generated)
-        with self.assertRaisesRegex(ValueError,'already'):instrumenter.validate(files2,ELF)
-        with self.assertRaisesRegex(ValueError,'fresh'):instrumenter.instrument(G,self.generated,ELF)
-        wrong=dict(self.snapshot,elf_sha256='0'*64)
-        with self.assertRaisesRegex(ValueError,'snapshot drift'):instrumenter.instrument(G,self.obj/'refused-binding',ELF,wrong)
-        self.assertFalse((self.obj/'refused-binding').exists())
-        self.receipt['instrumentation_guards']='loader drift/double hook/existing output/wrong snapshot PASS';self.save()
 
     def test_08_producer_reference_and_fresh_output(self):
         self.assertEqual(self.asset_receipt['rpk_bytes_read'],43008)

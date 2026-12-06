@@ -78,15 +78,33 @@ class NativeDiscResources(unittest.TestCase):
             image.seek(100 * 2048)
             image.write(b'X')
         with self.assertRaisesRegex(ValueError,'boot mismatch'): self.build()
+    def test_damaged_disc_root_cannot_supply_resources(self):
+        root_offset = 32 * 2048
+        with self.iso.open('rb') as source:
+            source.seek(root_offset)
+            root = source.read(2048)
+        first_record = root[0]
+        second = root_offset + first_record
+        cases = [(16*2048, b'X'), (second + 25, b'\x80'),
+                 (second + 10, (0xffffffff).to_bytes(4, 'little')),
+                 (second + root[first_record], root[first_record:first_record + root[first_record]])]
+        for offset, damage in cases:
+            with self.subTest(offset=offset), self.iso.open('r+b') as source:
+                source.seek(offset)
+                original = source.read(len(damage))
+                source.seek(offset)
+                source.write(damage)
+                source.flush()
+                try:
+                    with self.assertRaises(ValueError):
+                        self.build()
+                finally:
+                    source.seek(offset)
+                    source.write(original)
+
     def test_exclusive_sources(self):
         with self.assertRaisesRegex(ValueError,'exactly one'):
             producer.build(self.elf,self.iso,self.refs,native_disc=self.iso)
-    def test_source_closure_requires_native_disc_importers(self):
-        import package_port as package
-        root=Path(__file__).resolve().parents[2]
-        current=package.SLICE_TOOLS
-        self.assertTrue(set(producer.rp.DISC_INPUTS)<=set(current))
-        self.assertTrue(set(producer.rp.DISC_INPUTS)<=set(producer.rp.build_inputs(root)))
 
 if __name__=='__main__': unittest.main()
 

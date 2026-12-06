@@ -1,0 +1,89 @@
+"""Read a user-authored music pack through the shipped checker in quick and deep modes."""
+import json
+import os
+from pathlib import Path
+import shlex
+import shutil
+import subprocess
+import wave
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+@pytest.fixture(scope="module", params=("checker", "player"))
+def check_command(request, tmp_path_factory):
+    if request.param == "player":
+        path = os.environ.get("AT1_RETAIL_PLAYER")
+        if not path:
+            pytest.skip("AT1_RETAIL_PLAYER required for packaged CLI")
+        player = Path(path).resolve(strict=True)
+        return lambda deep, pack: [player, "--check-music-pack-deep" if deep else "--check-music-pack", pack]
+    exe = tmp_path_factory.mktemp("music-pack") / "checker"
+    runtime = ROOT / "upstream/runtime/runtime"
+    iop = runtime / "src/iop"
+    subprocess.run([*shlex.split(os.environ.get("CXX", "c++")), "-std=c++20", "-O1",
+                    "-fsanitize=undefined", "-fno-sanitize-recover=all", "-I" + str(runtime / "include"),
+                    "-I" + str(ROOT / "native"), "-I" + str(iop),
+                    ROOT / "tests/audio/native_music_pack_check_cpu.cpp",
+                    iop / "native_lossless_game.cpp", iop / "native_lossless_music.cpp", "-o", exe],
+                   check=True, timeout=120)
+    return lambda deep, pack: [exe, pack, *(["deep"] if deep else [])]
+
+
+def check(command, root, track, deep, code):
+    pack = root / "manifest.txt"
+    pack.write_text("AT1_LOSSLESS_MUSIC_V3\n" + track + "\n", encoding="utf-8")
+    result = subprocess.run(command(deep, pack), cwd=root, capture_output=True, text=True, timeout=45)
+    assert result.returncode == code, result.stderr + result.stdout
+    return json.loads(result.stdout)
+
+
+def write_wav(filename, bits, frames=20033):
+    samples = bytearray()
+    for i in range(frames):
+        for slope in (7919, 10427):
+            sample = (i*slope) % (1 << bits) - (1 << (bits - 1))
+            samples.extend(sample.to_bytes(bits//8, "little", signed=True))
+    with wave.open(str(filename), "wb") as output:
+        output.setparams((2, bits//8, 48000, 0, "NONE", "not compressed"))
+        output.writeframes(samples)
+
+
+@pytest.mark.parametrize("bits", [16, 24])
+def test_authored_pack_probes_and_decodes_selected_window(check_command, tmp_path, bits):
+    filename = "звук stereo.wav"
+    write_wav(tmp_path / filename, bits)
+    track = f'0 17 "{filename}" 32 128 100 1000'
+    quick = check(check_command, tmp_path, track, False, 0)
+    assert quick["tracks"][0]["source_bits"] == bits
+    assert quick["tracks"][0]["mixer_bits"] == 16
+    assert quick["tracks"][0]["precision_conversion"] == (bits == 24)
+    assert not quick["pcm_fully_verified"]
+    deep = check(check_command, tmp_path, track, True, 0)
+    assert deep["pcm_fully_verified"] and deep["tracks"][0]["verified_prefix_frames"] == 900
+    assert not deep["game_binding_verified"] and not deep["playback_qualified"]
+    for invalid in [track + "\n" + track, '0 17 "../foreign.wav" - - - -', '0 17 "missing.wav" - - - -']:
+        assert not check(check_command, tmp_path, invalid, True, 2)["valid"]
+    assert check(check_command, tmp_path, f'1 17 "{filename}" - - - -', False, 3)["candidate_tracks"] == 0
+
+
+def test_flac_damage_after_loop_is_reported_on_full_decode(check_command, tmp_path):
+    encoder = shutil.which("ffmpeg")
+    if not encoder:
+        pytest.skip("ffmpeg required to author synthetic FLAC")
+    source = tmp_path / "source.wav"
+    write_wav(source, 24)
+    flac = tmp_path / "музыка.flac"
+    subprocess.run([encoder, "-nostdin", "-v", "error", "-i", source, "-c:a", "flac", "-frame_size",
+                    "1024", flac], check=True, timeout=30)
+    track = f'0 17 "{flac.name}"'
+    assert check(check_command, tmp_path, track + " - - - -", True, 0)["tracks"][0]["verified_prefix_frames"] == 20033
+    encoded = flac.read_bytes()
+    for damaged in [encoded[:-30], encoded[:-20] + bytes([encoded[-20] ^ 0x55]) + encoded[-19:]]:
+        flac.write_bytes(damaged)
+        assert check(check_command, tmp_path, track + " 32 128 - -", False, 0)["valid"]
+        deep = check(check_command, tmp_path, track + " 32 128 - -", True, 4)
+        assert not deep["pcm_fully_verified"] and deep["tracks"][0]["verified_prefix_frames"] < 20033
+        assert check(check_command, tmp_path, track + " - - 100 500", True, 0)["tracks"][0]["verified_prefix_frames"] == 400

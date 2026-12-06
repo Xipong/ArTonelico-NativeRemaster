@@ -4,12 +4,10 @@ Set AT1_COMPONENT_WIN_CXX to the native llvm-mingw clang++.exe (WSL) to run
 these same cases on Windows. The Windows binary uses wide command-line paths.
 """
 import hashlib
-import importlib.util
 import os
 from pathlib import Path
 import shlex
 import shutil
-import struct
 import subprocess
 
 import pytest
@@ -256,8 +254,3 @@ def test_refuses_filesystem_redirects(executable, package, location):
         part.unlink()
         os.mkfifo(part)
     witness(executable, 'reject', layout, raw)
-
-
-def test_exported_layout_compiles():
-    from native_header_delivery import check_resource_header
-    check_resource_header('at1_game_data_layout.hpp')

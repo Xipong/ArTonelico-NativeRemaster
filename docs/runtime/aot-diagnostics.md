@@ -66,3 +66,10 @@ PLAYER build. Generated C++ does not enter a running game. A shipping change
 must go through the normal `NATIVE_TRANSFORMS` pipeline and its source checks,
 then be compiled and tested as a new PLAYER. Use [SOURCE-BUILD.md](../../SOURCE-BUILD.md) and the
 [execution contract](../build/native-only-pipeline.md) for that workflow.
+
+The movie checkpoint regression runs PLAYER twice with `AT1_RETAIL_PLAYER`,
+`AT1_INSTALLED_GAME_DATA`, `AT1_RETAIL_MOVIE_STATE` (EE 9600) and
+`AT1_RETAIL_MOVIE_CARD`. The first run saves at EE 9672. The second loads
+that save and compares both captured RGB frames at EE 9720 and 9727 with
+continuous play. The test creates separate temporary user directories and copies
+the input state and card. [Checkpoint test](../../tests/runtime/test_player_checkpoint.py).

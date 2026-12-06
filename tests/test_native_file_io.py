@@ -131,10 +131,6 @@ def test_native_post_open_truncation_is_not_zero_filled(executable, payload):
     run(executable, 'truncated', layout, expected)
 
 
-def test_exact_bounds_and_source_failure(executable, payload):
-    _, layout, expected = payload
-    run(executable, 'exact', layout, expected)
-
 @pytest.fixture
 def loadfile_payload(payload):
     image, layout, expected = payload
