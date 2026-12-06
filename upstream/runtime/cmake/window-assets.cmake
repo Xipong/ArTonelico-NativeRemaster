@@ -28,9 +28,6 @@ if(NOT WIN32)
     target_compile_definitions(ps2runtime PRIVATE AT1_PC_FONT_SHA256="${pins}")
 endif()
 
-foreach(size IN ITEMS 32 48 64)
-    list(APPEND window_assets "assets/cursors/at1-crystal-${size}.rgba")
-endforeach()
 list(REMOVE_DUPLICATES window_assets)
 add_custom_target(at1_window_assets
     COMMAND ${CMAKE_COMMAND}

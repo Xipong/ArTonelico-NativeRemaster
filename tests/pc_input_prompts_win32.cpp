@@ -71,7 +71,7 @@ void pc_cases(const std::filesystem::path &out) {
     ip::accepted_input(ip::Device::unknown_pad);check(ip::label(ip::snapshot(),0).mark==ip::Mark::none,"unknown_controller_legend_refused");
     SDL_GameControllerClose(pad);SDL_JoystickDetachVirtual(index);
     // Native SDL cursor surface -> CreateColorCursor -> SetCursor consumer.
-    ai::Cursor cursor;check(cursor.load((out/L"assets/cursors").string()),"all_32_48_64_RGBA_assets_consumed_by_real_SDL_CreateColorCursor");
+    ai::Cursor cursor;check(cursor.initialize(),"all_32_48_64_RGBA_assets_consumed_by_real_SDL_CreateColorCursor");
     check(cursor.ready(32)&&cursor.ready(48)&&cursor.ready(64)&&ai::Cursor::hotspot(32)==2&&ai::Cursor::hotspot(48)==3&&ai::Cursor::hotspot(64)==4,"DPI_variants_preserve_true_arrow_hotspot");
     check(ai::Cursor::dpi_size(96)==32&&ai::Cursor::dpi_size(144)==48&&ai::Cursor::dpi_size(192)==64,"DPI_size_selection");
     check(ai::Cursor::selected_size(96,540)==48&&ai::Cursor::selected_size(96,900)==48&&ai::Cursor::selected_size(96,1080)==32,"auto_small_client_larger_without_redrawing_original_art");

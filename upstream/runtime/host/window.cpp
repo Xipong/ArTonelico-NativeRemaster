@@ -2968,8 +2968,8 @@ bool open_window(bool fullscreen) {
         return false;
     }
     const std::unique_ptr<char, decltype(&SDL_free)> base_path(SDL_GetBasePath(), SDL_free);
-    if (!base_path || !g_cursor.load(std::string(base_path.get()) + "assets/cursors")) {
-        std::fprintf(stderr, "[cursor] Cannot initialize the game pointer: %s\n", SDL_GetError());
+    if (!base_path) {
+        std::fprintf(stderr, "[settings] Cannot resolve the executable directory: %s\n", SDL_GetError());
         SDL_Quit();
         return false;
     }
@@ -2978,7 +2978,6 @@ bool open_window(bool fullscreen) {
         quickmenu::use_font(ps2::at1_system_menu::bundled_pc_glyph, russian_text_active());
     } catch (const std::exception &error) {
         std::fprintf(stderr, "[settings] Cannot prepare the bundled settings font: %s\n", error.what());
-        g_cursor.release();
         SDL_Quit();
         return false;
     }
@@ -3085,6 +3084,8 @@ bool open_window(bool fullscreen) {
     g_pipe->request_muted(g_live_video.audio_background==1&&!g_desktop.focused());
     start_audio_output();
     open_available_pads();
+    if (!g_cursor.initialize())
+        std::fprintf(stderr, "[cursor] Color cursor unavailable for some sizes; using the system pointer for those sizes\n");
     g_cursor.update(g_window); // keyboard-only startup creates no mouse intent
     g_notice_text = kStartNotice;
     std::fprintf(stderr, "[menu] the quick menu: F1%s on the keyboard, hold Select then press Start (or Guide) on a controller\n",

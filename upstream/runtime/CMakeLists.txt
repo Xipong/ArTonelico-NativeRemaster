@@ -396,6 +396,14 @@ if(PS2_GENERATED)
     target_link_libraries(ps2run PRIVATE SDL2::SDL2)
     set(AT1_PLAYER_ASSETS "${AT1_NATIVE_SOURCE_DIR}/../assets" CACHE PATH "Player window resources")
     include(cmake/window-assets.cmake)
+    set(AT1_CURSOR_ASSETS "${AT1_PLAYER_ASSETS}/cursors")
+    set(AT1_CURSOR_HEADER "${CMAKE_CURRENT_BINARY_DIR}/generated-cursor/at1_cursor_art.hpp")
+    foreach(size IN ITEMS 32 48 64)
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+            "${AT1_CURSOR_ASSETS}/at1-crystal-${size}.rgba")
+    endforeach()
+    include(cmake/embed-cursors.cmake)
+    target_include_directories(ps2run PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated-cursor")
     if(WIN32)
         add_custom_command(TARGET ps2run POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:SDL2::SDL2> $<TARGET_FILE_DIR:ps2run>)
         # A window (GUI) program, so a double-click or a shortcut opens no console window (-mwindows; SDL2_NO_MWINDOWS above
@@ -405,7 +413,7 @@ if(PS2_GENERATED)
     endif()
     # the game controller path tested with SDL's virtual controllers, no game needed: ninja -C build/native-<game> ps2padtest
     add_executable(ps2padtest EXCLUDE_FROM_ALL host/pad_test.cpp host/window.cpp host/keymap.cpp host/quickmenu.cpp host/stretch.cpp)
-    target_include_directories(ps2padtest PRIVATE runtime/src)
+    target_include_directories(ps2padtest PRIVATE runtime/src "${CMAKE_CURRENT_BINARY_DIR}/generated-cursor")
     target_link_libraries(ps2padtest PRIVATE ps2runtime SDL2::SDL2)
 endif()
 
