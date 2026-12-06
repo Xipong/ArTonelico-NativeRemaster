@@ -466,6 +466,68 @@ void native_depth_owner_fixture() {
     const auto changed=read(encoder,*target->depth_owner,target->depth);
     need(std::ranges::all_of(changed,[](unsigned value){return value==0xffffffu;}),
          "authored high-bit transition does not resurrect older integer values");
+    // Two independent color banks share one Z identity. Reading the older
+    // color may leave the newer one deferred; a surface read of that same
+    // color must also publish the newest raw and floating depth.
+    scene_reset(true);
+    encoder=at1VkBeginEncoding(g_device);
+    const auto recipe=[&](unsigned rgba,unsigned exact,float z) {
+        color.fill(rgba);raw.fill(exact);floating.fill(std::bit_cast<unsigned>(z));
+        surface_resampler.restore(g_device,encoder,{scratch->color,scratch->depth_owner->integer,scratch->depth},
+            width,height,color,raw,floating);
+        auto &owner=*scratch->depth_owner;
+        owner.integer_pending_=owner.integer_derivable_=owner.z16_range=owner.z24_range=owner.exact_float_view=false;
+        motion_begin_native(*scratch,draw);
+        need(motion_snapshot_seed(encoder,*scratch),"capture distinct source color, R32 and D32");
+        return scratch->motion->native;
+    };
+    constexpr unsigned first_color=0xb12a40ff,second_color=0x7d902b34,poison_color=0xc00c00ff;
+    constexpr unsigned second_raw=0xd3456789;
+    constexpr float second_float=.375f;
+    const auto first=recipe(first_color,0xabcdef12,.125f);
+    const auto second=recipe(second_color,second_raw,second_float);
+    auto sibling=make_gen(width,height,width,height,false);
+    sibling->depth_owner=target->depth_owner;sibling->depth=target->depth;
+    color.fill(poison_color);
+    surface_resampler.restore(g_device,encoder,{sibling->color,nullptr,nullptr},width,height,color,{},{});
+    target->defer_visual(first);
+    sibling->defer_visual(second);
+    constexpr unsigned observations=7;
+    const auto out=gpu::make_buffer(observations*pixels*4,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
+    const auto observe=[&](unsigned slot,At1VkTexture image,bool depth=false) {
+        auto src=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;src.texture=image;
+        if (depth) src.aspect=At1VkTextureAspect_DepthOnly;
+        auto dst=AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT;dst.buffer=out;
+        dst.layout={slot*pixels*4,width*4,height};
+        const At1VkExtent3D extent{width,height,1};
+        at1VkEncoderCopyTextureToBuffer(encoder,&src,&dst,&extent);
+    };
+    queue_visual_read(*target);
+    scene_encode(encoder,~0u);
+    observe(0,target->color);observe(1,sibling->color);
+    queue_visual_read(*target,true);
+    scene_encode(encoder,~0u);
+    observe(2,sibling->color);observe(3,target->depth_owner->integer);observe(4,target->depth,true);
+
+    // A real depth-only clear must settle an older dirty color first. A
+    // late color read then leaves the cleared shared depth intact.
+    target->defer_visual(second);
+    auto &overwrite=push_op(LOp::Draw,sibling.get());
+    overwrite.clear_depth=overwrite.surface_layout.depth=true;
+    queue_visual_read(*target);
+    scene_prepare({});
+    scene_encode(encoder,~0u);
+    observe(5,target->color);observe(6,target->depth_owner->integer);
+    submit(encoder);
+    scene_submitted();
+    std::array<std::array<unsigned,pixels>,observations> results{};
+    need(read_replay_buffer(out,sizeof results,results.data()),"read interleaved source bank results");
+    at1VkBufferRelease(out);
+    const std::array expected{first_color,poison_color,second_color,second_raw,
+        std::bit_cast<unsigned>(second_float),second_color,0u};
+    for (unsigned i=0;i<observations;++i)
+        need(std::ranges::all_of(results[i],[&](unsigned pixel){return pixel==expected[i];}),
+             "late color and shared depth must retain their independent ordered pixels");
     std::cout<<"Native D32 owner: retained prefix, poisoned raw reuse, saturated history and explicit integer reads preserve depth.\n";
 }
 
