@@ -552,7 +552,8 @@ static int run_threads_headless(const std::function<int()> &emulate) {
 
 static int run_game(int argc, char **argv) {
     const ps2::tail_trace::DeferEvents tail_events;
-    ps2::scene_trace::start();
+    // Vblank advances the EE tick just before kPresent seals the open source.
+    ps2::scene_trace::start([] { return ps2::frame_count()+1; });
     using BootClock = std::chrono::steady_clock;
     const bool boot_profile = ps2::os::env("AT1_BOOT_PROFILE") == "1";
     const auto boot_mark = [boot_profile](const char *stage) {

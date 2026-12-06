@@ -46,10 +46,11 @@ inline constexpr std::int64_t signed_ns(std::uint64_t value) noexcept {return st
 struct Key {
     std::uint64_t epoch{}, source{}, output{};
 
-    // One representative for each distinct camera, World space and route in
-    // this operation. Camera samples themselves have a separate trace row.
+    // Keep distinct render consumers of the same sampled camera visible.
     struct WorldKey {
-        std::uint64_t identity,generation,sample,space,route;
+        std::uint64_t identity,generation,sample;
+        unsigned space,route,qmap,visibility,clip_planes;
+        bool program;
         bool operator==(const WorldKey &) const = default;
     };
     std::array<WorldKey,32> world;
@@ -140,7 +141,11 @@ public:
 inline std::unique_ptr<Journal> journal;
 inline thread_local Key *active{};
 
-inline void start() {
+using PendingSource=std::uint64_t (*)();
+inline PendingSource pending_source{};
+inline std::uint64_t authored_source() noexcept {return pending_source ? pending_source() : 0;}
+
+inline void start(PendingSource source) {
     const auto *env=std::getenv("AT1_SCENE_TRACE");
     if(!env || !*env)return;
     const std::string_view range(env);
@@ -155,6 +160,7 @@ inline void start() {
         return;
     }
     journal=std::make_unique<Journal>(first,last);
+    pending_source=source;
 }
 
 inline void finish(std::FILE *out) noexcept {
@@ -193,13 +199,14 @@ enum class WorldRoute : unsigned { output, physical, prefix };
 inline void world(const scene_source::Camera &camera,const scene_source::WorldDraw &object,
                   std::int64_t time,std::size_t action,unsigned visibility,WorldRoute route) noexcept {
     if(!active)return;
-    const Key::WorldKey mark{camera.identity,camera.generation,camera.sample,unsigned(object.space),static_cast<unsigned>(route)};
+    const Key::WorldKey mark{camera.identity,camera.generation,camera.sample,
+        unsigned(object.space),unsigned(route),object.source.kind,visibility,object.floor_plane_count,bool(object.program)};
     for (std::size_t i=0;i<active->world_count;++i)
         if(active->world[i]==mark)return;
     if(active->world_count==active->world.size())return;
     active->world[active->world_count++]=mark;
-    graphics(Stage::world,{ns(time),action,mark.space,object.resource,object.instance,visibility,object.floor_plane_count,mark.route,
-              object.source.kind,bool(object.program)},
+    graphics(Stage::world,{ns(time),action,mark.space,object.resource,object.instance,mark.visibility,mark.clip_planes,
+              mark.route,mark.qmap,mark.program},
              &camera,&object.model);
 }
 
