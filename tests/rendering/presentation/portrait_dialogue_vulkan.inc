@@ -115,7 +115,7 @@ void battle_party_pixels() {
         canvas({528,97,32,12},ink,hud::Family::party_card);
         gpu::flush_all();
         hud::publish_party(ticket,ordinal);
-        scene_party_finish_source(frame,wide);
+        scene_finish_hud(hud::seal_roster(frame),wide);
         const auto pitch=(width*4+255u)&~255u;
         const auto presented_pixels=[&](std::uint64_t color) {
             const auto picture=scene_picture({color,logical_w,logical_h,frame},true,true);
@@ -477,6 +477,7 @@ void retained_pointer_geometry_pixels() {
     batch.color_resource=fixture_color;batch.depth_resource=fixture_depth;
     batch.width=640;batch.height=448;batch.color_format=1;batch.depth_format=0x3a;batch.maxx=639;batch.maxy=447;
     const auto select=[&](std::uint64_t source) {
+        scene_finish_hud(hud::seal_roster(source),true);
         need(scene_picture({fixture_color,640,448,source},true,true).width==width,
              "pointer source selects a native color");
         auto sealed=scene_seal_texture(nullptr,nullptr);

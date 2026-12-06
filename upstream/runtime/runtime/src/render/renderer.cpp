@@ -1587,6 +1587,7 @@ struct QueuedPicture {
     DisplayPicture scanout;
     ::at1::camera::AspectRatio next_scene_aspect;
     visual_state::CameraFrame cameras;
+    at1::hud_source::FrameRoster hud;
     session_timing::SourceReceipt timing;
 };
 // One owned item per existing kPresent marker, bounded by the same 4096
@@ -1607,6 +1608,7 @@ std::uint32_t reset_source_timeline(std::uint64_t next_frame) {
     if (wide.enabled() && (!next_frame || next_frame == UINT64_MAX))
         throw std::runtime_error("invalid native presentation timeline start");
     wide.reset_presentation_timeline();
+    at1::hud_source::roster_writer={};
     if (wide.enabled() && !wide.begin_frame(next_frame))
         throw std::runtime_error("invalid native presentation timeline start");
     g_source_aspect.sealed_frame=0;
@@ -1672,7 +1674,7 @@ void post_present() {
         std::chrono::duration_cast<std::chrono::nanoseconds>(host.time_since_epoch()).count(),
         std::chrono::duration_cast<std::chrono::nanoseconds>(period).count()};
     QueuedPicture picture{source,display_picture(),::at1::camera::latch_aspect(),field_camera::seal_visual_cameras(source.time_ns),
-                          session_timing::session.ready(source.token, source.epoch)};
+                          at1::hud_source::seal_roster(frame),session_timing::session.ready(source.token, source.epoch)};
     {
         const tail_trace::Scope enqueue("ee-present-enqueue", frame);
         const hitch_history::Scope publish("source-enqueue", "ee", frame, source.token, queued_aspect);
@@ -1813,6 +1815,10 @@ Rendered render_pending(bool surface,const std::function<void(const DisplayPictu
                     const tail_trace::Scope prepare("render-seal-prepare",h.arg0);
                     session_timing::session.received(picture.timing);
                     motion_ingress::render.seal(picture.source.token);
+                    if (gpu_on() && (picture.hud.party.count || picture.hud.pointer)) {
+                        const auto aspect=h.arg1&3u;
+                        gpu::finish_source_hud(picture.hud,aspect ? aspect==2 : g_options.widescreen);
+                    }
                     received=1;
                 }
                 if(surface && gpu::has_surface() && picture.scanout) {

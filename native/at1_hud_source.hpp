@@ -8,7 +8,6 @@
 #include <array>
 #include <atomic>
 #include <memory>
-#include <mutex>
 #include <new>
 #include <optional>
 #include <type_traits>
@@ -59,7 +58,6 @@ using FrameProvider=std::uint64_t(*)();
 inline std::atomic<FrameProvider> frame_provider{nullptr};
 inline std::uint64_t source_frame(){const auto fn=frame_provider.load(std::memory_order_acquire);return fn?fn():0;}
 inline std::atomic<std::uint64_t> epoch{1};
-inline std::mutex mutex;
 struct ScenePartyTicket {
     std::uint64_t invocation{}, frame{}, epoch{};
     ui_coordinates::DisplayMetrics display{};
@@ -81,34 +79,37 @@ struct FrameRoster {
     PartyRoster party;
     std::shared_ptr<const presented_geometry::Source> pointer;
 };
-inline std::array<FrameRoster,4> frame_rosters{};
-inline std::uint64_t party_consumed{};
+// EE assembles one source at a time. Its existing ordered picture marker
+// carries the finished roster, including when the render owner is delayed.
+struct RosterWriter {
+    FrameRoster current;
+    std::uint64_t sealed{};
+    bool select(std::uint64_t frame) {
+        if (!frame || frame<sealed || frame<current.frame) return false;
+        if (current.frame!=frame) current={frame,{},{}};
+        return true;
+    }
+};
+inline thread_local RosterWriter roster_writer;
 inline bool begin_party(const ScenePartyTicket &t) {
-    std::lock_guard lock(mutex);
-    if (!t.frame || t.frame<=party_consumed || t.epoch!=epoch.load(std::memory_order_relaxed)) return false;
-    auto &frame=frame_rosters[t.frame%frame_rosters.size()];
-    if (frame.frame>t.frame) return false;
-    if (frame.frame!=t.frame) frame={t.frame,{},{}};
-    auto &slot=frame.party;
-    if (slot.ticket.frame>=t.frame) {
-        if (slot.ticket.frame==t.frame) slot.count=0,slot.ticket.invocation=0;
+    if (t.epoch!=epoch.load(std::memory_order_acquire) || t.frame<=roster_writer.sealed || !roster_writer.select(t.frame)) return false;
+    auto &slot=roster_writer.current.party;
+    if (slot.ticket.frame==t.frame) {
+        slot.count=0;slot.ticket.invocation=0;
         return false;
     }
     slot={t,0};
     return true;
 }
 inline void publish_party(const ScenePartyTicket &t,unsigned count) {
-    std::lock_guard lock(mutex);
-    auto &slot=frame_rosters[t.frame%frame_rosters.size()].party;
-    if (t.frame>party_consumed && slot.ticket==t && count<=party_capacity) slot.count=count;
+    auto &slot=roster_writer.current.party;
+    if (t.frame>roster_writer.sealed && slot.ticket==t && count<=party_capacity) slot.count=count;
 }
-inline PartyRoster take_party(std::uint64_t frame) {
-    std::lock_guard lock(mutex);
-    if (!frame || frame<=party_consumed) return {};
-    party_consumed=frame;
-    auto &slot=frame_rosters[frame%frame_rosters.size()].party;
-    if (slot.ticket.frame!=frame || slot.ticket.epoch!=epoch.load(std::memory_order_relaxed)) return {};
-    return std::exchange(slot,{});
+inline FrameRoster seal_roster(std::uint64_t frame) {
+    auto &writer=roster_writer;
+    if (!frame || frame<writer.sealed) return {};
+    writer.sealed=frame;
+    return writer.current.frame==frame ? std::exchange(writer.current,{}) : FrameRoster{};
 }
 inline bool valid(const TextureSource &source) noexcept {
     using Id=ps2::at1_tim2_transfer::SourceIdentity;
@@ -149,8 +150,7 @@ inline bool same_sprite(const Vertex &a,const Vertex &b){
         a.scene_invocation==b.scene_invocation && a.portrait==b.portrait;
 }
 inline void reset(){
-    std::lock_guard lock(mutex);
-    frame_rosters={};party_consumed=0;
+    roster_writer={};
     const auto value=epoch.load(std::memory_order_relaxed);
     if(value==UINT64_MAX){enabled.store(false);return;}
     epoch.store(value+1,std::memory_order_release);
@@ -197,19 +197,9 @@ inline bool publish(Source source) noexcept try {
     if (!active || refused || source.ticket!=active || !source.actions || !source.count ||
         source.ticket.packet_epoch!=hud_source::epoch.load(std::memory_order_acquire)) return false;
     source.parts=parts;
-    auto owned=std::make_shared<const Source>(std::move(source));
-    std::lock_guard lock(hud_source::mutex);
-    auto &slot=hud_source::frame_rosters[owned->ticket.identity.source%hud_source::frame_rosters.size()];
-    if (owned->ticket.packet_epoch!=hud_source::epoch.load(std::memory_order_relaxed) ||
-        slot.frame>owned->ticket.identity.source) return false;
-    if (slot.frame!=owned->ticket.identity.source) slot={owned->ticket.identity.source,{},{}};
-    slot.pointer=std::move(owned);
+    auto &writer=hud_source::roster_writer;
+    if (!writer.select(source.ticket.identity.source)) return false;
+    writer.current.pointer=std::make_shared<const Source>(std::move(source));
     return true;
 } catch (const std::bad_alloc &) {return false;}
-inline std::shared_ptr<const Source> find(std::uint64_t frame) {
-    std::lock_guard lock(hud_source::mutex);
-    const auto &slot=hud_source::frame_rosters[frame%hud_source::frame_rosters.size()];
-    const auto &source=slot.pointer;
-    return slot.frame==frame && source && source->ticket.packet_epoch==hud_source::epoch.load(std::memory_order_relaxed) ? source : nullptr;
-}
 } // namespace at1::presented_geometry

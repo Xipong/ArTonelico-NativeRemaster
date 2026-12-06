@@ -2405,10 +2405,7 @@ bool init(Mode m, const SurfaceTarget *target) {
                      g_render_percent, rect.width, rect.height, size.width, size.height);
     }
     if (locale_ready.valid()) locale_ready.get();
-    {
-        std::lock_guard lock(at1::hud_source::mutex);
-        at1::hud_source::enabled.store(true,std::memory_order_release);
-    }
+    at1::hud_source::enabled.store(true,std::memory_order_release);
     g_mode = m;
     g_current_mode = m;
     if (m == Mode::primary) {
@@ -3878,6 +3875,13 @@ static void audit_scene(std::uint64_t frame,bool non_movie_source,
                  rect.width,rect.height,rect.x,rect.y,unsigned(non_movie_source),d[0],d[1],d[2],d[3],d[4],d[5],scene.reason());
 }
 
+void finish_source_hud(const at1::hud_source::FrameRoster &hud,bool wide) {
+    if (!g_pc_scene) return;
+    // Admit the last pending native batch before matching its source proof.
+    flush_all();
+    hw::scene_finish_hud(hud,wide);
+}
+
 void advance_blank_source(::at1::camera::AspectRatio next_aspect) {
     // No source image exists for this marker. Retire the older pending receipt
     // before acknowledging the blank source; it cannot re-admit stale UI.
@@ -3912,7 +3916,6 @@ void seal_pc_scene(PreparedSource &next,const DisplaySource &src,native_video::R
     };
     if (!g_pc_scene) fail("native scene recorder is unavailable");
     if (!src.native_color) fail("scanout has no source color identity");
-    hw::scene_party_finish_source(source_frame,target_wide);
     const auto scene=hw::scene_picture({src.native_color,src.width,src.height,source_frame},
         non_movie_source,audit);
     if (!scene.selected()) fail(scene.reason(),scene);

@@ -206,7 +206,7 @@ SceneCanvas scene_canvas(const at1::native_ui::CanvasTarget &target, const at1::
 SceneCanvas scene_canvas(const at1::native_ui::CanvasTarget &target, const at1::native_ui::Canvas &canvas,
                          std::uint32_t param_offset, const ScenePartyPart *party, At1VkBuffer ink_atlas=nullptr);
 void scene_party_finish(const ScenePartyTicket &ticket, unsigned count);
-void scene_party_finish_source(std::uint64_t frame, bool wide);
+void scene_finish_hud(const at1::hud_source::FrameRoster &, bool wide);
 // Begin/end follow the complete authenticated AOT draw. Canonical commands
 // and attachment contents stay valid if collection cannot be moved as a unit.
 bool scene_dialogue_begin(const at1::dialogue_scene::Ticket &ticket);

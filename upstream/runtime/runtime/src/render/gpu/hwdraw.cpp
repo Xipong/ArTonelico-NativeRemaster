@@ -2527,6 +2527,7 @@ struct Gen {
     std::uint64_t encounter_field{}; // verified Qmap field view of the current color
     at1::dialogue_scene::Receipt dialogue_paint;
     at1::presented_geometry::Roster pointer_roster;
+    std::shared_ptr<const at1::presented_geometry::Source> pointer_author;
     desktop_input::GeometryReceipt pointer_geometry;
     std::uint64_t pointer_write_frame{};
     struct PortraitPaint {
@@ -2614,13 +2615,13 @@ void pointer_color_write(Gen &g,std::uint64_t source) {
     g.published_scene.reset();
     g.pointer_geometry.reset();
     if (!source || g.pointer_write_frame!=source) {
-        g.pointer_roster={};g.pointer_write_frame=source;
+        g.pointer_author.reset();g.pointer_roster={};g.pointer_write_frame=source;
         if (g.dialogue_paint.source!=source) g.dialogue_paint={};
     }
 }
 void pointer_color_revoke(Gen &g) {
     g.checkpoint_color={};
-    g.pointer_geometry.reset();g.pointer_roster={};g.pointer_write_frame=0;g.dialogue_paint={};
+    g.pointer_author.reset();g.pointer_geometry.reset();g.pointer_roster={};g.pointer_write_frame=0;g.dialogue_paint={};
 }
 
 enum class SceneForkReason : std::uint8_t { target_rebind, world_color, world_motion_depth,
@@ -3383,13 +3384,14 @@ struct PortraitIntake {
     }
 };
 
-// The source-ownership and display locks are held by both callers.
-bool scene_portrait_commit(const PortraitGroup &g) {
+// Geometry edits belong exclusively to the renderer. Validate against the
+// display observed at this admission, then edit only the matching target.
+bool scene_portrait_commit(const PortraitGroup &g,const at1::ui_coordinates::DisplayMetrics &display) {
     using namespace at1;
     const auto &source = g.source;
     if (!g.count || g.count != source.reserved / 2 || g.recording != scene_portraits.recording ||
-        !hud_source::enabled.load(std::memory_order_relaxed) || source.epoch != hud_source::epoch.load(std::memory_order_relaxed) ||
-        !window_ui::same_display(source.display,window_ui::current_display) || !SC.on) return false;
+        !hud_source::enabled.load(std::memory_order_relaxed) || source.epoch != hud_source::epoch.load(std::memory_order_acquire) ||
+        !window_ui::same_display(source.display,display) || !SC.on) return false;
     // An exact queued copy owns its original wide Gen and projection;
     // SC may already describe the next source at a different extent.
     if (g.seal == kNoPortraitField) {
@@ -3452,8 +3454,8 @@ void scene_portrait_close(bool prepare) {
     if (p.closed)return;
     p.closed=true;
     if (prepare && std::any_of(p.groups.begin(),p.groups.end(),[](const auto &g){return g.count;})) {
-        std::scoped_lock lock(hud_source::mutex,window_ui::display_mutex);
-        for (const auto &g:p.groups) scene_portrait_commit(g);
+        const auto display=window_ui::display();
+        for (const auto &g:p.groups) scene_portrait_commit(g,display);
     }
     scene_portrait_discard(PortraitDiscard::All);
 }
@@ -3464,17 +3466,17 @@ void scene_portrait_close(bool prepare) {
 bool scene_portrait_for_dialogue(at1::dialogue_scene::PortraitLink link,std::size_t before) {
     using namespace at1;
     if (!link || !SC.gen)return false;
-    std::scoped_lock lock(hud_source::mutex,window_ui::display_mutex);
+    const auto display=window_ui::display();
     if (!hud_source::enabled.load(std::memory_order_relaxed) ||
         hud_source::epoch.load(std::memory_order_relaxed)!=link.epoch)return false;
     const auto &paint=SC.gen->portrait_paint[link.side-1];
-    if (paint.link==link && window_ui::same_display(paint.display,window_ui::current_display))return true;
+    if (paint.link==link && window_ui::same_display(paint.display,display))return true;
     const auto family=link.side==1 ? hud_source::Family::portrait_left : hud_source::Family::portrait_right;
     if (scene_portraits.closed)return false;
     for (auto &g:scene_portraits.groups) {
         if (g.count && g.gen==SC.gen->id && g.source.family==family && g.source.frame==link.source &&
             g.source.epoch==link.epoch && g.source.portrait.invocation==link.invocation &&
-            g.pieces[g.count-1].draw<before && scene_portrait_commit(g)) {
+            g.pieces[g.count-1].draw<before && scene_portrait_commit(g,display)) {
             g.count=0;
             return true;
         }
@@ -3957,6 +3959,7 @@ Gen *writable_scene(Gen *old, SceneForkReason reason,std::uint64_t trace_source=
     auto *result = next.get();
     next->encounter_field=old->encounter_field;
     next->pointer_roster=old->pointer_roster;
+    next->pointer_author=old->pointer_author;
     next->pointer_write_frame=old->pointer_write_frame;
     if (old->pointer_geometry) try {
         auto geometry=std::make_shared<desktop_input::PresentedGeometry>(*old->pointer_geometry);
@@ -7148,7 +7151,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
         // clear itself is a sprite, but only an exact solid overwrite can
         // independently qualify a classified wide scene with no other draws.
         if (overwrite) {
-            SC.gen->pointer_roster={};pointer_recorded.reset();
+            SC.gen->pointer_author.reset();SC.gen->pointer_roster={};pointer_recorded.reset();
             SC.gen->dialogue_paint={};
             color_initialized = true;
             SC.gen->encounter_field=0;
@@ -7574,10 +7577,23 @@ void scene_party_finish(const ScenePartyTicket &ticket, unsigned count) {
     }
 }
 
-void scene_party_finish_source(std::uint64_t frame, bool wide) {
-    const auto r=at1::hud_source::take_party(frame);
-    const auto &t=r.ticket;
-    if (wide && r.count) scene_party_finish({t.invocation,t.frame,t.epoch,t.display},r.count);
+void scene_finish_hud(const at1::hud_source::FrameRoster &hud,bool wide) {
+    using namespace live;
+    const auto epoch=at1::hud_source::epoch.load(std::memory_order_acquire);
+    const auto &t=hud.party.ticket;
+    if (wide && hud.party.count && t.epoch==epoch && t.frame==hud.frame)
+        scene_party_finish({t.invocation,t.frame,t.epoch,t.display},hud.party.count);
+    if (!hud.pointer || hud.pointer->ticket.packet_epoch!=epoch ||
+        hud.pointer->ticket.identity.source!=hud.frame) return;
+
+    // The draw bank can be selected for the first time several sources later.
+    // Pin its action proof with the original paint, independently of EE progress.
+    const auto bind=[&](Gen *gen) {
+        if (gen && (gen->pointer_roster.source==hud.frame || gen->dialogue_paint.source==hud.frame))
+            gen->pointer_author=hud.pointer;
+    };
+    bind(SC.gen.get());
+    for (auto *bank:retained_scenes()) bind(bank->gen.get());
 }
 
 static void scene_seal_selection() {
@@ -7833,10 +7849,11 @@ SceneTexture scene_seal_texture(SceneTextureDestination destination, void *conte
     // A retained, unwritten color keeps this exact immutable source payload.
     if (!selected->pointer_geometry && SC.non_movie_source) {
         const auto frame=side ? side.source : selected->pointer_roster.source;
-        const auto source=at1::presented_geometry::find(frame);
-        const bool balloon=source && side && source->dialogue_serial==side.serial &&
-            source->dialogue_slot==side.slot && source->ticket.packet_epoch==at1::hud_source::epoch.load(std::memory_order_acquire);
-        if (source && (balloon || selected->pointer_roster.complete(*source)))
+        const auto &source=selected->pointer_author;
+        const bool balloon=source && side && source->dialogue_serial==side.serial && source->dialogue_slot==side.slot;
+        if (source && source->ticket.identity.source==frame &&
+            source->ticket.packet_epoch==at1::hud_source::epoch.load(std::memory_order_acquire) &&
+            (balloon || selected->pointer_roster.complete(*source)))
             selected->pointer_geometry=at1::presented_geometry::project(source,selected->id,selected->x_scale,balloon?side.dx:0);
     }
     scene_seal_selection();
@@ -7989,10 +8006,9 @@ static void scene_commit_party_group(live::PartyRecording &g,bool prepare,std::s
     if (target.id!=g.gen || unsigned(target.w)!=g.width || unsigned(target.h)!=g.height ||
         portrait_target(&target)!=g.target) return;
     namespace source=at1::ui_coordinates::source;
-    std::scoped_lock lock(at1::hud_source::mutex,at1::window_ui::display_mutex);
     if (!at1::hud_source::enabled.load(std::memory_order_relaxed) ||
-        g.ticket.epoch!=at1::hud_source::epoch.load(std::memory_order_relaxed) ||
-        !at1::window_ui::same_display(g.ticket.display,at1::window_ui::current_display)) return;
+        g.ticket.epoch!=at1::hud_source::epoch.load(std::memory_order_acquire) ||
+        !at1::window_ui::same_display(g.ticket.display,at1::window_ui::display())) return;
 
     constexpr int u=source::gs_units;
     int left=std::numeric_limits<int>::max(), right=std::numeric_limits<int>::min();

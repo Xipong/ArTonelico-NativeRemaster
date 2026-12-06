@@ -57,10 +57,8 @@ inline void add(Source &s,ui_coordinates::source::Rect r) noexcept {
     if (s.count==s.bounds.size()) {s.actions.reset();return;}
     s.bounds[s.count++]={double(r.left),double(r.top),double(r.right),double(r.bottom)};
 }
-// Defined at the existing HUD frame owner. Its one mutex, four frame slots
-// and packet epoch own both party and pointer source payloads.
+// EE finishes this payload before sealing the corresponding source picture.
 inline bool publish(Source source) noexcept;
-inline std::shared_ptr<const Source> find(std::uint64_t frame);
 // Render only, attached to one writable native color. Missing/duplicate or
 // cross-owner sprites cannot certify a partially executed source invocation.
 struct Roster {

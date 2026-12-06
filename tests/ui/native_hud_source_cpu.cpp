@@ -190,7 +190,12 @@ void pointer_group_source() {
     check(draw.hud && hud::current(*draw.hud));check(pg::parts==1 && !pg::refused);
     pg::Source authored;authored.ticket=pg::active;authored.actions=std::make_shared<const int>(1234);
     authored.actions_revision=pg::active.identity.serial;pg::add(authored,{10,20,110,70});
-    check(pg::publish(authored));const auto source=pg::find(42);check(source && source->parts==1);
+    check(pg::publish(authored));
+    const hud::ScenePartyTicket party{111,42,hud::epoch.load(),window_ui::display()};
+    check(hud::begin_party(party));hud::publish_party(party,1);
+    const auto roster=hud::seal_roster(42);
+    const auto source=roster.pointer;
+    check(roster.party.count==1 && source && source->parts==1);
     pg::Roster admitted;
     {hud::Scope scope(&*draw.hud);check(hud::active_pointer && !hud::active);const auto &p=hud::active_pointer->first;
         admitted.accept(p.frame,p.scene_invocation,p.epoch,p.reserved);}
@@ -205,14 +210,13 @@ void pointer_group_source() {
         check(!r.contains(r.right,(r.top+r.bottom)/2) && !r.contains((r.left+r.right)/2,r.bottom));
     }
     const auto held=pg::project(source,701,0.75f);
-    const hud::ScenePartyTicket party{111,42,hud::epoch.load(),window_ui::display()};
-    check(hud::begin_party(party));hud::publish_party(party,1);
-    check(hud::take_party(42).count==1 && pg::find(42)==source);
+    check(!hud::begin_party(party) && !hud::seal_roster(42).party.count);
+    check(pg::publish(authored) && hud::seal_roster(42).pointer); // repeated marker, current pointer proof
     for(unsigned frame=43;frame<49;++frame) {
         pg::begin({frame,90,7,0,13},hud::epoch.load());auto next=authored;next.ticket=pg::active;check(pg::publish(next));
     }
-    check(!pg::find(42) && *std::static_pointer_cast<const int>(held->actions)==1234);
-    hud::reset();check(!pg::find(48) && held->identity.source==42);check(!hud::current(*draw.hud));pg::cancel();
+    check(hud::seal_roster(48).pointer && *std::static_pointer_cast<const int>(held->actions)==1234);
+    hud::reset();check(!hud::seal_roster(48).pointer && held->identity.source==42);check(!hud::current(*draw.hud));pg::cancel();
 }
 void party_with_hidden_burst() {
     namespace party=ps2::at1_battle_hud;
