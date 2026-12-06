@@ -4311,7 +4311,9 @@ PictureAdmission present_scheduled_picture() {
             !exact_time && !g_present_capture.armed() && !tail_trace::range().first);
     const auto params=retained_blit_params(g_picture,drawable.texture);
     post::write_picture_uniform(params);
-    auto content=reused ? reused->sample.content : slot ? scene->content_key() : g_scene_texture.content;
+    const auto painted=reused ? reused->sample : slot ? scene->recorded_sample(*slot->target,scene_time) :
+        ::at1::vulkan_scene::VisualReuse{g_scene_texture.content,{}};
+    auto content=painted.content;
     const auto bounds=slot ? visual::output->black_content_bounds(*slot,bool(reused),params.source_width,params.source_height) : std::nullopt;
     if(slot && !reused) {
         slot->base_paint_serial=slot->paint_serial;
@@ -4321,7 +4323,7 @@ PictureAdmission present_scheduled_picture() {
     const auto receipts=encode_picture(image_encoder.get(),drawable.texture,g_picture,params,group,content,bounds,slot);
     const auto pending=g_pending_present_source.exchange(0);
     desktop_input::VisualCamera camera;
-    if (slot) if (const auto sampled=reused ? reused->sample.camera : scene->camera_at(scene_time))
+    if (const auto &sampled=painted.camera)
         camera={sampled->identity,sampled->generation,sampled->source_sample,sampled->world_to_screen,sampled->x_scale};
     g_inflight_present_source.store(pending);
     g_present_inflight.store(true);

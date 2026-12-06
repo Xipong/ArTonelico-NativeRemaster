@@ -32,6 +32,10 @@ public:
     At1VkTexture depth() const noexcept { return target_.depth; }
     EffectTarget views() const noexcept { return target_; }
     bool disjoint(const VisualTarget &) const noexcept;
+    // Each output allocation carries the recorder's evidence for its own pixels.
+    // Replacing a chart or releasing its lease also retires the evidence.
+    struct Recording { virtual ~Recording() = default; };
+    mutable std::unique_ptr<Recording> recording;
 private:
     VisualTarget(VisualLayout, std::uint64_t, At1VkTexture, At1VkTexture, std::uint32_t, float);
     VisualLayout layout_;
@@ -64,6 +68,9 @@ public:
     // Zero means that a producer has not certified its content. A nonzero
     // key changes with evaluated values/resources, never just output time.
     virtual std::uint64_t content_key() const noexcept { return 0; }
+    virtual VisualReuse recorded_sample(const VisualTarget &,std::int64_t time) const noexcept {
+        return {content_key(),camera_at(time)};
+    }
     // A render owner may certify that this sample produces exactly the
     // previously recorded scene image. An equal time/key alone proves nothing:
     // coefficients may change at the same timestamp.
