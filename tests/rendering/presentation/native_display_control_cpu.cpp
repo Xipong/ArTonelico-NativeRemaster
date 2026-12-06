@@ -124,7 +124,7 @@ bool resolve_world_uv(std::span<const std::shared_ptr<scene_source::WorldUvValue
                       std::span<std::array<std::uint32_t,2>>){std::abort();}
 void retire_world_geometry(std::uint32_t,unsigned,scene_source::VisualTime){std::abort();}
 bool publish_image_step(const at1_tim2_transfer::Upload &,std::vector<std::uint32_t> *,
-                        hw::native_image::Publication &){std::abort();}
+                        hw::native_image::Publication &,std::vector<std::uint8_t> *){std::abort();}
 void publish_image(const at1_tim2_transfer::Upload &){std::abort();}
 void publish_image(const at1_tim2_transfer::Upload &,std::vector<std::uint32_t> *){std::abort();}
 void upload_surface_pixels(std::uint64_t,unsigned,unsigned,

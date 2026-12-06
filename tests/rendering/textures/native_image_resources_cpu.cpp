@@ -79,12 +79,12 @@ static void padding() {
     std::vector<std::uint8_t> payload{0x21, 0x43, 0xa5, 0x77, 0x88};
     const auto first = owner.upload(key, {5, 1, 0x14}, payload);
     const auto first_save = owner.snapshot();
-    check(first && first->pixels->samples == std::vector<std::uint32_t>{1, 2, 3, 4, 5}, "nibble order changed");
+    for (unsigned i=0; i<5; ++i) check(first && first->sample(i)==i+1, "nibble order changed");
     payload[2] = 0xf5; payload[3] = 0; payload[4] = 0;
     check(owner.upload(key, {5, 1, 0x14}, payload) == first, "padding created an image version");
     payload[2] = 0xf6;
     const auto next = owner.upload(key, {5, 1, 0x14}, payload);
-    check(next != first && next->pixels->samples.back() == 6 && first->pixels->samples.back() == 5, "meaningful final nibble ignored");
+    check(next != first && next->sample(4) == 6 && first->sample(4) == 5, "meaningful final nibble ignored");
     check(first_save.at(0).pixels==std::vector<std::uint8_t>{0x21,0x43,0x05} &&
           owner.snapshot().at(0).pixels==std::vector<std::uint8_t>{0x21,0x43,0x06},
           "source bytes retained padding or lost their immutable revision");
@@ -207,7 +207,7 @@ static void indexed_colors() {
     // Crop from a larger, strided image through a bank at nonzero offset.
     for (const auto psm : {0x13u, 0x24u}) {
         const unsigned colors = psm == 0x13u ? 256u : 16u;
-        constexpr unsigned stride = 48, w = 33, h = 15, base = 256;
+        constexpr unsigned stride = 47, w = 33, h = 15, base = 256;
         constexpr std::array<std::uint32_t, 4> fixed{0, 0x001f, 0x83e0, 0x7c00};
         constexpr std::array<std::uint32_t, 4> expanded{0, 0x110000f8, 0x9900f800, 0x11f80000};
         std::array<std::uint32_t, 512> bank{};
@@ -216,7 +216,7 @@ static void indexed_colors() {
             bank[base + j] = ((0x80u + j % 4) << 24) | fixed[j % 4];
             covered.set(base + j);
         }
-        std::vector<std::uint8_t> bytes(psm == 0x13u ? stride * h : stride * h / 2);
+        std::vector<std::uint8_t> bytes(psm == 0x13u ? stride * h : (stride * h + 1) / 2);
         std::vector<std::uint32_t> raw, expected;
         for (unsigned y = 0; y < h; ++y) for (unsigned x = 0; x < stride; ++x) {
             const auto k = x < w ? (x * 7 + y * 13) % (colors - 1) : colors - 1;
@@ -294,7 +294,7 @@ static void ordered_upload() {
           "unobservable transfer padding closed an ordered draw batch");
     bytes[0]=0xf5;
     const auto second=owner.upload_ordered(key,layout,bytes,before_change);
-    check(barriers==1 && first->pixels->samples[0]==4 && second->pixels->samples[0]==5 && second->id==first->id,
+    check(barriers==1 && first->sample(0)==4 && second->sample(0)==5 && second->id==first->id,
           "changed contents were not published after the ordering barrier");
 
     const auto unrelated=owner.upload({2,0,0},layout,bytes);
@@ -305,7 +305,7 @@ static void ordered_upload() {
     check(!owner.release_object_ordered(99,before_retire) && barriers==1,
           "retiring a missing object closed an ordered draw batch");
     check(owner.release_object_ordered(1,before_retire) && barriers==2 && !owner.find(key) &&
-          owner.find({2,0,0})==unrelated && second->pixels->samples[0]==5,"retirement crossed an owner or invalidated a recorded lease");
+          owner.find({2,0,0})==unrelated && second->sample(0)==5,"retirement crossed an owner or invalidated a recorded lease");
     check(!owner.release_if_ordered([](SourceKey source){return source.object==1;},before_retire) && barriers==2,
           "empty filtered retirement closed an ordered draw batch");
 }
@@ -322,18 +322,21 @@ static void resumable_upload() {
         auto interrupted=owner.begin_upload(key,layout,bytes,[] {});
         check(!interrupted.advance(),"large source comparison never yielded");
     }
-    check(owner.find(key)==first && first->pixels->samples.back()==1,"cancelled source leaked staged texels");
-    auto replacement=owner.begin_upload(key,layout,bytes,[] {});
+    check(owner.find(key)==first && first->sample(count-1)==1,"cancelled source leaked staged texels");
+    const auto *allocation=bytes.data();
+    auto replacement=owner.begin_upload(key,layout,bytes,[] {},nullptr,&bytes);
     unsigned turns=0;
     while(!replacement.advance()) {
         ++turns;
         check(owner.find(key)==first,"an unfinished image replaced the retained source");
     }
     const auto next=replacement.result();
-    check(turns && next->pixels->samples.size()==count && next->pixels->samples.back()==4 &&
-          next->pixels->samples[count-2]==2 && next->source_bytes().back()==4,
+    check(turns && next->complete() && next->sample(count-1)==4 &&
+          next->sample(count-2)==2 && next->source_bytes().back()==4,
           "partial decode lost its cursor or padding mask");
-    const auto alias=owner.upload({78},layout,bytes);
+    check(next->source_bytes().data()==allocation && next->pixels->samples.empty(),
+          "indexed FIFO transfer allocated a second image plane");
+    const auto alias=owner.upload({78},layout,next->source_bytes());
     check(alias->pixels==next->pixels,"independent source could not reuse the completed pixel revision");
 }
 

@@ -713,7 +713,7 @@ bool native_shape(const Request &r,const owned_image::Texture &texture) {
         image->format==((r.tex0>>20)&63u) && tw<=10 && th<=10 &&
         texture.width>=(1u<<tw) && texture.height>=(1u<<th) &&
         image->width>=texture.width && image->height>=texture.height &&
-        image->pixels && std::uint64_t(image->width)*image->height==image->pixels->samples.size();
+        image->complete();
 }
 }
 std::string Consumer::native_hash(const Request &r,const owned_image::Texture &texture) {
@@ -731,7 +731,7 @@ std::string Consumer::native_hash(const Request &r,const owned_image::Texture &t
         struct IncompleteImage {};
         const auto pixel=[&](unsigned x,unsigned y) {
             if (x>=image.width || y>=image.height) throw IncompleteImage{};
-            return image.pixels->samples[std::size_t(y)*image.width+x];
+            return image.sample(std::size_t(y)*image.width+x);
         };
         const auto block=[&](unsigned x,unsigned y) {
             // Compatibility filenames encode GS block order. Serialize one
@@ -796,7 +796,7 @@ SourceMatch Consumer::native_source_match(const Request &r,const owned_image::Te
     if (image.width<width || image.height<height) return {};
     const auto bucket=source_shapes_.find(tim2_shape(tim2_psm_class(psm),tw,th));
     if (bucket==source_shapes_.end()) return {};
-    const auto pixel=[&](unsigned i) {return image.pixels->samples[std::size_t(i/width)*image.width+i%width];};
+    const auto pixel=[&](unsigned i) {return image.sample(std::size_t(i/width)*image.width+i%width);};
     const auto shortlist=bucket->second.find(tim2_probe(width*height,pixel));
     if (shortlist==bucket->second.end()) return {};
     const auto bits=count==16 ? 4u : count ? 8u : color16 ? 16u : psm==1 ? 24u : 32u;
@@ -1129,7 +1129,7 @@ std::shared_ptr<const TextureSnapshot> Consumer::snapshot_native_region(const Re
         // including when a DDS replacement is already resident.
         if (!replacement || count) {
             for (unsigned y=0;y<used.height;++y) for (unsigned x=0;x<used.width;++x) {
-                auto value=image.pixels->samples[std::size_t(used.y+y)*image.width+used.x+x];
+                auto value=image.sample(std::size_t(used.y+y)*image.width+used.x+x);
                 if (count) {
                     const auto index=texture.palette_first+(value&(count-1));
                     if (!texture.palette->valid[index]) return fail(SnapshotStatus::unknown_palette);

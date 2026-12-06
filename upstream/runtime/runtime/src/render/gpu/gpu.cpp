@@ -3249,12 +3249,12 @@ void publish_image(const at1_tim2_transfer::Upload &source,std::vector<std::uint
 }
 
 bool publish_image_step(const at1_tim2_transfer::Upload &source,std::vector<std::uint32_t> *owned_words,
-                        owned_image::Publication &cursor) {
+                        owned_image::Publication &cursor,std::vector<std::uint8_t> *owned_bytes) {
     if(!cursor) {
         if(!source.valid() || !g_pc_scene || source.width>2048 || source.height>2048)
             throw std::runtime_error("Invalid native image publication");
         cursor=g_native_images.begin_upload({source.source.object,source.source.part,source.source.bank},
-            {source.width,source.height,source.format},source.pixels,[] {},owned_words);
+            {source.width,source.height,source.format},source.pixels,[] {},owned_words,owned_bytes);
     }
     if(!cursor.advance())return false;
     if(!cursor.result())throw std::runtime_error("Cannot publish native image resource");
