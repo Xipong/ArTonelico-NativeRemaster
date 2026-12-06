@@ -845,7 +845,7 @@ def inventory_dependencies(payload: Payload) -> dict:
                     fail('unbundled runtime dependency: ' + name + ' -> ' + dep)
                 resolutions[kind + ':' + dep] = resolution
         result[name] = {**info, 'resolutions': resolutions}
-    result['dynamic_loads'] = {'vulkan': 'Vulkan 1.3+ loader; ash/Naga/gpu-allocator linked in the native renderer',
+    result['dynamic_loads'] = {'vulkan': 'Vulkan 1.3+ loader; ash/gpu-allocator linked in the native renderer',
                                'live_compilers': 'EE/VU live compilation disabled at game startup',
                                'limits': 'PE closure is not a GPU/audio/gameplay/Proton acceptance test'}
     return result
@@ -1345,7 +1345,7 @@ def prepare(args):
         add_project_sources(payload, args.project, exclude={'config/gs-portable-source-binding.json', 'config/gs-external-source-binding.json'})
         add_source_tree(payload, args.runtime_source, runtime, 'upstream/runtime')
         dependencies = {'compile_time_only': ['Clang/llvm-mingw', 'CMake', 'Ninja',
-                                               'Python 3.10+', 'SDL2 2.32.10 devel', 'Rust 1.93+, libclang, native Vulkan ash/Naga (Cargo.lock)'],
+                                               'Python 3.10+', 'SDL2 2.32.10 devel', 'Rust 1.93+, libclang, native Vulkan ash/gpu-allocator (Cargo.lock), glslangValidator and spirv-val'],
                         'original_game': 'matching boot.elf for code regeneration; import component data offline for runtime use',
                         'reproducibility': 'source/input provenance; not a bit-for-bit reproducible binary claim'}
     payload.add('NOTICES.md', (
