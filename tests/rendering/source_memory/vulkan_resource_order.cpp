@@ -305,6 +305,62 @@ static void attachments(Context &c) {
     at1VkBufferRelease(b);std::puts("PASS attachments: render clear, initialized depth contents, released attachment views");
 }
 
+static void rectangular_clears(Context &c) {
+    const auto usage=At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_CopySrc;
+    const auto color=texture(c,At1VkTextureFormat_RGBA8Unorm,usage,1,1,true);
+    const auto raw=texture(c,At1VkTextureFormat_R32Uint,usage);
+    const auto depth=texture(c,At1VkTextureFormat_Depth32Float,At1VkTextureUsage_DepthStencilAttachment|At1VkTextureUsage_CopySrc);
+    const auto output=c.buffer(3072,At1VkBufferUsage_CopyDst,At1VkMemory_Readback);
+    At1VkRenderPassColorAttachment colors[]{AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT,AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT};
+    colors[0].view=color;colors[1].view=raw;
+    for (auto &a:colors) a.storeOp=At1VkStoreOp_Store;
+    auto z=AT1_VK_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
+    z.view=depth;z.depthStoreOp=At1VkStoreOp_Store;
+    auto desc=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;
+    desc.colorAttachmentCount=2;desc.colorAttachments=colors;desc.depthStencilAttachment=&z;
+    for (const bool deferred:{false,true}) {
+        const auto initialize=c.encoder();
+        colors[0].loadOp=colors[1].loadOp=z.depthLoadOp=At1VkLoadOp_Clear;
+        colors[0].clearValue={1,0,0,1};colors[1].clearValue.r=0x12345678;z.depthClearValue=0.25f;
+        const auto pass=at1VkEncoderBeginRenderPass(initialize,&desc);
+        require(pass,"initialize all three planes");at1VkRenderPassEnd(pass);
+        c.submit(c.finish(initialize));
+        const auto initial_version=at1VkTextureDisplayPaint(color);
+        const auto encoder=deferred ? at1VkBeginDeferredEncoding(c.device) : c.encoder();
+        colors[0].loadOp=colors[1].loadOp=z.depthLoadOp=At1VkLoadOp_Load;
+        colors[0].clearValue={0,1,0,1};colors[1].clearValue.r=0xfedcba98;z.depthClearValue=0.75f;
+        require(at1VkEncoderClearRenderRectangles(encoder,&desc,0,nullptr),"empty clear preserves the published paint");
+        require(at1VkTextureDisplayPaint(color)==initial_version,"empty clear leaves color version intact");
+        At1VkRect2D rects[]{{1,1,2,1},{2,3,1,1}};
+        require(at1VkEncoderClearRenderRectangles(encoder,&desc,2,rects),"record disjoint rectangular clears");
+        require(!at1VkTextureDisplayPaint(color),"unsubmitted sparse clear owns the next color version");
+        rects[0]=rects[1]={0,0,4,4}; // The deferred packet owns its rectangles.
+        copy_read(c,encoder,color,output,0);copy_read(c,encoder,raw,output,1024);copy_read(c,encoder,depth,output,2048);
+        const auto bytes=c.read(output,3072,c.submit(c.finish(encoder)));
+        require(at1VkTextureDisplayPaint(color)!=initial_version,"submitted rectangle clear publishes its color");
+        for(unsigned y=0;y<4;++y) for(unsigned x=0;x<4;++x) {
+            const bool changed=(y==1 && x>=1 && x<=2) || (y==3 && x==2);
+            const auto offset=y*256+x*4;
+            const std::uint8_t red[]{255,0,0,255},green[]{0,255,0,255};
+            std::uint32_t bits;float value;
+            std::memcpy(&bits,bytes.data()+1024+offset,4);std::memcpy(&value,bytes.data()+2048+offset,4);
+            require(!std::memcmp(bytes.data()+offset,changed?green:red,4) &&
+                    bits==(changed?0xfedcba98u:0x12345678u) && value==(changed?0.75f:0.25f),
+                    "sparse clear preserves holes and border of all three planes");
+        }
+    }
+    const auto invalid=at1VkBeginDeferredEncoding(c.device);
+    desc.renderArea[0]=desc.renderArea[1]=1;desc.renderArea[2]=desc.renderArea[3]=2;
+    const At1VkRect2D outside{0,0,1,1};
+    const auto old_errors=c.validations;c.expect_validation=true;
+    require(!at1VkEncoderClearRenderRectangles(invalid,&desc,1,&outside),"reject clear outside caller's render area");
+    require(c.validations==old_errors+1 && !at1VkEncoderFinish(invalid),"invalid clear cannot be submitted");
+    c.expect_validation=false;
+    at1VkEncoderRelease(invalid);
+    at1VkBufferRelease(output);at1VkTextureRelease(color);at1VkTextureRelease(raw);at1VkTextureRelease(depth);
+    std::puts("PASS rectangular color, integer and native depth clears, immediate and deferred");
+}
+
 static void reused_scene_targets(Context &c) {
     // The same storage-capable color and depth targets are loaded in adjacent
     // passes, read by transfer, then reused in another submission. Record the
@@ -1007,7 +1063,7 @@ int main(int argc,char**argv){
         upload_reservation(c);
         reader_publication(c);
         reused_scene_targets(c);
-        host_ranges(c);textures(c);upload_pages(c);attachments(c);released_device_recordings(c);error_callback_reentry(c);concurrent_submissions(c);concurrent_completion(c);completion(c);
+        host_ranges(c);textures(c);upload_pages(c);attachments(c);rectangular_clears(c);released_device_recordings(c);error_callback_reentry(c);concurrent_submissions(c);concurrent_completion(c);completion(c);
 #ifdef AT1_TEST_XLIB
         if (x11.display) surface_acquisition(c, x11);
 #endif

@@ -237,6 +237,71 @@ unsafe fn begin_render_pass(handle: At1VkEncoder, desc: *const At1VkRenderPassDe
     });
     handle.cast()
 }
+// Keep the whole image lease and its published write version in the ordinary
+// render encoder. The bounds limit native load/store work around sparse clears.
+#[no_mangle]
+pub unsafe extern "C" fn at1VkEncoderClearRenderRectangles(
+    handle: At1VkEncoder, desc: *const At1VkRenderPassDescriptor,
+    count: usize, rects: *const At1VkRect2D,
+) -> At1VkBool {
+    if handle.is_null() || desc.is_null() { return 0; }
+    let owner = ref_handle::<Encoder, _>(handle);
+    let Some(encoder) = owner.outside_pass() else { return 0 };
+    if count == 0 { return 1; }
+    if rects.is_null() || count > u32::MAX as usize
+        || count > isize::MAX as usize / std::mem::size_of::<At1VkRect2D>()
+    {
+        render_error(&owner.device, encoder, "Invalid attachment clear rectangle list");
+        return 0;
+    }
+    if begin_render_pass(handle, desc, false).is_null() { return 0; }
+    let pass = (*owner.pass.get()).take().unwrap();
+    let encoder = owner.state_mut();
+    let targets = &pass.targets;
+    let stored = |load, store| load == At1VkLoadOp_Load && store == At1VkStoreOp_Store;
+    // Only ordinary color and writable depth attachments have a rectangular
+    // clear contract. Stencil, feedback and shader storage require other access.
+    if (targets.colors.iter().all(Option::is_none) && targets.depth.is_none())
+        || targets.colors.iter().flatten().any(|c| !stored(c.load, c.store))
+        || targets.depth.as_ref().is_some_and(|d| d.depth_readonly
+            || d.view.range().aspect_mask != vk::ImageAspectFlags::DEPTH
+            || !stored(d.depth_load, d.depth_store))
+        || targets.field_samples.is_some() || targets.ordered_images.iter().any(Option::is_some)
+    {
+        render_error(&owner.device, encoder, "Rectangular clears require stored color or writable depth attachments");
+        return 0;
+    }
+    let area = pass.render_area;
+    let x0 = area.offset.x as u32;
+    let y0 = area.offset.y as u32;
+    let right = x0 + area.extent.width;
+    let bottom = y0 + area.extent.height;
+    let (mut x, mut y, mut x2, mut y2) = (right, bottom, x0, y0);
+    let mut clears = smallvec::SmallVec::<[vk::ClearRect; 4]>::new();
+    for r in slice(rects, count) {
+        if r.width == 0 || r.height == 0 || r.x < x0 || r.y < y0
+            || r.x.checked_add(r.width).is_none_or(|end| end > right)
+            || r.y.checked_add(r.height).is_none_or(|end| end > bottom)
+        {
+            render_error(&owner.device, encoder, "Clear rectangle outside render area");
+            return 0;
+        }
+        x = x.min(r.x); y = y.min(r.y);
+        x2 = x2.max(r.x + r.width); y2 = y2.max(r.y + r.height);
+        clears.push(vk::ClearRect::default().layer_count(1).rect(vk::Rect2D {
+            offset: vk::Offset2D { x: r.x as i32, y: r.y as i32 },
+            extent: vk::Extent2D { width: r.width, height: r.height },
+        }));
+    }
+    let bounds = vk::Rect2D {
+        offset: vk::Offset2D { x: x as i32, y: y as i32 },
+        extent: vk::Extent2D { width: x2 - x, height: y2 - y },
+    };
+    targets.begin(encoder, pass.color_count, bounds, false, &clears);
+    encoder.emit(Command::EndRendering);
+    encoder.end_access();
+    1
+}
 unsafe fn with_render(
     handle: At1VkRenderPass,
     operation: impl FnOnce(&Device, &mut EncoderState, &mut RenderState),
@@ -507,7 +572,7 @@ impl RenderTargets<'_> {
     }
 
     unsafe fn begin(&self, encoder: &mut EncoderState, color_count: usize,
-                    scissor: vk::Rect2D, pad_colorless: bool) {
+                    scissor: vk::Rect2D, pad_colorless: bool, clear_rects: &[vk::ClearRect]) {
         let fragment = vk::PipelineStageFlags2::FRAGMENT_SHADER;
         if let Some(buffer) = &self.field_samples {
             // The gather writes primitive samples. The subsequent field draw
@@ -650,13 +715,13 @@ impl RenderTargets<'_> {
             }
         }
         encoder.emit_access_barriers();
-        encoder.begin_rendering(pass);
+        encoder.begin_rendering(pass, clear_rects);
     }
 }
 impl RenderState {
     unsafe fn open(&mut self, device: &Device, encoder: &mut EncoderState, drawing: bool) {
         self.targets.begin(encoder, self.color_count, self.render_area,
-            device.adapter.driver_id == vk::DriverId::MESA_LLVMPIPE);
+            device.adapter.driver_id == vk::DriverId::MESA_LLVMPIPE, &[]);
         if drawing {
             encoder.emit(Command::Viewport(self.viewport));
             encoder.emit(Command::Scissor(self.scissor));

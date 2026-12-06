@@ -1020,6 +1020,10 @@ typedef struct At1VkDeviceDescriptor {
     AT1_VK_UNCAPTURED_ERROR_CALLBACK_INFO_INIT AT1_VK_COMMA \
 })
 
+typedef struct At1VkRect2D {
+    uint32_t x, y, width, height;
+} At1VkRect2D;
+
 typedef struct At1VkRenderPassDescriptor {
     At1VkStringView label;
     size_t colorAttachmentCount;
@@ -1208,6 +1212,10 @@ void at1VkEncoderInsertDebugMarker(At1VkEncoder encoder, At1VkStringView label);
  * separate draws belong at an explicit scope boundary. */
 /* The pass borrows its encoder until End. Releasing the encoder cancels unfinished recording. */
 At1VkRenderPass at1VkEncoderBeginColorInputPass(At1VkEncoder commandEncoder, At1VkRenderPassDescriptor const * descriptor);
+/* Clear the listed rectangles to the descriptor's attachment clear values.
+ * Supply LOAD/STORE for each color target and any writable depth-only target.
+ * All rectangles must fit the render area. An empty list preserves all pixels. */
+At1VkBool at1VkEncoderClearRenderRectangles(At1VkEncoder encoder, At1VkRenderPassDescriptor const *descriptor, size_t count, At1VkRect2D const *rects);
 At1VkRenderPass at1VkEncoderBeginRenderPass(At1VkEncoder commandEncoder, At1VkRenderPassDescriptor const * descriptor);
 void at1VkEncoderClearBuffer(At1VkEncoder commandEncoder, At1VkBuffer buffer, uint64_t offset, uint64_t size);
 /* A native Upload page has one recording/submission owner. Reservation returns
