@@ -445,6 +445,7 @@ int bench(unsigned w,unsigned h,unsigned warmup,unsigned samples,const char *pat
             std::printf("FULL %u %.6f\n",phase,total);
         if(frame>=warmup && frame<warmup+samples) {
             std::printf("SAMPLE %u %.6f exports=%u folds=%u color_copies=%u\n",phase,elapsed,counts.depth,counts.field,counts.world_color_copies);
+            std::printf("RECEIPT %u %llu\n",phase,static_cast<unsigned long long>(completed));
             std::printf("STAGES %u %.6f %.6f %.6f %.6f %.6f\n",phase,
                 wall_ms(overall_start,start),wall_ms(start,recorded),
                 wall_ms(recorded,submitted),wall_ms(submitted,retired),cpu_end-cpu_start);
