@@ -125,15 +125,23 @@ impl EncoderState {
             old.image == texture.raw && same_range(old.subresource_range, range))
             .map(|index| native.pending_images.swap_remove(index));
         let from = before.map_or(boundary, |old| image_access(old.src_stage_mask, old.src_access_mask, old.old_layout));
-        if image_hazard(from, access) {
-            let dst = if before.is_some() && access.layout == boundary.layout {
+        let publish_boundary = before.is_some() && access.layout == boundary.layout;
+        let dependency = image_hazard(from, access);
+        if dependency {
+            let dst = if publish_boundary {
                 image_access(access.stage | boundary.stage, access.access | boundary.access, access.layout)
             } else { access };
             native.image_barriers.push(image_barrier(texture, range, from, dst));
         }
-        // Keep earlier write scopes for later implicit readers, even if this
-        // operation only reads or writes a rectangle inside the same range.
-        let source = if before.is_some() {
+        // A read already covered by the stable boundary needs no release
+        // when the dependency above also published all predecessor writes
+        // to that boundary, on the same subresources. Otherwise carry the
+        // predecessor scopes forward for later implicit readers.
+        let stable_read = dependency && publish_boundary
+            && !image_hazard(access, boundary)
+            && boundary.stage.contains(access.stage)
+            && boundary.access.contains(access.access);
+        let source = if before.is_some() && !stable_read {
             image_access(access.stage | from.stage, access.access | from.access, access.layout)
         } else { access };
         if image_hazard(source, boundary) {

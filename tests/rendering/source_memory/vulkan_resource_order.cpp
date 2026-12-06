@@ -1137,6 +1137,41 @@ static void reader_publication(Context &c) {
         require(!std::memcmp(bytes.data(),&stamp,4),"implicit shader image consumer sees preceding copy");
     }
     at1VkTextureRelease(copied);at1VkBufferRelease(upload);
+
+    // Ordered attachment -> sampled read -> unrelated work -> another
+    // attachment write. The first sampled read must observe the old texel,
+    // and a later implicit sampler and transfer must both see the new one.
+    td.usage=At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_TextureBinding|At1VkTextureUsage_CopySrc;
+    const auto target=at1VkDeviceCreateTexture(c.device,&td);
+    texture_entry.textureView=target;
+    auto attachment=AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT;
+    attachment.view=target;attachment.loadOp=At1VkLoadOp_Clear;attachment.storeOp=At1VkStoreOp_Store;
+    auto pass=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;
+    pass.colorAttachmentCount=1;pass.colorAttachments=&attachment;
+    from.texture=target;
+    for (bool deferred:{false,true}) for (bool split:{false,true}) {
+        auto make=[&](){return deferred?at1VkBeginDeferredEncoding(c.device):c.encoder();};
+        auto e=make();
+        const auto paint=[&](unsigned pixel){
+            attachment.clearValue.r=pixel;
+            const auto render=at1VkEncoderBeginRenderPass(e,&pass);
+            require(render,"begin integer attachment write");at1VkRenderPassEnd(render);
+        };
+        paint(0x01234567u);
+        image_reader.dispatch(e,{texture_entry,buffer_entry(1,result)},{{.image=target},{.buffer=result,.writable=true}});
+        buffer_writer.dispatch(e,{buffer_entry(0,source)},{{.buffer=source,.writable=true}});
+        if(split){c.submit(c.finish(e));e=make();}
+        paint(0x89abcdefu);
+        at1VkEncoderCopyBufferToBuffer(e,result,0,receipt,0,4);
+        image_reader.dispatch(e,{texture_entry,buffer_entry(1,result)},{{.buffer=result,.writable=true}});
+        at1VkEncoderCopyBufferToBuffer(e,result,0,receipt,4,4);
+        at1VkEncoderCopyTextureToBuffer(e,&from,&to,&extent);
+        const auto bytes=c.read(receipt,12,c.submit(c.finish(e)));
+        const std::uint32_t expected[]{0x01234567u,0x89abcdefu,0x89abcdefu};
+        require(!std::memcmp(bytes.data(),expected,sizeof expected),
+                "stable read observes the first paint before overwrite and publishes the second paint");
+    }
+    at1VkTextureRelease(target);
     at1VkTextureRelease(view); at1VkTextureRelease(image);
     at1VkBufferRelease(source); at1VkBufferRelease(result); at1VkBufferRelease(receipt);
     std::puts("PASS write publication survives transfer reads before later-list shader readers");
