@@ -11,10 +11,13 @@ CORE = (
     "tests/rendering/presentation/test_presentation_handoff.py",
     "tests/runtime/test_lzr_rejection.py",
     "tests/rendering/presentation/test_visual_clock.py",
+    "tests/input/test_native_input_events.py::test_timeline",
 )
 RUNTIME = CORE + (
     "tests/runtime/test_lzr_codec.py",
     "tests/resources/test_asset_workspace_cli.py",
+    "tests/resources/test_native_disc_resources.py::NativeDiscResources",
+    "tests/build_tools/test_composition_delivery.py::test_source_archive_rejects_missing_or_changed_resource_importer",
     "tests/test_component_disc_reader.py::test_installed_file_reads",
     "tests/test_component_disc_reader.py::test_short_component_read_does_not_publish_and_can_retry",
     "tests/test_component_disc_reader.py::test_layout_admits_more_directories_than_the_admission_cache",
@@ -34,6 +37,7 @@ RUNTIME = CORE + (
     "tests/ui/test_native_text_flow.py",
     "tests/ui/test_native_settings_schema.py",
     "tests/input/test_native_input_protocol.py",
+    "tests/input/test_native_input_events.py::test_live_and_recorded_controller_ticks",
     "tests/input/test_pointer_presentation_retirement.py",
     "tests/input/test_keymap_atomic_file.py",
     "tests/audio/test_audio_codec_boundary.py",
