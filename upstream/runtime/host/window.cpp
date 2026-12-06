@@ -2972,6 +2972,14 @@ bool open_window(bool fullscreen) {
         SDL_Quit();
         return false;
     }
+    try {
+        ps2::at1_system_menu::prepare_pc_font(ps2::os::path(base_path.get()));
+    } catch (const std::exception &error) {
+        std::fprintf(stderr, "[settings] Cannot prepare the bundled settings font: %s\n", error.what());
+        g_cursor.release();
+        SDL_Quit();
+        return false;
+    }
     // button layouts for pads SDL does not know by itself: a gamecontrollerdb.txt next to ps2run (SDL_GAMECONTROLLERCONFIG_FILE
     // and SDL_GAMECONTROLLERCONFIG work too)
     {

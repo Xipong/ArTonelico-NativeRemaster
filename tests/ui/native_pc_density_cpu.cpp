@@ -1,8 +1,8 @@
 #include "../../native/at1_text_renderer.hpp"
 // Actual native PC-page producer, with controlled admitted RAM/font/sink.
 // No generated AOT, GDI, game or GPU is exercised by this component fixture.
-#include "../../native/at1_system_menu.cpp"
 #define STB_TRUETYPE_IMPLEMENTATION
+#include "../../native/at1_system_menu.cpp"
 #include "at1_caption_outline.hpp"
 #include "at1_pc_caption_font.hpp"
 #include <fstream>

@@ -17,10 +17,16 @@ int main(int argc, char **argv) {
         at1::native_ui::pc_caption_rasterizer.store(caption);
         return ps2::at1_system_menu::rasterize_pc_glyph(scalar, actual) && actual.advance == 23 ? 0 : 11;
     }
+    const auto root = std::filesystem::path(argv[0]).parent_path();
+    try {
+        ps2::at1_system_menu::prepare_pc_font(root);
+    } catch (const std::exception &error) {
+        if (mode == "refuse") return 0;
+        std::cerr << error.what() << '\n'; return 16;
+    }
     const bool ready = ps2::at1_system_menu::rasterize_pc_glyph(scalar, actual);
     if (mode == "refuse") return ready ? 12 : 0;
     using namespace ps2::at1_text;
-    const auto root = std::filesystem::path(argv[0]).parent_path();
     NativeFontConfig expected{root / "assets/fonts/mplusrounded1c/MPLUSRounded1c-Medium.ttf",
         "Rounded Mplus 1c Medium", 500, mode == "edited" ? 18 : 20, mode == "edited" ? 18 : 19};
     if (mode == "serif") {

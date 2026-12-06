@@ -30,17 +30,24 @@ class Font {
 public:
     // stb_truetype requires trusted bytes. Validate the entire pinned font
     // before inspecting its SFNT tables and keep those bytes alive while used.
-    explicit Font(std::span<const std::uint8_t> bytes) {
-        if (identity::sha256(bytes) != font_sha)
+    using Admit = bool (*)(const identity::Hash &);
+    explicit Font(std::span<const std::uint8_t> bytes,
+                  Admit admit = [](const identity::Hash &hash) { return hash == font_sha; }) {
+        if (!admit(identity::sha256(bytes)))
             throw std::runtime_error("caption font identity");
         if (!stbtt_InitFont(&font_, bytes.data(), 0))
             throw std::runtime_error("caption font tables");
     }
 
     Glyph rasterize(unsigned codepoint, unsigned em) const {
+        if (em < 8 || em > 32) throw std::runtime_error("caption glyph coverage");
+        return rasterize_pixels(codepoint, em * 4);
+    }
+
+    Glyph rasterize_pixels(unsigned codepoint, unsigned em_pixels) const {
         const int index = stbtt_FindGlyphIndex(&font_, int(codepoint));
-        if (!index || em < 8 || em > 32) throw std::runtime_error("caption glyph coverage");
-        const float scale = stbtt_ScaleForMappingEmToPixels(&font_, float(em * 4));
+        if (!index || !em_pixels || em_pixels > 128) throw std::runtime_error("font glyph coverage");
+        const float scale = stbtt_ScaleForMappingEmToPixels(&font_, float(em_pixels));
         int advance = 0;
         stbtt_GetGlyphHMetrics(&font_, index, &advance, nullptr);
         Glyph result;
