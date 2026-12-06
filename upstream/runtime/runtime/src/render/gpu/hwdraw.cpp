@@ -1475,7 +1475,11 @@ At1VkTexture feedback_image(At1VkDevice device,unsigned width,unsigned height,At
 }
 
 struct Gen;
-enum class DepthAuthority { paired, raster, raster_and_raw_ceiling };
+enum class DepthAuthority { paired, paired_from_raster, raster, raster_and_raw_ceiling };
+
+constexpr bool raw_depth_pending(DepthAuthority value) noexcept {
+    return value==DepthAuthority::raster || value==DepthAuthority::raster_and_raw_ceiling;
+}
 struct SceneDepth {
     // Banks with complete, unpainted source compositions, in write order.
     // The bank unregisters before releasing this owner or its color storage.
@@ -1500,9 +1504,9 @@ struct SceneDepth {
     bool sampled_integer_ = false;
     // Empty while pending means the source may have changed anywhere.
     scene_snapshot_batch::Rect dirty_integer_{};
-    bool integer_pending() const noexcept { return authority!=DepthAuthority::paired; }
+    bool integer_pending() const noexcept { return raw_depth_pending(authority); }
     bool raster_supplies_integer() const noexcept {
-        return authority==DepthAuthority::raster ||
+        return authority==DepthAuthority::raster || authority==DepthAuthority::paired_from_raster ||
             (authority==DepthAuthority::paired && exact_float_view && z24_range);
     }
     void adopt_copied_depth(const SceneDepth &source) noexcept {
@@ -1566,6 +1570,8 @@ struct SceneDepth {
     void native_write(bool paired,std::uint32_t upper_bound) noexcept {
         checkpoint_z={};
         backdrop_depth_clear=false;
+        if (authority==DepthAuthority::paired_from_raster && (!paired || upper_bound>0xffffffu))
+            authority=DepthAuthority::paired;
         exact_float_view &= paired;
         z16_range &= upper_bound<=0xffffu;
         z24_range &= upper_bound<=0xffffffu;
@@ -3042,7 +3048,8 @@ void SceneDepth::ensure_integer(At1VkEncoder encoder,unsigned width,unsigned hei
     if(trace)tail_trace::event("scene-depth-export",frame,authority==DepthAuthority::raster,box.area(),
         begin,tail_trace::Clock::now());
     if (box==dirty) {
-        authority=DepthAuthority::paired;
+        if (authority==DepthAuthority::raster) authority=DepthAuthority::paired_from_raster;
+        else authority=DepthAuthority::paired;
         dirty_integer_={};
     } else {
         dirty_integer_={};
@@ -12213,7 +12220,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         // the repair only while the matching replay depth revision is live.
         if (room_background && prior_room.background.lock()==room_background &&
             (!field_patch.area() || (prior_room.depth_revision==old_depth_revision &&
-                initial->exact_float_view && initial->z24_range && initial->authority==DepthAuthority::paired)))
+                initial->exact_float_view && initial->z24_range && !raw_depth_pending(initial->authority))))
             previous_suffix=prior_room.suffix;
         suffix=Box{};
         auto n=cache_prefix ? geometry->prefix_draws : world_prefix.key->screen.size();

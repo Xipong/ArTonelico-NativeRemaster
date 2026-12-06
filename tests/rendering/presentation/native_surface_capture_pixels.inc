@@ -373,7 +373,12 @@ void native_surface_capture_pixels() {
             command=at1VkEncoderFinish(encoder);
             need(command && at1VkSubmit(g_device,1,&command),"submit the first integer consumer after restore");
             at1VkCommandBufferRelease(command);at1VkEncoderRelease(encoder);
-            need(read_sample(restored.integer,0,0)==4,"ordered raw reader rounds the restored half-step to even");
+            need(read_sample(restored.integer,0,0)==4 && !restored.depth_owner->integer_pending() &&
+                 restored.depth_owner->raster_supplies_integer(),
+                 "a completed raw export keeps its rounded D32 provenance at the half-step");
+            ps2::state::Writer exported;gpu::surface_state(exported);
+            need(exported.out==raster.out && !hw::scene_checkpoint_planes(restored).planes[1],
+                 "checkpoint after a raw reader still downloads only the canonical depth");
         }
     }
     std::cout<<"Native surface capture at "<<g_scale<<"x: both banks, sample zero, wide chart, interleaved writes, held leases, resize and restore preserve RGB and depth.\n";
