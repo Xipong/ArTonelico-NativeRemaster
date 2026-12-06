@@ -19,7 +19,7 @@ int main(int argc,char **argv) {
     assert(capture.armed()&&capture.requested(42)&&!capture.requested(44));
     capture.discard_before(42);
     assert(!capture.requested(41)&&capture.requested(42)&&capture.requested(43));
-    const std::uint32_t blit[8]{640,448,0,0,0,2,1,0};
+    const ps2::native_video::BlitParams blit{640,448,2,1,0};
     vulkan_test::Gpu gpu("vulkan-cpu");
     const auto device = gpu.device.get();
     const At1VkExtent3D extent{2,1,1};

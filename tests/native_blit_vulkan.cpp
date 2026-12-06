@@ -1,5 +1,6 @@
 #include <at1/vulkan.h>
 #include "native_pipeline_layout.hpp"
+#include "../upstream/runtime/runtime/include/ps2/presentation_blit.hpp"
 
 #include <array>
 #include <cstdint>
@@ -11,6 +12,7 @@
 #include <type_traits>
 
 namespace {
+using namespace ps2::native_video;
 template<auto Release>
 struct ReleaseHandle {
     template<class T> void operator()(T *handle) const { Release(handle); }
@@ -109,13 +111,14 @@ struct BlitProbe {
         return handle;
     }
 
-    void render(const void *fields, const std::uint32_t (&params)[8],
-                const std::uint32_t *scissor, std::uint8_t *out) {
-        const auto sw = params[0], sh = params[1];
-        const auto w=params[5],h=params[6];
+    void render(const void *fields, const BlitParams &params,
+                const std::uint32_t *scissor, std::uint8_t *out, bool general) {
+        const auto sw = params.source_width, sh = params.source_height;
+        const auto w=params.target_width,h=params.target_height;
         const std::size_t field_bytes = std::size_t(sw) * sh * 4;
         const At1VkExtent3D size{w, h, 1};
-        auto params_gpu = buffer(sizeof params, At1VkBufferUsage_Uniform, params);
+        const auto uniform=blit_uniform(params);
+        auto params_gpu = buffer(sizeof uniform, At1VkBufferUsage_Uniform, &uniform);
         const At1VkExtent3D source_size{sw,sh,1};
         auto uploaded=texture(source_size,At1VkTextureUsage_CopyDst|At1VkTextureUsage_TextureBinding);
         auto destination=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;
@@ -152,10 +155,9 @@ struct BlitProbe {
         {
             const auto pass = at1VkEncoderBeginRenderPass(encoder.get(), &desc);
             require(bool(pass), "begin blit pass");
-            const bool exact = (params[7] & 0x80000000u) && sw == w && sh == h;
-            const bool fractional = (params[7] & 0x80000000u) &&
-                ((4 * sw == 5 * w && 4 * sh == 5 * h) || (2 * sw == 3 * w && 2 * sh == 3 * h));
-            at1VkRenderPassSetPipeline(pass, exact ? native_size.get() : fractional ? area.get() : pipeline.get());
+            const auto mode=general ? BlitPipeline::general : params.pipeline();
+            at1VkRenderPassSetPipeline(pass, mode==BlitPipeline::native_size ? native_size.get() :
+                mode==BlitPipeline::fractional_area ? area.get() : pipeline.get());
             at1VkRenderPassSetDescriptorSet(pass, 0, group.get(), 0, nullptr);
             if (scissor)
                 at1VkRenderPassSetScissorRect(pass, scissor[0], scissor[1], scissor[2], scissor[3]);
@@ -198,9 +200,20 @@ BlitProbe *blit_open(const char *shader) {
 void blit_close(BlitProbe *probe) { delete probe; }
 const char *blit_adapter(BlitProbe *probe) { return probe->name.c_str(); }
 const char *blit_error() { return error.c_str(); }
-int blit_read(BlitProbe *probe, const void *fields, const std::uint32_t (*params)[8],
-              const std::uint32_t *scissor, std::uint8_t *out) {
-    try { probe->render(fields, *params, scissor, out); return 1; }
+// Invoke exactly the production projection, then compare the affected pixels
+// with an independent full-frame render in the Python probe.
+int blit_project_region(const BlitParams *params, const std::uint32_t *source,
+                        std::uint32_t *scissor) {
+    const auto crop=project_affected_region(*params,{source[0],source[1],source[2],source[3]},
+        {0,0,params->target_width,params->target_height});
+    const auto rect=crop.rect.array();
+    std::copy(rect.begin(),rect.end(),scissor);
+    if (!crop.bounded()) return 0;
+    return crop.draws() ? 2 : 1;
+}
+int blit_read(BlitProbe *probe, const void *fields, const BlitParams *params,
+              const std::uint32_t *scissor, std::uint8_t *out, int general) {
+    try { probe->render(fields, *params, scissor, out, general != 0); return 1; }
     catch (const std::exception &e) { error = e.what(); return 0; }
 }
 }

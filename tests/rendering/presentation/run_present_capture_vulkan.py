@@ -29,7 +29,8 @@ def main():
     shader = renderer / 'blit.wgsl'
     private_launch = ROOT / 'tools/windows_private_launch.ps1'
     files = [renderer / name for name in ('gpu.cpp', 'present_capture.hpp', 'blit.wgsl')]
-    files += [RUNTIME / 'include/ps2/native_video.hpp', RUNTIME / 'include/ps2/os.hpp',
+    files += [RUNTIME / 'include/ps2/native_video.hpp', RUNTIME / 'include/ps2/presentation_blit.hpp',
+              RUNTIME / 'include/ps2/os.hpp',
               ROOT / 'native/at1_camera_projection.hpp', VULKAN / 'include/at1/vulkan.h',
               VULKAN / 'lib/at1_vulkan.dll', VULKAN / 'lib/libat1_vulkan.dll.a',
               fixture, Path(__file__), private_launch]
