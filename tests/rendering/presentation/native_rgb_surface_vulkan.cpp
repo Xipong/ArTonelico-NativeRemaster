@@ -137,6 +137,57 @@ void check_rounded_projection(Context &context,hw::SurfaceResampler &surfaces,hw
     assert(cleared.pixels(context,receipt)==seed);
 }
 
+void check_reused_capture(Context &context,hw::SurfaceResampler &surfaces) {
+    // A held menu backdrop may be drawn into either display bank. A new
+    // backdrop and a changed chart must not alter earlier recorded samples.
+    Target old_bank(context.device),new_bank(context.device);
+    Pixels seed,a,b;
+    for(unsigned i=0;i<width*height;++i) {
+        seed[0][i]=0x123456u|((16u+5u*i)<<24u);
+        seed[1][i]=0xf0000010u+i;
+        seed[2][i]=std::bit_cast<std::uint32_t>((i&1u) ? .25f : .75f);
+    }
+    a=b=seed;
+    for(unsigned i=0;i<width*height;++i) {
+        a[0][i]=(i*31139u)&0xffffffu;
+        b[0][i]=(0xf8316du-i*3971u)&0xffffffu;
+    }
+    const auto enc=at1VkBeginEncoding(context.device);assert(enc);
+    for(const auto *bank:{&old_bank,&new_bank})
+        surfaces.restore(context.device,enc,bank->attachments(),width,height,seed[0],seed[1],seed[2]);
+    std::optional<Readback> original,repeated,changed_image,changed_chart;
+    {
+        Target first(context.device),second(context.device);
+        hw::NativeRgbBinding binding_a,binding_b;
+        surfaces.restore(context.device,enc,first.attachments(),width,height,a[0],a[1],a[2]);
+        surfaces.restore(context.device,enc,second.attachments(),width,height,b[0],b[1],b[2]);
+        surfaces.copy_rgb(context.device,enc,first.views[0],.75f,binding_a,old_bank.views[0],{width,height,.75f});
+        original.emplace(context,old_bank,enc);
+        surfaces.copy_rgb(context.device,enc,second.views[0],.75f,binding_b,new_bank.views[0],{width,height,.75f});
+        changed_image.emplace(context,new_bank,enc);
+        surfaces.copy_rgb(context.device,enc,first.views[0],.75f,binding_a,new_bank.views[0],{width,height,.75f});
+        repeated.emplace(context,new_bank,enc);
+        surfaces.copy_rgb(context.device,enc,first.views[0],.75f,binding_a,old_bank.views[0],{width,height,1.f});
+        changed_chart.emplace(context,old_bank,enc);
+    }
+    // Both captures are already gone; only recorded work owns the former operands.
+    auto command=at1VkEncoderFinish(enc);assert(command);
+    auto receipt=at1VkSubmit(context.device,1,&command);assert(receipt);
+    at1VkCommandBufferRelease(command);at1VkEncoderRelease(enc);
+    auto projected=seed;
+    for(unsigned y=0;y<height;++y)for(unsigned x=0;x<width;++x) {
+        const auto i=y*width+x;
+        const unsigned column=unsigned(((float(x)+.5f)/float(width)-.5f)*.75f*float(width)+.5f*float(width));
+        projected[0][i]=(seed[0][i]&0xff000000u)|(a[0][y*width+column]&0xffffffu);
+        a[0][i]|=seed[0][i]&0xff000000u;
+        b[0][i]|=seed[0][i]&0xff000000u;
+    }
+    assert(original->pixels(context,receipt)==a);
+    assert(repeated->pixels(context,receipt)==a);
+    assert(changed_image->pixels(context,receipt)==b);
+    assert(changed_chart->pixels(context,receipt)==projected);
+}
+
 }
 int main() {
     Context context;
@@ -166,7 +217,8 @@ int main() {
     for(unsigned i=0;i<fine.size();++i)
         fine[i]=0xf0000080u|((73u*i)<<8)|(i%2u?0x00800000u:0x00190000u);
     surfaces.restore(context.device,encoder,scene.attachments(),width,height,fine,before[1],before[2]);
-    surfaces.copy_rgb(context.device,encoder,scene.views[0],.75f,fading.views[0],{width,height,.75f});
+    hw::NativeRgbBinding held_raster;
+    surfaces.copy_rgb(context.device,encoder,scene.views[0],.75f,held_raster,fading.views[0],{width,height,.75f});
     const std::array<std::uint32_t,8> original{
         0x010000ffu,0x0200ff00u,0x03ff0000u,0x04010203u,
         0x052a4b6cu,0x06020180u,0x07917253u,0x08ffffffu};
@@ -254,5 +306,6 @@ int main() {
         }
     }
     check_rounded_projection(context,surfaces,decoder);
+    check_reused_capture(context,surfaces);
     std::cout<<"Native RGB surface upload preserves alpha, both depth planes, projection and ordered source values\n";
 }

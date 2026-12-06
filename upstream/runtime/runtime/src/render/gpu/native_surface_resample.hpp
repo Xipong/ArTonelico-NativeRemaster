@@ -472,18 +472,14 @@ public:
     // Sample the held raster at the destination's pixel centers. The RGB
     // attachment mask preserves the target's alpha, with no depth attachment.
     void copy_rgb(At1VkDevice device,At1VkEncoder encoder,At1VkTexture source,
-                  float source_scale,At1VkTexture destination,Chart target,
+                  float source_scale,NativeRgbBinding &binding,At1VkTexture destination,Chart target,
                   std::optional<std::array<std::uint8_t,4>> clear={}) {
         require_ready(device);
         const auto width=at1VkTextureGetWidth(source),height=at1VkTextureGetHeight(source);
         if(!width || !height || !target.width || !target.height || !(source_scale>0.f && target.x_scale>0.f) || !std::isfinite(source_scale/target.x_scale))
             throw std::invalid_argument("Invalid captured RGB projection");
         const auto &map=projection(device,{target.width,target.height,width,height,source_scale,target.x_scale});
-        // The capture lease ends with this recorded use. Only its geometry
-        // can survive in the resampler after the capture is retired.
-        std::unique_ptr<std::remove_pointer_t<At1VkDescriptorSet>,decltype(&at1VkDescriptorSetRelease)> group(
-            bind_rgb(device,rgb_layout_,nullptr,source,map),at1VkDescriptorSetRelease);
-        record_rgb(encoder,destination,rgb_pipeline_,group.get(),0,target.width,target.height,clear);
+        record_projected(device,encoder,destination,{width,height,nullptr,source,binding},map,false,clear);
     }
     // Recorded work retains immutable upload buffers. In particular, restoring
     // another surface before submission cannot replace the first one's data.

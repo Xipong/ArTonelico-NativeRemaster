@@ -2684,7 +2684,7 @@ struct LOp {
     std::shared_ptr<const SceneSurfaceValue> surface;
     std::shared_ptr<const std::vector<std::uint32_t>> rgb24;
     ::at1::display_resources::RasterLease sampled_color;
-    std::shared_ptr<const SceneColorRead> rgb24_raster;
+    ::at1::display_resources::RasterLease rgb24_raster;
     bool rgb24_surround=false;
 };
 
@@ -7607,7 +7607,7 @@ std::shared_ptr<const void> color_lease(live::Gen &generation) {
 
 void scene_surface_rgb24(std::uint64_t resource,unsigned width,unsigned height,
                          std::shared_ptr<const std::vector<std::uint32_t>> pixels,bool surround,
-                         std::shared_ptr<const SceneColorRead> raster) {
+                         ::at1::display_resources::RasterLease raster) {
     using namespace live;
     auto *generation=surface_generation(resource);
     if(!generation || width!=generation->logical_w || height!=generation->logical_h ||
@@ -13961,7 +13961,7 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
             if(const auto &raster=op.rgb24_raster) {
                 if(raster->color==op.g->color)throw std::logic_error("Captured color aliases the menu target");
                 surface_resampler.copy_rgb(LV.ctx.device,enc,raster->color,
-                    raster->x_scale,op.g->color,target,color_clear);
+                    raster->x_scale,raster->rgb_binding,op.g->color,target,color_clear);
             } else {
                 const auto width=op.surface_layout.logical_w,height=op.surface_layout.logical_h;
                 const auto source=native_texture_decoder.acquire_rgb_surface(width,height,::at1::hd::BlockPayload(words));

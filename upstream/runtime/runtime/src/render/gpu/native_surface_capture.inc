@@ -115,7 +115,7 @@ bool read_native_surface_pixels(At1VkTexture texture,unsigned width,unsigned hei
         }
         cache=std::move(next);
     }
-    if(request.retain_raster && !cache.raster) cache.raster=std::make_shared<const hw::SceneColorRead>(cache.image);
+    if(request.retain_raster && !cache.raster) cache.raster=std::make_shared<const hw::CapturedSceneColor>(cache.image);
     return {cache.rgb,request.retain_raster ? cache.raster : nullptr,
         request.first_tile*tile_bytes,request.count*tile_bytes};
 }

@@ -20,6 +20,7 @@
 #include "at1_native_capture.hpp"
 #include "at1_scene_source.hpp"
 #include "native_raster_state.hpp"
+#include "native_rgb_binding.hpp"
 
 namespace at1::native_ui { struct Canvas; }
 namespace at1::effect_author { struct Group; }
@@ -160,10 +161,9 @@ std::array<std::uint32_t,2> scene_target_extent(const SceneBatch &);
 std::optional<scene_source::RoomViewport> scene_room_viewport(std::uint64_t color,std::uint64_t depth,
                                                               unsigned width,unsigned height) noexcept;
 void scene_display_target(const SceneBatch &);
-struct SceneColorRead;
 void scene_surface_rgb24(std::uint64_t resource,unsigned width,unsigned height,
                          std::shared_ptr<const std::vector<std::uint32_t>> pixels,bool surround=false,
-                         std::shared_ptr<const SceneColorRead> raster={});
+                         ::at1::display_resources::RasterLease raster={});
 
 // Direct source-resource submission. Local geometry belongs to the location,
 // independently of camera samples and presentation targets. Material words are
@@ -265,6 +265,12 @@ struct SceneColorRead {
     float x_scale{1};
     std::uint32_t color_format{};
     explicit operator bool() const { return color && owner && resource && generation; }
+};
+// The backdrop capture, rather than a reusable surface or the recorder,
+// owns the sampling binding for this exact retained color version.
+struct CapturedSceneColor final : SceneColorRead {
+    mutable NativeRgbBinding rgb_binding;
+    explicit CapturedSceneColor(const SceneColorRead &image) : SceneColorRead(image) {}
 };
 SceneColorRead scene_read_color(std::uint64_t resource);
 namespace live {struct SceneDepth;}
