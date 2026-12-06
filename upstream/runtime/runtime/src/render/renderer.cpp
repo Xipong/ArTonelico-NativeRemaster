@@ -1735,7 +1735,8 @@ Rendered render_pending(bool surface,const std::function<void(const DisplayPictu
         if (tail_trace::range().first) draw_trace::begin_source(draw_frame);
         const auto draw_capture=draw_trace::source_frame;
         const draw_trace::Current draw_scope(draw_capture);
-        const bool trace_message = hitch_history_on && (h.type == queue::kWorldScene || h.type == queue::kAuthoredScene ||
+        const bool trace_message = hitch_history_on && (h.type == queue::kWorldScene || h.type == queue::kImageRetire ||
+            h.type == queue::kRestoreDisplay || h.type == queue::kAuthoredScene ||
             h.type == queue::kNativeUi || h.type == queue::kPresent || h.type == queue::kFlush ||
             h.type == queue::kWorldUvResolve || h.type == queue::kNativeCapture || h.type == queue::kVblank);
         const hitch_history::Scope message(trace_message ? "render-message" : nullptr, "graphics", next_seal, h.type, h.arg0,
@@ -1882,8 +1883,11 @@ Rendered render_pending(bool surface,const std::function<void(const DisplayPictu
                     static hitch::Clock::time_point last_picture = hitch::Clock::now();
                     const auto now = hitch::Clock::now();
                     const hitch::PictureTimes &pt = hitch::picture_times();
-                    std::fprintf(table, "%u %.2f %u %.2f %.2f %.2f %.2f %.2f %.2f\n", last_frame, std::chrono::duration<double, std::milli>(now - last_picture).count(), messages[queue::kWorldScene],
-                                 busy[queue::kWorldScene], total - busy[queue::kWorldScene] - busy[queue::kPresent], pt.flush, pt.acquire, pt.submit, pt.present);
+                    const auto native_messages=messages[queue::kWorldScene]+messages[queue::kImageRetire]+messages[queue::kRestoreDisplay];
+                    const auto native_ms=busy[queue::kWorldScene]+busy[queue::kImageRetire]+busy[queue::kRestoreDisplay];
+                    std::fprintf(table, "%u %.2f %u %.2f %.2f %.2f %.2f %.2f %.2f\n", last_frame,
+                                 std::chrono::duration<double, std::milli>(now-last_picture).count(), native_messages,
+                                 native_ms, total-native_ms-busy[queue::kPresent], pt.flush, pt.acquire, pt.submit, pt.present);
                     last_picture = now;
                 }
                 if (total > hitch::threshold_ms()) {
