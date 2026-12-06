@@ -21,6 +21,7 @@ namespace ps2::at1_tim2_transfer { struct SourceIdentity; struct Upload; }
 namespace at1::surface_resources { struct Turn; }
 namespace at1::display_resources { struct Turn; struct CaptureSpan; }
 namespace ps2::state { class Stream; }
+namespace ps2::session_timing { struct SourceReceipt; }
 namespace ps2::visual_state { struct CameraFrame; }
 namespace at1::effect_author { struct Group; }
 namespace at1::battle_numbers { struct Draw; }
@@ -115,6 +116,7 @@ void advance_blank_source(::at1::camera::AspectRatio next_aspect);
 // Resume the ordered source seal. Only a completed seal publishes the immutable picture.
 SourceProgress publish_source_until(const DisplaySource &,scene_source::Frame,int aspect_override,
                           ::at1::camera::AspectRatio next_aspect,const visual_state::CameraFrame &cameras,
+                          const session_timing::SourceReceipt &timing,
                           std::chrono::steady_clock::time_point deadline);
 void start_presentation(void (*wake_render)(), void (*dispatch_sent_messages)());
 void stop_presentation();

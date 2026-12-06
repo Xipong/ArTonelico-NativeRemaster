@@ -106,7 +106,7 @@ void advance_blank_source(::at1::camera::AspectRatio){++blanks;}
 int scanned_aspect=-1;
 SourceProgress source_progress=SourceProgress::complete;
 SourceProgress publish_source_until(const DisplaySource &source,scene_source::Frame frame,int aspect,::at1::camera::AspectRatio,
-                          const visual_state::CameraFrame &,std::chrono::steady_clock::time_point) {
+                          const visual_state::CameraFrame &,const session_timing::SourceReceipt &,std::chrono::steady_clock::time_point) {
     if (source_progress!=SourceProgress::complete) return source_progress;
     scanned_aspect=aspect;
     scanned=source;presented_source=frame;return SourceProgress::complete;

@@ -117,6 +117,7 @@ struct RetainedPicture {
     std::uint64_t capture_frame = 0;
     host_presentation::Clock::time_point capture_deadline{};
     scene_source::Frame publication;
+    session_timing::SourceReceipt timing;
     visual_state::CameraFrame cameras;
     native_video::BlitParams blit{};
     WindowPicture window;
@@ -147,6 +148,7 @@ struct DisplayReceipt {
     desktop_input::GeometryReceipt geometry;
     SurfaceWorker::Clock::time_point begin{}, submitted{};
     std::int64_t thread_cpu_ns{-1};
+    session_timing::SourceReceipt timing;
 } display_receipt;
 
 void acknowledge_present(const DisplayReceipt &image, bool success, const SurfaceWorker::Completion &completion) {
@@ -157,8 +159,7 @@ void acknowledge_present(const DisplayReceipt &image, bool success, const Surfac
         if (!completion.retired) desktop_input::pointer_bridge().shown_scene(
             native_pointer_source_timeline(visible),native_pointer_source_frame(visible),
             image.camera,image.viewport_matches ? image.geometry : desktop_input::GeometryReceipt{},1);
-        session_timing::session.image_visible(native_pointer_source_frame(visible),
-                                               native_pointer_source_timeline(visible),completion.returned);
+        session_timing::session.image_visible(image.timing,completion.returned);
     }
     host_presentation::completed(success,native_pointer_source_frame(source),completion.returned);
     at1::window_ui::commit_presented(image.window,success && !completion.retired);
@@ -167,7 +168,7 @@ void acknowledge_present(const DisplayReceipt &image, bool success, const Surfac
     if (!side.shown_at(scanout)) side={};
     if (live_source) native_pointer_presented(live_source,success,image.viewport_matches,image.geometry);
     if (source) {
-        session_timing::session.acknowledged(scanout,native_pointer_source_timeline(source),success,completion.returned);
+        session_timing::session.acknowledged(image.timing,success,completion.returned);
         if (success) hitch_history::observe(hitch_history::Counter::original_ack, scanout);
     }
     if (success && image.viewport_matches && side && tail_trace::includes(scanout)) {
@@ -3959,13 +3960,14 @@ void prepare_source(PreparedSource &next,const DisplaySource &src,scene_source::
 
 SourceProgress publish_source_until(const DisplaySource &src,scene_source::Frame publication,int aspect_override,
                           ::at1::camera::AspectRatio next_scene_aspect,const visual_state::CameraFrame &cameras,
-                          PresentationClock::time_point deadline) {
+                          const session_timing::SourceReceipt &timing, PresentationClock::time_point deadline) {
     require_live_device();
     if (!prepared_source) {
         // Build the next source-owned tape while the previous command list
         // finishes on the submit worker. This private seal becomes visible
         // only after submit_until admits its ordered resource dependencies.
         prepare_source(prepared_source.emplace(),src,publication,aspect_override,next_scene_aspect,cameras);
+        prepared_source->picture.timing=timing;
     }
     if (auto progress=submit_until(deadline); progress!=SourceProgress::complete)return progress;
     auto &next=*prepared_source;
@@ -4335,7 +4337,7 @@ PictureAdmission present_scheduled_picture() {
     display_receipt={g_picture.pointer_source,pending,visual::rendered,sample.epoch,content,index,sample.time_ns,
         camera,receipts,g_picture.source_viewport_matches,g_picture.side_balloon,g_picture.pointer_geometry,
         encode_begin,submitted_at, cpu_begin_ms > 0. && cpu_end_ms >= cpu_begin_ms
-            ? static_cast<std::int64_t>((cpu_end_ms-cpu_begin_ms)*1e6) : -1};
+            ? static_cast<std::int64_t>((cpu_end_ms-cpu_begin_ms)*1e6) : -1, g_picture.timing};
     surface_worker->present(g_surface,drawable.texture);
     return PictureAdmission::submitted;
 }

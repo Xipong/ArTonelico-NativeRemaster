@@ -18,35 +18,36 @@ using namespace ps2::session_timing;
 
 int main() {
     Session trace;
+    SourceReceipt ticket;
     const Time base{10s};
-    trace.ready(1, 3, base);
+    ticket = trace.ready(1, 3, base);
     trace.published(1, 3, base + 1ms);
-    trace.received(1, 3, base + 2ms);
-    trace.acknowledged(1, 3, true, base + 4ms);
+    trace.received(ticket, base + 2ms);
+    trace.acknowledged(ticket, true, base + 4ms);
     trace.observe(Metric::present_gap, 1, 3, base + 4ms);
     trace.observe(Metric::ee_gap, 1, 3, base);
     // The game stops producing new images, while a presenter repeats the old
     // one at 250 Hz. Present cadence alone must not erase the producer stall.
     for (unsigned n = 1; n <= 50; ++n) {
         trace.observe(Metric::present_gap, 0, 0, base + 4ms + n * 4ms);
-        trace.acknowledged(0, 0, true, base + 4ms + n * 4ms);
+        trace.acknowledged({}, true, base + 4ms + n * 4ms);
     }
-    trace.ready(2, 3, base + 200ms);
+    ticket = trace.ready(2, 3, base + 200ms);
     // Render receipt may race the return from queue publication.
-    trace.received(2, 3, base + 202ms);
+    trace.received(ticket, base + 202ms);
     trace.published(2, 3, base + 203ms);
-    trace.acknowledged(2, 3, true, base + 220ms);
-    trace.acknowledged(2, 3, true, base + 221ms); // duplicate ACK never advances a new-image clock
+    trace.acknowledged(ticket, true, base + 220ms);
+    trace.acknowledged(ticket, true, base + 221ms); // duplicate ACK never advances a new-image clock
     trace.observe(Metric::ee_gap, 2, 3, base + 200ms);
     // A long phase finishing after the gap was recorded still joins it.
     trace.phase({"pipeline-compile", "window", 2, 17, 0, base + 10ms, base + 209ms});
     trace.phase({"readback", "ee", 2, 0, 0, base + 100ms, base + 180ms});
     for (unsigned n = 3; n != 2003; ++n) {
         const auto now = base + 220ms + (n-2) * 16ms;
-        trace.ready(n, 3, now);
-        trace.received(n, 3, now + 2ms);
+        ticket = trace.ready(n, 3, now);
+        trace.received(ticket, now + 2ms);
         trace.published(n, 3, now + 3ms);
-        trace.acknowledged(n, 3, true, now + 4ms);
+        trace.acknowledged(ticket, true, now + 4ms);
         trace.observe(Metric::ee_gap, n, 3, now);
         trace.observe(Metric::present_gap, 0, 0, now + 4ms);
         trace.phase({"ordinary-work", "window", n, 0, 0, now, now + 1ms});
@@ -70,20 +71,20 @@ int main() {
     assert(crash.frame == 2 && crash.epoch == 3 && crash.end - crash.begin == 200'000'000);
     assert(!std::strcmp(crash.phase, "pipeline-compile") && crash.overlap == 190'000'000);
     // A new worst late in the session displaces an older lesser sample.
-    trace.ready(2003, 3, base + 220ms + 2000 * 16ms + 500ms);
+    ticket = trace.ready(2003, 3, base + 220ms + 2000 * 16ms + 500ms);
     assert(trace.snapshot(Metric::source_ready_gap).worst[0].frame == 2003);
     // Rewind reuses a frame number in a new source epoch; it is a new image.
-    trace.ready(1, 4, base + 40s);
+    ticket = trace.ready(1, 4, base + 40s);
     trace.published(1, 4, base + 40s + 1ms);
-    trace.acknowledged(1, 4, true, base + 40s + 2ms);
+    trace.acknowledged(ticket, true, base + 40s + 2ms);
     assert(trace.snapshot(Metric::source_to_present).samples == 2003);
     // The user intentionally leaves the quick menu open. Preserve old records,
     // rearm clocks and do not rank that deliberate 100-second dwell as a hitch.
     trace.pause(true, base + 40s + 3ms);
     trace.pause(false, base + 140s);
-    trace.ready(2, 4, base + 140s);
+    ticket = trace.ready(2, 4, base + 140s);
     trace.published(2, 4, base + 140s + 1ms);
-    trace.acknowledged(2, 4, true, base + 140s + 2ms);
+    trace.acknowledged(ticket, true, base + 140s + 2ms);
     assert(trace.snapshot(Metric::source_present_gap).worst[0].duration() < 100s);
     trace.write(stdout);
 
@@ -93,9 +94,9 @@ int main() {
     authored.image_selected(100, 10, 20, 1, 7, base);
     for (unsigned n = 1; n <= 1000; ++n) {
         const auto now = base + (n-1) * 16ms;
-        authored.ready(n, 3, now);
+        ticket = authored.ready(n, 3, now);
         authored.published(n, 3, now + 1ms);
-        authored.acknowledged(n, 3, true, now + 2ms);
+        authored.acknowledged(ticket, true, now + 2ms);
         authored.observe(Metric::present_gap, n, 3, now + 2ms);
     }
     assert(authored.snapshot(Metric::source_present_gap).samples == 999);
@@ -103,9 +104,9 @@ int main() {
     assert(authored.snapshot(Metric::new_image_present_gap).samples == 0);
     assert(authored.snapshot(Metric::image_to_present).samples == 1);
     authored.image_selected(1100, 10, 20, 2, 8, base + 16s);
-    authored.ready(1001, 3, base + 16s + 1ms);
+    ticket = authored.ready(1001, 3, base + 16s + 1ms);
     authored.image_selected(1101, 10, 20, 3, 9, base + 16s + 2ms);
-    authored.acknowledged(1001, 3, true, base + 16s + 9ms);
+    authored.acknowledged(ticket, true, base + 16s + 9ms);
     const auto images = authored.snapshot(Metric::new_image_present_gap);
     assert(images.samples == 1 && images.worst[0].duration() == 16s + 7ms);
     assert(images.worst[0].frame == 1001 && images.worst[0].epoch == 3);
@@ -113,35 +114,35 @@ int main() {
     assert(images.worst[0].image.epoch == 10 && images.worst[0].image.counter == 8);
     assert(authored.snapshot(Metric::image_publish_gap).worst[0].duration() == 16s);
     assert(authored.snapshot(Metric::image_to_present).worst[0].duration() == 9ms);
-    authored.ready(1002, 3, base + 16s + 16ms);
-    authored.acknowledged(1002, 3, true, base + 16s + 18ms);
+    ticket = authored.ready(1002, 3, base + 16s + 16ms);
+    authored.acknowledged(ticket, true, base + 16s + 18ms);
     assert(authored.snapshot(Metric::new_image_present_gap).samples == 2);
     assert(authored.snapshot(Metric::image_to_present).worst[0].image.serial == 3);
     // A replacement resource lifetime is distinct even when serial/counter repeat.
     authored.image_selected(1102, 11, 21, 3, 9, base + 16s + 19ms);
-    authored.ready(1003, 3, base + 16s + 20ms);
-    authored.acknowledged(1003, 3, true, base + 16s + 22ms);
+    ticket = authored.ready(1003, 3, base + 16s + 20ms);
+    authored.acknowledged(ticket, true, base + 16s + 22ms);
     assert(authored.snapshot(Metric::new_image_present_gap).samples == 3);
 
     // Failed source ACK, followed by a successful retained-color retry: image
     // visibility starts there without manufacturing a successful source ACK.
     Session retry;
     retry.image_selected(100, 10, 20, 1, 7, base);
-    retry.ready(1, 3, base + 1ms);
-    retry.acknowledged(1, 3, false, base + 2ms);
-    retry.image_visible(1, 3, base + 10ms);
-    retry.image_visible(1, 3, base + 20ms);
+    ticket = retry.ready(1, 3, base + 1ms);
+    retry.acknowledged(ticket, false, base + 2ms);
+    retry.image_visible(ticket, base + 10ms);
+    retry.image_visible(ticket, base + 20ms);
     assert(retry.snapshot(Metric::source_to_present).samples == 0);
     assert(retry.snapshot(Metric::source_present_gap).samples == 0);
     assert(retry.snapshot(Metric::image_to_present).samples == 1);
     assert(retry.snapshot(Metric::image_to_present).worst[0].duration() == 10ms);
-    retry.ready(2, 3, base + 30ms);
-    retry.acknowledged(2, 3, true, base + 32ms);
+    ticket = retry.ready(2, 3, base + 30ms);
+    retry.acknowledged(ticket, true, base + 32ms);
     assert(retry.snapshot(Metric::image_to_present).samples == 1);
     assert(retry.snapshot(Metric::new_image_present_gap).samples == 0);
     retry.image_selected(101, 10, 20, 2, 8, base + 40ms);
-    retry.ready(3, 3, base + 41ms);
-    retry.acknowledged(3, 3, true, base + 42ms);
+    ticket = retry.ready(3, 3, base + 41ms);
+    retry.acknowledged(ticket, true, base + 42ms);
     assert(retry.snapshot(Metric::new_image_present_gap).worst[0].duration() == 32ms);
 
     // Menu rendering continues after the EE starts intentionally waiting.
@@ -150,14 +151,14 @@ int main() {
     menu.observe(Metric::ee_gap, 1, 0, base);
     menu.observe(Metric::present_gap, 1, 0, base + 2ms);
     menu.image_selected(1, 10, 20, 1, 1, base);
-    menu.ready(1, 3, base);
-    menu.acknowledged(1, 3, true, base + 2ms);
+    ticket = menu.ready(1, 3, base);
+    menu.acknowledged(ticket, true, base + 2ms);
     menu.image_selected(2, 10, 20, 2, 2, base + 15ms);
-    menu.ready(2, 3, base + 16ms);
+    ticket = menu.ready(2, 3, base + 16ms);
     menu.observe(Metric::ee_gap, 2, 0, base + 16ms);
     menu.pause(true, base + 16ms);
-    menu.received(2, 3, base + 190ms);
-    menu.acknowledged(2, 3, true, base + 200ms);
+    menu.received(ticket, base + 190ms);
+    menu.acknowledged(ticket, true, base + 200ms);
     menu.observe(Metric::present_gap, 2, 0, base + 200ms);
     assert(menu.snapshot(Metric::present_gap).worst[0].duration() == 198ms);
     assert(menu.snapshot(Metric::source_present_gap).samples == 1);
@@ -170,11 +171,11 @@ int main() {
         menu.observe(Metric::present_gap, 0, 0, base + 200ms + n * 16ms);
     menu.pause(false, base + 100s + 200ms);
     menu.observe(Metric::ee_gap, 3, 0, base + 100s + 220ms);
-    menu.ready(3, 3, base + 100s + 220ms);
+    ticket = menu.ready(3, 3, base + 100s + 220ms);
     assert(menu.snapshot(Metric::ee_gap).worst[0].duration() == 20ms);
     assert(menu.snapshot(Metric::source_ready_gap).worst[0].duration() == 20ms);
     assert(menu.snapshot(Metric::present_gap).worst[0].duration() == 198ms);
-    menu.acknowledged(3, 3, true, base + 100s + 222ms);
+    menu.acknowledged(ticket, true, base + 100s + 222ms);
     // Normalizing the producer start must not attach an idle menu phase
     // from the excluded dwell to the newly measured active interval.
     menu.phase({"menu-idle", "window", 0, 0, 0, base + 100s + 199ms, base + 100s + 200ms});
@@ -185,12 +186,28 @@ int main() {
     assert(!std::strcmp(resumed_image.reasons[0].span.phase, "resume-work"));
     for (const auto &reason : resumed_image.reasons)
         assert(!reason.span.phase || std::strcmp(reason.span.phase, "menu-idle"));
-    menu.ready(4, 3, base + 100s + 231ms);
-    menu.acknowledged(4, 3, true, base + 100s + 232ms);
+    ticket = menu.ready(4, 3, base + 100s + 231ms);
+    menu.acknowledged(ticket, true, base + 100s + 232ms);
     assert(menu.snapshot(Metric::source_present_gap).samples == 3);
     assert(menu.snapshot(Metric::source_present_gap).worst[0].duration() == 198ms);
     assert(menu.snapshot(Metric::new_image_present_gap).samples == 2);
     assert(menu.snapshot(Metric::new_image_present_gap).worst[0].duration() == 198ms);
+
+    // The producer can pass the same modulo slot several times while an
+    // already recorded WSI receipt and its original bank are still in flight.
+    Session backlog;
+    backlog.image_selected(1, 11, 20, 55, 1, base);
+    const auto held = backlog.ready(1, 3, base + 1ms);
+    backlog.image_selected(2, 11, 20, 56, 2, base + 2ms);
+    for (unsigned n=2; n<=200; ++n) backlog.ready(n, 3, base + n*1ms);
+    backlog.received(held, base + 2s);
+    backlog.pause(true, base + 3s);
+    backlog.pause(false, base + 4s);
+    backlog.acknowledged(held, true, base + 5s);
+    assert(backlog.snapshot(Metric::source_handoff).worst[0].duration() == 1999ms);
+    assert(backlog.snapshot(Metric::source_to_present).worst[0].duration() == 3999ms);
+    assert(backlog.snapshot(Metric::image_to_present).worst[0].image.serial == 55);
+    assert(backlog.snapshot(Metric::image_to_present).worst[0].duration() == 4s);
 
     // Render time, changed visual inputs and Present are independent clocks.
     // A static scene rendered at 250 Hz is not 250 new visual states per second.
