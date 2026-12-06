@@ -113,6 +113,27 @@ const PROGRAMS: &[(&str, &[Entry])] = &[
                         (0,5,"SAMPLER"), (1,6,"INPUT_ATTACHMENT")] },
     ]),
     ("RasterUtility", &[
+        Entry { name: "vs_world", stage: "Vertex", file: "world.vert",
+            bindings: &[(0,0,"STORAGE_BUFFER"), (0,1,"STORAGE_BUFFER"), (0,2,"UNIFORM_BUFFER"), (0,9,"UNIFORM_BUFFER"),
+                        (0,10,"STORAGE_BUFFER"), (0,11,"STORAGE_BUFFER"), (1,2,"UNIFORM_BUFFER")] },
+        Entry { name: "vs_world_field", stage: "Vertex", file: "world_field.vert",
+            bindings: &[(0,0,"STORAGE_BUFFER"), (0,1,"STORAGE_BUFFER"), (0,2,"UNIFORM_BUFFER"), (0,9,"UNIFORM_BUFFER"),
+                        (0,10,"STORAGE_BUFFER"), (0,11,"STORAGE_BUFFER"), (1,2,"UNIFORM_BUFFER")] },
+        Entry { name: "vs_world_particle", stage: "Vertex", file: "world_particle.vert",
+            bindings: &[(0,0,"STORAGE_BUFFER"), (0,1,"STORAGE_BUFFER"), (0,2,"UNIFORM_BUFFER"), (0,9,"UNIFORM_BUFFER"),
+                        (0,10,"STORAGE_BUFFER"), (0,11,"STORAGE_BUFFER"), (1,2,"UNIFORM_BUFFER")] },
+        Entry { name: "vs_world_indirect", stage: "Vertex", file: "world_indirect.vert",
+            bindings: &[(0,0,"STORAGE_BUFFER"), (0,1,"STORAGE_BUFFER"), (0,9,"UNIFORM_BUFFER"),
+                        (0,10,"STORAGE_BUFFER"), (0,11,"STORAGE_BUFFER"), (1,3,"STORAGE_BUFFER"), (1,4,"STORAGE_BUFFER"), (1,5,"STORAGE_BUFFER")] },
+        Entry { name: "vs_world_indirect_field", stage: "Vertex", file: "world_indirect_field.vert",
+            bindings: &[(0,0,"STORAGE_BUFFER"), (0,1,"STORAGE_BUFFER"), (0,9,"UNIFORM_BUFFER"),
+                        (0,10,"STORAGE_BUFFER"), (0,11,"STORAGE_BUFFER"), (1,3,"STORAGE_BUFFER"), (1,4,"STORAGE_BUFFER"), (1,5,"STORAGE_BUFFER")] },
+        Entry { name: "vs_world_indirect_particle", stage: "Vertex", file: "world_indirect_particle.vert",
+            bindings: &[(0,0,"STORAGE_BUFFER"), (0,1,"STORAGE_BUFFER"), (0,9,"UNIFORM_BUFFER"),
+                        (0,10,"STORAGE_BUFFER"), (0,11,"STORAGE_BUFFER"), (1,3,"STORAGE_BUFFER"), (1,4,"STORAGE_BUFFER"), (1,5,"STORAGE_BUFFER")] },
+        Entry { name: "vs_covered_field", stage: "Vertex", file: "world_covered_field.vert",
+            bindings: &[(0,0,"STORAGE_BUFFER"), (0,1,"STORAGE_BUFFER"), (0,2,"UNIFORM_BUFFER"), (0,9,"UNIFORM_BUFFER"),
+                        (0,10,"STORAGE_BUFFER"), (0,11,"STORAGE_BUFFER"), (1,2,"UNIFORM_BUFFER")] },
         Entry { name: "resolve_world_uv", stage: "Compute", file: "world_uv.comp",
             bindings: &[(0,1,"STORAGE_BUFFER"), (0,2,"UNIFORM_BUFFER"), (0,9,"UNIFORM_BUFFER"),
                         (0,10,"STORAGE_BUFFER"), (0,11,"STORAGE_BUFFER"), (1,0,"STORAGE_BUFFER"), (1,1,"UNIFORM_BUFFER")] },
@@ -193,7 +214,7 @@ fn run_shader_tool(command: &mut std::process::Command) {
 // Inspect descriptor decorations during the build, not in the game.
 // Reject stale metadata rather than allowing
 // an optimized-away or newly introduced binding to drift from the host ABI.
-fn check_shader_bindings(words: &[u32], entry: &Entry) {
+fn check_shader_bindings(words: &[u32], entry: &Entry) -> Vec<(u32,u32,&'static str)> {
     use std::collections::{BTreeMap, BTreeSet};
 
     #[derive(Clone, Copy)]
@@ -270,7 +291,25 @@ fn check_shader_bindings(words: &[u32], entry: &Entry) {
     let expected: BTreeMap<_, _> = entry.bindings.iter()
         .map(|&(set, binding, kind)| ((set, binding), kind)).collect();
     assert_eq!(expected.len(), entry.bindings.len(), "duplicate registry descriptor");
-    assert_eq!(actual, expected, "descriptor metadata mismatch: {}", entry.file);
+    // The seven World vertex profiles share a host layout. Compile-time
+    // specialization can erase model-only descriptors. Emit the real
+    // optimized interface, but never admit a slot outside that layout.
+    if entry.stage == "Vertex" && (entry.name.starts_with("vs_world") || entry.name == "vs_covered_field") {
+        assert!(actual.iter().all(|(slot, kind)| expected.get(slot) == Some(kind)),
+            "world vertex descriptor outside host ABI: {}: {:?}", entry.file, actual);
+        for slot in [(0,0), (0,1)] {
+            assert!(actual.contains_key(&slot), "missing required world vertex descriptor: {}: {:?}", entry.file, slot);
+        }
+        let required = if entry.name.starts_with("vs_world_indirect") {
+            &[(1,3), (1,4), (1,5)][..]
+        } else { &[(0,2), (1,2)][..] };
+        for slot in required {
+            assert!(actual.contains_key(slot), "missing world pose descriptor: {}: {:?}", entry.file, slot);
+        }
+    } else {
+        assert_eq!(actual, expected, "descriptor metadata mismatch: {}", entry.file);
+    }
+    actual.into_iter().map(|((set,binding),kind)| (set,binding,kind)).collect()
 }
 
 fn build_shader_programs(root: &std::path::Path) {
@@ -286,11 +325,11 @@ fn build_shader_programs(root: &std::path::Path) {
     for &(program, entries) in PROGRAMS {
         let mut metadata = String::new();
         for entry in entries {
-            let id = if let Some(&(id, previous)) = binaries.get(entry.file) {
-                let previous: &Entry = previous;
+            let (id, actual) = if let Some((id, previous, actual)) = binaries.get(entry.file) {
+                let previous: &&Entry = previous;
                 assert_eq!(previous.stage, entry.stage, "shared stage mismatch: {}", entry.file);
                 assert_eq!(previous.bindings, entry.bindings, "shared descriptor mismatch: {}", entry.file);
-                id
+                (*id, Vec::clone(actual))
             } else {
                 let id = binaries.len();
                 let source = shaders.join(entry.file);
@@ -306,12 +345,12 @@ fn build_shader_programs(root: &std::path::Path) {
                 assert_eq!(bytes.len() % 4, 0, "SPIR-V word alignment");
                 let words: Vec<u32> = bytes.chunks_exact(4)
                     .map(|w| u32::from_le_bytes(w.try_into().unwrap())).collect();
-                check_shader_bindings(&words, entry);
+                let actual = check_shader_bindings(&words, entry);
                 writeln!(generated, "static SHADER_{id}: &[u32] = &{words:?};").unwrap();
-                binaries.insert(entry.file, (id, entry));
-                id
+                binaries.insert(entry.file, (id, entry, actual.clone()));
+                (id, actual)
             };
-            let bindings = entry.bindings.iter().map(|(set, binding, kind)|
+            let bindings = actual.iter().map(|(set, binding, kind)|
                 format!("({set},{binding},vk::DescriptorType::{kind})")).collect::<Vec<_>>().join(",");
             writeln!(metadata, "PreparedEntry {{ name: {:?}, stage: naga::ShaderStage::{}, bindings: &[{}], words: SHADER_{} }},",
                 entry.name, entry.stage, bindings, id).unwrap();

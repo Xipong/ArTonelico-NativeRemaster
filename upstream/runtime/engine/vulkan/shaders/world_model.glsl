@@ -39,7 +39,8 @@ mat3 model_light_basis(mat4 normal, ModelParameters p) {
 vec3 model_light_color(vec3 intensity, ModelParameters p) {
     precise vec3 sum=p.light_color[0].xyz*intensity.x;
     sum=sum+p.light_color[1].xyz*intensity.y;
-    return sum+p.light_color[2].xyz*intensity.z;
+    sum=sum+p.light_color[2].xyz*intensity.z;
+    return sum;
 }
 
 vec4 model_gloss(ModelVertex vertex, mat4 model, ModelParameters p) {

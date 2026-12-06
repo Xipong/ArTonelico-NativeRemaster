@@ -999,9 +999,7 @@ At1VkRenderPipeline build_pipeline(const Look &l, bool depth_only, bool alpha_on
         d.vertex.bufferCount=1;
         d.vertex.buffers=&vbl;
     }
-    const std::string_view vertex_entry(d.vertex.entryPoint.data);
-    if(vertex_entry!="vs_world")
-        d.vertex.module=g_gpu.raster_utility_module;
+    d.vertex.module=g_gpu.raster_utility_module;
     d.primitive.topology=At1VkPrimitiveTopology_TriangleList;
     d.primitive.cullMode = At1VkCullMode_None;
     d.primitive.frontFace = At1VkFrontFace_CCW;
@@ -1178,20 +1176,14 @@ At1VkRenderPipeline pc_pipeline_for(const pc_material::Material &material,
     auto desc=AT1_VK_RENDER_PIPELINE_DESCRIPTOR_INIT;
     desc.label=sv(indirect ? "native indirect world material" : "native world material");
     desc.layout=covered_field ? g_gpu.covered_field_pl : indirect ? g_gpu.world_indirect_pl : g_gpu.world_pl;
-    desc.vertex.module=g_gpu.render_module;
-    // The material already owns its geometry path. Field vertices never
-    // execute model programs or particle projection, including indirect draws.
-    static const At1VkConstantEntry field_vertex[]{{sv("FIELD_VERTEX"),1.0},{sv("QMAP_BILLBOARD"),1.0}};
-    static const At1VkConstantEntry particle_vertex{sv("PARTICLE_VERTEX"),1.0};
-    if (path==WorldPath::particle) {
-        desc.vertex.constantCount=1;
-        desc.vertex.constants=&particle_vertex;
-    } else if (path==WorldPath::field) {
-        desc.vertex.constantCount=covered_field ? 2 : 1;
-        desc.vertex.constants=field_vertex;
-    }
-    // Keep a single conservative transform for each vertex interface.
-    desc.vertex.entryPoint=sv(covered_field ? "vs_covered_field" : indirect ? "vs_world_indirect" : "vs_world");
+    desc.vertex.module=g_gpu.raster_utility_module;
+    // The material owns the geometry path. Select a finite prepared vertex
+    // profile instead of processing shader overrides at runtime.
+    desc.vertex.entryPoint=sv(covered_field ? "vs_covered_field" :
+        indirect ? (path==WorldPath::field ? "vs_world_indirect_field" :
+                    path==WorldPath::particle ? "vs_world_indirect_particle" : "vs_world_indirect") :
+                   (path==WorldPath::field ? "vs_world_field" :
+                    path==WorldPath::particle ? "vs_world_particle" : "vs_world"));
     desc.vertex.bufferCount=indirect ? 2 : 1;desc.vertex.buffers=vertices.data();
     desc.primitive.topology=At1VkPrimitiveTopology_TriangleList;
     desc.primitive.cullMode=At1VkCullMode_None;desc.primitive.frontFace=At1VkFrontFace_CCW;
@@ -4703,7 +4695,7 @@ fn fs_map_ordered(raw: VOut) -> @builtin(frag_depth) f32 {
         auto desc=AT1_VK_RENDER_PIPELINE_DESCRIPTOR_INIT;
         desc.label=shader.label;
         desc.layout=layout;
-        desc.vertex.module=g_gpu.render_module;
+        desc.vertex.module=g_gpu.raster_utility_module;
         desc.vertex.entryPoint=sv("vs_world");
         desc.vertex.bufferCount=1;
         desc.vertex.buffers=&vertex;

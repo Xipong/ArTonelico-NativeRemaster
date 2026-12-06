@@ -28,13 +28,15 @@ vec4 model_product(mat4 matrix, vec4 value) {
     precise vec4 sum=matrix[0]*value.x;
     sum=sum+matrix[1]*value.y;
     sum=sum+matrix[2]*value.z;
-    return sum+matrix[3]*value.w;
+    sum=sum+matrix[3]*value.w;
+    return sum;
 }
 
 vec3 model_product3(mat3 matrix, vec3 value) {
     precise vec3 sum=matrix[0]*value.x;
     sum=sum+matrix[1]*value.y;
-    return sum+matrix[2]*value.z;
+    sum=sum+matrix[2]*value.z;
+    return sum;
 }
 
 mat4 model_compose(mat4 a, mat4 b) {
