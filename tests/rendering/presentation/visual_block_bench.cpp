@@ -6,6 +6,7 @@
 
 #include <fstream>
 #include <set>
+#include <time.h>
 
 namespace {
 std::set<At1VkComputePipeline> export_pipelines,field_pipelines;
@@ -68,6 +69,13 @@ extern "C" void __wrap_at1VkEncoderCopyTexturePair(At1VkEncoder enc,const At1VkT
     observe_copy(dst[0].texture);observe_copy(dst[1].texture);
     __real_at1VkEncoderCopyTexturePair(enc,src,dst,size);
 }
+#ifdef AT1_VK_HAS_TEXTURE_COPY_TRIPLE
+extern "C" void __real_at1VkEncoderCopyTextureTriple(At1VkEncoder,const At1VkTexelCopyTextureInfo *,const At1VkTexelCopyTextureInfo *,const At1VkExtent3D *);
+extern "C" void __wrap_at1VkEncoderCopyTextureTriple(At1VkEncoder enc,const At1VkTexelCopyTextureInfo *src,const At1VkTexelCopyTextureInfo *dst,const At1VkExtent3D *size) {
+    for(unsigned i=0;i<3;++i)observe_copy(dst[i].texture);
+    __real_at1VkEncoderCopyTextureTriple(enc,src,dst,size);
+}
+#endif
 
 namespace ps2::renderer::gpu {
 namespace {
@@ -88,6 +96,20 @@ At1VkSubmissionIndex finish(At1VkEncoder encoder) {
     at1VkEncoderRelease(encoder);
     hw::scene_submitted();
     return submitted;
+}
+
+// Compile the identical scene and readback against both renderer interfaces.
+At1VkEncoder begin_visual_recording(auto device) {
+    if constexpr (requires { at1VkBeginDeferredEncoding(device); })
+        return at1VkBeginDeferredEncoding(device);
+    else
+        return at1VkBeginEncoding(device);
+}
+
+void prepare_publication(auto &scene,At1VkEncoder encoder) {
+    // The same workload is compiled against both sides of the comparison.
+    if constexpr (requires {scene.prepare_source();})scene.prepare_source();
+    else need(scene.prepare_source(encoder),"prepare mixed scene resources");
 }
 
 State field_state() {
@@ -208,10 +230,12 @@ std::shared_ptr<OwnedScene> make_scene(unsigned w,unsigned h,unsigned terrain_x_
     hw::scene_prepare();
     encoder=at1VkBeginEncoding(g_device);hw::scene_encode(encoder,~0u);
     scene->geometry_current=false;
-    need(scene->prepare_source(encoder),"prepare mixed scene resources");
+    prepare_publication(*scene,encoder);
     auto submitted=finish(encoder);
     need(at1VkDevicePoll(g_device,true,&submitted),"complete mixed publication");
-    need(scene->geometry->world_actions==objects && !scene->geometry->fields.empty(),
+    need(std::ranges::count_if(scene->actions,[](const auto &action) {
+        return std::holds_alternative<OwnedScene::World>(action);
+    })==objects && !scene->geometry->fields.empty(),
          "mixed scene must contain native World objects and ordered Field waves");
     return scene;
 }
@@ -266,7 +290,7 @@ void capture(std::ostream &out,const scene_api::VisualTarget &target,SceneDepth 
 }
 
 int bench(unsigned w,unsigned h,unsigned warmup,unsigned samples,const char *path,bool alternate_backdrop,bool moving_field,bool changing_roster,
-          unsigned drawable_w,unsigned drawable_h,unsigned look) {
+          unsigned drawable_w,unsigned drawable_h,unsigned look,bool incremental) {
     need(init(Mode::primary),"initialize native renderer");
     const auto scene=make_scene(w,h);
     // Successive EE publications can hold the same resource-backed field while
@@ -277,7 +301,7 @@ int bench(unsigned w,unsigned h,unsigned warmup,unsigned samples,const char *pat
         next->clear={83,39,121,128};
         next->geometry_current=false;
         const auto encoder=at1VkBeginEncoding(g_device);
-        need(next->prepare_source(encoder),"prepare second backdrop publication");
+        prepare_publication(*next,encoder);
         const auto submitted=finish(encoder);
         need(at1VkDevicePoll(g_device,true,&submitted),"complete second backdrop publication");
     }
@@ -326,9 +350,18 @@ int bench(unsigned w,unsigned h,unsigned warmup,unsigned samples,const char *pat
     }
     std::shared_ptr<OwnedScene> published=scene;
     const unsigned captures=readback ? (changing_roster ? 16 : alternate_backdrop || moving_field ? 8 : 4) : 0;
+    const auto wall_ms=[](auto from,auto to) {
+        return std::chrono::duration<double,std::milli>(to-from).count();
+    };
+    const auto cpu_ms=[] {
+        timespec now{};
+        need(clock_gettime(CLOCK_THREAD_CPUTIME_ID,&now)==0,"read benchmark recording-thread CPU clock");
+        return double(now.tv_sec)*1000.+double(now.tv_nsec)/1e6;
+    };
     for(unsigned frame=0;frame<warmup+samples+captures;++frame) {
         unsigned phase=frame%4;
         const auto time=std::int64_t(phase)*4'000'000;
+        const auto cpu_start=cpu_ms();
         const auto overall_start=std::chrono::steady_clock::now();
         if (moving_field && !phase) {
             published=make_scene(w,h,((frame/4)%2)*125);
@@ -374,15 +407,22 @@ int bench(unsigned w,unsigned h,unsigned warmup,unsigned samples,const char *pat
         const auto reuse=display.reuse({1,completed},time);
         auto *slot=reuse ? reuse->slot : display.prepare({1,completed},group);
         need(slot && !reuse,"moving World requires a new raster");
-        const auto encoder=at1VkBeginEncoding(g_device);
-        need(current->record_at(time,encoder,*slot->target),"record complete mixed scene");
+        const auto encoder=begin_visual_recording(g_device);
+        // Keep the original full-record workload available. A separate
+        // paired run exercises the actual completed-output repair contract.
+        if (incremental) display.record(*slot,{1,completed},time,encoder,true);
+        else need(current->record_at(time,encoder,*slot->target),"record complete mixed scene");
         auto &depth=*LV.replay_scratch.planes->depth_owner;
         const bool needed_depth_export=depth.integer_pending();
         depth.ensure_integer(encoder,w,h,slot->target->views().depth);
         std::optional<PixelBounds> bounds;
         if (drawable) {
             post::write_picture_uniform(params);
-            auto content=current->content_key();
+            auto content=[&](const auto &owner) {
+                if constexpr(requires{owner.recorded_sample(*slot->target,time);})
+                    return owner.recorded_sample(*slot->target,time).content;
+                else return owner.content_key();
+            }(*current);
             // Build this same fixture against revisions before and after the
             // recorded scene could certify its untouched black background.
             [&](const auto &output) {
@@ -394,16 +434,25 @@ int bench(unsigned w,unsigned h,unsigned warmup,unsigned samples,const char *pat
                     encode_picture(encoder,drawable.get(),picture,params,slot->group,content);
             }(display);
         }
+        const auto recorded=std::chrono::steady_clock::now();
         completed=finish(encoder);
         display.submitted(*slot,{1,completed},false);
+        const auto submitted=std::chrono::steady_clock::now();
         need(at1VkDevicePoll(g_device,true,&completed),"retire whole mixed scene");
-        const auto elapsed=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
-        const auto total=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-overall_start).count();
+        const auto retired=std::chrono::steady_clock::now();
+        const auto cpu_end=cpu_ms();
+        const auto elapsed=wall_ms(start,retired);
+        const auto total=wall_ms(overall_start,retired);
         counting=nullptr;
         if ((moving_field || changing_roster) && frame>=warmup && frame<warmup+samples)
             std::printf("FULL %u %.6f\n",phase,total);
-        if(frame>=warmup && frame<warmup+samples)
+        if(frame>=warmup && frame<warmup+samples) {
             std::printf("SAMPLE %u %.6f exports=%u folds=%u color_copies=%u\n",phase,elapsed,counts.depth,counts.field,counts.world_color_copies);
+            std::printf("RECEIPT %u %llu\n",phase,static_cast<unsigned long long>(completed));
+            std::printf("STAGES %u %.6f %.6f %.6f %.6f %.6f\n",phase,
+                wall_ms(overall_start,start),wall_ms(start,recorded),
+                wall_ms(recorded,submitted),wall_ms(submitted,retired),cpu_end-cpu_start);
+        }
         if(frame>=warmup+samples)capture(oracle,*slot->target,depth,drawable.get(),bounds);
         if(!frame)std::printf("SOURCE draws=%zu setup_rows=%zu setup_bytes=%zu\n",
             scene->geometry->bounds.size(),scene->held_setups.size(),
@@ -418,14 +467,15 @@ int bench(unsigned w,unsigned h,unsigned warmup,unsigned samples,const char *pat
 }
 
 int main(int argc,char **argv) try {
-    if (argc<6) throw std::runtime_error("usage: visual-block WIDTH HEIGHT WARMUP SAMPLES PLANES_OR_DASH [--moving-field|--alternate-backdrop|--changing-roster] [--drawable WIDTH HEIGHT] [--look BITS]");
-    bool alternate_backdrop=false,moving_field=false,changing_roster=false;
+    if (argc<6) throw std::runtime_error("usage: visual-block WIDTH HEIGHT WARMUP SAMPLES PLANES_OR_DASH [--moving-field|--alternate-backdrop|--changing-roster] [--drawable WIDTH HEIGHT] [--look BITS] [--incremental]");
+    bool alternate_backdrop=false,moving_field=false,changing_roster=false,incremental=false;
     unsigned drawable_w=0,drawable_h=0,look=0;
     for (int i=6;i<argc;++i) {
         const std::string_view option=argv[i];
         if (option=="--alternate-backdrop") alternate_backdrop=true;
         else if (option=="--moving-field") moving_field=true;
         else if (option=="--changing-roster") changing_roster=true;
+        else if (option=="--incremental") incremental=true;
         else if (option=="--drawable" && i+2<argc) {
             drawable_w=std::stoul(argv[++i]); drawable_h=std::stoul(argv[++i]);
             if (!drawable_w || !drawable_h) throw std::runtime_error("empty drawable");
@@ -436,5 +486,5 @@ int main(int argc,char **argv) try {
     }
     if (unsigned(moving_field)+unsigned(alternate_backdrop)+unsigned(changing_roster)>1) throw std::runtime_error("use one terrain workload");
     struct Lifetime {~Lifetime(){ps2::renderer::gpu::shutdown();}} lifetime;
-    return ps2::renderer::gpu::bench(std::stoul(argv[1]),std::stoul(argv[2]),std::stoul(argv[3]),std::stoul(argv[4]),argv[5],alternate_backdrop,moving_field,changing_roster,drawable_w,drawable_h,look);
+    return ps2::renderer::gpu::bench(std::stoul(argv[1]),std::stoul(argv[2]),std::stoul(argv[3]),std::stoul(argv[4]),argv[5],alternate_backdrop,moving_field,changing_roster,drawable_w,drawable_h,look,incremental);
 } catch(const std::exception &e) {std::cerr<<e.what()<<'\n';return 1;}

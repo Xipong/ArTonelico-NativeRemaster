@@ -27,7 +27,7 @@ struct PrefixWorldSample {
 
 std::optional<PhysicalWorldOperand> physical_world_operand(
         OwnedScene::WorldPose &pose,const OwnedScene::World &world,const Gen &target,std::int64_t time,const auto &room_outside,
-        const PhysicalWorldOperand *prior=nullptr,std::vector<PrefixWorldSample> *samples=nullptr) {
+        const PhysicalWorldOperand *prior=nullptr,std::vector<PrefixWorldSample> *samples=nullptr,bool physical=false) {
     if (time<0 || !world.object || !world.visible(time)) return {};
     const auto &node=world.resource_at(time);
     if (!node.mesh || !node.mesh->source || !node.material || node.sampled_surface ||
@@ -35,7 +35,7 @@ std::optional<PhysicalWorldOperand> physical_world_operand(
 #ifdef _WIN32
     if (node.player_qa_source && at1_input_response::enabled()) return {};
 #endif
-    const auto &sample=OwnedScene::sample_world(pose,world,node,time);
+    const auto &sample=OwnedScene::sample_world(pose,world,node,time,physical);
     if (samples) {
         auto &saved=samples->emplace_back();
         saved.source=&node.source;
@@ -58,10 +58,10 @@ std::optional<PhysicalWorldOperand> physical_world_operand(
     if (!sample.object.geometry) return {};
     resolve_world_texture(node);
     const auto &material=*node.material;
-    const auto &texture=material.replacement ? material.replacement->texture : node.texture;
+    const auto &texture=material.replacement ? material.replacement->texture : node.sampled_texture();
     if ((material.replacement || sample.native_image) && !texture) return {};
     std::optional<WorldDrawParameters> evaluated;
-    const auto &parameters=sampled_world_uniform(evaluated,node,sample,target);
+    const auto &parameters=sampled_world_uniform(evaluated,node,sample,target,physical);
     const auto &camera=*pose.view;
     // A pose can change the compiled coverage/depth recipe even when it
     // keeps the same material. Snapshot the chosen recipe by value.
@@ -72,7 +72,7 @@ std::optional<PhysicalWorldOperand> physical_world_operand(
         program=prior && prior->program && *prior->program==current ? prior->program :
             std::make_shared<const WorldModelUniform>(current);
     }
-    const auto &plan=world_pc_material(node,sample,parameters,program ? *program : field);
+    const auto &plan=world_pc_material(node,sample,parameters,program ? *program : field,physical);
     return PhysicalWorldOperand{node.mesh,node.material,texture,parameters,
         {camera.view,camera.projection},plan.material,node.scissor,std::move(program)};
 }

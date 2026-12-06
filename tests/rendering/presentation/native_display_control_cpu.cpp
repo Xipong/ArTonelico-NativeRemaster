@@ -13,6 +13,7 @@
 #include "ps2/native_pointer.hpp"
 
 #include <array>
+#include <bit>
 #include <cassert>
 #include <cstdio>
 #include <cstdlib>
@@ -81,7 +82,8 @@ void surface_state(state::Stream &stream) {
 bool select_palette(const scene_source::PaletteSource &palette) {
     ++source_palettes;selected=palette;return allow_palette;
 }
-void retire_images(std::uint64_t){}
+std::vector<std::uint64_t> retirements;
+void retire_images(std::span<const std::uint64_t> objects){retirements.insert(retirements.end(),objects.begin(),objects.end());}
 void draw_world_geometry(const MaterialState &state,scene_source::WorldDraw draw,const scene_source::Camera *camera,
                          std::optional<std::uint64_t> frame,const scene_source::WorldActorPose *actor,
                          const scene_source::WorldRoomView *room,std::uint64_t texture_surface) {
@@ -116,14 +118,25 @@ void image_state(state::Stream &stream) {
     stream.pod(registry_state);
 }
 
+std::vector<std::vector<std::uint8_t>> queued_image_bytes;
+bool publish_image_step(const at1_tim2_transfer::Upload &upload,std::vector<std::uint32_t> *words,
+                        hw::native_image::Publication &,std::vector<std::uint8_t> *bytes) {
+    assert(upload.valid());
+    if (upload.format==0 && std::endian::native==std::endian::little) {
+        assert(words && reinterpret_cast<const std::uint8_t *>(words->data())==upload.pixels.data());
+    } else {
+        assert(bytes && bytes->data()==upload.pixels.data());
+    }
+    queued_image_bytes.emplace_back(upload.pixels.begin(),upload.pixels.end());
+    return true;
+}
+
 // These endpoints only satisfy registrations made by renderer::init.
 // Reject unexpected work instead of simulating a renderer operation.
 void prepare_world_uv(const std::shared_ptr<scene_source::WorldUvValue> &){std::abort();}
 bool resolve_world_uv(std::span<const std::shared_ptr<scene_source::WorldUvValue>>,
                       std::span<std::array<std::uint32_t,2>>){std::abort();}
 void retire_world_geometry(std::uint32_t,unsigned,scene_source::VisualTime){std::abort();}
-bool publish_image_step(const at1_tim2_transfer::Upload &,std::vector<std::uint32_t> *,
-                        hw::native_image::Publication &){std::abort();}
 void publish_image(const at1_tim2_transfer::Upload &){std::abort();}
 void publish_image(const at1_tim2_transfer::Upload &,std::vector<std::uint32_t> *){std::abort();}
 void upload_surface_pixels(std::uint64_t,unsigned,unsigned,
@@ -301,6 +314,58 @@ void source_frames(const char *path) {
     queue::role()=queue::Role::Emulation;
     assert(gpu::presented_source.epoch!=epoch && gpu::presented_source.epoch==restarted);
     assert(gpu::presented_source.token==fixture_frame && !gpu::scanned.movie_observed);
+}
+
+void masked_material(bool queued) {
+    using C=scene_source::WorldMaterialContext;
+    if(queued) {
+        queue::render().start();
+        queue::role()=queue::Role::Emulation;
+        reset_source_timeline(fixture_frame);
+    }
+    constexpr std::uint64_t initial=0x123456789abcdef0ull;
+    auto base=texture(0,image_a,palette_a);
+    base.values.contexts[0].texture_mask=UINT64_MAX;
+    base.values.contexts[0].texture_value=initial;
+    publish(base);
+
+    scene_source::WorldMaterial scalar;
+    auto &prefix=scalar.values.contexts[0];
+    prefix.fields=C::blend;prefix.blend_value=42;
+    prefix.texture_mask=UINT64_MAX;prefix.texture_value=UINT64_MAX;prefix.replaces_image=true;
+    scalar.values.contexts[1].replaces_image=true;
+    assert(!scalar.values.replaces_image());
+    auto composed=scalar.values;
+    composed.contexts[1].overlay_texture(0x13,0x1f,true);
+    composed.contexts[1].overlay_texture(0x2a,0x3c,false);
+    composed.overlay(scalar.values);
+    assert(composed.replaces_image() && composed.contexts[1].texture_mask==0x3f &&
+           composed.contexts[1].texture_value==0x2b);
+    publish(scalar);
+    scene_source::WorldMaterial patch;
+    auto &next=patch.values.contexts[0];
+    next.fields=C::texture;next.texture_mask=3;next.texture_value=2;
+    publish(patch);
+    draw(0);
+    if(queued)assert(!present_source());
+    assert(g_state.ctx[0].tex0==((initial&~3ull)|2) && g_state.ctx[0].alpha==42);
+    assert(gpu::drawn.image_source==image_a && !gpu::drawn.palette_source);
+}
+
+void queued_images() {
+    queue::render().start();
+    queue::role()=queue::Role::Emulation;
+    reset_source_timeline(fixture_frame);
+    const auto submit=at1_tim2_transfer::submit.load();
+    std::array<std::uint8_t,4> guest{0x10,0x32,0x54,0xf6};
+    assert(submit(ee,0,{{0x3000},7,1,0x14,guest}));
+    guest={0x42,0x64,0x86,0xa8};
+    assert(submit(ee,0,{{0x3000},1,1,0,guest}));
+    guest.fill(0xff);
+    assert(gpu::queued_image_bytes.empty());
+    assert(!present_source());
+    const std::vector<std::vector<std::uint8_t>> expected{{0x10,0x32,0x54,0xf6},{0x42,0x64,0x86,0xa8}};
+    assert(gpu::queued_image_bytes==expected);
 }
 
 void blank_sources() {
@@ -558,6 +623,8 @@ void check_queued_battle_draws();
 int main(int argc,char **argv) {
     assert(argc==2);
     ps2::renderer::init();
+    if (std::string_view(argv[1])=="masked") {masked_material(false);masked_material(true);return 0;}
+    if (std::string_view(argv[1])=="images") {queued_images();return 0;}
     if (std::string_view(argv[1])=="queue") {check_queued_battle_draws();return 0;}
     if (std::string_view(argv[1])=="numbers") {check_battle_number_materials();return 0;}
     if (std::string_view(argv[1])=="screen") {check_screen_source();return 0;}

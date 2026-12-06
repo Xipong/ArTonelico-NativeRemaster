@@ -1554,7 +1554,6 @@ void qmap_raster_depth_case(unsigned format,unsigned physical_w,unsigned physica
                      "Screen followed by Qmap preserves RGBA, raw Z and all D32 bits");
             }
             auto outside=std::make_shared<WorldInstance>(*sampled_sprite);
-            outside->prepared_native.reset();
             outside->scissor={physical_w,0,0,physical_h};
             scene.actions[0]=OwnedScene::World{outside};
             scene.geometry_current=false;
@@ -1883,9 +1882,13 @@ void opaque_screen_depth() {
         ink(over,0);
         if (middle_color)ink(false,95);
         ink(!over,0);
-        const auto encoder=at1VkBeginEncoding(g_device);
-        need(scene.prepare_source(encoder) && scene.geometry->black_clear_prefix==(middle_color ? 1u : 2u),
+        const auto first=at1VkBeginEncoding(g_device);
+        scene.prepare_source();
+        need(scene.geometry->black_clear_prefix==(middle_color ? 1u : 2u),
              "black zero Screen is independent of preserved destination alpha");
+        need(at1VkEncoderSealPendingUploads(first),"seal the first consumer of the immutable geometry");
+        at1VkEncoderRelease(first);
+        const auto encoder=at1VkBeginEncoding(g_device);
         if (control) {
             auto normal=std::make_shared<OwnedScene::Geometry>(*scene.geometry);
             normal->black_clear_prefix=0;scene.geometry=normal;

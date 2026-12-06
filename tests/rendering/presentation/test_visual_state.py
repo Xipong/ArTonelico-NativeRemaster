@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[3]
 def test_visual_owner_time_and_lifetime(tmp_path):
     binary = tmp_path / 'visual-state'
     subprocess.run([
-        *shlex.split(os.environ.get('CXX', 'c++')), '-std=c++20', '-O2',
+        *shlex.split(os.environ.get('CXX', 'c++')), '-std=c++20', '-O2', '-pthread',
         '-Wall', '-Wextra', '-Werror', '-ffp-contract=off',
         '-fsanitize=undefined', '-fno-sanitize-recover=all',
         '-I', str(ROOT / 'upstream/runtime/runtime/include'),

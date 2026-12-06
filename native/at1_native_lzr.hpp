@@ -107,13 +107,32 @@ inline std::vector<std::uint8_t> decode(std::span<const std::uint8_t> source, st
     auto encoded = source.subspan(16 + flag_bytes);
     std::vector<std::uint8_t> decoded(size);
     std::size_t written = 0;
-    for (std::size_t index = 0; index < bits / 2; ++index) {
-        const auto mode = (source[16 + index / 4] >> (6 - 2 * (index & 3))) & 3u;
-        const auto token = detail::read_token(mode, encoded, written, size - written);
-        if (!token) throw std::runtime_error("Invalid resource LZR token");
-        if (token->count) detail::write_token(*token, encoded.data(), decoded.data() + written, size - written);
-        encoded = encoded.subspan(token->consumed);
-        written += token->count;
+    const auto flags = source.subspan(16, flag_bytes);
+    const auto tokens = static_cast<std::size_t>(bits/2);
+    for (std::size_t index = 0; index < tokens;) {
+        const auto first = flags.begin()+index/4;
+        if (*first == 0) {
+            // A group with four literal modes is contiguous in both streams.
+            const auto end = std::find_if(first, flags.end(), [](auto v) { return v != 0; });
+            const auto count = std::min(tokens-index, static_cast<std::size_t>(end-first)*4);
+            if (count > encoded.size() || count > size-written)
+                throw std::runtime_error("Invalid resource LZR literal extent");
+            std::memcpy(decoded.data()+written, encoded.data(), count);
+            encoded = encoded.subspan(count);
+            written += count;
+            index += count;
+            continue;
+        }
+        const auto next = std::find(first, flags.end(), 0);
+        const auto end = std::min(tokens, static_cast<std::size_t>(next-flags.begin())*4);
+        for (; index < end; ++index) {
+            const auto mode = (flags[index/4] >> (6 - 2*(index & 3))) & 3u;
+            const auto token = detail::read_token(mode, encoded, written, size-written);
+            if (!token) throw std::runtime_error("Invalid resource LZR token");
+            if (token->count) detail::write_token(*token, encoded.data(), decoded.data()+written, size-written);
+            encoded = encoded.subspan(token->consumed);
+            written += token->count;
+        }
     }
     if (written != size || !encoded.empty())
         throw std::runtime_error("Resource LZR did not consume its complete span");

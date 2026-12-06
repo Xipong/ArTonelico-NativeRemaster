@@ -155,7 +155,7 @@ inline void apply(const Material &binding,scene_source::WorldMaterial &out) {
     out.image_source=binding.image;out.palette_source=binding.palette;out.mip_sources=binding.mips;
     using Context=scene_source::WorldMaterialContext;
     for (auto &context:out.values.contexts) {
-        if (context.replaces_image) {
+        if (context.selects_image()) {
             const auto mask=binding.tex0_mask&scene_source::material_texture_fields;
             auto &value=context.texture_value;
             value=(value&~mask)|(binding.tex0_value&scene_source::material_texture_fields);

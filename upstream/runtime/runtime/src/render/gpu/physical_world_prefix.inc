@@ -27,9 +27,8 @@ std::shared_ptr<const OwnedScene::Seed> capture_physical_planes(At1VkDevice devi
     // D32 alone owns a derivable raw plane. A later integer reader exports
     // it on demand. A saturated history still needs its exact integer bytes.
     if (!derive)depth.ensure_integer(encoder,extent.width,extent.height,target.depth());
-    copy_seed_plane(encoder,target.color(),value->color,extent);
-    if (value->exact)copy_seed_plane(encoder,depth.integer,value->exact,extent);
-    copy_seed_plane(encoder,target.depth(),value->depth,extent,At1VkTextureAspect_DepthOnly);
+    copy_seed_attachments(encoder,extent,{{{target.color(),value->color},
+        {value->exact ? depth.integer : nullptr,value->exact},{target.depth(),value->depth}}});
     value->exact_float_view=depth.exact_float_view;
     value->z16_range=depth.z16_range;
     value->z24_range=depth.z24_range;
@@ -66,9 +65,14 @@ struct PhysicalPrefixCache {
         bool capture{};
         std::vector<PrefixWorldSample> samples;
     };
-    Key previous,resident;
-    Planes planes;
-    Receipt submitted;
+    struct Capture {
+        Key key;
+        Planes planes;
+        Receipt submitted;
+    };
+    using CaptureLease=std::shared_ptr<const Capture>;
+    Key previous;
+    std::atomic<CaptureLease> published;
     std::uint64_t restores{},captures{};
     bool previous_probe{};
 
@@ -105,10 +109,14 @@ struct PhysicalPrefixCache {
         // Both recorders run the same tape into RGBA8, R32Uint and D32. The
         // authored surface formats belong to each draw's material. Only a
         // submitted three-plane capture can be consumed by the other recorder.
-        const auto ready=[&](const PhysicalPrefixCache &cache) {
-            return same_start(cache.resident) && cache.submitted->load(std::memory_order_acquire);
+        const auto ready=[&](const PhysicalPrefixCache &cache) -> CaptureLease {
+            auto captured=cache.published.load(std::memory_order_acquire);
+            if (captured && captured->submitted->load(std::memory_order_acquire) && same_start(captured->key))
+                return captured;
+            return {};
         };
-        const auto *cached=ready(*this) ? this : ready(other) ? &other : nullptr;
+        auto cached=ready(*this);
+        if (!cached)cached=ready(other);
         const auto full_size=std::size_t(it-first_world);
         const bool comparable=same_start(previous);
         const auto opening_size=comparable ? minimum_worlds : full_size;
@@ -120,20 +128,20 @@ struct PhysicalPrefixCache {
         std::size_t restored=0;
         for (auto action=first_world;action!=it;++action) {
             const auto index=std::size_t(action-first_world);
-            const auto &prior=cached ? cached->resident : previous;
+            const auto &prior=cached ? cached->key : previous;
             const auto *value=prior && index<prior->world.size() ? &prior->world[index] : nullptr;
-            auto operand=physical_world_operand(pose,std::get<OwnedScene::World>(*action),target,time,room_outside,value,capture_samples);
+            auto operand=physical_world_operand(pose,std::get<OwnedScene::World>(*action),target,time,room_outside,value,capture_samples,!visual);
             if (!operand)break;
-            if(cached && cached->resident->world[index]==*operand) {
-                if(++restored==cached->resident->world.size()) {
+            if(cached && cached->key->world[index]==*operand) {
+                if(++restored==cached->key->world.size()) {
                     ++restores;
-                    return {cached->resident,cached->planes,false,std::move(samples)};
+                    return {cached->key,cached->planes,false,std::move(samples)};
                 }
                 continue;
             }
             if(cached) {
                 key->world.reserve(index<minimum_worlds ? opening_size : full_size);
-                key->world.assign(cached->resident->world.begin(),cached->resident->world.begin()+index);
+                key->world.assign(cached->key->world.begin(),cached->key->world.begin()+index);
                 cached=nullptr;
             }
             key->world.push_back(std::move(*operand));
@@ -151,7 +159,7 @@ struct PhysicalPrefixCache {
         if(cached) {
             // The new tape ended before the cached prefix did. Only the
             // comparable leading operands can become a shorter capture.
-            key->world.assign(cached->resident->world.begin(),cached->resident->world.begin()+restored);
+            key->world.assign(cached->key->world.begin(),cached->key->world.begin()+restored);
         }
         if(key->world.size()<minimum_worlds)return {};
         // A stable opening after a moving spell gets one complete observation
@@ -176,16 +184,20 @@ struct PhysicalPrefixCache {
         return {};
     }
 
-    Receipt capture(Key key,At1VkDevice device,At1VkEncoder encoder,const ::at1::vulkan_scene::VisualTarget &target,
+    CaptureLease capture(Key key,At1VkDevice device,At1VkEncoder encoder,const ::at1::vulkan_scene::VisualTarget &target,
                     SceneDepth &depth,bool source) {
         auto value=capture_physical_planes(device,encoder,target,depth);
         if (!value)return {};
         ++captures;
-        resident=std::move(key);
-        submitted=source ? LV.pending_capture() : std::make_shared<std::atomic_bool>(false);
-        planes=std::move(value);
-        return submitted;
+        auto receipt=source ? LV.pending_capture() : std::make_shared<std::atomic_bool>(false);
+        auto captured=std::make_shared<const Capture>(Capture{std::move(key),std::move(value),std::move(receipt)});
+        published.store(captured,std::memory_order_release);
+        return captured;
+    }
+    void reset() noexcept {
+        published.store({},std::memory_order_release);
+        previous.reset();previous_probe=false;restores=captures=0;
     }
 };
 PhysicalPrefixCache physical_prefix,visual_model_prefix;
-void reset_physical_prefix() noexcept {physical_prefix={};visual_model_prefix={};}
+void reset_physical_prefix() noexcept {physical_prefix.reset();visual_model_prefix.reset();}

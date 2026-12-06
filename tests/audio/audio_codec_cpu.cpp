@@ -113,14 +113,21 @@ static void seek_preroll() {
     }
     // Restores must still perform every required read even after a successful
     // seek on the same object. A short read or a changed end marker is fatal.
+    put(36, 0); // An ordinary contiguous render request spans the failed block.
     for (bool bad_marker : {false, true}) {
-        Decoder decoder;
+        Decoder decoder, playback;
+        assert(playback.open(source));
         assert(decoder.open(source) && decoder.seek_playback(100));
         const auto bad = offset + 2*36;
         if (bad_marker) bytes[bad] |= 0x80;
         else unreadable = bad;
         assert(!decoder.seek_playback(100));
         assert(decoder.status() == Status::error && decoder.rendered_frames() == 64);
+        std::array<std::int16_t, 2*samples> partial;
+        partial.fill(3210);
+        assert(playback.render(partial) == 64 && playback.rendered_frames() == 64 && playback.position() == 64);
+        assert(playback.status() == Status::error);
+        assert(std::all_of(partial.begin()+128, partial.end(), [](auto sample) { return sample == 3210; }));
         unreadable = bytes.size();
     }
 }

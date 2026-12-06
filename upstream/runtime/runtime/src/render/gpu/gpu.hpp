@@ -84,7 +84,7 @@ bool draw_window_ui(const at1::window_ui::Canvas &, const char **reason = nullpt
 bool prepend_authored_hud(const at1::window_ui::Canvas &);
 namespace hw::native_image { class Publication; }
 bool publish_image_step(const at1_tim2_transfer::Upload &,std::vector<std::uint32_t> *owned_words,
-                        hw::native_image::Publication &);
+                        hw::native_image::Publication &,std::vector<std::uint8_t> *owned_bytes=nullptr);
 void publish_image(const at1_tim2_transfer::Upload &);
 void publish_image(const at1_tim2_transfer::Upload &,std::vector<std::uint32_t> *owned_words);
 // Full logical surface update; the native owner preserves its alpha and depth.
@@ -94,7 +94,8 @@ void upload_surface_rgb24(std::uint64_t resource,unsigned width,unsigned height,
 void upload_surface_pixels(std::uint64_t resource,unsigned width,unsigned height,
                            std::shared_ptr<const std::vector<std::uint32_t>> pixels,bool surround,
                            ::at1::display_resources::RasterLease raster);
-void retire_images(std::uint64_t object);
+void retire_images(std::span<const std::uint64_t> objects);
+inline void retire_images(std::uint64_t object) {retire_images({&object,1});}
 void publish_display(const ::at1::display_resources::Turn &);
 void publish_surface(const ::at1::surface_resources::Turn &);
 void restore_display(const ::at1::display_resources::Turn *);
@@ -123,7 +124,7 @@ void stop_presentation();
 void set_visual_running(bool running);
 bool scheduled_picture_available();
 bool waiting_for_surface();
-enum class PictureAdmission { no_work, deferred, pending, submitted, rejected };
+enum class PictureAdmission { no_work, deferred, pending, admitted, rejected };
 using PresentationClock = std::chrono::steady_clock;
 PictureAdmission present_scheduled_picture();
 void finish_visual_output();

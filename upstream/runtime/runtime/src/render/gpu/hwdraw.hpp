@@ -344,6 +344,7 @@ struct VisualPublication {
     ::at1::vulkan_scene::VisualScene::Lease scene;
     bool source_pixels_current{};
     std::optional<std::int64_t> fixed_sample_ns;
+    std::uint64_t source_content{}; // exact fingerprint captured by the physical recorder
 };
 // Visual evaluation is always active. Reset only at an owner/device boundary.
 void scene_visual_reset() noexcept;

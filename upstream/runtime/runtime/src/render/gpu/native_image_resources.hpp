@@ -44,23 +44,49 @@ struct SavedImage {
     std::vector<std::uint8_t> pixels;
 };
 
+inline unsigned bits_per_sample(std::uint32_t format) noexcept {
+    switch (format) {
+    case 0x00: case 0x30: return 32;
+    case 0x01: case 0x31: return 24;
+    case 0x02: case 0x0a: case 0x32: case 0x3a: return 16;
+    case 0x13: case 0x1b: return 8;
+    case 0x14: case 0x24: case 0x2c: return 4;
+    default: return 0;
+    }
+}
+
 // Sample values are linear, row-major and unexpanded. An indexed image owns
 // indices independently of the palette selected by any particular material.
 // IDs identify a source lifetime; revisions identify immutable contents.
 struct ImagePixels {
     std::uint64_t revision{};
     std::vector<std::uint32_t> samples;
-    // Only formats whose wire bytes differ from the samples need separate
-    // packed storage (for identity/checkpoint). CT32 and Z32 on little-endian
-    // hosts already own those exact bytes in the aligned sample allocation.
+    // Indexed images retain only wire indices; their selected palette decodes
+    // them at material admission. Direct colors retain aligned samples for
+    // repeated interpretation, plus wire bytes when their host layout differs.
     std::vector<std::uint8_t> packed{};
 };
 struct Image {
     std::uint64_t id{}, revision{};
     std::uint32_t width{}, height{}, format{};
     std::shared_ptr<const ImagePixels> pixels;
+    // Logical aliases keep the first active publication of these pixels alive.
+    std::shared_ptr<const Image> pixel_source{};
     bool raw_rgba() const noexcept { return format == 0 || format == 0x30; }
     bool word_backed() const noexcept { return std::endian::native == std::endian::little && raw_rgba(); }
+    bool complete() const noexcept {
+        if (!pixels) return false;
+        const auto count=std::uint64_t(width)*height;
+        if (!pixels->samples.empty()) return pixels->samples.size()==count;
+        const auto bits=bits_per_sample(format);
+        if (bits==8) return pixels->packed.size()==count;
+        return bits==4 && pixels->packed.size()==count/2+count%2;
+    }
+    std::uint32_t sample(std::size_t i) const noexcept {
+        if (!pixels->samples.empty()) return pixels->samples[i];
+        if (format==0x13 || format==0x1b) return pixels->packed[i];
+        return (pixels->packed[i/2] >> (4*(i%2))) & 15u;
+    }
     std::span<const std::uint8_t> source_bytes() const noexcept {
         if (!pixels)return {};
         if (word_backed())
@@ -112,6 +138,9 @@ struct Palette {
     std::uint64_t id{}, revision{};
     std::array<std::uint32_t, 512> entries{};
     std::bitset<512> valid;
+    // A decoded texture can retain interned colors without retaining the
+    // source publication that selected them. Direct caller values need no interning.
+    std::weak_ptr<const Palette> contents{};
 };
 
 // A patch is expressed in source-image coordinates. Linear rows also cover
@@ -122,17 +151,6 @@ struct PalettePatch {
     PaletteOrder order{PaletteOrder::linear};
 };
 
-inline unsigned bits_per_sample(std::uint32_t format) noexcept {
-    switch (format) {
-    case 0x00: case 0x30: return 32;
-    case 0x01: case 0x31: return 24;
-    case 0x02: case 0x0a: case 0x32: case 0x3a: return 16;
-    case 0x13: case 0x1b: return 8;
-    case 0x14: case 0x24: case 0x2c: return 4;
-    default: return 0;
-    }
-}
-
 inline bool palette_format(std::uint32_t format) noexcept {
     return format == 0 || format == 1 || format == 2 || format == 0x0a;
 }
@@ -141,7 +159,20 @@ inline bool palette_format(std::uint32_t format) noexcept {
 // leases cross to render, interpolation and already recorded consumers.
 class Registry {
     std::map<SourceKey, std::shared_ptr<const Image>> images_;
-    std::unordered_map<std::size_t, std::vector<std::weak_ptr<const Palette>>> palettes_;
+    struct InternedPalette {
+        std::weak_ptr<const Palette> contents;
+        std::weak_ptr<const Palette> publication;
+        std::shared_ptr<const Palette> publish(const std::shared_ptr<const Palette> &value) {
+            if (auto current=publication.lock()) return current;
+            // Alias the same immutable colors through one lifetime shared by
+            // all their active CPU users, independently of decoded residency.
+            auto owner=std::make_shared<std::shared_ptr<const Palette>>(value);
+            std::shared_ptr<const Palette> current(owner,value.get());
+            publication=current;
+            return current;
+        }
+    };
+    std::unordered_map<std::size_t,std::vector<InternedPalette>> palettes_;
     std::uint64_t next_id_{1}, next_revision_{1};
     std::uint64_t image_generation_{1};
     unsigned palette_insertions_{};
@@ -149,25 +180,29 @@ class Registry {
     // Transfers can retire a source and immediately republish its pixels
     // under a different object. Keep a bounded history of proven values
     // independently of logical source lifetimes and decoded GPU residency.
-    using PixelHistory=std::multimap<std::size_t,std::shared_ptr<const Image>>;
+    struct HistoricalPixels {
+        Image content;
+        std::weak_ptr<const Image> published;
+    };
+    using PixelHistory=std::multimap<std::size_t,HistoricalPixels>;
     PixelHistory pixel_history_;
     std::deque<PixelHistory::iterator> pixel_order_;
     std::size_t pixel_bytes_{};
     static constexpr std::size_t pixel_budget=16u<<20;
     static std::size_t pixel_charge(const ImagePixels &pixels) {
-        return pixels.samples.size()*sizeof(std::uint32_t)+pixels.packed.size();
+        return pixels.samples.capacity()*sizeof(std::uint32_t)+pixels.packed.capacity();
     }
     void remember_pixels(std::size_t hash,const std::shared_ptr<const Image> &image) {
         const auto bytes=pixel_charge(*image->pixels);
         if (bytes>pixel_budget)return;
         while (pixel_bytes_+bytes>pixel_budget || pixel_order_.size()>=1024) {
             const auto oldest=pixel_order_.front();
-            pixel_bytes_-=pixel_charge(*oldest->second->pixels);
+            pixel_bytes_-=pixel_charge(*oldest->second.content.pixels);
             pixel_history_.erase(oldest);
             pixel_order_.pop_front();
         }
         pixel_order_.emplace_back();
-        try { pixel_order_.back()=pixel_history_.emplace(hash,image); }
+        try { pixel_order_.back()=pixel_history_.emplace(hash,HistoricalPixels{*image,image}); }
         catch (...) { pixel_order_.pop_back(); throw; }
         pixel_bytes_+=bytes;
     }
@@ -196,7 +231,7 @@ class Registry {
     }
     void prune_palettes() {
         for (auto it = palettes_.begin(); it != palettes_.end();) {
-            std::erase_if(it->second, [](const auto &value) { return value.expired(); });
+            std::erase_if(it->second, [](const auto &entry) { return entry.contents.expired(); });
             if (it->second.empty()) it = palettes_.erase(it);
             else ++it;
         }
@@ -280,10 +315,11 @@ public:
     }
 
     // The caller retains the immutable input and the FIFO head until completion.
-    // Each suspension point bounds a content comparison, hash, or sample expansion.
+    // Each pass compares, hashes, copies or expands at most one block before yielding.
     template<class BeforeChange>
     Publication begin_upload(SourceKey key,Upload upload,std::span<const std::uint8_t> bytes,
-                             BeforeChange before_change,std::vector<std::uint32_t> *owned_words=nullptr) {
+                             BeforeChange before_change,std::vector<std::uint32_t> *owned_words=nullptr,
+                             std::vector<std::uint8_t> *owned_bytes=nullptr) {
         const auto bits=bits_per_sample(upload.format);
         const auto count=std::uint64_t(upload.width)*upload.height;
         constexpr auto max_samples=std::numeric_limits<std::ptrdiff_t>::max()/sizeof(std::uint32_t);
@@ -321,12 +357,18 @@ public:
         const auto [first,last]=pixel_history_.equal_range(hash);
         for(auto it=first;it!=last;++it) {
             std::size_t at=0;
-            auto match=compare(*it->second,upload,bytes,odd_nibble,at);
+            auto match=compare(it->second.content,upload,bytes,odd_nibble,at);
             while(match==Match::partial) {
                 co_await std::suspend_always{};
-                match=compare(*it->second,upload,bytes,odd_nibble,at);
+                match=compare(it->second.content,upload,bytes,odd_nibble,at);
             }
-            if(match==Match::equal) {value->pixels=it->second->pixels;break;}
+            if(match==Match::equal) {
+                auto &entry=it->second;
+                value->pixels=entry.content.pixels;
+                value->pixel_source=entry.published.lock();
+                if(!value->pixel_source)entry.published=value;
+                break;
+            }
         }
         if(!value->pixels) {
             auto pixels=std::make_shared<ImagePixels>();
@@ -334,28 +376,48 @@ public:
             if(value->word_backed() && owned_words && owned_words->size()==count &&
                bytes.data()==reinterpret_cast<const std::uint8_t *>(owned_words->data())) {
                 pixels->samples=std::move(*owned_words);
-            } else {
+            } else if (value->word_backed()) {
                 pixels->samples.reserve(count);
-                if(!value->word_backed())pixels->packed.reserve(bytes.size());
                 for(std::size_t at=0;at<count;) {
-                    const auto end=std::min<std::size_t>(count,at+block_bytes/sizeof(std::uint32_t));
-                    if(value->word_backed()) {
-                        pixels->samples.resize(end);
-                        std::memcpy(pixels->samples.data()+at,bytes.data()+4*at,(end-at)*4);
-                    } else {
-                        for(auto i=at;i<end;++i) {
-                            std::uint32_t sample=0;
-                            if(bits==4)sample=(bytes[i/2]>>((i&1u)*4))&15u;
-                            else for(unsigned byte=0;byte<bits/8;++byte)
-                                sample|=std::uint32_t(bytes[i*(bits/8)+byte])<<(byte*8);
-                            pixels->samples.push_back(sample);
-                        }
-                        const auto first_byte=at*bits/8;
-                        const auto past_byte=(end*bits+7)/8;
-                        pixels->packed.insert(pixels->packed.end(),bytes.begin()+first_byte,bytes.begin()+past_byte);
-                    }
+                    const auto end=std::min<std::size_t>(count,at+block_bytes/4);
+                    pixels->samples.resize(end);
+                    std::memcpy(pixels->samples.data()+at,bytes.data()+4*at,(end-at)*4);
                     at=end;
                     if(at<count)co_await std::suspend_always{};
+                }
+            } else {
+                if (bits>=16) {
+                    pixels->samples.reserve(count);
+                    for(std::size_t at=0;at<count;) {
+                        const auto end=std::min<std::size_t>(count,at+block_bytes/4);
+                        pixels->samples.resize(end);
+                        auto *samples=pixels->samples.data();
+                        if (bits==16) {
+                            for(auto i=at;i<end;++i)
+                                samples[i]=bytes[2*i] | (std::uint32_t(bytes[2*i+1])<<8);
+                        } else if (bits==24) {
+                            for(auto i=at;i<end;++i)
+                                samples[i]=bytes[3*i] | (std::uint32_t(bytes[3*i+1])<<8) |
+                                           (std::uint32_t(bytes[3*i+2])<<16);
+                        } else {
+                            for(auto i=at;i<end;++i)
+                                samples[i]=bytes[4*i] | (std::uint32_t(bytes[4*i+1])<<8) |
+                                    (std::uint32_t(bytes[4*i+2])<<16) | (std::uint32_t(bytes[4*i+3])<<24);
+                        }
+                        at=end;
+                        if(at<count) co_await std::suspend_always{};
+                    }
+                }
+                if (owned_bytes && bytes.data()==owned_bytes->data() && bytes.size()==owned_bytes->size()) {
+                    pixels->packed=std::move(*owned_bytes);
+                } else {
+                    pixels->packed.reserve(bytes.size());
+                    for(std::size_t at=0;at<bytes.size();) {
+                        const auto end=std::min(bytes.size(),at+block_bytes);
+                        pixels->packed.insert(pixels->packed.end(),bytes.begin()+at,bytes.begin()+end);
+                        at=end;
+                        if(at<bytes.size())co_await std::suspend_always{};
+                    }
                 }
                 if(odd_nibble)pixels->packed.back()&=15u;
             }
@@ -379,8 +441,8 @@ public:
         }
         if (auto found = palettes_.find(hash); found != palettes_.end()) {
             for (auto it = found->second.begin(); it != found->second.end();) {
-                if (auto value = it->lock()) {
-                    if (value->valid == valid && value->entries == canonical) return value;
+                if (auto value = it->contents.lock()) {
+                    if (value->valid == valid && value->entries == canonical) return it->publish(value);
                     ++it;
                 } else it = found->second.erase(it);
             }
@@ -391,14 +453,14 @@ public:
         auto value = std::make_shared<Palette>();
         value->entries = std::move(canonical); value->valid = valid;
         value->id = take(next_id_); value->revision = take(next_revision_);
-        palettes_[hash].emplace_back(value);
-        return value;
+        value->contents=value;
+        auto &entry=palettes_[hash].emplace_back(InternedPalette{value,{}});
+        return entry.publish(value);
     }
 
     std::shared_ptr<const Palette> load_palette(const std::shared_ptr<const Palette> &parent,
                                               const Image &source, PalettePatch patch) {
-        const auto count = std::uint64_t(source.width) * source.height;
-        if (!source.pixels || !palette_format(source.format) || !source.width || !source.height || count != source.pixels->samples.size() ||
+        if (!source.pixels || !palette_format(source.format) || !source.width || !source.height || !source.complete() ||
             patch.first >= 512 || !patch.count || patch.count > 512 ||
             (patch.order == PaletteOrder::csm1_4 && patch.count != 16) ||
             (patch.order == PaletteOrder::csm1_8 && patch.count != 256) ||
@@ -417,7 +479,7 @@ public:
             }
             if (x >= source.width || y >= source.height) return {};
             const auto destination = (patch.first + k) & 511u;
-            entries[destination] = source.pixels->samples[static_cast<std::size_t>(y * source.width + x)];
+            entries[destination] = source.sample(static_cast<std::size_t>(y * source.width + x));
             valid.set(destination);
         }
         return intern_palette(entries, valid);
@@ -431,7 +493,19 @@ inline std::optional<std::vector<std::uint32_t>> decode(const Image &image, cons
         std::uint64_t texa, bool aem, std::uint32_t width, std::uint32_t height,
         std::uint32_t palette_storage_format = 0, std::uint32_t palette_first = 0) {
     if (!image.pixels || !width || !height || width > image.width || height > image.height || !bits_per_sample(image.format) ||
-        std::uint64_t(image.width) * image.height != image.pixels->samples.size()) return {};
+        !image.complete()) return {};
+    if (image.raw_rgba()) {
+        const auto samples=std::span(image.pixels->samples);
+        const auto count=std::size_t(width)*height;
+        if (width==image.width) return std::vector<std::uint32_t>(samples.begin(),samples.begin()+count);
+        std::vector<std::uint32_t> cropped;
+        cropped.reserve(count);
+        for (unsigned y=0; y<height; ++y) {
+            const auto row=samples.subspan(std::size_t(y)*image.width,width);
+            cropped.insert(cropped.end(),row.begin(),row.end());
+        }
+        return cropped;
+    }
     const auto psm = image.format;
     const bool four = psm == 0x14 || psm == 0x24 || psm == 0x2c;
     const bool indexed = four || psm == 0x13 || psm == 0x1b;
@@ -439,7 +513,7 @@ inline std::optional<std::vector<std::uint32_t>> decode(const Image &image, cons
                     palette_first > 512u - (four ? 16u : 256u))) return {};
     const auto alpha0 = std::uint32_t(texa) & 255u;
     const auto alpha1 = std::uint32_t(texa >> 32) & 255u;
-    const auto expand16 = [&](std::uint32_t value) {
+    const auto expand16 = [alpha0,alpha1,aem](std::uint32_t value) {
         const auto alpha = (value & 0x8000u) ? alpha1 : aem && !(value & 0x7fffu) ? 0u : alpha0;
         return ((value & 31u) << 3u) | (((value >> 5u) & 31u) << 11u) |
             (((value >> 10u) & 31u) << 19u) | (alpha << 24u);
@@ -460,21 +534,42 @@ inline std::optional<std::vector<std::uint32_t>> decode(const Image &image, cons
                 lookup = rgba.data();
             }
             for (unsigned y = 0; y < height; ++y) {
-                const auto *row = image.pixels->samples.data() + std::size_t(y) * image.width;
-                std::transform(row, row + width, result.data() + std::size_t(y) * width,
-                    [&](auto index) { return lookup[index & (colors - 1)]; });
+                const auto row = std::size_t(y)*image.width;
+                auto out = result.data()+std::size_t(y)*width;
+                if (!image.pixels->samples.empty()) {
+                    const auto *indices=image.pixels->samples.data()+row;
+                    std::transform(indices,indices+width,out,[&](auto i) {return lookup[i & (colors-1)];});
+                } else if (!four) {
+                    const auto *indices=image.pixels->packed.data()+row;
+                    std::transform(indices,indices+width,out,[&](auto i) {return lookup[i];});
+                } else {
+                    const auto *indices=image.pixels->packed.data()+row/2;
+                    unsigned x=0;
+                    if (row & 1) out[x++]=lookup[*indices++ >> 4];
+                    for (; width-x>=2; x+=2) {
+                        const auto pair=*indices++;
+                        out[x]=lookup[pair & 15u];
+                        out[x+1]=lookup[pair >> 4];
+                    }
+                    if (x<width) out[x]=lookup[*indices & 15u];
+                }
             }
             return result;
         }
     }
+    if (indexed) {
+        for (unsigned y=0; y<height; ++y) for (unsigned x=0; x<width; ++x) {
+            const auto index=image.sample(std::size_t(y)*image.width+x) & (colors-1);
+            const auto entry=palette_first+index;
+            if (!palette->valid[entry]) return {};
+            const auto color=palette->entries[entry];
+            result[std::size_t(y)*width+x]=(palette_storage_format==2 || palette_storage_format==0x0a) ? expand16(color) : color;
+        }
+        return result;
+    }
     for (unsigned y = 0; y < height; ++y) for (unsigned x = 0; x < width; ++x) {
         auto value = image.pixels->samples[std::size_t(y) * image.width + x];
-        if (indexed) {
-            const auto entry = palette_first + (value & (four ? 15u : 255u));
-            if (!palette->valid[entry]) return {};
-            value = palette->entries[entry];
-            if (palette_storage_format == 2 || palette_storage_format == 0x0a) value = expand16(value);
-        } else if (psm == 1 || psm == 0x31) {
+        if (psm == 1 || psm == 0x31) {
             value &= 0xffffffu;
             value |= (aem && !value ? 0u : alpha0) << 24u;
         } else if (psm == 2 || psm == 0x0a || psm == 0x32 || psm == 0x3a) value = expand16(value);

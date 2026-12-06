@@ -1503,7 +1503,7 @@ void service_gpu_presentation(ps2::tail_trace::WindowPresentTrace *trace=nullptr
         case PictureAdmission::no_work: result=WindowDecision::no_work; break;
         case PictureAdmission::deferred: result=WindowDecision::capped; break;
         case PictureAdmission::pending: result=WindowDecision::pending; break;
-        case PictureAdmission::submitted: result=WindowDecision::submitted; break;
+        case PictureAdmission::admitted: result=WindowDecision::admitted; break;
         case PictureAdmission::rejected: result=WindowDecision::rejected; break;
         }
     }
