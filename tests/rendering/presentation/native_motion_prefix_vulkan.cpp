@@ -711,6 +711,8 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
         occupied->geometry_current=false;
         submitted();
         need(room_paint(*occupied,room.get())!=room_planes,"foreground actor must change visible samples");
+        need(occupied->geometry==room->geometry && occupied->world_actions==room->world_actions+1,
+             "a terminal World roster edit preserves the frozen raster plan but owns its actual count");
         const auto before=rgba_z_copy_bytes;
         measure_world=true;
         const auto vacated=room_paint(*room,occupied.get());
