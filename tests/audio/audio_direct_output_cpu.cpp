@@ -22,5 +22,17 @@ int main(){ps2sound::PipeConfig config;config.stretch=false;ps2sound::SoundPipe 
  std::vector<std::int16_t> impulses(1024*2);for(unsigned i=0;i<1024;i+=7)impulses[2*i]=32767;
  pipe.push(impulses.data(),1024,now+0.1);pipe.render(out.data(),1024,now+0.1);assert(out==impulses);
  assert(pipe.stats().stretched==0);
+ // Keep underrun observations from the short callback, even after a later full one.
+ pipe.request_muted(true);
+ pipe.push(queued.data(),512,now+0.19);
+ pipe.render(out.data(),1024,now+0.20);
+ const auto shortage=pipe.stats();
+ assert(shortage.last_short.requested==1024 && shortage.last_short.supplied==512);
+ assert(shortage.last_short.time==now+0.20 && shortage.last_short.last_push==now+0.19);
+ assert(shortage.last_short.callback_gap>0.099 && shortage.last_short.callback_gap<0.101);
+ assert(shortage.last_short.queued_ms==512.0/48 && shortage.last_short.muted);
+ pipe.push(impulses.data(),1024,now+0.21);
+ pipe.render(out.data(),1024,now+0.22);
+ assert(pipe.stats().dry==shortage.dry && pipe.stats().last_short.time==shortage.last_short.time);
  std::cout<<"direct SoundPipe:1200 variable callbacks exact stereo, underrun zeros, flush/restart, no crossfeed PASS\n";
 }

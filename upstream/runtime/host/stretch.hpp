@@ -77,7 +77,14 @@ struct PipeConfig {
     int master_volume = 100;     // initial final gain; zero is silent from the first callback
 };
 
+struct ShortAudioBlock {
+    double time{}, last_push{}, callback_gap{}, queued_ms{};
+    std::size_t requested{}, supplied{};
+    bool muted{};
+};
+
 struct PipeStats {
+    ShortAudioBlock last_short;  // evidence at the last underrun, on the callback clock
     std::uint64_t pushed = 0, dropped = 0;  // frames the game made / frames that did not fit
     std::uint64_t played = 0;               // frames of game sound the device got (stretched)
     std::uint64_t silence = 0;              // frames of silence between them, after the sound had begun

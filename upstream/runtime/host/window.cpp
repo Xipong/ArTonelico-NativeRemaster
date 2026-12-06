@@ -2009,6 +2009,22 @@ struct EventTimer {
     }
 };
 
+double audio_seconds() { return static_cast<double>(SDL_GetPerformanceCounter()) / static_cast<double>(SDL_GetPerformanceFrequency()); }
+
+// Owner timestamps share the audio callback clock. Record lifecycle edges only.
+void log_window_audio_event(const SDL_WindowEvent& event) {
+    const char* name;
+    switch (event.event) {
+    case SDL_WINDOWEVENT_FOCUS_LOST: name = "focus-lost"; break;
+    case SDL_WINDOWEVENT_FOCUS_GAINED: name = "focus-gained"; break;
+    case SDL_WINDOWEVENT_MINIMIZED: name = "minimized"; break;
+    case SDL_WINDOWEVENT_RESTORED: name = "restored"; break;
+    default: return;
+    }
+    std::fprintf(stderr, "[window-event] event=%s owner_s=%.6f sdl_event_ms=%u frame=%llu\n",
+                 name, audio_seconds(), event.timestamp, static_cast<unsigned long long>(ps2::frames_run()));
+}
+
 void show_speed();
 
 void poll() {
@@ -2040,6 +2056,7 @@ void poll() {
         window_stage("handling a window event");
         const EventTimer event_timer{e.type};
         if ((desktop_input::desktop_event(e)||e.type==SDL_WINDOWEVENT) && !g_desktop.owns(e)) continue;
+        if (e.type == SDL_WINDOWEVENT) log_window_audio_event(e.window);
 #ifdef _WIN32
         struct ResetInputQaEvent { ~ResetInputQaEvent() {input_qa_event=0;} } reset_input_qa_event;
         if (input_dequeue && at1_input_response::includes(input_frame)) {
@@ -2142,7 +2159,7 @@ void poll() {
         std::fprintf(stderr, "[hitch] reading the controllers and the notice took %.1f ms%s", ps2::hitch::ms_since(after_events), "\n");
 }
 
-double audio_seconds() { return static_cast<double>(SDL_GetPerformanceCounter()) / static_cast<double>(SDL_GetPerformanceFrequency()); }
+
 
 double queued_ms() { return g_pipe ? g_pipe->queued_ms() : 0.0; }  // the game's sound waiting for the device, in milliseconds of game time
 
@@ -2671,6 +2688,7 @@ struct AudioOutputOps {
     void resume(std::uint32_t id) {
         auto scope=trace_scope({.kind="sdl_resume",.which=id});
         SDL_PauseAudioDevice(id,0);
+        std::fprintf(stderr, "[audio-device] event=resumed device=%u owner_s=%.6f\n", id, audio_seconds());
     }
 };
 AudioOutputOps g_audio_ops;
@@ -2701,7 +2719,10 @@ void recover_audio_device() {
 void audio_device_event(const SDL_AudioDeviceEvent&e) {
     // ADDED.which is an enumeration index; REMOVED.which is an opened ID or 0.
     const bool removed=e.type==SDL_AUDIODEVICEREMOVED;
-    const auto before=g_audio_ops.trace.enabled()?g_audio.id():0;
+    const auto before=g_audio.id();
+    if (removed && !e.iscapture && before && e.which == before)
+        std::fprintf(stderr, "[audio-device] event=removed device=%u owner_s=%.6f sdl_event_ms=%u\n",
+                     before, audio_seconds(), e.timestamp);
     auto scope=g_audio_ops.trace_scope({.kind=removed?"sdl_removed":"sdl_added",.which=e.which,.before=before,
                                      .event_ms=e.timestamp,.capture=e.iscapture!=0});
     if(!e.iscapture)g_audio_choices.invalidate();
@@ -2755,14 +2776,19 @@ void note_audio() {
     static std::uint64_t seen = 0, last_report = 0;
     write_audio_dumps();
     g_pushlog.add(1, 0, audio_seconds());
-    const std::uint64_t dry = g_pipe->stats().dry;
+    const auto stats = g_pipe->stats();
+    const auto dry = stats.dry;
     const std::uint64_t now = SDL_GetPerformanceCounter();
     if (dry > seen && (!last_report || now - last_report > 5 * SDL_GetPerformanceFrequency())) {
-        std::fprintf(stderr, "[audio] the sound ran dry at frame %llu (%llu times so far): the game runs slower than real time%s\n", static_cast<unsigned long long>(ps2::frames_run()),
-                     static_cast<unsigned long long>(dry), g_pipe->adaptive_requested() ? " than the sound can be stretched to" : "");
+        const auto& block = stats.last_short;
+        std::fprintf(stderr, "[audio-short] total=%llu report_frame=%llu callback_s=%.6f last_push_s=%.6f "
+                     "callback_gap_ms=%.2f queued_ms=%.2f requested=%zu supplied=%zu muted=%u\n",
+                     static_cast<unsigned long long>(dry), static_cast<unsigned long long>(ps2::frames_run()),
+                     block.time, block.last_push, block.callback_gap * 1000, block.queued_ms,
+                     block.requested, block.supplied, unsigned(block.muted));
         last_report = now;
+        seen = dry;
     }
-    seen = dry;
 }
 
 // at the end of a window run: how much sound the game made, how it was played, and how much silence there was
@@ -2773,7 +2799,7 @@ void finish_audio() {
         const ps2sound::PipeStats s = g_pipe->stats();
         const double wall = s.first >= 0.0 ? s.last - s.first : 0.0;
         std::fprintf(stderr, "[audio] the device got %.2f s of sound in %.2f s; the queue ran dry %llu times (about %.2f s of silence in between), %llu samples dropped\n",
-                     static_cast<double>(s.pushed) / 48000.0, wall, static_cast<unsigned long long>(s.dry), static_cast<double>(s.silence) / 48000.0,
+                     static_cast<double>(s.played) / 48000.0, wall, static_cast<unsigned long long>(s.dry), static_cast<double>(s.silence) / 48000.0,
                      static_cast<unsigned long long>(s.dropped));
         if (g_pipe->adaptive_requested())
             std::fprintf(stderr, "[audio] stretching: %.2f s of game sound played as %.2f s, %.2f s of that stretched (slowest tempo x%.2f; %.2f s at the limit of x%.1f, where it runs dry like without stretching)\n",

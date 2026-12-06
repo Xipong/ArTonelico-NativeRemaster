@@ -464,7 +464,11 @@ void SoundPipe::render(std::int16_t *out, std::size_t frames, double now, void (
     position_.store(stretcher_.position(), std::memory_order_release);
     stats_.played += made;
     if (playing_) stats_.silence += frames - made;
-    stats_.dry += dry;
+    if (dry) {
+        ++stats_.dry;
+        stats_.last_short = {now, last_push_.load(std::memory_order_relaxed), dt, waiting_ms,
+                             frames, made, muted};
+    }
     if (stretcher_.stretching() && made > 0) stats_.stretched += made;
     if (capped && made > 0) stats_.at_cap += made;
     if (made > 0) stats_.slowest = std::min(stats_.slowest, tempo);
