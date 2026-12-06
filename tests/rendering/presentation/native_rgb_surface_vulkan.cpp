@@ -126,32 +126,39 @@ int main() {
     const auto sample=[&](const auto &source) {
         return decoder.acquire_rgb_surface(source->width,source->height,source->blocks);
     };
+    const auto view=[&](const auto &source) {
+        const auto owned=sample(source);
+        return hw::SurfaceResampler::RgbSource{source->width,source->height,owned->rgb_words,owned->texture};
+    };
     const auto resident=sample(immutable);
-    surfaces.rgb24(context.device,encoder,full.views[0],{width,height,.5f},resident->texture);
-    surfaces.rgb24(context.device,encoder,centered.views[0],{width,height,.5f},resident->texture);
-    surfaces.rgb24(context.device,encoder,full.views[0],{width,height,1.f},resident->texture);
+    assert(resident->rgb_words && !resident->texture && !resident->alpha.known);
+    surfaces.rgb24(context.device,encoder,full.views[0],{width,height,.5f},view(immutable));
+    surfaces.rgb24(context.device,encoder,centered.views[0],{width,height,.5f},view(immutable));
+    surfaces.rgb24(context.device,encoder,full.views[0],{width,height,1.f},view(immutable));
     Readback projected_read(context,full,encoder);
     Readback reused_read(context,centered,encoder);
     auto source=original;
-    surfaces.rgb24(context.device,encoder,centered.views[0],{width,height,.5f},sample(image(4,2,source))->texture);
+    surfaces.rgb24(context.device,encoder,centered.views[0],{width,height,.5f},view(image(4,2,source)));
     // Recording a later source in the same submission cannot replace the
     // immutable pixels already used by the first target.
     source.fill(0x00b36629u);
-    surfaces.rgb24(context.device,encoder,full.views[0],{width,height,1.f},sample(image(4,2,source))->texture);
+    surfaces.rgb24(context.device,encoder,full.views[0],{width,height,1.f},view(image(4,2,source)));
     constexpr unsigned ambient_width=384;
     std::array<std::uint32_t,ambient_width> ambient;
     ambient.fill(0x00304050u);
     ambient.front()=0x00506070u;
     ambient.back()=0x0090a0b0u;
-    surfaces.rgb24(context.device,encoder,surround.views[0],{width,height,.5f},sample(image(ambient_width,1,ambient))->texture,true);
+    surfaces.rgb24(context.device,encoder,surround.views[0],{width,height,.5f},view(image(ambient_width,1,ambient)),true);
     Readback centered_read(context,centered,encoder),full_read(context,full,encoder);
     Readback surround_read(context,surround,encoder);
     Readback fading_read(context,fading,encoder);
     const std::array<std::uint8_t,4> clear{0x25,0x47,0xa8,0x89};
-    surfaces.rgb24(context.device,encoder,centered.views[0],{width,height,.5f},resident->texture,false,clear);
     // Later material sampling uses the same texels and their exact alpha bounds.
     const auto material=decoder.acquire_replacement(immutable,false);
-    assert(material==resident && material->alpha==hw::pc_material::alpha_range(original));
+    assert(material==resident && material->texture && !material->rgb_words);
+    assert(material->alpha==hw::pc_material::alpha_range(original));
+    assert(decoder.acquire_replacement(immutable,false)->texture==material->texture);
+    surfaces.rgb24(context.device,encoder,centered.views[0],{width,height,.5f},view(immutable),false,clear);
     Readback cleared_read(context,centered,encoder);
     const auto command=at1VkEncoderFinish(encoder);assert(command);
     const auto producing=at1VkSubmit(context.device,1,&command);assert(producing);

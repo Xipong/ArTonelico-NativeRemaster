@@ -13923,10 +13923,10 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                 surface_resampler.copy_rgb(LV.ctx.device,enc,raster->color,
                     raster->x_scale,op.g->color,target,color_clear);
             } else {
-                const auto source=native_texture_decoder.acquire_rgb_surface(op.surface_layout.logical_w,
-                    op.surface_layout.logical_h,::at1::hd::BlockPayload(words));
+                const auto width=op.surface_layout.logical_w,height=op.surface_layout.logical_h;
+                const auto source=native_texture_decoder.acquire_rgb_surface(width,height,::at1::hd::BlockPayload(words));
                 surface_resampler.rgb24(LV.ctx.device,enc,op.g->color,target,
-                    source->texture,op.rgb24_surround,color_clear);
+                    {width,height,source->rgb_words,source->texture},op.rgb24_surround,color_clear);
             }
             replace_owner();
             break;

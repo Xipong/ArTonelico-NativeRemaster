@@ -65,8 +65,8 @@ const PROGRAMS: &[(&str, &[Entry])] = &[
         FULLSCREEN,
         Entry { name: "fragment", stage: "Fragment", file: "surface_rgb.frag",
             bindings: &[(0, 1, "SAMPLED_IMAGE"), (0, 2, "UNIFORM_BUFFER")] },
-        Entry { name: "captured", stage: "Fragment", file: "surface_captured.frag",
-            bindings: &[(0, 1, "SAMPLED_IMAGE"), (0, 2, "UNIFORM_BUFFER")] },
+        Entry { name: "words", stage: "Fragment", file: "surface_rgb_words.frag",
+            bindings: &[(0, 1, "STORAGE_BUFFER"), (0, 2, "UNIFORM_BUFFER")] },
     ]),
     ("WindowUi", &[
         Entry { name: "vs", stage: "Vertex", file: "window_ui.vert",

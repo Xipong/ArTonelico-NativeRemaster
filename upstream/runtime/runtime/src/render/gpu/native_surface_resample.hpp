@@ -27,14 +27,15 @@ class SurfaceResampler {
     At1VkDescriptorSetLayout layout_{}, color_layout_{}, depth_layout_{};
     At1VkRenderPipeline rgb_pipeline_{};
     At1VkDescriptorSetLayout rgb_layout_{};
-    At1VkRenderPipeline capture_pipeline_{};
-    At1VkDescriptorSetLayout capture_layout_{};
+    At1VkRenderPipeline rgb_words_pipeline_{};
+    At1VkDescriptorSetLayout rgb_words_layout_{};
     At1VkRenderPipeline restore_pipeline_{},restore_depth_{};
     At1VkDescriptorSetLayout restore_layout_{},restore_depth_layout_{};
     std::uint64_t restore_buffer_limit_{};
     NativeParameterArena<12,At1VkBufferUsage_Uniform> parameters_{"native surface resize"};
-    // rgb_group_ retains its sampled texture and the immutable chart slice.
-    At1VkTexture rgb_source_{};
+    // The descriptor owns the selected RGB representation and the chart slice.
+    At1VkTexture rgb_image_{};
+    At1VkBuffer rgb_words_{};
     std::array<std::uint32_t,12> rgb_chart_{};
     At1VkDescriptorSet rgb_group_{};
     static void record_rgb(At1VkEncoder encoder,At1VkTexture destination,
@@ -131,11 +132,11 @@ class SurfaceResampler {
         at1VkRenderPassEnd(pass);
     }
     void require_ready(At1VkDevice device) const {
-        if(device_!=device || !pipeline_ || !rgb_pipeline_ || !capture_pipeline_ || !restore_pipeline_)
+        if(device_!=device || !pipeline_ || !rgb_pipeline_ || !rgb_words_pipeline_ || !restore_pipeline_)
             throw std::logic_error("native surface programs must be prepared before recording");
     }
     void initialize_rgb(At1VkDevice device,At1VkRenderPipeline &pipeline,At1VkDescriptorSetLayout &layout,
-                        At1VkStringView entry_point) {
+                        At1VkStringView entry_point,At1VkDescriptorType source_type) {
         if(device_!=device) {reset();device_=device;}
         if(pipeline && layout)return;
         if(!rgb_module_)rgb_module_=at1VkLoadShaderProgram(device,At1VkShaderProgram_SurfaceRgb);
@@ -152,7 +153,8 @@ class SurfaceResampler {
         std::array<At1VkDescriptorSetLayoutEntry,2> entries{
             AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT,AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT};
         for(auto &entry:entries)entry.visibility=At1VkShaderStage_Fragment;
-        entries[0].binding=1;entries[0].type=At1VkDescriptor_SampledImage;
+        entries[0].binding=1;
+        entries[0].type=source_type;
         entries[1].binding=2;entries[1].type=At1VkDescriptor_UniformBuffer;
         pipeline=create_pipeline(descriptor,entries,layout);
 
@@ -225,21 +227,26 @@ class SurfaceResampler {
 public:
     struct Attachments {At1VkTexture color{},integer{},depth{};};
     struct Chart {std::uint32_t width{},height{};float x_scale{1};};
+    struct RgbSource {
+        std::uint32_t width{},height{};
+        At1VkBuffer words{};
+        At1VkTexture image{};
+    };
     ~SurfaceResampler(){reset();}
     void prepare(At1VkDevice device) {
-        if(device_==device && pipeline_ && rgb_pipeline_ && capture_pipeline_ && restore_pipeline_)return;
+        if(device_==device && pipeline_ && rgb_pipeline_ && rgb_words_pipeline_ && restore_pipeline_)return;
         reset();device_=device;
         try {
             initialize(device);
-            initialize_rgb(device,rgb_pipeline_,rgb_layout_,{"fragment",8});
-            initialize_rgb(device,capture_pipeline_,capture_layout_,{"captured",8});
+            initialize_rgb(device,rgb_pipeline_,rgb_layout_,{"fragment",8},At1VkDescriptor_SampledImage);
+            initialize_rgb(device,rgb_words_pipeline_,rgb_words_layout_,{"words",5},At1VkDescriptor_StorageBuffer);
             initialize_restore(device);
         } catch(...) {reset();throw;}
     }
     void reset() {
         parameters_.reset();
         if(rgb_group_)at1VkDescriptorSetRelease(std::exchange(rgb_group_,nullptr));
-        rgb_source_=nullptr;
+        rgb_image_=nullptr;rgb_words_=nullptr;
         if(rgb_module_)at1VkShaderModuleRelease(std::exchange(rgb_module_,nullptr));
         if(depth_layout_)at1VkDescriptorSetLayoutRelease(std::exchange(depth_layout_,nullptr));
         if(depth_resize_)at1VkRenderPipelineRelease(std::exchange(depth_resize_,nullptr));
@@ -253,12 +260,12 @@ public:
         if(restore_pipeline_)at1VkRenderPipelineRelease(restore_pipeline_);
         if(rgb_layout_)at1VkDescriptorSetLayoutRelease(rgb_layout_);
         if(rgb_pipeline_)at1VkRenderPipelineRelease(rgb_pipeline_);
-        if(capture_layout_)at1VkDescriptorSetLayoutRelease(capture_layout_);
-        if(capture_pipeline_)at1VkRenderPipelineRelease(capture_pipeline_);
+        if(rgb_words_layout_)at1VkDescriptorSetLayoutRelease(rgb_words_layout_);
+        if(rgb_words_pipeline_)at1VkRenderPipelineRelease(rgb_words_pipeline_);
         layout_=nullptr;pipeline_=nullptr;device_=nullptr;
         restore_layout_=nullptr;restore_pipeline_=nullptr;restore_buffer_limit_=0;
         rgb_layout_=nullptr;rgb_pipeline_=nullptr;
-        capture_layout_=nullptr;capture_pipeline_=nullptr;
+        rgb_words_layout_=nullptr;rgb_words_pipeline_=nullptr;
     }
     void draw(At1VkDevice device,At1VkEncoder encoder,
               Attachments source,Chart from,Attachments destination,Chart to,std::optional<Chart> depth_chart={}) {
@@ -318,31 +325,35 @@ public:
     // The decoder owns the published texels. A resize or a surround change
     // updates the sampling chart without republishing the image.
     void rgb24(At1VkDevice device,At1VkEncoder encoder,At1VkTexture destination,
-               Chart target,At1VkTexture source,bool surround=false,
+               Chart target,RgbSource source,bool surround=false,
                std::optional<std::array<std::uint8_t,4>> clear={}) {
-        if(!device || !encoder || !destination || !source || !target.width || !target.height ||
+        if(!device || !encoder || !destination || (bool(source.image)==bool(source.words)) ||
+           !source.width || !source.height || !target.width || !target.height ||
            !(target.x_scale>0.f && target.x_scale<=1.f))
             throw std::invalid_argument("Invalid native RGB surface");
         require_ready(device);
         constexpr auto color=::at1::backdrop::surround_color;
         const std::array<std::uint32_t,12> chart{target.width,target.height,
             std::bit_cast<std::uint32_t>(target.x_scale),surround?::at1::backdrop::surround_fade:0u,
-            color[0]|(color[1]<<8)|(color[2]<<16)};
-        if(source!=rgb_source_ || chart!=rgb_chart_) {
-            const auto group=bind_rgb(device,rgb_layout_,source,chart);
+            color[0]|(color[1]<<8)|(color[2]<<16),source.width,source.height};
+        if(source.image!=rgb_image_ || source.words!=rgb_words_ || chart!=rgb_chart_) {
+            const auto group=bind_rgb(device,source.words ? rgb_words_layout_ : rgb_layout_,source,chart);
             if(rgb_group_)at1VkDescriptorSetRelease(rgb_group_);
             rgb_group_=group;
-            rgb_source_=source;
+            rgb_image_=source.image;rgb_words_=source.words;
             rgb_chart_=chart;
         }
         at1VkDescriptorSetAddRef(rgb_group_);
-        record_rgb(encoder,destination,rgb_pipeline_,rgb_group_,clear);
+        record_rgb(encoder,destination,source.words ? rgb_words_pipeline_ : rgb_pipeline_,rgb_group_,clear);
     }
 private:
     At1VkDescriptorSet bind_rgb(At1VkDevice device,At1VkDescriptorSetLayout layout,
-                                At1VkTexture source,const std::array<std::uint32_t,12> &chart) {
+                                RgbSource source,const std::array<std::uint32_t,12> &chart) {
         std::array<At1VkDescriptorSetEntry,2> entries{AT1_VK_DESCRIPTOR_SET_ENTRY_INIT,AT1_VK_DESCRIPTOR_SET_ENTRY_INIT};
-        entries[0].binding=1;entries[0].textureView=source;
+        entries[0].binding=1;
+        entries[0].textureView=source.image;
+        entries[0].buffer=source.words;
+        if(source.words)entries[0].size=std::uint64_t(source.width)*source.height*4;
         entries[1].binding=2;parameters_.upload(device,chart).bind(entries[1]);
         parameters_.flush();
         auto descriptor=AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;
@@ -359,10 +370,10 @@ public:
                   std::optional<std::array<std::uint8_t,4>> clear={}) {
         require_ready(device);
         const std::array<std::uint32_t,12> chart{
-            std::bit_cast<std::uint32_t>(float(target.width)),std::bit_cast<std::uint32_t>(float(target.height)),
-            std::bit_cast<std::uint32_t>(source_scale),std::bit_cast<std::uint32_t>(target.x_scale)};
-        const auto group=bind_rgb(device,capture_layout_,source,chart);
-        record_rgb(encoder,destination,capture_pipeline_,group,clear);
+            target.width,target.height,std::bit_cast<std::uint32_t>(source_scale),std::bit_cast<std::uint32_t>(target.x_scale),
+            0,0,0,1};
+        const auto group=bind_rgb(device,rgb_layout_,{0,0,nullptr,source},chart);
+        record_rgb(encoder,destination,rgb_pipeline_,group,clear);
     }
     // Recorded work retains immutable upload buffers. In particular, restoring
     // another surface before submission cannot replace the first one's data.
