@@ -3,6 +3,7 @@
 #include <atomic>
 #include <cstdint>
 #include <exception>
+#include <cstdio>
 #include <functional>
 #include <stdexcept>
 #include <thread>
@@ -28,7 +29,10 @@ class GraphicsThread {
 
     void report_completion() {
 #ifdef _WIN32
-        if (!SetEvent(completion_))std::terminate();
+        if (!SetEvent(completion_)) {
+            std::fprintf(stderr,"[graphics] cannot signal owner completion: Win32 error %lu\n",GetLastError());
+            std::terminate();
+        }
 #else
         pending_.notify_one();
         stopped_.notify_one();
@@ -46,6 +50,7 @@ class GraphicsThread {
                 PeekMessageW(&message,nullptr,0,0,PM_NOREMOVE|PM_QS_SENDMESSAGE);
             } else if (result!=WAIT_OBJECT_0) {
                 // The borrowed command can still be executing.
+                std::fprintf(stderr,"[graphics] owner wait failed: status %lu, Win32 error %lu\n",result,GetLastError());
                 std::terminate();
             }
 #else

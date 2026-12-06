@@ -3318,6 +3318,7 @@ int run_window(const std::function<int()> &emulate) {
     publish_window_mode();
     std::atomic<std::uint32_t> observed_picture{};
     g_graphics.start(ps2::wake_render_thread,[] {
+        ps2::host::reserve_crash_stack();
         ps2::enter_render_thread();
 #if defined(_WIN32) && defined(PS2_PROFILE)
         register_at1_render_trace_target();
