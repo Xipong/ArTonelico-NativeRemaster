@@ -119,6 +119,7 @@ inline std::shared_ptr<DecodedTexture> make_sampled_texture(At1VkDevice device,
     desc.format=format;
     desc.usage=At1VkTextureUsage_CopyDst|At1VkTextureUsage_TextureBinding;
     auto value=std::make_shared<DecodedTexture>();
+    const hitch_history::Scope allocate("sampled-image-allocation","graphics",tail_trace::source_frame,width,height);
     value->texture=at1VkDeviceCreateTexture(device,&desc);
     if(!value->texture)throw std::runtime_error("Cannot allocate native sampled texture");
     return value;
@@ -309,6 +310,8 @@ public:
                 // A vertical crop is a prefix; a narrower row or padded mip is not.
                 words=std::span(image.pixels->samples).first(std::size_t(w)*h);
             } else {
+                const hitch_history::Scope decode("texture-decode","graphics",tail_trace::source_frame,
+                    image.pixels->revision,source.palette ? source.palette->revision : 0);
                 auto decoded=native_image::decode(image,source.palette.get(),
                     std::uint64_t(source.texa&255u)|(std::uint64_t((source.texa>>8)&255u)<<32),
                     source.aem,w,h,source.palette_format,source.palette_first);
@@ -317,9 +320,13 @@ public:
                 words=pixels[i];
             }
             auto *binary=i==0 ? &binary_level_zero : nullptr;
-            const auto level_alpha=atlas ? atlas_opacity.analyze(words,w,h,binary) :
-                pc_material::alpha_range(words,binary);
-            alpha=i ? pc_material::unite(alpha,level_alpha) : level_alpha;
+            {
+                const hitch_history::Scope opacity("texture-alpha-coverage","graphics",tail_trace::source_frame,
+                    image.pixels->revision,source.palette ? source.palette->revision : 0);
+                const auto level_alpha=atlas ? atlas_opacity.analyze(words,w,h,binary) :
+                    pc_material::alpha_range(words,binary);
+                alpha=i ? pc_material::unite(alpha,level_alpha) : level_alpha;
+            }
             if(w!=physical_w || h!=physical_h) {
                 // Expand from the last row so later destinations cannot
                 // overwrite the original rows that are still needed.
@@ -339,8 +346,12 @@ public:
         }
         make_room(bytes);
         auto value=make_sampled_texture(device_,At1VkTextureFormat_RGBA8Unorm,width,height,source.levels);
-        if(!at1VkUploadRgba8MipChain(device_,value->texture,source.levels,mips.data()))
-            throw std::runtime_error("Cannot upload native sampled texture");
+        {
+            const hitch_history::Scope upload("texture-mip-upload","graphics",tail_trace::source_frame,
+                source.images[0]->pixels->revision,bytes);
+            if(!at1VkUploadRgba8MipChain(device_,value->texture,source.levels,mips.data()))
+                throw std::runtime_error("Cannot upload native sampled texture");
+        }
         value->bytes=bytes;
         value->alpha=alpha;
         value->binary_level_zero=binary_level_zero;
