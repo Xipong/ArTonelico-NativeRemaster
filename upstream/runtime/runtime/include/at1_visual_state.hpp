@@ -243,7 +243,7 @@ class CameraOwner {
     Camera last_{},previous_{};
     std::shared_ptr<const CameraCurve> curve_;
     std::shared_ptr<CameraChannel> updates_;
-    bool forward_pending_{};
+    bool forward_pending_{},cut_at_time_{};
     // Same-timestamp edits can supersede an endpoint already sealed for a
     // consumer. Keep only weak references to those distinct sealed curves.
     std::vector<std::weak_ptr<const CameraCurve>> pending_;
@@ -255,13 +255,16 @@ public:
         if(curve_ && camera==last_ && !cut)return curve_;
         const bool advanced=camera.time!=last_.time;
         if(advanced)previous_=last_;
-        auto leaf=std::make_shared<const CameraSegment>(previous_,camera,cut);
+        // Coalescing an endpoint must not erase the discontinuity that
+        // admitted it. Only a distinct source timestamp starts a new event.
+        cut_at_time_=cut || (!advanced && cut_at_time_);
+        auto leaf=std::make_shared<const CameraSegment>(previous_,camera,cut_at_time_);
         if(advanced) {
             for(const auto &weak:pending_)if(auto closing=weak.lock()) {
                 // Use the ordinary owner coefficient whenever possible. A
                 // same-time revision must not alter an older sealed endpoint.
                 if(closing->endpoint()==previous_)closing->forward_.publish(leaf);
-                else closing->forward_.publish(std::make_shared<const CameraSegment>(closing->endpoint(),camera,cut));
+                else closing->forward_.publish(std::make_shared<const CameraSegment>(closing->endpoint(),camera,cut_at_time_));
             }
             pending_.clear();
         }
@@ -288,7 +291,7 @@ public:
     }
     void reset() noexcept {
         last_={};previous_={};curve_.reset();updates_.reset();
-        forward_pending_=false;pending_.clear();
+        forward_pending_=false;cut_at_time_=false;pending_.clear();
     }
     const std::shared_ptr<const CameraCurve> &current() const noexcept {return curve_;}
     std::shared_ptr<const CameraChannel> updates() const noexcept {return updates_;}
@@ -444,7 +447,7 @@ class ObjectOwner {
     VisualTime time_{},previous_time_{};
     std::shared_ptr<const ObjectCurve> curve_;
     std::uint64_t serial_{};
-    bool stationary_{},observed_{};
+    bool stationary_{},observed_{},cut_at_time_{};
 public:
     const std::shared_ptr<const ObjectCurve> &publish(const WorldDraw &draw,VisualTime time,bool cut=false,
                                                     std::uint64_t serial=0,unsigned fields=ObjectCurve::all) {
@@ -452,6 +455,7 @@ public:
         // key several times. Pin the previous endpoint before its first edit.
         if(observed_ && time==time_)previous_=last_;
         observed_=false;
+        cut_at_time_=cut || (time==time_ && cut_at_time_);
         ObjectValues value(draw);
         // The particle owner publishes motion separately from projected fog.
         // A moving particle cannot start a new fog curve on its own.
@@ -470,23 +474,23 @@ public:
         stationary_=from==value;
         std::shared_ptr<const ObjectSegment> leaf;
         if(fields==ObjectCurve::fog)
-            leaf=std::make_shared<const FogSegment>(previous_time_,from.fog,time,value.fog,cut);
+            leaf=std::make_shared<const FogSegment>(previous_time_,from.fog,time,value.fog,cut_at_time_);
         else if(fields==ObjectCurve::model)
-            leaf=std::make_shared<const ModelSegment>(previous_time_,from.model,time,value.model,cut);
+            leaf=std::make_shared<const ModelSegment>(previous_time_,from.model,time,value.model,cut_at_time_);
         else
-            leaf=std::make_shared<const ObjectChannels>(previous_time_,from,time,value,cut,fields);
+            leaf=std::make_shared<const ObjectChannels>(previous_time_,from,time,value,cut_at_time_,fields);
         curve_=std::make_shared<const ObjectCurve>(std::move(leaf),curve_.get());
         last_=std::move(value);time_=time;serial_=serial;
         return curve_;
     }
     void reset() noexcept {
-        last_.reset();previous_.reset();time_={};previous_time_={};serial_=0;stationary_=false;observed_=false;curve_.reset();
+        last_.reset();previous_.reset();time_={};previous_time_={};serial_=0;stationary_=false;observed_=false;cut_at_time_=false;curve_.reset();
     }
     // A native owner has observed the same coefficients at this source time.
     // Advancing the observation requires neither a new curve nor resources.
     void observe(VisualTime time) noexcept {
         if(!last_ || !ordered(time_,time))return;
-        previous_time_=time_;time_=time;stationary_=true;observed_=true;
+        previous_time_=time_;time_=time;stationary_=true;observed_=true;cut_at_time_=false;
     }
 };
 
@@ -552,11 +556,13 @@ class ActorOwner {
     scene_source::WorldActorPose last_{},previous_{};
     VisualTime time_{},previous_time_{};
     std::shared_ptr<const ActorCurve> curve_;
+    bool cut_at_time_{};
 public:
     const std::shared_ptr<const ActorCurve> &publish(const scene_source::WorldActorPose &pose,VisualTime time,bool cut=false,
                                                    unsigned fields=ActorCurve::all) {
+        cut_at_time_=cut || (time==time_ && cut_at_time_);
         if(time!=time_) {previous_=last_;previous_time_=time_;}
-        auto leaf=std::make_shared<const ActorSegment>(previous_time_,previous_,time,pose,cut,fields);
+        auto leaf=std::make_shared<const ActorSegment>(previous_time_,previous_,time,pose,cut_at_time_,fields);
         curve_=std::make_shared<const ActorCurve>(std::move(leaf),curve_.get());
         time_=time;last_=pose;return curve_;
     }
@@ -567,12 +573,27 @@ public:
 namespace ps2::scene_source {
 // A publication retains coefficients from the owners of its local pose,
 // parent placement and camera. It holds no completed source frame or pixels.
+struct ActorPartCurve {
+    std::uint64_t revision{};
+    std::int64_t retired_ns{INT64_MAX};
+    std::shared_ptr<const visual_state::ObjectCurve> curve;
+};
+using ActorPartCurves=std::vector<ActorPartCurve>;
 struct VisualWorldState {
     VisualTime time;
     std::shared_ptr<const visual_state::ObjectCurve> object;
     std::shared_ptr<const visual_state::ActorCurve> actor;
     std::shared_ptr<const visual_state::CameraCurve> camera;
     std::shared_ptr<const visual_state::CoefficientChannel<visual_state::CameraCurve>> camera_updates{};
+    // All parts of one actor are published as a single immutable observation.
+    // Sorted by local chart revision, including recently retired charts.
+    std::shared_ptr<const ActorPartCurves> actor_parts{};
+    const visual_state::ObjectCurve *part_at(std::uint64_t revision,VisualTime sample) const noexcept {
+        if(!actor_parts || (sample.epoch && sample.epoch!=time.epoch))return nullptr;
+        const auto at=std::ranges::lower_bound(*actor_parts,revision,{},&ActorPartCurve::revision);
+        return at!=actor_parts->end() && at->revision==revision && at->curve->covers(sample.time_ns)
+            ? at->curve.get() : nullptr;
+    }
     bool covers(VisualTime sample) const noexcept {
         return (!sample.epoch || sample.epoch==time.epoch) &&
             (!object || object->covers(sample.time_ns)) && (!actor || actor->covers(sample.time_ns));
@@ -770,7 +791,9 @@ inline void evaluate_into(WorldDraw &draw,VisualTime time) {
     const auto current=draw.visual_updates ? observe_channel(draw.visual_updates) : nullptr;
     const auto *primary=draw.visual.get();
     const auto epoch=time.epoch ? time.epoch : primary ? primary->time.epoch : 0;
-    if(current && current->covers({epoch,time.time_ns}))primary=current.get();
+    const auto *part_curve=current && draw.actor_local_revision ?
+        current->part_at(draw.actor_local_revision,{epoch,time.time_ns}) : nullptr;
+    if(current && !draw.actor_local_revision && current->covers({epoch,time.time_ns}))primary=current.get();
     const auto parent=draw.placement_updates ? observe_channel(draw.placement_updates) : nullptr;
     const auto parent_epoch=time.epoch ? time.epoch : primary ? primary->time.epoch :
         draw.placement_visual ? draw.placement_visual->time.epoch : 0;
@@ -788,6 +811,8 @@ inline void evaluate_into(WorldDraw &draw,VisualTime time) {
     };
     const auto *captured_parent=draw.placement_visual.get();
     apply(primary);
+    if(part_curve && (!primary || part_curve!=primary->object.get()))
+        part_curve->sample(draw,time.time_ns);
     if(captured_parent!=primary)apply(captured_parent);
     // Retain the captured parent as the base for a partial live override.
     if(live_parent!=captured_parent && (live_parent!=primary || captured_parent))apply(live_parent);

@@ -481,9 +481,9 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
         const auto visual_target=make_gen(width,height,width,height);
         const auto room_window=visual::VisualTarget::retain({1,width,height},visual_target->id,
             visual_target->color,visual_target->depth,0xffffffu);
-        const auto room_paint=[&](const OwnedScene &scene,const OwnedScene *prior=nullptr) {
+        const auto room_paint=[&](const OwnedScene &scene,const OwnedScene *prior=nullptr,std::int64_t time=100) {
             const auto encoder=at1VkBeginEncoding(g_device);
-            need(prior ? scene.record_over(*prior,100,encoder,*room_window) : scene.record_at(100,encoder,*room_window),
+            need(prior ? scene.record_over(*prior,time,encoder,*room_window) : scene.record_at(time,encoder,*room_window),
                  "paint Qmap background");
             const auto pixels=read(encoder,*visual_target,LV.replay_scratch.planes->depth_owner.get());
             scene.recording_submitted(*room_window);
@@ -522,6 +522,49 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
         need(room_paint(*room)==room_planes && visual_model_prefix.restores==1 && visual_model_prefix.captures==0,
              "first visual sample takes the submitted physical room");
         reset_physical_prefix();
+
+        // A rapid turn changes both local part charts while the background
+        // is retained. Compare the actual raster (RGBA, raw and float Z)
+        // against independently recorded exact compositions on both sides
+        // of the seal. The delayed image must not mix either endpoint.
+        {
+            const auto make_actor_scene=[&](bool turned) {
+                auto composition=std::make_shared<OwnedScene>(*room);
+                composition->continuity=913;
+                composition->geometry_current=false;
+                for(unsigned part=0;part<2;++part) {
+                    auto body=actor;
+                    body.resource=body.instance=901+part;
+                    body.actor_local_revision=1+part+2*unsigned(turned);
+                    body.birth_time={1,0};
+                    body.model[3]={float(turned ? 5+part*28 : 23+part*16),
+                        float(part*5),16,1};
+                    body.tint=part ? 0x80008000u : 0x80800000u;
+                    gpu::draw_world_geometry(state,body);
+                    composition->actions.emplace_back(OwnedScene::World{LV.ops.back().world});
+                    submitted();
+                }
+                return composition;
+            };
+            auto before=make_actor_scene(false),after=make_actor_scene(true);
+            const auto exact_before=room_paint(*before,nullptr,150);
+            const auto exact_after=room_paint(*after,nullptr,200);
+            need(exact_before!=exact_after,"rapid HSE turn changes actual visible samples");
+            auto saved_roster=std::move(LV.visual_roster);
+            auto saved_canvas=std::move(LV.canvas_roster);
+            const auto saved_layout=LV.visual_roster_layout,saved_revision=LV.visual_roster_revision;
+            LV.visual_roster.clear();LV.canvas_roster.clear();LV.visual_roster_layout=0;LV.visual_roster_revision=0;
+            before->publish_events(100);
+            after->publish_events(200);
+            need(room_paint(*before,nullptr,100)==exact_before,"first HSE composition must match the exact raster");
+            need(room_paint(*after,before.get(),150)==exact_before,
+                 "delayed HSE turn must preserve every old color and depth sample");
+            need(room_paint(*after,after.get(),200)==exact_after,
+                 "partial HSE repaint after a rapid turn must match the full new raster");
+            LV.visual_roster=std::move(saved_roster);LV.canvas_roster=std::move(saved_canvas);
+            LV.visual_roster_layout=saved_layout;LV.visual_roster_revision=saved_revision;
+            reset_physical_prefix();
+        }
 
         auto binding=AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
         binding.visibility=At1VkShaderStage_Fragment;

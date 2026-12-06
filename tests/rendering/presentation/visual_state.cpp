@@ -39,7 +39,83 @@ public:
     }
 };
 
+// A source can cut a trajectory and then refine the same event, without
+// advancing its clock. A later write changes the endpoint, not the preceding
+// interval. Existing consumers must still see their original sealed endpoint.
+static void coalesced_discontinuities() {
+    constexpr std::int64_t tick=16'666'666;
+    constexpr VisualTime start{1,0},event{1,tick},next{1,2*tick};
+    constexpr auto middle=tick/2,after=tick+tick/2;
+    {
+        visual_state::CameraOwner owner;
+        auto at=[&](VisualTime time,float x,std::uint64_t sample) {
+            auto value=camera(time.time_ns,sample);
+            value.time=time;value.eye[0]=x;
+            value.view=scene_camera::view_from_pose(value.axes,value.eye,value.bias_zoom);
+            return value;
+        };
+        owner.publish(at(start,0,1));
+        const auto sealed=owner.publish(at(event,100,2),true);
+        owner.publish(at(event,100,2)); // exact duplicate
+        owner.publish(at(event,120,3));
+        close(owner.current()->sample(middle).eye[0],0);
+        close(owner.current()->sample(tick-1).eye[0],0);
+        close(owner.current()->sample(tick).eye[0],120);
+        close(sealed->sample(middle).eye[0],0);
+        close(sealed->sample(tick).eye[0],100);
+        owner.publish(at(next,140,4));
+        close(owner.current()->sample(after).eye[0],130);
+        close(owner.current()->sample(tick).eye[0],120);
+    }
+    for(unsigned fields:{visual_state::ObjectCurve::all,visual_state::ObjectCurve::model,
+                         visual_state::ObjectCurve::fog}) {
+        visual_state::ObjectOwner owner;
+        auto at=[&](VisualTime time,float x) {
+            auto value=object(time.time_ns);
+            value.model[3][0]=x;value.source.anchor[0]=x;value.fog=x;
+            return value;
+        };
+        owner.publish(at(start,0),start,false,1,fields);
+        const auto sealed=owner.publish(at(event,100),event,true,2,fields);
+        owner.publish(at(event,100),event,false,2,fields);
+        const auto edited=owner.publish(at(event,120),event,false,2,fields);
+        const auto check=[&](const auto &curve,std::int64_t time,float x) {
+            auto draw=object(time);curve->sample(draw,time);
+            if(fields&visual_state::ObjectCurve::model)close(draw.model[3][0],x);
+            if(fields&visual_state::ObjectCurve::placement)close(draw.source.anchor[0],x);
+            if(fields&visual_state::ObjectCurve::fog)close(draw.fog,x);
+        };
+        check(edited,middle,0);check(edited,tick-1,0);check(edited,tick,120);
+        check(sealed,middle,0);check(sealed,tick,100);
+        const auto continuous=owner.publish(at(next,140),next,false,3,fields);
+        check(continuous,after,130);check(continuous,tick,120);
+        owner.reset();
+        const auto restarted=owner.publish(at(start,20),start,false,1,fields);
+        check(restarted,0,20);
+    }
+    {
+        visual_state::ActorOwner owner;
+        WorldActorPose pose{{0,0,0,1},{identity[0],identity[1],identity[2]},0x80808080};
+        owner.publish(pose,start);
+        pose.anchor[0]=100;
+        const auto sealed=owner.publish(pose,event,true);
+        owner.publish(pose,event);
+        pose.anchor[0]=120;
+        const auto edited=owner.publish(pose,event);
+        const auto check=[&](const auto &curve,std::int64_t time,float x) {
+            auto draw=object(time);curve->sample(draw,time);
+            close(draw.source.anchor[0],x);
+        };
+        check(edited,middle,0);check(edited,tick-1,0);check(edited,tick,120);
+        check(sealed,middle,0);check(sealed,tick,100);
+        pose.anchor[0]=140;
+        const auto continuous=owner.publish(pose,next);
+        check(continuous,after,130);check(continuous,tick,120);
+    }
+}
+
 int main() {
+    coalesced_discontinuities();
     assert(source_time_ns(294912000,294912000)==1'000'000'000);
     assert(source_time_ns(294912000/60,294912000)==16'666'666);
     assert(source_time_ns(UINT64_MAX,294912000)==-1);
@@ -292,6 +368,52 @@ int main() {
             visual_state::SceneSampleScope output(&sampler);
             expect(10);
         }
+    }
+
+    // A composed actor observes one complete local publication. An EE turn
+    // between two part samples cannot advance the second part independently.
+    // A retired chart retains its model and UV; a new chart does not morph it.
+    {
+        const auto channel=std::make_shared<VisualWorldChannel>();
+        const VisualTime first{1,100},second{1,200};
+        auto head=object(0),body=object(0),turned=object(0);
+        head.actor_local_revision=1;body.actor_local_revision=2;turned.actor_local_revision=3;
+        head.model[3][0]=10;body.model[3][0]=30;turned.model[3][0]=-30;
+        head.uv_transform={4,8,2,3};body.uv_transform={8,4,20,30};
+        turned.uv_transform={-8,4,40,30};
+        visual_state::ObjectOwner head_owner,body_owner,turned_owner;
+        const auto capture=[&](WorldDraw &draw,visual_state::ObjectOwner &owner,VisualTime time) {
+            draw.visual_updates=channel;
+            draw.visual=std::make_shared<const VisualWorldState>(VisualWorldState{
+                time,owner.publish(draw,time,false,0,visual_state::ObjectCurve::model),{},{}});
+        };
+        capture(head,head_owner,first);capture(body,body_owner,first);
+        const auto original_head=head,original_body=body;
+        const auto publish=[&](VisualTime time,ActorPartCurves parts) {
+            channel->publish(std::make_shared<const VisualWorldState>(VisualWorldState{
+                time,{},{},{},{},std::make_shared<const ActorPartCurves>(std::move(parts))}));
+        };
+        publish(first,{{1,INT64_MAX,head.visual->object},{2,INT64_MAX,body.visual->object}});
+        {
+            visual_state::SceneSampleScope scope;
+            close(visual_state::evaluate(original_head,second).model[3][0],10);
+            head.model[3][0]=20;body.model[3][0]=60;
+            capture(head,head_owner,second);capture(body,body_owner,second);
+            publish(second,{{1,INT64_MAX,head.visual->object},{2,INT64_MAX,body.visual->object}});
+            close(visual_state::evaluate(original_body,second).model[3][0],30);
+        }
+        {
+            visual_state::SceneSampleScope scope;
+            close(visual_state::evaluate(original_head,150).model[3][0],15);
+            close(visual_state::evaluate(original_body,150).model[3][0],45);
+        }
+        capture(turned,turned_owner,second);
+        publish(second,{{1,INT64_MAX,head.visual->object},{2,second.time_ns,body.visual->object},
+                        {3,INT64_MAX,turned.visual->object}});
+        const auto before=visual_state::evaluate(original_body,150);
+        close(before.model[3][0],45);assert(before.uv_transform==original_body.uv_transform);
+        const auto after=visual_state::evaluate(turned,second);
+        close(after.model[3][0],-30);assert(after.uv_transform==turned.uv_transform);
     }
 
     // Repeated native serials are observations, including a long rest before

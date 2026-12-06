@@ -341,6 +341,7 @@ struct WorldActorPose {
     Vector anchor{};
     Basis billboard{};
     std::uint32_t rgba{};
+    bool operator==(const WorldActorPose &) const = default;
 };
 // Camera-local room basis and the field's current appearance are shared by
 // the visible interval. A placement keeps its own anchor and authored alpha.
@@ -370,6 +371,10 @@ struct WorldDraw {
     std::shared_ptr<const WorldModelState> program;
     bool material_only{};
     std::uint8_t actor_opacity{128}; // HSE part opacity in /128 units
+    std::uint32_t actor_rgba{0x80808080u}; // unmodulated parent color for serialized HSE submissions
+    // A nonzero revision identifies one immutable local HSE chart. The
+    // shared actor channel may animate its model, never substitute another cel.
+    std::uint64_t actor_local_revision{};
     Qmap source{}; // authored camera and billboard pose; never a projected quad
     Matrix model{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};
     // Explicit source write before sampling. Models with a material record

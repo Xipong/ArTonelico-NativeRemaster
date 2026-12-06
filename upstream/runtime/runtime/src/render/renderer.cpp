@@ -145,6 +145,7 @@ struct VisualOwners {
     struct Actor {
         visual_state::ActorOwner owner;
         std::uint64_t frame{};
+        scene_source::WorldActorPose pose{};
         std::shared_ptr<const scene_source::VisualWorldState> state;
     };
     std::uint64_t epoch{},world{};
@@ -168,6 +169,13 @@ struct VisualOwners {
     }
     void publish(scene_source::WorldDraw &source,scene_source::VisualTime time) {
         current();
+        if(source.actor_local_revision) {
+            // Serialized and batched HSE parts share the same parent owner.
+            // In particular, do not synthesize per-part UV/tint interpolation.
+            source.placement_visual=actor(source,source.source.camera,
+                {source.source.anchor,source.source.billboard,source.actor_rgba},source.frame);
+            return;
+        }
         const auto fields=source.visual && source.visual->object ?
             (visual_state::ObjectCurve::all&~source.visual->object->fields) : visual_state::ObjectCurve::all;
         if(!fields)return; // its native owner has already published every channel
@@ -186,11 +194,11 @@ struct VisualOwners {
         current();
         auto &entry=actors[{first.lifetime,std::uint32_t(first.resource)}];
         const auto view_state=camera(view);
-        if(!entry.state || entry.frame!=frame || entry.state->camera!=view_state->camera) {
+        if(!entry.state || entry.frame!=frame || entry.pose!=pose || entry.state->camera!=view_state->camera) {
             const auto time=visual_time();
             entry.state=std::make_shared<const scene_source::VisualWorldState>(scene_source::VisualWorldState{
                 time,{},entry.owner.publish(pose,time),view_state->camera,view_state->camera_updates});
-            entry.frame=frame;
+            entry.frame=frame;entry.pose=pose;
         }
         return entry.state;
     }
