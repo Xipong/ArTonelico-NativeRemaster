@@ -23,6 +23,7 @@ bool pc_track_materials{};
 unsigned pc_material_draws{};
 std::unordered_set<At1VkRenderPipeline> pc_material_pipelines;
 unsigned world_color_copies{},world_depth_copies{},world_passes{},world_field_passes{};
+unsigned world_feedback_gathers{};
 unsigned world_raster_draws{},covered_field_passes{},covered_clear_passes{};
 struct IndirectCall {
     At1VkEncoder encoder{};
@@ -295,6 +296,7 @@ extern "C" At1VkRenderPass __wrap_at1VkEncoderBeginRenderPass(At1VkEncoder encod
         const auto name=label.length==AT1_VK_STRLEN ? std::string_view(label.data) : std::string_view(label.data,label.length);
         world_passes+=name=="native resident world";
         world_field_passes+=name=="native field gather" || name=="native ordered field resolve";
+        world_feedback_gathers+=name=="native World feedback gather";
     }
     if(capture_indirect_calls)captured_pass_encoder=encoder;
     return source_field_begin_pass(encoder,desc);

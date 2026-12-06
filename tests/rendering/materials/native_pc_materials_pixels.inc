@@ -936,17 +936,20 @@ void map_ordered_feedback() {
         {0x400082e7u,425}, // alpha exactly AREF
         {0xb4ffff00u,424}, // occluded in GEQUAL
         {0xd304d020u,425}, // later primitive at equal Z
+        {0x000b91cdu,426}, // CT32 updates alpha, but writes neither RGB nor Z
     };
     const auto interlock=g_gpu.map_ordered_pipeline;
+    const auto gather=g_gpu.world_feedback_gather;
     need(!at1VkDeviceHasOrderedFragmentInterlock(g_device) || interlock,
          "a device advertising ordered fragment support must compile the map pipeline");
     for (const bool paletted:{false,true})
     for (const unsigned format:{PSMCT24,PSMCT32}) for (const unsigned zfmt:{PSMZ16,PSMZ16S}) {
         const bool series=paletted && format==PSMCT32 && zfmt==PSMZ16S;
         const unsigned meshes=series ? 4u : 1u;
-        const auto render_map=[&](bool ordered,bool pause_device=false) {
+        const auto render_map=[&](bool ordered,bool pause_device=false,bool fold=false) {
             initialize(format,width,height,zfmt);
             g_gpu.map_ordered_pipeline=ordered ? interlock : nullptr;
+            g_gpu.world_feedback_gather=fold ? gather : nullptr;
             Layer material;material.blend=Blend::over;
             material.alpha_test=true;material.alpha_fail=1;material.reference=64;
             auto item=recipe(material,format,0x514d,zfmt);
@@ -1004,6 +1007,8 @@ void map_ordered_feedback() {
             // Model a target whose current integer plane cannot be replaced
             // by a hardware D32 compare in the ordinary effect path.
             SC.gen->depth_owner->exact_float_view=false;
+            world_feedback_gathers=world_color_copies=world_depth_copies=world_passes=0;
+            measure_world=true;
             if (pause_device) {
                 using Clock=std::chrono::steady_clock;
                 need(hw::scene_plan_until(~0u,{},Clock::time_point::max()),"plan map source tape");
@@ -1023,12 +1028,14 @@ void map_ordered_feedback() {
                 }
                 need(logical_steps>=meshes-1,"consume retained map meshes while device recording is unavailable");
             } else hw::scene_encode(enc,~0u);
+            measure_world=false;
             auto pixels=read(enc,SC.gen->color,SC.gen->depth,width,height,SC.gen->depth_owner->integer);
-            if (!pause_device && (ordered || !interlock) && series)
+            if (!pause_device && !fold && (ordered || !interlock) && series)
                 check_map_feedback_target_changes(item,pixels);
             return pixels;
         };
         const auto baseline=render_map(false);
+        const auto baseline_passes=world_passes,baseline_copies=world_color_copies+world_depth_copies;
         unsigned value=background,z=0;
         for (unsigned mesh=0;mesh<meshes;++mesh) for (const auto layer:layers) {
             if (layer.z<z) continue;
@@ -1045,6 +1052,16 @@ void map_ordered_feedback() {
         constexpr unsigned at=12+8*width;
         need(baseline.exact[at]==z && baseline.depth[at]==float(z)*depth_unit && baseline.color[at]==value,
              "independent map oracle for signed RGB, FB_ONLY and masked GEQUAL");
+        const auto folded=render_map(false,false,true);
+        need(world_feedback_gathers && world_passes<baseline_passes && world_color_copies+world_depth_copies<baseline_copies,
+             "gather removes per-triangle feedback snapshots and passes on ordinary Vulkan");
+        need(folded.color==baseline.color && folded.exact==baseline.exact &&
+            std::ranges::equal(folded.depth,baseline.depth,[](float a,float b) {
+                return std::bit_cast<unsigned>(a)==std::bit_cast<unsigned>(b);
+            }),"folded map feedback preserves RGBA, R32 and D32 at every pixel");
+        std::cout<<"Map World passes "<<baseline_passes<<" -> "<<world_passes+2*world_feedback_gathers
+            <<" ("<<world_feedback_gathers<<" gather/fold pairs), feedback copies "<<baseline_copies<<" -> "
+            <<world_color_copies+world_depth_copies<<'\n';
         if (series) {
             const auto resumed=render_map(false,true);
             need(resumed.color==baseline.color && resumed.exact==baseline.exact &&
@@ -1064,6 +1081,7 @@ void map_ordered_feedback() {
             <<" z="<<zfmt<<" psmt4="<<paletted<<" meshes="<<meshes<<" interlock="<<bool(interlock)<<'\n';
     }
     g_gpu.map_ordered_pipeline=interlock;
+    g_gpu.world_feedback_gather=gather;
 }
 
 void overlapping_coverage_pixels() {

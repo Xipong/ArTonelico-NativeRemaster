@@ -710,9 +710,9 @@ struct Gpu {
     At1VkDescriptorSetLayout canvas_capture_layout{},canvas_replay_layout{};
     At1VkComputePipeline canvas_capture{},canvas_replay{};
     At1VkDescriptorSetLayout field_layout{};
-    At1VkPipelineLayout field_pl{};
+    At1VkPipelineLayout field_pl{},world_feedback_pl{};
     At1VkBuffer field_samples{};
-    At1VkRenderPipeline field_gather{};
+    At1VkRenderPipeline field_gather{},world_feedback_gather{};
     bool field_dynamic_meta{};
     std::uint32_t field_storage_alignment{};
     std::uint32_t raster_view_alignment{};
@@ -901,7 +901,7 @@ void compile_raster_programs() {
         std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count());
 }
 
-enum class FieldPipeline { none, gather, fold, commit_depth };
+enum class FieldPipeline { none, gather, gather_world, fold, commit_depth };
 At1VkRenderPipeline build_pipeline(const Look &l, bool depth_only, bool alpha_only,
                                   PipelineUse use,
                                   FieldPipeline field = FieldPipeline::none,WorldPath path=WorldPath::none,bool local_color=false) {
@@ -1011,21 +1011,24 @@ At1VkRenderPipeline build_pipeline(const Look &l, bool depth_only, bool alpha_on
     d.depthStencil = &ds;
     d.fragment = &fs;
     if (field != FieldPipeline::none) {
-        const bool gather=field==FieldPipeline::gather;
+        const bool gather_world=field==FieldPipeline::gather_world;
+        const bool gather=field==FieldPipeline::gather || gather_world;
         const bool fold=field==FieldPipeline::fold;
         integer_depth.writeMask=At1VkColorWriteMask_Red;
         fs.targets=&integer_depth;
         fs.targetCount=field==FieldPipeline::commit_depth ? 1u : 0u;
-        fs.entryPoint=sv(gather ? "fs_field_capture" : fold ? "fs_field_fold" : "fs_field_write_depth");
+        fs.entryPoint=sv(gather_world ? "fs_world_feedback_capture" : gather ? "fs_field_capture" :
+            fold ? "fs_field_fold" : "fs_field_write_depth");
         fs.module=g_gpu.raster_utility_module;
-        d.layout=gather ? g_gpu.field_pl : fold ? g_gpu.field_fold_pl : g_gpu.field_write_pl;
-        d.vertex.entryPoint=sv(gather ? "vs_field" : "vs_field_write");
+        d.layout=gather_world ? g_gpu.world_feedback_pl : gather ? g_gpu.field_pl :
+            fold ? g_gpu.field_fold_pl : g_gpu.field_write_pl;
+        d.vertex.entryPoint=sv(gather_world ? "vs_world_feedback_capture" : gather ? "vs_field" : "vs_field_write");
         d.vertex.module=g_gpu.raster_utility_module;
         if (!gather) { d.vertex.bufferCount=0; d.vertex.buffers=nullptr; }
         ds.depthWriteEnabled=gather ? AT1_VK_FALSE : AT1_VK_TRUE;
         ds.depthCompare=At1VkCompareFunction_Always;
         d.depthStencil=gather ? nullptr : &ds;
-        parameters={};parameters[15]=4;
+        parameters={};parameters[15]=gather_world ? unsigned(WorldPath::model) : 4;
         return raster_material(d,parameters,PipelineUse::Program);
     }
     const bool stock=!world && l.stock_level_zero && (fragment==raw_fragment ||
@@ -1274,7 +1277,14 @@ bool prepare_field_pipelines() {
     if (g.field_gather) {
         g.field_samples=make_buffer(c,field_sample_bytes,At1VkBufferUsage_Storage|At1VkBufferUsage_CopyDst);
     }
-    if (g.field_samples) return true;
+    if (g.field_samples) {
+        const At1VkDescriptorSetLayout world_groups[]{g.world_layout,g.world_camera_layout,g.field_layout};
+        pd.descriptorSetLayoutCount=std::size(world_groups);pd.descriptorSetLayouts=world_groups;
+        g.world_feedback_pl=at1VkDeviceCreatePipelineLayout(c.device,&pd);
+        if (g.world_feedback_pl) g.world_feedback_gather=build_pipeline({},false,false,PipelineUse::Program,
+            FieldPipeline::gather_world,WorldPath::model);
+        return bool(g.world_feedback_gather);
+    }
     if (g.field_gather) memlog::del_rpipe(std::exchange(g.field_gather,nullptr));
     if (g.field_pl) { at1VkPipelineLayoutRelease(g.field_pl); g.field_pl=nullptr; }
     if (g.field_layout) { at1VkDescriptorSetLayoutRelease(g.field_layout); g.field_layout=nullptr; }
@@ -8364,6 +8374,26 @@ void record_field_gather(At1VkEncoder enc,unsigned width,unsigned height,At1VkDe
     at1VkRenderPassEnd(pass);
 }
 
+void record_world_feedback_gather(At1VkEncoder enc,unsigned width,unsigned height,
+        const FieldMetadataBinding &metadata,const auto &paint,unsigned first,unsigned vertices) {
+    const auto *offset=g_gpu.field_dynamic_meta ? &metadata.offset : nullptr;
+    auto rd=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;
+    rd.label=sv("native World feedback gather");
+    rd.fieldSamples=g_gpu.field_samples;
+    rd.renderArea[2]=width;rd.renderArea[3]=height;
+    const auto pass=memlog::begin_render(enc,&rd);
+    if (!pass) throw std::runtime_error("Cannot begin World feedback gather");
+    NativePassCommands commands(pass);
+    commands.pipeline(g_gpu.world_feedback_gather);
+    commands.binding(0,paint.material,paint.material_offsets.data(),paint.material_offsets.size());
+    commands.binding(1,paint.camera,&paint.camera_offset);
+    at1VkRenderPassSetDescriptorSet(pass,2,metadata.group,offset ? 1u : 0u,offset);
+    commands.vertices(0,paint.vertices);
+    commands.scissor(paint.scissor.data());
+    commands.draw(vertices,first);
+    at1VkRenderPassEnd(pass);
+}
+
 void record_field_resolve(At1VkEncoder enc,At1VkRenderPassDescriptor rd,At1VkDescriptorSet metadata,
                           std::uint32_t metadata_offset,At1VkBuffer params,At1VkDescriptorSet inputs,
                           At1VkTexture color,At1VkTexture depth,scene_snapshot_batch::Rect box) {
@@ -10654,7 +10684,7 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
     look.live_exact_depth=exact && !look.zwrite && !split_draws(look);
     const auto *setup=node.material->setup.data();
     const auto &raster=node.material->authored;
-    const bool ordered_material=g_gpu.map_ordered_pipeline &&
+    const bool ordered_material=
         path==WorldPath::model && !state.parameters[2] && !state.floor_info[0] &&
         node.mesh->arity==3 && pc.effect==pc_material::Effect::extrapolated_blend &&
         destination && exact && look.native_compose && look.sloped_depth &&
@@ -10665,7 +10695,7 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         depth_mask==0xffffu && (raster.depth_format==PSMZ16 || raster.depth_format==PSMZ16S) &&
         (setup[41]&~1048576u)==0 && !setup[51] &&
         color && depth.integer && depth_view;
-    const auto ordered_targets=ordered_material ? target.bind_ordered_feedback(color) : nullptr;
+    const auto ordered_targets=g_gpu.map_ordered_pipeline && ordered_material ? target.bind_ordered_feedback(color) : nullptr;
     const bool snapshot_color=destination && !ordered_targets;
     const bool snapshot_depth=exact && !ordered_targets && !look.live_exact_depth;
     const auto &sc=node.scissor;
@@ -10952,25 +10982,77 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
             recorded=true;
             return world_pass.record(encoder,attachments,paint);
         };
-        paint.instance=0;
-        for (unsigned at=0;at<draw_count;at+=3) {
-            auto primitive=projected->primitive(bounds,state,geometry,at/3);
+        const auto append=[&](unsigned at,WorldSnapshotProjection::Primitive primitive) {
             const auto box=primitive.footprint.bounds;
-            if (!box.area()) {
-                if (!flush()) throw std::runtime_error("Cannot close World snapshot batch");
-                continue;
-            }
+            if (!box.area()) return flush();
             if (count && (count==batch.size() ||
                 scene_snapshot_batch::unite(combined,box).area()>pixels+box.area() ||
                 !std::ranges::all_of(std::span(batch).first(count),[&](const auto &prior) {
                     return WorldSnapshotProjection::disjoint(prior,primitive,geometry);
                 }))) {
-                if (!flush()) throw std::runtime_error("Cannot close World snapshot batch");
+                if (!flush()) return false;
             }
             if (!count) start=at;
             batch[count++]=std::move(primitive);
             combined=scene_snapshot_batch::unite(combined,box);
             pixels+=box.area();
+            return true;
+        };
+        // The ordered fold uses the same integer blend and alpha/depth
+        // outcomes as the interlock path. The model's byte color and fog
+        // inputs must remain in range through the extra source modulation.
+        const bool foldable=g_gpu.world_feedback_gather && ordered_material && !node.sampled_surface &&
+            (setup[7]&0xf00fffffu)==0x00044215u && !setup[4] && !setup[40] && (setup[0]&2048u) && !(setup[0]&4096u) &&
+            (at1VkTextureGetUsage(color)&At1VkTextureUsage_StorageBinding) &&
+            state.parameters[0]>=0.f && state.parameters[0]<=1.f &&
+            std::ranges::all_of(state.tint,[](float tint){return tint>=0.f && tint<=1.f;});
+        paint.instance=0;
+        if (foldable) {
+            FieldBatch fold;
+            for (unsigned first=0;first<draw_count/3;) {
+                std::array<WorldSnapshotProjection::Primitive,field_batch_max> shapes;
+                const auto size=std::min<unsigned>(shapes.size(),draw_count/3-first);
+                FieldMetadata metadata{};
+                scene_snapshot_batch::Rect area{};
+                std::uint64_t total=0;
+                unsigned frontiers=0;
+                for (unsigned i=0;i<size;++i) {
+                    auto &shape=shapes[i]=projected->primitive(bounds,state,geometry,first+i);
+                    const auto box=shape.footprint.bounds;
+                    if (i && box.area() && !WorldSnapshotProjection::disjoint(shapes[i-1],shape,geometry)) ++frontiers;
+                    auto *row=metadata.data()+8+8*i;
+                    row[0]=box.x;row[1]=box.y;row[2]=box.w;row[3]=box.h;
+                    if (total<=field_sample_bytes/8) row[4]=static_cast<std::uint32_t>(total);
+                    total+=box.area();area=scene_snapshot_batch::unite(area,box);
+                }
+                // Three dependent copies/raster pairs cost more than one
+                // gather and fold. Bound scratch bytes and the fold's scan.
+                if (frontiers>=2 && total<=field_sample_bytes/8 && area.area()*size<=total*8) {
+                    if (!flush() || !world_pass.close()) throw std::runtime_error("Cannot close World feedback frontier");
+                    if (!recorded) acquire_raw_depth();
+                    recorded=true;
+                    metadata[0]=size;metadata[1]=first;metadata[2]=raster.color_format==PSMCT32;
+                    metadata[4]=area.x;metadata[5]=area.y;metadata[6]=area.w;metadata[7]=area.h;
+                    fold.metadata=source_field_metadata_groups().bind(metadata);
+                    if (!fold.metadata || !fold.bind_live(color,depth.integer))
+                        throw std::runtime_error("Cannot bind World feedback fold");
+                    at1VkEncoderClearBuffer(encoder,g_gpu.field_samples,0,total*sizeof(std::uint32_t));
+                    record_world_feedback_gather(encoder,target.w,target.h,fold.metadata,paint,first*3,size*3);
+                    std::array<At1VkRenderPassColorAttachment,2> colors{
+                        AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT,AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT};
+                    auto z=AT1_VK_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
+                    auto desc=attachments.pass(colors,z);
+                    desc.renderArea[0]=area.x;desc.renderArea[1]=area.y;desc.renderArea[2]=area.w;desc.renderArea[3]=area.h;
+                    record_field_resolve(encoder,desc,fold.metadata.group,fold.metadata.offset,fold.metadata.params,
+                        fold.live_inputs,color,depth.integer,area);
+                    fold.reset();
+                } else for (unsigned i=0;i<size;++i)
+                    if (!append((first+i)*3,std::move(shapes[i]))) throw std::runtime_error("Cannot close World snapshot batch");
+                first+=size;
+            }
+        } else for (unsigned at=0;at<draw_count;at+=3) {
+            if (!append(at,projected->primitive(bounds,state,geometry,at/3)))
+                throw std::runtime_error("Cannot close World snapshot batch");
         }
         if (!flush()) throw std::runtime_error("Cannot close World snapshot batch");
         if(!recorded)return true;
@@ -14834,6 +14916,7 @@ void scene_shutdown(bool descriptor_caches_alive) noexcept {
     raster_programs.clear();
     for (auto &cache:g_gpu.world_pipelines) pipelines(cache);
     release(g_gpu.field_gather,memlog::del_rpipe);
+    release(g_gpu.world_feedback_gather,memlog::del_rpipe);
     release(g_gpu.field_write,memlog::del_rpipe);
     release(g_gpu.field_fold,memlog::del_rpipe);
     release(g_gpu.map_ordered_pipeline,memlog::del_rpipe);
@@ -14845,7 +14928,8 @@ void scene_shutdown(bool descriptor_caches_alive) noexcept {
     for (auto *buffer:{&g_gpu.world_indirect_commands,&g_gpu.field_samples,&g_gpu.field_results})
         release(*buffer,memlog::del_buffer);
     for (auto *layout:{&g_gpu.render_pl,&g_gpu.fork_alpha_pl,&g_gpu.world_pl,&g_gpu.world_indirect_pl,
-                      &g_gpu.world_indirect_compute_pl,&g_gpu.world_uv_pl,&g_gpu.field_pl,&g_gpu.field_write_pl,&g_gpu.field_fold_pl})
+                      &g_gpu.world_indirect_compute_pl,&g_gpu.world_uv_pl,&g_gpu.field_pl,&g_gpu.world_feedback_pl,
+                      &g_gpu.field_write_pl,&g_gpu.field_fold_pl})
         release(*layout,at1VkPipelineLayoutRelease);
     for (auto *layout:{&g_gpu.render_layout,&g_gpu.fork_alpha_layout,&g_gpu.world_layout,&g_gpu.world_camera_layout,
                       &g_gpu.map_ordered_target_layout,&g_gpu.world_indirect_input,&g_gpu.world_indirect_output,
