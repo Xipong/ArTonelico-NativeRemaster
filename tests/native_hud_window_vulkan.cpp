@@ -300,6 +300,15 @@ int main(int argc,char **argv) {
             return 0;
         }
 
+        for (int i=0; i<6; ++i) note_acquire(At1VkSurfaceGetCurrentTextureStatus_Timeout,1000.0);
+        fixture::check(!surface_recovery_pending(),"a busy drawable must retain its swapchain");
+        note_acquire(At1VkSurfaceGetCurrentTextureStatus_Outdated,0.0);
+        fixture::check(g_surface_recovery.exchange(SurfaceRecovery::none)==SurfaceRecovery::swapchain,
+                       "an outdated drawable must request a new swapchain");
+        note_acquire(At1VkSurfaceGetCurrentTextureStatus_Lost,0.0);
+        fixture::check(g_surface_recovery.exchange(SurfaceRecovery::none)==SurfaceRecovery::surface,
+                       "a lost native surface must request replacement");
+
         g_surface_width=width;g_surface_height=height;
         g_surface_format=At1VkTextureFormat_RGBA8Unorm;
         fixture::check(select_surface_programs(),"prepare window compositor");

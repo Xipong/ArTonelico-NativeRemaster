@@ -3751,14 +3751,6 @@ bool has_surface() {
     return g_surface || (surface_worker && surface_worker->replacing());
 }
 
-// Vulkan acquisition can wait for the presentation engine to return an image.
-// The Vulkan requests at most one second. Outdated rebuilds the swapchain; Lost
-// recreates the native surface. An unavailable image retires this attempt
-// negatively while the last displayed picture remains visible. Consecutive
-// timeouts also request reconfiguration, with bounded diagnostic logging.
-constexpr double kSlowMs = 500.0;
-constexpr unsigned kTimeoutsBeforeReconfigure = 3;
-
 const char *acquire_status_name(unsigned status) {
     switch (status) {
     case At1VkSurfaceGetCurrentTextureStatus_SuccessOptimal: return "SuccessOptimal";
@@ -3772,30 +3764,18 @@ const char *acquire_status_name(unsigned status) {
     }
 }
 
-// Notes one acquire (status and how long it took); returns true when the swap chain should be configured again.
-bool note_acquire(unsigned status, double ms) {
-    static unsigned problems = 0, timeouts_in_row = 0;
-    const bool success = status == At1VkSurfaceGetCurrentTextureStatus_SuccessOptimal || status == At1VkSurfaceGetCurrentTextureStatus_SuccessSuboptimal;
-    timeouts_in_row = status == At1VkSurfaceGetCurrentTextureStatus_Timeout ? timeouts_in_row + 1 : 0;
-    bool reconfigure = false;
-    if (!success) {
-        reconfigure = status != At1VkSurfaceGetCurrentTextureStatus_Timeout
-                      && status != At1VkSurfaceGetCurrentTextureStatus_Occluded
-                      ;
-        if (timeouts_in_row >= kTimeoutsBeforeReconfigure) {
-            reconfigure = true;
-            timeouts_in_row = 0;
-        }
-    }
-    if (!success || ms > kSlowMs) {
-        if (problems < 20 || problems % 100 == 0)
-            std::fprintf(stderr, "[present] getting the next screen picture: status %s after %.0f ms (problem %u)%s%s\n", acquire_status_name(status), ms, problems + 1,
-                         success ? "" : ": this picture is dropped", reconfigure ? ", the swap chain is made again" : "");
-        ++problems;
-    }
+// Timeout only means the image or frame slot was still busy. The next
+// acquisition can reuse the same swapchain, even after repeated timeouts.
+void note_acquire(unsigned status, double ms) {
     note_surface_acquire(status);
-    if (reconfigure) request_surface_recovery(SurfaceRecovery::swapchain);
-    return reconfigure;
+    const bool success = status == At1VkSurfaceGetCurrentTextureStatus_SuccessOptimal ||
+                         status == At1VkSurfaceGetCurrentTextureStatus_SuccessSuboptimal;
+    if (success && ms <= 500.0) return;
+    static unsigned problems = 0;
+    if (problems < 20 || problems % 100 == 0)
+        std::fprintf(stderr, "[present] getting the next screen picture: status %s after %.0f ms (problem %u)\n",
+                     acquire_status_name(status), ms, problems + 1);
+    ++problems;
 }
 
 // Small, deterministic source-frame trace for retail effect QA. It records
