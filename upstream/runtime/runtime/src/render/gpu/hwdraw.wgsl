@@ -92,8 +92,6 @@ struct ModelParameters {
 @group(0) @binding(9) var<uniform> world_model: ModelParameters;
 @group(0) @binding(10) var<storage, read> world_uv_left: array<vec4u>;
 @group(0) @binding(11) var<storage, read> world_uv_right: array<vec4u>;
-@group(1) @binding(0) var<storage, read_write> world_uv_result: array<vec4u>;
-@group(1) @binding(1) var<uniform> world_uv_operation: vec4u;
 
 @group(0) @binding(4) var decoded_tex: texture_2d<f32>; // immutable decoded native RGBA
 @group(0) @binding(5) var decoded_sampler: sampler;
@@ -396,24 +394,6 @@ fn world_model_vertex(index: u32) -> ModelResult {
         }
     }
     return model_vertex(source,world_view.model,model);
-}
-
-@compute @workgroup_size(1)
-fn resolve_world_uv() {
-    world_view=world_view_uniform;
-    let value=world_model_vertex(world_uv_operation.x);
-    var result=vec2u(0u);
-    switch(world_uv_operation.y) {
-    case 1u: {result=bitcast<vec2u>(value.stq.xy);}
-    case 2u: {result=value.raw_color;}
-    case 3u: {
-        let xy=value.clip.xy*model_reciprocal(value.clip.w);
-        result=vec2u(model_fixed(xy.x,4u),model_fixed(xy.y,4u));
-    }
-    case 4u: {result=bitcast<vec2u>(value.clip.xy*model_reciprocal(value.clip.w));}
-    default: {}
-    }
-    world_uv_result[world_uv_operation.z]=vec4u(result,0u,0u);
 }
 
 fn world_unskinned_clip(index: u32) -> vec4f {
@@ -775,14 +755,6 @@ fn vs_covered_field(v: WorldIndex,@builtin(vertex_index) vertex_index: u32) -> F
 // One GPU invocation owns one homogeneous state bucket and writes its
 // visible list in authored order. firstInstance selects the roster ID in
 // the instance-rate vertex stream.
-const WORLD_INDIRECT_LIMIT: u32 = 128u;
-struct WorldIndirectCandidate {
-    low: vec4f,
-    high: vec4f,
-    scissor: vec4u,
-    geometry: vec4u, // vertex count, first vertex, unused, cull proof
-    offsets: vec4u, // pose, camera and material word offsets, authored instance
-}
 struct WorldIndirectBlock {
     header: vec4u,
     records: array<vec4u,768>,
@@ -790,13 +762,6 @@ struct WorldIndirectBlock {
 @group(1) @binding(3) var<storage,read> indirect_input: WorldIndirectBlock;
 @group(1) @binding(4) var<storage,read> indirect_poses: array<u32>;
 @group(1) @binding(5) var<storage,read> indirect_cameras: array<u32>;
-struct WorldIndirectOutput {
-    draws: array<vec4u,WORLD_INDIRECT_LIMIT>,
-    counts: array<vec4u,WORLD_INDIRECT_LIMIT>,
-    roster: array<u32,WORLD_INDIRECT_LIMIT>,
-}
-@group(0) @binding(12) var<storage,read_write> indirect_output: array<WorldIndirectOutput>;
-
 fn indirect_pose4(i: u32) -> vec4f {
     return bitcast<vec4f>(vec4u(indirect_poses[i],indirect_poses[i+1u],indirect_poses[i+2u],indirect_poses[i+3u]));
 }
@@ -819,13 +784,6 @@ fn indirect_load_pose(offsets: vec4u) {
     world_camera=WorldCamera(indirect_camera_matrix(j),indirect_camera_matrix(j+16u));
 }
 
-fn indirect_candidate(index: u32) -> WorldIndirectCandidate {
-    let i=indirect_input.header.w+4u*index;
-    return WorldIndirectCandidate(bitcast<vec4f>(indirect_input.records[i]),
-        bitcast<vec4f>(indirect_input.records[i+1u]),indirect_input.records[i+2u],
-        indirect_input.records[i+3u],indirect_input.records[index]);
-}
-
 @vertex
 fn vs_world_indirect(v: WorldIndex,@location(1) candidate_id: u32,@builtin(vertex_index) vertex_index: u32) -> VOut {
     let instance=indirect_input.records[candidate_id];
@@ -834,130 +792,6 @@ fn vs_world_indirect(v: WorldIndex,@location(1) candidate_id: u32,@builtin(verte
     var out=world_vertex_output(v,instance.w,vertex_index,true);
     out.si|=WORLD_SETUP_WORDS|world_setup_base;
     return out;
-}
-
-fn indirect_abs_matrix(m: mat4x4f) -> mat4x4f {
-    return mat4x4f(abs(m[0]),abs(m[1]),abs(m[2]),abs(m[3]));
-}
-
-// Bound the projected box with the same authored transform and sampled
-// translation as the vertex entry. Near-plane intersections, unknown
-// projective charts and numerical uncertainty are always kept.
-fn indirect_visible(candidate: WorldIndirectCandidate) -> bool {
-    if (candidate.geometry.w==0u) {return true;}
-    indirect_load_pose(candidate.offsets);
-    let box_lo=candidate.low.xyz;
-    let box_hi=candidate.high.xyz;
-    if (!all(box_lo<=box_hi) || !all(abs(box_lo)<vec3f(1e20)) || !all(abs(box_hi)<vec3f(1e20))) {return true;}
-    let model=world_view.model;
-    let billboard=(u32(world_view.xy_kind.z)&1u)==0u;
-    let separate=billboard || world_view.floor_info.y!=0u;
-    var chart: mat4x4f;
-    if (billboard) {
-        var basis=world_view.billboard;
-        basis[3]=model_product(world_camera.view,basis[3]);
-        chart=model_compose(world_camera.projection,basis);
-    } else if (separate) {
-        chart=model_compose(world_camera.projection,world_camera.view);
-    } else {
-        chart=model_compose(world_camera.projection,model_compose(world_camera.view,model));
-    }
-    let logical=world_view.rect.xy;
-    let physical=vec2f(world_view.parameters.y,world_view.rect.z);
-    if (!all(logical>vec2f(0.0)) || !all(physical>vec2f(0.0)) || !(world_view.rect.w>0.0)) {return true;}
-    let scissor=vec4f(candidate.scissor);
-    let start=scissor.xy*logical/physical;
-    let end=(scissor.xy+scissor.zw)*logical/physical;
-    var first=vec4f(box_lo,1.0);
-    if(separate) {first=model_product(model,first);}
-    let first_clip=model_product(chart,first);
-    // One interior corner clears all four exclusion planes. The uncertainty
-    // envelope only expands its footprint; invalid charts are kept as well.
-    if(first_clip.w>0.0) {
-        let point=world_aperture((trunc((first_clip.xy/first_clip.w)*16.0)-world_view.xy_kind.xy)/16.0);
-        if(all(point>=start) && all(point<=end)) {return true;}
-    }
-    let magnitude_model=indirect_abs_matrix(model);
-    let magnitude_view=indirect_abs_matrix(world_camera.view);
-    let magnitude_projection=indirect_abs_matrix(world_camera.projection);
-    var magnitude_chart: mat4x4f;
-    if (billboard) {
-        var basis=indirect_abs_matrix(world_view.billboard);
-        basis[3]=model_product(magnitude_view,basis[3]);
-        magnitude_chart=model_compose(magnitude_projection,basis);
-    } else if (separate) {
-        magnitude_chart=model_compose(magnitude_projection,magnitude_view);
-    } else {
-        magnitude_chart=model_compose(magnitude_projection,model_compose(magnitude_view,magnitude_model));
-    }
-    var outside=vec4<bool>(true);
-    // The upper and lower faces of a flat mesh have the same corners.
-    let corners=select(8u,4u,box_lo.z==box_hi.z);
-    for (var corner=0u;corner<corners;corner++) {
-        let local=vec4f(select(box_lo,box_hi,(vec3u(corner)&vec3u(1u,2u,4u))!=vec3u(0u)),1.0);
-        var clip=first_clip;
-        if(corner!=0u) {
-            var transformed=local;
-            if(separate) {transformed=model_product(model,local);}
-            clip=model_product(chart,transformed);
-        }
-        var transformed_magnitude=abs(local);
-        if(separate) {transformed_magnitude=model_product(magnitude_model,transformed_magnitude);}
-        let magnitude=model_product(magnitude_chart,transformed_magnitude);
-        // The large error envelope includes matrix composition, translation,
-        // truncation and the native raster chart. Do not divide at the pole.
-        let error=magnitude*0.000244140625+vec4f(0.000001);
-        if (!all(abs(clip)<vec4f(1e20)) || !all(error<vec4f(1e20)) || !(clip.w>2.0*error.w)) {return true;}
-        let projected=clip.xy/clip.w;
-        let uncertainty=(error.xy+abs(projected)*error.w)/(clip.w-error.w);
-        let point=world_aperture((trunc(projected*16.0)-world_view.xy_kind.xy)/16.0);
-        let padding=uncertainty*vec2f(world_view.rect.w,1.0)+vec2f(2.0);
-        if (!all(abs(point)<vec2f(1e20)) || !all(padding<vec2f(1e20))) {return true;}
-        outside=vec4<bool>(outside.x && point.x+padding.x<start.x,outside.y && point.y+padding.y<start.y,
-            outside.z && point.x-padding.x>end.x,outside.w && point.y-padding.y>end.y);
-        // Each remaining corner can only clear another exclusion plane.
-        if (!any(outside)) {return true;}
-    }
-    return false;
-}
-
-@compute @workgroup_size(64)
-fn generate_world_indirect(@builtin(global_invocation_id) id: vec3u) {
-    let bucket=id.x;
-    if (bucket>=indirect_input.header.x) {return;}
-    let block=indirect_input.header.y;
-    let range=indirect_input.records[indirect_input.header.z+bucket];
-    var draws=0u;
-    var visible=0u;
-    var draw=vec4u(0u);
-    for (var n=0u;n<range.y;n++) {
-        let index=range.x+n;
-        let candidate=indirect_candidate(index);
-        if (indirect_visible(candidate)) {
-            let instance=range.x+visible;
-            indirect_output[block].roster[instance]=index;
-            // Same vertex range: increasing instance indices preserve the
-            // independent draws' primitive order and select their own poses.
-            if (draw.y>0u && draw.x==candidate.geometry.x && draw.z==candidate.geometry.y) {
-                draw.y++;
-            } else {
-                if (draw.y>0u) {
-                    indirect_output[block].draws[range.x+draws]=draw;
-                    draws++;
-                }
-                draw=vec4u(candidate.geometry.x,1u,candidate.geometry.y,instance);
-            }
-            visible++;
-        }
-    }
-    if (draw.y>0u) {
-        indirect_output[block].draws[range.x+draws]=draw;
-        draws++;
-    }
-    // Zero unused records for devices with indirect firstInstance but no
-    // indirect-count support. Both execution modes use the same roster.
-    for (var n=draws;n<range.z;n++) {indirect_output[block].draws[range.x+n]=vec4u(0u);}
-    indirect_output[block].counts[bucket]=vec4u(draws,visible,range.x,0u);
 }
 
 fn wrap_coord(v: i32, size: i32, m: u32, mn: u32, mx: u32) -> i32 {

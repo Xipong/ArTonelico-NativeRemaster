@@ -4586,7 +4586,7 @@ static bool init_scene(Context &ctx) {
         auto compute=AT1_VK_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
         compute.label=sv("native world GPU visibility");
         compute.layout=g_gpu.world_indirect_compute_pl;
-        compute.compute.module=g_gpu.render_module;
+        compute.compute.module=g_gpu.raster_utility_module;
         compute.compute.entryPoint=sv("generate_world_indirect");
         g_gpu.world_indirect_compute=at1VkDeviceCreateComputePipeline(ctx.device,&compute);
         g_gpu.world_indirect_commands=make_buffer(ctx,world_indirect_storage_bytes,
@@ -4603,7 +4603,7 @@ static bool init_scene(Context &ctx) {
     {
         auto descriptor=AT1_VK_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
         descriptor.label=sv("native source UV value");descriptor.layout=g_gpu.world_uv_pl;
-        descriptor.compute.module=g_gpu.render_module;descriptor.compute.entryPoint=sv("resolve_world_uv");
+        descriptor.compute.module=g_gpu.raster_utility_module;descriptor.compute.entryPoint=sv("resolve_world_uv");
         g_gpu.world_uv_pipeline=at1VkDeviceCreateComputePipeline(ctx.device,&descriptor);
         if(!g_gpu.world_uv_pipeline)throw std::runtime_error("Cannot create native UV value pipeline");
     }
