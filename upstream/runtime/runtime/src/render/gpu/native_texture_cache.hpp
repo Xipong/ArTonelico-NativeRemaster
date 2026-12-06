@@ -138,7 +138,8 @@ inline void upload_sampled_texture(At1VkDevice device,At1VkTexture texture,unsig
     copy.mipLevel=level;
     auto layout=AT1_VK_TEXEL_COPY_BUFFER_LAYOUT_INIT;
     const At1VkExtent3D extent{width,height,1};
-    at1VkUploadTexture(device,&copy,words.data(),words.size_bytes(),&layout,&extent);
+    if(!at1VkUploadTexture(device,&copy,words.data(),words.size_bytes(),&layout,&extent))
+        throw std::runtime_error("Cannot upload native replacement texture");
 }
 
 class TextureDecoder {
