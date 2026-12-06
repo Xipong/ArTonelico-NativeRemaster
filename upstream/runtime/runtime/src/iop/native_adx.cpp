@@ -211,7 +211,7 @@ std::size_t Decoder::render(std::span<std::int16_t> out) {
     if (status_ != Status::playing || out.size()%2) return 0;
     EncodedWindow input;
     std::size_t frames = 0;
-    while (frames < out.size()/2) {
+    while (frames < out.size()/2 && status_ == Status::playing) {
         if (header_.has_loop && state_.position == header_.loop_start && !loop_saved_) {
             // Save the entire cursor/cache AND predictor state. This also
             // handles sample-unaligned points without resetting or click fades.
@@ -230,8 +230,14 @@ std::size_t Decoder::render(std::span<std::int16_t> out) {
         auto count = std::min(out.size() / 2 - frames, std::size_t(stop - state_.position));
         auto destination = out.subspan(frames * 2);
         if (state_.cursor == 32 && count >= 32) {
-            if (!decode_block<true>(destination.first<64>(),input)) break;
-            count = 32;
+            // The device request and the next authored loop/sample boundary
+            // determine the complete blocks we can publish without a cursor copy.
+            const auto whole_frames = count - count % 32;
+            count = 0;
+            while (count < whole_frames) {
+                if (!decode_block<true>(destination.subspan(count * 2).first<64>(),input)) break;
+                count += 32;
+            }
         } else {
             if (state_.cursor == 32) {
                 if (!decode_block<true>(state_.pcm,input)) break;
