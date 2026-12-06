@@ -1,5 +1,7 @@
 #include "at1_hip_game_pose.hpp"
+#include <barrier>
 #include <cmath>
+#include <thread>
 #include <iostream>
 #include <stdexcept>
 
@@ -165,6 +167,48 @@ void partial_skin_palettes() {
             ++checks;
         }
     }
+}
+
+void simultaneous_scene_palettes() {
+    constexpr unsigned bones=64;
+    constexpr ps2::scene_source::VisualTime first{1,0},last{1,1024};
+    std::vector<HierarchyJoint> hierarchy;
+    for(unsigned j=0;j<bones;++j)hierarchy.push_back({j,j ? j-1 : ~0u,{}});
+    auto order=std::make_shared<const SkeletonTopology>(std::move(hierarchy));
+    const LocalJoint rest{{0,0,0,1},{},{1,1,1,0}};
+    std::vector<LocalJoint> from(bones,rest),to=from;
+    for(auto &local:to)local.translation[0]=4;
+    auto root=identity;root[3][0]=64;
+    const ParentMotion motion{first,last,ps2::visual_state::TransformKey(identity),
+                              ps2::visual_state::TransformKey(root)};
+    const auto pose=std::make_shared<VisualSkeletonPose>(order,to,
+        std::vector<JointTransform>(bones,{identity,identity}),root,0,AnimationClock{},last,motion,from,first);
+    const auto timeline=std::make_shared<VisualSkeletonTimeline>(
+        std::vector<SkeletonEvent>{{last,pose,motion,false}});
+    auto model=std::make_shared<ps2::scene_source::WorldModelState>();
+    for(unsigned i=0;i<model->blend_animation.size();++i)
+        model->blend_animation[i]={timeline,bones-i-2,identity};
+    ps2::scene_source::WorldDraw draw;
+    draw.animation=timeline;draw.animation_joint=bones-1;draw.program=model;
+    std::barrier ready(2);
+    std::atomic<bool> correct{true};
+    const auto sample=[&](std::int64_t start) {
+        ps2::visual_state::SceneSampleScope scope;
+        for(unsigned i=0;i<256;++i) {
+            const auto t=start+128*(i%2);
+            ready.arrive_and_wait();
+            const auto out=ps2::visual_state::evaluate(draw,{1,t});
+            const auto expected=[&](unsigned joint) {return float(t)*(64.f+4.f*float(joint+1))/1024.f;};
+            if(out.model[3][0]!=expected(draw.animation_joint) || !out.visual_blend)correct=false;
+            else for(unsigned k=0;k<model->blend_animation.size();++k)
+                if((*out.visual_blend)[k][3][0]!=expected(model->blend_animation[k].joint))correct=false;
+        }
+    };
+    std::thread source(sample,128);
+    sample(640);
+    source.join();
+    if(!correct)throw std::runtime_error("parallel scene readers changed another sample's root or skin palette");
+    ++checks;
 }
 
 void clip_events() {
@@ -337,6 +381,6 @@ void same_time_publications() {
 }
 }
 int main() {
-    curves();arbitrary_rates();source_order();hierarchy();partial_skin_palettes();clip_events();early_publication();same_time_publications();
+    curves();arbitrary_rates();source_order();hierarchy();partial_skin_palettes();simultaneous_scene_palettes();clip_events();early_publication();same_time_publications();
     std::cout<<checks<<" authored fractional animation checks passed\n";
 }

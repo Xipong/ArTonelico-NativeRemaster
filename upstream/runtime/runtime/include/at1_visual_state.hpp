@@ -11,6 +11,7 @@
 #include <stdexcept>
 #include <span>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace ps2::visual_state {
@@ -725,17 +726,35 @@ class SceneSampler {
         bool used{};
     };
     std::unordered_map<std::shared_ptr<const ActorCurve>,SampledActor> actors_;
+    using Animation=scene_source::WorldAnimation;
+    struct SampledAnimation {
+        std::unique_ptr<Animation::Reader> reader;
+        bool used{};
+    };
+    std::unordered_map<std::shared_ptr<const Animation>,SampledAnimation> animations_;
+    static void begin_observations(auto &entries) {
+        for(auto at=entries.begin();at!=entries.end();) {
+            if(std::exchange(at->second.used,false))++at;
+            else at=entries.erase(at);
+        }
+    }
 public:
     CameraSampler cameras;
 
     void begin(std::span<const CameraBinding> source,std::int64_t time) {
         cameras.begin(source,time);
-        std::erase_if(actors_,[](const auto &item){return !item.second.used;});
-        for(auto &[curve,actor]:actors_)actor.used=false;
-        std::erase_if(observations_,[](const auto &item){return !item.second.used;});
-        for(auto &[key,observation]:observations_)observation.used=false;
+        begin_observations(actors_);
+        begin_observations(animations_);
+        begin_observations(observations_);
     }
-    void reset() {cameras.reset();observations_.clear();actors_.clear();}
+    void reset() {cameras.reset();observations_.clear();actors_.clear();animations_.clear();}
+
+    Animation::Reader *reader(const std::shared_ptr<const Animation> &publication) {
+        auto [at,inserted]=animations_.try_emplace(publication);
+        if(inserted)at->second.reader=publication->make_reader();
+        at->second.used=true;
+        return at->second.reader.get();
+    }
 
     void sample_actor(WorldDraw &draw,const std::shared_ptr<const ActorCurve> &curve,std::int64_t time) {
         auto [at,inserted]=actors_.try_emplace(curve);
@@ -845,14 +864,22 @@ inline void evaluate_into(WorldDraw &draw,VisualTime time) {
     // One render operation pins each distinct skeleton once. Source authors
     // may publish another value at the same game timestamp, so the next
     // operation must acquire anew rather than memoizing by timestamp alone.
-    struct Lease { const scene_source::WorldAnimation *source{};std::shared_ptr<const scene_source::WorldAnimation> value; };
+    using Animation=scene_source::WorldAnimation;
+    struct Lease {
+        const Animation *source{};
+        std::shared_ptr<const Animation> value;
+        Animation::Reader *reader{};
+        bool sample(std::int64_t t,unsigned joint,Matrix &world,Matrix &normal) const {
+            return reader ? reader->sample(t,joint,world,normal) : value->sample(t,joint,world,normal);
+        }
+    };
     std::array<Lease,5> leases;unsigned count{}; // one model plus four skin bindings
-    const auto lease=[&](const std::shared_ptr<const scene_source::WorldAnimation> &source)
-            ->const scene_source::WorldAnimation & {
-        for(unsigned i=0;i<count;++i)if(leases[i].source==source.get())return *leases[i].value;
+    const auto lease=[&](const std::shared_ptr<const Animation> &source)->const Lease & {
+        for(unsigned i=0;i<count;++i)if(leases[i].source==source.get())return leases[i];
         auto &entry=leases[count++];entry.source=source.get();entry.value=source->lease_at(time.time_ns);
         if(!entry.value)entry.value=source;
-        return *entry.value;
+        if(active_scene_sampler)entry.reader=active_scene_sampler->reader(entry.value);
+        return entry;
     };
     if(draw.animation) {
         Matrix normal;

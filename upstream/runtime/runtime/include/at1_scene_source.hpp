@@ -57,7 +57,16 @@ struct Frame {
 // mutable guest RAM or advance the gameplay animation cursor.
 class WorldAnimation {
 public:
+    class Reader {
+    public:
+        virtual ~Reader()=default;
+        virtual bool sample(std::int64_t game_time_ns,unsigned joint,Matrix &world,Matrix &normal)=0;
+    };
     virtual ~WorldAnimation()=default;
+    // Publications with reusable hierarchy scratch give each scene reader
+    // a private evaluator that borrows this publication for its lifetime.
+    // Stateless animations need no additional storage.
+    virtual std::unique_ptr<Reader> make_reader() const {return {};}
     // Dynamic owner bindings resolve once at the render-operation boundary.
     // An empty lease means this provider is already immutable; its caller's
     // existing shared ownership keeps it alive for all joint samples.

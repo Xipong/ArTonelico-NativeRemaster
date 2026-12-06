@@ -669,10 +669,49 @@ struct ParentMotion {
     }
 };
 
-// A skeleton publication owns author curves and local parameters, never two
-// completed scenes. The render owner evaluates this hierarchy once for its
-// chosen game time; all meshes and weighted bindings read the same result.
-// Scratch storage is allocated on publication and is render-thread-only.
+// Distinguish a new publication even when the allocator reuses its address.
+// A standalone thread can thus reuse its joint storage without retaining a pose.
+inline std::uint64_t skeleton_publication_id() noexcept {
+    static std::atomic<std::uint64_t> next{1};
+    return next.fetch_add(1,std::memory_order_relaxed);
+}
+struct SkeletonSample {
+    struct Joint {
+        JointTransform pose;
+        std::uint64_t revision{};
+        unsigned child{};
+    };
+    std::vector<double> clocks;
+    AnimationClip::IntervalCache interval;
+    std::vector<Joint> joints;
+    std::uint64_t pose{},revision{};
+    std::int64_t time{};
+    float phase{};
+    bool exact{},overridden{};
+    JointTransform root;
+
+    std::uint64_t timeline{};
+    std::int64_t event_time{};
+    std::size_t event{};
+    std::optional<Matrix> parent;
+};
+inline SkeletonSample &standalone_skeleton_sample() {
+    static thread_local SkeletonSample sample;
+    return sample;
+}
+template<class Publication>
+class SkeletonReader final : public scene_source::WorldAnimation::Reader {
+    const Publication &publication_;
+    SkeletonSample cache_;
+public:
+    explicit SkeletonReader(const Publication &publication):publication_(publication) {}
+    bool sample(std::int64_t time,unsigned joint,Matrix &world,Matrix &normal) override {
+        return publication_.sample_cached(cache_,time,joint,world,normal);
+    }
+};
+
+// A publication owns the author curves and local parameters. Each reader
+// evaluates the hierarchy once at its chosen time for all its mesh bindings.
 class VisualSkeletonPose final : public scene_source::WorldAnimation {
     std::shared_ptr<const SkeletonTopology> topology_;
     std::vector<LocalJoint> source_;
@@ -684,19 +723,7 @@ class VisualSkeletonPose final : public scene_source::WorldAnimation {
     AnimationClock clock_;
     scene_source::VisualTime source_time_;
     unsigned rotation_order_{};
-    mutable std::vector<double> visual_clocks_;
-    mutable AnimationClip::IntervalCache visual_interval_;
-    struct SampledJoint {
-        JointTransform pose;
-        std::uint64_t revision{};
-        unsigned child{};
-    };
-    mutable std::vector<SampledJoint> sampled_;
-    mutable std::uint64_t revision_{};
-    mutable float phase_{};
-    mutable bool exact_sample_{},overridden_{};
-    mutable JointTransform root_;
-    mutable std::optional<std::int64_t> sampled_time_;
+    const std::uint64_t publication_=skeleton_publication_id();
 public:
     VisualSkeletonPose(std::shared_ptr<const SkeletonTopology> order,
             std::vector<LocalJoint> source,std::vector<JointTransform> exact,
@@ -708,7 +735,7 @@ public:
           previous_time_(previous_time),parent_(motion ? std::move(*motion) : ParentMotion{time,time,
               visual_state::TransformKey(parent),visual_state::TransformKey(parent)}),
           clock_(std::move(clock)),source_time_(time),
-          rotation_order_(rotation_order),sampled_(source_.size()) {
+          rotation_order_(rotation_order) {
         if(previous_.size()!=source_.size() || !visual_state::ordered(previous_time_,time)) {
             previous_=source_;previous_time_=time;
         }
@@ -731,80 +758,89 @@ public:
         }
     }
     bool sample(std::int64_t game_time_ns,unsigned joint,Matrix &world,Matrix &normal) const override {
-        return sample_under_parent(game_time_ns,joint,world,normal,nullptr);
+        return sample_cached(standalone_skeleton_sample(),game_time_ns,joint,world,normal);
+    }
+    std::unique_ptr<Reader> make_reader() const override {
+        return std::make_unique<SkeletonReader<VisualSkeletonPose>>(*this);
     }
     // Clip activation and the object's root trajectory are independent owners.
     // A previous clip may still be active while the root already moves toward
     // its next key. Keep that root motion when selecting an earlier clip event.
     bool sample_under_parent(std::int64_t game_time_ns,unsigned joint,Matrix &world,Matrix &normal,
                              const Matrix *parent_override) const {
+        return sample_cached(standalone_skeleton_sample(),game_time_ns,joint,world,normal,parent_override);
+    }
+    bool sample_cached(SkeletonSample &cache,std::int64_t game_time_ns,unsigned joint,Matrix &world,
+                       Matrix &normal,const Matrix *parent_override=nullptr) const {
         if(joint>=exact_.size() || !topology_ || source_time_.time_ns<0)return false;
         if(game_time_ns==source_time_.time_ns && (!parent_override || *parent_override==parent_.to.exact)) {
             world=exact_[joint].world;normal=exact_[joint].normal;return true;
         }
-        const bool same_parent=parent_override ? overridden_ && root_.world==*parent_override : !overridden_;
-        if(sampled_time_!=game_time_ns || !same_parent) {
+        const bool same_parent=parent_override ? cache.overridden && cache.root.world==*parent_override : !cache.overridden;
+        if(cache.pose!=publication_ || cache.time!=game_time_ns || !same_parent) {
+            cache.pose=publication_;
             const auto first=clock_.start_ns+(source_time_.time_ns-clock_.source.time_ns);
             const auto time=std::max(game_time_ns,first);
-            phase_=visual_state::phase(previous_time_,source_time_,game_time_ns);
-            root_.world=parent_override ? *parent_override : parent_.sample(game_time_ns);
-            root_.normal=root_.world;root_.normal[3]=origin;
-            overridden_=parent_override!=nullptr;
-            exact_sample_=phase_==1.f && root_.world==parent_.to.exact &&
+            cache.phase=visual_state::phase(previous_time_,source_time_,game_time_ns);
+            cache.root.world=parent_override ? *parent_override : parent_.sample(game_time_ns);
+            cache.root.normal=cache.root.world;cache.root.normal[3]=origin;
+            cache.overridden=parent_override!=nullptr;
+            cache.exact=cache.phase==1.f && cache.root.world==parent_.to.exact &&
                 (!clock_.clip || clock_.rate==0. || time==source_time_.time_ns);
-            if(!exact_sample_ && clock_.clip) {
+            if(!cache.exact && clock_.clip) {
                 const auto frame=double(clock_.frame)+double(time-source_time_.time_ns)*clock_.rate/1.e9;
-                clock_.clip->visual_clocks(frame,visual_clocks_);
-                visual_interval_={};
+                clock_.clip->visual_clocks(frame,cache.clocks);
+                cache.interval={};
             }
-            ++revision_;
-            sampled_time_=game_time_ns;
+            ++cache.revision;
+            cache.time=game_time_ns;
         }
         // A Clip can contain rows outside the reachable Hrchy. Those rows
         // retain their authored matrices at every sample, including root moves.
-        const auto &result=exact_sample_ || joint>=topology_->position.size() || topology_->position[joint]==~0u ?
-            exact_[joint] : joint_at(joint);
+        const auto &result=cache.exact || joint>=topology_->position.size() || topology_->position[joint]==~0u ?
+            exact_[joint] : joint_at(cache,joint);
         world=result.world;normal=result.normal;
         return true;
     }
 private:
-    LocalJoint local_at(unsigned joint) const {
+    LocalJoint local_at(SkeletonSample &cache,unsigned joint) const {
         auto local=source_[joint];
-        if(clock_.clip)clock_.clip->sample_joint(joint,visual_clocks_,local,visual_interval_);
+        if(clock_.clip)clock_.clip->sample_joint(joint,cache.clocks,local,cache.interval);
         const auto &from=previous_[joint],&to=source_[joint];
         const auto fields=owner_channels_[joint];
-        if(fields[0])local.translation=visual_state::mix(from.translation,to.translation,phase_);
+        if(fields[0])local.translation=visual_state::mix(from.translation,to.translation,cache.phase);
         if(fields[1]) {
-            local.euler=phase_==0.f ? from.euler : to.euler;
-            if(phase_>0.f && phase_<1.f && from.euler!=to.euler)
+            local.euler=cache.phase==0.f ? from.euler : to.euler;
+            if(cache.phase>0.f && cache.phase<1.f && from.euler!=to.euler)
                 for(unsigned axis=0;axis<3;++axis) {
                     constexpr float pi=std::numbers::pi_v<float>;
                     auto delta=to.euler[axis]-from.euler[axis];
                     if(std::abs(delta)>pi)delta=std::remainder(delta,2.f*pi);
-                    local.euler[axis]=from.euler[axis]+phase_*delta;
+                    local.euler[axis]=from.euler[axis]+cache.phase*delta;
                 }
         }
-        if(fields[2])local.scale=visual_state::mix(from.scale,to.scale,phase_);
+        if(fields[2])local.scale=visual_state::mix(from.scale,to.scale,cache.phase);
         return local;
     }
-    const JointTransform &joint_at(unsigned joint) const {
+    const JointTransform &joint_at(SkeletonSample &cache,unsigned joint) const {
+        if(cache.joints.size()<source_.size())cache.joints.resize(source_.size());
         // Thread the requested path through private scratch. This avoids both
         // recursion on deep models and a temporary allocation per skin slot.
         unsigned child=~0u,ancestor=joint;
-        while(ancestor!=~0u && sampled_[ancestor].revision!=revision_) {
-            sampled_[ancestor].child=child;
+        while(ancestor!=~0u && cache.joints[ancestor].revision!=cache.revision) {
+            cache.joints[ancestor].child=child;
             child=ancestor;
             ancestor=topology_->order[topology_->position[ancestor]].parent;
         }
-        auto parent=ancestor==~0u ? &root_ : &sampled_[ancestor].pose;
+        auto parent=ancestor==~0u ? &cache.root : &cache.joints[ancestor].pose;
         while(child!=~0u) {
             const auto &node=topology_->order[topology_->position[child]];
-            auto &row=sampled_[child];
-            row.pose=compose_joint(local_at(child),node.pivot,parent->world,parent->normal,rotation_order_);
-            row.revision=revision_;
+            auto &row=cache.joints[child];
+            row.pose=compose_joint(local_at(cache,child),node.pivot,parent->world,parent->normal,rotation_order_);
+            row.revision=cache.revision;
             parent=&row.pose;child=row.child;
         }
-        return sampled_[joint].pose;
+        return cache.joints[joint].pose;
     }
 };
 
@@ -819,26 +855,35 @@ struct SkeletonEvent {
 // local parameters. No completed source scene/image enters this timeline.
 class VisualSkeletonTimeline final : public scene_source::WorldAnimation {
     std::vector<SkeletonEvent> events_;
-    mutable std::optional<std::int64_t> parent_time_;
-    mutable Matrix parent_matrix_{};
+    const std::uint64_t publication_=skeleton_publication_id();
 public:
     explicit VisualSkeletonTimeline(std::vector<SkeletonEvent> events):events_(std::move(events)) {}
+    std::unique_ptr<Reader> make_reader() const override {
+        return std::make_unique<SkeletonReader<VisualSkeletonTimeline>>(*this);
+    }
     bool sample(std::int64_t game_time_ns,unsigned joint,Matrix &world,Matrix &normal) const override {
+        return sample_cached(standalone_skeleton_sample(),game_time_ns,joint,world,normal);
+    }
+    bool sample_cached(SkeletonSample &cache,std::int64_t game_time_ns,unsigned joint,Matrix &world,Matrix &normal) const {
         if(events_.empty())return false;
-        // The right numeric key owns this interval, including early-paced
-        // publications whose output time is older than the newest segment.
-        auto numeric=std::lower_bound(events_.begin(),events_.end(),game_time_ns,
-            [](const auto &entry,auto time){return entry.activation.time_ns<time;});
-        if(numeric==events_.end())--numeric;
-        auto event=numeric;
-        if(event!=events_.begin() && event->discrete && game_time_ns<event->activation.time_ns)--event;
-        if(!event->pose)return false;
-        if(!visual_state::ordered(numeric->parent.begin,numeric->parent.end))
-            return event->pose->sample(game_time_ns,joint,world,normal);
-        if(parent_time_!=game_time_ns) {
-            parent_matrix_=numeric->parent.sample(game_time_ns);parent_time_=game_time_ns;
+        if(cache.timeline!=publication_ || cache.event_time!=game_time_ns) {
+            // The right numeric key owns this interval. A discrete clip starts
+            // at its activation, while the root can already be approaching it.
+            auto numeric=std::lower_bound(events_.begin(),events_.end(),game_time_ns,
+                [](const auto &entry,auto time){return entry.activation.time_ns<time;});
+            if(numeric==events_.end())--numeric;
+            auto event=numeric;
+            if(event!=events_.begin() && event->discrete && game_time_ns<event->activation.time_ns)--event;
+            cache.event=std::size_t(event-events_.begin());
+            if(visual_state::ordered(numeric->parent.begin,numeric->parent.end))
+                cache.parent=numeric->parent.sample(game_time_ns);
+            else cache.parent.reset();
+            cache.timeline=publication_;
+            cache.event_time=game_time_ns;
         }
-        return event->pose->sample_under_parent(game_time_ns,joint,world,normal,&parent_matrix_);
+        const auto &pose=events_[cache.event].pose;
+        return pose && pose->sample_cached(cache,game_time_ns,joint,world,normal,
+                                           cache.parent ? &*cache.parent : nullptr);
     }
 };
 
