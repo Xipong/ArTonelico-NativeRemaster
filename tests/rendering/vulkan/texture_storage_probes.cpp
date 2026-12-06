@@ -30,24 +30,21 @@ Owned<At1VkDescriptorSet, at1VkDescriptorSetRelease> group(const Gpu &gpu,
 }
 
 int main(int argc, char **argv) try {
-    require(argc == 6, "usage: texture-storage-probes BACKEND SHADER ENTRY INPUT OUTPUT");
+    require(argc == 5, "usage: texture-storage-probes BACKEND ENTRY INPUT OUTPUT");
     auto device_desc=AT1_VK_DEVICE_DESCRIPTOR_INIT;
 
     const Gpu gpu(argv[1],&device_desc);
     require(at1VkDeviceHasFeature(gpu.device.get(),At1VkFeatureName_TextureCompressionBC), "BC texture support");
     TextureDecoder decoded;
     require(decoded.init(gpu.device.get()),"initialize native sampled texture cache");
-    std::ifstream shader(argv[2], std::ios::binary);
-    require(bool(shader), "open production shader");
-    const std::string source{std::istreambuf_iterator<char>(shader), {}};
-    auto module_desc = AT1_VK_SHADER_MODULE_DESCRIPTOR_INIT;
-    module_desc.code = text(source);
+    const std::string_view entry(argv[2]);
+    require(entry=="bc_probe" || entry=="style_probe", "known texture fixture entry");
     const Owned<At1VkShaderModule, at1VkShaderModuleRelease> module(
-        at1VkCompileShader(gpu.device.get(), &module_desc));
-    require(bool(module), "compile production shader with texture fixture entry point");
+        at1VkLoadShaderProgram(gpu.device.get(),At1VkShaderProgram_FixtureTextureSampler));
+    require(bool(module), "load prepared production sampler fixture");
     auto pipeline_desc = AT1_VK_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
     pipeline_desc.compute.module = module.get();
-    pipeline_desc.compute.entryPoint = text(argv[3]);
+    pipeline_desc.compute.entryPoint = text(argv[2]);
     const NativePipelineLayout native_layout(gpu.device.get(),{
         {binding(0,At1VkDescriptor_StorageBuffer),binding(4,At1VkDescriptor_SampledImage),binding(5,At1VkDescriptor_Sampler)},
         {binding(3,At1VkDescriptor_StorageBuffer)}});
@@ -56,8 +53,8 @@ int main(int argc, char **argv) try {
         at1VkDeviceCreateComputePipeline(gpu.device.get(), &pipeline_desc));
     require(bool(pipeline), "create texture fixture compute pipeline");
     const auto input_layout=native_layout.groups[0],output_layout=native_layout.groups[1];
-    std::ifstream input(argv[4], std::ios::binary);
-    std::ofstream output(argv[5], std::ios::binary);
+    std::ifstream input(argv[3], std::ios::binary);
+    std::ofstream output(argv[4], std::ios::binary);
     require(bool(input) && bool(output), "open texture fixture buffers");
     while (input.peek() != std::char_traits<char>::eof()) {
         std::array<std::uint32_t,8> header{};

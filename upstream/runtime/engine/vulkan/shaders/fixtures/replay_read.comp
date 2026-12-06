@@ -1,0 +1,8 @@
+#version 450
+#extension GL_EXT_samplerless_texture_functions : require
+layout(local_size_x=1) in;
+layout(set=0,binding=0) uniform texture2D color;
+layout(set=0,binding=1) uniform utexture2D depth;
+layout(std430,set=0,binding=2) writeonly buffer Output { uvec2 result[]; };
+uint rgba8(vec4 x){uvec4 c=uvec4(roundEven(x*255.0));return c.r|(c.g<<8u)|(c.b<<16u)|(c.a<<24u);}
+void main(){const ivec2 points[4]=ivec2[4](ivec2(17,11),ivec2(23,37),ivec2(18,11),ivec2(3199,1799));for(uint i=0u;i<4u;++i){result[i]=uvec2(rgba8(texelFetch(color,points[i],0)),texelFetch(depth,points[i],0).x);}}

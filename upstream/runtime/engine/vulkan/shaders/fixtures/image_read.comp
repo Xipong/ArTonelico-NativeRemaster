@@ -1,0 +1,6 @@
+#version 450
+#extension GL_EXT_samplerless_texture_functions : require
+layout(local_size_x=1) in;
+layout(set=0,binding=0) uniform utexture2D src;
+layout(std430,set=0,binding=1) writeonly buffer Output { uint result[]; };
+void main(){result[0]=texelFetch(src,ivec2(0),0).x;}

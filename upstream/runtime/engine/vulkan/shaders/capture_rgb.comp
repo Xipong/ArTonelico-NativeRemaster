@@ -1,0 +1,25 @@
+#version 450
+#extension GL_EXT_samplerless_texture_functions : require
+layout(local_size_x = 64) in;
+layout(set=0, binding=0) uniform texture2D source_color;
+layout(std430, set=0, binding=1) readonly buffer Coordinates { uint coordinates[]; };
+layout(std430, set=0, binding=2) writeonly buffer Pixels { uint rgb[]; };
+
+uint sample_pixel(uint index) {
+    uint tile = index / 256u;
+    uint within = index % 256u;
+    uint x = (tile % 40u) * 16u + within % 16u;
+    uint y = (tile / 40u) * 16u + within / 16u;
+    return packUnorm4x8(texelFetch(source_color, ivec2(coordinates[x], coordinates[640u + y]), 0));
+}
+
+void main() {
+    uint first = gl_GlobalInvocationID.x * 4u;
+    if (first >= 640u * 448u) return;
+    uint a = sample_pixel(first), b = sample_pixel(first + 1u);
+    uint c = sample_pixel(first + 2u), d = sample_pixel(first + 3u);
+    // Four RGB pixels occupy three words, without row pitch or alpha padding.
+    rgb[gl_GlobalInvocationID.x * 3u] = (a & 0xffffffu) | ((b & 0xffu) << 24u);
+    rgb[gl_GlobalInvocationID.x * 3u + 1u] = ((b >> 8u) & 0xffffu) | ((c & 0xffffu) << 16u);
+    rgb[gl_GlobalInvocationID.x * 3u + 2u] = ((c >> 16u) & 0xffu) | (d << 8u);
+}

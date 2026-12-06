@@ -39,12 +39,12 @@ struct Probe {
     std::array<Owned<At1VkSampler, at1VkSamplerRelease>,2> samplers;
     View dummy_color, dummy_depth;
 
-    explicit Probe(std::string_view shader) {
-        auto source_desc = AT1_VK_SHADER_MODULE_DESCRIPTOR_INIT;
-        source_desc.code = text(shader);
-        const Owned<At1VkShaderModule, at1VkShaderModuleRelease> module(
-            at1VkCompileShader(gpu.device.get(), &source_desc));
-        require(bool(module), "compile shipping scene shader");
+    Probe() {
+        const Owned<At1VkShaderModule, at1VkShaderModuleRelease> vertex_module(
+            at1VkLoadShaderProgram(gpu.device.get(),At1VkShaderProgram_RasterUtility));
+        const Owned<At1VkShaderModule, at1VkShaderModuleRelease> fragment_module(
+            at1VkLoadShaderProgram(gpu.device.get(),At1VkShaderProgram_RasterMaterial));
+        require(bool(vertex_module) && bool(fragment_module), "load shipping scene programs");
 
         constexpr std::array<At1VkTextureFormat, 6> formats{
             At1VkTextureFormat_RG32Float, At1VkTextureFormat_R32Float, At1VkTextureFormat_RGBA32Float,
@@ -71,12 +71,12 @@ struct Probe {
         colors[1].format = At1VkTextureFormat_R32Uint;
         colors[1].writeMask = At1VkColorWriteMask_None;
         auto fragment = AT1_VK_FRAGMENT_STATE_INIT;
-        fragment.module = module.get();
+        fragment.module = fragment_module.get();
         fragment.entryPoint = text("fs");
         fragment.targetCount = colors.size();
         fragment.targets = colors.data();
         auto desc = AT1_VK_RENDER_PIPELINE_DESCRIPTOR_INIT;
-        desc.vertex.module = module.get();
+        desc.vertex.module = vertex_module.get();
         desc.vertex.entryPoint = text("vs");
         desc.vertex.bufferCount = 1;
         desc.vertex.buffers = &vertices;
@@ -268,12 +268,9 @@ void check(const Probe &probe, unsigned width, unsigned height, bool linear, boo
 }
 }
 
-int main(int argc, char **argv) try {
-    require(argc == 2, "expected path to shipping scene WGSL");
-    std::ifstream source(argv[1]);
-    const std::string shader{std::istreambuf_iterator<char>(source), {}};
-    require(source.is_open() && !shader.empty(), "read scene WGSL");
-    const Probe probe(shader);
+int main(int argc, char **) try {
+    require(argc == 1, "expected no arguments");
+    const Probe probe;
     std::cout << probe.gpu.name << '\n' << std::boolalpha;
     for (const auto [w,h] : {std::array{1924u,1436u},std::array{2557u,1439u}})
         for (bool linear : {false,true})

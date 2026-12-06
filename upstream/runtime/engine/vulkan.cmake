@@ -18,7 +18,7 @@ if(NOT AT1_VULKAN_LIBRARY)
     else()
         set(_vulkan_archive "${AT1_VULKAN_TARGET_DIR}/release/libat1_vulkan.a")
     endif()
-    file(GLOB_RECURSE _vulkan_sources CONFIGURE_DEPENDS "${AT1_VULKAN_SOURCE_DIR}/src/*.rs")
+    file(GLOB_RECURSE _vulkan_sources CONFIGURE_DEPENDS "${AT1_VULKAN_SOURCE_DIR}/src/*.rs" "${AT1_VULKAN_SOURCE_DIR}/shaders/*")
     add_custom_command(OUTPUT "${_vulkan_archive}"
         COMMAND ${Python3_EXECUTABLE} "${_vulkan_builder}" --project "${_vulkan_project}"
             --cargo "${AT1_CARGO}" --target-dir "${AT1_VULKAN_TARGET_DIR}" ${_vulkan_target_args}

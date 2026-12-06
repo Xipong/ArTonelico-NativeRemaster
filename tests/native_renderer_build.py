@@ -11,13 +11,7 @@ def build_native_renderer(source_root, work, fixture, sdk, link_flags=()):
     runtime = source_root / 'upstream/runtime/runtime'
     gpu = runtime / 'src/render/gpu'
     engine = runtime.parent / 'engine'
-    shaders = work / 'shaders.cpp'
-    symbols = {'kNativeCanvasShader': 'native_canvas', 'kHwShader': 'hwdraw',
-               'kBlitShader': 'blit', 'kWindowUiShader': 'window_ui'}
-    shaders.write_text('\n'.join(
-        f'extern const char {symbol}[]=R"AT1({(gpu / (name + ".wgsl")).read_text()})AT1";'
-        for symbol, name in symbols.items()))
-    sources = [tests / fixture, tests / 'native_vulkan_boundaries.cpp', shaders,
+    sources = [tests / fixture, tests / 'native_vulkan_boundaries.cpp',
                runtime / 'src/render/renderer.cpp', runtime / 'src/graphics_sync.cpp',
                *(gpu / (name + '.cpp') for name in ('hwdraw', 'at1_hd_textures', 'authored_painter')),
                *(engine / (name + '.cpp') for name in ('vulkan_scene', 'material_pipeline',

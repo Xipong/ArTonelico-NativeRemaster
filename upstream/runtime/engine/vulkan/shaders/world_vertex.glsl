@@ -1,0 +1,371 @@
+#include "world_model.glsl"
+#include "raster_parameters.glsl"
+#include "raster_vertex_output.glsl"
+
+layout(std430,set=0,binding=0) readonly buffer Setups { uint setups[]; };
+const uint MATERIAL_AF=0x80000000u;
+const uint TRUNCATE_TEST_ALPHA=0x40000000u;
+const uint WORLD_SETUP_WORDS=0x20000000u;
+const uint F_FST=16u;
+const uint F_ATE=64u;
+uint world_setup_base;
+
+struct VIn { vec2 pos; float z; vec4 col; vec3 st; float fog; uint si; };
+VIn empty_input() { return VIn(vec2(0),0.0,vec4(0),vec3(0),0.0,0u); }
+RasterVertex empty_raster_vertex() {
+    return RasterVertex(vec4(0),vec4(0),vec3(0),0.0,0u,0.0,0u,0u,
+        vec4(0),vec4(0),vec4(0),vec4(0),vec4(0),vec4(0),vec4(0));
+}
+RasterVertex vertex_in_rect(VIn v,float clip_z,vec2 size) {
+    RasterVertex result=empty_raster_vertex();
+    precise vec2 p=v.pos/size;
+    result.pos=vec4(p.x*2.0-1.0,1.0-p.y*2.0,clip_z,1.0);
+    result.col=v.col;result.st=v.st;result.fog=v.fog;result.si=v.si;result.depth_delta=v.z;
+    return result;
+}
+vec4 unpack_source_color(uint c) {
+    return vec4(uvec4(c&255u,(c>>8u)&255u,(c>>16u)&255u,c>>24u));
+}
+struct WorldIndex { uint source; };
+struct WorldVertexResult { vec4 clip; vec3 stq; vec4 color; float fog; };
+
+vec4 particle_clip(vec4 local) {
+    uint corner=(local.x>0.0?1u:0u) | (local.y>0.0?2u:0u);
+    return world_view.billboard[corner];
+}
+
+bool world_has_model() {
+    if (FIELD_VERTEX || PARTICLE_VERTEX) { return false; }
+    if(raster.world_path==4u) {return world_model.info.y!=0u;}
+    return (raster.world_path&1u)!=0u;
+}
+
+bool world_is_particle() {
+    if (PARTICLE_VERTEX) { return true; }
+    if (FIELD_VERTEX) { return false; }
+    if(raster.world_path==4u) {return (uint(world_view.xy_kind.z)&4u)!=0u;}
+    return (raster.world_path&2u)!=0u;
+}
+
+vec4 world_clip(vec4 local) {
+    if(world_is_particle()) {return particle_clip(local);}
+    if (QMAP_BILLBOARD || (uint(world_view.xy_kind.z)&1u)==0u) {
+        precise vec4 anchor=world_view.billboard[3];
+        precise vec4 camera_anchor=model_product(world_camera.view,anchor);
+        precise mat4 basis=mat4(world_view.billboard[0],world_view.billboard[1],world_view.billboard[2],camera_anchor);
+        precise mat4 chart=model_compose(world_camera.projection,basis);
+        return model_product(chart,model_product(world_view.model,local));
+    }
+    precise mat4 model=world_view.model;
+    if (world_view.floor_info.y!=0u) {
+        // The source floor transforms by model before clipping/projecting.
+        return model_product(model_compose(world_camera.projection,world_camera.view),model_product(model,local));
+    }
+    return model_product(model_compose(world_camera.projection,model_compose(world_camera.view,model)),local);
+}
+
+vec4 world_unskinned_clip(uint index) {
+    precise vec4 local=world_local_vec4(index*4u);
+    if(world_has_model()) {
+        return model_product(model_compose(world_model.camera,world_view.model),vec4(local.xyz,1.0));
+    }
+    return world_clip(local);
+}
+
+vec4 world_primitive_origin(uint index) {
+    if(!world_has_model() || world_model.info.x!=5u) {return world_unskinned_clip(index);}
+    uint count=world_source_count();
+    uint at=index*4u;
+    precise vec4 local=world_local_vec4(at);
+    precise float normal_w=uintBitsToFloat(world_local_word(count*4u+at+3u));
+    precise vec4 stq=world_local_vec4(count*12u+at);
+    precise vec4 weights=vec4(local.w,normal_w,stq.zw);
+    precise float remaining=1.0-(((weights.x+weights.y)+weights.z)+weights.w);
+    precise mat4 blend=model_skin_matrix(weights,world_model);
+    precise vec4 point=model_skin_position(vec4(local.xyz,1.0),world_view.model,blend,remaining);
+    return model_product(world_model.camera,point);
+}
+
+WorldVertexResult world_vertex(uint index) {
+    WorldVertexResult result;
+    if(world_has_model()) {
+        ModelResult source=world_model_vertex(index);
+        result=WorldVertexResult(source.clip,source.stq,source.color*255.0,source.fog*255.0);
+        result.stq=vec3(result.stq.xy*world_view.uv_transform.xy+world_view.uv_transform.zw*result.stq.z,result.stq.z);
+    } else {
+        uint count=world_source_count();
+        result.clip=world_clip(world_local_vec4(index*4u));
+        result.color=unpack_source_color(world_local_word(count*16u+index));
+        result.fog=uintBitsToFloat(world_local_word(count*17u+index));
+        precise vec4 source=world_local_vec4(count*12u+index*4u);
+        precise vec2 uv=source.xy*world_view.uv_transform.xy+world_view.uv_transform.zw;
+        result.stq=vec3(uv*16.0,1.0);
+        if((setups[world_setup_base]&16u)==0u) {
+            // The field writer takes this reciprocal after truncating W.
+            precise float inverse=model_reciprocal(trunc(result.clip.w));
+            result.stq=vec3(uv*inverse,source.z*inverse);
+        }
+    }
+    result.color*=world_view.tint;
+    result.fog*=world_view.parameters.x;
+    return result;
+}
+
+float world_vertex_alpha(uint index) {
+    uint count=world_source_count();
+    precise float alpha=float(world_local_word(count*16u+index)>>24u);
+    if(world_has_model()) {
+        // Alpha does not need the position, lighting, fog or texture chart.
+        uint program=world_model.info.x;
+        if(program==3u || program==4u) {
+            alpha=world_model.coefficients[0].w;
+        } else {
+            alpha=uintBitsToFloat(world_local_word(count*8u+index*4u+3u));
+            if(program==9u || program==10u) {alpha*=world_model.color.w;}
+        }
+        precise float stored=float(model_fixed(alpha,0u)&255u)/255.0;
+        alpha=stored*255.0;
+    }
+    return alpha*world_view.tint.a;
+}
+
+uint world_depth(vec4 clip) {
+    precise float z=clip.z*model_reciprocal(clip.w);
+    bool modeled=world_has_model();
+    if(modeled || world_is_particle()) {
+        // The HiP background guard can extend past the depth projection.
+        // Keep that geometry at the far end of the native depth range.
+        precise float depth=(modeled?max(z,0.0):z);
+        return (model_fixed(depth,4u)>>4u)&16777215u;
+    }
+    return uint(clamp(z,0.0,16777215.0));
+}
+
+bool world_model_inside(vec2 screen, float w) {
+    precise vec3 test=vec3((screen-vec2(2048.0))*world_model.clip.xy,world_model.clip.z-w);
+    precise vec3 limit=vec3(abs(world_model.clip.w));
+    return all(greaterThanEqual(test,-limit)) && all(lessThanEqual(test,limit));
+}
+
+bool world_model_visible(uint primitive, vec4 first, vec4 second, vec4 third) {
+    uint program=world_model.info.x;
+    if(program==0u || program==5u) {return true;}
+    uint flags=world_local_word(primitive+5u);uint kind=flags&7u;
+    precise vec4 a=first;precise vec4 b=second;
+    if(program==4u) {
+        // This source program keeps its three-vertex clip history even
+        // across descriptor boundaries and for points, lines and sprites.
+        a=world_unskinned_clip(world_local_word(primitive+4u));
+        b=world_unskinned_clip(world_local_word(primitive+3u));
+    } else if(kind==6u) {
+        a=world_unskinned_clip(0u);b=first;
+    }
+    precise vec2 p=a.xy*model_reciprocal(a.w);
+    precise vec2 q=b.xy*model_reciprocal(b.w);
+    precise vec2 r=third.xy*model_reciprocal(third.w);
+    if(!world_model_inside(p,a.w) || !world_model_inside(q,b.w) || !world_model_inside(r,third.w)) {return false;}
+    if(kind>=3u && (program==1u || program==2u || program==3u || program==6u || program==9u)) {
+        precise float area=(q.x-p.x)*(r.y-p.y)-(q.y-p.y)*(r.x-p.x);
+        if((flags&256u)!=0u) {area=-area;}
+        if(area<0.0) {return false;}
+    }
+    return true;
+}
+
+vec2 world_logical_xy(vec4 clip) {
+    precise vec2 gs=clip.xy*model_reciprocal(clip.w);
+    precise vec2 fixed_xy=trunc(gs*16.0);
+    if(world_has_model() || world_is_particle()) {
+        uvec2 integer=uvec2(model_fixed(gs.x,4u),model_fixed(gs.y,4u));
+        fixed_xy=vec2(integer&uvec2(65535u));
+    }
+    return (fixed_xy-world_view.xy_kind.xy)/16.0;
+}
+
+vec2 world_xy(vec4 clip) {return world_aperture(world_logical_xy(clip));}
+
+vec3 world_reflected_xy(vec4 clip) {
+    precise vec4 p0=world_clip(world_local_vec4(0u));
+    precise vec4 p1=world_clip(world_local_vec4(4u));
+    precise vec4 p2=world_clip(world_local_vec4(8u));
+    precise vec4 p3=world_clip(world_local_vec4(12u));
+    precise vec2 a=trunc((p0.xy*(1.0/p0.w))*16.0);precise vec2 b=trunc((p1.xy*(1.0/p1.w))*16.0);
+    precise vec2 c=trunc((p2.xy*(1.0/p2.w))*16.0);precise vec2 d=trunc((p3.xy*(1.0/p3.w))*16.0);
+    precise float origin=world_view.xy_kind.x;
+    bool right=world_view.parameters.z==2.0;
+    precise float classic_right=origin+world_view.rect.x*16.0;
+    precise float aperture_right=origin+world_view.rect.x*8.0*(1.0+1.0/world_view.rect.w);
+    bool left_continuation=a.x<origin && origin-a.x<1707.0 && b.x>origin && 2.0*a.x>=b.x;
+    // Continue only the apron beyond the classic image. The reflected slice
+    // must reach this aperture's edge without a stretch or a second mirror.
+    bool right_continuation=b.x>=classic_right && b.x<aperture_right && 2.0*b.x-a.x>=aperture_right;
+    bool valid=all(greaterThan(vec4(p0.w,p1.w,p2.w,p3.w),vec4(0.0))) &&
+        a.x>=0.0 && a.x<b.x && b.x<=65535.0 && c.x==b.x && d.x==a.x &&
+        (right?right_continuation:left_continuation) &&
+        a.y==b.y && c.y==d.y && a.y<d.y;
+    precise vec2 raw=trunc(clip.xy*(16.0/clip.w));
+    precise float edge=(right?b.x:a.x);
+    precise vec2 xy=(vec2(2.0*edge-raw.x,raw.y)-world_view.xy_kind.xy)/16.0;
+    precise float center=world_view.rect.x*0.5;
+    if(world_view.rect.w!=1.0) {xy.x=fma(xy.x-center,world_view.rect.w,center);}
+    return vec3(xy,(valid?1.0:0.0));
+}
+
+RasterVertex world_discrete_vertex(uint corner_index, uint primitive, float clip_z, WorldVertexResult first, WorldVertexResult b) {
+    WorldVertexResult a=first;
+    if((setups[world_setup_base]&1u)==0u) {a.color=b.color;}
+    precise vec2 start=world_logical_xy(a.clip);
+    precise vec2 end=world_logical_xy(b.clip);
+    bool point=world_view.xy_kind.w==3.0;
+    if(point) {start=trunc(start);end=start;}
+    precise float steps=trunc(max(abs(end.x-start.x),abs(end.y-start.y)));
+    precise vec2 low=floor(min(start,end))-vec2(1.0);
+    precise vec2 high=ceil(max(start,end))+vec2(2.0);
+    if(point) {low=start;high=start+vec2(1.0);}
+    uvec2 corner=uvec2(corner_index)&uvec2(1u,2u);
+    VIn pose=empty_input();
+    pose.pos=world_aperture(mix(low,high,notEqual(corner,uvec2(0u))));
+    pose.col=a.color;pose.st=a.stq;pose.fog=a.fog;
+    RasterVertex result_vertex=vertex_in_rect(pose,clip_z,world_view.rect.xy);
+    uint z=world_depth(a.clip);
+    result_vertex.world_depth_origin_plus_one=z+1u;
+    result_vertex.line_xy=vec4(start,end);
+    result_vertex.line_st0=vec4(a.stq,a.fog);result_vertex.line_st1=vec4(b.stq,b.fog);
+    result_vertex.line_color0=a.color;result_vertex.line_color1=b.color;
+    result_vertex.line_info=vec4(steps+1.0,float(int(world_depth(b.clip))-int(z)),world_view.parameters.y,world_view.rect.w);
+    if(world_has_model() && !world_model_visible(primitive,a.clip,b.clip,b.clip)) {
+        result_vertex.pos=vec4(-2.0,-2.0,-1.0,1.0);
+    }
+    return result_vertex;
+}
+
+vec4 floor_position(uint index) {
+    return uintBitsToFloat(world_uv_right[world_view.floor_info.z+index*2u]);
+}
+
+RasterVertex floor_vertex(uint vertex_index, float clip_z) {
+    RasterVertex result_vertex=empty_raster_vertex();
+    uint triangle=vertex_index/3u;
+    uvec3 indices=uvec3(0u,triangle+1u,triangle+2u);
+    uint corner=vertex_index%3u;
+    precise vec4 stq=uintBitsToFloat(world_uv_right[world_view.floor_info.z+indices[corner]*2u+1u]);
+    precise mat4 chart=model_compose(world_camera.projection,world_camera.view);
+    precise vec4 first=model_product(chart,floor_position(indices.x));
+    precise vec4 second=model_product(chart,floor_position(indices.y));
+    precise vec4 third=model_product(chart,floor_position(indices.z));
+    precise vec4 clip=(corner==2u?third:(corner==1u?second:first));
+    // Invalid near-plane vertices must not produce a triangle spanning the
+    // target from the offscreen sentinel. Reject the entire unqualified fan triangle.
+    if(first.w<=0.0 || second.w<=0.0 || third.w<=0.0) {
+        result_vertex.pos=vec4(-2.0,-2.0,-1.0,1.0);return result_vertex;
+    }
+    uint origin=world_depth(first);
+    VIn pose=empty_input();
+    pose.pos=world_xy(clip);pose.z=float(int(world_depth(clip))-int(origin));
+    pose.col=vec4(128.0)*world_view.tint;pose.fog=255.0*world_view.parameters.x;
+    precise vec2 uv=stq.xy*world_view.uv_transform.xy+world_view.uv_transform.zw;
+    precise float q=model_reciprocal(trunc(clip.w));
+    pose.st=vec3(uv*q,stq.z*q);
+    if((setups[world_setup_base]&F_FST)!=0u) {pose.st=vec3(uv*16.0,1.0);}
+    pose.si=((setups[world_setup_base+41u]&1048576u)!=0u?MATERIAL_AF:0u);
+    result_vertex=vertex_in_rect(pose,clip_z,world_view.rect.xy);
+    result_vertex.world_depth_origin_plus_one=origin+1u;
+    return result_vertex;
+}
+
+RasterVertex world_vertex_output(WorldIndex v, uint instance, uint vertex_index, bool conservative_depth) {
+    // All exact World depth exports are at most 0xffffff / 2^24.
+    // The full-range bound is also valid for clipped/sloped/discrete geometry.
+    // Keep Z proportional to W across homogeneous clipping; rejected
+    // primitives retain their original out-of-volume sentinel.
+    precise float default_z=(conservative_depth?1.0:0.5);
+    if(!QMAP_BILLBOARD && world_view.floor_info.x!=0u) {return floor_vertex(vertex_index,default_z);}
+    // Each topology stream starts at local vertex zero for every mesh.
+    bool discrete=!QMAP_BILLBOARD && world_view.xy_kind.w>=2.0;
+    bool rectangle=world_view.xy_kind.w==1.0;
+    uint primitive=world_view.metadata_words+(vertex_index/((rectangle || discrete)?6u:3u))*6u;
+    uint first_index=world_local_word(primitive);
+    uint second_index=world_local_word(primitive+1u);
+    uint third_index=world_local_word(primitive+2u);
+    uint source_index=(discrete?first_index:(rectangle?second_index:v.source));
+    bool flat_color=(setups[world_setup_base]&1u)==0u && source_index!=third_index;
+    bool extra=rectangle || discrete || flat_color;
+    uint other_index=(discrete?second_index:(rectangle?first_index:third_index));
+    WorldVertexResult source=world_vertex(source_index);
+    WorldVertexResult other;
+    if(extra) {other=world_vertex(other_index);}
+    if(discrete) {return world_discrete_vertex(v.source,primitive,default_z,source,other);}
+    precise vec4 first=source.clip;precise vec4 second=source.clip;precise vec4 third=source.clip;
+    bool modeled=world_has_model();
+    bool particle=world_is_particle();
+    bool model_clip=modeled && world_model.info.x!=0u && world_model.info.x!=5u;
+    precise vec2 xy=world_xy(source.clip);
+    precise vec4 uv_bounds=vec4(0.0);
+    // Sprites use the second corner's integer depth for all six vertices.
+    // Compute it once instead of projecting the same depth twice.
+    uint vertex_z=world_depth(source.clip);
+    uint z_origin=vertex_z;
+    if(rectangle) {
+        WorldVertexResult a=other;
+        first=a.clip;
+        uvec2 corner=uvec2(v.source)&uvec2(1u,2u);
+        xy=mix(world_xy(first),world_xy(second),notEqual(corner,uvec2(0u)));
+        if((setups[world_setup_base]&16u)!=0u) {
+            precise vec2 ua=a.stq.xy/16.0;precise vec2 ub=source.stq.xy/16.0;
+            precise vec2 low=floor(min(ua,ub));
+            uv_bounds=vec4(low,max(low,ceil(max(ua,ub))-1.0));
+        }
+        source.stq=vec3(mix(a.stq.xy,source.stq.xy,notEqual(corner,uvec2(0u))),source.stq.z);
+    } else {
+        if((!particle || model_clip) && source_index!=first_index) {first=world_primitive_origin(first_index);}
+        if((!modeled && !particle) || model_clip) {
+            if(source_index!=second_index) {second=world_unskinned_clip(second_index);}
+            if(source_index!=third_index) {third=world_unskinned_clip(third_index);}
+        }
+        if(flat_color) {source.color=other.color;}
+        // Particles retain their vertex depth origin.
+        z_origin=world_depth((particle?source.clip:first));
+    }
+    VIn pose=empty_input();
+    pose.pos=xy;
+    pose.z=float(int(vertex_z)-int(z_origin));
+    pose.col=source.color;pose.fog=source.fog;pose.st=source.stq;
+    pose.si=((setups[world_setup_base+41u]&1048576u)!=0u?MATERIAL_AF:0u);
+    if(!rectangle && (setups[world_setup_base]&(F_ATE|1u))==(F_ATE|1u) && (setups[world_setup_base+7u]&7u)>1u) {
+        precise float a=world_vertex_alpha(first_index);
+        precise float b=world_vertex_alpha(second_index);
+        precise float c=world_vertex_alpha(third_index);
+        if(a!=b || a!=c) {pose.si|=TRUNCATE_TEST_ALPHA;}
+    }
+    // Front-facing primitives retain the source's exact affine raster chart.
+    // GPU homogeneous clipping owns field triangles crossing the camera plane.
+    bool in_front=modeled || (first.w>0.0 && second.w>0.0 && third.w>0.0);
+    precise float clip_z=default_z;
+    // Field triangles already projected all three corners for near-plane
+    // clipping. Equal Z and W prove a zero depth delta over the entire
+    // triangle. Reuse that depth to reject hidden layers before shading.
+    bool flat_field=!modeled && !particle && all(equal(first.zw,second.zw)) && all(equal(first.zw,third.zw));
+    if(conservative_depth && in_front && (rectangle || flat_field)) {
+        // Leave 32 native codes of headroom for raster interpolation.
+        // The fragment still applies its exact material depth mask, so
+        // using the unmasked origin here needs no extra storage read.
+        clip_z=min(1.0,(float(z_origin)+32.0)*(1.0/16777216.0));
+    }
+    RasterVertex result_vertex=vertex_in_rect(pose,clip_z,world_view.rect.xy);
+    result_vertex.pos*=(in_front?1.0:source.clip.w);
+    result_vertex.world_depth_origin_plus_one=z_origin+1u;
+    result_vertex.world_uv_bounds=uv_bounds;
+    if(model_clip && !world_model_visible(primitive,first,second,third)) {
+        result_vertex.pos=vec4(-2.0,-2.0,-1.0,1.0);
+    }
+    if(instance!=0u) {
+        precise vec3 reflected=world_reflected_xy(source.clip);
+        if(reflected.z==0.0) {result_vertex.pos=vec4(-2.0,-2.0,-1.0,1.0);}
+        else {
+            precise vec2 p=reflected.xy/world_view.rect.xy;
+            result_vertex.pos=vec4(p.x*2.0-1.0,1.0-p.y*2.0,default_z,1.0);
+        }
+    }
+    return result_vertex;
+}
+

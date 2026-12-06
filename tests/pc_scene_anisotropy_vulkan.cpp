@@ -1,4 +1,4 @@
-// Windowless production scene WGSL offscreen readback with synthetic bindings.
+// Windowless production native shader offscreen readback with synthetic bindings.
 #include <at1/vulkan.h>
 #include <array>
 #include <atomic>
@@ -24,9 +24,9 @@ At1VkBuffer buffer(At1VkDevice d, unsigned size, At1VkBufferUsage usage,At1VkMem
 }
 
 int main(int argc, char **argv) try {
-    check(argc==5, "usage: fixture SHADER INPUT READBACK vulkan|vulkan-cpu");
+    check(argc==4, "usage: fixture INPUT READBACK vulkan|vulkan-cpu");
 
-    const bool software = std::string(argv[4]) == "vulkan-cpu";
+    const bool software = std::string(argv[3]) == "vulkan-cpu";
     auto id = AT1_VK_INSTANCE_DESCRIPTOR_INIT;
 
     id.flags = At1VkInstanceFlag_Validation;
@@ -43,14 +43,11 @@ int main(int argc, char **argv) try {
     At1VkDeviceInfo info = AT1_VK_DEVICE_INFO_INIT; at1VkDeviceGetInfo(d, &info);
     check(!software || info.deviceType == At1VkDeviceType_CPU, "expected Vulkan CPU adapter");
     std::cout << "adapter="; std::cout.write(info.device.data, info.device.length);
-    std::cout << " backend=" << argv[4] << '\n';
+    std::cout << " backend=" << argv[3] << '\n';
 
-    std::ifstream shader_file(argv[1], std::ios::binary);
-    std::string shader{std::istreambuf_iterator<char>(shader_file), {}};
-    check(!shader.empty(), "shader read failed");
-    At1VkShaderModuleDescriptor md = AT1_VK_SHADER_MODULE_DESCRIPTOR_INIT;
-    md.code = {shader.data(), shader.size()};
-    auto module = at1VkCompileShader(d, &md); check(module && !errors, "WGSL module rejected");
+    const auto vertex_module=at1VkLoadShaderProgram(d,At1VkShaderProgram_RasterUtility);
+    const auto fragment_module=at1VkLoadShaderProgram(d,At1VkShaderProgram_RasterMaterial);
+    check(vertex_module && fragment_module && !errors,"prepared raster programs rejected");
     At1VkDescriptorSetLayoutEntry entries[slots.size()]; At1VkDescriptorSetEntry bindings[slots.size()];
     At1VkBuffer buffers[words.size()];
     for (unsigned i=0; i<slots.size(); ++i) {
@@ -87,12 +84,13 @@ int main(int argc, char **argv) try {
     colors[0].format = At1VkTextureFormat_RGBA8Unorm;
     colors[1].format = At1VkTextureFormat_R32Uint;
     At1VkFragmentState fs = AT1_VK_FRAGMENT_STATE_INIT;
-    fs.module = module; fs.entryPoint = At1VkStringView{"fs", 2}; fs.targetCount = std::size(colors); fs.targets = colors;
+    fs.module = fragment_module; fs.entryPoint = At1VkStringView{"fs", 2}; fs.targetCount = std::size(colors); fs.targets = colors;
     At1VkRenderPipelineDescriptor pd = AT1_VK_RENDER_PIPELINE_DESCRIPTOR_INIT;
-    pd.layout = pl; pd.vertex.module = module; pd.vertex.entryPoint = At1VkStringView{"vs", 2};
+    pd.layout = pl; pd.vertex.module = vertex_module; pd.vertex.entryPoint = At1VkStringView{"vs", 2};
     pd.vertex.bufferCount = 1; pd.vertex.buffers = &vb; pd.fragment = &fs;
     pd.nativeRaster=true;
     const auto program=at1VkDeviceCreateRenderPipeline(d,&pd);
+    at1VkShaderModuleRelease(fragment_module);at1VkShaderModuleRelease(vertex_module);
     check(program,"native raster program creation failed");
     At1VkRenderPipeline pipes[2];
     for(unsigned i=0;i<2;++i) {
@@ -126,8 +124,8 @@ int main(int argc, char **argv) try {
     At1VkTexelCopyTextureInfo src = AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT; src.texture = target;
     At1VkTexelCopyBufferInfo dst = AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT;
     dst.buffer = readback; dst.layout.bytesPerRow = row; dst.layout.rowsPerImage = side;
-    std::ifstream input(argv[2], std::ios::binary);
-    std::ofstream output(argv[3], std::ios::binary);
+    std::ifstream input(argv[1], std::ios::binary);
+    std::ofstream output(argv[2], std::ios::binary);
     const auto read = [&](auto *p, unsigned size) { check(bool(input.read(reinterpret_cast<char *>(p), size)), "fixture packet read"); };
     std::array<char, side*side*4> feedback_data;
     read(feedback_data.data(), feedback_data.size());

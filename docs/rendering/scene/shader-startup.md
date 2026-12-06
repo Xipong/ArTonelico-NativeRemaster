@@ -80,7 +80,7 @@ Canvas, UV compute, field composition, capture и surface resample также
 
 Оконные compositors также имеют конечный контракт: blit, HUD и меню заранее
 создают программы для всех форматов, предложенных исходной Vulkan surface.
-Три владельца компилируются параллельно; каждый WGSL-модуль и descriptor layout
+Три владельца создают Vulkan pipelines параллельно; каждый набор готовых SPIR-V entry points и descriptor layout
 создаётся один раз. После восстановления surface выбирается готовая программа,
 а сохранённые HUD и blit descriptors продолжают использовать тот же layout.
 [Связанный HUD-тест](../../../tests/run_native_hud_window_vulkan.py) сравнивает пиксели QHD с эталоном для семи кадров, включая переключение
@@ -147,7 +147,7 @@ python tests/run_scene_bc_vulkan.py --backend vulkan-cpu --out "$AGENT_OUT_DIR/b
 
 Тест Vulkan передаёт некорректный WGSL и проверяет отказ компиляции, затем на том же устройстве рендерит корректными шейдерами и считывает результат. `run_scene_texture_seal_vulkan.py` вызывает штатный старт рендерера и сравнивает пиксели и целочисленную плоскость глубины после записи, повторного использования и смены размера. Отдельные пиксельные проверки blit и window UI компилируют их штатные WGSL-модули на Vulkan. Строки `[shader-startup]` в журнале обычного PLAYER показывают компиляцию обязательных entry points на выбранном API. При сообщении драйвера о потере устройства [проверка рендерера](../../../tests/run_native_hud_window_vulkan.py) вызывает ожидание GPU или смену размера поверхности и проверяет код завершения процесса и причину в журнале.
 
-`run_texture_style_vulkan.py` исполняет `pc_hd_sample` из полного [штатного `hwdraw.wgsl`](../../../upstream/runtime/runtime/src/render/gpu/hwdraw.wgsl) и сравнивает все четыре канала BC3, RGBA8 и BGRA8 при чтении из арены и резидентного буфера. `run_scene_bc_vulkan.py` сравнивает чтение BC1, BC2, BC3 и RGBA8 с независимым целочисленным декодером. Оба JSON-отчёта содержат фактический адаптер.
+`run_texture_style_vulkan.py` исполняет `pc_hd_sample` из полного [штатного `raster_sampling.glsl`](../../../upstream/runtime/engine/vulkan/shaders/raster_sampling.glsl) и сравнивает все четыре канала BC3, RGBA8 и BGRA8 при чтении из арены и резидентного буфера. `run_scene_bc_vulkan.py` сравнивает чтение BC1, BC2, BC3 и RGBA8 с независимым целочисленным декодером. Оба JSON-отчёта содержат фактический адаптер.
 
 Для сравнения startup используйте одинаковые scene/input, drawable,
 `render_percent`, язык, текстуры и аудио. Сравните отдельные холодные

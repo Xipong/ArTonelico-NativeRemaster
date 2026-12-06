@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read back shipping HUD WGSL anchors, image flags and final-aperture clipping.
+"""Read back shipping HUD SPIR-V anchors, image flags and final-aperture clipping.
 
 Uses the real C++ encoder and fitted-instance ABI. The oracle projects original
 source cells into the fitted rectangle without decoding GPU records. Software
@@ -17,10 +17,9 @@ import shlex
 import struct
 import subprocess
 
-from run_window_ui_vulkan import BACKENDS, PROBE_SOURCES, reference, WindowReadback
+from run_window_ui_vulkan import BACKENDS, PROBE_SOURCES, SHADER_SOURCES, reference, WindowReadback
 
 ROOT=Path(__file__).resolve().parents[1]
-SHADER=ROOT/'upstream/runtime/runtime/src/render/gpu/window_ui.wgsl'
 
 
 def fitted_reference(canvas,width,height,fit):
@@ -44,7 +43,7 @@ def main():
     parser.add_argument('--work-dir',type=Path,required=True)
     parser.add_argument('--backend', choices=BACKENDS, default='vulkan')
     args=parser.parse_args();work=args.work_dir.resolve();work.mkdir(parents=True,exist_ok=True)
-    paths=[SHADER,ROOT/'native/at1_window_ui.hpp',ROOT/'native/at1_hud_layout.hpp',
+    paths=[*SHADER_SOURCES,ROOT/'native/at1_window_ui.hpp',ROOT/'native/at1_hud_layout.hpp',
            ROOT/'native/at1_ui_layout_data.hpp',ROOT/'native/at1_ui_coordinates.hpp',
            ROOT/'tests/hud_layout_gpu_fixture.cpp',ROOT/'tests/run_window_ui_vulkan.py',
            *PROBE_SOURCES,Path(__file__)]
@@ -55,7 +54,7 @@ def main():
                     '-I'+str(ROOT/'native'),str(ROOT/'tests/hud_layout_gpu_fixture.cpp'),'-o',str(fixture)],check=True)
     render = WindowReadback(work, args.backend)
     try:
-        report = check_pixels(render, fixture, work, SHADER.read_text(), sources)
+        report = check_pixels(render, fixture, work, sources)
     finally:
         render.close()
     if hashes()!=sources:raise RuntimeError('source changed during acceptance')
@@ -64,7 +63,7 @@ def main():
                           adapter=report['adapter'],report=str(work/'report.json')),indent=2))
 
 
-def check_pixels(render, fixture, work, shader, sources):
+def check_pixels(render, fixture, work, sources):
     import numpy as np
 
     def prepare(width,height,fit,mode):
@@ -73,7 +72,7 @@ def check_pixels(render, fixture, work, shader, sources):
     def difference(got,want):
         error=np.abs(got.astype(np.int16)-want.astype(np.int16))
         return error,np.max(error,axis=2)>2
-    report={'scope':'full shipping WGSL + actual C++ HUD encoding/fitted instances; independent original-cell oracle',
+    report={'scope':'full shipping SPIR-V + actual C++ HUD encoding/fitted instances; independent original-cell oracle',
             'adapter':render.adapter,'graphics':'native-vulkan',
             'source_sha256':sources,'cases':[],'negative_controls':[]}
     cases=[(320,240,(0,30,320,180),'anchors'),(480,300,(0,15,480,270),'anchors'),
@@ -87,7 +86,7 @@ def check_pixels(render, fixture, work, shader, sources):
         else:assert np.any(want),'visible fixture is empty'
         if mode=='prefit-negative':assert all(d['bounds'][0]<0 for d in canvas['draws'])
         for fmt in ('rgba8unorm','bgra8unorm'):
-            got=render(shader,fmt,width,height,canvas,fit=fit);error,bad=difference(got,want)
+            got=render(fmt,width,height,canvas,fit=fit);error,bad=difference(got,want)
             if np.any(bad):
                 yy,xx=np.nonzero(bad)
                 details=[{'xy':[int(x),int(y)],'actual':got[y,x].tolist(),'expected':want[y,x].tolist()} for x,y in zip(xx[:12],yy[:12])]
@@ -97,11 +96,18 @@ def check_pixels(render, fixture, work, shader, sources):
             print(f'PASS {width}x{height} {mode} {fmt}: max error {error.max()}',flush=True)
     width,height,fit=480,300,(0,15,480,270)
     canvas=prepare(width,height,fit,'anchors');want=fitted_reference(canvas,width,height,fit)
-    mutations={'ignored-anchor':shader.replace('let anchor=1.0-0.5*f32((side>>28u)&3u);','let anchor=1.0;'),
-               'legacy-width-mask':shader.replace('d.side&0x0fffffffu','d.side&0x3fffffffu')}
-    for name,code in mutations.items():
-        if code==shader:raise AssertionError('negative-control mutation no longer matches: '+name)
-        got=render(code,'rgba8unorm',width,height,canvas,fit=fit);_,bad=difference(got,want)
+    original=(work/'draws.bin').read_bytes()
+    ignored_anchor=bytearray(original)
+    wrong_width=bytearray(original)
+    for offset in range(0,len(original),48):
+        side=struct.unpack_from('<I',original,offset+20)[0]
+        struct.pack_into('<I',ignored_anchor,offset+20,side&~(3<<28))
+        # A safely narrowed width exercises the independent source-cell
+        # oracle without the out-of-range atlas accesses of the legacy mask.
+        struct.pack_into('<I',wrong_width,offset+20,(side&0xf0000000)|((side&0x0fffffff)-1))
+    mutations={'ignored-anchor':ignored_anchor,'wrong-image-width':wrong_width}
+    for name,packet in mutations.items():
+        got=render('rgba8unorm',width,height,canvas,fit=fit,draws=packet);_,bad=difference(got,want)
         count=int(bad.sum())
         if count==0:raise AssertionError('undetected regression: '+name)
         report['negative_controls'].append(dict(mutation=name,mismatch_pixels=count))
@@ -115,7 +121,7 @@ def check_pixels(render, fixture, work, shader, sources):
         u0,_,u1,_=struct.unpack_from('<4f',early,start+32)
         struct.pack_into('<f',early,start,0)
         struct.pack_into('<f',early,start+32,u0+(u1-u0)*(-left)/(right-left))
-    _,bad=difference(render(shader,'rgba8unorm',width,height,canvas,fit=fit,draws=early),want)
+    _,bad=difference(render('rgba8unorm',width,height,canvas,fit=fit,draws=early),want)
     if not np.any(bad):raise AssertionError('undetected regression: early-window-clip')
     report['negative_controls'].append(dict(mutation='early-window-clip',mismatch_pixels=int(bad.sum())))
     print(f'PASS rejected early-window-clip: {bad.sum()} pixels',flush=True)

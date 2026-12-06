@@ -859,7 +859,7 @@ static void reader_publication(Context &c) {
         At1VkDevice device{};
         At1VkDescriptorSetLayout group_layout{};
         At1VkComputePipeline pipeline{};
-        Program(At1VkDevice owner, const char *code,
+        Program(At1VkDevice owner, At1VkShaderProgram program,
                 std::initializer_list<At1VkDescriptorSetLayoutEntry> entries) : device(owner) {
             auto gd = AT1_VK_DESCRIPTOR_SET_LAYOUT_DESCRIPTOR_INIT;
             gd.entryCount = entries.size(); gd.entries = entries.begin();
@@ -869,8 +869,7 @@ static void reader_publication(Context &c) {
             ld.descriptorSetLayoutCount = 1; ld.descriptorSetLayouts = &group_layout;
             const auto layout = at1VkDeviceCreatePipelineLayout(device, &ld);
             require(layout, "publication regression pipeline layout");
-            auto sd = AT1_VK_SHADER_MODULE_DESCRIPTOR_INIT; sd.code = text(code);
-            const auto shader = at1VkCompileShader(device, &sd);
+            const auto shader = at1VkLoadShaderProgram(device, program);
             require(shader, "publication regression shader");
             auto pd = AT1_VK_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
             pd.layout = layout; pd.compute.module = shader; pd.compute.entryPoint = text("run");
@@ -911,13 +910,10 @@ static void reader_publication(Context &c) {
     const auto result = c.buffer(4, At1VkBufferUsage_Storage | At1VkBufferUsage_CopySrc);
     const auto receipt = c.buffer(16, At1VkBufferUsage_CopyDst, At1VkMemory_Readback);
     Program buffer_writer(c.device,
-        "@group(0) @binding(0) var<storage,read_write> value:array<u32>;"
-        "@compute @workgroup_size(1) fn run(){value[0]=0x1234abcdu;}",
+        At1VkShaderProgram_FixtureBufferWrite,
         {buffer_layout(0, At1VkDescriptor_StorageBuffer)});
     Program buffer_reader(c.device,
-        "@group(0) @binding(0) var<storage,read> value:array<u32>;"
-        "@group(0) @binding(1) var<storage,read_write> result:array<u32>;"
-        "@compute @workgroup_size(1) fn run(){result[0]=value[0];}",
+        At1VkShaderProgram_FixtureBufferRead,
         {buffer_layout(0, At1VkDescriptor_StorageBuffer), buffer_layout(1, At1VkDescriptor_StorageBuffer)});
     auto first = c.encoder();
     buffer_writer.dispatch(first, {buffer_entry(0, source)}, {{.buffer=source,.writable=true}});
@@ -949,12 +945,9 @@ static void reader_publication(Context &c) {
     auto texture_entry = AT1_VK_DESCRIPTOR_SET_ENTRY_INIT;
     texture_entry.binding = 0; texture_entry.textureView = view;
     Program image_writer(c.device,
-        "@group(0) @binding(0) var image:texture_storage_2d<r32uint,write>;"
-        "@compute @workgroup_size(1) fn run(){textureStore(image,vec2i(0),vec4u(0x5678abcdu));}", {storage});
+        At1VkShaderProgram_FixtureImageWrite, {storage});
     Program image_reader(c.device,
-        "@group(0) @binding(0) var image:texture_2d<u32>;"
-        "@group(0) @binding(1) var<storage,read_write> result:array<u32>;"
-        "@compute @workgroup_size(1) fn run(){result[0]=textureLoad(image,vec2i(0),0).x;}",
+        At1VkShaderProgram_FixtureImageRead,
         {sampled, buffer_layout(1, At1VkDescriptor_StorageBuffer)});
     first = c.encoder(); image_writer.dispatch(first, {texture_entry}, {{.image=image,.writable=true}});
     auto from = AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT; from.texture = image;

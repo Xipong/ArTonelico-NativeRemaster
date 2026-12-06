@@ -846,6 +846,51 @@ typedef struct At1VkRenderPassColorAttachment {
     AT1_VK_COLOR_INIT AT1_VK_COMMA \
 })
 
+/* Build-validated programs with immutable SPIR-V and descriptor metadata. */
+typedef enum At1VkShaderProgram {
+    At1VkShaderProgram_CaptureRgb = 1,
+    At1VkShaderProgram_DepthExport = 2,
+    At1VkShaderProgram_DepthPreserve = 3,
+    At1VkShaderProgram_SurfaceResize = 4,
+    At1VkShaderProgram_SurfaceRestore = 5,
+    At1VkShaderProgram_SurfaceRgb = 6,
+    At1VkShaderProgram_WindowUi = 7,
+    At1VkShaderProgram_Blit = 8,
+    At1VkShaderProgram_Overlay = 9,
+    At1VkShaderProgram_Canvas = 10,
+    At1VkShaderProgram_Materials = 11,
+    At1VkShaderProgram_RasterUtility = 12,
+    At1VkShaderProgram_Ct24Local = 13,
+    At1VkShaderProgram_RasterMaterial = 14,
+    At1VkShaderProgram_RasterScreenLocal = 15,
+    At1VkShaderProgram_RasterCoveredField = 16,
+    At1VkShaderProgram_RasterMapOrdered = 17,
+    /* SDK-only conformance programs; not present in the shipped registry. */
+    At1VkShaderProgram_FixtureComputeStep = 1000,
+    At1VkShaderProgram_FixtureComputeGrouped = 1001,
+    At1VkShaderProgram_FixtureBufferWrite = 1002,
+    At1VkShaderProgram_FixtureBufferRead = 1003,
+    At1VkShaderProgram_FixtureImageWrite = 1004,
+    At1VkShaderProgram_FixtureImageRead = 1005,
+    At1VkShaderProgram_FixtureReplayRead = 1006,
+    At1VkShaderProgram_FixtureRecycleRead = 1007,
+    At1VkShaderProgram_FixtureDepthRead = 1008,
+    At1VkShaderProgram_FixtureDepthWrite = 1009,
+    At1VkShaderProgram_FixtureTint = 1010,
+    At1VkShaderProgram_FixtureTintDual = 1011,
+    At1VkShaderProgram_FixtureLocalColor = 1012,
+    At1VkShaderProgram_FixtureLocalInteger = 1013,
+    At1VkShaderProgram_FixturePreparedPair = 1014,
+    At1VkShaderProgram_FixtureStageReuse = 1015,
+    At1VkShaderProgram_FixtureMrtDepth = 1016,
+    At1VkShaderProgram_FixtureDynamicTint = 1017,
+    At1VkShaderProgram_FixtureUnusedBinding = 1018,
+    At1VkShaderProgram_FixtureNoop = 1019,
+    At1VkShaderProgram_FixtureBaseline = 1020,
+    At1VkShaderProgram_FixtureSharedLayout = 1021,
+    At1VkShaderProgram_FixtureTextureSampler = 1022,
+} At1VkShaderProgram;
+
 typedef struct At1VkShaderModuleDescriptor {
     At1VkStringView label;
     At1VkStringView code;
@@ -1217,6 +1262,7 @@ At1VkPipelineLayout at1VkDeviceCreatePipelineLayout(At1VkDevice device, At1VkPip
 At1VkRenderPipeline at1VkDeviceCreateRenderPipeline(At1VkDevice device, At1VkRenderPipelineDescriptor const * descriptor);
 At1VkRenderPipeline at1VkCreateRasterMaterial(At1VkRenderPipeline program, At1VkRasterMaterialState const * state);
 At1VkSampler at1VkDeviceCreateSampler(At1VkDevice device, At1VkSamplerDescriptor const * descriptor);
+At1VkShaderModule at1VkLoadShaderProgram(At1VkDevice device, At1VkShaderProgram program);
 At1VkShaderModule at1VkCompileShader(At1VkDevice device, At1VkShaderModuleDescriptor const * descriptor);
 At1VkTexture at1VkDeviceCreateTexture(At1VkDevice device, At1VkTextureDescriptor const * descriptor);
 At1VkBool at1VkDeviceHasFeature(At1VkDevice device, At1VkFeatureName feature);

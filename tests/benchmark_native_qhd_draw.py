@@ -73,7 +73,7 @@ def build(ref, data, args, sdk, work, bench, boundary):
     bounds.write_bytes(boundary)
     shader = work / 'shaders.cpp'
     shader.write_bytes(b'\n'.join(f'extern const char {sym}[]=R"AT1('.encode() + (bound / GPU / name).read_bytes()
-                                 + b')AT1";' for sym, name in SHADERS.items()))
+                                 + b')AT1";' for sym, name in SHADERS.items() if (bound / GPU / name).is_file()))
     engine = bound / RUNTIME / 'engine'
     runtime = bound / RUNTIME / 'runtime'
     sources = [source, bounds, shader,
