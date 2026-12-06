@@ -979,6 +979,12 @@ void verify_motion() {
           advanced->at(1)->uv_transform[2]==15 && warm_pose->at(1)->uv_transform[2]==13 &&
           advanced->at(1)->instance==warm_pose->at(1)->instance,
           "changing one cel must replace only the changed part and keep its identity");
+    check(advanced->at(0)->visual_updates==advanced->at(1)->visual_updates &&
+          advanced->at(1)->actor_local_revision!=warm_pose->at(1)->actor_local_revision,
+          "local atlas edits must retain one actor observation and a distinct chart");
+    const auto old_chart=visual_state::evaluate(*warm_pose->at(1),scene_source::source_time_ns(ps2::now(),kEeClock));
+    check(old_chart.model==warm_pose->at(1)->model && old_chart.uv_transform==warm_pose->at(1)->uv_transform,
+          "new actor publication replaced the retained local chart");
     st16(other+304,4);
     run_actor(false,{0x127ee0,0x10cd80,0x127ee0,0x10ecdc});
     st16(other+304,3);

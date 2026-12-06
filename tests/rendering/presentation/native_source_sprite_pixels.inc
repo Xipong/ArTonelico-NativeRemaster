@@ -53,6 +53,63 @@ static void physical_world_operands() {
     need(!operand(current,8),"World retirement forbids a stale prefix operand");
 }
 
+// Exercise the real sealed roster and sampler, including an atlas change
+// that needs no new GPU mesh or material. All parts switch on the seal,
+// not at their separate EE writer timestamps.
+static void hse_chart_events() {
+    using namespace live;
+    auto saved_roster=std::move(LV.visual_roster);
+    auto saved_canvas=std::move(LV.canvas_roster);
+    const auto saved_layout=LV.visual_roster_layout,saved_revision=LV.visual_roster_revision;
+    LV.visual_roster.clear();LV.canvas_roster.clear();LV.visual_roster_layout=0;LV.visual_roster_revision=0;
+    const auto part=[](std::uint64_t instance,std::uint64_t revision,float x,float u,std::uint8_t alpha) {
+        auto value=std::make_shared<WorldInstance>();
+        value->source.object.instance=instance;value->source.object.lifetime=1;
+        value->source.object.actor_local_revision=revision;
+        value->source.object.birth_time={1,0};
+        value->source.object.model[3][0]=x;
+        value->source.object.uv_transform={8,4,u,0};
+        value->source.object.actor_opacity=alpha;
+        return value;
+    };
+    auto old_head=part(1,1,10,3,128),old_body=part(2,2,20,13,64);
+    auto new_head=part(1,3,-10,55,96),new_body=part(2,4,-20,65,128);
+    auto new_extra=part(3,5,-30,75,128);
+    auto mesh=std::make_shared<WorldMesh>();
+    auto material=std::make_shared<WorldMaterial>();
+    for(auto &node:{old_head,old_body,new_head,new_body,new_extra}) {
+        node->mesh=mesh;node->material=material;
+    }
+    OwnedScene first;first.continuity=1;
+    first.actions.emplace_back(OwnedScene::World(old_head));
+    first.actions.emplace_back(OwnedScene::World(old_body));
+    first.publish_events(100);
+    OwnedScene second;second.continuity=1;
+    second.actions.emplace_back(OwnedScene::World(new_head));
+    second.actions.emplace_back(OwnedScene::World(new_body));
+    second.actions.emplace_back(OwnedScene::World(new_extra));
+    second.publish_events(200);
+    OwnedScene::WorldPose pose;
+    for(unsigned i=0;i<2;++i) {
+        const auto &world=std::get<OwnedScene::World>(second.actions[i]);
+        const auto &old=i ? old_body : old_head;
+        const auto &next=i ? new_body : new_head;
+        for(auto time:{100,150,199,200,201}) {
+            const auto &selected=world.resource_at(time);
+            const auto &sample=OwnedScene::sample_world(pose,world,selected,time).object;
+            const auto &expected=(time<200 ? old : next)->source.object;
+            need(&selected==(time<200 ? old : next).get() &&
+                 sample.model==expected.model && sample.uv_transform==expected.uv_transform &&
+                 sample.actor_opacity==expected.actor_opacity,
+                 "HSE source seal must select one compatible local chart, including atlas coordinates and opacity");
+        }
+    }
+    const auto &extra=std::get<OwnedScene::World>(second.actions[2]);
+    need(!extra.visible(199) && extra.visible(200),"new HSE part cannot appear before its sealed roster");
+    LV.visual_roster=std::move(saved_roster);LV.canvas_roster=std::move(saved_canvas);
+    LV.visual_roster_layout=saved_layout;LV.visual_roster_revision=saved_revision;
+}
+
 // Check the immutable inputs retained by two adjacent Screen paints. In this
 // material CT24 masks alpha, depth is read-only and texel RGB ignores vertex alpha.
 static void retained_source_over_sprites() {
@@ -472,6 +529,7 @@ static void canvas_then_rgb24_clear() {
 void native_source_sprite_pixels() {
     canvas_then_rgb24_clear();
     retained_source_over_sprites();
+    hse_chart_events();
     namespace display=::at1::display_resources;
     namespace source=::at1::hud_source;
     constexpr unsigned width=640,height=448,texture_size=16;
