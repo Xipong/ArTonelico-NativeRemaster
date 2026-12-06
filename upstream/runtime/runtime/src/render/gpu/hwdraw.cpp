@@ -12405,6 +12405,11 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
                 end_pass(clear_pass);
             } else if (count) {
                 const auto desc=pass_descriptor(false,false,dirty);
+                // Every pixel in this area is either cleared or supplied by
+                // the following seed transfer. Preserve any unowned plane.
+                colors[0].loadOp=At1VkLoadOp_Undefined;
+                if (initial->exact) colors[1].loadOp=At1VkLoadOp_Undefined;
+                if (initial->depth) z.depthLoadOp=At1VkLoadOp_Undefined;
                 if(!at1VkEncoderClearRenderRectangles(encoder,&desc,count,rectangles.data()))
                     throw std::runtime_error("Cannot clear uncovered Field background");
             }
