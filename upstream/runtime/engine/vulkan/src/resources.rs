@@ -635,18 +635,7 @@ unsafe fn create_texture(
     if vk_usage.is_empty() {
         return Err("texture has no Vulkan usage".into());
     }
-    let supported = device
-        .adapter
-        .instance
-        .raw
-        .get_physical_device_image_format_properties(
-            device.adapter.raw,
-            format,
-            vk::ImageType::TYPE_2D,
-            vk::ImageTiling::OPTIMAL,
-            vk_usage,
-            vk::ImageCreateFlags::empty(),
-        )
+    let supported = device.adapter.image_limits(format, vk_usage)
         .map_err(|e| format!("unsupported image format/usage combination: {e}"))?;
     if !supported.sample_counts.contains(vk::SampleCountFlags::TYPE_1)
         || d.mipLevelCount > supported.max_mip_levels
