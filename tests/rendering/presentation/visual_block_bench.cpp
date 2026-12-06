@@ -12,6 +12,8 @@ namespace {
 std::set<At1VkComputePipeline> export_pipelines,field_pipelines;
 struct Counts {unsigned depth{},field{},world_color_copies{};};
 Counts *counting{};
+enum class Outlier { none, hidden, visible };
+Outlier outlier{};
 }
 
 extern "C" At1VkComputePipeline __real_at1VkDeviceCreateComputePipeline(At1VkDevice,const At1VkComputePipelineDescriptor *);
@@ -166,7 +168,11 @@ void queue_actors() {
         draw.prim=feedback ? 0x43u : 3u;
         // The arbitrary bit mask needs the exact destination RGB before this draw.
         if(feedback)draw.ctx[0].frame|=0x00000f00ull<<32;
-        draw.ctx[0].test=0x50000;
+        const bool distant=i+2==objects && outlier!=Outlier::none;
+        // The same mesh can write or produce no raster passes. The distant
+        // source must still be admitted, irrespective of its sampled material.
+        const auto reference=outlier==Outlier::hidden ? 193u : 64u;
+        draw.ctx[0].test=distant ? (0x50001u|(6u<<1)|(reference<<4)) : 0x50000u;
         scene_source::WorldDraw source;
         source.instance=100+i;source.resource=77;source.lifetime=55;source.frame=1;
         source.geometry=mesh;source.prim=draw.prim;source.space=scene_source::WorldSpace::world;
@@ -175,6 +181,7 @@ void queue_actors() {
         source.source.camera.view=source.source.camera.projection=identity;
         source.model=identity;source.tint=0x80324278u+i;
         source.model[3]={float(75+(i%10)*37),float(68+(i/10)*39),float(i),1.f};
+        if(distant)source.model[3]={550.f,414.f,float(i),1.f};
         visual_state::ObjectOwner owner;
         owner.publish(source,{1,0});
         source.model[3][0]+=16;
@@ -276,6 +283,15 @@ void capture(std::ostream &out,const scene_api::VisualTarget &target,SceneDepth 
     std::vector<char> pixels(bytes*3+display_bytes);
     need(read_replay_buffer(buffer,pixels.size(),pixels.data()),"read all mixed-scene planes");
     at1VkBufferRelease(buffer);
+    if (outlier!=Outlier::none) {
+        // Only the distant actor can paint here. Compare to the far corner,
+        // not a hardcoded clear: some Field publications change its color.
+        const auto *background=pixels.data()+bytes-4;
+        bool ink=false;
+        for(unsigned y=h*7/8;y<h && !ink;++y) for(unsigned x=w*3/4;x<w && !ink;++x)
+            ink=std::memcmp(pixels.data()+(std::size_t(y)*w+x)*4,background,3)!=0;
+        need(ink==(outlier==Outlier::visible),"sampled World outlier visibility differs from the pixels");
+    }
     if (bounds) {
         const auto [left,top,width,height]=*bounds;
         need(left<=w && top<=h && width<=w-left && height<=h-top,"valid certified source bounds");
@@ -291,6 +307,8 @@ void capture(std::ostream &out,const scene_api::VisualTarget &target,SceneDepth 
 
 int bench(unsigned w,unsigned h,unsigned warmup,unsigned samples,const char *path,bool alternate_backdrop,bool moving_field,bool changing_roster,
           unsigned drawable_w,unsigned drawable_h,unsigned look,bool incremental) {
+    if (outlier!=Outlier::none && (w!=logical_w || h!=logical_h))
+        throw std::runtime_error("outlier requires a 640x448 scene");
     need(init(Mode::primary),"initialize native renderer");
     const auto scene=make_scene(w,h);
     // Successive EE publications can hold the same resource-backed field while
@@ -469,7 +487,7 @@ int bench(unsigned w,unsigned h,unsigned warmup,unsigned samples,const char *pat
 }
 
 int main(int argc,char **argv) try {
-    if (argc<6) throw std::runtime_error("usage: visual-block WIDTH HEIGHT WARMUP SAMPLES PLANES_OR_DASH [--moving-field|--alternate-backdrop|--changing-roster] [--drawable WIDTH HEIGHT] [--look BITS] [--incremental]");
+    if (argc<6) throw std::runtime_error("usage: visual-block WIDTH HEIGHT WARMUP SAMPLES PLANES_OR_DASH [--moving-field|--alternate-backdrop|--changing-roster] [--drawable WIDTH HEIGHT] [--look BITS] [--incremental] [--outlier hidden|visible]");
     bool alternate_backdrop=false,moving_field=false,changing_roster=false,incremental=false;
     unsigned drawable_w=0,drawable_h=0,look=0;
     for (int i=6;i<argc;++i) {
@@ -478,6 +496,12 @@ int main(int argc,char **argv) try {
         else if (option=="--moving-field") moving_field=true;
         else if (option=="--changing-roster") changing_roster=true;
         else if (option=="--incremental") incremental=true;
+        else if (option=="--outlier" && i+1<argc) {
+            const std::string_view mode=argv[++i];
+            if (mode=="hidden")outlier=Outlier::hidden;
+            else if (mode=="visible")outlier=Outlier::visible;
+            else throw std::runtime_error("outlier must be hidden or visible");
+        }
         else if (option=="--drawable" && i+2<argc) {
             drawable_w=std::stoul(argv[++i]); drawable_h=std::stoul(argv[++i]);
             if (!drawable_w || !drawable_h) throw std::runtime_error("empty drawable");

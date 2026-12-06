@@ -10497,6 +10497,22 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
     }
     std::optional<WorldDrawParameters> evaluated;
     const auto &state=sampled_world_uniform(evaluated,node,sample,target,physical);
+    const bool held=&state==&preparation.state;
+    auto &depth=*target.depth_owner;
+    const auto depth_mask=node.material->setup[23];
+    const bool prepared=held && !sample.object.program && !state.floor_info[0] &&
+        preparation.prepared_native && preparation.prepared_native->ready &&
+        world_uses_pc_material(preparation.prepared_native->material,depth,depth_mask);
+    const auto *plan=prepared ? nullptr : &world_pc_material(node,sample,state,sampled_program,physical);
+    // Raw-domain effects can still need original integer depth; a hardware
+    // material with a zero-pass plan observes neither the target nor its depth.
+    const bool native=prepared || world_uses_pc_material(plan->material,depth,depth_mask);
+    // A material with no raster passes cannot disturb the retained background
+    // or expand the rectangle composited to the drawable.
+    if(!prepared && native && !plan->material.pass_count) {
+        world_pass.audit_object(node,depth,plan->material,nullptr,0,0,"empty_output");
+        return true;
+    }
     // Color composition, slot repair and raw Z export observe writes from
     // the same sampled mesh. Keep its conservative footprint for this draw.
     using Box=scene_snapshot_batch::Rect;
@@ -10523,7 +10539,6 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
             bounds=write_bounds();
         if (bounds.area()) *suffix=scene_snapshot_batch::unite(*suffix,bounds);
     }
-    const bool held=&state==&preparation.state;
 #ifdef _WIN32
     const auto observe_player=[&](bool writes_rgb) {
         // The ordinary field player has entered RGB recording for this color.
@@ -10535,8 +10550,7 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         }
     };
 #endif
-    if(held && !sample.object.program && !state.floor_info[0] && preparation.prepared_native && preparation.prepared_native->ready &&
-       world_uses_pc_material(preparation.prepared_native->material,*target.depth_owner,node.material->setup[23])) {
+    if(prepared) {
         ++uploads.prepared_worlds;
         const auto recorded=record_prepared_world(encoder,world_pass,transient_bindings,node,preparation,*preparation.prepared_native,target,
             color,depth_view,sample_camera,room_visible,write_bounds);
@@ -10546,18 +10560,8 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         return recorded;
     }
     auto look=node.material->look;
-    auto &depth=*target.depth_owner;
-    const auto &pc_plan=world_pc_material(node,sample,state,sampled_program,physical);
+    const auto &pc_plan=*plan;
     const auto &pc=pc_plan.material;
-    // Narrow raw-domain effects can reinterpret the old depth bits. Their
-    // explicit dependency is distinct from ordinary PC occlusion. A native
-    // material always writes the one D32 attachment used by authored effects.
-    const auto depth_mask=node.material->setup[23];
-    const bool native=world_uses_pc_material(pc,depth,depth_mask);
-    if(native && !pc.pass_count) {
-        world_pass.audit_object(node,depth,pc,nullptr,0,0,"empty_output");
-        return true;
-    }
     // UV evaluation can record compute and split a World pass. A fully
     // faded HiP part has no color or depth consumer for that sampled value.
     std::optional<WorldModelUniform> bound_program;
