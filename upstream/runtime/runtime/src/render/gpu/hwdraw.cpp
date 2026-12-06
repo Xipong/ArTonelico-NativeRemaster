@@ -7728,11 +7728,13 @@ void restore_saved_planes(At1VkEncoder encoder,Gen &g,bool color,bool depth) {
     if(depth && g.depth_owner->saved) {
         auto &z=*g.depth_owner;
         const auto &v=*z.saved;
-        surface_resampler.restore(LV.ctx.device,encoder,{nullptr,z.integer,z.texture},
+        const bool raster=v.integer.empty();
+        surface_resampler.restore(LV.ctx.device,encoder,{nullptr,raster ? nullptr : z.integer,z.texture},
             v.width,v.height,{},v.integer,v.depth);
         z.exact_float_view=v.exact_float!=0;
-        z.authority=DepthAuthority::paired;
-        const auto bound=std::ranges::max(v.integer);
+        z.authority=raster ? DepthAuthority::raster : DepthAuthority::paired;
+        z.dirty_integer_={};
+        const auto bound=raster ? 0xffffffu : std::ranges::max(v.integer);
         z.z16_range=bound<=0xffffu;z.z24_range=bound<=0xffffffu;
         z.saved.reset();
         LV.encoded_work=true;

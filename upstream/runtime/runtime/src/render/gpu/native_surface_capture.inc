@@ -120,6 +120,7 @@ void surface_state(ps2::state::Stream &state) {
         hw::SceneSurfaceRead live;
         hw::SceneCheckpointPlanes data;
         std::array<std::size_t,3> plane_indices{};
+        bool omit_raw{};
     };
     std::vector<CheckpointSurface> sources;
     const auto plane_pixels=[&](std::size_t surface,unsigned slot) {
@@ -153,6 +154,7 @@ void surface_state(ps2::state::Stream &state) {
                     hw::SceneCheckpointPlane{saved.depth,z.integer},
                     hw::SceneCheckpointPlane{saved.depth,z.depth}};
                 source.data.exact_float=z.exact_float!=0;
+                source.data.raster_depth=z.integer.empty();
                 value.color_resource=c.color_resource;value.depth_resource=c.depth_resource;
                 value.width=c.width;value.height=c.height;
                 value.logical_w=c.logical_w;value.logical_h=c.logical_h;value.scale=c.scale;
@@ -204,8 +206,15 @@ void surface_state(ps2::state::Stream &state) {
         // recovered from D32. Derive it once for all references to this Z.
         std::map<const std::uint32_t *,hw::SceneCheckpointPlane> derived;
         for(auto &source:sources) {
-            if(!source.data.raster_depth || source.data.planes[1])continue;
             const auto floating=source.data.planes[2].pixels;
+            if(state.format_version>=ps2::state::raster_surface_depth_version) {
+                // A legacy checkpoint or an unproved live pair may still have
+                // numerically identical raw words. Canonicalize either input.
+                source.omit_raw=source.data.raster_depth ||
+                    std::ranges::equal(source.data.planes[1].pixels,floating,{},std::identity{},checkpoint_raw_depth);
+                continue;
+            }
+            if(!source.data.raster_depth || source.data.planes[1])continue;
             auto &raw=derived[floating.data()];
             if(!raw) {
                 auto words=std::make_shared<std::vector<std::uint32_t>>(floating.size());
@@ -248,6 +257,10 @@ void surface_state(ps2::state::Stream &state) {
         const auto pixels=std::size_t(value.width)*value.height;
         if(state.saving()) {
             for(unsigned slot=0;slot<(stores_depth ? 3u : 1u);++slot) {
+                if(slot==1 && sources[index].omit_raw) {
+                    state.count(0);
+                    continue;
+                }
                 const auto data=plane_pixels(index,slot);
                 if(data.size()!=pixels)throw std::runtime_error("incomplete checkpoint plane");
                 state.count(data.size());
@@ -255,6 +268,7 @@ void surface_state(ps2::state::Stream &state) {
             }
             if(!first) {
                 for(unsigned slot=1;slot<3;++slot) {
+                    if(slot==1 && sources[index].omit_raw && sources[owner->second].omit_raw)continue;
                     const auto a=plane_pixels(owner->second,slot),b=plane_pixels(index,slot);
                     if(a.size()!=b.size() || (a.data()!=b.data() && !std::ranges::equal(a,b)))
                         throw std::runtime_error("inconsistent shared native depth");
@@ -266,7 +280,13 @@ void surface_state(ps2::state::Stream &state) {
                 if(plane.size()!=pixels)throw std::runtime_error("incomplete checkpoint plane");
             };
             read(value.color);
-            if(stores_depth){read(value.integer);read(value.depth);}
+            if(stores_depth) {
+                const bool optional_raw=state.format_version>=ps2::state::raster_surface_depth_version;
+                state.bounded_vec(value.integer,static_cast<std::uint32_t>(pixels));
+                if(value.integer.size()!=pixels && !(optional_raw && value.integer.empty()))
+                    throw std::runtime_error("incomplete checkpoint raw depth");
+                read(value.depth);
+            }
         }
         ++index;
     });

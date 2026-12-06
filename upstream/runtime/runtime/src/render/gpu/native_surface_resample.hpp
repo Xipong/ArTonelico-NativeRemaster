@@ -138,10 +138,12 @@ class SurfaceResampler {
             attachment.clearValue={double(rgba&255u)/255,double((rgba>>8)&255u)/255,
                                    double((rgba>>16)&255u)/255,double(rgba>>24)/255};
         }
-        auto &exact=colors[n++];
-        exact=AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT;
-        exact.view=integer;exact.loadOp=At1VkLoadOp_Clear;exact.storeOp=At1VkStoreOp_Store;
-        exact.clearValue.r=raw;
+        if(integer) {
+            auto &exact=colors[n++];
+            exact=AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT;
+            exact.view=integer;exact.loadOp=At1VkLoadOp_Clear;exact.storeOp=At1VkStoreOp_Store;
+            exact.clearValue.r=raw;
+        }
         auto z=AT1_VK_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
         z.view=depth;z.depthLoadOp=At1VkLoadOp_Clear;z.depthStoreOp=At1VkStoreOp_Store;
         z.depthClearValue=floating;
@@ -471,18 +473,20 @@ public:
                  std::span<const std::uint32_t> float_depth_bits) {
         const auto count=std::uint64_t(width)*height;
         const bool with_color=destination.color!=nullptr,with_depth=destination.depth!=nullptr;
-        if(!device || !encoder || (!with_color && !with_depth) || with_depth!=bool(destination.integer) ||
+        const bool with_raw=destination.integer!=nullptr;
+        if(!device || !encoder || (!with_color && !with_depth) || (with_raw && !with_depth) ||
            !width || !height || (with_color && count!=color.size()) ||
-           (with_depth && (count!=raw_depth.size() || count!=float_depth_bits.size())))
+           (with_raw ? count!=raw_depth.size() : !raw_depth.empty()) ||
+           (with_depth && count!=float_depth_bits.size()))
             throw std::invalid_argument("Invalid native surface restore planes");
         require_ready(device);
         const auto rows=std::min<std::uint64_t>(height,restore_buffer_limit_/(4ull*width));
         if(!rows)throw std::runtime_error("Native surface restore row exceeds buffer limit");
-        const bool clear_depth=with_depth && uniform_plane(raw_depth) && uniform_plane(float_depth_bits);
+        const bool clear_depth=with_depth && (!with_raw || uniform_plane(raw_depth)) && uniform_plane(float_depth_bits);
         const bool clear_color=clear_depth && with_color && uniform_plane(color);
         if(clear_depth)
             clear_saved_planes(encoder,clear_color ? destination.color : nullptr,destination.integer,destination.depth,
-                clear_color ? color.front() : 0,raw_depth.front(),std::bit_cast<float>(raster_depth_bits(float_depth_bits.front())));
+                clear_color ? color.front() : 0,with_raw ? raw_depth.front() : 0,std::bit_cast<float>(raster_depth_bits(float_depth_bits.front())));
         if(clear_depth && (!with_color || clear_color))return;
         for(std::uint32_t top=0;top<height;) {
             const auto n=std::min<std::uint32_t>(rows,height-top);
@@ -491,7 +495,8 @@ public:
             if(with_color)
                 upload_plane(device,encoder,destination.color,At1VkTextureAspect_All,extent,color.subspan(offset,length),top);
             if(with_depth && !clear_depth) {
-                upload_plane(device,encoder,destination.integer,At1VkTextureAspect_All,extent,raw_depth.subspan(offset,length),top);
+                if(with_raw)
+                    upload_plane(device,encoder,destination.integer,At1VkTextureAspect_All,extent,raw_depth.subspan(offset,length),top);
                 upload_plane(device,encoder,destination.depth,At1VkTextureAspect_DepthOnly,extent,float_depth_bits.subspan(offset,length),top);
             }
             top+=n;

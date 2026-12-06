@@ -16,7 +16,8 @@
 namespace ps2::state {
 
 inline constexpr std::uint32_t shared_surface_depth_version = 55;
-inline constexpr std::uint32_t current_version = shared_surface_depth_version;
+inline constexpr std::uint32_t raster_surface_depth_version = 56;
+inline constexpr std::uint32_t current_version = raster_surface_depth_version;
 
 class Stream {
 public:
