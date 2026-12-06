@@ -106,7 +106,7 @@ class VulkanBlit:
         lib.blit_adapter.restype = ctypes.c_char_p
         lib.blit_error.restype = ctypes.c_char_p
         lib.blit_read.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(self.Params),
-                                  ctypes.POINTER(ctypes.c_uint32), ctypes.c_void_p]
+                                  ctypes.POINTER(ctypes.c_uint32), ctypes.c_void_p, ctypes.c_int]
         lib.blit_read.restype = ctypes.c_int
         lib.blit_project_region.argtypes = [ctypes.POINTER(self.Params),
                                            ctypes.POINTER(ctypes.c_uint32), ctypes.POINTER(ctypes.c_uint32)]
@@ -127,21 +127,21 @@ class VulkanBlit:
     def close(self):
         self.lib.blit_close(self.handle)
 
-    def __call__(self, a, w, h, scissor=None, *, options=0):
+    def __call__(self, a, w, h, scissor=None, *, options=0, general=False):
         sh, sw, _ = a.shape
         params = self.Params(sw, sh, w, h, options)
         crop = self.Scissor(*scissor) if scissor else None
         pixels = np.empty((h, w, 4), dtype=np.uint8)
         if not self.lib.blit_read(self.handle, a.ctypes.data, ctypes.byref(params), crop,
-                                  pixels.ctypes.data):
+                                  pixels.ctypes.data, int(general)):
             raise RuntimeError(self.lib.blit_error().decode())
         return pixels
 
 
 def check_pixels(render, args):
     records=[]
-    a=fixture(3840,2688,args.names)
-    for w,h in [(2560,1440),(3840,2160)]:
+    a=fixture(3840,2688,args.names) if not args.smoke else None
+    for w,h in ([] if args.smoke else [(2560,1440),(3840,2160)]):
         expected=oracle(a,w,h)
         got=render(a,w,h)
         err=np.abs(got[:,:,:3].astype(float)-expected)
@@ -173,15 +173,29 @@ def check_pixels(render, args):
     # Include rounded viewport dimensions beside each exact user-facing ratio.
     for sw, sh, w, h in [(60, 44, 60, 44), (75, 55, 60, 44), (90, 66, 60, 44),
                           (120, 88, 60, 44), (77, 57, 61, 45), (92, 68, 61, 45),
-                          (75, 56, 60, 44)]:
+                          (75, 56, 60, 44), (37, 17, 19, 29), (64, 56, 8, 7)]:
         source = rng.integers(0, 256, (sh, sw, 4), dtype=np.uint8)
         pixels = render(source, w, h, options=0x80000000)
         expected = oracle(source, w, h)
         error = float(np.abs(pixels[:, :, :3] - expected).max())
         assert error <= 0.501, (sw, sh, w, h, error)
         assert np.all(pixels[:, :, 3] == 255)
+        # Production may use the general kernel when a fractional surface
+        # program is unavailable. Both entry points must agree at the byte
+        # level for 5:4 and 3:2, whose rational weights have odd denominators.
+        if (4*sw == 5*w and 4*sh == 5*h) or (2*sw == 3*w and 2*sh == 3*h):
+            general = render(source, w, h, options=0x80000000, general=True)
+            assert np.array_equal(general, pixels), (sw, sh, w, h, "fractional/general")
         records.append({'output_driven': True, 'source': [sw, sh], 'output': [w, h],
                         'max_error_lsb': error})
+    # Outside the integer-resolve admission range, both output modes retain
+    # the bounded reconstruction. Exercise mixed-axis and >8:1 cases.
+    for sw, sh, w, h in [(81,79,8,7), (81,7,8,19)]:
+        source = rng.integers(0,256,(sh,sw,4),dtype=np.uint8)
+        source[:,:,3] = 255
+        expected = reconstruction(source,w,h)
+        assert np.array_equal(render(source,w,h,options=0x80000000),expected)
+        records.append({'source':[sw,sh], 'output':[w,h], 'bounded_reduction':'PASS'})
     records.extend(check_projected_regions(render))
     return records
 
@@ -238,8 +252,11 @@ def check_projected_regions(render):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--names', type=Path)
+    parser.add_argument('--smoke', action='store_true', help='Skip only the large QHD/UHD captures')
     parser.add_argument('--out', type=Path, default=Path('/tmp/at1-blit-test'))
     args = parser.parse_args()
+    if args.smoke and args.names:
+        parser.error('--names requires the full-frame tests')
     args.out = args.out.resolve()
     args.out.mkdir(parents=True, exist_ok=True)
     shader = (ROOT / 'upstream/runtime/runtime/src/render/gpu/blit.wgsl').read_text()
@@ -248,6 +265,6 @@ def main():
         records = check_pixels(render, args)
     finally:
         render.close()
-    report={'adapter':render.adapter,'graphics':'native-vulkan','shader_sha256':hashlib.sha256(shader.encode()).hexdigest(),'comparison':'independent area integration and bounded bilinear reconstruction','private_names':bool(args.names),'results':records,'native_texture':'all cases read the independent source texture','scope':'Offscreen production vertex and fragment shaders'}
+    report={'adapter':render.adapter,'graphics':'native-vulkan','shader_sha256':hashlib.sha256(shader.encode()).hexdigest(),'comparison':'independent area integration and bounded bilinear reconstruction','private_names':bool(args.names),'smoke':args.smoke,'results':records,'native_texture':'all cases read the independent source texture','scope':'Offscreen production vertex and fragment shaders'}
     (args.out/'report.json').write_text(json.dumps(report,indent=2));print(json.dumps(report,indent=2))
 if __name__=='__main__':main()

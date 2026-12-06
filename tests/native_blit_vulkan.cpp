@@ -112,7 +112,7 @@ struct BlitProbe {
     }
 
     void render(const void *fields, const BlitParams &params,
-                const std::uint32_t *scissor, std::uint8_t *out) {
+                const std::uint32_t *scissor, std::uint8_t *out, bool general) {
         const auto sw = params.source_width, sh = params.source_height;
         const auto w=params.target_width,h=params.target_height;
         const std::size_t field_bytes = std::size_t(sw) * sh * 4;
@@ -155,7 +155,7 @@ struct BlitProbe {
         {
             const auto pass = at1VkEncoderBeginRenderPass(encoder.get(), &desc);
             require(bool(pass), "begin blit pass");
-            const auto mode=params.pipeline();
+            const auto mode=general ? BlitPipeline::general : params.pipeline();
             at1VkRenderPassSetPipeline(pass, mode==BlitPipeline::native_size ? native_size.get() :
                 mode==BlitPipeline::fractional_area ? area.get() : pipeline.get());
             at1VkRenderPassSetDescriptorSet(pass, 0, group.get(), 0, nullptr);
@@ -212,8 +212,8 @@ int blit_project_region(const BlitParams *params, const std::uint32_t *source,
     return crop.draws() ? 2 : 1;
 }
 int blit_read(BlitProbe *probe, const void *fields, const BlitParams *params,
-              const std::uint32_t *scissor, std::uint8_t *out) {
-    try { probe->render(fields, *params, scissor, out); return 1; }
+              const std::uint32_t *scissor, std::uint8_t *out, int general) {
+    try { probe->render(fields, *params, scissor, out, general != 0); return 1; }
     catch (const std::exception &e) { error = e.what(); return 0; }
 }
 }
