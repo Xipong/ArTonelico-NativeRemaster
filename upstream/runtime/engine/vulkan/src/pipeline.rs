@@ -28,6 +28,19 @@ struct PreparedEntry {
     bindings: &'static [(u32, u32, vk::DescriptorType)],
     words: &'static [u32],
 }
+// The offline compiler emits complete words in the target's byte order.
+#[repr(C, align(4))]
+struct SpirvBytes<const N: usize>([u8; N]);
+
+impl<const N: usize> SpirvBytes<N> {
+    const fn words(&'static self) -> &'static [u32] {
+        assert!(N % 4 == 0);
+        // The first field starts at the aligned address of this immutable static.
+        // Every four initialized bytes are a valid u32 for the entire borrow.
+        unsafe { std::slice::from_raw_parts(self.0.as_ptr().cast::<u32>(), N / 4) }
+    }
+}
+
 include!(concat!(env!("OUT_DIR"), "/shader_programs.rs"));
 
 struct ShaderBinary {
