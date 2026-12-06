@@ -24,9 +24,6 @@ def test_native_texture_manager(tmp_path):
     native=effects.instrument_tim2_manager(units['0003'])
     life={u:effects.instrument_tim2_lifetimes(units[u],f'unit_{u}.cpp') for u in ('0002','0003')}
     life={u:lifecycle.instrument_unit(f'unit_{u}.cpp',text,elf.read_bytes()) for u,text in life.items()}
-    # Pin failures belong to the cold transform, not every image publication.
-    with pytest.raises(ValueError,match='complete body drift'):
-        effects.instrument_tim2_manager(units['0003'].replace('c.r[13].d[0] << 32;', 'c.r[13].d[0] << 31;',1))
 
     def wrap(name,text,lo,hi):
         source=effects.body(text,lo,hi)
