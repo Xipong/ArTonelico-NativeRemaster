@@ -2843,8 +2843,8 @@ bool write_closing_native_snapshot() {
 
 ps2::at1_native_music::ClockSnapshot music_trace_pipe_clock() noexcept {
     ps2::at1_native_music::ClockSnapshot result{};
-    ps2sound::PipeStats pipe{};
-    if (!g_pipe || !g_pipe->try_stats(pipe)) return result;
+    if (!g_pipe) return result;
+    const auto pipe = g_pipe->stats();
     // Keep JSON integer-only, finite and bounded. The diagnostic position can
     // jump on flush/WSOLA; it must not be treated as a cue's consumed samples.
     if (!std::isfinite(pipe.consumed) || pipe.consumed < 0.0 ||
