@@ -97,15 +97,17 @@ def plane_hashes(file, args, first_frame):
     return planes
 
 
-def measure(args, order, *, queue_trace=False):
+def measure(args, order, *, queue_trace=False, incremental=False):
     pairs = 1 if queue_trace else args.pairs
-    prefix = "queue-" if queue_trace else ""
+    prefix = ("incremental-" if incremental else "") + ("queue-" if queue_trace else "")
     rows = {name: [] for name in order}
     publication_frames = {name: [] for name in order}
     source_preparation = {name: [] for name in order}
     stages = {name: [] for name in order}
     look = getattr(args, "look", 0)
     options = []
+    if incremental:
+        options.append("--incremental")
     if args.changing_roster:
         options.append("--changing-roster")
     if args.moving_field:
@@ -251,6 +253,7 @@ def measure(args, order, *, queue_trace=False):
     summary["extent"] = [args.width, args.height]
     summary["pairs"] = pairs
     summary["queue_timestamps"] = queue_trace
+    summary["incremental"] = incremental
     summary["warmup_per_run"] = args.warmup
     summary["phase_plane_sha256"] = expected
     summary["samples_per_revision"] = len(rows["baseline"])
@@ -298,6 +301,8 @@ def main():
     parser.add_argument("--hardware", action="store_true")
     parser.add_argument("--trace-queue", action="store_true",
                         help="run a separate timestamped A/B pair after the uninstrumented comparison")
+    parser.add_argument("--compare-incremental", action="store_true",
+                        help="also compare production completed-output repair, retaining the original full-record gate")
     args = parser.parse_args()
     if min(args.pairs, args.threads, args.width, args.height) < 1 or args.samples < 4 or args.warmup < 0:
         parser.error("use positive dimensions, threads and pairs, at least four samples and nonnegative warmup")
@@ -330,11 +335,22 @@ def main():
         trace = measure(args, order, queue_trace=True)
         if trace["phase_plane_sha256"] != summary["phase_plane_sha256"]:
             raise ValueError("timestamp instrumentation changed the pixel oracle")
-    # Acceptance always uses the original uninstrumented samples.
-    if summary["speedup"] < args.min_speedup:
-        raise SystemExit(f"Measured {summary['speedup']:.2f}x; required {args.min_speedup:g}x")
-    if args.max_p99_ratio is not None and summary["p99_ratio"] > args.max_p99_ratio:
-        raise SystemExit(f"Measured p99 ratio {summary['p99_ratio']:.3f}; maximum {args.max_p99_ratio:g}")
+    comparisons = [("full", summary)]
+    if args.compare_incremental:
+        repair = measure(args, order, incremental=True)
+        if repair["phase_plane_sha256"] != summary["phase_plane_sha256"]:
+            raise ValueError("completed-output repair differs from the full-record pixel oracle")
+        comparisons.append(("incremental", repair))
+    # Neither route can replace the original workload. Acceptance uses
+    # only the uninstrumented samples, evaluated separately for each.
+    failures = []
+    for name, result in comparisons:
+        if result["speedup"] < args.min_speedup:
+            failures.append(f"{name}: measured {result['speedup']:.2f}x; required {args.min_speedup:g}x")
+        if args.max_p99_ratio is not None and result["p99_ratio"] > args.max_p99_ratio:
+            failures.append(f"{name}: measured p99 ratio {result['p99_ratio']:.3f}; maximum {args.max_p99_ratio:g}")
+    if failures:
+        raise SystemExit("\n".join(failures))
 
 
 if __name__ == "__main__":
