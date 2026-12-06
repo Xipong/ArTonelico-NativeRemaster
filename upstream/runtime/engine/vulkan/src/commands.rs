@@ -188,6 +188,7 @@ struct EncoderState {
 /// Like VkCommandPool, its mutation is externally synchronized.
 pub(crate) struct Encoder {
     state: UnsafeCell<EncoderState>,
+    uploads: UnsafeCell<UploadSource>,
     pass: UnsafeCell<Option<render::RenderState>>,
     device: Arc<Device>,
 }
@@ -202,8 +203,20 @@ impl Drop for EncoderState {
         }
     }
 }
+#[derive(Default)]
+enum UploadSource {
+    #[default]
+    Device,
+    Sealed(Option<EncoderState>),
+}
+struct RecordedCommands {
+    prefix: Option<Recorded>,
+    body: Recorded,
+}
 pub(crate) struct CommandBuffer {
-    recorded: UnsafeCell<Option<Recorded>>,
+    // Immutable even after a competing submission takes the one-shot records.
+    uses_device_uploads: bool,
+    recorded: UnsafeCell<Option<RecordedCommands>>,
     device: Arc<Device>,
 }
 
@@ -226,7 +239,7 @@ struct Submission {
 struct UploadPage {
     buffer: Arc<Buffer>,
     cursor: u64,
-    retire: u64,
+    sealed: bool,
 }
 #[derive(Default)]
 pub(crate) struct UploadBatch {
@@ -234,10 +247,10 @@ pub(crate) struct UploadBatch {
     pages: Vec<UploadPage>,
 }
 impl UploadBatch {
-    fn seal(&mut self, index: u64) -> Option<EncoderState> {
+    fn seal(&mut self) -> Option<EncoderState> {
         for page in &mut self.pages {
-            if page.retire == 0 && page.cursor > 0 {
-                page.retire = index;
+            if page.cursor > 0 {
+                page.sealed = true;
             }
         }
         self.pending.take()

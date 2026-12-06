@@ -28,7 +28,14 @@ unsafe fn submit_with(
     admitted: impl FnOnce(u64),
     issue: impl FnOnce(vk::Queue, vk::SubmitInfo2<'_>) -> Result<(), vk::Result>,
 ) -> u64 {
-    let (graphics, mut staged) = device.lock_submission();
+    let uses_device_uploads = handles.is_empty() || handles.iter().any(|&handle|
+        !handle.is_null() && ref_handle::<CommandBuffer, _>(handle).uses_device_uploads);
+    let (graphics, mut staged) = if uses_device_uploads {
+        let (graphics, staged) = device.lock_submission();
+        (graphics, Some(staged))
+    } else {
+        (device.graphics_queue.lock(), None)
+    };
     if device.lost.load(Ordering::Acquire) {
         drop((staged, graphics));
         admitted(0);
@@ -63,9 +70,12 @@ unsafe fn submit_with(
             let record = recorded
                 .as_ref()
                 .ok_or("Command list was already submitted")?;
-            resources(record.native.as_ref().unwrap())?;
+            if let Some(prefix) = &record.prefix {
+                resources(prefix.native.as_ref().unwrap())?;
+            }
+            resources(record.body.native.as_ref().unwrap())?;
         }
-        if let Some(pending) = &staged.pending {
+        if let Some(pending) = staged.as_ref().and_then(|batch| batch.pending.as_ref()) {
             resources(pending.native.as_ref().unwrap())?;
         }
         Ok(())
@@ -84,28 +94,30 @@ unsafe fn submit_with(
             return fail_submission(device, graphics, queue, "Timeline submission index exhausted", admitted);
         }
     };
-    // All transfers up to this admission belong to index. The next source may
-    // start a new upload batch throughout native recording, submission and
-    // receipt publication, without claiming any of these staging pages.
-    let pending = staged.seal(index);
+    let pending = staged.as_mut().and_then(|batch| batch.seal());
     drop(staged);
-    let mut lists = Vec::with_capacity(handles.len() + 2);
-    if let Some(mut pending) = pending {
-        match pending.finish() {
-            Ok(recorded) => lists.push(recorded),
+    let mut live_prefix = match pending {
+        Some(mut pending) => match pending.finish() {
+            Ok(recorded) => Some(recorded),
             Err(error) => {
                 return fail_submission(device, graphics, queue,
                     &format!("Cannot finish sealed upload commands: {error}"), admitted);
             }
-        }
-    }
+        },
+        None => None,
+    };
+    let mut lists = Vec::with_capacity(handles.len() + 2);
     for &handle in handles {
-        lists.push(
-            (&mut *ref_handle::<CommandBuffer, _>(handle).recorded.get())
-                .take()
-                .unwrap(),
-        );
+        let command = ref_handle::<CommandBuffer, _>(handle);
+        if command.uses_device_uploads {
+            lists.extend(live_prefix.take());
+        }
+        let record = (&mut *command.recorded.get()).take().unwrap();
+        lists.extend(record.prefix);
+        lists.push(record.body);
     }
+    // An empty submission flushes pending device uploads on its own.
+    lists.extend(live_prefix);
     let timing_pair = if let Some(timing) = queue.timing.as_mut() {
         match timing.next(&device.raw) {
             Ok(pair) => Some(pair),
@@ -469,8 +481,7 @@ pub(crate) unsafe fn drain(device: &Arc<Device>) {
         submit(device, &[]);
     }
     if wait_idle(device) {
-        let completed = device.completed.load(Ordering::Acquire);
-        device.uploads.lock().pages.retain(|page| page.retire == 0 || page.retire > completed);
+        device.uploads.lock().pages.retain(|page| !page.sealed || Arc::strong_count(&page.buffer) > 1);
     }
 }
 pub(crate) unsafe fn finish_timing(device: &Device) {
@@ -649,7 +660,7 @@ mod tests {
                 let batch = device.uploads.lock();
                 assert!(batch.pending.is_some());
                 assert_eq!(batch.pages.len(), 2);
-                assert_eq!((batch.pages[0].retire, batch.pages[1].retire), (1, 0));
+                assert!(batch.pages[0].sealed && !batch.pages[1].sealed);
                 assert_eq!(device.state.lock().last, 0);
             }
             staged.send(()).unwrap();
@@ -672,6 +683,107 @@ mod tests {
             assert!(poll(&device, true, Some(2)));
             assert_eq!(read(), [22; 4]);
             at1VkTextureRelease(texture);
+            drop((buffer, device));
+            at1VkDeviceRelease(handle);
+            at1VkInstanceRelease(instance);
+        }
+    }
+
+    #[test]
+    #[ignore = "requires a Vulkan 1.3+ device"]
+    fn producer_seals_its_uploads_while_presentation_holds_the_queue() {
+        use std::{sync::mpsc, time::Duration};
+
+        unsafe {
+            let instance = at1VkCreateInstance(ptr::null());
+            assert!(!instance.is_null());
+            let handle = at1VkCreateDevice(instance, ptr::null());
+            assert!(!handle.is_null());
+            let device = clone_handle::<Device, _>(handle);
+            let buffer = resources::create_buffer_named(device.clone(), 4, At1VkBufferUsage_CopyDst,
+                At1VkMemory_Readback, "sealed packet test").unwrap();
+            let write = |byte| transfer::record_buffer_upload(&mut device.uploads.lock(),
+                &device, &buffer, 0, &[byte; 4]).unwrap();
+            let read = || {
+                buffer.invalidate(0, 4).unwrap();
+                *buffer.mapped_ptr().unwrap().as_ptr().cast::<[u8; 4]>()
+            };
+            let limit = Duration::from_secs(5);
+            write(11);
+            let present = device.graphics_queue.lock();
+            let owner = device.clone();
+            let destination = buffer.clone();
+            let (ready, command) = mpsc::channel();
+            let producer = std::thread::spawn(move || {
+                let enc = at1VkBeginEncoding(Arc::as_ptr(&owner).cast_mut().cast());
+                assert_eq!(at1VkEncoderSealPendingUploads(enc), 1);
+                transfer::record_buffer_upload(&mut owner.uploads.lock(), &owner, &destination, 0, &[22; 4]).unwrap();
+                assert_eq!(at1VkEncoderSealPendingUploads(enc), 1);
+                let command = at1VkEncoderFinish(enc);
+                at1VkEncoderRelease(enc);
+                assert!(!command.is_null());
+                ready.send(command as usize).unwrap();
+            });
+            let command = command.recv_timeout(limit);
+            drop(present);
+            producer.join().unwrap();
+            let command = command.unwrap();
+
+            // The packet owns its complete prefix even when a future writer
+            // holds the staging allocator through this worker's entire submit.
+            let uploading = device.uploads.lock();
+            let worker = device.clone();
+            let (sent, received) = mpsc::channel();
+            let issuing = std::thread::spawn(move || {
+                let command = command as At1VkCommandBuffer;
+                sent.send(submit(&worker, &[command])).unwrap();
+                at1VkCommandBufferRelease(command);
+            });
+            let receipt = received.recv_timeout(limit);
+            drop(uploading);
+            issuing.join().unwrap();
+            assert_eq!(receipt.unwrap(), 1);
+            assert!(poll(&device, true, Some(1)));
+            assert_eq!(read(), [11; 4]);
+            assert_eq!(submit(&device, &[]), 2);
+            assert!(poll(&device, true, Some(2)));
+            assert_eq!(read(), [22; 4]);
+
+            for finish in [false, true] {
+                write(33);
+                let enc = at1VkBeginEncoding(handle);
+                assert_eq!(at1VkEncoderSealPendingUploads(enc), 1);
+                let command = if finish { at1VkEncoderFinish(enc) } else { ptr::null_mut() };
+                assert!(Arc::strong_count(&device.uploads.lock().pages[0].buffer) > 1);
+                at1VkEncoderRelease(enc);
+                at1VkCommandBufferRelease(command);
+                assert_eq!(Arc::strong_count(&device.uploads.lock().pages[0].buffer), 1);
+            }
+            // Both cancelled prefixes release the original page for reuse.
+            write(44);
+            assert_eq!(device.uploads.lock().pages[0].cursor, 4);
+            assert_eq!(submit(&device, &[]), 3);
+            assert!(poll(&device, true, Some(3)));
+            assert_eq!(read(), [44; 4]);
+
+            // A mixed batch executes each prefix immediately before its list.
+            for (i, sealed_first) in [true, false].into_iter().enumerate() {
+                write(55);
+                let enc = at1VkBeginEncoding(handle);
+                assert_eq!(at1VkEncoderSealPendingUploads(enc), 1);
+                let sealed = at1VkEncoderFinish(enc);
+                at1VkEncoderRelease(enc);
+                write(66);
+                let enc = at1VkBeginEncoding(handle);
+                let live = at1VkEncoderFinish(enc);
+                at1VkEncoderRelease(enc);
+                let lists = if sealed_first { [sealed, live] } else { [live, sealed] };
+                let index = submit(&device, &lists);
+                for list in lists { at1VkCommandBufferRelease(list); }
+                assert_eq!(index, i as u64 + 4);
+                assert!(poll(&device, true, Some(index)));
+                assert_eq!(read(), [if sealed_first { 66 } else { 55 }; 4]);
+            }
             drop((buffer, device));
             at1VkDeviceRelease(handle);
             at1VkInstanceRelease(instance);

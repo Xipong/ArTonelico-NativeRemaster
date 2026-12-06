@@ -573,13 +573,15 @@ impl UploadBatch {
         if device.lost.load(Ordering::Acquire) { return Err("Cannot stage an upload on a lost device".into()); }
         let alignment = alignment.max(4);
         let mut found = None;
-        let completed = device.completed.load(Ordering::Acquire);
         for (index, page) in self.pages.iter_mut().enumerate() {
-            if page.retire != 0 && page.retire <= completed {
+            // Every recorded copy retains its staging buffer. A sealed page
+            // belongs to that packet until cancellation or timeline retirement.
+            // Acquire exclusive ownership before writing mapped bytes again.
+            if page.sealed && Arc::get_mut(&mut page.buffer).is_some() {
                 page.cursor = 0;
-                page.retire = 0;
+                page.sealed = false;
             }
-            if page.retire == 0 {
+            if !page.sealed {
                 let offset = page.cursor.div_ceil(alignment) * alignment;
                 if offset
                     .checked_add(bytes)
@@ -607,7 +609,7 @@ impl UploadBatch {
                 self.pages.push(UploadPage {
                     buffer,
                     cursor: 0,
-                    retire: 0,
+                    sealed: false,
                 });
                 (self.pages.len() - 1, 0)
             }

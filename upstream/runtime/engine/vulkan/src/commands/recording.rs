@@ -257,6 +257,7 @@ pub unsafe extern "C" fn at1VkBeginEncoding(
     match new_state(&device) {
         Ok(state) => Box::into_raw(Box::new(Encoder {
             state: UnsafeCell::new(state),
+            uploads: UnsafeCell::new(UploadSource::Device),
             pass: UnsafeCell::new(None),
             device,
         })).cast(),
@@ -281,6 +282,18 @@ pub unsafe extern "C" fn at1VkEncoderReusePresentation(
     // A reacquired image is already in PRESENT_SRC_KHR. Queue submission
     // consumes its acquire semaphore and signals the normal present semaphore.
     state.retain_texture(texture);
+    1
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn at1VkEncoderSealPendingUploads(handle: At1VkEncoder) -> At1VkBool {
+    if handle.is_null() { return 0; }
+    let encoder = ref_handle::<Encoder, _>(handle);
+    if encoder.outside_pass().is_none() || encoder.device.lost.load(Ordering::Acquire) { return 0; }
+    let uploads = &mut *encoder.uploads.get();
+    if matches!(uploads, UploadSource::Device) {
+        *uploads = UploadSource::Sealed(encoder.device.uploads.lock().seal());
+    }
     1
 }
 
@@ -315,8 +328,18 @@ pub unsafe extern "C" fn at1VkEncoderFinish(
         raw: locked.raw.clone(),
         failed: false,
     };
-    match state.finish() {
+    let uploads = std::mem::take(&mut *encoder.uploads.get());
+    let uses_device_uploads = matches!(uploads, UploadSource::Device);
+    let result = (|| -> Result<RecordedCommands, vk::Result> {
+        let prefix = match uploads {
+            UploadSource::Sealed(Some(mut pending)) => Some(pending.finish()?),
+            _ => None,
+        };
+        Ok(RecordedCommands { prefix, body: state.finish()? })
+    })();
+    match result {
         Ok(recorded) => arc_handle(Arc::new(CommandBuffer {
+            uses_device_uploads,
             recorded: UnsafeCell::new(Some(recorded)),
             device: encoder.device.clone(),
         })),
