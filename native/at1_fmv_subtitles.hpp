@@ -53,6 +53,28 @@ struct Matte {
     std::uint16_t y{};
     std::vector<std::uint8_t> bits;
 };
+// Each literal or zero run advances a single cursor in the final matte.
+inline bool read_matte(std::vector<std::uint8_t> &bits, std::size_t extent,
+                       std::span<const std::uint8_t> encoded) {
+    bits.assign(extent,0);
+    std::size_t cursor = 0;
+    bool has_ink = false;
+    while (!encoded.empty()) {
+        const auto code = encoded.front();
+        const unsigned count = (code & 127) + 1;
+        encoded = encoded.subspan(1);
+        if (count > extent - cursor) return false;
+        if (!(code & 128)) {
+            if (count > encoded.size()) return false;
+            const auto literal = encoded.first(count);
+            std::copy(literal.begin(),literal.end(),bits.begin()+cursor);
+            has_ink = has_ink || std::any_of(literal.begin(),literal.end(),[](auto value) { return value != 0; });
+            encoded = encoded.subspan(count);
+        }
+        cursor += count;
+    }
+    return cursor == extent && has_ink;
+}
 struct Cast {
     std::array<std::uint8_t,height> fade{};
     std::vector<std::uint8_t> ink;
@@ -94,20 +116,7 @@ inline bool read(Cast &cast, std::span<const std::uint8_t> &in) {
         auto &m=cast.mattes[i];
         m.y=static_cast<std::uint16_t>(y0);
         const auto need=(y1-y0)*(w/8);
-        by=by.subspan(4);
-        m.bits.reserve(need);
-        while (!by.empty()) {
-            const unsigned code=by.front(), n=(code&127)+1;
-            by=by.subspan(1);
-            if (n>need-m.bits.size()) return false;
-            if (code&128) m.bits.insert(m.bits.end(),n,0);
-            else {
-                if (n>by.size()) return false;
-                m.bits.insert(m.bits.end(),by.begin(),by.begin()+n);
-                by=by.subspan(n);
-            }
-        }
-        if (m.bits.size()!=need || std::none_of(m.bits.begin(),m.bits.end(),[](unsigned v){return v!=0;})) return false;
+        if (!read_matte(m.bits,need,by.subspan(4))) return false;
     }
     in=in.subspan(data+offset(end));
     return true;
@@ -155,20 +164,7 @@ inline bool read(Track &track, std::span<const std::uint8_t> &in) {
         auto &m=track.mattes[i];
         m.y=static_cast<std::uint16_t>(y0);
         const auto need=(y1-y0)*(w/8);
-        bytes=bytes.subspan(4);
-        m.bits.reserve(need);
-        while (!bytes.empty()) {
-            const unsigned code=bytes.front(), count=(code&127)+1;
-            bytes=bytes.subspan(1);
-            if (count>need-m.bits.size()) return false;
-            if (code&128) m.bits.insert(m.bits.end(),count,0);
-            else {
-                if (count>bytes.size()) return false;
-                m.bits.insert(m.bits.end(),bytes.begin(),bytes.begin()+count);
-                bytes=bytes.subspan(count);
-            }
-        }
-        if (m.bits.size()!=need || std::none_of(m.bits.begin(),m.bits.end(),[](unsigned v){return v!=0;})) return false;
+        if (!read_matte(m.bits,need,bytes.subspan(4))) return false;
     }
     in=in.subspan(data+offset(n));
     return true;
