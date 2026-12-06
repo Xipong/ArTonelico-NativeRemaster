@@ -214,8 +214,11 @@ def test_png_animation_and_partial_chunks_refused():
 def test_symlink_input_and_output_refused(tmp_path):
     source=tmp_path/'original';source.write_bytes(baseline())
     link=tmp_path/'link';link.symlink_to(source)
-    with pytest.raises((ValueError,OSError)):editor.bounded_read(link,editor.MAX_BYTES)
-    with pytest.raises(FileExistsError):editor.publish(link,b'changed')
+    png = tmp_path / 'texture.png'
+    assert cli(['export', '--baseline', link, '--output', png]) != 0
+    assert not png.exists()
+    assert cli(['export', '--baseline', source, '--output', link]) != 0
+    assert link.is_symlink()
     assert source.read_bytes()==baseline()
 
 
@@ -237,15 +240,15 @@ def test_png_transparency_representation_not_raw_alpha():
     data=bytearray(baseline());end=72
     for i in range(256):data[end+i*4+3]=128 if i%2 else 255
     raw=bytes(data)
-    with Image.open(io.BytesIO(editor.export_png(raw))) as image:
+    with Image.open(io.BytesIO(export_png(raw))) as image:
         image.load();image.info.pop('transparency')
-        png=save(image,editor.sha(raw))
-    assert editor.import_png(raw,png)==raw
+        png=save(image,digest(raw))
+    assert import_png(raw,png)==raw
     data[end+3]=0;raw=bytes(data)
-    with Image.open(io.BytesIO(editor.export_png(raw))) as image:
+    with Image.open(io.BytesIO(export_png(raw))) as image:
         image.load();image.info['transparency']=b'\0' # remaining entries implicit opaque
-        png=save(image,editor.sha(raw))
-    assert editor.import_png(raw,png)==raw
+        png=save(image,digest(raw))
+    assert import_png(raw,png)==raw
 
 
 @pytest.mark.parametrize('bits,ct',[(4,3),(4,131),(8,3),(8,131)])

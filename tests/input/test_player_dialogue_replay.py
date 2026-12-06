@@ -28,7 +28,7 @@ def test_dialogue_advances_and_replays(tmp_path):
     if os.getenv('AT1_TEST_SOFTWARE_ADAPTER') == '1':
         env['AT1_TEST_SOFTWARE_ADAPTER'] = '1'
 
-    def run(name, controls):
+    def run(name, controls, pad_script=None):
         user = tmp_path / name
         user.mkdir()
         captures = user / 'frames'
@@ -40,7 +40,12 @@ def test_dialogue_advances_and_replays(tmp_path):
                 '--user-data', user, '--frames-dir', captures, *controls]
         for frame in FRAMES:
             args.extend(['--frame-at', str(frame)])
-        result = subprocess.run(args, cwd=user, env=env, capture_output=True, text=True, timeout=180)
+        launch_env = dict(env)
+        if pad_script is not None:
+            script = user / 'controller.txt'
+            script.write_text(pad_script, encoding='ascii')
+            launch_env['PS2_PAD_SCRIPT'] = str(script)
+        result = subprocess.run(args, cwd=user, env=launch_env, capture_output=True, text=True, timeout=180)
         assert result.returncode == 0, result.stdout + result.stderr
         visible = []
         for frame in FRAMES:
@@ -48,10 +53,11 @@ def test_dialogue_advances_and_replays(tmp_path):
                 visible.append(hashlib.sha256(shot.convert('RGB').tobytes()).digest())
         return visible
 
-    idle = run('idle', ['--no-record'])
+    connected = '15001 plug 0\n'
+    idle = run('idle', ['--no-record'], connected)
     recording = tmp_path / 'dialogue.replay'
-    active = run('advance', ['--record', recording, '--press', '15048:circle:5',
-                             '--press', '15102:circle:5', '--press', '15156:circle:5'])
+    buttons = ''.join(f'{frame} button 0 b 5\n' for frame in (15048, 15102, 15156))
+    active = run('advance', ['--record', recording], connected + buttons)
     assert recording.stat().st_size > 0
     assert active[0] == idle[0]
     assert active[1:] != idle[1:]
