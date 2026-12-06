@@ -5,7 +5,27 @@
 #include "ps2/at1_tail_trace.hpp"
 #include "render/gpu/hwdraw.cpp"
 
-namespace { unsigned transfer_images{}; }
+namespace {
+unsigned transfer_images{};
+std::uint64_t restored_seed_bytes{};
+void observe_seed_read(const At1VkTexelCopyTextureInfo *sources,unsigned count,const At1VkExtent3D *extent) {
+    for(unsigned i=0;i<count;++i)
+        if(at1VkTextureGetUsage(sources[i].texture)==(At1VkTextureUsage_CopySrc|At1VkTextureUsage_CopyDst))
+            restored_seed_bytes+=std::uint64_t(extent->width)*extent->height*extent->depthOrArrayLayers*4;
+}
+}
+extern "C" void __real_at1VkEncoderCopyTextureToTexture(At1VkEncoder,const At1VkTexelCopyTextureInfo *,const At1VkTexelCopyTextureInfo *,const At1VkExtent3D *);
+extern "C" void __wrap_at1VkEncoderCopyTextureToTexture(At1VkEncoder e,const At1VkTexelCopyTextureInfo *a,const At1VkTexelCopyTextureInfo *b,const At1VkExtent3D *n) {
+    observe_seed_read(a,1,n);__real_at1VkEncoderCopyTextureToTexture(e,a,b,n);
+}
+extern "C" void __real_at1VkEncoderCopyTexturePair(At1VkEncoder,const At1VkTexelCopyTextureInfo *,const At1VkTexelCopyTextureInfo *,const At1VkExtent3D *);
+extern "C" void __wrap_at1VkEncoderCopyTexturePair(At1VkEncoder e,const At1VkTexelCopyTextureInfo *a,const At1VkTexelCopyTextureInfo *b,const At1VkExtent3D *n) {
+    observe_seed_read(a,2,n);__real_at1VkEncoderCopyTexturePair(e,a,b,n);
+}
+extern "C" void __real_at1VkEncoderCopyTextureTriple(At1VkEncoder,const At1VkTexelCopyTextureInfo *,const At1VkTexelCopyTextureInfo *,const At1VkExtent3D *);
+extern "C" void __wrap_at1VkEncoderCopyTextureTriple(At1VkEncoder e,const At1VkTexelCopyTextureInfo *a,const At1VkTexelCopyTextureInfo *b,const At1VkExtent3D *n) {
+    observe_seed_read(a,3,n);__real_at1VkEncoderCopyTextureTriple(e,a,b,n);
+}
 extern "C" At1VkTexture __real_at1VkDeviceCreateTexture(At1VkDevice,const At1VkTextureDescriptor *);
 extern "C" At1VkTexture __wrap_at1VkDeviceCreateTexture(At1VkDevice device,const At1VkTextureDescriptor *desc) {
     if(desc->usage==(At1VkTextureUsage_CopySrc|At1VkTextureUsage_CopyDst))++transfer_images;
@@ -238,9 +258,10 @@ void run_field(const char *output,std::string_view route,bool sparse,bool varied
                 mixed=std::move(roster);
             }
         }
-        const auto read_sample=[&](std::int64_t time) {
+        const auto read_sample=[&](std::int64_t time,const live::OwnedScene *prior=nullptr) {
             auto sample=at1VkBeginEncoding(g_device);
-            need(mixed->record_at(time,sample,*target),"record native field sample");
+            need(prior ? mixed->record_over(*prior,time,sample,*target) :
+                         mixed->record_at(time,sample,*target),"record native field sample");
             const auto buffer=make_buffer(sizeof actual,At1VkBufferUsage_CopySrc|At1VkBufferUsage_CopyDst);
             auto &depth=*live::LV.replay_scratch.planes->depth_owner;
             depth.ensure_integer(sample,w,h,target->views().depth);
@@ -423,6 +444,60 @@ void run_field(const char *output,std::string_view route,bool sparse,bool varied
                 need(observed(red,hot)==on_red && hot<cold,"live terrain must outlast unobserved positions");
             }
             need(transfer_images-before==3,"expiring unobserved terrain must not renew its capture allowance");
+
+            // A completed target already contains the immutable terrain
+            // outside the old suffix. Move a real subsequent writer across
+            // the patch boundary, then remove it. Compare all three planes
+            // with independently full recordings and measure actual copies.
+            live::LV.replay_scratch.prefixes={};
+            mixed->clear=red;
+            const auto background=mixed;
+            const auto overlay=[&](float shift) {
+                auto composition=std::make_shared<live::OwnedScene>(*background);
+                const auto source=std::ranges::find_if(background->actions,[](const auto &action) {
+                    const auto *draw=std::get_if<live::OwnedScene::Draw>(&action);
+                    return draw && draw->destination && draw->run.shapes==1 && draw->run.vertices==3;
+                });
+                need(source!=background->actions.end(),"a retained triangle can act as a later framebuffer writer");
+                auto draw=std::get<live::OwnedScene::Draw>(*source);
+                const auto vertices=std::span(background->held_vertices).subspan(draw.run.first_vertex,draw.run.vertices);
+                draw.run.first_vertex=static_cast<unsigned>(composition->held_vertices.size());
+                for(auto v:vertices) {v.x+=shift;composition->held_vertices.push_back(v);}
+                composition->actions.emplace_back(std::move(draw));
+                composition->geometry_current=false;
+                return composition;
+            };
+            const auto outside=overlay(28),overlap=overlay(12);
+            const auto terrain=read_sample(20'000'000);
+            need(terrain==on_red,"independent static terrain reference");
+            mixed=outside;
+            const auto outside_pixels=read_sample(20'000'000);
+            mixed=overlap;
+            const auto full_begin=restored_seed_bytes;
+            const auto overlap_pixels=read_sample(20'000'000);
+            const auto full_bytes=restored_seed_bytes-full_begin;
+            need(outside_pixels!=terrain && overlap_pixels!=terrain && outside_pixels!=overlap_pixels && full_bytes,
+                 "moving real suffix writers must affect the independently recorded planes");
+            mixed=outside;
+            need(read_sample(20'000'000)==outside_pixels,"prepare completed outside writer");
+            const auto *receipt=outside->paint_for(*target);
+            need(receipt && !receipt->room.background.expired() && receipt->room.suffix.area(),
+                 "submitted field capture and previous writer footprint must own the output");
+            mixed=overlap;
+            const auto repair_begin=restored_seed_bytes;
+            need(read_sample(20'000'000,outside.get())==overlap_pixels,
+                 "repair outside the terrain patch before painting the overlapping writer");
+            need(restored_seed_bytes-repair_begin<full_bytes,"bounded repair must copy fewer actual seed bytes");
+            mixed=background;
+            const auto intersect_begin=restored_seed_bytes;
+            need(read_sample(20'000'000,overlap.get())==terrain,
+                 "removing a writer crossing the patch boundary restores color and both depth planes");
+            const auto intersect_bytes=restored_seed_bytes-intersect_begin;
+            need(intersect_bytes && intersect_bytes<full_bytes,"copy only the dirty intersection with the captured patch");
+            mixed=outside;
+            const auto clean_begin=restored_seed_bytes;
+            need(read_sample(20'000'000,background.get())==outside_pixels && restored_seed_bytes==clean_begin,
+                 "a clean completed background requires no seed copies before adding a writer");
         }
         std::cout<<"PASS retained field: three visual timestamps match the original color/depth.\n";
     }
