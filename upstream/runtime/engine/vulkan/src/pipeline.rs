@@ -425,6 +425,12 @@ pub unsafe extern "C" fn at1VkLoadShaderProgram(
     let Some(prepared) = prepared_program(program) else {
         return created::<ShaderModule, _>(&device, Err("unknown prepared shader program".into()));
     };
+    let color_input = if program == At1VkShaderProgram_Ct24Local {
+        if !device.has_feature(At1VkFeatureName_OrderedColorAttachmentRead) {
+            return created::<ShaderModule, _>(&device, Err("ordered attachment read unavailable".into()));
+        }
+        Some((naga::ResourceBinding { group: 1, binding: 6 }, naga::StorageFormat::Rgba8Unorm))
+    } else { None };
     let entries = prepared.iter().map(|entry| ShaderEntry {
         name: entry.name.into(),
         stage: entry.stage,
@@ -435,7 +441,7 @@ pub unsafe extern "C" fn at1VkLoadShaderProgram(
     }).collect();
     device.counters.shader_modules.fetch_add(1, Ordering::Relaxed);
     arc_handle(Arc::new(ShaderModule {
-        device, source: None, ordered_fragment: false, color_input: None, entries,
+        device, source: None, ordered_fragment: false, color_input, entries,
     }))
 }
 fn color_input_shader(

@@ -975,7 +975,9 @@ At1VkRenderPipeline build_pipeline(const Look &l, bool depth_only, bool alpha_on
     if (l.reads_fork_alpha) fragment="fs_ct24_fork";
     fs.entryPoint = sv(fragment);
     if (std::string_view(fragment)=="fs_solid_screen" || std::string_view(fragment)=="fs_solid_screen_color" ||
-        std::string_view(fragment)=="fs_ct24_fork") fs.module=g_gpu.raster_utility_module;
+        std::string_view(fragment)=="fs_ct24_fork" || std::string_view(fragment)=="fs_ct24_pair" ||
+        std::string_view(fragment)=="fs_ct24_sprite" || std::string_view(fragment)=="fs_ct24_depth_sprite" ||
+        std::string_view(fragment)=="fs_surface_rgb") fs.module=g_gpu.raster_utility_module;
 
     fs.targetCount = l.live_exact_depth ? 1u : std::size(targets);
     fs.targets = targets;
@@ -998,7 +1000,7 @@ At1VkRenderPipeline build_pipeline(const Look &l, bool depth_only, bool alpha_on
         d.vertex.buffers=&vbl;
     }
     const std::string_view vertex_entry(d.vertex.entryPoint.data);
-    if(vertex_entry=="vs_solid_screen" || vertex_entry=="vs_ct24_fork")
+    if(vertex_entry=="vs_solid_screen" || vertex_entry=="vs_ct24_fork" || vertex_entry=="vs_ct24_sprite")
         d.vertex.module=g_gpu.raster_utility_module;
     d.primitive.topology=At1VkPrimitiveTopology_TriangleList;
     d.primitive.cullMode = At1VkCullMode_None;
@@ -1489,7 +1491,7 @@ bool build_layouts(Context &c) {
     G.raster_utility_module=at1VkLoadShaderProgram(c.device,At1VkShaderProgram_RasterUtility);
     if(!G.raster_utility_module) return false;
     if (G.local_color_pl) {
-        G.local_color_module=at1VkShaderColorInput(G.render_module,sv("fs_ct24_local"),1,6);
+        G.local_color_module=at1VkLoadShaderProgram(c.device,At1VkShaderProgram_Ct24Local);
         G.local_screen_module=at1VkShaderColorInput(G.render_module,sv("fs_screen_local"),1,6);
         if (!G.local_color_module || !G.local_screen_module) return false;
     }
