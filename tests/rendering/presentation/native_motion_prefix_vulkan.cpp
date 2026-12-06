@@ -1057,21 +1057,7 @@ void partial_replay_snapshot_pixels() {
     const auto scratch=native_replay_scratch(width,height);
     need(source && scratch,"allocate the replay fixture");
 
-    constexpr std::string_view code=R"WGSL(
-@group(0) @binding(0) var color: texture_2d<f32>;
-@group(0) @binding(1) var depth: texture_2d<u32>;
-@group(0) @binding(2) var<storage,read_write> result: array<vec2u>;
-@compute @workgroup_size(1) fn sample() {
-    let points=array(vec2i(17,11),vec2i(23,37),vec2i(18,11),vec2i(3199,1799));
-    for (var i=0u;i<4u;i++) {
-        let c=vec4u(round(textureLoad(color,points[i],0)*255.0));
-        result[i]=vec2u(c.r|(c.g<<8u)|(c.b<<16u)|(c.a<<24u),textureLoad(depth,points[i],0).x);
-    }
-}
-)WGSL";
-    auto shader=AT1_VK_SHADER_MODULE_DESCRIPTOR_INIT;
-    shader.code={code.data(),code.size()};
-    const auto module=at1VkCompileShader(g_device,&shader);
+    const auto module=at1VkLoadShaderProgram(g_device,At1VkShaderProgram_FixtureReplayRead);
     auto desc=AT1_VK_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
     desc.compute.module=module;desc.compute.entryPoint={"sample",6};
     const vulkan_test::NativePipelineLayout owner(g_device,{{
@@ -1187,24 +1173,7 @@ void recycled_color_scratch_fixture(unsigned width,unsigned height,bool two_snap
         at1VkUploadTexture(g_device,&write,&depth,sizeof depth,&row,&pixel_size);
     };
 
-    constexpr std::string_view shader=R"WGSL(
-@group(0) @binding(0) var before: texture_2d<f32>;
-@group(0) @binding(1) var source: texture_2d<f32>;
-@group(0) @binding(2) var depth: texture_2d<u32>;
-@group(0) @binding(3) var<storage,read_write> words: array<u32>;
-fn pack(x: vec4f) -> u32 {
-    let b=vec4u(round(x*255.0));
-    return b.x|(b.y<<8u)|(b.z<<16u)|(b.w<<24u);
-}
-@compute @workgroup_size(1) fn recycle_check() {
-    words[0]=pack(textureLoad(before,vec2i(0,0),0));
-    words[1]=pack(textureLoad(source,vec2i(1,0),0));
-    words[2]=textureLoad(depth,vec2i(0,0),0).x;
-}
-)WGSL";
-    auto module_desc=AT1_VK_SHADER_MODULE_DESCRIPTOR_INIT;
-    module_desc.code = {shader.data(),shader.size()};
-    const auto module=at1VkCompileShader(g_device,&module_desc);
+    const auto module=at1VkLoadShaderProgram(g_device,At1VkShaderProgram_FixtureRecycleRead);
     auto pipeline_desc=AT1_VK_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
     pipeline_desc.compute.module=module;pipeline_desc.compute.entryPoint={"recycle_check",13};
     const vulkan_test::NativePipelineLayout owner(g_device,{{

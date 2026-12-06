@@ -1,0 +1,9 @@
+#version 450
+#extension GL_EXT_samplerless_texture_functions : require
+layout(local_size_x=1) in;
+layout(set=0,binding=0) uniform texture2D before_image;
+layout(set=0,binding=1) uniform texture2D source_image;
+layout(set=0,binding=2) uniform utexture2D depth;
+layout(std430,set=0,binding=3) writeonly buffer Output { uint words[]; };
+uint rgba8(vec4 x){uvec4 c=uvec4(roundEven(x*255.0));return c.r|(c.g<<8u)|(c.b<<16u)|(c.a<<24u);}
+void main(){words[0]=rgba8(texelFetch(before_image,ivec2(0,0),0));words[1]=rgba8(texelFetch(source_image,ivec2(1,0),0));words[2]=texelFetch(depth,ivec2(0,0),0).x;}

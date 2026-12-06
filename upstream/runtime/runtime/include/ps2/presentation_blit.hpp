@@ -20,7 +20,7 @@ inline constexpr std::uint32_t kOutputDriven = 0x80000000u;
 inline constexpr std::uint32_t kMaxResolveReduction = 8;
 inline constexpr std::uint32_t kMaxResolveOutputExtent = 65535;
 
-// Values are the ABI of the "resolve_mode" scalar in blit.wgsl.
+// Values are the ABI of the "resolve_mode" scalar in blit.frag / blit_area.vert.
 // The CPU selects the general fragment algorithm; the shader does not
 // independently reclassify dimensions or choose a different sampling footprint.
 enum class ResolveMode : std::uint32_t {
@@ -96,7 +96,7 @@ struct BlitParams {
 };
 
 // Only the five live parameters and the selected resolve mode cross the GPU
-// boundary. All fields are scalar u32 in WGSL; there is no previous-frame ABI.
+// boundary. All fields are 32-bit scalars in the native GLSL block; there is no previous-frame ABI.
 struct BlitUniform {
     BlitParams params;
     ResolveMode resolve_mode;
@@ -138,8 +138,8 @@ struct RepaintRegion {
     }
 };
 
-// Conservative source-texel support of sample(), sharp_scene(), edge_aa()
-// in blit.wgsl. EDGE_REACH is six texels; the furthest directional AA tap
+// Conservative source-texel support of sample_scene(), sharp_scene(), edge_aa()
+// in blit.frag / blit_area.vert. EDGE_REACH is six texels; the furthest directional AA tap
 // is half that distance plus one texel for linear reconstruction.
 inline constexpr unsigned kLinearRadius = 1;
 inline constexpr unsigned kCubicRadius = 2;

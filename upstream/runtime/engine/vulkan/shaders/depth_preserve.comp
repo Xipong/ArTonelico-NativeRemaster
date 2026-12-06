@@ -1,0 +1,18 @@
+#version 450
+#extension GL_EXT_samplerless_texture_functions : require
+layout(local_size_x=8, local_size_y=8) in;
+layout(set=0, binding=0) uniform texture2D source_depth;
+layout(std140, set=0, binding=1) uniform Export { uvec4 region; uint preserve_float; } params;
+layout(r32ui, set=0, binding=2) uniform uimage2D output_depth;
+
+void main() {
+    if (any(greaterThanEqual(gl_GlobalInvocationID.xy, params.region.zw))) return;
+    ivec2 at = ivec2(params.region.xy + gl_GlobalInvocationID.xy);
+    float value = texelFetch(source_depth, at, 0).x;
+    uint exact;
+    // Only the D32 ceiling represents more than one exact integer.
+    if (value == 16777215.0 / 16777216.0)
+        exact = max(0xffffffu, imageLoad(output_depth, at).x);
+    else exact = uint(clamp(roundEven(value * 16777216.0), 0.0, 16777215.0));
+    imageStore(output_depth, at, uvec4(exact, 0u, 0u, 0u));
+}

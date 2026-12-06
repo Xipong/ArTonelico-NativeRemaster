@@ -11,7 +11,7 @@ struct WindowProbe {
     Gpu gpu;
     Owned<At1VkDescriptorSetLayout, at1VkDescriptorSetLayoutRelease> layout;
     Owned<At1VkPipelineLayout, at1VkPipelineLayoutRelease> pipeline_layout;
-    std::map<std::pair<std::string, At1VkTextureFormat>,
+    std::map<At1VkTextureFormat,
              Owned<At1VkRenderPipeline, at1VkRenderPipelineRelease>> pipelines;
 
     explicit WindowProbe(const char *backend) : gpu(backend) {
@@ -37,14 +37,12 @@ struct WindowProbe {
         require(bool(pipeline_layout), "window UI pipeline layout");
     }
 
-    At1VkRenderPipeline pipeline(const char *shader, At1VkTextureFormat format) {
-        auto [entry, inserted] = pipelines.try_emplace({shader, format});
+    At1VkRenderPipeline pipeline(At1VkTextureFormat format) {
+        auto [entry, inserted] = pipelines.try_emplace(format);
         if (inserted) {
-            auto shader_desc = AT1_VK_SHADER_MODULE_DESCRIPTOR_INIT;
-            shader_desc.code = text(shader);
             Owned<At1VkShaderModule, at1VkShaderModuleRelease> module(
-                at1VkCompileShader(gpu.device.get(), &shader_desc));
-            require(bool(module), "compile window UI shader");
+                at1VkLoadShaderProgram(gpu.device.get(), At1VkShaderProgram_WindowUi));
+            require(bool(module), "load shipping window UI program");
             auto blend = AT1_VK_BLEND_STATE_INIT;
             blend.color = {At1VkBlendOperation_Add, At1VkBlendFactor_SrcAlpha,
                            At1VkBlendFactor_OneMinusSrcAlpha};
@@ -70,13 +68,13 @@ struct WindowProbe {
         return entry->second.get();
     }
 
-    void draw(const char *shader, bool bgra, const float *surface, unsigned width, unsigned height,
+    void draw(bool bgra, const float *surface, unsigned width, unsigned height,
               const void *draws, std::size_t draw_bytes, const void *atlas, std::size_t atlas_bytes,
               const std::uint32_t *scissor, std::uint32_t first_instance, std::uint8_t *out) {
         constexpr auto draw_size = sizeof(at1::window_ui::Draw);
         require(draw_bytes && draw_bytes % draw_size == 0, "window UI draw packet byte count");
         const auto format = bgra ? At1VkTextureFormat_BGRA8Unorm : At1VkTextureFormat_RGBA8Unorm;
-        const auto render = pipeline(shader, format);
+        const auto render = pipeline(format);
         const std::array buffers{
             gpu.buffer(4 * sizeof(float), At1VkBufferUsage_Uniform, surface),
             gpu.buffer(draw_bytes, At1VkBufferUsage_Storage, draws),
@@ -133,12 +131,12 @@ WindowProbe *window_open(const char *backend) {
 void window_close(WindowProbe *probe) { delete probe; }
 const char *window_adapter(WindowProbe *probe) { return probe->gpu.name.c_str(); }
 const char *window_error() { return error.c_str(); }
-int window_read(WindowProbe *probe, const char *shader, int bgra,
+int window_read(WindowProbe *probe, int bgra,
                 const float *surface, unsigned width, unsigned height,
                 const void *draws, std::size_t draw_bytes, const void *atlas, std::size_t atlas_bytes,
                 const std::uint32_t *scissor, std::uint32_t first_instance, std::uint8_t *out) {
     try {
-        probe->draw(shader, bgra != 0, surface, width, height, draws, draw_bytes, atlas, atlas_bytes,
+        probe->draw(bgra != 0, surface, width, height, draws, draw_bytes, atlas, atlas_bytes,
                     scissor, first_instance, out);
         return 1;
     } catch (const std::exception &e) {

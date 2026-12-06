@@ -134,6 +134,8 @@ def _build(*, project, target, target_dir, sdk, linker, cargo, jobs, dlltool):
     operation = ['build'] if sdk is not None else ['rustc', '--lib', '--crate-type', 'staticlib']
     command = [cargo, *operation, '--manifest-path', str(manifest), '--locked',
                '--release', '--target-dir', str(target_dir)]
+    if sdk is not None:
+        command.extend(['--features', 'shader-fixtures'])
     if target:
         command += ['--target', target]
     if jobs:

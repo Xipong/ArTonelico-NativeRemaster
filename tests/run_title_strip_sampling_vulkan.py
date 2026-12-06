@@ -18,9 +18,10 @@ def main():
     args = parser.parse_args()
     work = args.work_dir.resolve()
     work.mkdir(parents=True, exist_ok=True)
-    shader = ROOT/'upstream/runtime/runtime/src/render/gpu/hwdraw.wgsl'
+    shader_root = ROOT/'upstream/runtime/engine/vulkan/shaders'
     fixture = ROOT/'tests/title_strip_sampling_vulkan.cpp'
-    paths = [shader, fixture, ROOT/'tests/vulkan_offscreen.hpp', HEADERS/'at1/vulkan.h', Path(__file__)]
+    paths = [path for path in sorted(shader_root.rglob('*')) if path.is_file()]
+    paths += [fixture, ROOT/'tests/vulkan_offscreen.hpp', HEADERS/'at1/vulkan.h', Path(__file__)]
 
     def hashes():
         return {str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest() for path in paths}
@@ -32,7 +33,7 @@ def main():
         *shlex.split(os.environ.get('CXX', 'c++')), '-std=c++20', '-O2', '-Wall', '-Wextra', '-Werror',
         '-I'+str(HEADERS), str(fixture), str(vulkan), f'-Wl,-rpath,{vulkan.parent}', '-o', str(binary),
     ], check=True, timeout=90)
-    completed = subprocess.run([binary, shader], capture_output=True, text=True, timeout=180)
+    completed = subprocess.run([binary], capture_output=True, text=True, timeout=180)
     if completed.returncode:
         raise RuntimeError(completed.stdout + completed.stderr)
     adapter, *rows = completed.stdout.splitlines()

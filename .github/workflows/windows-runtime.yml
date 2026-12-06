@@ -60,6 +60,15 @@ jobs:
           rustup default 1.93.0
           rustup target add x86_64-pc-windows-gnu
           "LIBCLANG_PATH=C:/Program Files/LLVM/bin" >> $env:GITHUB_ENV
+          choco install vulkan-sdk --version=1.4.350 -y --no-progress
+          if ($LASTEXITCODE -ne 0) { throw 'Vulkan SDK shader tool installation failed' }
+          $sdk = [Environment]::GetEnvironmentVariable('VULKAN_SDK', 'Machine')
+          if (-not $sdk) { throw 'Vulkan SDK installation did not publish VULKAN_SDK' }
+          "VULKAN_SDK=$sdk" >> $env:GITHUB_ENV
+          & "$sdk/Bin/glslangValidator.exe" --version
+          if ($LASTEXITCODE -ne 0) { throw 'glslangValidator unavailable' }
+          & "$sdk/Bin/spirv-val.exe" --version
+          if ($LASTEXITCODE -ne 0) { throw 'spirv-val unavailable' }
       - name: Resolve pinned SDK cache key
         id: cache-key
         run: |

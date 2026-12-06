@@ -1,0 +1,11 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_samplerless_texture_functions : require
+#define AT1_STOCK_LEVEL_ZERO true
+#include "raster_shading.glsl"
+layout(location=0) out vec4 result_color;
+void main() {
+    RasterVertex frag=discrete_fragment(raster_fragment());
+    PcSource source=pc_material_source(frag);
+    result_color=pc_material_color(source);
+}

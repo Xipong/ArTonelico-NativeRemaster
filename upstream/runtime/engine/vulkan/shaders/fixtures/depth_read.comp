@@ -1,0 +1,6 @@
+#version 450
+#extension GL_EXT_samplerless_texture_functions : require
+layout(local_size_x=8,local_size_y=8) in;
+layout(set=0,binding=0) uniform texture2D depth;
+layout(std430,set=0,binding=1) writeonly buffer Output { uint result[]; };
+void main(){uvec2 p=gl_GlobalInvocationID.xy;uvec2 size=uvec2(textureSize(depth,0));if(all(lessThan(p,size))) result[p.y*size.x+p.x]=floatBitsToUint(texelFetch(depth,ivec2(p),0).r);}

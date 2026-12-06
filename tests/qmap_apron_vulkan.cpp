@@ -175,18 +175,7 @@ struct ApronDepthProbe {
     ApronDepthProbe() : layout(g_device,{{
         vulkan_test::binding(0,At1VkDescriptor_SampledImage),
         vulkan_test::binding(1,At1VkDescriptor_StorageBuffer)}}) {
-        constexpr char code[]=R"(
-@group(0) @binding(0) var depth: texture_depth_2d;
-@group(0) @binding(1) var<storage,read_write> words: array<u32>;
-@compute @workgroup_size(8,8) fn main(@builtin(global_invocation_id) id: vec3<u32>) {
-    let size=textureDimensions(depth);
-    if (all(id.xy<size)) {
-        words[id.y*size.x+id.x]=bitcast<u32>(textureLoad(depth,vec2<i32>(id.xy),0));
-    }
-})";
-        auto shader=AT1_VK_SHADER_MODULE_DESCRIPTOR_INIT;
-        shader.code = {code,sizeof code-1};
-        const auto module=at1VkCompileShader(g_device,&shader);
+        const auto module=at1VkLoadShaderProgram(g_device,At1VkShaderProgram_FixtureDepthRead);
         auto desc=AT1_VK_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
         desc.compute.module=module;desc.compute.entryPoint={"main",4};
         desc.layout=layout.value;
