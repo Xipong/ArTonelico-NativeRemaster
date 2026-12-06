@@ -30,7 +30,7 @@ PROTECTED = re.compile(r'#[01][\x20-\x22\x24-\x7e]*|##|CR|IM[0-9A-Fa-f]{2}|SP[0-
 VIOLA_WORKBOOK_BASE_SHA256 = 'ae26b10c8e7a14a1ed1d0455a112f19d50d963eb3a4efe80d5932febf6b9a43e'
 RECIPE_TEMPLATES = {0x960a50: 1, 0x960a78: 1, 0x960af8: 3, 0x960b38: 4,
                     0x960b88: 4, 0x960bd8: 1, 0x960ee8: 1, 0x960ef8: 1, 0x960f18: 1}
-PICKUP_TEMPLATES = {0x90c2b0: 2, 0x90c2d0: 1}
+PICKUP_TEMPLATES = {0x90c278: 1, 0x90c2b0: 2, 0x90c2d0: 1}
 
 
 def template_slots(offset, source_tokens):

@@ -180,7 +180,7 @@ def retired_queue_cost(text, outputs, from_source=None):
             'wsi_acquired':acquired, 'wsi_presented':presented}
 
 
-def inspect(folder, frames, advanced, gpu, from_source=None):
+def inspect(folder, frames, advanced, gpu, from_source=None, render_percent=100):
     log = folder / 'native.log'
     text = log.read_text(errors='replace')
     stats = presentation_statistics(text)
@@ -195,9 +195,11 @@ def inspect(folder, frames, advanced, gpu, from_source=None):
     output = re.search(r'^\[audio\] default output (.+callback PCM16 stereo 48000 Hz)$', text, re.M)
     adapter = re.search(r'^\[gpu\] Vulkan: (.+)$', text, re.M)
     size = re.search(r'^\[video\] requested SDL client .*actual client (\d+x\d+), drawable (\d+x\d+);', text, re.M)
-    raster = re.search(r'^\[video\] native PC scene: render 100%, fitted (\d+x\d+), raster target (\d+x\d+)$', text, re.M)
-    if not raster or raster[1] != raster[2]:
-        raise ValueError(f'Native scene was not rendered at the full fitted resolution in {log}')
+    raster = re.search(rf'^\[video\] native PC scene: render {render_percent}%, fitted (\d+x\d+), raster target (\d+x\d+)$', text, re.M)
+    expected_raster = ('x'.join(str((int(size) * render_percent + 99) // 100) for size in raster[1].split('x'))
+                       if raster else None)
+    if not raster or raster[2] != expected_raster:
+        raise ValueError(f'Native scene did not use the requested fitted raster scale in {log}')
     audio_clock = re.search(r'^\[game-clock-replay\] audio_events=(\d+) delivered_bytes=(\d+) checked=(\d+)$', text, re.M)
     if not (output and adapter and size and audio_clock) or '(dummy)' in output[1]:
         raise ValueError(f'Missing native audio or drawable evidence in {log}')
@@ -253,7 +255,7 @@ def run(args, build, label, mode, fixture, reference=None, shader_seed=None):
     for press in args.press:
         command += ['--press', press]
     env = {k:v for k,v in os.environ.items() if not k.startswith(('PS2_', 'AT1_'))}
-    env.update(PS2_NO_LIMIT='0', PS2_PRESENT_MODE='fifo', PS2_PRESENT_FPS='60', PS2_RENDER_PERCENT='100',
+    env.update(PS2_NO_LIMIT='0', PS2_PRESENT_MODE='fifo', PS2_PRESENT_FPS='60', PS2_RENDER_PERCENT=str(args.render_percent),
                PS2_PC_DEFAULT_CARD='1', PS2_FRAME_LATENCY='0', PS2_FULLSCREEN='0', PS2_AUDIO_BUFFER='1024',
                PS2_WINDOW_WIDTH=str(args.width), PS2_WINDOW_HEIGHT=str(args.height), PS2_AUDIO_BACKGROUND='play',
                PS2_MASTER_VOLUME='100', PS2_PLAYER_LANGUAGE='japanese', PS2_PLAYER_SETTINGS=str(user / 'player-settings.ini'),
@@ -313,7 +315,7 @@ def run(args, build, label, mode, fixture, reference=None, shader_seed=None):
                 outputs = reader.result()
         else:
             cost = measure(command, env, folder, args)
-    results, rows = inspect(folder, stop, advanced, mode == 'gpu', getattr(args, 'gpu_from_source', None))
+    results, rows = inspect(folder, stop, advanced, mode == 'gpu', getattr(args, 'gpu_from_source', None), args.render_percent)
     results.update(decoder_witness(folder, args.out/'seed/audio-clock.tsv.sources.tsv'))
     results['guest'] = guest_witness(folder, stop, advanced)
     results['final_card_sha256'] = sha256(user / 'card.ps2')
@@ -352,6 +354,7 @@ def main():
     parser.add_argument('--outputs', type=int, nargs='+', help='Keep PPM files for these ordinals in addition to all-output RGB hashes')
     parser.add_argument('--width', type=int, default=2560)
     parser.add_argument('--height', type=int, default=1440)
+    parser.add_argument('--render-percent', type=int, choices=(50, 75, 100, 125, 150, 200), default=100)
     parser.add_argument('--rtc', type=int, default=1660000000)
     parser.add_argument('--pairs', type=int, default=3)
     parser.add_argument('--factor', type=float, default=10)

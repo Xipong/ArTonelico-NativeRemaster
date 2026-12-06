@@ -80,9 +80,6 @@
 #include <pthread.h>
 #endif
 
-extern const char kNativeCanvasShader[];
-extern const char kBlitShader[];
-extern const char kWindowUiShader[];
 
 namespace ps2::renderer::gpu {
 
@@ -1880,7 +1877,7 @@ SourceProgress submit_until(PresentationClock::time_point deadline) {
     const bool card_work=hw::scene_pending();
     if(card_work && source_stage!=SourceStage::uploaded) {
         const tail_trace::Scope plan("source-plan",trace_frame,g_commands.size());
-        const hitch_history::Scope cpu("source-plan","window",trace_frame,g_commands.size());
+        const hitch_history::Scope cpu("source-plan","graphics",trace_frame,g_commands.size());
         if(source_stage==SourceStage::unprepared) {
             hw::scene_prepare(g_param_records);
             source_stage=SourceStage::prepared;
@@ -2272,7 +2269,7 @@ bool init(Mode m, const SurfaceTarget *target) {
         return false;
     }
     std::fprintf(stderr, "[gpu] graphics API: Vulkan\n");
-    std::fprintf(stderr, "[gpu] shader route: WGSL -> Naga -> SPIR-V -> native Vulkan\n");
+    std::fprintf(stderr, "[gpu] shader route: build-validated SPIR-V -> native Vulkan\n");
     // Namespace-owned scenes predate the dynamically loaded Vulkan layers.
     // Retire their resources before those layers' process-exit destructors.
     static const bool shutdown_registered=[] {
@@ -2325,21 +2322,6 @@ bool init(Mode m, const SurfaceTarget *target) {
     At1VkDescriptorSetLayoutDescriptor ld=AT1_VK_DESCRIPTOR_SET_LAYOUT_DESCRIPTOR_INIT;
     ld.entryCount=3;ld.entries=le;g_layout=at1VkDeviceCreateDescriptorSetLayout(g_device,&ld);
 
-    // Native text coverage has its own immutable-buffer composition program.
-    At1VkShaderModuleDescriptor md = AT1_VK_SHADER_MODULE_DESCRIPTOR_INIT;
-    md.code = view(kNativeCanvasShader);
-    const auto compile_start = std::chrono::steady_clock::now();
-    // All compiler lanes join before this module can be released.
-    const auto module = std::unique_ptr<std::remove_pointer_t<At1VkShaderModule>, decltype([](At1VkShaderModule value) {
-        at1VkShaderModuleRelease(value);
-    })>(
-        at1VkCompileShader(g_device, &md));
-    if (!module) {
-        std::fprintf(stderr, "[gpu] shader module creation failed on %s; refusing partial renderer\n", g_shader_backend);
-        throw std::runtime_error("GPU shader module creation failed");
-    }
-    std::fprintf(stderr, "[shader-startup] backend=%s compiler=%s stage=module ms=%.0f\n", g_shader_backend, "naga",
-                 std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - compile_start).count());
     // Explicit caption groups also work without an editable text table.
     // Compile the material lane when any such group can publish a canvas.
     battle::active = battle::requested(os::env("PS2_AT1_NATIVE_LABELS"),os::env("PS2_AT1_BATTLE_TEXT"),
@@ -2348,8 +2330,7 @@ bool init(Mode m, const SurfaceTarget *target) {
     ensure_capacity();
 
     if (window_scene) {
-        hw::Context hc{g_device, g_layout, g_scale, kNativeCanvasShader, post::drain, g_discrete_adapter};
-        hc.startup_canvas_module=module.get();
+        hw::Context hc{g_device, g_layout, g_scale, post::drain, g_discrete_adapter};
         g_pc_scene = hw::scene_init(hc);
         if (!g_pc_scene) throw std::runtime_error("native PC scene initialization failed");
         hw::scene_visual_reset();
@@ -2540,12 +2521,10 @@ struct SurfaceFragment {
     const char *vertex="vs";
     bool unorm_only{};
 };
-bool create_surface_programs(SurfaceShader &shader,const char *source,At1VkDescriptorSetLayout bindings,
+bool create_surface_programs(SurfaceShader &shader,At1VkShaderProgram program_id,At1VkDescriptorSetLayout bindings,
         SurfacePrograms &program,std::initializer_list<SurfaceFragment> fragments,bool blending) {
     if(!shader.module) {
-        auto descriptor=AT1_VK_SHADER_MODULE_DESCRIPTOR_INIT;
-        descriptor.code=view(source);
-        shader.module=at1VkCompileShader(g_device,&descriptor);
+        shader.module=at1VkLoadShaderProgram(g_device,program_id);
         if(!shader.module)return false;
     }
     if(!shader.layout) {
@@ -3299,7 +3278,7 @@ static void publish_target(const hw::SceneSurfaceBinding &target,
     const bool trace_bank=target.display_chart && hitch_history::enabled();
     const auto source=ps2::renderer::input_source_frame();
     {
-        const hitch_history::Scope flush(trace_bank ? "display-bank-flush-batch" : nullptr,"window",source,
+        const hitch_history::Scope flush(trace_bank ? "display-bank-flush-batch" : nullptr,"graphics",source,
                                         target.color,g_batch.prims.size()/kPrimWords,std::chrono::microseconds(250));
         flush_all();
     }
@@ -3332,12 +3311,12 @@ static void publish_target(const hw::SceneSurfaceBinding &target,
     clear.trace_display_bank=trace_bank;
     hw::scene_position(static_cast<std::uint32_t>(g_commands.size()));
     {
-        const hitch_history::Scope bind(trace_bank ? "display-bank-bind-target" : nullptr,"window",source,
+        const hitch_history::Scope bind(trace_bank ? "display-bank-bind-target" : nullptr,"graphics",source,
                                        target.color,target.depth,std::chrono::microseconds(250));
         hw::scene_display_target(clear);
     }
     if(value.enabled) {
-        const hitch_history::Scope record(trace_bank ? "display-bank-record-clear" : nullptr,"window",source,
+        const hitch_history::Scope record(trace_bank ? "display-bank-record-clear" : nullptr,"graphics",source,
                                          target.color,target.depth,std::chrono::microseconds(250));
         hw::scene_batch(clear,false);
     }
@@ -3353,9 +3332,9 @@ void publish_display(const ::at1::display_resources::Turn &turn) {
     std::array<hw::SceneSurfaceBinding,2> bindings{};
     const auto source_frame=ps2::renderer::input_source_frame();
     const auto flags=turn.draw_bank | (unsigned(turn.initializing)<<1) | (unsigned(turn.clear.enabled)<<2);
-    hitch_history::mark("display-bank-selection","window",source_frame,turn.resources->colors[turn.draw_bank].value,flags);
+    hitch_history::mark("display-bank-selection","graphics",source_frame,turn.resources->colors[turn.draw_bank].value,flags);
     {
-        const hitch_history::Scope bind("display-bank-bind-resources","window",source_frame,
+        const hitch_history::Scope bind("display-bank-bind-resources","graphics",source_frame,
                                        turn.source_counter,turn.draw_bank,std::chrono::microseconds(250));
         for(unsigned bank=0;bank<2;++bank) {
             bindings[bank]={turn.resources->colors[bank].value,turn.resources->depth.value,
@@ -3979,23 +3958,6 @@ SourceProgress publish_source_until(const DisplaySource &src,scene_source::Frame
 
 namespace {
 
-// The overlay's shader: a triangle that covers the viewport (set to the panel's rectangle), each pixel read from the buffer.
-constexpr const char *kOverlayShader = R"(
-struct Rect { x: u32, y: u32, width: u32, height: u32 };
-@group(0) @binding(0) var<storage, read> pixels: array<u32>;
-@group(0) @binding(1) var<uniform> rect: Rect;
-@vertex
-fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
-    let p = vec2<f32>(f32((i << 1u) & 2u), f32(i & 2u));
-    return vec4<f32>(p * 2.0 - 1.0, 0.0, 1.0);
-}
-@fragment
-fn fs(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
-    let x = min(u32(max(at.x - f32(rect.x), 0.0)), rect.width - 1u);
-    let y = min(u32(max(at.y - f32(rect.y), 0.0)), rect.height - 1u);
-    return unpack4x8unorm(pixels[y * rect.width + x]);
-}
-)";
 
 // A panel resize publishes its new buffer and descriptor together.
 struct OverlayAllocation {
@@ -4077,14 +4039,14 @@ static bool select_surface_programs() {
         if(g_surface_programs.empty() && !prepare_surface_resources())return false;
         auto &pending=g_surface_programs.emplace_back(SurfacePrograms{g_surface_format});
         auto blit=std::async(std::launch::async,[&pending] {
-            return create_surface_programs(g_blit_shader,kBlitShader,g_blit_layout,pending,
+            return create_surface_programs(g_blit_shader,At1VkShaderProgram_Blit,g_blit_layout,pending,
                 {{"fs",&SurfacePrograms::blit},{"fs_native_size",&SurfacePrograms::native_size},
                  {"fs_area",&SurfacePrograms::area,"vs_area",true}},false);
         });
         auto window=std::async(std::launch::async,[&pending] {
-            return create_surface_programs(g_window_shader,kWindowUiShader,g_window_layout,pending,{{"fs",&SurfacePrograms::window}},true);
+            return create_surface_programs(g_window_shader,At1VkShaderProgram_WindowUi,g_window_layout,pending,{{"fs",&SurfacePrograms::window}},true);
         });
-        const bool overlay=create_surface_programs(g_overlay_shader,kOverlayShader,g_overlay.layout,pending,{{"fs",&SurfacePrograms::overlay}},true);
+        const bool overlay=create_surface_programs(g_overlay_shader,At1VkShaderProgram_Overlay,g_overlay.layout,pending,{{"fs",&SurfacePrograms::overlay}},true);
         const bool blit_ready=blit.get(),window_ready=window.get();
         if(!blit_ready || !window_ready || !overlay) {
             release_surface_programs(pending);
@@ -4311,7 +4273,7 @@ PictureAdmission present_scheduled_picture() {
     visual::reused_scene+=bool(reused);
     ++g_submits;
     session_timing::session.rendered(visual::rendered,sample.epoch,encode_begin,submitted_at);
-    session_timing::session.phase({"visual-record-submit","window",g_picture.frame,
+    session_timing::session.phase({"visual-record-submit","graphics",g_picture.frame,
         sample.epoch,std::uint64_t(std::max<std::int64_t>(0,sample.time_ns)),encode_begin,submitted_at});
     static const bool queue_timing=[] {
         const auto *v=std::getenv("AT1_VK_QUEUE_TIMING");return v && std::strcmp(v,"1")==0;

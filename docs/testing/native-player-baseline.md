@@ -76,7 +76,7 @@ python tools/benchmark_player_cost.py \
   --present-frame 600 --present-frame 650 --output /path/to/new-results
 ```
 
-The default is 2560×1440 at 100% and a 60 Hz presentation cap. The driver first
+The default is 2560×1440 at 100% and a 60 Hz presentation cap. Both route drivers accept `--render-percent 125` to reproduce a 3200×1800 render target for a 2560×1440 fitted image. The driver first
 compares decoded pixels at the requested source frames. It then alternates the
 two builds across three CPU/GPU run pairs, each with fresh process and user
 data. Within each CPU or GPU pair, both revisions must deliver the same source

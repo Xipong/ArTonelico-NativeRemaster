@@ -8,8 +8,5 @@
     "Cargo.toml": "bdb1037d0d7210ea91d48e8c4e5a9b4773672fa2fa9a1883dd6ec2375c74859a",
     "LICENSE-MIT": "ad41be6cc6538b29b9346648f41432b5e460bad6be073b5eeaa41320ea2921dc",
     "LICENSE-APACHE": "0178e21322b0e88aa3aeb3146f6a9611bc1f8df6d98bdfb34be28b9dd56a8107"
-  },
-  "gfx-rs/rspirv@8afc3d0ac8e158128cd1410bb2e4b4c26ab11bb4": {
-    "LICENSE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
   }
 }

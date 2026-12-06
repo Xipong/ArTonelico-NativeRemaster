@@ -52,6 +52,8 @@ runs:
         fi
         test -f "$libclang"
         export LIBCLANG_PATH="$libclang"
+        sudo apt-get update -qq
+        sudo apt-get install -y --no-install-recommends glslang-tools spirv-tools
         rustup toolchain install 1.93.0 --profile minimal
         rustup default 1.93.0
         python -B tools/build_vulkan.py --sdk "$RUNNER_TEMP/at1-vulkan" --target-dir "$RUNNER_TEMP/at1-vulkan-target"

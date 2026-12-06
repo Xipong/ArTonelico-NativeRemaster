@@ -7,7 +7,6 @@
 #include "render/gpu/present_capture.hpp"
 #include "ps2/native_video.hpp"
 #include <atomic>
-#include <fstream>
 #include <iostream>
 #include <stdexcept>
 
@@ -25,9 +24,9 @@ void message(At1VkStringView m) {
 
 int main(int argc, char **argv) {
     try {
-        require(argc == 4, "usage: present_capture_vulkan.exe blit.wgsl client-width client-height");
+        require(argc == 3, "usage: present_capture_vulkan.exe client-width client-height");
 
-        const U width = std::stoul(argv[2]), height = std::stoul(argv[3]);
+        const U width = std::stoul(argv[1]), height = std::stoul(argv[2]);
         constexpr U sw = 2560, sh = 1792;
         SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         const auto hinstance = GetModuleHandleW(nullptr);
@@ -81,12 +80,8 @@ int main(int argc, char **argv) {
         config.usage = At1VkTextureUsage_ColorAttachment | capture.extra_usage(); config.presentMode = At1VkPresentMode_Fifo;
         at1VkSurfaceConfigure(surface, &config);
 
-        std::ifstream shader(ps2::os::path(argv[1]), std::ios::binary);
-        const std::string contents{std::istreambuf_iterator<char>(shader), {}};
-        require(!contents.empty(), "blit WGSL");
-        auto md = AT1_VK_SHADER_MODULE_DESCRIPTOR_INIT;
-        md.code = {contents.data(), contents.size()};
-        auto module = at1VkCompileShader(device, &md);
+        auto module = at1VkLoadShaderProgram(device, At1VkShaderProgram_Blit);
+        require(module, "shipping blit program");
         auto target = AT1_VK_COLOR_TARGET_STATE_INIT; target.format = format;
         auto fs = AT1_VK_FRAGMENT_STATE_INIT; fs.module = module; fs.entryPoint = text("fs"); fs.targets = &target; fs.targetCount = 1;
         auto pd = AT1_VK_RENDER_PIPELINE_DESCRIPTOR_INIT; pd.vertex.module = module; pd.vertex.entryPoint = text("vs"); pd.fragment = &fs;

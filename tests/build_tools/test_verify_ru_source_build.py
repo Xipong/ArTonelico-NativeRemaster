@@ -83,13 +83,13 @@ with pathlib.Path('observed.jsonl').open('a') as out:
         (project_native / 'at1_native_controller.cpp').write_text('int controller;')
         (generated / 'table.cpp').write_bytes(b'// generated fake')
         (native / 'CMakeCache.txt').write_text('CMAKE_CACHEFILE_DIR:INTERNAL=Z:/mapped build\n')
-        (native / 'hw_wgsl.cpp').write_bytes(b'// actual CMake-generated shader unit')
+        (native / 'generated_fixture.cpp').write_bytes(b'// actual CMake-generated translation unit')
         commands = [{'file': 'C:/generated/table.cpp'},
                     {'file': 'C:/runtime/runtime/src/memory.cpp'},
                     {'file': 'C:/runtime/host/window.cpp', 'command': '-DAT1_EMBEDDED_PLAYER'},
                     {'file': 'C:/at1_native_controller.cpp'},
                     {'file': 'C:/port_launcher.cpp', 'command': '-DAT1_EMBEDDED_PLAYER'},
-                    {'file': 'Z:/mapped build/hw_wgsl.cpp'}]
+                    {'file': 'Z:/mapped build/generated_fixture.cpp'}]
         (native / 'compile_commands.json').write_text(json.dumps(commands))
         for name in ('libps2game.a', 'libps2runtime.a', 'build.ninja'):
             (native / name).write_bytes(b'new fake evidence')
@@ -103,7 +103,7 @@ with pathlib.Path('observed.jsonl').open('a') as out:
                 runner.compile_contract(native, runtime, generated)
             (objects / 'table.cpp.obj').write_bytes(b'fake object')
             result = runner.compile_contract(native, runtime, generated)
-            commands[-1]['file'] = 'C:/foreign/hw_wgsl.cpp'
+            commands[-1]['file'] = 'C:/foreign/generated_fixture.cpp'
             (native / 'compile_commands.json').write_text(json.dumps(commands))
             with self.assertRaisesRegex(ValueError, 'foreign compile source'):
                 runner.compile_contract(native, runtime, generated)

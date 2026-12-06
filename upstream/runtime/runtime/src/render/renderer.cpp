@@ -352,6 +352,7 @@ bool submit_world_work(authored_scene::transport::WorkStream<Capacity,Work> &str
         // Publish before waiting: the consumer must be able to retire a lease.
         // Short retries can fill the entire shared journal before the
         // selected source window is over. Keep the actual wait intervals.
+        const hitch_history::Scope pressure("world-stream-full","ee",frame_count(),kind,Capacity);
         const tail_trace::Scope stall("ee-world-lease-wait", frame_count(),kind,0,
                                       std::chrono::microseconds(50));
         queue::render().flush();
@@ -759,6 +760,7 @@ bool resolve_world_uv(std::span<const std::shared_ptr<scene_source::WorldUvValue
     auto request=std::make_shared<WorldUvReadback>();
     request->values=values;request->result=result;
     const auto pointer=reinterpret_cast<std::uintptr_t>(request.get());
+    const hitch_history::Scope wait("world-uv-readback","ee",frame_count(),values.size());
     queue::render().post_boundary({queue::kWorldUvResolve, 0, 0, pointer});
     for (auto done=request->done.load(std::memory_order_acquire);!done;done=request->done.load(std::memory_order_acquire))
         queue::wait(request->done,done);
@@ -949,6 +951,7 @@ bool publish_native_ui(NativeUiWork &&work) {
         using authored_scene::transport::Publish;
         if(status==Publish::queued)return true;
         if(status!=Publish::full)return false;
+        const hitch_history::Scope pressure("ui-stream-full","ee",frame_count());
         const tail_trace::Scope stall("ee-native-ui-lease-wait",frame_count());
         queue::render().flush();
         g_native_ui.wait_for_space(queue::wait);
@@ -1614,6 +1617,7 @@ void post_present() {
             if(status==Publish::queued)break;
             if(status!=Publish::full)throw std::runtime_error("native source publication failed");
             queue::render().flush();
+            const hitch_history::Scope pressure("picture-stream-full","ee",source.token,source.epoch);
             g_queued_pictures.wait_for_space(queue::wait);
         }
     }
@@ -1665,7 +1669,7 @@ Rendered render_pending(bool surface,const std::function<void(const DisplayPictu
         const bool trace_message = hitch_history_on && (h.type == queue::kWorldScene || h.type == queue::kAuthoredScene ||
             h.type == queue::kNativeUi || h.type == queue::kPresent || h.type == queue::kFlush ||
             h.type == queue::kWorldUvResolve || h.type == queue::kNativeCapture || h.type == queue::kVblank);
-        const hitch_history::Scope message(trace_message ? "render-message" : nullptr, "window", next_seal, h.type, h.arg0,
+        const hitch_history::Scope message(trace_message ? "render-message" : nullptr, "graphics", next_seal, h.type, h.arg0,
                                           std::chrono::microseconds(250));
         switch (h.type) {
         case queue::kWorldScene:
@@ -1980,6 +1984,7 @@ void state(ps2::state::Stream &s) {
     g_state_error = {};
     const auto seen = g_state_done.load(std::memory_order_acquire);
     const std::uintptr_t target = reinterpret_cast<std::uintptr_t>(&s);
+    const hitch_history::Scope wait("render-state-transfer","ee",frame_count(),seen);
     queue::render().post_boundary({queue::kState, 0, 0, target});
     while (g_state_done.load(std::memory_order_acquire) == seen) queue::wait(g_state_done, seen);
     if (g_state_error) std::rethrow_exception(g_state_error);

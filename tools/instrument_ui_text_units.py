@@ -196,11 +196,14 @@ def instrument_recipe_message(source, image):
 # any clobber, and the real stock-copy and popup continuations.
 PICKUP_WORDS = {
     0x19be8c:0x27bdfdc0, 0x19bed8:0x0c0b64b3, 0x19bf6c:0x0c04c9fd,
+    0x19bf4c:0x0c0f5a46, 0x19bf50:0x27a60100,
     0x19bf84:0x0c0f5a46, 0x19bf88:0x0200382d, 0x19bf9c:0x0c0f5a46, 0x19bfa0:0x27a60100,
     0x19bfac:0x0c0f5bd4, 0x19bfb0:0x03a0282d, 0x19bfd4:0x27bdffe0,
     0x19c010:0x0c04fcf0, 0x19c014:0x240a0001,
     0x2d92cc:0x27bdffd0, 0x2d94a8:0x0c0f5a46, 0x2d94ac:0,
     0x13f3d0:0x0c04fb62, 0x13f2e0:0x0c0f5bd4, 0x13f2e8:0xae300040,
+    0x1be998:0x0c066ff5, 0x1be99c:0x0220202d, 0x1bec00:0x0c066ff5, 0x1bec04:0x0200202d,
+    0x1c08dc:0x0c066ff5, 0x1c08e0:0x0220202d, 0x1c8f44:0x0c066ff5, 0x1c8f48:0x0220202d,
 }
 PICKUP_PINS = (
     ('0026',0x19be8c,0x19bfd4,'1cf62d69993e4b8ee0b454f124dace068b2696ce719c6d061f21bc28813d13fb'),
@@ -237,7 +240,8 @@ def instrument_field_pickup(sources, image):
             raise ValueError(f'Field pickup complete AOT body drift {lo:08X}')
     result = {}
     for unit, captures, labels in (
-        ('0026', ((0x19bf84, 'c.r[7].d[0] = c.r[16].d[0] + 0ull;'),
+        ('0026', ((0x19bf4c, 'set32(c.r[6], c.r[29].w[0] + 256u);'),
+                  (0x19bf84, 'c.r[7].d[0] = c.r[16].d[0] + 0ull;'),
                   (0x19bf9c, 'set32(c.r[6], c.r[29].w[0] + 256u);')), (0x19be8c,0x19bfb4)),
         ('0027', ((0x19c010, 'set32(c.r[10], 0u + 1u);'),), (0x19c018,)),
         ('0076', ((0x2d94a8, ''),), ()),

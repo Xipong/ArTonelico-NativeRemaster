@@ -73,7 +73,7 @@ def build(ref, data, args, sdk, work, bench, boundary):
     bounds.write_bytes(boundary)
     shader = work / 'shaders.cpp'
     shader.write_bytes(b'\n'.join(f'extern const char {sym}[]=R"AT1('.encode() + (bound / GPU / name).read_bytes()
-                                 + b')AT1";' for sym, name in SHADERS.items()))
+                                 + b')AT1";' for sym, name in SHADERS.items() if (bound / GPU / name).is_file()))
     engine = bound / RUNTIME / 'engine'
     runtime = bound / RUNTIME / 'runtime'
     sources = [source, bounds, shader,
@@ -153,9 +153,13 @@ def run(binary, args, workload):
                       if 'shader route:' in line or 'shader compiler:' in line]
     texture_hashes = re.findall(r'hash[07]=([0-9a-f]{16})', texture)
     rows = [list(map(float, line.split()[1:])) for line in stdout.splitlines() if line.startswith('SAMPLE ')]
+    startup = [list(map(float, line.split()[1:])) for line in stdout.splitlines() if line.startswith('STARTUP ')]
+    if len(startup) != 1 or len(startup[0]) != 3 or any(not math.isfinite(x) or x < 0 for x in startup[0]) or not 0 < startup[0][0] <= startup[0][2]:
+        raise RuntimeError(f'invalid component startup output:\n{stdout}\n{stderr}')
     if len(texture_hashes) != 2 or len(rows) != args.samples or any(not 0 < a <= b or cpu < 0 for a, b, cpu in rows):
         raise RuntimeError(f'invalid benchmark output:\n{stdout}\n{stderr}')
     return {'adapter': adapter, 'compiler_route': settings_proof, 'texture': texture, 'hashes': texture_hashes,
+            'startup_ms': dict(zip(('gpu_init_wall', 'gpu_init_thread_cpu', 'first_completed_frame_wall'), startup[0])),
             'batch_ms': rows}
 
 
@@ -236,13 +240,19 @@ def main():
                   measurements=[])
     binaries = {ref: build(ref, archives[ref], args, sdks[ref], Path(os.environ['AGENT_OBJ_DIR']) / ref[:12], bench, boundary)
                 for ref in revisions}
+    # Compare physical adapter/driver identity and output hashes, not the
+    # compiler route: a shader migration intentionally changes that route.
+    report['component_binary_bytes'] = {ref: path.stat().st_size for ref, path in binaries.items()}
+    report['renderer_library_bytes'] = {ref: (sdk / ('lib/at1_vulkan.dll' if windows else 'lib/libat1_vulkan.so')).stat().st_size for ref, sdk in sdks.items()}
+    report['scope'] = 'headless synthetic component, fixture SDK; not full PLAYER startup/size or isolated GPU timestamp timings'
+    report['driver_cache'] = 'ambient driver cache; each leg is a fresh process, not a proven cold driver cache'
     adapter = None
     for workload in ('resident', 'stream'):
         expected = None
         for i in range(args.repeats):
             for ref in revisions[::(-1 if i % 2 else 1)]:
                 leg = run(binaries[ref], args, workload)
-                identity = (leg['adapter'], leg['compiler_route'])
+                identity = leg['adapter']
                 adapter = adapter or identity
                 expected = expected or leg['hashes']
                 if identity != adapter or leg['hashes'] != expected:
@@ -250,6 +260,11 @@ def main():
                 leg.update(revision=ref, workload=workload, repeat=i + 1, **metrics(leg['batch_ms']))
                 report['measurements'].append(leg)
                 print(json.dumps({k: v for k, v in leg.items() if k != 'batch_ms'}), flush=True)
+    report['startup_aggregate_ms'] = [dict(revision=ref, workload=workload, **{
+        key: statistics.median(leg['startup_ms'][key] for leg in report['measurements']
+                               if (leg['revision'], leg['workload']) == (ref, workload))
+        for key in ('gpu_init_wall', 'gpu_init_thread_cpu', 'first_completed_frame_wall')})
+        for workload in ('resident', 'stream') for ref in revisions]
     report['aggregate'] = [dict(revision=ref, workload=workload,
                                 **metrics([row for leg in report['measurements']
                                            if (leg['revision'], leg['workload']) == (ref, workload)

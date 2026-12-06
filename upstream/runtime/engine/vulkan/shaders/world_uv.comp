@@ -1,0 +1,24 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "world_model.glsl"
+layout(local_size_x=1) in;
+layout(std140,set=0,binding=2) uniform PoseUniform { WorldView world_view_uniform; };
+layout(std430,set=1,binding=0) writeonly buffer UvResult { uvec4 world_uv_result[]; };
+layout(std140,set=1,binding=1) uniform UvOperation { uvec4 world_uv_operation; };
+void main() {
+    world_view=world_view_uniform;
+    ModelResult value=world_model_vertex(world_uv_operation.x);
+    uvec2 result=uvec2(0u);
+    switch (world_uv_operation.y) {
+        case 1u: result=floatBitsToUint(value.stq.xy); break;
+        case 2u: result=value.raw_color; break;
+        case 3u: {
+            precise vec2 xy=value.clip.xy*model_reciprocal(value.clip.w);
+            result=uvec2(model_fixed(xy.x,4u),model_fixed(xy.y,4u));
+            break;
+        }
+        case 4u: result=floatBitsToUint(value.clip.xy*model_reciprocal(value.clip.w)); break;
+        default: break;
+    }
+    world_uv_result[world_uv_operation.z]=uvec4(result,0u,0u);
+}

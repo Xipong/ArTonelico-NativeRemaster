@@ -26,9 +26,9 @@ def main():
     obj, out = (Path(os.environ[key]) for key in ('AGENT_OBJ_DIR', 'AGENT_OUT_DIR'))
     binary, fixture = obj / 'present-capture.exe', Path(__file__).with_name('present_capture_vulkan.cpp')
     renderer = RUNTIME / 'src/render/gpu'
-    shader = renderer / 'blit.wgsl'
     private_launch = ROOT / 'tools/windows_private_launch.ps1'
-    files = [renderer / name for name in ('gpu.cpp', 'present_capture.hpp', 'blit.wgsl')]
+    files = [renderer / name for name in ('gpu.cpp', 'present_capture.hpp')]
+    files += sorted((ROOT / 'upstream/runtime/engine/vulkan/shaders').glob('blit*'))
     files += [RUNTIME / 'include/ps2/native_video.hpp', RUNTIME / 'include/ps2/presentation_blit.hpp',
               RUNTIME / 'include/ps2/os.hpp',
               ROOT / 'native/at1_camera_projection.hpp', VULKAN / 'include/at1/vulkan.h',
@@ -55,7 +55,7 @@ def main():
         log, cfg = run / 'native.log', run / 'launch.json'
         sentinel = b'original capture; do not overwrite'
         (run / 'present_00045.ppm').write_bytes(sentinel)
-        command = [win(binary), win(shader), str(width), str(height)]
+        command = [win(binary), str(width), str(height)]
         # Set PATH for exactly this fixture process; the Windows dir is needed
         # both to find native system DLLs and to load the system Vulkan loader.
         native_path = win(VULKAN / 'lib') + r';C:\Windows\System32;C:\Windows'

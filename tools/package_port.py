@@ -186,7 +186,7 @@ RU_BATTLE_FORMAT_FIELDS = {
 }
 NAMED_TEXT_PART = re.compile(r'\{\{|\}\}|\{([a-z]+)\}|[^{}]+')
 SOURCE_SUFFIXES = {'.py', '.cpp', '.hpp', '.h', '.cc', '.c', '.cxx', '.hxx', '.inc', '.inl', '.md', '.txt',
-                   '.json', '.toml', '.lock', '.rs', '.ini', '.patch', '.ps1', '.sh', '.cmake', '.wgsl', '.ttf', '.svg', '.rgba', '.html'}
+                   '.json', '.toml', '.lock', '.rs', '.ini', '.patch', '.ps1', '.sh', '.cmake', '.glsl', '.vert', '.frag', '.comp', '.ttf', '.svg', '.rgba', '.html'}
 SOURCE_AGENT_DOCS = ('.github/AGENTS.md', 'game-data/AGENTS.md')
 FORBIDDEN_SUFFIXES = {*RETIRED_DISC_SUFFIXES, '.elf', '.rpk', '.evd', '.a', '.o', '.obj', '.exe', '.dll', '.pdb', '.map',
                       '.pyc', '.csv', '.tsv', '.xlsx', '.at1ovl', '.at1ru', '.at1text', '.at1ui', '.at1labels', '.at1layout', '.at1res', '.dds', '.zip', '.bin', '.idx', '.ps2'}
@@ -643,8 +643,11 @@ def validate_native_sources(args, bound: dict) -> dict:
             contained(args.runtime_source, name.removeprefix('upstream/runtime/'))
         else:
             contained(args.project, name)
-    if HD_NATIVE_SOURCES[HD_SAMPLING_SOURCE] not in cmake:
-        fail('native source absent from runtime CMake consumer: ' + HD_SAMPLING_SOURCE)
+    # The Rust Vulkan crate owns shader sources; its complete inventory is
+    # already bound by the runtime source manifest. Verify the actual consumer.
+    shader_registry = contained(args.runtime_source, 'engine/vulkan/build.rs').read_text()
+    if 'raster_color.frag' not in shader_registry:
+        fail('native raster shader absent from Vulkan build registry')
     return result
 
 
@@ -853,7 +856,7 @@ def inventory_dependencies(payload: Payload) -> dict:
                     fail('unbundled runtime dependency: ' + name + ' -> ' + dep)
                 resolutions[kind + ':' + dep] = resolution
         result[name] = {**info, 'resolutions': resolutions}
-    result['dynamic_loads'] = {'vulkan': 'Vulkan 1.3+ loader; ash/Naga/gpu-allocator linked in the native renderer',
+    result['dynamic_loads'] = {'vulkan': 'Vulkan 1.3+ loader; ash/gpu-allocator linked in the native renderer',
                                'live_compilers': 'EE/VU live compilation disabled at game startup',
                                'limits': 'PE closure is not a GPU/audio/gameplay/Proton acceptance test'}
     return result
@@ -1379,7 +1382,7 @@ def prepare(args):
         add_project_sources(payload, args.project, exclude={'config/gs-portable-source-binding.json', 'config/gs-external-source-binding.json'})
         add_source_tree(payload, args.runtime_source, runtime, 'upstream/runtime')
         dependencies = {'compile_time_only': ['Clang/llvm-mingw', 'CMake', 'Ninja',
-                                               'Python 3.10+', 'SDL2 2.32.10 devel', 'Rust 1.93+, libclang, native Vulkan ash/Naga (Cargo.lock)'],
+                                               'Python 3.10+', 'SDL2 2.32.10 devel', 'Rust 1.93+, libclang, native Vulkan ash/gpu-allocator (Cargo.lock), glslangValidator and spirv-val'],
                         'original_game': 'matching boot.elf for code regeneration; import component data offline for runtime use',
                         'reproducibility': 'source/input provenance; not a bit-for-bit reproducible binary claim'}
     payload.add('NOTICES.md', (
@@ -2245,15 +2248,18 @@ def verify_archive(path: Path) -> dict:
             required.add(notice)
             if manifest['kind'] == 'source':
                 required |= hd_public | {'upstream/runtime/' + n for n in hd_sources.values()}
-                shader = 'upstream/runtime/runtime/src/render/gpu/hwdraw.wgsl'
+                shader = HD_SAMPLING_SOURCE
                 required.add(shader)
                 for public, staged in hd_sources.items():
                     for member in (public, 'upstream/runtime/' + staged):
                         if member in names and manifest['files'][member]['sha256'] != canonical[public]:
                             fail('archive native HD source binding mismatch: ' + member)
-                if cmake is not None and any(path not in cmake for path in
-                        (b'runtime/src/render/gpu/at1_hd_textures.cpp', b'runtime/src/render/gpu/hwdraw.wgsl')):
+                if cmake is not None and b'runtime/src/render/gpu/at1_hd_textures.cpp' not in cmake:
                     fail('archive native HD CMake consumer missing')
+                registry = 'upstream/runtime/engine/vulkan/build.rs'
+                required.add(registry)
+                if registry in names and b'raster_color.frag' not in archive.read(registry):
+                    fail('archive native raster shader registry missing')
                 header = 'upstream/runtime/runtime/src/render/gpu/at1_hd_xxhash.h'
                 if notice in names and header in names:
                     data = archive.read(header)

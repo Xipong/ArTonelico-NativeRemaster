@@ -33,12 +33,8 @@ struct Context {
     At1VkDevice device;
     At1VkDescriptorSetLayout layout;
     std::uint32_t scale;
-    const char *canvas_shader;
     void (*drain_pending_submit)() = nullptr; // synchronous callers have no worker to drain
     bool discrete_adapter = false;
-    // Borrowed only for synchronous scene_init. The caller supplies the
-    // already validated native canvas module.
-    At1VkShaderModule startup_canvas_module{};
 };
 bool try_motion_allocation(const std::function<bool()> &allocate);
 

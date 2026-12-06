@@ -39,99 +39,6 @@ class SurfaceResampler {
     std::shared_ptr<const void> rgb_source_;
     std::array<std::uint32_t,8> rgb_header_{};
     At1VkDescriptorSet rgb_group_{};
-    static constexpr char shader_[]=R"WGSL(
-struct Charts { source:vec4f, destination:vec4f, depth:vec4f, }
-@group(0) @binding(0) var source_color:texture_2d<f32>;
-@group(0) @binding(1) var source_integer:texture_2d<u32>;
-@group(0) @binding(2) var source_depth:texture_depth_2d;
-@group(0) @binding(3) var<uniform> chart:Charts;
-@vertex fn vertex(@builtin(vertex_index) i:u32)->@builtin(position) vec4f {
-    let positions=array<vec2f,3>(vec2f(-1.0,-1.0),vec2f(3.0,-1.0),vec2f(-1.0,3.0));
-    return vec4f(positions[i],0.0,1.0);
-}
-struct Planes { @location(0) color:vec4f, @location(1) integer:u32, @builtin(frag_depth) depth:f32, }
-fn source_pixel(position:vec2f, plane:vec4f)->vec2i {
-    let destination=position/chart.destination.xy;
-    let canonical=(destination.x-0.5*(1.0-chart.destination.z))/chart.destination.z;
-    let source=vec2f(plane.z*canonical+0.5*(1.0-plane.z),destination.y);
-    return clamp(vec2i(floor(source*plane.xy)),vec2i(0),vec2i(plane.xy)-vec2i(1));
-}
-@fragment fn color_only(@builtin(position) position:vec4f)->@location(0) vec4f {
-    return textureLoad(source_color,source_pixel(position.xy,chart.source),0);
-}
-struct DepthPlanes { @location(0) integer:u32, @builtin(frag_depth) depth:f32, }
-@fragment fn depth_only(@builtin(position) position:vec4f)->DepthPlanes {
-    let pixel=source_pixel(position.xy,chart.depth);
-    return DepthPlanes(textureLoad(source_integer,pixel,0).x,textureLoad(source_depth,pixel,0));
-}
-@fragment fn fragment(@builtin(position) position:vec4f)->Planes {
-    let color_pixel=source_pixel(position.xy,chart.source);
-    let depth_pixel=source_pixel(position.xy,chart.depth);
-    return Planes(textureLoad(source_color,color_pixel,0),textureLoad(source_integer,depth_pixel,0).x,
-                  textureLoad(source_depth,depth_pixel,0));
-}
-)WGSL";
-    static constexpr char restore_shader_[]=R"WGSL(
-struct Snapshot { width:u32, top:u32, rows:u32, count:u32, samples:array<u32>, }
-@group(0) @binding(0) var<storage,read> source:Snapshot;
-@vertex fn vertex(@builtin(vertex_index) i:u32)->@builtin(position) vec4f {
-    let positions=array<vec2f,3>(vec2f(-1.0,-1.0),vec2f(3.0,-1.0),vec2f(-1.0,3.0));
-    return vec4f(positions[i],0.0,1.0);
-}
-struct Planes { @location(0) color:vec4f, @location(1) integer:u32, @builtin(frag_depth) depth:f32, }
-@fragment fn fragment(@builtin(position) position:vec4f)->Planes {
-    let pixel=vec2u(position.xy);
-    let index=(pixel.y-source.top)*source.width+pixel.x;
-    let color=source.samples[index];
-    let rgba=vec4u(color,color>>8u,color>>16u,color>>24u)&vec4u(255u);
-    return Planes(vec4f(rgba)/255.0,source.samples[source.count+index],
-                  bitcast<f32>(source.samples[source.count*2u+index]));
-}
-struct DepthPlanes { @location(0) integer:u32, @builtin(frag_depth) depth:f32, }
-@fragment fn depth_only(@builtin(position) position:vec4f)->DepthPlanes {
-    let pixel=vec2u(position.xy);
-    let index=(pixel.y-source.top)*source.width+pixel.x;
-    return DepthPlanes(source.samples[index],bitcast<f32>(source.samples[source.count+index]));
-}
-)WGSL";
-    static constexpr char rgb_shader_[]=R"WGSL(
-struct Image { size:vec4u, chart:vec4u, samples:array<u32>, }
-@group(0) @binding(0) var<storage,read> source:Image;
-@group(0) @binding(1) var captured_color:texture_2d<f32>;
-@group(0) @binding(2) var<uniform> capture_chart:vec4f;
-@vertex fn vertex(@builtin(vertex_index) i:u32)->@builtin(position) vec4f {
-    let positions=array<vec2f,3>(vec2f(-1.0,-1.0),vec2f(3.0,-1.0),vec2f(-1.0,3.0));
-    return vec4f(positions[i],0.0,1.0);
-}
-@fragment fn fragment(@builtin(position) position:vec4f)->@location(0) vec4f {
-    let normalized=position.xy/vec2f(source.size.zw);
-    let scale=bitcast<f32>(source.chart.x);
-    let canonical=vec2f((normalized.x-0.5*(1.0-scale))/scale,normalized.y);
-    let outside_x=canonical.x<0.0 || canonical.x>=1.0;
-    let fade=source.chart.y;
-    if(canonical.y<0.0 || canonical.y>=1.0 || (outside_x && fade==0u)) { discard; }
-    let source_x=floor(canonical.x*f32(source.size.x));
-    let column=u32(clamp(source_x,0.0,f32(source.size.x-1u)));
-    let row=min(u32(canonical.y*f32(source.size.y)),source.size.y-1u);
-    let value=source.samples[row*source.size.x+column];
-    var rgb=vec3u(value,value>>8u,value>>16u)&vec3u(255u);
-    if(outside_x) {
-        let color=source.chart.z;
-        let surround=vec3u(color,color>>8u,color>>16u)&vec3u(255u);
-        let distance=max(-source_x-1.0,source_x-f32(source.size.x));
-        let weight=u32(min(distance,f32(fade)));
-        rgb=(rgb*(fade-weight)+surround*weight)/fade;
-    }
-    return vec4f(vec3f(rgb)/255.0,0.0);
-}
-@fragment fn captured(@builtin(position) position:vec4f)->@location(0) vec4f {
-    let dest=position.xy/capture_chart.xy;
-    let x=(dest.x-0.5)*(capture_chart.z/capture_chart.w)+0.5;
-    let size=vec2i(textureDimensions(captured_color));
-    let pixel=clamp(vec2i(floor(vec2f(x,dest.y)*vec2f(size))),vec2i(0),size-vec2i(1));
-    return textureLoad(captured_color,pixel,0);
-}
-)WGSL";
     static void record_rgb(At1VkEncoder encoder,At1VkTexture destination,
                            At1VkRenderPipeline pipeline,At1VkDescriptorSet group,
                            std::optional<std::array<std::uint8_t,4>> clear) {
@@ -233,11 +140,9 @@ struct Image { size:vec4u, chart:vec4u, samples:array<u32>, }
                         At1VkStringView entry_point) {
         if(device_!=device) {reset();device_=device;}
         if(pipeline && layout)return;
-        auto module_desc=AT1_VK_SHADER_MODULE_DESCRIPTOR_INIT;
-        module_desc.code={rgb_shader_,sizeof(rgb_shader_)-1};
-        if(!rgb_module_)rgb_module_=at1VkCompileShader(device,&module_desc);
+        if(!rgb_module_)rgb_module_=at1VkLoadShaderProgram(device,At1VkShaderProgram_SurfaceRgb);
         const auto module=rgb_module_;
-        if(!module)throw std::runtime_error("Cannot compile native RGB surface upload");
+        if(!module)throw std::runtime_error("Cannot load native RGB surface upload");
         auto descriptor=AT1_VK_RENDER_PIPELINE_DESCRIPTOR_INIT;
         descriptor.vertex.module=module;descriptor.vertex.entryPoint={"vertex",6};
         auto target=AT1_VK_COLOR_TARGET_STATE_INIT;
@@ -260,10 +165,8 @@ struct Image { size:vec4u, chart:vec4u, samples:array<u32>, }
     void initialize(At1VkDevice device) {
         if(device_!=device) {reset();device_=device;}
         if(pipeline_)return;
-        auto module_desc=AT1_VK_SHADER_MODULE_DESCRIPTOR_INIT;
-        module_desc.code={shader_,sizeof(shader_)-1};
-        const auto module=at1VkCompileShader(device,&module_desc);
-        if(!module)throw std::runtime_error("Cannot compile native surface resize");
+        const auto module=at1VkLoadShaderProgram(device,At1VkShaderProgram_SurfaceResize);
+        if(!module)throw std::runtime_error("Cannot load native surface resize");
         auto descriptor=AT1_VK_RENDER_PIPELINE_DESCRIPTOR_INIT;
         descriptor.vertex.module=module;descriptor.vertex.entryPoint={"vertex",6};
         std::array<At1VkColorTargetState,2> targets{AT1_VK_COLOR_TARGET_STATE_INIT,AT1_VK_COLOR_TARGET_STATE_INIT};
@@ -303,10 +206,8 @@ struct Image { size:vec4u, chart:vec4u, samples:array<u32>, }
         if(at1VkDeviceGetLimits(device,&limits)!=At1VkStatus_Success)
             throw std::runtime_error("Cannot query native surface restore limits");
         restore_buffer_limit_=std::min(limits.maxBufferSize,limits.maxStorageBufferBindingSize);
-        auto module_desc=AT1_VK_SHADER_MODULE_DESCRIPTOR_INIT;
-        module_desc.code={restore_shader_,sizeof(restore_shader_)-1};
-        const auto module=at1VkCompileShader(device,&module_desc);
-        if(!module)throw std::runtime_error("Cannot compile native surface restore");
+        const auto module=at1VkLoadShaderProgram(device,At1VkShaderProgram_SurfaceRestore);
+        if(!module)throw std::runtime_error("Cannot load native surface restore");
         auto descriptor=AT1_VK_RENDER_PIPELINE_DESCRIPTOR_INIT;
         descriptor.vertex.module=module;descriptor.vertex.entryPoint={"vertex",6};
         std::array<At1VkColorTargetState,2> targets{AT1_VK_COLOR_TARGET_STATE_INIT,AT1_VK_COLOR_TARGET_STATE_INIT};

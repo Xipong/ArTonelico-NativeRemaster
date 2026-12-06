@@ -226,7 +226,12 @@ int main(int argc, char **argv) try {
     need(workload == "resident" || workload == "stream", "invalid workload");
     const auto warmup = count(argv[2]), samples = count(argv[3]);
     const bool stream = workload == "stream";
+    using Dur = std::chrono::duration<double, std::milli>;
+    const auto init_begin = Clock::now();
+    const auto init_cpu_begin = thread_cpu_ms();
     need(init(Mode::primary, nullptr), "headless GPU init failed");
+    const auto init_end = Clock::now();
+    const auto init_cpu = thread_cpu_ms() - init_cpu_begin;
     prove_adapter();
     native_scene_extent(qhd_w, qhd_h, gs_w, gs_h, true);
     hw::scene_surface_bindings({hw::SceneSurfaceBinding{101,103,PSMCT32,PSMZ32,gs_w,gs_h},
@@ -244,12 +249,14 @@ int main(int argc, char **argv) try {
     // Preflight boundary/texture oracle; then warm all eight input phases.
     render(0);
     fence();
+    const auto first_frame_end = Clock::now();
     const auto before = verify(seal, 0);
+    std::printf("STARTUP %.6f %.6f %.6f\n", Dur(init_end - init_begin).count(),
+                init_cpu, Dur(first_frame_end - init_begin).count());
     for (U sample = 0; sample < warmup; ++sample) {
         for (U phase = 0; phase < batch_size; ++phase) render(phase);
         fence();
     }
-    using Dur = std::chrono::duration<double, std::milli>;
     std::vector<std::array<double, 3>> times(samples);
     for (auto &sample : times) {
         const auto cpu = thread_cpu_ms();

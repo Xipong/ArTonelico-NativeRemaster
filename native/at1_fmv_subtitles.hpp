@@ -450,8 +450,30 @@ struct Movie {
     std::optional<ending99::Track> shurelia;
 };
 
+inline bool read_ending(Movie &m, unsigned marker, std::span<const std::uint8_t> &input) {
+    if (m.record == 94)
+        return marker == 0x40000000u && m.rate == 30000 && m.frames == 5760 &&
+               m.bytes == 74960896 && m.sha == ending94::sfd_sha &&
+               m.width == ending94::width && m.height == ending94::height &&
+               ending94::read(m.cast.emplace(),input) &&
+               ending94::vocal::read(m.vocal.emplace(),input) &&
+               ending94::staff::read(m.staff.emplace(),input);
+    if (m.record == 95)
+        return marker == 0x20000000u && m.rate == ending95::rate && m.frames == ending95::frames &&
+               m.bytes == ending95::bytes && m.sha == ending95::sfd_sha &&
+               m.width == ending95::width && m.height == ending95::height &&
+               ending95::read(m.ending31.emplace(),input);
+    return m.record == 99 && marker == 0x10000000u && m.rate == 30000 && m.frames == ending99::frames &&
+           m.bytes == 34545664 && m.sha == ending99::sfd_sha &&
+           m.width == ending99::width && m.height == ending99::height &&
+           ending99::read(m.shurelia.emplace(),input);
+}
+
+inline constexpr auto ignore_ending_cost=[] { return [](const Movie &,std::size_t,bool) {}; };
+
+template <class ObserveEnding = decltype(ignore_ending_cost)>
 inline std::optional<std::vector<Movie>> parse(
-        std::shared_ptr<const std::uint8_t[]> wire, std::size_t size) {
+        std::shared_ptr<const std::uint8_t[]> wire, std::size_t size, ObserveEnding observe_ending = ignore_ending_cost) {
     if (!wire || size > max_pack_size || size < 44) return {};
     std::span<const std::uint8_t> input(wire.get(),size);
     constexpr std::array<std::uint8_t,8> magic{'A','T','1','F','M','V','0','9'};
@@ -483,30 +505,12 @@ inline std::optional<std::vector<Movie>> parse(
         unsigned patches{};
         if (!get(m.record,m.rate,m.frames,m.bytes,m.width,m.height) || !get_array(m.sha) || !get(patches)) return {};
         if (i && result.back().record >= m.record) return {};
-        if (m.record == 94) {
-            if (patches != cast_marker || m.rate != 30000 || m.frames != 5760 ||
-                m.bytes != 74960896 || m.sha != ending94::sfd_sha ||
-                m.width != ending94::width || m.height != ending94::height ||
-                !ending94::read(m.cast.emplace(),input) ||
-                !ending94::vocal::read(m.vocal.emplace(),input) ||
-                !ending94::staff::read(m.staff.emplace(),input)) return {};
-            result.push_back(std::move(m));
-            continue;
-        }
-        if (m.record == 95) {
-            if (patches != 0x20000000u || m.rate != ending95::rate || m.frames != ending95::frames ||
-                m.bytes != ending95::bytes || m.sha != ending95::sfd_sha ||
-                m.width != ending95::width || m.height != ending95::height ||
-                !ending95::read(m.ending31.emplace(),input)) return {};
-            result.push_back(std::move(m));
-            continue;
-        }
-        // A separate cast roll, with no writes to the following Japanese staff.
-        if (m.record == 99) {
-            if (patches != 0x10000000u || m.rate != 30000 || m.frames != ending99::frames ||
-                m.bytes != 34545664 || m.sha != ending99::sfd_sha ||
-                m.width != ending99::width || m.height != ending99::height ||
-                !ending99::read(m.shurelia.emplace(),input)) return {};
+        if (m.record == 94 || m.record == 95 || m.record == 99) {
+            const auto report=observe_ending();
+            const auto available=input.size();
+            const bool valid=read_ending(m,patches,input);
+            report(m,available-input.size(),valid);
+            if (!valid) return {};
             result.push_back(std::move(m));
             continue;
         }

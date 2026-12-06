@@ -12,14 +12,17 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import re
+import math
+import struct
 import shlex
 import subprocess
 import sys
 
 from vulkan_fixture import HEADERS, ROOT, library_path
 
-SHADER=ROOT/'upstream/runtime/runtime/src/render/gpu/window_ui.wgsl'
+SHADER_ROOT=ROOT/'upstream/runtime/engine/vulkan'
+SHADER_SOURCES=[SHADER_ROOT/'shaders'/name for name in
+                ('window_ui.vert','window_ui.frag','window_ui_common.glsl')] + [SHADER_ROOT/'build.rs']
 PROBE_SOURCES = [ROOT/'tests/window_ui_vulkan.cpp', ROOT/'tests/vulkan_offscreen.hpp',
                  HEADERS/'at1/vulkan.h']
 BACKENDS = {'vulkan': 'Vulkan', 'vulkan-cpu': 'Vulkan'}
@@ -59,7 +62,7 @@ class WindowReadback:
         self.lib.window_adapter.restype = ctypes.c_char_p
         self.lib.window_error.restype = ctypes.c_char_p
         self.lib.window_read.argtypes = [
-            ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int,
+            ctypes.c_void_p, ctypes.c_int,
             ctypes.POINTER(ctypes.c_float), ctypes.c_uint, ctypes.c_uint,
             ctypes.c_char_p, ctypes.c_size_t, ctypes.c_char_p, ctypes.c_size_t,
             ctypes.POINTER(ctypes.c_uint32), ctypes.c_uint32, ctypes.c_void_p,
@@ -75,16 +78,16 @@ class WindowReadback:
     def close(self):
         self.lib.window_close(self.handle)
 
-    def __call__(self, code, fmt, width, height, canvas, *, fit=None, draws=None):
+    def __call__(self, fmt, width, height, canvas, *, fit=None, draws=None, logical=None):
         import numpy as np
         draw_bytes = (self.work/'draws.bin').read_bytes() if draws is None else bytes(draws)
         atlas = (self.work/'atlas.bin').read_bytes()
-        surface = self.Surface(width, height, *canvas['logical'])
+        surface = self.Surface(width, height, *(canvas['logical'] if logical is None else logical))
         scissor = self.Scissor(*fit) if fit is not None else None
         pixels = np.empty((height, width, 4), dtype=np.uint8)
         bgra = fmt == 'bgra8unorm'
         if not self.lib.window_read(
-            self.handle, code.encode(), bgra, surface, width, height,
+            self.handle, bgra, surface, width, height,
             draw_bytes, len(draw_bytes), atlas, len(atlas), scissor,
             canvas.get('first_instance', 0), pixels.ctypes.data,
         ):
@@ -160,14 +163,14 @@ def main():
     parser.add_argument('--work-dir',type=Path,required=True)
     parser.add_argument('--backend', choices=BACKENDS, default='vulkan')
     args=parser.parse_args();work=args.work_dir.resolve();work.mkdir(parents=True,exist_ok=True)
-    paths=[SHADER,ROOT/'native/at1_window_ui.hpp',ROOT/'native/at1_ui_coordinates.hpp',
+    paths=[*SHADER_SOURCES,ROOT/'native/at1_window_ui.hpp',ROOT/'native/at1_ui_coordinates.hpp',
            ROOT/'tests/window_ui_gpu_fixture.cpp',*PROBE_SOURCES,Path(__file__)]
     hashes={str(path.relative_to(ROOT)):hashlib.sha256(path.read_bytes()).hexdigest() for path in paths}
     fixture=work/('window-ui-fixture.exe' if os.name == 'nt' else 'window-ui-fixture')
     subprocess.run([*shlex.split(os.environ.get('CXX','g++')),'-std=c++20','-O2','-I'+str(ROOT/'native'),str(ROOT/'tests/window_ui_gpu_fixture.cpp'),'-o',str(fixture)],check=True)
     render = WindowReadback(work, args.backend)
     try:
-        report = check_pixels(render, fixture, work, SHADER.read_text(), hashes)
+        report = check_pixels(render, fixture, work, hashes)
     finally:
         render.close()
     if hashes!={str(path.relative_to(ROOT)):hashlib.sha256(path.read_bytes()).hexdigest() for path in paths}:
@@ -176,10 +179,10 @@ def main():
     print(json.dumps(report,indent=2))
 
 
-def check_pixels(render, fixture, work, shader, hashes):
+def check_pixels(render, fixture, work, hashes):
     import numpy as np
 
-    report={'scope':'shipping full-window WGSL + actual C++ Packet encoder; source-cell coverage/nearest oracle, no game acceptance',
+    report={'scope':'shipping full-window SPIR-V + actual C++ Packet encoder; source-cell coverage/nearest oracle, no game acceptance',
             'adapter':render.adapter,'graphics':'native-vulkan','source_sha256':hashes,'cases':[]}
     # Both surface formats, full window/aspect changes, high DPI and fractional
     # display scale. The 4K page still uses its owned24/96 source glyphs directly.
@@ -189,7 +192,7 @@ def check_pixels(render, fixture, work, shader, hashes):
         subprocess.run([str(fixture),str(work),str(width),str(height),str(cw),str(ch)],check=True,capture_output=True,text=True)
         canvas=json.loads((work/'reference.json').read_text());want=reference(canvas,width,height)
         for fmt in ['rgba8unorm','bgra8unorm']:
-            got=render(shader,fmt,width,height,canvas)
+            got=render(fmt,width,height,canvas)
             error=np.abs(got.astype(np.int16)-want.astype(np.int16))
             bad=np.max(error,axis=2)>2
             if np.any(bad):
@@ -204,15 +207,27 @@ def check_pixels(render, fixture, work, shader, hashes):
     width,height,cw,ch=1920,1080,1920,1080
     subprocess.run([str(fixture),str(work),str(width),str(height),str(cw),str(ch)],check=True,capture_output=True,text=True)
     canvas=json.loads((work/'reference.json').read_text());want=reference(canvas,width,height)
+    # Perturb only input packets: the negative controls now execute the
+    # identical build-validated production program instead of compiling WGSL.
+    original=(work/'draws.bin').read_bytes()
+    rounded=bytearray(original)
+    ignored_uv=bytearray(original)
+    for offset in range(0,len(original),48):
+        bounds=struct.unpack_from('<4f',original,offset)
+        rounded_bounds=tuple(map(math.floor,bounds))
+        if rounded_bounds[2]>rounded_bounds[0] and rounded_bounds[3]>rounded_bounds[1]:
+            struct.pack_into('<4f',rounded,offset,*rounded_bounds)
+        side,_,image_height=struct.unpack_from('<3I',original,offset+20)
+        if side & 0x80000000:
+            struct.pack_into('<4f',ignored_uv,offset+32,0,0,side&0x0fffffff,image_height)
     mutations={
-        'source640x448':shader.replace('surface.logical','vec2<f32>(640.0,448.0)'),
-        'rounded-logical-origin':re.sub(r'let d=(draws\[[^]]+\]);',r'var d=\1; d.bounds=floor(d.bounds);',shader),
-        'ignored-image-uv':shader.replace('let source_scale=(d.uv.zw-d.uv.xy)/(d.bounds.zw-d.bounds.xy);','let source_scale=size/(d.bounds.zw-d.bounds.xy);').replace('+d.uv.xy','+vec2<f32>(0.0)'),
+        'source640x448':dict(logical=[640.0,448.0]),
+        'rounded-logical-origin':dict(draws=rounded),
+        'ignored-image-uv':dict(draws=ignored_uv),
     }
     report['negative_controls']=[]
-    for name,code in mutations.items():
-        if code==shader:raise RuntimeError('negative control did not change the shader: '+name)
-        got=render(code,'rgba8unorm',width,height,canvas)
+    for name,kwargs in mutations.items():
+        got=render('rgba8unorm',width,height,canvas,**kwargs)
         count=int(np.count_nonzero(np.max(np.abs(got.astype(np.int16)-want.astype(np.int16)),axis=2)>2))
         if count==0:raise AssertionError('undetected regression: '+name)
         report['negative_controls'].append({'mutation':name,'mismatch_pixels':count});print(f'PASS rejected {name}: {count} mismatching pixels',flush=True)

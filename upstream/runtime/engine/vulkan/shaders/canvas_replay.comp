@@ -1,0 +1,20 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_samplerless_texture_functions : require
+layout(local_size_x=8,local_size_y=8) in;
+#include "canvas_blend.glsl"
+layout(rgba8,set=0,binding=7) uniform image2D replay_color;
+layout(set=0,binding=8) uniform texture2D replay_ink;
+layout(std140,set=0,binding=10) uniform HeldCanvas {
+    uvec4 bounds;
+    uvec4 preserve_alpha;
+} replay_canvas;
+void main() {
+    uvec4 bounds = replay_canvas.bounds;
+    if (any(greaterThanEqual(gl_GlobalInvocationID.xy,bounds.zw))) return;
+    uvec4 ink = uvec4(roundEven(texelFetch(replay_ink,ivec2(gl_GlobalInvocationID.xy),0)*255.0));
+    if (ink.a == 0u) return;
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy+bounds.xy);
+    uvec4 dst = uvec4(roundEven(imageLoad(replay_color,p)*255.0));
+    imageStore(replay_color,p,pc_scene_canvas_over(dst,ink,replay_canvas.preserve_alpha.x));
+}

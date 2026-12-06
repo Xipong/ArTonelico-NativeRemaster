@@ -234,7 +234,7 @@ def stage_complete_native_runtime(runtime):
                  'runtime/include/ps2/recipe_pointer_setter.hpp', 'runtime/include/ps2/items_target_setter.hpp',
                  'runtime/include/ps2/battle_pointer_setter.hpp', 'runtime/include/ps2/native_video.hpp',
                  'runtime/src/at1_encounter_gauge.cpp', 'runtime/include/at1_inventory_quantity.hpp',
-                 'runtime/src/render/gpu/hwdraw.wgsl'):
+                 'engine/vulkan/shaders/raster_sampling.glsl', 'engine/vulkan/build.rs'):
         target = runtime / name
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes((original / name).read_bytes())

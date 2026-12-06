@@ -1,0 +1,4 @@
+#version 450
+layout(local_size_x=1) in;
+layout(r32ui,set=0,binding=0) uniform writeonly uimage2D dst;
+void main(){imageStore(dst,ivec2(0),uvec4(0x5678abcdu));}

@@ -71,15 +71,7 @@ struct ScopedDepthWrite {
 std::shared_ptr<ScopedDepthWrite> authored_write(At1VkTexture depth) {
     auto work=std::make_shared<ScopedDepthWrite>();
     work->depth=depth;
-    auto shader=AT1_VK_SHADER_MODULE_DESCRIPTOR_INIT;
-    shader.code ={R"WGSL(
-@vertex fn vs(@builtin(vertex_index) i:u32)->@builtin(position) vec4<f32> {
-    let p=array<vec2<f32>,3>(vec2<f32>(-1.,-1.),vec2<f32>(3.,-1.),vec2<f32>(-1.,3.));
-    return vec4<f32>(p[i],0.,1.);
-}
-@fragment fn fs()->@builtin(frag_depth) f32 { return bitcast<f32>(0x3e000001u); }
-)WGSL",AT1_VK_STRLEN};
-    const auto module=at1VkCompileShader(g_device,&shader);
+    const auto module=at1VkLoadShaderProgram(g_device,At1VkShaderProgram_FixtureDepthWrite);
     auto pipeline=AT1_VK_RENDER_PIPELINE_DESCRIPTOR_INIT;
     pipeline.vertex.module=module;
     pipeline.vertex.entryPoint={"vs",2};

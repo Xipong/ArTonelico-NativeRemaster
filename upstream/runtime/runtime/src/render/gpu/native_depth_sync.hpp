@@ -51,35 +51,6 @@ private:
     bool build_depth_sync(bool derive) {
         const unsigned mode=unsigned(derive);
         if (depth_sync_pipeline_[mode]) return true;
-        std::string source=R"WGSL(
-@group(0) @binding(0) var source:texture_depth_2d;
-struct Export { region:vec4u, preserve_float:u32, }
-@group(0) @binding(1) var<uniform> params:Export;
-)WGSL";
-        source+=derive ? R"WGSL(
-@group(0) @binding(2) var output_depth:texture_storage_2d<r32uint,write>;
-fn export_depth(at:vec2<i32>,value:f32)->u32 {
-    if (params.preserve_float!=0u) { return bitcast<u32>(value); }
-    return u32(clamp(round(value*16777216.0),0.0,16777215.0));
-}
-)WGSL" : R"WGSL(
-@group(0) @binding(2) var output_depth:texture_storage_2d<r32uint,read_write>;
-fn export_depth(at:vec2<i32>,value:f32)->u32 {
-    // Only the D32 ceiling represents more than one exact integer.
-    if (value==16777215.0/16777216.0) {
-        return max(0xffffffu,textureLoad(output_depth,at).x);
-    }
-    return u32(clamp(round(value*16777216.0),0.0,16777215.0));
-}
-)WGSL";
-        source+=R"WGSL(
-@compute @workgroup_size(8,8)
-fn main(@builtin(global_invocation_id) id:vec3<u32>) {
-    if(any(id.xy>=params.region.zw)) {return;}
-    let at=vec2<i32>(params.region.xy+id.xy);
-    textureStore(output_depth,at,vec4<u32>(export_depth(at,textureLoad(source,at,0)),0u,0u,0u));
-}
-)WGSL";
         At1VkDescriptorSetLayoutEntry e[3]={AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT,AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT,
                                            AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT};
         e[0].visibility=e[1].visibility=e[2].visibility=At1VkShaderStage_Compute;
@@ -92,8 +63,8 @@ fn main(@builtin(global_invocation_id) id:vec3<u32>) {
         if(!binding) return false;
         auto pd=AT1_VK_PIPELINE_LAYOUT_DESCRIPTOR_INIT;pd.descriptorSetLayoutCount=1;pd.descriptorSetLayouts=&binding;
         const auto layout=at1VkDeviceCreatePipelineLayout(device_,&pd);
-        auto md=AT1_VK_SHADER_MODULE_DESCRIPTOR_INIT;
-        md.code = {source.data(),source.size()};const auto module=at1VkCompileShader(device_,&md);
+        const auto module=at1VkLoadShaderProgram(device_,derive ? At1VkShaderProgram_DepthExport
+                                                               : At1VkShaderProgram_DepthPreserve);
         if(layout && module) {
             auto cd=AT1_VK_COMPUTE_PIPELINE_DESCRIPTOR_INIT;cd.layout=layout;cd.compute.module=module;cd.compute.entryPoint={"main",4};
             cd.label=derive?At1VkStringView{"native depth export",AT1_VK_STRLEN}:

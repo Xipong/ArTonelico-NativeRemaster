@@ -1377,51 +1377,29 @@ mod tests {
     }
 
     unsafe fn baseline_shader_outputs(device: At1VkDevice) {
-        let shader = at1VkCompileShader(
-            device,
-            &At1VkShaderModuleDescriptor {
-                code: message_view(
-                    r#"
-                @group(0) @binding(0) var<storage, read_write> output: array<u32>;
-                override value: u32 = 0u;
-                @compute @workgroup_size(1) fn cs() { output[0] = value; }
-                @vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
-                    let p = array<vec2f, 3>(vec2f(-1.0, -1.0), vec2f(3.0, -1.0), vec2f(-1.0, 3.0));
-                    return vec4f(p[i], 0.0, 1.0);
-                }
-                @fragment fn fs() -> @location(0) vec4f { return vec4f(1.0, 0.0, 0.0, 1.0); }
-            "#,
-                ),
-                ..Default::default()
-            },
-        );
+        let shader = at1VkLoadShaderProgram(device, At1VkShaderProgram_FixtureBaseline);
         assert!(!shader.is_null());
         let (compute_layout, compute_group_layout) = storage_pipeline_layout(device);
         let graphics_layout = at1VkDeviceCreatePipelineLayout(device, &At1VkPipelineLayoutDescriptor::default());
         assert!(!graphics_layout.is_null());
         let mut compute = Vec::new();
-        // Include repeated specialization and a different value. Actual
-        // results must survive releasing every source/native shader module.
-        for value in [7.0, 31.0, 7.0] {
-            let constant = At1VkConstantEntry {
-                key: message_view("value"),
-                value,
-            };
+        // Include repeated prepared stages and a different profile. Results
+        // must survive releasing every public shader module.
+        for value in [7u32, 31u32, 7u32] {
             let pipeline = at1VkDeviceCreateComputePipeline(
                 device,
                 &At1VkComputePipelineDescriptor {
                     layout: compute_layout,
                     compute: At1VkComputeState {
                         module: shader,
-                        entryPoint: message_view("cs"),
-                        constantCount: 1,
-                        constants: &constant,
+                        entryPoint: message_view(if value == 7 { "cs7" } else { "cs31" }),
+                        ..Default::default()
                     },
                     ..Default::default()
                 },
             );
             assert!(!pipeline.is_null());
-            compute.push((pipeline, value as u32));
+            compute.push((pipeline, value));
         }
         let color = At1VkColorTargetState {
             format: At1VkTextureFormat_RGBA8Unorm,
@@ -1593,35 +1571,7 @@ mod tests {
     }
 
     unsafe fn shared_storage_and_local_layout_readback(device: At1VkDevice) {
-        let shader = at1VkCompileShader(
-            device,
-            &At1VkShaderModuleDescriptor {
-                code: message_view(
-                    r#"
-                struct SharedLayout {
-                    values: array<vec2<u32>, 3>,
-                    matrix: mat2x2<f32>,
-                    stamp: u32,
-                }
-                @group(0) @binding(0) var<storage, read_write> data: SharedLayout;
-                @compute @workgroup_size(1) fn cs() {
-                    var local = SharedLayout(
-                        array<vec2<u32>, 3>(vec2u(11, 13), vec2u(17, 19), vec2u(23, 29)),
-                        mat2x2<f32>(vec2f(2, 3), vec2f(5, 7)),
-                        11u,
-                    );
-                    data = local;
-                    local = data;
-                    local.values[1].y += u32(local.matrix[1].x);
-                    data.values = local.values;
-                    data.matrix = local.matrix;
-                    data.stamp = local.stamp + local.values[1].y;
-                }
-            "#,
-                ),
-                ..Default::default()
-            },
-        );
+        let shader = at1VkLoadShaderProgram(device, At1VkShaderProgram_FixtureSharedLayout);
         assert!(!shader.is_null());
         let (layout, group_layout) = storage_pipeline_layout(device);
         let pipeline = at1VkDeviceCreateComputePipeline(

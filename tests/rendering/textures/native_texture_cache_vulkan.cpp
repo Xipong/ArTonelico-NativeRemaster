@@ -139,6 +139,30 @@ void retired_sampled_storage() {
     expect(f.gpu,next_gpu->texture,0x80222222u);
 }
 
+void same_layout_retirement() {
+    Fixture f;
+    constexpr unsigned count=24;
+    std::array<source::Texture,count> sources;
+    std::array<std::shared_ptr<hw::DecodedTexture>,count> values;
+    for(unsigned i=0;i<count;++i) {
+        sources[i]=f.native(1+i,8,8,0x80400000u+i);
+        values[i]=f.decoder.acquire(sources[i]);
+    }
+    expect(f.gpu,values[0]->texture,0x80400000u); // complete every admission upload
+    f.images.clear(); // only the explicitly held sources retain the old pixel identities
+    const auto before=allocations;
+    for(unsigned i=0;i<count;++i) {
+        const auto texture=values[i]->texture;
+        values[i].reset();
+        sources[i]={};
+        sources[i]=f.native(1+i,8,8,0x80500000u+i);
+        values[i]=f.decoder.acquire(sources[i]);
+        require(values[i]->texture==texture && allocations==before,
+                "the only retired compatible allocation is found among all held revisions");
+    }
+    for(unsigned i=0;i<count;++i)expect(f.gpu,values[i]->texture,0x80500000u+i);
+}
+
 void replacement_leases() {
     Fixture f;
     const auto image=f.replacement(8,8,0x80abcde0u);
@@ -391,7 +415,7 @@ int main(int argc,char **argv) {
     if(argc!=2)return 2;
     const std::string_view test=argv[1];
     if(test=="native-leases")native_leases();
-    else if(test=="retired-storage")retired_sampled_storage();
+    else if(test=="retired-storage"){retired_sampled_storage();same_layout_retirement();}
     else if(test=="replacement-leases")replacement_leases();
     else if(test=="oversized-native")oversized(false);
     else if(test=="oversized-replacement")oversized(true);

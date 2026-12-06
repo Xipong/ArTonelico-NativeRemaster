@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Production Vulkan renderer, full production scene WGSL, no game or assets.
+"""Production Vulkan renderer, prepared scene programs, no game or assets.
 
 Run under agent-storage with agent-python, e.g. --backend vulkan-cpu.
 """
@@ -17,7 +17,7 @@ import numpy as np
 from vulkan_test_support import COMPILER, VULKAN, require_windows_fixture, sha, winpath
 
 ROOT = Path(__file__).resolve().parents[1]
-SHADER = Path('upstream/runtime/runtime/src/render/gpu/hwdraw.wgsl')
+SHADERS = Path('upstream/runtime/engine/vulkan/shaders')
 SIDE = 16
 
 
@@ -231,11 +231,11 @@ def main():
                          b''.join(pack(case, art(case), marked) for case in CASES))
         paths[marked] = path
 
-    def run(label, shader, marked):
+    def run(label, marked):
         rgba = obj / f'{label}.rgba'
         def quote(s):
             return "'" + s.replace("'", "''") + "'"
-        paths_in = (exe, shader, paths[marked], rgba)
+        paths_in = (exe, paths[marked], rgba)
         argv = [*map(str, paths_in), args.backend]
         if not software:
             args_win = [*map(winpath, paths_in), args.backend]
@@ -247,10 +247,10 @@ def main():
         assert proc.returncode == 0 and f'PASS PC scene shader cases={len(CASES)}' in proc.stdout
         return np.fromfile(rgba, 'u1').reshape(len(CASES), SIDE, SIDE, 4)
 
-    shader = ROOT / SHADER
-    plain = run('unmarked', shader, False)
-    actual = run('marked', shader, True)
-    report = {'backend': args.backend, 'shader_sha256': sha(shader), 'vulkan_sha256': sha(dll), 'cases': []}
+    plain = run('unmarked', False)
+    actual = run('marked', True)
+    shader_sources = {str(path.relative_to(ROOT)): sha(path) for path in sorted((ROOT / SHADERS).rglob('*')) if path.is_file()}
+    report = {'backend': args.backend, 'shader_sha256': shader_sources, 'vulkan_sha256': sha(dll), 'cases': []}
     for case, result, old in zip(CASES, actual, plain):
         assert np.any(old[..., 3]), (case.name, 'must cover actual pixels')
         changed = int(np.count_nonzero(np.any(result != old, axis=-1)))
