@@ -24,7 +24,7 @@ int main(int argc,char **) {
     // failed Present is not evidence that a different image became visible.
     for(unsigned n=1;n<=(argc>1 ? 6u : 5u);++n)
         journal.push({n,10,1,n<=2 ? 100u : n==3 ? 101u : 102u,n+5,1'000'000+n*4'000'000,
-            n*4'000'000,n*4'000'000+1'000'000,n*4'000'000+2'000'000,n!=3});
+            n*4'000'000,n*4'000'000+1'000'000,n*4'000'000+2'000'000,n!=3,n==1 ? -1 : 350000});
     journal.finish(stdout);
     journal.finish(stdout); // a shutdown callback must not duplicate evidence
     std::puts("[at1-gpu-queue] submit=6 elapsed_ns=2000000");
@@ -50,6 +50,8 @@ int main(int argc,char **) {
     assert result['unchanged_visual_states'] == 2
     assert result['changed_visual_state_gaps']['max_ms'] == 12
     assert result['physical_display_latency'] is None
+    assert result['render_thread_cpu']['p95_ms'] == .35
+    assert result['render_thread_cpu_coverage'] == .8
     log.write_text(subprocess.check_output([binary, 'overflow'], text=True))
     with pytest.raises(ValueError, match='overflowed'):
         timing.load(log)

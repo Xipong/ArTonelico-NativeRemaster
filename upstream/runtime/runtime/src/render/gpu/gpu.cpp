@@ -146,6 +146,7 @@ struct DisplayReceipt {
     at1::dialogue_scene::Receipt side;
     desktop_input::GeometryReceipt geometry;
     SurfaceWorker::Clock::time_point begin{}, submitted{};
+    std::int64_t thread_cpu_ns{-1};
 } display_receipt;
 
 void acknowledge_present(const DisplayReceipt &image, bool success, const SurfaceWorker::Completion &completion) {
@@ -3482,7 +3483,7 @@ void collect_display() {
     if(auto *journal=host_presentation::visual_journal()) {
         const auto ns=[](auto value) {return std::chrono::duration_cast<std::chrono::nanoseconds>(value.time_since_epoch()).count();};
         journal->push({image.output,frame,image.epoch,image.content,image.index,image.game_ns,
-            ns(image.begin),ns(image.submitted),ns(result->returned),shown});
+            ns(image.begin),ns(image.submitted),ns(result->returned),shown,image.thread_cpu_ns});
     }
     acknowledge_present(image,shown,*result);
     if (shown) {
@@ -4282,6 +4283,7 @@ PictureAdmission present_scheduled_picture() {
         visual::fixed_scene_time ? std::span<const visual_state::CameraBinding>{} : g_picture.cameras.view(),
         {},scene_time);
     const auto encode_begin=PresentationClock::now();
+    const double cpu_begin_ms=host_presentation::visual_journal() ? hitch::thread_cpu_ms() : 0.;
     const auto reused=slot && !exact_time && !g_present_capture.armed() && !tail_trace::range().first
         ? visual::output->reuse(visual::completed(),scene_time) : std::nullopt;
     if (reused) slot=reused->slot;
@@ -4317,6 +4319,7 @@ PictureAdmission present_scheduled_picture() {
     at1VkCommandBufferRelease(cmd);
     image_encoder.reset();
     const auto submitted_at=PresentationClock::now();
+    const double cpu_end_ms=cpu_begin_ms > 0. ? hitch::thread_cpu_ms() : 0.;
     ++visual::rendered;
     visual::reused_scene+=bool(reused);
     ++g_submits;
@@ -4331,7 +4334,8 @@ PictureAdmission present_scheduled_picture() {
         static_cast<long long>(sample.time_ns),static_cast<unsigned long long>(sample.epoch),unsigned(bool(reused)));
     display_receipt={g_picture.pointer_source,pending,visual::rendered,sample.epoch,content,index,sample.time_ns,
         camera,receipts,g_picture.source_viewport_matches,g_picture.side_balloon,g_picture.pointer_geometry,
-        encode_begin,submitted_at};
+        encode_begin,submitted_at, cpu_begin_ms > 0. && cpu_end_ms >= cpu_begin_ms
+            ? static_cast<std::int64_t>((cpu_end_ms-cpu_begin_ms)*1e6) : -1};
     surface_worker->present(g_surface,drawable.texture);
     return PictureAdmission::submitted;
 }
