@@ -12,7 +12,6 @@
 #include <atomic>
 #include <cmath>
 #include <condition_variable>
-#include <functional>
 #include <list>
 #include <memory>
 #include <mutex>
@@ -55,7 +54,7 @@ constexpr std::array archives{
 constexpr std::array member_counts{190u, 1000u, 1000u, 1000u, 1000u, 1000u, 1000u, 2000u, 1000u, 1000u, 1000u};
 constexpr std::uint32_t member_limit = 1u << 20;
 constexpr std::uint32_t slot_count = 2;
-constexpr std::uint32_t warm_slot = slot_count * 2;
+constexpr std::uint32_t warm_slot = slot_count;
 constexpr std::uint32_t mixer_rate = 48000;
 constexpr std::uint32_t phase_one = 1u << 15;
 constexpr std::size_t stream_window = 64 * 1024;
@@ -88,7 +87,12 @@ struct Bank {
     std::vector<Member> members;
 };
 
-struct WarmMember {
+struct ArchiveWork {
+    virtual void read() = 0;
+    virtual ~ArchiveWork() = default;
+};
+
+struct WarmMember : ArchiveWork {
     std::uint32_t bank{}, member{};
     disc::NativeFile source;
     bool primed{};
@@ -98,7 +102,7 @@ struct WarmMember {
     // immutable prefetch actually produced PCM. The normal cache owns its bytes.
     std::weak_ptr<const Clip> prefetched_clip;
 
-    void prepare() {
+    void read() override {
         std::call_once(once, [&] {
             try {
                 prefix.resize(std::min<std::uint64_t>(stream_window, source.size));
@@ -141,15 +145,15 @@ Bank open_bank(unsigned bank) {
     return result;
 }
 
-struct Load {
+struct Load : ArchiveWork {
     std::shared_ptr<WarmMember> member;
     std::shared_ptr<const Clip> previous, clip;
     std::atomic<bool> ready{false};
     bool complete_prefix{};
 
-    void read() noexcept {
+    void read() noexcept override {
         try {
-            if (member->primed) member->prepare();
+            if (member->primed) member->read();
             std::vector<std::uint8_t> storage;
             std::span<const std::uint8_t> encoded = member->prefix;
             if (encoded.size() != member->source.size) {
@@ -183,6 +187,7 @@ struct Load {
     }
 };
 
+template<class Work, std::size_t Slots>
 class Loader {
 public:
     Loader() : thread_([this] { run(); }) {}
@@ -195,23 +200,24 @@ public:
         thread_.join();
     }
 
-    void set(unsigned slot, std::function<void()> request) {
+    void set(unsigned slot, std::shared_ptr<Work> request) {
         {
             std::lock_guard lock(mutex_);
-            queue_[slot] = {std::move(request), order_++};
+            queue_[slot].work.swap(request);
+            queue_[slot].order = order_++;
         }
         wake_.notify_one();
     }
 
 private:
     struct Request {
-        std::function<void()> work;
+        std::shared_ptr<Work> work;
         std::uint64_t order{};
     };
 
     void run() {
         for (;;) {
-            std::function<void()> work;
+            std::shared_ptr<Work> work;
             {
                 std::unique_lock lock(mutex_);
                 wake_.wait(lock, [&] {
@@ -221,14 +227,13 @@ private:
                 auto next = queue_.end();
                 for (auto entry = queue_.begin(); entry != queue_.end(); ++entry)
                     if (entry->work && (next == queue_.end() || entry->order < next->order)) next = entry;
-                // Claim the request once. A small std::function can remain callable after a move.
                 work.swap(next->work);
             }
-            work();
+            work->read();
         }
     }
 
-    std::array<Request, warm_slot + 1> queue_{};
+    std::array<Request, Slots> queue_{};
     std::uint64_t order_{};
     std::mutex mutex_;
     std::condition_variable wake_;
@@ -255,7 +260,7 @@ struct MusicStream {
     std::atomic<bool> scheduled{false};
     std::uint64_t produced{};
 
-    void fill() noexcept {
+    void read() noexcept {
         for (auto count = 0u; count < chunks.size() && !terminal_; ++count) {
             auto &chunk = chunks[write_chunk_];
             if (chunk.ready.load(std::memory_order_acquire)) break;
@@ -281,7 +286,7 @@ struct MusicStream {
 
 private:
     void open() {
-        if (member->primed) member->prepare();
+        if (member->primed) member->read();
         if (!decoder_.open({member->source.size, [this](std::uint64_t offset, std::size_t minimum) {
                 return window(offset, minimum);
             }})) throw std::runtime_error("invalid music cue header");
@@ -374,7 +379,12 @@ struct MusicSlot {
     bool witnessed{};
 };
 
-std::unique_ptr<Loader> loader;
+// The two stereo slots share the serialized lossless catalog. Mono archive
+// reads and speculative prefixes have no ownership of its PCM refill lane.
+using ArchiveLoader = Loader<ArchiveWork, warm_slot + 1>;
+using MusicLoader = Loader<MusicStream, slot_count>;
+std::unique_ptr<ArchiveLoader> loader;
+std::unique_ptr<MusicLoader> music_loader;
 std::array<Bank, archives.size()> banks;
 // Only the emulated playback owner changes LRU membership. A worker gets
 // an immutable lease and validates the newly read AFS bytes before reuse.
@@ -499,7 +509,7 @@ void fetch(unsigned index, bool immediate = false) {
     const auto &range = banks[slot.bank - 1].members[slot.member];
     if (range.resident) slot.request->previous = *range.cached;
     if (immediate) slot.request->read();
-    else loader->set(index, [request = slot.request] { request->read(); });
+    else loader->set(index, slot.request);
 }
 
 bool ready(Slot &slot) {
@@ -527,13 +537,13 @@ bool ready(Slot &slot) {
 }
 
 void stop_music(unsigned index) {
-    if (music[index].stream && loader) loader->set(slot_count + index, {});
+    if (music[index].stream && music_loader) music_loader->set(index, {});
     music[index].stream.reset();
 }
 
 void fill_music(unsigned index) {
     if (auto stream = music[index].stream; !stream->scheduled.exchange(true, std::memory_order_acq_rel))
-        loader->set(slot_count + index, [stream] { stream->fill(); });
+        music_loader->set(index, std::move(stream));
 }
 
 void fetch_music(unsigned index, bool immediate = false) {
@@ -689,7 +699,8 @@ void initialize() {
         }
     }
     replay_cache.initialize();
-    if (!loader) loader = std::make_unique<Loader>();
+    if (!loader) loader = std::make_unique<ArchiveLoader>();
+    if (!music_loader) music_loader = std::make_unique<MusicLoader>();
     initialized = true;
     iop::spu2::set_native_stream_input(mix);
 }
@@ -787,11 +798,15 @@ bool prefetch(Cpu &cpu) {
         const auto bank = cpu.r[4].w[0];
         const auto member = cpu.r[5].w[0];
         auto request = open_member(bank, member);
-        if (request && request != warm) request->primed = true;
-        warm = std::move(request);
-        if (warm && cpu.r[6].w[0]) warm->prepare();
-        else if (warm) loader->set(warm_slot, [request = warm] { request->prepare(); });
-        else loader->set(warm_slot, {});
+        const bool changed = request != warm;
+        if (changed) {
+            warm = std::move(request);
+            if (warm) warm->primed = true;
+            // A synchronous request runs on its caller. Retire an older
+            // queued prefix even when this request does not enter the loader.
+            loader->set(warm_slot, cpu.r[6].w[0] ? nullptr : warm);
+        }
+        if (warm && cpu.r[6].w[0]) warm->read();
     }
     return returned(cpu);
 }

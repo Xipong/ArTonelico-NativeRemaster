@@ -33,6 +33,7 @@ std::atomic<bool> hold_payload{};
 std::uint64_t mount{1};
 iop::spu2::NativeStreamInput provider{};
 std::atomic<unsigned> music_reads{};
+std::vector<std::uint8_t> fixture_music;
 
 void check(bool good, const char *why) {
     if (!good) throw std::runtime_error(why);
@@ -121,9 +122,12 @@ struct MusicReference {
     std::uint32_t loop_start{}, loop_end{};
 
     explicit MusicReference(unsigned cue) {
-        std::vector<std::uint8_t> encoded(installed.stream_member_size(cue));
-        check(!encoded.empty(), "fixture lacks installed music cue");
-        installed.read_stream_member(cue, 0, encoded.data(), encoded.size());
+        auto encoded = fixture_music;
+        if (encoded.empty()) {
+            encoded.resize(installed.stream_member_size(cue));
+            check(!encoded.empty(), "fixture lacks installed music cue");
+            installed.read_stream_member(cue, 0, encoded.data(), encoded.size());
+        }
         const auto be16 = [&](std::size_t n) { return unsigned(encoded[n]) * 256 + encoded[n + 1]; };
         const auto be32 = [&](std::size_t n) { return (be16(n) << 16) | be16(n + 2); };
         const auto header = be16(2) + 4, frames = be32(12);
@@ -277,6 +281,13 @@ disc::NativeFile disc::open_native_file(const std::string &name) {
 }
 
 disc::NativeFile disc::open_native_stream_member(std::uint32_t index) {
+    if (!fixture_music.empty()) {
+        return {::mount, fixture_music.size(), [](std::uint64_t at, void *memory, std::size_t bytes) {
+            check(at <= fixture_music.size() && bytes <= fixture_music.size() - at, "music extent");
+            std::memcpy(memory, fixture_music.data() + at, bytes);
+            ++music_reads;
+        }};
+    }
     const auto size = installed.stream_member_size(index);
     if (!size) return {};
     return {::mount, size, [index](std::uint64_t at, void *memory, std::size_t bytes) {
@@ -288,6 +299,61 @@ disc::NativeFile disc::open_native_stream_member(std::uint32_t index) {
 
 int main(int argc, char **argv) {
     try {
+        const bool timed_stall = argc == 3 && std::string_view(argv[1]) == "--benchmark-stalled-archive";
+        if (timed_stall || (argc == 3 && std::string_view(argv[1]) == "--stalled-archive")) {
+            audio_root = argv[2];
+            std::ifstream track(audio_root / "music.adx", std::ios::binary);
+            fixture_music.assign(std::istreambuf_iterator<char>(track), {});
+            check(!fixture_music.empty(), "expected a stereo ADX fixture");
+            const MusicReference reference(120);
+            mono::initialize();
+
+            // Keep a real AFS payload unavailable until the mixer has consumed
+            // more than its existing two stereo chunks (including a refill).
+            struct Release {
+                ~Release() { hold_payload = false; hold_payload.notify_all(); }
+            } release;
+            hold_payload = true;
+            prefetch(1, 0, false);
+            wait_for_reads(1);
+            const auto begin = std::chrono::steady_clock::now();
+            std::jthread timer;
+            if (timed_stall) {
+                timer = std::jthread([begin] {
+                    std::this_thread::sleep_until(begin + std::chrono::milliseconds(100));
+                    hold_payload = false;
+                    hold_payload.notify_all();
+                });
+            }
+            start(0, 120);
+            double first_ms = 0;
+            unsigned frames_while_blocked = 0;
+            for (unsigned frame = 0; frame < 3 * 4096; frame += music_tick) {
+                const auto samples = next_music();
+                if (!frame) first_ms = std::chrono::duration<double, std::milli>(
+                    std::chrono::steady_clock::now() - begin).count();
+                if (hold_payload.load()) frames_while_blocked += music_tick;
+                for (unsigned n = 0; n < samples.size(); ++n)
+                    for (unsigned c = 0; c < 2; ++c)
+                        check(samples[n][c] == reference.get(frame + n, c), "stalled archive changed music");
+            }
+            control(0, 0, 120);
+            if (timed_stall) timer.join();
+            else check(frames_while_blocked == 3 * 4096, "dependent audio escaped the held AFS gate");
+            hold_payload = false;
+            hold_payload.notify_all();
+            prefetch(1, 0, true);
+            check(payload_reads == 1, "prefetch was issued twice");
+            start(1, 0);
+            check(wait_for_audio() != Output{}, "stalled mono cue lost its PCM");
+            mono::reset();
+            const double total_ms = std::chrono::duration<double, std::milli>(
+                std::chrono::steady_clock::now() - begin).count();
+            if (timed_stall)
+                std::printf("first_pcm_ms=%.3f frames_before_release=%u both_complete_ms=%.3f\n",
+                            first_ms, frames_while_blocked, total_ms);
+            return 0;
+        }
         const bool retail = argc == 4 && std::string_view(argv[1]) == "--benchmark-retail";
         if (retail || (argc == 4 && std::string_view(argv[1]) == "--benchmark-replay")) {
             audio_root = argv[2];
