@@ -2256,7 +2256,7 @@ bool init(Mode m, const SurfaceTarget *target) {
         return false;
     }
     std::fprintf(stderr, "[gpu] graphics API: Vulkan\n");
-    std::fprintf(stderr, "[gpu] shader route: offline SPIR-V (presentation/canvas), WGSL/Naga (remaining raster/materials) -> native Vulkan\n");
+    std::fprintf(stderr, "[gpu] shader route: build-validated SPIR-V -> native Vulkan\n");
     // Namespace-owned scenes predate the dynamically loaded Vulkan layers.
     // Retire their resources before those layers' process-exit destructors.
     static const bool shutdown_registered=[] {
