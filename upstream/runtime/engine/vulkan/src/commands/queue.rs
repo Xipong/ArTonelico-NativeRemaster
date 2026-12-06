@@ -117,8 +117,8 @@ unsafe fn submit_with(
     let mut lists = SubmittedLists::with_capacity(handles.len());
     let mut finish_live = |lists: &mut SubmittedLists| -> Result<(), vk::Result> {
         if let Some((cut, pending)) = live.take() {
-            cut.finish_into(lists)?;
-            if let Some(mut commands) = pending { lists.push(commands.finish()?); }
+            cut.finish_into(device, lists)?;
+            if let Some(mut commands) = pending { lists.push(commands.finish(device)?); }
         }
         Ok(())
     };
@@ -128,8 +128,8 @@ unsafe fn submit_with(
             match &command.uploads {
                 UploadSource::Device => finish_live(&mut lists)?,
                 UploadSource::Sealed { source, recording } => {
-                    source.finish_into(&mut lists)?;
-                    if let Some(cut) = recording { cut.finish_into(&mut lists)?; }
+                    source.finish_into(device, &mut lists)?;
+                    if let Some(cut) = recording { cut.finish_into(device, &mut lists)?; }
                 }
             }
             lists.push((&mut *command.recorded.get()).take().unwrap());
@@ -190,7 +190,7 @@ unsafe fn submit_with(
                     device.raw.cmd_pipeline_barrier2(state.command(),
                         &vk::DependencyInfo::default().image_memory_barriers(&barriers));
                 }
-                match state.finish() {
+                match state.finish(device) {
                     Ok(record) => start = Some(record),
                     Err(error) => {
                         return fail_submission(device, claims,
@@ -205,7 +205,7 @@ unsafe fn submit_with(
         }
     }
     let tail = match tail.take() {
-        Some(mut state) => match state.finish() {
+        Some(mut state) => match state.finish(device) {
             Ok(record) => Some(record),
             Err(error) => {
                 return fail_submission(
@@ -227,7 +227,9 @@ unsafe fn submit_with(
     }
     for record in &lists {
         let native = record.native.as_ref().unwrap();
-        command_infos.push(vk::CommandBufferSubmitInfo::default().command_buffer(native.command));
+        if !native.packet.deferred {
+            command_infos.push(vk::CommandBufferSubmitInfo::default().command_buffer(native.command));
+        }
     }
     if let Some(record) = &tail {
         command_infos.push(

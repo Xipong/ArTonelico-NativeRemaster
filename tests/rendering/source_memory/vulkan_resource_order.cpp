@@ -763,15 +763,20 @@ static void surface_acquisition(Context &c, const X11Window &x11) {
     // Read the display server's window after each presentation. Pre-present
     // Vulkan readback cannot detect a wrongly shortened damage region.
     struct Display { std::uint64_t tag; bool white; };
-    const Display displays[]{{21,true},{21,true},{22,false},{21,true},{0,false},{21,true},{21,true}};
+    std::vector<Display> displays{{21,true},{21,true},{22,false},{21,true},{0,false},{21,true}};
+    displays.insert(displays.end(),16,Display{21,true});
+    unsigned retained_presents=0;
     for(const auto &frame:displays) {
         color.view=acquire();
         at1VkTextureSetPresentationContent(color.view,frame.tag);
         color.loadOp=At1VkLoadOp_Clear;
         color.clearValue=frame.white ? At1VkColor{1,1,1,1} : At1VkColor{0,0,0,1};
         pass_desc.renderArea[2]=pass_desc.renderArea[3]=0;
-        const auto encoder=c.encoder();
-        if (!at1VkEncoderReusePresentation(encoder,color.view,frame.tag)) {
+        const auto encoder=at1VkBeginDeferredEncoding(c.device);
+        require(encoder,"record the scheduled drawable");
+        if (at1VkEncoderReusePresentation(encoder,color.view,frame.tag)) {
+            ++retained_presents;
+        } else {
             const auto paint=at1VkEncoderBeginRenderPass(encoder,&pass_desc);
             require(paint,"record displayed color");
             at1VkRenderPassEnd(paint);
@@ -783,6 +788,7 @@ static void surface_acquisition(Context &c, const X11Window &x11) {
         require(x11.shows(pixel),"every displayed pixel matches the current frame");
         at1VkTextureRelease(color.view);
     }
+    require(retained_presents,"reacquired a matching image on the deferred presentation path");
     at1VkSurfaceConfigure(surface,&config);
     const auto fresh=acquire();
     require(at1VkTextureSetPresentationContent(fresh,tag)==0,"ordinary reconfiguration discards old content tags");

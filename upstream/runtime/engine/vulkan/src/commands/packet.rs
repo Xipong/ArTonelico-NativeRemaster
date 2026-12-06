@@ -112,6 +112,7 @@ fn append<T: Copy>(dst: &mut Vec<T>, values: &[T]) -> Range<usize> {
     first..dst.len()
 }
 impl Packet {
+    pub(super) fn is_empty(&self) -> bool { self.entries.is_empty() }
     pub unsafe fn barriers(&mut self, raw: &ash::Device, cb: vk::CommandBuffer,
         buffers: &[vk::BufferMemoryBarrier2<'static>], images: &[vk::ImageMemoryBarrier2<'static>]) {
         if self.deferred {

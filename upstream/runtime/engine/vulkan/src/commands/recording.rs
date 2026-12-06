@@ -166,17 +166,26 @@ impl EncoderState {
         std::mem::swap(&mut native.pending_buffers, &mut native.buffer_releases);
         std::mem::swap(&mut native.pending_images, &mut native.image_releases);
     }
-    pub(super) unsafe fn finish(&mut self) -> Result<Recorded, vk::Result> {
+    pub(super) unsafe fn finish(&mut self, device: &Device) -> Result<Recorded, vk::Result> {
         if self.failed { return Err(vk::Result::ERROR_VALIDATION_FAILED_EXT); }
         self.emit_access_barriers();
-        let mut native = self.native.take().unwrap();
-        if native.packet.deferred { native.packet.replay(&self.raw, native.command); }
-        if let Err(error) = self.raw.end_command_buffer(native.command) {
-            self.native = Some(native);
-            return Err(error);
+        let native = self.native.as_mut().unwrap();
+        if native.packet.deferred && !native.packet.is_empty() {
+            if let Err(error) = native.begin(device) {
+                // A driver may have touched the pool before returning its error.
+                native.packet.deferred = false;
+                return Err(error);
+            }
+            native.packet.replay(&self.raw, native.command);
+        }
+        // A deferred list may contain only resource ownership, e.g. a
+        // reacquired drawable which already holds the requested picture.
+        // Its semaphore waits and signals still belong to the submission.
+        if !native.packet.deferred {
+            self.raw.end_command_buffer(native.command)?;
         }
         Ok(Recorded {
-            native: Some(native),
+            native: self.native.take(),
             recycle: self.recycle.clone(),
             raw: self.raw.clone(),
         })
@@ -299,23 +308,13 @@ pub unsafe extern "C" fn at1VkEncoderFinish(
         );
         return ptr::null_mut();
     }
-    let native = locked.native.as_mut().unwrap();
-    if native.packet.deferred {
-        if let Err(error) = native.begin(&encoder.device) {
-            // A driver may have touched the pool before returning its error.
-            native.packet.deferred = false;
-            locked.failed = true;
-            driver_error(&encoder.device, error);
-            return ptr::null_mut();
-        }
-    }
     let mut state = EncoderState {
         native: locked.native.take(),
         recycle: locked.recycle.clone(),
         raw: locked.raw.clone(),
         failed: false,
     };
-    match state.finish() {
+    match state.finish(&encoder.device) {
         Ok(recorded) => arc_handle(Arc::new(CommandBuffer {
             uploads: std::mem::take(&mut *encoder.uploads.get()),
             recorded: UnsafeCell::new(Some(recorded)),

@@ -240,12 +240,12 @@ impl UploadCut {
 
     // Graphics ownership serializes consumption. Take each packet once,
     // release its predecessor, and place the native lists in author order.
-    unsafe fn finish_into(&self, lists: &mut SubmittedLists) -> Result<(), vk::Result> {
+    unsafe fn finish_into(&self, device: &Device, lists: &mut SubmittedLists) -> Result<(), vk::Result> {
         let start = lists.len();
         let mut cut = self.clone();
         while let Some(node) = cut.0 {
             let Some(mut prefix) = node.lock().take() else { break; };
-            lists.push(prefix.commands.finish()?);
+            lists.push(prefix.commands.finish(device)?);
             cut = prefix.earlier;
         }
         lists[start..].reverse();
