@@ -54,8 +54,6 @@
 #include <set>
 #include <vector>
 
-extern const char kHwShader[];
-
 #include <algorithm>
 #include <ranges>
 #include <array>
@@ -656,7 +654,7 @@ void corner(std::vector<Vtx> &out, float x, float y, double z, std::uint32_t col
 }
 
 // GPU command buckets are bounded so their storage and dispatch sizes never
-// depend on an untrusted source count. Matches WorldIndirectBlock in WGSL.
+// depend on an untrusted source count. Matches the native WorldIndirectBlock layout.
 constexpr unsigned world_indirect_limit=128;
 struct WorldVisibilityInput {
     std::array<float,4> low{},high{};
@@ -819,7 +817,19 @@ struct RasterProgram {
 };
 std::vector<RasterProgram> raster_programs;
 using RasterParameters=std::array<std::uint32_t,AT1_VK_RASTER_PARAMETER_WORDS>;
-const At1VkConstantEntry decoded_level_zero{sv("stock_level_zero"),1.0};
+const char *stock_fragment(std::string_view entry) {
+    if(entry=="fs") return "fs_stock";
+    if(entry=="fs_color") return "fs_color_stock";
+    if(entry=="fs_color_depth") return "fs_color_depth_stock";
+    if(entry=="fs_depth") return "fs_depth_stock";
+    if(entry=="fs_pc_material") return "fs_pc_material_stock";
+    if(entry=="fs_pc_color_only") return "fs_pc_color_only_stock";
+    if(entry=="fs_pc_dual") return "fs_pc_dual_stock";
+    if(entry=="fs_pc_dual_color_only") return "fs_pc_dual_color_only_stock";
+    if(entry=="fs_screen_local") return "fs_screen_local_stock";
+    if(entry=="fs_covered_field") return "fs_covered_field_stock";
+    throw std::logic_error("unregistered stock raster fragment");
+}
 
 // A source material is a small immutable value. Only initialization creates
 // Vulkan programs; recording selects a precompiled signature and copies values.
@@ -984,7 +994,6 @@ At1VkRenderPipeline build_pipeline(const Look &l, bool depth_only, bool alpha_on
     At1VkRenderPipelineDescriptor d = AT1_VK_RENDER_PIPELINE_DESCRIPTOR_INIT;
     d.layout = local_color ? g_gpu.local_color_pl : world ? g_gpu.world_pl :
         l.reads_fork_alpha ? g_gpu.fork_alpha_pl : g_gpu.render_pl;
-    d.vertex.module = g_gpu.render_module;
     // Both fragment-depth programs write the complete D32 value. Screen
     // vertices still carry v.z as the depth delta, and the fixed in-range
     // clip Z preserves the same coverage for flat attachment comparisons.
@@ -1026,10 +1035,9 @@ At1VkRenderPipeline build_pipeline(const Look &l, bool depth_only, bool alpha_on
     }
     const bool stock=!world && l.stock_level_zero && (fragment==raw_fragment ||
         (local_color && !l.ct24_sprite && !l.ct24_depth_sprite));
-    if (stock) { fs.constants=&decoded_level_zero;fs.constantCount=1; }
+    if (stock) fs.entryPoint=sv(stock_fragment(fragment));
     if (l.captured_band && !world && std::string_view(fragment)=="fs_color") {
-        static const At1VkConstantEntry band{sv("captured_band_only"),1.0};
-        fs.constants=&band;fs.constantCount=1;
+        fs.entryPoint=sv("fs_color_band");
     }
     return raster_material(d,parameters,use);
 }
@@ -1078,32 +1086,6 @@ std::uint64_t pc_pipeline_key(const pc_material::Material &material,
         (std::uint64_t(factor_alpha)<<22) | (std::uint64_t(replacement)<<23) |
         (std::uint64_t(path)<<24) | (std::uint64_t(material.exact_texel_filter)<<28) |
         (std::uint64_t(premultiply)<<30);
-}
-
-std::string dual_source_shader() {
-    std::string source="enable dual_source_blending;\n";
-    source+=kHwShader;
-    source+=R"WGSL(
-struct PcDualOutput {
-    @location(0) @blend_src(0) color: vec4f,
-    @location(0) @blend_src(1) weight: vec4f,
-    @builtin(frag_depth) depth: f32,
-}
-@fragment @early_depth_test(less_equal) fn fs_pc_dual(raw: VOut) -> PcDualOutput {
-    let in=discrete_fragment(raw);
-    let source=pc_material_source(in);
-    return PcDualOutput(pc_material_color(source),vec4f(source.weight),pc_world_depth(in));
-}
-struct PcDualColor {
-    @location(0) @blend_src(0) color: vec4f,
-    @location(0) @blend_src(1) weight: vec4f,
-}
-@fragment fn fs_pc_dual_color_only(raw: VOut) -> PcDualColor {
-    let source=pc_material_source(discrete_fragment(raw));
-    return PcDualColor(pc_material_color(source),vec4f(source.weight));
-}
-)WGSL";
-    return source;
 }
 
 At1VkRenderPipeline pc_pipeline_for(const pc_material::Material &material,
@@ -1162,7 +1144,7 @@ At1VkRenderPipeline pc_pipeline_for(const pc_material::Material &material,
     }
 
     if (stock_level_zero) {
-        fragment.constants=&decoded_level_zero;fragment.constantCount=1;
+        fragment.entryPoint=sv(stock_fragment(fragment.entryPoint.data));
     }
 
     auto index=AT1_VK_VERTEX_ATTRIBUTE_INIT;
@@ -1466,29 +1448,19 @@ bool build_layouts(Context &c) {
     G.world_uv_outputs=make_layout(c,{output,operation});
     G.world_uv_pl=pipeline_layout({G.world_uv_inputs,G.world_uv_outputs});
 
-    At1VkShaderModuleDescriptor rmd = AT1_VK_SHADER_MODULE_DESCRIPTOR_INIT;
-    std::string source;
-    if (G.pc_dual_source) {
-        source = dual_source_shader();
-        rmd.code = {source.data(),source.size()};
-        G.pc_color_entry = "fs_pc_dual_color_only";
-        G.pc_depth_entry = "fs_pc_dual";
-    } else {
-        rmd.code = sv(kHwShader);
-        G.pc_color_entry = "fs_pc_color_only";
-        G.pc_depth_entry = "fs_pc_material";
-    }
-    G.render_module = at1VkCompileShader(c.device, &rmd);
+    G.pc_color_entry = G.pc_dual_source ? "fs_pc_dual_color_only" : "fs_pc_color_only";
+    G.pc_depth_entry = G.pc_dual_source ? "fs_pc_dual" : "fs_pc_material";
+    G.render_module = at1VkLoadShaderProgram(c.device,At1VkShaderProgram_RasterMaterial);
     if (!G.render_module) return false;
     G.raster_utility_module=at1VkLoadShaderProgram(c.device,At1VkShaderProgram_RasterUtility);
     if(!G.raster_utility_module) return false;
     if (G.local_color_pl) {
         G.local_color_module=at1VkLoadShaderProgram(c.device,At1VkShaderProgram_Ct24Local);
-        G.local_screen_module=at1VkShaderColorInput(G.render_module,sv("fs_screen_local"),1,6);
+        G.local_screen_module=at1VkLoadShaderProgram(c.device,At1VkShaderProgram_RasterScreenLocal);
         if (!G.local_color_module || !G.local_screen_module) return false;
     }
     if (G.covered_field_pl) {
-        G.covered_field_module=at1VkShaderColorInput(G.render_module,sv("fs_covered_field"),2,6);
+        G.covered_field_module=at1VkLoadShaderProgram(c.device,At1VkShaderProgram_RasterCoveredField);
         if (!G.covered_field_module) return false;
     }
     return true;
@@ -4634,49 +4606,9 @@ static void prepare_map_ordered_pipeline(Context &ctx) {
     layout_desc.descriptorSetLayoutCount=std::size(groups);
     layout_desc.descriptorSetLayouts=groups;
     const auto layout=at1VkDeviceCreatePipelineLayout(ctx.device,&layout_desc);
-    auto shader=AT1_VK_SHADER_MODULE_DESCRIPTOR_INIT;
-    shader.label=sv("native HiP ordered feedback");
-    std::string source=kHwShader;
-    source+=R"WGSL(
-@group(2) @binding(0) var map_live_color: texture_storage_2d<rgba8unorm,read_write>;
-@group(2) @binding(1) var map_live_depth: texture_storage_2d<r32uint,read_write>;
-
-// Only the ordered Vulkan module lowers these markers to interlock operations.
-fn ordered_fragment_begin() {}
-fn ordered_fragment_end() {}
-
-@fragment
-fn fs_map_ordered(raw: VOut) -> @builtin(frag_depth) f32 {
-    let in=discrete_fragment(raw);
-    let dsx=dpdxFine(in.st);
-    let dsy=dpdyFine(in.st);
-    let b=setup_base(in.si);
-    let at=vec2i(in.pos.xy);
-    let rgba=shade_source(in,b,dsx,dsy);
-    let z=source_depth(in);
-    var write_depth=false;
-    ordered_fragment_begin();
-    if (z>=(textureLoad(map_live_depth,at).r&65535u)) {
-        let previous=vec4u(round(clamp(textureLoad(map_live_color,at),vec4f(0.0),vec4f(1.0))*255.0));
-        let value=color(in,native_shaded(in,b,rgba,previous,false,false));
-        let ct24=(setups[b+3u]&15u)==1u;
-        textureStore(map_live_color,at,vec4f(value.rgb,select(value.a,f32(previous.a)/255.0,ct24)));
-        // FB_ONLY commits the framebuffer on both alpha outcomes. Its
-        // failed-alpha fragment can leave storage writes and discard D32.
-        if (u32(rgba.a)>=(setups[b+8u]&255u)) {
-            textureStore(map_live_depth,at,vec4u(z,0u,0u,0u));
-            write_depth=true;
-        }
-    }
-    ordered_fragment_end();
-    if (!write_depth) { discard; }
-    return sample_depth(z);
-}
-
-)WGSL";
-    shader.code=sv(source.c_str());
+    const auto label=sv("native HiP ordered feedback");
     const auto entry=sv("fs_map_ordered");
-    const auto module=layout ? at1VkCompileOrderedFragmentShader(ctx.device,&shader,entry) : nullptr;
+    const auto module=layout ? at1VkLoadShaderProgram(ctx.device,At1VkShaderProgram_RasterMapOrdered) : nullptr;
     if (module) {
         auto attribute=AT1_VK_VERTEX_ATTRIBUTE_INIT;
         attribute.format=At1VkTextureFormat_R32Uint;
@@ -4693,7 +4625,7 @@ fn fs_map_ordered(raw: VOut) -> @builtin(frag_depth) f32 {
         z.depthWriteEnabled=AT1_VK_TRUE;
         z.depthCompare=At1VkCompareFunction_Always;
         auto desc=AT1_VK_RENDER_PIPELINE_DESCRIPTOR_INIT;
-        desc.label=shader.label;
+        desc.label=label;
         desc.layout=layout;
         desc.vertex.module=g_gpu.raster_utility_module;
         desc.vertex.entryPoint=sv("vs_world");

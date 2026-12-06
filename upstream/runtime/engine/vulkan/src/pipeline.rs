@@ -425,12 +425,19 @@ pub unsafe extern "C" fn at1VkLoadShaderProgram(
     let Some(prepared) = prepared_program(program) else {
         return created::<ShaderModule, _>(&device, Err("unknown prepared shader program".into()));
     };
-    let color_input = if program == At1VkShaderProgram_Ct24Local {
-        if !device.has_feature(At1VkFeatureName_OrderedColorAttachmentRead) {
-            return created::<ShaderModule, _>(&device, Err("ordered attachment read unavailable".into()));
-        }
-        Some((naga::ResourceBinding { group: 1, binding: 6 }, naga::StorageFormat::Rgba8Unorm))
-    } else { None };
+    let color_input = match program {
+        At1VkShaderProgram_Ct24Local | At1VkShaderProgram_RasterScreenLocal =>
+            Some((naga::ResourceBinding { group: 1, binding: 6 }, naga::StorageFormat::Rgba8Unorm)),
+        At1VkShaderProgram_RasterCoveredField =>
+            Some((naga::ResourceBinding { group: 2, binding: 6 }, naga::StorageFormat::R32Uint)),
+        _ => None,
+    };
+    if color_input.is_some() && !device.has_feature(At1VkFeatureName_OrderedColorAttachmentRead) {
+        return created::<ShaderModule, _>(&device, Err("ordered attachment read unavailable".into()));
+    }
+    if program == At1VkShaderProgram_RasterMapOrdered && !device.ordered_fragment_interlock {
+        return created::<ShaderModule, _>(&device, Err("ordered fragment interlock unavailable".into()));
+    }
     let entries = prepared.iter().map(|entry| ShaderEntry {
         name: entry.name.into(),
         stage: entry.stage,

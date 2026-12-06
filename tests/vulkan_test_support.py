@@ -37,10 +37,7 @@ def painter_sources(obj):
     bounds = obj/'boundaries.cpp'
     existing = (ROOT/'tests/native_vulkan_boundaries.cpp').read_text()
     bounds.write_text(existing + 'namespace ps2::renderer {std::uint32_t g_setup_generation=0;}\n')
-    shaders = obj/'shaders.cpp'
-    symbols = [('kHwShader','hwdraw.wgsl')]
-    shaders.write_text('\n'.join(f'extern const char {sym}[]=R"PCSCENE({(G/name).read_text()})PCSCENE";' for sym,name in symbols))
-    sources = [bounds, shaders]
+    sources = [bounds]
     sources += [G/(name+'.cpp') for name in ('hwdraw','at1_hd_textures')]
     sources += [R.parent/'engine'/name for name in ('visual_scene.cpp',)]
     return sources

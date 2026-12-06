@@ -171,11 +171,7 @@ include(engine/vulkan.cmake)
 
 # Native hardware drawing and target caches used by the desktop renderer.
 set(PS2_HW_SOURCES runtime/src/render/gpu/hwdraw.cpp)
-set(PS2_HW_WGSL "${CMAKE_BINARY_DIR}/hw_wgsl.cpp")
-add_custom_command(OUTPUT "${PS2_HW_WGSL}"
-    COMMAND ${CMAKE_COMMAND} -DSRC=${CMAKE_SOURCE_DIR}/runtime/src/render/gpu/hwdraw.wgsl -DOUT=${PS2_HW_WGSL} -DNAME=kHwShader -P ${CMAKE_SOURCE_DIR}/cmake/embed.cmake
-    DEPENDS runtime/src/render/gpu/hwdraw.wgsl cmake/embed.cmake)
-list(APPEND PS2_HW_SOURCES "${PS2_HW_WGSL}" engine/visual_scene.cpp)
+list(APPEND PS2_HW_SOURCES engine/visual_scene.cpp)
 target_sources(ps2runtime PRIVATE engine/vulkan_scene.cpp engine/material_pipeline.cpp engine/texture_resource_manager.cpp engine/scene_renderer.cpp engine/vulkan_effect.cpp runtime/src/render/gpu/authored_painter.cpp runtime/src/render/gpu/at1_hd_textures.cpp runtime/src/render/gpu/gpu.cpp ${PS2_HW_SOURCES})
 target_link_libraries(ps2runtime PUBLIC at1_vulkan)
 

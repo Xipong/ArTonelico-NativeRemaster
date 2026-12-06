@@ -861,6 +861,10 @@ typedef enum At1VkShaderProgram {
     At1VkShaderProgram_Materials = 11,
     At1VkShaderProgram_RasterUtility = 12,
     At1VkShaderProgram_Ct24Local = 13,
+    At1VkShaderProgram_RasterMaterial = 14,
+    At1VkShaderProgram_RasterScreenLocal = 15,
+    At1VkShaderProgram_RasterCoveredField = 16,
+    At1VkShaderProgram_RasterMapOrdered = 17,
 } At1VkShaderProgram;
 
 typedef struct At1VkShaderModuleDescriptor {

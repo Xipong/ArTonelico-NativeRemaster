@@ -1,0 +1,12 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_samplerless_texture_functions : require
+#include "raster_shading.glsl"
+layout(depth_less) out float gl_FragDepth;
+layout(location=0) out vec4 result_color;
+void main() {
+    RasterVertex frag=discrete_fragment(raster_fragment());
+    PcSource source=pc_material_source(frag);
+    result_color=pc_material_color(source);
+    gl_FragDepth=pc_world_depth(frag);
+}
