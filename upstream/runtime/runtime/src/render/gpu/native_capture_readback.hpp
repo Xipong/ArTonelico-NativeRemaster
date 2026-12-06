@@ -21,6 +21,12 @@ class CaptureReadback {
     At1VkDevice device_{};
     At1VkComputePipeline pipeline_{};
     At1VkDescriptorSetLayout layout_{};
+    struct Chart {
+        unsigned width,height,scale;
+        float x_scale;
+        bool operator==(const Chart &) const=default;
+    };
+    Chart chart_{};
     At1VkBuffer coordinates_{},pixels_{},staging_{};
     std::uint32_t *coordinates_host_{};
 
@@ -45,7 +51,7 @@ public:
         if(pipeline_)at1VkComputePipelineRelease(pipeline_);
         device_=nullptr;pipeline_=nullptr;layout_=nullptr;
         coordinates_=pixels_=staging_=nullptr;
-        coordinates_host_=nullptr;
+        coordinates_host_=nullptr;chart_={};
     }
 
     // Called at renderer startup, before a menu can demand its first capture.
@@ -91,11 +97,10 @@ public:
         at1VkShaderModuleRelease(module);
     }
 
-    void encode(At1VkEncoder encoder,At1VkTexture source,
-                unsigned physical_width,unsigned physical_height,unsigned scale,float x_scale) {
-        if(!pipeline_ || !staging_ || !encoder || !source || !physical_width || !physical_height ||
-           !scale || !std::isfinite(x_scale) || x_scale<=0)
-            throw std::logic_error("invalid native capture readback");
+private:
+    void project(Chart next) {
+        if(chart_==next)return;
+        const auto [physical_width,physical_height,scale,x_scale]=next;
         // Keep the existing sample-zero arithmetic on the CPU. Integer lookup
         // coordinates make GPU contraction/rounding unable to change a texel.
         for(unsigned x=0;x<width;++x) {
@@ -110,6 +115,16 @@ public:
         constexpr auto coordinate_bytes=(width+height)*sizeof(std::uint32_t);
         if(!at1VkBufferFlush(coordinates_,0,coordinate_bytes))
             throw std::runtime_error("Cannot publish native capture coordinates");
+        chart_=next;
+    }
+public:
+    void encode(At1VkEncoder encoder,At1VkTexture source,
+                unsigned physical_width,unsigned physical_height,unsigned scale,float x_scale) {
+        if(!pipeline_ || !staging_ || !encoder || !source || !physical_width || !physical_height ||
+           !scale || !std::isfinite(x_scale) || x_scale<=0)
+            throw std::logic_error("invalid native capture readback");
+        project({physical_width,physical_height,scale,x_scale});
+        constexpr auto coordinate_bytes=(width+height)*sizeof(std::uint32_t);
         std::array<At1VkDescriptorSetEntry,3> entries;
         for(unsigned i=0;i<entries.size();++i) {entries[i]=AT1_VK_DESCRIPTOR_SET_ENTRY_INIT;entries[i].binding=i;}
         entries[0].textureView=source;
