@@ -16,6 +16,7 @@
 #include <iostream>
 #include <memory>
 #include <mutex>
+#include <semaphore>
 #include <stdexcept>
 #include <thread>
 
@@ -36,6 +37,8 @@ std::uint64_t mount{1};
 iop::spu2::NativeStreamInput provider{};
 std::atomic<unsigned> music_reads{};
 std::vector<std::uint8_t> fixture_music;
+bool gate_music_refill{};
+std::binary_semaphore second_page(0), release_page(0), loop_read(0);
 
 void check(bool good, const char *why) {
     if (!good) throw std::runtime_error(why);
@@ -397,6 +400,11 @@ disc::NativeFile disc::open_native_stream_member(std::uint32_t index) {
     if (!fixture_music.empty()) {
         return {::mount, fixture_music.size(), [](std::uint64_t at, void *memory, std::size_t bytes) {
             check(at <= fixture_music.size() && bytes <= fixture_music.size() - at, "music extent");
+            if (gate_music_refill && music_reads.load() == 1) {
+                second_page.release();
+                check(release_page.try_acquire_for(std::chrono::seconds(5)), "fixture failed to release music read");
+            }
+            if (gate_music_refill && music_reads.load() == 2) loop_read.release();
             std::memcpy(memory, fixture_music.data() + at, bytes);
             ++music_reads;
         }};
@@ -421,6 +429,31 @@ int main(int argc, char **argv) {
         if (argc == 3 && std::string_view(argv[1]) == "--benchmark-stalled-voice") {
             audio_root = argv[2];
             stalled_voice(true);
+            return 0;
+        }
+        if (argc == 3 && std::string_view(argv[1]) == "--music-refill") {
+            audio_root = argv[2];
+            std::ifstream track(audio_root / "music.adx", std::ios::binary);
+            fixture_music.assign(std::istreambuf_iterator<char>(track), {});
+            const MusicReference reference(120);
+            gate_music_refill = true;
+            mono::initialize();
+            start(0, 120);
+            check(second_page.try_acquire_for(std::chrono::seconds(3)), "second page was not requested");
+            for (unsigned frame = 0; frame < 4096; frame += music_tick)
+                compare_music(next_music(), reference, frame);
+            release_page.release();
+            // The previous call consumed the first chunk. Do not poll the mixer
+            // while the decoder finishes its already-running second-chunk read.
+            check(loop_read.try_acquire_for(std::chrono::seconds(3)), "returned music credit lost during active read");
+            for (unsigned frame = 4096; frame < 3 * 4096; frame += music_tick)
+                compare_music(next_music(), reference, frame);
+            state::Writer saved;
+            mono::source_state(saved);
+            state::Reader restore(saved.out.data(), saved.out.size());
+            mono::source_state(restore);
+            compare_music(next_music(), reference, 3 * 4096);
+            mono::reset();
             return 0;
         }
         const bool timed_stall = argc == 3 && std::string_view(argv[1]) == "--benchmark-stalled-archive";

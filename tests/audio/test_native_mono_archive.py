@@ -46,6 +46,23 @@ def test_stalled_archive_preserves_music_refills(tmp_path, native_mono_fixture):
                    env=dict(os.environ, ASAN_OPTIONS='detect_leaks=0:halt_on_error=1'))
 
 
+def test_released_music_chunk_refills_without_another_mixer_poll(tmp_path, native_mono_fixture):
+    # Put two 4096-frame chunks on opposite sides of the reader's 64 KiB
+    # window. Looping back makes the third refill observable at the file.
+    frames = 8192
+    data = make_adx(frames, 2)
+    old = struct.unpack_from('>H', data, 2)[0] + 4
+    first = 65536 - (frames // 2 // 32) * 36
+    track = bytearray(first) + data[old:]
+    track[:56] = data[:56]
+    struct.pack_into('>H', track, 2, first - 4)
+    struct.pack_into('>IIIII', track, 36, 1, 0, first, frames, len(track))
+    track[first - 6:first] = b'(c)CRI'
+    (tmp_path / 'music.adx').write_bytes(track)
+    subprocess.run([native_mono_fixture, '--music-refill', tmp_path], check=True, timeout=30,
+                   env=dict(os.environ, ASAN_OPTIONS='detect_leaks=0:halt_on_error=1'))
+
+
 def test_partial_prefix_and_replaced_voice(tmp_path, native_mono_fixture):
     make_sse(tmp_path / 'SSE', 131072)
     subprocess.run([native_mono_fixture, '--partial-prefix', tmp_path], check=True, timeout=30,

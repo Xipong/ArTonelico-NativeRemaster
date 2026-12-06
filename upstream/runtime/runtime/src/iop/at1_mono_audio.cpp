@@ -224,6 +224,7 @@ public:
     void set(unsigned slot, std::shared_ptr<Work> request) {
         {
             std::lock_guard lock(mutex_);
+            if (queue_[slot].work == request) return; // already pending at its original priority
             queue_[slot].work.swap(request);
             queue_[slot].order = order_++;
         }
@@ -278,7 +279,7 @@ struct MusicStream {
     std::shared_ptr<WarmMember> member;
     std::shared_ptr<const LosslessMusicCatalog> replacement;
     std::array<Chunk, 2> chunks;
-    std::atomic<bool> scheduled{false};
+    std::atomic<bool> restoring{false};
     std::uint64_t produced{};
 
     void read() noexcept {
@@ -301,8 +302,10 @@ struct MusicStream {
             chunk.ready.store(true, std::memory_order_release);
             write_chunk_ = (write_chunk_ + 1) % chunks.size();
         }
-        scheduled.store(false, std::memory_order_release);
-        scheduled.notify_all();
+        if (restoring.load(std::memory_order_relaxed)) {
+            restoring.store(false, std::memory_order_release);
+            restoring.notify_one();
+        }
     }
 
 private:
@@ -665,11 +668,6 @@ void stop_music(unsigned index) {
     music[index].stream.reset();
 }
 
-void fill_music(unsigned index) {
-    if (auto stream = music[index].stream; !stream->scheduled.exchange(true, std::memory_order_acq_rel))
-        music_loader->set(index, std::move(stream));
-}
-
 void fetch_music(unsigned index, bool immediate = false) {
     auto &slot = music[index];
     auto member = open_member(0, slot.member);
@@ -681,8 +679,9 @@ void fetch_music(unsigned index, bool immediate = false) {
     slot.stream->produced = slot.played;
     slot.read_chunk = 0;
     slot.chunk_pos = 0;
-    fill_music(index);
-    if (immediate) slot.stream->scheduled.wait(true);
+    slot.stream->restoring.store(immediate, std::memory_order_relaxed);
+    music_loader->set(index, slot.stream);
+    if (immediate) slot.stream->restoring.wait(true, std::memory_order_acquire);
 }
 
 bool mix_music(std::int32_t (*bus)[2], std::size_t frames) {
@@ -693,10 +692,7 @@ bool mix_music(std::int32_t (*bus)[2], std::size_t frames) {
         std::size_t pos = 0;
         while (pos < frames) {
             auto &chunk = slot.stream->chunks[slot.read_chunk];
-            if (!chunk.ready.load(std::memory_order_acquire)) {
-                fill_music(index);
-                break;
-            }
+            if (!chunk.ready.load(std::memory_order_acquire)) break;
             const auto count = std::min(frames - pos, chunk.frames - slot.chunk_pos);
             for (std::size_t i = 0; i < count; ++i) {
                 const auto at = (slot.chunk_pos + i) * 2;
@@ -739,7 +735,10 @@ bool mix_music(std::int32_t (*bus)[2], std::size_t frames) {
             chunk.ready.store(false, std::memory_order_release);
             slot.read_chunk = (slot.read_chunk + 1) % slot.stream->chunks.size();
             slot.chunk_pos = 0;
-            fill_music(index);
+            // Returning an empty chunk grants another fill, even if the decoder
+            // is still writing its sibling. Loader coalesces pending requests
+            // per slot; a missed mixer poll never owns a refill or a retry.
+            music_loader->set(index, slot.stream);
         }
         produced |= pos != 0;
     }
