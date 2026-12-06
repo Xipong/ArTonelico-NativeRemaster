@@ -146,7 +146,7 @@ struct Scope {
 
 // Render owner only. Defer host samples until exit so logging cannot delay a
 // wake, deadline, or native submit. The key is a source present marker, not an ACK.
-enum class WindowDecision : unsigned { hidden, unavailable, no_work, capped, rejected, submitted, deferred, pending };
+enum class WindowDecision : unsigned { hidden, unavailable, no_work, capped, rejected, admitted, deferred, pending };
 class WindowPresentTrace {
     struct Sample {
         const char *kind;
@@ -172,7 +172,7 @@ public:
                 last_[0] = last_[1] = ~0u;
             }
             const unsigned state = static_cast<unsigned>(result) * 2 + unsigned(allow_repeat);
-            if (state == last_[pre] && result != WindowDecision::submitted) return;
+            if (state == last_[pre] && result != WindowDecision::admitted) return;
             last_[pre] = state;
             const auto next_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(deadline.time_since_epoch()).count();
             record(pre ? "window-present-pre" : "window-present-post",frame,state,next_ns,begin,end);

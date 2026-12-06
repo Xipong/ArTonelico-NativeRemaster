@@ -5,31 +5,33 @@ fn fail_submission(
     graphics: parking_lot::MutexGuard<'_, vk::Queue>,
     queue: parking_lot::MutexGuard<'_, QueueState>,
     message: &str,
+    admitted: impl FnOnce(u64),
 ) -> u64 {
     // Release native queue ownership before invoking caller-controlled loss handling.
     let notify = device.mark_lost();
     drop((queue, graphics));
+    admitted(0);
     if notify {
         device.notify_lost(message);
     }
     0
 }
 
-pub(super) unsafe fn submit(
-    device: &Arc<Device>,
-    handles: &[At1VkCommandBuffer],
-) -> u64 {
-    submit_with(device, handles, |graphics, info|
+pub(super) unsafe fn submit(device: &Arc<Device>, handles: &[At1VkCommandBuffer]) -> u64 {
+    submit_with(device, handles, |_| {}, |graphics, info|
         device.raw.queue_submit2(graphics, &[info], vk::Fence::null()))
 }
 
 unsafe fn submit_with(
     device: &Arc<Device>,
     handles: &[At1VkCommandBuffer],
+    admitted: impl FnOnce(u64),
     issue: impl FnOnce(vk::Queue, vk::SubmitInfo2<'_>) -> Result<(), vk::Result>,
 ) -> u64 {
     let (graphics, mut staged) = device.lock_submission();
     if device.lost.load(Ordering::Acquire) {
+        drop((staged, graphics));
+        admitted(0);
         return 0;
     }
     let mut surfaces = Vec::<Arc<Texture>>::new();
@@ -70,6 +72,7 @@ unsafe fn submit_with(
     })();
     if let Err(message) = preflight {
         drop((staged, graphics));
+        admitted(0);
         fail(device, message);
         return 0;
     }
@@ -78,7 +81,7 @@ unsafe fn submit_with(
         Some(index) => index,
         None => {
             drop(staged);
-            return fail_submission(device, graphics, queue, "Timeline submission index exhausted");
+            return fail_submission(device, graphics, queue, "Timeline submission index exhausted", admitted);
         }
     };
     // All transfers up to this admission belong to index. The next source may
@@ -92,7 +95,7 @@ unsafe fn submit_with(
             Ok(recorded) => lists.push(recorded),
             Err(error) => {
                 return fail_submission(device, graphics, queue,
-                    &format!("Cannot finish sealed upload commands: {error}"));
+                    &format!("Cannot finish sealed upload commands: {error}"), admitted);
             }
         }
     }
@@ -122,7 +125,7 @@ unsafe fn submit_with(
                     device,
                     graphics,
                     queue,
-                    &format!("Cannot encode final transitions: {error}"),
+                    &format!("Cannot encode final transitions: {error}"), admitted,
                 );
             }
         }
@@ -157,13 +160,13 @@ unsafe fn submit_with(
                     Ok(record) => start = Some(record),
                     Err(error) => {
                         return fail_submission(device, graphics, queue,
-                            &format!("Cannot finish submission prologue: {error}"));
+                            &format!("Cannot finish submission prologue: {error}"), admitted);
                     }
                 }
             }
             Err(error) => {
                 return fail_submission(device, graphics, queue,
-                    &format!("Cannot encode submission prologue: {error}"));
+                    &format!("Cannot encode submission prologue: {error}"), admitted);
             }
         }
     }
@@ -175,7 +178,7 @@ unsafe fn submit_with(
                     device,
                     graphics,
                     queue,
-                    &format!("Cannot finish submitted batch: {error}"),
+                    &format!("Cannot finish submitted batch: {error}"), admitted,
                 );
             }
         },
@@ -242,6 +245,7 @@ unsafe fn submit_with(
     // Graphics ownership orders native submissions and their receipts. Polls
     // and callback registration need only the last committed queue state.
     drop(queue);
+    admitted(index);
     let result = issue(*graphics, submission);
     trace_vulkan(format_args!("end vkQueueSubmit2 index={index} result={result:?}"));
     if let Err(error) = result {
@@ -294,11 +298,29 @@ pub unsafe extern "C" fn at1VkSubmit(
     count: usize,
     commands: *const At1VkCommandBuffer,
 ) -> At1VkSubmissionIndex {
+    at1VkSubmitWithAdmission(q, count, commands, None, ptr::null_mut())
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn at1VkSubmitWithAdmission(
+    q: At1VkDevice,
+    count: usize,
+    commands: *const At1VkCommandBuffer,
+    callback: At1VkSubmissionAdmissionCallback,
+    userdata: *mut c_void,
+) -> At1VkSubmissionIndex {
+    let admitted = |index| {
+        if let Some(callback) = callback {
+            callback(index, userdata);
+        }
+    };
     if q.is_null() || (count != 0 && commands.is_null()) {
+        admitted(0);
         return 0;
     }
     let device = clone_handle::<Device, _>(q);
-    submit(&device, slice(commands, count))
+    submit_with(&device, slice(commands, count), admitted, |graphics, info|
+        device.raw.queue_submit2(graphics, &[info], vk::Fence::null()))
 }
 #[no_mangle]
 pub unsafe extern "C" fn at1VkOnSubmissionComplete(
@@ -487,6 +509,21 @@ pub unsafe extern "C" fn at1VkDeviceGetCompletedSubmissionIndex(
 mod tests {
     use super::*;
 
+    unsafe extern "C" fn record_admission(value: u64, userdata: *mut c_void) {
+        (&mut *userdata.cast::<Vec<u64>>()).push(value);
+    }
+
+    #[test]
+    fn invalid_submission_notifies_the_waiter_once() {
+        let mut calls = Vec::<u64>::new();
+        let userdata = (&mut calls as *mut Vec<u64>).cast();
+        unsafe {
+            assert_eq!(at1VkSubmitWithAdmission(ptr::null_mut(), 1, ptr::null(),
+                Some(record_admission), userdata), 0);
+        }
+        assert_eq!(calls, [0]);
+    }
+
     unsafe extern "C" fn lost_callback(
         handle: At1VkDevice,
         _: At1VkStringView,
@@ -580,8 +617,12 @@ mod tests {
             let limit = Duration::from_secs(5);
             let worker = device.clone();
             let thread = std::thread::spawn(move || {
-                let receipt = submit_with(&worker, &[], |graphics, info| {
-                    entered.send(()).unwrap();
+                let receipt = submit_with(&worker, &[], |index| {
+                    assert_eq!(index, 1);
+                    assert!(worker.uploads.try_lock().is_some());
+                    assert!(worker.state.try_lock().is_some());
+                    entered.send(index).unwrap();
+                }, |graphics, info| {
                     // An ordinary image allocation and upload must finish
                     // while the driver is blocked on this submission.
                     staging.recv_timeout(limit).unwrap();
@@ -594,7 +635,7 @@ mod tests {
                 });
                 published.send(receipt).unwrap();
             });
-            entering.recv_timeout(limit).unwrap();
+            assert_eq!(entering.recv_timeout(limit).unwrap(), 1);
             let texture = at1VkDeviceCreateTexture(handle, &At1VkTextureDescriptor {
                 size: At1VkExtent3D { width: 16, height: 16, depthOrArrayLayers: 1 },
                 mipLevelCount: 1,
@@ -662,10 +703,14 @@ mod tests {
             // the production terminal-submit path without a driver fault or
             // a production-only failure-injection switch.
             device.state.lock().last = u64::MAX;
-            assert_eq!(submit(&device, &[]), 0);
-            assert_eq!(callbacks.load(Ordering::Acquire), 1);
-            assert_eq!(submit(&device, &[]), 0);
-            assert_eq!(callbacks.load(Ordering::Acquire), 1);
+            let mut admissions = Vec::<u64>::new();
+            let userdata = (&mut admissions as *mut Vec<u64>).cast();
+            for _ in 0..2 {
+                assert_eq!(at1VkSubmitWithAdmission(handle, 0, ptr::null(),
+                    Some(record_admission), userdata), 0);
+                assert_eq!(callbacks.load(Ordering::Acquire), 1);
+            }
+            assert_eq!(admissions, [0, 0]);
             device.state.lock().last = 0;
             drop(device);
             at1VkDeviceRelease(handle);

@@ -124,7 +124,7 @@ void stop_presentation();
 void set_visual_running(bool running);
 bool scheduled_picture_available();
 bool waiting_for_surface();
-enum class PictureAdmission { no_work, deferred, pending, submitted, rejected };
+enum class PictureAdmission { no_work, deferred, pending, admitted, rejected };
 using PresentationClock = std::chrono::steady_clock;
 PictureAdmission present_scheduled_picture();
 void finish_visual_output();

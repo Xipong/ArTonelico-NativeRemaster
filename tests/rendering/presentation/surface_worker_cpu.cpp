@@ -85,13 +85,21 @@ int main() {
     const auto acquired=worker.take_image();
     assert(acquired && acquired->image.texture==image && !worker.take_image());
 
+    worker.begin_submission();
+    SurfaceWorker::admitted(42,&worker);
+    assert(worker.wait_for_admission()==42);
     worker.present(surface,image);
+    // The submit driver still owns this drawable. The source caller already
+    // returned, and WSI must not call Present until the accepted receipt.
+    assert(worker.busy() && releases==0 && !entered.try_acquire() && !worker.take_completion());
+    const auto accepted=SurfaceWorker::Clock::now();
+    worker.accepted(accepted);
     entered.acquire();
     assert(worker.busy() && !worker.take_completion() && releases==0);
     proceed.release();
     wakes.acquire();
     const auto receipt=worker.take_completion();
-    assert(receipt && receipt->status==At1VkStatus_Outdated && !receipt->retired && releases==1 && !worker.take_completion());
+    assert(receipt && receipt->status==At1VkStatus_Outdated && receipt->submitted==accepted && receipt->submitted<=receipt->returned && !receipt->retired && releases==1 && !worker.take_completion());
 
     present_status=At1VkStatus_Success;
     worker.acquire(surface);
@@ -100,6 +108,10 @@ int main() {
     wakes.acquire();
     worker.retire_receipt(); // a ready drawable is also retained across suspend
     assert(worker.take_image()->image.texture==image && releases==1);
+    worker.begin_submission();
+    SurfaceWorker::admitted(43,&worker);
+    worker.accepted(SurfaceWorker::Clock::now()); // fast driver returns before WSI dispatch
+    assert(worker.wait_for_admission()==43);
     worker.present(surface,image);
     entered.acquire();
     const auto hidden=SurfaceWorker::Clock::now();

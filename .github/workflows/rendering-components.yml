@@ -626,7 +626,7 @@ jobs:
             --suite tests/rendering/presentation/test_simulation_clock.py \
             --suite tests/rendering/presentation/test_native_display_control.py \
             --suite tests/runtime/test_graphics_sync.py \
-            --suite tests/audio/test_player_music_pack.py \
+            --suite tests/audio/test_player_music_pack.py --suite tests/audio/test_audio_codec_boundary.py \
             --suite tests/input/test_keymap_atomic_file.py \
             --suite tests/ui/test_native_settings_schema.py \
             --output "$RUNNER_TEMP/at1-native-boundaries-smoke"

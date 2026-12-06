@@ -299,6 +299,7 @@ struct ReleaseDescriptor {
 };
 struct RetainedSceneTexture {
     hw::SceneTexture texture;
+    std::uint64_t content{};
     std::unique_ptr<std::remove_pointer_t<At1VkDescriptorSet>,ReleaseDescriptor> group;
 } g_scene_texture;
 
@@ -789,8 +790,16 @@ static constexpr const char *g_shader_backend = "vulkan";
 // build the next FIFO tape and seal its CPU metadata while that handoff runs;
 // shared GPU upload pages and the next submission remain ordered at admission.
 namespace post {
+struct VisualTurn {
+    std::uint64_t output{},epoch{};
+    std::int64_t game_ns{};
+    SurfaceWorker::Clock::time_point begin{};
+    bool reused{};
+    SurfaceWorker *surface{};
+};
 struct Job {
     At1VkEncoder enc = nullptr;
+    std::optional<VisualTurn> visual;
     std::shared_ptr<std::atomic_bool> scene_prefix;
     std::uint64_t trace_frame = 0, trace_commands = 0;
     std::uint64_t frontier_frame = 0, frontier_serial = 0;
@@ -1211,20 +1220,21 @@ struct LiveSubmissions {
     }
 
     At1VkSubmissionIndex submit(At1VkCommandBuffer cmd, const char *route = "gpu", std::uint64_t frame = 0,
-                              std::uint64_t commands = 0) {
+                              std::uint64_t commands = 0, SurfaceWorker *surface=nullptr) {
         if (!cmd) {
             ::ps2::terminal_log::report("[gpu] Vulkan renderer recording failed: route=%s frame=%llu\n", route,
                 static_cast<unsigned long long>(frame));
             exit_failed_presentation();
         }
-        return submit(std::span(&cmd,1),route,frame,commands);
+        return submit(std::span(&cmd,1),route,frame,commands,surface);
     }
     At1VkSubmissionIndex submit(std::span<const At1VkCommandBuffer> batch, const char *route, std::uint64_t frame,
-                              std::uint64_t commands = 0) {
+                              std::uint64_t commands = 0, SurfaceWorker *surface=nullptr) {
         // Vulkan owns the submission fence. An error may have executed part of
         // the batch, so it cannot be retried or acknowledged as a picture.
         const LiveStep step{LiveStep::queue, route, frame, commands, size};
-        const auto fence = at1VkSubmit(g_device,batch.size(),batch.data());
+        const auto fence = surface ? at1VkSubmitWithAdmission(g_device,batch.size(),batch.data(),SurfaceWorker::admitted,surface) :
+            at1VkSubmit(g_device,batch.size(),batch.data());
         hitch_history::mark("submission-index", route, frame, fence, epoch);
         require_live_device(); // a returned submit may have reported terminal loss via its callback
         if (!fence) {
@@ -1271,9 +1281,6 @@ void write_picture_uniform(const native_video::BlitParams &params) {
     g_blit_valid = true;
 }
 
-// Encoder finish and submit, optional timestamp map, and
-// present/release. Deliver opportunistic GPU receipts before CPU handoff;
-// for a surface job they are not a dependency of the actual present.
 void run(Job &j) {
     const hitch_history::Scope job("submit-owner", j.trace_route, j.trace_frame, j.trace_commands);
     require_live_device();
@@ -1288,7 +1295,21 @@ void run(Job &j) {
     }
     require_live_device();
     const auto frontier_queue = j.frontier_frame ? tail_trace::Clock::now() : tail_trace::Clock::time_point{};
-    g_live_submissions.submit(cmd, j.trace_route, j.trace_frame, j.trace_commands);
+    const auto index=g_live_submissions.submit(cmd,j.trace_route,j.trace_frame,j.trace_commands,
+        j.visual ? j.visual->surface : nullptr);
+    if (const auto visual=std::exchange(j.visual,std::nullopt)) {
+        const auto submitted=SurfaceWorker::Clock::now();
+        visual->surface->accepted(submitted);
+        session_timing::session.rendered(visual->output,visual->epoch,visual->begin,submitted);
+        session_timing::session.phase({"visual-record-submit","graphics",j.trace_frame,visual->epoch,
+            std::uint64_t(std::max<std::int64_t>(0,visual->game_ns)),visual->begin,submitted});
+        static const bool queue_timing=[] {
+            const auto *v=std::getenv("AT1_VK_QUEUE_TIMING");return v && std::strcmp(v,"1")==0;
+        }();
+        if(queue_timing)std::fprintf(stderr,"[visual-gpu-submit] output=%llu submit=%llu game_ns=%lld epoch=%llu scene_reused=%u\n",
+            static_cast<unsigned long long>(visual->output),static_cast<unsigned long long>(index),
+            static_cast<long long>(visual->game_ns),static_cast<unsigned long long>(visual->epoch),unsigned(visual->reused));
+    }
     if (j.scene_prefix) {
         j.scene_prefix->store(true,std::memory_order_release);
         j.scene_prefix.reset();
@@ -1397,6 +1418,19 @@ void go() {
     g_state->job.render_wake=render_wake;
     g_state->busy.store(State::working,std::memory_order_release);
     wake_owner();
+}
+At1VkSubmissionIndex submit_visual(At1VkEncoder encoder,std::uint64_t frame,VisualTurn visual) {
+    auto &job=slot();
+    job.visual=visual;
+    job.enc=encoder;
+    job.trace_route="visual";
+    job.trace_frame=frame;
+    job.trace_commands=0;
+    visual.surface->begin_submission();
+    go();
+    const auto index=visual.surface->wait_for_admission();
+    if (!index) exit_failed_presentation();
+    return index;
 }
 }  // namespace post
 
@@ -1639,6 +1673,7 @@ void publish(std::optional<hw::VisualPublication> publication) {
     if (publication && publication->scene) {
         if (!output) output=std::make_unique<VisualSceneOutput>(g_device,LiveSubmissions::limit);
         fixed_scene_time=publication->fixed_sample_ns;
+        g_scene_texture.content=publication->source_content;
         output->publish(std::move(publication->scene),publication->target);
         // Deferred composition owns its operands and paints a visual output
         // slot. It does not need a descriptor for the discrete source color.
@@ -3451,6 +3486,7 @@ void collect_display() {
     const auto result=surface_worker->take_completion();
     if (!result) return;
     auto image=std::exchange(display_receipt,{});
+    image.submitted=result->submitted;
     const auto frame=native_pointer_source_frame(image.visible);
     const bool shown=require_presented(result->status,"visual",frame);
     if(auto *journal=host_presentation::visual_journal()) {
@@ -4151,8 +4187,8 @@ void start_presentation(void (*wake_render)(), void (*dispatch_sent_messages)())
 void stop_presentation() {
     drain_surface();
     collect_surface_replacement();
-    surface_worker.reset();
     post::drain();
+    surface_worker.reset();
     post::render_wake=nullptr;
     g_present_capture.discard_all("presentation stopped");
 }
@@ -4271,7 +4307,7 @@ PictureAdmission present_scheduled_picture() {
             !exact_time && !g_present_capture.armed() && !tail_trace::range().first);
     const auto params=retained_blit_params(g_picture,drawable.texture);
     post::write_picture_uniform(params);
-    auto content=reused ? reused->sample.content : scene ? scene->content_key() : 0;
+    auto content=reused ? reused->sample.content : slot ? scene->content_key() : g_scene_texture.content;
     const auto bounds=slot ? visual::output->black_content_bounds(*slot,bool(reused),params.source_width,params.source_height) : std::nullopt;
     if(slot && !reused) {
         slot->base_paint_serial=slot->paint_serial;
@@ -4281,37 +4317,24 @@ PictureAdmission present_scheduled_picture() {
     const auto receipts=encode_picture(image_encoder.get(),drawable.texture,g_picture,params,group,content,bounds,slot);
     const auto pending=g_pending_present_source.exchange(0);
     desktop_input::VisualCamera camera;
-    if (scene) if (const auto sampled=reused ? reused->sample.camera : scene->camera_at(scene_time))
+    if (slot) if (const auto sampled=reused ? reused->sample.camera : scene->camera_at(scene_time))
         camera={sampled->identity,sampled->generation,sampled->source_sample,sampled->world_to_screen,sampled->x_scale};
     g_inflight_present_source.store(pending);
     g_present_inflight.store(true);
-    const auto cmd=draw_trace::finish(image_encoder.get());
-    require_live_device();
-    const auto index=g_live_submissions.submit(cmd,"visual",g_picture.frame);
+    const auto index=post::submit_visual(image_encoder.release(),g_picture.frame,
+        {visual::rendered+1,sample.epoch,sample.time_ns,encode_begin,bool(reused),surface_worker.get()});
     g_window_payload_pool.submitted(index);
     if (slot) visual::output->submitted(*slot,{g_live_submissions.epoch,index},bool(reused));
-    at1VkCommandBufferRelease(cmd);
-    image_encoder.reset();
-    const auto submitted_at=PresentationClock::now();
     const double cpu_end_ms=cpu_begin_ms > 0. ? hitch::thread_cpu_ms() : 0.;
     ++visual::rendered;
     visual::reused_scene+=bool(reused);
     ++g_submits;
-    session_timing::session.rendered(visual::rendered,sample.epoch,encode_begin,submitted_at);
-    session_timing::session.phase({"visual-record-submit","graphics",g_picture.frame,
-        sample.epoch,std::uint64_t(std::max<std::int64_t>(0,sample.time_ns)),encode_begin,submitted_at});
-    static const bool queue_timing=[] {
-        const auto *v=std::getenv("AT1_VK_QUEUE_TIMING");return v && std::strcmp(v,"1")==0;
-    }();
-    if(queue_timing)std::fprintf(stderr,"[visual-gpu-submit] output=%llu submit=%llu game_ns=%lld epoch=%llu scene_reused=%u\n",
-        static_cast<unsigned long long>(visual::rendered),static_cast<unsigned long long>(index),
-        static_cast<long long>(sample.time_ns),static_cast<unsigned long long>(sample.epoch),unsigned(bool(reused)));
     display_receipt={g_picture.pointer_source,pending,visual::rendered,sample.epoch,content,index,sample.time_ns,
         camera,receipts,g_picture.source_viewport_matches,g_picture.side_balloon,g_picture.pointer_geometry,
-        encode_begin,submitted_at, cpu_begin_ms > 0. && cpu_end_ms >= cpu_begin_ms
+        encode_begin,{}, cpu_begin_ms > 0. && cpu_end_ms >= cpu_begin_ms
             ? static_cast<std::int64_t>((cpu_end_ms-cpu_begin_ms)*1e6) : -1, g_picture.timing};
     surface_worker->present(g_surface,drawable.texture);
-    return PictureAdmission::submitted;
+    return PictureAdmission::admitted;
 }
 
 #ifdef _WIN32
