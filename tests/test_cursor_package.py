@@ -1,6 +1,10 @@
 """Own cursor payload is required, source-bound and portable in both archives."""
 import importlib.util
 import json
+import os
+import shlex
+import shutil
+import subprocess
 from pathlib import Path
 import zipfile
 
@@ -68,3 +72,26 @@ def test_cursor_payload_or_producer_drift_refused(case, damage):
         case.native_receipt['cursor_assets'][name]['sha256'] = '0' * 64
         fixture.json_put(case.nb, 'build-receipt.json', case.native_receipt)
     case.call(success=False)
+
+
+def test_sdl_selects_all_delivered_sizes_and_rejects_a_partial_set(tmp_path):
+    from sdl_host_build import sdl_flags
+
+    cflags, libs = sdl_flags()
+    exe = tmp_path / 'cursor'
+    subprocess.run([*shlex.split(os.environ.get('CXX', 'c++')), '-std=c++20', *cflags,
+                    '-I' + str(ROOT / 'native'), '-I' + str(ROOT / 'upstream/runtime/host'),
+                    ROOT / 'tests/input/native_window_cursors.cpp', *libs, '-o', exe], check=True)
+    complete = ROOT / 'assets/cursors'
+    partial = tmp_path / 'incomplete'
+    shutil.copytree(complete, partial)
+    member = partial / 'at1-crystal-64.rgba'
+    member.unlink()
+    for damage in ('missing', 'wrong hotspot'):
+        if damage == 'wrong hotspot':
+            data = bytearray((complete / member.name).read_bytes())
+            data[12] ^= 1
+            member.write_bytes(data)
+        result = subprocess.run([exe, complete, partial], env={**os.environ, 'SDL_VIDEODRIVER': 'dummy'},
+                                check=True, capture_output=True, text=True)
+        assert member.name in result.stdout
