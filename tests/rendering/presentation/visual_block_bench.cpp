@@ -12,10 +12,11 @@ namespace {
 std::set<At1VkComputePipeline> export_pipelines,field_pipelines;
 struct Counts {unsigned depth{},field{},world_color_copies{};};
 Counts *counting{};
-enum class Outlier { none, hidden, visible, floor_hidden, floor_visible };
+enum class Outlier { none, hidden, visible, floor_hidden, floor_visible, feedback_floor_hidden, feedback_floor_visible };
 Outlier outlier{};
-bool floor_outlier() { return outlier==Outlier::floor_hidden || outlier==Outlier::floor_visible; }
-bool visible_outlier() { return outlier==Outlier::visible || outlier==Outlier::floor_visible; }
+bool feedback_outlier() { return outlier==Outlier::feedback_floor_hidden || outlier==Outlier::feedback_floor_visible; }
+bool floor_outlier() { return feedback_outlier() || outlier==Outlier::floor_hidden || outlier==Outlier::floor_visible; }
+bool visible_outlier() { return outlier==Outlier::feedback_floor_visible || outlier==Outlier::visible || outlier==Outlier::floor_visible; }
 }
 
 extern "C" At1VkComputePipeline __real_at1VkDeviceCreateComputePipeline(At1VkDevice,const At1VkComputePipelineDescriptor *);
@@ -165,12 +166,14 @@ void queue_actors() {
         mesh->vertices[i].rgba=0x80808080u;
     }
     for(unsigned i=0;i<objects;++i) {
-        const bool feedback=i+1==objects;
+        // Leave a native depth writer between this optional raw-depth effect
+        // and the mandatory final feedback reader.
+        const bool distant=i+(feedback_outlier() ? 3u : 2u)==objects && outlier!=Outlier::none;
+        const bool feedback=i+1==objects || (distant && feedback_outlier());
         auto draw=field_state();
         draw.prim=feedback ? 0x43u : 3u;
         // The arbitrary bit mask needs the exact destination RGB before this draw.
         if(feedback)draw.ctx[0].frame|=0x00000f00ull<<32;
-        const bool distant=i+2==objects && outlier!=Outlier::none;
         // The same mesh can write or produce no raster passes. The distant
         // source must still be admitted, irrespective of its sampled material.
         const auto reference=outlier==Outlier::hidden ? 193u : 64u;
@@ -501,7 +504,7 @@ int bench(unsigned w,unsigned h,unsigned warmup,unsigned samples,const char *pat
 }
 
 int main(int argc,char **argv) try {
-    if (argc<6) throw std::runtime_error("usage: visual-block WIDTH HEIGHT WARMUP SAMPLES PLANES_OR_DASH [--moving-field|--alternate-backdrop|--changing-roster] [--drawable WIDTH HEIGHT] [--look BITS] [--incremental] [--outlier hidden|visible|floor-hidden|floor-visible]");
+    if (argc<6) throw std::runtime_error("usage: visual-block WIDTH HEIGHT WARMUP SAMPLES PLANES_OR_DASH [--moving-field|--alternate-backdrop|--changing-roster] [--drawable WIDTH HEIGHT] [--look BITS] [--incremental] [--outlier hidden|visible|floor-hidden|floor-visible|feedback-floor-hidden|feedback-floor-visible]");
     bool alternate_backdrop=false,moving_field=false,changing_roster=false,incremental=false;
     unsigned drawable_w=0,drawable_h=0,look=0;
     for (int i=6;i<argc;++i) {
@@ -516,7 +519,9 @@ int main(int argc,char **argv) try {
             else if (mode=="visible")outlier=Outlier::visible;
             else if (mode=="floor-hidden")outlier=Outlier::floor_hidden;
             else if (mode=="floor-visible")outlier=Outlier::floor_visible;
-            else throw std::runtime_error("outlier must be hidden, visible, floor-hidden or floor-visible");
+            else if (mode=="feedback-floor-hidden")outlier=Outlier::feedback_floor_hidden;
+            else if (mode=="feedback-floor-visible")outlier=Outlier::feedback_floor_visible;
+            else throw std::runtime_error("outlier must be hidden, visible, floor-hidden, floor-visible, feedback-floor-hidden or feedback-floor-visible");
         }
         else if (option=="--drawable" && i+2<argc) {
             drawable_w=std::stoul(argv[++i]); drawable_h=std::stoul(argv[++i]);

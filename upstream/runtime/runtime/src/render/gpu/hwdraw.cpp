@@ -10596,10 +10596,6 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         look.hardware_z=true;
     const bool destination=!native && ((look.native_compose && !node.material->setup[51]) || look.gs_source_over);
     const bool exact=!native && scene_copy_exact_depth(look) && !look.hardware_z;
-    if(!native && depth.integer_pending() && (exact || look.zwrite || look.two_pass)) {
-        if(!world_pass.close(world_split_depth)) throw std::runtime_error("Cannot close World pass before native depth export");
-        depth.ensure_integer(encoder,target.w,target.h,depth_view);
-    }
     look.live_exact_depth=exact && !look.zwrite && !split_draws(look);
     const auto *setup=node.material->setup.data();
     const auto &raster=node.material->authored;
@@ -10797,6 +10793,15 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
 #endif
         return true;
     }
+    // A material can require raw depth yet have no surviving primitives.
+    // Materialize the previous D32 writes at the first actual consumer,
+    // not when selecting pipelines or clipping the source geometry.
+    const auto acquire_raw_depth=[&] {
+        if(depth.integer_pending() && (exact || look.zwrite || look.two_pass)) {
+            if(!world_pass.close(world_split_depth)) throw std::runtime_error("Cannot close World pass before native depth export");
+            depth.ensure_integer(encoder,target.w,target.h,depth_view);
+        }
+    };
     if (ordered_targets) {
         bool hit=false;
         paint.material=transient_bindings.get(key,[&]{return create_scene_material_group(key);},hit);
@@ -10806,6 +10811,7 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         paint.pipelines[0]=g_gpu.map_ordered_pipeline;
         paint.writes=scene_snapshot_batch::color | scene_snapshot_batch::depth;
         world_pass.audit_object(node,depth,pc,&paint,draw_count,1,"map_ordered_interlock");
+        acquire_raw_depth();
         if (!world_pass.record_map_ordered(encoder,depth_view,color,depth.integer,ordered_targets,paint)) throw std::runtime_error("Cannot record World ordered map attachment pass");
         own_raster(paint);
         depth.native_write(true,depth_mask);
@@ -10887,6 +10893,7 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
             if (!count) return true;
             paint.first=start;paint.count=count*3;paint.bounds=combined;
             count=0;combined={};pixels=0;
+            if(!recorded)acquire_raw_depth();
             recorded=true;
             return world_pass.record(encoder,attachments,paint);
         };
@@ -10911,13 +10918,14 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
             pixels+=box.area();
         }
         if (!flush()) throw std::runtime_error("Cannot close World snapshot batch");
-        if(recorded)own_raster(paint);
+        if(!recorded)return true;
     } else {
+        acquire_raw_depth();
         for (paint.instance=0;paint.instance<instances;++paint.instance)
         for (paint.first=0;paint.first<draw_count;paint.first+=paint.count)
             if (!world_pass.record(encoder,attachments,paint)) throw std::runtime_error("Cannot record World attachment or indirect batch");
-        own_raster(paint);
     }
+    own_raster(paint);
     if(paint.writes&scene_snapshot_batch::depth)
         depth.native_write(look.sloped_depth,depth_mask);
 #ifdef _WIN32
