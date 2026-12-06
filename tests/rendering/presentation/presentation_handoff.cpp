@@ -13,7 +13,35 @@ struct Frame {
 };
 struct Receipt { bool shown{}, viewport_matches{}; };
 
+void verify_retirement_during_ack() {
+    ps2::at1_input::PresentationExchange<Frame, Receipt, 3> transport;
+    std::latch releasing(1), acknowledged(1);
+    auto *first = transport.submit(1);
+    assert(first);
+    first->pixels = std::shared_ptr<unsigned>(new unsigned(11), [&](unsigned *pixels) {
+        releasing.count_down();
+        acknowledged.wait();
+        delete pixels;
+    });
+    assert(transport.submit(2) && transport.submit(3));
+    assert(transport.acknowledge(2, 0, {true, true}));
+    std::thread render([&] {
+        releasing.wait();
+        assert(transport.acknowledge(3, 0, {true, false}));
+        acknowledged.count_down();
+    });
+    transport.drain([](auto ready) {
+        assert(ready.size() == 1 && ready[0].source->frame == 2 && ready[0].receipt.viewport_matches);
+    });
+    render.join();
+    assert(transport.has_acknowledged());
+    transport.drain([](auto ready) {
+        assert(ready.size() == 1 && ready[0].source->frame == 3 && !ready[0].receipt.viewport_matches);
+    });
+}
+
 int main() {
+    verify_retirement_during_ack();
     ps2::at1_input::PresentationExchange<Frame, Receipt, 3> transport;
     at1::input::PresentedHistory<Frame, 3> history;
     const auto publish = [&](unsigned frame, unsigned owner) {

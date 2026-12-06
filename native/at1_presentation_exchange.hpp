@@ -43,12 +43,12 @@ public:
     bool acknowledge(std::uint64_t frame, std::uint32_t timeline, Receipt receipt) {
         std::lock_guard lock(mutex_);
         if (timeline != timeline_ || frame <= last_ack_) return false;
-        for (std::size_t i = 0; i < size_; ++i) {
+        for (std::size_t i = acknowledged_.load(std::memory_order_relaxed); i < size_; ++i) {
             auto &slot = slots_[offset(i)];
             if (slot.frame == frame) {
                 slot.receipt.emplace(std::move(receipt));
                 last_ack_ = frame;
-                ready_.store(true, std::memory_order_release);
+                acknowledged_.store(i + 1, std::memory_order_release);
                 return true;
             }
         }
@@ -56,30 +56,29 @@ public:
     }
 
     bool has_acknowledged() const noexcept {
-        return ready_.load(std::memory_order_acquire);
+        return acknowledged_.load(std::memory_order_acquire) != 0;
     }
 
     template<class Consumer>
     void drain(Consumer &&consume) {
-        std::array<Completion, Capacity> out{};
-        std::size_t count = 0;
+        Range retired;
         {
             std::lock_guard lock(mutex_);
-            while (size_ && slots_[head_].frame <= last_ack_) {
-                auto &receipt = slots_[head_].receipt;
-                auto &source = sources_[head_];
-                if (receipt) {
-                    out[count++] = {std::unique_ptr<Source, ReleaseSource>{&*source, ReleaseSource{&source}},
-                                    std::move(*receipt)};
-                    receipt.reset();
-                } else {
-                    // A frame skipped by a monotonic ACK can never complete.
-                    source.reset();
-                }
-                head_ = offset(1);
-                --size_;
+            retired = detach(acknowledged_.load(std::memory_order_relaxed));
+        }
+        std::array<Completion, Capacity> out{};
+        std::size_t count = 0;
+        for (std::size_t i = 0; i < retired.size; ++i) {
+            const auto index = retired.index(i);
+            auto &receipt = slots_[index].receipt;
+            auto &source = sources_[index];
+            if (receipt) {
+                out[count++] = {std::unique_ptr<Source, ReleaseSource>{&*source, ReleaseSource{&source}},
+                                std::move(*receipt)};
+                receipt.reset();
+            } else {
+                source.reset();
             }
-            ready_.store(false, std::memory_order_relaxed);
         }
         // The consumer may clear pending sources during a UI handoff; the
         // detached batch remains valid until this callback returns.
@@ -87,32 +86,45 @@ public:
     }
 
     void clear_pending() {
-        std::lock_guard lock(mutex_);
-        clear_locked();
+        discard_pending(std::nullopt);
     }
     void reset_timeline(std::uint32_t timeline) {
-        std::lock_guard lock(mutex_);
-        clear_locked();
-        last_ack_ = 0;
-        timeline_ = timeline;
+        discard_pending(timeline);
     }
 private:
     struct Slot {
         std::uint64_t frame{};
         std::optional<Receipt> receipt;
     };
+    struct Range {
+        std::size_t head{}, size{};
+        std::size_t index(std::size_t i) const { return (head + i) % Capacity; }
+    };
     std::size_t offset(std::size_t n) const { return (head_ + n) % Capacity; }
-    void clear_locked() {
-        // Only queued slots belong to clear_pending. Drained sources are
-        // owned by their active callback and must not be invalidated here.
-        while (size_) {
-            sources_[head_].reset();
-            slots_[head_] = {};
-            head_ = offset(1);
-            --size_;
+    // Under mutex_. Only EE reuses detached slots. WSI can immediately ACK
+    // the remaining range while EE releases old geometry and input payloads.
+    Range detach(std::size_t count) {
+        const Range retired{head_, count};
+        head_ = offset(count);
+        size_ -= count;
+        acknowledged_.store(0, std::memory_order_relaxed);
+        return retired;
+    }
+    void discard_pending(std::optional<std::uint32_t> timeline) {
+        Range retired;
+        {
+            std::lock_guard lock(mutex_);
+            retired = detach(size_);
+            if (timeline) {
+                last_ack_ = 0;
+                timeline_ = *timeline;
+            }
         }
-        head_ = 0;
-        ready_.store(false, std::memory_order_relaxed);
+        for (std::size_t i = 0; i < retired.size; ++i) {
+            const auto index = retired.index(i);
+            slots_[index].receipt.reset();
+            sources_[index].reset();
+        }
     }
 
     std::array<std::optional<Source>, Capacity> sources_; // EE-owned
@@ -121,6 +133,6 @@ private:
     std::uint64_t last_ack_{};
     std::uint32_t timeline_{};
     std::mutex mutex_;
-    std::atomic<bool> ready_{false};
+    std::atomic<std::size_t> acknowledged_{0};
 };
 } // namespace ps2::at1_input
