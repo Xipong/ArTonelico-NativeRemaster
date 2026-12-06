@@ -514,6 +514,7 @@ static void retained_sprite_damage_pixels() {
     };
     {
         auto source=with_canvas(15,near);
+        source->continuity=LV.motion_epoch;
         // The physical tape has an authored canvas, before the live roster
         // installs its visibility event. Hold the first publication across promotion.
         for (auto &action:source->actions)
@@ -567,6 +568,7 @@ static void retained_sprite_damage_pixels() {
              "reselected fixed bank paints authored ink and depth before its live Canvas activation");
 
         auto following=feedback(15);
+        following->continuity=LV.motion_epoch;
         following->source_time_ns=2;
         bank->pending_visual=bank->published_scene=following;
         const auto clean=paint(*following,nullptr,false,2);

@@ -3642,7 +3642,8 @@ void motion_begin_native(Gen &g,const LOp &draw) {
     native->actions.clear();native->held_vertices.clear();native->held_setups.clear();
     native->camera_sources.clear();native->fixed_publication.reset();
     native->topology.clear();native->geometry_current=false;native->seed.reset();
-    native->has_source_copy=false;native->source_time_ns=0;native->events_published=false;native->fixed_lifetimes=false;native->continuity=native->picture=0;
+    native->has_source_copy=false;native->source_time_ns=0;native->events_published=false;native->fixed_lifetimes=false;
+    native->continuity=LV.motion_epoch;native->picture=0;
     native->paint_owner.lifetime.reset();
     native->layout_generation=draw.picture_layout;
     native->device=LV.ctx.device;
@@ -3813,7 +3814,6 @@ void publish_visual_scene(const LOp &op) {
     if (surface.visual_dirty && (!surface.pending_visual || !surface.depth_owner || !surface.depth))
         throw std::runtime_error("Native deferred surface has no scene owner");
     std::shared_ptr<const OwnedScene> publication;
-    bool fixed_sample=!op.motion_epoch;
     if ((op.motion_epoch || surface.visual_dirty) && surface.depth_owner && surface.depth) {
         publication=op.motion_epoch ? surface.published_scene : surface.pending_visual;
         if (auto update=std::exchange(surface.motion,std::nullopt); update && update->native) {
@@ -3826,12 +3826,16 @@ void publish_visual_scene(const LOp &op) {
             surface.published_scene=publication;
         }
     }
-    if (surface.visual_dirty && publication!=surface.pending_visual) {
-        // The current deferred composition is authoritative, not the last
-        // motion publication. It can only be sampled at its own source time.
+    // The ordered tape retains its seed and complete draw inputs. A change
+    // to shared physical Z can revoke further writes to the tape without
+    // revoking independent replay in the same visual chart. A physical reader
+    // can materialize it before or after this seal without changing its mode.
+    if (surface.visual_dirty || (op.motion_epoch && surface.pending_visual &&
+            surface.source_paint.scene.lock()==surface.pending_visual)) {
         publication=surface.pending_visual;
-        fixed_sample=true;
     }
+    const bool fixed_sample=!op.motion_epoch || (publication &&
+        (publication->continuity!=op.motion_epoch || publication->layout_generation!=op.picture_layout));
     // A physical Screen writer may have already materialized the previous
     // composition and revoked its recipe. The selected color is then the
     // native owner, not a missing scene or a previous-frame substitute.
@@ -7895,6 +7899,7 @@ std::optional<VisualPublication> take_visual_scene(std::uint64_t picture,std::ui
     // Admission has sole mutation authority until this first publication.
     // Repeated selection of an already published owner never rewrites it.
     auto &scene=const_cast<live::OwnedScene &>(static_cast<const live::OwnedScene &>(*sealed->scene));
+    if (!scene.picture) scene.picture=picture;
     if(!scene.events_published) {
         if(!sealed->fixed_sample_ns)scene.publish_events(game_ns);
         else if(!scene.fixed_lifetimes) {
