@@ -4384,7 +4384,8 @@ PictureAdmission present_scheduled_picture() {
     // A fixed physical surface supplies its own authored camera bindings.
     ps2::visual_state::SceneSampleScope sample_scope(&visual::scene_sampler,true,
         visual::fixed_scene_time ? std::span<const visual_state::CameraBinding>{} : g_picture.cameras.view(),
-        {},scene_time);
+        {},scene_time,visual::fixed_scene_time ? visual_state::CameraHistory::authored :
+                                              visual_state::CameraHistory::visual);
     const auto encode_begin=PresentationClock::now();
     const double cpu_begin_ms=host_presentation::visual_journal() ? hitch::thread_cpu_ms() : 0.;
     const auto reused=slot && !exact_time && !g_present_capture.armed() && !tail_trace::range().first
