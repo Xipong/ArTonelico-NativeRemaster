@@ -37,10 +37,12 @@ inline std::pair<unsigned,unsigned> source_texture_extent(const std::uint32_t *s
     return {dimension(s[15]&255u,(s[7]>>24)&3u,s[18]),dimension(s[15]>>8,(s[7]>>26)&3u,s[19])};
 }
 
-inline bool source_texture_has_alpha_test(const std::uint32_t *setup) {
-    constexpr unsigned alpha_test=64u,alpha_blend=8u,pabe=1024u;
-    return ((setup[0]&alpha_test)!=0u && (setup[7]&7u)>1u) ||
-        (setup[0]&(pabe|alpha_blend))==(pabe|alpha_blend);
+inline bool replacement_requires_exact_alpha(const std::uint32_t *setup) {
+    const auto raster=pc_material::decode(setup);
+    constexpr unsigned alpha_blend=8u,pabe=1024u;
+    const bool per_pixel_blend=(raster.flags&(pabe|alpha_blend))==(pabe|alpha_blend);
+    return raster.texture_opacity!=pc_material::TextureOpacity::vertex &&
+        (raster.tests_opacity() || per_pixel_blend);
 }
 
 // The atlas coverage proof needs bounds from the uploaded texels after CLUT,

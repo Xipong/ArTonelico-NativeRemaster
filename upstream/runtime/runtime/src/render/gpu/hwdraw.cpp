@@ -6066,7 +6066,7 @@ std::shared_ptr<const live::WorldImage> resident_world_image(const SceneWorldDra
     const auto &source=draw.replacement;
     if(!source)return {};
     const SceneWork::WorldImageKey key{reinterpret_cast<std::uintptr_t>(source.image.get()),source.descriptor,
-        source.image->format==3 && source_texture_has_alpha_test(draw.setup.data())};
+        source.image->format==3 && replacement_requires_exact_alpha(draw.setup.data())};
     if(auto it=LV.world_images.find(key);it!=LV.world_images.end()) {
         if(auto image=it->second.lock())return image;
         LV.world_images.erase(it);
@@ -6275,7 +6275,7 @@ void scene_world_draw(SceneWorldDraw draw) {
         if(!parameters.material)return false;
         const auto &image=parameters.material->replacement;
         return draw.replacement ? image && image->source==draw.replacement &&
-            image->exact_alpha==(draw.replacement.image->format==3 && source_texture_has_alpha_test(setup)) : !image;
+            image->exact_alpha==(draw.replacement.image->format==3 && replacement_requires_exact_alpha(setup)) : !image;
     }();
     const auto surface_projection=surface ? scene_x_projection(surface.x_scale) : 0u;
     const auto same_surface_chart=[&] {
@@ -14111,7 +14111,7 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                     std::shared_ptr<DecodedTexture> texture;
                     if (run.look.scene_rgba8) {
                         const auto &image=std::get<std::shared_ptr<const ::at1::hd::Image>>(LV.material_sources[si]);
-                        texture=native_texture_decoder.acquire_replacement(image,source_texture_has_alpha_test(setup));
+                        texture=native_texture_decoder.acquire_replacement(image,replacement_requires_exact_alpha(setup));
                     } else if (source_needs_decode(setup,false)) texture=decode_source(setup);
                     const auto vertices=std::span(LV.vertices).subspan(run.first_vertex,run.vertices);
                     const bool destination=(run.look.native_compose && !setup[51]) || run.look.gs_source_over;
@@ -14230,7 +14230,7 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                     std::shared_ptr<DecodedTexture> texture;
                     if (run.look.scene_rgba8) {
                         const auto &replacement=std::get<std::shared_ptr<const ::at1::hd::Image>>(LV.material_sources[si]);
-                        texture=native_texture_decoder.acquire_replacement(replacement,source_texture_has_alpha_test(setup));
+                        texture=native_texture_decoder.acquire_replacement(replacement,replacement_requires_exact_alpha(setup));
                     } else if (source_needs_decode(setup,run.look.scene_rgba8)) {
                         if (draw.src && draw.src_frozen) {
                             const auto source=frozen_sources.find(draw.src->id);
