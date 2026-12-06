@@ -80,6 +80,11 @@ int main() {
     Menu compact;compact.open();
     compact.draw(500,240,values,ui);
     assert(fits(ui,500,240));
+    const auto compact_russian = ui.rgba;
+    use_font(g_font, false);
+    compact.draw(500,240,values,ui);
+    assert(fits(ui,500,240) && ui.rgba != compact_russian);
+    use_font(g_font, true);
     Picture cyrillic,unknown;
     Menu::draw_note(800,480,"Ж",cyrillic);
     Menu::draw_note(800,480,"😀",unknown);
