@@ -6,11 +6,28 @@
 #include <cstring>
 #include <string_view>
 
+// Measure work at the real Vulkan API boundary, not cache entries or handles.
+static std::uint64_t allocation_calls{}, uploaded_bytes{};
+extern "C" At1VkBool __real_at1VkUploadTexture(At1VkDevice, const At1VkTexelCopyTextureInfo*,
+    const void*, size_t, const At1VkTexelCopyBufferLayout*, const At1VkExtent3D*);
+extern "C" At1VkBool __wrap_at1VkUploadTexture(At1VkDevice device, const At1VkTexelCopyTextureInfo *dst,
+    const void *data, size_t size, const At1VkTexelCopyBufferLayout *layout, const At1VkExtent3D *extent) {
+    uploaded_bytes += size;
+    return __real_at1VkUploadTexture(device,dst,data,size,layout,extent);
+}
+extern "C" At1VkBool __real_at1VkUploadRgba8MipChain(At1VkDevice, At1VkTexture, uint32_t, const At1VkRgba8MipData*);
+extern "C" At1VkBool __wrap_at1VkUploadRgba8MipChain(At1VkDevice device, At1VkTexture texture,
+    uint32_t count, const At1VkRgba8MipData *mips) {
+    for(uint32_t i=0;i<count;++i) uploaded_bytes += mips[i].wordCount*sizeof(uint32_t);
+    return __real_at1VkUploadRgba8MipChain(device,texture,count,mips);
+}
+
 // Give the diagnostic readback transfer access to the actual sampled allocation.
 extern "C" At1VkTexture __real_at1VkDeviceCreateTexture(At1VkDevice,const At1VkTextureDescriptor*);
 extern "C" At1VkTexture __wrap_at1VkDeviceCreateTexture(At1VkDevice device,const At1VkTextureDescriptor *input) {
     auto desc=*input;
     desc.usage |= At1VkTextureUsage_CopySrc;
+    ++allocation_calls;
     return __real_at1VkDeviceCreateTexture(device,&desc);
 }
 
@@ -83,9 +100,12 @@ void native_leases() {
     auto retained=f.decoder.acquire(texture);
     const auto handle=retained->texture;
     f.replacement_pressure();
+    const auto uploads=uploaded_bytes, allocations=allocation_calls;
     expect(f.gpu,f.decoder.acquire(texture)->texture,0x80446688u);
     const auto alias=f.native(77,8,8,0x80446688u);
     expect(f.gpu,f.decoder.acquire(alias)->texture,0x80446688u);
+    require(uploaded_bytes==uploads && allocation_calls==allocations,
+            "a live identical sampled image must not consume more GPU upload bytes or allocations");
     expect(f.gpu,handle,0x80446688u);
 
     const auto changed=f.native(1,8,8,0x80112233u);
@@ -137,6 +157,7 @@ void same_layout_retirement() {
     }
     expect(f.gpu,values[0]->texture,0x80400000u); // complete every admission upload
     // The registry still holds CPU history when the next revision arrives.
+    const auto allocations=allocation_calls;
     for(unsigned i=0;i<count;++i) {
         expect(f.gpu,values[i]->texture,0x80400000u+i);
         values[i].reset();
@@ -145,6 +166,8 @@ void same_layout_retirement() {
         values[i]=f.decoder.acquire(sources[i]);
     }
     for(unsigned i=0;i<count;++i)expect(f.gpu,values[i]->texture,0x80500000u+i);
+    require(allocation_calls-allocations<=2,
+            "revising a warm 24-image working set must not allocate once per revision");
 }
 
 void replacement_leases() {
@@ -153,7 +176,10 @@ void replacement_leases() {
     auto retained=f.decoder.acquire_replacement(image,false);
     const auto handle=retained->texture;
     f.native_pressure();
+    const auto uploads=uploaded_bytes, allocations=allocation_calls;
     expect(f.gpu,f.decoder.acquire_replacement(image,false)->texture,0x80abcde0u);
+    require(uploaded_bytes==uploads && allocation_calls==allocations,
+            "repeated live replacement image must not be reuploaded or allocated");
     expect(f.gpu,handle,0x80abcde0u);
     // Let admission reclaim storage after the consumer releases its lease.
     retained.reset();
@@ -285,14 +311,20 @@ static void decoder_reuse() {
         return decoder.acquire(view);
     };
     const auto first=make();
+    const auto uploads=uploaded_bytes, allocations=allocation_calls;
+    for(unsigned i=0;i<32;++i) make();
     expect(f.gpu,make()->texture,0x80000007u);
+    require(uploaded_bytes==uploads && allocation_calls==allocations,
+            "unchanged indexed image must not submit repeated GPU uploads or allocations");
     colors[0]=9;
     const auto changed=make();
     require(pixels(f.gpu,first->texture).front()==0x80000007u &&
           pixels(f.gpu,changed->texture).front()==0x80000009u,
           "changing the palette mutated a recorded image or decoded the wrong pixels");
     colors[0]=7;
+    const auto restored_uploads=uploaded_bytes;
     expect(f.gpu,make()->texture,0x80000007u);
+    require(uploaded_bytes==restored_uploads,"restoring live palette contents must not reupload");
 }
 
 // A movie/texture revision can be replaced while its old draw remains alive.

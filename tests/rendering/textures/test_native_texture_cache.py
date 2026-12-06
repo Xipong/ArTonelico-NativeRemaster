@@ -1,4 +1,4 @@
-"""The production decoder preserves resident identities across cache pressure."""
+"""The production decoder preserves sampled pixels and bounds GPU work across cache pressure."""
 import os
 from pathlib import Path
 import shlex
@@ -25,7 +25,8 @@ def texture_cache(tmp_path_factory):
                "-I" + str(ROOT / "upstream/runtime/engine/vulkan/include"),
                str(Path(__file__).with_name("native_texture_cache_vulkan.cpp")),
                str(GPU / "at1_hd_textures.cpp"), str(lib), f"-Wl,-rpath,{lib.parent}",
-               "-Wl,--wrap=at1VkDeviceCreateTexture", "-o", str(binary)]
+               "-Wl,--wrap=at1VkDeviceCreateTexture", "-Wl,--wrap=at1VkUploadTexture",
+               "-Wl,--wrap=at1VkUploadRgba8MipChain", "-o", str(binary)]
     if os.environ.get("AT1_UI_SANITIZE") == "1":
         command += ["-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-no-pie"]
     result = subprocess.run(command, capture_output=True, text=True, timeout=180)
