@@ -410,9 +410,9 @@ impl TextureCopy {
     }
 }
 
-// A scene snapshot may require two independently allocated planes at exactly
-// the same draw boundary. Acquire both before issuing either copy, so the
-// first transfer cannot publish the other plane back to its shader readers.
+// A scene snapshot can require several independently allocated planes at
+// the same draw boundary. Acquire the entire group before any copy; release
+// the group together, without serial barriers between independent planes.
 unsafe fn copy_textures<const N: usize>(
     h: At1VkEncoder,
     src: *const [At1VkTexelCopyTextureInfo; N],
@@ -427,25 +427,25 @@ unsafe fn copy_textures<const N: usize>(
     };
     let prepare = |index: usize| TextureCopy::prepare(&encoder.device, &src[index], &dst[index], size);
     let result = (|| {
-        let first = prepare(0)?;
-        let second = if N == 2 {
-            let second = prepare(1)?;
-            for a in [&first.source, &first.dest] {
-                for b in [&second.source, &second.dest] {
-                    if a.texture.raw == b.texture.raw {
-                        return Err("Paired texture copies require independent images");
+        let mut copies: [Option<TextureCopy>; N] = std::array::from_fn(|_| None);
+        // Validate every member, including cross-plane aliases, before
+        // acquiring any resource or changing the encoder's command stream.
+        for index in 0..N {
+            let copy = prepare(index)?;
+            for prior in copies[..index].iter().flatten() {
+                for a in [&prior.source, &prior.dest] {
+                    for b in [&copy.source, &copy.dest] {
+                        if a.texture.raw == b.texture.raw {
+                            return Err("Grouped texture copies require independent images");
+                        }
                     }
                 }
             }
-            Some(second)
-        } else {
-            None
-        };
-        first.acquire(state);
-        if let Some(other) = &second { other.acquire(state); }
+            copies[index] = Some(copy);
+        }
+        for copy in copies.iter().flatten() { copy.acquire(state); }
         state.emit_access_barriers();
-        first.record(state);
-        if let Some(other) = &second { other.record(state); }
+        for copy in copies.iter().flatten() { copy.record(state); }
         state.end_access();
         Ok(())
     })();
@@ -473,6 +473,16 @@ pub unsafe extern "C" fn at1VkEncoderCopyTexturePair(
     size: *const At1VkExtent3D,
 ) {
     copy_textures::<2>(h, src.cast(), dst.cast(), size);
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn at1VkEncoderCopyTextureTriple(
+    h: At1VkEncoder,
+    src: *const At1VkTexelCopyTextureInfo,
+    dst: *const At1VkTexelCopyTextureInfo,
+    size: *const At1VkExtent3D,
+) {
+    copy_textures::<3>(h, src.cast(), dst.cast(), size);
 }
 #[no_mangle]
 pub unsafe extern "C" fn at1VkEncoderReserveUpload(
