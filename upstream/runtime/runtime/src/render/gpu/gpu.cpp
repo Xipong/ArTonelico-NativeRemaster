@@ -3699,6 +3699,7 @@ bool attach_surface(const SurfaceTarget &target) {
 }
 
 void resize_surface(std::uint32_t width, std::uint32_t height) {
+    require_live_device();
     if (!has_surface() || (width == g_surface_width && height == g_surface_height)) return;
     if (!width || !height || width > g_video_limits.maxTextureDimension2D || height > g_video_limits.maxTextureDimension2D) {
         std::fprintf(stderr,"[video] declined unsupported resized drawable %ux%u\n",width,height);
