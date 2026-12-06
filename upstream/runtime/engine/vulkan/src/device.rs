@@ -1565,18 +1565,6 @@ mod tests {
 
     unsafe fn shared_storage_and_local_layout_readback(device: At1VkDevice) {
         let shader = at1VkLoadShaderProgram(device, At1VkShaderProgram_FixtureSharedLayout);
-                    data = local;
-                    local = data;
-                    local.values[1].y += u32(local.matrix[1].x);
-                    data.values = local.values;
-                    data.matrix = local.matrix;
-                    data.stamp = local.stamp + local.values[1].y;
-                }
-            "#,
-                ),
-                ..Default::default()
-            },
-        );
         assert!(!shader.is_null());
         let (layout, group_layout) = storage_pipeline_layout(device);
         let pipeline = at1VkDeviceCreateComputePipeline(
