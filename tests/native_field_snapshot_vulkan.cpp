@@ -220,8 +220,10 @@ void run_field(const char *output,std::string_view route,bool sparse,bool varied
             // storage ranges have changed. Exercise more distinct rosters
             // than the recent-geometry window and read back the final one.
             const auto baseline=mixed->geometry;
-            need(baseline && baseline->vertices && baseline->setups && baseline->view &&
-                 baseline->metadata,"mixed scene has all four immutable GPU operands");
+            need(baseline && baseline->vertices && baseline->setups && baseline->view,
+                 "mixed scene has immutable raster GPU operands");
+            if (route=="grouped" && !varied)
+                need(bool(baseline->metadata),"grouped terrain has immutable Field metadata");
             for (unsigned count=1;count<=8;++count) {
                 auto roster=std::make_shared<live::OwnedScene>(*mixed);
                 roster->actions.emplace_back(live::OwnedScene::Canvas{});
