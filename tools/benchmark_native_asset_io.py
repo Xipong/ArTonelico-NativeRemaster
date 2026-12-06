@@ -89,7 +89,7 @@ def make_sse(directory, samples):
         archive.write(catalog)
 
 
-def build(checkout, output):
+def build(checkout, output, *, retail=False):
     native = checkout / 'native'
     rt = checkout / 'upstream/runtime/runtime'
     iop = rt / 'src/iop'
@@ -100,6 +100,11 @@ def build(checkout, output):
     subprocess.run([*common, PROJECT / 'tests/audio/native_mono_archive_cpu.cpp',
                     iop / 'at1_mono_audio.cpp', iop / 'native_lossless_game.cpp', iop / 'native_lossless_music.cpp',
                     '-o', output / 'mono'], check=True)
+    if retail:
+        subprocess.run([*common, '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
+                        '-I'+str(rt/'src'), '-I'+str(rt.parent/'host'),
+                        PROJECT/'tests/resources/asset_bank_bench.cpp', rt/'src/disc.cpp', rt/'src/os.cpp',
+                        iop/'at1_ezmidi_bank.cpp', '-o', output/'banks'],check=True)
 
 
 def retail_inputs(data):
@@ -151,11 +156,13 @@ def main():
             checkout = getattr(args, side).resolve()
             revisions[side] = subprocess.check_output(['git', '-C', checkout, 'rev-parse', 'HEAD'], text=True).strip()
             (data / side).mkdir()
-            build(checkout, data / side)
+            build(checkout, data / side, retail=bool(args.game_data))
         for n in range(args.pairs):
             for side in (list(timings) if n % 2 == 0 else reversed(timings)):
                 result = {}
-                for exe, inputs in [('files', [layout, track]), ('mono', ['--benchmark-retail' if args.game_data else '--benchmark-replay', audio])]:
+                workloads=[('files', [layout, track]), ('mono', ['--benchmark-retail' if args.game_data else '--benchmark-replay', audio])]
+                if args.game_data:workloads.append(('banks',[layout.parent]))
+                for exe, inputs in workloads:
                     witness = data / (exe + '.bin')
                     command = [data / side / exe, *inputs, witness]
                     if exe == 'files' and args.game_data:
