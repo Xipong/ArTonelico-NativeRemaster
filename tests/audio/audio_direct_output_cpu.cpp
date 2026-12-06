@@ -1,4 +1,5 @@
 #include "stretch.hpp"
+#include <array>
 #include <cassert>
 #include <deque>
 #include <vector>
@@ -16,6 +17,20 @@ int main(){ps2sound::PipeConfig config;config.stretch=false;ps2sound::SoundPipe 
   assert(pipe.tempo()==1.0);now+=double(n)/48000;
  }
  auto stats=pipe.stats();assert(stats.pushed==accepted&&stats.played==rendered&&!stats.dropped&&!stats.stretched&&stats.silence&&stats.dry);
+ // A partial first block is a real interruption. Startup silence and the
+ // continuing silence after that interruption do not create extra episodes.
+ {
+  ps2sound::SoundPipe startup(config);
+  std::array<std::int16_t,8> first{};
+  startup.render(first.data(),4,1.);
+  assert(startup.stats().dry==0);
+  startup.push(first.data(),2,1.01);
+  startup.render(first.data(),4,1.02);
+  const auto first_short=startup.stats();
+  assert(first_short.dry==1 && first_short.last_short.requested==4 && first_short.last_short.supplied==2);
+  startup.render(first.data(),4,1.03);
+  assert(startup.stats().dry==1);
+ }
  std::vector<std::int16_t> queued(512*2,123);pipe.push(queued.data(),512,now);pipe.flush();
  std::vector<std::int16_t> out(1024*2,999);pipe.render(out.data(),1024,now);for(auto s:out)assert(s==0);
  // Restart does not fade, stretch or leak the opposite channel.

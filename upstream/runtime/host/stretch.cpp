@@ -434,8 +434,7 @@ void SoundPipe::render(std::int16_t *out, std::size_t frames, double now, void (
         }
     }
     // "ran dry": a piece of sound that ended because there was no more (inside this block, or exactly at the end of the one before)
-    std::uint64_t dry = 0;
-    if (playing_ && ((made > 0 && made < frames) || (made == 0 && prev_complete_))) dry = 1;
+    const bool dry = made < frames && (made != 0 || (playing_ && prev_complete_));
     prev_complete_ = made == frames;
     const bool began = made > 0 && !playing_;
     if (began) {
