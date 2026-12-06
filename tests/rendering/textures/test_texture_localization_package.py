@@ -115,6 +115,20 @@ def test_rehashed_bank_cannot_redirect_or_replace_a_member(texture_export,offset
     with pytest.raises(ValueError,match=reason):p.verify_archive(rewritten)
 
 
+def test_locale_bank_receipt_checks_the_aggregate_of_verified_members(texture_export):
+    t,root,_=texture_export;p=ep.port
+    t.call('--texture-localization',str(root))
+
+    def change_receipt(manifest):
+        record=manifest['files'][p.TEXTURE_LOCALE_BANK]
+        record['sha256']='0'*64
+        manifest['provenance']['texture_localization']['files'][p.TEXTURE_LOCALE_BANK]=record
+
+    archive=t.rewrite_archive({},change_receipt)
+    with pytest.raises(ValueError,match='archive content hash mismatch'):
+        p.verify_archive(archive)
+
+
 def test_previous_loose_locale_player_still_verifies(texture_export):
     t,root,doc=texture_export;p=ep.port
     t.call('--texture-localization',str(root))

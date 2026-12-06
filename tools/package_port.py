@@ -1890,6 +1890,7 @@ def verify_archive(path: Path) -> dict:
             elif startup_sources.get(font_tools.READER) != font_reader_sha or font_tools.TOOL not in startup_sources:
                 fail('font profile archive launcher source binding mismatch')
         verify_native_profile(archive, manifest, names, required)
+        verified_texture_payloads=set()
         localized=manifest['provenance'].get('texture_localization')
         locale_names={n for n in names if n==TEXTURE_LOCALE_MANIFEST or n.startswith('localization/ru-opening/textures/')}
         if any(PurePosixPath(n).suffix.casefold() == '.dds' for n in names - locale_names):
@@ -1917,13 +1918,21 @@ def verify_archive(path: Path) -> dict:
                 if archive.getinfo(TEXTURE_LOCALE_BANK).file_size!=size:fail('localized texture bank extent')
                 with archive.open(TEXTURE_LOCALE_BANK) as source:
                     if source.read(len(directory))!=directory:fail('localized texture bank directory mismatch')
-                    for row in rows:check_texture_member(row,source.read(row['size']))
+                    bank_hash=hashlib.sha256(directory)
+                    for row in rows:
+                        data=source.read(row['size'])
+                        check_texture_member(row,data)
+                        bank_hash.update(data)
+                if manifest['files'][TEXTURE_LOCALE_BANK]!={'size':size,'sha256':bank_hash.hexdigest()}:
+                    fail('archive content hash mismatch: '+TEXTURE_LOCALE_BANK)
+                verified_texture_payloads.add(TEXTURE_LOCALE_BANK)
             else:
                 for row in doc['textures']:
                     name='localization/ru-opening/'+row['path']
                     if manifest['files'].get(name)!={k:row[k] for k in ('size','sha256')}:
                         fail('texture localization archive source binding mismatch')
                     with archive.open(name) as source:check_texture_member(row,source.read(row['size']+1))
+                    verified_texture_payloads.add(name)
         if 'frontend_sources' in provenance or any(name in names for name in
                 ('native/at1_launcher_frontend.hpp', 'native/at1_launcher_frontend.cpp', 'ArTonelicoLauncher.exe')):
             fail('retired sidecar frontend in native PC package')
@@ -2254,12 +2263,12 @@ def verify_archive(path: Path) -> dict:
         if not required <= names:
             fail('required archive inventory missing: ' + ', '.join(sorted(required - names)))
         # ZipExtFile verifies the stored CRC on EOF. The manifest was read in
-        # full above; the loop below drains every other member. A separate
-        # testzip() would inflate the entire multi-gigabyte install a second time.
+        # full above. Localized entries were authenticated during format
+        # validation. Drain each remaining member once.
         children = {prefix + child for prefix, bank in split_components.values() for child in bank.files}
         for name in (*split_components, *manifest['files']):
-            if name in children:
-                continue  # consumed during the virtual extent's single pass below
+            if name in children or name in verified_texture_payloads:
+                continue  # checked as a texture or during the virtual extent pass below
             if name in split_components:
                 prefix, bank = split_components[name]
                 receipt = bank.verify(lambda child, _: archive.open(prefix + child))
