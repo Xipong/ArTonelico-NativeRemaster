@@ -2289,7 +2289,7 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
     const RasterSetup &setup_for(const Draw &draw) const { return raster_setups()[draw.setup_index]; }
     void capture_fixed(const OwnedScene &source);
     void actions_changed() {
-        paint_owner.lifetime.reset();
+        paint_owner.lifetime.reset();paint_owner.submitted_output.reset();
         geometry_current=false;
         fixed_publication.reset();
         fixed_lifetimes=false;
@@ -2453,7 +2453,7 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
         std::shared_ptr<std::atomic_bool> model_capture;
         std::optional<std::array<std::uint32_t,4>> bounds;
         scene_snapshot_batch::Rect damage;
-        std::uint64_t screen_depth_revision{};
+        std::uint64_t depth_revision{},screen_depth_revision{};
         RoomPaint room;
         bool reusable{},submitted{};
     };
@@ -2461,9 +2461,10 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
     // identical scene address cannot claim a previous composition's paint.
     struct PaintOwner {
         mutable std::shared_ptr<const void> lifetime;
+        mutable std::weak_ptr<const ::at1::vulkan_scene::VisualTarget> submitted_output;
         PaintOwner()=default;
         PaintOwner(const PaintOwner &) noexcept {}
-        PaintOwner &operator=(const PaintOwner &) noexcept { lifetime.reset(); return *this; }
+        PaintOwner &operator=(const PaintOwner &) noexcept { lifetime.reset(); submitted_output.reset(); return *this; }
     } paint_owner;
     TargetPaint *paint_for(const ::at1::vulkan_scene::VisualTarget &target) const noexcept {
         auto *paint=dynamic_cast<TargetPaint *>(target.recording.get());
@@ -2498,6 +2499,9 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
     }
     std::optional<::at1::vulkan_scene::VisualReuse> reuse_recording(const ::at1::vulkan_scene::VisualScene &,
         const ::at1::vulkan_scene::VisualTarget &,std::int64_t) const override;
+    std::optional<::at1::vulkan_scene::VisualReuse> match_paint(const OwnedScene &,
+        const ::at1::vulkan_scene::VisualTarget &,std::int64_t,bool physical) const;
+    bool restore_source(At1VkEncoder,Gen &,const ::at1::vulkan_scene::VisualTarget &) const;
     bool record_at(std::int64_t time,At1VkEncoder encoder,
         const ::at1::vulkan_scene::VisualTarget &output) const override {
         return record(time,encoder,output,nullptr);
@@ -11718,6 +11722,7 @@ void OwnedScene::capture_fixed(const OwnedScene &source) {
     held_vertices.clear(); held_setups.clear(); topology.clear();
     events_published=false; fixed_lifetimes=true; fixed_publication.reset();
     paint_owner.lifetime=source.paint_owner.lifetime;
+    paint_owner.submitted_output.reset();
 }
 
 static bool replay_held_canvas(At1VkEncoder encoder,At1VkTexture color,
@@ -11943,9 +11948,15 @@ bool same_raster_draw(const OwnedScene::Draw &left,const OwnedScene::Draw &right
 std::optional<::at1::vulkan_scene::VisualReuse> OwnedScene::reuse_recording(
         const ::at1::vulkan_scene::VisualScene &recording,
         const ::at1::vulkan_scene::VisualTarget &target,std::int64_t time) const {
-    ps2::visual_state::SceneSampleScope sample_scope(nullptr,true,{},camera_sources,time);
     const auto *old=dynamic_cast<const OwnedScene *>(&recording);
-    const auto *paint=old ? old->paint_for(target) : nullptr;
+    return old ? match_paint(*old,target,time,false) : std::nullopt;
+}
+
+std::optional<::at1::vulkan_scene::VisualReuse> OwnedScene::match_paint(const OwnedScene &previous,
+        const ::at1::vulkan_scene::VisualTarget &target,std::int64_t time,bool physical) const {
+    ps2::visual_state::SceneSampleScope sample_scope(nullptr,!physical,{},camera_sources,time);
+    const auto *old=&previous;
+    const auto *paint=old->paint_for(target);
     if(!paint || !paint->submitted || !paint->reusable || time<0 || trace || seed!=paint->seed || device!=old->device ||
        chart()!=old->chart() || clear!=old->clear ||
        actions.size()!=old->actions.size())return {};
@@ -11982,7 +11993,7 @@ std::optional<::at1::vulkan_scene::VisualReuse> OwnedScene::reuse_recording(
             if(!world->visible(time)) { if(painted.node)return {}; continue; }
             const auto &node=world->resource_at(time);
             if(!painted.node || (&node!=painted.node && !same_rigid_world_draw(node,*painted.node)))return {};
-            const auto &object=sample_world(pose,*world,node,time).object;
+            const auto &object=sample_world(pose,*world,node,time,physical).object;
             if(object.program && object.program->uv)return {};
             if(!painted.matches(object,*pose.view))return {};
             if(object.program && !(world_model_uniform(object)==paint->programs[program_index++]))return {};
@@ -12037,6 +12048,7 @@ void OwnedScene::recording_submitted(const ::at1::vulkan_scene::VisualTarget &ta
     if(auto *paint=paint_for(target); paint && !paint->submitted) {
         LV.replay_scratch.prefixes.submit(*this,target);
         paint->submitted=true;
+        if (paint->reusable) paint_owner.submitted_output=target.weak_from_this();
         if(paint->model_capture)paint->model_capture->store(true,std::memory_order_release);
     }
 }
@@ -12937,6 +12949,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             const auto changed=suffix->area() ? scene_snapshot_batch::unite(*previous_suffix,*suffix) : *previous_suffix;
             if (changed.area()<pixels/2) paint->damage=changed;
         }
+        paint->depth_revision=LV.replay_depth_revision;
         paint->screen_depth_revision=!seed && geometry->pixel_local_screen ? LV.replay_depth_revision : 0;
         if(content_bounds) {
             const auto &box=*content_bounds;
@@ -12995,6 +13008,42 @@ bool has_clear_only(const Gen &surface) {
     return surface.depth_owner && surface.visual_dirty && scene && !scene->seed && scene->actions.empty();
 }
 
+// A submitted slot owns color and D32. Its R32 belongs to the latest replay
+// recording. Transfer the tuple only while all three planes still agree.
+bool OwnedScene::restore_source(At1VkEncoder encoder,Gen &surface,
+        const ::at1::vulkan_scene::VisualTarget &output) const {
+    const auto *previous=this;
+    auto submitted=paint_owner.submitted_output.lock();
+    if (!submitted && fixed_publication) {
+        previous=fixed_publication.get();
+        submitted=previous->paint_owner.submitted_output.lock();
+    }
+    if (!submitted || !LV.replay_scratch.planes ||
+        submitted->color()==output.color() || submitted->depth()==output.depth() ||
+        !(at1VkTextureGetUsage(submitted->color())&At1VkTextureUsage_CopySrc) ||
+        !(at1VkTextureGetUsage(submitted->depth())&At1VkTextureUsage_CopySrc)) return false;
+    const auto *paint=previous->paint_for(*submitted);
+    if (!paint || paint->depth_revision!=LV.replay_depth_revision) return false;
+    const auto sample=match_paint(*previous,*submitted,source_time_ns,true);
+    if (!sample) return false;
+
+    const auto &depth=*LV.replay_scratch.planes->depth_owner;
+    copy_seed_attachments(encoder,{width,height,1},{{{submitted->color(),output.color()},
+        {depth.integer,surface.depth_owner->integer},{submitted->depth(),output.depth()}}});
+    surface.depth_owner->adopt_copied_depth(depth);
+    // The slot can now be overwritten. Keep just the evidence that describes
+    // the copied pixels, independent of its bindings and damage history.
+    auto copy=std::make_unique<TargetPaint>();
+    copy->sample=*sample;copy->time=paint->time;copy->seed=paint->seed;
+    copy->canvases=paint->canvases;copy->worlds=paint->worlds;copy->programs=paint->programs;
+    if (!paint_owner.lifetime) paint_owner.lifetime=std::make_shared<const unsigned char>(0);
+    copy->lifetime=paint_owner.lifetime;copy->submitted=copy->reusable=true;
+    output.recording=std::move(copy);
+    surface.source_paint.content=sample->content;
+    surface.source_paint.raster_current=geometry->raster_only;
+    return true;
+}
+
 static void paint_source_bank(At1VkEncoder encoder,Gen &surface,bool observed) {
     surface.checkpoint_color={};
     LV.encoded_work=true;
@@ -13014,7 +13063,8 @@ static void paint_source_bank(At1VkEncoder encoder,Gen &surface,bool observed) {
         if (prior.scene==scene.get()) applied=prior.draws;
         else if (!prior.scene && !scene->seed && scene->clear==std::array<std::uint8_t,4>{}) applied=0;
     }
-    if (!scene->record(scene->source_time_ns,encoder,*output,&surface,applied,nullptr,&surface.source_paint))
+    if (!scene->restore_source(encoder,surface,*output) &&
+        !scene->record(scene->source_time_ns,encoder,*output,&surface,applied,nullptr,&surface.source_paint))
         throw std::runtime_error("Native visual surface materialization failed");
     surface.source_paint.scene=scene;
     if (scene->reusable_recording(*output)) surface.source_paint.recording=output;
