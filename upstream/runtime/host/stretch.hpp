@@ -12,6 +12,7 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -76,7 +77,14 @@ struct PipeConfig {
     int master_volume = 100;     // initial final gain; zero is silent from the first callback
 };
 
+struct ShortAudioBlock {
+    double time{}, last_push{}, callback_gap{}, queued_ms{};
+    std::size_t requested{}, supplied{};
+    bool muted{};
+};
+
 struct PipeStats {
+    ShortAudioBlock last_short;  // evidence at the last underrun, on the callback clock
     std::uint64_t pushed = 0, dropped = 0;  // frames the game made / frames that did not fit
     std::uint64_t played = 0;               // frames of game sound the device got (stretched)
     std::uint64_t silence = 0;              // frames of silence between them, after the sound had begun
@@ -138,10 +146,9 @@ public:
     // ---- device thread. Fills `frames` frames. `overlay` (may be null) is applied to the whole block, before the taps see it.
     void render(std::int16_t *out, std::size_t frames, double now, void (*overlay)(std::int16_t *, std::size_t) = nullptr);
 
+    // Single reader: the EE producer, or the host after the producer joins.
+    // The reader and the callback never wait for one another.
     PipeStats stats() const;
-    // Optional diagnostics on the producer thread only. Never wait for the
-    // device callback; failure leaves out unchanged. No PCM is copied.
-    bool try_stats(PipeStats &out) const;
     const PipeConfig &config() const { return config_; }
     // The sound the stretcher made (no silence added where it ran dry), and everything the speaker got (silence included).
     Tap device_tap, heard_tap;
@@ -189,8 +196,14 @@ private:
     std::int16_t last_[2] = {0, 0};
     double first_ = -1.0;
 
-    mutable std::mutex stats_mutex_;
-    PipeStats stats_;
+    PipeStats stats_; // callback's running totals
+    // One slot each for the callback and reader, plus one for exchange. The
+    // dirty bit transfers only a newer completed snapshot to the reader.
+    static constexpr unsigned published = 4;
+    std::array<PipeStats, 3> snapshots_{};
+    unsigned write_slot_ = 0;
+    mutable unsigned read_slot_ = 1;
+    mutable std::atomic<unsigned> exchange_slot_{2};
     std::vector<std::int16_t> silence_;
 };
 

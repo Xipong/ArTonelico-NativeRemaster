@@ -103,6 +103,10 @@ class Session {
     std::array<Series, metric_count> series_{};
     std::array<Point, metric_count> previous_{};
     std::array<CrashRow, metric_count> crash_{};
+    // A retained interval can only overlap a later-reported span if its end
+    // follows the span's begin. Eviction need not lower these upper bounds.
+    std::array<Time, metric_count> retained_until_{};
+    Time any_retained_until_{};
     std::array<Span, 256> recent_{};
     std::array<Source, 64> sources_{};
     std::size_t recent_next_{}, recent_size_{};
@@ -144,9 +148,14 @@ class Session {
         entry = {frame, epoch, previous_frame, previous_epoch, begin, end, {}, image ? *image : Image{},
                  metric == Metric::present_gap ? begin : std::max(begin, resumed_at_)};
         for (std::size_t i = 0; i != recent_size_; ++i) attach(entry, recent_[i]);
-        for (std::size_t i = slot; i && series.worst[i].duration() > series.worst[i-1].duration(); --i)
-            std::swap(series.worst[i], series.worst[i-1]);
-        crash_[index].publish(series.worst[0]);
+        auto rank = slot;
+        while (rank && series.worst[rank].duration() > series.worst[rank-1].duration()) {
+            std::swap(series.worst[rank], series.worst[rank-1]);
+            --rank;
+        }
+        retained_until_[index] = std::max(end, retained_until_[index]);
+        any_retained_until_ = std::max(end, any_retained_until_);
+        if (rank == 0) crash_[index].publish(series.worst[0]);
     }
     void observe_locked(Metric metric, std::uint64_t frame, std::uint64_t epoch, Time now, const Image *image = nullptr) {
         auto &previous = previous_[static_cast<unsigned>(metric)];
@@ -264,10 +273,13 @@ public:
         recent_size_ = std::min(recent_size_ + 1, recent_.size());
         // A phase may finish after a boundary on another thread. Attach it to
         // retained intervals then as well, preserving the original begin/end.
+        if (span.begin >= any_retained_until_) return;
         for (std::size_t i = 0; i != metric_count; ++i) {
             auto &series = series_[i];
+            if (!series.retained || span.begin >= retained_until_[i]) continue;
+            const auto previous = series.worst[0].reasons[0].overlap;
             for (std::size_t n = 0; n != series.retained; ++n) attach(series.worst[n], span);
-            if (series.retained) crash_[i].publish(series.worst[0]);
+            if (series.worst[0].reasons[0].overlap > previous) crash_[i].publish(series.worst[0]);
         }
     }
     void pause(bool paused, Time now = Clock::now()) {

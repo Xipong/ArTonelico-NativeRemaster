@@ -1923,8 +1923,10 @@ void native_surface_state(ps2::state::Stream &s) {
 }
 
 void render_state(ps2::state::Stream &s) {
-    flush_and_wait();
+    // Saving reads ordered host state and surface_state joins the producing
+    // submission for missing planes. A restore also replaces live owners.
     if (s.loading()) {
+        flush_and_wait();
         g_render_frame=frame_count();
         last_draw_seal=g_render_frame;
         draw_trace::source_frame.reset();

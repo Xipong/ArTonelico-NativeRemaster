@@ -89,6 +89,39 @@ void read_pixels(At1VkDevice device,At1VkDevice queue,const Texture &color,At1Vk
     at1VkCommandBufferRelease(commands);
 }
 
+void exercise_effect_chart_change(At1VkDevice device,At1VkDevice queue) {
+    gpu::EffectRenderer renderer;
+    gpu::Painter clear;
+    assert(renderer.init(device,gpu::NearDepth::large));
+    assert(clear.init(device,gpu::NearDepth::large));
+    const Texture color(device,gpu::Painter::color_format,At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_CopySrc);
+    const Texture depth(device,gpu::Painter::depth_format,At1VkTextureUsage_DepthStencilAttachment);
+    const gpu::EffectTarget full{color.view,depth.view,nullptr,side,side,255};
+    auto narrowed=full;narrowed.x_scale=0.5f;
+
+    auto source=group();source.owner=150;source.lifetime=2;source.generation=11;
+    source.visual_epoch=3;source.time_ns=0;
+    const auto first=renderer.prepare(source,full,{});assert(first);
+    source.time_ns=tick_ns;
+    source.images.front().pixels=std::make_shared<author::RgbaImage>(author::RgbaImage{1,1,{blue}});
+    ++source.images.front().generation;
+    const auto second=renderer.prepare(source,narrowed,{});assert(second);
+    const auto verify=[&](const gpu::EffectRenderer::Recording &recording,const gpu::EffectTarget &chart,
+                          std::int64_t time,Pixel expected_color,unsigned margin) {
+        const auto encoder=at1VkBeginEncoding(device);assert(encoder);
+        assert(clear.encode(encoder,{color.view,depth.view,At1VkLoadOp_Clear,{0,0,0,1}},nullptr,0,{}));
+        assert(renderer.record_at(encoder,recording,time,chart));
+        std::array<Pixel,side*side> expected;expected.fill({0,0,0,255});
+        for(unsigned y=0;y<side;++y)for(unsigned x=margin;x<side-margin;++x)
+            expected[y*side+x]=expected_color;
+        read_pixels(device,queue,color,encoder,{}, {},nullptr,{}, {},expected);
+        at1VkEncoderRelease(encoder);
+    };
+    verify(*second,narrowed,tick_ns/2,red,2);
+    verify(*second,narrowed,tick_ns,blue,2);
+    verify(*first,full,0,red,0);
+}
+
 void exercise_image_ordinals(At1VkDevice device,At1VkDevice queue) {
     gpu::Painter painter;assert(painter.init(device,gpu::NearDepth::large));
     gpu::TextureResourceManager resources(painter.materials(),device);
@@ -1232,6 +1265,7 @@ int main([[maybe_unused]] int argc,[[maybe_unused]] char **argv) {
     exercise_recording_batch(device,queue);
     exercise_straight_sampling(device,queue);
     exercise_world_aperture(device,queue);
+    exercise_effect_chart_change(device,queue);
     exercise_image_ordinals(device,queue);
     exercise_vertex_stream(device,queue);
     at1VkDevicePoll(device,true,nullptr);

@@ -430,7 +430,7 @@ void Consumer::configure(const std::string &root, const std::string &locale_root
                          const std::string &native_fixes_root, UserHdLoading user_hd_loading) {
     worker_.reset();
     enabled_=false; ++generation_; overrides_={}; cache_.clear(); payloads_.clear(); ++payload_revision_;
-    missing_overrides_={}; native_memo_.clear(); stats_={}; locale_extra_=0;
+    selected_overrides_={}; native_memo_.clear(); stats_={}; locale_extra_=0;
     previous_frame_clock_=frame_clock_=clock_;
     frame_requested_=false;
     overrides_.configure(root,locale_root,native_fixes_root);
@@ -530,7 +530,7 @@ void Consumer::publish_ready() {
     }
 }
 void Consumer::reset() {
-    missing_overrides_={};
+    selected_overrides_={};
     native_memo_.clear();
     native_sources_.clear();
 }
@@ -564,7 +564,7 @@ std::uint64_t tim2_probe(unsigned pixels,Read read) {
 }
 void Consumer::bind_sources(std::shared_ptr<const at1::resources::SourceCatalog> catalog) {
     if (source_catalog_==catalog) return;
-    missing_overrides_={};
+    selected_overrides_={};
     source_shapes_.clear();
     source_catalog_=std::move(catalog); native_memo_.clear();
     if (!source_catalog_) return;
@@ -749,9 +749,9 @@ std::shared_ptr<const Image> Consumer::lookup_native(const Request &r,const owne
     return lookup_native_selected(r,texture,computed_key,nullptr);
 }
 // A World material retains the immutable image, palette and interpretation
-// together. Repeated draws can reuse a definitive directory miss until the
-// source catalog or pack changes. Pending loads and refusals always retry via
-// the payload owner. Collisions only replace an entry in this bounded cache.
+// together. The directory selection stays fixed until
+// the source catalog or pack changes. The payload owner alone decides residency,
+// refusal and retries. Only selections from the live directory are retained.
 std::shared_ptr<const Image> Consumer::lookup_native(const Request &r,
         const std::shared_ptr<const owned_image::Texture> &texture) {
     if (!enabled_ || !texture) return {};
@@ -760,14 +760,14 @@ std::shared_ptr<const Image> Consumer::lookup_native(const Request &r,
         return {};
     }
     const auto address=reinterpret_cast<std::uintptr_t>(texture.get());
-    auto &entry=missing_overrides_[(address>>4 ^ address>>12) % missing_overrides_.size()];
+    auto &entry=selected_overrides_[(address>>4 ^ address>>12) % selected_overrides_.size()];
     if (entry.request==r && entry.texture.lock()==texture) {
         ++stats_.lookup;
-        return {};
+        return entry.source ? lookup_resolved(*entry.source,nullptr) : nullptr;
     }
-    bool missing=false;
-    auto image=lookup_native_selected(r,*texture,nullptr,nullptr,&missing);
-    if (missing) entry={r,texture};
+    std::optional<const OverrideSource *> selection;
+    auto image=lookup_native_selected(r,*texture,nullptr,nullptr,&selection);
+    if (selection) entry={*selection,r,texture};
     return image;
 }
 Consumer::NativeMemo &Consumer::native_memo(const Request &r,const owned_image::Texture &texture) {
@@ -803,7 +803,8 @@ SourceMatch Consumer::source_match_native(const Request &r,const owned_image::Te
     } catch (const std::bad_alloc &) { return {}; }
 }
 std::shared_ptr<const Image> Consumer::lookup_native_selected(const Request &r,const owned_image::Texture &texture,
-                                                             std::string *computed_key,bool *refused,bool *missing) {
+                                                             std::string *computed_key,bool *refused,
+                                                             std::optional<const OverrideSource *> *selection) {
     if (refused) *refused=false;
     if (computed_key) computed_key->clear();
     if (!enabled_) return {};
@@ -828,14 +829,12 @@ std::shared_ptr<const Image> Consumer::lookup_native_selected(const Request &r,c
         if (computed_key) *computed_key=memo.key;
         if (memo.key.empty() && memo.source_key.empty()) {
             if (try_compatible) ++stats_.reject;
-            else if (missing) *missing=true;
+            else if (selection) *selection=nullptr;
             return {};
         }
         const auto *file=overrides_.resolve(memo.key,memo.source_key);
-        if (!file) {
-            if (missing) *missing=true;
-            return {};
-        }
+        if (selection) *selection=file;
+        if (!file) return {};
         return lookup_resolved(*file,refused);
     } catch (const std::bad_alloc &) {
         if (refused) *refused=true;

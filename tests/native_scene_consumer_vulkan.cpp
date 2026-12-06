@@ -313,7 +313,7 @@ int authored_capacity(unsigned limit) {
     hw::scene_submitted();
 
     // Read the sealed buffer directly from its producing receipt.
-    while(at1VkDeviceGetCompletedSubmissionIndex(g_device)<producing)pump();
+    wait_for_readback(producing);
     need(at1VkBufferInvalidate(output,0,pitch*ph),"authored capacity readback");
     const auto *pixels=static_cast<const unsigned *>(at1VkBufferHostPointer(output));
     need(pixels && queue_submits==submits+1,"expected one queue submit");

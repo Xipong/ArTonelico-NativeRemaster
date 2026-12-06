@@ -230,7 +230,6 @@ struct UploadPage {
 }
 pub(crate) struct QueueState {
     pub last: u64,
-    pub completed: u64,
     pending: Option<EncoderState>,
     uploads: Vec<UploadPage>,
     inflight: VecDeque<Submission>,
@@ -245,7 +244,6 @@ impl QueueState {
     pub(crate) fn new(timing: bool) -> Self {
         Self {
             last: 0,
-            completed: 0,
             pending: None,
             uploads: Vec::new(),
             inflight: VecDeque::new(),

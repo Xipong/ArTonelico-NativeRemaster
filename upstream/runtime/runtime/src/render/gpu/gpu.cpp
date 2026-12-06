@@ -146,6 +146,7 @@ struct DisplayReceipt {
     at1::dialogue_scene::Receipt side;
     desktop_input::GeometryReceipt geometry;
     SurfaceWorker::Clock::time_point begin{}, submitted{};
+    std::int64_t thread_cpu_ns{-1};
 } display_receipt;
 
 void acknowledge_present(const DisplayReceipt &image, bool success, const SurfaceWorker::Completion &completion) {
@@ -271,6 +272,8 @@ bool g_save_vulkan_pipeline_cache = false;
 #endif
 present_capture::Capture g_present_capture; // same owner/handoff as the active swap-chain image
 SurfaceTarget g_surface_target{};
+At1VkSurfaceDescriptor g_native_surface_descriptor{};
+std::vector<At1VkPresentMode> g_surface_modes;
 At1VkTextureFormat g_surface_format = At1VkTextureFormat_Undefined;
 At1VkPresentMode g_present_mode = At1VkPresentMode_Fifo;
 int g_boot_present_request = 0;
@@ -360,8 +363,8 @@ struct WindowLayer {
     };
     std::shared_ptr<const Payload> gpu;
 
-    // The render owner records readers; the post owner may submit them.
-    // Only the real successful submission index can retire a recorded slot.
+    // Visual recording and submission own these readers on the same thread.
+    // Only their successful image submission can retire a recorded slot.
     // Vulkan command lists retain the resources, not the C++ Payload wrapper.
     class Pool {
         struct Slot {
@@ -370,14 +373,12 @@ struct WindowLayer {
             bool recorded{};
         };
         std::array<Slot,4> slots_{};
-        std::mutex mutex_;
         static bool reusable(const Slot &slot,At1VkSubmissionIndex completed) {
             return slot.payload && slot.payload.use_count()==1 && !slot.recorded &&
                    slot.last_submit<=completed;
         }
     public:
         std::shared_ptr<Payload> acquire(std::size_t draws,std::size_t atlas,At1VkSubmissionIndex completed) {
-            std::lock_guard lock(mutex_);
             for(auto &slot:slots_)
                 if(reusable(slot,completed) && slot.payload->draw_capacity>=draws &&
                    slot.payload->atlas_capacity>=atlas) return slot.payload;
@@ -388,28 +389,23 @@ struct WindowLayer {
             // multi-megabyte transient atlases indefinitely (32 MiB total).
             constexpr std::size_t limit=8u<<20;
             if(payload->draw_capacity>limit || payload->atlas_capacity>limit-payload->draw_capacity) return;
-            std::lock_guard lock(mutex_);
             for(auto &slot:slots_) if(!slot.payload) {slot={payload};return;}
             for(auto &slot:slots_) if(reusable(slot,completed)) {slot={payload};return;}
         }
         bool exclusive(const std::shared_ptr<const Payload> &payload) {
-            std::lock_guard lock(mutex_);
             for(const auto &slot:slots_) if(slot.payload.get()==payload.get())
                 return !slot.recorded && payload.use_count()==2;
             return payload.use_count()==1;
         }
         void record(const Payload *payload) {
-            std::lock_guard lock(mutex_);
             for(auto &slot:slots_) if(slot.payload.get()==payload) {slot.recorded=true;return;}
         }
         void submitted(At1VkSubmissionIndex fence) {
-            std::lock_guard lock(mutex_);
             for(auto &slot:slots_) if(slot.recorded) {
                 slot.last_submit=fence;slot.recorded=false;
             }
         }
         void clear() {
-            std::lock_guard lock(mutex_);
             slots_={};
         }
     };
@@ -443,6 +439,7 @@ struct WindowLayerPaint {
     WindowRect bounds{};
 };
 struct WindowPlan {
+    native_video::SceneExtent drawable{};
     std::array<WindowDraw,3> draws{}; // carried base, HUD and modal
     std::array<const WindowLayer *,3> layers{};
     unsigned count{};
@@ -451,7 +448,7 @@ struct WindowPlan {
     WindowLayerPaint layer_paint(unsigned,const WindowRect &) const;
     void record(At1VkRenderPass,WindowRect,std::optional<WindowRect> clip={}) const;
 };
-WindowPlan plan_window_ui(const WindowPicture &,at1::window_ui::FittedViewport);
+WindowPlan plan_window_ui(const WindowPicture &,at1::window_ui::FittedViewport,native_video::SceneExtent);
 std::uint32_t g_scale = 1;
 int g_render_percent = 0; // nonzero only for output-driven primary startup with a drawable
 std::uint32_t g_sharp_2d = 1;
@@ -789,12 +786,10 @@ using native_storage::Words;
 
 static constexpr const char *g_shader_backend = "vulkan";
 
-// Source uploads are staged before recording. The submit owner finishes the
-// command list, submits and presents while the render owner begins the next
-// frame. The handoff carries the command list and its exact surface receipt.
-// Exactness: the queue sees the same operations in the same order. Only one hand-over is in flight, and every other queue or surface
-// operation (a buffer write, a read-back, the next acquire, a resize) waits for it first (drain()), so nothing can slip in between.
-// Diagnostics observe these owners without changing their scheduling.
+// The handoff owns one already-recorded source encoder and its prefix receipt.
+// Vulkan retains its referenced handles in the encoder. The window owner may
+// build the next FIFO tape and seal its CPU metadata while that handoff runs;
+// shared GPU upload pages and the next submission remain ordered at admission.
 namespace post {
 struct Job {
     At1VkEncoder enc = nullptr;
@@ -1103,8 +1098,13 @@ void on_error(At1VkDevice , At1VkErrorType type, At1VkStringView message, void *
     std::_Exit(EXIT_FAILURE);
 }
 
-void pump() {
-    if (g_device) at1VkDevicePoll(g_device, true, nullptr);
+void wait_for_readback(At1VkSubmissionIndex producing) {
+    if (!producing)throw std::logic_error("Native readback has no producing submission");
+    if (at1VkDeviceGetCompletedSubmissionIndex(g_device)>=producing)return;
+    at1VkDevicePoll(g_device,true,&producing);
+    require_live_device();
+    if (at1VkDeviceGetCompletedSubmissionIndex(g_device)<producing)
+        throw std::runtime_error("Native readback fence did not reach its producing submission");
 }
 
 // Observe native owners without changing submission or presentation scheduling.
@@ -1238,7 +1238,6 @@ struct LiveSubmissions {
             tail_trace::event("submission-index",frame,fence,epoch,step.tail.begin,tail_trace::Clock::now());
         if (tail_trace::range().first) [[unlikely]] draw_trace::pending().submit(g_device,fence,batch);
         last=fence;
-        g_window_payload_pool.submitted(fence);
         fences[next] = fence;
         next = (next + 1) % limit;
         ++size;
@@ -1594,7 +1593,7 @@ std::uint64_t blit_tag(const VisualSceneOutput::Slot *slot,const native_video::B
     // immutable source lease as the conservative identity for this output.
     const auto submitted=slot ? 0 : at1VkTextureDisplayPaint(g_scene_texture.texture.color);
     BlitIdentity current{slot ? slot->paint_serial : submitted ? submitted : g_scene_texture.texture.color_serial,
-        params,g_surface_width,g_surface_height,window.draws,!slot,bool(submitted)};
+        params,window.drawable.width,window.drawable.height,window.draws,!slot,bool(submitted)};
     auto tag=find(current);
     if (!tag) {
         tag=issued+1;
@@ -1608,7 +1607,7 @@ std::uint64_t blit_tag(const VisualSceneOutput::Slot *slot,const native_video::B
                 paint.scene_delta=box;
             }
         }
-        const WindowRect rect{int((g_surface_width-params.target_width)/2),int((g_surface_height-params.target_height)/2),
+        const WindowRect rect{int((window.drawable.width-params.target_width)/2),int((window.drawable.height-params.target_height)/2),
                               int(params.target_width),int(params.target_height)};
         paint.fitted_only=std::ranges::all_of(window.draws,[](const auto &draw) {
             return !draw.draws || draw.hud;
@@ -1680,15 +1679,15 @@ void stage_visual_publication() {
 
 SourceProgress submit_until(std::chrono::steady_clock::time_point deadline);
 
-at1::window_ui::FittedViewport picture_viewport(const native_video::BlitParams &params) {
-    return {static_cast<int>((g_surface_width - params.target_width) / 2),
-            static_cast<int>((g_surface_height - params.target_height) / 2),
+at1::window_ui::FittedViewport picture_viewport(const native_video::BlitParams &params,native_video::SceneExtent drawable) {
+    return {static_cast<int>((drawable.width - params.target_width) / 2),
+            static_cast<int>((drawable.height - params.target_height) / 2),
             static_cast<int>(params.target_width), static_cast<int>(params.target_height)};
 }
 
-bool window_fits_drawable(at1::ui_coordinates::DisplayMetrics display) {
+bool window_fits_drawable(at1::ui_coordinates::DisplayMetrics display,native_video::SceneExtent drawable) {
     return at1::ui_coordinates::valid(display) &&
-        display.drawable_width==int(g_surface_width) && display.drawable_height==int(g_surface_height);
+        display.drawable_width==int(drawable.width) && display.drawable_height==int(drawable.height);
 }
 
 WindowReceipts encode_picture(At1VkEncoder enc,At1VkTexture present_texture,const RetainedPicture &picture,
@@ -1696,8 +1695,9 @@ WindowReceipts encode_picture(At1VkEncoder enc,At1VkTexture present_texture,cons
                               std::uint64_t &content_key,std::optional<std::array<unsigned,4>> black_bounds={},
                               const VisualSceneOutput::Slot *slot=nullptr) {
     wt::Scope s(wt::kRenderPass);
-    const auto rect=picture_viewport(params);
-    const auto window=plan_window_ui(picture.window,rect);
+    const native_video::SceneExtent drawable{at1VkTextureGetWidth(present_texture),at1VkTextureGetHeight(present_texture)};
+    const auto rect=picture_viewport(params,drawable);
+    const auto window=plan_window_ui(picture.window,rect,drawable);
     const auto tag=(&picture==&g_picture) ? visual::blit_tag(slot,params,window) : 0;
     const bool preserved=tag && at1VkEncoderReusePresentation(enc,present_texture,tag);
     At1VkRenderPass rp=nullptr;
@@ -1717,7 +1717,7 @@ WindowReceipts encode_picture(At1VkEncoder enc,At1VkTexture present_texture,cons
         const auto crop=damage ? native_video::RepaintRegion::clipped(*damage) :
             black_bounds ? native_video::project_affected_region(params,native_video::PixelRect::from_array(*black_bounds),viewport) :
             native_video::RepaintRegion{};
-        const bool full_aperture=rect.width==int(g_surface_width) && rect.height==int(g_surface_height);
+        const bool full_aperture=rect.width==int(drawable.width) && rect.height==int(drawable.height);
         const bool keep_bars=!damage && !crop.bounded() && !full_aperture && visual::retained_black_bars(tag,previous);
         color.view=present_texture;
         // The opaque full-screen triangle defines every color and alpha lane.
@@ -1751,7 +1751,7 @@ WindowReceipts encode_picture(At1VkEncoder enc,At1VkTexture present_texture,cons
         } else if (crop.draws()) {
             at1VkRenderPassSetScissorRect(rp,crop.rect.x,crop.rect.y,crop.rect.width,crop.rect.height);
             at1VkRenderPassDraw(rp,3,1,0,0);
-            at1VkRenderPassSetScissorRect(rp,0,0,g_surface_width,g_surface_height);
+            at1VkRenderPassSetScissorRect(rp,0,0,drawable.width,drawable.height);
         }
     }
     if(!preserved)window.record(rp,rect,window_clip);
@@ -1759,15 +1759,15 @@ WindowReceipts encode_picture(At1VkEncoder enc,At1VkTexture present_texture,cons
     at1::VisualContent content;
     content.add(content_key);content.add(params.source_width);content.add(params.source_height);
     content.add(params.target_width);content.add(params.target_height);content.add(params.options);content.add(window_content);
-    content.add(g_surface_width);content.add(g_surface_height);
-    const bool overlay_drawn=g_overlay.on && g_overlay.group && g_surface_width && g_surface_height;
+    content.add(drawable.width);content.add(drawable.height);
+    const bool overlay_drawn=g_overlay.on && g_overlay.group && drawable.width && drawable.height;
     content.add(overlay_drawn);
     if (overlay_drawn) {
         content.add(g_overlay.content_key);
         // the panel's own rectangle, cut to the window (a window made smaller than the panel shows its top left part)
-        const std::uint32_t ox = std::min(g_overlay.x, g_surface_width - 1), oy = std::min(g_overlay.y, g_surface_height - 1);
-        const std::uint32_t ow = std::min(g_overlay.width, g_surface_width - ox), oh = std::min(g_overlay.height, g_surface_height - oy);
-        at1VkRenderPassSetScissorRect(rp, 0, 0, g_surface_width, g_surface_height); // independent of the HUD aperture
+        const std::uint32_t ox = std::min(g_overlay.x, drawable.width - 1), oy = std::min(g_overlay.y, drawable.height - 1);
+        const std::uint32_t ow = std::min(g_overlay.width, drawable.width - ox), oh = std::min(g_overlay.height, drawable.height - oy);
+        at1VkRenderPassSetScissorRect(rp, 0, 0, drawable.width, drawable.height); // independent of the HUD aperture
         at1VkRenderPassSetViewport(rp, static_cast<float>(ox), static_cast<float>(oy), static_cast<float>(ow), static_cast<float>(oh), 0.0f, 1.0f);
         at1VkRenderPassSetPipeline(rp, g_overlay.pipeline);
         at1VkRenderPassSetDescriptorSet(rp, 0, g_overlay.group, 0, nullptr);
@@ -1859,7 +1859,8 @@ struct EncodeFrontierTrace {
 
 // The FIFO head owns these immutable upload rows and the native tape until
 // its last operation. A visual turn between prefixes uses its own recording.
-bool source_submit_started{};
+enum class SourceStage { unprepared, prepared, uploaded };
+SourceStage source_stage=SourceStage::unprepared;
 SourceProgress submit_until(PresentationClock::time_point deadline) {
     require_live_device();
     if (g_commands.empty() && !hw::scene_pending()) {
@@ -1874,6 +1875,16 @@ SourceProgress submit_until(PresentationClock::time_point deadline) {
         LiveStep::threshold_ms() ? frame_count() : 0;
     const tail_trace::Scope source_submit("host-submit",trace_frame,g_commands.size());
 
+    const bool card_work=hw::scene_pending();
+    if(card_work && source_stage!=SourceStage::uploaded) {
+        const tail_trace::Scope plan("source-plan",trace_frame,g_commands.size());
+        const hitch_history::Scope cpu("source-plan","window",trace_frame,g_commands.size());
+        if(source_stage==SourceStage::unprepared) {
+            hw::scene_prepare(g_param_records);
+            source_stage=SourceStage::prepared;
+        }
+        if(!hw::scene_plan_until(~0u,g_param_records,deadline))return SourceProgress::more;
+    }
     const bool bounded=deadline!=PresentationClock::time_point::max();
     if(bounded) {
         if(!can_record(SubmissionTurns::Work::source))
@@ -1882,13 +1893,11 @@ SourceProgress submit_until(PresentationClock::time_point deadline) {
         submission_turns.cancel(SubmissionTurns::Work::source);
         post::drain();
     }
-    const bool card_work=hw::scene_pending();
-    if(!source_submit_started) {
+    if(source_stage!=SourceStage::uploaded) {
         hw::memlog_tick(g_device,g_live_submissions.last,frame_count());
         cache_flush_writes();
         g_layered_ink.flush();
         ensure_capacity();
-        if(card_work)hw::scene_prepare(g_param_records);
         if(ps2::hitch::on()) {
             g_hitch_now.commands[kSceneDraw]+=g_commands.draws;
             g_hitch_now.commands[kNativeUi]+=g_commands.canvases;
@@ -1898,7 +1907,7 @@ SourceProgress submit_until(PresentationClock::time_point deadline) {
         }
         upload_data();
         wt::write(g_device,g_params,0,g_param_records.data(),g_param_records.size()*kParamStride);
-        source_submit_started=true;
+        source_stage=SourceStage::uploaded;
     }
     std::optional<EncodeFrontierTrace> frontier;
     const auto source = tail_trace::source_frame;
@@ -1956,7 +1965,7 @@ SourceProgress submit_until(PresentationClock::time_point deadline) {
         ++g_serial;
         g_param_records.clear();
         g_arena.clear();
-        source_submit_started=false;
+        source_stage=SourceStage::unprepared;
     }
     if(gpu_work)post::go();
     return finished ? SourceProgress::complete : SourceProgress::more;
@@ -2132,7 +2141,7 @@ Mode g_current_mode = Mode::off;
 static bool prepare_surface(const SurfaceTarget &target);
 static void shutdown_native(bool process_exit) noexcept;
 static bool select_surface_programs();
-static At1VkPresentMode choose_surface_mode(const At1VkSurfaceCapabilities &, int request, bool allow_auto);
+static At1VkPresentMode choose_surface_mode(std::span<const At1VkPresentMode>, int request, bool allow_auto);
 static bool window_scene_extents_fit(std::uint32_t width, std::uint32_t height, int percent);
 
 static bool surface_capabilities(At1VkDevice device, At1VkSurfaceCapabilities &caps) {
@@ -2575,13 +2584,14 @@ At1VkDescriptorSetLayout create_window_layout() {
     descriptor.entryCount=std::size(entries);descriptor.entries=entries;
     return at1VkDeviceCreateDescriptorSetLayout(g_device,&descriptor);
 }
-WindowPlan plan_window_ui(const WindowPicture &window,at1::window_ui::FittedViewport fitted) {
+WindowPlan plan_window_ui(const WindowPicture &window,at1::window_ui::FittedViewport fitted,native_video::SceneExtent drawable) {
     WindowPlan plan;
+    plan.drawable=drawable;
     at1::VisualContent content;
     bool known=true;
     plan.content=content.key();
     if((!window.visible_hud() && !window.layers[1]) ||
-       !g_window_pipeline || !window_fits_drawable(window.display) ||
+       !g_window_pipeline || !window_fits_drawable(window.display,drawable) ||
        !at1::window_ui::same_display(window.display,at1::window_ui::display()))return plan;
     const auto append=[&](const WindowLayer &layer,unsigned draws) {
         if (!draws || !layer.gpu || !layer.gpu->group) return false;
@@ -2609,7 +2619,7 @@ WindowPlan plan_window_ui(const WindowPicture &window,at1::window_ui::FittedView
 
 WindowLayerPaint WindowPlan::layer_paint(unsigned index,const WindowRect &fitted) const {
     const auto &draw=draws[index];
-    const WindowRect full{0,0,int(g_surface_width),int(g_surface_height)};
+    const WindowRect full{0,0,int(drawable.width),int(drawable.height)};
     const auto clip=draw.hud ? fitted : full;
     const auto &layer=*layers[index];
     const auto &packet=layer.packet;
@@ -2640,14 +2650,14 @@ WindowLayerPaint WindowPlan::layer_paint(unsigned index,const WindowRect &fitted
 
 void WindowPlan::record(At1VkRenderPass pass,WindowRect fitted,std::optional<WindowRect> clip) const {
     if (!count)return;
-    at1VkRenderPassSetViewport(pass,0,0,float(g_surface_width),float(g_surface_height),0,1);
+    at1VkRenderPassSetViewport(pass,0,0,float(drawable.width),float(drawable.height),0,1);
     at1VkRenderPassSetPipeline(pass,g_window_pipeline);
     std::optional<bool> previous_hud;
     At1VkDescriptorSet group{};
     for(unsigned i=0;i<count;++i) {
         const auto &draw=draws[i];
         if(previous_hud!=draw.hud) {
-            auto area=draw.hud ? fitted : WindowRect{0,0,int(g_surface_width),int(g_surface_height)};
+            auto area=draw.hud ? fitted : WindowRect{0,0,int(drawable.width),int(drawable.height)};
             if (clip) area=intersect_window(area,*clip);
             at1VkRenderPassSetScissorRect(pass,unsigned(area.x),unsigned(area.y),unsigned(area.width),unsigned(area.height));
             previous_hud=draw.hud;
@@ -2664,7 +2674,7 @@ void WindowPlan::record(At1VkRenderPass pass,WindowRect fitted,std::optional<Win
 bool draw_window_ui(const at1::window_ui::Canvas &canvas,const char **reason) {
     if(reason)*reason=nullptr;
     const auto refuse=[&](const char *why){if(reason)*reason=why;return false;};
-    if(g_mode!=Mode::primary || !g_device || !g_surface || g_device_lost.load(std::memory_order_acquire))return refuse("window-renderer-unavailable");
+    if(g_mode!=Mode::primary || !g_device || !has_surface() || g_device_lost.load(std::memory_order_acquire))return refuse("window-renderer-unavailable");
     if(!g_window_pipeline)return refuse("window-pipeline-unavailable");
     if(!at1::window_ui::valid(canvas))return refuse("invalid-window-canvas");
     if(!g_window_pictures.can_stage(canvas.layer,canvas.frame))return refuse("window-source-retired");
@@ -3458,7 +3468,7 @@ void collect_display() {
     if(auto *journal=host_presentation::visual_journal()) {
         const auto ns=[](auto value) {return std::chrono::duration_cast<std::chrono::nanoseconds>(value.time_since_epoch()).count();};
         journal->push({image.output,frame,image.epoch,image.content,image.index,image.game_ns,
-            ns(image.begin),ns(image.submitted),ns(result->returned),shown});
+            ns(image.begin),ns(image.submitted),ns(result->returned),shown,image.thread_cpu_ns});
     }
     acknowledge_present(image,shown,*result);
     if (shown) {
@@ -3482,69 +3492,74 @@ static At1VkTextureFormat preferred_surface_format(std::span<const At1VkTextureF
     return formats.front(); // surface_capabilities ensures a nonempty list
 }
 
-void configure_surface() {
-    const hitch_history::Scope configure("surface-configure", "window", tail_trace::source_frame,
-                                        g_surface_width, g_surface_height);
-    require_live_device();
-    drain_surface();
-    post::drain();
-    bool format_changed=false;
-    const auto recovery=g_surface_recovery.exchange(SurfaceRecovery::none,std::memory_order_acq_rel);
-    if (recovery==SurfaceRecovery::surface) {
-        auto target=g_surface_target;
-        target.width=g_surface_width;
-        target.height=g_surface_height;
-        at1VkSurfaceRelease(std::exchange(g_surface,nullptr));
-        if (!prepare_surface(target)) {
-            ::ps2::terminal_log::report("%s","[gpu] native Vulkan surface recreation failed\n");
-            exit_failed_presentation();
-        }
-        At1VkSurfaceCapabilities caps=AT1_VK_SURFACE_CAPABILITIES_INIT;
-        if (!surface_capabilities(g_device,caps)) {
-            at1VkSurfaceCapabilitiesFreeMembers(caps);
-            ::ps2::terminal_log::report("%s","[gpu] recreated surface is incompatible with the active Vulkan adapter\n");
-            exit_failed_presentation();
-        }
-        const auto formats=std::span(caps.formats,caps.formatCount);
-        if (std::find(formats.begin(),formats.end(),g_surface_format)==formats.end()) {
-            g_surface_format=preferred_surface_format(formats);
-            format_changed=true;
-        }
-        const auto modes=std::span(caps.presentModes,caps.presentModeCount);
-        if (std::find(modes.begin(),modes.end(),g_present_mode)==modes.end())
-            g_present_mode=choose_surface_mode(caps,0,true);
-        g_present_capture.configure(caps.usages,g_surface_format);
+// The acquired image and the swapchain are WSI resources. Source ingress
+// only needs the desired geometry and never waits for either operation.
+static void request_drawable_configuration() {
+    const auto aspect = ::at1::camera::drawable_aspect(int(g_surface_width), int(g_surface_height), g_options.widescreen);
+    ::at1::camera::request_aspect(aspect);
+    request_surface_recovery(SurfaceRecovery::swapchain);
+}
+
+static void collect_surface_replacement() {
+    if (!surface_worker) return;
+    const auto replacement = surface_worker->take_replacement();
+    if (!replacement) return;
+    g_surface = *replacement;
+    if (!g_surface) {
+        ::ps2::terminal_log::report("%s","[gpu] native Vulkan surface recreation failed\n");
+        exit_failed_presentation();
+    }
+    auto caps = AT1_VK_SURFACE_CAPABILITIES_INIT;
+    if (!surface_capabilities(g_device, caps)) {
         at1VkSurfaceCapabilitiesFreeMembers(caps);
-        if (g_present_mode==At1VkPresentMode_Undefined || g_surface_format==At1VkTextureFormat_Undefined) {
-            ::ps2::terminal_log::report("%s","[gpu] recreated Vulkan surface is outside the initialized output contract\n");
-            exit_failed_presentation();
-        }
+        ::ps2::terminal_log::report("%s","[gpu] recreated surface is incompatible with the active Vulkan adapter\n");
+        exit_failed_presentation();
+    }
+    g_surface_modes.assign(caps.presentModes, caps.presentModes + caps.presentModeCount);
+    if (std::ranges::find(g_surface_modes, g_present_mode) == g_surface_modes.end())
+        g_present_mode = choose_surface_mode(g_surface_modes, 0, true);
+    const auto formats = std::span(caps.formats, caps.formatCount);
+    const auto previous_format = g_surface_format;
+    if (std::ranges::find(formats, g_surface_format) == formats.end())
+        g_surface_format = preferred_surface_format(formats);
+    g_present_capture.configure(caps.usages, g_surface_format);
+    at1VkSurfaceCapabilitiesFreeMembers(caps);
+    if (g_present_mode == At1VkPresentMode_Undefined || g_surface_format == At1VkTextureFormat_Undefined ||
+        (previous_format != g_surface_format && !select_surface_programs())) {
+        ::ps2::terminal_log::report("%s","[gpu] recreated surface has no usable presentation program or mode\n");
+        exit_failed_presentation();
+    }
+    request_surface_recovery(SurfaceRecovery::swapchain);
+}
+
+static void configure_surface() {
+    require_live_device();
+    if (surface_worker) {
+        // A returned Present still has a receipt until collect_display.
+        // Keep the request pending while the driver or its receipt owns WSI.
+        if (!surface_worker->can_update()) return;
+        if (const auto status = surface_worker->acquired_status()) note_surface_acquire(*status);
+    }
+    const auto recovery = g_surface_recovery.exchange(SurfaceRecovery::none, std::memory_order_acq_rel);
+    if (recovery == SurfaceRecovery::surface) {
+        surface_worker->replace(std::exchange(g_surface, nullptr), g_instance, g_native_surface_descriptor,tail_trace::source_frame);
+        return;
     }
     if (g_surface_width > g_video_limits.maxTextureDimension2D || g_surface_height > g_video_limits.maxTextureDimension2D) {
-        std::fprintf(stderr, "[video] drawable %ux%u exceeds granted maxTextureDimension2D=%u; choose a smaller client size/desktop mode\n",
+        std::fprintf(stderr,"[video] drawable %ux%u exceeds granted maxTextureDimension2D=%u\n",
                      g_surface_width, g_surface_height, g_video_limits.maxTextureDimension2D);
         std::exit(EXIT_FAILURE);
     }
-    const auto aspect = ::at1::camera::drawable_aspect(int(g_surface_width), int(g_surface_height), g_options.widescreen);
-    ::at1::camera::request_aspect(aspect);
-    std::fprintf(stderr, "[video] GPU drawable %ux%u; scene aspect %d:%d; guest grid %ux\n",
-                 g_surface_width, g_surface_height, aspect.width, aspect.height, g_scale);
-    At1VkSurfaceConfiguration config = AT1_VK_SURFACE_CONFIGURATION_INIT;
+    auto config = AT1_VK_SURFACE_CONFIGURATION_INIT;
     config.device = g_device;
     config.format = g_surface_format;
-    config.usage = At1VkTextureUsage_ColorAttachment;
+    config.usage = At1VkTextureUsage_ColorAttachment | g_present_capture.extra_usage();
     config.width = std::max(g_surface_width, 1u);
     config.height = std::max(g_surface_height, 1u);
     config.presentMode = g_present_mode;
-    config.alphaMode = At1VkCompositeAlphaMode_Auto;
-    config.usage |= g_present_capture.extra_usage();
     if (g_frame_latency) config.maximumFrameLatency = g_frame_latency;
-    require_live_device();
-    at1VkSurfaceConfigurePreservingContents(g_surface, &config);
-    if (format_changed && !select_surface_programs()) {
-        ::ps2::terminal_log::report("%s","[gpu] could not prepare presentation programs for recreated surface\n");
-        exit_failed_presentation();
-    }
+    if (surface_worker) surface_worker->configure(g_surface, config,tail_trace::source_frame);
+    else at1VkSurfaceConfigurePreservingContents(g_surface, &config); // initial attach, before the EE starts
 }
 
 const char *present_mode_name(At1VkPresentMode mode) {
@@ -3561,10 +3576,9 @@ const char *present_mode_name(At1VkPresentMode mode) {
 // mode. An unavailable preference tolerated at boot remains reversible.
 constexpr std::array kWindowPresentModes{At1VkPresentMode_Undefined, At1VkPresentMode_Fifo,
     At1VkPresentMode_Mailbox, At1VkPresentMode_Immediate, At1VkPresentMode_FifoRelaxed};
-static At1VkPresentMode choose_surface_mode(const At1VkSurfaceCapabilities &caps, int request, bool allow_auto) {
+static At1VkPresentMode choose_surface_mode(std::span<const At1VkPresentMode> modes, int request, bool allow_auto) {
     const auto offered = [&](At1VkPresentMode mode) {
-        for (std::size_t i=0;i<caps.presentModeCount;++i) if(caps.presentModes[i]==mode) return true;
-        return false;
+        return std::ranges::find(modes, mode) != modes.end();
     };
     if (request<0 || request>=int(kWindowPresentModes.size())) return At1VkPresentMode_Undefined;
     if (request && offered(kWindowPresentModes[request])) return kWindowPresentModes[request];
@@ -3622,6 +3636,7 @@ static bool prepare_surface(const SurfaceTarget &target) {
         return false;
     }
     g_surface_target = target;
+    g_native_surface_descriptor = sd;
     return true;
 }
 
@@ -3643,6 +3658,7 @@ bool attach_surface(const SurfaceTarget &target) {
         g_surface = nullptr;
         return false;
     }
+    g_surface_modes.assign(caps.presentModes, caps.presentModes + caps.presentModeCount);
     g_surface_format=preferred_surface_format({caps.formats,caps.formatCount});
     g_present_capture.configure(caps.usages, g_surface_format);
     g_boot_present_request = 0;
@@ -3651,10 +3667,10 @@ bool attach_surface(const SurfaceTarget &target) {
         const At1VkPresentMode asked = want == "fifo" ? At1VkPresentMode_Fifo : want == "relaxed" ? At1VkPresentMode_FifoRelaxed : want == "mailbox" ? At1VkPresentMode_Mailbox : want == "immediate" ? At1VkPresentMode_Immediate : At1VkPresentMode_Undefined;
         g_boot_present_request=int(std::find(kWindowPresentModes.begin(),kWindowPresentModes.end(),asked)-kWindowPresentModes.begin());
         if ((want != "auto" && !g_boot_present_request) ||
-            (g_boot_present_request && choose_surface_mode(caps,g_boot_present_request,false)==At1VkPresentMode_Undefined))
+            (g_boot_present_request && choose_surface_mode(g_surface_modes,g_boot_present_request,false)==At1VkPresentMode_Undefined))
             std::fprintf(stderr, "[gpu] PS2_PRESENT_MODE=%s unavailable; using Auto policy\n", want.c_str());
     }
-    g_present_mode = choose_surface_mode(caps,g_boot_present_request,true);
+    g_present_mode = choose_surface_mode(g_surface_modes,g_boot_present_request,true);
     if (g_present_mode == At1VkPresentMode_Undefined) {
         std::fprintf(stderr, "[gpu] surface attach refused: no supported presentation mode for the request\n");
         at1VkSurfaceCapabilitiesFreeMembers(caps);
@@ -3676,25 +3692,27 @@ bool attach_surface(const SurfaceTarget &target) {
     if(!prepare_overlay_resources(1u<<20))return false;
     g_surface_width = target.width;
     g_surface_height = target.height;
+    request_drawable_configuration();
     configure_surface();
 
     return true;
 }
 
 void resize_surface(std::uint32_t width, std::uint32_t height) {
-    if (!g_surface || (width == g_surface_width && height == g_surface_height && !surface_recovery_pending())) return;
+    require_live_device();
+    if (!has_surface() || (width == g_surface_width && height == g_surface_height)) return;
     if (!width || !height || width > g_video_limits.maxTextureDimension2D || height > g_video_limits.maxTextureDimension2D) {
         std::fprintf(stderr,"[video] declined unsupported resized drawable %ux%u\n",width,height);
         return;
     }
     g_surface_width = width;
     g_surface_height = height;
-    configure_surface();
+    request_drawable_configuration();
 }
 
 const char *configure_window_video(std::uint32_t width, std::uint32_t height,
                                    int render_percent, int present_mode, int frame_latency) {
-    if (!g_surface || !g_blit || !g_pc_scene || g_device_lost.load(std::memory_order_acquire))
+    if (!has_surface() || !g_blit || !g_pc_scene || g_device_lost.load(std::memory_order_acquire))
         return "Native renderer unavailable";
     if (!width || !height || width>g_video_limits.maxTextureDimension2D || height>g_video_limits.maxTextureDimension2D)
         return "Drawable exceeds GPU limits";
@@ -3702,33 +3720,29 @@ const char *configure_window_video(std::uint32_t width, std::uint32_t height,
     if (!native_video::render_percent(std::to_string(render_percent).c_str(),checked) || frame_latency<0 || frame_latency>8)
         return "Invalid live presentation setting";
     if (!window_scene_extents_fit(width, height, checked)) return "Render scale exceeds GPU limits";
-    if (surface_recovery_pending()) configure_surface();
-    At1VkSurfaceCapabilities caps=AT1_VK_SURFACE_CAPABILITIES_INIT;
-    const auto mode=surface_capabilities(g_device,caps) ? choose_surface_mode(caps,present_mode,present_mode==g_boot_present_request)
-                                                        : At1VkPresentMode_Undefined;
-    at1VkSurfaceCapabilitiesFreeMembers(caps);
+    const auto mode=choose_surface_mode(g_surface_modes,present_mode,present_mode==g_boot_present_request);
     if (mode==At1VkPresentMode_Undefined) return "Presentation mode not supported by this surface";
 
     const auto latency=static_cast<std::uint32_t>(frame_latency);
     const bool reconfigure=width!=g_surface_width || height!=g_surface_height || mode!=g_present_mode || latency!=g_frame_latency;
     if (!reconfigure && checked==g_render_percent) return nullptr;
-    // Retire the old submission before configuring the swapchain. A scale-only
-    // edit never reallocates swapchain images or touches the current picture.
     if (reconfigure) {
-        post::drain();
-        if (g_device_lost.load(std::memory_order_acquire)) return "Native renderer unavailable";
         g_surface_width=width; g_surface_height=height; g_present_mode=mode; g_frame_latency=latency;
-        configure_surface();
+        request_drawable_configuration();
     }
     g_render_percent=checked;
     const auto view=native_video::fit(int(width),int(height),::at1::camera::drawable_aspect(int(width),int(height),g_options.widescreen));
     const auto goal=native_video::scene_extent(view.width,view.height,checked);
     std::fprintf(stderr,"[video-live] render_percent=%d target=%ux%u mode=%s latency=%u swapchain=%s\n",
-        checked,goal.width,goal.height,present_mode_name(mode),latency,reconfigure?"reconfigured":"unchanged");
+        checked,goal.width,goal.height,present_mode_name(mode),latency,reconfigure?"requested":"unchanged");
     return nullptr;
 }
 
-bool has_surface() { return g_surface != nullptr; }
+bool has_surface() {
+    // The native window remains attached to the source even when WSI owns
+    // the last reference to its lost VkSurfaceKHR and is replacing it.
+    return g_surface || (surface_worker && surface_worker->replacing());
+}
 
 // Vulkan acquisition can wait for the presentation engine to return an image.
 // The Vulkan requests at most one second. Outdated rebuilds the swapchain; Lost
@@ -3948,7 +3962,9 @@ SourceProgress publish_source_until(const DisplaySource &src,scene_source::Frame
                           PresentationClock::time_point deadline) {
     require_live_device();
     if (!prepared_source) {
-        if (!post::try_idle()) return SourceProgress::waiting_worker;
+        // Build the next source-owned tape while the previous command list
+        // finishes on the submit worker. This private seal becomes visible
+        // only after submit_until admits its ordered resource dependencies.
         prepare_source(prepared_source.emplace(),src,publication,aspect_override,next_scene_aspect,cameras);
     }
     if (auto progress=submit_until(deadline); progress!=SourceProgress::complete)return progress;
@@ -4011,7 +4027,7 @@ At1VkBuffer make_optional_overlay_buffer(std::uint64_t size,At1VkBufferUsage usa
 }
 
 bool prepare_overlay_resources(std::uint64_t bytes) {
-    if (!g_device || !g_surface || !g_overlay.pipeline || !bytes) return false;
+    if (!g_device || !has_surface() || !g_overlay.pipeline || !bytes) return false;
     const auto limit=std::min(g_video_limits.maxBufferSize,g_video_limits.maxStorageBufferBindingSize);
     if (bytes>limit) return false;
     if (bytes>g_overlay.capacity || !g_overlay.group) {
@@ -4098,13 +4114,13 @@ static bool select_surface_programs() {
 }
 
 void set_overlay(const std::uint32_t *rgba, std::uint32_t width, std::uint32_t height, std::uint32_t x, std::uint32_t y) {
-    // Do not rewrite buffers or commit a new generation while the worker
-    // owns a present for the previous overlay.
-    post::drain();
+    // Only visual recording consumes the overlay. Its previous reads were
+    // submitted on this owner, and Vulkan orders staged writes to those
+    // buffers before their next reader. Source submission has no overlay lease.
     const auto hide = [] {
         g_overlay.on=false;
     };
-    if (!rgba || !width || !height || !g_surface) { hide(); return; }
+    if (!rgba || !width || !height || !has_surface()) { hide(); return; }
     const auto limit=std::min(g_video_limits.maxBufferSize,g_video_limits.maxStorageBufferBindingSize);
     const auto texels=std::uint64_t(width)*height;
     if (texels>limit/4) { hide(); return; }
@@ -4135,7 +4151,7 @@ void suspend_presentation() {
 
 void reset_presentation() {
     submission_turns={};
-    if(source_submit_started)submit();
+    if(source_stage!=SourceStage::unprepared)submit();
     suspend_presentation();
     post::drain();
     visual::reset();
@@ -4160,6 +4176,7 @@ void start_presentation(void (*wake_render)(), void (*dispatch_sent_messages)())
 
 void stop_presentation() {
     drain_surface();
+    collect_surface_replacement();
     surface_worker.reset();
     post::drain();
     post::render_wake=nullptr;
@@ -4169,7 +4186,7 @@ void stop_presentation() {
 void set_visual_running(bool running) { visual::clock.running(running); }
 
 bool scheduled_picture_available() {
-    return surface_worker && g_picture.available && g_surface && g_surface_width && g_surface_height &&
+    return surface_worker && g_picture.available && has_surface() && g_surface_width && g_surface_height &&
         !g_device_lost.load(std::memory_order_acquire);
 }
 
@@ -4184,7 +4201,7 @@ bool capture_source_pending() {
         g_picture.capture_deadline == host_presentation::Clock::time_point{} ||
         g_device_lost.load(std::memory_order_acquire)) return false;
     collect_display();
-    if (!g_surface || !g_surface_width || !g_surface_height)
+    if (!has_surface() || !g_surface_width || !g_surface_height)
         g_present_capture.discard(g_picture.capture_frame, "drawable unavailable");
     else if (host_presentation::Clock::now() >= g_picture.capture_deadline)
         g_present_capture.discard(g_picture.capture_frame, "presentation deadline timed out");
@@ -4194,8 +4211,8 @@ bool capture_source_pending() {
 }
 
 namespace {
-native_video::BlitParams retained_blit_params(const RetainedPicture &picture) {
-    const auto rect=native_video::fit(int(g_surface_width),int(g_surface_height),picture.aspect);
+native_video::BlitParams retained_blit_params(const RetainedPicture &picture,At1VkTexture drawable) {
+    const auto rect=native_video::fit(int(at1VkTextureGetWidth(drawable)),int(at1VkTextureGetHeight(drawable)),picture.aspect);
     auto params=picture.blit;
     params.target_width=static_cast<std::uint32_t>(rect.width);
     params.target_height=static_cast<std::uint32_t>(rect.height);
@@ -4207,9 +4224,17 @@ native_video::BlitParams retained_blit_params(const RetainedPicture &picture) {
 PictureAdmission present_scheduled_picture() {
     require_live_device();
     collect_display();
-    if (!scheduled_picture_available()) return PictureAdmission::no_work;
+    collect_surface_replacement();
+    if (surface_worker && surface_recovery_pending()) {
+        submission_turns.cancel(SubmissionTurns::Work::visual);
+        configure_surface();
+        return PictureAdmission::pending;
+    }
+    if (!scheduled_picture_available()) {
+        submission_turns.cancel(SubmissionTurns::Work::visual);
+        return PictureAdmission::no_work;
+    }
     if (g_present_inflight.load(std::memory_order_acquire)) return PictureAdmission::pending;
-    if (surface_recovery_pending()) configure_surface();
     surface_worker->acquire(g_surface);
     if (!host_presentation::boundary.ready()) {
         submission_turns.cancel(SubmissionTurns::Work::visual);
@@ -4235,17 +4260,16 @@ PictureAdmission present_scheduled_picture() {
     if (!acquisition) return PictureAdmission::pending;
     const auto drawable=acquisition->image;
     require_live_device();
-    const bool reconfigure=note_acquire(drawable.status,
+    note_acquire(drawable.status,
         std::chrono::duration<double,std::milli>(acquisition->elapsed).count());
     if (!drawable.texture || (drawable.status!=At1VkSurfaceGetCurrentTextureStatus_SuccessOptimal &&
                               drawable.status!=At1VkSurfaceGetCurrentTextureStatus_SuccessSuboptimal)) {
-        if (drawable.texture) at1VkTextureRelease(drawable.texture);
-        if (reconfigure) configure_surface();
+        if (drawable.texture) surface_worker->discard(drawable.texture);
         host_presentation::completed(false);
         return PictureAdmission::rejected;
     }
     if (!host_presentation::boundary.begin()) {
-        at1VkTextureRelease(drawable.texture);
+        surface_worker->discard(drawable.texture);
         return PictureAdmission::deferred;
     }
     // Sample after drawable acquisition so a blocking FIFO wait never makes
@@ -4259,6 +4283,7 @@ PictureAdmission present_scheduled_picture() {
         visual::fixed_scene_time ? std::span<const visual_state::CameraBinding>{} : g_picture.cameras.view(),
         {},scene_time);
     const auto encode_begin=PresentationClock::now();
+    const double cpu_begin_ms=host_presentation::visual_journal() ? hitch::thread_cpu_ms() : 0.;
     const auto reused=slot && !exact_time && !g_present_capture.armed() && !tail_trace::range().first
         ? visual::output->reuse(visual::completed(),scene_time) : std::nullopt;
     if (reused) slot=reused->slot;
@@ -4267,10 +4292,10 @@ PictureAdmission present_scheduled_picture() {
     if (!image_encoder) throw std::runtime_error("cannot start visual command recording");
     const auto group=slot ? slot->group : g_scene_texture.group.get();
     if (!group) throw std::runtime_error("visual presentation has no sampled image");
-    if (slot && !reused && !visual::output->record(*slot,visual::completed(),scene_time,image_encoder.get(),
-            !exact_time && !g_present_capture.armed() && !tail_trace::range().first))
-        throw std::runtime_error("visual scene rejected its render target or scene data");
-    const auto params=retained_blit_params(g_picture);
+    if (slot && !reused)
+        visual::output->record(*slot,visual::completed(),scene_time,image_encoder.get(),
+            !exact_time && !g_present_capture.armed() && !tail_trace::range().first);
+    const auto params=retained_blit_params(g_picture,drawable.texture);
     post::write_picture_uniform(params);
     auto content=reused ? reused->sample.content : scene ? scene->content_key() : 0;
     const auto bounds=slot ? visual::output->black_content_bounds(*slot,bool(reused),params.source_width,params.source_height) : std::nullopt;
@@ -4289,10 +4314,12 @@ PictureAdmission present_scheduled_picture() {
     const auto cmd=draw_trace::finish(image_encoder.get());
     require_live_device();
     const auto index=g_live_submissions.submit(cmd,"visual",g_picture.frame);
+    g_window_payload_pool.submitted(index);
     if (slot) visual::output->submitted(*slot,{g_live_submissions.epoch,index},bool(reused));
     at1VkCommandBufferRelease(cmd);
     image_encoder.reset();
     const auto submitted_at=PresentationClock::now();
+    const double cpu_end_ms=cpu_begin_ms > 0. ? hitch::thread_cpu_ms() : 0.;
     ++visual::rendered;
     visual::reused_scene+=bool(reused);
     ++g_submits;
@@ -4307,7 +4334,8 @@ PictureAdmission present_scheduled_picture() {
         static_cast<long long>(sample.time_ns),static_cast<unsigned long long>(sample.epoch),unsigned(bool(reused)));
     display_receipt={g_picture.pointer_source,pending,visual::rendered,sample.epoch,content,index,sample.time_ns,
         camera,receipts,g_picture.source_viewport_matches,g_picture.side_balloon,g_picture.pointer_geometry,
-        encode_begin,submitted_at};
+        encode_begin,submitted_at, cpu_begin_ms > 0. && cpu_end_ms >= cpu_begin_ms
+            ? static_cast<std::int64_t>((cpu_end_ms-cpu_begin_ms)*1e6) : -1};
     surface_worker->present(g_surface,drawable.texture);
     return PictureAdmission::submitted;
 }

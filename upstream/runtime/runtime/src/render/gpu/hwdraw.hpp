@@ -359,6 +359,9 @@ std::size_t pending_world_draws();
 bool scene_before(std::uint32_t command);
 // Borrow mutable native party parameters only during synchronous preparation.
 void scene_prepare(std::span<ScenePartyParam> params={});
+// Propagate ordered color/alpha facts on the source tape before GPU admission.
+bool scene_plan_until(std::uint32_t upto,std::span<const ScenePartyParam> params,
+                      std::chrono::steady_clock::time_point deadline);
 
 // Encode scene work directly into the caller's ordered native command list.
 struct SceneCanvasData {

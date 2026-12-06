@@ -412,8 +412,7 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
         if(depth_format==0x32u || depth_format==0x3au)target->depth_owner->native_clear();
         SceneRenderPass world;
         SceneBindings bindings;
-        OwnedScene::Geometry geometry;
-        VisualWorldUploads uploads(g_device,encoder,geometry,0);
+        VisualWorldUploads uploads(g_device,encoder,0);
         need(record_world_instance(encoder,world,bindings,node,node.source,node.source.object.source.camera,*target,
                 target->color,target->depth,false,world_model_uniform(node.source.object),uploads),"render a retained source pose");
         need(world.finish(),"finish retained source draw");
@@ -629,10 +628,33 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
         const auto elsewhere=make_gen(width,height,width,height);
         const auto offscreen=visual::VisualTarget::retain({77,width,height},99,elsewhere->color,elsewhere->depth,0xffffffu);
         const auto unrelated=at1VkBeginEncoding(g_device);
-        need(offscreen && output.scene()->record_at(150,unrelated,*offscreen),"materialize same scene away from window");
+        need(bool(offscreen),"create offscreen target");
+        // Source readers can materialize several independently sampled surfaces
+        // before a single command buffer is submitted. Every pose allocation
+        // in this interval is still owned by this encoder.
+        constexpr unsigned poses=6;
+        auto pixels=gpu::make_buffer(poses*plane*4,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
+        for (unsigned sample=0;sample<poses;++sample) {
+            source.tint=sample%2 ? 0x80008000u : 0x80800000u;
+            publish(150,true);
+            need(output.scene()->record_at(150,unrelated,*offscreen),"record the complete batch of offscreen poses");
+            auto from=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;from.texture=offscreen->color();
+            auto to=AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT;to.buffer=pixels;to.layout={sample*plane*4,width*4,height};
+            const At1VkExtent3D extent{width,height,1};
+            at1VkEncoderCopyTextureToBuffer(unrelated,&from,&to,&extent);
+        }
         const auto offscreen_command=at1VkEncoderFinish(unrelated);
         need(offscreen_command && at1VkSubmit(g_device,1,&offscreen_command),"submit offscreen materialization");
         at1VkCommandBufferRelease(offscreen_command);at1VkEncoderRelease(unrelated);hw::scene_submitted();
+        std::array<std::array<unsigned,plane>,poses> materialized{};
+        need(read_replay_buffer(pixels,sizeof materialized,materialized.data()),"read offscreen pose batch");
+        at1VkBufferRelease(pixels);
+        const auto blue=expected_pose(0x80800000u,shift);
+        for (unsigned sample=0;sample<poses;++sample) {
+            const auto &values=materialized[sample];
+            const auto &expected=sample%2 ? green : blue;
+            need(std::equal(values.begin(),values.end(),expected.begin()),"each retained pose owns the bytes read by its draw");
+        }
         need(!output.reuse({7,changed.first},150),"a recording to an unrelated target cannot certify window pixels");
         need(!output.scene()->black_content_bounds(*next->target),"recording elsewhere retires the old target proof");
 
@@ -681,8 +703,18 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
         need(alternating && alternating->slot==first && paint(*first,300,true).second==dark.second,
              "returning paint reused the wrong slot or replayed a complete scene");
 
-        output.publish(make_scene(),visual::VisualTarget::retain_source({78,width,height},2,SC.gen->color,0xffffffu));
+        // A same-size layout cut begins a new composition. The old publication
+        // owns its earlier pose, including while the new chart is sampled.
+        auto old_chart=make_scene();
+        old_chart->layout_generation=77;
+        old_chart->publish_events(150);
+        auto new_chart=solid(19);
+        new_chart->layout_generation=78;
+        new_chart->publish_events(200);
+        output.publish(new_chart,visual::VisualTarget::retain_source({78,width,height},2,SC.gen->color,0xffffffu));
         need(!output.reuse({7,changed.first},150),"layout changes require a new scene image");
+        auto *after_cut=output.prepare({7,light.first},group);
+        need(after_cut && paint(*after_cut,150,false).second==dark.second,"prior chart World geometry cannot enter the new composition");
         output.reset();
         at1VkDescriptorSetLayoutRelease(layout);
         std::puts("PASS scene image reuse across advancing stationary publications; changed coefficients and layout redraw exactly.");

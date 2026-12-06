@@ -28,12 +28,10 @@ int main() {
         for (unsigned n=0;n<20000;++n) pipe.render(out.data(),256,0.03+n/1000.0);
         done=true;
     });
-    // Producer-owner reads; callback only mutates device-owned fields under its
-    // existing mutex. A busy snapshot may be absent, never partly initialized.
+    // Each read gets a complete published callback, including while the device is busy.
     do {
         clock=music_trace_pipe_clock();
-        if(clock.pipe_valid) assert(clock.accepted_frames==4096 && clock.source_position_frames==4096);
-        else assert(clock.accepted_frames==0 && clock.played_frames==0);
+        assert(clock.pipe_valid && clock.accepted_frames==4096 && clock.source_position_frames==4096);
     } while(!done.load());
     device.join();
 }

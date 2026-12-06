@@ -289,6 +289,9 @@ void native_owned(const Path &root) {
         world.bind_sources(catalog);
         const auto rebound=selected();
         check(rebound && rebound->key==source_key,"catalog change retained a World texture miss");
+        check(selected()==rebound,"unchanged World material lost its selected payload");
+        world.bind_sources(ambiguous);
+        check(!selected(),"catalog change kept a stale positive World selection");
     }
     c.bind_sources(ambiguous);
     check(c.source_match_native(relocated,a).status==SourceMatch::Status::ambiguous,

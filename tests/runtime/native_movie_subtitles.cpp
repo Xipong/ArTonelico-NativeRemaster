@@ -27,9 +27,15 @@ int main() {
     append({1,29,107,12,13,2,1});
     wire.insert(wire.end(),{0,255,0,0});
     wire.insert(wire.end(),107-29,255);
-    auto tracks=subtitles::parse(wire);
+    const auto parse=[](std::span<const std::uint8_t> input) {
+        auto owner=std::make_shared_for_overwrite<std::uint8_t[]>(input.size());
+        std::copy(input.begin(),input.end(),owner.get());
+        return subtitles::parse(std::move(owner),input.size());
+    };
+    auto tracks=parse(wire);
     assert(tracks && tracks->size()==1);
     const auto &track=tracks->front();
+    assert(track.patches.front().la.data()==track.wire.get()+wire.size()-82);
     std::vector<std::uint32_t> written(640*448,0x82102030u);
     for (unsigned n : {28u,107u,subtitles::no_picture})
         assert(!subtitles::apply(track,97,n,30000,640,448,written));
@@ -38,10 +44,10 @@ int main() {
     assert(subtitles::apply(track,97,29,30000,640,448,written));
     for (unsigned i=0; i<written.size(); ++i)
         assert(written[i]==(i==13*640+12 ? 0x82ffffffu : 0x82102030u));
-    assert(!subtitles::parse(std::span(wire).first(wire.size()-1)));
-    { auto bad=wire; bad[8]^=1; assert(!subtitles::parse(bad)); }
-    { auto bad=wire; bad[44]=92; assert(!subtitles::parse(bad)); }
-    { auto bad=wire; bad.push_back(0); assert(!subtitles::parse(bad)); }
+    assert(!parse(std::span(wire).first(wire.size()-1)));
+    { auto bad=wire; bad[8]^=1; assert(!parse(bad)); }
+    { auto bad=wire; bad[44]=92; assert(!parse(bad)); }
+    { auto bad=wire; bad.push_back(0); assert(!parse(bad)); }
     // A one-pixel source glyph follows the decoded picture clock in both
     // adjacent output rows. Nearby original pixels and GS alpha are untouched.
     subtitles::Movie roll{};
@@ -57,7 +63,8 @@ int main() {
         atlas->lines.resize(subtitles::ending99::y1-subtitles::ending99::y0);
     for(auto *atlas:{&authored.matte,&authored.ink}) {
         atlas->lines[y-subtitles::ending99::y0]={x-subtitles::ending99::x0,0,1};
-        atlas->ink.push_back(255);
+        static constexpr std::array<std::uint8_t,1> coverage{255};
+        atlas->ink=coverage;
     }
     const auto pixel=[](unsigned x,unsigned y){return y*640+x;};
     std::fill(written.begin(),written.end(),0x8065791bu);

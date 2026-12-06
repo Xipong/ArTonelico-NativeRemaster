@@ -148,7 +148,8 @@ std::vector<Event> g_events;
 Event *g_next_event = nullptr;
 std::atomic<bool> g_halted{false};  // set by the window thread when it is closed, read by the emulation thread (and the vector unit loops)
 std::string g_halt_reason;
-std::uint64_t g_frames = 0;
+std::uint64_t g_frames = 0; // EE owner and save-state stream
+std::atomic<std::uint64_t> g_observed_frame{0}; // diagnostic and input observers on host threads
 std::uint64_t g_iop_synced = 0;
 bool g_state_request = false;
 bool g_file_state_request = false;  // the request is for --save-state, not (only) for a key
@@ -380,7 +381,7 @@ void report_load() {
 }
 
 void vblank() {
-    ++g_frames;
+    g_observed_frame.store(++g_frames, std::memory_order_relaxed);
     crash::test_poll(crash::Thread::Game);
     // Offline EE cache preparation: capture only explicitly requested frames.
     // Disabled for normal runs; the filenames retain the frame and address so
@@ -705,6 +706,7 @@ void machine_state(state::Stream &s) {
     s.pod(g_base);
     s.pod(g_given);
     s.pod(g_frames);
+    if (s.loading()) g_observed_frame.store(g_frames, std::memory_order_relaxed);
     s.pod(g_iop_synced);
     const bool forced_rate = g_options.rate_forced, forced_pal = g_options.pal;
     s.pod(g_options.pal);
@@ -1232,7 +1234,7 @@ bool parse_axis(const std::string &spec, AxisPress &press) {
 }
 
 
-std::uint64_t frames_run() { return g_frames; }
+std::uint64_t frames_run() { return g_observed_frame.load(std::memory_order_relaxed); }
 std::uint64_t primitives_drawn() { return renderer::primitives_drawn(); }
 // All button producers use the same ordered timeline. Analog/connection values
 // remain frame-latched alongside it; native consumers can inspect both edges.

@@ -63,6 +63,7 @@ def native_json(exe, *args, env=None, cwd=None):
 
 SOURCE_BINDINGS = ('native/port_launcher.cpp', 'native/at1_player_settings.hpp',
                    'upstream/runtime/host/presentation.hpp',
+                   'upstream/runtime/runtime/src/render/at1_asset_input.hpp',
                    'upstream/runtime/runtime/src/render/gpu/at1_dds.hpp', 'upstream/runtime/runtime/src/render/gpu/at1_dds_file.hpp',
                    'native/at1_font_profiles.hpp', 'assets/fonts/profiles.json',
                    'native/at1_battle_text.hpp', 'native/at1_named_text.hpp',

@@ -147,19 +147,31 @@ public:
             path /= part;
             if (admission) {
                 const Handle *pinned = nullptr;
+                bool room;
                 {
                     const std::lock_guard lock(admission->mutex);
                     const auto found = admission->directories.find(path);
                     if (found != admission->directories.end()) pinned = &found->second;
-                    else if (admission->directories.size() < Admission::capacity) {
-                        admission->directories.emplace(path, checked_handle(path, true));
-                        continue;
-                    }
+                    room = admission->directories.size() < Admission::capacity;
                 }
                 if (pinned) {
-                    // Never erased during admission. The handle pins the name,
-                    // but its attributes must still be rechecked for each walk.
+                    // Never erased during the owner's lifetime. The handle pins
+                    // the name; every traversal still checks its attributes.
                     checked_file_info(*pinned, true);
+                    continue;
+                }
+                if (room) {
+                    // Opening a parent on a network share may block. Keep the
+                    // map lock out of that I/O, including simultaneous misses.
+                    auto opened = checked_handle(path, true);
+                    {
+                        const std::lock_guard lock(admission->mutex);
+                        if (admission->directories.size() < Admission::capacity) {
+                            admission->directories.try_emplace(path, std::move(opened));
+                            continue;
+                        }
+                    }
+                    directories.push_back(std::move(opened));
                     continue;
                 }
             }
@@ -494,12 +506,16 @@ bool Layout::open(const std::filesystem::path &path, std::string &why) {
                 if (row.name == installed_rpk::component_path) {
                     if (!is_rpk(i)) fail("invalid source identity for installed resources");
                     auto pinned = std::make_shared<SafeRoot>(path.parent_path() / fs::path(installed_rpk::physical_path));
-                    auto open = [pinned](const char *name, installed_rpk::FileInfo &identity) {
 #ifdef _WIN32
+                    // Root and bounded parent handles outlive the mounted bank. A hit still
+                    // checks directory attributes, then opens and validates the current leaf.
+                    auto directories = std::make_shared<SafeRoot::Admission>();
+                    auto open = [pinned, directories](const char *name, installed_rpk::FileInfo &identity) {
                         BY_HANDLE_FILE_INFORMATION observed{};
-                        auto file = pinned->file(fs::path(name), nullptr, nullptr, &observed);
+                        auto file = pinned->file(fs::path(name), nullptr, directories.get(), &observed);
                         identity = rpk_identity(observed);
 #else
+                    auto open = [pinned](const char *name, installed_rpk::FileInfo &identity) {
                         auto file = pinned->catalog_file(name);
                         identity = rpk_file_info(file);
 #endif

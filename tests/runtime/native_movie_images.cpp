@@ -311,7 +311,8 @@ const subtitles::Movie *active_subtitles(unsigned record,unsigned picture,unsign
         track.record=record;track.rate=rate;track.frames=picture+1;track.width=640;track.height=448;
         subtitles::Patch patch{};
         patch.first=picture;patch.end=picture+1;patch.x=5;patch.y=7;patch.w=patch.h=1;
-        patch.la={0,255};patch.opacity={255};
+        static constexpr std::array<std::uint8_t,2> texel{0,255};
+        patch.la=texel;patch.opacity=std::span(texel).last(1);
         track.patches.push_back(std::move(patch));
         return track;
     }();

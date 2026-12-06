@@ -85,6 +85,7 @@ HD_NATIVE_SOURCES = {
                  'at1_hd_xxhash.h', 'at1_dds_file.hpp', 'at1_dds.hpp',
                  'pcsx2_replacement_key.hpp', 'replacement_stream.hpp', 'hwdraw.wgsl')
 }
+HD_NATIVE_SOURCES['upstream/runtime/runtime/src/render/at1_asset_input.hpp'] = 'runtime/src/render/at1_asset_input.hpp'
 HD_SAMPLING_SOURCE = 'upstream/runtime/runtime/src/render/gpu/hwdraw.wgsl'
 # World scene/camera producers owned by the runtime, not project adapters.
 SCENE_CAMERA_HEADERS = ('runtime/include/at1_qmap_atlas.hpp',

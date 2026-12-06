@@ -345,7 +345,8 @@ bool SceneRenderer::accepts_direct(const Group &source) {
 static std::optional<EffectPlan> compile_scene_impl(const effect_author::Group &source,
         std::span<const EffectTarget> targets, std::span<const EffectImage> images,
         hse_geometry::Trig trig, std::span<std::size_t> author_indices={},
-        std::span<const EffectSnapshot> snapshots={}) {
+        std::span<const EffectSnapshot> snapshots={},
+        std::optional<std::span<const EffectPlan::Sprite>> previous_sprites={}) {
     const bool complete_direct=!author_indices.empty();
     if (complete_direct && (source.passes.size()>author_indices.size()+1 || !SceneRenderer::accepts_direct(source)))
         return {}; // at most one index per authorized direct author
@@ -468,19 +469,34 @@ static std::optional<EffectPlan> compile_scene_impl(const effect_author::Group &
             if (draw->projection || !shading || samples_straight(shading->paint) ||
                 samples_surface(shading->paint) || !z) return std::nullopt;
             for(const auto &part:draw->pose->parts) {
-                const auto instance=hse_geometry::instance(*draw->pose,part,draw->transform,trig);
                 const auto image=find_image(part.image);
-                if(!instance || !image || !std::holds_alternative<Image::Indexed>(source.images[*image].pixels) ||
+                if(!image || !std::holds_alternative<Image::Indexed>(source.images[*image].pixels) ||
                    source.images[*image].sampling!=Image::Sampling::premultiplied)return std::nullopt;
                 SpriteState state;
-                state.x=instance->x;state.y=instance->y;state.axis=instance->axis;
-                state.uv={instance->uv16[0]/4096.f,instance->uv16[1]/4096.f,
-                    (instance->uv16[2]-instance->uv16[0])/4096.f,(instance->uv16[3]-instance->uv16[1])/4096.f};
-                state.tint=draw->material.tint;
-                const auto alpha=static_cast<std::uint8_t>(std::lround(state.tint[3]*128.f));
-                state.tint[3]=hse_source::part_alpha(alpha,part.flags)/128.f;
-                state.chart={float(clip.x16),float(clip.y16),float(8*clip.width),float(8*clip.height)};
-                state.params={dest.x_scale,0,*z,instance->quantize ? 1.f : 0.f};
+                if(previous_sprites) {
+                    // HSE coefficients include the source author's exact trig. Retain
+                    // those immutable values without borrowing its callback at resize.
+                    const auto &sprites=*previous_sprites;
+                    const auto old=std::ranges::find_if(sprites,[&](const auto &sprite) {
+                        return sprite.author==author_index && sprite.part==part.offset;
+                    });
+                    if(old==sprites.end())return std::nullopt;
+                    state=old->state;
+                    previous_sprites=sprites.subspan(std::size_t(old-sprites.begin())+1);
+                } else {
+                    const auto instance=hse_geometry::instance(*draw->pose,part,draw->transform,trig);
+                    if(!instance)return std::nullopt;
+                    state.x=instance->x;state.y=instance->y;state.axis=instance->axis;
+                    state.uv={instance->uv16[0]/4096.f,instance->uv16[1]/4096.f,
+                        (instance->uv16[2]-instance->uv16[0])/4096.f,(instance->uv16[3]-instance->uv16[1])/4096.f};
+                    state.tint=draw->material.tint;
+                    const auto alpha=static_cast<std::uint8_t>(std::lround(state.tint[3]*128.f));
+                    state.tint[3]=hse_source::part_alpha(alpha,part.flags)/128.f;
+                    state.chart={float(clip.x16),float(clip.y16),float(8*clip.width),float(8*clip.height)};
+                    state.params[3]=instance->quantize ? 1.f : 0.f;
+                }
+                state.params[0]=dest.x_scale;
+                state.params[2]=*z;
                 const auto slot=static_cast<std::uint32_t>(plan.sprites.size());
                 plan.sprites.push_back({state,source.owner,source.lifetime,static_cast<std::uint32_t>(author_index),part.offset});
                 if(previous!=index || (plan.batches.back().target.scissor!=Rect{} && !plan.batches.back().draws.empty()))
@@ -693,8 +709,9 @@ static std::optional<EffectPlan> compile_scene_impl(const effect_author::Group &
 
 std::optional<EffectPlan> SceneRenderer::compile(const effect_author::Group &source,
         std::span<const EffectTarget> targets, std::span<const EffectImage> images,
-        hse_geometry::Trig trig,std::span<const EffectSnapshot> snapshots) {
-    return compile_scene_impl(source,targets,images,trig,{},snapshots);
+        hse_geometry::Trig trig,std::span<const EffectSnapshot> snapshots,
+        std::optional<std::span<const EffectPlan::Sprite>> previous_sprites) {
+    return compile_scene_impl(source,targets,images,trig,{},snapshots,previous_sprites);
 }
 
 std::optional<EffectPlan> SceneRenderer::compile_direct(const effect_author::Group &source,

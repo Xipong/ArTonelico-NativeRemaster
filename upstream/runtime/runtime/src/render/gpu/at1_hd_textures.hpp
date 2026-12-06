@@ -244,11 +244,12 @@ private:
         SourceMatch match;
         bool compatible_ready{}, source_ready{};
     };
-    struct MissingOverride {
+    struct SelectedOverride {
+        const OverrideSource *source{};
         Request request;
         std::weak_ptr<const ps2::renderer::gpu::hw::native_image::Texture> texture;
     };
-    std::array<MissingOverride,64> missing_overrides_{};
+    std::array<SelectedOverride,64> selected_overrides_{};
     struct NativeSourceMemo {
         std::weak_ptr<const ps2::renderer::gpu::hw::native_image::Image> image;
         std::uint64_t digest{};
@@ -283,7 +284,7 @@ private:
     SourceMatch native_source_match(const Request &, const ps2::renderer::gpu::hw::native_image::Texture &) const;
     NativeMemo &native_memo(const Request &, const ps2::renderer::gpu::hw::native_image::Texture &);
     std::shared_ptr<const Image> lookup_native_selected(const Request &,
-        const ps2::renderer::gpu::hw::native_image::Texture &, std::string *, bool *refused, bool *missing=nullptr);
+        const ps2::renderer::gpu::hw::native_image::Texture &, std::string *, bool *refused, std::optional<const OverrideSource *> *selection=nullptr);
     std::shared_ptr<const Image> lookup_resolved(const OverrideSource &, bool *refused);
     std::shared_ptr<const TextureSnapshot> snapshot_native_region(const Request &,
         const ps2::renderer::gpu::hw::native_image::Texture &, const TextureRect *, SnapshotStatus *);
