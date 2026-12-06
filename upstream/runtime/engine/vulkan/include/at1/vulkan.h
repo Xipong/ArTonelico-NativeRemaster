@@ -876,6 +876,18 @@ typedef enum At1VkShaderProgram {
     At1VkShaderProgram_FixtureRecycleRead = 1007,
     At1VkShaderProgram_FixtureDepthRead = 1008,
     At1VkShaderProgram_FixtureDepthWrite = 1009,
+    At1VkShaderProgram_FixtureTint = 1010,
+    At1VkShaderProgram_FixtureTintDual = 1011,
+    At1VkShaderProgram_FixtureLocalColor = 1012,
+    At1VkShaderProgram_FixtureLocalInteger = 1013,
+    At1VkShaderProgram_FixturePreparedPair = 1014,
+    At1VkShaderProgram_FixtureStageReuse = 1015,
+    At1VkShaderProgram_FixtureMrtDepth = 1016,
+    At1VkShaderProgram_FixtureDynamicTint = 1017,
+    At1VkShaderProgram_FixtureUnusedBinding = 1018,
+    At1VkShaderProgram_FixtureNoop = 1019,
+    At1VkShaderProgram_FixtureBaseline = 1020,
+    At1VkShaderProgram_FixtureSharedLayout = 1021,
 } At1VkShaderProgram;
 
 typedef struct At1VkShaderModuleDescriptor {

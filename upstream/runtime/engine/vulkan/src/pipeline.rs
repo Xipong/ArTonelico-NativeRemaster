@@ -430,6 +430,10 @@ pub unsafe extern "C" fn at1VkLoadShaderProgram(
             Some((naga::ResourceBinding { group: 1, binding: 6 }, naga::StorageFormat::Rgba8Unorm)),
         At1VkShaderProgram_RasterCoveredField =>
             Some((naga::ResourceBinding { group: 2, binding: 6 }, naga::StorageFormat::R32Uint)),
+        At1VkShaderProgram_FixtureLocalColor =>
+            Some((naga::ResourceBinding { group: 0, binding: 0 }, naga::StorageFormat::Rgba8Unorm)),
+        At1VkShaderProgram_FixtureLocalInteger =>
+            Some((naga::ResourceBinding { group: 0, binding: 0 }, naga::StorageFormat::R32Uint)),
         _ => None,
     };
     if color_input.is_some() && !device.has_feature(At1VkFeatureName_OrderedColorAttachmentRead) {

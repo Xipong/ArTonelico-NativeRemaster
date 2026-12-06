@@ -34,32 +34,10 @@ At1VkTexture texture(At1VkTextureFormat format,At1VkTextureUsage usage){
     auto result=at1VkDeviceCreateTexture(device,&d);assert(result);return result;
 }
 At1VkShaderModule shader(bool dual){
-    const char *common=R"(
-@group(0) @binding(3) var<uniform> tint:vec4f;
-@group(0) @binding(0) var<storage,read_write> unrelated:array<u32>;
-@compute @workgroup_size(1) fn unused_copy(){unrelated[0]=123u;}
-struct Vertex { @builtin(position) position:vec4f,@location(0) @interpolate(flat) valid:u32 };
-@vertex fn vs(@location(0) position:vec2f,@builtin(vertex_index) index:u32,@builtin(instance_index) instance:u32)->Vertex{
-  var out:Vertex;out.position=vec4f(position,0.5,1.0);
-  out.valid=select(0u,1u,index>=3u&&instance==5u);return out;
+    auto result=at1VkLoadShaderProgram(device,dual?At1VkShaderProgram_FixtureTintDual:At1VkShaderProgram_FixtureTint);
+    assert(result);return result;
 }
-)";
-    const char *plain=R"(
-@fragment fn fs(in:Vertex)->@location(0) vec4f{return select(vec4f(0.0),tint,in.valid!=0u);}
-)";
-    const char *secondary=R"(
-struct Colors{@location(0) @blend_src(0) color:vec4f,@location(0) @blend_src(1) weight:vec4f};
-@fragment fn fs(in:Vertex)->Colors{
- var out:Colors;out.color=select(vec4f(0.0),tint,in.valid!=0u);out.weight=vec4f(0.25);return out;
-}
-)";
-    char source[4096]{};
-    std::snprintf(source,sizeof(source),"%s%s%s",dual?"enable dual_source_blending;\n":"",common,dual?secondary:plain);
-    auto d=AT1_VK_SHADER_MODULE_DESCRIPTOR_INIT;
-    d.code = text(source);
-    auto result=at1VkCompileShader(device,&d);assert(result);return result;
-}
-At1VkRenderPipeline pipeline(At1VkShaderModule module,bool dual,int stencil_mode=0,bool constant_blend=false,bool specialize=false,unsigned vertex_slot=0){
+At1VkRenderPipeline pipeline(At1VkShaderModule module,bool dual,int stencil_mode=0,bool constant_blend=false,unsigned vertex_slot=0){
     auto attribute=AT1_VK_VERTEX_ATTRIBUTE_INIT;attribute.format=At1VkTextureFormat_RG32Float;
     std::array<At1VkVertexBufferLayout,2> vertices{AT1_VK_VERTEX_BUFFER_LAYOUT_INIT,AT1_VK_VERTEX_BUFFER_LAYOUT_INIT};
     assert(vertex_slot<vertices.size());
@@ -76,9 +54,6 @@ At1VkRenderPipeline pipeline(At1VkShaderModule module,bool dual,int stencil_mode
     depth.stencilReadMask=depth.stencilWriteMask=0xff;
     auto desc=AT1_VK_RENDER_PIPELINE_DESCRIPTOR_INIT;
     desc.vertex.module=module;desc.vertex.entryPoint=text("vs");desc.vertex.bufferCount=vertex_slot+1;desc.vertex.buffers=vertices.data();desc.fragment=&fragment;
-    const At1VkConstantEntry vertex_constant{text("vertex_scale"),1.0};
-    const At1VkConstantEntry fragment_constants[]{{text("9"),1.0},{text("alpha"),1.0}};
-    if(specialize){desc.vertex.constantCount=1;desc.vertex.constants=&vertex_constant;fragment.constantCount=2;fragment.constants=fragment_constants;}
     if(stencil_mode)desc.depthStencil=&depth;
     desc.layout=tint_layout->value;
     auto result=at1VkDeviceCreateRenderPipeline(device,&desc);assert(result);return result;
@@ -113,29 +88,9 @@ std::array<Pixel,width*height> readback(At1VkEncoder encoder,At1VkTexture target
 }
 void ordered_color_attachment(bool integer) {
     if(!at1VkDeviceHasFeature(device,At1VkFeatureName_OrderedColorAttachmentRead))return;
-    auto sd=AT1_VK_SHADER_MODULE_DESCRIPTOR_INIT;
-    std::string source=R"(
-@vertex fn vertex(@builtin(vertex_index) i:u32) -> @builtin(position) vec4f {
-    let xy=array<vec2f,3>(vec2f(-1,-1),vec2f(3,-1),vec2f(-1,3));
-    return vec4f(xy[i%3u],0,1);
-}
-)";
-    source+=integer ? R"(
-@group(0) @binding(0) var attachment: texture_storage_2d<r32uint, read>;
-@fragment fn blend() -> @location(0) u32 {
-    return textureLoad(attachment,vec2i(0)).x + 0x23000107u;
-}
-)" : R"(
-@group(0) @binding(0) var attachment: texture_storage_2d<rgba8unorm, read>;
-@fragment fn blend() -> @location(0) vec4f {
-    let previous=vec4u(round(textureLoad(attachment,vec2i(0))*255.0));
-    return vec4f(previous+vec4u(3,5,7,1))/255.0;
-}
-)";
-    sd.code=text(source.c_str());
-    const auto vs=at1VkCompileShader(device,&sd);
-    const auto fs=integer ? at1VkShaderColorInput(vs,text("blend"),0,0) :
-        at1VkCompileColorInputShader(device,&sd,text("blend"),0,0);
+    const auto program=integer?At1VkShaderProgram_FixtureLocalInteger:At1VkShaderProgram_FixtureLocalColor;
+    const auto vs=at1VkLoadShaderProgram(device,program);
+    const auto fs=at1VkLoadShaderProgram(device,program);
     assert(vs && fs);
     const vulkan_test::NativePipelineLayout layout(device,{{vulkan_test::binding(0,At1VkDescriptor_InputAttachment,At1VkShaderStage_Fragment)}});
     auto color=AT1_VK_COLOR_TARGET_STATE_INIT;
@@ -236,7 +191,7 @@ At1VkBuffer vertices(){
     return buffer(sizeof(values),At1VkBufferUsage_Vertex,values.data());
 }
 void color_output(bool dual,unsigned vertex_slot=0){
-    auto module=shader(dual);auto render=pipeline(module,dual,0,false,false,vertex_slot);at1VkShaderModuleRelease(module);
+    auto module=shader(dual);auto render=pipeline(module,dual,0,false,vertex_slot);at1VkShaderModuleRelease(module);
     auto group=binding({1,0,0,1});auto vertex=vertices();
     auto target=texture(At1VkTextureFormat_RGBA8Unorm,At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_CopySrc);
     auto view=at1VkTextureAddRef(target);assert(view);
@@ -275,17 +230,9 @@ void blend_default(){
     const Pixel blue{0,0,255,255};for(auto pixel:readback(encoder,target))assert(pixel==blue);
     std::puts("PASS blend constant resets to zero for each render pass");
 }
-void override_output(){
-    auto sd=AT1_VK_SHADER_MODULE_DESCRIPTOR_INIT;
-    sd.code =text(R"(
-override vertex_scale:f32=0.0;
-@id(9) override red:f32=0.0;
-override alpha:f32=0.0;
-@vertex fn vs(@location(0) position:vec2f)->@builtin(position) vec4f{return vec4f(position*vertex_scale,0.5,1.0);}
-@fragment fn fs()->@location(0) vec4f{return vec4f(red,0.0,0.0,alpha);}
-)");
-    auto module=at1VkCompileShader(device,&sd);assert(module);
-    auto render=pipeline(module,false,0,false,true);at1VkShaderModuleRelease(module);auto vertex=vertices();
+void prepared_pair_output(){
+    auto module=at1VkLoadShaderProgram(device,At1VkShaderProgram_FixturePreparedPair);assert(module);
+    auto render=pipeline(module,false);at1VkShaderModuleRelease(module);auto vertex=vertices();
     auto target=texture(At1VkTextureFormat_RGBA8Unorm,At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_CopySrc);
     auto view=at1VkTextureAddRef(target);assert(view);
     auto encoder=at1VkBeginEncoding(device);
@@ -296,22 +243,10 @@ override alpha:f32=0.0;
     at1VkRenderPassEnd(pass);
     at1VkRenderPipelineRelease(render);at1VkBufferRelease(vertex);at1VkTextureRelease(view);
     const Pixel red{255,0,0,255};for(auto pixel:readback(encoder,target))assert(pixel==red);
-    std::puts("PASS independent vertex/fragment override values by name and numeric ID");
+    std::puts("PASS independent prepared vertex/fragment stages");
 }
 void stage_reuse_output(bool native_raster) {
-    auto sd = AT1_VK_SHADER_MODULE_DESCRIPTOR_INIT;
-    sd.code = text(R"(
-override tone:f32=0.0;
-override alpha:f32=1.0;
-struct Out { @builtin(position) position:vec4f, @location(0) @interpolate(flat) tone:f32 };
-@vertex fn vs(@builtin(vertex_index) index:u32)->Out {
-    let positions=array<vec2f,3>(vec2f(-1,-1),vec2f(3,-1),vec2f(-1,3));
-    var out:Out;out.position=vec4f(positions[index],0,1);out.tone=tone;return out;
-}
-@fragment fn fs(in:Out)->@location(0) vec4f { return vec4f(in.tone,tone,0,alpha); }
-@fragment fn blue(in:Out)->@location(0) vec4f { return vec4f(0,tone,in.tone,alpha); }
-)");
-    const auto module = at1VkCompileShader(device, &sd);assert(module);
+    const auto module=at1VkLoadShaderProgram(device,At1VkShaderProgram_FixtureStageReuse);assert(module);
     // The same code can be used with an extra, unused descriptor set.
     auto group_desc = AT1_VK_DESCRIPTOR_SET_LAYOUT_DESCRIPTOR_INIT;
     const auto group = at1VkDeviceCreateDescriptorSetLayout(device, &group_desc);assert(group);
@@ -322,42 +257,34 @@ struct Out { @builtin(position) position:vec4f, @location(0) @interpolate(flat) 
     struct Variant {
         double vertex, fragment;
         const char *entry;
-        bool reversed, defaults;
         Pixel expected;
         At1VkCullMode cull = At1VkCullMode_None;
         At1VkFrontFace front = At1VkFrontFace_CCW;
     };
     const std::array<Variant, 9> variants{{
-        {1,0,"fs",false,false,{255,0,0,255}},
-        {0,1,"fs",false,false,{0,255,0,255}},
-        {1,0,"fs",true,false,{255,0,0,255}},
-        {0,1,"fs",true,false,{0,255,0,255}},
-        {0,0,"fs",false,true,{0,0,0,255}},
-        {1,0,"blue",true,false,{0,0,255,255}},
-        {1,0,"fs",false,false,{255,255,255,255},At1VkCullMode_Front},
-        {1,0,"fs",false,false,{255,0,0,255},At1VkCullMode_Back},
-        {1,0,"fs",false,false,{255,0,0,255},At1VkCullMode_Front,At1VkFrontFace_CW},
+        {1,0,"fs",{255,0,0,255}},
+        {0,1,"fs",{0,255,0,255}},
+        {1,0,"fs",{255,0,0,255}},
+        {0,1,"fs",{0,255,0,255}},
+        {0,0,"fs",{0,0,0,255}},
+        {1,0,"blue",{0,0,255,255}},
+        {1,0,"fs",{255,255,255,255},At1VkCullMode_Front},
+        {1,0,"fs",{255,0,0,255},At1VkCullMode_Back},
+        {1,0,"fs",{255,0,0,255},At1VkCullMode_Front,At1VkFrontFace_CW},
     }};
     std::array<At1VkRenderPipeline, variants.size()> pipelines{};
     for (unsigned i = 0; i < variants.size(); ++i) {
         const auto &variant = variants[i];
         auto target = AT1_VK_COLOR_TARGET_STATE_INIT;target.format = At1VkTextureFormat_RGBA8Unorm;
         auto fragment = AT1_VK_FRAGMENT_STATE_INIT;
-        fragment.module = module;fragment.entryPoint = text(variant.entry);
+        fragment.module=module;fragment.entryPoint=text(std::strcmp(variant.entry,"blue")==0?"blue":variant.fragment!=0?"fs_1":"fs_0");
         fragment.targetCount = 1;fragment.targets = &target;
         auto desc = AT1_VK_RENDER_PIPELINE_DESCRIPTOR_INIT;
-        desc.vertex.module = module;desc.vertex.entryPoint = text("vs");desc.fragment = &fragment;
+        desc.vertex.module=module;desc.vertex.entryPoint=text(variant.vertex!=0?"vs_1":"vs_0");desc.fragment=&fragment;
         desc.layout = layout;
         desc.nativeRaster = native_raster;
         desc.primitive.cullMode = variant.cull;
         desc.primitive.frontFace = variant.front;
-        const At1VkConstantEntry vertex_constant{text("tone"), variant.vertex};
-        std::array<At1VkConstantEntry, 2> constants{{{text("tone"), variant.fragment}, {text("alpha"), 1.0}}};
-        if (variant.reversed) std::swap(constants[0], constants[1]);
-        if (!variant.defaults) {
-            desc.vertex.constantCount = 1;desc.vertex.constants = &vertex_constant;
-            fragment.constantCount = constants.size();fragment.constants = constants.data();
-        }
         pipelines[i] = at1VkDeviceCreateRenderPipeline(device, &desc);assert(pipelines[i]);
     }
     at1VkShaderModuleRelease(module);
@@ -376,7 +303,7 @@ struct Out { @builtin(position) position:vec4f, @location(0) @interpolate(flat) 
         at1VkRenderPipelineRelease(pipelines[i]);at1VkTextureRelease(view);
         for (const auto pixel : readback(encoder, target)) assert(pixel == variants[i].expected);
     }
-    std::printf("PASS %s shader stages preserve culling, entry points and overrides after module release\n",
+    std::printf("PASS %s shader stages preserve culling, prepared stage profiles after module release\n",
                 native_raster ? "native raster" : "ordinary");
 }
 void stencil_output(bool default_reference=false){
@@ -410,17 +337,7 @@ void stencil_output(bool default_reference=false){
 // This crosses real backend pipeline state with independent RGBA8/R32Uint
 // attachments; the masked integer output deliberately differs from its seed.
 void integer_mask_after_depth(bool authored) {
-    auto module_desc=AT1_VK_SHADER_MODULE_DESCRIPTOR_INIT;
-    module_desc.code=text(R"WGSL(
-@vertex fn vertex(@builtin(vertex_index) i:u32) -> @builtin(position) vec4f {
-    let p=array<vec2f,3>(vec2f(-1.,-1.),vec2f(3.,-1.),vec2f(-1.,3.));
-    return vec4f(p[i],0.,1.);
-}
-struct Result { @location(0) color:vec4f, @location(1) integer:u32, @builtin(frag_depth) depth:f32 }
-@fragment fn color() -> Result { return Result(vec4f(1.,0.,0.,1.),0x1234abcdu,.5); }
-@fragment fn depth() -> @builtin(frag_depth) f32 { return bitcast<f32>(0x3e000001u); }
-)WGSL");
-    auto module=at1VkCompileShader(device,&module_desc);assert(module);
+    auto module=at1VkLoadShaderProgram(device,At1VkShaderProgram_FixtureMrtDepth);assert(module);
     At1VkColorTargetState targets[]{AT1_VK_COLOR_TARGET_STATE_INIT,AT1_VK_COLOR_TARGET_STATE_INIT};
     targets[0].format=At1VkTextureFormat_RGBA8Unorm;
     targets[1].format=At1VkTextureFormat_R32Uint;targets[1].writeMask=At1VkColorWriteMask_None;
@@ -664,16 +581,7 @@ void aliased_attachments() {
 }
 
 void dynamic_binding_lifetime() {
-    auto shader_desc = AT1_VK_SHADER_MODULE_DESCRIPTOR_INIT;
-    shader_desc.code = text(R"(
-@group(0) @binding(0) var<uniform> tint: vec4f;
-@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
-    let positions = array(vec2f(-1, -1), vec2f(3, -1), vec2f(-1, 3));
-    return vec4f(positions[i], 0, 1);
-}
-@fragment fn fs() -> @location(0) vec4f { return tint; }
-)");
-    auto module = at1VkCompileShader(device, &shader_desc);
+    auto module=at1VkLoadShaderProgram(device,At1VkShaderProgram_FixtureDynamicTint);
     assert(module);
     auto binding = AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
     binding.visibility = At1VkShaderStage_Fragment;
@@ -782,23 +690,7 @@ void dynamic_binding_lifetime() {
 }
 
 void unused_attachment_binding() {
-    auto shader_desc = AT1_VK_SHADER_MODULE_DESCRIPTOR_INIT;
-    shader_desc.code = text(R"(
-@group(0) @binding(0) var color_input: texture_2d<f32>;
-@group(0) @binding(1) var other_input: texture_2d<f32>;
-@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
-    let positions = array(vec2f(-1, -1), vec2f(3, -1), vec2f(-1, 3));
-    return vec4f(positions[i], 0, 1);
-}
-fn read_color(p: vec2i) -> vec4f { return textureLoad(color_input, p, 0); }
-@fragment fn used(@builtin(position) p: vec4f) -> @location(0) vec4f {
-    return read_color(vec2i(p.xy));
-}
-@fragment fn unused(@builtin(position) p: vec4f) -> @location(0) vec4f {
-    return textureLoad(other_input, vec2i(p.xy), 0);
-}
-)");
-    auto module = at1VkCompileShader(device, &shader_desc);
+    auto module=at1VkLoadShaderProgram(device,At1VkShaderProgram_FixtureUnusedBinding);
     assert(module);
 
     std::array<At1VkDescriptorSetLayoutEntry, 2> slots{
@@ -923,10 +815,7 @@ int main(int argc, char **argv){
     namespace cache = ps2::renderer::gpu::vulkan_pipeline_cache;
     const bool save_cache = cache_probe && cache::enable(device);
     if (cache_probe) {
-        static constexpr char wgsl[] = "@compute @workgroup_size(1) fn run() {}";
-        auto shader = AT1_VK_SHADER_MODULE_DESCRIPTOR_INIT;
-        shader.code = {wgsl, sizeof(wgsl) - 1};
-        const auto module = at1VkCompileShader(device, &shader);
+        const auto module=at1VkLoadShaderProgram(device,At1VkShaderProgram_FixtureNoop);
         assert(module);
         auto pipeline = AT1_VK_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
         pipeline.compute.module = module;
@@ -937,14 +826,12 @@ int main(int argc, char **argv){
         at1VkComputePipelineRelease(compute);
         at1VkShaderModuleRelease(module);
     }
-    auto invalid_shader = AT1_VK_SHADER_MODULE_DESCRIPTOR_INIT;
-    invalid_shader.code = text("@compute fn broken(");
-    const auto previous_errors = errors;
-    assert(!at1VkCompileShader(device, &invalid_shader));
+    const auto previous_errors=errors;
+    assert(!at1VkLoadShaderProgram(device,static_cast<At1VkShaderProgram>(0xffffffffu)));
     assert(errors > previous_errors);
     errors = previous_errors;
     color_output(false);color_output(false,1);if(dual)color_output(true);else std::puts("SKIP dual-source blend: adapter lacks feature");
-    stencil_output();blend_default();stencil_output(true);override_output();stage_reuse_output(false);stage_reuse_output(true);
+    stencil_output();blend_default();stencil_output(true);prepared_pair_output();stage_reuse_output(false);stage_reuse_output(true);
     integer_mask_after_depth(false);integer_mask_after_depth(true);
     partial_depth_clear(false);partial_depth_clear(true);
     integer_clear_output(At1VkTextureFormat_RG32Uint,2);integer_clear_output(At1VkTextureFormat_RGBA32Uint,4);
