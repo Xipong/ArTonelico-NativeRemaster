@@ -1271,6 +1271,8 @@ void at1VkPipelineLayoutRelease(At1VkPipelineLayout pipelineLayout);
 void at1VkOnSubmissionComplete(At1VkDevice device, At1VkSubmissionIndex submission, At1VkSubmissionCallbackInfo callbackInfo);
 At1VkBool at1VkUploadBuffer(At1VkDevice device, At1VkBuffer buffer, uint64_t bufferOffset, void const * data, size_t size);
 At1VkBool at1VkUploadTexture(At1VkDevice device, At1VkTexelCopyTextureInfo const * destination, void const * data, size_t dataSize, At1VkTexelCopyBufferLayout const * dataLayout, At1VkExtent3D const * writeSize);
+/* The current upload stream retains both resources through GPU completion. */
+At1VkBool at1VkUploadTextureFromBuffer(At1VkDevice device, At1VkTexelCopyTextureInfo const * destination, At1VkBuffer source, At1VkTexelCopyBufferLayout const * sourceLayout, At1VkExtent3D const * writeSize);
 
 /* Complete, tightly packed RGBA8 mip levels from level 0. No partial upload on invalid input. */
 typedef struct At1VkRgba8MipData {

@@ -257,6 +257,35 @@ fn copy_layout(
     region.region.buffer_image_height = image_texels;
     Ok(bytes)
 }
+impl ImageRegion {
+    unsafe fn from_buffer(
+        device: &Device,
+        buffer: &Buffer,
+        layout: &At1VkTexelCopyBufferLayout,
+        dst: &At1VkTexelCopyTextureInfo,
+        extent: &At1VkExtent3D,
+    ) -> Result<Self, &'static str> {
+        let mut region = image_region(dst, extent)?;
+        copy_layout(&mut region, layout, buffer.size)?;
+        if !same_device(device, &buffer.device)
+            || !same_device(device, &region.texture.device)
+            || buffer.usage & At1VkBufferUsage_CopySrc == 0
+            || region.texture.usage & At1VkTextureUsage_CopyDst == 0
+        {
+            return Err("Invalid buffer-to-image copy resources");
+        }
+        Ok(region)
+    }
+
+    unsafe fn copy_from(&self, state: &mut EncoderState, buffer: &Buffer) {
+        state.use_buffer(buffer, copy_source());
+        state.use_texture(&self.texture, self.range, image_destination());
+        state.emit_access_barriers();
+        state.copy_image(packet::ImageCopy::ToImage(buffer.raw, self.texture.raw, self.region));
+        state.end_access();
+    }
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn at1VkEncoderCopyBufferToTexture(
     h: At1VkEncoder,
@@ -272,21 +301,9 @@ pub unsafe extern "C" fn at1VkEncoderCopyBufferToTexture(
         let dst = dst.as_ref().ok_or("Missing image upload destination")?;
         let extent = extent.as_ref().ok_or("Missing image upload extent")?;
         if src.buffer.is_null() { return Err("Missing image upload buffer"); }
-        let buffer = clone_handle::<Buffer, _>(src.buffer);
-        let mut region = image_region(dst, extent)?;
-        copy_layout(&mut region, &src.layout, buffer.size)?;
-        if !same_device(&encoder.device, &buffer.device)
-            || !same_device(&encoder.device, &region.texture.device)
-            || buffer.usage & At1VkBufferUsage_CopySrc == 0
-            || region.texture.usage & At1VkTextureUsage_CopyDst == 0
-        {
-            return Err("Invalid buffer-to-image copy resources");
-        }
-        state.use_buffer(&buffer, copy_source());
-        state.use_texture(&region.texture, region.range, image_destination());
-        state.emit_access_barriers();
-        state.copy_image(packet::ImageCopy::ToImage(buffer.raw, region.texture.raw, region.region));
-        state.end_access();
+        let buffer = ref_handle::<Buffer, _>(src.buffer);
+        let region = ImageRegion::from_buffer(&encoder.device, buffer, &src.layout, dst, extent)?;
+        region.copy_from(state, buffer);
         Ok(())
     })();
     if let Err(message) = result {
@@ -750,6 +767,39 @@ pub unsafe extern "C" fn at1VkUploadTexture(
     }
     1
 }
+#[no_mangle]
+pub unsafe extern "C" fn at1VkUploadTextureFromBuffer(
+    q: At1VkDevice,
+    dst: *const At1VkTexelCopyTextureInfo,
+    src: At1VkBuffer,
+    layout: *const At1VkTexelCopyBufferLayout,
+    extent: *const At1VkExtent3D,
+) -> At1VkBool {
+    if q.is_null() { return 0; }
+    let device = clone_handle::<Device, _>(q);
+    let result = (|| -> Result<(), String> {
+        let (Some(dst), Some(layout), Some(extent)) = (dst.as_ref(), layout.as_ref(), extent.as_ref()) else {
+            return Err("Missing queued buffer-to-image descriptor".into());
+        };
+        if src.is_null() { return Err("Missing image upload buffer".into()); }
+        let buffer = ref_handle::<Buffer, _>(src);
+        let region = ImageRegion::from_buffer(&device, buffer, layout, dst, extent)?;
+        upload_stream::with_batch(&device, |batch| {
+            if device.lost.load(Ordering::Acquire) { return Err("Cannot upload on a lost device".into()); }
+            if batch.pending.is_none() {
+                batch.pending = Some(new_state(&device).map_err(|e| format!("Create upload commands: {e}"))?);
+            }
+            region.copy_from(batch.pending.as_mut().unwrap(), buffer);
+            Ok(())
+        })
+    })();
+    if let Err(message) = result {
+        fail(&device, message);
+        return 0;
+    }
+    1
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn at1VkUploadRgba8MipChain(
     q: At1VkDevice,
