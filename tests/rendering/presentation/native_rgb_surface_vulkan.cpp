@@ -104,7 +104,7 @@ void check_rounded_projection(Context &context,hw::SurfaceResampler &surfaces,hw
         values[y*sw+x]=0xff000000u|(y<<12)|x;
     ::at1::hd::BlockPayload input(std::move(values));
     auto resident=decoder.acquire_rgb_surface(sw,sh,input);
-    const hw::SurfaceResampler::RgbSource source{sw,sh,resident->rgb_words,resident->texture};
+    const hw::SurfaceResampler::RgbSource source{sw,sh,resident->rgb_words,resident->texture,&resident->rgb_binding};
     const auto enc=at1VkBeginEncoding(context.device);assert(enc);
     surfaces.restore(context.device,enc,target.attachments(),w,h,before[0],before[1],before[2]);
     surfaces.rgb24(context.device,enc,target.views[0],{w,h,.75f},source);
@@ -184,7 +184,7 @@ int main() {
     };
     const auto view=[&](const auto &source) {
         const auto owned=sample(source);
-        return hw::SurfaceResampler::RgbSource{source->width,source->height,owned->rgb_words,owned->texture};
+        return hw::SurfaceResampler::RgbSource{source->width,source->height,owned->rgb_words,owned->texture,&owned->rgb_binding};
     };
     const auto resident=sample(immutable);
     assert(resident->rgb_words && !resident->texture && !resident->alpha.known);
