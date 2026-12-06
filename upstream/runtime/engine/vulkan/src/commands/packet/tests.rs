@@ -43,7 +43,7 @@ fn each_recorder_reaches_gpu_readback_while_other_native_recording_is_blocked() 
         let handle = at1VkCreateDevice(instance, ptr::null());
         assert!(!handle.is_null());
         let mut device = Arc::from_raw(handle.cast::<Device>());
-        let raw = &mut Arc::get_mut(&mut device).unwrap().raw;
+        let raw = Arc::make_mut(&mut Arc::get_mut(&mut device).unwrap().raw);
         let mut core = raw.fp_v1_0().clone();
         let driver = core.cmd_fill_buffer;
         core.cmd_fill_buffer = gated_fill;

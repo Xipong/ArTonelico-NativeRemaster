@@ -170,7 +170,7 @@ pub(crate) struct ResourceCounters {
 }
 
 pub(crate) struct Device {
-    pub raw: ash::Device,
+    pub raw: Arc<ash::Device>,
     // A queue handle has one external synchronization domain. WSI never
     // locks staging, completion callbacks or the submission timeline.
     pub graphics_queue: Arc<Mutex<vk::Queue>>,
@@ -962,7 +962,7 @@ unsafe fn open_device(
         .dynamic_color_state
         .then(|| ash::ext::extended_dynamic_state3::Device::load(&adapter.instance.raw, &raw));
     Ok(Arc::new(Device {
-        raw,
+        raw: Arc::new(raw),
         graphics_queue,
         present_queue,
         timeline,

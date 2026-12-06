@@ -111,8 +111,9 @@ enum Keep {
     Upload(Arc<Buffer>),
 }
 
-/// Idle pools contain Vulkan handles and reusable CPU capacity, never device leases.
-pub(crate) type EncoderPool = Arc<Mutex<Vec<PooledEncoder>>>;
+// The pool owns each native recorder allocation for its entire lifetime. A submission
+// transfers the box, including its packet and resource leases, without moving them.
+pub(crate) type EncoderPool = Arc<Mutex<Vec<Box<PooledEncoder>>>>;
 #[derive(Default)]
 pub(crate) struct PooledEncoder {
     pool: vk::CommandPool,
@@ -154,9 +155,9 @@ impl Drop for UploadLease {
     }
 }
 struct Recorded {
-    native: Option<PooledEncoder>,
+    native: Option<Box<PooledEncoder>>,
     recycle: EncoderPool,
-    raw: ash::Device,
+    raw: Arc<ash::Device>,
 }
 impl Drop for Recorded {
     fn drop(&mut self) {
@@ -185,9 +186,9 @@ impl Drop for Recorded {
     }
 }
 struct EncoderState {
-    native: Option<PooledEncoder>,
+    native: Option<Box<PooledEncoder>>,
     recycle: EncoderPool,
-    raw: ash::Device,
+    raw: Arc<ash::Device>,
     failed: bool,
 }
 /// A recorder has one CPU owner, transferred only at the engine handoff.

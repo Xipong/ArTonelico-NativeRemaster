@@ -681,7 +681,7 @@ mod tests {
             // Interpose only the active upload recorder's dispatch table.
             let driver = {
                 let mut staged = device.uploads.lock();
-                let raw = &mut staged.pending.as_mut().unwrap().raw;
+                let raw = Arc::make_mut(&mut staged.pending.as_mut().unwrap().raw);
                 let mut core = raw.fp_v1_0().clone();
                 let driver = core.end_command_buffer;
                 core.end_command_buffer = gated_end;
