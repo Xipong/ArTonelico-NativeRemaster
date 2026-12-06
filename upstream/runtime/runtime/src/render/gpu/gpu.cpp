@@ -1965,12 +1965,19 @@ SourceProgress submit_until(PresentationClock::time_point deadline,CaptureSuffix
         }
         if(!hw::scene_plan_until(~0u,g_param_records,deadline))return SourceProgress::more;
     }
-    const bool device_work=capture || (card_work && hw::scene_needs_encoder());
+    bool device_work=capture || (card_work && hw::scene_needs_encoder());
     if (!device_work) {
         submission_turns.cancel(SubmissionTurns::Work::source);
     } else if (bounded) {
-        if (!can_record(SubmissionTurns::Work::source))
-            return post::try_idle() ? SourceProgress::waiting_gpu : SourceProgress::waiting_worker;
+        if (!can_record(SubmissionTurns::Work::source)) {
+            if (capture || !hw::scene_has_logical_prefix())
+                return post::try_idle() ? SourceProgress::waiting_gpu : SourceProgress::waiting_worker;
+            // A retained World/Screen prefix mutates the owned composition,
+            // not the Vulkan queue. Continue consuming the same ordered head
+            // while prior work holds the recording credits.
+            submission_turns.cancel(SubmissionTurns::Work::source);
+            device_work=false;
+        }
     } else {
         submission_turns.cancel(SubmissionTurns::Work::source);
         post::drain();
@@ -2004,6 +2011,7 @@ SourceProgress submit_until(PresentationClock::time_point deadline,CaptureSuffix
     if (device_work) {
         wt::Scope s(wt::kEncoder);
         enc = at1VkBeginEncoding(g_device);
+        if (!enc) throw std::runtime_error("cannot begin source scene encoding");
     }
     const auto tail_encode_from = tail_trace::includes(trace_frame) ? tail_trace::Clock::now() : tail_trace::Clock::time_point{};
     if (trace) { trace->async=true; trace->begin=EncodeFrontierTrace::Clock::now(); }

@@ -944,7 +944,7 @@ void map_ordered_feedback() {
     for (const unsigned format:{PSMCT24,PSMCT32}) for (const unsigned zfmt:{PSMZ16,PSMZ16S}) {
         const bool series=paletted && format==PSMCT32 && zfmt==PSMZ16S;
         const unsigned meshes=series ? 4u : 1u;
-        const auto render_map=[&](bool ordered) {
+        const auto render_map=[&](bool ordered,bool pause_device=false) {
             initialize(format,width,height,zfmt);
             g_gpu.map_ordered_pipeline=ordered ? interlock : nullptr;
             Layer material;material.blend=Blend::over;
@@ -1004,9 +1004,27 @@ void map_ordered_feedback() {
             // Model a target whose current integer plane cannot be replaced
             // by a hardware D32 compare in the ordinary effect path.
             SC.gen->depth_owner->exact_float_view=false;
-            hw::scene_encode(enc,~0u);
+            if (pause_device) {
+                using Clock=std::chrono::steady_clock;
+                need(hw::scene_plan_until(~0u,{},Clock::time_point::max()),"plan map source tape");
+                unsigned logical_steps=0;
+                while (hw::scene_pending()) {
+                    const auto before=LV.cursor;
+                    if (hw::scene_has_logical_prefix()) {
+                        hw::scene_encode(nullptr,~0u);
+                        need(!hw::scene_encoded_work(),"retained map prefix does not record device work");
+                        logical_steps+=LV.cursor-before;
+                    } else {
+                        need(!hw::scene_encode(nullptr,~0u) && LV.cursor==before,
+                            "physical map readers wait at the ordered frontier");
+                        hw::scene_encode(enc,~0u,{},Clock::time_point::min());
+                    }
+                    need(LV.cursor>before,"advance map FIFO without reapplying any operation");
+                }
+                need(logical_steps>=meshes-1,"consume retained map meshes while device recording is unavailable");
+            } else hw::scene_encode(enc,~0u);
             auto pixels=read(enc,SC.gen->color,SC.gen->depth,width,height,SC.gen->depth_owner->integer);
-            if ((ordered || !interlock) && paletted && format==PSMCT32 && zfmt==PSMZ16S)
+            if (!pause_device && (ordered || !interlock) && series)
                 check_map_feedback_target_changes(item,pixels);
             return pixels;
         };
@@ -1027,6 +1045,13 @@ void map_ordered_feedback() {
         constexpr unsigned at=12+8*width;
         need(baseline.exact[at]==z && baseline.depth[at]==float(z)*depth_unit && baseline.color[at]==value,
              "independent map oracle for signed RGB, FB_ONLY and masked GEQUAL");
+        if (series) {
+            const auto resumed=render_map(false,true);
+            need(resumed.color==baseline.color && resumed.exact==baseline.exact &&
+                std::ranges::equal(resumed.depth,baseline.depth,[](float a,float b) {
+                    return std::bit_cast<unsigned>(a)==std::bit_cast<unsigned>(b);
+                }),"map metadata ahead of device admission preserves RGBA, R32 and D32");
+        }
         if (interlock) {
             const auto actual=render_map(true);
             need(actual.color==baseline.color && actual.exact==baseline.exact,

@@ -2694,6 +2694,36 @@ bool retains_raster_draw(const LOp &op) {
         !op.sampled_color && (!op.src || (op.src==op.g && op.src_frozen));
 }
 
+bool owns_motion_prefix(const LOp &op) noexcept {
+    const auto &g=*op.g;
+    return g.motion && g.motion->native && g.depth_owner && g.motion->epoch==op.motion_epoch &&
+        g.motion->depth_revision==g.depth_owner->motion_revision && g.motion->layout==op.picture_layout;
+}
+
+// Conditions are checked at the ordered cursor, after the operations that
+// establish or revoke the retained owner. An adjacent retained feedback
+// pair appends its copy recipe and consumer as one logical step.
+bool logical_source_step(std::span<const LOp> suffix,std::uint32_t upto) noexcept {
+    const auto &op=suffix.front();
+    if (op.snapshot_consumer_distance==1 && suffix.size()>1 && suffix[1].after<=upto &&
+        retains_raster_draw(suffix[1])) return true;
+    if (op.src && op.src!=op.g) return false;
+    switch (op.kind) {
+    case LOp::SceneSeal:
+    case LOp::LayoutCut:
+    case LOp::Absorbed:
+        return true;
+    case LOp::World:
+        return owns_motion_prefix(op);
+    case LOp::Draw:
+        return op.motion_clear ? !op.overwrite_canvas_bank : retains_raster_draw(op);
+    case LOp::VisualResolve:
+        return !op.g->visual_dirty;
+    default:
+        return false;
+    }
+}
+
 void retain_source_copy(OwnedScene &scene,const LOp &op) {
     scene.actions.emplace_back(OwnedScene::Copy{{op.rect[0],op.rect[1],op.rect[2],op.rect[3]}});
     scene.actions_changed();
@@ -3743,8 +3773,7 @@ void motion_prefix_before_draw(At1VkEncoder enc,const LOp &op,bool spare,BeforeC
     }
     if (op.motion_epoch!=LV.motion_epoch || !g.depth_owner ||
         op.clear || op.clear_color || op.clear_depth || op.motion_seed || op.motion_clear) return note("unowned-or-clear-draw");
-    if (g.motion && g.motion->native && g.motion->epoch==op.motion_epoch &&
-        g.motion->depth_revision==g.depth_owner->motion_revision && g.motion->layout==op.picture_layout) return note("existing-tape");
+    if (owns_motion_prefix(op)) return note("existing-tape");
     // An unsupported suffix must stay a refusal; never hide it or an
     // already-drawn mover in a newly seeded raster prefix.
     if (!clean_color || !clean_z) {
@@ -7947,6 +7976,10 @@ bool scene_append(std::uint64_t generation, std::shared_ptr<const void> owned, R
 
 bool scene_pending() { return live::SC.on && live::LV.cursor < live::LV.ops.size(); }
 bool scene_needs_encoder() noexcept { return live::LV.cursor<live::LV.device_work_end; }
+bool scene_has_logical_prefix(std::uint32_t upto) noexcept {
+    using namespace live;
+    return scene_before(upto) && logical_source_step(std::span(LV.ops).subspan(LV.cursor),upto);
+}
 bool scene_encoded_work() noexcept { return live::LV.encoded_work; }
 
 std::size_t pending_world_draws() {
@@ -13377,6 +13410,7 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
         if(bounded && LV.cursor!=first && LV.cursor>=required_end && LV.cursor>=snapshot_group_end &&
            (!compare_group || compare_group<next) && (!field.first || field.first<next) &&
            !fork_alpha_group && Clock::now()>=deadline)break;
+        if (!enc && !scene_has_logical_prefix(upto)) break;
         const LOp &op = LV.ops[LV.cursor++];
         if (op.after!=LV.frozen_frontier) {
             // Frozen decodes belong to the original primitive batch even

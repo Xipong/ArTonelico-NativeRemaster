@@ -369,6 +369,8 @@ bool scene_append(std::uint64_t generation, std::shared_ptr<const void> owned, R
 bool scene_pending();
 // After planning, the remaining tape may consist entirely of publication metadata.
 bool scene_needs_encoder() noexcept;
+// Test the next operation against the current ordered attachment owners.
+bool scene_has_logical_prefix(std::uint32_t upto=~0u) noexcept;
 // True only if this prepared source update encoded resource work. CPU-only
 // scene publication requires no GPU submission. Query before scene_submitted.
 bool scene_encoded_work() noexcept;
@@ -381,6 +383,8 @@ bool scene_plan_until(std::uint32_t upto,std::span<const ScenePartyParam> params
                       std::chrono::steady_clock::time_point deadline);
 
 // Encode scene work directly into the caller's ordered native command list.
+// With no encoder, advance the logical prefix up to the first physical read
+// or write. False leaves the next operation at the ordered cursor.
 struct SceneCanvasData {
     At1VkDescriptorSet descriptors{};
     At1VkBuffer params{},data{},cache{};
