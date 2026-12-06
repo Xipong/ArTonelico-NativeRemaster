@@ -558,27 +558,46 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
             at1VkEncoderRelease(encoder);
         }
     };
-    const auto replayed=[&](const WorldInstance &node) {
+    const auto replayed=[&](const WorldInstance &node,bool verify_bounded_export=false) {
         auto target=make_gen(width,height,width,height);
-        const auto encoder=at1VkBeginEncoding(g_device);
-        At1VkRenderPassColorAttachment colors[]{AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT,AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT};
-        colors[0].view=target->color;colors[1].view=target->depth_owner->integer;
-        for(auto &color:colors) {color.loadOp=At1VkLoadOp_Clear;color.storeOp=At1VkStoreOp_Store;}
-        auto depth=AT1_VK_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
-        depth.view=target->depth;depth.depthLoadOp=At1VkLoadOp_Clear;depth.depthStoreOp=At1VkStoreOp_Store;
-        depth.depthClearValue=0.f;
-        auto pass=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;
-        pass.colorAttachmentCount=2;pass.colorAttachments=colors;pass.depthStencilAttachment=&depth;
-        const auto clear=at1VkEncoderBeginRenderPass(encoder,&pass);
-        at1VkRenderPassEnd(clear);
-        if(depth_format==0x32u || depth_format==0x3au)target->depth_owner->native_clear();
-        SceneRenderPass world;
-        SceneBindings bindings;
-        VisualWorldUploads uploads(g_device,encoder,0);
-        need(record_world_instance(encoder,world,bindings,node,node.source,node.source.object.source.camera,*target,
-                target->color,target->depth,false,world_model_uniform(node.source.object),uploads),"render a retained source pose");
-        need(world.finish(),"finish retained source draw");
-        return read(encoder,*target);
+        const auto paint=[&](bool bounded) {
+            const auto encoder=at1VkBeginEncoding(g_device);
+            At1VkRenderPassColorAttachment colors[]{AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT,AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT};
+            colors[0].view=target->color;colors[1].view=target->depth_owner->integer;
+            for(auto &color:colors) {color.loadOp=At1VkLoadOp_Clear;color.storeOp=At1VkStoreOp_Store;}
+            auto depth=AT1_VK_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
+            depth.view=target->depth;depth.depthLoadOp=At1VkLoadOp_Clear;depth.depthStoreOp=At1VkStoreOp_Store;
+            depth.depthClearValue=0.f;
+            auto pass=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;
+            pass.colorAttachmentCount=2;pass.colorAttachments=colors;pass.depthStencilAttachment=&depth;
+            const auto clear=at1VkEncoderBeginRenderPass(encoder,&pass);
+            at1VkRenderPassEnd(clear);
+            if(depth_format==0x32u || depth_format==0x3au)target->depth_owner->native_clear();
+            SceneRenderPass world;
+            SceneBindings bindings;
+            VisualWorldUploads uploads(g_device,encoder,0);
+            need(record_world_instance(encoder,world,bindings,node,node.source,node.source.object.source.camera,*target,
+                    target->color,target->depth,false,world_model_uniform(node.source.object),uploads),"render a retained source pose");
+            need(world.finish(),"finish retained source draw");
+            if(bounded) {
+                const auto &z=*target->depth_owner;
+                need(z.integer_pending() && z.dirty_integer_.area()>0 &&
+                     z.dirty_integer_.area()<plane/2,
+                     "a visible World triangle must not schedule a full scissor integer-depth export");
+            }
+            return read(encoder,*target);
+        };
+        const auto pixels=paint(false);
+        if(verify_bounded_export) {
+            need(target->depth_owner->sampled_integer_,
+                 "first native World paint must serve an actual integer-depth reader");
+            // Reuse the same depth owner after an integer read. The paired
+            // clear establishes both planes before the next World write.
+            // Compare every pixel, including those outside the export.
+            need(paint(true)==pixels,
+                 "bounded World depth export preserves RGBA, exact R32 and D32");
+        }
+        return pixels;
     };
     if(reuse_visual) {
         {
@@ -1069,7 +1088,7 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
                 held.push_back(LV.ops.back().world);
                 submitted();
                 previous_poses.push_back(expected_pose(original,offset));
-                expect_pixels(replayed(*held.back()),previous_poses.back(),
+                expect_pixels(replayed(*held.back(),frame==0 && depth_format!=0x30u),previous_poses.back(),
                               "native World image follows its camera and exact Z on the covered samples");
                 for(unsigned prior=0;prior+1<held.size();++prior)
                     need(replayed(*held[prior])==previous_poses[prior],"camera update changed a retained native World pose");
