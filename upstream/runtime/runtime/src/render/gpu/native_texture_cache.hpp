@@ -18,6 +18,7 @@
 #include "at1_dds.hpp"
 #include "native_image_binding.hpp"
 #include "native_pc_material.hpp"
+#include "native_rgb_binding.hpp"
 #include "qmap_alpha_support.hpp"
 #include "ps2/at1_hitch_history.hpp"
 #include "ps2/at1_tail_trace.hpp"
@@ -103,6 +104,7 @@ struct DecodedTexture {
     // RGB-only draws can sample these immutable host-visible words directly.
     // A material requiring an image promotes the same publication once.
     At1VkBuffer rgb_words{};
+    NativeRgbBinding rgb_binding;
     std::shared_ptr<const native_image::Palette> palette_contents;
     // Immutable sample-domain bound, including all uploaded mip levels.
     // A material can prove ordinary opacity without rereading the image or
@@ -302,6 +304,9 @@ class TextureDecoder {
             if(entry.retained.use_count()!=1 && release_cached_bindings_)
                 release_cached_bindings_(entry.retained);
             if(entry.retained.use_count()!=1)continue;
+            // The cache may drop its own descriptor. A still-recorded draw
+            // retains the native image independently and prevents recycling.
+            entry.retained->rgb_binding.reset();
             if(auto texture=at1VkTakeRetiredSampledTexture(&entry.retained->texture,
                     layout.format,layout.width,layout.height,layout.levels)) {
                 unretain(entry);
@@ -491,6 +496,7 @@ public:
                 throw std::runtime_error("Cannot promote immutable RGB pixels to a sampled texture");
             }
             value->texture=to.texture;
+            value->rgb_binding.reset();
             at1VkBufferRelease(std::exchange(value->rgb_words,nullptr));
         }
         if(!value->alpha.known)

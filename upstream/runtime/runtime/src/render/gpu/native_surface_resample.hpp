@@ -2,6 +2,7 @@
 
 #include "ps2/at1_draw_trace.hpp"
 #include "native_parameter_arena.hpp"
+#include "native_rgb_binding.hpp"
 #include "at1_backdrop_layout.hpp"
 #include <at1/vulkan.h>
 #include <array>
@@ -47,10 +48,7 @@ class SurfaceResampler {
         unsigned first{},end{};
     };
     std::array<Projection,3> projections_{}; // native, centered native, captured
-    NativeBufferSlice rgb_projection_{};
-    At1VkTexture rgb_image_{};
-    At1VkBuffer rgb_words_{};
-    At1VkDescriptorSet rgb_group_{};
+    NativeRgbBinding borrowed_rgb_;
     static void record_rgb(At1VkEncoder encoder,At1VkTexture destination,
                            At1VkRenderPipeline pipeline,At1VkDescriptorSet group,
                            unsigned first,unsigned end,unsigned height,
@@ -66,10 +64,7 @@ class SurfaceResampler {
         descriptor.label={"native RGB surface update",25};
         descriptor.colorAttachmentCount=1;descriptor.colorAttachments=&color;
         const auto pass=at1VkEncoderBeginRenderPass(encoder,&descriptor);
-        if(!pass) {
-            at1VkDescriptorSetRelease(group);
-            throw std::runtime_error("Cannot begin native RGB surface update");
-        }
+        if(!pass)throw std::runtime_error("Cannot begin native RGB surface update");
         at1VkRenderPassSetPipeline(pass,pipeline);
         at1VkRenderPassSetDescriptorSet(pass,0,group,0,nullptr);
         if(end>first) {
@@ -77,7 +72,7 @@ class SurfaceResampler {
             draw_trace::direct_draw();
             at1VkRenderPassDraw(pass,3,1,0,0);
         }
-        at1VkRenderPassEnd(pass);at1VkDescriptorSetRelease(group);
+        at1VkRenderPassEnd(pass);
     }
     At1VkRenderPipeline create_pipeline(At1VkRenderPipelineDescriptor &descriptor,
             std::span<const At1VkDescriptorSetLayoutEntry> entries,At1VkDescriptorSetLayout &bindings) {
@@ -249,6 +244,7 @@ public:
         std::uint32_t width{},height{};
         At1VkBuffer words{};
         At1VkTexture image{};
+        NativeRgbBinding *binding{};
     };
     ~SurfaceResampler(){reset();}
     void prepare(At1VkDevice device) {
@@ -263,8 +259,7 @@ public:
     }
     void reset() {
         parameters_.reset();
-        if(rgb_group_)at1VkDescriptorSetRelease(std::exchange(rgb_group_,nullptr));
-        rgb_image_=nullptr;rgb_words_=nullptr;rgb_projection_={};
+        borrowed_rgb_.reset();
         for(auto &projection:projections_) {
             if(projection.slice.buffer)at1VkBufferRelease(projection.slice.buffer);
             projection={};
@@ -454,15 +449,12 @@ private:
     void record_projected(At1VkDevice device,At1VkEncoder encoder,At1VkTexture destination,
             RgbSource source,const Projection &map,bool surround,
             std::optional<std::array<std::uint8_t,4>> clear) {
-        if(source.image!=rgb_image_ || source.words!=rgb_words_ || map.slice.buffer!=rgb_projection_.buffer ||
-           map.slice.offset!=rgb_projection_.offset) {
-            const auto group=bind_rgb(device,source.words ? rgb_words_layout_ : rgb_layout_,source,map);
-            if(rgb_group_)at1VkDescriptorSetRelease(rgb_group_);
-            rgb_group_=group;
-            rgb_image_=source.image;rgb_words_=source.words;rgb_projection_=map.slice;
-        }
-        at1VkDescriptorSetAddRef(rgb_group_);
-        record_rgb(encoder,destination,source.words ? rgb_words_pipeline_ : rgb_pipeline_,rgb_group_,
+        auto &binding=source.binding ? *source.binding : borrowed_rgb_;
+        const void *resource=source.image ? static_cast<const void *>(source.image) : static_cast<const void *>(source.words);
+        const auto group=binding.get(resource,map.slice.buffer,map.slice.offset,[&] {
+            return bind_rgb(device,source.words ? rgb_words_layout_ : rgb_layout_,source,map);
+        });
+        record_rgb(encoder,destination,source.words ? rgb_words_pipeline_ : rgb_pipeline_,group,
             surround ? 0 : map.first,surround ? map.key.width : map.end,map.key.height,clear);
     }
     At1VkDescriptorSet bind_rgb(At1VkDevice device,At1VkDescriptorSetLayout layout,
@@ -490,8 +482,9 @@ public:
         const auto &map=projection(device,{target.width,target.height,width,height,source_scale,target.x_scale});
         // The capture lease ends with this recorded use. Only its geometry
         // can survive in the resampler after the capture is retired.
-        const auto group=bind_rgb(device,rgb_layout_,{width,height,nullptr,source},map);
-        record_rgb(encoder,destination,rgb_pipeline_,group,0,target.width,target.height,clear);
+        std::unique_ptr<std::remove_pointer_t<At1VkDescriptorSet>,decltype(&at1VkDescriptorSetRelease)> group(
+            bind_rgb(device,rgb_layout_,{width,height,nullptr,source},map),at1VkDescriptorSetRelease);
+        record_rgb(encoder,destination,rgb_pipeline_,group.get(),0,target.width,target.height,clear);
     }
     // Recorded work retains immutable upload buffers. In particular, restoring
     // another surface before submission cannot replace the first one's data.
