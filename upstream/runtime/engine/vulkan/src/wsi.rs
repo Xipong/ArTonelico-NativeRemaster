@@ -155,7 +155,7 @@ pub(crate) struct SurfaceFrame {
     generation: Arc<SwapchainGeneration>,
     image: u32,
     slot: usize,
-    acquire_consumed: AtomicBool,
+    ownership: Mutex<()>,
     submission: AtomicU64,
     reacquired_present: bool,
     prior_content: u64,
@@ -169,9 +169,14 @@ const WINDOW_USAGE: u32 = At1VkTextureUsage_ColorAttachment | At1VkTextureUsage_
 impl SurfaceFrame {
     pub fn needs_initial_layout(&self) -> bool { !self.reacquired_present }
 
-    pub fn acquire_wait(&self) -> Option<vk::Semaphore> {
-        (!self.acquire_consumed.swap(true, Ordering::AcqRel))
-            .then_some(self.generation.slots[self.slot].acquire)
+    /// Only the submit that uses this acquisition and its cancellation contend here.
+    pub(crate) fn claim_submission(&self) -> Option<parking_lot::MutexGuard<'_, ()>> {
+        let claim = self.ownership.lock();
+        (!self.retired.load(Ordering::Acquire) && self.submitted() == 0).then_some(claim)
+    }
+
+    pub fn acquire_wait(&self) -> vk::Semaphore {
+        self.generation.slots[self.slot].acquire
     }
 
     pub fn present_signal(&self) -> vk::Semaphore {
@@ -206,15 +211,13 @@ impl SurfaceFrame {
     }
 
     unsafe fn discard(&self) -> Result<(), vk::Result> {
-        if self.retired.swap(true, Ordering::AcqRel) {
-            return Ok(());
+        {
+            let _claim = self.ownership.lock();
+            if self.retired.swap(true, Ordering::AcqRel) {
+                return Ok(());
+            }
         }
         let generation = &self.generation;
-        // A submit which already passed image preflight must publish its
-        // result first. With retired set, future submissions cannot claim it.
-        if self.submitted() == 0 {
-            drop(generation.device.submission.lock());
-        }
         if generation.poisoned.load(Ordering::Acquire) {
             return Err(vk::Result::ERROR_DEVICE_LOST);
         }
@@ -1530,7 +1533,7 @@ pub unsafe extern "C" fn at1VkSurfaceGetCurrentTexture(
                     generation: generation.clone(),
                     image,
                     slot,
-                    acquire_consumed: AtomicBool::new(false),
+                    ownership: Mutex::new(()),
                     submission: AtomicU64::new(0),
                     // A dropped acquisition or failed submission must not expose an old
                     // tag on the next lease. Only an accepted presentation restores it.
@@ -1951,6 +1954,21 @@ mod tests {
                 ..Default::default()
             };
             at1VkSurfaceConfigure(surface, &config);
+            // An unrelated writer can be stalled before its VkQueue call. An
+            // unsubmitted image can still consume its acquire signal and return
+            // to WSI, in both core and maintenance modes.
+            let unused = acquire(surface) as usize;
+            let writer = ref_handle::<Device, _>(device).submission.lock();
+            std::thread::scope(|threads| {
+                let (done, completed) = std::sync::mpsc::channel();
+                threads.spawn(move || {
+                    at1VkTextureRelease(unused as At1VkTexture);
+                    let _ = done.send(());
+                });
+                let result = completed.recv_timeout(std::time::Duration::from_secs(5));
+                drop(writer);
+                result.expect("independent WSI cancellation waited for submission order");
+            });
             // A new image can be abandoned before it has ever been rendered.
             // Core WSI initializes and minimally presents it, then continued
             // acquires must work without requiring an intervening Configure.

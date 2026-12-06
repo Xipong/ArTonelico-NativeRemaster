@@ -1,14 +1,22 @@
 use super::*;
+use parking_lot::MutexGuard;
+use smallvec::SmallVec;
+
+struct SubmissionClaims<'a, 'frame> {
+    writer: MutexGuard<'a, SubmitState>,
+    // Most submissions have zero or one acquired image.
+    frames: SmallVec<[MutexGuard<'frame, ()>; 1]>,
+}
 
 fn fail_submission(
     device: &Device,
-    writer: parking_lot::MutexGuard<'_, SubmitState>,
+    claims: SubmissionClaims<'_, '_>,
     message: &str,
     admitted: impl FnOnce(u64),
 ) -> u64 {
     // Release native queue ownership before invoking caller-controlled loss handling.
     let notify = device.mark_lost();
-    drop(writer);
+    drop(claims);
     admitted(0);
     if notify {
         device.notify_lost(message);
@@ -29,7 +37,7 @@ unsafe fn submit_with(
 ) -> u64 {
     let uses_device_uploads = handles.is_empty() || handles.iter().any(|&handle|
         !handle.is_null() && matches!(ref_handle::<CommandBuffer, _>(handle).uploads, UploadSource::Device));
-    let (mut writer, mut staged) = if uses_device_uploads {
+    let (writer, mut staged) = if uses_device_uploads {
         let (writer, staged) = device.lock_submission();
         (writer, Some(staged))
     } else {
@@ -40,17 +48,13 @@ unsafe fn submit_with(
         admitted(0);
         return 0;
     }
-    let mut surfaces = Vec::<Arc<Texture>>::new();
+    let mut surfaces = SmallVec::<[Arc<Texture>; 1]>::new();
     // Validate the one-shot command and acquired image ownership before moving
     // any lists. A concurrent discard waits for this writer to publish its receipt.
     let preflight = (|| -> Result<(), &'static str> {
         let mut resources = |native: &PooledEncoder| -> Result<(), &'static str> {
             for &key in &native.acquired_images {
                 let image = &native.textures[&key];
-                let frame = image.surface_frame().unwrap();
-                if frame.retired.load(Ordering::Acquire) || frame.submitted() != 0 {
-                    return Err("Swapchain acquisition already retired or submitted");
-                }
                 if !surfaces.iter().any(|retained| Arc::ptr_eq(retained, image)) {
                     surfaces.push(image.clone());
                 }
@@ -90,12 +94,22 @@ unsafe fn submit_with(
         fail(device, message);
         return 0;
     }
+    let mut claims = SubmissionClaims { writer, frames: SmallVec::new() };
+    for texture in &surfaces {
+        let Some(claim) = texture.surface_frame().unwrap().claim_submission() else {
+            drop((staged, claims));
+            admitted(0);
+            fail(device, "Swapchain acquisition already retired or submitted");
+            return 0;
+        };
+        claims.frames.push(claim);
+    }
     let previous = device.state.lock().last;
     let index = match previous.checked_add(1) {
         Some(index) => index,
         None => {
             drop(staged);
-            return fail_submission(device, writer, "Timeline submission index exhausted", admitted);
+            return fail_submission(device, claims, "Timeline submission index exhausted", admitted);
         }
     };
     let mut live = staged.as_mut().map(|batch| (std::mem::take(&mut batch.cut), batch.take_pending()));
@@ -124,10 +138,10 @@ unsafe fn submit_with(
         finish_live(&mut lists)
     })();
     if let Err(error) = result {
-        return fail_submission(device, writer,
+        return fail_submission(device, claims,
             &format!("Cannot finish sealed upload commands: {error}"), admitted);
     }
-    let timing_pair = if let Some(timing) = writer.timing.as_mut() {
+    let timing_pair = if let Some(timing) = claims.writer.timing.as_mut() {
         match timing.next(&device.raw) {
             Ok(pair) => Some(pair),
             Err(error) => {
@@ -144,7 +158,7 @@ unsafe fn submit_with(
             Err(error) => {
                 return fail_submission(
                     device,
-                    writer,
+                    claims,
                     &format!("Cannot encode final transitions: {error}"), admitted,
                 );
             }
@@ -179,13 +193,13 @@ unsafe fn submit_with(
                 match state.finish() {
                     Ok(record) => start = Some(record),
                     Err(error) => {
-                        return fail_submission(device, writer,
+                        return fail_submission(device, claims,
                             &format!("Cannot finish submission prologue: {error}"), admitted);
                     }
                 }
             }
             Err(error) => {
-                return fail_submission(device, writer,
+                return fail_submission(device, claims,
                     &format!("Cannot encode submission prologue: {error}"), admitted);
             }
         }
@@ -196,14 +210,14 @@ unsafe fn submit_with(
             Err(error) => {
                 return fail_submission(
                     device,
-                    writer,
+                    claims,
                     &format!("Cannot finish submitted batch: {error}"), admitted,
                 );
             }
         },
         None => None,
     };
-    let SubmitState { commands: command_infos, waits, signals, .. } = &mut *writer;
+    let SubmitState { commands: command_infos, waits, signals, .. } = &mut *claims.writer;
     command_infos.clear();
     if let Some(record) = &start {
         command_infos.push(
@@ -225,17 +239,13 @@ unsafe fn submit_with(
     signals.clear();
     for texture in &surfaces {
         let frame = texture.surface_frame().unwrap();
-        if let Some(semaphore) = frame.acquire_wait() {
-            // A display may hold the image until a previous presentation retires.
-            // In a timing capture that wait must complete before the opening
-            // TOP_OF_PIPE timestamp, even when the first image use is much later.
-            let stage = if timing_pair.is_some() {
-                vk::PipelineStageFlags2::ALL_COMMANDS
-            } else {
-                texture.boundary().stage
-            };
-            waits.push(vk::SemaphoreSubmitInfo::default().semaphore(semaphore).stage_mask(stage));
-        }
+        // A timing capture must wait before its opening TOP_OF_PIPE timestamp.
+        let stage = if timing_pair.is_some() {
+            vk::PipelineStageFlags2::ALL_COMMANDS
+        } else {
+            texture.boundary().stage
+        };
+        waits.push(vk::SemaphoreSubmitInfo::default().semaphore(frame.acquire_wait()).stage_mask(stage));
         signals.push(
             vk::SemaphoreSubmitInfo::default()
                 .semaphore(frame.present_signal())
@@ -279,7 +289,7 @@ unsafe fn submit_with(
             std::mem::forget(start);
             std::mem::forget(device.clone());
         }
-        drop((graphics, writer));
+        drop((graphics, claims));
         if notify {
             device.notify_lost(&format!("vkQueueSubmit2 failed: {error}"));
         }
@@ -302,9 +312,9 @@ unsafe fn submit_with(
     }
     queue.inflight.push_back(Submission { index, lists, tail });
     if timing_pair.is_some() {
-        writer.timing.as_mut().unwrap().record(index);
+        claims.writer.timing.as_mut().unwrap().record(index);
     }
-    drop((queue, writer));
+    drop((queue, claims));
     index
 }
 #[no_mangle]
