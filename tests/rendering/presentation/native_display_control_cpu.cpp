@@ -13,6 +13,7 @@
 #include "ps2/native_pointer.hpp"
 
 #include <array>
+#include <bit>
 #include <cassert>
 #include <cstdio>
 #include <cstdlib>
@@ -117,14 +118,25 @@ void image_state(state::Stream &stream) {
     stream.pod(registry_state);
 }
 
+std::vector<std::vector<std::uint8_t>> queued_image_bytes;
+bool publish_image_step(const at1_tim2_transfer::Upload &upload,std::vector<std::uint32_t> *words,
+                        hw::native_image::Publication &,std::vector<std::uint8_t> *bytes) {
+    assert(upload.valid());
+    if (upload.format==0 && std::endian::native==std::endian::little) {
+        assert(words && reinterpret_cast<const std::uint8_t *>(words->data())==upload.pixels.data());
+    } else {
+        assert(bytes && bytes->data()==upload.pixels.data());
+    }
+    queued_image_bytes.emplace_back(upload.pixels.begin(),upload.pixels.end());
+    return true;
+}
+
 // These endpoints only satisfy registrations made by renderer::init.
 // Reject unexpected work instead of simulating a renderer operation.
 void prepare_world_uv(const std::shared_ptr<scene_source::WorldUvValue> &){std::abort();}
 bool resolve_world_uv(std::span<const std::shared_ptr<scene_source::WorldUvValue>>,
                       std::span<std::array<std::uint32_t,2>>){std::abort();}
 void retire_world_geometry(std::uint32_t,unsigned,scene_source::VisualTime){std::abort();}
-bool publish_image_step(const at1_tim2_transfer::Upload &,std::vector<std::uint32_t> *,
-                        hw::native_image::Publication &,std::vector<std::uint8_t> *){std::abort();}
 void publish_image(const at1_tim2_transfer::Upload &){std::abort();}
 void publish_image(const at1_tim2_transfer::Upload &,std::vector<std::uint32_t> *){std::abort();}
 void upload_surface_pixels(std::uint64_t,unsigned,unsigned,
@@ -302,6 +314,22 @@ void source_frames(const char *path) {
     queue::role()=queue::Role::Emulation;
     assert(gpu::presented_source.epoch!=epoch && gpu::presented_source.epoch==restarted);
     assert(gpu::presented_source.token==fixture_frame && !gpu::scanned.movie_observed);
+}
+
+void queued_images() {
+    queue::render().start();
+    queue::role()=queue::Role::Emulation;
+    reset_source_timeline(fixture_frame);
+    const auto submit=at1_tim2_transfer::submit.load();
+    std::array<std::uint8_t,4> guest{0x10,0x32,0x54,0xf6};
+    assert(submit(ee,0,{{0x3000},7,1,0x14,guest}));
+    guest={0x42,0x64,0x86,0xa8};
+    assert(submit(ee,0,{{0x3000},1,1,0,guest}));
+    guest.fill(0xff);
+    assert(gpu::queued_image_bytes.empty());
+    assert(!present_source());
+    const std::vector<std::vector<std::uint8_t>> expected{{0x10,0x32,0x54,0xf6},{0x42,0x64,0x86,0xa8}};
+    assert(gpu::queued_image_bytes==expected);
 }
 
 void blank_sources() {
@@ -559,6 +587,7 @@ void check_queued_battle_draws();
 int main(int argc,char **argv) {
     assert(argc==2);
     ps2::renderer::init();
+    if (std::string_view(argv[1])=="images") {queued_images();return 0;}
     if (std::string_view(argv[1])=="queue") {check_queued_battle_draws();return 0;}
     if (std::string_view(argv[1])=="numbers") {check_battle_number_materials();return 0;}
     if (std::string_view(argv[1])=="screen") {check_screen_source();return 0;}

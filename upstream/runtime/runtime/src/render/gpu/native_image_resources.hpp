@@ -374,17 +374,19 @@ public:
                     pixels->samples.reserve(count);
                     for(std::size_t at=0;at<count;) {
                         const auto end=std::min<std::size_t>(count,at+block_bytes/4);
+                        pixels->samples.resize(end);
+                        auto *samples=pixels->samples.data();
                         if (bits==16) {
                             for(auto i=at;i<end;++i)
-                                pixels->samples.push_back(bytes[2*i] | (std::uint32_t(bytes[2*i+1])<<8));
+                                samples[i]=bytes[2*i] | (std::uint32_t(bytes[2*i+1])<<8);
                         } else if (bits==24) {
                             for(auto i=at;i<end;++i)
-                                pixels->samples.push_back(bytes[3*i] | (std::uint32_t(bytes[3*i+1])<<8) |
-                                                         (std::uint32_t(bytes[3*i+2])<<16));
+                                samples[i]=bytes[3*i] | (std::uint32_t(bytes[3*i+1])<<8) |
+                                           (std::uint32_t(bytes[3*i+2])<<16);
                         } else {
                             for(auto i=at;i<end;++i)
-                                pixels->samples.push_back(bytes[4*i] | (std::uint32_t(bytes[4*i+1])<<8) |
-                                    (std::uint32_t(bytes[4*i+2])<<16) | (std::uint32_t(bytes[4*i+3])<<24));
+                                samples[i]=bytes[4*i] | (std::uint32_t(bytes[4*i+1])<<8) |
+                                    (std::uint32_t(bytes[4*i+2])<<16) | (std::uint32_t(bytes[4*i+3])<<24);
                         }
                         at=end;
                         if(at<count) co_await std::suspend_always{};
