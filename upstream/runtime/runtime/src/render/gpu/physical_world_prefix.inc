@@ -71,7 +71,12 @@ struct PhysicalPrefixCache {
     };
     using CaptureLease=std::shared_ptr<const Capture>;
     Key previous;
+#if defined(__cpp_lib_atomic_shared_ptr) && __cpp_lib_atomic_shared_ptr >= 201711L
     std::atomic<CaptureLease> published;
+#else
+    // The pinned Windows libc++ has the shared_ptr atomic operations, not the C++20 specialization.
+    CaptureLease published;
+#endif
     std::uint64_t restores{},captures{};
     bool previous_probe{};
 
@@ -109,7 +114,7 @@ struct PhysicalPrefixCache {
         // authored surface formats belong to each draw's material. Only a
         // submitted three-plane capture can be consumed by the other recorder.
         const auto ready=[&](const PhysicalPrefixCache &cache) -> CaptureLease {
-            auto captured=cache.published.load(std::memory_order_acquire);
+            auto captured=std::atomic_load_explicit(&cache.published,std::memory_order_acquire);
             if (captured && captured->submitted->load(std::memory_order_acquire) && same_start(captured->key))
                 return captured;
             return {};
@@ -190,11 +195,11 @@ struct PhysicalPrefixCache {
         ++captures;
         auto receipt=source ? LV.pending_capture() : std::make_shared<std::atomic_bool>(false);
         auto captured=std::make_shared<const Capture>(Capture{std::move(key),std::move(value),std::move(receipt)});
-        published.store(captured,std::memory_order_release);
+        std::atomic_store_explicit(&published,captured,std::memory_order_release);
         return captured;
     }
     void reset() noexcept {
-        published.store({},std::memory_order_release);
+        std::atomic_store_explicit(&published,CaptureLease{},std::memory_order_release);
         previous.reset();previous_probe=false;restores=captures=0;
     }
 };
