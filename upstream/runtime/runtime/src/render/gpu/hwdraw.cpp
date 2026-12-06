@@ -1725,8 +1725,21 @@ struct WorldMaterial {
     std::shared_ptr<const WorldImage> replacement;
     // Keep the source and sampled pass layouts resident when a fade crosses
     // a threshold. A changed proof within the same layout keeps its PSOs.
-    std::array<WorldMaterialPlan,2> pc_plans;
-    unsigned pc_current{};
+    struct Plans {
+        std::array<WorldMaterialPlan,2> variants;
+        unsigned current{};
+    };
+    Plans visual_plans;
+    std::unique_ptr<Plans> physical_plans;
+    Plans &plans(bool physical) {
+        if (!physical)return visual_plans;
+        if (!physical_plans) {
+            physical_plans=std::make_unique<Plans>();
+            if (!authored.pose_dependent())
+                physical_plans->variants[0].material=pc_material::compile(authored);
+        }
+        return *physical_plans;
+    }
 };
 // Immutable descriptors share an append-only storage page. An indirect
 // candidate selects its own descriptor; equivalent raster state does not
@@ -1882,7 +1895,10 @@ struct WorldInstance {
     std::shared_ptr<WorldMaterial> material;
     // The paint owns exact sampled color; the cached material owns only its chart.
     SceneColorRead sampled_surface;
-    mutable std::shared_ptr<DecodedTexture> texture;
+    std::shared_ptr<DecodedTexture> texture;
+    const std::shared_ptr<DecodedTexture> &sampled_texture() const {
+        return texture ? texture : material->texture;
+    }
     std::array<std::uint32_t,4> scissor{};
     WorldModelUniform program_state;
     WorldParameters program_uniform;
@@ -2035,7 +2051,7 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
     mutable std::uint64_t static_content_key{};
     // Geometry/material resources are prepared at publication. Visual time
     // only changes the parameters supplied by the owning object channels.
-    bool prepare_source(At1VkEncoder) const;
+    void prepare_source() const;
     struct CanvasEvent {
         std::int64_t activation_ns{};
         std::shared_ptr<const HeldCanvasInk> ink; // empty is an authored visibility event
@@ -2120,6 +2136,9 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
     std::int64_t source_time_ns{};
     std::vector<visual_state::CameraBinding> camera_sources;
     bool events_published{},fixed_lifetimes{};
+    // A fixed source can later enter the live roster. Preserve the fixed
+    // recording's action order and membership while the source is promoted.
+    std::shared_ptr<const OwnedScene> fixed_publication;
     void publish_events(std::int64_t);
     bool trace{};
     std::uint32_t width{},height{},logical_w{},logical_h{},scale{};
@@ -3526,6 +3545,12 @@ void motion_begin(Gen &g,std::uint64_t layout) {
     h.depth_revision=g.depth_owner->motion_revision;
 }
 
+std::shared_ptr<OwnedScene> acquire_composition() {
+    for (const auto &slot:LV.visual_compositions)
+        if (slot.use_count()==1)return slot;
+    return LV.visual_compositions.emplace_back(std::make_shared<OwnedScene>());
+}
+
 void motion_begin_native(Gen &g,const LOp &draw) {
     // A new tape invalidates its predecessor's draws. A fresh, untouched
     // physical clear belongs to the output planes, independently of the tape.
@@ -3535,12 +3560,11 @@ void motion_begin_native(Gen &g,const LOp &draw) {
     const auto rgba=draw.motion_clear.value_or(std::array<std::uint8_t,4>{});
     motion_begin(g,draw.picture_layout);
     auto &native=g.motion->native;
-    for(auto &slot:LV.visual_compositions) if(slot.use_count()==1) {native=slot;break;}
-    if(!native) {native=std::make_shared<OwnedScene>();LV.visual_compositions.push_back(native);}
+    native=acquire_composition();
     // Only the admission writer owns this slot. Reuse its capacity after all
     // output/readback leases expire; world mesh/material storage stays resident.
     native->actions.clear();native->held_vertices.clear();native->held_setups.clear();
-    native->camera_sources.clear();
+    native->camera_sources.clear();native->fixed_publication.reset();
     native->topology.clear();native->geometry_current=false;native->seed.reset();
     native->has_source_copy=false;native->source_time_ns=0;native->events_published=false;native->fixed_lifetimes=false;native->continuity=native->picture=0;
     native->paint_owner.lifetime.reset();
@@ -6387,7 +6411,7 @@ void scene_world_draw(SceneWorldDraw draw) {
             material->qmap_chart=qmap_chart;
             material->qmap_geometry=qmap_geometry;
             if (!material->authored.pose_dependent())
-                material->pc_plans[0].material=pc_material::compile(material->authored);
+                material->visual_plans.variants[0].material=pc_material::compile(material->authored);
             material->native_image=draw.native_image;
             std::tie(material->buffer,material->setup_words)=resident_world_material(words);
             material->replacement=same_image ? parameters.material->replacement : resident_world_image(draw);
@@ -7833,6 +7857,17 @@ std::optional<VisualPublication> take_visual_scene(std::uint64_t picture,std::ui
     }
     // Retirements may insert time-dependent owners in a newly sealed Screen.
     sealed->source_pixels_current &= scene.geometry_current;
+    // Geometry, pipelines and immutable uploads belong to this source seal.
+    // A physical reader and a visual sample may now inspect it simultaneously.
+    scene.prepare_source();
+    if (!scene.events_published && sealed->fixed_sample_ns) {
+        if (!scene.fixed_publication) {
+            auto snapshot=live::acquire_composition();
+            *snapshot=scene;
+            scene.fixed_publication=std::move(snapshot);
+        }
+        sealed->scene=scene.fixed_publication;
+    }
     return std::exchange(sealed,std::nullopt);
 }
 
@@ -10068,7 +10103,7 @@ pc_material::Proof world_pc_proof(const WorldInstance &node,
             else vertices=pc_material::model_alpha(node.mesh->model_alpha_min,node.mesh->model_alpha_max,
                 program.info[0]==9 || program.info[0]==10 ? program.color[3] : 1.f);
         }
-        const auto texture=material.replacement ? material.replacement->texture : node.texture;
+        const auto texture=material.replacement ? material.replacement->texture : node.sampled_texture();
         const auto tint=sample.object.tint>>24;
         inputs.source_alpha=pc_material::shaded_alpha(raster,
             texture ? texture->alpha : pc_material::AlphaRange{},vertices,tint);
@@ -10116,7 +10151,7 @@ pc_material::Proof world_pc_proof(const WorldInstance &node,
         // cell's entire filter footprint, including its neighbours, is zero.
         if (proof.atlas_coverage==0 && !atlas_alpha.maximum && raster.color_mask==7 &&
             raster.blend_a==0 && raster.blend_b==1 && raster.blend_c==0 && raster.blend_d==1 &&
-            node.texture==material.texture && sample.native_image==material.native_image && !sample.replacement) {
+            node.sampled_texture()==material.texture && sample.native_image==material.native_image && !sample.replacement) {
             proof.zero_source_weight=true;
             proof.bounded_source_weight=true;
         }
@@ -10128,12 +10163,13 @@ pc_material::Proof world_pc_proof(const WorldInstance &node,
 const WorldMaterialPlan &world_pc_material(const WorldInstance &node,
         const SceneWorldDraw &sample,const WorldDrawParameters &state,const WorldModelUniform &program,bool physical=false) {
     auto &owner=*node.material;
-    if (!owner.authored.pose_dependent()) return owner.pc_plans[0];
+    auto &plans=owner.plans(physical);
+    if (!owner.authored.pose_dependent()) return plans.variants[0];
     const auto proof=world_pc_proof(node,sample,state,program,node.preparation(physical));
-    auto &current=owner.pc_plans[owner.pc_current];
+    auto &current=plans.variants[plans.current];
     if (current.proof==proof) return current;
-    const auto alternate=1u-owner.pc_current;
-    auto &other=owner.pc_plans[alternate];
+    const auto alternate=1u-plans.current;
+    auto &other=plans.variants[alternate];
     if (other.proof!=proof) {
         const auto compiled=pc_material::compile_proven(owner.authored,proof);
         if (current.material==compiled) {
@@ -10143,7 +10179,7 @@ const WorldMaterialPlan &world_pc_material(const WorldInstance &node,
         if (other.material!=compiled) other=WorldMaterialPlan{compiled,{}};
         other.proof=proof;
     }
-    owner.pc_current=alternate;
+    plans.current=alternate;
     return other;
 }
 
@@ -10288,9 +10324,9 @@ bool record_prepared_world(At1VkEncoder encoder,SceneRenderPass &world_pass,
     if(uniform.buffer!=prepared.key.view) {
         if(!prepared.sample_group || prepared.sample_pose_page!=uniform.buffer) {
             auto key=prepared.key;key.view=uniform.buffer;
-            const auto &texture=node.material->replacement ? node.material->replacement->texture : node.texture;
+            const auto &texture=node.material->replacement ? node.material->replacement->texture : node.sampled_texture();
             const auto create=[&]{return create_scene_material_group(key);};
-            const auto group=node.sampled_surface || node.texture!=node.material->texture ?
+            const auto group=node.sampled_surface || node.sampled_texture()!=node.material->texture ?
                 transient_bindings.get(key,create,hit) : world_scene_bindings().get(key,texture,create,hit);
             if(!group)return false;
             at1VkDescriptorSetAddRef(group);
@@ -10423,7 +10459,6 @@ void resolve_world_texture(const WorldInstance &node) {
             }
         }
     }
-    node.texture=material.texture;
 }
 
 const WorldParameters &world_source_parameters(WorldDrawPreparation &preparation) {
@@ -10607,8 +10642,8 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
     if (snapshot_color && !shadow) throw std::runtime_error("World framebuffer read has no color snapshot");
     SceneBindingKey key{node.material->buffer.get(),node.mesh->storage.get(),uniform.buffer,
         node.material->replacement ? node.material->replacement->texture->texture :
-            node.texture ? node.texture->texture : LV.dummy_tex,
-        native_texture_decoder.sampler((node.material->replacement || node.texture) ? node.material->setup.data() : nullptr),
+            node.sampled_texture() ? node.sampled_texture()->texture : LV.dummy_tex,
+        native_texture_decoder.sampler((node.material->replacement || node.sampled_texture()) ? node.material->setup.data() : nullptr),
         node.sampled_surface ? node.sampled_surface.color : LV.dummy_tex,
         snapshot_color ? shadow : LV.dummy_tex,
         look.live_exact_depth ? depth.integer : snapshot_depth ? depth_snapshot : LV.dummy_depth,true,program_uniform.buffer,
@@ -10672,8 +10707,8 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         }
         bool hit=false;
         auto &recording_bindings=dynamic_parameters ? uploads.materials : transient_bindings;
-        if(!node.sampled_surface && node.texture==node.material->texture) {
-            const auto &texture=node.material->replacement ? node.material->replacement->texture : node.texture;
+        if(!node.sampled_surface && node.sampled_texture()==node.material->texture) {
+            const auto &texture=node.material->replacement ? node.material->replacement->texture : node.sampled_texture();
             paint.material=world_scene_bindings().get(key,texture,[&]{return create_scene_material_group(key);},hit);
         } else paint.material=recording_bindings.get(key,[&]{return create_scene_material_group(key);},hit);
         world_pass.binding_audit.record(hit);
@@ -10764,8 +10799,8 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
     if (!valid) throw std::runtime_error("Cannot resolve World raster pipeline");
     bool hit=false;
     auto &recording_bindings=dynamic_parameters ? uploads.materials : transient_bindings;
-    if (!node.sampled_surface && !destination && !exact && node.texture==node.material->texture) {
-        const auto &texture=node.material->replacement ? node.material->replacement->texture : node.texture;
+    if (!node.sampled_surface && !destination && !exact && node.sampled_texture()==node.material->texture) {
+        const auto &texture=node.material->replacement ? node.material->replacement->texture : node.sampled_texture();
         paint.material=world_scene_bindings().get(key,texture,[&]{return create_scene_material_group(key);},hit);
     } else paint.material=recording_bindings.get(key,[&]{return create_scene_material_group(key);},hit);
     world_pass.binding_audit.record(hit);
@@ -11280,9 +11315,9 @@ std::optional<std::array<std::uint8_t,3>> opening_screen_rgb(const OwnedScene::D
     return std::array{channel(a.r),channel(a.g),channel(a.b)};
 }
 
-bool OwnedScene::prepare_source(At1VkEncoder encoder) const {
-    if (!encoder || device!=LV.ctx.device) throw std::logic_error("Preparing scene geometry on an invalid encoder/device");
-    if(geometry_current)return true;
+void OwnedScene::prepare_source() const {
+    if (device!=LV.ctx.device) throw std::logic_error("Preparing scene geometry on a different device");
+    if(geometry_current)return;
     topology.clear();
     topology.insert(topology.end(),{width,height,logical_w,logical_h,scale,std::bit_cast<std::uint32_t>(projection)});
     ::at1::VisualContent content;
@@ -11332,7 +11367,7 @@ bool OwnedScene::prepare_source(At1VkEncoder encoder) const {
         if(cached->topology==topology && cached->source_setups==held_setups &&
             cached->source_vertices.size()==held_vertices.size() &&
             (held_vertices.empty() || !std::memcmp(cached->source_vertices.data(),held_vertices.data(),held_vertices.size()*sizeof(Vtx)))) {
-            publish(cached);return true;
+            publish(cached);return;
         }
     }
     auto candidate=std::make_shared<Geometry>();
@@ -11527,7 +11562,6 @@ bool OwnedScene::prepare_source(At1VkEncoder encoder) const {
         });
     LV.visual_geometry.push_back(candidate);
     publish(std::move(candidate));
-    return true;
 }
 
 static bool replay_held_canvas(At1VkEncoder encoder,At1VkTexture color,
@@ -11705,17 +11739,13 @@ bool OwnedScene::WorldSample::matches(const scene_source::WorldDraw &o,const sce
 bool same_rigid_world_draw(const WorldInstance &a,const WorldInstance &b) {
     const auto &s=a.source, &t=b.source;
     const auto &x=s.object, &y=t.object;
-    // A freshly published instance may not have prepared its uniform or
-    // resolved its own copy of an immutable material texture yet. Compare
-    // the canonical operands here; WorldSample checks the sampled numerics.
-    const auto texture=[](const WorldInstance &node) {
-        return node.texture ? node.texture.get() : node.material->texture.get();
-    };
+    // Source leases and any explicit decoded view describe the sampled
+    // texture even before the material has allocated its GPU representation.
     return !x.program && !y.program && !x.animation && !y.animation &&
         !a.sampled_surface && !b.sampled_surface &&
         x.space!=scene_source::WorldSpace::particle && x.space==y.space &&
         x.panorama_edge==scene_source::PanoramaEdge::none && x.panorama_edge==y.panorama_edge &&
-        a.mesh==b.mesh && a.material==b.material && texture(a)==texture(b) &&
+        a.mesh==b.mesh && a.material==b.material && a.texture==b.texture &&
         s.native_image==t.native_image && x.geometry==y.geometry && x.atlas_cell==y.atlas_cell &&
         x.prim==y.prim && x.source.kind==y.source.kind && x.source.version==y.source.version &&
         x.source.local==y.source.local && x.source.anchor==y.source.anchor &&
@@ -11939,7 +11969,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             std::to_string(layout_generation));
     if (output.layout().width!=width || output.layout().height!=height || output.views().x_scale!=projection)
         throw std::logic_error("Output chart differs from the scene chart");
-    prepare_source(encoder);
+    prepare_source();
     const auto draw_frame=draw_trace::open("visual",picture,0,game_time_ns,0);
     const draw_trace::Current draw_scope(draw_frame);
     draw_trace::watch(encoder);
@@ -12776,8 +12806,8 @@ void materialize_visual_surface(At1VkEncoder encoder,Gen &surface,bool observed)
     surface.checkpoint_color={};
     LV.encoded_work=true;
     const auto scene=surface.pending_visual;
-    if (!scene || !scene->prepare_source(encoder))
-        throw std::runtime_error("Missing visual surface owner");
+    if (!scene)throw std::runtime_error("Missing visual surface owner");
+    scene->prepare_source();
     // Readback of an older color must run its original depth tests without
     // replaying them into a sibling's newer shared depth. This private Z is
     // used only while actually painting such a color, in normal queue order.
@@ -13840,9 +13870,7 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
             g.requires_visual_scene=true;
             auto &node=*op.world;
             auto &material=*node.material;
-            if(material.native_image && !material.replacement) {
-                node.texture=material.texture;
-            } else if (!material.replacement && source_needs_decode(material.setup.data(),false)) {
+            if(!material.native_image && !material.replacement && source_needs_decode(material.setup.data(),false)) {
                 throw std::runtime_error("World material has no owned image");
             }
             {

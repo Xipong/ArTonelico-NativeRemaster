@@ -210,7 +210,7 @@ void run_field(const char *output,std::string_view route,bool sparse,bool varied
         mixed->actions.emplace_back(live::OwnedScene::Canvas{});
         mixed->geometry_current=false;
         auto preparation=at1VkBeginEncoding(g_device);
-        need(mixed->prepare_source(preparation),"prepare immutable field replay");
+        mixed->prepare_source();
         auto prepared=at1VkEncoderFinish(preparation);
         at1VkSubmit(g_device,1,&prepared);
         at1VkCommandBufferRelease(prepared);at1VkEncoderRelease(preparation);
@@ -360,7 +360,7 @@ void run_field(const char *output,std::string_view route,bool sparse,bool varied
                 for(auto &v:mixed->held_vertices)v.x+=float(offset);
                 mixed->geometry_current=false;
                 auto encoder=at1VkBeginEncoding(g_device);
-                need(mixed->prepare_source(encoder),"prepare translated terrain geometry");
+                mixed->prepare_source();
                 auto commands=at1VkEncoderFinish(encoder);
                 need(commands && at1VkSubmit(g_device,1,&commands),"submit translated terrain geometry");
                 at1VkCommandBufferRelease(commands);at1VkEncoderRelease(encoder);

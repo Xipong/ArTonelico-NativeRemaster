@@ -244,7 +244,7 @@ static void retained_sprite_damage_pixels() {
     };
     auto planes=make_gen(width,height,width,height);
     const auto target=visual::VisualTarget::retain({layout,width,height},1,planes->color,planes->depth,0xffffffu);
-    const auto paint=[&](OwnedScene &scene,const OwnedScene *previous,bool ordered=true,std::int64_t time=1) {
+    const auto paint=[&](const OwnedScene &scene,const OwnedScene *previous,bool ordered=true,std::int64_t time=1) {
         measured_sprite_target=target->color();
         sprite_color_copies=sprite_passes=0;
         sprite_clear_area.fill(~0u);
@@ -468,6 +468,35 @@ static void retained_sprite_damage_pixels() {
         scene->actions.emplace_back(far);
         return scene;
     };
+    {
+        auto source=with_canvas(15,near);
+        // The physical tape has an authored canvas, before the live roster
+        // installs its visibility event. Hold the first publication across promotion.
+        for (auto &action:source->actions)
+            if (auto *canvas=std::get_if<OwnedScene::Canvas>(&action))canvas->events.reset();
+        const auto full=paint(*source,nullptr,false,1);
+        auto bank=make_gen(width,height,width,height);
+        const auto color=color_lease(*bank);
+        bank->pending_visual=source;
+        bank->requires_visual_scene=bank->visual_dirty=true;
+        source->source_time_ns=1;
+        LOp seal{};
+        seal.g=bank.get();seal.picture=81;seal.picture_layout=layout;
+        publish_visual_scene(nullptr,seal);
+        const auto fixed=take_visual_scene(seal.picture,layout,1);
+        need(fixed && fixed->fixed_sample_ns==1,"receive fixed canvas tape");
+        bank->published_scene=source;
+        seal.motion_epoch=LV.motion_epoch;
+        ++seal.picture;
+        publish_visual_scene(nullptr,seal);
+        const auto live=take_visual_scene(seal.picture,layout,2);
+        need(live && !live->fixed_sample_ns,"promote the bank to timed canvas visibility");
+        const auto &fixed_scene=static_cast<const OwnedScene &>(*fixed->scene);
+        const auto &live_scene=static_cast<const OwnedScene &>(*live->scene);
+        need(paint(live_scene,nullptr,false,1)!=full,"new roster observes canvas activation at time two");
+        need(paint(fixed_scene,nullptr,false,1)==full,"previous fixed publication retains all canvas pixels");
+        need(paint(live_scene,nullptr,false,2)==full,"live canvas paints the same RGBA and depth at activation");
+    }
     auto a=with_canvas(8,near), b=with_canvas(15,near), c=with_canvas(15,moved);
     auto toggle=moved;
     toggle.events=std::make_shared<OwnedScene::CanvasEvents>(OwnedScene::CanvasEvents{

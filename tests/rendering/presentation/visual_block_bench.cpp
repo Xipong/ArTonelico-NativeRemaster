@@ -90,6 +90,12 @@ At1VkSubmissionIndex finish(At1VkEncoder encoder) {
     return submitted;
 }
 
+void prepare_publication(auto &scene,At1VkEncoder encoder) {
+    // The same workload is compiled against both sides of the comparison.
+    if constexpr (requires {scene.prepare_source();})scene.prepare_source();
+    else need(scene.prepare_source(encoder),"prepare mixed scene resources");
+}
+
 State field_state() {
     auto draw=state(0,PSMCT24,logical_w,logical_h);
     draw.prim=0x43u;
@@ -208,7 +214,7 @@ std::shared_ptr<OwnedScene> make_scene(unsigned w,unsigned h,unsigned terrain_x_
     hw::scene_prepare();
     encoder=at1VkBeginEncoding(g_device);hw::scene_encode(encoder,~0u);
     scene->geometry_current=false;
-    need(scene->prepare_source(encoder),"prepare mixed scene resources");
+    prepare_publication(*scene,encoder);
     auto submitted=finish(encoder);
     need(at1VkDevicePoll(g_device,true,&submitted),"complete mixed publication");
     need(scene->geometry->world_actions==objects && !scene->geometry->fields.empty(),
@@ -277,7 +283,7 @@ int bench(unsigned w,unsigned h,unsigned warmup,unsigned samples,const char *pat
         next->clear={83,39,121,128};
         next->geometry_current=false;
         const auto encoder=at1VkBeginEncoding(g_device);
-        need(next->prepare_source(encoder),"prepare second backdrop publication");
+        prepare_publication(*next,encoder);
         const auto submitted=finish(encoder);
         need(at1VkDevicePoll(g_device,true,&submitted),"complete second backdrop publication");
     }
