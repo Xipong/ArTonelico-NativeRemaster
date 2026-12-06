@@ -2729,6 +2729,7 @@ bool logical_source_step(std::span<const LOp> suffix,std::uint32_t upto) noexcep
     case LOp::SceneSeal:
     case LOp::LayoutCut:
     case LOp::Absorbed:
+    case LOp::WorldUv: // Authored endpoint in host-visible storage.
         return true;
     case LOp::World:
         return owns_motion_prefix(op);
