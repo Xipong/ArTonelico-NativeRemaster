@@ -3227,11 +3227,17 @@ bool publish_image_step(const at1_tim2_transfer::Upload &source,std::vector<std:
     return true;
 }
 
-void retire_images(std::uint64_t object) {
+void retire_images(std::span<const std::uint64_t> objects) {
     // Open batches and retained frames keep their leases after retirement
     // removes the revision from future lookups.
-    if(object)g_native_images.release_object(object);
-    else g_native_images.release_if([](const auto &key){return !(key.object&at1_tim2_transfer::kNativeSourceBit);});
+    bool changed=false;
+    for (auto object:objects) {
+        if (object) changed|=g_native_images.release_object_ordered(object,[] {});
+        else changed|=g_native_images.release_if_ordered([](const auto &key) {
+            return !(key.object&at1_tim2_transfer::kNativeSourceBit);
+        },[] {});
+    }
+    if (!changed) return;
     std::erase_if(g_image_bindings,[](const auto &entry){return entry.second.expired();});
     std::erase_if(g_palette_views,[](const auto &entry){return entry.second.source.expired();});
 }

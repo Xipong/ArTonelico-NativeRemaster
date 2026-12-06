@@ -287,14 +287,13 @@ struct ImageUploadWork {
         return {source,width,height,format,pixels};
     }
 };
-struct ImageRetirement {std::uint64_t object;};
 using SurfaceUploadWork=at1_backdrop_source::SurfaceImage;
 struct MeshPreparation {
     std::shared_ptr<gpu::hw::WorldMeshPreparation> job;
     mutable std::shared_ptr<gpu::hw::WorldMeshUpload> upload; // render owner only
 };
 using WorldPreparation=std::variant<std::shared_ptr<scene_source::WorldUvValue>,MeshPreparation,
-                                    ImageUploadWork,ImageRetirement,::at1::display_resources::Turn,SurfaceUploadWork,
+                                    ImageUploadWork,::at1::display_resources::Turn,SurfaceUploadWork,
                                     ::at1::surface_resources::Turn>;
 // A field transition can prepare hundreds of resources while the preceding
 // frame is rendering. Give those preparations their own space and allow two
@@ -312,7 +311,7 @@ void draw_field_placement(const scene_source::WorldDraw &,const scene_source::Ca
 void draw_screen(const screen_source::Draw &, bool raster=true);
 void apply_native_display(const ::at1::display_resources::Turn &);
 void apply_native_surface(const ::at1::surface_resources::Turn &);
-void retire_image_binding(std::uint64_t);
+void retire_image_bindings(std::span<const std::uint64_t>);
 
 authored_scene::transport::Stamp world_stamp(unsigned kind) {
     return kind ? authored_scene::transport::Stamp{1,1} :
@@ -593,22 +592,77 @@ bool valid_screen(const screen_source::Draw &draw) {
     return !draw.canvas || at1::native_ui::valid(*draw.canvas);
 }
 
+// Consecutive scalar setters have a single observable result at the next
+// draw. Keep their existing ordered marker until that observer arrives. A
+// publish, a different bus message or a new source stamp closes the prefix.
+struct PendingMaterial {
+    DeferredWorldWork<WorldWork> work;
+    authored_scene::transport::Stamp stamp;
+
+    scene_source::WorldMaterialValues *values() const {
+        if (!queue::render().can_extend(work.receipt) || stamp!=world_stamp(0)) return nullptr;
+        return &std::get<scene_source::WorldMaterial>(*work.item).values;
+    }
+    void finish() {
+        queue::render().finish_deferred(work.receipt);
+        work={};
+    }
+} g_pending_material;
+
+bool has_material_bindings(const scene_source::WorldMaterial &source) {
+    using C=scene_source::WorldMaterialContext;
+    return source.image_source || source.palette_source || source.surface_source || source.surface_lease ||
+        std::ranges::any_of(source.mip_sources,[](const auto &image){return bool(image);}) ||
+        std::ranges::any_of(source.values.contexts,[](const auto &c){
+            return c.fields&(C::texture|C::first_mips|C::second_mips);
+        });
+}
+
 bool submit_screen(Cpu &,const screen_source::Draw &source) {
     if(!gpu_on() || !valid_screen(source))return false;
     if(!queue::active()) {draw_screen(source);return true;}
+    if (queue::role()!=queue::Role::Emulation) return false;
+    if (auto *prefix=g_pending_material.values()) {
+        auto draw=source;
+        prefix->overlay(draw.material);
+        draw.material=*prefix;
+        *g_pending_material.work.item=std::move(draw);
+        g_pending_material.finish();
+        return true;
+    }
     return submit_world_work(g_world_draws,0,WorldWork{source});
 }
 
 bool submit_screen_material(Cpu &,const scene_source::WorldMaterial &source) {
     if(!gpu_on())return false;
     if(!queue::active()) {apply_world_material(source);return true;}
-    return submit_world_work(g_world_draws,0,WorldWork{source});
+    if (queue::role()!=queue::Role::Emulation) return false;
+    const bool binds=has_material_bindings(source);
+    if (auto *prefix=g_pending_material.values()) {
+        prefix->overlay(source.values);
+        if (binds) {
+            auto bound=source;
+            bound.values=*prefix;
+            *g_pending_material.work.item=std::move(bound);
+            g_pending_material.finish();
+        }
+        return true;
+    }
+    if (binds) return submit_world_work(g_world_draws,0,WorldWork{source});
+    finish_field_placements();
+    g_pending_material.stamp=world_stamp(0);
+    return submit_world_work(g_world_draws,0,WorldWork{source},&g_pending_material.work);
+}
+
+bool submit_preparation(WorldPreparation owned) {
+    const auto kind=static_cast<unsigned>(owned.index()+1);
+    return submit_world_work(g_world_preparations,kind,std::move(owned));
 }
 
 bool prepare_world_uv(Cpu &,unsigned,const std::shared_ptr<scene_source::WorldUvValue> &value) {
     if (!gpu_on() || !value) return false;
     if (!queue::active()) { gpu::prepare_world_uv(value); return true; }
-    return submit_world_work(g_world_preparations,1,WorldPreparation{value});
+    return submit_preparation(value);
 }
 
 bool prepare_world_geometry_batch(at1_geometry::WorldMeshBatch &&sources) {
@@ -624,7 +678,7 @@ bool prepare_world_geometry_batch(at1_geometry::WorldMeshBatch &&sources) {
         }
         return true;
     }
-    return submit_world_work(g_world_preparations,2,WorldPreparation{std::move(work)});
+    return submit_preparation(std::move(work));
 }
 
 bool prepare_world_geometry(const scene_source::WorldMeshResource &source) {
@@ -634,20 +688,29 @@ bool prepare_world_geometry(const scene_source::WorldMeshResource &source) {
 bool submit_source_image(Cpu &,unsigned,const at1_tim2_transfer::Upload &source) {
     if(!gpu_on() || !source.valid())return false;
     if(!queue::active()) {gpu::publish_image(source);return true;}
-    return submit_world_work(g_world_preparations,3,WorldPreparation{ImageUploadWork{source}});
+    return submit_preparation(ImageUploadWork{source});
 }
 
 bool submit_movie_pixels(Cpu &,unsigned,const at1_tim2_transfer::Upload &source,std::vector<std::uint32_t> &&rgba) {
     if(!gpu_on() || !source.valid())return false;
     if(!queue::active()) {gpu::publish_image(source,&rgba);return true;}
-    return submit_world_work(g_world_preparations,3,WorldPreparation{ImageUploadWork{source,std::move(rgba)}});
+    return submit_preparation(ImageUploadWork{source,std::move(rgba)});
 }
 
 void retire_source_images(Cpu &,std::uint64_t object) {
     if(!gpu_on())return;
-    if(!queue::active()) {retire_image_binding(object);return;}
-    if(!submit_world_work(g_world_preparations,4,WorldPreparation{ImageRetirement{object}}))
+    if (!queue::active()) {retire_image_bindings({&object,1});return;}
+    if (queue::role()!=queue::Role::Emulation)
         throw std::logic_error("native image retirement crossed its source owner");
+    // Descriptor releases carry no pixels or job leases. Consecutive
+    // releases occupy the payload of one ordinary FIFO message.
+    static std::uint64_t receipt{};
+    auto &ring=queue::render();
+    if (!ring.append_unpublished(receipt,object)) {
+        ring.finish_deferred(receipt);
+        finish_field_placements();
+        receipt=ring.defer_post({queue::kImageRetire,0,0,object});
+    }
 }
 
 bool submit_surface_image(Cpu &,const at1_backdrop_source::SurfaceImage &source) {
@@ -656,7 +719,7 @@ bool submit_surface_image(Cpu &,const at1_backdrop_source::SurfaceImage &source)
         gpu::upload_surface_pixels(source.target.value,source.width,source.height,source.pixels,source.surround,source.raster);
         return true;
     }
-    return submit_world_work(g_world_preparations,6,WorldPreparation{SurfaceUploadWork{source}});
+    return submit_preparation(SurfaceUploadWork{source});
 }
 
 using authored_scene::transport::Delivery;
@@ -726,9 +789,7 @@ Delivery consume_world_geometry(const queue::Header &header,const std::uint8_t *
                     if(gpu::publish_image_step(source,value->words.get(),value->publication))return Delivery::delivered;
                 } while(std::chrono::steady_clock::now()<deadline);
                 return Delivery::partial;
-            } else if(const auto *value=std::get_if<ImageRetirement>(&work.group))
-                retire_image_binding(value->object);
-            else if(const auto *value=std::get_if<::at1::display_resources::Turn>(&work.group))
+            } else if(const auto *value=std::get_if<::at1::display_resources::Turn>(&work.group))
                 apply_native_display(*value);
             else if(const auto *surface=std::get_if<SurfaceUploadWork>(&work.group))
                 gpu::upload_surface_pixels(surface->target.value,surface->width,surface->height,surface->pixels,surface->surround,surface->raster);
@@ -837,7 +898,7 @@ void update_native_display_control(const ::at1::display_resources::Turn &turn) {
 bool submit_native_display(const ::at1::display_resources::Turn &turn) {
     if(!gpu_on() || !valid_native_display(turn))return false;
     if(queue::active()) {
-        if(!submit_world_work(g_world_preparations,5,WorldPreparation{turn}))return false;
+        if(!submit_preparation(turn))return false;
     } else apply_native_display(turn);
     update_native_display_control(turn);
     return true;
@@ -870,8 +931,14 @@ void apply_native_display(const ::at1::display_resources::Turn &turn) {
 
 bool submit_native_surface(const ::at1::surface_resources::Turn &turn) {
     if(!gpu_on() || !::at1::surface_resources::valid(turn))return false;
-    if(queue::active())return submit_world_work(g_world_preparations,7,WorldPreparation{turn});
-    apply_native_surface(turn);return true;
+    if (!queue::active()) {apply_native_surface(turn);return true;}
+    if (!turn.restore_display) return submit_preparation(turn);
+    if (queue::role()!=queue::Role::Emulation) return false;
+    // A restore names render-owned display state and has no source lease.
+    // Carry only its selected contexts at the ordered draw position.
+    finish_field_placements();
+    queue::render().post({queue::kRestoreDisplay,turn.context_mask,0});
+    return true;
 }
 
 void apply_native_surface(const ::at1::surface_resources::Turn &turn) {
@@ -903,16 +970,18 @@ void apply_native_surface(const ::at1::surface_resources::Turn &turn) {
     if(gpu_on())gpu::publish_surface(turn);
 }
 
-void retire_image_binding(std::uint64_t object) {
+void retire_image_bindings(std::span<const std::uint64_t> objects) {
     const auto retired=[&](std::uint64_t value) {
-        return object ? value==object : !(value&at1_tim2_transfer::kNativeSourceBit);
+        return std::ranges::any_of(objects,[=](auto object) {
+            return object ? value==object : !(value&at1_tim2_transfer::kNativeSourceBit);
+        });
     };
     for(auto &binding:g_world_material_bindings) {
         if(retired(binding.image.object))binding.image={};
         if(retired(binding.palette.image.object))binding.palette={};
         for(auto &mip:binding.mips)if(retired(mip.object))mip={};
     }
-    gpu::retire_images(object);
+    gpu::retire_images(objects);
 }
 
 bool submit_world_material(Cpu &cpu,unsigned,const scene_source::WorldMaterial &material) {
@@ -1675,6 +1744,17 @@ Rendered render_pending(bool surface,const std::function<void(const DisplayPictu
         case queue::kWorldScene:
             delivery=consume_world_geometry(h,payload,deadline);
             break;
+        case queue::kRestoreDisplay:
+            apply_native_surface({{},h.arg0,{},{},false,true});
+            break;
+        case queue::kImageRetire: {
+            std::array<std::uint64_t,queue::Message::max_payload/sizeof(std::uint64_t)> objects;
+            if (!h.bytes || h.bytes>sizeof objects || h.bytes%sizeof(std::uint64_t))
+                throw std::logic_error("invalid image retirement event");
+            std::memcpy(objects.data(),payload,h.bytes);
+            retire_image_bindings(std::span(objects).first(h.bytes/sizeof(std::uint64_t)));
+            break;
+        }
         case queue::kWorldUvResolve:
             consume_world_uv_readback(h,payload);
             break;
@@ -1808,7 +1888,7 @@ Rendered render_pending(bool surface,const std::function<void(const DisplayPictu
                 }
                 if (total > hitch::threshold_ms()) {
                     std::fprintf(stderr, "[hitch] window thread, picture after frame %u: %.1f ms busy (CPU %.1f ms):", last_frame, total, hitch::thread_cpu_ms() - cpu_at_start);
-                    static const char *const names[] = {"reset", "soft-reset", "vblank", "present", "state", "flush", "native-ui", "authored-scene", "world-scene", "world-retire", "world-uv", "dialogue", "capture", "reserved", "other"};
+                    static const char *const names[] = {"reset", "soft-reset", "vblank", "present", "state", "flush", "native-ui", "authored-scene", "world-scene", "world-retire", "world-uv", "dialogue", "capture", "image-retire", "restore-display", "other"};
                     for (unsigned k = 0; k < 16; ++k)
                         if (messages[k]) std::fprintf(stderr, " %s %u msgs %.1f ms;", k < sizeof names / sizeof *names ? names[k] : "other", messages[k], busy[k]);
                     std::fprintf(stderr, "\n");
