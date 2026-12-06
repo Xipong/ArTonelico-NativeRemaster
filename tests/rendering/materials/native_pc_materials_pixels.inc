@@ -2763,12 +2763,14 @@ void benchmark(unsigned warmup,unsigned samples,unsigned instances,bool check_pi
             need(clock_gettime(CLOCK_THREAD_CPUTIME_ID,&stamp)==0,"World recording thread CPU clock");
             return stamp.tv_sec*1000.+stamp.tv_nsec/1e6;
         };
+        const auto before_submission=last_submission;
         const auto start_cpu=cpu_time();
         const auto start=std::chrono::steady_clock::now();
         for(unsigned j=0;j<batch;++j)render_frame();
         const auto submitted=std::chrono::steady_clock::now();
         const auto cpu_ms=cpu_time()-start_cpu;fence();
         const auto completed=std::chrono::steady_clock::now();
+        std::cout<<"WORLD_RANGE "<<(before_submission+1)<<" "<<last_submission<<'\n';
         using Ms=std::chrono::duration<double,std::milli>;
         std::cout<<"WORLD_SAMPLE "<<Ms(submitted-start).count()/batch<<' '<<Ms(completed-start).count()/batch
             <<' '<<cpu_ms/batch<<'\n';

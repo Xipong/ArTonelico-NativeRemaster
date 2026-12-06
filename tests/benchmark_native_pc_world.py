@@ -2,15 +2,16 @@
 """Compare source-owned World rendering from two immutable Git source snapshots.
 
 Each binary uses the same pixel oracle/test harness and -O2 production sources.
-Pixel/depth/lifetime checks run before timing. Timed runs have no readback or
-capture: values are host encode/submit and queue-completed wall time, not GPU
-timestamps, displayed FPS, or a full Viola game benchmark.
+Pixel and depth checks precede timing. The benchmark measures recording-thread CPU,
+encode/submit wall and completion-fence wait. Optional Vulkan queue timestamps
+cover the same four submissions in each timed batch.
 """
 import argparse
 import hashlib
 import json
 import math
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -41,6 +42,22 @@ def run(command, *, cwd, env, log, timeout=300):
     return result
 
 
+def submission_times(stdout, stderr, batch):
+    durations = {}
+    for ticket, elapsed in re.findall(r'^\[at1-gpu-queue\] submit=(\d+) elapsed_ns=(\d+)$', stderr, re.M):
+        index = int(ticket)
+        if index in durations:
+            raise ValueError(f'Duplicate GPU timestamp for submission {index}')
+        durations[index] = int(elapsed)
+    result = []
+    for first, last in re.findall(r'^WORLD_RANGE (\d+) (\d+)$', stdout, re.M):
+        first, last = int(first), int(last)
+        if last - first + 1 != batch or any(i not in durations for i in range(first, last + 1)):
+            raise ValueError(f'Incomplete World submission timestamps for {first}..{last}')
+        result.append(sum(durations[i] for i in range(first, last + 1)) / (batch * 1e6))
+    return result
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--baseline', required=True, help='baseline Git revision')
@@ -52,6 +69,7 @@ def main():
     parser.add_argument('--cxx', default='g++')
     parser.add_argument('--vulkan-icd', default=os.environ.get('VK_DRIVER_FILES') or os.environ.get('VK_ICD_FILENAMES'))
     parser.add_argument('--software-vulkan', action='store_true')
+    parser.add_argument('--queue-timestamps', action='store_true', help='measure GPU timestamps on a timestamp-capable queue')
     parser.add_argument('--warmup', type=int, default=1)
     parser.add_argument('--samples', type=int, default=3)
     parser.add_argument('--repeats', type=int, default=2, help='fresh processes; alternate A/B then B/A')
@@ -88,7 +106,7 @@ def main():
                                    for p in harness_files))
     report = dict(revisions=revisions, harness_sha256=harness_hash,
                   vulkan_sha256={}, software_requested=args.software_vulkan,
-                  metric='milliseconds per World workload iteration; host wall time, not GPU timestamps',
+                  metric='milliseconds per World frame in a four-frame batch', queue_timestamps=args.queue_timestamps,
                   warmup_batches=args.warmup, timed_batches=args.samples, iterations_per_batch=4,
                   compiler=subprocess.check_output([args.cxx, '--version'], text=True),
                   sources={}, pixels=[], measurements=[])
@@ -126,6 +144,8 @@ def main():
             raise RuntimeError(f'Dense World color or depth mismatch at {revision}')
         report['pixels'].append(dict(revision=revision, qhd_attachments=receipt, binary_sha256=digest(binary.read_bytes()),
                                      receipt=image.stdout.splitlines()))
+    if args.queue_timestamps:
+        env['AT1_VK_QUEUE_TIMING'] = '1'
     adapter = None
     for repeat in range(args.repeats):
         for revision in revisions[::(-1 if repeat % 2 else 1)]:
@@ -153,6 +173,12 @@ def main():
             if len(rows) != args.samples or not workload or any(
                     not 0 < row['host_encode_submit_ms'] <= row['queue_completed_ms'] for row in rows):
                 raise RuntimeError('Missing or malformed World timing samples')
+            for row in rows:
+                row['completion_fence_wait_ms'] = row['queue_completed_ms'] - row['host_encode_submit_ms']
+            if args.queue_timestamps:
+                durations = submission_times(result.stdout, result.stderr, report['iterations_per_batch'])
+                for row, gpu_ms in zip(rows, durations, strict=True):
+                    row['gpu_submission_ms'] = gpu_ms
             report['measurements'].append(dict(revision=revision, repeat=repeat + 1,
                                                adapter=identity, workload=workload, counts_per_batch=counts, samples=rows))
             (out / 'world-comparison.json').write_text(json.dumps(report, indent=2) + '\n')
@@ -162,7 +188,7 @@ def main():
         report['aggregate'].append(dict(revision=revision, samples=len(samples), **{
             key: {f'p{percent}': sorted(sample[key] for sample in samples)[math.ceil(len(samples)*percent/100)-1]
                   for percent in (50, 95, 99)}
-            for key in ('host_encode_submit_ms', 'queue_completed_ms', 'recording_thread_cpu_ms')}))
+            for key in samples[0]}))
     (out / 'world-comparison.json').write_text(json.dumps(report, indent=2) + '\n')
     print(json.dumps(report['aggregate'], indent=2))
 
