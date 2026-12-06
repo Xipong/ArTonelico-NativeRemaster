@@ -2674,6 +2674,7 @@ struct LOp {
     std::uint64_t motion_epoch{};
     std::optional<std::array<std::uint8_t,4>> motion_clear; // full RGBA + Z=0 overwrite
     std::uint32_t param = 0, run_first = 0, run_count = 0;
+    bool read_shared_depth = false; // VisualResolve orders a read of both resource identities
     bool motion_marked = false, motion_owner_written = false;
     bool motion_seed = false;
     bool motion_reset_color = false, motion_reset_z = false; // complete original solid coverage
@@ -7651,42 +7652,44 @@ void scene_surface_rgb24(std::uint64_t resource,unsigned width,unsigned height,
         if(bank->gen.get()==generation) {bank->prepared_color=false;break;}
 }
 
-static void queue_visual_read(live::Gen &g) {
+static void queue_visual_read(live::Gen &g,bool depth=false) {
     using namespace live;
     // Admission takes an immutable color lease. Once every preceding op has
     // been encoded, a clean image already contains the requested version.
-    if(LV.cursor==LV.ops.size() && !g.visual_dirty)return;
+    if(LV.cursor==LV.ops.size() && !g.visual_dirty && (!depth || !g.depth_owner || g.depth_owner->pending_banks.empty()))return;
     // All reads of this generation before its next operation see the same
     // ordered image. Only the first needs to put a materialization on tape.
     const auto at=g.visual_read_op;
-    if (at<LV.cursor || at>=LV.ops.size() || LV.ops[at].kind!=LOp::VisualResolve || LV.ops[at].g!=&g) {
+    if (at<LV.cursor || at>=LV.ops.size() || LV.ops[at].kind!=LOp::VisualResolve || LV.ops[at].g!=&g ||
+        (depth && at+1!=LV.ops.size())) {
         push_op(LOp::VisualResolve,&g);
         g.visual_read_op=LV.ops.size()-1;
     }
+    LV.ops[g.visual_read_op].read_shared_depth|=depth;
 }
 
-SceneColorRead scene_read_color(std::uint64_t resource) {
+static SceneColorRead ordered_color_read(std::uint64_t resource,bool depth) {
     using namespace live;
     if(!resource)return {};
     auto *selected=surface_generation(resource);
     if(!selected || !selected->color)return {};
     selected=demand_chart(*selected);
-    queue_visual_read(*selected);
+    queue_visual_read(*selected,depth);
     return {selected->color,color_lease(*selected),resource,selected->id,
         std::uint32_t(selected->w),std::uint32_t(selected->h),selected->logical_w,selected->logical_h,
         selected->scale,selected->x_scale,selected->surface_layout.color_format};
 }
 
+SceneColorRead scene_read_color(std::uint64_t resource) {
+    return ordered_color_read(resource,false);
+}
+
 SceneSurfaceRead scene_read_surface(std::uint64_t resource) {
-    auto *selected=surface_generation(resource);
-    if(!selected || !selected->depth_owner || !selected->depth_owner->resource)return {};
-    auto color=scene_read_color(resource);
-    selected=surface_generation(resource);
+    auto color=ordered_color_read(resource,true);
+    if (!color) return {};
+    const auto *selected=surface_generation(resource,false);
     const auto &depth=selected->depth_owner;
-    if(depth->last_writer_color && depth->last_writer_color!=resource) {
-        auto *writer=surface_generation(depth->last_writer_color,false);
-        if(writer && writer->depth_owner==depth)queue_visual_read(*writer);
-    }
+    if (!depth || !depth->resource) return {};
     return {std::move(color),depth->integer,depth->texture,depth,depth->resource,
         depth->exact_float_view,selected->widescreen};
 }
@@ -7698,8 +7701,7 @@ SceneCheckpointPlanes scene_checkpoint_planes(const SceneSurfaceRead &surface) {
        g->depth_owner!=surface.depth_owner)return result;
     if(!g->visual_dirty)result.planes[0]=g->checkpoint_color;
     const auto &z=*surface.depth_owner;
-    const auto *writer=surface_generation(z.last_writer_color,false);
-    if(!z.integer_pending() && (!writer || writer->depth_owner!=surface.depth_owner || !writer->visual_dirty)) {
+    if(!z.integer_pending() && z.pending_banks.empty()) {
         result.planes[1]=z.checkpoint_z[0];
         result.planes[2]=z.checkpoint_z[1];
     }
@@ -7715,8 +7717,7 @@ void scene_publish_checkpoint_planes(const SceneSurfaceRead &surface,const Scene
     if(value.planes[0] && value.planes[0].pixels.size()==pixels)
         g->checkpoint_color=value.planes[0];
     auto &z=*surface.depth_owner;
-    const auto *writer=surface_generation(z.last_writer_color,false);
-    if(!z.integer_pending() && (!writer || writer->depth_owner!=surface.depth_owner || !writer->visual_dirty) &&
+    if(!z.integer_pending() && z.pending_banks.empty() &&
        value.exact_float==z.exact_float_view &&
        value.planes[1] && value.planes[1].pixels.size()==pixels &&
        value.planes[2] && value.planes[2].pixels.size()==pixels) {
@@ -7758,6 +7759,7 @@ void scene_export_depth(At1VkEncoder encoder,std::uint64_t resource) {
         throw std::runtime_error("Native surface depth export has no published owner");
     live::restore_saved_planes(encoder,*selected,true,true);
     live::materialize_visual_surface(encoder,*selected,true);
+    live::materialize_shared_depth(encoder,*selected->depth_owner);
     selected->depth_owner->ensure_integer(encoder,unsigned(selected->w),unsigned(selected->h));
 }
 
@@ -13456,7 +13458,9 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
             op.g->published_scene.reset();
             op.g->motion_clean_color={};
             break;
-        case LOp::VisualResolve: break;
+        case LOp::VisualResolve:
+            if (op.read_shared_depth) resolve_depth(op.g);
+            break;
         case LOp::Absorbed: break;
         case LOp::WorldUv:
             resolve_world_uv_value(enc,op.world_uv,[&] { world_pass.interrupt_for_independent_input(); });
