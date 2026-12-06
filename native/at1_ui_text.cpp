@@ -130,7 +130,7 @@ struct RecipeMessage {
 };
 struct PickupMessage {
     const Cpu *cpu{};
-    unsigned sp{},show{},dest{},item{},quantity{},name{},format{};
+    unsigned sp{},show{},full_show{},dest{},item{},quantity{},name{},format{};
     Bytes badge,jp,ru;
     bool ready{},popup{};
 };
@@ -553,22 +553,26 @@ std::size_t take_recipe_copy(const Cpu &c,std::uint32_t source,Bytes &jp,Bytes &
     if(!equal(t.source,t.original) || !equal(n.source,n.original))return state.targets.size();
     jp=std::move(r.jp);ru=std::move(r.ru);return r.format;
 }
-// Only successful field pickups: the retail formatter and both strcpy calls
+// Field pickups keep the retail formatter and both strcpy calls, which
 // still execute with their original operands. The only substitution is the
 // derived layout consumed by the existing copied-dialogue owner.
-struct PickupRoute { unsigned make, show, offset, make_delay, show_delay; };
+struct PickupPopup { unsigned resume, delay; };
+struct PickupRoute { unsigned make, offset, make_delay; PickupPopup success, full; };
 constexpr PickupRoute pickup_routes[] = {
-    {0x1be990,0x1be9dc,32, 0x0220302d,0x27a40020},
-    {0x1bebf8,0x1bed8c,304,0x0200302d,0x27a40130},
-    {0x1c08d4,0x1c0910,464,0x0220302d,0x27a401d0},
-    {0x1c8f3c,0x1c8f88,32, 0x0220302d,0x27a40020},
-    {0x1c9068,0x1c909c,32, 0x0200302d,0x0200202d},
+    {0x1be990,32, 0x0220302d,{0x1be9dc,0x27a40020},{0x1be9a0,0x0220202d}},
+    {0x1bebf8,304,0x0200302d,{0x1bed8c,0x27a40130},{0x1bec08,0x0200202d}},
+    {0x1c08d4,464,0x0220302d,{0x1c0910,0x27a401d0},{0x1c08e4,0x0220202d}},
+    {0x1c8f3c,32, 0x0220302d,{0x1c8f88,0x27a40020},{0x1c8f4c,0x0220202d}},
+    {0x1c9068,32, 0x0200302d,{0x1c909c,0x0200202d},{0x1c909c,0x0200202d}},
 };
 bool pickup_route_binding(const PickupRoute &r) {
+    const auto popup=[](const PickupPopup &p) {
+        return ld32(p.resume-8)==0x0c066ff5 && ld32(p.resume-4)==p.delay;
+    };
     return ld32(r.make-8)==0x0c066fa3 && ld32(r.make-4)==r.make_delay &&
-           ld32(r.show-8)==0x0c066ff5 && ld32(r.show-4)==r.show_delay;
+           popup(r.success) && (r.success.resume==r.full.resume || popup(r.full));
 }
-constexpr auto pickup_plural=0xa0b2b0u,pickup_single=0xa0b2d0u;
+constexpr auto pickup_full=0xa0b278u,pickup_plural=0xa0b2b0u,pickup_single=0xa0b2d0u;
 void pickup_observe(const Cpu &c,unsigned pc) {
     auto &p=state.pickup;
     const auto sp=c.r[29].w[0],ra=c.r[31].w[0],a0=c.r[4].w[0],a1=c.r[5].w[0];
@@ -579,7 +583,8 @@ void pickup_observe(const Cpu &c,unsigned pc) {
         if(route==std::end(pickup_routes) || !pickup_route_binding(*route) || sp<0x100000+624 ||
            !span(sp,route->offset+234) || c.r[6].w[0]!=sp+route->offset || a0>=925 ||
            !a1 || a1>99 || ld32(pc)!=0x27bdfdc0)return;
-        p.cpu=&c;p.sp=sp;p.show=route->show;p.dest=c.r[6].w[0];p.item=a0;p.quantity=a1;
+        p.cpu=&c;p.sp=sp;p.show=route->success.resume;p.full_show=route->full.resume;
+        p.dest=c.r[6].w[0];p.item=a0;p.quantity=a1;
         return;
     }
     if(p.cpu!=&c)return;
@@ -608,11 +613,12 @@ void pickup_observe(const Cpu &c,unsigned pc) {
         p.name=raw_name;
         return;
     }
-    if(pc==0x19bf84 || pc==0x19bf9c) {
-        const bool plural=pc==0x19bf84;
+    if(pc==0x19bf4c || pc==0x19bf84 || pc==0x19bf9c) {
+        const bool full=pc==0x19bf4c,plural=pc==0x19bf84;
+        const auto format=full?pickup_full:plural?pickup_plural:pickup_single;
         if(sp+576!=p.sp || !p.name || c.r[19].w[0]!=p.dest || c.r[17].w[0]!=p.quantity ||
-           (plural?p.quantity<2:p.quantity!=1) || a0!=sp || a1!=(plural?pickup_plural:pickup_single) ||
-           c.r[6].w[0]!=sp+256 || ra!=pc+8 || ld32(pc)!=0x0c0f5a46)return;
+           (plural && p.quantity<2) || (!full && !plural && p.quantity!=1) ||
+           a0!=sp || a1!=format || c.r[6].w[0]!=sp+256 || ra!=pc+8 || ld32(pc)!=0x0c0f5a46)return;
         const auto f=find_source(a1),n=find_source(p.name);
         if(f==state.targets.size() || n==state.targets.size())return;
         const auto &fmt=state.targets[f],&name=state.targets[n];
@@ -635,6 +641,7 @@ void pickup_observe(const Cpu &c,unsigned pc) {
         p.jp=recipe_expand(fmt.original,std::span(jp).first(nslots),234);
         p.ru=recipe_expand(fmt.target,std::span(ru).first(nslots),4096);
         p.format=a1;
+        if(full)p.show=p.full_show;
         return;
     }
     if(pc==0x19bfb4) {
@@ -2172,7 +2179,8 @@ bool configure(const std::filesystem::path &package,const at1_text::ColdTextElf 
             require(offsets.insert(off).second && ns>0 && ns<=package_max_row_bytes && nt>0 && nt<=package_max_row_bytes,"UI row identity/bounds");
             Target t;t.source=address(off,ns);t.original=take(ns);t.target=take(nt);t.format=flags;
             t.skill_description=skill_description_offset(off);
-            const auto slots=t.source==pickup_plural?2u:t.source==pickup_single?1u:recipe_slots(t.source);
+            const auto slots=t.source==pickup_plural?2u:
+                t.source==pickup_single || t.source==pickup_full?1u:recipe_slots(t.source);
             require(slots?flags==slots:flags<=1,"UI unbound printf template slots");
             require(std::equal(t.original.begin(),t.original.end(),elf.begin()+off),"UI actual ELF C-string drift");
             parse(t,false);parse(t,true);
@@ -2326,7 +2334,7 @@ bool observe(Cpu &c,std::uint32_t pc) {
     if(!state.configured)return false;
     switch(pc) {
     case 0x12d638:save_location_text(c);return false;
-    case 0x19be8c:case 0x2d94a8:case 0x19bf84:case 0x19bf9c:
+    case 0x19be8c:case 0x2d94a8:case 0x19bf4c:case 0x19bf84:case 0x19bf9c:
     case 0x19bfb4:case 0x19c010:case 0x19c018:pickup_observe(c,pc);return false;
     default:break;
     }

@@ -7262,6 +7262,7 @@
     "SLPS_256.04:ui/cstr/0093fb48": {"source_sha256": "f26184bf81a210861206d5c8b43b275fe46f12cc0bad05dd3385941d1b977871", "parts": ["Что купить?　　　　　　　　　Выбор", "　Назад", ""]},
     "SLPS_256.04:ui/cstr/0093fbb0": {"source_sha256": "7bae3beed7d3d79fa89d339c3d0100401dd829bf852f7bd43a258d997092230d", "parts": ["Что продать?　　　　　　　　Выбор", "　Назад", ""]},
     "SLPS_256.04:ui/cstr/0093fdd8": {"source_sha256": "f26184bf81a210861206d5c8b43b275fe46f12cc0bad05dd3385941d1b977871", "parts": ["Какую магию купить?　Выбор", "　Назад", ""]},
+    "SLPS_256.04:ui/cstr/0090c278": {"source_sha256": "d629d71c4faddf7f0bfb2a79ec4e36f0c91a9046c024edb2574adb84329c6e61", "parts": ["Не удалось подобрать «", "»: инвентарь заполнен."]},
     "SLPS_256.04:ui/cstr/0090c2b0": {"source_sha256": "c9f2c677fbb1cb68643ca0b0a51ebf67ff9a35641b62377829159e18398901b2", "parts": ["Получено: «", "» ×", ""]},
     "SLPS_256.04:ui/cstr/0090c2d0": {"source_sha256": "c9807d7e195d57676a4624e09dad4ec7c0ab3ff842123b6bfc9ca1a45f4e9a19", "parts": ["Получено: «", "»"]},
     "SLPS_256.04:ui/cstr/0092e280": {"source_sha256": "928792178620504d97db12c913ef636d4a29669a8b2f45cf3e6d303cd98b403d", "parts": ["Какую карточку открыть?　　　　　　　　　　　　　　　　　　Назад", ""]},
