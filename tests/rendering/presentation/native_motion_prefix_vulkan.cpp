@@ -234,10 +234,24 @@ extern "C" void __real_at1VkEncoderCopyTexturePair(At1VkEncoder,const At1VkTexel
     const At1VkTexelCopyTextureInfo *,const At1VkExtent3D *);
 extern "C" void __wrap_at1VkEncoderCopyTexturePair(At1VkEncoder e,const At1VkTexelCopyTextureInfo *a,
     const At1VkTexelCopyTextureInfo *b,const At1VkExtent3D *n) {
-    count_world_copy(&b[0],n);
-    count_world_copy(&b[1],n);
+    for(unsigned i=0;i<2;++i) {
+        if (measured_sprite_target && a[i].texture==measured_sprite_target) ++sprite_color_copies;
+        count_world_copy(&b[i],n);
+    }
     __real_at1VkEncoderCopyTexturePair(e,a,b,n);
 }
+#ifdef AT1_VK_HAS_TEXTURE_COPY_TRIPLE
+extern "C" void __real_at1VkEncoderCopyTextureTriple(At1VkEncoder,const At1VkTexelCopyTextureInfo *,
+    const At1VkTexelCopyTextureInfo *,const At1VkExtent3D *);
+extern "C" void __wrap_at1VkEncoderCopyTextureTriple(At1VkEncoder e,const At1VkTexelCopyTextureInfo *a,
+    const At1VkTexelCopyTextureInfo *b,const At1VkExtent3D *n) {
+    for(unsigned i=0;i<3;++i) {
+        if (measured_sprite_target && a[i].texture==measured_sprite_target) ++sprite_color_copies;
+        count_world_copy(&b[i],n);
+    }
+    __real_at1VkEncoderCopyTextureTriple(e,a,b,n);
+}
+#endif
 static std::array<unsigned,4> sprite_clear_area{};
 static unsigned sprite_passes{};
 static void observe_sprite_pass(const At1VkRenderPassDescriptor *desc) {
