@@ -23,7 +23,8 @@ bool pc_track_materials{};
 unsigned pc_material_draws{};
 std::unordered_set<At1VkRenderPipeline> pc_material_pipelines;
 unsigned world_color_copies{},world_depth_copies{},world_passes{},world_field_passes{};
-unsigned world_raster_draws{},covered_field_passes{},covered_clear_passes{};
+unsigned world_raster_draws{},covered_field_passes{},covered_clear_passes{},covered_field_draws{};
+At1VkRenderPass covered_field_pass{};
 struct IndirectCall {
     At1VkEncoder encoder{};
     At1VkBuffer arguments{},counts{};
@@ -278,18 +279,22 @@ static void observe_sprite_pass(const At1VkRenderPassDescriptor *desc) {
 extern "C" At1VkRenderPass __real_at1VkEncoderBeginColorInputPass(At1VkEncoder,const At1VkRenderPassDescriptor *);
 extern "C" At1VkRenderPass __wrap_at1VkEncoderBeginColorInputPass(At1VkEncoder encoder,const At1VkRenderPassDescriptor *desc) {
     observe_sprite_pass(desc);
-    if (desc && desc->colorAttachmentCount==2 &&
+    const auto pass=__real_at1VkEncoderBeginColorInputPass(encoder,desc);
+    covered_field_pass=nullptr;
+    if (pass && desc && desc->colorAttachmentCount==2 &&
         at1VkTextureGetFormat(desc->colorAttachments[0].view)==At1VkTextureFormat_R32Uint) {
+        covered_field_pass=pass;
         ++covered_field_passes;
         covered_clear_passes+=desc->colorAttachments[0].loadOp==At1VkLoadOp_Clear &&
             desc->colorAttachments[1].loadOp==At1VkLoadOp_Clear && desc->depthStencilAttachment &&
             desc->depthStencilAttachment->depthLoadOp==At1VkLoadOp_Clear;
     }
-    return __real_at1VkEncoderBeginColorInputPass(encoder,desc);
+    return pass;
 }
 extern "C" At1VkRenderPass __wrap_at1VkEncoderBeginRenderPass(At1VkEncoder encoder,
         const At1VkRenderPassDescriptor *desc) {
     observe_sprite_pass(desc);
+    covered_field_pass=nullptr;
     if (measure_world && desc && desc->label.data) {
         const auto &label=desc->label;
         const auto name=label.length==AT1_VK_STRLEN ? std::string_view(label.data) : std::string_view(label.data,label.length);
@@ -303,6 +308,7 @@ extern "C" void __real_at1VkRenderPassDrawWithState(At1VkRenderPass,const At1VkR
         std::uint32_t,std::uint32_t,std::uint32_t,std::uint32_t);
 extern "C" void __wrap_at1VkRenderPassDrawWithState(At1VkRenderPass pass,const At1VkRenderDrawState *state,
         std::uint32_t vertices,std::uint32_t instances,std::uint32_t first,std::uint32_t base_instance) {
+    covered_field_draws+=pass && pass==covered_field_pass;
     world_raster_draws+=measure_world;
     pc_material_draws+=pc_track_materials && state && pc_material_pipelines.contains(state->pipeline);
     __real_at1VkRenderPassDrawWithState(pass,state,vertices,instances,first,base_instance);

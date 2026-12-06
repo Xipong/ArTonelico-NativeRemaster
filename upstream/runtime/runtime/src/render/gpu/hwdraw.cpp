@@ -1534,6 +1534,9 @@ struct SceneDepth {
         return z16_range || (mask==0xffffffu && z24_range);
     }
     bool needs_depth_bounds(scene_snapshot_batch::Rect scissor) const noexcept {
+        // A later raw read must keep independent values outside a bounded writer
+        // even if this depth owner has not yet served its first integer read.
+        if ((authority==DepthAuthority::paired && !raster_supplies_integer()) || !independent_writes.empty())return true;
         if (!sampled_integer_ || !integer_pending()) return sampled_integer_ && exact_float_view;
         const auto dirty=dirty_integer_;
         if (!dirty.area()) return false;
@@ -2893,7 +2896,18 @@ struct SceneWork {
     std::uint64_t replay_depth_revision{};
     struct ReplayFeedback {
         std::uint32_t width{},height{};
-        SceneShadow color,depth,frozen;
+        SceneShadow color,depth,frozen,qmap_raster;
+        At1VkDescriptorSet qmap_input{};
+        ~ReplayFeedback() {if(qmap_input)memlog::del_group(qmap_input);}
+        At1VkTexture raster_input() {
+            if (!qmap_raster.texture) {
+                auto d=AT1_VK_TEXTURE_DESCRIPTOR_INIT;
+                d.size={width,height,1};d.format=At1VkTextureFormat_R32Uint;
+                d.usage=At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_InputAttachment|At1VkTextureUsage_StorageBinding;
+                qmap_raster.texture=memlog::new_texture(g_gpu.ctx->device,&d);
+            }
+            return qmap_raster.texture;
+        }
         At1VkTexture image(SceneShadow &plane,At1VkTextureFormat format,bool snapshot=true) {
             if (!plane.texture) plane.texture=feedback_image(g_gpu.ctx->device,width,height,format,snapshot);
             return plane.texture;
@@ -10259,22 +10273,23 @@ bool can_use_stock_level_zero(const WorldMaterial &material) {
     return !direct || words[41]!=1048576u || !(words[0]&16384u);
 }
 
-At1VkDescriptorSet covered_depth_input(SceneDepth &depth) {
-    if (!depth.local_input) {
+At1VkDescriptorSet covered_depth_input(At1VkTexture texture,At1VkDescriptorSet &input) {
+    if (!input && texture) {
         auto entry=AT1_VK_DESCRIPTOR_SET_ENTRY_INIT;
-        entry.binding=6;entry.textureView=depth.integer;
+        entry.binding=6;entry.textureView=texture;
         auto desc=AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;
         desc.layout=g_gpu.local_color_layout;desc.entryCount=1;desc.entries=&entry;
-        depth.local_input=memlog::new_group(LV.ctx.device,&desc);
+        input=memlog::new_group(LV.ctx.device,&desc);
     }
-    return depth.local_input;
+    return input;
 }
 
 // Evaluate both outcomes of a stock field material in raster order. The
 // failed opacity gate preserves the original D32, including fractional values.
 std::optional<bool> covered_field(At1VkEncoder encoder,SceneRenderPass &pass,Gen &target,
         const WorldInstance &node,const WorldDrawParameters &state,const pc_material::Material &material,WorldPaint &paint,
-        At1VkTexture color,At1VkTexture floating,unsigned vertices,unsigned instances) {
+        At1VkTexture color,At1VkTexture floating,unsigned vertices,unsigned instances,
+        bool physical,bool affine,const auto &write_bounds) {
     using Gate=pc_material::Gate;
     auto &depth=*target.depth_owner;
     const auto &a=material.passes[0],&b=material.passes[1];
@@ -10288,21 +10303,22 @@ std::optional<bool> covered_field(At1VkEncoder encoder,SceneRenderPass &pass,Gen
         material.depth==pc_material::DepthCompare::always || a.gate!=Gate::passed || b.gate!=Gate::failed ||
         a.color_mask!=7 || b.color_mask!=a.color_mask || !a.depth_write || b.depth_write ||
         a.alpha_only || b.alpha_only || a.dual_source || b.dual_source) return {};
-    const auto input=covered_depth_input(depth);
-    const WorldAttachments target_views{color,depth.integer,floating};
+    if (!depth.exact_float_view && !(at1VkTextureGetUsage(floating)&At1VkTextureUsage_TextureBinding))return {};
+    // A fractional import may still own independent raw samples. Its local
+    // raster reads must not repurpose that canonical raw attachment.
+    auto *scratch=!depth.exact_float_view && !depth.raster_supplies_integer() ?
+        &replay_feedback(physical,target.w,target.h) : nullptr;
+    const auto local_depth=scratch ? scratch->raster_input() : depth.integer;
+    const auto input=covered_depth_input(local_depth,scratch ? scratch->qmap_input : depth.local_input);
+    const WorldAttachments target_views{color,local_depth,floating};
     if (!input)return false;
     if (!depth.exact_float_view) {
-        if (!(at1VkTextureGetUsage(floating)&At1VkTextureUsage_TextureBinding) ||
-            !depth.raster_supplies_integer())return {};
         if (!pass.continues_covered_field(encoder,target_views,input)) {
             if (!pass.close(world_split_depth))return false;
-            // This attachment now carries a lossless copy of the incoming D32.
-            // Subsequent billboards read it in raster order. An ordinary integer
-            // reader derives its original representation from the final D32.
-            native_depth_sync.sync_authored_depth(encoder,floating,depth.integer,{0,0,unsigned(target.w),unsigned(target.h)},
-                true,depth.export_binding,true);
-            depth.mark_native_depth_write(0xffffu,true);
-            depth.dirty_integer_={};
+            NativeDepthSync::CachedGroup transient;
+            native_depth_sync.sync_authored_depth(encoder,floating,local_depth,{0,0,unsigned(target.w),unsigned(target.h)},
+                true,scratch ? transient : depth.export_binding,true);
+            if (!scratch)depth.mark_native_depth_write(0xffffu,true);
         }
     } else if (depth.integer_pending()) {
         if (!depth.raster_supplies_integer())return {};
@@ -10313,13 +10329,15 @@ std::optional<bool> covered_field(At1VkEncoder encoder,SceneRenderPass &pass,Gen
         can_use_stock_level_zero(*node.material),!depth.exact_float_view);
     if (!pipeline)return false;
     pass.audit_object(node,depth,material,&paint,vertices,instances,"ordered_coverage");
-    return pass.record_covered_field(encoder,target_views,input,pipeline,paint,vertices);
+    if (!pass.record_covered_field(encoder,target_views,input,pipeline,paint,vertices))return false;
+    if (scratch)mark_world_depth(depth,node,state,paint,affine,write_bounds);
+    return true;
 }
 
 bool record_prepared_world(At1VkEncoder encoder,SceneRenderPass &world_pass,
         SceneBindings &transient_bindings,const WorldInstance &node,const WorldDrawPreparation &preparation,WorldPreparedNative &prepared,Gen &target,
         At1VkTexture color,At1VkTexture depth_view,
-        const scene_source::Camera &sample_camera,bool room_visible,const auto &write_bounds,const auto &own_raster) {
+        const scene_source::Camera &sample_camera,bool room_visible,bool physical,const auto &write_bounds,const auto &own_raster) {
     auto paint=prepared.paint;
     if (room_visible && prepared.vertices<=6) paint.cull=false;
     if(!apply_world_coverage(paint,node,prepared.material,node.source,preparation.state,sample_camera)) {
@@ -10354,7 +10372,7 @@ bool record_prepared_world(At1VkEncoder encoder,SceneRenderPass &world_pass,
     paint.camera_offset=static_cast<std::uint32_t>(camera->slice.offset);
     if(paint.indirect)paint.camera_page=camera->slice.buffer;
     if (const auto folded=covered_field(encoder,world_pass,target,node,preparation.state,prepared.material,paint,
-            color,depth_view,prepared.vertices,prepared.instances)) {
+            color,depth_view,prepared.vertices,prepared.instances,physical,(unsigned(preparation.state.xy_kind[2])&4u)==0,write_bounds)) {
         if(*folded)own_raster(paint);
         return *folded;
     }
@@ -10560,7 +10578,7 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
     if(prepared) {
         ++uploads.prepared_worlds;
         const auto recorded=record_prepared_world(encoder,world_pass,transient_bindings,node,preparation,*preparation.prepared_native,target,
-            color,depth_view,sample_camera,room_visible,write_bounds,own_raster);
+            color,depth_view,sample_camera,room_visible,physical,write_bounds,own_raster);
 #ifdef _WIN32
         if(recorded)observe_player(preparation.prepared_native->paint.writes&scene_snapshot_batch::color);
 #endif
@@ -10766,7 +10784,7 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
             return true;
         }
         if (path==WorldPath::field && !clipped) {
-            if (const auto folded=covered_field(encoder,world_pass,target,node,state,pc,paint,color,depth_view,draw_count,instances)) {
+            if (const auto folded=covered_field(encoder,world_pass,target,node,state,pc,paint,color,depth_view,draw_count,instances,physical,true,write_bounds)) {
                 if(*folded)own_raster(paint);
 #ifdef _WIN32
                 if (*folded)observe_player(observe_rgb);
@@ -12411,7 +12429,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
                 object->space==scene_source::WorldSpace::billboard && !object->program &&
                 object->source.version==scene_source::qmap_version &&
                 (object->source.kind==scene_source::qmap_rectangle || object->source.kind==scene_source::qmap_quad);
-            if (const auto input=qmap ? covered_depth_input(replay_depth) : nullptr) {
+            if (const auto input=qmap ? covered_depth_input(replay_depth.integer,replay_depth.local_input) : nullptr) {
                 // The Vulkan recorder starts rendering lazily. A compatible
                 // World consumes this clear in its own pass. Switching owners
                 // or finishing an empty scene ends it and executes the clear.

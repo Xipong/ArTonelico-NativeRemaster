@@ -1658,9 +1658,14 @@ void qmap_raster_depth_case(unsigned format,unsigned physical_w,unsigned physica
                 const auto surface=scene_read_surface(fixture_color);
                 return read(encoder,surface.color.color,surface.depth,width,height,surface.integer);
             };
-            const auto start=covered_field_passes;
+            const auto start=covered_field_passes,draw_start=covered_field_draws;
             const auto folded=fractional();
-            need(covered_field_passes==start+1,"adjacent Qmaps share their fractional depth input");
+            const auto passes=covered_field_passes-start,draws=covered_field_draws-draw_start;
+            if (passes!=1 || draws!=2)
+                throw std::runtime_error("two adjacent fractional Qmaps require one pass and two draws, observed "+
+                    std::to_string(passes)+" passes and "+std::to_string(draws)+" draws");
+            need(folded.exact.back()==z-1 && folded.depth.back()==(float(z)-.5f)*depth_unit,
+                 "a Qmap leaves independent raw and raster depth outside its footprint");
             g_gpu.covered_field_module=nullptr;
             const auto separate=fractional();
             g_gpu.covered_field_module=module;
