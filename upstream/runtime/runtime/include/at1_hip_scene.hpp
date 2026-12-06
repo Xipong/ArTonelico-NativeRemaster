@@ -116,8 +116,7 @@ inline void material_field(scene_source::WorldMaterial &material,unsigned field,
         const bool full=field<0x10;
         auto &c=v.contexts[field&1u];
         const auto mask=scene_source::material_texture_fields&(full ? ~0ull : 0xffffffe003f00000ull);
-        c.texture_value=(c.texture_value&~mask)|(value&mask);
-        c.texture_mask|=mask;c.replaces_image|=full;c.fields|=C::texture;break;
+        c.overlay_texture(value,mask,full);break;
     }
     case 0x08:case 0x09:context(field&1u,C::clamp,&C::clamp_value);break;
     case 0x14:case 0x15:context(field&1u,C::filter,&C::filter_value);break;

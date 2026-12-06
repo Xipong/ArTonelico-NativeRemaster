@@ -47,10 +47,8 @@ static void stereo_cutoffs() {
         file[at] = value >> 8;
         file[at+1] = static_cast<std::uint8_t>(value);
     };
-    const Source source{file.size(), [&](std::uint64_t offset, std::span<std::uint8_t> out) {
-        if (offset > file.size() || out.size() > file.size() - offset) return false;
-        std::copy_n(file.data() + offset, out.size(), out.data());
-        return true;
+    const Source source{file.size(), [&](std::uint64_t offset, std::size_t) -> Source::Window {
+        return std::span(file).subspan(offset);
     }};
     for (unsigned cutoff = 1; cutoff < 24000; ++cutoff) {
         be16(16, cutoff);
@@ -94,10 +92,9 @@ static void seek_preroll() {
         bytes[i] = static_cast<std::uint8_t>(i * 113 + 17);
     for (unsigned i = offset; i < bytes.size(); i += 18) bytes[i] &= 0x7f;
     std::size_t unreadable = bytes.size();
-    const Source source{bytes.size(), [&](std::uint64_t at, std::span<std::uint8_t> out) {
-        if (at >= unreadable || out.size() > bytes.size() - at) return false;
-        std::copy_n(bytes.data() + at, out.size(), out.data());
-        return true;
+    const Source source{bytes.size(), [&](std::uint64_t at, std::size_t) -> Source::Window {
+        if (at >= unreadable) return {};
+        return std::span(bytes).first(unreadable).subspan(at);
     }};
     for (bool loop : {false, true}) {
         Decoder sequential, restored;
@@ -116,14 +113,21 @@ static void seek_preroll() {
     }
     // Restores must still perform every required read even after a successful
     // seek on the same object. A short read or a changed end marker is fatal.
+    put(36, 0); // An ordinary contiguous render request spans the failed block.
     for (bool bad_marker : {false, true}) {
-        Decoder decoder;
+        Decoder decoder, playback;
+        assert(playback.open(source));
         assert(decoder.open(source) && decoder.seek_playback(100));
         const auto bad = offset + 2*36;
         if (bad_marker) bytes[bad] |= 0x80;
         else unreadable = bad;
         assert(!decoder.seek_playback(100));
         assert(decoder.status() == Status::error && decoder.rendered_frames() == 64);
+        std::array<std::int16_t, 2*samples> partial;
+        partial.fill(3210);
+        assert(playback.render(partial) == 64 && playback.rendered_frames() == 64 && playback.position() == 64);
+        assert(playback.status() == Status::error);
+        assert(std::all_of(partial.begin()+128, partial.end(), [](auto sample) { return sample == 3210; }));
         unreadable = bytes.size();
     }
 }

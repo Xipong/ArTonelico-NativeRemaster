@@ -10,7 +10,7 @@
 
 namespace ps2::renderer::queue {
 
-enum Type : std::uint32_t { kReset, kSoftReset, kVblank, kPresent, kState, kFlush, kNativeUi, kAuthoredScene, kWorldScene, kWorldRetire, kWorldUvResolve, kNativeDialogue, kNativeCapture };
+enum Type : std::uint32_t { kReset, kSoftReset, kVblank, kPresent, kState, kFlush, kNativeUi, kAuthoredScene, kWorldScene, kWorldRetire, kWorldUvResolve, kNativeDialogue, kNativeCapture, kImageRetire, kRestoreDisplay };
 
 enum class Role { Emulation, Render };
 
@@ -56,6 +56,8 @@ public:
     bool can_extend(std::uint64_t receipt) const noexcept {
         return receipt && receipt==write_ && receipt!=published_;
     }
+    // Append an object ID to the newest producer-owned retirement marker.
+    bool append_image_retirement(std::uint64_t receipt,std::uint64_t object) noexcept;
     void finish_deferred(std::uint64_t receipt) {
         if (can_extend(receipt) && (!holding_ || write_ - published_ >= kBatchMessages)) publish();
     }

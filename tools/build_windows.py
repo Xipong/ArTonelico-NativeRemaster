@@ -147,7 +147,7 @@ TEXTURE_LABEL_TOOLS = ('tools/instrument_texture_label_units.py', 'tools/build_n
                        'localization/ru-opening/typeface/DaysOne-Regular.ttf',
                        'localization/ru-opening/typeface/OFL.txt')
 TEXTURE_LABEL_DEPENDENCIES = (
-    'tools/instrument_input_identity.py',
+    'tools/instrument_input_identity.py', 'tools/install_rpk_assets.py',
     'tools/at1_lzr.py', 'tools/compile_native_text_overlay.py', 'tools/compile_native_ui_text.py',
     'tools/instrument_ui_text_units.py', 'tools/instrument_name_text_units.py', 'tools/game_source_bindings.py',
     'config/game-bindings/slps-25604-ui.json', 'tools/instrument_recipe_pointer_units.py',
@@ -1021,6 +1021,7 @@ def main() -> int:
     entrypoint_files = (
         'native/port_launcher.cpp', 'native/at1_battle_text.hpp',
         'native/at1_player_settings.hpp', 'native/at1_resource_selection.hpp', 'native/at1_utf8.hpp', 'native/at1_named_text.hpp',
+        'upstream/runtime/runtime/src/render/at1_asset_input.hpp',
         'upstream/runtime/runtime/src/render/gpu/at1_dds.hpp', 'upstream/runtime/runtime/src/render/gpu/at1_dds_file.hpp',
     )
     receipt['entrypoint'] = {'format': 'at1-embedded-windows-v1', 'public': 'ArTonelico.exe'}

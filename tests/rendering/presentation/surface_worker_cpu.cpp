@@ -9,6 +9,9 @@ static std::binary_semaphore entered(0), proceed(0);
 static std::counting_semaphore<> wakes(0);
 static At1VkTexture image=reinterpret_cast<At1VkTexture>(17);
 static unsigned releases{};
+static At1VkSurface replacement = reinterpret_cast<At1VkSurface>(19);
+static At1VkSurface old_surface{};
+static At1VkSurfaceConfiguration observed_config{};
 static auto present_status=At1VkStatus_Outdated;
 static auto acquisition_status=At1VkSurfaceGetCurrentTextureStatus_SuccessOptimal;
 
@@ -29,6 +32,21 @@ extern "C" void at1VkTextureRelease(At1VkTexture texture) {
     ++releases;
 }
 
+extern "C" void at1VkSurfaceConfigurePreservingContents(At1VkSurface, const At1VkSurfaceConfiguration *config) {
+    observed_config = *config;
+    entered.release();
+    proceed.acquire();
+}
+extern "C" void at1VkSurfaceRelease(At1VkSurface surface) {
+    assert(surface == old_surface);
+    entered.release();
+    proceed.acquire();
+}
+extern "C" At1VkSurface at1VkCreateSurface(At1VkInstance, const At1VkSurfaceDescriptor *descriptor) {
+    assert(descriptor->kind == At1VkNativeSurfaceKind_Win32);
+    return replacement;
+}
+
 void saturated_queue() {
     using Turns=ps2::renderer::gpu::SubmissionTurns;
     using Work=Turns::Work;
@@ -44,6 +62,12 @@ void saturated_queue() {
         assert(!turns.admit(delayed,0));
         turns.cancel(delayed);
         assert(turns.admit(other,1));
+        // Both recorders saw a full queue. Even if the first waiter polls
+        // again immediately, it cannot take the peer's following credit.
+        assert(!turns.admit(delayed,0) && !turns.admit(other,0));
+        assert(turns.admit(delayed,1));
+        assert(!turns.admit(delayed,1) && turns.admit(other,1));
+        assert(turns.admit(delayed,1));
     }
 }
 
@@ -61,13 +85,24 @@ int main() {
     const auto acquired=worker.take_image();
     assert(acquired && acquired->image.texture==image && !worker.take_image());
 
+    worker.begin_submission();
     worker.present(surface,image);
+    // Native command recording may still be blocked before a fence exists.
+    // The source thread returned and WSI retains the acquired drawable.
+    assert(!worker.admission() && worker.busy() && !entered.try_acquire());
+    SurfaceWorker::admitted(42,&worker);
+    assert(worker.admission()==42);
+    // The submit driver still owns this drawable. The source caller already
+    // returned, and WSI must not call Present until the accepted receipt.
+    assert(worker.busy() && releases==0 && !entered.try_acquire() && !worker.take_completion());
+    const auto accepted=SurfaceWorker::Clock::now();
+    worker.accepted(accepted);
     entered.acquire();
     assert(worker.busy() && !worker.take_completion() && releases==0);
     proceed.release();
     wakes.acquire();
     const auto receipt=worker.take_completion();
-    assert(receipt && receipt->status==At1VkStatus_Outdated && !receipt->retired && releases==1 && !worker.take_completion());
+    assert(receipt && receipt->status==At1VkStatus_Outdated && receipt->submitted==accepted && receipt->submitted<=receipt->returned && !receipt->retired && releases==1 && !worker.take_completion());
 
     present_status=At1VkStatus_Success;
     worker.acquire(surface);
@@ -76,6 +111,10 @@ int main() {
     wakes.acquire();
     worker.retire_receipt(); // a ready drawable is also retained across suspend
     assert(worker.take_image()->image.texture==image && releases==1);
+    worker.begin_submission();
+    SurfaceWorker::admitted(43,&worker);
+    worker.accepted(SurfaceWorker::Clock::now()); // fast driver returns before WSI dispatch
+    assert(worker.admission()==43);
     worker.present(surface,image);
     entered.acquire();
     const auto hidden=SurfaceWorker::Clock::now();
@@ -100,5 +139,68 @@ int main() {
     entered.acquire();
     worker.wait();
     worker.discard_acquisition();
+    worker.wait();
     assert(!worker.take_image() && releases==3);
+    wakes.acquire(); // timeout
+    wakes.acquire(); // acquired, then discarded
+    wakes.acquire(); // discard returned
+
+    // A resize arriving during acquire preserves the source thread and the
+    // single drawable limit. The stale image is released on the WSI thread.
+    worker.acquire(surface);
+    entered.acquire();
+    assert(!worker.can_update());
+    proceed.release();
+    wakes.acquire();
+    assert(worker.can_update() && worker.acquired_status()==acquisition_status);
+    auto config = AT1_VK_SURFACE_CONFIGURATION_INIT;
+    config.width = 1224; config.height = 768;
+    worker.configure(surface, config);
+    config.width = 640;
+    entered.acquire();
+    assert(releases==4 && observed_config.width==1224 && observed_config.height==768);
+    assert(worker.busy() && !worker.can_update() && !worker.take_image());
+    worker.acquire(surface);
+    proceed.release();
+    wakes.acquire();
+
+    old_surface = surface;
+    worker.replace(surface, nullptr, {At1VkNativeSurfaceKind_Win32, nullptr, nullptr, 1});
+    entered.acquire(); // old surface final retirement can block in the driver
+    assert(worker.replacing() && !worker.can_update() && !worker.take_replacement());
+    proceed.release();
+    wakes.acquire();
+    assert(worker.replacing() && worker.take_replacement()==replacement && !worker.replacing());
+    assert(worker.can_update() && !worker.take_replacement());
+
+    // Shutdown drains an already scheduled drawable even when native command
+    // recording has not yet produced its fence and the panel was suspended.
+    worker.acquire(surface);
+    entered.acquire();
+    proceed.release();
+    worker.wait();
+    assert(worker.take_image()->image.texture==image);
+    worker.begin_submission();
+    worker.present(surface,image);
+    worker.retire_receipt();
+    assert(!worker.can_update() && !worker.admission());
+    std::binary_semaphore draining(0),drained(0);
+    std::thread shutdown([&] {
+        draining.release();
+        worker.wait();
+        drained.release();
+    });
+    draining.acquire();
+    assert(!drained.try_acquire());
+    SurfaceWorker::admitted(44,&worker);
+    assert(!drained.try_acquire());
+    worker.accepted(SurfaceWorker::Clock::now());
+    entered.acquire();
+    assert(!drained.try_acquire() && !worker.can_update());
+    proceed.release();
+    drained.acquire();
+    shutdown.join();
+    const auto final=worker.take_completion();
+    assert(final && final->retired && worker.admission()==44 &&
+           releases==5 && worker.can_update());
 }

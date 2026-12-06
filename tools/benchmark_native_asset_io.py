@@ -23,6 +23,34 @@ import install_rpk_assets as rpk
 PROJECT = Path(__file__).resolve().parents[1]
 
 
+def make_lzr(size, name):
+    """Fill one exact retail catalog extent with reproducible, non-retail LZR tokens."""
+    seed = hashlib.sha256(name.encode('ascii')).digest()
+    # Each full flag byte describes four tokens, covering literal bytes, literal
+    # spans, fills and both overlapping and non-overlapping backreferences.
+    # Keep the decoded length alongside each group's encoded operands.
+    groups = (
+        (0b01000000, bytes([32]) + seed + seed[:3], 35),
+        (0b00000000, seed[:4], 4),
+        (0b11111111, bytes([1, 15, 1, 31, 0, 63, 0, 31]), 60),
+        (0b10101100, bytes([35, seed[3], 27, seed[4], 1, 63, seed[7]]), 78),
+        (0b00111111, bytes([seed[0], 1, 9, 0, 127, 1, 95]), 40),
+        (0b01101111, bytes([12]) + seed[:12] + bytes([29, seed[0], 1, 14, 0, 79]), 70),
+    )
+    cycle = [groups[i] for i in (0, 1, 1, 2, 4, 1, 3, 2, 5, 2, 1, 2, 4, 2, 1, 3)]
+    flags = bytes(group[0] for group in cycle)
+    operands = b''.join(group[1] for group in cycle)
+    repeats, extra = divmod(size - 16 - 5, len(flags) + len(operands))
+    # One final literal span uses a flag, a length byte and the remainder.
+    tail = 3 + extra
+    if repeats < 0 or tail > 255:
+        raise ValueError(f'Cannot fill LZR catalog extent {size}')
+    tokens = repeats * len(flags) * 4 + 1
+    body = operands * repeats + bytes([tail]) + (seed * 8)[:tail]
+    output_size = repeats * sum(group[2] for group in cycle) + tail
+    return struct.pack('<4sIII', b'LZR\0', tokens * 2, len(body), output_size) + flags * repeats + b'\x40' + body
+
+
 def make_rpk(data, boot_source):
     boot = data / 'boot.elf'
     shutil.copyfile(boot_source, boot)
@@ -31,7 +59,9 @@ def make_rpk(data, boot_source):
         file.parent.mkdir(parents=True, exist_ok=True)
         with file.open('wb') as output:
             output.truncate(size)
-            if name.startswith('Event/'):
+            if name.lower().endswith('.lzr'):
+                output.write(make_lzr(size, name))
+            elif name.startswith('Event/'):
                 output.write(hashlib.sha256(name.encode('ascii')).digest()[:size])
     start = boot.stat().st_size
     with (data / 'prefix').open('wb') as output:
@@ -89,7 +119,7 @@ def make_sse(directory, samples):
         archive.write(catalog)
 
 
-def build(checkout, output):
+def build(checkout, output, *, retail=False):
     native = checkout / 'native'
     rt = checkout / 'upstream/runtime/runtime'
     iop = rt / 'src/iop'
@@ -100,6 +130,11 @@ def build(checkout, output):
     subprocess.run([*common, PROJECT / 'tests/audio/native_mono_archive_cpu.cpp',
                     iop / 'at1_mono_audio.cpp', iop / 'native_lossless_game.cpp', iop / 'native_lossless_music.cpp',
                     '-o', output / 'mono'], check=True)
+    if retail:
+        subprocess.run([*common, '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
+                        '-I'+str(rt/'src'), '-I'+str(rt.parent/'host'),
+                        PROJECT/'tests/resources/asset_bank_bench.cpp', rt/'src/disc.cpp', rt/'src/os.cpp',
+                        iop/'at1_ezmidi_bank.cpp', '-o', output/'banks'],check=True)
 
 
 def retail_inputs(data):
@@ -137,28 +172,30 @@ def main():
         data = Path(folder)
         if args.game_data:
             layout, audio, track = retail_inputs(args.game_data.resolve())
-            names = [name for _, _, name in rpk._elf_rows((layout.parent / 'boot.elf').read_bytes())
-                     if name.lower().endswith('.lzr')]
-            roster = data / 'lzr-roster.txt'
-            roster.write_text(''.join(name + '\n' for name in names), encoding='ascii')
         else:
             layout = make_rpk(data, args.baseline / 'game-data/boot.elf')
             audio = data
             make_sse(audio / 'SSE', 131072)
             track = data / 'stereo.adx'
             track.write_bytes(make_adx(131087, 2))
+        names = [name for _, _, name in rpk._elf_rows((layout.parent / 'boot.elf').read_bytes())
+                 if name.lower().endswith('.lzr')]
+        roster = data / 'lzr-roster.txt'
+        roster.write_text(''.join(name + '\n' for name in names), encoding='ascii')
         for side in timings:
             checkout = getattr(args, side).resolve()
             revisions[side] = subprocess.check_output(['git', '-C', checkout, 'rev-parse', 'HEAD'], text=True).strip()
             (data / side).mkdir()
-            build(checkout, data / side)
+            build(checkout, data / side, retail=bool(args.game_data))
         for n in range(args.pairs):
             for side in (list(timings) if n % 2 == 0 else reversed(timings)):
                 result = {}
-                for exe, inputs in [('files', [layout, track]), ('mono', ['--benchmark-retail' if args.game_data else '--benchmark-replay', audio])]:
+                workloads=[('files', [layout, track]), ('mono', ['--benchmark-retail' if args.game_data else '--benchmark-replay', audio])]
+                if args.game_data:workloads.append(('banks',[layout.parent]))
+                for exe, inputs in workloads:
                     witness = data / (exe + '.bin')
                     command = [data / side / exe, *inputs, witness]
-                    if exe == 'files' and args.game_data:
+                    if exe == 'files':
                         command.append(roster)
                     before = resource.getrusage(resource.RUSAGE_CHILDREN)
                     text = subprocess.check_output(command, text=True, timeout=180)
@@ -176,7 +213,7 @@ def main():
     median = {side: {k: statistics.median(row[k] for row in rows) for k in rows[0]}
               for side, rows in timings.items()}
     print(json.dumps({'sha': revisions, 'inputs': 'retail' if args.game_data else 'synthetic',
-                      'stereo_track': track.name, 'rpk_lzr_assets': len(names) if args.game_data else 0,
+                      'stereo_track': track.name, 'rpk_lzr_assets': len(names),
                       'output_sha256': hashes, 'runs_ms': timings, 'median_ms': median},
                      indent=2))
 

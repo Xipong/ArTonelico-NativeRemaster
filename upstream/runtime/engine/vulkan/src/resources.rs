@@ -635,18 +635,7 @@ unsafe fn create_texture(
     if vk_usage.is_empty() {
         return Err("texture has no Vulkan usage".into());
     }
-    let supported = device
-        .adapter
-        .instance
-        .raw
-        .get_physical_device_image_format_properties(
-            device.adapter.raw,
-            format,
-            vk::ImageType::TYPE_2D,
-            vk::ImageTiling::OPTIMAL,
-            vk_usage,
-            vk::ImageCreateFlags::empty(),
-        )
+    let supported = device.adapter.image_limits(format, vk_usage)
         .map_err(|e| format!("unsupported image format/usage combination: {e}"))?;
     if !supported.sample_counts.contains(vk::SampleCountFlags::TYPE_1)
         || d.mipLevelCount > supported.max_mip_levels
@@ -849,6 +838,30 @@ pub unsafe extern "C" fn at1VkTextureAddRef(h: At1VkTexture) -> At1VkTexture {
     }
     add_ref::<Texture, _>(h);
     h
+}
+#[no_mangle]
+pub unsafe extern "C" fn at1VkTakeRetiredSampledTexture(
+    owner: *mut At1VkTexture,
+    format: At1VkTextureFormat,
+    width: u32,
+    height: u32,
+    levels: u32,
+) -> At1VkTexture {
+    let Some(slot) = owner.as_mut() else { return ptr::null_mut(); };
+    if slot.is_null() { return ptr::null_mut(); }
+    // Borrow the caller's reference itself. Cloning would introduce a second
+    // owner. get_mut also excludes a weak reference that could be upgraded.
+    let mut handle = std::mem::ManuallyDrop::new(Arc::from_raw((*slot).cast::<Texture>()));
+    let Some(image) = Arc::get_mut(&mut handle) else { return ptr::null_mut(); };
+    let required = At1VkTextureUsage_TextureBinding | At1VkTextureUsage_CopyDst;
+    if image.is_surface() || image.display_paint.is_some()
+        || image.usage & !At1VkTextureUsage_CopySrc != required
+        || image.format.as_raw() != format as i32 || image.layers() != 1
+        || image.size.width != width || image.size.height != height || image.mip_count != levels
+    {
+        return ptr::null_mut();
+    }
+    std::mem::replace(slot, ptr::null_mut())
 }
 #[no_mangle]
 pub unsafe extern "C" fn at1VkTextureRelease(h: At1VkTexture) {

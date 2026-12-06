@@ -1,6 +1,6 @@
 #pragma once
 
-#include "native_adpcm.hpp"
+#include "at1_ezmidi_bank.hpp"
 #include "voice_dsp.hpp"
 
 #include <algorithm>
@@ -28,7 +28,7 @@ class Voice {
 public:
     using Block = native_adpcm::Block;
 
-    void start(std::span<const Block> wave, const VoiceParameters &parameters) {
+    void start(WaveBlocks wave, const VoiceParameters &parameters) {
         *this = Voice{};
         parameters_ = parameters;
         if (wave.empty()) return;
@@ -52,7 +52,7 @@ public:
         parameters_.right_gain = right_gain;
     }
 
-    void mix(std::span<const Block> wave, std::int32_t (*dry)[2],
+    void mix(WaveBlocks wave, std::int32_t (*dry)[2],
              std::int32_t (*wet)[2], std::size_t frames) {
         const auto step = std::min<std::uint32_t>(parameters_.pitch, 0x3fffu);
         for (std::size_t frame = 0; frame < frames && active(); ++frame) {
@@ -93,7 +93,7 @@ public:
         stream.pod(phase_);
     }
 
-    bool matches(std::span<const Block> wave) const {
+    bool matches(WaveBlocks wave) const {
         return block_ < wave.size() && loop_ < wave.size() &&
                position_ < samples_.size() * 4096 && phase_ <= voice_dsp::kRelease &&
                phase_ >= voice_dsp::kOff && envelope_.level >= 0 &&
@@ -106,7 +106,7 @@ private:
         native_adpcm::decode(block, predictor_, samples_);
     }
 
-    void next_block(std::span<const Block> wave) {
+    void next_block(WaveBlocks wave) {
         const auto flags = wave[block_][0] >> 8;
         if ((flags & 3u) == 1u) {
             phase_ = voice_dsp::kOff;

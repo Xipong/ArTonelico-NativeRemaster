@@ -100,6 +100,7 @@ typedef struct At1VkBufferImpl* At1VkBuffer;
 typedef struct At1VkCommandBufferImpl* At1VkCommandBuffer;
 
 typedef struct At1VkEncoderImpl* At1VkEncoder;
+typedef struct At1VkUploadStreamImpl* At1VkUploadStream;
 
 typedef struct At1VkComputePipelineImpl* At1VkComputePipeline;
 
@@ -1121,6 +1122,7 @@ static const At1VkInstanceFlag At1VkInstanceFlag_Debug = 1 << 0;
 static const At1VkInstanceFlag At1VkInstanceFlag_Validation = 1 << 1;
 
 typedef uint64_t At1VkSubmissionIndex;
+typedef void (*At1VkSubmissionAdmissionCallback)(At1VkSubmissionIndex index, void *userdata);
 
 typedef void (*At1VkLogCallback)(At1VkLogLevel level, At1VkStringView message, void *userdata);
 
@@ -1221,6 +1223,26 @@ void at1VkEncoderCopyTextureToBuffer(At1VkEncoder commandEncoder, At1VkTexelCopy
 void at1VkEncoderCopyTextureToTexture(At1VkEncoder commandEncoder, At1VkTexelCopyTextureInfo const * source, At1VkTexelCopyTextureInfo const * destination, At1VkExtent3D const * copySize);
 /* Two independent scene planes from the same raster frontier, with one copy extent. */
 void at1VkEncoderCopyTexturePair(At1VkEncoder encoder, At1VkTexelCopyTextureInfo const sources[2], At1VkTexelCopyTextureInfo const destinations[2], At1VkExtent3D const * size);
+/* Three independent scene attachments at a single capture or restore frontier. */
+#define AT1_VK_HAS_TEXTURE_COPY_TRIPLE 1
+void at1VkEncoderCopyTextureTriple(At1VkEncoder encoder, At1VkTexelCopyTextureInfo const sources[3], At1VkTexelCopyTextureInfo const destinations[3], At1VkExtent3D const * size);
+/* Take ownership of queued device uploads before transferring this encoder to
+ * a submit worker. The captured prefix precedes this command list. Later
+ * uploads precede the next unsealed list (or empty submit). Repeated sealing
+ * preserves the original cut. Cancelling the encoder or unsubmitted list
+ * leaves the captured device uploads, including image initialization, in
+ * author order for the next packet that consumes that prefix. */
+At1VkBool at1VkEncoderSealPendingUploads(At1VkEncoder encoder);
+/* A recording worker owns a stream for the lifetime of its private resources.
+ * First seal the source encoder's device uploads on the publishing thread.
+ * Between Enter and Leave, this thread's device writes and image initializations
+ * belong to the stream. Leave attaches them after the sealed source prefix.
+ * Pass a null encoder to Leave to cancel. Its private writes then precede
+ * the next consumer of this stream. A scope is exclusive and thread-affine. */
+At1VkUploadStream at1VkDeviceCreateUploadStream(At1VkDevice device);
+void at1VkUploadStreamRelease(At1VkUploadStream stream);
+At1VkBool at1VkUploadStreamEnter(At1VkUploadStream stream, At1VkEncoder encoder);
+At1VkBool at1VkUploadStreamLeave(At1VkUploadStream stream, At1VkEncoder encoder);
 At1VkCommandBuffer at1VkEncoderFinish(At1VkEncoder commandEncoder);
 void at1VkEncoderRelease(At1VkEncoder commandEncoder);
 void at1VkComputePipelineRelease(At1VkComputePipeline computePipeline);
@@ -1228,6 +1250,9 @@ At1VkDescriptorSet at1VkDeviceCreateDescriptorSet(At1VkDevice device, At1VkDescr
 At1VkDescriptorSetLayout at1VkDeviceCreateDescriptorSetLayout(At1VkDevice device, At1VkDescriptorSetLayoutDescriptor const * descriptor);
 At1VkBuffer at1VkDeviceCreateBuffer(At1VkDevice device, At1VkBufferDescriptor const * descriptor);
 At1VkEncoder at1VkBeginEncoding(At1VkDevice device);
+/* Validate operands and retain their allocations now. The sole owner may hand
+ * this encoder to another thread, where Finish records its native commands. */
+At1VkEncoder at1VkBeginDeferredEncoding(At1VkDevice device);
 At1VkComputePipeline at1VkDeviceCreateComputePipeline(At1VkDevice device, At1VkComputePipelineDescriptor const * descriptor);
 At1VkPipelineLayout at1VkDeviceCreatePipelineLayout(At1VkDevice device, At1VkPipelineLayoutDescriptor const * descriptor);
 At1VkRenderPipeline at1VkDeviceCreateRenderPipeline(At1VkDevice device, At1VkRenderPipelineDescriptor const * descriptor);
@@ -1244,8 +1269,8 @@ void at1VkPipelineLayoutRelease(At1VkPipelineLayout pipelineLayout);
 /* Notification for an already submitted timeline value. Never flushes or
  * submits hidden work. The callback runs outside the queue lock. */
 void at1VkOnSubmissionComplete(At1VkDevice device, At1VkSubmissionIndex submission, At1VkSubmissionCallbackInfo callbackInfo);
-void at1VkUploadBuffer(At1VkDevice device, At1VkBuffer buffer, uint64_t bufferOffset, void const * data, size_t size);
-void at1VkUploadTexture(At1VkDevice device, At1VkTexelCopyTextureInfo const * destination, void const * data, size_t dataSize, At1VkTexelCopyBufferLayout const * dataLayout, At1VkExtent3D const * writeSize);
+At1VkBool at1VkUploadBuffer(At1VkDevice device, At1VkBuffer buffer, uint64_t bufferOffset, void const * data, size_t size);
+At1VkBool at1VkUploadTexture(At1VkDevice device, At1VkTexelCopyTextureInfo const * destination, void const * data, size_t dataSize, At1VkTexelCopyBufferLayout const * dataLayout, At1VkExtent3D const * writeSize);
 
 /* Complete, tightly packed RGBA8 mip levels from level 0. No partial upload on invalid input. */
 typedef struct At1VkRgba8MipData {
@@ -1305,11 +1330,25 @@ uint64_t at1VkTextureDisplayPaint(At1VkTexture texture);
 uint32_t at1VkTextureGetWidth(At1VkTexture texture);
 At1VkTexture at1VkTextureAddRef(At1VkTexture texture);
 void at1VkTextureRelease(At1VkTexture texture);
+// Transfer an exclusively held, matching sampled allocation for a complete new upload.
+// A descriptor, pending command, submitted command or other owner prevents reuse.
+At1VkTexture at1VkTakeRetiredSampledTexture(At1VkTexture * owner, At1VkTextureFormat format,
+                                           uint32_t width, uint32_t height, uint32_t mipCount);
 void at1VkGetResourceCounts(At1VkDevice device, At1VkResourceCounts *counts);
 At1VkSubmissionIndex at1VkSubmit(At1VkDevice device, size_t commandCount, At1VkCommandBuffer const *commands);
+/* The submit thread calls admitted exactly once, with zero on rejection or
+ * the reserved timeline value after it detaches this submission's uploads.
+ * A nonzero notification precedes vkQueueSubmit2. The callback must only
+ * signal the producer and return, as this thread still owns the graphics
+ * queue. The return value acknowledges successful native submission. */
+At1VkSubmissionIndex at1VkSubmitWithAdmission(At1VkDevice device, size_t commandCount,
+    At1VkCommandBuffer const *commands, At1VkSubmissionAdmissionCallback admitted, void *userdata);
 At1VkBool at1VkDevicePoll(At1VkDevice device, At1VkBool wait, At1VkSubmissionIndex const *submissionIndex);
 /* Last fence completion already observed by the Vulkan; never polls or waits itself. */
 At1VkSubmissionIndex at1VkDeviceGetCompletedSubmissionIndex(At1VkDevice device);
+// Sample the native timeline up to a previously returned submission index.
+// This does not wait, reclaim resources, or run completion callbacks.
+At1VkSubmissionIndex at1VkDeviceObserveCompletedPrefix(At1VkDevice device, At1VkSubmissionIndex submitted);
 void at1VkSetLogCallback(At1VkLogCallback callback, void *userdata);
 void at1VkSetLogLevel(At1VkLogLevel level);
 /* Ordered single-sample access to RGBA8Unorm and R32Uint storage images. */

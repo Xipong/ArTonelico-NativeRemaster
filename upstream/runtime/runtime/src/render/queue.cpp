@@ -153,6 +153,16 @@ std::uint64_t Ring::defer_post(Message message) {
     return put<true, true>(message) ? write_ : 0;
 }
 
+bool Ring::append_image_retirement(std::uint64_t receipt,std::uint64_t object) noexcept {
+    if (!can_extend(receipt)) return false;
+    auto &slot=buffer_[(receipt-1)&mask_];
+    if (slot.header.type!=kImageRetire || slot.header.bytes+sizeof object>slot.payload.size()) return false;
+    std::memcpy(slot.payload.data()+slot.header.bytes,&object,sizeof object);
+    slot.header.bytes+=sizeof object;
+    if (this==&g_render && qs_on()) g_qs.bytes.fetch_add(sizeof object,std::memory_order_relaxed);
+    return true;
+}
+
 void Ring::publish() {
     if (this == &g_render && qs_on()) g_qs.publishes.fetch_add(1, std::memory_order_relaxed);
     published_ = write_;

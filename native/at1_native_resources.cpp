@@ -84,10 +84,9 @@ bool Session::configure(const std::filesystem::path &path,std::string_view boot,
         for (const auto &sheet : ::at1::battle_materials::sheets) {
             const auto *asset = battle.find(sheet.path);
             if (!asset) continue;
-            const auto bytes = battle.payload(asset->ordinal);
             catalog->assets.push_back({asset->asset_id, asset->source_container, asset->source_name,
                                        asset->ordinal, asset->sector, asset->compressed_size,
-                                       {bytes.begin(), bytes.end()}});
+                                       battle.retained_payload(asset->ordinal)});
         }
         if (catalog->assets.size() == ::at1::battle_materials::sheets.size())
             std::atomic_store(&battle_sources, std::shared_ptr<const at1::resources::SourceCatalog>(std::move(catalog)));

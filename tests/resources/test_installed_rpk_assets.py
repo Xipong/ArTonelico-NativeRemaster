@@ -102,6 +102,34 @@ class ProjectionTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'overlapping'):
             rpk._check_rows([self.rows[0], (2048, 1233, self.rows[1][2])])
 
+    @unittest.skipUnless(sys.platform == 'linux', 'installed catalog requires POSIX source handles')
+    def test_installed_translation_source_uses_the_verified_archive(self):
+        import artonelico_resources as ar
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'boot.elf').write_bytes(self.elf)
+            for offset, size, name in self.rows:
+                path = root / rpk.PHYSICAL_PATH / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(self.archive[offset:offset + size])
+            source = ar.InstalledSource(root)
+            self.assertEqual(source.binding["rpk_sha256"], sha(self.archive))
+            self.assertEqual(source.entries, ar.read_retail_index(self.elf, len(self.archive)))
+            for i, entry in enumerate(source.entries):
+                offset, size, name = self.rows[i]
+                self.assertEqual((entry.offset, entry.size, entry.name, entry.table_offset),
+                                 (offset, size, name, i * 12))
+                self.assertEqual(source.read(entry), self.archive[offset:offset + size])
+            with self.assertRaisesRegex(ar.FormatError, 'exceeds its archive'):
+                ar.read_retail_index(self.elf, self.rows[-1][0] + self.rows[-1][1] - 1)
+            last = source.entries[-1]
+            (root / rpk.PHYSICAL_PATH / last.name).write_bytes(bytes(last.size))
+            with self.assertRaisesRegex(ar.FormatError, 'changed'):
+                source.read(last)
+            with self.assertRaisesRegex(ValueError, 'reconstruct'):
+                ar.InstalledSource(root)
+
     @unittest.skipUnless(sys.platform == 'linux', 'POSIX offline install authority required')
     def test_staged_installer_never_overwrites_and_verifier_rejects_links(self):
         with tempfile.TemporaryDirectory(prefix='at1-rpk-synthetic ') as tmp:

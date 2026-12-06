@@ -69,9 +69,7 @@ pub unsafe extern "C" fn at1VkEncoderClearBuffer(
             vk::AccessFlags2::TRANSFER_WRITE,
         ));
     state.emit_access_barriers();
-    state
-        .raw
-        .cmd_fill_buffer(state.command(), buffer.raw, offset, size, 0);
+    state.emit(Command::Fill(buffer.raw, offset, size));
     state.end_access();
 }
 #[no_mangle]
@@ -110,16 +108,8 @@ pub unsafe extern "C" fn at1VkEncoderCopyBufferToBuffer(
         &destination,
         copy_destination());
     state.emit_access_barriers();
-    state.raw.cmd_copy_buffer(
-        state.command(),
-        source.raw,
-        destination.raw,
-        &[vk::BufferCopy {
-            src_offset,
-            dst_offset,
-            size: bytes,
-        }],
-    );
+    state.emit(Command::CopyBuffer(source.raw, destination.raw,
+        vk::BufferCopy { src_offset, dst_offset, size: bytes }));
     state.end_access();
 }
 struct ImageRegion {
@@ -295,10 +285,7 @@ pub unsafe extern "C" fn at1VkEncoderCopyBufferToTexture(
         state.use_buffer(&buffer, copy_source());
         state.use_texture(&region.texture, region.range, image_destination());
         state.emit_access_barriers();
-        state.raw.cmd_copy_buffer_to_image(
-            state.command(), buffer.raw, region.texture.raw,
-            vk::ImageLayout::TRANSFER_DST_OPTIMAL, &[region.region],
-        );
+        state.copy_image(packet::ImageCopy::ToImage(buffer.raw, region.texture.raw, region.region));
         state.end_access();
         Ok(())
     })();
@@ -344,13 +331,7 @@ pub unsafe extern "C" fn at1VkEncoderCopyTextureToBuffer(
             &buffer,
             copy_destination());
         state.emit_access_barriers();
-        state.raw.cmd_copy_image_to_buffer(
-            state.command(),
-            region.texture.raw,
-            vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
-            buffer.raw,
-            &[region.region],
-        );
+        state.copy_image(packet::ImageCopy::ToBuffer(region.texture.raw, buffer.raw, region.region));
         state.end_access();
         Ok(())
     })();
@@ -417,27 +398,21 @@ impl TextureCopy {
         state.use_texture(&self.dest.texture, self.dest.range, self.write);
     }
 
-    unsafe fn record(&self, state: &EncoderState) {
+    unsafe fn record(&self, state: &mut EncoderState) {
         let copy = vk::ImageCopy::default()
             .src_subresource(self.source.region.image_subresource)
             .src_offset(self.source.region.image_offset)
             .dst_subresource(self.dest.region.image_subresource)
             .dst_offset(self.dest.region.image_offset)
             .extent(self.source.region.image_extent);
-        state.raw.cmd_copy_image(
-            state.command(),
-            self.source.texture.raw,
-            self.read.layout,
-            self.dest.texture.raw,
-            self.write.layout,
-            &[copy],
-        );
+        state.copy_image(packet::ImageCopy::Image(self.source.texture.raw, self.read.layout,
+            self.dest.texture.raw, self.write.layout, copy));
     }
 }
 
-// A scene snapshot may require two independently allocated planes at exactly
-// the same draw boundary. Acquire both before issuing either copy, so the
-// first transfer cannot publish the other plane back to its shader readers.
+// A scene snapshot can require several independently allocated planes at
+// the same draw boundary. Acquire the entire group before any copy; release
+// the group together, without serial barriers between independent planes.
 unsafe fn copy_textures<const N: usize>(
     h: At1VkEncoder,
     src: *const [At1VkTexelCopyTextureInfo; N],
@@ -452,25 +427,25 @@ unsafe fn copy_textures<const N: usize>(
     };
     let prepare = |index: usize| TextureCopy::prepare(&encoder.device, &src[index], &dst[index], size);
     let result = (|| {
-        let first = prepare(0)?;
-        let second = if N == 2 {
-            let second = prepare(1)?;
-            for a in [&first.source, &first.dest] {
-                for b in [&second.source, &second.dest] {
-                    if a.texture.raw == b.texture.raw {
-                        return Err("Paired texture copies require independent images");
+        let mut copies: [Option<TextureCopy>; N] = std::array::from_fn(|_| None);
+        // Validate every member, including cross-plane aliases, before
+        // acquiring any resource or changing the encoder's command stream.
+        for index in 0..N {
+            let copy = prepare(index)?;
+            for prior in copies[..index].iter().flatten() {
+                for a in [&prior.source, &prior.dest] {
+                    for b in [&copy.source, &copy.dest] {
+                        if a.texture.raw == b.texture.raw {
+                            return Err("Grouped texture copies require independent images");
+                        }
                     }
                 }
             }
-            Some(second)
-        } else {
-            None
-        };
-        first.acquire(state);
-        if let Some(other) = &second { other.acquire(state); }
+            copies[index] = Some(copy);
+        }
+        for copy in copies.iter().flatten() { copy.acquire(state); }
         state.emit_access_barriers();
-        first.record(state);
-        if let Some(other) = &second { other.record(state); }
+        for copy in copies.iter().flatten() { copy.record(state); }
         state.end_access();
         Ok(())
     })();
@@ -498,6 +473,16 @@ pub unsafe extern "C" fn at1VkEncoderCopyTexturePair(
     size: *const At1VkExtent3D,
 ) {
     copy_textures::<2>(h, src.cast(), dst.cast(), size);
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn at1VkEncoderCopyTextureTriple(
+    h: At1VkEncoder,
+    src: *const At1VkTexelCopyTextureInfo,
+    dst: *const At1VkTexelCopyTextureInfo,
+    size: *const At1VkExtent3D,
+) {
+    copy_textures::<3>(h, src.cast(), dst.cast(), size);
 }
 #[no_mangle]
 pub unsafe extern "C" fn at1VkEncoderReserveUpload(
@@ -546,7 +531,11 @@ pub unsafe extern "C" fn at1VkEncoderSealUpload(
 /// The allocation owner establishes its native image layout once. Contents are
 /// undefined until the engine explicitly uploads, clears or writes them.
 pub(crate) unsafe fn initialize_texture(device: &Arc<Device>, texture: &Arc<Texture>) -> Result<(), String> {
-    let mut queue = device.state.lock();
+    upload_stream::with_batch(device, |queue| initialize_image(queue, device, texture))
+}
+
+unsafe fn initialize_image(queue: &mut UploadBatch, device: &Arc<Device>, texture: &Arc<Texture>) -> Result<(), String> {
+    if device.lost.load(Ordering::Acquire) { return Err("Image initialization on a lost device".into()); }
     if queue.pending.is_none() {
         queue.pending = Some(new_state(device).map_err(|e| format!("Image initialization commands: {e}"))?);
     }
@@ -562,21 +551,25 @@ pub(crate) unsafe fn initialize_texture(device: &Arc<Device>, texture: &Arc<Text
     Ok(())
 }
 
-impl QueueState {
+impl UploadBatch {
     pub(super) unsafe fn stage(
         &mut self,
         device: &Arc<Device>,
         bytes: u64,
         alignment: u64,
     ) -> Result<(Arc<Buffer>, u64), String> {
+        if device.lost.load(Ordering::Acquire) { return Err("Cannot stage an upload on a lost device".into()); }
         let alignment = alignment.max(4);
         let mut found = None;
-        for (index, page) in self.uploads.iter_mut().enumerate() {
-            if page.retire != 0 && page.retire <= self.completed {
+        for (index, page) in self.pages.iter_mut().enumerate() {
+            // Every recorded copy retains its staging buffer. A sealed page
+            // belongs to that packet until cancellation or timeline retirement.
+            // Acquire exclusive ownership before writing mapped bytes again.
+            if page.sealed && Arc::get_mut(&mut page.buffer).is_some() {
                 page.cursor = 0;
-                page.retire = 0;
+                page.sealed = false;
             }
-            if page.retire == 0 {
+            if !page.sealed {
                 let offset = page.cursor.div_ceil(alignment) * alignment;
                 if offset
                     .checked_add(bytes)
@@ -601,24 +594,24 @@ impl QueueState {
                     At1VkMemory_Upload,
                     "native transfer upload",
                 )?;
-                self.uploads.push(UploadPage {
+                self.pages.push(UploadPage {
                     buffer,
                     cursor: 0,
-                    retire: 0,
+                    sealed: false,
                 });
-                (self.uploads.len() - 1, 0)
+                (self.pages.len() - 1, 0)
             }
         };
-        self.uploads[index].cursor = offset + bytes;
+        self.pages[index].cursor = offset + bytes;
         if self.pending.is_none() {
             self.pending =
                 Some(new_state(device).map_err(|e| format!("Create upload commands: {e}"))?);
         }
-        Ok((self.uploads[index].buffer.clone(), offset))
+        Ok((self.pages[index].buffer.clone(), offset))
     }
 }
 pub(super) unsafe fn record_buffer_upload(
-    queue: &mut QueueState,
+    queue: &mut UploadBatch,
     device: &Arc<Device>,
     buffer: &Arc<Buffer>,
     offset: u64,
@@ -665,32 +658,39 @@ pub unsafe extern "C" fn at1VkUploadBuffer(
     offset: u64,
     data: *const c_void,
     size: usize,
-) {
+) -> At1VkBool {
+    if q.is_null() { return 0; }
     let device = clone_handle::<Device, _>(q);
+    if b.is_null() {
+        fail(&device, "Missing queued buffer");
+        return 0;
+    }
     let buffer = clone_handle::<Buffer, _>(b);
     if !same_device(&device, &buffer.device)
         || !bounds(&buffer, offset, size as u64)
         || offset % 4 != 0
         || size % 4 != 0
-        || (size != 0 && data.is_null())
+        || size > isize::MAX as usize || (size != 0 && data.is_null())
         || buffer.usage & At1VkBufferUsage_CopyDst == 0
     {
         fail(&device, "Invalid queued buffer write");
-        return;
+        return 0;
     }
-    let result = record_buffer_upload(
-        &mut device.state.lock(),
+    let result = upload_stream::with_batch(&device, |batch| record_buffer_upload(
+        batch,
         &device,
         &buffer,
         offset,
         slice(data.cast(), size),
-    );
+    ));
     if let Err(message) = result {
         fail(&device, message);
+        return 0;
     }
+    1
 }
 unsafe fn record_image_upload(
-    queue: &mut QueueState,
+    queue: &mut UploadBatch,
     device: &Arc<Device>,
     mut region: ImageRegion,
     data: &[u8],
@@ -734,32 +734,35 @@ pub unsafe extern "C" fn at1VkUploadTexture(
     data_size: usize,
     layout: *const At1VkTexelCopyBufferLayout,
     size: *const At1VkExtent3D,
-) {
+) -> At1VkBool {
+    if q.is_null() { return 0; }
     let device = clone_handle::<Device, _>(q);
     let (Some(dst), Some(layout), Some(size)) = (dst.as_ref(), layout.as_ref(), size.as_ref())
     else {
         fail(&device, "Missing queued texture descriptor");
-        return;
+        return 0;
     };
     let result = (|| {
         let region = image_region(dst, size).map_err(str::to_string)?;
         if !same_device(&device, &region.texture.device)
             || region.texture.usage & At1VkTextureUsage_CopyDst == 0
-            || data.is_null()
+            || data.is_null() || data_size > isize::MAX as usize
         {
             return Err("Invalid queued image write".into());
         }
-        record_image_upload(
-            &mut device.state.lock(),
+        upload_stream::with_batch(&device, |batch| record_image_upload(
+            batch,
             &device,
             region,
             slice(data.cast(), data_size),
             layout,
-        )
+        ))
     })();
     if let Err(message) = result {
         fail(&device, message);
+        return 0;
     }
+    1
 }
 #[no_mangle]
 pub unsafe extern "C" fn at1VkUploadRgba8MipChain(
@@ -768,7 +771,12 @@ pub unsafe extern "C" fn at1VkUploadRgba8MipChain(
     count: u32,
     mips: *const At1VkRgba8MipData,
 ) -> At1VkBool {
+    if q.is_null() { return 0; }
     let device = clone_handle::<Device, _>(q);
+    if t.is_null() {
+        fail(&device, "Missing RGBA8 mip texture");
+        return 0;
+    }
     let texture = clone_handle::<Texture, _>(t);
     if !same_device(&device, &texture.device)
         || texture.layers() != 1
@@ -790,38 +798,54 @@ pub unsafe extern "C" fn at1VkUploadRgba8MipChain(
             return 0;
         }
     }
-    let mut queue = device.state.lock();
-    for (level, mip) in mips.iter().enumerate() {
-        let size = At1VkExtent3D {
-            width: (texture.size.width >> level).max(1),
-            height: (texture.size.height >> level).max(1),
-            depthOrArrayLayers: 1,
-        };
-        let info = At1VkTexelCopyTextureInfo {
-            texture: t,
-            mipLevel: level as u32,
-            origin: At1VkOrigin3D::default(),
-            aspect: At1VkTextureAspect_All,
-        };
-        let layout = At1VkTexelCopyBufferLayout {
-            offset: 0,
-            bytesPerRow: size.width * 4,
-            rowsPerImage: size.height,
-        };
-        let region = image_region(&info, &size).unwrap();
-        if let Err(message) = record_image_upload(
-            &mut queue,
-            &device,
-            region,
-            slice(mip.pixels.cast(), mip.wordCount * 4),
-            &layout,
-        ) {
-            // Error handlers may inspect submission completion on this
-            // device; never invoke caller code while holding its queue lock.
-            drop(queue);
-            fail(&device, message);
-            return 0;
-        }
+    let result = upload_stream::with_batch(&device, |batch| record_mip_chain(batch, &device, &texture, mips));
+    if let Err(message) = result {
+        fail(&device, message);
+        return 0;
     }
     1
+}
+
+unsafe fn record_mip_chain(
+    queue: &mut UploadBatch,
+    device: &Arc<Device>,
+    texture: &Texture,
+    mips: &[At1VkRgba8MipData],
+) -> Result<(), String> {
+    // A 2D image with u32 dimensions has at most 32 mip levels. Keep the
+    // normal staging page sizes even when a chain crosses page boundaries.
+    let mut regions = [vk::BufferImageCopy::default(); u32::BITS as usize];
+    let mut buffers = [vk::Buffer::null(); u32::BITS as usize];
+    for (level, mip) in mips.iter().enumerate() {
+        let bytes = mip.wordCount.checked_mul(4).ok_or("Mip upload size overflow")?;
+        let (page, offset) = queue.stage(device, bytes as u64, 4)?;
+        ptr::copy_nonoverlapping(mip.pixels.cast::<u8>(),
+            page.mapped_ptr().unwrap().as_ptr().add(offset as usize), bytes);
+        page.flush(offset, bytes as u64).map_err(|e| format!("Flush mip upload: {e}"))?;
+        buffers[level] = page.raw;
+        regions[level] = vk::BufferImageCopy::default().buffer_offset(offset)
+            .image_subresource(vk::ImageSubresourceLayers::default()
+                .aspect_mask(vk::ImageAspectFlags::COLOR).mip_level(level as u32).layer_count(1))
+            .image_extent(vk::Extent3D {
+                width: (texture.size.width >> level).max(1),
+                height: (texture.size.height >> level).max(1),
+                depth: 1,
+            });
+        if level == 0 || buffers[level - 1] != page.raw {
+            queue.pending.as_mut().unwrap().keep(Keep::Upload(page));
+        }
+    }
+
+    let state = queue.pending.as_mut().unwrap();
+    state.use_texture(texture, texture.range(), image_destination());
+    state.emit_access_barriers();
+    let mut first = 0;
+    for group in buffers[..mips.len()].chunk_by(|a, b| a == b) {
+        let end = first + group.len();
+        device.raw.cmd_copy_buffer_to_image(state.command(), group[0], texture.raw,
+            vk::ImageLayout::TRANSFER_DST_OPTIMAL, &regions[first..end]);
+        first = end;
+    }
+    state.end_access();
+    Ok(())
 }

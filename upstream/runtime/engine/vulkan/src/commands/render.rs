@@ -363,14 +363,14 @@ unsafe fn set_vertex(
     state.vertices_dirty |= 1 << index;
     state.vertex_slots |= 1 << index;
 }
-unsafe fn set_scissor(encoder: &EncoderState, state: &mut RenderState, rect: vk::Rect2D) {
+unsafe fn set_scissor(encoder: &mut EncoderState, state: &mut RenderState, rect: vk::Rect2D) {
     if state.scissor == rect {
         return;
     }
     state.scissor = rect;
-    if state.opened { encoder.raw.cmd_set_scissor(encoder.command(), 0, &[rect]); }
+    if state.opened { encoder.emit(Command::Scissor(rect)); }
 }
-unsafe fn set_blend(encoder: &EncoderState, state: &mut RenderState, color: &At1VkColor) {
+unsafe fn set_blend(encoder: &mut EncoderState, state: &mut RenderState, color: &At1VkColor) {
     let value = [
         color.r as f32,
         color.g as f32,
@@ -381,7 +381,7 @@ unsafe fn set_blend(encoder: &EncoderState, state: &mut RenderState, color: &At1
         return;
     }
     state.blend = value;
-    if state.opened { encoder.raw.cmd_set_blend_constants(encoder.command(), &value); }
+    if state.opened { encoder.emit(Command::Blend(value)); }
 }
 #[no_mangle]
 pub unsafe extern "C" fn at1VkRenderPassSetPipeline(h: At1VkRenderPass, p: At1VkRenderPipeline) {
@@ -439,7 +439,7 @@ pub unsafe extern "C" fn at1VkRenderPassSetViewport(
             max_depth: max,
         };
         s.viewport = viewport;
-        if s.opened { e.raw.cmd_set_viewport(e.command(), 0, &[viewport]); }
+        if s.opened { e.emit(Command::Viewport(viewport)); }
     });
 }
 #[no_mangle]
@@ -486,7 +486,7 @@ pub unsafe extern "C" fn at1VkRenderPassSetStencilReference(h: At1VkRenderPass, 
     with_render(h, |_, e, s| {
         s.stencil_ref = value;
         if s.opened {
-            e.raw.cmd_set_stencil_reference(e.command(), vk::StencilFaceFlags::FRONT_AND_BACK, value);
+            e.emit(Command::Stencil(value));
         }
     });
 }
@@ -604,12 +604,7 @@ impl RenderTargets<'_> {
         // attachment or a resource dependency to the depth-only pass.
         let native_colors = if color_count == 0 && pad_colorless { 1 }
             else { color_count };
-        let depth_info;
-        let stencil_info;
-        let mut info = vk::RenderingInfo::default()
-            .render_area(scissor)
-            .layer_count(1)
-            .color_attachments(&colors[..native_colors]);
+        let mut pass = packet::PassBegin { area: scissor, colors, count: native_colors, ..Default::default() };
         if let Some(depth) = &self.depth {
             let readonly = depth.depth_readonly
                 && (!depth
@@ -629,15 +624,14 @@ impl RenderTargets<'_> {
                 .aspect_mask
                 .contains(vk::ImageAspectFlags::DEPTH)
             {
-                depth_info = vk::RenderingAttachmentInfo::default()
+                pass.depth = Some(vk::RenderingAttachmentInfo::default()
                     .image_view(depth.view.image_view())
                     .image_layout(layout)
                     .load_op(load_op(depth.depth_load))
                     .store_op(store_op(depth.depth_store))
                     .clear_value(vk::ClearValue {
                         depth_stencil: depth.clear,
-                    });
-                info = info.depth_attachment(&depth_info);
+                    }));
             }
             if depth
                 .view
@@ -645,20 +639,18 @@ impl RenderTargets<'_> {
                 .aspect_mask
                 .contains(vk::ImageAspectFlags::STENCIL)
             {
-                stencil_info = vk::RenderingAttachmentInfo::default()
+                pass.stencil = Some(vk::RenderingAttachmentInfo::default()
                     .image_view(depth.view.image_view())
                     .image_layout(layout)
                     .load_op(load_op(depth.stencil_load))
                     .store_op(store_op(depth.stencil_store))
                     .clear_value(vk::ClearValue {
                         depth_stencil: depth.clear,
-                    });
-                info = info.stencil_attachment(&stencil_info);
+                    }));
             }
         }
-        let command = encoder.command();
         encoder.emit_access_barriers();
-        encoder.raw.cmd_begin_rendering(command, &info);
+        encoder.begin_rendering(pass);
     }
 }
 impl RenderState {
@@ -666,11 +658,10 @@ impl RenderState {
         self.targets.begin(encoder, self.color_count, self.render_area,
             device.adapter.driver_id == vk::DriverId::MESA_LLVMPIPE);
         if drawing {
-            let command = encoder.command();
-            encoder.raw.cmd_set_viewport(command, 0, &[self.viewport]);
-            encoder.raw.cmd_set_scissor(command, 0, &[self.scissor]);
-            encoder.raw.cmd_set_blend_constants(command, &self.blend);
-            encoder.raw.cmd_set_stencil_reference(command, vk::StencilFaceFlags::FRONT_AND_BACK, self.stencil_ref);
+            encoder.emit(Command::Viewport(self.viewport));
+            encoder.emit(Command::Scissor(self.scissor));
+            encoder.emit(Command::Blend(self.blend));
+            encoder.emit(Command::Stencil(self.stencil_ref));
         }
         self.opened = true;
     }
@@ -704,67 +695,15 @@ impl RenderState {
             }
         }
         if !self.opened { self.open(device, encoder, true); }
-        let command = encoder.command();
         let pipeline = self.pipeline.as_ref().unwrap();
         if self.pipeline_dirty {
-            device
-                .raw
-                .cmd_bind_pipeline(command, vk::PipelineBindPoint::GRAPHICS, pipeline.raw);
+            encoder.emit(Command::Pipeline(vk::PipelineBindPoint::GRAPHICS, pipeline.raw));
             encoder.keep(Keep::Render(pipeline.clone()));
             self.pipeline_dirty = false;
         }
         if self.material_dirty {
-            if let Some(material) = &pipeline.raster {
-                let prev_pipeline = self.applied_material.as_ref();
-                let prev = prev_pipeline.and_then(|p| p.raster.as_ref());
-                if prev_pipeline.is_none_or(|p| !Arc::ptr_eq(&p.layout, &pipeline.layout))
-                    || prev.is_none_or(|m| m.parameters != material.parameters)
-                {
-                    let parameters = std::slice::from_raw_parts(
-                        material.parameters.as_ptr().cast::<u8>(),
-                        std::mem::size_of_val(&material.parameters),
-                    );
-                    device.raw.cmd_push_constants(
-                        command,
-                        pipeline.layout.raw,
-                        vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT,
-                        0,
-                        parameters,
-                    );
-                }
-                if prev.is_none_or(|m| m.depth_test != material.depth_test) {
-                    device.raw.cmd_set_depth_test_enable(command, material.depth_test);
-                }
-                if prev.is_none_or(|m| m.depth_write != material.depth_write) {
-                    device.raw.cmd_set_depth_write_enable(command, material.depth_write);
-                }
-                if prev.is_none_or(|m| m.depth_compare != material.depth_compare) {
-                    device.raw.cmd_set_depth_compare_op(command, material.depth_compare);
-                }
-                if let Some(color) = &device.dynamic_color {
-                    if !material.blend_enable.is_empty() {
-                        if prev.is_none_or(|m| m.blend_enable != material.blend_enable) {
-                            color.cmd_set_color_blend_enable(command, 0, &material.blend_enable);
-                        }
-                        let equations_differ = prev.is_none_or(|m| {
-                            m.blend_equations.len() != material.blend_equations.len()
-                                || m.blend_equations.iter().zip(&material.blend_equations).any(|(a, b)| {
-                                    a.src_color_blend_factor != b.src_color_blend_factor
-                                        || a.dst_color_blend_factor != b.dst_color_blend_factor
-                                        || a.color_blend_op != b.color_blend_op
-                                        || a.src_alpha_blend_factor != b.src_alpha_blend_factor
-                                        || a.dst_alpha_blend_factor != b.dst_alpha_blend_factor
-                                        || a.alpha_blend_op != b.alpha_blend_op
-                                })
-                        });
-                        if equations_differ {
-                            color.cmd_set_color_blend_equation(command, 0, &material.blend_equations);
-                        }
-                        if prev.is_none_or(|m| m.write_masks != material.write_masks) {
-                            color.cmd_set_color_write_mask(command, 0, &material.write_masks);
-                        }
-                    }
-                }
+            if pipeline.raster.is_some() {
+                encoder.emit(Command::Material(pipeline.clone(), self.applied_material.take()));
                 self.applied_material = Some(pipeline.clone());
             } else {
                 self.applied_material = None;
@@ -781,14 +720,63 @@ impl RenderState {
             let index = slots.trailing_zeros() as usize;
             slots &= slots - 1;
             let stream = self.vertices[index].as_ref().unwrap();
-            device.raw.cmd_bind_vertex_buffers(
-                command,
-                index as u32,
-                &[stream.buffer.raw],
-                &[stream.offset],
-            );
+            encoder.emit(Command::Vertex(index as u32, stream.buffer.raw, stream.offset));
         }
         true
+    }
+}
+pub(super) unsafe fn record_material(command: vk::CommandBuffer, pipeline: &RenderPipeline,
+                                     prev_pipeline: Option<&Arc<RenderPipeline>>) {
+    let material = pipeline.raster.as_ref().unwrap();
+    let device = &pipeline.device;
+    let prev = prev_pipeline.and_then(|p| p.raster.as_ref());
+    if prev_pipeline.is_none_or(|p| !Arc::ptr_eq(&p.layout, &pipeline.layout))
+        || prev.is_none_or(|m| m.parameters != material.parameters)
+    {
+        let parameters = std::slice::from_raw_parts(
+            material.parameters.as_ptr().cast::<u8>(),
+            std::mem::size_of_val(&material.parameters),
+        );
+        device.raw.cmd_push_constants(
+            command,
+            pipeline.layout.raw,
+            vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT,
+            0,
+            parameters,
+        );
+    }
+    if prev.is_none_or(|m| m.depth_test != material.depth_test) {
+        device.raw.cmd_set_depth_test_enable(command, material.depth_test);
+    }
+    if prev.is_none_or(|m| m.depth_write != material.depth_write) {
+        device.raw.cmd_set_depth_write_enable(command, material.depth_write);
+    }
+    if prev.is_none_or(|m| m.depth_compare != material.depth_compare) {
+        device.raw.cmd_set_depth_compare_op(command, material.depth_compare);
+    }
+    if let Some(color) = &device.dynamic_color {
+        if !material.blend_enable.is_empty() {
+            if prev.is_none_or(|m| m.blend_enable != material.blend_enable) {
+                color.cmd_set_color_blend_enable(command, 0, &material.blend_enable);
+            }
+            let equations_differ = prev.is_none_or(|m| {
+                m.blend_equations.len() != material.blend_equations.len()
+                    || m.blend_equations.iter().zip(&material.blend_equations).any(|(a, b)| {
+                        a.src_color_blend_factor != b.src_color_blend_factor
+                            || a.dst_color_blend_factor != b.dst_color_blend_factor
+                            || a.color_blend_op != b.color_blend_op
+                            || a.src_alpha_blend_factor != b.src_alpha_blend_factor
+                            || a.dst_alpha_blend_factor != b.dst_alpha_blend_factor
+                            || a.alpha_blend_op != b.alpha_blend_op
+                    })
+            });
+            if equations_differ {
+                color.cmd_set_color_blend_equation(command, 0, &material.blend_equations);
+            }
+            if prev.is_none_or(|m| m.write_masks != material.write_masks) {
+                color.cmd_set_color_write_mask(command, 0, &material.write_masks);
+            }
+        }
     }
 }
 unsafe fn apply_state(
@@ -873,7 +861,7 @@ pub unsafe extern "C" fn at1VkRenderPassDraw(
 ) {
     with_render(h, |d, e, s| {
         if s.ready(d, e) {
-            d.raw.cmd_draw(e.command(), v, i, first, instance);
+            e.emit(Command::Draw(v, i, first, instance));
         }
     });
 }
@@ -889,7 +877,7 @@ pub unsafe extern "C" fn at1VkRenderPassDrawWithState(
     with_render(h, |d, e, s| {
         apply_state(d, e, s, p);
         if !e.failed && s.ready(d, e) {
-            d.raw.cmd_draw(e.command(), v, i, first, instance);
+            e.emit(Command::Draw(v, i, first, instance));
         }
     });
 }
@@ -925,17 +913,10 @@ pub unsafe extern "C" fn at1VkRenderPassDrawIndirectWithState(
         if !e.failed && s.ready(d, e) {
             let buffer = ref_handle::<Buffer, _>(b);
             if d.has_feature(At1VkFeatureName_MultiDrawIndirectCount) {
-                d.raw
-                    .cmd_draw_indirect(e.command(), buffer.raw, offset, count, 16);
+                e.emit(Command::DrawIndirect(buffer.raw, offset, count));
             } else {
                 for n in 0..count {
-                    d.raw.cmd_draw_indirect(
-                        e.command(),
-                        buffer.raw,
-                        offset + u64::from(n) * 16,
-                        1,
-                        16,
-                    );
+                    e.emit(Command::DrawIndirect(buffer.raw, offset + u64::from(n) * 16, 1));
                 }
             }
         }
@@ -966,15 +947,8 @@ pub unsafe extern "C" fn at1VkRenderPassDrawIndirectCountWithState(
         e.retain_input(ref_handle::<Buffer, _>(b));
         if c != b { e.retain_input(ref_handle::<Buffer, _>(c)); }
         if !e.failed && s.ready(d, e) {
-            d.raw.cmd_draw_indirect_count(
-                e.command(),
-                ref_handle::<Buffer, _>(b).raw,
-                offset,
-                ref_handle::<Buffer, _>(c).raw,
-                count_offset,
-                max,
-                16,
-            );
+            e.emit(Command::DrawCount(ref_handle::<Buffer, _>(b).raw, offset,
+                ref_handle::<Buffer, _>(c).raw, count_offset, max));
         }
     });
 }
@@ -991,7 +965,7 @@ pub unsafe extern "C" fn at1VkRenderPassEnd(h: At1VkRenderPass) {
             pass.open(&owner.device, encoder, false);
         }
         if pass.opened {
-            encoder.raw.cmd_end_rendering(encoder.command());
+            encoder.emit(Command::EndRendering);
             encoder.end_access();
         }
     }

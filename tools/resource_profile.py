@@ -35,7 +35,7 @@ SCENE_OBSERVER_INPUTS = ('tools/instrument_battle_pointer_units.py', 'tools/inst
                          'tools/input_source_profiles.py')
 
 
-DISC_INPUTS = ('tools/at1_iso_root.py',)
+DISC_INPUTS = ('tools/at1_iso_root.py', 'tools/install_rpk_assets.py')
 
 
 EDIT_INPUTS = ('tools/edit_native_resources.py', 'tools/asset_filesystem.py')

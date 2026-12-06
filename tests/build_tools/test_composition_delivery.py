@@ -44,7 +44,7 @@ def test_current_source_binds_helpers_and_refuses_missing_or_rehashed_helper(sou
     case = source_export
     ep.port.export(source_args(case))
     for name in ('tools/instrument_battle_pointer_units.py', 'tools/instrument_recipe_pointer_units.py',
-                 'tools/input_source_profiles.py'):
+                 'tools/input_source_profiles.py', 'tools/install_rpk_assets.py'):
         with pytest.raises(ValueError, match='missing|inventory'):
             ep.port.verify_archive(rewrite_archive(case, {name: None}))
         with pytest.raises(ValueError, match='binding|mismatch|inventory'):
@@ -59,19 +59,13 @@ def test_current_source_binds_helpers_and_refuses_missing_or_rehashed_helper(sou
             path.write_bytes(original)
 
 
-def test_name_source_keeps_the_complete_native_dependency_roster(tmp_path, monkeypatch):
-    monkeypatch.setenv('AGENT_RUN_DIR', str(tmp_path))
-    monkeypatch.setenv('AGENT_OUT_DIR', str(tmp_path))
-    case = ep.ExportTests(); case.setUp()
-    try:
-        case.name_sources()
-        case.call(source=True)
-        with zipfile.ZipFile(case.destination) as archive:
-            assert {'tools/instrument_recipe_pointer_units.py', 'tools/instrument_pointer_units.py',
-                    'tools/input_source_profiles.py'} <= set(archive.namelist())
-        assert ep.port.verify_archive(case.destination)['kind'] == 'source'
-    finally:
-        case.doCleanups()
+def test_name_source_keeps_the_complete_native_dependency_roster(export_case):
+    case = export_case
+    case.call(source=True)
+    with zipfile.ZipFile(case.destination) as archive:
+        assert {'tools/instrument_recipe_pointer_units.py', 'tools/instrument_pointer_units.py',
+                'tools/input_source_profiles.py'} <= set(archive.namelist())
+    assert ep.port.verify_archive(case.destination)['kind'] == 'source'
 
 
 @pytest.mark.parametrize('current', [False, True])

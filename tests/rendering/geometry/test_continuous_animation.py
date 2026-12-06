@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[3]
 def test_authored_animation_at_arbitrary_output_rates(tmp_path):
     binary = tmp_path / 'continuous-animation'
     subprocess.run([
-        os.environ.get('AT1_VISIBILITY_CXX', 'g++'), '-std=c++20', '-mavx2',
+        os.environ.get('AT1_VISIBILITY_CXX', 'g++'), '-std=c++20', '-mavx2', '-pthread',
         '-O2', '-Wall', '-Wextra', '-Werror', '-Wno-misleading-indentation',
         '-I' + str(ROOT / 'native'),
         '-I' + str(ROOT / 'upstream/runtime/runtime/include'),

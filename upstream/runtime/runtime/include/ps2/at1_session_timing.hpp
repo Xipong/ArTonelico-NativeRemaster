@@ -42,10 +42,18 @@ struct Image {
     std::uint64_t serial{}, lifetime{}, epoch{};
     std::uint32_t counter{};
     Time selected{};
+    Clock::duration paused_at_selection{};
     explicit operator bool() const { return serial != 0; }
     bool same(const Image &other) const {
         return serial == other.serial && lifetime == other.lifetime && epoch == other.epoch;
     }
+};
+// Travels by value with the picture and the corresponding WSI completion.
+struct SourceReceipt {
+    std::uint64_t frame{}, epoch{};
+    Time ready{};
+    Clock::duration paused_at_ready{};
+    Image image{};
 };
 struct Interval {
     std::uint64_t frame{}, epoch{}, previous_frame{}, previous_epoch{};
@@ -68,12 +76,6 @@ struct Series {
 // when an already existing phase scope exceeded one millisecond.
 class Session {
     struct Point { std::uint64_t frame{}, epoch{}; Time time{}; bool valid{}; Image image{}; };
-    struct Source {
-        std::uint64_t frame{}, epoch{};
-        Time ready{};
-        bool valid{}, received{}, shown{};
-        Image image{};
-    };
     // Crash output cannot take the collection mutex or access non-atomic rows.
     // Publish only the largest interval of each series, with its strongest
     // measured overlapping phase; a torn row is skipped without spinning.
@@ -103,10 +105,15 @@ class Session {
     std::array<Series, metric_count> series_{};
     std::array<Point, metric_count> previous_{};
     std::array<CrashRow, metric_count> crash_{};
+    // A retained interval can only overlap a later-reported span if its end
+    // follows the span's begin. Eviction need not lower these upper bounds.
+    std::array<Time, metric_count> retained_until_{};
+    Time any_retained_until_{};
     std::array<Span, 256> recent_{};
-    std::array<Source, 64> sources_{};
+    SourceReceipt last_ready_{};
+    Clock::duration paused_total_{};
     std::size_t recent_next_{}, recent_size_{};
-    std::uint64_t failed_sources_{}, missing_sources_{}, deliberate_pauses_{};
+    std::uint64_t failed_sources_{}, deliberate_pauses_{};
     std::uint64_t visual_presents_{}, visual_changes_{}, unknown_visuals_{};
     bool paused_{};
     Time pause_started_{}, resumed_at_{};
@@ -144,9 +151,14 @@ class Session {
         entry = {frame, epoch, previous_frame, previous_epoch, begin, end, {}, image ? *image : Image{},
                  metric == Metric::present_gap ? begin : std::max(begin, resumed_at_)};
         for (std::size_t i = 0; i != recent_size_; ++i) attach(entry, recent_[i]);
-        for (std::size_t i = slot; i && series.worst[i].duration() > series.worst[i-1].duration(); --i)
-            std::swap(series.worst[i], series.worst[i-1]);
-        crash_[index].publish(series.worst[0]);
+        auto rank = slot;
+        while (rank && series.worst[rank].duration() > series.worst[rank-1].duration()) {
+            std::swap(series.worst[rank], series.worst[rank-1]);
+            --rank;
+        }
+        retained_until_[index] = std::max(end, retained_until_[index]);
+        any_retained_until_ = std::max(end, any_retained_until_);
+        if (rank == 0) crash_[index].publish(series.worst[0]);
     }
     void observe_locked(Metric metric, std::uint64_t frame, std::uint64_t epoch, Time now, const Image *image = nullptr) {
         auto &previous = previous_[static_cast<unsigned>(metric)];
@@ -159,16 +171,21 @@ class Session {
             interval(metric, frame, epoch, previous.time, now, previous.frame, previous.epoch, image);
         previous = {frame, epoch, now, true, image ? *image : Image{}};
     }
-    void image_visible_locked(const Source &entry, std::uint64_t frame, std::uint64_t epoch, Time now) {
+    Clock::duration paused_at(Time now) const {
+        return paused_total_ + (paused_ ? std::max(now - pause_started_, Clock::duration{}) : Clock::duration{});
+    }
+    Time active_start(Time stamp, Clock::duration already_paused) const {
+        // An ongoing pause still exposes the first menu Present. Only a
+        // finished dwell can be removed from an interval at the next resume.
+        return stamp + std::max(paused_total_ - already_paused, Clock::duration{});
+    }
+    void image_visible_locked(const SourceReceipt &entry, Time now) {
         if (!entry.image || shown_image_.same(entry.image)) return;
         if (entry.image.selected != Time{})
-            interval(Metric::image_to_present, frame, epoch, entry.image.selected, now, 0, 0, &entry.image);
-        observe_locked(Metric::new_image_present_gap, frame, epoch, now, &entry.image);
+            interval(Metric::image_to_present, entry.frame, entry.epoch,
+                     active_start(entry.image.selected, entry.image.paused_at_selection), now, 0, 0, &entry.image);
+        observe_locked(Metric::new_image_present_gap, entry.frame, entry.epoch, now, &entry.image);
         shown_image_ = entry.image;
-    }
-    Source *source(std::uint64_t frame, std::uint64_t epoch) {
-        auto &entry = sources_[frame % sources_.size()];
-        return entry.valid && entry.frame == frame && entry.epoch == epoch ? &entry : nullptr;
     }
 
 public:
@@ -182,7 +199,7 @@ public:
                         std::uint64_t serial, std::uint32_t counter, Time now = Clock::now()) {
         if (!serial || !epoch || !lifetime) return;
         std::lock_guard lock(mutex_);
-        const Image image{serial, lifetime, epoch, counter, now};
+        const Image image{serial, lifetime, epoch, counter, now, paused_at(now)};
         if (current_image_.same(image)) return;
         current_image_ = image;
         observe_locked(Metric::image_publish_gap, frame, epoch, now, &image);
@@ -193,12 +210,14 @@ public:
     }
     // Source authoring is complete, immediately before the ordered FIFO post.
     // This precedes publication because the consumer may run before post returns.
-    void ready(std::uint64_t frame, std::uint64_t epoch, Time now = Clock::now()) {
-        if (!frame) return;
+    SourceReceipt ready(std::uint64_t frame, std::uint64_t epoch, Time now = Clock::now()) {
+        if (!frame) return {};
         std::lock_guard lock(mutex_);
-        if (source(frame, epoch)) return;
-        sources_[frame % sources_.size()] = {frame, epoch, now, true, false, false, current_image_};
-        observe_locked(Metric::source_ready_gap, frame, epoch, now);
+        if (last_ready_.frame != frame || last_ready_.epoch != epoch) {
+            last_ready_ = {frame, epoch, now, paused_at(now), current_image_};
+            observe_locked(Metric::source_ready_gap, frame, epoch, now);
+        }
+        return last_ready_;
     }
     // FIFO post returned. A source receipt can already exist; this timestamp
     // never substitutes for the ready timestamp or invents a negative queue wait.
@@ -206,33 +225,28 @@ public:
         if (!frame) return;
         observe(Metric::source_publish_gap, frame, epoch, now);
     }
-    void received(std::uint64_t frame, std::uint64_t epoch, Time now = Clock::now()) {
-        if (!frame) return;
+    void received(const SourceReceipt &entry, Time now = Clock::now()) {
+        if (!entry.frame) return;
         std::lock_guard lock(mutex_);
-        auto *entry = source(frame, epoch);
-        if (!entry || entry->received) return;
-        entry->received = true;
-        interval(Metric::source_handoff, frame, epoch, entry->ready, now);
+        // The FIFO advances this marker once, even if recording yields.
+        interval(Metric::source_handoff, entry.frame, entry.epoch,
+                 active_start(entry.ready, entry.paused_at_ready), now);
     }
-    void acknowledged(std::uint64_t frame, std::uint64_t epoch, bool success, Time now = Clock::now()) {
-        if (!frame) return; // visual-only updates do not advance the EE clock
+    void acknowledged(const SourceReceipt &entry, bool success, Time now = Clock::now()) {
+        if (!entry.frame) return;
         std::lock_guard lock(mutex_);
         if (!success) { ++failed_sources_; return; }
-        auto *entry = source(frame, epoch);
-        if (entry && entry->shown) return;
-        if (entry) {
-            entry->shown = true;
-            interval(Metric::source_to_present, frame, epoch, entry->ready, now, 0, 0, &entry->image);
-            image_visible_locked(*entry, frame, epoch, now);
-        } else ++missing_sources_;
-        observe_locked(Metric::source_present_gap, frame, epoch, now);
+        const auto &previous = previous_[static_cast<unsigned>(Metric::source_present_gap)];
+        if (previous.valid && previous.frame == entry.frame && previous.epoch == entry.epoch) return;
+        interval(Metric::source_to_present, entry.frame, entry.epoch,
+                 active_start(entry.ready, entry.paused_at_ready), now, 0, 0, &entry.image);
+        image_visible_locked(entry, now);
+        observe_locked(Metric::source_present_gap, entry.frame, entry.epoch, now);
     }
-    // Discrete display-bank visibility is distinct from continuously sampled
-    // world state. A later successful output does not revive a failed ACK.
-    void image_visible(std::uint64_t frame, std::uint64_t epoch, Time now = Clock::now()) {
-        if (!frame) return;
+    void image_visible(const SourceReceipt &entry, Time now = Clock::now()) {
+        if (!entry.frame) return;
         std::lock_guard lock(mutex_);
-        if (const auto *entry = source(frame, epoch)) image_visible_locked(*entry, frame, epoch, now);
+        image_visible_locked(entry, now);
     }
     // CPU wall time covers evaluation, command recording and queue submission;
     // drawable acquisition and physical display latency are separate quantities.
@@ -264,10 +278,13 @@ public:
         recent_size_ = std::min(recent_size_ + 1, recent_.size());
         // A phase may finish after a boundary on another thread. Attach it to
         // retained intervals then as well, preserving the original begin/end.
+        if (span.begin >= any_retained_until_) return;
         for (std::size_t i = 0; i != metric_count; ++i) {
             auto &series = series_[i];
+            if (!series.retained || span.begin >= retained_until_[i]) continue;
+            const auto previous = series.worst[0].reasons[0].overlap;
             for (std::size_t n = 0; n != series.retained; ++n) attach(series.worst[n], span);
-            if (series.retained) crash_[i].publish(series.worst[0]);
+            if (series.worst[0].reasons[0].overlap > previous) crash_[i].publish(series.worst[0]);
         }
     }
     void pause(bool paused, Time now = Clock::now()) {
@@ -276,6 +293,7 @@ public:
         deliberate_pauses_ += paused;
         paused_ = paused;
         if (paused) { pause_started_ = now; return; }
+        paused_total_ += std::max(now - pause_started_, Clock::duration{});
         resumed_at_ = now;
         // Exclude only the intentional producer dwell. Output remains live:
         // its first menu Present, slow rendering and already queued handoffs
@@ -287,11 +305,7 @@ public:
         for (std::size_t i = 0; i != metric_count; ++i)
             if (i != static_cast<unsigned>(Metric::present_gap) && previous_[i].valid)
                 omit_dwell(previous_[i].time);
-        for (auto &entry : sources_) if (entry.valid) {
-            omit_dwell(entry.ready);
-            omit_dwell(entry.image.selected);
-        }
-        omit_dwell(current_image_.selected);
+
     }
     Series snapshot(Metric metric) const {
         std::lock_guard lock(mutex_);
@@ -317,8 +331,8 @@ public:
     }
     void write(std::FILE *out) const {
         std::lock_guard lock(mutex_);
-        std::fprintf(out, "[session-timing] failed_sources=%llu unmatched_sources=%llu deliberate_pauses=%llu retained_per_metric=%zu\n",
-            static_cast<unsigned long long>(failed_sources_), static_cast<unsigned long long>(missing_sources_),
+        std::fprintf(out, "[session-timing] failed_sources=%llu deliberate_pauses=%llu retained_per_metric=%zu\n",
+            static_cast<unsigned long long>(failed_sources_),
             static_cast<unsigned long long>(deliberate_pauses_), worst_capacity);
         std::fprintf(out,"[visual-state-timing] presents=%llu changed_states=%llu unknown_states=%llu physical_display_latency=unmeasured\n",
             static_cast<unsigned long long>(visual_presents_),static_cast<unsigned long long>(visual_changes_),

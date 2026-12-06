@@ -70,6 +70,9 @@ std::uint64_t number(std::string_view s, int base) {
     return n;
 }
 ArtProfile read_art_profile(const OverrideSource &source,const Image &image) {
+    // The verified PLAYER bank contains only original DDS extents. Styles
+    // belong to loose authoring roots, where they accompany individual files.
+    if (source.bank) return ArtProfile::original_filter;
     auto path=source.path;path += ".at1style";
     require(!std::filesystem::is_symlink(path),"texture style file must not be a symlink");
     if (!std::filesystem::exists(path)) return ArtProfile::original_filter;
@@ -140,6 +143,41 @@ NormalizedName normalize_dds_name(const std::string &name) {
         return {k.lookup_name(),k.bits};
     } catch (const std::exception &) { return {}; }
 }
+// The package directory describes original, contiguous DDS files. The same
+// DDS reader validates a loose file and a named slice of this owned handle.
+std::vector<OverrideSource> open_locale_bank(const std::filesystem::path &path) {
+    const auto file=std::make_shared<asset_input::File>(path);
+    const auto extent=file->extent();
+    std::array<std::uint8_t,16> header{};
+    std::uint64_t delivered=0;
+    file->read_at(0,header.data(),header.size(),delivered);
+    require(std::memcmp(header.data(),"AT1DDS01",8)==0,"invalid installed texture bank signature");
+    const auto count=dds::detail::u32(header,8), table_bytes=dds::detail::u32(header,12);
+    require(count && count<=4096 && table_bytes>=count*9 && table_bytes<=1u<<20,
+            "installed texture bank directory bounds");
+    std::uint64_t payload=header.size()+table_bytes;
+    require(payload<=extent && extent-payload<=256u<<20,"installed texture bank payload bounds");
+    std::vector<std::uint8_t> index(table_bytes);
+    file->read_at(header.size(),index.data(),index.size(),delivered);
+    std::span<const std::uint8_t> directory(index);
+    std::vector<OverrideSource> result;
+    result.reserve(count);
+    for (unsigned i=0;i<count;++i) {
+        const auto key_bytes=dds::detail::u32(directory,0), bytes=dds::detail::u32(directory,4);
+        directory=directory.subspan(8);
+        require(key_bytes && key_bytes<=96 && key_bytes<=directory.size() && bytes>=128 &&
+                bytes<=64u<<20 && bytes<=extent-payload,"installed texture bank member bounds");
+        std::string key(reinterpret_cast<const char *>(directory.data()),key_bytes);
+        require(!key.starts_with("asset-") && normalize_dds_name(key+".dds").key==key &&
+                (result.empty() || result.back().key<key),"installed texture bank key or ordering");
+        result.push_back({path,OverrideLayer::localization,std::move(key),file,
+                          static_cast<std::uint32_t>(payload),bytes,static_cast<std::uint32_t>(extent)});
+        directory=directory.subspan(key_bytes);
+        payload+=bytes;
+    }
+    require(directory.empty() && payload==extent && file->extent()==extent,"installed texture bank trailing data or changed extent");
+    return result;
+}
 }
 std::string normalize_name(const std::string &name) { return normalize_dds_name(name).key; }
 Image parse_dds(std::span<const std::uint8_t> b) {
@@ -187,23 +225,41 @@ void OverrideResolver::configure(const std::string &root, const std::string &loc
         auto p=selected.path;
         if (layer==OverrideLayer::user_hd && std::filesystem::is_directory(p/"replacements")) p/="replacements";
         require(!std::filesystem::is_symlink(p),"replacement root must not be a symlink");
-        std::unordered_map<std::string,std::filesystem::path> lane;
+        std::vector<OverrideSource> lane;
+        std::filesystem::path bank;
+        bool styles=false;
+        const auto register_key=[&](const NormalizedName &name) {
+            if (name.key.starts_with("asset-")) source_keys=true;
+            else compatible_keys[name.compatible_bits & (signature_count-1)]=true;
+        };
         std::size_t files=0;
         for (const auto &e:std::filesystem::recursive_directory_iterator(p)) {
             require(++files<=100000 && !e.is_symlink(),"replacement root too large or contains symlinks");
             if (!e.is_regular_file()) continue;
+            if (layer==OverrideLayer::localization && e.path()==p/"locale.at1dds") {
+                bank=e.path();
+                continue;
+            }
+            if (layer==OverrideLayer::localization && e.path().extension()==".at1style") styles=true;
             const auto n=e.path().filename().u8string();
-            const auto [key,bits]=normalize_dds_name(std::string(n.begin(),n.end()));
-            // Non-DDS provenance files are not replacements. No wildcard/TBP/name aliases.
-            if (key.empty()) continue;
-            require(lane.emplace(key,e.path()).second,"duplicate normalized replacement key within root");
-            if (key.starts_with("asset-")) source_keys=true;
-            else compatible_keys[bits & (signature_count-1)]=true;
+            auto parsed=normalize_dds_name(std::string(n.begin(),n.end()));
+            if (parsed.key.empty()) continue;
+            register_key(parsed);
+            lane.push_back({e.path(),layer,std::move(parsed.key)});
+        }
+        if (!bank.empty()) {
+            require(lane.empty() && !styles,"installed texture bank conflicts with loose DDS or styles");
+            lane=open_locale_bank(bank);
+            for (const auto &source:lane) register_key(normalize_dds_name(source.key+".dds"));
         }
         require(!lane.empty(),layer==OverrideLayer::localization ? "PS2_AT1_TEXTURE_LOCALE_ROOT contains no supported DDS names" :
                              layer==OverrideLayer::native_fix ? "PS2_AT1_TEXTURE_FIXES_ROOT contains no supported DDS names" :
                                                                 "PS2_NATIVE_TEXTURES contains no supported DDS names");
-        for (const auto &[key,path]:lane) combined.insert_or_assign(key,OverrideSource{path,layer,key});
+        for (auto &source:lane) {
+            const auto [entry,inserted]=combined.try_emplace(source.key);
+            require(inserted || entry->second.layer!=layer,"duplicate normalized replacement key within root");
+            entry->second=std::move(source);
+        }
         return lane.size();
     };
     // Resolve by explicit policy, independent of directory traversal order.
@@ -239,9 +295,10 @@ struct Consumer::Intake {
         });
     }
     static BlockPayload read_blocks(dds::File &input) {
-        std::vector<std::uint32_t> words(input.layout().bytes / 4);
-        input.read_base(words);
-        return BlockPayload(std::move(words));
+        const auto count=input.layout().bytes / 4;
+        auto words=std::make_shared_for_overwrite<std::uint32_t[]>(count);
+        input.read_base({words.get(),count});
+        return BlockPayload(words,count);
     }
     // A full cache can still admit another name for resident bytes. Compare
     // same-size candidates in one bounded read, without allocating a second
@@ -263,10 +320,13 @@ struct Consumer::Intake {
         return candidates.front()->blocks;
     }
     template<class Load>
-    static Intake read_with(const OverrideSource &source, const Load &load) {
+    static Intake read_with(const OverrideSource &source, const Load &load, bool bank_batch=false) {
         Intake result;
         try {
-            dds::File input(source.path, result.read_bytes);
+            if (source.bank && !bank_batch && source.bank->extent()!=source.bank_bytes)
+                throw std::runtime_error("installed texture bank extent changed since admission");
+            dds::File input(source.path, result.read_bytes, source.bank, source.offset, source.bytes,
+                            bank_batch ? source.bank_bytes : 0);
             const auto &layout = input.layout();
             result.bytes = layout.bytes;
             auto blocks = load(input);
@@ -430,7 +490,7 @@ void Consumer::configure(const std::string &root, const std::string &locale_root
                          const std::string &native_fixes_root, UserHdLoading user_hd_loading) {
     worker_.reset();
     enabled_=false; ++generation_; overrides_={}; cache_.clear(); payloads_.clear(); ++payload_revision_;
-    missing_overrides_={}; native_memo_.clear(); stats_={}; locale_extra_=0;
+    selected_overrides_={}; native_memo_.clear(); stats_={}; locale_extra_=0;
     previous_frame_clock_=frame_clock_=clock_;
     frame_requested_=false;
     overrides_.configure(root,locale_root,native_fixes_root);
@@ -454,9 +514,13 @@ void Consumer::prepare_localization() {
     const auto count = overrides_.counts().localization;
     if (!count || !cache_.empty()) return;
     const auto shared = std::min<std::size_t>(budget_/2, 32u << 20);
-    const auto cap = std::max(shared, locale_cap_);
+    const auto sources=overrides_.localization_sources();
+    const bool installed=!sources.empty() && bool(sources.front()->bank);
+    // A selected installation is complete before the first draw. Its export
+    // already bounds the original DDS bytes to 256 MiB in total.
+    const auto cap=installed ? std::size_t(256u<<20) : std::max(shared,locale_cap_);
     constexpr std::size_t file_limit = 512;
-    if (count > file_limit || !cap) {
+    if (!installed && (count > file_limit || !cap)) {
         std::fprintf(stderr,"[native-hd-locale] startup set exceeds file/byte budget; using demand intake\n");
         return;
     }
@@ -465,13 +529,20 @@ void Consumer::prepare_localization() {
     PayloadIndex payloads;
     std::size_t bytes = 0;
     std::uint64_t reads = 0;
+    const auto check_bank=[&] {
+        if (installed && sources.front()->bank->extent()!=sources.front()->bank_bytes)
+            throw std::runtime_error("installed texture bank extent changed during startup");
+    };
+    check_bank();
     try {
-        for (const auto *source : overrides_.localization_sources()) {
+        for (const auto *source : sources) {
             auto intake = Intake::read_with(*source, [&](dds::File &input) -> BlockPayload {
                 const auto n = input.layout().bytes;
                 return n<=cap-bytes ? Intake::read_blocks(input) : Intake::share_blocks(input,payloads);
-            });
+            }, installed);
             reads += intake.read_bytes;
+            if (installed && intake.error) std::rethrow_exception(intake.error);
+            if (installed && !intake.image) throw std::runtime_error("installed texture working set exceeds its declared extent");
             if (intake.error || !intake.image) {
                 // Do not let a partly warmed pack (or a failed speculative
                 // read) change precedence/corruption semantics in gameplay.
@@ -490,10 +561,12 @@ void Consumer::prepare_localization() {
             cached.startup_resident = true;
         }
     } catch (const std::bad_alloc &) {
+        if (installed) throw;
         stats_.dds_read_bytes += reads;
         std::fprintf(stderr,"[native-hd-locale] startup allocation refused; using demand intake\n");
         return;
     }
+    check_bank();
     cache_.swap(staged);
     payloads_.swap(payloads);
     ++payload_revision_;
@@ -530,7 +603,7 @@ void Consumer::publish_ready() {
     }
 }
 void Consumer::reset() {
-    missing_overrides_={};
+    selected_overrides_={};
     native_memo_.clear();
     native_sources_.clear();
 }
@@ -564,7 +637,7 @@ std::uint64_t tim2_probe(unsigned pixels,Read read) {
 }
 void Consumer::bind_sources(std::shared_ptr<const at1::resources::SourceCatalog> catalog) {
     if (source_catalog_==catalog) return;
-    missing_overrides_={};
+    selected_overrides_={};
     source_shapes_.clear();
     source_catalog_=std::move(catalog); native_memo_.clear();
     if (!source_catalog_) return;
@@ -640,7 +713,7 @@ bool native_shape(const Request &r,const owned_image::Texture &texture) {
         image->format==((r.tex0>>20)&63u) && tw<=10 && th<=10 &&
         texture.width>=(1u<<tw) && texture.height>=(1u<<th) &&
         image->width>=texture.width && image->height>=texture.height &&
-        image->pixels && std::uint64_t(image->width)*image->height==image->pixels->samples.size();
+        image->complete();
 }
 }
 std::string Consumer::native_hash(const Request &r,const owned_image::Texture &texture) {
@@ -658,7 +731,7 @@ std::string Consumer::native_hash(const Request &r,const owned_image::Texture &t
         struct IncompleteImage {};
         const auto pixel=[&](unsigned x,unsigned y) {
             if (x>=image.width || y>=image.height) throw IncompleteImage{};
-            return image.pixels->samples[std::size_t(y)*image.width+x];
+            return image.sample(std::size_t(y)*image.width+x);
         };
         const auto block=[&](unsigned x,unsigned y) {
             // Compatibility filenames encode GS block order. Serialize one
@@ -723,7 +796,7 @@ SourceMatch Consumer::native_source_match(const Request &r,const owned_image::Te
     if (image.width<width || image.height<height) return {};
     const auto bucket=source_shapes_.find(tim2_shape(tim2_psm_class(psm),tw,th));
     if (bucket==source_shapes_.end()) return {};
-    const auto pixel=[&](unsigned i) {return image.pixels->samples[std::size_t(i/width)*image.width+i%width];};
+    const auto pixel=[&](unsigned i) {return image.sample(std::size_t(i/width)*image.width+i%width);};
     const auto shortlist=bucket->second.find(tim2_probe(width*height,pixel));
     if (shortlist==bucket->second.end()) return {};
     const auto bits=count==16 ? 4u : count ? 8u : color16 ? 16u : psm==1 ? 24u : 32u;
@@ -749,9 +822,9 @@ std::shared_ptr<const Image> Consumer::lookup_native(const Request &r,const owne
     return lookup_native_selected(r,texture,computed_key,nullptr);
 }
 // A World material retains the immutable image, palette and interpretation
-// together. Repeated draws can reuse a definitive directory miss until the
-// source catalog or pack changes. Pending loads and refusals always retry via
-// the payload owner. Collisions only replace an entry in this bounded cache.
+// together. The directory selection stays fixed until
+// the source catalog or pack changes. The payload owner alone decides residency,
+// refusal and retries. Only selections from the live directory are retained.
 std::shared_ptr<const Image> Consumer::lookup_native(const Request &r,
         const std::shared_ptr<const owned_image::Texture> &texture) {
     if (!enabled_ || !texture) return {};
@@ -760,14 +833,14 @@ std::shared_ptr<const Image> Consumer::lookup_native(const Request &r,
         return {};
     }
     const auto address=reinterpret_cast<std::uintptr_t>(texture.get());
-    auto &entry=missing_overrides_[(address>>4 ^ address>>12) % missing_overrides_.size()];
+    auto &entry=selected_overrides_[(address>>4 ^ address>>12) % selected_overrides_.size()];
     if (entry.request==r && entry.texture.lock()==texture) {
         ++stats_.lookup;
-        return {};
+        return entry.source ? lookup_resolved(*entry.source,nullptr) : nullptr;
     }
-    bool missing=false;
-    auto image=lookup_native_selected(r,*texture,nullptr,nullptr,&missing);
-    if (missing) entry={r,texture};
+    std::optional<const OverrideSource *> selection;
+    auto image=lookup_native_selected(r,*texture,nullptr,nullptr,&selection);
+    if (selection) entry={*selection,r,texture};
     return image;
 }
 Consumer::NativeMemo &Consumer::native_memo(const Request &r,const owned_image::Texture &texture) {
@@ -803,7 +876,8 @@ SourceMatch Consumer::source_match_native(const Request &r,const owned_image::Te
     } catch (const std::bad_alloc &) { return {}; }
 }
 std::shared_ptr<const Image> Consumer::lookup_native_selected(const Request &r,const owned_image::Texture &texture,
-                                                             std::string *computed_key,bool *refused,bool *missing) {
+                                                             std::string *computed_key,bool *refused,
+                                                             std::optional<const OverrideSource *> *selection) {
     if (refused) *refused=false;
     if (computed_key) computed_key->clear();
     if (!enabled_) return {};
@@ -828,14 +902,12 @@ std::shared_ptr<const Image> Consumer::lookup_native_selected(const Request &r,c
         if (computed_key) *computed_key=memo.key;
         if (memo.key.empty() && memo.source_key.empty()) {
             if (try_compatible) ++stats_.reject;
-            else if (missing) *missing=true;
+            else if (selection) *selection=nullptr;
             return {};
         }
         const auto *file=overrides_.resolve(memo.key,memo.source_key);
-        if (!file) {
-            if (missing) *missing=true;
-            return {};
-        }
+        if (selection) *selection=file;
+        if (!file) return {};
         return lookup_resolved(*file,refused);
     } catch (const std::bad_alloc &) {
         if (refused) *refused=true;
@@ -1057,7 +1129,7 @@ std::shared_ptr<const TextureSnapshot> Consumer::snapshot_native_region(const Re
         // including when a DDS replacement is already resident.
         if (!replacement || count) {
             for (unsigned y=0;y<used.height;++y) for (unsigned x=0;x<used.width;++x) {
-                auto value=image.pixels->samples[std::size_t(used.y+y)*image.width+used.x+x];
+                auto value=image.sample(std::size_t(used.y+y)*image.width+used.x+x);
                 if (count) {
                     const auto index=texture.palette_first+(value&(count-1));
                     if (!texture.palette->valid[index]) return fail(SnapshotStatus::unknown_palette);

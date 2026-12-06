@@ -3,6 +3,7 @@
 #include "at1/visual_scene.hpp"
 #include <limits>
 #include <stdexcept>
+#include <string>
 #include <vector>
 
 namespace ps2::renderer::gpu {
@@ -36,7 +37,11 @@ public:
         x_scale_=source->views().x_scale;
     }
     void reset() noexcept {
-        for (auto &slot:slots_)slot.recording.reset();
+        ++reset_epoch_;
+        for (auto &slot:slots_) {
+            slot.recording.reset();
+            if (slot.target)slot.target->recording.reset();
+        }
         last_slot_=nullptr;scene_.reset();
     }
     const Scene::Lease &scene() const noexcept { return scene_; }
@@ -70,18 +75,38 @@ public:
         return owner->black_content_bounds(*slot.target);
     }
 
-    bool record(Slot &slot,Fence completed,std::int64_t time,At1VkEncoder encoder,bool incremental) const {
-        if (incremental && slot.recording && slot.submitted.reached_by(completed))
-            return scene_->record_over(*slot.recording,time,encoder,*slot.target);
-        return scene_->record_at(time,encoder,*slot.target);
+    void record(Slot &slot,Fence completed,std::int64_t time,At1VkEncoder encoder,bool incremental) const {
+        if (!scene_ || !matches(slot)) throw std::logic_error("Visual output slot does not own the published chart");
+        const bool over_previous=incremental && slot.recording && slot.submitted.reached_by(completed);
+        const bool recorded=over_previous ? scene_->record_over(*slot.recording,time,encoder,*slot.target) :
+            scene_->record_at(time,encoder,*slot.target);
+        if (!recorded) throw std::runtime_error("Visual recorder returned without completing target generation "+
+            std::to_string(slot.target->generation())+" for layout "+std::to_string(layout_.generation));
+    }
+
+    // FIFO publication may select another scene before Vulkan admits this
+    // recording. Retain the exact owner, including across a display reset.
+    struct Submission {
+        Slot *slot{};
+        Scene::Lease scene;
+        std::uint64_t reset_epoch{};
+        bool reused{};
+    };
+    Submission submission(Slot &slot,bool reused) const {
+        return {&slot,scene_,reset_epoch_,reused};
+    }
+    void submitted(const Submission &recording,Fence fence) {
+        auto &slot=*recording.slot;
+        slot.submitted=fence;
+        if (recording.reset_epoch!=reset_epoch_) return;
+        last_slot_=&slot;
+        if (recording.reused) return;
+        recording.scene->recording_submitted(*slot.target);
+        slot.recording=recording.scene->reusable_recording(*slot.target) ? recording.scene : nullptr;
     }
 
     void submitted(Slot &slot,Fence fence,bool reused) {
-        slot.submitted=fence;
-        last_slot_=&slot;
-        if (reused) return; // same queue: the read extends the slot's last consumer
-        scene_->recording_submitted(*slot.target);
-        slot.recording=scene_->reusable_recording(*slot.target) ? scene_ : nullptr;
+        submitted(submission(slot,reused),fence);
     }
 
     // The render owner selects a slot before acquiring a drawable. It owns
@@ -109,7 +134,6 @@ public:
         if (same_extent) {
             auto target=Target::retain(layout,next_generation_,same_extent->target->color(),
                 same_extent->target->depth(),depth_max_,x_scale_);
-            if (!target) throw std::runtime_error("cannot bind existing visual images to the new layout");
             replace_target(*same_extent,std::move(target));
             return same_extent;
         }
@@ -127,7 +151,6 @@ public:
         Texture depth(at1VkDeviceCreateTexture(device_,&desc),at1VkTextureRelease);
         if (!color || !depth) throw std::runtime_error("cannot allocate visual color/depth images");
         auto target=Target::retain(layout,next_generation_,color.get(),depth.get(),depth_max_,x_scale_);
-        if (!target) throw std::runtime_error("cannot create visual image views");
         auto group=make_group(target->views().color);
         if (!group) throw std::runtime_error("cannot sample visual color image");
         if (free_slot->group) at1VkDescriptorSetRelease(free_slot->group);
@@ -139,6 +162,7 @@ public:
 private:
     void replace_target(Slot &slot,Target::Lease target) noexcept {
         slot.recording.reset();
+        if (slot.target)slot.target->recording.reset();
         slot.paint_serial=slot.base_paint_serial=0;
         slot.changed_pixels.reset();
         slot.target=std::move(target);
@@ -154,6 +178,7 @@ private:
     At1VkDevice device_;
     Scene::Lease scene_;
     Slot *last_slot_{};
+    std::uint64_t reset_epoch_{};
     ::at1::vulkan_scene::VisualLayout layout_{};
     std::uint32_t depth_max_{};
     float x_scale_{};

@@ -98,7 +98,7 @@ public:
 
 struct DecodedTexture {
     At1VkTexture texture{};
-    std::shared_ptr<const native_image::Palette> palette;
+    std::shared_ptr<const native_image::Palette> palette_contents;
     // Immutable sample-domain bound, including all uploaded mip levels.
     // A material can prove ordinary opacity without rereading the image or
     // palette on every source or interpolated draw.
@@ -111,16 +111,23 @@ struct DecodedTexture {
     }
 };
 
-inline std::shared_ptr<DecodedTexture> make_sampled_texture(At1VkDevice device,
+inline At1VkTexture allocate_sampled_texture(At1VkDevice device,
         At1VkTextureFormat format,unsigned width,unsigned height,unsigned levels) {
     auto desc=AT1_VK_TEXTURE_DESCRIPTOR_INIT;
     desc.size={width,height,1};
     desc.mipLevelCount=levels;
     desc.format=format;
     desc.usage=At1VkTextureUsage_CopyDst|At1VkTextureUsage_TextureBinding;
+    const hitch_history::Scope allocate("sampled-image-allocation","graphics",tail_trace::source_frame,width,height);
+    auto texture=at1VkDeviceCreateTexture(device,&desc);
+    if(!texture)throw std::runtime_error("Cannot allocate native sampled texture");
+    return texture;
+}
+
+inline std::shared_ptr<DecodedTexture> make_sampled_texture(At1VkDevice device,
+        At1VkTextureFormat format,unsigned width,unsigned height,unsigned levels) {
     auto value=std::make_shared<DecodedTexture>();
-    value->texture=at1VkDeviceCreateTexture(device,&desc);
-    if(!value->texture)throw std::runtime_error("Cannot allocate native sampled texture");
+    value->texture=allocate_sampled_texture(device,format,width,height,levels);
     return value;
 }
 
@@ -131,20 +138,56 @@ inline void upload_sampled_texture(At1VkDevice device,At1VkTexture texture,unsig
     copy.mipLevel=level;
     auto layout=AT1_VK_TEXEL_COPY_BUFFER_LAYOUT_INIT;
     const At1VkExtent3D extent{width,height,1};
-    at1VkUploadTexture(device,&copy,words.data(),words.size_bytes(),&layout,&extent);
+    if(!at1VkUploadTexture(device,&copy,words.data(),words.size_bytes(),&layout,&extent))
+        throw std::runtime_error("Cannot upload native replacement texture");
 }
 
 class TextureDecoder {
+    using ReleaseBindings=void (*)(const std::shared_ptr<DecodedTexture> &);
+    ReleaseBindings release_cached_bindings_{};
     At1VkDevice device_{};
     std::array<At1VkSampler,4> linear_samplers_{};
     bool supports_bc_{};
+    struct StorageLayout {
+        At1VkTextureFormat format{};
+        unsigned width{},height{},levels{};
+        auto operator<=>(const StorageLayout &) const = default;
+    };
+    struct OwnedEntry;
+    using StorageIndex=std::multimap<StorageLayout,OwnedEntry *>;
+    StorageIndex storage_;
     struct OwnedEntry {
         // The scene owns live results even after the cache gives up its
         // retention. Forgetting that identity would upload a second copy.
+        std::weak_ptr<const void> source;
+        std::vector<std::weak_ptr<const native_image::Image>> lower_mips;
+        std::optional<std::weak_ptr<const native_image::Palette>> palette_publication;
         std::weak_ptr<DecodedTexture> resident;
         std::shared_ptr<DecodedTexture> retained;
+        StorageLayout layout;
+        StorageIndex::iterator storage;
         std::uint64_t bytes{};
         OwnedEntry *previous{},*next{};
+        void observe(const std::weak_ptr<const void> &payload) {
+            if(source.expired())source=payload;
+        }
+        void observe(const native_image::Texture &input) {
+            const auto published=[](const auto &image) -> const auto & {
+                return image->pixel_source ? image->pixel_source : image;
+            };
+            if(source.expired())source=published(input.images[0]);
+            if (input.palette && (!palette_publication || palette_publication->expired()))
+                palette_publication=input.palette;
+            lower_mips.resize(input.levels-1);
+            for(unsigned i=1;i<input.levels;++i)
+                if(lower_mips[i-1].expired())lower_mips[i-1]=published(input.images[i]);
+        }
+        bool has_live_source() const {
+            // A mip or CLUT change can retire an entire sampled revision
+            // while the base-level image continues to be used by the game.
+            if(source.expired() || (palette_publication && palette_publication->expired()))return false;
+            return std::ranges::none_of(lower_mips,[](const auto &mip){return mip.expired();});
+        }
     };
     std::map<native_image::Texture::Key,OwnedEntry> owned_;
     native_image::Texture::Key owned_cursor_{};
@@ -179,13 +222,17 @@ class TextureDecoder {
         else oldest_=&entry;
         newest_=&entry;
     }
+    void unretain(OwnedEntry &entry) {
+        storage_.erase(entry.storage);
+        unlink(entry);
+        retained_bytes_-=entry.bytes;
+        entry.retained.reset();
+    }
     void make_room(std::uint64_t incoming) {
         if(incoming>budget_)return; // required oversized leases do not replace the cache
         while(oldest_ && retained_bytes_+incoming>budget_) {
             auto &old=*oldest_;
-            unlink(old);
-            retained_bytes_-=old.bytes;
-            old.retained.reset();
+            unretain(old);
             ++budget_evictions_;
         }
     }
@@ -194,25 +241,32 @@ class TextureDecoder {
             if(newest_!=&entry) {unlink(entry);append(entry);}
         } else if(value->bytes<=budget_) {
             make_room(value->bytes);
+            entry.storage=storage_.emplace(entry.layout,&entry);
             entry.retained=value;
             append(entry);
             retained_bytes_+=value->bytes;
         }
     }
-    template<class Map>
-    std::shared_ptr<DecodedTexture> reuse(Map &entries,const typename Map::key_type &key) {
+    template<class Map,class SourceOwner>
+    std::shared_ptr<DecodedTexture> reuse(Map &entries,const typename Map::key_type &key,
+                                          const SourceOwner &source) {
         const auto found=entries.find(key);
         if(found==entries.end())return {};
         if(auto value=found->second.resident.lock()) {
+            // A history hit can republish identical bytes after their previous
+            // logical lifetime ended, while the decoded allocation is still warm.
+            found->second.observe(source);
             retain(found->second,value);
             return value;
         }
         entries.erase(found);
         return {};
     }
-    template<class Map>
-    void remember(Map &entries,const typename Map::key_type &key,const std::shared_ptr<DecodedTexture> &value) {
+    template<class Map,class SourceOwner>
+    void remember(Map &entries,const typename Map::key_type &key,const std::shared_ptr<DecodedTexture> &value,
+                  const SourceOwner &source,StorageLayout layout) {
         auto &entry=entries.try_emplace(key).first->second;
+        entry.layout=layout;entry.observe(source);
         entry.resident=value;entry.bytes=value->bytes;
         retain(entry,value);
     }
@@ -227,7 +281,34 @@ class TextureDecoder {
             if(old->second.resident.expired())entries.erase(old);
         }
     }
-    void prune() {prune(owned_,owned_cursor_);prune(replacements_,replacement_cursor_);}
+    At1VkTexture take_retired(const StorageLayout &layout) {
+        prune(owned_,owned_cursor_);
+        prune(replacements_,replacement_cursor_);
+        // Identity cleanup is incremental. Physical allocation is decided by
+        // every compatible retained image, including entries in the other cache.
+        const auto [begin,end]=storage_.equal_range(layout);
+        for(auto candidate=begin;candidate!=end;++candidate) {
+            auto &entry=*candidate->second;
+            if(entry.has_live_source())continue;
+            if(entry.retained.use_count()!=1 && release_cached_bindings_)
+                release_cached_bindings_(entry.retained);
+            if(entry.retained.use_count()!=1)continue;
+            if(auto texture=at1VkTakeRetiredSampledTexture(&entry.retained->texture,
+                    layout.format,layout.width,layout.height,layout.levels)) {
+                unretain(entry);
+                return texture;
+            }
+        }
+        return {};
+    }
+    std::shared_ptr<DecodedTexture> sampled(const StorageLayout &layout,std::uint64_t bytes) {
+        auto result=std::make_shared<DecodedTexture>();
+        result->texture=take_retired(layout);
+        make_room(bytes);
+        if(!result->texture)
+            result->texture=allocate_sampled_texture(device_,layout.format,layout.width,layout.height,layout.levels);
+        return result;
+    }
 
 public:
     struct CacheUsage { std::uint64_t bytes,budget_evictions; };
@@ -238,13 +319,14 @@ public:
         for(const auto &[key,entry]:replacements_)if(!entry.resident.expired())live+=entry.bytes;
         return {live,budget_evictions_};
     }
-    TextureDecoder()=default;
+    explicit TextureDecoder(ReleaseBindings release_cached_bindings=nullptr)
+        :release_cached_bindings_(release_cached_bindings) {}
     TextureDecoder(const TextureDecoder &)=delete;
     TextureDecoder &operator=(const TextureDecoder &)=delete;
     ~TextureDecoder() {reset();}
     void reset() {
         oldest_=newest_=nullptr;
-        owned_.clear();replacements_.clear();
+        storage_.clear();owned_.clear();replacements_.clear();
         owned_cursor_={};replacement_cursor_={};
         retained_bytes_=0;device_=nullptr;supports_bc_=false;
         for(auto &sampler:linear_samplers_) {
@@ -278,10 +360,9 @@ public:
     // mip can store every authored ceil-halved source level.
     std::shared_ptr<DecodedTexture> acquire(const native_image::Texture &source) {
         const auto key=source.decoded_key();
-        if(auto value=reuse(owned_,key))return value;
-        const hitch_history::Scope prepare("texture-prepare","window",tail_trace::source_frame,
+        if(auto value=reuse(owned_,key,source))return value;
+        const hitch_history::Scope prepare("texture-prepare","graphics",tail_trace::source_frame,
             source.images[0] ? source.images[0]->id : 0,std::uint64_t(source.width)*source.height);
-        prune();
         const auto mip_extent=1u<<(source.levels-1);
         auto width=source.width,height=source.height;
         if(source.levels>1) {
@@ -309,6 +390,8 @@ public:
                 // A vertical crop is a prefix; a narrower row or padded mip is not.
                 words=std::span(image.pixels->samples).first(std::size_t(w)*h);
             } else {
+                const hitch_history::Scope decode("texture-decode","graphics",tail_trace::source_frame,
+                    image.pixels->revision,source.palette ? source.palette->revision : 0);
                 auto decoded=native_image::decode(image,source.palette.get(),
                     std::uint64_t(source.texa&255u)|(std::uint64_t((source.texa>>8)&255u)<<32),
                     source.aem,w,h,source.palette_format,source.palette_first);
@@ -317,9 +400,13 @@ public:
                 words=pixels[i];
             }
             auto *binary=i==0 ? &binary_level_zero : nullptr;
-            const auto level_alpha=atlas ? atlas_opacity.analyze(words,w,h,binary) :
-                pc_material::alpha_range(words,binary);
-            alpha=i ? pc_material::unite(alpha,level_alpha) : level_alpha;
+            {
+                const hitch_history::Scope opacity("texture-alpha-coverage","graphics",tail_trace::source_frame,
+                    image.pixels->revision,source.palette ? source.palette->revision : 0);
+                const auto level_alpha=atlas ? atlas_opacity.analyze(words,w,h,binary) :
+                    pc_material::alpha_range(words,binary);
+                alpha=i ? pc_material::unite(alpha,level_alpha) : level_alpha;
+            }
             if(w!=physical_w || h!=physical_h) {
                 // Expand from the last row so later destinations cannot
                 // overwrite the original rows that are still needed.
@@ -337,18 +424,22 @@ public:
             mips[i]={words.data(),words.size()};
             bytes+=words.size_bytes();
         }
-        make_room(bytes);
-        auto value=make_sampled_texture(device_,At1VkTextureFormat_RGBA8Unorm,width,height,source.levels);
-        if(!at1VkUploadRgba8MipChain(device_,value->texture,source.levels,mips.data()))
-            throw std::runtime_error("Cannot upload native sampled texture");
+        const StorageLayout layout{At1VkTextureFormat_RGBA8Unorm,width,height,source.levels};
+        auto value=sampled(layout,bytes);
+        {
+            const hitch_history::Scope upload("texture-mip-upload","graphics",tail_trace::source_frame,
+                source.images[0]->pixels->revision,bytes);
+            if(!at1VkUploadRgba8MipChain(device_,value->texture,source.levels,mips.data()))
+                throw std::runtime_error("Cannot upload native sampled texture");
+        }
         value->bytes=bytes;
         value->alpha=alpha;
         value->binary_level_zero=binary_level_zero;
         value->atlas_opacity=std::move(atlas_opacity);
         // The interner only holds weak palette identities. Keep the identity
         // reusable as long as the corresponding sampled result can be reused.
-        value->palette=source.palette;
-        remember(owned_,key,value);
+        if(source.palette)value->palette_contents=source.palette->contents.lock();
+        remember(owned_,key,value,source,layout);
         return value;
     }
 
@@ -359,10 +450,9 @@ public:
         const bool transcode=compressed && (!supports_bc_ || (source->format==3 && exact_alpha));
         const ReplacementKey key{source->blocks.storage_identity(),source->blocks.data(),
             {source->width,source->height,source->format,transcode}};
-        if(auto value=reuse(replacements_,key))return value;
-        const hitch_history::Scope prepare("texture-replacement-prepare","window",tail_trace::source_frame,
+        if(auto value=reuse(replacements_,key,key.payload))return value;
+        const hitch_history::Scope prepare("texture-replacement-prepare","graphics",tail_trace::source_frame,
             source->blocks.size()*sizeof(std::uint32_t),std::uint64_t(source->width)*source->height);
-        prune();
         const At1VkTextureFormat formats[]{At1VkTextureFormat_BC1RGBAUnorm,At1VkTextureFormat_BC2RGBAUnorm,
             At1VkTextureFormat_BC3RGBAUnorm,At1VkTextureFormat_RGBA8Unorm,At1VkTextureFormat_BGRA8Unorm};
         if(source->format<1 || source->format>std::size(formats))
@@ -382,8 +472,8 @@ public:
             width=(width+3u)&~3u;
             height=(height+3u)&~3u;
         }
-        make_room(words.size_bytes());
-        auto value=make_sampled_texture(device_,format,width,height,1);
+        const StorageLayout layout{format,width,height,1};
+        auto value=sampled(layout,words.size_bytes());
         upload_sampled_texture(device_,value->texture,0,width,height,words);
         value->bytes=words.size_bytes();
         // Native compressed sampling is bounded by bytes. Uncompressed and
@@ -391,7 +481,7 @@ public:
         // the same one-time upload boundary; BC blocks are never decoded only
         // to make a material classification less conservative.
         if (!compressed || transcode) value->alpha=pc_material::alpha_range(words);
-        remember(replacements_,key,value);
+        remember(replacements_,key,value,key.payload,layout);
         return value;
     }
 

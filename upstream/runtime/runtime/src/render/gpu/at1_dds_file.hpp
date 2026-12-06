@@ -2,7 +2,8 @@
 #include "at1_dds.hpp"
 #include <array>
 #include <filesystem>
-#include <fstream>
+#include <memory>
+#include "../at1_asset_input.hpp"
 
 namespace at1::dds {
 // Opened-file intake, independent of texture keys, cache budgets and VRAM.
@@ -13,21 +14,15 @@ public:
     static constexpr std::size_t maximum_bytes=128u<<20;
     // delivered_bytes counts bytes returned to the consumer, including failed
     // partial reads, not physical disk traffic. It must outlive this reader.
-    File(const std::filesystem::path &path,std::uint64_t &delivered_bytes)
-        : delivered_bytes_(delivered_bytes) {
-#ifdef _WIN32
-        // The Windows SDK's libc++ refills its file buffer during a large
-        // read(). Use bounded larger refills to avoid thousands of small UNC
-        // reads. This does not change header admission or delivered bytes.
-        stream_.rdbuf()->pubsetbuf(nullptr, 64 * 1024);
-#endif
-        stream_.open(path,std::ios::binary|std::ios::ate);
-        detail::require(bool(stream_),"cannot open DDS");
-        extent_=stream_.tellg();
-        detail::require(extent_>=0 && extent_<=std::streamoff(maximum_bytes),"DDS file exceeds bounded intake");
-        const auto size=static_cast<std::size_t>(extent_);
-        detail::require(size>=128,"invalid DDS header");
-        stream_.seekg(0);
+    File(const std::filesystem::path &path,std::uint64_t &delivered_bytes,
+         std::shared_ptr<asset_input::File> bank={},std::uint64_t offset=0,std::uint32_t member_size=0, std::uint32_t admitted_bank_bytes=0)
+        : file_(bank ? bank : std::make_shared<asset_input::File>(path)), delivered_bytes_(delivered_bytes),
+          extent_(admitted_bank_bytes ? admitted_bank_bytes : file_->extent()), cursor_(offset),
+          checked_by_batch_(admitted_bank_bytes!=0) {
+        const std::uint64_t length=bank ? member_size : extent_;
+        detail::require(offset<=extent_ && length<=extent_-offset,"DDS member outside opened texture bank");
+        detail::require(length>=128 && length<=maximum_bytes,"DDS file size outside bounded intake");
+        const auto size=static_cast<std::size_t>(length);
         std::array<std::uint8_t,148> header{};
         read_exact(header.data(),128);
         const auto n=header_size(header);
@@ -70,18 +65,16 @@ private:
     void verify_extent() {
         // The extent belongs to this opened file, not a separate path stat.
         // Also detect truncation/growth of mip bytes that were not consumed.
-        stream_.seekg(0,std::ios::end);
-        detail::require(bool(stream_) && stream_.tellg()==extent_,"DDS extent changed during read");
+        detail::require(checked_by_batch_ || file_->extent()==extent_,"DDS extent changed during read");
     }
-    std::ifstream stream_;
+    std::shared_ptr<asset_input::File> file_;
     std::uint64_t &delivered_bytes_;
+    std::uint64_t extent_, cursor_;
     Layout layout_{};
-    std::streamoff extent_{};
-    bool consumed_{};
+    bool checked_by_batch_{}, consumed_{};
     void read_exact(void *destination,std::size_t bytes) {
-        stream_.read(static_cast<char *>(destination),std::streamsize(bytes));
-        delivered_bytes_+=static_cast<std::uint64_t>(stream_.gcount());
-        detail::require(bool(stream_),"cannot read DDS");
+        file_->read_at(cursor_,destination,bytes,delivered_bytes_);
+        cursor_+=bytes;
     }
 };
 }

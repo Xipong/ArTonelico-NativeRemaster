@@ -1,4 +1,5 @@
 #pragma once
+#include <stdexcept>
 #include <atomic>
 #include <bitset>
 // Native PC scene resources and ordered submission into the GPU command stream.
@@ -217,9 +218,23 @@ at1::dialogue_scene::Receipt scene_dialogue_selected();
 
 struct ScenePicture {
     std::uint32_t width = 0, height = 0, triangles = 0, rgba8_draws = 0, sprites = 0, canvases = 0;
-    const char *reason = "no eligible scene content";
+    enum class Selection { current,retained,no_owner,no_image,logical_extent,no_chart };
+    Selection selection{Selection::no_owner};
+    bool selected() const {return selection==Selection::current || selection==Selection::retained;}
+    const char *reason() const {
+        switch(selection) {
+        case Selection::current: return "native target";
+        case Selection::retained: return "native retained target";
+        case Selection::no_owner: return "no active or retained bank owns the source color";
+        case Selection::no_image: return "source color owner has no image";
+        case Selection::logical_extent: return "source and color owner logical extents differ";
+        case Selection::no_chart: return "source color owner has no drawable chart";
+        }
+        throw std::logic_error("Invalid native scanout selection");
+    }
     std::uint32_t detail[6]{};
-    std::uint64_t audit_bank = 0; // render attachment generation, not source frame
+    std::uint64_t generation = 0; // matching color owner, including an incompatible logical extent
+    std::uint32_t owner_width{},owner_height{};
 };
 // Select the source-owned color resource and its exact logical viewport.
 ScenePicture scene_picture(const SceneDisplay &d, bool non_movie_source = false, bool audit = false);
@@ -329,6 +344,7 @@ struct VisualPublication {
     ::at1::vulkan_scene::VisualScene::Lease scene;
     bool source_pixels_current{};
     std::optional<std::int64_t> fixed_sample_ns;
+    std::uint64_t source_content{}; // exact fingerprint captured by the physical recorder
 };
 // Visual evaluation is always active. Reset only at an owner/device boundary.
 void scene_visual_reset() noexcept;
@@ -355,6 +371,9 @@ std::size_t pending_world_draws();
 bool scene_before(std::uint32_t command);
 // Borrow mutable native party parameters only during synchronous preparation.
 void scene_prepare(std::span<ScenePartyParam> params={});
+// Propagate ordered color/alpha facts on the source tape before GPU admission.
+bool scene_plan_until(std::uint32_t upto,std::span<const ScenePartyParam> params,
+                      std::chrono::steady_clock::time_point deadline);
 
 // Encode scene work directly into the caller's ordered native command list.
 struct SceneCanvasData {

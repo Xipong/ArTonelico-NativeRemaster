@@ -434,8 +434,7 @@ void SoundPipe::render(std::int16_t *out, std::size_t frames, double now, void (
         }
     }
     // "ran dry": a piece of sound that ended because there was no more (inside this block, or exactly at the end of the one before)
-    std::uint64_t dry = 0;
-    if (playing_ && ((made > 0 && made < frames) || (made == 0 && prev_complete_))) dry = 1;
+    const bool dry = made < frames && (made != 0 || (playing_ && prev_complete_));
     prev_complete_ = made == frames;
     const bool began = made > 0 && !playing_;
     if (began) {
@@ -462,30 +461,28 @@ void SoundPipe::render(std::int16_t *out, std::size_t frames, double now, void (
 
     tempo_.store(tempo, std::memory_order_relaxed);
     position_.store(stretcher_.position(), std::memory_order_release);
-    std::lock_guard<std::mutex> lock(stats_mutex_);
     stats_.played += made;
     if (playing_) stats_.silence += frames - made;
-    stats_.dry += dry;
+    if (dry) {
+        ++stats_.dry;
+        stats_.last_short = {now, last_push_.load(std::memory_order_relaxed), dt, waiting_ms,
+                             frames, made, muted};
+    }
     if (stretcher_.stretching() && made > 0) stats_.stretched += made;
     if (capped && made > 0) stats_.at_cap += made;
     if (made > 0) stats_.slowest = std::min(stats_.slowest, tempo);
     stats_.first = first_;
     stats_.last = now;
     stats_.consumed = stretcher_.position();
-}
-
-bool SoundPipe::try_stats(PipeStats &out) const {
-    std::unique_lock<std::mutex> lock(stats_mutex_, std::try_to_lock);
-    if (!lock.owns_lock()) return false;
-    out = stats_;
-    out.pushed = stretcher_.head();
-    out.dropped = dropped_;
-    return true;
+    snapshots_[write_slot_] = stats_;
+    write_slot_ = exchange_slot_.exchange(write_slot_ | published, std::memory_order_acq_rel) & ~published;
 }
 
 PipeStats SoundPipe::stats() const {
-    std::lock_guard<std::mutex> lock(stats_mutex_);
-    PipeStats copy = stats_;
+    if (exchange_slot_.load(std::memory_order_acquire) & published) {
+        read_slot_ = exchange_slot_.exchange(read_slot_, std::memory_order_acq_rel) & ~published;
+    }
+    PipeStats copy = snapshots_[read_slot_];
     copy.pushed = stretcher_.head();
     copy.dropped = dropped_;
     return copy;

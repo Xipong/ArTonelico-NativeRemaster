@@ -1,4 +1,6 @@
 #include "at1_screen_source.hpp"
+#include "at1_tim2_transfer.hpp"
+#include "at1_surface_resources.hpp"
 #include "at1_geometry.hpp"
 #include "render/gpu/world_mesh_packing.hpp"
 #include "at1_battle_numbers.hpp"
@@ -24,6 +26,7 @@ std::vector<Rendered> rendered;
 extern scene_source::PaletteSource selected;
 extern std::vector<std::string> ui_draws;
 extern unsigned cancelled_dialogues;
+extern std::vector<std::uint64_t> retirements;
 std::vector<std::uint32_t> canvas_pixels;
 std::vector<std::uint64_t> uploaded_meshes;
 bool upload_world_mesh(const scene_source::WorldMeshResource &source,const hw::WorldMeshPack &packed,
@@ -217,5 +220,67 @@ void check_queued_battle_draws() {
     drain();
     assert((gpu::uploaded_meshes==std::vector<std::uint64_t>{1,2,3,4}));
     assert(gpu::canvas_pixels==std::vector<std::uint32_t>{0x80666666});
+
+    // The render owner is paused for a full descriptor teardown and a large
+    // burst of authored state changes. Each observer sees its ordered state.
+    ps2::Cpu cpu{};
+    ps2::scene_source::WorldMaterial settings;
+    using C=ps2::scene_source::WorldMaterialContext;
+    settings.values.contexts[1].fields=C::scissor;
+    ps2::screen_source::Draw draw;
+    draw.count=2;draw.context=1;
+    draw.material.contexts[1].fields=C::blend;
+    draw.material.contexts[1].blend_value=0x44;
+    for (unsigned image=1;image<=1800;++image) {
+        ps2::at1_tim2_transfer::retire.load()(cpu,image*320);
+    }
+    for (unsigned change=1;change<=2400;++change) {
+        settings.values.contexts[1].scissor_value=change;
+        assert(ps2::screen_source::submit_material.load()(cpu,settings));
+        if (change%8==0) assert(ps2::screen_source::submit.load()(cpu,draw));
+    }
+    queue::render().flush();
+    const auto previous=gpu::rendered.size();
+    drain();
+    assert(gpu::retirements.size()==1800);
+    for (unsigned i=0;i<1800;++i) assert(gpu::retirements[i]==(i+1)*320);
+    assert(gpu::rendered.size()==previous+300);
+    for (unsigned i=0;i<300;++i) {
+        const auto &state=gpu::rendered[previous+i].material;
+        assert(state.ctx[1].scissor==(i+1)*8 && state.ctx[1].alpha==0x44);
+    }
+    // A context-only restore sees the preceding display owner. The other
+    // context continues to target its offscreen surface.
+    namespace display=at1::display_resources;
+    namespace surface=at1::surface_resources;
+    const auto epoch=ps2::scene_source::world_epoch.load();
+    display::Owner display_owner;
+    display_owner.initialize(32,epoch,{640,448,display::ColorFormat::rgb8,display::DepthFormat::unsigned16},
+                             {640,448,true,false});
+    const auto display_turn=display_owner.turn(0,{true,0,0},true);
+    assert(display::consumer.load()(display_turn));
+    const auto offscreen=surface::create(64,epoch,{256,256,display::ColorFormat::rgba5551,display::DepthFormat::unsigned32});
+    assert(surface::consumer.load()({offscreen,3,{0,0,256,256},{true,0,0},true,false}));
+    assert(surface::consumer.load()({{},2,{},{},false,true}));
+    assert(ps2::screen_source::submit.load()(cpu,draw));
+    queue::render().flush();
+    drain();
+    const auto &restored=gpu::rendered.back().material;
+    assert(restored.ctx[0].native_color==offscreen->color.value);
+    assert(restored.ctx[1].native_color==display_turn.resources->colors[display_turn.draw_bank].value);
+
+    // An actual FIFO publication or changed epoch terminates an open prefix.
+    settings.values.contexts[1].scissor_value=987;
+    assert(ps2::screen_source::submit_material.load()(cpu,settings));
+    queue::render().flush();
+    drain();
+    assert(g_state.ctx[1].scissor==987);
+    settings.values.contexts[1].scissor_value=654;
+    assert(ps2::screen_source::submit_material.load()(cpu,settings));
+    ps2::scene_source::world_epoch.fetch_add(1);
+    assert(ps2::screen_source::submit.load()(cpu,draw));
+    queue::render().flush();
+    drain();
+    assert(gpu::rendered.back().material.ctx[1].scissor==987);
 
 }

@@ -78,7 +78,7 @@ std::string name(std::span<const std::uint8_t> b, std::size_t p) {
 std::string package_sha256(std::span<const std::uint8_t> bytes) { return hex(sha256(bytes)); }
 bool Package::load(std::vector<std::uint8_t> bytes, std::string &error, const PackageBinding &binding) {
     const std::span<const std::uint8_t> b(bytes);
-    bytes_.clear(); assets_.clear(); name_index_.clear(); digest_.clear(); catalog_.reset(); error.clear();
+    bytes_.reset(); assets_.clear(); name_index_.clear(); digest_.clear(); catalog_.reset(); error.clear();
     try {
         constexpr std::uint32_t header_bytes=128, row_bytes=224, sector_bytes=2048;
         // Authenticate every byte against a build-time trust anchor BEFORE any
@@ -151,7 +151,7 @@ bool Package::load(std::vector<std::uint8_t> bytes, std::string &error, const Pa
             parsed.push_back(std::move(a));
         }
         if (end!=b.size()) throw std::runtime_error("AT1RES payload end");
-        bytes_=std::move(bytes);
+        bytes_=std::make_shared<const std::vector<std::uint8_t>>(std::move(bytes));
         assets_=std::move(parsed);
         name_index_.resize(count); std::iota(name_index_.begin(),name_index_.end(),0u);
         std::sort(name_index_.begin(),name_index_.end(),[&](auto a,auto c){
@@ -160,7 +160,7 @@ bool Package::load(std::vector<std::uint8_t> bytes, std::string &error, const Pa
         digest_=std::string(binding.blob_sha256);
         return true;
     } catch (const std::exception &e) {
-        bytes_.clear(); assets_.clear(); name_index_.clear(); digest_.clear(); error=e.what(); return false;
+        bytes_.reset(); assets_.clear(); name_index_.clear(); digest_.clear(); error=e.what(); return false;
     }
 }
 const Asset *Package::find(std::string_view logical_name) const {
@@ -173,19 +173,23 @@ std::shared_ptr<const at1::resources::SourceCatalog> Package::source_catalog() c
     if (catalog_) return catalog_;
     auto result=std::make_shared<at1::resources::SourceCatalog>();
     result->package_sha256=digest_;
-    result->root_ordinal=u32(bytes_,32);result->root_sector=u32(bytes_,36);
-    result->member_table_offset=u32(bytes_,44);
+    result->root_ordinal=u32(*bytes_,32);result->root_sector=u32(*bytes_,36);
+    result->member_table_offset=u32(*bytes_,44);
     for (const auto &a:assets_) {
         if (a.asset_id.empty()) continue;
-        const auto data=payload(a.ordinal);
         result->assets.push_back({a.asset_id,a.source_container,a.source_name,a.ordinal,a.sector,
-                                 a.compressed_size,{data.begin(),data.end()}});
+                                 a.compressed_size,retained_payload(a.ordinal)});
     }
     if (!result->assets.empty()) catalog_=std::move(result);
     return catalog_;
 }
+at1::resources::Tim2Bytes Package::retained_payload(std::size_t ordinal) const {
+    if (!ready() || ordinal >= assets_.size()) return {};
+    const auto &asset = assets_[ordinal];
+    return {bytes_, asset.offset, asset.decoded_size};
+}
 std::span<const std::uint8_t> Package::payload(std::size_t ordinal) const {
     if(!ready() || ordinal>=assets_.size()) return {};
-    const auto &a=assets_[ordinal]; return std::span<const std::uint8_t>(bytes_).subspan(a.offset,a.decoded_size);
+    const auto &a=assets_[ordinal]; return std::span<const std::uint8_t>(*bytes_).subspan(a.offset,a.decoded_size);
 }
 }

@@ -282,8 +282,8 @@ struct MusicStream {
 private:
     void open() {
         if (member->primed) member->prepare();
-        if (!decoder_.open({member->source.size, [this](std::uint64_t offset, std::span<std::uint8_t> out) {
-                return read(offset, out);
+        if (!decoder_.open({member->source.size, [this](std::uint64_t offset, std::size_t minimum) {
+                return window(offset, minimum);
             }})) throw std::runtime_error("invalid music cue header");
         const auto &h = decoder_.header();
         if (!h.has_loop && produced > h.samples) throw std::runtime_error("invalid music cue position");
@@ -304,21 +304,19 @@ private:
         opened_ = true;
     }
 
-    bool read(std::uint64_t offset, std::span<std::uint8_t> out) {
-        if (offset > member->source.size || out.size() > member->source.size - offset) return false;
-        if (offset <= member->prefix.size() && out.size() <= member->prefix.size() - offset) {
-            std::copy_n(member->prefix.data() + offset, out.size(), out.data());
-            return true;
-        }
+    iop::native_adx::Source::Window window(std::uint64_t offset, std::size_t minimum) {
+        if (offset > member->source.size || minimum > member->source.size - offset) return {};
+        if (offset <= member->prefix.size() && minimum <= member->prefix.size() - offset)
+            return std::span(member->prefix).subspan(offset);
         if (offset < page_offset_ || offset - page_offset_ > page_size_ ||
-            out.size() > page_size_ - (offset - page_offset_)) {
+            minimum > page_size_ - (offset - page_offset_)) {
+            if (minimum > page_.size()) return {};
             const auto length = std::min<std::uint64_t>(page_.size(), member->source.size - offset);
             member->source.read(offset, page_.data(), length);
             page_offset_ = offset;
             page_size_ = length;
         }
-        std::copy_n(page_.data() + (offset - page_offset_), out.size(), out.data());
-        return true;
+        return std::span(page_).first(page_size_).subspan(offset - page_offset_);
     }
 
     std::size_t render(std::span<std::int16_t> out) {

@@ -12,10 +12,13 @@ use std::{
 };
 
 mod compute;
+mod packet;
+use packet::Command;
 mod queue;
 mod recording;
 mod render;
 mod transfer;
+mod upload_stream;
 pub(crate) use queue::{drain, finish_timing};
 use recording::*;
 pub(crate) use transfer::initialize_texture;
@@ -110,6 +113,7 @@ enum Keep {
 
 /// Idle pools contain Vulkan handles and reusable CPU capacity, never device leases.
 pub(crate) type EncoderPool = Arc<Mutex<Vec<PooledEncoder>>>;
+#[derive(Default)]
 pub(crate) struct PooledEncoder {
     pool: vk::CommandPool,
     command: vk::CommandBuffer,
@@ -121,6 +125,7 @@ pub(crate) struct PooledEncoder {
     uploads: Vec<UploadLease>,
     compute: compute::ComputeBindings,
     bind_offsets: Vec<u32>,
+    packet: packet::Packet,
     buffer_barriers: Vec<vk::BufferMemoryBarrier2<'static>>,
     image_barriers: Vec<vk::ImageMemoryBarrier2<'static>>,
     buffer_releases: Vec<vk::BufferMemoryBarrier2<'static>>,
@@ -130,8 +135,10 @@ pub(crate) struct PooledEncoder {
 }
 pub(crate) unsafe fn destroy_pool(pool: &EncoderPool, device: &Device) {
     for native in pool.lock().drain(..) {
-        device.raw.destroy_command_pool(native.pool, None);
-        device.counters.encoders.fetch_sub(1, Ordering::Relaxed);
+        if native.pool != vk::CommandPool::null() {
+            device.raw.destroy_command_pool(native.pool, None);
+            device.counters.encoders.fetch_sub(1, Ordering::Relaxed);
+        }
     }
 }
 
@@ -154,11 +161,10 @@ struct Recorded {
 impl Drop for Recorded {
     fn drop(&mut self) {
         if let Some(mut native) = self.native.take() {
-            unsafe {
-                let _ = self
-                    .raw
-                    .reset_command_pool(native.pool, vk::CommandPoolResetFlags::empty());
+            if native.pool != vk::CommandPool::null() && !native.packet.deferred {
+                unsafe { let _ = self.raw.reset_command_pool(native.pool, vk::CommandPoolResetFlags::empty()); }
             }
+            native.packet.clear();
             native.buffers.clear();
             for key in native.display_writes.drain(..) {
                 native.textures[&key].display_paint.as_ref().unwrap().writers.fetch_sub(1, Ordering::Release);
@@ -188,6 +194,7 @@ struct EncoderState {
 /// Like VkCommandPool, its mutation is externally synchronized.
 pub(crate) struct Encoder {
     state: UnsafeCell<EncoderState>,
+    uploads: UnsafeCell<UploadSource>,
     pass: UnsafeCell<Option<render::RenderState>>,
     device: Arc<Device>,
 }
@@ -202,7 +209,65 @@ impl Drop for EncoderState {
         }
     }
 }
+// Each cut names a prefix of the device's authored uploads. The device keeps
+// the latest cut even if the encoder that requested it is cancelled.
+#[derive(Default, Clone)]
+struct UploadCut(Option<Arc<Mutex<Option<UploadPrefix>>>>);
+struct UploadPrefix {
+    earlier: UploadCut,
+    commands: EncoderState,
+}
+impl UploadCut {
+    fn pending(&self) -> bool {
+        self.0.as_ref().is_some_and(|node| node.lock().is_some())
+    }
+
+    fn validate(&self, resources: &mut impl FnMut(&PooledEncoder) -> Result<(), &'static str>,
+        seen: &mut Option<FastMap<usize, ()>>) -> Result<(), &'static str> {
+        let mut cut = self.clone();
+        while let Some(node) = cut.0 {
+            if let Some(seen) = seen {
+                if seen.insert(Arc::as_ptr(&node) as usize, ()).is_some() { break; }
+            }
+            let guard = node.lock();
+            let Some(prefix) = guard.as_ref() else { break; };
+            resources(prefix.commands.native.as_ref().unwrap())?;
+            cut = prefix.earlier.clone();
+        }
+        Ok(())
+    }
+
+    // Graphics ownership serializes consumption. Take each packet once,
+    // release its predecessor, and place the native lists in author order.
+    unsafe fn finish_into(&self, lists: &mut Vec<Recorded>) -> Result<(), vk::Result> {
+        let start = lists.len();
+        let mut cut = self.clone();
+        while let Some(node) = cut.0 {
+            let Some(mut prefix) = node.lock().take() else { break; };
+            lists.push(prefix.commands.finish()?);
+            cut = prefix.earlier;
+        }
+        lists[start..].reverse();
+        Ok(())
+    }
+
+    fn discard_lost(self) {
+        let mut cut = self;
+        while let Some(node) = cut.0 {
+            let Some(prefix) = node.lock().take() else { break; };
+            cut = prefix.earlier;
+        }
+    }
+}
+#[derive(Default)]
+enum UploadSource {
+    #[default]
+    Device,
+    Sealed { source: UploadCut, recording: Option<UploadCut> },
+}
 pub(crate) struct CommandBuffer {
+    // Immutable even after a competing submission takes the one-shot record.
+    uploads: UploadSource,
     recorded: UnsafeCell<Option<Recorded>>,
     device: Arc<Device>,
 }
@@ -226,13 +291,35 @@ struct Submission {
 struct UploadPage {
     buffer: Arc<Buffer>,
     cursor: u64,
-    retire: u64,
+    sealed: bool,
+}
+#[derive(Default)]
+pub(crate) struct UploadBatch {
+    pending: Option<EncoderState>,
+    cut: UploadCut,
+    pages: Vec<UploadPage>,
+}
+impl UploadBatch {
+    fn take_pending(&mut self) -> Option<EncoderState> {
+        let pending = self.pending.take()?;
+        for page in &mut self.pages {
+            if page.cursor > 0 {
+                page.sealed = true;
+            }
+        }
+        Some(pending)
+    }
+
+    fn seal(&mut self) -> UploadCut {
+        if let Some(commands) = self.take_pending() {
+            let earlier = std::mem::take(&mut self.cut);
+            self.cut = UploadCut(Some(Arc::new(Mutex::new(Some(UploadPrefix { earlier, commands })))));
+        }
+        self.cut.clone()
+    }
 }
 pub(crate) struct QueueState {
     pub last: u64,
-    pub completed: u64,
-    pending: Option<EncoderState>,
-    uploads: Vec<UploadPage>,
     inflight: VecDeque<Submission>,
     callbacks: VecDeque<DoneCallback>,
     submit_commands: Vec<vk::CommandBufferSubmitInfo<'static>>,
@@ -245,9 +332,6 @@ impl QueueState {
     pub(crate) fn new(timing: bool) -> Self {
         Self {
             last: 0,
-            completed: 0,
-            pending: None,
-            uploads: Vec::new(),
             inflight: VecDeque::new(),
             callbacks: VecDeque::new(),
             submit_commands: Vec::new(),
@@ -257,9 +341,7 @@ impl QueueState {
         }
     }
     pub(crate) fn destroy(&mut self, device: &ash::Device) {
-        self.pending.take();
         self.inflight.clear();
-        self.uploads.clear();
         self.callbacks.clear();
         if let Some(mut timing) = self.timing.take() {
             unsafe {

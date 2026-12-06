@@ -146,8 +146,7 @@ impl EncoderState {
             old.image == new.image && overlaps(old.subresource_range, new.subresource_range))) {
             // A partial overlap cannot transition directly: restore the old
             // range first, then acquire the new range from the stable layout.
-            self.raw.cmd_pipeline_barrier2(native.command, &vk::DependencyInfo::default()
-                .image_memory_barriers(&native.pending_images));
+            native.packet.barriers(&self.raw, native.command, &[], &native.pending_images);
             native.pending_images.clear();
         }
         // Unmatched releases must run before this operation: render descriptor
@@ -155,9 +154,7 @@ impl EncoderState {
         native.buffer_barriers.append(&mut native.pending_buffers);
         native.image_barriers.append(&mut native.pending_images);
         if !native.image_barriers.is_empty() || !native.buffer_barriers.is_empty() {
-            self.raw.cmd_pipeline_barrier2(native.command, &vk::DependencyInfo::default()
-                .buffer_memory_barriers(&native.buffer_barriers)
-                .image_memory_barriers(&native.image_barriers));
+            native.packet.barriers(&self.raw, native.command, &native.buffer_barriers, &native.image_barriers);
             native.buffer_barriers.clear();
             native.image_barriers.clear();
         }
@@ -172,7 +169,8 @@ impl EncoderState {
     pub(super) unsafe fn finish(&mut self) -> Result<Recorded, vk::Result> {
         if self.failed { return Err(vk::Result::ERROR_VALIDATION_FAILED_EXT); }
         self.emit_access_barriers();
-        let native = self.native.take().unwrap();
+        let mut native = self.native.take().unwrap();
+        if native.packet.deferred { native.packet.replay(&self.raw, native.command); }
         if let Err(error) = self.raw.end_command_buffer(native.command) {
             self.native = Some(native);
             return Err(error);
@@ -184,79 +182,59 @@ impl EncoderState {
         })
     }
 }
-pub(super) unsafe fn new_state(device: &Device) -> Result<EncoderState, vk::Result> {
-    if device.lost.load(Ordering::Acquire) {
-        return Err(vk::Result::ERROR_DEVICE_LOST);
-    }
-    let recycled = device.encoder_pool.lock().pop();
-    let native = match recycled {
-        Some(value) => value,
-        None => {
+impl PooledEncoder {
+    unsafe fn begin(&mut self, device: &Device) -> Result<(), vk::Result> {
+        if self.pool == vk::CommandPool::null() {
             let pool = device.raw.create_command_pool(
-                &vk::CommandPoolCreateInfo::default()
-                    .queue_family_index(device.adapter.queue_family)
-                    .flags(vk::CommandPoolCreateFlags::TRANSIENT),
-                None,
-            )?;
-            let buffers = match device.raw.allocate_command_buffers(
-                &vk::CommandBufferAllocateInfo::default()
-                    .command_pool(pool)
-                    .level(vk::CommandBufferLevel::PRIMARY)
-                    .command_buffer_count(1),
-            ) {
-                Ok(value) => value,
-                Err(error) => {
-                    device.raw.destroy_command_pool(pool, None);
-                    return Err(error);
-                }
-            };
-            device.counters.encoders.fetch_add(1, Ordering::Relaxed);
-            PooledEncoder {
-                pool,
-                command: buffers[0],
-                buffers: FastMap::default(),
-                textures: FastMap::default(),
-                acquired_images: Vec::new(),
-                display_writes: Vec::new(),
-                keep: Vec::new(),
-                uploads: Vec::new(),
-                compute: compute::ComputeBindings::default(),
-                bind_offsets: Vec::new(),
-                buffer_barriers: Vec::new(),
-                image_barriers: Vec::new(),
-                buffer_releases: Vec::new(),
-                image_releases: Vec::new(),
-                pending_buffers: Vec::new(),
-                pending_images: Vec::new(),
+                &vk::CommandPoolCreateInfo::default().queue_family_index(device.adapter.queue_family)
+                    .flags(vk::CommandPoolCreateFlags::TRANSIENT), None)?;
+            let info = vk::CommandBufferAllocateInfo::default().command_pool(pool)
+                .level(vk::CommandBufferLevel::PRIMARY).command_buffer_count(1);
+            match device.raw.allocate_command_buffers(&info) {
+                Ok(buffers) => { self.pool = pool; self.command = buffers[0]; }
+                Err(error) => { device.raw.destroy_command_pool(pool, None); return Err(error); }
             }
+            device.counters.encoders.fetch_add(1, Ordering::Relaxed);
         }
-    };
-    let mut state = EncoderState {
-        native: Some(native),
-        recycle: device.encoder_pool.clone(),
-        raw: device.raw.clone(),
-        failed: false,
-    };
-    if let Err(error) = device.raw.begin_command_buffer(
-        state.command(),
-        &vk::CommandBufferBeginInfo::default().flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
-    ) {
-        state.failed = true;
-        return Err(error);
+        device.raw.begin_command_buffer(self.command, &vk::CommandBufferBeginInfo::default()
+            .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT))
     }
+}
+
+pub(super) unsafe fn new_state(device: &Device) -> Result<EncoderState, vk::Result> {
+    new_recording(device, false)
+}
+
+unsafe fn new_recording(device: &Device, deferred: bool) -> Result<EncoderState, vk::Result> {
+    if device.lost.load(Ordering::Acquire) { return Err(vk::Result::ERROR_DEVICE_LOST); }
+    let native = device.encoder_pool.lock().pop().unwrap_or_default();
+    let mut state = EncoderState {
+        native: Some(native), recycle: device.encoder_pool.clone(), raw: device.raw.clone(), failed: false,
+    };
+    let native = state.native.as_mut().unwrap();
+    native.packet.deferred = deferred;
+    if !deferred { native.begin(device)?; }
     Ok(state)
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn at1VkBeginEncoding(
     device: At1VkDevice) -> At1VkEncoder {
+    begin_encoding(device, false)
+}
+#[no_mangle]
+pub unsafe extern "C" fn at1VkBeginDeferredEncoding(device: At1VkDevice) -> At1VkEncoder {
+    begin_encoding(device, true)
+}
+unsafe fn begin_encoding(device: At1VkDevice, deferred: bool) -> At1VkEncoder {
     if device.is_null() {
         return ptr::null_mut();
     }
     let device = clone_handle::<Device, _>(device);
-    match new_state(&device) {
+    match new_recording(&device, deferred) {
         Ok(state) => Box::into_raw(Box::new(Encoder {
             state: UnsafeCell::new(state),
+            uploads: UnsafeCell::new(UploadSource::Device),
             pass: UnsafeCell::new(None),
             device,
         })).cast(),
@@ -285,6 +263,18 @@ pub unsafe extern "C" fn at1VkEncoderReusePresentation(
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn at1VkEncoderSealPendingUploads(handle: At1VkEncoder) -> At1VkBool {
+    if handle.is_null() { return 0; }
+    let encoder = ref_handle::<Encoder, _>(handle);
+    if encoder.outside_pass().is_none() || encoder.device.lost.load(Ordering::Acquire) { return 0; }
+    let uploads = &mut *encoder.uploads.get();
+    if matches!(uploads, UploadSource::Device) {
+        *uploads = UploadSource::Sealed { source: encoder.device.uploads.lock().seal(), recording: None };
+    }
+    1
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn at1VkEncoderFinish(
     handle: At1VkEncoder) -> At1VkCommandBuffer {
     if handle.is_null() {
@@ -309,6 +299,16 @@ pub unsafe extern "C" fn at1VkEncoderFinish(
         );
         return ptr::null_mut();
     }
+    let native = locked.native.as_mut().unwrap();
+    if native.packet.deferred {
+        if let Err(error) = native.begin(&encoder.device) {
+            // A driver may have touched the pool before returning its error.
+            native.packet.deferred = false;
+            locked.failed = true;
+            driver_error(&encoder.device, error);
+            return ptr::null_mut();
+        }
+    }
     let mut state = EncoderState {
         native: locked.native.take(),
         recycle: locked.recycle.clone(),
@@ -317,6 +317,7 @@ pub unsafe extern "C" fn at1VkEncoderFinish(
     };
     match state.finish() {
         Ok(recorded) => arc_handle(Arc::new(CommandBuffer {
+            uploads: std::mem::take(&mut *encoder.uploads.get()),
             recorded: UnsafeCell::new(Some(recorded)),
             device: encoder.device.clone(),
         })),
@@ -364,7 +365,7 @@ pub(super) unsafe fn bind_sets(
         }
         let offsets = if count == 1 { &range[0].as_ref().unwrap().offsets }
                       else { &native.bind_offsets };
-        encoder.raw.cmd_bind_descriptor_sets(native.command, point, layout, first,
+        native.packet.bind(&encoder.raw, native.command, point, layout, first,
             &handles[..count], offsets);
         dirty &= !(((1 << count) - 1) << first);
     }

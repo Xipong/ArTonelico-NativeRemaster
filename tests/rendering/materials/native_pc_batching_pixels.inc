@@ -102,12 +102,11 @@ void descriptor_depth() {
 void retained_descriptors() {
     initialize(PSMCT32);
 
-    constexpr unsigned picture_layout=0x504342;
     constexpr int camera_shift=8;
     auto base=shared_recipe(PSMCT32,0x7501,at1_tim2_transfer::kNativeSourceBit|0x50434d7501ull);
     std::vector<Recipe> recipes;
     std::vector<Layer> expected;
-    start_world_capture(picture_layout);
+    start_world_capture();
     for (unsigned i=0;i<12;++i) {
         auto item=base;item.source.instance=0x7600+i;
         item.source.model[3]={float(4+(i%4)*8),float(4+(i/4)*12),float(i%3)*8,1};
@@ -118,7 +117,7 @@ void retained_descriptors() {
         "original distinct material descriptors",3);
     const auto left=take_world_capture(base.source.frame);
 
-    start_world_capture(picture_layout);
+    start_world_capture();
     for (auto &item:recipes) {
         ++item.source.frame;
         auto &camera=item.source.source.camera;
@@ -130,7 +129,8 @@ void retained_descriptors() {
         "next original distinct material descriptors",3,camera_shift);
     const auto right=take_world_capture(recipes.front().source.frame);
     const auto staging=make_gen(width,height,width,height);
-    const auto output=::at1::vulkan_scene::VisualTarget::retain({picture_layout,width,height},picture_layout,
+    need(left->layout_generation==right->layout_generation,"both source captures use the same chart");
+    const auto output=::at1::vulkan_scene::VisualTarget::retain({left->layout_generation,width,height},staging->id,
         staging->color,staging->depth,0xffffffu);
     need(bool(output),"retain multi-material motion target");
     const auto sample=[&](VisualFixturePhase phase) {

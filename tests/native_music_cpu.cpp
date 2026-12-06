@@ -12,9 +12,8 @@ namespace ps2 {  alignas(16) std::uint8_t g_ram[kRamSize]{}; std::uint8_t g_spr[
 using namespace ps2::iop::native_adx;
 void require(bool b, const char *s) { if (!b) throw std::runtime_error(s); }
 Source source(std::vector<std::uint8_t> &v) {
-    return {v.size(), [&v](std::uint64_t off, std::span<std::uint8_t> dst) {
-        if (off > v.size() || dst.size() > v.size()-off) return false;
-        std::copy_n(v.data()+off, dst.size(), dst.data()); return true;
+    return {v.size(), [&v](std::uint64_t off, std::size_t) -> Source::Window {
+        return std::span(v).subspan(off);
     }};
 }
 std::vector<std::int16_t> decode(Decoder &d, std::size_t frames, std::size_t chunk) {
@@ -100,8 +99,10 @@ int main(int argc,char **argv) try {
     auto corrupt=bytes; corrupt[19]=8; require(!d.open(source(corrupt)),"encrypted refusal");
     corrupt=bytes; corrupt.resize(80); require(!d.open(source(corrupt)),"truncated refusal");
     require(d.open(source(bytes)),"reopen after fail");
-    Source failing=source(bytes); auto good=failing.read;
-    failing.read=[&](std::uint64_t off,std::span<std::uint8_t> dst){ return off<h.data_offset && good(off,dst); };
+    Source failing=source(bytes); failing.window=[&](std::uint64_t off,std::size_t) -> Source::Window {
+        if (off>=h.data_offset) return {};
+        return std::span(bytes).first(h.data_offset).subspan(off);
+    };
     require(d.open(failing),"header-only reader"); require(d.render(sentinel)==0 && d.status()==Status::error,"read failure");
     require(d.open(source(bytes)),"reopen");
     tracer();

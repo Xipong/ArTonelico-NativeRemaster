@@ -16,6 +16,7 @@
 
 namespace ps2::renderer::gpu::hw::native_image { struct Image; struct Palette; struct Texture; }
 
+namespace at1::asset_input { class File; }
 namespace at1::hd {
 struct Request {
     std::uint64_t tex0 = 0, texa = 0, clamp = 0;
@@ -30,6 +31,8 @@ struct OverrideSource {
     std::filesystem::path path;
     OverrideLayer layer = OverrideLayer::none;
     std::string key{}; // normalized identity of this selected file
+    std::shared_ptr<asset_input::File> bank{};
+    std::uint32_t offset{}, bytes{}, bank_bytes{}; // exact original DDS extent in the installed bank
 };
 class OverrideResolver {
     static constexpr std::size_t signature_count = 1u << 14;
@@ -62,14 +65,17 @@ enum class ArtProfile : std::uint8_t { original_filter, painted2d, model };
 // Only the immutable words can be shared; the selected Image owns its own
 // header/geometry, source and sampling policy even for byte-identical payloads.
 class BlockPayload {
-    std::shared_ptr<const std::vector<std::uint32_t>> words_;
-    std::span<const std::uint32_t> view() const { return words_ ? std::span(*words_) : std::span<const std::uint32_t>(); }
+    std::shared_ptr<const std::uint32_t> words_;
+    std::size_t count_{};
+    std::span<const std::uint32_t> view() const { return {words_.get(),words_ ? count_ : 0}; }
 public:
     BlockPayload() = default;
     explicit BlockPayload(std::vector<std::uint32_t> words)
-        : words_(std::make_shared<const std::vector<std::uint32_t>>(std::move(words))) {}
+        : BlockPayload(std::make_shared<const std::vector<std::uint32_t>>(std::move(words))) {}
     explicit BlockPayload(std::shared_ptr<const std::vector<std::uint32_t>> words)
-        : words_(std::move(words)) {}
+        : words_(words,words ? words->data() : nullptr), count_(words ? words->size() : 0) {}
+    BlockPayload(const std::shared_ptr<const std::uint32_t[]> &words,std::size_t count)
+        : words_(words,words.get()), count_(count) {}
     BlockPayload &operator=(std::vector<std::uint32_t> words) { return *this=BlockPayload(std::move(words)); }
     std::weak_ptr<const void> storage_identity() const { return words_; }
     auto size() const { return view().size(); }
@@ -83,7 +89,7 @@ public:
     bool operator==(std::span<const std::uint32_t> other) const {
         return std::equal(begin(),end(),other.begin(),other.end());
     }
-    bool operator==(const BlockPayload &other) const { return words_==other.words_ || *this==other.view(); }
+    bool operator==(const BlockPayload &other) const { return (words_==other.words_ && size()==other.size()) || *this==other.view(); }
 };
 struct Image {
     std::string key;
@@ -244,11 +250,12 @@ private:
         SourceMatch match;
         bool compatible_ready{}, source_ready{};
     };
-    struct MissingOverride {
+    struct SelectedOverride {
+        const OverrideSource *source{};
         Request request;
         std::weak_ptr<const ps2::renderer::gpu::hw::native_image::Texture> texture;
     };
-    std::array<MissingOverride,64> missing_overrides_{};
+    std::array<SelectedOverride,64> selected_overrides_{};
     struct NativeSourceMemo {
         std::weak_ptr<const ps2::renderer::gpu::hw::native_image::Image> image;
         std::uint64_t digest{};
@@ -283,7 +290,7 @@ private:
     SourceMatch native_source_match(const Request &, const ps2::renderer::gpu::hw::native_image::Texture &) const;
     NativeMemo &native_memo(const Request &, const ps2::renderer::gpu::hw::native_image::Texture &);
     std::shared_ptr<const Image> lookup_native_selected(const Request &,
-        const ps2::renderer::gpu::hw::native_image::Texture &, std::string *, bool *refused, bool *missing=nullptr);
+        const ps2::renderer::gpu::hw::native_image::Texture &, std::string *, bool *refused, std::optional<const OverrideSource *> *selection=nullptr);
     std::shared_ptr<const Image> lookup_resolved(const OverrideSource &, bool *refused);
     std::shared_ptr<const TextureSnapshot> snapshot_native_region(const Request &,
         const ps2::renderer::gpu::hw::native_image::Texture &, const TextureRect *, SnapshotStatus *);

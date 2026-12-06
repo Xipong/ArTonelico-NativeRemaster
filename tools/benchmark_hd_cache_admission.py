@@ -80,14 +80,19 @@ def main():
         'versions': {}, 'builds': [], 'runs': [], 'summary': []}
     try:
         for label, commit in refs.items():
-            dest = output / 'sources' / label; dest.mkdir(parents=True)
+            dest = output / 'sources' / label / 'gpu'; dest.mkdir(parents=True)
             hashes = {}
             for name in FILES:
                 data = git('show', commit + ':' + name)
                 (dest / Path(name).name).write_bytes(data); hashes[name] = digest(data)
+            input_header = 'upstream/runtime/runtime/src/render/at1_asset_input.hpp'
+            if git('ls-tree', '--name-only', commit, input_header).strip():
+                data = git('show', commit + ':' + input_header)
+                (dest.parent / Path(input_header).name).write_bytes(data)
+                hashes[input_header] = digest(data)
             report['versions'][label] = {'commit': commit, 'requested_ref': getattr(args, label), 'source_sha256': hashes}
-            command = [compiler, *FLAGS, '-Isources/' + label, 'fixture.cpp',
-                       'sources/' + label + '/at1_hd_textures.cpp', '-o', 'build/' + label]
+            command = [compiler, *FLAGS, '-Isources/' + label + '/gpu', 'fixture.cpp',
+                       'sources/' + label + '/gpu/at1_hd_textures.cpp', '-o', 'build/' + label]
             build = execute(command, output, 'build/' + label, env); build['version'] = label
             report['builds'].append(build)
             if build['returncode']:

@@ -289,7 +289,10 @@ def replace_actor_projector(text):
     return '#include "at1_actor_projection.hpp"\n'+prefix+target+suffix
 
 
-BATTLE_BODY_FINISH = "    ps2::at1_scene_capture::battle_body::finish(c);\n"
+BATTLE_BODY_RETURN = (
+    "    ps2::at1_scene_capture::actor_scene::finish_actor(c);\n"
+    "    ps2::at1_scene_capture::battle_body::finish(c);\n"
+)
 
 
 def battle_body_draw(name,shape):
@@ -306,7 +309,7 @@ def instrument_battle_body(name, text):
     elif name == "unit_000A.cpp":
         arms = ((0x1281e4, "strip"), (0x128598, "rotated_strip"))
         end = "\nL_00128740:\n"
-        text = exact(text, end, end + "    ps2::at1_scene_capture::actor_scene::finish_actor(c);\n" + BATTLE_BODY_FINISH)
+        text = exact(text, end, end + BATTLE_BODY_RETURN)
     else:
         return text
     for at,shape in arms:

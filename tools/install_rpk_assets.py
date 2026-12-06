@@ -281,12 +281,11 @@ def _check_roster(root, tree):
                 os.close(child)
 
 
-def validate(path, elf_path):
+def validate_directory(path, bank):
+    """Verify the installed files against the already authenticated ELF index."""
     from asset_filesystem import directory_fd, regular_at
     root = directory_fd(path)
     try:
-        with elf_path.open('rb') as stream:
-            bank = InstalledRpk(stream.read(ELF_BYTES + 1))
         _check_roster(root, _tree(bank.files))
 
         @contextmanager
@@ -302,6 +301,12 @@ def validate(path, elf_path):
         return bank.verify(open_member)
     finally:
         os.close(root)
+
+
+def validate(path, elf_path):
+    with elf_path.open('rb') as stream:
+        bank = InstalledRpk(stream.read(ELF_BYTES + 1))
+    return validate_directory(path, bank)
 
 
 def main(argv=None):

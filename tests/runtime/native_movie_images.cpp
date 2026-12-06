@@ -8,6 +8,7 @@
 #include <array>
 #include <cassert>
 #include <cstdio>
+#include <ctime>
 #include <fstream>
 #include <string>
 #include <vector>
@@ -311,19 +312,56 @@ const subtitles::Movie *active_subtitles(unsigned record,unsigned picture,unsign
         track.record=record;track.rate=rate;track.frames=picture+1;track.width=640;track.height=448;
         subtitles::Patch patch{};
         patch.first=picture;patch.end=picture+1;patch.x=5;patch.y=7;patch.w=patch.h=1;
-        patch.la={0,255};patch.opacity={255};
+        static constexpr std::array<std::uint8_t,2> texel{0,255};
+        patch.la=texel;patch.opacity=std::span(texel).last(1);
         track.patches.push_back(std::move(patch));
         return track;
     }();
     return &movie;
 }
 }
+// Compare this fixture against each revision's production headers with an
+// optimized compiler. The sink owns the published allocation like the FIFO.
+static void benchmark_frames(bool captions,const char *output) {
+    seed(true,640,448,false,35);
+    decorate=captions;
+    static std::vector<std::uint32_t> last_frame;
+    movie::native::submit_pixels.store(+[](Cpu&,unsigned,const at1_tim2_transfer::Upload&,
+                                          std::vector<std::uint32_t> &&pixels) {
+        last_frame=std::move(pixels);
+        return true;
+    });
+    Cpu c{};
+    set32(c.r[30],loop);set32(c.r[19],object);set32(c.r[20],display);
+    set32(c.r[22],source_width);set32(c.r[18],source_height);set32(c.r[21],upload_height);
+    st32(loop+32,decoded);
+    const auto frame=[&](unsigned i) {
+        st32(decoded+i*4,0x88202020u^i);
+        movie::initialize_native_descriptor(c);
+        movie::begin_native(c);
+    };
+    for (unsigned i=0;i<20;++i) frame(i);
+    constexpr unsigned frames=500;
+    const auto start=std::clock();
+    for (unsigned i=0;i<frames;++i) frame(i);
+    std::printf("frames=%u cpu_ms=%.3f\n",frames,1000.*(std::clock()-start)/CLOCKS_PER_SEC);
+    std::ofstream file(output,std::ios::binary);
+    file.write(reinterpret_cast<const char *>(last_frame.data()),last_frame.size()*sizeof(last_frame[0]));
+    file.close();
+    assert(file && last_frame.size()==1024*512);
+}
+
 int main(int argc,char **argv) {
-    assert(argc==3);std::ifstream input(argv[1],std::ios::binary);
+    assert(argc==3 || argc==4);std::ifstream input(argv[1],std::ios::binary);
     input.seekg(0x1000);input.read(reinterpret_cast<char *>(PS2_RAM+0x100000),9938616);
     assert(input);
     at1_tim2_transfer::submit.store(publish);at1_tim2_transfer::retire.store(retire);screen_source::submit.store(draw);
     const std::string test=argv[2];
+    if (argc==4) {
+        if (test!="bench" && test!="bench-captions") return 2;
+        benchmark_frames(test=="bench-captions",argv[3]);
+        return 0;
+    }
     if(test=="lifecycle")lifecycle();
     else if(test=="ordinary")ordinary();
     else if(test=="alternate")ordinary(true);

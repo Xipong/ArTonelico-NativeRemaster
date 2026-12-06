@@ -165,6 +165,9 @@ void direct_color(const std::filesystem::path &directory) {
         check(selected && selected->source.layer==at1::hd::OverrideLayer::user_hd,"direct-color user replacement missing");
         std::cout<<"DIRECT_COLOR psm="<<format<<" source_key=exact public_filename="<<(format==0?"supported":"unsupported")<<'\n';
     }
+    const auto &first=catalog->assets.front();
+    check(first.tim2.data()==package.payload(first.package_ordinal).data(),
+          "catalog duplicated the immutable decoded package payload");
     auto bad=read(directory/test.file);bad.back()^=1;
     check(!package.load(std::move(bad),error,test.binding) && !package.ready() && !package.source_catalog(),
           "failed package admission retained a catalog");

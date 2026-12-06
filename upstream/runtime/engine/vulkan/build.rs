@@ -372,6 +372,7 @@ fn build_shader_programs(root: &std::path::Path) {
     let mut generated = String::new();
     let mut arms = String::new();
     let mut binaries = std::collections::BTreeMap::new();
+    let target_endian = std::env::var("CARGO_CFG_TARGET_ENDIAN").expect("target byte order");
     let fixtures = if std::env::var_os("CARGO_FEATURE_SHADER_FIXTURES").is_some() { FIXTURE_PROGRAMS } else { &[] };
     for &(program, entries) in PROGRAMS.iter().chain(fixtures.iter()) {
         let mut metadata = String::new();
@@ -397,7 +398,21 @@ fn build_shader_programs(root: &std::path::Path) {
                 let words: Vec<u32> = bytes.chunks_exact(4)
                     .map(|w| u32::from_le_bytes(w.try_into().unwrap())).collect();
                 let actual = check_shader_bindings(&words, entry);
-                writeln!(generated, "static SHADER_{id}: &[u32] = &{words:?};").unwrap();
+                // Vulkan consumes host-endian words. Keep the validated glslang artifact
+                // intact and embed its bytes directly on little-endian targets.
+                let file = match target_endian.as_str() {
+                    "little" => format!("shader_{id}.spv"),
+                    "big" => {
+                        let file = format!("shader_{id}.be");
+                        let bytes: Vec<_> = words.iter().flat_map(|word| word.to_be_bytes()).collect();
+                        std::fs::write(out.join(&file), bytes).expect("write target-endian SPIR-V");
+                        file
+                    }
+                    _ => panic!("unsupported target byte order {target_endian}"),
+                };
+                writeln!(generated,
+                    "static SHADER_{id}: &[u32] = {{ static CODE: SpirvBytes<{}> = SpirvBytes(*include_bytes!(concat!(env!(\"OUT_DIR\"), \"/{file}\"))); CODE.words() }};",
+                    bytes.len()).unwrap();
                 binaries.insert(entry.file, (id, entry, actual.clone()));
                 (id, actual)
             };

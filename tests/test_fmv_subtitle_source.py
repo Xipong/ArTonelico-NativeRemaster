@@ -16,7 +16,8 @@ pytestmark = pytest.mark.skipif(sys.platform != 'linux', reason='Linux pread lin
 
 @pytest.fixture(scope='module')
 def executable(tmp_path_factory):
-    return compile_fixture(tmp_path_factory, 'fmv-subtitle-source', 'fmv_subtitle_source_cpu.cpp', [RUNTIME / 'src/os.cpp'],
+    return compile_fixture(tmp_path_factory, 'fmv-subtitle-source', 'fmv_subtitle_source_cpu.cpp',
+                           [RUNTIME / 'src/os.cpp', RUNTIME / 'src/render/queue.cpp'],
                            ['-I' + str(RUNTIME.parent / 'host'), '-Wl,--wrap=pread'])
 
 

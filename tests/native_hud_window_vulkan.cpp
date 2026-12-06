@@ -137,7 +137,7 @@ Rendered render(std::uint64_t frame,int x,int y,int w,int h,bool &replaced,
     {
         const auto pass=at1VkEncoderBeginRenderPass(encoder.get(),&rd);
         fixture::check(bool(pass),"offscreen pass");
-        const auto plan=plan_window_ui(window,{x,y,w,h});
+        const auto plan=plan_window_ui(window,{x,y,w,h},{width,height});
         if (plan.count) {
             VisualSceneOutput::Slot slot;
             auto source_desc=AT1_VK_TEXTURE_DESCRIPTOR_INIT;
@@ -155,6 +155,7 @@ Rendered render(std::uint64_t frame,int x,int y,int w,int h,bool &replaced,
             ++later.draws[0].first_instance;
             fixture::check(visual::blit_tag(&slot,params,later)!=tag,"changed HUD placement invalidates window pixels");
             WindowPlan empty;
+            empty.drawable=plan.drawable;
             empty.content=1;
             const auto base=visual::blit_tag(&slot,params,empty);
             slot.base_paint_serial=slot.paint_serial++;
@@ -228,7 +229,7 @@ void verify_changed_quads() {
         fixture::check(draw_window_ui(canvas),"stage changing HUD");
         g_window_pictures.seal(canvas.frame);
         WindowPicture picture{display,g_window_pictures.shown(display),{}};
-        const auto plan=plan_window_ui(picture,fit);
+        const auto plan=plan_window_ui(picture,fit,{320,180});
         const ps2::native_video::BlitParams params{240,180,240,180,0};
         VisualSceneOutput::Slot slot;slot.paint_serial=9;
         return visual::blit_tag(&slot,params,plan);

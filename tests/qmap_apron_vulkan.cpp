@@ -22,7 +22,7 @@ std::uint64_t native_parameter_queue_writes{},native_parameter_queue_bytes{};
 std::uint64_t replay_uniform_bytes{};
 }
 extern "C" At1VkBuffer __real_at1VkDeviceCreateBuffer(At1VkDevice,const At1VkBufferDescriptor *);
-extern "C" void __real_at1VkUploadBuffer(At1VkDevice,At1VkBuffer,std::uint64_t,const void *,std::size_t);
+extern "C" At1VkBool __real_at1VkUploadBuffer(At1VkDevice,At1VkBuffer,std::uint64_t,const void *,std::size_t);
 extern "C" At1VkBuffer __wrap_at1VkDeviceCreateBuffer(At1VkDevice dev,const At1VkBufferDescriptor *d) {
     const std::string_view label=d->label.data ? std::string_view(d->label.data,
         d->label.length==AT1_VK_STRLEN ? std::strlen(d->label.data) : d->label.length) : std::string_view{};
@@ -38,7 +38,7 @@ extern "C" At1VkBuffer __wrap_at1VkDeviceCreateBuffer(At1VkDevice dev,const At1V
         label=="native parameter arena" ? ParameterPage::immediate : ParameterPage::other;
     return buffer;
 }
-extern "C" void __wrap_at1VkUploadBuffer(At1VkDevice queue,At1VkBuffer buffer,std::uint64_t offset,const void *data,std::size_t bytes) {
+extern "C" At1VkBool __wrap_at1VkUploadBuffer(At1VkDevice queue,At1VkBuffer buffer,std::uint64_t offset,const void *data,std::size_t bytes) {
     const auto it=parameter_pages.find(buffer);
     const auto kind=it!=parameter_pages.end() ? it->second : ParameterPage::other;
     if(kind==ParameterPage::immediate || kind==ParameterPage::world || kind==ParameterPage::model || kind==ParameterPage::camera) {
@@ -53,7 +53,7 @@ extern "C" void __wrap_at1VkUploadBuffer(At1VkDevice queue,At1VkBuffer buffer,st
         ++world_model_writes;
     if(kind==ParameterPage::immediate && bytes==16)
         ++world_uv_writes;
-    __real_at1VkUploadBuffer(queue,buffer,offset,data,bytes);
+    return __real_at1VkUploadBuffer(queue,buffer,offset,data,bytes);
 }
 extern "C" At1VkBool __real_at1VkEncoderSealUpload(At1VkEncoder,At1VkBuffer,std::uint64_t);
 extern "C" At1VkBool __wrap_at1VkEncoderSealUpload(At1VkEncoder encoder,At1VkBuffer dest,std::uint64_t size) {
@@ -226,7 +226,7 @@ void wide_clear_scanout() {
     };
     const auto capture=[&](std::uint64_t bp,unsigned token) {
         const auto scene=hw::scene_picture(source(bp,token),true,true);
-        need(scene.width==w && scene.height==h && scene.audit_bank,"wide source not published");
+        need(scene.width==w && scene.height==h && scene.generation,"wide source not published");
         auto buffer=make_buffer(std::uint64_t(pitch)*h,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
         hw::scene_position(static_cast<unsigned>(g_commands.size()));
         seal_scene_pixels(buffer,pitch);
@@ -1535,7 +1535,7 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
         const auto depth_view=hw::scene_attachment().depth;
         const auto picture=hw::scene_picture({fixture_color,w,h,token},claimed,true);
         if (picture.width!=w || picture.height!=h) {
-            std::cerr<<"Qmap picture "<<token<<" "<<picture.reason<<" "<<picture.width<<'x'<<picture.height<<" detail";
+            std::cerr<<"Qmap picture "<<token<<" "<<picture.reason()<<" "<<picture.width<<'x'<<picture.height<<" detail";
             for (auto d:picture.detail) std::cerr<<' '<<std::hex<<d;
             std::cerr<<std::dec<<'\n';
         }

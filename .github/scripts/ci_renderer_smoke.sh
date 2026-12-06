@@ -29,6 +29,8 @@ python tests/rendering/vulkan/run_vulkan_pipeline.py --library "$AT1_LINUX_VULKA
 python tests/run_native_hud_window_vulkan.py --work-dir "$RUNNER_TEMP/vulkan-hud"
 python tests/run_native_blit_linux.py --smoke --out "$RUNNER_TEMP/native-blit-smoke"
 python -m pytest -q \
+    tests/rendering/effects/test_effect_renderer_vulkan.py::test_effect_renderer_warmup \
     tests/rendering/materials/test_native_parameter_arena.py \
+    tests/rendering/presentation/test_visual_scene.py::test_visual_target_leases_vulkan \
     tests/rendering/presentation/test_present_capture.py \
     tests/rendering/textures/test_native_texture_cache.py

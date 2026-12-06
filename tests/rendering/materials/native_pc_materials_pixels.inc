@@ -635,8 +635,8 @@ void draw_sample_telemetry(unsigned frame_id) {
 // Every publication has its own geometry. Nonzero local/vertex offsets,
 // multiple primitive records, a culled hole and retained old publications
 // must preserve their authored pixels when the shared pages roll over.
-void start_world_capture(unsigned layout) {
-    LOp opening{};opening.picture_layout=layout;
+void start_world_capture() {
+    LOp opening{};opening.picture_layout=authored_scene::layout.load();
     opening.motion_clear=std::array<std::uint8_t,4>{background&255u,(background>>8)&255u,
         (background>>16)&255u,background>>24};
     motion_begin_native(*SC.gen,opening);
@@ -654,8 +654,7 @@ std::shared_ptr<OwnedScene> take_world_capture(unsigned picture) {
 void pooled_geometry_pixels() {
     initialize(PSMCT24);
 
-    constexpr unsigned picture_layout=0x50434d;
-    start_world_capture(picture_layout);
+    start_world_capture();
 
     using Topology=scene_source::WorldTopology;
     constexpr std::array topologies{
@@ -741,7 +740,7 @@ void pooled_geometry_pixels() {
     hw::scene_world_retire_range(first_resource,topologies.size());
 
     const auto staging=make_gen(width,height,width,height);
-    const auto target=::at1::vulkan_scene::VisualTarget::retain({picture_layout,width,height},picture_layout,
+    const auto target=::at1::vulkan_scene::VisualTarget::retain({frame->layout_generation,width,height},staging->id,
         staging->color,staging->depth,0xffffffu);
     need(bool(target),"retain World geometry replay target");
     const auto sample=at1VkBeginEncoding(g_device);
@@ -1555,7 +1554,6 @@ void qmap_raster_depth_case(unsigned format,unsigned physical_w,unsigned physica
                      "Screen followed by Qmap preserves RGBA, raw Z and all D32 bits");
             }
             auto outside=std::make_shared<WorldInstance>(*sampled_sprite);
-            outside->prepared_native.reset();
             outside->scissor={physical_w,0,0,physical_h};
             scene.actions[0]=OwnedScene::World{outside};
             scene.geometry_current=false;
@@ -1884,9 +1882,13 @@ void opaque_screen_depth() {
         ink(over,0);
         if (middle_color)ink(false,95);
         ink(!over,0);
-        const auto encoder=at1VkBeginEncoding(g_device);
-        need(scene.prepare_source(encoder) && scene.geometry->black_clear_prefix==(middle_color ? 1u : 2u),
+        const auto first=at1VkBeginEncoding(g_device);
+        scene.prepare_source();
+        need(scene.geometry->black_clear_prefix==(middle_color ? 1u : 2u),
              "black zero Screen is independent of preserved destination alpha");
+        need(at1VkEncoderSealPendingUploads(first),"seal the first consumer of the immutable geometry");
+        at1VkEncoderRelease(first);
+        const auto encoder=at1VkBeginEncoding(g_device);
         if (control) {
             auto normal=std::make_shared<OwnedScene::Geometry>(*scene.geometry);
             normal->black_clear_prefix=0;scene.geometry=normal;
@@ -2502,7 +2504,7 @@ void hip_fade_bench(bool held_prefix=false,bool visual=false,bool faded_prefix=f
         actors.push_back(std::move(item));
     }
     const auto display=visual ? make_gen(512,384,width,height) : nullptr;
-    const auto target=visual ? ::at1::vulkan_scene::VisualTarget::retain({1,512,384},display->id,
+    const auto target=visual ? ::at1::vulkan_scene::VisualTarget::retain({authored_scene::layout.load(),512,384},display->id,
         display->color,display->depth,0xffffffu) : nullptr;
     if (visual) need(bool(target),"retain independent HiP target");
     for(unsigned frame=1;frame<=40;++frame) {
@@ -2763,12 +2765,14 @@ void benchmark(unsigned warmup,unsigned samples,unsigned instances,bool check_pi
             need(clock_gettime(CLOCK_THREAD_CPUTIME_ID,&stamp)==0,"World recording thread CPU clock");
             return stamp.tv_sec*1000.+stamp.tv_nsec/1e6;
         };
+        const auto before_submission=last_submission;
         const auto start_cpu=cpu_time();
         const auto start=std::chrono::steady_clock::now();
         for(unsigned j=0;j<batch;++j)render_frame();
         const auto submitted=std::chrono::steady_clock::now();
         const auto cpu_ms=cpu_time()-start_cpu;fence();
         const auto completed=std::chrono::steady_clock::now();
+        std::cout<<"WORLD_RANGE "<<(before_submission+1)<<" "<<last_submission<<'\n';
         using Ms=std::chrono::duration<double,std::milli>;
         std::cout<<"WORLD_SAMPLE "<<Ms(submitted-start).count()/batch<<' '<<Ms(completed-start).count()/batch
             <<' '<<cpu_ms/batch<<'\n';

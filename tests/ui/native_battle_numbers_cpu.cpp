@@ -124,7 +124,7 @@ int main(int argc,char **argv) {
         std::ifstream input(argv[2],std::ios::binary);
         assert(input);
         at1::resources::SourceAsset asset{"fixture","fpack/battle.fp","res/TIM/battle/AT_BATTLE.tm2.lzr",
-            0,0,0,{std::istreambuf_iterator<char>(input),{}}};
+            0,0,0,std::vector<std::uint8_t>{std::istreambuf_iterator<char>(input),{}}};
         at1::resources::SourceCatalog catalog{};
         catalog.assets.push_back(std::move(asset));
         const auto atlas=at1::battle_glyphs::find_atlas(catalog);

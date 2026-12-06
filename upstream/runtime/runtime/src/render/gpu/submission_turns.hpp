@@ -1,30 +1,37 @@
 #pragma once
 
-#include <optional>
+#include <array>
+#include <cstddef>
 
 namespace ps2::renderer::gpu {
 
-// Both recorders use one ordered queue. If its last free slot is repeatedly
-// taken by the same caller, a ready peer could otherwise starve indefinitely.
+// The two recorders share one ordered GPU queue. Remember both requests
+// across saturation, including a peer denied the last credit while the
+// first waiter still owns it. A caller withdraws when its work stops.
 class SubmissionTurns {
 public:
     enum class Work { source, visual };
 
     bool admit(Work work, unsigned free) {
-        if (!free) {
-            if (!waiting_) waiting_=work;
+        const auto index = static_cast<std::size_t>(work);
+        if (!free || (free == 1 && waiting_[1-index] && first_ != work)) {
+            if (!waiting_[1-index]) first_ = work;
+            waiting_[index] = true;
             return false;
         }
-        if (free==1 && waiting_ && *waiting_!=work) return false;
         cancel(work);
         return true;
     }
 
     void cancel(Work work) {
-        if (waiting_==work) waiting_.reset();
+        const auto index = static_cast<std::size_t>(work);
+        waiting_[index] = false;
+        if (waiting_[1-index]) first_ = work == Work::source ? Work::visual : Work::source;
     }
+
 private:
-    std::optional<Work> waiting_;
+    std::array<bool,2> waiting_{};
+    Work first_ = Work::source;
 };
 
 } // namespace ps2::renderer::gpu

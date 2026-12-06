@@ -50,8 +50,8 @@ def native_hooks(name):
         ):result.setdefault(pc,[]).append('    '+statement+'\n')
         arms=((0x127ee0,'rectangle'),)
     else:
-        from instrument_authored_effect_units import BATTLE_BODY_FINISH
-        result.setdefault(0x128740,[]).append(BATTLE_BODY_FINISH)
+        from instrument_authored_effect_units import BATTLE_BODY_RETURN
+        result.setdefault(0x128740,[]).append(BATTLE_BODY_RETURN)
         arms=((0x1281e4,'strip'),(0x128598,'rotated_strip'))
     for at,shape in arms:result.setdefault(at,[]).append(battle_body_draw(name,shape))
     return result

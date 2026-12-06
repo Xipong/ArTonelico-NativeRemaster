@@ -41,6 +41,11 @@ extern "C" void __wrap_at1VkEncoderCopyTexturePair(At1VkEncoder e,const At1VkTex
     count_seal_copy(&a[1],n);
     __real_at1VkEncoderCopyTexturePair(e,a,b,n);
 }
+extern "C" void __real_at1VkEncoderCopyTextureTriple(At1VkEncoder,const At1VkTexelCopyTextureInfo *,const At1VkTexelCopyTextureInfo *,const At1VkExtent3D *);
+extern "C" void __wrap_at1VkEncoderCopyTextureTriple(At1VkEncoder e,const At1VkTexelCopyTextureInfo *a,const At1VkTexelCopyTextureInfo *b,const At1VkExtent3D *n) {
+    for(unsigned i=0;i<3;++i)count_seal_copy(&a[i],n);
+    __real_at1VkEncoderCopyTextureTriple(e,a,b,n);
+}
 extern "C" At1VkTexture __real_at1VkDeviceCreateTexture(At1VkDevice,const At1VkTextureDescriptor *);
 extern "C" At1VkTexture __wrap_at1VkDeviceCreateTexture(At1VkDevice d,const At1VkTextureDescriptor *desc) {
     const bool rgba=desc->format==At1VkTextureFormat_RGBA8Unorm;
@@ -301,8 +306,10 @@ void masked_clear_after_canvas(bool paint_ink) {
     seed.integer.assign(width*height,0x4800u);
     seed.depth.assign(width*height,std::bit_cast<std::uint32_t>(0.3f));
     hw::scene_restore_surface_values({std::move(seed)});
-    submit();
+    // Restored banks acquire their GPU planes on the first target binding.
+    // Submit that restore before measuring passes belonging to the later clear.
     initialize_fixture_target(source);
+    submit();
     if (paint_ink) {
         at1::native_ui::Canvas ink;
         ink.x=8;ink.y=8;ink.width=32;ink.height=24;
@@ -359,7 +366,7 @@ int seal_run() {
         ++*static_cast<unsigned *>(count);
         return false;
     }, &destination_attempts);
-    need(!refused_destination && destination_attempts==1 && preview.audit_bank,
+    need(!refused_destination && destination_attempts==1 && preview.generation,
          "refused destination must leave a reversible source selection");
     // A refused consumer leaves the native working color available to the
     // next producer. Its partial write must preserve the untouched half.
@@ -431,11 +438,23 @@ int seal_run() {
     count_seal_work=false;
     need(!fail_color_allocation && allocation_refused,"allocation fault was not refused");
     const auto refused=hw::scene_picture({fixture_color,width,height,202},true);
-    need(!refused.width && !hw::scene_seal_texture(),"failed allocation published a source");
+    need(!refused.selected() && !refused.width,"failed allocation published a source");
+    try {
+        (void)hw::scene_seal_texture();
+        throw std::runtime_error("missing selected target accepted");
+    } catch(const std::logic_error &error) {
+        const std::string_view message=error.what();
+        need(message.find("no selected target")!=message.npos && message.find("frame=202")!=message.npos,
+             "missing target diagnostic omitted the selection or frame");
+    }
     seal_submit(); seal_expect(latest,blue);
     seal_reset();hw::scene_extent(pw,ph,width,height);
     seal_solid(0,0,width,height,0,red,true);
     auto recovered=seal_selected(203); seal_submit(); seal_expect(recovered,red);
+    const auto wrong=hw::scene_picture({fixture_color,width+1,height,203},true);
+    need(wrong.selection==hw::ScenePicture::Selection::logical_extent && wrong.generation==recovered.generation &&
+         wrong.owner_width==width && wrong.owner_height==height,"wrong scanout extent lost its actual color owner");
+
 
     // A fresh retained-color fork may get an error handle, not nullptr.
     // Use an extent with no recyclable color and fail only the next create.

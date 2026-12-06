@@ -56,7 +56,7 @@ bool read_surface_planes(std::span<SurfacePlaneReadback> planes,Export export_de
     if(!commands)return false;
     require_live_device();
     const auto producing=g_live_submissions.submit(commands.get());
-    while(at1VkDeviceGetCompletedSubmissionIndex(g_device)<producing)pump();
+    wait_for_readback(producing);
     return std::ranges::all_of(planes,[](auto &plane){return plane.map();});
 }
 
@@ -86,7 +86,7 @@ bool read_native_surface_pixels(At1VkTexture texture,unsigned width,unsigned hei
         // an intervening writer obtains a different generation automatically.
         SurfaceReadback next;
         next.image=image;
-        const hitch_history::Scope capture("capture-readback","window",frame_count(),
+        const hitch_history::Scope capture("capture-readback","graphics",frame_count(),
             std::uint64_t(image.width)*image.height*4,rgb_bytes);
         if(!g_commands.empty() || hw::scene_pending())submit();
         // Join the CPU submit handoff to preserve queue order. The readback
@@ -108,9 +108,9 @@ bool read_native_surface_pixels(At1VkTexture texture,unsigned width,unsigned hei
         } catch(...) {at1VkCommandBufferRelease(commands);throw;}
         at1VkCommandBufferRelease(commands);
         {
-            const hitch_history::Scope wait("capture-readback-wait","window",frame_count(),rgb_bytes);
+            const hitch_history::Scope wait("capture-readback-wait","graphics",frame_count(),rgb_bytes);
             auto rgb=std::make_shared<std::vector<std::uint8_t>>();
-            if(!g_capture_readback.read(producing,*rgb,[] {pump();}))return {};
+            if(!g_capture_readback.read(producing,*rgb,wait_for_readback))return {};
             next.rgb=std::move(rgb);
         }
         cache=std::move(next);

@@ -1,0 +1,110 @@
+// This fixture binary creates its Vulkan device headless. Only the platform
+// surface is synthetic. The actual compositor renders into Vulkan images.
+struct At1VkSurfaceImpl {
+    unsigned width{},height{};
+};
+namespace {
+At1VkTexture scheduled_drawable{};
+unsigned scheduled_surfaces{};
+constexpr At1VkTextureFormat scheduled_format=At1VkTextureFormat_RGBA8Unorm;
+}
+extern "C" At1VkSurface at1VkCreateSurface(At1VkInstance,const At1VkSurfaceDescriptor *) {
+    ++scheduled_surfaces;
+    return new At1VkSurfaceImpl;
+}
+extern "C" void at1VkSurfaceRelease(At1VkSurface surface) { delete surface; }
+extern "C" void at1VkSurfaceUnconfigure(At1VkSurface) {}
+extern "C" At1VkStatus at1VkSurfaceGetCapabilities(At1VkSurface,At1VkDevice,At1VkSurfaceCapabilities *out) {
+    static constexpr auto mode=At1VkPresentMode_Fifo;
+    static constexpr auto alpha=At1VkCompositeAlphaMode_Opaque;
+    *out={At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_CopySrc,1,&scheduled_format,1,&mode,1,&alpha};
+    return At1VkStatus_Success;
+}
+extern "C" void at1VkSurfaceCapabilitiesFreeMembers(At1VkSurfaceCapabilities) {}
+extern "C" void at1VkSurfaceConfigurePreservingContents(At1VkSurface surface,const At1VkSurfaceConfiguration *config) {
+    surface->width=config->width;
+    surface->height=config->height;
+}
+extern "C" void at1VkSurfaceGetCurrentTexture(At1VkSurface surface,At1VkBool,At1VkSurfaceTexture *out) {
+    auto desc=AT1_VK_TEXTURE_DESCRIPTOR_INIT;
+    desc.size={surface->width,surface->height,1};
+    desc.usage=At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_CopySrc;
+    desc.format=scheduled_format;
+    auto texture=at1VkDeviceCreateTexture(ps2::renderer::gpu::g_device,&desc);
+    if (scheduled_drawable) at1VkTextureRelease(scheduled_drawable);
+    scheduled_drawable=at1VkTextureAddRef(texture);
+    out->texture=texture;
+    out->status=At1VkSurfaceGetCurrentTextureStatus_SuccessOptimal;
+}
+extern "C" At1VkStatus at1VkSurfacePresent(At1VkSurface) { return At1VkStatus_Success; }
+
+namespace ps2::renderer::gpu {
+void scheduled_picture_pixels() {
+    using namespace ::at1::display_resources;
+    SurfaceTarget target{SurfaceTarget::X11,nullptr,1,nullptr,80,60};
+    need(prepare_surface(target) && attach_surface(target),"attach synthetic WSI to the Vulkan renderer");
+    start_presentation(nullptr,nullptr);
+    host_presentation::boundary.configure(0);
+    Owner owner;
+    const auto pages=owner.initialize(0xaca000,1,{640,448,ColorFormat::rgb8,DepthFormat::unsigned16},{640,448,true,false});
+    const auto picture=[&](unsigned color,std::int64_t time) {
+        publish_display(owner.turn(0,{true,0x80000000u,0},true));
+        auto pixels=std::make_shared<const std::vector<std::uint32_t>>(640*448,color);
+        upload_surface_pixels(pages->colors[0].value,640,448,std::move(pixels),false,{});
+        const auto limit=PresentationClock::now()+std::chrono::seconds(5);
+        while (PresentationClock::now()<limit) {
+            // A zero source token identifies an untracked redraw in the host.
+            if (publish_source_until({pages->colors[0].value,640,448},{0,1,time},0,
+                    ::at1::camera::classic_aspect,{},{},PresentationClock::now()+std::chrono::milliseconds(5))
+                ==SourceProgress::complete) return;
+            std::this_thread::yield();
+        }
+        throw std::runtime_error("source could not publish during the scheduled image recording");
+    };
+    const auto present=[] {
+        const auto limit=PresentationClock::now()+std::chrono::seconds(5);
+        while (PresentationClock::now()<limit) {
+            if (present_scheduled_picture()==PictureAdmission::admitted) return;
+            std::this_thread::yield();
+        }
+        throw std::runtime_error("no scheduled picture admitted");
+    };
+    const auto check=[](unsigned w,unsigned h,unsigned color) {
+        surface_worker->wait();
+        collect_display();
+        std::vector<unsigned> rgba;
+        need(at1VkTextureGetWidth(scheduled_drawable)==w && at1VkTextureGetHeight(scheduled_drawable)==h &&
+             read_native_surface_pixels(scheduled_drawable,w,h,At1VkTextureAspect_All,rgba),"read the actual drawable");
+        for (std::size_t i=0;i<rgba.size();++i) if ((rgba[i]&0xffffffu)!=color) {
+            std::fprintf(stderr,"%ux%u pixel %zu,%zu expected %06x, got %08x (center %08x)\n",
+                w,h,i%w,i/w,color,rgba[i],rgba[rgba.size()/2+w/2]);
+            throw std::runtime_error("completed drawable changed across the handoff");
+        }
+    };
+    picture(0x800000ff,0);present();check(80,60,0xff);
+
+    HeldVisualSubmit held;
+    present();
+    held.recording.acquire();
+    resize_surface(96,72);
+    suspend_presentation();
+    picture(0x8000ff00,16'666'667);
+    held.release_recording.release();
+    held.submitting.acquire();
+    held.release_driver.release();
+    surface_worker->wait();
+    held.finish();
+    check(80,60,0xff);
+
+    set_visual_running(true);
+    present();check(96,72,0xff00);
+    reset_presentation();
+    picture(0x80ff0000,33'333'334);present();check(96,72,0xff0000);
+    request_surface_recovery(SurfaceRecovery::surface);
+    present();check(96,72,0xff0000);
+    need(scheduled_surfaces==2,"replace the retired native surface");
+    stop_presentation();
+    at1VkTextureRelease(std::exchange(scheduled_drawable,nullptr));
+    std::puts("PASS scheduled source-to-drawable pixels across hold, resize, suspend, reset and surface replacement.");
+}
+}

@@ -111,12 +111,16 @@ bool workload_queue_timing() {
         return indices;
     }();
     present_capture::Capture g_present_capture;''')
-        edit('config.usage |= g_present_capture.extra_usage();','''config.usage |= g_present_capture.extra_usage();
+        capture_usage = ('config.usage = At1VkTextureUsage_ColorAttachment | g_present_capture.extra_usage();'
+                         if 'config.usage = At1VkTextureUsage_ColorAttachment |' in source
+                         else 'config.usage |= g_present_capture.extra_usage();')
+        edit(capture_usage, capture_usage + '''
         if(g_replay_output_directory) {
             config.usage |= At1VkTextureUsage_CopySrc;
         }''')
         # The overlay also runs against the original eight-word presentation ABI.
-        if 'const auto params=retained_blit_params(g_picture);' in source:
+        if ('const auto params=retained_blit_params(g_picture,drawable.texture);' in source or
+                'const auto params=retained_blit_params(g_picture);' in source):
             blit_args = 'params'
         elif 'retained_blit_words(g_picture,words);' in source:
             blit_args = 'words'

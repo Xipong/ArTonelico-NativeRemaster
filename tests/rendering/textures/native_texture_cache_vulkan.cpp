@@ -104,6 +104,101 @@ void native_leases() {
     expect(f.gpu,handle,0x80446688u);
 }
 
+void retired_sampled_storage() {
+    Fixture f;
+    auto original=f.native(1,8,8,0x80446688u);
+    auto pixels_owner=f.decoder.acquire(original);
+    const auto handle=pixels_owner->texture;
+    expect(f.gpu,handle,0x80446688u);
+    // The encoded read owns this exact revision until submission completes.
+    const auto readback=f.gpu.buffer(256,At1VkBufferUsage_CopyDst,nullptr,At1VkMemory_Readback);
+    Encoder commands(at1VkBeginEncoding(f.gpu.device.get()));
+    auto src=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;
+    src.texture=handle;
+    auto dst=AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT;
+    dst.buffer=readback.get();
+    dst.layout={0,32,8};
+    const At1VkExtent3D extent{8,8,1};
+    at1VkEncoderCopyTextureToBuffer(commands.get(),&src,&dst,&extent);
+    original={};
+    pixels_owner.reset();
+    f.images.release({1}); // leave the CPU content history intact
+    const auto next=f.native(2,8,8,0x80222222u);
+    auto next_gpu=f.decoder.acquire(next);
+    require(next_gpu->texture!=handle,"an encoded but unsubmitted reader retains its texels");
+    std::array<std::uint32_t,64> seen{};
+    f.gpu.read_buffer(readback.get(),256,seen.data(),f.gpu.submit(commands.get()));
+    require(std::ranges::all_of(seen,[](auto pixel){return pixel==0x80446688u;}),
+            "an older GPU command observes its complete original image");
+    const auto third=f.native(3,8,8,0x80654321u);
+    const auto before=allocations;
+    auto recycled=f.decoder.acquire(third);
+    require(recycled->texture==handle && before==allocations,
+            "expired source and retired submission transfer the matching physical allocation");
+    expect(f.gpu,recycled->texture,0x80654321u);
+    expect(f.gpu,next_gpu->texture,0x80222222u);
+}
+
+void republished_source_keeps_warm_storage() {
+    Fixture f;
+    constexpr unsigned color=0x80554433u;
+    auto first=f.native(1,8,8,color);
+    const auto handle=f.decoder.acquire(first)->texture;
+    expect(f.gpu,handle,color);
+    first={};
+    f.images.release({1});
+    auto new_source=f.native(2,8,8,color);
+    require(f.decoder.acquire(new_source)->texture==handle,"history hit reuses the warm texture");
+    auto alias=f.native(3,8,8,color);
+    new_source={};
+    f.images.release({2});
+    const auto competing=f.decoder.acquire(f.native(4,8,8,0x80654321u));
+    require(competing->texture!=handle && f.decoder.acquire(alias)->texture==handle,
+            "a live alias protects the republished revision from competing admissions");
+    expect(f.gpu,handle,color);
+}
+
+void lower_mip_retirement() {
+    Fixture f;
+    auto view=f.native(1,8,8,0x80010101u);
+    view.levels=2;
+    view.images[1]=f.native(2,4,4,0x80020202u).images[0];
+    const auto handle=f.decoder.acquire(view)->texture;
+    expect(f.gpu,handle,0x80010101u);
+    view.images[1]=f.native(2,4,4,0x80030303u).images[0];
+    const auto before=allocations;
+    auto replacement=f.decoder.acquire(view);
+    require(replacement->texture==handle && allocations==before,
+            "replacing only a retired lower mip can reuse the whole allocation");
+    require(pixels(f.gpu,handle,1)==std::vector<std::uint32_t>(16,0x80030303u),
+            "the new lower mip reaches the GPU");
+}
+
+void same_layout_retirement() {
+    Fixture f;
+    constexpr unsigned count=24;
+    std::array<source::Texture,count> sources;
+    std::array<std::shared_ptr<hw::DecodedTexture>,count> values;
+    for(unsigned i=0;i<count;++i) {
+        sources[i]=f.native(1+i,8,8,0x80400000u+i);
+        values[i]=f.decoder.acquire(sources[i]);
+    }
+    expect(f.gpu,values[0]->texture,0x80400000u); // complete every admission upload
+    // Keep CPU history populated as it is during gameplay. Each replacement
+    // displaces just its own source in the registry.
+    const auto before=allocations;
+    for(unsigned i=0;i<count;++i) {
+        const auto texture=values[i]->texture;
+        values[i].reset();
+        sources[i]={};
+        sources[i]=f.native(1+i,8,8,0x80500000u+i);
+        values[i]=f.decoder.acquire(sources[i]);
+        require(values[i]->texture==texture && allocations==before,
+                "the only retired compatible allocation is found among all held revisions");
+    }
+    for(unsigned i=0;i<count;++i)expect(f.gpu,values[i]->texture,0x80500000u+i);
+}
+
 void replacement_leases() {
     Fixture f;
     const auto image=f.replacement(8,8,0x80abcde0u);
@@ -242,6 +337,49 @@ static std::vector<std::uint8_t> words(std::span<const std::uint32_t> input, uns
     return result;
 }
 
+static void shared_palette_retirement() {
+    Fixture f;
+    std::array<Texture,2> views;
+    for(unsigned i=0;i<views.size();++i) {
+        views[i].width=views[i].height=8;
+        views[i].images[0]=f.images.upload({i+1},{8,8,0x13},std::vector<std::uint8_t>(64,i));
+    }
+    std::array<std::uint32_t,512> colors{};
+    colors[0]=0x80010203;colors[1]=0x80040506;
+    const auto old_colors=colors;
+    std::bitset<512> valid;valid.set(0);valid.set(1);
+    auto alias=f.images.intern_palette(colors,valid);
+    const auto revision=alias->revision;
+    for(auto &view:views)view.palette=f.images.intern_palette(colors,valid);
+    auto old_draw=f.decoder.acquire(views[0]);
+    const auto old_handle=old_draw->texture;
+    const auto free_handle=f.decoder.acquire(views[1])->texture;
+    expect(f.gpu,old_handle,colors[0]);
+    expect(f.gpu,free_handle,colors[1]);
+
+    colors[0]=0x80112233;colors[1]=0x80445566;
+    for(auto &view:views)view.palette=f.images.intern_palette(colors,valid);
+    const auto before=allocations;
+    auto first=f.decoder.acquire(views[0]);
+    require(allocations==before+1,"a live source palette alias lost its GPU storage");
+    alias.reset();
+    auto second=f.decoder.acquire(views[1]);
+    require(allocations==before+1 && second->texture==free_handle,
+            "two resident decodes kept each other's retired source palette alive");
+    expect(f.gpu,old_handle,old_colors[0]);
+    expect(f.gpu,first->texture,colors[0]);
+    expect(f.gpu,second->texture,colors[1]);
+
+    views[0].palette=f.images.intern_palette(old_colors,valid);
+    require(views[0].palette->revision==revision && f.decoder.acquire(views[0])==old_draw,
+            "republishing identical colors lost the warm palette or decoded texture");
+    old_draw.reset();
+    const auto competing=f.decoder.acquire(f.native(90,8,8,0x80998877u));
+    require(allocations==before+2 && competing->texture!=old_handle,
+            "republished palette handle did not protect its active source");
+    expect(f.gpu,old_handle,old_colors[0]);
+}
+
 static void decoder_reuse() {
     Fixture f;
     auto &decoder=f.decoder;
@@ -261,13 +399,23 @@ static void decoder_reuse() {
     const auto allocated=allocations;
     require(make()==first && allocations==allocated, "unchanged palette triggered decode/upload after view was released");
     colors[0]=9;
-    const auto changed=make();
+    auto changed=make();
     require(changed!=first && allocations>allocated, "changed palette reused stale pixels");
     require(pixels(f.gpu,first->texture).front()==0x80000007u &&
           pixels(f.gpu,changed->texture).front()==0x80000009u,
           "changing the palette mutated a recorded image or decoded the wrong pixels");
     colors[0]=7;
     require(make()==first, "repeated palette contents did not reuse the original decode");
+    const auto changed_handle=changed->texture;
+    changed.reset();
+    colors[0]=17;
+    const auto before=allocations;
+    const auto later=make();
+    require(later->texture==changed_handle && allocations==before,
+            "changing only an unreferenced CLUT can recycle the retired sampled image");
+    require(pixels(f.gpu,later->texture).front()==0x80000011u &&
+            pixels(f.gpu,first->texture).front()==0x80000007u,
+            "CLUT retirement preserves the earlier draw and uploads the latest colors");
 }
 
 // A movie/texture revision can be replaced while its old draw remains alive.
@@ -275,6 +423,10 @@ static void decoder_reuse() {
 static void direct_upload() {
     Fixture f;
     auto &decoder=f.decoder;
+    require(!at1VkUploadTexture(nullptr,nullptr,nullptr,0,nullptr,nullptr) &&
+            !at1VkUploadRgba8MipChain(nullptr,nullptr,0,nullptr) &&
+            !at1VkUploadRgba8MipChain(f.gpu.device.get(),nullptr,0,nullptr),
+            "missing upload handles are rejected before reading source memory");
     for(auto format:{0u,0x30u}) {
         Registry owner;
         const std::array<std::uint32_t,9> texels{
@@ -301,6 +453,12 @@ static void direct_upload() {
             texels[6],texels[7],texels[8],texels[8],texels[6],texels[7],texels[8],texels[8]};
         require(pixels(f.gpu,whole->texture)==padded && std::ranges::equal(pixels(f.gpu,whole->texture,1),lower),
               "mixed mip chain lost padding or crossed a backing allocation");
+        const std::array<std::uint32_t,16> different{};
+        At1VkRgba8MipData chain[]{{different.data(),different.size()},{lower.data(),lower.size()-1}};
+        require(!at1VkUploadRgba8MipChain(f.gpu.device.get(),whole->texture,2,chain) &&
+                pixels(f.gpu,whole->texture)==padded &&
+                std::ranges::equal(pixels(f.gpu,whole->texture,1),lower),
+                "invalid final mip must leave all published levels intact");
         t.levels=1;t.width=2;t.height=3;
         const auto crop=decoder.acquire(t);
         require(pixels(f.gpu,crop->texture)==std::vector<std::uint32_t>{
@@ -356,10 +514,13 @@ int main(int argc,char **argv) {
     if(argc!=2)return 2;
     const std::string_view test=argv[1];
     if(test=="native-leases")native_leases();
+    else if(test=="retired-storage"){retired_sampled_storage();same_layout_retirement();
+        republished_source_keeps_warm_storage();lower_mip_retirement();}
     else if(test=="replacement-leases")replacement_leases();
     else if(test=="oversized-native")oversized(false);
     else if(test=="oversized-replacement")oversized(true);
     else if(test=="alpha-bounds")alpha_bounds();
+    else if(test=="shared-palette")shared_palette_retirement();
     else if(test=="decoder-reuse")decoder_reuse();
     else if(test=="direct-upload")direct_upload();
     else if(test=="decoder-eviction")decoder_eviction();

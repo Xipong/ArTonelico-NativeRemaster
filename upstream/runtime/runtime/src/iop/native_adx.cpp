@@ -59,15 +59,18 @@ bool Decoder::open(Source source) {
     source_ = std::move(source); header_ = {}; state_ = {}; loop_state_ = {};
     rendered_ = loops_ = 0; looping_ = loop_saved_ = false;
     status_ = Status::empty; error_ = "not opened";
-    std::array<std::uint8_t, 40> p{};
-    if (!source_.read || source_.bytes < p.size() || !source_.read(0, p)) return fail("short header");
+    const auto p = source_.at(0,40);
+    if (p.empty()) return fail("short header");
     if (be16(p.data()) != 0x8000 || p[4] != 3 || p[5] != 18 || p[6] != 4 ||
         p[7] != 2 || be32(p.data()+8) != 48000 || p[18] != 4 || p[19] != 0)
         return fail("unsupported ADX format");
     const auto offset = std::uint32_t(be16(p.data()+2)) + 4;
     if (offset < 40 || offset > source_.bytes) return fail("header extent");
-    std::vector<std::uint8_t> h(offset);
-    if (!source_.read(0, h) || std::memcmp(h.data()+offset-6, "(c)CRI", 6)) return fail("CRI marker");
+    // Only the marker and the fixed fields are interpreted. An authored header
+    // can have up to 64 KiB of padding before the first encoded block.
+    const unsigned fields = offset >= 62 ? 56 : 40;
+    const auto h = p.size() >= fields ? p : source_.at(0,fields);
+    if (h.empty()) return fail("short ADX fields");
     header_.data_offset = offset;
     header_.samples = be32(h.data()+12);
     header_.cutoff = be16(h.data()+16);
@@ -94,6 +97,8 @@ bool Decoder::open(Source source) {
                 return fail("loop sample/byte contract");
         }
     }
+    const auto marker = offset <= h.size() ? h.subspan(offset - 6,6) : source_.at(offset - 6,6);
+    if (marker.empty() || std::memcmp(marker.data(), "(c)CRI", 6)) return fail("CRI marker");
     // CRI v4 coefficient quantization truncates; FFmpeg 6.1.1 instead rounds
     // and uses scale (not scale+1). Tests report that reference delta explicitly.
     const double a = std::sqrt(2.0) - std::cos(2.0*std::acos(-1.0)*header_.cutoff/48000.0);
@@ -108,17 +113,17 @@ void Decoder::reset() {
     loop_state_ = {}; loop_saved_ = false; rendered_ = loops_ = 0;
     status_ = Status::playing; error_ = "";
 }
-bool Decoder::advance_to(std::uint32_t frame) {
+bool Decoder::advance_to(std::uint32_t frame, EncodedWindow &input) {
     while (state_.position < frame) {
         const auto remaining = frame - state_.position;
         if (state_.cursor == 32 && remaining >= 32) {
-            if (!decode_block<false>(state_.pcm)) return false;
+            if (!decode_block<false>(state_.pcm,input)) return false;
             state_.position += 32;
             rendered_ += 32;
             continue;
         }
         if (state_.cursor == 32) {
-            if (!decode_block<true>(state_.pcm)) return false;
+            if (!decode_block<true>(state_.pcm,input)) return false;
             state_.cursor = 0;
         }
         const auto count = std::min(32 - state_.cursor, remaining);
@@ -139,13 +144,14 @@ bool Decoder::seek_playback(std::uint64_t frames) {
     }
     if (source_frame > header_.samples) return false;
     reset();
+    EncodedWindow input;
     looping_ = false;
     if (header_.has_loop && source_frame > header_.loop_start) {
-        if (!advance_to(header_.loop_start)) return false;
+        if (!advance_to(header_.loop_start,input)) return false;
         loop_state_ = state_;
         loop_saved_ = true;
     }
-    if (!advance_to(static_cast<std::uint32_t>(source_frame))) return false;
+    if (!advance_to(static_cast<std::uint32_t>(source_frame),input)) return false;
     if (source_frame == header_.samples) status_ = Status::completed;
     looping_ = looping;
     rendered_ = frames;
@@ -160,11 +166,16 @@ void Decoder::stop() {
     if (status_ != Status::empty && status_ != Status::error) status_ = Status::stopped;
 }
 template<bool publish>
-bool Decoder::decode_block(std::span<std::int16_t, 64> pcm) {
-    std::array<std::uint8_t, 36> block;
-    const auto offset = header_.data_offset + std::uint64_t(state_.next_block)*36;
-    if (offset > source_.bytes || block.size() > source_.bytes-offset || !source_.read(offset, block))
-        return fail("audio block read");
+bool Decoder::decode_block(std::span<std::int16_t, 64> pcm, EncodedWindow &input) {
+    constexpr unsigned block_size = 36;
+    const auto offset = header_.data_offset + std::uint64_t(state_.next_block) * block_size;
+    if (offset < input.offset || offset - input.offset > input.bytes.size() ||
+        block_size > input.bytes.size() - (offset - input.offset)) {
+        input.bytes = source_.at(offset,block_size);
+        if (input.bytes.empty()) return fail("audio block read");
+        input.offset = offset;
+    }
+    const auto block = input.bytes.subspan(offset - input.offset,block_size);
     const auto left_header = be16(block.data()), right_header = be16(block.data()+18);
     if ((left_header | right_header) & 0x8000) return fail("premature end marker");
     const std::int32_t left_scale = left_header + 1, right_scale = right_header + 1;
@@ -198,8 +209,9 @@ bool Decoder::decode_block(std::span<std::int16_t, 64> pcm) {
 }
 std::size_t Decoder::render(std::span<std::int16_t> out) {
     if (status_ != Status::playing || out.size()%2) return 0;
+    EncodedWindow input;
     std::size_t frames = 0;
-    while (frames < out.size()/2) {
+    while (frames < out.size()/2 && status_ == Status::playing) {
         if (header_.has_loop && state_.position == header_.loop_start && !loop_saved_) {
             // Save the entire cursor/cache AND predictor state. This also
             // handles sample-unaligned points without resetting or click fades.
@@ -218,11 +230,17 @@ std::size_t Decoder::render(std::span<std::int16_t> out) {
         auto count = std::min(out.size() / 2 - frames, std::size_t(stop - state_.position));
         auto destination = out.subspan(frames * 2);
         if (state_.cursor == 32 && count >= 32) {
-            if (!decode_block<true>(destination.first<64>())) break;
-            count = 32;
+            // The device request and the next authored loop/sample boundary
+            // determine the complete blocks we can publish without a cursor copy.
+            const auto whole_frames = count - count % 32;
+            count = 0;
+            while (count < whole_frames) {
+                if (!decode_block<true>(destination.subspan(count * 2).first<64>(),input)) break;
+                count += 32;
+            }
         } else {
             if (state_.cursor == 32) {
-                if (!decode_block<true>(state_.pcm)) break;
+                if (!decode_block<true>(state_.pcm,input)) break;
                 state_.cursor = 0;
             }
             count = std::min(count, std::size_t(32 - state_.cursor));

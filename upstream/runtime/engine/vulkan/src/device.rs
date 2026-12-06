@@ -106,6 +106,8 @@ impl Drop for Instance {
 }
 
 pub(crate) struct Adapter {
+    // All engine-owned images use optimal tiling, type 2D and no creation flags.
+    image_limits: parking_lot::RwLock<std::collections::HashMap<(vk::Format, vk::ImageUsageFlags), vk::ImageFormatProperties>>,
     pub instance: Arc<Instance>,
     pub raw: vk::PhysicalDevice,
     pub properties: vk::PhysicalDeviceProperties,
@@ -132,6 +134,22 @@ pub(crate) struct Adapter {
     subgroup_max: u32,
 }
 impl Adapter {
+    pub(crate) fn image_limits(&self, format: vk::Format, usage: vk::ImageUsageFlags)
+        -> Result<vk::ImageFormatProperties, vk::Result>
+    {
+        let key = (format, usage);
+        if let Some(limits) = self.image_limits.read().get(&key) {
+            return Ok(*limits);
+        }
+        let limits = unsafe {
+            self.instance.raw.get_physical_device_image_format_properties(
+                self.raw, format, vk::ImageType::TYPE_2D, vk::ImageTiling::OPTIMAL,
+                usage, vk::ImageCreateFlags::empty(),
+            )?
+        };
+        self.image_limits.write().insert(key, limits);
+        Ok(limits)
+    }
     pub fn has_feature(&self, name: u32) -> bool {
         self.features.contains(&name)
     }
@@ -159,7 +177,11 @@ pub(crate) struct Device {
     pub present_queue: Arc<Mutex<vk::Queue>>,
     pub adapter: Arc<Adapter>,
     pub timeline: vk::Semaphore,
+    // Poll publishes the observed Vulkan timeline. Readers need no ownership
+    // of an unrelated upload allocation or in-progress driver submission.
+    pub completed: std::sync::atomic::AtomicU64,
     pub state: Mutex<commands::QueueState>,
+    pub uploads: Mutex<commands::UploadBatch>,
     pub encoder_pool: commands::EncoderPool,
     // The allocator's ash::Device is non-owning. Free its blocks before the
     // Vulkan device, including empty cached blocks, in Device::drop.
@@ -184,20 +206,20 @@ pub(crate) struct Device {
 unsafe impl Send for Device {}
 unsafe impl Sync for Device {}
 impl Device {
-    /// Reserve the native queue and its bookkeeping as one transaction. Waiting
+    /// Seal pending writes in native submission order. Waiting
     /// for the display must leave uploads free; waiting for uploads must leave
     /// the native queue available to the display worker.
     pub fn lock_submission(&self) -> (
         parking_lot::MutexGuard<'_, vk::Queue>,
-        parking_lot::MutexGuard<'_, commands::QueueState>,
+        parking_lot::MutexGuard<'_, commands::UploadBatch>,
     ) {
         loop {
             let graphics = self.graphics_queue.lock();
-            if let Some(state) = self.state.try_lock() {
-                return (graphics, state);
+            if let Some(staged) = self.uploads.try_lock() {
+                return (graphics, staged);
             }
             drop(graphics);
-            drop(self.state.lock());
+            drop(self.uploads.lock());
         }
     }
 
@@ -271,6 +293,7 @@ impl Drop for Device {
             // All GPU-referenced Arc resources have already been retired by
             // release/drain. This final idle is teardown only, never per frame.
             let _ = self.raw.device_wait_idle();
+            *self.uploads.get_mut() = commands::UploadBatch::default();
             self.state.get_mut().destroy(&self.raw);
             commands::destroy_pool(&self.encoder_pool, self);
             if let Some(cache) = self.pipeline_cache.get_mut().take() {
@@ -634,6 +657,7 @@ unsafe fn inspect_adapter(
     let ordered_fragment_interlock = interlock.fragment_shader_pixel_interlock != 0
         && properties.limits.max_per_stage_descriptor_storage_images >= 2;
     Ok(Arc::new(Adapter {
+        image_limits: Default::default(),
         instance: instance.clone(),
         raw: physical,
         properties,
@@ -940,7 +964,9 @@ unsafe fn open_device(
         present_queue,
         timeline,
         encoder_pool: Default::default(),
+        completed: std::sync::atomic::AtomicU64::new(0),
         state: Mutex::new(commands::QueueState::new(timing)),
+        uploads: Mutex::new(commands::UploadBatch::default()),
         allocator: Mutex::new(ManuallyDrop::new(allocator)),
         image_allocator: Mutex::new(ManuallyDrop::new(image_allocator)),
         description: format!(
@@ -1199,6 +1225,8 @@ mod tests {
     extern "C" {
         fn at1VkBeginEncoding(
             device: At1VkDevice) -> At1VkEncoder;
+        fn at1VkBeginDeferredEncoding(device: At1VkDevice) -> At1VkEncoder;
+        fn at1VkEncoderSealPendingUploads(encoder: At1VkEncoder) -> At1VkBool;
         fn at1VkEncoderDispatch(encoder: At1VkEncoder, dispatch: *const At1VkComputeDispatch,
                                  count: usize, uses: *const At1VkComputeUse, use_count: usize);
         fn at1VkEncoderBeginRenderPass(
@@ -1215,6 +1243,7 @@ mod tests {
         );
         fn at1VkRenderPassEnd(pass: At1VkRenderPass);
 
+        fn at1VkEncoderClearBuffer(encoder: At1VkEncoder, buffer: At1VkBuffer, offset: u64, size: u64);
         fn at1VkEncoderCopyBufferToBuffer(
             encoder: At1VkEncoder,
             source: At1VkBuffer,
@@ -1300,57 +1329,99 @@ mod tests {
 
     }
 
+    // The visual packet crosses a real thread boundary. Keep its native recorder
+    // behind the FIFO reference render until that render has finished. Release
+    // the last public pipeline, descriptors and operands before letting it run.
+    unsafe fn compare_recorders(
+        device: At1VkDevice,
+        bytes: usize,
+        record: impl Fn(At1VkEncoder) -> At1VkBuffer,
+        release_inputs: impl FnOnce(),
+    ) -> Vec<u8> {
+        let cancelled = at1VkBeginDeferredEncoding(device);
+        assert!(!cancelled.is_null());
+        let unused = record(cancelled);
+        assert_eq!(at1VkEncoderSealPendingUploads(cancelled), 1);
+        at1VkBufferRelease(unused);
+        at1VkEncoderRelease(cancelled);
+
+        let visual = at1VkBeginDeferredEncoding(device);
+        assert!(!visual.is_null());
+        let visual_readback = record(visual);
+        assert_eq!(at1VkEncoderSealPendingUploads(visual), 1);
+        let device_address = device as usize;
+        let encoder_address = visual as usize;
+        let (resume, ready) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            ready.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
+            submit_test_encoder(device_address as At1VkDevice, encoder_address as At1VkEncoder);
+        });
+
+        let fifo = at1VkBeginEncoding(device);
+        assert!(!fifo.is_null());
+        let fifo_readback = record(fifo);
+        release_inputs();
+        submit_test_encoder(device, fifo);
+        let reference = test_readback(device, fifo_readback, bytes);
+        at1VkBufferRelease(fifo_readback);
+        resume.send(()).unwrap();
+        worker.join().unwrap();
+        let actual = test_readback(device, visual_readback, bytes);
+        at1VkBufferRelease(visual_readback);
+        assert_eq!(actual, reference);
+        actual
+    }
+
     unsafe fn compute_readback(
         device: At1VkDevice,
         pipeline: At1VkComputePipeline,
         layout: At1VkDescriptorSetLayout,
         bytes: usize,
     ) -> Vec<u8> {
-        let output = at1VkDeviceCreateBuffer(
-            device,
-            &At1VkBufferDescriptor {
+        compare_recorders(device, bytes, |encoder| {
+            let output = at1VkDeviceCreateBuffer(
+                device,
+                &At1VkBufferDescriptor {
+                    size: bytes as u64,
+                    usage: At1VkBufferUsage_Storage | At1VkBufferUsage_CopySrc | At1VkBufferUsage_CopyDst,
+                    ..Default::default()
+                },
+            );
+            let readback = at1VkDeviceCreateBuffer(
+                device,
+                &At1VkBufferDescriptor {
+                    size: bytes as u64,
+                    usage: At1VkBufferUsage_CopyDst,
+                    memory: At1VkMemory_Readback,
+                    ..Default::default()
+                },
+            );
+            assert!(!output.is_null() && !readback.is_null());
+            let entry = At1VkDescriptorSetEntry {
+                buffer: output,
                 size: bytes as u64,
-                usage: At1VkBufferUsage_Storage | At1VkBufferUsage_CopySrc,
                 ..Default::default()
-            },
-        );
-        let readback = at1VkDeviceCreateBuffer(
-            device,
-            &At1VkBufferDescriptor {
-                size: bytes as u64,
-                usage: At1VkBufferUsage_CopyDst,
-                memory: At1VkMemory_Readback,
-                ..Default::default()
-            },
-        );
-        assert!(!output.is_null() && !readback.is_null());
-        let entry = At1VkDescriptorSetEntry {
-            buffer: output,
-            size: bytes as u64,
-            ..Default::default()
-        };
-        let group = at1VkDeviceCreateDescriptorSet(
-            device,
-            &At1VkDescriptorSetDescriptor {
-                layout,
-                entryCount: 1,
-                entries: &entry,
-                ..Default::default()
-            },
-        );
-        assert!(!group.is_null());
-        let encoder = at1VkBeginEncoding(device);
-        let mut dispatch = At1VkComputeDispatch { pipeline, workgroups: [1, 1, 1], ..Default::default() };
-        dispatch.sets[0].set = group;
-        let output_use = At1VkComputeUse { buffer: output, writable: 1, ..Default::default() };
-        at1VkEncoderDispatch(encoder, &dispatch, 1, &output_use, 1);
-        at1VkEncoderCopyBufferToBuffer(encoder, output, 0, readback, 0, bytes as u64);
-        submit_test_encoder(device, encoder);
-        let result = test_readback(device, readback, bytes);
-        at1VkDescriptorSetRelease(group);
-        at1VkBufferRelease(output);
-        at1VkBufferRelease(readback);
-        result
+            };
+            let group = at1VkDeviceCreateDescriptorSet(
+                device,
+                &At1VkDescriptorSetDescriptor {
+                    layout,
+                    entryCount: 1,
+                    entries: &entry,
+                    ..Default::default()
+                },
+            );
+            assert!(!group.is_null());
+            at1VkEncoderClearBuffer(encoder, output, 0, bytes as u64);
+            let mut dispatch = At1VkComputeDispatch { pipeline, workgroups: [1, 1, 1], ..Default::default() };
+            dispatch.sets[0].set = group;
+            let output_use = At1VkComputeUse { buffer: output, writable: 1, ..Default::default() };
+            at1VkEncoderDispatch(encoder, &dispatch, 1, &output_use, 1);
+            at1VkEncoderCopyBufferToBuffer(encoder, output, 0, readback, 0, bytes as u64);
+            at1VkDescriptorSetRelease(group);
+            at1VkBufferRelease(output);
+            readback
+        }, || at1VkComputePipelineRelease(pipeline))
     }
 
     unsafe fn storage_pipeline_layout(device: At1VkDevice) -> (At1VkPipelineLayout, At1VkDescriptorSetLayout) {
@@ -1476,7 +1547,6 @@ mod tests {
                 u32::from_ne_bytes(compute_readback(device, pipeline, compute_group_layout, 4).try_into().unwrap()),
                 expected
             );
-            at1VkComputePipelineRelease(pipeline);
         }
         at1VkDescriptorSetLayoutRelease(compute_group_layout);
         let size = At1VkExtent3D {
@@ -1484,33 +1554,30 @@ mod tests {
             height: 2,
             depthOrArrayLayers: 1,
         };
-        let texture = at1VkDeviceCreateTexture(
-            device,
-            &At1VkTextureDescriptor {
-                size,
-                format: At1VkTextureFormat_RGBA8Unorm,
-                mipLevelCount: 1,
-                usage: At1VkTextureUsage_ColorAttachment | At1VkTextureUsage_CopySrc,
-                ..Default::default()
-            },
-        );
-        assert!(!texture.is_null());
-        let view = at1VkTextureAddRef(texture);
-        assert!(!view.is_null());
-        let readback = at1VkDeviceCreateBuffer(
-            device,
-            &At1VkBufferDescriptor {
-                size: 512,
-                usage: At1VkBufferUsage_CopyDst,
-                memory: At1VkMemory_Readback,
-                ..Default::default()
-            },
-        );
-        assert!(!readback.is_null());
-        let render_pixels = |pipeline, clear| {
-            let encoder = at1VkBeginEncoding(device);
+        let render_pixels = |pipeline, clear| compare_recorders(device, 16, |encoder| {
+            let texture = at1VkDeviceCreateTexture(
+                device,
+                &At1VkTextureDescriptor {
+                    size,
+                    format: At1VkTextureFormat_RGBA8Unorm,
+                    mipLevelCount: 1,
+                    usage: At1VkTextureUsage_ColorAttachment | At1VkTextureUsage_CopySrc,
+                    ..Default::default()
+                },
+            );
+            assert!(!texture.is_null());
+            let readback = at1VkDeviceCreateBuffer(
+                device,
+                &At1VkBufferDescriptor {
+                    size: 16,
+                    usage: At1VkBufferUsage_CopyDst,
+                    memory: At1VkMemory_Readback,
+                    ..Default::default()
+                },
+            );
+            assert!(!readback.is_null());
             let attachment = At1VkRenderPassColorAttachment {
-                view,
+                view: texture,
                 loadOp: At1VkLoadOp_Clear,
                 storeOp: At1VkStoreOp_Store,
                 clearValue: clear,
@@ -1537,30 +1604,25 @@ mod tests {
                 &At1VkTexelCopyBufferInfo {
                     buffer: readback,
                     layout: At1VkTexelCopyBufferLayout {
-                        bytesPerRow: 256,
+                        bytesPerRow: 8,
                         rowsPerImage: 2,
                         ..Default::default()
                     },
                 },
                 &size,
             );
-            submit_test_encoder(device, encoder);
-            test_readback(device, readback, 512)
-        };
+            at1VkTextureRelease(texture);
+            readback
+        }, || at1VkRenderPipelineRelease(pipeline));
         let pixels = render_pixels(graphics, At1VkColor::default());
-        for row in [0, 256] {
+        for row in [0, 8] {
             assert_eq!(&pixels[row..row + 8], &[255, 0, 0, 255, 255, 0, 0, 255]);
         }
         let pixels = render_pixels(fixed_material, At1VkColor { r: 0.125, g: 0.25, b: 0.5, a: 0.75 });
-        for row in [0, 256] {
+        for row in [0, 8] {
             assert_eq!(&pixels[row..row + 8], &[255, 64, 128, 191, 255, 64, 128, 191],
                 "the native material must preserve the compiled red-only color mask");
         }
-        at1VkBufferRelease(readback);
-        at1VkTextureRelease(view);
-        at1VkTextureRelease(texture);
-        at1VkRenderPipelineRelease(graphics);
-        at1VkRenderPipelineRelease(fixed_material);
     }
 
     unsafe fn shared_storage_and_local_layout_readback(device: At1VkDevice) {
@@ -1604,7 +1666,6 @@ mod tests {
             "matrix starts at byte 24 with an eight-byte column stride"
         );
         assert_eq!(words[10], 35, "the final struct member remains at byte 40");
-        at1VkComputePipelineRelease(pipeline);
     }
 
     unsafe fn shader_layout_validation(api_version: u32, inline_spirv: bool) {
@@ -1688,7 +1749,9 @@ mod tests {
         baseline_shader_outputs(handle);
         shared_storage_and_local_layout_readback(handle);
         at1VkDeviceRelease(handle);
+        let retired = Arc::downgrade(&device);
         drop(device);
+        assert!(retired.upgrade().is_none(), "cancelled and retired packets must release their device");
         debug_loader.destroy_debug_utils_messenger(messenger, None);
         drop(instance);
         assert_eq!(

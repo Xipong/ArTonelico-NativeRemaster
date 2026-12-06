@@ -78,7 +78,8 @@ public:
     // partial geometry, retire an original author or mutate a render target.
     static std::optional<EffectPlan> compile(const effect_author::Group &source,
         std::span<const EffectTarget> targets, std::span<const EffectImage> images,
-        hse_geometry::Trig trig = {}, std::span<const EffectSnapshot> snapshots = {});
+        hse_geometry::Trig trig = {}, std::span<const EffectSnapshot> snapshots = {},
+        std::optional<std::span<const EffectPlan::Sprite>> previous_sprites = {});
 
     // A complete direct scene begins with its own clear and contains only
     // mesh/quad authors. Retain each emitted author's exact index for motion
