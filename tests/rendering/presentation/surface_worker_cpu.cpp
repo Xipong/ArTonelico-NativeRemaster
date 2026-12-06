@@ -172,4 +172,35 @@ int main() {
     wakes.acquire();
     assert(worker.replacing() && worker.take_replacement()==replacement && !worker.replacing());
     assert(worker.can_update() && !worker.take_replacement());
+
+    // Shutdown drains an already scheduled drawable even when native command
+    // recording has not yet produced its fence and the panel was suspended.
+    worker.acquire(surface);
+    entered.acquire();
+    proceed.release();
+    worker.wait();
+    assert(worker.take_image()->image.texture==image);
+    worker.begin_submission();
+    worker.present(surface,image);
+    worker.retire_receipt();
+    assert(!worker.can_update() && !worker.admission());
+    std::binary_semaphore draining(0),drained(0);
+    std::thread shutdown([&] {
+        draining.release();
+        worker.wait();
+        drained.release();
+    });
+    draining.acquire();
+    assert(!drained.try_acquire());
+    SurfaceWorker::admitted(44,&worker);
+    assert(!drained.try_acquire());
+    worker.accepted(SurfaceWorker::Clock::now());
+    entered.acquire();
+    assert(!drained.try_acquire() && !worker.can_update());
+    proceed.release();
+    drained.acquire();
+    shutdown.join();
+    const auto final=worker.take_completion();
+    assert(final && final->retired && worker.admission()==44 &&
+           releases==5 && worker.can_update());
 }
