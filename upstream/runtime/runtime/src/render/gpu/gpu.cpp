@@ -1854,7 +1854,8 @@ struct EncodeFrontierTrace {
 
 // The FIFO head owns these immutable upload rows and the native tape until
 // its last operation. A visual turn between prefixes uses its own recording.
-bool source_submit_started{};
+enum class SourceStage { unprepared, prepared, uploaded };
+SourceStage source_stage=SourceStage::unprepared;
 SourceProgress submit_until(PresentationClock::time_point deadline) {
     require_live_device();
     if (g_commands.empty() && !hw::scene_pending()) {
@@ -1869,6 +1870,16 @@ SourceProgress submit_until(PresentationClock::time_point deadline) {
         LiveStep::threshold_ms() ? frame_count() : 0;
     const tail_trace::Scope source_submit("host-submit",trace_frame,g_commands.size());
 
+    const bool card_work=hw::scene_pending();
+    if(card_work && source_stage!=SourceStage::uploaded) {
+        const tail_trace::Scope plan("source-plan",trace_frame,g_commands.size());
+        const hitch_history::Scope cpu("source-plan","window",trace_frame,g_commands.size());
+        if(source_stage==SourceStage::unprepared) {
+            hw::scene_prepare(g_param_records);
+            source_stage=SourceStage::prepared;
+        }
+        if(!hw::scene_plan_until(~0u,g_param_records,deadline))return SourceProgress::more;
+    }
     const bool bounded=deadline!=PresentationClock::time_point::max();
     if(bounded) {
         if(!can_record(SubmissionTurns::Work::source))
@@ -1877,13 +1888,11 @@ SourceProgress submit_until(PresentationClock::time_point deadline) {
         submission_turns.cancel(SubmissionTurns::Work::source);
         post::drain();
     }
-    const bool card_work=hw::scene_pending();
-    if(!source_submit_started) {
+    if(source_stage!=SourceStage::uploaded) {
         hw::memlog_tick(g_device,g_live_submissions.last,frame_count());
         cache_flush_writes();
         g_layered_ink.flush();
         ensure_capacity();
-        if(card_work)hw::scene_prepare(g_param_records);
         if(ps2::hitch::on()) {
             g_hitch_now.commands[kSceneDraw]+=g_commands.draws;
             g_hitch_now.commands[kNativeUi]+=g_commands.canvases;
@@ -1893,7 +1902,7 @@ SourceProgress submit_until(PresentationClock::time_point deadline) {
         }
         upload_data();
         wt::write(g_device,g_params,0,g_param_records.data(),g_param_records.size()*kParamStride);
-        source_submit_started=true;
+        source_stage=SourceStage::uploaded;
     }
     std::optional<EncodeFrontierTrace> frontier;
     const auto source = tail_trace::source_frame;
@@ -1951,7 +1960,7 @@ SourceProgress submit_until(PresentationClock::time_point deadline) {
         ++g_serial;
         g_param_records.clear();
         g_arena.clear();
-        source_submit_started=false;
+        source_stage=SourceStage::unprepared;
     }
     if(gpu_work)post::go();
     return finished ? SourceProgress::complete : SourceProgress::more;
@@ -4136,7 +4145,7 @@ void suspend_presentation() {
 
 void reset_presentation() {
     submission_turns={};
-    if(source_submit_started)submit();
+    if(source_stage!=SourceStage::unprepared)submit();
     suspend_presentation();
     post::drain();
     visual::reset();

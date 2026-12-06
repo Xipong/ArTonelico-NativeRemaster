@@ -12897,6 +12897,24 @@ static void resolve_uniform_clears(std::span<live::LOp> ops,std::uint32_t upto,
     }
 }
 
+bool scene_plan_until(std::uint32_t upto,std::span<const ScenePartyParam> params,
+                      std::chrono::steady_clock::time_point deadline) {
+    using namespace live;
+    using Clock=std::chrono::steady_clock;
+    const bool bounded=deadline!=Clock::time_point::max();
+    // Lookahead during recording uses the ordered alpha/clear facts. Run
+    // this pass once per operation, including when the source spans turns.
+    while(LV.planned_clears<LV.ops.size() && LV.ops[LV.planned_clears].after<=upto) {
+        const auto start=LV.planned_clears;
+        const auto limit=std::min(LV.ops.size(),start+64);
+        do { ++LV.planned_clears; }
+        while(LV.planned_clears<limit && LV.ops[LV.planned_clears].after<=upto);
+        resolve_uniform_clears(std::span(LV.ops).subspan(start,LV.planned_clears-start),upto,params);
+        if(bounded && Clock::now()>=deadline)return false;
+    }
+    return true;
+}
+
 bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &scene_data,
                   std::chrono::steady_clock::time_point deadline) {
     using namespace live;
@@ -12911,16 +12929,7 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
     };
     if (scene_before(upto)) scene_portrait_close(false); // direct encode cannot admit an unprepared edit
     if (scene_before(upto)) scene_commit_party(false);
-    // Lookahead during recording uses the ordered alpha/clear facts. Run
-    // this pass once per operation, including when the source spans turns.
-    while(LV.planned_clears<LV.ops.size() && LV.ops[LV.planned_clears].after<=upto) {
-        const auto start=LV.planned_clears;
-        const auto limit=std::min(LV.ops.size(),start+64);
-        do { ++LV.planned_clears; }
-        while(LV.planned_clears<limit && LV.ops[LV.planned_clears].after<=upto);
-        resolve_uniform_clears(std::span(LV.ops).subspan(start,LV.planned_clears-start),upto,scene_data.rows);
-        if(bounded && Clock::now()>=deadline)return false;
-    }
+    if (!scene_plan_until(upto,scene_data.rows,deadline))return false;
     // Immutable native-density/decoded operands live through all writers
     // of the source primitive batch, including command-buffer boundaries.
     auto &frozen_sources=LV.frozen_sources;
