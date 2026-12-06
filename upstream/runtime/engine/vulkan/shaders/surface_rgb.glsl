@@ -28,7 +28,7 @@ void main() {
             color = unpackUnorm4x8(value);
         } else {
             uvec3 surround = uvec3(value, value >> 8u, value >> 16u) & uvec3(255u);
-            uvec3 rgb = uvec3(round(read_rgb(ivec2(column,y), source_chart.x).rgb * 255.0));
+            uvec3 rgb = read_rgb8(ivec2(column,y), source_chart.x);
             color = vec4(vec3((rgb * (fade - weight) + surround * weight) / fade) / 255.0, 0.0);
         }
     }
