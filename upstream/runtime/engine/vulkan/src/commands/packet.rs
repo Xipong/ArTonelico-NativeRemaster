@@ -178,3 +178,6 @@ impl EncoderState {
         } else { op.record(&self.raw, native.command); }
     }
 }
+
+#[cfg(test)]
+mod tests;
