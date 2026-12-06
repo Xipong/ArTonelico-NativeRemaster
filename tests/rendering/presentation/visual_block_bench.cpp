@@ -290,7 +290,7 @@ void capture(std::ostream &out,const scene_api::VisualTarget &target,SceneDepth 
 }
 
 int bench(unsigned w,unsigned h,unsigned warmup,unsigned samples,const char *path,bool alternate_backdrop,bool moving_field,bool changing_roster,
-          unsigned drawable_w,unsigned drawable_h,unsigned look) {
+          unsigned drawable_w,unsigned drawable_h,unsigned look,bool incremental) {
     need(init(Mode::primary),"initialize native renderer");
     const auto scene=make_scene(w,h);
     // Successive EE publications can hold the same resource-backed field while
@@ -408,7 +408,10 @@ int bench(unsigned w,unsigned h,unsigned warmup,unsigned samples,const char *pat
         auto *slot=reuse ? reuse->slot : display.prepare({1,completed},group);
         need(slot && !reuse,"moving World requires a new raster");
         const auto encoder=begin_visual_recording(g_device);
-        need(current->record_at(time,encoder,*slot->target),"record complete mixed scene");
+        // Keep the original full-record workload available. A separate
+        // paired run exercises the actual completed-output repair contract.
+        if (incremental) display.record(*slot,{1,completed},time,encoder,true);
+        else need(current->record_at(time,encoder,*slot->target),"record complete mixed scene");
         auto &depth=*LV.replay_scratch.planes->depth_owner;
         const bool needed_depth_export=depth.integer_pending();
         depth.ensure_integer(encoder,w,h,slot->target->views().depth);
@@ -464,14 +467,15 @@ int bench(unsigned w,unsigned h,unsigned warmup,unsigned samples,const char *pat
 }
 
 int main(int argc,char **argv) try {
-    if (argc<6) throw std::runtime_error("usage: visual-block WIDTH HEIGHT WARMUP SAMPLES PLANES_OR_DASH [--moving-field|--alternate-backdrop|--changing-roster] [--drawable WIDTH HEIGHT] [--look BITS]");
-    bool alternate_backdrop=false,moving_field=false,changing_roster=false;
+    if (argc<6) throw std::runtime_error("usage: visual-block WIDTH HEIGHT WARMUP SAMPLES PLANES_OR_DASH [--moving-field|--alternate-backdrop|--changing-roster] [--drawable WIDTH HEIGHT] [--look BITS] [--incremental]");
+    bool alternate_backdrop=false,moving_field=false,changing_roster=false,incremental=false;
     unsigned drawable_w=0,drawable_h=0,look=0;
     for (int i=6;i<argc;++i) {
         const std::string_view option=argv[i];
         if (option=="--alternate-backdrop") alternate_backdrop=true;
         else if (option=="--moving-field") moving_field=true;
         else if (option=="--changing-roster") changing_roster=true;
+        else if (option=="--incremental") incremental=true;
         else if (option=="--drawable" && i+2<argc) {
             drawable_w=std::stoul(argv[++i]); drawable_h=std::stoul(argv[++i]);
             if (!drawable_w || !drawable_h) throw std::runtime_error("empty drawable");
@@ -482,5 +486,5 @@ int main(int argc,char **argv) try {
     }
     if (unsigned(moving_field)+unsigned(alternate_backdrop)+unsigned(changing_roster)>1) throw std::runtime_error("use one terrain workload");
     struct Lifetime {~Lifetime(){ps2::renderer::gpu::shutdown();}} lifetime;
-    return ps2::renderer::gpu::bench(std::stoul(argv[1]),std::stoul(argv[2]),std::stoul(argv[3]),std::stoul(argv[4]),argv[5],alternate_backdrop,moving_field,changing_roster,drawable_w,drawable_h,look);
+    return ps2::renderer::gpu::bench(std::stoul(argv[1]),std::stoul(argv[2]),std::stoul(argv[3]),std::stoul(argv[4]),argv[5],alternate_backdrop,moving_field,changing_roster,drawable_w,drawable_h,look,incremental);
 } catch(const std::exception &e) {std::cerr<<e.what()<<'\n';return 1;}
