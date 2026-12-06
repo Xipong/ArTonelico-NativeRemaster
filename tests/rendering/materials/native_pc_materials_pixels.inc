@@ -2023,6 +2023,7 @@ void retained_canvas_backdrop_pixels() {
         auto encoder=at1VkBeginEncoding(g_device);
         auto &g=*SC.gen;
         if (observe) materialize_visual_surface(encoder,g,true);
+        g.depth_owner->ensure_integer(encoder,width,height,g.depth);
         return read(encoder,g.color,g.depth,width,height,g.depth_owner->integer);
     };
     need(restore()>0,"first physical backdrop materialization");
@@ -2062,12 +2063,22 @@ void retained_canvas_backdrop_pixels() {
     const auto target=::at1::vulkan_scene::VisualTarget::retain(
         {select.picture_layout,width,height},window->id,window->color,window->depth,0xffffffu);
     need(target && frame->scene->record_at(*frame->fixed_sample_ns,encoder,*target),"sample discrete Canvas");
-    const auto discrete=read(encoder,target->color(),target->depth(),width,height,
-                             LV.replay_scratch.planes->depth_owner->integer);
+    auto &visual_depth=*LV.replay_scratch.planes->depth_owner;
+    visual_depth.ensure_integer(encoder,width,height,target->depth());
+    const auto discrete=read(encoder,target->color(),target->depth(),width,height,visual_depth.integer);
     const auto unpublished=physical(true);
-    need(discrete.color==seen.color && discrete.exact==seen.exact && discrete.depth==seen.depth &&
-         unpublished.color==seen.color && unpublished.exact==seen.exact && unpublished.depth==seen.depth,
-         "ordered reads and discrete scanout preserve untimed Canvas ink and both depth planes");
+    const auto check=[&](const char *route,const Pixels &actual) {
+        for(std::size_t i=0;i<seen.color.size();++i) {
+            if(actual.color[i]==seen.color[i] && actual.exact[i]==seen.exact[i] && actual.depth[i]==seen.depth[i])continue;
+            std::cerr<<"untimed Canvas "<<route<<" at "<<i%width<<','<<i/width
+                     <<" RGBA 0x"<<std::hex<<actual.color[i]<<" expected 0x"<<seen.color[i]
+                     <<" R32 0x"<<actual.exact[i]<<" expected 0x"<<seen.exact[i]
+                     <<" D32 0x"<<std::bit_cast<unsigned>(actual.depth[i])
+                     <<" expected 0x"<<std::bit_cast<unsigned>(seen.depth[i])<<std::dec<<'\n';
+            need(false,"ordered reads and discrete scanout preserve untimed Canvas ink and both depth planes");
+        }
+    };
+    check("display",discrete);check("source",unpublished);
 }
 
 void qmap_raster_depth() {
