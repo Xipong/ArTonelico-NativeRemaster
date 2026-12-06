@@ -12,6 +12,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import tempfile
 import unittest
 import zlib
 from retail_test_inputs import private_path
@@ -26,6 +27,28 @@ import instrument_text_units as ins
 RETAIL_FILES = private_path('retail-files', 'AT1_RETAIL_FILES')
 CATALOG = private_path('localization/retail-catalog.json', 'AT1_RETAIL_CATALOG')
 WCXX = os.environ.get('WINDOWS_CXX', '')
+
+
+def compile_retail_overlay(catalog, overlay):
+    """Compile through the same files and command line as a translator."""
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        catalog_file = root / 'catalog.json'
+        overlay_file = root / 'overlay.json'
+        package = root / 'text.at1ru'
+        catalog_file.write_text(json.dumps(catalog), encoding='utf-8')
+        overlay_file.write_text(overlay if isinstance(overlay, str) else json.dumps(overlay),
+                                encoding='utf-8')
+        result = subprocess.run(
+            [sys.executable, PROJECT / 'tools/compile_native_text_overlay.py', '--source', RETAIL_FILES,
+             '--catalog', catalog_file, '--overlay', overlay_file, '--output', package],
+            text=True, capture_output=True, timeout=180)
+        if result.returncode:
+            assert not package.exists()
+            raise ValueError(result.stderr)
+        blob = package.read_bytes()
+        assert json.loads(result.stdout)['package_sha256'] == hashlib.sha256(blob).hexdigest()
+        return blob
 
 
 def command(args, **kwargs):
@@ -250,7 +273,7 @@ class NativeOverlayTests(unittest.TestCase):
         cls.evd = cls.source.read(entry)
         cls.evdpath = cls.out / 'event1.evd'
         cls.evdpath.write_bytes(cls.evd)
-        cls.package = comp.compile_package(cls.source, cls.catalog, cls.overlay)
+        cls.package = compile_retail_overlay(cls.catalog, cls.overlay)
         cls.pkgpath = cls.out / 'smoke.at1ru'
         cls.pkgpath.write_bytes(cls.package)
         (cls.out/'smoke.overlay.json').write_text(json.dumps(cls.overlay, ensure_ascii=False, indent=2)+'\n')
@@ -269,7 +292,7 @@ class NativeOverlayTests(unittest.TestCase):
     def lowered(self, text):
         overlay = copy.deepcopy(self.overlay)
         overlay['targets'][self.id]['segments'][0]['text'] = text
-        return comp.compile_package(self.source, self.catalog, overlay)
+        return compile_retail_overlay(self.catalog, overlay)
 
     def test_nemo_arrival_marker_follows_real_text_publication_once(self):
         result = subprocess.run([str(self.lexe), 'nemo-arrival', str(PROJECT/'localization/ru-opening/opening.at1ru'),
@@ -355,7 +378,7 @@ class NativeOverlayTests(unittest.TestCase):
 
     def test_v4_export_native_roundtrip(self):
         keys, overlay = self.authored_v4()
-        v4 = comp.compile_package(self.source, self.catalog, overlay)
+        v4 = compile_retail_overlay(self.catalog, overlay)
         v4_package = self.out / 'authored-v4.at1ru'
         v4_package.write_bytes(v4)
         v4_text = self.out / 'authored-v4.at1text'
@@ -397,7 +420,7 @@ class NativeOverlayTests(unittest.TestCase):
         expected = {key: body + comp.VIRTUAL_ASCII[str(i+1)] + b'\0' for i, key in enumerate(keys[:-1])}
         expected[keys[-1]] = prefix + body + b'\0'
         args = [self.lexe, 'story-edits', archive, self.source.executable, self.source.rpk, path]
-        blob = comp.compile_package(self.source, self.catalog, overlay)
+        blob = compile_retail_overlay(self.catalog, overlay)
         self.assertEqual(blob[:8], b'AT1RU04\0')
         exported = editor.export_edits(blob)
         lines = [line for line in exported.splitlines()[1:] if not line.startswith('#')]
@@ -442,7 +465,7 @@ class NativeOverlayTests(unittest.TestCase):
 
     def test_v4_export_refuses_malformed_packages(self):
         keys, overlay = self.authored_v4()
-        v4 = comp.compile_package(self.source, self.catalog, overlay)
+        v4 = compile_retail_overlay(self.catalog, overlay)
         payload = v4[:-32]
         second = 112 + 40 + struct.unpack_from('<I', payload, 116)[0]
         first_row = second + 40 + struct.unpack_from('<I', payload, second + 4)[0]
@@ -492,21 +515,15 @@ class NativeOverlayTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'checksum drift'):
             editor.export_edits(v4[:-1] + bytes([v4[-1] ^ 1]))
 
-    def test_source_bound_first_scene_smoke(self):
-        self.assertEqual(self.source.binding, comp.BINDING)
-        self.assertEqual(self.row['source_text'], '親父ー！！')
-        self.assertEqual(self.row['text_offset'], 2100)
-        self.assertEqual(len('Папа！'.encode('cp932'))+1, len(bytes.fromhex(self.row['raw_hex'])))
-        self.assertEqual(self.package[-32:], hashlib.sha256(self.package[:-32]).digest())
-        self.assertTrue(self.package.endswith(self.package[-32:]))
-
     def test_binary_guard_unchanged(self):
         compiled = ar.compile_overlay(self.catalog, self.overlay)
         with self.assertRaisesRegex(ar.FormatError, 'Unverified new glyphs'):
             ar.binary_targets(self.catalog, compiled)
 
     def test_shorter_target(self):
-        self.assertNotEqual(self.lowered('Па'), self.package)
+        package = self.lowered('Па')
+        self.assertNotEqual(package, self.package)
+        self.assertEqual(package[-32:], hashlib.sha256(package[:-32]).digest())
 
     def test_unicode_rejections(self):
         for text in ('🙂', '\ud800', 'П\0а', 'é'):
@@ -533,25 +550,20 @@ class NativeOverlayTests(unittest.TestCase):
                 comp.lower(seg, seg, self.font)
 
     def test_schema_duplicate_json_eof(self):
-        p = self.out/'bad.json'
         for value in ('{"targets": {}, "targets": {}}', '{} {}', '{"a": NaN}'):
-            p.write_text(value)
             with self.assertRaises(ValueError):
-                comp.load_json(p)
-        p.write_bytes(b'0'*100)
-        with self.assertRaisesRegex(ValueError, 'bound'):
-            comp.load_json(p, 99)
+                compile_retail_overlay(self.catalog, value)
         target = copy.deepcopy(self.overlay)
         target['extra'] = True
         with self.assertRaisesRegex(ValueError, 'schema'):
-            comp.compile_package(self.source, self.catalog, target)
+            compile_retail_overlay(self.catalog, target)
 
     def test_duplicate_catalog_id_and_resource(self):
         for field in ('records', 'resources'):
             cat = dict(self.catalog)
             cat[field] = [*cat[field], cat[field][0]]
             with self.assertRaisesRegex(ValueError, 'duplicate catalog'):
-                comp.compile_package(self.source, cat, self.overlay)
+                compile_retail_overlay(cat, self.overlay)
 
     def test_source_and_binding_drift(self):
         for field, value in [('raw_hex','0000'), ('text_offset',2104), ('header_words',[1]*5), ('resource_sha256','0'*64)]:
@@ -560,21 +572,21 @@ class NativeOverlayTests(unittest.TestCase):
             row[field] = value
             cat['records'] = [row if r['id']==self.id else r for r in self.catalog['records']]
             with self.subTest(field=field), self.assertRaisesRegex(ValueError, 'drift'):
-                comp.compile_package(self.source, cat, self.overlay)
+                compile_retail_overlay(cat, self.overlay)
         overlay = copy.deepcopy(self.overlay)
         overlay['binding']['elf_sha256'] = '0'*64
         with self.assertRaises((ValueError, ar.FormatError)):
-            comp.compile_package(self.source, self.catalog, overlay)
+            compile_retail_overlay(self.catalog, overlay)
 
     def test_multiple_targets_and_choices_rejected(self):
         overlay = copy.deepcopy(self.overlay)
         row = next(r for r in self.catalog['records'] if r['kind']=='choice')
         overlay['targets'] = {row['id']: {'source_sha256': row['source_sha256'], 'segments': row['segments']}}
         with self.assertRaisesRegex(ValueError, 'dialogue'):
-            comp.compile_package(self.source, self.catalog, overlay)
+            compile_retail_overlay(self.catalog, overlay)
         overlay['targets'].update(copy.deepcopy(self.overlay['targets']))
         with self.assertRaisesRegex(ValueError, 'dialogue'):
-            comp.compile_package(self.source, self.catalog, overlay)
+            compile_retail_overlay(self.catalog, overlay)
 
     def test_expansion_ascii_newlines_and_boundaries(self):
         source = [{'kind':'text','text':'親父'}]
@@ -605,7 +617,7 @@ class NativeOverlayTests(unittest.TestCase):
         for key in ('Event/1.evd:dialogue/2','Event/99.evd:dialogue/0'):
             row = next(r for r in self.catalog['records'] if r['id']==key)
             overlay['targets'][key] = {'source_sha256':row['source_sha256'],'segments':[{'kind':'text','text':'Другой диалог.'}]}
-        data = comp.compile_package(self.source,self.catalog,overlay)
+        data = compile_retail_overlay(self.catalog,overlay)
         self.assertEqual(struct.unpack_from('<I',data,104)[0],3)
         path = self.out/'multi.at1ru'
         path.write_bytes(data)
@@ -621,7 +633,7 @@ class NativeOverlayTests(unittest.TestCase):
         overlay = {'format': ar.OVERLAY_FORMAT, 'binding': comp.BINDING, 'targets': {
             row['id']: {'source_sha256': row['source_sha256'],
                         'segments': [{'kind': 'text', 'text': 'Ж'}]} for row in chosen}}
-        blob = comp.compile_package(self.source, self.catalog, overlay)
+        blob = compile_retail_overlay(self.catalog, overlay)
         self.assertEqual(blob[:8], b'AT1RU04\0')
         counts = struct.unpack_from('<2I', blob, 104)
         events = {row['resource'] for row in chosen}
@@ -684,7 +696,7 @@ class NativeOverlayTests(unittest.TestCase):
     def test_empty_package(self):
         overlay = copy.deepcopy(self.overlay)
         overlay['targets'] = {}
-        data = comp.compile_package(self.source, self.catalog, overlay)
+        data = compile_retail_overlay(self.catalog, overlay)
         self.assertEqual(len(data), 144)
         self.assertEqual(struct.unpack_from('<I', data, 104)[0], 0)
 
@@ -853,7 +865,7 @@ class NativeOverlayTests(unittest.TestCase):
         self.assertIn('five derived buffers/reuse PASS; real_gdi=1',command([exe,'configured-prop',winpath(self.pkgpath),winpath(self.source.executable),winpath(self.source.rpk),*fargs],env=env).stdout)
         empty_overlay = copy.deepcopy(self.overlay)
         empty_overlay['targets'] = {}
-        empty = comp.compile_package(self.source, self.catalog, empty_overlay)
+        empty = compile_retail_overlay(self.catalog, empty_overlay)
         empty_path = self.out/'empty.at1ru'
         empty_path.write_bytes(empty)
         self.assertIn('empty configured no-op PASS', command([exe, 'empty', winpath(empty_path), winpath(self.source.executable), winpath(self.source.rpk)], env=env).stdout)

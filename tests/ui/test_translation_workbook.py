@@ -45,6 +45,23 @@ def set_string(cell, value):
     cell.data_type = "s"  # Deliberately literal, including '=' / DDE-like text.
 
 
+def workbook_cli(action, catalog, out, workbook=None):
+    args = [sys.executable, ROOT / 'tools/translation_workbook.py', action, '--catalog', catalog, '--out', out]
+    if workbook:
+        args.extend(['--workbook', workbook])
+    result = subprocess.run(args, text=True, capture_output=True, timeout=40)
+    if result.returncode:
+        raise at.FormatError(result.stderr)
+    return json.loads(result.stdout)
+
+
+def read_export(catalog, workbook):
+    with tempfile.TemporaryDirectory() as directory:
+        overlay = Path(directory) / 'import.overlay.json'
+        receipt = workbook_cli('import', catalog, overlay, workbook)
+        return json.loads(overlay.read_bytes()), receipt
+
+
 class TranslationWorkbookTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="at1-workbook-")
@@ -61,7 +78,7 @@ class TranslationWorkbookTests(unittest.TestCase):
         self.catalog_path = self.root / "catalog.json"
         at.save_json(self.catalog_path, self.catalog)
         self.workbook = self.root / "translate.xlsx"
-        self.receipt = tw.export_workbook(self.catalog_path, self.workbook)
+        self.receipt = workbook_cli('export', self.catalog_path, self.workbook)
         self.original_hashes = {p.name: at.file_digest(p) for p in self.source.iterdir()}
 
     def edit(self, fn):
@@ -73,11 +90,11 @@ class TranslationWorkbookTests(unittest.TestCase):
             wb.close()
 
     def read(self):
-        return tw.read_workbook(self.catalog_path, self.workbook)
+        return read_export(self.catalog_path, self.workbook)
 
     def expect_rejected(self, pattern=None):
         with self.assertRaisesRegex(at.FormatError, pattern or "."):
-            tw.import_workbook(self.catalog_path, self.workbook, self.root / "rejected.overlay.json")
+            workbook_cli('import', self.catalog_path, self.root / "rejected.overlay.json", self.workbook)
         self.assertFalse((self.root / "rejected.overlay.json").exists())
 
     def test_export_record_vs_segment_counts_and_translator_affordances(self):
@@ -114,7 +131,7 @@ class TranslationWorkbookTests(unittest.TestCase):
 
     def test_blank_export_import_compile_keeps_original_bytes(self):
         out = self.root / "blank.overlay.json"
-        receipt = tw.import_workbook(self.catalog_path, self.workbook, out)
+        receipt = workbook_cli('import', self.catalog_path, out, self.workbook)
         overlay = at.load_json(out)
         compiled = at.compile_overlay(self.catalog, overlay)
         self.assertEqual(compiled["targets"], {})
@@ -142,7 +159,7 @@ class TranslationWorkbookTests(unittest.TestCase):
                         set_string(sheet.cell(index, column), value)
         self.edit(change)
         out = self.root / "ru.overlay.json"
-        result = tw.import_workbook(self.catalog_path, self.workbook, out)
+        result = workbook_cli('import', self.catalog_path, out, self.workbook)
         overlay = at.load_json(out)
         compiled = at.compile_overlay(self.catalog, overlay)
         target = compiled["targets"]["Event/1.evd:dialogue/0"]
@@ -269,15 +286,15 @@ class TranslationWorkbookTests(unittest.TestCase):
     def test_overwrite_refused_and_input_sources_unchanged(self):
         workbook_hash = at.file_digest(self.workbook)
         with self.assertRaises(at.FormatError):
-            tw.export_workbook(self.catalog_path, self.workbook)
+            workbook_cli('export', self.catalog_path, self.workbook)
         self.assertEqual(at.file_digest(self.workbook), workbook_hash)
         output = self.root / "existing.json"
         output.write_text("KEEP", encoding="utf-8")
         with self.assertRaises(at.FormatError):
-            tw.import_workbook(self.catalog_path, self.workbook, output)
+            workbook_cli('import', self.catalog_path, output, self.workbook)
         self.assertEqual(output.read_text(), "KEEP")
         with self.assertRaises(at.FormatError):
-            tw.export_workbook(self.catalog_path, ROOT / "localization" / "forbidden.xlsx")
+            workbook_cli('export', self.catalog_path, ROOT / "localization" / "forbidden.xlsx")
         self.assertEqual(self.original_hashes, {p.name: at.file_digest(p) for p in self.source.iterdir()})
 
     def test_multiline_crlf_and_cr_become_unicode_line_separators(self):
@@ -338,7 +355,7 @@ class TranslationWorkbookTests(unittest.TestCase):
         at.save_json(catalog, at.Source(source).catalog())
         output = self.root / "long.xlsx"
         with self.assertRaisesRegex(at.FormatError, "UTF-16 units"):
-            tw.export_workbook(catalog, output)
+            workbook_cli('export', catalog, output)
         self.assertFalse(output.exists())
 
     def test_zero_record_catalog_still_requires_reference_header(self):
@@ -348,9 +365,9 @@ class TranslationWorkbookTests(unittest.TestCase):
         path = self.root / "empty-catalog.json"
         at.save_json(path, catalog)
         workbook = self.root / "empty.xlsx"
-        receipt = tw.export_workbook(path, workbook)
+        receipt = workbook_cli('export', path, workbook)
         self.assertEqual(receipt["text_segment_rows"], 0)
-        self.assertEqual(tw.read_workbook(path, workbook)[0]["targets"], {})
+        self.assertEqual(read_export(path, workbook)[0]["targets"], {})
         wb = load_workbook(workbook)
         try:
             wb[tw.REFERENCE].delete_rows(1)
@@ -358,7 +375,7 @@ class TranslationWorkbookTests(unittest.TestCase):
         finally:
             wb.close()
         with self.assertRaisesRegex(at.FormatError, "header"):
-            tw.read_workbook(path, workbook)
+            read_export(path, workbook)
 
     def test_cli_export_import_and_required_catalog(self):
         out = self.root / "cli.xlsx"

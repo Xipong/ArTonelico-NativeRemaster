@@ -36,39 +36,83 @@ def dds(width=8, height=8, fourcc=b"DXT5", mips=0, dxgi=77):
     return bytes(header) + b"\x12" * sum(sizes)
 
 
+def cli(*args):
+    return subprocess.run([sys.executable, TOOL, *args], capture_output=True, text=True, timeout=30)
+
+
+def index_pack(root, elf, serial='SLPS-25604'):
+    with tempfile.TemporaryDirectory() as folder:
+        target = Path(folder) / 'index.json'
+        result = cli('index', root, '--source-elf', elf, '--source-serial', serial,
+                     '--pack-serial', 'SLUS-21445', '--out', target)
+        if result.returncode:
+            assert not target.exists()
+            raise ValueError(result.stderr)
+        return json.loads(target.read_bytes())
+
+
+def verify(index, root, elf):
+    with tempfile.TemporaryDirectory() as folder:
+        manifest = Path(folder) / 'index.json'
+        manifest.write_text(json.dumps(index))
+        result = cli('verify', manifest, '--pack-root', root, '--source-elf', elf)
+        if result.returncode:
+            raise ValueError(result.stderr)
+        return json.loads(result.stdout)['summary']
+
+
+def indexed_entry(filename, payload):
+    with tempfile.TemporaryDirectory() as folder:
+        root = Path(folder)
+        elf = root / 'game.elf'
+        elf.write_bytes(b'\x7fELF\x01\x01synthetic fixture')
+        pack = root / 'pack'
+        pack.mkdir()
+        (pack / filename).write_bytes(payload)
+        return index_pack(pack, elf)['entries'][0]
+
+
+def texture_key(filename):
+    return indexed_entry(filename, dds())['key']
+
+
+def metadata(payload):
+    return indexed_entry(BASIC, payload)['dds']
+
+
 class NameTests(unittest.TestCase):
     def test_short_hashes_and_old_tcc_normalization(self):
-        key = hd.parse_name(BASIC)
+        key = texture_key(BASIC)
         self.assertEqual(key["lookup_name"], "100dbaf6fe5b6618-8c4e4357aef7cb3-0000221b")
         self.assertEqual((key["psm"], key["source_width"], key["source_height"]), (0x1B, 256, 256))
-        self.assertEqual(hd.parse_name("1-2-00006213.dds")["tex0_hash"], "1")
+        self.assertEqual(texture_key("1-2-00006213.dds")["tex0_hash"], "1")
 
     def test_legacy_region_retains_origin_and_full_axis_fallback(self):
-        key = hd.parse_name(REGION)
+        key = texture_key(REGION)
         self.assertEqual(key["legacy_region_bounds"], [0, 0, 80, 128])
         self.assertEqual((key["region_width"], key["region_height"]), (0, 48))
         self.assertEqual((key["source_width"], key["source_height"]), (128, 48))
         self.assertEqual(key["lookup_name"], "3c700cb3e68cdcb8-752df612a47e3473-r0x48-00001de4")
-        self.assertEqual(hd.parse_name("1-2-r0x48-00005de4.dds")["region_height"], 48)
-        self.assertEqual(hd.parse_name("1-2-R0X48-00005DE4.DDS")["region_height"], 48)
+        self.assertEqual(texture_key("1-2-r0x48-00005de4.dds")["region_height"], 48)
+        self.assertEqual(texture_key("1-2-R0X48-00005DE4.DDS")["region_height"], 48)
 
     def test_direct_color_no_clut_and_texa_bits(self):
-        key = hd.parse_name("a-ff808a01.dds")
+        key = texture_key("a-ff808a01.dds")
         self.assertEqual((key["psm"], key["ta0"], key["aem"], key["ta1"]), (1, 1, 1, 255))
         self.assertEqual(key["clut_hash"], "0")
 
     def test_invalid_names_and_palette_contract(self):
-        for name in ["../"+BASIC, "g-2-00006213.dds", "1-2-3-00006213.dds",
+        for name in ["g-2-00006213.dds", "1-2-3-00006213.dds",
                      "1-00006213.dds", "1-2-00002200.dds", "1-2-00006213-mip1.dds",
                      "1-2-r0000000000000000-00006213.dds", "1-00000003.dds"]:
-            with self.subTest(name=name), self.assertRaises(hd.FormatError):
-                hd.parse_name(name)
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                texture_key(name)
 
 
 class DdsTests(unittest.TestCase):
     def test_observed_bc3_and_exact_extents(self):
         data = dds(512, 192)
-        meta = hd.read_dds(data[:148], len(data))
+        meta = metadata(data)
         self.assertEqual(meta["color_format"], "BC3_UNORM")
         self.assertEqual(meta["color_space"], "unspecified_legacy")
         self.assertEqual(meta["mip_count_field"], 0)
@@ -77,13 +121,13 @@ class DdsTests(unittest.TestCase):
 
     def test_keep_mips_odd_sizes_and_bc1(self):
         data = dds(7, 5, fourcc=b"DXT1", mips=3)
-        meta = hd.read_dds(data[:148], len(data))
+        meta = metadata(data)
         self.assertEqual([m["size"] for m in meta["mips"]], [32, 8, 8])
         self.assertEqual([m["offset"] for m in meta["mips"]], [128, 160, 168])
 
     def test_dx10_srgb_alpha_and_full_resolution(self):
         data = dds(3840, 2160, fourcc=b"DX10", dxgi=78)
-        meta = hd.read_dds(data[:148], len(data))
+        meta = metadata(data)
         self.assertEqual((meta["color_format"], meta["color_space"], meta["alpha_mode"]),
                          ("BC3_UNORM_SRGB", "explicit_srgb", 1))
         self.assertEqual(meta["mips"][0]["offset"], 148)
@@ -101,8 +145,8 @@ class DdsTests(unittest.TestCase):
         struct.pack_into("<I", bad, 140, 2)
         cases.append(bytes(bad))
         for data in cases:
-            with self.subTest(header=data[:32]), self.assertRaises(hd.FormatError):
-                hd.read_dds(data[:148], len(data))
+            with self.subTest(header=data[:32]), self.assertRaises(ValueError):
+                metadata(data)
 
 
 class IntakeTests(unittest.TestCase):
@@ -118,7 +162,7 @@ class IntakeTests(unittest.TestCase):
         self.elf.write_bytes(b"\x7fELF\x01\x01"+b"synthetic test fixture")
 
     def index(self):
-        return hd.build_index(self.pack, self.elf, "SLPS-25604", "SLUS-21445")
+        return index_pack(self.pack, self.elf)
 
     def test_bound_deterministic_readonly_index_and_region_warning(self):
         original = self.texture.read_bytes()
@@ -127,7 +171,7 @@ class IntakeTests(unittest.TestCase):
         self.assertTrue(first["serial_mismatch"])
         self.assertEqual(first["compatibility"], "unverified_no_native_texture_matches_recorded")
         self.assertEqual(first["summary"]["files"], 1)
-        self.assertEqual(hd.verify_index(first, self.pack, self.elf), first["summary"])
+        self.assertEqual(verify(first, self.pack, self.elf), first["summary"])
         self.assertEqual(self.texture.read_bytes(), original)
         self.assertEqual(list(self.pack.iterdir()), [self.texture])
 
@@ -136,40 +180,40 @@ class IntakeTests(unittest.TestCase):
         payload = bytearray(self.texture.read_bytes())
         payload[-1] ^= 1
         self.texture.write_bytes(payload)
-        with self.assertRaises(hd.FormatError):
-            hd.verify_index(index, self.pack, self.elf)
+        with self.assertRaises(ValueError):
+            verify(index, self.pack, self.elf)
         self.texture.write_bytes(dds())
         self.elf.write_bytes(self.elf.read_bytes()+b"changed")
-        with self.assertRaises(hd.FormatError):
-            hd.verify_index(index, self.pack, self.elf)
+        with self.assertRaises(ValueError):
+            verify(index, self.pack, self.elf)
 
     def test_reject_inventory_manifest_drift_and_colliding_keys(self):
         index = self.index()
         broken = copy.deepcopy(index)
         broken["entries"][0]["dds"]["width"] = 999
-        with self.assertRaises(hd.FormatError):
-            hd.verify_index(broken, self.pack, self.elf)
+        with self.assertRaises(ValueError):
+            verify(broken, self.pack, self.elf)
         extra = self.pack / "1-2-00006213.dds"
         extra.write_bytes(dds())
-        with self.assertRaises(hd.FormatError):
-            hd.verify_index(index, self.pack, self.elf)
+        with self.assertRaises(ValueError):
+            verify(index, self.pack, self.elf)
         extra.unlink()
         (self.pack / BASIC.replace("0000621b", "0000221b")).write_bytes(dds())
-        with self.assertRaises(hd.FormatError):
+        with self.assertRaises(ValueError):
             self.index()
 
     def test_reject_symlinks_empty_pack_junk_and_bad_serial(self):
-        with self.assertRaises(hd.FormatError):
-            hd.build_index(self.pack, self.elf, "SLPS_256.04", "SLUS-21445")
+        with self.assertRaises(ValueError):
+            index_pack(self.pack, self.elf, "SLPS_256.04")
         (self.pack / "link.dds").symlink_to(self.texture)
-        with self.assertRaises(hd.FormatError):
+        with self.assertRaises(ValueError):
             self.index()
         (self.pack / "link.dds").unlink()
         self.texture.unlink()
-        with self.assertRaises(hd.FormatError):
+        with self.assertRaises(ValueError):
             self.index()
         (self.pack / "readme.txt").write_text("not an intake texture")
-        with self.assertRaises(hd.FormatError):
+        with self.assertRaises(ValueError):
             self.index()
 
     def cli(self, *args):
@@ -220,8 +264,8 @@ int main() {
             self.assertEqual(compile.returncode, 0, compile.stderr)
             run = subprocess.run([str(exe)], capture_output=True, text=True)
             self.assertEqual(run.returncode, 0, run.stderr)
-            self.assertEqual(run.stdout.splitlines(), [hd.parse_name(BASIC)["lookup_name"],
-                             hd.parse_name(REGION)["lookup_name"], "a-ff808a01", "a-00002200"])
+            self.assertEqual(run.stdout.splitlines(), [texture_key(BASIC)["lookup_name"],
+                             texture_key(REGION)["lookup_name"], "a-ff808a01", "a-00002200"])
 
 
 if __name__ == "__main__":

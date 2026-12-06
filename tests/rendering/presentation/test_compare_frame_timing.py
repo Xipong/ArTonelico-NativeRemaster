@@ -16,14 +16,41 @@ spec.loader.exec_module(timing)
 
 
 class CompareFrameTiming(unittest.TestCase):
+    def compare(self, capture, first, last, *flags):
+        with tempfile.TemporaryDirectory() as folder:
+            output = Path(folder) / 'result.json'
+            key = f'{first}:{last}'
+            result = subprocess.run([sys.executable, TOOL, '--before', capture, '--after', capture,
+                                     '--output', output, '--range', key, *flags],
+                                    text=True, capture_output=True, timeout=30)
+            if result.returncode and not output.exists():
+                raise ValueError(result.stderr)
+            report = json.loads(output.read_bytes())['ranges'][key]
+            failed_gate = '--require-source-budget' in flags and report['app_budget']['after']['status'] != 'passed'
+            self.assertEqual(result.returncode, int(failed_gate), result.stderr)
+            return report
+
+    def acknowledgements(self, events, first, last, *, strict=False):
+        with tempfile.TemporaryDirectory() as folder:
+            archive = Path(folder) / 'probe.zip'
+            with ZipFile(archive, 'w') as zipfile:
+                zipfile.writestr('frame-timing.txt', ' '.join(timing.COLUMNS) + '\n' +
+                                 ''.join(f'{frame} 16 0 0 0 1 0\n' for frame in range(first, last + 1)))
+                zipfile.writestr('native.log', ''.join(
+                    f'[native-source-ack] frame={frame} nanoseconds={stamp}\n' for frame, stamp in events))
+            flags = ['--source-acks', '--require-source-budget']
+            if strict:
+                flags.append('--strict-20ms')
+            return self.compare(archive, first, last, *flags)
+
     def test_native_frame_log_and_archived_baseline_share_timing(self):
         with tempfile.TemporaryDirectory() as folder:
             path=Path(folder)/'timing.txt'
             path.write_text(' '.join(timing.COLUMNS)+'\n1 16.7 3 1 1 100 20\n')
-            native=timing.summarize(timing.load(path),1,1)
+            native=self.compare(path, 1, 1)['after']
             self.assertNotIn('interpreted',native)
             path.write_text(' '.join(timing.ARCHIVED_COLUMNS)+'\n1 16.7 3 1 1 100 8 20\n')
-            archived=timing.summarize(timing.load(path),1,1)
+            archived=self.compare(path, 1, 1)['after']
             self.assertEqual(archived.pop('interpreted'),8)
             self.assertEqual(native,archived)
 
@@ -31,9 +58,8 @@ class CompareFrameTiming(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder)/'timing.txt'
             path.write_text(' '.join(timing.EE_COLUMNS)+'\n1 16 8 1 2 3 20 1.25\n2 16 9 1 2 3 20 -1\n')
-            rows = timing.load(path)
-            self.assertEqual(timing.summarize(rows,1,1)['ee_cpu_total_ms'],1.25)
-            both = timing.summarize(rows,1,2)
+            self.assertEqual(self.compare(path, 1, 1)['after']['ee_cpu_total_ms'],1.25)
+            both = self.compare(path, 1, 2)['after']
             self.assertEqual(both['process_cpu_total_ms'],17)
             self.assertEqual(both['ee_cpu_samples'],1)
             self.assertIsNone(both['ee_cpu_total_ms'])
@@ -84,29 +110,22 @@ class CompareFrameTiming(unittest.TestCase):
 
 
     def test_novel_presents_count_drop_gap_and_exclude_repeats(self):
-        with tempfile.TemporaryDirectory(prefix='frame-source-acks-') as folder:
-            source = Path(folder) / 'probe.zip'
-            with ZipFile(source, 'w') as z:
-                z.writestr('native.log', '[unrelated] frame=1\n' + ''.join(
-                    f'[native-source-ack] frame={frame} nanoseconds={stamp}\r\n'
-                    for frame, stamp in [(5, 94_000_000), (1, 1_000_000), (1, 5_000_000),
-                                         (2, 17_000_000), (5, 90_000_000), (6, 106_000_000)]))
-            parsed = timing.load_source_acks(source)
-            report = timing.summarize_source_acks(parsed, 1, 6)
-            self.assertEqual((report['intervals'], report['observed_sources'], report['repeated_ack_events']), (3, 4, 2))
-            self.assertEqual(report['missing_sources'], [3, 4])
-            self.assertEqual((report['median_ms'], report['p99_ms'], report['over_50_ms']), (16, 73, 1))
-            self.assertEqual(report['worst_intervals'][0],
-                             {'previous': 2, 'next': 5, 'gap_ms': 73, 'unseen_sources': 2})
-            self.assertEqual(timing.summarize_source_acks(parsed, 1, 1)['worst_intervals'], [])
-            self.assertTrue(report['both_endpoints_covered'])
-            self.assertFalse(timing.summarize_source_acks(parsed, 1, 7)['both_endpoints_covered'])
-            with self.assertRaisesRegex(ValueError, 'nonmonotonic novel'):
-                timing.summarize_source_acks([(5, 1), (3, 2)], 1, 6)
+        events = [(5, 94_000_000), (1, 1_000_000), (1, 5_000_000),
+                  (2, 17_000_000), (5, 90_000_000), (6, 106_000_000)]
+        report = self.acknowledgements(events, 1, 6)['source_acks']['after']
+        self.assertEqual((report['intervals'], report['observed_sources'], report['repeated_ack_events']), (3, 4, 2))
+        self.assertEqual(report['missing_sources'], [3, 4])
+        self.assertEqual((report['median_ms'], report['p99_ms'], report['over_50_ms']), (16, 73, 1))
+        self.assertEqual(report['worst_intervals'][0],
+                         {'previous': 2, 'next': 5, 'gap_ms': 73, 'unseen_sources': 2})
+        self.assertTrue(report['both_endpoints_covered'])
+        self.assertFalse(self.acknowledgements(events, 1, 7)['source_acks']['after']['both_endpoints_covered'])
+        with self.assertRaisesRegex(ValueError, 'nonmonotonic novel'):
+            self.acknowledgements([(5, 1), (3, 2)], 1, 6)
 
     def test_long_pause_thresholds_distinguish_exact_boundaries(self):
-        report = timing.summarize_source_acks(
-            [(1, 1_000_000), (2, 26_000_000), (3, 59_000_000), (4, 93_000_000)], 1, 4)
+        report = self.acknowledgements(
+            [(1, 1_000_000), (2, 26_000_000), (3, 59_000_000), (4, 93_000_000)], 1, 4)['source_acks']['after']
         self.assertEqual((report['over_25_ms'], report['at_least_33_ms'], report['p999_ms']), (2, 2, 34))
 
     def test_app_budget_is_strict_and_rejects_partial_evidence(self):
@@ -118,7 +137,7 @@ class CompareFrameTiming(unittest.TestCase):
         ]
         for events, last, status in cases:
             with self.subTest(status=status, last=last):
-                result = timing.app_budget(timing.summarize_source_acks(events, 10, last))
+                result = self.acknowledgements(events, 10, last)['app_budget']['after']
                 self.assertEqual(result['status'], status)
                 self.assertEqual((result['median_limit_ms'], result['p99_limit_ms']), (25, 20))
 
@@ -126,20 +145,21 @@ class CompareFrameTiming(unittest.TestCase):
         events = [(frame, frame * 16_000_000) for frame in range(1, 102)]
         last, time = events[-1]
         events[-1] = (last, time + 4_000_001)
-        report = timing.summarize_source_acks(events, 1, last)
-        self.assertEqual(timing.app_budget(report)['status'], 'passed')
-        self.assertEqual(timing.app_budget(report, max_gap_ms=20)['status'], 'over_budget')
-        self.assertEqual(report['over_20_ms'], 1)
+        normal = self.acknowledgements(events, 1, last)
+        strict = self.acknowledgements(events, 1, last, strict=True)
+        self.assertEqual(normal['app_budget']['after']['status'], 'passed')
+        self.assertEqual(strict['app_budget']['after']['status'], 'over_budget')
+        self.assertEqual(strict['source_acks']['after']['over_20_ms'], 1)
         events[-1] = (last, time + 4_000_000)
-        self.assertEqual(timing.app_budget(timing.summarize_source_acks(events, 1, last),
-                                           max_gap_ms=20)['status'], 'passed')
+        self.assertEqual(self.acknowledgements(events, 1, last, strict=True)['app_budget']['after']['status'],
+                         'passed')
 
     def test_distribution_includes_true_median_and_nearest_rank_tails(self):
-        rows = {frame: {'frame': frame, 'wall_ms': float(frame), 'cpu_ms': .1,
-                        'wait_window_ms': 0., 'wait_sound_ms': 0., 'shapes': 1,
-                        'interpreted': 0, 'audio_ms': 10.}
-                for frame in range(1, 101)}
-        summary = timing.summarize(rows, 1, 100)
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / 'timing.txt'
+            source.write_text(' '.join(timing.COLUMNS) + '\n' + ''.join(
+                f'{frame} {frame} 0.1 0 0 1 10\n' for frame in range(1, 101)))
+            summary = self.compare(source, 1, 100)['after']
         self.assertEqual(summary['wall_median_ms'], 50.5)
         self.assertEqual(summary['wall_p95_ms'], 95.)
         self.assertEqual(summary['wall_p99_ms'], 99.)
