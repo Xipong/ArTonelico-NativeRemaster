@@ -1551,16 +1551,7 @@ void seed_pool_fixture() {
         live::motion_prefix_before_draw(encoder,op,true);
         const bool captured=g.motion && g.motion->native && g.motion->native->seed;
         need(captured==admitted,"bounded production prefix");
-        if (!captured) return op;
-        auto &t=*g.motion->native;
-        // Prefix ownership is independent of the legacy raster command
-        // stream. A stable world instance admits the source; this fixture
-        // verifies the retained planes, so it does not draw that instance.
-        auto instance=std::make_shared<live::WorldInstance>();
-        instance->source.object.instance=1;
-        instance->source.object.lifetime=1;
-        instance->source.object.source.camera.identity=1;
-        t.actions.emplace_back(OwnedScene::World{std::move(instance)});
+        // The retained seed itself is the complete, drawable composition.
         return op;
     };
     const auto capture=[&](At1VkEncoder encoder,live::Gen &g,unsigned token,std::uint64_t layout) {
