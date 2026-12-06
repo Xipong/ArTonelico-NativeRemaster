@@ -10919,6 +10919,7 @@ void OwnedScene::publish_events(std::int64_t game_ns) {
     source_time_ns=game_ns;events_published=true;
     // Chart changes retire the roster. Resource changes within a chart are
     // exact-time owner events and retain the resources needed by the clock.
+    const bool continuing=LV.visual_roster_layout==continuity && LV.visual_roster_revision;
     if(LV.visual_roster_layout!=continuity) {
         LV.visual_roster.clear();LV.canvas_roster.clear();LV.visual_roster_layout=continuity;
     }
@@ -10926,6 +10927,7 @@ void OwnedScene::publish_events(std::int64_t game_ns) {
     const auto same_resource=[](const WorldInstance &a,const WorldInstance &b) {
         const auto &x=a.source.object;const auto &y=b.source.object;
         return a.mesh==b.mesh && a.material==b.material &&
+            x.actor_local_revision==y.actor_local_revision &&
             a.sampled_surface.resource==b.sampled_surface.resource &&
             a.sampled_surface.generation==b.sampled_surface.generation && x.prim==y.prim && x.space==y.space &&
             ((!x.program && !y.program) || (x.program && y.program && x.program->program==y.program->program));
@@ -10944,6 +10946,13 @@ void OwnedScene::publish_events(std::int64_t game_ns) {
              prior->second.world.lifetime->explicit_retirement);
         if(!same_lifetime) {
             world->initialize_lifetime();
+            // The first appearance of a local part in a continuing chart is
+            // an ordered composition event, not the actor's registration.
+            if(object.actor_local_revision && continuing && world->lifetime->born_ns<game_ns) {
+                auto life=*world->lifetime;
+                life.born_ns=game_ns;
+                world->lifetime=std::make_shared<WorldLifetime>(life);
+            }
             world->resources=std::make_shared<const WorldResourceEvent>(WorldResourceEvent{world->object,game_ns,{}});
         } else {
             const auto &previous=prior->second.world;
@@ -11576,9 +11585,20 @@ const SceneWorldDraw &OwnedScene::sample_world(WorldPose &sample,const World &wo
     }
     auto &pose=sample.sampled;
     pose=node.source;
-    if(&world.object->source!=&node.source)pose.object=world.object->source.object;
+    if(&world.object->source!=&node.source) {
+        const auto &current=world.object->source.object;
+        if(node.source.object.actor_local_revision &&
+           node.source.object.actor_local_revision!=current.actor_local_revision) {
+            // The selected HSE event owns its model chart, UV, opacity and
+            // texture together. Only the actor parent and camera may advance
+            // independently of this discrete cel.
+            pose.object.placement_visual=current.placement_visual;
+            pose.object.placement_updates=current.placement_updates;
+            pose.object.source.camera=current.source.camera;
+        } else pose.object=current;
+    }
     visual_state::evaluate_into(pose.object,{0,time});
-    // Numeric channels use the current owner's trajectory while the
+    // Numeric channels use the selected compatible trajectory while the
     // mesh, atlas and material obey their own activation event.
     pose.object.geometry=node.source.object.geometry;
     pose.object.prim=node.source.object.prim;pose.object.space=node.source.object.space;
