@@ -8926,8 +8926,8 @@ scene_snapshot_batch::Rect world_sample_bounds(const WorldInstance &node,const W
         if (!scene_source::finite(p) || p[3]<=0.f) return box; // near crossing: GPU owns clipping
         scene_source::Vector error{};
         if constexpr (use!=WorldBoundsUse::snapshot) {
-            // An emptiness query can stop at any covered corner. Repairing
-            // a visual slot needs the full conservative projected interval.
+            // An emptiness query can stop at any covered corner. Repair and
+            // depth export need the full conservative projected interval.
             if (use==WorldBoundsUse::visibility_test && !corner) {
                 const float x=scene_project_x(p[0]/p[3]-state.xy_kind[0]/16.f,
                                               unsigned(state.rect[0]),state.rect[3]);
@@ -10268,9 +10268,12 @@ void mark_world_depth(SceneDepth &depth,const WorldInstance &node,const WorldDra
     if (!bounds.area()) return;
     // Only spend CPU projection work on a depth owner with real integer
     // demand. Reduced authored scissors already bound the hardware writes.
+    // Visibility may stop at the first covered corner and return the entire
+    // scissor. Export needs the conservative write footprint, including
+    // every projected corner and the same rounding proof as slot repair.
     if (affine && sc==node.scissor && depth.needs_depth_bounds(bounds) && node.mesh->unit_w &&
         !state.parameters[2] && state.xy_kind[3]<2.f) {
-        bounds=world_sample_bounds<WorldBoundsUse::visibility_test>(node,state,camera);
+        bounds=world_sample_bounds<WorldBoundsUse::restore>(node,state,camera);
         if (!bounds.area()) return;
     }
     depth.mark_native_depth_write(node.material->setup[23],true,bounds);
