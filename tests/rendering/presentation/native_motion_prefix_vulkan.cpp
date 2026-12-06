@@ -90,6 +90,8 @@ extern "C" At1VkSubmissionIndex __wrap_at1VkSubmitWithAdmission(At1VkDevice devi
     return __real_at1VkSubmitWithAdmission(device,count,commands,admitted,userdata);
 }
 
+#include "scheduled_picture_vulkan.inc"
+
 namespace ps2::renderer::gpu {
 static void staged_source_during_visual_submit() {
     using namespace ::at1::display_resources;
@@ -110,9 +112,14 @@ static void staged_source_during_visual_submit() {
     input_desc.usage=At1VkBufferUsage_CopySrc|At1VkBufferUsage_CopyDst;
     Buffer input(at1VkDeviceCreateBuffer(g_device,&input_desc),at1VkBufferRelease);
     need(bool(input),"create visual copy source");
+    At1VkSurfaceImpl target{1,1};
     SurfaceWorker surface(nullptr);
     ::at1::vulkan::UploadStream stream(g_device);
     for (bool source_first:{false,true}) {
+        surface.acquire(&target);
+        surface.wait();
+        const auto acquired=surface.take_image();
+        need(acquired && acquired->image.texture,"acquire controlled Vulkan drawable");
         const std::uint32_t visual=11,source=source_first ? 33 : 22;
         const auto record_visual=[&] {
             need(can_record(SubmissionTurns::Work::visual),"reserve visual recording credit");
@@ -122,6 +129,7 @@ static void staged_source_during_visual_submit() {
             if (!source_first) at1VkUploadBuffer(g_device,input.get(),0,&visual,sizeof visual);
             at1VkEncoderCopyBufferToBuffer(encoder,input.get(),0,buffer.get(),0,4);
             uploads.seal();
+            surface.begin_submission(&target,acquired->image.texture);
             post::submit_visual(encoder,1,{1,1,1,SurfaceWorker::Clock::now(),false,&surface});
         };
         const auto record_source=[&] {
@@ -161,6 +169,11 @@ static void staged_source_during_visual_submit() {
         const auto visual_index=surface.admission();
         held.release_driver.release();
         held.finish();
+        surface.wait();
+        const auto shown=surface.take_completion();
+        need(shown && shown->status==At1VkStatus_Success && !shown->retired &&
+             shown->submitted!=SurfaceWorker::Clock::time_point{} && shown->returned>=shown->submitted,
+             "retire the exact admitted drawable after queue submission");
         need(older_unpolled && both_recorded && visual_index && !held.timed_out,
              "both encoders must finish CPU handoff while the first recording is held");
         wait_idle();
@@ -179,6 +192,7 @@ static void staged_source_during_visual_submit() {
              std::ranges::all_of(rgba,[source](unsigned pixel) {return (pixel&0xffffffu)==source*0x010101u;}),
              "source color must contain every physical raster pixel");
     }
+    at1VkTextureRelease(std::exchange(scheduled_drawable,nullptr));
     restore_display(nullptr);
     hw::scene_reset(true);
 }
@@ -2279,7 +2293,6 @@ void scene_fork_recycled_color_fixture() {
 
 #ifndef AT1_NATIVE_PC_ONLY
 #include "../textures/resident_texture_alias_vulkan.cpp"
-#include "scheduled_picture_vulkan.inc"
 #endif
 
 int main(int argc,char **argv) try {
