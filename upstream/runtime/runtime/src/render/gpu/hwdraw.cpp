@@ -1882,7 +1882,7 @@ struct HeldFieldWave {
     using Box=scene_snapshot_batch::Rect;
     struct Binding {
         std::size_t offset{}, size{};
-        mutable std::shared_ptr<std::remove_pointer_t<At1VkDescriptorSet>> group;
+        unsigned index{};
     };
     struct Batch { std::size_t action, first, count; Box bounds; Binding binding; };
     std::vector<Batch> batches;
@@ -2011,9 +2011,6 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
             saved_prefix=bytes;
             return bytes;
         }
-        std::shared_ptr<SceneBindings> bindings;
-        mutable std::map<std::array<std::uintptr_t,2>,
-            std::shared_ptr<std::remove_pointer_t<At1VkDescriptorSet>>> field_inputs;
     };
     mutable std::shared_ptr<const Geometry> geometry;
     mutable bool geometry_current{};
@@ -2360,7 +2357,17 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
         scene_snapshot_batch::Rect suffix;
         std::uint64_t depth_revision{};
     };
+    struct RecordingBindings {
+        using Group=std::shared_ptr<std::remove_pointer_t<At1VkDescriptorSet>>;
+        std::weak_ptr<const Geometry> geometry;
+        std::shared_ptr<SceneBindings> materials;
+        std::vector<Group> field_ranges;
+        Group field_inputs;
+        At1VkTexture color{},depth{};
+        void use(const std::shared_ptr<const Geometry> &next);
+    };
     struct TargetPaint final : ::at1::vulkan_scene::VisualTarget::Recording {
+        RecordingBindings bindings;
         std::weak_ptr<const void> lifetime;
         std::int64_t time{};
         ::at1::vulkan_scene::VisualReuse sample;
@@ -2387,6 +2394,7 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
         return paint && paint_owner.lifetime && paint->lifetime.lock()==paint_owner.lifetime ? paint : nullptr;
     }
     struct SourcePaint {
+        RecordingBindings bindings;
         std::weak_ptr<const OwnedScene> scene;
         std::uint64_t content{};
         bool raster_current{};
@@ -8380,6 +8388,15 @@ public:
     }
 };
 
+void OwnedScene::RecordingBindings::use(const std::shared_ptr<const Geometry> &next) {
+    if(materials && geometry.lock()==next)return;
+    materials=std::make_shared<SceneBindings>();
+    geometry=next;
+    field_ranges.clear();
+    field_inputs.reset();
+    color=depth=nullptr;
+}
+
 // Raster bindings shared by compatible resources. Decoded images stay visible
 // to TextureDecoder::cache_usage. A source descriptor that samples a real
 // depth plane is released at handoff so it cannot pin a retired attachment.
@@ -11317,7 +11334,6 @@ bool OwnedScene::prepare_source(At1VkEncoder encoder) const {
         raster.bytes(std::as_bytes(std::span(held_setups)));
         candidate->raster_content=raster.key();
     }
-    candidate->bindings=std::make_shared<SceneBindings>();
     std::vector<std::uint8_t> field;
     const auto draw_capacity=std::min(actions.size(),held_vertices.size());
     field.reserve(draw_capacity);
@@ -11472,12 +11488,13 @@ bool OwnedScene::prepare_source(At1VkEncoder encoder) const {
             }
             std::vector<std::uint32_t> words;
             const auto alignment=std::max<std::size_t>(4,g_gpu.field_storage_alignment);
+            unsigned binding_index=0;
             const auto append=[&](std::span<const std::array<std::uint32_t,8>> shapes,scene_snapshot_batch::Rect bounds={}) {
                 const auto offset=(words.size()*4+alignment-1)/alignment*alignment;
                 words.resize(offset/4);
                 words.insert(words.end(),{static_cast<std::uint32_t>(shapes.size()),0,0,0,bounds.x,bounds.y,bounds.w,bounds.h});
                 for(const auto &shape:shapes)words.insert(words.end(),shape.begin(),shape.end());
-                return HeldFieldWave::Binding{offset,words.size()*4-offset,{}};
+                return HeldFieldWave::Binding{offset,words.size()*4-offset,binding_index++};
             };
             for(auto &wave:candidate->fields) {
                 wave.binding=append(wave.shapes);
@@ -12127,6 +12144,9 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         const At1VkExtent3D extent{box.w,box.h,1};
         at1VkEncoderCopyTextureToTexture(encoder,&a,&b,&extent);
     };
+    RecordingBindings transient;
+    auto &bindings=paint ? paint->bindings : source_paint ? source_paint->bindings : transient;
+    bindings.use(geometry);
     const auto bind_for=[&](const Draw &draw,bool destination,bool exact_depth,At1VkTexture under=nullptr) -> At1VkDescriptorSet {
         const SceneBindingKey key{sb,LV.dummy_buf,view,
             draw.texture ? draw.texture->texture : LV.dummy_tex,
@@ -12136,20 +12156,22 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             exact_depth ? depth_snapshot : LV.dummy_depth};
         if(!key.source || !key.destination)return nullptr;
         bool hit=false;
-        return geometry->bindings->get(key,[&]{++binding_creates;return create_scene_material_group(key);},hit);
+        return bindings.materials->get(key,[&]{++binding_creates;return create_scene_material_group(key);},hit);
     };
     At1VkDescriptorSet field_binding{};
     const auto bind_field=[&](const HeldFieldWave::Binding &range) {
-        if(!range.group) {
+        if(range.index>=bindings.field_ranges.size())bindings.field_ranges.resize(std::size_t(range.index)+1);
+        auto &group=bindings.field_ranges[range.index];
+        if(!group) {
             At1VkDescriptorSetEntry entries[]{AT1_VK_DESCRIPTOR_SET_ENTRY_INIT,AT1_VK_DESCRIPTOR_SET_ENTRY_INIT};
             entries[0].buffer=metadata;entries[0].offset=range.offset;entries[0].size=range.size;
             entries[1].binding=1;entries[1].buffer=g_gpu.field_samples;entries[1].size=field_sample_bytes;
             auto desc=AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;
             desc.layout=g_gpu.field_layout;desc.entryCount=std::size(entries);desc.entries=entries;
             ++binding_creates;
-            range.group={memlog::new_group(device,&desc),memlog::del_group};
+            group={memlog::new_group(device,&desc),memlog::del_group};
         }
-        field_binding=range.group.get();
+        field_binding=group.get();
         return field_binding!=nullptr;
     };
     struct PassGuard {
@@ -12506,7 +12528,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             finish_pass(); cached_depth={};
             const auto *setup=node.material->setup.data();
             const bool attachment_compare=replay_depth.world_attachment_compare(setup[23]);
-            if (!record_world_instance(encoder,world_pass,*geometry->bindings,node,sample,*pose.view,target,
+            if (!record_world_instance(encoder,world_pass,*bindings.materials,node,sample,*pose.view,target,
                     output.color(),actual.depth,attachment_compare,program,uploads,depth_snapshot,&content_bounds,
                     membership==RoomMember::visible,suffix && i>=world_prefix.key->end() ? &*suffix : nullptr,physical!=nullptr)) throw std::runtime_error("Cannot record World instance");
             continue;
@@ -12571,11 +12593,11 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             }
             const auto field_depth=replay_depth.field_source(encoder,width,height,actual.depth);
             if (!bind_field(batch->binding)) throw std::runtime_error("Cannot bind Field resolve metadata");
-            const std::array key{reinterpret_cast<std::uintptr_t>(actual.color),
-                                 reinterpret_cast<std::uintptr_t>(field_depth)};
-            auto &inputs=geometry->field_inputs[key];
-            if(!inputs) {
+            auto &inputs=bindings.field_inputs;
+            if(!inputs || bindings.color!=actual.color || bindings.depth!=field_depth) {
                 inputs={create_field_inputs(actual.color,field_depth),memlog::del_group};
+                bindings.color=actual.color;
+                bindings.depth=field_depth;
                 ++binding_creates;
             }
             if(!inputs) throw std::runtime_error("Cannot bind Field color and exact depth inputs");
