@@ -29,7 +29,7 @@ vec4 sample_scene(vec2 uv) {
     vec2 size = vec2(float(blit.width), float(blit.height));
     vec2 t = uv * size;
     vec2 p;
-    if ((blit.options & 6u) != 0u) {
+    if ((blit.options & (LOOK_SOFT | LOOK_CUBIC)) != 0u) {
         p = t - 0.5;
     } else {
         vec2 scale = max(floor(vec2(float(blit.out_width), float(blit.out_height)) / size), vec2(1.0));
@@ -180,31 +180,30 @@ vec3 smooth_at(vec2 p) {
 // per screen pixel skips the rest, which put jagged steps along thin edges such as text. Here every screen pixel is the average of
 // the source area it covers. Ordinary reductions integrate exact sample_scene coverage;
 // extreme/mixed-axis reductions retain 2 to 6 smooth reads each way below.
+// The CPU admits the exact float-area path only for bounded reductions.
+vec3 float_area_scene(vec2 uv) {
+    vec2 size = vec2(float(blit.width), float(blit.height));
+    vec2 out_size = vec2(float(blit.out_width), float(blit.out_height));
+    vec2 pixel = clamp(floor(uv * out_size), vec2(0.0), out_size - 1.0);
+    vec2 lo = pixel * size / out_size;
+    vec2 hi = (pixel + 1.0) * size / out_size;
+    ivec2 first = ivec2(floor(lo));
+    ivec2 last = ivec2(ceil(hi));
+    vec3 sum = vec3(0.0);
+    for (int y = first.y; y < last.y; y += 1) {
+        float wy = min(hi.y, float(y + 1)) - max(lo.y, float(y));
+        for (int x = first.x; x < last.x; x += 1) {
+            float wx = min(hi.x, float(x + 1)) - max(lo.x, float(x));
+            sum += scene_texel(x, y) * (wx * wy);
+        }
+    }
+    return sum / ((hi.x - lo.x) * (hi.y - lo.y));
+}
+
+// Extreme or mixed-axis reductions retain the original bounded smooth reads.
 vec3 reduced_scene(vec2 uv) {
     vec2 size = vec2(float(blit.width), float(blit.height));
     vec2 footprint = size / vec2(float(blit.out_width), float(blit.out_height));
-    // Resolve actual high-resolution raster samples, not a second bilinear
-    // reconstruction. In UHD, X is often already 1:1 while only Y shrinks;
-    // smoothing X here erased native detail even with a full-width target.
-    // Bound work for pathological tiny windows, retaining the old bounded
-    // reconstruction below for >8:1 reduction or a mixed enlargement axis.
-    if (all(greaterThanEqual(footprint, vec2(1.0))) && all(lessThanEqual(footprint, vec2(8.0)))) {
-        vec2 out_size = vec2(float(blit.out_width), float(blit.out_height));
-        vec2 pixel = clamp(floor(uv * out_size), vec2(0.0), out_size - 1.0);
-        vec2 lo = pixel * size / out_size;
-        vec2 hi = (pixel + 1.0) * size / out_size;
-        ivec2 first = ivec2(floor(lo));
-        ivec2 last = ivec2(ceil(hi));
-        vec3 sum = vec3(0.0);
-        for (int y = first.y; y < last.y; y += 1) {
-            float wy = min(hi.y, float(y + 1)) - max(lo.y, float(y));
-            for (int x = first.x; x < last.x; x += 1) {
-                float wx = min(hi.x, float(x + 1)) - max(lo.x, float(x));
-                sum += scene_texel(x, y) * (wx * wy);
-            }
-        }
-        return sum / ((hi.x - lo.x) * (hi.y - lo.y));
-    }
     ivec2 n = ivec2(clamp(ceil(footprint) + 1.0, vec2(2.0), vec2(6.0)));
     vec2 centre = uv * size - 0.5;
     vec3 sum = vec3(0.0);
@@ -239,13 +238,10 @@ vec3 resolve_four(uvec2 pixel, uvec2 size, uvec2 out_size, uint shift) {
 // GS display field, not an independently blurred depth/UI/alpha surface.
 vec3 output_resolve(vec2 uv, uvec2 size, uvec2 out_size) {
     uvec2 pixel = uvec2(clamp(floor(uv * vec2(out_size)), vec2(0.0), vec2(out_size) - 1.0));
-    // Bounded work for tiny windows. DISPLAY is at most 2048*6 per axis;
-    // guard the interval products as well as the number of loop iterations.
-    if (any(greaterThan(out_size, uvec2(65535u))) || any(greaterThan(size, out_size * 8u))) { return reduced_scene(uv); }
-    uvec2 extra = size - out_size;
-    if (all(equal(extra * 4u, out_size))) { return resolve_four(pixel, size, out_size, 2u); }
-    if (all(equal(extra * 2u, out_size))) { return resolve_four(pixel, size, out_size, 1u); }
-    if (all(equal(extra, out_size))) { return resolve_four(pixel, size, out_size, 0u); }
+    // The host proves the integer-overlap limits and classifies the ratio.
+    if (blit.resolve_mode == RESOLVE_EXACT_FIVE_FOUR) { return resolve_four(pixel, size, out_size, 2u); }
+    if (blit.resolve_mode == RESOLVE_EXACT_THREE_TWO) { return resolve_four(pixel, size, out_size, 1u); }
+    if (blit.resolve_mode == RESOLVE_EXACT_DOUBLE) { return resolve_four(pixel, size, out_size, 0u); }
     uvec2 lo = pixel * size;
     uvec2 hi = lo + size;
     uvec2 first = lo / out_size;
@@ -266,17 +262,21 @@ void main() {
     vec3 c;
     uvec2 size = uvec2(blit.width,blit.height);
     uvec2 out_size = uvec2(blit.out_width,blit.out_height);
-    if ((blit.options & 0x80000000u) != 0u && any(greaterThan(size,out_size))) {
+    if (blit.resolve_mode == RESOLVE_EXACT_AREA || blit.resolve_mode == RESOLVE_EXACT_DOUBLE ||
+        blit.resolve_mode == RESOLVE_EXACT_FIVE_FOUR || blit.resolve_mode == RESOLVE_EXACT_THREE_TWO) {
         output_color = vec4(clamp(output_resolve(uv,size,out_size),vec3(0.0),vec3(1.0)),1.0);
         return;
     }
-    if (blit.width > blit.out_width + blit.out_width / 16u ||
-        blit.height > blit.out_height + blit.out_height / 16u) {
+    if (blit.resolve_mode == RESOLVE_FLOAT_AREA) {
+        output_color = vec4(clamp(float_area_scene(uv),vec3(0.0),vec3(1.0)),1.0);
+        return;
+    }
+    if (blit.resolve_mode == RESOLVE_BOUNDED_REDUCTION) {
         output_color = vec4(clamp(reduced_scene(uv),vec3(0.0),vec3(1.0)),1.0);
         return;
     }
-    if ((blit.options & 4u) != 0u) c = sharp_scene(uv);
+    if ((blit.options & LOOK_CUBIC) != 0u) c = sharp_scene(uv);
     else c = scene(uv);
-    if ((blit.options & 1u) != 0u) c = edge_aa(uv,c);
+    if ((blit.options & LOOK_EDGE_AA) != 0u) c = edge_aa(uv,c);
     output_color = vec4(clamp(c,vec3(0.0),vec3(1.0)),1.0);
 }

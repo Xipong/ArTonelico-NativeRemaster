@@ -1,6 +1,7 @@
 #pragma once
 // Native presentation sizing shared by the launcher and runtime.
 #include "at1_camera_projection.hpp"
+#include "presentation_blit.hpp"
 #include <cstdint>
 #include <string_view>
 
@@ -94,6 +95,6 @@ constexpr SceneExtent scene_extent(int fitted_width, int fitted_height, int perc
 
 // Internal flag in the existing blit uniform, not a host look setting.
 inline std::uint32_t presentation_options(std::uint32_t look, bool output_driven) {
-    return (look & 0x7fffffffu) | (output_driven ? 0x80000000u : 0u);
+    return (look & ~kOutputDriven) | (output_driven ? kOutputDriven : 0u);
 }
 } // namespace ps2::native_video

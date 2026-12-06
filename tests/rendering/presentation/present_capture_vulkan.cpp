@@ -94,13 +94,13 @@ int main(int argc, char **argv) {
         const auto layout = native_layout.groups[0];
         at1VkShaderModuleRelease(module);
         const auto rect = ps2::native_video::fit(width, height, false);
-        const U blit[8]{sw, sh, 0, 0, 0, U(rect.width), U(rect.height), 0};
-        const U marker[8]{1, 1, 0, 0, 0, 11, 9, 0};
+        const ps2::native_video::BlitParams blit{sw, sh, U(rect.width), U(rect.height), 0};
+        const ps2::native_video::BlitParams marker{1, 1, 11, 9, 0};
         const std::vector<U> scene_pixels(std::size_t(sw) * sh, 0xff28a614);
         const U marker_pixel = 0xff2d17e8;
-        auto make_group = [&](const U (&words)[8], const U *pixels, std::size_t bytes) {
+        auto make_group = [&](const ps2::native_video::BlitParams &params, const U *pixels, std::size_t bytes) {
             auto td = AT1_VK_TEXTURE_DESCRIPTOR_INIT;
-            td.size = {words[0], words[1], 1};
+            td.size = {params.source_width, params.source_height, 1};
             td.format = At1VkTextureFormat_RGBA8Unorm;
             td.usage = At1VkTextureUsage_TextureBinding | At1VkTextureUsage_CopyDst;
             auto source = at1VkDeviceCreateTexture(device, &td);
@@ -111,10 +111,11 @@ int main(int argc, char **argv) {
             auto view = at1VkTextureAddRef(source);
             require(view, "blit source view");
             auto bd = AT1_VK_BUFFER_DESCRIPTOR_INIT;
+            const auto words=ps2::native_video::blit_uniform(params);
             bd.size = sizeof words; bd.usage = At1VkBufferUsage_Uniform | At1VkBufferUsage_CopyDst;
             auto uniform = at1VkDeviceCreateBuffer(device, &bd);
             require(uniform, "blit uniform");
-            at1VkUploadBuffer(queue, uniform, 0, words, sizeof words);
+            at1VkUploadBuffer(queue, uniform, 0, &words, sizeof words);
             At1VkDescriptorSetEntry be[] = {AT1_VK_DESCRIPTOR_SET_ENTRY_INIT, AT1_VK_DESCRIPTOR_SET_ENTRY_INIT};
             be[0].binding = 1; be[0].buffer = uniform; be[0].size = sizeof words;
             be[1].binding = 2; be[1].textureView = view;

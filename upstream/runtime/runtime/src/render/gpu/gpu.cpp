@@ -115,7 +115,7 @@ struct RetainedPicture {
     host_presentation::Clock::time_point capture_deadline{};
     scene_source::Frame publication;
     visual_state::CameraFrame cameras;
-    std::uint32_t blit[8] = {};
+    native_video::BlitParams blit{};
     WindowPicture window;
 } g_picture;
 std::unique_ptr<SurfaceWorker> surface_worker;
@@ -813,7 +813,7 @@ State *g_state = nullptr;  // made at the first hand-over and never freed (a det
 void (*render_wake)(){}; // render owner only; copied into each native job
 bool try_idle();
 void drain();
-std::uint32_t g_blit_written[8] = {};
+native_video::BlitParams g_blit_written{};
 bool g_blit_valid = false;
 }  // namespace post
 
@@ -1263,10 +1263,11 @@ namespace post {
 
 // The render owner publishes picture parameters before recording the reader.
 // Reuse the exact queued uniform; compute-only submissions never consume it.
-void write_picture_uniform(const std::uint32_t (&words)[8]) {
-    if (g_blit_valid && std::memcmp(g_blit_written, words, sizeof words) == 0) return;
-    wt::write(g_device, g_blit_params, 0, words, sizeof words);
-    std::memcpy(g_blit_written, words, sizeof words);
+void write_picture_uniform(const native_video::BlitParams &params) {
+    if (g_blit_valid && g_blit_written == params) return;
+    const auto uniform = native_video::blit_uniform(params);
+    wt::write(g_device, g_blit_params, 0, &uniform, sizeof uniform);
+    g_blit_written = params;
     g_blit_valid = true;
 }
 
@@ -1468,7 +1469,7 @@ At1VkDescriptorSet make_blit_group(At1VkTexture texture) {
     At1VkDescriptorSetEntry entries[]{AT1_VK_DESCRIPTOR_SET_ENTRY_INIT,AT1_VK_DESCRIPTOR_SET_ENTRY_INIT,
                                       AT1_VK_DESCRIPTOR_SET_ENTRY_INIT};
     entries[0].binding=0;entries[0].sampler=g_blit_sampler;
-    entries[1].binding=1;entries[1].buffer=g_blit_params;entries[1].size=32;
+    entries[1].binding=1;entries[1].buffer=g_blit_params;entries[1].size=sizeof(native_video::BlitUniform);
     entries[2].binding=2;entries[2].textureView=texture;
     auto descriptor=AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;
     descriptor.layout=g_blit_layout;descriptor.entryCount=std::size(entries);descriptor.entries=entries;
@@ -1486,13 +1487,14 @@ std::uint64_t rendered{}, shown{}, reused_scene{};
 // whenever either operand changes, even when a scene image is reused.
 struct BlitIdentity {
     std::uint64_t paint{};
-    std::array<std::uint32_t,8> words{};
+    native_video::BlitParams params{};
     unsigned width{},height{};
     std::array<WindowDraw,3> layers{};
     bool discrete{},submitted_paint{};
     bool operator==(const BlitIdentity &) const = default;
 };
-using PaintRect=std::array<unsigned,4>;
+using PaintRect=native_video::PixelRect;
+using RepaintRegion=native_video::RepaintRegion;
 struct WindowPaint {
     BlitIdentity identity;
     std::uint64_t tag{}, scene_parent{};
@@ -1508,7 +1510,7 @@ const WindowPaint *window_paint(std::uint64_t tag) {
     return paint.tag==tag ? &paint : nullptr;
 }
 bool same_scene_chart(const BlitIdentity &a,const BlitIdentity &b) {
-    return !a.discrete && !b.discrete && a.width==b.width && a.height==b.height && a.words==b.words;
+    return !a.discrete && !b.discrete && a.width==b.width && a.height==b.height && a.params==b.params;
 }
 // Recover only the scene damage; HUD differences are computed independently
 // from the actual old and new window paints, even across intervening HUDs.
@@ -1533,18 +1535,18 @@ std::optional<PaintRect> damage_since(std::uint64_t current,std::uint64_t acquir
     }
     return {};
 }
-std::optional<std::array<unsigned,4>> changed_window_layers(std::uint64_t previous,std::uint64_t current,
+std::optional<PaintRect> changed_window_layers(std::uint64_t previous,std::uint64_t current,
         WindowRect viewport,std::uint64_t scene_base=0,
-        std::optional<std::array<unsigned,4>> scene_damage={}) {
+        RepaintRegion scene_damage={}) {
     const auto *a=window_paint(previous),*b=window_paint(current);
     if (!a || !b) return {};
     const auto &old=a->identity,&next=b->identity;
-    if (old.discrete!=next.discrete || old.submitted_paint!=next.submitted_paint || old.words!=next.words ||
+    if (old.discrete!=next.discrete || old.submitted_paint!=next.submitted_paint || old.params!=next.params ||
         old.width!=next.width || old.height!=next.height) return {};
     WindowRect changed{};
     if (old.paint!=next.paint) {
-        if (old.discrete || !scene_base || old.paint!=scene_base || !scene_damage) return {};
-        const auto &[x,y,w,h]=*scene_damage;
+        if (old.discrete || !scene_base || old.paint!=scene_base || !scene_damage.bounded()) return {};
+        const auto &[x,y,w,h]=scene_damage.rect;
         changed={int(x),int(y),int(w),int(h)};
     }
     for (unsigned i=0;i<next.layers.size();++i) {
@@ -1568,9 +1570,9 @@ std::optional<std::array<unsigned,4>> changed_window_layers(std::uint64_t previo
     if (!changed.width || !changed.height || changed.x<viewport.x || changed.y<viewport.y ||
         changed.x+changed.width>viewport.x+viewport.width || changed.y+changed.height>viewport.y+viewport.height ||
         (changed.width==viewport.width && changed.height==viewport.height)) return {};
-    return std::array<unsigned,4>{unsigned(changed.x),unsigned(changed.y),unsigned(changed.width),unsigned(changed.height)};
+    return PaintRect{unsigned(changed.x),unsigned(changed.y),unsigned(changed.width),unsigned(changed.height)};
 }
-std::uint64_t blit_tag(const VisualSceneOutput::Slot *slot,const std::uint32_t (&words)[8],const WindowPlan &window) {
+std::uint64_t blit_tag(const VisualSceneOutput::Slot *slot,const native_video::BlitParams &params,const WindowPlan &window) {
     if(g_overlay.on || !window.content || (!slot && !g_scene_texture.texture.color_serial))return 0;
     // Remember a few completed paints: alternating native display banks can
     // return while the matching pixels still occupy an acquired image.
@@ -1589,23 +1591,22 @@ std::uint64_t blit_tag(const VisualSceneOutput::Slot *slot,const std::uint32_t (
     // immutable source lease as the conservative identity for this output.
     const auto submitted=slot ? 0 : at1VkTextureDisplayPaint(g_scene_texture.texture.color);
     BlitIdentity current{slot ? slot->paint_serial : submitted ? submitted : g_scene_texture.texture.color_serial,
-        std::to_array(words),g_surface_width,g_surface_height,window.draws,!slot,bool(submitted)};
+        params,g_surface_width,g_surface_height,window.draws,!slot,bool(submitted)};
     auto tag=find(current);
     if (!tag) {
         tag=issued+1;
         auto &paint=recent[issued%recent.size()];
         paint={current,tag};
         if (slot && slot->changed_pixels && slot->base_paint_serial && slot->target &&
-            slot->target->layout().width==words[0] && slot->target->layout().height==words[1]) {
-            const auto &box=*slot->changed_pixels;
-            if (box[0]<=words[0] && box[1]<=words[1] &&
-                box[2]<=words[0]-box[0] && box[3]<=words[1]-box[1]) {
+            slot->target->layout().width==params.source_width && slot->target->layout().height==params.source_height) {
+            const auto box=PaintRect::from_array(*slot->changed_pixels);
+            if (box.inside(params.source_width,params.source_height)) {
                 paint.scene_parent=slot->base_paint_serial;
                 paint.scene_delta=box;
             }
         }
-        const WindowRect rect{int((g_surface_width-words[5])/2),int((g_surface_height-words[6])/2),
-                              int(words[5]),int(words[6])};
+        const WindowRect rect{int((g_surface_width-params.target_width)/2),int((g_surface_height-params.target_height)/2),
+                              int(params.target_width),int(params.target_height)};
         paint.fitted_only=std::ranges::all_of(window.draws,[](const auto &draw) {
             return !draw.draws || draw.hud;
         });
@@ -1622,7 +1623,8 @@ bool retained_black_bars(std::uint64_t current,std::uint64_t acquired) {
     const auto &old=recent_paints[(acquired-1)%recent_paints.size()];
     return now.tag==current && old.tag==acquired && now.fitted_only && old.fitted_only &&
         now.identity.width==old.identity.width && now.identity.height==old.identity.height &&
-        now.identity.words[5]==old.identity.words[5] && now.identity.words[6]==old.identity.words[6];
+        now.identity.params.target_width==old.identity.params.target_width &&
+        now.identity.params.target_height==old.identity.params.target_height;
 }
 using Fence=::at1::vulkan_scene::VisualFence;
 Fence completed() { return {g_live_submissions.epoch,g_live_submissions.completed}; }
@@ -1675,10 +1677,10 @@ void stage_visual_publication() {
 
 SourceProgress submit_until(std::chrono::steady_clock::time_point deadline);
 
-at1::window_ui::FittedViewport picture_viewport(const std::uint32_t *words) {
-    return {static_cast<int>((g_surface_width - words[5]) / 2),
-            static_cast<int>((g_surface_height - words[6]) / 2),
-            static_cast<int>(words[5]), static_cast<int>(words[6])};
+at1::window_ui::FittedViewport picture_viewport(const native_video::BlitParams &params) {
+    return {static_cast<int>((g_surface_width - params.target_width) / 2),
+            static_cast<int>((g_surface_height - params.target_height) / 2),
+            static_cast<int>(params.target_width), static_cast<int>(params.target_height)};
 }
 
 bool window_fits_drawable(at1::ui_coordinates::DisplayMetrics display) {
@@ -1686,44 +1688,14 @@ bool window_fits_drawable(at1::ui_coordinates::DisplayMetrics display) {
         display.drawable_width==int(g_surface_width) && display.drawable_height==int(g_surface_height);
 }
 
-// Black outside a certified scene box can be left to the attachment clear.
-// When repainting a changed box on a retained image, include every fragment
-// whose filter could read a changed texel, including directional AA taps.
-std::optional<std::array<unsigned,4>> nonblack_scissor(const std::uint32_t (&words)[8],
-        const std::array<unsigned,4> &box,at1::window_ui::FittedViewport viewport) {
-    const unsigned sw=words[0],sh=words[1],dw=words[5],dh=words[6];
-    if (!(words[7]&0x80000000u) || !sw || !sh || !dw || !dh ||
-        sw>8ull*dw || sh>8ull*dh || dw>65535 || dh>65535) return {};
-    if (box[0]>sw || box[1]>sh || box[2]>sw-box[0] || box[3]>sh-box[1]) return {};
-    if (!box[2] || !box[3]) return std::array<unsigned,4>{};
-    // Reduction integrates the actual source interval on both axes. At
-    // unity the player uses a point sample. Enlargement uses at most the
-    // adjacent texel, two with cubic sharpening, or three more for edge AA.
-    unsigned radius=0;
-    if(sw<=dw && sh<=dh && (sw<dw || sh<dh))
-        radius=words[7]&1u ? 4u : words[7]&4u ? 2u : 1u;
-    const auto interval=[=](unsigned start,unsigned extent,unsigned src,unsigned dst) {
-        const auto first=start-std::min(start,radius);
-        const auto end=std::min<std::uint64_t>(src,std::uint64_t(start)+extent+radius);
-        const auto lo=std::uint64_t(first)*dst/src;
-        const auto hi=(end*dst+src-1)/src;
-        // Include an output pixel on either edge for raster UV rounding.
-        return std::pair{unsigned(lo ? lo-1 : 0),unsigned(std::min<std::uint64_t>(dst,hi+1))};
-    };
-    const auto [x0,x1]=interval(box[0],box[2],sw,dw);
-    const auto [y0,y1]=interval(box[1],box[3],sh,dh);
-    if (x1-x0==dw && y1-y0==dh) return {};
-    return std::array<unsigned,4>{unsigned(viewport.x)+x0,unsigned(viewport.y)+y0,x1-x0,y1-y0};
-}
-
 WindowReceipts encode_picture(At1VkEncoder enc,At1VkTexture present_texture,const RetainedPicture &picture,
-                              const std::uint32_t (&words)[8],At1VkDescriptorSet retained_group,
+                              const native_video::BlitParams &params,At1VkDescriptorSet retained_group,
                               std::uint64_t &content_key,std::optional<std::array<unsigned,4>> black_bounds={},
                               const VisualSceneOutput::Slot *slot=nullptr) {
     wt::Scope s(wt::kRenderPass);
-    const auto rect=picture_viewport(words);
+    const auto rect=picture_viewport(params);
     const auto window=plan_window_ui(picture.window,rect);
-    const auto tag=(&picture==&g_picture) ? visual::blit_tag(slot,words,window) : 0;
+    const auto tag=(&picture==&g_picture) ? visual::blit_tag(slot,params,window) : 0;
     const bool preserved=tag && at1VkEncoderReusePresentation(enc,present_texture,tag);
     At1VkRenderPass rp=nullptr;
     std::optional<WindowRect> window_clip;
@@ -1733,44 +1705,48 @@ WindowReceipts encode_picture(At1VkEncoder enc,At1VkTexture present_texture,cons
         // Screen rectangle. Both the unclipped image and the sampling chart
         // must match; source bounds alone say nothing about an acquired image.
         const auto previous=tag ? at1VkTextureSetPresentationContent(present_texture,tag) : 0;
-        std::optional<std::array<unsigned,4>> scene_damage;
-        if (const auto box=visual::damage_since(tag,previous))scene_damage=nonblack_scissor(words,*box,rect);
-        const auto *old=scene_damage ? visual::window_paint(previous) : nullptr;
+        const native_video::PixelRect viewport{unsigned(rect.x),unsigned(rect.y),unsigned(rect.width),unsigned(rect.height)};
+        native_video::RepaintRegion scene_damage;
+        if (const auto box=visual::damage_since(tag,previous))
+            scene_damage=native_video::project_affected_region(params,*box,viewport);
+        const auto *old=scene_damage.bounded() ? visual::window_paint(previous) : nullptr;
         const auto damage=visual::changed_window_layers(previous,tag,rect,old ? old->identity.paint : 0,scene_damage);
-        const auto crop=damage ? damage : black_bounds ? nonblack_scissor(words,*black_bounds,rect) : std::nullopt;
+        const auto crop=damage ? native_video::RepaintRegion::clipped(*damage) :
+            black_bounds ? native_video::project_affected_region(params,native_video::PixelRect::from_array(*black_bounds),viewport) :
+            native_video::RepaintRegion{};
         const bool full_aperture=rect.width==int(g_surface_width) && rect.height==int(g_surface_height);
-        const bool keep_bars=!damage && !crop && !full_aperture && visual::retained_black_bars(tag,previous);
+        const bool keep_bars=!damage && !crop.bounded() && !full_aperture && visual::retained_black_bars(tag,previous);
         color.view=present_texture;
         // The opaque full-screen triangle defines every color and alpha lane.
-        color.loadOp=damage ? At1VkLoadOp_Load : !crop && (full_aperture || keep_bars) ? At1VkLoadOp_Undefined : At1VkLoadOp_Clear;
+        color.loadOp=damage ? At1VkLoadOp_Load : !crop.bounded() && (full_aperture || keep_bars) ? At1VkLoadOp_Undefined : At1VkLoadOp_Clear;
         color.storeOp=At1VkStoreOp_Store;
         color.clearValue={0.0,0.0,0.0,1.0};
         auto rd=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;
         rd.colorAttachmentCount=1;rd.colorAttachments=&color;
         if (damage) {
-            std::ranges::copy(*damage,rd.renderArea);
-            window_clip=WindowRect{int((*damage)[0]),int((*damage)[1]),int((*damage)[2]),int((*damage)[3])};
+            std::ranges::copy(damage->array(),rd.renderArea);
+            window_clip=WindowRect{int(damage->x),int(damage->y),int(damage->width),int(damage->height)};
         } else if (keep_bars) {
             const visual::PaintRect aperture{unsigned(rect.x),unsigned(rect.y),unsigned(rect.width),unsigned(rect.height)};
-            std::ranges::copy(aperture,rd.renderArea);
+            std::ranges::copy(aperture.array(),rd.renderArea);
         }
         rp=at1VkEncoderBeginRenderPass(enc,&rd);
         at1VkRenderPassSetViewport(rp, static_cast<float>(rect.x), static_cast<float>(rect.y),
                                         static_cast<float>(rect.width), static_cast<float>(rect.height), 0.0f, 1.0f);
         auto pipeline=g_blit;
-        if(words[7]&0x80000000u) {
-            if(words[0]==words[5] && words[1]==words[6]) pipeline=g_native_size_blit;
-            else if(g_area_blit && ((4*words[0]==5*words[5] && 4*words[1]==5*words[6]) ||
-                                   (2*words[0]==3*words[5] && 2*words[1]==3*words[6]))) pipeline=g_area_blit;
+        switch (params.pipeline()) {
+        case native_video::BlitPipeline::native_size: pipeline=g_native_size_blit; break;
+        case native_video::BlitPipeline::fractional_area: if (g_area_blit) pipeline=g_area_blit; break;
+        case native_video::BlitPipeline::general: break;
         }
         at1VkRenderPassSetPipeline(rp,pipeline);
         at1VkRenderPassSetDescriptorSet(rp, 0, retained_group ? retained_group :
             g_scene_texture.group.get(), 0, nullptr);
         // Redraw pixels which became black as well as newly visible ones.
-        if (!crop) {
+        if (!crop.bounded()) {
             at1VkRenderPassDraw(rp,3,1,0,0);
-        } else if ((*crop)[2] && (*crop)[3]) {
-            at1VkRenderPassSetScissorRect(rp,(*crop)[0],(*crop)[1],(*crop)[2],(*crop)[3]);
+        } else if (crop.draws()) {
+            at1VkRenderPassSetScissorRect(rp,crop.rect.x,crop.rect.y,crop.rect.width,crop.rect.height);
             at1VkRenderPassDraw(rp,3,1,0,0);
             at1VkRenderPassSetScissorRect(rp,0,0,g_surface_width,g_surface_height);
         }
@@ -1778,8 +1754,8 @@ WindowReceipts encode_picture(At1VkEncoder enc,At1VkTexture present_texture,cons
     if(!preserved)window.record(rp,rect,window_clip);
     const auto window_content=window.content;
     at1::VisualContent content;
-    content.add(content_key);content.add(words[0]);content.add(words[1]);
-    content.add(words[5]);content.add(words[6]);content.add(words[7]);content.add(window_content);
+    content.add(content_key);content.add(params.source_width);content.add(params.source_height);
+    content.add(params.target_width);content.add(params.target_height);content.add(params.options);content.add(window_content);
     content.add(g_surface_width);content.add(g_surface_height);
     const bool overlay_drawn=g_overlay.on && g_overlay.group && g_surface_width && g_surface_height;
     content.add(overlay_drawn);
@@ -1797,7 +1773,7 @@ WindowReceipts encode_picture(At1VkEncoder enc,At1VkTexture present_texture,cons
     if(rp)at1VkRenderPassEnd(rp);
     content_key=content_key && window_content && (!overlay_drawn || g_overlay.content_key) ? content.key() : 0;
     if (&picture==&g_picture && g_present_capture.armed())
-        g_present_capture.encode(g_device,enc,present_texture,picture.capture_frame,words,g_video_limits.maxBufferSize);
+        g_present_capture.encode(g_device,enc,present_texture,picture.capture_frame,params,g_video_limits.maxBufferSize);
     return window.receipts;
 }
 
@@ -3821,11 +3797,11 @@ static native_video::Rect original_output_rect() {
 }
 
 static void audit_scene(std::uint64_t frame, bool sealed, bool non_movie_source,
-                        const std::uint32_t (&blit)[8], const char *reason,
+                        const native_video::BlitParams &blit, const char *reason,
                         const std::uint32_t (&detail)[6], const native_video::Rect &candidate) {
     const auto fitted = sealed ? candidate : original_output_rect();
     std::fprintf(stderr, "[at1-scene-audit] frame=%llu route=%s raster=%ux%u viewport=%ux%u fitted=%dx%d+%d,%d wide_source=%u detail=%x,%x,%x,%x,%x,%x reason=%s\n",
-                 static_cast<unsigned long long>(frame), sealed ? "native" : "source-import", blit[0], blit[1], blit[5], blit[6],
+                 static_cast<unsigned long long>(frame), sealed ? "native" : "source-import", blit.source_width, blit.source_height, blit.target_width, blit.target_height,
                  fitted.width, fitted.height, fitted.x, fitted.y,
                  unsigned(non_movie_source), detail[0], detail[1], detail[2], detail[3], detail[4], detail[5], reason);
 }
@@ -3848,7 +3824,7 @@ void advance_blank_source(::at1::camera::AspectRatio next_aspect) {
 }
 
 void seal_pc_scene(PreparedSource &next,const DisplaySource &src,native_video::Rect rect,
-                   std::uint32_t (&blit)[8],std::uint64_t source_frame,bool non_movie_source,
+                   native_video::BlitParams &blit,std::uint64_t source_frame,bool non_movie_source,
                    bool target_wide,::at1::camera::AspectRatio next_aspect) {
     const bool audit=capture_scene_audit(source_frame);
     if (!g_pc_scene || !src.native_color) throw std::runtime_error("source scanout has no native surface");
@@ -3866,7 +3842,7 @@ void seal_pc_scene(PreparedSource &next,const DisplaySource &src,native_video::R
             // The seal owns the old chart. native_scene_extent below sets
             // the next writer's chart, not the sealed publication's identity.
             next.layout=ps2::renderer::authored_scene::layout.load(std::memory_order_acquire);
-            blit[0]=produced.width;blit[1]=produced.height;blit[2]=blit[3]=blit[4]=0;
+            blit.source_width=produced.width;blit.source_height=produced.height;
             sealed=true;
         }
     }
@@ -3901,7 +3877,7 @@ void prepare_source(PreparedSource &next,const DisplaySource &src,scene_source::
     const auto world_aspect = g_hardware_scene_wide ? g_hardware_scene_aspect : ::at1::camera::wide_aspect;
     const auto source_aspect = requested_wide ? world_aspect : ::at1::camera::classic_aspect;
     auto rect = native_video::fit(int(g_surface_width), int(g_surface_height), source_aspect);
-    std::uint32_t blit[8] = {src.width * g_scale, src.height * g_scale, 0u, 0u, 0u,
+    native_video::BlitParams blit{src.width * g_scale, src.height * g_scale,
                                   static_cast<std::uint32_t>(rect.width), static_cast<std::uint32_t>(rect.height),
                                   native_video::presentation_options(ps2::video_options(), g_render_percent != 0)};
     picture.aspect=source_aspect;
@@ -3922,7 +3898,7 @@ void prepare_source(PreparedSource &next,const DisplaySource &src,scene_source::
         const auto epoch=at1::hud_source::epoch.load(std::memory_order_acquire);
         const encounter::Source field{
             frame,native_pointer_source_timeline(source),epoch,next.texture.texture.encounter_field,
-            display,{rect.x,rect.y,int(blit[5]),int(blit[6])},{src.native_color},
+            display,{rect.x,rect.y,int(blit.target_width),int(blit.target_height)},{src.native_color},
             picture.source_viewport_matches && !src.movie_observed &&
                 !g_overlay.on && !picture.window.layers[1] && !picture.side_balloon};
         auto preceding=std::exchange(g_pending_encounter_base,{});
@@ -3943,7 +3919,7 @@ void prepare_source(PreparedSource &next,const DisplaySource &src,scene_source::
             static_cast<unsigned long long>(picture.window.encounter_base?picture.window.encounter_base->packet.frame:0));
     }
     picture.widescreen=widescreen;
-    std::memcpy(picture.blit,blit,sizeof blit);
+    picture.blit=blit;
 }
 
 SourceProgress publish_source_until(const DisplaySource &src,scene_source::Frame publication,int aspect_override,
@@ -4041,7 +4017,7 @@ static bool prepare_surface_resources() {
     if(!g_overlay.layout)g_overlay.layout=at1VkDeviceCreateDescriptorSetLayout(g_device,&layout);
     if(!g_window_layout)g_window_layout=create_window_layout();
     if(!g_blit_params) {
-        g_blit_params=make_buffer(32,At1VkBufferUsage_Uniform|At1VkBufferUsage_CopyDst);
+        g_blit_params=make_buffer(sizeof(native_video::BlitUniform),At1VkBufferUsage_Uniform|At1VkBufferUsage_CopyDst);
         post::g_blit_valid=false;
     }
     if(!g_overlay.rect)g_overlay.rect=make_optional_overlay_buffer(16,At1VkBufferUsage_Uniform|At1VkBufferUsage_CopyDst);
@@ -4180,12 +4156,13 @@ bool capture_source_pending() {
 }
 
 namespace {
-void retained_blit_words(const RetainedPicture &picture,std::uint32_t (&words)[8]) {
+native_video::BlitParams retained_blit_params(const RetainedPicture &picture) {
     const auto rect=native_video::fit(int(g_surface_width),int(g_surface_height),picture.aspect);
-    std::memcpy(words,picture.blit,sizeof words);
-    words[5]=static_cast<std::uint32_t>(rect.width);
-    words[6]=static_cast<std::uint32_t>(rect.height);
-    words[7]=native_video::presentation_options(ps2::video_options(),g_render_percent!=0);
+    auto params=picture.blit;
+    params.target_width=static_cast<std::uint32_t>(rect.width);
+    params.target_height=static_cast<std::uint32_t>(rect.height);
+    params.options=native_video::presentation_options(ps2::video_options(),g_render_percent!=0);
+    return params;
 }
 } // namespace
 
@@ -4255,17 +4232,16 @@ PictureAdmission present_scheduled_picture() {
     if (slot && !reused && !visual::output->record(*slot,visual::completed(),scene_time,image_encoder.get(),
             !exact_time && !g_present_capture.armed() && !tail_trace::range().first))
         throw std::runtime_error("visual scene rejected its render target or scene data");
-    std::uint32_t words[8];
-    retained_blit_words(g_picture,words);
-    post::write_picture_uniform(words);
+    const auto params=retained_blit_params(g_picture);
+    post::write_picture_uniform(params);
     auto content=reused ? reused->sample.content : scene ? scene->content_key() : 0;
-    const auto bounds=slot ? visual::output->black_content_bounds(*slot,bool(reused),words[0],words[1]) : std::nullopt;
+    const auto bounds=slot ? visual::output->black_content_bounds(*slot,bool(reused),params.source_width,params.source_height) : std::nullopt;
     if(slot && !reused) {
         slot->base_paint_serial=slot->paint_serial;
         slot->paint_serial=visual::rendered+1;
         slot->changed_pixels=scene->changed_bounds(*slot->target);
     }
-    const auto receipts=encode_picture(image_encoder.get(),drawable.texture,g_picture,words,group,content,bounds,slot);
+    const auto receipts=encode_picture(image_encoder.get(),drawable.texture,g_picture,params,group,content,bounds,slot);
     const auto pending=g_pending_present_source.exchange(0);
     desktop_input::VisualCamera camera;
     if (scene) if (const auto sampled=reused ? reused->sample.camera : scene->camera_at(scene_time))
