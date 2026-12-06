@@ -5,6 +5,7 @@
 #include <atomic>
 #include <bit>
 #include <cassert>
+#include <cmath>
 #include <cstddef>
 #include <cstring>
 #include <iostream>
@@ -12,7 +13,7 @@
 
 namespace hw=ps2::renderer::gpu::hw;
 namespace {
-constexpr unsigned width=8,height=4,pitch=256,plane=pitch*height;
+constexpr unsigned width=8,height=4;
 struct Context {
     At1VkInstance instance=at1VkCreateInstance(nullptr);
 
@@ -37,9 +38,9 @@ struct Context {
 struct Target {
     std::array<At1VkTexture,3> textures{};
     std::array<At1VkTexture,3> views{};
-    explicit Target(At1VkDevice device, bool allow_transfer=true) {
+    explicit Target(At1VkDevice device,bool allow_transfer=true,unsigned w=width,unsigned h=height) {
         constexpr std::array formats{At1VkTextureFormat_RGBA8Unorm,At1VkTextureFormat_R32Uint,At1VkTextureFormat_Depth32Float};
-        auto descriptor=AT1_VK_TEXTURE_DESCRIPTOR_INIT;descriptor.size={width,height,1};
+        auto descriptor=AT1_VK_TEXTURE_DESCRIPTOR_INIT;descriptor.size={w,h,1};
         for(unsigned i=0;i<3;++i) {
             descriptor.usage=(i==2 ? At1VkTextureUsage_DepthStencilAttachment : At1VkTextureUsage_ColorAttachment) |
                 At1VkTextureUsage_CopySrc|At1VkTextureUsage_TextureBinding;
@@ -54,33 +55,88 @@ struct Target {
     }
     hw::SurfaceResampler::Attachments attachments() const {return {views[0],views[1],views[2]};}
 };
-using Pixels=std::array<std::array<std::uint32_t,width*height>,3>;
-struct Readback {
+template<unsigned w,unsigned h>
+using SurfacePixels=std::array<std::array<std::uint32_t,w*h>,3>;
+using Pixels=SurfacePixels<width,height>;
+template<unsigned w,unsigned h>
+struct SurfaceReadback {
+    static constexpr unsigned pitch=(w*4+255)&~255u,plane=pitch*h;
     At1VkBuffer buffer{};
-    explicit Readback(Context &context,const Target &target,At1VkEncoder encoder) {
+    explicit SurfaceReadback(Context &context,const Target &target,At1VkEncoder encoder) {
         auto descriptor=AT1_VK_BUFFER_DESCRIPTOR_INIT;
         descriptor.size=3*plane;descriptor.usage=At1VkBufferUsage_CopyDst;descriptor.memory=At1VkMemory_Readback;
         buffer=at1VkDeviceCreateBuffer(context.device,&descriptor);assert(buffer);
         auto from=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;
         auto to=AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT;
-        to.buffer=buffer;to.layout.bytesPerRow=pitch;to.layout.rowsPerImage=height;
-        constexpr At1VkExtent3D size{width,height,1};
+        to.buffer=buffer;to.layout.bytesPerRow=pitch;to.layout.rowsPerImage=h;
+        constexpr At1VkExtent3D size{w,h,1};
         for(unsigned i=0;i<3;++i) {
             from.texture=target.textures[i];from.aspect=i==2?At1VkTextureAspect_DepthOnly:At1VkTextureAspect_All;
             to.layout.offset=i*plane;at1VkEncoderCopyTextureToBuffer(encoder,&from,&to,&size);
         }
     }
-    ~Readback(){at1VkBufferRelease(buffer);}
-    Pixels pixels(Context &context,At1VkSubmissionIndex producing) {
+    ~SurfaceReadback(){at1VkBufferRelease(buffer);}
+    SurfacePixels<w,h> pixels(Context &context,At1VkSubmissionIndex producing) {
         at1VkDevicePoll(context.device,true,&producing);
         assert(!context.errors && at1VkBufferInvalidate(buffer,0,3*plane));
         const auto *bytes=static_cast<const std::byte *>(at1VkBufferHostPointer(buffer));assert(bytes);
-        Pixels output;
-        for(unsigned i=0;i<3;++i)for(unsigned y=0;y<height;++y)
-            std::memcpy(output[i].data()+y*width,bytes+i*plane+y*pitch,width*4);
+        SurfacePixels<w,h> output;
+        for(unsigned i=0;i<3;++i)for(unsigned y=0;y<h;++y)
+            std::memcpy(output[i].data()+y*w,bytes+i*plane+y*pitch,w*4);
         return output;
     }
 };
+using Readback=SurfaceReadback<width,height>;
+
+void check_rounded_projection(Context &context,hw::SurfaceResampler &surfaces,hw::TextureDecoder &decoder) {
+    // Pixel-center rounding on these two axes cannot be represented by one
+    // fixed-point slope per axis. Both indexed axes must survive a later chart.
+    constexpr unsigned w=127,h=18,sw=254,sh=108;
+    Target target(context.device,true,w,h);
+    SurfacePixels<w,h> before;
+    for(unsigned i=0;i<w*h;++i) {
+        before[0][i]=(i*5743u)|((i%256u)<<24);
+        before[1][i]=0x12ff0000u+i;
+        before[2][i]=std::bit_cast<std::uint32_t>((i&1u) ? .25f : .5f);
+    }
+    std::vector<std::uint32_t> values(sw*sh);
+    for(unsigned y=0;y<sh;++y)for(unsigned x=0;x<sw;++x)
+        values[y*sw+x]=0xff000000u|(y<<12)|x;
+    ::at1::hd::BlockPayload input(std::move(values));
+    auto resident=decoder.acquire_rgb_surface(sw,sh,input);
+    const hw::SurfaceResampler::RgbSource source{sw,sh,resident->rgb_words,resident->texture};
+    const auto enc=at1VkBeginEncoding(context.device);assert(enc);
+    surfaces.restore(context.device,enc,target.attachments(),w,h,before[0],before[1],before[2]);
+    surfaces.rgb24(context.device,enc,target.views[0],{w,h,.75f},source);
+    SurfaceReadback<w,h> cropped(context,target,enc);
+    // The even-width chart contains no destination center: clear the physical
+    // attachment and preserve both depth planes without writing any RGB texels.
+    Target empty(context.device);
+    Pixels seed;
+    seed[0].fill(0x11cda98au);seed[1].fill(0x98765432u);seed[2].fill(std::bit_cast<std::uint32_t>(.5f));
+    surfaces.restore(context.device,enc,empty.attachments(),width,height,seed[0],seed[1],seed[2]);
+    surfaces.rgb24(context.device,enc,empty.views[0],{width,height,0x1p-30f},source);
+    Readback preserved(context,empty,enc);
+    surfaces.rgb24(context.device,enc,empty.views[0],{width,height,0x1p-30f},source,false,
+                   std::array<std::uint8_t,4>{0,0,0,0xb3});
+    Readback cleared(context,empty,enc);
+    auto command=at1VkEncoderFinish(enc);assert(command);
+    auto receipt=at1VkSubmit(context.device,1,&command);assert(receipt);
+    at1VkCommandBufferRelease(command);at1VkEncoderRelease(enc);
+    auto expected=before;
+    for(unsigned y=0;y<h;++y)for(unsigned x=0;x<w;++x) {
+        const float u=((float(x)+.5f)/float(w)-.125f)/.75f;
+        if(u<0.f || u>=1.f)continue;
+        const auto column=unsigned(std::floor(u*sw));
+        const auto row=unsigned(((float(y)+.5f)/float(h))*sh);
+        expected[0][y*w+x]=(before[0][y*w+x]&0xff000000u)|(row<<12)|column;
+    }
+    assert(cropped.pixels(context,receipt)==expected);
+    assert(preserved.pixels(context,receipt)==seed);
+    seed[0].fill(0xb3000000u);
+    assert(cleared.pixels(context,receipt)==seed);
+}
+
 }
 int main() {
     Context context;
@@ -197,5 +253,6 @@ int main() {
             assert(d[depth][i]==before[depth][i]);
         }
     }
+    check_rounded_projection(context,surfaces,decoder);
     std::cout<<"Native RGB surface upload preserves alpha, both depth planes, projection and ordered source values\n";
 }
