@@ -392,17 +392,28 @@ pub(crate) unsafe fn poll(device: &Device, wait: bool, target: Option<u64>) -> b
             return false;
         }
     }
-    let value = match device.raw.get_semaphore_counter_value(device.timeline) {
-        Ok(value) => value,
-        Err(error) => {
-            driver_error(device, error);
-            if error == vk::Result::ERROR_DEVICE_LOST {
-                cancel_lost(device);
+    // A successful timeline wait already proves that its target is complete.
+    // If it is still the newest published receipt, querying the driver again
+    // cannot retire any additional work. Keep the publication lock through
+    // retirement in that case, so a concurrent submit cannot race this proof.
+    // Older-target waits and nonblocking polls still sample the actual counter.
+    let mut waited_queue = if wait { Some(device.state.lock()) } else { None };
+    let value = if waited_queue.as_ref().is_some_and(|queue| queue.last == target) {
+        target
+    } else {
+        drop(waited_queue.take());
+        match device.raw.get_semaphore_counter_value(device.timeline) {
+            Ok(value) => value,
+            Err(error) => {
+                driver_error(device, error);
+                if error == vk::Result::ERROR_DEVICE_LOST {
+                    cancel_lost(device);
+                }
+                return false;
             }
-            return false;
         }
     };
-    let mut queue = device.state.lock();
+    let mut queue = waited_queue.unwrap_or_else(|| device.state.lock());
     // Counter samples can arrive at this lock out of time order; all
     // writers retire under this mutex and the published prefix is monotonic.
     // A fast GPU can already have signalled the submission whose driver
