@@ -862,7 +862,10 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
         need(held && paint(*held->slot,200,true).second==original.second,"reusing the same frozen input preserves the image");
         output.publish(seeded(frozen(offscreen->color())),installed);
         need(!output.reuse({7,background.first},200),"a replacement frozen input requires rasterization");
-        need(paint(*next,200,false).second==changed.second,"replacement source reaches every output pixel");
+        const auto replacement=paint(*next,200,false);
+        need(replacement.second==materialized.back() &&
+             std::equal(replacement.second.begin(),replacement.second.end(),blue.begin()),
+             "the blue capture supplies every pixel of the replacement frozen source");
 
         // Two ordinary present targets retain independent complete paints.
         // A returning scene can read its first target after the other one
