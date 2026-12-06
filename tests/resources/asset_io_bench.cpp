@@ -51,7 +51,7 @@ void compressed_resources(const char *layout_path, const char *roster, std::ostr
     std::ifstream names_file(roster);
     std::vector<std::string> names;
     for (std::string name; std::getline(names_file, name);) names.push_back(name);
-    if (!names_file.eof() || names.empty()) throw std::runtime_error("missing retail LZR roster");
+    if (!names_file.eof() || names.empty()) throw std::runtime_error("missing LZR roster");
 
     ps2::at1::data::Layout layout;
     std::string why;
@@ -62,7 +62,7 @@ void compressed_resources(const char *layout_path, const char *roster, std::ostr
         const auto start = Clock::now();
         for (const auto &name : names) {
             const auto encoded = layout.named_resource(name, 128u << 20);
-            if (!encoded) throw std::runtime_error("missing retail LZR resource: " + name);
+            if (!encoded) throw std::runtime_error("missing LZR resource: " + name);
             decoded.push_back(ps2::at1_native_lzr::decode(*encoded, 128u << 20));
         }
         std::cout << (pass ? "rpk_lzr_warm_ms " : "rpk_lzr_cold_ms ") << elapsed(start) << '\n';
