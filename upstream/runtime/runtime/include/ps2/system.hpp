@@ -144,6 +144,8 @@ inline bool render_waiting(Rendered state) noexcept {
     return state==Rendered::waiting || state==Rendered::waiting_gpu;
 }
 inline constexpr auto gpu_fence_poll_interval=std::chrono::microseconds(250);
+// Install the FIFO consumer role and graphics crash attribution on its owner.
+void enter_render_thread();
 Rendered render_pending(bool surface, const std::function<void()> &before_present, double budget_ms);
 void wait_render_work(int timeout_ms);
 std::uint32_t render_wake_ticket();

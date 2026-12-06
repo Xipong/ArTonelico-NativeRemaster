@@ -1,4 +1,4 @@
-"""Portable tests of the actual host boundary; no game, SDL, GPU or Wine."""
+"""Exercise the host scheduling boundary and the native SDL audio callback."""
 from pathlib import Path
 import os
 import re
@@ -37,6 +37,14 @@ class HostPresentation(unittest.TestCase):
                                   str(ROOT / 'tests/rendering/presentation/surface_worker_cpu.cpp'),
                                   '-o', str(binary)], check=True, timeout=120)
         subprocess.run([binary], check=True, timeout=10)
+
+    def test_blocked_sdl_window_allows_source_and_pcm_progress(self):
+        from sdl_host_build import build
+        binary = self.out / 'blocked-window'
+        host = ROOT / 'upstream/runtime/host'
+        build(binary, ROOT / 'tests/rendering/presentation/blocked_window_sdl.cpp', host / 'stretch.cpp')
+        subprocess.run([binary], check=True, timeout=15,
+                       env={**os.environ, 'SDL_AUDIODRIVER':'dummy'})
 
     @classmethod
     def tearDownClass(cls):

@@ -1141,13 +1141,18 @@ void report_render_statistics() { renderer::stats(); }
 void post_present() { renderer::post_present(); }
 std::uint32_t picture_frame() { return renderer::present_frame(); }
 
-Rendered render_pending(bool surface, const std::function<void()> &before_present, double budget_ms) {
+void enter_render_thread() {
+    renderer::queue::role()=renderer::queue::Role::Render;
     static thread_local bool tuned = false;
     if (!tuned) {
         tuned = true;
         crash::enter_thread(crash::Thread::Gpu);
         thread_tune(Who::Render);
     }
+}
+
+Rendered render_pending(bool surface, const std::function<void()> &before_present, double budget_ms) {
+    enter_render_thread();
     core_sample(Who::Render);
     crash::test_poll(crash::Thread::Gpu);
     return renderer::render_pending(surface,[&](const renderer::DisplayPicture &picture) {
@@ -1336,7 +1341,7 @@ struct ThreadInfo {
 constexpr ThreadInfo kThreads[] = {
     {"main (window)", "ps2 main", "main"},
     {"emulation (EE)", "ps2 emulation", "game"},
-    {"window and drawing (GPU)", "ps2 gpu", "gpu"},
+    {"scene and visual rendering (GPU)", "ps2 gpu", "gpu"},
     {"sound", "ps2 sound", "sound"},
     {"log copy", "ps2 log", "tee"},
     {"watchdog", "ps2 watchdog", "watchdog"},
