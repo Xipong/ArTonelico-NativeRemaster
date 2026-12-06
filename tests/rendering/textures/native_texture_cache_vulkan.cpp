@@ -139,6 +139,41 @@ void retired_sampled_storage() {
     expect(f.gpu,next_gpu->texture,0x80222222u);
 }
 
+void republished_source_keeps_warm_storage() {
+    Fixture f;
+    constexpr unsigned color=0x80554433u;
+    auto first=f.native(1,8,8,color);
+    const auto handle=f.decoder.acquire(first)->texture;
+    expect(f.gpu,handle,color);
+    first={};
+    f.images.release({1});
+    auto new_source=f.native(2,8,8,color);
+    require(f.decoder.acquire(new_source)->texture==handle,"history hit reuses the warm texture");
+    auto alias=f.native(3,8,8,color);
+    new_source={};
+    f.images.release({2});
+    const auto competing=f.decoder.acquire(f.native(4,8,8,0x80654321u));
+    require(competing->texture!=handle && f.decoder.acquire(alias)->texture==handle,
+            "a live alias protects the republished revision from competing admissions");
+    expect(f.gpu,handle,color);
+}
+
+void lower_mip_retirement() {
+    Fixture f;
+    auto view=f.native(1,8,8,0x80010101u);
+    view.levels=2;
+    view.images[1]=f.native(2,4,4,0x80020202u).images[0];
+    const auto handle=f.decoder.acquire(view)->texture;
+    expect(f.gpu,handle,0x80010101u);
+    view.images[1]=f.native(2,4,4,0x80030303u).images[0];
+    const auto before=allocations;
+    auto replacement=f.decoder.acquire(view);
+    require(replacement->texture==handle && allocations==before,
+            "replacing only a retired lower mip can reuse the whole allocation");
+    require(pixels(f.gpu,handle,1)==std::vector<std::uint32_t>(16,0x80030303u),
+            "the new lower mip reaches the GPU");
+}
+
 void same_layout_retirement() {
     Fixture f;
     constexpr unsigned count=24;
@@ -321,13 +356,23 @@ static void decoder_reuse() {
     const auto allocated=allocations;
     require(make()==first && allocations==allocated, "unchanged palette triggered decode/upload after view was released");
     colors[0]=9;
-    const auto changed=make();
+    auto changed=make();
     require(changed!=first && allocations>allocated, "changed palette reused stale pixels");
     require(pixels(f.gpu,first->texture).front()==0x80000007u &&
           pixels(f.gpu,changed->texture).front()==0x80000009u,
           "changing the palette mutated a recorded image or decoded the wrong pixels");
     colors[0]=7;
     require(make()==first, "repeated palette contents did not reuse the original decode");
+    const auto changed_handle=changed->texture;
+    changed.reset();
+    colors[0]=17;
+    const auto before=allocations;
+    const auto later=make();
+    require(later->texture==changed_handle && allocations==before,
+            "changing only an unreferenced CLUT can recycle the retired sampled image");
+    require(pixels(f.gpu,later->texture).front()==0x80000011u &&
+            pixels(f.gpu,first->texture).front()==0x80000007u,
+            "CLUT retirement preserves the earlier draw and uploads the latest colors");
 }
 
 // A movie/texture revision can be replaced while its old draw remains alive.
@@ -416,7 +461,8 @@ int main(int argc,char **argv) {
     if(argc!=2)return 2;
     const std::string_view test=argv[1];
     if(test=="native-leases")native_leases();
-    else if(test=="retired-storage"){retired_sampled_storage();same_layout_retirement();}
+    else if(test=="retired-storage"){retired_sampled_storage();same_layout_retirement();
+        republished_source_keeps_warm_storage();lower_mip_retirement();}
     else if(test=="replacement-leases")replacement_leases();
     else if(test=="oversized-native")oversized(false);
     else if(test=="oversized-replacement")oversized(true);

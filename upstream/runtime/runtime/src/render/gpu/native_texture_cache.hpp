@@ -160,12 +160,31 @@ class TextureDecoder {
         // The scene owns live results even after the cache gives up its
         // retention. Forgetting that identity would upload a second copy.
         std::weak_ptr<const void> source;
+        std::vector<std::weak_ptr<const native_image::Image>> lower_mips;
         std::weak_ptr<DecodedTexture> resident;
         std::shared_ptr<DecodedTexture> retained;
         StorageLayout layout;
         StorageIndex::iterator storage;
         std::uint64_t bytes{};
         OwnedEntry *previous{},*next{};
+        void observe(const std::weak_ptr<const void> &payload) {
+            if(source.expired())source=payload;
+        }
+        void observe(const native_image::Texture &input) {
+            const auto published=[](const auto &image) -> const auto & {
+                return image->pixel_source ? image->pixel_source : image;
+            };
+            if(source.expired())source=published(input.images[0]);
+            lower_mips.resize(input.levels-1);
+            for(unsigned i=1;i<input.levels;++i)
+                if(lower_mips[i-1].expired())lower_mips[i-1]=published(input.images[i]);
+        }
+        bool has_live_source() const {
+            // A mip or CLUT change can retire an entire sampled revision
+            // while the base-level image continues to be used by the game.
+            if(source.expired() || (retained->palette && retained->palette.use_count()==1))return false;
+            return std::ranges::none_of(lower_mips,[](const auto &mip){return mip.expired();});
+        }
     };
     std::map<native_image::Texture::Key,OwnedEntry> owned_;
     native_image::Texture::Key owned_cursor_{};
@@ -233,18 +252,18 @@ class TextureDecoder {
         if(auto value=found->second.resident.lock()) {
             // A history hit can republish identical bytes after their previous
             // logical lifetime ended, while the decoded allocation is still warm.
-            if(found->second.source.expired())found->second.source=source;
+            found->second.observe(source);
             retain(found->second,value);
             return value;
         }
         entries.erase(found);
         return {};
     }
-    template<class Map>
+    template<class Map,class SourceOwner>
     void remember(Map &entries,const typename Map::key_type &key,const std::shared_ptr<DecodedTexture> &value,
-                  std::weak_ptr<const void> source,StorageLayout layout) {
+                  const SourceOwner &source,StorageLayout layout) {
         auto &entry=entries.try_emplace(key).first->second;
-        entry.layout=layout;entry.source=std::move(source);
+        entry.layout=layout;entry.observe(source);
         entry.resident=value;entry.bytes=value->bytes;
         retain(entry,value);
     }
@@ -267,7 +286,7 @@ class TextureDecoder {
         const auto [begin,end]=storage_.equal_range(layout);
         for(auto candidate=begin;candidate!=end;++candidate) {
             auto &entry=*candidate->second;
-            if(!entry.source.expired())continue;
+            if(entry.has_live_source())continue;
             if(entry.retained.use_count()!=1 && release_cached_bindings_)
                 release_cached_bindings_(entry.retained);
             if(entry.retained.use_count()!=1)continue;
@@ -338,9 +357,7 @@ public:
     // mip can store every authored ceil-halved source level.
     std::shared_ptr<DecodedTexture> acquire(const native_image::Texture &source) {
         const auto key=source.decoded_key();
-        const auto &image=source.images[0];
-        const auto &published=image->pixel_source ? image->pixel_source : image;
-        if(auto value=reuse(owned_,key,published))return value;
+        if(auto value=reuse(owned_,key,source))return value;
         const hitch_history::Scope prepare("texture-prepare","graphics",tail_trace::source_frame,
             source.images[0] ? source.images[0]->id : 0,std::uint64_t(source.width)*source.height);
         const auto mip_extent=1u<<(source.levels-1);
@@ -419,7 +436,7 @@ public:
         // The interner only holds weak palette identities. Keep the identity
         // reusable as long as the corresponding sampled result can be reused.
         value->palette=source.palette;
-        remember(owned_,key,value,published,layout);
+        remember(owned_,key,value,source,layout);
         return value;
     }
 
@@ -461,7 +478,7 @@ public:
         // the same one-time upload boundary; BC blocks are never decoded only
         // to make a material classification less conservative.
         if (!compressed || transcode) value->alpha=pc_material::alpha_range(words);
-        remember(replacements_,key,value,source->blocks.storage_identity(),layout);
+        remember(replacements_,key,value,key.payload,layout);
         return value;
     }
 
