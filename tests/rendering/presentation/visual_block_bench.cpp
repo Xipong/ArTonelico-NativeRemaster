@@ -6,6 +6,7 @@
 
 #include <fstream>
 #include <set>
+#include <time.h>
 
 namespace {
 std::set<At1VkComputePipeline> export_pipelines,field_pipelines;
@@ -342,9 +343,18 @@ int bench(unsigned w,unsigned h,unsigned warmup,unsigned samples,const char *pat
     }
     std::shared_ptr<OwnedScene> published=scene;
     const unsigned captures=readback ? (changing_roster ? 16 : alternate_backdrop || moving_field ? 8 : 4) : 0;
+    const auto wall_ms=[](auto from,auto to) {
+        return std::chrono::duration<double,std::milli>(to-from).count();
+    };
+    const auto cpu_ms=[] {
+        timespec now{};
+        need(clock_gettime(CLOCK_THREAD_CPUTIME_ID,&now)==0,"read benchmark recording-thread CPU clock");
+        return double(now.tv_sec)*1000.+double(now.tv_nsec)/1e6;
+    };
     for(unsigned frame=0;frame<warmup+samples+captures;++frame) {
         unsigned phase=frame%4;
         const auto time=std::int64_t(phase)*4'000'000;
+        const auto cpu_start=cpu_ms();
         const auto overall_start=std::chrono::steady_clock::now();
         if (moving_field && !phase) {
             published=make_scene(w,h,((frame/4)%2)*125);
@@ -414,16 +424,24 @@ int bench(unsigned w,unsigned h,unsigned warmup,unsigned samples,const char *pat
                     encode_picture(encoder,drawable.get(),picture,params,slot->group,content);
             }(display);
         }
+        const auto recorded=std::chrono::steady_clock::now();
         completed=finish(encoder);
         display.submitted(*slot,{1,completed},false);
+        const auto submitted=std::chrono::steady_clock::now();
         need(at1VkDevicePoll(g_device,true,&completed),"retire whole mixed scene");
-        const auto elapsed=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
-        const auto total=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-overall_start).count();
+        const auto retired=std::chrono::steady_clock::now();
+        const auto cpu_end=cpu_ms();
+        const auto elapsed=wall_ms(start,retired);
+        const auto total=wall_ms(overall_start,retired);
         counting=nullptr;
         if ((moving_field || changing_roster) && frame>=warmup && frame<warmup+samples)
             std::printf("FULL %u %.6f\n",phase,total);
-        if(frame>=warmup && frame<warmup+samples)
+        if(frame>=warmup && frame<warmup+samples) {
             std::printf("SAMPLE %u %.6f exports=%u folds=%u color_copies=%u\n",phase,elapsed,counts.depth,counts.field,counts.world_color_copies);
+            std::printf("STAGES %u %.6f %.6f %.6f %.6f %.6f\n",phase,
+                wall_ms(overall_start,start),wall_ms(start,recorded),
+                wall_ms(recorded,submitted),wall_ms(submitted,retired),cpu_end-cpu_start);
+        }
         if(frame>=warmup+samples)capture(oracle,*slot->target,depth,drawable.get(),bounds);
         if(!frame)std::printf("SOURCE draws=%zu setup_rows=%zu setup_bytes=%zu\n",
             scene->geometry->bounds.size(),scene->held_setups.size(),
