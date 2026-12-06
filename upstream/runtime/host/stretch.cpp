@@ -258,7 +258,7 @@ void Tap::take(std::vector<std::int16_t> &out) {
     data_.clear();
 }
 
-SoundPipe::SoundPipe(const PipeConfig &config) : config_(config), adaptive_requested_(config.stretch), adaptive_active_(config.stretch), volume_requested_(std::clamp(config.master_volume,0,100)), volume_gain_(std::clamp(config.master_volume,0,100)*focus_ramp_frames), marks_(512), pace_limit_ms_(config.pace_ms) {}
+SoundPipe::SoundPipe(const PipeConfig &config) : config_(config), adaptive_requested_(config.stretch), adaptive_active_(config.stretch), volume_requested_(std::clamp(config.master_volume,0,100)), volume_gain_(std::clamp(config.master_volume,0,100)*focus_ramp_frames), pace_limit_ms_(config.pace_ms) {}
 
 double SoundPipe::waiting_frames() const {
     const double consumed = position_.load(std::memory_order_acquire);
@@ -307,17 +307,22 @@ void SoundPipe::frame(double now) {
     marks_[marks_next_] = {alive, pushed_};
     marks_next_ = (marks_next_ + 1) % size;
     marks_count_ = std::min(marks_count_ + 1, size);
-    const auto back = [&](std::size_t k) -> const Mark & { return marks_[(marks_next_ + size - 1 - k) % size]; };  // 0 is the newest
-    const auto speed_over = [&](double window) {  // sound made per second of running time over the last `window`, or -1
-        for (std::size_t k = 1; k < marks_count_; ++k)
-            if (alive - back(k).alive >= window) return static_cast<double>(pushed_ - back(k).pushed) / (kRate * (alive - back(k).alive));
-        return -1.0;
-    };
-    const double measured = speed_over(kWindow);
-    const double rate = measured >= 0.0 ? measured : 1.0;  // unknown until a few frames have gone by
+    // Both windows start at this frame. Read each older producer mark once.
+    static_assert(kWindow <= kGapWindow);
+    const Mark *rate_start = nullptr;
+    double previous = alive, longest = 0.0;
+    for (std::size_t k = 1; k < marks_count_; ++k) {
+        const Mark &mark = marks_[(marks_next_ + size - 1 - k) % size];
+        const double elapsed = alive - mark.alive;
+        if (!rate_start && elapsed >= kWindow) rate_start = &mark;
+        if (elapsed >= kGapWindow) break;
+        longest = std::max(longest, previous - mark.alive);
+        previous = mark.alive;
+    }
+    double rate = 1.0;
+    if (rate_start)
+        rate = static_cast<double>(pushed_ - rate_start->pushed) / (kRate * (alive - rate_start->alive));
     rate_.store(std::max(0.02, std::min(8.0, rate)), std::memory_order_relaxed);
-    double longest = 0.0;
-    for (std::size_t k = 1; k < marks_count_ && alive - back(k).alive < kGapWindow; ++k) longest = std::max(longest, back(k - 1).alive - back(k).alive);
     frame_gap_.store(longest, std::memory_order_relaxed);
 }
 

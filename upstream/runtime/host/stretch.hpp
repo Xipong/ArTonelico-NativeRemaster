@@ -183,7 +183,7 @@ private:
         double alive;
         std::uint64_t pushed;
     };
-    std::vector<Mark> marks_;
+    std::array<Mark, 512> marks_;
     std::size_t marks_next_ = 0, marks_count_ = 0;
     double alive_ = 0.0, last_push_t_ = -1.0, wait_since_ = 0.0;
     double pace_limit_ms_, pace_frame_time_ = -1.0;
