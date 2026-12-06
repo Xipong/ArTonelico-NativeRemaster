@@ -90,6 +90,14 @@ At1VkSubmissionIndex finish(At1VkEncoder encoder) {
     return submitted;
 }
 
+// Compile the identical scene and readback against both renderer interfaces.
+At1VkEncoder begin_visual_recording(auto device) {
+    if constexpr (requires { at1VkBeginDeferredEncoding(device); })
+        return at1VkBeginDeferredEncoding(device);
+    else
+        return at1VkBeginEncoding(device);
+}
+
 void prepare_publication(auto &scene,At1VkEncoder encoder) {
     // The same workload is compiled against both sides of the comparison.
     if constexpr (requires {scene.prepare_source();})scene.prepare_source();
@@ -380,7 +388,7 @@ int bench(unsigned w,unsigned h,unsigned warmup,unsigned samples,const char *pat
         const auto reuse=display.reuse({1,completed},time);
         auto *slot=reuse ? reuse->slot : display.prepare({1,completed},group);
         need(slot && !reuse,"moving World requires a new raster");
-        const auto encoder=at1VkBeginEncoding(g_device);
+        const auto encoder=begin_visual_recording(g_device);
         need(current->record_at(time,encoder,*slot->target),"record complete mixed scene");
         auto &depth=*LV.replay_scratch.planes->depth_owner;
         const bool needed_depth_export=depth.integer_pending();
