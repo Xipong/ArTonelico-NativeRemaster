@@ -2147,16 +2147,24 @@ void scene_fork_liveness_fixture() {
         bank->requires_visual_scene=bank->visual_dirty=true;
         // A shared-depth write revokes the motion tape, not the pending color.
         bank->motion.reset();
+        seal.source_live_bank=true;
         publish_visual_scene(seal);
         auto continuing=take_visual_scene(seal.picture,seal.picture_layout,source_ns+17'000'000);
         need(continuing && continuing->scene && !continuing->fixed_sample_ns,
              "an immutable deferred recipe remains independently sampleable in its own chart");
         materialize_visual_surface(encoder,*bank,true);
         ++seal.picture;
+        seal.source_live_bank=false;
         publish_visual_scene(seal);
         auto resolved=take_visual_scene(seal.picture,seal.picture_layout,source_ns+17'000'000);
         need(resolved && resolved->scene==continuing->scene && !resolved->fixed_sample_ns,
              "a physical read of the same tape does not switch the output to authored time");
+        publish_visual_scene({});
+        ++seal.picture;
+        publish_visual_scene(seal);
+        auto dormant=take_visual_scene(seal.picture,seal.picture_layout,source_ns+34'000'000);
+        need(dormant && dormant->fixed_sample_ns==source_ns,
+             "an unrelated selection does not authorize a dormant bank's live trajectory");
         bank->visual_dirty=true;
         // A later layout can select this old color without changing the
         // coordinate chart that owns its pending geometry.

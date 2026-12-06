@@ -2662,6 +2662,7 @@ struct LOp {
     bool overwrite_canvas_bank{};
     bool reads_fork_alpha = false;
     bool initialize_replaced_color = false;
+    bool source_live_bank{}; // SceneSeal owns current or awaiting source work
     std::uint64_t picture{}, picture_layout{}; // only SceneSeal, before scene_extent
     std::uint64_t motion_epoch{};
     std::optional<std::array<std::uint8_t,4>> motion_clear; // full RGBA + Z=0 overwrite
@@ -2922,6 +2923,7 @@ struct SceneWork {
     OwnedScene::Chart visual_roster_chart{};
     std::uint64_t motion_epoch{1}, motion_audit{};
     std::optional<VisualPublication> sealed_motion;
+    std::weak_ptr<const OwnedScene> last_live_visual;
     // Every recording that borrows the shared integer depth plane invalidates
     // the preceding proof, including offscreen reads and abandoned encoders.
     std::uint64_t replay_depth_revision{};
@@ -3573,6 +3575,7 @@ void reset_motion_proof() noexcept {
     reset_physical_prefix();
     LV.applied_raster={};
     LV.sealed_motion.reset();
+    LV.last_live_visual.reset();
     // Keep leased slots across cuts; a new epoch cannot allocate over the budget.
     if (LV.motion_epoch!=UINT64_MAX) ++LV.motion_epoch;
     const auto reset=[](Gen &g) {
@@ -3807,6 +3810,7 @@ bool motion_draw_identity(const auto &draw) noexcept {
 void publish_visual_scene(const LOp &op) {
     namespace scene=::at1::vulkan_scene;
     LV.sealed_motion.reset();
+    auto last_live=std::exchange(LV.last_live_visual,{});
     if (!op.g || !op.picture || !op.picture_layout) return;
     auto &surface=*op.g;
     // A deferred bank must retain its exact authored pixels even when the
@@ -3830,12 +3834,18 @@ void publish_visual_scene(const LOp &op) {
     // to shared physical Z can revoke further writes to the tape without
     // revoking independent replay in the same visual chart. A physical reader
     // can materialize it before or after this seal without changing its mode.
+    const auto previous=publication;
     if (surface.visual_dirty || (op.motion_epoch && surface.pending_visual &&
             surface.source_paint.scene.lock()==surface.pending_visual)) {
         publication=surface.pending_visual;
     }
+    // Reselecting a dormant bank may be an authored step even within one
+    // layout. Only a current/awaiting source or a repeat of the same live
+    // recipe may promote a deferred tape without an ordinary live seal.
+    const bool active_bank=publication==previous || op.source_live_bank || last_live.lock()==publication;
     const bool fixed_sample=!op.motion_epoch || (publication &&
-        (publication->continuity!=op.motion_epoch || publication->layout_generation!=op.picture_layout));
+        (!active_bank || publication->continuity!=op.motion_epoch || publication->layout_generation!=op.picture_layout));
+    if (!fixed_sample) LV.last_live_visual=publication;
     // A physical Screen writer may have already materialized the previous
     // composition and revoked its recipe. The selected color is then the
     // native owner, not a missing scene or a previous-frame substitute.
@@ -7612,6 +7622,7 @@ static void scene_seal_selection() {
     LOp &op = push_op(LOp::SceneSeal, SC.selection);
     op.picture=SC.boundary;
     op.picture_layout=authored_scene::layout.load(std::memory_order_acquire);
+    op.source_live_bank=SC.scanning_current || SC.selecting_waiting_bank;
     if (op.motion_epoch) {
         bool depth_owned=SC.scanning_current && SC.depth;
         if (!SC.scanning_current) for (const auto *bank:retained_scenes())
