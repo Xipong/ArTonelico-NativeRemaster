@@ -1450,7 +1450,6 @@ void submit_visual(At1VkEncoder encoder,std::uint64_t frame,VisualTurn visual) {
     job.trace_route="visual";
     job.trace_frame=frame;
     job.trace_commands=0;
-    visual.surface->begin_submission();
     go();
 }
 }  // namespace post
@@ -4351,6 +4350,7 @@ PictureAdmission present_scheduled_picture() {
         camera={sampled->identity,sampled->generation,sampled->source_sample,sampled->world_to_screen,sampled->x_scale};
     g_inflight_present_source.store(pending);
     g_present_inflight.store(true);
+    surface_worker->begin_submission(g_surface,drawable.texture);
     post::submit_visual(image_encoder.release(),g_picture.frame,
         {visual::rendered+1,sample.epoch,sample.time_ns,encode_begin,bool(reused),surface_worker.get()});
     const double cpu_end_ms=cpu_begin_ms > 0. ? hitch::thread_cpu_ms() : 0.;
@@ -4362,7 +4362,6 @@ PictureAdmission present_scheduled_picture() {
         encode_begin,{}, cpu_begin_ms > 0. && cpu_end_ms >= cpu_begin_ms
             ? static_cast<std::int64_t>((cpu_end_ms-cpu_begin_ms)*1e6) : -1, g_picture.timing,
         slot ? visual::output->submission(*slot,bool(reused)) : VisualSceneOutput::Submission{}};
-    surface_worker->present(g_surface,drawable.texture);
     return PictureAdmission::admitted;
 }
 
