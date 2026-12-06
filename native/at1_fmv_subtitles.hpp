@@ -862,20 +862,31 @@ inline bool apply(const Movie &movie, unsigned record, unsigned picture, unsigne
     if (movie.patches.empty()) return false;
     // Location-card outlines are not a ticker rendering option.
     if (card_outline && !movie.patches.front().origin.empty()) return false;
-    std::vector<std::uint8_t> mask, light_mask;
     unsigned minx=width,miny=height,maxx=0,maxy=0;
+    bool light=false;
     for (const auto &p : movie.patches) {
         if (p.first>picture) break;
         if (picture>=p.end || !p.opacity[picture-p.first]) continue;
         const auto at=placement(p,picture,width);
         if (at.begin==at.end) continue;
-        const auto recovery=std::min(255u,4u*p.opacity[picture-p.first]);
-        if (mask.empty()) mask.resize(pixels.size());
-        if (!p.outline.empty() && light_mask.empty()) light_mask.resize(pixels.size());
         minx=std::min(minx,at.x); miny=std::min(miny,p.y);
         maxx=std::max(maxx,at.x+at.end-at.begin); maxy=std::max(maxy,p.y+p.h);
+        light |= !p.outline.empty();
+    }
+    if (miny==height) return false;
+    // Recovery stops at the first unmasked pixel in each direction. The longest
+    // vertical step in recover_light is two rows, so both ends of the search
+    // remain visible at the edges of the active subtitle band.
+    const auto top=miny-std::min(miny,2u), bottom=std::min(height,maxy+2u);
+    const auto band=pixels.subspan(top*width,(bottom-top)*width);
+    std::vector<std::uint8_t> mask(band.size()), light_mask(light ? band.size() : 0);
+    for (const auto &p : movie.patches) {
+        if (p.first>picture) break;
+        if (picture>=p.end || !p.opacity[picture-p.first]) continue;
+        const auto at=placement(p,picture,width);
+        const auto recovery=std::min(255u,4u*p.opacity[picture-p.first]);
         for (unsigned y=0;y<p.h;++y) for (unsigned x=at.begin;x<at.end;++x) {
-            const auto i=(p.y+y)*width+at.x+(x-at.begin);
+            const auto i=(p.y+y-top)*width+at.x+(x-at.begin);
             auto &m=mask[i];
             const auto source=p.la[(y*p.w+x)*2];
             // Max coverage is certified hard replacement. Lesser coverage
@@ -885,13 +896,12 @@ inline bool apply(const Movie &movie, unsigned record, unsigned picture, unsigne
             if (a && !p.outline.empty()) light_mask[i]=1;
         }
     }
-    if (mask.empty()) return false;
     // In a crossfade mask both glyph fields before recovering either.
-    for (unsigned y=miny;y<maxy;++y) for (unsigned x=minx;x<maxx;++x) {
+    for (unsigned y=miny-top;y<maxy-top;++y) for (unsigned x=minx;x<maxx;++x) {
         const auto i=y*width+x;
         if (!mask[i]) continue;
-        if (!light_mask.empty() && light_mask[i]) recover_light(pixels,mask,width,height,x,y);
-        else recover(pixels,mask,width,height,x,y);
+        if (!light_mask.empty() && light_mask[i]) recover_light(band,mask,width,bottom-top,x,y);
+        else recover(band,mask,width,bottom-top,x,y);
     }
     for (const auto &p : movie.patches) {
         if (p.first>picture) break;
