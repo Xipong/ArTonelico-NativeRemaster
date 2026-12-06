@@ -786,12 +786,10 @@ using native_storage::Words;
 
 static constexpr const char *g_shader_backend = "vulkan";
 
-// Source uploads are staged before recording. The submit owner finishes the
-// command list, submits and presents while the render owner begins the next
-// frame. The handoff carries the command list and its exact surface receipt.
-// Exactness: the queue sees the same operations in the same order. Only one hand-over is in flight, and every other queue or surface
-// operation (a buffer write, a read-back, the next acquire, a resize) waits for it first (drain()), so nothing can slip in between.
-// Diagnostics observe these owners without changing their scheduling.
+// The handoff owns one already-recorded source encoder and its prefix receipt.
+// Vulkan retains its referenced handles in the encoder. The window owner may
+// build the next FIFO tape and seal its CPU metadata while that handoff runs;
+// shared GPU upload pages and the next submission remain ordered at admission.
 namespace post {
 struct Job {
     At1VkEncoder enc = nullptr;
@@ -3973,7 +3971,9 @@ SourceProgress publish_source_until(const DisplaySource &src,scene_source::Frame
                           PresentationClock::time_point deadline) {
     require_live_device();
     if (!prepared_source) {
-        if (!post::try_idle()) return SourceProgress::waiting_worker;
+        // Build the next source-owned tape while the previous command list
+        // finishes on the submit worker. This private seal becomes visible
+        // only after submit_until admits its ordered resource dependencies.
         prepare_source(prepared_source.emplace(),src,publication,aspect_override,next_scene_aspect,cameras);
     }
     if (auto progress=submit_until(deadline); progress!=SourceProgress::complete)return progress;
