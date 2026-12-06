@@ -2501,7 +2501,7 @@ void hip_fade_bench(bool held_prefix=false,bool visual=false,bool faded_prefix=f
         actors.push_back(std::move(item));
     }
     const auto display=visual ? make_gen(512,384,width,height) : nullptr;
-    const auto target=visual ? ::at1::vulkan_scene::VisualTarget::retain({1,512,384},display->id,
+    const auto target=visual ? ::at1::vulkan_scene::VisualTarget::retain({authored_scene::layout.load(),512,384},display->id,
         display->color,display->depth,0xffffffu) : nullptr;
     if (visual) need(bool(target),"retain independent HiP target");
     for(unsigned frame=1;frame<=40;++frame) {
