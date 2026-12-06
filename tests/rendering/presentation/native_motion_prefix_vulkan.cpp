@@ -423,7 +423,11 @@ void native_depth_owner_fixture() {
     motion_begin_native(*target,draw);
     need(motion_snapshot_seed(encoder,*target),"retain native D32 prefix");
     need(!target->motion->native->seed->exact,"native D32 seed has no redundant raw image");
-    target->depth_owner->ensure_integer(encoder,width,height);
+    target->depth_owner->ensure_integer(encoder,width,height,target->depth,{0,0,width/2,height});
+    need(target->depth_owner->dirty_integer_==scene_snapshot_batch::Rect{width/2,0,width-width/2,height},
+         "a partial raw reader leaves unobserved columns under D32 ownership");
+    target->depth_owner->ensure_integer(encoder,width,height,target->depth,{width/2,0,width-width/2,height});
+    need(!target->depth_owner->integer_pending(),"both raw read regions together reconcile the full extent");
     need(motion_snapshot_seed(encoder,*target),"retain synchronized native prefix");
     need(!target->motion->native->seed->exact &&
          target->motion->native->seed->authority==DepthAuthority::raster,

@@ -1597,7 +1597,8 @@ struct SceneDepth {
     }
     // The caller must close attachment passes first. Replay supplies its
     // private D32 output; the reusable scratch owner has no float texture.
-    void ensure_integer(At1VkEncoder,unsigned width,unsigned height,At1VkTexture floating=nullptr);
+    void ensure_integer(At1VkEncoder,unsigned width,unsigned height,At1VkTexture floating=nullptr,
+                        scene_snapshot_batch::Rect requested={});
     // Field writes quantized 16-bit depth to both planes. A deferred 24-bit
     // export therefore remains valid across the complete ordered fold.
     At1VkTexture field_source(At1VkEncoder encoder,unsigned width,unsigned height,At1VkTexture floating) {
@@ -3069,7 +3070,8 @@ struct SceneWork {
 
 NativeDepthSync native_depth_sync;
 
-void SceneDepth::ensure_integer(At1VkEncoder encoder,unsigned width,unsigned height,At1VkTexture floating) {
+void SceneDepth::ensure_integer(At1VkEncoder encoder,unsigned width,unsigned height,At1VkTexture floating,
+                               scene_snapshot_batch::Rect requested) {
     if (!integer_pending()) return;
     checkpoint_z={};
     const auto frame=tail_trace::source_frame;
@@ -3081,11 +3083,21 @@ void SceneDepth::ensure_integer(At1VkEncoder encoder,unsigned width,unsigned hei
     // One descriptor belongs to this exact-depth owner. Repeated samples of
     // the same private D32 output reuse it; a different view replaces it.
     sampled_integer_=true;
-    const auto box=dirty_integer_.area() ? dirty_integer_ : scene_snapshot_batch::Rect{0,0,width,height};
+    const auto dirty=dirty_integer_.area() ? dirty_integer_ : scene_snapshot_batch::Rect{0,0,width,height};
+    const auto box=requested.area() ? scene_snapshot_batch::intersection(dirty,requested) : dirty;
+    if (!box.area())return;
     native_depth_sync.sync_authored_depth(encoder,floating,integer,box,authority==DepthAuthority::raster,export_binding);
     if(trace)tail_trace::event("scene-depth-export",frame,authority==DepthAuthority::raster,box.area(),
         begin,tail_trace::Clock::now());
-    authority=DepthAuthority::paired;
+    if (box==dirty) {
+        authority=DepthAuthority::paired;
+        dirty_integer_={};
+    } else {
+        dirty_integer_={};
+        scene_snapshot_batch::outside(dirty,box,[&](auto remaining) {
+            dirty_integer_=scene_snapshot_batch::unite(dirty_integer_,remaining);
+        });
+    }
 }
 
 // Authored effects write the scene's canonical D32 attachment. Export is
@@ -12548,7 +12560,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         if (count==1 && planes[0]==(snapshot::color|snapshot::depth)) {
             feedback_planes(true,true);
             finish_pass();
-            replay_depth.ensure_integer(encoder,width,height,actual.depth);
+            replay_depth.ensure_integer(encoder,width,height,actual.depth,boxes[0]);
             copy_snapshot_box(encoder,boxes[0],output.color(),color_snapshot,
                               target.depth_owner->integer,depth_snapshot);
             cached_depth[next_depth++ % cached_depth.size()]=boxes[0];
@@ -12562,8 +12574,8 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             if (!used) continue;
             feedback_planes(!plane,plane);
             finish_pass();
-            if (plane) replay_depth.ensure_integer(encoder,width,height,actual.depth);
             scene_snapshot_batch::emit_copy_regions(std::span(regions).first(used),[&](Box region) {
+                if (plane) replay_depth.ensure_integer(encoder,width,height,actual.depth,region);
                 copy_box(plane ? target.depth_owner->integer : output.color(),
                          plane ? depth_snapshot : color_snapshot,region,At1VkTextureAspect_All);
                 if (plane) cached_depth[next_depth++ % cached_depth.size()]=region;
@@ -13564,7 +13576,7 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                 if (with_depth || plane==2) {
                     // A later member of a grouped color copy can also request Z.
                     resolve_depth(op.g);
-                    depth->ensure_integer(enc,unsigned(op.g->w),unsigned(op.g->h));
+                    depth->ensure_integer(enc,unsigned(op.g->w),unsigned(op.g->h),op.g->depth,r);
                 }
                 const auto from=plane==2 ? depth->integer : op.g->color;
                 At1VkTexture to;
