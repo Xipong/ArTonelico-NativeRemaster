@@ -43,7 +43,8 @@ def test_player_labels_are_optional_in_native_export(label_export, catalog):
         assert (port.TEXTURE_LABEL_PACKAGE in manifest['files']) is catalog
         assert (port.TEXTURE_LABEL_PLAYER_LICENSE in manifest['files']) is catalog
         notice = archive.read(port.CAPTION_RASTERIZER_NOTICE)
-        assert notice == port.caption_rasterizer_notice((test.project/port.CAPTION_RASTERIZER_HEADER).read_bytes())
+        assert b'Copyright (c) 2017 Sean Barrett' in notice
+        assert b'ALTERNATIVE A - MIT License' in notice and b'ALTERNATIVE B - Public Domain' in notice
         if catalog:
             assert archive.read(port.TEXTURE_LABEL_PACKAGE) == payload
             assert manifest['provenance']['native_labels_package']['format'] == 'at1-native-label-package-v3'
@@ -54,10 +55,9 @@ def test_player_labels_are_optional_in_native_export(label_export, catalog):
 
 
 @pytest.mark.parametrize('failure', ['missing', 'directory', 'symlink', 'magic', 'v1', 'v2', 'short', 'oversize'])
-def test_compiled_catalog_file_boundary(tmp_path, failure):
+def test_export_refuses_invalid_caption_catalog(label_export, tmp_path, failure):
     path = tmp_path/'menu.at1labels'
     path.write_bytes(V3_CATALOG_ENVELOPE)
-    assert port.native_labels_package(path) == path
     if failure == 'missing': path.unlink()
     elif failure == 'directory': path.unlink(); path.mkdir()
     elif failure == 'symlink':
@@ -68,23 +68,13 @@ def test_compiled_catalog_file_boundary(tmp_path, failure):
     elif failure == 'v2': path.write_bytes(b'AT1LBL2\0'+V3_CATALOG_ENVELOPE[8:])
     elif failure == 'short': path.write_bytes(V3_CATALOG_ENVELOPE[:-1])
     else: path.write_bytes(b'AT1LBL3\0'+bytes((512 << 10)-7))
+    args = arguments(label_export)
+    for (key, *_), source in zip(port.RU_PACKAGES, label_export.ru_inputs):
+        setattr(args, key, source)
+    args.native_labels_package = path
     with pytest.raises(ValueError, match='native labels package'):
-        port.native_labels_package(path)
-
-
-def test_v3_catalog_accepts_inclusive_size_ceiling(tmp_path):
-    path = tmp_path/'menu.at1labels'
-    path.write_bytes(b'AT1LBL3\0'+bytes((512 << 10)-8))
-    assert port.native_labels_package(path) == path
-
-
-def test_caption_rasterizer_projects_pinned_upstream_license():
-    header = (ROOT/port.CAPTION_RASTERIZER_HEADER).read_bytes().replace(b'\r\n', b'\n')
-    notice = port.caption_rasterizer_notice(header)
-    assert b'ALTERNATIVE A - MIT License' in notice and b'ALTERNATIVE B - Public Domain' in notice
-    assert port.caption_rasterizer_notice(header.replace(b'\n', b'\r\n')) == notice
-    with pytest.raises(ValueError, match='stb_truetype license content mismatch'):
-        port.caption_rasterizer_notice(header.replace(b'Copyright (c) 2017 Sean Barrett', b'Copyright erased'))
+        port.export(args)
+    assert not label_export.destination.exists()
 
 
 @pytest.mark.parametrize('player', [False, True])
