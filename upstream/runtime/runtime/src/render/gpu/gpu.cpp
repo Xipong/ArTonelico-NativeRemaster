@@ -439,6 +439,7 @@ struct WindowLayerPaint {
     WindowRect bounds{};
 };
 struct WindowPlan {
+    native_video::SceneExtent drawable{};
     std::array<WindowDraw,3> draws{}; // carried base, HUD and modal
     std::array<const WindowLayer *,3> layers{};
     unsigned count{};
@@ -447,7 +448,7 @@ struct WindowPlan {
     WindowLayerPaint layer_paint(unsigned,const WindowRect &) const;
     void record(At1VkRenderPass,WindowRect,std::optional<WindowRect> clip={}) const;
 };
-WindowPlan plan_window_ui(const WindowPicture &,at1::window_ui::FittedViewport);
+WindowPlan plan_window_ui(const WindowPicture &,at1::window_ui::FittedViewport,native_video::SceneExtent);
 std::uint32_t g_scale = 1;
 int g_render_percent = 0; // nonzero only for output-driven primary startup with a drawable
 std::uint32_t g_sharp_2d = 1;
@@ -1587,7 +1588,7 @@ std::uint64_t blit_tag(const VisualSceneOutput::Slot *slot,const std::uint32_t (
     // immutable source lease as the conservative identity for this output.
     const auto submitted=slot ? 0 : at1VkTextureDisplayPaint(g_scene_texture.texture.color);
     BlitIdentity current{slot ? slot->paint_serial : submitted ? submitted : g_scene_texture.texture.color_serial,
-        std::to_array(words),g_surface_width,g_surface_height,window.draws,!slot,bool(submitted)};
+        std::to_array(words),window.drawable.width,window.drawable.height,window.draws,!slot,bool(submitted)};
     auto tag=find(current);
     if (!tag) {
         tag=issued+1;
@@ -1602,7 +1603,7 @@ std::uint64_t blit_tag(const VisualSceneOutput::Slot *slot,const std::uint32_t (
                 paint.scene_delta=box;
             }
         }
-        const WindowRect rect{int((g_surface_width-words[5])/2),int((g_surface_height-words[6])/2),
+        const WindowRect rect{int((window.drawable.width-words[5])/2),int((window.drawable.height-words[6])/2),
                               int(words[5]),int(words[6])};
         paint.fitted_only=std::ranges::all_of(window.draws,[](const auto &draw) {
             return !draw.draws || draw.hud;
@@ -1673,15 +1674,15 @@ void stage_visual_publication() {
 
 SourceProgress submit_until(std::chrono::steady_clock::time_point deadline);
 
-at1::window_ui::FittedViewport picture_viewport(const std::uint32_t *words) {
-    return {static_cast<int>((g_surface_width - words[5]) / 2),
-            static_cast<int>((g_surface_height - words[6]) / 2),
+at1::window_ui::FittedViewport picture_viewport(const std::uint32_t *words,native_video::SceneExtent drawable) {
+    return {static_cast<int>((drawable.width - words[5]) / 2),
+            static_cast<int>((drawable.height - words[6]) / 2),
             static_cast<int>(words[5]), static_cast<int>(words[6])};
 }
 
-bool window_fits_drawable(at1::ui_coordinates::DisplayMetrics display) {
+bool window_fits_drawable(at1::ui_coordinates::DisplayMetrics display,native_video::SceneExtent drawable) {
     return at1::ui_coordinates::valid(display) &&
-        display.drawable_width==int(g_surface_width) && display.drawable_height==int(g_surface_height);
+        display.drawable_width==int(drawable.width) && display.drawable_height==int(drawable.height);
 }
 
 // Black outside a certified scene box can be left to the attachment clear.
@@ -1719,8 +1720,9 @@ WindowReceipts encode_picture(At1VkEncoder enc,At1VkTexture present_texture,cons
                               std::uint64_t &content_key,std::optional<std::array<unsigned,4>> black_bounds={},
                               const VisualSceneOutput::Slot *slot=nullptr) {
     wt::Scope s(wt::kRenderPass);
-    const auto rect=picture_viewport(words);
-    const auto window=plan_window_ui(picture.window,rect);
+    const native_video::SceneExtent drawable{at1VkTextureGetWidth(present_texture),at1VkTextureGetHeight(present_texture)};
+    const auto rect=picture_viewport(words,drawable);
+    const auto window=plan_window_ui(picture.window,rect,drawable);
     const auto tag=(&picture==&g_picture) ? visual::blit_tag(slot,words,window) : 0;
     const bool preserved=tag && at1VkEncoderReusePresentation(enc,present_texture,tag);
     At1VkRenderPass rp=nullptr;
@@ -1736,7 +1738,7 @@ WindowReceipts encode_picture(At1VkEncoder enc,At1VkTexture present_texture,cons
         const auto *old=scene_damage ? visual::window_paint(previous) : nullptr;
         const auto damage=visual::changed_window_layers(previous,tag,rect,old ? old->identity.paint : 0,scene_damage);
         const auto crop=damage ? damage : black_bounds ? nonblack_scissor(words,*black_bounds,rect) : std::nullopt;
-        const bool full_aperture=rect.width==int(g_surface_width) && rect.height==int(g_surface_height);
+        const bool full_aperture=rect.width==int(drawable.width) && rect.height==int(drawable.height);
         const bool keep_bars=!damage && !crop && !full_aperture && visual::retained_black_bars(tag,previous);
         color.view=present_texture;
         // The opaque full-screen triangle defines every color and alpha lane.
@@ -1770,7 +1772,7 @@ WindowReceipts encode_picture(At1VkEncoder enc,At1VkTexture present_texture,cons
         } else if ((*crop)[2] && (*crop)[3]) {
             at1VkRenderPassSetScissorRect(rp,(*crop)[0],(*crop)[1],(*crop)[2],(*crop)[3]);
             at1VkRenderPassDraw(rp,3,1,0,0);
-            at1VkRenderPassSetScissorRect(rp,0,0,g_surface_width,g_surface_height);
+            at1VkRenderPassSetScissorRect(rp,0,0,drawable.width,drawable.height);
         }
     }
     if(!preserved)window.record(rp,rect,window_clip);
@@ -1778,15 +1780,15 @@ WindowReceipts encode_picture(At1VkEncoder enc,At1VkTexture present_texture,cons
     at1::VisualContent content;
     content.add(content_key);content.add(words[0]);content.add(words[1]);
     content.add(words[5]);content.add(words[6]);content.add(words[7]);content.add(window_content);
-    content.add(g_surface_width);content.add(g_surface_height);
-    const bool overlay_drawn=g_overlay.on && g_overlay.group && g_surface_width && g_surface_height;
+    content.add(drawable.width);content.add(drawable.height);
+    const bool overlay_drawn=g_overlay.on && g_overlay.group && drawable.width && drawable.height;
     content.add(overlay_drawn);
     if (overlay_drawn) {
         content.add(g_overlay.content_key);
         // the panel's own rectangle, cut to the window (a window made smaller than the panel shows its top left part)
-        const std::uint32_t ox = std::min(g_overlay.x, g_surface_width - 1), oy = std::min(g_overlay.y, g_surface_height - 1);
-        const std::uint32_t ow = std::min(g_overlay.width, g_surface_width - ox), oh = std::min(g_overlay.height, g_surface_height - oy);
-        at1VkRenderPassSetScissorRect(rp, 0, 0, g_surface_width, g_surface_height); // independent of the HUD aperture
+        const std::uint32_t ox = std::min(g_overlay.x, drawable.width - 1), oy = std::min(g_overlay.y, drawable.height - 1);
+        const std::uint32_t ow = std::min(g_overlay.width, drawable.width - ox), oh = std::min(g_overlay.height, drawable.height - oy);
+        at1VkRenderPassSetScissorRect(rp, 0, 0, drawable.width, drawable.height); // independent of the HUD aperture
         at1VkRenderPassSetViewport(rp, static_cast<float>(ox), static_cast<float>(oy), static_cast<float>(ow), static_cast<float>(oh), 0.0f, 1.0f);
         at1VkRenderPassSetPipeline(rp, g_overlay.pipeline);
         at1VkRenderPassSetDescriptorSet(rp, 0, g_overlay.group, 0, nullptr);
@@ -2594,13 +2596,14 @@ At1VkDescriptorSetLayout create_window_layout() {
     descriptor.entryCount=std::size(entries);descriptor.entries=entries;
     return at1VkDeviceCreateDescriptorSetLayout(g_device,&descriptor);
 }
-WindowPlan plan_window_ui(const WindowPicture &window,at1::window_ui::FittedViewport fitted) {
+WindowPlan plan_window_ui(const WindowPicture &window,at1::window_ui::FittedViewport fitted,native_video::SceneExtent drawable) {
     WindowPlan plan;
+    plan.drawable=drawable;
     at1::VisualContent content;
     bool known=true;
     plan.content=content.key();
     if((!window.visible_hud() && !window.layers[1]) ||
-       !g_window_pipeline || !window_fits_drawable(window.display) ||
+       !g_window_pipeline || !window_fits_drawable(window.display,drawable) ||
        !at1::window_ui::same_display(window.display,at1::window_ui::display()))return plan;
     const auto append=[&](const WindowLayer &layer,unsigned draws) {
         if (!draws || !layer.gpu || !layer.gpu->group) return false;
@@ -2628,7 +2631,7 @@ WindowPlan plan_window_ui(const WindowPicture &window,at1::window_ui::FittedView
 
 WindowLayerPaint WindowPlan::layer_paint(unsigned index,const WindowRect &fitted) const {
     const auto &draw=draws[index];
-    const WindowRect full{0,0,int(g_surface_width),int(g_surface_height)};
+    const WindowRect full{0,0,int(drawable.width),int(drawable.height)};
     const auto clip=draw.hud ? fitted : full;
     const auto &layer=*layers[index];
     const auto &packet=layer.packet;
@@ -2659,14 +2662,14 @@ WindowLayerPaint WindowPlan::layer_paint(unsigned index,const WindowRect &fitted
 
 void WindowPlan::record(At1VkRenderPass pass,WindowRect fitted,std::optional<WindowRect> clip) const {
     if (!count)return;
-    at1VkRenderPassSetViewport(pass,0,0,float(g_surface_width),float(g_surface_height),0,1);
+    at1VkRenderPassSetViewport(pass,0,0,float(drawable.width),float(drawable.height),0,1);
     at1VkRenderPassSetPipeline(pass,g_window_pipeline);
     std::optional<bool> previous_hud;
     At1VkDescriptorSet group{};
     for(unsigned i=0;i<count;++i) {
         const auto &draw=draws[i];
         if(previous_hud!=draw.hud) {
-            auto area=draw.hud ? fitted : WindowRect{0,0,int(g_surface_width),int(g_surface_height)};
+            auto area=draw.hud ? fitted : WindowRect{0,0,int(drawable.width),int(drawable.height)};
             if (clip) area=intersect_window(area,*clip);
             at1VkRenderPassSetScissorRect(pass,unsigned(area.x),unsigned(area.y),unsigned(area.width),unsigned(area.height));
             previous_hud=draw.hud;
@@ -4217,8 +4220,8 @@ bool capture_source_pending() {
 }
 
 namespace {
-void retained_blit_words(const RetainedPicture &picture,std::uint32_t (&words)[8]) {
-    const auto rect=native_video::fit(int(g_surface_width),int(g_surface_height),picture.aspect);
+void retained_blit_words(const RetainedPicture &picture,At1VkTexture drawable,std::uint32_t (&words)[8]) {
+    const auto rect=native_video::fit(int(at1VkTextureGetWidth(drawable)),int(at1VkTextureGetHeight(drawable)),picture.aspect);
     std::memcpy(words,picture.blit,sizeof words);
     words[5]=static_cast<std::uint32_t>(rect.width);
     words[6]=static_cast<std::uint32_t>(rect.height);
@@ -4301,7 +4304,7 @@ PictureAdmission present_scheduled_picture() {
             !exact_time && !g_present_capture.armed() && !tail_trace::range().first))
         throw std::runtime_error("visual scene rejected its render target or scene data");
     std::uint32_t words[8];
-    retained_blit_words(g_picture,words);
+    retained_blit_words(g_picture,drawable.texture,words);
     post::write_picture_uniform(words);
     auto content=reused ? reused->sample.content : scene ? scene->content_key() : 0;
     const auto bounds=slot ? visual::output->black_content_bounds(*slot,bool(reused),words[0],words[1]) : std::nullopt;

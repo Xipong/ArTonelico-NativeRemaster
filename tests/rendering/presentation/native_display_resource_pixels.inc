@@ -72,6 +72,7 @@ void native_display_resource_pixels() {
             gen->color,gen->depth,0xffffffu);
         need(slot.target!=nullptr,"allocate a tracked paint target");
         gpu::WindowPlan window{};
+        window.drawable={width,height};
         window.content=1;
         std::uint32_t words[8]={width,height,0,0,0,width,height,0x80000000u};
         slot.paint_serial=0x100000001ull;
