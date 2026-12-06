@@ -7668,30 +7668,26 @@ static void queue_visual_read(live::Gen &g,bool depth=false) {
     LV.ops[g.visual_read_op].read_shared_depth|=depth;
 }
 
-static SceneColorRead ordered_color_read(std::uint64_t resource,bool depth) {
-    using namespace live;
-    if(!resource)return {};
-    auto *selected=surface_generation(resource);
-    if(!selected || !selected->color)return {};
-    selected=demand_chart(*selected);
-    queue_visual_read(*selected,depth);
-    return {selected->color,color_lease(*selected),resource,selected->id,
-        std::uint32_t(selected->w),std::uint32_t(selected->h),selected->logical_w,selected->logical_h,
-        selected->scale,selected->x_scale,selected->surface_layout.color_format};
+static SceneColorRead ordered_color_read(live::Gen &bank,bool depth) {
+    queue_visual_read(bank,depth);
+    return {bank.color,color_lease(bank),bank.color_resource,bank.id,
+        std::uint32_t(bank.w),std::uint32_t(bank.h),bank.logical_w,bank.logical_h,
+        bank.scale,bank.x_scale,bank.surface_layout.color_format};
 }
 
 SceneColorRead scene_read_color(std::uint64_t resource) {
-    return ordered_color_read(resource,false);
+    auto *bank=surface_generation(resource);
+    if (!bank || !bank->color) return {};
+    return ordered_color_read(*live::demand_chart(*bank),false);
 }
 
 SceneSurfaceRead scene_read_surface(std::uint64_t resource) {
-    auto color=ordered_color_read(resource,true);
-    if (!color) return {};
-    const auto *selected=surface_generation(resource,false);
-    const auto &depth=selected->depth_owner;
-    if (!depth || !depth->resource) return {};
-    return {std::move(color),depth->integer,depth->texture,depth,depth->resource,
-        depth->exact_float_view,selected->widescreen};
+    auto *bank=surface_generation(resource);
+    if (!bank || !bank->color || !bank->depth_owner || !bank->depth_owner->resource) return {};
+    bank=live::demand_chart(*bank);
+    const auto &depth=bank->depth_owner;
+    return {ordered_color_read(*bank,true),depth->integer,depth->texture,depth,depth->resource,
+        depth->exact_float_view,bank->widescreen};
 }
 
 SceneCheckpointPlanes scene_checkpoint_planes(const SceneSurfaceRead &surface) {
