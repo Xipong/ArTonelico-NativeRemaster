@@ -27,7 +27,13 @@ class LayoutAuthoring(unittest.TestCase):
         self.root = Path(self.temporary.name)
         (self.root / 'config').mkdir()
         (self.root / layout.PROFILE).write_bytes((ROOT / layout.PROFILE).read_bytes())
-        layout.generate(self.root)
+        self.run_tool('generate')
+
+    def run_tool(self, *args, success=True):
+        result = subprocess.run([sys.executable, ROOT / 'tools/ui_layout.py', '--root', self.root, *args],
+                                capture_output=True, text=True, timeout=15)
+        self.assertEqual(result.returncode, 0 if success else 2, result.stderr)
+        return result
 
     def compiled_profile(self):
         source=self.root/'profile.cpp'
@@ -123,19 +129,18 @@ int main(){
                 ('battle.party', ['offset_x=20']),
                 ('battle.party', ['burst_gap_px=2.25']),
                 ('battle.party', ['anchor=center'])]:
-            with self.subTest(identifier=identifier, edits=edits), self.assertRaises(ValueError):
-                layout.set_values(self.root, identifier, edits)
+            with self.subTest(identifier=identifier, edits=edits):
+                self.run_tool('set', identifier, *edits, success=False)
             self.assertEqual([path.read_bytes() for path in paths], before)
 
     def test_schema_rejects_unknown_and_duplicate_keys(self):
-        doc = layout.load(self.root / layout.PROFILE)
-        doc['placements']['field.encounter']['source_rect'] = [0, 0, 10, 10]
-        with self.assertRaisesRegex(ValueError, 'expected exactly'):
-            layout.validate(doc)
         path = self.root / layout.PROFILE
+        doc = json.loads(path.read_bytes())
+        doc['placements']['field.encounter']['source_rect'] = [0, 0, 10, 10]
+        path.write_text(json.dumps(doc))
+        self.assertIn('expected exactly', self.run_tool('validate', success=False).stderr)
         path.write_text('{"format":"at1-ui-layout-v1","format":"at1-ui-layout-v1"}')
-        with self.assertRaisesRegex(ValueError, 'duplicate'):
-            layout.load(path)
+        self.assertIn('duplicate', self.run_tool('validate', success=False).stderr)
 
     def test_name_typography_edit_changes_rendered_pixels(self):
         default=self.rendered_names()

@@ -14,8 +14,7 @@
 
 ## Как проверить
 
-`tests/rendering/presentation/test_present_capture.py` проверяет lifecycle, `tests/rendering/presentation/test_presentation_exchange.py`
-— ACK, `tests/test_probe_portable.py` — упаковку захвата. Отдельный
+`tests/rendering/presentation/test_present_capture.py` проверяет захват, `tests/test_probe_portable.py` — упаковку захвата. Отдельный
 `tests/rendering/presentation/run_present_capture_vulkan.py` использует настоящий blit и Vulkan swapchain
 на изолированном Win32 desktop. Ему нужны Windows/WSL interop и SDK,
 объявленные в `tests/vulkan_test_support.py`, а также свежие `AGENT_OBJ_DIR` и

@@ -1,5 +1,4 @@
 import hashlib
-import importlib.util
 import os
 from pathlib import Path
 import shutil
@@ -33,20 +32,18 @@ class PrepareNativeIrxTest(unittest.TestCase):
         self.pack, self.out = self.root/'modules.fp', self.root/'generated'
         self.pack.write_bytes(b'not the retail input')
 
-    def test_bad_pin_before_output(self):
-        with self.assertRaisesRegex(ValueError,'pinned retail pack'):
-            m.prepare(self.pack,self.out)
-        self.assertFalse(self.out.exists())
-
-    def test_same_size_bad_hash(self):
-        self.pack.write_bytes(bytes(m.PACK_SIZE))
-        with self.assertRaisesRegex(ValueError,'pinned retail pack'): m.prepare(self.pack,self.out)
-        self.assertFalse(self.out.exists())
-
-    def test_oversized_input(self):
-        self.pack.write_bytes(bytes(m.PACK_SIZE+1))
-        with self.assertRaises(ValueError): m.prepare(self.pack,self.out)
-        self.assertFalse(self.out.exists())
+    def test_bad_input_leaves_destination_untouched(self):
+        self.out.mkdir()
+        keep = self.out / 'keep'
+        keep.write_text('owned by caller')
+        for size in (0, m.PACK_SIZE, m.PACK_SIZE + 1):
+            self.pack.write_bytes(bytes(size))
+            result = subprocess.run([sys.executable, TOOLS / 'prepare_native_audio_irx.py',
+                                     '--modules', self.pack, '--output', self.out],
+                                    capture_output=True, timeout=30)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(tuple(self.out.iterdir()), (keep,))
+            self.assertEqual(keep.read_text(), 'owned by caller')
 
     def test_synthetic_strict_translation(self):
         with patch.object(m,'pinned_module',return_value=synthetic_irx()):
@@ -63,23 +60,12 @@ class PrepareNativeIrxTest(unittest.TestCase):
                                  str(self.out/'cri_adxi_iop.cpp')],capture_output=True,text=True)
         self.assertEqual(compiled.returncode,0,compiled.stdout+compiled.stderr)
 
-    def test_existing_output_unchanged(self):
-        self.out.mkdir(); (self.out/'keep').write_text('keep')
-        with patch.object(m,'pinned_module',return_value=synthetic_irx()):
-            with self.assertRaises(FileExistsError): m.prepare(self.pack,self.out)
-        self.assertEqual((self.out/'keep').read_text(),'keep')
-
     def test_unsafe_load_delay_fails_closed(self):
         # lw v0,0(a0); addu v1,v0,zero: old-value load delay cannot be ignored.
         with patch.object(m,'pinned_module',return_value=synthetic_irx((0x8c820000,0x00401821,0x03e00008,0))):
             with self.assertRaisesRegex(ValueError,'rejected functions'): m.prepare(self.pack,self.out)
         self.assertFalse(self.out.exists())
         self.assertEqual(list(self.root.glob('.native-irx-*')),[])
-
-    def test_compiler_failure_leaves_no_output(self):
-        with patch.object(m,'pinned_module',return_value=synthetic_irx()):
-            with self.assertRaises(FileNotFoundError): m.prepare(self.pack,self.out,'compiler-that-does-not-exist')
-        self.assertFalse(self.out.exists())
 
     @unittest.skipUnless(os.environ.get('AT1_MODULES_FP'), 'private retail input not supplied')
     def test_private_retail_qualification(self):

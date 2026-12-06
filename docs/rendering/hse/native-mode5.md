@@ -38,7 +38,6 @@ python -m pytest -q \
   tests/rendering/effects/test_effect_recipe.py::test_mode5_recipe \
   tests/rendering/effects/test_effect_recipe.py::test_mode5_recipe_retail \
   tests/rendering/effects/test_effect_surface_source.py \
-  tests/rendering/effects/test_effect_graph_state.py \
   tests/rendering/effects/test_effect_renderer_vulkan.py::test_mode5_retail_recipe_vulkan
 ```
 

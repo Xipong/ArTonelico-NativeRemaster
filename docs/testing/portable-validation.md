@@ -4,7 +4,7 @@
 
 ```sh
 python3 tests/run_portable.py --list
-python3 tests/run_portable.py --compiler clang++ --suite tests/input/test_pointer_aspect_gate.py
+python3 tests/run_portable.py --compiler clang++ --suite tests/resources/test_asset_workspace_cli.py
 python3 tests/run_portable.py --compiler clang++ --aot --output "$results"
 ```
 
@@ -16,11 +16,55 @@ python3 tests/run_portable.py --compiler clang++ --aot --output "$results"
 - `tests/{ui,input,audio,resources,runtime,build_tools}/` — UI, ввод, звук, загрузка данных, исполнение и инструменты сборки.
 - Общие harnesses, внешние runtime/retail entrypoints и межсистемные проверки могут оставаться в `tests/`. Исходники фикстур обычно лежат рядом с владельцем; `tests/fixtures/` и `tests/vendor/` не входят в discovery.
 
+## Автономный обязательный набор без игры
+
+Этот набор не запускает PLAYER и не использует оригинальный ELF, шрифтовой пакет,
+AOT, установленную игру или пользовательские сохранения. Фикстуры выполняют
+реальный код транспорта кадров, часов, ввода, декомпрессии, файлов, диалога,
+аудио, отрисовки и восстановления состояния на синтетических входах.
+
+```sh
+python3 -B tests/run_no_game.py --group core
+python3 -B tests/run_no_game.py --compiler clang++ --junitxml /tmp/at1-no-game.xml
+python3 -B tests/run_no_game.py --group vulkan --vulkan-sdk build/vulkan-sdk
+```
+
+64-битный Linux, Python 3.12+, pytest и C++20; для полного набора также g++,
+Pillow, numpy и ffmpeg. Группа `core` проверяет транспорт, часы, порядок ввода и отказ LZR.
+Группа `runtime` (по умолчанию) добавляет остальные исходные интеграционные
+проверки, включая чтение записи контроллера через игровой API и проверку
+целостности поставляемого SOURCE-архива. Группа `vulkan` требует настоящую библиотеку Vulkan движка и
+работающий драйвер, включая программный Lavapipe; она проверяет снимки,
+пиксели, объём загрузок и число аллокаций без требования конкретного handle.
+Команда `--list` выводит явный набор. Любой skip, xfail, отсутствие выбранного
+теста или зависимостей завершает обязательный прогон ненулевым кодом.
+CI запускает исходный набор после удаления двух retail-файлов из временного
+checkout; готовые PLAYER и AOT не подставляются. Это проверка подсистем, не
+замена retail-прохождению, и не доказательство корректности всей игры.
+
+## Сквозные сценарии
+
+Для редактора текстур нужны Python, Pillow, pytest и Playwright с Chromium. Сценарий открывает поставляемый HTML, редактирует подпись, скачивает рецепт и загружает его снова. Ресурсы диска для этого прогона не требуются.
+
+```sh
+python -m playwright install --only-shell chromium
+AT1_TEXTURE_EDITOR_BROWSER=1 python -m pytest -q tests/ui/test_texture_label_editor.py
+python -m pytest -q tests/resources/test_asset_workspace_cli.py tests/test_artonelico_resources.py
+```
+
+Для проверки полной игры задайте `AT1_RETAIL_PLAYER` и `AT1_INSTALLED_GAME_DATA`. Ролик и восстановление используют `AT1_RETAIL_MOVIE_STATE` с кадра EE 9600 и соответствующую карту `AT1_RETAIL_MOVIE_CARD`. Диалогу нужны `AT1_DIALOGUE_STATE` с кадра EE 15000 и `AT1_QA_CARD`. Запускайте эти сценарии напрямую, чтобы передать им окружение установки.
+
+```sh
+python -m pytest -q tests/rendering/presentation/test_retail_movie_playback.py \
+  tests/runtime/test_player_checkpoint.py tests/input/test_player_dialogue_replay.py \
+  tests/ui/test_native_text_bootstrap.py tests/audio/test_player_music_pack.py
+```
+
 ## Как читать результат
 
-- `--list` показывает реальный выбор и драйвер по путям от корня репозитория. Discovery рекурсивно находит `test_*.py` внутри `tests/` (кроме каталогов `fixtures`, `vendor`, `__pycache__` и скрытых каталогов); по умолчанию модуль запускает pytest. `test_pointer_aspect_gate.py` запускается отдельно через `STANDALONE`, поэтому одного `python -m pytest tests` недостаточно. `test_wide_list_packets.py` запускается через pytest с `--aot`; наличие `main()` не определяет драйвер. `test_embedded_player_startup.py` — отдельная проверка Windows с `--layout` или `--player`, а не тест Linux.
-- У каждого модуля свои каталоги запуска, объектов, вывода и временных файлов. Внутри результата их путь совпадает с путём модуля (например, `tests/rendering/geometry/test_native_geometry_contract.py/`), включая одноимённые модули из разных каталогов. Runner очищает унаследованные `AGENT_*`, `AT1_*`, `PS2_*`, `PYTEST_*`, `PYTHONOPTIMIZE`; указывает `CXX` и runtime этого checkout. Чужие настройки pytest не должны скрывать падающие проверки.
-- Сохраняй `summary.json` **и при ненулевом коде**. Он обновляется после AOT и каждого модуля. `started` — выборка не закончена. Ошибка, тайм-аут, пустая коллекция или отсутствующий JUnit — не пропуск. `skipped` означает, что собранные тесты явно отказались от запуска; причины приведены отдельно. Самостоятельный процесс не создаёт фиктивных pytest-кейсов.
+- Команда `--list` выводит пути выбранных модулей. Раннер собирает `test_*.py` через pytest. Для `test_wide_list_packets.py` требуется `--aot`. Для Windows PLAYER используйте отдельный сценарий `test_embedded_player_startup.py` с `--layout` или `--player`.
+- У каждого модуля свои каталоги запуска, объектов, вывода и временных файлов. Внутри результата их путь совпадает с путём модуля (например, `tests/runtime/test_graphics_sync.py/`), включая одноимённые модули из разных каталогов. Runner очищает унаследованные `AGENT_*`, `AT1_*`, `PS2_*`, `PYTEST_*`, `PYTHONOPTIMIZE`; указывает `CXX` и runtime этого checkout. Чужие настройки pytest не должны скрывать падающие проверки.
+- Сохраняй `summary.json` **и при ненулевом коде**. Он обновляется после AOT и каждого модуля. `started` — выборка не закончена. Ошибка, тайм-аут, пустая коллекция или отсутствующий JUnit — не пропуск. `skipped` означает, что собранные тесты явно отказались от запуска; причины приведены отдельно.
 - Для ошибки смотри `failure_reason`, `returncode`, `case_diagnostics` и `output_excerpt`; для тайм-аута — также `timeout_seconds`. `log` и `junit` отсчитываются от каталога результата. При передаче наружу проверь выдержки: полные JUnit, пути частных данных и сгенерированный retail-код не публикуются. Старый результат не пересчитывается после исправления: сохраняй результат нового прогона рядом.
 
 ## Постоянная геометрия и контрольные состояния
@@ -28,8 +72,7 @@ python3 tests/run_portable.py --compiler clang++ --aot --output "$results"
 Эта команда проверяет ресурсы, время жизни геометрии и сохранение EE control/IRQ после восстановления состояния.
 
 ```sh
-python3 tests/run_portable.py --suite tests/rendering/geometry/test_native_geometry_contract.py \
-  --suite tests/runtime/test_graphics_sync.py
+python3 tests/run_portable.py --suite tests/runtime/test_graphics_sync.py
 ```
 
 Реальный offscreen Vulkan/HW readback управляемых фигур и переходов aspect (без игры и swapchain):
@@ -46,7 +89,7 @@ python3 tests/rendering/geometry/run_native_geometry_vulkan.py --work-dir "$resu
 
 ```sh
 python3 tests/run_portable.py --suite tests/audio/test_native_spu2_contracts.py \
-  --suite tests/audio/test_audio_clock.py \
+  --suite tests/audio/test_player_music_pack.py \
   --suite tests/audio/test_audio_output_recovery.py
 ```
 
@@ -55,9 +98,7 @@ python3 tests/run_portable.py --suite tests/audio/test_native_spu2_contracts.py 
 ## Непрерывное визуальное состояние и показ
 
 ```sh
-python3 tests/run_portable.py --suite tests/rendering/presentation/test_presentation_exchange.py \
-  --suite tests/rendering/presentation/test_visual_lifecycle.py \
-  --suite tests/rendering/presentation/test_visual_clock.py \
+python3 tests/run_portable.py --suite tests/rendering/presentation/test_visual_clock.py \
   --suite tests/rendering/presentation/test_visual_timing.py
 ```
 
@@ -79,11 +120,10 @@ python3 tests/run_portable.py --suite tests/rendering/presentation/test_presenta
 
 ```sh
 python3 -B tests/run_portable.py --compiler g++ \
-  --suite tests/rendering/textures/test_native_image_resources.py --suite tests/ui/test_native_ui.py \
+  --suite tests/ui/test_native_ui.py \
   --suite tests/ui/test_native_dialogue_ink.py --suite tests/ui/test_native_label_edits.py \
   --suite tests/ui/test_native_text_flow.py --suite tests/ui/test_native_utf8.py \
   --suite tests/rendering/presentation/test_native_display_control.py \
-  --suite tests/rendering/geometry/test_native_scene_cull.py \
   --output "$results"
 ```
 
@@ -222,6 +262,6 @@ Runner по исходникам компилирует EE translator, пров�
 | Вопрос | Где проверять |
 |---|---|
 | PCM, фазировка стерео, очередь при загрузке сохранения, бинарный формат состояния | `tests/audio/test_audio_cpu.py` и `tests/runtime/test_native_state_layout.py` проверяют SPU2/SoundPipe, чтение и запись v17, отказ старых снимков и повреждённых данных. CPU-тесты изолируют устройство и планировщик. Для Windows audio предусмотрены `WINDOWS_CXX` и `WINDOWS_PYTHON`. |
-| Завершение показа и смена визуального состояния | [Проверка квитанций](../../tests/rendering/presentation/test_presentation_exchange.py) связывает результат с показанным кадром, [проверка жизненного цикла](../../tests/rendering/presentation/test_visual_lifecycle.py) проверяет появление и удаление объектов. [Vulkan-прогон](../../tests/run_qmap_apron_vulkan.py) с `--world-motion-only` сравнивает цвет и глубину мира. [Граница игрового замера](../rendering/presentation/presentation-timing.md). |
+| Воспроизведение ролика и восстановление PLAYER | [Кадры ролика](../../tests/rendering/presentation/test_retail_movie_playback.py) и [повторный запуск из сохранения](../../tests/runtime/test_player_checkpoint.py) проверяют изображение на одних и тех же кадрах EE. |
 | Выполнение оконного UI-шейдера | `tests/run_window_ui_vulkan.py --work-dir <owned-output> --backend vulkan` проверяет штатный SPIR-V оконного UI (`window_ui.vert`/`window_ui.frag`), C++ packet encoder и пиксели при разных размерах и DPI. `tests/run_hud_layout_vulkan.py` проверяет привязку HUD и обрезку. `tests/run_native_hud_window_vulkan.py --work-dir <owned-output>` выполняет связанный путь HUD через Window UI. Все три проверки используют SDK игрового Vulkan. |
 | Игра, скорость, изображение, сохранения | [Обычный Windows PLAYER](../../SOURCE-BUILD.md), [изолированный прогон](native-player-baseline.md), [маршрут с русским пакетом](qa-ru-nemo-route.md). Для сравнения фиксируй данные, настройки и участок, для скорости — отдельно median/p95/p99 времени кадра, темп симуляции и показ. |

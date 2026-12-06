@@ -20,10 +20,7 @@ input и fastboot owner. Поддержка warm restore для cold-only ком
 После допуска `retire_native_timeline` отзывает исходные native owners. Если
 поздняя секция state уже частично заменила машину, восстановление rollback
 отзывает следующую host generation; это не возврат прежнего номера по guest
-clock. `tests/ui/test_native_label_lifecycle.py` покрывает отказы policies,
-повреждённый поздний ELF-сегмент и порядок zero-fill/copy;
-`tests/runtime/test_native_state_layout.py` — ранние prefix-отказы и поздний
-restore/rollback. Public F8 и отсутствие лишнего backup проверяет
+clock. Реальный перезапуск игры с сохранением и сравнение кадров после загрузки проверяет `tests/runtime/test_player_checkpoint.py`. Повреждённые состояния и откат загрузки проверяет `tests/runtime/test_native_state_layout.py`. Public F8 и отсутствие лишнего backup проверяет
 `tests/runtime/test_ee_hotload.py`.
 
 ## Что именно разрешает `--skip-opening 1`

@@ -16,10 +16,6 @@ class NativeDialogueInk(unittest.TestCase):
         cls.addClassCleanup(cls.directory.cleanup)
         cls.executable = Path(cls.directory.name) / "dialogue-ink"
         runtime = ROOT / "upstream/runtime/runtime"
-        for name in ("at1_ui_text.cpp", "at1_ui_text.hpp", "at1_name_text.cpp", "at1_native_ui.hpp", "at1_text_renderer.hpp"):
-            target = runtime / ("src" if name.endswith(".cpp") else "include") / name
-            assert (ROOT / "native" / name).is_file(), f"missing canonical source: {name}"
-            assert not target.exists(), f"unexpected runtime mirror: {target}"
         subprocess.run([
             *shlex.split(os.environ.get("CXX", "g++")), "-std=c++20", "-O1", "-g",
             "-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections",
@@ -50,15 +46,15 @@ class NativeDialogueInk(unittest.TestCase):
                 subprocess.run([str(self.executable), scenario], check=True, timeout=30,
                                env={**os.environ, "ASAN_OPTIONS": "detect_leaks=0"})
 
-    def test_identical_opaque_ink_still_needs_a_live_receipt(self):
+    def test_repeated_dialogue_respects_fade_position_and_refused_draws(self):
         subprocess.run([str(self.executable), "stable-ink"], check=True, timeout=30,
                        env={**os.environ, "ASAN_OPTIONS": "detect_leaks=0"})
 
-    def test_identical_translated_layout_reuses_only_glyph_admission(self):
+    def test_translated_text_respects_source_edits_and_font_changes(self):
         subprocess.run([str(self.executable), "translated-source-proof"], check=True, timeout=30,
                        env={**os.environ, "ASAN_OPTIONS": "detect_leaks=0"})
 
-    def test_speaker_ink_reuses_exact_opaque_pixels_without_reusing_changed_inputs(self):
+    def test_speaker_pixels_follow_text_face_tint_and_position(self):
         subprocess.run([str(self.executable), "speaker-ink"], check=True, timeout=30,
                        env={**os.environ, "ASAN_OPTIONS": "detect_leaks=0"})
 

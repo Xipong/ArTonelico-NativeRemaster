@@ -1,16 +1,13 @@
 import csv
-import importlib.util
+import json
+import subprocess
+import sys
+import tempfile
 import io
 from pathlib import Path
 import unittest
 
 TOOL = Path(__file__).resolve().parents[3] / 'tools/compare_source_scanout.py'
-spec = importlib.util.spec_from_file_location('compare_source_scanout', TOOL)
-assert spec and spec.loader
-scanout = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(scanout)
-
-
 class CompareSourceScanout(unittest.TestCase):
     def setUp(self):
         self.origin = 10**16  # raw QPC must not round to a binary float
@@ -41,8 +38,18 @@ class CompareSourceScanout(unittest.TestCase):
                        + ([int(ms == '0')] if legacy else []))
         w.writerow(['AT1.exe', 43, '0xAB', self.origin + 1, '9', 71] + ([0] if legacy else []))
         w.writerow(['AT1.exe', 42, '0xBB', self.origin + 1, '7', 71] + ([0] if legacy else []))
-        body.seek(0)
-        return scanout.analyze(body, io.StringIO(self.log if log is None else log), 42, 0xAB)
+        with tempfile.TemporaryDirectory() as directory:
+            csv_path, log_path = Path(directory) / 'presents.csv', Path(directory) / 'native.log'
+            csv_path.write_text(body.getvalue(), encoding='utf-8')
+            log_path.write_text(self.log if log is None else log, encoding='utf-8')
+            proc = subprocess.run(
+                [sys.executable, TOOL, '--presents', csv_path, '--native-log', log_path,
+                 '--pid', '42', '--swapchain', '0xab'],
+                capture_output=True, text=True, timeout=15)
+            report = json.loads(proc.stdout)
+            self.assertEqual(proc.returncode, 2 if report['status'] in
+                             {'invalid_evidence', 'insufficient_evidence'} else 0, proc.stderr)
+            return report
 
     def test_exact_chain_excludes_held_repeats_and_midpoints_but_keeps_drop_gap(self):
         report = self.analyze(self.log + self.physical)
@@ -94,8 +101,9 @@ class CompareSourceScanout(unittest.TestCase):
             self.assertIsNone(report['physical_scanout'])
 
     def test_duplicate_exact_keys_and_unattributed_physical_witness_fail_closed(self):
-        with self.assertRaisesRegex(ValueError, 'duplicate.*present'):
-            self.analyze(rows=self.rows + [self.rows[0]])
+        rejected = self.analyze(rows=self.rows + [self.rows[0]])
+        self.assertEqual(rejected['status'], 'invalid_evidence')
+        self.assertRegex(rejected['error'], 'duplicate.*present')
         report = self.analyze(self.log + self.physical.rsplit('[native-source-scanout]', 1)[0])
         self.assertIn('scanout_present_keys_differ', report['blockers'])
         self.assertIsNone(report['physical_scanout'])

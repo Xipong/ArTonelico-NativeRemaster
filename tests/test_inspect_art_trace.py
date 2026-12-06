@@ -1,13 +1,12 @@
 """Malformed and bounded native source traces fail without another decoder."""
-import importlib.util
+import subprocess
 import json
 from pathlib import Path
 import sys
 import pytest
 
 P=Path(__file__).resolve().parents[1]
-sys.path.insert(0,str(P/'tools'))
-import inspect_art_trace as trace
+TOOL = P / 'tools/inspect_art_trace.py'
 
 
 def write(tmp_path,records):
@@ -18,27 +17,34 @@ def header(**changes):
     return dict(type='header',format='AT1_ART_TRACE02',first=42,last=42,record_limit=4096,**changes)
 
 
-def test_empty_and_closed_trace(tmp_path):
-    report=trace.analyze(write(tmp_path,[header(),dict(type='end',records=0,reason='session_end')]))
-    assert report['summary']['records']==0 and not report['issues']
-    assert not report['coverage_complete'] and report['pixel_visibility']=='not measured'
-    assert trace.analyze(write(tmp_path,[header()]))['issues']==['trace has no closing receipt']
+def inspect(path, output):
+    return subprocess.run([sys.executable, str(TOOL), str(path), '--json', str(output)],
+                          capture_output=True, text=True, timeout=30)
 
 
-@pytest.mark.parametrize('records',[
-    [],[dict(type='header',format='AT1_ART_TRACE01')],
-    [dict(type='header',format='AT1_ART_TRACE02',first=43,last=42,record_limit=4096)],
-    [header(),dict(type='packet')],
-    [header(),dict(type='end',records=1)],
-    [header(),dict(type='end',records=0),dict(type='end',records=0)],
+@pytest.mark.parametrize('closed', [False, True])
+def test_inspect_capture_and_read_report(tmp_path, closed):
+    rows = [header()]
+    if closed:
+        rows.append(dict(type='end', records=0, reason='session_end'))
+    output = tmp_path / 'report.json'
+    result = inspect(write(tmp_path, rows), output)
+    assert result.returncode == 0, result.stderr
+    report = json.loads(output.read_text())
+    assert report['summary']['records'] == 0
+    assert report['issues'] == ([] if closed else ['trace has no closing receipt'])
+    assert not report['coverage_complete'] and report['pixel_visibility'] == 'not measured'
+
+
+@pytest.mark.parametrize('tail', [
+    '{"type":"packet"}', '{"type":"end","records":1}', '{"type":"end","records":0}\n{"type":"end","records":0}',
+    '{"type":"sprite","type":"end","records":0}', '{"type":"end","records":NaN}', '{',
 ])
-def test_invalid_trace(tmp_path,records):
-    with pytest.raises(ValueError):trace.analyze(write(tmp_path,records))
-
-
-def test_duplicate_fields_and_limits(tmp_path):
-    with pytest.raises(ValueError):trace.decode('{"type":"sprite","type":"end"}')
-    with pytest.raises(ValueError):trace.decode('{"value":NaN}')
-    with pytest.raises(ValueError):trace.Limits(max_rows=4097)
-    with pytest.raises(ValueError):trace.analyze(write(tmp_path,[header()]),trace.Limits(max_bytes=8))
-    with pytest.raises(ValueError):trace.analyze(write(tmp_path,[header()]),trace.Limits(max_line_bytes=8))
+def test_invalid_capture_leaves_report_unpublished(tmp_path, tail):
+    source = write(tmp_path, [header()])
+    with source.open('a') as stream:
+        stream.write(tail + '\n')
+    output = tmp_path / 'report.json'
+    result = inspect(source, output)
+    assert result.returncode == 1 and 'inspect_art_trace:' in result.stderr
+    assert not output.exists()

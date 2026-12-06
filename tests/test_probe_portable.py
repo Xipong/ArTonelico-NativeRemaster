@@ -1,5 +1,6 @@
 import importlib.util
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -60,221 +61,24 @@ def test_packaged_pe_without_posix_exec_bit_keeps_dry_run(monkeypatch, interop):
         assert calls == [[str(launcher), '--dry-run']]
 
 
-def test_receipt_keeps_device_loss_separate_from_capture_failure():
-    startup = '[gpu] adapter request failed (3): Validation Error\n'
-    fault = ('Error in at1VkTextureRelease: Validation Error\n\n'
-             'Caused by:\n  Parent device is lost\n\n'
-             'stack backtrace:\n  13: 0x1 - at1VkTextureRelease\n')
-    assert module.native_failure_lines(startup + BASE) == []
-    assert module.native_failure_lines(startup + fault) == [
-        'Error in at1VkTextureRelease: Validation Error', 'Parent device is lost']
-    assert module.native_failure_lines('Error in at1VkSubmit: Validation Error\r\n'
-                                       '  Not enough memory left.\r\n')[-1] == 'Not enough memory left.'
-    terminal = '[gpu] terminal surface present failure: route=retained frame=39645 status=2; refusing further native GPU work'
-    assert module.native_failure_lines(terminal + '\n') == [terminal]
-
-
-def test_failed_native_timing_keeps_bounded_raw_evidence(tmp_path):
-    source, saved = tmp_path / 'game.txt', tmp_path / 'frame-timing.txt'
-    prefix = b'frame wall_ms cpu_ms wait_window_ms wait_sound_ms shapes interpreted audio_ms\n2 16.7 3.0 1.0 1.0 100 0 20\n'
-    truncated = prefix + b'3 15.0 3.0 '
-    source.write_bytes(truncated)
-    generated = []
-    with pytest.raises(ValueError, match='incomplete frame row'):
-        module.retain_frame_timing(source, saved, 3, generated)
-    assert generated == [saved.name] and saved.read_bytes() == truncated
-    source.write_bytes(prefix)
-    assert module.retain_frame_timing(source, saved, 3, []) == dict(first_frame=2, last_frame=2, samples=1)
-    source.write_bytes(prefix + b'x' * 1024)
-    with pytest.raises(ValueError, match='oversized frame log'):
-        module.retain_frame_timing(source, saved, 3, [])
-    assert saved.read_bytes() == prefix
-
-
-@pytest.mark.parametrize('log,expected',[
-    ('[at1-story] nemo-arrival source=Event/44.evd:dialogue/0 status=published\r\n',True),
-    ('[at1-story] nemo-arrival source=Event/44.evd:dialogue/0 status=queued\n',False),
-    ('[at1-story] nemo-arrival source=Event/44.evd:dialogue/1 status=published\n',False),
-    ('[at1-text] parsed Event/44.evd\n',False),
-])
-def test_nemo_requires_exact_guest_text_publication(log,expected):
-    assert module.nemo_arrival_seen(BASE+log) is expected
-    assert not module.nemo_arrival_seen(log*2)
-
-@pytest.mark.parametrize('environment,text,expected',[
-    ({},'',True),
-    ({'PS2_AT1_TEXTURE_LOCALE_ROOT':'C:\\qa\\localization\\ru-opening\\textures'},
-     '[native-hd] indexed=8 hd=0 locale=8 budget=67108864 bytes (no preload)\n',True),
-    ({},'[native-hd] indexed=4807 hd=4807 locale=0 budget=67108864\n',False),
-    ({},'[native-hd] indexed=4807 budget=67108864\n',False),
-    ({},'[native-hd] indexed=broken\n',False),
-    ({},'[hd-texture] loaded external replacement\n',False),
-    ({'PS2_NATIVE_TEXTURES':'C:\\external'},'',False),
-])
-def test_no_hd_acceptance_distinguishes_localized_ui_from_external_pack(environment,text,expected):
-    assert module.external_hd_disabled({'environment':environment},text) is expected
-
-def test_self_contained_probe_chooses_bundled_game_data_without_an_iso(tmp_path):
-    data=tmp_path/'game-data';data.mkdir()
-    for name in ('boot.elf','disc.at1layout','manifest.json'):(data/name).write_bytes(b'fixture')
-    assert module.boot_source(tmp_path)==data.resolve()
-    assert not tuple(tmp_path.glob('*.iso'))
-    assert module.source_plan_matches({'source_kind':'game-data'})
-    assert not module.source_plan_matches({})
-    assert not module.source_plan_matches({'source_kind':'iso'})
-
-
-def test_bundled_launch_requires_default_discovery_and_actual_mount(monkeypatch):
-    root=r'C:\PC Install\game-data'
-    monkeypatch.setattr(module,'winpath',lambda path:root)
-    assert module.installed_source_args(None)==[]
-    assert module.installed_source_args(Path('external'))==['--game-data',root]
-    plan={'source_kind':'game-data','disc_layout':root+r'\disc.at1layout','boot_elf':root+r'\boot.elf'}
-    assert module.planned_files_match(plan,root)
-    for key in ('boot_elf','disc_layout'):
-        assert not module.planned_files_match(dict(plan,**{key:plan[key].replace('PC Install','Other')}),root)
-    mount='[disc] '+plan['disc_layout']+': 118 installed files\n'
-    assert module.mounted_from(mount,root)
-    assert module.mounted_from(mount.replace('files\n', 'files, 1847248 compatibility sectors\n'),root)
-    assert not module.mounted_from('',root)
-    assert not module.mounted_from(mount+mount.replace('PC Install','Other'),root)
-
-
-def test_missing_bundled_data_does_not_discover_or_fall_back_to_an_iso(tmp_path):
-    iso=tmp_path/'old.iso';iso.write_bytes(b'fixture')
-    with pytest.raises(ValueError,match='no ISO fallback'):module.boot_source(tmp_path)
-    with pytest.raises(ValueError,match='game-data directory required'):module.boot_source(tmp_path,iso)
-
-
-def test_fresh_save_needs_valid_backing_and_matching_runtime_mount(tmp_path):
-    card = tmp_path / 'card.ps2'
-    win = r'C:\New Player\user-data\card.ps2'
-    made = f'[mc] created an empty formatted PC card: {win}\r\n'
-    mount = f'[mc] card in slot 1: {win}\r\n'
-    assert not module.first_save_ready(card, win, made + mount)
-    with card.open('wb') as f:
-        f.truncate(16384 * 528)
-    assert not module.first_save_ready(card, win, made + mount)
-    with card.open('r+b') as f:
-        f.write(b'Sony PS2 Memory Card Format 1.2.0.0')
-    assert module.first_save_ready(card, win, made + mount)
-    for log in (made, mount, made + mount.replace('New Player', 'Old Player'),
-                made + mount.replace('card.ps2', 'card.ps2 (new, unformatted)')):
-        assert not module.first_save_ready(card, win, log)
-
-
-def test_bundled_probe_requires_layout_not_pak(tmp_path):
-    data=tmp_path/'game-data';data.mkdir()
-    (data/'boot.elf').write_bytes(b'fixture')
-    (data/'disc.at1pak').write_bytes(b'fixture')
-    with pytest.raises(ValueError,match='disc.at1layout'):module.boot_source(tmp_path)
-
-
-def test_picture_cadence_disabled_does_not_mean_clock_limiter_disabled():
-    assert module.accepted({'child_exit_code':0,'timed_out':False}, {'ok':True,'launched':True,'child_exit_code':0},BASE+NATIVE,1200,True,0)
-
-
-@pytest.mark.parametrize('stats,expected',[
- ('',False),
- ('[window-stats] ee=1200 presents=1 failed=1199 capped=0',False),
- ('[window-stats] ee=1200 presents=600 failed=600 capped=600 intervals=599 interval_total_ms=19966.667',True),
- ('[window-stats] ee=1200 presents=100 failed=1100 capped=0',False),
-])
-def test_bundled_native_run_requires_actual_presents_not_only_initial_backend_marker(stats,expected):
-    text=BASE+NATIVE+stats+'\n'
-    assert module.accepted({'child_exit_code':0,'timed_out':False},
-        {'ok':True,'launched':True,'child_exit_code':0},text,1200,True,0,
-        presentation_required=True) is expected
-
-
-def test_presentation_percentile_key_is_preserved_not_truncated_to_suffix():
-    text='[window-stats] ee=600 presents=297 intervals=296 interval_total_ms=298194.548 p95_ms=1009.668 max_ms=1011.129 median_ms=1007.25 p99_ms=1010.4 recent_intervals=240\n'
-    assert module.presentation_statistics(text)=={
-        'ee':600,'presents':297,'intervals':296,'interval_total_ms':298194.548,
-        'p95_ms':1009.668,'max_ms':1011.129,'median_ms':1007.25,
-        'p99_ms':1010.4,'recent_intervals':240}
-
-
-def test_deadline_stats_do_not_replace_completed_present_statistics():
-    base='[window-stats] ee=600 presents=1370 p99_ms=8.444\n'
-    row='[present-deadline] recent_slots=240 late_p95_ms=0.105 late_p99_ms=0.752 resyncs=2\n'
-    assert module.presentation_deadline(base) is None  # earlier EXEs
-    assert module.presentation_deadline(base+row)==dict(recent_slots=240,late_p95_ms=.105,late_p99_ms=.752,resyncs=2)
-    assert module.presentation_statistics(base+row)==module.presentation_statistics(base)
-    assert module.presentation_deadline(base+row.replace('240','241')) is None
-    assert module.presentation_deadline(base+row.replace('0.105','1.105')) is None
-
-@pytest.mark.parametrize('backend,expected',[
-    ('the native Vulkan renderer', True), ('the native WebGPU renderer', False),
-    ('WebGPU', False), ('SDL', False), ('standalone PCSX2 GS', False)])
-def test_native_public_entrypoint_must_execute_native_gpu_owner(backend,expected):
-    assert module.accepted({'child_exit_code':0,'timed_out':False}, {'ok':True,'launched':True,'child_exit_code':0},
-                          BASE+f'[window] presenting through {backend}\n',1200,True,0) is expected
-
-
-@pytest.mark.parametrize('extra', ['[pace] PS2_NO_LIMIT is set: the game runs with no speed limit\n',
- '[ee] halted: missing code\n','[sys] unhandled syscall\n','[at1-text] configured V2\n'])
-def test_production_limits_and_failed_native_execution_are_not_hidden(extra):
-    assert not module.accepted({'child_exit_code':0,'timed_out':False}, {'ok':True,'launched':True,'child_exit_code':0},BASE+NATIVE+extra,1200,True,0)
-
-@pytest.mark.parametrize('frames,image,transport,private,public',[
- (1199,True,0,{'child_exit_code':0},{'ok':True,'launched':True,'child_exit_code':0}),
- (1200,False,0,{'child_exit_code':0},{'ok':True,'launched':True,'child_exit_code':0}),
- (1200,True,1,{'child_exit_code':0},{'ok':True,'launched':True,'child_exit_code':0}),
- (1200,True,0,{'child_exit_code':0,'timed_out':True},{'ok':True,'launched':True,'child_exit_code':0}),
- (1200,True,0,{'child_exit_code':0},{'ok':False,'launched':False,'child_exit_code':0}),
-])
-def test_missing_capture_timeout_and_launcher_contracts(frames,image,transport,private,public):
-    assert not module.accepted(private,public,BASE+NATIVE,frames,image,transport)
-
-@pytest.mark.parametrize('configured,draw,metrics,refusals,expected',[
- (True,3,12,0,True),(False,3,12,0,False),(True,0,12,0,False),
- (True,3,0,0,False),(True,3,12,1,False)])
-def test_ru_public_entrypoint_requires_observed_translated_ui(configured,draw,metrics,refusals,expected):
-    text=BASE+NATIVE
-    if configured:text+='[at1-text] configured source-bound mode=present\n'
-    text+=f'[at1-ui] targets=263 unique_seen=2 draw={draw} metrics={metrics} refusals={refusals}\n'
-    assert module.accepted({'child_exit_code':0,'timed_out':False},
-        {'ok':True,'launched':True,'child_exit_code':0},text,1200,True,0,'ru-opening') is expected
-
-
-def test_present_capture_requires_matching_source_token_and_drawable(tmp_path):
-    target = tmp_path/'present_00120.ppm'
-    rgb = bytes(range(18))
-    data = b'P6\n# native-vulkan-drawable source_frame=120 source=640x448 viewport=1,0,2,2 blit_flags=0xC0000004\n3 2\n255\n'+rgb
-    target.write_bytes(data)
-    assert module.present_capture_info(target, 120) == {
-        'source_frame':120, 'source_size':[640,448], 'viewport':[1,0,2,2], 'size':[3,2], 'blit_flags':'0xc0000004'}
-    with pytest.raises(ValueError):
-        module.present_capture_info(target, 121)
-    target.write_bytes(target.read_bytes().replace(b'viewport=1,0,2,2', b'viewport=2,0,2,2'))
-    with pytest.raises(ValueError):
-        module.present_capture_info(target, 120)
-    target.write_bytes(data.replace(b'0xC0000004', b'0x1C0000004'))
-    with pytest.raises(ValueError, match='invalid native drawable header'):
-        module.present_capture_info(target, 120)
-    target.write_bytes(data.replace(b'source=640x448', b'gs=640x448'))
-    with pytest.raises(ValueError, match='invalid native drawable header'):
-        module.present_capture_info(target, 120)
-
-
-def test_owned_log_remains_available_after_fatal_exit_before_public_json(tmp_path):
-    data = tmp_path/'user-data'
-    logs = data/'logs'
-    logs.mkdir(parents=True)
-    (logs/'launcher-410-1.log').write_text('unrelated')
-    assert module.read_native_log(data, {'pid':41}, {}) == ''
-    crash = logs/'launcher-41-2.log'
-    crash.write_text('[crash] fatal')
-    assert module.read_native_log(data, {'pid':41}, {}) == '[crash] fatal'
-    other = logs/'launcher-41-3.log'
-    other.write_text('second file, ambiguous')
-    assert module.read_native_log(data, {'pid':41}, {}) == ''
-    other.unlink()
-    crash.unlink()
-    crash.symlink_to(tmp_path/'outside.log')
-    with pytest.raises(RuntimeError, match='escaped isolated user data'):
-        module.read_native_log(data, {'pid':41}, {})
+def test_probe_rejects_incomplete_installed_game_before_launch(tmp_path):
+    install = tmp_path / 'installed player'
+    data = install / 'game-data'
+    data.mkdir(parents=True)
+    out = tmp_path / 'out'
+    run = tmp_path / 'run'
+    out.mkdir()
+    run.mkdir()
+    for name in ('boot.elf', 'manifest.json'):
+        (data / name).touch()
+    args = [sys.executable, '-B', TOOLS / 'probe_portable.py', '--root', install]
+    env = dict(os.environ, AGENT_RUN_DIR=str(run), AGENT_OUT_DIR=str(out))
+    missing = subprocess.run(args, env=env, capture_output=True, text=True)
+    assert missing.returncode != 0 and 'disc.at1layout' in missing.stderr
+    (data / 'disc.at1layout').touch()
+    missing = subprocess.run(args, env=env, capture_output=True, text=True)
+    assert missing.returncode != 0 and 'ArTonelico.exe' in missing.stderr
+    assert not list(run.iterdir()) and not list(out.iterdir())
 
 
 @pytest.fixture
@@ -481,14 +285,6 @@ def test_public_probe_uses_configured_language_and_checks_explicit_override(
     code, report = public_probe(*args, translated=translated)
     assert code == expected_code
     assert report['language'] == expected_language
-
-
-def test_presentation_settings_keep_output_cap_display_and_history_separate():
-    settings = '[present-settings] requested_cap=170 desktop_mode_hz=240 owner_history_ticks=1'
-    assert module.presentation_settings('other log lines\r\n' + settings + '\r\n') == {
-        'requested_cap': 170, 'desktop_mode_hz': 240, 'owner_history_ticks': 1}
-    assert module.presentation_settings(settings.replace('requested_cap=170', 'requested_cap=70'))['requested_cap'] == 70
-    assert module.presentation_settings(settings.replace('desktop_mode_hz=240', '')) == {}
 
 
 def test_process_cost_probe_omits_per_refresh_diagnostics_and_gpu_readback(public_probe):

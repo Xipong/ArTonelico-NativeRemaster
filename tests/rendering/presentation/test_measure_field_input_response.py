@@ -1,11 +1,13 @@
+import json
+import subprocess
+import tempfile
 import struct
 import sys
 from pathlib import Path
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[3] / 'tools'))
-from measure_field_input_response import analyze
+TOOL = Path(__file__).resolve().parents[3] / 'tools/measure_field_input_response.py'
 
 
 def bits(value):
@@ -44,8 +46,29 @@ def capture():
     return log, presents, etw
 
 
-def report(log, presents, etw, visibility=None, origin='physical-mouse'):
-    return analyze(log, presents, 42, 0xab, origin, 400, visibility or {}, tail_range=(3, 7), etw=etw)
+def report(log, presents, etw, visibility=None, origin='physical-mouse', bindings=None, error=None):
+    with tempfile.TemporaryDirectory() as directory:
+        base = Path(directory)
+        args = [sys.executable, TOOL, '--expect-pid', '42', '--swapchain', '0xab', '--origin', origin]
+        inputs = {'native-log': log, 'presents': presents}
+        if bindings is None:
+            args.extend(['--tail-range', '3', '7'])
+            inputs['etw-session'] = etw
+        else:
+            inputs['bindings'] = bindings
+        if visibility:
+            inputs['visibility'] = [json.dumps(visibility)]
+        for key, lines in inputs.items():
+            path = base / key
+            path.write_text('\n'.join(lines) + '\n', encoding='utf-8')
+            args.extend(['--' + key, path])
+        proc = subprocess.run(args, text=True, capture_output=True, timeout=15)
+        if error:
+            assert proc.returncode != 0
+            assert error in proc.stderr
+        else:
+            assert proc.returncode == 0, proc.stderr
+            return json.loads(proc.stdout)
 
 
 def test_actual_dequeue_to_visible_displacement_and_prebound_equivalence():
@@ -56,8 +79,7 @@ def test_actual_dequeue_to_visible_displacement_and_prebound_equivalence():
     assert result['trials'][0]['reacting_source'] == 6
     assert result['trials'][0]['lower_ms'] == result['trials'][0]['upper_ms'] == pytest.approx(16.2004)
     assert 'initial_source=2' in result['source_binding'][0]
-    assert analyze(log, presents, 42, 0xab, 'physical-mouse', 400, visibility,
-                   bindings=result['source_binding']) == result
+    assert report(log, presents, etw, visibility, bindings=result['source_binding']) == result
 
 
 def test_draw_without_visibility_has_no_visible_latency_claim():
@@ -98,8 +120,7 @@ def test_click_without_accepted_dispatch_has_no_motion_receipt():
 def test_source_pulse_without_sdl_dequeue_cannot_be_measured_as_a_click():
     log, presents, etw = capture()
     log = [line.replace('count=9', 'count=8') for line in log if not line.startswith('[input-qa-sdl]')]
-    with pytest.raises(ValueError, match='actual SDL LMB dequeues'):
-        report(log, presents, etw)
+    report(log, presents, etw, error='actual SDL LMB dequeues')
 
 
 def test_touch_emulation_is_not_a_physical_mouse_trial():
@@ -125,5 +146,4 @@ def test_incomplete_present_evidence_is_rejected(bad_capture, message):
         presents.append(f'42,0xab,{frame_qpc(5)+100},0,1.2')
     else:
         presents = [line.replace(f'{frame_qpc(6)},0,1.2', f'{frame_qpc(6)},0,NA') for line in presents]
-    with pytest.raises(ValueError, match=message):
-        report(log, presents, etw)
+    report(log, presents, etw, error=message)

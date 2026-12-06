@@ -1,65 +1,35 @@
-"""The portable exporter accepts the same UTF-8 table grammar as the runtime."""
-
-import sys
+"""Export a caption table with the Russian PLAYER and read it back from the ZIP."""
 from pathlib import Path
+import shutil
+import sys
+import zipfile
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-
-import pytest
-import test_package_port as fixtures
-
-
-port = fixtures.port
+from test_native_only_package import fixture as player_export
+from test_native_texture_label_integration import caption_catalog
 
 
-def test_battle_text_accepts_bom_crlf_and_sparse_captions():
-    content = '\ufeffAT1BATTLE1\r\n# Примечание\r\nbattle.command.attack\tЁлка!\r\nheading.commands\tКоманды\r\nstat.hp\tОЗ\r\n'
-    port.validate_ru_battle_text(content.encode('utf-8'))
-    port.validate_ru_battle_text(b'AT1BATTLE1')
-
-
-@pytest.mark.parametrize('content', [
-    b'AT1TEXT1\nbattle.command.attack\tTest',
-    b'AT1BATTLE1\nbattle.command.attax\tTest',
-    b'AT1BATTLE1\nbattle.command.attack\tTest\nbattle.command.attack\tAgain',
-    b'AT1BATTLE1\nbattle.command.attack\t   ',
-    b'AT1BATTLE1\nbattle.command.attack\t\xff',
-    b'AT1BATTLE1\nbattle.command.attack\t' + b'x' * 41,
-    b'AT1BATTLE1\n#' + b'x' * 16384,
-])
-def test_battle_text_rejects_invalid_payload(content):
-    with pytest.raises(ValueError):
-        port.validate_ru_battle_text(content)
-
-
-def test_battle_text_requires_native_player_labels_and_paired_russian_packages():
-    flags = ['--ru-opening-package', 'opening', '--ru-ui-package', 'ui', '--ru-battle-text', 'editable']
-    args = port.parser().parse_args(['--player', *flags])
-    with pytest.raises(ValueError, match='--native-labels-package'):
-        port.validate_ru_options(args)
-    args = port.parser().parse_args(['--player', *flags, '--native-labels-package', 'labels'])
-    assert port.validate_ru_options(args)
-    args.player = False
-    with pytest.raises(ValueError, match='PLAYER-only'):
-        port.validate_ru_options(args)
-
-
-def test_battle_text_accepts_named_number_formats():
-    text = 'AT1BATTLE1\nformat.stats\t{max} / {current}\nformat.burst\t{{{value}}}%'
-    port.validate_ru_battle_text(text.encode('utf-8'))
-
-
-@pytest.mark.parametrize('row', [
-    'format.stats\t{current}/',
-    'format.stats\t{max}/{current}/{current}',
-    'format.stats\t{current}/{maximum}',
-    'format.burst\t{{value}}%',
-    'format.burst\t{value}%\nformat.burst\t%{value}',
-    'format.burst\t{value}}',
-    'format.burst\t{value}\u2028',
-    'format.burst\t{value}\x85',
-    'format.burst\t{value}' + 'a' * 90,
-    'format.burst\t{value}' + '😀' * 63,
-])
-def test_battle_text_rejects_invalid_number_formats(row):
-    with pytest.raises(ValueError, match='line'):
-        port.validate_ru_battle_text(('AT1BATTLE1\n' + row).encode('utf-8'))
+def test_export_caption_table_and_reject_damaged_edits(player_export):
+    case = player_export
+    guide = Path("docs/localization/native-battle-captions.md")
+    (case.project / guide.parent).mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(Path(__file__).resolve().parents[2] / guide, case.project / guide)
+    labels = case.root / "menu.at1labels"
+    labels.write_bytes(caption_catalog(case.project))
+    captions = case.root / "battle.at1text"
+    valid = "\ufeffAT1BATTLE1\r\n# Тест\r\nbattle.command.attack\tЁлка!\r\nformat.stats\t{max}/{current}\r\nformat.burst\t{{{value}}}%"
+    captions.write_bytes(valid.encode())
+    options = [*case.ru_flags(), "--native-labels-package", str(labels), "--ru-battle-text", str(captions)]
+    case.call(*options)
+    with zipfile.ZipFile(case.destination) as archive:
+        assert archive.read("localization/ru-opening/battle.at1text") == valid.encode()
+    case.destination.unlink()
+    for invalid in [b"AT1TEXT1\n", b"AT1BATTLE1\nunknown\ttext", b"AT1BATTLE1\nstat.hp\t\xff",
+                    b"AT1BATTLE1\nstat.hp\tHP\nstat.hp\tHP", b"AT1BATTLE1\nformat.stats\t{max}/{wrong}",
+                    b"AT1BATTLE1\nformat.burst\t{value}}", b"AT1BATTLE1\n#" + b"x" * 16384]:
+        captions.write_bytes(invalid)
+        assert case.call(*options, success=False)["error"]
+        assert not case.destination.exists()
+    captions.write_bytes(valid.encode())
+    assert case.call(*case.ru_flags(), "--ru-battle-text", str(captions), success=False)["error"]
+    assert not case.destination.exists()

@@ -8,6 +8,7 @@ import re
 import shlex
 import shutil
 import subprocess
+import sys
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -50,8 +51,13 @@ def test_transform_publishes_bound_files_and_preserves_existing_output(tmp_path,
 def test_binding_json_rejects_ambiguous_values(tmp_path, value):
     path = tmp_path / 'bad.json'
     path.write_text(value)
-    with pytest.raises(ValueError):
-        wide.load_binding(path)
+    output = tmp_path / 'generated'
+    result = subprocess.run([sys.executable, wide.__file__, 'apply', '--input', tmp_path / 'units',
+                             '--elf', ROOT / 'game-data/boot.elf', '--binding', path, '--output', output],
+                            text=True, capture_output=True, timeout=30)
+    assert result.returncode != 0
+    assert any(message in result.stderr for message in ('duplicate binding key', 'invalid JSON constant', 'Extra data'))
+    assert not output.exists()
 
 
 def test_transformed_projection_preserves_guest_registers_and_coordinates(tmp_path, desktop_text_inputs):

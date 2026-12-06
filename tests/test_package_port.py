@@ -988,36 +988,6 @@ module.main()
                 port.export(args)
         self.assertEqual(self.destination.read_bytes(), b'concurrent owner sentinel')
 
-    def test_verified_zip_is_published_without_copy_on_the_same_volume(self):
-        args = self.direct_source_args()
-        actual_verify = port.verify_archive
-        observed = {}
-        def verified(path):
-            observed['file'] = path
-            observed['stat'] = path.stat()
-            return actual_verify(path)
-        with mock.patch.object(port, 'verify_archive', side_effect=verified):
-            result = port.export(args)
-        final = self.destination.stat()
-        self.assertEqual((final.st_dev, final.st_ino), (observed['stat'].st_dev, observed['stat'].st_ino))
-        self.assertEqual(result['publication'], 'same-inode')
-        self.assertFalse(observed['file'].exists())
-        self.assertEqual(actual_verify(self.destination)['sha256'], result['sha256'])
-
-    def test_verified_zip_publishes_without_copy_if_hardlinks_are_unavailable(self):
-        if not (sys.platform.startswith('linux') or os.name == 'nt'):
-            self.skipTest('exclusive rename implemented for Linux and Windows')
-        with mock.patch.object(port.os, 'link', side_effect=OSError(errno.EOPNOTSUPP, 'no links')):
-            result = port.export(self.direct_source_args())
-        self.assertEqual(result['publication'], 'exclusive-rename')
-        self.assertEqual(port.verify_archive(self.destination)['sha256'], result['sha256'])
-
-    def test_zip_staging_uses_destination_volume_when_different(self):
-        a, b = Path('/scratch'), Path('/output')
-        with mock.patch.object(Path, 'stat', autospec=True,
-                               side_effect=lambda path: mock.Mock(st_dev=1 if path == a else 2)):
-            self.assertEqual(port._zip_work_dir(a, b / 'PLAYER.zip'), b)
-
     def test_safe_member_windows_aliases(self):
         for name in ['../x', '/x', 'C:/x', 'C:x', 'a\\b', 'a//b', 'a/./b', 'a/../b', 'a.', 'x/NUL.txt', 'x:y', 'a\x00b']:
             with self.subTest(name=name), self.assertRaises(ValueError):

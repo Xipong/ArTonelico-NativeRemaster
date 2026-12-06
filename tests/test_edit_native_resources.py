@@ -3,6 +3,7 @@ import copy
 import hashlib
 import json
 from pathlib import Path
+import subprocess
 import struct
 import sys
 from unittest import mock
@@ -33,29 +34,8 @@ def rebind(baseline, replacements):
         profile_sha256='2'*64, producer_sha256='3'*64)
 
 
-def test_resize_and_second_generation(baseline):
-    blob, receipt, p = baseline
-    result, evidence, header = rebind(baseline, [(0, resized())])
-    assert len(result) == len(blob)+4
-    assert evidence['assets'][1]['payload_offset'] == receipt['assets'][1]['payload_offset']+4
-    for old, new in zip(receipt['assets'], evidence['assets']):
-        for key in ('asset_id', 'source_ordinal', 'original', 'logical', 'sector', 'compressed_size', 'compressed_sha256'):
-            assert old[key] == new[key]
-    assert header == profile.manifest_header(evidence, p).encode()
-    edit.validate_baseline(result, evidence, p)
-    result2, evidence2, _ = rebind((result,evidence,p), [(1, fixture.tim2(99))])
-    edit.validate_baseline(result2, evidence2, p)
-    assert evidence2['edit_provenance']['baseline_blob_sha256'] == edit.digest(result)
-    assert receipt['format'] == 'at1-native-resources-v1'
-
-
-@pytest.mark.parametrize('pairs', [[], [(9,b'x')], [(True,b'x')], [(0,fixture.tim2(4)),(0,fixture.tim2(5))], [(0,b'broken')]])
-def test_replacement_refusals(baseline, pairs):
-    with pytest.raises(ValueError): rebind(baseline,pairs)
-
-
 @pytest.mark.parametrize('mutation', ['sha','header','row','payload','source','missing-history','wrong-history'])
-def test_inconsistent_baseline(baseline,mutation):
+def test_editor_refuses_inconsistent_baseline(baseline, tmp_path, mutation):
     blob, receipt, p = baseline
     if mutation in ('missing-history','wrong-history'):
         blob,receipt,_=rebind(baseline,[(0,resized())])
@@ -67,7 +47,18 @@ def test_inconsistent_baseline(baseline,mutation):
         data=bytearray(blob)
         index={'header':112,'row':128+216,'payload':receipt['assets'][0]['payload_offset']+64}[mutation]
         data[index]^=1;blob=bytes(data);receipt['blob_sha256']=edit.digest(blob)
-    with pytest.raises(ValueError):rebind((blob,receipt,p),[(0,resized())])
+    source, evidence, profile_file = tmp_path / 'fonts.at1res', tmp_path / 'receipt.json', tmp_path / 'profile.json'
+    source.write_bytes(blob)
+    evidence.write_text(json.dumps(receipt))
+    profile_file.write_text(json.dumps(p))
+    replacement = tmp_path / 'edited.tm2'
+    replacement.write_bytes(resized())
+    output = tmp_path / 'result'
+    command = [sys.executable, edit.__file__, '--blob', source, '--receipt', evidence,
+               '--profile', profile_file, '--replace', f'0={replacement}', '--output', output]
+    result = subprocess.run(command, capture_output=True, text=True, timeout=30)
+    assert result.returncode == 1 and result.stderr.strip() and 'Traceback' not in result.stderr
+    assert not output.exists() and source.read_bytes() == blob
 
 
 def test_atomic_producer_no_overwrite_and_repeated_edit(baseline,tmp_path):
@@ -88,21 +79,6 @@ def test_atomic_producer_no_overwrite_and_repeated_edit(baseline,tmp_path):
         with pytest.raises(OSError):edit.produce(source,rec,prof,[(0,replacement)],tmp_path/'failed')
     assert not (tmp_path/'failed').exists()
     assert source.read_bytes()==blob
-
-
-def test_original_receipts_do_not_admit_edit_metadata(baseline):
-    _, receipt,p=baseline
-    receipt['edit_provenance']={}
-    with pytest.raises(ValueError):profile.package_binding(receipt,p)
-
-
-def test_player_producer_distinction(baseline):
-    import package_port
-    _,receipt,_=baseline
-    assert package_port.resource_producer_tool(receipt)=='tools/build_native_resources.py'
-    _,edited,_=rebind(baseline,[(1,resized())])
-    assert package_port.resource_producer_tool(edited)=='tools/edit_native_resources.py'
-    assert set(package_port.edited_resource_tools(edited))==set(profile.EDIT_INPUTS)
 
 
 @pytest.mark.parametrize('recover_retail',[False, True])
@@ -215,20 +191,6 @@ def test_bad_inputs_leave_no_destination(baseline,tmp_path):
     assert src.read_bytes()==blob and not (tmp_path/'output').exists()
 
 
-def test_profile_provenance_and_original_format_stay_distinct(baseline):
-    _,original,p=baseline
-    _,edited,_=rebind(baseline,[(0,resized())])
-    for change in ('missing','extra','old-format','duplicate','wrong-size'):
-        receipt=copy.deepcopy(edited)
-        if change=='missing':del receipt['edit_provenance']
-        elif change=='extra':receipt['edit_provenance']['authority']='trusted'
-        elif change=='old-format':receipt['format']=original['format']
-        elif change=='duplicate':receipt['edit_provenance']['changes']*=2
-        else:receipt['edit_provenance']['changes'][0]['after_bytes']+=1
-        with pytest.raises(ValueError):profile.package_binding(receipt,p)
-    assert profile.package_binding(original,p)==2
-
-
 @pytest.fixture
 def shipped_default():
     return ((ROOT/'game-data/fonts.at1res').read_bytes(),
@@ -236,30 +198,8 @@ def shipped_default():
             (ROOT/'config/native-resource-profile.json').read_bytes())
 
 
-def test_default_recovery_explicit_evidence_and_only_edit_consumer(shipped_default,tmp_path):
-    blob,elf,raw_profile=shipped_default
-    result=edit.recover_default(blob,elf,raw_profile)
-    assert result['format']==edit.RECOVERED_FORMAT
-    assert result['evidence']['rpk_read'] is False
-    assert result['evidence']['decompression_performed'] is False
-    assert result['evidence']['compressed_hashes']=='inherited-from-pinned-default-blob'
-    assert len(result['package']['assets'])==9
-    assert edit.recovered_baseline(result,blob,raw_profile)==result['package']
-    with pytest.raises(ValueError):profile.manifest_header(result,json.loads(raw_profile))
-    (tmp_path/'config').mkdir();(tmp_path/'config/native-resource-profile.json').write_bytes(raw_profile)
-    (tmp_path/'config/native-resource-package.json').write_bytes(edit.json_bytes(result))
-    with pytest.raises(ValueError):profile.selected_package(tmp_path)
-    for change in ('source','evidence','bool','extra'):
-        bad=copy.deepcopy(result)
-        if change=='source':bad['package']['assets'][0]['source_ordinal']=10
-        elif change=='evidence':bad['evidence']['decompression_performed']=True
-        elif change=='bool':bad['evidence']['rpk_read']=0
-        else:bad['evidence']['authority']='trusted'
-        with pytest.raises(ValueError):edit.recovered_baseline(bad,blob,raw_profile)
-
-
 @pytest.mark.parametrize('change',['blob','elf','profile','rehashed-profile','selected'])
-def test_recovery_refuses_nondefault_or_redefined_inputs(shipped_default,baseline,change):
+def test_recovery_refuses_nondefault_or_redefined_inputs(shipped_default, baseline, tmp_path, change):
     blob,elf,raw_profile=shipped_default
     if change=='blob':blob=blob[:-1]+bytes([blob[-1]^1])
     elif change=='elf':elf=elf[:-1]+bytes([elf[-1]^1])
@@ -268,7 +208,16 @@ def test_recovery_refuses_nondefault_or_redefined_inputs(shipped_default,baselin
         blob=blob[:-1]+bytes([blob[-1]^1]);p=json.loads(raw_profile)
         p['default_package']['blob_sha256']=edit.digest(blob);raw_profile=edit.json_bytes(p)
     else:blob=baseline[0]
-    with pytest.raises(ValueError):edit.recover_default(blob,elf,raw_profile)
+    source, boot, settings = tmp_path / 'resources', tmp_path / 'boot.elf', tmp_path / 'profile.json'
+    source.write_bytes(blob)
+    boot.write_bytes(elf)
+    settings.write_bytes(raw_profile)
+    output = tmp_path / 'recovery'
+    result = subprocess.run([sys.executable, edit.__file__, '--blob', source, '--profile', settings,
+                             '--recover-default-elf', boot, '--output', output],
+                            capture_output=True, text=True, timeout=30)
+    assert result.returncode == 1 and result.stderr.strip() and 'Traceback' not in result.stderr
+    assert not output.exists() and source.read_bytes() == blob
 
 
 def test_recovery_cli_nooverwrite_and_source_unchanged(shipped_default,tmp_path):

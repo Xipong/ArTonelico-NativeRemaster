@@ -1,4 +1,4 @@
-"""Run the native codec's PCM and block-header vectors without a guest runtime."""
+"""Compare sequential and restored ADX playback, including a mid-stream read failure."""
 import os
 from pathlib import Path
 import shlex
@@ -7,7 +7,7 @@ import subprocess
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def test_codec_without_guest_runtime(tmp_path):
+def test_seek_and_render_preserve_decoded_samples_on_error(tmp_path):
     binary = tmp_path / 'codec'
     cmd = [*shlex.split(os.environ.get('CXX', 'g++')), '-std=c++20', '-O2',
            '-Wall', '-Wextra', '-Werror', '-I' + str(ROOT / 'native'),

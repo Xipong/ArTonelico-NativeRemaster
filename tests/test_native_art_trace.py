@@ -7,8 +7,6 @@ import subprocess
 import sys
 
 P=Path(__file__).resolve().parents[1]
-sys.path.insert(0,str(P/'tools'))
-import inspect_art_trace
 
 
 def test_native_art_trace(tmp_path):
@@ -54,7 +52,9 @@ int main(int argc,char **argv){
         if mode in ('disabled','invalid'):assert not target.exists()
         elif mode=='exists':assert target.read_text()=='PROTECTED\n'
         else:
-            report=inspect_art_trace.analyze(target)
+            cli = subprocess.run([sys.executable, P / 'tools/inspect_art_trace.py', target],
+                                 capture_output=True, text=True, check=True, timeout=30)
+            report = json.loads(cli.stdout)
             assert report['summary']['records']==(4096 if mode=='limit' else 1)
             assert report['sprites'][0]['source_bounds']==[300,100,364,196]
             assert report['sprites'][0]['uv_texel_bounds']==[0,0,64,96]

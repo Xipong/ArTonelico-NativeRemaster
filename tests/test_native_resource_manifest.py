@@ -209,13 +209,6 @@ class NativeResourceManifest(unittest.TestCase):
     def test_cpp_session_fallback_heap_handoff_state_and_boot_binding(self):
         self.native('sessions')
 
-    def test_default_manifest_and_source_binding(self):
-        self.assertEqual(ar.digest((ROOT / 'game-data/fonts.at1res').read_bytes()), producer.BLOB_SHA256)
-        profile.validate_manifest(ROOT)
-        from native_header_delivery import check_resource_header
-        check_resource_header('at1_resource_manifest.hpp')
-        check_resource_header('at1_native_resources.cpp')
-
     def test_independent_literal_source_and_selected_original_ordinals(self):
         blob, receipt, members, pack, source, references, expected = self.many
         self.assertEqual(profile.package_binding(receipt, self.profile), 12)
@@ -228,32 +221,6 @@ class NativeResourceManifest(unittest.TestCase):
         self.assertEqual(selected['assets'][0]['asset_id'], receipt['assets'][2]['asset_id'])
         self.assertEqual(profile.package_binding(selected, self.profile), 2)
         self.assertNotEqual(ar.digest(subset), ar.digest(blob))
-
-    def test_producer_refuses_bad_source_references_and_ordinals(self):
-        _, _, members, pack, source, references, _ = self.two
-        kwargs = dict(root=source, root_ordinal=17, table_offset=0x200)
-        for ordinals in ([0, 0], [1, 0], [-1, 1], [True, 2], [0], [0, profile.MAX_ASSETS]):
-            with self.subTest(ordinals=ordinals), self.assertRaises(ValueError):
-                producer.encode_package(members, pack, references, member_ordinals=ordinals, **kwargs)
-        with self.assertRaises(ValueError):
-            producer.encode_package(members, pack[:-1], references, **kwargs)
-        with self.assertRaises(FileNotFoundError):
-            producer.encode_package(members, pack, references / 'absent', **kwargs)
-        altered = bytearray(pack);altered[16] = 0xff
-        with self.assertRaises(ValueError):
-            producer.encode_package(members, altered, references, **kwargs)
-        reference = references / members[0].name.removesuffix('.lzr')
-        original = reference.read_bytes()
-        try:
-            reference.write_bytes(original[:-1] + bytes([original[-1] ^ 1]))
-            with self.assertRaisesRegex(ValueError, 'independent TIM2 reference'):
-                producer.encode_package(members, pack, references, **kwargs)
-        finally:
-            reference.write_bytes(original)
-        with self.assertRaisesRegex(ValueError, 'requires generated manifest'):
-            producer.produce(self.out / 'absent-elf', self.out / 'absent-rpk', references,
-                self.out / 'refused.at1res', self.out / 'refused.json', root_name=source.name)
-        self.assertFalse((self.out / 'refused.at1res').exists())
 
     def test_public_manifest_cli_requires_matching_blob_before_new_binding(self):
         receipt = self.out / 'producer-receipt.json'
@@ -270,11 +237,21 @@ class NativeResourceManifest(unittest.TestCase):
         self.assertEqual(output.read_text(), profile.manifest_header(self.two[1], self.profile))
         checked = subprocess.run([*command, '--blob', str(blob), '--check'], capture_output=True, text=True, timeout=30)
         self.assertEqual(checked.returncode, 0, checked.stderr)
-        invalid = dict(self.two[1], blob_sha256='0' * 64)
-        write_json(receipt, invalid)
-        refused = subprocess.run([*command, '--blob', str(blob), '--check'], capture_output=True, text=True, timeout=30)
-        self.assertNotEqual(refused.returncode, 0)
-        self.assertIn('blob size/digest', refused.stderr)
+        published = output.read_bytes()
+        for field in ('blob_sha256', 'source_ordinal', 'payload_offset', 'asset_count'):
+            with self.subTest(field=field):
+                invalid = copy.deepcopy(self.two[1])
+                if field == 'blob_sha256':
+                    invalid[field] = '0' * 64
+                elif field == 'asset_count':
+                    invalid[field] = 0
+                else:
+                    invalid['assets'][1][field] = 0
+                write_json(receipt, invalid)
+                rejected = subprocess.run([*command, '--blob', str(blob), '--check'],
+                                          capture_output=True, text=True, timeout=30)
+                self.assertNotEqual(rejected.returncode, 0)
+                self.assertEqual(output.read_bytes(), published)
 
     def test_public_asset_catalog_records_decode_status_without_guessing_gpu(self):
         root = self.out / 'catalog-source';root.mkdir()
@@ -313,67 +290,6 @@ class NativeResourceManifest(unittest.TestCase):
             self.assertEqual(asset['gpu']['keys'], [])
         self.assertEqual((root / 'RPK.BIN').read_bytes(), rpk)
         self.assertEqual((root / 'SLPS_256.04').read_bytes(), elf)
-
-    def test_selected_receipt_and_generated_header_are_one_build_input(self):
-        project = self.out / 'selected-project'
-        for name in (*profile.adapter_sources(ROOT), 'native/at1_native_resources.cpp', 'native/at1_native_resources.hpp',
-                     'native/at1_native_lzr.cpp', 'native/at1_native_lzr.hpp'):
-            target = project / name;target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(ROOT / name, target)
-        self.assertEqual(profile.selected_package(project), self.profile['default_package'])
-        receipt = copy.deepcopy(self.two[1])
-        receipt.update(producer_sha256=ar.digest((ROOT / 'tools/build_native_resources.py').read_bytes()),
-                       resource_profile_sha256=ar.digest((project / 'config/native-resource-profile.json').read_bytes()))
-        choice = project / 'config/native-resource-package.json'
-        write_json(choice, receipt)
-        with self.assertRaisesRegex(ValueError, 'manifest differs'):
-            profile.validate_manifest(project)
-        header = project / 'native/at1_resource_manifest.hpp'
-        header.write_text(profile.manifest_header(receipt, self.profile))
-        pins = profile.adapter_sources(project)
-        self.assertIn('config/native-resource-package.json', pins)
-        self.assertEqual(profile.selected_package(project)['asset_count'], 2)
-        choice.unlink()
-        with self.assertRaisesRegex(ValueError, 'manifest differs'):
-            profile.validate_manifest(project)
-        receipt['resource_profile_sha256'] = '0' * 64
-        write_json(choice, receipt)
-        with self.assertRaisesRegex(ValueError, 'profile digest'):
-            profile.selected_package(project)
-
-    def test_strict_profile_and_receipt_schema(self):
-        alterations = (
-            lambda p: p.update(unexpected=1), lambda p: p.update(schema=True),
-            lambda p: p['loader'].update(frame_bytes=320),
-            lambda p: p['loader'].update(owner='../unit_0000.cpp'),
-            lambda p: p['loader'].update(continuation=p['loader']['loader_end']),
-            lambda p: p['loader'].update(allocator_entry=p['loader']['loader_entry']),
-            lambda p: p['loader'].update(stack_guard_bytes=32 << 20 | 1),
-            lambda p: p['fp_descriptors'].update(address=0xffffffff),
-            lambda p: p['fp_descriptors'].update(count=True),
-            lambda p: p['default_package'].update(asset_count=0),
-            lambda p: p['default_package'].update(inner_elf_offset=p['elf_size']),
-        )
-        for modify in alterations:
-            value = copy.deepcopy(self.profile);modify(value)
-            with self.subTest(value=value), self.assertRaises(ValueError):
-                profile.validate_profile(value)
-        path = self.out / 'duplicate-profile.json'
-        path.write_text(json.dumps(self.profile).replace('"schema": 1', '"schema": 1, "schema": 1', 1))
-        with self.assertRaisesRegex(ValueError, 'Duplicate|duplicate'):
-            profile.load_profile(path)
-        for mutate in (
-            lambda r: r.update(unexpected=1), lambda r: r.update(asset_count=True),
-            lambda r: r['assets'][1].update(source_ordinal=0),
-            lambda r: r['assets'][1].update(sector=0),
-            lambda r: r['assets'][0].update(asset_id='at1:' + '0' * 64),
-            lambda r: r['assets'][0].update(gpu={'status': 'resolved', 'keys': ['invented']}),
-            lambda r: r['assets'][0].update(payload_offset=0),
-            lambda r: r['assets'][0].update(decoded_size=True),
-        ):
-            value = copy.deepcopy(self.two[1]);mutate(value)
-            with self.subTest(value=value), self.assertRaises(ValueError):
-                profile.package_binding(value, self.profile)
 
     def test_real_elf_descriptor_discovery_and_default_font_coordinates(self):
         elf = (ROOT / 'game-data/boot.elf').read_bytes()

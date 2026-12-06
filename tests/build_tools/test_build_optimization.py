@@ -1,6 +1,5 @@
 """Exercise compiler flags and profile ownership with real CMake/compiler work."""
-import argparse
-import importlib.util
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -8,155 +7,11 @@ import re
 import shlex
 import shutil
 import subprocess
-import sys
 
 import pytest
 
 
 ROOT = Path(__file__).resolve().parents[2]
-
-
-def load(name):
-    spec = importlib.util.spec_from_file_location('_optimization_test_' + name, ROOT / 'tools' / (name + '.py'))
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = module
-    spec.loader.exec_module(module)
-    return module
-
-
-policy = load('build_optimization')
-workspaces = load('build_workspace')
-builder = load('build_windows')
-
-
-def test_aot_dependency_bindings_follow_changed_bytes_not_timestamps(tmp_path, monkeypatch):
-    stages = [tmp_path / 'raw', tmp_path / 'next']
-    runtime = tmp_path / 'runtime'
-    includes = runtime / 'runtime/include'
-    includes.mkdir(parents=True)
-    for name in ('one.hpp', 'two.hpp'):
-        (includes / name).write_bytes(b'// header was read and hashed\n')
-    relative = b'#include "one.hpp"\n// stable generated unit\n'
-    for stage in stages:
-        stage.mkdir()
-        (stage / 'unit.cpp').write_bytes(relative)
-    original = builder.game_inputs(stages[0], runtime)
-    assert builder.game_inputs(stages[1], runtime) == original
-
-    # Same size and timestamp do not imply identical contents. Check both the
-    # reported generated binding and its recomputed runtime dependency edge.
-    second = stages[1] / 'unit.cpp'
-    stat = second.stat()
-    changed = relative.replace(b'one.hpp', b'two.hpp')
-    second.write_bytes(changed)
-    os.utime(second, ns=(stat.st_atime_ns, stat.st_mtime_ns))
-    result = builder.game_inputs(stages[1], runtime)
-    assert result['generated_files'] != original['generated_files']
-    assert list(result['runtime_headers']) == ['runtime/include/two.hpp']
-
-    (includes / 'two.hpp').unlink()
-    with pytest.raises(ValueError, match='missing quoted header two.hpp'):
-        builder.game_inputs(stages[1], runtime)
-
-
-def options(*arguments):
-    parser = argparse.ArgumentParser()
-    policy.add_arguments(parser)
-    return policy.Optimization.from_arguments(parser.parse_args(arguments))
-
-
-def test_source_export_keeps_optimization_helper_and_untracked_cmake_module(tmp_path):
-    exporter = load('package_port')
-    binding = load('source_tree_binding')
-    project, runtime = tmp_path / 'project', tmp_path / 'runtime'
-    (project / 'tools').mkdir(parents=True)
-    runtime.mkdir()
-    for source in (ROOT / 'tools').glob('*.py'):
-        shutil.copyfile(source, project / 'tools' / source.name)
-    shutil.copyfile(ROOT / 'upstream/runtime/CMakeLists.txt', runtime / 'CMakeLists.txt')
-    subprocess.run(['git', 'init', '-q', str(runtime)], check=True)
-    subprocess.run(['git', '-C', str(runtime), 'add', 'CMakeLists.txt'], check=True)
-    subprocess.run(['git', '-C', str(runtime), '-c', 'user.name=Fixture', '-c',
-                    'user.email=fixture@example.invalid', 'commit', '-qm', 'base'], check=True)
-    # A reviewed new module must be captured even before the first commit.
-    (runtime / 'cmake').mkdir()
-    shutil.copyfile(ROOT / 'upstream/runtime/cmake/optimization.cmake', runtime / 'cmake/optimization.cmake')
-    identity = binding.validate(runtime, binding.capture(runtime))
-    payload = exporter.Payload()
-    exporter.add_project_sources(payload, project)
-    exporter.add_source_tree(payload, runtime, identity, 'upstream/runtime')
-    exported = tmp_path / 'extracted'
-    for name, source in payload.files.items():
-        destination = exported / name
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        destination.write_bytes(source.read_bytes() if isinstance(source, Path) else source)
-    assert (exported / 'upstream/runtime/cmake/optimization.cmake').read_bytes() == (
-        ROOT / 'upstream/runtime/cmake/optimization.cmake').read_bytes()
-    # No ambient tools directory: exercise the same absolute-file import used
-    # by package_port and the helper's actual command-line policy after export.
-    subprocess.run([sys.executable, '-I', '-c', '''
-import argparse, importlib.util, sys
-spec=importlib.util.spec_from_file_location('exported_builder',sys.argv[1])
-driver=importlib.util.module_from_spec(spec);spec.loader.exec_module(driver)
-helper=driver.build_optimization_tools()
-parser=argparse.ArgumentParser();helper.add_arguments(parser)
-value=helper.Optimization.from_arguments(parser.parse_args(['--lto','thin']))
-assert value.cmake_options()==['-DAT1_LTO=thin','-DAT1_PGO_GENERATE=','-DAT1_PGO_USE=','-DAT1_PGO_SHA256=']
-''', str(exported / 'tools/build_windows.py')], cwd=tmp_path, check=True)
-
-
-def test_profiles_are_real_cache_inputs_even_when_replaced_at_the_same_path(tmp_path):
-    profile = tmp_path / 'campaign.profdata'
-    profile.write_bytes(b'first fixture profile')
-    first = options('--lto', 'thin', '--pgo-use', str(profile))
-    stage = first.stage_profile(tmp_path / 'inputs')
-    first_key = workspaces.workspace_key(first.cache_identity())
-    # Equal bytes at another caller path share a compiler graph and snapshot.
-    copied = tmp_path / 'copied.profdata'
-    copied.write_bytes(profile.read_bytes())
-    same = options('--lto', 'thin', '--pgo-use', str(copied))
-    assert same.cache_identity() == first.cache_identity()
-    assert same.stage_profile(tmp_path / 'inputs') == stage
-    profile.write_bytes(b'other fixture profile')
-    second = options('--lto', 'thin', '--pgo-use', str(profile))
-    assert workspaces.workspace_key(second.cache_identity()) != first_key
-    assert second.stage_profile(tmp_path / 'inputs') != stage
-    assert stage.read_bytes() == b'first fixture profile'
-    with pytest.raises(ValueError, match='changed during'):
-        first.verify(stage)
-    stage.write_bytes(b'corrupt snapshot')
-    with pytest.raises(ValueError, match='snapshot changed'):
-        same.verify(stage)
-
-
-def test_default_cache_is_preserved_and_switching_modes_clears_stale_flags(tmp_path):
-    ordinary = options()
-    assert ordinary.cache_identity() == {}
-    assert ordinary.cmake_options() == [
-        '-DAT1_LTO=off', '-DAT1_PGO_GENERATE=', '-DAT1_PGO_USE=', '-DAT1_PGO_SHA256=']
-    trained = options('--lto', 'thin', '--pgo-generate', str(tmp_path / 'profiles'))
-    assert trained.identity()['counter_update'] == 'atomic'
-    assert trained.identity()['pgo'] == 'generate'
-    assert trained.cache_identity() != ordinary.cache_identity()
-    with pytest.raises(SystemExit):
-        options('--pgo-generate', 'profiles', '--pgo-use', 'campaign.profdata')
-
-
-def test_archive_flags_bind_profile_bytes_without_binding_a_temporary_staging_root(tmp_path):
-    def captured(root, digest):
-        build = tmp_path / root
-        build.mkdir()
-        profile = f'C:/{root}/{digest}.profdata'
-        (build / 'compile_commands.json').write_text(json.dumps([{
-            'file': 'C:/generated/unit.cpp',
-            'arguments': ['C:/clang++.exe', '-c', 'C:/generated/unit.cpp', '-o', 'unit.obj',
-                          '-fprofile-use=' + profile, '-DAT1_PGO_PROFILE_SHA256=' + digest],
-        }]))
-        return builder.game_compile_commands(build, 'C:/generated', 'C:/runtime/include',
-                                             'C:/clang++.exe', 'windows-x64', profile)
-    first = captured('first', 'a' * 64)
-    assert first == captured('other-workspace', 'a' * 64)
-    assert first != captured('new-profile', 'b' * 64)
 
 
 def compiler_tools():
@@ -280,7 +135,7 @@ def test_pgo_training_and_use_with_matching_llvm_tools(tmp_path):
     assert result.returncode == 0, result.stdout + result.stderr
     subprocess.run([cmake, '--build', str(optimized), '--parallel', '2'], check=True, capture_output=True, timeout=180)
     subprocess.run([str(optimized / ('player.exe' if os.name == 'nt' else 'player'))], check=True)
-    before = policy.digest(merged)
+    before = hashlib.sha256(merged.read_bytes()).hexdigest()
     commands_before = (optimized / 'compile_commands.json').read_text()
     assert 'AT1_PGO_PROFILE_SHA256=' + before in commands_before
     # Direct CMake users have no content-addressed Python workspace. Replacing
@@ -289,7 +144,7 @@ def test_pgo_training_and_use_with_matching_llvm_tools(tmp_path):
     subprocess.run([str(build / ('player.exe' if os.name == 'nt' else 'player'))], check=True)
     subprocess.run([profdata, 'merge', '-o', str(merged), *map(str, sorted(profiles.glob('*.profraw')))],
                    check=True, capture_output=True)
-    after = policy.digest(merged)
+    after = hashlib.sha256(merged.read_bytes()).hexdigest()
     assert after != before
     subprocess.run([cmake, '--build', str(optimized), '--parallel', '2'], check=True, capture_output=True, timeout=180)
     commands_after = (optimized / 'compile_commands.json').read_text()

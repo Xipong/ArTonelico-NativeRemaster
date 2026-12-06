@@ -121,10 +121,11 @@ def test_native_source_omits_unused_external_binding(fixture):
         assert 'config/gs-portable-source-binding.json' not in z.namelist()
 
 
-def test_verify_mode_cannot_be_overridden_by_cli(fixture, capsys):
-    port.export(arguments(fixture))
-    with pytest.raises(SystemExit):
-        port.parser().parse_args(['--verify', str(fixture.destination), '--native-only'])
+@pytest.mark.parametrize('export_mode', ['--player', '--source-only'])
+def test_verify_mode_cannot_be_overridden_by_cli(export_mode):
+    with pytest.raises(SystemExit) as error:
+        port.parser().parse_args(['--verify', 'archive.zip', export_mode])
+    assert error.value.code == 2
 
 
 def test_native_cli_requires_no_gs_flags(fixture, capsys):

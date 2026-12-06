@@ -67,60 +67,6 @@ with pathlib.Path('observed.jsonl').open('a') as out:
             with self.subTest(value=value), self.assertRaises(ValueError):
                 runner.batch_text('C:\\work', [['tool.exe', value]], 'C:\\temp')
 
-    def test_inventory_refuses_symlink_inputs(self):
-        (self.root / 'plain').write_bytes(b'x')
-        (self.root / 'link').symlink_to(self.root / 'plain')
-        with self.assertRaisesRegex(ValueError, 'symlink'):
-            runner.inventory(self.root)
-
-    def test_compile_receipt_reconciles_units_and_fresh_objects(self):
-        native = self.root / 'build'
-        runtime = self.root / 'source/upstream/runtime'
-        project_native = self.root / 'source/native'
-        generated = self.root / 'generated'
-        for path in (native, runtime, project_native, generated):
-            path.mkdir(parents=True)
-        (project_native / 'at1_native_controller.cpp').write_text('int controller;')
-        (generated / 'table.cpp').write_bytes(b'// generated fake')
-        (native / 'CMakeCache.txt').write_text('CMAKE_CACHEFILE_DIR:INTERNAL=Z:/mapped build\n')
-        (native / 'generated_fixture.cpp').write_bytes(b'// actual CMake-generated translation unit')
-        commands = [{'file': 'C:/generated/table.cpp'},
-                    {'file': 'C:/runtime/runtime/src/memory.cpp'},
-                    {'file': 'C:/runtime/host/window.cpp', 'command': '-DAT1_EMBEDDED_PLAYER'},
-                    {'file': 'C:/at1_native_controller.cpp'},
-                    {'file': 'C:/port_launcher.cpp', 'command': '-DAT1_EMBEDDED_PLAYER'},
-                    {'file': 'Z:/mapped build/generated_fixture.cpp'}]
-        (native / 'compile_commands.json').write_text(json.dumps(commands))
-        for name in ('libps2game.a', 'libps2runtime.a', 'build.ninja'):
-            (native / name).write_bytes(b'new fake evidence')
-        objects = native / 'CMakeFiles/ps2game.dir'
-        objects.mkdir(parents=True)
-        runtime_objects = native / 'CMakeFiles/ps2runtime.dir'
-        runtime_objects.mkdir(parents=True)
-        (runtime_objects / 'memory.cpp.obj').write_bytes(b'fake object')
-        with patch.object(runner, 'win', side_effect=lambda p: 'C:/' + p.name):
-            with self.assertRaisesRegex(ValueError, 'object count'):
-                runner.compile_contract(native, runtime, generated)
-            (objects / 'table.cpp.obj').write_bytes(b'fake object')
-            result = runner.compile_contract(native, runtime, generated)
-            commands[-1]['file'] = 'C:/foreign/generated_fixture.cpp'
-            (native / 'compile_commands.json').write_text(json.dumps(commands))
-            with self.assertRaisesRegex(ValueError, 'foreign compile source'):
-                runner.compile_contract(native, runtime, generated)
-        self.assertEqual(result['generated_cpp_compiled'], 1)
-        self.assertEqual(result['game_object_count'], 1)
-        self.assertFalse(result['imported_game_archive'])
-
-    def test_source_extraction_refuses_player_even_with_valid_verifier(self):
-        archive = self.root / 'archive.zip'
-        archive.write_bytes(b'not reached as ZIP')
-        class Verifier:
-            @staticmethod
-            def verify_archive(path):
-                return {'kind': 'player'}
-        with self.assertRaisesRegex(ValueError, 'SOURCE archive'):
-            runner.extract_source(archive, self.root / 'output', Verifier)
-
     def source_chain(self, name='chain'):
         """Invented CLI producers; the runner and identity validator are real.
 

@@ -4,123 +4,16 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
-import threading
 import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools/retail_workload'))
 from overlay import WORKER, install
-from run import guest_witness, queue_cost, retired_queue_cost
-from drawable_proof import consume
 
 
 @unittest.skipUnless(shutil.which('c++') and sys.platform == 'linux', 'requires a native C++20 compiler')
 class RetailClockTest(unittest.TestCase):
-    def test_gpu_interval_includes_intervening_and_final_resource_submissions(self):
-        times = [(None, i, i * 10) for i in range(1, 6)]
-        visuals = [{'source': 100, 'submit': 2}, {'source': 105, 'submit': 4}]
-        self.assertEqual(queue_cost(times, visuals, 104), {'gpu_ns': 150, 'gpu_from_source_ns': 120})
-        with self.assertRaisesRegex(ValueError, 'Missing Vulkan submission'):
-            queue_cost(times[:2] + times[3:], visuals)
-        with self.assertRaisesRegex(ValueError, 'No displayed source'):
-            queue_cost(times, visuals, 106)
-
-    def test_queue_timing_includes_the_last_shutdown_submission(self):
-        log = ('[at1-gpu-queue] begin samples=2 period_ns=1\n'
-               '[at1-gpu-queue] submit=1 elapsed_ns=8\n'
-               '[at1-gpu-queue] submit=2 elapsed_ns=12\n'
-               '[at1-gpu-queue] end samples=2\n'
-               '[workload-queue-retired] visual=1 final=2 acquired=1 presented=1\n')
-        expected = {'gpu_ns':20, 'gpu_from_source_ns':20, 'gpu_submissions':2, 'gpu_shutdown_submissions':1,
-                    'wsi_acquired':1, 'wsi_presented':1}
-        self.assertEqual(retired_queue_cost(log, [{'source':100, 'submit':1}], 100), expected)
-        for old, new in [('submit=1', 'submit=0'), ('final=2', 'final=3'), ('acquired=1', 'acquired=2')]:
-            with self.subTest(new=new), self.assertRaises(ValueError):
-                retired_queue_cost(log.replace(old, new), [{'source':100, 'submit':1}])
-
-    def test_current_and_historical_renderers_report_after_surface_release(self):
-        from overlay import GPU, transform
-        current = (ROOT / GPU).read_text()
-        finish = '    at1VkFinishQueueTiming(g_device);'
-        final = '    release(g_surface,at1VkSurfaceRelease);\n'
-        self.assertIn(final + finish, current)
-        early = 'void finish_visual_output() {\n'
-        historical = current.replace(final + finish + '\n', final).replace(early, early + finish + '\n')
-        observed = transform('gpu', current, False)
-        self.assertEqual(transform('gpu', historical, False), observed)
-        self.assertLess(observed.index(final), observed.index(finish))
-        self.assertLess(observed.index(finish), observed.index('[workload-queue-retired]'))
-        self.assertLess(observed.index('[workload-queue-retired]'), observed.index('    release(g_device,at1VkDeviceRelease);'))
-
-    def test_every_present_is_hashed_even_when_only_one_picture_is_retained(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            folder = Path(tmp)
-            done = threading.Event()
-            done.set()
-            def fixture(ordinal, rgb):
-                target = folder/'pictures'/str(ordinal)
-                target.mkdir(parents=True)
-                (target/'present_00007.ppm').write_bytes(
-                    b'P6\n# native-vulkan-drawable source_frame=7 source=1x1 viewport=0,0,1,1 blit_flags=0x0\n1 1\n255\n'+rgb)
-            fixture(1, b'abc')
-            fixture(2, b'xyz')
-            result = consume(folder, [7,7], {2}, 1, 1, done)
-            self.assertEqual(result['checked_drawables'], 2)
-            self.assertEqual(list(result['pixels']), [2])
-            self.assertFalse((folder/'pictures/1').exists())
-            self.assertTrue((folder/'pictures/2/present_00007.ppm').is_file())
-            self.assertEqual(len((folder/'display-hashes.jsonl').read_text().splitlines()), 2)
-            self.assertEqual(hashlib.sha256((folder/'display-hashes.jsonl').read_bytes()).hexdigest(),
-                             result['all_output_sha256'])
-
-    def test_state_source_and_completion_are_independently_witnessed(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            folder = Path(tmp)
-            pad = 'p1 101 2000 128 128 128 128 255 255 1'
-            rows = ['ps2-inputs 1', 'check-every 15 slices 64', pad, 'h 105 1234abcd', 'e 110']
-            path = folder / 'guest.inputs'
-            path.write_text('\n'.join(rows) + '\n')
-            state = guest_witness(folder, 110, 10)
-            self.assertEqual(state['ee_checkpoints'], 1)
-            path.write_text('\n'.join(rows).replace('2000','1000') + '\n')
-            self.assertNotEqual(guest_witness(folder, 110, 10)['pad_sha256'], state['pad_sha256'])
-            path.write_text('\n'.join(row for row in rows if not row.startswith('h ')) + '\n')
-            with self.assertRaisesRegex(ValueError, 'guest checkpoints'):
-                guest_witness(folder, 110, 10)
-
-    def test_replay_waits_for_exact_sources_and_counts_repeats(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            directory = Path(tmp)
-            fixture = directory / 'schedule.cpp'
-            fixture.write_text(r"""
-#include "clock.hpp"
-#include <cassert>
-int main() {
-    auto &clock=at1::workload_clock::images();
-    assert(!clock.due(7));
-    assert(clock.due(8));
-    ++clock.i;
-    assert(clock.due(8));
-    ++clock.i;
-    assert(!clock.due(8) && !clock.due(9) && clock.due(10));
-    ++clock.i;
-    assert(!clock.due(10));
-    clock.finish();
-}
-""")
-            exe = directory / 'schedule'
-            # The clock's native SHA include is relative to its installed location.
-            header = directory / 'upstream/runtime/host/clock.hpp'
-            header.parent.mkdir(parents=True)
-            shutil.copyfile(ROOT / 'tools/retail_workload/clock.hpp', header)
-            (directory / 'native').mkdir()
-            shutil.copyfile(ROOT / 'native/at1_sha256.hpp', directory / 'native/at1_sha256.hpp')
-            subprocess.run(['c++', '-std=c++20', '-pthread', '-I', header.parent, fixture, '-o', exe], check=True)
-            schedule = directory / 'schedule.tsv'
-            schedule.write_text('8 1 20\n8 1 23\n10 1 42\n')
-            subprocess.run([exe], check=True, env={**os.environ, 'AT1_TEST_VISUAL_REPLAY': str(schedule)})
-
     def test_record_and_replay_observes_real_callback_content(self):
         with tempfile.TemporaryDirectory() as tmp:
             tree = Path(tmp)

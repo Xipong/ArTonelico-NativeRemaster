@@ -65,10 +65,12 @@ int main() {
             return 35;
         }
         const int result = GetLastError() == ERROR_SHARING_VIOLATION ? 0 : 36;
-        if (std::getenv("AT1_TEST_THREADED_EXIT")) {
+        if (const auto *requested = std::getenv("AT1_TEST_THREADED_EXIT")) {
+            const int code = result ? result : std::atoi(requested);
             std::fflush(nullptr);
-            port::complete_embedded_window(result);
-            std::_Exit(result);
+            port::complete_embedded_window(code);
+            port::complete_embedded_window(code);
+            std::_Exit(code);
         }
         return result;
     }, nullptr);
@@ -230,12 +232,14 @@ def run(layout: Path):
                 if name == "dry-run":
                     assert "PS2_PRESENT_CAPTURE_DIR" not in payload["environment"]
                     assert "PS2_PRESENT_CAPTURE_FRAMES" not in payload["environment"]
-        case = launch(exe, work, out / "threaded-exit.stdout", [], dict(env, AT1_TEST_THREADED_EXIT="1"), 40)
-        proof["cases"]["threaded-exit"] = case
-        status, payload = json.loads(case["broker"]), json.loads(case["stdout"])
-        assert status["child_exit_code"] == payload["child_exit_code"] == 0
-        log_path = Path(subprocess.check_output(["wslpath", "-u", payload["log"]], text=True).strip())
-        assert f"runtime PID={status['pid']}" in log_path.read_text()
+        for code in (0, 7):
+            name = f"threaded-exit-{code}"
+            case = launch(exe, work, out / (name + ".stdout"), [], dict(env, AT1_TEST_THREADED_EXIT=str(code)), 40)
+            proof["cases"][name] = case
+            status, payload = json.loads(case["broker"]), json.loads(case["stdout"])
+            assert status["child_exit_code"] == payload["child_exit_code"] == code
+            log_path = Path(subprocess.check_output(["wslpath", "-u", payload["log"]], text=True).strip())
+            assert f"runtime PID={status['pid']}" in log_path.read_text()
 
         staged_data = game / "Данные игрока"
         captures = staged_data / "Кадры с пробелом"

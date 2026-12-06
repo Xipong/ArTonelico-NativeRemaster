@@ -24,7 +24,7 @@ For high tiles with disjoint ink, direct source-cell integration can avoid an in
 
 | Question | Narrowest check |
 | --- | --- |
-| Are advances, tile conversion and fit correct? | [Fixed-point pen](../../../tests/ui/test_native_text_pen.py), [exact PC tiles](../../../tests/ui/test_pc_caption_font.py), [ink bounds and dedup collisions](../../../tests/ui/test_native_ui_ink_bounds.py). |
+| Are captions legible? | [Caption fonts](../../../tests/ui/test_native_caption_font.py) and [dialogue ink](../../../tests/ui/test_native_dialogue_ink.py) exercise the rendered text. |
 | Did a real page publish the right geometry and preserve its source continuation? | [Page producer and submission](../../../tests/ui/test_native_ui.py), [retail page lifecycle](../../../tests/test_native_system_page.py). A typed layer or recording sink is not a gameplay screenshot. |
 | Does the window shader sample correctly? | [Offscreen runner](../../../tests/run_window_ui_vulkan.py): use `--work-dir` with an owned output directory and `--backend vulkan`. The current window shader and native canvas encoder are compared against a source-cell oracle at several window sizes, including high DPI. It does not replay the former GS compute ABI or retail captions. |
 

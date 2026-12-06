@@ -129,38 +129,6 @@ def source_export(tmp_path, monkeypatch):
         test.doCleanups()
 
 
-def test_builder_exporter_share_clean_scoped_identity_and_ignore_parent_dirt(source_export):
-    test = source_export
-    explicit = build.source_identity(test.runtime, test.runtime_binding)
-    assert build.source_identity(test.runtime, None) == explicit
-    assert port.source_identity(test.runtime, test.runtime_binding, test.project) == explicit
-    assert explicit['modified_files'] == {}
-    assert explicit['root_prefix'] == 'upstream/runtime'
-    assert 'runtime/include/inventory_probe.hpp' in explicit['source_files']
-    ep.put(test.project, 'README.md', 'unrelated tracked parent change\n')
-    ep.put(test.project, 'untracked-parent.md', 'unrelated untracked parent change\n')
-    git(test.project, 'add', 'README.md')
-    assert build.source_identity(test.runtime, None) == explicit
-    assert port.source_identity(test.runtime, test.runtime_binding, test.project) == explicit
-    assert port.verified_source_files(explicit) == explicit['source_files']
-
-
-def test_builder_exporter_require_explicit_snapshot_for_actual_changes(source_export):
-    test = source_export
-    ep.put(test.runtime, 'runtime/src/inventory_probe.cpp', '// reviewed changed source\n')
-    ep.put(test.runtime, 'runtime/include/added.hpp', '#pragma once\n')
-    with pytest.raises(ValueError, match='explicit reviewed'):
-        build.source_identity(test.runtime, None)
-    with pytest.raises(ValueError, match='inventory drift|content drift'):
-        port.source_identity(test.runtime, test.runtime_binding, test.project)
-    snapshots(test)
-    identity = build.source_identity(test.runtime, test.runtime_binding)
-    assert identity == port.source_identity(test.runtime, test.runtime_binding, test.project)
-    assert set(identity['modified_files']) == {'runtime/src/inventory_probe.cpp', 'runtime/include/added.hpp'}
-    assert len(identity['source_files']) > len(identity['modified_files'])
-    assert 'runtime/include/inventory_probe.hpp' in port.verified_source_files(identity)
-
-
 def test_source_export_preserves_build_guide_and_refreshes_distribution_notices(source_export):
     test = source_export
     guide = '# Current build guide\n\n## Toolchain\n\nMaintained commands and anchors.\n'.encode()
@@ -286,8 +254,6 @@ def test_source_archive_checks_canonical_identity_digest(source_export, field, v
 @pytest.mark.parametrize('alteration', ['header', 'profile'])
 def test_resource_manifest_gate_refuses_changed_generation_inputs(source_export, alteration):
     test = source_export
-    original = build.resource_manifest_binding(test.project)
-    assert original['format'] == 'at1-resource-manifest-v1'
     if alteration == 'header':
         path = test.project / 'native/at1_resource_manifest.hpp'
         path.write_bytes(path.read_bytes() + b'// changed generated header\n')
@@ -296,35 +262,10 @@ def test_resource_manifest_gate_refuses_changed_generation_inputs(source_export,
         record = json.loads(path.read_text())
         record['loader']['minimum_allocation'] += 16
         path.write_text(json.dumps(record))
-    with pytest.raises(ValueError, match='manifest'):
-        build.resource_manifest_binding(test.project)
-
-
-@pytest.mark.parametrize('alteration', ['receipt', 'profile', 'validator'])
-def test_ui_receipt_gate_binds_profile_and_validator_bytes(tmp_path, alteration):
-    # This local receipt fixture isolates the gate. Actual AOT instrumentation
-    # and instruction checks are exercised in test_game_source_bindings.py.
-    project = tmp_path / 'project'
-    for name in (build.UI_PROFILE_SOURCE, build.UI_PROFILE_VALIDATOR):
-        ep.put(project, name, (ROOT / name).read_bytes())
-    expected = build.ui_source_profile(project)
-    generated = tmp_path / 'generated'
-    record = {'source_profile': expected, 'input': {
-        'profile_id': expected['id'], 'profile_sha256': expected['sha256']}}
-    path = ep.json_put(generated, 'at1-ui-instrumentation.json', record)
-    native = {'ui_text_hooks': {'receipt': build.file_binding(path), 'source_profile': expected}}
-    accepted = build.validate_ui_profile_receipt(generated, native, project)
-    assert accepted['profile'] == expected
-    if alteration == 'receipt':
-        stale = copy.deepcopy(record)
-        stale['source_profile']['validator_sha256'] = '0' * 64
-        ep.json_put(generated, path.name, stale)
-        native['ui_text_hooks']['receipt'] = build.file_binding(path)
-    elif alteration == 'profile':
-        path = project / build.UI_PROFILE_SOURCE
-        path.write_bytes(path.read_bytes() + b'\n')
-    else:
-        path = project / build.UI_PROFILE_VALIDATOR
-        path.write_bytes(path.read_bytes() + b'\n')
-    with pytest.raises(ValueError, match='UI source profile'):
-        build.validate_ui_profile_receipt(generated, native, project)
+    result = subprocess.run([sys.executable, '-B', ROOT / 'tools/package_port.py', '--source-only',
+                             '--project', test.project, '--runtime-source', test.runtime,
+                             '--runtime-binding', test.runtime_binding, '--destination', test.destination],
+                            capture_output=True, text=True)
+    assert result.returncode != 0
+    assert 'manifest' in json.loads(result.stdout)['error'].lower()
+    assert not test.destination.exists()

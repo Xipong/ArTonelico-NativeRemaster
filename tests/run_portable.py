@@ -39,16 +39,12 @@ EXCLUDED = {
                     'tests/test_native_name_text.py', 'tests/test_native_opening_payload.py'),
                    'Requires historical retail AOT, RPK and/or authored translation fixtures outside the repository.'),
     'tests/test_help_texture_native.py': 'Requires prior Windows PLAYER receipt and retail HELP texture fixture.',
-    'tests/test_inspect_art_trace.py': 'Requires previously captured retail art trace outside the repository.',
     'tests/test_native_art_trace.py': 'Requires historical capture/retail artifacts and Windows interop.',
 }
 # Fixture and vendored sources are not active suite directories.
 NON_SUITE_DIRECTORIES = frozenset(('fixtures', 'vendor', '__pycache__'))
 # Node IDs here use the same repo-relative paths as pytest.
 DESELECTED = {}
-# Only reviewed, assertion-bearing CPU/source scripts belong here. Normal
-# discovery still uses pytest; a __main__ block alone is not driver metadata.
-STANDALONE = {'tests/input/test_pointer_aspect_gate.py': 'main'}
 SUITE_TIMEOUT = 600
 LOG_LIMIT = 16_384
 EXCERPT_LIMIT = 4_096
@@ -386,34 +382,25 @@ def run_suite(path: Path, output: Path, compiler: str, aot: dict, elf: Path, *,
     # Mirror the source path, including .py: same-named suites in different
     # directories must never share scratch, even during parallel execution.
     directory = output / name
-    driver = 'standalone' if name in STANDALONE else 'pytest'
-    log = directory / (driver + '.log')
+    log = directory / 'pytest.log'
     xml = directory / 'results.xml'
     relative = name
     command = [sys.executable, '-B', '-u']
-    if driver == 'standalone':
-        # Invoke the registered callable: a missing/renamed main is a failure,
-        # rather than a zero-work process quietly exiting successfully.
-        command += ['-c', 'import runpy, sys; from pathlib import Path; '
-                    'sys.path.insert(0, str(Path(sys.argv[1]).parent)); '
-                    'raise SystemExit(runpy.run_path(sys.argv[1])[sys.argv[2]]())',
-                    relative, STANDALONE[name]]
+    # This driver sets its own pytest options. Keep the checkout's node
+    # IDs and conftests, not configuration from a containing workspace.
+    if case_shard:
+        command += ['-c', 'import sys; sys.path.insert(0, "tests"); '
+                    'from run_portable import pytest_shard; '
+                    'raise SystemExit(pytest_shard(sys.argv[1], sys.argv[2:]))',
+                    f'{case_shard[0]}/{case_shard[1]}']
     else:
-        # This driver sets its own pytest options. Keep the checkout's node
-        # IDs and conftests, not configuration from a containing workspace.
-        if case_shard:
-            command += ['-c', 'import sys; sys.path.insert(0, "tests"); '
-                        'from run_portable import pytest_shard; '
-                        'raise SystemExit(pytest_shard(sys.argv[1], sys.argv[2:]))',
-                        f'{case_shard[0]}/{case_shard[1]}']
-        else:
-            command += ['-m', 'pytest']
-        command += ['-q', '-rs', '-p', 'no:cacheprovider',
-                    '-c', os.devnull, '--rootdir=.', '--confcutdir=.',
-                    '-o', 'junit_logging=out-err', '-o', 'junit_log_passing_tests=false',
-                    relative, '--junitxml=' + str(xml)]
-        command.extend('--deselect=' + node for node in DESELECTED if node.startswith(name + '::'))
-    entry = {'suite': name, 'driver': driver, 'command': [Path(sys.executable).name,
+        command += ['-m', 'pytest']
+    command += ['-q', '-rs', '-p', 'no:cacheprovider',
+                '-c', os.devnull, '--rootdir=.', '--confcutdir=.',
+                '-o', 'junit_logging=out-err', '-o', 'junit_log_passing_tests=false',
+                relative, '--junitxml=' + str(xml)]
+    command.extend('--deselect=' + node for node in DESELECTED if node.startswith(name + '::'))
+    entry = {'suite': name, 'driver': 'pytest', 'command': [Path(sys.executable).name,
              *(redact(arg, output, elf) for arg in command[1:])],
              'status': 'failed', 'returncode': None}
     if case_shard:
@@ -436,11 +423,6 @@ def run_suite(path: Path, output: Path, compiler: str, aot: dict, elf: Path, *,
         return entry
     if code is None:
         entry.update(failure_reason='timeout', timeout_seconds=SUITE_TIMEOUT)
-    elif driver == 'standalone':
-        if code == 0:
-            entry['status'] = 'passed'
-        else:
-            entry['failure_reason'] = 'standalone_exit'
     else:
         try:
             entry.update(summary(xml, output, elf), junit_status='parsed')
@@ -509,11 +491,11 @@ def main() -> int:
         selected = {} if args.prepare_aot else select_suites(discovered, args.suite)
     except ValueError as error:
         parser.error(str(error))
-    if args.case_shard and (len(selected) != 1 or not args.suite or next(iter(selected)) in STANDALONE):
+    if args.case_shard and (len(selected) != 1 or not args.suite):
         parser.error('--case-shard requires exactly one explicitly selected pytest suite')
     report = {'scope': 'Portable CPU, source bindings and build/export fixtures; no full game/GPU/Windows acceptance.',
               'selected': list(selected), 'excluded_suites': {n: EXCLUDED[n] for n in discovered if n in EXCLUDED},
-              'drivers': {name: 'standalone' if name in STANDALONE else 'pytest' for name in selected},
+              'drivers': dict.fromkeys(selected, 'pytest'),
               'deselected_tests': DESELECTED, 'suites': [], 'status': 'started'}
     if args.case_shard:
         report['case_shard'] = f'{args.case_shard[0]}/{args.case_shard[1]}'
@@ -571,8 +553,7 @@ def main() -> int:
         # if workers finish in a different order or CI interrupts the run.
         report['suites'] = [completed[name] for name in selected if name in completed]
         save_summary(output, report)
-        detail = entry.get('failure_reason') or (f"{entry['tests']} tests, {entry['skipped']} skipped"
-                                               if entry['driver'] == 'pytest' else 'standalone')
+        detail = entry.get('failure_reason') or f"{entry['tests']} tests, {entry['skipped']} skipped"
         print(f"{name}: {entry['status']} ({detail})", flush=True)
 
     # Explicit suite order lets CI start long witnesses first. The summary
@@ -592,8 +573,7 @@ def main() -> int:
                         for key in ('tests', 'failures', 'errors', 'skipped')}
     report['totals']['passed'] = report['totals']['tests'] - sum(
         report['totals'][key] for key in ('failures', 'errors', 'skipped'))
-    report['standalone_totals'] = {status: sum(s['driver'] == 'standalone' and s['status'] == status
-                                             for s in report['suites']) for status in ('passed', 'failed')}
+    report['standalone_totals'] = {'passed': 0, 'failed': 0}
     report['status'] = 'passed' if all(s['status'] in ('passed', 'skipped') for s in report['suites']) and report.get('aot', {}).get('status', 'passed') == 'passed' else 'failed'
     report['elapsed_seconds'] = round(time.monotonic() - started, 3)
     save_summary(output, report)
