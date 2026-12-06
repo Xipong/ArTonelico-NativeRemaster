@@ -88,29 +88,15 @@ bool read_native_surface_pixels(At1VkTexture texture,unsigned width,unsigned hei
         next.image=image;
         const hitch_history::Scope capture("capture-readback","graphics",frame_count(),
             std::uint64_t(image.width)*image.height*4,rgb_bytes);
-        if(!g_commands.empty() || hw::scene_pending())submit();
-        // Join the CPU submit handoff to preserve queue order. The readback
-        // waits for this transfer's exact submission receipt.
+        CaptureSuffix suffix{image};
+        while(submit_until(PresentationClock::time_point::max(),&suffix)!=SourceProgress::complete) {}
+        // Joining this handoff publishes the exact submission index before
+        // the stack-owned suffix retires. GPU completion is a separate wait.
         post::drain();
-        g_live_submissions.admit();
-        const auto encoder=at1VkBeginEncoding(g_device);
-        if(!encoder)throw std::runtime_error("Cannot begin native capture readback");
-        try {
-            g_capture_readback.encode(encoder,image.color,image.width,image.height,image.scale,image.x_scale);
-        } catch(...) {at1VkEncoderRelease(encoder);throw;}
-        const auto commands=at1VkEncoderFinish(encoder);
-        at1VkEncoderRelease(encoder);
-        if(!commands)throw std::runtime_error("Cannot finish native capture readback");
-        At1VkSubmissionIndex producing{};
-        try {
-            require_live_device();
-            producing=g_live_submissions.submit(commands);
-        } catch(...) {at1VkCommandBufferRelease(commands);throw;}
-        at1VkCommandBufferRelease(commands);
         {
             const hitch_history::Scope wait("capture-readback-wait","graphics",frame_count(),rgb_bytes);
             auto rgb=std::make_shared<std::vector<std::uint8_t>>();
-            if(!g_capture_readback.read(producing,*rgb,wait_for_readback))return {};
+            if(!g_capture_readback.read(suffix.submission,*rgb,wait_for_readback))return {};
             next.rgb=std::move(rgb);
         }
         cache=std::move(next);

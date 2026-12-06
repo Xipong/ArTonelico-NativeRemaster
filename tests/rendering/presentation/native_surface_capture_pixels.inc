@@ -92,8 +92,16 @@ void native_surface_capture_pixels() {
                 need(std::equal(expected.begin(),expected.end(),result.begin()+i*3),
                      "native capture lost current bank pixels");
         };
+        gpu::wait_idle();
+        const auto before_capture=at1VkDeviceGetCompletedSubmissionIndex(g_device);
         gpu::publish_display(owner.turn(2,{true,0x80315273u,0x1234u}));
         check_solid(0,0x315273u);
+        const auto capture_submission=at1VkDeviceGetCompletedSubmissionIndex(g_device);
+        need(capture_submission==before_capture+1,
+             "capture must read newly painted pixels in the producing submission");
+        check_solid(0,0x315273u,624,432);
+        need(at1VkDeviceGetCompletedSubmissionIndex(g_device)==capture_submission,
+             "another tile from the same color version submitted a readback");
         need(read_sample(held.color,held_x,held_y)==old,"later writer changed a held capture lease");
         const auto cleared=hw::scene_read_color(resources->colors[0].value);
         gpu::upload_surface_rgb24(resources->colors[0].value,logical_w,logical_h,{},true,snapshot);
