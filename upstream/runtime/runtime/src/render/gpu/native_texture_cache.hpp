@@ -222,11 +222,15 @@ class TextureDecoder {
             retained_bytes_+=value->bytes;
         }
     }
-    template<class Map>
-    std::shared_ptr<DecodedTexture> reuse(Map &entries,const typename Map::key_type &key) {
+    template<class Map,class SourceOwner>
+    std::shared_ptr<DecodedTexture> reuse(Map &entries,const typename Map::key_type &key,
+                                          const SourceOwner &source) {
         const auto found=entries.find(key);
         if(found==entries.end())return {};
         if(auto value=found->second.resident.lock()) {
+            // A history hit can republish identical bytes after their previous
+            // logical lifetime ended, while the decoded allocation is still warm.
+            if(found->second.source.expired())found->second.source=source;
             retain(found->second,value);
             return value;
         }
@@ -327,7 +331,9 @@ public:
     // mip can store every authored ceil-halved source level.
     std::shared_ptr<DecodedTexture> acquire(const native_image::Texture &source) {
         const auto key=source.decoded_key();
-        if(auto value=reuse(owned_,key))return value;
+        const auto &image=source.images[0];
+        const auto &published=image->pixel_source ? image->pixel_source : image;
+        if(auto value=reuse(owned_,key,published))return value;
         const hitch_history::Scope prepare("texture-prepare","graphics",tail_trace::source_frame,
             source.images[0] ? source.images[0]->id : 0,std::uint64_t(source.width)*source.height);
         const auto mip_extent=1u<<(source.levels-1);
@@ -406,7 +412,7 @@ public:
         // The interner only holds weak palette identities. Keep the identity
         // reusable as long as the corresponding sampled result can be reused.
         value->palette=source.palette;
-        remember(owned_,key,value,source.images[0]->pixels,layout);
+        remember(owned_,key,value,published,layout);
         return value;
     }
 
@@ -417,7 +423,7 @@ public:
         const bool transcode=compressed && (!supports_bc_ || (source->format==3 && exact_alpha));
         const ReplacementKey key{source->blocks.storage_identity(),source->blocks.data(),
             {source->width,source->height,source->format,transcode}};
-        if(auto value=reuse(replacements_,key))return value;
+        if(auto value=reuse(replacements_,key,key.payload))return value;
         const hitch_history::Scope prepare("texture-replacement-prepare","graphics",tail_trace::source_frame,
             source->blocks.size()*sizeof(std::uint32_t),std::uint64_t(source->width)*source->height);
         const At1VkTextureFormat formats[]{At1VkTextureFormat_BC1RGBAUnorm,At1VkTextureFormat_BC2RGBAUnorm,

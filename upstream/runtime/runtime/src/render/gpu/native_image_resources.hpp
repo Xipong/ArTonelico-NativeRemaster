@@ -59,6 +59,8 @@ struct Image {
     std::uint64_t id{}, revision{};
     std::uint32_t width{}, height{}, format{};
     std::shared_ptr<const ImagePixels> pixels;
+    // Logical aliases keep the first active publication of these pixels alive.
+    std::shared_ptr<const Image> pixel_source{};
     bool raw_rgba() const noexcept { return format == 0 || format == 0x30; }
     bool word_backed() const noexcept { return std::endian::native == std::endian::little && raw_rgba(); }
     std::span<const std::uint8_t> source_bytes() const noexcept {
@@ -149,7 +151,11 @@ class Registry {
     // Transfers can retire a source and immediately republish its pixels
     // under a different object. Keep a bounded history of proven values
     // independently of logical source lifetimes and decoded GPU residency.
-    using PixelHistory=std::multimap<std::size_t,std::shared_ptr<const Image>>;
+    struct HistoricalPixels {
+        Image content;
+        std::weak_ptr<const Image> published;
+    };
+    using PixelHistory=std::multimap<std::size_t,HistoricalPixels>;
     PixelHistory pixel_history_;
     std::deque<PixelHistory::iterator> pixel_order_;
     std::size_t pixel_bytes_{};
@@ -162,12 +168,12 @@ class Registry {
         if (bytes>pixel_budget)return;
         while (pixel_bytes_+bytes>pixel_budget || pixel_order_.size()>=1024) {
             const auto oldest=pixel_order_.front();
-            pixel_bytes_-=pixel_charge(*oldest->second->pixels);
+            pixel_bytes_-=pixel_charge(*oldest->second.content.pixels);
             pixel_history_.erase(oldest);
             pixel_order_.pop_front();
         }
         pixel_order_.emplace_back();
-        try { pixel_order_.back()=pixel_history_.emplace(hash,image); }
+        try { pixel_order_.back()=pixel_history_.emplace(hash,HistoricalPixels{*image,image}); }
         catch (...) { pixel_order_.pop_back(); throw; }
         pixel_bytes_+=bytes;
     }
@@ -321,12 +327,18 @@ public:
         const auto [first,last]=pixel_history_.equal_range(hash);
         for(auto it=first;it!=last;++it) {
             std::size_t at=0;
-            auto match=compare(*it->second,upload,bytes,odd_nibble,at);
+            auto match=compare(it->second.content,upload,bytes,odd_nibble,at);
             while(match==Match::partial) {
                 co_await std::suspend_always{};
-                match=compare(*it->second,upload,bytes,odd_nibble,at);
+                match=compare(it->second.content,upload,bytes,odd_nibble,at);
             }
-            if(match==Match::equal) {value->pixels=it->second->pixels;break;}
+            if(match==Match::equal) {
+                auto &entry=it->second;
+                value->pixels=entry.content.pixels;
+                value->pixel_source=entry.published.lock();
+                if(!value->pixel_source)entry.published=value;
+                break;
+            }
         }
         if(!value->pixels) {
             auto pixels=std::make_shared<ImagePixels>();

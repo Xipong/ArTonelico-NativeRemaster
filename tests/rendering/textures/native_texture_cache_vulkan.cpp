@@ -122,7 +122,7 @@ void retired_sampled_storage() {
     at1VkEncoderCopyTextureToBuffer(commands.get(),&src,&dst,&extent);
     original={};
     pixels_owner.reset();
-    f.images.clear();
+    f.images.release({1}); // leave the CPU content history intact
     const auto next=f.native(2,8,8,0x80222222u);
     auto next_gpu=f.decoder.acquire(next);
     require(next_gpu->texture!=handle,"an encoded but unsubmitted reader retains its texels");
@@ -149,7 +149,8 @@ void same_layout_retirement() {
         values[i]=f.decoder.acquire(sources[i]);
     }
     expect(f.gpu,values[0]->texture,0x80400000u); // complete every admission upload
-    f.images.clear(); // only the explicitly held sources retain the old pixel identities
+    // Keep CPU history populated as it is during gameplay. Each replacement
+    // displaces just its own source in the registry.
     const auto before=allocations;
     for(unsigned i=0;i<count;++i) {
         const auto texture=values[i]->texture;
