@@ -182,10 +182,11 @@ static void retained_sprite_damage_pixels() {
     const At1VkRgba8MipData mip{&texel,1};
     need(at1VkUploadRgba8MipChain(g_device,ink->texture,1,&mip),"upload immutable sprite texel");
     ink->alpha=pc_material::AlphaRange::constant(128);
+    constexpr std::uint64_t layout=1;
     const auto make_scene=[&](int x,std::shared_ptr<DecodedTexture> cutout={},
                               std::shared_ptr<DecodedTexture> front={},bool zero_depth=false,bool cursor=true) {
         auto scene=std::make_shared<OwnedScene>();
-        scene->device=g_device;scene->continuity=1;scene->projection=1.f;
+        scene->device=g_device;scene->continuity=1;scene->projection=1.f;scene->layout_generation=layout;
         scene->width=scene->logical_w=width;scene->height=scene->logical_h=height;
         scene->clear={8,16,36,90};
         const auto sprite=[&](float x,float y,float w,float h,float red,float alpha,bool masked=false,
@@ -218,7 +219,7 @@ static void retained_sprite_damage_pixels() {
         return scene;
     };
     auto planes=make_gen(width,height,width,height);
-    const auto target=visual::VisualTarget::retain({1,width,height},1,planes->color,planes->depth,0xffffffu);
+    const auto target=visual::VisualTarget::retain({layout,width,height},1,planes->color,planes->depth,0xffffffu);
     const auto paint=[&](OwnedScene &scene,const OwnedScene *previous,bool ordered=true,std::int64_t time=1) {
         measured_sprite_target=target->color();
         sprite_color_copies=sprite_passes=0;
@@ -327,7 +328,7 @@ static void retained_sprite_damage_pixels() {
         bank->published_scene=bank->pending_visual=screen;
         bank->visual_dirty=true;
         LOp seal{};
-        seal.g=bank.get();seal.picture=1;seal.picture_layout=1;seal.motion_epoch=LV.motion_epoch;
+        seal.g=bank.get();seal.picture=1;seal.picture_layout=layout;seal.motion_epoch=LV.motion_epoch;
         const auto enc=at1VkBeginEncoding(g_device);
         const auto publication=[&] {
             publish_visual_scene(enc,seal);
