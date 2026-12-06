@@ -122,20 +122,26 @@ inline void begin_native(Cpu &c) {
     if (movie && width==movie->geometry.decoded_width() && height==movie->geometry.decoded_height())
         track=active_subtitles(movie->record,picture,rate);
 
-    // Decode directly into the sampled image. An active subtitle needs a
-    // compact picture during composition, which fits in the same allocation.
-    const auto stride=track ? width : view_width;
+    // Subtitle geometry uses the decoded extent. Both the decoder and the
+    // compositor address rows in the final sampled image.
     out.pixels.resize(std::size_t(view_width)*view_height);
-    for (unsigned column=0;column<width/16;++column)
-        for (unsigned y=0;y<height;++y)
-            std::memcpy(out.pixels.data()+std::size_t(y)*stride+column*16,
-                        PS2_RAM+decoded+(std::size_t(column)*source_height+y)*64,64);
+    // Each source column is a stack of 64-byte lines. Finish a short band
+    // at a time so power-of-two destination rows do not evict one another.
+    constexpr unsigned band_rows=8;
+    for (unsigned top=0;top<height;top+=band_rows) {
+        const auto rows=std::min(band_rows,height-top);
+        for (unsigned column=0;column<width/16;++column) {
+            const auto *src=PS2_RAM+decoded+(std::size_t(column)*source_height+top)*64;
+            auto *dst=out.pixels.data()+std::size_t(top)*view_width+column*16;
+            for (unsigned row=0;row<rows;++row)
+                std::memcpy(dst+row*view_width,src+row*64,64);
+        }
+    }
     if (track)
         subtitles::apply(*track,movie->record,picture,rate,width,height,
-                         std::span(out.pixels).first(std::size_t(width)*height),movie->card_outline);
-    for (unsigned y=height;y-- > 0;) {
+                         std::span(out.pixels).first(std::size_t(view_width)*height),movie->card_outline,view_width);
+    for (unsigned y=0;y<height;++y) {
         auto *row=out.pixels.data()+std::size_t(y)*view_width;
-        if (track) std::memmove(row,out.pixels.data()+std::size_t(y)*width,width*sizeof(*row));
         std::fill(row+width,row+view_width,row[width-1]);
     }
     const auto *last=out.pixels.data()+std::size_t(height-1)*view_width;
