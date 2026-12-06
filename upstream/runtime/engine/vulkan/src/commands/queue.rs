@@ -322,7 +322,7 @@ pub unsafe extern "C" fn at1VkOnSubmissionComplete(
     poll(device, false, None);
 }
 pub(crate) unsafe fn poll(device: &Device, wait: bool, target: Option<u64>) -> bool {
-    let target = {
+    let wait_index = {
         let queue = device.state.lock();
         let target = target.unwrap_or(queue.last);
         if target > queue.last {
@@ -334,7 +334,7 @@ pub(crate) unsafe fn poll(device: &Device, wait: bool, target: Option<u64>) -> b
     };
     if wait {
         let semaphores = [device.timeline];
-        let values = [target];
+        let values = [wait_index];
         if let Err(error) = device.raw.wait_semaphores(
             &vk::SemaphoreWaitInfo::default()
                 .semaphores(&semaphores)
@@ -378,7 +378,7 @@ pub(crate) unsafe fn poll(device: &Device, wait: bool, target: Option<u64>) -> b
     {
         callbacks.push(queue.callbacks.pop_front().unwrap());
     }
-    let empty = completed >= queue.last;
+    let ready = completed >= target.unwrap_or(queue.last);
     drop(queue);
     drop(retired);
     for done in callbacks {
@@ -390,7 +390,7 @@ pub(crate) unsafe fn poll(device: &Device, wait: bool, target: Option<u64>) -> b
             );
         }
     }
-    empty
+    ready
 }
 unsafe fn cancel_lost(device: &Device) {
     let (callbacks, submissions, pending, uploads) = {
@@ -560,6 +560,44 @@ mod tests {
             drop(device);
             at1VkDeviceRelease(handle);
             at1VkInstanceRelease(context);
+        }
+    }
+
+    #[test]
+    #[ignore = "requires a Vulkan 1.3+ device"]
+    fn targeted_poll_reports_its_receipt_while_the_next_submission_is_blocked() {
+        use ash::vk::TaggedStructure;
+
+        unsafe {
+            let context = at1VkCreateInstance(ptr::null());
+            assert!(!context.is_null());
+            let handle = at1VkCreateDevice(context, ptr::null());
+            assert!(!handle.is_null());
+            let device = clone_handle::<Device, _>(handle);
+            let mut timeline = vk::SemaphoreTypeCreateInfo::default().semaphore_type(vk::SemaphoreType::TIMELINE);
+            let gate = device.raw.create_semaphore(
+                &vk::SemaphoreCreateInfo::default().push(&mut timeline), None).unwrap();
+
+            let first = submit(&device, &[]);
+            assert_ne!(first, 0);
+            let second = submit_with(&device, &[], |queue, info| {
+                let wait = [vk::SemaphoreSubmitInfo::default().semaphore(gate).value(1)
+                    .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)];
+                device.raw.queue_submit2(queue, &[info.wait_semaphore_infos(&wait)], vk::Fence::null())
+            });
+            assert_ne!(second, 0);
+            let waited = at1VkDevicePoll(handle, 1, &first);
+            let first_ready = at1VkDevicePoll(handle, 0, &first);
+            let second_ready = at1VkDevicePoll(handle, 0, &second);
+            let queue_idle = at1VkDevicePoll(handle, 0, ptr::null());
+
+            device.raw.signal_semaphore(&vk::SemaphoreSignalInfo::default().semaphore(gate).value(1)).unwrap();
+            assert_ne!(at1VkDevicePoll(handle, 1, &second), 0);
+            device.raw.destroy_semaphore(gate, None);
+            drop(device);
+            at1VkDeviceRelease(handle);
+            at1VkInstanceRelease(context);
+            assert_eq!((waited, first_ready, second_ready, queue_idle), (1, 1, 0, 0));
         }
     }
 

@@ -1295,8 +1295,9 @@ At1VkTexture at1VkTakeRetiredSampledTexture(At1VkTexture * owner, At1VkTextureFo
                                            uint32_t width, uint32_t height, uint32_t mipCount);
 void at1VkGetResourceCounts(At1VkDevice device, At1VkResourceCounts *counts);
 At1VkSubmissionIndex at1VkSubmit(At1VkDevice device, size_t commandCount, At1VkCommandBuffer const *commands);
+// Returns completion of the specified receipt, or queue idleness for a null receipt.
 At1VkBool at1VkDevicePoll(At1VkDevice device, At1VkBool wait, At1VkSubmissionIndex const *submissionIndex);
-/* Last fence completion already observed by the Vulkan; never polls or waits itself. */
+/* Last timeline completion observed by a poll; never polls or waits itself. */
 At1VkSubmissionIndex at1VkDeviceGetCompletedSubmissionIndex(At1VkDevice device);
 void at1VkSetLogCallback(At1VkLogCallback callback, void *userdata);
 void at1VkSetLogLevel(At1VkLogLevel level);
