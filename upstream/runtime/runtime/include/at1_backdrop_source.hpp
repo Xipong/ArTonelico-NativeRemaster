@@ -35,7 +35,7 @@ struct MenuCapture {
     ::at1::display_resources::RasterLease raster;
     std::shared_ptr<const ::at1::display_resources::CapturePixels> tiles;
     unsigned base{},next{};
-    ram_revision::Proof contents;
+    ram_revision::Proof contents{};
 
     void append(const ::at1::display_resources::CaptureSpan &span,unsigned buffer,
                 const ::at1::display_resources::CapturedTiles &capture) {
