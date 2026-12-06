@@ -3144,6 +3144,9 @@ struct DeferredScene {
     }
 };
 std::map<std::uint64_t,DeferredScene> native_targets;
+// Bulk replacement can withdraw a registration while earlier work still owns
+// its bank. Only those withdrawn identities need a later handoff check.
+std::vector<std::uint64_t> withdrawn_targets;
 std::vector<SceneSurfaceBinding> source_surfaces;
 std::map<std::uint64_t,std::shared_ptr<const SceneSurfaceValue>> saved_colors,saved_depths;
 std::map<std::uint64_t,std::weak_ptr<const void>> surface_owners;
@@ -5442,6 +5445,11 @@ void scene_surface_bindings(const std::array<SceneSurfaceBinding,2> &bindings) {
             throw std::runtime_error("Invalid native surface publication");
         live::native_targets.try_emplace(binding.color);
     }
+    auto &withdrawn=live::withdrawn_targets;
+    withdrawn.clear();
+    for(const auto &[color,bank]:live::native_targets)
+        if(std::ranges::find(bindings,color,&SceneSurfaceBinding::color)==bindings.end())
+            withdrawn.push_back(color);
     live::source_surfaces.assign(bindings.begin(),bindings.end());
     live::surface_owners.clear();
 }
@@ -5457,6 +5465,7 @@ void scene_surface_binding(const SceneSurfaceBinding &binding) {
     }
     live::source_surfaces.push_back(binding);
     live::native_targets.try_emplace(binding.color);
+    std::erase(live::withdrawn_targets,binding.color);
 }
 void scene_surface_owner(std::uint64_t resource,std::weak_ptr<const void> owner) {
     if(owner.expired() || !live::native_targets.contains(resource))
@@ -7742,7 +7751,7 @@ void scene_restore_surface_values(std::vector<SceneSurfaceValue> values) {
     scene_reset(true);
     if(SC.gen)LV.retired.push_back(std::move(SC.gen));
     for(auto *bank:retained_scenes())if(bank->gen)LV.retired.push_back(std::move(bank->gen));
-    native_targets.clear();
+    native_targets.clear();withdrawn_targets.clear();
     for(const auto &binding:source_surfaces)if(binding.color)native_targets.try_emplace(binding.color);
     for(auto &value:values) {
         const auto binding=std::ranges::find(source_surfaces,value.color_resource,&SceneSurfaceBinding::color);
@@ -14566,13 +14575,14 @@ void scene_submitted() {
         std::erase_if(source_surfaces,[&](const auto &surface){return surface.color==color;});
         it=surface_owners.erase(it);
     }
-    for (auto it=native_targets.begin();it!=native_targets.end();) {
+    std::erase_if(withdrawn_targets,[](std::uint64_t color) {
+        const auto it=native_targets.find(color);
+        if(it==native_targets.end())return true;
         const auto &bank=it->second;
-        const bool published=std::any_of(source_surfaces.begin(),source_surfaces.end(),
-            [&](const auto &surface){return surface.color==it->first;});
-        if (published || bank.owned() || (bank.gen && bank.gen.get()==SC.selection)) { ++it; continue; }
-        it=native_targets.erase(it);
-    }
+        if(bank.owned() || (bank.gen && bank.gen.get()==SC.selection))return false;
+        native_targets.erase(it);
+        return true;
+    });
     // After handoff, retired generations can supply spare backing. Earlier
     // commands own their views and run before any use by the next source.
     // make_gen still requires the separate presentation/alias lease to expire.
@@ -14644,7 +14654,7 @@ void scene_shutdown(bool descriptor_caches_alive) noexcept {
     LV.shadows.clear();
     for (auto &slot:LV.free_sources) slot.storage.reset();
     LV.last_shadow=nullptr;
-    native_targets.clear();
+    native_targets.clear();withdrawn_targets.clear();
     source_surfaces.clear(); surface_owners.clear(); saved_colors.clear(); saved_depths.clear();
     SC.gen.reset(); SC.selection=nullptr; SC.on=SC.valid=false;
     for (auto *buffer:{&LV.vbuf,&LV.sbuf,&LV.dummy_buf}) release(*buffer,memlog::del_buffer);

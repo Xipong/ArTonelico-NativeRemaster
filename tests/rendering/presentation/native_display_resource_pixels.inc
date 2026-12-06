@@ -113,6 +113,19 @@ void native_display_resource_pixels() {
     }
 
     reset();
+    {
+        const SceneSurfaceBinding withdrawn{0x12345000,0x12345200,PSMCT24,PSMZ16S,16,16,false};
+        auto restored=withdrawn;
+        ++restored.color;
+        hw::scene_surface_binding(withdrawn);
+        hw::scene_surface_binding(restored);
+        hw::scene_surface_bindings({});
+        hw::scene_surface_binding(restored);
+        hw::scene_submitted();
+        need(!native_targets.contains(withdrawn.color) && native_targets.contains(restored.color),
+             "handoff retires only withdrawn, unowned targets");
+        hw::scene_surface_bindings({});
+    }
     display::Owner owner;
     const auto first=owner.initialize(0xade000,1,spec,scanout);
     std::array<SceneTexture,2> held;
