@@ -13,7 +13,8 @@ from pathlib import Path
 import struct
 from typing import BinaryIO, NamedTuple
 
-CURRENT_STATE_VERSION = 54
+OLDEST_STATE_VERSION = 54
+CURRENT_STATE_VERSION = 55
 RAM_SIZE = 32 * 1024 * 1024
 SCRATCHPAD_SIZE = 16384
 CPU_SIZE = 1456
@@ -103,8 +104,8 @@ def read_layout(stream: BinaryIO) -> Layout:
     if header[:8] != b'PS2STATE':
         raise ValueError('not production PS2STATE')
     version = struct.unpack_from('<I', header, 8)[0]
-    if version != CURRENT_STATE_VERSION:
-        raise ValueError(f'checkpoint requires native state version {CURRENT_STATE_VERSION}')
+    if not OLDEST_STATE_VERSION <= version <= CURRENT_STATE_VERSION:
+        raise ValueError(f'unsupported native state version {version}')
     active, pending = _resource_prefix(stream)
     if _exact(stream, 8) != b'ee\0\0\0\0\0\0':
         raise ValueError('production state section mismatch at ee')

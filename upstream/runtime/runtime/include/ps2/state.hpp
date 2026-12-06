@@ -15,8 +15,12 @@
 
 namespace ps2::state {
 
+inline constexpr std::uint32_t shared_surface_depth_version = 55;
+inline constexpr std::uint32_t current_version = shared_surface_depth_version;
+
 class Stream {
 public:
+    std::uint32_t format_version = current_version;
     explicit Stream(bool saving) : saving_(saving) {}
     virtual ~Stream() = default;
     bool saving() const { return saving_; }

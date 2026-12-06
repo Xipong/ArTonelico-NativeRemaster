@@ -209,7 +209,9 @@ void surface_state(ps2::state::Stream &state) {
             (b.depth_format!=PSMZ32 && b.depth_format!=PSMZ24 && b.depth_format!=PSMZ16S))
             throw std::runtime_error("invalid native surface owner snapshot");
     });
-    std::size_t written=0;
+    std::map<std::uint64_t,std::size_t> depth_owners;
+    std::set<std::uint64_t> color_owners;
+    std::size_t index=0;
     state.vec(values,[&](auto &value) {
         state.pod(value.color_resource);state.pod(value.depth_resource);
         state.pod(value.width);state.pod(value.height);state.pod(value.logical_w);state.pod(value.logical_h);
@@ -220,43 +222,47 @@ void surface_state(ps2::state::Stream &state) {
            !value.scale || value.scale>16 || !std::isfinite(value.x_scale) || value.x_scale<=0 ||
            value.exact_float>1 || value.widescreen>1)
             throw std::runtime_error("invalid native surface snapshot");
-        if(state.saving()) {
-            // Keep the existing wire format. A writer only reads its
-            // input bytes; cold CPU values and mapped Vulkan planes are
-            // borrowed without another vector copy.
-            const auto expected=std::size_t(value.width)*value.height;
-            for(unsigned slot=0;slot<3;++slot) {
-                auto pixels=plane_pixels(written,slot);
-                if(pixels.size()!=expected)throw std::runtime_error("incomplete checkpoint plane");
-                state.count(pixels.size());
-                state.bytes(const_cast<std::uint32_t *>(pixels.data()),pixels.size_bytes());
-            }
-            ++written;
-            return;
-        }
-        state.vec(value.color);state.vec(value.integer);state.vec(value.depth);
+        if(index>=bindings.size())throw std::runtime_error("incomplete native surface state");
+        const auto &binding=bindings[index];
+        if(value.color_resource!=binding.color || value.depth_resource!=binding.depth ||
+           value.logical_w!=binding.width || value.logical_h!=binding.height)
+            throw std::runtime_error("native surface state has a different source owner");
+        if(!color_owners.insert(binding.color).second)throw std::runtime_error("duplicate native color state");
+        const auto [owner,first]=depth_owners.try_emplace(binding.depth,index);
+        const bool stores_depth=first || state.format_version<ps2::state::shared_surface_depth_version;
         const auto pixels=std::size_t(value.width)*value.height;
-        if(value.color.size()!=pixels || value.integer.size()!=pixels || value.depth.size()!=pixels)
-            throw std::runtime_error("native surface snapshot has incomplete planes");
+        if(state.saving()) {
+            for(unsigned slot=0;slot<(stores_depth ? 3u : 1u);++slot) {
+                const auto data=plane_pixels(index,slot);
+                if(data.size()!=pixels)throw std::runtime_error("incomplete checkpoint plane");
+                state.count(data.size());
+                state.bytes(const_cast<std::uint32_t *>(data.data()),data.size_bytes());
+            }
+            if(!first) {
+                for(unsigned slot=1;slot<3;++slot) {
+                    const auto a=plane_pixels(owner->second,slot),b=plane_pixels(index,slot);
+                    if(a.size()!=b.size() || (a.data()!=b.data() && !std::ranges::equal(a,b)))
+                        throw std::runtime_error("inconsistent shared native depth");
+                }
+            }
+        } else {
+            const auto read=[&](auto &plane) {
+                state.bounded_vec(plane,static_cast<std::uint32_t>(pixels));
+                if(plane.size()!=pixels)throw std::runtime_error("incomplete checkpoint plane");
+            };
+            read(value.color);
+            if(stores_depth){read(value.integer);read(value.depth);}
+        }
+        ++index;
     });
     if(values.size()!=bindings.size())throw std::runtime_error("incomplete native surface state");
-    for(std::size_t i=0;i<values.size();++i) {
-        const auto &v=values[i];const auto &b=bindings[i];
-        if(v.color_resource!=b.color || v.depth_resource!=b.depth ||
-           v.logical_w!=b.width || v.logical_h!=b.height)
-            throw std::runtime_error("native surface state has a different source owner");
-        for(std::size_t j=0;j<i;++j) {
-            if(bindings[j].color==b.color)throw std::runtime_error("duplicate native color state");
-            if(values[j].depth_resource!=v.depth_resource)continue;
-            const auto same_plane=[&](unsigned slot) {
-                const auto a=plane_pixels(j,slot),b=plane_pixels(i,slot);
-                return a.size()==b.size() && (a.data()==b.data() || std::ranges::equal(a,b));
-            };
-            if(values[j].width!=v.width || values[j].height!=v.height ||
-               (state.saving() ? (!same_plane(1) || !same_plane(2)) :
-                (values[j].integer!=v.integer || values[j].depth!=v.depth)))
-                throw std::runtime_error("native surface state has inconsistent shared depth");
-        }
+    for(const auto &value:values) {
+        const auto &owner=values[depth_owners.at(value.depth_resource)];
+        if(&owner==&value)continue;
+        if(owner.width!=value.width || owner.height!=value.height ||
+           (state.format_version>=ps2::state::shared_surface_depth_version && owner.exact_float!=value.exact_float) ||
+           (state.loading() && !value.integer.empty() && (value.integer!=owner.integer || value.depth!=owner.depth)))
+            throw std::runtime_error("native surface state has inconsistent shared depth");
     }
     if(state.saving()) {
         // Publish only after validating the complete checkpoint and shared Z.

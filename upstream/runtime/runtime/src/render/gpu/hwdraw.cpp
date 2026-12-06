@@ -7784,8 +7784,8 @@ void scene_restore_surface_values(std::vector<SceneSurfaceValue> values) {
         const auto binding=std::ranges::find(source_surfaces,value.color_resource,&SceneSurfaceBinding::color);
         if(binding==source_surfaces.end() || binding->depth!=value.depth_resource)
             throw std::runtime_error("native surface snapshot has no published owner");
-        // The serialized format repeats shared Z for compatibility. Validation
-        // compared those bytes before admission; retain a single CPU owner.
+        // Older checkpoints repeated shared Z for each bank. Drop that legacy
+        // payload once the first owner has retained its validated planes.
         auto saved=std::make_shared<SceneSurfaceValue>(std::move(value));
         if(!saved_depths.try_emplace(saved->depth_resource,saved).second) {
             std::vector<std::uint32_t>{}.swap(saved->integer);

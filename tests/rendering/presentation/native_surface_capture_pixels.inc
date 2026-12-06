@@ -238,6 +238,13 @@ void native_surface_capture_pixels() {
             need(at1VkDeviceGetCompletedSubmissionIndex(g_device)==before,
                  "unchanged checkpoint submitted another GPU readback");
         }
+        ps2::state::Writer legacy;
+        legacy.format_version=54;
+        gpu::surface_state(legacy);
+        const auto archived=hw::scene_read_color(resources->colors[0].value);
+        const auto repeated_depth_bytes=2ull*(sizeof(std::uint32_t)+std::uint64_t(archived.width)*archived.height*4);
+        need(legacy.out.size()==saved.out.size()+repeated_depth_bytes,
+             "checkpoint did not store shared depth exactly once");
         const auto saved_owner=owner.snapshot();
         const auto saved_turn=owner.turn(6,{false,0,0});
         gpu::publish_display(owner.turn(6,{true,0x80eeddccu,0}));
@@ -263,6 +270,11 @@ void native_surface_capture_pixels() {
         owner.restore(saved_owner,2);
         auto restored_turn=saved_turn;restored_turn.resources=owner.current();
         gpu::restore_display(&restored_turn);
+        ps2::state::Reader older(legacy.out.data(),legacy.out.size());
+        older.format_version=54;
+        gpu::surface_state(older);older.require_end();
+        ps2::state::Writer migrated;gpu::surface_state(migrated);
+        need(migrated.out==saved.out,"legacy shared depth changed on migration");
         ps2::state::Reader restore(saved.out.data(),saved.out.size());gpu::surface_state(restore);
         {
             const auto before=at1VkDeviceGetCompletedSubmissionIndex(g_device);
