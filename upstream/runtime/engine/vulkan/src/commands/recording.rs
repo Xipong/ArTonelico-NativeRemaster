@@ -151,19 +151,29 @@ impl EncoderState {
         }
         // Unmatched releases must run before this operation: render descriptor
         // and vertex inputs may consume the declared boundary without tracking.
-        native.buffer_barriers.append(&mut native.pending_buffers);
         native.image_barriers.append(&mut native.pending_images);
+        self.emit_ready_barriers();
+    }
+    // Image consumers prepare their dependencies first; an operation proven
+    // image-free can leave pending_images untouched for the actual consumer.
+    pub(super) unsafe fn emit_ready_barriers(&mut self) {
+        let native = self.native.as_mut().unwrap();
+        native.buffer_barriers.append(&mut native.pending_buffers);
         if !native.image_barriers.is_empty() || !native.buffer_barriers.is_empty() {
             native.packet.barriers(&self.raw, native.command, &native.buffer_barriers, &native.image_barriers);
             native.buffer_barriers.clear();
             native.image_barriers.clear();
         }
     }
-    pub(super) fn end_access(&mut self) {
-        // Keep only this operation's releases; the next operation may take
-        // over exact matching ranges. No command-list access history.
+    pub(super) fn end_buffer_access(&mut self) {
         let native = self.native.as_mut().unwrap();
         std::mem::swap(&mut native.pending_buffers, &mut native.buffer_releases);
+    }
+    pub(super) fn end_access(&mut self) {
+        // Keep only the last image or buffer operation's releases; the next
+        // consumer may take over exact matching ranges. No access history.
+        self.end_buffer_access();
+        let native = self.native.as_mut().unwrap();
         std::mem::swap(&mut native.pending_images, &mut native.image_releases);
     }
     pub(super) unsafe fn finish(&mut self, device: &Device) -> Result<Recorded, vk::Result> {

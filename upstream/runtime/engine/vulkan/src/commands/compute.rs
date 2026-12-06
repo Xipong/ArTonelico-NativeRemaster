@@ -66,6 +66,7 @@ pub unsafe extern "C" fn at1VkEncoderDispatch(h: At1VkEncoder,
     let dispatches = slice(dispatches, count);
     let mut bindings = std::mem::take(&mut state.native.as_mut().unwrap().compute);
     let stage = vk::PipelineStageFlags2::COMPUTE_SHADER;
+    let mut declared_image = false;
     for resource in slice(uses, use_count) {
         let write = if resource.writable != 0 { vk::AccessFlags2::SHADER_STORAGE_WRITE }
                     else { vk::AccessFlags2::empty() };
@@ -81,6 +82,7 @@ pub unsafe extern "C" fn at1VkEncoderDispatch(h: At1VkEncoder,
             } else { vk::AccessFlags2::empty() } | vk::AccessFlags2::SHADER_STORAGE_READ;
             state.use_buffer(buffer, buffer_access(stage, read | write));
         } else if !resource.image.is_null() {
+            declared_image = true;
             let image = ref_handle::<Texture, _>(resource.image);
             if !same_device(&encoder.device, &image.device) {
                 state.failed = true;
@@ -95,7 +97,13 @@ pub unsafe extern "C" fn at1VkEncoderDispatch(h: At1VkEncoder,
         }
     }
     if !state.failed {
-        state.emit_access_barriers();
+        // An image-free dispatch cannot observe the pending image layouts.
+        // Leave those releases for their next actual consumer (or Finish), so
+        // attachment -> copy -> buffer compute -> attachment transitions directly.
+        let image_free = !declared_image && !state.native.as_ref().unwrap().pending_images.is_empty()
+            && dispatches.iter().all(|d| !d.pipeline.is_null()
+                && ref_handle::<ComputePipeline, _>(d.pipeline).buffer_only);
+        if image_free { state.emit_ready_barriers(); } else { state.emit_access_barriers(); }
         for dispatch in dispatches {
             if dispatch.pipeline.is_null() || dispatch.workgroups.iter()
                 .zip(encoder.device.adapter.properties.limits.max_compute_work_group_count)
@@ -106,7 +114,7 @@ pub unsafe extern "C" fn at1VkEncoderDispatch(h: At1VkEncoder,
             bindings.record(&encoder.device, state, dispatch);
             if state.failed { break; }
         }
-        state.end_access();
+        if image_free { state.end_buffer_access(); } else { state.end_access(); }
     }
     state.native.as_mut().unwrap().compute = bindings;
 }

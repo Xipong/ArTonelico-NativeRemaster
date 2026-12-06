@@ -16,6 +16,15 @@ def windows(path):
     return subprocess.check_output(['wslpath', '-w', str(path.resolve())], text=True).strip()
 
 
+def check_validation(log):
+    # The layer can diagnose invalid image layout/synchronization and still
+    # return VK_SUCCESS. Warnings are not errors; no layer is required.
+    with log.open(errors='replace') as stream:
+        for line in stream:
+            if line.startswith(('Validation Error:', '[at1-vulkan-validation] ERROR:')):
+                raise RuntimeError(f'{log}: {line.rstrip()}')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--backend', choices=('vulkan-cpu', 'vulkan'), default='vulkan-cpu')
@@ -76,6 +85,7 @@ def main():
     except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
         print(resource_log.read_text(errors='replace'), file=sys.stderr)
         raise
+    check_validation(resource_log)
     samples = {}
     for case in ('dependent', 'grouped', 'debug'):
         times = {phase: [] for phase in ('record', 'finish', 'submit', 'total')}
@@ -86,6 +96,7 @@ def main():
                 argv.append(case)
             with (out / f'{label}.csv').open('w') as data, (out / f'{label}.log').open('w') as log:
                 subprocess.run(argv, cwd=work, stdout=data, stderr=log, check=True)
+            check_validation(out / f'{label}.log')
             rows = (out / f'{label}.csv').read_text().splitlines()
             if len(rows) != 120:
                 raise RuntimeError(f'{label}: expected 120 checked readbacks')

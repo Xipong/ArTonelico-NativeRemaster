@@ -1113,6 +1113,30 @@ static void reader_publication(Context &c) {
     require(c.submit(c.finish(pending_write())), "submit the replacement paint");
     const auto next = at1VkTextureDisplayPaint(image);
     require(next && next!=paint, "each submitted writer retires its predecessor's paint");
+    // A transfer can leave an image in a non-sampleable layout across an
+    // unrelated buffer-only dispatch. The first actual sampled reader must
+    // see its new pixels even when only its *buffer* write is declared.
+    const auto upload=c.buffer(4,At1VkBufferUsage_CopySrc,At1VkMemory_Upload);
+    td.usage=At1VkTextureUsage_CopyDst|At1VkTextureUsage_TextureBinding;
+    const auto copied=at1VkDeviceCreateTexture(c.device,&td);
+    texture_entry.textureView=copied;
+    auto input=AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT;input.buffer=upload;
+    auto dst=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;dst.texture=copied;
+    unsigned stamp=0xbadc0000;
+    for (bool deferred:{false,true}) for (bool split:{false,true}) {
+        ++stamp; std::memcpy(at1VkBufferHostPointer(upload),&stamp,4);
+        require(at1VkBufferFlush(upload,0,4),"publish distinct image texel");
+        const auto make=[&](){return deferred?at1VkBeginDeferredEncoding(c.device):c.encoder();};
+        auto e=make();
+        require(at1VkEncoderCopyBufferToTexture(e,&input,&dst,&extent),"record image upload");
+        buffer_writer.dispatch(e,{buffer_entry(0,source)},{{.buffer=source,.writable=true}});
+        if(split){c.submit(c.finish(e));e=make();}
+        image_reader.dispatch(e,{texture_entry,buffer_entry(1,result)},{{.buffer=result,.writable=true}});
+        at1VkEncoderCopyBufferToBuffer(e,result,0,receipt,0,4);
+        const auto bytes=c.read(receipt,4,c.submit(c.finish(e)));
+        require(!std::memcmp(bytes.data(),&stamp,4),"implicit shader image consumer sees preceding copy");
+    }
+    at1VkTextureRelease(copied);at1VkBufferRelease(upload);
     at1VkTextureRelease(view); at1VkTextureRelease(image);
     at1VkBufferRelease(source); at1VkBufferRelease(result); at1VkBufferRelease(receipt);
     std::puts("PASS write publication survives transfer reads before later-list shader readers");

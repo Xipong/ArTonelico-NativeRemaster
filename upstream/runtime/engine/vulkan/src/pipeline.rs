@@ -180,6 +180,7 @@ pub(crate) struct ComputePipeline {
     pub raw: vk::Pipeline,
     pub layout: Arc<PipelineLayout>,
     pub used_sets: u64,
+    pub buffer_only: bool,
 }
 pub(crate) struct RenderProgram {
     _libraries: Option<[Arc<StageLibrary>; 2]>,
@@ -963,6 +964,10 @@ pub unsafe extern "C" fn at1VkDeviceCreateComputePipeline(
                 raw,
                 layout,
                 used_sets,
+                // Entry-specific, checked against the compiled SPIR-V at build time.
+                // New or unknown descriptor kinds conservatively retain image ordering.
+                buffer_only: shader.entries[index].bindings.iter().all(|&(_, _, ty)|
+                    matches!(ty, vk::DescriptorType::UNIFORM_BUFFER | vk::DescriptorType::STORAGE_BUFFER)),
             }))
         })(),
     )
