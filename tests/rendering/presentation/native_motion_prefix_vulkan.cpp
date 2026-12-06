@@ -1334,9 +1334,11 @@ void partial_replay_snapshot_pixels() {
     const auto result=gpu::make_buffer(sizeof(Readback),At1VkBufferUsage_Storage|At1VkBufferUsage_CopySrc);
     At1VkDescriptorSetEntry entries[]{AT1_VK_DESCRIPTOR_SET_ENTRY_INIT,AT1_VK_DESCRIPTOR_SET_ENTRY_INIT,AT1_VK_DESCRIPTOR_SET_ENTRY_INIT};
     for(unsigned i=0;i<std::size(entries);i++) entries[i].binding=i;
-    const auto &shadow=*LV.replay_scratch.shadow;
-    entries[0].textureView=shadow.texture;
-    entries[1].textureView=scratch->depth_owner->snapshot;
+    auto &feedback=replay_feedback(false,width,height);
+    const std::array snapshots{feedback.image(feedback.color,At1VkTextureFormat_RGBA8Unorm),
+                               feedback.image(feedback.depth,At1VkTextureFormat_R32Uint)};
+    entries[0].textureView=snapshots[0];
+    entries[1].textureView=snapshots[1];
     entries[2].buffer=result;entries[2].size=sizeof(Readback);
     auto binds=AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;
     binds.layout=layout;binds.entryCount=std::size(entries);binds.entries=entries;
@@ -1349,7 +1351,6 @@ void partial_replay_snapshot_pixels() {
     const At1VkExtent3D pixel{1,1,1};
     const std::array observed{std::array{17u,11u},std::array{23u,37u},
                               std::array{18u,11u},std::array{3199u,1799u}};
-    const std::array snapshots{shadow.texture,scratch->depth_owner->snapshot};
     for(const auto point:observed)for(unsigned plane=0;plane<snapshots.size();++plane) {
         auto destination=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;
         destination.texture=snapshots[plane];destination.origin={point[0],point[1],0};
@@ -1377,8 +1378,8 @@ void partial_replay_snapshot_pixels() {
             need(pass,"write the reference color and exact Z planes");
             at1VkRenderPassEnd(pass);
         }
-        copy_snapshot_box(encoder,{x,y,1,1},source->color,shadow.texture,
-                          source->depth_owner->integer,scratch->depth_owner->snapshot);
+        copy_snapshot_box(encoder,{x,y,1,1},source->color,snapshots[0],
+                          source->depth_owner->integer,snapshots[1]);
         At1VkComputeDispatch dispatch{};
         dispatch.pipeline=pipeline;
         dispatch.sets[0]={group,0,nullptr};
@@ -1386,7 +1387,7 @@ void partial_replay_snapshot_pixels() {
         dispatch.workgroups[1]=1;
         dispatch.workgroups[2]=1;
         const At1VkComputeUse uses[]{
-            {.image=shadow.texture}, {.image=scratch->depth_owner->snapshot},
+            {.image=snapshots[0]}, {.image=snapshots[1]},
             {.buffer=result,.writable=true}};
         at1VkEncoderDispatch(encoder,&dispatch,1,uses,std::size(uses));
 

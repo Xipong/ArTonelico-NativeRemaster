@@ -1509,6 +1509,19 @@ std::optional<SeedDepthValue> full_z16s_seed(std::span<const Vtx> vertices,
     // fragment entry writes min(origin, mask) / 2^24 explicitly.
     return SeedDepthValue{raw,fragment_z || !origin};
 }
+// A frozen read owns an independent sampled image. Allocate it only when an
+// ordered copy will populate it, using the extent of its source attachment.
+At1VkTexture feedback_image(At1VkDevice device,unsigned width,unsigned height,At1VkTextureFormat format,bool snapshot=true) {
+    auto desc=AT1_VK_TEXTURE_DESCRIPTOR_INIT;
+    desc.size={width,height,1};
+    desc.format=format;
+    desc.usage=At1VkTextureUsage_TextureBinding|At1VkTextureUsage_CopyDst;
+    desc.sceneSnapshot=snapshot;
+    const auto image=memlog::new_texture(device,&desc);
+    if (!image)throw std::runtime_error("Cannot allocate sampled feedback image");
+    return image;
+}
+
 struct SceneDepth {
     std::shared_ptr<const SceneSurfaceValue> saved;
     std::array<SceneCheckpointPlane,2> checkpoint_z;
@@ -1594,6 +1607,11 @@ struct SceneDepth {
     }
     At1VkTexture texture{};
     At1VkTexture integer{}, snapshot{};
+    At1VkTexture snapshot_destination() {
+        if (!snapshot) snapshot=feedback_image(g_gpu.ctx->device,at1VkTextureGetWidth(integer),
+            at1VkTextureGetHeight(integer),At1VkTextureFormat_R32Uint);
+        return snapshot;
+    }
     At1VkDescriptorSet local_input{};
     NativeDepthSync::CachedGroup export_binding;
     ~SceneDepth() {
@@ -2871,11 +2889,19 @@ struct SceneWork {
     // Every recording that borrows the shared integer depth plane invalidates
     // the preceding proof, including offscreen reads and abandoned encoders.
     std::uint64_t replay_depth_revision{};
+    struct ReplayFeedback {
+        std::uint32_t width{},height{};
+        SceneShadow color,depth,frozen;
+        At1VkTexture image(SceneShadow &plane,At1VkTextureFormat format,bool snapshot=true) {
+            if (!plane.texture) plane.texture=feedback_image(g_gpu.ctx->device,width,height,format,snapshot);
+            return plane.texture;
+        }
+    };
     struct ReplayScratch {
         At1VkDevice device{};
         std::uint32_t width{},height{};
         std::unique_ptr<Gen> planes;
-        std::unique_ptr<SceneShadow> shadow;
+        std::unique_ptr<ReplayFeedback> feedback;
         struct PrefixCache {
             using Entry=OwnedScene::FieldPrefix;
             // Most recently sampled first. Both a first observation and a
@@ -2955,14 +2981,7 @@ struct SceneWork {
             }
         } prefixes;
     } replay_scratch;
-    // A physical source already owns its R32/D32 targets. Keep only sampled
-    // feedback here, independently of the display's replay targets and cache.
-    struct SourceReplay {
-        std::uint32_t width{},height{};
-        SceneShadow color,depth,frozen;
-        At1VkTexture image(SceneShadow &,At1VkTextureFormat,bool snapshot=true);
-    };
-    std::unique_ptr<SourceReplay> source_replay;
+    std::unique_ptr<ReplayFeedback> source_replay;
     std::unique_ptr<Gen> historical_color_depth;
     // Consecutive Screen reads in one source encoder can extend the three
     // actual output planes. Any intervening physical write ends the proof.
@@ -3851,11 +3870,7 @@ void make_depth(Gen &g,bool working_float=true,std::uint64_t trace_source=0) {
                                            "graphics",trace_source,g.w,g.h,std::chrono::microseconds(250));
         exact.integer = memlog::new_texture(g_gpu.ctx->device,&td);
     }
-    td.usage = At1VkTextureUsage_TextureBinding | At1VkTextureUsage_CopyDst;
-    td.sceneSnapshot = 1;
-    const hitch_history::Scope allocate(trace_source ? "display-bank-allocate-depth-snapshot" : nullptr,
-                                       "graphics",trace_source,g.w,g.h,std::chrono::microseconds(250));
-    exact.snapshot = memlog::new_texture(g_gpu.ctx->device,&td);
+
 }
 
 std::unique_ptr<Gen> make_gen(int w, int h, std::uint32_t logical_w = 0, std::uint32_t logical_h = 0,
@@ -4059,9 +4074,9 @@ const SceneShadow *scene_shadow(const Gen &g,bool acquire=true,const char **fail
     return nullptr;
 }
 
-void make_source_snapshot(Gen &g,bool canonical_budget=true) {
+void make_source_snapshot(Gen &g) {
     if(g.source_snapshot) return;
-    if (canonical_budget) for (auto &slot:LV.free_sources) {
+    for (auto &slot:LV.free_sources) {
         if (!slot.storage.texture || slot.w!=g.w || slot.h!=g.h) continue;
         g.source_snapshot=std::exchange(slot.storage.texture,nullptr);
         g.source_snapshot_bytes=std::exchange(slot.storage.bytes,0);
@@ -4072,32 +4087,19 @@ void make_source_snapshot(Gen &g,bool canonical_budget=true) {
     td.mipLevelCount=1;td.format=At1VkTextureFormat_RGBA8Unorm;
     td.usage=At1VkTextureUsage_TextureBinding|At1VkTextureUsage_CopyDst;
     g.source_snapshot=memlog::new_texture(g_gpu.ctx->device,&td);
-    if(canonical_budget && g.source_snapshot) {
+    if(g.source_snapshot) {
         const auto bytes=std::uint64_t(g.w)*g.h*4;
         g_scene_shadow_bytes+=bytes;g.source_snapshot_bytes+=bytes;
     }
 }
 
-SceneWork::SourceReplay &source_replay(unsigned width,unsigned height) {
-    auto &pool=LV.source_replay;
+SceneWork::ReplayFeedback &replay_feedback(bool physical,unsigned width,unsigned height) {
+    auto &pool=physical ? LV.source_replay : LV.replay_scratch.feedback;
     if (!pool || pool->width!=width || pool->height!=height) {
-        pool=std::make_unique<SceneWork::SourceReplay>();
+        pool=std::make_unique<SceneWork::ReplayFeedback>();
         pool->width=width;pool->height=height;
     }
     return *pool;
-}
-
-At1VkTexture SceneWork::SourceReplay::image(SceneShadow &plane,At1VkTextureFormat format,bool snapshot) {
-    if (!plane.texture) {
-        auto desc=AT1_VK_TEXTURE_DESCRIPTOR_INIT;
-        desc.size={width,height,1};
-        desc.format=format;
-        desc.usage=At1VkTextureUsage_TextureBinding|At1VkTextureUsage_CopyDst;
-        desc.sceneSnapshot=snapshot;
-        plane.texture=memlog::new_texture(LV.ctx.device,&desc);
-        if (!plane.texture) throw std::runtime_error("Cannot allocate physical replay snapshot");
-    }
-    return plane.texture;
 }
 
 Gen *native_replay_scratch(std::uint32_t width,std::uint32_t height) {
@@ -4114,11 +4116,9 @@ Gen *native_replay_scratch(std::uint32_t width,std::uint32_t height) {
     auto planes=std::make_unique<Gen>();
     planes->w=width; planes->h=height;
     make_depth(*planes,false); // the float plane belongs to the exclusive output
-    auto shadow=std::make_unique<SceneShadow>();
-    if (!create_shadow(*shadow,width,height)) throw std::runtime_error("Cannot allocate replay color snapshot");
-    if (!planes->depth_owner->integer || !planes->depth_owner->snapshot)
-        throw std::runtime_error("Cannot allocate replay integer depth or depth snapshot");
-    pool={ctx.device,width,height,std::move(planes),std::move(shadow),{}};
+    if (!planes->depth_owner->integer)
+        throw std::runtime_error("Cannot allocate replay integer depth");
+    pool={ctx.device,width,height,std::move(planes),{},{}};
     return pool.planes.get();
 }
 
@@ -5513,7 +5513,7 @@ static Gen *saved_depth_source(std::uint64_t resource) {
     g->w=v.width;g->h=v.height;g->logical_w=v.logical_w;g->logical_h=v.logical_h;
     g->widescreen=v.widescreen;g->x_scale=v.x_scale;g->scale=v.scale;
     make_depth(*g);
-    if(!g->depth || !g->depth_owner->integer || !g->depth_owner->snapshot)
+    if(!g->depth || !g->depth_owner->integer)
         throw std::runtime_error("Cannot restore native depth resource");
     g->obsolete_extent=true; // only its shared depth allocation can survive
     g->depth_owner->resource=resource;g->depth_owner->exact_float_view=v.exact_float!=0;
@@ -5601,7 +5601,7 @@ Gen *demand_chart(Gen &old) {
                        retain_color ? old.color_storage : SceneColorStorage{});
     if(!next || !next->color)throw std::runtime_error("Cannot allocate native chart color");
     if(share) {next->depth_owner=depth_source->depth_owner;next->depth=next->depth_owner->texture;}
-    if(!next->depth || !next->depth_owner->integer || !next->depth_owner->snapshot)
+    if(!next->depth || !next->depth_owner->integer)
         throw std::runtime_error("Cannot allocate native chart depth");
     next->color_resource=old.color_resource;
     next->depth_owner->resource=binding->depth;
@@ -5695,7 +5695,7 @@ static void scene_bind_target(const SceneBatch &b) {
             SC.gen->depth=shared_depth->texture;
         }
         if(!SC.gen || !SC.gen->color || !SC.gen->depth || !SC.gen->depth_owner ||
-           !SC.gen->depth_owner->integer || !SC.gen->depth_owner->snapshot) {refuse("native target allocation");return;}
+           !SC.gen->depth_owner->integer) {refuse("native target allocation");return;}
         SC.gen->widescreen=wide;
         SC.gen->color_resource=color_resource;
         SC.gen->depth_owner->resource=depth_resource;
@@ -10465,12 +10465,11 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         const WorldInstance &node,
         const SceneWorldDraw &sample,const scene_source::Camera &sample_camera,Gen &target,At1VkTexture color,
         At1VkTexture depth_view,bool exact_attachment_compare,const WorldModelUniform &sampled_program,
-        VisualWorldUploads &uploads,At1VkTexture depth_snapshot=nullptr,
+        VisualWorldUploads &uploads,
         std::optional<scene_snapshot_batch::Rect> *content_bounds=nullptr,bool room_visible=false,
         scene_snapshot_batch::Rect *suffix=nullptr,bool physical=false) {
     auto &preparation=node.preparation(physical);
     resolve_world_texture(node);
-    if (!depth_snapshot) depth_snapshot=target.depth_owner->snapshot;
     if (draw_trace::current) [[unlikely]] {
         ++draw_trace::current->source_objects;
         world_pass.begin_object();
@@ -10626,15 +10625,12 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
     const auto *camera=world_camera_parameters(sample_camera);
     if(!camera) throw std::runtime_error("Cannot acquire sampled World camera parameters");
     const auto camera_offset=static_cast<std::uint32_t>(camera->slice.offset);
-    At1VkTexture shadow{};
-    if (physical && (snapshot_color || snapshot_depth)) {
-        auto &pool=source_replay(target.w,target.h);
+    At1VkTexture shadow{},depth_snapshot{};
+    if (snapshot_color || snapshot_depth) {
+        auto &pool=replay_feedback(physical,target.w,target.h);
         if (snapshot_color)shadow=pool.image(pool.color,At1VkTextureFormat_RGBA8Unorm);
         if (snapshot_depth)depth_snapshot=pool.image(pool.depth,At1VkTextureFormat_R32Uint);
-    } else if (!physical && LV.replay_scratch.shadow) {
-        shadow=LV.replay_scratch.shadow->texture;
     }
-    if (snapshot_color && !shadow) throw std::runtime_error("World framebuffer read has no color snapshot");
     SceneBindingKey key{node.material->buffer.get(),node.mesh->storage.get(),uniform.buffer,
         node.material->replacement ? node.material->replacement->texture->texture :
             node.sampled_texture() ? node.sampled_texture()->texture : LV.dummy_tex,
@@ -12158,13 +12154,10 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
     if (!physical) {
         ++LV.replay_depth_revision;
         scratch=native_replay_scratch(width,height);
-        color_snapshot=LV.replay_scratch.shadow->texture;
-        depth_snapshot=scratch->depth_owner->snapshot;
     }
     At1VkTexture frozen_source{}; // populated only by the ordered Copy below
     const auto feedback_planes=[&](bool color,bool depth) {
-        if (!physical) return;
-        auto &pool=source_replay(width,height);
+        auto &pool=replay_feedback(physical!=nullptr,width,height);
         if (color && !color_snapshot) color_snapshot=pool.image(pool.color,At1VkTextureFormat_RGBA8Unorm);
         if (depth && !depth_snapshot) depth_snapshot=pool.image(pool.depth,At1VkTextureFormat_R32Uint);
     };
@@ -12587,14 +12580,8 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         if (const auto c=std::get_if<Copy>(&action)) {
             finish_pass();
             source_copies=source_copies.subspan(1);
-            if (physical) {
-                auto &pool=source_replay(width,height);
-                frozen_source=pool.image(pool.frozen,At1VkTextureFormat_RGBA8Unorm,false);
-            } else {
-                make_source_snapshot(*scratch,false);
-                frozen_source=scratch->source_snapshot;
-            }
-            if (!frozen_source) throw std::runtime_error("Cannot allocate Screen source snapshot");
+            auto &pool=replay_feedback(physical!=nullptr,width,height);
+            frozen_source=pool.image(pool.frozen,At1VkTextureFormat_RGBA8Unorm,false);
             copy_box(output.color(),frozen_source,c->source,At1VkTextureAspect_All);
             continue;
         }
@@ -12666,7 +12653,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             const auto *setup=node.material->setup.data();
             const bool attachment_compare=replay_depth.world_attachment_compare(setup[23]);
             if (!record_world_instance(encoder,world_pass,*bindings.materials,node,sample,*pose.view,target,
-                    output.color(),actual.depth,attachment_compare,program,uploads,depth_snapshot,&content_bounds,
+                    output.color(),actual.depth,attachment_compare,program,uploads,&content_bounds,
                     membership==RoomMember::visible,suffix && i>=suffix_begin ? &*suffix : nullptr,physical!=nullptr)) throw std::runtime_error("Cannot record World instance");
             continue;
         }
@@ -12908,7 +12895,7 @@ void materialize_visual_surface(At1VkEncoder encoder,Gen &surface,bool observed)
             auto g=std::make_unique<Gen>();
             g->w=surface.w;g->h=surface.h;
             make_depth(*g);
-            if(!g->depth || !g->depth_owner->integer || !g->depth_owner->snapshot)
+            if(!g->depth || !g->depth_owner->integer)
                 throw std::runtime_error("Cannot acquire historical color replay depth");
             scratch=std::move(g);
         }
@@ -13453,7 +13440,7 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                     if (!shadow) throw std::runtime_error(failure);
                     to=shadow->texture;
                 } else if (plane==2) {
-                    to=depth->snapshot;
+                    to=depth->snapshot_destination();
                 } else {
                     // Retained Screen draws capture against their eventual
                     // output. Only a physical source read needs this image.
@@ -13461,7 +13448,7 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                     to=op.g->source_snapshot;
                     if (!to) throw std::runtime_error("Native source snapshot allocation failed");
                 }
-                copy_snapshot_box(enc,r,from,to,with_depth ? depth->integer : nullptr,with_depth ? depth->snapshot : nullptr);
+                copy_snapshot_box(enc,r,from,to,with_depth ? depth->integer : nullptr,with_depth ? depth->snapshot_destination() : nullptr);
                 if (trace_copies) {
                     ++copy_count[plane]; copy_bytes[plane]+=r.area()*4;
                     if (with_depth) { ++copy_count[2]; copy_bytes[2]+=r.area()*4; }
