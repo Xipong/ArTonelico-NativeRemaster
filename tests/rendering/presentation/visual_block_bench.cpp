@@ -42,6 +42,7 @@ extern "C" void __wrap_at1VkRenderPassDrawWithState(At1VkRenderPass pass,const A
     if(counting && state->setPipeline) {
         [&](const auto &gpu) {
             if constexpr(requires {gpu.field_fold;})counting->field+=state->pipeline==gpu.field_fold;
+            if constexpr(requires {gpu.field_ordered;})counting->field+=state->pipeline==gpu.field_ordered;
             if constexpr(requires {gpu.field_fold_d32;})counting->field+=state->pipeline==gpu.field_fold_d32;
         }(ps2::renderer::gpu::hw::g_gpu);
     }

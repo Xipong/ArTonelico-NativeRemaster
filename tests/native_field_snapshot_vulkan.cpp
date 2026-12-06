@@ -243,7 +243,8 @@ void run_field(const char *output,std::string_view route,bool sparse,bool varied
             need(baseline && baseline->vertices && baseline->setups && baseline->view,
                  "mixed scene has immutable raster GPU operands");
             if (route=="grouped" && !varied)
-                need(bool(baseline->metadata),"grouped terrain has immutable Field metadata");
+                need(hw::g_gpu.field_ordered ? !baseline->metadata && !hw::g_gpu.field_samples : bool(baseline->metadata),
+                     "only gathered terrain allocates Field records");
             for (unsigned count=1;count<=8;++count) {
                 auto roster=std::make_shared<live::OwnedScene>(*mixed);
                 roster->actions.emplace_back(live::OwnedScene::Canvas{});

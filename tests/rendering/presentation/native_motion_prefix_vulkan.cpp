@@ -294,7 +294,7 @@ extern "C" At1VkRenderPass __wrap_at1VkEncoderBeginRenderPass(At1VkEncoder encod
         const auto &label=desc->label;
         const auto name=label.length==AT1_VK_STRLEN ? std::string_view(label.data) : std::string_view(label.data,label.length);
         world_passes+=name=="native resident world";
-        world_field_passes+=name=="native field gather" || name=="native ordered field fold";
+        world_field_passes+=name=="native field gather" || name=="native ordered field fold" || name=="native ordered field";
     }
     if(capture_indirect_calls)captured_pass_encoder=encoder;
     return source_field_begin_pass(encoder,desc);

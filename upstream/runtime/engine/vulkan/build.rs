@@ -136,6 +136,9 @@ const PROGRAMS: &[(&str, &[Entry])] = &[
         Entry { name: "fs_covered_field_stock", stage: "Fragment", file: "raster_covered_field_stock.frag", bindings: &[(0,0,"STORAGE_BUFFER"),(0,2,"UNIFORM_BUFFER"),(0,4,"SAMPLED_IMAGE"),(0,5,"SAMPLER"),(0,6,"SAMPLED_IMAGE"),(0,7,"SAMPLED_IMAGE"),(0,8,"SAMPLED_IMAGE"),(2,6,"INPUT_ATTACHMENT")] },
     ]),
     ("RasterMapOrdered", &[
+        Entry { name: "fs_field_ordered", stage: "Fragment", file: "raster_field_ordered.frag",
+            bindings: &[(0,0,"STORAGE_BUFFER"),(0,2,"UNIFORM_BUFFER"),(0,4,"SAMPLED_IMAGE"),(0,5,"SAMPLER"),
+                        (0,6,"SAMPLED_IMAGE"),(2,9,"STORAGE_IMAGE"),(2,10,"STORAGE_IMAGE")] },
         Entry { name: "fs_map_ordered", stage: "Fragment", file: "raster_map_ordered.frag", bindings: &[(0,0,"STORAGE_BUFFER"),(0,2,"UNIFORM_BUFFER"),(0,4,"SAMPLED_IMAGE"),(0,5,"SAMPLER"),(0,6,"SAMPLED_IMAGE"),(0,7,"SAMPLED_IMAGE"),(0,8,"SAMPLED_IMAGE"),(2,0,"STORAGE_IMAGE"),(2,1,"STORAGE_IMAGE")] },
     ]),
     ("RasterUtility", &[

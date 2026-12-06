@@ -713,7 +713,7 @@ struct Gpu {
     At1VkDescriptorSetLayout field_layout{};
     At1VkPipelineLayout field_pl{};
     At1VkBuffer field_samples{};
-    At1VkRenderPipeline field_gather{},field_gather_d32{};
+    At1VkRenderPipeline field_gather{},field_gather_d32{},field_ordered{};
     bool field_dynamic_meta{};
     std::uint32_t field_storage_alignment{};
     std::uint32_t raster_view_alignment{};
@@ -899,10 +899,11 @@ void compile_raster_programs() {
         std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count());
 }
 
-enum class FieldPipeline { none, gather, gather_d32, fold, fold_d32 };
+enum class FieldPipeline { none, gather, gather_d32, fold, fold_d32, ordered };
 At1VkRenderPipeline build_pipeline(const Look &l, bool depth_only, bool alpha_only,
                                   PipelineUse use,
-                                  FieldPipeline field = FieldPipeline::none,WorldPath path=WorldPath::none,bool local_color=false) {
+                                  FieldPipeline field = FieldPipeline::none,WorldPath path=WorldPath::none,bool local_color=false,
+                                  At1VkShaderModule field_shader=nullptr) {
     const bool world=path!=WorldPath::none;
     At1VkVertexAttribute attrs[6] = {};
     const At1VkTextureFormat formats[6] = {At1VkTextureFormat_RG32Float, At1VkTextureFormat_R32Float, At1VkTextureFormat_RGBA32Float, At1VkTextureFormat_RGB32Float, At1VkTextureFormat_R32Float, At1VkTextureFormat_R32Uint};
@@ -1012,12 +1013,13 @@ At1VkRenderPipeline build_pipeline(const Look &l, bool depth_only, bool alpha_on
         const bool gather=field==FieldPipeline::gather || field==FieldPipeline::gather_d32;
         fs.targets=nullptr;
         fs.targetCount=0;
-        fs.entryPoint=sv(gather ? "fs_field_capture" : "fs_field_fold");
-        fs.module=g_gpu.raster_utility_module;
-        d.layout=gather ? g_gpu.field_pl : g_gpu.field_fold_pl;
-        d.vertex.entryPoint=sv(gather ? "vs_field" : "vs_field_write");
+        const bool ordered=field==FieldPipeline::ordered;
+        fs.entryPoint=sv(ordered ? "fs_field_ordered" : gather ? "fs_field_capture" : "fs_field_fold");
+        fs.module=ordered ? field_shader : g_gpu.raster_utility_module;
+        d.layout=gather || ordered ? g_gpu.field_pl : g_gpu.field_fold_pl;
+        d.vertex.entryPoint=sv(ordered ? "vs_depth" : gather ? "vs_field" : "vs_field_write");
         d.vertex.module=g_gpu.raster_utility_module;
-        if (!gather) { d.vertex.bufferCount=0; d.vertex.buffers=nullptr; }
+        if (!gather && !ordered) { d.vertex.bufferCount=0; d.vertex.buffers=nullptr; }
         ds.depthWriteEnabled=gather ? AT1_VK_FALSE : AT1_VK_TRUE;
         ds.depthCompare=At1VkCompareFunction_Always;
         d.depthStencil=gather ? nullptr : &ds;
@@ -1274,8 +1276,16 @@ bool prepare_field_pipelines() {
         return at1VkDeviceCreatePipelineLayout(c.device,&pd);
     };
     g.field_pl=layout({g.render_layout,g.field_layout,g.field_inputs_layout});
+    if (!g.field_pl)return false;
+    if (at1VkDeviceHasOrderedFragmentInterlock(c.device)) {
+        const auto shader=at1VkLoadShaderProgram(c.device,At1VkShaderProgram_RasterMapOrdered);
+        if (!shader)return false;
+        g.field_ordered=build_pipeline({},false,false,PipelineUse::Draw,FieldPipeline::ordered,WorldPath::none,false,shader);
+        at1VkShaderModuleRelease(shader);
+        return g.field_ordered!=nullptr;
+    }
     g.field_fold_pl=layout({g.field_inputs_layout,g.field_layout});
-    if (!g.field_pl || !g.field_fold_pl)return false;
+    if (!g.field_fold_pl)return false;
     g.field_gather=build_pipeline({},false,false,PipelineUse::Draw,FieldPipeline::gather);
     g.field_gather_d32=build_pipeline({},false,false,PipelineUse::Draw,FieldPipeline::gather_d32);
     g.field_fold=build_pipeline({},false,false,PipelineUse::Draw,FieldPipeline::fold);
@@ -8248,13 +8258,34 @@ void record_field_gather(At1VkEncoder enc,unsigned width,unsigned height,At1VkDe
     NativePassCommands commands(pass);
     commands.vertices(0,vertices);
     commands.pipeline(raster_depth ? g_gpu.field_gather_d32 : g_gpu.field_gather);
-    commands.binding(2,inputs);
+    at1VkRenderPassSetDescriptorSet(pass,2,inputs,0,nullptr);
     commands.binding(1,metadata,offset);
     for (unsigned i=0;i<count;++i) {
         const auto item=at(i);
         commands.binding(0,item.material);
         commands.scissor(item.scissor);
         commands.draw(item.vertices,item.first,i);
+    }
+    at1VkRenderPassEnd(pass);
+}
+
+template<class At>
+void record_field_ordered(At1VkEncoder enc,At1VkRenderPassDescriptor rd,At1VkDescriptorSet inputs,
+                          At1VkTexture color,At1VkTexture raw,At1VkBuffer vertices,unsigned count,At at) {
+    rd.label=sv("native ordered field");
+    rd.colorAttachmentCount=0;
+    rd.orderedColor=color;
+    rd.orderedDepth=raw;
+    const auto pass=memlog::begin_render(enc,&rd);
+    NativePassCommands commands(pass);
+    commands.vertices(0,vertices);
+    commands.pipeline(g_gpu.field_ordered);
+    at1VkRenderPassSetDescriptorSet(pass,2,inputs,0,nullptr);
+    for (unsigned i=0;i<count;++i) {
+        const auto item=at(i);
+        commands.binding(0,item.material);
+        commands.scissor(item.scissor);
+        commands.draw(item.vertices,item.first);
     }
     at1VkRenderPassEnd(pass);
 }
@@ -11527,6 +11558,8 @@ void OwnedScene::prepare_source() const {
                 }
                 if (!candidate->prefix_identity) candidate->prefix_identity=std::make_shared<const char>(0);
             }
+        }
+        if (!candidate->fields.empty() && !g_gpu.field_ordered) {
             std::vector<std::uint32_t> words;
             const auto alignment=std::max<std::size_t>(4,g_gpu.field_storage_alignment);
             unsigned binding_index=0;
@@ -12697,7 +12730,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             const auto &wave=waves[wave_index];
             // Hoisted gathers cross intervening scene writers. Only an immediate
             // gather may test its fragments against this batch's incoming D32.
-            const bool raster_depth=replay_depth.field_reads_raster(encoder,width,height,actual.depth,batch->bounds,wave.batches.size()==1);
+            const bool raster_depth=replay_depth.field_reads_raster(encoder,width,height,actual.depth,batch->bounds,!g_gpu.field_ordered && wave.batches.size()==1);
             const auto raster_input=raster_depth ? actual.depth : LV.dummy_tex;
             auto &inputs=bindings.field_inputs;
             if(!inputs || bindings.color!=actual.color || bindings.depth!=replay_depth.integer || bindings.field_raster!=raster_input) {
@@ -12708,24 +12741,33 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
                 ++binding_creates;
             }
             if(!inputs) throw std::runtime_error("Cannot bind Field scene inputs");
-            if (!batch_index) {
-                if (!bind_field(wave.binding)) throw std::runtime_error("Cannot bind Field gather metadata");
-                at1VkEncoderClearBuffer(encoder,g_gpu.field_samples,0,wave.pixels*sizeof(std::uint32_t));
-                std::size_t next_batch=0;
-                record_field_gather(encoder,width,height,field_binding,0,inputs.get(),raster_depth,vb,wave.shapes.size(),
-                    [&](unsigned index) {
-                        while(index>=wave.batches[next_batch].first+wave.batches[next_batch].count)++next_batch;
-                        const auto &b=wave.batches[next_batch];
-                        const auto &draw=std::get<Draw>(actions[b.action+index-b.first]);
-                        const auto material=bind_for(draw,false,false);
-                        if(!material)throw std::runtime_error("Cannot bind retained field source");
-                        return OrderedFieldDraw{draw.run.scissor,draw.run.vertices,draw.run.first_vertex,material};
-                    });
-                ++gather_passes;
+            const auto draw_at=[&](std::size_t action) {
+                const auto &item=std::get<Draw>(actions[action]);
+                const auto material=bind_for(item,false,false);
+                if(!material)throw std::runtime_error("Cannot bind retained field source");
+                return OrderedFieldDraw{item.run.scissor,item.run.vertices,item.run.first_vertex,material};
+            };
+            const auto rd=pass_descriptor(false,true,batch->bounds);
+            if (g_gpu.field_ordered) {
+                record_field_ordered(encoder,rd,inputs.get(),actual.color,replay_depth.integer,vb,batch->count,
+                    [&](unsigned index) {return draw_at(batch->action+index);});
+            } else {
+                if (!batch_index) {
+                    if (!bind_field(wave.binding))throw std::runtime_error("Cannot bind Field gather metadata");
+                    at1VkEncoderClearBuffer(encoder,g_gpu.field_samples,0,wave.pixels*sizeof(std::uint32_t));
+                    std::size_t next_batch=0;
+                    record_field_gather(encoder,width,height,field_binding,0,inputs.get(),raster_depth,vb,wave.shapes.size(),
+                        [&](unsigned index) {
+                            while(index>=wave.batches[next_batch].first+wave.batches[next_batch].count)++next_batch;
+                            const auto &b=wave.batches[next_batch];
+                            return draw_at(b.action+index-b.first);
+                        });
+                    ++gather_passes;
+                }
+                if (!bind_field(batch->binding))throw std::runtime_error("Cannot bind Field resolve metadata");
+                record_field_resolve(encoder,rd,field_binding,0,inputs.get(),raster_depth,
+                                     actual.color,replay_depth.integer,batch->bounds);
             }
-            if (!bind_field(batch->binding)) throw std::runtime_error("Cannot bind Field resolve metadata");
-            record_field_resolve(encoder,pass_descriptor(false,true,batch->bounds),field_binding,0,inputs.get(),
-                                 raster_depth,actual.color,replay_depth.integer,batch->bounds);
             cached_depth={};
             ++field_groups;field_members+=batch->count;
             i+=batch->count-1;n+=batch->count;
@@ -13634,9 +13676,11 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                         meta[0]=admitted;
                         meta[4]=admitted_bounds.x; meta[5]=admitted_bounds.y;
                         meta[6]=admitted_bounds.w; meta[7]=admitted_bounds.h;
-                        auto group=source_field_metadata_groups().bind(meta);
-                        if (!group) throw std::runtime_error("Cannot bind native field metadata");
-                        field.metadata=group; field.first=&LV.ops[begin+1];
+                        if (!g_gpu.field_ordered) {
+                            field.metadata=source_field_metadata_groups().bind(meta);
+                            if (!field.metadata)throw std::runtime_error("Cannot bind native field metadata");
+                        }
+                        field.first=&LV.ops[begin+1];
                         field.bounds=admitted_bounds; field.sample_count=admitted_pixels;
                         count=admitted;
                     }
@@ -13669,7 +13713,7 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                 }
                 g.depth_owner->ensure_integer(enc,unsigned(g.w),unsigned(g.h));
                 compare_group=&LV.ops[begin+1];
-            } else if (!field.metadata && op.kind==LOp::Copy && op.copy_exact_depth && op.g->depth_owner->exact_float_view) {
+            } else if (!field.first && op.kind==LOp::Copy && op.copy_exact_depth && op.g->depth_owner->exact_float_view) {
                 auto destination_bound=op.g->depth_owner->raw_upper_bound();
                 for (unsigned i=0;i<count && begin+2*i+1<LV.ops.size();++i) {
                     const auto &copy=LV.ops[begin+2*i], &draw=LV.ops[begin+2*i+1];
@@ -13701,7 +13745,7 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                         destination_bound=std::max(destination_bound,screen_depth_upper_bound(texture_setup(run).second));
                 }
             }
-            if (count==1 && !field.metadata && op.kind==LOp::Copy && op.copy_exact_depth &&
+            if (count==1 && !field.first && op.kind==LOp::Copy && op.copy_exact_depth &&
                 z_compare[0]==ZCompare::snapshot && begin+1<LV.ops.size()) {
                 const auto &draw=LV.ops[begin+1];
                 if (draw.kind==LOp::Draw && draw.g==op.g && draw.after==op.after && draw.run_count==1 &&
@@ -13779,9 +13823,10 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                     break;
                 }
             }
-            if (field.metadata) {
+            if (field.first) {
                 snapshot_group_end=begin+2*count;
-                at1VkEncoderClearBuffer(enc,g_gpu.field_samples,0,field.sample_count*sizeof(std::uint32_t));
+                if (!g_gpu.field_ordered)
+                    at1VkEncoderClearBuffer(enc,g_gpu.field_samples,0,field.sample_count*sizeof(std::uint32_t));
                 if (trace_copies) {
                     ++field_groups; field_shapes+=count;
                     field_elided_bytes+=field.sample_count*8;
@@ -14328,19 +14373,25 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
             if (op.clear || op.clear_depth) g.depth_owner->native_clear();
             if (field.first==&op) {
                 const SceneEncodeTime::Scope timed(scene_time,SceneEncodeTime::raster);
-                const bool raster_depth=g.depth_owner->field_reads_raster(enc,unsigned(g.w),unsigned(g.h),g.depth,field.bounds,true);
+                const bool direct=g_gpu.field_ordered!=nullptr;
+                const bool raster_depth=g.depth_owner->field_reads_raster(enc,unsigned(g.w),unsigned(g.h),g.depth,field.bounds,!direct);
                 if (!field.bind_live(g.color,g.depth_owner->integer,raster_depth ? g.depth : LV.dummy_tex))
-                    throw std::runtime_error("Cannot bind native field resolve inputs");
-                record_field_gather(enc,g.w,g.h,field.metadata.group,field.metadata.offset,field.live_inputs,raster_depth,LV.vbuf,run_count,
-                    [&](unsigned i) {
-                        const auto &item=items[i];
-                        const auto &run=*item.run;
-                        return OrderedFieldDraw{run.scissor,run.vertices,run.first_vertex,item.group};
-                    });
-                record_field_resolve(enc,rd,field.metadata.group,field.metadata.offset,field.live_inputs,
-                                     raster_depth,field.input_color,field.input_depth,field.bounds);
+                    throw std::runtime_error("Cannot bind native field inputs");
+                const auto draw_at=[&](unsigned i) {
+                    const auto &item=items[i];
+                    const auto &run=*item.run;
+                    return OrderedFieldDraw{run.scissor,run.vertices,run.first_vertex,item.group};
+                };
+                if (direct) {
+                    record_field_ordered(enc,rd,field.live_inputs,g.color,g.depth_owner->integer,LV.vbuf,run_count,draw_at);
+                } else {
+                    record_field_gather(enc,g.w,g.h,field.metadata.group,field.metadata.offset,field.live_inputs,
+                                        raster_depth,LV.vbuf,run_count,draw_at);
+                    record_field_resolve(enc,rd,field.metadata.group,field.metadata.offset,field.live_inputs,
+                                         raster_depth,field.input_color,field.input_depth,field.bounds);
+                }
                 field.reset();
-                if (trace_copies) { render_passes+=2; batched_ops+=op_count; draw_calls+=run_count+1; }
+                if (trace_copies) { render_passes+=direct ? 1 : 2; batched_ops+=op_count; draw_calls+=run_count+!direct; }
             } else {
             const SceneEncodeTime::Scope timed(scene_time,SceneEncodeTime::raster);
             At1VkRenderPass rp = memlog::begin_render(enc, &rd);
@@ -14757,6 +14808,7 @@ void scene_shutdown(bool descriptor_caches_alive) noexcept {
     release(g_gpu.field_gather_d32,memlog::del_rpipe);
     release(g_gpu.field_fold_d32,memlog::del_rpipe);
     release(g_gpu.field_fold,memlog::del_rpipe);
+    release(g_gpu.field_ordered,memlog::del_rpipe);
     release(g_gpu.map_ordered_pipeline,memlog::del_rpipe);
     for (auto *pipeline:{&g_gpu.world_indirect_compute,&g_gpu.world_uv_pipeline,
                         &g_gpu.scene_canvas,&g_gpu.canvas_capture,&g_gpu.canvas_replay})
