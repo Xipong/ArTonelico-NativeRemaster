@@ -14,7 +14,6 @@
 #include <deque>
 #include <map>
 #include <memory>
-#include <queue>
 #include <set>
 #include <stdexcept>
 
@@ -53,6 +52,43 @@ struct Event {
     bool operator>(const Event &o) const { return at != o.at ? at > o.at : seq > o.seq; }
 };
 
+// Hardware events stay eligible inside CpuSuspendIntr. Masking interrupts
+// changes which head is visible; it never moves or copies pending callbacks.
+class Events {
+    using Heap = std::vector<Event>;
+    Heap hardware_, software_;
+
+    bool software_first(bool software_enabled) const {
+        return software_enabled && !software_.empty() &&
+               (hardware_.empty() || hardware_.front() > software_.front());
+    }
+
+public:
+    void push(Event event) {
+        auto &heap = event.job.kind == kJobSpuTick || event.job.kind == kJobDmaDone ? hardware_ : software_;
+        heap.push_back(std::move(event));
+        std::push_heap(heap.begin(), heap.end(), std::greater<Event>{});
+    }
+
+    const Event *next(bool software_enabled = true) const {
+        const auto &heap = software_first(software_enabled) ? software_ : hardware_;
+        return heap.empty() ? nullptr : &heap.front();
+    }
+
+    Event pop(bool software_enabled = true) {
+        auto &heap = software_first(software_enabled) ? software_ : hardware_;
+        std::pop_heap(heap.begin(), heap.end(), std::greater<Event>{});
+        Event due = std::move(heap.back());
+        heap.pop_back();
+        return due;
+    }
+
+    void clear() {
+        hardware_.clear();
+        software_.clear();
+    }
+};
+
 struct Interrupt {
     std::uint32_t handler{};
     std::uint32_t arg{};
@@ -79,7 +115,7 @@ std::uint64_t g_switch_count = 0;  // thread switches so far (statistics for Ref
 std::map<std::uint32_t, std::uint32_t> g_used;
 std::uint32_t g_kernel_top = kKernelBase;
 
-std::priority_queue<Event, std::vector<Event>, std::greater<Event>> g_events;
+Events g_events;
 std::uint64_t g_event_seq = 0;
 std::uint64_t g_now = 0;
 std::uint64_t g_target = 0;
@@ -567,7 +603,7 @@ void boot() {
     g_module_paths.clear();
     g_threads.clear();
     g_used.clear();
-    while (!g_events.empty()) g_events.pop();
+    g_events.clear();
     g_current = 0;
     g_next_thread = g_next_module = 1;
     g_kernel_top = kKernelBase;
@@ -638,44 +674,33 @@ void run(std::uint64_t ee_cycles) {
     g_ee_remainder += ee_cycles;
     g_target += g_ee_remainder / kClockDivider;
     g_ee_remainder %= kClockDivider;
-    std::vector<Event> deferred;
     while (g_now < g_target) {
-        deferred.clear();
         const Thread *running = current();
         // A thread inside CpuSuspendIntr cannot be preempted: interrupt delivery and thread
         // switching wait for CpuResumeIntr. The SPU2 and the DMA controller, however, keep
         // running: a game that enters a critical section to wait for a voice transfer or a
         // DMA to finish (Dynasty Warriors 4 does, polling a voice's NAX) must not deadlock.
         const bool deliverable = !g_suspended || !running || running->status != kRun;
-        while (!g_events.empty() && g_events.top().at <= g_now) {
-            const Event due = g_events.top();
-            const bool hardware = due.job.kind == kJobSpuTick || due.job.kind == kJobDmaDone;
-            if (!deliverable && !hardware) {
-                // Software events wait for CpuResumeIntr; hardware that is independent of interrupts
-                // must not be stuck behind them, or a guest polling SPU2/DMA inside a critical section
-                // deadlocks (Dynasty Warriors 4 waits like that for a voice's NAX).
-                deferred.push_back(due);
-                g_events.pop();
-                continue;
-            }
-            g_events.pop();
+        while (const auto *next = g_events.next(deliverable)) {
+            if (next->at > g_now) break;
+            auto due = g_events.pop(deliverable);
             const cost::Timer job_time(cost::kIopJobs);
             if (due.job.kind) g_jobs[due.job.kind](due.job);
             else due.action();
         }
-        for (Event &e : deferred) g_events.push(std::move(e));
         if (deliverable) {
             deliver_interrupts();
             if (g_switch) do_switch();
         }
+        const auto *scheduled = g_events.next();
         if (!current()) {
-            const std::uint64_t next = g_events.empty() ? g_target : std::min(g_target, g_events.top().at);
+            const std::uint64_t next = scheduled ? std::min(g_target, scheduled->at) : g_target;
             g_now = std::max(g_now, next);
             continue;
         }
         std::int64_t budget = static_cast<std::int64_t>(std::min<std::uint64_t>(kSlice, g_target - g_now));
-        if (!g_events.empty() && g_events.top().at > g_now)
-            budget = std::min<std::int64_t>(budget, static_cast<std::int64_t>(g_events.top().at - g_now));
+        if (scheduled && scheduled->at > g_now)
+            budget = std::min<std::int64_t>(budget, static_cast<std::int64_t>(scheduled->at - g_now));
         if (budget <= 0) budget = 1;
         const std::int64_t given = budget;
         {
@@ -687,7 +712,7 @@ void run(std::uint64_t ee_cycles) {
     }
 }
 
-bool idle() { return !kernel::current() && kernel::g_events.empty(); }
+bool idle() { return !kernel::current() && !kernel::g_events.next(); }
 
 void dump() {
     using namespace kernel;
@@ -879,9 +904,9 @@ void state(ps2::state::Stream &s) {
     std::vector<Event> events;
     if (s.saving()) {
         auto pending = g_events;
-        for (; !pending.empty(); pending.pop()) {
-            if (!pending.top().job.kind) throw std::runtime_error("an IOP event cannot be saved");
-            events.push_back(pending.top());
+        while (const auto *next = pending.next()) {
+            if (!next->job.kind) throw std::runtime_error("an IOP event cannot be saved");
+            events.push_back(pending.pop());
         }
     }
     s.vec(events, [&s](Event &e) {
@@ -890,7 +915,7 @@ void state(ps2::state::Stream &s) {
         s.pod(e.job);
     });
     if (s.loading()) {
-        while (!g_events.empty()) g_events.pop();
+        g_events.clear();
         for (const Event &e : events) g_events.push(e);
     }
     s.pod(g_current);
