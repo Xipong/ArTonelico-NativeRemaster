@@ -2,7 +2,7 @@
 #include "at1_backdrop_layout.hpp"
 #include "at1_display_resources.hpp"
 #include <span>
-#include <vector>
+#include <memory>
 
 namespace ps2::renderer::gpu::hw { struct CapturedSceneColor; }
 
@@ -22,14 +22,22 @@ struct RasterBand {
     bool operator==(const RasterBand &) const = default;
 };
 
+// A GPU receipt can travel with its mapped pixels. Consumers that only
+// retain the raster never need to join that receipt.
+struct CapturePixels {
+    virtual ~CapturePixels()=default;
+    virtual std::span<const std::uint8_t> read() const=0;
+};
 struct CapturedTiles {
-    std::shared_ptr<const std::vector<std::uint8_t>> storage;
+    std::shared_ptr<const CapturePixels> storage;
     RasterLease raster;
     std::size_t offset{},length{};
 
-    std::span<const std::uint8_t> rgb() const & noexcept {
-        if(!storage || offset>storage->size() || length>storage->size()-offset)return {};
-        return std::span(*storage).subspan(offset,length);
+    std::span<const std::uint8_t> rgb() const & {
+        if(!storage)return {};
+        const auto bytes=storage->read();
+        if(offset>bytes.size() || length>bytes.size()-offset)return {};
+        return bytes.subspan(offset,length);
     }
     std::span<const std::uint8_t> rgb() const && = delete;
 };

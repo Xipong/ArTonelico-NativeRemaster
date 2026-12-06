@@ -185,8 +185,6 @@ struct SceneWorldDraw {
 // gpu::draw_world_geometry; the render-owner adapter does not mutate it.
 void scene_world_draw(SceneWorldDraw);
 void scene_world_uv_prepare(std::shared_ptr<scene_source::WorldUvValue>);
-bool scene_world_uv_resolve(std::span<const std::shared_ptr<scene_source::WorldUvValue>>,
-                           std::span<std::array<std::uint32_t,2>>);
 // Release the owner's meshes/materials at the actual location/resource unload.
 // In-flight source and sampled frames retain their immutable GPU allocations.
 void scene_world_retire_range(std::uint32_t begin,std::uint32_t bytes,scene_source::VisualTime retired={});
@@ -295,7 +293,7 @@ struct SceneCheckpointPlane {
 };
 struct SceneCheckpointPlanes {
     std::array<SceneCheckpointPlane,3> planes;
-    bool exact_float{};
+    bool exact_float{},raster_depth{};
 };
 SceneCheckpointPlanes scene_checkpoint_planes(const SceneSurfaceRead &);
 void scene_publish_checkpoint_planes(const SceneSurfaceRead &,const SceneCheckpointPlanes &);
@@ -348,6 +346,7 @@ struct VisualPublication {
     bool source_pixels_current{};
     std::optional<std::int64_t> fixed_sample_ns;
     std::uint64_t source_content{}; // exact fingerprint captured by the physical recorder
+    ::at1::vulkan_scene::VisualTarget::Lease source_recording;
     bool source_pixels_sample_invariant{};
     bool can_present_source() const noexcept {
         return source_pixels_current && (!scene || fixed_sample_ns || source_pixels_sample_invariant);

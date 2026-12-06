@@ -3,6 +3,7 @@
 
 #include <array>
 #include <cstdint>
+#include <filesystem>
 #include "at1_native_ui.hpp"
 #include "at1_pc_settings_model.hpp"
 
@@ -117,7 +118,7 @@ struct HostRequest { std::uint64_t id{}; Command command{}; int step = 1; };
 
 // A cold-start read-only catalog for authored PC labels. The fallback
 // rasterizer belongs to the host UI and supplies its independent ASCII bitmap.
-void host_set_pc_settings_text(::at1::pc_settings_text::Catalog, ::at1::native_ui::Raster fallback);
+void host_set_pc_settings_text(::at1::pc_settings_text::Catalog);
 void host_publish(const HostView &);
 bool host_take(HostRequest &);
 bool host_complete(const HostRequest &, const HostView &, bool accepted);
@@ -202,5 +203,7 @@ void observe_root_meter(Cpu &,const PageBinding &,const screen_source::Draw &);
 std::uint32_t mouse_level(Cpu &,const PageBinding &,std::uint32_t,unsigned);
 // Select one complete glyph provider per page: the authenticated caption atlas
 // or the bundled Windows GDI family.
+void prepare_pc_font(const std::filesystem::path &root);
+const ::at1::native_ui::Glyph *bundled_pc_glyph(char32_t);
 bool rasterize_pc_glyph(char32_t, ::at1::native_ui::Glyph &);
 }

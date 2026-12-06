@@ -257,18 +257,6 @@ bool collect_model_roster(Cpu&,unsigned,const std::shared_ptr<const at1_geometry
     return true;
 }
 bool collect_uv(Cpu&,unsigned,const std::shared_ptr<scene_source::WorldUvValue>&) {return true;}
-bool resolve_uv_contract(std::span<const std::shared_ptr<scene_source::WorldUvValue>> values,
-        std::span<std::array<std::uint32_t,2>> result) {
-    // The existing Vulkan oracle owns shader arithmetic. Here the explicit
-    // readback boundary verifies source-state serialization and ordering.
-    check(values.size()==result.size(),"UV state readback extent");
-    for(unsigned i=0;i<values.size();++i) {
-        const auto &source=*values[i]->source;
-        result[i]=source.kind==scene_source::WorldUvExpression::Kind::constant ? source.literal :
-            hip_scene::UvWord{unsigned(source.kind),source.vertex};
-    }
-    return true;
-}
 void retained_parameters() {
     (void)model_source(4,{3});
     constexpr unsigned record=0x1b10000,blend_source=0x1c06000;
@@ -457,7 +445,7 @@ void resident_models() {
     at1_geometry::world_submit.store(collect_resident);
     at1_geometry::world_batch_submit.store(collect_model_group);
     at1_geometry::world_retained_submit.store(collect_model_roster);
-    at1_geometry::world_uv_prepare.store(collect_uv);at1_geometry::world_uv_resolve.store(resolve_uv_contract);
+    at1_geometry::world_uv_prepare.store(collect_uv);
     hip_scene::bind_micro(micro_state);
     resident_draws.clear();
     resident_publications=0;
@@ -593,7 +581,7 @@ void resident_models() {
     at1_geometry::world_submit.store(nullptr);at1_geometry::world_material.store(nullptr);
     at1_geometry::world_batch_submit.store(nullptr);
     at1_geometry::world_retained_submit.store(nullptr);
-    at1_geometry::world_uv_prepare.store(nullptr);at1_geometry::world_uv_resolve.store(nullptr);
+    at1_geometry::world_uv_prepare.store(nullptr);
 }
 }
 

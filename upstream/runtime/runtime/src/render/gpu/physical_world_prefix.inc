@@ -22,7 +22,7 @@ std::shared_ptr<const OwnedScene::Seed> capture_physical_planes(At1VkDevice devi
         const ::at1::vulkan_scene::VisualTarget &target,SceneDepth &depth) {
     const At1VkExtent3D extent{target.layout().width,target.layout().height,1};
     auto value=std::make_shared<OwnedScene::Seed>();
-    const bool derive=depth.integer_pending() && depth.integer_derivable_;
+    const bool derive=depth.raster_supplies_integer();
     if (!value->prepare(device,extent,{{},derive}))return {};
     // D32 alone owns a derivable raw plane. A later integer reader exports
     // it on demand. A saturated history still needs its exact integer bytes.
@@ -32,8 +32,7 @@ std::shared_ptr<const OwnedScene::Seed> capture_physical_planes(At1VkDevice devi
     value->exact_float_view=depth.exact_float_view;
     value->z16_range=depth.z16_range;
     value->z24_range=depth.z24_range;
-    value->integer_pending=depth.integer_pending();
-    value->integer_derivable=depth.integer_derivable_;
+    value->authority=derive ? DepthAuthority::raster : depth.authority;
     return value;
 }
 
@@ -72,7 +71,12 @@ struct PhysicalPrefixCache {
     };
     using CaptureLease=std::shared_ptr<const Capture>;
     Key previous;
+#if defined(__cpp_lib_atomic_shared_ptr) && __cpp_lib_atomic_shared_ptr >= 201711L
     std::atomic<CaptureLease> published;
+#else
+    // The pinned Windows libc++ has the shared_ptr atomic operations, not the C++20 specialization.
+    CaptureLease published;
+#endif
     std::uint64_t restores{},captures{};
     bool previous_probe{};
 
@@ -111,7 +115,7 @@ struct PhysicalPrefixCache {
         // authored surface formats belong to each draw's material. Only a
         // submitted three-plane capture can be consumed by the other recorder.
         const auto ready=[&](const PhysicalPrefixCache &cache) -> CaptureLease {
-            auto captured=cache.published.load(std::memory_order_acquire);
+            auto captured=std::atomic_load_explicit(&cache.published,std::memory_order_acquire);
             if (captured && captured->submitted->load(std::memory_order_acquire) && same_start(captured->key))
                 return captured;
             return {};
@@ -194,11 +198,11 @@ struct PhysicalPrefixCache {
         ++captures;
         auto receipt=source ? LV.pending_capture() : std::make_shared<std::atomic_bool>(false);
         auto captured=std::make_shared<const Capture>(Capture{std::move(key),std::move(value),std::move(receipt)});
-        published.store(captured,std::memory_order_release);
+        std::atomic_store_explicit(&published,captured,std::memory_order_release);
         return captured;
     }
     void reset() noexcept {
-        published.store({},std::memory_order_release);
+        std::atomic_store_explicit(&published,CaptureLease{},std::memory_order_release);
         previous.reset();previous_probe=false;restores=captures=0;
     }
 };

@@ -800,43 +800,6 @@ Delivery consume_world_geometry(const queue::Header &header,const std::uint8_t *
     return status;
 }
 
-// Saving resolves native UV history once, after prior ordered scene work.
-// The request owns its completion word until the render-side wake finishes.
-struct WorldUvReadback : std::enable_shared_from_this<WorldUvReadback> {
-    std::span<const std::shared_ptr<scene_source::WorldUvValue>> values;
-    std::span<std::array<std::uint32_t,2>> result;
-    std::atomic<std::uint32_t> done{};
-    bool accepted{};
-    std::exception_ptr error;
-};
-bool resolve_world_uv(std::span<const std::shared_ptr<scene_source::WorldUvValue>> values,
-                      std::span<std::array<std::uint32_t,2>> result) {
-    if (!gpu_on() || values.size()!=result.size()) return false;
-    if (!queue::active()) return gpu::resolve_world_uv(values,result);
-    if (queue::role()!=queue::Role::Emulation) return false;
-    finish_field_placements();
-    auto request=std::make_shared<WorldUvReadback>();
-    request->values=values;request->result=result;
-    const auto pointer=reinterpret_cast<std::uintptr_t>(request.get());
-    const hitch_history::Scope wait("world-uv-readback","ee",frame_count(),values.size());
-    queue::render().post_boundary({queue::kWorldUvResolve, 0, 0, pointer});
-    for (auto done=request->done.load(std::memory_order_acquire);!done;done=request->done.load(std::memory_order_acquire))
-        queue::wait(request->done,done);
-    if (request->error) std::rethrow_exception(request->error);
-    return request->accepted;
-}
-void consume_world_uv_readback(const queue::Header &header,const std::uint8_t *payload) {
-    if (header.bytes!=sizeof(std::uintptr_t)) throw std::logic_error("invalid world UV state request");
-    std::uintptr_t pointer;
-    std::memcpy(&pointer,payload,sizeof pointer);
-    auto request=reinterpret_cast<WorldUvReadback *>(pointer)->shared_from_this();
-    try {
-        request->accepted=gpu_on() && gpu::resolve_world_uv(request->values,request->result);
-    } catch (...) { request->error=std::current_exception(); }
-    request->done.store(1,std::memory_order_release);
-    queue::notify(request->done);
-}
-
 struct NativeCaptureRequest : std::enable_shared_from_this<NativeCaptureRequest> {
     ::at1::display_resources::CaptureSpan source;
     ::at1::display_resources::CapturedTiles result;
@@ -1406,7 +1369,6 @@ static void init_for_window([[maybe_unused]] const WindowTarget *target) {
     at1_geometry::world_material.store(submit_world_material,std::memory_order_release);
     at1_geometry::world_retire.store(retire_world_geometry,std::memory_order_release);
     at1_geometry::world_uv_prepare.store(prepare_world_uv,std::memory_order_release);
-    at1_geometry::world_uv_resolve.store(resolve_world_uv,std::memory_order_release);
     at1_tim2_transfer::submit.store(submit_source_image,std::memory_order_release);
     at1_fmv::native::submit_pixels.store(submit_movie_pixels,std::memory_order_release);
     at1_tim2_transfer::retire.store(retire_source_images,std::memory_order_release);
@@ -1774,7 +1736,7 @@ Rendered render_pending(bool surface,const std::function<void(const DisplayPictu
         const bool trace_message = hitch_history_on && (h.type == queue::kWorldScene || h.type == queue::kImageRetire ||
             h.type == queue::kRestoreDisplay || h.type == queue::kAuthoredScene ||
             h.type == queue::kNativeUi || h.type == queue::kPresent || h.type == queue::kFlush ||
-            h.type == queue::kWorldUvResolve || h.type == queue::kNativeCapture || h.type == queue::kVblank);
+            h.type == queue::kNativeCapture || h.type == queue::kVblank);
         const hitch_history::Scope message(trace_message ? "render-message" : nullptr, "graphics", next_seal, h.type, h.arg0,
                                           std::chrono::microseconds(250));
         switch (h.type) {
@@ -1792,9 +1754,6 @@ Rendered render_pending(bool surface,const std::function<void(const DisplayPictu
             retire_image_bindings(std::span(objects).first(h.bytes/sizeof(std::uint64_t)));
             break;
         }
-        case queue::kWorldUvResolve:
-            consume_world_uv_readback(h,payload);
-            break;
         case queue::kNativeCapture:
             consume_native_capture(h,payload);
             break;

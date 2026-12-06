@@ -8,10 +8,7 @@ uint field_address(uint shape,uvec2 at) {
     if(any(greaterThanEqual(p,r.zw))) return 0xffffffffu;
     return field_meta[3u+2u*shape].x+p.y*r.z+p.x;
 }
-ivec3 field_blend(ivec3 dst,uint packed_value) {
-    ivec3 cs=ivec3(uvec3(packed_value,packed_value>>8u,packed_value>>16u)&uvec3(255u));
-    return clamp(dst+(((cs-dst)*int(packed_value>>24u))>>uvec3(7u)),ivec3(0),ivec3(255));
-}
+#include "field_blend.glsl"
 // Each invocation owns one pixel for the entire ordered fold. The frame
 // format decides whether its high byte is preserved or written by each hit.
 uint fold_field(uvec2 at,uint initial_z) {

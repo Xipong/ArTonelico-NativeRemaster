@@ -136,8 +136,6 @@ bool publish_image_step(const at1_tim2_transfer::Upload &upload,std::vector<std:
 // These endpoints only satisfy registrations made by renderer::init.
 // Reject unexpected work instead of simulating a renderer operation.
 void prepare_world_uv(const std::shared_ptr<scene_source::WorldUvValue> &){std::abort();}
-bool resolve_world_uv(std::span<const std::shared_ptr<scene_source::WorldUvValue>>,
-                      std::span<std::array<std::uint32_t,2>>){std::abort();}
 void retire_world_geometry(std::uint32_t,unsigned,scene_source::VisualTime){std::abort();}
 void publish_image(const at1_tim2_transfer::Upload &){std::abort();}
 void publish_image(const at1_tim2_transfer::Upload &,std::vector<std::uint32_t> *){std::abort();}

@@ -37,10 +37,12 @@ inline std::pair<unsigned,unsigned> source_texture_extent(const std::uint32_t *s
     return {dimension(s[15]&255u,(s[7]>>24)&3u,s[18]),dimension(s[15]>>8,(s[7]>>26)&3u,s[19])};
 }
 
-inline bool source_texture_has_alpha_test(const std::uint32_t *setup) {
-    constexpr unsigned alpha_test=64u,alpha_blend=8u,pabe=1024u;
-    return ((setup[0]&alpha_test)!=0u && (setup[7]&7u)>1u) ||
-        (setup[0]&(pabe|alpha_blend))==(pabe|alpha_blend);
+inline bool replacement_requires_exact_alpha(const std::uint32_t *setup) {
+    const auto raster=pc_material::decode(setup);
+    constexpr unsigned alpha_blend=8u,pabe=1024u;
+    const bool per_pixel_blend=(raster.flags&(pabe|alpha_blend))==(pabe|alpha_blend);
+    return raster.texture_opacity!=pc_material::TextureOpacity::vertex &&
+        (raster.tests_opacity() || per_pixel_blend);
 }
 
 // The atlas coverage proof needs bounds from the uploaded texels after CLUT,
@@ -522,12 +524,25 @@ private:
             throw std::runtime_error("Invalid native replacement texture format");
         auto format=formats[source_format-1];
         std::span<const std::uint32_t> words{pixels.data(),pixels.size()};
-        std::vector<std::uint32_t> rgba;
+        std::unique_ptr<std::uint32_t[]> rgba;
+        pc_material::AlphaRange alpha{255,0,true};
         if(transcode) {
             format=At1VkTextureFormat_RGBA8Unorm;
-            rgba.resize(std::size_t(width)*height);
-            ::at1::dds::decode_region({width, height, source_format, pixels}, 0, 0, width, height, rgba);
-            words=rgba;
+            const auto count=std::size_t(width)*height;
+            rgba=std::make_unique_for_overwrite<std::uint32_t[]>(count);
+            const std::span decoded{rgba.get(),count};
+            const ::at1::dds::View image{width,height,source_format,pixels};
+            // Measure the completed block rows while they're hot. Once both byte
+            // extrema have occurred, the rest of the image only needs decoding.
+            for(unsigned y=0;y<height;) {
+                const bool need_bounds=alpha!=pc_material::AlphaRange::bytes();
+                const auto rows=need_bounds ? std::min(4u,height-y) : height-y;
+                const auto band=decoded.subspan(std::size_t(y)*width,std::size_t(rows)*width);
+                ::at1::dds::decode_region(image,0,y,width,rows,band);
+                if(need_bounds)alpha=pc_material::unite(alpha,pc_material::alpha_range(band));
+                y+=rows;
+            }
+            words=decoded;
         } else if(compressed) {
             // The final DDS block already owns the padded texels. Keep the
             // authored extent in its sampling chart, including odd edges.
@@ -541,7 +556,7 @@ private:
         // An RGB-only consumer never examines alpha. Original uncompressed
         // words are still available when a material first needs their bounds.
         // Transcoded words are temporary and must be classified here.
-        if(transcode)value->alpha=pc_material::alpha_range(words);
+        if(transcode)value->alpha=alpha;
         else if(!compressed)value->alpha={};
         remember(replacements_,key,value,key.payload,layout);
         return value;

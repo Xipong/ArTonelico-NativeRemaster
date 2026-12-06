@@ -1,5 +1,4 @@
 #pragma once
-#include "at1_input_prompts.hpp"
 #include <SDL.h>
 #include <SDL_syswm.h>
 #ifdef _WIN32
@@ -14,9 +13,9 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
-#include <cstdio>
+#include <cstddef>
 #include <string>
-#include <vector>
+#include "at1_cursor_art.hpp"
 
 namespace at1_host_input {
 // SDL cursors are process-local resources. Restore the SDL default outside OUR
@@ -80,29 +79,27 @@ public:
             if(side && side!=axis_side_[a]){axis_side_[a]=side;mouse_active_=false;}
         }
     }
-    bool load(const std::string &directory) {
-        release();bool all=true;
-        for(unsigned i=0;i<sizes.size();++i){
-            const int n=sizes[i];const auto path=directory+"/at1-crystal-"+std::to_string(n)+".rgba";
-            SDL_RWops *rw=SDL_RWFromFile(path.c_str(),"rb");if(!rw){all=false;continue;}
-            std::vector<Uint8> bytes(20+n*n*4);const auto got=SDL_RWread(rw,bytes.data(),1,bytes.size());
-            const auto extra=SDL_RWread(rw,&scratch_,1,1);SDL_RWclose(rw);
-            auto word=[&](int at){return Uint32(bytes[at])|(Uint32(bytes[at+1])<<8)|(Uint32(bytes[at+2])<<16)|(Uint32(bytes[at+3])<<24);};
-            if(got!=bytes.size() || extra || std::string(reinterpret_cast<char*>(bytes.data()),8)!="AT1CUR01" || word(8)!=unsigned(n) || word(12)!=unsigned(hotspot(n)) || word(16)!=unsigned(hotspot(n))){all=false;continue;}
-            auto *surface=SDL_CreateRGBSurfaceWithFormatFrom(bytes.data()+20,n,n,32,n*4,SDL_PIXELFORMAT_RGBA32);
-            if(surface){cursors_[i]=SDL_CreateColorCursor(surface,hotspot(n),hotspot(n));SDL_FreeSurface(surface);}
-            if(!cursors_[i])all=false;
-        }
-        return all;
+    // Artwork is a build input, not a runtime dependency. A backend may
+    // decline a color cursor; keep the other sizes and use the system pointer
+    // for an unavailable size. Input itself never depends on these handles.
+    bool initialize() {
+        release();
+        cursors_[0] = create<32>(cursor_art::rgba32);
+        cursors_[1] = create<48>(cursor_art::rgba48);
+        cursors_[2] = create<64>(cursor_art::rgba64);
+        return std::all_of(cursors_.begin(), cursors_.end(), [](auto *cursor) { return cursor != nullptr; });
     }
     bool ready(int size) const {for(unsigned i=0;i<sizes.size();++i)if(sizes[i]==size)return cursors_[i]!=nullptr;return false;}
     // `inside` and `focused` are actual SDL ownership checks in the overload.
     void update_owned(bool inside,bool focused,int size,bool relative=false) {
         const bool own=inside&&focused;
         const bool show=!own || (mouse_active_ && !relative);
-        SDL_Cursor *desired=SDL_GetDefaultCursor();
-        if(own&&show)for(unsigned i=0;i<sizes.size();++i)if(sizes[i]==size && cursors_[i])desired=cursors_[i];
-        if(SDL_GetCursor()!=desired)SDL_SetCursor(desired);
+        if (show) {
+            const auto selected = std::find(sizes.begin(), sizes.end(), size);
+            auto *desired = own && selected != sizes.end() ? cursors_[selected - sizes.begin()] : nullptr;
+            if (!desired) desired = SDL_GetDefaultCursor();
+            if (desired && SDL_GetCursor() != desired) SDL_SetCursor(desired);
+        }
         if(SDL_ShowCursor(SDL_QUERY)!=int(show))SDL_ShowCursor(show?SDL_ENABLE:SDL_DISABLE);
     }
     void update(SDL_Window *window) {
@@ -114,8 +111,21 @@ public:
         if(SDL_WasInit(SDL_INIT_VIDEO))SDL_ShowCursor(SDL_ENABLE);
     }
 private:
+    template<int Size, std::size_t N>
+    static SDL_Cursor *create(const unsigned char (&art)[N]) {
+        static_assert(N == Size * Size * 4);
+        // SDL's surface API takes writable storage. Keep the embedded artwork
+        // immutable and let the temporary surface borrow a local copy.
+        std::array<Uint8, N> pixels;
+        std::copy_n(art, N, pixels.data());
+        auto *surface = SDL_CreateRGBSurfaceWithFormatFrom(pixels.data(), Size, Size, 32, Size*4, SDL_PIXELFORMAT_RGBA32);
+        if (!surface) return nullptr;
+        auto *cursor = SDL_CreateColorCursor(surface, hotspot(Size), hotspot(Size));
+        SDL_FreeSurface(surface);
+        return cursor;
+    }
     inline static constexpr std::array<int,3> sizes{32,48,64};
-    std::array<SDL_Cursor*,3> cursors_{};Uint8 scratch_{};
+    std::array<SDL_Cursor*,3> cursors_{};
     int scale_{};
     bool mouse_active_{}; // no idle timeout: keyboard+mouse remains usable
     std::array<int,SDL_CONTROLLER_AXIS_MAX> axis_side_{};

@@ -9,8 +9,11 @@ int main() {
     assert(unicode("\xc2!")==U"?!");
     assert(unicode(std::string("\xe2")+"Ж")==U"?Ж");
     for(int configured=0;configured<2;++configured) {
-        if(configured)assert(configure_font([](char32_t c,Glyph &g){g.advance=c<128?9:15;g.tile.fill(255);return true;}));
-        else assert(!configure_font([](char32_t,Glyph&){return false;}));
+        use_font([](char32_t ch) -> const at1::native_ui::Glyph * {
+            static const auto ascii=[] { at1::native_ui::Glyph g;g.advance=9;g.alpha4.fill(255);return g; }();
+            static const auto russian=[] { auto g=ascii;g.advance=15;return g; }();
+            return ch < 128 ? &ascii : ch <= U'ё' ? &russian : nullptr;
+        }, configured != 0);
         const auto notice=player_text("Saved (F5)","Игра сохранена (F5)");
         assert(notice==(configured ? "Игра сохранена (F5)" : "Saved (F5)"));
         assert(player_text("Report complete",{})=="Report complete");
@@ -77,12 +80,17 @@ int main() {
     Menu compact;compact.open();
     compact.draw(500,240,values,ui);
     assert(fits(ui,500,240));
+    const auto compact_russian = ui.rgba;
+    use_font(g_font, false);
+    compact.draw(500,240,values,ui);
+    assert(fits(ui,500,240) && ui.rgba != compact_russian);
+    use_font(g_font, true);
     Picture cyrillic,unknown;
     Menu::draw_note(800,480,"Ж",cyrillic);
     Menu::draw_note(800,480,"😀",unknown);
     assert(fits(cyrillic,800,480) && fits(unknown,800,480));
     assert(cyrillic.width!=unknown.width || cyrillic.rgba!=unknown.rgba);
-    assert(!configure_font([](char32_t,Glyph &){return false;}));
+    use_font(nullptr, false);
     Menu::draw_note(800,480,"Ж",cyrillic);
     Menu::draw_note(800,480,"?",unknown);
     assert(cyrillic.rgba==unknown.rgba);

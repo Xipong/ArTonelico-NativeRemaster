@@ -635,7 +635,7 @@ int main(int argc, char **argv) {
         const auto partial=at1::pc_settings_text::Catalog::parse(
             "AT1-PC-SETTINGS-LANG 1\ndisplay.resolution = Size: {width} x {height}\n",at1::pc_settings::text_fields);
         check(partial && !partial->empty(),"partial JP catalog");
-        ps2::at1_system_menu::host_set_pc_settings_text(*partial,nullptr);
+        ps2::at1_system_menu::host_set_pc_settings_text(*partial);
         for(japanese_pages=0;japanese_pages<6;++japanese_pages) {
             widescreen = japanese_pages!=0;
             japanese_subpage=true;
@@ -654,13 +654,13 @@ int main(int argc, char **argv) {
         const auto mixed=at1::pc_settings_text::Catalog::parse(
             "AT1-PC-SETTINGS-LANG 1\ndisplay.resolution = Я: {width} x {height}\n",at1::pc_settings::text_fields);
         check(mixed && !mixed->empty(),"mixed JP catalog");
-        ps2::at1_system_menu::host_set_pc_settings_text(*mixed,nullptr);
+        ps2::at1_system_menu::host_set_pc_settings_text(*mixed);
         mixed_edit=true; japanese_pages=1; widescreen=false; japanese_subpage=true;
         frames={{16,6},{8192,0},{0,0},{16384,0},{0,0},{16384,0},{0,6},{16384,6}};
         wrapper(true);
         check(saw_mixed_ink,"edited Cyrillic setting never reached the Japanese page's submitted canvas");
         mixed_edit=false;
-        ps2::at1_system_menu::host_set_pc_settings_text({},nullptr);
+        ps2::at1_system_menu::host_set_pc_settings_text({});
         // The real selector must not submit an edit for left or confirm on the
         // read-only row, and both variants must use the retail JP glyph bank.
         settings.current.fullscreen=true;

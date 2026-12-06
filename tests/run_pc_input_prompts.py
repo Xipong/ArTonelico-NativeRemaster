@@ -30,11 +30,14 @@ def main():
     receipt={'scope':'NO GAME SDL private desktop + real AOT slices, NOT actual GS/game acceptance','status':'started'}
     try:
         sdk=SDK_ROOT/'ps2-native-deps/windows-x64/sdl2';compiler=require_compiler()
-        shutil.copytree(P/'assets/cursors',out/'assets/cursors');shutil.copy2(sdk/'bin/SDL2.dll',out/'SDL2.dll')
+        subprocess.run(['cmake', f'-DAT1_CURSOR_ASSETS={P / "assets/cursors"}',
+                        f'-DAT1_CURSOR_HEADER={out / "at1_cursor_art.hpp"}', '-P',
+                        R/'cmake/embed-cursors.cmake'], check=True)
+        shutil.copy2(sdk/'bin/SDL2.dll',out/'SDL2.dll')
         env=os.environ.copy();env['TEMP']=env['TMP']=win(Path(os.environ['AGENT_RUN_DIR']))
         env['WSLENV']=':'.join([s for s in env.get('WSLENV','').split(':') if s and s.split('/')[0] not in ('TEMP','TMP')]+['TEMP','TMP'])
         flags=['-std=c++20','-O2','-static','-municode','-DSDL_MAIN_HANDLED','-Wall','-Wextra','-Werror','-ffunction-sections','-fdata-sections',
-               '-I'+win(P/'native'),'-I'+win(R/'host'),'-I'+win(R/'runtime/include'),
+               '-I'+win(P/'native'),'-I'+win(R/'host'),'-I'+win(out),'-I'+win(R/'runtime/include'),
                '-I'+win(R/'engine/include'),'-I'+win(sdk/'include/SDL2')]
         exe=out/'pc-input.exe'
         run([compiler,*flags,win(P/'tests/pc_input_prompts_win32.cpp'),win(R/'host/keymap.cpp'),win(P/'native/at1_input_prompts.cpp'),'-L'+win(sdk/'lib'),'-lSDL2.dll','-luser32','-Wl,--gc-sections','-o',win(exe)],env=env)

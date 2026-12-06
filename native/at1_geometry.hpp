@@ -95,10 +95,7 @@ inline std::atomic<WorldMaterial> world_material{};
 using WorldRetire=void (*)(std::uint32_t,unsigned);
 inline std::atomic<WorldRetire> world_retire{};
 using WorldUvPrepare=bool (*)(Cpu &,unsigned,const std::shared_ptr<scene_source::WorldUvValue> &);
-using WorldUvResolve=bool (*)(std::span<const std::shared_ptr<scene_source::WorldUvValue>>,
-                             std::span<std::array<std::uint32_t,2>>);
 inline std::atomic<WorldUvPrepare> world_uv_prepare{};
-inline std::atomic<WorldUvResolve> world_uv_resolve{};
 inline auto &world_epoch=scene_source::world_epoch;
 
 // CPU ownership of immutable authored meshes. Revisions follow writes to the

@@ -353,8 +353,8 @@ static void retained_sprite_damage_pixels() {
         const auto reference=paint(*screen,nullptr);
         auto bank=make_gen(width,height,width,height);
         bank->x_scale=screen->projection;
-        bank->published_scene=bank->pending_visual=screen;
-        bank->visual_dirty=true;
+        bank->published_scene=screen;
+        bank->defer_visual(screen);
         LOp seal{};
         seal.g=bank.get();seal.picture=1;seal.picture_layout=layout;seal.motion_epoch=LV.motion_epoch;
         const auto enc=at1VkBeginEncoding(g_device);
@@ -391,11 +391,15 @@ static void retained_sprite_damage_pixels() {
         auto saved_texture=std::move(gpu::g_scene_texture);
         auto saved_output=std::move(gpu::visual::output);
         const auto saved_time=gpu::visual::fixed_scene_time;
-        const auto check_present_route=[&](const VisualPublication &source,bool direct) {
-            gpu::g_scene_texture.texture={source.target->color(),source.target,source.target->generation(),width,height};
+        const auto check_present_route=[&](const VisualPublication &source,bool direct,bool same_bank=true) {
+            const auto generation=source.target->generation()+!same_bank;
+            gpu::g_scene_texture.texture={source.target->color(),source.target,generation,width,height};
             gpu::visual::publish(source);
-            need(bool(gpu::g_scene_texture.texture.owner)==direct && bool(gpu::g_scene_texture.group)==direct,
-                 "present only directly binds source pixels with an applicable sample proof");
+            const auto candidate=!direct && same_bank ? source.source_recording : nullptr;
+            const bool bound=same_bank && (direct || candidate);
+            need(bool(gpu::g_scene_texture.texture.owner)==bound && bool(gpu::g_scene_texture.group)==bound &&
+                 gpu::g_scene_texture.source_recording==candidate,
+                 "present binds only matching source pixels and retains timed source paint as a reuse candidate");
         };
         check_present_route(*painted,true);
         auto seeded=make_scene(15);
@@ -403,15 +407,23 @@ static void retained_sprite_damage_pixels() {
         seeded->seed=std::make_shared<OwnedScene::Seed>();
         seeded->seed->color=at1VkTextureAddRef(target->color());
         seeded->seed->known_depth=SeedDepthValue{0,true};
-        bank->published_scene=bank->pending_visual=seeded;
-        bank->visual_dirty=true;
+        bank->published_scene=seeded;
+        bank->defer_visual(seeded);
         ++seal.picture;
         const auto seeded_encoder=at1VkBeginEncoding(g_device);
         materialize_visual_surface(seeded_encoder,*bank,true);
         const auto seeded_picture=publication();
-        need(seeded_picture && seeded_picture->source_pixels_current && !seeded_picture->fixed_sample_ns,
+        need(seeded_picture && seeded_picture->source_pixels_current && !seeded_picture->fixed_sample_ns &&
+             seeded_picture->source_recording,
              "a real source read painted the continuous tape with a frozen seed");
         check_present_route(*seeded_picture,false);
+        const auto &receipt=gpu::g_scene_texture.source_recording;
+        const auto &sampled=*gpu::visual::output->scene();
+        const auto first=sampled.reuse_recording(sampled,*receipt,1);
+        const auto second=sampled.reuse_recording(sampled,*receipt,2);
+        need(first && second && first->content==second->content,
+             "the verified seed and frozen Screen operands produce the same pixels at both sample times");
+        check_present_route(*seeded_picture,false,false);
         const auto seeded_commands=at1VkEncoderFinish(seeded_encoder);
         need(seeded_commands && at1VkSubmit(g_device,1,&seeded_commands),"submit the seeded source read");
         at1VkCommandBufferRelease(seeded_commands);at1VkEncoderRelease(seeded_encoder);hw::scene_submitted();
@@ -428,7 +440,7 @@ static void retained_sprite_damage_pixels() {
 
         auto bank=make_gen(width,height,width,height);
         bank->x_scale=second->projection;
-        bank->pending_visual=second;bank->visual_dirty=true;
+        bank->defer_visual(second);
         auto scene_a=at1VkBeginDeferredEncoding(g_device);
         need(scene_a && at1VkEncoderSealPendingUploads(scene_a),"seal the visual source dependency");
         ::at1::vulkan::UploadStream stream(g_device);
@@ -554,8 +566,8 @@ static void retained_sprite_damage_pixels() {
         const auto full=paint(*source,nullptr,false,1);
         auto bank=make_gen(width,height,width,height);
         const auto color=color_lease(*bank);
-        bank->pending_visual=source;
-        bank->requires_visual_scene=bank->visual_dirty=true;
+        bank->defer_visual(source);
+        bank->requires_visual_scene=true;
         source->source_time_ns=1;
         LOp seal{};
         seal.g=bank.get();seal.picture=81;seal.picture_layout=layout;
@@ -602,7 +614,8 @@ static void retained_sprite_damage_pixels() {
         auto following=feedback(15);
         following->continuity=LV.motion_epoch;
         following->source_time_ns=2;
-        bank->pending_visual=bank->published_scene=following;
+        bank->published_scene=following;
+        bank->defer_visual(following);
         const auto clean=paint(*following,nullptr,false,2);
         ++seal.picture;
         seal.motion_epoch=LV.motion_epoch;
@@ -623,6 +636,47 @@ static void retained_sprite_damage_pixels() {
     toggle.events=std::make_shared<OwnedScene::CanvasEvents>(OwnedScene::CanvasEvents{
         {0,moved.ink,moved.bounds},{2,{},{}},{3,moved.ink,moved.bounds}});
     auto timed=with_canvas(15,toggle);
+    {
+        const auto expected=paint(*timed,nullptr,false,1);
+        timed->source_time_ns=1;
+        auto bank=make_gen(width,height,width,height);
+        bank->defer_visual(timed);
+        const auto enc=at1VkBeginEncoding(g_device);
+        measure_world=true;
+        const auto before=world_raster_draws;
+        materialize_visual_surface(enc,*bank,true);
+        measure_world=false;
+        need(world_raster_draws==before,"a physical read reuses the submitted Canvas and Screen raster");
+        const auto &receipt=bank->source_paint.recording;
+        need(receipt && !bank->source_paint.raster_current &&
+             timed->reuse_recording(*timed,*receipt,3) && !timed->reuse_recording(*timed,*receipt,2),
+             "source color reuse follows Canvas visibility at the requested sample");
+        const auto buffer=read_planes(enc,bank->color,bank->depth_owner->integer,bank->depth);
+        const auto commands=at1VkEncoderFinish(enc);
+        need(commands && at1VkSubmit(g_device,1,&commands),"submit ordered physical scene transfer");
+        at1VkCommandBufferRelease(commands);at1VkEncoderRelease(enc);
+        std::array<unsigned,3*width*height> actual;
+        need(read_replay_buffer(buffer,sizeof actual,actual.data()) && actual==expected,
+             "the source reader receives the submitted RGBA, R32 and D32 samples");
+        at1VkBufferRelease(buffer);
+        hw::scene_submitted();
+
+        // The active visual slot still holds time one. Source time two hides
+        // the ink, so the physical reader must execute the new scene itself.
+        timed->source_time_ns=2;
+        bank->defer_visual(timed);
+        const auto changed=at1VkBeginEncoding(g_device);
+        measure_world=true;
+        materialize_visual_surface(changed,*bank,true);
+        measure_world=false;
+        const auto new_receipt=bank->source_paint.recording;
+        need(world_raster_draws>before && new_receipt &&
+             timed->reuse_recording(*timed,*new_receipt,2) && !timed->reuse_recording(*timed,*new_receipt,3),
+             "the independently painted physical sample presents only its actual operands");
+        const auto updated=at1VkEncoderFinish(changed);
+        need(updated && at1VkSubmit(g_device,1,&updated),"submit the changed physical operands");
+        at1VkCommandBufferRelease(updated);at1VkEncoderRelease(changed);hw::scene_submitted();
+    }
     const auto check_change=[&](OwnedScene &from,OwnedScene &to,std::int64_t old_time,std::int64_t time,
                                 std::array<unsigned,4> expected_area) {
         const auto old=paint(from,nullptr,false,old_time);

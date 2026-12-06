@@ -8,7 +8,7 @@
 
 #include <cstdint>
 #include <array>
-#include <functional>
+#include "at1_native_ui.hpp"
 #include <string>
 #include <string_view>
 #include <vector>
@@ -25,10 +25,8 @@ enum class Command {
 
 // What the entries show; the window fills it in before each drawing.
 // The existing private native font supplies 24x24 nibble-alpha tiles; no GUI runtime.
-struct Glyph { std::array<std::uint8_t, 288> tile{}; int advance=12; };
-using GlyphProvider = std::function<bool(char32_t, Glyph &)>;
-bool bitmap_glyph(char32_t scalar, Glyph &out);
-bool configure_font(GlyphProvider provider); // prewarms ASCII + RU, false => honest English bitmap fallback
+using GlyphProvider = const at1::native_ui::Glyph *(*)(char32_t);
+void use_font(GlyphProvider, bool russian);
 std::string_view player_text(std::string_view english, std::string_view russian);
 
 struct Values {

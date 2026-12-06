@@ -154,8 +154,10 @@ def measure(args, order, *, queue_trace=False, incremental=False):
             adapters.add(adapter[1])
             if len(adapters) != 1:
                 raise ValueError("all runs must use the same Vulkan adapter")
-            measured = re.findall(r"^SAMPLE (\d+) ([\d.]+) exports=(\d+) folds=(\d+) color_copies=(\d+)$",
-                                  result.stdout, re.M)
+            measured = re.findall(
+                r"^SAMPLE (\d+) ([\d.]+) exports=(\d+) folds=(\d+) color_copies=(\d+)"
+                r"(?: gathers=(\d+) raster_folds=(\d+) ordered_passes=(\d+) compute_folds=(\d+) depth_commits=(\d+))?$",
+                result.stdout, re.M)
             if len(measured) != args.samples or [int(r[0]) for r in measured] != [
                     (i + args.warmup) % 4 for i in range(args.samples)]:
                 raise ValueError("missing samples or incorrect time sequence")
@@ -196,6 +198,14 @@ def measure(args, order, *, queue_trace=False, incremental=False):
                                 "recording_thread_cpu_ms", "process_cpu_ms"), values))
                 row.update(pair=pair + 1, frame=args.warmup + index, phase=int(phase), receipt=ids[index],
                            total_ms=sum(values[:4]), measured_ms=float(measured[index][1]))
+                sample = measured[index]
+                row.update(depth_exports=int(sample[2]), field_batches=int(sample[3]), color_copies=int(sample[4]))
+                if sample[5]:
+                    parts = tuple(map(int, sample[5:]))
+                    row.update(zip(("field_gathers", "field_raster_folds", "field_ordered_passes",
+                                    "field_compute_folds", "field_depth_commits"), parts))
+                    if sum(parts[1:4]) != row["field_batches"]:
+                        raise ValueError("Field stage counters disagree with resolved batches")
                 if queue_trace:
                     row["gpu_ms"] = gpu_times[ids[index]]
                 if abs(sum(values[1:4]) - row["measured_ms"]) > 0.00001:

@@ -54,13 +54,6 @@ const PROGRAMS: &[(&str, &[Entry])] = &[
         Entry { name: "depth_only", stage: "Fragment", file: "surface_resize_depth.frag",
             bindings: &[(0, 1, "SAMPLED_IMAGE"), (0, 2, "SAMPLED_IMAGE"), (0, 3, "UNIFORM_BUFFER")] },
     ]),
-    ("SurfaceRestore", &[
-        FULLSCREEN,
-        Entry { name: "fragment", stage: "Fragment", file: "surface_restore.frag",
-            bindings: &[(0, 0, "STORAGE_BUFFER")] },
-        Entry { name: "depth_only", stage: "Fragment", file: "surface_restore_depth.frag",
-            bindings: &[(0, 0, "STORAGE_BUFFER")] },
-    ]),
     ("SurfaceRgb", &[
         Entry { name: "vertex", stage: "Vertex", file: "surface_rgb.vert",
             bindings: &[(0, 2, "STORAGE_BUFFER")] },
@@ -143,12 +136,15 @@ const PROGRAMS: &[(&str, &[Entry])] = &[
         Entry { name: "fs_covered_field_stock", stage: "Fragment", file: "raster_covered_field_stock.frag", bindings: &[(0,0,"STORAGE_BUFFER"),(0,2,"UNIFORM_BUFFER"),(0,4,"SAMPLED_IMAGE"),(0,5,"SAMPLER"),(0,6,"SAMPLED_IMAGE"),(0,7,"SAMPLED_IMAGE"),(0,8,"SAMPLED_IMAGE"),(2,6,"INPUT_ATTACHMENT")] },
     ]),
     ("RasterMapOrdered", &[
+        Entry { name: "fs_field_ordered", stage: "Fragment", file: "raster_field_ordered.frag",
+            bindings: &[(0,0,"STORAGE_BUFFER"),(0,2,"UNIFORM_BUFFER"),(0,4,"SAMPLED_IMAGE"),(0,5,"SAMPLER"),
+                        (0,6,"SAMPLED_IMAGE"),(2,9,"STORAGE_IMAGE"),(2,10,"STORAGE_IMAGE")] },
         Entry { name: "fs_map_ordered", stage: "Fragment", file: "raster_map_ordered.frag", bindings: &[(0,0,"STORAGE_BUFFER"),(0,2,"UNIFORM_BUFFER"),(0,4,"SAMPLED_IMAGE"),(0,5,"SAMPLER"),(0,6,"SAMPLED_IMAGE"),(0,7,"SAMPLED_IMAGE"),(0,8,"SAMPLED_IMAGE"),(2,0,"STORAGE_IMAGE"),(2,1,"STORAGE_IMAGE")] },
     ]),
     ("RasterUtility", &[
         Entry { name: "fs_field_capture", stage: "Fragment", file: "field_capture.frag",
             bindings: &[(0,0,"STORAGE_BUFFER"), (0,2,"UNIFORM_BUFFER"), (0,4,"SAMPLED_IMAGE"),
-                        (0,5,"SAMPLER"), (0,6,"SAMPLED_IMAGE"), (1,0,"STORAGE_BUFFER"), (1,1,"STORAGE_BUFFER")] },
+                        (0,5,"SAMPLER"), (0,6,"SAMPLED_IMAGE"), (1,0,"STORAGE_BUFFER"), (1,1,"STORAGE_BUFFER"), (2,11,"SAMPLED_IMAGE")] },
         Entry { name: "fs_world_feedback_capture", stage: "Fragment", file: "raster_world_feedback_capture.frag",
             bindings: &[(0,0,"STORAGE_BUFFER"), (0,2,"UNIFORM_BUFFER"), (0,4,"SAMPLED_IMAGE"),
                         (0,5,"SAMPLER"), (0,6,"SAMPLED_IMAGE"), (2,0,"STORAGE_BUFFER"), (2,1,"STORAGE_BUFFER")] },
@@ -212,11 +208,6 @@ const PROGRAMS: &[(&str, &[Entry])] = &[
         Entry { name: "fs_field_fold", stage: "Fragment", file: "field_fold.frag",
             bindings: &[(0,9,"STORAGE_IMAGE"), (0,10,"STORAGE_IMAGE"),
                         (1,0,"STORAGE_BUFFER"), (1,1,"STORAGE_BUFFER")] },
-        Entry { name: "cs_field_resolve_d32", stage: "Compute", file: "field_resolve.comp",
-            bindings: &[(0,9,"STORAGE_IMAGE"), (0,10,"SAMPLED_IMAGE"), (0,11,"STORAGE_BUFFER"),
-                        (1,0,"STORAGE_BUFFER"), (1,1,"STORAGE_BUFFER")] },
-        Entry { name: "fs_field_write_depth", stage: "Fragment", file: "field_write.frag",
-            bindings: &[(0,11,"STORAGE_BUFFER"), (1,0,"STORAGE_BUFFER")] },
     ]),
     ("Canvas", &[
         Entry { name: "pc_scene_canvas", stage: "Compute", file: "canvas.comp",
@@ -360,7 +351,7 @@ fn check_shader_bindings(words: &[u32], entry: &Entry) -> Vec<(u32,u32,&'static 
     } else if entry.name == "fs_field_capture" {
         assert!(actual.iter().all(|(slot,kind)| expected.get(slot)==Some(kind)),
             "field capture descriptor outside host ABI: {:?}",actual);
-        for slot in [(0,0), (1,0), (1,1)] {
+        for slot in [(0,0), (1,0), (1,1), (2,11)] {
             assert!(actual.contains_key(&slot), "missing required field capture descriptor {:?}",slot);
         }
     } else {

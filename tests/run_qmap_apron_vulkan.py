@@ -84,7 +84,12 @@ def main():
         settings = {'AT1_MOTION_INGRESS_TRACE': '52601:52607'} if case == 'ordinary-actor-cel-motion' else {}
         if case == 'world-qmap-motion':
             settings = {'AT1_MOTION_INGRESS_TRACE': '69801:69856'}
-        run = subprocess.run([binary, case], env=env | settings, capture_output=True, text=True, timeout=120)
+        try:
+            run = subprocess.run([binary, case], env=env | settings, capture_output=True, text=True, timeout=120)
+        except subprocess.TimeoutExpired as error:
+            def output(data):
+                return data.decode(errors='replace') if isinstance(data, bytes) else data or ''
+            raise RuntimeError(f'{case} timed out after 120 s\n{output(error.stdout)}\n{output(error.stderr)}') from error
         return case, run
 
     failures = []

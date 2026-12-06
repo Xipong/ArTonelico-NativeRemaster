@@ -38,13 +38,12 @@ struct Context {
 struct Target {
     std::array<At1VkTexture,3> textures{};
     std::array<At1VkTexture,3> views{};
-    explicit Target(At1VkDevice device,bool allow_transfer=true,unsigned w=width,unsigned h=height) {
+    explicit Target(At1VkDevice device,unsigned w=width,unsigned h=height) {
         constexpr std::array formats{At1VkTextureFormat_RGBA8Unorm,At1VkTextureFormat_R32Uint,At1VkTextureFormat_Depth32Float};
         auto descriptor=AT1_VK_TEXTURE_DESCRIPTOR_INIT;descriptor.size={w,h,1};
         for(unsigned i=0;i<3;++i) {
             descriptor.usage=(i==2 ? At1VkTextureUsage_DepthStencilAttachment : At1VkTextureUsage_ColorAttachment) |
-                At1VkTextureUsage_CopySrc|At1VkTextureUsage_TextureBinding;
-            if (allow_transfer) descriptor.usage|=At1VkTextureUsage_CopyDst;
+                At1VkTextureUsage_CopySrc|At1VkTextureUsage_CopyDst|At1VkTextureUsage_TextureBinding;
             descriptor.format=formats[i];textures[i]=at1VkDeviceCreateTexture(device,&descriptor);assert(textures[i]);
             views[i]=at1VkTextureAddRef(textures[i]);assert(views[i]);
         }
@@ -92,7 +91,7 @@ void check_rounded_projection(Context &context,hw::SurfaceResampler &surfaces,hw
     // Pixel-center rounding on these two axes cannot be represented by one
     // fixed-point slope per axis. Both indexed axes must survive a later chart.
     constexpr unsigned w=127,h=18,sw=254,sh=108;
-    Target target(context.device,true,w,h);
+    Target target(context.device,w,h);
     SurfacePixels<w,h> before;
     for(unsigned i=0;i<w*h;++i) {
         before[0][i]=(i*5743u)|((i%256u)<<24);
@@ -191,7 +190,7 @@ void check_reused_capture(Context &context,hw::SurfaceResampler &surfaces) {
 }
 int main() {
     Context context;
-    Target centered(context.device,false),full(context.device),surround(context.device);
+    Target centered(context.device),full(context.device),surround(context.device);
     Target scene(context.device),fading(context.device);
     hw::SurfaceResampler surfaces;
     surfaces.prepare(context.device);
@@ -213,6 +212,13 @@ int main() {
     Readback flat_read(context,solid,encoder);
     surfaces.restore(context.device,encoder,solid.attachments(),width,height,before[0],flat[1],flat[2]);
     Readback mixed_read(context,solid,encoder);
+    auto clamped=before;
+    clamped[2][0]=std::bit_cast<std::uint32_t>(-2.f);
+    clamped[2][1]=std::bit_cast<std::uint32_t>(2.f);
+    surfaces.restore(context.device,encoder,solid.attachments(),width,height,clamped[0],clamped[1],clamped[2]);
+    Readback clamped_read(context,solid,encoder);
+    clamped[2][0]=0;
+    clamped[2][1]=std::bit_cast<std::uint32_t>(1.f);
     auto fine=before[0];
     for(unsigned i=0;i<fine.size();++i)
         fine[i]=0xf0000080u|((73u*i)<<8)|(i%2u?0x00800000u:0x00190000u);
@@ -275,6 +281,7 @@ int main() {
     const auto b=full_read.pixels(context,producing);
     const auto projected=projected_read.pixels(context,producing);
     const auto reused=reused_read.pixels(context,producing);
+    assert(clamped_read.pixels(context,producing)==clamped);
     assert(flat_read.pixels(context,producing)==flat);
     flat[0]=before[0];
     assert(mixed_read.pixels(context,producing)==flat);

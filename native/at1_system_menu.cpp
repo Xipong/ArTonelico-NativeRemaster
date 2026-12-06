@@ -15,12 +15,10 @@
 #include <stdexcept>
 #include <string>
 #include <utility>
+#include "at1_font_profiles.hpp"
+#include "at1_caption_outline.hpp"
 #ifdef _WIN32
 #include "at1_font_raster.hpp"
-#include "at1_font_profiles.hpp"
-#define WIN32_LEAN_AND_MEAN
-#define NOMINMAX
-#include <windows.h>
 #endif
 
 namespace ps2::at1_system_menu {
@@ -107,10 +105,7 @@ void prepare(Cpu &c, const Binding &binding) {
 // untracked pointer that survives a guest save-state restore.
 namespace ps2::at1_system_menu {
 namespace {
-struct PcSettingsText {
-    ::at1::pc_settings_text::Catalog catalog;
-    ::at1::native_ui::Raster bitmap;
-};
+using PcSettingsText = ::at1::pc_settings_text::Catalog;
 std::mutex pc_settings_text_mutex;
 std::shared_ptr<const PcSettingsText> pc_settings_text;
 constexpr std::uint32_t extra_bytes = 6144, magic = 0x32504353;
@@ -532,9 +527,9 @@ void send(std::uint32_t h, Command command, int step) {
 }
 }
 
-void host_set_pc_settings_text(::at1::pc_settings_text::Catalog catalog, ::at1::native_ui::Raster fallback) {
+void host_set_pc_settings_text(::at1::pc_settings_text::Catalog catalog) {
     std::shared_ptr<const PcSettingsText> next;
-    if (!catalog.empty()) next = std::make_shared<PcSettingsText>(PcSettingsText{std::move(catalog), fallback});
+    if (!catalog.empty()) next = std::make_shared<PcSettingsText>(std::move(catalog));
     {
         std::lock_guard lock(pc_settings_text_mutex);
         pc_settings_text.swap(next);
@@ -900,57 +895,91 @@ bool draw_pc_row(std::u32string_view text,int left,int right,int y,at1::native_u
 }
 
 namespace {
-bool rasterize_independent_pc_glyph(char32_t scalar, at1::native_ui::Glyph &out) {
-#ifdef _WIN32
-    // The edit catalog uses the same licensed PC face as the host menu.
-    // Its atlas is independent of the game and the old caption bridge.
-    struct Atlas {
-        bool ready = false;
-        std::array<at1::native_ui::Glyph, 161> glyphs{};
-        Atlas() {
-            std::wstring exe(32768, L'\0');
-            const auto n = GetModuleFileNameW(nullptr, exe.data(), DWORD(exe.size()));
-            if (!n || n >= exe.size()) return;
-            exe.resize(n);
-            const auto root = std::filesystem::path(exe).parent_path();
-            at1_text::NativeFontConfig font;
-            try {
-                const auto catalog = at1::font_profiles::load(root);
-                font = catalog.find({})->config<at1_text::NativeFontConfig>(root);
-            } catch (const std::exception &e) {
-                std::fprintf(stderr, "[at1-native-ui] bundled PC font refused: %s\n", e.what());
-                return;
-            }
-            font.proportional = true;
-            for (unsigned i = 0; i < glyphs.size(); ++i) {
-                const char32_t c = i < 95 ? 32 + i : i < 159 ? 0x410 + i - 95 : i == 159 ? U'Ё' : U'ё';
-                at1_text::NativeGlyphMetrics metrics;
-                std::string error;
-                if (!at1_text::font_backend::rasterize(c, font, glyphs[i].alpha4, error, &metrics, 1)) {
-                    std::fprintf(stderr, "[at1-native-ui] bundled glyph U+%04X refused: %s; original widgets retained\n", unsigned(c), error.c_str());
-                    return;
-                }
-                glyphs[i].advance = metrics.advance;
-            }
-            ready = true;
-        }
-    };
-    static const Atlas atlas;
-    const int index = scalar >= 32 && scalar < 127 ? int(scalar - 32) :
-        scalar >= 0x410 && scalar <= 0x44f ? int(95 + scalar - 0x410) :
-        scalar == U'Ё' ? 159 : scalar == U'ё' ? 160 : -1;
-    if (!atlas.ready || index < 0) return false;
-    out = atlas.glyphs[index]; return true;
-#else
-    (void)scalar; (void)out; return false;
+using PcAtlas = std::array<at1::native_ui::Glyph, at1::caption_outline::glyph_count>;
+// Prepared during window initialization, before the EE thread starts.
+std::unique_ptr<const PcAtlas> bundled_pc_font;
+
+#ifdef AT1_PC_FONT_SHA256
+bool bundled_face(const at1::identity::Hash &hash) {
+    constexpr char hex[] = "0123456789abcdef";
+    std::string digest;
+    for (const auto byte : hash) {
+        digest.push_back(hex[byte >> 4]);
+        digest.push_back(hex[byte & 15]);
+    }
+    constexpr std::string_view pins = "/" AT1_PC_FONT_SHA256 "/";
+    return pins.find("/" + digest + "/") != std::string_view::npos;
+}
+
+std::vector<std::uint8_t> read_face(const std::filesystem::path &path) {
+    std::ifstream file(path, std::ios::binary | std::ios::ate);
+    const auto size = file.tellg();
+    if (size <= 0 || size > (16u << 20)) throw std::runtime_error(path.string() + ": missing or oversized settings TTF");
+    std::vector<std::uint8_t> bytes(static_cast<std::size_t>(size));
+    if (!file.seekg(0).read(reinterpret_cast<char *>(bytes.data()), size))
+        throw std::runtime_error(path.string() + ": cannot read settings TTF");
+    return bytes;
+}
 #endif
 }
+
+void prepare_pc_font(const std::filesystem::path &root) {
+    const auto catalog = at1::font_profiles::load(root);
+    const auto &profile = *catalog.find({});
+    auto atlas = std::make_unique<PcAtlas>();
+#ifdef _WIN32
+    auto config = profile.config<at1_text::NativeFontConfig>(root);
+    config.proportional = true;
+    at1_text::font_backend::ColdRasterScope batch;
+    std::string error;
+    for (unsigned i = 0; i < atlas->size(); ++i) {
+        auto &tile = (*atlas)[i];
+        at1_text::NativeGlyphMetrics metrics;
+        if (!at1_text::font_backend::rasterize(at1::caption_outline::scalar(i), config, tile.alpha4, error, &metrics, 1))
+            throw std::runtime_error(profile.file + ": " + error);
+        tile.advance = metrics.advance;
+    }
+    if (!batch.finish(error)) throw std::runtime_error(profile.file + ": " + error);
+#elif defined(AT1_PC_FONT_SHA256)
+    const auto bytes = read_face(root / profile.file);
+    const at1::caption_outline::Font face(bytes, bundled_face);
+    for (unsigned i = 0; i < atlas->size(); ++i) {
+        const auto scalar = at1::caption_outline::scalar(i);
+        auto &tile = (*atlas)[i];
+        const auto glyph = face.rasterize_pixels(scalar, profile.em);
+        const int x = 1 + glyph.x, y = profile.baseline + glyph.y;
+        tile.advance = (glyph.advance + 32) / 64;
+        if (tile.advance < 1 || tile.advance > 24 || x < 0 || y < 0 ||
+            x + int(glyph.width) > 24 || y + int(glyph.height) > 24)
+            throw std::runtime_error(profile.file + ": settings glyph exceeds its tile");
+        for (unsigned row = 0; row < glyph.height; ++row) {
+            for (unsigned col = 0; col < glyph.width; ++col) {
+                const auto alpha = (glyph.alpha[row * glyph.width + col] * 15 + 127) / 255;
+                const auto px = x + col;
+                tile.alpha4[(y + row) * 12 + px / 2] |= std::uint8_t(alpha << ((px & 1) * 4));
+            }
+        }
+    }
+#else
+    throw std::runtime_error(profile.file + ": window build lacks its settings font inventory");
+#endif
+    bundled_pc_font = std::move(atlas);
+}
+
+const at1::native_ui::Glyph *bundled_pc_glyph(char32_t scalar) {
+    const int index = scalar >= 32 && scalar < 127 ? int(scalar - 32) :
+        scalar == U'Ё' ? 95 : scalar >= U'А' && scalar <= U'я' ? int(scalar - U'А' + 96) :
+        scalar == U'ё' ? 160 : -1;
+    return bundled_pc_font && index >= 0 ? &(*bundled_pc_font)[index] : nullptr;
 }
 
 bool rasterize_pc_glyph(char32_t scalar, at1::native_ui::Glyph &out) {
     if (const auto caption = at1::native_ui::pc_caption_rasterizer.load(std::memory_order_acquire))
         return caption(scalar, out);
-    return rasterize_independent_pc_glyph(scalar, out);
+    const auto *glyph = bundled_pc_glyph(scalar);
+    if (!glyph) return false;
+    out = *glyph;
+    return true;
 }
 
 // A Japanese settings page uses the retail 24px atlas. A Cyrillic edit uses
@@ -1148,12 +1177,7 @@ int draw_native_list(Cpu &c, const PageBinding &b) {
         return pc_settings_text;
     }();
     const bool japanese = capture_view.view.japanese;
-    const auto original_raster = japanese ? rasterize_japanese_pc_glyph : ui::rasterizer.load();
-    ui::Glyph probe;
-    // Keep one prepared typeface for the whole page. The optional ASCII bitmap
-    // applies to the whole page when a complete PC provider is unavailable.
-    const bool bitmap = !japanese && language && !original_raster(U' ',probe);
-    const auto page_raster = bitmap ? language->bitmap : original_raster;
+    const auto page_raster = japanese ? rasterize_japanese_pc_glyph : ui::rasterizer.load();
 
     PointerSnapshot pointer;pointer.owner=owner;pointer.header=h;pointer.root=is_root;
     const auto x_scale=::at1::camera::active_x_scale();
@@ -1206,17 +1230,14 @@ int draw_native_list(Cpu &c, const PageBinding &b) {
             }
             return false;
         };
-        if (!::at1::pc_settings::localized_line(i, ascii, text, language ? &language->catalog : nullptr, japanese)) return refuse(8);
+        if (!::at1::pc_settings::localized_line(i, ascii, text, language.get(), japanese)) return refuse(8);
         if (japanese && language && std::any_of(text.begin(),text.end(),[](char32_t ch){return ch>=0x0400 && ch<=0x04ff;}))
             raster=pc_edit_tile;
         if (!draw_line()) {
             if (!language) return refuse(8);
             // An edited line can exceed its pixel budget even with 30 glyphs.
             // Retry the built-in line with the same page-wide face.
-            if (bitmap) {
-                // The host bitmap covers our built-in ASCII add-on text.
-                text.assign(ascii.begin(), ascii.end());
-            } else if (!::at1::pc_settings::localized_line(i, ascii, text, nullptr, japanese)) return refuse(8);
+            if (!::at1::pc_settings::localized_line(i, ascii, text, nullptr, japanese)) return refuse(8);
             raster=page_raster;
             if (!draw_line()) return refuse(8);
         }

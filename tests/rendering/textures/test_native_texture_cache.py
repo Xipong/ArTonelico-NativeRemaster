@@ -26,7 +26,7 @@ def texture_cache(tmp_path_factory):
                str(Path(__file__).with_name("native_texture_cache_vulkan.cpp")),
                str(GPU / "at1_hd_textures.cpp"), str(lib), f"-Wl,-rpath,{lib.parent}",
                "-Wl,--wrap=at1VkDeviceCreateTexture", "-Wl,--wrap=at1VkUploadTexture",
-               "-Wl,--wrap=at1VkUploadRgba8MipChain", "-o", str(binary)]
+               "-Wl,--wrap=at1VkUploadRgba8MipChain", "-Wl,--wrap=at1VkDeviceHasFeature", "-o", str(binary)]
     if os.environ.get("AT1_UI_SANITIZE") == "1":
         command += ["-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-no-pie"]
     result = subprocess.run(command, capture_output=True, text=True, timeout=180)
@@ -36,7 +36,8 @@ def texture_cache(tmp_path_factory):
 
 @pytest.mark.parametrize("case", ["native-leases", "replacement-leases", "retired-storage",
                                  "oversized-native", "oversized-replacement", "alpha-bounds",
-                                 "direct-upload", "shared-palette", "decoder-reuse", "decoder-eviction"])
+                                 "direct-upload", "shared-palette", "decoder-reuse", "decoder-eviction",
+                                 "bc-admission", "bc-unavailable"])
 def test_native_texture_cache_consumers(texture_cache, case):
     result = subprocess.run([texture_cache, case], capture_output=True, text=True, timeout=60)
     assert result.returncode == 0 and f"PASS {case}" in result.stdout, result.stdout + result.stderr

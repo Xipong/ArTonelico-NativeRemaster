@@ -1921,16 +1921,16 @@ void long_mixed_model_sections() {
             check(actual.geometry==prepared->meshes[last.batch].source_geometry&&actual.vertex==last.vertex,
                   "long bank8 changed the final source vertex");
     }
-    const auto previous_resolve=at1_geometry::world_uv_resolve.exchange(resolve_uv_contract);
+    std::array<hip_scene::UvWord,1024> endpoints;
+    for(unsigned at=0;at<endpoints.size();++at)
+        endpoints[at]=*scene_source::world_uv_words(hip_scene::binding.uv.sample(at,0));
     state::Writer checkpoint;hip_scene::source_state(checkpoint);
     hip_scene::reset_source(false);
     state::Reader restored(checkpoint.out.data(),checkpoint.out.size());hip_scene::source_state(restored);
     check(hip_scene::binding.input_side==side,"long bank8 checkpoint changed the next input bank");
     for(unsigned at=0;at<expected.size();++at) {
-        const auto &last=expected[at];
         const auto value=hip_scene::binding.uv.sample(at,0);
-        const auto numeric=last.kind==UvKind::constant ? last.literal : hip_scene::UvWord{unsigned(last.kind),last.vertex};
-        check(value->source->kind==UvKind::constant&&value->source->literal==numeric,
+        check(value->source->kind==UvKind::constant&&value->source->literal==endpoints[at],
               "long bank8 checkpoint lost a resolved word");
     }
     // The same large part with no sampled dependencies still keeps
@@ -1949,7 +1949,6 @@ void long_mixed_model_sections() {
               resident_draws[m].resource==animated_draws[m].resource &&
               resident_draws[m].geometry==animated_draws[m].geometry,
               "HiP group changed the authored order or source lease");
-    at1_geometry::world_uv_resolve.store(previous_resolve);
     at1_geometry::world_submit.store(nullptr);at1_geometry::world_material.store(nullptr);
     at1_geometry::world_batch_submit.store(nullptr);
     at1_geometry::world_retained_submit.store(nullptr);

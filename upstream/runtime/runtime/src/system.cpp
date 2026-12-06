@@ -584,7 +584,7 @@ std::uint32_t video_options() { return g_video_options.load(std::memory_order_re
 namespace {
 
 constexpr char kStateMagic[8] = {'P', 'S', '2', 'S', 'T', 'A', 'T', 'E'};
-constexpr std::uint32_t kStateVersion = 54;
+constexpr std::uint32_t oldest_state_version = 54;
 
 enum class TimelineOperation { state, elf, boot };
 
@@ -605,12 +605,12 @@ const char *timeline_admission_error(TimelineOperation operation) {
 
 const char *state_header_error(const char *magic, std::uint32_t version) {
     if (std::memcmp(magic, kStateMagic, sizeof kStateMagic) != 0) return "not a state file";
-    if (version != kStateVersion) return "checkpoint version is unsupported by this player";
+    if (version < oldest_state_version || version > state::current_version) return "checkpoint version is unsupported by this player";
     return nullptr;
 }
 
 const char *state_envelope_error(const std::uint8_t *data, std::size_t size) {
-    constexpr std::size_t header_size = sizeof kStateMagic + sizeof kStateVersion;
+    constexpr std::size_t header_size = sizeof kStateMagic + sizeof state::current_version;
     constexpr char end_tag[8] = "end";
     if (!data || size < header_size) return "state file is truncated";
     std::uint32_t version;
@@ -633,9 +633,8 @@ void machine_state_prefix(state::Stream &s, bool restore) {
     char magic[8];
     std::memcpy(magic, kStateMagic, sizeof magic);
     s.bytes(magic, sizeof magic);
-    std::uint32_t version = kStateVersion;
-    s.pod(version);
-    if (const auto *error = state_header_error(magic, version)) throw std::runtime_error(error);
+    s.pod(s.format_version);
+    if (const auto *error = state_header_error(magic, s.format_version)) throw std::runtime_error(error);
     // Authenticate the optional package / pending allocator continuations BEFORE
     // restoring CPU, RAM and kernel threads. All quick/replay/file paths use this.
     at1_native_resources::session().state(s, restore);

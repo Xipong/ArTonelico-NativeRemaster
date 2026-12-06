@@ -6,6 +6,8 @@
 #include "render/gpu/hwdraw.cpp"
 
 namespace {
+std::string_view requested_field_path="device";
+unsigned raw_folds{},raster_folds{},ordered_passes{},gathers{};
 unsigned transfer_images{};
 std::uint64_t restored_seed_bytes{};
 void observe_seed_read(const At1VkTexelCopyTextureInfo *sources,unsigned count,const At1VkExtent3D *extent) {
@@ -13,6 +15,23 @@ void observe_seed_read(const At1VkTexelCopyTextureInfo *sources,unsigned count,c
         if(at1VkTextureGetUsage(sources[i].texture)==(At1VkTextureUsage_CopySrc|At1VkTextureUsage_CopyDst))
             restored_seed_bytes+=std::uint64_t(extent->width)*extent->height*extent->depthOrArrayLayers*4;
 }
+}
+extern "C" At1VkBool __real_at1VkDeviceHasOrderedFragmentInterlock(At1VkDevice);
+extern "C" At1VkBool __wrap_at1VkDeviceHasOrderedFragmentInterlock(At1VkDevice device) {
+    return requested_field_path=="device" && __real_at1VkDeviceHasOrderedFragmentInterlock(device);
+}
+extern "C" void __real_at1VkRenderPassDrawWithState(At1VkRenderPass,const At1VkRenderDrawState *,
+        std::uint32_t,std::uint32_t,std::uint32_t,std::uint32_t);
+extern "C" void __wrap_at1VkRenderPassDrawWithState(At1VkRenderPass pass,const At1VkRenderDrawState *state,
+        std::uint32_t vertices,std::uint32_t instances,std::uint32_t first,std::uint32_t base) {
+    if (state && state->setPipeline && state->pipeline) {
+        const auto &gpu=ps2::renderer::gpu::hw::g_gpu;
+        raw_folds+=state->pipeline==gpu.field_fold;
+        raster_folds+=state->pipeline==gpu.field_fold_d32;
+        ordered_passes+=state->pipeline==gpu.field_ordered;
+        gathers+=state->pipeline==gpu.field_gather || state->pipeline==gpu.field_gather_d32;
+    }
+    __real_at1VkRenderPassDrawWithState(pass,state,vertices,instances,first,base);
 }
 extern "C" void __real_at1VkEncoderCopyTextureToTexture(At1VkEncoder,const At1VkTexelCopyTextureInfo *,const At1VkTexelCopyTextureInfo *,const At1VkExtent3D *);
 extern "C" void __wrap_at1VkEncoderCopyTextureToTexture(At1VkEncoder e,const At1VkTexelCopyTextureInfo *a,const At1VkTexelCopyTextureInfo *b,const At1VkExtent3D *n) {
@@ -164,6 +183,7 @@ void run_field(const char *output,std::string_view route,bool sparse,bool varied
     for(auto &op:live::LV.ops)if(op.after>1) {
         op.picture=opening.picture;op.picture_layout=opening.picture_layout;op.motion_epoch=opening.motion_epoch;
     }
+    if (requested_field_path=="raw")source.depth_owner->ensure_integer(enc,w,h,source.depth);
     hw::scene_encode(enc,~0u);
     need(source.motion && source.motion->native,"retain the ordered field tape");
     const auto retained=source.motion->native;
@@ -243,7 +263,8 @@ void run_field(const char *output,std::string_view route,bool sparse,bool varied
             need(baseline && baseline->vertices && baseline->setups && baseline->view,
                  "mixed scene has immutable raster GPU operands");
             if (route=="grouped" && !varied)
-                need(bool(baseline->metadata),"grouped terrain has immutable Field metadata");
+                need(hw::g_gpu.field_ordered ? !baseline->metadata && !hw::g_gpu.field_samples : bool(baseline->metadata),
+                     "only gathered terrain allocates Field records");
             for (unsigned count=1;count<=8;++count) {
                 auto roster=std::make_shared<live::OwnedScene>(*mixed);
                 roster->actions.emplace_back(live::OwnedScene::Canvas{});
@@ -501,6 +522,19 @@ void run_field(const char *output,std::string_view route,bool sparse,bool varied
         }
         std::cout<<"PASS retained field: three visual timestamps match the original color/depth.\n";
     }
+    if (route=="grouped" && !sparse && !varied) {
+        if (hw::g_gpu.field_ordered) {
+            need(ordered_passes && !gathers && !raw_folds && !raster_folds,
+                 "ordered Field writes its three planes without gather or resolve passes");
+        } else {
+            need(!ordered_passes && gathers && raw_folds+raster_folds>=gathers,
+                 "portable Field pairs every gather with at least one ordered fold");
+            if (requested_field_path=="raster")need(raster_folds,"exercise an immediate D32 gather and fold");
+            if (requested_field_path=="raw")need(raw_folds,"exercise the paired R32 fold");
+        }
+        std::printf("FIELD_PIPELINES ordered=%u gathers=%u raw_folds=%u raster_folds=%u\n",
+                    ordered_passes,gathers,raw_folds,raster_folds);
+    }
     std::ofstream file(output,std::ios::binary);
     file.write(reinterpret_cast<const char *>(actual.data()),sizeof actual); file.close();
     need(bool(file),"field independent plane output");
@@ -513,7 +547,11 @@ void run_field(const char *output,std::string_view route,bool sparse,bool varied
 
 int main(int argc,char **argv) try {
     struct RendererLifetime { ~RendererLifetime() { ps2::renderer::gpu::shutdown(); } } renderer_lifetime;
-    if (argc!=4) throw std::runtime_error("usage: native-field OUTPUT grouped|separate textured|sparse|varied");
+    if (argc<4 || argc>5)throw std::runtime_error("usage: native-field OUTPUT grouped|separate textured|sparse|varied [raw|raster]");
+    if (argc==5) {
+        requested_field_path=argv[4];
+        if (requested_field_path!="raw" && requested_field_path!="raster")throw std::runtime_error("invalid Field depth source");
+    }
     if(std::string_view(argv[2])!="grouped" && std::string_view(argv[2])!="separate")throw std::runtime_error("invalid command ordering");
     ps2::renderer::gpu::run_field(argv[1],argv[2],std::string_view(argv[3])=="sparse",std::string_view(argv[3])=="varied");
     return 0;

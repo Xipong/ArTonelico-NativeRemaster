@@ -394,6 +394,23 @@ if(PS2_GENERATED)
     find_package(SDL2 REQUIRED)
     target_sources(ps2run PRIVATE host/window.cpp host/keymap.cpp host/quickmenu.cpp host/stretch.cpp)
     target_link_libraries(ps2run PRIVATE SDL2::SDL2)
+    set(AT1_PLAYER_ASSETS "${AT1_NATIVE_SOURCE_DIR}/../assets" CACHE PATH "Player window resources")
+    include(cmake/window-assets.cmake)
+    set(AT1_CURSOR_ASSETS "${AT1_PLAYER_ASSETS}/cursors")
+    set(AT1_CURSOR_HEADER "${CMAKE_CURRENT_BINARY_DIR}/generated-cursor/at1_cursor_art.hpp")
+    set(AT1_CURSOR_GENERATOR "${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed-cursors.cmake")
+    set(AT1_CURSOR_INPUTS)
+    foreach(size IN ITEMS 32 48 64)
+        list(APPEND AT1_CURSOR_INPUTS "${AT1_CURSOR_ASSETS}/at1-crystal-${size}.rgba")
+    endforeach()
+    add_custom_command(OUTPUT "${AT1_CURSOR_HEADER}"
+        COMMAND "${CMAKE_COMMAND}" "-DAT1_CURSOR_ASSETS=${AT1_CURSOR_ASSETS}"
+            "-DAT1_CURSOR_HEADER=${AT1_CURSOR_HEADER}" -P "${AT1_CURSOR_GENERATOR}"
+        DEPENDS "${AT1_CURSOR_GENERATOR}" ${AT1_CURSOR_INPUTS}
+        VERBATIM)
+    add_custom_target(at1_cursor_art DEPENDS "${AT1_CURSOR_HEADER}")
+    add_dependencies(ps2run at1_cursor_art)
+    target_include_directories(ps2run PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated-cursor")
     if(WIN32)
         add_custom_command(TARGET ps2run POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:SDL2::SDL2> $<TARGET_FILE_DIR:ps2run>)
         # A window (GUI) program, so a double-click or a shortcut opens no console window (-mwindows; SDL2_NO_MWINDOWS above
@@ -403,7 +420,8 @@ if(PS2_GENERATED)
     endif()
     # the game controller path tested with SDL's virtual controllers, no game needed: ninja -C build/native-<game> ps2padtest
     add_executable(ps2padtest EXCLUDE_FROM_ALL host/pad_test.cpp host/window.cpp host/keymap.cpp host/quickmenu.cpp host/stretch.cpp)
-    target_include_directories(ps2padtest PRIVATE runtime/src)
+    add_dependencies(ps2padtest at1_cursor_art)
+    target_include_directories(ps2padtest PRIVATE runtime/src "${CMAKE_CURRENT_BINARY_DIR}/generated-cursor")
     target_link_libraries(ps2padtest PRIVATE ps2runtime SDL2::SDL2)
 endif()
 

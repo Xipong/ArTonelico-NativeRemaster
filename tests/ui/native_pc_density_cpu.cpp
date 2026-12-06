@@ -1,8 +1,8 @@
 #include "../../native/at1_text_renderer.hpp"
 // Actual native PC-page producer, with controlled admitted RAM/font/sink.
 // No generated AOT, GDI, game or GPU is exercised by this component fixture.
-#include "../../native/at1_system_menu.cpp"
 #define STB_TRUETYPE_IMPLEMENTATION
+#include "../../native/at1_system_menu.cpp"
 #include "at1_caption_outline.hpp"
 #include "at1_pc_caption_font.hpp"
 #include <fstream>
@@ -273,7 +273,7 @@ int main(int argc, char **argv) {
             std::snprintf(host.key_rows[i].data(), host.key_rows[i].size(), "%s", bindings[i]);
         views.push_back(host);
         for (bool editable : {false, true}) {
-            if (editable) page::host_set_pc_settings_text(*catalog, nullptr);
+            if (editable) page::host_set_pc_settings_text(*catalog);
             for (auto settings : views) for (bool is_wide : {false, true}) for (unsigned selected = 0; selected < at1::pc_settings::layout(settings).count; ++selected) {
                 settings.widescreen = is_wide;
                 page::host_publish(settings);

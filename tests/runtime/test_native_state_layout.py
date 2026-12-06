@@ -170,7 +170,7 @@ def test_prefix_and_cpu_truncation_refused_without_tag_search(production, tmp_pa
     assert not tuple(owned.iterdir())
 
 
-@pytest.mark.parametrize('damage', ['magic', 'ee', 'shifted-ee', 'version10', f'version{layout.CURRENT_STATE_VERSION-1}',
+@pytest.mark.parametrize('damage', ['magic', 'ee', 'shifted-ee', 'version10', f'version{layout.OLDEST_STATE_VERSION-1}',
                                   f'version{layout.CURRENT_STATE_VERSION+1}', 'end', 'frame-short', 'overlapping-end'])
 def test_wrong_headers_versions_and_truncated_frame_envelope(production, hostile_state, tmp_path, damage):
     path, _, expected = hostile_state

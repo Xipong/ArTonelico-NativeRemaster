@@ -169,7 +169,7 @@ At1VkEncoder encode(bool clear_target=true,unsigned clear_color=background,bool 
                 std::uint8_t(clear_color),std::uint8_t(clear_color>>8),
                 std::uint8_t(clear_color>>16),std::uint8_t(clear_color>>24)};
             motion_begin_native(*SC.gen,opening);
-            SC.gen->pending_visual.reset();SC.gen->visual_dirty=false;
+            SC.gen->pending_visual.reset();SC.gen->discard_deferred();
         }
     }
     hw::scene_encode(encoder,~0u);
@@ -1088,16 +1088,18 @@ void map_ordered_feedback() {
         constexpr unsigned at=12+8*width;
         need(baseline.exact[at]==z && baseline.depth[at]==float(z)*depth_unit && baseline.color[at]==value,
              "independent map oracle for signed RGB, FB_ONLY and masked GEQUAL");
-        const auto folded=render_map(false,false,true);
-        need(world_feedback_gathers && world_passes<baseline_passes && world_color_copies+world_depth_copies<baseline_copies,
-             "gather removes per-triangle feedback snapshots and passes on ordinary Vulkan");
-        need(folded.color==baseline.color && folded.exact==baseline.exact &&
-            std::ranges::equal(folded.depth,baseline.depth,[](float a,float b) {
-                return std::bit_cast<unsigned>(a)==std::bit_cast<unsigned>(b);
-            }),"folded map feedback preserves RGBA, R32 and D32 at every pixel");
-        std::cout<<"Map World passes "<<baseline_passes<<" -> "<<world_passes+2*world_feedback_gathers
-            <<" ("<<world_feedback_gathers<<" gather/fold pairs), feedback copies "<<baseline_copies<<" -> "
-            <<world_color_copies+world_depth_copies<<'\n';
+        if (gather) {
+            const auto folded=render_map(false,false,true);
+            need(world_feedback_gathers && world_passes<baseline_passes && world_color_copies+world_depth_copies<baseline_copies,
+                 "gather removes per-triangle feedback snapshots and passes on ordinary Vulkan");
+            need(folded.color==baseline.color && folded.exact==baseline.exact &&
+                std::ranges::equal(folded.depth,baseline.depth,[](float a,float b) {
+                    return std::bit_cast<unsigned>(a)==std::bit_cast<unsigned>(b);
+                }),"folded map feedback preserves RGBA, R32 and D32 at every pixel");
+            std::cout<<"Map World passes "<<baseline_passes<<" -> "<<world_passes+2*world_feedback_gathers
+                <<" ("<<world_feedback_gathers<<" gather/fold pairs), feedback copies "<<baseline_copies<<" -> "
+                <<world_color_copies+world_depth_copies<<'\n';
+        }
         if (series) {
             const auto resumed=render_map(false,true);
             need(resumed.color==baseline.color && resumed.exact==baseline.exact &&
@@ -1105,7 +1107,7 @@ void map_ordered_feedback() {
                     return std::bit_cast<unsigned>(a)==std::bit_cast<unsigned>(b);
                 }),"map metadata ahead of device admission preserves RGBA, R32 and D32");
         }
-        if (paletted && format==PSMCT24 && zfmt==PSMZ16S) {
+        if (gather && paletted && format==PSMCT24 && zfmt==PSMZ16S) {
             const auto mixed=render_map(false,false,false,true);
             const auto interleaved=render_map(false,false,true,true);
             need(world_field_passes && world_feedback_gathers,"interleave resident World folds with gathered Screen samples");
@@ -1746,9 +1748,14 @@ void qmap_raster_depth_case(unsigned format,unsigned physical_w,unsigned physica
                 const auto surface=scene_read_surface(fixture_color);
                 return read(encoder,surface.color.color,surface.depth,width,height,surface.integer);
             };
-            const auto start=covered_field_passes;
+            const auto start=covered_field_passes,draw_start=covered_field_draws;
             const auto folded=fractional();
-            need(covered_field_passes==start+1,"adjacent Qmaps share their fractional depth input");
+            const auto passes=covered_field_passes-start,draws=covered_field_draws-draw_start;
+            if (passes!=1 || draws!=2)
+                throw std::runtime_error("two adjacent fractional Qmaps require one pass and two draws, observed "+
+                    std::to_string(passes)+" passes and "+std::to_string(draws)+" draws");
+            need(folded.exact.back()==z-1 && folded.depth.back()==(float(z)-.5f)*depth_unit,
+                 "a Qmap leaves independent raw and raster depth outside its footprint");
             g_gpu.covered_field_module=nullptr;
             const auto separate=fractional();
             g_gpu.covered_field_module=module;
@@ -2111,6 +2118,7 @@ void retained_canvas_backdrop_pixels() {
         auto encoder=at1VkBeginEncoding(g_device);
         auto &g=*SC.gen;
         if (observe) materialize_visual_surface(encoder,g,true);
+        g.depth_owner->ensure_integer(encoder,width,height,g.depth);
         return read(encoder,g.color,g.depth,width,height,g.depth_owner->integer);
     };
     need(restore()>0,"first physical backdrop materialization");
@@ -2150,12 +2158,22 @@ void retained_canvas_backdrop_pixels() {
     const auto target=::at1::vulkan_scene::VisualTarget::retain(
         {select.picture_layout,width,height},window->id,window->color,window->depth,0xffffffu);
     need(target && frame->scene->record_at(*frame->fixed_sample_ns,encoder,*target),"sample discrete Canvas");
-    const auto discrete=read(encoder,target->color(),target->depth(),width,height,
-                             LV.replay_scratch.planes->depth_owner->integer);
+    auto &visual_depth=*LV.replay_scratch.planes->depth_owner;
+    visual_depth.ensure_integer(encoder,width,height,target->depth());
+    const auto discrete=read(encoder,target->color(),target->depth(),width,height,visual_depth.integer);
     const auto unpublished=physical(true);
-    need(discrete.color==seen.color && discrete.exact==seen.exact && discrete.depth==seen.depth &&
-         unpublished.color==seen.color && unpublished.exact==seen.exact && unpublished.depth==seen.depth,
-         "ordered reads and discrete scanout preserve untimed Canvas ink and both depth planes");
+    const auto check=[&](const char *route,const Pixels &actual) {
+        for(std::size_t i=0;i<seen.color.size();++i) {
+            if(actual.color[i]==seen.color[i] && actual.exact[i]==seen.exact[i] && actual.depth[i]==seen.depth[i])continue;
+            std::cerr<<"untimed Canvas "<<route<<" at "<<i%width<<','<<i/width
+                     <<" RGBA 0x"<<std::hex<<actual.color[i]<<" expected 0x"<<seen.color[i]
+                     <<" R32 0x"<<actual.exact[i]<<" expected 0x"<<seen.exact[i]
+                     <<" D32 0x"<<std::bit_cast<unsigned>(actual.depth[i])
+                     <<" expected 0x"<<std::bit_cast<unsigned>(seen.depth[i])<<std::dec<<'\n';
+            need(false,"ordered reads and discrete scanout preserve untimed Canvas ink and both depth planes");
+        }
+    };
+    check("display",discrete);check("source",unpublished);
 }
 
 void qmap_raster_depth() {

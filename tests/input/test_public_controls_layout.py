@@ -4,7 +4,7 @@ import subprocess
 ROOT=Path(__file__).resolve().parents[2]
 
 
-def test_debug_controls_use_native_layout_and_fallback(tmp_path):
+def test_debug_controls_layout_in_both_languages(tmp_path):
     source=tmp_path/'layout.cpp'
     source.write_text(r'''
 #include "quickmenu.cpp"
@@ -15,8 +15,11 @@ int main(){
     values.key_note="Not saved: keys.ini changed; reopen PC menu to reload. Session only.";
     for(int i=0;i<24;++i)values.key_rows.push_back({"Right stick / direction "+std::to_string(i),"Right Shift, Right Control, Mouse wheel up, Keypad Enter"});
     for(int language=0;language<2;++language){
-        if(language)assert(configure_font([](char32_t ch,Glyph &g){g.advance=ch<128?12:24;g.tile.fill(255);return true;}));
-        else assert(!configure_font([](char32_t,Glyph&){return false;}));
+        use_font([](char32_t ch) -> const at1::native_ui::Glyph * {
+            static const auto ascii=[] { at1::native_ui::Glyph g;g.advance=12;g.alpha4.fill(255);return g; }();
+            static const auto russian=[] { auto g=ascii;g.advance=24;return g; }();
+            return ch < 128 ? &ascii : &russian;
+        }, language != 0);
         assert(std::string(ui("Управление","Controls"))==(language?"Управление":"Controls"));
         const std::string long_utf8="Длинное назначение клавиши мыши и клавиатуры";
         for(int width:{0,12,24,40,100,240,700}){
@@ -56,10 +59,7 @@ int main(){
             menu.draw(size.first,size.second,values,picture);assert(!picture.rgba.empty());
         }
     }
-    // An incomplete configured font must clear all cached glyphs and return to
-    // honest English fallback, not display Russian captions as question marks.
-    assert(!configure_font([](char32_t ch,Glyph&){return ch<0x410;}));
-    assert(std::string(ui("Управление","Controls"))=="Controls");
+
 }
 ''')
     exe=tmp_path/'layout'

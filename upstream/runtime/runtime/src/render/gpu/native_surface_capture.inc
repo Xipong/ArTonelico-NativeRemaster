@@ -84,26 +84,32 @@ bool read_native_surface_pixels(At1VkTexture texture,unsigned width,unsigned hei
         // Retaining the selected value forces subsequent writers to detach.
         // The authored RGB tiles serve later spans of the same version;
         // an intervening writer obtains a different generation automatically.
+        cache={}; // Its mapping is reusable once every caller releases its tile view.
         SurfaceReadback next;
         next.image=image;
         const hitch_history::Scope capture("capture-readback","graphics",frame_count(),
             std::uint64_t(image.width)*image.height*4,rgb_bytes);
-        CaptureSuffix suffix{image};
-        while(submit_until(PresentationClock::time_point::max(),&suffix)!=SourceProgress::complete) {}
-        // Joining this handoff publishes the exact submission index before
-        // the stack-owned suffix retires. GPU completion is a separate wait.
-        post::drain();
-        {
-            const hitch_history::Scope wait("capture-readback-wait","graphics",frame_count(),rgb_bytes);
-            auto rgb=std::make_shared<std::vector<std::uint8_t>>();
-            if(!g_capture_readback.read(suffix.submission,*rgb,wait_for_readback))return {};
-            next.rgb=std::move(rgb);
-        }
+        // The pack dispatch is the last operation on the source encoder. Its
+        // receipt becomes available when the submit worker accepts that encoder.
+        while(submit_until(PresentationClock::time_point::max(),&next)!=SourceProgress::complete) {}
+        if(!next.rgb)throw std::runtime_error("Cannot submit native capture");
         cache=std::move(next);
     }
     if(request.retain_raster && !cache.raster) cache.raster=std::make_shared<const hw::CapturedSceneColor>(cache.image);
     return {cache.rgb,request.retain_raster ? cache.raster : nullptr,
         request.first_tile*tile_bytes,request.count*tile_bytes};
+}
+
+// Match the DepthExport shader's roundEven(depth * 2^24), independent of
+// the emulation thread's current floating-point rounding mode.
+static std::uint32_t checkpoint_raw_depth(std::uint32_t bits) {
+    const auto value=std::bit_cast<float>(bits);
+    if(!(value>0.f))return 0;
+    if(value>=1.f)return 0xffffffu;
+    const auto scaled=value*16777216.f;
+    const auto whole=static_cast<std::uint32_t>(scaled);
+    const auto fraction=scaled-float(whole);
+    return std::min(0xffffffu,whole+unsigned(fraction>.5f || (fraction==.5f && (whole&1))));
 }
 
 void surface_state(ps2::state::Stream &state) {
@@ -114,6 +120,7 @@ void surface_state(ps2::state::Stream &state) {
         hw::SceneSurfaceRead live;
         hw::SceneCheckpointPlanes data;
         std::array<std::size_t,3> plane_indices{};
+        bool omit_raw{};
     };
     std::vector<CheckpointSurface> sources;
     const auto plane_pixels=[&](std::size_t surface,unsigned slot) {
@@ -147,6 +154,7 @@ void surface_state(ps2::state::Stream &state) {
                     hw::SceneCheckpointPlane{saved.depth,z.integer},
                     hw::SceneCheckpointPlane{saved.depth,z.depth}};
                 source.data.exact_float=z.exact_float!=0;
+                source.data.raster_depth=z.integer.empty();
                 value.color_resource=c.color_resource;value.depth_resource=c.depth_resource;
                 value.width=c.width;value.height=c.height;
                 value.logical_w=c.logical_w;value.logical_h=c.logical_h;value.scale=c.scale;
@@ -161,11 +169,20 @@ void surface_state(ps2::state::Stream &state) {
             value.width=image.width;value.height=image.height;
             value.logical_w=image.logical_w;value.logical_h=image.logical_h;value.scale=image.scale;
             value.x_scale=image.x_scale;value.widescreen=surface.widescreen;
+        }
+        // Ordering a shared Z read can materialize another bank or restore an
+        // independent raw ceiling. Select planes only after those writes run.
+        if(!g_commands.empty() || hw::scene_pending())submit();
+        for(std::size_t i=0;i<sources.size();++i) {
+            auto &source=sources[i];
+            if(!source.live)continue;
+            const auto &surface=source.live;
+            const auto &image=surface.color;
             source.data=hw::scene_checkpoint_planes(surface);
-            value.exact_float=source.data.exact_float;
+            values[i].exact_float=source.data.exact_float;
             const std::array textures{image.color,surface.integer,surface.depth};
             for(unsigned slot=0;slot<3;++slot) {
-                if(source.data.planes[slot])continue;
+                if(source.data.planes[slot] || (slot==1 && source.data.raster_depth))continue;
                 source.plane_indices[slot]=plane_index(textures[slot],image.width,image.height,
                     slot==2 ? At1VkTextureAspect_DepthOnly : At1VkTextureAspect_All);
             }
@@ -176,14 +193,35 @@ void surface_state(ps2::state::Stream &state) {
         if(!read_surface_planes(planes,[&](At1VkEncoder encoder) {
             for(std::size_t i=0;i<sources.size();++i) {
                 auto &source=sources[i];
-                if(source.live && (!source.data.planes[1] || !source.data.planes[2]))
+                if(source.live && !source.data.raster_depth && !source.data.planes[1])
                     values[i].exact_float=source.data.exact_float=source.live.export_depth(encoder);
             }
         }))throw std::runtime_error("Cannot capture native surface state");
         for(auto &source:sources)for(unsigned slot=0;slot<3;++slot) {
-            if(source.data.planes[slot])continue;
+            if(source.data.planes[slot] || (slot==1 && source.data.raster_depth))continue;
             const auto &plane=planes[source.plane_indices[slot]];
             source.data.planes[slot]={plane.staging,plane.pixels};
+        }
+        // Earlier formats require a complete raw array even when it can be
+        // recovered from D32. Derive it once for all references to this Z.
+        std::map<const std::uint32_t *,hw::SceneCheckpointPlane> derived;
+        for(auto &source:sources) {
+            const auto floating=source.data.planes[2].pixels;
+            if(state.format_version>=ps2::state::raster_surface_depth_version) {
+                // A legacy checkpoint or an unproved live pair may still have
+                // numerically identical raw words. Canonicalize either input.
+                source.omit_raw=source.data.raster_depth ||
+                    std::ranges::equal(source.data.planes[1].pixels,floating,{},std::identity{},checkpoint_raw_depth);
+                continue;
+            }
+            if(!source.data.raster_depth || source.data.planes[1])continue;
+            auto &raw=derived[floating.data()];
+            if(!raw) {
+                auto words=std::make_shared<std::vector<std::uint32_t>>(floating.size());
+                std::ranges::transform(floating,words->begin(),checkpoint_raw_depth);
+                raw={words,*words};
+            }
+            source.data.planes[1]=raw;
         }
     }
     state.tag("surfaces");
@@ -195,7 +233,9 @@ void surface_state(ps2::state::Stream &state) {
             (b.depth_format!=PSMZ32 && b.depth_format!=PSMZ24 && b.depth_format!=PSMZ16S))
             throw std::runtime_error("invalid native surface owner snapshot");
     });
-    std::size_t written=0;
+    std::map<std::uint64_t,std::size_t> depth_owners;
+    std::set<std::uint64_t> color_owners;
+    std::size_t index=0;
     state.vec(values,[&](auto &value) {
         state.pod(value.color_resource);state.pod(value.depth_resource);
         state.pod(value.width);state.pod(value.height);state.pod(value.logical_w);state.pod(value.logical_h);
@@ -206,43 +246,58 @@ void surface_state(ps2::state::Stream &state) {
            !value.scale || value.scale>16 || !std::isfinite(value.x_scale) || value.x_scale<=0 ||
            value.exact_float>1 || value.widescreen>1)
             throw std::runtime_error("invalid native surface snapshot");
-        if(state.saving()) {
-            // Keep the existing wire format. A writer only reads its
-            // input bytes; cold CPU values and mapped Vulkan planes are
-            // borrowed without another vector copy.
-            const auto expected=std::size_t(value.width)*value.height;
-            for(unsigned slot=0;slot<3;++slot) {
-                auto pixels=plane_pixels(written,slot);
-                if(pixels.size()!=expected)throw std::runtime_error("incomplete checkpoint plane");
-                state.count(pixels.size());
-                state.bytes(const_cast<std::uint32_t *>(pixels.data()),pixels.size_bytes());
-            }
-            ++written;
-            return;
-        }
-        state.vec(value.color);state.vec(value.integer);state.vec(value.depth);
+        if(index>=bindings.size())throw std::runtime_error("incomplete native surface state");
+        const auto &binding=bindings[index];
+        if(value.color_resource!=binding.color || value.depth_resource!=binding.depth ||
+           value.logical_w!=binding.width || value.logical_h!=binding.height)
+            throw std::runtime_error("native surface state has a different source owner");
+        if(!color_owners.insert(binding.color).second)throw std::runtime_error("duplicate native color state");
+        const auto [owner,first]=depth_owners.try_emplace(binding.depth,index);
+        const bool stores_depth=first || state.format_version<ps2::state::shared_surface_depth_version;
         const auto pixels=std::size_t(value.width)*value.height;
-        if(value.color.size()!=pixels || value.integer.size()!=pixels || value.depth.size()!=pixels)
-            throw std::runtime_error("native surface snapshot has incomplete planes");
+        if(state.saving()) {
+            for(unsigned slot=0;slot<(stores_depth ? 3u : 1u);++slot) {
+                if(slot==1 && sources[index].omit_raw) {
+                    state.count(0);
+                    continue;
+                }
+                const auto data=plane_pixels(index,slot);
+                if(data.size()!=pixels)throw std::runtime_error("incomplete checkpoint plane");
+                state.count(data.size());
+                state.bytes(const_cast<std::uint32_t *>(data.data()),data.size_bytes());
+            }
+            if(!first) {
+                for(unsigned slot=1;slot<3;++slot) {
+                    if(slot==1 && sources[index].omit_raw && sources[owner->second].omit_raw)continue;
+                    const auto a=plane_pixels(owner->second,slot),b=plane_pixels(index,slot);
+                    if(a.size()!=b.size() || (a.data()!=b.data() && !std::ranges::equal(a,b)))
+                        throw std::runtime_error("inconsistent shared native depth");
+                }
+            }
+        } else {
+            const auto read=[&](auto &plane) {
+                state.bounded_vec(plane,static_cast<std::uint32_t>(pixels));
+                if(plane.size()!=pixels)throw std::runtime_error("incomplete checkpoint plane");
+            };
+            read(value.color);
+            if(stores_depth) {
+                const bool optional_raw=state.format_version>=ps2::state::raster_surface_depth_version;
+                state.bounded_vec(value.integer,static_cast<std::uint32_t>(pixels));
+                if(value.integer.size()!=pixels && !(optional_raw && value.integer.empty()))
+                    throw std::runtime_error("incomplete checkpoint raw depth");
+                read(value.depth);
+            }
+        }
+        ++index;
     });
     if(values.size()!=bindings.size())throw std::runtime_error("incomplete native surface state");
-    for(std::size_t i=0;i<values.size();++i) {
-        const auto &v=values[i];const auto &b=bindings[i];
-        if(v.color_resource!=b.color || v.depth_resource!=b.depth ||
-           v.logical_w!=b.width || v.logical_h!=b.height)
-            throw std::runtime_error("native surface state has a different source owner");
-        for(std::size_t j=0;j<i;++j) {
-            if(bindings[j].color==b.color)throw std::runtime_error("duplicate native color state");
-            if(values[j].depth_resource!=v.depth_resource)continue;
-            const auto same_plane=[&](unsigned slot) {
-                const auto a=plane_pixels(j,slot),b=plane_pixels(i,slot);
-                return a.size()==b.size() && (a.data()==b.data() || std::ranges::equal(a,b));
-            };
-            if(values[j].width!=v.width || values[j].height!=v.height ||
-               (state.saving() ? (!same_plane(1) || !same_plane(2)) :
-                (values[j].integer!=v.integer || values[j].depth!=v.depth)))
-                throw std::runtime_error("native surface state has inconsistent shared depth");
-        }
+    for(const auto &value:values) {
+        const auto &owner=values[depth_owners.at(value.depth_resource)];
+        if(&owner==&value)continue;
+        if(owner.width!=value.width || owner.height!=value.height ||
+           (state.format_version>=ps2::state::shared_surface_depth_version && owner.exact_float!=value.exact_float) ||
+           (state.loading() && !value.integer.empty() && (value.integer!=owner.integer || value.depth!=owner.depth)))
+            throw std::runtime_error("native surface state has inconsistent shared depth");
     }
     if(state.saving()) {
         // Publish only after validating the complete checkpoint and shared Z.
