@@ -2615,7 +2615,9 @@ int main(int argc,char **argv) try {
         return 0;
     }
     if(argc==2 && std::string_view(argv[1])=="world-uv-endpoints") {
-        world_uv_endpoint_parity(g_device);return 0;
+        world_uv_endpoint_parity(g_device);
+        std::fputs("[uv-endpoints] fixture resources released, shutting down\n",stderr);
+        return 0;
     }
     if(argc==2 && std::string_view(argv[1])=="native-source-sprites") {
         staged_source_during_visual_submit();

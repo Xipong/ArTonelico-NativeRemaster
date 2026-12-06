@@ -32,6 +32,48 @@ void world_uv_endpoint_parity(At1VkDevice device) {
         blend[3]={-.5f*joint,.75f*joint,.25f*joint,1};
     }
 
+    if(!g_gpu.world_uv_pipeline || !g_gpu.world_uv_inputs || !g_gpu.world_uv_outputs)
+        throw std::runtime_error("Vulkan UV shader and layouts are unavailable");
+    std::fputs("[uv-endpoints] preparing shader inputs\n",stderr);
+    // Give each authored value independent GPU storage. This oracle exercises
+    // the actual shader without relying on the renderer's sampled-scene cache.
+    const auto buffer=[&](At1VkBufferUsage usage,std::size_t bytes,const void *initial=nullptr) {
+        auto desc=AT1_VK_BUFFER_DESCRIPTOR_INIT;
+        desc.size=bytes;desc.usage=usage;desc.memory=initial ? At1VkMemory_Upload : At1VkMemory_Device;
+        SceneBuffer result(at1VkDeviceCreateBuffer(device,&desc),at1VkBufferRelease);
+        if(!result)throw std::runtime_error("Cannot allocate Vulkan UV input");
+        if(initial) {
+            auto *mapped=at1VkBufferHostPointer(result.get());
+            if(!mapped)throw std::runtime_error("Cannot map Vulkan UV input");
+            std::memcpy(mapped,initial,bytes);
+            if(!at1VkBufferFlush(result.get(),0,bytes))throw std::runtime_error("Cannot flush Vulkan UV input");
+        }
+        return result;
+    };
+    const auto group=[&](At1VkDescriptorSetLayout layout,
+                         std::initializer_list<std::pair<unsigned,At1VkBuffer>> bindings) {
+        std::vector<At1VkDescriptorSetEntry> entries;
+        for(const auto &[id,handle]:bindings) {
+            auto entry=AT1_VK_DESCRIPTOR_SET_ENTRY_INIT;
+            entry.binding=id;entry.buffer=handle;entry.size=at1VkBufferGetSize(handle);
+            entries.push_back(entry);
+        }
+        auto desc=AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;
+        desc.layout=layout;desc.entryCount=entries.size();desc.entries=entries.data();
+        using Set=std::unique_ptr<std::remove_pointer_t<At1VkDescriptorSet>,decltype(&at1VkDescriptorSetRelease)>;
+        Set set(at1VkDeviceCreateDescriptorSet(device,&desc),at1VkDescriptorSetRelease);
+        if(!set)throw std::runtime_error("Cannot bind Vulkan UV shader arguments");
+        return set;
+    };
+    WorldMeshPack packed(*mesh);
+    std::vector<std::uint32_t> words(packed.size());
+    packed.pack(words);
+    const auto geometry=buffer(At1VkBufferUsage_Storage,words.size()*sizeof(words[0]),words.data());
+    WorldUniform view{};
+    view.model=model;view.metadata_words=packed.traits.metadata_words;view.xy_kind[2]=1u|(packed.traits.normal_prefix ? 2u : 0u);
+    const auto pose=buffer(At1VkBufferUsage_Uniform,sizeof(view),&view);
+    const std::array<unsigned,4> zero{};
+    const auto empty=buffer(At1VkBufferUsage_Storage,sizeof(zero),zero.data());
     constexpr unsigned count=12*4*2+2;
     auto descriptor=AT1_VK_BUFFER_DESCRIPTOR_INIT;
     descriptor.size=count*sizeof(Words);descriptor.usage=At1VkBufferUsage_CopyDst;descriptor.memory=At1VkMemory_Readback;
@@ -43,7 +85,7 @@ void world_uv_endpoint_parity(At1VkDevice device) {
         unsigned program,vertex;
         Kind kind;
         Words cpu;
-        std::shared_ptr<const WorldUvResident> shader;
+        SceneBuffer shader;
     };
     std::vector<Case> cases;
     const auto append=[&](unsigned program,Kind kind,unsigned vertex,const Case *dependency=nullptr) {
@@ -51,10 +93,25 @@ void world_uv_endpoint_parity(At1VkDevice device) {
         WorldUvExpression expression;expression.kind=kind;expression.vertex=vertex;
         expression.geometry=mesh;expression.program=p;expression.model=model;expression.lifetime=1;expression.resource=0x70000001;
         WorldDraw object;object.program=p;
-        const auto shader=materialize_world_uv(encoder.get(),expression,world_model_uniform(object),model,
-            dependency ? dependency->shader : nullptr,{});
-        const auto &slice=shader->value.slice;
-        at1VkEncoderCopyBufferToBuffer(encoder.get(),slice.buffer,slice.offset,readback.get(),cases.size()*sizeof(Words),sizeof(Words));
+        auto uniforms=world_model_uniform(object);
+        if(dependency) {uniforms.info[3]=0x80000000u;uniforms.eye[3]=0.f;}
+        const auto parameters=buffer(At1VkBufferUsage_Uniform,sizeof(uniforms),&uniforms);
+        const auto input=dependency ? dependency->shader : empty;
+        const auto inputs=group(g_gpu.world_uv_inputs,{{1,geometry.get()},{2,pose.get()},{9,parameters.get()},
+            {10,input.get()},{11,input.get()}});
+        const std::array<unsigned,4> operation{vertex,unsigned(kind),0,0};
+        const auto selector=buffer(At1VkBufferUsage_Uniform,sizeof(operation),operation.data());
+        const auto shader=buffer(At1VkBufferUsage_Storage|At1VkBufferUsage_CopySrc,16);
+        const auto outputs=group(g_gpu.world_uv_outputs,{{0,shader.get()},{1,selector.get()}});
+        const unsigned offsets[2]{};
+        At1VkComputeDispatch dispatch{};
+        dispatch.pipeline=g_gpu.world_uv_pipeline;
+        dispatch.sets[0]={inputs.get(),2,offsets};dispatch.sets[1]={outputs.get(),1,offsets};
+        dispatch.workgroups[0]=dispatch.workgroups[1]=dispatch.workgroups[2]=1;
+        const At1VkComputeUse uses[]{{.buffer=geometry.get()},{.buffer=pose.get()},{.buffer=parameters.get()},
+            {.buffer=input.get()},{.buffer=selector.get()},{.buffer=shader.get(),.writable=true}};
+        at1VkEncoderDispatch(encoder.get(),&dispatch,1,uses,std::size(uses));
+        at1VkEncoderCopyBufferToBuffer(encoder.get(),shader.get(),0,readback.get(),cases.size()*sizeof(Words),sizeof(Words));
         const auto expected=world_uv_endpoint(expression,dependency ? std::optional(dependency->cpu) : std::nullopt);
         cases.push_back({program,vertex,kind,expected,shader});
     };
@@ -65,13 +122,14 @@ void world_uv_endpoint_parity(At1VkDevice device) {
     // computation consumes those words as UV floats, then consumes its own result.
     append(8,Kind::stq,0,&cases[6*8+1]);
     append(8,Kind::stq,0,&cases.back());
-    flush_world_parameters();
+    std::fputs("[uv-endpoints] recorded 98 cases, submitting\n",stderr);
     const auto command=at1VkEncoderFinish(encoder.get());
     if(!command)throw std::runtime_error("Cannot finish Vulkan UV parity fixture");
     const auto receipt=at1VkSubmit(device,1,&command);
     at1VkCommandBufferRelease(command);
     if(!receipt || !at1VkDevicePoll(device,true,&receipt) || !at1VkBufferInvalidate(readback.get(),0,descriptor.size))
         throw std::runtime_error("Cannot read Vulkan UV parity fixture");
+    std::fputs("[uv-endpoints] submission complete, comparing mapped words\n",stderr);
     const auto *data=static_cast<const std::byte *>(at1VkBufferHostPointer(readback.get()));
     if(!data || cases.size()!=count)throw std::runtime_error("Incomplete Vulkan UV parity fixture");
     for(unsigned i=0;i<count;++i) {
