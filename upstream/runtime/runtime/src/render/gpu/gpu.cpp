@@ -299,6 +299,7 @@ struct ReleaseDescriptor {
 };
 struct RetainedSceneTexture {
     hw::SceneTexture texture;
+    std::uint64_t content{};
     std::unique_ptr<std::remove_pointer_t<At1VkDescriptorSet>,ReleaseDescriptor> group;
 } g_scene_texture;
 
@@ -1639,6 +1640,7 @@ void publish(std::optional<hw::VisualPublication> publication) {
     if (publication && publication->scene) {
         if (!output) output=std::make_unique<VisualSceneOutput>(g_device,LiveSubmissions::limit);
         fixed_scene_time=publication->fixed_sample_ns;
+        g_scene_texture.content=publication->source_content;
         output->publish(std::move(publication->scene),publication->target);
         // Deferred composition owns its operands and paints a visual output
         // slot. It does not need a descriptor for the discrete source color.
@@ -4271,7 +4273,7 @@ PictureAdmission present_scheduled_picture() {
             !exact_time && !g_present_capture.armed() && !tail_trace::range().first);
     const auto params=retained_blit_params(g_picture,drawable.texture);
     post::write_picture_uniform(params);
-    auto content=reused ? reused->sample.content : scene ? scene->content_key() : 0;
+    auto content=reused ? reused->sample.content : slot ? scene->content_key() : g_scene_texture.content;
     const auto bounds=slot ? visual::output->black_content_bounds(*slot,bool(reused),params.source_width,params.source_height) : std::nullopt;
     if(slot && !reused) {
         slot->base_paint_serial=slot->paint_serial;
@@ -4281,7 +4283,7 @@ PictureAdmission present_scheduled_picture() {
     const auto receipts=encode_picture(image_encoder.get(),drawable.texture,g_picture,params,group,content,bounds,slot);
     const auto pending=g_pending_present_source.exchange(0);
     desktop_input::VisualCamera camera;
-    if (scene) if (const auto sampled=reused ? reused->sample.camera : scene->camera_at(scene_time))
+    if (slot) if (const auto sampled=reused ? reused->sample.camera : scene->camera_at(scene_time))
         camera={sampled->identity,sampled->generation,sampled->source_sample,sampled->world_to_screen,sampled->x_scale};
     g_inflight_present_source.store(pending);
     g_present_inflight.store(true);
