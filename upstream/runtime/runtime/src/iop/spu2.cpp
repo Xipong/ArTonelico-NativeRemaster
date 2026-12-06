@@ -14,6 +14,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cstddef>
 #include <cstdio>
 #include <cstdlib>
@@ -79,6 +80,7 @@ struct ReverbAddressing {
 
 struct Core {
     Voice voices[24];
+    std::uint32_t active_voices = 0;  // derived from KON and envelope state
     std::uint16_t attr = 0, admas = 0;
     std::uint32_t irqa = 0x800u, tsa = 0;
     std::uint16_t mvol[2] = {0x3FFF, 0x3FFF}, bvol[2] = {0x7FFF, 0x7FFF}, avol[2] = {0x7FFF, 0x7FFF}, evol[2] = {};
@@ -279,15 +281,30 @@ void run_noise(Core &k, std::int16_t *out) {
     std::uint16_t level = k.regs[kNoiseLevel >> 1];
     std::int32_t timer = static_cast<std::int32_t>(static_cast<std::uint32_t>(k.regs[kNoiseTimer >> 1]) | static_cast<std::uint32_t>(k.regs[(kNoiseTimer + 2) >> 1]) << 16);
     if (timer > static_cast<std::int32_t>(reload)) timer = static_cast<std::int32_t>(reload);  // the rate was just made faster
-    for (unsigned n = 0; n < kBatch; ++n) {
-        timer -= static_cast<std::int32_t>(step);
-        if (timer < 0) {
-            const unsigned parity = ((level >> 15) ^ (level >> 12) ^ (level >> 11) ^ (level >> 10) ^ 1u) & 1u;
-            level = static_cast<std::uint16_t>(level << 1 | parity);
+    const auto shift = [&level] {
+        const unsigned parity = ((level >> 15) ^ (level >> 12) ^ (level >> 11) ^ (level >> 10) ^ 1u) & 1u;
+        level = static_cast<std::uint16_t>(level << 1 | parity);
+    };
+    // Without a voice reading the waveform only the final register state is
+    // observable. With at most one reload per sample its deadline can advance
+    // a whole batch at once. Keep the hardware's double-reload rule for a
+    // fast clock or an explicitly negative timer.
+    if (!out && timer >= 0 && step <= reload) {
+        timer -= static_cast<std::int32_t>(kBatch * step);
+        while (timer < 0) {
+            shift();
             timer += static_cast<std::int32_t>(reload);
-            if (timer < 0) timer += static_cast<std::int32_t>(reload);
         }
-        out[n] = static_cast<std::int16_t>(level);
+    } else {
+        for (unsigned n = 0; n < kBatch; ++n) {
+            timer -= static_cast<std::int32_t>(step);
+            if (timer < 0) {
+                shift();
+                timer += static_cast<std::int32_t>(reload);
+                if (timer < 0) timer += static_cast<std::int32_t>(reload);
+            }
+            if (out) out[n] = static_cast<std::int16_t>(level);
+        }
     }
     k.regs[kNoiseLevel >> 1] = level;
     k.regs[kNoiseTimer >> 1] = static_cast<std::uint16_t>(timer);
@@ -638,19 +655,21 @@ void tick() {
     static const bool count = std::getenv("PS2_SPU2_COUNT") != nullptr;
     static std::uint64_t ticks = 0, active = 0, phases[5] = {};
     for (int c = 0; c < 2; ++c) {
-        const Routing route = routing(g_cores[c]);
+        Core &core = g_cores[c];
+        const Routing route = routing(core);
         std::int16_t noise[kBatch];
-        run_noise(g_cores[c], noise);
-        const std::uint32_t non = g_cores[c].regs[0x184 >> 1] | static_cast<std::uint32_t>(g_cores[c].regs[0x186 >> 1] & 0xFFu) << 16;
-        for (int i = 0; i < 24; ++i) {
-            Voice &v = g_cores[c].voices[i];
-            if (!v.key_on && v.phase == kOff) continue;
+        const std::uint32_t non = core.regs[0x184 >> 1] | static_cast<std::uint32_t>(core.regs[0x186 >> 1] & 0xFFu) << 16;
+        run_noise(core, (non & core.active_voices) ? noise : nullptr);
+        for (auto voices = core.active_voices; voices; voices &= voices - 1) {
+            const auto i = std::countr_zero(voices);
+            Voice &v = core.voices[i];
             if (count) {
                 ++active;
                 ++phases[v.phase];
             }
             render_voice(v, static_cast<unsigned>(i), route, sum[c], wet[c], i == 1 ? rings[c][2] : i == 3 ? rings[c][3] : nullptr,
                          (non >> i) & 1u ? noise : nullptr);
+            if (v.phase == kOff) core.active_voices &= ~(1u << i);
         }
         for (unsigned n = 0; n < kBatch; ++n) {
             rings[c][4][n] = clamp16(sum[c][n][0]);
@@ -799,6 +818,8 @@ void key(Core &k, std::uint32_t mask, bool on) {
             key_on(v);
         } else if (v.key_on) v.key_on = false;
         else if (v.phase != kOff) v.phase = kRelease;
+        if (v.phase != kOff) k.active_voices |= 1u << i;
+        else k.active_voices &= ~(1u << i);
     }
 }
 
@@ -1180,9 +1201,14 @@ void state(ps2::state::Stream &s) {
     s.pod(g_reverb_history);
     for (Core &k : g_cores) {
         s.pod(k.voices);
-        if (s.loading())
-            for (const Voice &v : k.voices)
+        if (s.loading()) {
+            k.active_voices = 0;
+            for (unsigned index = 0; index < std::size(k.voices); ++index) {
+                const Voice &v = k.voices[index];
+                if (v.key_on || v.phase != kOff) k.active_voices |= 1u << index;
                 for (int i = 0; i < 2; ++i) block_end(v)[i] = (g_ram[v.block[i] & kRamMask] >> 8) & 1u;
+            }
+        }
         s.pod(k.attr);
         s.pod(k.admas);
         s.pod(k.irqa);
