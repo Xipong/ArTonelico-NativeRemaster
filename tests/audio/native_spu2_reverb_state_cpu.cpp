@@ -93,6 +93,7 @@ void continuation() {
 void delayed_cells() {
     constexpr unsigned size = 67, start = 0x10000 - size;
     configure();
+    fixture::advance(1); // reprogram an already-running room
     reg32(0x2e0, start); reg(0x33c, 0);
     for (unsigned i = 0; i < 10; ++i) reg(0x760 + 0x14 + 2*i, 0);
     for (unsigned i = 0; i < 22; ++i) reg32(0x2e4 + 4*i, 0);
@@ -104,10 +105,19 @@ void delayed_cells() {
     // At 66: left tap offset is 0xffffffff + (67-1) -> 65 (u32).
     // Right offset is 29. The next right tap reads back the zero that
     // the previous step just wrote at ring position 29.
-    spu::run_reverb(spu::g_cores[0], size-1, in, out, last);
-    fixture::check(out[1][0] == 164 && out[1][1] == 128 &&
-                   out[3][0] == 165 && out[3][1] == 0,
-                   "all-pass delay wraps its authored address before the physical ring");
+    const auto check_cells = [&] {
+        spu::run_reverb(spu::g_cores[0], size-1, in, out, last);
+        fixture::check(out[1][0] == 164 && out[1][1] == 128 &&
+                       out[3][0] == 165 && out[3][1] == 0,
+                       "all-pass delay wraps its authored address before the physical ring");
+    };
+    const auto saved = save();
+    check_cells();
+    reg32(0x2e0, start+2);
+    reg32(0x2e4 + 4*spu::kApf2LDst, 5);
+    fixture::advance(1);
+    load(saved);
+    check_cells();
 }
 // A work-area clear must also revoke the interpolator's preceding wet sample.
 // Prime the real filter from a nonzero room, clear it through the production

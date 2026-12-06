@@ -13,11 +13,13 @@
 #include "ps2/audio_clock.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <deque>
+#include <optional>
 #include <vector>
 
 #if defined(__SSE2__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
@@ -69,6 +71,12 @@ struct Transfer {
     int channel = -1;
 };
 
+struct ReverbAddressing {
+    std::uint32_t start{}, size{};
+    std::array<std::uint32_t, 22> address{};
+    std::array<std::uint32_t, 4> delayed{};
+};
+
 struct Core {
     Voice voices[24];
     std::uint16_t attr = 0, admas = 0;
@@ -79,6 +87,7 @@ struct Core {
     unsigned input_read = 0, input_count = 0;
     std::deque<Transfer> transfers;
     std::uint16_t regs[0x200] = {};
+    std::optional<ReverbAddressing> reverb_addressing;
     // reads of STATX that still say "not ready" after the core was just enabled (not part of a save state: it ends within moments)
     std::uint32_t statx_settling = 0;
 };
@@ -514,6 +523,7 @@ void set_effect_address(Core &core, unsigned reg, std::uint32_t value) {
 }
 
 void set_reverb_preset(Core &core, bool studio_large) {
+    core.reverb_addressing.reset();
     const auto &taps = studio_large ? studio_taps : off_taps;
     const auto &coefficients = studio_large ? studio_coefficients : off_coefficients;
     for (unsigned tap = 0; tap < taps.size(); ++tap)
@@ -529,28 +539,35 @@ void clear_studio_work(const Core &core) {
 
 std::int32_t mul15(std::int32_t sample, std::uint16_t volume) { return scale15(sample, static_cast<std::int16_t>(volume)); }
 
+// Only ESA, EEA and the tap address registers define this mapping. Neither
+// input samples, the 24 kHz clock nor a coefficient write changes it.
+const ReverbAddressing &reverb_addressing(Core &k) {
+    if (k.reverb_addressing) return *k.reverb_addressing;
+    auto &room = k.reverb_addressing.emplace();
+    const auto reg32 = [&k](std::uint32_t off) { return static_cast<std::uint32_t>(k.regs[off >> 1]) << 16 | k.regs[(off + 2) >> 1]; };
+    room.start = reg32(0x2E0) & kRamMask;
+    const auto end = effect_end(k);
+    room.size = end >= room.start ? end - room.start + 1u : 0u;
+    if (room.size < 64) return room;
+    const auto relative = [size = room.size](std::uint32_t offset) { return offset < size ? offset : offset % size; };
+    for (unsigned i = 0; i < room.address.size(); ++i) {
+        const auto raw = reg32(kRevAddress + i * 4);
+        room.address[i] = relative(raw);
+        if (i >= kApf1LDst) {
+            // Preserve 32-bit authored address wrap before projection into the ring.
+            const auto back = room.address[i < kApf2LDst ? kApf1Size : kApf2Size];
+            room.delayed[i - kApf1LDst] = relative(raw + (room.size - back));
+        }
+    }
+    return room;
+}
+
 // The 'out' of 32 samples for the 32 samples of the wet side 'in'. step_base counts the reverb steps from the start of the run.
 void run_reverb(Core &k, std::uint64_t step_base, const std::int32_t (*in)[2], std::int32_t (*out)[2], std::int32_t (&last)[2]) {
-    const auto reg32 = [&k](std::uint32_t off) { return static_cast<std::uint32_t>(k.regs[off >> 1]) << 16 | k.regs[(off + 2) >> 1]; };
-    const std::uint32_t start = reg32(0x2E0) & kRamMask, end = effect_end(k);
-    const std::uint32_t size = end >= start ? end - start + 1u : 0u;
+    const auto &[start, size, address, delayed] = reverb_addressing(k);
     if (size < 64) {
         for (unsigned n = 0; n < kBatch; ++n) out[n][0] = out[n][1] = 0;
         return;
-    }
-    // Registers cannot change within this batch. Normalize each tap once so
-    // the sample loop only has to wrap the sum of two in-range positions.
-    const auto relative = [size](std::uint32_t offset) { return offset < size ? offset : offset % size; };
-    std::uint32_t address[22], delayed[4];
-    for (unsigned i = 0; i < 22; ++i) {
-        const auto raw = reg32(kRevAddress + i * 4);
-        address[i] = relative(raw);
-        if (i >= kApf1LDst) {
-            // The authored delay offset is a 32-bit word address, including
-            // its wrap before projection into this (possibly non-power-of-two) ring.
-            const auto back = address[i < kApf2LDst ? kApf1Size : kApf2Size];
-            delayed[i - kApf1LDst] = relative(raw + (size - back));
-        }
     }
     const std::uint16_t *vol = &k.regs[kRevVolume >> 1];
     auto at = static_cast<std::uint32_t>(step_base % size);
@@ -829,6 +846,8 @@ void write_core(int core, std::uint32_t off, std::uint32_t value) {
         write_voice(k, off, value);
         return;
     }
+    if (off >= 0x2e0 && off <= 0x33c && k.regs[off >> 1] != value)
+        k.reverb_addressing.reset();
     k.regs[off >> 1] = static_cast<std::uint16_t>(value);
     switch (off) {
     case 0x19A:
@@ -1181,6 +1200,7 @@ void state(ps2::state::Stream &s) {
             s.pod(t.bytes);
             s.pod(t.channel);
         });
+        if (s.loading()) k.reverb_addressing.reset();
         s.pod(k.regs);
     }
     s.pod(g_spdif_out);
