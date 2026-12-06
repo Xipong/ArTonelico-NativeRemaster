@@ -1000,7 +1000,7 @@ At1VkRenderPipeline build_pipeline(const Look &l, bool depth_only, bool alpha_on
         d.vertex.buffers=&vbl;
     }
     const std::string_view vertex_entry(d.vertex.entryPoint.data);
-    if(vertex_entry=="vs_solid_screen" || vertex_entry=="vs_ct24_fork" || vertex_entry=="vs_ct24_sprite")
+    if(vertex_entry!="vs_world")
         d.vertex.module=g_gpu.raster_utility_module;
     d.primitive.topology=At1VkPrimitiveTopology_TriangleList;
     d.primitive.cullMode = At1VkCullMode_None;
@@ -1018,7 +1018,7 @@ At1VkRenderPipeline build_pipeline(const Look &l, bool depth_only, bool alpha_on
         fs.constantCount=0; fs.constants=nullptr;
         d.layout=gather ? g_gpu.field_pl : fold ? g_gpu.field_fold_pl : g_gpu.field_write_pl;
         d.vertex.entryPoint=sv(gather ? "vs_field" : "vs_field_write");
-        d.vertex.module=gather ? g_gpu.render_module : g_gpu.raster_utility_module;
+        d.vertex.module=g_gpu.raster_utility_module;
         if (!gather) { d.vertex.bufferCount=0; d.vertex.buffers=nullptr; }
         ds.depthWriteEnabled=gather ? AT1_VK_FALSE : AT1_VK_TRUE;
         ds.depthCompare=At1VkCompareFunction_Always;

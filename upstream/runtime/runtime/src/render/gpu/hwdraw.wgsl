@@ -151,14 +151,6 @@ fn vertex_in_rect(v: VIn, clip_z: f32, size: vec2f) -> VOut {
     return o;
 }
 
-fn vertex(v: VIn, clip_z: f32) -> VOut { return vertex_in_rect(v,clip_z,view.xy); }
-
-@vertex
-fn vs(v: VIn) -> VOut { return vertex(v, v.z); }
-
-@vertex
-fn vs_depth(v: VIn) -> VOut { return vertex(v, 0.5); }
-
 fn world_local_word(i: u32) -> u32 {
     return world_geometry[world_view.floor_info.w+i];
 }
@@ -966,13 +958,6 @@ fn generate_world_indirect(@builtin(global_invocation_id) id: vec3u) {
     // indirect-count support. Both execution modes use the same roster.
     for (var n=draws;n<range.z;n++) {indirect_output[block].draws[range.x+n]=vec4u(0u);}
     indirect_output[block].counts[bucket]=vec4u(draws,visible,range.x,0u);
-}
-
-@vertex
-fn vs_field(v: VIn, @builtin(instance_index) shape: u32) -> VOut {
-    var o=vertex(v,0.5);
-    o.field_index=shape;
-    return o;
 }
 
 fn wrap_coord(v: i32, size: i32, m: u32, mn: u32, mx: u32) -> i32 {

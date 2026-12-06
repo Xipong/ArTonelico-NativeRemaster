@@ -113,6 +113,12 @@ const PROGRAMS: &[(&str, &[Entry])] = &[
                         (0,5,"SAMPLER"), (1,6,"INPUT_ATTACHMENT")] },
     ]),
     ("RasterUtility", &[
+        Entry { name: "vs", stage: "Vertex", file: "screen.vert",
+            bindings: &[(0,2,"UNIFORM_BUFFER")] },
+        Entry { name: "vs_depth", stage: "Vertex", file: "screen_depth.vert",
+            bindings: &[(0,2,"UNIFORM_BUFFER")] },
+        Entry { name: "vs_field", stage: "Vertex", file: "screen_field.vert",
+            bindings: &[(0,2,"UNIFORM_BUFFER")] },
         Entry { name: "vs_ct24_sprite", stage: "Vertex", file: "ct24_sprite.vert",
             bindings: &[(0,2,"UNIFORM_BUFFER")] },
         Entry { name: "fs_ct24_pair", stage: "Fragment", file: "ct24_pair.frag",
