@@ -365,6 +365,7 @@ void run_z(const char *output,std::string_view layout) {
 
 int main(int argc,char **argv) try {
     if(argc!=4)throw std::runtime_error("usage: native-hw-z OUTPUT paired|sync baseline|saturated|mesh-only OR OUTPUT compare 32|24|16|16s (append -wide for a mixed-width seed)");
+    struct RendererLifetime { ~RendererLifetime() { ps2::renderer::gpu::shutdown(); } } renderer_lifetime;
     const std::string_view route=argv[2],seed=argv[3];
     if(route=="compare")
         ps2::renderer::gpu::run_z(argv[1],seed);
