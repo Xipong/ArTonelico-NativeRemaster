@@ -661,21 +661,28 @@ static void retained_sprite_damage_pixels() {
         at1VkBufferRelease(buffer);
         hw::scene_submitted();
 
-        // The active visual slot still holds time one. Source time two hides
-        // the ink, so the physical reader must execute the new scene itself.
-        timed->source_time_ns=2;
-        bank->defer_visual(timed);
+        // The visual slot still holds time one. The second source tape
+        // authors no ink for this Canvas, so its physical pixels need a
+        // separate recording even though the same live events describe both.
+        auto next_source=std::make_shared<OwnedScene>(*timed);
+        next_source->source_time_ns=2;
+        std::get<OwnedScene::Canvas>(next_source->actions[2]).ink.reset();
+        bank->defer_visual(next_source);
         const auto changed=at1VkBeginEncoding(g_device);
         measure_world=true;
         materialize_visual_surface(changed,*bank,true);
         measure_world=false;
         const auto new_receipt=bank->source_paint.recording;
         need(world_raster_draws>before && new_receipt &&
-             timed->reuse_recording(*timed,*new_receipt,2) && !timed->reuse_recording(*timed,*new_receipt,3),
+             timed->reuse_recording(*next_source,*new_receipt,2) && !timed->reuse_recording(*next_source,*new_receipt,3),
              "the independently painted physical sample presents only its actual operands");
+        const auto changed_pixels=read_planes(changed,bank->color,bank->depth_owner->integer,bank->depth);
         const auto updated=at1VkEncoderFinish(changed);
         need(updated && at1VkSubmit(g_device,1,&updated),"submit the changed physical operands");
         at1VkCommandBufferRelease(updated);at1VkEncoderRelease(changed);hw::scene_submitted();
+        need(read_replay_buffer(changed_pixels,sizeof actual,actual.data()) && actual==paint(*timed,nullptr,false,2),
+             "the changed physical bank matches all color and depth samples of its live equivalent");
+        at1VkBufferRelease(changed_pixels);
     }
     const auto check_change=[&](OwnedScene &from,OwnedScene &to,std::int64_t old_time,std::int64_t time,
                                 std::array<unsigned,4> expected_area) {
