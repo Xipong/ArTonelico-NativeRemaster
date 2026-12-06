@@ -3396,7 +3396,14 @@ int run_window(const std::function<int()> &emulate) {
             input_trace->record("window-poll",prior_marker,observed_wake,ps2::render_wake_ticket(),poll_begin,end);
         // Keep the same 4ms input-service cadence. An arriving SDL event wakes
         // the owner immediately and remains in the queue for the regular poll.
-        if (!done.load(std::memory_order_acquire)) SDL_WaitEventTimeout(nullptr,4);
+        if (!done.load(std::memory_order_acquire)) {
+            window_stage("waiting for SDL events");
+            // SDL may pump native messages inside the wait. Record prolonged
+            // waits separately from time spent delivering dequeued events.
+            const ps2::hitch_history::Scope wait("sdl-event-wait","window",prior_marker,4,0,
+                                                 std::chrono::milliseconds(8));
+            SDL_WaitEventTimeout(nullptr,4);
+        }
     } catch (...) {
         std::terminate();
     }

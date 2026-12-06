@@ -83,6 +83,8 @@ public:
     // Called only by SDL. Before startup and after joining, SDL owns graphics.
     template<class F> void invoke(F &&update) {
         if (!thread_.joinable()) {update();return;}
+        if (stopping_.load(std::memory_order_acquire))
+            throw std::logic_error("SDL graphics transaction during shutdown");
         std::exception_ptr error;
         std::function<void()> work=[&] {
             try {update();} catch (...) {error=std::current_exception();}
