@@ -1879,7 +1879,7 @@ SourceProgress submit_until(PresentationClock::time_point deadline) {
     const bool card_work=hw::scene_pending();
     if(card_work && source_stage!=SourceStage::uploaded) {
         const tail_trace::Scope plan("source-plan",trace_frame,g_commands.size());
-        const hitch_history::Scope cpu("source-plan","window",trace_frame,g_commands.size());
+        const hitch_history::Scope cpu("source-plan","graphics",trace_frame,g_commands.size());
         if(source_stage==SourceStage::unprepared) {
             hw::scene_prepare(g_param_records);
             source_stage=SourceStage::prepared;
@@ -3298,7 +3298,7 @@ static void publish_target(const hw::SceneSurfaceBinding &target,
     const bool trace_bank=target.display_chart && hitch_history::enabled();
     const auto source=ps2::renderer::input_source_frame();
     {
-        const hitch_history::Scope flush(trace_bank ? "display-bank-flush-batch" : nullptr,"window",source,
+        const hitch_history::Scope flush(trace_bank ? "display-bank-flush-batch" : nullptr,"graphics",source,
                                         target.color,g_batch.prims.size()/kPrimWords,std::chrono::microseconds(250));
         flush_all();
     }
@@ -3331,12 +3331,12 @@ static void publish_target(const hw::SceneSurfaceBinding &target,
     clear.trace_display_bank=trace_bank;
     hw::scene_position(static_cast<std::uint32_t>(g_commands.size()));
     {
-        const hitch_history::Scope bind(trace_bank ? "display-bank-bind-target" : nullptr,"window",source,
+        const hitch_history::Scope bind(trace_bank ? "display-bank-bind-target" : nullptr,"graphics",source,
                                        target.color,target.depth,std::chrono::microseconds(250));
         hw::scene_display_target(clear);
     }
     if(value.enabled) {
-        const hitch_history::Scope record(trace_bank ? "display-bank-record-clear" : nullptr,"window",source,
+        const hitch_history::Scope record(trace_bank ? "display-bank-record-clear" : nullptr,"graphics",source,
                                          target.color,target.depth,std::chrono::microseconds(250));
         hw::scene_batch(clear,false);
     }
@@ -3352,9 +3352,9 @@ void publish_display(const ::at1::display_resources::Turn &turn) {
     std::array<hw::SceneSurfaceBinding,2> bindings{};
     const auto source_frame=ps2::renderer::input_source_frame();
     const auto flags=turn.draw_bank | (unsigned(turn.initializing)<<1) | (unsigned(turn.clear.enabled)<<2);
-    hitch_history::mark("display-bank-selection","window",source_frame,turn.resources->colors[turn.draw_bank].value,flags);
+    hitch_history::mark("display-bank-selection","graphics",source_frame,turn.resources->colors[turn.draw_bank].value,flags);
     {
-        const hitch_history::Scope bind("display-bank-bind-resources","window",source_frame,
+        const hitch_history::Scope bind("display-bank-bind-resources","graphics",source_frame,
                                        turn.source_counter,turn.draw_bank,std::chrono::microseconds(250));
         for(unsigned bank=0;bank<2;++bank) {
             bindings[bank]={turn.resources->colors[bank].value,turn.resources->depth.value,
@@ -4330,7 +4330,7 @@ PictureAdmission present_scheduled_picture() {
     visual::reused_scene+=bool(reused);
     ++g_submits;
     session_timing::session.rendered(visual::rendered,sample.epoch,encode_begin,submitted_at);
-    session_timing::session.phase({"visual-record-submit","window",g_picture.frame,
+    session_timing::session.phase({"visual-record-submit","graphics",g_picture.frame,
         sample.epoch,std::uint64_t(std::max<std::int64_t>(0,sample.time_ns)),encode_begin,submitted_at});
     static const bool queue_timing=[] {
         const auto *v=std::getenv("AT1_VK_QUEUE_TIMING");return v && std::strcmp(v,"1")==0;

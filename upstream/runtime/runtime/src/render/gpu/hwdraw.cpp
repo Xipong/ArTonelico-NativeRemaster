@@ -3766,7 +3766,7 @@ void make_depth(Gen &g,bool working_float=true,std::uint64_t trace_source=0) {
         At1VkTextureUsage_CopySrc | At1VkTextureUsage_CopyDst;
     if (working_float) {
         const hitch_history::Scope allocate(trace_source ? "display-bank-allocate-float-depth" : nullptr,
-                                           "window",trace_source,g.w,g.h,std::chrono::microseconds(250));
+                                           "graphics",trace_source,g.w,g.h,std::chrono::microseconds(250));
         owner->texture = memlog::new_texture(g_gpu.ctx->device,&td);
     }
     g.depth = owner->texture;
@@ -3778,20 +3778,20 @@ void make_depth(Gen &g,bool working_float=true,std::uint64_t trace_source=0) {
     auto &exact = *g.depth_owner;
     {
         const hitch_history::Scope allocate(trace_source ? "display-bank-allocate-integer-depth" : nullptr,
-                                           "window",trace_source,g.w,g.h,std::chrono::microseconds(250));
+                                           "graphics",trace_source,g.w,g.h,std::chrono::microseconds(250));
         exact.integer = memlog::new_texture(g_gpu.ctx->device,&td);
     }
     td.usage = At1VkTextureUsage_TextureBinding | At1VkTextureUsage_CopyDst;
     td.sceneSnapshot = 1;
     const hitch_history::Scope allocate(trace_source ? "display-bank-allocate-depth-snapshot" : nullptr,
-                                       "window",trace_source,g.w,g.h,std::chrono::microseconds(250));
+                                       "graphics",trace_source,g.w,g.h,std::chrono::microseconds(250));
     exact.snapshot = memlog::new_texture(g_gpu.ctx->device,&td);
 }
 
 std::unique_ptr<Gen> make_gen(int w, int h, std::uint32_t logical_w = 0, std::uint32_t logical_h = 0,
                               bool depth = true, bool optional_color = false,std::uint64_t trace_source=0,
                               SceneColorStorage retained_color={}) {
-    const hitch_history::Scope generation(trace_source ? "display-bank-make-gen" : nullptr,"window",trace_source,
+    const hitch_history::Scope generation(trace_source ? "display-bank-make-gen" : nullptr,"graphics",trace_source,
                                          w,h,std::chrono::microseconds(250));
     Context &c = *g_gpu.ctx;
     auto g = std::make_unique<Gen>();
@@ -3826,7 +3826,7 @@ std::unique_ptr<Gen> make_gen(int w, int h, std::uint32_t logical_w = 0, std::ui
     }
     if(trace_source) {
         const unsigned recycled=unsigned(bool(g->color)) | (unsigned(bool(g->depth_owner))<<1);
-        hitch_history::mark("display-bank-recycle-mask","window",trace_source,g->id,recycled);
+        hitch_history::mark("display-bank-recycle-mask","graphics",trace_source,g->id,recycled);
     }
     At1VkTextureDescriptor td = AT1_VK_TEXTURE_DESCRIPTOR_INIT;
     td.size = {static_cast<std::uint32_t>(w), static_cast<std::uint32_t>(h), 1};
@@ -3839,7 +3839,7 @@ std::unique_ptr<Gen> make_gen(int w, int h, std::uint32_t logical_w = 0, std::ui
     const auto create = [&] {
         if (!g->color) {
             const hitch_history::Scope allocate(trace_source ? "display-bank-allocate-color" : nullptr,
-                                               "window",trace_source,w,h,std::chrono::microseconds(250));
+                                               "graphics",trace_source,w,h,std::chrono::microseconds(250));
             if(auto texture=memlog::new_texture(c.device,&td)) {
                 g->color_storage=SceneColorStorage(texture,memlog::del_texture);
                 g->color=g->color_storage.get();
@@ -3867,7 +3867,7 @@ Gen *writable_scene(Gen *old, SceneForkReason reason,std::uint64_t trace_source=
         old->sealed_color_serial=0;
         return old;
     }
-    const hitch_history::Scope fork_trace(trace_source ? "display-bank-fork-sealed-color" : nullptr,"window",
+    const hitch_history::Scope fork_trace(trace_source ? "display-bank-fork-sealed-color" : nullptr,"graphics",
                                          trace_source,old->color_resource,old->id,std::chrono::microseconds(250));
     std::unique_ptr<Gen> *owner = SC.gen.get() == old ? &SC.gen : nullptr;
     if (!owner) for (auto *bank : retained_scenes())
@@ -5605,21 +5605,21 @@ static void scene_bind_target(const SceneBatch &b) {
         SC.gen->depth_owner->resource==depth_resource && SC.logical_w==logical_w && SC.logical_h>=logical_h &&
         SC.widescreen==wide && SC.x_scale==x_scale;
     if(same && b.trace_display_bank)
-        hitch_history::mark("display-bank-current-target","window",b.input_source,color_resource,SC.gen->id);
+        hitch_history::mark("display-bank-current-target","graphics",b.input_source,color_resource,SC.gen->id);
     if(!same) {
         if(auto *retained=scene_retained_target(color_resource,depth_resource,true);
            retained && retained->gen->logical_w==logical_w && retained->gen->logical_h>=logical_h &&
            retained->gen->widescreen==wide && retained->gen->x_scale==x_scale) {
             if(b.trace_display_bank)
-                hitch_history::mark("display-bank-retained-target","window",b.input_source,color_resource,retained->gen->id);
+                hitch_history::mark("display-bank-retained-target","graphics",b.input_source,color_resource,retained->gen->id);
             const hitch_history::Scope resume(b.trace_display_bank ? "display-bank-resume-retained" : nullptr,
-                                             "window",b.input_source,color_resource,retained->gen->id,
+                                             "graphics",b.input_source,color_resource,retained->gen->id,
                                              std::chrono::microseconds(250));
             same=scene_resume_retained(retained);
         }
     }
     if(!same) {
-        const hitch_history::Scope rebind(b.trace_display_bank ? "display-bank-rebind" : nullptr,"window",
+        const hitch_history::Scope rebind(b.trace_display_bank ? "display-bank-rebind" : nullptr,"graphics",
                                          b.input_source,color_resource,depth_resource,std::chrono::microseconds(250));
         const auto width=chart.width,height=chart.height;
         Gen *color_source=nullptr;

@@ -312,7 +312,7 @@ public:
     std::shared_ptr<DecodedTexture> acquire(const native_image::Texture &source) {
         const auto key=source.decoded_key();
         if(auto value=reuse(owned_,key))return value;
-        const hitch_history::Scope prepare("texture-prepare","window",tail_trace::source_frame,
+        const hitch_history::Scope prepare("texture-prepare","graphics",tail_trace::source_frame,
             source.images[0] ? source.images[0]->id : 0,std::uint64_t(source.width)*source.height);
         const auto mip_extent=1u<<(source.levels-1);
         auto width=source.width,height=source.height;
@@ -401,7 +401,7 @@ public:
         const ReplacementKey key{source->blocks.storage_identity(),source->blocks.data(),
             {source->width,source->height,source->format,transcode}};
         if(auto value=reuse(replacements_,key))return value;
-        const hitch_history::Scope prepare("texture-replacement-prepare","window",tail_trace::source_frame,
+        const hitch_history::Scope prepare("texture-replacement-prepare","graphics",tail_trace::source_frame,
             source->blocks.size()*sizeof(std::uint32_t),std::uint64_t(source->width)*source->height);
         const At1VkTextureFormat formats[]{At1VkTextureFormat_BC1RGBAUnorm,At1VkTextureFormat_BC2RGBAUnorm,
             At1VkTextureFormat_BC3RGBAUnorm,At1VkTextureFormat_RGBA8Unorm,At1VkTextureFormat_BGRA8Unorm};
