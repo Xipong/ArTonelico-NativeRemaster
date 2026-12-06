@@ -1984,7 +1984,7 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
         std::vector<std::uint32_t> topology;
         std::vector<Vtx> source_vertices;
         std::vector<std::array<std::uint32_t,kHwSetup>> source_setups;
-        std::size_t world_actions{},zero_depth_sprite_end{};
+        std::size_t zero_depth_sprite_end{};
         scene_snapshot_batch::Rect screen_writes{};
         std::optional<std::array<std::uint8_t,3>> opening_rgb;
         std::size_t black_clear_prefix{};
@@ -2051,6 +2051,7 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
     };
     mutable std::shared_ptr<const Geometry> geometry;
     mutable bool geometry_current{};
+    mutable std::size_t world_actions{}; // actual roster, not the frozen Screen plan
     mutable std::vector<std::uint32_t> topology;
     mutable std::uint64_t static_content_key{};
     // Geometry/material resources are prepared at publication. Visual time
@@ -11335,16 +11336,28 @@ void OwnedScene::prepare_source() const {
     ::at1::VisualContent content;
     content.add(width);content.add(height);content.add(logical_w);content.add(logical_h);content.add(projection);content.add(clear);
     std::size_t leading_actions=0,leading_topology_words=0;
-    for(const auto &action:actions) {
+    // Screen/Field plans name the actual action ordinals of their consumers.
+    // A World action is a separator, not a Screen geometry operand. Beyond
+    // the last non-World action there are no further ordinals to preserve;
+    // one separator represents the entire nonempty terminal World range.
+    const auto suffix=std::find_if_not(actions.rbegin(),actions.rend(),
+        [](const Action &action){return std::holds_alternative<World>(action);}).base();
+    const auto suffix_index=std::size_t(suffix-actions.begin());
+    world_actions=0;
+    for(std::size_t i=0;i<actions.size();++i) {
+        const auto &action=actions[i];
+        if(std::holds_alternative<World>(action)) {
+            ++world_actions;
+            if(i>suffix_index)continue;
+        }
         topology.push_back(static_cast<std::uint32_t>(action.index()));
         // Time-dependent owners contribute only their selected state below.
         if(std::holds_alternative<Draw>(action) || std::holds_alternative<Copy>(action))content.add(action.index());
-        if(const auto *world=std::get_if<World>(&action)) {
-            topology.push_back((*world)->mesh->count);topology.push_back((*world)->mesh->arity);
-        } else if(const auto *draw=std::get_if<Draw>(&action)) {
+        if(const auto *draw=std::get_if<Draw>(&action)) {
             const auto &r=draw->run;const auto &l=r.look;
             topology.insert(topology.end(),{draw->setup_index,r.first_vertex,r.vertices,r.shapes,r.snapshot_afail,r.flat_z_compare_mask,
                 std::uint32_t(r.flat_zero_depth),std::uint32_t(draw->self_source),std::uint32_t(draw->destination),
+                std::uint32_t(bool(draw->texture)),
                 std::uint32_t(l.ok)|(std::uint32_t(l.skip)<<1)|(std::uint32_t(l.two_pass)<<2)|(std::uint32_t(l.alpha_out)<<3)|
                 (std::uint32_t(l.zwrite)<<4)|(std::uint32_t(l.alpha_two)<<5)|(std::uint32_t(l.blend)<<6)|
                 (std::uint32_t(l.fix)<<7)|(std::uint32_t(l.scene_rgba8)<<8)|(std::uint32_t(l.gs_source_over)<<9)|
@@ -11372,15 +11385,17 @@ void OwnedScene::prepare_source() const {
         geometry=std::move(prepared);
         geometry_current=true;
     };
+    const auto matches=[&](const Geometry &cached) {
+        return cached.topology==topology && cached.source_setups==held_setups &&
+            cached.source_vertices.size()==held_vertices.size() &&
+            (held_vertices.empty() || !std::memcmp(cached.source_vertices.data(),held_vertices.data(),held_vertices.size()*sizeof(Vtx)));
+    };
+    if(geometry && matches(*geometry)) {publish(geometry);return;}
     for(auto at=LV.visual_geometry.begin();at!=LV.visual_geometry.end();) {
         const auto cached=at->lock();
         if(!cached) {at=LV.visual_geometry.erase(at);continue;}
         ++at;
-        if(cached->topology==topology && cached->source_setups==held_setups &&
-            cached->source_vertices.size()==held_vertices.size() &&
-            (held_vertices.empty() || !std::memcmp(cached->source_vertices.data(),held_vertices.data(),held_vertices.size()*sizeof(Vtx)))) {
-            publish(cached);return;
-        }
+        if(cached!=geometry && matches(*cached)) {publish(cached);return;}
     }
     auto candidate=std::make_shared<Geometry>();
     candidate->topology=topology;candidate->source_vertices=held_vertices;candidate->source_setups=held_setups;
@@ -11401,10 +11416,7 @@ void OwnedScene::prepare_source() const {
     std::size_t source_copy=actions.size();
     for (std::size_t i=0;i<actions.size();++i) {
         const auto &action=actions[i];
-        if (std::holds_alternative<World>(action)) {
-            ++candidate->world_actions;
-            continue;
-        }
+        if (std::holds_alternative<World>(action)) continue;
         const auto *draw=std::get_if<Draw>(&action);
         if (!draw) {
             const auto *copy=std::get_if<Copy>(&action);
@@ -11626,6 +11638,7 @@ void OwnedScene::capture_fixed(const OwnedScene &source) {
     seed=source.seed; has_source_copy=source.has_source_copy;
     actions=source.actions;
     geometry=source.geometry; geometry_current=true; static_content_key=source.static_content_key;
+    world_actions=source.world_actions;
     held_vertices.clear(); held_setups.clear(); topology.clear();
     events_published=false; fixed_lifetimes=true; fixed_publication.reset();
     paint_owner.lifetime.reset();
@@ -12048,7 +12061,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
     std::optional<Box> content_bounds;
     const auto pixels=std::uint64_t(width)*height;
     if (!physical && !applied && !seed && !clear[0] && !clear[1] && !clear[2] &&
-        geometry->bounded_writers && geometry->canvas_actions.empty() && geometry->world_actions<=64 &&
+        geometry->bounded_writers && geometry->canvas_actions.empty() && world_actions<=64 &&
         geometry->screen_writes.area()<pixels-pixels/4)
         content_bounds=geometry->screen_writes;
     ::at1::VisualContent content;content.add(static_content_key);
