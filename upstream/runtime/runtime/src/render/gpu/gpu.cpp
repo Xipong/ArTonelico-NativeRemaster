@@ -4300,9 +4300,9 @@ PictureAdmission present_scheduled_picture() {
     if (!image_encoder) throw std::runtime_error("cannot start visual command recording");
     const auto group=slot ? slot->group : g_scene_texture.group.get();
     if (!group) throw std::runtime_error("visual presentation has no sampled image");
-    if (slot && !reused && !visual::output->record(*slot,visual::completed(),scene_time,image_encoder.get(),
-            !exact_time && !g_present_capture.armed() && !tail_trace::range().first))
-        throw std::runtime_error("visual scene rejected its render target or scene data");
+    if (slot && !reused)
+        visual::output->record(*slot,visual::completed(),scene_time,image_encoder.get(),
+            !exact_time && !g_present_capture.armed() && !tail_trace::range().first);
     std::uint32_t words[8];
     retained_blit_words(g_picture,drawable.texture,words);
     post::write_picture_uniform(words);

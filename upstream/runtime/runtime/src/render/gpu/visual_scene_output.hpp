@@ -3,6 +3,7 @@
 #include "at1/visual_scene.hpp"
 #include <limits>
 #include <stdexcept>
+#include <string>
 #include <vector>
 
 namespace ps2::renderer::gpu {
@@ -70,10 +71,13 @@ public:
         return owner->black_content_bounds(*slot.target);
     }
 
-    bool record(Slot &slot,Fence completed,std::int64_t time,At1VkEncoder encoder,bool incremental) const {
-        if (incremental && slot.recording && slot.submitted.reached_by(completed))
-            return scene_->record_over(*slot.recording,time,encoder,*slot.target);
-        return scene_->record_at(time,encoder,*slot.target);
+    void record(Slot &slot,Fence completed,std::int64_t time,At1VkEncoder encoder,bool incremental) const {
+        if (!scene_ || !matches(slot)) throw std::logic_error("Visual output slot does not own the published chart");
+        const bool over_previous=incremental && slot.recording && slot.submitted.reached_by(completed);
+        const bool recorded=over_previous ? scene_->record_over(*slot.recording,time,encoder,*slot.target) :
+            scene_->record_at(time,encoder,*slot.target);
+        if (!recorded) throw std::runtime_error("Visual recorder returned without completing target generation "+
+            std::to_string(slot.target->generation())+" for layout "+std::to_string(layout_.generation));
     }
 
     void submitted(Slot &slot,Fence fence,bool reused) {
