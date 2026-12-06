@@ -777,8 +777,6 @@ struct RasterProgramKey {
     std::array<std::uint32_t,2> masks{};
     At1VkTextureFormat depth{};
     std::uint32_t colors{},streams{};
-    std::string_view vertex_specialization;
-    std::string_view fragment_specialization;
     bool operator==(const RasterProgramKey &) const = default;
 };
 // Vulkan consumes descriptors synchronously. A startup request owns every
@@ -840,9 +838,7 @@ At1VkRenderPipeline raster_material(At1VkRenderPipelineDescriptor &desc,
         .fragment=desc.fragment->module,.vertex_entry=desc.vertex.entryPoint.data,
         .fragment_entry=desc.fragment->entryPoint.data,
         .depth=desc.depthStencil ? desc.depthStencil->format : At1VkTextureFormat_Undefined,
-        .colors=std::uint32_t(desc.fragment->targetCount),.streams=std::uint32_t(desc.vertex.bufferCount),
-        .vertex_specialization=desc.vertex.constantCount ? desc.vertex.constants[0].key.data : "",
-        .fragment_specialization=desc.fragment->constantCount ? desc.fragment->constants[0].key.data : ""};
+        .colors=std::uint32_t(desc.fragment->targetCount),.streams=std::uint32_t(desc.vertex.bufferCount)};
     for(unsigned i=0;i<key.colors;++i) {
         key.formats[i]=desc.fragment->targets[i].format;
         key.masks[i]=g_native_color_state ? 0u : desc.fragment->targets[i].writeMask;
@@ -1022,7 +1018,6 @@ At1VkRenderPipeline build_pipeline(const Look &l, bool depth_only, bool alpha_on
         fs.targetCount=field==FieldPipeline::commit_depth ? 1u : 0u;
         fs.entryPoint=sv(gather ? "fs_field_capture" : fold ? "fs_field_fold" : "fs_field_write_depth");
         fs.module=g_gpu.raster_utility_module;
-        fs.constantCount=0; fs.constants=nullptr;
         d.layout=gather ? g_gpu.field_pl : fold ? g_gpu.field_fold_pl : g_gpu.field_write_pl;
         d.vertex.entryPoint=sv(gather ? "vs_field" : "vs_field_write");
         d.vertex.module=g_gpu.raster_utility_module;
