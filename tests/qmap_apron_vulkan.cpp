@@ -1288,23 +1288,16 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
             expression->frame=token;expression->lifetime=first;expression->instance=first+0x100000000ull;
             expression->resource=first|0x5500000000000000ull;expression->geometry=uv_geometry;
             expression->camera=q.camera;expression->model=model;expression->program=producer;
-            if(claimed && time==0) {
-                // HiP retains a camera channel alongside the immutable UV
-                // expression. Give it the same independently published keys.
-                auto camera=q.camera;
-                camera.time={1,apron_time(token)};
-                expression->visual=std::make_shared<const VisualWorldState>(VisualWorldState{
-                    camera.time,{},{},author.camera.publish(camera),author.camera.updates()});
-                auto later=source(1).camera;
-                later.time={1,apron_time(token+1+verify_held_source)};
-                WorldDraw begin,end;
-                begin.model=model;end.model=model;end.model[3]=source(1).anchor;
-                model_state(source(1),end.model);
-                visual_state::ObjectOwner local;
-                local.publish(begin,camera.time);
-                auto authored=*expression->visual;
-                authored.object=local.publish(end,later.time);
-                expression->visual=std::make_shared<const VisualWorldState>(std::move(authored));
+            if(claimed) {
+                // The sampled program 8 consumes the current program 7 expression.
+                // Give each publication the producer's model and camera history.
+                WorldDraw producing;
+                producing.frame=token;producing.lifetime=expression->lifetime;producing.instance=expression->instance;
+                producing.geometry=uv_geometry;producing.model=model;producing.source=q;producing.program=producer;
+                producing.space=WorldSpace::world;
+                author.publish(producing);
+                expression->camera=producing.source.camera;
+                expression->visual=producing.visual;
             }
             program->uv=std::make_shared<WorldUvValue>();program->uv->frame=token;program->uv->source=expression;
         }
