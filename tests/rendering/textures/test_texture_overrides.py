@@ -60,6 +60,9 @@ class TextureOverrides(unittest.TestCase):
     def test_background_pressure_keeps_visible_images_until_the_scene_stops_using_them(self):
         self.run_case('background-pressure')
 
+    def test_installed_bank_preserves_source_views_mips_and_transactional_admission(self):
+        self.run_case('localization-bank')
+
     def test_localization_startup_set_stays_resident_without_changing_precedence(self):
         self.run_case('localization-startup')
 

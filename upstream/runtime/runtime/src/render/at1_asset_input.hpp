@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <stdexcept>
+#include <mutex>
 #include <system_error>
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -62,6 +63,30 @@ public:
     // cover a whole base level. A successful partial read advances only by its
     // delivered bytes, including when a later read observes premature EOF.
     void read_exact(void *out, std::size_t size, std::uint64_t &delivered) {
+        const std::lock_guard lock(mutex_);
+        read(out, size, delivered);
+    }
+    // A packed member is an extent of this same handle. Independent slices
+    // cannot redirect each other's cursor, including after a partial read.
+    void read_at(std::uint64_t offset, void *out, std::size_t size, std::uint64_t &delivered) {
+        const std::lock_guard lock(mutex_);
+        if (offset != position_) {
+            if (offset > INT64_MAX) throw std::runtime_error("resource seek outside host range");
+#ifdef _WIN32
+            LARGE_INTEGER position{};
+            position.QuadPart = static_cast<LONGLONG>(offset);
+            if (!SetFilePointerEx(handle_, position, nullptr, FILE_BEGIN))
+                throw std::system_error(GetLastError(), std::system_category(), "seek resource");
+#else
+            if (::lseek(handle_, static_cast<off_t>(offset), SEEK_SET) == -1)
+                throw std::system_error(errno, std::generic_category(), "seek resource");
+#endif
+            position_ = offset;
+        }
+        read(out, size, delivered);
+    }
+private:
+    void read(void *out, std::size_t size, std::uint64_t &delivered) {
         if (size > UINT32_MAX) throw std::runtime_error("resource read too large");
         auto *bytes = static_cast<std::uint8_t *>(out);
         while (size) {
@@ -75,12 +100,14 @@ public:
             if (count < 0) throw std::system_error(errno, std::generic_category(), "read resource");
 #endif
             if (!count) throw std::runtime_error("short resource read");
+            position_ += count;
             delivered += count;
             bytes += count;
             size -= count;
         }
     }
-private:
+    std::mutex mutex_;
+    std::uint64_t position_{};
 #ifdef _WIN32
     HANDLE handle_;
 #else

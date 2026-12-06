@@ -379,6 +379,48 @@ void native_snapshots(const Path &root) {
     check(!replacements.snapshot_native(f.a.request,texture,&status) && status==SnapshotStatus::replacement_unavailable,
           "native snapshot fell through a selected corrupt localization file");
 }
+void localization_bank(const Path &root) {
+    Fixture f(root);
+    const auto bank=root/"packed"/"locale.at1dds";
+    const auto original=mip_dds(8,8);
+    const std::array<std::pair<std::string,Bytes>,2> rows=f.ka<f.kb ?
+        std::array{std::pair{f.ka,original},std::pair{f.kb,dds(0x62)}} :
+        std::array{std::pair{f.kb,dds(0x62)},std::pair{f.ka,original}};
+    Bytes wire{'A','T','1','D','D','S','0','1'};
+    wire.resize(16);put(wire,8,2);
+    for (const auto &[key,bytes]:rows) {
+        const auto pos=wire.size();
+        wire.resize(pos+8);put(wire,pos,key.size());put(wire,pos+4,bytes.size());
+        wire.insert(wire.end(),key.begin(),key.end());
+    }
+    const auto directory_end=wire.size();
+    put(wire,12,directory_end-16);
+    for (const auto &[key,bytes]:rows) wire.insert(wire.end(),bytes.begin(),bytes.end());
+    save(bank,wire);
+    Consumer c;
+    c.configure(f.hd.string(),bank.parent_path().string());
+    c.prepare_localization();
+    verify(c,f.a,u32(original,128),OverrideLayer::localization);
+    verify(c,f.b,0x62,OverrideLayer::localization);
+    check(c.stats().dds_read_bytes==2*128+64+16,"packed texture intake read omitted mip levels");
+    const auto retained=selected(c,f.b);
+    const auto refused=[&](const Bytes &mutated,bool during_prepare) {
+        c.configure({});
+        save(bank,mutated);
+        bool rejected=false;
+        try {
+            c.configure(f.hd.string(),bank.parent_path().string());
+            if (during_prepare) c.prepare_localization();
+        } catch (const std::runtime_error &) {rejected=true;}
+        check(rejected && c.stats().load==0,"installed texture bank admitted partial or malformed input");
+        check(retained->blocks[0]==0x62,"reconfiguration invalidated previously published image");
+    };
+    auto invalid=wire;
+    put(invalid,16,0xffffffff);refused(invalid,false);
+    invalid=wire;invalid.push_back(0);refused(invalid,false);
+    invalid=wire;invalid[directory_end+rows[0].second.size()]^=1;refused(invalid,true);
+    save(bank,wire);save(bank.parent_path()/(f.ka+".dds"),original);refused(wire,false);
+}
 void localization_startup(const Path &root) {
     Fixture f(root);
     constexpr auto locale=OverrideLayer::localization, hd=OverrideLayer::user_hd;
@@ -1096,6 +1138,7 @@ int main(int argc,char **argv) {
         if (mode=="precedence") precedence(root);
         else if (mode=="native-owned") native_owned(root);
         else if (mode=="native-snapshots") native_snapshots(root);
+        else if (mode=="localization-bank") localization_bank(root);
         else if (mode=="localization-startup") localization_startup(root);
         else if (mode=="localization-aliases") localization_aliases(root);
         else if (mode=="payload-layers") payload_layers(root,false);

@@ -8,6 +8,7 @@ import copy
 import hashlib
 import json
 import struct
+import zipfile
 import pytest
 import test_package_port as ep
 
@@ -37,6 +38,8 @@ def test_real_optional_export_inventory_and_source_exclusion(texture_export):
     t,root,_=texture_export;p=ep.port
     result=t.call('--texture-localization',str(root))
     assert result['provenance']['texture_localization']['coverage_verified'] is False
+    saved=result['provenance']['texture_localization']['files']
+    assert set(saved)=={p.TEXTURE_LOCALE_MANIFEST,p.TEXTURE_LOCALE_BANK}
     assert p.verify_archive(t.destination)['kind']=='player'
     t.destination=t.root/'source.zip'
     source=t.call(source=True)
@@ -88,7 +91,7 @@ def test_prepare_refuses_dds_payload_drift(texture_export,change):
 def test_archive_refuses_missing_tampered_localization(texture_export,change):
     t,root,doc=texture_export;p=ep.port
     t.call('--texture-localization',str(root))
-    member='localization/ru-opening/'+doc['textures'][0]['path']
+    member=p.TEXTURE_LOCALE_BANK
     changes={};mutator=None
     if change=='missing_manifest':changes[p.TEXTURE_LOCALE_MANIFEST]=None
     elif change=='missing_dds':changes[member]=None
@@ -98,3 +101,28 @@ def test_archive_refuses_missing_tampered_localization(texture_export,change):
         bad=copy.deepcopy(doc);bad['textures'][0]['width']=8193;changes[p.TEXTURE_LOCALE_MANIFEST]=json.dumps(bad).encode()
     target=t.rewrite_archive(changes,mutator)
     with pytest.raises(ValueError,match='texture|localized'):p.verify_archive(target)
+
+@pytest.mark.parametrize('offset,reason',[(16,'directory mismatch'),(-1,'content/receipt drift')])
+def test_rehashed_bank_cannot_redirect_or_replace_a_member(texture_export,offset,reason):
+    t,root,_=texture_export;p=ep.port
+    t.call('--texture-localization',str(root))
+    with zipfile.ZipFile(t.destination) as archive:
+        bank=bytearray(archive.read(p.TEXTURE_LOCALE_BANK))
+    bank[offset]^=1
+    def rebind(manifest):
+        manifest['provenance']['texture_localization']['files'][p.TEXTURE_LOCALE_BANK]=manifest['files'][p.TEXTURE_LOCALE_BANK]
+    rewritten=t.rewrite_archive({p.TEXTURE_LOCALE_BANK:bytes(bank)},rebind)
+    with pytest.raises(ValueError,match=reason):p.verify_archive(rewritten)
+
+
+def test_previous_loose_locale_player_still_verifies(texture_export):
+    t,root,doc=texture_export;p=ep.port
+    t.call('--texture-localization',str(root))
+    row=doc['textures'][0]
+    old_name='localization/ru-opening/'+row['path']
+    def previous(manifest):
+        provenance=manifest['provenance']['texture_localization']
+        provenance['format']='at1-texture-localization-v1'
+        provenance['files']={key:manifest['files'][key] for key in (old_name,p.TEXTURE_LOCALE_MANIFEST)}
+    rewritten=t.rewrite_archive({p.TEXTURE_LOCALE_BANK:None,old_name:(root/row['path']).read_bytes()},previous)
+    assert p.verify_archive(rewritten)['kind']=='player'

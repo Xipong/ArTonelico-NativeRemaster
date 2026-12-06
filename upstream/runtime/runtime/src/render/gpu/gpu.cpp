@@ -2259,6 +2259,8 @@ bool init(Mode m, const SurfaceTarget *target) {
         if (target && !locale_root.empty()) {
             try { locale_ready = std::async(std::launch::async, [] { g_hd.prepare_localization(); }); }
             catch (const std::system_error &) { g_hd.prepare_localization(); }
+        } else if (!locale_root.empty()) {
+            g_hd.prepare_localization();
         }
     };
     const bool early_locale = target && target->width && target->height && !locale_root.empty();

@@ -143,6 +143,7 @@ def audio_hook_pcs() -> frozenset[str]:
 RESOURCE_ELF_SHA = '2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15'
 RESOURCE_BLOB = {'size': 159008, 'sha256': 'b743513dafc1b53a23cd0bc374d7ff2d274bd7a60b595c70ac8589c5878d0071'}
 TEXTURE_LOCALE_MANIFEST = 'localization/ru-opening/texture-localization.json'
+TEXTURE_LOCALE_BANK = 'localization/ru-opening/textures/locale.at1dds'
 HD_NATIVE_SOURCES = _NATIVE_SOURCES.HD_NATIVE_SOURCES
 HD_SAMPLING_SOURCE = _NATIVE_SOURCES.HD_SAMPLING_SOURCE
 # Match the runtime readers' bounds. Package semantics/source bytes are checked
@@ -1045,6 +1046,24 @@ def texture_locale_manifest(data: bytes) -> dict:
     return doc
 
 
+def texture_bank_directory(rows):
+    entries=[]
+    for row in rows:
+        key=row['key'].encode('ascii')
+        entries.append(struct.pack('<II',len(key),row['size'])+key)
+    index=b''.join(entries)
+    if len(index)>1<<20:fail('localized texture bank directory exceeds limit')
+    return struct.pack('<8sII',b'AT1DDS01',len(entries),len(index))+index
+
+
+def check_texture_member(row, data):
+    if len(data)!=row['size'] or hashlib.sha256(data).hexdigest()!=row['sha256']:
+        fail('localized texture content/receipt drift: '+row['key'])
+    if (data[:4]!=b'DDS ' or struct.unpack_from('<I',data,4)[0]!=124 or
+            struct.unpack_from('<II',data,12)!=(row['height'],row['width'])):
+        fail('localized texture DDS header/dimensions')
+
+
 def add_texture_localization(payload,provenance,args,native,canonical):
     root=getattr(args,'texture_localization',None)
     if root is None:return
@@ -1055,19 +1074,21 @@ def add_texture_localization(payload,provenance,args,native,canonical):
     path=contained(root,'texture-localization.json')
     doc=texture_locale_manifest(path.read_bytes())
     payload.file(root,'texture-localization.json',TEXTURE_LOCALE_MANIFEST)
-    files={TEXTURE_LOCALE_MANIFEST:binding(path)}
-    for row in doc['textures']:
-        path=contained(root,row['path']);check_binding(path,{k:row[k] for k in ('size','sha256')},'localized texture')
-        with path.open('rb') as f:header=f.read(128)
-        if len(header)!=128 or header[:4]!=b'DDS ' or struct.unpack_from('<I',header,4)[0]!=124 or struct.unpack_from('<II',header,12)!=(row['height'],row['width']):
-            fail('localized texture DDS header/dimensions')
-        name='localization/ru-opening/'+row['path'];payload.file(root,row['path'],name);files[name]=binding(path)
+    rows=sorted(doc['textures'],key=lambda row:row['key'])
+    chunks=[texture_bank_directory(rows)]
+    for row in rows:
+        path=contained(root,row['path'])
+        with path.open('rb') as source:data=source.read(row['size']+1)
+        check_texture_member(row,data)
+        chunks.append(data)
+    payload.add(TEXTURE_LOCALE_BANK,b''.join(chunks))
+    files={name:payload.inventory[name] for name in (TEXTURE_LOCALE_MANIFEST,TEXTURE_LOCALE_BANK)}
     paths=list(root.rglob('*'))
     if any(p.is_symlink() for p in paths):fail('texture localization symlink refused')
     actual={p.relative_to(root).as_posix() for p in paths if p.is_file()}
     if actual!={'texture-localization.json',*(row['path'] for row in doc['textures'])}:
         fail('texture localization directory inventory mismatch')
-    provenance['texture_localization']={'format':'at1-texture-localization-v1','locale':'ru',
+    provenance['texture_localization']={'format':'at1-texture-localization-v2','locale':'ru',
         'elf_sha256':RESOURCE_ELF_SHA,'files':files,'coverage_verified':False}
 
 
@@ -1876,24 +1897,33 @@ def verify_archive(path: Path) -> dict:
         if localized is not None or locale_names:
             if (manifest['kind']!='player' or not isinstance(localized,dict)
                     or set(localized)!={'format','locale','elf_sha256','files','coverage_verified'}
-                    or localized.get('format')!='at1-texture-localization-v1' or localized.get('locale')!='ru'
+                    or localized.get('format') not in ('at1-texture-localization-v1','at1-texture-localization-v2') or localized.get('locale')!='ru'
                     or localized.get('elf_sha256')!=RESOURCE_ELF_SHA or localized.get('coverage_verified') is not False
                     or manifest['provenance'].get('accepted_elf_sha256')!=RESOURCE_ELF_SHA
                     or 'native_hd' not in manifest['provenance'] or TEXTURE_LOCALE_MANIFEST not in names):
                 fail('texture localization archive provenance/inventory missing')
             if archive.getinfo(TEXTURE_LOCALE_MANIFEST).file_size>8<<20:fail('texture localization manifest size bound')
             doc=texture_locale_manifest(archive.read(TEXTURE_LOCALE_MANIFEST))
-            expected={TEXTURE_LOCALE_MANIFEST,*('localization/ru-opening/'+r['path'] for r in doc['textures'])}
+            packed=localized['format']=='at1-texture-localization-v2'
+            expected={TEXTURE_LOCALE_MANIFEST,TEXTURE_LOCALE_BANK} if packed else {
+                TEXTURE_LOCALE_MANIFEST,*('localization/ru-opening/'+r['path'] for r in doc['textures'])}
             required.update(expected)
             if locale_names!=expected or localized['files']!={n:manifest['files'][n] for n in locale_names}:
                 fail('texture localization archive required payload mismatch')
-            for row in doc['textures']:
-                name='localization/ru-opening/'+row['path']
-                if manifest['files'].get(name)!={k:row[k] for k in ('size','sha256')}:
-                    fail('texture localization archive source binding mismatch')
-                with archive.open(name) as f:header=f.read(128)
-                if len(header)!=128 or header[:4]!=b'DDS ' or struct.unpack_from('<I',header,4)[0]!=124 or struct.unpack_from('<II',header,12)!=(row['height'],row['width']):
-                    fail('texture localization archive DDS header/dimensions')
+            if packed:
+                rows=sorted(doc['textures'],key=lambda row:row['key'])
+                directory=texture_bank_directory(rows)
+                size=len(directory)+sum(row['size'] for row in rows)
+                if archive.getinfo(TEXTURE_LOCALE_BANK).file_size!=size:fail('localized texture bank extent')
+                with archive.open(TEXTURE_LOCALE_BANK) as source:
+                    if source.read(len(directory))!=directory:fail('localized texture bank directory mismatch')
+                    for row in rows:check_texture_member(row,source.read(row['size']))
+            else:
+                for row in doc['textures']:
+                    name='localization/ru-opening/'+row['path']
+                    if manifest['files'].get(name)!={k:row[k] for k in ('size','sha256')}:
+                        fail('texture localization archive source binding mismatch')
+                    with archive.open(name) as source:check_texture_member(row,source.read(row['size']+1))
         if 'frontend_sources' in provenance or any(name in names for name in
                 ('native/at1_launcher_frontend.hpp', 'native/at1_launcher_frontend.cpp', 'ArTonelicoLauncher.exe')):
             fail('retired sidecar frontend in native PC package')
