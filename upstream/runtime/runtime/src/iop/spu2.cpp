@@ -13,11 +13,14 @@
 #include "ps2/audio_clock.hpp"
 
 #include <algorithm>
+#include <array>
+#include <bit>
 #include <cstddef>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <deque>
+#include <optional>
 #include <vector>
 
 #if defined(__SSE2__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
@@ -69,8 +72,15 @@ struct Transfer {
     int channel = -1;
 };
 
+struct ReverbAddressing {
+    std::uint32_t start{}, size{};
+    std::array<std::uint32_t, 22> address{};
+    std::array<std::uint32_t, 4> delayed{};
+};
+
 struct Core {
     Voice voices[24];
+    std::uint32_t active_voices = 0;  // derived from KON and envelope state
     std::uint16_t attr = 0, admas = 0;
     std::uint32_t irqa = 0x800u, tsa = 0;
     std::uint16_t mvol[2] = {0x3FFF, 0x3FFF}, bvol[2] = {0x7FFF, 0x7FFF}, avol[2] = {0x7FFF, 0x7FFF}, evol[2] = {};
@@ -79,6 +89,7 @@ struct Core {
     unsigned input_read = 0, input_count = 0;
     std::deque<Transfer> transfers;
     std::uint16_t regs[0x200] = {};
+    std::optional<ReverbAddressing> reverb_addressing;
     // reads of STATX that still say "not ready" after the core was just enabled (not part of a save state: it ends within moments)
     std::uint32_t statx_settling = 0;
 };
@@ -270,15 +281,30 @@ void run_noise(Core &k, std::int16_t *out) {
     std::uint16_t level = k.regs[kNoiseLevel >> 1];
     std::int32_t timer = static_cast<std::int32_t>(static_cast<std::uint32_t>(k.regs[kNoiseTimer >> 1]) | static_cast<std::uint32_t>(k.regs[(kNoiseTimer + 2) >> 1]) << 16);
     if (timer > static_cast<std::int32_t>(reload)) timer = static_cast<std::int32_t>(reload);  // the rate was just made faster
-    for (unsigned n = 0; n < kBatch; ++n) {
-        timer -= static_cast<std::int32_t>(step);
-        if (timer < 0) {
-            const unsigned parity = ((level >> 15) ^ (level >> 12) ^ (level >> 11) ^ (level >> 10) ^ 1u) & 1u;
-            level = static_cast<std::uint16_t>(level << 1 | parity);
+    const auto shift = [&level] {
+        const unsigned parity = ((level >> 15) ^ (level >> 12) ^ (level >> 11) ^ (level >> 10) ^ 1u) & 1u;
+        level = static_cast<std::uint16_t>(level << 1 | parity);
+    };
+    // Without a voice reading the waveform only the final register state is
+    // observable. With at most one reload per sample its deadline can advance
+    // a whole batch at once. Keep the hardware's double-reload rule for a
+    // fast clock or an explicitly negative timer.
+    if (!out && timer >= 0 && step <= reload) {
+        timer -= static_cast<std::int32_t>(kBatch * step);
+        while (timer < 0) {
+            shift();
             timer += static_cast<std::int32_t>(reload);
-            if (timer < 0) timer += static_cast<std::int32_t>(reload);
         }
-        out[n] = static_cast<std::int16_t>(level);
+    } else {
+        for (unsigned n = 0; n < kBatch; ++n) {
+            timer -= static_cast<std::int32_t>(step);
+            if (timer < 0) {
+                shift();
+                timer += static_cast<std::int32_t>(reload);
+                if (timer < 0) timer += static_cast<std::int32_t>(reload);
+            }
+            if (out) out[n] = static_cast<std::int16_t>(level);
+        }
     }
     k.regs[kNoiseLevel >> 1] = level;
     k.regs[kNoiseTimer >> 1] = static_cast<std::uint16_t>(timer);
@@ -431,12 +457,14 @@ void render_inputs(int core, const Routing &route, std::int32_t (*dry)[2], std::
             render_input(core, route, dry[n], wet[n], unused[0], unused[1], stream[n]);
         return;
     }
+    Core &k = g_cores[core];
+    const unsigned frames = std::min(kBatch, k.input_count);
+    if (!frames) return;
     unsigned n = 0;
 #if defined(AT1_SPU2_INPUT_SSE2)
-    Core &k = g_cores[core];
     const auto left = static_cast<std::int16_t>(k.bvol[0]), right = static_cast<std::int16_t>(k.bvol[1]);
     const __m128i gains = _mm_setr_epi16(left, right, left, right, left, right, left, right);
-    while (n + 4 <= kBatch && k.input_count >= 4 && k.input_read + 4 <= kInputFrames) {
+    while (n + 4 <= frames && k.input_read + 4 <= kInputFrames) {
         const unsigned slot = k.input_read;
         // check_irq observes BOTH cores. Never move an interrupt ahead of its
         // original per-sample boundary (or read later frames before it): leave
@@ -473,7 +501,7 @@ void render_inputs(int core, const Routing &route, std::int32_t (*dry)[2], std::
         n += 4;
     }
 #endif
-    for (; n < kBatch; ++n)
+    for (; n < frames; ++n)
         render_input(core, route, dry[n], wet[n], raw_l ? raw_l[n] : unused[0], raw_r ? raw_r[n] : unused[1]);
 }
 
@@ -514,6 +542,7 @@ void set_effect_address(Core &core, unsigned reg, std::uint32_t value) {
 }
 
 void set_reverb_preset(Core &core, bool studio_large) {
+    core.reverb_addressing.reset();
     const auto &taps = studio_large ? studio_taps : off_taps;
     const auto &coefficients = studio_large ? studio_coefficients : off_coefficients;
     for (unsigned tap = 0; tap < taps.size(); ++tap)
@@ -529,28 +558,35 @@ void clear_studio_work(const Core &core) {
 
 std::int32_t mul15(std::int32_t sample, std::uint16_t volume) { return scale15(sample, static_cast<std::int16_t>(volume)); }
 
+// Only ESA, EEA and the tap address registers define this mapping. Neither
+// input samples, the 24 kHz clock nor a coefficient write changes it.
+const ReverbAddressing &reverb_addressing(Core &k) {
+    if (k.reverb_addressing) return *k.reverb_addressing;
+    auto &room = k.reverb_addressing.emplace();
+    const auto reg32 = [&k](std::uint32_t off) { return static_cast<std::uint32_t>(k.regs[off >> 1]) << 16 | k.regs[(off + 2) >> 1]; };
+    room.start = reg32(0x2E0) & kRamMask;
+    const auto end = effect_end(k);
+    room.size = end >= room.start ? end - room.start + 1u : 0u;
+    if (room.size < 64) return room;
+    const auto relative = [size = room.size](std::uint32_t offset) { return offset < size ? offset : offset % size; };
+    for (unsigned i = 0; i < room.address.size(); ++i) {
+        const auto raw = reg32(kRevAddress + i * 4);
+        room.address[i] = relative(raw);
+        if (i >= kApf1LDst) {
+            // Preserve 32-bit authored address wrap before projection into the ring.
+            const auto back = room.address[i < kApf2LDst ? kApf1Size : kApf2Size];
+            room.delayed[i - kApf1LDst] = relative(raw + (room.size - back));
+        }
+    }
+    return room;
+}
+
 // The 'out' of 32 samples for the 32 samples of the wet side 'in'. step_base counts the reverb steps from the start of the run.
 void run_reverb(Core &k, std::uint64_t step_base, const std::int32_t (*in)[2], std::int32_t (*out)[2], std::int32_t (&last)[2]) {
-    const auto reg32 = [&k](std::uint32_t off) { return static_cast<std::uint32_t>(k.regs[off >> 1]) << 16 | k.regs[(off + 2) >> 1]; };
-    const std::uint32_t start = reg32(0x2E0) & kRamMask, end = effect_end(k);
-    const std::uint32_t size = end >= start ? end - start + 1u : 0u;
+    const auto &[start, size, address, delayed] = reverb_addressing(k);
     if (size < 64) {
         for (unsigned n = 0; n < kBatch; ++n) out[n][0] = out[n][1] = 0;
         return;
-    }
-    // Registers cannot change within this batch. Normalize each tap once so
-    // the sample loop only has to wrap the sum of two in-range positions.
-    const auto relative = [size](std::uint32_t offset) { return offset < size ? offset : offset % size; };
-    std::uint32_t address[22], delayed[4];
-    for (unsigned i = 0; i < 22; ++i) {
-        const auto raw = reg32(kRevAddress + i * 4);
-        address[i] = relative(raw);
-        if (i >= kApf1LDst) {
-            // The authored delay offset is a 32-bit word address, including
-            // its wrap before projection into this (possibly non-power-of-two) ring.
-            const auto back = address[i < kApf2LDst ? kApf1Size : kApf2Size];
-            delayed[i - kApf1LDst] = relative(raw + (size - back));
-        }
     }
     const std::uint16_t *vol = &k.regs[kRevVolume >> 1];
     auto at = static_cast<std::uint32_t>(step_base % size);
@@ -621,19 +657,21 @@ void tick() {
     static const bool count = std::getenv("PS2_SPU2_COUNT") != nullptr;
     static std::uint64_t ticks = 0, active = 0, phases[5] = {};
     for (int c = 0; c < 2; ++c) {
-        const Routing route = routing(g_cores[c]);
+        Core &core = g_cores[c];
+        const Routing route = routing(core);
         std::int16_t noise[kBatch];
-        run_noise(g_cores[c], noise);
-        const std::uint32_t non = g_cores[c].regs[0x184 >> 1] | static_cast<std::uint32_t>(g_cores[c].regs[0x186 >> 1] & 0xFFu) << 16;
-        for (int i = 0; i < 24; ++i) {
-            Voice &v = g_cores[c].voices[i];
-            if (!v.key_on && v.phase == kOff) continue;
+        const std::uint32_t non = core.regs[0x184 >> 1] | static_cast<std::uint32_t>(core.regs[0x186 >> 1] & 0xFFu) << 16;
+        run_noise(core, (non & core.active_voices) ? noise : nullptr);
+        for (auto voices = core.active_voices; voices; voices &= voices - 1) {
+            const auto i = std::countr_zero(voices);
+            Voice &v = core.voices[i];
             if (count) {
                 ++active;
                 ++phases[v.phase];
             }
             render_voice(v, static_cast<unsigned>(i), route, sum[c], wet[c], i == 1 ? rings[c][2] : i == 3 ? rings[c][3] : nullptr,
                          (non >> i) & 1u ? noise : nullptr);
+            if (v.phase == kOff) core.active_voices &= ~(1u << i);
         }
         for (unsigned n = 0; n < kBatch; ++n) {
             rings[c][4][n] = clamp16(sum[c][n][0]);
@@ -782,6 +820,8 @@ void key(Core &k, std::uint32_t mask, bool on) {
             key_on(v);
         } else if (v.key_on) v.key_on = false;
         else if (v.phase != kOff) v.phase = kRelease;
+        if (v.phase != kOff) k.active_voices |= 1u << i;
+        else k.active_voices &= ~(1u << i);
     }
 }
 
@@ -829,6 +869,8 @@ void write_core(int core, std::uint32_t off, std::uint32_t value) {
         write_voice(k, off, value);
         return;
     }
+    if (off >= 0x2e0 && off <= 0x33c && k.regs[off >> 1] != value)
+        k.reverb_addressing.reset();
     k.regs[off >> 1] = static_cast<std::uint16_t>(value);
     switch (off) {
     case 0x19A:
@@ -1161,9 +1203,14 @@ void state(ps2::state::Stream &s) {
     s.pod(g_reverb_history);
     for (Core &k : g_cores) {
         s.pod(k.voices);
-        if (s.loading())
-            for (const Voice &v : k.voices)
+        if (s.loading()) {
+            k.active_voices = 0;
+            for (unsigned index = 0; index < std::size(k.voices); ++index) {
+                const Voice &v = k.voices[index];
+                if (v.key_on || v.phase != kOff) k.active_voices |= 1u << index;
                 for (int i = 0; i < 2; ++i) block_end(v)[i] = (g_ram[v.block[i] & kRamMask] >> 8) & 1u;
+            }
+        }
         s.pod(k.attr);
         s.pod(k.admas);
         s.pod(k.irqa);
@@ -1181,6 +1228,7 @@ void state(ps2::state::Stream &s) {
             s.pod(t.bytes);
             s.pod(t.channel);
         });
+        if (s.loading()) k.reverb_addressing.reset();
         s.pod(k.regs);
     }
     s.pod(g_spdif_out);

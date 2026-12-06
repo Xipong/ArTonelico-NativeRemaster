@@ -7,6 +7,8 @@
 #include <fstream>
 #include <map>
 #include <array>
+#include <chrono>
+#include <utility>
 #include <atomic>
 #include <future>
 #include <iostream>
@@ -24,6 +26,7 @@ std::atomic<unsigned> reads{};
 std::uint64_t mount{1};
 bool transfer_needed = true, read_error{};
 std::shared_future<void> storage_gate;
+std::shared_ptr<void> source_owner;
 
 void check(bool condition, const char *why) {
     if (!condition) throw std::runtime_error(why);
@@ -46,7 +49,7 @@ std::optional<disc::ArchiveMember> disc::archive_member(std::string_view request
 bool disc::native_read_current(std::uint64_t generation) { return generation == mount; }
 disc::ArchiveRead disc::prepare_archive_read(ArchiveMember member) {
     check(member.ordinal == ordinal && member.bytes == payload.size(), "incorrect named resource selection");
-    return {mount, [gate = storage_gate, fail = read_error] {
+    return {mount, [gate = storage_gate, fail = read_error, pin = std::exchange(source_owner, {})] {
         ++reads;
         if (gate.valid()) gate.wait();
         if (fail) throw std::runtime_error("simulated named archive read failure");
@@ -157,6 +160,29 @@ int main(int argc, char **argv) try {
     transfer_needed = false;
     request();
     check(reads == 1, "resident borrower triggered an unnecessary read");
+
+    // Destruction of the previous mounted source may close files and free
+    // resident members. A new request can enter the existing slot before
+    // that teardown finishes; its transfer still waits for the real worker.
+    reset_cache();
+    std::promise<void> retiring, resume;
+    auto gate = resume.get_future();
+    source_owner = std::shared_ptr<void>(nullptr, [&](void *) {
+        retiring.set_value();
+        gate.wait();
+    });
+    request(true);
+    at1_archive_io::wait();
+    check_published();
+    retiring.get_future().get();
+    reset_cache();
+    auto next = std::async(std::launch::async, [] { request(true); });
+    const auto admitted = next.wait_for(std::chrono::seconds(2)) == std::future_status::ready;
+    resume.set_value();
+    next.get();
+    at1_archive_io::wait();
+    check_published();
+    check(admitted, "new RPK admission waited for retirement of a completed mount");
 
     reset_cache();
     std::promise<void> blocked;

@@ -1099,20 +1099,11 @@ inline PartMaterials &part_materials(const Part &part,unsigned state) {
         (void)bindings.get(i,part.sections[i].address);
     return part.materials.emplace_back(std::move(bindings));
 }
-inline void publish_meshes(at1_geometry::WorldMeshBatch &meshes) {
-    if(meshes.empty())return;
-    if(const auto publish=at1_geometry::world_mesh_prepare_batch.load(std::memory_order_acquire);
-       publish && !publish(std::move(meshes)))
-        throw std::runtime_error("HiP resident mesh preparation failed");
-    meshes.clear();
-}
-
 // Original 337710 primitive grouping and strip/fan carry vertices. This is
 // evaluated once from the resource. It is not a frame-time packet builder:
 // the resulting local meshes, normal-prefix coefficients and UV phase are
 // permanent source data shared by every camera sample and presentation.
-inline std::shared_ptr<const Part> prepare_part(unsigned state,unsigned index,
-                                               at1_geometry::WorldMeshBatch *model_meshes=nullptr) {
+inline std::shared_ptr<const Part> prepare_part(unsigned state,unsigned index) {
     const auto capacity=read<std::uint32_t>(state+16);
     if(capacity<18 || capacity>1024)throw std::runtime_error("HiP authored part capacity is invalid");
     const auto attributes=render_attributes()&24u;
@@ -1129,9 +1120,7 @@ inline std::shared_ptr<const Part> prepare_part(unsigned state,unsigned index,
     if(part!=block(shape_address,index))
         throw std::runtime_error("HiP part has no native source ownership");
     const auto bytes=next_record(part)-part;
-    at1_geometry::WorldMeshBatch part_meshes;
-    auto &mesh_batch=model_meshes ? *model_meshes : part_meshes;
-    const auto build=[=,&mesh_batch](Part &out,std::span<const std::uint8_t> input,const std::shared_ptr<const Part> &previous,
+    const auto build=[=](Part &out,std::span<const std::uint8_t> input,const std::shared_ptr<const Part> &previous,
             const auto &unchanged) {
             out.lifetime=ordered ? shape->second.lifetime : at1_geometry::world_resources.lifetime(part);
             const auto owns=[&](unsigned at,std::uint64_t size) {
@@ -1271,13 +1260,6 @@ inline std::shared_ptr<const Part> prepare_part(unsigned state,unsigned index,
                         item.batch=batch++;item.buffer=buffer;
                         item.attributes=(attributes&8u)|((flags&attributes)&16u);
                         item.geometry=std::move(lease);
-                        if(item.geometry && (!previous || ordinal>=previous->meshes.size() ||
-                           previous->meshes[ordinal].geometry!=item.geometry)) {
-                            mesh_batch.push_back({
-                                (std::uint64_t(0x80000000u|item.batch)<<32)|descriptor,
-                                out.lifetime,item.geometry});
-                            if(mesh_batch.size()==at1_geometry::world_mesh_batch_limit)publish_meshes(mesh_batch);
-                        }
                         item.source_geometry=std::move(source_lease);
                         if(input_words->empty())item.input=input_words;
                         item.output_offset=output_offset;
@@ -1329,15 +1311,12 @@ inline std::shared_ptr<const Part> prepare_part(unsigned state,unsigned index,
         result=at1_geometry::world_resources.get_object<Part>(part,bytes,[=]{return source(part,bytes);},build,context);
     }
     if(!result)throw std::runtime_error("HiP source part failed preparation");
-    if(!model_meshes)publish_meshes(part_meshes);
     (void)part_materials(*result,state);
     return result;
 }
 inline void prepare(unsigned state) {
     const auto shape=pointer(state),count=read<std::uint32_t>(shape+12);
-    at1_geometry::WorldMeshBatch meshes;
-    for(unsigned i=0;i<count;++i)(void)prepare_part(state,i,&meshes);
-    publish_meshes(meshes);
+    for(unsigned i=0;i<count;++i)(void)prepare_part(state,i);
 }
 
 using ModelStateLease=std::shared_ptr<const scene_source::WorldModelState>;

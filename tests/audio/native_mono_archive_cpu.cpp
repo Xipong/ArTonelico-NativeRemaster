@@ -15,6 +15,8 @@
 #include <fstream>
 #include <iostream>
 #include <memory>
+#include <mutex>
+#include <semaphore>
 #include <stdexcept>
 #include <thread>
 
@@ -26,13 +28,17 @@ constexpr std::size_t batch = 48;
 using Output = std::array<std::int32_t, batch>;
 std::filesystem::path audio_root;
 ps2::at1::data::Layout installed;
-std::atomic<unsigned> payload_reads{};
+std::atomic<unsigned> payload_reads{}, fail_through_read{};
 std::atomic<bool> truncate_payload{};
 std::atomic<std::uint64_t> truncate_mount{};
 std::atomic<bool> hold_payload{};
+std::atomic<std::uint64_t> held_offset{};
 std::uint64_t mount{1};
 iop::spu2::NativeStreamInput provider{};
 std::atomic<unsigned> music_reads{};
+std::vector<std::uint8_t> fixture_music;
+bool gate_music_refill{};
+std::binary_semaphore second_page(0), release_page(0), loop_read(0);
 
 void check(bool good, const char *why) {
     if (!good) throw std::runtime_error(why);
@@ -121,9 +127,12 @@ struct MusicReference {
     std::uint32_t loop_start{}, loop_end{};
 
     explicit MusicReference(unsigned cue) {
-        std::vector<std::uint8_t> encoded(installed.stream_member_size(cue));
-        check(!encoded.empty(), "fixture lacks installed music cue");
-        installed.read_stream_member(cue, 0, encoded.data(), encoded.size());
+        auto encoded = fixture_music;
+        if (encoded.empty()) {
+            encoded.resize(installed.stream_member_size(cue));
+            check(!encoded.empty(), "fixture lacks installed music cue");
+            installed.read_stream_member(cue, 0, encoded.data(), encoded.size());
+        }
         const auto be16 = [&](std::size_t n) { return unsigned(encoded[n]) * 256 + encoded[n + 1]; };
         const auto be32 = [&](std::size_t n) { return (be16(n) << 16) | be16(n + 2); };
         const auto header = be16(2) + 4, frames = be32(12);
@@ -182,6 +191,111 @@ void compare_music(const MusicFrames &actual, const MusicReference &cue, std::si
         for (unsigned channel = 0; channel < 2; ++channel)
             check(actual[i][channel] == cue.get(frame + i, channel) +
                   (peer ? peer->get(peer_frame + i, channel) : 0), "stereo cue differs from the original ADX PCM");
+}
+
+struct ReleasePayload {
+    static void open() { hold_payload = false; hold_payload.notify_all(); }
+    ~ReleasePayload() { open(); }
+};
+
+void stalled_voice(bool timed, bool partial = false) {
+    mono::initialize();
+    start(1, 0);
+    const auto slow = wait_for_audio();
+    control(0, 1, 0);
+    start(1, 1);
+    const auto fast = wait_for_audio();
+    check(slow != fast && fast != Output{}, "fixture needs distinguishable cues");
+    mono::initialize();
+    const auto prior = payload_reads.load();
+    ReleasePayload release;
+    held_offset = 2048; // first SSE member
+    hold_payload = true;
+    prefetch(1, 0, false);
+    wait_for_reads(prior + 1);
+    const auto begin = std::chrono::steady_clock::now();
+    std::jthread timer;
+    if (timed) timer = std::jthread([begin] {
+        std::this_thread::sleep_until(begin + std::chrono::milliseconds(100));
+        ReleasePayload::open();
+    });
+    start(1, 0);
+    start(1, 0); // two playback consumers join the same incomplete prefix
+    control(1, 1, 0);
+    if (partial) {
+        // This new speculation queues behind the held member. Playback can
+        // claim its own cold prefix immediately, even though A is still live.
+        prefetch(1, 1, false);
+    }
+    start(1, 1); // replace one of those waiters, leaving the other one paused
+    check(wait_for_audio() == fast, "an independent AFS voice lost its first samples");
+    const auto first = std::chrono::steady_clock::now() - begin;
+    const bool before_release = hold_payload.load();
+    control(0, 1, 1);
+    if (timed) timer.join();
+    else check(before_release, "AFS voice waited for an unrelated member");
+    ReleasePayload::open();
+    control(2, 1, 0);
+    check(wait_for_audio() == slow, "paused dependent voice lost its first samples");
+    const auto total = std::chrono::steady_clock::now() - begin;
+    // Each surviving partial cue reads its prefix and its own mutable suffix.
+    check(payload_reads == prior + (partial ? 4 : 2), "unexpected AFS prefix or suffix read");
+    if (partial) {
+        control(0, 1, 0);
+        const auto before = payload_reads.load();
+        start(1, 1);
+        check(wait_for_audio() == fast && payload_reads == before + 1,
+              "partial prefetch reused a mutable suffix on replay");
+    }
+    mono::reset();
+    held_offset = 0;
+    if (timed)
+        std::printf("voice_ms=%.3f before_release=%d both_ms=%.3f\n",
+                    std::chrono::duration<double, std::milli>(first).count(), before_release,
+                    std::chrono::duration<double, std::milli>(total).count());
+}
+
+void failed_prefix_keeps_demand_reads() {
+    mono::initialize();
+    start(1, 0);
+    const auto expected = wait_for_audio();
+    mono::initialize();
+    const auto before = payload_reads.load();
+    held_offset = 2048;
+    hold_payload = true;
+    ReleasePayload release;
+    fail_through_read = before + 2; // speculative prefix and one demand read
+    prefetch(1, 0, false);
+    wait_for_reads(before + 1);
+    start(1, 0);
+    start(1, 0);
+    ReleasePayload::open();
+    check(wait_for_audio() == expected && payload_reads == before + 3,
+          "a failed prefix suppressed the second voice's recovery read");
+    mono::reset();
+    held_offset = 0;
+}
+
+void replace_blocked_voice() {
+    mono::initialize();
+    start(1, 1);
+    const auto expected = wait_for_audio();
+    mono::initialize();
+    const auto prior = payload_reads.load();
+    held_offset = 2048;
+    hold_payload = true;
+    ReleasePayload release;
+    start(1, 0); // A's physical I/O is already running
+    wait_for_reads(prior + 1);
+    mono::heartbeat();
+    start(1, 2);
+    check(wait_for_audio() != Output{}, "other voice failed to start");
+    control(1, 1, 2);
+    start(1, 1); // C replaces A, the other physical reader is available
+    check(wait_for_audio() == expected, "a withdrawn AFS request held its replacement");
+    ReleasePayload::open();
+    mono::reset();
+    held_offset = 0;
 }
 
 void check_music(std::span<char *> manifests) {
@@ -261,22 +375,40 @@ disc::NativeFile disc::open_native_file(const std::string &name) {
     const auto path = audio_root / relative;
     auto file = std::make_shared<std::ifstream>(path, std::ios::binary);
     if (!*file) return {};
-    return {::mount, std::filesystem::file_size(path), [file, opened_mount = ::mount]
+    return {::mount, std::filesystem::file_size(path), [file, cursor = std::make_shared<std::mutex>(), opened_mount = ::mount]
             (std::uint64_t offset, void *memory, std::size_t bytes) {
-        file->clear();
-        file->seekg(offset);
-        file->read(static_cast<char *>(memory), bytes);
+        // Production uses positioned reads. Protect only this fixture's
+        // shared ifstream cursor; the injected delay belongs to one member.
+        {
+            std::lock_guard lock(*cursor);
+            file->clear();
+            file->seekg(offset);
+            file->read(static_cast<char *>(memory), bytes);
+            if (!*file) throw std::runtime_error("short fixture component read");
+        }
         if (offset > 0) {
-            ++payload_reads;
-            hold_payload.wait(true);
+            const auto ordinal = ++payload_reads;
+            if (!held_offset || held_offset == offset) hold_payload.wait(true);
+            if (ordinal <= fail_through_read.load()) throw std::runtime_error("injected AFS read failure");
             if (opened_mount == truncate_mount.load() && truncate_payload.exchange(false))
                 throw std::runtime_error("short installed ADX read");
         }
-        if (!*file) throw std::runtime_error("short fixture component read");
     }};
 }
 
 disc::NativeFile disc::open_native_stream_member(std::uint32_t index) {
+    if (!fixture_music.empty()) {
+        return {::mount, fixture_music.size(), [](std::uint64_t at, void *memory, std::size_t bytes) {
+            check(at <= fixture_music.size() && bytes <= fixture_music.size() - at, "music extent");
+            if (gate_music_refill && music_reads.load() == 1) {
+                second_page.release();
+                check(release_page.try_acquire_for(std::chrono::seconds(5)), "fixture failed to release music read");
+            }
+            if (gate_music_refill && music_reads.load() == 2) loop_read.release();
+            std::memcpy(memory, fixture_music.data() + at, bytes);
+            ++music_reads;
+        }};
+    }
     const auto size = installed.stream_member_size(index);
     if (!size) return {};
     return {::mount, size, [index](std::uint64_t at, void *memory, std::size_t bytes) {
@@ -288,6 +420,120 @@ disc::NativeFile disc::open_native_stream_member(std::uint32_t index) {
 
 int main(int argc, char **argv) {
     try {
+        if (argc == 3 && std::string_view(argv[1]) == "--partial-prefix") {
+            audio_root = argv[2];
+            stalled_voice(false, true);
+            replace_blocked_voice();
+            return 0;
+        }
+        if (argc == 3 && std::string_view(argv[1]) == "--benchmark-stalled-voice") {
+            audio_root = argv[2];
+            stalled_voice(true);
+            return 0;
+        }
+        if (argc == 3 && std::string_view(argv[1]) == "--music-refill") {
+            audio_root = argv[2];
+            std::ifstream track(audio_root / "music.adx", std::ios::binary);
+            fixture_music.assign(std::istreambuf_iterator<char>(track), {});
+            const MusicReference reference(120);
+            gate_music_refill = true;
+            mono::initialize();
+            start(0, 120);
+            check(second_page.try_acquire_for(std::chrono::seconds(3)), "second page was not requested");
+            for (unsigned frame = 0; frame < 4096; frame += music_tick)
+                compare_music(next_music(), reference, frame);
+            release_page.release();
+            // The previous call consumed the first chunk. Do not poll the mixer
+            // while the decoder finishes its already-running second-chunk read.
+            check(loop_read.try_acquire_for(std::chrono::seconds(3)), "returned music credit lost during active read");
+            for (unsigned frame = 4096; frame < 3 * 4096; frame += music_tick)
+                compare_music(next_music(), reference, frame);
+            state::Writer saved;
+            mono::source_state(saved);
+            state::Reader restore(saved.out.data(), saved.out.size());
+            mono::source_state(restore);
+            compare_music(next_music(), reference, 3 * 4096);
+            mono::reset();
+            return 0;
+        }
+        const bool timed_stall = argc == 3 && std::string_view(argv[1]) == "--benchmark-stalled-archive";
+        if (timed_stall || (argc == 3 && std::string_view(argv[1]) == "--stalled-archive")) {
+            audio_root = argv[2];
+            std::ifstream track(audio_root / "music.adx", std::ios::binary);
+            fixture_music.assign(std::istreambuf_iterator<char>(track), {});
+            check(!fixture_music.empty(), "expected a stereo ADX fixture");
+            const MusicReference reference(120);
+            mono::initialize();
+
+            // Keep a real AFS payload unavailable until the mixer has consumed
+            // more than its existing two stereo chunks (including a refill).
+            struct Release {
+                ~Release() { hold_payload = false; hold_payload.notify_all(); }
+            } release;
+            hold_payload = true;
+            prefetch(1, 0, false);
+            wait_for_reads(1);
+            const auto begin = std::chrono::steady_clock::now();
+            std::jthread timer;
+            if (timed_stall) {
+                timer = std::jthread([begin] {
+                    std::this_thread::sleep_until(begin + std::chrono::milliseconds(100));
+                    hold_payload = false;
+                    hold_payload.notify_all();
+                });
+            }
+            start(0, 120);
+            double first_ms = 0;
+            unsigned frames_while_blocked = 0;
+            for (unsigned frame = 0; frame < 3 * 4096; frame += music_tick) {
+                const auto samples = next_music();
+                if (!frame) first_ms = std::chrono::duration<double, std::milli>(
+                    std::chrono::steady_clock::now() - begin).count();
+                if (hold_payload.load()) frames_while_blocked += music_tick;
+                for (unsigned n = 0; n < samples.size(); ++n)
+                    for (unsigned c = 0; c < 2; ++c)
+                        check(samples[n][c] == reference.get(frame + n, c), "stalled archive changed music");
+            }
+            control(0, 0, 120);
+            if (timed_stall) timer.join();
+            else check(frames_while_blocked == 3 * 4096, "dependent audio escaped the held AFS gate");
+            hold_payload = false;
+            hold_payload.notify_all();
+            prefetch(1, 0, true);
+            check(payload_reads == 1, "prefetch was issued twice");
+            start(1, 0);
+            check(wait_for_audio() != Output{}, "stalled mono cue lost its PCM");
+            mono::reset();
+            if (!timed_stall) {
+                stalled_voice(false);
+                failed_prefix_keeps_demand_reads();
+                // Restore waits for the selected stereo position. The previous
+                // timeline's outstanding AFS prefix cannot hold that dependency.
+                mono::initialize();
+                start(0, 120);
+                next_music();
+                hold_payload = true;
+                const auto prior_reads = payload_reads.load();
+                prefetch(1, 1, false);
+                wait_for_reads(prior_reads + 1);
+                state::Writer saved;
+                mono::source_state(saved);
+                state::Reader restore(saved.out.data(), saved.out.size());
+                mono::source_state(restore);
+                const auto resumed = next_music();
+                for (unsigned n = 0; n < resumed.size(); ++n)
+                    for (unsigned c = 0; c < 2; ++c)
+                        check(resumed[n][c] == reference.get(music_tick + n, c),
+                              "blocked archive changed the restored playback position");
+                mono::reset();
+            }
+            const double total_ms = std::chrono::duration<double, std::milli>(
+                std::chrono::steady_clock::now() - begin).count();
+            if (timed_stall)
+                std::printf("first_pcm_ms=%.3f frames_before_release=%u both_complete_ms=%.3f\n",
+                            first_ms, frames_while_blocked, total_ms);
+            return 0;
+        }
         const bool retail = argc == 4 && std::string_view(argv[1]) == "--benchmark-retail";
         if (retail || (argc == 4 && std::string_view(argv[1]) == "--benchmark-replay")) {
             audio_root = argv[2];
@@ -371,11 +617,19 @@ int main(int argc, char **argv) {
             const auto reads = payload_reads.load();
             start(1, 0);
             wait_for_reads(reads + 1);
-            // The same loader reaches this next request only after the failed
-            // read has finished. Exercise the ready result at the mixer boundary.
-            prefetch(1, 1, false);
-            wait_for_reads(reads + 2);
-            check(silent(), "failed member read published cached PCM");
+            // The saved game state remains queued until a mixer tick consumes
+            // the failed result. No scheduling order between readers is assumed.
+            state::Writer queued;
+            mono::source_state(queued);
+            bool retired = false;
+            for (unsigned i = 0; i < 3000 && !retired; ++i) {
+                check(silent(), "failed member read published cached PCM");
+                state::Writer after;
+                mono::source_state(after);
+                retired = after.out != queued.out;
+                if (!retired) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            check(retired, "failed AFS request remained pending");
             control(0, 1, 0);
             check(play() == changed, "failed replay poisoned the next read");
             // Hold the old mount's read after it gets a private lease.
@@ -588,20 +842,21 @@ int main(int argc, char **argv) {
             ~ReleaseRead() { release(); }
             void release() {
                 hold_payload = false;
-                hold_payload.notify_one();
+                hold_payload.notify_all();
             }
         } release;
         hold_payload = true;
         start(3, 0);
         wait_for_reads(initial_reads + 1);
         start(3, 1);
+        wait_for_reads(initial_reads + 2); // both independently owned reads are in flight
         mono::reset();
         ++mount;
         mono::initialize();
         start(1, 0);
         release.release();
         wait_for_audio();
-        check(payload_reads.load() == initial_reads + 2, "reset published or reopened a canceled cue");
+        check(payload_reads.load() == initial_reads + 3, "reset reopened a canceled cue");
         mono::reset();
         check_music({argv + 3, static_cast<std::size_t>(argc - 3)});
         std::cout << "native mono AFS overlap, pause, clock completion, checkpoint, short read, and reset PASS\n";

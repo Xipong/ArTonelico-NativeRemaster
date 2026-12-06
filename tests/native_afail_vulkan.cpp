@@ -97,9 +97,7 @@ void retained_screen_overwrite_pixels() {
     // A physical producer writes the freshly initialized bank before this
     // composition requests zero. Both its RGBA and Z must be observable.
     initialize_fixture_target(clear);
-    auto image=std::make_shared<::at1::hd::Image>();
-    image->width=w;image->height=h;image->format=4;image->blocks=std::vector<std::uint32_t>(w*h,0x7c1428u);
-    hw::scene_surface_rgb24(fixture_color,w,h,std::move(image));
+    hw::scene_surface_rgb24(fixture_color,w,h,std::make_shared<const std::vector<std::uint32_t>>(w*h,0x7c1428u));
     triangle({42,4,0xe1375359u,500,0},1);
     auto zero=make_sprite({0,0,w,h},0);
     for (auto &v:zero) v.a=0;

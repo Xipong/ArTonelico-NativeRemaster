@@ -1020,6 +1020,10 @@ typedef struct At1VkDeviceDescriptor {
     AT1_VK_UNCAPTURED_ERROR_CALLBACK_INFO_INIT AT1_VK_COMMA \
 })
 
+typedef struct At1VkRect2D {
+    uint32_t x, y, width, height;
+} At1VkRect2D;
+
 typedef struct At1VkRenderPassDescriptor {
     At1VkStringView label;
     size_t colorAttachmentCount;
@@ -1208,6 +1212,12 @@ void at1VkEncoderInsertDebugMarker(At1VkEncoder encoder, At1VkStringView label);
  * separate draws belong at an explicit scope boundary. */
 /* The pass borrows its encoder until End. Releasing the encoder cancels unfinished recording. */
 At1VkRenderPass at1VkEncoderBeginColorInputPass(At1VkEncoder commandEncoder, At1VkRenderPassDescriptor const * descriptor);
+/* Clear the listed rectangles to the descriptor's attachment clear values.
+ * Use STORE on every target. An attachment with loadOp Undefined discards the
+ * contents inside the rectangles' bounding box; the caller must overwrite
+ * every intervening pixel before reading it. Load preserves those pixels.
+ * All rectangles must fit the render area. An empty list preserves all pixels. */
+At1VkBool at1VkEncoderClearRenderRectangles(At1VkEncoder encoder, At1VkRenderPassDescriptor const *descriptor, size_t count, At1VkRect2D const *rects);
 At1VkRenderPass at1VkEncoderBeginRenderPass(At1VkEncoder commandEncoder, At1VkRenderPassDescriptor const * descriptor);
 void at1VkEncoderClearBuffer(At1VkEncoder commandEncoder, At1VkBuffer buffer, uint64_t offset, uint64_t size);
 /* A native Upload page has one recording/submission owner. Reservation returns
@@ -1271,6 +1281,8 @@ void at1VkPipelineLayoutRelease(At1VkPipelineLayout pipelineLayout);
 void at1VkOnSubmissionComplete(At1VkDevice device, At1VkSubmissionIndex submission, At1VkSubmissionCallbackInfo callbackInfo);
 At1VkBool at1VkUploadBuffer(At1VkDevice device, At1VkBuffer buffer, uint64_t bufferOffset, void const * data, size_t size);
 At1VkBool at1VkUploadTexture(At1VkDevice device, At1VkTexelCopyTextureInfo const * destination, void const * data, size_t dataSize, At1VkTexelCopyBufferLayout const * dataLayout, At1VkExtent3D const * writeSize);
+/* The current upload stream retains both resources through GPU completion. */
+At1VkBool at1VkUploadTextureFromBuffer(At1VkDevice device, At1VkTexelCopyTextureInfo const * destination, At1VkBuffer source, At1VkTexelCopyBufferLayout const * sourceLayout, At1VkExtent3D const * writeSize);
 
 /* Complete, tightly packed RGBA8 mip levels from level 0. No partial upload on invalid input. */
 typedef struct At1VkRgba8MipData {

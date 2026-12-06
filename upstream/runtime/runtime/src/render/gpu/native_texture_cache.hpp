@@ -6,16 +6,19 @@
 #include <array>
 #include <bit>
 #include <cstdint>
+#include <cstring>
 #include <functional>
 #include <map>
 #include <memory>
 #include <span>
 #include <stdexcept>
+#include <utility>
 #include <vector>
 #include "at1_hd_textures.hpp"
 #include "at1_dds.hpp"
 #include "native_image_binding.hpp"
 #include "native_pc_material.hpp"
+#include "native_rgb_binding.hpp"
 #include "qmap_alpha_support.hpp"
 #include "ps2/at1_hitch_history.hpp"
 #include "ps2/at1_tail_trace.hpp"
@@ -98,6 +101,10 @@ public:
 
 struct DecodedTexture {
     At1VkTexture texture{};
+    // RGB-only draws can sample these immutable host-visible words directly.
+    // A material requiring an image promotes the same publication once.
+    At1VkBuffer rgb_words{};
+    NativeRgbBinding rgb_binding;
     std::shared_ptr<const native_image::Palette> palette_contents;
     // Immutable sample-domain bound, including all uploaded mip levels.
     // A material can prove ordinary opacity without rereading the image or
@@ -107,6 +114,7 @@ struct DecodedTexture {
     bool binary_level_zero{}; // decoded alpha is always 0 or GS unit (128)
     std::uint64_t bytes{};
     ~DecodedTexture() {
+        if(rgb_words)at1VkBufferRelease(rgb_words);
         if(texture)at1VkTextureRelease(texture);
     }
 };
@@ -271,14 +279,17 @@ class TextureDecoder {
         retain(entry,value);
     }
     template<class Map>
-    static void prune(Map &entries,typename Map::key_type &cursor) {
+    void prune(Map &entries,typename Map::key_type &cursor) {
         // Bounded cold-admission cleanup also retires weak oversized entries.
         const auto count=std::min<std::size_t>(8,entries.size());
         for(std::size_t i=0;i<count && !entries.empty();++i) {
             auto old=entries.upper_bound(cursor);
             if(old==entries.end())old=entries.begin();
             cursor=old->first;
-            if(old->second.resident.expired())entries.erase(old);
+            auto &entry=old->second;
+            if(entry.retained && entry.retained->rgb_words && !entry.has_live_source())
+                unretain(entry);
+            if(entry.resident.expired())entries.erase(old);
         }
     }
     At1VkTexture take_retired(const StorageLayout &layout) {
@@ -289,10 +300,13 @@ class TextureDecoder {
         const auto [begin,end]=storage_.equal_range(layout);
         for(auto candidate=begin;candidate!=end;++candidate) {
             auto &entry=*candidate->second;
-            if(entry.has_live_source())continue;
+            if(!entry.retained->texture || entry.has_live_source())continue;
             if(entry.retained.use_count()!=1 && release_cached_bindings_)
                 release_cached_bindings_(entry.retained);
             if(entry.retained.use_count()!=1)continue;
+            // The cache may drop its own descriptor. A still-recorded draw
+            // retains the native image independently and prevents recycling.
+            entry.retained->rgb_binding.reset();
             if(auto texture=at1VkTakeRetiredSampledTexture(&entry.retained->texture,
                     layout.format,layout.width,layout.height,layout.levels)) {
                 unretain(entry);
@@ -443,28 +457,76 @@ public:
         return value;
     }
 
+    std::shared_ptr<DecodedTexture> acquire_rgb_surface(unsigned width,unsigned height,const ::at1::hd::BlockPayload &pixels) {
+        if(!width || !height || std::uint64_t(width)*height!=pixels.size())
+            throw std::invalid_argument("Invalid native RGB dimensions");
+        const ReplacementKey key{pixels.storage_identity(),pixels.data(),{width,height,4,false}};
+        if(auto value=reuse(replacements_,key,key.payload))return value;
+        prune(replacements_,replacement_cursor_);
+        const auto bytes=std::uint64_t(pixels.size())*sizeof(std::uint32_t);
+        make_room(bytes);
+        auto value=std::make_shared<DecodedTexture>();
+        auto desc=AT1_VK_BUFFER_DESCRIPTOR_INIT;
+        desc.label={"native RGB surface image",24};desc.size=bytes;
+        desc.usage=At1VkBufferUsage_Storage|At1VkBufferUsage_CopySrc;
+        desc.memory=At1VkMemory_Upload;
+        value->rgb_words=at1VkDeviceCreateBuffer(device_,&desc);
+        auto *mapped=value->rgb_words ? at1VkBufferHostPointer(value->rgb_words) : nullptr;
+        if(!mapped)throw std::runtime_error("Cannot map immutable RGB pixels");
+        std::memcpy(mapped,pixels.data(),bytes);
+        if(!at1VkBufferFlush(value->rgb_words,0,bytes))
+            throw std::runtime_error("Cannot publish immutable RGB pixels");
+        value->bytes=bytes;
+        value->alpha={};
+        remember(replacements_,key,value,key.payload,{At1VkTextureFormat_RGBA8Unorm,width,height,1});
+        return value;
+    }
+
     std::shared_ptr<DecodedTexture> acquire_replacement(const HdImage &source,bool exact_alpha) {
-        const bool compressed=source->format<=3;
+        auto value=materialize_replacement(source->width,source->height,source->format,source->blocks,exact_alpha);
+        if(value->rgb_words) {
+            auto to=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;
+            const StorageLayout storage{At1VkTextureFormat_RGBA8Unorm,source->width,source->height,1};
+            to.texture=take_retired(storage);
+            if(!to.texture)to.texture=allocate_sampled_texture(device_,storage.format,storage.width,storage.height,1);
+            const auto layout=AT1_VK_TEXEL_COPY_BUFFER_LAYOUT_INIT;
+            const At1VkExtent3D extent{source->width,source->height,1};
+            if(!at1VkUploadTextureFromBuffer(device_,&to,value->rgb_words,&layout,&extent)) {
+                at1VkTextureRelease(to.texture);
+                throw std::runtime_error("Cannot promote immutable RGB pixels to a sampled texture");
+            }
+            value->texture=to.texture;
+            value->rgb_binding.reset();
+            at1VkBufferRelease(std::exchange(value->rgb_words,nullptr));
+        }
+        if(!value->alpha.known)
+            value->alpha=pc_material::alpha_range({source->blocks.data(),source->blocks.size()});
+        return value;
+    }
+
+private:
+    std::shared_ptr<DecodedTexture> materialize_replacement(unsigned width,unsigned height,unsigned source_format,
+                                                          const ::at1::hd::BlockPayload &pixels,bool exact_alpha) {
+        const bool compressed=source_format<=3;
         // BC3 hardware interpolation can move an integer alpha across a
         // coverage/PABE boundary. Decode that material once during admission.
-        const bool transcode=compressed && (!supports_bc_ || (source->format==3 && exact_alpha));
-        const ReplacementKey key{source->blocks.storage_identity(),source->blocks.data(),
-            {source->width,source->height,source->format,transcode}};
+        const bool transcode=compressed && (!supports_bc_ || (source_format==3 && exact_alpha));
+        const ReplacementKey key{pixels.storage_identity(),pixels.data(),
+            {width,height,source_format,transcode}};
         if(auto value=reuse(replacements_,key,key.payload))return value;
         const hitch_history::Scope prepare("texture-replacement-prepare","graphics",tail_trace::source_frame,
-            source->blocks.size()*sizeof(std::uint32_t),std::uint64_t(source->width)*source->height);
+            pixels.size()*sizeof(std::uint32_t),std::uint64_t(width)*height);
         const At1VkTextureFormat formats[]{At1VkTextureFormat_BC1RGBAUnorm,At1VkTextureFormat_BC2RGBAUnorm,
             At1VkTextureFormat_BC3RGBAUnorm,At1VkTextureFormat_RGBA8Unorm,At1VkTextureFormat_BGRA8Unorm};
-        if(source->format<1 || source->format>std::size(formats))
+        if(source_format<1 || source_format>std::size(formats))
             throw std::runtime_error("Invalid native replacement texture format");
-        auto width=source->width,height=source->height;
-        auto format=formats[source->format-1];
-        std::span<const std::uint32_t> words{source->blocks.data(),source->blocks.size()};
+        auto format=formats[source_format-1];
+        std::span<const std::uint32_t> words{pixels.data(),pixels.size()};
         std::vector<std::uint32_t> rgba;
         if(transcode) {
             format=At1VkTextureFormat_RGBA8Unorm;
             rgba.resize(std::size_t(width)*height);
-            ::at1::dds::decode_region({width, height, source->format, source->blocks}, 0, 0, width, height, rgba);
+            ::at1::dds::decode_region({width, height, source_format, pixels}, 0, 0, width, height, rgba);
             words=rgba;
         } else if(compressed) {
             // The final DDS block already owns the padded texels. Keep the
@@ -476,11 +538,11 @@ public:
         auto value=sampled(layout,words.size_bytes());
         upload_sampled_texture(device_,value->texture,0,width,height,words);
         value->bytes=words.size_bytes();
-        // Native compressed sampling is bounded by bytes. Uncompressed and
-        // already transcoded replacements can retain their tighter range at
-        // the same one-time upload boundary; BC blocks are never decoded only
-        // to make a material classification less conservative.
-        if (!compressed || transcode) value->alpha=pc_material::alpha_range(words);
+        // An RGB-only consumer never examines alpha. Original uncompressed
+        // words are still available when a material first needs their bounds.
+        // Transcoded words are temporary and must be classified here.
+        if(transcode)value->alpha=pc_material::alpha_range(words);
+        else if(!compressed)value->alpha={};
         remember(replacements_,key,value,key.payload,layout);
         return value;
     }

@@ -1,0 +1,35 @@
+// The chart is lossless at destination pixel centers. An axis that cannot
+// be expressed by a fixed-point affine map uses its exact coordinate table.
+layout(std430, set=0, binding=2) readonly buffer Projection {
+    ivec4 x_projection, y_projection;
+    uvec4 image;
+    int table[];
+} projection;
+layout(location=0) flat in ivec4 x_axis;
+layout(location=1) flat in ivec4 y_axis;
+layout(location=2) flat in uvec4 source_chart;
+layout(location=0) out vec4 color;
+int coordinate(int p, ivec4 axis) {
+    if (axis.z < 0) return projection.table[axis.w + p];
+    return (p * axis.x + axis.y) >> axis.z;
+}
+void main() {
+    int x = coordinate(int(gl_FragCoord.x), x_axis);
+    int y = clamp(coordinate(int(gl_FragCoord.y), y_axis), 0, int(source_chart.y) - 1);
+    int width = int(source_chart.x);
+    int column = clamp(x, 0, width - 1);
+    uint fade = source_chart.z;
+    if (uint(x) < source_chart.x || fade == 0u) {
+        color = read_rgb(ivec2(column,y), source_chart.x);
+    } else {
+        uint value = source_chart.w;
+        uint weight = min(uint(max(-x-1,x-width)), fade);
+        if (weight == fade) {
+            color = unpackUnorm4x8(value);
+        } else {
+            uvec3 surround = uvec3(value, value >> 8u, value >> 16u) & uvec3(255u);
+            uvec3 rgb = read_rgb8(ivec2(column,y), source_chart.x);
+            color = vec4(vec3((rgb * (fade - weight) + surround * weight) / fade) / 255.0, 0.0);
+        }
+    }
+}

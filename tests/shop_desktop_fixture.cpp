@@ -26,7 +26,7 @@ void marker() {
 }
 bool acknowledge(std::uint64_t frame,bool success,bool matches) {
  auto &co=ps2::at1_desktop_pointer::session();
- const auto source=pg::find(frame);
+ const auto source=at1::hud_source::seal_roster(frame).pointer;
  check(source && source->actions && source->count && source->parts==1 &&
        source->ticket.identity.source==frame && source->ticket.identity.owner==std::uint32_t(dp::Owner::shop),
        "Shop must use the real submitted source/actions");

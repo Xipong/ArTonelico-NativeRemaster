@@ -14,7 +14,6 @@
 #include <deque>
 #include <map>
 #include <memory>
-#include <queue>
 #include <set>
 #include <stdexcept>
 
@@ -53,6 +52,84 @@ struct Event {
     bool operator>(const Event &o) const { return at != o.at ? at > o.at : seq > o.seq; }
 };
 
+// Hardware events stay eligible inside CpuSuspendIntr. Masking interrupts
+// changes which head is visible; it never moves or copies pending callbacks.
+class Events {
+    using Heap = std::vector<Event>;
+    Heap hardware_, software_;
+
+    Heap &heap_for(const Job &job) {
+        return job.kind == kJobSpuTick || job.kind == kJobDmaDone ? hardware_ : software_;
+    }
+
+    bool software_first(bool software_enabled) const {
+        return software_enabled && !software_.empty() &&
+               (hardware_.empty() || hardware_.front() > software_.front());
+    }
+
+public:
+    void push(Event event) {
+        auto &heap = heap_for(event.job);
+        heap.push_back(std::move(event));
+        std::push_heap(heap.begin(), heap.end(), std::greater<Event>{});
+    }
+
+    const Event *next(bool software_enabled = true) const {
+        const auto &heap = software_first(software_enabled) ? software_ : hardware_;
+        return heap.empty() ? nullptr : &heap.front();
+    }
+
+    template<class F>
+    void consume_through(const std::uint64_t &now, bool software_enabled, F consume) {
+        for (;;) {
+            auto &heap = software_first(software_enabled) ? software_ : hardware_;
+            if (heap.empty() || heap.front().at > now) return;
+            std::pop_heap(heap.begin(), heap.end(), std::greater<Event>{});
+            Event due = std::move(heap.back());
+            heap.pop_back();
+            consume(std::move(due));
+        }
+    }
+
+    void state(ps2::state::Stream &s) {
+        const auto count = s.count(hardware_.size() + software_.size());
+        const auto transfer = [&s](Event &event) {
+            s.pod(event.at);
+            s.pod(event.seq);
+            s.pod(event.job);
+        };
+        if (s.saving()) {
+            // Preserve historical (cycle, sequence) wire order. No callback
+            // or heap needs to be copied or drained to encode these records.
+            std::vector<Event *> ordered;
+            ordered.reserve(count);
+            for (Heap *heap : {&hardware_, &software_}) {
+                for (auto &event : *heap) {
+                    if (!event.job.kind) throw std::runtime_error("an IOP event cannot be saved");
+                    ordered.push_back(&event);
+                }
+            }
+            std::sort(ordered.begin(), ordered.end(), [](const Event *a, const Event *b) { return *b > *a; });
+            for (Event *event : ordered) transfer(*event);
+        } else {
+            Events restored;
+            for (std::uint32_t i = 0; i < count; ++i) {
+                Event event{};
+                transfer(event);
+                restored.heap_for(event.job).push_back(std::move(event));
+            }
+            for (Heap *heap : {&restored.hardware_, &restored.software_})
+                std::make_heap(heap->begin(), heap->end(), std::greater<Event>{});
+            *this = std::move(restored);
+        }
+    }
+
+    void clear() {
+        hardware_.clear();
+        software_.clear();
+    }
+};
+
 struct Interrupt {
     std::uint32_t handler{};
     std::uint32_t arg{};
@@ -72,6 +149,9 @@ int g_next_module = 1;
 
 std::map<int, Thread> g_threads;
 int g_current = 0;
+// std::map nodes are stable, and delete_thread rejects the current ID.
+// Resolve it once until the scheduler changes it or replaces the thread table.
+Thread *g_current_thread = nullptr;
 int g_next_thread = 1;
 std::uint64_t g_order = 0;
 std::uint64_t g_switch_count = 0;  // thread switches so far (statistics for ReferSystemStatus; not part of the save state)
@@ -79,7 +159,7 @@ std::uint64_t g_switch_count = 0;  // thread switches so far (statistics for Ref
 std::map<std::uint32_t, std::uint32_t> g_used;
 std::uint32_t g_kernel_top = kKernelBase;
 
-std::priority_queue<Event, std::vector<Event>, std::greater<Event>> g_events;
+Events g_events;
 std::uint64_t g_event_seq = 0;
 std::uint64_t g_now = 0;
 std::uint64_t g_target = 0;
@@ -105,6 +185,7 @@ void do_switch() {
     Thread *cur = current();
     Thread *next = best_ready();
     if (next == cur && cur && cur->status == kRun) return;
+    g_current_thread = nullptr;
     ++g_switch_count;
     if (cur && cur->status != kDormant) {
         cur->context = g_cpu;
@@ -273,6 +354,7 @@ void fault(const char *reason) {
     if (Thread *t = current()) {
         t->status = kDormant;
         g_current = 0;
+        g_current_thread = nullptr;
     }
     g_switch = true;
 }
@@ -307,8 +389,11 @@ void schedule(std::uint64_t at, const Job &job) {
 }
 
 Thread *current() {
-    auto it = g_threads.find(g_current);
-    return it == g_threads.end() ? nullptr : &it->second;
+    if (!g_current_thread) {
+        const auto it = g_threads.find(g_current);
+        if (it != g_threads.end()) g_current_thread = &it->second;
+    }
+    return g_current_thread;
 }
 
 Thread *thread(int id) {
@@ -565,9 +650,10 @@ void boot() {
     g_hle_modules.clear();
     g_modules.clear();
     g_module_paths.clear();
+    g_current_thread = nullptr;
     g_threads.clear();
     g_used.clear();
-    while (!g_events.empty()) g_events.pop();
+    g_events.clear();
     g_current = 0;
     g_next_thread = g_next_module = 1;
     g_kernel_top = kKernelBase;
@@ -638,44 +724,31 @@ void run(std::uint64_t ee_cycles) {
     g_ee_remainder += ee_cycles;
     g_target += g_ee_remainder / kClockDivider;
     g_ee_remainder %= kClockDivider;
-    std::vector<Event> deferred;
     while (g_now < g_target) {
-        deferred.clear();
         const Thread *running = current();
         // A thread inside CpuSuspendIntr cannot be preempted: interrupt delivery and thread
         // switching wait for CpuResumeIntr. The SPU2 and the DMA controller, however, keep
         // running: a game that enters a critical section to wait for a voice transfer or a
         // DMA to finish (Dynasty Warriors 4 does, polling a voice's NAX) must not deadlock.
         const bool deliverable = !g_suspended || !running || running->status != kRun;
-        while (!g_events.empty() && g_events.top().at <= g_now) {
-            const Event due = g_events.top();
-            const bool hardware = due.job.kind == kJobSpuTick || due.job.kind == kJobDmaDone;
-            if (!deliverable && !hardware) {
-                // Software events wait for CpuResumeIntr; hardware that is independent of interrupts
-                // must not be stuck behind them, or a guest polling SPU2/DMA inside a critical section
-                // deadlocks (Dynasty Warriors 4 waits like that for a voice's NAX).
-                deferred.push_back(due);
-                g_events.pop();
-                continue;
-            }
-            g_events.pop();
+        g_events.consume_through(g_now, deliverable, [](Event &&due) {
             const cost::Timer job_time(cost::kIopJobs);
             if (due.job.kind) g_jobs[due.job.kind](due.job);
             else due.action();
-        }
-        for (Event &e : deferred) g_events.push(std::move(e));
+        });
         if (deliverable) {
             deliver_interrupts();
             if (g_switch) do_switch();
         }
+        const auto *scheduled = g_events.next();
         if (!current()) {
-            const std::uint64_t next = g_events.empty() ? g_target : std::min(g_target, g_events.top().at);
+            const std::uint64_t next = scheduled ? std::min(g_target, scheduled->at) : g_target;
             g_now = std::max(g_now, next);
             continue;
         }
         std::int64_t budget = static_cast<std::int64_t>(std::min<std::uint64_t>(kSlice, g_target - g_now));
-        if (!g_events.empty() && g_events.top().at > g_now)
-            budget = std::min<std::int64_t>(budget, static_cast<std::int64_t>(g_events.top().at - g_now));
+        if (scheduled && scheduled->at > g_now)
+            budget = std::min<std::int64_t>(budget, static_cast<std::int64_t>(scheduled->at - g_now));
         if (budget <= 0) budget = 1;
         const std::int64_t given = budget;
         {
@@ -687,7 +760,7 @@ void run(std::uint64_t ee_cycles) {
     }
 }
 
-bool idle() { return !kernel::current() && kernel::g_events.empty(); }
+bool idle() { return !kernel::current() && !kernel::g_events.next(); }
 
 void dump() {
     using namespace kernel;
@@ -840,6 +913,7 @@ namespace ps2::iop::kernel {
 void state(ps2::state::Stream &s) {
     s.tag("iopkern");
     if (s.saving() && g_nesting) throw std::runtime_error("the IOP is inside a guest call");
+    if (s.loading()) g_current_thread = nullptr;
     s.map(g_threads, [&s](Thread &t) {
         if (s.saving() && t.on_exit) throw std::runtime_error("an IOP module is still starting");
         s.pod(t.id);
@@ -876,23 +950,7 @@ void state(ps2::state::Stream &s) {
     s.map(g_libraries);
     s.map(g_used);
     s.map(g_interrupts);
-    std::vector<Event> events;
-    if (s.saving()) {
-        auto pending = g_events;
-        for (; !pending.empty(); pending.pop()) {
-            if (!pending.top().job.kind) throw std::runtime_error("an IOP event cannot be saved");
-            events.push_back(pending.top());
-        }
-    }
-    s.vec(events, [&s](Event &e) {
-        s.pod(e.at);
-        s.pod(e.seq);
-        s.pod(e.job);
-    });
-    if (s.loading()) {
-        while (!g_events.empty()) g_events.pop();
-        for (const Event &e : events) g_events.push(e);
-    }
+    g_events.state(s);
     s.pod(g_current);
     s.pod(g_next_thread);
     s.pod(g_next_module);

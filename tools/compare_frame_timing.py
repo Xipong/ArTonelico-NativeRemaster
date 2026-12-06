@@ -146,6 +146,7 @@ def pipeline_run(path: Path, mode: str) -> tuple[dict, dict, list[tuple[int, int
                        gpu_submit_p50_ms=samples[math.ceil(count * .50) - 1],
                        gpu_submit_p95_ms=samples[math.ceil(count * .95) - 1],
                        gpu_submit_p99_ms=samples[math.ceil(count * .99) - 1],
+                       gpu_submit_p999_ms=samples[math.ceil(count * .999) - 1],
                        gpu_submit_max_ms=samples[-1])
     settings = {key: value for key, value in instrument.items() if key != 'mode'}
     settings.update(gpu_backend=run['gpu_backend']['actual'], frames=run['observed_frames'],

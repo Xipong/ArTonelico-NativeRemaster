@@ -23,8 +23,6 @@ std::int16_t to_s16(float v) {
 }  // namespace
 
 Stretcher::Stretcher() : ring_(static_cast<std::size_t>(kCapacity) * 2, 0) {
-    mono_.resize(static_cast<std::size_t>(2 * kSeek + kHop + 8));
-    ref_.resize(kHop);
     coarse_ref_.resize(kCoarseLen);
     coarse_cand_.resize(static_cast<std::size_t>((2 * kSeek + kHop) / kDecimate + 4));
     // raised cosine: 0 to 1 over a step; the sound of the step before fades out with 1 - fade (adjusted below)
@@ -42,13 +40,22 @@ std::size_t Stretcher::push(const std::int16_t *lr, std::size_t frames) {
     const std::uint64_t used = head - keep;
     const std::uint64_t room = used >= static_cast<std::uint64_t>(kCapacity) ? 0 : static_cast<std::uint64_t>(kCapacity) - used;
     const std::size_t n = static_cast<std::size_t>(std::min<std::uint64_t>(frames, room));
-    for (std::size_t i = 0; i < n; ++i) {
-        const std::size_t at = static_cast<std::size_t>((head + i) & static_cast<std::uint64_t>(kMask)) * 2;
-        ring_[at] = lr[i * 2];
-        ring_[at + 1] = lr[i * 2 + 1];
+    if (n) {
+        const auto offset = static_cast<std::size_t>(head & kMask);
+        const auto first = std::min(n, static_cast<std::size_t>(kCapacity) - offset);
+        std::memcpy(ring_.data() + offset * 2, lr, first * 2 * sizeof(*lr));
+        if (first < n) std::memcpy(ring_.data(), lr + first * 2, (n - first) * 2 * sizeof(*lr));
     }
     head_.store(head + n, std::memory_order_release);
     return n;
+}
+
+void Stretcher::copy_out(std::int64_t from, std::int16_t *out, std::size_t frames) const {
+    if (!frames) return;
+    const auto offset = static_cast<std::size_t>(from & kMask);
+    const auto first = std::min(frames, static_cast<std::size_t>(kCapacity) - offset);
+    std::memcpy(out, ring_.data() + offset * 2, first * 2 * sizeof(*out));
+    if (first < frames) std::memcpy(out + first * 2, ring_.data(), (frames - first) * 2 * sizeof(*out));
 }
 
 void Stretcher::publish_keep() {
@@ -84,11 +91,7 @@ std::size_t Stretcher::pull(std::int16_t *out, std::size_t frames, double tempo)
             if (tempo >= 1.0) {  // as made
                 const std::int64_t waiting = static_cast<std::int64_t>(head()) - read_;
                 const std::size_t n = static_cast<std::size_t>(std::min<std::int64_t>(waiting, static_cast<std::int64_t>(frames - done)));
-                for (std::size_t i = 0; i < n; ++i) {
-                    const std::size_t at = static_cast<std::size_t>((read_ + static_cast<std::int64_t>(i)) & kMask) * 2;
-                    out[(done + i) * 2] = ring_[at];
-                    out[(done + i) * 2 + 1] = ring_[at + 1];
-                }
+                copy_out(read_, out + done * 2, n);
                 read_ += static_cast<std::int64_t>(n);
                 done += n;
                 break;  // either full or out of input
@@ -127,31 +130,29 @@ bool Stretcher::step(double tempo) {
         side_energy += (l - r) * (l - r);
     }
     const float polarity = side_energy > mid_energy ? -1.0f : 1.0f;
-    // Candidate region [lo, hi + kHop) and reference [cont_, cont_ + kHop).
-    const std::int64_t span = hi + kHop - lo;
-    for (std::int64_t i = 0; i < span; ++i) mono_[static_cast<std::size_t>(i)] = 0.5f * (at(lo + i, 0) + polarity * at(lo + i, 1));
-    for (int i = 0; i < kHop; ++i) ref_[static_cast<std::size_t>(i)] = 0.5f * (at(cont_ + i, 0) + polarity * at(cont_ + i, 1));
-
-    double ref_energy = 0.0;
-    for (int i = 0; i < kHop; ++i) ref_energy += static_cast<double>(ref_[static_cast<std::size_t>(i)]) * ref_[static_cast<std::size_t>(i)];
+    // Mid/side sums and their squared sums are exact here (16-bit PCM,
+    // 512 frames). The selected half-amplitude projection has 1/4 the energy.
+    const double ref_energy = 0.25 * std::max(mid_energy, side_energy);
 
     std::int64_t best = std::min(std::max<std::int64_t>(nom, lo), hi);  // silence: stay near the nominal position
     float best_ncc = 0.0f;
-    if (ref_energy > 1.0 * kHop) {  // louder than about one step of the least significant bit; otherwise every candidate looks alike
-        // coarse search
-        for (int i = 0; i < kCoarseLen; ++i) {
-            float s = 0;
-            for (int k = 0; k < kDecimate; ++k) s += ref_[static_cast<std::size_t>(i * kDecimate + k)];
-            coarse_ref_[static_cast<std::size_t>(i)] = s;
-        }
-        const std::int64_t coarse_len = span / kDecimate;
-        for (std::int64_t i = 0; i < coarse_len; ++i) {
-            float s = 0;
-            for (int k = 0; k < kDecimate; ++k) s += mono_[static_cast<std::size_t>(i * kDecimate + k)];
-            coarse_cand_[static_cast<std::size_t>(i)] = s;
-        }
+    if (ref_energy > 1.0 * kHop) {
+        // Only four-frame sums participate in the coarse correlation.
+        const auto projected_sum = [&](std::int64_t frame) {
+            float sum = 0;
+            for (int k = 0; k < kDecimate; ++k)
+                sum += 0.5f * (at(frame + k, 0) + polarity * at(frame + k, 1));
+            return sum;
+        };
         double ref_c = 0.0;
-        for (int i = 0; i < kCoarseLen; ++i) ref_c += static_cast<double>(coarse_ref_[static_cast<std::size_t>(i)]) * coarse_ref_[static_cast<std::size_t>(i)];
+        for (int i = 0; i < kCoarseLen; ++i) {
+            const float v = projected_sum(cont_ + i * kDecimate);
+            coarse_ref_[static_cast<std::size_t>(i)] = v;
+            ref_c += static_cast<double>(v) * v;
+        }
+        const std::int64_t coarse_len = (hi + kHop - lo) / kDecimate;
+        for (std::int64_t i = 0; i < coarse_len; ++i)
+            coarse_cand_[static_cast<std::size_t>(i)] = projected_sum(lo + i * kDecimate);
         double cand_c = 0.0;
         for (int i = 0; i < kCoarseLen; ++i) cand_c += static_cast<double>(coarse_cand_[static_cast<std::size_t>(i)]) * coarse_cand_[static_cast<std::size_t>(i)];
         float best_score = -2.0f;
@@ -206,10 +207,7 @@ bool Stretcher::step(double tempo) {
     // The output: the natural continuation fades out while the chosen stretch fades in. When they are the same sound (correlation
     // 1) the weights add to 1; when they are unrelated (0) the squares do, so noise does not dip in loudness in the middle.
     if (best == cont_) {
-        for (int n = 0; n < kHop; ++n) {
-            pend_[n * 2] = at(cont_ + n, 0);
-            pend_[n * 2 + 1] = at(cont_ + n, 1);
-        }
+        copy_out(cont_, pend_, kHop);
     } else {
         const float r = std::max(0.0f, std::min(1.0f, best_ncc));
         for (int n = 0; n < kHop; ++n) {
@@ -258,7 +256,7 @@ void Tap::take(std::vector<std::int16_t> &out) {
     data_.clear();
 }
 
-SoundPipe::SoundPipe(const PipeConfig &config) : config_(config), adaptive_requested_(config.stretch), adaptive_active_(config.stretch), volume_requested_(std::clamp(config.master_volume,0,100)), volume_gain_(std::clamp(config.master_volume,0,100)*focus_ramp_frames), marks_(512), pace_limit_ms_(config.pace_ms) {}
+SoundPipe::SoundPipe(const PipeConfig &config) : config_(config), adaptive_requested_(config.stretch), adaptive_active_(config.stretch), volume_requested_(std::clamp(config.master_volume,0,100)), volume_gain_(std::clamp(config.master_volume,0,100)*focus_ramp_frames), pace_limit_ms_(config.pace_ms) {}
 
 double SoundPipe::waiting_frames() const {
     const double consumed = position_.load(std::memory_order_acquire);
@@ -307,17 +305,22 @@ void SoundPipe::frame(double now) {
     marks_[marks_next_] = {alive, pushed_};
     marks_next_ = (marks_next_ + 1) % size;
     marks_count_ = std::min(marks_count_ + 1, size);
-    const auto back = [&](std::size_t k) -> const Mark & { return marks_[(marks_next_ + size - 1 - k) % size]; };  // 0 is the newest
-    const auto speed_over = [&](double window) {  // sound made per second of running time over the last `window`, or -1
-        for (std::size_t k = 1; k < marks_count_; ++k)
-            if (alive - back(k).alive >= window) return static_cast<double>(pushed_ - back(k).pushed) / (kRate * (alive - back(k).alive));
-        return -1.0;
-    };
-    const double measured = speed_over(kWindow);
-    const double rate = measured >= 0.0 ? measured : 1.0;  // unknown until a few frames have gone by
+    // Both windows start at this frame. Read each older producer mark once.
+    static_assert(kWindow <= kGapWindow);
+    const Mark *rate_start = nullptr;
+    double previous = alive, longest = 0.0;
+    for (std::size_t k = 1; k < marks_count_; ++k) {
+        const Mark &mark = marks_[(marks_next_ + size - 1 - k) % size];
+        const double elapsed = alive - mark.alive;
+        if (!rate_start && elapsed >= kWindow) rate_start = &mark;
+        if (elapsed >= kGapWindow) break;
+        longest = std::max(longest, previous - mark.alive);
+        previous = mark.alive;
+    }
+    double rate = 1.0;
+    if (rate_start)
+        rate = static_cast<double>(pushed_ - rate_start->pushed) / (kRate * (alive - rate_start->alive));
     rate_.store(std::max(0.02, std::min(8.0, rate)), std::memory_order_relaxed);
-    double longest = 0.0;
-    for (std::size_t k = 1; k < marks_count_ && alive - back(k).alive < kGapWindow; ++k) longest = std::max(longest, back(k - 1).alive - back(k).alive);
     frame_gap_.store(longest, std::memory_order_relaxed);
 }
 

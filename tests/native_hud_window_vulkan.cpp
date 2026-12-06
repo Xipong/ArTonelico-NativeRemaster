@@ -37,7 +37,11 @@ void verify_suspended_present() {
     g_present_inflight=true;
     // Suspension already consumed the source token while WSI was blocked.
     g_inflight_present_source=0;
-    acknowledge_present(receipt,true,{At1VkStatus_Success,SurfaceWorker::Clock::now(),true});
+    acknowledge_present(receipt,true,{
+        .status=At1VkStatus_Success,
+        .returned=SurfaceWorker::Clock::now(),
+        .retired=true,
+    });
     fixture::check(host_presentation::boundary.snapshot().presents==before+1,
                    "late successful Present still counts at the WSI boundary");
     fixture::check(timing::session.snapshot(timing::Metric::source_to_present).samples==source_samples &&

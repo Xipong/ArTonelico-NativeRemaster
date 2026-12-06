@@ -20,6 +20,7 @@
 #include "at1_native_capture.hpp"
 #include "at1_scene_source.hpp"
 #include "native_raster_state.hpp"
+#include "native_rgb_binding.hpp"
 
 namespace at1::native_ui { struct Canvas; }
 namespace at1::effect_author { struct Group; }
@@ -129,6 +130,7 @@ struct SceneDisplay {
 void scene_surface_bindings(const std::array<SceneSurfaceBinding,2> &);
 void scene_surface_binding(const SceneSurfaceBinding &);
 void scene_surface_owner(std::uint64_t,std::weak_ptr<const void>);
+void scene_display_bindings(const ::at1::display_resources::Lease &,const std::array<SceneSurfaceBinding,2> &);
 std::vector<SceneSurfaceBinding> scene_surface_bindings();
 // Sole raster owner for display and offscreen native resources.
 bool scene_init(Context &ctx);
@@ -159,10 +161,9 @@ std::array<std::uint32_t,2> scene_target_extent(const SceneBatch &);
 std::optional<scene_source::RoomViewport> scene_room_viewport(std::uint64_t color,std::uint64_t depth,
                                                               unsigned width,unsigned height) noexcept;
 void scene_display_target(const SceneBatch &);
-struct SceneColorRead;
 void scene_surface_rgb24(std::uint64_t resource,unsigned width,unsigned height,
-                         std::shared_ptr<const ::at1::hd::Image> image,bool surround=false,
-                         std::shared_ptr<const SceneColorRead> raster={});
+                         std::shared_ptr<const std::vector<std::uint32_t>> pixels,bool surround=false,
+                         ::at1::display_resources::RasterLease raster={});
 
 // Direct source-resource submission. Local geometry belongs to the location,
 // independently of camera samples and presentation targets. Material words are
@@ -183,10 +184,6 @@ struct SceneWorldDraw {
 // Requires a source accepted by scene_source::valid, as supplied by
 // gpu::draw_world_geometry; the render-owner adapter does not mutate it.
 void scene_world_draw(SceneWorldDraw);
-class WorldMeshPack;
-struct WorldMeshUpload;
-bool scene_world_upload(const scene_source::WorldMeshResource &,const WorldMeshPack &,
-                        std::shared_ptr<WorldMeshUpload> &);
 void scene_world_uv_prepare(std::shared_ptr<scene_source::WorldUvValue>);
 bool scene_world_uv_resolve(std::span<const std::shared_ptr<scene_source::WorldUvValue>>,
                            std::span<std::array<std::uint32_t,2>>);
@@ -206,7 +203,7 @@ SceneCanvas scene_canvas(const at1::native_ui::CanvasTarget &target, const at1::
 SceneCanvas scene_canvas(const at1::native_ui::CanvasTarget &target, const at1::native_ui::Canvas &canvas,
                          std::uint32_t param_offset, const ScenePartyPart *party, At1VkBuffer ink_atlas=nullptr);
 void scene_party_finish(const ScenePartyTicket &ticket, unsigned count);
-void scene_party_finish_source(std::uint64_t frame, bool wide);
+void scene_finish_hud(const at1::hud_source::FrameRoster &, bool wide);
 // Begin/end follow the complete authenticated AOT draw. Canonical commands
 // and attachment contents stay valid if collection cannot be moved as a unit.
 bool scene_dialogue_begin(const at1::dialogue_scene::Ticket &ticket);
@@ -268,6 +265,12 @@ struct SceneColorRead {
     float x_scale{1};
     std::uint32_t color_format{};
     explicit operator bool() const { return color && owner && resource && generation; }
+};
+// The backdrop capture, rather than a reusable surface or the recorder,
+// owns the sampling binding for this exact retained color version.
+struct CapturedSceneColor final : SceneColorRead {
+    mutable NativeRgbBinding rgb_binding;
+    explicit CapturedSceneColor(const SceneColorRead &image) : SceneColorRead(image) {}
 };
 SceneColorRead scene_read_color(std::uint64_t resource);
 namespace live {struct SceneDepth;}
@@ -364,6 +367,8 @@ bool scene_append(std::uint64_t generation, std::shared_ptr<const void> owned, R
                   const ::at1::effect_author::Group *recipe=nullptr,
                   std::shared_ptr<const ::at1::vulkan_scene::EffectRenderer::Recording> resident={});
 bool scene_pending();
+// After planning, the remaining tape may consist entirely of publication metadata.
+bool scene_needs_encoder() noexcept;
 // True only if this prepared source update encoded resource work. CPU-only
 // scene publication requires no GPU submission. Query before scene_submitted.
 bool scene_encoded_work() noexcept;

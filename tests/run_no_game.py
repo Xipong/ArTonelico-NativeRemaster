@@ -15,6 +15,10 @@ CORE = (
 )
 RUNTIME = CORE + (
     "tests/runtime/test_lzr_codec.py",
+    "tests/runtime/test_iop_event_delivery.py",
+    "tests/resources/test_archive_residency.py",
+    "tests/audio/test_native_mono_archive.py::test_stalled_archive_preserves_music_refills",
+    "tests/audio/test_native_mono_archive.py::test_partial_prefix_and_replaced_voice",
     "tests/resources/test_asset_workspace_cli.py",
     "tests/resources/test_native_disc_resources.py::NativeDiscResources",
     "tests/build_tools/test_composition_delivery.py::test_source_archive_rejects_missing_or_changed_resource_importer",

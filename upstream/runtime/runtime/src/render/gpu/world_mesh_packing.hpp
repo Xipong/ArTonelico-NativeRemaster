@@ -4,20 +4,12 @@
 
 #include <algorithm>
 #include <array>
-#include <atomic>
 #include <bit>
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <span>
-#include <condition_variable>
-#include <deque>
-#include <exception>
-#include <memory>
-#include <mutex>
-#include <optional>
-#include <thread>
 
 namespace ps2::renderer::gpu::hw {
 
@@ -59,12 +51,11 @@ constexpr std::uint32_t world_source_index(WorldIndexPattern pattern,unsigned ve
     }
 }
 
-// Validated immutable input, one nonoverlapping output range. Preparing a
-// job writes the shader layout without allocating or using the GPU owner.
+// The first raster or UV reader packs the immutable geometry straight into
+// its resident page reservation. Later consumers share that mesh.
 class WorldMeshPack {
     using Topology=scene_source::WorldTopology;
     unsigned local_count_,primitive_count_;
-    std::span<std::uint32_t> words_;
 
 public:
     const scene_source::WorldGeometry &geometry;
@@ -93,10 +84,6 @@ public:
     std::size_t size() const noexcept {
         return traits.metadata_words+6u*primitive_count_;
     }
-    void assign(std::span<std::uint32_t> storage) noexcept {
-        words_=storage.first(size());
-    }
-    std::span<const std::uint32_t> words() const noexcept {return words_;}
     unsigned vertex_count() const noexcept {return traits.arity*primitive_count_;}
 
     bool rectangle_pair() const noexcept {
@@ -122,13 +109,14 @@ public:
         return (first|second)==15 && ((first&second)==9 || (first&second)==6);
     }
 
-    void pack() noexcept {
+    void pack(std::span<std::uint32_t> words) noexcept {
+        assert(words.size()==size());
         const auto local_count=local_count_;
         const auto count=geometry.count;
         traits.bounds.fill(geometry.vertices.front().local);
         const auto write_vector=[&](unsigned at,const scene_source::Vector &value) {
             const auto bits=std::bit_cast<std::array<std::uint32_t,4>>(value);
-            std::ranges::copy(bits,words_.begin()+at);
+            std::ranges::copy(bits,words.begin()+at);
         };
         for(unsigned i=0;i<count;++i) {
             const auto &vertex=geometry.vertices[i];
@@ -147,10 +135,10 @@ public:
             write_vector((local_count+i)*4,vertex.normal);
             write_vector((2*local_count+i)*4,vertex.extra);
             write_vector((3*local_count+i)*4,{vertex.uv[0],vertex.uv[1],vertex.q,vertex.uv_w});
-            words_[local_count*16+i]=vertex.rgba;
-            words_[local_count*17+i]=std::bit_cast<std::uint32_t>(vertex.fog);
+            words[local_count*16+i]=vertex.rgba;
+            words[local_count*17+i]=std::bit_cast<std::uint32_t>(vertex.fog);
             if(traits.normal_prefix) {
-                words_[local_count*18+i]=std::bit_cast<std::uint32_t>(vertex.normal_residual);
+                words[local_count*18+i]=std::bit_cast<std::uint32_t>(vertex.normal_residual);
                 write_vector(local_count*19+i*4,vertex.normal_prefix);
             }
         }
@@ -161,9 +149,9 @@ public:
             write_vector((local_count+i)*4,{});
             write_vector((2*local_count+i)*4,{});
             write_vector((3*local_count+i)*4,{});
-            words_[local_count*16+i]=words_[local_count*17+i]=0;
+            words[local_count*16+i]=words[local_count*17+i]=0;
             if(traits.normal_prefix) {
-                words_[local_count*18+i]=0;
+                words[local_count*18+i]=0;
                 write_vector(local_count*19+i*4,{});
             }
         }
@@ -177,7 +165,7 @@ public:
             };
             const auto parity=topology==Topology::strip && (ordinal&1u) ? 256u : 0u;
             const std::array payload{a,b,c,previous(1),previous(2),unsigned(topology)|parity};
-            std::ranges::copy(payload,words_.begin()+traits.metadata_words+ordinal*6);
+            std::ranges::copy(payload,words.begin()+traits.metadata_words+ordinal*6);
             ++ordinal;
         };
         switch(topology) {
@@ -197,159 +185,6 @@ public:
             for(unsigned i=2;i<count;++i)primitive(topology==Topology::fan ? 0u : i-2,i-1,i);
             break;
         }
-    }
-};
-
-// The worker owns only immutable source geometry and CPU staging memory.
-// GPU allocation and ordered material bindings stay on the render owner.
-class WorldMeshPreparation {
-    friend class WorldMeshPacking;
-    // Keep preparation ahead of the current source without retaining a second
-    // packed copy of the whole transition. A single larger mesh can progress
-    // once all earlier credits have retired.
-    struct Staging {
-        static constexpr std::size_t word_limit=(8u<<20)/sizeof(std::uint32_t);
-        static constexpr std::size_t stopped=std::size_t{1}<<(std::numeric_limits<std::size_t>::digits-1);
-        std::atomic<std::size_t> used{};
-        bool claim(std::size_t words) {
-            auto seen=used.load();
-            while(!(seen&stopped)) {
-                if(!seen || words<=word_limit-std::min(seen,word_limit)) {
-                    if(used.compare_exchange_weak(seen,seen+words))return true;
-                } else {
-                    used.wait(seen);
-                    seen=used.load();
-                }
-            }
-            return false;
-        }
-        void release(std::size_t words) {used.fetch_sub(words);used.notify_one();}
-        void stop() {used.fetch_or(stopped);used.notify_one();}
-    };
-    struct Packed {
-        WorldMeshPack mesh;
-        std::unique_ptr<std::uint32_t[]> words;
-        std::shared_ptr<Staging> credit;
-        explicit Packed(const scene_source::WorldGeometry &source) :mesh(source) {}
-        Packed(Packed &&)=default;
-        ~Packed() {
-            words.reset();
-            if(credit)credit->release(mesh.size());
-        }
-        void prepare() {
-            words=std::make_unique_for_overwrite<std::uint32_t[]>(mesh.size());
-            mesh.assign({words.get(),mesh.size()});
-            mesh.pack();
-        }
-    };
-    std::vector<std::optional<Packed>> packed_;
-    std::atomic<std::size_t> ready_{};
-    std::atomic<bool> consumer_waiting_{};
-    std::exception_ptr error_;
-
-    void publish(std::size_t ready,void (*wake)()) noexcept {
-        ready_.store(ready,std::memory_order_seq_cst);
-        ready_.notify_one();
-        if (consumer_waiting_.exchange(false,std::memory_order_seq_cst) && wake) wake();
-    }
-
-public:
-    const std::vector<scene_source::WorldMeshResource> sources;
-    explicit WorldMeshPreparation(std::vector<scene_source::WorldMeshResource> resources)
-        :packed_(resources.size()),sources(std::move(resources)) {}
-
-    // The ring head remains live while its worker owns the next mesh. Pair the
-    // waiter arm and the prefix publication so the host cannot miss its wake.
-    const WorldMeshPack *poll(std::size_t index) {
-        auto ready=ready_.load(std::memory_order_acquire);
-        if (ready<=index) {
-            consumer_waiting_.store(true,std::memory_order_seq_cst);
-            ready=ready_.load(std::memory_order_seq_cst);
-            if (ready<=index) return nullptr;
-        }
-        if (ready==SIZE_MAX) std::rethrow_exception(error_);
-        return &packed_[index]->mesh;
-    }
-    // The deterministic, single-threaded host has no deadline to service.
-    const WorldMeshPack &wait(std::size_t index) {
-        auto ready=ready_.load(std::memory_order_acquire);
-        while (ready<=index) {
-            ready_.wait(ready,std::memory_order_acquire);
-            ready=ready_.load(std::memory_order_acquire);
-        }
-        if (ready==SIZE_MAX) std::rethrow_exception(error_);
-        return packed_[index]->mesh;
-    }
-    void uploaded(std::size_t index) { packed_[index].reset(); }
-};
-
-class WorldMeshPacking {
-    using Job=std::shared_ptr<WorldMeshPreparation>;
-    std::mutex mutex_;
-    std::condition_variable changed_;
-    std::deque<std::weak_ptr<WorldMeshPreparation>> jobs_;
-    std::shared_ptr<WorldMeshPreparation::Staging> staging_=std::make_shared<WorldMeshPreparation::Staging>();
-    bool stopping_{};
-    void (*wake_)();
-    std::thread worker_;
-
-    void run() {
-        for (;;) {
-            std::weak_ptr<WorldMeshPreparation> pending;
-            {
-                std::unique_lock lock(mutex_);
-                changed_.wait(lock,[this] {return stopping_ || !jobs_.empty();});
-                if (stopping_) return;
-                pending=std::move(jobs_.front());
-                jobs_.pop_front();
-            }
-            try {
-                for(std::size_t i=0;;++i) {
-                    auto job=pending.lock();
-                    if(!job || i==job->sources.size())break;
-                    const auto geometry=job->sources[i].geometry;
-                    // Releasing the ticket here lets cancellation return its
-                    // earlier staging credits even while this thread is parked.
-                    job.reset();
-                    WorldMeshPreparation::Packed packed(*geometry);
-                    if(!staging_->claim(packed.mesh.size()))return;
-                    packed.credit=staging_;
-                    job=pending.lock();
-                    if(!job)break;
-                    packed.prepare();
-                    job->packed_[i].emplace(std::move(packed));
-                    job->publish(i+1,wake_);
-                }
-            } catch (...) {
-                if(auto job=pending.lock()) {
-                    job->error_=std::current_exception();
-                    job->publish(SIZE_MAX,wake_);
-                }
-            }
-        }
-    }
-
-public:
-    explicit WorldMeshPacking(void (*wake)()=nullptr)
-        :wake_(wake),worker_([this] {run();}) {}
-    ~WorldMeshPacking() {
-        {
-            std::lock_guard lock(mutex_);
-            stopping_=true;
-        }
-        changed_.notify_one();
-        staging_->stop();
-        worker_.join();
-    }
-
-    Job submit(std::vector<scene_source::WorldMeshResource> sources) {
-        auto job=std::make_shared<WorldMeshPreparation>(std::move(sources));
-        {
-            std::lock_guard lock(mutex_);
-            jobs_.push_back(job);
-        }
-        changed_.notify_one();
-        return job;
     }
 };
 

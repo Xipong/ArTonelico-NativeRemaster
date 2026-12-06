@@ -35,3 +35,22 @@ def test_boot_catalog_selects_installed_resource(tmp_path):
                     PROJECT/'tests/resources/installed_rpk_mount.cpp',
                     PROJECT/'native/at1_game_data_layout.cpp', '-o', exe], check=True)
     subprocess.run([exe, layout], check=True)
+
+
+def test_inflight_read_and_reopen_own_separate_layouts(tmp_path):
+    if sys.platform != 'linux':
+        import pytest
+        pytest.skip('controls Linux positioned I/O with the linker wrapper')
+    indices = []
+    for letter in ('A', 'B'):
+        root = tmp_path / letter
+        root.mkdir()
+        (root / 'payload').write_bytes(letter.encode() * 2048)
+        index = root / 'disc.at1layout'
+        index.write_text(f'AT1LAY01\n2048\t{"0"*64}\n0\t2048\t{"0"*64}\tpayload\n')
+        indices.append(index)
+    exe = tmp_path / 'reader'
+    subprocess.run(['g++', '-std=c++20', '-O2', '-pthread', '-I', PROJECT/'native',
+                    PROJECT/'tests/resources/layout_reader_lifetime.cpp',
+                    PROJECT/'native/at1_game_data_layout.cpp', '-Wl,--wrap=pread', '-o', exe], check=True)
+    subprocess.run([exe, *indices], check=True, timeout=15)

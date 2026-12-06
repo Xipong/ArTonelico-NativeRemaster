@@ -54,7 +54,7 @@ public:
         auto &slot = slots_[write_];
         if (slot.state.load(std::memory_order_acquire) != free) return Publish::full;
         const Ticket ticket{next_serial_++, write_};
-        slot.work.emplace(Item{stamp, std::move(group)});
+        slot.work.emplace(stamp, std::move(group));
         auto *const queued=unpublished ? &slot.work->group : nullptr;
         slot.serial = ticket.serial;
         slot.state.store(occupied, std::memory_order_release);

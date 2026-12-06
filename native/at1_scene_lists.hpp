@@ -94,7 +94,7 @@ inline std::shared_ptr<const scene_source::WorldGeometry> floor_geometry(unsigne
                 vertex.rgba=0x80808080u;
             }
             return true;
-        },(0x46ull<<56)|(record+16));
+        });
 }
 using FloorPlanes=std::array<scene_source::Vector,scene_source::floor_clip_capacity>;
 inline FloorPlanes floor_planes(unsigned count,unsigned origins,unsigned normals,bool authored) {
@@ -952,7 +952,7 @@ inline std::shared_ptr<const scene_source::WorldGeometry> fixed_field_geometry(u
                 vertex.rgba=0x80808080u;
             }
             return true;
-        },(0x46ull<<56)|(record+16));
+        });
 }
 
 struct FieldDirect {

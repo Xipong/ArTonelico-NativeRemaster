@@ -92,7 +92,13 @@ impl EncoderState {
             } else { access };
             native.buffer_barriers.push(barrier(from, dst));
         }
-        let source = if before.is_some() {
+        // A matched producer has just made its writes visible to every
+        // implicit boundary reader. If this read is itself covered there,
+        // future writers already wait for it through the ordinary boundary;
+        // carrying the producer forward would publish the same writes twice.
+        let covered_read = !writes(access.access)
+            && boundary.stage.contains(access.stage) && boundary.access.contains(access.access);
+        let source = if before.is_some() && !covered_read {
             buffer_access(access.stage | from.stage, access.access | from.access)
         } else { access };
         if buffer_hazard(source, boundary) {
@@ -125,15 +131,23 @@ impl EncoderState {
             old.image == texture.raw && same_range(old.subresource_range, range))
             .map(|index| native.pending_images.swap_remove(index));
         let from = before.map_or(boundary, |old| image_access(old.src_stage_mask, old.src_access_mask, old.old_layout));
-        if image_hazard(from, access) {
-            let dst = if before.is_some() && access.layout == boundary.layout {
+        let publish_boundary = before.is_some() && access.layout == boundary.layout;
+        let dependency = image_hazard(from, access);
+        if dependency {
+            let dst = if publish_boundary {
                 image_access(access.stage | boundary.stage, access.access | boundary.access, access.layout)
             } else { access };
             native.image_barriers.push(image_barrier(texture, range, from, dst));
         }
-        // Keep earlier write scopes for later implicit readers, even if this
-        // operation only reads or writes a rectangle inside the same range.
-        let source = if before.is_some() {
+        // A read already covered by the stable boundary needs no release
+        // when the dependency above also published all predecessor writes
+        // to that boundary, on the same subresources. Otherwise carry the
+        // predecessor scopes forward for later implicit readers.
+        let stable_read = dependency && publish_boundary
+            && !image_hazard(access, boundary)
+            && boundary.stage.contains(access.stage)
+            && boundary.access.contains(access.access);
+        let source = if before.is_some() && !stable_read {
             image_access(access.stage | from.stage, access.access | from.access, access.layout)
         } else { access };
         if image_hazard(source, boundary) {
@@ -151,32 +165,51 @@ impl EncoderState {
         }
         // Unmatched releases must run before this operation: render descriptor
         // and vertex inputs may consume the declared boundary without tracking.
-        native.buffer_barriers.append(&mut native.pending_buffers);
         native.image_barriers.append(&mut native.pending_images);
+        self.emit_ready_barriers();
+    }
+    // Image consumers prepare their dependencies first; an operation proven
+    // image-free can leave pending_images untouched for the actual consumer.
+    pub(super) unsafe fn emit_ready_barriers(&mut self) {
+        let native = self.native.as_mut().unwrap();
+        native.buffer_barriers.append(&mut native.pending_buffers);
         if !native.image_barriers.is_empty() || !native.buffer_barriers.is_empty() {
             native.packet.barriers(&self.raw, native.command, &native.buffer_barriers, &native.image_barriers);
             native.buffer_barriers.clear();
             native.image_barriers.clear();
         }
     }
-    pub(super) fn end_access(&mut self) {
-        // Keep only this operation's releases; the next operation may take
-        // over exact matching ranges. No command-list access history.
+    pub(super) fn end_buffer_access(&mut self) {
         let native = self.native.as_mut().unwrap();
         std::mem::swap(&mut native.pending_buffers, &mut native.buffer_releases);
+    }
+    pub(super) fn end_access(&mut self) {
+        // Keep only the last image or buffer operation's releases; the next
+        // consumer may take over exact matching ranges. No access history.
+        self.end_buffer_access();
+        let native = self.native.as_mut().unwrap();
         std::mem::swap(&mut native.pending_images, &mut native.image_releases);
     }
-    pub(super) unsafe fn finish(&mut self) -> Result<Recorded, vk::Result> {
+    pub(super) unsafe fn finish(&mut self, device: &Device) -> Result<Recorded, vk::Result> {
         if self.failed { return Err(vk::Result::ERROR_VALIDATION_FAILED_EXT); }
         self.emit_access_barriers();
-        let mut native = self.native.take().unwrap();
-        if native.packet.deferred { native.packet.replay(&self.raw, native.command); }
-        if let Err(error) = self.raw.end_command_buffer(native.command) {
-            self.native = Some(native);
-            return Err(error);
+        let native = self.native.as_mut().unwrap();
+        if native.packet.deferred && !native.packet.is_empty() {
+            if let Err(error) = native.begin(device) {
+                // A driver may have touched the pool before returning its error.
+                native.packet.deferred = false;
+                return Err(error);
+            }
+            native.packet.replay(&self.raw, native.command);
+        }
+        // A deferred list may contain only resource ownership, e.g. a
+        // reacquired drawable which already holds the requested picture.
+        // Its semaphore waits and signals still belong to the submission.
+        if !native.packet.deferred {
+            self.raw.end_command_buffer(native.command)?;
         }
         Ok(Recorded {
-            native: Some(native),
+            native: self.native.take(),
             recycle: self.recycle.clone(),
             raw: self.raw.clone(),
         })
@@ -299,23 +332,13 @@ pub unsafe extern "C" fn at1VkEncoderFinish(
         );
         return ptr::null_mut();
     }
-    let native = locked.native.as_mut().unwrap();
-    if native.packet.deferred {
-        if let Err(error) = native.begin(&encoder.device) {
-            // A driver may have touched the pool before returning its error.
-            native.packet.deferred = false;
-            locked.failed = true;
-            driver_error(&encoder.device, error);
-            return ptr::null_mut();
-        }
-    }
     let mut state = EncoderState {
         native: locked.native.take(),
         recycle: locked.recycle.clone(),
         raw: locked.raw.clone(),
         failed: false,
     };
-    match state.finish() {
+    match state.finish(&encoder.device) {
         Ok(recorded) => arc_handle(Arc::new(CommandBuffer {
             uploads: std::mem::take(&mut *encoder.uploads.get()),
             recorded: UnsafeCell::new(Some(recorded)),

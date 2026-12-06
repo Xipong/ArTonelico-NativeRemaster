@@ -170,17 +170,20 @@ pub(crate) struct ResourceCounters {
 }
 
 pub(crate) struct Device {
-    pub raw: ash::Device,
+    pub raw: Arc<ash::Device>,
     // A queue handle has one external synchronization domain. WSI never
     // locks staging, completion callbacks or the submission timeline.
     pub graphics_queue: Arc<Mutex<vk::Queue>>,
     pub present_queue: Arc<Mutex<vk::Queue>>,
     pub adapter: Arc<Adapter>,
     pub timeline: vk::Semaphore,
-    // Poll publishes the observed Vulkan timeline. Readers need no ownership
-    // of an unrelated upload allocation or in-progress driver submission.
+    // Native observations can precede receipt publication (a fast GPU can
+    // finish while vkQueueSubmit2 is still returning). Only poll publishes
+    // completed for the committed host ledger and releases its resources.
+    observed: std::sync::atomic::AtomicU64,
     pub completed: std::sync::atomic::AtomicU64,
     pub state: Mutex<commands::QueueState>,
+    pub submission: Mutex<commands::SubmitState>,
     pub uploads: Mutex<commands::UploadBatch>,
     pub encoder_pool: commands::EncoderPool,
     // The allocator's ash::Device is non-owning. Free its blocks before the
@@ -206,19 +209,46 @@ pub(crate) struct Device {
 unsafe impl Send for Device {}
 unsafe impl Sync for Device {}
 impl Device {
-    /// Seal pending writes in native submission order. Waiting
-    /// for the display must leave uploads free; waiting for uploads must leave
-    /// the native queue available to the display worker.
+    // All clients share proofs for the same monotonically increasing semaphore.
+    // Observing a receipt neither retires other owners nor fires callbacks.
+    pub(crate) unsafe fn observe_timeline(&self, target: u64) -> Result<u64, vk::Result> {
+        if self.lost.load(Ordering::Acquire) { return Err(vk::Result::ERROR_DEVICE_LOST); }
+        let known = self.observed.load(Ordering::Acquire);
+        if known >= target { return Ok(known); }
+        let value = self.raw.get_semaphore_counter_value(self.timeline)?;
+        Ok(self.observed.fetch_max(value, Ordering::AcqRel).max(value))
+    }
+
+    pub(crate) unsafe fn wait_for_timeline(&self, target: u64, timeout: u64) -> Result<bool, vk::Result> {
+        if timeout == 0 { return Ok(self.observe_timeline(target)? >= target); }
+        if self.lost.load(Ordering::Acquire) { return Err(vk::Result::ERROR_DEVICE_LOST); }
+        if self.observed.load(Ordering::Acquire) >= target { return Ok(true); }
+        let semaphores = [self.timeline];
+        let values = [target];
+        match self.raw.wait_semaphores(
+            &vk::SemaphoreWaitInfo::default().semaphores(&semaphores).values(&values), timeout,
+        ) {
+            Ok(()) => {
+                self.observed.fetch_max(target, Ordering::AcqRel);
+                Ok(true)
+            }
+            Err(vk::Result::TIMEOUT) => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// A live upload cut and submit order are acquired together. Waiting
+    /// for staging must leave sealed submissions free, and vice versa.
     pub fn lock_submission(&self) -> (
-        parking_lot::MutexGuard<'_, vk::Queue>,
+        parking_lot::MutexGuard<'_, commands::SubmitState>,
         parking_lot::MutexGuard<'_, commands::UploadBatch>,
     ) {
         loop {
-            let graphics = self.graphics_queue.lock();
+            let writer = self.submission.lock();
             if let Some(staged) = self.uploads.try_lock() {
-                return (graphics, staged);
+                return (writer, staged);
             }
-            drop(graphics);
+            drop(writer);
             drop(self.uploads.lock());
         }
     }
@@ -294,7 +324,10 @@ impl Drop for Device {
             // release/drain. This final idle is teardown only, never per frame.
             let _ = self.raw.device_wait_idle();
             *self.uploads.get_mut() = commands::UploadBatch::default();
-            self.state.get_mut().destroy(&self.raw);
+            *self.state.get_mut() = Default::default();
+            if let Some(mut timing) = self.submission.get_mut().timing.take() {
+                timing.destroy(&self.raw);
+            }
             commands::destroy_pool(&self.encoder_pool, self);
             if let Some(cache) = self.pipeline_cache.get_mut().take() {
                 self.raw.destroy_pipeline_cache(cache.raw, None);
@@ -959,13 +992,15 @@ unsafe fn open_device(
         .dynamic_color_state
         .then(|| ash::ext::extended_dynamic_state3::Device::load(&adapter.instance.raw, &raw));
     Ok(Arc::new(Device {
-        raw,
+        raw: Arc::new(raw),
         graphics_queue,
         present_queue,
         timeline,
         encoder_pool: Default::default(),
-        completed: std::sync::atomic::AtomicU64::new(0),
-        state: Mutex::new(commands::QueueState::new(timing)),
+        observed: Default::default(),
+        completed: Default::default(),
+        state: Default::default(),
+        submission: Mutex::new(commands::SubmitState::new(timing)),
         uploads: Mutex::new(commands::UploadBatch::default()),
         allocator: Mutex::new(ManuallyDrop::new(allocator)),
         image_allocator: Mutex::new(ManuallyDrop::new(image_allocator)),

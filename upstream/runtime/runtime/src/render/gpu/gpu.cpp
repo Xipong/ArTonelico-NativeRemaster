@@ -717,6 +717,7 @@ public:
     }
 
     void flush() {
+        if(pending.empty())return;
         for(const auto &upload:pending) {
             const auto &samples=upload.ink->samples;
             wt::write(g_device,upload.target.get(),upload.byte,samples.data(),samples.size()*4);
@@ -749,7 +750,7 @@ struct PaletteView {
 // not the lifetime of that draw's temporary binding, owns the prepared view.
 std::map<PaletteViewKey,PaletteView> g_palette_views;
 unsigned g_image_publications{};
-std::optional<::at1::display_resources::Turn> g_native_display;
+::at1::display_resources::Lease g_display_resources;
 struct SurfaceReadback {
     hw::SceneColorRead image;
     std::shared_ptr<const std::vector<std::uint8_t>> rgb;
@@ -1450,7 +1451,6 @@ void submit_visual(At1VkEncoder encoder,std::uint64_t frame,VisualTurn visual) {
     job.trace_route="visual";
     job.trace_frame=frame;
     job.trace_commands=0;
-    visual.surface->begin_submission();
     go();
 }
 }  // namespace post
@@ -1942,8 +1942,11 @@ SourceProgress submit_until(PresentationClock::time_point deadline) {
         }
         if(!hw::scene_plan_until(~0u,g_param_records,deadline))return SourceProgress::more;
     }
-    if(bounded) {
-        if(!can_record(SubmissionTurns::Work::source))
+    const bool device_work=card_work && hw::scene_needs_encoder();
+    if (!device_work) {
+        submission_turns.cancel(SubmissionTurns::Work::source);
+    } else if (bounded) {
+        if (!can_record(SubmissionTurns::Work::source))
             return post::try_idle() ? SourceProgress::waiting_gpu : SourceProgress::waiting_worker;
     } else {
         submission_turns.cancel(SubmissionTurns::Work::source);
@@ -1964,15 +1967,18 @@ SourceProgress submit_until(PresentationClock::time_point deadline) {
             g_hitch_now.arena_bytes+=g_arena.size()*4;
         }
         upload_data();
-        wt::write(g_device,g_params,0,g_param_records.data(),g_param_records.size()*kParamStride);
+        // Bank changes and clear-only source turns have no party parameters.
+        // An empty upload would take the native upload lock without a copy.
+        if(!g_param_records.empty())
+            wt::write(g_device,g_params,0,g_param_records.data(),g_param_records.size()*kParamStride);
         source_stage=SourceStage::uploaded;
     }
     std::optional<EncodeFrontierTrace> frontier;
     const auto source = tail_trace::source_frame;
     if (EncodeFrontierTrace::admit(source)) frontier.emplace(source,g_serial);
     auto *const trace = frontier ? &*frontier : nullptr;
-    At1VkEncoder enc;
-    {
+    At1VkEncoder enc{};
+    if (device_work) {
         wt::Scope s(wt::kEncoder);
         enc = at1VkBeginEncoding(g_device);
     }
@@ -2015,7 +2021,7 @@ SourceProgress submit_until(PresentationClock::time_point deadline) {
         j.trace_commands=finished ? g_commands.size() : 0;
         j.frontier_frame=trace ? trace->frame : 0;
         j.frontier_serial=trace ? trace->serial : 0;
-    } else at1VkEncoderRelease(enc);
+    } else if (enc) at1VkEncoderRelease(enc);
     if(finished) {
         if(card_work)hw::scene_submitted();
         g_commands={};
@@ -2279,7 +2285,7 @@ bool init(Mode m, const SurfaceTarget *target) {
     authored_scene::wide_geometry_owner.store(false,std::memory_order_release);
     if (m == Mode::off) return false;
     reset_native_images();
-    g_native_display.reset();hw::scene_surface_bindings({});
+    g_display_resources.reset();hw::scene_surface_bindings({});
     g_surface_readbacks={};
     struct Startup {
         bool completed = false;
@@ -2405,10 +2411,7 @@ bool init(Mode m, const SurfaceTarget *target) {
                      g_render_percent, rect.width, rect.height, size.width, size.height);
     }
     if (locale_ready.valid()) locale_ready.get();
-    {
-        std::lock_guard lock(at1::hud_source::mutex);
-        at1::hud_source::enabled.store(true,std::memory_order_release);
-    }
+    at1::hud_source::enabled.store(true,std::memory_order_release);
     g_mode = m;
     g_current_mode = m;
     if (m == Mode::primary) {
@@ -3207,11 +3210,6 @@ void retire_world_geometry(std::uint32_t begin,std::uint32_t bytes,scene_source:
     hw::scene_world_retire_range(begin,bytes,retired);
 }
 
-bool upload_world_mesh(const scene_source::WorldMeshResource &source,const hw::WorldMeshPack &packed,
-                       std::shared_ptr<hw::WorldMeshUpload> &progress) {
-    return hw::scene_world_upload(source,packed,progress);
-}
-
 void prepare_world_uv(const std::shared_ptr<scene_source::WorldUvValue> &value) {
     emit_all();
     hw::scene_position(static_cast<std::uint32_t>(g_commands.size()));
@@ -3250,15 +3248,9 @@ void upload_surface_rgb24(std::uint64_t resource,unsigned width,unsigned height,
 void upload_surface_pixels(std::uint64_t resource,unsigned width,unsigned height,
                            std::shared_ptr<const std::vector<std::uint32_t>> pixels,bool surround,
                            ::at1::display_resources::RasterLease raster) {
-    std::shared_ptr<at1::hd::Image> image;
-    if(pixels) {
-        image=std::make_shared<at1::hd::Image>();
-        image->width=width;image->height=height;image->format=4;
-        image->blocks=at1::hd::BlockPayload(std::move(pixels));
-    }
     flush_all();
     hw::scene_position(static_cast<std::uint32_t>(g_commands.size()));
-    hw::scene_surface_rgb24(resource,width,height,std::move(image),surround,std::move(raster));
+    hw::scene_surface_rgb24(resource,width,height,std::move(pixels),surround,std::move(raster));
 }
 
 void publish_image(const at1_tim2_transfer::Upload &source) {publish_image(source,nullptr);}
@@ -3327,7 +3319,7 @@ void image_state(ps2::state::Stream &state) {
 }
 
 void restore_display(const ::at1::display_resources::Turn *turn) {
-    g_native_display=turn ? std::optional{*turn} : std::nullopt;
+    g_display_resources=turn ? turn->resources : nullptr;
     std::array<hw::SceneSurfaceBinding,2> bindings{};
     if(turn)for(unsigned bank=0;bank<2;++bank)
         bindings[bank]={turn->resources->colors[bank].value,turn->resources->depth.value,
@@ -3346,7 +3338,6 @@ static void publish_target(const hw::SceneSurfaceBinding &target,
                                         target.color,g_batch.prims.size()/kPrimWords,std::chrono::microseconds(250));
         flush_all();
     }
-    hw::scene_surface_binding(target);
     hw::SceneBatch clear{};
     hw::SceneMaterial material{};
     using Raster = hw::SceneRasterState;
@@ -3392,7 +3383,7 @@ void publish_display(const ::at1::display_resources::Turn &turn) {
        turn.resources->spec!=source::SurfaceSpec{640,448,source::ColorFormat::rgb8,source::DepthFormat::unsigned16} ||
        turn.viewport!=source::Viewport{0,0,640,448})
         throw std::logic_error("invalid authored display resource");
-    g_native_display=turn;
+    g_display_resources=turn.resources;
     std::array<hw::SceneSurfaceBinding,2> bindings{};
     const auto source_frame=ps2::renderer::input_source_frame();
     const auto flags=turn.draw_bank | (unsigned(turn.initializing)<<1) | (unsigned(turn.clear.enabled)<<2);
@@ -3403,9 +3394,8 @@ void publish_display(const ::at1::display_resources::Turn &turn) {
         for(unsigned bank=0;bank<2;++bank) {
             bindings[bank]={turn.resources->colors[bank].value,turn.resources->depth.value,
                 PSMCT24,PSMZ16S,turn.resources->spec.width,turn.resources->spec.height};
-            hw::scene_surface_binding(bindings[bank]);
-            hw::scene_surface_owner(bindings[bank].color,turn.resources);
         }
+        hw::scene_display_bindings(turn.resources,bindings);
     }
     publish_target(bindings[turn.draw_bank],turn.viewport,turn.clear,turn.initializing,true);
 }
@@ -3419,6 +3409,7 @@ void publish_surface(const ::at1::surface_resources::Turn &turn) {
     const auto color=r.spec.color==C::rgba8 ? PSMCT32 : r.spec.color==C::rgb8 ? PSMCT24 : PSMCT16;
     const auto depth=r.spec.depth==D::unsigned32 ? PSMZ32 : r.spec.depth==D::unsigned24 ? PSMZ24 : PSMZ16S;
     const hw::SceneSurfaceBinding binding{r.color.value,r.depth.value,color,depth,r.spec.width,r.spec.height,false};
+    hw::scene_surface_binding(binding);
     publish_target(binding,turn.viewport,turn.clear,turn.initializing,false);
     hw::scene_surface_owner(binding.color,turn.resources);
 }
@@ -3526,8 +3517,11 @@ void collect_display() {
     const bool shown=require_presented(result->status,"visual",frame);
     if(auto *journal=host_presentation::visual_journal()) {
         const auto ns=[](auto value) {return std::chrono::duration_cast<std::chrono::nanoseconds>(value.time_since_epoch()).count();};
-        journal->push({image.output,frame,image.epoch,image.content,image.index,image.game_ns,
-            ns(image.begin),ns(image.submitted),ns(result->returned),shown,image.thread_cpu_ns,result->native_record_cpu_ns});
+        host_presentation::VisualSample sample{image.output,frame,image.epoch,image.content,image.index,image.game_ns,
+            ns(image.begin),ns(image.submitted),ns(result->returned),shown,image.thread_cpu_ns,result->native_record_cpu_ns};
+        sample.shown_source(result->retired, native_pointer_source_timeline(image.visible),
+                            image.timing.frame, image.timing.epoch, ns(image.timing.ready));
+        journal->push(sample);
     }
     acknowledge_present(image,shown,*result);
     if (shown) {
@@ -3878,6 +3872,13 @@ static void audit_scene(std::uint64_t frame,bool non_movie_source,
                  rect.width,rect.height,rect.x,rect.y,unsigned(non_movie_source),d[0],d[1],d[2],d[3],d[4],d[5],scene.reason());
 }
 
+void finish_source_hud(const at1::hud_source::FrameRoster &hud,bool wide) {
+    if (!g_pc_scene) return;
+    // Admit the last pending native batch before matching its source proof.
+    flush_all();
+    hw::scene_finish_hud(hud,wide);
+}
+
 void advance_blank_source(::at1::camera::AspectRatio next_aspect) {
     // No source image exists for this marker. Retire the older pending receipt
     // before acknowledging the blank source; it cannot re-admit stale UI.
@@ -3912,7 +3913,6 @@ void seal_pc_scene(PreparedSource &next,const DisplaySource &src,native_video::R
     };
     if (!g_pc_scene) fail("native scene recorder is unavailable");
     if (!src.native_color) fail("scanout has no source color identity");
-    hw::scene_party_finish_source(source_frame,target_wide);
     const auto scene=hw::scene_picture({src.native_color,src.width,src.height,source_frame},
         non_movie_source,audit);
     if (!scene.selected()) fail(scene.reason(),scene);
@@ -4347,6 +4347,7 @@ PictureAdmission present_scheduled_picture() {
         camera={sampled->identity,sampled->generation,sampled->source_sample,sampled->world_to_screen,sampled->x_scale};
     g_inflight_present_source.store(pending);
     g_present_inflight.store(true);
+    surface_worker->begin_submission(g_surface,drawable.texture);
     post::submit_visual(image_encoder.release(),g_picture.frame,
         {visual::rendered+1,sample.epoch,sample.time_ns,encode_begin,bool(reused),surface_worker.get()});
     const double cpu_end_ms=cpu_begin_ms > 0. ? hitch::thread_cpu_ms() : 0.;
@@ -4358,7 +4359,6 @@ PictureAdmission present_scheduled_picture() {
         encode_begin,{}, cpu_begin_ms > 0. && cpu_end_ms >= cpu_begin_ms
             ? static_cast<std::int64_t>((cpu_end_ms-cpu_begin_ms)*1e6) : -1, g_picture.timing,
         slot ? visual::output->submission(*slot,bool(reused)) : VisualSceneOutput::Submission{}};
-    surface_worker->present(g_surface,drawable.texture);
     return PictureAdmission::admitted;
 }
 
@@ -4402,7 +4402,7 @@ static void shutdown_native(bool process_exit) noexcept {
     g_pending_encounter_base={};
     g_window_pictures.reset();
     g_window_payload_pool.clear();
-    g_native_display.reset();
+    g_display_resources.reset();
     g_surface_readbacks={};
     g_capture_readback.reset();
     g_layered_ink={};

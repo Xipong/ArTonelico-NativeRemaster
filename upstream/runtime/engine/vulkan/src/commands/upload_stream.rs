@@ -86,6 +86,84 @@ mod tests {
 
     #[test]
     #[ignore = "requires a Vulkan 1.3+ device"]
+    fn promote_buffer_into_image_on_selected_upload_stream() {
+        unsafe {
+            let instance = at1VkCreateInstance(ptr::null());
+            let handle = at1VkCreateDevice(instance, ptr::null());
+            assert!(!handle.is_null());
+            let device = clone_handle::<Device, _>(handle);
+            let extent = At1VkExtent3D { width: 2, height: 2, depthOrArrayLayers: 1 };
+            let output = resources::create_buffer_named(device.clone(), 16, At1VkBufferUsage_CopyDst,
+                At1VkMemory_Readback, "image promotion output").unwrap();
+            let stream = at1VkDeviceCreateUploadStream(handle);
+
+            for scoped in [true, false] {
+                let encoder = at1VkBeginEncoding(handle);
+                if scoped {
+                    assert_eq!(at1VkEncoderSealPendingUploads(encoder), 1);
+                    assert_eq!(at1VkUploadStreamEnter(stream, encoder), 1);
+                }
+                let texture = at1VkDeviceCreateTexture(handle, &At1VkTextureDescriptor {
+                    size: extent, mipLevelCount: 1, format: At1VkTextureFormat_RGBA8Unorm,
+                    usage: At1VkTextureUsage_CopySrc | At1VkTextureUsage_CopyDst,
+                    ..Default::default()
+                });
+                assert!(!texture.is_null());
+                let destination = At1VkTexelCopyTextureInfo { texture, ..Default::default() };
+                let layout = At1VkTexelCopyBufferLayout { offset: 4, bytesPerRow: 12, rowsPerImage: 2 };
+                let source = resources::create_buffer_named(device.clone(), 24,
+                    At1VkBufferUsage_CopySrc | At1VkBufferUsage_CopyDst | At1VkBufferUsage_Storage,
+                    At1VkMemory_Upload, "image promotion source").unwrap();
+                let words = [0xaaaaaaaau32, 0x00112233, 0x40445566, 0xbbbbbbbb, 0x8099aabb, 0xffccddee]
+                    .map(|word| if scoped { word } else { !word });
+                let raw = Arc::as_ptr(&source).cast_mut().cast();
+                if scoped {
+                    ptr::copy_nonoverlapping(words.as_ptr(), source.mapped_ptr().unwrap().as_ptr().cast(), words.len());
+                    source.flush(0, 24).unwrap();
+                } else {
+                    // A preceding transfer, rather than a host write, supplies this source.
+                    assert_eq!(transfer::at1VkUploadBuffer(handle, raw, 0, words.as_ptr().cast(), 24), 1);
+                }
+                let invalid = At1VkTexelCopyBufferLayout { offset: 8, ..layout };
+                assert_eq!(transfer::at1VkUploadTextureFromBuffer(handle, &destination, raw, &invalid, &extent), 0);
+                assert_eq!(transfer::at1VkUploadTextureFromBuffer(handle, &destination, raw, &layout, &extent), 1);
+                let live_source = Arc::downgrade(&source);
+                drop(source);
+                assert!(live_source.upgrade().is_some());
+
+                if scoped {
+                    // Only the selected recorder owns the copy, with no staging allocation.
+                    let private = ref_handle::<UploadStream, _>(stream);
+                    assert!(private.batch.lock().pages.is_empty());
+                    assert!(device.uploads.lock().pending.is_none());
+                    assert_eq!(at1VkUploadStreamLeave(stream, encoder), 1);
+                }
+                transfer::at1VkEncoderCopyTextureToBuffer(encoder, &destination, &At1VkTexelCopyBufferInfo {
+                    buffer: Arc::as_ptr(&output).cast_mut().cast(), layout: Default::default(),
+                }, &extent);
+                at1VkTextureRelease(texture);
+                let commands = at1VkEncoderFinish(encoder);
+                at1VkEncoderRelease(encoder);
+                assert!(!commands.is_null());
+                let fence = queue::submit(&device, &[commands]);
+                at1VkCommandBufferRelease(commands);
+                assert_ne!(fence, 0);
+                assert!(queue::poll(&device, true, Some(fence)));
+                output.invalidate(0, 16).unwrap();
+                assert_eq!(*output.mapped_ptr().unwrap().as_ptr().cast::<[u32; 4]>(),
+                    [words[1], words[2], words[4], words[5]]);
+                assert!(live_source.upgrade().is_none());
+            }
+
+            at1VkUploadStreamRelease(stream);
+            drop((output, device));
+            at1VkDeviceRelease(handle);
+            at1VkInstanceRelease(instance);
+        }
+    }
+
+    #[test]
+    #[ignore = "requires a Vulkan 1.3+ device"]
     fn recorders_submit_only_their_own_uploads_and_keep_cancelled_initialization() {
         unsafe {
             let instance = at1VkCreateInstance(ptr::null());

@@ -5,6 +5,7 @@
 #include <future>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <stdexcept>
 #include <utility>
 #include <vector>
@@ -21,12 +22,26 @@ using Lease = std::shared_ptr<const Bytes>;
 class Cache {
     struct Job {
         std::promise<Lease> result;
-        std::shared_future<Lease> ready = result.get_future().share();
+        std::shared_future<Lease> ready;
+
+        Job() : ready(result.get_future().share()) {}
+    };
+    // Owned by the synchronous reader until it removes this request from
+    // the entry. Only the loader touches waiters after publishing ready.
+    struct Load {
+        std::size_t bytes;
+        const Lease *ready{};
+        std::optional<Job> waiters;
+        void notify(const Lease &result, const std::exception_ptr &failure) {
+            if (!waiters) return;
+            if (failure) waiters->result.set_exception(failure);
+            else waiters->result.set_value(result);
+            waiters.reset();
+        }
     };
     struct Entry {
         Lease resident;
-        std::size_t loading_bytes{};
-        std::shared_ptr<Job> waiters;
+        Load *loading{};
         Entry *older{}, *newer{};
     };
 public:
@@ -45,6 +60,7 @@ public:
             throw std::runtime_error("invalid resident archive member");
         try { validate(); }
         catch (...) { invalidate(ordinal); throw; }
+        Load load{bytes, nullptr, {}};
         std::shared_future<Lease> pending;
         {
             const std::lock_guard lock(mutex_);
@@ -58,15 +74,16 @@ public:
                 }
                 return entry.resident;
             }
-            if (entry.loading_bytes) {
-                if (entry.loading_bytes != bytes)
+            if (auto *active = entry.loading) {
+                if (active->bytes != bytes)
                     throw std::runtime_error("pending archive extent changed");
                 // A cold request runs synchronously. Allocate a shared result
                 // only when another caller really joins this particular load.
-                if (!entry.waiters) entry.waiters = std::make_shared<Job>();
-                pending = entry.waiters->ready;
+                if (active->ready) return *active->ready;
+                if (!active->waiters) active->waiters.emplace();
+                pending = active->waiters->ready;
             } else {
-                entry.loading_bytes = bytes;
+                entry.loading = &load;
             }
         }
         if (pending.valid()) return pending.get();
@@ -80,24 +97,33 @@ public:
             result = std::move(staging);
         } catch (...) { failure = std::current_exception(); }
 
-        std::shared_ptr<Job> waiters;
+        Lease retired;
         {
-            const std::lock_guard lock(mutex_);
+            std::unique_lock lock(mutex_);
             auto &entry = entries_[ordinal];
-            entry.loading_bytes = 0;
-            waiters = std::move(entry.waiters);
+            // The bytes passed final source validation. Other requesters can
+            // consume them as soon as the mutex opens, even while this owner
+            // still retires unrelated allocations to admit them to the LRU.
             if (result && bytes <= budget_) {
-                make_room(bytes);
-                entry.resident = result;
-                append(entry);
-                resident_bytes_ += bytes;
+                load.ready = &result;
+                while (entry.loading == &load && resident_bytes_ > budget_ - bytes) {
+                    retired = remove(*oldest_);
+                    if (resident_bytes_ <= budget_ - bytes) break;
+                    lock.unlock();
+                    load.notify(result, failure);
+                    retired.reset();
+                    lock.lock();  // recheck the current budget and LRU
+                }
+                if (entry.loading == &load) {
+                    entry.resident = result;
+                    append(entry);
+                    resident_bytes_ += bytes;
+                }
             }
+            if (entry.loading == &load) entry.loading = nullptr;
         }
-        if (failure) {
-            if (waiters) waiters->result.set_exception(failure);
-            std::rethrow_exception(failure);
-        }
-        if (waiters) waiters->result.set_value(result);
+        load.notify(result, failure);
+        if (failure) std::rethrow_exception(failure);
         return result;
     }
 
@@ -108,9 +134,16 @@ public:
 
 private:
     void invalidate(std::size_t ordinal) {
-        const std::lock_guard lock(mutex_);
-        auto &entry = entries_[ordinal];
-        if (entry.resident) remove(entry);
+        Lease retired;
+        {
+            const std::lock_guard lock(mutex_);
+            auto &entry = entries_[ordinal];
+            // A retry validated against the backing after this failure must
+            // start a fresh load. The old reader keeps its own immutable
+            // result but can neither install it nor erase its successor.
+            entry.loading = nullptr;
+            if (entry.resident) retired = remove(entry);
+        }
     }
 
     // entries_ has its final capacity at construction. Linking the occupied
@@ -130,14 +163,12 @@ private:
         else newest_ = entry.older;
     }
 
-    void remove(Entry &entry) {
+    // Detach ownership under the lock; the caller releases the backing
+    // allocation after other validation, hits and publications can proceed.
+    Lease remove(Entry &entry) {
         unlink(entry);
         resident_bytes_ -= entry.resident->size();
-        entry.resident.reset();
-    }
-
-    void make_room(std::size_t bytes) {
-        while (resident_bytes_ > budget_ - bytes) remove(*oldest_);
+        return std::move(entry.resident);
     }
 
     std::vector<Entry> entries_;

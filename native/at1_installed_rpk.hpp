@@ -52,8 +52,8 @@ struct MemberInfo {
 // The mount supplies an owning, persistent no-follow opening capability for
 // slash-separated paths relative to its physical RPK tree, including parents.
 // The opener returns the identity of the handle it just checked. Member
-// handles live only for admission or the current read. Live reads use the shared
-// mount lifetime lock and positioned I/O. Failed requests can dirty out; the
+// handles live only for admission or the current read. Each read retains its
+// mount and uses positioned I/O. Failed requests can dirty out; the
 // guest-facing caller stages bytes before publishing them.
 template<class Handle>
 class Bank {

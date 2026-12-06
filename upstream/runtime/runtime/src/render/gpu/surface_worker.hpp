@@ -53,10 +53,12 @@ public:
     }
     // There is exactly one acquired drawable. Its recorder can release the
     // source FIFO while native command recording and admission are pending.
-    void begin_submission() {
-        std::lock_guard lock(mutex_);
-        admitted_.store(0,std::memory_order_relaxed);
-        accepted_={};
+    void begin_submission(At1VkSurface surface, At1VkTexture image) {
+        surface_ = surface;
+        submitted_ = image;
+        receipt_retired_ = false;
+        admitted_.store(0, std::memory_order_relaxed);
+        phase_.store(Phase::submitting, std::memory_order_release);
     }
     static void admitted(At1VkSubmissionIndex index,void *userdata) {
         static_cast<SurfaceWorker *>(userdata)->admitted_.store(index,std::memory_order_release);
@@ -65,17 +67,10 @@ public:
         return admitted_.load(std::memory_order_acquire);
     }
     void accepted(Clock::time_point time,std::int64_t native_record_cpu_ns=-1) {
-        {
-            std::lock_guard lock(mutex_);
-            accepted_=time;
-            completion_.native_record_cpu_ns=native_record_cpu_ns;
-        }
-        changed_.notify_all();
-    }
-    void present(At1VkSurface surface, At1VkTexture image) {
-        surface_ = surface;
-        submitted_ = image;
-        receipt_retired_ = false;
+        // Queue submission is the last prerequisite for WSI. Publish the
+        // ready drawable once, after the driver has accepted its commands.
+        completion_.submitted = time;
+        completion_.native_record_cpu_ns = native_record_cpu_ns;
         dispatch(Phase::presenting);
     }
     // Configuration can retire an unused image through QueuePresent. Its
@@ -125,7 +120,7 @@ public:
     }
     bool busy() const {
         const auto phase = phase_.load(std::memory_order_acquire);
-        return working(phase);
+        return phase == Phase::submitting || working(phase);
     }
     void wait() {
         std::unique_lock lock(mutex_);
@@ -153,7 +148,7 @@ public:
         dispatch(Phase::discarding);
     }
 private:
-    enum class Phase { idle, acquiring, acquired, presenting, presented, configuring, replacing, replaced, discarding, stop };
+    enum class Phase { idle, acquiring, acquired, submitting, presenting, presented, configuring, replacing, replaced, discarding, stop };
     static bool working(Phase phase) {
         return phase == Phase::acquiring || phase == Phase::presenting ||
                phase == Phase::configuring || phase == Phase::replacing || phase == Phase::discarding;
@@ -182,11 +177,6 @@ private:
                 acquisition_.elapsed = Clock::now() - start;
                 dispatch(Phase::acquired);
             } else if (phase == Phase::presenting) {
-                {
-                    std::unique_lock lock(mutex_);
-                    changed_.wait(lock,[this] {return accepted_!=Clock::time_point{};});
-                    completion_.submitted=accepted_;
-                }
                 completion_.status = at1VkSurfacePresent(surface_);
                 completion_.returned = Clock::now();
                 at1VkTextureRelease(std::exchange(submitted_, nullptr));
@@ -220,7 +210,6 @@ private:
     At1VkSurface surface_{};
     At1VkTexture submitted_{};
     std::atomic<At1VkSubmissionIndex> admitted_{};
-    Clock::time_point accepted_{};
     std::uint64_t frame_{};
     At1VkInstance instance_{};
     At1VkSurfaceDescriptor descriptor_{};

@@ -4,10 +4,10 @@
 #include <span>
 #include <vector>
 
-namespace ps2::renderer::gpu::hw { struct SceneColorRead; }
+namespace ps2::renderer::gpu::hw { struct CapturedSceneColor; }
 
 namespace at1::display_resources {
-using RasterLease=std::shared_ptr<const ps2::renderer::gpu::hw::SceneColorRead>;
+using RasterLease=std::shared_ptr<const ps2::renderer::gpu::hw::CapturedSceneColor>;
 
 // A band draw samples a rectangle of the immutable captured color while
 // retaining the original band geometry and material state.

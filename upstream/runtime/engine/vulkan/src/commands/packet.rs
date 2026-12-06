@@ -79,12 +79,26 @@ pub(super) struct PassBegin {
     pub stencil: Option<vk::RenderingAttachmentInfo<'static>>,
 }
 impl PassBegin {
-    unsafe fn record(&self, raw: &ash::Device, cb: vk::CommandBuffer) {
+    unsafe fn record(&self, raw: &ash::Device, cb: vk::CommandBuffer, clear_rects: &[vk::ClearRect]) {
         let mut info = vk::RenderingInfo::default().render_area(self.area).layer_count(1)
             .color_attachments(&self.colors[..self.count]);
         if let Some(depth) = &self.depth { info = info.depth_attachment(depth); }
         if let Some(stencil) = &self.stencil { info = info.stencil_attachment(stencil); }
         raw.cmd_begin_rendering(cb, &info);
+        if !clear_rects.is_empty() {
+            let mut attachments = smallvec::SmallVec::<[vk::ClearAttachment; COLOR_PLANES + 1]>::new();
+            for (slot, color) in self.colors[..self.count].iter().enumerate() {
+                if color.image_view != vk::ImageView::null() {
+                    attachments.push(vk::ClearAttachment::default().aspect_mask(vk::ImageAspectFlags::COLOR)
+                        .color_attachment(slot as u32).clear_value(color.clear_value));
+                }
+            }
+            if let Some(depth) = &self.depth {
+                attachments.push(vk::ClearAttachment::default().aspect_mask(vk::ImageAspectFlags::DEPTH)
+                    .clear_value(depth.clear_value));
+            }
+            raw.cmd_clear_attachments(cb, &attachments, clear_rects);
+        }
     }
 }
 
@@ -92,6 +106,7 @@ enum Entry {
     Command(Command),
     ImageCopy(usize),
     Begin(usize),
+    BeginClear(usize, Range<usize>),
     Barriers(Range<usize>, Range<usize>),
     Sets(vk::PipelineBindPoint, vk::PipelineLayout, u32, Range<usize>, Range<usize>),
 }
@@ -104,6 +119,7 @@ pub(super) struct Packet {
     sets: Vec<vk::DescriptorSet>,
     offsets: Vec<u32>,
     passes: Vec<PassBegin>,
+    clear_rects: Vec<vk::ClearRect>,
     copies: Vec<ImageCopy>,
 }
 fn append<T: Copy>(dst: &mut Vec<T>, values: &[T]) -> Range<usize> {
@@ -112,6 +128,7 @@ fn append<T: Copy>(dst: &mut Vec<T>, values: &[T]) -> Range<usize> {
     first..dst.len()
 }
 impl Packet {
+    pub(super) fn is_empty(&self) -> bool { self.entries.is_empty() }
     pub unsafe fn barriers(&mut self, raw: &ash::Device, cb: vk::CommandBuffer,
         buffers: &[vk::BufferMemoryBarrier2<'static>], images: &[vk::ImageMemoryBarrier2<'static>]) {
         if self.deferred {
@@ -136,7 +153,8 @@ impl Packet {
             match entry {
                 Entry::Command(op) => op.record(raw, cb),
                 Entry::ImageCopy(i) => self.copies[*i].record(raw, cb),
-                Entry::Begin(i) => self.passes[*i].record(raw, cb),
+                Entry::Begin(i) => self.passes[*i].record(raw, cb, &[]),
+                Entry::BeginClear(i, rects) => self.passes[*i].record(raw, cb, &self.clear_rects[rects.clone()]),
                 Entry::Barriers(b, i) => raw.cmd_pipeline_barrier2(cb, &vk::DependencyInfo::default()
                     .buffer_memory_barriers(&self.buffers[b.clone()]).image_memory_barriers(&self.images[i.clone()])),
                 Entry::Sets(p, l, first, s, o) =>
@@ -152,6 +170,7 @@ impl Packet {
         self.sets.clear();
         self.offsets.clear();
         self.passes.clear();
+        self.clear_rects.clear();
         self.copies.clear();
         self.deferred = false;
     }
@@ -163,12 +182,15 @@ impl EncoderState {
         if native.packet.deferred { native.packet.entries.push(Entry::Command(op)); }
         else { op.record(&self.raw, native.command); }
     }
-    pub(super) unsafe fn begin_rendering(&mut self, pass: PassBegin) {
+    pub(super) unsafe fn begin_rendering(&mut self, pass: PassBegin, clear_rects: &[vk::ClearRect]) {
         let native = self.native.as_mut().unwrap();
         if native.packet.deferred {
-            native.packet.entries.push(Entry::Begin(native.packet.passes.len()));
+            let index = native.packet.passes.len();
+            let entry = if clear_rects.is_empty() { Entry::Begin(index) }
+                else { Entry::BeginClear(index, append(&mut native.packet.clear_rects, clear_rects)) };
+            native.packet.entries.push(entry);
             native.packet.passes.push(pass);
-        } else { pass.record(&self.raw, native.command); }
+        } else { pass.record(&self.raw, native.command, clear_rects); }
     }
     pub(super) unsafe fn copy_image(&mut self, op: ImageCopy) {
         let native = self.native.as_mut().unwrap();

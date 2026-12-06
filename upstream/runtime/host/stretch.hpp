@@ -51,6 +51,7 @@ public:
 private:
     bool step(double tempo);
     void publish_keep();
+    void copy_out(std::int64_t from, std::int16_t *out, std::size_t frames) const;
     std::int16_t at(std::int64_t frame, int channel) const { return ring_[static_cast<std::size_t>(frame & kMask) * 2 + channel]; }
 
     static constexpr std::int64_t kCapacity = 1 << 17;  // 2.7 s
@@ -64,7 +65,7 @@ private:
     std::int64_t cont_ = 0;       // stretching: where the sound of the last step goes on by itself
     std::int16_t pend_[kHop * 2];
     int pend_pos_ = 0, pend_len_ = 0;
-    std::vector<float> mono_, ref_, coarse_ref_, coarse_cand_, fade_in_;
+    std::vector<float> coarse_ref_, coarse_cand_, fade_in_;
 };
 
 struct PipeConfig {
@@ -183,7 +184,7 @@ private:
         double alive;
         std::uint64_t pushed;
     };
-    std::vector<Mark> marks_;
+    std::array<Mark, 512> marks_;
     std::size_t marks_next_ = 0, marks_count_ = 0;
     double alive_ = 0.0, last_push_t_ = -1.0, wait_since_ = 0.0;
     double pace_limit_ms_, pace_frame_time_ = -1.0;

@@ -60,7 +60,7 @@ void submitted(ps2::at1_desktop_pointer::Coordinator &co,
     if(pg::active.identity.source==frame && !pg::parts)pg::issue();
     co.on_frame_submitted(ram,frame,aspect);
     auto &image=images[frame%images.size()];image={frame,{}};
-    const auto source=pg::find(frame);
+    const auto source=at1::hud_source::seal_roster(frame).pointer;
     if(!recorded || !source)return;
     pg::Roster roster;
     for(unsigned i=0;i<source->parts;++i)

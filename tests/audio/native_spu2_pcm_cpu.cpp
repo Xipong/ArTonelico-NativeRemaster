@@ -42,6 +42,32 @@ void host_spans() {
         }
     }
 }
+void noise_resume() {
+    // Run a core with no noise consumer alongside an audible reference, then
+    // enable a consumer after arbitrary clock changes and compare every sample.
+    spu::Core audible, quiet;
+    constexpr auto level = spu::kNoiseLevel >> 1, timer = spu::kNoiseTimer >> 1;
+    std::int16_t expected[spu::kBatch], resumed[spu::kBatch];
+    bool exact = true;
+    for (unsigned clock = 0; clock < 64; ++clock) {
+        const int reload = 0x20000 >> (clock >> 2);
+        for (int initial : {-3 * reload, -1, 0, 1, 128, 224, reload - 1, reload, reload + 1}) {
+            quiet.regs[level] = audible.regs[level] = 0x8631;
+            quiet.regs[timer] = audible.regs[timer] = static_cast<std::uint16_t>(initial);
+            quiet.regs[timer + 1] = audible.regs[timer + 1] = static_cast<std::uint32_t>(initial) >> 16;
+            for (unsigned batch = 0; batch < 17; ++batch) {
+                quiet.attr = audible.attr = static_cast<std::uint16_t>(((clock + batch / 3) % 64) << 8);
+                spu::run_noise(audible, expected);
+                const bool listen = (batch % 3) == 2;
+                spu::run_noise(quiet, listen ? resumed : nullptr);
+                exact &= std::equal(audible.regs + level, audible.regs + timer + 2, quiet.regs + level);
+                if (listen) exact &= std::equal(std::begin(expected), std::end(expected), resumed);
+            }
+        }
+    }
+    fixture::check(exact, "silent noise clocks preserve every register and resume with identical PCM at every rate");
+}
+
 void refill(unsigned id) {
     spu::reset();
     constexpr unsigned reads[] = {0, 1, 255, 257, 509};
@@ -87,6 +113,7 @@ void refill(unsigned id) {
 int main() {
     for (unsigned i = 0; i < ps2::iop::kRamSize; ++i) ps2::iop::g_ram[i] = std::uint8_t(i * 53 + (i >> 7));
     host_spans();
+    noise_resume();
     for (unsigned id = 0; id < 120; ++id) refill(id);
     std::printf("native PCM refill contract: %u/%u passed\n", fixture::checks - fixture::failed, fixture::checks);
     return fixture::failed ? 1 : 0;

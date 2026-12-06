@@ -82,7 +82,7 @@ public:
             auto &slot = slots_[i];
             if (slot.serial.load(std::memory_order_acquire)) continue;
             const Ticket ticket{next_serial_++, i};
-            slot.work.emplace(Item{stamp, std::move(group)});
+            slot.work.emplace(stamp, std::move(group));
             slot.serial.store(ticket.serial, std::memory_order_release);
             if (std::invoke(std::forward<Post>(post), ticket)) {
                 next_slot_=(i+1)%slots_.size();

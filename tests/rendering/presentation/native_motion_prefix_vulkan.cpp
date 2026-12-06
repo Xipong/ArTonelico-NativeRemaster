@@ -90,6 +90,8 @@ extern "C" At1VkSubmissionIndex __wrap_at1VkSubmitWithAdmission(At1VkDevice devi
     return __real_at1VkSubmitWithAdmission(device,count,commands,admitted,userdata);
 }
 
+#include "scheduled_picture_vulkan.inc"
+
 namespace ps2::renderer::gpu {
 static void staged_source_during_visual_submit() {
     using namespace ::at1::display_resources;
@@ -110,9 +112,14 @@ static void staged_source_during_visual_submit() {
     input_desc.usage=At1VkBufferUsage_CopySrc|At1VkBufferUsage_CopyDst;
     Buffer input(at1VkDeviceCreateBuffer(g_device,&input_desc),at1VkBufferRelease);
     need(bool(input),"create visual copy source");
+    At1VkSurfaceImpl target{1,1};
     SurfaceWorker surface(nullptr);
     ::at1::vulkan::UploadStream stream(g_device);
     for (bool source_first:{false,true}) {
+        surface.acquire(&target);
+        surface.wait();
+        const auto acquired=surface.take_image();
+        need(acquired && acquired->image.texture,"acquire controlled Vulkan drawable");
         const std::uint32_t visual=11,source=source_first ? 33 : 22;
         const auto record_visual=[&] {
             need(can_record(SubmissionTurns::Work::visual),"reserve visual recording credit");
@@ -122,6 +129,7 @@ static void staged_source_during_visual_submit() {
             if (!source_first) at1VkUploadBuffer(g_device,input.get(),0,&visual,sizeof visual);
             at1VkEncoderCopyBufferToBuffer(encoder,input.get(),0,buffer.get(),0,4);
             uploads.seal();
+            surface.begin_submission(&target,acquired->image.texture);
             post::submit_visual(encoder,1,{1,1,1,SurfaceWorker::Clock::now(),false,&surface});
         };
         const auto record_source=[&] {
@@ -161,6 +169,11 @@ static void staged_source_during_visual_submit() {
         const auto visual_index=surface.admission();
         held.release_driver.release();
         held.finish();
+        surface.wait();
+        const auto shown=surface.take_completion();
+        need(shown && shown->status==At1VkStatus_Success && !shown->retired &&
+             shown->submitted!=SurfaceWorker::Clock::time_point{} && shown->returned>=shown->submitted,
+             "retire the exact admitted drawable after queue submission");
         need(older_unpolled && both_recorded && visual_index && !held.timed_out,
              "both encoders must finish CPU handoff while the first recording is held");
         wait_idle();
@@ -179,6 +192,7 @@ static void staged_source_during_visual_submit() {
              std::ranges::all_of(rgba,[source](unsigned pixel) {return (pixel&0xffffffu)==source*0x010101u;}),
              "source color must contain every physical raster pixel");
     }
+    at1VkTextureRelease(std::exchange(scheduled_drawable,nullptr));
     restore_display(nullptr);
     hw::scene_reset(true);
 }
@@ -1334,9 +1348,11 @@ void partial_replay_snapshot_pixels() {
     const auto result=gpu::make_buffer(sizeof(Readback),At1VkBufferUsage_Storage|At1VkBufferUsage_CopySrc);
     At1VkDescriptorSetEntry entries[]{AT1_VK_DESCRIPTOR_SET_ENTRY_INIT,AT1_VK_DESCRIPTOR_SET_ENTRY_INIT,AT1_VK_DESCRIPTOR_SET_ENTRY_INIT};
     for(unsigned i=0;i<std::size(entries);i++) entries[i].binding=i;
-    const auto &shadow=*LV.replay_scratch.shadow;
-    entries[0].textureView=shadow.texture;
-    entries[1].textureView=scratch->depth_owner->snapshot;
+    auto &feedback=replay_feedback(false,width,height);
+    const std::array snapshots{feedback.image(feedback.color,At1VkTextureFormat_RGBA8Unorm),
+                               feedback.image(feedback.depth,At1VkTextureFormat_R32Uint)};
+    entries[0].textureView=snapshots[0];
+    entries[1].textureView=snapshots[1];
     entries[2].buffer=result;entries[2].size=sizeof(Readback);
     auto binds=AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;
     binds.layout=layout;binds.entryCount=std::size(entries);binds.entries=entries;
@@ -1349,7 +1365,6 @@ void partial_replay_snapshot_pixels() {
     const At1VkExtent3D pixel{1,1,1};
     const std::array observed{std::array{17u,11u},std::array{23u,37u},
                               std::array{18u,11u},std::array{3199u,1799u}};
-    const std::array snapshots{shadow.texture,scratch->depth_owner->snapshot};
     for(const auto point:observed)for(unsigned plane=0;plane<snapshots.size();++plane) {
         auto destination=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;
         destination.texture=snapshots[plane];destination.origin={point[0],point[1],0};
@@ -1377,8 +1392,8 @@ void partial_replay_snapshot_pixels() {
             need(pass,"write the reference color and exact Z planes");
             at1VkRenderPassEnd(pass);
         }
-        copy_snapshot_box(encoder,{x,y,1,1},source->color,shadow.texture,
-                          source->depth_owner->integer,scratch->depth_owner->snapshot);
+        copy_snapshot_box(encoder,{x,y,1,1},source->color,snapshots[0],
+                          source->depth_owner->integer,snapshots[1]);
         At1VkComputeDispatch dispatch{};
         dispatch.pipeline=pipeline;
         dispatch.sets[0]={group,0,nullptr};
@@ -1386,7 +1401,7 @@ void partial_replay_snapshot_pixels() {
         dispatch.workgroups[1]=1;
         dispatch.workgroups[2]=1;
         const At1VkComputeUse uses[]{
-            {.image=shadow.texture}, {.image=scratch->depth_owner->snapshot},
+            {.image=snapshots[0]}, {.image=snapshots[1]},
             {.buffer=result,.writable=true}};
         at1VkEncoderDispatch(encoder,&dispatch,1,uses,std::size(uses));
 
@@ -1680,7 +1695,7 @@ void seed_pool_fixture() {
         const auto lease=std::make_shared<int>();
         g.sealed_color=lease;
         const auto op=begin_prefix(encoder,g,token,layout);
-        live::publish_visual_scene(encoder,op);
+        live::publish_visual_scene(op);
         auto frame=hw::take_visual_scene(token,layout,std::int64_t(token)*16'666'666);
         need(frame && frame->scene && frame->target,"real sealed native endpoint");
         return std::move(*frame);
@@ -1851,9 +1866,7 @@ void scene_fork_liveness_fixture() {
         if(mode==Case::prefix)
             need(bool(scene_attachment_for_color(fixture_color).color),"open a distinct preserving prefix");
         if(mode==Case::rgb24) {
-            auto image=std::make_shared<at1::hd::Image>();
-            image->width=width;image->height=height;image->format=4;
-            image->blocks=std::vector<std::uint32_t>(plane,next_color&0xffffffu);
+            auto image=std::make_shared<const std::vector<std::uint32_t>>(plane,next_color&0xffffffu);
             scene_surface_rgb24(fixture_color,width,height,std::move(image));
         } else if(mode==Case::depth) {
             auto depth=seed;
@@ -2137,7 +2150,7 @@ void scene_fork_liveness_fixture() {
         // A later layout can select this old color without changing the
         // coordinate chart that owns its pending geometry.
         ++seal.picture_layout;
-        publish_visual_scene(encoder,seal);
+        publish_visual_scene(seal);
         need(!take_visual_scene(seal.picture+1,seal.picture_layout,source_ns),"reject the wrong display token");
         auto deferred=take_visual_scene(seal.picture,seal.picture_layout,source_ns+17'000'000);
         need(deferred && deferred->scene && deferred->target->layout().generation==layout && deferred->fixed_sample_ns==source_ns &&
@@ -2153,7 +2166,7 @@ void scene_fork_liveness_fixture() {
         for(const bool continuous:{true,false}) {
             ++seal.picture;
             seal.motion_epoch=continuous ? LV.motion_epoch : 0;
-            publish_visual_scene(encoder,seal);
+            publish_visual_scene(seal);
             auto physical=take_visual_scene(seal.picture,seal.picture_layout,source_ns+34'000'000);
             need(physical && !physical->scene && physical->source_pixels_current &&
                  physical->target && physical->target->color()==bank->color &&
@@ -2164,7 +2177,7 @@ void scene_fork_liveness_fixture() {
         ++seal.picture;
         bank->visual_dirty=true;
         bool rejected=false;
-        try { publish_visual_scene(encoder,seal); }
+        try { publish_visual_scene(seal); }
         catch (const std::runtime_error &) { rejected=true; }
         need(rejected,"reject a dirty surface with no authored composition");
         bank->visual_dirty=false;
@@ -2280,7 +2293,6 @@ void scene_fork_recycled_color_fixture() {
 
 #ifndef AT1_NATIVE_PC_ONLY
 #include "../textures/resident_texture_alias_vulkan.cpp"
-#include "scheduled_picture_vulkan.inc"
 #endif
 
 int main(int argc,char **argv) try {

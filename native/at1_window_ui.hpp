@@ -111,16 +111,32 @@ struct PresentTicket {
     bool operator==(const PresentTicket &) const = default;
 };
 inline std::mutex display_mutex;
+// Only resize writes the viewport, under both locks. A receipt uses the
+// display lock; a layout reader refreshes its local copy under the viewport
+// lock once per actual change. Neither reader can block the other.
+inline std::mutex viewport_mutex;
 inline ui_coordinates::DisplayMetrics current_display{};
+inline std::atomic<std::uint64_t> viewport_publication{};
 inline std::array<PresentTicket,2> displayed_tickets{}; // HUD, then modal
 inline bool same_display(const ui_coordinates::DisplayMetrics &a,const ui_coordinates::DisplayMetrics &b);
+inline ui_coordinates::DisplayMetrics display() {
+    thread_local ui_coordinates::DisplayMetrics observed;
+    thread_local std::uint64_t revision{};
+    const auto published=viewport_publication.load(std::memory_order_acquire);
+    if (published!=revision) {
+        std::lock_guard lock(viewport_mutex);
+        observed=current_display;
+        revision=viewport_publication.load(std::memory_order_relaxed);
+    }
+    return observed;
+}
 inline void publish_display(ui_coordinates::DisplayMetrics value) {
     std::lock_guard lock(display_mutex);
-    if(!same_display(value,current_display))displayed_tickets={};
+    if (same_display(value,current_display)) return;
+    std::lock_guard layout_lock(viewport_mutex);
     current_display=value;
-}
-inline ui_coordinates::DisplayMetrics display() {
-    std::lock_guard lock(display_mutex);return current_display;
+    displayed_tickets={};
+    viewport_publication.fetch_add(1,std::memory_order_release);
 }
 inline ui_coordinates::CanvasSpace space() { return ui_coordinates::make_canvas(display()); }
 inline bool same_display(const ui_coordinates::DisplayMetrics &a,const ui_coordinates::DisplayMetrics &b) {

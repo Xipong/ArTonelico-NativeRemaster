@@ -104,6 +104,8 @@ bool display(const DisplaySource &source,std::vector<std::uint32_t>&,unsigned&,u
 bool surface_available=true;
 unsigned blanks{};
 bool has_surface(){return surface_available;}
+std::vector<at1::hud_source::FrameRoster> received_hud;
+void finish_source_hud(const at1::hud_source::FrameRoster &hud,bool) {received_hud.push_back(hud);}
 void advance_blank_source(::at1::camera::AspectRatio){++blanks;}
 int scanned_aspect=-1;
 SourceProgress source_progress=SourceProgress::complete;
@@ -382,6 +384,33 @@ void blank_sources() {
         assert(pointer_receipts.back()==std::make_pair(native_pointer_source(epoch,fixture_frame),false));
     }
     assert(gpu::blanks==6);
+
+    // Hold the real FIFO consumer for twelve source ticks. The admitted HUD
+    // parts and the actions attached to each picture must survive the stall.
+    namespace hud=at1::hud_source;
+    namespace pg=at1::presented_geometry;
+    const auto first=fixture_frame;
+    for(unsigned i=0;i<12;++i,++fixture_frame) {
+        const hud::ScenePartyTicket ticket{900+i,fixture_frame,hud::epoch.load(),{}};
+        assert(hud::begin_party(ticket));
+        hud::publish_party(ticket,i+1);
+        pg::begin({fixture_frame,90,7,0,13},ticket.epoch);
+        assert(pg::issue()==0);
+        pg::Source source;
+        source.ticket=pg::active;source.actions=std::make_shared<const unsigned>(i);
+        pg::add(source,{10,20,110,70});
+        assert(pg::publish(std::move(source)));
+        ps2::renderer::post_present();
+    }
+    assert(gpu::received_hud.empty());
+    for(unsigned i=0;i<12;++i) {
+        assert(ps2::renderer::render_pending(true,{},1000)==ps2::Rendered::presented);
+        const auto &hud=gpu::received_hud.at(i);
+        assert(hud.frame==first+i && hud.party.ticket.invocation==900+i && hud.party.count==i+1);
+        assert(hud.pointer && hud.pointer->ticket.identity.source==first+i &&
+               *std::static_pointer_cast<const unsigned>(hud.pointer->actions)==i);
+    }
+    assert(queue::render().empty());
 }
 
 void display_control() {

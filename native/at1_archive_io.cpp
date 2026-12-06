@@ -90,33 +90,38 @@ public:
     }
 
     std::future<Lease> submit(disc::ArchiveRead source, std::uint32_t bytes) {
-        const std::lock_guard lock(mutex_);
-        Job job{std::move(source), bytes, {}};
-        auto result = job.result.get_future();
-        if (!thread_.joinable()) thread_ = std::thread([this] { run(); });
-        // The only previous queued job can belong to a canceled timeline.
-        next_.emplace(std::move(job));
+        std::optional<Job> job(std::in_place, std::move(source), bytes, std::promise<Lease>{});
+        auto result = job->result.get_future();
+        {
+            const std::lock_guard lock(mutex_);
+            if (!thread_.joinable()) thread_ = std::thread([this] { run(); });
+            // A displaced job belongs to a canceled timeline. Its source may
+            // be the last owner of a whole mount, not just of one request.
+            next_.swap(job);
+        }
         ready_.notify_one();
         return result;
     }
 
     void cancel_queued() {
+        std::optional<Job> retired;
         const std::lock_guard lock(mutex_);
-        next_.reset();
+        next_.swap(retired);
     }
 
 private:
     void run() {
-        std::unique_lock lock(mutex_);
         for (;;) {
-            ready_.wait(lock, [&] { return stopping_ || next_.has_value(); });
-            if (stopping_) return;
-            auto job = std::move(*next_);
-            next_.reset();
-            lock.unlock();
-            try { job.result.set_value(read(job.source, job.bytes)); }
-            catch (...) { job.result.set_exception(std::current_exception()); }
-            lock.lock();
+            std::optional<Job> job;
+            {
+                std::unique_lock lock(mutex_);
+                ready_.wait(lock, [&] { return stopping_ || next_.has_value(); });
+                if (stopping_) return;
+                next_.swap(job);
+            }
+            try { job->result.set_value(read(job->source, job->bytes)); }
+            catch (...) { job->result.set_exception(std::current_exception()); }
+            // Release the completed source before reacquiring the slot lock.
         }
     }
 

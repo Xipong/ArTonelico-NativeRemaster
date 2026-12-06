@@ -111,8 +111,9 @@ enum Keep {
     Upload(Arc<Buffer>),
 }
 
-/// Idle pools contain Vulkan handles and reusable CPU capacity, never device leases.
-pub(crate) type EncoderPool = Arc<Mutex<Vec<PooledEncoder>>>;
+// The pool owns each native recorder allocation for its entire lifetime. A submission
+// transfers the box, including its packet and resource leases, without moving them.
+pub(crate) type EncoderPool = Arc<Mutex<Vec<Box<PooledEncoder>>>>;
 #[derive(Default)]
 pub(crate) struct PooledEncoder {
     pool: vk::CommandPool,
@@ -154,9 +155,9 @@ impl Drop for UploadLease {
     }
 }
 struct Recorded {
-    native: Option<PooledEncoder>,
+    native: Option<Box<PooledEncoder>>,
     recycle: EncoderPool,
-    raw: ash::Device,
+    raw: Arc<ash::Device>,
 }
 impl Drop for Recorded {
     fn drop(&mut self) {
@@ -185,9 +186,9 @@ impl Drop for Recorded {
     }
 }
 struct EncoderState {
-    native: Option<PooledEncoder>,
+    native: Option<Box<PooledEncoder>>,
     recycle: EncoderPool,
-    raw: ash::Device,
+    raw: Arc<ash::Device>,
     failed: bool,
 }
 /// A recorder has one CPU owner, transferred only at the engine handoff.
@@ -239,12 +240,12 @@ impl UploadCut {
 
     // Graphics ownership serializes consumption. Take each packet once,
     // release its predecessor, and place the native lists in author order.
-    unsafe fn finish_into(&self, lists: &mut Vec<Recorded>) -> Result<(), vk::Result> {
+    unsafe fn finish_into(&self, device: &Device, lists: &mut SubmittedLists) -> Result<(), vk::Result> {
         let start = lists.len();
         let mut cut = self.clone();
         while let Some(node) = cut.0 {
             let Some(mut prefix) = node.lock().take() else { break; };
-            lists.push(prefix.commands.finish()?);
+            lists.push(prefix.commands.finish(device)?);
             cut = prefix.earlier;
         }
         lists[start..].reverse();
@@ -283,34 +284,42 @@ struct DoneCallback {
     index: u64,
     info: At1VkSubmissionCallbackInfo,
 }
+// A native turn normally owns its recorder and at most one upload recorder.
+type SubmittedLists = smallvec::SmallVec<[Recorded; 2]>;
+
 struct Submission {
     index: u64,
-    lists: Vec<Recorded>,
+    lists: SubmittedLists,
     tail: Option<Recorded>,
 }
 struct UploadPage {
     buffer: Arc<Buffer>,
     cursor: u64,
-    sealed: bool,
 }
 #[derive(Default)]
 pub(crate) struct UploadBatch {
     pending: Option<EncoderState>,
     cut: UploadCut,
     pages: Vec<UploadPage>,
+    // Only the prefix belongs to pending. Each page is retained once by its
+    // command list, through cancellation or GPU retirement.
+    active_pages: usize,
 }
 impl UploadBatch {
     fn take_pending(&mut self) -> Option<EncoderState> {
-        let pending = self.pending.take()?;
-        for page in &mut self.pages {
-            if page.cursor > 0 {
-                page.sealed = true;
-            }
-        }
-        Some(pending)
+        self.active_pages = 0;
+        self.pending.take()
     }
 
     fn seal(&mut self) -> UploadCut {
+        // A cancelled recorder leaves a live upload prefix here for the next
+        // consumer. Once a submit has taken that prefix, however, new turns
+        // need neither its lease nor its empty validation/finish traversals.
+        // Never block a recording thread on the submit owner's preflight.
+        if self.cut.0.as_ref().is_some_and(|node|
+            node.try_lock().is_some_and(|prefix| prefix.is_none())) {
+            self.cut = UploadCut::default();
+        }
         if let Some(commands) = self.take_pending() {
             let earlier = std::mem::take(&mut self.cut);
             self.cut = UploadCut(Some(Arc::new(Mutex::new(Some(UploadPrefix { earlier, commands })))));
@@ -318,35 +327,27 @@ impl UploadBatch {
         self.cut.clone()
     }
 }
+/// Committed receipts only. Completion readers never join native recording or WSI.
+#[derive(Default)]
 pub(crate) struct QueueState {
     pub last: u64,
     inflight: VecDeque<Submission>,
     callbacks: VecDeque<DoneCallback>,
-    submit_commands: Vec<vk::CommandBufferSubmitInfo<'static>>,
-    submit_waits: Vec<vk::SemaphoreSubmitInfo<'static>>,
-    submit_signals: Vec<vk::SemaphoreSubmitInfo<'static>>,
-    timing: Option<queue_timing::QueueTiming>,
 }
 unsafe impl Send for QueueState {}
-impl QueueState {
+
+/// One writer assigns timeline values, consumes one-shot command lists and
+/// publishes receipts in submit order. The VkQueue itself is shared with WSI.
+#[derive(Default)]
+pub(crate) struct SubmitState {
+    commands: Vec<vk::CommandBufferSubmitInfo<'static>>,
+    waits: Vec<vk::SemaphoreSubmitInfo<'static>>,
+    signals: Vec<vk::SemaphoreSubmitInfo<'static>>,
+    pub timing: Option<queue_timing::QueueTiming>,
+}
+unsafe impl Send for SubmitState {}
+impl SubmitState {
     pub(crate) fn new(timing: bool) -> Self {
-        Self {
-            last: 0,
-            inflight: VecDeque::new(),
-            callbacks: VecDeque::new(),
-            submit_commands: Vec::new(),
-            submit_waits: Vec::new(),
-            submit_signals: Vec::new(),
-            timing: timing.then(queue_timing::QueueTiming::default),
-        }
-    }
-    pub(crate) fn destroy(&mut self, device: &ash::Device) {
-        self.inflight.clear();
-        self.callbacks.clear();
-        if let Some(mut timing) = self.timing.take() {
-            unsafe {
-                timing.destroy(device);
-            }
-        }
+        Self { timing: timing.then(queue_timing::QueueTiming::default), ..Default::default() }
     }
 }

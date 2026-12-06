@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 
 namespace ps2::audio::voice_dsp {
@@ -126,14 +127,26 @@ inline constexpr std::int16_t gaussian[512] = {
 // Keep the chip/reference's causal delay and 8-bit fractional phase, including
 // its small DC attenuation. Do not normalize the table or substitute a single
 // shift after summation: each signed product rounds down independently.
+// Lay out the immutable kernel in the order of the four reads for each phase.
+inline constexpr auto gaussian_phases = [] {
+    std::array<std::array<std::int16_t, 4>, 256> phases{};
+    for (unsigned p = 0; p < phases.size(); ++p)
+        phases[p] = {gaussian[255 - p], gaussian[511 - p], gaussian[256 + p], gaussian[p]};
+    return phases;
+}();
+
 inline std::int32_t gaussian_sample(const std::int16_t *current, const std::int16_t *previous, std::uint32_t position) {
-    const int index = static_cast<int>(position >> 12);
-    const unsigned phase = (position & 0xFF0u) >> 4;
-    const auto sample = [&](int offset) -> std::int32_t { return offset < 0 ? previous[3 + offset] : current[offset]; };
-    return ((gaussian[255 - phase] * sample(index - 3)) >> 15) +
-           ((gaussian[511 - phase] * sample(index - 2)) >> 15) +
-           ((gaussian[256 + phase] * sample(index - 1)) >> 15) +
-           ((gaussian[phase] * sample(index)) >> 15);
+    const unsigned index = position >> 12;
+    const auto &c = gaussian_phases[(position >> 4) & 255u];
+    const auto convolve = [&](const std::int16_t *s) {
+        return ((c[0] * s[0]) >> 15) + ((c[1] * s[1]) >> 15) +
+               ((c[2] * s[2]) >> 15) + ((c[3] * s[3]) >> 15);
+    };
+    if (index >= 3) return convolve(current + (index - 3));
+    // Only the first three sample positions straddle a decoded-block boundary.
+    const std::int16_t prefix[] = {previous[index], index < 2 ? previous[index + 1] : current[0],
+                                   index == 0 ? previous[2] : current[index - 1], current[index]};
+    return convolve(prefix);
 }
 
 }
