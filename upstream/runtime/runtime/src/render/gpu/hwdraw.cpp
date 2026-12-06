@@ -12557,8 +12557,8 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             const auto start=folded_draws;
             const auto *opening=!damage.area() && start<actions.size() ?
                 std::get_if<World>(&actions[start]) : nullptr;
-            const auto *object=opening && opening->object && opening->visible(game_time_ns) ?
-                &opening->resource_at(game_time_ns).source.object : nullptr;
+            const auto *object=opening && opening->object && opening->visible(game_time_ns,authored_samples) ?
+                &opening->resource_at(game_time_ns,authored_samples).source.object : nullptr;
             const bool qmap=object && g_gpu.covered_field_module &&
                 (at1VkTextureGetUsage(replay_depth.integer)&At1VkTextureUsage_InputAttachment) &&
                 object->space==scene_source::WorldSpace::billboard && !object->program &&
