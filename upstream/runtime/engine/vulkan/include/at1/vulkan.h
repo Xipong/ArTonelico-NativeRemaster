@@ -1222,6 +1222,13 @@ void at1VkEncoderCopyTextureToBuffer(At1VkEncoder commandEncoder, At1VkTexelCopy
 void at1VkEncoderCopyTextureToTexture(At1VkEncoder commandEncoder, At1VkTexelCopyTextureInfo const * source, At1VkTexelCopyTextureInfo const * destination, At1VkExtent3D const * copySize);
 /* Two independent scene planes from the same raster frontier, with one copy extent. */
 void at1VkEncoderCopyTexturePair(At1VkEncoder encoder, At1VkTexelCopyTextureInfo const sources[2], At1VkTexelCopyTextureInfo const destinations[2], At1VkExtent3D const * size);
+/* Take ownership of queued device uploads before transferring this encoder to
+ * a submit worker. The captured prefix precedes this command list. Later
+ * uploads precede the next unsealed list (or empty submit). Repeated sealing
+ * preserves the original cut. Cancelling the encoder or unsubmitted list
+ * leaves the captured device uploads, including image initialization, in
+ * author order for the next packet that consumes that prefix. */
+At1VkBool at1VkEncoderSealPendingUploads(At1VkEncoder encoder);
 At1VkCommandBuffer at1VkEncoderFinish(At1VkEncoder commandEncoder);
 void at1VkEncoderRelease(At1VkEncoder commandEncoder);
 void at1VkComputePipelineRelease(At1VkComputePipeline computePipeline);
@@ -1245,7 +1252,7 @@ void at1VkPipelineLayoutRelease(At1VkPipelineLayout pipelineLayout);
 /* Notification for an already submitted timeline value. Never flushes or
  * submits hidden work. The callback runs outside the queue lock. */
 void at1VkOnSubmissionComplete(At1VkDevice device, At1VkSubmissionIndex submission, At1VkSubmissionCallbackInfo callbackInfo);
-void at1VkUploadBuffer(At1VkDevice device, At1VkBuffer buffer, uint64_t bufferOffset, void const * data, size_t size);
+At1VkBool at1VkUploadBuffer(At1VkDevice device, At1VkBuffer buffer, uint64_t bufferOffset, void const * data, size_t size);
 At1VkBool at1VkUploadTexture(At1VkDevice device, At1VkTexelCopyTextureInfo const * destination, void const * data, size_t dataSize, At1VkTexelCopyBufferLayout const * dataLayout, At1VkExtent3D const * writeSize);
 
 /* Complete, tightly packed RGBA8 mip levels from level 0. No partial upload on invalid input. */

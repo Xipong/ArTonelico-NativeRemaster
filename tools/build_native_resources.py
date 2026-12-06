@@ -155,7 +155,7 @@ def build(elf, rpk, references, *, root_name=None, includes=(), native_disc=None
             members = ar.read_fp_index(data, INNER_TABLE_OFFSET, DEFAULT_PACKAGE['asset_count'], ROOT_SIZE)
             root_ordinal, table_offset = ROOT_ORDINAL, INNER_TABLE_OFFSET
         else:
-            roots = ar.read_elf_index(data, rpk_size)
+            roots = ar.read_retail_index(data, rpk_size)
             chosen = [row for row in registry.fp_tables(data, roots, PROFILE)
                       if row[1].name == (root_name or DEFAULT_PACKAGE['root_name'])]
             if len(chosen) != 1:

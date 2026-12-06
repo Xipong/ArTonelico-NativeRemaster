@@ -67,7 +67,7 @@ def snapshot(game_data):
     boot = bound_elf(game_data / 'boot.elf')
     parent = directory_fd(game_data / PHYSICAL_PATH)
     try:
-        roots = ar.read_elf_index(boot, ARCHIVE_BYTES)
+        roots = ar.read_retail_index(boot, ARCHIVE_BYTES)
         tables = registry.fp_tables(boot, roots, PROFILE)
         chosen = {row[1].name: row for row in tables if row[1].name in ROOTS}
         if set(chosen) != set(ROOTS) or sum(row[1].size for row in chosen.values()) > MAX_PACKED:

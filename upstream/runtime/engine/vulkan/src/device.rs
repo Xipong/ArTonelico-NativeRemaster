@@ -106,6 +106,8 @@ impl Drop for Instance {
 }
 
 pub(crate) struct Adapter {
+    // All engine-owned images use optimal tiling, type 2D and no creation flags.
+    image_limits: parking_lot::RwLock<std::collections::HashMap<(vk::Format, vk::ImageUsageFlags), vk::ImageFormatProperties>>,
     pub instance: Arc<Instance>,
     pub raw: vk::PhysicalDevice,
     pub properties: vk::PhysicalDeviceProperties,
@@ -132,6 +134,22 @@ pub(crate) struct Adapter {
     subgroup_max: u32,
 }
 impl Adapter {
+    pub(crate) fn image_limits(&self, format: vk::Format, usage: vk::ImageUsageFlags)
+        -> Result<vk::ImageFormatProperties, vk::Result>
+    {
+        let key = (format, usage);
+        if let Some(limits) = self.image_limits.read().get(&key) {
+            return Ok(*limits);
+        }
+        let limits = unsafe {
+            self.instance.raw.get_physical_device_image_format_properties(
+                self.raw, format, vk::ImageType::TYPE_2D, vk::ImageTiling::OPTIMAL,
+                usage, vk::ImageCreateFlags::empty(),
+            )?
+        };
+        self.image_limits.write().insert(key, limits);
+        Ok(limits)
+    }
     pub fn has_feature(&self, name: u32) -> bool {
         self.features.contains(&name)
     }
@@ -639,6 +657,7 @@ unsafe fn inspect_adapter(
     let ordered_fragment_interlock = interlock.fragment_shader_pixel_interlock != 0
         && properties.limits.max_per_stage_descriptor_storage_images >= 2;
     Ok(Arc::new(Adapter {
+        image_limits: Default::default(),
         instance: instance.clone(),
         raw: physical,
         properties,

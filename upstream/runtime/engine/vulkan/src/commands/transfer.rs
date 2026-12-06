@@ -573,13 +573,15 @@ impl UploadBatch {
         if device.lost.load(Ordering::Acquire) { return Err("Cannot stage an upload on a lost device".into()); }
         let alignment = alignment.max(4);
         let mut found = None;
-        let completed = device.completed.load(Ordering::Acquire);
         for (index, page) in self.pages.iter_mut().enumerate() {
-            if page.retire != 0 && page.retire <= completed {
+            // Every recorded copy retains its staging buffer. A sealed page
+            // belongs to that packet until cancellation or timeline retirement.
+            // Acquire exclusive ownership before writing mapped bytes again.
+            if page.sealed && Arc::get_mut(&mut page.buffer).is_some() {
                 page.cursor = 0;
-                page.retire = 0;
+                page.sealed = false;
             }
-            if page.retire == 0 {
+            if !page.sealed {
                 let offset = page.cursor.div_ceil(alignment) * alignment;
                 if offset
                     .checked_add(bytes)
@@ -607,7 +609,7 @@ impl UploadBatch {
                 self.pages.push(UploadPage {
                     buffer,
                     cursor: 0,
-                    retire: 0,
+                    sealed: false,
                 });
                 (self.pages.len() - 1, 0)
             }
@@ -668,18 +670,23 @@ pub unsafe extern "C" fn at1VkUploadBuffer(
     offset: u64,
     data: *const c_void,
     size: usize,
-) {
+) -> At1VkBool {
+    if q.is_null() { return 0; }
     let device = clone_handle::<Device, _>(q);
+    if b.is_null() {
+        fail(&device, "Missing queued buffer");
+        return 0;
+    }
     let buffer = clone_handle::<Buffer, _>(b);
     if !same_device(&device, &buffer.device)
         || !bounds(&buffer, offset, size as u64)
         || offset % 4 != 0
         || size % 4 != 0
-        || (size != 0 && data.is_null())
+        || size > isize::MAX as usize || (size != 0 && data.is_null())
         || buffer.usage & At1VkBufferUsage_CopyDst == 0
     {
         fail(&device, "Invalid queued buffer write");
-        return;
+        return 0;
     }
     let result = record_buffer_upload(
         &mut device.uploads.lock(),
@@ -690,7 +697,9 @@ pub unsafe extern "C" fn at1VkUploadBuffer(
     );
     if let Err(message) = result {
         fail(&device, message);
+        return 0;
     }
+    1
 }
 unsafe fn record_image_upload(
     queue: &mut UploadBatch,
@@ -738,6 +747,7 @@ pub unsafe extern "C" fn at1VkUploadTexture(
     layout: *const At1VkTexelCopyBufferLayout,
     size: *const At1VkExtent3D,
 ) -> At1VkBool {
+    if q.is_null() { return 0; }
     let device = clone_handle::<Device, _>(q);
     let (Some(dst), Some(layout), Some(size)) = (dst.as_ref(), layout.as_ref(), size.as_ref())
     else {
@@ -748,7 +758,7 @@ pub unsafe extern "C" fn at1VkUploadTexture(
         let region = image_region(dst, size).map_err(str::to_string)?;
         if !same_device(&device, &region.texture.device)
             || region.texture.usage & At1VkTextureUsage_CopyDst == 0
-            || data.is_null()
+            || data.is_null() || data_size > isize::MAX as usize
         {
             return Err("Invalid queued image write".into());
         }
@@ -773,7 +783,12 @@ pub unsafe extern "C" fn at1VkUploadRgba8MipChain(
     count: u32,
     mips: *const At1VkRgba8MipData,
 ) -> At1VkBool {
+    if q.is_null() { return 0; }
     let device = clone_handle::<Device, _>(q);
+    if t.is_null() {
+        fail(&device, "Missing RGBA8 mip texture");
+        return 0;
+    }
     let texture = clone_handle::<Texture, _>(t);
     if !same_device(&device, &texture.device)
         || texture.layers() != 1

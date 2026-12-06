@@ -26,9 +26,7 @@ def sha(data):
 
 def inventory(elf_path, rpk_path):
     elf = Path(elf_path).read_bytes()
-    if sha(elf) != ELF_SHA256:
-        raise ValueError('retail ELF binding mismatch')
-    roots = ar.read_elf_index(elf, Path(rpk_path).stat().st_size)
+    roots = ar.read_retail_index(elf, Path(rpk_path).stat().st_size)
     segments = ar.elf_segments(elf)
     def off(va):
         return next(o + va - a for o, a, n in segments if a <= va < a + n)

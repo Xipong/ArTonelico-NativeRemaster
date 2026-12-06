@@ -37,7 +37,10 @@ public:
         x_scale_=source->views().x_scale;
     }
     void reset() noexcept {
-        for (auto &slot:slots_)slot.recording.reset();
+        for (auto &slot:slots_) {
+            slot.recording.reset();
+            if (slot.target)slot.target->recording.reset();
+        }
         last_slot_=nullptr;scene_.reset();
     }
     const Scene::Lease &scene() const noexcept { return scene_; }
@@ -141,6 +144,7 @@ public:
 private:
     void replace_target(Slot &slot,Target::Lease target) noexcept {
         slot.recording.reset();
+        if (slot.target)slot.target->recording.reset();
         slot.paint_serial=slot.base_paint_serial=0;
         slot.changed_pixels.reset();
         slot.target=std::move(target);

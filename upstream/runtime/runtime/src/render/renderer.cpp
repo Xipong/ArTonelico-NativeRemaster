@@ -162,7 +162,7 @@ struct VisualOwners {
         current();
         auto &state=cameras[source.identity];
         if(!state || state->time!=source.time || !state->camera ||
-           state->camera->sample(INT64_MAX).sample!=source.sample)
+           state->camera->end_sample()!=source.sample)
             state=std::make_shared<const scene_source::VisualWorldState>(scene_source::VisualWorldState{
                 source.time,{},{},field_camera::visual_lease(source),field_camera::visual_updates(source)});
         return state;
@@ -273,17 +273,22 @@ struct ImageUploadWork {
     mutable gpu::hw::native_image::Publication publication; // ordered render consumer
     at1_tim2_transfer::SourceIdentity source;
     std::uint32_t width,height,format;
-    std::vector<std::uint8_t> pixels;
+    // The FIFO owns the very allocation admitted by the image registry.
+    // Store CT32 natively aligned so borrowed guest memory needs only this copy.
+    mutable std::vector<std::uint8_t> pixels;
+    mutable std::vector<std::uint32_t> words;
     explicit ImageUploadWork(const at1_tim2_transfer::Upload &value)
-        :source(value.source),width(value.width),height(value.height),format(value.format),
-         pixels(value.pixels.begin(),value.pixels.end()) {}
-    std::unique_ptr<std::vector<std::uint32_t>> words;
+        :source(value.source),width(value.width),height(value.height),format(value.format) {
+        if (format==0 && std::endian::native==std::endian::little) {
+            words.resize(value.pixels.size()/4);
+            std::memcpy(words.data(),value.pixels.data(),value.pixels.size());
+        } else pixels.assign(value.pixels.begin(),value.pixels.end());
+    }
     ImageUploadWork(const at1_tim2_transfer::Upload &value,std::vector<std::uint32_t> &&rgba)
-        :source(value.source),width(value.width),height(value.height),format(value.format),
-         words(std::make_unique<std::vector<std::uint32_t>>(std::move(rgba))) {}
+        :source(value.source),width(value.width),height(value.height),format(value.format),words(std::move(rgba)) {}
     at1_tim2_transfer::Upload view() const {
-        if(words)return {source,width,height,format,
-            {reinterpret_cast<const std::uint8_t *>(words->data()),words->size()*sizeof(std::uint32_t)}};
+        if(!words.empty())return {source,width,height,format,
+            {reinterpret_cast<const std::uint8_t *>(words.data()),words.size()*sizeof(std::uint32_t)}};
         return {source,width,height,format,pixels};
     }
 };
@@ -786,7 +791,7 @@ Delivery consume_world_geometry(const queue::Header &header,const std::uint8_t *
             } else if(const auto *value=std::get_if<ImageUploadWork>(&work.group)) {
                 const auto source=value->view();
                 do {
-                    if(gpu::publish_image_step(source,value->words.get(),value->publication))return Delivery::delivered;
+                    if(gpu::publish_image_step(source,&value->words,value->publication,&value->pixels))return Delivery::delivered;
                 } while(std::chrono::steady_clock::now()<deadline);
                 return Delivery::partial;
             } else if(const auto *value=std::get_if<::at1::display_resources::Turn>(&work.group))

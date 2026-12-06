@@ -1,4 +1,5 @@
 #include <ctime>
+#include <semaphore>
 #include "../../native_ink_reference.hpp"
 #include "../../native_pipeline_layout.hpp"
 // Native Vulkan prefix copies and the renderer's retained endpoint leases.
@@ -37,6 +38,72 @@ enum class LimitedWorldCaps { none, storage_buffers, dynamic_storage, indirect_f
 LimitedWorldCaps limited_world_caps{};
 
 }
+
+#ifndef AT1_NATIVE_PC_ONLY
+// Hold the real graphics queue between the reservation and vkQueueSubmit2.
+namespace {
+struct HeldVisualSubmit {
+    At1VkSubmissionAdmissionCallback admitted{};
+    void *userdata{};
+    std::binary_semaphore release{0};
+    bool timed_out{};
+    static void hold(At1VkSubmissionIndex index,void *data) {
+        auto &turn=*static_cast<HeldVisualSubmit *>(data);
+        turn.admitted(index,turn.userdata);
+        turn.timed_out=!turn.release.try_acquire_for(std::chrono::seconds(5));
+    }
+};
+HeldVisualSubmit *held_visual{};
+}
+extern "C" At1VkSubmissionIndex __real_at1VkSubmitWithAdmission(At1VkDevice,std::size_t,
+    const At1VkCommandBuffer *,At1VkSubmissionAdmissionCallback,void *);
+extern "C" At1VkSubmissionIndex __wrap_at1VkSubmitWithAdmission(At1VkDevice device,std::size_t count,
+    const At1VkCommandBuffer *commands,At1VkSubmissionAdmissionCallback admitted,void *userdata) {
+    if (auto *held=held_visual) {
+        held->admitted=admitted;
+        held->userdata=userdata;
+        return __real_at1VkSubmitWithAdmission(device,count,commands,HeldVisualSubmit::hold,held);
+    }
+    return __real_at1VkSubmitWithAdmission(device,count,commands,admitted,userdata);
+}
+
+namespace ps2::renderer::gpu {
+static void staged_source_during_visual_submit() {
+    post::drain();
+    g_live_submissions.admit();
+    At1VkBufferDescriptor desc=AT1_VK_BUFFER_DESCRIPTOR_INIT;
+    desc.size=4;desc.usage=At1VkBufferUsage_CopyDst;desc.memory=At1VkMemory_Readback;
+    using Buffer=std::unique_ptr<std::remove_pointer_t<At1VkBuffer>,decltype(&at1VkBufferRelease)>;
+    Buffer buffer(at1VkDeviceCreateBuffer(g_device,&desc),at1VkBufferRelease);
+    need(bool(buffer),"create cross-owner upload readback");
+    const std::uint32_t visual=11,source=22;
+    at1VkUploadBuffer(g_device,buffer.get(),0,&visual,sizeof visual);
+    SurfaceWorker surface(nullptr);
+    HeldVisualSubmit held;
+    held_visual=&held;
+    const auto index=post::submit_visual(at1VkBeginEncoding(g_device),1,
+        {1,1,1,SurfaceWorker::Clock::now(),false,&surface});
+    const bool driver_outstanding=!post::try_idle();
+    at1VkUploadBuffer(g_device,buffer.get(),0,&source,sizeof source);
+    held.release.release();
+    post::drain();
+    held_visual=nullptr;
+    need(index && driver_outstanding && !held.timed_out,"FIFO must stage during visual driver submission");
+    const auto result=[&](At1VkSubmissionIndex fence) {
+        need(fence && at1VkDevicePoll(g_device,true,&fence),"complete staged upload");
+        need(at1VkBufferInvalidate(buffer.get(),0,4),"invalidate staged upload readback");
+        const auto *mapped=at1VkBufferHostPointer(buffer.get());
+        need(mapped,"map staged upload readback");
+        std::uint32_t value;
+        std::memcpy(&value,mapped,sizeof value);
+        return value;
+    };
+    need(result(index)==visual,"first submission must own only the sealed visual uploads");
+    need(result(at1VkSubmit(g_device,0,nullptr))==source,"next submission must own the following FIFO uploads");
+}
+}
+
+#endif
 
 extern "C" At1VkStatus __real_at1VkDeviceGetLimits(At1VkDevice,At1VkLimits *);
 extern "C" At1VkStatus __wrap_at1VkDeviceGetLimits(At1VkDevice device,At1VkLimits *limits) {
@@ -419,6 +486,31 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
         return read(encoder,*target);
     };
     if(reuse_visual) {
+        {
+            struct Clip final : scene_source::WorldUvAnimation {
+                mutable unsigned evaluations{};
+                std::array<std::uint32_t,2> sample(std::int64_t time) const override {
+                    ++evaluations;
+                    return {std::uint32_t(time),0};
+                }
+            };
+            const auto clip=std::make_shared<Clip>();
+            const auto expression=std::make_shared<scene_source::WorldUvExpression>();
+            expression->frame=1;expression->literal_animation=clip;
+            const auto value=std::make_shared<scene_source::WorldUvValue>();
+            value->frame=expression->frame;value->source=expression;
+            const auto a=at1VkBeginEncoding(g_device),b=at1VkBeginEncoding(g_device);
+            WorldUvSamples first,second;
+            const auto left=sample_world_uv_value(a,value,10,first,{});
+            const auto right=sample_world_uv_value(b,value,20,second,{});
+            need(left && right && left!=right && sample_world_uv_value(a,value,10,first,{})==left &&
+                 clip->evaluations==2,"overlapping recordings keep independent sampled UV operands");
+            at1VkEncoderRelease(b);
+            second.clear();
+            need(sample_world_uv_value(a,value,10,first,{})==left && clip->evaluations==2,
+                 "discarding another encoder preserves the first UV evaluation");
+            at1VkEncoderRelease(a);
+        }
         namespace visual=at1::vulkan_scene;
         auto channel=std::make_shared<scene_source::VisualWorldChannel>();
         visual_state::ObjectOwner owner;
@@ -434,6 +526,35 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
         gpu::draw_world_geometry(state,source);
         const auto node=LV.ops.back().world;
         submitted();
+        // Each recorder can hold the same source at a different viewport.
+        // A following publication of identical parameters keeps each GPU lease.
+        {
+            WorldInstance copy=*node;
+            Gen chart;
+            chart.w=chart.logical_w=width;chart.h=chart.logical_h=height;chart.x_scale=1.f;
+            const auto sample=[&](bool physical) {
+                auto &preparation=copy.preparation(physical);
+                std::optional<WorldDrawParameters> evaluated;
+                const auto &pose=sampled_world_uniform(evaluated,copy,copy.source,chart,physical);
+                need(&pose==&preparation.state && pose.parameters[1]==float(chart.w),
+                     "World recorder owns the held pose for its actual viewport");
+                return world_source_parameters(preparation).slice;
+            };
+            const auto display_pose=sample(false);
+            chart.w=2*width;
+            const auto source_pose=sample(true);
+            need(display_pose.buffer && source_pose.buffer &&
+                 (display_pose.buffer!=source_pose.buffer || display_pose.offset!=source_pose.offset) &&
+                 copy.preparations.visual.state.parameters[1]==float(width),
+                 "materializing the wider source preserves the display pose and its bytes");
+            reset_world_preparation(copy);
+            const auto source_again=sample(true);
+            chart.w=width;
+            const auto display_again=sample(false);
+            need(display_again.buffer==display_pose.buffer && display_again.offset==display_pose.offset &&
+                 source_again.buffer==source_pose.buffer && source_again.offset==source_pose.offset,
+                 "equal republished poses retain each recorder's exact uniform slice");
+        }
         const auto make_scene=[&] {
             auto scene=std::make_shared<OwnedScene>();
             scene->device=g_device;scene->continuity=1;
@@ -459,9 +580,11 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
         reset_physical_prefix();
         const auto full_planes=physical_paint(true);
         physical_paint(false);
-        need(physical_prefix.captures==1 && !physical_prefix.submitted->load(),
+        const auto abandoned=physical_prefix.published.load();
+        need(physical_prefix.captures==1 && abandoned && !abandoned->submitted->load(),
              "abandoned capture cannot supply physical attachments");
-        need(physical_paint(true)==full_planes && physical_prefix.captures==2,
+        need(physical_paint(true)==full_planes && physical_prefix.captures==2 &&
+             physical_prefix.published.load()!=abandoned && !abandoned->submitted->load(),
              "fresh recording of an abandoned prefix must reproduce all three planes");
         need(physical_paint(true)==full_planes && physical_prefix.restores==1,
              "replayed static World must reproduce RGBA and both depth planes on a different target");
@@ -676,7 +799,8 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
         // Source readers can materialize several independently sampled surfaces
         // before a single command buffer is submitted. Every pose allocation
         // in this interval is still owned by this encoder.
-        constexpr unsigned poses=6;
+        const auto green_sample=output.scene()->recorded_sample(*next->target,150);
+        constexpr unsigned poses=7;
         auto pixels=gpu::make_buffer(poses*plane*4,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
         for (unsigned sample=0;sample<poses;++sample) {
             source.tint=sample%2 ? 0x80008000u : 0x80800000u;
@@ -689,6 +813,8 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
         }
         const auto offscreen_command=at1VkEncoderFinish(unrelated);
         need(offscreen_command && at1VkSubmit(g_device,1,&offscreen_command),"submit offscreen materialization");
+        need(!output.scene()->reusable_recording(*offscreen),"a capture needs its own submission receipt");
+        output.scene()->recording_submitted(*offscreen);
         at1VkCommandBufferRelease(offscreen_command);at1VkEncoderRelease(unrelated);hw::scene_submitted();
         std::array<std::array<unsigned,plane>,poses> materialized{};
         need(read_replay_buffer(pixels,sizeof materialized,materialized.data()),"read offscreen pose batch");
@@ -700,7 +826,17 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
             need(std::equal(values.begin(),values.end(),expected.begin()),"each retained pose owns the bytes read by its draw");
         }
         need(!output.reuse({7,changed.first},150),"a recording to an unrelated target cannot certify window pixels");
-        need(!output.scene()->black_content_bounds(*next->target),"recording elsewhere retires the old target proof");
+        const auto blue_sample=output.scene()->reuse_recording(*output.scene(),*offscreen,150);
+        need(blue_sample && green_sample.content && blue_sample->content!=green_sample.content,
+             "each target retains the World sample matching its verified pixels");
+        source.tint=0x80008000u;
+        publish(150,true);
+        const auto still_green=output.reuse({7,changed.first},150);
+        need(still_green && still_green->slot==next && still_green->sample.content==green_sample.content &&
+             verify_bounds(*next,changed.second)==moved_bounds,
+             "an independent capture preserves the window's submitted World samples and black border");
+        need(!output.scene()->reuse_recording(*output.scene(),*offscreen,150),
+             "restoring the green window pose cannot reuse the blue capture");
 
         // The two frozen inputs carry different complete pictures, both with an unknown content hash.
         const auto frozen=[](At1VkTexture color) {
@@ -726,7 +862,10 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
         need(held && paint(*held->slot,200,true).second==original.second,"reusing the same frozen input preserves the image");
         output.publish(seeded(frozen(offscreen->color())),installed);
         need(!output.reuse({7,background.first},200),"a replacement frozen input requires rasterization");
-        need(paint(*next,200,false).second==changed.second,"replacement source reaches every output pixel");
+        const auto replacement=paint(*next,200,false);
+        need(replacement.second==materialized.back() &&
+             std::equal(replacement.second.begin(),replacement.second.end(),blue.begin()),
+             "the blue capture supplies every pixel of the replacement frozen source");
 
         // Two ordinary present targets retain independent complete paints.
         // A returning scene can read its first target after the other one
@@ -2243,6 +2382,7 @@ int main(int argc,char **argv) try {
         return 0;
     }
     if(argc==2 && std::string_view(argv[1])=="native-source-sprites") {
+        staged_source_during_visual_submit();
         hw::native_source_sprite_pixels();
         hw::pc_material_test::opaque_screen_depth();
         hw::pc_material_test::screen_level_zero_pixels();

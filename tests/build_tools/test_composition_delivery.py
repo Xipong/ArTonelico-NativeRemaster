@@ -18,7 +18,7 @@ import zipfile
 
 import pytest
 import test_package_port as ep
-from test_native_build_inputs import source_export, args as source_args
+from test_native_build_inputs import source_export, args as source_args, rewrite_archive
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -46,3 +46,12 @@ def test_relocated_actual_composed_snapshots(source_export, tmp_path):
                                  '--binding', binding], cwd=relocated, capture_output=True, text=True)
         assert result.returncode == 0, result.stderr
         assert json.loads(binding.read_text())['elf_sha256'] == digest
+
+def test_source_archive_rejects_missing_or_changed_resource_importer(source_export):
+    case = source_export
+    ep.port.export(source_args(case))
+    assert ep.port.verify_archive(case.destination)['kind'] == 'source'
+    name = 'tools/install_rpk_assets.py'
+    for damaged in (None, b'# changed but rehashed\n'):
+        with pytest.raises(ValueError, match='binding|mismatch|inventory|missing'):
+            ep.port.verify_archive(rewrite_archive(case, {name: damaged}))

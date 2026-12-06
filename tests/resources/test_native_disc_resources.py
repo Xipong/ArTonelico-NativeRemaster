@@ -48,7 +48,7 @@ class NativeDiscResources(unittest.TestCase):
             image.write(self.pack)
         self.stack = contextlib.ExitStack(); self.addCleanup(self.stack.close)
         self.stack.enter_context(patch.object(producer, 'bound_elf', return_value=self.elf.read_bytes()))
-        self.stack.enter_context(patch.object(ar, 'read_elf_index', return_value=[]))
+        self.stack.enter_context(patch.object(ar, 'read_retail_index', return_value=[]))
         self.stack.enter_context(patch.object(producer.registry, 'fp_tables', return_value=[(17,self.source,0,0x200,self.members)]))
     def build(self):
         return producer.build(self.elf, None, self.refs, root_name=self.source.name, native_disc=self.iso)

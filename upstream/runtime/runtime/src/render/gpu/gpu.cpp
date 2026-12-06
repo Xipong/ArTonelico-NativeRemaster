@@ -785,10 +785,8 @@ using native_storage::Words;
 
 static constexpr const char *g_shader_backend = "vulkan";
 
-// The handoff owns one already-recorded source encoder and its prefix receipt.
-// Vulkan retains its referenced handles in the encoder. The window owner may
-// build the next FIFO tape and seal its CPU metadata while that handoff runs;
-// shared GPU upload pages and the next submission remain ordered at admission.
+// The submit worker owns the recorded encoder, including its sealed transfers.
+// The producer can stage new FIFO resources while the worker issues this job.
 namespace post {
 struct VisualTurn {
     std::uint64_t output{},epoch{};
@@ -1415,7 +1413,13 @@ Job &slot() {
 }
 
 void go() {
-    g_state->job.render_wake=render_wake;
+    auto &job=g_state->job;
+    if (!at1VkEncoderSealPendingUploads(job.enc)) {
+        ::ps2::terminal_log::report("[gpu] Cannot seal Vulkan uploads: route=%s frame=%llu\n",
+            job.trace_route,static_cast<unsigned long long>(job.trace_frame));
+        exit_failed_presentation();
+    }
+    job.render_wake=render_wake;
     g_state->busy.store(State::working,std::memory_order_release);
     wake_owner();
 }
@@ -3245,12 +3249,12 @@ void publish_image(const at1_tim2_transfer::Upload &source,std::vector<std::uint
 }
 
 bool publish_image_step(const at1_tim2_transfer::Upload &source,std::vector<std::uint32_t> *owned_words,
-                        owned_image::Publication &cursor) {
+                        owned_image::Publication &cursor,std::vector<std::uint8_t> *owned_bytes) {
     if(!cursor) {
         if(!source.valid() || !g_pc_scene || source.width>2048 || source.height>2048)
             throw std::runtime_error("Invalid native image publication");
         cursor=g_native_images.begin_upload({source.source.object,source.source.part,source.source.bank},
-            {source.width,source.height,source.format},source.pixels,[] {},owned_words);
+            {source.width,source.height,source.format},source.pixels,[] {},owned_words,owned_bytes);
     }
     if(!cursor.advance())return false;
     if(!cursor.result())throw std::runtime_error("Cannot publish native image resource");
@@ -4307,7 +4311,9 @@ PictureAdmission present_scheduled_picture() {
             !exact_time && !g_present_capture.armed() && !tail_trace::range().first);
     const auto params=retained_blit_params(g_picture,drawable.texture);
     post::write_picture_uniform(params);
-    auto content=reused ? reused->sample.content : slot ? scene->content_key() : g_scene_texture.content;
+    const auto painted=reused ? reused->sample : slot ? scene->recorded_sample(*slot->target,scene_time) :
+        ::at1::vulkan_scene::VisualReuse{g_scene_texture.content,{}};
+    auto content=painted.content;
     const auto bounds=slot ? visual::output->black_content_bounds(*slot,bool(reused),params.source_width,params.source_height) : std::nullopt;
     if(slot && !reused) {
         slot->base_paint_serial=slot->paint_serial;
@@ -4317,7 +4323,7 @@ PictureAdmission present_scheduled_picture() {
     const auto receipts=encode_picture(image_encoder.get(),drawable.texture,g_picture,params,group,content,bounds,slot);
     const auto pending=g_pending_present_source.exchange(0);
     desktop_input::VisualCamera camera;
-    if (slot) if (const auto sampled=reused ? reused->sample.camera : scene->camera_at(scene_time))
+    if (const auto &sampled=painted.camera)
         camera={sampled->identity,sampled->generation,sampled->source_sample,sampled->world_to_screen,sampled->x_scale};
     g_inflight_present_source.store(pending);
     g_present_inflight.store(true);

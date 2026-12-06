@@ -28,7 +28,14 @@ unsafe fn submit_with(
     admitted: impl FnOnce(u64),
     issue: impl FnOnce(vk::Queue, vk::SubmitInfo2<'_>) -> Result<(), vk::Result>,
 ) -> u64 {
-    let (graphics, mut staged) = device.lock_submission();
+    let uses_device_uploads = handles.is_empty() || handles.iter().any(|&handle|
+        !handle.is_null() && matches!(ref_handle::<CommandBuffer, _>(handle).uploads, UploadSource::Device));
+    let (graphics, mut staged) = if uses_device_uploads {
+        let (graphics, staged) = device.lock_submission();
+        (graphics, Some(staged))
+    } else {
+        (device.graphics_queue.lock(), None)
+    };
     if device.lost.load(Ordering::Acquire) {
         drop((staged, graphics));
         admitted(0);
@@ -51,6 +58,7 @@ unsafe fn submit_with(
             }
             Ok(())
         };
+        let mut seen = (handles.len() > 1).then(FastMap::default);
         for (index, &handle) in handles.iter().enumerate() {
             if handle.is_null() || handles[..index].contains(&handle) {
                 return Err("Null or duplicate submitted command list");
@@ -63,10 +71,16 @@ unsafe fn submit_with(
             let record = recorded
                 .as_ref()
                 .ok_or("Command list was already submitted")?;
+            if let UploadSource::Sealed(cut) = &command.uploads {
+                cut.validate(&mut resources, &mut seen)?;
+            }
             resources(record.native.as_ref().unwrap())?;
         }
-        if let Some(pending) = &staged.pending {
-            resources(pending.native.as_ref().unwrap())?;
+        if let Some(batch) = &staged {
+            batch.cut.validate(&mut resources, &mut seen)?;
+            if let Some(pending) = &batch.pending {
+                resources(pending.native.as_ref().unwrap())?;
+            }
         }
         Ok(())
     })();
@@ -84,27 +98,31 @@ unsafe fn submit_with(
             return fail_submission(device, graphics, queue, "Timeline submission index exhausted", admitted);
         }
     };
-    // All transfers up to this admission belong to index. The next source may
-    // start a new upload batch throughout native recording, submission and
-    // receipt publication, without claiming any of these staging pages.
-    let pending = staged.seal(index);
+    let mut live = staged.as_mut().map(|batch| (std::mem::take(&mut batch.cut), batch.take_pending()));
     drop(staged);
     let mut lists = Vec::with_capacity(handles.len() + 2);
-    if let Some(mut pending) = pending {
-        match pending.finish() {
-            Ok(recorded) => lists.push(recorded),
-            Err(error) => {
-                return fail_submission(device, graphics, queue,
-                    &format!("Cannot finish sealed upload commands: {error}"), admitted);
-            }
+    let mut finish_live = |lists: &mut Vec<Recorded>| -> Result<(), vk::Result> {
+        if let Some((cut, pending)) = live.take() {
+            cut.finish_into(lists)?;
+            if let Some(mut commands) = pending { lists.push(commands.finish()?); }
         }
-    }
-    for &handle in handles {
-        lists.push(
-            (&mut *ref_handle::<CommandBuffer, _>(handle).recorded.get())
-                .take()
-                .unwrap(),
-        );
+        Ok(())
+    };
+    let result = (|| -> Result<(), vk::Result> {
+        for &handle in handles {
+            let command = ref_handle::<CommandBuffer, _>(handle);
+            match &command.uploads {
+                UploadSource::Device => finish_live(&mut lists)?,
+                UploadSource::Sealed(cut) => cut.finish_into(&mut lists)?,
+            }
+            lists.push((&mut *command.recorded.get()).take().unwrap());
+        }
+        // An empty submission flushes pending device uploads on its own.
+        finish_live(&mut lists)
+    })();
+    if let Err(error) = result {
+        return fail_submission(device, graphics, queue,
+            &format!("Cannot finish sealed upload commands: {error}"), admitted);
     }
     let timing_pair = if let Some(timing) = queue.timing.as_mut() {
         match timing.next(&device.raw) {
@@ -415,7 +433,7 @@ pub(crate) unsafe fn poll(device: &Device, wait: bool, target: Option<u64>) -> b
     empty
 }
 unsafe fn cancel_lost(device: &Device) {
-    let (callbacks, submissions, pending, uploads) = {
+    let (callbacks, submissions, pending, cut, uploads) = {
         // A submit that reported success must publish its owned command lists
         // before cancellation drains them. Invoke callbacks after both locks.
         let (_graphics, mut staged) = device.lock_submission();
@@ -424,11 +442,13 @@ unsafe fn cancel_lost(device: &Device) {
             std::mem::take(&mut queue.callbacks),
             std::mem::take(&mut queue.inflight),
             staged.pending.take(),
+            std::mem::take(&mut staged.cut),
             std::mem::take(&mut staged.pages),
         )
     };
     drop(submissions);
     drop(pending);
+    cut.discard_lost();
     drop(uploads);
     for done in callbacks {
         if let Some(callback) = done.info.callback {
@@ -465,12 +485,13 @@ pub(crate) fn wait_idle(device: &Device) -> bool {
     }
 }
 pub(crate) unsafe fn drain(device: &Arc<Device>) {
-    if device.uploads.lock().pending.is_some() {
-        submit(device, &[]);
-    }
+    let flush = {
+        let staged = device.uploads.lock();
+        staged.pending.is_some() || staged.cut.pending()
+    };
+    if flush { submit(device, &[]); }
     if wait_idle(device) {
-        let completed = device.completed.load(Ordering::Acquire);
-        device.uploads.lock().pages.retain(|page| page.retire == 0 || page.retire > completed);
+        device.uploads.lock().pages.retain(|page| !page.sealed || Arc::strong_count(&page.buffer) > 1);
     }
 }
 pub(crate) unsafe fn finish_timing(device: &Device) {
@@ -649,7 +670,7 @@ mod tests {
                 let batch = device.uploads.lock();
                 assert!(batch.pending.is_some());
                 assert_eq!(batch.pages.len(), 2);
-                assert_eq!((batch.pages[0].retire, batch.pages[1].retire), (1, 0));
+                assert!(batch.pages[0].sealed && !batch.pages[1].sealed);
                 assert_eq!(device.state.lock().last, 0);
             }
             staged.send(()).unwrap();
@@ -672,6 +693,136 @@ mod tests {
             assert!(poll(&device, true, Some(2)));
             assert_eq!(read(), [22; 4]);
             at1VkTextureRelease(texture);
+            drop((buffer, device));
+            at1VkDeviceRelease(handle);
+            at1VkInstanceRelease(instance);
+        }
+    }
+
+    #[test]
+    #[ignore = "requires a Vulkan 1.3+ device"]
+    fn producer_seals_its_uploads_while_presentation_holds_the_queue() {
+        use std::{sync::mpsc, time::Duration};
+
+        unsafe {
+            let instance = at1VkCreateInstance(ptr::null());
+            assert!(!instance.is_null());
+            let handle = at1VkCreateDevice(instance, ptr::null());
+            assert!(!handle.is_null());
+            let device = clone_handle::<Device, _>(handle);
+            let buffer = resources::create_buffer_named(device.clone(), 4, At1VkBufferUsage_CopyDst,
+                At1VkMemory_Readback, "sealed packet test").unwrap();
+            let write = |byte| transfer::record_buffer_upload(&mut device.uploads.lock(),
+                &device, &buffer, 0, &[byte; 4]).unwrap();
+            let read = || {
+                buffer.invalidate(0, 4).unwrap();
+                *buffer.mapped_ptr().unwrap().as_ptr().cast::<[u8; 4]>()
+            };
+            let limit = Duration::from_secs(5);
+            write(11);
+            let present = device.graphics_queue.lock();
+            let owner = device.clone();
+            let destination = buffer.clone();
+            let (ready, command) = mpsc::channel();
+            let producer = std::thread::spawn(move || {
+                let enc = at1VkBeginEncoding(Arc::as_ptr(&owner).cast_mut().cast());
+                assert_eq!(at1VkEncoderSealPendingUploads(enc), 1);
+                transfer::record_buffer_upload(&mut owner.uploads.lock(), &owner, &destination, 0, &[22; 4]).unwrap();
+                assert_eq!(at1VkEncoderSealPendingUploads(enc), 1);
+                let command = at1VkEncoderFinish(enc);
+                at1VkEncoderRelease(enc);
+                assert!(!command.is_null());
+                ready.send(command as usize).unwrap();
+            });
+            let command = command.recv_timeout(limit);
+            drop(present);
+            producer.join().unwrap();
+            let command = command.unwrap();
+
+            // The packet owns its complete prefix even when a future writer
+            // holds the staging allocator through this worker's entire submit.
+            let uploading = device.uploads.lock();
+            let worker = device.clone();
+            let (sent, received) = mpsc::channel();
+            let issuing = std::thread::spawn(move || {
+                let command = command as At1VkCommandBuffer;
+                sent.send(submit(&worker, &[command])).unwrap();
+                at1VkCommandBufferRelease(command);
+            });
+            let receipt = received.recv_timeout(limit);
+            drop(uploading);
+            issuing.join().unwrap();
+            assert_eq!(receipt.unwrap(), 1);
+            assert!(poll(&device, true, Some(1)));
+            assert_eq!(read(), [11; 4]);
+            assert_eq!(submit(&device, &[]), 2);
+            assert!(poll(&device, true, Some(2)));
+            assert_eq!(read(), [22; 4]);
+
+            for (iteration, finish) in [false, true].into_iter().enumerate() {
+                let extent = At1VkExtent3D { width: 1, height: 1, depthOrArrayLayers: 1 };
+                let texture = at1VkDeviceCreateTexture(handle, &At1VkTextureDescriptor {
+                    size: extent, mipLevelCount: 1, format: At1VkTextureFormat_RGBA8Unorm,
+                    usage: At1VkTextureUsage_CopyDst | At1VkTextureUsage_CopySrc,
+                    ..Default::default()
+                });
+                assert!(!texture.is_null());
+                let region = At1VkTexelCopyTextureInfo { texture, ..Default::default() };
+                let layout = At1VkTexelCopyBufferLayout::default();
+                let pixels = [31 + iteration as u8; 4];
+                assert_eq!(transfer::at1VkUploadTexture(handle, &region, pixels.as_ptr().cast(),
+                    pixels.len(), &layout, &extent), 1);
+                let enc = at1VkBeginEncoding(handle);
+                assert_eq!(at1VkEncoderSealPendingUploads(enc), 1);
+                let command = if finish { at1VkEncoderFinish(enc) } else { ptr::null_mut() };
+                at1VkEncoderRelease(enc);
+                at1VkCommandBufferRelease(command);
+
+                // Releasing the consumer cannot discard the published texture's
+                // initial layout or pixels. A later sealed or unsealed reader
+                // inherits the writes, without a native submit in Release.
+                assert_eq!(device.state.lock().last, iteration as u64 + 2);
+                assert!(Arc::strong_count(&device.uploads.lock().pages[0].buffer) > 1);
+                let reader = at1VkBeginEncoding(handle);
+                if finish { assert_eq!(at1VkEncoderSealPendingUploads(reader), 1); }
+                transfer::at1VkEncoderCopyTextureToBuffer(reader, &region, &At1VkTexelCopyBufferInfo {
+                    buffer: Arc::as_ptr(&buffer).cast_mut().cast(), layout,
+                }, &extent);
+                let command = at1VkEncoderFinish(reader);
+                at1VkEncoderRelease(reader);
+                let index = submit(&device, &[command]);
+                at1VkCommandBufferRelease(command);
+                assert_eq!(index, iteration as u64 + 3);
+                assert!(poll(&device, true, Some(index)));
+                assert_eq!(read(), pixels);
+                assert_eq!(Arc::strong_count(&device.uploads.lock().pages[0].buffer), 1);
+                at1VkTextureRelease(texture);
+            }
+            write(44);
+            assert_eq!(device.uploads.lock().pages[0].cursor, 4);
+            assert_eq!(submit(&device, &[]), 5);
+            assert!(poll(&device, true, Some(5)));
+            assert_eq!(read(), [44; 4]);
+
+            // A newer consumer also includes all older uploads. A subsequently
+            // submitted older cut cannot replay stale writes over newer values.
+            for (i, sealed_first) in [true, false].into_iter().enumerate() {
+                write(55);
+                let enc = at1VkBeginEncoding(handle);
+                assert_eq!(at1VkEncoderSealPendingUploads(enc), 1);
+                let sealed = at1VkEncoderFinish(enc);
+                at1VkEncoderRelease(enc);
+                write(66);
+                let enc = at1VkBeginEncoding(handle);
+                let live = at1VkEncoderFinish(enc);
+                at1VkEncoderRelease(enc);
+                let lists = if sealed_first { [sealed, live] } else { [live, sealed] };
+                let index = submit(&device, &lists);
+                for list in lists { at1VkCommandBufferRelease(list); }
+                assert_eq!(index, i as u64 + 6);
+                assert!(poll(&device, true, Some(index)));
+                assert_eq!(read(), [66; 4]);
+            }
             drop((buffer, device));
             at1VkDeviceRelease(handle);
             at1VkInstanceRelease(instance);

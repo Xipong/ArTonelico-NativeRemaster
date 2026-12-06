@@ -26,6 +26,7 @@ RUNTIME = CORE + (
     "tests/runtime/test_graphics_sync.py",
     "tests/runtime/test_native_state_layout.py::test_state_restore_and_rollback_timeline_without_retail_package",
     "tests/runtime/test_native_movie_subtitles.py",
+    "tests/rendering/textures/test_native_image_resources.py",
     "tests/runtime/test_native_movie_stream.py::test_unbound_layout_cannot_enable_movie_route",
     "tests/rendering/presentation/test_native_display_control.py::test_source_draws",
     "tests/rendering/presentation/test_native_clock.py",
