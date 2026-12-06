@@ -172,4 +172,22 @@ inline std::array<std::uint32_t,2> world_uv_endpoint(const WorldUvExpression &ex
     }
     return words;
 }
+// Immutable source operands may be retired by the render owner. Keep the
+// source endpoint with its value so a checkpoint can read it in either order.
+inline std::optional<std::array<std::uint32_t,2>> world_uv_words(const std::shared_ptr<WorldUvValue> &value) {
+    if(!value)return {};
+    std::shared_ptr<const WorldUvExpression> expression;
+    {
+        std::lock_guard lock(value->mutex);
+        if(value->endpoint)return value->endpoint;
+        expression=value->source;
+    }
+    if(!expression)throw std::logic_error("World UV endpoint lost its source operands");
+    const auto dependency=expression->program ? world_uv_words(expression->program->uv) : std::nullopt;
+    const auto endpoint=world_uv_endpoint(*expression,dependency);
+    std::lock_guard lock(value->mutex);
+    value->endpoint=endpoint;
+    return endpoint;
+}
+
 }

@@ -3235,15 +3235,6 @@ void prepare_world_uv(const std::shared_ptr<scene_source::WorldUvValue> &value) 
     hw::scene_world_uv_prepare(value);
 }
 
-bool resolve_world_uv(std::span<const std::shared_ptr<scene_source::WorldUvValue>> values,
-                      std::span<std::array<std::uint32_t,2>> result) {
-    // Save-state boundary only. Submit every preceding native value before
-    // the renderer materializes the remaining retained UV slots and reads them.
-    flush_all();
-    submit();
-    return hw::scene_world_uv_resolve(values,result);
-}
-
 namespace {
 #include "native_image_ingress.inc"
 }

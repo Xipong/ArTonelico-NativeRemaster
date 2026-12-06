@@ -338,6 +338,7 @@ struct WorldUvValue {
     mutable std::mutex mutex;
     mutable std::shared_ptr<const WorldUvExpression> source;
     mutable std::shared_ptr<const WorldUvLease> resident;
+    mutable std::optional<std::array<std::uint32_t,2>> endpoint;
 };
 // Particle simulation owns one unprojected center. Its authored size is in
 // homogeneous screen units, independent of camera focal length; the GPU

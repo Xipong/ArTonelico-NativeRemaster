@@ -6,6 +6,7 @@
 #include "at1_geometry.hpp"
 #include "at1_field_camera.hpp"
 #include "at1_hip_game_pose.hpp"
+#include "at1_world_uv_endpoint.hpp"
 #include "at1_hip_textures.hpp"
 #include "at1_graphics_boot_source.hpp"
 #include "at1_model_collection.hpp"
@@ -1576,20 +1577,24 @@ private:
         if(!range->output){value=inline_words_[at];return true;}
         return false;
     }
-public:
-    static std::shared_ptr<scene_source::WorldUvValue> vertex_result(
-            const UvOutput &output,unsigned index,bool anchor,std::uint64_t frame) {
-        auto expression=std::make_shared<scene_source::WorldUvExpression>(output.vertex);
+    static scene_source::WorldUvExpression vertex_expression(const UvOutput &output,unsigned index,bool anchor) {
+        auto expression=output.vertex;
         if(anchor) {
-            expression->kind=scene_source::WorldUvExpression::Kind::anchor;
-            expression->vertex=0;
+            expression.kind=scene_source::WorldUvExpression::Kind::anchor;
+            expression.vertex=0;
         } else {
             constexpr scene_source::WorldUvExpression::Kind kinds[]{
                 scene_source::WorldUvExpression::Kind::stq,scene_source::WorldUvExpression::Kind::color,
                 scene_source::WorldUvExpression::Kind::position};
-            expression->kind=kinds[index%3];
-            expression->vertex=index/3;
+            expression.kind=kinds[index%3];
+            expression.vertex=index/3;
         }
+        return expression;
+    }
+public:
+    static std::shared_ptr<scene_source::WorldUvValue> vertex_result(
+            const UvOutput &output,unsigned index,bool anchor,std::uint64_t frame) {
+        auto expression=std::make_shared<scene_source::WorldUvExpression>(vertex_expression(output,index,anchor));
         auto value=std::make_shared<scene_source::WorldUvValue>();
         value->frame=frame;value->source=std::move(expression);
         return value;
@@ -1635,21 +1640,12 @@ public:
     void state(state::Stream &stream) {
         std::array<UvWord,uv_slots> values{};
         if(stream.saving()) {
-            std::vector<std::shared_ptr<scene_source::WorldUvValue>> pending;
-            std::vector<unsigned> indices;
             for(unsigned i=0;i<values.size();++i) {
                 const auto *range=range_at(i);
-                if(!literal_at(i,range,values[i])) {
-                    pending.push_back(vertex_result(*range->output,
-                        range->anchor ? 0u : range->offset+i-range->begin-4,range->anchor,0));
-                    indices.push_back(i);
-                }
-            }
-            if(!pending.empty()) {
-                std::vector<UvWord> resolved(pending.size());
-                const auto resolve=at1_geometry::world_uv_resolve.load(std::memory_order_acquire);
-                if(!resolve || !resolve(pending,resolved))throw std::runtime_error("HiP UV parameter save failed");
-                for(unsigned i=0;i<indices.size();++i)values[indices[i]]=resolved[i];
+                if(literal_at(i,range,values[i]))continue;
+                const auto expression=vertex_expression(*range->output,
+                    range->anchor ? 0u : range->offset+i-range->begin-4,range->anchor);
+                values[i]=scene_source::world_uv_endpoint(expression,scene_source::world_uv_words(expression.program->uv));
             }
         }
         stream.pod(values);

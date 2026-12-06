@@ -2,6 +2,7 @@
 // Ordinary GPU command owner and Vulkan recorder: real field strips, color/depth and source ownership.
 #include "native_scene_consumer_vulkan.cpp"
 #include "at1_scene_capture.hpp"
+#include "at1_world_uv_endpoint.hpp"
 #include "at1_room_visibility.hpp"
 #include "at1_scene_camera.hpp"
 #include <string_view>
@@ -2058,31 +2059,20 @@ void world_uv_history_regression() {
     const std::vector<std::array<unsigned,2>> expected{{bits(.25f),bits(.125f)},
         {bits(.375f),bits(.4375f)},{257u,0xfffffffeu},{130u,0xffffffe4u},{bits(8.125f),bits(-1.75f)},
         {bits(.4375f),bits(.59375f)},{bits(.25f),0xfeffffffu},{0x80000000u,0x7fc01234u}};
-    flush_all();submit();
-    // Request the recursive consumer before its predecessor has ever been
-    // resolved. Both GPU producers must finish in dependency order before
-    // the same public resolver copies out the final numeric value.
-    const std::array fresh_request{values[6]};
-    std::array<std::array<unsigned,2>,1> fresh_output{};
-    need(hw::scene_world_uv_resolve(fresh_request,fresh_output),"fresh recursive UV capture");
-    need(fresh_output.front()==expected[6],"fresh UV consumer lost its predecessor's raw bits");
-    std::cout<<"Fresh recursive UV: unresolved predecessor and consumer preserve exact source bits.\n";
-    need(hw::scene_world_uv_resolve(values,output),"native UV history save capture");
-    if(output!=expected)for(unsigned i=0;i<output.size();++i)if(output[i]!=expected[i])
-        std::cerr<<"UV value "<<i<<" actual="<<std::hex<<output[i][0]<<','<<output[i][1]
-            <<" expected="<<expected[i][0]<<','<<expected[i][1]<<std::dec<<'\n';
-    need(output==expected,"native UV generated/raw values changed source bits");
-    const auto writes=world_parameter_writes+world_model_writes+world_uv_writes;
-    const auto dispatches=world_uv_dispatches,meshes=world_mesh_allocations;
-    std::vector<std::shared_ptr<WorldUvValue>> again;
-    for(const auto &expression:expressions) {
-        auto source=std::make_shared<WorldUvExpression>(*expression);source->frame=18;
-        auto value=std::make_shared<WorldUvValue>();value->frame=18;value->source=source;again.push_back(value);
+    const auto submissions=queue_submits,dispatches=world_uv_dispatches;
+    need(*world_uv_words(values[6])==expected[6],"recursive UV endpoint lost its predecessor's raw bits");
+    for(std::size_t i=0;i<values.size();++i)output[i]=world_uv_words(values[i]).value();
+    need(output==expected,"authored UV generated/raw values changed source bits");
+    for(auto &value:values) {
+        std::lock_guard lock(value->mutex);
+        value->source.reset();
     }
-    need(hw::scene_world_uv_resolve(again,output) && output==expected,"native UV second publication changed values");
+    for(std::size_t i=0;i<values.size();++i)output[i]=world_uv_words(values[i]).value();
+    need(output==expected,"retiring render operands changed checkpoint UV words");
+    need(queue_submits==submissions && world_uv_dispatches==dispatches,
+         "authored UV checkpoint submitted GPU work");
+    std::cout<<"Authored UV history: recursive offsets, raw color, position and anchor survive retirement.\n";
 
-    std::cout<<"Resident UV history: source STQ, full integer RGBA/XYZ, projected anchor, recursive offset, "
-        "raw NaN/negative-zero bits; repeated publications preserve every value.\n";
 }
 
 void world_pass_join_regression(unsigned draws=34,unsigned w=3200,unsigned h=1800,bool reference=false,

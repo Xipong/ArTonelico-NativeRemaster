@@ -185,8 +185,6 @@ struct SceneWorldDraw {
 // gpu::draw_world_geometry; the render-owner adapter does not mutate it.
 void scene_world_draw(SceneWorldDraw);
 void scene_world_uv_prepare(std::shared_ptr<scene_source::WorldUvValue>);
-bool scene_world_uv_resolve(std::span<const std::shared_ptr<scene_source::WorldUvValue>>,
-                           std::span<std::array<std::uint32_t,2>>);
 // Release the owner's meshes/materials at the actual location/resource unload.
 // In-flight source and sampled frames retain their immutable GPU allocations.
 void scene_world_retire_range(std::uint32_t begin,std::uint32_t bytes,scene_source::VisualTime retired={});
