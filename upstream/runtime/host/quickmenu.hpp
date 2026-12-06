@@ -27,7 +27,6 @@ enum class Command {
 // The existing private native font supplies 24x24 nibble-alpha tiles; no GUI runtime.
 struct Glyph { std::array<std::uint8_t, 288> tile{}; int advance=12; };
 using GlyphProvider = std::function<bool(char32_t, Glyph &)>;
-bool bitmap_glyph(char32_t scalar, Glyph &out);
 bool configure_font(GlyphProvider provider); // prewarms ASCII + RU, false => honest English bitmap fallback
 std::string_view player_text(std::string_view english, std::string_view russian);
 

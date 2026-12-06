@@ -1089,14 +1089,7 @@ void load_pc_settings_text(const std::filesystem::path &settings_path) {
         data.resize(std::size_t(file.gcount()));
         auto catalog = ::at1::pc_settings_text::Catalog::parse(data, ::at1::pc_settings::text_fields);
         if (!catalog || catalog->empty()) return;
-        ps2::at1_system_menu::host_set_pc_settings_text(std::move(*catalog), +[](char32_t c, ::at1::native_ui::Glyph &out) {
-            quickmenu::Glyph bitmap;
-            if (!quickmenu::bitmap_glyph(c, bitmap)) return false;
-            out = {};
-            out.alpha4 = bitmap.tile;
-            out.advance = bitmap.advance;
-            return true;
-        });
+        ps2::at1_system_menu::host_set_pc_settings_text(std::move(*catalog));
     } catch (const std::exception &error) {
         std::fprintf(stderr, "[settings] PC text override unavailable: %s\n", error.what());
     }

@@ -273,7 +273,7 @@ int main(int argc, char **argv) {
             std::snprintf(host.key_rows[i].data(), host.key_rows[i].size(), "%s", bindings[i]);
         views.push_back(host);
         for (bool editable : {false, true}) {
-            if (editable) page::host_set_pc_settings_text(*catalog, nullptr);
+            if (editable) page::host_set_pc_settings_text(*catalog);
             for (auto settings : views) for (bool is_wide : {false, true}) for (unsigned selected = 0; selected < at1::pc_settings::layout(settings).count; ++selected) {
                 settings.widescreen = is_wide;
                 page::host_publish(settings);

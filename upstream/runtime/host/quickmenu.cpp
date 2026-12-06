@@ -238,19 +238,6 @@ std::string entry_text(int i,const Values &v,bool quit_armed,bool localized) {
 
 }  // namespace
 
-bool bitmap_glyph(char32_t scalar, Glyph &out) {
-    if (scalar < 32 || scalar >= 127) return false;
-    out = {};
-    const auto *pattern = kFont[scalar - 32];
-    for (unsigned y = 0; y < 8; ++y)
-        for (unsigned x = 0; x < 5; ++x)
-            if (pattern[y * 6 + x] == '#') {
-                const auto row = (4 + 2 * y) * 12 + x;
-                out.tile[row] = out.tile[row + 12] = 0xff;
-            }
-    return true;
-}
-
 bool configure_font(GlyphProvider provider) {
     std::map<char32_t,Glyph> next;
     for(char32_t ch=32;ch<=0x451;++ch) {

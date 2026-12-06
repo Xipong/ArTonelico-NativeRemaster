@@ -107,10 +107,7 @@ void prepare(Cpu &c, const Binding &binding) {
 // untracked pointer that survives a guest save-state restore.
 namespace ps2::at1_system_menu {
 namespace {
-struct PcSettingsText {
-    ::at1::pc_settings_text::Catalog catalog;
-    ::at1::native_ui::Raster bitmap;
-};
+using PcSettingsText = ::at1::pc_settings_text::Catalog;
 std::mutex pc_settings_text_mutex;
 std::shared_ptr<const PcSettingsText> pc_settings_text;
 constexpr std::uint32_t extra_bytes = 6144, magic = 0x32504353;
@@ -532,9 +529,9 @@ void send(std::uint32_t h, Command command, int step) {
 }
 }
 
-void host_set_pc_settings_text(::at1::pc_settings_text::Catalog catalog, ::at1::native_ui::Raster fallback) {
+void host_set_pc_settings_text(::at1::pc_settings_text::Catalog catalog) {
     std::shared_ptr<const PcSettingsText> next;
-    if (!catalog.empty()) next = std::make_shared<PcSettingsText>(PcSettingsText{std::move(catalog), fallback});
+    if (!catalog.empty()) next = std::make_shared<PcSettingsText>(std::move(catalog));
     {
         std::lock_guard lock(pc_settings_text_mutex);
         pc_settings_text.swap(next);
@@ -1148,12 +1145,7 @@ int draw_native_list(Cpu &c, const PageBinding &b) {
         return pc_settings_text;
     }();
     const bool japanese = capture_view.view.japanese;
-    const auto original_raster = japanese ? rasterize_japanese_pc_glyph : ui::rasterizer.load();
-    ui::Glyph probe;
-    // Keep one prepared typeface for the whole page. The optional ASCII bitmap
-    // applies to the whole page when a complete PC provider is unavailable.
-    const bool bitmap = !japanese && language && !original_raster(U' ',probe);
-    const auto page_raster = bitmap ? language->bitmap : original_raster;
+    const auto page_raster = japanese ? rasterize_japanese_pc_glyph : ui::rasterizer.load();
 
     PointerSnapshot pointer;pointer.owner=owner;pointer.header=h;pointer.root=is_root;
     const auto x_scale=::at1::camera::active_x_scale();
@@ -1206,17 +1198,14 @@ int draw_native_list(Cpu &c, const PageBinding &b) {
             }
             return false;
         };
-        if (!::at1::pc_settings::localized_line(i, ascii, text, language ? &language->catalog : nullptr, japanese)) return refuse(8);
+        if (!::at1::pc_settings::localized_line(i, ascii, text, language.get(), japanese)) return refuse(8);
         if (japanese && language && std::any_of(text.begin(),text.end(),[](char32_t ch){return ch>=0x0400 && ch<=0x04ff;}))
             raster=pc_edit_tile;
         if (!draw_line()) {
             if (!language) return refuse(8);
             // An edited line can exceed its pixel budget even with 30 glyphs.
             // Retry the built-in line with the same page-wide face.
-            if (bitmap) {
-                // The host bitmap covers our built-in ASCII add-on text.
-                text.assign(ascii.begin(), ascii.end());
-            } else if (!::at1::pc_settings::localized_line(i, ascii, text, nullptr, japanese)) return refuse(8);
+            if (!::at1::pc_settings::localized_line(i, ascii, text, nullptr, japanese)) return refuse(8);
             raster=page_raster;
             if (!draw_line()) return refuse(8);
         }
