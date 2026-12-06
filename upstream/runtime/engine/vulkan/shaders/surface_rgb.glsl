@@ -1,22 +1,35 @@
-layout(std140, set=0, binding=2) uniform RgbChart { uvec4 chart; uvec4 image; };
+// The chart is lossless at destination pixel centers. An axis that cannot
+// be expressed by a fixed-point affine map uses its exact coordinate table.
+layout(std430, set=0, binding=2) readonly buffer Projection {
+    ivec4 x_projection, y_projection;
+    uvec4 image;
+    int table[];
+} projection;
+layout(location=0) flat in ivec4 x_axis;
+layout(location=1) flat in ivec4 y_axis;
+layout(location=2) flat in uvec4 source_chart;
 layout(location=0) out vec4 color;
-void render_rgb() {
-    ivec2 size = ivec2(image.yz);
-    vec2 normalized = gl_FragCoord.xy / vec2(chart.xy);
-    float scale = uintBitsToFloat(chart.z);
-    vec2 canonical = vec2((normalized.x - 0.5 * (1.0 - scale)) / scale, normalized.y);
-    bool outside_x = canonical.x < 0.0 || canonical.x >= 1.0;
-    uint fade = chart.w;
-    if (canonical.y < 0.0 || canonical.y >= 1.0 || (outside_x && fade == 0u)) discard;
-    float source_x = floor(canonical.x * float(size.x));
-    int column = int(clamp(source_x, 0.0, float(size.x - 1)));
-    int row = min(int(canonical.y * float(size.y)), size.y - 1);
-    uvec3 rgb = read_rgb(ivec2(column, row), size.x);
-    if (outside_x) {
-        uvec3 surround = uvec3(image.x, image.x >> 8u, image.x >> 16u) & uvec3(255u);
-        float distance = max(-source_x - 1.0, source_x - float(size.x));
-        uint weight = uint(min(distance, float(fade)));
-        rgb = (rgb * (fade - weight) + surround * weight) / fade;
+int coordinate(int p, ivec4 axis) {
+    if (axis.z < 0) return projection.table[axis.w + p];
+    return (p * axis.x + axis.y) >> axis.z;
+}
+void main() {
+    int x = coordinate(int(gl_FragCoord.x), x_axis);
+    int y = clamp(coordinate(int(gl_FragCoord.y), y_axis), 0, int(source_chart.y) - 1);
+    int width = int(source_chart.x);
+    int column = clamp(x, 0, width - 1);
+    uint fade = source_chart.z;
+    if (uint(x) < source_chart.x || fade == 0u) {
+        color = read_rgb(ivec2(column,y), source_chart.x);
+    } else {
+        uint value = source_chart.w;
+        uint weight = min(uint(max(-x-1,x-width)), fade);
+        if (weight == fade) {
+            color = unpackUnorm4x8(value);
+        } else {
+            uvec3 surround = uvec3(value, value >> 8u, value >> 16u) & uvec3(255u);
+            uvec3 rgb = uvec3(round(read_rgb(ivec2(column,y), source_chart.x).rgb * 255.0));
+            color = vec4(vec3((rgb * (fade - weight) + surround * weight) / fade) / 255.0, 0.0);
+        }
     }
-    color = vec4(vec3(rgb) / 255.0, 0.0);
 }

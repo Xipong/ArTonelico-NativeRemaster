@@ -7,6 +7,7 @@
 #include <array>
 #include <bit>
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <limits>
@@ -32,14 +33,27 @@ class SurfaceResampler {
     At1VkRenderPipeline restore_pipeline_{},restore_depth_{};
     At1VkDescriptorSetLayout restore_layout_{},restore_depth_layout_{};
     std::uint64_t restore_buffer_limit_{};
-    NativeParameterArena<12,At1VkBufferUsage_Uniform> parameters_{"native surface resize"};
-    // The descriptor owns the selected RGB representation and the chart slice.
+    NativeParameterArena<12,At1VkBufferUsage_Uniform|At1VkBufferUsage_Storage> parameters_{"native surface resize"};
+    // Each projection owns only two axes. Captured rasters and canonical
+    // backdrops can alternate without rebuilding each other's coordinates.
+    struct ProjectionKey {
+        unsigned width{},height{},source_width{},source_height{};
+        float source_scale{},target_scale{};
+        bool operator==(const ProjectionKey &) const = default;
+    };
+    struct Projection {
+        ProjectionKey key{};
+        NativeBufferSlice slice{};
+        unsigned first{},end{};
+    };
+    std::array<Projection,3> projections_{}; // native, centered native, captured
+    NativeBufferSlice rgb_projection_{};
     At1VkTexture rgb_image_{};
     At1VkBuffer rgb_words_{};
-    std::array<std::uint32_t,12> rgb_chart_{};
     At1VkDescriptorSet rgb_group_{};
     static void record_rgb(At1VkEncoder encoder,At1VkTexture destination,
                            At1VkRenderPipeline pipeline,At1VkDescriptorSet group,
+                           unsigned first,unsigned end,unsigned height,
                            std::optional<std::array<std::uint8_t,4>> clear) {
         auto color=AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT;
         color.view=destination;color.storeOp=At1VkStoreOp_Store;
@@ -58,8 +72,11 @@ class SurfaceResampler {
         }
         at1VkRenderPassSetPipeline(pass,pipeline);
         at1VkRenderPassSetDescriptorSet(pass,0,group,0,nullptr);
-        draw_trace::direct_draw();
-        at1VkRenderPassDraw(pass,3,1,0,0);
+        if(end>first) {
+            at1VkRenderPassSetScissorRect(pass,first,0,end-first,height);
+            draw_trace::direct_draw();
+            at1VkRenderPassDraw(pass,3,1,0,0);
+        }
         at1VkRenderPassEnd(pass);at1VkDescriptorSetRelease(group);
     }
     At1VkRenderPipeline create_pipeline(At1VkRenderPipelineDescriptor &descriptor,
@@ -155,7 +172,8 @@ class SurfaceResampler {
         for(auto &entry:entries)entry.visibility=At1VkShaderStage_Fragment;
         entries[0].binding=1;
         entries[0].type=source_type;
-        entries[1].binding=2;entries[1].type=At1VkDescriptor_UniformBuffer;
+        entries[1].binding=2;entries[1].type=At1VkDescriptor_StorageBuffer;
+        entries[1].visibility|=At1VkShaderStage_Vertex;
         pipeline=create_pipeline(descriptor,entries,layout);
 
     }
@@ -246,7 +264,11 @@ public:
     void reset() {
         parameters_.reset();
         if(rgb_group_)at1VkDescriptorSetRelease(std::exchange(rgb_group_,nullptr));
-        rgb_image_=nullptr;rgb_words_=nullptr;
+        rgb_image_=nullptr;rgb_words_=nullptr;rgb_projection_={};
+        for(auto &projection:projections_) {
+            if(projection.slice.buffer)at1VkBufferRelease(projection.slice.buffer);
+            projection={};
+        }
         if(rgb_module_)at1VkShaderModuleRelease(std::exchange(rgb_module_,nullptr));
         if(depth_layout_)at1VkDescriptorSetLayoutRelease(std::exchange(depth_layout_,nullptr));
         if(depth_resize_)at1VkRenderPipelineRelease(std::exchange(depth_resize_,nullptr));
@@ -332,30 +354,123 @@ public:
            !(target.x_scale>0.f && target.x_scale<=1.f))
             throw std::invalid_argument("Invalid native RGB surface");
         require_ready(device);
-        constexpr auto color=::at1::backdrop::surround_color;
-        const std::array<std::uint32_t,12> chart{target.width,target.height,
-            std::bit_cast<std::uint32_t>(target.x_scale),surround?::at1::backdrop::surround_fade:0u,
-            color[0]|(color[1]<<8)|(color[2]<<16),source.width,source.height};
-        if(source.image!=rgb_image_ || source.words!=rgb_words_ || chart!=rgb_chart_) {
-            const auto group=bind_rgb(device,source.words ? rgb_words_layout_ : rgb_layout_,source,chart);
-            if(rgb_group_)at1VkDescriptorSetRelease(rgb_group_);
-            rgb_group_=group;
-            rgb_image_=source.image;rgb_words_=source.words;
-            rgb_chart_=chart;
-        }
-        at1VkDescriptorSetAddRef(rgb_group_);
-        record_rgb(encoder,destination,source.words ? rgb_words_pipeline_ : rgb_pipeline_,rgb_group_,clear);
+        const auto &map=projection(device,{target.width,target.height,source.width,source.height,
+            0.f,target.x_scale});
+        record_projected(device,encoder,destination,source,map,surround,clear);
     }
 private:
+    // Find an affine fixed-point map whose *clamped, rounded* results match
+    // the original float projection at every pixel. Each observation constrains
+    // the bias to an interval; the intersection is also an overflow proof.
+    using Axis=std::array<std::int32_t,4>;
+    template<class Sample> static Axis project_axis(unsigned count,double slope,int minimum,int maximum,
+                                                   Sample sample,int table_offset) {
+        const double span=slope*count;
+        if(std::isfinite(span) && span<=std::numeric_limits<int>::max()) {
+            int exponent{};
+            std::frexp(span,&exponent);
+            const int shift=std::clamp(30-exponent,0,24);
+            const auto step=std::llround(std::ldexp(slope,shift));
+            const auto distance=step*(count-1);
+            if(step<=std::numeric_limits<int>::max() && distance<=std::numeric_limits<int>::max()) {
+                const auto unit=1ll<<shift;
+                long long lo=std::numeric_limits<int>::min()+1ll,hi=std::numeric_limits<int>::max()-distance;
+                for(unsigned i=0;i<count && lo<=hi;++i) {
+                    const long long at=sample(i);
+                    if(at>minimum)lo=std::max(lo,at*unit-step*i);
+                    if(at<maximum)hi=std::min(hi,(at+1)*unit-1-step*i);
+                }
+                if(lo<=hi)return {int(step),int(lo+(hi-lo)/2),shift,0};
+            }
+        }
+        return {0,0,-1,table_offset};
+    }
+    Projection &projection(At1VkDevice device,ProjectionKey key) {
+        const bool captured=key.source_scale!=0.f;
+        auto &cached=projections_[captured ? 2 : unsigned(key.target_scale!=1.f)];
+        if(cached.slice.buffer && cached.key==key)return cached;
+        constexpr auto fade=::at1::backdrop::surround_fade;
+        constexpr auto color=::at1::backdrop::surround_color;
+        const auto x_coordinate=[&](unsigned x) {
+            const float dest=(float(x)+.5f)/float(key.width);
+            return captured ? (dest-.5f)*(key.source_scale/key.target_scale)+.5f :
+                (dest-.5f*(1.f-key.target_scale))/key.target_scale;
+        };
+        const auto sx=[&](unsigned x) {
+            const float u=x_coordinate(x);
+            const float raw=std::floor(u*float(key.source_width));
+            if(captured || (u>=0.f && u<1.f))
+                return int(std::clamp(raw,0.f,float(key.source_width-1)));
+            return int(std::clamp(raw,-float(1+fade),float(key.source_width+fade)));
+        };
+        const auto sy=[&](unsigned y) {
+            const float v=(float(y)+.5f)/float(key.height);
+            return int(std::min(unsigned(v*float(key.source_height)),key.source_height-1));
+        };
+        const double ratio=captured ? double(key.source_scale)/key.target_scale : 1./key.target_scale;
+        const int xmin=captured ? 0 : -int(1+fade);
+        const int xmax=captured ? int(key.source_width)-1 : int(key.source_width+fade);
+        const Axis ax=project_axis(key.width,key.source_width*ratio/key.width,xmin,xmax,sx,0);
+        const unsigned x_words=ax[2]<0 ? key.width : 0;
+        const Axis ay=project_axis(key.height,double(key.source_height)/key.height,0,int(key.source_height)-1,sy,x_words);
+        std::array<std::uint32_t,12> header{};
+        std::memcpy(header.data(),ax.data(),sizeof(ax));std::memcpy(header.data()+4,ay.data(),sizeof(ay));
+        header[8]=key.source_width;header[9]=key.source_height;header[10]=captured ? 0 : fade;
+        header[11]=color[0]|(color[1]<<8)|(color[2]<<16);
+        NativeBufferSlice slice{};
+        if(!x_words && ay[2]>=0) {
+            // Two affine axes fit in the same parameter page as resize charts.
+            slice=parameters_.upload(device,header);
+            parameters_.flush();
+            at1VkBufferAddRef(slice.buffer);
+        } else {
+            auto desc=AT1_VK_BUFFER_DESCRIPTOR_INIT;
+            desc.label={"native RGB coordinate table",27};
+            desc.usage=At1VkBufferUsage_Storage;desc.memory=At1VkMemory_Upload;
+            desc.size=(12ull+x_words+(ay[2]<0 ? key.height : 0))*sizeof(std::uint32_t);
+            using Buffer=std::unique_ptr<std::remove_pointer_t<At1VkBuffer>,decltype(&at1VkBufferRelease)>;
+            Buffer buffer(at1VkDeviceCreateBuffer(device,&desc),at1VkBufferRelease);
+            auto *words=buffer ? static_cast<std::uint32_t *>(at1VkBufferHostPointer(buffer.get())) : nullptr;
+            if(!words)throw std::runtime_error("Cannot map native RGB projection");
+            std::memcpy(words,header.data(),sizeof(header));
+            if(x_words)for(unsigned x=0;x<key.width;++x)words[12+x]=sx(x);
+            if(ay[2]<0)for(unsigned y=0;y<key.height;++y)words[12+x_words+y]=sy(y);
+            if(!at1VkBufferFlush(buffer.get(),0,desc.size))throw std::runtime_error("Cannot publish native RGB projection");
+            slice={buffer.release(),0,desc.size};
+        }
+        const auto boundary=[&](float u) {
+            unsigned lo=0,hi=key.width;
+            while(lo<hi) {
+                const unsigned mid=lo+(hi-lo)/2;
+                if(x_coordinate(mid)<u)lo=mid+1;
+                else hi=mid;
+            }
+            return lo;
+        };
+        if(cached.slice.buffer)at1VkBufferRelease(cached.slice.buffer);
+        cached={key,slice,captured ? 0u : boundary(0.f),captured ? key.width : boundary(1.f)};
+        return cached;
+    }
+    void record_projected(At1VkDevice device,At1VkEncoder encoder,At1VkTexture destination,
+            RgbSource source,const Projection &map,bool surround,
+            std::optional<std::array<std::uint8_t,4>> clear) {
+        if(source.image!=rgb_image_ || source.words!=rgb_words_ || map.slice.buffer!=rgb_projection_.buffer ||
+           map.slice.offset!=rgb_projection_.offset) {
+            const auto group=bind_rgb(device,source.words ? rgb_words_layout_ : rgb_layout_,source,map);
+            if(rgb_group_)at1VkDescriptorSetRelease(rgb_group_);
+            rgb_group_=group;
+            rgb_image_=source.image;rgb_words_=source.words;rgb_projection_=map.slice;
+        }
+        at1VkDescriptorSetAddRef(rgb_group_);
+        record_rgb(encoder,destination,source.words ? rgb_words_pipeline_ : rgb_pipeline_,rgb_group_,
+            surround ? 0 : map.first,surround ? map.key.width : map.end,map.key.height,clear);
+    }
     At1VkDescriptorSet bind_rgb(At1VkDevice device,At1VkDescriptorSetLayout layout,
-                                RgbSource source,const std::array<std::uint32_t,12> &chart) {
+                                RgbSource source,const Projection &map) {
         std::array<At1VkDescriptorSetEntry,2> entries{AT1_VK_DESCRIPTOR_SET_ENTRY_INIT,AT1_VK_DESCRIPTOR_SET_ENTRY_INIT};
-        entries[0].binding=1;
-        entries[0].textureView=source.image;
-        entries[0].buffer=source.words;
+        entries[0].binding=1;entries[0].textureView=source.image;entries[0].buffer=source.words;
         if(source.words)entries[0].size=std::uint64_t(source.width)*source.height*4;
-        entries[1].binding=2;parameters_.upload(device,chart).bind(entries[1]);
-        parameters_.flush();
+        entries[1].binding=2;map.slice.bind(entries[1]);
         auto descriptor=AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;
         descriptor.layout=layout;descriptor.entryCount=entries.size();descriptor.entries=entries.data();
         const auto group=at1VkDeviceCreateDescriptorSet(device,&descriptor);
@@ -369,11 +484,14 @@ public:
                   float source_scale,At1VkTexture destination,Chart target,
                   std::optional<std::array<std::uint8_t,4>> clear={}) {
         require_ready(device);
-        const std::array<std::uint32_t,12> chart{
-            target.width,target.height,std::bit_cast<std::uint32_t>(source_scale),std::bit_cast<std::uint32_t>(target.x_scale),
-            0,0,0,1};
-        const auto group=bind_rgb(device,rgb_layout_,{0,0,nullptr,source},chart);
-        record_rgb(encoder,destination,rgb_pipeline_,group,clear);
+        const auto width=at1VkTextureGetWidth(source),height=at1VkTextureGetHeight(source);
+        if(!width || !height || !target.width || !target.height || !(source_scale>0.f && target.x_scale>0.f) || !std::isfinite(source_scale/target.x_scale))
+            throw std::invalid_argument("Invalid captured RGB projection");
+        const auto &map=projection(device,{target.width,target.height,width,height,source_scale,target.x_scale});
+        // The capture lease ends with this recorded use. Only its geometry
+        // can survive in the resampler after the capture is retired.
+        const auto group=bind_rgb(device,rgb_layout_,{width,height,nullptr,source},map);
+        record_rgb(encoder,destination,rgb_pipeline_,group,0,target.width,target.height,clear);
     }
     // Recorded work retains immutable upload buffers. In particular, restoring
     // another surface before submission cannot replace the first one's data.

@@ -62,11 +62,12 @@ const PROGRAMS: &[(&str, &[Entry])] = &[
             bindings: &[(0, 0, "STORAGE_BUFFER")] },
     ]),
     ("SurfaceRgb", &[
-        FULLSCREEN,
+        Entry { name: "vertex", stage: "Vertex", file: "surface_rgb.vert",
+            bindings: &[(0, 2, "STORAGE_BUFFER")] },
         Entry { name: "fragment", stage: "Fragment", file: "surface_rgb.frag",
-            bindings: &[(0, 1, "SAMPLED_IMAGE"), (0, 2, "UNIFORM_BUFFER")] },
+            bindings: &[(0, 1, "SAMPLED_IMAGE"), (0, 2, "STORAGE_BUFFER")] },
         Entry { name: "words", stage: "Fragment", file: "surface_rgb_words.frag",
-            bindings: &[(0, 1, "STORAGE_BUFFER"), (0, 2, "UNIFORM_BUFFER")] },
+            bindings: &[(0, 1, "STORAGE_BUFFER"), (0, 2, "STORAGE_BUFFER")] },
     ]),
     ("WindowUi", &[
         Entry { name: "vs", stage: "Vertex", file: "window_ui.vert",

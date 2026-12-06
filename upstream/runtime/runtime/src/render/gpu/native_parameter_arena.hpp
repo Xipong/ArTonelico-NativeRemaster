@@ -66,6 +66,8 @@ public:
                     throw std::runtime_error("Cannot query native parameter buffer alignment");
                 auto alignment=std::uint64_t((Usage&At1VkBufferUsage_Uniform)!=0 ?
                     limits.minUniformBufferOffsetAlignment : limits.minStorageBufferOffsetAlignment);
+                if constexpr((Usage&At1VkBufferUsage_Uniform) && (Usage&At1VkBufferUsage_Storage))
+                    alignment=std::max<std::uint64_t>(alignment,limits.minStorageBufferOffsetAlignment);
                 if(!alignment)
                     throw std::runtime_error("Invalid native parameter buffer alignment");
                 if constexpr(Memory==At1VkMemory_Upload)
