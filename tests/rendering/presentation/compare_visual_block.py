@@ -97,7 +97,9 @@ def plane_hashes(file, args, first_frame):
     return planes
 
 
-def measure(args, order):
+def measure(args, order, *, queue_trace=False):
+    pairs = 1 if queue_trace else args.pairs
+    prefix = "queue-" if queue_trace else ""
     rows = {name: [] for name in order}
     publication_frames = {name: [] for name in order}
     source_preparation = {name: [] for name in order}
@@ -116,12 +118,17 @@ def measure(args, order):
             options.extend(["--look", str(look)])
     expected = None
     adapters = set()
-    for pair in range(args.pairs):
+    for pair in range(pairs):
         for name in (order if pair % 2 == 0 else order[::-1]):
             work = args.work / name
             planes = work / "capture.bin"
             env = os.environ | {"LP_NUM_THREADS": str(args.threads), "PS2_TILE_THREAD": "0",
                                 "XDG_RUNTIME_DIR": str(work), "XDG_CACHE_HOME": str(work / "cache")}
+            # Timestamp instrumentation adds command buffers. Never mix
+            # its samples with the uninstrumented acceptance measurement.
+            env.pop("AT1_VK_QUEUE_TIMING", None)
+            if queue_trace:
+                env["AT1_VK_QUEUE_TIMING"] = "1"
             sdk = getattr(args, name + "_sdk", None)
             if sdk:
                 lib = str(sdk / "lib")
@@ -134,7 +141,7 @@ def measure(args, order):
                                      str(args.warmup), str(args.samples), planes, *options],
                                     env=env, text=True, capture_output=True)
             log = result.stdout + result.stderr
-            (work / f"pair-{pair + 1}.log").write_text(log)
+            (work / f"{prefix}pair-{pair + 1}.log").write_text(log)
             if result.returncode or "Validation Error" in log or "[at1-vulkan-validation] ERROR:" in log:
                 raise RuntimeError(f"benchmark exit {result.returncode}\n{log[-4000:]}")
             adapter = re.search(r"^\[gpu\] Vulkan: (.+)$", log, re.M)
@@ -165,13 +172,30 @@ def measure(args, order):
                                result.stdout, re.M)
             if [r[0] for r in timed] != [r[0] for r in measured]:
                 raise ValueError("missing or reordered frame-stage measurements")
+            receipts = re.findall(r"^RECEIPT (\d+) (\d+)$", result.stdout, re.M)
+            if [r[0] for r in receipts] != [r[0] for r in measured]:
+                raise ValueError("missing or reordered submission receipts")
+            ids = [int(receipt) for _, receipt in receipts]
+            if any(index <= 0 for index in ids) or ids != sorted(set(ids)):
+                raise ValueError("submission receipts must be unique and strictly increasing")
+            gpu_times = {}
+            if queue_trace:
+                for receipt, ns in re.findall(r"^\[at1-gpu-queue\] submit=(\d+) elapsed_ns=(\d+)$", result.stderr, re.M):
+                    receipt = int(receipt)
+                    if receipt in gpu_times:
+                        raise ValueError("duplicate native queue timestamp")
+                    gpu_times[receipt] = int(ns) / 1e6
+                if any(receipt not in gpu_times for receipt in ids):
+                    raise ValueError("missing native GPU timestamps for measured frames")
             run_rows = []
             for index, (phase, publication, recording, submit, retirement, cpu) in enumerate(timed):
                 values = list(map(float, (publication, recording, submit, retirement, cpu)))
                 row = dict(zip(("publication_ms", "recording_ms", "submit_ms", "retirement_ms",
                                 "recording_thread_cpu_ms"), values))
-                row.update(pair=pair + 1, frame=args.warmup + index, phase=int(phase),
+                row.update(pair=pair + 1, frame=args.warmup + index, phase=int(phase), receipt=ids[index],
                            total_ms=sum(values[:4]), measured_ms=float(measured[index][1]))
+                if queue_trace:
+                    row["gpu_ms"] = gpu_times[ids[index]]
                 if abs(sum(values[1:4]) - row["measured_ms"]) > 0.00001:
                     raise ValueError("stage timings do not cover the complete measured frame")
                 run_rows.append(row)
@@ -203,11 +227,13 @@ def measure(args, order):
     rank_key = "total_ms" if args.moving_field or args.changing_roster else "measured_ms"
     stage_keys = ("publication_ms", "recording_ms", "submit_ms", "retirement_ms",
                   "recording_thread_cpu_ms")
+    if queue_trace:
+        stage_keys += ("gpu_ms",)
     summary["stages"] = {name: {key: stats([row[key] for row in samples])
                                for key in stage_keys} for name, samples in stages.items()}
     summary["runs"] = {name: [dict(pair=pair, **stats([
         row[rank_key] for row in samples if row["pair"] == pair]))
-        for pair in range(1, args.pairs + 1)] for name, samples in stages.items()}
+        for pair in range(1, pairs + 1)] for name, samples in stages.items()}
     summary["slowest_one_percent"] = {
         name: sorted(samples, key=lambda row: row[rank_key], reverse=True)[:max(1, math.ceil(len(samples) / 100))]
         for name, samples in stages.items()}
@@ -223,18 +249,16 @@ def measure(args, order):
     summary["adapter"] = next(iter(adapters))
     summary["alternate_backdrop"] = args.alternate_backdrop
     summary["extent"] = [args.width, args.height]
-    summary["pairs"] = args.pairs
+    summary["pairs"] = pairs
+    summary["queue_timestamps"] = queue_trace
     summary["warmup_per_run"] = args.warmup
     summary["phase_plane_sha256"] = expected
     summary["samples_per_revision"] = len(rows["baseline"])
     if hasattr(args, "sdk_hashes"):
         summary["vulkan_library_sha256"] = args.sdk_hashes
-    (args.work / "result.json").write_text(json.dumps(summary, indent=2) + "\n")
+    (args.work / f"{prefix}result.json").write_text(json.dumps(summary, indent=2) + "\n")
     print(json.dumps(summary, indent=2))
-    if summary["speedup"] < args.min_speedup:
-        raise SystemExit(f"Measured {summary['speedup']:.2f}x; required {args.min_speedup:g}x")
-    if args.max_p99_ratio is not None and summary["p99_ratio"] > args.max_p99_ratio:
-        raise SystemExit(f"Measured p99 ratio {summary['p99_ratio']:.3f}; maximum {args.max_p99_ratio:g}")
+    return summary
 
 
 def main():
@@ -272,6 +296,8 @@ def main():
     terrain.add_argument("--alternate-backdrop", action="store_true",
                         help="change the authored clear at every fourth visual sample and check both backdrops")
     parser.add_argument("--hardware", action="store_true")
+    parser.add_argument("--trace-queue", action="store_true",
+                        help="run a separate timestamped A/B pair after the uninstrumented comparison")
     args = parser.parse_args()
     if min(args.pairs, args.threads, args.width, args.height) < 1 or args.samples < 4 or args.warmup < 0:
         parser.error("use positive dimensions, threads and pairs, at least four samples and nonnegative warmup")
@@ -298,7 +324,17 @@ def main():
         setattr(args, name + "_sdk", sdk)
         args.sdk_hashes[name] = check_sdk(root, sdk)
         subprocess.run([sys.executable, __file__, "--build", root, sdk, work, args.compiler], check=True)
-    measure(args, ("baseline", "candidate"))
+    order = ("baseline", "candidate")
+    summary = measure(args, order)
+    if args.trace_queue:
+        trace = measure(args, order, queue_trace=True)
+        if trace["phase_plane_sha256"] != summary["phase_plane_sha256"]:
+            raise ValueError("timestamp instrumentation changed the pixel oracle")
+    # Acceptance always uses the original uninstrumented samples.
+    if summary["speedup"] < args.min_speedup:
+        raise SystemExit(f"Measured {summary['speedup']:.2f}x; required {args.min_speedup:g}x")
+    if args.max_p99_ratio is not None and summary["p99_ratio"] > args.max_p99_ratio:
+        raise SystemExit(f"Measured p99 ratio {summary['p99_ratio']:.3f}; maximum {args.max_p99_ratio:g}")
 
 
 if __name__ == "__main__":
