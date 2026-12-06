@@ -1121,6 +1121,7 @@ static const At1VkInstanceFlag At1VkInstanceFlag_Debug = 1 << 0;
 static const At1VkInstanceFlag At1VkInstanceFlag_Validation = 1 << 1;
 
 typedef uint64_t At1VkSubmissionIndex;
+typedef void (*At1VkSubmissionAdmissionCallback)(At1VkSubmissionIndex index, void *userdata);
 
 typedef void (*At1VkLogCallback)(At1VkLogLevel level, At1VkStringView message, void *userdata);
 
@@ -1311,6 +1312,13 @@ At1VkTexture at1VkTakeRetiredSampledTexture(At1VkTexture * owner, At1VkTextureFo
                                            uint32_t width, uint32_t height, uint32_t mipCount);
 void at1VkGetResourceCounts(At1VkDevice device, At1VkResourceCounts *counts);
 At1VkSubmissionIndex at1VkSubmit(At1VkDevice device, size_t commandCount, At1VkCommandBuffer const *commands);
+/* The submit thread calls admitted exactly once, with zero on rejection or
+ * the reserved timeline value after it detaches this submission's uploads.
+ * A nonzero notification precedes vkQueueSubmit2. The callback must only
+ * signal the producer and return, as this thread still owns the graphics
+ * queue. The return value acknowledges successful native submission. */
+At1VkSubmissionIndex at1VkSubmitWithAdmission(At1VkDevice device, size_t commandCount,
+    At1VkCommandBuffer const *commands, At1VkSubmissionAdmissionCallback admitted, void *userdata);
 At1VkBool at1VkDevicePoll(At1VkDevice device, At1VkBool wait, At1VkSubmissionIndex const *submissionIndex);
 /* Last fence completion already observed by the Vulkan; never polls or waits itself. */
 At1VkSubmissionIndex at1VkDeviceGetCompletedSubmissionIndex(At1VkDevice device);
