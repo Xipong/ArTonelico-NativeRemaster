@@ -3567,7 +3567,7 @@ void reset_motion_proof() noexcept {
     if (LV.motion_epoch!=UINT64_MAX) ++LV.motion_epoch;
     const auto reset=[](Gen &g) {
         g.uniform_alpha.reset();g.masked_canvas_ink=false;g.motion.reset();g.published_scene.reset();g.pending_visual.reset();g.discard_deferred();
-        g.checkpoint_color={};
+        g.checkpoint_color={};g.source_paint={};
         if(g.depth_owner)g.depth_owner->checkpoint_z={};
     };
     if (SC.gen) reset(*SC.gen);
@@ -12959,7 +12959,8 @@ bool OwnedScene::restore_source(At1VkEncoder encoder,Gen &surface,
         previous=fixed_publication.get();
         submitted=previous->paint_owner.submitted_output.lock();
     }
-    if (!submitted || !LV.replay_scratch.planes ||
+    if (!submitted || !LV.replay_scratch.planes || tail_trace::includes(picture) ||
+        output.layout()!=submitted->layout() || output.views().x_scale!=submitted->views().x_scale ||
         submitted->color()==output.color() || submitted->depth()==output.depth() ||
         !(at1VkTextureGetUsage(submitted->color())&At1VkTextureUsage_CopySrc) ||
         !(at1VkTextureGetUsage(submitted->depth())&At1VkTextureUsage_CopySrc)) return false;
