@@ -7,6 +7,7 @@
 #include <bitset>
 #include <atomic>
 #include <cstring>
+#include <iterator>
 #include <span>
 #include <unordered_map>
 #include <unordered_set>
@@ -63,14 +64,6 @@ struct Upload {
 using Submit=bool (*)(Cpu &,unsigned,const Upload &);
 inline std::atomic<Submit> submit{};
 
-struct SourceHash {
-    std::size_t operator()(const SourceIdentity &source) const noexcept {
-        auto value=source.object ^ (std::uint64_t(source.part)<<32) ^ source.bank;
-        value^=value>>30;value*=0xbf58476d1ce4e5b9ull;
-        value^=value>>27;value*=0x94d049bb133111ebull;
-        return std::size_t(value^(value>>31));
-    }
-};
 inline std::atomic<std::uint64_t> publication_epoch{1};
 // Descriptor retirements leave the renderer epoch intact. The EE owner
 // uses this revision to revoke retained asset schedules before their next draw.
@@ -151,7 +144,17 @@ struct BattleAtlasProof {
 // replacement discards producer receipts, while already ordered draws keep
 // their render-owner leases.
 struct Publications {
-    std::unordered_set<SourceIdentity,SourceHash> sources;
+    struct Object {
+        bool image{};
+        std::unordered_set<unsigned> palettes;
+        bool invalidate(unsigned part) {
+            const bool changed=(part!=1 && image) || (part!=0 && !palettes.empty());
+            if (part!=1) image=false;
+            if (part!=0) palettes.clear();
+            return changed;
+        }
+    };
+    std::unordered_map<std::uint64_t,Object> objects;
     BattleAtlasProof battle_atlas;
 };
 inline auto &publications() {
@@ -166,8 +169,12 @@ inline auto &publications() {
     return values;
 }
 inline bool published(SourceIdentity source) {
-    return source_memory_revision::ram_generation && publication_epoch.load(std::memory_order_acquire) &&
-        publications().sources.contains(source);
+    if (!source_memory_revision::ram_generation || !publication_epoch.load(std::memory_order_acquire)) return false;
+    auto &objects=publications().objects;
+    auto found=objects.find(source.object);
+    if (found==objects.end()) return false;
+    return source.part==0 ? !source.bank && found->second.image :
+        source.part==1 && found->second.palettes.contains(source.bank);
 }
 inline bool battle_atlas_ready(SourceIdentity image,SourceIdentity palette) {
     if (image!=SourceIdentity{battle_atlas_descriptor,0,0} ||
@@ -183,7 +190,9 @@ inline bool publish_with(Cpu &c,unsigned display,const Upload &value,Sink consum
     if(!value.valid() || !consume(c,display,value))return false;
     auto &values=publications();
     if(source_memory_revision::ram_generation && epoch && epoch==publication_epoch.load(std::memory_order_acquire)) {
-        values.sources.insert(value.source);
+        auto &object=values.objects[value.source.object];
+        if (value.source.part) object.palettes.insert(value.source.bank);
+        else object.image=true;
         if(value.source.object==battle_atlas_descriptor) values.battle_atlas.publish(value);
     }
     return true;
@@ -195,11 +204,18 @@ inline bool publish(Cpu &c,unsigned display,const Upload &value) {
 inline void invalidate(std::uint64_t object,unsigned part=2) {
     auto &values=publications();
     bool descriptors_retired=false;
-    std::erase_if(values.sources,[&](const auto &source) {
-        const bool remove=(!object || source.object==object) && (part>1 || source.part==part);
-        descriptors_retired|=remove && !source.native();
-        return remove;
-    });
+    const auto revoke=[&](auto it) {
+        auto &entry=it->second;
+        if (entry.invalidate(part) && !(it->first&kNativeSourceBit)) descriptors_retired=true;
+        if (!entry.image && entry.palettes.empty()) return values.objects.erase(it);
+        return std::next(it);
+    };
+    if (object) {
+        const auto it=values.objects.find(object);
+        if (it!=values.objects.end()) revoke(it);
+    } else {
+        for (auto it=values.objects.begin();it!=values.objects.end();) it=revoke(it);
+    }
     if(descriptors_retired) {
         ++descriptor_revision;
         changed_descriptor(object);
@@ -217,7 +233,7 @@ inline void invalidate(std::uint64_t object,unsigned part=2) {
 // RAM/device replacement still revokes all families through their epochs.
 inline void invalidate_descriptors() {
     auto &values=publications();
-    if(std::erase_if(values.sources,[](const auto &source) {return !source.native();})) {
+    if(std::erase_if(values.objects,[](const auto &entry) {return !(entry.first&kNativeSourceBit);})) {
         ++descriptor_revision;
         changed_descriptor(0);
     }
