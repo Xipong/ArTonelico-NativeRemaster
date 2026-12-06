@@ -593,6 +593,11 @@ void exercise_sprite_identity(At1VkDevice device,At1VkDevice queue) {
     const auto left=prepare(left_pose,0);assert(left);
     verify(*left,birth-1,{}); // no part exists before its authored birth
     verify(*left,birth,{{0,indexed_red},{4,indexed_green}});
+    const auto active_key=left->content_key();
+    verify(*left,birth-1,{});
+    assert(left->content_key()!=active_key);
+    verify(*left,birth,{{0,indexed_red},{4,indexed_green}});
+    assert(left->content_key()==active_key);
 
     auto right_pose=std::make_shared<at1::hse_source::Pose>(*left_pose);
     right_pose->parts[0].x+=2;right_pose->parts[1].x-=2;

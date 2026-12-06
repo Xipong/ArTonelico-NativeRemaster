@@ -421,7 +421,10 @@ bool EffectRenderer::record_at(At1VkEncoder encoder,const Recording &recording,s
     if(!selected) {
         // This effect has not been born at the sampled game time.
         VisualContent content;content.add(recording.source_owner_);content.add(false);
-        recording.sampled_content_key_=content.key();return true;
+        recording.sampled_content_key_=content.key();
+        recording.sampled_resources_=nullptr;
+        recording.sampled_time_ns_=game_time_ns;
+        return true;
     }
     const auto &resource=*selected;
     if(exact_depth && !resource.supports_paired_depth_)
