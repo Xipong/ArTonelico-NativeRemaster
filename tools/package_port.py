@@ -376,7 +376,7 @@ class Payload:
         self.inventory = {}
         self.folded = set()
 
-    def add(self, name: str, value: Path | bytes, *, component_binding: dict | None = None):
+    def add(self, name: str, value: Path | bytes | memoryview, *, component_binding: dict | None = None):
         safe_name(name)
         if name.casefold() in self.folded:
             fail('duplicate/case-colliding payload member: ' + name)
@@ -1075,13 +1075,18 @@ def add_texture_localization(payload,provenance,args,native,canonical):
     doc=texture_locale_manifest(path.read_bytes())
     payload.file(root,'texture-localization.json',TEXTURE_LOCALE_MANIFEST)
     rows=sorted(doc['textures'],key=lambda row:row['key'])
-    chunks=[texture_bank_directory(rows)]
+    directory=texture_bank_directory(rows)
+    bank=memoryview(bytearray(len(directory)+sum(row['size'] for row in rows)))
+    bank[:len(directory)]=directory
+    offset=len(directory)
     for row in rows:
-        path=contained(root,row['path'])
-        with path.open('rb') as source:data=source.read(row['size']+1)
-        check_texture_member(row,data)
-        chunks.append(data)
-    payload.add(TEXTURE_LOCALE_BANK,b''.join(chunks))
+        member=bank[offset:offset+row['size']]
+        with contained(root,row['path']).open('rb') as source:
+            if source.readinto(member)!=len(member) or source.read(1):
+                fail('localized texture content/receipt drift (extent changed): '+row['key'])
+        check_texture_member(row,member)
+        offset+=len(member)
+    payload.add(TEXTURE_LOCALE_BANK,bank.toreadonly())
     files={name:payload.inventory[name] for name in (TEXTURE_LOCALE_MANIFEST,TEXTURE_LOCALE_BANK)}
     paths=list(root.rglob('*'))
     if any(p.is_symlink() for p in paths):fail('texture localization symlink refused')
