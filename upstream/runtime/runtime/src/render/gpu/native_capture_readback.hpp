@@ -1,20 +1,22 @@
 #pragma once
 
-#include "at1_backdrop_layout.hpp"
+#include "at1_native_capture.hpp"
+#include "ps2/at1_hitch_history.hpp"
 #include <at1/vulkan.h>
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
-#include <cstring>
+#include <memory>
+#include <mutex>
 #include <stdexcept>
-#include <vector>
+#include <utility>
 
 namespace ps2::renderer::gpu {
 
 // The guest consumes RGB tiles at the authored resolution. Sample those tiles
 // on the GPU before crossing the bus; the retained raster remains full density.
-// One render owner uses this workspace and completes its producing submission before reuse.
+// Queue commands and CPU readers retain the particular resources they use.
 class CaptureReadback {
     static constexpr unsigned width=at1::backdrop::width,height=at1::backdrop::height;
     static constexpr std::uint64_t bytes=at1::backdrop::rgb_bytes;
@@ -27,31 +29,58 @@ class CaptureReadback {
         bool operator==(const Chart &) const=default;
     };
     Chart chart_{};
-    At1VkBuffer coordinates_{},pixels_{},staging_{};
-    std::uint32_t *coordinates_host_{};
+    using Buffer=std::shared_ptr<std::remove_pointer_t<At1VkBuffer>>;
+    Buffer coordinates_;
+    // One normal resident mapping per display bank. A held tile view keeps
+    // its allocation alive even if a later capture needs both slots.
+    std::array<Buffer,2> outputs_;
 
-    At1VkBuffer buffer(std::uint64_t size,At1VkBufferUsage usage,At1VkMemory memory=At1VkMemory_Device) {
+    Buffer buffer(std::uint64_t size,At1VkBufferUsage usage,At1VkMemory memory=At1VkMemory_Device) {
         auto descriptor=AT1_VK_BUFFER_DESCRIPTOR_INIT;
         descriptor.size=size;descriptor.usage=usage;descriptor.memory=memory;
         const auto result=at1VkDeviceCreateBuffer(device_,&descriptor);
         if(!result)throw std::runtime_error("Cannot allocate native capture workspace");
-        return result;
+        return Buffer(result,at1VkBufferRelease);
+    }
+    Buffer output() {
+        for(auto &slot:outputs_) {
+            if(!slot)slot=buffer(bytes,At1VkBufferUsage_Storage,At1VkMemory_Readback);
+            if(slot.use_count()==1)return slot;
+        }
+        // Previous snapshots still have consumers. They release their own
+        // mappings after the last read, independently of the render owner.
+        return buffer(bytes,At1VkBufferUsage_Storage,At1VkMemory_Readback);
     }
 public:
+    struct Result final : at1::display_resources::CapturePixels {
+        At1VkDevice device;
+        Buffer buffer;
+        At1VkSubmissionIndex producing{};
+        std::uint64_t frame;
+        mutable std::once_flag ready;
+        Result(At1VkDevice d,Buffer b,std::uint64_t f):device(d),buffer(std::move(b)),frame(f) {}
+        std::span<const std::uint8_t> read() const override {
+            std::call_once(ready,[this] {
+                const hitch_history::Scope wait("capture-readback-wait","capture",frame,bytes);
+                if(!producing || (at1VkDeviceGetCompletedSubmissionIndex(device)<producing &&
+                   !at1VkDevicePoll(device,true,&producing)) || !at1VkBufferInvalidate(buffer.get(),0,bytes))
+                    throw std::runtime_error("Cannot read completed native capture");
+            });
+            const auto data=static_cast<const std::uint8_t *>(at1VkBufferHostPointer(buffer.get()));
+            if(!data)throw std::runtime_error("Cannot map completed native capture");
+            return {data,bytes};
+        }
+    };
     CaptureReadback()=default;
     CaptureReadback(const CaptureReadback &)=delete;
     CaptureReadback &operator=(const CaptureReadback &)=delete;
     ~CaptureReadback() { reset(); }
 
     void reset() noexcept {
-        if(staging_)at1VkBufferRelease(staging_);
-        if(pixels_)at1VkBufferRelease(pixels_);
-        if(coordinates_)at1VkBufferRelease(coordinates_);
+        outputs_={};coordinates_.reset();chart_={};
         if(layout_)at1VkDescriptorSetLayoutRelease(layout_);
         if(pipeline_)at1VkComputePipelineRelease(pipeline_);
         device_=nullptr;pipeline_=nullptr;layout_=nullptr;
-        coordinates_=pixels_=staging_=nullptr;
-        coordinates_host_=nullptr;chart_={};
     }
 
     // Called at renderer startup, before a menu can demand its first capture.
@@ -83,12 +112,7 @@ public:
             descriptor.compute.module=module;descriptor.compute.entryPoint={"capture",7};
             pipeline_=at1VkDeviceCreateComputePipeline(device_,&descriptor);
             if(!pipeline_)throw std::runtime_error("Cannot create native capture pipeline");
-            coordinates_=buffer((width+height)*sizeof(std::uint32_t),
-                At1VkBufferUsage_Storage,At1VkMemory_Upload);
-            coordinates_host_=static_cast<std::uint32_t *>(at1VkBufferHostPointer(coordinates_));
-            if(!coordinates_host_)throw std::runtime_error("Native capture coordinates are not host visible");
-            pixels_=buffer(bytes,At1VkBufferUsage_Storage|At1VkBufferUsage_CopySrc);
-            staging_=buffer(bytes,At1VkBufferUsage_CopyDst,At1VkMemory_Readback);
+            outputs_[0]=buffer(bytes,At1VkBufferUsage_Storage,At1VkMemory_Readback);
         } catch(...) {
             if(pipeline_layout)at1VkPipelineLayoutRelease(pipeline_layout);
             at1VkShaderModuleRelease(module);reset();throw;
@@ -101,35 +125,39 @@ private:
     void project(Chart next) {
         if(chart_==next)return;
         const auto [physical_width,physical_height,scale,x_scale]=next;
+        constexpr auto coordinate_bytes=(width+height)*sizeof(std::uint32_t);
+        auto coordinates=buffer(coordinate_bytes,At1VkBufferUsage_Storage,At1VkMemory_Upload);
+        auto *host=static_cast<std::uint32_t *>(at1VkBufferHostPointer(coordinates.get()));
+        if(!host)throw std::runtime_error("Native capture coordinates are not host visible");
         // Keep the existing sample-zero arithmetic on the CPU. Integer lookup
         // coordinates make GPU contraction/rounding unable to change a texel.
         for(unsigned x=0;x<width;++x) {
             const float px=(float(x*scale)+.5f)/float(scale);
             const float projected=x_scale*px+.5f*(1.f-x_scale)*float(width);
-            coordinates_host_[x]=std::min(std::uint32_t(projected*float(physical_width)/float(width)),physical_width-1);
+            host[x]=std::min(std::uint32_t(projected*float(physical_width)/float(width)),physical_width-1);
         }
         for(unsigned y=0;y<height;++y) {
             const float py=(float(y*scale)+.5f)/float(scale);
-            coordinates_host_[width+y]=std::min(std::uint32_t(py*float(physical_height)/float(height)),physical_height-1);
+            host[width+y]=std::min(std::uint32_t(py*float(physical_height)/float(height)),physical_height-1);
         }
-        constexpr auto coordinate_bytes=(width+height)*sizeof(std::uint32_t);
-        if(!at1VkBufferFlush(coordinates_,0,coordinate_bytes))
+        if(!at1VkBufferFlush(coordinates.get(),0,coordinate_bytes))
             throw std::runtime_error("Cannot publish native capture coordinates");
+        coordinates_=std::move(coordinates);
         chart_=next;
     }
 public:
-    void encode(At1VkEncoder encoder,At1VkTexture source,
-                unsigned physical_width,unsigned physical_height,unsigned scale,float x_scale) {
-        if(!pipeline_ || !staging_ || !encoder || !source || !physical_width || !physical_height ||
+    std::shared_ptr<Result> encode(At1VkEncoder encoder,At1VkTexture source,
+            unsigned physical_width,unsigned physical_height,unsigned scale,float x_scale,std::uint64_t frame) {
+        if(!pipeline_ || !encoder || !source || !physical_width || !physical_height ||
            !scale || !std::isfinite(x_scale) || x_scale<=0)
             throw std::logic_error("invalid native capture readback");
         project({physical_width,physical_height,scale,x_scale});
-        constexpr auto coordinate_bytes=(width+height)*sizeof(std::uint32_t);
+        auto result=std::make_shared<Result>(device_,output(),frame);
         std::array<At1VkDescriptorSetEntry,3> entries;
         for(unsigned i=0;i<entries.size();++i) {entries[i]=AT1_VK_DESCRIPTOR_SET_ENTRY_INIT;entries[i].binding=i;}
         entries[0].textureView=source;
-        entries[1].buffer=coordinates_;entries[1].size=coordinate_bytes;
-        entries[2].buffer=pixels_;entries[2].size=bytes;
+        entries[1].buffer=coordinates_.get();entries[1].size=(width+height)*sizeof(std::uint32_t);
+        entries[2].buffer=result->buffer.get();entries[2].size=bytes;
         auto descriptor=AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;
         descriptor.layout=layout_;descriptor.entryCount=entries.size();descriptor.entries=entries.data();
         const auto group=at1VkDeviceCreateDescriptorSet(device_,&descriptor);
@@ -141,21 +169,10 @@ public:
         dispatch.workgroups[1]=1;
         dispatch.workgroups[2]=1;
         const At1VkComputeUse uses[]{
-            {.image=source}, {.buffer=coordinates_}, {.buffer=pixels_,.writable=true}};
+            {.image=source}, {.buffer=coordinates_.get()}, {.buffer=result->buffer.get(),.writable=true}};
         at1VkEncoderDispatch(encoder,&dispatch,1,uses,std::size(uses));
         at1VkDescriptorSetRelease(group);
-        at1VkEncoderCopyBufferToBuffer(encoder,pixels_,0,staging_,0,bytes);
-    }
-
-    template<class Wait> bool read(At1VkSubmissionIndex producing,
-                                   std::vector<std::uint8_t> &output,Wait &&wait) {
-        wait(producing);
-        if(!at1VkBufferInvalidate(staging_,0,bytes))return false;
-        const auto *pixels=at1VkBufferHostPointer(staging_);
-        if(!pixels)return false;
-        output.resize(bytes);
-        std::memcpy(output.data(),pixels,bytes);
-        return true;
+        return result;
     }
 };
 }

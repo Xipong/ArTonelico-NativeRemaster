@@ -74,7 +74,13 @@ static at1::display_resources::CapturedTiles native_capture(const at1::display_r
         }
     }
     reads+=request.count;
-    return {std::make_shared<const std::vector<std::uint8_t>>(std::move(destination)),{},0,request.count*ng::tile_bytes};
+    struct Pixels final : at1::display_resources::CapturePixels {
+        std::vector<std::uint8_t> data;
+        std::span<const std::uint8_t> read() const override {return data;}
+    };
+    auto pixels=std::make_shared<Pixels>();
+    pixels->data=std::move(destination);
+    return {std::move(pixels),{},0,request.count*ng::tile_bytes};
 }
 
 namespace ps2 {

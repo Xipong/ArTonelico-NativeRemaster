@@ -753,7 +753,7 @@ unsigned g_image_publications{};
 ::at1::display_resources::Lease g_display_resources;
 struct SurfaceReadback {
     hw::SceneColorRead image;
-    std::shared_ptr<const std::vector<std::uint8_t>> rgb;
+    std::shared_ptr<const ::at1::display_resources::CapturePixels> rgb;
     ::at1::display_resources::RasterLease raster;
 };
 std::array<SurfaceReadback,2> g_surface_readbacks;

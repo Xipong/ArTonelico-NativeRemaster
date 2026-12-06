@@ -84,35 +84,31 @@ bool read_native_surface_pixels(At1VkTexture texture,unsigned width,unsigned hei
         // Retaining the selected value forces subsequent writers to detach.
         // The authored RGB tiles serve later spans of the same version;
         // an intervening writer obtains a different generation automatically.
+        cache={}; // Its mapping is reusable once every caller releases its tile view.
         SurfaceReadback next;
         next.image=image;
         const hitch_history::Scope capture("capture-readback","graphics",frame_count(),
             std::uint64_t(image.width)*image.height*4,rgb_bytes);
         if(!g_commands.empty() || hw::scene_pending())submit();
-        // Join the CPU submit handoff to preserve queue order. The readback
-        // waits for this transfer's exact submission receipt.
+        // Keep this dispatch after previously handed-off scene writers. The EE
+        // consumer joins its receipt when it needs the guest-visible bytes.
         post::drain();
         g_live_submissions.admit();
         const auto encoder=at1VkBeginEncoding(g_device);
         if(!encoder)throw std::runtime_error("Cannot begin native capture readback");
+        std::shared_ptr<CaptureReadback::Result> pixels;
         try {
-            g_capture_readback.encode(encoder,image.color,image.width,image.height,image.scale,image.x_scale);
+            pixels=g_capture_readback.encode(encoder,image.color,image.width,image.height,image.scale,image.x_scale,frame_count());
         } catch(...) {at1VkEncoderRelease(encoder);throw;}
         const auto commands=at1VkEncoderFinish(encoder);
         at1VkEncoderRelease(encoder);
         if(!commands)throw std::runtime_error("Cannot finish native capture readback");
-        At1VkSubmissionIndex producing{};
         try {
             require_live_device();
-            producing=g_live_submissions.submit(commands);
+            pixels->producing=g_live_submissions.submit(commands);
         } catch(...) {at1VkCommandBufferRelease(commands);throw;}
         at1VkCommandBufferRelease(commands);
-        {
-            const hitch_history::Scope wait("capture-readback-wait","graphics",frame_count(),rgb_bytes);
-            auto rgb=std::make_shared<std::vector<std::uint8_t>>();
-            if(!g_capture_readback.read(producing,*rgb,wait_for_readback))return {};
-            next.rgb=std::move(rgb);
-        }
+        next.rgb=std::move(pixels);
         cache=std::move(next);
     }
     if(request.retain_raster && !cache.raster) cache.raster=std::make_shared<const hw::CapturedSceneColor>(cache.image);
