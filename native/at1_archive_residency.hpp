@@ -80,18 +80,25 @@ public:
             result = std::move(staging);
         } catch (...) { failure = std::current_exception(); }
 
+        Lease retired;
         std::shared_ptr<Job> waiters;
         {
-            const std::lock_guard lock(mutex_);
+            std::unique_lock lock(mutex_);
             auto &entry = entries_[ordinal];
-            entry.loading_bytes = 0;
-            waiters = std::move(entry.waiters);
             if (result && bytes <= budget_) {
-                make_room(bytes);
+                while (resident_bytes_ > budget_ - bytes) {
+                    retired = remove(*oldest_);
+                    if (resident_bytes_ <= budget_ - bytes) break;
+                    lock.unlock();
+                    retired.reset();
+                    lock.lock();  // recheck the current budget and LRU
+                }
                 entry.resident = result;
                 append(entry);
                 resident_bytes_ += bytes;
             }
+            entry.loading_bytes = 0;
+            waiters = std::move(entry.waiters);
         }
         if (failure) {
             if (waiters) waiters->result.set_exception(failure);
@@ -108,9 +115,12 @@ public:
 
 private:
     void invalidate(std::size_t ordinal) {
-        const std::lock_guard lock(mutex_);
-        auto &entry = entries_[ordinal];
-        if (entry.resident) remove(entry);
+        Lease retired;
+        {
+            const std::lock_guard lock(mutex_);
+            auto &entry = entries_[ordinal];
+            if (entry.resident) retired = remove(entry);
+        }
     }
 
     // entries_ has its final capacity at construction. Linking the occupied
@@ -130,14 +140,12 @@ private:
         else newest_ = entry.older;
     }
 
-    void remove(Entry &entry) {
+    // Detach ownership under the lock; the caller releases the backing
+    // allocation after other validation, hits and publications can proceed.
+    Lease remove(Entry &entry) {
         unlink(entry);
         resident_bytes_ -= entry.resident->size();
-        entry.resident.reset();
-    }
-
-    void make_room(std::size_t bytes) {
-        while (resident_bytes_ > budget_ - bytes) remove(*oldest_);
+        return std::move(entry.resident);
     }
 
     std::vector<Entry> entries_;
