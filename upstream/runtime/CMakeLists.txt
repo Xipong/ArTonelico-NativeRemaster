@@ -394,6 +394,8 @@ if(PS2_GENERATED)
     find_package(SDL2 REQUIRED)
     target_sources(ps2run PRIVATE host/window.cpp host/keymap.cpp host/quickmenu.cpp host/stretch.cpp)
     target_link_libraries(ps2run PRIVATE SDL2::SDL2)
+    set(AT1_PLAYER_ASSETS "${AT1_NATIVE_SOURCE_DIR}/../assets" CACHE PATH "Player window resources")
+    include(cmake/window-assets.cmake)
     if(WIN32)
         add_custom_command(TARGET ps2run POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:SDL2::SDL2> $<TARGET_FILE_DIR:ps2run>)
         # A window (GUI) program, so a double-click or a shortcut opens no console window (-mwindows; SDL2_NO_MWINDOWS above
