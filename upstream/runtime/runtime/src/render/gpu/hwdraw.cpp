@@ -2753,7 +2753,6 @@ struct SceneWork {
     WorldMeshCache<WorldResourceKey,scene_source::WorldGeometry,WorldMesh> world_resources;
     struct WorldState {
         std::uint64_t resource{};
-        WorldDrawParameters state;WorldParameters uniform;
         WorldModelUniform program_state;WorldParameters program_uniform;
         std::shared_ptr<WorldMaterial> material;
         std::array<std::uint32_t,kSetupWords> material_setup{};
@@ -6413,7 +6412,6 @@ void scene_world_draw(SceneWorldDraw draw) {
     instance->texture.reset();
     instance->source_pc_proof.reset();
     instance->pending_source_pose=true;
-    instance->uniform={};
     if(object.program) {
         instance->program_state=world_model_uniform(object);
         // A queued native UV dependency resolves before this node is encoded.
@@ -10334,7 +10332,11 @@ const WorldDrawParameters &sampled_world_uniform(std::optional<WorldDrawParamete
     // Bind its reference pose to the first actual viewport. Later viewports
     // and interpolated poses take the normal evaluation and comparison below.
     if(node.pending_source_pose) {
-        node.state=world_uniform(node.source,target,*node.mesh);
+        const auto state=world_uniform(node.source,target,*node.mesh);
+        // Only the last owner can recycle this instance. Its uniform slice
+        // can survive the next publication if the complete pose still agrees.
+        if(node.uniform && node.state!=state)node.uniform={};
+        node.state=state;
         node.pending_source_pose=false;
         if(&sample==&node.source)return node.state;
     }
@@ -10366,20 +10368,7 @@ void resolve_world_texture(const WorldInstance &node) {
 }
 
 const WorldParameters &world_source_parameters(const WorldInstance &node) {
-    if(node.uniform)return node.uniform;
-    const auto &object=node.source.object;
-    const auto at=LV.world_states.find({object.lifetime,object.instance});
-    if(at==LV.world_states.end() || at->second.resource!=object.resource) {
-        // A published picture can outlive its allocation and cache entry.
-        node.uniform=upload_world_parameters(node.state);
-    } else {
-        auto &cached=at->second;
-        if(!cached.uniform || cached.state!=node.state) {
-            cached.uniform=upload_world_parameters(node.state);
-            cached.state=node.state;
-        }
-        node.uniform=cached.uniform;
-    }
+    if(!node.uniform)node.uniform=upload_world_parameters(node.state);
     return node.uniform;
 }
 
