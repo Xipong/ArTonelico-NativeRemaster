@@ -7838,7 +7838,8 @@ bool scene_append(std::uint64_t generation, std::shared_ptr<const void> owned, R
             return false;
         });
         motion_draw |= entry.resident && entry.resident->source_owner() && entry.resident->source_lifetime();
-        entry.motion=std::make_shared<const author::Group>(*recipe);
+        entry.motion=entry.resident ? entry.resident->authored_group() : nullptr;
+        if(!entry.motion)entry.motion=std::make_shared<const author::Group>(*recipe);
         entry.motion_layout=authored_scene::layout.load(std::memory_order_acquire);
     }
     try {

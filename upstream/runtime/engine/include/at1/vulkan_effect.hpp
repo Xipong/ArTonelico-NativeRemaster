@@ -28,6 +28,7 @@ public:
     class Recording {
     public:
         ~Recording();
+        std::shared_ptr<const effect_author::Group> authored_group() const noexcept;
         bool writes_scene_depth() const noexcept { return writes_scene_depth_; }
         bool supports_paired_depth() const noexcept { return supports_paired_depth_; }
         bool shares_scene_pass() const noexcept { return supports_paired_depth_ && main_scene_load_only_; }
@@ -82,6 +83,8 @@ public:
                 EffectTarget scene, hse_source::Opacity opacity, hse_geometry::Trig trig = {});
 
 private:
+    std::shared_ptr<Resources> prepare_resources(const effect_author::Group &,EffectTarget,
+        hse_source::Opacity,hse_geometry::Trig,std::vector<SpriteKey> &identities,const Resources *previous=nullptr);
     At1VkBuffer upload_geometry(std::vector<Vertex> &,std::uint64_t &offset) const;
     struct Storage;
     std::shared_ptr<Storage> storage_;
