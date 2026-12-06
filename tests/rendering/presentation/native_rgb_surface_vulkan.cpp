@@ -123,24 +123,27 @@ int main() {
         return value;
     };
     const auto immutable=image(4,2,original);
-    const auto resident=decoder.acquire_rgb_surface(immutable);
+    const auto sample=[&](const auto &source) {
+        return decoder.acquire_rgb_surface(source->width,source->height,source->blocks);
+    };
+    const auto resident=sample(immutable);
     surfaces.rgb24(context.device,encoder,full.views[0],{width,height,.5f},resident->texture);
     surfaces.rgb24(context.device,encoder,centered.views[0],{width,height,.5f},resident->texture);
     surfaces.rgb24(context.device,encoder,full.views[0],{width,height,1.f},resident->texture);
     Readback projected_read(context,full,encoder);
     Readback reused_read(context,centered,encoder);
     auto source=original;
-    surfaces.rgb24(context.device,encoder,centered.views[0],{width,height,.5f},decoder.acquire_rgb_surface(image(4,2,source))->texture);
+    surfaces.rgb24(context.device,encoder,centered.views[0],{width,height,.5f},sample(image(4,2,source))->texture);
     // Recording a later source in the same submission cannot replace the
     // immutable pixels already used by the first target.
     source.fill(0x00b36629u);
-    surfaces.rgb24(context.device,encoder,full.views[0],{width,height,1.f},decoder.acquire_rgb_surface(image(4,2,source))->texture);
+    surfaces.rgb24(context.device,encoder,full.views[0],{width,height,1.f},sample(image(4,2,source))->texture);
     constexpr unsigned ambient_width=384;
     std::array<std::uint32_t,ambient_width> ambient;
     ambient.fill(0x00304050u);
     ambient.front()=0x00506070u;
     ambient.back()=0x0090a0b0u;
-    surfaces.rgb24(context.device,encoder,surround.views[0],{width,height,.5f},decoder.acquire_rgb_surface(image(ambient_width,1,ambient))->texture,true);
+    surfaces.rgb24(context.device,encoder,surround.views[0],{width,height,.5f},sample(image(ambient_width,1,ambient))->texture,true);
     Readback centered_read(context,centered,encoder),full_read(context,full,encoder);
     Readback surround_read(context,surround,encoder);
     Readback fading_read(context,fading,encoder);

@@ -1852,9 +1852,7 @@ void scene_fork_liveness_fixture() {
         if(mode==Case::prefix)
             need(bool(scene_attachment_for_color(fixture_color).color),"open a distinct preserving prefix");
         if(mode==Case::rgb24) {
-            auto image=std::make_shared<at1::hd::Image>();
-            image->width=width;image->height=height;image->format=4;
-            image->blocks=std::vector<std::uint32_t>(plane,next_color&0xffffffu);
+            auto image=std::make_shared<const std::vector<std::uint32_t>>(plane,next_color&0xffffffu);
             scene_surface_rgb24(fixture_color,width,height,std::move(image));
         } else if(mode==Case::depth) {
             auto depth=seed;

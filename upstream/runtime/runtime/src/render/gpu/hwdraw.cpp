@@ -2682,7 +2682,7 @@ struct LOp {
     std::shared_ptr<WorldInstance> world;
     std::shared_ptr<scene_source::WorldUvValue> world_uv;
     std::shared_ptr<const SceneSurfaceValue> surface;
-    std::shared_ptr<const ::at1::hd::Image> rgb24;
+    std::shared_ptr<const std::vector<std::uint32_t>> rgb24;
     ::at1::display_resources::RasterLease sampled_color;
     std::shared_ptr<const SceneColorRead> rgb24_raster;
     bool rgb24_surround=false;
@@ -7606,21 +7606,21 @@ std::shared_ptr<const void> color_lease(live::Gen &generation) {
 }
 
 void scene_surface_rgb24(std::uint64_t resource,unsigned width,unsigned height,
-                         std::shared_ptr<const ::at1::hd::Image> image,bool surround,
+                         std::shared_ptr<const std::vector<std::uint32_t>> pixels,bool surround,
                          std::shared_ptr<const SceneColorRead> raster) {
     using namespace live;
     auto *generation=surface_generation(resource);
     if(!generation || width!=generation->logical_w || height!=generation->logical_h ||
-       (raster ? (image || !*raster || raster->logical_w!=width || raster->logical_h!=height) :
-        (!image || image->format!=4 || image->width!=width || image->height!=height ||
-         image->blocks.size()!=std::uint64_t(width)*height)))
+       (raster ? (pixels || !*raster || raster->logical_w!=width || raster->logical_h!=height) :
+        (!pixels || pixels->size()!=std::uint64_t(width)*height)))
         throw std::invalid_argument("Native RGB upload requires the complete owned surface");
     generation=demand_chart(*generation);
     LV.ops.reserve(LV.ops.size()+2);
     generation=writable_scene(generation,SceneForkReason::rgb24);
     if(!generation)throw std::runtime_error("Cannot preserve native RGB surface lease");
     auto &op=push_op(LOp::SurfaceRgb24,generation);
-    op.rgb24=std::move(image);
+    op.rgb24=std::move(pixels);
+    op.surface_layout.logical_w=width;op.surface_layout.logical_h=height;
     op.rgb24_raster=std::move(raster);
     op.rgb24_surround=surround;
     op.surface_layout.color=true;op.surface_layout.depth=false;
@@ -13887,7 +13887,7 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
         case LOp::SurfaceRgb24: {
             auto &g=*op.g;
             auto &prior=g.backdrop_pixels;
-            const auto words=op.rgb24 ? op.rgb24->blocks.storage_identity().lock() : nullptr;
+            const auto &words=op.rgb24;
             const auto clear=has_clear_only(g) ? std::optional{g.pending_visual->clear} : std::nullopt;
             const bool depth_ready=clear && g.depth_owner->backdrop_depth_clear;
             // The import replaces the ordered color owner, not just its pixels.
@@ -13923,7 +13923,8 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                 surface_resampler.copy_rgb(LV.ctx.device,enc,raster->color,
                     raster->x_scale,op.g->color,target,color_clear);
             } else {
-                const auto source=native_texture_decoder.acquire_rgb_surface(op.rgb24);
+                const auto source=native_texture_decoder.acquire_rgb_surface(op.surface_layout.logical_w,
+                    op.surface_layout.logical_h,::at1::hd::BlockPayload(words));
                 surface_resampler.rgb24(LV.ctx.device,enc,op.g->color,target,
                     source->texture,op.rgb24_surround,color_clear);
             }

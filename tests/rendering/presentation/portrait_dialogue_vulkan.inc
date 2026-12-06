@@ -556,8 +556,7 @@ void retained_pointer_geometry_pixels() {
     const auto fresh=draw(frame+9);
     need(bool(fresh.geometry),"fresh complete source restores pointer geometry");
     constexpr unsigned replacement=0x0088bb22u;
-    auto image=std::make_shared<at1::hd::Image>();image->width=640;image->height=448;image->format=4;
-    image->blocks=std::vector<std::uint32_t>(std::size_t(image->width)*image->height,replacement);
+    auto image=std::make_shared<const std::vector<std::uint32_t>>(640*448,replacement);
     scene_position(static_cast<unsigned>(g_commands.size()));
     scene_surface_rgb24(fixture_color,640,448,std::move(image));dispatch_linear(kSceneDraw,1);
     const auto replaced=select(frame+10);

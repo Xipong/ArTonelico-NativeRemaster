@@ -443,40 +443,40 @@ public:
         return value;
     }
 
-    std::shared_ptr<DecodedTexture> acquire_rgb_surface(const HdImage &source) {
-        return materialize_replacement(source,false);
+    std::shared_ptr<DecodedTexture> acquire_rgb_surface(unsigned width,unsigned height,const ::at1::hd::BlockPayload &pixels) {
+        return materialize_replacement(width,height,4,pixels,false);
     }
 
     std::shared_ptr<DecodedTexture> acquire_replacement(const HdImage &source,bool exact_alpha) {
-        auto value=materialize_replacement(source,exact_alpha);
+        auto value=materialize_replacement(source->width,source->height,source->format,source->blocks,exact_alpha);
         if(!value->alpha.known)
             value->alpha=pc_material::alpha_range({source->blocks.data(),source->blocks.size()});
         return value;
     }
 
 private:
-    std::shared_ptr<DecodedTexture> materialize_replacement(const HdImage &source,bool exact_alpha) {
-        const bool compressed=source->format<=3;
+    std::shared_ptr<DecodedTexture> materialize_replacement(unsigned width,unsigned height,unsigned source_format,
+                                                          const ::at1::hd::BlockPayload &pixels,bool exact_alpha) {
+        const bool compressed=source_format<=3;
         // BC3 hardware interpolation can move an integer alpha across a
         // coverage/PABE boundary. Decode that material once during admission.
-        const bool transcode=compressed && (!supports_bc_ || (source->format==3 && exact_alpha));
-        const ReplacementKey key{source->blocks.storage_identity(),source->blocks.data(),
-            {source->width,source->height,source->format,transcode}};
+        const bool transcode=compressed && (!supports_bc_ || (source_format==3 && exact_alpha));
+        const ReplacementKey key{pixels.storage_identity(),pixels.data(),
+            {width,height,source_format,transcode}};
         if(auto value=reuse(replacements_,key,key.payload))return value;
         const hitch_history::Scope prepare("texture-replacement-prepare","graphics",tail_trace::source_frame,
-            source->blocks.size()*sizeof(std::uint32_t),std::uint64_t(source->width)*source->height);
+            pixels.size()*sizeof(std::uint32_t),std::uint64_t(width)*height);
         const At1VkTextureFormat formats[]{At1VkTextureFormat_BC1RGBAUnorm,At1VkTextureFormat_BC2RGBAUnorm,
             At1VkTextureFormat_BC3RGBAUnorm,At1VkTextureFormat_RGBA8Unorm,At1VkTextureFormat_BGRA8Unorm};
-        if(source->format<1 || source->format>std::size(formats))
+        if(source_format<1 || source_format>std::size(formats))
             throw std::runtime_error("Invalid native replacement texture format");
-        auto width=source->width,height=source->height;
-        auto format=formats[source->format-1];
-        std::span<const std::uint32_t> words{source->blocks.data(),source->blocks.size()};
+        auto format=formats[source_format-1];
+        std::span<const std::uint32_t> words{pixels.data(),pixels.size()};
         std::vector<std::uint32_t> rgba;
         if(transcode) {
             format=At1VkTextureFormat_RGBA8Unorm;
             rgba.resize(std::size_t(width)*height);
-            ::at1::dds::decode_region({width, height, source->format, source->blocks}, 0, 0, width, height, rgba);
+            ::at1::dds::decode_region({width, height, source_format, pixels}, 0, 0, width, height, rgba);
             words=rgba;
         } else if(compressed) {
             // The final DDS block already owns the padded texels. Keep the

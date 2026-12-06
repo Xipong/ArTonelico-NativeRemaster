@@ -162,7 +162,7 @@ std::optional<scene_source::RoomViewport> scene_room_viewport(std::uint64_t colo
 void scene_display_target(const SceneBatch &);
 struct SceneColorRead;
 void scene_surface_rgb24(std::uint64_t resource,unsigned width,unsigned height,
-                         std::shared_ptr<const ::at1::hd::Image> image,bool surround=false,
+                         std::shared_ptr<const std::vector<std::uint32_t>> pixels,bool surround=false,
                          std::shared_ptr<const SceneColorRead> raster={});
 
 // Direct source-resource submission. Local geometry belongs to the location,
