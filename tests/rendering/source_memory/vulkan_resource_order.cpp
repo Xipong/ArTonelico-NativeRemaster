@@ -1038,7 +1038,7 @@ static void reader_publication(Context &c) {
         entry.binding = binding; entry.buffer = buffer; entry.size = 4;
         return entry;
     };
-    const auto source = c.buffer(4, At1VkBufferUsage_Storage | At1VkBufferUsage_CopySrc);
+    const auto source = c.buffer(4, At1VkBufferUsage_Storage | At1VkBufferUsage_CopySrc | At1VkBufferUsage_CopyDst);
     const auto result = c.buffer(4, At1VkBufferUsage_Storage | At1VkBufferUsage_CopySrc);
     const auto receipt = c.buffer(16, At1VkBufferUsage_CopyDst, At1VkMemory_Readback);
     Program buffer_writer(c.device,
@@ -1052,14 +1052,18 @@ static void reader_publication(Context &c) {
     at1VkEncoderCopyBufferToBuffer(first, source, 0, receipt, 0, 4);
     const auto producer = c.finish(first);
     auto second = c.encoder();
-    buffer_reader.dispatch(second, {buffer_entry(0, source), buffer_entry(1, result)}, {{.buffer=source},{.buffer=result,.writable=true}});
+    // The first list already consumed the producer through COPY. An implicit
+    // shader reader in a separate list must still see it, before the next overwrite.
+    buffer_reader.dispatch(second, {buffer_entry(0, source), buffer_entry(1, result)}, {{.buffer=result,.writable=true}});
     at1VkEncoderCopyBufferToBuffer(second, result, 0, receipt, 4, 4);
+    at1VkEncoderClearBuffer(second, source, 0, 4);
+    at1VkEncoderCopyBufferToBuffer(second, source, 0, receipt, 8, 4);
     const auto consumer = c.finish(second);
     const At1VkCommandBuffer buffer_batch[]{producer,consumer};
     const auto buffer_fence=at1VkSubmit(c.device,2,buffer_batch);
     at1VkCommandBufferRelease(producer);at1VkCommandBufferRelease(consumer);
-    const auto buffer_bytes = c.read(receipt, 8, buffer_fence);
-    const std::uint32_t expected_buffer[]{0x1234abcd, 0x1234abcd};
+    const auto buffer_bytes = c.read(receipt, 12, buffer_fence);
+    const std::uint32_t expected_buffer[]{0x1234abcd, 0x1234abcd, 0};
     require(std::memcmp(buffer_bytes.data(), expected_buffer, sizeof expected_buffer) == 0,
             "a transfer read must not consume visibility needed by a later shader reader");
 
@@ -1114,7 +1118,7 @@ static void reader_publication(Context &c) {
     const auto next = at1VkTextureDisplayPaint(image);
     require(next && next!=paint, "each submitted writer retires its predecessor's paint");
     // A transfer can leave an image in a non-sampleable layout across an
-    // unrelated buffer-only dispatch. The first actual sampled reader must
+    // unrelated buffer-only dispatch, clear and copy. The first actual sampled reader must
     // see its new pixels even when only its *buffer* write is declared.
     const auto upload=c.buffer(4,At1VkBufferUsage_CopySrc,At1VkMemory_Upload);
     td.usage=At1VkTextureUsage_CopyDst|At1VkTextureUsage_TextureBinding;
@@ -1130,11 +1134,15 @@ static void reader_publication(Context &c) {
         auto e=make();
         require(at1VkEncoderCopyBufferToTexture(e,&input,&dst,&extent),"record image upload");
         buffer_writer.dispatch(e,{buffer_entry(0,source)},{{.buffer=source,.writable=true}});
+        at1VkEncoderClearBuffer(e,receipt,0,8);
+        at1VkEncoderCopyBufferToBuffer(e,source,0,receipt,4,4);
         if(split){c.submit(c.finish(e));e=make();}
         image_reader.dispatch(e,{texture_entry,buffer_entry(1,result)},{{.buffer=result,.writable=true}});
         at1VkEncoderCopyBufferToBuffer(e,result,0,receipt,0,4);
-        const auto bytes=c.read(receipt,4,c.submit(c.finish(e)));
-        require(!std::memcmp(bytes.data(),&stamp,4),"implicit shader image consumer sees preceding copy");
+        const auto bytes=c.read(receipt,8,c.submit(c.finish(e)));
+        const std::uint32_t expected[]{stamp,0x1234abcdu};
+        require(!std::memcmp(bytes.data(),expected,sizeof expected),
+                "unrelated buffer commands preserve the uploaded image for the first implicit sampler");
     }
     at1VkTextureRelease(copied);at1VkBufferRelease(upload);
 

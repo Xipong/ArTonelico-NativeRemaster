@@ -92,7 +92,13 @@ impl EncoderState {
             } else { access };
             native.buffer_barriers.push(barrier(from, dst));
         }
-        let source = if before.is_some() {
+        // A matched producer has just made its writes visible to every
+        // implicit boundary reader. If this read is itself covered there,
+        // future writers already wait for it through the ordinary boundary;
+        // carrying the producer forward would publish the same writes twice.
+        let covered_read = !writes(access.access)
+            && boundary.stage.contains(access.stage) && boundary.access.contains(access.access);
+        let source = if before.is_some() && !covered_read {
             buffer_access(access.stage | from.stage, access.access | from.access)
         } else { access };
         if buffer_hazard(source, boundary) {

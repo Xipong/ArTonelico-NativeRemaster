@@ -68,9 +68,9 @@ pub unsafe extern "C" fn at1VkEncoderClearBuffer(
             vk::PipelineStageFlags2::CLEAR,
             vk::AccessFlags2::TRANSFER_WRITE,
         ));
-    state.emit_access_barriers();
+    state.emit_ready_barriers();
     state.emit(Command::Fill(buffer.raw, offset, size));
-    state.end_access();
+    state.end_buffer_access();
 }
 #[no_mangle]
 pub unsafe extern "C" fn at1VkEncoderCopyBufferToBuffer(
@@ -107,10 +107,10 @@ pub unsafe extern "C" fn at1VkEncoderCopyBufferToBuffer(
     state.use_buffer(
         &destination,
         copy_destination());
-    state.emit_access_barriers();
+    state.emit_ready_barriers();
     state.emit(Command::CopyBuffer(source.raw, destination.raw,
         vk::BufferCopy { src_offset, dst_offset, size: bytes }));
-    state.end_access();
+    state.end_buffer_access();
 }
 struct ImageRegion {
     texture: Arc<Texture>,
@@ -640,7 +640,7 @@ pub(super) unsafe fn record_buffer_upload(
     state.use_buffer(
         buffer,
         copy_destination());
-    state.emit_access_barriers();
+    state.emit_ready_barriers();
     device.raw.cmd_copy_buffer(
         state.command(),
         source_buffer,
@@ -651,7 +651,7 @@ pub(super) unsafe fn record_buffer_upload(
             size: data.len() as u64,
         }],
     );
-    state.end_access();
+    state.end_buffer_access();
     Ok(())
 }
 #[no_mangle]
