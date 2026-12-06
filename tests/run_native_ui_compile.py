@@ -31,7 +31,7 @@ def main():
         result = subprocess.run(command, env=env, capture_output=True, text=True, timeout=180)
         rows.append({'source': source, 'sha256': hashlib.sha256((ROOT / source).read_bytes()).hexdigest(),
                      'exit': result.returncode, 'output': result.stdout + result.stderr, 'command': command})
-    report = {'scope': 'Windows C++20 syntax only; no link, WGSL compilation or visual/game acceptance',
+    report = {'scope': 'Windows C++20 syntax only; no link, shader pipeline creation or visual/game acceptance',
               'status': 'passed' if all(not row['exit'] for row in rows) else 'failed', 'checks': rows}
     (out / 'native-ui-compile.json').write_text(json.dumps(report, indent=2) + '\n')
     for row in rows:

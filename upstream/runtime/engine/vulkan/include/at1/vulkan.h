@@ -34,7 +34,6 @@ struct At1VkColor;
 struct At1VkColorTargetState;
 struct At1VkComputePipelineDescriptor;
 struct At1VkComputeState;
-struct At1VkConstantEntry;
 struct At1VkDepthStencilState;
 struct At1VkDeviceDescriptor;
 struct At1VkDeviceLostCallbackInfo;
@@ -52,7 +51,6 @@ struct At1VkRenderPassDepthStencilAttachment;
 struct At1VkRenderPassDescriptor;
 struct At1VkRenderPipelineDescriptor;
 struct At1VkSamplerDescriptor;
-struct At1VkShaderModuleDescriptor;
 struct At1VkStencilFaceState;
 struct At1VkStringView;
 struct At1VkSurfaceCapabilities;
@@ -540,11 +538,6 @@ typedef struct At1VkColor {
     0. AT1_VK_COMMA \
 })
 
-typedef struct At1VkConstantEntry {
-    At1VkStringView key;
-    double value;
-} At1VkConstantEntry;
-
 typedef struct At1VkExtent3D {
     uint32_t width;
     uint32_t height;
@@ -780,15 +773,11 @@ typedef struct At1VkBlendState {
 typedef struct At1VkComputeState {
     At1VkShaderModule module;
     At1VkStringView entryPoint;
-    size_t constantCount;
-    At1VkConstantEntry const * constants;
 } At1VkComputeState;
 
 #define AT1_VK_COMPUTE_STATE_INIT AT1_VK_MAKE_INIT_STRUCT(At1VkComputeState, { \
     NULL AT1_VK_COMMA \
     AT1_VK_STRING_VIEW_INIT AT1_VK_COMMA \
-    0 AT1_VK_COMMA \
-    NULL AT1_VK_COMMA \
 })
 
 typedef struct At1VkDepthStencilState {
@@ -846,15 +835,50 @@ typedef struct At1VkRenderPassColorAttachment {
     AT1_VK_COLOR_INIT AT1_VK_COMMA \
 })
 
-typedef struct At1VkShaderModuleDescriptor {
-    At1VkStringView label;
-    At1VkStringView code;
-} At1VkShaderModuleDescriptor;
-
-#define AT1_VK_SHADER_MODULE_DESCRIPTOR_INIT AT1_VK_MAKE_INIT_STRUCT(At1VkShaderModuleDescriptor, { \
-    AT1_VK_STRING_VIEW_INIT AT1_VK_COMMA \
-    AT1_VK_STRING_VIEW_INIT AT1_VK_COMMA \
-})
+/* Build-validated programs with immutable SPIR-V and descriptor metadata. */
+typedef enum At1VkShaderProgram {
+    At1VkShaderProgram_CaptureRgb = 1,
+    At1VkShaderProgram_DepthExport = 2,
+    At1VkShaderProgram_DepthPreserve = 3,
+    At1VkShaderProgram_SurfaceResize = 4,
+    At1VkShaderProgram_SurfaceRestore = 5,
+    At1VkShaderProgram_SurfaceRgb = 6,
+    At1VkShaderProgram_WindowUi = 7,
+    At1VkShaderProgram_Blit = 8,
+    At1VkShaderProgram_Overlay = 9,
+    At1VkShaderProgram_Canvas = 10,
+    At1VkShaderProgram_Materials = 11,
+    At1VkShaderProgram_RasterUtility = 12,
+    At1VkShaderProgram_Ct24Local = 13,
+    At1VkShaderProgram_RasterMaterial = 14,
+    At1VkShaderProgram_RasterScreenLocal = 15,
+    At1VkShaderProgram_RasterCoveredField = 16,
+    At1VkShaderProgram_RasterMapOrdered = 17,
+    /* SDK-only conformance programs; not present in the shipped registry. */
+    At1VkShaderProgram_FixtureComputeStep = 1000,
+    At1VkShaderProgram_FixtureComputeGrouped = 1001,
+    At1VkShaderProgram_FixtureBufferWrite = 1002,
+    At1VkShaderProgram_FixtureBufferRead = 1003,
+    At1VkShaderProgram_FixtureImageWrite = 1004,
+    At1VkShaderProgram_FixtureImageRead = 1005,
+    At1VkShaderProgram_FixtureReplayRead = 1006,
+    At1VkShaderProgram_FixtureRecycleRead = 1007,
+    At1VkShaderProgram_FixtureDepthRead = 1008,
+    At1VkShaderProgram_FixtureDepthWrite = 1009,
+    At1VkShaderProgram_FixtureTint = 1010,
+    At1VkShaderProgram_FixtureTintDual = 1011,
+    At1VkShaderProgram_FixtureLocalColor = 1012,
+    At1VkShaderProgram_FixtureLocalInteger = 1013,
+    At1VkShaderProgram_FixturePreparedPair = 1014,
+    At1VkShaderProgram_FixtureStageReuse = 1015,
+    At1VkShaderProgram_FixtureMrtDepth = 1016,
+    At1VkShaderProgram_FixtureDynamicTint = 1017,
+    At1VkShaderProgram_FixtureUnusedBinding = 1018,
+    At1VkShaderProgram_FixtureNoop = 1019,
+    At1VkShaderProgram_FixtureBaseline = 1020,
+    At1VkShaderProgram_FixtureSharedLayout = 1021,
+    At1VkShaderProgram_FixtureTextureSampler = 1022,
+} At1VkShaderProgram;
 
 typedef enum At1VkNativeSurfaceKind {
     At1VkNativeSurfaceKind_Win32 = 1,
@@ -1022,8 +1046,6 @@ typedef struct At1VkRenderPassDescriptor {
 typedef struct At1VkVertexState {
     At1VkShaderModule module;
     At1VkStringView entryPoint;
-    size_t constantCount;
-    At1VkConstantEntry const * constants;
     size_t bufferCount;
     At1VkVertexBufferLayout const * buffers;
 } At1VkVertexState;
@@ -1033,15 +1055,11 @@ typedef struct At1VkVertexState {
     AT1_VK_STRING_VIEW_INIT AT1_VK_COMMA \
     0 AT1_VK_COMMA \
     NULL AT1_VK_COMMA \
-    0 AT1_VK_COMMA \
-    NULL AT1_VK_COMMA \
 })
 
 typedef struct At1VkFragmentState {
     At1VkShaderModule module;
     At1VkStringView entryPoint;
-    size_t constantCount;
-    At1VkConstantEntry const * constants;
     size_t targetCount;
     At1VkColorTargetState const * targets;
 } At1VkFragmentState;
@@ -1049,8 +1067,6 @@ typedef struct At1VkFragmentState {
 #define AT1_VK_FRAGMENT_STATE_INIT AT1_VK_MAKE_INIT_STRUCT(At1VkFragmentState, { \
     NULL AT1_VK_COMMA \
     AT1_VK_STRING_VIEW_INIT AT1_VK_COMMA \
-    0 AT1_VK_COMMA \
-    NULL AT1_VK_COMMA \
     0 AT1_VK_COMMA \
     NULL AT1_VK_COMMA \
 })
@@ -1217,7 +1233,7 @@ At1VkPipelineLayout at1VkDeviceCreatePipelineLayout(At1VkDevice device, At1VkPip
 At1VkRenderPipeline at1VkDeviceCreateRenderPipeline(At1VkDevice device, At1VkRenderPipelineDescriptor const * descriptor);
 At1VkRenderPipeline at1VkCreateRasterMaterial(At1VkRenderPipeline program, At1VkRasterMaterialState const * state);
 At1VkSampler at1VkDeviceCreateSampler(At1VkDevice device, At1VkSamplerDescriptor const * descriptor);
-At1VkShaderModule at1VkCompileShader(At1VkDevice device, At1VkShaderModuleDescriptor const * descriptor);
+At1VkShaderModule at1VkLoadShaderProgram(At1VkDevice device, At1VkShaderProgram program);
 At1VkTexture at1VkDeviceCreateTexture(At1VkDevice device, At1VkTextureDescriptor const * descriptor);
 At1VkBool at1VkDeviceHasFeature(At1VkDevice device, At1VkFeatureName feature);
 At1VkStatus at1VkDeviceGetLimits(At1VkDevice device, At1VkLimits * limits);
@@ -1298,14 +1314,6 @@ void at1VkSetLogCallback(At1VkLogCallback callback, void *userdata);
 void at1VkSetLogLevel(At1VkLogLevel level);
 /* Ordered single-sample access to RGBA8Unorm and R32Uint storage images. */
 At1VkBool at1VkDeviceHasOrderedFragmentInterlock(At1VkDevice device);
-/* A WGSL read-only rgba8unorm or r32uint storage image, loaded at (0,0) by this fragment
- * entry, reads the current fragment's ordered color attachment zero. */
-/* The derived entry keeps its validated source alive independently of shader. */
-At1VkShaderModule at1VkShaderColorInput(At1VkShaderModule shader, At1VkStringView entryPoint, uint32_t group, uint32_t binding);
-At1VkShaderModule at1VkCompileColorInputShader(At1VkDevice device, At1VkShaderModuleDescriptor const * descriptor, At1VkStringView entryPoint, uint32_t group, uint32_t binding);
-/* Trusted WGSL. The fragment must execute the empty ordered_fragment_begin/end marker calls
- * exactly once in order, and access its shared storage images inside that section. */
-At1VkShaderModule at1VkCompileOrderedFragmentShader(At1VkDevice device, At1VkShaderModuleDescriptor const * descriptor, At1VkStringView entryPoint);
 void at1VkFinishQueueTiming(At1VkDevice device);
 
 #define AT1_VK_PIPELINE_CACHE_MAX_BYTES (16u * 1024u * 1024u)

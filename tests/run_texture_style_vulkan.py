@@ -8,16 +8,7 @@ import struct
 from vulkan_texture_probes import BACKENDS, dispatch, probe_input, words
 
 
-PROBE = '''
-@group(1) @binding(3) var<storage, read_write> texture_probe_result: array<u32>;
-@compute @workgroup_size(1)
-fn style_probe(@builtin(global_invocation_id) gid: vec3u) {
-    let at = 60u + gid.x * 3u;
-    let uv = vec2f(bitcast<f32>(setups[at + 1u]), bitcast<f32>(setups[at + 2u]));
-    let p = vec4u(pc_hd_sample(0u, uv, setups[at] != 0u, vec4f(0.0)));
-    texture_probe_result[gid.x] = p.x | (p.y << 8u) | (p.z << 16u) | (p.w << 24u);
-}
-'''
+
 
 
 def main():
@@ -84,7 +75,7 @@ def main():
         inputs.append(probe_input(words(*setups) + probe_args, words(0), 3, 4, 4, alpha_edge, 1, 1))
         cases.append({'probe': label, 'format': 3, 'painted': False, 'bilinear': True, 'exact': True,
                       'expected': 0x7f0000ff})
-    adapter, readback = dispatch(args.work_dir, args.backend, 'style_probe', PROBE, inputs)
+    adapter, readback = dispatch(args.work_dir, args.backend, 'style_probe', inputs)
     for case, (actual,) in zip(cases, struct.iter_unpack('<I', readback), strict=True):
         case['rgba'] = actual
         expected = case['expected']

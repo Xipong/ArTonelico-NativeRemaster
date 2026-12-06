@@ -1,24 +1,37 @@
-//! Native Vulkan descriptors and pipelines. WGSL is parsed once; each selected
-//! entry/override variant is emitted once and shared across fixed-function PSOs.
+//! Native Vulkan descriptors and pipelines. Shader programs are validated during
+//! the build and shared across fixed-function PSOs as immutable binaries.
 use crate::ffi::*;
 use crate::*;
 use ash::vk::{self, TaggedStructure};
-use naga::back::{spv, PipelineConstants};
-use std::{collections::BTreeMap, ffi::CString, ptr, sync::OnceLock};
+use std::{collections::BTreeMap, ptr, sync::OnceLock};
 
-type ShaderBindings = Vec<(naga::ResourceBinding, vk::DescriptorType)>;
-type StageConstants = Vec<(String, u64)>;
-struct ShaderEntry {
-    name: String,
-    stage: naga::ShaderStage,
-    bindings: Result<ShaderBindings, String>,
-    // Owned by the caller's WGSL module. On a device without maintenance5,
-    // each specialized entry also caches its native shader module, avoiding
-    // repeated driver-object creation for fixed-function pipeline variants.
-    spirv: Mutex<BTreeMap<StageConstants, Arc<OnceLock<Result<Arc<ShaderBinary>, String>>>>>,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ShaderStage { Vertex, Fragment, Compute }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct BindingSlot {
+    pub group: u32,
+    pub binding: u32,
 }
+
+struct ShaderEntry {
+    name: &'static str,
+    stage: ShaderStage,
+    bindings: &'static [(u32, u32, vk::DescriptorType)],
+    words: &'static [u32],
+    // Cache only native driver objects, never compiled source or IR.
+    binary: OnceLock<Result<Arc<ShaderBinary>, String>>,
+}
+struct PreparedEntry {
+    name: &'static str,
+    stage: ShaderStage,
+    bindings: &'static [(u32, u32, vk::DescriptorType)],
+    words: &'static [u32],
+}
+include!(concat!(env!("OUT_DIR"), "/shader_programs.rs"));
+
 struct ShaderBinary {
-    words: Box<[u32]>,
+    words: &'static [u32],
     module: Option<NativeShaderModule>,
     libraries: Mutex<BTreeMap<(Vec<vk::DescriptorSetLayout>, u32, StageRasterState), LibrarySlot>>,
 }
@@ -105,9 +118,7 @@ impl ShaderBinary {
 }
 pub(crate) struct ShaderModule {
     pub device: Arc<Device>,
-    source: Arc<interlock::Shader>,
-    ordered_fragment: bool,
-    color_input: Option<(naga::ResourceBinding, naga::StorageFormat)>,
+    color_input: Option<(BindingSlot, vk::Format)>,
     entries: Vec<ShaderEntry>,
 }
 #[derive(Default)]
@@ -159,7 +170,7 @@ pub(crate) struct ComputePipeline {
 }
 pub(crate) struct RenderProgram {
     _libraries: Option<[Arc<StageLibrary>; 2]>,
-    pub color_input: Option<naga::ResourceBinding>,
+    pub color_input: Option<BindingSlot>,
     pub device: Arc<Device>,
     pub raw: vk::Pipeline,
     pub layout: Arc<PipelineLayout>,
@@ -334,174 +345,46 @@ fn same_device(device: &Arc<Device>, other: &Arc<Device>) -> Result<(), String> 
         Err("resource belongs to a different device".into())
     }
 }
-fn naga_capabilities(device: &Device) -> naga::valid::Capabilities {
-    use naga::valid::Capabilities as C;
-    // Conservative depth execution modes are core Vulkan/SPIR-V. They
-    // permit early rejection without forcing depth writes before discard.
-    let mut caps = C::SHADER_FLOAT16_IN_FLOAT32 | C::IMMEDIATES | C::EARLY_DEPTH_TEST;
-    if device.has_feature(At1VkFeatureName_DualSourceBlending) {
-        caps |= C::DUAL_SOURCE_BLENDING;
-    }
-    if device.has_feature(At1VkFeatureName_PrimitiveIndex) {
-        caps |= C::PRIMITIVE_INDEX;
-    }
-    caps
-}
-unsafe fn create_shader(
-    device: Arc<Device>,
-    descriptor: *const At1VkShaderModuleDescriptor,
-) -> Result<Arc<ShaderModule>, String> {
-    let desc = descriptor.as_ref().ok_or("null shader descriptor")?;
-    let source = str_view(desc.code);
-    let module = naga::front::wgsl::parse_str(&source).map_err(|e| e.emit_to_string(&source))?;
-    let info = naga::valid::Validator::new(
-        naga::valid::ValidationFlags::all(),
-        naga_capabilities(&device),
-    )
-    .validate(&module)
-    .map_err(|e| e.emit_to_string(&source))?;
-    let entries = module
-        .entry_points
-        .iter()
-        .enumerate()
-        .map(|(index, entry)| ShaderEntry {
-            name: entry.name.clone(),
-            stage: entry.stage,
-            bindings: shader_bindings(&module, info.get_entry_point(index)),
-            spirv: Mutex::new(BTreeMap::new()),
-        })
-        .collect();
-    device
-        .counters
-        .shader_modules
-        .fetch_add(1, Ordering::Relaxed);
-    Ok(Arc::new(ShaderModule {
-        device,
-        source: Arc::new(interlock::Shader { module, info }),
-        entries,
-        ordered_fragment: false,
-        color_input: None,
-    }))
-}
+/// Load a finite, build-validated program. The runtime cannot supply source,
+/// request new variants or rewrite the embedded words through this API.
 #[no_mangle]
-pub unsafe extern "C" fn at1VkCompileShader(
-    device: At1VkDevice,
-    descriptor: *const At1VkShaderModuleDescriptor,
-) -> At1VkShaderModule {
-    if device.is_null() {
-        return ptr::null_mut();
-    }
-    let device = clone_handle::<Device, _>(device);
-    created(&device, create_shader(device.clone(), descriptor))
-}
-fn color_input_shader(
-    shader: &ShaderModule, name: String, group: u32, binding: u32,
-) -> Result<Arc<ShaderModule>, String> {
-    if !shader.device.has_feature(At1VkFeatureName_OrderedColorAttachmentRead) {
-        return Err("ordered attachment read unavailable".into());
-    }
-    if shader.ordered_fragment || shader.color_input.is_some() {
-        return Err("color input requires a regular shader module".into());
-    }
-    let entry = shader.entries.iter().find(|entry| {
-        entry.stage == naga::ShaderStage::Fragment && entry.name == name
-    }).ok_or("missing local fragment entry")?;
-    let slot = naga::ResourceBinding { group, binding };
-    let mut bindings = entry.bindings.clone()?;
-    let (_, kind) = bindings.iter_mut().find(|(key, _)| *key == slot).ok_or("unused attachment binding")?;
-    if *kind != vk::DescriptorType::STORAGE_IMAGE { return Err("expected a storage image local input".into()); }
-    let format = shader.source.module.global_variables.iter().find_map(|(_, v)| {
-        if v.binding != Some(slot) { return None; }
-        match shader.source.module.types[v.ty].inner {
-            naga::TypeInner::Image { dim: naga::ImageDimension::D2, arrayed: false,
-                class: naga::ImageClass::Storage {
-                    format: format @ (naga::StorageFormat::Rgba8Unorm | naga::StorageFormat::R32Uint),
-                    access: naga::StorageAccess::LOAD } } => Some(format),
-            _ => None,
-        }
-    }).ok_or("local color input requires read-only rgba8unorm or r32uint")?;
-    *kind = vk::DescriptorType::INPUT_ATTACHMENT;
-    shader.device.counters.shader_modules.fetch_add(1, Ordering::Relaxed);
-    Ok(Arc::new(ShaderModule {
-        device: shader.device.clone(),
-        source: shader.source.clone(),
-        ordered_fragment: false,
-        color_input: Some((slot, format)),
-        entries: vec![ShaderEntry {
-            name, stage: entry.stage, bindings: Ok(bindings),
-            spirv: Mutex::new(BTreeMap::new()),
-        }],
-    }))
-}
-#[no_mangle]
-pub unsafe extern "C" fn at1VkShaderColorInput(
-    handle: At1VkShaderModule, entry: At1VkStringView, group: u32, binding: u32,
-) -> At1VkShaderModule {
-    if handle.is_null() { return ptr::null_mut(); }
-    let shader = clone_handle::<ShaderModule, _>(handle);
-    created(&shader.device, color_input_shader(&shader, str_view(entry), group, binding))
-}
-#[no_mangle]
-pub unsafe extern "C" fn at1VkCompileColorInputShader(
-    handle: At1VkDevice, descriptor: *const At1VkShaderModuleDescriptor,
-    entry: At1VkStringView, group: u32, binding: u32,
+pub unsafe extern "C" fn at1VkLoadShaderProgram(
+    handle: At1VkDevice, program: At1VkShaderProgram,
 ) -> At1VkShaderModule {
     if handle.is_null() { return ptr::null_mut(); }
     let device = clone_handle::<Device, _>(handle);
-    let result = if device.has_feature(At1VkFeatureName_OrderedColorAttachmentRead) {
-        create_shader(device.clone(), descriptor).and_then(|shader| {
-            color_input_shader(&shader, str_view(entry), group, binding)
-        })
-    } else {
-        Err("ordered attachment read unavailable".into())
+    let Some(prepared) = prepared_program(program) else {
+        return created::<ShaderModule, _>(&device, Err("unknown prepared shader program".into()));
     };
-    created(&device, result)
-}
-#[no_mangle]
-pub unsafe extern "C" fn at1VkCompileOrderedFragmentShader(
-    device: At1VkDevice,
-    descriptor: *const At1VkShaderModuleDescriptor,
-    entry: At1VkStringView,
-) -> At1VkShaderModule {
-    if device.is_null() {
-        return ptr::null_mut();
+    let color_input = match program {
+        At1VkShaderProgram_Ct24Local | At1VkShaderProgram_RasterScreenLocal =>
+            Some((BindingSlot { group: 1, binding: 6 }, vk::Format::R8G8B8A8_UNORM)),
+        At1VkShaderProgram_RasterCoveredField =>
+            Some((BindingSlot { group: 2, binding: 6 }, vk::Format::R32_UINT)),
+        At1VkShaderProgram_FixtureLocalColor =>
+            Some((BindingSlot { group: 0, binding: 0 }, vk::Format::R8G8B8A8_UNORM)),
+        At1VkShaderProgram_FixtureLocalInteger =>
+            Some((BindingSlot { group: 0, binding: 0 }, vk::Format::R32_UINT)),
+        _ => None,
+    };
+    if color_input.is_some() && !device.has_feature(At1VkFeatureName_OrderedColorAttachmentRead) {
+        return created::<ShaderModule, _>(&device, Err("ordered attachment read unavailable".into()));
     }
-    let device = clone_handle::<Device, _>(device);
-    created(
-        &device,
-        (|| {
-            if !device.ordered_fragment_interlock {
-                return Err("ordered fragment interlock is unavailable".into());
-            }
-            let desc = descriptor.as_ref().ok_or("null shader descriptor")?;
-            let source = str_view(desc.code);
-            let name = str_view(entry);
-            let (ordered, index) =
-                interlock::Shader::parse(&source, &name, naga_capabilities(&device))?;
-            let bindings = shader_bindings(
-                &ordered.module,
-                ordered.info.get_entry_point(index),
-            );
-            device
-                .counters
-                .shader_modules
-                .fetch_add(1, Ordering::Relaxed);
-            Ok(Arc::new(ShaderModule {
-                device: device.clone(),
-                source: Arc::new(ordered),
-                ordered_fragment: true,
-                color_input: None,
-                entries: vec![ShaderEntry {
-                    name,
-                    stage: naga::ShaderStage::Fragment,
-                    bindings,
-                    spirv: Mutex::new(BTreeMap::new()),
-                }],
-            }))
-        })(),
-    )
+    if program == At1VkShaderProgram_RasterMapOrdered && !device.ordered_fragment_interlock {
+        return created::<ShaderModule, _>(&device, Err("ordered fragment interlock unavailable".into()));
+    }
+    let entries = prepared.iter().map(|entry| ShaderEntry {
+        name: entry.name,
+        stage: entry.stage,
+        bindings: entry.bindings,
+        words: entry.words,
+        binary: OnceLock::new(),
+    }).collect();
+    device.counters.shader_modules.fetch_add(1, Ordering::Relaxed);
+    arc_handle(Arc::new(ShaderModule {
+        device, color_input, entries,
+    }))
 }
-
 impl DescriptorSetLayout {
     unsafe fn allocate(&self) -> Result<vk::DescriptorSet, String> {
         const SETS: u32 = 64;
@@ -882,7 +765,7 @@ pub unsafe extern "C" fn at1VkDeviceCreateDescriptorSet(
 fn entry_point(
     shader: &ShaderModule,
     requested: &str,
-    stage: naga::ShaderStage,
+    stage: ShaderStage,
 ) -> Result<usize, String> {
     let mut candidates = shader
         .entries
@@ -898,32 +781,6 @@ fn entry_point(
     }
     Ok(selected)
 }
-/// Only bindings reachable from this entry need a descriptor set or SPIR-V decoration.
-fn shader_bindings(
-    module: &naga::Module,
-    info: &naga::valid::FunctionInfo,
-) -> Result<ShaderBindings, String> {
-    let mut bindings = Vec::new();
-    for (handle, variable) in module.global_variables.iter() {
-        let Some(binding) = variable.binding else { continue };
-        if info[handle].is_empty() { continue; }
-        let ty = match variable.space {
-            naga::AddressSpace::Uniform => vk::DescriptorType::UNIFORM_BUFFER,
-            naga::AddressSpace::Storage { .. } => vk::DescriptorType::STORAGE_BUFFER,
-            naga::AddressSpace::Handle => match module.types[variable.ty].inner {
-                naga::TypeInner::Sampler { .. } => vk::DescriptorType::SAMPLER,
-                naga::TypeInner::Image { class: naga::ImageClass::Storage { .. }, .. } =>
-                    vk::DescriptorType::STORAGE_IMAGE,
-                naga::TypeInner::Image { .. } => vk::DescriptorType::SAMPLED_IMAGE,
-                _ => return Err("unsupported shader descriptor".into()),
-            },
-            _ => return Err("unsupported shader binding address space".into()),
-        };
-        bindings.push((binding, ty));
-    }
-    Ok(bindings)
-}
-
 unsafe fn pipeline_layout(
     device: Arc<Device>,
     explicit: At1VkPipelineLayout,
@@ -938,24 +795,23 @@ unsafe fn pipeline_layout(
     for &(shader, index) in stages {
         let entry = &shader.entries[index];
         let stage = match entry.stage {
-            naga::ShaderStage::Vertex => At1VkShaderStage_Vertex,
-            naga::ShaderStage::Fragment => At1VkShaderStage_Fragment,
-            naga::ShaderStage::Compute => At1VkShaderStage_Compute,
-            _ => return Err("unsupported shader stage".into()),
+            ShaderStage::Vertex => At1VkShaderStage_Vertex,
+            ShaderStage::Fragment => At1VkShaderStage_Fragment,
+            ShaderStage::Compute => At1VkShaderStage_Compute,
         };
-        for &(binding, required) in entry.bindings.as_ref().map_err(Clone::clone)? {
-            let group = binding.group as usize;
+        for &(group, binding, required) in entry.bindings {
+            let group = group as usize;
             let actual = layout.sets.get(group).and_then(|set| {
-                set.entries.binary_search_by_key(&binding.binding, |e| e.binding)
+                set.entries.binary_search_by_key(&binding, |e| e.binding)
                     .ok().map(|i| &set.entries[i])
-            }).ok_or_else(|| format!("pipeline layout missing binding {group}:{}", binding.binding))?;
+            }).ok_or_else(|| format!("pipeline layout missing binding {group}:{}", binding))?;
             let ty = match vk::DescriptorType::from_raw(actual.type_ as i32) {
                 vk::DescriptorType::UNIFORM_BUFFER_DYNAMIC => vk::DescriptorType::UNIFORM_BUFFER,
                 vk::DescriptorType::STORAGE_BUFFER_DYNAMIC => vk::DescriptorType::STORAGE_BUFFER,
                 ty => ty,
             };
             if actual.visibility & stage == 0 || ty != required {
-                return Err(format!("pipeline layout binding {group}:{} differs from shader", binding.binding));
+                return Err(format!("pipeline layout binding {group}:{} differs from shader", binding));
             }
             used |= 1u64 << group;
         }
@@ -963,138 +819,14 @@ unsafe fn pipeline_layout(
     Ok((layout, used))
 }
 
-unsafe fn constants(
-    values: *const At1VkConstantEntry,
-    count: usize,
-) -> Result<PipelineConstants, String> {
-    let mut result = PipelineConstants::default();
-    for constant in slice(values, count) {
-        if result
-            .insert(str_view(constant.key), constant.value)
-            .is_some()
-        {
-            return Err("duplicate shader override".into());
-        }
-    }
-    Ok(result)
-}
-fn emit_stage(
-    shader: &ShaderModule,
-    index: usize,
-    constants: &PipelineConstants,
-) -> Result<Arc<ShaderBinary>, String> {
+fn emit_stage(shader: &ShaderModule, index: usize) -> Result<Arc<ShaderBinary>, String> {
     let entry = &shader.entries[index];
-    let mut key: StageConstants = constants
-        .iter()
-        .map(|(name, value)| (name.clone(), value.to_bits()))
-        .collect();
-    key.sort_unstable_by(|a, b| a.0.cmp(&b.0));
-    // The map publishes a compilation owner for exactly one specialization.
-    // Distinct variants of the same shader can compile concurrently; identical
-    // requests share the result, including a deterministic compilation error.
-    let variant = entry.spirv.lock().entry(key).or_default().clone();
-    variant
-        .get_or_init(|| compile_stage(shader, entry, constants))
-        .clone()
+    entry.binary.get_or_init(|| native_binary(shader, entry, entry.words)).clone()
 }
 
-fn compile_stage(
-    shader: &ShaderModule,
-    entry: &ShaderEntry,
-    constants: &PipelineConstants,
+fn native_binary(
+    shader: &ShaderModule, entry: &ShaderEntry, words: &'static [u32],
 ) -> Result<Arc<ShaderBinary>, String> {
-    let mut binding_map = spv::BindingMap::new();
-    // Vulkan descriptors use the shader's group/binding numbers without remapping.
-    // The pipeline layout is validated before reaching this point; extra unused
-    // bindings, blending, attachment formats and depth state cannot change code.
-    for &(binding, _) in entry.bindings.as_ref().map_err(Clone::clone)? {
-        binding_map.insert(
-            binding,
-            spv::BindingInfo {
-                descriptor_set: binding.group,
-                binding: binding.binding,
-                binding_array_size: None,
-            },
-        );
-    }
-    let words = if shader.ordered_fragment {
-        let words = shader.source.emit(&entry.name, constants, binding_map)?;
-        // Write the exact specialized module before entering any native shader
-        // or pipeline creation call. The ICD may terminate the process there.
-        if let Some(path) = std::env::var_os("AT1_VK_ORDERED_SPIRV_DUMP") {
-            let bytes: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
-            match std::fs::write(&path, bytes) {
-                Ok(()) => eprintln!(
-                    "[at1-vulkan] ordered SPIR-V entry={} dumped to {:?}",
-                    entry.name, path
-                ),
-                Err(error) => eprintln!("[at1-vulkan] ordered SPIR-V dump failed: {error}"),
-            }
-        }
-        words
-    } else {
-        let (module, info) = naga::back::pipeline_constants::process_overrides(
-            &shader.source.module,
-            &shader.source.info,
-            Some((entry.stage, &entry.name)),
-            constants,
-        )
-        .map_err(|e| format!("shader specialization: {e}"))?;
-        if entry.stage == naga::ShaderStage::Compute {
-            let selected = module
-                .entry_points
-                .iter()
-                .find(|e| e.stage == entry.stage && e.name == entry.name)
-                .ok_or("specialized compute entry missing")?;
-            let size = selected.workgroup_size;
-            let limits = &shader.device.adapter.properties.limits;
-            let invocations = u64::from(size[0]) * u64::from(size[1]) * u64::from(size[2]);
-            if size.iter().zip(limits.max_compute_work_group_size)
-                .any(|(&count, max)| count > max)
-                || invocations == 0
-                || invocations > u64::from(limits.max_compute_work_group_invocations)
-            {
-                return Err("specialized workgroup exceeds device limits".into());
-            }
-        }
-        let policy = naga::proc::BoundsCheckPolicy::Unchecked;
-        let options = spv::Options {
-            // Naga 30 shares decorated array/struct types between buffer
-            // storage and Function/Private values. Vulkan permits that only
-            // through SPIR-V 1.4 (VUID-StandaloneSpirv-None-10684). Keep the
-            // physical layouts intact; Vulkan 1.3+ accepts SPIR-V 1.4.
-            lang_version: (1, 4),
-            // Naga flips vertex Y here. Vulkan viewport height remains positive;
-            // fragment position and native texture coordinates are unchanged.
-            flags: spv::WriterFlags::ADJUST_COORDINATE_SPACE
-                | spv::WriterFlags::CLAMP_FRAG_DEPTH
-                | spv::WriterFlags::FORCE_POINT_SIZE,
-            fake_missing_bindings: false,
-            binding_map,
-            bounds_check_policies: naga::proc::BoundsCheckPolicies {
-                index: policy,
-                buffer: policy,
-                image_load: policy,
-                binding_array: policy,
-            },
-            force_loop_bounding: false,
-            zero_initialize_workgroup_memory: spv::ZeroInitializeWorkgroupMemoryMode::None,
-            ..Default::default()
-        };
-        spv::write_vec(
-            &module,
-            &info,
-            &options,
-            Some(&spv::PipelineOptions {
-                shader_stage: entry.stage,
-                entry_point: entry.name.clone(),
-            }),
-        )
-        .map_err(|e| format!("SPIR-V emission: {e}"))?
-    };
-    let words = if let Some((binding, _)) = shader.color_input {
-        crate::color_input::lower(&words, binding)?
-    } else { words };
     let module = if shader.device.maintenance5 {
         None
     } else {
@@ -1121,7 +853,7 @@ fn compile_stage(
         })
     };
     let binary = Arc::new(ShaderBinary {
-        words: words.into_boxed_slice(),
+        words,
         module,
         libraries: Mutex::default(),
     });
@@ -1169,21 +901,16 @@ pub unsafe extern "C" fn at1VkDeviceCreateComputePipeline(
             let index = entry_point(
                 shader,
                 &str_view(desc.compute.entryPoint),
-                naga::ShaderStage::Compute,
+                ShaderStage::Compute,
             )?;
             let (layout, used_sets) =
                 pipeline_layout(device.clone(), desc.layout, &[(shader, index)])?;
-            let native = emit_stage(
-                shader,
-                index,
-                &constants(desc.compute.constants, desc.compute.constantCount)?,
-            )?;
-            let entry = CString::new(shader.entries[index].name.as_str())
-                .map_err(|_| "shader entry contains NUL")?;
+            let native = emit_stage(shader, index)?;
+            let entry = c"main";
             // Inline SPIR-V is selected only when maintenance5 was enabled;
             // baseline devices use the entry's cached VkShaderModule instead.
             let mut module = vk::ShaderModuleCreateInfo::default();
-            let stage = native.stage(vk::ShaderStageFlags::COMPUTE, &entry, &mut module);
+            let stage = native.stage(vk::ShaderStageFlags::COMPUTE, entry, &mut module);
             let info = vk::ComputePipelineCreateInfo::default()
                 .stage(stage)
                 .layout(layout.raw);
@@ -1250,7 +977,7 @@ pub unsafe extern "C" fn at1VkDeviceCreateRenderPipeline(
             let vertex_index = entry_point(
                 vertex,
                 &str_view(desc.vertex.entryPoint),
-                naga::ShaderStage::Vertex,
+                ShaderStage::Vertex,
             )?;
             let fragment = if let Some(f) = desc.fragment.as_ref() {
                 if f.module.is_null() {
@@ -1259,7 +986,7 @@ pub unsafe extern "C" fn at1VkDeviceCreateRenderPipeline(
                 let shader = ref_handle::<ShaderModule, _>(f.module);
                 same_device(&device, &shader.device)?;
                 let index =
-                    entry_point(shader, &str_view(f.entryPoint), naga::ShaderStage::Fragment)?;
+                    entry_point(shader, &str_view(f.entryPoint), ShaderStage::Fragment)?;
                 Some((f, shader, index))
             } else {
                 None
@@ -1269,33 +996,19 @@ pub unsafe extern "C" fn at1VkDeviceCreateRenderPipeline(
                 selected.push((shader, index));
             }
             let (layout, used_sets) = pipeline_layout(device.clone(), desc.layout, &selected)?;
-            let native_vertex = emit_stage(
-                vertex,
-                vertex_index,
-                &constants(desc.vertex.constants, desc.vertex.constantCount)?,
-            )?;
-            let vertex_name = CString::new(vertex.entries[vertex_index].name.as_str())
-                .map_err(|_| "vertex entry contains NUL")?;
-            let native_fragment = if let Some((f, shader, index)) = fragment {
-                Some(emit_stage(
-                    shader,
-                    index,
-                    &constants(f.constants, f.constantCount)?,
-                )?)
+            let native_vertex = emit_stage(vertex, vertex_index)?;
+            let vertex_name = c"main";
+            let native_fragment = if let Some((_, shader, index)) = fragment {
+                Some(emit_stage(shader, index)?)
             } else {
                 None
             };
-            let fragment_name = fragment
-                .map(|(_, shader, index)| {
-                    CString::new(shader.entries[index].name.as_str())
-                        .map_err(|_| "fragment entry contains NUL")
-                })
-                .transpose()?;
+            let fragment_name = fragment.map(|_| c"main");
             let mut vertex_module = vk::ShaderModuleCreateInfo::default();
             let mut fragment_module = vk::ShaderModuleCreateInfo::default();
             let mut stages = vec![native_vertex.stage(
                 vk::ShaderStageFlags::VERTEX,
-                &vertex_name,
+                vertex_name,
                 &mut vertex_module,
             )];
             if let (Some(binary), Some(name)) = (&native_fragment, &fragment_name) {
@@ -1407,7 +1120,7 @@ pub unsafe extern "C" fn at1VkDeviceCreateRenderPipeline(
             if let Some((_, format)) = fragment.and_then(|(_, shader, _)| shader.color_input) {
                 let color = color_formats.first().copied().unwrap_or(vk::Format::UNDEFINED);
                 let compatible = match format {
-                    naga::StorageFormat::R32Uint => color == vk::Format::R32_UINT,
+                    vk::Format::R32_UINT => color == vk::Format::R32_UINT,
                     // SubpassData reads float components from normalized and floating-point views.
                     _ => color != vk::Format::UNDEFINED && !convert::unsigned_color(color),
                 };

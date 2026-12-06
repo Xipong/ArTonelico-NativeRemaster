@@ -179,7 +179,7 @@ static void offscreen_authored() {
 }
 
 // Decode the *shipping encoded* draw/firstInstance ABI. This is an independent
-// CPU aperture oracle, not execution of WGSL or a graphics acceptance claim.
+// CPU aperture oracle, not execution of SPIR-V or a graphics acceptance claim.
 static coords::Point transported(const ui::Draw &draw,unsigned instance,coords::CanvasSpace space,coords::Point p) {
     const unsigned trim=(instance>>12u)&32767u;
     const double fraction=1.0-.5*((draw.side>>28u)&3u);

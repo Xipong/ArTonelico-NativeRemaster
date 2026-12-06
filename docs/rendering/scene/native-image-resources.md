@@ -157,7 +157,7 @@ Capture получает RGB из именованной GPU-поверхнос�
 
 Удалены IMAGE/copy/download API, 4 MiB memory и её CPU shadow, swizzle/page
 таблицы, packed CLUT, transfer shader и materialize/import/export bridge.
-`native_canvas.wgsl` содержит только нативную отрисовку canvas. Запрос
+`engine/vulkan/shaders/canvas*.comp` содержит только нативную отрисовку canvas. Запрос
 неподдержанного старого transfer завершается явной ошибкой. Переключателя
 на старый путь нет.
 

@@ -54,8 +54,6 @@
 #include <set>
 #include <vector>
 
-extern const char kHwShader[];
-
 #include <algorithm>
 #include <ranges>
 #include <array>
@@ -656,7 +654,7 @@ void corner(std::vector<Vtx> &out, float x, float y, double z, std::uint32_t col
 }
 
 // GPU command buckets are bounded so their storage and dispatch sizes never
-// depend on an untrusted source count. Matches WorldIndirectBlock in WGSL.
+// depend on an untrusted source count. Matches the native WorldIndirectBlock layout.
 constexpr unsigned world_indirect_limit=128;
 struct WorldVisibilityInput {
     std::array<float,4> low{},high{};
@@ -706,6 +704,7 @@ struct Gpu {
     At1VkPipelineLayout world_uv_pl{};
     At1VkComputePipeline world_uv_pipeline{};
     At1VkShaderModule render_module = nullptr;
+    At1VkShaderModule raster_utility_module{};
     At1VkDescriptorSetLayout scene_canvas_layout = nullptr;
     At1VkComputePipeline scene_canvas = nullptr;
     At1VkDescriptorSetLayout canvas_capture_layout{},canvas_replay_layout{};
@@ -778,8 +777,6 @@ struct RasterProgramKey {
     std::array<std::uint32_t,2> masks{};
     At1VkTextureFormat depth{};
     std::uint32_t colors{},streams{};
-    std::string_view vertex_specialization;
-    std::string_view fragment_specialization;
     bool operator==(const RasterProgramKey &) const = default;
 };
 // Vulkan consumes descriptors synchronously. A startup request owns every
@@ -818,7 +815,19 @@ struct RasterProgram {
 };
 std::vector<RasterProgram> raster_programs;
 using RasterParameters=std::array<std::uint32_t,AT1_VK_RASTER_PARAMETER_WORDS>;
-const At1VkConstantEntry decoded_level_zero{sv("stock_level_zero"),1.0};
+const char *stock_fragment(std::string_view entry) {
+    if(entry=="fs") return "fs_stock";
+    if(entry=="fs_color") return "fs_color_stock";
+    if(entry=="fs_color_depth") return "fs_color_depth_stock";
+    if(entry=="fs_depth") return "fs_depth_stock";
+    if(entry=="fs_pc_material") return "fs_pc_material_stock";
+    if(entry=="fs_pc_color_only") return "fs_pc_color_only_stock";
+    if(entry=="fs_pc_dual") return "fs_pc_dual_stock";
+    if(entry=="fs_pc_dual_color_only") return "fs_pc_dual_color_only_stock";
+    if(entry=="fs_screen_local") return "fs_screen_local_stock";
+    if(entry=="fs_covered_field") return "fs_covered_field_stock";
+    throw std::logic_error("unregistered stock raster fragment");
+}
 
 // A source material is a small immutable value. Only initialization creates
 // Vulkan programs; recording selects a precompiled signature and copies values.
@@ -829,9 +838,7 @@ At1VkRenderPipeline raster_material(At1VkRenderPipelineDescriptor &desc,
         .fragment=desc.fragment->module,.vertex_entry=desc.vertex.entryPoint.data,
         .fragment_entry=desc.fragment->entryPoint.data,
         .depth=desc.depthStencil ? desc.depthStencil->format : At1VkTextureFormat_Undefined,
-        .colors=std::uint32_t(desc.fragment->targetCount),.streams=std::uint32_t(desc.vertex.bufferCount),
-        .vertex_specialization=desc.vertex.constantCount ? desc.vertex.constants[0].key.data : "",
-        .fragment_specialization=desc.fragment->constantCount ? desc.fragment->constants[0].key.data : ""};
+        .colors=std::uint32_t(desc.fragment->targetCount),.streams=std::uint32_t(desc.vertex.bufferCount)};
     for(unsigned i=0;i<key.colors;++i) {
         key.formats[i]=desc.fragment->targets[i].format;
         key.masks[i]=g_native_color_state ? 0u : desc.fragment->targets[i].writeMask;
@@ -973,13 +980,16 @@ At1VkRenderPipeline build_pipeline(const Look &l, bool depth_only, bool alpha_on
     }
     if (l.reads_fork_alpha) fragment="fs_ct24_fork";
     fs.entryPoint = sv(fragment);
+    if (std::string_view(fragment)=="fs_solid_screen" || std::string_view(fragment)=="fs_solid_screen_color" ||
+        std::string_view(fragment)=="fs_ct24_fork" || std::string_view(fragment)=="fs_ct24_pair" ||
+        std::string_view(fragment)=="fs_ct24_sprite" || std::string_view(fragment)=="fs_ct24_depth_sprite" ||
+        std::string_view(fragment)=="fs_surface_rgb") fs.module=g_gpu.raster_utility_module;
 
     fs.targetCount = l.live_exact_depth ? 1u : std::size(targets);
     fs.targets = targets;
     At1VkRenderPipelineDescriptor d = AT1_VK_RENDER_PIPELINE_DESCRIPTOR_INIT;
     d.layout = local_color ? g_gpu.local_color_pl : world ? g_gpu.world_pl :
         l.reads_fork_alpha ? g_gpu.fork_alpha_pl : g_gpu.render_pl;
-    d.vertex.module = g_gpu.render_module;
     // Both fragment-depth programs write the complete D32 value. Screen
     // vertices still carry v.z as the depth delta, and the fixed in-range
     // clip Z preserves the same coverage for flat attachment comparisons.
@@ -994,6 +1004,7 @@ At1VkRenderPipeline build_pipeline(const Look &l, bool depth_only, bool alpha_on
         d.vertex.bufferCount=1;
         d.vertex.buffers=&vbl;
     }
+    d.vertex.module=g_gpu.raster_utility_module;
     d.primitive.topology=At1VkPrimitiveTopology_TriangleList;
     d.primitive.cullMode = At1VkCullMode_None;
     d.primitive.frontFace = At1VkFrontFace_CCW;
@@ -1006,9 +1017,10 @@ At1VkRenderPipeline build_pipeline(const Look &l, bool depth_only, bool alpha_on
         fs.targets=&integer_depth;
         fs.targetCount=field==FieldPipeline::commit_depth ? 1u : 0u;
         fs.entryPoint=sv(gather ? "fs_field_capture" : fold ? "fs_field_fold" : "fs_field_write_depth");
-        fs.constantCount=0; fs.constants=nullptr;
+        fs.module=g_gpu.raster_utility_module;
         d.layout=gather ? g_gpu.field_pl : fold ? g_gpu.field_fold_pl : g_gpu.field_write_pl;
         d.vertex.entryPoint=sv(gather ? "vs_field" : "vs_field_write");
+        d.vertex.module=g_gpu.raster_utility_module;
         if (!gather) { d.vertex.bufferCount=0; d.vertex.buffers=nullptr; }
         ds.depthWriteEnabled=gather ? AT1_VK_FALSE : AT1_VK_TRUE;
         ds.depthCompare=At1VkCompareFunction_Always;
@@ -1018,10 +1030,9 @@ At1VkRenderPipeline build_pipeline(const Look &l, bool depth_only, bool alpha_on
     }
     const bool stock=!world && l.stock_level_zero && (fragment==raw_fragment ||
         (local_color && !l.ct24_sprite && !l.ct24_depth_sprite));
-    if (stock) { fs.constants=&decoded_level_zero;fs.constantCount=1; }
+    if (stock) fs.entryPoint=sv(stock_fragment(fragment));
     if (l.captured_band && !world && std::string_view(fragment)=="fs_color") {
-        static const At1VkConstantEntry band{sv("captured_band_only"),1.0};
-        fs.constants=&band;fs.constantCount=1;
+        fs.entryPoint=sv("fs_color_band");
     }
     return raster_material(d,parameters,use);
 }
@@ -1070,32 +1081,6 @@ std::uint64_t pc_pipeline_key(const pc_material::Material &material,
         (std::uint64_t(factor_alpha)<<22) | (std::uint64_t(replacement)<<23) |
         (std::uint64_t(path)<<24) | (std::uint64_t(material.exact_texel_filter)<<28) |
         (std::uint64_t(premultiply)<<30);
-}
-
-std::string dual_source_shader() {
-    std::string source="enable dual_source_blending;\n";
-    source+=kHwShader;
-    source+=R"WGSL(
-struct PcDualOutput {
-    @location(0) @blend_src(0) color: vec4f,
-    @location(0) @blend_src(1) weight: vec4f,
-    @builtin(frag_depth) depth: f32,
-}
-@fragment @early_depth_test(less_equal) fn fs_pc_dual(raw: VOut) -> PcDualOutput {
-    let in=discrete_fragment(raw);
-    let source=pc_material_source(in);
-    return PcDualOutput(pc_material_color(source),vec4f(source.weight),pc_world_depth(in));
-}
-struct PcDualColor {
-    @location(0) @blend_src(0) color: vec4f,
-    @location(0) @blend_src(1) weight: vec4f,
-}
-@fragment fn fs_pc_dual_color_only(raw: VOut) -> PcDualColor {
-    let source=pc_material_source(discrete_fragment(raw));
-    return PcDualColor(pc_material_color(source),vec4f(source.weight));
-}
-)WGSL";
-    return source;
 }
 
 At1VkRenderPipeline pc_pipeline_for(const pc_material::Material &material,
@@ -1154,7 +1139,7 @@ At1VkRenderPipeline pc_pipeline_for(const pc_material::Material &material,
     }
 
     if (stock_level_zero) {
-        fragment.constants=&decoded_level_zero;fragment.constantCount=1;
+        fragment.entryPoint=sv(stock_fragment(fragment.entryPoint.data));
     }
 
     auto index=AT1_VK_VERTEX_ATTRIBUTE_INIT;
@@ -1168,20 +1153,14 @@ At1VkRenderPipeline pc_pipeline_for(const pc_material::Material &material,
     auto desc=AT1_VK_RENDER_PIPELINE_DESCRIPTOR_INIT;
     desc.label=sv(indirect ? "native indirect world material" : "native world material");
     desc.layout=covered_field ? g_gpu.covered_field_pl : indirect ? g_gpu.world_indirect_pl : g_gpu.world_pl;
-    desc.vertex.module=g_gpu.render_module;
-    // The material already owns its geometry path. Field vertices never
-    // execute model programs or particle projection, including indirect draws.
-    static const At1VkConstantEntry field_vertex[]{{sv("FIELD_VERTEX"),1.0},{sv("QMAP_BILLBOARD"),1.0}};
-    static const At1VkConstantEntry particle_vertex{sv("PARTICLE_VERTEX"),1.0};
-    if (path==WorldPath::particle) {
-        desc.vertex.constantCount=1;
-        desc.vertex.constants=&particle_vertex;
-    } else if (path==WorldPath::field) {
-        desc.vertex.constantCount=covered_field ? 2 : 1;
-        desc.vertex.constants=field_vertex;
-    }
-    // Keep a single conservative transform for each vertex interface.
-    desc.vertex.entryPoint=sv(covered_field ? "vs_covered_field" : indirect ? "vs_world_indirect" : "vs_world");
+    desc.vertex.module=g_gpu.raster_utility_module;
+    // The material owns the geometry path. Select a finite prepared vertex
+    // profile instead of processing shader overrides at runtime.
+    desc.vertex.entryPoint=sv(covered_field ? "vs_covered_field" :
+        indirect ? (path==WorldPath::field ? "vs_world_indirect_field" :
+                    path==WorldPath::particle ? "vs_world_indirect_particle" : "vs_world_indirect") :
+                   (path==WorldPath::field ? "vs_world_field" :
+                    path==WorldPath::particle ? "vs_world_particle" : "vs_world"));
     desc.vertex.bufferCount=indirect ? 2 : 1;desc.vertex.buffers=vertices.data();
     desc.primitive.topology=At1VkPrimitiveTopology_TriangleList;
     desc.primitive.cullMode=At1VkCullMode_None;desc.primitive.frontFace=At1VkFrontFace_CCW;
@@ -1332,7 +1311,7 @@ bool prepare_field_resolve() {
     g.field_write_pl=layout(write);
     if (compute) {
         auto cp=AT1_VK_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
-        cp.layout=compute; cp.compute.module=g.render_module; cp.compute.entryPoint=sv("cs_field_resolve_d32");
+        cp.layout=compute; cp.compute.module=g.raster_utility_module; cp.compute.entryPoint=sv("cs_field_resolve_d32");
         g.field_resolve_d32=at1VkDeviceCreateComputePipeline(c.device,&cp);
         at1VkPipelineLayoutRelease(compute);
     }
@@ -1464,27 +1443,19 @@ bool build_layouts(Context &c) {
     G.world_uv_outputs=make_layout(c,{output,operation});
     G.world_uv_pl=pipeline_layout({G.world_uv_inputs,G.world_uv_outputs});
 
-    At1VkShaderModuleDescriptor rmd = AT1_VK_SHADER_MODULE_DESCRIPTOR_INIT;
-    std::string source;
-    if (G.pc_dual_source) {
-        source = dual_source_shader();
-        rmd.code = {source.data(),source.size()};
-        G.pc_color_entry = "fs_pc_dual_color_only";
-        G.pc_depth_entry = "fs_pc_dual";
-    } else {
-        rmd.code = sv(kHwShader);
-        G.pc_color_entry = "fs_pc_color_only";
-        G.pc_depth_entry = "fs_pc_material";
-    }
-    G.render_module = at1VkCompileShader(c.device, &rmd);
+    G.pc_color_entry = G.pc_dual_source ? "fs_pc_dual_color_only" : "fs_pc_color_only";
+    G.pc_depth_entry = G.pc_dual_source ? "fs_pc_dual" : "fs_pc_material";
+    G.render_module = at1VkLoadShaderProgram(c.device,At1VkShaderProgram_RasterMaterial);
     if (!G.render_module) return false;
+    G.raster_utility_module=at1VkLoadShaderProgram(c.device,At1VkShaderProgram_RasterUtility);
+    if(!G.raster_utility_module) return false;
     if (G.local_color_pl) {
-        G.local_color_module=at1VkShaderColorInput(G.render_module,sv("fs_ct24_local"),1,6);
-        G.local_screen_module=at1VkShaderColorInput(G.render_module,sv("fs_screen_local"),1,6);
+        G.local_color_module=at1VkLoadShaderProgram(c.device,At1VkShaderProgram_Ct24Local);
+        G.local_screen_module=at1VkLoadShaderProgram(c.device,At1VkShaderProgram_RasterScreenLocal);
         if (!G.local_color_module || !G.local_screen_module) return false;
     }
     if (G.covered_field_pl) {
-        G.covered_field_module=at1VkShaderColorInput(G.render_module,sv("fs_covered_field"),2,6);
+        G.covered_field_module=at1VkLoadShaderProgram(c.device,At1VkShaderProgram_RasterCoveredField);
         if (!G.covered_field_module) return false;
     }
     return true;
@@ -4434,10 +4405,7 @@ static void make_scene_canvas_pipeline(Context &ctx) {
     layout_desc.descriptorSetLayoutCount = std::size(groups);
     layout_desc.descriptorSetLayouts = groups;
     const auto layout = at1VkDeviceCreatePipelineLayout(ctx.device, &layout_desc);
-    auto mod_desc = AT1_VK_SHADER_MODULE_DESCRIPTOR_INIT;
-    mod_desc.code = sv(ctx.canvas_shader);
-    const auto module = ctx.startup_canvas_module ? ctx.startup_canvas_module :
-        at1VkCompileShader(ctx.device, &mod_desc);
+    const auto module = at1VkLoadShaderProgram(ctx.device, At1VkShaderProgram_Canvas);
     if (layout && module) {
         auto desc = AT1_VK_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
         desc.layout = layout;
@@ -4487,7 +4455,7 @@ static void make_scene_canvas_pipeline(Context &ctx) {
             if (replay) at1VkDescriptorSetLayoutRelease(replay);
         }
     }
-    if (!ctx.startup_canvas_module) at1VkShaderModuleRelease(module);
+    at1VkShaderModuleRelease(module);
 }
 
 // Finite shader/attachment signatures, derived from the renderer's semantic
@@ -4579,9 +4547,6 @@ static bool init_scene(Context &ctx) {
     LV.world_sample_pose_pages={};LV.world_indirect_input_pages={};
     LV.world_images.clear();LV.world_image_cursor={};
     LV.ctx = ctx;
-    // The production startup owner keeps the borrowed module alive through
-    // this call; never leave its handle or address-table span in live state.
-    LV.ctx.startup_canvas_module=nullptr;
     g_gpu.ctx = &LV.ctx;
     g_native_color_state=at1VkDeviceHasFeature(ctx.device,At1VkFeatureName_DynamicColorState);
     g_gpu.pc_dual_source=g_native_color_state && at1VkDeviceHasFeature(ctx.device,At1VkFeatureName_DualSourceBlending);
@@ -4599,7 +4564,7 @@ static bool init_scene(Context &ctx) {
         auto compute=AT1_VK_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
         compute.label=sv("native world GPU visibility");
         compute.layout=g_gpu.world_indirect_compute_pl;
-        compute.compute.module=g_gpu.render_module;
+        compute.compute.module=g_gpu.raster_utility_module;
         compute.compute.entryPoint=sv("generate_world_indirect");
         g_gpu.world_indirect_compute=at1VkDeviceCreateComputePipeline(ctx.device,&compute);
         g_gpu.world_indirect_commands=make_buffer(ctx,world_indirect_storage_bytes,
@@ -4616,7 +4581,7 @@ static bool init_scene(Context &ctx) {
     {
         auto descriptor=AT1_VK_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
         descriptor.label=sv("native source UV value");descriptor.layout=g_gpu.world_uv_pl;
-        descriptor.compute.module=g_gpu.render_module;descriptor.compute.entryPoint=sv("resolve_world_uv");
+        descriptor.compute.module=g_gpu.raster_utility_module;descriptor.compute.entryPoint=sv("resolve_world_uv");
         g_gpu.world_uv_pipeline=at1VkDeviceCreateComputePipeline(ctx.device,&descriptor);
         if(!g_gpu.world_uv_pipeline)throw std::runtime_error("Cannot create native UV value pipeline");
     }
@@ -4655,49 +4620,9 @@ static void prepare_map_ordered_pipeline(Context &ctx) {
     layout_desc.descriptorSetLayoutCount=std::size(groups);
     layout_desc.descriptorSetLayouts=groups;
     const auto layout=at1VkDeviceCreatePipelineLayout(ctx.device,&layout_desc);
-    auto shader=AT1_VK_SHADER_MODULE_DESCRIPTOR_INIT;
-    shader.label=sv("native HiP ordered feedback");
-    std::string source=kHwShader;
-    source+=R"WGSL(
-@group(2) @binding(0) var map_live_color: texture_storage_2d<rgba8unorm,read_write>;
-@group(2) @binding(1) var map_live_depth: texture_storage_2d<r32uint,read_write>;
-
-// Only the ordered Vulkan module lowers these markers to interlock operations.
-fn ordered_fragment_begin() {}
-fn ordered_fragment_end() {}
-
-@fragment
-fn fs_map_ordered(raw: VOut) -> @builtin(frag_depth) f32 {
-    let in=discrete_fragment(raw);
-    let dsx=dpdxFine(in.st);
-    let dsy=dpdyFine(in.st);
-    let b=setup_base(in.si);
-    let at=vec2i(in.pos.xy);
-    let rgba=shade_source(in,b,dsx,dsy);
-    let z=source_depth(in);
-    var write_depth=false;
-    ordered_fragment_begin();
-    if (z>=(textureLoad(map_live_depth,at).r&65535u)) {
-        let previous=vec4u(round(clamp(textureLoad(map_live_color,at),vec4f(0.0),vec4f(1.0))*255.0));
-        let value=color(in,native_shaded(in,b,rgba,previous,false,false));
-        let ct24=(setups[b+3u]&15u)==1u;
-        textureStore(map_live_color,at,vec4f(value.rgb,select(value.a,f32(previous.a)/255.0,ct24)));
-        // FB_ONLY commits the framebuffer on both alpha outcomes. Its
-        // failed-alpha fragment can leave storage writes and discard D32.
-        if (u32(rgba.a)>=(setups[b+8u]&255u)) {
-            textureStore(map_live_depth,at,vec4u(z,0u,0u,0u));
-            write_depth=true;
-        }
-    }
-    ordered_fragment_end();
-    if (!write_depth) { discard; }
-    return sample_depth(z);
-}
-
-)WGSL";
-    shader.code=sv(source.c_str());
+    const auto label=sv("native HiP ordered feedback");
     const auto entry=sv("fs_map_ordered");
-    const auto module=layout ? at1VkCompileOrderedFragmentShader(ctx.device,&shader,entry) : nullptr;
+    const auto module=layout ? at1VkLoadShaderProgram(ctx.device,At1VkShaderProgram_RasterMapOrdered) : nullptr;
     if (module) {
         auto attribute=AT1_VK_VERTEX_ATTRIBUTE_INIT;
         attribute.format=At1VkTextureFormat_R32Uint;
@@ -4714,9 +4639,9 @@ fn fs_map_ordered(raw: VOut) -> @builtin(frag_depth) f32 {
         z.depthWriteEnabled=AT1_VK_TRUE;
         z.depthCompare=At1VkCompareFunction_Always;
         auto desc=AT1_VK_RENDER_PIPELINE_DESCRIPTOR_INIT;
-        desc.label=shader.label;
+        desc.label=label;
         desc.layout=layout;
-        desc.vertex.module=g_gpu.render_module;
+        desc.vertex.module=g_gpu.raster_utility_module;
         desc.vertex.entryPoint=sv("vs_world");
         desc.vertex.bufferCount=1;
         desc.vertex.buffers=&vertex;
@@ -14460,6 +14385,7 @@ void scene_shutdown(bool descriptor_caches_alive) noexcept {
     release(g_gpu.local_color_layout,at1VkDescriptorSetLayoutRelease);
     release(g_gpu.local_color_module,at1VkShaderModuleRelease);
     release(g_gpu.local_screen_module,at1VkShaderModuleRelease);
+    release(g_gpu.raster_utility_module,at1VkShaderModuleRelease);
     release(g_gpu.render_module,at1VkShaderModuleRelease);
     g_gpu.ctx=nullptr;
     LV.ctx={};

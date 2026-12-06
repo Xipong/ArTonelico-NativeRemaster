@@ -23,31 +23,6 @@ class CaptureReadback {
     At1VkDescriptorSetLayout layout_{};
     At1VkBuffer coordinates_{},pixels_{},staging_{};
     std::uint32_t *coordinates_host_{};
-    static constexpr char shader_[]=R"WGSL(
-@group(0) @binding(0) var source:texture_2d<f32>;
-@group(0) @binding(1) var<storage,read> coordinates:array<u32>;
-@group(0) @binding(2) var<storage,read_write> rgb:array<u32>;
-fn sample_pixel(index:u32)->u32 {
-    let tile=index/256u;
-    let within=index%256u;
-    let x=(tile%40u)*16u+within%16u;
-    let y=(tile/40u)*16u+within/16u;
-    return pack4x8unorm(textureLoad(source,vec2i(i32(coordinates[x]),i32(coordinates[640u+y])),0));
-}
-@compute @workgroup_size(64)
-fn capture(@builtin(global_invocation_id) id:vec3u) {
-    let first=id.x*4u;
-    if(first>=640u*448u) { return; }
-    let a=sample_pixel(first);
-    let b=sample_pixel(first+1u);
-    let c=sample_pixel(first+2u);
-    let d=sample_pixel(first+3u);
-    // Four RGB pixels occupy three words, with no row pitch or alpha padding.
-    rgb[id.x*3u]=(a&0xffffffu)|((b&0xffu)<<24u);
-    rgb[id.x*3u+1u]=((b>>8u)&0xffffu)|((c&0xffffu)<<16u);
-    rgb[id.x*3u+2u]=((c>>16u)&0xffu)|(d<<8u);
-}
-)WGSL";
 
     At1VkBuffer buffer(std::uint64_t size,At1VkBufferUsage usage,At1VkMemory memory=At1VkMemory_Device) {
         auto descriptor=AT1_VK_BUFFER_DESCRIPTOR_INIT;
@@ -77,10 +52,8 @@ public:
     void prepare(At1VkDevice device) {
         if(device_==device && pipeline_)return;
         reset();device_=device;
-        auto module_descriptor=AT1_VK_SHADER_MODULE_DESCRIPTOR_INIT;
-        module_descriptor.code={shader_,sizeof(shader_)-1};
-        const auto module=at1VkCompileShader(device_,&module_descriptor);
-        if(!module)throw std::runtime_error("Cannot compile native capture program");
+        const auto module=at1VkLoadShaderProgram(device_,At1VkShaderProgram_CaptureRgb);
+        if(!module)throw std::runtime_error("Cannot load native capture program");
         At1VkPipelineLayout pipeline_layout{};
         try {
             std::array<At1VkDescriptorSetLayoutEntry,3> bindings{};

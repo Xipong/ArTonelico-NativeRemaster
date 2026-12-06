@@ -1,0 +1,5 @@
+#version 450
+layout(local_size_x=1) in;
+struct SharedLayout { uvec2 values[3]; mat2 matrix; uint stamp; };
+layout(std430,set=0,binding=0) buffer Data { SharedLayout data; };
+void main(){SharedLayout local=SharedLayout(uvec2[3](uvec2(11,13),uvec2(17,19),uvec2(23,29)),mat2(vec2(2,3),vec2(5,7)),11u);data=local;local=data;local.values[1].y+=uint(local.matrix[1].x);data.values=local.values;data.matrix=local.matrix;data.stamp=local.stamp+local.values[1].y;}
