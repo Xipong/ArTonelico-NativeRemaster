@@ -36,7 +36,8 @@ def main():
     binary = obj / 'native-hw-z'
     wraps = ('at1VkEncoderBeginRenderPass', 'at1VkSubmit')
     if field:
-        wraps += ('at1VkDeviceCreateTexture', 'at1VkEncoderCopyTextureToTexture',
+        wraps += ('at1VkDeviceHasOrderedFragmentInterlock', 'at1VkRenderPassDrawWithState',
+                  'at1VkDeviceCreateTexture', 'at1VkEncoderCopyTextureToTexture',
                   'at1VkEncoderCopyTexturePair', 'at1VkEncoderCopyTextureTriple')
     subprocess.run([cxx, *objects, '-Wl,--gc-sections', *['-Wl,--wrap=' + name for name in wraps],
                     '-pthread', library, '-Wl,-rpath,' + str(library.parent), '-o', binary], check=True, timeout=90)
@@ -46,15 +47,18 @@ def main():
     if field:
         for material in ('textured', 'varied', 'sparse'):
             images = []
-            for ordering in ('grouped', 'separate'):
-                image = out / f'{material}-{ordering}'
-                result = subprocess.run([binary, image, ordering, material], env=env,
+            cases = [('grouped', []), ('separate', [])]
+            if material == 'textured':
+                cases += [('grouped', ['raw']), ('grouped', ['raster'])]
+            for ordering, depth_source in cases:
+                image = out / '-'.join([material, ordering, *depth_source])
+                result = subprocess.run([binary, image, ordering, material, *depth_source], env=env,
                                         capture_output=True, text=True, timeout=120)
                 if result.returncode or 'Validation Error' in result.stdout + result.stderr or '[gpu] graphics API: Vulkan' not in result.stdout + result.stderr:
                     raise RuntimeError(f'{material}/{ordering} exit {result.returncode}\n{result.stdout}{result.stderr}')
                 print(result.stdout, end='', flush=True)
                 images.append(image.read_bytes())
-            assert images[0] == images[1], f'{material}: command frontiers changed RGBA8/R32Uint/Depth32Float'
+            assert all(image == images[0] for image in images), f'{material}: Field routes changed RGBA8/R32Uint/Depth32Float'
         return
     for seed in ('24-bit', 'saturated'):
         results = []
