@@ -48,7 +48,6 @@ class SurfaceResampler {
         unsigned first{},end{};
     };
     std::array<Projection,3> projections_{}; // native, centered native, captured
-    NativeRgbBinding borrowed_rgb_;
     static void record_rgb(At1VkEncoder encoder,At1VkTexture destination,
                            At1VkRenderPipeline pipeline,At1VkDescriptorSet group,
                            unsigned first,unsigned end,unsigned height,
@@ -244,7 +243,9 @@ public:
         std::uint32_t width{},height{};
         At1VkBuffer words{};
         At1VkTexture image{};
-        NativeRgbBinding *binding{};
+        // The decoded publication owns this binding; a caller must not silently
+        // substitute a last-source cache shared by unrelated images.
+        NativeRgbBinding &binding;
     };
     ~SurfaceResampler(){reset();}
     void prepare(At1VkDevice device) {
@@ -259,7 +260,6 @@ public:
     }
     void reset() {
         parameters_.reset();
-        borrowed_rgb_.reset();
         for(auto &projection:projections_) {
             if(projection.slice.buffer)at1VkBufferRelease(projection.slice.buffer);
             projection={};
@@ -449,19 +449,18 @@ private:
     void record_projected(At1VkDevice device,At1VkEncoder encoder,At1VkTexture destination,
             RgbSource source,const Projection &map,bool surround,
             std::optional<std::array<std::uint8_t,4>> clear) {
-        auto &binding=source.binding ? *source.binding : borrowed_rgb_;
         const void *resource=source.image ? static_cast<const void *>(source.image) : static_cast<const void *>(source.words);
-        const auto group=binding.get(resource,map.slice.buffer,map.slice.offset,[&] {
-            return bind_rgb(device,source.words ? rgb_words_layout_ : rgb_layout_,source,map);
+        const auto group=source.binding.get(resource,map.slice.buffer,map.slice.offset,[&] {
+            return bind_rgb(device,source.words ? rgb_words_layout_ : rgb_layout_,source.words,source.image,map);
         });
         record_rgb(encoder,destination,source.words ? rgb_words_pipeline_ : rgb_pipeline_,group,
             surround ? 0 : map.first,surround ? map.key.width : map.end,map.key.height,clear);
     }
     At1VkDescriptorSet bind_rgb(At1VkDevice device,At1VkDescriptorSetLayout layout,
-                                RgbSource source,const Projection &map) {
+                                At1VkBuffer words,At1VkTexture image,const Projection &map) {
         std::array<At1VkDescriptorSetEntry,2> entries{AT1_VK_DESCRIPTOR_SET_ENTRY_INIT,AT1_VK_DESCRIPTOR_SET_ENTRY_INIT};
-        entries[0].binding=1;entries[0].textureView=source.image;entries[0].buffer=source.words;
-        if(source.words)entries[0].size=std::uint64_t(source.width)*source.height*4;
+        entries[0].binding=1;entries[0].textureView=image;entries[0].buffer=words;
+        if(words)entries[0].size=std::uint64_t(map.key.source_width)*map.key.source_height*4;
         entries[1].binding=2;map.slice.bind(entries[1]);
         auto descriptor=AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;
         descriptor.layout=layout;descriptor.entryCount=entries.size();descriptor.entries=entries.data();
@@ -483,7 +482,7 @@ public:
         // The capture lease ends with this recorded use. Only its geometry
         // can survive in the resampler after the capture is retired.
         std::unique_ptr<std::remove_pointer_t<At1VkDescriptorSet>,decltype(&at1VkDescriptorSetRelease)> group(
-            bind_rgb(device,rgb_layout_,{width,height,nullptr,source},map),at1VkDescriptorSetRelease);
+            bind_rgb(device,rgb_layout_,nullptr,source,map),at1VkDescriptorSetRelease);
         record_rgb(encoder,destination,rgb_pipeline_,group.get(),0,target.width,target.height,clear);
     }
     // Recorded work retains immutable upload buffers. In particular, restoring
