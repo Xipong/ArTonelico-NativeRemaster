@@ -715,6 +715,14 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
         need(!output.reuse({7,changed.first},150),"layout changes require a new scene image");
         auto *after_cut=output.prepare({7,light.first},group);
         need(after_cut && paint(*after_cut,150,false).second==dark.second,"prior chart World geometry cannot enter the new composition");
+        const auto wrong_chart=at1VkBeginEncoding(g_device);
+        bool rejected=false;
+        try {old_chart->record_at(150,wrong_chart,*after_cut->target);}
+        catch(const std::exception &error) {
+            rejected=std::string_view(error.what()).find("Output layout generation")!=std::string_view::npos;
+        }
+        at1VkEncoderRelease(wrong_chart);
+        need(rejected,"a retained World scene identifies its own chart before recording");
         output.reset();
         at1VkDescriptorSetLayoutRelease(layout);
         std::puts("PASS scene image reuse across advancing stationary publications; changed coefficients and layout redraw exactly.");
@@ -1861,10 +1869,13 @@ void scene_fork_liveness_fixture() {
         bank->requires_visual_scene=bank->visual_dirty=true;
         // A shared-depth write revokes the motion tape, not the pending color.
         bank->motion.reset();
+        // A later layout can select this old color without changing the
+        // coordinate chart that owns its pending geometry.
+        ++seal.picture_layout;
         publish_visual_scene(encoder,seal);
-        need(!take_visual_scene(seal.picture+1,layout,source_ns),"reject the wrong display token");
-        auto deferred=take_visual_scene(seal.picture,layout,source_ns+17'000'000);
-        need(deferred && deferred->scene && deferred->fixed_sample_ns==source_ns &&
+        need(!take_visual_scene(seal.picture+1,seal.picture_layout,source_ns),"reject the wrong display token");
+        auto deferred=take_visual_scene(seal.picture,seal.picture_layout,source_ns+17'000'000);
+        need(deferred && deferred->scene && deferred->target->layout().generation==layout && deferred->fixed_sample_ns==source_ns &&
              !deferred->source_pixels_current,"sample the still-owned deferred picture at its authored time");
         const auto target=::at1::vulkan_scene::VisualTarget::retain({layout,width,height},presented->id,
             presented->color,presented->depth,0xffffffu);
@@ -1878,7 +1889,7 @@ void scene_fork_liveness_fixture() {
             ++seal.picture;
             seal.motion_epoch=continuous ? LV.motion_epoch : 0;
             publish_visual_scene(encoder,seal);
-            auto physical=take_visual_scene(seal.picture,layout,source_ns+34'000'000);
+            auto physical=take_visual_scene(seal.picture,seal.picture_layout,source_ns+34'000'000);
             need(physical && !physical->scene && physical->source_pixels_current &&
                  physical->target && physical->target->color()==bank->color &&
                  physical->target->generation()==bank->id && !physical->fixed_sample_ns,

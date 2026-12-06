@@ -3693,8 +3693,12 @@ void publish_visual_scene(At1VkEncoder,const LOp &op) {
     auto color_owner=surface.sealed_color.lock();
     if (!publication && !color_owner)
         throw std::runtime_error("Native physical surface has no sealed color owner");
+    // A selector may return to an older authored bank after a layout cut.
+    // Its envelope identifies this new source frame, but the scene and its
+    // attachments must still belong to the chart that produced those pixels.
+    const auto chart=publication ? publication->layout_generation : op.picture_layout;
     const auto target=scene::VisualTarget::retain_source(
-        {op.picture_layout,std::uint32_t(surface.w),std::uint32_t(surface.h)},surface.id,
+        {chart,std::uint32_t(surface.w),std::uint32_t(surface.h)},surface.id,
         surface.color,0xffffffu,surface.x_scale);
     if (!target) throw std::runtime_error("Visual surface ownership failed");
     struct Owner { std::shared_ptr<const void> color;scene::VisualTarget::Lease target; };
@@ -11836,6 +11840,9 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
     if (!encoder) throw std::logic_error("Missing recording encoder");
     if (game_time_ns<0) throw std::logic_error("Negative visual sample time");
     if (device!=LV.ctx.device) throw std::logic_error("Scene belongs to a different Vulkan device");
+    if (layout_generation && output.layout().generation!=layout_generation)
+        throw std::logic_error("Output layout generation differs from the retained scene generation "+
+            std::to_string(layout_generation));
     if (output.layout().width!=width || output.layout().height!=height || output.views().x_scale!=projection)
         throw std::logic_error("Output chart differs from the scene chart");
     prepare_source(encoder);
@@ -12658,7 +12665,7 @@ void materialize_visual_surface(At1VkEncoder encoder,Gen &surface,bool observed)
         physical->surface_layout=surface.surface_layout;
     }
     const auto output=::at1::vulkan_scene::VisualTarget::retain(
-        {scene->continuity ? scene->continuity : 1,std::uint32_t(surface.w),std::uint32_t(surface.h)},
+        {scene->layout_generation,std::uint32_t(surface.w),std::uint32_t(surface.h)},
         surface.id,surface.color,physical->depth,0xffffffu,surface.x_scale);
     // A stream consisting entirely of static Screen draws has one bounds
     // entry per action. A World, source snapshot or timed event must replay
