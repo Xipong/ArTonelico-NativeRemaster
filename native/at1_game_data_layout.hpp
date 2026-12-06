@@ -51,9 +51,10 @@ public:
 
 private:
     struct State;
+    std::shared_ptr<const State> snapshot() const;
     std::shared_ptr<const State> state_;
-    // Admission/reopen is exclusive. Each exact read holds the accepted
-    // state alive, but readers have independent positioned backing I/O.
+    // Serializes publication. Slow validation, I/O and retirement own a
+    // complete mount outside this lock.
     mutable std::shared_mutex mutex_;
 };
 

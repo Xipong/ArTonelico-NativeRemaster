@@ -416,9 +416,13 @@ struct Layout::State {
 Layout::Layout() = default;
 Layout::~Layout() = default;
 
+std::shared_ptr<const Layout::State> Layout::snapshot() const {
+    const std::shared_lock lock(mutex_);
+    return state_;
+}
+
 bool Layout::open(const std::filesystem::path &path, std::string &why) {
-    const std::unique_lock lock(mutex_);
-    state_.reset();
+    std::shared_ptr<const State> accepted;
     why.clear();
 #if defined(_WIN32) || defined(__linux__)
     try {
@@ -597,17 +601,20 @@ bool Layout::open(const std::filesystem::path &path, std::string &why) {
             auto file = open_row(i++);
             if (file.file) candidate->files.push_back(std::move(file));
         }
-        state_ = std::move(candidate);
-        return true;
+        accepted = std::move(candidate);
     } catch (const std::exception &error) {
         why = error.what();
-        return false;
     }
 #else
     (void)path;
     why = "AT1LAY01 requires Windows or Linux";
-    return false;
 #endif
+    const bool opened = bool(accepted);
+    {
+        const std::unique_lock lock(mutex_);
+        state_.swap(accepted);
+    }
+    return opened;
 }
 
 bool Layout::matches_retail_index() const {
@@ -616,12 +623,12 @@ bool Layout::matches_retail_index() const {
 }
 
 std::vector<Layout::Component> Layout::components() const {
-    const std::shared_lock lock(mutex_);
     std::vector<Component> result;
 #if defined(_WIN32) || defined(__linux__)
-    if (state_) {
-        result.reserve(state_->files.size());
-        for (const auto &file : state_->files)
+    const auto mount = snapshot();
+    if (mount) {
+        result.reserve(mount->files.size());
+        for (const auto &file : mount->files)
             result.push_back({file.name, file.start, file.size});
     }
 #endif
@@ -639,23 +646,23 @@ std::optional<std::array<std::uint8_t,32>> Layout::component_declared_sha256(std
 }
 
 Layout::ArchiveLease Layout::named_resource(std::string_view name, std::size_t limit) const {
-    const std::shared_lock lock(mutex_);
 #if defined(_WIN32) || defined(__linux__)
-    const auto member = state_ && state_->named_bank ? state_->named_bank->find(name) : std::nullopt;
+    const auto mount = snapshot();
+    const auto member = mount && mount->named_bank ? mount->named_bank->find(name) : std::nullopt;
     if (member) {
         if (member->bytes > limit) fail("named resource exceeds consumer limit");
-        return state_->archive_resource({member->ordinal, member->bytes});
+        return mount->archive_resource({member->ordinal, member->bytes});
     }
 #endif
     return {};
 }
 
 void Layout::read_resource_range(std::string_view name, std::uint64_t offset, std::span<std::uint8_t> output) const {
-    const std::shared_lock lock(mutex_);
 #if defined(_WIN32) || defined(__linux__)
-    if (state_ && state_->named_bank) {
-        if (const auto member = state_->named_bank->find(name)) {
-            state_->named_bank->read_member(member->ordinal, offset, reinterpret_cast<char *>(output.data()), output.size());
+    const auto mount = snapshot();
+    if (mount && mount->named_bank) {
+        if (const auto member = mount->named_bank->find(name)) {
+            mount->named_bank->read_member(member->ordinal, offset, reinterpret_cast<char *>(output.data()), output.size());
             return;
         }
     }
@@ -675,9 +682,9 @@ std::optional<Layout::ArchiveMember> Layout::archive_member(std::string_view nam
 }
 
 Layout::ArchiveLease Layout::archive_resource(ArchiveMember member) const {
-    const std::shared_lock lock(mutex_);
 #if defined(_WIN32) || defined(__linux__)
-    if (state_) return state_->archive_resource(member);
+    const auto mount = snapshot();
+    if (mount) return mount->archive_resource(member);
 #else
     (void)member;
 #endif
@@ -695,10 +702,10 @@ std::uint32_t Layout::stream_member_size(std::uint32_t ordinal) const {
 }
 
 void Layout::read_stream_member(std::uint32_t ordinal, std::uint64_t offset, void *out, std::size_t size) const {
-    const std::shared_lock lock(mutex_);
 #if defined(_WIN32) || defined(__linux__)
-    if (!state_ || !state_->stream_bank) fail("stream bank unavailable");
-    state_->stream_bank->read_member(ordinal, offset, out, size);
+    const auto mount = snapshot();
+    if (!mount || !mount->stream_bank) fail("stream bank unavailable");
+    mount->stream_bank->read_member(ordinal, offset, out, size);
 #else
     (void)ordinal;
     (void)offset;
@@ -709,10 +716,10 @@ void Layout::read_stream_member(std::uint32_t ordinal, std::uint64_t offset, voi
 }
 
 void Layout::read_component(std::size_t ordinal, std::uint64_t offset, void *out, std::size_t size) {
-    const std::shared_lock lock(mutex_);
 #if defined(_WIN32) || defined(__linux__)
-    if (!state_ || ordinal >= state_->files.size()) fail("invalid component ordinal or closed reader");
-    const auto &file = state_->files[ordinal];
+    const auto mount = snapshot();
+    if (!mount || ordinal >= mount->files.size()) fail("invalid component ordinal or closed reader");
+    const auto &file = mount->files[ordinal];
     if (offset > file.size || size > file.size - offset || (size && !out)) fail("read outside named component");
     if (size) file.read(offset, static_cast<char *>(out), size);
 #else
