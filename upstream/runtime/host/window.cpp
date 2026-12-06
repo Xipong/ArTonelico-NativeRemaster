@@ -1111,6 +1111,13 @@ constexpr unsigned system_control_rows = 4;
 constexpr unsigned system_control_pages = system_control_actions.size() / system_control_rows;
 static_assert(system_control_pages * system_control_rows == system_control_actions.size());
 
+bool russian_text_active() {
+    // A resource manifest can choose its text package independently of the
+    // saved language preference and of edits waiting for the next launch.
+    static const bool selected = !ps2::os::env("PS2_AT1_TEXT_PACKAGE").empty();
+    return selected;
+}
+
 bool content_packs_available() {
 #if defined(_WIN32) && defined(AT1_EMBEDDED_PLAYER)
     static const bool manifest_owns_packs = ps2::os::env("PS2_PLAYER_MANIFEST_OWNS_PACKS") == "1";
@@ -1218,11 +1225,7 @@ ps2::at1_system_menu::HostView system_settings_view() {
     result.aspect_pending=video.widescreen!=g_settings.boot.widescreen;
     result.language_managed=video.language!=at1_player_settings::Language::unspecified && !g_settings.path.empty();
     result.next_russian=video.language==at1_player_settings::Language::russian_opening;
-    // A resource manifest can select Russian independently of the stored
-    // language preference. Read the launcher-owned runtime choice, not the
-    // draft (which may change while this page is open).
-    static const bool japanese = ps2::os::env("PS2_AT1_TEXT_PACKAGE").empty();
-    result.japanese=japanese;
+    result.japanese=!russian_text_active();
     result.language_pending=video.language!=g_settings.boot.language;
     result.russian_available=g_settings.russian_available;
     using WallTextures = at1_player_settings::WallTextures;
@@ -2972,7 +2975,7 @@ bool open_window(bool fullscreen) {
     }
     try {
         ps2::at1_system_menu::prepare_pc_font(ps2::os::path(base_path.get()));
-        quickmenu::use_font(ps2::at1_system_menu::bundled_pc_glyph, !ps2::os::env("PS2_AT1_TEXT_PACKAGE").empty());
+        quickmenu::use_font(ps2::at1_system_menu::bundled_pc_glyph, russian_text_active());
     } catch (const std::exception &error) {
         std::fprintf(stderr, "[settings] Cannot prepare the bundled settings font: %s\n", error.what());
         g_cursor.release();
