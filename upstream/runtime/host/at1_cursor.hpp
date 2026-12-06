@@ -1,5 +1,4 @@
 #pragma once
-#include "at1_input_prompts.hpp"
 #include <SDL.h>
 #include <SDL_syswm.h>
 #ifdef _WIN32

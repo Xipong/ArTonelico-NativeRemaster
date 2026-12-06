@@ -80,7 +80,7 @@ def test_sdl_selects_all_delivered_sizes_and_rejects_a_partial_set(tmp_path):
     cflags, libs = sdl_flags()
     exe = tmp_path / 'cursor'
     subprocess.run([*shlex.split(os.environ.get('CXX', 'c++')), '-std=c++20', *cflags,
-                    '-I' + str(ROOT / 'native'), '-I' + str(ROOT / 'upstream/runtime/host'),
+                    '-I' + str(ROOT / 'upstream/runtime/host'),
                     ROOT / 'tests/input/native_window_cursors.cpp', *libs, '-o', exe], check=True)
     complete = ROOT / 'assets/cursors'
     partial = tmp_path / 'incomplete'
