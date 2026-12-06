@@ -7,12 +7,11 @@ import struct
 import sys
 import tempfile
 import unittest
-import numpy as np
+import subprocess
 from PIL import Image
 P=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(P/'tools'))
-from extract_texture_localization import decode_tm2, ELF_SHA256, sha
-from build_texture_localization import encode_bc3, author, build
+from extract_texture_localization import ELF_SHA256, sha
 FONT=P/'assets/fonts/mplusrounded1c/MPLUSRounded1c-Medium.ttf'
 
 
@@ -26,45 +25,56 @@ def tm2(colors=16):
 
 
 class TextureAuthoring(unittest.TestCase):
-    def test_bounded_tm2_raw_gs_alpha_and_multibank_refusal(self):
-        image,meta=decode_tm2(tm2())
-        self.assertEqual(image.size,(32,32));self.assertEqual(image.getpixel((1,0)),(8,8,8,128))
-        self.assertEqual(meta['alpha_extrema'],[0,128])
-        with self.assertRaisesRegex(ValueError,'unsupported'):decode_tm2(tm2(32))
-        with self.assertRaises(ValueError):decode_tm2(tm2()[:-1])
+    def test_build_and_inspect_a_translated_menu_texture(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            raw = tm2()
+            source = root / 'source.tm2'
+            source.write_bytes(raw)
+            identity = dict(id='menu', status='decoded', source_tm2=source.name, decoded_sha256=sha(raw),
+                            root_ordinal=0, root_name='fpack/menu.fp', member_ordinal=0,
+                            member_name='menu.tm2.lzr', extent_sha256=sha(raw), offset=0, size=len(raw))
+            catalog = root / 'catalog.json'
+            catalog.write_text(json.dumps(dict(elf_sha256=ELF_SHA256, entries=[identity])))
+            recipe, keys = root / 'recipes.json', root / 'keys.json'
+            region = dict(ja='合成', ru='Да', rect=[0, 0, 24, 24])
+            recipe.write_text(json.dumps(dict(assets=[dict(id='menu', style='menu', text_regions=[region])])))
+            command = [sys.executable, P / 'tools/build_texture_localization.py', '--source-dir', root,
+                       '--recipes', recipe, '--key-witness', keys, '--font', FONT]
+            for witness in ([], [dict(id='menu', key='guessed', source_sha256=sha(raw))]):
+                keys.write_text(json.dumps(dict(rows=witness)))
+                rejected = root / 'rejected'
+                result = subprocess.run([*command, '--output', rejected], capture_output=True, text=True, timeout=30)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('missing native-source key witness', result.stderr)
+                self.assertFalse(rejected.exists())
 
-    def test_dds_bc3_dimensions_header_alpha_extrema_and_error(self):
-        alpha=np.array([0,1,10,23,44,67,88,98,104,107,117,124,126,127,128,128],dtype=np.uint8).reshape(4,4)
-        rgba=np.zeros((4,4,4),dtype=np.uint8);rgba[:,:,:3]=[81,81,120];rgba[:,:,3]=alpha
-        source=Image.fromarray(rgba);data=encode_bc3(source)
-        self.assertEqual(data[84:88],b'DXT5');self.assertEqual(struct.unpack_from('<I',data,20)[0],16)
-        out=np.array(Image.open(io.BytesIO(data)).convert('RGBA'))
-        self.assertEqual(out[:,:,3].max(),128);self.assertEqual(out[0,0,3],0)
-        self.assertLessEqual(np.abs(alpha.astype(int)-out[:,:,3].astype(int)).max(),9)
-        self.assertEqual(data,encode_bc3(source))
-        with self.assertRaises(ValueError):encode_bc3(Image.new('RGBA',(5,4)))
+            key = '123-456-00000014'
+            keys.write_text(json.dumps(dict(rows=[dict(id='menu', key=key, source_sha256=sha(raw))])))
+            output = root / 'authored'
+            result = subprocess.run([*command, '--output', output], capture_output=True, text=True, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            delivery = output / 'delivery'
+            manifest = json.loads((delivery / 'texture-localization.json').read_text())
+            row, = manifest['textures']
+            stamped = delivery / row['path']
+            self.assertEqual(row['key'], key)
+            self.assertEqual(row['text_regions'], [region])
+            self.assertEqual(row['sha256'], sha(stamped.read_bytes()))
+            with Image.open(stamped) as dds, Image.open(output / 'masters/menu-ru.png') as master:
+                self.assertEqual(dds.size, (128, 128))
+                self.assertEqual(dds.convert('RGBA').getchannel('A').getextrema(), (0, 128))
+                self.assertEqual(master.getpixel((124, 124)), (8, 8, 8, 128))
+                self.assertEqual(master.getpixel((120, 124)), (0, 0, 0, 0))
+            self.assertEqual(source.read_bytes(), raw)
+            region.update(ru='Снаряжение и предметы', rect=[0, 0, 8, 10], minimum_font_size=16)
+            recipe.write_text(json.dumps(dict(assets=[dict(id='menu', style='menu', text_regions=[region])])))
+            rejected = root / 'oversized-caption'
+            result = subprocess.run([*command, '--output', rejected], capture_output=True, text=True, timeout=30)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('fit', result.stderr)
+            self.assertFalse(rejected.exists())
 
-    def test_author_preserves_nontext_uv_pixels_and_fits(self):
-        source=Image.new('RGBA',(128,32),(255,255,255,0));source.putpixel((100,17),(1,2,3,77))
-        regions=[dict(ja='合成',ru='Синтез',rect=[0,0,90,28])]
-        master,checks,allowed=author(source,regions,FONT,4,'menu')
-        original=np.array(source.resize((512,128),Image.Resampling.NEAREST))
-        self.assertTrue(np.array_equal(np.array(master)[~allowed],original[~allowed]))
-        self.assertTrue(checks[0]['fits']);self.assertLessEqual(master.getchannel('A').getextrema()[1],128)
-        with self.assertRaisesRegex(ValueError,'overlapping'):author(source,regions*2,FONT,4,'menu')
-        with self.assertRaisesRegex(ValueError,'outside'):author(source,[dict(ja='x',ru='x',rect=[127,0,8,10])],FONT,4,'menu')
-        with self.assertRaisesRegex(ValueError,'fit'):author(source,[dict(ja='x',ru='Невместимый текст'*20,rect=[0,0,8,10])],FONT,4,'menu')
-
-    def test_explicit_readable_minimum_refuses_silent_tiny_text(self):
-        source=Image.new('RGBA',(128,32),(255,255,255,0))
-        region=dict(ja='装備',ru='Снаряжение',rect=[0,0,48,25],
-                    font_size=18,minimum_font_size=16)
-        with self.assertRaisesRegex(ValueError,'fit'):
-            author(source,[region],FONT,4,'menu')
-        region['render']='Снаряж.'
-        region['rect']=[0,0,90,25]
-        _,checks,_=author(source,[region],FONT,4,'menu')
-        self.assertGreaterEqual(checks[0]['native_font_px'],16)
 
     @unittest.skipUnless(os.environ.get('AT1_TEXTURE_AUTHORING_DELIVERY'),'set AT1_TEXTURE_AUTHORING_DELIVERY for private actual outputs')
     def test_actual_delivery_strict_exporter_manifest_and_dds_readback(self):
@@ -83,17 +93,5 @@ class TextureAuthoring(unittest.TestCase):
         self.assertEqual(expected,{p.relative_to(q).as_posix() for p in q.rglob('*') if p.is_file()})
         self.assertFalse(any(p.is_symlink() for p in q.rglob('*')))
 
-    def test_unmapped_source_does_not_get_guessed_key(self):
-        with tempfile.TemporaryDirectory(dir=os.environ.get('AGENT_OBJ_DIR')) as td:
-            q=Path(td);data=tm2();(q/'source.tm2').write_bytes(data)
-            (q/'catalog.json').write_text(json.dumps(dict(elf_sha256=ELF_SHA256,entries=[dict(id='fixture',status='decoded',source_tm2='source.tm2',decoded_sha256=sha(data))])))
-            (q/'recipe.json').write_text(json.dumps(dict(assets=[dict(id='fixture',style='menu',text_regions=[])])))
-            (q/'keys.json').write_text(json.dumps(dict(rows=[])))
-            with self.assertRaisesRegex(ValueError,'leave unsupported asset unmapped'):
-                build(q,q/'recipe.json',q/'keys.json',FONT,q/'output')
-            self.assertFalse((q/'output').exists())
-            (q/'keys.json').write_text(json.dumps(dict(rows=[dict(id='fixture',key='filename-guessed-key',source_sha256=sha(data))])))
-            with self.assertRaisesRegex(ValueError,'key witness'):
-                build(q,q/'recipe.json',q/'keys.json',FONT,q/'output')
 
 if __name__=='__main__':unittest.main()

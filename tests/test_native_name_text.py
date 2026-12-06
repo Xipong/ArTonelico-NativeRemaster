@@ -56,10 +56,10 @@ class NameAtlasTests(unittest.TestCase):
         self.assertEqual((scene[10].key,scene[10].metadata[1]),('dialogue/10',6))
         self.assertEqual(struct.unpack_from('<I',elf,0x6f219c-0xff000)[0],0x9b2230)
         actual={}
-        fill_source=(ROOT/'native/at1_name_text.cpp').read_text()
-        fill_values=[int(v,16) for v in re.findall(r'0x[0-9a-f]+',re.search(r'constexpr std::uint16_t fills\[\]=\{(.*?)\};',fill_source,re.S)[1])]
-        self.assertEqual(len(fill_values),len(bindings))
-        for row_index,(ident,ja,ru,source,digest) in enumerate(bindings):
+        # Retail colors, in the same order as the independently identified atlas crops.
+        expected_fills = (0x1918, 0x5138, 0x592e, 0x2a26, 0x09f8, 0x2a26,
+                          0x592e, 0x5138, 0x65a6, 0x39ce, 0x09f8)
+        for (ident, ja, ru, source, digest), expected_fill in zip(bindings, expected_fills, strict=True):
             self.assertEqual(cstr(source).decode('cp932'),ja)
             if ident != 49:self.assertEqual(approved[source-0xff000]['ru'],ru)
             off=0x40ff80-0xff000+(ident-1)*20
@@ -96,7 +96,7 @@ class NameAtlasTests(unittest.TestCase):
             # STP is not a colour channel. This binds all fill constants to
             # actual resources, including the nonparallel image IDs 8/9/10.
             fill=max((n,palette[i]&0x7fff) for i,n in hist.items() if i and palette[i]&0x7fff!=0x7fff)[1]
-            self.assertEqual(fill_values[row_index],fill)
+            self.assertEqual(fill, expected_fill)
             actual[ident]={'ja':ja,'ru':ru,'source':f'{source:08X}','sprite_hex':sprite.hex(),
                            'resource':member.name,'tim_sha256':hashlib.sha256(tim).hexdigest(),'crop_rgb_sha256':digest,
                            'outline_rgb':[255,255,255],'fill_rgb555':fill,
