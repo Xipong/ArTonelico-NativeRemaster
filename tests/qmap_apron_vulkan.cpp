@@ -2210,6 +2210,10 @@ int field_regression(std::string_view test) {
 }
 
 int main(int argc,char **argv) try {
+    struct RendererLifetime {
+        ~RendererLifetime() { ps2::renderer::gpu::shutdown(); }
+    } renderer_lifetime;
+    std::cout<<std::unitbuf;
     return ps2::renderer::gpu::field_regression(argc==2 ? std::string_view(argv[1]) : "depth-layers");
 }
 catch (const std::exception &e) { std::cerr<<e.what()<<'\n'; return 1; }
