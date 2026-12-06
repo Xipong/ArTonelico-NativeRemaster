@@ -448,7 +448,13 @@ pub(crate) unsafe fn drain(device: &Arc<Device>) {
     }
     if wait_idle(device) {
         let completed = device.completed.load(Ordering::Acquire);
-        device.uploads.lock().pages.retain(|page| page.retire == 0 || page.retire > completed);
+        let mut uploads = device.uploads.lock();
+        let pending = uploads.pending.is_some();
+        // A smaller completed page may already have been reset and skipped
+        // by a larger write. Only pending bytes and in-flight receipts still
+        // need their pages in the pool. Idle buffers would pin the device.
+        uploads.pages.retain(|page| page.retire > completed ||
+            (pending && page.retire == 0 && page.cursor != 0));
     }
 }
 pub(crate) unsafe fn finish_timing(device: &Device) {
@@ -553,6 +559,34 @@ mod tests {
             assert_eq!(observed.unwrap(), 2);
             drop(device);
             at1VkDeviceRelease(handle);
+            at1VkInstanceRelease(context);
+        }
+    }
+
+    #[test]
+    #[ignore = "requires a Vulkan 1.3+ device"]
+    fn releasing_device_frees_reusable_upload_pages_of_all_sizes() {
+        unsafe {
+            let context = at1VkCreateInstance(ptr::null());
+            assert!(!context.is_null());
+            let handle = at1VkCreateDevice(context, ptr::null());
+            assert!(!handle.is_null());
+            let device = clone_handle::<Device, _>(handle);
+            let owner = Arc::downgrade(&device);
+            let bytes = vec![42; (1 << 20) + 4];
+            let buffer = resources::create_buffer_named(device.clone(), bytes.len() as u64,
+                At1VkBufferUsage_CopyDst, At1VkMemory_Readback, "upload page retirement").unwrap();
+            // The second write leaves the first completed page idle because
+            // its allocation is too small to hold the new transfer.
+            for data in [&bytes[..4], &bytes[..]] {
+                transfer::record_buffer_upload(&mut device.uploads.lock(), &device, &buffer, 0, data).unwrap();
+                let index = submit(&device, &[]);
+                assert_ne!(index, 0);
+                assert!(poll(&device, true, Some(index)));
+            }
+            drop((buffer, device));
+            at1VkDeviceRelease(handle);
+            assert!(owner.upgrade().is_none(), "an unused staging buffer kept the device alive");
             at1VkInstanceRelease(context);
         }
     }
