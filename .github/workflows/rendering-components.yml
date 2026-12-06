@@ -781,7 +781,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/at1-field"
           AGENT_OBJ_DIR="$RUNNER_TEMP/at1-field" AGENT_OUT_DIR="$RUNNER_TEMP/at1-field" python -B tests/run_native_hw_z_vulkan.py --field || status=1
           mkdir -p "$RUNNER_TEMP/at1-uv-motion"
-          AGENT_OBJ_DIR="$RUNNER_TEMP/at1-uv-motion" python -B tests/run_qmap_apron_vulkan.py --world-uv-only || status=1
+          AT1_QMAP_TIMEOUT_BACKTRACE=1 AGENT_OBJ_DIR="$RUNNER_TEMP/at1-uv-motion" python -B tests/run_qmap_apron_vulkan.py --world-uv-only || status=1
           exit "$status"
       - name: Preserve smoke results
         if: always() && needs.ui-source-xrefs.outputs.full == 'false'

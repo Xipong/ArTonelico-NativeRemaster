@@ -3,6 +3,7 @@
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 import os
+import shutil
 from pathlib import Path
 import subprocess
 
@@ -84,7 +85,22 @@ def main():
         settings = {'AT1_MOTION_INGRESS_TRACE': '52601:52607'} if case == 'ordinary-actor-cel-motion' else {}
         if case == 'world-qmap-motion':
             settings = {'AT1_MOTION_INGRESS_TRACE': '69801:69856'}
-        run = subprocess.run([binary, case], env=env | settings, capture_output=True, text=True, timeout=120)
+        command = [str(binary), case]
+        gdb = shutil.which('gdb') if os.environ.get('AT1_QMAP_TIMEOUT_BACKTRACE') else None
+        if gdb:
+            # Interrupt the inferior before the outer deadline so a blocked
+            # render/submit thread has a stack in the CI log.
+            timer = ('python import os, signal, threading; '
+                     't=threading.Timer(100, lambda: os.kill(os.getpid(), signal.SIGINT)); '
+                     't.daemon=True; t.start()')
+            command = [gdb, '--batch', '--return-child-result', '-ex', timer, '-ex', 'run',
+                       '-ex', 'thread apply all bt 12', '--args', *command]
+        try:
+            run = subprocess.run(command, env=env | settings, capture_output=True, text=True, timeout=120)
+        except subprocess.TimeoutExpired as error:
+            def output(data):
+                return data.decode(errors='replace') if isinstance(data, bytes) else data or ''
+            raise RuntimeError(f'{case} timed out after 120 s\n{output(error.stdout)}\n{output(error.stderr)}') from error
         return case, run
 
     failures = []
