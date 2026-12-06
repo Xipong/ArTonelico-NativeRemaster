@@ -173,10 +173,6 @@ class CameraSegment {
     Vector from_rotation_{},to_rotation_{};
     bool continuous_{};
     bool stationary_{};
-    // One render owner samples these immutable coefficients. The EE owner
-    // retains its own source values and never reads this render-only cache.
-    mutable std::int64_t cached_time_{-1};
-    mutable Camera cached_{};
 public:
     VisualTime begin,end;
     CameraSegment(const Camera &from,const Camera &to,bool cut) noexcept :from_(from),to_(to),begin(from.time),end(to.time) {
@@ -188,23 +184,21 @@ public:
             to_rotation_=scene_camera::detail::quaternion(to.axes);
         }
     }
-    const Camera &sample(std::int64_t time_ns) const noexcept {
+    Camera sample(std::int64_t time_ns) const noexcept {
         if(!continuous_)return ordered(begin,end) && time_ns<end.time_ns ? from_ : to_;
         if(time_ns>=end.time_ns)return to_;
         if(time_ns<=begin.time_ns)return from_;
         if(stationary_)return to_;
-        if(cached_time_==time_ns)return cached_;
         const auto t=phase(from_.time,to_.time,time_ns);
-        cached_=to_;
-        cached_.time.time_ns=time_ns;
-        cached_.axes=scene_camera::detail::basis(rotation(from_rotation_,to_rotation_,t));
-        cached_.eye=mix(from_.eye,to_.eye,t);
-        cached_.bias_zoom=mix(from_.bias_zoom,to_.bias_zoom,t);
-        cached_.view=scene_camera::view_from_pose(cached_.axes,cached_.eye,cached_.bias_zoom);
+        auto sampled=to_;
+        sampled.time.time_ns=time_ns;
+        sampled.axes=scene_camera::detail::basis(rotation(from_rotation_,to_rotation_,t));
+        sampled.eye=mix(from_.eye,to_.eye,t);
+        sampled.bias_zoom=mix(from_.bias_zoom,to_.bias_zoom,t);
+        sampled.view=scene_camera::view_from_pose(sampled.axes,sampled.eye,sampled.bias_zoom);
         for(unsigned i=0;i<3;++i)
-            cached_.projection[i][i]=std::lerp(from_.projection[i][i],to_.projection[i][i],t);
-        cached_time_=time_ns;
-        return cached_;
+            sampled.projection[i][i]=std::lerp(from_.projection[i][i],to_.projection[i][i],t);
+        return sampled;
     }
     std::uint64_t epoch() const noexcept {return to_.time.epoch;}
     const Camera &endpoint() const noexcept {return to_;}
@@ -222,7 +216,7 @@ public:
     CameraCurve(std::shared_ptr<const CameraSegment> leaf,const CameraCurve *previous,
                 std::int64_t history_ns=scene_source::visual_history_ns)
         :segments_(std::move(leaf),previous ? &previous->segments_ : nullptr,history_ns) {}
-    const Camera &sample(std::int64_t time_ns) const noexcept {
+    Camera sample(std::int64_t time_ns) const noexcept {
         return coefficient_at<CameraSegment>(segments_.view(),time_ns).sample(time_ns);
     }
     std::uint64_t epoch() const noexcept {return segments_.view().back()->end.epoch;}
@@ -507,43 +501,49 @@ struct ActorSegment {
         if(continuous && (fields&orientation) && a.billboard!=b.billboard)
             orientation_motion.emplace(a.billboard,b.billboard);
     }
-    // Only the render owner samples leaves. The EE publishes new leaves;
-    // it never accesses this derived pose. Part opacity stays independent.
-    mutable std::int64_t cached_time{-1};
-    mutable scene_source::WorldActorPose cached{};
-    void sample(WorldDraw &draw,std::int64_t time_ns) const noexcept {
-        const auto t=continuous_phase(begin,end,time_ns,continuous);
-        const auto *pose=t==0 ? &from : &to;
-        if(t>0 && t<1) {
-            if(cached_time!=time_ns) {
-                if(fields&placement)cached.anchor=mix(from.anchor,to.anchor,t);
-                if(fields&orientation) {
-                    if(orientation_motion) {
-                        const auto basis=orientation_motion->at(t);
-                        cached.billboard={basis[0],basis[1],basis[2]};
-                    } else cached.billboard=from.billboard;
-                }
-                if(fields&appearance)cached.rgba=mix_tint(from.rgba,to.rgba,t);
-                cached_time=time_ns;
-            }
-            pose=&cached;
+    struct Sample {
+        unsigned fields{};
+        scene_source::WorldActorPose pose{};
+        void apply(WorldDraw &draw) const noexcept {
+            if(fields&placement)draw.source.anchor=pose.anchor;
+            if(fields&orientation)draw.source.billboard=pose.billboard;
+            if(fields&appearance)
+                draw.tint=(pose.rgba&0xffffffu)|((((pose.rgba>>24)*draw.actor_opacity)/128u)<<24);
         }
-        // mix() and transform() retain the first exact value when both
-        // endpoints compare equal, including differently signed zeroes.
-        if(fields&placement)draw.source.anchor=t==1 && from.anchor==to.anchor ? from.anchor : pose->anchor;
-        if(fields&orientation)draw.source.billboard=t==1 && from.billboard==to.billboard ? from.billboard : pose->billboard;
-        if(fields&appearance)
-            draw.tint=(pose->rgba&0xffffffu)|((((pose->rgba>>24)*draw.actor_opacity)/128u)<<24);
+    };
+
+    Sample at(std::int64_t time_ns) const noexcept {
+        const auto t=continuous_phase(begin,end,time_ns,continuous);
+        if(t==0)return {fields,from};
+        if(t==1) {
+            Sample value{fields,to};
+            // Equal endpoints retain the first exact value, including signed zeroes.
+            if((fields&placement) && from.anchor==to.anchor)value.pose.anchor=from.anchor;
+            if((fields&orientation) && from.billboard==to.billboard)value.pose.billboard=from.billboard;
+            return value;
+        }
+        Sample value{fields,{}};
+        if(fields&placement)value.pose.anchor=mix(from.anchor,to.anchor,t);
+        if(fields&orientation) {
+            if(orientation_motion) {
+                const auto basis=orientation_motion->at(t);
+                value.pose.billboard={basis[0],basis[1],basis[2]};
+            } else value.pose.billboard=from.billboard;
+        }
+        if(fields&appearance)value.pose.rgba=mix_tint(from.rgba,to.rgba,t);
+        return value;
     }
+    void sample(WorldDraw &draw,std::int64_t time_ns) const noexcept {at(time_ns).apply(draw);}
 };
 struct ActorCurve {
     static constexpr unsigned placement=ActorSegment::placement,orientation=ActorSegment::orientation,
         appearance=ActorSegment::appearance,all=ActorSegment::all;
     ActorCurve(std::shared_ptr<const ActorSegment> leaf,const ActorCurve *previous)
         :segments_(std::move(leaf),previous ? &previous->segments_ : nullptr) {}
-    void sample(WorldDraw &draw,std::int64_t time_ns) const noexcept {
-        coefficient_at<ActorSegment>(segments_.view(),time_ns).sample(draw,time_ns);
+    ActorSegment::Sample at(std::int64_t time_ns) const noexcept {
+        return coefficient_at<ActorSegment>(segments_.view(),time_ns).at(time_ns);
     }
+    void sample(WorldDraw &draw,std::int64_t time_ns) const noexcept {at(time_ns).apply(draw);}
     bool held() const noexcept {
         const auto leaves=segments_.view();
         return leaves.size()==1 && !ordered(leaves.front()->begin,leaves.front()->end);
@@ -634,9 +634,9 @@ class CameraSampler {
         bool sampled{};
     };
     std::vector<Entry> entries_;
-    auto find(const CameraChannel *channel,std::uint64_t epoch) {
+    auto find(const CameraChannel *channel,std::uint64_t epoch,const CameraCurve *captured=nullptr) {
         return std::find_if(entries_.begin(),entries_.end(),[&](const Entry &entry) {
-            return entry.channel.get()==channel && entry.epoch==epoch;
+            return entry.channel.get()==channel && entry.epoch==epoch && (channel || entry.selected.get()==captured);
         });
     }
     static std::shared_ptr<const CameraCurve> live(const CameraChannel &owner,std::uint64_t epoch) {
@@ -685,7 +685,8 @@ public:
         }
     }
     bool sample(Camera &out,const scene_source::VisualWorldState &state,std::int64_t time) {
-        auto at=find(state.camera_updates.get(),state.time.epoch);
+        if(!state.camera_updates && !state.camera)return false;
+        auto at=find(state.camera_updates.get(),state.time.epoch,state.camera.get());
         if(at==entries_.end()) {
             // An owner absent from both source tables may have retired with
             // a retained resource. Its own channel is still authoritative;
@@ -693,7 +694,7 @@ public:
             auto &entry=entries_.emplace_back();
             entry.channel=state.camera_updates;
             entry.epoch=state.time.epoch;
-            entry.selected=live(*entry.channel,entry.epoch);
+            entry.selected=entry.channel ? live(*entry.channel,entry.epoch) : state.camera;
             at=std::prev(entries_.end());
         }
         auto &entry=*at;
@@ -718,15 +719,34 @@ class SceneSampler {
         bool used{};
     };
     std::unordered_map<const void *,Observation> observations_;
+    struct SampledActor {
+        ActorSegment::Sample value;
+        std::int64_t time{};
+        bool used{};
+    };
+    std::unordered_map<std::shared_ptr<const ActorCurve>,SampledActor> actors_;
 public:
     CameraSampler cameras;
 
     void begin(std::span<const CameraBinding> source,std::int64_t time) {
         cameras.begin(source,time);
+        std::erase_if(actors_,[](const auto &item){return !item.second.used;});
+        for(auto &[curve,actor]:actors_)actor.used=false;
         std::erase_if(observations_,[](const auto &item){return !item.second.used;});
         for(auto &[key,observation]:observations_)observation.used=false;
     }
-    void reset() {cameras.reset();observations_.clear();}
+    void reset() {cameras.reset();observations_.clear();actors_.clear();}
+
+    void sample_actor(WorldDraw &draw,const std::shared_ptr<const ActorCurve> &curve,std::int64_t time) {
+        auto [at,inserted]=actors_.try_emplace(curve);
+        auto &actor=at->second;
+        if(inserted || actor.time!=time) {
+            actor.value=curve->at(time);
+            actor.time=time;
+        }
+        actor.used=true;
+        actor.value.apply(draw);
+    }
 
     template<class Channel>
     auto observe(const std::shared_ptr<const Channel> &channel) {
@@ -774,8 +794,8 @@ auto observe_channel(const std::shared_ptr<const Channel> &channel) {
 }
 
 inline bool evaluate_camera(Camera &out,const scene_source::VisualWorldState &state,std::int64_t time) {
+    if(active_scene_sampler)return active_scene_sampler->cameras.sample(out,state,time);
     if(state.camera_updates) {
-        if(active_scene_sampler)return active_scene_sampler->cameras.sample(out,state,time);
         CameraSampler sampler;
         if(state.camera) {
             const CameraBinding captured{state.camera_updates,state.camera};
@@ -803,7 +823,10 @@ inline void evaluate_into(WorldDraw &draw,VisualTime time) {
     const auto apply=[&](const scene_source::VisualWorldState *state) {
         if(!state || (time.epoch && state->time.epoch!=time.epoch))return;
         if(state->object)state->object->sample(draw,time.time_ns);
-        if(state->actor)state->actor->sample(draw,time.time_ns);
+        if(state->actor) {
+            if(active_scene_sampler)active_scene_sampler->sample_actor(draw,state->actor,time.time_ns);
+            else state->actor->sample(draw,time.time_ns);
+        }
         // The native camera owner takes precedence over a generic placement
         // channel's older camera observation. A reset cannot change epochs
         // underneath an already retained scene.

@@ -4,6 +4,8 @@
 #include <cassert>
 #include <cmath>
 #include <iostream>
+#include <latch>
+#include <thread>
 #include <numbers>
 
 using namespace ps2;
@@ -114,7 +116,54 @@ static void coalesced_discontinuities() {
     }
 }
 
+// A paused source reader may hold the sampled camera while a visual output
+// samples the very same publications at a different time.
+static void independent_scene_readers() {
+    constexpr std::int64_t tick=16'000'000,early=tick/4,late=tick*3/4;
+    const auto camera_curve=std::make_shared<const visual_state::CameraCurve>(
+        camera(0,1),camera(tick,2),false);
+    visual_state::ActorOwner actor;
+    WorldActorPose pose{{0,0,0,1},{identity[0],identity[1],identity[2]},0x80808080};
+    actor.publish(pose,{1,0});
+    pose.anchor[0]=8;
+    pose.rgba=0x80404040;
+    const auto actor_curve=actor.publish(pose,{1,tick});
+    auto retained=object(0);
+    retained.visual=std::make_shared<const VisualWorldState>(VisualWorldState{
+        {1,tick},{},actor_curve,camera_curve});
+    std::latch paused{1},sampled{1};
+    std::thread source([&] {
+        visual_state::SceneSampleScope scope;
+        const auto &held=camera_curve->sample(early);
+        const auto expected=held;
+        auto first=visual_state::evaluate(retained,early);
+        paused.count_down();
+        sampled.wait();
+        assert(held==expected && first.source.camera==expected);
+        const auto next=visual_state::evaluate(retained,early);
+        assert(next.source.camera==expected);
+        close(next.source.anchor[0],2);
+        assert(next.tint==first.tint);
+    });
+    paused.wait();
+    {
+        visual_state::SceneSampleScope scope;
+        for(const auto opacity:{32u,96u,112u}) {
+            auto part=retained;
+            part.actor_opacity=static_cast<std::uint8_t>(opacity);
+            const auto visual=visual_state::evaluate(part,late);
+            assert(visual.source.camera==camera_curve->sample(late));
+            close(visual.source.camera.eye[0],.72);
+            close(visual.source.anchor[0],6);
+            assert(visual.tint>>24==opacity);
+        }
+    }
+    sampled.count_down();
+    source.join();
+}
+
 int main() {
+    independent_scene_readers();
     coalesced_discontinuities();
     assert(source_time_ns(294912000,294912000)==1'000'000'000);
     assert(source_time_ns(294912000/60,294912000)==16'666'666);

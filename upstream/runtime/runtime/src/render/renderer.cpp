@@ -162,7 +162,7 @@ struct VisualOwners {
         current();
         auto &state=cameras[source.identity];
         if(!state || state->time!=source.time || !state->camera ||
-           state->camera->sample(INT64_MAX).sample!=source.sample)
+           state->camera->end_sample()!=source.sample)
             state=std::make_shared<const scene_source::VisualWorldState>(scene_source::VisualWorldState{
                 source.time,{},{},field_camera::visual_lease(source),field_camera::visual_updates(source)});
         return state;
