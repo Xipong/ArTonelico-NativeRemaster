@@ -210,12 +210,16 @@ struct WorldMaterialContext {
     bool replaces_image{};
     std::uint64_t clamp_value{},filter_value{},origin_value{},scissor_value{},blend_value{},
         test_value{},force_alpha_value{},color_value{},depth_value{};
+    bool selects_image() const noexcept {return (fields&texture) && replaces_image;}
+    void overlay_texture(std::uint64_t value,std::uint64_t mask,bool replace) noexcept {
+        const auto prior_mask=(fields&texture) ? texture_mask : 0;
+        texture_value=(texture_value&prior_mask&~mask)|(value&mask);
+        texture_mask=prior_mask|mask;
+        replaces_image=selects_image() || replace;
+        fields|=texture;
+    }
     void overlay(const WorldMaterialContext &next) noexcept {
-        if(next.fields&texture) {
-            texture_value=(texture_value&~next.texture_mask)|(next.texture_value&next.texture_mask);
-            texture_mask|=next.texture_mask;
-            replaces_image|=next.replaces_image;
-        }
+        if(next.fields&texture)overlay_texture(next.texture_value,next.texture_mask,next.replaces_image);
         if(next.fields&clamp)clamp_value=next.clamp_value;
         if(next.fields&filter)filter_value=next.filter_value;
         if(next.fields&origin)origin_value=next.origin_value;
@@ -239,7 +243,7 @@ struct WorldMaterialValues {
         fog_color_value{},dither_matrix_value{},dither_value{},color_clamp_value{},alpha_blend_value{};
     std::array<WorldMaterialContext,2> contexts{};
     bool empty() const noexcept {return !second_context.has_value() && !fields && !contexts[0].fields && !contexts[1].fields;}
-    bool replaces_image() const noexcept {return contexts[0].replaces_image || contexts[1].replaces_image;}
+    bool replaces_image() const noexcept {return contexts[0].selects_image() || contexts[1].selects_image();}
     void overlay(const WorldMaterialValues &next) noexcept {
         if(next.second_context.has_value())second_context=next.second_context;
         if(next.fields&scan_mask)scan_mask_value=next.scan_mask_value;

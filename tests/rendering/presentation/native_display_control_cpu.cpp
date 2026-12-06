@@ -316,6 +316,42 @@ void source_frames(const char *path) {
     assert(gpu::presented_source.token==fixture_frame && !gpu::scanned.movie_observed);
 }
 
+void masked_material(bool queued) {
+    using C=scene_source::WorldMaterialContext;
+    if(queued) {
+        queue::render().start();
+        queue::role()=queue::Role::Emulation;
+        reset_source_timeline(fixture_frame);
+    }
+    constexpr std::uint64_t initial=0x123456789abcdef0ull;
+    auto base=texture(0,image_a,palette_a);
+    base.values.contexts[0].texture_mask=UINT64_MAX;
+    base.values.contexts[0].texture_value=initial;
+    publish(base);
+
+    scene_source::WorldMaterial scalar;
+    auto &prefix=scalar.values.contexts[0];
+    prefix.fields=C::blend;prefix.blend_value=42;
+    prefix.texture_mask=UINT64_MAX;prefix.texture_value=UINT64_MAX;prefix.replaces_image=true;
+    scalar.values.contexts[1].replaces_image=true;
+    assert(!scalar.values.replaces_image());
+    auto composed=scalar.values;
+    composed.contexts[1].overlay_texture(0x13,0x1f,true);
+    composed.contexts[1].overlay_texture(0x2a,0x3c,false);
+    composed.overlay(scalar.values);
+    assert(composed.replaces_image() && composed.contexts[1].texture_mask==0x3f &&
+           composed.contexts[1].texture_value==0x2b);
+    publish(scalar);
+    scene_source::WorldMaterial patch;
+    auto &next=patch.values.contexts[0];
+    next.fields=C::texture;next.texture_mask=3;next.texture_value=2;
+    publish(patch);
+    draw(0);
+    if(queued)assert(!present_source());
+    assert(g_state.ctx[0].tex0==((initial&~3ull)|2) && g_state.ctx[0].alpha==42);
+    assert(gpu::drawn.image_source==image_a && !gpu::drawn.palette_source);
+}
+
 void queued_images() {
     queue::render().start();
     queue::role()=queue::Role::Emulation;
@@ -587,6 +623,7 @@ void check_queued_battle_draws();
 int main(int argc,char **argv) {
     assert(argc==2);
     ps2::renderer::init();
+    if (std::string_view(argv[1])=="masked") {masked_material(false);masked_material(true);return 0;}
     if (std::string_view(argv[1])=="images") {queued_images();return 0;}
     if (std::string_view(argv[1])=="queue") {check_queued_battle_draws();return 0;}
     if (std::string_view(argv[1])=="numbers") {check_battle_number_materials();return 0;}
