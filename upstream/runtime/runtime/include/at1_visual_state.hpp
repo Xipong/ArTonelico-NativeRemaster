@@ -173,11 +173,14 @@ inline float continuous_phase(VisualTime begin,VisualTime end,std::int64_t time_
 class CameraSegment {
     Camera from_,to_;
     Vector from_rotation_{},to_rotation_{};
+    std::shared_ptr<const CameraSegment> sealed_arrival_;
     bool continuous_{};
     bool stationary_{};
 public:
     VisualTime begin,end;
-    CameraSegment(const Camera &from,const Camera &to,bool cut) noexcept :from_(from),to_(to),begin(from.time),end(to.time) {
+    CameraSegment(const Camera &from,const Camera &to,bool cut,
+                  std::shared_ptr<const CameraSegment> sealed_arrival={}) noexcept
+        :from_(from),to_(to),sealed_arrival_(std::move(sealed_arrival)),begin(from.time),end(to.time) {
         continuous_=!cut && ordered(from.time,to.time) && scene_camera::compatible(from,to);
         stationary_=from.view==to.view && from.projection==to.projection &&
             from.axes==to.axes && from.eye==to.eye && from.bias_zoom==to.bias_zoom;
@@ -192,8 +195,9 @@ public:
         if(scene_trace::observing())
             scene_trace::graphics(scene_trace::Stage::segment,{scene_trace::ns(time_ns),scene_trace::ns(begin.time_ns),
                 scene_trace::ns(end.time_ns),continuous_,from_.sample,to_.sample},&to_);
-        if(!continuous_)return ordered(begin,end) && time_ns<end.time_ns ? from_ : to_;
         if(time_ns>=end.time_ns)return to_;
+        if(sealed_arrival_)return sealed_arrival_->sample(time_ns);
+        if(!continuous_)return ordered(begin,end) ? from_ : to_;
         if(time_ns<=begin.time_ns)return from_;
         if(stationary_)return to_;
         const auto t=phase(from_.time,to_.time,time_ns);
@@ -217,6 +221,7 @@ class CameraCurve {
     // curve allocation carries the closing leaf; no successor curve chain.
     mutable CoefficientChannel<CameraSegment> forward_;
     friend class CameraOwner;
+    const auto &last_segment() const noexcept {return segments_.view().back();}
 public:
     CameraCurve(const Camera &from,const Camera &to,bool cut)
         :CameraCurve(std::make_shared<const CameraSegment>(from,to,cut),nullptr) {}
@@ -243,6 +248,7 @@ struct CameraBinding {
 class CameraOwner {
     Camera last_{},previous_{};
     std::shared_ptr<const CameraCurve> curve_;
+    std::shared_ptr<const CameraSegment> sealed_arrival_;
     std::shared_ptr<CameraChannel> updates_;
     bool forward_pending_{},cut_at_time_{};
     // Same-timestamp edits can supersede an endpoint already sealed for a
@@ -255,11 +261,14 @@ public:
         if(curve_ && (camera.time.epoch!=curve_->epoch() || camera.time.time_ns<last_.time.time_ns))reset();
         if(curve_ && camera==last_ && !cut)return curve_;
         const bool advanced=camera.time!=last_.time;
-        if(advanced)previous_=last_;
+        if(advanced) {
+            previous_=last_;
+            sealed_arrival_.reset();
+        }
         // Coalescing an endpoint must not erase the discontinuity that
         // admitted it. Only a distinct source timestamp starts a new event.
         cut_at_time_=cut || (!advanced && cut_at_time_);
-        auto leaf=std::make_shared<const CameraSegment>(previous_,camera,cut_at_time_);
+        auto leaf=std::make_shared<const CameraSegment>(previous_,camera,cut_at_time_,sealed_arrival_);
         if(source_token)
             scene_trace::ee(camera.time.epoch,source_token,scene_trace::Stage::authored,
                 {scene_trace::ns(leaf->begin.time_ns),scene_trace::ns(leaf->end.time_ns),
@@ -270,6 +279,7 @@ public:
                 // same-time revision must not alter an older sealed endpoint.
                 if(closing->endpoint()==previous_)closing->forward_.publish(leaf);
                 else closing->forward_.publish(std::make_shared<const CameraSegment>(closing->endpoint(),camera,cut_at_time_));
+                sealed_arrival_=leaf;
             }
             pending_.clear();
         }
@@ -285,6 +295,9 @@ public:
     }
     CameraBinding seal(std::int64_t time_ns) {
         if(!curve_)return {};
+        // A later same-time revision can change the endpoint, but an
+        // admitted output may already have sampled its incoming interval.
+        if(!sealed_arrival_)sealed_arrival_=curve_->last_segment();
         // A later key is only needed when the source seal lies beyond this
         // endpoint. Register once per curve; the next distinct key closes it.
         if(time_ns>curve_->end_time_ns() && !forward_pending_) {
@@ -295,7 +308,7 @@ public:
         return {updates_,curve_};
     }
     void reset() noexcept {
-        last_={};previous_={};curve_.reset();updates_.reset();
+        last_={};previous_={};curve_.reset();updates_.reset();sealed_arrival_.reset();
         forward_pending_=false;cut_at_time_=false;pending_.clear();
     }
     const std::shared_ptr<const CameraCurve> &current() const noexcept {return curve_;}

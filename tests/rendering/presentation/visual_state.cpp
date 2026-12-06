@@ -69,6 +69,30 @@ static void coalesced_discontinuities() {
         close(owner.current()->sample(after).eye[0],130);
         close(owner.current()->sample(tick).eye[0],120);
     }
+    for(bool forward:{false,true}) {
+        visual_state::CameraOwner owner;
+        owner.publish(camera(0,1));
+        if(forward) {
+            const auto sealed=owner.seal(middle);
+            owner.publish(camera(tick,2));
+            const auto arrival=sealed.curve->forward();
+            assert(arrival);
+            close(arrival->sample(middle).eye[0],.5);
+        } else {
+            owner.publish(camera(tick,2));
+            close(owner.seal(tick).curve->sample(middle).eye[0],.5);
+        }
+        auto edit=camera(tick,3);
+        edit.eye[0]=.25f;
+        edit.view=scene_camera::view_from_pose(edit.axes,edit.eye,edit.bias_zoom);
+        owner.publish(edit);
+        // The following output samples farther along the issued trajectory.
+        // The revision is visible at its exact EE timestamp.
+        close(owner.current()->sample(tick*3/4).eye[0],.75);
+        assert(owner.current()->sample(tick).view==edit.view);
+        owner.publish(camera(2*tick,4));
+        close(owner.current()->sample(after).eye[0],1.125);
+    }
     for(unsigned fields:{visual_state::ObjectCurve::all,visual_state::ObjectCurve::model,
                          visual_state::ObjectCurve::fog}) {
         visual_state::ObjectOwner owner;
