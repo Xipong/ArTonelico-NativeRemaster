@@ -38,7 +38,7 @@ Retail ELF проверяется по точному hash. Набор обяз�
 Artifact `runtime-windows-<SHA>` хранится семь дней и содержит
 `ArTonelico.exe`, SDL/compiler DLLs, notices и build receipt. Это runtime bundle;
 для [полного PLAYER](portable-package.md#player) нужны matching игровые
-компоненты, assets, конфигурация и выбранная локализация. ELF, generated game
+компоненты, каталоги `assets/cursors` и `assets/fonts` рядом с EXE, конфигурация и выбранная локализация. ELF, generated game
 C++, пользовательские сохранения и игровые ресурсы в artifact не включаются.
 Upload выполняется только после успешной проверки закрытого состава bundle.
 
