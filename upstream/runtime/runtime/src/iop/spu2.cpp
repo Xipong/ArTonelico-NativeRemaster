@@ -457,12 +457,14 @@ void render_inputs(int core, const Routing &route, std::int32_t (*dry)[2], std::
             render_input(core, route, dry[n], wet[n], unused[0], unused[1], stream[n]);
         return;
     }
+    Core &k = g_cores[core];
+    const unsigned frames = std::min(kBatch, k.input_count);
+    if (!frames) return;
     unsigned n = 0;
 #if defined(AT1_SPU2_INPUT_SSE2)
-    Core &k = g_cores[core];
     const auto left = static_cast<std::int16_t>(k.bvol[0]), right = static_cast<std::int16_t>(k.bvol[1]);
     const __m128i gains = _mm_setr_epi16(left, right, left, right, left, right, left, right);
-    while (n + 4 <= kBatch && k.input_count >= 4 && k.input_read + 4 <= kInputFrames) {
+    while (n + 4 <= frames && k.input_read + 4 <= kInputFrames) {
         const unsigned slot = k.input_read;
         // check_irq observes BOTH cores. Never move an interrupt ahead of its
         // original per-sample boundary (or read later frames before it): leave
@@ -499,7 +501,7 @@ void render_inputs(int core, const Routing &route, std::int32_t (*dry)[2], std::
         n += 4;
     }
 #endif
-    for (; n < kBatch; ++n)
+    for (; n < frames; ++n)
         render_input(core, route, dry[n], wet[n], raw_l ? raw_l[n] : unused[0], raw_r ? raw_r[n] : unused[1]);
 }
 

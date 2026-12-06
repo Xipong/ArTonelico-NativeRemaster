@@ -25,16 +25,28 @@ inline void decode(const Block &block, History &history, std::span<std::int16_t,
     constexpr std::int32_t filter[5][2] = {{0, 0}, {60, 0}, {115, -52}, {98, -55}, {122, -60}};
     const unsigned shift = block[0] & 15u;
     const unsigned predictor = std::min<unsigned>((block[0] >> 4) & 15u, 4);
+    const auto residual = [shift](std::uint16_t word, unsigned lane) {
+        const auto nibble = (word >> (lane * 4)) & 15u;
+        const auto delta = (nibble < 8 ? std::int32_t(nibble) : std::int32_t(nibble) - 16) * 4096;
+        return delta >> shift;
+    };
     unsigned cursor = 0;
+    // Predictor zero has no recurrence or saturation. Only the final pair
+    // is history for the next block, including transitions to other filters.
+    if (!predictor) {
+        for (unsigned word = 1; word < block_words; ++word)
+            for (unsigned lane = 0; lane < 4; ++lane)
+                out[cursor++] = static_cast<std::int16_t>(residual(block[word], lane));
+        history = {out[block_samples - 1], out[block_samples - 2]};
+        return;
+    }
     for (unsigned word = 1; word < block_words; ++word) {
         for (unsigned lane = 0; lane < 4; ++lane) {
-            const auto nibble = (block[word] >> (lane * 4)) & 15u;
-            const std::int32_t delta = (nibble < 8 ? std::int32_t(nibble) : std::int32_t(nibble) - 16) * 4096;
             // Widen before multiplication, including malformed restored
             // histories. Normal decoded histories remain signed 16-bit.
             const std::int64_t prediction = (std::int64_t(history.recent) * filter[predictor][0] +
                                             std::int64_t(history.older) * filter[predictor][1] + 32) >> 6;
-            const auto sample = std::clamp<std::int64_t>((delta >> shift) + prediction, -32768, 32767);
+            const auto sample = std::clamp<std::int64_t>(residual(block[word], lane) + prediction, -32768, 32767);
             history.older = history.recent;
             history.recent = static_cast<std::int32_t>(sample);
             out[cursor++] = static_cast<std::int16_t>(sample);
