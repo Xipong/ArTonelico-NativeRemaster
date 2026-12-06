@@ -49,10 +49,14 @@ RUNTIME_FILES = ('ArTonelico.exe', 'SDL2.dll', 'libc++.dll', 'libunwind.dll', 'l
 RENDERER_HEADER = 'upstream/runtime/engine/vulkan/include/at1/vulkan.h'
 RENDERER_DECLARATION_LICENSES = ('licenses/renderer/LICENSE.MIT', 'licenses/renderer/LICENSE.BSD-3-Clause')
 EMBEDDED_PLAYER_ENTRY = {'format': 'at1-embedded-windows-v1', 'public': 'ArTonelico.exe'}
+ASSET_INPUT = 'runtime/src/render/at1_asset_input.hpp'
+ASSET_INPUT_SOURCE = 'upstream/runtime/' + ASSET_INPUT
+# The last standalone DDS reader before the AT1DDS01 range reader.
+LOOSE_DDS_READER_SHA256 = '4eba5820aa0455eecfdbc277044f5534fcf51825681a47db4e3fc4e3b3a7bba6'
 EMBEDDED_ENTRY_SOURCES = {
     'native/port_launcher.cpp', 'native/at1_battle_text.hpp',
     'native/at1_player_settings.hpp', 'native/at1_resource_selection.hpp', 'native/at1_utf8.hpp', 'native/at1_named_text.hpp',
-    'upstream/runtime/runtime/src/render/at1_asset_input.hpp',
+    ASSET_INPUT_SOURCE,
     'upstream/runtime/runtime/src/render/gpu/at1_dds.hpp', 'upstream/runtime/runtime/src/render/gpu/at1_dds_file.hpp',
 }
 CURSOR_FILES = tuple('assets/cursors/at1-crystal-' + str(size) + '.rgba' for size in (32, 48, 64))
@@ -1439,12 +1443,11 @@ def screen_source_paths(project=PROJECT):
     return paths
 
 
-def verify_native_profile(archive, manifest, names, required, bound, cmake):
+def verify_native_profile(archive, manifest, names, required, bound, cmake, mappings):
     provenance = manifest['provenance']
     if provenance.get('build_profile') != 'at1-native-pc-v1':
         fail('archive requires the complete native PC build profile')
     canonical = provenance.get('canonical_native_sources', {})
-    mappings = package_native_sources()
     direct = (*_NATIVE_SOURCES.DIRECT_NATIVE_SOURCES, *(p for p, path in mappings.items() if p == path))
     if not isinstance(canonical, dict) or set(canonical) != {*mappings, *direct}:
         fail('archive complete native source inventory mismatch')
@@ -1808,6 +1811,15 @@ def verify_archive(path: Path) -> dict:
         # the native modules with feature-specific gates below. Rewriting a
         # ZIP's member hashes must not detach it from the reviewed inventory.
         bound = verified_source_files(provenance['runtime_source'])
+        mappings = package_native_sources()
+        hd_sources = HD_NATIVE_SOURCES
+        entry_sources = EMBEDDED_ENTRY_SOURCES
+        if (ASSET_INPUT not in bound and
+                bound.get('runtime/src/render/gpu/at1_dds_file.hpp') == LOOSE_DDS_READER_SHA256):
+            # Older PLAYER and SOURCE receipts predate the common asset-input header.
+            del mappings[ASSET_INPUT_SOURCE]
+            hd_sources = {name: path for name, path in hd_sources.items() if path != ASSET_INPUT}
+            entry_sources = entry_sources - {ASSET_INPUT_SOURCE}
         if kind == 'source':
             prefix = 'upstream/runtime/'
             expected = {prefix + name: value for name, value in bound.items()
@@ -1825,10 +1837,10 @@ def verify_archive(path: Path) -> dict:
                     or set(provenance.get('producer_receipts', {})) != {'runtime'}
                     or not valid_positive_binding(provenance['producer_receipts']['runtime'])
                     or provenance.get('accepted_elf_sha256') != RESOURCE_ELF_SHA
-                    or not isinstance(startup_sources, dict) or not EMBEDDED_ENTRY_SOURCES <= set(startup_sources)
+                    or not isinstance(startup_sources, dict) or not entry_sources <= set(startup_sources)
                     or any(not isinstance(sha, str) or not SHA.fullmatch(sha) for sha in startup_sources.values())
                     or any(startup_sources.get('upstream/runtime/' + name) != bound.get(name)
-                           for name in ('runtime/src/render/at1_asset_input.hpp', 'runtime/src/render/gpu/at1_dds.hpp', 'runtime/src/render/gpu/at1_dds_file.hpp'))
+                           for name in (ASSET_INPUT, 'runtime/src/render/gpu/at1_dds.hpp', 'runtime/src/render/gpu/at1_dds_file.hpp'))
                     or {name for name in names if Path(name).suffix.casefold() == '.exe'} != {'ArTonelico.exe'}):
                 fail('embedded Windows startup archive inventory mismatch')
         split_components = {}
@@ -1898,7 +1910,7 @@ def verify_archive(path: Path) -> dict:
                 fail('font profile archive launcher source binding mismatch')
         cmake_path = 'upstream/runtime/CMakeLists.txt'
         cmake = archive.read(cmake_path) if kind == 'source' and cmake_path in names else None
-        verify_native_profile(archive, manifest, names, required, bound, cmake)
+        verify_native_profile(archive, manifest, names, required, bound, cmake, mappings)
         verified_texture_payloads=set()
         localized=manifest['provenance'].get('texture_localization')
         locale_names={n for n in names if n==TEXTURE_LOCALE_MANIFEST or n.startswith('localization/ru-opening/textures/')}
@@ -1915,6 +1927,8 @@ def verify_archive(path: Path) -> dict:
             if archive.getinfo(TEXTURE_LOCALE_MANIFEST).file_size>8<<20:fail('texture localization manifest size bound')
             doc=texture_locale_manifest(archive.read(TEXTURE_LOCALE_MANIFEST))
             packed=localized['format']=='at1-texture-localization-v2'
+            if packed and ASSET_INPUT not in bound:
+                fail('localized texture bank requires the range reader')
             expected={TEXTURE_LOCALE_MANIFEST,TEXTURE_LOCALE_BANK} if packed else {
                 TEXTURE_LOCALE_MANIFEST,*('localization/ru-opening/'+r['path'] for r in doc['textures'])}
             required.update(expected)
@@ -2215,25 +2229,25 @@ def verify_archive(path: Path) -> dict:
         verify_texture_labels(archive, manifest, names, required, previous, bound, cmake)
         hd = 'native_hd' in provenance or HD_SAMPLING_SOURCE in canonical or any(
             public in canonical or public in names or staged in bound
-            or 'upstream/runtime/' + staged in names for public, staged in HD_NATIVE_SOURCES.items()
+            or 'upstream/runtime/' + staged in names for public, staged in hd_sources.items()
             if '/at1_hd_' in public)
         if hd:
-            hd_public = set(HD_NATIVE_SOURCES)
+            hd_public = set(hd_sources)
             if any(not isinstance(canonical.get(n), str) or not SHA.fullmatch(canonical[n]) for n in hd_public):
                 fail('archive native HD canonical source inventory missing')
             expected_hd = {'environment': 'PS2_NATIVE_TEXTURES', 'backend': 'native-vulkan',
                            'source_files': {n: canonical[n] for n in hd_public}}
             if manifest['kind'] == 'player' and provenance.get('native_hd') != expected_hd:
                 fail('archive native HD producer/source mismatch')
-            if any(bound.get(staged) != canonical[public] for public, staged in HD_NATIVE_SOURCES.items()):
+            if any(bound.get(staged) != canonical[public] for public, staged in hd_sources.items()):
                 fail('archive native HD canonical/runtime source binding mismatch')
             notice = 'licenses/runtime/xxhash-LICENSE.txt'
             required.add(notice)
             if manifest['kind'] == 'source':
-                required |= hd_public | {'upstream/runtime/' + n for n in HD_NATIVE_SOURCES.values()}
+                required |= hd_public | {'upstream/runtime/' + n for n in hd_sources.values()}
                 shader = 'upstream/runtime/runtime/src/render/gpu/hwdraw.wgsl'
                 required.add(shader)
-                for public, staged in HD_NATIVE_SOURCES.items():
+                for public, staged in hd_sources.items():
                     for member in (public, 'upstream/runtime/' + staged):
                         if member in names and manifest['files'][member]['sha256'] != canonical[public]:
                             fail('archive native HD source binding mismatch: ' + member)
