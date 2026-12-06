@@ -946,7 +946,7 @@ void map_ordered_feedback() {
     for (const unsigned format:{PSMCT24,PSMCT32}) for (const unsigned zfmt:{PSMZ16,PSMZ16S}) {
         const bool series=paletted && format==PSMCT32 && zfmt==PSMZ16S;
         const unsigned meshes=series ? 4u : 1u;
-        const auto render_map=[&](bool ordered,bool pause_device=false,bool fold=false) {
+        const auto render_map=[&](bool ordered,bool pause_device=false,bool fold=false,bool mixed=false) {
             initialize(format,width,height,zfmt);
             g_gpu.map_ordered_pipeline=ordered ? interlock : nullptr;
             g_gpu.world_feedback_gather=fold ? gather : nullptr;
@@ -990,6 +990,36 @@ void map_ordered_feedback() {
             model->program=6;model->camera=model->normal=identity;
             model->clip={0,0,0,1000000};model->color={1,1,1,1};
             item.source.program=std::move(model); item.source.geometry=std::move(geometry);
+            const auto draw_screen_layers=[&](unsigned x,unsigned depth) {
+                Layer ink;
+                ink.image=at1_tim2_transfer::kNativeSourceBit|0x50434d415bull;
+                ink.texels={0x20403090u,0xa0ae5040u,0x904040b0u,0x60909090u};
+                publish(ink);
+                auto state=item.state;state.prim=0x153;
+                auto &context=state.ctx[0];
+                context.tex0=(1ull<<14)|(1ull<<26)|(1ull<<30)|(1ull<<34);
+                context.clamp=1u|(1u<<2);
+                const ::at1::hud_source::TextureSource texture{context.tex0,{ink.image,0,0}};
+                for (unsigned i=0;i<4;++i) {
+                    std::array<Vertex,3> vertices{};
+                    for (unsigned j=0;j<vertices.size();++j) {
+                        auto &v=vertices[j];
+                        v.x=(x+(j==1 ? 17u : 0u))*16;v.y=(3u+(j==2 ? 19u : 0u))*16;
+                        v.z=depth+i*5+unsigned(j==1)*3u;v.q=1.f;
+                        v.u=j==1 ? 32u : 0u;v.v=j==2 ? 32u : 0u;
+                        v.r=96+i*10;v.g=151-i*11;v.b=94;v.a=128;
+                    }
+                    ++ps2::renderer::g_setup_generation;
+                    gpu::draw(state,vertices.data(),vertices.size(),texture);
+                }
+                gpu::flush_all();
+            };
+            if (mixed) {
+                queue(item); // open a retained tape before the first Screen batch
+                ++item.source.resource;
+                ++item.source.instance;
+                draw_screen_layers(4,225);
+            }
             for (unsigned mesh=0;mesh<meshes;++mesh) {
                 if (series && mesh==2) {
                     Layer middle;middle.x=55;middle.y=37;middle.w=5;middle.h=5;middle.z=900;
@@ -1000,6 +1030,7 @@ void map_ordered_feedback() {
                 ++item.source.resource;
                 ++item.source.instance;
             }
+            if (mixed) draw_screen_layers(10,419);
             request_pc_readback();
             hw::scene_prepare();
             const auto enc=at1VkBeginEncoding(g_device);
@@ -1007,7 +1038,7 @@ void map_ordered_feedback() {
             // Model a target whose current integer plane cannot be replaced
             // by a hardware D32 compare in the ordinary effect path.
             SC.gen->depth_owner->exact_float_view=false;
-            world_feedback_gathers=world_color_copies=world_depth_copies=world_passes=0;
+            world_feedback_gathers=world_color_copies=world_depth_copies=world_passes=world_field_passes=0;
             measure_world=true;
             if (pause_device) {
                 using Clock=std::chrono::steady_clock;
@@ -1029,6 +1060,11 @@ void map_ordered_feedback() {
                 need(logical_steps>=meshes-1,"consume retained map meshes while device recording is unavailable");
             } else hw::scene_encode(enc,~0u);
             measure_world=false;
+            if (mixed) {
+                const auto &scene=SC.gen->pending_visual;
+                need(scene && scene->geometry->fields.size()==1 && scene->geometry->fields.front().batches.size()==2,
+                    "two Screen batches share one outstanding field gather across the map mesh");
+            }
             auto pixels=read(enc,SC.gen->color,SC.gen->depth,width,height,SC.gen->depth_owner->integer);
             if (!pause_device && !fold && (ordered || !interlock) && series)
                 check_map_feedback_target_changes(item,pixels);
@@ -1068,6 +1104,15 @@ void map_ordered_feedback() {
                 std::ranges::equal(resumed.depth,baseline.depth,[](float a,float b) {
                     return std::bit_cast<unsigned>(a)==std::bit_cast<unsigned>(b);
                 }),"map metadata ahead of device admission preserves RGBA, R32 and D32");
+        }
+        if (paletted && format==PSMCT24 && zfmt==PSMZ16S) {
+            const auto mixed=render_map(false,false,false,true);
+            const auto interleaved=render_map(false,false,true,true);
+            need(world_field_passes && world_feedback_gathers,"interleave resident World folds with gathered Screen samples");
+            need(interleaved.color==mixed.color && interleaved.exact==mixed.exact &&
+                std::ranges::equal(interleaved.depth,mixed.depth,[](float a,float b) {
+                    return std::bit_cast<unsigned>(a)==std::bit_cast<unsigned>(b);
+                }),"interleaved World fold preserves every pending Screen sample and final plane");
         }
         if (interlock) {
             const auto actual=render_map(true);
