@@ -8453,6 +8453,10 @@ public:
     }
 };
 
+// Output descriptors retain their storage pages and Vulkan device. Their
+// cache shares the scene lifetime, including explicit renderer restarts.
+std::unique_ptr<SceneBindings> world_uv_output_bindings;
+
 void OwnedScene::RecordingBindings::use(const std::shared_ptr<const Geometry> &next) {
     if(materials && geometry.lock()==next)return;
     materials=std::make_shared<SceneBindings>();
@@ -8690,9 +8694,9 @@ std::shared_ptr<WorldUvResident> materialize_world_uv(At1VkEncoder encoder,
         descriptor.entryCount=entries.size();descriptor.entries=entries.data();
         return memlog::new_group(LV.ctx.device,&descriptor);
     },hit);
-    static SceneBindings output_bindings;
+    if(!world_uv_output_bindings)world_uv_output_bindings=std::make_unique<SceneBindings>();
     SceneBindingKey output{};output.arena=result->value.slice.buffer;output.view=operation.buffer;
-    const auto outputs=output_bindings.get(output,[&] {
+    const auto outputs=world_uv_output_bindings->get(output,[&] {
         At1VkDescriptorSetEntry entries[]{AT1_VK_DESCRIPTOR_SET_ENTRY_INIT,AT1_VK_DESCRIPTOR_SET_ENTRY_INIT};
         entries[0].binding=0;entries[0].buffer=output.arena;entries[0].size=AT1_VK_WHOLE_SIZE;
         entries[1].binding=1;entries[1].buffer=output.view;entries[1].size=16;
@@ -14826,6 +14830,7 @@ void scene_shutdown(bool descriptor_caches_alive) noexcept {
     // namespace-owned scenes and allocations need this earlier retirement.
     // The host's explicit shutdown still owns the live descriptor caches.
     if (descriptor_caches_alive) reset_scene_binding_caches();
+    world_uv_output_bindings.reset();
     const auto release=[](auto &handle,auto destroy) {
         if (handle) destroy(std::exchange(handle,nullptr));
     };
