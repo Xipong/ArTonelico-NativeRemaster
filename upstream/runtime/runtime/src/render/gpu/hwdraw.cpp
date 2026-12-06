@@ -11694,12 +11694,7 @@ bool record_motion_seed(At1VkEncoder encoder,const OwnedScene::Seed &seed,
     const auto patch=area;
     if(previous_suffix) {
         area=*previous_suffix;
-        if(patch.area() && area.area()) {
-            const auto x=std::max(area.x,patch.x),y=std::max(area.y,patch.y);
-            const auto right=std::min(area.x+area.w,patch.x+patch.w);
-            const auto bottom=std::min(area.y+area.h,patch.y+patch.h);
-            area=right>x && bottom>y ? scene_snapshot_batch::Rect{x,y,right-x,bottom-y} : scene_snapshot_batch::Rect{};
-        }
+        if(patch.area())area=scene_snapshot_batch::intersection(area,patch);
     } else if(!area.area())area={0,0,output.layout().width,output.layout().height};
     const At1VkExtent3D extent{area.w,area.h,1};
     const At1VkOrigin3D destination{area.x,area.y,0};
@@ -12368,11 +12363,10 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
     const auto zero_sprite_end=!initial && !applied ? geometry->zero_depth_sprite_end : 0;
     const bool starts_local=!sprite_spans.empty() && !sprite_spans.front().first;
     const Box patch=field_patch;
-    const bool repair_patch=patch.area() && previous_suffix.has_value();
     if (!applied) {
-        if (!initial || (patch.area() && (!repair_patch || previous_suffix->area()))) {
+        if (!initial) {
             const auto start=folded_draws;
-            const auto *opening=!initial && !damage.area() && start<actions.size() ?
+            const auto *opening=!damage.area() && start<actions.size() ?
                 std::get_if<World>(&actions[start]) : nullptr;
             const auto *object=opening && opening->object && opening->visible(game_time_ns) ?
                 &opening->resource_at(game_time_ns).source.object : nullptr;
@@ -12388,16 +12382,23 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
                 if (!world_pass.begin_covered_field(encoder,{actual.color,replay_depth.integer,actual.depth},
                         input,&colors[0].clearValue)) throw std::runtime_error("Cannot begin covered Field clear");
             } else {
-                // The seed overwrites the intersection with its patch.
-                // Restore only the old suffix's other pixels to the authored
-                // clear instead of discarding the complete output.
-                rp=pass(true,false,repair_patch ? *previous_suffix : damage,starts_local);
+                rp=pass(true,false,damage,starts_local);
                 local_scope=starts_local;
                 if (!rp) throw std::runtime_error("Cannot begin retained Screen pass");
-                if(initial)finish_pass();
-                else start_vertices(rp);
+                start_vertices(rp);
             }
             replay_depth.native_clear();
+        }
+        if (patch.area()) {
+            // The clipped Field seed supplies every plane inside its rectangle.
+            // Only the remainder of the disturbed background needs the authored clear.
+            const Box dirty=previous_suffix.value_or(Box{0,0,width,height});
+            scene_snapshot_batch::outside(dirty,patch,[&](Box area) {
+                auto clear_pass=pass(true,false,area);
+                if(!clear_pass)throw std::runtime_error("Cannot clear uncovered Field background");
+                end_pass(clear_pass);
+            });
+            if (dirty.area())replay_depth.native_clear();
         }
         if (initial) {
             const bool retain_exact=prior_room.depth_revision==old_depth_revision && initial->exact_float_view && initial->z24_range;

@@ -28,6 +28,26 @@ inline Rect unite(Rect a, Rect b) {
     return {x,y,std::max(a.x+a.w,b.x+b.w)-x,std::max(a.y+a.h,b.y+b.h)-y};
 }
 
+// Both rectangles are clipped to the same physical attachment.
+inline Rect intersection(Rect a,Rect b) {
+    const auto x=std::max(a.x,b.x),y=std::max(a.y,b.y);
+    const auto right=std::min(a.x+a.w,b.x+b.w),bottom=std::min(a.y+a.h,b.y+b.h);
+    return right>x && bottom>y ? Rect{x,y,right-x,bottom-y} : Rect{};
+}
+
+template<class Emit>
+void outside(Rect whole,Rect covered,Emit emit) {
+    if(!whole.area())return;
+    const auto in=intersection(whole,covered);
+    if(!in.area()) {emit(whole);return;}
+    const auto right=whole.x+whole.w,bottom=whole.y+whole.h;
+    const auto ix=in.x+in.w,iy=in.y+in.h;
+    if(in.y>whole.y)emit(Rect{whole.x,whole.y,whole.w,in.y-whole.y});
+    if(iy<bottom)emit(Rect{whole.x,iy,whole.w,bottom-iy});
+    if(in.x>whole.x)emit(Rect{whole.x,in.y,in.x-whole.x,in.h});
+    if(ix<right)emit(Rect{ix,in.y,right-ix,in.h});
+}
+
 // An exact attachment copy proves only the actual copied rectangle in the
 // current recording/plane pair. An untracked operation or an overlapping
 // writer retires the proof. Disjoint writes and pass boundaries preserve it.
