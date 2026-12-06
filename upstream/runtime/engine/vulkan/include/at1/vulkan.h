@@ -1226,7 +1226,8 @@ void at1VkEncoderCopyTexturePair(At1VkEncoder encoder, At1VkTexelCopyTextureInfo
  * a submit worker. The captured prefix precedes this command list. Later
  * uploads precede the next unsealed list (or empty submit). Repeated sealing
  * preserves the original cut. Cancelling the encoder or unsubmitted list
- * discards its captured commands and releases their staging pages. */
+ * leaves the captured device uploads, including image initialization, in
+ * author order for the next packet that consumes that prefix. */
 At1VkBool at1VkEncoderSealPendingUploads(At1VkEncoder encoder);
 At1VkCommandBuffer at1VkEncoderFinish(At1VkEncoder commandEncoder);
 void at1VkEncoderRelease(At1VkEncoder commandEncoder);

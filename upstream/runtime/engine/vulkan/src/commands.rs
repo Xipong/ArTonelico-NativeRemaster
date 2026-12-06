@@ -203,20 +203,66 @@ impl Drop for EncoderState {
         }
     }
 }
+// Each cut names a prefix of the device's authored uploads. The device keeps
+// the latest cut even if the encoder that requested it is cancelled.
+#[derive(Default, Clone)]
+struct UploadCut(Option<Arc<Mutex<Option<UploadPrefix>>>>);
+struct UploadPrefix {
+    earlier: UploadCut,
+    commands: EncoderState,
+}
+impl UploadCut {
+    fn pending(&self) -> bool {
+        self.0.as_ref().is_some_and(|node| node.lock().is_some())
+    }
+
+    fn validate(&self, resources: &mut impl FnMut(&PooledEncoder) -> Result<(), &'static str>,
+        seen: &mut Option<FastMap<usize, ()>>) -> Result<(), &'static str> {
+        let mut cut = self.clone();
+        while let Some(node) = cut.0 {
+            if let Some(seen) = seen {
+                if seen.insert(Arc::as_ptr(&node) as usize, ()).is_some() { break; }
+            }
+            let guard = node.lock();
+            let Some(prefix) = guard.as_ref() else { break; };
+            resources(prefix.commands.native.as_ref().unwrap())?;
+            cut = prefix.earlier.clone();
+        }
+        Ok(())
+    }
+
+    // Graphics ownership serializes consumption. Take each packet once,
+    // release its predecessor, and place the native lists in author order.
+    unsafe fn finish_into(&self, lists: &mut Vec<Recorded>) -> Result<(), vk::Result> {
+        let start = lists.len();
+        let mut cut = self.clone();
+        while let Some(node) = cut.0 {
+            let Some(mut prefix) = node.lock().take() else { break; };
+            lists.push(prefix.commands.finish()?);
+            cut = prefix.earlier;
+        }
+        lists[start..].reverse();
+        Ok(())
+    }
+
+    fn discard_lost(self) {
+        let mut cut = self;
+        while let Some(node) = cut.0 {
+            let Some(prefix) = node.lock().take() else { break; };
+            cut = prefix.earlier;
+        }
+    }
+}
 #[derive(Default)]
 enum UploadSource {
     #[default]
     Device,
-    Sealed(Option<EncoderState>),
-}
-struct RecordedCommands {
-    prefix: Option<Recorded>,
-    body: Recorded,
+    Sealed(UploadCut),
 }
 pub(crate) struct CommandBuffer {
-    // Immutable even after a competing submission takes the one-shot records.
-    uses_device_uploads: bool,
-    recorded: UnsafeCell<Option<RecordedCommands>>,
+    // Immutable even after a competing submission takes the one-shot record.
+    uploads: UploadSource,
+    recorded: UnsafeCell<Option<Recorded>>,
     device: Arc<Device>,
 }
 
@@ -244,16 +290,26 @@ struct UploadPage {
 #[derive(Default)]
 pub(crate) struct UploadBatch {
     pending: Option<EncoderState>,
+    cut: UploadCut,
     pages: Vec<UploadPage>,
 }
 impl UploadBatch {
-    fn seal(&mut self) -> Option<EncoderState> {
+    fn take_pending(&mut self) -> Option<EncoderState> {
+        let pending = self.pending.take()?;
         for page in &mut self.pages {
             if page.cursor > 0 {
                 page.sealed = true;
             }
         }
-        self.pending.take()
+        Some(pending)
+    }
+
+    fn seal(&mut self) -> UploadCut {
+        if let Some(commands) = self.take_pending() {
+            let earlier = std::mem::take(&mut self.cut);
+            self.cut = UploadCut(Some(Arc::new(Mutex::new(Some(UploadPrefix { earlier, commands })))));
+        }
+        self.cut.clone()
     }
 }
 pub(crate) struct QueueState {

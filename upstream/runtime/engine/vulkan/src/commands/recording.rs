@@ -328,18 +328,9 @@ pub unsafe extern "C" fn at1VkEncoderFinish(
         raw: locked.raw.clone(),
         failed: false,
     };
-    let uploads = std::mem::take(&mut *encoder.uploads.get());
-    let uses_device_uploads = matches!(uploads, UploadSource::Device);
-    let result = (|| -> Result<RecordedCommands, vk::Result> {
-        let prefix = match uploads {
-            UploadSource::Sealed(Some(mut pending)) => Some(pending.finish()?),
-            _ => None,
-        };
-        Ok(RecordedCommands { prefix, body: state.finish()? })
-    })();
-    match result {
+    match state.finish() {
         Ok(recorded) => arc_handle(Arc::new(CommandBuffer {
-            uses_device_uploads,
+            uploads: std::mem::take(&mut *encoder.uploads.get()),
             recorded: UnsafeCell::new(Some(recorded)),
             device: encoder.device.clone(),
         })),
