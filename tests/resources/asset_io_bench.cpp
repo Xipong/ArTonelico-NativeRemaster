@@ -10,6 +10,7 @@
 #include <iostream>
 #include <iterator>
 #include <stdexcept>
+#include <type_traits>
 #include <vector>
 
 namespace {
@@ -78,10 +79,16 @@ void stereo(const char *path, std::ostream &witness) {
     using namespace ps2::iop::native_adx;
     std::ifstream input(path, std::ios::binary);
     const std::vector<std::uint8_t> bytes{std::istreambuf_iterator<char>(input), {}};
-    Source source{bytes.size(), [&](std::uint64_t offset, std::span<std::uint8_t> out) {
-        if (offset > bytes.size() || out.size() > bytes.size() - offset) return false;
-        std::copy_n(bytes.data() + offset, out.size(), out.data());
-        return true;
+    // Build the identical PCM workload against the old copying and current
+    // window-based Source signatures; both adapters expose these same bytes.
+    Source source{bytes.size(), [&](std::uint64_t offset, auto request) {
+        if constexpr (std::is_integral_v<decltype(request)>) {
+            return std::span(bytes).subspan(offset);
+        } else {
+            if (offset > bytes.size() || request.size() > bytes.size() - offset) return false;
+            std::copy_n(bytes.data() + offset, request.size(), request.data());
+            return true;
+        }
     }};
     std::array<std::int16_t, 8192> pcm;
     const auto start = Clock::now();
