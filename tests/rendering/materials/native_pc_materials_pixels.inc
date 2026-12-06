@@ -169,7 +169,7 @@ At1VkEncoder encode(bool clear_target=true,unsigned clear_color=background,bool 
                 std::uint8_t(clear_color),std::uint8_t(clear_color>>8),
                 std::uint8_t(clear_color>>16),std::uint8_t(clear_color>>24)};
             motion_begin_native(*SC.gen,opening);
-            SC.gen->pending_visual.reset();SC.gen->visual_dirty=false;
+            SC.gen->pending_visual.reset();SC.gen->discard_deferred();
         }
     }
     hw::scene_encode(encoder,~0u);

@@ -1522,7 +1522,11 @@ At1VkTexture feedback_image(At1VkDevice device,unsigned width,unsigned height,At
     return image;
 }
 
+struct Gen;
 struct SceneDepth {
+    // Banks with complete, unpainted source compositions, in write order.
+    // The bank unregisters before releasing this owner or its color storage.
+    std::vector<Gen *> pending_banks;
     std::shared_ptr<const SceneSurfaceValue> saved;
     std::array<SceneCheckpointPlane,2> checkpoint_z;
     bool backdrop_depth_clear{};
@@ -1636,7 +1640,6 @@ std::uint32_t screen_depth_upper_bound(const std::uint32_t *setup) noexcept {
     return setup[49] ? setup[23] : std::min(setup[48],setup[23]);
 }
 
-struct Gen;
 class SceneBindings;
 struct WorldFloorClip;
 
@@ -2530,12 +2533,21 @@ struct Gen {
     OwnedScene::SourcePaint source_paint;
     std::shared_ptr<const OwnedScene> published_scene;
     std::shared_ptr<const OwnedScene> pending_visual;
-    bool visual_dirty{};
-    std::uint64_t pending_depth_revision{};
-    void defer_motion() {
+    bool visual_dirty{},color_retired{};
+    void discard_deferred() {
+        if (visual_dirty && depth_owner) std::erase(depth_owner->pending_banks,this);
+        visual_dirty=false;
+    }
+    void defer_visual(std::shared_ptr<const OwnedScene> scene) {
+        auto &banks=depth_owner->pending_banks;
+        if (banks.empty() || banks.back()!=this) {
+            discard_deferred();
+            if (!banks.empty() && banks.back()->color_retired)
+                banks.back()->discard_deferred();
+            banks.push_back(this);
+        }
         source_paint={};
-        pending_visual=motion->native;
-        pending_depth_revision=motion->depth_revision;
+        pending_visual=std::move(scene);
         visual_dirty=true;
     }
     // Index of the latest queued read, invalidated by a new operation on this
@@ -2621,12 +2633,14 @@ struct Gen {
         g_scene_shadow_bytes-=std::exchange(source_snapshot_bytes,0);
     }
     ~Gen() {
+        discard_deferred();
         if (ordered_feedback) memlog::del_group(ordered_feedback);
         release_source_snapshot();
     }
 };
 
 void materialize_visual_surface(At1VkEncoder,Gen &,bool observed=false);
+void materialize_shared_depth(At1VkEncoder,SceneDepth &);
 
 void pointer_color_write(Gen &g,std::uint64_t source) {
     g.checkpoint_color={};
@@ -2689,7 +2703,8 @@ struct LOp {
 };
 
 bool retains_raster_draw(const LOp &op) {
-    return op.kind==LOp::Draw && op.g->motion && op.g->motion->native && !op.motion_clear &&
+    return op.kind==LOp::Draw && op.g->motion && op.g->motion->native &&
+        op.g->motion->depth_revision==op.g->depth_owner->motion_revision && !op.motion_clear &&
         !op.clear && !op.clear_color && !op.clear_depth && !op.motion_seed &&
         !op.sampled_color && (!op.src || (op.src==op.g && op.src_frozen));
 }
@@ -2982,7 +2997,6 @@ struct SceneWork {
         } prefixes;
     } replay_scratch;
     std::unique_ptr<ReplayFeedback> source_replay;
-    std::unique_ptr<Gen> historical_color_depth;
     // Consecutive Screen reads in one source encoder can extend the three
     // actual output planes. Any intervening physical write ends the proof.
     struct AppliedRaster {
@@ -3540,7 +3554,7 @@ void reset_motion_proof() noexcept {
     // Keep leased slots across cuts; a new epoch cannot allocate over the budget.
     if (LV.motion_epoch!=UINT64_MAX) ++LV.motion_epoch;
     const auto reset=[](Gen &g) {
-        g.uniform_alpha.reset();g.masked_canvas_ink=false;g.motion.reset();g.published_scene.reset();g.pending_visual.reset();g.visual_dirty=false;
+        g.uniform_alpha.reset();g.masked_canvas_ink=false;g.motion.reset();g.published_scene.reset();g.pending_visual.reset();g.discard_deferred();
         g.checkpoint_color={};
         if(g.depth_owner)g.depth_owner->checkpoint_z={};
     };
@@ -3672,6 +3686,7 @@ void copy_snapshot_box(At1VkEncoder encoder,scene_snapshot_batch::Rect box,
 
 bool motion_snapshot_seed(At1VkEncoder enc,Gen &g) {
     materialize_visual_surface(enc,g);
+    materialize_shared_depth(enc,*g.depth_owner);
     auto &replay=*g.motion->native;
     const auto &z=*g.depth_owner;
     const auto known=z.integer_pending() ? std::optional<SeedDepthValue>{} :
@@ -12226,8 +12241,8 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         if (color && !color_snapshot) color_snapshot=pool.image(pool.color,At1VkTextureFormat_RGBA8Unorm);
         if (depth && !depth_snapshot) depth_snapshot=pool.image(pool.depth,At1VkTextureFormat_R32Uint);
     };
-    // Physical readbacks have independently owned depth history; only the
-    // ordinary display recording publishes a cache after queue submission.
+    // Source banks share their ordered depth owner. Display recordings
+    // publish a reusable prefix only after queue submission.
     const bool cache_prefix=!physical && !applied && !draw_frame && geometry->field_prefix &&
         (at1VkTextureGetUsage(output.depth())&At1VkTextureUsage_CopySrc) &&
         (at1VkTextureGetUsage(output.color())&At1VkTextureUsage_CopySrc);
@@ -12963,47 +12978,26 @@ bool has_clear_only(const Gen &surface) {
     return surface.depth_owner && surface.visual_dirty && scene && !scene->seed && scene->actions.empty();
 }
 
-void materialize_visual_surface(At1VkEncoder encoder,Gen &surface,bool observed) {
-    if (!surface.visual_dirty) return;
+static void paint_source_bank(At1VkEncoder encoder,Gen &surface,bool observed) {
     surface.checkpoint_color={};
     LV.encoded_work=true;
     const auto scene=surface.pending_visual;
     if (!scene)throw std::runtime_error("Missing visual surface owner");
     scene->prepare_source();
-    // Readback of an older color must run its original depth tests without
-    // replaying them into a sibling's newer shared depth. This private Z is
-    // used only while actually painting such a color, in normal queue order.
-    Gen *physical=&surface;
-    const bool current_z=surface.pending_depth_revision==surface.depth_owner->motion_revision;
-    if(!current_z) {
-        auto &scratch=LV.historical_color_depth;
-        if(!scratch || scratch->w!=surface.w || scratch->h!=surface.h) {
-            auto g=std::make_unique<Gen>();
-            g->w=surface.w;g->h=surface.h;
-            make_depth(*g);
-            if(!g->depth || !g->depth_owner->integer)
-                throw std::runtime_error("Cannot acquire historical color replay depth");
-            scratch=std::move(g);
-        }
-        physical=scratch.get();
-        physical->id=surface.id;physical->logical_w=surface.logical_w;physical->logical_h=surface.logical_h;
-        physical->widescreen=surface.widescreen;physical->x_scale=surface.x_scale;physical->scale=surface.scale;
-        physical->surface_layout=surface.surface_layout;
-    }
     const auto output=::at1::vulkan_scene::VisualTarget::retain(
         {scene->layout_generation,std::uint32_t(surface.w),std::uint32_t(surface.h)},
-        surface.id,surface.color,physical->depth,0xffffffu,surface.x_scale);
+        surface.id,surface.color,surface.depth,0xffffffu,surface.x_scale);
     // A stream consisting entirely of static Screen draws has one bounds
     // entry per action. A World, source snapshot or timed event must replay
     // from its authored seed, as must a gather wave spanning the boundary.
     const bool raster=scene->geometry->bounds.size()==scene->actions.size() && scene->geometry->fields.empty();
     const auto prior=std::exchange(LV.applied_raster,{});
     std::optional<std::size_t> applied;
-    if (current_z && raster && prior.matches(encoder,surface)) {
+    if (raster && prior.matches(encoder,surface)) {
         if (prior.scene==scene.get()) applied=prior.draws;
         else if (!prior.scene && !scene->seed && scene->clear==std::array<std::uint8_t,4>{}) applied=0;
     }
-    if (!scene->record(scene->source_time_ns,encoder,*output,physical,applied,nullptr,&surface.source_paint))
+    if (!scene->record(scene->source_time_ns,encoder,*output,&surface,applied,nullptr,&surface.source_paint))
         throw std::runtime_error("Native visual surface materialization failed");
     surface.source_paint.scene=scene;
     // A source reader can also follow the display seal in the same command
@@ -13014,9 +13008,28 @@ void materialize_visual_surface(At1VkEncoder encoder,Gen &surface,bool observed)
         sealed->source_content=surface.source_paint.content;
     }
     surface.backdrop_pixels={};
-    if(current_z)surface.depth_owner->backdrop_depth_clear=has_clear_only(surface);
-    if (current_z && observed && raster) LV.applied_raster={encoder,surface,scene.get(),scene->actions.size()};
-    surface.visual_dirty=false;
+    surface.depth_owner->backdrop_depth_clear=has_clear_only(surface);
+    if (observed && raster) LV.applied_raster={encoder,surface,scene.get(),scene->actions.size()};
+    surface.discard_deferred();
+}
+
+// A physical Z consumer finishes all preceding producers. A color-only
+// reader stops at its bank, leaving newer compositions deferred. Painting
+// in source order lets every recipe use the game's canonical D32 and R32.
+void materialize_visual_surface(At1VkEncoder encoder,Gen &surface,bool observed) {
+    if (!surface.visual_dirty) return;
+    auto &banks=surface.depth_owner->pending_banks;
+    for (;;) {
+        if (banks.empty()) throw std::logic_error("Deferred source has no ordered depth owner");
+        auto *next=banks.front();
+        paint_source_bank(encoder,*next,observed && next==&surface);
+        if (next==&surface) return;
+    }
+}
+
+void materialize_shared_depth(At1VkEncoder encoder,SceneDepth &depth) {
+    if (!depth.pending_banks.empty())
+        materialize_visual_surface(encoder,*depth.pending_banks.back());
 }
 
 } // namespace live
@@ -13377,9 +13390,13 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
             if (op.g->depth_owner!=op.src->depth_owner) break;
             op.g->motion=std::move(op.src->motion);
             op.g->pending_visual=op.src->pending_visual;
-            op.g->pending_depth_revision=op.src->pending_depth_revision;
             op.g->published_scene=op.src->published_scene;
-            op.g->visual_dirty=op.src->visual_dirty;
+            if ((op.g->visual_dirty=std::exchange(op.src->visual_dirty,false))) {
+                // Ordered source reads of the old generation precede its fork.
+                // Subsequent reads name this new color at the same Z frontier.
+                auto &banks=op.g->depth_owner->pending_banks;
+                std::replace(banks.begin(),banks.end(),op.src,op.g);
+            }
             op.g->motion_clean_color=op.src->motion_clean_color;
             op.g->motion_alpha_from_mover=op.src->motion_alpha_from_mover;
             op.g->motion_refusal=op.src->motion_refusal;
@@ -13389,6 +13406,12 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
             op.src->motion.reset();
             break;
         default: break;
+        }
+        if (op.g && op.g->motion && op.g->depth_owner &&
+            op.g->motion->depth_revision!=op.g->depth_owner->motion_revision &&
+            (op.kind==LOp::World || op.kind==LOp::Authored || op.kind==LOp::Draw || op.kind==LOp::SceneCanvas)) {
+            op.g->motion_refusal="shared-depth-intervening-write";
+            op.g->motion.reset();
         }
         if (op.snapshot_consumer_distance) {
             required_end=std::max(required_end,LV.cursor+op.snapshot_consumer_distance);
@@ -13419,6 +13442,11 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                 close_world();check_world();materialize_visual_surface(enc,*surface,op.kind==LOp::VisualResolve);
             }
         };
+        const auto resolve_depth=[&](Gen *surface) {
+            if (surface && surface->depth_owner && !surface->depth_owner->pending_banks.empty()) {
+                close_world();check_world();materialize_shared_depth(enc,*surface->depth_owner);
+            }
+        };
         if(op.src && op.src!=op.g && op.kind!=LOp::SceneFork && op.kind!=LOp::SurfaceResize)resolve(op.src);
         if(op.g && (op.kind==LOp::Copy || op.kind==LOp::SourceCopy || op.kind==LOp::VisualResolve))resolve(op.g);
         bool authored_depth=op.surface_layout.depth;
@@ -13446,10 +13474,11 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                 if (!surface.motion || !surface.motion->native) throw std::runtime_error("Authored visual owner unavailable");
                 auto &scene=*surface.motion->native;
                 scene.source_time_ns=std::max(scene.source_time_ns,work.motion->time_ns);
-                surface.defer_motion();
+                surface.defer_visual(surface.motion->native);
                 break;
             }
             resolve(op.g);
+            resolve_depth(op.g);
             const auto record=work.record;
             using Recording=::at1::vulkan_scene::EffectRenderer::Recording;
             static_assert(kSceneAuthoredLimit<=::at1::vulkan_scene::EffectRenderer::max_recordings);
@@ -13505,6 +13534,7 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
         case LOp::SourceCopy:
         case LOp::Copy: {  // source and destination reads own independent ordered snapshots
             if (!op.rect[2] || !op.rect[3]) break;
+            if (op.kind==LOp::Copy || op.copy_exact_depth) resolve_depth(op.g);
             LV.encoded_work=true;
 
             if (op.kind==LOp::SourceCopy && op.g->motion && op.g->motion->native) {
@@ -13870,12 +13900,13 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
             bool reuse=false;
             const auto capture=retain_scene_canvas(op,scene_data,reuse);
             if (capture) {
-                surface.defer_motion();
+                surface.defer_visual(surface.motion->native);
                 if (reuse)break;
             } else {
                 // Only direct ink writes this physical color bank. Capturing
                 // or appending retained ink leaves the backdrop and shared Z
                 // intact until an actual reader materializes the composition.
+                resolve(&surface);
                 surface.backdrop_pixels={};
             }
 
@@ -13911,6 +13942,7 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
             };
             consume(op.src,color || (retained && !replaced.color) || (source && source==op.src));
             if(op.resize_depth!=op.src)consume(op.resize_depth,source!=nullptr);
+            resolve_depth(source);
             if(!color && !source)break;
             LV.encoded_work=true;
             const auto chart=[](const Gen &g) {
@@ -13937,7 +13969,8 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
             auto &prior=g.backdrop_pixels;
             const auto &words=op.rgb24;
             const auto clear=has_clear_only(g) ? std::optional{g.pending_visual->clear} : std::nullopt;
-            const bool depth_ready=clear && g.depth_owner->backdrop_depth_clear;
+            const bool depth_ready=clear && g.depth_owner->backdrop_depth_clear &&
+                g.depth_owner->pending_banks.size()==1;
             // The import replaces the ordered color owner, not just its pixels.
             // Earlier queued commands can have created a new tape after the
             // admission-time reset in scene_surface_rgb24(). A later Canvas
@@ -13946,7 +13979,7 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                 g.motion.reset();
                 g.pending_visual.reset();
                 g.published_scene.reset();
-                g.visual_dirty=false;
+                g.discard_deferred();
                 g.requires_visual_scene=false;
                 g.motion_clean_color={};
                 g.motion_refusal="native-rgb24-write";
@@ -13959,7 +13992,7 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
             // A raw RGB image can discard fragments outside its chart and both
             // import programs mask alpha. The attachment clear supplies those
             // lanes directly when the shared depth already contains its clear.
-            if (depth_ready) g.visual_dirty=false;
+            if (depth_ready) g.discard_deferred();
             else resolve(&g);
             prior={};
             if(words && clear)prior={words,g.x_scale,op.rgb24_surround,*clear};
@@ -14022,7 +14055,7 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
             const At1VkExtent3D size = {static_cast<std::uint32_t>(op.g->w),static_cast<std::uint32_t>(op.g->h),1};
             LV.encoded_work=true;
             at1VkEncoderCopyTextureToTexture(enc,&from,&to,&size);
-            op.g->visual_dirty=false;
+            op.g->discard_deferred();
             if (trace_copies) {
                 ++copy_count[5];
                 copy_bytes[5] += pixels*4;
@@ -14064,17 +14097,18 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                 visual_state::remember_camera(frame.camera_sources,*state);
             }
             frame.source_time_ns=std::max(frame.source_time_ns,node.source.object.source.camera.time.time_ns);
-            g.defer_motion();
+            g.defer_visual(g.motion->native);
             break;
         }
         case LOp::Draw: {
             Gen &g = *op.g;
             if (op.motion_clear) {
-                g.visual_dirty=false;g.pending_visual.reset();
+                g.discard_deferred();g.pending_visual.reset();
                 if(!motion_write(op,op.surface_layout.depth))throw std::runtime_error("Stale visual clear");
                 motion_mark_written(op);
                 motion_begin_native(g,op);
                 if (op.overwrite_canvas_bank) {
+                    resolve_depth(&g);
                     // The CT24 writer covers the physical bank and both depth planes.
                     // A discrete scanout can retain that bank after the tape is replaced.
                     const auto &rgba=*op.motion_clear;
@@ -14096,7 +14130,7 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                     LV.encoded_work=true;
                     LV.applied_raster={enc,g,g.motion->native.get(),0};
                 }
-                g.defer_motion();
+                g.defer_visual(g.motion->native);
                 const ResourcePrefixStamp prefix{op.motion_epoch,op.picture_layout};
                 g.motion_clean_color=prefix;g.depth_owner->motion_clean_z=prefix;g.motion_alpha_from_mover=false;
                 break;
@@ -14117,14 +14151,14 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                     const bool destination=(run.look.native_compose && !setup[51]) || run.look.gs_source_over;
                     scene.hold_draw({run,0,std::move(texture),op.src!=nullptr,destination},setup,vertices);
                 }
-                g.defer_motion();
+                g.defer_visual(g.motion->native);
                 break;
             } else resolve(&g);
             g.backdrop_pixels={};
             if (g.depth_owner)g.depth_owner->backdrop_depth_clear=false;
             // A physical resource writer replaces the previous publication.
             // Only a newly owned composition may be selected after this write.
-            g.published_scene.reset();g.pending_visual.reset();g.visual_dirty=false;
+            g.published_scene.reset();g.pending_visual.reset();g.discard_deferred();
             LV.encoded_work=true;
             prepare_raster();
             // Plan a bounded group of adjacent draws before beginning the
@@ -14166,6 +14200,17 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                     run_count+=next.run_count;
                     ++LV.cursor;
                 }
+            }
+            if (g.depth_owner && !g.depth_owner->pending_banks.empty()) {
+                const auto uses_depth=[&](const LOp *draw) {
+                    if (draw->clear || draw->clear_depth || draw->surface_layout.depth) return true;
+                    const auto runs=std::span(LV.runs).subspan(draw->run_first,draw->run_count);
+                    return std::ranges::any_of(runs,[&](const Run &run) {
+                        return scene_attachment_writes(texture_setup(run).second).needs_depth;
+                    });
+                };
+                if (std::ranges::any_of(std::span(ordered).first(op_count),uses_depth))
+                    resolve_depth(&g);
             }
             const bool live_exact_depth=compare_group==&op && z_compare[0]==ZCompare::live_integer;
             struct DrawItem {
@@ -14665,9 +14710,20 @@ void scene_submitted() {
     };
     std::uint64_t pooled_bytes=0;
     for (const auto &spare:LV.recycled) if (spare) pooled_bytes+=bytes(*spare);
+    std::vector<std::unique_ptr<Gen>> depth_writers;
     for (auto &retired:LV.retired) {
-        if (!retired || retired->obsolete_extent) continue;
+        if (!retired) continue;
+        // The last writer can outlive its color registration while another
+        // bank still owns this Z. Its recipe alone can reconstruct that Z.
+        if (retired->visual_dirty && retired->depth_owner.use_count()>1 &&
+            retired->depth_owner->pending_banks.back()==retired.get()) {
+            retired->color_retired=true;
+            depth_writers.push_back(std::move(retired));
+            continue;
+        }
+        if (retired->obsolete_extent) continue;
         // A spare allocation is not the former checkpoint owner.
+        retired->discard_deferred();
         retired->checkpoint_color={};
         if(retired->depth_owner && retired->depth_owner.use_count()==1)
             retired->depth_owner->checkpoint_z={};
@@ -14680,7 +14736,6 @@ void scene_submitted() {
         // plane's worth of the spare budget.
         if (retired->depth_owner.use_count()>1) {
             retired->depth_owner.reset();
-            retired->depth=nullptr;
             retired->depth=nullptr;
         }
         const auto retired_bytes=bytes(*retired);
@@ -14699,7 +14754,8 @@ void scene_submitted() {
         *slot=std::move(retired);
         pooled_bytes+=retired_bytes;
     }
-    LV.retired.clear();
+    if (depth_writers.empty()) LV.retired.clear();
+    else LV.retired=std::move(depth_writers);
 }
 
 void scene_shutdown(bool descriptor_caches_alive) noexcept {
@@ -14722,7 +14778,7 @@ void scene_shutdown(bool descriptor_caches_alive) noexcept {
     LV.world_sample_pose_pages={}; LV.world_indirect_input_pages={};
     reset_physical_prefix();
     LV.capture_receipt.reset();
-    LV.feedback_resources={}; LV.canvas_storage={}; LV.replay_scratch={}; LV.source_replay.reset(); LV.historical_color_depth.reset();
+    LV.feedback_resources={}; LV.canvas_storage={}; LV.replay_scratch={}; LV.source_replay.reset();
     LV.retired.clear(); LV.recycled={}; LV.material_sources.clear();
     LV.shadows.clear();
     for (auto &slot:LV.free_sources) slot.storage.reset();

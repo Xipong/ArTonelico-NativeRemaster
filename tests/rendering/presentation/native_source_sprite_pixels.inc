@@ -353,8 +353,8 @@ static void retained_sprite_damage_pixels() {
         const auto reference=paint(*screen,nullptr);
         auto bank=make_gen(width,height,width,height);
         bank->x_scale=screen->projection;
-        bank->published_scene=bank->pending_visual=screen;
-        bank->visual_dirty=true;
+        bank->published_scene=screen;
+        bank->defer_visual(screen);
         LOp seal{};
         seal.g=bank.get();seal.picture=1;seal.picture_layout=layout;seal.motion_epoch=LV.motion_epoch;
         const auto enc=at1VkBeginEncoding(g_device);
@@ -396,7 +396,7 @@ static void retained_sprite_damage_pixels() {
 
         auto bank=make_gen(width,height,width,height);
         bank->x_scale=second->projection;
-        bank->pending_visual=second;bank->visual_dirty=true;
+        bank->defer_visual(second);
         auto scene_a=at1VkBeginDeferredEncoding(g_device);
         need(scene_a && at1VkEncoderSealPendingUploads(scene_a),"seal the visual source dependency");
         ::at1::vulkan::UploadStream stream(g_device);
@@ -521,8 +521,8 @@ static void retained_sprite_damage_pixels() {
         const auto full=paint(*source,nullptr,false,1);
         auto bank=make_gen(width,height,width,height);
         const auto color=color_lease(*bank);
-        bank->pending_visual=source;
-        bank->requires_visual_scene=bank->visual_dirty=true;
+        bank->defer_visual(source);
+        bank->requires_visual_scene=true;
         source->source_time_ns=1;
         LOp seal{};
         seal.g=bank.get();seal.picture=81;seal.picture_layout=layout;

@@ -2077,9 +2077,9 @@ void scene_fork_liveness_fixture() {
         begin.picture_layout=layout;
         begin.motion_clear=std::array<std::uint8_t,4>{0x0d,0x17,0x32,0x9a};
         motion_begin_native(*old,begin);
-        old->pending_visual=old->motion->native;
+        old->defer_visual(old->motion->native);
         old->motion->native->source_time_ns=source_ns;
-        old->visual_dirty=old->requires_visual_scene=true;
+        old->requires_visual_scene=true;
         const auto output=gpu::make_buffer(4*plane*4,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
         emit(rgba,depth_rect,next_color,0,1);
         const auto bank=SC.gen.get();
@@ -2143,8 +2143,8 @@ void scene_fork_liveness_fixture() {
         seal.motion_clear=std::array<std::uint8_t,4>{0x0d,0x17,0x32,0x9a};
         motion_begin_native(*bank,seal);
         bank->motion->native->source_time_ns=source_ns;
-        bank->pending_visual=bank->motion->native;
-        bank->requires_visual_scene=bank->visual_dirty=true;
+        bank->defer_visual(bank->motion->native);
+        bank->requires_visual_scene=true;
         // A shared-depth write revokes the motion tape, not the pending color.
         bank->motion.reset();
         // A later layout can select this old color without changing the
@@ -2175,12 +2175,12 @@ void scene_fork_liveness_fixture() {
         }
         // A genuinely lost deferred owner must still fail closed.
         ++seal.picture;
-        bank->visual_dirty=true;
+        bank->defer_visual({});
         bool rejected=false;
         try { publish_visual_scene(seal); }
         catch (const std::runtime_error &) { rejected=true; }
         need(rejected,"reject a dirty surface with no authored composition");
-        bank->visual_dirty=false;
+        bank->discard_deferred();
         const auto output=gpu::make_buffer(2*plane*4,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
         copy_plane(encoder,output,presented->color,0);
         copy_plane(encoder,output,bank->color,1);
