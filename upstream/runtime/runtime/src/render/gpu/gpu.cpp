@@ -1098,8 +1098,13 @@ void on_error(At1VkDevice , At1VkErrorType type, At1VkStringView message, void *
     std::_Exit(EXIT_FAILURE);
 }
 
-void pump() {
-    if (g_device) at1VkDevicePoll(g_device, true, nullptr);
+void wait_for_readback(At1VkSubmissionIndex producing) {
+    if (!producing)throw std::logic_error("Native readback has no producing submission");
+    if (at1VkDeviceGetCompletedSubmissionIndex(g_device)>=producing)return;
+    at1VkDevicePoll(g_device,true,&producing);
+    require_live_device();
+    if (at1VkDeviceGetCompletedSubmissionIndex(g_device)<producing)
+        throw std::runtime_error("Native readback fence did not reach its producing submission");
 }
 
 // Observe native owners without changing submission or presentation scheduling.

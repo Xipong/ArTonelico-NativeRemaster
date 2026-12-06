@@ -159,10 +159,9 @@ public:
         at1VkEncoderCopyBufferToBuffer(encoder,pixels_,0,staging_,0,bytes);
     }
 
-    template<class Pump> bool read(At1VkSubmissionIndex producing,
-                                   std::vector<std::uint8_t> &output,Pump &&pump) {
-        if(!producing)throw std::logic_error("native capture has no producing submission");
-        while(at1VkDeviceGetCompletedSubmissionIndex(device_)<producing)pump();
+    template<class Wait> bool read(At1VkSubmissionIndex producing,
+                                   std::vector<std::uint8_t> &output,Wait &&wait) {
+        wait(producing);
         if(!at1VkBufferInvalidate(staging_,0,bytes))return false;
         const auto *pixels=at1VkBufferHostPointer(staging_);
         if(!pixels)return false;
