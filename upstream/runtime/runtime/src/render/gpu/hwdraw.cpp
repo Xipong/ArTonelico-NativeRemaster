@@ -8573,6 +8573,7 @@ static FieldMetadataGroups &source_field_metadata_groups() {
     return instance;
 }
 void reset_scene_binding_caches() {
+    world_uv_output_bindings.reset();
     source_scene_bindings().clear();
     world_scene_bindings().clear();
     world_candidate_bindings().clear();
@@ -14830,7 +14831,7 @@ void scene_shutdown(bool descriptor_caches_alive) noexcept {
     // namespace-owned scenes and allocations need this earlier retirement.
     // The host's explicit shutdown still owns the live descriptor caches.
     if (descriptor_caches_alive) reset_scene_binding_caches();
-    world_uv_output_bindings.reset();
+    else world_uv_output_bindings.reset();
     const auto release=[](auto &handle,auto destroy) {
         if (handle) destroy(std::exchange(handle,nullptr));
     };
