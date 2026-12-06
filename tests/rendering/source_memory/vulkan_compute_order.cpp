@@ -35,25 +35,7 @@ int main(int argc, char **argv) {
         (!software && info.deviceType == At1VkDeviceType_CPU)) return 4;
     std::fprintf(stderr, "%.*s\n", int(info.device.length), info.device.data);
 
-    auto shader_desc = AT1_VK_SHADER_MODULE_DESCRIPTOR_INIT;
-    shader_desc.code = text(grouped ? R"(
-@group(0) @binding(0) var<storage, read> a: array<u32>;
-@group(0) @binding(1) var<storage, read_write> b: array<u32>;
-@group(0) @binding(2) var<uniform> delta: u32;
-@compute @workgroup_size(64) fn step(@builtin(global_invocation_id) id: vec3u) {
-    b[id.x] = a[id.x] + delta;
-}
-@compute @workgroup_size(64) fn twice(@builtin(global_invocation_id) id: vec3u) {
-    b[id.x] = a[id.x] + 2u * delta;
-}
-)" : R"(
-@group(0) @binding(0) var<storage, read> a: array<u32>;
-@group(0) @binding(1) var<storage, read_write> b: array<u32>;
-@compute @workgroup_size(64) fn step(@builtin(global_invocation_id) id: vec3u) {
-    b[id.x] = a[id.x] + 1u;
-}
-)");
-    auto shader = at1VkCompileShader(device, &shader_desc);
+    auto shader = at1VkLoadShaderProgram(device, grouped ? At1VkShaderProgram_FixtureComputeGrouped : At1VkShaderProgram_FixtureComputeStep);
     auto pipeline_desc = AT1_VK_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
     pipeline_desc.compute.module = shader;
     pipeline_desc.compute.entryPoint = text("step");

@@ -32,6 +32,8 @@ struct Entry {
     bindings: &'static [(u32, u32, &'static str)],
 }
 
+include!("shader_fixtures.rs");
+
 const FULLSCREEN: Entry = Entry {
     name: "vertex", stage: "Vertex", file: "fullscreen.vert", bindings: &[],
 };
@@ -370,7 +372,8 @@ fn build_shader_programs(root: &std::path::Path) {
     let mut generated = String::new();
     let mut arms = String::new();
     let mut binaries = std::collections::BTreeMap::new();
-    for &(program, entries) in PROGRAMS {
+    let fixtures = if std::env::var_os("CARGO_FEATURE_SHADER_FIXTURES").is_some() { FIXTURE_PROGRAMS } else { &[] };
+    for &(program, entries) in PROGRAMS.iter().chain(fixtures.iter()) {
         let mut metadata = String::new();
         for entry in entries {
             let (id, actual) = if let Some((id, previous, actual)) = binaries.get(entry.file) {

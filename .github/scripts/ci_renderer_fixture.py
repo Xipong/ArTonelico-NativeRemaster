@@ -30,7 +30,7 @@ def _build_tests(sdk, target_dir):
         raise ValueError('Vulkan test source binding drift before compilation')
     manifest = staged / 'upstream/runtime/engine/vulkan/Cargo.toml'
     result = subprocess.run([
-        'cargo', 'test', '--manifest-path', str(manifest), '--locked', '--release',
+        'cargo', 'test', '--manifest-path', str(manifest), '--locked', '--release', '--features', 'shader-fixtures',
         '--lib', '--no-run', '--message-format=json', '--target-dir', str(target_dir),
     ], text=True, capture_output=True)
     print(result.stderr, end='', file=sys.stderr)

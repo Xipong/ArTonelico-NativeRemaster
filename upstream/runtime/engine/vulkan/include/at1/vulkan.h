@@ -865,6 +865,17 @@ typedef enum At1VkShaderProgram {
     At1VkShaderProgram_RasterScreenLocal = 15,
     At1VkShaderProgram_RasterCoveredField = 16,
     At1VkShaderProgram_RasterMapOrdered = 17,
+    /* SDK-only conformance programs; not present in the shipped registry. */
+    At1VkShaderProgram_FixtureComputeStep = 1000,
+    At1VkShaderProgram_FixtureComputeGrouped = 1001,
+    At1VkShaderProgram_FixtureBufferWrite = 1002,
+    At1VkShaderProgram_FixtureBufferRead = 1003,
+    At1VkShaderProgram_FixtureImageWrite = 1004,
+    At1VkShaderProgram_FixtureImageRead = 1005,
+    At1VkShaderProgram_FixtureReplayRead = 1006,
+    At1VkShaderProgram_FixtureRecycleRead = 1007,
+    At1VkShaderProgram_FixtureDepthRead = 1008,
+    At1VkShaderProgram_FixtureDepthWrite = 1009,
 } At1VkShaderProgram;
 
 typedef struct At1VkShaderModuleDescriptor {
