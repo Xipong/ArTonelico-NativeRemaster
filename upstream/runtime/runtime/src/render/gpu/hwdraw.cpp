@@ -10214,7 +10214,7 @@ bool apply_world_coverage(WorldPaint &paint,const WorldInstance &node,const pc_m
 }
 
 void mark_world_depth(SceneDepth &depth,const WorldInstance &node,const WorldDrawParameters &state,
-                      const scene_source::Camera &camera,const WorldPaint &paint,bool affine) {
+                      const WorldPaint &paint,bool affine,const auto &write_bounds) {
     const auto &sc=paint.scissor;
     scene_snapshot_batch::Rect bounds{sc[0],sc[1],sc[2],sc[3]};
     if (!bounds.area()) return;
@@ -10225,7 +10225,7 @@ void mark_world_depth(SceneDepth &depth,const WorldInstance &node,const WorldDra
     // every projected corner and the same rounding proof as slot repair.
     if (affine && sc==node.scissor && depth.needs_depth_bounds(bounds) && node.mesh->unit_w &&
         !state.parameters[2] && state.xy_kind[3]<2.f) {
-        bounds=world_sample_bounds<WorldBoundsUse::restore>(node,state,camera);
+        bounds=write_bounds();
         if (!bounds.area()) return;
     }
     depth.mark_native_depth_write(node.material->setup[23],true,bounds);
@@ -10302,7 +10302,7 @@ std::optional<bool> covered_field(At1VkEncoder encoder,SceneRenderPass &pass,Gen
 bool record_prepared_world(At1VkEncoder encoder,SceneRenderPass &world_pass,
         SceneBindings &transient_bindings,const WorldInstance &node,const WorldDrawPreparation &preparation,WorldPreparedNative &prepared,Gen &target,
         At1VkTexture color,At1VkTexture depth_view,
-        const scene_source::Camera &sample_camera,bool room_visible) {
+        const scene_source::Camera &sample_camera,bool room_visible,const auto &write_bounds) {
     auto paint=prepared.paint;
     if (room_visible && prepared.vertices<=6) paint.cull=false;
     if(!apply_world_coverage(paint,node,prepared.material,node.source,preparation.state,sample_camera)) {
@@ -10345,7 +10345,7 @@ bool record_prepared_world(At1VkEncoder encoder,SceneRenderPass &world_pass,
         for(paint.first=first;paint.first<first+prepared.vertices;paint.first+=paint.count)
             if(!world_pass.record(encoder,attachments,paint))return false;
     if(paint.writes&scene_snapshot_batch::depth)
-        mark_world_depth(*target.depth_owner,node,preparation.state,sample_camera,paint,(unsigned(preparation.state.xy_kind[2])&4u)==0);
+        mark_world_depth(*target.depth_owner,node,preparation.state,paint,(unsigned(preparation.state.xy_kind[2])&4u)==0,write_bounds);
     return true;
 }
 
@@ -10392,25 +10392,23 @@ bool field_rectangle_chart(const WorldDrawParameters &state,const scene_source::
 // Other World vertex programs can clip, reflect, expand or deform vertices.
 // Every admitted primitive uses the same mesh source and evaluated uniforms
 // as the draw below, including a change of resource at the sampled time.
-void include_world_writes(std::optional<scene_snapshot_batch::Rect> &area,const WorldInstance &node,
+std::optional<scene_snapshot_batch::Rect> projected_triangle_writes(const WorldInstance &node,
         const SceneWorldDraw &sample,const scene_source::Camera &camera,const WorldDrawParameters &state) {
     using Box=scene_snapshot_batch::Rect;
     const auto &mesh=*node.mesh->source;
     if(sample.object.program || sample.object.space!=scene_source::WorldSpace::world ||
        !node.mesh->unit_w || mesh.topology!=scene_source::WorldTopology::triangles ||
        mesh.count>24 || mesh.count!=node.mesh->count || mesh.count%3 ||
-       !WorldSnapshotProjection::supports(state) || !WorldSnapshotProjection::supports_field(state,camera)) {
-        area.reset();return;
-    }
+       !WorldSnapshotProjection::supports(state) || !WorldSnapshotProjection::supports_field(state,camera))return {};
     WorldSnapshotProjection projection(state,camera);
     const auto &s=node.scissor;
     const Box scissor{s[0],s[1],s[2],s[3]};
+    Box area{};
     for(unsigned i=0;i<mesh.count/3;++i) {
         const auto part=projection.primitive<true>(scissor,state,mesh,i).footprint.bounds;
-        if(part.area()) *area=scene_snapshot_batch::unite(*area,part);
+        if(part.area()) area=scene_snapshot_batch::unite(area,part);
     }
-    const auto pixels=std::uint64_t(state.parameters[1])*std::uint32_t(state.rect[2]);
-    if(area->area()>=pixels-pixels/4)area.reset();
+    return area;
 }
 
 // Only the non-particle, immutable local sampler returns the original draw.
@@ -10476,13 +10474,30 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
     }
     std::optional<WorldDrawParameters> evaluated;
     const auto &state=sampled_world_uniform(evaluated,node,sample,target,physical);
-    if(content_bounds && *content_bounds)include_world_writes(*content_bounds,node,sample,sample_camera,state);
+    // Color composition, slot repair and raw Z export observe writes from
+    // the same sampled mesh. Keep its conservative footprint for this draw.
+    using Box=scene_snapshot_batch::Rect;
+    std::optional<Box> write_footprint;
+    if(content_bounds && *content_bounds) {
+        write_footprint=projected_triangle_writes(node,sample,sample_camera,state);
+        if (!write_footprint)content_bounds->reset();
+        else if (write_footprint->area()) {
+            auto &area=**content_bounds;
+            area=scene_snapshot_batch::unite(area,*write_footprint);
+            const auto pixels=std::uint64_t(target.w)*target.h;
+            if(area.area()>=pixels-pixels/4)content_bounds->reset();
+        }
+    }
+    const auto write_bounds=[&] {
+        if(!write_footprint)write_footprint=world_sample_bounds<WorldBoundsUse::restore>(node,state,sample_camera);
+        return *write_footprint;
+    };
     if (suffix) {
         const auto &s=node.scissor;
         scene_snapshot_batch::Rect bounds{s[0],s[1],s[2],s[3]};
         if (!sample.object.program && sample.object.space!=scene_source::WorldSpace::particle &&
             node.mesh->unit_w && !state.floor_info[0] && !state.parameters[2] && state.xy_kind[3]<2.f)
-            bounds=world_sample_bounds<WorldBoundsUse::restore>(node,state,sample_camera);
+            bounds=write_bounds();
         if (bounds.area()) *suffix=scene_snapshot_batch::unite(*suffix,bounds);
     }
     const bool held=&state==&preparation.state;
@@ -10501,7 +10516,7 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
        world_uses_pc_material(preparation.prepared_native->material,*target.depth_owner,node.material->setup[23])) {
         ++uploads.prepared_worlds;
         const auto recorded=record_prepared_world(encoder,world_pass,transient_bindings,node,preparation,*preparation.prepared_native,target,
-            color,depth_view,sample_camera,room_visible);
+            color,depth_view,sample_camera,room_visible,write_bounds);
 #ifdef _WIN32
         if(recorded)observe_player(preparation.prepared_native->paint.writes&scene_snapshot_batch::color);
 #endif
@@ -10734,7 +10749,7 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
             for(paint.first=0;paint.first<draw_count;paint.first+=paint.count)
                 if(!world_pass.record(encoder,attachments,paint)) throw std::runtime_error("Cannot record World attachment or indirect batch");
         if(paint.writes&scene_snapshot_batch::depth)
-            mark_world_depth(depth,node,state,sample_camera,paint,path==WorldPath::field && !clipped);
+            mark_world_depth(depth,node,state,paint,path==WorldPath::field && !clipped,write_bounds);
 #ifdef _WIN32
         observe_player(observe_rgb);
 #endif
