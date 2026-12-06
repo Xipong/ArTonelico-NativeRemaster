@@ -469,7 +469,7 @@ class InstalledSource(Source):
         if len(elf) != installed.ELF_BYTES or digest(elf) != installed.ELF_SHA256:
             raise FormatError("Installed boot.elf does not match the Japanese retail source")
         self.entries = read_elf_index(elf, installed.ARCHIVE_BYTES)
-        receipt = installed.validate(self.asset_root)
+        receipt = installed.validate(self.asset_root, self.executable)
         self.binding = source_binding("SLPS_256.04", elf, receipt["archive_sha256"], self.entries)
         self.file_hashes = {item["path"]: item["sha256"] for item in receipt["files"]}
 

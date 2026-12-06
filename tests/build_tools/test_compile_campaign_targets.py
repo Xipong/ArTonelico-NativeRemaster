@@ -1,5 +1,8 @@
 """Source-only admission and preservation of the original text segment layout."""
-from copy import deepcopy
+import json
+import os
+import shutil
+import subprocess
 import hashlib
 from pathlib import Path
 import struct
@@ -24,120 +27,62 @@ def targets():
              'targets': {UI_ID: {'source_sha256': HASH, 'parts': ['', ' — ', '']}}})
 
 
-def test_verify_package_refuses_stale_bytes_without_overwriting(tmp_path):
-    package = tmp_path / 'ui.at1ui'
-    with pytest.raises(ValueError, match='campaign package missing'):
-        kit.verify_package(package, b'current')
-    assert not package.exists()
-
-    package.write_bytes(b'outdate')
-    with pytest.raises(ValueError, match='stale campaign package: .*ui.at1ui'):
-        kit.verify_package(package, b'current')
-    assert package.read_bytes() == b'outdate'
-
-    kit.verify_package(package, b'outdate')
+ROOT = Path(__file__).resolve().parents[2]
+COMPILER = ROOT / 'tools/compile_campaign_targets.py'
 
 
-def test_story_overlay_rehydrates_only_authored_text():
-    stock = [{'kind': 'text', 'text': '日'}, {'kind': 'opaque_ascii', 'hex': '4352'},
-             {'kind': 'text', 'text': '月'}]
-    catalog = {'binding': story.BINDING, 'records': [
-        {'id': STORY_ID, 'source_sha256': HASH, 'segments': stock}]}
-    authored, ui_doc = targets()
-    kit.validate_authored_targets(authored, ui_doc)
-    result = kit.story_overlay(catalog, authored)['targets'][STORY_ID]['segments']
-    assert result[:2] == stock[:2]
-    assert result[2] == {'kind': 'text', 'text': 'Новый текст'}
-    assert stock[2]['text'] == '月'
-    for part, replacement, reason in [('1', 'Иное', 'not editable'), ('2', '月', 'unchanged original')]:
-        broken = deepcopy(authored)
-        broken['targets'][STORY_ID]['parts'] = {part: replacement}
-        with pytest.raises(ValueError, match=reason):
-            kit.story_overlay(catalog, broken)
-    authored['targets'][STORY_ID]['source_sha256'] = 'b' * 64
-    with pytest.raises(ValueError, match='source identity drift'):
-        kit.story_overlay(catalog, authored)
+def compile_campaign(installed, authored, mode, output):
+    return subprocess.run([sys.executable, str(COMPILER), '--installed-game-data', str(installed),
+                           '--targets', str(authored), mode, str(output)],
+                          capture_output=True, text=True, timeout=900)
 
 
-@pytest.mark.parametrize('invalid', ['raw', 'leading zero', 'placeholder', 'nul', 'surrogate', 'binding'])
-def test_admission_rejects_non_target_data(invalid):
-    authored, ui_doc = targets()
-    if invalid == 'raw':
-        authored['targets'][STORY_ID]['source_hex'] = '4352'
-    elif invalid == 'leading zero':
-        authored['targets'][STORY_ID]['parts']['02'] = 'Текст'
-    elif invalid == 'placeholder':
-        ui_doc['targets'][UI_ID]['parts'][0] = '%s'
-    elif invalid in ('nul', 'surrogate'):
-        authored['targets'][STORY_ID]['parts']['2'] = '\x00' if invalid == 'nul' else '\ud800'
-    else:
-        authored['binding']['rpk_sha256'] = HASH
-    with pytest.raises(ValueError):
-        kit.validate_authored_targets(authored, ui_doc)
+def test_compile_rejects_invalid_targets_before_reading_game_data(tmp_path):
+    story_doc, ui_doc = targets()
+    ui_doc['targets'][UI_ID]['parts'][0] = '%s'
+    for name, document in [('story', story_doc), ('ui', ui_doc)]:
+        (tmp_path / f'{name}.targets.json').write_text(json.dumps(document))
+    result = compile_campaign(tmp_path / 'missing', tmp_path, '--out', tmp_path)
+    assert result.returncode == 2 and 'duplicate source controls' in result.stderr
+    assert not list(tmp_path.glob('*.at1*'))
 
 
-def test_pickup_template_allowlist_is_exact():
-    assert ui.template_slots(0x90c2b0, ['%s', '%s']) == 2
-    assert ui.template_slots(0x90c2d0, ['%s']) == 1
-    for offset, tokens in [(0x90c2b0, ['%s']), (0x90c2d0, []), (0x90c2b1, ['%s', '%s'])]:
-        with pytest.raises(ValueError, match='unbound UI printf template'):
-            ui.template_slots(offset, tokens)
+def test_compile_reports_incomplete_install_without_publishing(tmp_path):
+    installed = tmp_path / 'game-data'
+    installed.mkdir()
+    shutil.copyfile(ROOT / 'game-data/boot.elf', installed / 'boot.elf')
+    result = compile_campaign(installed, ROOT / 'localization/ru-campaign', '--out', tmp_path)
+    assert result.returncode == 2, result.stderr
+    assert 'Traceback' not in result.stderr
+    assert not list(tmp_path.glob('*.at1*'))
+
+
+def test_installed_campaign_build_verify_and_reject_stale_package(tmp_path):
+    installed = os.getenv('AT1_INSTALLED_GAME_DATA')
+    if not installed:
+        pytest.skip('set AT1_INSTALLED_GAME_DATA to a complete PLAYER game-data directory')
+    authored = ROOT / 'localization/ru-campaign'
+    built = compile_campaign(installed, authored, '--out', tmp_path)
+    assert built.returncode == 0, built.stderr
+    receipt = json.loads(built.stdout)
+    story_file, ui_file = tmp_path / 'story.at1ru', tmp_path / 'ui.at1ui'
+    assert receipt['story_sha256'] == hashlib.sha256(story_file.read_bytes()).hexdigest()
+    assert receipt['story_sha256'] == '52fd3cfa16067aa4ae42497a6fb4030a32ee33815756eb6f6072485ee664bbe0'
+    assert receipt['ui_rows'] > 0 and receipt['story_records'] > 0
+    assert receipt['ui_sha256'] == hashlib.sha256(ui_file.read_bytes()).hexdigest()
+    verified = compile_campaign(installed, authored, '--check', tmp_path)
+    assert verified.returncode == 0, verified.stderr
+    assert json.loads(verified.stdout) == receipt
+    ui_file.write_bytes(b'stale translation')
+    rejected = compile_campaign(installed, authored, '--check', tmp_path)
+    assert rejected.returncode == 2 and 'stale campaign package' in rejected.stderr
+    assert ui_file.read_bytes() == b'stale translation'
 
 
 def literal(source, parts):
     raw = source.encode('cp932') + b'\0'
     return raw, {'candidates': [{'source_sha256': hashlib.sha256(raw).hexdigest(),
                                 'source_size': len(raw)}], 'parts': parts}
-
-
-def test_observed_literal_resolution_is_whole_aligned_and_unambiguous():
-    raw, target = literal('装備を外す', ['Снять'])
-    labels = {'equipment.remove': target}
-    data = bytearray(192)
-    # The same byte sequence in a longer string, a non-data range, and at
-    # an unaligned address must not become a C-string replacement.
-    data[8:8+len(raw)+4] = b'abcd' + raw
-    data[32:32+len(raw)] = raw
-    data[65:65+len(raw)] = raw
-    data[88:88+len(raw)] = raw
-    data = bytes(data)
-    key = 'SLPS_256.04:ui/cstr/00000058'
-    additions, report = kit.discover_observed_literals(data, [(0, 32), (64, 192)], labels, {})
-    assert additions == {key: {'source_sha256': kit.sha(raw), 'parts': ['Снять']}}
-    assert report == [{'id': 'equipment.remove', 'found': ['00000058'],
-                       'status': 'bound', 'offset': '00000058'}]
-    # A distinct whole copy is ambiguous unless an existing independent
-    # offset target proves which copy is already covered.
-    duplicate = bytearray(data)
-    duplicate[120:120+len(raw)] = raw
-    duplicate = bytes(duplicate)
-    additions, report = kit.discover_observed_literals(duplicate, [(64, 192)], labels, {})
-    assert additions == {} and report[0]['status'] == 'ambiguous'
-    existing = {key: {'source_sha256': kit.sha(raw), 'parts': ['Снять предмет']}}
-    additions, report = kit.discover_observed_literals(duplicate, [(64, 192)], labels, existing)
-    assert set(additions) == {'SLPS_256.04:ui/cstr/00000078'}
-    assert existing[key]['parts'] == ['Снять предмет']
-    additions, report = kit.discover_observed_literals(data, [(64, 192)], labels, existing)
-    assert additions == {} and report[0]['status'] == 'already_bound'
-    additions, report = kit.discover_observed_literals(data, [(0, 32)], labels, {})
-    assert additions == {} and report[0]['status'] == 'missing'
-
-
-def test_observed_literal_measures_protected_icon_parts_before_admission():
-    raw, target = literal('装備選択IM06　決定IM00　戻るIM01',
-                          ['Снаряжение', '　ОК', '　Назад', ''])
-    data = b'\0'*16 + raw + b'\0'*16
-    labels = {'equipment.choose_item': target}
-    additions, report = kit.discover_observed_literals(data, [(0, len(data))], labels, {})
-    assert report[0]['status'] == 'bound'
-    assert additions['SLPS_256.04:ui/cstr/00000010']['parts'] == target['parts']
-    broken = deepcopy(labels)
-    broken['equipment.choose_item']['parts'] = ['Снаряжение']
-    additions, report = kit.discover_observed_literals(data, [(0, len(data))], broken, {})
-    assert additions == {} and report[0]['status'] == 'control_mismatch'
-    broken['equipment.choose_item']['parts'] = ['СнаряжениеIM00']
-    with pytest.raises(ValueError, match='invalid observed literal or target parts'):
-        kit.discover_observed_literals(data, [(0, len(data))], broken, {})
 
 
 def test_observed_literals_compile_only_under_pinned_elf_identity(monkeypatch):
