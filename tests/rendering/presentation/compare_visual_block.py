@@ -101,6 +101,7 @@ def measure(args, order):
     rows = {name: [] for name in order}
     publication_frames = {name: [] for name in order}
     source_preparation = {name: [] for name in order}
+    stages = {name: [] for name in order}
     look = getattr(args, "look", 0)
     options = []
     if args.changing_roster:
@@ -160,6 +161,21 @@ def measure(args, order):
             if hashes != expected:
                 raise ValueError(f"{name} pair {pair + 1}: output differs from baseline")
             planes.unlink()
+            timed = re.findall(r"^STAGES (\d+) ([\d.]+) ([\d.]+) ([\d.]+) ([\d.]+) ([\d.]+)$",
+                               result.stdout, re.M)
+            if [r[0] for r in timed] != [r[0] for r in measured]:
+                raise ValueError("missing or reordered frame-stage measurements")
+            run_rows = []
+            for index, (phase, publication, recording, submit, retirement, cpu) in enumerate(timed):
+                values = list(map(float, (publication, recording, submit, retirement, cpu)))
+                row = dict(zip(("publication_ms", "recording_ms", "submit_ms", "retirement_ms",
+                                "recording_thread_cpu_ms"), values))
+                row.update(pair=pair + 1, frame=args.warmup + index, phase=int(phase),
+                           total_ms=sum(values[:4]), measured_ms=float(measured[index][1]))
+                if abs(sum(values[1:4]) - row["measured_ms"]) > 0.00001:
+                    raise ValueError("stage timings do not cover the complete measured frame")
+                run_rows.append(row)
+            stages[name].extend(run_rows)
             if args.moving_field or args.changing_roster:
                 # FULL includes rebuilding the displaced terrain on each publication.
                 full = re.findall(r"^FULL (\d+) ([\d.]+)$", result.stdout, re.M)
@@ -169,6 +185,9 @@ def measure(args, order):
                 for (phase, total), sample in zip(full, measured):
                     if args.changing_roster or phase == "0":
                         source_preparation[name].append(float(total) - float(sample[1]))
+                for (_, ms), row in zip(full, run_rows):
+                    if abs(float(ms) - row["total_ms"]) > 0.00001:
+                        raise ValueError("stage timings do not cover the full publication-to-retirement frame")
                 rows[name].extend(float(ms) for _, ms in full)
             else:
                 rows[name].extend(float(row[1]) for row in measured)
@@ -178,6 +197,20 @@ def measure(args, order):
                 "p95_ms": quantiles[94], "p99_ms": quantiles[98]}
     summary = {name: stats(times) for name, times in rows.items()}
     summary["speedup"] = sum(rows["baseline"]) / sum(rows["candidate"])
+    summary["p99_ratio"] = summary["candidate"]["p99_ms"] / summary["baseline"]["p99_ms"]
+    # Preserve the exact slow samples, not a sum of unrelated marginal p99s.
+    # In a roster/moving Field run use the full publication interval.
+    rank_key = "total_ms" if args.moving_field or args.changing_roster else "measured_ms"
+    stage_keys = ("publication_ms", "recording_ms", "submit_ms", "retirement_ms",
+                  "recording_thread_cpu_ms")
+    summary["stages"] = {name: {key: stats([row[key] for row in samples])
+                               for key in stage_keys} for name, samples in stages.items()}
+    summary["runs"] = {name: [dict(pair=pair, **stats([
+        row[rank_key] for row in samples if row["pair"] == pair]))
+        for pair in range(1, args.pairs + 1)] for name, samples in stages.items()}
+    summary["slowest_one_percent"] = {
+        name: sorted(samples, key=lambda row: row[rank_key], reverse=True)[:max(1, math.ceil(len(samples) / 100))]
+        for name, samples in stages.items()}
     if args.moving_field or args.changing_roster:
         summary["publication_frames"] = {side: stats(times) for side, times in publication_frames.items()}
         summary["preparation_before_render_ms"] = {side: stats(times) for side, times in source_preparation.items()}
@@ -186,6 +219,7 @@ def measure(args, order):
     summary["moving_field"] = args.moving_field
     summary["changing_roster"] = args.changing_roster
     summary["minimum_speedup"] = args.min_speedup
+    summary["maximum_p99_ratio"] = args.max_p99_ratio
     summary["adapter"] = next(iter(adapters))
     summary["alternate_backdrop"] = args.alternate_backdrop
     summary["extent"] = [args.width, args.height]
@@ -199,6 +233,8 @@ def measure(args, order):
     print(json.dumps(summary, indent=2))
     if summary["speedup"] < args.min_speedup:
         raise SystemExit(f"Measured {summary['speedup']:.2f}x; required {args.min_speedup:g}x")
+    if args.max_p99_ratio is not None and summary["p99_ratio"] > args.max_p99_ratio:
+        raise SystemExit(f"Measured p99 ratio {summary['p99_ratio']:.3f}; maximum {args.max_p99_ratio:g}")
 
 
 def main():
@@ -226,6 +262,8 @@ def main():
                              "e.g. --width 3200 --height 1800 --drawable 2560 1440 for 125%% QHD")
     parser.add_argument("--min-speedup", type=float,
                         help="required ratio of total baseline to candidate time; defaults to 10 for a drawable, 6 for scene only")
+    parser.add_argument("--max-p99-ratio", type=float,
+                        help="optional maximum candidate/baseline p99 ratio on the same workload")
     terrain = parser.add_mutually_exclusive_group()
     terrain.add_argument("--changing-roster", action="store_true",
                          help="replace the downstream actor roster on every sample and time its publication")
@@ -245,6 +283,8 @@ def main():
         args.min_speedup = 10 if args.drawable else 6
     if not math.isfinite(args.min_speedup) or args.min_speedup <= 0:
         parser.error("minimum speedup must be positive and finite")
+    if args.max_p99_ratio is not None and (not math.isfinite(args.max_p99_ratio) or args.max_p99_ratio <= 0):
+        parser.error("maximum p99 ratio must be positive and finite")
     args.work = args.work.resolve()
     args.sdk_hashes = {}
     for name in ("baseline", "candidate"):
