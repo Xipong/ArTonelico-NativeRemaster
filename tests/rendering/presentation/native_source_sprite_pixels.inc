@@ -529,13 +529,30 @@ static void retained_sprite_damage_pixels() {
         publish_visual_scene(nullptr,seal);
         const auto fixed=take_visual_scene(seal.picture,layout,1);
         need(fixed && fixed->fixed_sample_ns==1,"receive fixed canvas tape");
+        const auto &fixed_scene=static_cast<const OwnedScene &>(*fixed->scene);
+        need(fixed_scene.geometry==source->geometry && !fixed_scene.raster_vertices().empty() &&
+             fixed_scene.held_vertices.empty() && fixed_scene.held_setups.empty() && fixed_scene.topology.empty(),
+             "fixed roster leases frozen Screen geometry without another raster payload");
+        ++seal.picture;
+        publish_visual_scene(nullptr,seal);
+        const auto repeated=take_visual_scene(seal.picture,layout,1);
+        need(repeated && repeated->scene==fixed->scene,"repeated selection retains the same fixed roster");
+        // A SceneFork can transfer an open tape to a sibling while the bank
+        // still holds its pending source. Append a legal framebuffer snapshot.
+        LOp copy{};copy.rect[2]=width;copy.rect[3]=height;
+        retain_source_copy(*source,copy);
+        ++seal.picture;
+        publish_visual_scene(nullptr,seal);
+        const auto revised=take_visual_scene(seal.picture,layout,1);
+        need(revised && revised->scene!=fixed->scene &&
+             static_cast<const OwnedScene &>(*revised->scene).actions.size()==fixed_scene.actions.size()+1,
+             "a write after a fixed selection seals the new roster independently");
         bank->published_scene=source;
         seal.motion_epoch=LV.motion_epoch;
         ++seal.picture;
         publish_visual_scene(nullptr,seal);
         const auto live=take_visual_scene(seal.picture,layout,2);
         need(live && !live->fixed_sample_ns,"promote the bank to timed canvas visibility");
-        const auto &fixed_scene=static_cast<const OwnedScene &>(*fixed->scene);
         const auto &live_scene=static_cast<const OwnedScene &>(*live->scene);
         need(paint(live_scene,nullptr,false,1)!=full,"new roster observes canvas activation at time two");
         need(paint(fixed_scene,nullptr,false,1)==full,"previous fixed publication retains all canvas pixels");

@@ -2245,7 +2245,15 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
     using RasterSetup=std::array<std::uint32_t,kHwSetup>;
     std::vector<RasterSetup> held_setups;
     std::vector<Vtx> held_vertices;
-    const RasterSetup &setup_for(const Draw &draw) const { return held_setups[draw.setup_index]; }
+    const auto &raster_vertices() const { return geometry_current ? geometry->source_vertices : held_vertices; }
+    const auto &raster_setups() const { return geometry_current ? geometry->source_setups : held_setups; }
+    const RasterSetup &setup_for(const Draw &draw) const { return raster_setups()[draw.setup_index]; }
+    void capture_fixed(const OwnedScene &source);
+    void actions_changed() {
+        geometry_current=false;
+        fixed_publication.reset();
+        fixed_lifetimes=false;
+    }
     static bool same_setup(const RasterSetup &stored,const std::uint32_t *words,unsigned source_mode) {
         return stored[51]==source_mode && std::equal(stored.begin(),stored.begin()+51,words) &&
             std::equal(stored.begin()+52,stored.end(),words+52);
@@ -2336,7 +2344,7 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
         const auto first=held_vertices.insert(held_vertices.end(),vertices.begin(),vertices.end());
         for (auto v=first;v!=held_vertices.end();++v)
             v->si=(v->si&0xc0000000u)|draw.setup_index;
-        actions.emplace_back(std::move(draw));geometry_current=false;
+        actions.emplace_back(std::move(draw));actions_changed();
     }
 
     bool has_source_copy{};
@@ -2662,7 +2670,7 @@ bool retains_raster_draw(const LOp &op) {
 
 void retain_source_copy(OwnedScene &scene,const LOp &op) {
     scene.actions.emplace_back(OwnedScene::Copy{{op.rect[0],op.rect[1],op.rect[2],op.rect[3]}});
-    scene.geometry_current=false;
+    scene.actions_changed();
     scene.has_source_copy=true;
 }
 
@@ -3778,7 +3786,7 @@ void record_motion_authored(const LOp &op,const SceneWork::AuthoredWork &work) {
     }
     if (!g.motion || !g.motion->native || g.motion->layout!=work.motion_layout) return;
     auto &scene=*g.motion->native;
-    scene.actions.emplace_back(OwnedScene::Authored{group,work.resident});scene.geometry_current=false;
+    scene.actions.emplace_back(OwnedScene::Authored{group,work.resident});scene.actions_changed();
 
 }
 
@@ -5117,7 +5125,7 @@ const HeldCanvasInk *retain_scene_canvas(const LOp &op,const SceneCanvasData &da
     const auto capture=ink.get();
     if(!op.canvas_owner)throw std::runtime_error("native visual canvas has no author identity");
     tape->actions.emplace_back(OwnedScene::Canvas{std::move(ink),{op.rect[0],op.rect[1],op.rect[2],op.rect[3]},op.canvas_owner,{}});
-    tape->geometry_current=false;
+    tape->actions_changed();
     return capture;
 }
 
@@ -7863,7 +7871,7 @@ std::optional<VisualPublication> take_visual_scene(std::uint64_t picture,std::ui
     if (!scene.events_published && sealed->fixed_sample_ns) {
         if (!scene.fixed_publication) {
             auto snapshot=live::acquire_composition();
-            *snapshot=scene;
+            snapshot->capture_fixed(scene);
             scene.fixed_publication=std::move(snapshot);
         }
         sealed->scene=scene.fixed_publication;
@@ -11137,7 +11145,7 @@ void OwnedScene::publish_events(std::int64_t game_ns) {
     }
     // Updating lifetime/camera channels leaves the prepared geometry intact.
     // Only inserting retired actions changes the topology of this tape.
-    if (!retiring.empty()) geometry_current=false;
+    if (!retiring.empty()) actions_changed();
     insert_retired_actions(actions,retiring);
 }
 
@@ -11162,7 +11170,7 @@ struct ScreenSpriteRect {
 std::optional<ScreenSpriteRect> screen_sprite_rect(const OwnedScene &scene,const OwnedScene::Draw &draw) {
     const auto &run=draw.run;
     if (!(run.look.ct24_sprite || run.look.ct24_depth_sprite) || run.shapes!=1 || run.vertices!=6 || draw.self_source) return {};
-    const auto *v=scene.held_vertices.data()+run.first_vertex;
+    const auto *v=scene.raster_vertices().data()+run.first_vertex;
     const auto x0=v[0].x,y0=v[0].y,x1=v[4].x,y1=v[4].y;
     if (!(x0<x1 && y0<y1) || v[1].x!=x1 || v[1].y!=y0 || v[2].x!=x0 || v[2].y!=y1 ||
         v[3].x!=x1 || v[3].y!=y0 || v[5].x!=x0 || v[5].y!=y1) return {};
@@ -11181,7 +11189,7 @@ bool adjacent_screen_strips(const OwnedScene &scene,const OwnedScene::Draw &a,co
     if (!vertical && !horizontal) return false;
     const auto unclipped=[&](const OwnedScene::Draw &draw,const ScreenSpriteRect &rect) {
         return rect.left>=0 && rect.top>=0 && rect.right<=scene.logical_w && rect.bottom<=scene.logical_h &&
-            std::ranges::all_of(std::span(scene.held_vertices).subspan(draw.run.first_vertex,draw.run.vertices),
+            std::ranges::all_of(std::span(scene.raster_vertices()).subspan(draw.run.first_vertex,draw.run.vertices),
                 [](const Vtx &v){return v.z>=0 && v.z<=1;});
     };
     return unclipped(a,*x) && unclipped(b,*y);
@@ -11199,13 +11207,13 @@ bool adjacent_screen_triangles(const OwnedScene &scene,const OwnedScene::Draw &a
             scene.setup_for(draw)[3]==PSMCT24;
     };
     if (!raw(a) || !raw(b))return false;
-    const auto *v=scene.held_vertices.data()+a.run.first_vertex;
+    const auto *v=scene.raster_vertices().data()+a.run.first_vertex;
     const float left=std::min({v[0].x,v[1].x,v[2].x}),right=std::max({v[0].x,v[1].x,v[2].x});
     const float top=std::min({v[0].y,v[1].y,v[2].y}),bottom=std::max({v[0].y,v[1].y,v[2].y});
     if (!(0<=left && left<right && right<=scene.logical_w && 0<=top && top<bottom && bottom<=scene.logical_h))return false;
     const auto corners=[&](const OwnedScene::Draw &draw) {
         unsigned mask=0;
-        for(const auto &p:std::span(scene.held_vertices).subspan(draw.run.first_vertex,3)) {
+        for(const auto &p:std::span(scene.raster_vertices()).subspan(draw.run.first_vertex,3)) {
             if ((p.x!=left && p.x!=right) || (p.y!=top && p.y!=bottom) || !(p.z>=0 && p.z<=1))return 0u;
             mask|=1u<<(unsigned(p.x==right)+2u*unsigned(p.y==bottom));
         }
@@ -11256,7 +11264,7 @@ void cull_covered_screen_draws(const OwnedScene &scene,std::span<scene_snapshot_
                 if (later[axis]>run.scissor[axis] ||
                     later[axis]+later[axis+2]<run.scissor[axis]+run.scissor[axis+2]) return false;
             }
-            const auto vertices=std::span(scene.held_vertices);
+            const auto vertices=std::span(scene.raster_vertices());
             return std::ranges::equal(vertices.subspan(run.first_vertex,run.vertices),
                 vertices.subspan(next->run.first_vertex,run.vertices),
                 [](const Vtx &a,const Vtx &b){return a.x==b.x && a.y==b.y;});
@@ -11564,6 +11572,23 @@ void OwnedScene::prepare_source() const {
     publish(std::move(candidate));
 }
 
+// A fixed selection owns its action roster and paint receipt. Its published
+// Geometry already contains the exact raster vertices, setup words and
+// topology. The admission writer alone needs another mutable copy of them.
+void OwnedScene::capture_fixed(const OwnedScene &source) {
+    device=source.device;
+    continuity=source.continuity; layout_generation=source.layout_generation; picture=source.picture;
+    source_time_ns=source.source_time_ns; camera_sources=source.camera_sources;
+    width=source.width; height=source.height; logical_w=source.logical_w; logical_h=source.logical_h;
+    scale=source.scale; projection=source.projection; clear=source.clear; trace=source.trace;
+    seed=source.seed; has_source_copy=source.has_source_copy;
+    actions=source.actions;
+    geometry=source.geometry; geometry_current=true; static_content_key=source.static_content_key;
+    held_vertices.clear(); held_setups.clear(); topology.clear();
+    events_published=false; fixed_lifetimes=true; fixed_publication.reset();
+    paint_owner.lifetime.reset();
+}
+
 static bool replay_held_canvas(At1VkEncoder encoder,At1VkTexture color,
                                const HeldCanvasInk &ink,scene_snapshot_batch::Rect r) {
     if (!g_gpu.canvas_replay) return false;
@@ -11801,9 +11826,11 @@ std::optional<::at1::vulkan_scene::VisualReuse> OwnedScene::reuse_recording(
         }
         return ::at1::vulkan_scene::VisualReuse{paint->sample.content,paint->sample.camera};
     }
-    if(this!=old && !shared_geometry && (held_setups!=old->held_setups || held_vertices.size()!=old->held_vertices.size() ||
-        (!held_vertices.empty() && std::memcmp(held_vertices.data(),old->held_vertices.data(),
-                                             held_vertices.size()*sizeof(Vtx)))))return {};
+    if(this!=old && !shared_geometry) {
+        const auto &vertices=raster_vertices(), &previous=old->raster_vertices();
+        if (raster_setups()!=old->raster_setups() || vertices.size()!=previous.size() ||
+            (!vertices.empty() && std::memcmp(vertices.data(),previous.data(),vertices.size()*sizeof(Vtx))))return {};
+    }
     SampledCamera camera;
     std::size_t world_index=0,program_index=0;
     WorldPose pose;
@@ -11886,8 +11913,8 @@ scene_snapshot_batch::Rect OwnedScene::screen_damage(const OwnedScene &prior,std
     };
     const auto matches=[&](const Draw &a,const Draw &b) {
         if (!same_raster_state(a,b) || setup_for(a)!=prior.setup_for(b)) return false;
-        const auto left=std::span(held_vertices).subspan(a.run.first_vertex,a.run.vertices);
-        const auto right=std::span(prior.held_vertices).subspan(b.run.first_vertex,b.run.vertices);
+        const auto left=std::span(raster_vertices()).subspan(a.run.first_vertex,a.run.vertices);
+        const auto right=std::span(prior.raster_vertices()).subspan(b.run.first_vertex,b.run.vertices);
         return std::ranges::equal(left,right,[](const Vtx &x,const Vtx &y) {
             return !std::memcmp(&x,&y,offsetof(Vtx,si)) && !((x.si^y.si)&0xc0000000u);
         });
@@ -13888,7 +13915,7 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                 throw std::runtime_error("World owner lost its ordered resource dependency");
             motion_mark_written(op);
             auto &frame=*g.motion->native;
-            frame.actions.emplace_back(std::shared_ptr<const WorldInstance>(op.world));frame.geometry_current=false;
+            frame.actions.emplace_back(std::shared_ptr<const WorldInstance>(op.world));frame.actions_changed();
             for (const auto &state:{node.source.object.visual,node.source.object.placement_visual}) {
                 if(!state)continue;
                 frame.source_time_ns=std::max(frame.source_time_ns,state->time.time_ns);
