@@ -114,8 +114,8 @@ unsafe fn submit_with(
     };
     let mut live = staged.as_mut().map(|batch| (std::mem::take(&mut batch.cut), batch.take_pending()));
     drop(staged);
-    let mut lists = Vec::with_capacity(handles.len() + 2);
-    let mut finish_live = |lists: &mut Vec<Recorded>| -> Result<(), vk::Result> {
+    let mut lists = SubmittedLists::with_capacity(handles.len());
+    let mut finish_live = |lists: &mut SubmittedLists| -> Result<(), vk::Result> {
         if let Some((cut, pending)) = live.take() {
             cut.finish_into(lists)?;
             if let Some(mut commands) = pending { lists.push(commands.finish()?); }
@@ -397,11 +397,11 @@ pub(crate) unsafe fn poll(device: &Device, wait: bool, target: Option<u64>) -> b
     // invoke callbacks or become visible to readers.
     let completed = device.completed.load(Ordering::Relaxed).max(value.min(queue.last));
     device.completed.store(completed, Ordering::Release);
-    let mut retired = Vec::new();
+    let mut retired = SmallVec::<[Submission; 2]>::new();
     while queue.inflight.front().is_some_and(|s| s.index <= completed) {
         retired.push(queue.inflight.pop_front().unwrap());
     }
-    let mut callbacks = Vec::new();
+    let mut callbacks = SmallVec::<[DoneCallback; 1]>::new();
     while queue
         .callbacks
         .front()

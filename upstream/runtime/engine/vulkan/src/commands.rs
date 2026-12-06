@@ -240,7 +240,7 @@ impl UploadCut {
 
     // Graphics ownership serializes consumption. Take each packet once,
     // release its predecessor, and place the native lists in author order.
-    unsafe fn finish_into(&self, lists: &mut Vec<Recorded>) -> Result<(), vk::Result> {
+    unsafe fn finish_into(&self, lists: &mut SubmittedLists) -> Result<(), vk::Result> {
         let start = lists.len();
         let mut cut = self.clone();
         while let Some(node) = cut.0 {
@@ -284,9 +284,12 @@ struct DoneCallback {
     index: u64,
     info: At1VkSubmissionCallbackInfo,
 }
+// A native turn normally owns its recorder and at most one upload recorder.
+type SubmittedLists = smallvec::SmallVec<[Recorded; 2]>;
+
 struct Submission {
     index: u64,
-    lists: Vec<Recorded>,
+    lists: SubmittedLists,
     tail: Option<Recorded>,
 }
 struct UploadPage {
