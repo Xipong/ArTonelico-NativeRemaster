@@ -293,7 +293,7 @@ struct SceneCheckpointPlane {
 };
 struct SceneCheckpointPlanes {
     std::array<SceneCheckpointPlane,3> planes;
-    bool exact_float{};
+    bool exact_float{},raster_depth{};
 };
 SceneCheckpointPlanes scene_checkpoint_planes(const SceneSurfaceRead &);
 void scene_publish_checkpoint_planes(const SceneSurfaceRead &,const SceneCheckpointPlanes &);

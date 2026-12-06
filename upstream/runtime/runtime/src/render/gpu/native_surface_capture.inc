@@ -100,6 +100,18 @@ bool read_native_surface_pixels(At1VkTexture texture,unsigned width,unsigned hei
         request.first_tile*tile_bytes,request.count*tile_bytes};
 }
 
+// Match the DepthExport shader's roundEven(depth * 2^24), independent of
+// the emulation thread's current floating-point rounding mode.
+static std::uint32_t checkpoint_raw_depth(std::uint32_t bits) {
+    const auto value=std::bit_cast<float>(bits);
+    if(!(value>0.f))return 0;
+    if(value>=1.f)return 0xffffffu;
+    const auto scaled=value*16777216.f;
+    const auto whole=static_cast<std::uint32_t>(scaled);
+    const auto fraction=scaled-float(whole);
+    return std::min(0xffffffu,whole+unsigned(fraction>.5f || (fraction==.5f && (whole&1))));
+}
+
 void surface_state(ps2::state::Stream &state) {
     std::vector<hw::SceneSurfaceValue> values;
     std::vector<hw::SceneSurfaceBinding> bindings;
@@ -155,11 +167,20 @@ void surface_state(ps2::state::Stream &state) {
             value.width=image.width;value.height=image.height;
             value.logical_w=image.logical_w;value.logical_h=image.logical_h;value.scale=image.scale;
             value.x_scale=image.x_scale;value.widescreen=surface.widescreen;
+        }
+        // Ordering a shared Z read can materialize another bank or restore an
+        // independent raw ceiling. Select planes only after those writes run.
+        if(!g_commands.empty() || hw::scene_pending())submit();
+        for(std::size_t i=0;i<sources.size();++i) {
+            auto &source=sources[i];
+            if(!source.live)continue;
+            const auto &surface=source.live;
+            const auto &image=surface.color;
             source.data=hw::scene_checkpoint_planes(surface);
-            value.exact_float=source.data.exact_float;
+            values[i].exact_float=source.data.exact_float;
             const std::array textures{image.color,surface.integer,surface.depth};
             for(unsigned slot=0;slot<3;++slot) {
-                if(source.data.planes[slot])continue;
+                if(source.data.planes[slot] || (slot==1 && source.data.raster_depth))continue;
                 source.plane_indices[slot]=plane_index(textures[slot],image.width,image.height,
                     slot==2 ? At1VkTextureAspect_DepthOnly : At1VkTextureAspect_All);
             }
@@ -170,14 +191,28 @@ void surface_state(ps2::state::Stream &state) {
         if(!read_surface_planes(planes,[&](At1VkEncoder encoder) {
             for(std::size_t i=0;i<sources.size();++i) {
                 auto &source=sources[i];
-                if(source.live && (!source.data.planes[1] || !source.data.planes[2]))
+                if(source.live && !source.data.raster_depth && !source.data.planes[1])
                     values[i].exact_float=source.data.exact_float=source.live.export_depth(encoder);
             }
         }))throw std::runtime_error("Cannot capture native surface state");
         for(auto &source:sources)for(unsigned slot=0;slot<3;++slot) {
-            if(source.data.planes[slot])continue;
+            if(source.data.planes[slot] || (slot==1 && source.data.raster_depth))continue;
             const auto &plane=planes[source.plane_indices[slot]];
             source.data.planes[slot]={plane.staging,plane.pixels};
+        }
+        // Earlier formats require a complete raw array even when it can be
+        // recovered from D32. Derive it once for all references to this Z.
+        std::map<const std::uint32_t *,hw::SceneCheckpointPlane> derived;
+        for(auto &source:sources) {
+            if(!source.data.raster_depth || source.data.planes[1])continue;
+            const auto floating=source.data.planes[2].pixels;
+            auto &raw=derived[floating.data()];
+            if(!raw) {
+                auto words=std::make_shared<std::vector<std::uint32_t>>(floating.size());
+                std::ranges::transform(floating,words->begin(),checkpoint_raw_depth);
+                raw={words,*words};
+            }
+            source.data.planes[1]=raw;
         }
     }
     state.tag("surfaces");

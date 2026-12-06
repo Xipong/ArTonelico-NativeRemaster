@@ -7686,7 +7686,8 @@ SceneCheckpointPlanes scene_checkpoint_planes(const SceneSurfaceRead &surface) {
        g->depth_owner!=surface.depth_owner)return result;
     if(!g->visual_dirty)result.planes[0]=g->checkpoint_color;
     const auto &z=*surface.depth_owner;
-    if(!z.integer_pending() && z.pending_banks.empty()) {
+    result.raster_depth=z.pending_banks.empty() && z.raster_supplies_integer();
+    if(z.pending_banks.empty() && (!z.integer_pending() || result.raster_depth)) {
         result.planes[1]=z.checkpoint_z[0];
         result.planes[2]=z.checkpoint_z[1];
     }
@@ -7702,9 +7703,9 @@ void scene_publish_checkpoint_planes(const SceneSurfaceRead &surface,const Scene
     if(value.planes[0] && value.planes[0].pixels.size()==pixels)
         g->checkpoint_color=value.planes[0];
     auto &z=*surface.depth_owner;
-    if(!z.integer_pending() && z.pending_banks.empty() &&
-       value.exact_float==z.exact_float_view &&
-       value.planes[1] && value.planes[1].pixels.size()==pixels &&
+    if(z.pending_banks.empty() && value.exact_float==z.exact_float_view &&
+       ((value.raster_depth && z.raster_supplies_integer()) ||
+        (!z.integer_pending() && value.planes[1] && value.planes[1].pixels.size()==pixels)) &&
        value.planes[2] && value.planes[2].pixels.size()==pixels) {
         z.checkpoint_z={value.planes[1],value.planes[2]};
     }
