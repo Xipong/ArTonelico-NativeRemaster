@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare visual rendering and Present cadence independently of EE and scanout.
+"""Compare visual rendering, Present cadence and source-ready-to-WSI latency.
 
 Input is a native log or public-probe ZIP recorded with AT1_VISUAL_TIMING=1.
 AT1_VK_QUEUE_TIMING=1 supplies separate GPU timestamp measurements, joined by
@@ -22,10 +22,13 @@ FIELDS = ('output', 'source', 'epoch', 'game_ns', 'content', 'submit',
 SAMPLE = re.compile(r'\[visual-sample\] ' + ' '.join(name + r'=([0-9]+)' for name in FIELDS))
 SAMPLE_V2 = re.compile(SAMPLE.pattern + r' thread_cpu_ns=(-1|[0-9]+)')
 SAMPLE_V3 = re.compile(SAMPLE_V2.pattern + r' native_record_cpu_ns=(-1|[0-9]+)')
+SAMPLE_V4 = re.compile(SAMPLE_V3.pattern + r' shown_source_epoch=(-1|[0-9]+) source_ready_ns=(-1|[0-9]+)')
 JOURNAL_FORMATS = {
     '[visual-timing] begin version=1': (SAMPLE, FIELDS),
     '[visual-timing] begin version=2': (SAMPLE_V2, (*FIELDS, 'thread_cpu_ns')),
     '[visual-timing] begin version=3': (SAMPLE_V3, (*FIELDS, 'thread_cpu_ns', 'native_record_cpu_ns')),
+    '[visual-timing] begin version=4': (SAMPLE_V4, (*FIELDS, 'thread_cpu_ns', 'native_record_cpu_ns',
+                                                    'shown_source_epoch', 'source_ready_ns')),
 }
 END = re.compile(r'\[visual-timing\] end records=([0-9]+) overflow=([01])')
 GPU = re.compile(r'\[at1-gpu-queue\] submit=([0-9]+) elapsed_ns=([0-9]+)')
@@ -65,6 +68,12 @@ def load(path: Path) -> tuple[list[dict], dict[int, int]]:
                 if (not row['output'] or not row['submit'] or row['success'] not in (0, 1) or
                         not 0 < row['begin_ns'] <= row['submitted_ns'] <= row['returned_ns']):
                     raise ValueError('invalid visual timestamp order')
+                if 'shown_source_epoch' in row:
+                    visible = row['shown_source_epoch'] >= 0
+                    ready = row['source_ready_ns']
+                    if ((visible and (not row['success'] or not row['source'])) or
+                            (ready != -1 and (not visible or not 0 < ready <= row['begin_ns']))):
+                        raise ValueError('invalid visual source receipt')
                 if rows:
                     prior = rows[-1]
                     if (row['output'] != prior['output'] + 1 or row['submit'] <= prior['submit'] or
@@ -97,6 +106,7 @@ def distribution(values: list[float]) -> dict:
             'p50_ms': values[math.ceil(n*.50)-1] if n else None,
             'p95_ms': values[math.ceil(n*.95)-1] if n else None,
             'p99_ms': values[math.ceil(n*.99)-1] if n else None,
+            'p999_ms': values[math.ceil(n*.999)-1] if n else None,
             'max_ms': values[-1] if n else None}
 
 
@@ -117,6 +127,12 @@ def summarize(rows: list[dict], gpu: dict[int, int]) -> dict:
         previous = row
     gaps = [(b['returned_ns']-a['returned_ns'])/1e6 for a, b in pairwise(shown)]
     span = shown[-1]['returned_ns']-shown[0]['returned_ns'] if len(shown) > 1 else 0
+    first_shown = {}
+    for row in shown:
+        if row.get('shown_source_epoch', -1) >= 0:
+            first_shown.setdefault((row['shown_source_epoch'], row['source']), row)
+    source_wall = [(row['returned_ns'] - row['source_ready_ns']) / 1e6
+                   for row in first_shown.values() if row['source_ready_ns'] >= 0]
     gpu_values = [gpu[r['submit']]/1e6 for r in rows if r['submit'] in gpu]
     native_values = [r['native_record_cpu_ns']/1e6 for r in rows if r.get('native_record_cpu_ns', -1) >= 0]
     total_cpu = [(r['thread_cpu_ns'] + r['native_record_cpu_ns'])/1e6 for r in rows
@@ -133,6 +149,9 @@ def summarize(rows: list[dict], gpu: dict[int, int]) -> dict:
         'total_record_cpu_coverage': len(total_cpu)/len(rows),
         'gpu_render': distribution(gpu_values) if gpu_values else None,
         'gpu_coverage': len(gpu_values)/len(rows),
+        'distinct_shown_sources': len(first_shown) if 'shown_source_epoch' in rows[0] else None,
+        'source_ready_to_first_present_return': distribution(source_wall) if source_wall else None,
+        'source_ready_to_first_present_coverage': len(source_wall)/len(first_shown) if first_shown else None,
         'present_gaps': distribution(gaps),
         'present_hz': (len(shown)-1)*1e9/span if span else None,
         'submit_to_present_return': distribution([(r['returned_ns']-r['submitted_ns'])/1e6 for r in shown]),
@@ -140,7 +159,7 @@ def summarize(rows: list[dict], gpu: dict[int, int]) -> dict:
         'unchanged_visual_states': known-changes, 'unknown_visual_states': len(shown)-known,
         'changed_visual_state_gaps': distribution(intervals),
         'physical_display_latency': None,
-        'scope': 'render CPU wall, GPU timestamps and application Present; changed inputs are not pixel or scanout proof',
+        'scope': 'EE source-ready through application Present where receipts match, render CPU and GPU timestamps; physical display timing unavailable',
     }
 
 

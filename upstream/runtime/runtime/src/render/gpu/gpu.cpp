@@ -3521,8 +3521,11 @@ void collect_display() {
     const bool shown=require_presented(result->status,"visual",frame);
     if(auto *journal=host_presentation::visual_journal()) {
         const auto ns=[](auto value) {return std::chrono::duration_cast<std::chrono::nanoseconds>(value.time_since_epoch()).count();};
-        journal->push({image.output,frame,image.epoch,image.content,image.index,image.game_ns,
-            ns(image.begin),ns(image.submitted),ns(result->returned),shown,image.thread_cpu_ns,result->native_record_cpu_ns});
+        host_presentation::VisualSample sample{image.output,frame,image.epoch,image.content,image.index,image.game_ns,
+            ns(image.begin),ns(image.submitted),ns(result->returned),shown,image.thread_cpu_ns,result->native_record_cpu_ns};
+        sample.shown_source(result->retired, native_pointer_source_timeline(image.visible),
+                            image.timing.frame, image.timing.epoch, ns(image.timing.ready));
+        journal->push(sample);
     }
     acknowledge_present(image,shown,*result);
     if (shown) {

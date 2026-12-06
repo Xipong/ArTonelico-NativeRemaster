@@ -22,9 +22,12 @@ int main(int argc,char **) {
     host_presentation::VisualJournal<5> journal;
     // Same source can produce multiple poses; an unchanged source/token or
     // failed Present is not evidence that a different image became visible.
-    for(unsigned n=1;n<=(argc>1 ? 6u : 5u);++n)
-        journal.push({n,10,1,n<=2 ? 100u : n==3 ? 101u : 102u,n+5,1'000'000+n*4'000'000,
-            n*4'000'000,n*4'000'000+1'000'000,n*4'000'000+2'000'000,n!=3,n==1 ? -1 : 350000,n==2 ? -1 : 150000});
+    for(unsigned n=1;n<=(argc>1 ? 6u : 5u);++n) {
+        host_presentation::VisualSample row{n,10,1,n<=2 ? 100u : n==3 ? 101u : 102u,n+5,1'000'000+n*4'000'000,
+            n*4'000'000,n*4'000'000+1'000'000,n*4'000'000+2'000'000,n!=3,n==1 ? -1 : 350000,n==2 ? -1 : 150000};
+        row.shown_source(n==4, 1, n==2 ? 9 : 10, n==5 ? 2 : 1, 500000);
+        journal.push(row);
+    }
     journal.finish(stdout);
     journal.finish(stdout); // a shutdown callback must not duplicate evidence
     std::puts("[at1-gpu-queue] submit=6 elapsed_ns=2000000");
@@ -49,6 +52,11 @@ int main(int argc,char **) {
     assert result['changed_visual_states'] == 2
     assert result['unchanged_visual_states'] == 2
     assert result['changed_visual_state_gaps']['max_ms'] == 12
+    assert [(r['shown_source_epoch'], r['source_ready_ns']) for r in rows] == [
+        (1,500000), (1,-1), (-1,-1), (-1,-1), (1,-1)]
+    assert result['source_ready_to_first_present_return']['mean_ms'] == 5.5
+    assert result['source_ready_to_first_present_return']['samples'] == result['distinct_shown_sources'] == 1
+    assert result['source_ready_to_first_present_coverage'] == 1
     assert result['physical_display_latency'] is None
     assert result['render_thread_cpu']['p95_ms'] == .35
     assert result['render_thread_cpu_coverage'] == .8
@@ -89,3 +97,45 @@ def test_visual_evidence_refuses_incomplete_or_reordered_rows(tmp_path, bad):
     log.write_text(text)
     with pytest.raises(ValueError):
         timing.load(log)
+
+
+def test_first_success_per_visible_token_and_epoch():
+    def row(output, frame, visible_epoch, ready_ns, success=1):
+        begin = output * 4_000_000
+        return dict(output=output, source=frame, epoch=1, content=1, submit=output, game_ns=begin,
+                    begin_ns=begin, submitted_ns=begin + 100, returned_ns=begin + 1_000_000,
+                    success=success, shown_source_epoch=visible_epoch, source_ready_ns=ready_ns)
+
+    rows = [row(1, 7, -1, -1, 0), row(2, 7, -1, -1), row(3, 7, 1, 1_000_000),
+            row(4, 7, 1, 1_000_000), row(5, 8, 1, -1), row(6, 8, 1, 16_000_000),
+            row(7, 7, 2, 20_000_000), row(8, 0, -1, -1)]
+    summary = timing.summarize(rows, {})
+    assert summary['distinct_shown_sources'] == 3
+    assert summary['source_ready_to_first_present_coverage'] == pytest.approx(2 / 3)
+    latency = summary['source_ready_to_first_present_return']
+    assert (latency['samples'], latency['mean_ms'], latency['max_ms']) == (2, 10.5, 12)
+    assert timing.distribution(list(range(1000)))['p999_ms'] == 998
+
+
+@pytest.mark.parametrize('version,extra', [
+    (1, ''), (2, ' thread_cpu_ns=4'), (3, ' thread_cpu_ns=4 native_record_cpu_ns=6')])
+def test_older_journals_leave_source_evidence_absent(tmp_path, version, extra):
+    path = tmp_path / 'native.log'
+    line = ('[visual-sample] output=1 source=10 epoch=1 game_ns=10 content=100 submit=1 '
+            'begin_ns=100 submitted_ns=200 returned_ns=300 success=1' + extra)
+    path.write_text(f'[visual-timing] begin version={version}\n{line}\n[visual-timing] end records=1 overflow=0\n')
+    rows, gpu = timing.load(path)
+    report = timing.summarize(rows, gpu)
+    assert report['distinct_shown_sources'] is None
+    assert report['source_ready_to_first_present_return'] is None
+    assert report['source_ready_to_first_present_coverage'] is None
+
+@pytest.mark.parametrize('success,source,epoch,ready', [(0,7,1,-1), (1,0,1,-1), (1,7,-1,80), (1,7,1,150)])
+def test_journal_rejects_inconsistent_source_evidence(tmp_path, success, source, epoch, ready):
+    path = tmp_path / 'native.log'
+    path.write_text(f'[visual-timing] begin version=4\n[visual-sample] output=1 source={source} '
+                    f'epoch=1 game_ns=10 content=100 submit=1 begin_ns=100 submitted_ns=200 returned_ns=300 '
+                    f'success={success} thread_cpu_ns=4 native_record_cpu_ns=6 shown_source_epoch={epoch} '
+                    f'source_ready_ns={ready}\n[visual-timing] end records=1 overflow=0\n')
+    with pytest.raises(ValueError, match='source receipt'):
+        timing.load(path)
