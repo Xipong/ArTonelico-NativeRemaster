@@ -10327,6 +10327,44 @@ bool apply_world_coverage(WorldPaint &paint,const WorldInstance &node,const pc_m
     return paint.scissor[2] && paint.scissor[3];
 }
 
+bool record_model_coverage(At1VkEncoder encoder,SceneRenderPass &pass,const WorldAttachments &target,
+        WorldPaint paint,const WorldUniform &state,const WorldModelUniform &model,
+        const scene_source::WorldGeometry &mesh) {
+    constexpr unsigned batch_limit=8;
+    constexpr unsigned triangle=3;
+    const auto vertices=paint.count;
+    const auto &sc=paint.scissor;
+    const scene_snapshot_batch::Rect full{sc[0],sc[1],sc[2],sc[3]};
+    WorldSnapshotProjection projection(state,model);
+    std::array<WorldSnapshotProjection::Primitive,batch_limit> primitives;
+    unsigned first=0, size=0, ordered=0;
+    const auto record=[&](unsigned begin,unsigned end,bool paired) {
+        paint.paired_coverage=paired;
+        paint.first=begin*triangle;paint.count=(end-begin)*triangle;
+        return pass.record(encoder,target,paint);
+    };
+    const auto flush=[&] {
+        // Two whole-gate draws beat alternating gates only when a span of
+        // several triangles is independent. Coalesce uncertain spans into
+        // the original paired range rather than introducing a new split.
+        if (size<3)return true;
+        if (ordered<first && !record(ordered,first,true))return false;
+        ordered=first+size;
+        return record(first,ordered,false);
+    };
+    for (unsigned at=0;at<vertices/triangle;++at) {
+        auto primitive=projection.primitive(full,state,mesh,at);
+        if (size && (size==batch_limit || !std::ranges::all_of(std::span(primitives).first(size),
+                [&](const auto &prior) { return WorldSnapshotProjection::disjoint(prior,primitive,mesh); }))) {
+            if (!flush())return false;
+            size=0;
+        }
+        if (!size)first=at;
+        primitives[size++]=std::move(primitive);
+    }
+    return flush() && (ordered==vertices/triangle || record(ordered,vertices/triangle,true));
+}
+
 void mark_world_depth(SceneDepth &depth,const WorldInstance &node,const WorldDrawParameters &state,
                       const WorldPaint &paint,bool affine,const auto &write_bounds) {
     const auto &sc=paint.scissor;
@@ -10870,9 +10908,18 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         }
         world_pass.audit_object(node,depth,pc,&paint,draw_count,instances,
             indirect ? "indirect" : "native_direct");
-        for(paint.instance=0;paint.instance<instances;++paint.instance)
-            for(paint.first=0;paint.first<draw_count;paint.first+=paint.count)
-                if(!world_pass.record(encoder,attachments,paint)) throw std::runtime_error("Cannot record World attachment or indirect batch");
+        const auto &mesh=*node.mesh->source;
+        if (path==WorldPath::model && paint.paired_coverage && draw_count>=9 && instances==1 &&
+            (mesh.topology==scene_source::WorldTopology::triangles || mesh.topology==scene_source::WorldTopology::strip ||
+             mesh.topology==scene_source::WorldTopology::fan) &&
+            WorldSnapshotProjection::supports(state) && WorldSnapshotProjection::supports(state,program)) {
+            if (!record_model_coverage(encoder,world_pass,attachments,paint,state,program,mesh))
+                throw std::runtime_error("Cannot record model coverage");
+        } else {
+            for(paint.instance=0;paint.instance<instances;++paint.instance)
+                for(paint.first=0;paint.first<draw_count;paint.first+=paint.count)
+                    if(!world_pass.record(encoder,attachments,paint)) throw std::runtime_error("Cannot record World attachment or indirect batch");
+        }
         own_raster(paint);
         if(paint.writes&scene_snapshot_batch::depth)
             mark_world_depth(depth,node,state,paint,path==WorldPath::field && !clipped,write_bounds);

@@ -1201,6 +1201,62 @@ void overlapping_coverage_pixels() {
     std::puts("PASS PC coverage: fragmented and joined FB_ONLY/ZB_ONLY/RGB_ONLY geometry preserve ordered RGBA and strict D32.");
 }
 
+void disjoint_model_coverage_pixels() {
+    constexpr std::array<float,9> positions{5,5,14,24,34,44,54,24,24};
+    const auto run=[&](unsigned format,bool joined) {
+        initialize(format);
+        Layer material;
+        material.blend=Blend::over;material.alpha_test=true;material.alpha_fail=1;
+        material.compare=3;material.w=6;material.h=14;
+        auto item=recipe(material,format,0x514f);
+        auto program=std::make_shared<scene_source::WorldModelState>();
+        program->program=6;program->camera=program->normal=identity;
+        program->clip={0,0,0,1000000};program->color={1,1,1,1};
+        item.source.program=program;
+        const auto corner=item.source.geometry->vertices;
+        auto mesh=std::make_shared<scene_source::WorldGeometry>(*item.source.geometry);
+        mesh->vertices.clear();
+        for(unsigned t=0;t<positions.size();++t) {
+            for(unsigned i=0;i<3;++i) {
+                auto vertex=corner[i];
+                vertex.local[0]+=positions[t]-material.x;
+                vertex.local[2]=130+(t%4)*20;
+                vertex.extra={float(80+8*t),70,25,i==0 ? 32.f : 96.f};
+                mesh->vertices.push_back(vertex);
+            }
+            if(!joined) {
+                mesh->count=3;item.source.geometry=mesh;
+                queue(item);
+                ++item.source.resource;++item.source.instance;
+                mesh=std::make_shared<scene_source::WorldGeometry>(*mesh);
+                mesh->vertices.clear();
+            }
+        }
+        if(joined) {
+            mesh->count=mesh->vertices.size();item.source.geometry=mesh;
+            queue(item);
+        }
+        world_raster_draws=0;
+        measure_world=true;
+        const auto encoder=encode();
+        measure_world=false;
+        auto &target=*SC.gen;
+        target.depth_owner->ensure_integer(encoder,width,height,target.depth);
+        return std::pair{read(encoder,target.color,target.depth,width,height,target.depth_owner->integer),world_raster_draws};
+    };
+    for(unsigned format:{PSMCT24,PSMCT32}) {
+        const auto [reference,fragmented_draws]=run(format,false);
+        const auto [joined,draws]=run(format,true);
+        need(draws<positions.size()+1 && fragmented_draws==positions.size()*2,
+             "disjoint model coverage reduces draws relative to alternating both outcomes per triangle");
+        need(joined.color==reference.color && joined.exact==reference.exact &&
+            std::ranges::equal(joined.depth,reference.depth,[](float a,float b) {
+                return std::bit_cast<unsigned>(a)==std::bit_cast<unsigned>(b);
+            }),"disjoint model spans and overlapping tails keep ordered RGBA, R32, and D32");
+    }
+    std::puts("PASS disjoint model coverage keeps ordered RGBA8/R32/D32 and reduces draw calls.");
+}
+
 void additive_depth_only_rejection() {
     // At full RGB weight, the forward/reverse blend is byte exact. A rejected
     // texel contributes no RGB but holds back the later tied surface.
@@ -2294,6 +2350,7 @@ void pixels() {
     }
     point_mask_pixels();
     overlapping_coverage_pixels();
+    disjoint_model_coverage_pixels();
     additive_depth_only_rejection();
     atlas_framebuffer_only_coverage();
     textured_alpha_comparisons();
