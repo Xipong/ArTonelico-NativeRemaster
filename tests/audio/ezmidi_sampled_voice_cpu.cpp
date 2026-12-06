@@ -439,9 +439,11 @@ void compare(const char *name, const Pcm &expected, const Pcm &actual) {
 }
 
 namespace ps2::disc {
+std::weak_ptr<const std::vector<std::uint8_t>> last_archive;
 std::uint64_t mount_revision() { return 1; }
 AssetBytes named_resource(std::string_view name, std::size_t maximum) {
     auto bytes = std::make_shared<const std::vector<std::uint8_t>>(resource(name));
+    last_archive=bytes;
     return bytes->size() <= maximum ? bytes : nullptr;
 }
 }
@@ -469,7 +471,14 @@ void schedule(std::uint64_t at, const Job &job) {
 int main(int argc, char **argv) try {
     require(argc == 2, "extract original audio fixture packs first");
     directory = argv[1];
-    for (const auto &asset : seq::bank_assets) (void)seq::read_audio_bank(asset);
+    for (const auto &asset : seq::bank_assets) {
+        const auto bank=seq::read_audio_bank(asset);
+        const auto archive=ps2::disc::last_archive.lock();
+        require(bool(archive),"sample bank lost its archive owner");
+        require(bank.instruments.blocks(0).bytes.data()==archive->data()+asset.body.offset,
+                "sample bank duplicated its installed waveform");
+    }
+    require(ps2::disc::last_archive.expired(),"archive survived its final bank lease");
     compare("SYSTEM", baseline(seq::bank_assets[5], system_start), native(5, 4, 1, true));
     compare("ENV_CAVE01", baseline(seq::bank_assets[6], cave_start), native(6, 2, 36, false));
     compare("QV_CHIKAKU", baseline(seq::bank_assets[0], qv_start, 224), native(0, 0, 64, false, 75));

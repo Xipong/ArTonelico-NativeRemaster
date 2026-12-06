@@ -30,7 +30,7 @@ inline AudioBank read_audio_bank(const BankAsset &asset) {
     };
     const auto sequence = at1_native_lzr::decode(member(asset.sequence), pack_limit);
     const auto header = at1_native_lzr::decode(member(asset.header), pack_limit);
-    return {decode_instrument_bank(header, member(asset.body)), decode_sequence_bank(sequence)};
+    return {decode_instrument_bank(header, bytes, asset.body.offset, asset.body.bytes), decode_sequence_bank(sequence)};
 }
 
 class Banks {

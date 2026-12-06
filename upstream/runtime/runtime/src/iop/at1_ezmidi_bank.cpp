@@ -134,15 +134,20 @@ EffectTimbre decode_effect(Bytes row, std::size_t wave_count) {
 }
 
 InstrumentBank decode_instrument_bank(std::span<const std::uint8_t> header,
-                                      std::span<const std::uint8_t> body) {
+                                      std::shared_ptr<const std::vector<std::uint8_t>> archive,
+                                      std::size_t body_offset,std::size_t body_bytes) {
+    if (!archive || body_offset>archive->size() || body_bytes>archive->size()-body_offset)
+        malformed();
+    const auto body=std::span(*archive).subspan(body_offset,body_bytes);
     const Bytes source(header);
-    const Bytes samples(body);
     const auto version = source.chunk(0, "sreV");
     const auto head = source.chunk(version.size(), "daeH");
     if (head.u32(12) != header.size() || head.u32(16) != body.size() ||
         body.empty() || body.size() % adpcm_block_bytes) malformed();
 
     InstrumentBank bank;
+    bank.archive_=std::move(archive);
+    bank.body_offset_=body_offset;
     const Table wave_info(source.chunk(head.u32(32), "igaV"));
     bank.waves_.reserve(wave_info.size());
     std::size_t expected_start = 0;
@@ -158,14 +163,6 @@ InstrumentBank decode_instrument_bank(std::span<const std::uint8_t> header,
                                std::uint32_t((end - start) / adpcm_block_bytes), rate, loop != 0});
         expected_start = end;
     }
-    bank.blocks_.reserve(body.size() / adpcm_block_bytes);
-    for (std::size_t offset = 0; offset < body.size(); offset += adpcm_block_bytes) {
-        audio::native_adpcm::Block block;
-        for (std::size_t word = 0; word < block.size(); ++word)
-            block[word] = samples.u16(offset + 2u * word);
-        bank.blocks_.push_back(block);
-    }
-
     const auto program_location = head.u32(20);
     if (program_location != missing) {
         const Table programs(source.chunk(program_location, "gorP"));
@@ -255,9 +252,10 @@ const MidiProgram *InstrumentBank::program(unsigned number) const {
 
 const Wave &InstrumentBank::wave(unsigned index) const { return waves_.at(index); }
 
-std::span<const audio::native_adpcm::Block> InstrumentBank::blocks(unsigned index) const {
-    const auto &sample = wave(index);
-    return std::span<const audio::native_adpcm::Block>(blocks_).subspan(sample.first_block, sample.block_count);
+WaveBlocks InstrumentBank::blocks(unsigned index) const {
+    const auto &sample=wave(index);
+    constexpr auto bytes=sizeof(audio::native_adpcm::Block);
+    return {std::span(*archive_).subspan(body_offset_+sample.first_block*bytes,sample.block_count*bytes)};
 }
 
 }
