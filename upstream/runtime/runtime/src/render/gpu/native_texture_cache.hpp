@@ -98,7 +98,7 @@ public:
 
 struct DecodedTexture {
     At1VkTexture texture{};
-    std::shared_ptr<const native_image::Palette> palette;
+    std::shared_ptr<const native_image::Palette> palette_contents;
     // Immutable sample-domain bound, including all uploaded mip levels.
     // A material can prove ordinary opacity without rereading the image or
     // palette on every source or interpolated draw.
@@ -161,6 +161,7 @@ class TextureDecoder {
         // retention. Forgetting that identity would upload a second copy.
         std::weak_ptr<const void> source;
         std::vector<std::weak_ptr<const native_image::Image>> lower_mips;
+        std::optional<std::weak_ptr<const native_image::Palette>> palette_publication;
         std::weak_ptr<DecodedTexture> resident;
         std::shared_ptr<DecodedTexture> retained;
         StorageLayout layout;
@@ -175,6 +176,8 @@ class TextureDecoder {
                 return image->pixel_source ? image->pixel_source : image;
             };
             if(source.expired())source=published(input.images[0]);
+            if (input.palette && (!palette_publication || palette_publication->expired()))
+                palette_publication=input.palette;
             lower_mips.resize(input.levels-1);
             for(unsigned i=1;i<input.levels;++i)
                 if(lower_mips[i-1].expired())lower_mips[i-1]=published(input.images[i]);
@@ -182,7 +185,7 @@ class TextureDecoder {
         bool has_live_source() const {
             // A mip or CLUT change can retire an entire sampled revision
             // while the base-level image continues to be used by the game.
-            if(source.expired() || (retained->palette && retained->palette.use_count()==1))return false;
+            if(source.expired() || (palette_publication && palette_publication->expired()))return false;
             return std::ranges::none_of(lower_mips,[](const auto &mip){return mip.expired();});
         }
     };
@@ -435,7 +438,7 @@ public:
         value->atlas_opacity=std::move(atlas_opacity);
         // The interner only holds weak palette identities. Keep the identity
         // reusable as long as the corresponding sampled result can be reused.
-        value->palette=source.palette;
+        if(source.palette)value->palette_contents=source.palette->contents.lock();
         remember(owned_,key,value,source,layout);
         return value;
     }

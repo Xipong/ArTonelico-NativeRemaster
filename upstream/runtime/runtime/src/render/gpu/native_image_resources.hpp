@@ -138,6 +138,9 @@ struct Palette {
     std::uint64_t id{}, revision{};
     std::array<std::uint32_t, 512> entries{};
     std::bitset<512> valid;
+    // A decoded texture can retain interned colors without retaining the
+    // source publication that selected them. Direct caller values need no interning.
+    std::weak_ptr<const Palette> contents{};
 };
 
 // A patch is expressed in source-image coordinates. Linear rows also cover
@@ -156,7 +159,20 @@ inline bool palette_format(std::uint32_t format) noexcept {
 // leases cross to render, interpolation and already recorded consumers.
 class Registry {
     std::map<SourceKey, std::shared_ptr<const Image>> images_;
-    std::unordered_map<std::size_t, std::vector<std::weak_ptr<const Palette>>> palettes_;
+    struct InternedPalette {
+        std::weak_ptr<const Palette> contents;
+        std::weak_ptr<const Palette> publication;
+        std::shared_ptr<const Palette> publish(const std::shared_ptr<const Palette> &value) {
+            if (auto current=publication.lock()) return current;
+            // Alias the same immutable colors through one lifetime shared by
+            // all their active CPU users, independently of decoded residency.
+            auto owner=std::make_shared<std::shared_ptr<const Palette>>(value);
+            std::shared_ptr<const Palette> current(owner,value.get());
+            publication=current;
+            return current;
+        }
+    };
+    std::unordered_map<std::size_t,std::vector<InternedPalette>> palettes_;
     std::uint64_t next_id_{1}, next_revision_{1};
     std::uint64_t image_generation_{1};
     unsigned palette_insertions_{};
@@ -215,7 +231,7 @@ class Registry {
     }
     void prune_palettes() {
         for (auto it = palettes_.begin(); it != palettes_.end();) {
-            std::erase_if(it->second, [](const auto &value) { return value.expired(); });
+            std::erase_if(it->second, [](const auto &entry) { return entry.contents.expired(); });
             if (it->second.empty()) it = palettes_.erase(it);
             else ++it;
         }
@@ -425,8 +441,8 @@ public:
         }
         if (auto found = palettes_.find(hash); found != palettes_.end()) {
             for (auto it = found->second.begin(); it != found->second.end();) {
-                if (auto value = it->lock()) {
-                    if (value->valid == valid && value->entries == canonical) return value;
+                if (auto value = it->contents.lock()) {
+                    if (value->valid == valid && value->entries == canonical) return it->publish(value);
                     ++it;
                 } else it = found->second.erase(it);
             }
@@ -437,8 +453,9 @@ public:
         auto value = std::make_shared<Palette>();
         value->entries = std::move(canonical); value->valid = valid;
         value->id = take(next_id_); value->revision = take(next_revision_);
-        palettes_[hash].emplace_back(value);
-        return value;
+        value->contents=value;
+        auto &entry=palettes_[hash].emplace_back(InternedPalette{value,{}});
+        return entry.publish(value);
     }
 
     std::shared_ptr<const Palette> load_palette(const std::shared_ptr<const Palette> &parent,

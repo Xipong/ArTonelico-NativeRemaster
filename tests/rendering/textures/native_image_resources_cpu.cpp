@@ -166,6 +166,26 @@ static void palette_inheritance() {
     check(!decode(*indexed, new_bank.get(), 0, false, 1, 1), "first partial palette invented unwritten inherited entries");
 }
 
+static void palette_publications() {
+    Registry owner;
+    std::array<std::uint32_t,512> colors{};
+    colors[3]=0x80402010;
+    std::bitset<512> valid;
+    valid.set(3);
+    auto source=owner.intern_palette(colors,valid);
+    auto alias=owner.intern_palette(colors,valid);
+    const auto cached=source->contents.lock();
+    std::weak_ptr<const Palette> published=source;
+    source.reset();
+    check(published.lock()==alias,"a live alias lost its shared palette publication");
+    alias.reset();
+    check(published.expired() && cached && cached->entries[3]==colors[3],
+          "retaining decoded colors kept the retired CPU publication alive");
+    auto next=owner.intern_palette(colors,valid);
+    check(next.get()==cached.get() && next->revision==cached->revision && published.expired(),
+          "republished colors changed identity or resurrected the old source lifetime");
+}
+
 static void indexed_colors() {
     Registry owner;
     std::array<std::uint32_t, 512> entries{};
@@ -346,7 +366,7 @@ int main(int argc, char **argv) {
     if (test == "lifetime") lifetime();
     else if (test == "padding") padding();
     else if (test == "direct-colors") direct_colors();
-    else if (test == "palette-inheritance") palette_inheritance();
+    else if (test == "palette-inheritance") {palette_inheritance();palette_publications();}
     else if (test == "indexed-colors") indexed_colors();
     else if (test == "invalidity") invalidity();
     else if (test == "ordered-upload") {ordered_upload();resumable_upload();}

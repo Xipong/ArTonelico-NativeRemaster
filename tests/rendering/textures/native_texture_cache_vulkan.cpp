@@ -337,6 +337,49 @@ static std::vector<std::uint8_t> words(std::span<const std::uint32_t> input, uns
     return result;
 }
 
+static void shared_palette_retirement() {
+    Fixture f;
+    std::array<Texture,2> views;
+    for(unsigned i=0;i<views.size();++i) {
+        views[i].width=views[i].height=8;
+        views[i].images[0]=f.images.upload({i+1},{8,8,0x13},std::vector<std::uint8_t>(64,i));
+    }
+    std::array<std::uint32_t,512> colors{};
+    colors[0]=0x80010203;colors[1]=0x80040506;
+    const auto old_colors=colors;
+    std::bitset<512> valid;valid.set(0);valid.set(1);
+    auto alias=f.images.intern_palette(colors,valid);
+    const auto revision=alias->revision;
+    for(auto &view:views)view.palette=f.images.intern_palette(colors,valid);
+    auto old_draw=f.decoder.acquire(views[0]);
+    const auto old_handle=old_draw->texture;
+    const auto free_handle=f.decoder.acquire(views[1])->texture;
+    expect(f.gpu,old_handle,colors[0]);
+    expect(f.gpu,free_handle,colors[1]);
+
+    colors[0]=0x80112233;colors[1]=0x80445566;
+    for(auto &view:views)view.palette=f.images.intern_palette(colors,valid);
+    const auto before=allocations;
+    auto first=f.decoder.acquire(views[0]);
+    require(allocations==before+1,"a live source palette alias lost its GPU storage");
+    alias.reset();
+    auto second=f.decoder.acquire(views[1]);
+    require(allocations==before+1 && second->texture==free_handle,
+            "two resident decodes kept each other's retired source palette alive");
+    expect(f.gpu,old_handle,old_colors[0]);
+    expect(f.gpu,first->texture,colors[0]);
+    expect(f.gpu,second->texture,colors[1]);
+
+    views[0].palette=f.images.intern_palette(old_colors,valid);
+    require(views[0].palette->revision==revision && f.decoder.acquire(views[0])==old_draw,
+            "republishing identical colors lost the warm palette or decoded texture");
+    old_draw.reset();
+    const auto competing=f.decoder.acquire(f.native(90,8,8,0x80998877u));
+    require(allocations==before+2 && competing->texture!=old_handle,
+            "republished palette handle did not protect its active source");
+    expect(f.gpu,old_handle,old_colors[0]);
+}
+
 static void decoder_reuse() {
     Fixture f;
     auto &decoder=f.decoder;
@@ -477,6 +520,7 @@ int main(int argc,char **argv) {
     else if(test=="oversized-native")oversized(false);
     else if(test=="oversized-replacement")oversized(true);
     else if(test=="alpha-bounds")alpha_bounds();
+    else if(test=="shared-palette")shared_palette_retirement();
     else if(test=="decoder-reuse")decoder_reuse();
     else if(test=="direct-upload")direct_upload();
     else if(test=="decoder-eviction")decoder_eviction();
