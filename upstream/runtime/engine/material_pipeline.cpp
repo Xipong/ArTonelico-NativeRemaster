@@ -64,7 +64,7 @@ At1VkRenderPipeline pipeline(At1VkDevice device, At1VkShaderModule module,
     At1VkVertexBufferLayout vertices[]{AT1_VK_VERTEX_BUFFER_LAYOUT_INIT,AT1_VK_VERTEX_BUFFER_LAYOUT_INIT};
     vertices[0].stepMode = At1VkVertexStepMode_Vertex;
     vertices[0].arrayStride = sizeof(Vertex);
-    vertices[0].attributeCount = formats.size();
+    vertices[0].attributeCount = sprite ? 2 : formats.size();
     vertices[0].attributes = attributes;
     auto desc = AT1_VK_RENDER_PIPELINE_DESCRIPTOR_INIT;
     desc.layout = layout;
