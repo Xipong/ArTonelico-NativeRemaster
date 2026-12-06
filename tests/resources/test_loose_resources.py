@@ -26,7 +26,7 @@ def test_export_selection_and_source_binding(tmp_path, monkeypatch):
     assert index[128:] == blob[128:128 + 2 * 224]
     monkeypatch.setattr(loose, 'ROOTS', {root.name: (loose.sha(pack), receipt['blob_sha256'])})
     monkeypatch.setattr(loose, 'bound_elf', lambda p: b'fixture')
-    monkeypatch.setattr(loose.ar, 'read_elf_index', lambda *args: [root])
+    monkeypatch.setattr(loose.ar, 'read_retail_index', lambda *args: [root])
     table = [(17, root, 0, 0x200, [*members, unknown])]
     monkeypatch.setattr(loose.registry, 'fp_tables', lambda *args: table)
     installed = tmp_path/'game-data'

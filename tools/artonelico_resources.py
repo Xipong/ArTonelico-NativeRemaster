@@ -122,6 +122,22 @@ def elf_segments(data: bytes) -> list[tuple[int, int, int]]:
     return result
 
 
+def _retail_entries(bank):
+    from install_rpk_assets import ELF_TABLE_OFFSET
+    return [Entry(name, offset // SECTOR, size, ELF_TABLE_OFFSET + ordinal * 12)
+            for ordinal, (offset, size, name) in enumerate(bank.members)]
+
+
+def read_retail_index(elf: bytes, rpk_size: int) -> list[Entry]:
+    """Use the authenticated retail table for products already bound to this ELF."""
+    from install_rpk_assets import InstalledRpk
+    entries = _retail_entries(InstalledRpk(elf))
+    last = entries[-1]
+    if last.offset + last.size > rpk_size:
+        raise FormatError("Retail resource table exceeds its archive")
+    return entries
+
+
 def read_elf_index(data: bytes, rpk_size: int, expected: list[Entry] | None = None) -> list[Entry]:
     """Find pointer/relative-sector/byte-size triples, not fixed retail offsets.
 
@@ -466,10 +482,13 @@ class InstalledSource(Source):
                 elf = stream.read(installed.ELF_BYTES + 1)
         finally:
             os.close(game)
-        if len(elf) != installed.ELF_BYTES or digest(elf) != installed.ELF_SHA256:
-            raise FormatError("Installed boot.elf does not match the Japanese retail source")
-        self.entries = read_elf_index(elf, installed.ARCHIVE_BYTES)
-        receipt = installed.validate(self.asset_root)
+        try:
+            bank = installed.InstalledRpk(elf)
+        except ValueError as exc:
+            raise FormatError("Installed boot.elf does not match the Japanese retail source") from exc
+        receipt = installed.validate_directory(self.asset_root, bank)
+        self.entries = _retail_entries(bank)
+        self.id_sha256 = None
         self.binding = source_binding("SLPS_256.04", elf, receipt["archive_sha256"], self.entries)
         self.file_hashes = {item["path"]: item["sha256"] for item in receipt["files"]}
 
