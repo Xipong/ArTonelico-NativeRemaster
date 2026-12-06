@@ -49,8 +49,22 @@ static void physical_world_operands() {
     need(!operand(current,4),"a live same-timestamp pose cannot certify a frozen raster prefix");
     next->source.object.visual_updates.reset();
     next->source.object.program.reset();
-    current.lifetime=std::make_shared<OwnedScene::WorldLifetime>(OwnedScene::WorldLifetime{1,0,8});
+    current.lifetime=std::make_shared<OwnedScene::WorldLifetime>(1,0,8);
     need(!operand(current,8),"World retirement forbids a stale prefix operand");
+    current.lifetime=std::make_shared<OwnedScene::WorldLifetime>(1,0);
+    auto second_node=current;
+    ps2::visual_state::SceneSampler sampler;
+    {
+        ps2::visual_state::SceneSampleScope frame(&sampler);
+        need(current.visible(8),"first World member is live at the sampled time");
+        current.lifetime->retire(8,true);
+        need(second_node.visible(8),"one recording observes the same membership at both nodes");
+    }
+    {
+        ps2::visual_state::SceneSampleScope next_frame(&sampler);
+        need(second_node.visible(7) && !second_node.visible(8),
+             "the next recording observes the exact World retirement boundary");
+    }
 }
 
 // Exercise the real sealed roster and sampler, including an atlas change

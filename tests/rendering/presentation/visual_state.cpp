@@ -162,8 +162,36 @@ static void independent_scene_readers() {
     source.join();
 }
 
+static void membership_during_retirement() {
+    auto life=std::make_shared<visual_state::WorldLifetime>(1,10);
+    const auto same_life=life;
+    auto fixed=std::make_shared<visual_state::WorldLifetime>(1,10,INT64_MAX,true);
+    visual_state::SceneSampler sampler;
+    {
+        visual_state::SceneSampleScope frame(&sampler);
+        assert(!visual_state::world_visible(life,9));
+        assert(visual_state::world_visible(life,20));
+        assert(visual_state::world_visible(fixed,9));
+        std::thread author([&] {life->retire(20,true);fixed->retire(20,true);});
+        author.join();
+        assert(visual_state::world_visible(same_life,20));
+        assert(visual_state::world_visible(fixed,9));
+        visual_state::SceneSampleScope physical(nullptr,false);
+        assert(!visual_state::world_visible(same_life,20));
+        assert(!visual_state::world_visible(fixed,9));
+    }
+    {
+        visual_state::SceneSampleScope next(&sampler);
+        assert(visual_state::world_visible(same_life,19));
+        assert(!visual_state::world_visible(same_life,20));
+        assert(visual_state::world_visible(fixed,10));
+        assert(!visual_state::world_visible(fixed,9));
+    }
+}
+
 int main() {
     independent_scene_readers();
+    membership_during_retirement();
     coalesced_discontinuities();
     assert(source_time_ns(294912000,294912000)==1'000'000'000);
     assert(source_time_ns(294912000/60,294912000)==16'666'666);

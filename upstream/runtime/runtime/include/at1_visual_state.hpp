@@ -711,6 +711,27 @@ public:
         return true;
     }
 };
+// The FIFO writer alone changes the retirement boundary. Fixed source tapes
+// have no roster birth until an explicit retirement binds their interval.
+struct WorldLifetime {
+    const std::uint64_t epoch;
+    const std::int64_t born_ns;
+    const bool fixed_source;
+    bool explicit_retirement{}; // writer only
+    WorldLifetime(std::uint64_t epoch,std::int64_t born,std::int64_t end=INT64_MAX,
+                  bool fixed=false,bool explicit_end=false) noexcept
+        :epoch(epoch),born_ns(born),fixed_source(fixed),explicit_retirement(explicit_end),retired_(end) {}
+    std::int64_t retirement() const noexcept {return retired_.load(std::memory_order_acquire);}
+    void retire(std::int64_t time,bool explicit_end) noexcept {
+        const auto prior=retired_.load(std::memory_order_relaxed);
+        if(explicit_end || prior==INT64_MAX)
+            retired_.store(std::min(prior,time),std::memory_order_release);
+        explicit_retirement|=explicit_end;
+    }
+private:
+    std::atomic<std::int64_t> retired_;
+};
+
 // Parts of one actor and separate resource bindings can reference the same
 // live owner. Pin its publication at first use for the entire output, across
 // reuse probes, visibility, geometry recording and the camera receipt.
@@ -732,6 +753,11 @@ class SceneSampler {
         bool used{};
     };
     std::unordered_map<std::shared_ptr<const Animation>,SampledAnimation> animations_;
+    struct Membership {
+        std::int64_t end{};
+        bool used{};
+    };
+    std::unordered_map<std::shared_ptr<WorldLifetime>,Membership> memberships_;
     static void begin_observations(auto &entries) {
         for(auto at=entries.begin();at!=entries.end();) {
             if(std::exchange(at->second.used,false))++at;
@@ -745,9 +771,19 @@ public:
         cameras.begin(source,time);
         begin_observations(actors_);
         begin_observations(animations_);
+        begin_observations(memberships_);
         begin_observations(observations_);
     }
-    void reset() {cameras.reset();observations_.clear();actors_.clear();animations_.clear();}
+    void reset() {cameras.reset();observations_.clear();actors_.clear();animations_.clear();memberships_.clear();}
+
+    std::int64_t retirement(const std::shared_ptr<WorldLifetime> &life) {
+        auto &membership=memberships_[life];
+        if(!membership.used) {
+            membership.end=life->retirement();
+            membership.used=true;
+        }
+        return membership.end;
+    }
 
     Animation::Reader *reader(const std::shared_ptr<const Animation> &publication) {
         auto [at,inserted]=animations_.try_emplace(publication);
@@ -781,6 +817,11 @@ public:
     }
 };
 inline thread_local SceneSampler *active_scene_sampler=nullptr;
+
+inline bool world_visible(const std::shared_ptr<WorldLifetime> &life,std::int64_t time) {
+    const auto end=active_scene_sampler ? active_scene_sampler->retirement(life) : life->retirement();
+    return (life->fixed_source && end==INT64_MAX) || (time>=life->born_ns && time<end);
+}
 
 // Physical source resolution gets an independent observation even when
 // nested inside an output. Ordinary reuse probes and raster passes share it.

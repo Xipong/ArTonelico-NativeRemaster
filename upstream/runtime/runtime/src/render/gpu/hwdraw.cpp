@@ -2052,11 +2052,7 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
         std::int64_t activation_ns{};
         std::shared_ptr<const WorldResourceEvent> previous;
     };
-    struct WorldLifetime {
-        std::uint64_t epoch{};
-        std::int64_t born_ns{},retired_ns{INT64_MAX};
-        bool explicit_retirement{};
-    };
+    using WorldLifetime=visual_state::WorldLifetime;
     struct World {
         std::shared_ptr<const WorldInstance> object;
         std::shared_ptr<const WorldResourceEvent> resources;
@@ -2072,30 +2068,28 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
         World(std::shared_ptr<const WorldInstance> value) :object(std::move(value)) {}
         const WorldInstance *operator->() const {return object.get();}
         const WorldInstance &operator*() const {return *object;}
-        static bool contains(const WorldLifetime &life,std::int64_t time) {
-            return time>=life.born_ns && time<life.retired_ns;
-        }
         const Membership *prior_at(std::int64_t time) const {
             if(prior_memberships)for(const auto &entry:*prior_memberships)
-                if(contains(*entry.life,time))return &entry;
+                if(visual_state::world_visible(entry.life,time))return &entry;
             return nullptr;
         }
         bool visible(std::int64_t time_ns) const {
-            return !lifetime || contains(*lifetime,time_ns) || prior_at(time_ns);
+            return !lifetime || visual_state::world_visible(lifetime,time_ns) || prior_at(time_ns);
         }
-        void initialize_lifetime() {
-            if(lifetime)return;
+        void initialize_lifetime(bool fixed=false) {
+            if(lifetime && (fixed || !lifetime->fixed_source))return;
             const auto &source=object->source.object;
             const auto birth=source.birth_time;
             const auto time=source.placement_visual ? source.placement_visual->time :
                 source.visual ? source.visual->time : source.source.camera.time;
-            lifetime=std::make_shared<WorldLifetime>(WorldLifetime{
-                birth.epoch ? birth.epoch : time.epoch,birth.time_ns>=0 ? birth.time_ns : 0});
+            lifetime=std::make_shared<WorldLifetime>(birth.epoch ? birth.epoch : time.epoch,
+                birth.time_ns>=0 ? birth.time_ns : 0,lifetime ? lifetime->retirement() : INT64_MAX,
+                fixed,lifetime && lifetime->explicit_retirement);
         }
         const WorldInstance &resource_at(std::int64_t time_ns) const {
             auto event=resources.get();
             const auto *value=object.get();
-            if(lifetime && !contains(*lifetime,time_ns))
+            if(lifetime && !visual_state::world_visible(lifetime,time_ns))
                 if(const auto *prior=prior_at(time_ns)) {
                     event=prior->resources.get();value=prior->object.get();
                 }
@@ -2108,7 +2102,7 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
     std::uint64_t continuity{}, layout_generation{}, picture{};
     std::int64_t source_time_ns{};
     std::vector<visual_state::CameraBinding> camera_sources;
-    bool events_published{};
+    bool events_published{},fixed_lifetimes{};
     void publish_events(std::int64_t);
     bool trace{};
     std::uint32_t width{},height{},logical_w{},logical_h{},scale{};
@@ -3532,7 +3526,7 @@ void motion_begin_native(Gen &g,const LOp &draw) {
     native->actions.clear();native->held_vertices.clear();native->held_setups.clear();
     native->camera_sources.clear();
     native->topology.clear();native->geometry_current=false;native->seed.reset();
-    native->has_source_copy=false;native->source_time_ns=0;native->events_published=false;native->continuity=native->picture=0;
+    native->has_source_copy=false;native->source_time_ns=0;native->events_published=false;native->fixed_lifetimes=false;native->continuity=native->picture=0;
     native->paint_owner.lifetime.reset();
     native->layout_generation=draw.picture_layout;
     native->device=LV.ctx.device;
@@ -6136,11 +6130,10 @@ void scene_world_retire_range(std::uint32_t begin,std::uint32_t bytes,scene_sour
             const auto resource=std::uint32_t(source.resource),instance=std::uint32_t(source.instance);
             if(!((resource>=begin && std::uint64_t(resource)<end) ||
                  (instance>=begin && std::uint64_t(instance)<end)))return;
-            world.initialize_lifetime();
+            if(!world.lifetime)world.initialize_lifetime();
             auto &life=*world.lifetime;
             if(life.epoch && life.epoch!=retired.epoch)return;
-            life.retired_ns=std::min(life.retired_ns,retired.time_ns);
-            life.explicit_retirement=true;
+            life.retire(retired.time_ns,true);
         };
         for(auto &[key,entry]:live::LV.visual_roster)retire(entry.world);
         // A birth and death can both reach the renderer before the next
@@ -7814,7 +7807,16 @@ std::optional<VisualPublication> take_visual_scene(std::uint64_t picture,std::ui
     // Admission has sole mutation authority until this first publication.
     // Repeated selection of an already published owner never rewrites it.
     auto &scene=const_cast<live::OwnedScene &>(static_cast<const live::OwnedScene &>(*sealed->scene));
-    if(!sealed->fixed_sample_ns && !scene.events_published)scene.publish_events(game_ns);
+    if(!scene.events_published) {
+        if(!sealed->fixed_sample_ns)scene.publish_events(game_ns);
+        else if(!scene.fixed_lifetimes) {
+            // Bind even unregistered physical actions before a reader gets the
+            // tape. A later range retirement updates only their atomic boundary.
+            for(auto &action:scene.actions)
+                if(auto *world=std::get_if<live::OwnedScene::World>(&action))world->initialize_lifetime(true);
+            scene.fixed_lifetimes=true;
+        }
+    }
     // Retirements may insert time-dependent owners in a newly sealed Screen.
     sealed->source_pixels_current &= scene.geometry_current;
     return std::exchange(sealed,std::nullopt);
@@ -10971,16 +10973,16 @@ void OwnedScene::publish_events(std::int64_t game_ns) {
             (object.birth_time.epoch!=prior->second.world.lifetime->epoch ||
              object.birth_time.time_ns>prior->second.world.lifetime->born_ns);
         const bool same_lifetime=prior!=LV.visual_roster.end() && !new_birth &&
-            (prior->second.world.lifetime->retired_ns>game_ns ||
+            (prior->second.world.lifetime->retirement()>game_ns ||
              prior->second.world.lifetime->explicit_retirement);
         if(!same_lifetime) {
             world->initialize_lifetime();
             // The first appearance of a local part in a continuing chart is
             // an ordered composition event, not the actor's registration.
             if(object.actor_local_revision && continuing && world->lifetime->born_ns<game_ns) {
-                auto life=*world->lifetime;
-                life.born_ns=game_ns;
-                world->lifetime=std::make_shared<WorldLifetime>(life);
+                const auto &life=*world->lifetime;
+                world->lifetime=std::make_shared<WorldLifetime>(life.epoch,game_ns,
+                    life.retirement(),false,life.explicit_retirement);
             }
             world->resources=std::make_shared<const WorldResourceEvent>(WorldResourceEvent{world->object,game_ns,{}});
             // An omitted local part can return within the clock's history.
@@ -10990,10 +10992,10 @@ void OwnedScene::publish_events(std::int64_t game_ns) {
                 const auto &previous=prior->second.world;
                 const auto &life=*previous.lifetime;
                 if(!life.explicit_retirement && life.epoch==world->lifetime->epoch &&
-                   life.retired_ns<=world->lifetime->born_ns && life.retired_ns>=game_ns-history_ns) {
+                   life.retirement()<=world->lifetime->born_ns && life.retirement()>=game_ns-history_ns) {
                     auto history=std::make_shared<std::vector<World::Membership>>();
                     if(previous.prior_memberships)for(const auto &entry:*previous.prior_memberships)
-                        if(entry.life->retired_ns>=game_ns-history_ns)history->push_back(entry);
+                        if(entry.life->retirement()>=game_ns-history_ns)history->push_back(entry);
                     history->push_back({previous.lifetime,previous.resources,previous.object});
                     world->prior_memberships=std::move(history);
                 }
@@ -11058,8 +11060,8 @@ void OwnedScene::publish_events(std::int64_t game_ns) {
         auto &entry=at->second;
         if(entry.seen!=revision) {
             auto &life=*entry.world.lifetime;
-            if(life.retired_ns==INT64_MAX)life.retired_ns=game_ns;
-            if(life.retired_ns<game_ns-history_ns) {at=LV.visual_roster.erase(at);continue;}
+            life.retire(game_ns,false);
+            if(life.retirement()<game_ns-history_ns) {at=LV.visual_roster.erase(at);continue;}
             // A retired draw can still be visible at a delayed display time.
             // Its camera owner may no longer be present in the EE seal.
             const auto &object=entry.world.object->source.object;
