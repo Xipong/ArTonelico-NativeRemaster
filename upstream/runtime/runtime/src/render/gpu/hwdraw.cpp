@@ -2095,11 +2095,25 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
         // Membership is an independently published owner channel. Every
         // composition holding this instance observes its exact death event.
         std::shared_ptr<WorldLifetime> lifetime;
+        struct Membership {
+            std::shared_ptr<WorldLifetime> life;
+            std::shared_ptr<const WorldResourceEvent> resources;
+            std::shared_ptr<const WorldInstance> object;
+        };
+        std::shared_ptr<const std::vector<Membership>> prior_memberships;
         World(std::shared_ptr<const WorldInstance> value) :object(std::move(value)) {}
         const WorldInstance *operator->() const {return object.get();}
         const WorldInstance &operator*() const {return *object;}
+        static bool contains(const WorldLifetime &life,std::int64_t time) {
+            return time>=life.born_ns && time<life.retired_ns;
+        }
+        const Membership *prior_at(std::int64_t time) const {
+            if(prior_memberships)for(const auto &entry:*prior_memberships)
+                if(contains(*entry.life,time))return &entry;
+            return nullptr;
+        }
         bool visible(std::int64_t time_ns) const {
-            return !lifetime || (time_ns>=lifetime->born_ns && time_ns<lifetime->retired_ns);
+            return !lifetime || contains(*lifetime,time_ns) || prior_at(time_ns);
         }
         void initialize_lifetime() {
             if(lifetime)return;
@@ -2112,8 +2126,13 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
         }
         const WorldInstance &resource_at(std::int64_t time_ns) const {
             auto event=resources.get();
+            const auto *value=object.get();
+            if(lifetime && !contains(*lifetime,time_ns))
+                if(const auto *prior=prior_at(time_ns)) {
+                    event=prior->resources.get();value=prior->object.get();
+                }
             while(event && time_ns<event->activation_ns && event->previous)event=event->previous.get();
-            return event ? *event->value : *object;
+            return event ? *event->value : *value;
         }
     };
     using Action=std::variant<Draw,Copy,Authored,Canvas,World>;
@@ -10954,10 +10973,26 @@ void OwnedScene::publish_events(std::int64_t game_ns) {
                 world->lifetime=std::make_shared<WorldLifetime>(life);
             }
             world->resources=std::make_shared<const WorldResourceEvent>(WorldResourceEvent{world->object,game_ns,{}});
+            // An omitted local part can return within the clock's history.
+            // Retain its earlier non-overlapping interval and chart, rather
+            // than rewriting the previous birth/death into the new one.
+            if(object.actor_local_revision && prior!=LV.visual_roster.end()) {
+                const auto &previous=prior->second.world;
+                const auto &life=*previous.lifetime;
+                if(!life.explicit_retirement && life.epoch==world->lifetime->epoch &&
+                   life.retired_ns<=world->lifetime->born_ns && life.retired_ns>=game_ns-history_ns) {
+                    auto history=std::make_shared<std::vector<World::Membership>>();
+                    if(previous.prior_memberships)for(const auto &entry:*previous.prior_memberships)
+                        if(entry.life->retired_ns>=game_ns-history_ns)history->push_back(entry);
+                    history->push_back({previous.lifetime,previous.resources,previous.object});
+                    world->prior_memberships=std::move(history);
+                }
+            }
         } else {
             const auto &previous=prior->second.world;
             world->lifetime=previous.lifetime;
             world->resources=previous.resources;
+            world->prior_memberships=previous.prior_memberships;
             if(!world->resources || !same_resource(*world->object,*world->resources->value)) {
                 // Copy only the short resource event chain. Each event owns
                 // immutable mesh/material allocations, not an earlier scene.

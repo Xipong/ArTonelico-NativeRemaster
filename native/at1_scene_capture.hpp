@@ -144,7 +144,7 @@ struct WarmPose {
     Parameters local{};
     std::array<std::int16_t,32> image_slots{};
     std::shared_ptr<const at1_hse_timeline::Group> group;
-    std::uint64_t epoch{};
+    std::uint64_t epoch{},chart_serial{};
     std::vector<Texture> textures;
     std::shared_ptr<const at1_geometry::WorldPlacementRoster> roster;
 };
@@ -153,12 +153,12 @@ struct ActorState {
     std::uint64_t registration{};
     scene_source::VisualTime birth_time{};
     visual_state::ActorOwner placement;
-    std::shared_ptr<scene_source::VisualWorldChannel> placement_updates;
+    std::shared_ptr<const visual_state::ActorCurve> placement_curve;
     std::vector<Part> parts;
     WarmPose warm;
     std::optional<SpriteTransform> common_transform;
     std::shared_ptr<const at1_hse_timeline::Group> common_group;
-    std::shared_ptr<scene_source::VisualWorldChannel> part_updates;
+    std::shared_ptr<scene_source::VisualWorldChannel> updates;
     std::uint64_t next_local_revision{};
     bool parts_dirty{};
     struct Edit {
@@ -211,35 +211,41 @@ struct ActorState {
             (!compatible_transform(*common_transform,transform) || common_group!=group);
         edit={stack,time,transform,group,cut};
     }
-    void publish_parts(scene_source::VisualTime time) {
-        if(!parts_dirty)return;
-        auto next=std::make_shared<scene_source::ActorPartCurves>();
-        next->reserve(parts.size());
-        for(const auto &part:parts)if(part.draw.actor_local_revision && part.draw.visual)
-            next->push_back({part.draw.actor_local_revision,INT64_MAX,part.draw.visual->object});
-        std::ranges::sort(*next,{},&scene_source::ActorPartCurve::revision);
-        const auto active=next->size();
-        if(const auto prior=part_updates->lease();prior && prior->time.epoch==time.epoch && prior->actor_parts)
-            for(auto old:*prior->actor_parts) {
+    void publish_state(scene_source::VisualTime time,bool parent_changed=false,bool commit_parts=true) {
+        if(!parent_changed && (!commit_parts || !parts_dirty))return;
+        const auto prior=updates->lease();
+        auto charts=prior && prior->time.epoch==time.epoch ? prior->actor_parts : nullptr;
+        if(commit_parts && parts_dirty) {
+            auto next=std::make_shared<scene_source::ActorPartCurves>();
+            next->reserve(parts.size());
+            for(const auto &part:parts)if(part.draw.actor_local_revision && part.draw.visual)
+                next->push_back({part.draw.actor_local_revision,INT64_MAX,part.draw.visual->object});
+            std::ranges::sort(*next,{},&scene_source::ActorPartCurve::revision);
+            const auto active=next->size();
+            if(charts)for(auto old:*charts) {
                 const auto at=std::lower_bound(next->begin(),next->begin()+active,old.revision,
                     [](const auto &entry,std::uint64_t revision){return entry.revision<revision;});
                 if(at!=next->begin()+active && at->revision==old.revision)continue;
                 if(old.retired_ns==INT64_MAX)old.retired_ns=time.time_ns;
                 if(old.retired_ns>=time.time_ns-scene_source::visual_history_ns)next->push_back(std::move(old));
             }
-        std::ranges::sort(*next,{},&scene_source::ActorPartCurve::revision);
-        part_updates->publish(std::make_shared<const scene_source::VisualWorldState>(
-            scene_source::VisualWorldState{time,{},{},{},{},std::move(next)}));
-        parts_dirty=false;
+            std::ranges::sort(*next,{},&scene_source::ActorPartCurve::revision);
+            charts=std::move(next);parts_dirty=false;
+        }
+        // Root placement/tint and all compatible local curves are one lease.
+        // A suspended material callback may leave staged parts uncommitted;
+        // it must not prevent the independent simulation root from advancing.
+        updates->publish(std::make_shared<const scene_source::VisualWorldState>(
+            scene_source::VisualWorldState{time,{},placement_curve,{},{},std::move(charts)}));
     }
     void finish_pose() {
         if(!edit.stack)return;
-        publish_parts(edit.time);
+        publish_state(edit.time);
         common_transform=edit.transform;common_group=std::move(edit.group);edit={};
     }
     void reset() noexcept {
-        address=0;registration={};birth_time={};warm={};placement={};placement_updates.reset();
-        parts.clear();common_transform.reset();common_group.reset();part_updates.reset();
+        address=0;registration={};birth_time={};warm={};placement={};placement_curve.reset();
+        parts.clear();common_transform.reset();common_group.reset();updates.reset();
         next_local_revision=0;parts_dirty=false;edit={};previous={};current={};
     }
 };
@@ -328,7 +334,7 @@ inline ActorState *resolve_actor(unsigned address) {
         actor.address=address;
         actor.registration=registration;
     }
-    if(!actor.placement_updates)actor.placement_updates=std::make_shared<scene_source::VisualWorldChannel>();
+    if(!actor.updates)actor.updates=std::make_shared<scene_source::VisualWorldChannel>();
     return &actor;
 }
 inline Part *prepare_part(ActorState &actor,unsigned ordinal,const at1_actor_projection::SourcePart &part,
@@ -371,13 +377,13 @@ inline Part *prepare_part(ActorState &actor,unsigned ordinal,const at1_actor_pro
         draw.visual=std::make_shared<const scene_source::VisualWorldState>(scene_source::VisualWorldState{
             time,node.visual.publish(draw,time,new_chart,frame_number ? frame_number()+1 : 0,
                                      visual_state::ObjectCurve::model),{}, {}});
-        if(!actor.part_updates)actor.part_updates=std::make_shared<scene_source::VisualWorldChannel>();
-        draw.visual_updates=actor.part_updates;
+        if(!actor.updates)actor.updates=std::make_shared<scene_source::VisualWorldChannel>();
+        draw.visual_updates=actor.updates;
         actor.parts_dirty=true;
         node.parameters=source;
         node.held.reset();
     } else node.visual.observe(time);
-    draw.placement_updates=actor.placement_updates;
+    draw.placement_updates=actor.updates;
     draw.lifetime=epoch;
     return &node;
 }
@@ -400,22 +406,22 @@ inline void simulation_updated(const Cpu &c) {
     pose.anchor=std::bit_cast<scene_source::Vector>(position);
     pose.rgba=ld32(address+64+116);
     if(!scene_source::finite(pose.anchor))throw std::runtime_error("Invalid actor simulation placement");
-    actor->placement_updates->publish(std::make_shared<const scene_source::VisualWorldState>(scene_source::VisualWorldState{
-        time,{},actor->placement.publish(pose,time,false,
-            visual_state::ActorCurve::placement|visual_state::ActorCurve::appearance),{}}));
+    actor->placement_curve=actor->placement.publish(pose,time,false,
+        visual_state::ActorCurve::placement|visual_state::ActorCurve::appearance);
 
     // The local affine parameters are also simulation-owned. Existing parts
     // keep their resources while rotation, pivot and scale continue to evolve.
-    if(actor->parts.empty() || actor->edit.stack)return;
+    if(actor->parts.empty() || actor->edit.stack) {
+        actor->publish_state(time,true,!actor->edit.stack);
+        return;
+    }
     const auto transform=read_sprite_transform(address+64);
     // Geometry/UV changes belong to the next complete authored composition,
     // not to a live model update on an older retained cel.
-    if(actor->common_transform && !actor->compatible_transform(*actor->common_transform,transform)) {
+    if(actor->common_transform==transform ||
+       (actor->common_transform && !actor->compatible_transform(*actor->common_transform,transform))) {
         actor->observe_all(time);
-        return;
-    }
-    if(actor->common_transform==transform) {
-        actor->observe_all(time);
+        actor->publish_state(time,true);
         return;
     }
     for(unsigned ordinal=0;ordinal<actor->parts.size();++ordinal) {
@@ -426,7 +432,7 @@ inline void simulation_updated(const Cpu &c) {
             throw std::runtime_error("Invalid actor simulation transform");
     }
     actor->common_transform=transform;
-    actor->publish_parts(time);
+    actor->publish_state(time,true);
 }
 inline auto image_at(const at1_actor_projection::SourcePart &part) noexcept {return (part.flags>>14)&31u;}
 
@@ -493,7 +499,8 @@ inline bool publish_warm_pose(Cpu &c) {
     std::array<std::int16_t,32> image_slots;
     std::memcpy(image_slots.data(),PS2_RAM+sprite+52,sizeof image_slots);
     auto &saved=actor->warm;
-    const bool unchanged=saved.roster && saved.epoch==epoch && saved.group==cel->group &&
+    const bool unchanged=saved.roster && saved.epoch==epoch &&
+        saved.chart_serial==actor->next_local_revision && saved.group==cel->group &&
         saved.local==pose.local && saved.image_slots==image_slots &&
         std::ranges::all_of(saved.textures,[](const Texture &texture) {
             return texture_ready(texture.descriptor) && read_texture(texture.descriptor)==texture;
@@ -538,7 +545,7 @@ inline bool publish_warm_pose(Cpu &c) {
         candidate.group=cel->group;
         candidate.local=pose.local;
         candidate.image_slots=image_slots;
-        candidate.epoch=epoch;
+        candidate.epoch=epoch;candidate.chart_serial=actor->next_local_revision;
         candidate.roster=std::move(roster);
         saved=std::move(candidate);
     } else {

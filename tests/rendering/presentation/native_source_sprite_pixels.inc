@@ -106,6 +106,27 @@ static void hse_chart_events() {
     }
     const auto &extra=std::get<OwnedScene::World>(second.actions[2]);
     need(!extra.visible(199) && extra.visible(200),"new HSE part cannot appear before its sealed roster");
+    OwnedScene third;third.continuity=1;
+    third.actions.emplace_back(OwnedScene::World(new_head));
+    third.actions.emplace_back(OwnedScene::World(new_body));
+    third.publish_events(300);
+    auto returned=part(3,6,40,85,96);returned->mesh=mesh;returned->material=material;
+    OwnedScene fourth;fourth.continuity=1;
+    fourth.actions.emplace_back(OwnedScene::World(new_head));
+    fourth.actions.emplace_back(OwnedScene::World(new_body));
+    fourth.actions.emplace_back(OwnedScene::World(returned));
+    fourth.publish_events(400);
+    const auto &reappeared=std::get<OwnedScene::World>(fourth.actions[2]);
+    need(reappeared.visible(250) && !reappeared.visible(300) &&
+         !reappeared.visible(399) && reappeared.visible(400),
+         "rapid omission and reappearance must preserve both visibility intervals");
+    for(auto time:{250,400}) {
+        const auto &selected=reappeared.resource_at(time);
+        const auto &sample=OwnedScene::sample_world(pose,reappeared,selected,time).object;
+        const auto &expected=(time==250 ? new_extra : returned)->source.object;
+        need(sample.model==expected.model && sample.uv_transform==expected.uv_transform &&
+             sample.actor_opacity==expected.actor_opacity,"reappeared part must use the chart of its visible interval");
+    }
     LV.visual_roster=std::move(saved_roster);LV.canvas_roster=std::move(saved_canvas);
     LV.visual_roster_layout=saved_layout;LV.visual_roster_revision=saved_revision;
 }

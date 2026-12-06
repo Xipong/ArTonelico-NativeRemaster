@@ -980,6 +980,7 @@ void verify_motion() {
           advanced->at(1)->instance==warm_pose->at(1)->instance,
           "changing one cel must replace only the changed part and keep its identity");
     check(advanced->at(0)->visual_updates==advanced->at(1)->visual_updates &&
+          advanced->at(0)->visual_updates==advanced->at(0)->placement_updates &&
           advanced->at(1)->actor_local_revision!=warm_pose->at(1)->actor_local_revision,
           "local atlas edits must retain one actor observation and a distinct chart");
     const auto old_chart=visual_state::evaluate(*warm_pose->at(1),scene_source::source_time_ns(ps2::now(),kEeClock));
