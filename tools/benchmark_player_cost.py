@@ -119,6 +119,7 @@ def main():
     parser.add_argument('--qa-card-evidence', type=Path)
     parser.add_argument('--width', type=int, default=2560)
     parser.add_argument('--height', type=int, default=1440)
+    parser.add_argument('--render-percent', type=int, choices=(50, 75, 100, 125, 150, 200), default=100)
     parser.add_argument('--fps-limit', type=int, default=60)
     parser.add_argument('--timeout', type=int, default=600)
     parser.add_argument('--pairs', type=int, default=3)
@@ -131,7 +132,7 @@ def main():
     source = boot_source(a.before, a.game_data)
     common = ['--route', '--frames', str(a.frames), '--timeout', str(a.timeout),
               '--game-data', source, '--width', str(a.width), '--height', str(a.height),
-              '--render-percent', '100', '--widescreen', '1', '--fullscreen', '0', '--skip-opening', '1',
+              '--render-percent', str(a.render_percent), '--widescreen', '1', '--fullscreen', '0', '--skip-opening', '1',
               '--present-mode', 'fifo', '--fps-limit', str(a.fps_limit), '--frame-latency', '0', '--real-audio']
     common += ['--resource-pack', a.resource_pack] if a.resource_pack else ['--no-hd', '--language', 'japanese']
     if a.qa_card_evidence:
