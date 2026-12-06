@@ -415,6 +415,20 @@ void localization_bank(const Path &root) {
         check(rejected && c.stats().load==0,"installed texture bank admitted partial or malformed input");
         check(retained->blocks[0]==0x62,"reconfiguration invalidated previously published image");
     };
+    // The first member ends after DDS_HEADER. Its DX10 marker must not
+    // cause demand intake to consume an extension from the next member.
+    auto short_header = wire;
+    put(short_header, 20, 128);
+    put(short_header, directory_end + 84, 0x30315844);
+    short_header.erase(short_header.begin() + directory_end + 128,
+                       short_header.begin() + directory_end + rows.front().second.size());
+    c.configure({});
+    save(bank, short_header);
+    c.configure({}, bank.parent_path().string());
+    const auto &first = rows.front().first == f.ka ? f.a : f.b;
+    check(!selected(c, first) && c.stats().bad_dds == 1 && c.stats().dds_read_bytes == 128,
+          "DX10 intake read beyond the selected bank member");
+
     auto invalid=wire;
     put(invalid,16,0xffffffff);refused(invalid,false);
     invalid=wire;invalid.push_back(0);refused(invalid,false);

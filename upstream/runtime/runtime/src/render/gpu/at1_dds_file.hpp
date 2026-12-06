@@ -26,7 +26,8 @@ public:
         std::array<std::uint8_t,148> header{};
         read_exact(header.data(),128);
         const auto n=header_size(header);
-        if(n>128)read_exact(header.data()+128,n-128);
+        detail::require(n <= size, "DDS header outside member extent");
+        if (n > 128) read_exact(header.data() + 128, n - 128);
         layout_=inspect(std::span(header).first(n),size);
     }
     File(const File &)=delete;
