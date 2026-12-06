@@ -2226,7 +2226,9 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
         std::shared_ptr<const Geometry::PrefixBytes> description;
         std::array<std::uint8_t,4> clear;
         std::vector<Operand> textures;
-        std::unique_ptr<Seed> planes;
+        // Output receipts borrow this exact capture weakly, so a cache
+        // eviction still releases its storage budget immediately.
+        std::shared_ptr<Seed> planes;
         std::uint64_t pixels{},seed_revision{};
         bool speculative{};
         bool matches(const OwnedScene &scene) {
@@ -11697,14 +11699,27 @@ static bool replay_held_canvas(At1VkEncoder encoder,At1VkTexture color,
 bool record_motion_seed(At1VkEncoder encoder,const OwnedScene::Seed &seed,
         const ::at1::vulkan_scene::VisualTarget &output,SceneDepth &scratch,scene_snapshot_batch::Rect area={},
         std::optional<scene_snapshot_batch::Rect> previous_suffix={},bool retain_exact=false) {
-    if(previous_suffix)area=*previous_suffix;
-    else if(!area.area())area={0,0,output.layout().width,output.layout().height};
+    // A clipped Field seed is stored at image origin. A previously painted
+    // target needs only the intersection of its disturbed area and that
+    // seed; its remaining dirty pixels are restored by the authored clear.
+    const auto patch=area;
+    if(previous_suffix) {
+        area=*previous_suffix;
+        if(patch.area() && area.area()) {
+            const auto x=std::max(area.x,patch.x),y=std::max(area.y,patch.y);
+            const auto right=std::min(area.x+area.w,patch.x+patch.w);
+            const auto bottom=std::min(area.y+area.h,patch.y+patch.h);
+            area=right>x && bottom>y ? scene_snapshot_batch::Rect{x,y,right-x,bottom-y} : scene_snapshot_batch::Rect{};
+        }
+    } else if(!area.area())area={0,0,output.layout().width,output.layout().height};
     const At1VkExtent3D extent{area.w,area.h,1};
     const At1VkOrigin3D destination{area.x,area.y,0};
     if (area.area()) {
         // Screen patch seeds store their rectangle at the origin. A World
         // background instead owns full-size planes in target coordinates.
-        const auto source=previous_suffix ? destination : At1VkOrigin3D{};
+        const auto source=previous_suffix ? At1VkOrigin3D{
+            destination.x-(patch.area() ? patch.x : 0u),
+            destination.y-(patch.area() ? patch.y : 0u),0} : At1VkOrigin3D{};
         const bool copy_exact=seed.exact && (!previous_suffix || retain_exact);
         copy_seed_attachments(encoder,extent,{{{seed.color,output.color()},
             {copy_exact ? seed.exact : nullptr,copy_exact ? scratch.integer : nullptr},
@@ -11712,8 +11727,10 @@ bool record_motion_seed(At1VkEncoder encoder,const OwnedScene::Seed &seed,
     }
     // R32 is shared by display slots; a saturated/noncanonical history can
     // also require a full export after a bounded native depth writer.
-    if (seed.exact && previous_suffix && !retain_exact)
+    if (seed.exact && previous_suffix && !retain_exact) {
+        if(patch.area())throw std::logic_error("A clipped prefix repair requires the same exact depth owner");
         copy_seed_plane(encoder,seed.exact,scratch.integer,{output.layout().width,output.layout().height,1});
+    }
     scratch.exact_float_view=seed.exact_float_view;
     scratch.z16_range=seed.z16_range;
     scratch.z24_range=seed.z24_range;
@@ -12231,14 +12248,21 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
     // Once this background has been painted into a completed visual slot,
     // only its suffix can have disturbed it. Reconstruct those samples
     // before the current suffix executes, including framebuffer consumers.
+    const Box field_patch=use_prefix && !seed ? geometry->prefix_patch : Box{};
+    std::shared_ptr<const Seed> room_background=use_prefix ? cached_prefix->planes : world_prefix.restore;
     std::optional<Box> previous_suffix,suffix;
-    if (!physical && world_prefix.key) {
-        if (world_prefix.restore &&
-            prior_room.background.lock()==world_prefix.restore)
+    const auto suffix_begin=cache_prefix ? geometry->field_prefix : world_prefix.key ? world_prefix.key->end() : actions.size();
+    if (!physical && (cache_prefix || world_prefix.key)) {
+        // Both captured Field and World prefixes establish the same output
+        // ownership contract. A clipped Field prefix can preserve R32 outside
+        // the repair only while the matching replay depth revision is live.
+        if (room_background && prior_room.background.lock()==room_background &&
+            (!field_patch.area() || (prior_room.depth_revision==old_depth_revision &&
+                initial->exact_float_view && initial->z24_range && !initial->integer_pending)))
             previous_suffix=prior_room.suffix;
         suffix=Box{};
-        auto n=world_prefix.key->screen.size();
-        for (const auto &action:actions.subspan(world_prefix.key->end())) {
+        auto n=cache_prefix ? geometry->prefix_draws : world_prefix.key->screen.size();
+        for (const auto &action:actions.subspan(suffix_begin)) {
             if (std::holds_alternative<Authored>(action)) { suffix.reset();break; }
             if (std::holds_alternative<Draw>(action)) {
                 const auto &box=geometry->bounds[n++];
@@ -12357,9 +12381,10 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
     if (!color_readable)sprite_spans={};
     const auto zero_sprite_end=!initial && !applied ? geometry->zero_depth_sprite_end : 0;
     const bool starts_local=!sprite_spans.empty() && !sprite_spans.front().first;
-    const Box patch=use_prefix && !seed ? geometry->prefix_patch : Box{};
+    const Box patch=field_patch;
+    const bool repair_patch=patch.area() && previous_suffix.has_value();
     if (!applied) {
-        if (!initial || patch.area()) {
+        if (!initial || (patch.area() && (!repair_patch || previous_suffix->area()))) {
             const auto start=folded_draws;
             const auto *opening=!initial && !damage.area() && start<actions.size() ?
                 std::get_if<World>(&actions[start]) : nullptr;
@@ -12377,7 +12402,10 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
                 if (!world_pass.begin_covered_field(encoder,{actual.color,replay_depth.integer,actual.depth},
                         input,&colors[0].clearValue)) throw std::runtime_error("Cannot begin covered Field clear");
             } else {
-                rp=pass(true,false,damage,starts_local);
+                // The seed overwrites the intersection with its patch.
+                // Restore only the old suffix's other pixels to the authored
+                // clear instead of discarding the complete output.
+                rp=pass(true,false,repair_patch ? *previous_suffix : damage,starts_local);
                 local_scope=starts_local;
                 if (!rp) throw std::runtime_error("Cannot begin retained Screen pass");
                 if(initial)finish_pass();
@@ -12530,7 +12558,6 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         return count!=0;
     };
     std::unique_ptr<FieldPrefix> capture;
-    auto room_background=world_prefix.restore;
     const auto capture_world_prefix=[&]() {
         finish_pass();
         if (!world_pass.close()) throw std::runtime_error("Cannot close World pass for prefix capture");
@@ -12564,7 +12591,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             const Box patch=!seed ? geometry->prefix_patch : Box{};
             const auto frame_pixels=std::uint64_t(width)*height;
             if(cached_prefix || prefixes.can_capture_first(patch.area(),frame_pixels)) {
-                capture->planes=std::make_unique<Seed>();
+                capture->planes=std::make_shared<Seed>();
                 auto &planes=*capture->planes;
                 const Box area=patch.area() ? patch : Box{0,0,width,height};
                 const At1VkExtent3D extent{area.w,area.h,1};
@@ -12580,6 +12607,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
                     planes.z16_range=replay_depth.z16_range;planes.z24_range=replay_depth.z24_range;
                     planes.integer_pending=replay_depth.integer_pending();
                     planes.integer_derivable=replay_depth.integer_derivable_;
+                    room_background=capture->planes;
                 } else capture->planes.reset();
             }
         }
@@ -12684,7 +12712,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             const bool attachment_compare=replay_depth.world_attachment_compare(setup[23]);
             if (!record_world_instance(encoder,world_pass,*bindings.materials,node,sample,*pose.view,target,
                     output.color(),actual.depth,attachment_compare,program,uploads,depth_snapshot,&content_bounds,
-                    membership==RoomMember::visible,suffix && i>=world_prefix.key->end() ? &*suffix : nullptr,physical!=nullptr)) throw std::runtime_error("Cannot record World instance");
+                    membership==RoomMember::visible,suffix && i>=suffix_begin ? &*suffix : nullptr,physical!=nullptr)) throw std::runtime_error("Cannot record World instance");
             continue;
         }
         // When one opaque sprite supplies every destination sample of the next
