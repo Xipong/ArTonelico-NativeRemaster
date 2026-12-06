@@ -552,8 +552,9 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
             need(exact_before!=exact_after,"rapid HSE turn changes actual visible samples");
             auto saved_roster=std::move(LV.visual_roster);
             auto saved_canvas=std::move(LV.canvas_roster);
-            const auto saved_layout=LV.visual_roster_layout,saved_revision=LV.visual_roster_revision;
-            LV.visual_roster.clear();LV.canvas_roster.clear();LV.visual_roster_layout=0;LV.visual_roster_revision=0;
+            const auto saved_chart=LV.visual_roster_chart;
+            const auto saved_revision=LV.visual_roster_revision;
+            LV.visual_roster.clear();LV.canvas_roster.clear();LV.visual_roster_chart={};LV.visual_roster_revision=0;
             before->publish_events(100);
             after->publish_events(200);
             need(room_paint(*before,nullptr,100)==exact_before,"first HSE composition must match the exact raster");
@@ -562,7 +563,7 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
             need(room_paint(*after,after.get(),200)==exact_after,
                  "partial HSE repaint after a rapid turn must match the full new raster");
             LV.visual_roster=std::move(saved_roster);LV.canvas_roster=std::move(saved_canvas);
-            LV.visual_roster_layout=saved_layout;LV.visual_roster_revision=saved_revision;
+            LV.visual_roster_chart=saved_chart;LV.visual_roster_revision=saved_revision;
             reset_physical_prefix();
         }
 

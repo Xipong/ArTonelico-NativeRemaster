@@ -60,8 +60,9 @@ static void hse_chart_events() {
     using namespace live;
     auto saved_roster=std::move(LV.visual_roster);
     auto saved_canvas=std::move(LV.canvas_roster);
-    const auto saved_layout=LV.visual_roster_layout,saved_revision=LV.visual_roster_revision;
-    LV.visual_roster.clear();LV.canvas_roster.clear();LV.visual_roster_layout=0;LV.visual_roster_revision=0;
+    const auto saved_chart=LV.visual_roster_chart;
+    const auto saved_revision=LV.visual_roster_revision;
+    LV.visual_roster.clear();LV.canvas_roster.clear();LV.visual_roster_chart={};LV.visual_roster_revision=0;
     const auto part=[](std::uint64_t instance,std::uint64_t revision,float x,float u,std::uint8_t alpha) {
         auto value=std::make_shared<WorldInstance>();
         value->source.object.instance=instance;value->source.object.lifetime=1;
@@ -128,7 +129,7 @@ static void hse_chart_events() {
              sample.actor_opacity==expected.actor_opacity,"reappeared part must use the chart of its visible interval");
     }
     LV.visual_roster=std::move(saved_roster);LV.canvas_roster=std::move(saved_canvas);
-    LV.visual_roster_layout=saved_layout;LV.visual_roster_revision=saved_revision;
+    LV.visual_roster_chart=saved_chart;LV.visual_roster_revision=saved_revision;
 }
 
 // Check the immutable inputs retained by two adjacent Screen paints. In this
