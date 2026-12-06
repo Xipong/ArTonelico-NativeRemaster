@@ -7757,6 +7757,21 @@ SceneSavedSurface scene_saved_surface(std::uint64_t resource) {
     return {color->second,depth->second};
 }
 
+// Older checkpoints and direct imports may describe independently supplied
+// planes. Grant the exact-grid proof only for the samples being restored.
+static bool checkpoint_has_exact_float(const SceneSurfaceValue &value) {
+    if (!value.exact_float || value.depth.empty()) return false;
+    if (!value.integer.empty()) {
+        return std::ranges::equal(value.integer,value.depth,[](std::uint32_t raw,std::uint32_t bits) {
+            return float(std::min(raw,0xffffffu))/16777216.f==std::bit_cast<float>(bits);
+        });
+    }
+    return std::ranges::all_of(value.depth,[](std::uint32_t bits) {
+        const float scaled=std::bit_cast<float>(bits)*16777216.f;
+        return scaled>=0.f && scaled<=16777215.f && scaled==std::trunc(scaled);
+    });
+}
+
 void scene_restore_surface_values(std::vector<SceneSurfaceValue> values) {
     using namespace live;
     scene_reset(true);
@@ -7771,7 +7786,9 @@ void scene_restore_surface_values(std::vector<SceneSurfaceValue> values) {
         // Older checkpoints repeated shared Z for each bank. Drop that legacy
         // payload once the first owner has retained its validated planes.
         auto saved=std::make_shared<SceneSurfaceValue>(std::move(value));
-        if(!saved_depths.try_emplace(saved->depth_resource,saved).second) {
+        if(saved_depths.try_emplace(saved->depth_resource,saved).second) {
+            saved->exact_float=checkpoint_has_exact_float(*saved);
+        } else {
             std::vector<std::uint32_t>{}.swap(saved->integer);
             std::vector<std::uint32_t>{}.swap(saved->depth);
         }
