@@ -384,6 +384,30 @@ void native_surface_capture_pixels() {
             ps2::state::Writer exported;gpu::surface_state(exported);
             need(exported.out==raster.out && !hw::scene_checkpoint_planes(restored).planes[1],
                  "checkpoint after a raw reader still downloads only the canonical depth");
+
+            // Legacy files and direct imports supply this proof as a flag.
+            // Two banks can name a low raw plane independent of fractional D32.
+            ps2::state::Reader load_template(raster.out.data(),raster.out.size());gpu::surface_state(load_template);
+            std::vector<hw::SceneSurfaceValue> imported;
+            for(const auto &binding:hw::scene_surface_bindings()) {
+                if(!binding.color)continue;
+                const auto saved=hw::scene_saved_surface(binding.color);
+                need(bool(saved),"retain both cold aliases for direct import");
+                auto &value=imported.emplace_back(*saved.color);
+                value.exact_float=1;
+                if(!value.depth.empty())value.integer.assign(value.depth.size(),7u);
+            }
+            hw::scene_restore_surface_values(std::move(imported));
+            const auto cold_pair=hw::scene_saved_surface(resource);
+            need(cold_pair && !cold_pair.depth->exact_float && cold_pair.depth->integer.front()==7u,
+                 "a claimed legacy exact-grid flag cannot discard the independently supplied raw value");
+            const auto independent=hw::scene_read_surface(resource);gpu::wait_idle();
+            need(!independent.depth_owner->raster_supplies_integer() &&
+                 read_sample(independent.integer,0,0)==7u &&
+                 read_sample(independent.depth,0,0,true)==std::bit_cast<unsigned>(3.5f/16777216.f),
+                 "the admitted import preserves both independently supplied samples");
+            ps2::state::Writer full_pair;gpu::surface_state(full_pair);
+            need(full_pair.out.size()==v55.out.size(),"v56 keeps the independent R32 payload for the shared owner");
         }
     }
     std::cout<<"Native surface capture at "<<g_scale<<"x: both banks, sample zero, wide chart, interleaved writes, held leases, resize and restore preserve RGB and depth.\n";
