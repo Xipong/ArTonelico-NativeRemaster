@@ -1339,6 +1339,8 @@ At1VkTextureUsage at1VkTextureGetUsage(At1VkTexture texture);
 // Identity of the last submitted paint. Zero while an unsubmitted writer
 // owns this image. Compare under the renderer's ordinary queue ownership.
 uint64_t at1VkTextureDisplayPaint(At1VkTexture texture);
+// Inspect the immutable WSI lease, without touching swapchain state.
+uint32_t at1VkTextureGetSurfaceImageIndex(At1VkTexture texture, uint64_t *swapchain);
 uint32_t at1VkTextureGetWidth(At1VkTexture texture);
 At1VkTexture at1VkTextureAddRef(At1VkTexture texture);
 void at1VkTextureRelease(At1VkTexture texture);

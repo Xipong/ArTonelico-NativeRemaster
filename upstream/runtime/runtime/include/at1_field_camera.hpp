@@ -201,7 +201,7 @@ inline void publish(const Cpu &cpu,unsigned context,unsigned source,unsigned wor
     // event. Keep its preceding coefficients until the new source activates.
     if(slot->context!=context)slot->visual.reset();
     slot->context=context;slot->source=source;slot->camera=value;slot->lease.reset();
-    slot->visual.publish(value);
+    slot->visual.publish(value,false,scene_trace::journal ? ps2::frame_count() : 0);
 }
 
 inline Publication *find_publication(unsigned context) noexcept {
@@ -263,7 +263,7 @@ inline void publish_look_at(const Cpu &cpu) noexcept {
     value.time={scene_source::visual_epoch,scene_source::source_time_ns(ps2::now(),kEeClock)};
     if(slot->context!=context)slot->visual.reset();
     slot->context=context;slot->source=source;slot->camera=value;slot->lease.reset();
-    slot->visual.publish(value);
+    slot->visual.publish(value,false,scene_trace::journal ? ps2::frame_count() : 0);
 }
 // Other authored contexts (battle, orthographic background and interface
 // scenes) already publish an exact view/projection pair in the same source
@@ -292,7 +292,7 @@ inline Publication *hold_matrix_publication(unsigned context,const scene_source:
     value.time={scene_source::visual_epoch,scene_source::source_time_ns(ps2::now(),kEeClock)};
     if(slot->context!=context)slot->visual.reset();
     slot->context=context;slot->source=0;slot->camera=value;slot->lease.reset();
-    slot->visual.publish(value,true);return slot;
+    slot->visual.publish(value,true,scene_trace::journal ? ps2::frame_count() : 0);return slot;
 }
 inline const scene_source::Camera *hold_matrices(unsigned context,const scene_source::Matrix &view,
                                                const scene_source::Matrix &projection) noexcept {

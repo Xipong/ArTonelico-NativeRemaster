@@ -1,6 +1,7 @@
 #include "crash.hpp"
 #include "build_identity.hpp"
 #include "ps2/at1_tail_trace.hpp"
+#include "ps2/at1_scene_trace.hpp"
 #include "ps2/crash.hpp"
 #include "ps2/terminal_log.hpp"
 #include "ps2/disc.hpp"
@@ -551,6 +552,7 @@ static int run_threads_headless(const std::function<int()> &emulate) {
 
 static int run_game(int argc, char **argv) {
     const ps2::tail_trace::DeferEvents tail_events;
+    ps2::scene_trace::start();
     using BootClock = std::chrono::steady_clock;
     const bool boot_profile = ps2::os::env("AT1_BOOT_PROFILE") == "1";
     const auto boot_mark = [boot_profile](const char *stage) {

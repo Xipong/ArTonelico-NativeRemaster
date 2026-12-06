@@ -1639,6 +1639,14 @@ void post_present() {
         std::chrono::duration_cast<std::chrono::nanoseconds>(period).count()};
     QueuedPicture picture{source,display_picture(),::at1::camera::latch_aspect(),field_camera::seal_visual_cameras(source.time_ns),
                           at1::hud_source::seal_roster(frame),session_timing::session.ready(source.token, source.epoch)};
+    if(scene_trace::journal && scene_trace::journal->includes(source.token)) {
+        scene_trace::ee(source.epoch,source.token,scene_trace::Stage::sealed,
+            {scene_trace::ns(source.time_ns),scene_trace::ns(source.host_time_ns),scene_trace::ns(source.period_ns),
+             picture.scanout.native_color,picture.cameras.count});
+        for(const auto &binding:picture.cameras.view())
+            scene_trace::ee(source.epoch,source.token,scene_trace::Stage::sealed_camera,
+                {scene_trace::ns(binding.curve->end_time_ns())},&binding.curve->endpoint());
+    }
     {
         const tail_trace::Scope enqueue("ee-present-enqueue", frame);
         const hitch_history::Scope publish("source-enqueue", "ee", frame, source.token, queued_aspect);
@@ -1702,6 +1710,7 @@ Rendered render_pending(bool surface,const std::function<void(const DisplayPictu
         // The ID here is a queue-side hint, not a claim about the item author.
         const auto next_seal = h.type == queue::kPresent ? h.arg0 : tail_trace::source_frame + 1;
         const auto message_begin = tail_trace::includes(next_seal) ? tail_trace::Clock::now() : tail_trace::Clock::time_point{};
+        const scene_trace::Scope scene_trace_scope(next_seal);
         const auto draw_frame=h.type==queue::kPresent ? h.arg0 : last_draw_seal+1;
         if (tail_trace::range().first) draw_trace::begin_source(draw_frame);
         const auto draw_capture=draw_trace::source_frame;
@@ -1775,7 +1784,10 @@ Rendered render_pending(bool surface,const std::function<void(const DisplayPictu
             const auto consumed=g_queued_pictures.resume(ticket,{1,1},[&](const auto &work,std::size_t &received) {
                 const auto &picture=work.group;
                 if(picture.source.token!=h.arg0)throw std::runtime_error("native source marker lost its owner");
+                const scene_trace::Scope source_scope(picture.source.token,picture.source.epoch);
                 if(!received) {
+                    scene_trace::graphics(scene_trace::Stage::source_received,
+                        {scene_trace::ns(picture.source.time_ns),picture.scanout.native_color,picture.cameras.count});
                     const tail_trace::Scope prepare("render-seal-prepare",h.arg0);
                     session_timing::session.received(picture.timing);
                     motion_ingress::render.seal(picture.source.token);

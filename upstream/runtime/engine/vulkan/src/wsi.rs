@@ -6,7 +6,10 @@
 //! Without maintenance1, reacquisition and its submission completion retire
 //! older swapchains; no CPU acquire fence is added to the ordinary frame path.
 use crate::*;
-use ash::{ext, khr, vk, vk::TaggedStructure};
+use ash::{
+    ext, khr,
+    vk::{self, Handle, TaggedStructure},
+};
 use ffi::*;
 use std::{
     ffi::CStr,
@@ -1551,6 +1554,25 @@ pub unsafe extern "C" fn at1VkSurfaceGetCurrentTexture(
             }
         }
     }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn at1VkTextureGetSurfaceImageIndex(
+    texture: At1VkTexture,
+    swapchain: *mut u64,
+) -> u32 {
+    if !swapchain.is_null() {
+        *swapchain = 0;
+    }
+    if texture.is_null() {
+        return u32::MAX;
+    }
+    let texture = ref_handle::<Texture, _>(texture);
+    let Some(frame) = texture.surface_frame() else { return u32::MAX };
+    if !swapchain.is_null() {
+        *swapchain = frame.generation.raw.as_raw();
+    }
+    frame.image
 }
 
 #[no_mangle]

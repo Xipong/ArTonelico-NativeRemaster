@@ -11937,6 +11937,9 @@ std::optional<::at1::vulkan_scene::VisualReuse> OwnedScene::reuse_recording(
                 if (draw && draw->texture!=std::get<Draw>(old->actions[i]).texture) return {};
             }
         }
+        if(scene_trace::observing())
+            scene_trace::graphics(scene_trace::Stage::reuse,
+                {scene_trace::ns(time),scene_trace::ns(paint->time),picture,old->picture,target.generation(),paint->sample.content});
         return ::at1::vulkan_scene::VisualReuse{paint->sample.content,paint->sample.camera};
     }
     if(this!=old && !shared_geometry) {
@@ -11976,6 +11979,9 @@ std::optional<::at1::vulkan_scene::VisualReuse> OwnedScene::reuse_recording(
                !authored->resident->same_scene_sample(time,*previous.resident,paint->time))return {};
         }
     }
+    if(scene_trace::observing())
+        scene_trace::graphics(scene_trace::Stage::reuse,
+            {scene_trace::ns(time),scene_trace::ns(paint->time),picture,old->picture,target.generation(),paint->sample.content});
     return ::at1::vulkan_scene::VisualReuse{paint->sample.content,camera.result()};
 }
 
@@ -12101,6 +12107,9 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         LV.replay_scratch.prefixes.restored_by=nullptr;
     }
     auto first=applied.value_or(0);
+    if(scene_trace::observing())
+        scene_trace::graphics(scene_trace::Stage::record,{scene_trace::ns(game_time_ns),picture,layout_generation,
+            continuity,output.generation(),bool(physical),first,seed ? seed->content_key : 0});
     if (!encoder) throw std::logic_error("Missing recording encoder");
     if (game_time_ns<0) throw std::logic_error("Negative visual sample time");
     if (device!=LV.ctx.device) throw std::logic_error("Scene belongs to a different Vulkan device");
@@ -12729,11 +12738,16 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
                 content.add(world_visual_key(node,object,*pose.view,object.program ? &program : nullptr));
             }
             camera.observe(*pose.view,projection);
-            if (world_prefix.restore && i<world_prefix.key->end())continue;
+            if (world_prefix.restore && i<world_prefix.key->end()) {
+                scene_trace::world(*pose.view,object,game_time_ns,i,0,scene_trace::WorldRoute::prefix);
+                continue;
+            }
             // Do not open/close passes or prepare GPU draws for a room member
             // proven outside the actual sampled aperture. The camera receipt
             // and content observation above still include the authored world.
             const auto membership=room_member(node.source,object,*pose.view);
+            scene_trace::world(*pose.view,object,game_time_ns,i,unsigned(membership),
+                physical ? scene_trace::WorldRoute::physical : scene_trace::WorldRoute::output);
             if(membership==RoomMember::outside)continue;
             finish_pass(); cached_depth={};
             const auto *setup=node.material->setup.data();
@@ -12893,6 +12907,10 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
     if (!uploads.finish()) throw std::runtime_error("Cannot seal World pose upload");
     if (draw_frame) draw_frame->sealed=true;
     const auto content_key=content_known ? content.key() : 0;
+    if(scene_trace::observing())
+        scene_trace::graphics(scene_trace::Stage::raster,
+            {scene_trace::ns(game_time_ns),output.generation(),content_key,bool(world_prefix.restore),
+             use_prefix,damage.area(),bool(physical),can_reuse});
     if (physical) {
         if (source_paint) {
             source_paint->content=content_key;

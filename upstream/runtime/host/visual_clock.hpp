@@ -53,6 +53,7 @@ public:
         running_ = value;
     }
 
+    std::int64_t last_sample_ns() const noexcept { return last_.time_ns; }
     std::int64_t history_ns() const noexcept { return period_ns_; }
     bool available() const noexcept { return epoch_ != 0; }
 
