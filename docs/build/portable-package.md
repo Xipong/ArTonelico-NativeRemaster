@@ -39,7 +39,7 @@ python3 -B /path/to/checkout/tools/cloud_source.py \
 python3 -B tools/package_port.py --verify "$new_zip" > /dev/null
 python3 -B tests/run_portable.py --compiler clang++ \
   --suite test_campaign_source_package.py --suite test_cloud_source.py --suite test_component_data_import.py \
-  --suite test_pointer_aspect_gate.py --suite test_run_portable.py \
+  --suite test_asset_workspace_cli.py --suite test_run_portable.py \
   --suite test_source_tree_binding.py --output "$new_results"
 ```
 

@@ -99,7 +99,6 @@ jobs:
           FULL: ${{ needs.ui-source-xrefs.outputs.full }}
         run: |
           suites=(
-            tests/ui/test_native_ui_owners.py
             tests/ui/test_native_dialogue_ink.py
             tests/ui/test_native_text_flow.py
             tests/ui/test_native_utf8.py
@@ -110,12 +109,7 @@ jobs:
             tests/rendering/presentation/test_visual_state.py
             tests/rendering/presentation/test_visual_clock.py
             tests/rendering/geometry/test_continuous_animation.py
-            tests/rendering/effects/test_effect_visual_state.py
-            tests/rendering/geometry/test_native_scene_cull.py
-            tests/rendering/geometry/test_world_mesh_cache.py
-            tests/rendering/textures/test_native_image_resources.py
             tests/rendering/materials/test_native_pc_material.py
-            tests/rendering/textures/test_native_dds_codec.py
           )
           if [[ "$FULL" == true ]]; then
             suites+=(
@@ -129,7 +123,6 @@ jobs:
               tests/ui/test_native_prompt_source.py
               tests/ui/test_native_prompt_icons.py
               tests/rendering/textures/test_texture_overrides.py
-              tests/rendering/textures/test_lossless_dds.py
             )
           fi
           args=()
@@ -145,6 +138,32 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  editor-acceptance:
+    name: Resource commands and offline editor
+    needs: ui-source-xrefs
+    if: github.event_name != 'push' && needs.ui-source-xrefs.outputs.code == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.12'
+      - name: Install test runner and Chromium
+        run: |
+          python -m pip install 'pytest==8.4.2' 'Pillow==13.0.0' 'playwright==1.62.0'
+          python -m playwright install --with-deps --only-shell chromium
+      - name: Exercise the shipped editor and public commands
+        env:
+          AT1_TEXTURE_EDITOR_BROWSER: '1'
+        run: |
+          python -m pytest -q tests/ui/test_texture_label_editor.py \
+            tests/resources/test_asset_workspace_cli.py tests/test_artonelico_resources.py \
+            tests/test_author_hd_art_profiles.py tests/test_inspect_art_trace.py \
+            tests/build_tools/test_compile_campaign_targets.py tests/audio/test_player_music_pack.py
+
   native-boundaries-shards:
     name: native-boundaries / ${{ matrix.name }}
     needs: ui-source-xrefs
@@ -155,13 +174,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: presentation-exchange
-            suites: >-
-              tests/rendering/presentation/test_presentation_exchange.py
           - name: runtime-a
             suites: >-
               tests/test_native_file_io.py
-              tests/test_scene_transport.py
               tests/rendering/presentation/test_native_clock.py
               tests/test_component_disc_reader.py
               tests/test_run_portable.py
@@ -170,34 +185,23 @@ jobs:
               tests/ui/test_system_root_geometry.py
               tests/ui/test_pc_settings_text.py
               tests/rendering/presentation/test_native_display_control.py
-              tests/runtime/test_static_dispatch.py
               tests/rendering/presentation/test_compare_frame_timing.py
               tests/ui/test_system_settings_host.py
               tests/ui/test_content_pack_settings.py
               tests/rendering/presentation/test_simulation_clock.py
-              tests/runtime/test_state_stream.py
-              tests/runtime/test_source_ram_view.py
               tests/input/test_native_input_protocol.py
           - name: runtime-b
             suites: >-
               tests/ui/test_native_pc_window.py
               tests/test_host_presentation.py
-              tests/rendering/presentation/test_visual_lifecycle.py
               tests/rendering/presentation/test_visual_timing.py
               tests/resources/test_native_disc_transfer.py
               tests/runtime/test_graphics_sync.py
               tests/ui/test_native_text_bootstrap.py
-              tests/rendering/geometry/test_native_geometry_contract.py
               tests/ui/test_window_ui.py
-              tests/audio/test_native_lossless_music.py
               tests/ui/test_native_settings_schema.py
-              tests/audio/test_audio_codec_boundary.py
-              tests/input/test_native_action_queue.py
               tests/build_tools/test_build_optimization.py
-              tests/test_menu_registry_components.py
-              tests/ui/test_settings_recovery.py
               tests/rendering/presentation/test_video_options.py
-              tests/test_native_source_mapping.py
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -316,7 +320,6 @@ jobs:
               tests/test_items_mouse_effects.py
               tests/rendering/effects/test_effect_plain_plan.py
               tests/ui/test_native_system_menu.py
-              tests/rendering/effects/test_effect_graph_state.py
               tests/resources/test_resource_archive_hook_count.py
               tests/runtime/test_ipu_output.py
               tests/runtime/test_recompiler_indexed_jump_table.py

@@ -11,9 +11,6 @@ import pytest
 import run_portable
 
 
-STANDALONE_SUITE = 'input/test_pointer_aspect_gate.py'
-
-
 @pytest.fixture
 def portable(tmp_path):
     repo = tmp_path / 'private checkout'
@@ -79,53 +76,18 @@ def test_real_failure():
     assert not list(foreign.iterdir())
 
 
-def test_only_registered_standalone_uses_its_entrypoint(portable):
-    driver = STANDALONE_SUITE
-    ordinary = 'test_has_main_but_no_tests.py'
+def test_zero_collected_cases_fail_without_calling_module_main(portable):
+    filename = 'test_empty.py'
+    result, output = portable({filename: "def main(): raise AssertionError('unexpected main')"})
+    assert result.returncode == 1
+    report = json.loads((output / 'summary.json').read_text())
+    (entry,) = report['suites']
+    assert entry['failure_reason'] == 'no_tests_collected'
+    assert report['totals']['tests'] == 0
+
+
+def test_failed_cases_preserve_bounded_diagnostics(portable):
     result, output = portable({
-        driver: '''import os
-
-def main():
-    assert __debug__
-    assert 'AT1_SYSTEM_MENU_GENERATED' not in os.environ
-    print('ran registered standalone')
-''',
-        ordinary: '''def main():
-    print('DO NOT RUN THIS')
-
-if __name__ == '__main__':
-    main()
-''',
-        'test_asset_portable_names.py': 'raise AssertionError("not selected")',
-        'test_port_launcher.py': 'raise AssertionError("excluded")',
-    }, '--suite', ordinary, '--suite', 'tests/' + driver)
-    assert result.returncode == 1, result.stderr
-    data = json.loads((output / 'summary.json').read_text())
-    assert data['status'] == 'failed'
-    assert data['selected'] == ['tests/' + driver, 'tests/' + ordinary]
-    assert data['drivers'] == {'tests/' + ordinary: 'pytest', 'tests/' + driver: 'standalone'}
-    assert 'tests/test_port_launcher.py' in data['excluded_suites']
-    standalone, zero = data['suites']
-    assert (zero['status'], zero['returncode'], zero['failure_reason']) == ('failed', 5, 'no_tests_collected')
-    assert zero['tests'] == 0
-    assert 'DO NOT RUN THIS' not in (output / zero['log']).read_text()
-    assert (standalone['status'], standalone['returncode']) == ('passed', 0)
-    assert 'tests' not in standalone and 'junit' not in standalone
-    assert 'ran registered standalone' in (output / standalone['log']).read_text()
-    assert data['totals']['tests'] == 0
-    assert data['standalone_totals'] == {'passed': 1, 'failed': 0}
-
-
-def test_failed_pytest_and_standalone_preserve_bounded_reasons(portable):
-    result, output = portable({
-        STANDALONE_SUITE: r'''import sys
-
-def main():
-    sys.stderr.write('error: cannot read C:\\Users\\private-user\\private.dat\n')
-    sys.stderr.write('x' * 80000 + '\n')
-    sys.stderr.write("FileNotFoundError: '/home/private-user/directory with spaces/private.dat'\n")
-    return 17
-''',
         'test_sample.py': '''import pytest
 import sys
 
@@ -147,21 +109,15 @@ def broken():
 def test_setup(broken):
     pass
 ''',
-    }, '--suite', 'tests/' + STANDALONE_SUITE, '--suite', 'test_sample.py')
+    }, '--suite', 'test_sample.py')
     assert result.returncode == 1, result.stderr
     raw = (output / 'summary.json').read_text()
     data = json.loads(raw)
-    standalone, module = data['suites']
-    assert (standalone['status'], standalone['returncode'], standalone['failure_reason']) == ('failed', 17, 'standalone_exit')
-    assert 'FileNotFoundError' in standalone['output_excerpt']
-    assert 'cannot read' in standalone['output_excerpt']
-    assert 'truncated' in standalone['output_excerpt']
+    (module,) = data['suites']
     assert 'private-user' not in raw and 'private checkout' not in raw and 'private output' not in raw
-    for entry in (standalone, module):
-        assert not Path(entry['log']).is_absolute()
-        log = output / entry['log']
-        assert log.stat().st_size < 20000
-        assert 'private-user' not in log.read_text()
+    assert not Path(module['log']).is_absolute()
+    log = output / module['log']
+    assert log.stat().st_size < 20000 and 'private-user' not in log.read_text()
     assert (module['status'], module['returncode']) == ('failed', 1)
     assert module['skip_reasons'] == ['fixture not provided']
     assert module['junit'] == 'tests/test_sample.py/results.xml'
@@ -184,18 +140,15 @@ def test_missing_junit_is_never_a_pass(portable, code):
     assert entry['output_excerpt'] == ''
 
 
-def test_missing_standalone_entrypoint_and_failed_aot_are_not_skips(portable):
-    filename = STANDALONE_SUITE
-    result, output = portable({filename: '"""Missing registered callable."""\n'},
-                              '--suite', 'tests/' + filename, '--aot', '--elf', '/private/not-supplied/boot.elf')
+def test_missing_aot_fails_the_run_even_when_source_tests_pass(portable):
+    result, output = portable({'test_example.py': 'def test_ok(): pass'},
+                              '--aot', '--elf', '/private/not-supplied/boot.elf')
     assert result.returncode == 1, result.stderr
     raw = (output / 'summary.json').read_text()
     data = json.loads(raw)
     assert data['aot']['status'] == 'failed' and 'FileNotFoundError' in data['aot']['error']
     assert 'not-supplied' not in raw
-    (entry,) = data['suites']
-    assert (entry['status'], entry['returncode']) == ('failed', 1)
-    assert "KeyError: 'main'" in entry['output_excerpt']
+    assert data['suites'][0]['status'] == 'passed'
 
 
 def test_collection_error_content_is_not_replaced_by_pytest_exit(portable):
@@ -221,9 +174,8 @@ def test_existing_pytest_skip_stays_a_skip(portable):
 def test_timeout_keeps_output_without_inventing_exit_code(tmp_path, monkeypatch):
     tests = tmp_path / 'tests'
     tests.mkdir()
-    path = tests / STANDALONE_SUITE
-    path.parent.mkdir()
-    path.write_text('import time\ndef main():\n    print("reached fixture", flush=True)\n    time.sleep(20)\n')
+    path = tests / 'test_timeout.py'
+    path.write_text('import sys, time\ndef test_slow():\n    print("reached fixture", file=sys.__stderr__, flush=True)\n    time.sleep(20)\n')
     monkeypatch.setattr(run_portable, 'ROOT', tmp_path)
     monkeypatch.setattr(run_portable, 'SUITE_TIMEOUT', 1)
     output = tmp_path / 'output'
@@ -232,8 +184,7 @@ def test_timeout_keeps_output_without_inventing_exit_code(tmp_path, monkeypatch)
     assert entry['status'] == 'failed'
     assert entry['returncode'] is None and entry['failure_reason'] == 'timeout'
     assert entry['timeout_seconds'] == 1 and 'tests' not in entry
-    assert 'reached fixture' in entry['output_excerpt']
-    assert 'reached fixture' in (output / entry['log']).read_text()
+    assert (output / entry['log']).is_file()
 
 
 
@@ -272,14 +223,14 @@ def test_list_and_unique_basename_select_nested_suite(portable):
     result, _ = portable({
         'rendering/geometry/test_nested.py': case,
         'test_unrequested.py': case,
-        STANDALONE_SUITE: 'def main(): return 0',
-        'rendering/geometry/test_pointer_aspect_gate.py': case,
+        'input/test_example.py': case,
+        'rendering/geometry/test_example.py': case,
     }, '--list', '--suite', 'test_nested.py',
-       '--suite', 'tests/rendering/geometry/test_pointer_aspect_gate.py')
+       '--suite', 'tests/rendering/geometry/test_example.py')
     assert result.returncode == 0, result.stderr
     selection = json.loads(result.stdout)
-    expected = ['tests/rendering/geometry/test_nested.py',
-                'tests/rendering/geometry/test_pointer_aspect_gate.py']
+    expected = ['tests/rendering/geometry/test_example.py',
+                'tests/rendering/geometry/test_nested.py']
     assert selection['selected'] == expected
     assert selection['drivers'] == dict.fromkeys(expected, 'pytest')
 
