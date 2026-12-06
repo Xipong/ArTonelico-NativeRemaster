@@ -50,23 +50,27 @@ def main():
     undefined = subprocess.check_output(['nm', '-u', obj], text=True)
     observers = sorted(set(re.findall(r'\b__real_(at1Vk\w+)\b', undefined)))
     names = ('at1_hd_textures', 'authored_painter', 'boundaries', 'hse_geometry', 'material_pipeline',
-             'visual_scene', 'scene_renderer', 'shaders', 'texture_resource_manager',
+             'visual_scene', 'scene_renderer', 'texture_resource_manager',
              'vulkan_effect', 'vulkan_scene')
     support = [(objects / (name + '.o')).resolve(strict=True) for name in names]
     subprocess.run([args.compiler, obj, *support, '-Wl,--gc-sections',
                     *['-Wl,--wrap=' + name for name in observers], '-pthread', library,
                     '-Wl,-rpath,' + str(library.parent), '-o', binary], check=True, timeout=90)
-    # The fixture embeds WGSL as a C string. Verify the linked shader itself
-    # before attributing a measurement to the selected production checkout.
-    shader = gpu / 'hwdraw.wgsl'
-    if shader.read_text().encode() + b'\0' not in binary.read_bytes():
-        raise ValueError(f'{binary} does not embed the World shader from {root}')
+    # The linked Vulkan SDK owns the offline programs. Verify its source
+    # receipt and exact loaded library instead of searching C++ for source text.
     sha = lambda p: hashlib.sha256(p.read_bytes()).hexdigest()
+    receipt = json.loads((sdk / 'build-receipt.json').read_text())
+    shader_root = root / 'upstream/runtime/engine/vulkan'
+    crate_sources = {p.relative_to(root).as_posix(): sha(p)
+                     for p in sorted(shader_root.rglob('*')) if p.is_file()
+                     and 'target' not in p.relative_to(root).parts}
+    if receipt['sources'] != crate_sources or receipt['fixture_libraries'].get(library.name) != sha(library):
+        raise ValueError(f'{library} does not match the selected shader checkout {root}')
     tracked = ('upstream/runtime/runtime/src/render/gpu/hwdraw.cpp',
-               'upstream/runtime/runtime/src/render/gpu/hwdraw.wgsl',
                'upstream/runtime/runtime/src/render/gpu/native_parameter_arena.hpp',
                'upstream/runtime/runtime/include/at1_visual_state.hpp',
-               'upstream/runtime/runtime/include/at1_hip_game_pose.hpp')
+               'upstream/runtime/runtime/include/at1_hip_game_pose.hpp',
+               *crate_sources)
     fixtures = (fixture, source, source.with_name('native_pc_batching_pixels.inc'),
                 source.with_name('native_pc_materials_pixels.inc'), fixture_root / 'tests/native_scene_consumer_vulkan.cpp')
     revision = subprocess.run(['git', 'rev-parse', 'HEAD'], cwd=root, text=True, capture_output=True)

@@ -97,7 +97,7 @@ WorldVertexResult world_vertex(uint index) {
         result.clip=world_clip(world_local_vec4(index*4u));
         result.color=unpack_source_color(world_local_word(count*16u+index));
         result.fog=uintBitsToFloat(world_local_word(count*17u+index));
-        ModelResult source=world_local_vec4(count*12u+index*4u);
+        precise vec4 source=world_local_vec4(count*12u+index*4u);
         precise vec2 uv=source.xy*world_view.uv_transform.xy+world_view.uv_transform.zw;
         result.stq=vec3(uv*16.0,1.0);
         if((setups[world_setup_base]&16u)==0u) {
@@ -277,7 +277,7 @@ RasterVertex world_vertex_output(WorldIndex v, uint instance, uint vertex_index,
     // All exact World depth exports are at most 0xffffff / 2^24.
     // The full-range bound is also valid for clipped/sloped/discrete geometry.
     // Keep Z proportional to W across homogeneous clipping; rejected
-    // primitives retain their original result_vertex-of-volume sentinel.
+    // primitives retain their original out-of-volume sentinel.
     precise float default_z=(conservative_depth?1.0:0.5);
     if(!QMAP_BILLBOARD && world_view.floor_info.x!=0u) {return floor_vertex(vertex_index,default_z);}
     // Each topology stream starts at local vertex zero for every mesh.

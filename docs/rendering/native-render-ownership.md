@@ -17,7 +17,7 @@
 | HiP | `upstream/runtime/runtime/include/at1_hip_scene.hpp`, `at1_scene_lists.hpp` | Подготовка Shape при загрузке, исходные части/секции/материалы, pose/light/blend state; обычная и cached ветки используют одну сцену |
 | Камеры | `at1_field_camera.hpp`, `at1_scene_camera.hpp` | Исходные P/V и поза полевой и боевой камеры; отдельное сохранение игровых матриц picking |
 | Очередь | `renderer.cpp`, `scene_stream.hpp`, `queue.hpp` | Очередь из 4096 ячеек передаёт билеты сцены, управляющие запросы и описание публикуемого изображения. Типизированные хранилища удерживают данные сцены до обработки билета. При заполнении производитель публикует накопленные сообщения и ждёт свободную ячейку |
-| GPU-геометрия | `hwdraw.cpp`, `hwdraw.wgsl` | Постоянные локальные атрибуты и индексы, GPU-трансформация, проекция, source clipping, аппаратная D32-глубина и материалы |
+| GPU-геометрия | `hwdraw.cpp`, `engine/vulkan/shaders/` | Постоянные локальные атрибуты и индексы, GPU-трансформация, проекция, source clipping, аппаратная D32-глубина и материалы |
 | Материалы World | `native_pc_material.hpp` | Нативные blend, coverage и depth intentions; отдельные эффекты с реальной зависимостью от destination |
 | HSE, спрайты и волны | `engine/scene_renderer.cpp`, `vulkan_scene.cpp`, `material_pipeline.cpp` | Общие постоянные quad/strip meshes, исходные параметры позы и эффекта, обновление только изменившихся uniform ranges |
 | Визуальный вывод | `OwnedScene`, `VisualScene`, `VisualSceneOutput`, `VisualClock` | Постоянные экземпляры и ресурсы, события владельцев и один `record_at` для всего изображения; обычные GPU fences выходных целей |
@@ -32,7 +32,7 @@
 C++-владельцы сцены задают материалы, зависимости и команды отрисовки.
 Модуль [Vulkan](../../upstream/runtime/engine/vulkan/) владеет устройством,
 очередью, swapchain и выделенной памятью. Он создаёт graphics pipelines
-для dynamic rendering, компилирует WGSL в SPIR-V через Naga и записывает
+для dynamic rendering, загружает SPIR-V, подготовленный и проверенный при сборке, и записывает
 команды через `ash`. Каждый binding указывает один тип ресурса и его доступ.
 Флаги использования буферов, изображений и стадий шейдера передаются
 в Vulkan напрямую.
