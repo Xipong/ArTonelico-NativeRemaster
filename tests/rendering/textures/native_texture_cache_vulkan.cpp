@@ -205,7 +205,14 @@ void oversized(bool replacement) {
         large=f.decoder.acquire(native);
     }
     expect(f.gpu,large->texture,0x80765432u);
+    const auto uploads=uploaded_bytes, allocations=allocation_calls;
     expect(f.gpu,f.decoder.acquire(small)->texture,0x80a1b2c3u);
+    {
+        const auto repeated=replacement ? f.decoder.acquire_replacement(hd,false) : f.decoder.acquire(native);
+        expect(f.gpu,repeated->texture,0x80765432u);
+        require(uploaded_bytes==uploads && allocation_calls==allocations,
+                "live oversized and small images must not create another copy");
+    }
     expect(f.gpu,retained->texture,0x80a1b2c3u);
     large.reset();
     require(f.decoder.cache_usage().bytes<=(96ull<<20),

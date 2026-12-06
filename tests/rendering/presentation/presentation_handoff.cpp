@@ -4,6 +4,7 @@
 #include <cassert>
 #include <cstdint>
 #include <memory>
+#include <latch>
 #include <thread>
 
 struct Frame {
@@ -42,6 +43,27 @@ int main() {
     });
     assert(shown.expired());
 
+    // A render worker that started before the handoff completes afterwards.
+    const auto abandoned = publish(4, 0);
+    std::latch entered(1), resume(1);
+    std::thread delayed([&] {
+        entered.count_down();
+        resume.wait();
+        assert(!transport.acknowledge(4, 0, {true, true}));
+    });
+    entered.wait();
+    transport.reset_timeline(1);
+    assert(abandoned.expired());
+    const auto replacement = publish(4, 1);
+    resume.count_down();
+    delayed.join();
+    assert(transport.acknowledge(4, 1, {true, false}));
+    transport.drain([&](auto ready) {
+        assert(ready.size() == 1 && ready[0].source->owner == 1);
+        assert(ready[0].receipt.shown && !ready[0].receipt.viewport_matches);
+    });
+    assert(replacement.expired());
+
     // Restore can repeat source frame IDs; an old render thread cannot publish
     // into the new timeline, and a failed present cannot become a shown image.
     for (unsigned epoch = 1; epoch <= 8; ++epoch) {
@@ -64,6 +86,7 @@ int main() {
                 if (result.receipt.shown) history.remember(*result.source);
             });
             assert(!find(frame, epoch - 1));
+            if (frame >= 5) assert(!find(frame - 3, epoch));
             if (frame == 1) assert(payload.expired() && !find(frame, epoch));
             else assert(find(frame, epoch) && *find(frame, epoch)->pixels == frame * 11 + epoch);
         }

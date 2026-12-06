@@ -33,6 +33,7 @@ RUNTIME = CORE + (
     "tests/ui/test_native_text_flow.py",
     "tests/ui/test_native_settings_schema.py",
     "tests/input/test_native_input_protocol.py",
+    "tests/input/test_pointer_presentation_retirement.py",
     "tests/input/test_keymap_atomic_file.py",
     "tests/audio/test_audio_codec_boundary.py",
     "tests/audio/test_player_music_pack.py::test_authored_pack_probes_and_decodes_selected_window[checker-16]",
@@ -56,7 +57,7 @@ class RequireExecuted:
             self.skipped.add(report.nodeid)
 
     def pytest_runtest_logreport(self, report):
-        if report.skipped:
+        if report.skipped or getattr(report, "wasxfail", None):
             self.skipped.add(report.nodeid)
 
     def pytest_sessionfinish(self, session, exitstatus):
