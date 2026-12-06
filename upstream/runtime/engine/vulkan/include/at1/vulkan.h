@@ -888,6 +888,7 @@ typedef enum At1VkShaderProgram {
     At1VkShaderProgram_FixtureNoop = 1019,
     At1VkShaderProgram_FixtureBaseline = 1020,
     At1VkShaderProgram_FixtureSharedLayout = 1021,
+    At1VkShaderProgram_FixtureTextureSampler = 1022,
 } At1VkShaderProgram;
 
 typedef struct At1VkShaderModuleDescriptor {

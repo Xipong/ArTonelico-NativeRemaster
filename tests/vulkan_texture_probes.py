@@ -1,4 +1,4 @@
-"""Compile and dispatch the current production texture shader on the Vulkan fixture SDK."""
+"""Dispatch the current prepared production texture sampler on the Vulkan fixture SDK."""
 import os
 from pathlib import Path
 import shlex
@@ -8,7 +8,7 @@ import subprocess
 from vulkan_fixture import HEADERS, ROOT, library_path
 
 
-SHADER = ROOT / 'upstream/runtime/runtime/src/render/gpu/hwdraw.wgsl'
+GPU_SOURCE = ROOT / 'upstream/runtime/runtime/src/render/gpu'
 BACKENDS = ('vulkan', 'vulkan-cpu')
 
 
@@ -21,13 +21,11 @@ def probe_input(setup, arena, fmt, width, height, payload, pixels, workgroups):
                   len(payload) // 4, pixels, workgroups) + setup + arena + payload)
 
 
-def dispatch(work_dir: Path, backend, entry, probe, inputs):
+def dispatch(work_dir: Path, backend, entry, inputs):
     work_dir = work_dir.resolve()
     work_dir.mkdir(parents=True, exist_ok=True)
-    source = work_dir / 'texture-probe.wgsl'
     input_path = work_dir / 'texture-probe-input.bin'
     pixels = work_dir / 'texture-probe-pixels.bin'
-    source.write_text(SHADER.read_text() + '\n' + probe)
     input_path.write_bytes(b''.join(inputs))
     library = library_path()
     binary = work_dir / ('texture-probe.exe' if os.name == 'nt' else 'texture-probe')
@@ -37,7 +35,7 @@ def dispatch(work_dir: Path, backend, entry, probe, inputs):
         link = [str(import_library if import_library.is_file() else library)]
     else:
         link = [str(library), '-Wl,-rpath,' + str(library.parent)]
-    gpu_source = SHADER.parent
+    gpu_source = GPU_SOURCE
     subprocess.run([*compiler, '-std=c++20', '-O2', '-Wall', '-Wextra', '-Werror', '-pthread',
                     '-I' + str(HEADERS), '-I' + str(gpu_source), '-I' + str(ROOT / 'native'),
                     '-I' + str(ROOT / 'upstream/runtime/runtime/include'),
@@ -46,6 +44,6 @@ def dispatch(work_dir: Path, backend, entry, probe, inputs):
     env = os.environ.copy()
     if os.name == 'nt':
         env['PATH'] = str(library.parent) + os.pathsep + env.get('PATH', '')
-    result = subprocess.run([str(binary), backend, str(source), entry, str(input_path), str(pixels)],
+    result = subprocess.run([str(binary), backend, entry, str(input_path), str(pixels)],
                             stdout=subprocess.PIPE, text=True, check=True, env=env, timeout=120)
     return {'backend': backend.removesuffix('-cpu'), 'name': result.stdout.strip()}, pixels.read_bytes()

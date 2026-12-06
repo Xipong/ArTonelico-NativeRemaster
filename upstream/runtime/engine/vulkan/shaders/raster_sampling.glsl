@@ -289,6 +289,7 @@ vec4 pc_hd_material(uint b, vec2 uv, vec2 dx, vec2 dy, bool exact) {
     return pc_round_sample(sum / float(footprint.count));
 }
 
+#ifndef AT1_HD_SAMPLE_ONLY
 vec4 decoded_tap(ivec2 xy, uint mip, ivec2 extent) {
     ivec2 p=clamp(xy,ivec2(0),extent-ivec2(1));
     return roundEven(texelFetch(decoded_tex,p,int(int(mip)))*255.0);
@@ -898,4 +899,5 @@ RasterVertex discrete_fragment(RasterVertex raw) {
     return result;
 }
 
+#endif // AT1_HD_SAMPLE_ONLY
 #endif

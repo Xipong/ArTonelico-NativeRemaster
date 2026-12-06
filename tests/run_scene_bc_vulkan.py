@@ -7,18 +7,7 @@ import random
 from vulkan_texture_probes import BACKENDS, dispatch, probe_input, words
 
 
-PROBE = '''
-@group(1) @binding(3) var<storage, read_write> texture_probe_result: array<u32>;
-@compute @workgroup_size(64)
-fn bc_probe(@builtin(global_invocation_id) id: vec3u) {
-    let w = setups[53u];
-    let h = setups[54u];
-    if id.x >= w * h { return; }
-    let uv=vec2f(f32(id.x%w)+0.5,f32(id.x/w)+0.5);
-    let c=vec4u(pc_hd_sample(0u,uv,(setups[0u]&F_BILINEAR)!=0u,vec4f(0.0)));
-    texture_probe_result[id.x] = c.x | (c.y << 8u) | (c.z << 16u) | (c.w << 24u);
-}
-'''
+
 
 
 def rgb565(word):
@@ -92,7 +81,7 @@ def main():
                         expected.extend(oracle(blocks[index], fmt, (y % 4) * 4 + x % 4))
                 expected_pixels.append(expected)
     work_dir = args.out.parent / (args.out.stem + '-work')
-    adapter, actual = dispatch(work_dir, args.backend, 'bc_probe', PROBE, inputs)
+    adapter, actual = dispatch(work_dir, args.backend, 'bc_probe', inputs)
     offset = 0
     maximum_delta = 0
     for case, expected in zip(cases, expected_pixels, strict=True):

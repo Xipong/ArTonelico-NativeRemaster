@@ -86,4 +86,8 @@ const FIXTURE_PROGRAMS: &[(&str, &[Entry])] = &[
     ("FixtureSharedLayout", &[
         Entry { name: "cs", stage: "Compute", file: "fixtures/shared_layout.comp", bindings: &[(0, 0, "STORAGE_BUFFER")] },
     ]),
+    ("FixtureTextureSampler", &[
+        Entry { name: "bc_probe", stage: "Compute", file: "fixtures/bc_probe.comp", bindings: &[(0, 0, "STORAGE_BUFFER"), (0, 4, "SAMPLED_IMAGE"), (0, 5, "SAMPLER"), (1, 3, "STORAGE_BUFFER")] },
+        Entry { name: "style_probe", stage: "Compute", file: "fixtures/style_probe.comp", bindings: &[(0, 0, "STORAGE_BUFFER"), (0, 4, "SAMPLED_IMAGE"), (0, 5, "SAMPLER"), (1, 3, "STORAGE_BUFFER")] },
+    ]),
 ];
