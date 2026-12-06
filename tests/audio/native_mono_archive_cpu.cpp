@@ -347,6 +347,27 @@ int main(int argc, char **argv) {
             start(1, 0);
             check(wait_for_audio() != Output{}, "stalled mono cue lost its PCM");
             mono::reset();
+            if (!timed_stall) {
+                // Restore waits for the selected stereo position. The previous
+                // timeline's outstanding AFS prefix cannot hold that dependency.
+                mono::initialize();
+                start(0, 120);
+                next_music();
+                hold_payload = true;
+                const auto prior_reads = payload_reads.load();
+                prefetch(1, 1, false);
+                wait_for_reads(prior_reads + 1);
+                state::Writer saved;
+                mono::source_state(saved);
+                state::Reader restore(saved.out.data(), saved.out.size());
+                mono::source_state(restore);
+                const auto resumed = next_music();
+                for (unsigned n = 0; n < resumed.size(); ++n)
+                    for (unsigned c = 0; c < 2; ++c)
+                        check(resumed[n][c] == reference.get(music_tick + n, c),
+                              "blocked archive changed the restored playback position");
+                mono::reset();
+            }
             const double total_ms = std::chrono::duration<double, std::milli>(
                 std::chrono::steady_clock::now() - begin).count();
             if (timed_stall)
