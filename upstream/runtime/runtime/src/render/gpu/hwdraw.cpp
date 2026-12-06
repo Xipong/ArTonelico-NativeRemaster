@@ -1523,6 +1523,7 @@ At1VkTexture feedback_image(At1VkDevice device,unsigned width,unsigned height,At
 }
 
 struct Gen;
+enum class DepthAuthority { paired, raster, raster_and_raw_ceiling };
 struct SceneDepth {
     // Banks with complete, unpainted source compositions, in write order.
     // The bank unregisters before releasing this owner or its color storage.
@@ -1543,12 +1544,24 @@ struct SceneDepth {
     // D32 is authoritative after a native material/effect write. The integer
     // plane is an export for materials that actually consume integer depth,
     // not a second output of every native draw.
-    bool integer_pending_ = false;
-    bool integer_derivable_ = false;
+    DepthAuthority authority = DepthAuthority::paired;
     bool sampled_integer_ = false;
     // Empty while pending means the source may have changed anywhere.
     scene_snapshot_batch::Rect dirty_integer_{};
-    bool integer_pending() const noexcept { return integer_pending_; }
+    bool integer_pending() const noexcept { return authority!=DepthAuthority::paired; }
+    bool raster_supplies_integer() const noexcept {
+        return authority==DepthAuthority::raster ||
+            (authority==DepthAuthority::paired && exact_float_view && z24_range);
+    }
+    void adopt_copied_depth(const SceneDepth &source) noexcept {
+        checkpoint_z={};
+        backdrop_depth_clear=source.backdrop_depth_clear;
+        authority=source.authority;
+        dirty_integer_=source.dirty_integer_;
+        exact_float_view=source.exact_float_view;
+        z16_range=source.z16_range;
+        z24_range=source.z24_range;
+    }
     std::uint32_t raw_upper_bound() const noexcept {
         return z16_range ? 0xffffu : z24_range ? 0xffffffu : ~0u;
     }
@@ -1561,7 +1574,7 @@ struct SceneDepth {
         return z16_range || (mask==0xffffffu && z24_range);
     }
     bool needs_depth_bounds(scene_snapshot_batch::Rect scissor) const noexcept {
-        if (!sampled_integer_ || !integer_pending_) return sampled_integer_ && exact_float_view;
+        if (!sampled_integer_ || !integer_pending()) return sampled_integer_ && exact_float_view;
         const auto dirty=dirty_integer_;
         if (!dirty.area()) return false;
         return scissor.x<dirty.x || scissor.y<dirty.y ||
@@ -1571,13 +1584,12 @@ struct SceneDepth {
                                  scene_snapshot_batch::Rect bounds={}) noexcept {
         checkpoint_z={};
         backdrop_depth_clear=false;
-        if (!integer_pending_) {
-            integer_derivable_=z24_range;
+        if (!integer_pending()) {
+            authority=z24_range ? DepthAuthority::raster : DepthAuthority::raster_and_raw_ceiling;
             dirty_integer_=exact_float_view ? bounds : scene_snapshot_batch::Rect{};
         } else if (dirty_integer_.area()) {
             dirty_integer_=bounds.area() ? scene_snapshot_batch::unite(dirty_integer_,bounds) : scene_snapshot_batch::Rect{};
         }
-        integer_pending_=true;
         exact_float_view &= quantized;
         z16_range &= mask<=0xffffu;
         z24_range &= mask<=0xffffffu;
@@ -1588,7 +1600,7 @@ struct SceneDepth {
     // Field writes quantized 16-bit depth to both planes. A deferred 24-bit
     // export therefore remains valid across the complete ordered fold.
     At1VkTexture field_source(At1VkEncoder encoder,unsigned width,unsigned height,At1VkTexture floating) {
-        if (integer_pending_ && integer_derivable_ &&
+        if (authority==DepthAuthority::raster &&
             (at1VkTextureGetUsage(floating)&At1VkTextureUsage_TextureBinding)) return floating;
         ensure_integer(encoder,width,height,floating);
         return integer;
@@ -1607,7 +1619,7 @@ struct SceneDepth {
     void native_clear() noexcept {
         checkpoint_z={};
         exact_float_view=z16_range=z24_range=true;
-        integer_pending_=integer_derivable_=false;
+        authority=DepthAuthority::paired;
     }
     At1VkTexture texture{};
     At1VkTexture integer{}, snapshot{};
@@ -2183,8 +2195,7 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
         At1VkTexture color{},depth{},exact{};
         std::uint64_t content_key{},revision{};
         bool exact_float_view{},z16_range{},z24_range{};
-        bool integer_pending{};
-        bool integer_derivable{};
+        DepthAuthority authority=DepthAuthority::paired;
         std::optional<SeedDepthValue> known_depth;
         ~Seed() {
             for (auto t:{color,depth,exact}) if(t) at1VkTextureRelease(t);
@@ -3059,7 +3070,7 @@ struct SceneWork {
 NativeDepthSync native_depth_sync;
 
 void SceneDepth::ensure_integer(At1VkEncoder encoder,unsigned width,unsigned height,At1VkTexture floating) {
-    if (!integer_pending_) return;
+    if (!integer_pending()) return;
     checkpoint_z={};
     const auto frame=tail_trace::source_frame;
     const bool trace=tail_trace::includes(frame);
@@ -3071,10 +3082,10 @@ void SceneDepth::ensure_integer(At1VkEncoder encoder,unsigned width,unsigned hei
     // the same private D32 output reuse it; a different view replaces it.
     sampled_integer_=true;
     const auto box=dirty_integer_.area() ? dirty_integer_ : scene_snapshot_batch::Rect{0,0,width,height};
-    native_depth_sync.sync_authored_depth(encoder,floating,integer,box,integer_derivable_,export_binding);
-    if(trace)tail_trace::event("scene-depth-export",frame,integer_derivable_,box.area(),
+    native_depth_sync.sync_authored_depth(encoder,floating,integer,box,authority==DepthAuthority::raster,export_binding);
+    if(trace)tail_trace::event("scene-depth-export",frame,authority==DepthAuthority::raster,box.area(),
         begin,tail_trace::Clock::now());
-    integer_pending_=integer_derivable_=false;
+    authority=DepthAuthority::paired;
 }
 
 // Authored effects write the scene's canonical D32 attachment. Export is
@@ -3692,7 +3703,7 @@ bool motion_snapshot_seed(At1VkEncoder enc,Gen &g) {
     const auto &z=*g.depth_owner;
     const auto known=z.integer_pending() ? std::optional<SeedDepthValue>{} :
         z.seed_depth_prefix.at({g.motion->epoch,g.motion->layout},z.motion_revision);
-    const bool derive=z.integer_pending() && z.integer_derivable_;
+    const bool derive=!known && z.raster_supplies_integer();
     const OwnedScene::Seed::PlanePlan plan{known,derive};
     if(!replay.width || !replay.height)throw std::runtime_error("Empty native feedback resource extent");
     auto &pool=LV.feedback_resources;
@@ -3717,8 +3728,7 @@ bool motion_snapshot_seed(At1VkEncoder enc,Gen &g) {
     seed->exact_float_view=z.exact_float_view || (known && known->float_known);
     seed->z16_range=z.z16_range || bool(known);
     seed->z24_range=z.z24_range || bool(known);
-    seed->integer_pending=z.integer_pending();
-    seed->integer_derivable=derive;
+    seed->authority=derive ? DepthAuthority::raster : z.authority;
     const auto owner=g.pending_visual ? g.pending_visual : g.published_scene;
     seed->content_key=owner && owner==g.source_paint.scene.lock() ? g.source_paint.content : 0;
     replay.seed=std::move(seed);
@@ -7741,7 +7751,7 @@ void restore_saved_planes(At1VkEncoder encoder,Gen &g,bool color,bool depth) {
         surface_resampler.restore(LV.ctx.device,encoder,{nullptr,z.integer,z.texture},
             v.width,v.height,{},v.integer,v.depth);
         z.exact_float_view=v.exact_float!=0;
-        z.integer_pending_=z.integer_derivable_=false;
+        z.authority=DepthAuthority::paired;
         const auto bound=std::ranges::max(v.integer);
         z.z16_range=bound<=0xffffu;z.z24_range=bound<=0xffffffu;
         z.saved.reset();
@@ -10312,7 +10322,7 @@ std::optional<bool> covered_field(At1VkEncoder encoder,SceneRenderPass &pass,Gen
     if (!input)return false;
     if (!depth.exact_float_view) {
         if (!(at1VkTextureGetUsage(floating)&At1VkTextureUsage_TextureBinding) ||
-            (depth.integer_pending() && !depth.integer_derivable_))return {};
+            (depth.integer_pending() && !depth.raster_supplies_integer()))return {};
         if (!pass.continues_covered_field(encoder,target_views,input)) {
             if (!pass.close(world_split_depth))return false;
             // This attachment now carries a lossless copy of the incoming D32.
@@ -10324,7 +10334,7 @@ std::optional<bool> covered_field(At1VkEncoder encoder,SceneRenderPass &pass,Gen
             depth.dirty_integer_={};
         }
     } else if (depth.integer_pending()) {
-        if (!depth.integer_derivable_)return {};
+        if (!depth.raster_supplies_integer())return {};
         if (!pass.close(world_split_depth))return false;
         depth.ensure_integer(encoder,target.w,target.h,floating);
     }
@@ -11765,8 +11775,7 @@ bool record_motion_seed(At1VkEncoder encoder,const OwnedScene::Seed &seed,
     scratch.z24_range=seed.z24_range;
     // A derivable seed can omit the complete integer plane.
     scratch.dirty_integer_={};
-    scratch.integer_pending_=seed.integer_pending;
-    scratch.integer_derivable_=seed.integer_derivable;
+    scratch.authority=seed.authority;
     if(!seed.known_depth) return true;
 
     // Keep the copied RGBA out of this pass. The Z-only targets are the
@@ -12284,7 +12293,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         // the repair only while the matching replay depth revision is live.
         if (room_background && prior_room.background.lock()==room_background &&
             (!field_patch.area() || (prior_room.depth_revision==old_depth_revision &&
-                initial->exact_float_view && initial->z24_range && !initial->integer_pending)))
+                initial->exact_float_view && initial->z24_range && initial->authority==DepthAuthority::paired)))
             previous_suffix=prior_room.suffix;
         suffix=Box{};
         auto n=cache_prefix ? geometry->prefix_draws : world_prefix.key->screen.size();
@@ -12652,8 +12661,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
                         {replay_depth.integer,planes.exact},{actual.depth,planes.depth}}},origin);
                     planes.exact_float_view=replay_depth.exact_float_view;
                     planes.z16_range=replay_depth.z16_range;planes.z24_range=replay_depth.z24_range;
-                    planes.integer_pending=replay_depth.integer_pending();
-                    planes.integer_derivable=replay_depth.integer_derivable_;
+                    planes.authority=replay_depth.authority;
                     room_background=capture->planes;
                 } else capture->planes.reset();
             }
@@ -13961,11 +13969,8 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
             if(source) {
                 auto &z=*op.g->depth_owner;
                 const auto &from=*source->depth_owner;
-                z.dirty_integer_={};
-                z.integer_pending_=from.integer_pending();
-                z.integer_derivable_=from.integer_derivable_;
-                z.exact_float_view=from.exact_float_view;
-                z.z16_range=from.z16_range;z.z24_range=from.z24_range;
+                z.adopt_copied_depth(from);
+                z.dirty_integer_={}; // The resampled extent has different coordinates.
             }
             break;
         }

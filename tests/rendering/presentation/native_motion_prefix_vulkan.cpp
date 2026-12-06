@@ -422,6 +422,12 @@ void native_depth_owner_fixture() {
     LOp draw{};draw.picture_layout=77;
     motion_begin_native(*target,draw);
     need(motion_snapshot_seed(encoder,*target),"retain native D32 prefix");
+    need(!target->motion->native->seed->exact,"native D32 seed has no redundant raw image");
+    target->depth_owner->ensure_integer(encoder,width,height);
+    need(motion_snapshot_seed(encoder,*target),"retain synchronized native prefix");
+    need(!target->motion->native->seed->exact &&
+         target->motion->native->seed->authority==DepthAuthority::raster,
+         "a synchronized quantized Z24 seed still needs only its raster plane");
     submit(encoder);
 
     // Poison the reusable raw backing. A replay whose integer value is
@@ -476,7 +482,8 @@ void native_depth_owner_fixture() {
         surface_resampler.restore(g_device,encoder,{scratch->color,scratch->depth_owner->integer,scratch->depth},
             width,height,color,raw,floating);
         auto &owner=*scratch->depth_owner;
-        owner.integer_pending_=owner.integer_derivable_=owner.z16_range=owner.z24_range=owner.exact_float_view=false;
+        owner.authority=DepthAuthority::paired;
+        owner.z16_range=owner.z24_range=owner.exact_float_view=false;
         motion_begin_native(*scratch,draw);
         need(motion_snapshot_seed(encoder,*scratch),"capture distinct source color, R32 and D32");
         return scratch->motion->native;

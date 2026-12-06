@@ -22,7 +22,7 @@ std::shared_ptr<const OwnedScene::Seed> capture_physical_planes(At1VkDevice devi
         const ::at1::vulkan_scene::VisualTarget &target,SceneDepth &depth) {
     const At1VkExtent3D extent{target.layout().width,target.layout().height,1};
     auto value=std::make_shared<OwnedScene::Seed>();
-    const bool derive=depth.integer_pending() && depth.integer_derivable_;
+    const bool derive=depth.raster_supplies_integer();
     if (!value->prepare(device,extent,{{},derive}))return {};
     // D32 alone owns a derivable raw plane. A later integer reader exports
     // it on demand. A saturated history still needs its exact integer bytes.
@@ -32,8 +32,7 @@ std::shared_ptr<const OwnedScene::Seed> capture_physical_planes(At1VkDevice devi
     value->exact_float_view=depth.exact_float_view;
     value->z16_range=depth.z16_range;
     value->z24_range=depth.z24_range;
-    value->integer_pending=depth.integer_pending();
-    value->integer_derivable=depth.integer_derivable_;
+    value->authority=derive ? DepthAuthority::raster : depth.authority;
     return value;
 }
 
