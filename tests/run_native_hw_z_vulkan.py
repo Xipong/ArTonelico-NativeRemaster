@@ -36,7 +36,8 @@ def main():
     binary = obj / 'native-hw-z'
     wraps = ('at1VkEncoderBeginRenderPass', 'at1VkSubmit')
     if field:
-        wraps += ('at1VkDeviceCreateTexture',)
+        wraps += ('at1VkDeviceCreateTexture', 'at1VkEncoderCopyTextureToTexture',
+                  'at1VkEncoderCopyTexturePair', 'at1VkEncoderCopyTextureTriple')
     subprocess.run([cxx, *objects, '-Wl,--gc-sections', *['-Wl,--wrap=' + name for name in wraps],
                     '-pthread', library, '-Wl,-rpath,' + str(library.parent), '-o', binary], check=True, timeout=90)
     env = {k: v for k, v in os.environ.items() if not k.startswith(('PS2_', 'AT1_'))}
