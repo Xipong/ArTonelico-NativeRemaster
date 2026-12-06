@@ -14,8 +14,6 @@ crate-type = ["staticlib", "cdylib"]
 shader-fixtures = []
 
 [dependencies]
-naga = { version = "=30.0.2", features = ["wgsl-in", "spv-out"] }
-spirv = "0.4"
 ash = "=0.38.0"
 gpu-allocator = { version = "=0.28.0", default-features = false, features = ["std", "vulkan"] }
 parking_lot = "0.12"

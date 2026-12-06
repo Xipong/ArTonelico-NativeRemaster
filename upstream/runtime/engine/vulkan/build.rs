@@ -403,7 +403,7 @@ fn build_shader_programs(root: &std::path::Path) {
             };
             let bindings = actual.iter().map(|(set, binding, kind)|
                 format!("({set},{binding},vk::DescriptorType::{kind})")).collect::<Vec<_>>().join(",");
-            writeln!(metadata, "PreparedEntry {{ name: {:?}, stage: naga::ShaderStage::{}, bindings: &[{}], words: SHADER_{} }},",
+            writeln!(metadata, "PreparedEntry {{ name: {:?}, stage: ShaderStage::{}, bindings: &[{}], words: SHADER_{} }},",
                 entry.name, entry.stage, bindings, id).unwrap();
         }
         writeln!(generated, "static PROGRAM_{program}: &[PreparedEntry] = &[{metadata}];").unwrap();
