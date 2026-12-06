@@ -1975,6 +1975,10 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
     // meshes and authored effect states never enter this vertex allocation.
     struct Geometry {
         Buffer vertices,setups,view,metadata;
+        // These immutable upload operands have their own identity, independent
+        // of the World/Canvas action roster and the indices of its consumers.
+        std::array<float,4> view_words{};
+        std::shared_ptr<const std::vector<std::uint32_t>> metadata_words;
         std::uint64_t raster_content{};
         std::vector<std::size_t> sampled_source_copies,canvas_actions;
         std::vector<std::uint32_t> topology;
@@ -11450,10 +11454,31 @@ void OwnedScene::prepare_source() const {
     }
     if(!held_vertices.empty()) {
         cull_covered_screen_draws(*this,candidate->bounds);
-        candidate->vertices=upload_scene_range(device,std::as_bytes(std::span(held_vertices)),At1VkBufferUsage_Vertex);
-        candidate->setups=upload_scene_range(device,std::as_bytes(std::span(held_setups)),At1VkBufferUsage_Storage);
-        const std::array<float,4> view{float(logical_w),float(logical_h),float(height),0};
-        candidate->view=upload_scene_range(device,std::as_bytes(std::span(view)),At1VkBufferUsage_Uniform);
+        candidate->view_words={float(logical_w),float(logical_h),float(height),0};
+        // A roster edit invalidates the action plan, not the immutable GPU
+        // inputs. Retain the previous owner's exact ranges where possible;
+        // consult only the same recent live geometry window as Field.
+        const auto adopt_screen=[&](const Geometry &prior) {
+            if (!candidate->vertices && prior.vertices &&
+                prior.source_vertices.size()==held_vertices.size() &&
+                !std::memcmp(prior.source_vertices.data(),held_vertices.data(),held_vertices.size()*sizeof(Vtx)))
+                candidate->vertices=prior.vertices;
+            if (!candidate->setups && prior.setups && prior.source_setups==held_setups)
+                candidate->setups=prior.setups;
+            if (!candidate->view && prior.view && prior.view_words==candidate->view_words)
+                candidate->view=prior.view;
+        };
+        if (geometry) adopt_screen(*geometry);
+        for (const auto &weak:LV.visual_geometry | std::views::reverse | std::views::take(4)) {
+            if (candidate->vertices && candidate->setups && candidate->view) break;
+            if (auto prior=weak.lock(); prior && prior!=geometry) adopt_screen(*prior);
+        }
+        if (!candidate->vertices)
+            candidate->vertices=upload_scene_range(device,std::as_bytes(std::span(held_vertices)),At1VkBufferUsage_Vertex);
+        if (!candidate->setups)
+            candidate->setups=upload_scene_range(device,std::as_bytes(std::span(held_setups)),At1VkBufferUsage_Storage);
+        if (!candidate->view)
+            candidate->view=upload_scene_range(device,std::as_bytes(std::span(candidate->view_words)),At1VkBufferUsage_Uniform);
         if (!candidate->vertices || !candidate->setups || !candidate->view)
             throw std::runtime_error("Cannot upload retained Screen vertices, setups or view");
         candidate->fields=plan_held_fields(actions,candidate->bounds,field);
@@ -11556,8 +11581,25 @@ void OwnedScene::prepare_source() const {
                 for(auto &batch:wave.batches)
                     batch.binding=append(std::span(wave.shapes).subspan(batch.first,batch.count),batch.bounds);
             }
-            candidate->metadata=upload_scene_range(device,std::as_bytes(std::span(words)),At1VkBufferUsage_Storage);
-            if (!candidate->metadata) throw std::runtime_error("Cannot upload retained Field metadata");
+            // Batch offsets and the action plan above are still calculated
+            // for this roster. The serialized storage range can be shared
+            // only if every word, including its padding and bounds, matches.
+            const auto adopt_metadata=[&](const Geometry &prior) {
+                if (prior.metadata && prior.metadata_words && *prior.metadata_words==words) {
+                    candidate->metadata=prior.metadata;
+                    candidate->metadata_words=prior.metadata_words;
+                }
+            };
+            if (geometry) adopt_metadata(*geometry);
+            for (const auto &weak:LV.visual_geometry | std::views::reverse | std::views::take(4)) {
+                if (candidate->metadata) break;
+                if (auto prior=weak.lock(); prior && prior!=geometry) adopt_metadata(*prior);
+            }
+            if (!candidate->metadata) {
+                candidate->metadata=upload_scene_range(device,std::as_bytes(std::span(words)),At1VkBufferUsage_Storage);
+                if (!candidate->metadata) throw std::runtime_error("Cannot upload retained Field metadata");
+                candidate->metadata_words=std::make_shared<const std::vector<std::uint32_t>>(std::move(words));
+            }
         }
     }
     // Both a held canvas and CT24 Screen feedback read only the destination
