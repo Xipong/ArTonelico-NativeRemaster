@@ -21,6 +21,12 @@ FIELDS = ('output', 'source', 'epoch', 'game_ns', 'content', 'submit',
           'begin_ns', 'submitted_ns', 'returned_ns', 'success')
 SAMPLE = re.compile(r'\[visual-sample\] ' + ' '.join(name + r'=([0-9]+)' for name in FIELDS))
 SAMPLE_V2 = re.compile(SAMPLE.pattern + r' thread_cpu_ns=(-1|[0-9]+)')
+SAMPLE_V3 = re.compile(SAMPLE_V2.pattern + r' native_record_cpu_ns=(-1|[0-9]+)')
+JOURNAL_FORMATS = {
+    '[visual-timing] begin version=1': (SAMPLE, FIELDS),
+    '[visual-timing] begin version=2': (SAMPLE_V2, (*FIELDS, 'thread_cpu_ns')),
+    '[visual-timing] begin version=3': (SAMPLE_V3, (*FIELDS, 'thread_cpu_ns', 'native_record_cpu_ns')),
+}
 END = re.compile(r'\[visual-timing\] end records=([0-9]+) overflow=([01])')
 GPU = re.compile(r'\[at1-gpu-queue\] submit=([0-9]+) elapsed_ns=([0-9]+)')
 
@@ -42,20 +48,19 @@ def native_log(path: Path):
 def load(path: Path) -> tuple[list[dict], dict[int, int]]:
     rows, gpu = [], {}
     state, overflow = 'absent', False
-    version = 0
+    sample, fields = SAMPLE, FIELDS
     with native_log(path) as lines:
         for line in lines:
             line = line.rstrip('\r\n')
-            if line in ('[visual-timing] begin version=1', '[visual-timing] begin version=2'):
+            if line in JOURNAL_FORMATS:
                 if state != 'absent':
                     raise ValueError('duplicate visual timing journal')
                 state = 'open'
-                version = int(line[-1])
+                sample, fields = JOURNAL_FORMATS[line]
             elif line.startswith('[visual-sample]'):
-                match = (SAMPLE_V2 if version == 2 else SAMPLE).fullmatch(line)
+                match = sample.fullmatch(line)
                 if state != 'open' or not match:
                     raise ValueError('malformed or out-of-journal visual sample')
-                fields = (*FIELDS, 'thread_cpu_ns') if version == 2 else FIELDS
                 row = dict(zip(fields, map(int, match.groups()), strict=True))
                 if (not row['output'] or not row['submit'] or row['success'] not in (0, 1) or
                         not 0 < row['begin_ns'] <= row['submitted_ns'] <= row['returned_ns']):
@@ -113,6 +118,9 @@ def summarize(rows: list[dict], gpu: dict[int, int]) -> dict:
     gaps = [(b['returned_ns']-a['returned_ns'])/1e6 for a, b in pairwise(shown)]
     span = shown[-1]['returned_ns']-shown[0]['returned_ns'] if len(shown) > 1 else 0
     gpu_values = [gpu[r['submit']]/1e6 for r in rows if r['submit'] in gpu]
+    native_values = [r['native_record_cpu_ns']/1e6 for r in rows if r.get('native_record_cpu_ns', -1) >= 0]
+    total_cpu = [(r['thread_cpu_ns'] + r['native_record_cpu_ns'])/1e6 for r in rows
+                 if r.get('thread_cpu_ns', -1) >= 0 and r.get('native_record_cpu_ns', -1) >= 0]
     cpu_values = [r['thread_cpu_ns']/1e6 for r in rows if r.get('thread_cpu_ns', -1) >= 0]
     return {
         'outputs': len(rows), 'successful_presents': len(shown),
@@ -120,6 +128,9 @@ def summarize(rows: list[dict], gpu: dict[int, int]) -> dict:
         'render_cpu_wall': distribution([(r['submitted_ns']-r['begin_ns'])/1e6 for r in rows]),
         'render_thread_cpu': distribution(cpu_values) if cpu_values else None,
         'render_thread_cpu_coverage': len(cpu_values)/len(rows),
+        'native_record_thread_cpu': distribution(native_values) if native_values else None,
+        'total_record_cpu': distribution(total_cpu) if total_cpu else None,
+        'total_record_cpu_coverage': len(total_cpu)/len(rows),
         'gpu_render': distribution(gpu_values) if gpu_values else None,
         'gpu_coverage': len(gpu_values)/len(rows),
         'present_gaps': distribution(gaps),
