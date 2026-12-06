@@ -761,25 +761,8 @@ impl SwapchainGeneration {
     unsafe fn slot_ready(&self, index: usize, timeout: u64) -> Result<bool, vk::Result> {
         let slot = &self.slots[index];
         let submission = slot.submission.load(Ordering::Acquire);
-        if submission != 0
-            && self
-                .device
-                .raw
-                .get_semaphore_counter_value(self.device.timeline)?
-                < submission
-        {
-            if timeout == 0 {
-                return Ok(false);
-            }
-            match self.device.raw.wait_semaphores(
-                &vk::SemaphoreWaitInfo::default()
-                    .semaphores(&[self.device.timeline])
-                    .values(&[submission]),
-                timeout,
-            ) {
-                Err(vk::Result::TIMEOUT) => return Ok(false),
-                result => result?,
-            }
+        if !self.device.wait_for_timeline(submission, timeout)? {
+            return Ok(false);
         }
         if slot.present_pending.load(Ordering::Acquire) {
             if !self.device.raw.get_fence_status(slot.present_fence)? {
@@ -808,14 +791,9 @@ impl SwapchainGeneration {
         if self.needs_successor_retirement() {
             return Ok(false);
         }
-        let completed = self
-            .device
-            .raw
-            .get_semaphore_counter_value(self.device.timeline)?;
+        let last = self.slots.iter().map(|slot| slot.submission.load(Ordering::Acquire)).max().unwrap_or(0);
+        if self.device.observe_timeline(last)? < last { return Ok(false); }
         for slot in &self.slots {
-            if slot.submission.load(Ordering::Acquire) > completed {
-                return Ok(false);
-            }
             if slot.present_pending.load(Ordering::Acquire)
                 && !self.device.raw.get_fence_status(slot.present_fence)?
             {
@@ -840,11 +818,7 @@ impl SwapchainGeneration {
         }
         let submission = self.reacquire_submission.load(Ordering::Acquire);
         if submission != 0
-            && self
-                .device
-                .raw
-                .get_semaphore_counter_value(self.device.timeline)?
-                >= submission
+            && self.device.observe_timeline(submission)? >= submission
         {
             self.predecessors_complete.store(true, Ordering::Release);
             return Ok(true);
@@ -859,13 +833,8 @@ impl SwapchainGeneration {
             .map(|slot| slot.submission.load(Ordering::Acquire))
             .max()
             .unwrap_or(0);
-        if submission != 0 {
-            self.device.raw.wait_semaphores(
-                &vk::SemaphoreWaitInfo::default()
-                    .semaphores(&[self.device.timeline])
-                    .values(&[submission]),
-                u64::MAX,
-            )?;
+        if !self.device.wait_for_timeline(submission, u64::MAX)? {
+            return Err(vk::Result::TIMEOUT);
         }
         let fences: Vec<_> = self
             .slots
@@ -1218,6 +1187,7 @@ impl SurfaceState {
     }
 
     unsafe fn reap_retired(&mut self) {
+        if self.retired.is_empty() { return; }
         // Once any replacement has completed a present, older generations
         // on this surface are no longer presented. A completed submit counts
         // only if it waited an acquisition of an image presented previously;

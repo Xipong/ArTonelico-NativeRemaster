@@ -177,8 +177,10 @@ pub(crate) struct Device {
     pub present_queue: Arc<Mutex<vk::Queue>>,
     pub adapter: Arc<Adapter>,
     pub timeline: vk::Semaphore,
-    // Poll publishes the observed Vulkan timeline. Readers need no ownership
-    // of an unrelated upload allocation or in-progress driver submission.
+    // Native observations can precede receipt publication (a fast GPU can
+    // finish while vkQueueSubmit2 is still returning). Only poll publishes
+    // completed for the committed host ledger and releases its resources.
+    observed: std::sync::atomic::AtomicU64,
     pub completed: std::sync::atomic::AtomicU64,
     pub state: Mutex<commands::QueueState>,
     pub submission: Mutex<commands::SubmitState>,
@@ -207,6 +209,34 @@ pub(crate) struct Device {
 unsafe impl Send for Device {}
 unsafe impl Sync for Device {}
 impl Device {
+    // All clients share proofs for the same monotonically increasing semaphore.
+    // Observing a receipt neither retires other owners nor fires callbacks.
+    pub(crate) unsafe fn observe_timeline(&self, target: u64) -> Result<u64, vk::Result> {
+        if self.lost.load(Ordering::Acquire) { return Err(vk::Result::ERROR_DEVICE_LOST); }
+        let known = self.observed.load(Ordering::Acquire);
+        if known >= target { return Ok(known); }
+        let value = self.raw.get_semaphore_counter_value(self.timeline)?;
+        Ok(self.observed.fetch_max(value, Ordering::AcqRel).max(value))
+    }
+
+    pub(crate) unsafe fn wait_for_timeline(&self, target: u64, timeout: u64) -> Result<bool, vk::Result> {
+        if timeout == 0 { return Ok(self.observe_timeline(target)? >= target); }
+        if self.lost.load(Ordering::Acquire) { return Err(vk::Result::ERROR_DEVICE_LOST); }
+        if self.observed.load(Ordering::Acquire) >= target { return Ok(true); }
+        let semaphores = [self.timeline];
+        let values = [target];
+        match self.raw.wait_semaphores(
+            &vk::SemaphoreWaitInfo::default().semaphores(&semaphores).values(&values), timeout,
+        ) {
+            Ok(()) => {
+                self.observed.fetch_max(target, Ordering::AcqRel);
+                Ok(true)
+            }
+            Err(vk::Result::TIMEOUT) => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
     /// A live upload cut and submit order are acquired together. Waiting
     /// for staging must leave sealed submissions free, and vice versa.
     pub fn lock_submission(&self) -> (
@@ -967,7 +997,8 @@ unsafe fn open_device(
         present_queue,
         timeline,
         encoder_pool: Default::default(),
-        completed: std::sync::atomic::AtomicU64::new(0),
+        observed: Default::default(),
+        completed: Default::default(),
         state: Default::default(),
         submission: Mutex::new(commands::SubmitState::new(timing)),
         uploads: Mutex::new(commands::UploadBatch::default()),

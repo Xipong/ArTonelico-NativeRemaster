@@ -369,54 +369,27 @@ pub unsafe extern "C" fn at1VkOnSubmissionComplete(
     poll(device, false, None);
 }
 pub(crate) unsafe fn poll(device: &Device, wait: bool, target: Option<u64>) -> bool {
-    let wait_index = {
-        let queue = device.state.lock();
-        let target = target.unwrap_or(queue.last);
-        if target > queue.last {
-            drop(queue);
-            fail(device, "Submission receipt has not been submitted to this device");
-            return false;
-        }
-        target
-    };
-    if wait {
-        let semaphores = [device.timeline];
-        let values = [wait_index];
-        if let Err(error) = device.raw.wait_semaphores(
-            &vk::SemaphoreWaitInfo::default()
-                .semaphores(&semaphores)
-                .values(&values),
-            u64::MAX,
-        ) {
-            driver_error(device, error);
-            if error == vk::Result::ERROR_DEVICE_LOST {
-                cancel_lost(device);
-            }
-            return false;
-        }
+    let last = device.state.lock().last;
+    let wait_index = target.unwrap_or(last);
+    if wait_index > last {
+        fail(device, "Submission receipt has not been submitted to this device");
+        return false;
     }
-    // A successful timeline wait already proves that its target is complete.
-    // If it is still the newest published receipt, querying the driver again
-    // cannot retire any additional work. Keep the publication lock through
-    // retirement in that case, so a concurrent submit cannot race this proof.
-    // Older-target waits and nonblocking polls still sample the actual counter.
-    let mut waited_queue = if wait { Some(device.state.lock()) } else { None };
-    let value = if waited_queue.as_ref().is_some_and(|queue| queue.last == wait_index) {
-        wait_index
-    } else {
-        drop(waited_queue.take());
-        match device.raw.get_semaphore_counter_value(device.timeline) {
-            Ok(value) => value,
-            Err(error) => {
-                driver_error(device, error);
-                if error == vk::Result::ERROR_DEVICE_LOST {
-                    cancel_lost(device);
-                }
-                return false;
-            }
+    let observed = (|| {
+        if wait && !device.wait_for_timeline(wait_index, u64::MAX)? {
+            return Err(vk::Result::TIMEOUT);
+        }
+        device.observe_timeline(last)
+    })();
+    let value = match observed {
+        Ok(value) => value,
+        Err(error) => {
+            driver_error(device, error);
+            if error == vk::Result::ERROR_DEVICE_LOST { cancel_lost(device); }
+            return false;
         }
     };
-    let mut queue = waited_queue.unwrap_or_else(|| device.state.lock());
+    let mut queue = device.state.lock();
     // Counter samples can arrive at this lock out of time order; all
     // writers retire under this mutex and the published prefix is monotonic.
     // A fast GPU can already have signalled the submission whose driver
@@ -553,15 +526,11 @@ pub unsafe extern "C" fn at1VkDeviceObserveCompletedPrefix(
     submitted: At1VkSubmissionIndex,
 ) -> At1VkSubmissionIndex {
     let device = ref_handle::<Device, _>(handle);
-    let cached = device.completed.load(Ordering::Acquire);
-    if cached >= submitted { return submitted; }
-    // The recording owner knows this receipt was returned. Polling the
-    // unrelated submitter's driver call or its callback ledger is unnecessary.
-    match device.raw.get_semaphore_counter_value(device.timeline) {
-        Ok(value) => value.min(submitted).max(cached),
+    match device.observe_timeline(submitted) {
+        Ok(value) => value.min(submitted),
         Err(error) => {
             driver_error(device, error);
-            cached
+            device.completed.load(Ordering::Acquire).min(submitted)
         }
     }
 }
