@@ -20,6 +20,8 @@ std::uint64_t cycles{};
 std::uint64_t now() {return cycles;}
 alignas(16) std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};
 bool preempt(Cpu &) {std::abort();}
+void breakpoint(Cpu &,std::uint32_t) {std::abort();}
+std::uint32_t cfc2(Cpu &c,std::uint32_t reg) {if(reg!=22)std::abort();return c.vu0.q;}
 std::uint8_t slow_ld8(unsigned){std::abort();}
 std::uint16_t slow_ld16(unsigned){std::abort();}
 std::uint32_t slow_ld32(unsigned){std::abort();}
@@ -32,6 +34,7 @@ void slow_st64(unsigned,std::uint64_t){std::abort();}
 void slow_st128(unsigned,const Reg128 &){std::abort();}
 }
 using namespace ps2;
+namespace {void observe_field_camera(const Cpu &cpu,bool published);}
 #include "retail_camera.inc"
 
 namespace {
@@ -281,12 +284,105 @@ void source_switch_event() {
     check(curve->sample(activation-1).identity==first.camera.identity && lease->sample(activation).identity==first.camera.identity,
           "source switch discarded or changed retained camera coefficients");
 }
+
+struct FieldWrite {
+    std::uint64_t cycle{},caller{};
+    Camera immediate;
+    std::shared_ptr<const visual_state::CameraCurve> exact;
+    std::shared_ptr<const visual_state::CameraChannel> live;
+    bool closed_previous{};
+};
+std::array<FieldWrite,2> field_writes;
+unsigned field_write_count{};
+std::uint64_t field_start{};
+constexpr int field_budget=1'000'000;
+std::shared_ptr<const visual_state::CameraCurve> field_seal;
+
+void observe_field_camera(const Cpu &cpu,bool published) {
+    if(!published) {
+        cycles=field_start+field_budget-cpu.budget;
+        return;
+    }
+    const auto *camera=field_camera::find(context);
+    check(camera && field_write_count<field_writes.size(),"raw field writer missed its immediate publication");
+    const auto caller=ld64(cpu.r[29].w[0]+(cpu.r[31].w[0]==0x1a3024 ? 184 : 200));
+    field_writes[field_write_count++]={cycles,caller,*camera,field_camera::visual_lease(*camera),
+        field_camera::visual_updates(*camera),field_seal && bool(field_seal->forward())};
+}
+
+void focus_probe() {
+    // The retargeting object publishes a scratch camera inside the field
+    // update. Move its initial eye past the focus the outer writer commits.
+    constexpr unsigned target=source+0x2000, room=0xd10000-30572;
+    scene_source::world_epoch.fetch_add(1,std::memory_order_acq_rel);
+    std::fill_n(g_ram+source,264,0);
+    write(source+32,Vector{0,0,1,0});write(source+48,Vector{0,1,0,0});
+    write(source+192,Vector{0,0,0,1});write(source+208,Vector{0,0,0,1});
+    write(source+236,1.f);
+    write(context+144,Matrix{{{0,0,0,0},{0,0,0,0},{2048,2048,0,1},{0,0,4096,0}}});
+    write(room,std::int16_t{57});
+    const auto run=[&](unsigned entry,unsigned caller) {
+        field_write_count=0;
+        Cpu cpu{};cpu.vu0.vf[0].f[3]=1;cpu.budget=field_budget;
+        set32(cpu.r[29],stack);set32(cpu.r[31],caller);
+        set32(cpu.r[4],source);set32(cpu.r[5],context);set32(cpu.r[6],target+96);
+        retail_field_camera(cpu,entry);
+        check(cpu.pc==caller && cpu.r[29].w[0]==stack,"raw field writer changed the guest continuation");
+    };
+    field_start=180*kEeClock/60;
+    run(252,0x199154);
+    check(field_write_count==1 && field_writes[0].live,"missing initial finalized field camera");
+    const auto first=field_writes[0];
+    const auto sealed=field_camera::seal_visual_cameras(first.immediate.time.time_ns+16'000'000);
+    check(sealed.count==1 && sealed.view().front().curve==first.exact,"source sealed a different field history");
+    field_seal=first.exact;
+
+    field_start+=kEeClock/60;
+    write(source,Vector{24,0,0,1});
+    write(source+224,std::uint32_t{target});
+    write(source+256,std::uint64_t{0x301});
+    write(target+96,Vector{40,0,0,1});
+    write(target+416,std::uint64_t{1<<13});
+    run(252,0x199154);
+    const auto &[probe,final]=field_writes;
+    check(field_write_count==2 && probe.caller==0x1a22f4 && final.caller==0x199154,
+          "missing the authenticated nested target writer and final camera");
+    check(final.cycle-probe.cycle==398,"retail focus path changed its EE cycle count");
+    check(probe.immediate.generation==first.immediate.generation && final.immediate.generation==first.immediate.generation &&
+          probe.immediate.sample>first.immediate.sample && final.immediate.sample>probe.immediate.sample,
+          "focus calculation changed the field camera generation or sample ordering");
+    check(probe.immediate.eye[0]>final.immediate.eye[0]+10 && final.immediate.eye[0]>first.immediate.eye[0],
+          "raw focus fixture lost the intermediate eye overshoot");
+    check(probe.exact && probe.exact->endpoint()==probe.immediate && !probe.live && !probe.closed_previous,
+          "intermediate camera failed to stay exact and independent of the published scene");
+    check(final.exact && final.exact->endpoint()==final.immediate && final.live==first.live && final.closed_previous,
+          "final camera failed to close the sealed source on the original timeline");
+    const auto closing=field_seal->forward();
+    check(closing && closing->continuous() && closing->begin_sample()==first.immediate.sample &&
+          closing->endpoint()==final.immediate && closing->end.time_ns==final.immediate.time.time_ns,
+          "sealed camera history includes the focus probe or changes endpoint time");
+    const auto sampled=closing->sample(probe.immediate.time.time_ns);
+    check(sampled.eye[0]>=first.immediate.eye[0] && sampled.eye[0]<=final.immediate.eye[0],
+          "interpolation still overshoots at the raw probe's time");
+    check(same_bits(final.immediate.view,read<Matrix>(context+80)) &&
+          same_bits(final.immediate.projection,read<Matrix>(context+144)),
+          "final visual endpoint altered the guest matrices");
+
+    field_seal.reset();
+    const auto channel=final.live;
+    field_start+=kEeClock/60;
+    run(285,0x19a358);
+    check(field_write_count==1 && field_writes[0].caller==0x19a358 && field_writes[0].live==channel &&
+          field_writes[0].live->lease()->endpoint()==field_writes[0].immediate,
+          "ordinary target camera caller lost its published endpoint");
+    std::puts("raw field focus probe: exact guest matrices, finalized visual endpoints PASS");
+}
 }
 
 int main(int argc,char **argv) {
     try {
         check(argc==2,"retail ELF argument required");load_elf(argv[1]);
-        camera_math();battle_camera();publication_lifetime();source_switch_event();
+        camera_math();battle_camera();publication_lifetime();source_switch_event();focus_probe();
         std::puts("raw field camera: 2048 field and 128 battle source poses, exact publication and lifetime guards PASS");
         return 0;
     } catch(const std::exception &error) {
