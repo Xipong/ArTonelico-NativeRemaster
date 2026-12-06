@@ -280,29 +280,30 @@ inline bool fan(Cpu &c,bool projected) {
     require(!(frame&15u) && span(frame,144) && span(owner,60) && span(settings,48),
         "Native capture fan source frame exceeds RAM");
     const auto first=c.r[18].w[0],end=c.r[20].w[0],count=ld32(settings),data=ld32(owner+56);
-    require(first<=end && end<=count && end-first<=360 && count<(kRamSize/24)-1 &&
+    require(first<=end && end<=count && end-first<=screen_source::TriangleFan::max_triangles && count<(kRamSize/24)-1 &&
         span(data,(count+1)*24),"Native capture fan source range is invalid");
     const auto group=ld32(frame+40),last=ld32(frame+52);
     require(group<=last && group*360==first,"Native capture fan source grouping changed");
     const int alpha=std::int32_t(ld32(owner+20));
     const unsigned rgba=0x808080u|(alpha<0?0u:std::min(unsigned(alpha),128u)<<24);
-    screen_source::Draw draw;draw.topology=scene_source::WorldTopology::triangles;
+    screen_source::TriangleFan fan;
+    auto &draw=fan.draw;
+    draw.topology=scene_source::WorldTopology::triangles;
     draw.textured=true;draw.blend=true;draw.count=3;
+    draw.frame=::at1::hud_source::source_frame();
     image(draw,c.r[19].w[0],owner);
     const auto center_uv=signed32(ld32(frame+44))|(signed32(ld32(frame+48))<<16);
     const auto center_xy=projected?project(c,frame+16):
         position((unsigned(std::int16_t(ld16(owner+8)))+1728u)*16,
                  (unsigned(std::int16_t(ld16(owner+10)))+1824u)*16);
-    draw.vertices[0]=vertex(center_xy,center_uv,rgba);
-    bool previous=false;
-    const auto append=[&](screen_source::Vertex value) {
-        if(previous) {draw.vertices[2]=value;submit(c,draw);}
-        draw.vertices[1]=value;previous=true;
-    };
-    for(unsigned i=first;i<end;++i)append(curve_point(c,data+i*24,settings,owner,projected,rgba));
+    fan.vertices.reserve(end-first+2);
+    fan.vertices.push_back(vertex(center_xy,center_uv,rgba));
+    for(unsigned i=first;i<end;++i)
+        fan.vertices.push_back(curve_point(c,data+i*24,settings,owner,projected,rgba));
     const unsigned closing=projected || group==last?0:end;
-    append(curve_point(c,data+closing*24,settings,owner,projected,rgba));
-    if(first==end) {draw.material_only=true;draw.count=0;submit(c,draw);}
+    fan.vertices.push_back(curve_point(c,data+closing*24,settings,owner,projected,rgba));
+    const auto consume=screen_source::submit_fan.load(std::memory_order_acquire);
+    require(consume && consume(c,std::move(fan)),"Native capture fan publication failed");
     // Keep source arithmetic cost and the original group safe point. All
     // command lifetimes have transferred before the caller may yield.
     const unsigned n=end-first,color_cost=alpha<0?2u:7u;

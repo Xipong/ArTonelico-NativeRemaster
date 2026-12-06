@@ -27,8 +27,8 @@ def renderer(tmp_path_factory):
     return binary
 
 
-@pytest.mark.parametrize("scenario", ["screen", "numbers", "queue", "blank", "images", "masked"],
-                         ids=["screen_draw_order", "battle_number_materials", "queued_ui", "blank_frame_retirement", "queued_image_revisions", "masked_material_fold"])
+@pytest.mark.parametrize("scenario", ["screen", "numbers", "queue", "blank", "images", "masked", "fan"],
+                         ids=["screen_draw_order", "battle_number_materials", "queued_ui", "blank_frame_retirement", "queued_image_revisions", "masked_material_fold", "grouped_transition_fan"])
 def test_source_draws(renderer, scenario):
     subprocess.run([renderer, scenario], check=True, timeout=30,
                    env=dict(os.environ, ASAN_OPTIONS="detect_leaks=0:halt_on_error=1"))

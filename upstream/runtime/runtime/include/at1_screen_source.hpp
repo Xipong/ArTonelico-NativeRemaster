@@ -7,6 +7,7 @@
 #include <atomic>
 #include <cstdint>
 #include <optional>
+#include <vector>
 
 namespace ps2 { struct Cpu; }
 namespace ps2::screen_source {
@@ -50,6 +51,16 @@ struct Draw {
     ::at1::display_resources::RasterBand raster_band;
     std::uint64_t frame{};
 };
+// A complete source-authored fan group shares one material and one center.
+// A center and closing point alone still publish the material.
+struct TriangleFan {
+    static constexpr unsigned max_triangles=360;
+    Draw draw;
+    std::vector<Vertex> vertices;
+};
+using SubmitFan=bool (*)(Cpu &,TriangleFan);
+inline std::atomic<SubmitFan> submit_fan{};
+
 // Shares the renderer's world-work queue. A successful call owns a copy of
 // all values before returning; a source writer never emits a second path.
 using Submit=bool (*)(Cpu &,const Draw &);

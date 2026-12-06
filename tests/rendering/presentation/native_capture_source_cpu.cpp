@@ -25,6 +25,7 @@ unsigned checks{},cases{};bool native_execution{};
 void check(bool value,const char *why){++checks;if(!value)throw std::runtime_error(why);}
 std::vector<std::uint8_t> source_elf,packets;
 std::vector<screen_source::Draw> draws;
+std::vector<screen_source::TriangleFan> fans;
 std::vector<at1::surface_resources::Turn> turns;
 std::vector<scene_source::WorldMaterial> materials;
 std::string events;
@@ -39,6 +40,7 @@ void collect_packet(){
  packets.insert(packets.end(),g_spr+first,g_spr+first+bytes);
 }
 bool submit(Cpu&,const screen_source::Draw &draw){draws.push_back(draw);events+='D';return true;}
+bool submit_fan(Cpu&,screen_source::TriangleFan fan){fans.push_back(std::move(fan));events+='F';return true;}
 bool target(const at1::surface_resources::Turn &turn){turns.push_back(turn);events+='T';return true;}
 bool material(Cpu&,const scene_source::WorldMaterial &value){materials.push_back(value);events+='M';return true;}
 void unit_0000(Cpu &c,unsigned entry,unsigned){
@@ -91,8 +93,8 @@ void load_source(){
  }
  source_memory_revision::replace_ram(g_ram);scene_source::world_epoch.fetch_add(1);
  at1::surface_resources::reset();at1_surface_source::clear();at1_display_source::owner.reset();
- packets.clear();draws.clear();calls.clear();turns.clear();materials.clear();events.clear();
- screen_source::submit=submit;screen_source::submit_material=material;at1::surface_resources::consumer=target;
+ packets.clear();draws.clear();fans.clear();calls.clear();turns.clear();materials.clear();events.clear();
+ screen_source::submit=submit;screen_source::submit_fan=submit_fan;screen_source::submit_material=material;at1::surface_resources::consumer=target;
  yields=0;should_yield=false;
 }
 Cpu seed(unsigned count,bool projected,int opacity,unsigned texture_index,bool pause){
@@ -140,25 +142,26 @@ void compare(const std::vector<std::uint8_t> &expected,unsigned texture_index){
  for(unsigned off=0;off<expected.size();){const auto *p=expected.data()+off;
   const auto count=load<std::uint64_t>(p+48)&32767u;
   check(off+64+count*16<=expected.size() && count>=2 && load<std::uint64_t>(p+16)==0x155,"retail fan oracle shape changed");
-  const auto rgba=load<unsigned>(p+32);const auto center=old_vertex(p+64,rgba);
-  const auto compare_draw=[&](const screen_source::Draw &draw){
-   check(draw.textured && draw.blend && draw.fixed_uv && !draw.smooth && !draw.fog && !draw.antialias,"native fan changed style");
-   check(draw.texture.tex0==(load<std::uint64_t>(p+24)&scene_source::material_texture_fields),"native fan changed sampling policy");
-   if(texture_index==4)check(draw.texture.surface==at1_capture_source::detail::existing(owner+24)->color.value && draw.surface_lease,"native fan lost capture lease");
-   else check(draw.texture.image==scene_source::ImageSource{descriptor,0,0},"native fan changed image owner");
-  };
-  if(count==2){check(actual<draws.size() && draws[actual].material_only,"empty fan lost its explicit material");compare_draw(draws[actual++]);}
-  for(unsigned i=2;i<count;++i){check(actual<draws.size(),"native fan lost triangles");const auto &draw=draws[actual++];compare_draw(draw);
-   check(draw.count==3 && draw.topology==scene_source::WorldTopology::triangles && !draw.material_only,"native fan topology changed");
-   if(!same(draw.vertices[0],center) || !same(draw.vertices[1],old_vertex(p+64+16*(i-1),rgba)) || !same(draw.vertices[2],old_vertex(p+64+16*i,rgba))){
-    const auto x=old_vertex(p+64+16*i,rgba),y=draw.vertices[2];
+  const auto rgba=load<unsigned>(p+32);
+  check(actual<fans.size(),"native fan lost an authored group");
+  const auto &fan=fans[actual++];
+  const auto &draw=fan.draw;
+  check(fan.vertices.size()==count,"native fan changed group size");
+  check(draw.textured && draw.blend && draw.fixed_uv && !draw.smooth && !draw.fog && !draw.antialias,"native fan changed style");
+  check(draw.texture.tex0==(load<std::uint64_t>(p+24)&scene_source::material_texture_fields),"native fan changed sampling policy");
+  if(texture_index==4)check(draw.texture.surface==at1_capture_source::detail::existing(owner+24)->color.value && draw.surface_lease,"native fan lost capture lease");
+  else check(draw.texture.image==scene_source::ImageSource{descriptor,0,0},"native fan changed image owner");
+  check(draw.count==3 && draw.topology==scene_source::WorldTopology::triangles && !draw.material_only,"native fan topology changed");
+  for(unsigned i=0;i<count;++i) {
+   const auto x=old_vertex(p+64+16*i,rgba),&y=fan.vertices[i];
+   if(!same(x,y)){
     std::fprintf(stderr,"vertex %u actual=%x,%x,%x/%x,%x expected=%x,%x,%x/%x,%x\n",i,y.x,y.y,y.z,y.u,y.v,x.x,x.y,x.z,x.u,x.v);
     check(false,"native fan vertex differs from actual retail source");
    }
   }
   off+=64+unsigned(count)*16;
  }
- check(actual==draws.size(),"native fan added triangles");
+ check(actual==fans.size() && draws.empty(),"native fan emitted work outside authored groups");
 }
 void fan_case(unsigned count,bool projected,int opacity,unsigned texture_index,bool pause){
  ++cases;auto c=seed(count,projected,opacity,texture_index,pause);execute(retail_fan,c);collect_packet();
