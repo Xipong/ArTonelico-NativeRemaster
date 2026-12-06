@@ -27,6 +27,17 @@ class CompareFrameTiming(unittest.TestCase):
             self.assertEqual(archived.pop('interpreted'),8)
             self.assertEqual(native,archived)
 
+    def test_ee_cpu_total_requires_thread_clocks_for_the_entire_range(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder)/'timing.txt'
+            path.write_text(' '.join(timing.EE_COLUMNS)+'\n1 16 8 1 2 3 20 1.25\n2 16 9 1 2 3 20 -1\n')
+            rows = timing.load(path)
+            self.assertEqual(timing.summarize(rows,1,1)['ee_cpu_total_ms'],1.25)
+            both = timing.summarize(rows,1,2)
+            self.assertEqual(both['process_cpu_total_ms'],17)
+            self.assertEqual(both['ee_cpu_samples'],1)
+            self.assertIsNone(both['ee_cpu_total_ms'])
+
     def test_pipeline_requires_completed_gpu_journal_and_same_executable(self):
         source = (
             '[native-source-ack-route] begin\n'

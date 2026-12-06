@@ -2396,7 +2396,7 @@ WaitLog g_waits;
 
 // PS2_FRAME_LOG=<file>: one line per emulated frame, to find what happens when a scene suddenly gets slow (docs/speed.md, the arena).
 // Columns: frame number, milliseconds since the previous frame, CPU milliseconds all the threads used meanwhile, milliseconds the emulation
-// thread waited for the window thread and for the sound, shapes drawn, sound queued (ms).
+// thread spent publishing the source and pacing audio, shapes drawn, sound queued (ms), and emulation-thread CPU (ms).
 struct FrameLog {
     // Long QA captures can retain their log in the CRT buffer until the EE stops.
     // The usual live timing stream still flushes every 60 frames.
@@ -2404,7 +2404,7 @@ struct FrameLog {
     std::FILE *file = nullptr;
     std::unique_ptr<char[]> deferred_buffer;
     std::uint64_t last_counter = 0, last_prims = 0;
-    double last_cpu = 0;
+    double last_cpu = 0, last_ee_ms = 0;
     bool start() {
         // The embedded player clears inherited PS2_* before invoking the game.
         // Do not inspect the environment or touch files during static initialization.
@@ -2425,8 +2425,8 @@ struct FrameLog {
             std::fputs("[frame-timing] QA deferred disk flush enabled\n", stderr);
         }
         last_counter = last_prims = 0;
-        last_cpu = 0;
-        std::fprintf(file, "frame wall_ms cpu_ms wait_window_ms wait_sound_ms shapes audio_ms\n");
+        last_cpu = last_ee_ms = 0;
+        std::fprintf(file, "frame wall_ms cpu_ms wait_window_ms wait_sound_ms shapes audio_ms ee_cpu_ms\n");
         return true;
     }
     void finish() {
@@ -2437,16 +2437,19 @@ struct FrameLog {
     void frame(double wait_window_ms, double wait_sound_ms, double queued_ms) {
         const std::uint64_t now = SDL_GetPerformanceCounter();
         const double cpu = process_cpu_seconds();
+        const double ee_ms = ps2::hitch::thread_cpu_ms();
         const std::uint64_t prims = ps2::primitives_drawn();
         const auto source = ps2::frames_run();
         if (last_counter) {
             const ps2::hitch_history::Scope row("frame-log-row", "ee", source, 0, 0, std::chrono::milliseconds(1));
-            std::fprintf(file, "%llu %.2f %.2f %.2f %.2f %llu %.0f\n", static_cast<unsigned long long>(source),
+            const double ee_delta_ms = last_ee_ms > 0 && ee_ms >= last_ee_ms ? ee_ms - last_ee_ms : -1;
+            std::fprintf(file, "%llu %.2f %.2f %.2f %.2f %llu %.0f %.3f\n", static_cast<unsigned long long>(source),
                          static_cast<double>(now - last_counter) * 1000.0 / static_cast<double>(SDL_GetPerformanceFrequency()), (cpu - last_cpu) * 1000.0,
-                         wait_window_ms, wait_sound_ms, static_cast<unsigned long long>(prims - last_prims), queued_ms);
+                         wait_window_ms, wait_sound_ms, static_cast<unsigned long long>(prims - last_prims), queued_ms, ee_delta_ms);
         }
         last_counter = now;
         last_cpu = cpu;
+        last_ee_ms = ee_ms;
         last_prims = prims;
         if (!deferred_buffer && source % 60 == 0) {
             const ps2::hitch_history::Scope flush("frame-log-flush", "ee", source, 0, 0, std::chrono::milliseconds(1));
