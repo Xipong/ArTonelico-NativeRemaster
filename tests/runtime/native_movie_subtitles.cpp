@@ -48,6 +48,23 @@ int main() {
     { auto bad=wire; bad[8]^=1; assert(!parse(bad)); }
     { auto bad=wire; bad[44]=92; assert(!parse(bad)); }
     { auto bad=wire; bad.push_back(0); assert(!parse(bad)); }
+    // Zero runs skip bytes across a row and a literal can straddle two rows.
+    // Only the indicated color channels belong to the authored matte.
+    namespace credits = subtitles::ending94;
+    credits::Matte matte{17,{}};
+    constexpr std::array<std::uint8_t,6> packet{0x81,2,0x80,0x01,0,0x80};
+    assert(credits::read_matte(matte,6,packet));
+    auto erased=written;
+    credits::erase_matte(matte,12,3,erased);
+    auto expected=written;
+    expected[17*640+12+16+7] &= 0xff000000u;
+    expected[18*640+12] &= 0xff000000u;
+    assert(erased==expected);
+    assert(!credits::read_matte(matte,7,packet)); // underfilled output
+    assert(!credits::read_matte(matte,5,packet)); // long final run
+    assert(!credits::read_matte(matte,6,std::span(packet).first(3))); // truncated literal
+    constexpr std::array<std::uint8_t,1> blank{0x85};
+    assert(!credits::read_matte(matte,6,blank));
     // A one-pixel source glyph follows the decoded picture clock in both
     // adjacent output rows. Nearby original pixels and GS alpha are untouched.
     subtitles::Movie roll{};

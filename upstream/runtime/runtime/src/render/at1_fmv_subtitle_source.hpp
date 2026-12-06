@@ -75,9 +75,9 @@ class SubtitleSource {
                 entry.record=movie.record;
                 entry.parsed=valid;
                 entry.payload_bytes=consumed;
-                // These are the only on-disk mattes expanded at startup.
-                if (movie.cast) for (const auto &matte : movie.cast->mattes) entry.matte_bytes+=matte.bits.size();
-                if (movie.vocal) for (const auto &matte : movie.vocal->mattes) entry.matte_bytes+=matte.bits.size();
+                // Retained views point directly into the validated package.
+                if (movie.cast) for (const auto &matte : movie.cast->mattes) entry.matte_bytes+=matte.runs.size();
+                if (movie.vocal) for (const auto &matte : movie.vocal->mattes) entry.matte_bytes+=matte.runs.size();
             };
         };
         auto parsed = subtitles::parse(bytes,static_cast<std::size_t>(size),ending);
@@ -139,7 +139,7 @@ public:
         for (std::size_t i=0; i<cost.ending_count; ++i) {
             const auto &entry=cost.endings[i];
             std::fprintf(stderr,"[native-fmv-prepare] ending=%u parsed=%u consumed_payload_bytes=%zu "
-                         "expanded_matte_bytes=%zu wall_ms=%.3f cpu_ms=%.3f\n",entry.record,unsigned(entry.parsed),
+                         "encoded_matte_bytes=%zu wall_ms=%.3f cpu_ms=%.3f\n",entry.record,unsigned(entry.parsed),
                          entry.payload_bytes,entry.matte_bytes,entry.time.wall_ms,entry.time.cpu_ms);
         }
     }

@@ -52,29 +52,55 @@ inline constexpr int row(int reference, unsigned picture) {
 }
 struct Matte {
     std::uint16_t y{};
-    std::vector<std::uint8_t> bits;
+    // The owning Movie keeps the validated RLE packet alive.
+    std::span<const std::uint8_t> runs;
 };
-// Each literal or zero run advances a single cursor in the final matte.
-inline bool read_matte(std::vector<std::uint8_t> &bits, std::size_t extent,
-                       std::span<const std::uint8_t> encoded) {
-    bits.assign(extent,0);
+inline bool read_matte(Matte &matte, std::size_t extent, std::span<const std::uint8_t> encoded) {
+    auto rest = encoded;
     std::size_t cursor = 0;
     bool has_ink = false;
-    while (!encoded.empty()) {
-        const auto code = encoded.front();
+    while (!rest.empty()) {
+        const auto code = rest.front();
         const unsigned count = (code & 127) + 1;
-        encoded = encoded.subspan(1);
+        rest = rest.subspan(1);
         if (count > extent - cursor) return false;
         if (!(code & 128)) {
-            if (count > encoded.size()) return false;
-            const auto literal = encoded.first(count);
-            std::copy(literal.begin(),literal.end(),bits.begin()+cursor);
+            if (count > rest.size()) return false;
+            const auto literal = rest.first(count);
             has_ink = has_ink || std::any_of(literal.begin(),literal.end(),[](auto value) { return value != 0; });
-            encoded = encoded.subspan(count);
+            rest = rest.subspan(count);
         }
         cursor += count;
     }
-    return cursor == extent && has_ink;
+    if (cursor != extent || !has_ink) return false;
+    matte.runs = encoded;
+    return true;
+}
+
+// Walk only literal bytes. Long blank regions consume one control byte each
+// and never need a materialized per-picture mask.
+inline void erase_matte(const Matte &matte, unsigned left, unsigned columns, std::span<std::uint32_t> pixels) {
+    unsigned cursor = 0;
+    auto runs = matte.runs;
+    while (!runs.empty()) {
+        const auto code = runs.front();
+        const unsigned count = (code & 127) + 1;
+        runs = runs.subspan(1);
+        if (!(code & 128)) {
+            for (unsigned n=0; n<count; ++n) {
+                unsigned bits = runs[n];
+                if (!bits) continue;
+                const unsigned i = cursor+n;
+                const auto base = (matte.y+i/columns)*width + left + 8*(i%columns);
+                while (bits) {
+                    pixels[base+std::countr_zero(bits)] &= 0xff000000u;
+                    bits &= bits-1;
+                }
+            }
+            runs = runs.subspan(count);
+        }
+        cursor += count;
+    }
 }
 struct Cast {
     std::array<std::uint8_t,height> fade{};
@@ -117,7 +143,7 @@ inline bool read(Cast &cast, std::span<const std::uint8_t> &in) {
         auto &m=cast.mattes[i];
         m.y=static_cast<std::uint16_t>(y0);
         const auto need=(y1-y0)*(w/8);
-        if (!read_matte(m.bits,need,by.subspan(4))) return false;
+        if (!read_matte(m,need,by.subspan(4))) return false;
     }
     in=in.subspan(data+offset(end));
     return true;
@@ -165,7 +191,7 @@ inline bool read(Track &track, std::span<const std::uint8_t> &in) {
         auto &m=track.mattes[i];
         m.y=static_cast<std::uint16_t>(y0);
         const auto need=(y1-y0)*(w/8);
-        if (!read_matte(m.bits,need,bytes.subspan(4))) return false;
+        if (!read_matte(m,need,bytes.subspan(4))) return false;
     }
     in=in.subspan(data+offset(n));
     return true;
@@ -771,16 +797,9 @@ inline bool apply(const Cast &cast, unsigned picture, std::span<std::uint32_t> p
         const auto rgb=pixels[y*width+x+i]&0xffffffu;
         if (rgb!=(rgb&255)*0x010101u) return false;
     }
-    for (unsigned i=0;i<matte.bits.size();++i) {
-        auto b=unsigned(matte.bits[i]);
-        const auto base=(matte.y+i/(w/8))*width+x+8*(i%(w/8));
-        while (b) {
-            pixels[base+std::countr_zero(b)] &= 0xff000000u;
-            b &= b-1;
-        }
-    }
+    erase_matte(matte,x,w/8,pixels);
     const int origin=row(75,picture)-1;
-    bool changed=!matte.bits.empty();
+    bool changed=!matte.runs.empty();
     for (int y=std::max(0,origin); y<std::min(int(height),origin+int(h)); ++y) {
         if (!cast.fade[y]) continue;
         for (unsigned i=0;i<w;++i) {
@@ -805,14 +824,7 @@ inline bool apply(const Track &track, const Cast &cast, unsigned picture, std::s
         if (rgb!=(rgb&255)*0x010101u) return false;
     }
     const auto &m=track.mattes[picture-begin];
-    for (unsigned i=0;i<m.bits.size();++i) {
-        auto b=unsigned(m.bits[i]);
-        const auto address=(m.y+i/(w/8))*width+x+8*(i%(w/8));
-        while (b) {
-            pixels[address+std::countr_zero(b)] &= 0xff000000u;
-            b &= b-1;
-        }
-    }
+    erase_matte(m,x,w/8,pixels);
     const int origin=row(635,picture)-1;
     for (int y=std::max(int(top),origin); y<std::min(int(bottom),origin+int(h)); ++y) {
         if (!cast.fade[y]) continue;
