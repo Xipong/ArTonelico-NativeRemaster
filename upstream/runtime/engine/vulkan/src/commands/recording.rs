@@ -302,6 +302,8 @@ pub unsafe extern "C" fn at1VkEncoderFinish(
     let native = locked.native.as_mut().unwrap();
     if native.packet.deferred {
         if let Err(error) = native.begin(&encoder.device) {
+            // A driver may have touched the pool before returning its error.
+            native.packet.deferred = false;
             locked.failed = true;
             driver_error(&encoder.device, error);
             return ptr::null_mut();
