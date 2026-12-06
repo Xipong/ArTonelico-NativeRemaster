@@ -2118,7 +2118,7 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
     };
     using Action=std::variant<Draw,Copy,Authored,Canvas,World>;
     At1VkDevice device{}; // render owner's device; reset retires this tape first
-    std::uint64_t continuity{}, picture{};
+    std::uint64_t continuity{}, layout_generation{}, picture{};
     std::int64_t source_time_ns{};
     std::vector<visual_state::CameraBinding> camera_sources;
     bool events_published{};
@@ -2126,6 +2126,15 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
     bool trace{};
     std::uint32_t width{},height{},logical_w{},logical_h{},scale{};
     float projection{};
+    struct Chart {
+        ResourcePrefixStamp owner;
+        std::uint32_t width,height,logical_w,logical_h,scale;
+        float projection;
+        bool operator==(const Chart &) const = default;
+    };
+    Chart chart() const noexcept {
+        return {{continuity,layout_generation},width,height,logical_w,logical_h,scale,projection};
+    }
     std::array<std::uint8_t,4> clear{};
     struct Seed {
         At1VkTexture color{},depth{},exact{};
@@ -2804,7 +2813,8 @@ struct SceneWork {
     // An authored widget may emit several ordered pieces with the same logical owner.
     // Each occurrence needs its own visibility/content history, even when it overlaps.
     std::map<std::pair<at1::native_ui::VisualOwner,std::size_t>,CanvasRosterEntry> canvas_roster;
-    std::uint64_t visual_roster_revision{},visual_roster_layout{};
+    std::uint64_t visual_roster_revision{};
+    OwnedScene::Chart visual_roster_chart{};
     std::uint64_t visual_uv_recording{};
     std::uint64_t motion_epoch{1}, motion_audit{};
     std::optional<VisualPublication> sealed_motion;
@@ -3455,7 +3465,7 @@ void reset_motion_proof() noexcept {
     for (auto *bank:retained_scenes()) if (bank->gen) reset(*bank->gen);
     for (auto &old:LV.retired) reset(*old);
     LV.visual_geometry.clear();LV.visual_compositions.clear();
-    LV.visual_roster.clear();LV.canvas_roster.clear();LV.visual_roster_revision=LV.visual_roster_layout=0;
+    LV.visual_roster.clear();LV.canvas_roster.clear();LV.visual_roster_revision=0;LV.visual_roster_chart={};
 }
 
 // Advance the actual shared physical Z plane. A later draw or seal cannot
@@ -3512,6 +3522,7 @@ void motion_begin_native(Gen &g,const LOp &draw) {
     native->last_time_ns=-1;native->last_camera.reset();native->last_content_key=0;
     native->recorded_bounds.value.reset();
     native->recorded_reusable=false;native->recorded_seed.reset();native->recorded_worlds.clear();native->recorded_programs.clear();
+    native->layout_generation=draw.picture_layout;
     native->device=LV.ctx.device;
     native->width=g.w; native->height=g.h;
     native->logical_w=g.logical_w; native->logical_h=g.logical_h;
@@ -10919,8 +10930,8 @@ void OwnedScene::publish_events(std::int64_t game_ns) {
     source_time_ns=game_ns;events_published=true;
     // Chart changes retire the roster. Resource changes within a chart are
     // exact-time owner events and retain the resources needed by the clock.
-    if(LV.visual_roster_layout!=continuity) {
-        LV.visual_roster.clear();LV.canvas_roster.clear();LV.visual_roster_layout=continuity;
+    if (LV.visual_roster_chart!=chart()) {
+        LV.visual_roster.clear();LV.canvas_roster.clear();LV.visual_roster_chart=chart();
     }
     const auto revision=++LV.visual_roster_revision;
     const auto same_resource=[](const WorldInstance &a,const WorldInstance &b) {
@@ -11026,7 +11037,9 @@ void OwnedScene::publish_events(std::int64_t game_ns) {
         }
         ++at;
     }
-    if (!retiring.empty() || !geometry || !geometry->raster_only)geometry_current=false;
+    // Updating lifetime/camera channels leaves the prepared geometry intact.
+    // Only inserting retired actions changes the topology of this tape.
+    if (!retiring.empty()) geometry_current=false;
     insert_retired_actions(actions,retiring);
 }
 
@@ -11661,8 +11674,7 @@ std::optional<::at1::vulkan_scene::VisualReuse> OwnedScene::reuse_recording(
     ps2::visual_state::SceneSampleScope sample_scope(nullptr,true,{},camera_sources,time);
     const auto *old=dynamic_cast<const OwnedScene *>(&recording);
     if(!old || !old->reusable_recording(target) || time<0 || trace || seed!=old->recorded_seed || device!=old->device ||
-       continuity!=old->continuity || width!=old->width || height!=old->height || logical_w!=old->logical_w ||
-       logical_h!=old->logical_h || scale!=old->scale || projection!=old->projection || clear!=old->clear ||
+       chart()!=old->chart() || clear!=old->clear ||
        actions.size()!=old->actions.size())return {};
 #ifdef _WIN32
     if(at1_input_response::enabled())return {};
@@ -11859,8 +11871,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
     Box damage{};
     if (prior && !trace && !draw_frame && !seed && !prior->seed && prior->reusable_recording(output) &&
         prior->screen_depth_revision && prior->screen_depth_revision==LV.replay_depth_revision &&
-        device==prior->device && continuity==prior->continuity && logical_w==prior->logical_w &&
-        logical_h==prior->logical_h && projection==prior->projection && clear==prior->clear &&
+        device==prior->device && chart()==prior->chart() && clear==prior->clear &&
         geometry->pixel_local_screen && prior->geometry && prior->geometry->pixel_local_screen) {
         damage=screen_damage(*prior,game_time_ns);
         if (damage.area()>=pixels/2)damage={};

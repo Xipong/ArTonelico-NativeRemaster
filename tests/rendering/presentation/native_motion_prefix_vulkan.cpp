@@ -681,8 +681,18 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
         need(alternating && alternating->slot==first && paint(*first,300,true).second==dark.second,
              "returning paint reused the wrong slot or replayed a complete scene");
 
-        output.publish(make_scene(),visual::VisualTarget::retain_source({78,width,height},2,SC.gen->color,0xffffffu));
+        // A same-size layout cut begins a new composition. The old publication
+        // owns its earlier pose, including while the new chart is sampled.
+        auto old_chart=make_scene();
+        old_chart->layout_generation=77;
+        old_chart->publish_events(150);
+        auto new_chart=solid(19);
+        new_chart->layout_generation=78;
+        new_chart->publish_events(200);
+        output.publish(new_chart,visual::VisualTarget::retain_source({78,width,height},2,SC.gen->color,0xffffffu));
         need(!output.reuse({7,changed.first},150),"layout changes require a new scene image");
+        auto *after_cut=output.prepare({7,light.first},group);
+        need(after_cut && paint(*after_cut,150,false).second==dark.second,"prior chart World geometry cannot enter the new composition");
         output.reset();
         at1VkDescriptorSetLayoutRelease(layout);
         std::puts("PASS scene image reuse across advancing stationary publications; changed coefficients and layout redraw exactly.");
