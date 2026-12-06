@@ -5,7 +5,6 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
-#include <cstring>
 #include <memory>
 #include <type_traits>
 
@@ -57,16 +56,8 @@ public:
     bool can_extend(std::uint64_t receipt) const noexcept {
         return receipt && receipt==write_ && receipt!=published_;
     }
-    template<class T>
-    bool append_unpublished(std::uint64_t receipt,const T &value) noexcept {
-        static_assert(std::is_trivially_copyable_v<T>);
-        if (!can_extend(receipt)) return false;
-        auto &slot=buffer_[(receipt-1)&mask_];
-        if (slot.header.bytes+sizeof value>slot.payload.size()) return false;
-        std::memcpy(slot.payload.data()+slot.header.bytes,&value,sizeof value);
-        slot.header.bytes+=sizeof value;
-        return true;
-    }
+    // Append an object ID to the newest producer-owned retirement marker.
+    bool append_image_retirement(std::uint64_t receipt,std::uint64_t object) noexcept;
     void finish_deferred(std::uint64_t receipt) {
         if (can_extend(receipt) && (!holding_ || write_ - published_ >= kBatchMessages)) publish();
     }

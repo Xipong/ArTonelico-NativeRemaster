@@ -706,7 +706,7 @@ void retire_source_images(Cpu &,std::uint64_t object) {
     // releases occupy the payload of one ordinary FIFO message.
     static std::uint64_t receipt{};
     auto &ring=queue::render();
-    if (!ring.append_unpublished(receipt,object)) {
+    if (!ring.append_image_retirement(receipt,object)) {
         ring.finish_deferred(receipt);
         finish_field_placements();
         receipt=ring.defer_post({queue::kImageRetire,0,0,object});
