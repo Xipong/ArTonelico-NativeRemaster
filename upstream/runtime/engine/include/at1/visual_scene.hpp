@@ -64,13 +64,9 @@ public:
     // Half-open raster rectangle (x, y, width, height). RGB outside it is
     // exactly zero for this recording. An empty rectangle certifies all black.
     virtual std::optional<std::array<std::uint32_t,4>> black_content_bounds(const VisualTarget &) const noexcept { return {}; }
-    virtual std::optional<VisualCamera> camera_at(std::int64_t) const noexcept { return {}; }
-    // Zero means that a producer has not certified its content. A nonzero
-    // key changes with evaluated values/resources, never just output time.
-    virtual std::uint64_t content_key() const noexcept { return 0; }
-    virtual VisualReuse recorded_sample(const VisualTarget &,std::int64_t time) const noexcept {
-        return {content_key(),camera_at(time)};
-    }
+    // Return the camera and content actually painted into this target.
+    // A zero key means its producer has not certified the content.
+    virtual VisualReuse recorded_sample(const VisualTarget &,std::int64_t) const noexcept { return {}; }
     // A render owner may certify that this sample produces exactly the
     // previously recorded scene image. An equal time/key alone proves nothing:
     // coefficients may change at the same timestamp.

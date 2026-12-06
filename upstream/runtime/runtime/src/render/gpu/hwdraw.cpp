@@ -2311,9 +2311,6 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
 
     bool has_source_copy{};
     bool has_parts() const noexcept {return !actions.empty();}
-    mutable std::uint64_t last_content_key{};
-    mutable std::int64_t last_time_ns{-1};
-    mutable std::optional<::at1::vulkan_scene::VisualCamera> last_camera;
     // Exact inputs actually painted, not a hash of the old source or a
     // resample of it. Live coefficient channels can write at the same time.
     struct LocalInputs {
@@ -2421,10 +2418,6 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
     }
     std::optional<::at1::vulkan_scene::VisualReuse> reuse_recording(const ::at1::vulkan_scene::VisualScene &,
         const ::at1::vulkan_scene::VisualTarget &,std::int64_t) const override;
-    std::uint64_t content_key() const noexcept override { return last_content_key; }
-    std::optional<::at1::vulkan_scene::VisualCamera> camera_at(std::int64_t time_ns) const noexcept override {
-        return time_ns==last_time_ns ? last_camera : std::nullopt;
-    }
     bool record_at(std::int64_t time,At1VkEncoder encoder,
         const ::at1::vulkan_scene::VisualTarget &output) const override {
         return record(time,encoder,output,nullptr);
@@ -3540,7 +3533,6 @@ void motion_begin_native(Gen &g,const LOp &draw) {
     native->camera_sources.clear();
     native->topology.clear();native->geometry_current=false;native->seed.reset();
     native->has_source_copy=false;native->source_time_ns=0;native->events_published=false;native->continuity=native->picture=0;
-    native->last_time_ns=-1;native->last_camera.reset();native->last_content_key=0;
     native->paint_owner.lifetime.reset();
     native->layout_generation=draw.picture_layout;
     native->device=LV.ctx.device;
@@ -12689,9 +12681,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             source_paint->raster_current=can_reuse;
         }
     } else {
-        last_time_ns=game_time_ns;last_camera=camera.result();
-        last_content_key=content_key;
-        paint->sample={content_key,last_camera};paint->time=game_time_ns;
+        paint->sample={content_key,camera.result()};paint->time=game_time_ns;
         if (suffix && suffix->area()<pixels/2 && (world_prefix.restore || paint->model_capture)) {
             paint->room.background=world_prefix.restore ? world_prefix.restore : world_cache.planes;
             paint->room.depth_revision=LV.replay_depth_revision;

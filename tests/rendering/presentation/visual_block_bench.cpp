@@ -382,7 +382,11 @@ int bench(unsigned w,unsigned h,unsigned warmup,unsigned samples,const char *pat
         std::optional<PixelBounds> bounds;
         if (drawable) {
             post::write_picture_uniform(params);
-            auto content=current->content_key();
+            auto content=[&](const auto &owner) {
+                if constexpr(requires{owner.recorded_sample(*slot->target,time);})
+                    return owner.recorded_sample(*slot->target,time).content;
+                else return owner.content_key();
+            }(*current);
             // Build this same fixture against revisions before and after the
             // recorded scene could certify its untouched black background.
             [&](const auto &output) {
