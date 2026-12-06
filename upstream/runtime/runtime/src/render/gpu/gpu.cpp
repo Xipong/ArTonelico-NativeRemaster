@@ -361,8 +361,8 @@ struct WindowLayer {
     };
     std::shared_ptr<const Payload> gpu;
 
-    // The render owner records readers; the post owner may submit them.
-    // Only the real successful submission index can retire a recorded slot.
+    // Visual recording and submission own these readers on the same thread.
+    // Only their successful image submission can retire a recorded slot.
     // Vulkan command lists retain the resources, not the C++ Payload wrapper.
     class Pool {
         struct Slot {
@@ -371,14 +371,12 @@ struct WindowLayer {
             bool recorded{};
         };
         std::array<Slot,4> slots_{};
-        std::mutex mutex_;
         static bool reusable(const Slot &slot,At1VkSubmissionIndex completed) {
             return slot.payload && slot.payload.use_count()==1 && !slot.recorded &&
                    slot.last_submit<=completed;
         }
     public:
         std::shared_ptr<Payload> acquire(std::size_t draws,std::size_t atlas,At1VkSubmissionIndex completed) {
-            std::lock_guard lock(mutex_);
             for(auto &slot:slots_)
                 if(reusable(slot,completed) && slot.payload->draw_capacity>=draws &&
                    slot.payload->atlas_capacity>=atlas) return slot.payload;
@@ -389,28 +387,23 @@ struct WindowLayer {
             // multi-megabyte transient atlases indefinitely (32 MiB total).
             constexpr std::size_t limit=8u<<20;
             if(payload->draw_capacity>limit || payload->atlas_capacity>limit-payload->draw_capacity) return;
-            std::lock_guard lock(mutex_);
             for(auto &slot:slots_) if(!slot.payload) {slot={payload};return;}
             for(auto &slot:slots_) if(reusable(slot,completed)) {slot={payload};return;}
         }
         bool exclusive(const std::shared_ptr<const Payload> &payload) {
-            std::lock_guard lock(mutex_);
             for(const auto &slot:slots_) if(slot.payload.get()==payload.get())
                 return !slot.recorded && payload.use_count()==2;
             return payload.use_count()==1;
         }
         void record(const Payload *payload) {
-            std::lock_guard lock(mutex_);
             for(auto &slot:slots_) if(slot.payload.get()==payload) {slot.recorded=true;return;}
         }
         void submitted(At1VkSubmissionIndex fence) {
-            std::lock_guard lock(mutex_);
             for(auto &slot:slots_) if(slot.recorded) {
                 slot.last_submit=fence;slot.recorded=false;
             }
         }
         void clear() {
-            std::lock_guard lock(mutex_);
             slots_={};
         }
     };
@@ -1239,7 +1232,6 @@ struct LiveSubmissions {
             tail_trace::event("submission-index",frame,fence,epoch,step.tail.begin,tail_trace::Clock::now());
         if (tail_trace::range().first) [[unlikely]] draw_trace::pending().submit(g_device,fence,batch);
         last=fence;
-        g_window_payload_pool.submitted(fence);
         fences[next] = fence;
         next = (next + 1) % limit;
         ++size;
@@ -4315,6 +4307,7 @@ PictureAdmission present_scheduled_picture() {
     const auto cmd=draw_trace::finish(image_encoder.get());
     require_live_device();
     const auto index=g_live_submissions.submit(cmd,"visual",g_picture.frame);
+    g_window_payload_pool.submitted(index);
     if (slot) visual::output->submitted(*slot,{g_live_submissions.epoch,index},bool(reused));
     at1VkCommandBufferRelease(cmd);
     image_encoder.reset();

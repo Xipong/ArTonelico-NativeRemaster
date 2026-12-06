@@ -571,8 +571,9 @@ impl QueueState {
     ) -> Result<(Arc<Buffer>, u64), String> {
         let alignment = alignment.max(4);
         let mut found = None;
+        let completed = device.completed.load(Ordering::Acquire);
         for (index, page) in self.uploads.iter_mut().enumerate() {
-            if page.retire != 0 && page.retire <= self.completed {
+            if page.retire != 0 && page.retire <= completed {
                 page.cursor = 0;
                 page.retire = 0;
             }

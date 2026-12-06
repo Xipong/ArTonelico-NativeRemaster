@@ -159,6 +159,9 @@ pub(crate) struct Device {
     pub present_queue: Arc<Mutex<vk::Queue>>,
     pub adapter: Arc<Adapter>,
     pub timeline: vk::Semaphore,
+    // Poll publishes the observed Vulkan timeline. Readers need no ownership
+    // of an unrelated upload allocation or in-progress driver submission.
+    pub completed: std::sync::atomic::AtomicU64,
     pub state: Mutex<commands::QueueState>,
     pub encoder_pool: commands::EncoderPool,
     // The allocator's ash::Device is non-owning. Free its blocks before the
@@ -940,6 +943,7 @@ unsafe fn open_device(
         present_queue,
         timeline,
         encoder_pool: Default::default(),
+        completed: std::sync::atomic::AtomicU64::new(0),
         state: Mutex::new(commands::QueueState::new(timing)),
         allocator: Mutex::new(ManuallyDrop::new(allocator)),
         image_allocator: Mutex::new(ManuallyDrop::new(image_allocator)),

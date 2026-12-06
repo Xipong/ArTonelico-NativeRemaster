@@ -355,8 +355,10 @@ pub(crate) unsafe fn poll(device: &Device, wait: bool, target: Option<u64>) -> b
         }
     };
     let mut queue = device.state.lock();
-    queue.completed = queue.completed.max(value);
-    let completed = queue.completed;
+    // Counter samples can arrive at this lock out of time order; all
+    // writers retire under this mutex and the published prefix is monotonic.
+    let completed = device.completed.load(Ordering::Relaxed).max(value);
+    device.completed.store(completed, Ordering::Release);
     let mut retired = Vec::new();
     while queue.inflight.front().is_some_and(|s| s.index <= completed) {
         retired.push(queue.inflight.pop_front().unwrap());
@@ -369,7 +371,7 @@ pub(crate) unsafe fn poll(device: &Device, wait: bool, target: Option<u64>) -> b
     {
         callbacks.push(queue.callbacks.pop_front().unwrap());
     }
-    let empty = queue.completed >= queue.last;
+    let empty = completed >= queue.last;
     drop(queue);
     drop(retired);
     for done in callbacks {
@@ -436,7 +438,7 @@ pub(crate) unsafe fn drain(device: &Arc<Device>) {
 }
 pub(crate) unsafe fn finish_timing(device: &Device) {
     let mut queue = device.state.lock();
-    if queue.completed < queue.last {
+    if device.completed.load(Ordering::Acquire) < queue.last {
         return;
     }
     if let Some(mut timing) = queue.timing.take() {
@@ -461,7 +463,7 @@ pub unsafe extern "C" fn at1VkDevicePoll(
 pub unsafe extern "C" fn at1VkDeviceGetCompletedSubmissionIndex(
     h: At1VkDevice,
 ) -> At1VkSubmissionIndex {
-    ref_handle::<Device, _>(h).state.lock().completed
+    ref_handle::<Device, _>(h).completed.load(Ordering::Acquire)
 }
 
 #[cfg(test)]
@@ -518,6 +520,18 @@ mod tests {
                 assert_eq!(index, if present_busy { 1 } else { 2 });
                 assert!(poll(&device, true, Some(index)));
             }
+            // Reading a completed GPU prefix while preparing a HUD or a
+            // source is independent of unrelated upload / submission work.
+            let staging = device.state.lock();
+            let reader = device.clone();
+            let (sent, receipt) = mpsc::channel();
+            let observer = std::thread::spawn(move ||
+                sent.send(at1VkDeviceGetCompletedSubmissionIndex(Arc::as_ptr(&reader).cast_mut().cast())).unwrap()
+            );
+            let observed = receipt.recv_timeout(Duration::from_secs(2));
+            drop(staging);
+            observer.join().unwrap();
+            assert_eq!(observed.unwrap(), 2);
             drop(device);
             at1VkDeviceRelease(handle);
             at1VkInstanceRelease(context);

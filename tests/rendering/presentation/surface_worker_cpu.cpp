@@ -44,6 +44,12 @@ void saturated_queue() {
         assert(!turns.admit(delayed,0));
         turns.cancel(delayed);
         assert(turns.admit(other,1));
+        // Both recorders saw a full queue. Even if the first waiter polls
+        // again immediately, it cannot take the peer's following credit.
+        assert(!turns.admit(delayed,0) && !turns.admit(other,0));
+        assert(turns.admit(delayed,1));
+        assert(!turns.admit(delayed,1) && turns.admit(other,1));
+        assert(turns.admit(delayed,1));
     }
 }
 
