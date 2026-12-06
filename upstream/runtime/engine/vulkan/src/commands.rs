@@ -312,6 +312,14 @@ impl UploadBatch {
     }
 
     fn seal(&mut self) -> UploadCut {
+        // A cancelled recorder leaves a live upload prefix here for the next
+        // consumer. Once a submit has taken that prefix, however, new turns
+        // need neither its lease nor its empty validation/finish traversals.
+        // Never block a recording thread on the submit owner's preflight.
+        if self.cut.0.as_ref().is_some_and(|node|
+            node.try_lock().is_some_and(|prefix| prefix.is_none())) {
+            self.cut = UploadCut::default();
+        }
         if let Some(commands) = self.take_pending() {
             let earlier = std::mem::take(&mut self.cut);
             self.cut = UploadCut(Some(Arc::new(Mutex::new(Some(UploadPrefix { earlier, commands })))));
