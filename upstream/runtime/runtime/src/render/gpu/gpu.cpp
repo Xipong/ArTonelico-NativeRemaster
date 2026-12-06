@@ -717,6 +717,7 @@ public:
     }
 
     void flush() {
+        if(pending.empty())return;
         for(const auto &upload:pending) {
             const auto &samples=upload.ink->samples;
             wt::write(g_device,upload.target.get(),upload.byte,samples.data(),samples.size()*4);
@@ -1966,7 +1967,10 @@ SourceProgress submit_until(PresentationClock::time_point deadline) {
             g_hitch_now.arena_bytes+=g_arena.size()*4;
         }
         upload_data();
-        wt::write(g_device,g_params,0,g_param_records.data(),g_param_records.size()*kParamStride);
+        // Bank changes and clear-only source turns have no party parameters.
+        // An empty upload would take the native upload lock without a copy.
+        if(!g_param_records.empty())
+            wt::write(g_device,g_params,0,g_param_records.data(),g_param_records.size()*kParamStride);
         source_stage=SourceStage::uploaded;
     }
     std::optional<EncodeFrontierTrace> frontier;
