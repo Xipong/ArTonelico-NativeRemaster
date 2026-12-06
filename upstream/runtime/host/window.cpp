@@ -2370,25 +2370,27 @@ void show_speed() {
     cpu_start = cpu;
 }
 
-// PS2_PRESENT_LOG=1: once a second, how long the emulation thread waited per frame for the window thread (post_present: the
-// ordered transport is full) and for the sound (pace), and how the window thread's time was spent (docs/speed.md).
+// PS2_PRESENT_LOG=1: source publication and audio waits on EE, plus graphics work and idle time.
 struct WaitLog {
     using Clock = std::chrono::steady_clock;
     bool on = std::getenv("PS2_PRESENT_LOG") != nullptr;
     Clock::time_point since = Clock::now();
     double post = 0, sound = 0, seen_working = 0, seen_idle = 0;
-    std::atomic<double> working{0}, idle{0};  // written by the window thread, read by the emulation thread
+    std::atomic<double> working{0}, idle{0};  // written by graphics, read by the emulation thread
     std::uint32_t frames = 0;
     static double ms(Clock::time_point from) { return std::chrono::duration<double, std::milli>(Clock::now() - from).count(); }
     void emulation_frame() {
         if (++frames < 60) return;
-        const double seconds = std::chrono::duration<double>(Clock::now() - since).count();
-        std::fprintf(stderr, "[waits] %.1f frames/s; emulation thread per frame: waiting for the window thread %.2f ms, for the sound %.2f ms; graphics thread per second: rendering %.0f ms, no work %.0f ms\n",
-                     frames / seconds, post / frames, sound / frames, (working.load() - seen_working) / seconds, (idle.load() - seen_idle) / seconds);
-        since = Clock::now();
+        const auto now = Clock::now();
+        const double seconds = std::chrono::duration<double>(now - since).count();
+        const auto total_working = working.load(std::memory_order_relaxed);
+        const auto total_idle = idle.load(std::memory_order_relaxed);
+        std::fprintf(stderr, "[waits] %.1f frames/s; emulation thread per frame: publishing source %.2f ms, pacing sound %.2f ms; graphics thread per second: rendering %.0f ms, no work %.0f ms\n",
+                     frames / seconds, post / frames, sound / frames, (total_working - seen_working) / seconds, (total_idle - seen_idle) / seconds);
+        since = now;
         post = sound = 0;
-        seen_working = working.load();
-        seen_idle = idle.load();
+        seen_working = total_working;
+        seen_idle = total_idle;
         frames = 0;
     }
 };
@@ -3293,7 +3295,7 @@ int run_window(const std::function<int()> &emulate) {
             const auto now = WaitLog::Clock::now();
             const double frame_ms = std::chrono::duration<double, std::milli>(now - last).count(), cpu = ps2::hitch::thread_cpu_ms();
             if (frame_ms > ps2::hitch::threshold_ms())
-                std::fprintf(stderr, "[hitch] frame %llu took %.1f ms: waited for the window thread %.1f ms, for the sound %.1f ms; the emulation thread itself used %.1f ms of CPU; sound queued %.0f ms\n",
+                std::fprintf(stderr, "[hitch] frame %llu took %.1f ms: source publication %.1f ms, sound pacing %.1f ms; the emulation thread itself used %.1f ms of CPU; sound queued %.0f ms\n",
                              static_cast<unsigned long long>(ps2::frames_run()), frame_ms, std::chrono::duration<double, std::milli>(t1 - t0).count(), sound_ms, cpu - last_cpu, queued_ms());
             last = now;
             last_cpu = cpu;
