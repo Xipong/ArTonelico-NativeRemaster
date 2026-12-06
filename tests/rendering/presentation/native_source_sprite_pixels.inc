@@ -386,6 +386,38 @@ static void retained_sprite_damage_pixels() {
              std::equal(physical.begin(),physical.end(),reference.begin()),
              "observed Screen source matches independent color and alpha across the whole image");
         at1VkBufferRelease(buffer);
+
+        need(gpu::prepare_surface_resources(),"prepare the production source sampling descriptor layout");
+        auto saved_texture=std::move(gpu::g_scene_texture);
+        auto saved_output=std::move(gpu::visual::output);
+        const auto saved_time=gpu::visual::fixed_scene_time;
+        const auto check_present_route=[&](const VisualPublication &source,bool direct) {
+            gpu::g_scene_texture.texture={source.target->color(),source.target,source.target->generation(),width,height};
+            gpu::visual::publish(source);
+            need(bool(gpu::g_scene_texture.texture.owner)==direct && bool(gpu::g_scene_texture.group)==direct,
+                 "present only directly binds source pixels with an applicable sample proof");
+        };
+        check_present_route(*painted,true);
+        auto seeded=make_scene(15);
+        seeded->continuity=LV.motion_epoch;
+        seeded->seed=std::make_shared<OwnedScene::Seed>();
+        seeded->seed->color=at1VkTextureAddRef(target->color());
+        seeded->seed->known_depth=SeedDepthValue{0,true};
+        bank->published_scene=bank->pending_visual=seeded;
+        bank->visual_dirty=true;
+        ++seal.picture;
+        const auto seeded_encoder=at1VkBeginEncoding(g_device);
+        materialize_visual_surface(seeded_encoder,*bank,true);
+        const auto seeded_picture=publication();
+        need(seeded_picture && seeded_picture->source_pixels_current && !seeded_picture->fixed_sample_ns,
+             "a real source read painted the continuous tape with a frozen seed");
+        check_present_route(*seeded_picture,false);
+        const auto seeded_commands=at1VkEncoderFinish(seeded_encoder);
+        need(seeded_commands && at1VkSubmit(g_device,1,&seeded_commands),"submit the seeded source read");
+        at1VkCommandBufferRelease(seeded_commands);at1VkEncoderRelease(seeded_encoder);hw::scene_submitted();
+        gpu::g_scene_texture=std::move(saved_texture);
+        gpu::visual::output=std::move(saved_output);
+        gpu::visual::fixed_scene_time=saved_time;
     }
     {
         auto first=make_scene(8);

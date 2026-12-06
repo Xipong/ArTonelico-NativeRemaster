@@ -348,6 +348,10 @@ struct VisualPublication {
     bool source_pixels_current{};
     std::optional<std::int64_t> fixed_sample_ns;
     std::uint64_t source_content{}; // exact fingerprint captured by the physical recorder
+    bool source_pixels_sample_invariant{};
+    bool can_present_source() const noexcept {
+        return source_pixels_current && (!scene || fixed_sample_ns || source_pixels_sample_invariant);
+    }
 };
 // Visual evaluation is always active. Reset only at an owner/device boundary.
 void scene_visual_reset() noexcept;

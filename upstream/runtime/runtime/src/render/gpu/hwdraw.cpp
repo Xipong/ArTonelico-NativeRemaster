@@ -7936,6 +7936,10 @@ std::optional<VisualPublication> take_visual_scene(std::uint64_t picture,std::ui
     // Geometry, pipelines and immutable uploads belong to this source seal.
     // A physical reader and a visual sample may now inspect it simultaneously.
     scene.prepare_source();
+    // Frozen Screen operations can prove equivalence across sample times
+    // only when the complete tape starts at its own clear. A materialized
+    // seed can contain pixels from an independently authored scene time.
+    sealed->source_pixels_sample_invariant=scene.geometry->raster_only && !scene.seed;
     if (sealed->fixed_sample_ns) {
         if (!scene.fixed_publication) {
             auto snapshot=live::acquire_composition();

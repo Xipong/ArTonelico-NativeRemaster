@@ -1707,10 +1707,11 @@ void publish(std::optional<hw::VisualPublication> publication) {
         if (!output) output=std::make_unique<VisualSceneOutput>(g_device,LiveSubmissions::limit);
         fixed_scene_time=publication->fixed_sample_ns;
         g_scene_texture.content=publication->source_content;
+        const bool present_source=publication->can_present_source();
         output->publish(std::move(publication->scene),publication->target);
         // Deferred composition owns its operands and paints a visual output
         // slot. It does not need a descriptor for the discrete source color.
-        if (!publication->source_pixels_current || publication->target->color()!=source.color) {
+        if (!present_source || publication->target->color()!=source.color) {
             source.owner.reset();
             g_scene_texture.group.reset();
             return;
