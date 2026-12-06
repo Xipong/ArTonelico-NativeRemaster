@@ -448,6 +448,23 @@ void native_depth_owner_fixture() {
     need(std::ranges::all_of(restored,[](unsigned value){return value==1234u;}),
          "canonical D32 prefix reconstructs every integer value independently of stale storage");
 
+    // A legal imported pair can disagree even when every raw word fits 16
+    // bits. Two bounded D32 writers must preserve the raw cells between them.
+    raw.fill(7u);floating.fill(std::bit_cast<unsigned>(.375f));
+    encoder=at1VkBeginEncoding(g_device);
+    surface_resampler.restore(g_device,encoder,{nullptr,target->depth_owner->integer,target->depth},
+        width,height,{},raw,floating);
+    auto &independent=*target->depth_owner;
+    independent.native_clear();independent.native_write(false,7u);
+    independent.mark_native_depth_write(0xffffu,true,{0,0,1,1});
+    independent.mark_native_depth_write(0xffffu,true,{width-1,0,1,1});
+    independent.ensure_integer(encoder,width,height,target->depth,{1,0,width-2,1});
+    need(independent.integer_pending() && !independent.raster_supplies_integer(),
+         "a partial reader between independent writes cannot certify the full depth");
+    const auto separate=read(encoder,independent,target->depth);
+    for(unsigned i=0;i<pixels;++i)need(separate[i]==(i==0 || i==width-1 ? 0x600000u : 7u),
+        "a full checkpoint export retains independent raw cells outside the written rectangles");
+
     // Outside native <=24-bit domains, unchanged saturated cells retain
     // their high raw bits. Changed cells must publish the new depth.
     raw.fill(0xfedcba98u);
