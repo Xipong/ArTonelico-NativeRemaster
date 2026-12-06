@@ -1,0 +1,119 @@
+"""Strict source-only acceptance selections; pytest owns execution and reporting."""
+import argparse
+import os
+from pathlib import Path
+import shlex
+import shutil
+import sys
+
+ROOT = Path(__file__).resolve().parents[1]
+CORE = (
+    "tests/rendering/presentation/test_presentation_handoff.py",
+    "tests/runtime/test_lzr_rejection.py",
+    "tests/rendering/presentation/test_visual_clock.py",
+)
+RUNTIME = CORE + (
+    "tests/runtime/test_lzr_codec.py",
+    "tests/resources/test_asset_workspace_cli.py",
+    "tests/test_component_disc_reader.py::test_installed_file_reads",
+    "tests/test_component_disc_reader.py::test_short_component_read_does_not_publish_and_can_retry",
+    "tests/test_component_disc_reader.py::test_layout_admits_more_directories_than_the_admission_cache",
+    "tests/test_component_disc_reader.py::test_installed_program_bytes",
+    "tests/test_component_disc_reader.py::test_installed_rejects_incoherent_roster",
+    "tests/test_component_disc_reader.py::test_layout_refuses_invalid_sources",
+    "tests/test_component_disc_reader.py::test_refuses_filesystem_redirects",
+    "tests/test_native_file_io.py",
+    "tests/runtime/test_graphics_sync.py",
+    "tests/runtime/test_native_state_layout.py::test_state_restore_and_rollback_timeline_without_retail_package",
+    "tests/runtime/test_native_movie_subtitles.py",
+    "tests/runtime/test_native_movie_stream.py::test_unbound_layout_cannot_enable_movie_route",
+    "tests/rendering/presentation/test_native_display_control.py::test_source_draws",
+    "tests/rendering/presentation/test_native_clock.py",
+    "tests/ui/test_native_dialogue_ink.py",
+    "tests/ui/test_native_text_flow.py",
+    "tests/ui/test_native_settings_schema.py",
+    "tests/input/test_native_input_protocol.py",
+    "tests/input/test_keymap_atomic_file.py",
+    "tests/audio/test_audio_codec_boundary.py",
+    "tests/audio/test_player_music_pack.py::test_authored_pack_probes_and_decodes_selected_window[checker-16]",
+    "tests/audio/test_player_music_pack.py::test_authored_pack_probes_and_decodes_selected_window[checker-24]",
+    "tests/audio/test_player_music_pack.py::test_flac_damage_after_loop_is_reported_on_full_decode[checker]",
+)
+VULKAN = (
+    "tests/rendering/presentation/test_present_capture.py",
+    "tests/rendering/textures/test_native_texture_cache.py",
+)
+GROUPS = {"core": CORE, "runtime": RUNTIME, "vulkan": VULKAN}
+
+
+class RequireExecuted:
+    """A missing dependency, xfail or skip is not acceptance evidence."""
+    def __init__(self):
+        self.skipped = set()
+
+    def pytest_collectreport(self, report):
+        if report.skipped:
+            self.skipped.add(report.nodeid)
+
+    def pytest_runtest_logreport(self, report):
+        if report.skipped:
+            self.skipped.add(report.nodeid)
+
+    def pytest_sessionfinish(self, session, exitstatus):
+        if self.skipped:
+            if exitstatus == 0:
+                session.exitstatus = 1
+            terminal = session.config.pluginmanager.get_plugin("terminalreporter")
+            if terminal:
+                terminal.write_sep("=", "Unexecuted required source-only checks")
+                for name in sorted(self.skipped):
+                    terminal.write_line(name)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--group", choices=GROUPS, default="runtime")
+    parser.add_argument("--compiler", default=os.environ.get("CXX") or "clang++")
+    parser.add_argument("--vulkan-sdk", type=Path,
+                        default=Path(os.environ.get("AT1_LINUX_VULKAN_ROOT", ROOT / "build/vulkan-sdk")))
+    parser.add_argument("--junitxml", type=Path)
+    parser.add_argument("--list", action="store_true")
+    args = parser.parse_args()
+    selected = GROUPS[args.group]
+    if args.list:
+        print("\n".join(selected))
+        return 0
+    if sys.platform != "linux" or sys.maxsize < (1 << 32):
+        parser.error("source-only acceptance requires 64-bit Linux")
+    if sys.flags.optimize:
+        parser.error("Python assertions must be enabled")
+    compiler = shlex.split(args.compiler)
+    if not compiler or not shutil.which(compiler[0]):
+        parser.error("a C++20 compiler is required")
+    if args.group == "runtime" and (not shutil.which("g++") or not shutil.which("ffmpeg")):
+        parser.error("runtime acceptance requires g++ and ffmpeg")
+    sdk = args.vulkan_sdk.resolve()
+    if args.group == "vulkan" and not (sdk / "lib/libat1_vulkan.so").is_file():
+        parser.error("build the native Vulkan SDK or pass --vulkan-sdk; no fake GPU backend")
+    xml = args.junitxml.resolve() if args.junitxml else None
+    # Do not let an installed game, external AOT, or another checkout silently
+    # satisfy the source-only contract. Explicit SDK is the only AT1 input.
+    for key in list(os.environ):
+        if key.startswith(("AGENT_", "AT1_", "PS2_", "PYTEST_")) or key in (
+            "WINDOWS_CXX", "PYTHONOPTIMIZE",
+        ):
+            del os.environ[key]
+    os.environ.update(CXX=args.compiler, PYTEST_DISABLE_PLUGIN_AUTOLOAD="1",
+                      PYTHONDONTWRITEBYTECODE="1")
+    if args.group == "vulkan":
+        os.environ["AT1_LINUX_VULKAN_ROOT"] = str(sdk)
+    os.chdir(ROOT)
+    import pytest
+    options = ["-q", "-rs", "-p", "no:cacheprovider", *selected]
+    if xml:
+        options.append("--junitxml=" + str(xml))
+    return pytest.main(options, plugins=[RequireExecuted()])
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

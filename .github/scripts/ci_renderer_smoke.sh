@@ -31,6 +31,5 @@ python tests/run_native_blit_linux.py --smoke --out "$RUNNER_TEMP/native-blit-sm
 python -m pytest -q \
     tests/rendering/effects/test_effect_renderer_vulkan.py::test_effect_renderer_warmup \
     tests/rendering/materials/test_native_parameter_arena.py \
-    tests/rendering/presentation/test_visual_scene.py::test_visual_target_leases_vulkan \
-    tests/rendering/presentation/test_present_capture.py \
-    tests/rendering/textures/test_native_texture_cache.py
+    tests/rendering/presentation/test_visual_scene.py::test_visual_target_leases_vulkan
+python -B tests/run_no_game.py --group vulkan --compiler "${CXX:-clang++}"
