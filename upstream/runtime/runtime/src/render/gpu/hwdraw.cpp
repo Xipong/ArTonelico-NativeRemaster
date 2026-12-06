@@ -3599,6 +3599,31 @@ void copy_seed_plane(At1VkEncoder enc,At1VkTexture src,At1VkTexture dst,At1VkExt
     at1VkEncoderCopyTextureToTexture(enc,&from,&to,&extent);
 }
 
+// A snapshot is one dependency on the attachment tuple. Optional planes
+// are selected by the seed's storage contract, never by the driver.
+struct SeedCopyPlane { At1VkTexture from{},to{}; };
+void copy_seed_attachments(At1VkEncoder encoder,At1VkExtent3D extent,
+        std::array<SeedCopyPlane,3> planes,At1VkOrigin3D source={},At1VkOrigin3D destination={}) {
+    At1VkTexelCopyTextureInfo from[3]{AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT,
+        AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT,AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT};
+    At1VkTexelCopyTextureInfo to[3]{AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT,
+        AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT,AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT};
+    unsigned count=0;
+    for (unsigned plane=0;plane<planes.size();++plane) {
+        const auto [src,dst]=planes[plane];
+        if (!src && !dst && plane) continue;
+        if (!src || !dst)throw std::logic_error("Incomplete scene attachment copy");
+        from[count].texture=src;to[count].texture=dst;
+        from[count].origin=source;to[count].origin=destination;
+        from[count].aspect=to[count].aspect=plane==2 ? At1VkTextureAspect_DepthOnly : At1VkTextureAspect_All;
+        ++count;
+    }
+    LV.encoded_work=true;
+    if (count==3)at1VkEncoderCopyTextureTriple(encoder,from,to,&extent);
+    else if (count==2)at1VkEncoderCopyTexturePair(encoder,from,to,&extent);
+    else at1VkEncoderCopyTextureToTexture(encoder,from,to,&extent);
+}
+
 // The scene owner has proved this rectangular read at the current draw.
 // Both independent planes can acquire transfer access at the same boundary.
 void copy_snapshot_box(At1VkEncoder encoder,scene_snapshot_batch::Rect box,
@@ -3641,11 +3666,11 @@ bool motion_snapshot_seed(At1VkEncoder enc,Gen &g) {
     const At1VkExtent3D extent{replay.width,replay.height,1};
     if(!seed->prepare(replay.device,extent,plan))throw std::runtime_error("Cannot own native feedback resource planes");
     *slot={seed,false,replay.width,replay.height};
-    copy_seed_plane(enc,g.color,seed->color,extent);
     // A native <=24-bit scene needs only its canonical D32 seed. Keep raw
     // history only when it carries high bits that cannot be derived from D32.
-    if(seed->exact) copy_seed_plane(enc,z.integer,seed->exact,extent);
-    if(seed->depth) copy_seed_plane(enc,g.depth,seed->depth,extent,At1VkTextureAspect_DepthOnly);
+    copy_seed_attachments(enc,extent,{{{g.color,seed->color},
+        {seed->exact ? z.integer : nullptr,seed->exact},
+        {seed->depth ? g.depth : nullptr,seed->depth}}});
     seed->exact_float_view=z.exact_float_view || (known && known->float_known);
     seed->z16_range=z.z16_range || bool(known);
     seed->z24_range=z.z24_range || bool(known);
@@ -11680,10 +11705,10 @@ bool record_motion_seed(At1VkEncoder encoder,const OwnedScene::Seed &seed,
         // Screen patch seeds store their rectangle at the origin. A World
         // background instead owns full-size planes in target coordinates.
         const auto source=previous_suffix ? destination : At1VkOrigin3D{};
-        copy_seed_plane(encoder,seed.color,output.color(),extent,At1VkTextureAspect_All,source,destination);
-        if(seed.exact && (!previous_suffix || retain_exact))
-            copy_seed_plane(encoder,seed.exact,scratch.integer,extent,At1VkTextureAspect_All,source,destination);
-        if(seed.depth) copy_seed_plane(encoder,seed.depth,output.depth(),extent,At1VkTextureAspect_DepthOnly,source,destination);
+        const bool copy_exact=seed.exact && (!previous_suffix || retain_exact);
+        copy_seed_attachments(encoder,extent,{{{seed.color,output.color()},
+            {copy_exact ? seed.exact : nullptr,copy_exact ? scratch.integer : nullptr},
+            {seed.depth,seed.depth ? output.depth() : nullptr}}},source,destination);
     }
     // R32 is shared by display slots; a saturated/noncanonical history can
     // also require a full export after a bounded native depth writer.
@@ -12549,9 +12574,8 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
                     capture->description=geometry->describe_prefix();
                     capture->speculative=!cached_prefix;
                     capture->pixels=area.area();
-                    copy_seed_plane(encoder,output.color(),planes.color,extent,At1VkTextureAspect_All,origin);
-                    copy_seed_plane(encoder,replay_depth.integer,planes.exact,extent,At1VkTextureAspect_All,origin);
-                    copy_seed_plane(encoder,actual.depth,planes.depth,extent,At1VkTextureAspect_DepthOnly,origin);
+                    copy_seed_attachments(encoder,extent,{{{output.color(),planes.color},
+                        {replay_depth.integer,planes.exact},{actual.depth,planes.depth}}},origin);
                     planes.exact_float_view=replay_depth.exact_float_view;
                     planes.z16_range=replay_depth.z16_range;planes.z24_range=replay_depth.z24_range;
                     planes.integer_pending=replay_depth.integer_pending();
