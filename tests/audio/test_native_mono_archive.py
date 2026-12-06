@@ -46,6 +46,12 @@ def test_stalled_archive_preserves_music_refills(tmp_path, native_mono_fixture):
                    env=dict(os.environ, ASAN_OPTIONS='detect_leaks=0:halt_on_error=1'))
 
 
+def test_partial_prefix_and_replaced_voice(tmp_path, native_mono_fixture):
+    make_sse(tmp_path / 'SSE', 131072)
+    subprocess.run([native_mono_fixture, '--partial-prefix', tmp_path], check=True, timeout=30,
+                   env=dict(os.environ, ASAN_OPTIONS='detect_leaks=0:halt_on_error=1'))
+
+
 def test_native_mono_archive(tmp_path, request):
     aot = os.environ.get('AT1_GENERATED')
     media = os.environ.get('AT1_INSTALLED_TEST_DATA')

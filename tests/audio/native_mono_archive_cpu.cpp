@@ -27,7 +27,7 @@ constexpr std::size_t batch = 48;
 using Output = std::array<std::int32_t, batch>;
 std::filesystem::path audio_root;
 ps2::at1::data::Layout installed;
-std::atomic<unsigned> payload_reads{};
+std::atomic<unsigned> payload_reads{}, fail_through_read{};
 std::atomic<bool> truncate_payload{};
 std::atomic<std::uint64_t> truncate_mount{};
 std::atomic<bool> hold_payload{};
@@ -190,7 +190,12 @@ void compare_music(const MusicFrames &actual, const MusicReference &cue, std::si
                   (peer ? peer->get(peer_frame + i, channel) : 0), "stereo cue differs from the original ADX PCM");
 }
 
-void stalled_voice(bool timed) {
+struct ReleasePayload {
+    static void open() { hold_payload = false; hold_payload.notify_all(); }
+    ~ReleasePayload() { open(); }
+};
+
+void stalled_voice(bool timed, bool partial = false) {
     mono::initialize();
     start(1, 0);
     const auto slow = wait_for_audio();
@@ -200,10 +205,7 @@ void stalled_voice(bool timed) {
     check(slow != fast && fast != Output{}, "fixture needs distinguishable cues");
     mono::initialize();
     const auto prior = payload_reads.load();
-    struct Release {
-        static void open() { hold_payload = false; hold_payload.notify_all(); }
-        ~Release() { open(); }
-    } release;
+    ReleasePayload release;
     held_offset = 2048; // first SSE member
     hold_payload = true;
     prefetch(1, 0, false);
@@ -212,11 +214,16 @@ void stalled_voice(bool timed) {
     std::jthread timer;
     if (timed) timer = std::jthread([begin] {
         std::this_thread::sleep_until(begin + std::chrono::milliseconds(100));
-        Release::open();
+        ReleasePayload::open();
     });
     start(1, 0);
     start(1, 0); // two playback consumers join the same incomplete prefix
     control(1, 1, 0);
+    if (partial) {
+        // This new speculation queues behind the held member. Playback can
+        // claim its own cold prefix immediately, even though A is still live.
+        prefetch(1, 1, false);
+    }
     start(1, 1); // replace one of those waiters, leaving the other one paused
     check(wait_for_audio() == fast, "an independent AFS voice lost its first samples");
     const auto first = std::chrono::steady_clock::now() - begin;
@@ -224,17 +231,68 @@ void stalled_voice(bool timed) {
     control(0, 1, 1);
     if (timed) timer.join();
     else check(before_release, "AFS voice waited for an unrelated member");
-    Release::open();
+    ReleasePayload::open();
     control(2, 1, 0);
     check(wait_for_audio() == slow, "paused dependent voice lost its first samples");
     const auto total = std::chrono::steady_clock::now() - begin;
-    check(payload_reads == prior + 2, "playback or prefetch duplicated its member read");
+    // Each surviving partial cue reads its prefix and its own mutable suffix.
+    check(payload_reads == prior + (partial ? 4 : 2), "unexpected AFS prefix or suffix read");
+    if (partial) {
+        control(0, 1, 0);
+        const auto before = payload_reads.load();
+        start(1, 1);
+        check(wait_for_audio() == fast && payload_reads == before + 1,
+              "partial prefetch reused a mutable suffix on replay");
+    }
     mono::reset();
     held_offset = 0;
     if (timed)
         std::printf("voice_ms=%.3f before_release=%d both_ms=%.3f\n",
                     std::chrono::duration<double, std::milli>(first).count(), before_release,
                     std::chrono::duration<double, std::milli>(total).count());
+}
+
+void failed_prefix_keeps_demand_reads() {
+    mono::initialize();
+    start(1, 0);
+    const auto expected = wait_for_audio();
+    mono::initialize();
+    const auto before = payload_reads.load();
+    held_offset = 2048;
+    hold_payload = true;
+    ReleasePayload release;
+    fail_through_read = before + 2; // speculative prefix and one demand read
+    prefetch(1, 0, false);
+    wait_for_reads(before + 1);
+    start(1, 0);
+    start(1, 0);
+    ReleasePayload::open();
+    check(wait_for_audio() == expected && payload_reads == before + 3,
+          "a failed prefix suppressed the second voice's recovery read");
+    mono::reset();
+    held_offset = 0;
+}
+
+void replace_blocked_voice() {
+    mono::initialize();
+    start(1, 1);
+    const auto expected = wait_for_audio();
+    mono::initialize();
+    const auto prior = payload_reads.load();
+    held_offset = 2048;
+    hold_payload = true;
+    ReleasePayload release;
+    start(1, 0); // A's physical I/O is already running
+    wait_for_reads(prior + 1);
+    mono::heartbeat();
+    start(1, 2);
+    check(wait_for_audio() != Output{}, "other voice failed to start");
+    control(1, 1, 2);
+    start(1, 1); // C replaces A, the other physical reader is available
+    check(wait_for_audio() == expected, "a withdrawn AFS request held its replacement");
+    ReleasePayload::open();
+    mono::reset();
+    held_offset = 0;
 }
 
 void check_music(std::span<char *> manifests) {
@@ -326,8 +384,9 @@ disc::NativeFile disc::open_native_file(const std::string &name) {
             if (!*file) throw std::runtime_error("short fixture component read");
         }
         if (offset > 0) {
-            ++payload_reads;
+            const auto ordinal = ++payload_reads;
             if (!held_offset || held_offset == offset) hold_payload.wait(true);
+            if (ordinal <= fail_through_read.load()) throw std::runtime_error("injected AFS read failure");
             if (opened_mount == truncate_mount.load() && truncate_payload.exchange(false))
                 throw std::runtime_error("short installed ADX read");
         }
@@ -353,6 +412,12 @@ disc::NativeFile disc::open_native_stream_member(std::uint32_t index) {
 
 int main(int argc, char **argv) {
     try {
+        if (argc == 3 && std::string_view(argv[1]) == "--partial-prefix") {
+            audio_root = argv[2];
+            stalled_voice(false, true);
+            replace_blocked_voice();
+            return 0;
+        }
         if (argc == 3 && std::string_view(argv[1]) == "--benchmark-stalled-voice") {
             audio_root = argv[2];
             stalled_voice(true);
@@ -408,6 +473,7 @@ int main(int argc, char **argv) {
             mono::reset();
             if (!timed_stall) {
                 stalled_voice(false);
+                failed_prefix_keeps_demand_reads();
                 // Restore waits for the selected stereo position. The previous
                 // timeline's outstanding AFS prefix cannot hold that dependency.
                 mono::initialize();
