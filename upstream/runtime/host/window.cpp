@@ -2966,11 +2966,16 @@ bool open_window(bool fullscreen) {
         std::fprintf(stderr, "SDL: %s\n", SDL_GetError());
         return false;
     }
+    const std::unique_ptr<char, decltype(&SDL_free)> base_path(SDL_GetBasePath(), SDL_free);
+    if (!base_path || !g_cursor.load(std::string(base_path.get()) + "assets/cursors")) {
+        std::fprintf(stderr, "[cursor] Cannot initialize the game pointer: %s\n", SDL_GetError());
+        SDL_Quit();
+        return false;
+    }
     // button layouts for pads SDL does not know by itself: a gamecontrollerdb.txt next to ps2run (SDL_GAMECONTROLLERCONFIG_FILE
     // and SDL_GAMECONTROLLERCONFIG work too)
-    if (char *base = SDL_GetBasePath()) {
-        const std::string db = std::string(base) + "gamecontrollerdb.txt";
-        SDL_free(base);
+    {
+        const std::string db = std::string(base_path.get()) + "gamecontrollerdb.txt";
         if (SDL_RWops *file = SDL_RWFromFile(db.c_str(), "rb")) std::fprintf(stderr, "[pad] %d button layouts from %s\n", SDL_GameControllerAddMappingsFromRW(file, 1), db.c_str());
     }
     if (!script.empty()) load_pad_script(script);
@@ -3023,8 +3028,6 @@ bool open_window(bool fullscreen) {
     SDL_RaiseWindow(g_window);
     g_desktop.bind(g_window);
     if (char *base = SDL_GetBasePath()) {
-        if (!g_cursor.load(std::string(base) + "assets/cursors"))
-            std::fprintf(stderr, "[cursor] incomplete native cursor assets; SDL arrow fallback\n");
         #ifdef _WIN32
         std::string error;
         bool ready = false;

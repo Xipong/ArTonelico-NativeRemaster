@@ -14,7 +14,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
-#include <cstdio>
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -81,28 +81,32 @@ public:
         }
     }
     bool load(const std::string &directory) {
-        release();bool all=true;
-        for(unsigned i=0;i<sizes.size();++i){
-            const int n=sizes[i];const auto path=directory+"/at1-crystal-"+std::to_string(n)+".rgba";
-            SDL_RWops *rw=SDL_RWFromFile(path.c_str(),"rb");if(!rw){all=false;continue;}
-            std::vector<Uint8> bytes(20+n*n*4);const auto got=SDL_RWread(rw,bytes.data(),1,bytes.size());
-            const auto extra=SDL_RWread(rw,&scratch_,1,1);SDL_RWclose(rw);
-            auto word=[&](int at){return Uint32(bytes[at])|(Uint32(bytes[at+1])<<8)|(Uint32(bytes[at+2])<<16)|(Uint32(bytes[at+3])<<24);};
-            if(got!=bytes.size() || extra || std::string(reinterpret_cast<char*>(bytes.data()),8)!="AT1CUR01" || word(8)!=unsigned(n) || word(12)!=unsigned(hotspot(n)) || word(16)!=unsigned(hotspot(n))){all=false;continue;}
-            auto *surface=SDL_CreateRGBSurfaceWithFormatFrom(bytes.data()+20,n,n,32,n*4,SDL_PIXELFORMAT_RGBA32);
-            if(surface){cursors_[i]=SDL_CreateColorCursor(surface,hotspot(n),hotspot(n));SDL_FreeSurface(surface);}
-            if(!cursors_[i])all=false;
+        release();
+        for (unsigned i = 0; i < sizes.size(); ++i) {
+            const int size = sizes[i];
+            const auto path = directory + "/at1-crystal-" + std::to_string(size) + ".rgba";
+            cursors_[i] = load_size(path, size);
+            if (!cursors_[i]) {
+                const std::string reason = SDL_GetError();
+                release();
+                SDL_SetError("%s: %s", path.c_str(), reason.c_str());
+                return false;
+            }
         }
-        return all;
+        return true;
     }
     bool ready(int size) const {for(unsigned i=0;i<sizes.size();++i)if(sizes[i]==size)return cursors_[i]!=nullptr;return false;}
     // `inside` and `focused` are actual SDL ownership checks in the overload.
     void update_owned(bool inside,bool focused,int size,bool relative=false) {
         const bool own=inside&&focused;
         const bool show=!own || (mouse_active_ && !relative);
-        SDL_Cursor *desired=SDL_GetDefaultCursor();
-        if(own&&show)for(unsigned i=0;i<sizes.size();++i)if(sizes[i]==size && cursors_[i])desired=cursors_[i];
-        if(SDL_GetCursor()!=desired)SDL_SetCursor(desired);
+        if (show) {
+            const auto selected = std::find(sizes.begin(), sizes.end(), size);
+            if (!own || selected != sizes.end()) {
+                auto *desired = own ? cursors_[selected - sizes.begin()] : SDL_GetDefaultCursor();
+                if (SDL_GetCursor() != desired) SDL_SetCursor(desired);
+            }
+        }
         if(SDL_ShowCursor(SDL_QUERY)!=int(show))SDL_ShowCursor(show?SDL_ENABLE:SDL_DISABLE);
     }
     void update(SDL_Window *window) {
@@ -114,8 +118,31 @@ public:
         if(SDL_WasInit(SDL_INIT_VIDEO))SDL_ShowCursor(SDL_ENABLE);
     }
 private:
+    static SDL_Cursor *load_size(const std::string &path, int size) {
+        std::vector<Uint8> bytes(20 + size * size * 4);
+        auto *file = SDL_RWFromFile(path.c_str(), "rb");
+        if (!file) return nullptr;
+        const bool complete = SDL_RWsize(file) == Sint64(bytes.size()) &&
+                              SDL_RWread(file, bytes.data(), 1, bytes.size()) == bytes.size();
+        SDL_RWclose(file);
+        auto word = [&](int at) {
+            return Uint32(bytes[at]) | (Uint32(bytes[at+1]) << 8) |
+                   (Uint32(bytes[at+2]) << 16) | (Uint32(bytes[at+3]) << 24);
+        };
+        const auto hot = hotspot(size);
+        if (!complete || std::memcmp(bytes.data(), "AT1CUR01", 8) != 0 ||
+            word(8) != Uint32(size) || word(12) != Uint32(hot) || word(16) != Uint32(hot)) {
+            SDL_SetError("Invalid AT1 cursor payload (expected %d px, hotspot %d,%d)", size, hot, hot);
+            return nullptr;
+        }
+        auto *surface = SDL_CreateRGBSurfaceWithFormatFrom(bytes.data()+20, size, size, 32, size*4, SDL_PIXELFORMAT_RGBA32);
+        if (!surface) return nullptr;
+        auto *cursor = SDL_CreateColorCursor(surface, hot, hot);
+        SDL_FreeSurface(surface);
+        return cursor;
+    }
     inline static constexpr std::array<int,3> sizes{32,48,64};
-    std::array<SDL_Cursor*,3> cursors_{};Uint8 scratch_{};
+    std::array<SDL_Cursor*,3> cursors_{};
     int scale_{};
     bool mouse_active_{}; // no idle timeout: keyboard+mouse remains usable
     std::array<int,SDL_CONTROLLER_AXIS_MAX> axis_side_{};
