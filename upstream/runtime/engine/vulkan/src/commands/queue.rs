@@ -366,7 +366,7 @@ pub unsafe extern "C" fn at1VkOnSubmissionComplete(
     poll(device, false, None);
 }
 pub(crate) unsafe fn poll(device: &Device, wait: bool, target: Option<u64>) -> bool {
-    let target = {
+    let wait_index = {
         let queue = device.state.lock();
         let target = target.unwrap_or(queue.last);
         if target > queue.last {
@@ -378,7 +378,7 @@ pub(crate) unsafe fn poll(device: &Device, wait: bool, target: Option<u64>) -> b
     };
     if wait {
         let semaphores = [device.timeline];
-        let values = [target];
+        let values = [wait_index];
         if let Err(error) = device.raw.wait_semaphores(
             &vk::SemaphoreWaitInfo::default()
                 .semaphores(&semaphores)
@@ -398,8 +398,8 @@ pub(crate) unsafe fn poll(device: &Device, wait: bool, target: Option<u64>) -> b
     // retirement in that case, so a concurrent submit cannot race this proof.
     // Older-target waits and nonblocking polls still sample the actual counter.
     let mut waited_queue = if wait { Some(device.state.lock()) } else { None };
-    let value = if waited_queue.as_ref().is_some_and(|queue| queue.last == target) {
-        target
+    let value = if waited_queue.as_ref().is_some_and(|queue| queue.last == wait_index) {
+        wait_index
     } else {
         drop(waited_queue.take());
         match device.raw.get_semaphore_counter_value(device.timeline) {
@@ -433,7 +433,7 @@ pub(crate) unsafe fn poll(device: &Device, wait: bool, target: Option<u64>) -> b
     {
         callbacks.push(queue.callbacks.pop_front().unwrap());
     }
-    let empty = completed >= queue.last;
+    let ready = completed >= target.unwrap_or(queue.last);
     drop(queue);
     drop(retired);
     for done in callbacks {
@@ -445,7 +445,7 @@ pub(crate) unsafe fn poll(device: &Device, wait: bool, target: Option<u64>) -> b
             );
         }
     }
-    empty
+    ready
 }
 unsafe fn cancel_lost(device: &Device) {
     let (callbacks, submissions, pending, cut, uploads) = {
@@ -506,7 +506,12 @@ pub(crate) unsafe fn drain(device: &Arc<Device>) {
     };
     if flush { submit(device, &[]); }
     if wait_idle(device) {
-        device.uploads.lock().pages.retain(|page| !page.sealed || Arc::strong_count(&page.buffer) > 1);
+        let mut uploads = device.uploads.lock();
+        let pending = uploads.pending.is_some();
+        // Preserve actual upload leases and pending bytes, not empty
+        // reusable pages that would otherwise pin the device.
+        uploads.pages.retain(|page| Arc::strong_count(&page.buffer) > 1 ||
+            (!page.sealed && pending && page.cursor != 0));
     }
 }
 pub(crate) unsafe fn finish_timing(device: &Device) {
@@ -645,6 +650,72 @@ mod tests {
             assert_eq!(observed.unwrap(), 2);
             drop(device);
             at1VkDeviceRelease(handle);
+            at1VkInstanceRelease(context);
+        }
+    }
+
+    #[test]
+    #[ignore = "requires a Vulkan 1.3+ device"]
+    fn targeted_poll_reports_its_receipt_while_the_next_submission_is_blocked() {
+        use ash::vk::TaggedStructure;
+
+        unsafe {
+            let context = at1VkCreateInstance(ptr::null());
+            assert!(!context.is_null());
+            let handle = at1VkCreateDevice(context, ptr::null());
+            assert!(!handle.is_null());
+            let device = clone_handle::<Device, _>(handle);
+            let mut timeline = vk::SemaphoreTypeCreateInfo::default().semaphore_type(vk::SemaphoreType::TIMELINE);
+            let gate = device.raw.create_semaphore(
+                &vk::SemaphoreCreateInfo::default().push(&mut timeline), None).unwrap();
+
+            let first = submit(&device, &[]);
+            assert_ne!(first, 0);
+            let second = submit_with(&device, &[], |_| {}, |queue, info| {
+                let wait = [vk::SemaphoreSubmitInfo::default().semaphore(gate).value(1)
+                    .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)];
+                device.raw.queue_submit2(queue, &[info.wait_semaphore_infos(&wait)], vk::Fence::null())
+            });
+            assert_ne!(second, 0);
+            let waited = at1VkDevicePoll(handle, 1, &first);
+            let first_ready = at1VkDevicePoll(handle, 0, &first);
+            let second_ready = at1VkDevicePoll(handle, 0, &second);
+            let queue_idle = at1VkDevicePoll(handle, 0, ptr::null());
+
+            device.raw.signal_semaphore(&vk::SemaphoreSignalInfo::default().semaphore(gate).value(1)).unwrap();
+            assert_ne!(at1VkDevicePoll(handle, 1, &second), 0);
+            device.raw.destroy_semaphore(gate, None);
+            drop(device);
+            at1VkDeviceRelease(handle);
+            at1VkInstanceRelease(context);
+            assert_eq!((waited, first_ready, second_ready, queue_idle), (1, 1, 0, 0));
+        }
+    }
+
+    #[test]
+    #[ignore = "requires a Vulkan 1.3+ device"]
+    fn releasing_device_frees_reusable_upload_pages_of_all_sizes() {
+        unsafe {
+            let context = at1VkCreateInstance(ptr::null());
+            assert!(!context.is_null());
+            let handle = at1VkCreateDevice(context, ptr::null());
+            assert!(!handle.is_null());
+            let device = clone_handle::<Device, _>(handle);
+            let owner = Arc::downgrade(&device);
+            let bytes = vec![42; (1 << 20) + 4];
+            let buffer = resources::create_buffer_named(device.clone(), bytes.len() as u64,
+                At1VkBufferUsage_CopyDst, At1VkMemory_Readback, "upload page retirement").unwrap();
+            // The second write leaves the first completed page idle because
+            // its allocation is too small to hold the new transfer.
+            for data in [&bytes[..4], &bytes[..]] {
+                transfer::record_buffer_upload(&mut device.uploads.lock(), &device, &buffer, 0, data).unwrap();
+                let index = submit(&device, &[]);
+                assert_ne!(index, 0);
+                assert!(poll(&device, true, Some(index)));
+            }
+            drop((buffer, device));
+            at1VkDeviceRelease(handle);
+            assert!(owner.upgrade().is_none(), "an unused staging buffer kept the device alive");
             at1VkInstanceRelease(context);
         }
     }

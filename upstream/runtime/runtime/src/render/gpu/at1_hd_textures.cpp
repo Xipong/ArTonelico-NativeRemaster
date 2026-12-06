@@ -381,6 +381,7 @@ std::shared_ptr<Consumer::Payload> Consumer::retain_payload(PayloadIndex &payloa
 }
 void Consumer::attach_payload(Cached &entry, std::shared_ptr<Payload> payload, std::shared_ptr<Image> image) {
     // Callers reserve membership before any eviction or byte accounting.
+    entry.user_index = payload->users.size();
     payload->users.push_back(&entry);
     image->blocks=payload->blocks;
     entry.payload=std::move(payload);
