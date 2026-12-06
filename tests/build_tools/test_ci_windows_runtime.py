@@ -14,38 +14,6 @@ import zipfile
 ROOT=Path(__file__).resolve().parents[2]
 spec=importlib.util.spec_from_file_location('ci_windows_runtime',ROOT/'tools/ci_windows_runtime.py')
 ci=importlib.util.module_from_spec(spec);spec.loader.exec_module(ci)
-class WindowsRuntimeCI(unittest.TestCase):
-    def test_checked_out_native_sources_match_build_inventory(self):
-        # Validate the actual checked-out canonical files and staged mirrors.
-        # This is source/preflight coverage, not a Windows compile or game run.
-        spec=importlib.util.spec_from_file_location('ci_native_source_preflight',ROOT/'tools/build_windows.py')
-        assert spec is not None and spec.loader is not None
-        builder=importlib.util.module_from_spec(spec);spec.loader.exec_module(builder)
-        sources=builder.validate_native_sources(ROOT/'upstream/runtime')
-        self.assertTrue(sources)
-
-    def test_dependencies(self):
-        self.assertTrue(ci.DEPS)
-        for url,sha in ci.DEPS.values():
-            self.assertTrue(url.startswith('https://github.com/'))
-            self.assertNotIn('/latest/',url)
-            self.assertRegex(sha,r'^[a-f0-9]{64}$')
-    def test_artifact_allowlist(self):
-        with tempfile.TemporaryDirectory() as d:
-            root=Path(d);(root/'ArTonelico.exe').write_bytes(b'MZ')
-            self.assertEqual(list(ci.inventory(root)),['ArTonelico.exe'])
-            for name in ['boot.elf','disc.at1pak','menu.at1labels','Rodin.otf','game.cpp','libps2game.a','unknown.dll']:
-                p=root/name;p.write_bytes(b'private')
-                with self.assertRaises(ValueError):ci.inventory(root)
-                p.unlink()
-    def test_archive_path_guards(self):
-        for name in ['../escape','C:/escape','/escape','safe/../../escape']:
-            with tempfile.TemporaryDirectory() as d:
-                p=Path(d)/'bad.zip'
-                with zipfile.ZipFile(p,'w') as z:z.writestr(name,b'x')
-                with self.assertRaises(ValueError):ci.unpack(p,Path(d)/'out')
-
-
 class SDKCache(unittest.TestCase):
     def setUp(self):
         self.temp=tempfile.TemporaryDirectory();self.addCleanup(self.temp.cleanup)

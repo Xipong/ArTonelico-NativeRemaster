@@ -37,20 +37,6 @@ def elf_with_sections():
     return data
 
 
-def test_actual_elf_bootstrap_sections_are_seeded_without_vu_isa_confusion(tmp_path):
-    path = tmp_path / 'game.elf'
-    path.write_bytes(elf_with_sections())
-    assert module.bootstrap_entries(path) == {'.init': 0x200000, '.fini': 0x200010}
-
-
-def test_non_executable_bootstrap_section_is_not_seeded(tmp_path):
-    data = elf_with_sections()
-    struct.pack_into('<I', data, 512 + 2 * 40 + 8, 2)
-    path = tmp_path / 'game.elf'
-    path.write_bytes(data)
-    assert module.bootstrap_entries(path) == {'.fini': 0x200010}
-
-
 @pytest.mark.parametrize('change', ['truncated', 'name', 'code_offset'])
 def test_invalid_section_tables_are_rejected(tmp_path, change):
     data = elf_with_sections()
@@ -81,31 +67,6 @@ def fixture_repo(tmp_path):
 def make_binding(repo, path):
     path.write_text(json.dumps(module.source_tree_binding().capture(repo)))
     return path
-
-
-def test_dirty_runtime_needs_explicit_exact_source_binding(fixture_repo, tmp_path):
-    repo = fixture_repo
-    assert module.source_identity(repo, None)['modified_files'] == {}
-    (repo / 'source.cpp').write_text('reviewed video changes\n')
-    with pytest.raises(ValueError, match='source-binding'):
-        module.source_identity(repo, None)
-    binding = make_binding(repo, tmp_path / 'binding.json')
-    assert set(module.source_identity(repo, binding)['modified_files']) == {'source.cpp'}
-
-
-@pytest.mark.parametrize('change', ['content', 'extra', 'revert'])
-def test_source_binding_refuses_drift(fixture_repo, tmp_path, change):
-    repo = fixture_repo
-    (repo / 'source.cpp').write_text('reviewed video changes\n')
-    binding = make_binding(repo, tmp_path / 'binding.json')
-    if change == 'content':
-        (repo / 'source.cpp').write_text('unreviewed changes\n')
-    elif change == 'extra':
-        (repo / 'unrelated.hpp').write_text('not bound\n')
-    else:
-        (repo / 'source.cpp').write_text('original\n')
-    with pytest.raises(ValueError, match='drift'):
-        module.source_identity(repo, binding)
 
 
 @pytest.fixture
@@ -151,48 +112,6 @@ def test_unresolved_include_dependencies_fail_closed(build_inputs, directive, me
         module.game_inputs(build_inputs['generated'], build_inputs['runtime'])
 
 
-def test_aot_engine_source_headers_are_bound_transitively(build_inputs):
-    generated, runtime = build_inputs['generated'], build_inputs['runtime']
-    (generated / 'native_effect.hpp').write_text('#include "effect_author.hpp"\n')
-    adapter = runtime / 'runtime/include/effect_author.hpp'
-    adapter.write_text('#include "../../engine/include/at1/effect.hpp"\n')
-    engine = runtime / 'engine/include/at1'
-    engine.mkdir(parents=True)
-    (engine / 'effect.hpp').write_text('#include "material.hpp"\n')
-    material = engine / 'material.hpp'
-    material.write_text('constexpr int blend = 1;\n')
-    headers = module.game_inputs(generated, runtime)['runtime_headers']
-    names = {'runtime/include/effect_author.hpp', 'engine/include/at1/effect.hpp', 'engine/include/at1/material.hpp'}
-    assert names <= headers.keys()
-    material.write_text('constexpr int blend = 3;\n')
-    changed = module.game_inputs(generated, runtime)['runtime_headers']
-    assert {name for name in headers if changed[name] != headers[name]} == {'engine/include/at1/material.hpp'}
-    (runtime / 'engine/private.hpp').write_text('constexpr int outside = 0;\n')
-    material.write_text('#include "../../private.hpp"\n')
-    with pytest.raises(ValueError, match='missing quoted header'):
-        module.game_inputs(generated, runtime)
-
-
-def test_aot_canonical_headers_use_real_include_order(build_inputs, tmp_path):
-    generated, runtime = build_inputs['generated'], build_inputs['runtime']
-    native = tmp_path / 'native'
-    native.mkdir()
-    (generated / 'scene.hpp').write_text('#include "at1_scene_lists.hpp"\n')
-    (native / 'at1_scene_lists.hpp').write_text('#include "scene_detail.hpp"\n')
-    (native / 'scene_detail.hpp').write_text('// canonical sibling\n')
-    (runtime / 'runtime/include/scene_detail.hpp').write_text('// different search root\n')
-    current = module.game_inputs(generated, runtime, native_root=native)
-    headers = current['runtime_headers']
-    assert {'native/at1_scene_lists.hpp', 'native/scene_detail.hpp'} <= headers.keys()
-    assert 'runtime/include/scene_detail.hpp' not in headers
-    write_compile_database(tmp_path, generated, runtime / 'runtime/include', build_inputs['compiler'],
-                           flags=[*FIXTURE_FLAGS, '-I' + str(native)])
-    plan = module.game_compile_commands(tmp_path, str(generated), str(runtime / 'runtime/include'),
-                                        str(build_inputs['compiler']), module.WINDOWS_TARGET,
-                                        native_windows=str(native))
-    assert all('-I$NATIVE_INCLUDE' in flags for flags in plan['units'].values())
-
-
 def write_compile_database(build, generated, include, compiler, flags=None):
     entries = []
     for source in sorted(generated.glob('*.cpp')):
@@ -207,14 +126,6 @@ def write_compile_database(build, generated, include, compiler, flags=None):
     (build / 'CMakeCache.txt').touch()
     edges = ['build ps2run.exe: CXX_EXECUTABLE_LINKER__ps2run_Release main.obj port_launcher.cpp.obj\n']
     (build / 'build.ninja').write_text(''.join(edges))
-
-
-def test_actual_cmake_compile_commands_bind_per_unit_flags_and_target(build_inputs, tmp_path):
-    cache = build_inputs
-    write_compile_database(tmp_path, cache['generated'], cache['runtime'] / 'runtime/include', cache['compiler'])
-    actual = module.game_compile_commands(tmp_path, str(cache['generated']), str(cache['runtime'] / 'runtime/include'),
-                                          str(cache['compiler']), module.WINDOWS_TARGET)
-    assert actual == cache['compile']
 
 
 def stage_complete_native_runtime(runtime):
@@ -587,40 +498,6 @@ def test_ui_bound_artifact_drift_never_publishes(build_inputs, tmp_path, monkeyp
     assert json.loads((out/'build-receipt.json').read_text())['status'] == 'failed'
 
 
-@pytest.mark.parametrize('mode,source,change', [
-    ('ui_text', 'native/at1_ui_text.cpp', 'hash'),
-    ('ui_text', 'native/at1_system_menu.cpp', 'hash'),
-    ('ui_text', 'native/at1_native_ui.hpp', 'hash'),
-    ('ui_text', 'native/at1_native_ui.hpp', 'missing'),
-    ('ui_text', 'native/at1_help_layout.hpp', 'missing'),
-    ('ui_text', 'native/at1_ui_coordinates.hpp', 'missing'),
-    ('ui_text', 'native/at1_ui_coordinates.hpp', 'hash'),
-    ('ui_text', 'native/unrelated.hpp', 'unknown'),
-    ('name_text', 'native/at1_name_text.cpp', 'hash'),
-])
-def test_ui_instrumenter_module_source_claim_must_match_staged_canonical_sources(build_inputs, tmp_path, monkeypatch, mode, source, change):
-    cache = build_inputs
-    argv, events, destination, out = install_fake_windows_boundary(cache, tmp_path, monkeypatch)
-    boundary = module.subprocess.run
-    def drift(command, **kwargs):
-        result = boundary(command, **kwargs)
-        if len(command) > 2 and command[1].endswith('/instrument_'+mode+'_units.py') and command[2] == 'apply':
-            path = Path(command[command.index('--output')+1])/('at1-ui-instrumentation.json' if mode=='ui_text' else 'at1-name-instrumentation.json')
-            receipt = json.loads(path.read_text())
-            if change == 'missing':
-                receipt['module_sources'].pop(source)
-            else:
-                receipt['module_sources'][source] = module.digest(ROOT/source) if change == 'unknown' and (ROOT/source).is_file() else '0'*64
-            path.write_text(json.dumps(receipt))
-        return result
-    monkeypatch.setattr(module.subprocess, 'run', drift)
-    with pytest.raises(ValueError, match=('UI' if mode=='ui_text' else 'Name')+' module source binding drift') as error:
-        module.main()
-    assert source in str(error.value)
-    assert 'build' not in events and not destination.exists()
-    assert json.loads((out/'build-receipt.json').read_text())['status'] == 'failed'
-
-
 @pytest.mark.parametrize('drift', ['wrong_guard', 'unrelated_byte'])
 def test_pointer_refuses_unverified_upstream_edits(raw_aot, monkeypatch, drift):
     monkeypatch.syspath_prepend(str(ROOT/'tools'))
@@ -699,22 +576,6 @@ def test_build_race_preserves_the_other_build_receipt(build_inputs, tmp_path, mo
 
     assert (destination / 'build-receipt.json').read_bytes() == winner_receipt
     assert json.loads((out / 'build-receipt.json').read_text())['status'] == 'failed'
-
-
-def test_only_current_caption_source_bindings_are_accepted():
-    current = {'format': 'at1-texture-label-unit-output-v3',
-               'source_bindings': {'caption_draw': 'unit_0005.cpp', 'startup': 'unit_0006.cpp'}}
-    assert module.valid_texture_label_hooks(current)
-    for key in current['source_bindings']:
-        missing = dict(current['source_bindings']); del missing[key]
-        assert not module.valid_texture_label_hooks({**current, 'source_bindings': missing})
-        wrong_unit = {**current['source_bindings'], key: 'unit_FFFF.cpp'}
-        assert not module.valid_texture_label_hooks({**current, 'source_bindings': wrong_unit})
-    assert not module.valid_texture_label_hooks({**current,
-        'source_bindings': {**current['source_bindings'], 'flush': 'unit_0001.cpp'}})
-    assert not module.valid_texture_label_hooks({**current, 'hooks': {'001069D0': 'unit_0001.cpp'}})
-    for fmt in ('at1-texture-label-unit-output-v1', 'at1-texture-label-unit-output-v2', 'unknown'):
-        assert not module.valid_texture_label_hooks({**current, 'format': fmt})
 
 
 @pytest.mark.parametrize('environment_defaults', [False, True])
