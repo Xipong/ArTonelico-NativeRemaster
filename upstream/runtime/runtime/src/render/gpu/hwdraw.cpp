@@ -10916,18 +10916,14 @@ std::vector<HeldFieldWave> plan_held_fields(std::span<const OwnedScene::Action> 
 
 // Initializing a retained destination is always work in the caller's
 // encoder, never an implicit queue write from mapped GPU memory.
-OwnedScene::Buffer upload_scene_range(At1VkDevice device,At1VkEncoder encoder,
-        std::span<const std::byte> data,At1VkBufferUsage usage) {
+OwnedScene::Buffer upload_scene_range(At1VkDevice device,std::span<const std::byte> data,At1VkBufferUsage usage) {
     auto d=AT1_VK_BUFFER_DESCRIPTOR_INIT;
-    d.usage=At1VkBufferUsage_CopySrc;d.memory=At1VkMemory_Upload;
+    d.usage=usage|At1VkBufferUsage_CopyDst;
     d.size=data.size_bytes();
-    const auto staging=OwnedScene::Buffer(at1VkDeviceCreateBuffer(device,&d),at1VkBufferRelease);
-    if (!staging) return {};
-    const auto dst=at1VkBufferHostPointer(staging.get());
-    std::memcpy(dst,data.data(),d.size); at1VkBufferFlush(staging.get(),0,d.size);
-    d.usage=usage|At1VkBufferUsage_CopyDst; d.memory=At1VkMemory_Device;
     const auto buffer=OwnedScene::Buffer(at1VkDeviceCreateBuffer(device,&d),at1VkBufferRelease);
-    if (buffer) {LV.encoded_work=true;at1VkEncoderCopyBufferToBuffer(encoder,staging.get(),0,buffer.get(),0,d.size);}
+    // Published geometry can be drawn by a different encoder even if its
+    // first recorder is abandoned. The queued upload owns its immutable bytes.
+    if (!buffer || !at1VkUploadBuffer(device,buffer.get(),0,data.data(),data.size_bytes()))return {};
     return buffer;
 }
 
@@ -11411,10 +11407,10 @@ bool OwnedScene::prepare_source(At1VkEncoder encoder) const {
     }
     if(!held_vertices.empty()) {
         cull_covered_screen_draws(*this,candidate->bounds);
-        candidate->vertices=upload_scene_range(device,encoder,std::as_bytes(std::span(held_vertices)),At1VkBufferUsage_Vertex);
-        candidate->setups=upload_scene_range(device,encoder,std::as_bytes(std::span(held_setups)),At1VkBufferUsage_Storage);
+        candidate->vertices=upload_scene_range(device,std::as_bytes(std::span(held_vertices)),At1VkBufferUsage_Vertex);
+        candidate->setups=upload_scene_range(device,std::as_bytes(std::span(held_setups)),At1VkBufferUsage_Storage);
         const std::array<float,4> view{float(logical_w),float(logical_h),float(height),0};
-        candidate->view=upload_scene_range(device,encoder,std::as_bytes(std::span(view)),At1VkBufferUsage_Uniform);
+        candidate->view=upload_scene_range(device,std::as_bytes(std::span(view)),At1VkBufferUsage_Uniform);
         if (!candidate->vertices || !candidate->setups || !candidate->view)
             throw std::runtime_error("Cannot upload retained Screen vertices, setups or view");
         candidate->fields=plan_held_fields(actions,candidate->bounds,field);
@@ -11517,7 +11513,7 @@ bool OwnedScene::prepare_source(At1VkEncoder encoder) const {
                 for(auto &batch:wave.batches)
                     batch.binding=append(std::span(wave.shapes).subspan(batch.first,batch.count),batch.bounds);
             }
-            candidate->metadata=upload_scene_range(device,encoder,std::as_bytes(std::span(words)),At1VkBufferUsage_Storage);
+            candidate->metadata=upload_scene_range(device,std::as_bytes(std::span(words)),At1VkBufferUsage_Storage);
             if (!candidate->metadata) throw std::runtime_error("Cannot upload retained Field metadata");
         }
     }

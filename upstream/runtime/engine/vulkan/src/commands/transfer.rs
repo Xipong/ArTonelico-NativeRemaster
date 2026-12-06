@@ -670,18 +670,23 @@ pub unsafe extern "C" fn at1VkUploadBuffer(
     offset: u64,
     data: *const c_void,
     size: usize,
-) {
+) -> At1VkBool {
+    if q.is_null() { return 0; }
     let device = clone_handle::<Device, _>(q);
+    if b.is_null() {
+        fail(&device, "Missing queued buffer");
+        return 0;
+    }
     let buffer = clone_handle::<Buffer, _>(b);
     if !same_device(&device, &buffer.device)
         || !bounds(&buffer, offset, size as u64)
         || offset % 4 != 0
         || size % 4 != 0
-        || (size != 0 && data.is_null())
+        || size > isize::MAX as usize || (size != 0 && data.is_null())
         || buffer.usage & At1VkBufferUsage_CopyDst == 0
     {
         fail(&device, "Invalid queued buffer write");
-        return;
+        return 0;
     }
     let result = record_buffer_upload(
         &mut device.uploads.lock(),
@@ -692,7 +697,9 @@ pub unsafe extern "C" fn at1VkUploadBuffer(
     );
     if let Err(message) = result {
         fail(&device, message);
+        return 0;
     }
+    1
 }
 unsafe fn record_image_upload(
     queue: &mut UploadBatch,
