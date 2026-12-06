@@ -63,6 +63,23 @@ void checkpoint() {
     }
 }
 
+void running_thread_lifetime() {
+    const auto original = current()->id;
+    ps2::state::Writer saved;
+    ps2::iop::kernel::state(saved);
+    const auto other = create_thread(0x2000, 0x400, 4, 0, 0, 0);
+    start_thread(other, 0);
+    advance(1);
+    assert(current() == thread(other) && !delete_thread(other));
+    fault("fixture releases the running thread");
+    assert(!current() && delete_thread(other));
+    advance(1);
+    assert(current() == thread(original));
+    ps2::state::Reader restore(saved.out.data(), saved.out.size());
+    ps2::iop::kernel::state(restore);
+    assert(current() == thread(original) && current()->id == original);
+}
+
 void exercise(bool masked) {
     const auto at = now();
     events.clear();
@@ -98,6 +115,7 @@ int main(int argc, char **) {
     register_job(kJobDmaDone, mark);
     start_thread(create_thread(0x1000, 0x400, 8, 0, 0, 0), 0);
     advance(1);
+    running_thread_lifetime();
     checkpoint();
     const unsigned samples = argc > 1 ? 12000 : 8;
     for (bool masked : {false, true}) {

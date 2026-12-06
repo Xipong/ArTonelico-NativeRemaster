@@ -149,6 +149,9 @@ int g_next_module = 1;
 
 std::map<int, Thread> g_threads;
 int g_current = 0;
+// std::map nodes are stable, and delete_thread rejects the current ID.
+// Resolve it once until the scheduler changes it or replaces the thread table.
+Thread *g_current_thread = nullptr;
 int g_next_thread = 1;
 std::uint64_t g_order = 0;
 std::uint64_t g_switch_count = 0;  // thread switches so far (statistics for ReferSystemStatus; not part of the save state)
@@ -182,6 +185,7 @@ void do_switch() {
     Thread *cur = current();
     Thread *next = best_ready();
     if (next == cur && cur && cur->status == kRun) return;
+    g_current_thread = nullptr;
     ++g_switch_count;
     if (cur && cur->status != kDormant) {
         cur->context = g_cpu;
@@ -350,6 +354,7 @@ void fault(const char *reason) {
     if (Thread *t = current()) {
         t->status = kDormant;
         g_current = 0;
+        g_current_thread = nullptr;
     }
     g_switch = true;
 }
@@ -384,8 +389,11 @@ void schedule(std::uint64_t at, const Job &job) {
 }
 
 Thread *current() {
-    auto it = g_threads.find(g_current);
-    return it == g_threads.end() ? nullptr : &it->second;
+    if (!g_current_thread) {
+        const auto it = g_threads.find(g_current);
+        if (it != g_threads.end()) g_current_thread = &it->second;
+    }
+    return g_current_thread;
 }
 
 Thread *thread(int id) {
@@ -642,6 +650,7 @@ void boot() {
     g_hle_modules.clear();
     g_modules.clear();
     g_module_paths.clear();
+    g_current_thread = nullptr;
     g_threads.clear();
     g_used.clear();
     g_events.clear();
@@ -904,6 +913,7 @@ namespace ps2::iop::kernel {
 void state(ps2::state::Stream &s) {
     s.tag("iopkern");
     if (s.saving() && g_nesting) throw std::runtime_error("the IOP is inside a guest call");
+    if (s.loading()) g_current_thread = nullptr;
     s.map(g_threads, [&s](Thread &t) {
         if (s.saving() && t.on_exit) throw std::runtime_error("an IOP module is still starting");
         s.pod(t.id);
