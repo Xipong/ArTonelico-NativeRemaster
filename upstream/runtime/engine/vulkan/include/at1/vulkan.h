@@ -1213,7 +1213,9 @@ void at1VkEncoderInsertDebugMarker(At1VkEncoder encoder, At1VkStringView label);
 /* The pass borrows its encoder until End. Releasing the encoder cancels unfinished recording. */
 At1VkRenderPass at1VkEncoderBeginColorInputPass(At1VkEncoder commandEncoder, At1VkRenderPassDescriptor const * descriptor);
 /* Clear the listed rectangles to the descriptor's attachment clear values.
- * Supply LOAD/STORE for each color target and any writable depth-only target.
+ * Use STORE on every target. An attachment with loadOp Undefined discards the
+ * contents inside the rectangles' bounding box; the caller must overwrite
+ * every intervening pixel before reading it. Load preserves those pixels.
  * All rectangles must fit the render area. An empty list preserves all pixels. */
 At1VkBool at1VkEncoderClearRenderRectangles(At1VkEncoder encoder, At1VkRenderPassDescriptor const *descriptor, size_t count, At1VkRect2D const *rects);
 At1VkRenderPass at1VkEncoderBeginRenderPass(At1VkEncoder commandEncoder, At1VkRenderPassDescriptor const * descriptor);

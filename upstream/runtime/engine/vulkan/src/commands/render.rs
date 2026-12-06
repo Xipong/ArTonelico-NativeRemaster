@@ -258,7 +258,8 @@ pub unsafe extern "C" fn at1VkEncoderClearRenderRectangles(
     let pass = (*owner.pass.get()).take().unwrap();
     let encoder = owner.state_mut();
     let targets = &pass.targets;
-    let stored = |load, store| load == At1VkLoadOp_Load && store == At1VkStoreOp_Store;
+    let stored = |load, store| (load == At1VkLoadOp_Load || load == At1VkLoadOp_Undefined)
+        && store == At1VkStoreOp_Store;
     // Only ordinary color and writable depth attachments have a rectangular
     // clear contract. Stencil, feedback and shader storage require other access.
     if (targets.colors.iter().all(Option::is_none) && targets.depth.is_none())
