@@ -210,6 +210,11 @@ impl SurfaceFrame {
             return Ok(());
         }
         let generation = &self.generation;
+        // A submit which already passed image preflight must publish its
+        // result first. With retired set, future submissions cannot claim it.
+        if self.submitted() == 0 {
+            drop(generation.device.submission.lock());
+        }
         if generation.poisoned.load(Ordering::Acquire) {
             return Err(vk::Result::ERROR_DEVICE_LOST);
         }
@@ -236,9 +241,6 @@ impl SurfaceFrame {
         };
         let queued = {
             let graphics = generation.device.graphics_queue.lock();
-            // Submission preflight and mark_submitted use this same lock.
-            // A concurrent final public release must not select the acquire
-            // semaphore just before a successful submission consumes it.
             if generation.poisoned.load(Ordering::Acquire) {
                 generation.device.raw.destroy_fence(fence, None);
                 return Err(vk::Result::ERROR_DEVICE_LOST);
@@ -293,7 +295,6 @@ impl SurfaceFrame {
         let generation = &self.generation;
         let device = &generation.device;
         let work = {
-            let graphics = device.graphics_queue.lock();
             if generation.poisoned.load(Ordering::Acquire) {
                 return Err(vk::Result::ERROR_DEVICE_LOST);
             }
@@ -340,6 +341,7 @@ impl SurfaceFrame {
                         .semaphore(self.present_signal())
                         .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)];
                     let commands = [vk::CommandBufferSubmitInfo::default().command_buffer(command)];
+                    let graphics = device.graphics_queue.lock();
                     attempted_submit = true;
                     device.raw.queue_submit2(
                         *graphics,

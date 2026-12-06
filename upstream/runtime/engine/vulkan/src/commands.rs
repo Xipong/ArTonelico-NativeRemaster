@@ -318,35 +318,27 @@ impl UploadBatch {
         self.cut.clone()
     }
 }
+/// Committed receipts only. Completion readers never join native recording or WSI.
+#[derive(Default)]
 pub(crate) struct QueueState {
     pub last: u64,
     inflight: VecDeque<Submission>,
     callbacks: VecDeque<DoneCallback>,
-    submit_commands: Vec<vk::CommandBufferSubmitInfo<'static>>,
-    submit_waits: Vec<vk::SemaphoreSubmitInfo<'static>>,
-    submit_signals: Vec<vk::SemaphoreSubmitInfo<'static>>,
-    timing: Option<queue_timing::QueueTiming>,
 }
 unsafe impl Send for QueueState {}
-impl QueueState {
+
+/// One writer assigns timeline values, consumes one-shot command lists and
+/// publishes receipts in submit order. The VkQueue itself is shared with WSI.
+#[derive(Default)]
+pub(crate) struct SubmitState {
+    commands: Vec<vk::CommandBufferSubmitInfo<'static>>,
+    waits: Vec<vk::SemaphoreSubmitInfo<'static>>,
+    signals: Vec<vk::SemaphoreSubmitInfo<'static>>,
+    pub timing: Option<queue_timing::QueueTiming>,
+}
+unsafe impl Send for SubmitState {}
+impl SubmitState {
     pub(crate) fn new(timing: bool) -> Self {
-        Self {
-            last: 0,
-            inflight: VecDeque::new(),
-            callbacks: VecDeque::new(),
-            submit_commands: Vec::new(),
-            submit_waits: Vec::new(),
-            submit_signals: Vec::new(),
-            timing: timing.then(queue_timing::QueueTiming::default),
-        }
-    }
-    pub(crate) fn destroy(&mut self, device: &ash::Device) {
-        self.inflight.clear();
-        self.callbacks.clear();
-        if let Some(mut timing) = self.timing.take() {
-            unsafe {
-                timing.destroy(device);
-            }
-        }
+        Self { timing: timing.then(queue_timing::QueueTiming::default), ..Default::default() }
     }
 }
