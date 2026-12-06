@@ -3851,12 +3851,13 @@ void publish_visual_scene(const LOp &op) {
     }
     // The real source reader already painted every ordered Screen operation.
     // Bind the receipt to these color pixels, never to a reused bank address.
-    const bool physical_raster=!surface.visual_dirty && publication->geometry_current &&
-        surface.source_paint.raster_current && surface.source_paint.scene.lock()==publication;
+    const bool physical_paint=!surface.visual_dirty && publication->geometry_current &&
+        surface.source_paint.scene.lock()==publication;
+    const bool physical_raster=physical_paint && surface.source_paint.raster_current;
     const auto sample_time=fixed_sample ? std::optional{publication->source_time_ns} : std::nullopt;
     LV.sealed_motion.emplace(VisualPublication{op.picture,op.picture_layout,LV.motion_epoch,
         scene::VisualTarget::Lease(std::move(owner),target.get()),std::move(publication),physical_raster,sample_time,
-        physical_raster ? surface.source_paint.content : 0});
+        physical_paint ? surface.source_paint.content : 0,physical_paint ? surface.source_paint.recording : nullptr});
 }
 
 void record_motion_authored(const LOp &op,const SceneWork::AuthoredWork &work) {
@@ -7898,6 +7899,7 @@ std::optional<VisualPublication> take_visual_scene(std::uint64_t picture,std::ui
     }
     // Retirements may insert time-dependent owners in a newly sealed Screen.
     sealed->source_pixels_current &= scene.geometry_current;
+    if (!scene.geometry_current) sealed->source_recording.reset();
     // Geometry, pipelines and immutable uploads belong to this source seal.
     // A physical reader and a visual sample may now inspect it simultaneously.
     scene.prepare_source();
@@ -13022,6 +13024,7 @@ static void paint_source_bank(At1VkEncoder encoder,Gen &surface,bool observed) {
         sealed->target->color()==surface.color && sealed->target->generation()==surface.id) {
         sealed->source_pixels_current=surface.source_paint.raster_current;
         sealed->source_content=surface.source_paint.content;
+        sealed->source_recording=surface.source_paint.recording;
     }
     surface.backdrop_pixels={};
     surface.depth_owner->backdrop_depth_clear=has_clear_only(surface);

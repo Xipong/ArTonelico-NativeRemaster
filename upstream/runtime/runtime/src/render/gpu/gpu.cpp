@@ -303,6 +303,7 @@ struct ReleaseDescriptor {
 };
 struct RetainedSceneTexture {
     hw::SceneTexture texture;
+    ::at1::vulkan_scene::VisualTarget::Lease source_recording;
     std::uint64_t content{};
     std::unique_ptr<std::remove_pointer_t<At1VkDescriptorSet>,ReleaseDescriptor> group;
 } g_scene_texture;
@@ -1698,9 +1699,11 @@ void publish(std::optional<hw::VisualPublication> publication) {
         fixed_scene_time=publication->fixed_sample_ns;
         g_scene_texture.content=publication->source_content;
         output->publish(std::move(publication->scene),publication->target);
-        // Deferred composition owns its operands and paints a visual output
-        // slot. It does not need a descriptor for the discrete source color.
-        if (!publication->source_pixels_current || publication->target->color()!=source.color) {
+        if (!publication->source_pixels_current)
+            g_scene_texture.source_recording=std::move(publication->source_recording);
+        if ((!publication->source_pixels_current && !g_scene_texture.source_recording) ||
+            publication->target->color()!=source.color || publication->target->generation()!=source.generation) {
+            g_scene_texture.source_recording.reset();
             source.owner.reset();
             g_scene_texture.group.reset();
             return;
@@ -4275,7 +4278,7 @@ PictureAdmission present_scheduled_picture() {
     VisualSceneOutput::Slot *slot=nullptr;
     // A static scene whose source reader already forced the raster keeps its
     // color lease. Present those exact pixels with the ordinary window layers.
-    if (scene && !g_scene_texture.texture.owner) {
+    if (scene && (!g_scene_texture.texture.owner || g_scene_texture.source_recording)) {
         if (!visual::clock.available()) return PictureAdmission::pending;
         slot=visual::output->prepare(visual::completed(),make_blit_group);
         if (!slot) {
@@ -4315,8 +4318,11 @@ PictureAdmission present_scheduled_picture() {
         {},scene_time);
     const auto encode_begin=PresentationClock::now();
     const double cpu_begin_ms=host_presentation::visual_journal() ? hitch::thread_cpu_ms() : 0.;
-    const auto reused=slot && !exact_time && !g_present_capture.armed() && !tail_trace::range().first
-        ? visual::output->reuse(visual::completed(),scene_time) : std::nullopt;
+    const bool allow_reuse=!exact_time && !g_present_capture.armed() && !tail_trace::range().first;
+    const auto source_sample=allow_reuse && scene && g_scene_texture.source_recording
+        ? scene->reuse_recording(*scene,*g_scene_texture.source_recording,scene_time) : std::nullopt;
+    if (source_sample) slot=nullptr;
+    const auto reused=slot && allow_reuse ? visual::output->reuse(visual::completed(),scene_time) : std::nullopt;
     if (reused) slot=reused->slot;
     using Encoder=std::unique_ptr<std::remove_pointer_t<At1VkEncoder>,void(*)(At1VkEncoder)>;
     Encoder image_encoder(at1VkBeginDeferredEncoding(g_device),draw_trace::release);
@@ -4327,10 +4333,10 @@ PictureAdmission present_scheduled_picture() {
     if (!group) throw std::runtime_error("visual presentation has no sampled image");
     if (slot && !reused)
         visual::output->record(*slot,visual::completed(),scene_time,image_encoder.get(),
-            !exact_time && !g_present_capture.armed() && !tail_trace::range().first);
+            allow_reuse);
     const auto params=retained_blit_params(g_picture,drawable.texture);
     post::write_picture_uniform(params);
-    const auto painted=reused ? reused->sample : slot ? scene->recorded_sample(*slot->target,scene_time) :
+    const auto painted=source_sample ? *source_sample : reused ? reused->sample : slot ? scene->recorded_sample(*slot->target,scene_time) :
         ::at1::vulkan_scene::VisualReuse{g_scene_texture.content,{}};
     auto content=painted.content;
     const auto bounds=slot ? visual::output->black_content_bounds(*slot,bool(reused),params.source_width,params.source_height) : std::nullopt;
@@ -4349,10 +4355,10 @@ PictureAdmission present_scheduled_picture() {
     g_present_inflight.store(true);
     surface_worker->begin_submission(g_surface,drawable.texture);
     post::submit_visual(image_encoder.release(),g_picture.frame,
-        {visual::rendered+1,sample.epoch,sample.time_ns,encode_begin,bool(reused),surface_worker.get()});
+        {visual::rendered+1,sample.epoch,sample.time_ns,encode_begin,bool(reused || source_sample),surface_worker.get()});
     const double cpu_end_ms=cpu_begin_ms > 0. ? hitch::thread_cpu_ms() : 0.;
     ++visual::rendered;
-    visual::reused_scene+=bool(reused);
+    visual::reused_scene+=bool(reused || source_sample);
     ++g_submits;
     display_receipt={g_picture.pointer_source,pending,visual::rendered,sample.epoch,content,0,sample.time_ns,
         camera,receipts,g_picture.source_viewport_matches,g_picture.side_balloon,g_picture.pointer_geometry,
