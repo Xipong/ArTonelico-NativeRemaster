@@ -567,12 +567,27 @@ public:
 namespace ps2::scene_source {
 // A publication retains coefficients from the owners of its local pose,
 // parent placement and camera. It holds no completed source frame or pixels.
+struct ActorPartCurve {
+    std::uint64_t revision{};
+    std::int64_t retired_ns{INT64_MAX};
+    std::shared_ptr<const visual_state::ObjectCurve> curve;
+};
+using ActorPartCurves=std::vector<ActorPartCurve>;
 struct VisualWorldState {
     VisualTime time;
     std::shared_ptr<const visual_state::ObjectCurve> object;
     std::shared_ptr<const visual_state::ActorCurve> actor;
     std::shared_ptr<const visual_state::CameraCurve> camera;
     std::shared_ptr<const visual_state::CoefficientChannel<visual_state::CameraCurve>> camera_updates{};
+    // All parts of one actor are published as a single immutable observation.
+    // Sorted by local chart revision, including recently retired charts.
+    std::shared_ptr<const ActorPartCurves> actor_parts{};
+    const visual_state::ObjectCurve *part_at(std::uint64_t revision,VisualTime sample) const noexcept {
+        if(!actor_parts || (sample.epoch && sample.epoch!=time.epoch))return nullptr;
+        const auto at=std::ranges::lower_bound(*actor_parts,revision,{},&ActorPartCurve::revision);
+        return at!=actor_parts->end() && at->revision==revision && at->curve->covers(sample.time_ns)
+            ? at->curve.get() : nullptr;
+    }
     bool covers(VisualTime sample) const noexcept {
         return (!sample.epoch || sample.epoch==time.epoch) &&
             (!object || object->covers(sample.time_ns)) && (!actor || actor->covers(sample.time_ns));
@@ -770,7 +785,9 @@ inline void evaluate_into(WorldDraw &draw,VisualTime time) {
     const auto current=draw.visual_updates ? observe_channel(draw.visual_updates) : nullptr;
     const auto *primary=draw.visual.get();
     const auto epoch=time.epoch ? time.epoch : primary ? primary->time.epoch : 0;
-    if(current && current->covers({epoch,time.time_ns}))primary=current.get();
+    const auto *part_curve=current && draw.actor_local_revision ?
+        current->part_at(draw.actor_local_revision,{epoch,time.time_ns}) : nullptr;
+    if(current && !draw.actor_local_revision && current->covers({epoch,time.time_ns}))primary=current.get();
     const auto parent=draw.placement_updates ? observe_channel(draw.placement_updates) : nullptr;
     const auto parent_epoch=time.epoch ? time.epoch : primary ? primary->time.epoch :
         draw.placement_visual ? draw.placement_visual->time.epoch : 0;
@@ -788,6 +805,8 @@ inline void evaluate_into(WorldDraw &draw,VisualTime time) {
     };
     const auto *captured_parent=draw.placement_visual.get();
     apply(primary);
+    if(part_curve && (!primary || part_curve!=primary->object.get()))
+        part_curve->sample(draw,time.time_ns);
     if(captured_parent!=primary)apply(captured_parent);
     // Retain the captured parent as the base for a partial live override.
     if(live_parent!=captured_parent && (live_parent!=primary || captured_parent))apply(live_parent);
