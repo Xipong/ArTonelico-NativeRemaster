@@ -1,0 +1,91 @@
+name: Mixed-scene tail comparison
+
+# A separate evidence run for PR 326. Manual runs can select any accessible
+# baseline; ordinary PRs do not pay for this paired benchmark.
+on:
+  pull_request:
+    paths:
+      - 'upstream/runtime/**'
+      - 'tests/rendering/presentation/**'
+      - '.github/workflows/visual-tail-comparison.yml'
+  workflow_dispatch:
+    inputs:
+      baseline:
+        description: Exact baseline revision
+        required: true
+        default: '7bd9fc776f3625e12fb7198185d96478e78de2c7'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: visual-tail-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  compare:
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.number == 326
+    runs-on: ubuntu-26.04
+    timeout-minutes: 40
+    env:
+      CXX: clang++-22
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+      - uses: ./.github/actions/renderer-fixture
+      - uses: ./.github/actions/native-vulkan
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ inputs.baseline || '7bd9fc776f3625e12fb7198185d96478e78de2c7' }}
+          path: comparison-baseline
+          persist-credentials: false
+      - name: Build baseline with the same pinned tools
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libclang-dev glslang-tools spirv-tools
+          libclang=$(ldconfig -p | awk '/libclang-[0-9]+\.so/{if(!p)p=$NF} END{print p}')
+          test -f "$libclang"
+          export LIBCLANG_PATH="$libclang"
+          rustup toolchain install 1.93.0 --profile minimal
+          RUSTUP_TOOLCHAIN=1.93.0 python -B comparison-baseline/tools/build_vulkan.py \
+            --sdk "$RUNNER_TEMP/visual-baseline-sdk" --target-dir "$RUNNER_TEMP/visual-baseline-target"
+      - name: Compare exactly the reported changing-roster workload
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/visual-tail"
+          mkdir -p "$out"
+          {
+            git -C comparison-baseline rev-parse HEAD
+            git rev-parse HEAD
+            "$CXX" --version
+            nproc
+            cat /proc/self/cgroup
+            cat /sys/fs/cgroup/cpu.max || true
+          } > "$out/environment.txt"
+          # CI hosts share physical resources. Publish evidence without declaring
+          # a noisy single runner a correctness gate. The report retains the
+          # actual speedup, p99 ratio, every phase hash and the slowest frames.
+          python -B tests/rendering/presentation/compare_visual_block.py \
+            --baseline comparison-baseline --candidate . \
+            --baseline-sdk "$RUNNER_TEMP/visual-baseline-sdk" \
+            --candidate-sdk "$AT1_LINUX_VULKAN_ROOT" \
+            --work "$out/roster" --width 640 --height 448 --drawable 640 448 \
+            --changing-roster --threads 2 --warmup 32 --samples 384 --pairs 4 \
+            --min-speedup 0.000001
+      - name: Preserve paired measurements and raw logs
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: mixed-scene-tail-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/visual-tail/environment.txt
+            ${{ runner.temp }}/visual-tail/roster/result.json
+            ${{ runner.temp }}/visual-tail/roster/*/pair-*.log
+          if-no-files-found: warn
+          retention-days: 7
