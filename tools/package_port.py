@@ -193,6 +193,13 @@ def fail(message) -> NoReturn:
     raise ValueError(message)
 
 
+WINDOWS_DEVICE_NAMES = frozenset({
+    'CON', 'PRN', 'AUX', 'NUL',
+    *(f'COM{i}' for i in range(1, 10)),
+    *(f'LPT{i}' for i in range(1, 10)),
+})
+
+
 def safe_name(name: str) -> str:
     """One canonical Windows-safe POSIX member; no ADS, traversal or alias names."""
     if not isinstance(name, str) or not name or '\\' in name or ':' in name or '\x00' in name:
@@ -202,8 +209,7 @@ def safe_name(name: str) -> str:
         fail('unsafe relative path: ' + repr(name))
     for part in p.parts:
         if (part.endswith((' ', '.')) or any(ord(c) < 32 or c in '<>"|?*' for c in part)
-                or part.split('.')[0].upper() in {'CON', 'PRN', 'AUX', 'NUL', *(f'COM{i}' for i in range(1, 10)),
-                                                 *(f'LPT{i}' for i in range(1, 10))}):
+                or part.split('.')[0].upper() in WINDOWS_DEVICE_NAMES):
             fail('unsafe Windows relative path: ' + name)
     return name
 
@@ -594,9 +600,8 @@ runtime_native_path = _NATIVE_SOURCES.runtime_native_path
 package_native_sources = _NATIVE_SOURCES.package_native_sources
 
 
-def validate_native_sources(args, runtime: dict) -> dict:
+def validate_native_sources(args, bound: dict) -> dict:
     build_helper().ui_layout_tools().check_generated(args.project, args.runtime_source)
-    bound = verified_source_files(runtime)
     result = {}
     cmake = contained(args.runtime_source, 'CMakeLists.txt').read_text()
     mappings = package_native_sources()
@@ -691,7 +696,7 @@ def system_hook_sources(hooks: dict, record: dict, canonical: dict, bound: dict)
     return expected
 
 
-def validate_name_hooks(args, native: dict, runtime: dict, canonical: dict) -> dict:
+def validate_name_hooks(args, native: dict, bound: dict, canonical: dict) -> dict:
     hooks = native['name_text_hooks']
     if not isinstance(hooks, dict):
         fail('invalid name_text_hooks producer metadata')
@@ -709,7 +714,7 @@ def validate_name_hooks(args, native: dict, runtime: dict, canonical: dict) -> d
         if (not isinstance(expected, str) or not SHA.fullmatch(expected)
                 or expected != digest(contained(root, path))
                 or expected != canonical.get(public)
-                or (path != public and expected != verified_source_files(runtime).get(path))):
+                or (path != public and expected != bound.get(path))):
             fail('name_text_hooks canonical/runtime source binding mismatch: ' + path)
     # Staging a module does not establish that its AOT hook was enabled. Only
     # explicit producer metadata produces this normalized (path-free) evidence.
@@ -1128,7 +1133,8 @@ def prepare(args):
     if args.player and (native.get('entrypoint') != EMBEDDED_PLAYER_ENTRY
                      or not component_launcher_record(native.get('entrypoint_game_data'))):
         fail('PLAYER requires an embedded Windows startup receipt with component data support')
-    canonical_sources = validate_native_sources(args, runtime)
+    bound = verified_source_files(runtime)
+    canonical_sources = validate_native_sources(args, bound)
     if args.player and any(native.get('canonical_native_sources', {}).get(name) != canonical_sources[name]
             for name in (*build_helper().native_profile_sources(), *_NATIVE_SOURCES.DIRECT_NATIVE_SOURCES)):
         fail('complete native producer/source inventory mismatch')
@@ -1154,7 +1160,7 @@ def prepare(args):
     if args.player:
         provenance['entrypoint'] = EMBEDDED_PLAYER_ENTRY
         provenance['native_pipeline'] = native_pipeline(args, native, payload)
-    cursor_files = CURSOR_FILES if 'host/at1_cursor.hpp' in verified_source_files(runtime) else ()
+    cursor_files = CURSOR_FILES if 'host/at1_cursor.hpp' in bound else ()
     if cursor_files:
         provenance['cursor_assets'] = {name: binding(contained(args.project, name)) for name in cursor_files}
         if not args.player:
@@ -1206,7 +1212,7 @@ def prepare(args):
                 fail('UI source profile producer binding mismatch')
             provenance['ui_source_profile'] = ui_profile
             record = load_json(Path(native['generated']) / 'at1-ui-instrumentation.json')
-            system = system_hook_sources(native['ui_text_hooks'], record, canonical_sources, verified_source_files(runtime))
+            system = system_hook_sources(native['ui_text_hooks'], record, canonical_sources, bound)
             if not system:
                 fail('native PC profile requires System UI producer ownership')
             if system:
@@ -1247,7 +1253,7 @@ def prepare(args):
                 fail('native HD producer receipt/source mismatch')
             provenance['native_hd'] = expected_hd
         if 'name_text_hooks' in native:
-            provenance['name_text_hooks'] = validate_name_hooks(args, native, runtime, canonical_sources)
+            provenance['name_text_hooks'] = validate_name_hooks(args, native, bound, canonical_sources)
         if 'battle_pointer_hooks' in native:
             hooks = native['battle_pointer_hooks']
             if not isinstance(hooks, dict) or not {'pointer_hooks', 'dialogue_pointer_hooks'} <= native.keys():
@@ -1433,12 +1439,11 @@ def screen_source_paths(project=PROJECT):
     return paths
 
 
-def verify_native_profile(archive, manifest, names, required):
+def verify_native_profile(archive, manifest, names, required, bound, cmake):
     provenance = manifest['provenance']
     if provenance.get('build_profile') != 'at1-native-pc-v1':
         fail('archive requires the complete native PC build profile')
     canonical = provenance.get('canonical_native_sources', {})
-    bound = verified_source_files(provenance['runtime_source'])
     mappings = package_native_sources()
     direct = (*_NATIVE_SOURCES.DIRECT_NATIVE_SOURCES, *(p for p, path in mappings.items() if p == path))
     if not isinstance(canonical, dict) or set(canonical) != {*mappings, *direct}:
@@ -1488,8 +1493,7 @@ def verify_native_profile(archive, manifest, names, required):
             for member in layout.HEADERS:
                 if member in names and archive.read(member) != expected:
                     fail('archive UI layout generated header mismatch: ' + member)
-        cmake = 'upstream/runtime/CMakeLists.txt'
-        if cmake in names and any(name.encode() not in archive.read(cmake)
+        if cmake is not None and any(name.encode() not in cmake
                 for public, name in mappings.items() if public != name and name.endswith('.cpp')):
             fail('archive native CMake consumer missing')
         required.update('tools/instrument_' + mode + '_units.py' for mode, _ in builder.NATIVE_TRANSFORMS)
@@ -1522,19 +1526,17 @@ def verify_native_profile(archive, manifest, names, required):
             fail('archive native producer provenance mismatch: ' + mode)
 
 
-def verify_texture_labels(archive, manifest, names, required, previous=None):
+def verify_texture_labels(archive, manifest, names, required, previous, bound, cmake):
     """Read-only SOURCE/PLAYER contract, including self-consistently rehashed ZIPs."""
     provenance = manifest['provenance']
     canonical = provenance.get('canonical_native_sources', {})
-    bound = verified_source_files(provenance['runtime_source'])
     builder = build_helper()
     hooks = provenance.get('texture_label_hooks')
     asset = provenance.get('native_labels_package')
     rasterizer_notice = provenance.get('caption_rasterizer_notice')
     member = 'diagnostics/build/' + builder.TEXTURE_LABEL_RECEIPT
-    cmake = 'upstream/runtime/CMakeLists.txt'
     source_ref = manifest['kind'] == 'source' and (
-        (cmake in names and b'${AT1_NATIVE_SOURCE_DIR}/at1_texture_labels.cpp' in archive.read(cmake)) or
+        (cmake is not None and b'${AT1_NATIVE_SOURCE_DIR}/at1_texture_labels.cpp' in cmake) or
         ('upstream/runtime/runtime/src/system.cpp' in names and
          b'at1_texture_labels' in archive.read('upstream/runtime/runtime/src/system.cpp')))
     native_payload = {member, TEXTURE_LABEL_PACKAGE, TEXTURE_LABEL_PLAYER_LICENSE, CAPTION_RASTERIZER_NOTICE}
@@ -1561,7 +1563,7 @@ def verify_texture_labels(archive, manifest, names, required, previous=None):
     if manifest['kind'] == 'source':
         required.update((*sources, *mappings, *('upstream/runtime/' + mirror for name, mirror in mappings.items()
                                                if name != mirror)))
-        if cmake in names and b'${AT1_NATIVE_SOURCE_DIR}/at1_texture_labels.cpp' not in archive.read(cmake):
+        if cmake is not None and b'${AT1_NATIVE_SOURCE_DIR}/at1_texture_labels.cpp' not in cmake:
             fail('texture-label SOURCE CMake consumer missing')
         for name, value in sources.items():
             if name in names and manifest['files'][name] != value:
@@ -1894,7 +1896,9 @@ def verify_archive(path: Path) -> dict:
                 required.add(font_tools.TOOL)
             elif startup_sources.get(font_tools.READER) != font_reader_sha or font_tools.TOOL not in startup_sources:
                 fail('font profile archive launcher source binding mismatch')
-        verify_native_profile(archive, manifest, names, required)
+        cmake_path = 'upstream/runtime/CMakeLists.txt'
+        cmake = archive.read(cmake_path) if kind == 'source' and cmake_path in names else None
+        verify_native_profile(archive, manifest, names, required, bound, cmake)
         verified_texture_payloads=set()
         localized=manifest['provenance'].get('texture_localization')
         locale_names={n for n in names if n==TEXTURE_LOCALE_MANIFEST or n.startswith('localization/ru-opening/textures/')}
@@ -2159,8 +2163,7 @@ def verify_archive(path: Path) -> dict:
                     member = 'upstream/runtime/'+name
                     if member in names and manifest['files'][member]['sha256']!=bound[name]:
                         fail('native ADX SOURCE binding mismatch')
-                cmake = 'upstream/runtime/CMakeLists.txt'
-                if cmake in names and any(n.encode() not in archive.read(cmake) for n in ADX_SOURCES if n.endswith('.cpp')):
+                if cmake is not None and any(n.encode() not in cmake for n in ADX_SOURCES if n.endswith('.cpp')):
                     fail('native slice CMake consumer missing')
             else:
                 record = provenance.get('native_slices')
@@ -2209,7 +2212,7 @@ def verify_archive(path: Path) -> dict:
                         fail('native authored effect archive transform receipt mismatch')
                     previous = {**builder.authored_transition_units(previous, units),
                                 authored.RESULT: manifest['files'][member]['sha256']}
-        verify_texture_labels(archive, manifest, names, required, previous)
+        verify_texture_labels(archive, manifest, names, required, previous, bound, cmake)
         hd = 'native_hd' in provenance or HD_SAMPLING_SOURCE in canonical or any(
             public in canonical or public in names or staged in bound
             or 'upstream/runtime/' + staged in names for public, staged in HD_NATIVE_SOURCES.items()
@@ -2234,8 +2237,7 @@ def verify_archive(path: Path) -> dict:
                     for member in (public, 'upstream/runtime/' + staged):
                         if member in names and manifest['files'][member]['sha256'] != canonical[public]:
                             fail('archive native HD source binding mismatch: ' + member)
-                cmake = 'upstream/runtime/CMakeLists.txt'
-                if cmake in names and any(path not in archive.read(cmake) for path in
+                if cmake is not None and any(path not in cmake for path in
                         (b'runtime/src/render/gpu/at1_hd_textures.cpp', b'runtime/src/render/gpu/hwdraw.wgsl')):
                     fail('archive native HD CMake consumer missing')
                 header = 'upstream/runtime/runtime/src/render/gpu/at1_hd_xxhash.h'
