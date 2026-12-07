@@ -12104,7 +12104,8 @@ static bool replay_held_canvas(At1VkEncoder encoder,At1VkTexture color,
 
 bool record_motion_seed(At1VkEncoder encoder,const OwnedScene::Seed &seed,
         const ::at1::vulkan_scene::VisualTarget &output,SceneDepth &scratch,scene_snapshot_batch::Rect area={},
-        std::optional<scene_snapshot_batch::Rect> previous_suffix={},bool retain_exact=false) {
+        std::optional<scene_snapshot_batch::Rect> previous_suffix={},bool same_depth_revision=false) {
+    const bool retain_exact=same_depth_revision && seed.exact_float_view && seed.z24_range;
     // A clipped Field seed is stored at image origin. A previously painted
     // target needs only the intersection of its disturbed area and that
     // seed; its remaining dirty pixels are restored by the authored clear.
@@ -12135,9 +12136,17 @@ bool record_motion_seed(At1VkEncoder encoder,const OwnedScene::Seed &seed,
     scratch.exact_float_view=seed.exact_float_view;
     scratch.z16_range=seed.z16_range;
     scratch.z24_range=seed.z24_range;
-    // A derivable seed can omit the complete integer plane.
-    scratch.dirty_integer_={};scratch.independent_writes.clear();
-    scratch.authority=seed.authority;
+    // A full-size D32-only seed defines raw depth by conversion. With
+    // the same shared R32 owner, pixels outside both the old pending range
+    // and the restored suffix still contain exactly that conversion.
+    const bool partial_export=previous_suffix && same_depth_revision && !patch.area() &&
+        !seed.exact && !seed.known_depth && seed.authority==DepthAuthority::raster &&
+        (!scratch.integer_pending() || scratch.dirty_integer_.area());
+    const auto export_area=partial_export && scratch.integer_pending() ?
+        scene_snapshot_batch::unite(area,scratch.dirty_integer_) : area;
+    scratch.dirty_integer_=partial_export ? export_area : scene_snapshot_batch::Rect{};
+    scratch.independent_writes.clear();
+    scratch.authority=partial_export && !export_area.area() ? DepthAuthority::paired_from_raster : seed.authority;
     if(!seed.known_depth) return true;
 
     // Keep the copied RGBA out of this pass. The Z-only targets are the
@@ -12875,8 +12884,8 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             // which can already belong to a newer bank.
             copy_seed_plane(encoder,initial->color,output.color(),{width,height,1});
         } else if (initial) {
-            const bool retain_exact=prior_room.depth_revision==old_depth_revision && initial->exact_float_view && initial->z24_range;
-            if (!record_motion_seed(encoder,*initial,output,replay_depth,patch,previous_suffix,retain_exact)) throw std::runtime_error("Cannot restore retained motion seed");
+            const bool same_depth_revision=prior_room.depth_revision==old_depth_revision;
+            if (!record_motion_seed(encoder,*initial,output,replay_depth,patch,previous_suffix,same_depth_revision)) throw std::runtime_error("Cannot restore retained motion seed");
         }
     }
     // The replay scratch is reused with a different exclusive float plane
