@@ -239,12 +239,6 @@ struct VisualOwners {
         });
     }
 } g_visual_owners;
-template<class Draws>
-struct WorldPublication {
-    mutable Draws draws; // the sole render consumer completes their visual channels
-    scene_source::VisualTime time;
-};
-using WorldDrawSubmission=WorldPublication<scene_source::WorldDraw>;
 struct WorldBatchSubmission {
     at1_geometry::WorldModelBatch draws;
     scene_source::VisualTime time;
@@ -308,21 +302,6 @@ public:
         active_.fetch_and(~waiter,std::memory_order_relaxed);
     }
 };
-using WorldPayload=std::variant<WorldDrawSubmission,
-    FieldPlacementRun,ActorPlacementRun,RoomPlacementRun,screen_source::Draw,
-    screen_source::TriangleRun,scene_source::WorldMaterial,QueuedRoomSelection>;
-struct WorldWork : WorldResourceCredit, WorldPayload {
-    using WorldPayload::WorldPayload;
-    bool reserves_model_inputs() const noexcept {
-        // The 512 slots in g_world_draws already bound every queued screen
-        // operand, offscreen surface lease and room directory/texture binding.
-        // Only arbitrary WorldDraws/placement rosters can also own HiP inputs.
-        return !std::holds_alternative<screen_source::Draw>(*this) &&
-            !std::holds_alternative<screen_source::TriangleRun>(*this) &&
-            !std::holds_alternative<scene_source::WorldMaterial>(*this) &&
-            !std::holds_alternative<QueuedRoomSelection>(*this);
-    }
-};
 template<class T>
 struct WorldVersion final : private WorldResourceCredit {
     explicit WorldVersion(std::shared_ptr<const T> value,std::uint64_t charge) : resource(std::move(value)) {
@@ -345,6 +324,39 @@ std::shared_ptr<const WorldVersion<T>> publish_world_version(std::shared_ptr<con
     versions.insert_or_assign(key,version);
     return version;
 }
+// Tickets belong to the ordered submission. The GPU can retain the actual
+// draw and its immutable resources beyond retirement of this transport entry.
+struct WorldDrawSubmission {
+    template<class T> using Ticket=std::shared_ptr<const WorldVersion<T>>;
+    Ticket<scene_source::WorldGeometry> mesh;
+    Ticket<scene_source::WorldAnimation> animation;
+    Ticket<scene_source::WorldModelState> program;
+    Ticket<scene_source::WorldMaterial> material;
+    Ticket<scene_source::VisualWorldState> visual,placement;
+    mutable scene_source::WorldDraw draws;
+    scene_source::VisualTime time;
+
+    WorldDrawSubmission(scene_source::WorldDraw draw,scene_source::VisualTime stamp)
+        : mesh(publish_world_version(draw.geometry,WorldResourceCredit::geometry)),
+          animation(publish_world_version(draw.animation,WorldResourceCredit::animation)),
+          program(publish_world_version(draw.program,WorldResourceCredit::span)),
+          material(publish_world_version(draw.material,WorldResourceCredit::span)),
+          visual(publish_world_version(draw.visual,WorldResourceCredit::camera)),
+          placement(publish_world_version(draw.placement_visual,WorldResourceCredit::camera)),
+          draws(std::move(draw)),time(stamp) {}
+};
+using WorldPayload=std::variant<WorldDrawSubmission,
+    FieldPlacementRun,ActorPlacementRun,RoomPlacementRun,screen_source::Draw,
+    screen_source::TriangleRun,scene_source::WorldMaterial,QueuedRoomSelection>;
+struct WorldWork : WorldResourceCredit, WorldPayload {
+    using WorldPayload::WorldPayload;
+    bool reserves_model_inputs() const noexcept {
+        // A placement roster can retain multiple arbitrary source owners.
+        // Direct draws carry separate tickets for their actual versions.
+        return std::holds_alternative<FieldPlacementRun>(*this) ||
+            std::holds_alternative<ActorPlacementRun>(*this) || std::holds_alternative<RoomPlacementRun>(*this);
+    }
+};
 // Emulation-only cursor. The stream owns the run until the marker is retired.
 // A matching unpublished queue receipt makes it safe to extend in place.
 struct PendingFieldPlacements {
@@ -503,6 +515,7 @@ bool submit_world_geometry(Cpu &,unsigned,const scene_source::WorldDraw &source)
         draw_world(publication);
         return true;
     }
+    if(queue::role()!=queue::Role::Emulation)return false;
     return submit_world_work(g_world_draws,0,WorldWork{WorldDrawSubmission{std::move(publication),time}});
 }
 

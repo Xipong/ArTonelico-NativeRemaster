@@ -837,6 +837,12 @@ void model_resource_accounting() {
 
     queue::role()=queue::Role::Emulation;
     for(unsigned i=0;i<512;++i)assert(publish(Block::capacity));
+    // A standalone mesh with no program/material bindings remains admissible
+    // while all ordered parameter rows are held by independent submissions.
+    Batch instance{meshes,12,0,0,camera,{},{}};
+    instance.append(0,{},{});
+    const auto direct=at1_geometry::world_submit.load();
+    assert(direct(ee,0,instance[0]));
     ring.flush();
     std::promise<void> started;
     auto more=std::async(std::launch::async,[&] {
