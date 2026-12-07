@@ -14,6 +14,9 @@ layout(set=0,binding=8) uniform utexture2D dst_depth;
 #ifndef AT1_CAPTURED_BAND_ONLY
 #define AT1_CAPTURED_BAND_ONLY false
 #endif
+#ifndef AT1_NATIVE_SURFACE_LEVEL_ZERO
+#define AT1_NATIVE_SURFACE_LEVEL_ZERO 0
+#endif
 const bool stock_level_zero=AT1_STOCK_LEVEL_ZERO;
 const bool captured_band_only=AT1_CAPTURED_BAND_ONLY;
 const uint F_TME = 2u;
@@ -636,6 +639,25 @@ vec4 captured_backdrop_band(Tex tex, uint b, vec2 uv, bool linear) {
     return pc_round_sample(mix(upper,lower,frac.y));
 }
 
+vec4 ordered_surface_texel(Tex tex, uint b, vec2 position, bool linear) {
+    // Admission proves point UVs with an exact translation, optionally at
+    // a fixed bilinear phase. The ordered image has the target extent.
+    ivec2 shift=ivec2(int(setups[b+44u]),int(setups[b+45u]));
+    ivec2 p=ivec2(position)+shift;
+    precise vec4 c00=unpack(convert(tex,target_raw(p.x,p.y)));
+    if (!linear) return c00;
+    uvec2 rem=uvec2(setups[b+46u],setups[b+47u]);
+    precise vec2 f=vec2(rem)*(1.0/256.0);
+    // Zero phase needs no adjacent tap, including at the frame edges.
+    ivec2 step=ivec2((rem.x!=0u)?1:0,(rem.y!=0u)?1:0);
+    precise vec4 c10=unpack(convert(tex,target_raw(p.x+step.x,p.y)));
+    precise vec4 c01=unpack(convert(tex,target_raw(p.x,p.y+step.y)));
+    precise vec4 c11=unpack(convert(tex,target_raw(p.x+step.x,p.y+step.y)));
+    precise vec4 top=c00+(c10-c00)*f.x;
+    precise vec4 bottom=c01+(c11-c01)*f.x;
+    return floor(clamp(top+(bottom-top)*f.y+vec4(0.5),vec4(0.0),vec4(255.0)));
+}
+
 ivec4 source_rgba(RasterVertex frag, uint b, vec3 dsx, vec3 dsy, bool field, bool covered) {
     uint flags = setups[b];
     uint modes = setups[b + 7u];
@@ -672,6 +694,15 @@ ivec4 source_rgba(RasterVertex frag, uint b, vec3 dsx, vec3 dsy, bool field, boo
         int sh = int(1u << th);
         Tex tex = load_tex(b);
         uint source_flags = ((field)?(0u):(setups[b + 41u]));
+        bool linear = (flags & F_BILINEAR) != 0u;
+        precise vec4 t;
+#if AT1_NATIVE_SURFACE_LEVEL_ZERO
+        if ((source_flags & 4096u) != 0u) {
+            t=native_surface_sample(tex,b,vec2(u,vv),ivec2(sw,sh),uvec2(mu,mv),uvec2(minu,minv),uvec2(maxu,maxv),linear);
+        } else {
+            t=ordered_surface_texel(tex,b,frag.pos.xy,linear);
+        }
+#else
         uint source = source_flags & ((stock_level_zero)?(~(4194304u|4096u|8u|16u)):(0xffffffffu));
         bool replacement = !stock_level_zero && !field && raster.pc_scene_rgba8!=0u;
         if ((source & 32u) != 0u) {
@@ -685,7 +716,6 @@ ivec4 source_rgba(RasterVertex frag, uint b, vec3 dsx, vec3 dsy, bool field, boo
             precise vec2 uv = clamp(vec2(u,vv),lo,hi);
             u=uv.x; vv=uv.y;
         }
-        bool linear = (flags & F_BILINEAR) != 0u;
         bool direct_color = tex.tpsm == 0u || tex.tpsm == 1u || tex.tpsm == 2u || tex.tpsm == 0x0Au;
         bool material = !stock_level_zero && !field && (frag.si & MATERIAL_AF) != 0u && (source & ~1048576u) == 0u && linear &&
                        (flags & F_ZTE) != 0u && ((modes >> 8u) & 2u) != 0u && (replacement || direct_color);
@@ -705,7 +735,6 @@ ivec4 source_rgba(RasterVertex frag, uint b, vec3 dsx, vec3 dsy, bool field, boo
                 dy = (dsy.xy - normalized * dsy.z) * scale;
             }
         }
-        precise vec4 t;
         // A conditional alpha gate is discrete: texture interpolation must
         // not cross AREF just because a native UNORM sampler rounds differently.
         // Leave proven all-pass/all-fail PC draws and RGB-only textures on
@@ -731,27 +760,7 @@ ivec4 source_rgba(RasterVertex frag, uint b, vec3 dsx, vec3 dsy, bool field, boo
         } else if ((source & 4096u) != 0u) {
             t=native_surface_sample(tex,b,vec2(u,vv),ivec2(sw,sh),uvec2(mu,mv),uvec2(minu,minv),uvec2(maxu,maxv),mip.linear);
         } else if ((source & 8u) != 0u) {
-            // CPU admission proves point UVs with only an exact translation.
-            // The snapshot has the exact target extent: keep its native sample,
-            // rather than quantizing through a logical GS texel coordinate.
-            ivec2 shift = ivec2(int(setups[b+44u]), int(setups[b+45u]));
-            ivec2 p = ivec2(frag.pos.xy) + shift;
-            precise vec4 c00 = unpack(convert(tex, target_raw(p.x,p.y)));
-            if ((flags & F_BILINEAR) == 0u) {
-                t = c00;
-            } else {
-                uvec2 rem = uvec2(setups[b+46u],setups[b+47u]);
-                precise vec2 f = vec2(rem) * (1.0/256.0);
-                // Zero phase needs no adjacent tap, including at frame edges.
-                ivec2 step = ivec2(((rem.x!=0u)?(1):(0)),((rem.y!=0u)?(1):(0)));
-                precise vec4 c10 = unpack(convert(tex,target_raw(p.x+step.x,p.y)));
-                precise vec4 c01 = unpack(convert(tex,target_raw(p.x,p.y+step.y)));
-                precise vec4 c11 = unpack(convert(tex,target_raw(p.x+step.x,p.y+step.y)));
-                // Same ordered lerp4 + round/clamp as canonical GS blend4.
-                precise vec4 top = c00 + (c10-c00)*f.x;
-                precise vec4 bottom = c01 + (c11-c01)*f.x;
-                t = floor(clamp(top+(bottom-top)*f.y+vec4(0.5),vec4(0.0),vec4(255.0)));
-            }
+            t=ordered_surface_texel(tex,b,frag.pos.xy,linear);
         } else if ((source & 16u) != 0u) {
             precise vec2 phase = vec2(uintBitsToFloat(setups[b+44u]),uintBitsToFloat(setups[b+45u]));
             precise vec2 uv = vec2(u,vv)-phase;
@@ -797,6 +806,7 @@ ivec4 source_rgba(RasterVertex frag, uint b, vec3 dsx, vec3 dsy, bool field, boo
                 t = pc_round_sample(sum / float(footprint.count));
             }
         }
+#endif
         int tr = int(t.x);
         int tg = int(t.y);
         int tb = int(t.z);
