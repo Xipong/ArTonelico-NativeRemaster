@@ -9214,17 +9214,27 @@ class WorldSnapshotProjection {
         return {a.center*b.center,error+margin(std::abs(a.center*b.center)+error)};
     }
 
-    std::optional<Corner> project(const scene_source::Vector &position) const {
-        const scene_source::Vector point{position[0],position[1],position[2],1};
-        if (!bounded(point)) return {};
+    template<bool envelope=false>
+    std::optional<Corner> project(const scene_source::Vector &position,
+            const scene_source::Vector *upper=nullptr) const {
+        std::array<double,4> point{position[0],position[1],position[2],1},radius{};
+        for (unsigned col=0;col<3;++col) {
+            if (!(std::abs(point[col])<=0x1p24))return {};
+            if constexpr(envelope) {
+                if (!(std::abs((*upper)[col])<=0x1p24 && position[col]<=(*upper)[col]))return {};
+                radius[col]=(double((*upper)[col])-point[col])*.5;
+                point[col]+=radius[col];
+            }
+        }
         Corner result;
         for (unsigned row=0;row<3;++row) {
-            double value=0,magnitude=0;
+            double value=0,magnitude=0,spread=0;
             for (unsigned col=0;col<4;++col) {
                 value+=chart_[row][col]*point[col];
-                magnitude+=magnitude_[row][col]*std::abs(double(point[col]));
+                magnitude+=magnitude_[row][col]*(std::abs(point[col])+radius[col]);
+                if constexpr(envelope)spread+=std::abs(chart_[row][col])*radius[col];
             }
-            result[row]={value,margin(magnitude)};
+            result[row]={value,spread+margin(magnitude)};
         }
         const auto w=result[2];
         if (w.low()<=0x1p-20) return {};
@@ -9253,6 +9263,21 @@ class WorldSnapshotProjection {
             uncertain|=test.high()>=limit || test.low()<=-limit;
         }
         return uncertain ? 0 : 1;
+    }
+
+    static scene_snapshot_batch::Rect raster_box(scene_snapshot_batch::Rect full,
+            const WorldUniform &state,const auto &...corner) {
+        std::array<float,2> lo,hi;
+        for (unsigned axis=0;axis<2;++axis) {
+            // Fixed-point GS positions can truncate down by one subpixel.
+            const auto bias=double(state.xy_kind[axis])/16;
+            lo[axis]=float(std::min({corner[axis].low()...})-bias-1.0/16);
+            hi[axis]=float(std::max({corner[axis].high()...})-bias);
+        }
+        const auto center=state.rect[0]*0.5f;
+        lo[0]=std::fma(lo[0]-center,state.rect[3],center);
+        hi[0]=std::fma(hi[0]-center,state.rect[3],center);
+        return clamp_world_sample_bounds(full,state,lo,hi);
     }
 
 public:
@@ -9322,6 +9347,16 @@ public:
                 magnitude_[row][col]+=magnitude[row][i]*std::abs(double(state.model[col][i]));
             }
     }
+    // Raster writes from an undeformed rigid mesh fit its immutable local
+    // envelope under the sampled pose. A pole, wrap or uncertain primitive
+    // rejection (which can emit a sentinel vertex) still owns the scissor.
+    scene_snapshot_batch::Rect rigid_bounds(scene_snapshot_batch::Rect full,
+            const WorldUniform &state,const WorldMeshTraits &mesh) const {
+        if (!mesh.finite_depth_positions || check_winding_)return full;
+        const auto box=project<true>(mesh.bounds[0],&mesh.bounds[1]);
+        if (!box || (check_clip_ && inside(*box)!=1))return full;
+        return raster_box(full,state,*box);
+    }
     template<bool bounds_only=false>
     Primitive primitive(scene_snapshot_batch::Rect full,const WorldUniform &state,
             const scene_source::WorldGeometry &mesh,unsigned triangle) {
@@ -9353,22 +9388,13 @@ public:
             if (reversed ? area.low()>0 : area.high()<0) return {};
             if (area.low()<=0 && area.high()>=0) return result;
         }
-        std::array<float,2> lo,hi;
-        for (unsigned axis=0;axis<2;++axis) {
-            // Fixed-point GS positions can truncate down by one subpixel.
-            const auto bias=double(state.xy_kind[axis])/16;
-            lo[axis]=float(std::min({(*a)[axis].low(),(*b)[axis].low(),(*c)[axis].low()})-bias-1.0/16);
-            hi[axis]=float(std::max({(*a)[axis].high(),(*b)[axis].high(),(*c)[axis].high()})-bias);
-        }
-        const auto center=state.rect[0]*0.5f;
-        lo[0]=std::fma(lo[0]-center,state.rect[3],center);
-        hi[0]=std::fma(hi[0]-center,state.rect[3],center);
-        result.footprint.bounds=clamp_world_sample_bounds(full,state,lo,hi);
+        result.footprint.bounds=raster_box(full,state,*a,*b,*c);
         if constexpr (bounds_only)return result;
 
         // Include GS truncation, the aperture/viewport f32 operations and
         // reserve a quarter pixel for raster rounding. Only unclipped
         // vertices may participate in a shared-edge proof.
+        const auto center=state.rect[0]*0.5f;
         const std::array<double,2> extent{state.parameters[1],state.rect[2]};
         const std::array density{extent[0]/state.rect[0],extent[1]/state.rect[1]};
         result.footprint.inside=true;
@@ -10717,8 +10743,8 @@ bool field_rectangle_chart(const WorldDrawParameters &state,const scene_source::
            camera.view[2][3]==0 && camera.view[3][3]==1;
 }
 
-// Reuse the sampled snapshot projection for small triangle meshes, including
-// rigid HiP programs. Deformed or expanded positions need their full scissor.
+// Bound rigid HiP meshes without walking all of their triangles. Small batches
+// use per-triangle bounds; deformed or expanded positions need their scissor.
 // Every admitted primitive uses the same mesh source and evaluated uniforms
 // as the draw below, including a change of resource at the sampled time.
 std::optional<scene_snapshot_batch::Rect> projected_triangle_writes(const WorldInstance &node,
@@ -10727,19 +10753,20 @@ std::optional<scene_snapshot_batch::Rect> projected_triangle_writes(const WorldI
     using Box=scene_snapshot_batch::Rect;
     using Topology=scene_source::WorldTopology;
     const auto &mesh=*node.mesh->source;
-    if(sample.object.space==scene_source::WorldSpace::particle || node.mesh->count>24 || !WorldSnapshotProjection::supports(state) ||
+    if(sample.object.space==scene_source::WorldSpace::particle || !WorldSnapshotProjection::supports(state) ||
        (mesh.topology!=Topology::triangles && mesh.topology!=Topology::strip && mesh.topology!=Topology::fan))return {};
     std::optional<WorldSnapshotProjection> projection;
     if (model.info[1]) {
         if (!WorldSnapshotProjection::supports(state,model))return {};
         projection.emplace(state,model);
     } else {
-        if (sample.object.space!=scene_source::WorldSpace::world || !node.mesh->unit_w ||
+        if (node.mesh->count>24 || sample.object.space!=scene_source::WorldSpace::world || !node.mesh->unit_w ||
             !WorldSnapshotProjection::supports_field(state,camera))return {};
         projection.emplace(state,camera);
     }
     const auto &s=node.scissor;
     const Box scissor{s[0],s[1],s[2],s[3]};
+    if (node.mesh->count>24)return projection->rigid_bounds(scissor,state,*node.mesh);
     Box area{};
     for(unsigned i=0;i<node.mesh->count/3;++i) {
         const auto part=projection->primitive<true>(scissor,state,mesh,i).footprint.bounds;
