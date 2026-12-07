@@ -5,6 +5,7 @@ void native_surface_capture_pixels() {
     using namespace live;
     constexpr unsigned logical_w=640,logical_h=448;
     const auto sample=[](unsigned x,unsigned y,unsigned bank) {
+        if(x>100 && x%32<4 && y>150)return 0u;
         return ((x*13u+bank*37u)&255u)|(((y*17u+bank*61u)&255u)<<8)|
             (((x/256u+y/256u+bank*89u+31u)&255u)<<16);
     };
@@ -196,6 +197,62 @@ void native_surface_capture_pixels() {
             for(unsigned channel=0;channel<3;++channel)
                 expected|=at1::backdrop::surround_sample((edge>>(channel*8))&255u,channel,fade)<<(channel*8);
             need(read_sample(band_color.color,x,y)==expected,"backdrop band changed its authored surround ramp");
+        }
+        // The logical capture is the same immutable image as the guest's
+        // ordinary RGB24 TIM2 descriptor. Compare the full target through
+        // ordinary sprite addressing, TEXA, tint and both filtering modes.
+        constexpr auto source_top=192u;
+        const auto padding=wide ? ::at1::backdrop::band_padding : 0u;
+        std::vector<std::uint8_t> band_bytes(1024u*32u*3u);
+        for(unsigned y=0;y<32;++y)for(unsigned x=0;x<1024;++x) {
+            const int column=int(x)-int(padding);
+            const auto pixel=(*guest)[(source_top+y)*logical_w+std::clamp(column,0,int(logical_w-1))];
+            for(unsigned k=0;k<3;++k) {
+                unsigned channel=(pixel>>(8*k))&255u;
+                if(padding && unsigned(column)>=logical_w)channel=::at1::backdrop::surround_sample(
+                    channel,k,column<0 ? unsigned(-column-1) : unsigned(column)-logical_w);
+                band_bytes[(1024*y+x)*3+k]=std::uint8_t(channel);
+            }
+        }
+        constexpr unsigned band_object=0xadec20;
+        gpu::publish_image({{band_object,0,0},1024,32,PSMCT24,band_bytes});
+        DisplaySource band_display{};band_display.native_color=resources->colors[1].value;
+        const auto reset=std::make_shared<const std::vector<std::uint32_t>>(logical_w*logical_h,0x5f3b17u);
+        const auto poison=std::vector<std::uint8_t>(band_bytes.size(),241);
+        for(bool linear:{false,true}) {
+            band_state.texa=0x8000000080ull | (linear ? 1ull<<15 : 0);
+            band_context.test=1u|(6u<<1)|(32u<<4);
+            band_context.tex1=linear ? 1u<<5 : 0u;
+            band_context.clamp=1u|(1u<<2);
+            ++renderer::g_setup_generation;
+            for(bool native:{false,true}) {
+                gpu::upload_surface_pixels(band_display.native_color,logical_w,logical_h,reset,true,{});
+                const auto v=gpu::make_sprite({1728.25,1826.5,639.5,37.25,.5+padding,.5,640.,32.},0x80408072u);
+                if(native) {
+                    gpu::publish_image({{band_object,0,0},1024,32,PSMCT24,poison});
+                    gpu::draw_raster_band(band_state,v.data(),{all.raster,source_top,padding,display::RasterGrid::guest,all.storage});
+                }
+                else gpu::draw(band_state,v.data(),2,{band_context.tex0,{band_object,0,0},{}},0);
+                auto &out=native ? retained : uploaded;
+                need(gpu::display(band_display,out,image_w,image_h),"cannot read tinted backdrop band");
+            }
+            need(uploaded==retained,"guest-grid captured band differs from ordinary GS texture sampling");
+            if(linear) {
+                // Frame restores discard the producer capture. Saving needs
+                // only the last published band in its original image format.
+                ps2::state::Writer saved;
+                gpu::image_state(saved);
+                gpu::publish_image({{band_object,0,0},1024,32,PSMCT24,poison});
+                ps2::state::Reader restored(saved.out.data(),saved.out.size());
+                gpu::image_state(restored);
+            }
+            gpu::upload_surface_pixels(band_display.native_color,logical_w,logical_h,reset,true,{});
+            need(gpu::display(band_display,retained,image_w,image_h) && retained!=uploaded,
+                 "the tinted band did not draw over the control image");
+            const auto v=gpu::make_sprite({1728.25,1826.5,639.5,37.25,.5+padding,.5,640.,32.},0x80408072u);
+            gpu::draw(band_state,v.data(),2,{band_context.tex0,{band_object,0,0},{}},0);
+            need(gpu::display(band_display,retained,image_w,image_h) && retained==uploaded,
+                 "later descriptor reader lost the captured band");
         }
         gpu::publish_display(owner.turn(4,{true,0x806b2517u,0x5678u}));
         const auto tail=gpu::capture_span({resources,resources->colors[0],at1::backdrop::tile_count-1,1});

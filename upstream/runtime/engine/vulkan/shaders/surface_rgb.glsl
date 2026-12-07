@@ -22,7 +22,7 @@ void main() {
     if ((source_chart.z & 0x80000000u) != 0u) {
         source_pixel = ivec2(projection.table[column], projection.table[width + y]);
     }
-    uint fade = source_chart.z & 0x7fffffffu;
+    uint fade = source_chart.z & 255u;
     if (uint(x) < source_chart.x || fade == 0u) {
         color = read_rgb(source_pixel, source_chart.x);
     } else {
@@ -36,4 +36,12 @@ void main() {
             color = vec4(vec3((rgb * (fade - weight) + surround * weight) / fade) / 255.0, 0.0);
         }
     }
+    // A logical backdrop band is itself a PSMCT24 texture. Its decoded
+    // alpha is an input to filtering and to the later GS color operation.
+    if ((source_chart.z & 0x40000000u) != 0u) {
+        uint alpha=(source_chart.z>>8u)&255u;
+        if ((source_chart.z&65536u)!=0u && all(equal(color.rgb,vec3(0.0)))) alpha=0u;
+        color.a=float(alpha)/255.0;
+    }
+
 }

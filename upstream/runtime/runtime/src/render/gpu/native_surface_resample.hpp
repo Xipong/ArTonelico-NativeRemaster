@@ -29,7 +29,8 @@ class SurfaceResampler {
     At1VkDescriptorSetLayout layout_{}, color_layout_{}, depth_layout_{};
     At1VkRenderPipeline rgb_pipeline_{};
     At1VkDescriptorSetLayout rgb_layout_{};
-    At1VkRenderPipeline rgb_words_pipeline_{};
+    At1VkRenderPipeline rgb_words_pipeline_{},band_pipeline_{};
+    At1VkDescriptorSetLayout band_layout_{};
     At1VkDescriptorSetLayout rgb_words_layout_{};
     std::uint64_t restore_buffer_limit_{};
     NativeParameterArena<12,At1VkBufferUsage_Uniform|At1VkBufferUsage_Storage> parameters_{"native surface resize"};
@@ -39,6 +40,8 @@ class SurfaceResampler {
         unsigned width{},height{},source_width{},source_height{};
         float source_scale{},target_scale{};
         ::at1::backdrop::CaptureChart guest_capture{};
+        bool band{};
+        unsigned top{},padding{},texa{};
         bool operator==(const ProjectionKey &) const = default;
     };
     struct Projection {
@@ -46,7 +49,7 @@ class SurfaceResampler {
         NativeBufferSlice slice{};
         unsigned first{},end{};
     };
-    std::array<Projection,4> projections_{}; // native, centered native, physical and guest-grid capture
+    std::array<Projection,4+::at1::backdrop::height/::at1::backdrop::band_height> projections_{}; // Four surface charts, then one guest chart per band.
     static void record_rgb(At1VkEncoder encoder,At1VkTexture destination,
                            At1VkRenderPipeline pipeline,At1VkDescriptorSet group,
                            unsigned first,unsigned end,unsigned height,
@@ -155,11 +158,11 @@ class SurfaceResampler {
         at1VkRenderPassEnd(pass);
     }
     void require_ready(At1VkDevice device) const {
-        if(device_!=device || !pipeline_ || !rgb_pipeline_ || !rgb_words_pipeline_)
+        if(device_!=device || !pipeline_ || !rgb_pipeline_ || !rgb_words_pipeline_ || !band_pipeline_)
             throw std::logic_error("native surface programs must be prepared before recording");
     }
     void initialize_rgb(At1VkDevice device,At1VkRenderPipeline &pipeline,At1VkDescriptorSetLayout &layout,
-                        At1VkStringView entry_point,At1VkDescriptorType source_type) {
+                        At1VkStringView entry_point,At1VkDescriptorType source_type,bool alpha=false) {
         if(device_!=device) {reset();device_=device;}
         if(pipeline && layout)return;
         if(!rgb_module_)rgb_module_=at1VkLoadShaderProgram(device,At1VkShaderProgram_SurfaceRgb);
@@ -170,6 +173,7 @@ class SurfaceResampler {
         auto target=AT1_VK_COLOR_TARGET_STATE_INIT;
         target.format=At1VkTextureFormat_RGBA8Unorm;
         target.writeMask=At1VkColorWriteMask_Red|At1VkColorWriteMask_Green|At1VkColorWriteMask_Blue;
+        if(alpha)target.writeMask=At1VkColorWriteMask_All;
         auto fragment=AT1_VK_FRAGMENT_STATE_INIT;
         fragment.module=module;fragment.entryPoint=entry_point;
         fragment.targetCount=1;fragment.targets=&target;descriptor.fragment=&fragment;
@@ -233,11 +237,12 @@ public:
     };
     ~SurfaceResampler(){reset();}
     void prepare(At1VkDevice device) {
-        if(device_==device && pipeline_ && rgb_pipeline_ && rgb_words_pipeline_)return;
+        if(device_==device && pipeline_ && rgb_pipeline_ && rgb_words_pipeline_ && band_pipeline_)return;
         reset();device_=device;
         try {
             initialize(device);
             initialize_rgb(device,rgb_pipeline_,rgb_layout_,{"fragment",8},At1VkDescriptor_SampledImage);
+            initialize_rgb(device,band_pipeline_,band_layout_,{"fragment",8},At1VkDescriptor_SampledImage,true);
             initialize_rgb(device,rgb_words_pipeline_,rgb_words_layout_,{"words",5},At1VkDescriptor_StorageBuffer);
             auto limits=AT1_VK_LIMITS_INIT;
             if(at1VkDeviceGetLimits(device,&limits)!=At1VkStatus_Success)
@@ -262,6 +267,8 @@ public:
         if(rgb_pipeline_)at1VkRenderPipelineRelease(rgb_pipeline_);
         if(rgb_words_layout_)at1VkDescriptorSetLayoutRelease(rgb_words_layout_);
         if(rgb_words_pipeline_)at1VkRenderPipelineRelease(rgb_words_pipeline_);
+        if(band_pipeline_)at1VkRenderPipelineRelease(std::exchange(band_pipeline_,nullptr));
+        if(band_layout_)at1VkDescriptorSetLayoutRelease(std::exchange(band_layout_,nullptr));
         layout_=nullptr;pipeline_=nullptr;device_=nullptr;
         restore_buffer_limit_=0;
         rgb_layout_=nullptr;rgb_pipeline_=nullptr;
@@ -340,6 +347,20 @@ public:
             0.f,target.x_scale,capture});
         record_projected(device,encoder,destination,source,map,surround,clear);
     }
+    // The immutable RGB24 texture consumed by an ordinary GS sprite. Keep
+    // wrap, point/linear filtering and TEXA-before-interpolation in its usual
+    // decoded image sampler.
+    void band(At1VkDevice device,At1VkEncoder encoder,At1VkTexture destination,
+              RgbSource source,::at1::backdrop::CaptureChart capture,unsigned width,
+              unsigned top,unsigned padding,unsigned texa) {
+        const auto &map=projection(device,{width,::at1::backdrop::band_height,source.width,source.height,
+            0.f,1.f,capture,true,top,padding,texa});
+        const auto group=source.binding.get(source.image,map.slice.buffer,map.slice.offset,[&] {
+            return bind_rgb(device,band_layout_,nullptr,source.image,map);
+        });
+        record_rgb(encoder,destination,band_pipeline_,group,0,width,map.key.height,
+            std::array<std::uint8_t,4>{});
+    }
 private:
     // Find an affine fixed-point map whose *clamped, rounded* results match
     // the original float projection at every pixel. Each observation constrains
@@ -370,7 +391,7 @@ private:
     Projection &projection(At1VkDevice device,ProjectionKey key) {
         const bool captured=key.source_scale!=0.f;
         const bool guest=key.guest_capture.scale!=0;
-        auto &cached=projections_[guest ? 3 : captured ? 2 : unsigned(key.target_scale!=1.f)];
+        auto &cached=projections_[key.band ? 4+key.top/::at1::backdrop::band_height : guest ? 3 : captured ? 2 : unsigned(key.target_scale!=1.f)];
         if(cached.slice.buffer && cached.key==key)return cached;
         constexpr auto fade=::at1::backdrop::surround_fade;
         constexpr auto color=::at1::backdrop::surround_color;
@@ -394,12 +415,13 @@ private:
         const int xmin=captured ? 0 : -int(1+fade);
         const int xmax=captured ? int(key.source_width)-1 : int(key.source_width+fade);
         const unsigned sample_words=guest ? key.source_width+key.source_height : 0;
-        const Axis ax=project_axis(key.width,key.source_width*ratio/key.width,xmin,xmax,sx,sample_words);
+        const Axis ax=key.band ? Axis{1,-int(key.padding),0,0} : project_axis(key.width,key.source_width*ratio/key.width,xmin,xmax,sx,sample_words);
         const unsigned x_words=ax[2]<0 ? key.width : 0;
-        const Axis ay=project_axis(key.height,double(key.source_height)/key.height,0,int(key.source_height)-1,sy,sample_words+x_words);
+        const Axis ay=key.band ? Axis{1,int(key.top),0,0} : project_axis(key.height,double(key.source_height)/key.height,0,int(key.source_height)-1,sy,sample_words+x_words);
         std::array<std::uint32_t,12> header{};
         std::memcpy(header.data(),ax.data(),sizeof(ax));std::memcpy(header.data()+4,ay.data(),sizeof(ay));
         header[8]=key.source_width;header[9]=key.source_height;header[10]=(captured ? 0 : fade) | (guest ? 0x80000000u : 0u);
+        if(key.band)header[10]=0xc0000000u | (key.texa<<8) | (key.padding ? fade : 0u);
         header[11]=color[0]|(color[1]<<8)|(color[2]<<16);
         NativeBufferSlice slice{};
         if(!sample_words && !x_words && ay[2]>=0) {

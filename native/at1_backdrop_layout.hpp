@@ -1,6 +1,9 @@
 #pragma once
 #include <algorithm>
 #include <array>
+#include <cstdint>
+#include <cstring>
+#include <vector>
 
 namespace at1::backdrop {
 inline constexpr unsigned width=640,height=448,tile=16,band_height=32;
@@ -37,4 +40,24 @@ constexpr unsigned surround_sample(unsigned edge,unsigned channel,unsigned dista
     const auto fade=std::min(distance,surround_fade);
     return (edge*(surround_fade-fade)+surround_color[channel]*fade)/surround_fade;
 }
+// Row-major RGB24 is the published descriptor representation; the original
+// buffer and the retained GPU capture both store 16x16 tiles in row order.
+inline std::vector<std::uint8_t> linear_image(const std::uint8_t *tiles,unsigned rows,unsigned stride,unsigned side) {
+    std::vector<std::uint8_t> result(std::size_t(stride)*rows*pixel_bytes);
+    for(unsigned row=0;row<rows;++row) {
+        auto *line=result.data()+std::size_t(row)*stride*pixel_bytes;
+        for(unsigned col=0;col<columns;++col) {
+            const auto offset=((row/tile)*columns+col)*tile_bytes+(row%tile)*tile*pixel_bytes;
+            std::memcpy(line+(side+col*tile)*pixel_bytes,tiles+offset,tile*pixel_bytes);
+        }
+        for(unsigned x=0;x<side;++x)for(unsigned c=0;c<pixel_bytes;++c) {
+            line[pixel_bytes*x+c]=surround_sample(line[pixel_bytes*side+c],c,side-1-x);
+            line[pixel_bytes*(width+side+x)+c]=surround_sample(line[pixel_bytes*(width+side-1)+c],c,x);
+        }
+        for(unsigned x=width+2*side;x<stride;++x)
+            std::memcpy(line+pixel_bytes*x,line+pixel_bytes*(width+2*side-1),pixel_bytes);
+    }
+    return result;
+}
+
 }

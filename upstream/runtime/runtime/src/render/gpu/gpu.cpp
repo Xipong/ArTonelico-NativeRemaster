@@ -746,6 +746,15 @@ struct Range {
 
 namespace owned_image=hw::native_image;
 owned_image::Registry g_native_images;
+// Descriptor one outlives its last band sprite. Generic image consumers and
+// checkpoints require the original publication, including edits after capture.
+// Retain just its immutable tile mapping, independent of display/GPU lifetime.
+struct PendingBandImage {
+    std::shared_ptr<const ::at1::display_resources::CapturePixels> tiles;
+    unsigned top{},width{},padding{};
+};
+PendingBandImage g_band_image;
+void materialize_band_image();
 std::map<owned_image::Texture::Key,std::weak_ptr<const owned_image::Texture>> g_image_bindings;
 using PaletteViewKey=std::array<std::uint64_t,7>;
 struct PaletteView {
@@ -3151,7 +3160,8 @@ static bool draw_impl(const State &st, const Vertex *v, int count, const at1::hu
     }
     b.setup_serial = cache.serial;
     if (cache.mip[0]) ++(cache.mip_top ? g_mip_shapes : g_filter_shapes);
-    mark_scene_static_material(setup,rec,count,bool(source_image.texture));
+    mark_scene_static_material(setup,rec,count,bool(source_image.texture) ||
+        (band && band.grid==::at1::display_resources::RasterGrid::guest));
     rec[0] = material_index;
     rec[2] = static_cast<std::uint32_t>(minx) | (static_cast<std::uint32_t>(miny) << 16);
     rec[3] = static_cast<std::uint32_t>(maxx) | (static_cast<std::uint32_t>(maxy) << 16);
@@ -3198,7 +3208,12 @@ void draw(const State &st, const Vertex *v, int count, const at1::hud_source::Te
 }
 void draw_raster_band(const State &state,const Vertex *vertices,
                       const ::at1::display_resources::RasterBand &band) {
-    draw_impl(state,vertices,2,{},0,band);
+    auto sampled=band;
+    if(sampled.tiles) {
+        const auto tex0=state.ctx[(state.prim>>9)&1u].tex0;
+        g_band_image={std::move(sampled.tiles),sampled.top,1u<<unsigned((tex0>>26)&15u),sampled.padding};
+    }
+    draw_impl(state,vertices,2,{},0,sampled);
 }
 
 std::optional<scene_source::RoomViewport> room_viewport(const Context &context) {
@@ -3342,6 +3357,7 @@ bool publish_image_step(const at1_tim2_transfer::Upload &source,std::vector<std:
     }
     if(!cursor.advance())return false;
     if(!cursor.result())throw std::runtime_error("Cannot publish native image resource");
+    if(source.source==at1_tim2_transfer::SourceIdentity{::at1::backdrop::descriptor,0,0})g_band_image={};
     if(++g_image_publications==64) {
         std::erase_if(g_image_bindings,[](const auto &entry){return entry.second.expired();});
         std::erase_if(g_palette_views,[](const auto &entry){return entry.second.source.expired();});
@@ -3355,6 +3371,7 @@ void retire_images(std::span<const std::uint64_t> objects) {
     // removes the revision from future lookups.
     bool changed=false;
     for (auto object:objects) {
+        if(!object || object==::at1::backdrop::descriptor)g_band_image={};
         if (object) changed|=g_native_images.release_object_ordered(object,[] {});
         else changed|=g_native_images.release_if_ordered([](const auto &key) {
             return !(key.object&at1_tim2_transfer::kNativeSourceBit);
@@ -3375,6 +3392,7 @@ bool select_palette(const scene_source::PaletteSource &source) {
 
 void image_state(ps2::state::Stream &state,at1_tim2_transfer::Publications *receipts,
                  bool (*legacy)(const at1_tim2_transfer::Upload &)) {
+    if(state.saving() && g_band_image.tiles)materialize_band_image();
     auto images=state.saving() ? g_native_images.snapshot() : std::vector<owned_image::SavedImage>{};
     // renderer::state transfers checkpoint ownership while the EE is stopped.
     // A resident image may already have been invalidated for later guest draws.
@@ -3398,7 +3416,7 @@ void image_state(ps2::state::Stream &state,at1_tim2_transfer::Publications *rece
         if(state.loading() && receipts && ready)restored.remember(value);
     });
     if(state.loading()) {
-        g_native_images.restore(images);g_image_bindings.clear();g_palette_views.clear();
+        g_band_image={};g_native_images.restore(images);g_image_bindings.clear();g_palette_views.clear();
         if(receipts)*receipts=std::move(restored);
     }
 }

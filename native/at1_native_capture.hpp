@@ -14,9 +14,12 @@ using RasterLease=std::shared_ptr<const ps2::renderer::gpu::hw::CapturedSceneCol
 
 // A band draw samples a rectangle of the immutable captured color while
 // retaining the original band geometry and material state.
+struct CapturePixels;
 struct RasterBand {
     RasterLease raster;
     unsigned top{},padding{};
+    RasterGrid grid{RasterGrid::physical};
+    std::shared_ptr<const CapturePixels> tiles{};
     explicit operator bool() const noexcept { return bool(raster); }
     bool valid() const noexcept {
         return raster && top<backdrop::height && top%backdrop::band_height==0 &&

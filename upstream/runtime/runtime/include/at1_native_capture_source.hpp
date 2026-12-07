@@ -80,6 +80,7 @@ inline void capture_native_span(Cpu &c,const CaptureBinding &binding) {
     const auto result=consumer(request);
     const auto bytes=result.rgb();
     if(bytes.size()!=count*tile_bytes)throw std::runtime_error("native capture was not accepted");
+    if(!first)at1_backdrop_source::end_current_capture();
     at1_backdrop_source::backdrop_capture.append(request,base,result,menu);
     // The entire span completed on the same EE slice. Publish the ordered
     // RAM write once, including every registered page that it intersects.

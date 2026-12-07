@@ -2733,7 +2733,7 @@ struct LOp {
     std::shared_ptr<scene_source::WorldUvValue> world_uv;
     std::shared_ptr<const SceneSurfaceValue> surface;
     std::shared_ptr<const std::vector<std::uint32_t>> rgb24;
-    ::at1::display_resources::RasterLease sampled_color;
+    ::at1::display_resources::RasterBand sampled_color;
     ::at1::display_resources::RasterLease rgb24_raster;
     bool rgb24_surround=false;
     ::at1::display_resources::RasterGrid rgb24_grid{};
@@ -6737,7 +6737,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
     bool pending_backdrop = false, pending_color_overwrite=false, pending_rgb_overwrite=false;
     std::size_t backdrop_at=~std::size_t(0);
     const auto emit = [&](bool snapshot, Gen *bank = nullptr,
-                          const ::at1::display_resources::RasterLease &capture={}) {
+                          const ::at1::display_resources::RasterBand &capture={}) {
         if (pending == LV.runs.size()) return;
         LOp &o = push_op(LOp::Draw, SC.gen.get());
         o.destination_snapshot=std::any_of(LV.runs.begin()+pending,LV.runs.end(),
@@ -7028,7 +7028,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
         w[51]=attachment_color ? attachment_color : unsigned(backdrop_draw || depth_snapshot_only);
         w[52] = material.mip_policy;
         if(replacement)std::ranges::copy(replacement.descriptor,w+kHwReplacement);
-        if (band) {
+        if (band && band.grid==::at1::display_resources::RasterGrid::physical) {
             w[41]=4194304u;
             w[44]=band.top;
             w[45]=band.padding;
@@ -7400,7 +7400,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
         // physical scissor and execute the ordinary unconditional Z write.
         const bool full_exact_depth_write=solid_depth && SC.x_scale==1.f && LV.vertices.size()==vertex_begin+6 &&
             !sc[0] && !sc[1] && sc[2]==SC.width && sc[3]==SC.height;
-        emit(feedback,bank_copy,band.raster); // source and destination bindings have independent ownership
+        emit(feedback,bank_copy,band); // source and destination bindings have independent ownership
         if (feedback && (w[41]&kSurfaceOnlySource) && !copy_destination && primitive_kind==1)
             scene_sprite_destination(r,full_surface,sc,LV.ops.back().rect,0);
         if (snapshot) {
@@ -13551,6 +13551,31 @@ void materialize_shared_depth(At1VkEncoder encoder,SceneDepth &depth) {
 
 
 
+static std::shared_ptr<DecodedTexture> guest_band_texture(At1VkEncoder encoder,
+        const ::at1::display_resources::RasterBand &band,const std::uint32_t *setup) {
+    const auto &raster=*band.raster;
+    const auto [width,height]=source_texture_extent(setup);
+    if(height!=::at1::backdrop::band_height || width<::at1::backdrop::width || width>2048)
+        throw std::runtime_error("Invalid logical capture band extent");
+    const auto texa=(setup[20]&255u)|((setup[0]&32768u) ? 256u : 0u);
+    auto &entry=raster.bands.at(band.top/height);
+    if(entry.width==width && entry.padding==band.padding && entry.texa==texa && entry.image &&
+       (entry.receipt==live::LV.capture_receipt || entry.receipt->load(std::memory_order_acquire)))return entry.image;
+    auto texture=std::make_shared<DecodedTexture>();
+    auto desc=AT1_VK_TEXTURE_DESCRIPTOR_INIT;
+    desc.label=sv("logical RGB24 capture band");
+    desc.format=At1VkTextureFormat_RGBA8Unorm;desc.size={width,height,1};
+    desc.usage=At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_TextureBinding;
+    texture->texture=at1VkDeviceCreateTexture(live::LV.ctx.device,&desc);
+    if(!texture->texture)throw std::runtime_error("Cannot allocate logical capture band");
+    texture->bytes=std::uint64_t(width)*height*4;
+    live::surface_resampler.band(live::LV.ctx.device,encoder,texture->texture,
+        {raster.logical_w,raster.logical_h,nullptr,raster.color,raster.rgb_binding},
+        {raster.width,raster.height,raster.scale,raster.x_scale},width,band.top,band.padding,texa);
+    entry={width,band.padding,texa,live::LV.pending_capture(),texture};
+    return texture;
+}
+
 static bool source_needs_decode(const std::uint32_t *setup,bool replacement) {
     if(!(setup[0]&2u) || replacement) return false;
     return !(setup[41]&(8u|4096u|4194304u));
@@ -14814,7 +14839,9 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                     }
                     if (compare_group==&op) binding.compare=z_compare[oi];
                     std::shared_ptr<DecodedTexture> texture;
-                    if (run.look.scene_rgba8) {
+                    const bool guest_band=draw.sampled_color && draw.sampled_color.grid==::at1::display_resources::RasterGrid::guest;
+                    if(guest_band)texture=guest_band_texture(enc,draw.sampled_color,setup);
+                    else if (run.look.scene_rgba8) {
                         const auto &replacement=std::get<std::shared_ptr<const ::at1::hd::Image>>(LV.material_sources[si]);
                         texture=native_texture_decoder.acquire_replacement(replacement,replacement_requires_exact_alpha(setup));
                     } else if (source_needs_decode(setup,run.look.scene_rgba8)) {
@@ -14827,7 +14854,7 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                             texture=native_texture_decoder.acquire(image_source(setup));
                         }
                     }
-                    const auto source=draw.sampled_color ? draw.sampled_color->color :
+                    const auto source=draw.sampled_color && !guest_band ? draw.sampled_color.raster->color :
                         draw.src ? (draw.src_frozen ? draw.src->source_snapshot : draw.src->color) : nullptr;
                     const bool destination_read=(run.look.native_compose && !setup[51]) || run.look.gs_source_over;
                     const auto *shadow=destination_read ? scene_shadow(g) : nullptr;
@@ -14858,8 +14885,8 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                     } else if (slot && *slot) {
                         binding.group=items[*slot-1].group;
                         hit=true;
-                    } else if (texture && texture->bytes>(1ull<<20)) {
-                        // Oversized textures remain caller-owned.
+                    } else if (guest_band || (texture && texture->bytes>(1ull<<20))) {
+                        // Capture generations and oversized textures remain caller-owned.
                         binding.group=create();
                         binding.owned=true;
                     } else {

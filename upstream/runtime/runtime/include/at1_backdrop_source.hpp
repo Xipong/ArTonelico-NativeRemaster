@@ -38,6 +38,7 @@ struct BackdropCapture {
     unsigned base{},next{};
     bool menu_density{};
     ram_revision::Proof contents{};
+    std::array<std::array<ram_revision::Proof,height/band_height>,2> band_contents{};
 
     void append(const ::at1::display_resources::CaptureSpan &span,unsigned buffer,
                 const ::at1::display_resources::CapturedTiles &capture,bool menu) {
@@ -52,7 +53,32 @@ struct BackdropCapture {
         next+=span.count;
     }
 };
-inline BackdropCapture backdrop_capture;
+inline BackdropCapture backdrop_capture,previous_capture;
+// 1348D0 copies current into old before starting another capture. Artwork
+// packing can also replace current. Either bank may then be edited by the EE.
+inline void end_current_capture() {
+    if(backdrop_capture.raster && backdrop_capture.next==tile_count)
+        previous_capture=std::move(backdrop_capture);
+    backdrop_capture={};
+}
+inline ::at1::display_resources::RasterLease captured_band(const ::at1::display_resources::Lease &resources,
+        unsigned base,unsigned band,bool old,std::shared_ptr<const ::at1::display_resources::CapturePixels> *tiles=nullptr) {
+    constexpr auto extent=width*band_height*3;
+    const auto offset=old ? old_offset : current_offset;
+    if(band>=height/band_height || base>kRamSize-offset-rgb_bytes)return {};
+    const auto address=base+offset+band*extent;
+    for(auto *capture:{&backdrop_capture,&previous_capture}) {
+        if(!resources || capture->resources!=resources || capture->base!=base || capture->next!=tile_count)continue;
+        if(capture->band_contents[unsigned(old)][band].check(address,extent,[&] {
+            const auto bytes=capture->tiles->read();
+            return bytes.size()==rgb_bytes && !std::memcmp(bytes.data()+band*extent,PS2_RAM+address,extent);
+        })) {
+            if(tiles)*tiles=capture->tiles;
+            return capture->raster;
+        }
+    }
+    return {};
+}
 struct PreparedBand {
     ::at1::display_resources::RasterBand source;
     unsigned stack{},record{};
@@ -154,7 +180,7 @@ inline ::at1::display_resources::RasterBand take_band(const Cpu &c,unsigned inde
     if(!prepared_band.source || index!=1 || (sp&15u) || sp>kRamSize-152 ||
        sp+48!=prepared_band.stack || record!=prepared_band.record) return {};
     const auto caller=ld64(sp+32);
-    if(caller!=0x134788 && caller!=0x134888) return {};
+    if(caller!=0x134724 && caller!=0x134788 && caller!=0x134888) return {};
     return std::exchange(prepared_band,{}).source;
 }
 
@@ -222,7 +248,7 @@ inline SurfacePixels surface_pixels;
 // Queued draws retain their own immutable operands. A checkpoint replacement
 // can restore the same stack and source addresses with different pixels.
 inline void retire_capture() {
-    backdrop_capture={};
+    backdrop_capture={};previous_capture={};
     prepared_band={};
     surface_pixels={};
 }
@@ -245,7 +271,7 @@ inline void pack_rgb(Cpu &c) {
     const auto address=pixels(current_offset,count*4);
     if(ram_address::offset(c.r[4].w[0])!=address)
         throw std::runtime_error("Native backdrop decoded image owner changed");
-    backdrop_capture={};prepared_band={};
+    end_current_capture();prepared_band={};
     note_ram_write(address,count*3);
     for(unsigned i=0;i<count;++i) {
         const auto *from=PS2_RAM+address+i*4;
@@ -256,27 +282,6 @@ inline void pack_rgb(Cpu &c) {
     // Charge the original 13427C pixel packer; removed transport has no work.
     c.budget-=(width*height/(tile*tile))*(64*29+5);c.pc=c.r[31].w[0];
 }
-inline std::vector<std::uint8_t> linear_image(unsigned address,unsigned rows,unsigned stride,unsigned side=0) {
-    std::vector<std::uint8_t> result(std::size_t(stride)*rows*3);
-    for(unsigned row=0;row<rows;++row) {
-        for(unsigned column=0;column<columns;++column) {
-            const auto tile_index=(row/tile)*columns+column;
-            const auto source=address+tile_index*tile_bytes+(row%tile)*tile*3;
-            std::memcpy(result.data()+(std::size_t(row)*stride+side+column*tile)*3,PS2_RAM+source,tile*3);
-        }
-        auto *line=result.data()+std::size_t(row)*stride*3;
-        for(unsigned x=0;x<side;++x) {
-            for(unsigned channel=0;channel<3;++channel) {
-                line[3*x+channel]=surround_sample(line[3*side+channel],channel,side-1-x);
-                line[3*(width+side+x)+channel]=surround_sample(line[3*(width+side-1)+channel],channel,x);
-            }
-        }
-        for(unsigned x=width+2*side;x<stride;++x)
-            std::memcpy(line+3*x,line+3*(width+2*side-1),3);
-    }
-    return result;
-}
-
 // Each bank has fourteen independent source bands. Publishing the next
 // descriptor must preserve its ordering, even when the EE has not changed
 // any of the bytes or the sampling chart used by the linear projection.
@@ -290,7 +295,7 @@ struct BandPixels {
             stride=view_width;side=padding;
         }
         proof.check(address,width*band_height*3,[&] {
-            bytes=linear_image(address,band_height,stride,side);
+            bytes=linear_image(PS2_RAM+address,band_height,stride,side);
             return true;
         });
         return bytes;
@@ -302,7 +307,7 @@ inline std::array<std::array<BandPixels,height/band_height>,2> band_pixels;
 // retains the authored tint, alpha, shift, clipping and ordered blend state.
 // The material at descriptor 1 names this immutable revision; no address
 // lookup connects the source image to the following draw.
-inline void publish_band(Cpu &c,unsigned band,bool old) {
+inline void publish_band(Cpu &c,unsigned band,bool old,bool immediate_draw=false) {
     require_source();
     if(band>=height/band_height || c.r[18].w[0]!=display)
         throw std::runtime_error("Native backdrop band operands changed");
@@ -316,11 +321,26 @@ inline void publish_band(Cpu &c,unsigned band,bool old) {
     const auto sp=c.r[29].w[0];
     const auto side=view_width==band_view_width && surround_band(sp)?band_padding:0;
     prepared_band={};
-    const auto raster=!old && backdrop_capture.menu_density && view_width==band_view_width && surrounds_ui(sp) ?
-        captured_backdrop(at1_display_source::owner.current(),address-current_offset-band*width*band_height*3) : nullptr;
-    if(raster) {
-        constexpr unsigned records=0xc3ee40;
-        prepared_band={{raster,band*band_height,side},sp,records+band*96};
+    using ::at1::display_resources::RasterGrid;
+    const auto base=address-(old?old_offset:current_offset)-band*width*band_height*3;
+    const auto resources=at1_display_source::owner.current();
+    constexpr unsigned records=0xc3ee40;
+    const auto record=records+band*96;
+    // A depth-limit dispatch can expose a checkpoint between publication and
+    // 111844. Publish normal guest bytes if that sprite is not the immediate
+    // authenticated reader of descriptor one.
+    if(immediate_draw && ld32(record+80)==1u) {
+        auto raster=!old && backdrop_capture.menu_density && view_width==band_view_width && surrounds_ui(sp) ?
+            captured_backdrop(resources,base) : nullptr;
+        const auto grid=raster ? RasterGrid::physical : RasterGrid::guest;
+        auto tiles=backdrop_capture.tiles;
+        if(!raster)raster=captured_band(resources,base,band,old,&tiles);
+        if(raster) {
+            prepared_band={{raster,band*band_height,side,grid,std::move(tiles)},sp,record};
+            at1_tim2_transfer::publications().objects[descriptor].image=true;
+        }
+    }
+    if(prepared_band.source) {
         c.r[2].d[0]=0;
         return;
     }

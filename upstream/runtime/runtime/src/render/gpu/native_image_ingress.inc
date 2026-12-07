@@ -29,8 +29,18 @@ TextureSelections g_texture_selections;
 
 void reset_native_images() {
     g_image_bindings.clear();g_native_images.clear();g_palette_views.clear();
-    g_image_publications=0;
+    g_image_publications=0;g_band_image={};
     at1_tim2_transfer::reset_publications();
+}
+
+void materialize_band_image() {
+    using namespace ::at1::backdrop;
+    const auto &band=g_band_image;
+    const auto bytes=band.tiles->read(); // already populated by the guest's ordered capture
+    if(bytes.size()!=rgb_bytes || band.top+band_height>height || band.width<width+2*band.padding)
+        throw std::logic_error("Invalid retained backdrop tile range");
+    auto pixels=linear_image(bytes.data()+band.top*width*pixel_bytes,band_height,band.width,band.padding);
+    publish_image({{descriptor,0,0},band.width,band_height,PSMCT24,pixels});
 }
 
 PaletteViewKey palette_view_key(const owned_image::Image &image,const scene_source::PaletteSource &source) {
@@ -81,6 +91,9 @@ owned_image::TextureLease bind_native_image(const std::uint32_t *s,const std::ui
     const auto extra_levels=selection.levels-1;
     if(extra_levels>selection.mips.size() || extra_levels>mip_sources.size())return refuse();
     std::copy_n(mip_sources.begin(),extra_levels,selection.mips.begin());
+    if(g_band_image.tiles && (selection.image.object==::at1::backdrop::descriptor ||
+       std::ranges::any_of(selection.mips,[](const auto &key){return key.object==::at1::backdrop::descriptor;})))
+        materialize_band_image();
     auto &entry=g_texture_selections.at(selection);
     const auto revision=g_native_images.image_generation();
     if (entry.revision==revision && entry.selection==selection)
