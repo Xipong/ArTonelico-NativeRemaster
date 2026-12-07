@@ -2078,6 +2078,9 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
         scene_snapshot_batch::Rect bounds;
     };
     using CanvasEvents=std::vector<CanvasEvent>;
+    static std::shared_ptr<const CanvasEvents> canvas_event(
+        const std::shared_ptr<const CanvasEvents> &,std::shared_ptr<const HeldCanvasInk>,
+        scene_snapshot_batch::Rect,std::int64_t);
     struct Canvas {
         std::shared_ptr<const HeldCanvasInk> ink;
         scene_snapshot_batch::Rect bounds;
@@ -2160,6 +2163,7 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
     std::uint64_t continuity{}, layout_generation{}, picture{};
     std::int64_t source_time_ns{};
     std::vector<visual_state::CameraBinding> camera_sources;
+    std::uint64_t roster_revision{};
     bool events_published{},fixed_lifetimes{};
     bool authored_only() const noexcept {return fixed_lifetimes && !events_published;}
     // A fixed source can later enter the live roster. Preserve the fixed
@@ -2555,6 +2559,7 @@ struct Gen {
         visual_dirty=false;
     }
     void defer_visual(std::shared_ptr<const OwnedScene> scene) {
+        if (!scene) throw std::runtime_error("Native deferred surface has no scene owner");
         auto &banks=depth_owner->pending_banks;
         const bool uses_depth=scene->uses_shared_source_depth();
         if (!uses_depth && visual_dirty && pending_visual->uses_shared_source_depth())
@@ -2711,6 +2716,7 @@ struct LOp {
     bool copy_color = true, copy_exact_depth = false; // Copy only; independent destination planes
     bool snapshot_shape = false; // Copy for one ordinary, unrelocated composition shape
     bool backdrop = false, clear_color = false, clear_depth = false;
+    std::uint32_t clear_rgba{}; // RGBA bytes as stored by the color attachment
     std::uint16_t snapshot_probe = 0;
     At1VkDescriptorSet canvas_group = nullptr;
     At1VkBuffer canvas_atlas{};
@@ -2949,8 +2955,9 @@ struct SceneWork {
     // An authored widget may emit several ordered pieces with the same logical owner.
     // Each occurrence needs its own visibility/content history, even when it overlaps.
     std::map<std::pair<at1::native_ui::VisualOwner,std::size_t>,CanvasRosterEntry> canvas_roster;
-    std::uint64_t visual_roster_revision{};
+    std::uint64_t visual_roster_revision{},closed_roster_revision{};
     OwnedScene::Chart visual_roster_chart{};
+    std::optional<std::int64_t> visual_roster_end;
     std::uint64_t motion_epoch{1}, motion_audit{};
     std::optional<VisualPublication> sealed_motion;
     std::weak_ptr<const OwnedScene> last_live_visual;
@@ -3656,6 +3663,8 @@ void reset_motion_proof() noexcept {
     for (auto &old:LV.retired) reset(*old);
     LV.visual_geometry.clear();LV.visual_compositions.clear();
     LV.visual_roster.clear();LV.canvas_roster.clear();LV.visual_roster_revision=0;LV.visual_roster_chart={};
+    LV.closed_roster_revision=0;
+    LV.visual_roster_end.reset();
 }
 
 // Advance the actual shared physical Z plane. A later draw or seal cannot
@@ -3715,6 +3724,7 @@ void motion_begin_native(Gen &g,const LOp &draw) {
     native->topology.clear();native->geometry_current=false;native->seed.reset();
     native->source_depth_initialized=false;native->authored_depth_actions=false;
     native->has_source_copy=false;native->source_time_ns=0;native->events_published=false;native->fixed_lifetimes=false;
+    native->roster_revision=0;
     native->continuity=LV.motion_epoch;native->picture=0;
     native->paint_owner.lifetime.reset();
     native->layout_generation=draw.picture_layout;
@@ -3917,7 +3927,8 @@ void publish_visual_scene(const LOp &op) {
     // recipe may promote a deferred tape without an ordinary live seal.
     const bool active_bank=publication==previous || op.source_live_bank || last_live.lock()==publication;
     const bool fixed_sample=!op.motion_epoch || (publication &&
-        (!active_bank || publication->continuity!=op.motion_epoch || publication->layout_generation!=op.picture_layout));
+        (!active_bank || publication->continuity!=op.motion_epoch || publication->layout_generation!=op.picture_layout ||
+            (publication->events_published && publication->roster_revision<=LV.closed_roster_revision)));
     if (!fixed_sample) LV.last_live_visual=publication;
     // A physical Screen writer may have already materialized the previous
     // composition and revoked its recipe. The selected color is then the
@@ -5800,7 +5811,7 @@ Gen *demand_chart(Gen &old) {
 }
 }
 
-static void scene_bind_target(const SceneBatch &b) {
+static void scene_bind_target(const SceneBatch &b,live::LOp **color_init=nullptr) {
     using namespace live;
     const auto refuse=[](const char *reason) { throw std::runtime_error(std::string("Native target: ")+reason); };
     const auto [logical_w,logical_h]=scene_target_extent(b);
@@ -5890,6 +5901,7 @@ static void scene_bind_target(const SceneBatch &b) {
                 initialize.surface_layout.color=!color_source;
                 initialize.surface_layout.depth=!depth_source;
                 initialize.picture_layout=authored_scene::layout.load(std::memory_order_acquire);
+                if(color_init && initialize.clear_color)*color_init=&initialize;
             } else {
                 throw std::runtime_error("Native target: surface was not initialized by its owner (color=" +
                     std::to_string(color_resource) + ", depth=" + std::to_string(depth_resource) +
@@ -5905,6 +5917,25 @@ static void scene_bind_target(const SceneBatch &b) {
 }
 
 void scene_display_target(const SceneBatch &target) {scene_bind_target(target);}
+
+void scene_clear_offscreen_rgba5551(const SceneBatch &target,std::uint32_t rgba) {
+    using namespace live;
+    if(!SC.on)throw std::runtime_error("Offscreen clear requires the native renderer");
+    LOp *initialize=nullptr;
+    scene_bind_target(target,&initialize);
+    if(!initialize && !writable_scene(SC.gen.get(),SceneForkReason::raster_color))
+        throw std::runtime_error("Cannot clear sealed offscreen color");
+    auto &g=*SC.gen;
+    pointer_color_write(g,target.input_source);
+    g.surface_layout.color=true;
+    g.surface_layout.depth=false;
+    auto &clear=initialize ? *initialize : push_op(LOp::Draw,&g);
+    // CT16 stores the high five RGB bits and the GS alpha bit in RGBA8.
+    // The full offscreen viewport covers the native attachment at any density.
+    clear.clear_rgba=rgba&0x80f8f8f8u;
+    clear.clear_color=true;
+    invalidate_surface_versions(true,false);
+}
 
 namespace {
 // These Upload allocations are immutable after publication. Queue order cannot change a
@@ -7980,6 +8011,19 @@ SceneAttachment scene_attachment_for_color(std::uint64_t resource) {
 void scene_visual_reset() noexcept { live::reset_motion_proof(); }
 
 void scene_visual_audit(std::uint64_t picture) noexcept { live::LV.motion_audit=picture; }
+
+void scene_close_visual_roster(std::int64_t game_ns) {
+    using namespace live;
+    if (!LV.visual_roster_revision || LV.visual_roster_end) return;
+    // A complete physical-only source replaces the independent composition
+    // at its authored time. Keep both histories for earlier sample requests.
+    LV.visual_roster_end=game_ns;
+    LV.closed_roster_revision=LV.visual_roster_revision;
+    for (auto &[key,entry]:LV.visual_roster)
+        entry.world.lifetime->retire(game_ns,false);
+    for (auto &[key,entry]:LV.canvas_roster)
+        entry.canvas.events=OwnedScene::canvas_event(entry.canvas.events,{},{},game_ns);
+}
 
 std::optional<VisualPublication> take_visual_scene(std::uint64_t picture,std::uint64_t layout,std::int64_t game_ns) {
     if(game_ns<0)throw std::invalid_argument("Visual publication requires authored game time");
@@ -11333,6 +11377,30 @@ void insert_retired_actions(std::vector<OwnedScene::Action> &actions,
     actions=std::move(merged);
 }
 
+constexpr std::int64_t visual_history_ns=2*visual_state::tick_ns;
+
+std::shared_ptr<const OwnedScene::CanvasEvents> OwnedScene::canvas_event(
+        const std::shared_ptr<const CanvasEvents> &prior,std::shared_ptr<const HeldCanvasInk> ink,
+        scene_snapshot_batch::Rect bounds,std::int64_t game_ns) {
+    const auto same=[](const CanvasEvent &a,const CanvasEvent &b) {
+        if(bool(a.ink)!=bool(b.ink))return false;
+        return !a.ink || (a.ink->content_key==b.ink->content_key &&
+            a.bounds.x==b.bounds.x && a.bounds.y==b.bounds.y && a.bounds.w==b.bounds.w && a.bounds.h==b.bounds.h);
+    };
+    const CanvasEvent next{game_ns,std::move(ink),bounds};
+    std::size_t first=0;
+    if(prior)while(first+1<prior->size() && (*prior)[first+1].activation_ns<=game_ns-visual_history_ns)++first;
+    const bool changed=!prior || prior->empty() || !same(prior->back(),next);
+    if(!changed && !first)return prior;
+    auto events=std::make_shared<CanvasEvents>();
+    if(prior)events->assign(prior->begin()+first,prior->end());
+    if(changed) {
+        if(!events->empty() && events->back().activation_ns==game_ns)events->back()=next;
+        else events->push_back(next);
+    }
+    return std::shared_ptr<const CanvasEvents>(std::move(events));
+}
+
 void OwnedScene::publish_events(std::int64_t game_ns) {
     if(game_ns<0)throw std::runtime_error("Visual owner publication has no game time");
     // The marker schedules the visual roster. The ordered source tape
@@ -11341,11 +11409,12 @@ void OwnedScene::publish_events(std::int64_t game_ns) {
     // Chart changes retire the roster. Resource changes within a chart are
     // exact-time owner events and retain the resources needed by the clock.
     const auto next_chart=chart();
+    const bool resumes=bool(std::exchange(LV.visual_roster_end,std::nullopt));
     const bool continuing=LV.visual_roster_chart==next_chart && LV.visual_roster_revision;
     if (LV.visual_roster_chart!=next_chart) {
         LV.visual_roster.clear();LV.canvas_roster.clear();LV.visual_roster_chart=next_chart;
     }
-    const auto revision=++LV.visual_roster_revision;
+    const auto revision=roster_revision=++LV.visual_roster_revision;
     const auto same_resource=[](const WorldInstance &a,const WorldInstance &b) {
         const auto &x=a.source.object;const auto &y=b.source.object;
         return a.mesh==b.mesh && a.material==b.material &&
@@ -11354,7 +11423,6 @@ void OwnedScene::publish_events(std::int64_t game_ns) {
             a.sampled_surface.generation==b.sampled_surface.generation && x.prim==y.prim && x.space==y.space &&
             ((!x.program && !y.program) || (x.program && y.program && x.program->program==y.program->program));
     };
-    constexpr std::int64_t history_ns=2*visual_state::tick_ns;
     for(std::size_t i=0;i<actions.size();++i) if(auto *world=std::get_if<World>(&actions[i])) {
         const auto &object=world->object->source.object;
         const std::pair key{object.lifetime,object.instance};
@@ -11363,30 +11431,30 @@ void OwnedScene::publish_events(std::int64_t game_ns) {
             object.birth_time.time_ns>=0 &&
             (object.birth_time.epoch!=prior->second.world.lifetime->epoch ||
              object.birth_time.time_ns>prior->second.world.lifetime->born_ns);
-        const bool same_lifetime=prior!=LV.visual_roster.end() && !new_birth &&
+        const bool same_lifetime=!resumes && prior!=LV.visual_roster.end() && !new_birth &&
             (prior->second.world.lifetime->retirement()>game_ns ||
              prior->second.world.lifetime->explicit_retirement);
         if(!same_lifetime) {
             world->initialize_lifetime();
-            // The first appearance of a local part in a continuing chart is
-            // an ordered composition event, not the actor's registration.
-            if(object.actor_local_revision && continuing && world->lifetime->born_ns<game_ns) {
+            // A local part or a freshly resumed roster joins at this
+            // publication, even when its guest registration predates it.
+            if((resumes || (object.actor_local_revision && continuing)) && world->lifetime->born_ns<game_ns) {
                 const auto &life=*world->lifetime;
                 world->lifetime=std::make_shared<WorldLifetime>(life.epoch,game_ns,
                     life.retirement(),false,life.explicit_retirement);
             }
             world->resources=std::make_shared<const WorldResourceEvent>(WorldResourceEvent{world->object,game_ns,{}});
-            // An omitted local part can return within the clock's history.
+            // An owner can return within the clock's history.
             // Retain its earlier non-overlapping interval and chart, rather
             // than rewriting the previous birth/death into the new one.
-            if(object.actor_local_revision && prior!=LV.visual_roster.end()) {
+            if((resumes || object.actor_local_revision) && prior!=LV.visual_roster.end()) {
                 const auto &previous=prior->second.world;
                 const auto &life=*previous.lifetime;
                 if(!life.explicit_retirement && life.epoch==world->lifetime->epoch &&
-                   life.retirement()<=world->lifetime->born_ns && life.retirement()>=game_ns-history_ns) {
+                   life.retirement()<=world->lifetime->born_ns && life.retirement()>=game_ns-visual_history_ns) {
                     auto history=std::make_shared<std::vector<World::Membership>>();
                     if(previous.prior_memberships)for(const auto &entry:*previous.prior_memberships)
-                        if(entry.life->retirement()>=game_ns-history_ns)history->push_back(entry);
+                        if(entry.life->retirement()>=game_ns-visual_history_ns)history->push_back(entry);
                     history->push_back({previous.lifetime,previous.resources,previous.object});
                     world->prior_memberships=std::move(history);
                 }
@@ -11402,7 +11470,7 @@ void OwnedScene::publish_events(std::int64_t game_ns) {
                 std::vector<const WorldResourceEvent *> retained;
                 for(auto event=world->resources.get();event;event=event->previous.get()) {
                     retained.push_back(event);
-                    if(event->activation_ns<=game_ns-history_ns)break;
+                    if(event->activation_ns<=game_ns-visual_history_ns)break;
                 }
                 std::shared_ptr<const WorldResourceEvent> history;
                 for(auto it=retained.rbegin();it!=retained.rend();++it)
@@ -11412,26 +11480,6 @@ void OwnedScene::publish_events(std::int64_t game_ns) {
         }
         LV.visual_roster.insert_or_assign(key,SceneWork::VisualRosterEntry{*world,i,revision});
     }
-    const auto canvas_events=[&](const std::shared_ptr<const CanvasEvents> &prior,
-                                 std::shared_ptr<const HeldCanvasInk> ink,scene_snapshot_batch::Rect bounds) {
-        const auto same=[](const CanvasEvent &a,const CanvasEvent &b) {
-            if(bool(a.ink)!=bool(b.ink))return false;
-            return !a.ink || (a.ink->content_key==b.ink->content_key &&
-                a.bounds.x==b.bounds.x && a.bounds.y==b.bounds.y && a.bounds.w==b.bounds.w && a.bounds.h==b.bounds.h);
-        };
-        const CanvasEvent next{game_ns,std::move(ink),bounds};
-        std::size_t first=0;
-        if(prior)while(first+1<prior->size() && (*prior)[first+1].activation_ns<=game_ns-history_ns)++first;
-        const bool changed=!prior || prior->empty() || !same(prior->back(),next);
-        if(!changed && !first)return prior;
-        auto events=std::make_shared<CanvasEvents>();
-        if(prior)events->assign(prior->begin()+first,prior->end());
-        if(changed) {
-            if(!events->empty() && events->back().activation_ns==game_ns)events->back()=next;
-            else events->push_back(next);
-        }
-        return std::shared_ptr<const CanvasEvents>(std::move(events));
-    };
     for(std::size_t i=0;i<actions.size();++i) if(auto *canvas=std::get_if<Canvas>(&actions[i])) {
         if(!canvas->owner)throw std::runtime_error("native visual canvas has no author identity");
         // Preserve the producer's draw order rather than collapsing repeated
@@ -11442,8 +11490,8 @@ void OwnedScene::publish_events(std::int64_t game_ns) {
             ++key.second;
             prior=LV.canvas_roster.find(key);
         }
-        canvas->events=canvas_events(prior==LV.canvas_roster.end() ? nullptr : prior->second.canvas.events,
-            canvas->ink,canvas->bounds);
+        canvas->events=canvas_event(prior==LV.canvas_roster.end() ? nullptr : prior->second.canvas.events,
+            canvas->ink,canvas->bounds,game_ns);
         LV.canvas_roster.insert_or_assign(key,SceneWork::CanvasRosterEntry{*canvas,i,revision});
     }
     std::vector<std::pair<std::size_t,Action>> retiring;
@@ -11452,7 +11500,7 @@ void OwnedScene::publish_events(std::int64_t game_ns) {
         if(entry.seen!=revision) {
             auto &life=*entry.world.lifetime;
             life.retire(game_ns,false);
-            if(life.retirement()<game_ns-history_ns) {at=LV.visual_roster.erase(at);continue;}
+            if(life.retirement()<game_ns-visual_history_ns) {at=LV.visual_roster.erase(at);continue;}
             // A retired draw can still be visible at a delayed display time.
             // Its camera owner may no longer be present in the EE seal.
             const auto &object=entry.world.object->source.object;
@@ -11466,8 +11514,8 @@ void OwnedScene::publish_events(std::int64_t game_ns) {
     for(auto at=LV.canvas_roster.begin();at!=LV.canvas_roster.end();) {
         auto &entry=at->second;
         if(entry.seen!=revision) {
-            entry.canvas.events=canvas_events(entry.canvas.events,{},{});
-            if(entry.canvas.events->back().activation_ns<game_ns-history_ns) {
+            entry.canvas.events=canvas_event(entry.canvas.events,{},{},game_ns);
+            if(entry.canvas.events->back().activation_ns<game_ns-visual_history_ns) {
                 at=LV.canvas_roster.erase(at);continue;
             }
             retiring.emplace_back(entry.ordinal,entry.canvas);
@@ -11971,6 +12019,7 @@ void OwnedScene::capture_fixed(const OwnedScene &source) {
     geometry=source.geometry; geometry_current=true; static_content_key=source.static_content_key;
     world_actions=source.world_actions;
     held_vertices.clear(); held_setups.clear(); topology.clear();
+    roster_revision=0;
     events_published=false; fixed_lifetimes=true; fixed_publication.reset();
     paint_owner.lifetime=source.paint_owner.lifetime;
     paint_owner.submitted_output.reset();
@@ -13389,6 +13438,7 @@ static void paint_source_bank(At1VkEncoder encoder,Gen &surface,bool observed) {
 // Independent color recipes leave both shared depth planes untouched.
 void materialize_visual_surface(At1VkEncoder encoder,Gen &surface,bool observed) {
     if (!surface.visual_dirty) return;
+    if (!surface.pending_visual) throw std::runtime_error("Missing visual surface owner");
     if (!surface.pending_visual->uses_shared_source_depth()) {
         paint_source_bank(encoder,surface,observed);
         return;
@@ -13580,7 +13630,7 @@ static void resolve_uniform_clears(std::span<live::LOp> ops,std::uint32_t upto,
         }
         case LOp::Draw: {
             if(op.motion_clear) { alpha=(*op.motion_clear)[3];ink=false;break; }
-            if(op.clear || op.clear_color) { alpha=0;ink=false; }
+            if(op.clear || op.clear_color) { alpha=std::uint8_t(op.clear_rgba>>24);ink=false; }
             if(op.motion_seed && op.full_rgb_overwrite && op.motion_epoch==LV.motion_epoch &&
                op.picture_layout && op.run_count==1 && alpha) {
                 const auto &run=LV.runs[op.run_first];
@@ -14747,6 +14797,10 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                 attachment.storeOp = At1VkStoreOp_Store;
             }
             if (op.clear_color || op.initialize_replaced_color) colors[0].loadOp=At1VkLoadOp_Clear;
+            if (const auto rgba=op.clear_rgba) {
+                colors[0].clearValue={double(rgba&255u)/255.,double((rgba>>8)&255u)/255.,
+                    double((rgba>>16)&255u)/255.,double(rgba>>24)/255.};
+            }
             if (op.clear_depth) colors[1].loadOp=At1VkLoadOp_Clear;
             At1VkRenderPassDepthStencilAttachment depth = AT1_VK_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
             depth.view = g.depth;

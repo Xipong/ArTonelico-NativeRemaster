@@ -41,6 +41,7 @@ void native_surface_feedback_pixels(bool measure_frames=false) {
         }
         const auto read=[&](unsigned plane=0) {
             hw::scene_prepare();
+            const auto width=unsigned(SC.gen->w),height=unsigned(SC.gen->h);
             std::vector<unsigned> result(std::size_t(width)*height);
             const auto buffer=gpu::make_buffer(result.size()*4,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
             const auto encoder=at1VkBeginEncoding(g_device);
@@ -253,8 +254,50 @@ void native_surface_feedback_pixels(bool measure_frames=false) {
         namespace offscreen=::at1::surface_resources;
         const auto capture=offscreen::create(0xade201,1,
             {256,256,display::ColorFormat::rgba5551,display::DepthFormat::unsigned32});
+        hw::scene_extent(width,height+32,logical_w,logical_h,wide,wide?.75f:1.f);
         constexpr unsigned capture_color=0x00d09028u;
-        gpu::publish_surface({capture,1,{0,0,256,256},{true,0x80000000u|capture_color,0},true});
+        constexpr unsigned authored=0x83d5972fu;
+        const auto turn=[&](unsigned rgba,bool initializing=false) {
+            gpu::publish_surface({capture,1,{0,0,256,256},{true,rgba,0},initializing});
+        };
+        turn(authored,true);
+        const auto captured=read();
+        need(std::ranges::all_of(captured,[](unsigned rgba) {return rgba==(0x80000000u|capture_color);}),
+             "offscreen clear did not retain the packed RGB and alpha bits");
+
+        constexpr unsigned expected_z=0xfa009abcu;
+        constexpr float expected_raster_z=.375f;
+        auto exact=AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT;
+        exact.view=SC.gen->depth_owner->integer;exact.loadOp=At1VkLoadOp_Clear;
+        exact.storeOp=At1VkStoreOp_Store;exact.clearValue.r=double(expected_z);
+        auto raster=AT1_VK_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
+        raster.view=SC.gen->depth;raster.depthLoadOp=At1VkLoadOp_Clear;
+        raster.depthStoreOp=At1VkStoreOp_Store;raster.depthClearValue=expected_raster_z;
+        auto pass=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;
+        pass.colorAttachmentCount=1;pass.colorAttachments=&exact;pass.depthStencilAttachment=&raster;
+        const auto encoder=at1VkBeginEncoding(g_device);
+        const auto seeded=at1VkEncoderBeginRenderPass(encoder,&pass);
+        need(bool(seeded),"seed both offscreen depth attachments");
+        at1VkRenderPassEnd(seeded);pc_material_test::submit(encoder);
+        SC.gen->depth_owner->native_write(false,expected_z);
+        turn(0);
+        need(std::ranges::all_of(read(),[](unsigned rgba) {return rgba==0;}),
+             "reused offscreen color did not clear to zero");
+        need(std::ranges::all_of(read(1),[](unsigned z) {return z==expected_z;}) &&
+             std::ranges::all_of(read(2),[expected_raster_z](unsigned z) {return z==std::bit_cast<unsigned>(expected_raster_z);}),
+             "offscreen color clear changed depth samples");
+
+        // A clipped clear still covers only its viewport. Both halves use
+        // the GS raster path to supply a reference for the attachment clear.
+        gpu::publish_surface({capture,1,{0,0,128,256},{true,authored,0},false});
+        const auto half=read();
+        const auto capture_width=unsigned(SC.gen->w);
+        const auto half_edge=scene_edge(128,capture_width,256);
+        for(unsigned i=0;i<half.size();++i)
+            need(half[i]==(i%capture_width<half_edge ? (0x80000000u|capture_color) : 0u),
+                 "offscreen partial clear wrote outside the authored viewport");
+        gpu::publish_surface({capture,1,{128,0,128,256},{true,authored,0},false});
+        need(read()==captured,"offscreen attachment clear differs from GS color rasterization");
         copy(capture->color.value,patch,PSMCT16S);
         wanted=pixels[0];
         for(unsigned y=top;y<top+rows;++y)for(unsigned x=left;x<left+step;++x)

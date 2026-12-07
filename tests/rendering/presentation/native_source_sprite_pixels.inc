@@ -85,6 +85,8 @@ static void hse_chart_events() {
     auto saved_canvas=std::move(LV.canvas_roster);
     const auto saved_chart=LV.visual_roster_chart;
     const auto saved_revision=LV.visual_roster_revision;
+    const auto saved_closed=std::exchange(LV.closed_roster_revision,0);
+    const auto saved_end=std::exchange(LV.visual_roster_end,std::nullopt);
     LV.visual_roster.clear();LV.canvas_roster.clear();LV.visual_roster_chart={};LV.visual_roster_revision=0;
     const auto part=[](std::uint64_t instance,std::uint64_t revision,float x,float u,std::uint8_t alpha) {
         auto value=std::make_shared<WorldInstance>();
@@ -151,8 +153,39 @@ static void hse_chart_events() {
         need(sample.model==expected.model && sample.uv_transform==expected.uv_transform &&
              sample.actor_opacity==expected.actor_opacity,"reappeared part must use the chart of its visible interval");
     }
+
+    LV.visual_roster.clear();LV.canvas_roster.clear();LV.visual_roster_chart={};LV.visual_roster_revision=0;
+    auto guest=std::make_shared<WorldInstance>(*new_head);
+    guest->source.object.actor_local_revision=0;
+    auto label=std::make_shared<HeldCanvasInk>();
+    label->content_key=17;
+    const auto field=[&](std::int64_t time) {
+        OwnedScene scene;scene.continuity=1;
+        scene.actions.emplace_back(OwnedScene::World(guest));
+        scene.actions.emplace_back(OwnedScene::Canvas{label,{0,0,1,1},{at1::native_ui::VisualProducer::menu_label,9,1},{}});
+        scene.publish_events(time);
+        return scene;
+    };
+    const auto before=field(500);
+    scene_close_visual_roster(550);
+    scene_close_visual_roster(575);
+    const auto after=field(600);
+    const auto &old_world=std::get<OwnedScene::World>(before.actions[0]);
+    const auto &returning=std::get<OwnedScene::World>(after.actions[0]);
+    need(old_world.visible(549) && !old_world.visible(550) && returning.visible(549) &&
+         !returning.visible(550) && !returning.visible(599) && returning.visible(600),
+         "a complete physical source ends the roster and a returning guest owner starts at the new publication");
+    need(before.roster_revision==LV.closed_roster_revision && after.roster_revision>LV.closed_roster_revision,
+         "resuming the roster does not make an older sealed bank continuous");
+    const auto &old_canvas=std::get<OwnedScene::Canvas>(before.actions[1]);
+    const auto &new_canvas=std::get<OwnedScene::Canvas>(after.actions[1]);
+    need(old_canvas.sample(549) && new_canvas.sample(549) && !new_canvas.sample(550) &&
+         !new_canvas.sample(599) && new_canvas.sample(600),
+         "Canvas history retains its earlier sample and the physical gap");
     LV.visual_roster=std::move(saved_roster);LV.canvas_roster=std::move(saved_canvas);
     LV.visual_roster_chart=saved_chart;LV.visual_roster_revision=saved_revision;
+    LV.closed_roster_revision=saved_closed;
+    LV.visual_roster_end=saved_end;
 }
 
 // Check the immutable inputs retained by two adjacent Screen paints. In this

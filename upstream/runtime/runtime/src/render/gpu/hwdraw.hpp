@@ -161,6 +161,7 @@ std::array<std::uint32_t,2> scene_target_extent(const SceneBatch &);
 std::optional<scene_source::RoomViewport> scene_room_viewport(std::uint64_t color,std::uint64_t depth,
                                                               unsigned width,unsigned height) noexcept;
 void scene_display_target(const SceneBatch &);
+void scene_clear_offscreen_rgba5551(const SceneBatch &,std::uint32_t rgba);
 void scene_surface_rgb24(std::uint64_t resource,unsigned width,unsigned height,
                          std::shared_ptr<const std::vector<std::uint32_t>> pixels,bool surround=false,
                          ::at1::display_resources::RasterLease raster={});
@@ -355,6 +356,7 @@ struct VisualPublication {
 // Visual evaluation is always active. Reset only at an owner/device boundary.
 void scene_visual_reset() noexcept;
 void scene_visual_audit(std::uint64_t picture) noexcept;
+void scene_close_visual_roster(std::int64_t game_time_ns);
 [[nodiscard]] std::optional<VisualPublication> take_visual_scene(std::uint64_t picture,std::uint64_t layout,std::int64_t game_time_ns);
 // This is the encoder callback width, not the per-submit admission limit.
 // The consumer hands over only a contiguous run with the same callback,
