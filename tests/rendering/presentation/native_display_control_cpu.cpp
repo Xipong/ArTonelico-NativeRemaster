@@ -61,7 +61,7 @@ std::optional<::at1::surface_resources::Turn> surface;
 scene_source::WorldDraw drawn;
 std::uint64_t sampled_surface{};
 std::vector<scene_source::WorldDraw> actor_draws;
-struct RoomSample {unsigned segment_member;std::uint64_t instance,tex0,camera;float fog;};
+struct RoomSample {unsigned segment_member;std::uint64_t instance,tex0,camera;float fog;std::uint32_t fog_color;};
 std::vector<RoomSample> room_draws;
 std::vector<std::array<std::uint64_t,3>> retained_draws;
 bool observe_retained{};
@@ -105,7 +105,7 @@ void draw_world_geometry(const MaterialState &state,scene_source::WorldDraw draw
                          const scene_source::WorldRoomView *room,std::uint64_t texture_surface) {
     if(room) {
         assert(camera && room->visibility && room->visibility->placement(room->member).instance==draw.instance);
-        room_draws.push_back({room->member,draw.instance,draw.tex0.value(),camera->sample,room->fog});
+        room_draws.push_back({room->member,draw.instance,draw.tex0.value(),camera->sample,room->fog,std::uint32_t(g_state.fogcol)});
     }
     if(observe_retained && camera)retained_draws.push_back({draw.instance,camera->sample,frame.value()});
     raster=state;drawn=draw;sampled_surface=texture_surface;
@@ -677,7 +677,7 @@ void materials() {
 void room_ranges() {
     using Roster=at1_geometry::WorldRoomRoster;
     auto &ring=queue::render();
-    ring.start(2048);
+    ring.start(1024);
     queue::role()=queue::Role::Emulation;
     auto directory=std::make_shared<at1_geometry::WorldRoomDirectory>();
     std::vector<std::shared_ptr<const Roster>> rosters;
@@ -703,6 +703,10 @@ void room_ranges() {
     std::weak_ptr<const Roster> old_multi=rosters[1];
     auto submit=[&](unsigned i) {
         const unsigned section=i%3;
+        scene_source::WorldMaterial material;
+        material.values.fields=scene_source::WorldMaterialValues::fog_color;
+        material.values.fog_color_value=i+29;
+        publish(material);
         scene_source::WorldRoomView view{};
         view.visibility=rosters[section]->room;
         view.fog=float(i);
@@ -730,7 +734,7 @@ void room_ranges() {
         auto texture=!j || !section ? 10+section : 20+section;
         if(i>=150 && j && section==1)texture=99;
         assert(sample.segment_member==j && sample.instance==100*section+j && sample.tex0==texture &&
-               sample.camera==(i<450 ? 11u : 12u) && sample.fog==float(i));
+               sample.camera==(i<450 ? 11u : 12u) && sample.fog==float(i) && sample.fog_color==i+29);
     }
     queue::role()=queue::Role::Emulation;
     // The source can reload while the renderer still holds the previous view.
@@ -763,10 +767,16 @@ void retained_versions(bool replace_camera) {
             Batch::Draws{std::make_shared<const scene_source::WorldDraw>(part)}));
     }
     const auto submit=at1_geometry::world_retained_submit.load();
+    const auto start=ring.producer_position();
     for(unsigned i=0;i<1024;++i) {
+        scene_source::WorldMaterial material;
+        material.values.fields=scene_source::WorldMaterialValues::fog_color;
+        material.values.fog_color_value=i;
+        publish(material);
         camera.sample=1+i/2;
         assert(submit(ee,0,batches[i%512],camera,i+2000));
     }
+    assert(ring.producer_position()-start==1024);
     auto next_batch=replace_camera ? batches.front() : std::make_shared<const Batch>(batches.front()->draws());
     if(replace_camera)++camera.sample;
     std::weak_ptr<const Batch> last=batches.back();

@@ -838,8 +838,18 @@ struct QueuedRetainedBatch {
 constexpr unsigned retained_batch_marker=0xfffffffeu;
 static_assert(sizeof(QueuedRetainedBatch)<=sizeof(QueuedSampledPrimitive));
 constexpr unsigned room_range_marker=0xffffffffu;
+// A scalar prefix can share the first ordered draw that observes it. Plain
+// draws keep their smaller operand. Only an unpublished adjacent setter
+// can become this prefix, so it cannot cross another draw or source seal.
+template<class Draw>
+struct WithMaterial {
+    Draw draw;
+    scene_source::WorldMaterialValues values;
+    bool applied{};
+};
 // Each primitive, material or number operand lives as long as its ordered command.
-using FifoPayload=std::variant<std::monostate,QueuedNumbers,QueuedPrimitive,QueuedSampledPrimitive,QueuedHudPrimitive,QueuedMaterial,RoomRange,QueuedUi,QueuedRetainedBatch>;
+using FifoPayload=std::variant<std::monostate,QueuedNumbers,QueuedPrimitive,QueuedSampledPrimitive,QueuedHudPrimitive,QueuedMaterial,RoomRange,QueuedUi,QueuedRetainedBatch,
+    WithMaterial<RoomRange>,WithMaterial<QueuedRetainedBatch>>;
 static_assert(sizeof(FifoPayload)<=sizeof(std::optional<QueuedPicture>));
 std::vector<FifoPayload> g_fifo_payloads;
 
@@ -860,6 +870,33 @@ void post_fifo_payload(queue::Message message,T &&value) {
     queue::render().finish_deferred(receipt);
 }
 
+// A scalar setter owns no resource. Until its FIFO slot is published the
+// author may complete that very operand with the next material or primitive.
+std::uint64_t pending_material_receipt;
+QueuedMaterial *pending_material(authored_scene::transport::Stamp stamp) {
+    auto &ring=queue::render();
+    if(!ring.can_extend(pending_material_receipt))return nullptr;
+    auto &slot=g_fifo_payloads[ring.deferred_slot(pending_material_receipt)];
+    auto *pending=std::get_if<QueuedMaterial>(&slot);
+    return pending && pending->stamp==stamp ? pending : nullptr;
+}
+template<class T>
+void post_world_operand(unsigned marker,T draw) {
+    const queue::Message message{queue::kWorldScene,0,marker};
+    if(const auto *prefix=pending_material(draw.stamp)) {
+        auto &ring=queue::render();
+        // Complete the fixed operand before destroying its source variant.
+        WithMaterial<T> joined{std::move(draw),prefix->material.values};
+        if(!ring.replace_deferred(pending_material_receipt,message))
+            throw std::logic_error("unpublished scalar material lost its ordered marker");
+        g_fifo_payloads[ring.deferred_slot(pending_material_receipt)].emplace<WithMaterial<T>>(std::move(joined));
+        ring.finish_deferred(pending_material_receipt);
+        pending_material_receipt=0;
+    } else {
+        post_fifo_payload(message,std::move(draw));
+    }
+}
+
 bool submit_world_retained(Cpu &,unsigned,const std::shared_ptr<const at1_geometry::WorldBatchLease> &lease,
                            const scene_source::Camera &camera,std::uint64_t frame) {
     if(!gpu_on() || !lease || !frame || !scene_source::valid(camera))return false;
@@ -874,7 +911,7 @@ bool submit_world_retained(Cpu &,unsigned,const std::shared_ptr<const at1_geomet
     finish_field_placements();
     QueuedRetainedBatch draw{world_stamp(0),publish_world_version(lease,WorldResourceCredit::geometry),
         publish_world_version(std::move(visual),WorldResourceCredit::camera),camera,frame};
-    post_fifo_payload({queue::kWorldScene,0,retained_batch_marker},std::move(draw));
+    post_world_operand(retained_batch_marker,std::move(draw));
     return true;
 }
 
@@ -912,20 +949,10 @@ bool submit_world_room(Cpu &,const std::shared_ptr<const at1_geometry::WorldRoom
         g_source_room.visual=visual;
         if(textures)g_source_room.textures[section]=roster;
     }
-    post_fifo_payload({queue::kWorldScene,0,room_range_marker},std::move(range));
+    post_world_operand(room_range_marker,std::move(range));
     return true;
 }
 
-// A scalar setter owns no resource. Until its FIFO slot is published the
-// author may complete that very operand with the next material or primitive.
-std::uint64_t pending_material_receipt;
-QueuedMaterial *pending_material(authored_scene::transport::Stamp stamp) {
-    auto &ring=queue::render();
-    if(!ring.can_extend(pending_material_receipt))return nullptr;
-    auto &slot=g_fifo_payloads[ring.deferred_slot(pending_material_receipt)];
-    auto *pending=std::get_if<QueuedMaterial>(&slot);
-    return pending && pending->stamp==stamp ? pending : nullptr;
-}
 template<class T>
 void submit_screen_operand(T &&value,bool replace_prefix) {
     auto &ring=queue::render();
@@ -1132,11 +1159,24 @@ bool submit_screen_run(Cpu &,screen_source::TriangleRun run) {
     return submit_screen_resource(std::move(run));
 }
 
+template<class T>
+T &world_operand(FifoPayload &slot,authored_scene::transport::Stamp stamp) {
+    if(auto *plain=std::get_if<T>(&slot))return *plain;
+    auto &joined=std::get<WithMaterial<T>>(slot);
+    if(!joined.applied && joined.draw.stamp.scene==stamp.scene) {
+        scene_source::WorldMaterial material;
+        material.values=joined.values;
+        apply_world_material(material);
+        joined.applied=true;
+    }
+    return joined.draw;
+}
+
 Delivery consume_retained_batch(const queue::Header &header,SourceDeadline deadline) {
     if(header.bytes || header.arg0)throw std::logic_error("invalid retained batch marker");
     auto &slot=g_fifo_payloads.at(queue::render().front_slot());
-    auto &batch=std::get<QueuedRetainedBatch>(slot);
     const auto stamp=world_stamp(0);
+    auto &batch=world_operand<QueuedRetainedBatch>(slot,stamp);
     if(batch.stamp.scene!=stamp.scene) {
         slot.emplace<std::monostate>();
         return Delivery::stale;
@@ -1156,8 +1196,8 @@ Delivery consume_retained_batch(const queue::Header &header,SourceDeadline deadl
 Delivery consume_room_range(const queue::Header &header,SourceDeadline deadline) {
     if(header.bytes || header.arg0)throw std::logic_error("invalid room range marker");
     auto &slot=g_fifo_payloads.at(queue::render().front_slot());
-    auto &range=std::get<RoomRange>(slot);
     const auto stamp=world_stamp(0);
+    auto &range=world_operand<RoomRange>(slot,stamp);
     if(stamp.scene!=range.stamp.scene) {
         slot.emplace<std::monostate>();
         return Delivery::stale;

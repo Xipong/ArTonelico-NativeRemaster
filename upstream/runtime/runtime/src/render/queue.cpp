@@ -160,9 +160,9 @@ std::uint64_t Ring::defer_post(Message message) {
 bool Ring::replace_deferred(std::uint64_t receipt,Message message) noexcept {
     if(!can_extend(receipt))return false;
     auto &slot=buffer_[deferred_slot(receipt)];
-    if(slot.header.bytes || !message.header.bytes)return false;
+    if(slot.header.bytes)return false;
     slot.header=message.header;
-    std::memcpy(slot.payload.data(),message.data,message.header.bytes);
+    if(message.header.bytes)std::memcpy(slot.payload.data(),message.data,message.header.bytes);
     if(this==&g_render && qs_on())g_qs.bytes.fetch_add(message.header.bytes,std::memory_order_relaxed);
     return true;
 }
