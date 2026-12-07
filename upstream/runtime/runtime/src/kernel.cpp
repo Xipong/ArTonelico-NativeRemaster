@@ -1824,6 +1824,23 @@ std::function<void()> alarm_action(int id) {
     return [id]() { fire_alarm(id); };
 }
 
+// A dormant/deleted thread cannot own a partial draw. The running EE has
+// its current registers in g_cpu until reschedule saves its ThreadContext.
+void validate_projected_strips() {
+    std::size_t count{};
+    for(const auto &[id,t]:g_threads)if(t.status!=kDormant) {
+        const auto pc=id==g_current ? g_cpu.pc : t.context.pc;
+        if((pc&~kUnwind)!=0x156cecu)continue;
+        const auto *regs=id==g_current ? g_cpu.r : t.context.r;
+        const auto it=projected_strip::parked.find(unsigned(id));
+        if(it==projected_strip::parked.end() || it->second.stack!=ram_address::offset(regs[29].w[0]) ||
+           it->second.record!=ram_address::offset(regs[17].w[0]) || it->second.count!=regs[12].w[0])
+            throw std::runtime_error("Saved EE STQ registers do not match their sampler and vertices");
+        ++count;
+    }
+    if(count!=projected_strip::parked.size())throw std::runtime_error("Saved projected strip has no EE continuation");
+}
+
 void state(ps2::state::Stream &s) {
     s.tag("eekern");
     if (s.saving() && (g_in_handler || !g_guest_calls.empty())) throw std::runtime_error("the EE is inside an interrupt handler");

@@ -314,18 +314,35 @@ void surface_state(ps2::state::Stream &state) {
         for(const auto &source:sources)
             if(source.live)hw::scene_publish_checkpoint_planes(source.live,source.data);
     }
+    const auto restored_owner=[&](std::uint64_t color) -> std::shared_ptr<const void> {
+        if(g_display_resources && (color==g_display_resources->colors[0].value ||
+            color==g_display_resources->colors[1].value))return g_display_resources;
+        for(const auto &[object,lease]: ::at1::surface_resources::owners)
+            if(color==lease->color.value)return lease;
+        return {};
+    };
+    // A selected texture can name a source allocation which had no GPU
+    // backing yet. Distinguish that case from a missing stored color plane.
+    if(state.format_version>=ps2::state::projected_strip_version) {
+        for(auto &[thread,strip]:projected_strip::parked)if(const auto color=strip.texture.surface) {
+            const auto bank=std::ranges::find(bindings,color,&hw::SceneSurfaceBinding::color);
+            const auto depth=bank==bindings.end() ? 0 : bank->depth;
+            auto saved_depth=depth;
+            state.pod(saved_depth);
+            if(saved_depth!=depth)throw std::runtime_error("Saved projected strip lost its surface binding");
+            if(state.loading()) {
+                auto &next=::at1::display_resources::detail::next_surface;
+                ::at1::display_resources::detail::reserve(next,std::max(color,depth));
+                if(!depth)projected_strip::restore_surface(color,restored_owner(color));
+            }
+        }
+    }
     if(state.loading()) {
         wait_idle();g_surface_readbacks={};
         hw::scene_surface_bindings({});
         for(const auto &binding:bindings) {
             hw::scene_surface_binding(binding);
-            std::shared_ptr<const void> owner;
-            if(g_display_resources && (binding.color==g_display_resources->colors[0].value ||
-                binding.color==g_display_resources->colors[1].value))
-                owner=g_display_resources;
-            else for(const auto &[object,lease] : ::at1::surface_resources::owners)
-                if(binding.color==lease->color.value)owner=lease;
-            if(auto pinned=projected_strip::restore_surface(binding.color,std::move(owner)))
+            if(auto pinned=projected_strip::restore_surface(binding.color,restored_owner(binding.color)))
                 hw::scene_surface_owner(binding.color,pinned);
         }
         hw::scene_restore_surface_values(std::move(values));

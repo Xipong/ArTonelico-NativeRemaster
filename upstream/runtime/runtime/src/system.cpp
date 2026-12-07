@@ -689,6 +689,10 @@ void retire_native_timeline(bool replacing_elf) {
 
 void machine_state(state::Stream &s) {
     if (const auto *error = timeline_admission_error(TimelineOperation::state)) throw std::runtime_error(error);
+    // A machine without a suspended STQ primitive has the exact v57 layout.
+    // File, quick-state and rollback snapshots share this writer.
+    if(s.saving() && s.format_version==state::projected_strip_version && projected_strip::parked.empty())
+        s.format_version=state::image_receipt_version;
     machine_state_prefix(s, true);
     at1_scene_capture::retire_for_guest_reset(s.loading());
     if (s.loading()) {
@@ -738,6 +742,7 @@ void machine_state(state::Stream &s) {
     hip_textures::source_state(s);
     ipu::state(s);
     projected_strip::state(s);
+    kernel::validate_projected_strips();
     renderer::state(s,&at1_tim2_transfer::publications(),at1_glyph_cache::matches_saved_image);
     graphics_sync::state(s);
     iop::state(s);
