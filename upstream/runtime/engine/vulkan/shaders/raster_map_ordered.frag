@@ -8,7 +8,8 @@ layout(pixel_interlock_ordered) in;
 layout(rgba8,set=2,binding=0) coherent uniform image2D map_live_color;
 layout(r32ui,set=2,binding=1) coherent uniform uimage2D map_live_depth;
 void main() {
-    RasterVertex frag=discrete_fragment(raster_fragment());
+    // Ordered map feedback accepts only three-vertex World primitives.
+    RasterVertex frag=raster_fragment();
     precise vec3 dx=dFdxFine(frag.st), dy=dFdyFine(frag.st);
     uint b=setup_base(frag.si);
     ivec2 at=ivec2(frag.pos.xy);
