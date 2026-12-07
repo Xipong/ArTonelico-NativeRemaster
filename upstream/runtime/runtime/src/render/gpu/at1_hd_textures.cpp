@@ -717,6 +717,14 @@ bool native_shape(const Request &r,const owned_image::Texture &texture) {
         image->complete();
 }
 }
+// Only single-level, complete images enter either memo. Sampling reads the
+// immutable pixel owner with this view's row stride, format and source region;
+// publication IDs, transfer addresses and unselected mip slots are not inputs.
+Consumer::NativeSourceKey Consumer::native_source_key(const Request &r,const owned_image::Texture &texture) {
+    const auto &image=*texture.images[0];
+    return {reinterpret_cast<std::uintptr_t>(image.pixels.get()),
+            (std::uint64_t(image.width)<<32)|image.height,(r.tex0>>20)&0x3fffu,r.clamp};
+}
 std::string Consumer::native_hash(const Request &r,const owned_image::Texture &texture) {
     const auto psm=std::uint32_t((r.tex0>>20)&63),tw=std::uint32_t((r.tex0>>26)&15),th=std::uint32_t((r.tex0>>30)&15);
     const auto count=stream::palette_entries(psm),cpsm=texture.palette_format;
@@ -724,9 +732,9 @@ std::string Consumer::native_hash(const Request &r,const owned_image::Texture &t
         (count && cpsm!=0 && cpsm!=1 && cpsm!=2 && cpsm!=10)) { ++stats_.unsupported; return {}; }
     const auto &image=*texture.images[0];
     const auto region=stream::source_region(r.tex0,r.clamp);
-    const NativeSourceKey source_key{image.id,image.revision,(r.tex0>>20)&0x3fffu,r.clamp};
-    auto found=native_sources_.find(source_key);
-    if (found==native_sources_.end() || !same_native_owner(found->second.image,texture.images[0])) {
+    const auto source_key=native_source_key(r,texture);
+    auto *found=native_sources_.find(source_key);
+    if (!found || !same_native_owner(found->pixels,image.pixels)) {
         XXH3_state_t state; XXH3_64bits_reset(&state);
         std::array<std::uint32_t,64> words{};
         struct IncompleteImage {};
@@ -757,9 +765,9 @@ std::string Consumer::native_hash(const Request &r,const owned_image::Texture &t
                            stream::stream_color32_level(tw,th,region,pixel,block,update);
         } catch (const IncompleteImage &) { ++stats_.incoherent; return {}; }
         if (result!=stream::Result::ok) { ++stats_.unsupported; return {}; }
-        if (found==native_sources_.end() && native_sources_.size()>=2048) native_sources_.clear();
-        found=native_sources_.insert_or_assign(source_key,
-            NativeSourceMemo{texture.images[0],XXH3_64bits_digest(&state)}).first;
+        ++stats_.pixel_digest_scans;
+        if (!found) found=&native_sources_.get(source_key);
+        *found={image.pixels,XXH3_64bits_digest(&state)};
     }
     std::uint64_t palette_hash=0;
     const auto texa=native_texa(texture);
@@ -780,7 +788,7 @@ std::string Consumer::native_hash(const Request &r,const owned_image::Texture &t
             palette_hash=XXH3_64bits(expanded.data(),count*sizeof(std::uint32_t));
         } else palette_hash=XXH3_64bits(values,count*sizeof(std::uint32_t));
     }
-    return artonelico::hd::ReplacementKey::from_compatible_hashes(found->second.digest,palette_hash,
+    return artonelico::hd::ReplacementKey::from_compatible_hashes(found->digest,palette_hash,
         r.tex0,texa,region.width,region.height).lookup_name();
 }
 SourceMatch Consumer::native_source_match(const Request &r,const owned_image::Texture &texture) const {
@@ -845,21 +853,18 @@ std::shared_ptr<const Image> Consumer::lookup_native(const Request &r,
     return image;
 }
 Consumer::NativeMemo &Consumer::native_memo(const Request &r,const owned_image::Texture &texture) {
-    NativeKey key{};
-    const auto identity=texture.key();
-    std::copy(identity.begin(),identity.end(),key.begin());
-    key[21]=((r.tex0>>20)&0x3fffu)|(std::uint64_t(r.mipmapped)<<14);
-    key[22]=r.clamp;
-    auto found=native_memo_.find(key);
-    if (found==native_memo_.end()) {
-        if (native_memo_.size()>=2048) native_memo_.clear();
-        found=native_memo_.try_emplace(key).first;
-    }
-    auto &memo=found->second;
-    // Registries can be replaced while retained materials stay alive.
-    // Numeric IDs alone cannot conflate two independent owner domains.
-    if (!same_native_owner(memo.image,texture.images[0]) || !same_native_owner(memo.palette,texture.palette)) {
-        memo={}; memo.image=texture.images[0]; memo.palette=texture.palette;
+    const auto source=native_source_key(r,texture);
+    const auto &palette=texture.palette;
+    const bool expand_palette=palette && (texture.palette_format==2 || texture.palette_format==10);
+    const NativeKey key{source[0],source[1],source[2]|(std::uint64_t(r.mipmapped)<<14),source[3],
+        reinterpret_cast<std::uintptr_t>(palette.get()),
+        (std::uint64_t(texture.palette_format)<<32)|texture.palette_first,expand_palette ? native_texa(texture) : 0};
+    auto &memo=native_memo_.get(key);
+    // Addresses select a bucket; only the same immutable ownership can reuse
+    // its answer. Allocator address reuse after retirement is always a miss.
+    const auto &pixels=texture.images[0]->pixels;
+    if (!same_native_owner(memo.pixels,pixels) || !same_native_owner(memo.palette,palette)) {
+        memo={}; memo.pixels=pixels; memo.palette=palette;
     }
     return memo;
 }
@@ -1176,10 +1181,10 @@ bool Consumer::can_fit(std::size_t bytes,std::uint64_t used_through) const {
 void Consumer::report() const {
     if (!enabled_) return;
     const auto &s=stats_;
-    std::fprintf(stderr,"[native-hd] lookup=%llu hit=%llu load=%llu draw=%llu reject=%llu cachebytes=%zu incoherent=%llu unsupported=%llu bad_dds=%llu evict=%llu cache_pressure=%llu over_budget=%llu dds_read_bytes=%llu streamed=%llu queue_full=%llu\n",
+    std::fprintf(stderr,"[native-hd] lookup=%llu hit=%llu load=%llu draw=%llu reject=%llu cachebytes=%zu incoherent=%llu unsupported=%llu bad_dds=%llu evict=%llu cache_pressure=%llu over_budget=%llu dds_read_bytes=%llu streamed=%llu queue_full=%llu pixel_digest_scans=%llu\n",
         (unsigned long long)s.lookup,(unsigned long long)s.hit,(unsigned long long)s.load,(unsigned long long)s.draw,(unsigned long long)s.reject,s.cachebytes,
         (unsigned long long)s.incoherent,(unsigned long long)s.unsupported,(unsigned long long)s.bad_dds,(unsigned long long)s.evict,
         (unsigned long long)s.cache_pressure,(unsigned long long)s.over_budget,(unsigned long long)s.dds_read_bytes,
-        (unsigned long long)s.streamed,(unsigned long long)s.queue_full);
+        (unsigned long long)s.streamed,(unsigned long long)s.queue_full,(unsigned long long)s.pixel_digest_scans);
 }
 } // namespace at1::hd

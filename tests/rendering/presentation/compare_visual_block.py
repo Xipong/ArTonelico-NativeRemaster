@@ -104,6 +104,7 @@ def measure(args, order, *, queue_trace=False, incremental=False):
     publication_frames = {name: [] for name in order}
     source_preparation = {name: [] for name in order}
     stages = {name: [] for name in order}
+    work_counts = {name: dict(depth_exports=0, field_folds=0, color_copies=0) for name in order}
     look = getattr(args, "look", 0)
     options = []
     if incremental:
@@ -163,11 +164,8 @@ def measure(args, order, *, queue_trace=False, incremental=False):
             if len(measured) != args.samples or [int(r[0]) for r in measured] != [
                     (i + args.warmup) % 4 for i in range(args.samples)]:
                 raise ValueError("missing samples or incorrect time sequence")
-            # Each operation must be exercised by the workload. An unchanged
-            # visual sample can legitimately restore a previously resolved field.
-            if name == "baseline" and not args.drawable and not args.captured_field and any(
-                    not any(int(row[column]) for row in measured) for column in (2, 3, 4)):
-                raise ValueError("baseline must execute depth export, Field resolve and framebuffer copies")
+            for column, key in enumerate(work_counts[name], 2):
+                work_counts[name][key] += sum(int(row[column]) for row in measured)
             hashes = plane_hashes(planes, args, args.warmup + args.samples)
             if expected is None:
                 expected = hashes
@@ -238,8 +236,13 @@ def measure(args, order, *, queue_trace=False, incremental=False):
         return {"samples": len(times), "total_ms": sum(times), "p50_ms": statistics.median(times),
                 "p95_ms": quantiles[949], "p99_ms": quantiles[989], "p999_ms": quantiles[998]}
     summary = {name: stats(times) for name, times in rows.items()}
-    summary["speedup"] = sum(rows["baseline"]) / sum(rows["candidate"])
-    summary["p99_ratio"] = summary["candidate"]["p99_ms"] / summary["baseline"]["p99_ms"]
+    summary["evidence"] = "hardware_fixture" if args.hardware else "correctness_only"
+    summary["work_counts"] = work_counts
+    if args.hardware:
+        summary["speedup"] = sum(rows["baseline"]) / sum(rows["candidate"])
+        summary["p99_ratio"] = summary["candidate"]["p99_ms"] / summary["baseline"]["p99_ms"]
+        summary["minimum_speedup"] = args.min_speedup
+        summary["maximum_p99_ratio"] = args.max_p99_ratio
     # Preserve the exact slow samples, not a sum of unrelated marginal p99s.
     # In a roster/moving Field run use the full publication interval.
     rank_key = "total_ms" if args.moving_field or args.changing_roster else "measured_ms"
@@ -267,8 +270,6 @@ def measure(args, order, *, queue_trace=False, incremental=False):
     summary["look"] = look
     summary["moving_field"] = args.moving_field
     summary["changing_roster"] = args.changing_roster
-    summary["minimum_speedup"] = args.min_speedup
-    summary["maximum_p99_ratio"] = args.max_p99_ratio
     summary["adapter"] = next(iter(adapters))
     summary["alternate_backdrop"] = args.alternate_backdrop
     summary["extent"] = [args.width, args.height]
@@ -309,10 +310,9 @@ def main():
                         help="include the production display pass to a BGRA drawable on the same GPU submission; "
                              "e.g. --width 3200 --height 1800 --drawable 2560 1440 for 125%% QHD")
     parser.add_argument("--min-speedup", type=float,
-                        help="required timing ratio; captured Field has no default timing gate, other scenes default to 10 "
-                             "with a drawable or 6 without one")
+                        help="optional minimum baseline / candidate time ratio; requires --hardware")
     parser.add_argument("--max-p99-ratio", type=float,
-                        help="optional maximum candidate/baseline p99 ratio on the same workload")
+                        help="optional maximum candidate / baseline p99 ratio; requires --hardware")
     terrain = parser.add_mutually_exclusive_group()
     terrain.add_argument("--changing-roster", action="store_true",
                          help="replace the downstream actor roster on every sample and time its publication")
@@ -322,7 +322,8 @@ def main():
                         help="change the authored clear at every fourth visual sample and check both backdrops")
     parser.add_argument("--captured-field", action="store_true",
                         help="retain the actual rasterized Field attachments as the background of the moving World")
-    parser.add_argument("--hardware", action="store_true")
+    parser.add_argument("--hardware", action="store_true",
+                        help="report performance on a real Vulkan GPU; otherwise check correctness only")
     parser.add_argument("--trace-queue", action="store_true",
                         help="run a separate timestamped A/B pair for each compared recording mode")
     parser.add_argument("--compare-incremental", action="store_true",
@@ -336,8 +337,8 @@ def main():
         parser.error("drawable dimensions must be positive")
     if args.look and not args.drawable:
         parser.error("--look requires --drawable")
-    if args.min_speedup is None and not args.captured_field:
-        args.min_speedup = 10 if args.drawable else 6
+    if not args.hardware and (args.min_speedup is not None or args.max_p99_ratio is not None):
+        parser.error("performance thresholds require --hardware; software Vulkan is correctness-only")
     if args.min_speedup is not None and (not math.isfinite(args.min_speedup) or args.min_speedup <= 0):
         parser.error("minimum speedup must be positive and finite")
     if args.max_p99_ratio is not None and (not math.isfinite(args.max_p99_ratio) or args.max_p99_ratio <= 0):

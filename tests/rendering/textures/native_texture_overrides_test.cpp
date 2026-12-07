@@ -324,6 +324,87 @@ void native_owned(const Path &root) {
     texture.reset();a.images[0].reset();updated.images[0].reset();registry.clear();
     check(weak.expired(),"native HD memo retained a retired source image");
 }
+// A small visible set, a stream of unrelated immutable textures and repeated
+// publications of the same pixels. Observe only the actual Consumer boundary:
+// DDS bytes stay exact, and already-proven selections don't allocate again.
+void native_working_set(const Path &root) {
+    Fixture f(root); Consumer c, reselect;
+    c.configure(f.hd.string()); reselect.configure(f.hd.string());
+    auto catalog=std::make_shared<at1::resources::SourceCatalog>();
+    owned::Registry registry;
+    const auto publish=[&](unsigned slot,const Bytes &bytes) {
+        owned::Texture t; t.width=t.height=4;
+        t.images[0]=registry.upload({slot+1u,0,0},{4,4,0},bytes);
+        return t;
+    };
+    const auto source=[&](unsigned slot) {
+        auto bytes=f.a.bytes; if (slot) put(bytes,0,slot);
+        return publish(slot,bytes);
+    };
+    std::array<owned::Texture,32> visible;
+    std::array<std::shared_ptr<const Image>,32> expected;
+    for (unsigned i=0;i<visible.size();++i) {
+        visible[i]=source(i);
+        expected[i]=c.lookup_native(f.a.request,visible[i]);
+        check(equivalent(reselect.lookup_native(f.a.request,visible[i]),expected[i]),"initial catalogue disagreed");
+        check(i ? !expected[i] : expected[i] && expected[i]->blocks[0]==0x11,
+              "working-set oracle selected the wrong file");
+    }
+    std::size_t hot_allocations=0, alias_allocations=0;
+    std::uint64_t rescans=0;
+    for (unsigned i=32;i<32+4096;++i) {
+        const auto incoming=source(i);
+        check(!c.lookup_native(f.a.request,incoming),"unrelated pixels received a replacement");
+        check(!reselect.lookup_native(f.a.request,incoming),"catalogue selected unrelated pixels");
+        if ((i%32)==31) {
+            // A new catalogue must reconsider file selection, not reserialize
+            // unchanged source pixels. Unrelated admissions continue meanwhile.
+            reselect.bind_sources((i/32)%2 ? catalog : nullptr);
+            const auto before=reselect.stats().pixel_digest_scans;
+            for (unsigned j=0;j<visible.size();++j)
+                check(equivalent(reselect.lookup_native(f.a.request,visible[j]),expected[j]),"catalogue changed pixel content");
+            rescans+=reselect.stats().pixel_digest_scans-before;
+            cache_probe::Scope observe(0);
+            for (unsigned j=0;j<visible.size();++j)
+                check(c.lookup_native(f.a.request,visible[j])==expected[j],"churn altered the live selection");
+            hot_allocations+=cache_probe::calls;
+        }
+    }
+    // The registry can republish the same bytes from another logical source.
+    // Re-admit the hot image first: content interning history is independently bounded.
+    auto anchor=publish(5000,f.a.bytes);
+    check(c.lookup_native(f.a.request,anchor)==expected[0],"republished content lost its override");
+    for (unsigned i=0;i<64;++i) {
+        auto alias=publish(5001+i,f.a.bytes);
+        check(alias.images[0]->id!=anchor.images[0]->id && alias.images[0]->pixels==anchor.images[0]->pixels,
+              "alias fixture did not publish the same pixels under a fresh identity");
+        cache_probe::Scope observe(0);
+        check(c.lookup_native(f.a.request,alias)==expected[0],"alias selected different replacement bytes");
+        alias_allocations+=cache_probe::calls;
+    }
+    std::printf("DDS_NATIVE_WORKING_SET hot_lookups=4096 allocations=%zu aliases=64 allocations=%zu hot_digest_rescans=%llu CPU_ONLY\n",
+                hot_allocations,alias_allocations,(unsigned long long)rescans);
+
+    // Same physical pixels, different row stride: a 2x2 sample must not
+    // reuse the digest of the other rectangle, even across a cache hit.
+    auto request=f.a.request;
+    request.tex0=(request.tex0&~(255ull<<26))|(1ull<<26)|(1ull<<30);
+    auto view=anchor;
+    auto wide=std::make_shared<owned::Image>(*anchor.images[0]);
+    wide->width=8; wide->height=2;
+    view.images[0]=wide; view.width=8; view.height=2;
+    std::string regular,wider,again;
+    c.lookup_native(request,anchor,&regular); c.lookup_native(request,view,&wider);
+    c.lookup_native(request,anchor,&again);
+    Consumer oracle; oracle.configure(f.hd.string());
+    std::string independent; oracle.lookup_native(request,view,&independent);
+    check(!regular.empty() && regular==again && wider==independent && regular!=wider,
+          "shared storage aliased views with different row strides");
+    std::weak_ptr<const owned::ImagePixels> retired=anchor.images[0]->pixels;
+    anchor={}; view={}; visible={}; wide.reset(); registry.clear();
+    check(retired.expired(),"metadata retained the retired immutable pixel owner");
+    check(!hot_allocations && !alias_allocations && !rescans,"unrelated admissions or aliases rebuilt a warm texture selection or its pixels");
+}
 void native_snapshots(const Path &root) {
     namespace owned=ps2::renderer::gpu::hw::native_image;
     Fixture f(root);owned::Registry registry;
@@ -1151,6 +1232,7 @@ int main(int argc,char **argv) {
         const std::string mode=argv[1];const Path root=argv[2];
         if (mode=="precedence") precedence(root);
         else if (mode=="native-owned") native_owned(root);
+        else if (mode=="native-working-set") native_working_set(root);
         else if (mode=="native-snapshots") native_snapshots(root);
         else if (mode=="localization-bank") localization_bank(root);
         else if (mode=="localization-startup") localization_startup(root);

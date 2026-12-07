@@ -103,7 +103,8 @@ pub unsafe extern "C" fn at1VkEncoderDispatch(h: At1VkEncoder,
         let image_free = !declared_image && !state.native.as_ref().unwrap().pending_images.is_empty()
             && dispatches.iter().all(|d| !d.pipeline.is_null()
                 && ref_handle::<ComputePipeline, _>(d.pipeline).buffer_only);
-        if image_free { state.emit_ready_barriers(); } else { state.emit_access_barriers(); }
+        let domain = if image_free { AccessDomain::Buffers } else { AccessDomain::Both };
+        state.emit_access_barriers(domain);
         for dispatch in dispatches {
             if dispatch.pipeline.is_null() || dispatch.workgroups.iter()
                 .zip(encoder.device.adapter.properties.limits.max_compute_work_group_count)
@@ -114,7 +115,7 @@ pub unsafe extern "C" fn at1VkEncoderDispatch(h: At1VkEncoder,
             bindings.record(&encoder.device, state, dispatch);
             if state.failed { break; }
         }
-        if image_free { state.end_buffer_access(); } else { state.end_access(); }
+        state.end_access(domain);
     }
     state.native.as_mut().unwrap().compute = bindings;
 }
