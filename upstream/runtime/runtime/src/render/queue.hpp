@@ -10,7 +10,7 @@
 
 namespace ps2::renderer::queue {
 
-enum Type : std::uint32_t { kReset, kSoftReset, kVblank, kPresent, kState, kFlush, kNativeUi, kAuthoredScene, kWorldScene, kWorldRetire, kNativeDialogue, kNativeCapture, kImageRetire, kRestoreDisplay, kScreenPrimitive };
+enum Type : std::uint32_t { kReset, kSoftReset, kVblank, kPresent, kState, kFlush, kNativeUi, kAuthoredScene, kWorldScene, kWorldRetire, kNativeDialogue, kNativeCapture, kImageRetire, kRestoreDisplay, kScreenPrimitive, kTypeCount };
 
 enum class Role { Emulation, Render };
 

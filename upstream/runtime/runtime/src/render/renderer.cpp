@@ -1827,8 +1827,9 @@ Rendered render_pending(bool surface,const std::function<void(const DisplayPictu
         std::chrono::duration<double,std::milli>(budget_ms));
     // PS2_HITCH_LOG=<ms>: per picture, how long the window thread worked on each kind of message (wall clock and its own CPU time), and any
     // single message that took longer than the limit (docs/hitches.md). The picture's lines are printed when it is handed to the screen.
-    static double busy[16] = {};
-    static std::uint32_t messages[16] = {}, last_frame = 0;
+    static std::array<double,queue::kTypeCount+1> busy{};
+    static std::array<std::uint32_t,queue::kTypeCount+1> messages{};
+    static std::uint32_t last_frame = 0;
     static double cpu_at_start = 0;
     const bool hitch_on = hitch::on();
     const bool hitch_history_on = hitch_history::enabled();
@@ -1980,7 +1981,7 @@ Rendered render_pending(bool surface,const std::function<void(const DisplayPictu
         }
         if (hitch_on) {
             const double ms = hitch::ms_since(step_start);
-            const unsigned kind = h.type < 16 ? h.type : 15;
+            const unsigned kind = std::min<unsigned>(h.type,queue::kTypeCount);
             busy[kind] += ms;
             ++messages[kind];
             if (h.type == queue::kVblank) last_frame = h.arg0;
@@ -2002,8 +2003,10 @@ Rendered render_pending(bool surface,const std::function<void(const DisplayPictu
                     static hitch::Clock::time_point last_picture = hitch::Clock::now();
                     const auto now = hitch::Clock::now();
                     const hitch::PictureTimes &pt = hitch::picture_times();
-                    const auto native_messages=messages[queue::kWorldScene]+messages[queue::kImageRetire]+messages[queue::kRestoreDisplay];
-                    const auto native_ms=busy[queue::kWorldScene]+busy[queue::kImageRetire]+busy[queue::kRestoreDisplay];
+                    const auto native_messages=messages[queue::kWorldScene]+messages[queue::kScreenPrimitive]+
+                        messages[queue::kImageRetire]+messages[queue::kRestoreDisplay];
+                    const auto native_ms=busy[queue::kWorldScene]+busy[queue::kScreenPrimitive]+
+                        busy[queue::kImageRetire]+busy[queue::kRestoreDisplay];
                     std::fprintf(table, "%u %.2f %u %.2f %.2f %.2f %.2f %.2f %.2f\n", last_frame,
                                  std::chrono::duration<double, std::milli>(now-last_picture).count(), native_messages,
                                  native_ms, total-native_ms-busy[queue::kPresent], pt.flush, pt.acquire, pt.submit, pt.present);
@@ -2011,12 +2014,14 @@ Rendered render_pending(bool surface,const std::function<void(const DisplayPictu
                 }
                 if (total > hitch::threshold_ms()) {
                     std::fprintf(stderr, "[hitch] window thread, picture after frame %u: %.1f ms busy (CPU %.1f ms):", last_frame, total, hitch::thread_cpu_ms() - cpu_at_start);
-                    static const char *const names[] = {"reset", "soft-reset", "vblank", "present", "state", "flush", "native-ui", "authored-scene", "world-scene", "world-retire", "world-uv", "dialogue", "capture", "image-retire", "restore-display", "other"};
-                    for (unsigned k = 0; k < 16; ++k)
-                        if (messages[k]) std::fprintf(stderr, " %s %u msgs %.1f ms;", k < sizeof names / sizeof *names ? names[k] : "other", messages[k], busy[k]);
+                    static const char *const names[] = {"reset", "soft-reset", "vblank", "present", "state", "flush", "native-ui", "authored-scene", "world-scene", "world-retire", "dialogue", "capture", "image-retire", "restore-display", "screen-primitive", "other"};
+                    static_assert(std::size(names)==queue::kTypeCount+1);
+                    for (unsigned k = 0; k < messages.size(); ++k)
+                        if (messages[k]) std::fprintf(stderr, " %s %u msgs %.1f ms;", names[k], messages[k], busy[k]);
                     std::fprintf(stderr, "\n");
                 }
-                for (unsigned k = 0; k < 16; ++k) busy[k] = 0, messages[k] = 0;
+                busy.fill(0);
+                messages.fill(0);
                 cpu_at_start = 0;
             }
         }
