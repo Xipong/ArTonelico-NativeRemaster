@@ -754,9 +754,8 @@ std::map<PaletteViewKey,PaletteView> g_palette_views;
 unsigned g_image_publications{};
 ::at1::display_resources::Lease g_display_resources;
 struct SurfaceReadback {
-    hw::SceneColorRead image;
+    ::at1::display_resources::RasterLease image;
     std::shared_ptr<const ::at1::display_resources::CapturePixels> rgb;
-    ::at1::display_resources::RasterLease raster;
 };
 std::array<SurfaceReadback,2> g_surface_readbacks;
 CaptureReadback g_capture_readback;
@@ -1999,7 +1998,7 @@ SourceProgress submit_until(PresentationClock::time_point deadline,SurfaceReadba
         submission_turns.cancel(SubmissionTurns::Work::source);
     } else if (bounded) {
         if (!can_record(SubmissionTurns::Work::source)) {
-            if (capture || !hw::scene_has_logical_prefix())
+            if (!hw::scene_has_logical_prefix())
                 return post::try_idle() ? SourceProgress::waiting_gpu : SourceProgress::waiting_worker;
             // A retained World/Screen prefix mutates the owned composition,
             // not the Vulkan queue. Continue consuming the same ordered head
@@ -2069,8 +2068,8 @@ SourceProgress submit_until(PresentationClock::time_point deadline,SurfaceReadba
     // QueueWriteBuffer stages immutable copies for the next real submission;
     // no empty command buffer, GPU credit or fence is needed for an EE tick.
     std::shared_ptr<CaptureReadback::Result> pixels;
-    if(finished && capture) {
-        const auto &image=capture->image;
+    if(finished && capture && enc) {
+        const auto &image=*capture->image;
         try {
             pixels=g_capture_readback.encode(enc,image.color,image.width,image.height,
                 image.scale,image.x_scale,frame_count());
@@ -2078,7 +2077,6 @@ SourceProgress submit_until(PresentationClock::time_point deadline,SurfaceReadba
             if(enc)at1VkEncoderRelease(enc);
             throw;
         }
-        capture->rgb=pixels;
     }
     const bool gpu_work=pixels || (card_work && hw::scene_encoded_work());
     if (gpu_work) {
@@ -2087,7 +2085,7 @@ SourceProgress submit_until(PresentationClock::time_point deadline,SurfaceReadba
         if(ps2::hitch::on())++g_hitch_now.submits;
         auto &j=post::slot();
         j.scene_prefix=card_work ? hw::take_scene_prefix_receipt() : nullptr;
-        j.capture=std::move(pixels);
+        j.capture=pixels;
         j.enc=enc;
         j.trace_route=capture ? "capture" : "source-scene-post";
         j.trace_frame=trace_frame;
@@ -2104,6 +2102,11 @@ SourceProgress submit_until(PresentationClock::time_point deadline,SurfaceReadba
         source_stage=SourceStage::unprepared;
     }
     if(gpu_work)post::go();
+    // Publish the mapping only after its promise has a submission owner.
+    if(pixels)capture->rgb=std::move(pixels);
+    // A logical-only prefix can finish while recording credits are occupied.
+    // Keep the capture at the head until its pack has an encoder and receipt.
+    if(capture && !capture->rgb)return SourceProgress::more;
     return finished ? SourceProgress::complete : SourceProgress::more;
 }
 

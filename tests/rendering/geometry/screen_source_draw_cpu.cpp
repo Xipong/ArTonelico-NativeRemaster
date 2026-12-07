@@ -12,6 +12,7 @@
 #include <cmath>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace ps2::renderer::gpu {
@@ -153,20 +154,20 @@ void check_queued_screen_fan() {
     queue::render().start(64);
     queue::role()=queue::Role::Emulation;
     queue::render().hold();
-    const auto submit=screen_source::submit_fan.load();
+    const auto submit=screen_source::submit_run.load();
     scene_source::WorldMaterial prefix;
     prefix.values.contexts[1].fields=C::blend;
     prefix.values.contexts[1].blend_value=0x44;
     assert(screen_source::submit_material.load()(cpu,prefix));
 
-    screen_source::TriangleFan fan;
+    screen_source::TriangleRun fan;
     fan.draw.topology=scene_source::WorldTopology::triangles;
     fan.draw.context=1;
     fan.draw.count=3;
     fan.draw.textured=true;
     fan.draw.blend=true;
     fan.draw.texture={0x91400000,{0x10000,0,0},{{0x10000,1,3},0,16}};
-    constexpr auto count=screen_source::TriangleFan::max_triangles;
+    constexpr auto count=screen_source::TriangleRun::max_triangles;
     for(unsigned i=0;i<count+2;++i)fan.vertices.push_back({i+30,i+70,41,0x80665544,i+8,i+24});
     assert(submit(cpu,fan));
     for(auto &vertex:fan.vertices)vertex.x+=500;
@@ -192,6 +193,34 @@ void check_queued_screen_fan() {
                triangle.vertices[1].x==x+i%count+1 && triangle.vertices[2].x==x+i%count+2);
     }
     assert(g_state.ctx[1].alpha==0x88);
+
+    queue::role()=queue::Role::Emulation;
+    queue::render().hold();
+    screen_source::TriangleRun strip;
+    strip.topology=screen_source::TriangleRun::Topology::strip;
+    strip.draw.topology=scene_source::WorldTopology::triangles;
+    strip.draw.count=3;strip.draw.context=1;
+    for(unsigned i=0;i<9;++i)strip.vertices.push_back({i,i*2,42,0x80776655});
+    strip.suppressed.set(0);strip.suppressed.set(1);strip.suppressed.set(4);
+    strip.vertices[0].q=INFINITY; // ADC excludes every use of this point.
+    strip.vertices[4].q=INFINITY;
+    assert(!submit(cpu,strip)); // this point also belongs to visible triangles
+    strip.vertices[4].q=1;
+    // Even a grid with no drawable cells authors its texture at the row boundary.
+    auto material=strip.draw;material.topology=scene_source::WorldTopology::strip;
+    material.material_only=true;material.count=0;
+    material.textured=true;material.texture={0x91400000,{0x20000,0,0},{},0};
+    assert(screen_source::submit.load()(cpu,material));
+    gpu::rendered.clear();
+    assert(submit(cpu,strip));
+    queue::render().flush();
+    for(unsigned i=0;i<8;++i)ps2::renderer::render_pending(false,{},0);
+    assert(queue::render().empty() && source_texture(1).image==material.texture.image);
+    const std::array<std::array<unsigned,3>,4> expected{{{2,3,4},{4,3,5},{6,5,7},{6,7,8}}};
+    assert(gpu::rendered.size()==expected.size());
+    for(unsigned i=0;i<expected.size();++i)for(unsigned j=0;j<3;++j)
+        assert(gpu::rendered[i].vertices[j].x==expected[i][j]);
+
 }
 
 void check_queued_battle_draws() {
@@ -312,4 +341,65 @@ void check_queued_battle_draws() {
     drain();
     assert(gpu::rendered.back().material.ctx[1].scissor==987);
 
+}
+
+void check_inline_screen_and_numbers() {
+    using namespace ps2;
+    using namespace ps2::renderer;
+    Cpu cpu{};
+    auto &ring=queue::render();
+    ring.start(2048);
+    screen_source::Draw draw;
+    draw.count=2;draw.textured=true;draw.context=1;
+    draw.texture={0x91400000,{0x10000,0,0},{{0x10000,1,3},0,16}};
+    const auto submit=screen_source::submit.load();
+    at1::battle_numbers::Draw numbers;
+    numbers.texture.tex0=1u<<20;
+    // No consumer runs during this burst. A singleton is immediately visible,
+    // and the immutable geometry and number values outlive source mutations.
+    for(unsigned i=0;i<900;++i) {
+        draw.vertices[0].x=i;
+        if(i==600) draw.texture.image.object=0x20000;
+        assert(submit(cpu,draw));
+        if(!i) assert(!ring.empty());
+    }
+    for(unsigned i=0;i<180;++i) assert(at1::battle_numbers::submitter.load()(numbers));
+    draw.material.contexts[1].fields=scene_source::WorldMaterialContext::blend;
+    draw.material.contexts[1].blend_value=0x6a;
+    assert(submit(cpu,draw));
+    assert(gpu::rendered.empty() && gpu::ui_draws.empty());
+    assert(ps2::renderer::render_pending(false,{},0)==ps2::Rendered::busy);
+    assert(gpu::rendered.size()==1 && gpu::source_palettes==1);
+    assert(ps2::renderer::render_pending(false,{},1000)==ps2::Rendered::idle);
+    assert(gpu::rendered.size()==901 && gpu::ui_draws.size()==180 && gpu::source_palettes==3);
+    for(unsigned i=0;i<900;++i) {
+        const auto &result=gpu::rendered[i];
+        assert(result.vertices[0].x==i && result.image.object==(i<600 ? 0x10000u : 0x20000u));
+    }
+    assert(gpu::rendered.back().material.ctx[1].alpha==0x6a);
+    assert(ring.empty());
+    queue::role()=queue::Role::Emulation;
+    assert(submit(cpu,draw));
+    assert(at1::battle_numbers::submitter.load()(numbers));
+    scene_source::world_epoch.fetch_add(1);
+    assert(ps2::renderer::render_pending(false,{},1000)==ps2::Rendered::idle);
+    assert(gpu::rendered.size()==901 && gpu::ui_draws.size()==180 && gpu::cancelled_dialogues==1);
+    // The actual FIFO remains bounded. Let the producer reach its full
+    // capacity before the consumer resumes, then cross several wraps.
+    constexpr unsigned wraps=5000;
+    std::atomic<unsigned> accepted{};
+    std::thread producer([&] {
+        for(unsigned i=0;i<wraps;++i) {
+            draw.vertices[0].x=i;
+            assert(submit(cpu,draw));
+            accepted.store(i+1,std::memory_order_release);
+        }
+    });
+    while(accepted.load(std::memory_order_acquire)<ring.capacity())std::this_thread::yield();
+    assert(accepted.load()==ring.capacity());
+    while(accepted.load(std::memory_order_acquire)!=wraps || !ring.empty())
+        ps2::renderer::render_pending(false,{},10);
+    producer.join();
+    assert(gpu::rendered.size()==901+wraps && ring.empty());
+    for(unsigned i=0;i<wraps;++i)assert(gpu::rendered[901+i].vertices[0].x==i);
 }

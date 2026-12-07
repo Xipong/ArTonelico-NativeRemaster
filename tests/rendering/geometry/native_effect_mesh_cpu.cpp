@@ -12,12 +12,27 @@ constexpr unsigned owner=0x1b00000,env=0x1b10000,output=0x1800000,stack=0x1f0000
 constexpr unsigned vertices=0x1b20000,weights=0x1b30000,uvs=0x1b40000,indices=0x1b50000,records=0x1b60000;
 unsigned image_index=25,checks{},samples{},suspensions{};
 bool native_mode{},accept=true,yield_each{},suspend_each{},round_trip{};
-unsigned callback_return{};
+unsigned callback_return{}, strip_publications{};
 std::vector<screen_source::Draw> draws;
 struct Call {unsigned pc,a,b;bool operator==(const Call&) const=default;};
 std::vector<Call> calls;
 void check(bool v,const char *why) {++checks;if(!v)throw std::runtime_error(why);}
 bool publish(Cpu&,const screen_source::Draw &draw) {if(!accept)return false;draws.push_back(draw);return true;}
+bool publish_strip(Cpu&,screen_source::TriangleRun run) {
+    if(!accept)return false;
+    check(run.topology==screen_source::TriangleRun::Topology::strip,"grid lost strip topology");
+    check(run.vertices.size()>=4 && run.vertices.size()<=screen_source::TriangleRun::max_triangles+2,
+          "grid exceeded transport section");
+    ++strip_publications;
+    for(unsigned i=2;i<run.vertices.size();++i)if(!run.suppressed[i-2]) {
+        auto &d=run.draw;
+        d.vertices[0]=run.vertices[i-((i&1)?1:2)];
+        d.vertices[1]=run.vertices[i-((i&1)?2:1)];
+        d.vertices[2]=run.vertices[i];
+        draws.push_back(d);
+    }
+    return true;
+}
 unsigned descriptor() {return at1_texture_manager::descriptors+320*image_index;}
 }
 namespace ps2 {
@@ -94,7 +109,7 @@ void setup(bool native,unsigned variation=0,bool palette=false) {
     st16(d+16,palette?1:0);st32(d+4,0);st16(d+304,palette?7:3);st16(d+306,3);
     st64(d+32,0x123u|(1ull<<14)|((palette?0x13ull:0ull)<<20)|(8ull<<26)|(8ull<<30)|(1ull<<34));
     if(native && image_index-2u>=3u)native_image_fixture::seed(d);
-    screen_source::submit.store(publish);
+    screen_source::submit.store(publish);screen_source::submit_run.store(publish_strip);strip_publications=0;
 }
 Cpu registers(unsigned frame,unsigned saved) {
     Cpu c{};
@@ -178,6 +193,39 @@ void grid_cases() {
         check(c.r[29].w[0]==stack,"grid return stack changed");
         for(const auto &d:draws)check(d.fog && d.smooth && d.blend && !d.fixed_uv && d.texture.image==scene_source::ImageSource{descriptor(),0,0},"grid style/image owner");
         unchanged_output();++samples;
+    }
+    for(const bool column:{false,true}) {
+        // 138 independently authored triangles fit the retail packet budget.
+        const unsigned w=column ? 2 : 70,h=column ? 70 : 2;
+        auto raw=grid_setup(false,w,h,0,true);run(raw,0);
+        auto reference=grid_expected(ld32(env));
+        auto c=grid_setup(true,w,h,0,true);run(c,0);
+        same(reference);
+        check(reference.size()==138 && strip_publications==1,"grid duplicated section publication");
+        // A larger native grid crosses the section bound at 180 source pairs.
+        c=grid_setup(true,column ? 2 : 200,column ? 200 : 2,0,true);run(c,0);
+        auto large=triangles();
+        check(large.size()==398 && strip_publications==2,"grid split lost bounded ownership");
+        for(unsigned i=0;i<large.size();++i) {
+            const auto final_pair=1+i/2,side=i%2;
+            const auto element=column ? final_pair*2+side : final_pair+200*side;
+            check(large[i][2].x==((27000+101*element)&65535u),"grid section lost provoking vertex");
+        }
+        ++samples;
+    }
+    for(bool columns:{false,true}) {
+        const int cost=columns ? 31 : 30;
+        for(int budget:{-1,0,cost-1,cost,2*cost}) {
+            auto c=grid_setup(true,8,8,0,true);
+            if(columns){c.r[22].d[0]=8;c.r[23].d[0]=image_index;}
+            else c.r[22].d[0]=image_index;
+            set32(c.r[11],1);c.budget=budget;
+            mesh_source::grid_section(c,columns);
+            const auto pairs=unsigned(std::max(budget,0)/cost+1);
+            check(c.r[11].d[0]==1+pairs && c.budget==budget-int(pairs)*cost,
+                  "grid crossed its source preemption point");
+            check(triangles().size()==2*pairs,"grid admitted geometry after its source safe point");
+        }
     }
     auto raw=grid_setup(false,4,3,7,true);run(raw,0);auto expected=grid_expected(ld32(env));auto old_calls=calls;
     auto c=grid_setup(true,4,3,7,true);yield_each=suspend_each=round_trip=true;run(c,0);

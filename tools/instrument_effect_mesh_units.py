@@ -46,8 +46,7 @@ def instrument_unit(name,text,elf):
             '    c.r[11].d[0]=0;if(c.r[20].sd[0]<=0)goto L_00181DA8;\n'
             '    c.budget-=6;goto L_00181D30;\n')
         text=replace(text,0x181d30,0x181da8,
-            'L_00181D30:\n    ps2::mesh_source::grid_pair(c,false);\n'
-            '    set32(c.r[11],c.r[11].w[0]+1u);c.budget-=30;\n'
+            'L_00181D30:\n    ps2::mesh_source::grid_section(c,false);\n'
             '    if(c.r[11].sd[0]<c.r[20].sd[0]) {\n'
             '        if(c.budget<0 && preempt(c)){c.pc=0x00181D30u|kUnwind;return;}goto L_00181D30;\n'
             '    }goto L_00181DA8;\n')
@@ -56,8 +55,7 @@ def instrument_unit(name,text,elf):
             '    c.r[11].d[0]=0;if(c.r[22].sd[0]<=0)goto L_001820DC;\n'
             '    c.budget-=4;goto L_00182060;\n')
         text=replace(text,0x182060,0x1820dc,
-            'L_00182060:\n    ps2::mesh_source::grid_pair(c,true);\n'
-            '    set32(c.r[11],c.r[11].w[0]+1u);c.budget-=31;\n'
+            'L_00182060:\n    ps2::mesh_source::grid_section(c,true);\n'
             '    if(c.r[11].sd[0]<c.r[22].sd[0]) {\n'
             '        if(c.budget<0 && preempt(c)){c.pc=0x00182060u|kUnwind;return;}goto L_00182060;\n'
             '    }goto L_001820DC;\n')

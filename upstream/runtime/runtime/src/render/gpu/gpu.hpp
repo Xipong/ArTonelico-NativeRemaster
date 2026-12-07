@@ -99,6 +99,11 @@ bool select_palette(const scene_source::PaletteSource &);
 void image_state(ps2::state::Stream &);
 void surface_state(ps2::state::Stream &);
 enum class SourceProgress { complete, more, waiting_worker, waiting_gpu };
+// The FIFO head retains its selected source across visual deadlines and credit waits.
+SourceProgress capture_span_until(const ::at1::display_resources::CaptureSpan &,
+                                  ::at1::display_resources::RasterLease &selected,
+                                  ::at1::display_resources::CapturedTiles &,
+                                  std::chrono::steady_clock::time_point deadline);
 SourceProgress flush_until(std::chrono::steady_clock::time_point deadline);
 void flush();
 void wait_idle();

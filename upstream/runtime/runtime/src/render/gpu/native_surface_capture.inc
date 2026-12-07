@@ -69,35 +69,42 @@ bool read_native_surface_pixels(At1VkTexture texture,unsigned width,unsigned hei
 }
 }
 
-// One ordered read of the selected color version serves the entire span.
-::at1::display_resources::CapturedTiles capture_span(const ::at1::display_resources::CaptureSpan &request) {
+// Select the source once at the ordered FIFO head. The display pump may run
+// between slices; the next slice continues recording this same color lease.
+SourceProgress capture_span_until(const ::at1::display_resources::CaptureSpan &request,
+        ::at1::display_resources::RasterLease &selected,::at1::display_resources::CapturedTiles &result,
+        PresentationClock::time_point deadline) {
     using namespace ::at1::backdrop;
     if(!request.valid())throw std::logic_error("invalid native capture span");
-    flush_all();
-    const auto image=hw::scene_read_color(request.color.value);
-    if(!image || image.logical_w!=width || image.logical_h!=height || !image.scale ||
-       !image.width || !image.height || !std::isfinite(image.x_scale) || image.x_scale<=0)
-        throw std::runtime_error("native capture surface is unavailable");
     auto &cache=g_surface_readbacks[request.color==request.resources->colors[1] ? 1 : 0];
-    if(cache.image.resource!=image.resource || cache.image.generation!=image.generation ||
-       cache.image.owner!=image.owner) {
-        // Retaining the selected value forces subsequent writers to detach.
-        // The authored RGB tiles serve later spans of the same version;
-        // an intervening writer obtains a different generation automatically.
-        cache={}; // Its mapping is reusable once every caller releases its tile view.
-        SurfaceReadback next;
-        next.image=image;
-        const hitch_history::Scope capture("capture-readback","graphics",frame_count(),
-            std::uint64_t(image.width)*image.height*4,rgb_bytes);
-        // The pack dispatch is the last operation on the source encoder. Its
-        // receipt becomes available when the submit worker accepts that encoder.
-        while(submit_until(PresentationClock::time_point::max(),&next)!=SourceProgress::complete) {}
-        if(!next.rgb)throw std::runtime_error("Cannot submit native capture");
-        cache=std::move(next);
+    if(!selected) {
+        flush_all();
+        const auto image=hw::scene_read_color(request.color.value);
+        if(!image || image.logical_w!=width || image.logical_h!=height || !image.scale ||
+           !image.width || !image.height || !std::isfinite(image.x_scale) || image.x_scale<=0)
+            throw std::runtime_error("native capture surface is unavailable");
+        if(cache.image && cache.image->resource==image.resource && cache.image->generation==image.generation &&
+           cache.image->owner==image.owner)selected=cache.image;
+        else selected=std::make_shared<const hw::CapturedSceneColor>(image);
     }
-    if(request.retain_raster && !cache.raster) cache.raster=std::make_shared<const hw::CapturedSceneColor>(cache.image);
-    return {cache.rgb,request.retain_raster ? cache.raster : nullptr,
-        request.first_tile*tile_bytes,request.count*tile_bytes};
+    if(cache.image!=selected)cache={selected,{}};
+    if(!cache.rgb) {
+        const hitch_history::Scope capture("capture-readback","graphics",frame_count(),
+            std::uint64_t(selected->width)*selected->height*4,rgb_bytes);
+        const auto progress=submit_until(deadline,&cache);
+        if(progress!=SourceProgress::complete)return progress;
+        if(!cache.rgb)throw std::runtime_error("Cannot submit native capture");
+    }
+    result={cache.rgb,request.retain_raster ? selected : nullptr,
+            request.first_tile*tile_bytes,request.count*tile_bytes};
+    return SourceProgress::complete;
+}
+
+::at1::display_resources::CapturedTiles capture_span(const ::at1::display_resources::CaptureSpan &request) {
+    ::at1::display_resources::RasterLease selected;
+    ::at1::display_resources::CapturedTiles result;
+    while(capture_span_until(request,selected,result,PresentationClock::time_point::max())!=SourceProgress::complete) {}
+    return result;
 }
 
 // Match the DepthExport shader's roundEven(depth * 2^24), independent of

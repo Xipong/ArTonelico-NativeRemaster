@@ -4,6 +4,7 @@
 #include "at1_native_ui.hpp"
 #include "at1_native_capture.hpp"
 #include <array>
+#include <bitset>
 #include <atomic>
 #include <cstdint>
 #include <optional>
@@ -33,7 +34,7 @@ struct ImagePaint {
     std::optional<std::array<unsigned,4>> bounds{};
     std::optional<ProjectiveUv> projective_uv{};
 };
-struct Draw {
+struct Primitive {
     scene_source::WorldTopology topology=scene_source::WorldTopology::rectangle;
     unsigned context{};
     bool smooth{},textured{},fog{},blend{},antialias{},fixed_uv=true;
@@ -42,27 +43,31 @@ struct Draw {
     bool material_only{};
     ::at1::hud_source::TextureSource texture{};
     scene_source::WorldMaterialValues material{};
+    std::array<std::uint16_t,2> sample_u{}; // half-open texel span in the original UV period
+    std::uint64_t frame{};
+};
+struct Draw : Primitive {
     std::shared_ptr<const void> surface_lease;
     std::optional<::at1::hud_source::Pair> hud;
     std::optional<::at1::native_ui::Canvas> canvas;
     std::optional<ImagePaint> paint;
-    std::array<std::uint16_t,2> sample_u{}; // half-open texel span in the original UV period
     std::optional<std::array<std::uint16_t,4>> linear_cell; // inclusive atlas bounds for a native screen quad
     ::at1::display_resources::RasterBand raster_band;
-    std::uint64_t frame{};
 };
-// A complete source-authored fan group shares one material and one center.
-// A center and closing point alone still publish the material.
-struct TriangleFan {
+// One immutable, ordered section of a source fan or strip. The provoking
+// vertex and per-triangle ADC suppression belong to the source ordering.
+struct TriangleRun {
     static constexpr unsigned max_triangles=360;
     Draw draw;
     std::vector<Vertex> vertices;
+    enum class Topology {fan,strip};
+    Topology topology{Topology::fan};
+    std::bitset<max_triangles> suppressed;
 };
-using SubmitFan=bool (*)(Cpu &,TriangleFan);
-inline std::atomic<SubmitFan> submit_fan{};
+using SubmitRun=bool (*)(Cpu &,TriangleRun);
+inline std::atomic<SubmitRun> submit_run{};
 
-// Shares the renderer's world-work queue. A successful call owns a copy of
-// all values before returning; a source writer never emits a second path.
+// A successful submission owns the complete draw at its original FIFO position.
 using Submit=bool (*)(Cpu &,const Draw &);
 inline std::atomic<Submit> submit{};
 // Source material setters share the draw order without manufacturing a

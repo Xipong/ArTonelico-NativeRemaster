@@ -12,7 +12,7 @@ namespace ps2::state {
 class Stream;
 }
 namespace ps2::at1_geometry { struct Draw; }
-namespace ps2::screen_source { struct Draw; }
+namespace ps2::screen_source { struct Draw; struct TriangleRun; }
 namespace at1::surface_resources { struct Turn; }
 namespace at1::hud_source { struct TextureSource; }
 
@@ -59,6 +59,7 @@ std::array<scene_source::ImageSource,6> source_texture_mips(unsigned context);
 void render_reset();
 // Render-owner entry for a completed source-authored shape.
 void render_screen(const screen_source::Draw &draw);
+bool render_screen(const screen_source::TriangleRun &run);
 void render_surface(const ::at1::surface_resources::Turn &);
 
 void reset_source_surfaces();

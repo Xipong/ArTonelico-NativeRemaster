@@ -1,4 +1,6 @@
 #include "at1_display_resources.hpp"
+#include "at1_native_capture_source.hpp"
+#include "at1_scene_epoch.hpp"
 #include "at1_battle_numbers.hpp"
 #include "at1_geometry.hpp"
 #include "at1_widescreen.hpp"
@@ -24,6 +26,7 @@
 #include <optional>
 #include <stdexcept>
 #include <vector>
+#include <thread>
 
 // The renderer owns the display, scene and restore logic. This fixture only
 // supplies the EE clock and observes callbacks at the GPU boundary.
@@ -144,6 +147,28 @@ void upload_surface_pixels(std::uint64_t,unsigned,unsigned,
                            ::at1::display_resources::RasterLease){std::abort();}
 void upload_surface_rgb24(std::uint64_t,unsigned,unsigned,std::span<const std::uint8_t>,bool,::at1::display_resources::RasterLease){std::abort();}
 ::at1::display_resources::CapturedTiles capture_span(const ::at1::display_resources::CaptureSpan &){std::abort();}
+unsigned capture_attempts{},capture_versions{};
+std::shared_ptr<const ::at1::display_resources::CapturePixels> capture_pixels;
+SourceProgress capture_span_until(const ::at1::display_resources::CaptureSpan &span,
+        ::at1::display_resources::RasterLease &,::at1::display_resources::CapturedTiles &result,
+        std::chrono::steady_clock::time_point) {
+    if(++capture_attempts==1)return SourceProgress::more;
+    if(capture_attempts==2)return SourceProgress::waiting_worker;
+    if(capture_attempts==3)return SourceProgress::waiting_gpu;
+    struct Pixels final : ::at1::display_resources::CapturePixels {
+        std::vector<std::uint8_t> data;
+        std::span<const std::uint8_t> read() const override {return data;}
+    };
+    auto pixels=std::make_shared<Pixels>();
+    pixels->data.resize(::at1::backdrop::rgb_bytes);
+    ++capture_versions;
+    for(unsigned i=0;i<::at1::backdrop::tile_count;++i)
+        std::fill_n(pixels->data.begin()+i*::at1::backdrop::tile_bytes,::at1::backdrop::tile_bytes,
+                    static_cast<std::uint8_t>(i+capture_versions));
+    capture_pixels=pixels;
+    result={pixels,{},span.first_tile*::at1::backdrop::tile_bytes,span.count*::at1::backdrop::tile_bytes};
+    return SourceProgress::complete;
+}
 void draw_raster_band(const State &,const Vertex *,const ::at1::display_resources::RasterBand &) {
     std::abort();
 }
@@ -244,6 +269,46 @@ bool present_source() {
     assert(result==ps2::Rendered::presented);
     queue::role()=queue::Role::Emulation;
     return shown;
+}
+
+void queued_capture() {
+    display::Owner owner;
+    auto resources=owner.initialize(display_owner,scene_source::world_epoch.load(),spec,scanout);
+    queue::render().start();
+    std::atomic_bool finished{};
+    std::thread producer([&] {
+        const auto read=[&](unsigned first,unsigned bank,unsigned version) {
+            const auto capture=at1_native_capture_source::capture.load();
+            const auto result=capture({resources,resources->colors[bank],first,1});
+            const auto bytes=result.rgb();
+            assert(bytes.size()==::at1::backdrop::tile_bytes &&
+                   std::ranges::all_of(bytes,[&](const auto b){return b==first+version;}));
+        };
+        read(0,0,1);
+        read(1,0,1); // same producer position; no join
+        queue::render().hold();
+        queue::render().post({queue::kNativeDialogue,0,0}); // an unpublished marker still orders the next read
+        read(2,0,2);
+        read(3,0,2);
+        authored_scene::invalidate_layout();
+        read(4,0,3);
+        read(5,1,4);
+        read(0,1,5); // a new capture invocation
+        read(1,1,5);
+        owner.restore(owner.snapshot(),scene_source::world_epoch.load());
+        resources=owner.current(); // restored lease reuses the same numeric surface IDs
+        read(2,1,6);
+        finished.store(true,std::memory_order_release);
+    });
+    unsigned worker_waits{},gpu_waits{};
+    while(!finished.load(std::memory_order_acquire)) {
+        const auto status=ps2::renderer::render_pending(true,{},1000);
+        worker_waits+=status==Rendered::waiting;
+        gpu_waits+=status==Rendered::waiting_gpu;
+        std::this_thread::yield();
+    }
+    producer.join();
+    assert(queue::render().empty() && worker_waits==1 && gpu_waits==1 && gpu::capture_versions==6);
 }
 
 void source_frames(const char *path) {
@@ -648,11 +713,14 @@ void check_screen_source();
 void check_battle_number_materials();
 void check_queued_battle_draws();
 void check_queued_screen_fan();
+void check_inline_screen_and_numbers();
 int main(int argc,char **argv) {
     assert(argc==2);
     ps2::renderer::init();
+    if (std::string_view(argv[1])=="capture") {queued_capture();return 0;}
     if (std::string_view(argv[1])=="masked") {masked_material(false);masked_material(true);return 0;}
     if (std::string_view(argv[1])=="images") {queued_images();return 0;}
+    if (std::string_view(argv[1])=="inline") {check_inline_screen_and_numbers();return 0;}
     if (std::string_view(argv[1])=="fan") {check_queued_screen_fan();return 0;}
     if (std::string_view(argv[1])=="queue") {check_queued_battle_draws();return 0;}
     if (std::string_view(argv[1])=="numbers") {check_battle_number_materials();return 0;}

@@ -217,7 +217,7 @@ struct VisualOwners {
 } g_visual_owners;
 using WorldWork=std::variant<scene_source::WorldDraw,std::vector<scene_source::WorldDraw>,
     FieldPlacementRun,ActorPlacementRun,RoomPlacementRun,RetainedWorldBatch,screen_source::Draw,
-    screen_source::TriangleFan,scene_source::WorldMaterial>;
+    screen_source::TriangleRun,scene_source::WorldMaterial>;
 // Emulation-only cursor. The stream owns the run until the marker is retired.
 // A matching unpublished queue receipt makes it safe to extend in place.
 struct PendingFieldPlacements {
@@ -310,6 +310,7 @@ void draw_field_placement(const scene_source::WorldDraw &,const scene_source::Ca
                           const scene_source::WorldRoomView *room=nullptr,
                           std::shared_ptr<const scene_source::VisualWorldState> visual={});
 void draw_screen(const screen_source::Draw &, bool raster=true);
+void draw_screen_vertices(const screen_source::Draw &,std::span<const screen_source::Vertex>);
 void apply_native_display(const ::at1::display_resources::Turn &);
 void apply_native_surface(const ::at1::surface_resources::Turn &);
 void retire_image_bindings(std::span<const std::uint64_t>);
@@ -540,14 +541,18 @@ bool valid_screen_vertex(const screen_source::Vertex &v) {
 bool valid_screen(const screen_source::Draw &draw) {
     using T=scene_source::WorldTopology;
     if(draw.context>=2 || draw.count>draw.vertices.size())return false;
-    switch(draw.topology) {
-    case T::points: if(draw.count<1)return false;break;
-    case T::lines: if(draw.count!=2 && draw.count!=4)return false;break;
-    case T::line_strip: if(draw.count<2)return false;break;
-    case T::triangles: if(draw.count!=3)return false;break;
-    case T::strip: case T::fan: if(draw.count<3)return false;break;
-    case T::rectangle: if(draw.count!=2)return false;break;
-    default:return false;
+    if(draw.material_only && !draw.count) {
+        if(draw.canvas || draw.paint || draw.linear_cell || draw.raster_band)return false;
+    } else {
+        switch(draw.topology) {
+        case T::points: if(draw.count<1)return false;break;
+        case T::lines: if(draw.count!=2 && draw.count!=4)return false;break;
+        case T::line_strip: if(draw.count<2)return false;break;
+        case T::triangles: if(draw.count!=3)return false;break;
+        case T::strip: case T::fan: if(draw.count<3)return false;break;
+        case T::rectangle: if(draw.count!=2)return false;break;
+        default:return false;
+        }
     }
     if(draw.raster_band) {
         const auto tex0=draw.texture.tex0;
@@ -619,6 +624,42 @@ bool has_material_bindings(const scene_source::WorldMaterial &source) {
         });
 }
 
+struct QueuedPicture {
+    scene_source::Frame source;
+    DisplayPicture scanout;
+    ::at1::camera::AspectRatio next_scene_aspect;
+    visual_state::CameraFrame cameras;
+    at1::hud_source::FrameRoster hud;
+    session_timing::SourceReceipt timing;
+    bool received{};
+};
+struct QueuedNumbers {
+    authored_scene::transport::Stamp stamp;
+    at1::battle_numbers::Draw draw;
+};
+static_assert(std::is_trivially_copyable_v<QueuedNumbers> && sizeof(QueuedNumbers)<=sizeof(QueuedPicture));
+struct QueuedPrimitive {
+    authored_scene::transport::Stamp stamp;
+    screen_source::Primitive primitive;
+};
+static_assert(std::is_trivially_copyable_v<QueuedPrimitive> && sizeof(QueuedPrimitive)<=sizeof(QueuedPicture));
+// Each FIFO slot owns at most one operand. A blocked source retains its slot across retries.
+using FifoPayload=std::variant<std::monostate,QueuedPicture,QueuedNumbers,QueuedPrimitive>;
+static_assert(sizeof(FifoPayload)<=sizeof(std::optional<QueuedPicture>));
+std::vector<FifoPayload> g_fifo_payloads;
+
+template<class T>
+void post_fifo_payload(queue::Message message,T &&value,bool boundary) {
+    static_assert(std::is_nothrow_constructible_v<std::decay_t<T>,T>);
+    auto &ring=queue::render();
+    if (g_fifo_payloads.empty()) g_fifo_payloads.resize(ring.capacity());
+    const auto receipt=ring.defer_post(message);
+    if (!receipt) throw std::logic_error("native render queue has not started");
+    g_fifo_payloads[ring.deferred_slot(receipt)].emplace<std::decay_t<T>>(std::forward<T>(value));
+    if (boundary) ring.flush();
+    else ring.finish_deferred(receipt);
+}
+
 bool submit_screen(Cpu &,const screen_source::Draw &source) {
     if(!gpu_on() || !valid_screen(source))return false;
     if(!queue::active()) {draw_screen(source);return true;}
@@ -629,6 +670,12 @@ bool submit_screen(Cpu &,const screen_source::Draw &source) {
         draw.material=*prefix;
         *g_pending_material.work.item=std::move(draw);
         g_pending_material.finish();
+        return true;
+    }
+    if (!source.surface_lease && !source.texture.surface && !source.hud && !source.canvas &&
+        !source.paint && !source.raster_band && !source.linear_cell) {
+        finish_field_placements();
+        post_fifo_payload({queue::kScreenPrimitive,0,0},QueuedPrimitive{world_stamp(0),source},false);
         return true;
     }
     return submit_world_work(g_world_draws,0,WorldWork{source});
@@ -714,27 +761,39 @@ Delivery draw_members(std::size_t count,std::size_t &next,SourceDeadline deadlin
     return next==count ? Delivery::delivered : Delivery::partial;
 }
 
-Delivery consume_screen_fan(const screen_source::TriangleFan &,std::size_t &next,SourceDeadline,bool raster);
+Delivery consume_screen_run(const screen_source::TriangleRun &,std::size_t &next,SourceDeadline,bool raster);
 
-bool submit_screen_fan(Cpu &,screen_source::TriangleFan fan) {
-    auto &draw=fan.draw;
-    if(!gpu_on() || fan.vertices.size()<2 || fan.vertices.size()>screen_source::TriangleFan::max_triangles+2 ||
+bool valid_screen_run(const screen_source::TriangleRun &run) {
+    auto &draw=run.draw;
+    if(run.vertices.size()<2 || run.vertices.size()>screen_source::TriangleRun::max_triangles+2 ||
        draw.topology!=scene_source::WorldTopology::triangles || draw.material_only || draw.hud || draw.canvas ||
-       draw.paint || draw.linear_cell || draw.raster_band || !valid_screen(draw) ||
-       !std::ranges::all_of(fan.vertices,valid_screen_vertex))return false;
-    if(!queue::active()) {
-        std::size_t next=0;
-        return consume_screen_fan(fan,next,SourceDeadline::max(),true)==Delivery::delivered;
+       draw.paint || draw.linear_cell || draw.raster_band || !valid_screen(draw))return false;
+    const auto n=run.vertices.size();
+    for(std::size_t i=0;i<n;++i) {
+        if(valid_screen_vertex(run.vertices[i]))continue;
+        // ADC can leave an authored strip vertex unused. Inspect only the
+        // three triangles which could have referenced this vertex.
+        if(run.topology!=screen_source::TriangleRun::Topology::strip ||
+           (i+2<n && !run.suppressed[i]) || (i && i+1<n && !run.suppressed[i-1]) ||
+           (i>=2 && !run.suppressed[i-2]))return false;
     }
+    return true;
+}
+
+bool submit_screen_run(Cpu &,screen_source::TriangleRun run) {
+    if(!gpu_on())return false;
+    if(!queue::active())return render_screen(run);
+    if(!valid_screen_run(run))return false;
+    auto &draw=run.draw;
     if(queue::role()!=queue::Role::Emulation)return false;
     if(auto *prefix=g_pending_material.values()) {
         prefix->overlay(draw.material);
         draw.material=*prefix;
-        *g_pending_material.work.item=std::move(fan);
+        *g_pending_material.work.item=std::move(run);
         g_pending_material.finish();
         return true;
     }
-    return submit_world_work(g_world_draws,0,WorldWork{std::move(fan)});
+    return submit_world_work(g_world_draws,0,WorldWork{std::move(run)});
 }
 
 Delivery consume_world_geometry(const queue::Header &header,const std::uint8_t *payload,SourceDeadline deadline) {
@@ -770,8 +829,8 @@ Delivery consume_world_geometry(const queue::Header &header,const std::uint8_t *
                 if(const auto *actor=std::get_if<ActorPlacementRun>(&work.group))return placements(*actor,false);
                 if(const auto *room=std::get_if<RoomPlacementRun>(&work.group))return placements(*room,false);
                 if(const auto *screen=std::get_if<screen_source::Draw>(&work.group))draw_screen(*screen,raster);
-                else if(const auto *fan=std::get_if<screen_source::TriangleFan>(&work.group))
-                    return consume_screen_fan(*fan,next,deadline,raster);
+                else if(const auto *run=std::get_if<screen_source::TriangleRun>(&work.group))
+                    return consume_screen_run(*run,next,deadline,raster);
                 else apply_world_material(std::get<scene_source::WorldMaterial>(work.group));
             }
             return Delivery::delivered;
@@ -802,33 +861,68 @@ Delivery consume_world_geometry(const queue::Header &header,const std::uint8_t *
 
 struct NativeCaptureRequest : std::enable_shared_from_this<NativeCaptureRequest> {
     ::at1::display_resources::CaptureSpan source;
+    ::at1::display_resources::RasterLease selected;
+    std::uint64_t layout{};
     ::at1::display_resources::CapturedTiles result;
     std::atomic<std::uint32_t> done{};
     std::exception_ptr error;
+};
+// Only consecutive spans of this guest capture may share an ordered answer.
+// Screen/world writes and resets pass through the FIFO, including held posts.
+// Resize or render-owner reset independently revokes the sampled layout.
+struct CaptureContinuation {
+    std::uint64_t position{},layout{};
+    std::weak_ptr<const ::at1::display_resources::DisplayResources> resources;
+    ::at1::display_resources::SurfaceId color;
+    unsigned next_tile{};
+    std::weak_ptr<const ::at1::display_resources::CapturePixels> pixels;
+    std::weak_ptr<const gpu::hw::CapturedSceneColor> raster;
 };
 ::at1::display_resources::CapturedTiles capture_native_color(const ::at1::display_resources::CaptureSpan &source) {
     if(!gpu_on() || !source.valid())return {};
     if(!queue::active())return gpu::capture_span(source);
     if(queue::role()!=queue::Role::Emulation)return {};
     finish_field_placements();
+    auto &ring=queue::render();
+    static CaptureContinuation last; // EE owner; no resource lifetime extends past its render owner.
+    const auto next_tile=source.first_tile+source.count;
+    if(source.first_tile && source.first_tile==last.next_tile && source.color==last.color &&
+       source.resources==last.resources.lock() && ring.producer_position()==last.position &&
+       authored_scene::layout.load(std::memory_order_acquire)==last.layout) {
+        const auto pixels=last.pixels.lock();
+        const auto raster=source.retain_raster ? last.raster.lock() : nullptr;
+        if(pixels && (!source.retain_raster || raster)) {
+            last.next_tile=next_tile;
+            return {pixels,raster,source.first_tile*::at1::backdrop::tile_bytes,source.count*::at1::backdrop::tile_bytes};
+        }
+    }
+    last={};
     auto request=std::make_shared<NativeCaptureRequest>();request->source=source;
     const hitch_history::Scope capture("capture-source-wait","ee",frame_count(),source.first_tile,source.count);
     const auto pointer=reinterpret_cast<std::uintptr_t>(request.get());
-    queue::render().post_boundary({queue::kNativeCapture, 0, 0, pointer});
+    ring.post_boundary({queue::kNativeCapture, 0, 0, pointer});
     for(auto done=request->done.load(std::memory_order_acquire);!done;done=request->done.load(std::memory_order_acquire))
         queue::wait(request->done,done);
     if(request->error)std::rethrow_exception(request->error);
+    if(next_tile<::at1::backdrop::tile_count && request->result.storage)
+        last={ring.producer_position(),request->layout,source.resources,source.color,next_tile,
+              request->result.storage,request->result.raster};
     return std::move(request->result);
 }
-void consume_native_capture(const queue::Header &header,const std::uint8_t *payload) {
+gpu::SourceProgress consume_native_capture(const queue::Header &header,const std::uint8_t *payload,SourceDeadline deadline) {
     if(header.bytes!=sizeof(std::uintptr_t))throw std::logic_error("invalid native capture request");
     std::uintptr_t pointer;std::memcpy(&pointer,payload,sizeof pointer);
     auto request=reinterpret_cast<NativeCaptureRequest *>(pointer)->shared_from_this();
     try {
         if(header.arg0)throw std::logic_error("native capture overtook an unfinished transfer");
-        if(gpu_on())request->result=gpu::capture_span(request->source);
+        if(gpu_on()) {
+            if(!request->layout)request->layout=authored_scene::layout.load(std::memory_order_acquire);
+            const auto progress=gpu::capture_span_until(request->source,request->selected,request->result,deadline);
+            if(progress!=gpu::SourceProgress::complete)return progress;
+        }
     } catch(...) {request->error=std::current_exception();}
     request->done.store(1,std::memory_order_release);queue::notify(request->done);
+    return gpu::SourceProgress::complete;
 }
 
 bool valid_native_display(const ::at1::display_resources::Turn &turn) {
@@ -958,7 +1052,9 @@ void retire_world_geometry(std::uint32_t begin,unsigned bytes) {
     else gpu::retire_world_geometry(begin,bytes,retired);
 }
 
-using NativeUiWork=std::variant<at1::native_ui::Canvas,at1::window_ui::Canvas,at1::battle_numbers::Draw>;
+// Canvas operands may retain large pixel/glyph allocations. Keep their
+// independent ownership bound even with space left on the FIFO.
+using NativeUiWork=std::variant<at1::native_ui::Canvas,at1::window_ui::Canvas>;
 authored_scene::transport::WorkStream<128,NativeUiWork> g_native_ui{queue::notify};
 
 authored_scene::transport::Stamp native_ui_stamp() {
@@ -995,7 +1091,9 @@ bool render_battle_numbers(const at1::battle_numbers::Draw &draw) {
 }
 bool submit_battle_numbers(const at1::battle_numbers::Draw &draw) {
     if(!queue::active())return render_battle_numbers(draw);
-    return publish_native_ui(draw);
+    if(queue::role()!=queue::Role::Emulation)return false;
+    post_fifo_payload({queue::kNativeUi,0,1},QueuedNumbers{native_ui_stamp(),draw},false);
+    return true;
 }
 bool render_native_ui(const at1::native_ui::Canvas &canvas) {
     const char *reason=nullptr;
@@ -1051,14 +1149,20 @@ bool submit_window_ui(at1::window_ui::Canvas canvas) {
 
 void consume_native_ui(const queue::Header &header,const std::uint8_t *payload) {
     using namespace authored_scene::transport;
+    if (header.arg1==1) {
+        auto &slot=g_fifo_payloads.at(queue::render().front_slot());
+        const auto &numbers=std::get<QueuedNumbers>(slot);
+        if (header.bytes || header.arg0) throw std::logic_error("invalid native battle numbers marker");
+        if (numbers.stamp!=native_ui_stamp()) gpu::dialogue_scope(at1::dialogue_scene::Edge::cancel,{});
+        else if (!render_battle_numbers(numbers.draw)) throw std::runtime_error("owned native battle numbers draw refused");
+        slot.emplace<std::monostate>();
+        return;
+    }
     if(header.bytes!=sizeof(Ticket))throw std::logic_error("invalid native UI marker");
     Ticket ticket;
     std::memcpy(&ticket,payload,sizeof ticket);
     const auto status=g_native_ui.consume(ticket,header.arg0 ? Stamp{} : native_ui_stamp(),[](const auto &work) {
-        if(const auto *numbers=std::get_if<at1::battle_numbers::Draw>(&work.group)) {
-            if(!render_battle_numbers(*numbers))
-                throw std::runtime_error("owned native battle numbers draw refused");
-        } else if(const auto *window=std::get_if<at1::window_ui::Canvas>(&work.group)) {
+        if(const auto *window=std::get_if<at1::window_ui::Canvas>(&work.group)) {
             if(render_window_ui(*window)==WindowUiResult::refused)
                 throw std::runtime_error("owned native window canvas draw refused");
         } else if(!render_native_ui(std::get<at1::native_ui::Canvas>(work.group))) {
@@ -1108,20 +1212,25 @@ Vertex screen_vertex(const screen_source::Vertex &v) {
         std::uint8_t(v.rgba>>16),std::uint8_t(v.rgba>>24),v.q,v.s,v.t,v.u,v.v,v.fog};
 }
 
-Delivery consume_screen_fan(const screen_source::TriangleFan &fan,std::size_t &next,
+Delivery consume_screen_run(const screen_source::TriangleRun &run,std::size_t &next,
                             SourceDeadline deadline,bool raster) {
-    if(!next)apply_screen_material(fan.draw);
-    if(!raster || fan.vertices.size()==2)return Delivery::delivered;
+    if(!next)apply_screen_material(run.draw);
+    if(!raster || run.vertices.size()==2)return Delivery::delivered;
     const at1::hud_source::Scope hud(nullptr);
-    const auto state=screen_draw_state(fan.draw);
-    const auto center=screen_vertex(fan.vertices.front());
-    auto left=screen_vertex(fan.vertices[next+1]);
-    return draw_members(fan.vertices.size()-2,next,deadline,[&](auto i) {
-        const auto right=screen_vertex(fan.vertices[i+2]);
-        const std::array vertices{center,left,right};
-        gpu::draw(state,vertices.data(),3,fan.draw.texture);
-        ++g_primitives;
-        left=right;
+    const auto state=screen_draw_state(run.draw);
+    const bool strip=run.topology==screen_source::TriangleRun::Topology::strip;
+    auto first=screen_vertex(run.vertices[strip ? next : 0]);
+    auto second=screen_vertex(run.vertices[next+1]);
+    return draw_members(run.vertices.size()-2,next,deadline,[&](auto i) {
+        const auto last=screen_vertex(run.vertices[i+2]);
+        if(!run.suppressed[i]) {
+            const bool swap=strip && (i&1u);
+            const std::array vertices{swap ? second : first,swap ? first : second,last};
+            gpu::draw(state,vertices.data(),3,run.draw.texture);
+            ++g_primitives;
+        }
+        if(strip)first=second;
+        second=last;
     });
 }
 
@@ -1129,7 +1238,10 @@ void draw_screen(const screen_source::Draw &draw, bool raster) {
     // The source author already completed each shape. No GS vertex queue or
     // command parser participates in this path, including diagnostic draws.
     apply_screen_material(draw);
-    if(!raster || draw.material_only)return;
+    if(raster && !draw.material_only)draw_screen_vertices(draw,std::span(draw.vertices).first(draw.count));
+}
+
+void draw_screen_vertices(const screen_source::Draw &draw,std::span<const screen_source::Vertex> source_vertices) {
     const at1::hud_source::Scope hud(draw.hud ? &*draw.hud : nullptr);
     if(draw.canvas) {
         const char *reason=nullptr;
@@ -1151,7 +1263,7 @@ void draw_screen(const screen_source::Draw &draw, bool raster) {
     }
     std::array<Vertex,4> vertices;
     for(unsigned i=0;i<draw.count;++i) {
-        vertices[i]=screen_vertex(draw.vertices[i]);
+        vertices[i]=screen_vertex(source_vertices[i]);
         if (draw.linear_cell) {
             // Fixed UVs name integer GS samples. Use the cell edges with
             // centered drawable samples, then clamp every linear tap to the cell.
@@ -1217,6 +1329,39 @@ void draw_screen(const screen_source::Draw &draw, bool raster) {
         break;
     case T::triangles: case T::rectangle:emit(vertices.data(),draw.count);break;
     }
+}
+
+void consume_screen_primitive(const queue::Header &header) {
+    auto &ring=queue::render();
+    auto &slot=g_fifo_payloads.at(ring.front_slot());
+    const auto &work=std::get<QueuedPrimitive>(slot);
+    if (header.bytes || header.arg0) throw std::logic_error("invalid native screen primitive marker");
+    const auto stamp=world_stamp(0);
+    if (work.stamp.scene==stamp.scene) {
+        screen_source::Draw draw;
+        static_cast<screen_source::Primitive &>(draw)=work.primitive;
+        // Two consecutive plain draws with the same selection and no
+        // authored setters leave exactly the same material for the next draw.
+        struct Selection {
+            std::uint64_t next{};
+            std::uint32_t generation{};
+            unsigned context{};
+            bool textured{};
+            at1::hud_source::TextureSource texture{};
+            authored_scene::transport::Stamp stamp{};
+        };
+        static Selection previous;
+        const bool plain=draw.material.empty();
+        if (!plain || previous.next!=ring.front_sequence() || previous.generation!=g_setup_generation ||
+            previous.context!=draw.context || previous.textured!=draw.textured ||
+            previous.texture!=draw.texture || previous.stamp!=work.stamp)
+            apply_screen_material(draw);
+        if (stamp.layout==work.stamp.layout && !draw.material_only)
+            draw_screen_vertices(draw,std::span(draw.vertices).first(draw.count));
+        previous={ring.front_sequence()+1,g_setup_generation,draw.context,draw.textured,draw.texture,
+                  plain ? work.stamp : authored_scene::transport::Stamp{}};
+    }
+    slot.emplace<std::monostate>();
 }
 
 void bind_field_placement_texture(const scene_source::WorldDraw &instance,bool load_palette) {
@@ -1346,6 +1491,12 @@ void render_screen(const screen_source::Draw &draw) {
     draw_screen(draw);
 }
 
+bool render_screen(const screen_source::TriangleRun &run) {
+    if(!valid_screen_run(run))return false;
+    std::size_t next=0;
+    return consume_screen_run(run,next,SourceDeadline::max(),true)==Delivery::delivered;
+}
+
 static void init_for_window([[maybe_unused]] const WindowTarget *target) {
     static bool built = false;
     if (built) return;
@@ -1364,7 +1515,7 @@ static void init_for_window([[maybe_unused]] const WindowTarget *target) {
     at1_geometry::world_actor_submit.store(submit_world_actor,std::memory_order_release);
     at1_geometry::finish_world_placements.store(finish_field_placements,std::memory_order_release);
     screen_source::submit.store(submit_screen,std::memory_order_release);
-    screen_source::submit_fan.store(submit_screen_fan,std::memory_order_release);
+    screen_source::submit_run.store(submit_screen_run,std::memory_order_release);
     screen_source::submit_material.store(submit_screen_material,std::memory_order_release);
     at1_geometry::world_material.store(submit_world_material,std::memory_order_release);
     at1_geometry::world_retire.store(retire_world_geometry,std::memory_order_release);
@@ -1561,20 +1712,10 @@ void flush_and_wait() {
 
 void start_thread() {
     queue::render().start();
+    g_fifo_payloads.resize(queue::render().capacity());
 }
 
 namespace {
-struct QueuedPicture {
-    scene_source::Frame source;
-    DisplayPicture scanout;
-    ::at1::camera::AspectRatio next_scene_aspect;
-    visual_state::CameraFrame cameras;
-    at1::hud_source::FrameRoster hud;
-    session_timing::SourceReceipt timing;
-};
-// One owned item per existing kPresent marker, bounded by the same 4096
-// slots as the ordered bus. No extra message or source buffering is needed.
-authored_scene::transport::WorkStream<4096,QueuedPicture> g_queued_pictures{queue::notify};
 // EE only. Guest clocks are serialized; this host generation never is.
 struct SourceAspectTimeline {
     std::uint64_t sealed_frame{};
@@ -1668,24 +1809,7 @@ void post_present() {
     {
         const tail_trace::Scope enqueue("ee-present-enqueue", frame);
         const hitch_history::Scope publish("source-enqueue", "ee", frame, source.token, queued_aspect);
-        // The marker still seals exactly this source; the work stream owns
-        // the nontrivial camera leases until the existing marker is received.
-        // Source epochs are carried by the picture itself, including resets.
-        using namespace authored_scene::transport;
-        for(;;) {
-            const auto status=g_queued_pictures.try_publish({1,1},std::move(picture),
-                [=](const Ticket &ticket) noexcept {
-                    try {
-                        queue::render().post_boundary({queue::kPresent,source.token,queued_aspect | (movie ? 4u : 0u),ticket});
-                        return true;
-                    } catch(...) {return false;}
-                });
-            if(status==Publish::queued)break;
-            if(status!=Publish::full)throw std::runtime_error("native source publication failed");
-            queue::render().flush();
-            const hitch_history::Scope pressure("picture-stream-full","ee",source.token,source.epoch);
-            g_queued_pictures.wait_for_space(queue::wait);
-        }
+        post_fifo_payload({queue::kPresent,source.token,queued_aspect | (movie ? 4u : 0u)},std::move(picture),true);
     }
     session_timing::session.published(source.token, source.epoch);
     hitch_history::observe(hitch_history::Counter::source_publish, source.token);
@@ -1733,13 +1857,16 @@ Rendered render_pending(bool surface,const std::function<void(const DisplayPictu
         if (tail_trace::range().first) draw_trace::begin_source(draw_frame);
         const auto draw_capture=draw_trace::source_frame;
         const draw_trace::Current draw_scope(draw_capture);
-        const bool trace_message = hitch_history_on && (h.type == queue::kWorldScene || h.type == queue::kImageRetire ||
+        const bool trace_message = hitch_history_on && (h.type == queue::kScreenPrimitive || h.type == queue::kWorldScene || h.type == queue::kImageRetire ||
             h.type == queue::kRestoreDisplay || h.type == queue::kAuthoredScene ||
             h.type == queue::kNativeUi || h.type == queue::kPresent || h.type == queue::kFlush ||
             h.type == queue::kNativeCapture || h.type == queue::kVblank);
         const hitch_history::Scope message(trace_message ? "render-message" : nullptr, "graphics", next_seal, h.type, h.arg0,
                                           std::chrono::microseconds(250));
         switch (h.type) {
+        case queue::kScreenPrimitive:
+            consume_screen_primitive(h);
+            break;
         case queue::kWorldScene:
             delivery=consume_world_geometry(h,payload,deadline);
             break;
@@ -1755,7 +1882,7 @@ Rendered render_pending(bool surface,const std::function<void(const DisplayPictu
             break;
         }
         case queue::kNativeCapture:
-            consume_native_capture(h,payload);
+            source_progress=consume_native_capture(h,payload,deadline);
             break;
 
         case queue::kWorldRetire: {
@@ -1789,46 +1916,36 @@ Rendered render_pending(bool surface,const std::function<void(const DisplayPictu
         case queue::kPresent: {
             tail_trace::source_frame = h.arg0;
             const tail_trace::Scope seal("render-seal",h.arg0);
-            using namespace authored_scene::transport;
-            Ticket ticket{};
-            if(h.bytes!=sizeof ticket)throw std::runtime_error("invalid native source marker");
-            std::memcpy(&ticket,payload,sizeof ticket);
-            DisplayPicture scanout;
-            // The FIFO marker and its source/camera lease retire together.
-            // A retry revisits the original ticket even across a new EE epoch.
-            const auto consumed=g_queued_pictures.resume(ticket,{1,1},[&](const auto &work,std::size_t &received) {
-                const auto &picture=work.group;
-                if(picture.source.token!=h.arg0)throw std::runtime_error("native source marker lost its owner");
-                const scene_trace::Scope source_scope(picture.source.token,picture.source.epoch);
-                if(!received) {
-                    scene_trace::graphics(scene_trace::Stage::source_received,
-                        {scene_trace::ns(picture.source.time_ns),picture.scanout.native_color,picture.cameras.count});
-                    const tail_trace::Scope prepare("render-seal-prepare",h.arg0);
-                    session_timing::session.received(picture.timing);
-                    motion_ingress::render.seal(picture.source.token);
-                    if (gpu_on() && (picture.hud.party.count || picture.hud.pointer)) {
-                        const auto aspect=h.arg1&3u;
-                        gpu::finish_source_hud(picture.hud,aspect ? aspect==2 : g_options.widescreen);
-                    }
-                    received=1;
-                }
-                if(surface && gpu::has_surface() && picture.scanout) {
-                    const auto &scan=picture.scanout;
-                    const gpu::DisplaySource src{scan.native_color,scan.width,scan.height,(h.arg1&4u)!=0};
+            auto &slot=g_fifo_payloads.at(queue::render().front_slot());
+            auto &picture=std::get<QueuedPicture>(slot);
+            if(h.bytes || picture.source.token!=h.arg0)
+                throw std::runtime_error("native source marker lost its owner");
+            const scene_trace::Scope source_scope(picture.source.token,picture.source.epoch);
+            if(!picture.received) {
+                scene_trace::graphics(scene_trace::Stage::source_received,
+                    {scene_trace::ns(picture.source.time_ns),picture.scanout.native_color,picture.cameras.count});
+                const tail_trace::Scope prepare("render-seal-prepare",h.arg0);
+                session_timing::session.received(picture.timing);
+                motion_ingress::render.seal(picture.source.token);
+                if (gpu_on() && (picture.hud.party.count || picture.hud.pointer)) {
                     const auto aspect=h.arg1&3u;
-                    source_progress=gpu::publish_source_until(src,picture.source,aspect==1 ? 0 : aspect==2 ? 1 : -1,
-                                                              picture.next_scene_aspect,picture.cameras,picture.timing,deadline);
-                    if(source_progress==gpu::SourceProgress::more)return Delivery::partial;
-                    if(source_progress!=gpu::SourceProgress::complete)return Delivery::waiting;
-                } else {
-                    if(surface && gpu::has_surface())gpu::advance_blank_source(picture.next_scene_aspect);
-                    native_pointer_presented(native_pointer_source(picture.source.epoch,picture.source.token),false);
+                    gpu::finish_source_hud(picture.hud,aspect ? aspect==2 : g_options.widescreen);
                 }
-                scanout=picture.scanout;
-                return Delivery::delivered;
-            });
-            if(consumed==Delivery::partial || consumed==Delivery::waiting)break;
-            if(consumed!=Delivery::delivered)throw std::runtime_error("native source marker lost its ticket");
+                picture.received=true;
+            }
+            if(surface && gpu::has_surface() && picture.scanout) {
+                const auto &scan=picture.scanout;
+                const gpu::DisplaySource src{scan.native_color,scan.width,scan.height,(h.arg1&4u)!=0};
+                const auto aspect=h.arg1&3u;
+                source_progress=gpu::publish_source_until(src,picture.source,aspect==1 ? 0 : aspect==2 ? 1 : -1,
+                                                          picture.next_scene_aspect,picture.cameras,picture.timing,deadline);
+                if(source_progress!=gpu::SourceProgress::complete) break;
+            } else {
+                if(surface && gpu::has_surface())gpu::advance_blank_source(picture.next_scene_aspect);
+                native_pointer_presented(native_pointer_source(picture.source.epoch,picture.source.token),false);
+            }
+            const auto scanout=picture.scanout;
+            slot.emplace<std::monostate>();
             last_source_frame=h.arg0;
             queue::render().pop();
             if(on_present)on_present(scanout);

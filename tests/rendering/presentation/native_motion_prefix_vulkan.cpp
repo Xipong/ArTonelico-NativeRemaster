@@ -167,6 +167,19 @@ static void staged_source_during_visual_submit() {
             !can_record(SubmissionTurns::Work::visual) && !can_record(SubmissionTurns::Work::source);
         submission_turns.cancel(SubmissionTurns::Work::visual);
         submission_turns.cancel(SubmissionTurns::Work::source);
+        // A guest read selects its immutable color now. Neither the display
+        // pump nor the FIFO consumer may join the held native submit here.
+        const CaptureSpan capture{pages,pages->colors[0],3,1,true};
+        RasterLease capture_color;
+        CapturedTiles captured;
+        SourceProgress blocked;
+        do {
+            blocked=capture_span_until(capture,capture_color,captured,
+                                       PresentationClock::now()+std::chrono::milliseconds(20));
+        } while(blocked==SourceProgress::more);
+        need(blocked==SourceProgress::waiting_worker && capture_color && !captured.storage &&
+             !held.timed_out,"capture yields its FIFO head when both submission credits are occupied");
+        const auto pinned=capture_color;
         held.release_recording.release();
         held.submitting.acquire();
         const auto visual_index=surface.admission();
@@ -182,6 +195,18 @@ static void staged_source_during_visual_submit() {
         wait_idle();
         need(source_first ? g_live_submissions.last==visual_index : g_live_submissions.last>visual_index,
              "neither recording may overtake its predecessor");
+
+        SourceProgress progress;
+        do {
+            progress=capture_span_until(capture,capture_color,captured,
+                                        PresentationClock::now()+std::chrono::milliseconds(20));
+        } while(progress==SourceProgress::more);
+        need(progress==SourceProgress::complete && captured.raster==pinned,
+             "resume the selected GPU source after the visual submission");
+        const auto guest_rgb=captured.rgb();
+        need(guest_rgb.size()==::at1::backdrop::tile_bytes &&
+             std::ranges::all_of(guest_rgb,[source](std::uint8_t byte) {return byte==source;}),
+             "the guest sees the authored tile after the delayed submission");
 
         need(at1VkBufferInvalidate(buffer.get(),0,4),"invalidate visual copy readback");
         const auto *mapped=at1VkBufferHostPointer(buffer.get());

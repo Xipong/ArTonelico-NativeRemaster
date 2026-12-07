@@ -107,6 +107,52 @@ void rectangle(std::span<const U> actual,std::span<const U> expected,U x,U y=0,U
 }
 #include "rendering/materials/native_pabe_pixels.inc"
 
+void effect_grid_pixels() {
+    namespace screen=ps2::screen_source;
+    screen::TriangleRun run;
+    run.topology=screen::TriangleRun::Topology::strip;
+    run.draw.topology=source::WorldTopology::triangles;run.draw.count=3;
+    run.draw.smooth=true;run.draw.blend=true;run.draw.fog=true;run.draw.fixed_uv=false;run.draw.textured=true;
+    run.draw.texture={tex0(PSMCT32),{object,0,0},{}};
+    for(unsigned i=0;i<18;++i) {
+        screen::Vertex v;
+        v.x=(20+40*(i/2)-3*(i%2))*16;v.y=(40+100*(i%2)+4*(i/2))*16;
+        v.z=100+i;v.q=1.f+.05f*i;v.s=(i/2)*.1f*v.q;v.t=(i%2)*v.q;
+        v.rgba=0x70443330u+i*0x020303u;v.fog=100+6*i;
+        run.vertices.push_back(v);
+    }
+    for(const auto i:{0,4,9,12})run.suppressed.set(i);
+    const auto begin=[&] {
+        reset();publish({object,0,0},PSMCT32,8,4,colors(32,0x80234566));
+        auto material=run.draw;material.material_only=true;material.count=0;
+        material.material.fields=source::WorldMaterialValues::fog_color;
+        material.material.fog_color_value=0x364421;
+        ps2::renderer::render_screen(material);
+        need(ps2::renderer::source_texture(0).image==run.draw.texture.image,"grid prefix lost image");
+    };
+    const auto read_target=[&] {
+        flush();wait_idle();
+        auto read=hw::scene_read_color(surfaces->colors[1].value);
+        std::vector<U> rgba;
+        need(read && read_native_surface_pixels(read.color,read.width,read.height,At1VkTextureAspect_All,rgba),
+             "grid target read failed");
+        return rgba;
+    };
+    begin();
+    for(unsigned i=0;i+2<run.vertices.size();++i)if(!run.suppressed[i]) {
+        auto triangle=run.draw;
+        triangle.vertices[0]=run.vertices[i+(i%2)];
+        triangle.vertices[1]=run.vertices[i+1-(i%2)];
+        triangle.vertices[2]=run.vertices[i+2];
+        ps2::renderer::render_screen(triangle);
+    }
+    const auto reference=read_target();
+    begin();
+    need(ps2::renderer::render_screen(run),"grid strip was rejected");
+    const auto pixels=read_target();
+    const auto changed=std::count_if(pixels.begin(),pixels.end(),[](U p){return p!=sentinel;});
+    need(changed>8000 && pixels==reference,"grid strip changed retail triangle coverage or material");
+}
 void offscreen_surface() {
     reset();
     namespace target=at1::surface_resources;
@@ -378,7 +424,7 @@ int main(int argc,char **argv) {
     try {
         need(argc>=2,"missing test case");need(init(Mode::primary),"headless native GPU initialization failed");
         const std::string_view name=argv[1];
-        if(name=="offscreen")offscreen_surface();else if(name=="formats")formats();else if(name=="palettes")palettes();
+        if(name=="effect-grid")effect_grid_pixels();else if(name=="offscreen")offscreen_surface();else if(name=="formats")formats();else if(name=="palettes")palettes();
         else if(name=="lifetime")lifetime();else if(name=="palette-lifetime")palette_lifetime();
         else if(name=="surfaces")surface_materials();
         else if(name=="pabe")pabe_material_pixels();

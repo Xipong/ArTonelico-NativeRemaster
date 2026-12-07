@@ -10,7 +10,7 @@
 
 namespace ps2::renderer::queue {
 
-enum Type : std::uint32_t { kReset, kSoftReset, kVblank, kPresent, kState, kFlush, kNativeUi, kAuthoredScene, kWorldScene, kWorldRetire, kNativeDialogue, kNativeCapture, kImageRetire, kRestoreDisplay };
+enum Type : std::uint32_t { kReset, kSoftReset, kVblank, kPresent, kState, kFlush, kNativeUi, kAuthoredScene, kWorldScene, kWorldRetire, kNativeDialogue, kNativeCapture, kImageRetire, kRestoreDisplay, kScreenPrimitive };
 
 enum class Role { Emulation, Render };
 
@@ -48,7 +48,15 @@ public:
 #endif
     void start(std::size_t slots = 4096);
     bool active() const { return capacity_ != 0; }
+    std::size_t capacity() const noexcept { return capacity_; }
+    // Side storage indexed by the FIFO shares its publication and retirement.
+    // The producer must fill the reserved slot before publishing the marker.
+    std::size_t deferred_slot(std::uint64_t receipt) const noexcept { return (receipt-1)&mask_; }
+    std::size_t front_slot() const noexcept { return read_&mask_; }
+    std::uint64_t front_sequence() const noexcept { return read_; }
     bool empty() const { return head_.load(std::memory_order_acquire) == tail_.load(std::memory_order_acquire); }  // everything published is done (a message is popped after its work)
+    // Producer only. Includes held messages that the consumer cannot see yet.
+    std::uint64_t producer_position() const noexcept { return write_; }
     void post(Message message);
     // Reserve the ordered marker for a producer-owned run. Its payload can
     // be extended only while the marker remains the newest unpublished write.

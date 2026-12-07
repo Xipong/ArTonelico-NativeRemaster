@@ -48,9 +48,9 @@ inline unsigned rgba(const Reg128 &color) {
     for(unsigned i=0;i<4;++i)result|=(color.w[i]&255)<<(8*i);
     return result;
 }
-inline screen_source::Vertex projective(const Reg128 &stq,const Reg128 &color,const Reg128 &position) {
+inline screen_source::Vertex projective(const Reg128 &stq,unsigned tint,const Reg128 &position) {
     screen_source::Vertex out;out.x=position.w[0]&65535;out.y=position.w[1]&65535;
-    out.z=position.w[2]&0xffffff;out.fog=position.w[3]>>4&255;out.rgba=rgba(color);
+    out.z=position.w[2]&0xffffff;out.fog=position.w[3]>>4&255;out.rgba=tint;
     out.s=std::bit_cast<float>(stq.w[0]);out.t=std::bit_cast<float>(stq.w[1]);out.q=std::bit_cast<float>(stq.w[2]);
     return out;
 }
@@ -86,7 +86,7 @@ inline screen_source::Vertex load_vertex(unsigned at) {
 }
 inline void polygon_vertex(Cpu &c) {
     if(c.r[11].w[0]>=4)throw std::runtime_error("Effect polygon exceeds source extent");
-    store_vertex(c.r[29].w[0]+176+40*c.r[11].w[0],projective(c.vu0.vf[4],c.vu0.vf[6],c.vu0.vf[7]));
+    store_vertex(c.r[29].w[0]+176+40*c.r[11].w[0],projective(c.vu0.vf[4],rgba(c.vu0.vf[6]),c.vu0.vf[7]));
 }
 inline void polygon(Cpu &c) {
     const auto count=c.r[17].w[0];
@@ -100,29 +100,47 @@ inline void grid_material(Cpu &c,bool columns) {
     auto draw=textured(scene_source::WorldTopology::strip,0,columns?c.r[23].w[0]:c.r[22].w[0]);
     draw.material_only=true;publish(c,draw);
 }
-inline void grid_pair(Cpu &c,bool columns) {
-    const auto pair=c.r[11].w[0];
-    if(!pair)return;
-    const auto width=c.r[20].w[0],line=c.r[17].w[0];
-    const auto base=address(ld32(address(c.r[30].w[0]+152,4)),32);
-    const auto index=columns?c.r[23].w[0]:c.r[22].w[0];
-    auto draw=textured(scene_source::WorldTopology::triangles,3,index);
-    Reg128 color;ld128(address(c.r[30].w[0]+48,16),color);
-    std::array<screen_source::Vertex,4> points;
-    std::array<bool,4> suppressed{};
-    for(unsigned j=0;j<4;++j) {
-        const auto across=pair-1+j/2,side=j&1;
-        const std::uint64_t element=columns?std::uint64_t(across)*width+line+side:
-                                               std::uint64_t(line+side)*width+across;
-        if(element>(kRamSize-32-base)/32)throw std::runtime_error("Effect grid extent exceeds source RAM");
-        const auto at=base+unsigned(element)*32;
-        Reg128 position,stq;ld128(at,position);ld128(at+16,stq);
-        points[j]=projective(stq,color,position);suppressed[j]=(position.w[3]&32768)!=0;
+// Publish only the pairs reached before the next EE preemption check.
+inline void grid_section(Cpu &c,bool columns) {
+    const unsigned first=c.r[11].w[0];
+    const unsigned width=c.r[20].w[0],line=c.r[17].w[0];
+    const unsigned limit=columns ? c.r[22].w[0] : width;
+    const unsigned cost=columns ? 31u : 30u;
+    if(first>=limit)throw std::runtime_error("Invalid effect grid continuation");
+    const unsigned until_event=unsigned(std::max(c.budget,0))/cost+1;
+    constexpr unsigned max_pairs=screen_source::TriangleRun::max_triangles/2;
+    const unsigned end=first+std::min({limit-first,until_event,max_pairs});
+    const unsigned first_cell=std::max(first,1u);
+    if(first_cell<end) {
+        const auto base=address(ld32(address(c.r[30].w[0]+152,4)),32);
+        Reg128 color;ld128(address(c.r[30].w[0]+48,16),color);
+        const auto tint=rgba(color);
+        screen_source::TriangleRun run;
+        run.topology=screen_source::TriangleRun::Topology::strip;
+        run.vertices.reserve(2*(end-first_cell+1));
+        bool visible=false;
+        for(unsigned across=first_cell-1;across<end;++across)for(unsigned side=0;side<2;++side) {
+            const std::uint64_t element=columns ? std::uint64_t(across)*width+line+side :
+                                                 (std::uint64_t(line)+side)*width+across;
+            if(element>(kRamSize-32-base)/32)throw std::runtime_error("Effect grid extent exceeds source RAM");
+            const auto at=base+unsigned(element)*32;
+            Reg128 position,stq;ld128(at,position);ld128(at+16,stq);
+            if(run.vertices.size()>=2) {
+                const bool suppressed=(position.w[3]&32768)!=0;
+                run.suppressed[run.vertices.size()-2]=suppressed;
+                visible|=!suppressed;
+            }
+            run.vertices.push_back(projective(stq,tint,position));
+        }
+        if(visible) {
+            run.draw=textured(scene_source::WorldTopology::triangles,3,columns ? c.r[23].w[0] : c.r[22].w[0]);
+            authenticate();run.draw.frame=::at1::hud_source::source_frame();
+            const auto submit=screen_source::submit_run.load(std::memory_order_acquire);
+            if(!submit || !submit(c,std::move(run)))throw std::runtime_error("Effect grid strip was not accepted");
+        }
     }
-    // Each completed source pair extends the same strip. These two triangles
-    // preserve its alternating winding and the final/provoking source vertex.
-    if(!suppressed[2]) {draw.vertices[0]=points[0];draw.vertices[1]=points[1];draw.vertices[2]=points[2];publish(c,draw);}
-    if(!suppressed[3]) {draw.vertices[0]=points[2];draw.vertices[1]=points[1];draw.vertices[2]=points[3];publish(c,draw);}
+    set32(c.r[11],end);
+    c.budget-=int((end-first)*cost);
 }
 inline void sorted_triangle(Cpu &c) {
     const auto node=address(c.r[17].w[0],12),number=ld32(node+8);
