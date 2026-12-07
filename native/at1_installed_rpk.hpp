@@ -1,6 +1,7 @@
 #pragma once
 
 #include "at1_sha256.hpp"
+#include "at1_ordered_admission.hpp"
 
 #include <algorithm>
 #include <array>
@@ -62,7 +63,10 @@ public:
     using InspectFile = FileInfo (*)(const Handle &);
     using ReadFile = void (*)(const Handle &, std::uint64_t, char *, std::size_t);
 
-    Bank(const Handle &boot, OpenFile open, InspectFile inspect, ReadFile read_file)
+    // More than one lane requires a concurrently callable opener. Each
+    // admission handle remains local to its worker and closes before return.
+    Bank(const Handle &boot, OpenFile open, InspectFile inspect, ReadFile read_file,
+         std::size_t admission_lanes = 1)
         : open_(std::move(open)), inspect_(inspect), read_file_(read_file) {
         // The shipped EE reads this same catalog. Authenticate only its two
         // slices instead of reopening 10 MiB of ELF or storing a second index.
@@ -82,19 +86,21 @@ public:
         // Keep the authenticated NUL-terminated spelling once. Both ordinal
         // and name lookup use views into this mount's immutable catalog.
         catalog_ = std::move(storage);
-        members_.reserve(member_count);
         const auto *names = reinterpret_cast<const char *>(catalog.data() + records_size);
-        for (std::size_t i = 0; i < member_count; ++i) {
+        members_ = ordered_admission(member_count, admission_lanes, [&](std::size_t i) {
             const auto *record = catalog.data() + i * 12;
             const auto *path = names + (word(record) - 0x8fc408u);
             FileInfo info{};
             const auto file = open_(path, info);
             if (info.size != word(record + 8))
                 throw std::runtime_error(std::string("installed RPK member size mismatch: ") + path);
-            const std::string_view name(path);
-            auto &slot = named_[name_slot(name)];
+            return Member{word(record + 8), std::string_view(path), info};
+        });
+        // Publish the exact same first-ordinal-wins lookup after all leaves
+        // have been verified, never from the worker completion order.
+        for (std::size_t i = 0; i < members_.size(); ++i) {
+            auto &slot = named_[name_slot(members_[i].path)];
             if (!slot) slot = static_cast<std::uint16_t>(i + 1);
-            members_.push_back({word(record + 8), name, info});
         }
     }
 

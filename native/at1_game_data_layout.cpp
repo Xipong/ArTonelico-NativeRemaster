@@ -3,6 +3,10 @@
 #include "at1_installed_stream.hpp"
 #include "at1_installed_rpk.hpp"
 #include "at1_archive_residency.hpp"
+#include "at1_ordered_admission.hpp"
+
+#include <chrono>
+#include <cstdio>
 
 #include <algorithm>
 #include <array>
@@ -16,8 +20,6 @@
 #include <vector>
 
 #ifdef _WIN32
-#include <atomic>
-#include <future>
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -525,7 +527,19 @@ bool Layout::open(const std::filesystem::path &path, std::string &why) {
 #endif
                         return file;
                     };
-                    candidate->named_bank = std::make_unique<installed_rpk::Bank<Handle>>(root.file("boot.elf"), open, rpk_file_info, read_file);
+                    // The pinned root and its shared admission directory map
+                    // support independent leaf opens. Do not retain 2805 handles
+                    // or skip a member's identity/size check on the fast path.
+                    std::size_t lanes = 1;
+#ifdef _WIN32
+                    lanes = root.is_unc() ? 8 : 4;
+#endif
+                    const auto started = std::chrono::steady_clock::now();
+                    candidate->named_bank = std::make_unique<installed_rpk::Bank<Handle>>(
+                        root.file("boot.elf"), open, rpk_file_info, read_file, lanes);
+                    std::fprintf(stderr, "[game-data] RPK admission members=%zu lanes=%zu ms=%.3f\n",
+                        installed_rpk::member_count, lanes,
+                        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count());
                     return file;
                 }
                 if (row.name == installed_stream::component_path && !is_stream(i))
@@ -561,39 +575,10 @@ bool Layout::open(const std::filesystem::path &path, std::string &why) {
             if (candidate->retail_index && root.is_unc() && !is_rpk(i) && !is_stream(i)) {
                 auto last = i + 1;
                 while (last < rows.size() && !rows[last].name.starts_with("_disc/") && !is_rpk(last) && !is_stream(last)) ++last;
-                const auto count = last - i;
-                struct Result { std::optional<State::File> extent; std::exception_ptr error; };
-                std::vector<Result> results(count);
-                std::atomic<std::size_t> next{0};
-                const auto validate = [&] {
-                    for (;;) {
-                        const auto n = next.fetch_add(1, std::memory_order_relaxed);
-                        if (n >= count) return;
-                        try {
-                            results[n].extent.emplace(open_row(i + n));
-                        } catch (...) {
-                            results[n].error = std::current_exception();
-                            // Every earlier row already owns a worker or has finished.
-                            next.store(count, std::memory_order_relaxed);
-                            return;
-                        }
-                    }
-                };
-                constexpr std::size_t max_workers = 8; // includes the caller
-                std::array<std::future<void>, max_workers - 1> workers;
-                for (std::size_t w = 0; w + 1 < std::min(count, max_workers); ++w) {
-                    try {
-                        workers[w] = std::async(std::launch::async, validate);
-                    } catch (const std::system_error &) {
-                        break; // the caller and any started workers can drain the queue
-                    }
-                }
-                validate();
-                for (auto &worker : workers) if (worker.valid()) worker.get();
-                for (auto &result : results) {
-                    if (result.error) std::rethrow_exception(result.error);
-                    candidate->files.push_back(std::move(*result.extent));
-                }
+                auto admitted = ordered_admission(last - i, 8, [&](std::size_t n) {
+                    return open_row(i + n);
+                });
+                for (auto &extent : admitted) candidate->files.push_back(std::move(extent));
                 i = last;
                 continue;
             }
