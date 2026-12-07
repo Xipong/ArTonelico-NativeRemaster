@@ -256,6 +256,8 @@ static_assert(sizeof(Vtx) == 48);
 // How one setup (one state of the chip's registers) is drawn by the card.
 enum Factor { kZero, kOne, kSrcA, kInvSrcA, kConst, kInvConst };
 bool g_native_color_state=true;
+enum class SurfaceSampling { none, level_zero, fixed_point };
+
 struct Look {
     bool ok = false, skip = false, two_pass = false, alpha_out = false, zwrite = false, alpha_two = false;
     const char *why = "";
@@ -268,7 +270,7 @@ struct Look {
     float constant = 0;
     bool scene_rgba8 = false;
     bool stock_level_zero = false; // Screen samples only its ordinary decoded level-zero image
-    bool surface_level_zero = false; // Screen reads an ordered or charted native image at level zero
+    SurfaceSampling surface_sampling = SurfaceSampling::none;
     bool gs_source_over = false;
     bool native_compose = false;
     bool direct_color = false; // byte attachment writes without destination preparation
@@ -285,7 +287,7 @@ struct Look {
     bool reads_fork_alpha = false; // first CT24 draw reads alpha from the preceding generation
     unsigned pabe_pass = 0; // 1: blended alpha-bit7, 2: unblended complement; exact scene only
     bool operator==(const Look &o) const {
-        return ok == o.ok && skip == o.skip && two_pass == o.two_pass && alpha_out == o.alpha_out && alpha_two == o.alpha_two && zwrite == o.zwrite && src == o.src && dst == o.dst && op == o.op && blend == o.blend && premul == o.premul && fix == o.fix && ztest == o.ztest && mask == o.mask && constant == o.constant && scene_rgba8 == o.scene_rgba8 && pabe_pass == o.pabe_pass && gs_source_over == o.gs_source_over && native_compose == o.native_compose && direct_color == o.direct_color && sloped_depth == o.sloped_depth && solid_screen == o.solid_screen && ct24_sprite == o.ct24_sprite && ct24_depth_sprite == o.ct24_depth_sprite && surface_rgb == o.surface_rgb && stock_level_zero == o.stock_level_zero && captured_band == o.captured_band && ct24_pair == o.ct24_pair && surface_level_zero == o.surface_level_zero;
+        return ok == o.ok && skip == o.skip && two_pass == o.two_pass && alpha_out == o.alpha_out && alpha_two == o.alpha_two && zwrite == o.zwrite && src == o.src && dst == o.dst && op == o.op && blend == o.blend && premul == o.premul && fix == o.fix && ztest == o.ztest && mask == o.mask && constant == o.constant && scene_rgba8 == o.scene_rgba8 && pabe_pass == o.pabe_pass && gs_source_over == o.gs_source_over && native_compose == o.native_compose && direct_color == o.direct_color && sloped_depth == o.sloped_depth && solid_screen == o.solid_screen && ct24_sprite == o.ct24_sprite && ct24_depth_sprite == o.ct24_depth_sprite && surface_rgb == o.surface_rgb && stock_level_zero == o.stock_level_zero && captured_band == o.captured_band && ct24_pair == o.ct24_pair && surface_sampling == o.surface_sampling;
     }
 };
 
@@ -750,7 +752,7 @@ At1VkBlendFactor factor_of(std::uint32_t f) {
 
 std::uint64_t pipe_key(const Look &l, bool depth_only, bool alpha_only,bool local_color=false) {
     return (l.blend ? 1u : 0u) | (l.src << 1) | (l.dst << 4) | (l.op << 7) | (l.ztest << 9) | ((l.zwrite ? 1u : 0u) << 11) | (l.mask << 12) | ((l.two_pass ? 1u : 0u) << 16) | ((depth_only ? 1u : 0u) << 17) | ((alpha_only ? 1u : 0u) << 18) | (std::uint32_t(l.direct_color)<<19) | (l.premul << 20) | ((l.fix ? 1u : 0u) << 22) | ((l.scene_rgba8 ? 1u : 0u) << 23) | (l.pabe_pass << 24) | ((l.gs_source_over ? 1u : 0u) << 26) | (std::uint32_t(l.sloped_depth) << 28) | (std::uint32_t(l.native_compose)<<29) | (std::uint32_t(l.fused_afail)<<30) | (std::uint32_t(l.hardware_z)<<31) | (std::uint64_t(l.live_exact_depth)<<32) |
-        (std::uint64_t(l.reads_fork_alpha)<<33) | (std::uint64_t(l.solid_screen)<<34) | (std::uint64_t(l.ct24_sprite)<<35) | (std::uint64_t(local_color)<<36) | (std::uint64_t(l.ct24_depth_sprite)<<37) | (std::uint64_t(l.surface_rgb)<<38) | (std::uint64_t(l.stock_level_zero)<<39) | (std::uint64_t(l.captured_band)<<40) | (std::uint64_t(l.ct24_pair)<<41) | (std::uint64_t(l.surface_level_zero)<<42);
+        (std::uint64_t(l.reads_fork_alpha)<<33) | (std::uint64_t(l.solid_screen)<<34) | (std::uint64_t(l.ct24_sprite)<<35) | (std::uint64_t(local_color)<<36) | (std::uint64_t(l.ct24_depth_sprite)<<37) | (std::uint64_t(l.surface_rgb)<<38) | (std::uint64_t(l.stock_level_zero)<<39) | (std::uint64_t(l.captured_band)<<40) | (std::uint64_t(l.ct24_pair)<<41) | (std::uint64_t(l.surface_sampling)<<42);
 }
 
 bool writes_depth(const Look &l, bool depth_only, bool alpha_only) {
@@ -1035,9 +1037,14 @@ At1VkRenderPipeline build_pipeline(const Look &l, bool depth_only, bool alpha_on
     const bool stock=!world && l.stock_level_zero && (fragment==raw_fragment ||
         (local_color && !l.ct24_sprite && !l.ct24_depth_sprite));
     if (stock) fs.entryPoint=sv(stock_fragment(fragment));
-    if (!world && l.surface_level_zero && fragment==raw_fragment) {
-        fs.entryPoint=sv(write_integer_depth ? (fragment_depth ? "fs_depth_surface" : "fs_surface") :
-            (fragment_depth ? "fs_color_depth_surface" : "fs_color_surface"));
+    if (!world && fragment==raw_fragment) {
+        if (l.surface_sampling==SurfaceSampling::fixed_point) {
+            fs.entryPoint=sv(write_integer_depth ? (fragment_depth ? "fs_depth_surface_point" : "fs_surface_point") :
+                (fragment_depth ? "fs_color_depth_surface_point" : "fs_color_surface_point"));
+        } else if (l.surface_sampling==SurfaceSampling::level_zero) {
+            fs.entryPoint=sv(write_integer_depth ? (fragment_depth ? "fs_depth_surface" : "fs_surface") :
+                (fragment_depth ? "fs_color_depth_surface" : "fs_color_surface"));
+        }
     }
     if (l.captured_band && !world && std::string_view(fragment)=="fs_color") {
         fs.entryPoint=sv("fs_color_band");
@@ -4753,8 +4760,10 @@ static void prepare_scene_pipelines() {
             look.stock_level_zero=true;
             build_pipeline(look,depth,alpha,PipelineUse::Collect);
             look.stock_level_zero=false;
-            look.surface_level_zero=true;
-            build_pipeline(look,depth,alpha,PipelineUse::Collect);
+            for(const auto sampling:{SurfaceSampling::level_zero,SurfaceSampling::fixed_point}) {
+                look.surface_sampling=sampling;
+                build_pipeline(look,depth,alpha,PipelineUse::Collect);
+            }
         }
     }
     if (g_native_color_state) for (const bool write:{false,true}) {
@@ -7070,8 +7079,12 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
         l.stock_level_zero=screen_uses_decoded_level_zero(w,l.scene_rgba8,material_af);
         // These charts already select a native framebuffer sample, including
         // the GS addressing for taps outside its physical aperture.
-        l.surface_level_zero=!l.scene_rgba8 && !w[52] &&
-            (w[41]==8u || (w[41]&~kSurfaceOnlySource)==4096u);
+        if (!l.scene_rgba8 && !w[52] && (w[41]==8u || (w[41]&~kSurfaceOnlySource)==4096u)) {
+            // Fixed UV point samples cannot use either projective coordinates
+            // or neighboring taps in the selected native-surface program.
+            l.surface_sampling=(w[0]&(16u|16384u))==16u ?
+                SurfaceSampling::fixed_point : SurfaceSampling::level_zero;
+        }
         if (!pipelines_ok(l)) return fail("pipeline unavailable");
         if (LV.runs.size() == pending || !(LV.runs.back().look == l) ||
             (LV.vertices[LV.runs.back().first_vertex].si&0x3fffffffu)!=si ||
@@ -11744,7 +11757,7 @@ void OwnedScene::prepare_source() const {
                 (std::uint32_t(l.fix)<<7)|(std::uint32_t(l.scene_rgba8)<<8)|(std::uint32_t(l.gs_source_over)<<9)|
                 (std::uint32_t(l.native_compose)<<10)|(std::uint32_t(l.direct_color)<<11)|
                 (std::uint32_t(l.sloped_depth)<<13)|(std::uint32_t(l.fused_afail)<<14)|(std::uint32_t(l.hardware_z)<<15)|
-                (std::uint32_t(l.live_exact_depth)<<16)|(std::uint32_t(l.reads_fork_alpha)<<17)|(std::uint32_t(l.solid_screen)<<18)|(std::uint32_t(l.ct24_sprite)<<19)|(std::uint32_t(l.ct24_depth_sprite)<<20)|(std::uint32_t(l.surface_rgb)<<21)|(std::uint32_t(l.stock_level_zero)<<22)|(std::uint32_t(l.captured_band)<<23)|(std::uint32_t(l.surface_level_zero)<<24),
+                (std::uint32_t(l.live_exact_depth)<<16)|(std::uint32_t(l.reads_fork_alpha)<<17)|(std::uint32_t(l.solid_screen)<<18)|(std::uint32_t(l.ct24_sprite)<<19)|(std::uint32_t(l.ct24_depth_sprite)<<20)|(std::uint32_t(l.surface_rgb)<<21)|(std::uint32_t(l.stock_level_zero)<<22)|(std::uint32_t(l.captured_band)<<23)|(std::uint32_t(l.surface_sampling)<<24),
                 l.src,l.dst,l.op,l.premul,l.ztest,l.mask,std::bit_cast<std::uint32_t>(l.constant),l.pabe_pass,
                 r.scissor[0],r.scissor[1],r.scissor[2],r.scissor[3],static_cast<std::uint32_t>(r.counts.size())});
             for(const auto count:r.counts)topology.push_back(count);

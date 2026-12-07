@@ -671,6 +671,10 @@ ivec4 source_rgba(RasterVertex frag, uint b, vec3 dsx, vec3 dsy, bool field, boo
     if ((flags & F_TME) != 0u) {
         uint tw = setups[b + 15u] & 0xFFu;
         uint th = setups[b + 15u] >> 8u;
+#ifdef AT1_NATIVE_SURFACE_FIXED_POINT
+        precise float u=frag.st.x/16.0;
+        precise float vv=frag.st.y/16.0;
+#else
         precise float u;
         precise float vv;
         if ((flags & F_FST) != 0u) {
@@ -684,6 +688,7 @@ ivec4 source_rgba(RasterVertex frag, uint b, vec3 dsx, vec3 dsy, bool field, boo
             u = frag.st.x / q * float(1u << tw);
             vv = frag.st.y / q * float(1u << th);
         }
+#endif
         uint mu = (modes >> 24u) & 3u;
         uint mv = (modes >> 26u) & 3u;
         uint minu = setups[b + 18u] & 0xFFFFu;
@@ -694,7 +699,11 @@ ivec4 source_rgba(RasterVertex frag, uint b, vec3 dsx, vec3 dsy, bool field, boo
         int sh = int(1u << th);
         Tex tex = load_tex(b);
         uint source_flags = ((field)?(0u):(setups[b + 41u]));
+#ifdef AT1_NATIVE_SURFACE_FIXED_POINT
+        const bool linear=false;
+#else
         bool linear = (flags & F_BILINEAR) != 0u;
+#endif
         precise vec4 t;
 #if AT1_NATIVE_SURFACE_LEVEL_ZERO
         if ((source_flags & 4096u) != 0u) {
