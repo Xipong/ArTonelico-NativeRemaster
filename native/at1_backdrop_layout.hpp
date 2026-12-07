@@ -12,6 +12,11 @@ inline constexpr unsigned columns=width/tile,rows=height/tile,tile_count=columns
 inline constexpr unsigned band_view_width=1024;
 // Reserve the last texel for the right endpoint's half-texel phase.
 inline constexpr unsigned band_padding=(band_view_width-width)/2-1;
+inline unsigned texture_width(std::uint64_t tex0) noexcept {
+    const auto exponent=unsigned((tex0>>26)&15u);
+    if(((tex0>>20)&63u)!=1u || ((tex0>>30)&15u)!=5u || (exponent!=10 && exponent!=11))return 0;
+    return 1u<<exponent;
+}
 inline constexpr unsigned band_tiles=columns*band_height/tile;
 inline constexpr unsigned descriptor=0xadec20,display=0xade9c0;
 // The capture and every visual reader of its guest grid use these exact

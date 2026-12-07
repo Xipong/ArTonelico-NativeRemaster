@@ -191,8 +191,10 @@ SourceProgress capture_span_until(const ::at1::display_resources::CaptureSpan &s
     result={pixels,{},0,span.count*::at1::backdrop::tile_bytes};
     return SourceProgress::complete;
 }
-void draw_raster_band(const State &,const Vertex *,const ::at1::display_resources::RasterBand &) {
-    std::abort();
+unsigned band_draws{};
+void draw_raster_band(const State &,const Vertex *,const ::at1::display_resources::RasterBand &band) {
+    assert(band.valid());
+    ++band_draws;
 }
 std::optional<scene_source::RoomViewport> room_viewport(const Context &) {
     // Room visibility certification belongs to the GPU path, not this fixture.

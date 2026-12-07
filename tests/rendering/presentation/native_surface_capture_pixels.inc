@@ -215,11 +215,15 @@ void native_surface_capture_pixels() {
             }
         }
         constexpr unsigned band_object=0xadec20;
-        gpu::publish_image({{band_object,0,0},1024,32,PSMCT24,band_bytes});
         DisplaySource band_display{};band_display.native_color=resources->colors[1].value;
         const auto reset=std::make_shared<const std::vector<std::uint32_t>>(logical_w*logical_h,0x5f3b17u);
-        const auto poison=std::vector<std::uint8_t>(band_bytes.size(),241);
         for(bool linear:{false,true}) {
+            const unsigned view_width=!wide && linear ? 2048u : 1024u;
+            band_context.tex0=(band_context.tex0&~(15ull<<26))|(std::uint64_t(view_width==2048 ? 11 : 10)<<26);
+            std::vector<std::uint8_t> reference(view_width*32*3),poison(reference.size(),241);
+            for(unsigned y=0;y<32;++y)for(unsigned x=0;x<view_width;++x)
+                std::copy_n(band_bytes.data()+(y*1024+std::min(x,1023u))*3,3,reference.data()+(y*view_width+x)*3);
+            gpu::publish_image({{band_object,0,0},view_width,32,PSMCT24,reference});
             band_state.texa=0x8000000080ull | (linear ? 1ull<<15 : 0);
             band_context.test=1u|(6u<<1)|(32u<<4);
             band_context.tex1=linear ? 1u<<5 : 0u;
@@ -229,7 +233,7 @@ void native_surface_capture_pixels() {
                 gpu::upload_surface_pixels(band_display.native_color,logical_w,logical_h,reset,true,{});
                 const auto v=gpu::make_sprite({1728.25,1826.5,639.5,37.25,.5+padding,.5,640.,32.},0x80408072u);
                 if(native) {
-                    gpu::publish_image({{band_object,0,0},1024,32,PSMCT24,poison});
+                    gpu::publish_image({{band_object,0,0},view_width,32,PSMCT24,poison});
                     gpu::draw_raster_band(band_state,v.data(),{all.raster,source_top,padding,display::RasterGrid::guest,all.storage});
                 }
                 else gpu::draw(band_state,v.data(),2,{band_context.tex0,{band_object,0,0},{}},0);
@@ -242,7 +246,7 @@ void native_surface_capture_pixels() {
                 // only the last published band in its original image format.
                 ps2::state::Writer saved;
                 gpu::image_state(saved);
-                gpu::publish_image({{band_object,0,0},1024,32,PSMCT24,poison});
+                gpu::publish_image({{band_object,0,0},view_width,32,PSMCT24,poison});
                 ps2::state::Reader restored(saved.out.data(),saved.out.size());
                 gpu::image_state(restored);
             }

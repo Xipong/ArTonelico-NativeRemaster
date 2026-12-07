@@ -660,12 +660,14 @@ bool valid_screen(const screen_source::Draw &draw) {
         }
     }
     if(draw.raster_band) {
-        const auto tex0=draw.texture.tex0;
-        if(!draw.raster_band.valid() || !draw.textured || draw.texture || draw.texture.palette ||
+        const auto width=::at1::backdrop::texture_width(draw.texture.tex0);
+        using Grid=::at1::display_resources::RasterGrid;
+        const auto grid=draw.raster_band.grid;
+        if(!width || (grid!=Grid::guest && grid!=Grid::physical) ||
+           ((grid==Grid::physical || draw.raster_band.padding) && width!=::at1::backdrop::band_view_width) ||
+           !draw.raster_band.valid() || !draw.textured || draw.texture || draw.texture.palette ||
            !draw.fixed_uv || draw.topology!=T::rectangle || draw.material_only || draw.canvas || draw.paint ||
-           draw.sample_u[0] || draw.sample_u[1] || draw.linear_cell ||
-           ((tex0>>20)&63u)!=1u || ((tex0>>30)&15u)!=5u ||
-           ((tex0>>26)&15u)!=10u)return false;
+           draw.sample_u[0] || draw.sample_u[1] || draw.linear_cell)return false;
     } else if(draw.textured && !at1::hud_source::valid(draw.texture))return false;
     const auto [first_u,past_u]=draw.sample_u;
     if((first_u || past_u) && (!draw.textured || !draw.texture.image || !draw.fixed_uv || draw.canvas || draw.paint ||

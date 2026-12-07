@@ -314,9 +314,8 @@ inline void publish_band(Cpu &c,unsigned band,bool old,bool immediate_draw=false
     const auto address=pixels((old?old_offset:current_offset)+band*width*band_height*3,
                               width*band_height*3);
     const auto tex0=ld64(descriptor+32);
-    const auto view_width=1u<<unsigned((tex0>>26)&15u);
-    const auto view_height=1u<<unsigned((tex0>>30)&15u);
-    if(((tex0>>20)&63u)!=1 || view_width<width || view_width>2048 || view_height!=band_height)
+    const auto view_width=texture_width(tex0);
+    if(!view_width)
         throw std::runtime_error("Native backdrop material extent changed");
     const auto sp=c.r[29].w[0];
     const auto side=view_width==band_view_width && surround_band(sp)?band_padding:0;

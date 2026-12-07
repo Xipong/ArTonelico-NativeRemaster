@@ -18,7 +18,9 @@
 #include <thread>
 #include <vector>
 
+namespace ps2::renderer::gpu::hw {struct CapturedSceneColor {};}
 namespace ps2::renderer::gpu {
+extern unsigned band_draws;
 struct Rendered {
     State material;
     std::vector<Vertex> vertices;
@@ -142,6 +144,18 @@ void check_screen_source() {
     draw.canvas.reset();draw.texture={};assert(!submit(draw));
     draw.textured=false;draw.context=2;assert(!submit(draw));
     draw.context=0;draw.vertices[0].q=INFINITY;assert(!submit(draw));
+
+    screen_source::Draw band;
+    band.textured=true;band.count=2;
+    auto &source=band.raster_band;
+    source.raster=std::make_shared<const gpu::hw::CapturedSceneColor>();
+    using Grid=::at1::display_resources::RasterGrid;
+    for(auto grid:{Grid::physical,Grid::guest})for(auto width:{9u,10u,11u,12u}) {
+        source.grid=grid;
+        band.texture.tex0=(1ull<<20)|(std::uint64_t(width)<<26)|(5ull<<30);
+        assert(submit(band)==(width==10 || (grid==Grid::guest && width==11)));
+    }
+    assert(gpu::band_draws==3);
 
     // A material-only update changes subsequent draws without producing vertices.
     scene_source::WorldMaterial update;
