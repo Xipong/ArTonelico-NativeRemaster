@@ -679,9 +679,14 @@ constexpr std::uint64_t world_indirect_bytes=world_indirect_roster_offset+world_
 constexpr unsigned world_indirect_block_limit=64;
 constexpr std::uint64_t world_indirect_storage_bytes=world_indirect_bytes*world_indirect_block_limit;
 
-// The four World paths mirror WORLD_PATH in hwdraw.wgsl.
-enum class WorldPath : unsigned { field, model, particle, particle_model, none };
+// The first four values mirror the shader World paths. Unlit models share
+// the ordinary model parameters and use their own prepared vertex program.
+enum class WorldPath : unsigned { field, model, particle, particle_model, unlit_model, none };
 constexpr auto world_path_count=static_cast<unsigned>(WorldPath::none);
+constexpr unsigned shader_world_path(WorldPath path) {
+    if (path==WorldPath::unlit_model) return unsigned(WorldPath::model);
+    return path==WorldPath::none ? 4u : unsigned(path);
+}
 
 struct Gpu {
     Context *ctx = nullptr;
@@ -697,7 +702,7 @@ struct Gpu {
     At1VkDescriptorSetLayout world_camera_layout = nullptr;
     At1VkPipelineLayout world_pl = nullptr;
     At1VkDescriptorSetLayout map_ordered_target_layout{};
-    At1VkRenderPipeline map_ordered_pipeline{},map_ordered_stock{};
+    At1VkRenderPipeline map_ordered_pipeline{},map_ordered_stock{},unlit_ordered_pipeline{},unlit_ordered_stock{};
     bool map_ordered_local{};
     At1VkDescriptorSetLayout world_indirect_input{},world_indirect_output{};
     At1VkPipelineLayout world_indirect_pl{},world_indirect_compute_pl{};
@@ -960,7 +965,7 @@ At1VkRenderPipeline build_pipeline(const Look &l, bool depth_only, bool alpha_on
     parameters[6]=std::bit_cast<std::uint32_t>(g_round);
     parameters[7]=depth_only;
     parameters[8]=l.fused_afail;parameters[9]=l.hardware_z;
-    parameters[15]=unsigned(path);
+    parameters[15]=shader_world_path(path);
     At1VkFragmentState fs = AT1_VK_FRAGMENT_STATE_INIT;
     fs.module = g_gpu.render_module;
     // Color-only passes must not export an integer-depth value. In particular,
@@ -1135,7 +1140,7 @@ At1VkRenderPipeline pc_pipeline_for(const pc_material::Material &material,
     parameters[12]=material.exact_texel_filter;
     parameters[13]=pass.alpha_only ? 0u : unsigned(material.premultiply);
     parameters[14]=material.uses_alpha_factor() && !pass.alpha_only && !pass.dual_source;
-    parameters[15]=unsigned(path);
+    parameters[15]=shader_world_path(path);
     auto fragment=AT1_VK_FRAGMENT_STATE_INIT;
     fragment.module=g_gpu.render_module;
     fragment.entryPoint=sv(color_only ? g_gpu.pc_color_entry : g_gpu.pc_depth_entry);
@@ -1171,9 +1176,9 @@ At1VkRenderPipeline pc_pipeline_for(const pc_material::Material &material,
     desc.vertex.module=g_gpu.raster_utility_module;
     // The material owns the geometry path. Select a finite prepared vertex
     // profile instead of processing shader overrides at runtime.
-    constexpr std::array direct_paths{"vs_world_field","vs_world_model","vs_world_particle","vs_world","vs_world"};
+    constexpr std::array direct_paths{"vs_world_field","vs_world_model","vs_world_particle","vs_world","vs_world_unlit_model","vs_world"};
     constexpr std::array indirect_paths{"vs_world_indirect_field","vs_world_indirect_model","vs_world_indirect_particle",
-        "vs_world_indirect","vs_world_indirect"};
+        "vs_world_indirect","vs_world_indirect_unlit_model","vs_world_indirect"};
     desc.vertex.entryPoint=sv(covered_field ? "vs_covered_field" :
         (indirect ? indirect_paths : direct_paths)[static_cast<unsigned>(path)]);
     desc.vertex.bufferCount=indirect ? 2 : 1;desc.vertex.buffers=vertices.data();
@@ -4803,7 +4808,7 @@ static void prepare_scene_pipelines() {
 static void prepare_native_scene_pipelines() {
     if(!g_native_color_state)return;
     // Particle models use the generic World stages with the PC fragment layout.
-    for(const auto path:{WorldPath::field,WorldPath::model,WorldPath::particle,WorldPath::particle_model})
+    for(const auto path:{WorldPath::field,WorldPath::model,WorldPath::particle,WorldPath::particle_model,WorldPath::unlit_model})
     for(const bool indirect:{false,true}) {
         if(indirect && !g_gpu.world_indirect)continue;
         for(const bool stock:{false,true}) {
@@ -4943,7 +4948,6 @@ static void prepare_map_ordered_pipeline(Context &ctx) {
         desc.label=label;
         desc.layout=layout;
         desc.vertex.module=g_gpu.raster_utility_module;
-        desc.vertex.entryPoint=sv("vs_world_model");
         desc.vertex.bufferCount=1;
         desc.vertex.buffers=&vertex;
         desc.primitive.topology=At1VkPrimitiveTopology_TriangleList;
@@ -4952,10 +4956,16 @@ static void prepare_map_ordered_pipeline(Context &ctx) {
         desc.depthStencil=&z;
         desc.fragment=&fragment;
         RasterParameters parameters{};parameters[3]=5;parameters[15]=unsigned(WorldPath::model);
-        g_gpu.map_ordered_pipeline=raster_material(desc,parameters,PipelineUse::Program);
-        if (local) {
-            fragment.entryPoint=sv("fs_map_local_stock");
-            g_gpu.map_ordered_stock=raster_material(desc,parameters,PipelineUse::Program);
+        for (unsigned unlit=0;unlit<2;++unlit) {
+            desc.vertex.entryPoint=sv(unlit ? "vs_world_unlit_model" : "vs_world_model");
+            fragment.entryPoint=entry;
+            auto &pipeline=unlit ? g_gpu.unlit_ordered_pipeline : g_gpu.map_ordered_pipeline;
+            pipeline=raster_material(desc,parameters,PipelineUse::Program);
+            if (local) {
+                fragment.entryPoint=sv("fs_map_local_stock");
+                auto &stock=unlit ? g_gpu.unlit_ordered_stock : g_gpu.map_ordered_stock;
+                stock=raster_material(desc,parameters,PipelineUse::Program);
+            }
         }
         at1VkShaderModuleRelease(module);
     }
@@ -10905,6 +10915,11 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
     look.live_exact_depth=exact && !look.zwrite && !split_draws(look);
     const auto *setup=node.material->setup.data();
     const auto &raster=node.material->authored;
+    // These rigid HiP programs only transform position, UV and vertex color.
+    // Particles, reflected instances and clipped floors use their own charts.
+    const auto id=program.info[0];
+    const bool unlit_model=path==WorldPath::model && !state.parameters[2] && !state.floor_info[0] &&
+        (id==6 || id==7 || id==9 || id==10);
     const bool map_feedback_material=
         path==WorldPath::model && !state.parameters[2] && !state.floor_info[0] &&
         node.mesh->arity==3 && pc.effect==pc_material::Effect::extrapolated_blend &&
@@ -11010,7 +11025,7 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
     bool observe_rgb=false;
 #endif
     if(native) {
-        if(!world_pc_pipelines(node,pc_plan,path,paint.pipelines)) throw std::runtime_error("Cannot prepare World material pipelines");
+        if(!world_pc_pipelines(node,pc_plan,unlit_model ? WorldPath::unlit_model : path,paint.pipelines)) throw std::runtime_error("Cannot prepare World material pipelines");
         using Factor=pc_material::Factor;
         paint.blend=pc.source==Factor::constant || pc.source==Factor::inverse_constant ||
             pc.destination==Factor::constant || pc.destination==Factor::inverse_constant;
@@ -11123,7 +11138,8 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         paint.count=draw_count;
         const bool stock=g_gpu.map_ordered_stock && can_use_stock_level_zero(*node.material);
         paint.pipelines[0]=stock ?
-            g_gpu.map_ordered_stock : g_gpu.map_ordered_pipeline;
+            (unlit_model ? g_gpu.unlit_ordered_stock : g_gpu.map_ordered_stock) :
+            (unlit_model ? g_gpu.unlit_ordered_pipeline : g_gpu.map_ordered_pipeline);
         paint.writes=scene_snapshot_batch::color | scene_snapshot_batch::depth;
         world_pass.audit_object(node,depth,pc,&paint,draw_count,1,
             stock ? "map_ordered_local_stock" : g_gpu.map_ordered_local ? "map_ordered_local" : "map_ordered_interlock");
@@ -15397,7 +15413,9 @@ void scene_shutdown(bool descriptor_caches_alive) noexcept {
     release(g_gpu.field_fold,memlog::del_rpipe);
     release(g_gpu.field_ordered,memlog::del_rpipe);
     release(g_gpu.map_ordered_pipeline,memlog::del_rpipe);
+    release(g_gpu.unlit_ordered_pipeline,memlog::del_rpipe);
     release(g_gpu.map_ordered_stock,memlog::del_rpipe);
+    release(g_gpu.unlit_ordered_stock,memlog::del_rpipe);
     for (auto *pipeline:{&g_gpu.world_indirect_compute,&g_gpu.world_indirect_compact,&g_gpu.world_uv_pipeline,
                         &g_gpu.scene_canvas,&g_gpu.canvas_capture,&g_gpu.canvas_replay})
         release(*pipeline,at1VkComputePipelineRelease);
