@@ -2434,7 +2434,18 @@ void scene_fork_liveness_fixture() {
         try { publish_visual_scene(seal); }
         catch (const std::runtime_error &) { rejected=true; }
         need(rejected,"reject a dirty surface with no authored composition");
-        bank->discard_deferred();
+
+        rejected=false;
+        try { materialize_visual_surface(encoder,*bank,true); }
+        catch (const std::runtime_error &) { rejected=true; }
+        need(rejected,"reject a physical read when the deferred composition is missing");
+        // The rejected operations must not prevent a later valid read and seal.
+        bank->pending_visual=deferred_owner;
+        materialize_visual_surface(encoder,*bank,true);
+        publish_visual_scene(seal);
+        auto recovered=take_visual_scene(seal.picture,seal.picture_layout,source_ns+34'000'000);
+        need(recovered && !recovered->scene && recovered->source_pixels_current,
+             "publish the recovered bank as exact physical color");
         const auto output=gpu::make_buffer(2*plane*4,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
         copy_plane(encoder,output,presented->color,0);
         copy_plane(encoder,output,bank->color,1);

@@ -13396,10 +13396,10 @@ bool OwnedScene::restore_source(At1VkEncoder encoder,Gen &surface,
 }
 
 static void paint_source_bank(At1VkEncoder encoder,Gen &surface,bool observed) {
-    surface.checkpoint_color={};
-    LV.encoded_work=true;
     const auto scene=surface.pending_visual;
     if (!scene)throw std::runtime_error("Missing visual surface owner");
+    surface.checkpoint_color={};
+    LV.encoded_work=true;
     scene->prepare_source();
     const auto output=::at1::vulkan_scene::VisualTarget::retain(
         {scene->layout_generation,std::uint32_t(surface.w),std::uint32_t(surface.h)},
