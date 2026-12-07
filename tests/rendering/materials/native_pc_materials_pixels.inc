@@ -2284,7 +2284,7 @@ void qmap_triangle_depth() {
     for (const auto [component,bits]:std::array{
              std::pair{0u,0x7fc00000u},std::pair{1u,0x7f800000u},std::pair{2u,1u}}) {
         auto mesh=*recipe(leaf,PSMCT24,400,z16).source.geometry;
-        mesh.vertices.back().local[component]=std::bit_cast<float>(bits);
+        mesh.vertices[mesh.count-1].local[component]=std::bit_cast<float>(bits);
         WorldMeshPack packed(mesh);
         std::vector<std::uint32_t> words(packed.size());
         packed.pack(words);
