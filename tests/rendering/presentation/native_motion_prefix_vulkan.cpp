@@ -1,3 +1,4 @@
+#include <fstream>
 #include <ctime>
 #include <semaphore>
 #include "../../native_ink_reference.hpp"
@@ -2542,6 +2543,7 @@ void scene_fork_recycled_color_fixture() {
 #include "native_surface_capture_pixels.inc"
 #endif // AT1_NATIVE_PC_ONLY
 #include "../materials/native_pc_materials_pixels.inc"
+#include "../materials/battle_effects_bench.inc"
 #ifndef AT1_NATIVE_PC_ONLY
 #include "../materials/native_pc_batching_pixels.inc"
 #include "../materials/native_pc_geometry_pixels.inc"
@@ -2644,6 +2646,13 @@ int main(int argc,char **argv) try {
     }
     if (argc==2 && std::string_view(argv[1])=="native-pc-rectangle-feedback") {
         hw::pc_material_test::rectangle_feedback_pixels();
+        return 0;
+    }
+    if ((argc==4 || argc==6) && std::string_view(argv[1])=="battle-effects-bench") {
+        const auto warmup=argc==6 ? std::stoul(argv[4]) : 0ul;
+        const auto samples=argc==6 ? std::stoul(argv[5]) : 0ul;
+        need(argc==4 || (warmup && warmup<=20 && samples && samples<=100),"bounded battle benchmark sample counts");
+        hw::pc_material_test::battle_effects_bench(argv[2],argv[3],warmup,samples);
         return 0;
     }
     if (argc==3 && std::string_view(argv[1])=="native-pc-world-pixels") {

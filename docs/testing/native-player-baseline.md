@@ -463,3 +463,42 @@ retail baseline, then validate fractional game times through the same render
 path. `PresentMon`/physical display attribution and
 source/app ACK metrics are separate: see
 [presentation timing](../rendering/presentation/presentation-timing.md).
+
+### Battle stress without a save or a window
+
+`tests/benchmark_native_pc_world.py --battle-effects` runs two deterministic
+2560×1440 **reconstructions**, not an EE replay:
+
+- **Hypnos particles:** 68 overlapping native World particles in front of and
+  behind an opaque depth blocker. The count is from the matching strips in
+  the retained source census at tick 30525; camera, sizes, placement, order
+  and tags in the stress scene are controlled inputs, not a reconstruction of
+  that exact frame. When supplied, `--effect-data` extracts and checks the
+  hashes of the two retail effect materials from the installed archive. The
+  GPU fixture uses decoded immutable RGBA32, not a CLUT upload benchmark.
+- **Arena feedback:** 12 deliberately overlapping signed blend layers over
+  the arena plus the same blocker. It isolates destination-dependent
+  rendering and is not a named retail monster or arena.
+
+```bash
+python3 tests/benchmark_native_pc_world.py \
+  --battle-effects --baseline "$BASE" --candidate "$CANDIDATE" \
+  --sdk /path/to/baseline-vulkan --candidate-sdk /path/to/candidate-vulkan \
+  --effect-data /path/to/installed-data --queue-timestamps \
+  --warmup 4 --samples 30 --repeats 2 --max-regression .25 \
+  --out /path/to/new-results
+```
+
+Omit `--effect-data` for explicitly procedural textures. Omit
+`--max-regression` and add `--software-vulkan` for llvmpipe correctness
+and diagnostic counters; do not compare software timings as hardware FPS.
+The script first requires matching RGBA/D32 on the same adapter plus an
+independent foreground/depth check. Then it measures host encoding with
+timestamps disabled and GPU queue intervals in separate process runs.
+Warmup, attachment readback and counter collection are not scored. JSON
+retains measurements, source/fixture/material IDs and separate diagnostic
+counts for passes, draws, dispatches and copies. The optional hardware
+gate flags a p95 regression only if every fresh matched pair (A/B then
+B/A) exceeds both the selected relative limit and 0.15 ms per frame in
+recording-thread CPU or GPU submission time. It does not fix a specific
+number of Vulkan passes in the correctness oracle.
