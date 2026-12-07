@@ -317,8 +317,8 @@ static bool drew_general_map_feedback{};
 static void witness_map_feedback_draw(const At1VkRenderDrawState *state) {
     if (!measure_world || !state || !state->pipeline) return;
     const auto &gpu=ps2::renderer::gpu::hw::g_gpu;
-    drew_general_map_feedback|=state->pipeline==gpu.map_ordered_pipeline;
-    world_stock_feedback_draws+=state->pipeline==gpu.map_ordered_stock;
+    drew_general_map_feedback|=state->pipeline==gpu.map_ordered_pipeline || state->pipeline==gpu.unlit_ordered_pipeline;
+    world_stock_feedback_draws+=state->pipeline==gpu.map_ordered_stock || state->pipeline==gpu.unlit_ordered_stock;
 }
 extern "C" At1VkRenderPass __wrap_at1VkEncoderBeginColorInputsPass(At1VkEncoder encoder,
         const At1VkRenderPassDescriptor *desc,std::uint32_t inputs) {
@@ -2846,8 +2846,8 @@ int main(int argc,char **argv) try {
         hw::pc_material_test::draw_sample_telemetry(std::stoul(argv[2]));
         return 0;
     }
-    if (argc == 3 && std::string_view(argv[1]) == "native-draw-frame") {
-        hw::pc_material_test::draw_frame_telemetry(std::stoul(argv[2]));
+    if (argc == 3 && (std::string_view(argv[1]) == "native-draw-frame" || std::string_view(argv[1]) == "native-draw-physical")) {
+        hw::pc_material_test::draw_frame_telemetry(std::stoul(argv[2]),std::string_view(argv[1]) == "native-draw-physical");
         return 0;
     }
     if (argc == 2 && std::string_view(argv[1]) == "native-pc-indirect") {

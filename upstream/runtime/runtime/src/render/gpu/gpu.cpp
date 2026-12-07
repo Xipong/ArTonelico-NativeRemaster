@@ -4046,7 +4046,7 @@ void seal_pc_scene(PreparedSource &next,const DisplaySource &src,native_video::R
     };
     if (!g_pc_scene) fail("native scene recorder is unavailable");
     if (!src.native_color) fail("scanout has no source color identity");
-    const auto scene=hw::scene_picture({src.native_color,src.width,src.height,source_frame},
+    const auto scene=hw::scene_picture({src.native_color,src.width,src.height,source_frame,src.projected_scene && !g_options.widescreen},
         non_movie_source,audit);
     if (!scene.selected()) fail(scene.reason(),scene);
     if (const auto error=scene_extent_error({scene.width,scene.height})) fail(error,scene);

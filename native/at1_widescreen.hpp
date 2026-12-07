@@ -196,10 +196,17 @@ public:
     // queue submission (10694c). Survives native yields between strips without
     // guessed player cleanup, IPU heuristics or a cross-thread global toggle.
     void movie_packet() noexcept;
-    bool take_movie_packet() noexcept {
-        const bool observed = movie_observed_;
-        movie_observed_ = false;
-        return observed;
+    struct SourceContent {
+        bool movie_packet{}, projected_scene{};
+    };
+    SourceContent take_source_content() noexcept {
+        // A repeated FMV bank remains physical until an original projection
+        // establishes gameplay again. Strips take priority in a mixed source.
+        if (movie_observed_) projected_scene_ = false;
+        else if (projection_observed_) projected_scene_ = true;
+        const SourceContent content{movie_observed_, projected_scene_};
+        movie_observed_ = projection_observed_ = false;
+        return content;
     }
 
 private:
@@ -260,7 +267,7 @@ private:
     source_memory_revision::CachedCheck actor_code_match_, portrait_code_match_,
         encounter_tint_match_, encounter_layout_match_;
     bool enabled_{};
-    bool movie_observed_{};
+    bool movie_observed_{}, projection_observed_{}, projected_scene_{};
     std::uint64_t hits_3d_{}, hits_2d_{};
     std::uint64_t last_frame_{}, active_frame_{}, frame_ui_{}, frame_movies_{}, frame_scene_{};
     bool compose_ui() const noexcept { return enabled_ && active_frame_ && !frame_movies_; }

@@ -107,7 +107,14 @@ class SafeRoot {
 public:
     class Admission {
         friend class SafeRoot;
-        static constexpr std::size_t capacity = 32;
+    public:
+        enum class Source { layout, retail_catalog };
+        explicit Admission(Source source = Source::layout) : source_(source) {}
+    private:
+        // The authenticated boot catalog bounds its own set of distinct parents.
+        // A caller-supplied layout can name many more and keeps its transient cap.
+        bool can_pin() const { return source_ == Source::retail_catalog || directories.size() < 32; }
+        const Source source_;
         std::mutex mutex;
         std::map<fs::path, Handle> directories;
     };
@@ -154,7 +161,7 @@ public:
                     const std::lock_guard lock(admission->mutex);
                     const auto found = admission->directories.find(path);
                     if (found != admission->directories.end()) pinned = &found->second;
-                    room = admission->directories.size() < Admission::capacity;
+                    room = admission->can_pin();
                 }
                 if (pinned) {
                     // Never erased during the owner's lifetime. The handle pins
@@ -168,7 +175,7 @@ public:
                     auto opened = checked_handle(path, true);
                     {
                         const std::lock_guard lock(admission->mutex);
-                        if (admission->directories.size() < Admission::capacity) {
+                        if (admission->can_pin()) {
                             admission->directories.try_emplace(path, std::move(opened));
                             continue;
                         }
@@ -513,9 +520,10 @@ bool Layout::open(const std::filesystem::path &path, std::string &why) {
                     if (!is_rpk(i)) fail("invalid source identity for installed resources");
                     auto pinned = std::make_shared<SafeRoot>(path.parent_path() / fs::path(installed_rpk::physical_path));
 #ifdef _WIN32
-                    // Root and bounded parent handles outlive the mounted bank. A hit still
-                    // checks directory attributes, then opens and validates the current leaf.
-                    auto directories = std::make_shared<SafeRoot::Admission>();
+                    // The retail catalog encounters Event and fpack after its first 32
+                    // parents. Keep one pin for each distinct authenticated parent.
+                    auto directories = std::make_shared<SafeRoot::Admission>(
+                        SafeRoot::Admission::Source::retail_catalog);
                     auto open = [pinned, directories](const char *name, installed_rpk::FileInfo &identity) {
                         BY_HANDLE_FILE_INFORMATION observed{};
                         auto file = pinned->file(fs::path(name), nullptr, directories.get(), &observed);

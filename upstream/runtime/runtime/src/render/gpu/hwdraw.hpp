@@ -126,6 +126,7 @@ struct SceneDisplay {
     std::uint64_t color_resource{};
     std::uint32_t width{},height{};
     std::uint64_t source_frame{};
+    bool classic_projected_scene{};
 };
 void scene_surface_bindings(const std::array<SceneSurfaceBinding,2> &);
 void scene_surface_binding(const SceneSurfaceBinding &);

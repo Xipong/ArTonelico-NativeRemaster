@@ -35,6 +35,17 @@ int main(int argc, char **argv) { try {
     Patch disabled;
     disabled.observe_projection_3d(cpu); disabled.observe_projection_2d(cpu);
     check(!disabled.observation_3d_hits()&&!disabled.observation_2d_hits(),"disabled observation");
+    check(disabled.take_source_content().projected_scene,"classic 3D source owns motion");
+    check(disabled.take_source_content().projected_scene,"repeated gameplay bank keeps ownership");
+    disabled.observe_projection_2d(cpu);
+    disabled.movie_packet();
+    const auto mixed=disabled.take_source_content();
+    check(mixed.movie_packet && !mixed.projected_scene,"movie strips override a projection");
+    check(!disabled.take_source_content().projected_scene,"repeated film has no gameplay motion");
+    disabled.observe_projection_3d(cpu);
+    check(disabled.take_source_content().projected_scene,"gameplay resumes after film");
+    disabled.reset_presentation_timeline();
+    check(!disabled.take_source_content().projected_scene,"restored timeline discards earlier evidence");
     check(!disabled.begin_frame(1),"disabled frame");
     check(!disabled.finish_frame(1).frame_id,"disabled seal");
 

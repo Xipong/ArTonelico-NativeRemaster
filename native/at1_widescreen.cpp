@@ -174,12 +174,14 @@ bool Patch::bind_encounter_cold_boot(const RetailElf &source, std::string &error
 }
 
 void Patch::observe_projection_3d(const Cpu &) noexcept {
+    projection_observed_ = true;
     if (!enabled_) return;
     ++hits_3d_;
     if (active_frame_) ++frame_scene_;
 }
 
 void Patch::observe_projection_2d(const Cpu &) noexcept {
+    projection_observed_ = true;
     if (!enabled_) return;
     ++hits_2d_;
     if (active_frame_) ++frame_scene_;
@@ -377,7 +379,7 @@ bool Patch::native_sprite_visible(const Cpu &c, std::uint32_t continuation) noex
 
 void Patch::reset_presentation_timeline() noexcept {
     at1_battle_numbers_source::reset_charge_placement();
-    movie_observed_=false;
+    movie_observed_=projection_observed_=projected_scene_=false;
     last_frame_=0;
     portrait_input_={};
     ::at1::dialogue_scene::producer::portraits={};

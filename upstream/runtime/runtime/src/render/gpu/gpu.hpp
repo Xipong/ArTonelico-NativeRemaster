@@ -43,6 +43,7 @@ struct DisplaySource {
     std::uint64_t native_color{};
     std::uint32_t width{},height{};
     bool movie_observed=false;
+    bool projected_scene=false;
 };
 
 struct SurfaceTarget {

@@ -7,7 +7,8 @@ layout(location=0) out vec4 result_color;
 layout(location=1) out uint result_depth;
 
 void main() {
-    RasterVertex frag=discrete_fragment(raster_fragment());
+    // Ordered map feedback accepts only three-vertex World primitives.
+    RasterVertex frag=raster_fragment();
     precise vec3 dx=dFdxFine(frag.st), dy=dFdyFine(frag.st);
     uint b=setup_base(frag.si);
     uint previous=subpassLoad(map_live_depth).r;

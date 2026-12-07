@@ -206,7 +206,7 @@ def main():
         selected = env
         if fixture == 'native-surface-capture-2x':
             selected = env | {'PS2_SCALE': '2'}
-        if fixture in ('native-draw-frame', 'native-draw-sample'):
+        if fixture in ('native-draw-frame', 'native-draw-physical', 'native-draw-sample'):
             source = '531'
             args.append(source)
             selected = env | {'AT1_RENDER_TAIL_TRACE': f'{source}:{source}', 'AT1_WORLD_DRAW_SPLIT_TRACE': '1'}
@@ -216,7 +216,7 @@ def main():
                 or '[gpu] graphics API: Vulkan' not in log):
             raise RuntimeError(f'prefix ({fixture or "all"}) '
                                f'exit {run.returncode}\n{run.stdout}{run.stderr}')
-        if fixture in ('native-draw-frame', 'native-draw-sample'):
+        if fixture in ('native-draw-frame', 'native-draw-physical', 'native-draw-sample'):
             verify_draw_frame(run.stdout, run.stderr)
         if fixture and fixture.startswith('retained-feedback-qhd'):
             output.extend(line + '\n' for line in run.stderr.splitlines() if line.startswith('[gpu] Vulkan:'))

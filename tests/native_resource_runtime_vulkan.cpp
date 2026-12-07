@@ -4,10 +4,18 @@
 #include "at1_effect_depth.hpp"
 #include "rendering/resources/retail_screen_draw_wire.hpp"
 #include <array>
+#include <atomic>
 #include <cstdio>
 #include <fstream>
 #include <stdexcept>
 #include <string_view>
+
+static std::atomic<unsigned> render_passes{};
+extern "C" At1VkRenderPass __real_at1VkEncoderBeginRenderPass(At1VkEncoder,const At1VkRenderPassDescriptor *);
+extern "C" At1VkRenderPass __wrap_at1VkEncoderBeginRenderPass(At1VkEncoder encoder,const At1VkRenderPassDescriptor *desc) {
+    ++render_passes;
+    return __real_at1VkEncoderBeginRenderPass(encoder,desc);
+}
 
 namespace {
 using namespace ps2::renderer;
@@ -323,9 +331,141 @@ void offscreen_surface() {
     composite.vertices[1].x=48*16;composite.vertices[1].y=40*16;
     composite.vertices[1].u=32*16;composite.vertices[1].v=16*16;
     ps2::renderer::render_screen(composite);
+    // A Screen image in context 1 can be drawn between selection of the
+    // transition capture and its next inherited use in context 0.
+    const auto ink=colors(32,0x80342567u);
+    publish({object,0,0},PSMCT32,8,4,ink);
+    auto overlay=composite;
+    overlay.context=1;
+    overlay.surface_lease.reset();
+    overlay.texture={tex0(PSMCT32),{object,0,0},{}};
+    overlay.vertices[0].x=64*16;
+    overlay.vertices[1].x=72*16;
+    overlay.vertices[1].y=28*16;
+    overlay.vertices[1].u=8*16;
+    overlay.vertices[1].v=4*16;
+    ps2::renderer::render_screen(overlay);
+    composite.texture=ps2::renderer::source_texture(0);
+    need(composite.texture.surface==lease->color.value,"overlay replaced the other context's capture");
+    composite.vertices[0].y=48*16;
+    composite.vertices[1].y=64*16;
+    ps2::renderer::render_screen(composite);
     auto got=pixels();
     rectangle(got,std::vector<U>(32*16,color),16,24,32,16);
+    rectangle(got,ink,64,24);
+    rectangle(got,std::vector<U>(32*16,color),16,48,32,16);
     equal(got[23*width+16],sentinel,"offscreen composition touched an unrelated display pixel");
+    // A full group in the battle swirl samples one external RGB5551 capture.
+    // Its 360 wedges share the target and read no previous destination pixels.
+    auto triangle=composite;
+    triangle.count=3;triangle.blend=true;triangle.topology=source::WorldTopology::triangles;
+    triangle.vertices[2]=triangle.vertices[1];
+    for(auto &v:triangle.vertices){v.u=v.v=8;}
+    constexpr U side=180,x=160,y=100;
+    triangle.vertices[0].x=(x+side/2)*16;triangle.vertices[0].y=(y+side/2)*16;
+    const auto edge=[&](auto &vertex,U i) {
+        const auto offset=(i%90)*side/90;
+        const U xs[]{offset,side,side-offset,0},ys[]{0,offset,side,side-offset};
+        vertex.x=(x+xs[(i/90)%4])*16;vertex.y=(y+ys[(i/90)%4])*16;
+    };
+    const auto initial_passes=render_passes.load();
+    for(U i=0;i<360;++i) {
+        edge(triangle.vertices[1],i);edge(triangle.vertices[2],i+1);
+        ps2::renderer::render_screen(triangle);
+    }
+    got=pixels();
+    const auto passes=render_passes.load()-initial_passes;
+    rectangle(got,std::vector<U>(side*side,color),x,y,side,side);
+    equal(got[(y-1)*width+x],sentinel,"capture fan wrote beyond its edge");
+    std::printf("capture fan: 360 triangles in %u render passes\n",passes);
+    need(passes>0 && passes<8,"independent capture triangles fragmented the render pass");
+    // Identical sampler bits do not make different capture generations
+    // interchangeable. Overlap the three layers without flushing the target:
+    // reordering A/B/A or extending either binding through its neighbor
+    // changes the resulting rings.
+    auto other=target::create(0x179ba9,1,lease->spec);
+    ps2::renderer::render_surface({other,3,turn.viewport,turn.clear,true,false});
+    constexpr U other_color=0x8038a0d8u;
+    for(auto &v:fill.vertices)v.rgba=other_color;
+    ps2::renderer::render_screen(fill);
+    ps2::renderer::g_state=material;
+    const auto square=[&](const target::Lease &capture,U inset) {
+        triangle.surface_lease=capture;
+        triangle.texture.surface=capture->color.value;
+        const U l=352+inset,t=96+inset,r=400-inset,b=144-inset;
+        const U xs[]{l,r,r,l},ys[]{t,t,b,b};
+        for(auto indices:{std::array{0,1,2},std::array{0,2,3}}) {
+            for(unsigned n=0;n<3;++n) {
+                triangle.vertices[n].x=16*xs[indices[n]];
+                triangle.vertices[n].y=16*ys[indices[n]];
+            }
+            ps2::renderer::render_screen(triangle);
+        }
+    };
+    square(lease,0); square(other,8);
+    auto &ctx=triangle.material.contexts[0];
+    ctx.fields|=source::WorldMaterialContext::scissor;
+    ctx.scissor_value=(std::uint64_t(355)<<16)|(std::uint64_t(height-1)<<48);
+    square(other,0); // Same capture, new clip: only its left strip is replaced.
+    ctx.scissor_value=material.ctx[0].scissor;
+    square(lease,16);
+    got=pixels();
+    for(U py=0;py<48;++py)for(U px=0;px<48;++px) {
+        const auto inset=std::min({px,py,47-px,47-py});
+        equal(got[(96+py)*width+352+px],px<4 || (inset>=8 && inset<16) ? other_color : color,
+              "overlapping capture draws lost their ordered surface");
+    }
+    // Keep the triangle's leading raw Z, material and capture unchanged,
+    // but cross the other two depth slopes and vary every vertex tint.
+    // Compare the joined region with the same commands across a forced
+    // batch cut. Both triangles must win somewhere in the overlap.
+    triangle.blend=false;
+    triangle.smooth=true;
+    triangle.texture.tex0&=~(1ull<<35); // modulate instead of decal
+    ctx.fields|=source::WorldMaterialContext::test|source::WorldMaterialContext::depth_policy;
+    ctx.test_value=0x50000; // GEQUAL with depth writes
+    ctx.depth_value=10ull<<24; // Z16, unmasked
+    const auto crossed=[&](U x,bool split) {
+        const U ys[]{168,168,216};
+        const U xs[]{x,x+48,x};
+        const U depths[2][3]{{512,4096,128},{512,128,4096}};
+        const U tints[2][3]{{0x80000080u,0x80000060u,0x80000020u},
+                           {0x80008000u,0x80002000u,0x80006000u}};
+        for(unsigned draw=0;draw<2;++draw) {
+            for(unsigned i=0;i<3;++i) {
+                auto &v=triangle.vertices[i];
+                v.x=16*xs[i];v.y=16*ys[i];v.z=depths[draw][i];v.rgba=tints[draw][i];
+            }
+            ps2::renderer::render_screen(triangle);
+            if(split)emit_all();
+        }
+    };
+    const auto read_crossed_depth=[&] {
+        const auto surface=hw::scene_read_surface(surfaces->colors[1].value);
+        std::vector<U> depth;
+        need(surface && read_native_surface_pixels(surface.depth,surface.color.width,surface.color.height,
+             At1VkTextureAspect_DepthOnly,depth),"capture triangle depth unavailable");
+        return depth;
+    };
+    crossed(416,false);
+    got=pixels();
+    const auto joined_depth=read_crossed_depth();
+    const auto sample=[&](U x,U y) { return got[(168+y)*width+416+x]; };
+    need((sample(24,4)&0xffffu)>0 && (sample(24,4)&0xff00u)==0 &&
+         (sample(4,24)&0xff00u)>0 && (sample(4,24)&255u)==0 &&
+         sample(24,4)!=sample(16,4),"capture triangles did not interpolate two visible tints");
+    // Run the serial oracle at exactly the same coordinates. Translating a
+    // sloped triangle can change raster interpolation rounding at 2x.
+    const auto prior=material;
+    material.ctx[0].test=0x30000; // unconditional zero Z and sentinel RGB
+    material.ctx[0].zbuf=10ull<<24;
+    vertices(sentinel,416,168,48,48,false);
+    material=prior;
+    ps2::renderer::g_state=material;
+    crossed(416,true);
+    const auto serial=pixels();
+    need(got==serial,"capture triangles changed color with batch frontier");
+    need(joined_depth==read_crossed_depth(),"capture triangles changed native depth with batch frontier");
     ps2::state::Writer saved;surface_state(saved);
     restore_display(nullptr);
     ps2::state::Reader input(saved.out.data(),saved.out.size());surface_state(input);
