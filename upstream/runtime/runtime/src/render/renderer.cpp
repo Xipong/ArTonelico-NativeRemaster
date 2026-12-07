@@ -687,33 +687,60 @@ using NativeUiWork=std::variant<at1::native_ui::Canvas,at1::window_ui::Canvas,Ou
 // draws with the same immutable glyph geometry retains one version. Paint,
 // placement and draw order still belong to each individual FIFO operation.
 constexpr unsigned native_ui_version_limit=128;
-std::atomic<std::uint32_t> g_native_ui_versions{};
-struct UiResourceCredit {
-    UiResourceCredit() {
-        if(g_native_ui_versions.load(std::memory_order_acquire)==native_ui_version_limit) {
-            const hitch_history::Scope pressure("ui-resource-limit","ee",frame_count(),native_ui_version_limit);
+// Standalone RGBA storage has no aliases. Share the existing reservations at
+// pixel granularity, charging allocated capacity, including spare capacity.
+// A composite owns one complete reservation until its last user is done.
+constexpr std::uint64_t max_dense_pixels=std::uint64_t(at1::native_ui::max_canvas_width)*
+    at1::native_ui::max_canvas_height*4*4; // highest supported raster density
+constexpr std::uint64_t ui_pixel_limit=max_dense_pixels*native_ui_version_limit;
+constexpr std::uint32_t ui_waiter=1u<<31;
+static_assert(ui_pixel_limit<ui_waiter);
+std::atomic<std::uint32_t> g_ui_pixels{};
+
+class UiResourceCredit {
+    std::uint32_t charge_{};
+public:
+    UiResourceCredit()=default;
+    UiResourceCredit(const UiResourceCredit &)=delete;
+    UiResourceCredit(UiResourceCredit &&other) noexcept
+        : charge_(std::exchange(other.charge_,0)) {}
+    void acquire(std::size_t pixels,const char *reason) {
+        // Oversized reserved vectors can still pass individually. While one
+        // is outstanding the whole budget belongs to it.
+        const auto charge=static_cast<std::uint32_t>(std::min<std::uint64_t>(pixels,ui_pixel_limit));
+        const auto available=ui_pixel_limit-charge;
+        if(g_ui_pixels.load(std::memory_order_acquire)>available) {
+            const hitch_history::Scope pressure(reason,"ee",frame_count(),pixels*sizeof(std::uint32_t));
             const tail_trace::Scope stall("ee-ui-resource-wait",frame_count());
             queue::render().flush();
-            while(g_native_ui_versions.load(std::memory_order_acquire)==native_ui_version_limit)
-                queue::wait(g_native_ui_versions,native_ui_version_limit);
+            auto seen=g_ui_pixels.fetch_or(ui_waiter,std::memory_order_acq_rel)|ui_waiter;
+            while((seen&~ui_waiter)>available) {
+                queue::wait(g_ui_pixels,seen);
+                seen=g_ui_pixels.load(std::memory_order_acquire);
+            }
+            g_ui_pixels.fetch_and(~ui_waiter,std::memory_order_relaxed);
         }
-        // The emulation thread is the only writer which acquires a version.
-        g_native_ui_versions.fetch_add(1,std::memory_order_relaxed);
+        // The emulation thread is the sole acquirer. All other modifications
+        // between the availability check and this add can only release pixels.
+        g_ui_pixels.fetch_add(charge,std::memory_order_relaxed);
+        charge_=charge;
     }
     ~UiResourceCredit() {
-        if(g_native_ui_versions.fetch_sub(1,std::memory_order_release)==native_ui_version_limit)
-            queue::notify(g_native_ui_versions);
+        if(charge_ && (g_ui_pixels.fetch_sub(charge_,std::memory_order_release)&ui_waiter))
+            queue::notify(g_ui_pixels);
     }
-    UiResourceCredit(const UiResourceCredit &)=delete;
 };
 struct UiVersion final : private UiResourceCredit {
-    explicit UiVersion(NativeUiWork value) : resource(std::move(value)) {}
+    explicit UiVersion(NativeUiWork value) : resource(std::move(value)) {
+        acquire(max_dense_pixels,"ui-resource-limit");
+    }
     NativeUiWork resource; // destroyed before returning the resource credit
 };
 struct QueuedUi {
     authored_scene::transport::Stamp stamp;
     std::shared_ptr<const UiVersion> version;
-    at1::native_ui::Canvas paint; // draw operands only for a shared outline
+    UiResourceCredit dense; // released after the inline canvas destroys its vector
+    at1::native_ui::Canvas paint;
 };
 struct QueuedNumbers {
     authored_scene::transport::Stamp stamp;
@@ -1333,13 +1360,17 @@ std::shared_ptr<const UiVersion> publish_outline(OutlineLease geometry) {
 
 bool publish_native_ui(NativeUiWork &&work) {
     if(queue::role()!=queue::Role::Emulation)return false;
-    QueuedUi item{native_ui_stamp(),{},{}};
+    QueuedUi item{native_ui_stamp(),{},{},{}};
     auto *canvas=std::get_if<at1::native_ui::Canvas>(&work);
-    // Outline canvases have only one allocation-bearing operand. Explicitly
-    // exclude reserved vector storage before transferring just the paint.
-    if(canvas && canvas->ink && !canvas->rgba.capacity() && !canvas->glyphs.capacity() &&
-       !canvas->ink_layers.capacity() && !canvas->chrome.capacity()) {
+    // Only these layouts have a single allocation-bearing operand. A valid
+    // canvas can still own capacity in an empty vector.
+    const bool simple=canvas && !canvas->glyphs.capacity() && !canvas->ink_layers.capacity() &&
+                      !canvas->chrome.capacity();
+    if(simple && canvas->ink && !canvas->rgba.capacity()) {
         item.version=publish_outline(std::move(canvas->ink));
+        item.paint=std::move(*canvas);
+    } else if(simple && !canvas->ink && !canvas->rgba.empty()) {
+        item.dense.acquire(canvas->rgba.capacity(),"ui-rgba-byte-limit");
         item.paint=std::move(*canvas);
     } else {
         item.version=std::make_shared<UiVersion>(std::move(work));
@@ -1429,6 +1460,8 @@ void consume_native_ui(const queue::Header &header) {
     if(header.arg0)throw std::logic_error("native UI overtook an unfinished material transfer");
     if(item.stamp!=native_ui_stamp()) {
         gpu::dialogue_scope(at1::dialogue_scene::Edge::cancel,{});
+    } else if(!item.version) {
+        if(!render_native_ui(item.paint))throw std::runtime_error("owned native canvas draw refused");
     } else if(const auto *outline=std::get_if<OutlineLease>(&item.version->resource)) {
         item.paint.ink=*outline;
         if(!render_native_ui(item.paint))throw std::runtime_error("owned native outline draw refused");

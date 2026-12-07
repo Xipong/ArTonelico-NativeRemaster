@@ -33,6 +33,7 @@ extern unsigned cancelled_dialogues;
 extern std::vector<std::uint64_t> retirements;
 std::vector<std::uint32_t> canvas_pixels;
 std::vector<std::pair<int,unsigned>> outline_draws;
+std::vector<std::uint32_t> one_pixel_draws;
 bool allow_canvas=true;
 bool fail_draw=false;
 void draw(const State &material,const Vertex *vertices,int count,const at1::hud_source::TextureSource &image,std::uint32_t) {
@@ -43,6 +44,7 @@ bool draw_native_ui(const at1::native_ui::CanvasTarget &,const at1::native_ui::C
     if(!allow_canvas){if(reason)*reason="missing native target";return false;}
     ui_draws.emplace_back("canvas");
     canvas_pixels=canvas.rgba;
+    if(canvas.rgba.size()==1)one_pixel_draws.push_back(canvas.rgba.front());
     if(canvas.ink)outline_draws.emplace_back(canvas.x,canvas.ink_opacity);
     rendered.push_back({{}, {},true,{}});return true;
 }
@@ -506,11 +508,12 @@ void check_shared_ui_ink() {
     ring.start(2048);
     std::array<std::shared_ptr<const ui::InkGeometry>,128> sources;
     auto tile=std::make_shared<ui::HighGlyph>();
-    for(auto &source:sources) {
+    const auto make_outline=[&]() {
         auto geometry=std::make_shared<ui::InkGeometry>();
         geometry->glyphs.push_back({tile,0,0,384,384,0,0,1,1,0x80123456});
-        source=std::move(geometry);
-    }
+        return geometry;
+    };
+    for(auto &source:sources)source=make_outline();
     const std::weak_ptr<const ui::InkGeometry> first=sources.front();
     for(unsigned i=0;i<900;++i) {
         ui::Canvas canvas;
@@ -528,4 +531,51 @@ void check_shared_ui_ink() {
     assert(first.expired() && gpu::outline_draws.size()==900);
     for(unsigned i=0;i<900;++i)
         assert((gpu::outline_draws[i]==std::pair{int(i%700),i%129}));
+
+    // One draw for each distinct RGBA allocation; a paused renderer holds
+    // their exact bytes without charging a complete version for every pixel.
+    queue::role()=queue::Role::Emulation;
+    for(unsigned i=0;i<900;++i) {
+        ui::Canvas canvas;
+        canvas.width=canvas.height=1;
+        canvas.rgba.push_back(0x80000000u+i);
+        assert(ui::submitter.load()(std::move(canvas)));
+    }
+    ring.flush();
+    assert(ps2::renderer::render_pending(false,{},1000)==ps2::Rendered::idle);
+    assert(gpu::one_pixel_draws.size()==900);
+    for(unsigned i=0;i<900;++i)assert(gpu::one_pixel_draws[i]==0x80000000u+i);
+
+    // Hold a batch so only an actual resource wait can publish it. A one
+    // pixel canvas retaining a full page consumes the last reservation.
+    queue::role()=queue::Role::Emulation;
+    ring.hold();
+    for(unsigned i=0;i<127;++i) {
+        ui::Canvas canvas;
+        canvas.width=canvas.height=8;
+        canvas.ink=make_outline();
+        canvas.raster_scale=4;
+        assert(ui::submitter.load()(std::move(canvas)));
+    }
+    ui::Canvas reserved;
+    reserved.width=reserved.height=1;
+    reserved.rgba.reserve(std::size_t(ui::max_canvas_width)*ui::max_canvas_height*16);
+    reserved.rgba.push_back(0x80000001u);
+    assert(ui::submitter.load()(std::move(reserved)));
+    assert(ring.empty());
+    std::thread consumer([&] {
+        const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(5);
+        while(ring.empty() && std::chrono::steady_clock::now()<deadline)std::this_thread::yield();
+        assert(!ring.empty());
+        ps2::renderer::render_pending(false,{},1000);
+    });
+    ui::Canvas pixel;
+    pixel.width=pixel.height=1;
+    pixel.rgba.push_back(0x80000002u);
+    assert(ui::submitter.load()(std::move(pixel)));
+    consumer.join();
+    ring.flush();
+    assert(ps2::renderer::render_pending(false,{},1000)==ps2::Rendered::idle);
+    assert(gpu::one_pixel_draws.size()==902 && gpu::one_pixel_draws[900]==0x80000001u &&
+           gpu::one_pixel_draws[901]==0x80000002u);
 }
