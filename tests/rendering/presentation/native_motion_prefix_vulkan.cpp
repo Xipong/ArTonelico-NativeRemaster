@@ -544,7 +544,7 @@ void native_depth_owner_fixture() {
     surface_resampler.restore(g_device,encoder,{sibling->color,nullptr,nullptr},width,height,color,{},{});
     target->defer_visual(first);
     sibling->defer_visual(second);
-    constexpr unsigned observations=10;
+    constexpr unsigned observations=16;
     const auto out=gpu::make_buffer(observations*pixels*4,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
     const auto observe=[&](unsigned slot,At1VkTexture image,bool depth=false) {
         auto src=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;src.texture=image;
@@ -587,6 +587,30 @@ void native_depth_owner_fixture() {
     queue_visual_read(*target);
     scene_encode(encoder,~0u);
     observe(7,target->color);observe(8,target->depth_owner->integer);observe(9,target->depth,true);
+
+    // A masked Canvas bank's complete physical clear initializes Z once.
+    // Rebuilding that bank's authored color after another writer must not
+    // clear the working depth attachments again.
+    auto &clear=push_op(LOp::Draw,target.get());
+    clear.motion_clear=std::array<std::uint8_t,4>{4,25,66,87};
+    clear.overwrite_canvas_bank=clear.surface_layout.depth=true;
+    clear.picture_layout=77;
+    scene_prepare({});
+    scene_encode(encoder,~0u);
+    sibling->defer_visual(second);
+    queue_visual_read(*sibling,true);
+    scene_encode(encoder,~0u);
+    need(target->visual_dirty,"physical clear left an independent color recipe");
+    queue_visual_read(*target);
+    scene_encode(encoder,~0u);
+    observe(10,target->color);observe(11,target->depth_owner->integer);observe(12,target->depth,true);
+    auto private_bank=make_gen(width,height,width,height);
+    const auto visual=::at1::vulkan_scene::VisualTarget::retain({77,width,height},private_bank->id,
+        private_bank->color,private_bank->depth,0xffffffu);
+    need(target->pending_visual->record_at(0,encoder,*visual),"sample independent output after the peer depth writer");
+    observe(13,visual->color());
+    observe(14,LV.replay_scratch.planes->depth_owner->integer);
+    observe(15,visual->depth(),true);
     submit(encoder);
     scene_submitted();
     std::array<std::array<unsigned,pixels>,observations> results{};
@@ -594,7 +618,9 @@ void native_depth_owner_fixture() {
     at1VkBufferRelease(out);
     const std::array expected{first_color,poison_color,second_color,second_raw,
         std::bit_cast<unsigned>(second_float),second_color,0u,
-        first_color,second_raw,std::bit_cast<unsigned>(second_float)};
+        first_color,second_raw,std::bit_cast<unsigned>(second_float),
+        0x57421904u,second_raw,std::bit_cast<unsigned>(second_float),
+        0x57421904u,0u,0u};
     for (unsigned i=0;i<observations;++i)
         need(std::ranges::all_of(results[i],[&](unsigned pixel){return pixel==expected[i];}),
              "late color and shared depth must retain their independent ordered pixels");

@@ -2228,13 +2228,13 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
         }
     };
     std::shared_ptr<Seed> seed;
-    // A continuation captures the physical attachment tuple for independent
-    // visual replay. Its source color may stay deferred across other banks'
-    // depth writes while every authored action remains independent of Z.
-    bool source_color_continuation{};
+    // The seed or clear reconstructs the original Z for independent visual
+    // output. Source Z can already be stored when that prefix is captured
+    // from a physical bank or written by a complete paired clear.
+    bool source_depth_initialized{};
     bool authored_depth_actions{};
     bool uses_shared_source_depth() const noexcept {
-        return !source_color_continuation || authored_depth_actions;
+        return !source_depth_initialized || authored_depth_actions;
     }
     struct FieldPrefix {
         // An observation must not keep an obsolete atlas, feedback seed or
@@ -3713,7 +3713,7 @@ void motion_begin_native(Gen &g,const LOp &draw) {
     native->actions.clear();native->held_vertices.clear();native->held_setups.clear();
     native->camera_sources.clear();native->fixed_publication.reset();
     native->topology.clear();native->geometry_current=false;native->seed.reset();
-    native->source_color_continuation=false;native->authored_depth_actions=false;
+    native->source_depth_initialized=false;native->authored_depth_actions=false;
     native->has_source_copy=false;native->source_time_ns=0;native->events_published=false;native->fixed_lifetimes=false;
     native->continuity=LV.motion_epoch;native->picture=0;
     native->paint_owner.lifetime.reset();
@@ -3817,7 +3817,7 @@ bool motion_snapshot_seed(At1VkEncoder enc,Gen &g,SeedRole role=SeedRole::attach
     seed->authority=derive ? DepthAuthority::raster : z.authority;
     const auto owner=g.pending_visual ? g.pending_visual : g.published_scene;
     seed->content_key=owner && owner==g.source_paint.scene.lock() ? g.source_paint.content : 0;
-    replay.source_color_continuation=role==SeedRole::color_continuation;
+    replay.source_depth_initialized=role==SeedRole::color_continuation;
     replay.seed=std::move(seed);
     return true;
 }
@@ -11964,7 +11964,7 @@ void OwnedScene::capture_fixed(const OwnedScene &source) {
     width=source.width; height=source.height; logical_w=source.logical_w; logical_h=source.logical_h;
     scale=source.scale; projection=source.projection; clear=source.clear; trace=source.trace;
     seed=source.seed; has_source_copy=source.has_source_copy;
-    source_color_continuation=source.source_color_continuation;
+    source_depth_initialized=source.source_depth_initialized;
     authored_depth_actions=source.authored_depth_actions;
     actions=source.actions;
     geometry=source.geometry; geometry_current=true; static_content_key=source.static_content_key;
@@ -12612,8 +12612,8 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
     auto z=AT1_VK_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
     z.view=actual.depth;z.depthStoreOp=At1VkStoreOp_Store;z.depthClearValue=0;
     const auto pass_descriptor=[&](bool clear_pass,bool snapshot_feedback=false,Box area={}) {
-        for(auto &color:colors)color.loadOp=clear_pass ? At1VkLoadOp_Clear : At1VkLoadOp_Load;
-        z.depthLoadOp=clear_pass ? At1VkLoadOp_Clear : At1VkLoadOp_Load;
+        colors[0].loadOp=clear_pass ? At1VkLoadOp_Clear : At1VkLoadOp_Load;
+        colors[1].loadOp=z.depthLoadOp=clear_pass && !preserve_source_depth ? At1VkLoadOp_Clear : At1VkLoadOp_Load;
         auto desc=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;
         desc.colorAttachmentCount=2;desc.colorAttachments=colors;desc.depthStencilAttachment=&z;
         desc.snapshotFeedback=snapshot_feedback;
@@ -12724,7 +12724,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
                 if (!rp) throw std::runtime_error("Cannot begin retained Screen pass");
                 start_vertices(rp);
             }
-            replay_depth.native_clear();
+            if (!preserve_source_depth) replay_depth.native_clear();
         }
         if (patch.area()) {
             // The clipped Field seed supplies every plane inside its rectangle.
@@ -12752,11 +12752,11 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             }
             if (dirty.area())replay_depth.native_clear();
         }
-        if (preserve_source_depth) {
+        if (preserve_source_depth && initial) {
             // This continuation starts with captured color. Its Screen and
             // Canvas suffix has no Z consumers. Keep the current shared Z,
             // which can already belong to a newer bank.
-            copy_seed_plane(encoder,seed->color,output.color(),{width,height,1});
+            copy_seed_plane(encoder,initial->color,output.color(),{width,height,1});
         } else if (initial) {
             const bool retain_exact=prior_room.depth_revision==old_depth_revision && initial->exact_float_view && initial->z24_range;
             if (!record_motion_seed(encoder,*initial,output,replay_depth,patch,previous_suffix,retain_exact)) throw std::runtime_error("Cannot restore retained motion seed");
@@ -14355,7 +14355,7 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
             const auto &words=op.rgb24;
             const auto clear=has_clear_only(g) ? std::optional{g.pending_visual->clear} : std::nullopt;
             const bool depth_ready=clear && g.depth_owner->backdrop_depth_clear &&
-                g.depth_owner->pending_banks.size()==1;
+                g.depth_owner->pending_banks.size()==unsigned(g.pending_visual->uses_shared_source_depth());
             // The import replaces the ordered color owner, not just its pixels.
             // Earlier queued commands can have created a new tape after the
             // admission-time reset in scene_surface_rgb24(). A later Canvas
@@ -14512,6 +14512,7 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                     if (!pass) throw std::runtime_error("Cannot store uniform masked source clear");
                     at1VkRenderPassEnd(pass);
                     g.depth_owner->native_clear();
+                    g.motion->native->source_depth_initialized=true;
                     g.backdrop_pixels={};
                     g.depth_owner->backdrop_depth_clear=true;
                     LV.encoded_work=true;
