@@ -23,7 +23,7 @@ bool pc_track_materials{};
 unsigned pc_material_draws{};
 std::unordered_set<At1VkRenderPipeline> pc_material_pipelines;
 unsigned world_color_copies{},world_depth_copies{},world_passes{},world_field_passes{};
-unsigned world_feedback_gathers{};
+unsigned world_feedback_gathers{},world_stock_feedback_draws{};
 unsigned world_raster_draws{},covered_field_passes{},covered_clear_passes{},covered_field_draws{};
 At1VkRenderPass covered_field_pass{};
 struct IndirectCall {
@@ -325,6 +325,8 @@ extern "C" void __wrap_at1VkRenderPassDrawWithState(At1VkRenderPass pass,const A
         std::uint32_t vertices,std::uint32_t instances,std::uint32_t first,std::uint32_t base_instance) {
     covered_field_draws+=pass && pass==covered_field_pass;
     world_raster_draws+=measure_world;
+    world_stock_feedback_draws+=measure_world && state && state->pipeline &&
+        state->pipeline==ps2::renderer::gpu::hw::g_gpu.map_ordered_stock;
     pc_material_draws+=pc_track_materials && state && pc_material_pipelines.contains(state->pipeline);
     __real_at1VkRenderPassDrawWithState(pass,state,vertices,instances,first,base_instance);
 }

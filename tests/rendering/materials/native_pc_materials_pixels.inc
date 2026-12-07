@@ -1042,7 +1042,7 @@ void map_ordered_feedback() {
             // by a hardware D32 compare in the ordinary effect path.
             if (!ordered || !local || unpaired) SC.gen->depth_owner->exact_float_view=false;
             world_feedback_gathers=world_color_copies=world_depth_copies=world_passes=world_field_passes=0;
-            world_local_feedback_passes=0;
+            world_local_feedback_passes=world_stock_feedback_draws=0;
             measure_world=true;
             if (pause_device) {
                 using Clock=std::chrono::steady_clock;
@@ -1123,7 +1123,7 @@ void map_ordered_feedback() {
         if (ordered_pipeline) {
             const auto actual=render_map(true);
             if (local) {
-                need(world_local_feedback_passes && world_passes<baseline_passes &&
+                need(world_local_feedback_passes && world_stock_feedback_draws && world_passes<baseline_passes &&
                     world_color_copies+world_depth_copies==0,
                     "ordered attachment feedback removes the per-primitive snapshots and passes");
                 std::cout<<"Map ordered local passes "<<baseline_passes<<" -> "<<world_passes
@@ -1135,6 +1135,12 @@ void map_ordered_feedback() {
                 return std::bit_cast<unsigned>(a)==std::bit_cast<unsigned>(b);
                 }),"ordered feedback preserves every D32 bit");
             if (local && series) {
+                const auto stock=std::exchange(g_gpu.map_ordered_stock,nullptr);
+                const auto general=render_map(true);
+                g_gpu.map_ordered_stock=stock;
+                need(world_local_feedback_passes && !world_stock_feedback_draws && general.color==actual.color &&
+                    general.exact==actual.exact && general.depth==actual.depth,
+                    "general and stock ordered attachments agree at every pixel");
                 const auto independent_depth=render_map(true,false,false,false,true);
                 need(!world_local_feedback_passes && independent_depth.color==baseline.color &&
                     independent_depth.exact==baseline.exact && independent_depth.depth==baseline.depth,

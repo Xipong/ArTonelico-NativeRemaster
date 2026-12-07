@@ -695,7 +695,7 @@ struct Gpu {
     At1VkDescriptorSetLayout world_camera_layout = nullptr;
     At1VkPipelineLayout world_pl = nullptr;
     At1VkDescriptorSetLayout map_ordered_target_layout{};
-    At1VkRenderPipeline map_ordered_pipeline{};
+    At1VkRenderPipeline map_ordered_pipeline{},map_ordered_stock{};
     bool map_ordered_local{};
     At1VkDescriptorSetLayout world_indirect_input{},world_indirect_output{};
     At1VkPipelineLayout world_indirect_pl{},world_indirect_compute_pl{};
@@ -4926,6 +4926,10 @@ static void prepare_map_ordered_pipeline(Context &ctx) {
         desc.fragment=&fragment;
         RasterParameters parameters{};parameters[3]=5;parameters[15]=unsigned(WorldPath::model);
         g_gpu.map_ordered_pipeline=raster_material(desc,parameters,PipelineUse::Program);
+        if (local) {
+            fragment.entryPoint=sv("fs_map_local_stock");
+            g_gpu.map_ordered_stock=raster_material(desc,parameters,PipelineUse::Program);
+        }
         at1VkShaderModuleRelease(module);
     }
     if (layout) at1VkPipelineLayoutRelease(layout);
@@ -10144,7 +10148,7 @@ public:
             at1VkRenderPassSetDescriptorSet(pass_,2,targets,0,nullptr);
             ++pass_count;
         }
-        commands_.pipeline(g_gpu.map_ordered_pipeline);
+        commands_.pipeline(run.pipelines[0]);
         commands_.binding(0,run.material,run.material_offsets.data(),run.material_offsets.size());
         commands_.binding(1,run.camera,&run.camera_offset);
         commands_.vertices(0,run.vertices);
@@ -10994,10 +10998,12 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         world_pass.binding_audit.record(hit);
         if (!paint.material) throw std::runtime_error("Cannot bind World material");
         paint.count=draw_count;
-        paint.pipelines[0]=g_gpu.map_ordered_pipeline;
+        const bool stock=g_gpu.map_ordered_stock && can_use_stock_level_zero(*node.material);
+        paint.pipelines[0]=stock ?
+            g_gpu.map_ordered_stock : g_gpu.map_ordered_pipeline;
         paint.writes=scene_snapshot_batch::color | scene_snapshot_batch::depth;
         world_pass.audit_object(node,depth,pc,&paint,draw_count,1,
-            g_gpu.map_ordered_local ? "map_ordered_local" : "map_ordered_interlock");
+            stock ? "map_ordered_local_stock" : g_gpu.map_ordered_local ? "map_ordered_local" : "map_ordered_interlock");
         acquire_raw_depth();
         if (!world_pass.record_map_ordered(encoder,depth_view,color,depth.integer,ordered_targets,paint)) throw std::runtime_error("Cannot record World ordered map attachment pass");
         own_raster(paint);
@@ -15202,6 +15208,7 @@ void scene_shutdown(bool descriptor_caches_alive) noexcept {
     release(g_gpu.field_fold,memlog::del_rpipe);
     release(g_gpu.field_ordered,memlog::del_rpipe);
     release(g_gpu.map_ordered_pipeline,memlog::del_rpipe);
+    release(g_gpu.map_ordered_stock,memlog::del_rpipe);
     for (auto *pipeline:{&g_gpu.world_indirect_compute,&g_gpu.world_uv_pipeline,
                         &g_gpu.scene_canvas,&g_gpu.canvas_capture,&g_gpu.canvas_replay})
         release(*pipeline,at1VkComputePipelineRelease);
