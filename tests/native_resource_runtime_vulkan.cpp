@@ -1,5 +1,6 @@
 // Actual source material owner, completed screen draws and native GPU pixels.
 #include "render/gpu/gpu.cpp"
+#include "render/queue.hpp"
 #include "rendering/resources/retail_screen_draw_wire.hpp"
 #include <array>
 #include <cstdio>
@@ -114,6 +115,41 @@ std::vector<U> effect_target_rgba() {
     need(read && read_native_surface_pixels(read.color,read.width,read.height,At1VkTextureAspect_All,rgba),
          "effect target read failed");
     return rgba;
+}
+
+void queued_ui_sampling() {
+    namespace screen=ps2::screen_source;
+    constexpr auto replacement=ps2::at1_tim2_transfer::kNativeSourceBit | 7;
+    const auto begin=[&] {
+        reset();
+        publish({object,0,0},PSMCT32,32,32,colors(1024,0x80445911));
+        publish({replacement,0,0},PSMCT32,16,16,colors(256,0x80341355));
+    };
+    screen::Draw plain;
+    plain.count=2;plain.textured=true;plain.texture={tex0(PSMCT32,5,5),{object,0,0},{},0};
+    plain.vertices[0]={8*16,8*16,0,0x80808080,8,8};
+    plain.vertices[1]={40*16,40*16,0,0x80808080,17*16+8,17*16+8};
+    auto cell=plain,second=plain,caption=plain;
+    cell.linear_cell=std::array<std::uint16_t,4>{0,1,6,8};
+    second.linear_cell=std::array<std::uint16_t,4>{2,3,12,14};
+    caption.paint=screen::ImagePaint{{tex0(PSMCT32,4,4),{replacement,0,0},{},0},{8,8,120,120}};
+    std::array draws{plain,plain,cell,second,plain,caption,plain,cell,plain};
+    for(unsigned i=0;i<draws.size();++i)
+        for(auto &v:std::span(draws[i].vertices).first(2))v.x+=i*40*16;
+
+    begin();
+    for(const auto &draw:draws)ps2::renderer::render_screen(draw);
+    const auto reference=effect_target_rgba();
+    begin();
+    auto &fifo=ps2::renderer::queue::render();
+    fifo.start(16);
+    ps2::Cpu cpu{};
+    const auto submit=screen::submit.load();
+    for(const auto &draw:draws)need(submit(cpu,draw),"queued UI draw refused");
+    while(!fifo.empty())ps2::renderer::render_pending(false,{},10);
+    const auto actual=effect_target_rgba();
+    const auto changed=std::count_if(actual.begin(),actual.end(),[](U p){return p!=sentinel;});
+    need(changed>=9*32*32 && actual==reference,"queued atlas/caption sampling changed source pixels");
 }
 
 void effect_grid_pixels() {
@@ -462,9 +498,12 @@ int main(int argc,char **argv) {
         ~RendererLifetime() { shutdown(); }
     } renderer_lifetime;
     try {
-        need(argc>=2,"missing test case");need(init(Mode::primary),"headless native GPU initialization failed");
+        need(argc>=2,"missing test case");
         const std::string_view name=argv[1];
-        if(name=="sorted-effect")sorted_effect_pixels();
+        if(name=="queued-ui")ps2::renderer::init();
+        else need(init(Mode::primary),"headless native GPU initialization failed");
+        if(name=="queued-ui")queued_ui_sampling();
+        else if(name=="sorted-effect")sorted_effect_pixels();
         else if(name=="effect-grid")effect_grid_pixels();else if(name=="offscreen")offscreen_surface();else if(name=="formats")formats();else if(name=="palettes")palettes();
         else if(name=="lifetime")lifetime();else if(name=="palette-lifetime")palette_lifetime();
         else if(name=="surfaces")surface_materials();

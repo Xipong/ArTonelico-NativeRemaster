@@ -6,7 +6,7 @@ import shlex
 import subprocess
 
 
-def build_native_renderer(source_root, work, fixture, sdk, link_flags=()):
+def build_native_renderer(source_root, work, fixture, sdk, link_flags=(), *, with_queue=False):
     tests = Path(__file__).resolve().parent
     runtime = source_root / 'upstream/runtime/runtime'
     gpu = runtime / 'src/render/gpu'
@@ -19,6 +19,9 @@ def build_native_renderer(source_root, work, fixture, sdk, link_flags=()):
     compiler = shlex.split(os.environ.get('CXX', 'clang++'))
     flags = ['-std=c++20', '-DAT1_NATIVE_VULKAN_WITH_RENDERER', '-O0',
              '-ffp-contract=off', '-ffunction-sections', '-fdata-sections', '-pthread']
+    if with_queue:
+        sources.append(runtime / 'src/render/queue.cpp')
+        flags.append('-DAT1_NATIVE_VULKAN_WITH_QUEUE')
     for directory in (runtime / 'src', runtime / 'include', engine / 'include', source_root / 'native', sdk / 'include'):
         flags.extend(['-I', directory])
 
