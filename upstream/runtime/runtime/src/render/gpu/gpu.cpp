@@ -560,23 +560,27 @@ void restart() {
 }
 // One line per block: wall ms a vblank, the thread's processor ms a vblank (GetThreadTimes / CLOCK_THREAD_CPUTIME_ID), and per kind of call
 // "wall/processor ms (calls)" a vblank; the processor part only for the calls that may wait. Own work = thread processor ms - the calls' processor ms.
-void frame() {
+void frame(std::uint64_t intervals) {
     if (!g_on) return;
-    ++g_frames;
-    if (g_frames <= g_every) {  // the first block only starts the clock: start-up and warm-up are left out
-        if (g_frames == g_every) ticks_per_ns(), restart();
+    static bool warmed=false;
+    g_frames+=intervals;
+    if (g_frames < g_every) return;
+    const auto count=std::exchange(g_frames,0);
+    if (!warmed) {
+        warmed=true;
+        ticks_per_ns();
+        restart();
         return;
     }
-    if (g_frames % g_every) return;
-    const double f = g_every, wall = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - g_since).count() / f;
+    const double f = static_cast<double>(count), wall = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - g_since).count() / f;
     const double thread = (ps2::hitch::thread_cpu_ms() - g_cpu_since) / f, rate = ticks_per_ns();
     double sum = 0, sum_cpu = 0;
     for (int k = 0; k < kKinds; ++k) {
         sum += static_cast<double>(g_ns[k]) / 1e6 / f;
         sum_cpu += kClocked[k] ? static_cast<double>(g_cpu[k]) / rate / 1e6 / f : static_cast<double>(g_ns[k]) / 1e6 / f;
     }
-    std::fprintf(stderr, "[vulkan-time] %u vblanks: %.2f ms a vblank, thread processor %.2f ms, in vulkan %.3f ms (processor %.3f), own work %.2f ms, %.1f submits, %.0f KiB written;",
-                 g_every, wall, thread, sum, sum_cpu, thread - sum_cpu, static_cast<double>(g_submits) / f, static_cast<double>(g_bytes) / 1024.0 / f);
+    std::fprintf(stderr, "[vulkan-time] %llu vblanks: %.2f ms a vblank, thread processor %.2f ms, in vulkan %.3f ms (processor %.3f), own work %.2f ms, %.1f submits, %.0f KiB written;",
+                 static_cast<unsigned long long>(count), wall, thread, sum, sum_cpu, thread - sum_cpu, static_cast<double>(g_submits) / f, static_cast<double>(g_bytes) / 1024.0 / f);
     for (int k = 0; k < kKinds; ++k) {
         if (!g_calls[k]) continue;
         if (kClocked[k]) std::fprintf(stderr, " %s %.3f/%.3f ms (%.1f),", kName[k], static_cast<double>(g_ns[k]) / 1e6 / f, static_cast<double>(g_cpu[k]) / rate / 1e6 / f, static_cast<double>(g_calls[k]) / f);
@@ -3514,12 +3518,12 @@ bool draw_authored_scene(const ::at1::effect_author::Group &group) {
     return hw::append_authored_scene(hw::scene_attachment(),group);
 }
 
-SourceProgress flush_until(PresentationClock::time_point deadline) {
+SourceProgress flush_until(PresentationClock::time_point deadline,std::uint64_t intervals) {
     if (g_mode == Mode::off) return SourceProgress::complete;
     flush_all();
     if (auto progress=submit_until(deadline); progress!=SourceProgress::complete)return progress;
-    g_hd.publish_ready();
-    wt::frame();
+    g_hd.publish_ready(intervals);
+    wt::frame(intervals);
 
     if (g_hd.enabled() && frame_count() % 300 == 0) g_hd.report();
 

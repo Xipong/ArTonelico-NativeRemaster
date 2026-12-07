@@ -42,6 +42,10 @@ struct Message {
 // (or a producer waiting for space) is woken through a flag the other side checks after each publish (a Dekker pair of seq_cst
 // operations: one locked instruction per publish, none per pop).
 class Ring {
+    struct Clock {
+        std::uint64_t revision{};
+        std::uint32_t frame{};
+    };
 public:
 #ifdef _WIN32
     Ring();
@@ -65,6 +69,11 @@ public:
     // The game clock closes the current work prefix. Every subsequent operation
     // inherits the clock, even if all command slots were occupied at the edge.
     void publish_vblank(std::uint32_t frame);
+    // The render owner applies one frontier flush and preserves each elapsed
+    // interval for consumers with per-refresh budgets.
+    std::uint64_t vblank_intervals() const noexcept {
+        return serving_clock_ ? (serving_clock_->revision-clock_seen_)/2 : 1;
+    }
 
     // A source seal observes the ordered work prefix at the current write
     // position. It has its own lifetime until the renderer finishes that source.
@@ -74,7 +83,7 @@ public:
         const Header header;
     private:
         friend class Ring;
-        std::uint64_t clock{};
+        Clock clock;
     };
     void seal(std::unique_ptr<Picture> picture);
     Picture *front_picture() const noexcept {
@@ -122,7 +131,7 @@ private:
     static constexpr std::uint64_t kBatchMessages = 512;
     struct Slot {
         std::unique_ptr<Picture> picture;
-        std::uint64_t clock;
+        Clock clock;
         Header header;
         std::array<std::uint8_t, Message::max_payload> payload;
     };
@@ -130,8 +139,10 @@ private:
     bool put(Message message);
     void publish();
     bool boundary_pending() const noexcept {
-        return active() && (clock_.load(std::memory_order_acquire) != clock_seen_ ||
-                            gaps_[read_gap_].picture.load(std::memory_order_acquire));
+        if (!active()) return false;
+        const auto revision=clock_.load(std::memory_order_acquire);
+        return (!(revision&1) && revision!=clock_seen_) ||
+               gaps_[read_gap_].picture.load(std::memory_order_acquire);
     }
     void wait_for_space(std::uint64_t until_tail);
     void wake_producer();
@@ -152,16 +163,18 @@ private:
     std::uint64_t capacity_ = 0, mask_ = 0;
     // the producer's own line: where it writes next, what it last published, the tail it last read
     alignas(64) std::uint64_t write_ = 0, published_ = 0, tail_seen_ = 0;
-    std::uint64_t producer_clock_ = 0, sealed_pictures_ = 0, producer_position_ = 0;
+    Clock producer_clock_;
+    std::uint64_t sealed_pictures_ = 0, producer_position_ = 0;
     std::size_t write_gap_ = 0;
     bool holding_ = false;
     // the consumer's own line: where it reads next, the head it last read
     alignas(64) std::uint64_t read_ = 0, head_seen_ = 0;
     std::uint64_t clock_seen_ = 0, consumed_pictures_ = 0, consumer_position_ = 0;
-    std::optional<std::uint64_t> serving_clock_;
+    std::optional<Clock> serving_clock_;
     std::size_t read_gap_ = 0;
     Picture *serving_picture_ = nullptr;
     alignas(64) std::atomic<std::uint64_t> head_{0}, clock_{0}, pictures_{0};
+    std::atomic<std::uint32_t> clock_frame_{0};
     alignas(64) std::atomic<std::uint64_t> tail_{0}, clock_done_{0}, pictures_done_{0};
     // The consumer's sleep: 1 selects the ordinary ticket wait, 2 a precise
     // deadline/event wait. Both use the same posted_ ticket and wake protocol.

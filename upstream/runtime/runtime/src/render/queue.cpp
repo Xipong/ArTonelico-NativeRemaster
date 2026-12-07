@@ -170,10 +170,14 @@ bool Ring::replace_deferred(std::uint64_t receipt,Message message) noexcept {
 void Ring::publish_vblank(std::uint32_t frame) {
     if (!active()) throw std::logic_error("render queue has not started");
     flush();
-    // The serial also distinguishes two equal guest frame numbers across a restore.
-    producer_clock_ = ((producer_clock_ + (1ull << 32)) & 0xffffffff00000000ull) | frame;
+    // The frame can jump at restore. Publish its independent refresh count
+    // with it. Odd revisions denote the short interval between field writes.
+    producer_clock_.revision+=2;
+    producer_clock_.frame=frame;
     ++producer_position_;
-    clock_.store(producer_clock_, std::memory_order_release);
+    clock_.store(producer_clock_.revision-1,std::memory_order_seq_cst);
+    clock_frame_.store(frame,std::memory_order_seq_cst);
+    clock_.store(producer_clock_.revision,std::memory_order_seq_cst);
     wake();
 }
 
@@ -270,11 +274,15 @@ void Ring::wake_producer() {
 bool Ring::peek(Header &header, const std::uint8_t *&payload) {
     if (!active()) return false;
     if (!serving_clock_ && !serving_picture_) {
-        std::uint64_t clock = clock_seen_;
+        Clock clock{clock_seen_,0};
         if (read_ == head_seen_) {
             // Acquire the trailing clock before looking for ordered work. If the
             // clock was produced later than a command, that command is visible.
-            clock = clock_.load(std::memory_order_acquire);
+            const auto revision=clock_.load(std::memory_order_seq_cst);
+            if(revision!=clock_seen_ && !(revision&1)) {
+                const auto frame=clock_frame_.load(std::memory_order_seq_cst);
+                if(clock_.load(std::memory_order_seq_cst)==revision)clock={revision,frame};
+            }
             head_seen_ = head_.load(std::memory_order_acquire);
         }
         auto *picture = gaps_[read_gap_].picture.load(std::memory_order_acquire);
@@ -283,11 +291,11 @@ bool Ring::peek(Header &header, const std::uint8_t *&payload) {
         // No renderer command or source could observe a clock between this
         // prefix and its predecessor. Only the latest edge needs to flush it.
         // A flush that already started retains the exact edge across retries.
-        if (clock != clock_seen_) serving_clock_ = clock;
+        if (clock.revision != clock_seen_) serving_clock_ = clock;
         else serving_picture_ = picture;
     }
     if (serving_clock_) {
-        header = {kVblank, 0, static_cast<std::uint32_t>(*serving_clock_), 0};
+        header = {kVblank, 0, serving_clock_->frame, 0};
         payload = nullptr;
         return true;
     }
@@ -309,7 +317,7 @@ bool Ring::peek(Header &header, const std::uint8_t *&payload) {
 void Ring::pop() {
     ++consumer_position_;
     if (serving_clock_) {
-        clock_seen_ = *serving_clock_;
+        clock_seen_ = serving_clock_->revision;
         serving_clock_.reset();
         clock_done_.store(clock_seen_, std::memory_order_release);
         return;

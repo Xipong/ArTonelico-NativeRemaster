@@ -2274,7 +2274,7 @@ Rendered render_pending(bool surface,const std::function<void(const DisplayPictu
             tail_trace::source_frame = h.arg0;
             motion_ingress::render.turn(motion_ingress::range(),h.arg0,"render");
             g_render_frame=h.arg0;
-            if(gpu_on())source_progress=gpu::flush_until(deadline);
+            if(gpu_on())source_progress=gpu::flush_until(deadline,queue::render().vblank_intervals());
             break;
         case queue::kPresent: {
             tail_trace::source_frame = h.arg0;

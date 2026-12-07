@@ -76,7 +76,9 @@ bool capture_source_pending() {return false;}
 void flush() {std::abort();}
 std::vector<std::uint64_t> flush_frames;
 SourceProgress flush_progress = SourceProgress::complete;
-SourceProgress flush_until(std::chrono::steady_clock::time_point) {
+std::vector<std::uint64_t> flush_intervals;
+SourceProgress flush_until(std::chrono::steady_clock::time_point,std::uint64_t intervals) {
+    flush_intervals.push_back(intervals);
     flush_frames.push_back(renderer::input_source_frame() - 1);
     return flush_progress;
 }
@@ -517,11 +519,12 @@ void saturated_source_edges() {
     for (unsigned frame = 100; frame < 2000; ++frame) ring.publish_vblank(frame);
     gpu::flush_progress = gpu::SourceProgress::waiting_gpu;
     assert(ps2::renderer::render_pending(true, {}, 1000) == Rendered::waiting_gpu);
-    assert(gpu::flush_frames.back() == 1999);
+    assert(gpu::flush_frames.back() == 1999 && gpu::flush_intervals.back()==1900);
     ring.publish_vblank(0);
     gpu::flush_progress = gpu::SourceProgress::complete;
     assert(ps2::renderer::render_pending(true, {}, 1000) == Rendered::idle);
     assert(gpu::flush_frames[gpu::flush_frames.size()-2] == 1999 && gpu::flush_frames.back() == 0);
+    assert(gpu::flush_intervals[gpu::flush_intervals.size()-2]==1900 && gpu::flush_intervals.back()==1);
     assert(ring.empty());
 }
 
