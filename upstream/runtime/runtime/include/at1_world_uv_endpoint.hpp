@@ -144,7 +144,7 @@ inline std::array<std::uint32_t,2> world_uv_endpoint(const WorldUvExpression &ex
         std::optional<std::array<std::uint32_t,2>> dependency) {
     using namespace uv_endpoint;
     using Kind=WorldUvExpression::Kind;
-    if(expression.kind==Kind::constant)return expression.literal;
+    if(expression.kind==Kind::constant)return expression.literal_words();
     if(!expression.geometry || !expression.program || expression.vertex>=expression.geometry->count ||
        expression.geometry->count>expression.geometry->vertices.size())
         throw std::runtime_error("Native UV value has an invalid authored vertex");

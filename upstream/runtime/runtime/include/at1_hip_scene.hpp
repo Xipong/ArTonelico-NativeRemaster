@@ -1474,6 +1474,39 @@ public:
         return value;
     }
 };
+// Programs 3 and 4 leave the transformed light basis at VU words 103..105.
+// Rendering uses the original light and pose uniforms. Only an overlapping
+// UV read or a save observes the numerical result of these stores.
+struct LightBasis {
+    scene_source::Basis lights{},normals{};
+    static scene_source::Vector row(const scene_source::Basis &lights,unsigned lane) {
+        return {lights[0][lane],lights[1][lane],lights[2][lane],float(lane==3)};
+    }
+    static float dot(const scene_source::Vector &light,const scene_source::Vector &normal) {
+        volatile float value=light[0]*normal[0];
+        for(unsigned i=1;i<4;++i) {
+            volatile float product=light[i]*normal[i];
+            value=value+product;
+        }
+        return value;
+    }
+    struct UvColumn final : scene_source::WorldUvExpression {
+        scene_source::Vector normal;
+        std::array<scene_source::Vector,2> rows;
+        UvColumn(const LightBasis &basis,unsigned column) : normal(basis.normals[column]),
+            rows{row(basis.lights,0),row(basis.lights,1)} {}
+        UvWord literal_words() const override {
+            return {std::bit_cast<std::uint32_t>(dot(rows[0],normal)),
+                    std::bit_cast<std::uint32_t>(dot(rows[1],normal))};
+        }
+    };
+    scene_source::Basis materialize() const {
+        scene_source::Basis result;
+        for(unsigned column=0;column<3;++column)for(unsigned lane=0;lane<4;++lane)
+            result[column][lane]=dot(row(lights,lane),normals[column]);
+        return result;
+    }
+};
 // Values carried across Shape invocations. Each Part supplies its already
 // resolved transfers. Reads within a Part use its producer references.
 class UvBoundary {
@@ -1483,7 +1516,11 @@ class UvBoundary {
         std::shared_ptr<const UvOutput> output;
         bool anchor{},interpolate{};
         std::uint64_t identity{};
+        bool light{};
     };
+    std::optional<LightBasis> lights_;
+    scene_source::Basis restored_lights_{};
+    mutable std::array<std::shared_ptr<scene_source::WorldUvValue>,3> light_columns_{};
     std::vector<Range> ranges_;
     std::array<UvWord,uv_slots> inline_words_{};
     struct Literal {
@@ -1537,7 +1574,21 @@ class UvBoundary {
         }
     }
 public:
-    void reset(bool known_zero) {ranges_.clear();literals_={};initial_zero_=known_zero;}
+    void reset(bool known_zero) {ranges_.clear();literals_={};light_columns_={};initial_zero_=known_zero;}
+    void bind_lights(const scene_source::Basis &lights,const scene_source::Matrix &normal) {
+        LightBasis basis{lights,{normal[0],normal[1],normal[2]}};
+        Range range;range.light=true;
+        assign(103,3,range);
+        lights_=basis;
+        light_columns_={};
+    }
+    scene_source::Basis saved_lights() const {return lights_ ? lights_->materialize() : restored_lights_;}
+    void light_state(state::Stream &stream) {
+        scene_source::Basis values{};
+        if(stream.saving())values=saved_lights();
+        stream.pod(values);
+        if(stream.loading()){lights_.reset();restored_lights_=values;}
+    }
     void authored_words(unsigned at,unsigned count,
                         const std::shared_ptr<const UvWords> &values,unsigned first) {
         assign(at,count,{0,0,first,values,{},false});
@@ -1595,6 +1646,7 @@ private:
             value={};return true;
         }
         const auto index=range->offset+at-range->begin;
+        if(range->light){value=LightBasis::UvColumn(*lights_,index).literal_words();return true;}
         if(range->words){value=range->words->at(index);return true;}
         if(!range->output){value=inline_words_[at];return true;}
         return false;
@@ -1653,6 +1705,16 @@ public:
     std::shared_ptr<scene_source::WorldUvValue> sample(unsigned at,std::uint64_t frame) const {
         at&=uv_slot_mask;
         const auto *range=range_at(at);
+        if(range && range->light) {
+            const unsigned column=range->offset+at-range->begin;
+            auto &value=light_columns_[column];
+            if(!value) {
+                auto expression=std::make_shared<LightBasis::UvColumn>(*lights_,column);
+                auto result=std::make_shared<scene_source::WorldUvValue>();
+                result->source=std::move(expression);value=std::move(result);
+            }
+            return value;
+        }
         UvWord words;
         if(!literal_at(at,range,words))return vertex_result(*range->output,
             range->anchor ? 0u : range->offset+at-range->begin-4,range->anchor,frame);
@@ -1685,7 +1747,6 @@ struct Binding {
     std::array<unsigned,4> coefficients{};
     std::array<scene_source::Matrix,4> blend_values{};
     std::array<scene_source::WorldAnimationBinding,4> blend_animation{};
-    scene_source::Basis transformed_lights{};
     bool blend_known{},lights_known{};
     bool input_side{};
     std::array<UvWord,2> headers{};
@@ -1703,7 +1764,7 @@ inline void source_state(state::Stream &stream) {
     stream.tag("hipscene");
     stream.pod(binding.common);stream.pod(binding.program);stream.pod(binding.blend);
     stream.pod(binding.coefficients);stream.pod(binding.blend_values);
-    stream.pod(binding.transformed_lights);stream.pod(binding.blend_known);stream.pod(binding.lights_known);
+    binding.uv.light_state(stream);stream.pod(binding.blend_known);stream.pod(binding.lights_known);
     stream.pod(binding.input_side);stream.pod(binding.headers);binding.uv.state(stream);
     ordered_shape_state(stream);
     scroll_state(stream);
@@ -1730,20 +1791,8 @@ inline void bind_blend(unsigned address) {
 inline void bind_lights(const scene_source::Matrix &normal) {
     const auto program=program_index(binding.program);
     if(program!=3 && program!=4)return;
-    const auto lights=read<scene_source::Basis>(binding.common+256);
-    // Both source programs retain light-basis * normal-pose columns at
-    // their entry. These twelve parameters contain no projected vertices.
-    for(unsigned column=0;column<3;++column)for(unsigned lane=0;lane<4;++lane) {
-        volatile float value=lights[0][lane]*normal[column][0];
-        for(unsigned i=1;i<3;++i) {
-            volatile float product=lights[i][lane]*normal[column][i];
-            value=value+product;
-        }
-        volatile float product=(lane==3 ? 1.f : 0.f)*normal[column][3];
-        binding.transformed_lights[column][lane]=value+product;
-    }
+    binding.uv.bind_lights(read<scene_source::Basis>(binding.common+256),normal);
     binding.lights_known=true;
-    binding.uv.words(103,binding.transformed_lights.data(),3);
 }
 inline void bind_micro(unsigned state,bool publish=true) {
     state=physical(state);source(state,56);

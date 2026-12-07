@@ -315,6 +315,8 @@ public:
     virtual std::array<std::uint32_t,2> sample(std::int64_t game_time_ns) const=0;
 };
 struct WorldUvExpression {
+    virtual ~WorldUvExpression()=default;
+    virtual std::array<std::uint32_t,2> literal_words() const {return literal;}
     enum class Kind : std::uint32_t { constant, stq, color, position, anchor };
     Kind kind{};
     bool interpolate_literal{};

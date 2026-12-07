@@ -8981,7 +8981,9 @@ std::shared_ptr<const WorldUvResident> resolve_world_uv_value(const std::shared_
     auto result=resident_world_uv_words(scene_source::world_uv_words(value).value());
     // Only a producer within this source frame can move with its camera.
     // Older untouched history is a captured numeric value, not another scene.
-    if(expression->frame==value->frame)result->sampled_source=expression;
+    if(expression->frame==value->frame &&
+       (expression->kind!=scene_source::WorldUvExpression::Kind::constant || expression->literal_animation))
+        result->sampled_source=expression;
     {
         std::lock_guard lock(value->mutex);
         value->resident=result;value->source.reset();
