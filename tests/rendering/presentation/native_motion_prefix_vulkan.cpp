@@ -280,6 +280,14 @@ static void observe_sprite_pass(const At1VkRenderPassDescriptor *desc) {
 extern "C" At1VkRenderPass __real_at1VkEncoderBeginColorInputPass(At1VkEncoder,const At1VkRenderPassDescriptor *);
 extern "C" At1VkRenderPass __real_at1VkEncoderBeginColorInputsPass(At1VkEncoder,const At1VkRenderPassDescriptor *,std::uint32_t);
 static unsigned world_local_feedback_passes{};
+// A specialized-case oracle must not silently compare the portable path
+// against itself. Observe a real draw, without prescribing a draw/pass count.
+static At1VkRenderPipeline witnessed_pipeline{};
+static bool drew_witnessed_pipeline{};
+static void witness_draw(const At1VkRenderDrawState *state) {
+    if (measure_world && witnessed_pipeline && state && state->pipeline==witnessed_pipeline)
+        drew_witnessed_pipeline=true;
+}
 extern "C" At1VkRenderPass __wrap_at1VkEncoderBeginColorInputsPass(At1VkEncoder encoder,
         const At1VkRenderPassDescriptor *desc,std::uint32_t inputs) {
     const auto pass=__real_at1VkEncoderBeginColorInputsPass(encoder,desc,inputs);
@@ -325,6 +333,7 @@ extern "C" void __wrap_at1VkRenderPassDrawWithState(At1VkRenderPass pass,const A
         std::uint32_t vertices,std::uint32_t instances,std::uint32_t first,std::uint32_t base_instance) {
     covered_field_draws+=pass && pass==covered_field_pass;
     world_raster_draws+=measure_world;
+    witness_draw(state);
     pc_material_draws+=pc_track_materials && state && pc_material_pipelines.contains(state->pipeline);
     __real_at1VkRenderPassDrawWithState(pass,state,vertices,instances,first,base_instance);
 }
@@ -333,6 +342,7 @@ extern "C" void __wrap_at1VkRenderPassDrawIndirectWithState(At1VkRenderPass pass
         At1VkBuffer arguments,std::uint64_t offset,std::uint32_t count) {
     if(capture_indirect_calls)capture_indirect_calls->push_back({captured_pass_encoder,arguments,{},offset,0,count});
     world_raster_draws+=measure_world;
+    witness_draw(state);
     pc_material_draws+=pc_track_materials && state && pc_material_pipelines.contains(state->pipeline);
     __real_at1VkRenderPassDrawIndirectWithState(pass,state,arguments,offset,count);
 }
@@ -342,6 +352,7 @@ extern "C" void __wrap_at1VkRenderPassDrawIndirectCountWithState(At1VkRenderPass
         At1VkBuffer arguments,std::uint64_t offset,At1VkBuffer counts,std::uint64_t count_offset,std::uint32_t capacity) {
     if(capture_indirect_calls)capture_indirect_calls->push_back({captured_pass_encoder,arguments,counts,offset,count_offset,capacity});
     world_raster_draws+=measure_world;
+    witness_draw(state);
     pc_material_draws+=pc_track_materials && state && pc_material_pipelines.contains(state->pipeline);
     __real_at1VkRenderPassDrawIndirectCountWithState(pass,state,arguments,offset,counts,count_offset,capacity);
 }
