@@ -118,9 +118,10 @@ struct Segment {
 
     void refresh(Roster &next,unsigned binding,bool available) const {
         const auto &source=textures[binding];
-        if(source.unavailable==available) {
-            source.unavailable=!available;
-            for(auto member:source.members)pending_textures.set(member,!available);
+        const bool missing=!available;
+        if(source.unavailable!=missing) {
+            source.unavailable=missing;
+            for(auto member:source.members)pending_textures.set(member,missing);
         }
         if(!available) {
             next.bindings[binding].reset();

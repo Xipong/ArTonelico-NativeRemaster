@@ -120,7 +120,7 @@ private:
 struct RoomPlacement {
     WorldMeshResource mesh;
     Vector anchor;
-    std::optional<std::array<std::int32_t,4>> atlas_cell;
+    std::optional<std::array<std::int32_t,4>> atlas_cell{};
     std::uint64_t instance{};
     unsigned binding{},primitive{},kind{};
     std::uint8_t alpha=128;
