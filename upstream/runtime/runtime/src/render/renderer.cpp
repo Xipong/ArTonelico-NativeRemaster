@@ -734,6 +734,24 @@ struct QueuedSampledPrimitive : QueuedPrimitive {
     screen_source::SamplingOverrides sampling;
 };
 static_assert(std::is_trivially_copyable_v<QueuedSampledPrimitive> && sizeof(QueuedSampledPrimitive)<=sizeof(QueuedPicture));
+// A HUD sprite has one owner ticket and two pairs of coordinates. No
+// allocation accompanies an owner ticket. Only fold endpoints satisfying
+// same_sprite(), which compares every field other than original/actual.
+struct QueuedHudPrimitive : QueuedPrimitive {
+    at1::hud_source::Vertex first;
+    std::uint64_t second_original,second_actual;
+    decltype(screen_source::Draw::linear_cell) linear_cell;
+
+    at1::hud_source::Pair endpoints() const {
+        auto second=first;
+        second.original=second_original;
+        second.actual=second_actual;
+        return {first,second};
+    }
+};
+static_assert(std::is_trivially_copyable_v<QueuedHudPrimitive> &&
+              sizeof(QueuedHudPrimitive)<=sizeof(QueuedSampledPrimitive) &&
+              alignof(QueuedHudPrimitive)<=alignof(QueuedSampledPrimitive));
 struct QueuedMaterial {
     authored_scene::transport::Stamp stamp;
     scene_source::WorldMaterial material;
@@ -752,7 +770,7 @@ struct RoomRange {
 };
 constexpr unsigned room_range_marker=0xffffffffu;
 // Each primitive, material or number operand lives as long as its ordered command.
-using FifoPayload=std::variant<std::monostate,QueuedNumbers,QueuedPrimitive,QueuedSampledPrimitive,QueuedMaterial,RoomRange,QueuedUi>;
+using FifoPayload=std::variant<std::monostate,QueuedNumbers,QueuedPrimitive,QueuedSampledPrimitive,QueuedHudPrimitive,QueuedMaterial,RoomRange,QueuedUi>;
 static_assert(sizeof(FifoPayload)<=sizeof(std::optional<QueuedPicture>));
 std::vector<FifoPayload> g_fifo_payloads;
 
@@ -869,7 +887,9 @@ bool submit_screen(Cpu &,const screen_source::Draw &source) {
     if(!gpu_on() || !valid_screen(source))return false;
     if(!queue::active()) {draw_screen(source);return true;}
     if (queue::role()!=queue::Role::Emulation) return false;
-    if (!source.surface_lease && !source.texture.surface && !source.hud && !source.canvas && !source.raster_band) {
+    const auto &hud=source.hud;
+    const bool inline_hud=!hud || (!source.paint && at1::hud_source::same_sprite(hud->first,hud->second));
+    if (!source.surface_lease && !source.texture.surface && inline_hud && !source.canvas && !source.raster_band) {
         finish_field_placements();
         const auto stamp=world_stamp(0);
         auto *prefix=pending_material(stamp);
@@ -879,7 +899,10 @@ bool submit_screen(Cpu &,const screen_source::Draw &source) {
             values.overlay(primitive.primitive.material);
             primitive.primitive.material=values;
         }
-        if (source.linear_cell || source.paint)
+        if(hud)
+            submit_screen_operand(QueuedHudPrimitive{std::move(primitive),hud->first,hud->second.original,
+                                  hud->second.actual,source.linear_cell},prefix!=nullptr);
+        else if(source.linear_cell || source.paint)
             submit_screen_operand(QueuedSampledPrimitive{std::move(primitive),source},prefix!=nullptr);
         else
             submit_screen_operand(std::move(primitive),prefix!=nullptr);
@@ -1633,12 +1656,21 @@ void consume_screen_primitive(const queue::Header &header) {
         slot.emplace<std::monostate>();
         return;
     }
-    const auto *sampled=std::get_if<QueuedSampledPrimitive>(&slot);
-    const auto &work=sampled ? static_cast<const QueuedPrimitive &>(*sampled) : std::get<QueuedPrimitive>(slot);
+    screen_source::Draw draw;
+    const auto &work=[&]() -> const QueuedPrimitive & {
+        if(const auto *hud=std::get_if<QueuedHudPrimitive>(&slot)) {
+            draw.hud=hud->endpoints();
+            draw.linear_cell=hud->linear_cell;
+            return *hud;
+        }
+        if(const auto *sampled=std::get_if<QueuedSampledPrimitive>(&slot)) {
+            static_cast<screen_source::SamplingOverrides &>(draw)=sampled->sampling;
+            return *sampled;
+        }
+        return std::get<QueuedPrimitive>(slot);
+    }();
     if (work.stamp.scene==stamp.scene) {
-        screen_source::Draw draw;
         static_cast<screen_source::Primitive &>(draw)=work.primitive;
-        if(sampled)static_cast<screen_source::SamplingOverrides &>(draw)=sampled->sampling;
         // Two consecutive plain draws with the same selection and no
         // authored setters leave exactly the same material for the next draw.
         struct Selection {
@@ -1652,7 +1684,7 @@ void consume_screen_primitive(const queue::Header &header) {
         static Selection previous;
         // Atlas cells and replacement images override sampler state for this
         // draw. Rebuild the GPU setup on both sides of such an override.
-        const bool plain=!sampled && draw.material.empty();
+        const bool plain=!draw.paint && !draw.linear_cell && !draw.hud && draw.material.empty();
         if (!plain || previous.next!=ring.front_sequence() || previous.generation!=g_setup_generation ||
             previous.context!=draw.context || previous.textured!=draw.textured ||
             previous.texture!=draw.texture || previous.stamp!=work.stamp)

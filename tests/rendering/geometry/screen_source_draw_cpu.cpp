@@ -32,12 +32,14 @@ extern std::vector<std::string> ui_draws;
 extern unsigned cancelled_dialogues;
 extern std::vector<std::uint64_t> retirements;
 std::vector<std::uint32_t> canvas_pixels;
+std::vector<at1::hud_source::Pair> hud_draws;
 std::vector<std::pair<int,unsigned>> outline_draws;
 std::vector<std::uint32_t> one_pixel_draws;
 bool allow_canvas=true;
 bool fail_draw=false;
 void draw(const State &material,const Vertex *vertices,int count,const at1::hud_source::TextureSource &image,std::uint32_t) {
     if(fail_draw)throw std::runtime_error("test refusal");
+    if(at1::hud_source::active)hud_draws.push_back(*at1::hud_source::active);
     rendered.push_back({material,{vertices,vertices+count},false,image.image,g_setup_generation});
 }
 bool draw_native_ui(const at1::native_ui::CanvasTarget &,const at1::native_ui::Canvas &canvas,const char **reason) {
@@ -431,6 +433,42 @@ void check_inline_screen_and_numbers() {
     assert(ps2::renderer::render_pending(false,{},1000)==ps2::Rendered::idle);
     for(unsigned i=0;i<900;++i)
         assert(gpu::rendered[start+i].material.ctx[1].alpha==0x44u+(std::uint64_t(i)<<32));
+    // Independent HUD sprite endpoints and atlas bounds are scalar state
+    // even when the world resource consumer is paused for the whole burst.
+    queue::role()=queue::Role::Emulation;
+    namespace hud=at1::hud_source;
+    hud::enabled=true;
+    draw.vertices[0].u=8;draw.vertices[0].v=184*16+8;
+    draw.vertices[1].u=23*16+8;draw.vertices[1].v=207*16+8;
+    hud::Vertex first{};
+    first.owner=3;first.family=hud::Family::encounter;first.frame=1;
+    first.epoch=hud::epoch.load();first.display={640,448,1280,896,42};
+    for(unsigned i=0;i<900;++i) {
+        first.original=0x200000000ull+i;
+        first.actual=0x300000000ull+i;
+        first.frame=i+1;
+        auto second=first;
+        second.original+=0x200;
+        second.actual+=0x400;
+        draw.hud=hud::Pair{first,second};
+        if(i%2)draw.linear_cell=std::array<std::uint16_t,4>{0,184,23,207};
+        else draw.linear_cell.reset();
+        assert(submit(cpu,draw));
+    }
+    assert(gpu::hud_draws.empty());
+    assert(ps2::renderer::render_pending(false,{},1000)==ps2::Rendered::idle);
+    assert(gpu::hud_draws.size()==900);
+    for(unsigned i=0;i<900;++i) {
+        const auto &pair=gpu::hud_draws[i];
+        assert(hud::same_sprite(pair.first,pair.second) && pair.first.frame==i+1 &&
+               pair.first.owner==3 && pair.first.display==first.display &&
+               pair.first.original==0x200000000ull+i && pair.first.actual==0x300000000ull+i &&
+               pair.second.original==0x200000200ull+i && pair.second.actual==0x300000400ull+i);
+        if(i%2)assert(gpu::rendered[start+900+i].material.ctx[1].tex1==0x60);
+    }
+    draw.hud.reset();
+    draw.linear_cell.reset();
+    const auto wrap_start=gpu::rendered.size();
     // The actual FIFO remains bounded. Let the producer reach its full
     // capacity before the consumer resumes, then cross several wraps.
     constexpr unsigned wraps=5000;
@@ -447,8 +485,8 @@ void check_inline_screen_and_numbers() {
     while(accepted.load(std::memory_order_acquire)!=wraps || !ring.empty())
         ps2::renderer::render_pending(false,{},10);
     producer.join();
-    assert(gpu::rendered.size()==start+900+wraps && ring.empty());
-    for(unsigned i=0;i<wraps;++i)assert(gpu::rendered[start+900+i].vertices[0].x==i);
+    assert(gpu::rendered.size()==wrap_start+wraps && ring.empty());
+    for(unsigned i=0;i<wraps;++i)assert(gpu::rendered[wrap_start+i].vertices[0].x==i);
 }
 
 void check_inline_screen_atlas() {
