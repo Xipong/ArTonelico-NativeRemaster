@@ -111,6 +111,8 @@ def measure(args, order, *, queue_trace=False, incremental=False):
         options.append("--incremental")
     if args.captured_field:
         options.append("--captured-field")
+    if args.battle_actors:
+        options.append("--battle-actors")
     if args.changing_roster:
         options.append("--changing-roster")
     if args.moving_field:
@@ -266,6 +268,7 @@ def measure(args, order, *, queue_trace=False, incremental=False):
         for name, samples in stages.items()
     }
     summary["captured_field"] = args.captured_field
+    summary["battle_actors"] = args.battle_actors
     summary["drawable"] = args.drawable
     summary["look"] = look
     summary["moving_field"] = args.moving_field
@@ -320,6 +323,8 @@ def main():
                          help="rebuild the displaced indexed terrain on every fourth sample and include its source work")
     terrain.add_argument("--alternate-backdrop", action="store_true",
                         help="change the authored clear at every fourth visual sample and check both backdrops")
+    parser.add_argument("--battle-actors", action="store_true",
+                        help="include a moving rigid HiP model and a rotated battle particle")
     parser.add_argument("--captured-field", action="store_true",
                         help="retain the actual rasterized Field attachments as the background of the moving World")
     parser.add_argument("--hardware", action="store_true",

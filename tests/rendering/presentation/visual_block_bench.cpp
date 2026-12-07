@@ -22,6 +22,7 @@ struct FrameGpuWork {
 FrameGpuWork *frame_work{};
 enum class Outlier { none, hidden, visible, floor_hidden, floor_visible, feedback_floor_hidden, feedback_floor_visible };
 Outlier outlier{};
+bool battle_actors{};
 bool feedback_outlier() { return outlier==Outlier::feedback_floor_hidden || outlier==Outlier::feedback_floor_visible; }
 bool floor_outlier() { return feedback_outlier() || outlier==Outlier::floor_hidden || outlier==Outlier::floor_visible; }
 bool visible_outlier() { return outlier==Outlier::feedback_floor_visible || outlier==Outlier::visible || outlier==Outlier::floor_visible; }
@@ -204,6 +205,23 @@ void queue_actors() {
         source.source.camera.view=source.source.camera.projection=identity;
         source.model=identity;source.tint=0x80324278u+i;
         source.model[3]={float(75+(i%10)*37),float(68+(i/10)*39),float(i),1.f};
+        if (battle_actors && i<2) {
+            auto effect=std::make_shared<scene_source::WorldGeometry>(*mesh);
+            effect->variant=10+i;
+            source.geometry=effect;
+            if (!i) {
+                auto program=std::make_shared<scene_source::WorldModelState>();
+                program->program=7;program->normal=program->camera=identity;program->clip={0,0,0,1000};
+                source.program=std::move(program);
+                for (unsigned j=0;j<effect->count;++j)effect->vertices[j].extra={128,48,92,128};
+            } else {
+                source.space=scene_source::WorldSpace::particle;
+                source.source.anchor={0,0,200,1};
+                source.particle.extent_rotation={11,9,.8f,.6f};
+                for (unsigned j=0;j<effect->count;++j)
+                    effect->vertices[j].local={corners[j][0] ? 1.f : -1.f,corners[j][1] ? 1.f : -1.f,0,1};
+            }
+        }
         if(distant) {
             source.model[3]={550.f,414.f,float(i),1.f};
             if(floor_outlier()) {
@@ -544,7 +562,7 @@ int bench(unsigned w,unsigned h,unsigned warmup,unsigned samples,const char *pat
 }
 
 int main(int argc,char **argv) try {
-    if (argc<6) throw std::runtime_error("usage: visual-block WIDTH HEIGHT WARMUP SAMPLES PLANES_OR_DASH [--moving-field|--alternate-backdrop|--changing-roster] [--drawable WIDTH HEIGHT] [--look BITS] [--incremental] [--captured-field] [--outlier hidden|visible|floor-hidden|floor-visible|feedback-floor-hidden|feedback-floor-visible]");
+    if (argc<6) throw std::runtime_error("usage: visual-block WIDTH HEIGHT WARMUP SAMPLES PLANES_OR_DASH [--moving-field|--alternate-backdrop|--changing-roster] [--drawable WIDTH HEIGHT] [--look BITS] [--incremental] [--captured-field] [--battle-actors] [--outlier hidden|visible|floor-hidden|floor-visible|feedback-floor-hidden|feedback-floor-visible]");
     bool alternate_backdrop=false,moving_field=false,changing_roster=false,incremental=false,captured_field=false;
     unsigned drawable_w=0,drawable_h=0,look=0;
     for (int i=6;i<argc;++i) {
@@ -553,6 +571,7 @@ int main(int argc,char **argv) try {
         else if (option=="--moving-field") moving_field=true;
         else if (option=="--changing-roster") changing_roster=true;
         else if (option=="--captured-field") captured_field=true;
+        else if (option=="--battle-actors") battle_actors=true;
         else if (option=="--incremental") incremental=true;
         else if (option=="--outlier" && i+1<argc) {
             const std::string_view mode=argv[++i];
