@@ -1,4 +1,5 @@
 #include "at1_display_resources.hpp"
+#include "at1_field_camera.hpp"
 #include "at1_native_capture_source.hpp"
 #include "at1_scene_epoch.hpp"
 #include "at1_screen_source.hpp"
@@ -67,6 +68,7 @@ std::vector<RoomSample> room_draws;
 std::vector<std::array<std::uint64_t,3>> retained_draws;
 std::vector<std::shared_ptr<const scene_source::VisualWorldState>> retained_cameras;
 bool observe_retained{};
+bool observe_model_cameras{};
 MaterialState raster;
 scene_source::PaletteSource selected;
 DisplaySource scanned{};
@@ -113,6 +115,7 @@ void draw_world_geometry(const MaterialState &state,scene_source::WorldDraw draw
         retained_draws.push_back({draw.instance,camera->sample,frame.value()});
         retained_cameras.push_back(draw.placement_visual);
     }
+    if(observe_model_cameras)retained_cameras.push_back(draw.placement_visual ? draw.placement_visual : draw.visual);
     raster=state;drawn=draw;sampled_surface=texture_surface;
     if(camera) {
         drawn.source.camera=*camera;
@@ -860,6 +863,78 @@ void model_resource_accounting() {
     while(ps2::renderer::render_pending(false,{},0)==Rendered::busy) {}
 }
 
+void matrix_camera_residency() {
+    using Meshes=at1_geometry::WorldModelMeshes;
+    using Model=at1_geometry::WorldModelBatch;
+    using Retained=at1_geometry::WorldBatchLease;
+    auto geometry=std::make_shared<scene_source::WorldGeometry>();
+    geometry->revision=1;geometry->count=3;geometry->topology=scene_source::WorldTopology::triangles;
+    auto meshes=std::make_shared<const Meshes>(0,1,std::vector<Meshes::Mesh>{{17,geometry,0}});
+    scene_source::Matrix matrix{};
+    const auto publish_camera=[&](unsigned context,float translation) {
+        ++fixture_frame;
+        matrix[3][0]=translation;
+        return *field_camera::hold_matrices(context,matrix,{});
+    };
+    const auto first=publish_camera(1,0);
+    const auto material=std::make_shared<const scene_source::WorldMaterial>();
+    Model original{meshes,1,0,0,first,{},{}};
+    original.append(0,{},material);
+    auto retained=std::make_shared<const Retained>(Retained::Draws{
+        std::make_shared<const scene_source::WorldDraw>(original[0])});
+    const auto submit=at1_geometry::world_retained_submit.load();
+    const auto submit_model=at1_geometry::world_batch_submit.load();
+    auto &ring=queue::render();
+    ring.start(2048);queue::role()=queue::Role::Emulation;
+    gpu::observe_model_cameras=true;
+    assert(submit(ee,0,retained,first,1));
+    auto seal=field_camera::seal_visual_cameras(first.time.time_ns+1);
+    assert(seal.count==1);
+    const auto successor=publish_camera(1,42);
+    assert(seal.bindings[0].curve->forward() && seal.bindings[0].curve->forward()->endpoint()==successor);
+    std::vector<scene_source::Camera> expected{first};
+    std::weak_ptr<const visual_state::CameraCurve> evicted;
+    visual_state::CameraBinding sealed_terminal;
+    // Each rebinding gets a new generation/cut, even for the same matrices.
+    // The FIFO has room for all of them without any graphics consumption.
+    for(unsigned i=0;i<768;++i) {
+        const auto context=2+i%17;
+        auto camera=publish_camera(context,float(context));
+        expected.push_back(camera);
+        // Identifiers alone do not prove the inline operand is the exact
+        // camera captured by the source registration.
+        if(i==7)camera.projection[0][0]=73;
+        if(i==0)evicted=field_camera::visual_lease(camera);
+        if(i==1)sealed_terminal=field_camera::visual_publication(camera)->visual.seal(camera.time.time_ns+1);
+        if(i%2) {
+            Model model{meshes,1,0,0,camera,{},{}};
+            model.append(0,{},material);
+            assert(submit_model(ee,0,std::move(model)));
+        } else {
+            assert(submit(ee,0,retained,camera,fixture_frame));
+        }
+    }
+    assert(evicted.expired() && gpu::retained_cameras.empty());
+    ring.flush();
+    while(ps2::renderer::render_pending(false,{},0)==Rendered::busy) {}
+    assert(gpu::retained_cameras.size()==expected.size());
+    const auto &original_camera=gpu::retained_cameras.front();
+    assert(original_camera->camera==seal.bindings[0].curve && original_camera->camera_updates==seal.bindings[0].channel);
+    scene_source::Camera sampled;
+    assert(visual_state::evaluate_camera(sampled,*original_camera,successor.time.time_ns) && sampled==successor);
+    assert(gpu::retained_cameras[2]->camera==sealed_terminal.curve && gpu::retained_cameras[2]->camera_updates==sealed_terminal.channel);
+    // Both kinds of batch keep every generation and timestamp on either
+    // side of the terminal key, including keys from recycled registrations.
+    for(unsigned i=1;i<expected.size();++i) {
+        const auto &state=*gpu::retained_cameras[i];
+        const auto &camera=expected[i];
+        assert(state.camera->endpoint()==camera);
+        for(const auto time:{camera.time.time_ns-1,camera.time.time_ns,camera.time.time_ns+1}) {
+            assert(visual_state::evaluate_camera(sampled,state,time) && sampled==camera);
+        }
+    }
+}
+
 void retained_versions(bool replace_camera) {
     using Batch=at1_geometry::WorldBatchLease;
     auto &ring=queue::render();
@@ -1036,6 +1111,7 @@ void check_inline_screen_atlas();
 int main(int argc,char **argv) {
     assert(argc==2);
     ps2::renderer::init();
+    if (std::string_view(argv[1])=="matrix-cameras") {matrix_camera_residency();return 0;}
     if (std::string_view(argv[1])=="model-resources") {model_resource_accounting();return 0;}
     if (std::string_view(argv[1])=="model") {model_batch_contract();return 0;}
     if (std::string_view(argv[1])=="retained") {retained_versions(false);return 0;}

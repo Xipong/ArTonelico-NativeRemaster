@@ -357,6 +357,70 @@ struct WorldWork : WorldResourceCredit, WorldPayload {
             std::holds_alternative<ActorPlacementRun>(*this) || std::holds_alternative<RoomPlacementRun>(*this);
     }
 };
+// Both kinds of HiP batch carry the full authored camera in their fixed
+// FIFO operand. A fresh matrix registration has no preceding key. Until a
+// successor is authored, every sample of its curve is that exact camera.
+// Borrow the live EE registration. Upon an edit, preserve() pins the original
+// history before publication. Eviction without an edit closes the timeline.
+class ModelCameraReceipt final : public field_camera::PendingMatrixCamera {
+    using State=scene_source::VisualWorldState;
+    std::weak_ptr<const State> first_;
+    std::weak_ptr<const visual_state::CameraChannel> updates_;
+    // EE only. The consumer locks first_; the two shared owners overlap
+    // when the registration transfers its obligation to this receipt.
+    std::shared_ptr<const WorldVersion<State>> retained_;
+    // Render thread only. A scene tape can keep the sampled state after
+    // the FIFO consumes this receipt without holding any transport credit.
+    std::weak_ptr<const State> resolved_;
+public:
+    explicit ModelCameraReceipt(const std::shared_ptr<const State> &state)
+        :first_(state),updates_(state->camera_updates) {}
+    void preserve() override {
+        if(!retained_)retained_=publish_world_version(first_.lock(),WorldResourceCredit::camera);
+    }
+    std::shared_ptr<const State> resolve(const scene_source::Camera &authored) override {
+        if(auto original=first_.lock())return original;
+        if(auto ready=resolved_.lock())return ready;
+        auto state=std::make_shared<State>();
+        state->time=authored.time;
+        if(auto channel=updates_.lock()) {
+            // An independently retained source seal still owns this exact
+            // channel. No successor was published after its first matrix.
+            state->camera=channel->lease();
+            state->camera_updates=std::move(channel);
+        } else {
+            state->camera=std::make_shared<const visual_state::CameraCurve>(scene_source::Camera{},authored,true);
+        }
+        resolved_=state;
+        return state;
+    }
+};
+struct QueuedModelCamera {
+    using State=scene_source::VisualWorldState;
+    using Full=std::shared_ptr<const WorldVersion<State>>;
+    using Borrowed=std::shared_ptr<field_camera::PendingMatrixCamera>;
+    std::variant<Full,Borrowed> view;
+    explicit QueuedModelCamera(const scene_source::Camera &camera,std::shared_ptr<const State> state) {
+        if(!state)return;
+        auto *entry=field_camera::visual_publication(camera);
+        if(entry && entry->first_matrix && entry->draw_state==state &&
+           !std::memcmp(&entry->camera,&camera,sizeof camera)) {
+            if(auto pending=entry->pending_matrix.lock()) {
+                view=std::move(pending);
+            } else {
+                auto receipt=std::make_shared<ModelCameraReceipt>(state);
+                entry->pending_matrix=receipt;
+                view=std::move(receipt);
+            }
+        } else {
+            view=publish_world_version(std::move(state),WorldResourceCredit::camera);
+        }
+    }
+    std::shared_ptr<const State> resolve(const scene_source::Camera &authored) const {
+        if(auto full=std::get_if<Full>(&view))return *full ? (*full)->resource : nullptr;
+        return std::get<Borrowed>(view)->resolve(authored);
+    }
+};
 // Emulation-only cursor. The stream owns the run until the marker is retired.
 // A matching unpublished queue receipt makes it safe to extend in place.
 struct PendingFieldPlacements {
@@ -855,7 +919,7 @@ struct QueuedModelBatch {
     WorldResourceCredit parameters;
     std::shared_ptr<const WorldVersion<at1_geometry::WorldModelMeshes>> meshes;
     std::shared_ptr<const WorldVersion<scene_source::WorldAnimation>> animation;
-    std::shared_ptr<const WorldVersion<scene_source::VisualWorldState>> camera;
+    QueuedModelCamera camera;
     WorldBatchSubmission work; // destroyed before its transport reservations
     std::size_t next{};
 };
@@ -864,7 +928,7 @@ static_assert(sizeof(QueuedModelBatch)<=sizeof(QueuedSampledPrimitive));
 struct QueuedRetainedBatch {
     authored_scene::transport::Stamp stamp;
     std::shared_ptr<const WorldVersion<at1_geometry::WorldBatchLease>> batch;
-    std::shared_ptr<const WorldVersion<scene_source::VisualWorldState>> visual;
+    QueuedModelCamera visual;
     scene_source::Camera camera;
     std::uint64_t frame;
     std::size_t next{};
@@ -958,7 +1022,7 @@ bool submit_world_batch(Cpu &,unsigned,at1_geometry::WorldModelBatch &&draws) {
     QueuedModelBatch draw{world_stamp(0),{},
         publish_world_version(work.draws.mesh_block(),WorldResourceCredit::geometry),
         publish_world_version(work.draws.animation,WorldResourceCredit::animation),
-        publish_world_version(work.visual,WorldResourceCredit::camera),std::move(work)};
+        QueuedModelCamera(work.draws.camera,std::move(work.visual)),std::move(work)};
     draw.parameters.acquire(WorldResourceCredit::span*draw.work.draws.spans().capacity());
     post_fifo_payload({queue::kWorldScene,0,model_batch_marker},std::move(draw));
     return true;
@@ -979,7 +1043,7 @@ bool submit_world_retained(Cpu &,unsigned,const std::shared_ptr<const at1_geomet
     const auto charge=WorldResourceCredit::geometry+WorldResourceCredit::span*lease->parameter_rows()+
         (lease->has_animation() ? WorldResourceCredit::animation : 0);
     QueuedRetainedBatch draw{world_stamp(0),publish_world_version(lease,charge),
-        publish_world_version(std::move(visual),WorldResourceCredit::camera),camera,frame};
+        QueuedModelCamera(camera,std::move(visual)),camera,frame};
     post_world_operand(retained_batch_marker,std::move(draw));
     return true;
 }
@@ -1263,6 +1327,7 @@ Delivery consume_model_batch(const queue::Header &header,SourceDeadline deadline
         slot.emplace<std::monostate>();
         return Delivery::stale;
     }
+    if(!batch.work.visual)batch.work.visual=batch.camera.resolve(batch.work.draws.camera);
     const auto count=batch.work.draws.size();
     if(auto *trace=draw_trace::current;trace && !batch.next && count>1) {
         ++trace->world_batches;trace->world_batch_draws+=count;
@@ -1287,7 +1352,7 @@ Delivery consume_retained_batch(const queue::Header &header,SourceDeadline deadl
     const auto &draws=batch.batch->resource->draws();
     // Retained GPU history can own the camera beyond this marker. Only the
     // immutable snapshot may cross that boundary, not its transport credit.
-    const auto visual=batch.visual ? batch.visual->resource : nullptr;
+    const auto visual=batch.visual.resolve(batch.camera);
     if(auto *trace=draw_trace::current;trace && !batch.next) {
         ++trace->world_batches;trace->world_batch_draws+=draws.size();
     }
