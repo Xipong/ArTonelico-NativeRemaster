@@ -1493,8 +1493,8 @@ constexpr bool raw_depth_pending(DepthAuthority value) noexcept {
     return value==DepthAuthority::raster || value==DepthAuthority::raster_and_raw_ceiling;
 }
 struct SceneDepth {
-    // Banks with complete, unpainted source compositions, in write order.
-    // The bank unregisters before releasing this owner or its color storage.
+    // Deferred banks that own a shared-Z dependency, in source order.
+    // A color-only continuation can remain dirty independently of this list.
     std::vector<Gen *> pending_banks;
     std::shared_ptr<const SceneSurfaceValue> saved;
     std::array<SceneCheckpointPlane,2> checkpoint_z;
@@ -2228,6 +2228,14 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
         }
     };
     std::shared_ptr<Seed> seed;
+    // A continuation captures the physical attachment tuple for independent
+    // visual replay. Its source color may stay deferred across other banks'
+    // depth writes while every authored action remains independent of Z.
+    bool source_color_continuation{};
+    bool authored_depth_actions{};
+    bool uses_shared_source_depth() const noexcept {
+        return !source_color_continuation || authored_depth_actions;
+    }
     struct FieldPrefix {
         // An observation must not keep an obsolete atlas, feedback seed or
         // geometry alive. Compare both address and ownership to exclude
@@ -2372,6 +2380,8 @@ struct OwnedScene final : ::at1::vulkan_scene::VisualScene {
         const auto first=held_vertices.insert(held_vertices.end(),vertices.begin(),vertices.end());
         for (auto v=first;v!=held_vertices.end();++v)
             v->si=(v->si&0xc0000000u)|draw.setup_index;
+        authored_depth_actions |= look.ztest || look.zwrite || look.two_pass ||
+            look.sloped_depth || look.live_exact_depth || look.ct24_depth_sprite;
         actions.emplace_back(std::move(draw));actions_changed();
     }
 
@@ -2546,7 +2556,10 @@ struct Gen {
     }
     void defer_visual(std::shared_ptr<const OwnedScene> scene) {
         auto &banks=depth_owner->pending_banks;
-        if (banks.empty() || banks.back()!=this) {
+        const bool uses_depth=scene->uses_shared_source_depth();
+        if (!uses_depth && visual_dirty && pending_visual->uses_shared_source_depth())
+            discard_deferred();
+        if (uses_depth && (banks.empty() || banks.back()!=this)) {
             discard_deferred();
             if (!banks.empty() && banks.back()->color_retired)
                 banks.back()->discard_deferred();
@@ -3699,6 +3712,7 @@ void motion_begin_native(Gen &g,const LOp &draw) {
     native->actions.clear();native->held_vertices.clear();native->held_setups.clear();
     native->camera_sources.clear();native->fixed_publication.reset();
     native->topology.clear();native->geometry_current=false;native->seed.reset();
+    native->source_color_continuation=false;native->authored_depth_actions=false;
     native->has_source_copy=false;native->source_time_ns=0;native->events_published=false;native->fixed_lifetimes=false;
     native->continuity=LV.motion_epoch;native->picture=0;
     native->paint_owner.lifetime.reset();
@@ -3764,7 +3778,9 @@ void copy_snapshot_box(At1VkEncoder encoder,scene_snapshot_batch::Rect box,
     }
 }
 
-bool motion_snapshot_seed(At1VkEncoder enc,Gen &g) {
+enum class SeedRole { attachment_tuple, color_continuation };
+
+bool motion_snapshot_seed(At1VkEncoder enc,Gen &g,SeedRole role=SeedRole::attachment_tuple) {
     materialize_visual_surface(enc,g);
     materialize_shared_depth(enc,*g.depth_owner);
     auto &replay=*g.motion->native;
@@ -3800,6 +3816,7 @@ bool motion_snapshot_seed(At1VkEncoder enc,Gen &g) {
     seed->authority=derive ? DepthAuthority::raster : z.authority;
     const auto owner=g.pending_visual ? g.pending_visual : g.published_scene;
     seed->content_key=owner && owner==g.source_paint.scene.lock() ? g.source_paint.content : 0;
+    replay.source_color_continuation=role==SeedRole::color_continuation;
     replay.seed=std::move(seed);
     return true;
 }
@@ -3948,6 +3965,7 @@ void record_motion_authored(const LOp &op,const SceneWork::AuthoredWork &work) {
     }
     if (!g.motion || !g.motion->native || g.motion->layout!=work.motion_layout) return;
     auto &scene=*g.motion->native;
+    scene.authored_depth_actions=true;
     scene.actions.emplace_back(OwnedScene::Authored{group,work.resident});scene.actions_changed();
 
 }
@@ -11939,6 +11957,8 @@ void OwnedScene::capture_fixed(const OwnedScene &source) {
     width=source.width; height=source.height; logical_w=source.logical_w; logical_h=source.logical_h;
     scale=source.scale; projection=source.projection; clear=source.clear; trace=source.trace;
     seed=source.seed; has_source_copy=source.has_source_copy;
+    source_color_continuation=source.source_color_continuation;
+    authored_depth_actions=source.authored_depth_actions;
     actions=source.actions;
     geometry=source.geometry; geometry_current=true; static_content_key=source.static_content_key;
     world_actions=source.world_actions;
@@ -12364,6 +12384,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         const ::at1::vulkan_scene::VisualTarget &output,Gen *physical,std::optional<std::size_t> applied,
         const OwnedScene *prior,SourcePaint *source_paint) const try {
     const bool authored_samples=physical || authored_only();
+    const bool preserve_source_depth=physical && !uses_shared_source_depth();
     const auto scene_history=authored_samples ?
         visual_state::SceneHistory::authored : visual_state::SceneHistory::visual;
     ps2::visual_state::SceneSampleScope sample_scope(nullptr,!physical,{},camera_sources,game_time_ns,scene_history);
@@ -12523,7 +12544,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
     const auto room_outside=[&](const SceneWorldDraw &source,const scene_source::WorldDraw &object,const scene_source::Camera &camera) {
         return room_member(source,object,camera)==RoomMember::outside;
     };
-    const auto world_prefix=!cache_prefix && !applied && !trace && !draw_frame && waves.empty() &&
+    const auto world_prefix=!preserve_source_depth && !cache_prefix && !applied && !trace && !draw_frame && waves.empty() &&
         (at1VkTextureGetUsage(output.color()) & At1VkTextureUsage_CopySrc) &&
         (at1VkTextureGetUsage(output.depth()) & At1VkTextureUsage_CopySrc) ?
         world_cache.select(*this,target,game_time_ns,room_outside,!physical,physical ? visual_model_prefix : physical_prefix) : PhysicalPrefixCache::Selection{};
@@ -12724,7 +12745,12 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             }
             if (dirty.area())replay_depth.native_clear();
         }
-        if (initial) {
+        if (preserve_source_depth) {
+            // This continuation starts with captured color. Its Screen and
+            // Canvas suffix has no Z consumers. Keep the current shared Z,
+            // which can already belong to a newer bank.
+            copy_seed_plane(encoder,seed->color,output.color(),{width,height,1});
+        } else if (initial) {
             const bool retain_exact=prior_room.depth_revision==old_depth_revision && initial->exact_float_view && initial->z24_range;
             if (!record_motion_seed(encoder,*initial,output,replay_depth,patch,previous_suffix,retain_exact)) throw std::runtime_error("Cannot restore retained motion seed");
         }
@@ -13271,8 +13297,8 @@ bool has_clear_only(const Gen &surface) {
     return surface.depth_owner && surface.visual_dirty && scene && !scene->seed && scene->actions.empty();
 }
 
-// A submitted slot owns color and D32. Its R32 belongs to the latest replay
-// recording. Transfer the tuple only while all three planes still agree.
+// The submitted slot owns color and D32. When the source also needs depth,
+// its R32 must still belong to that same replay recording.
 bool OwnedScene::restore_source(At1VkEncoder encoder,Gen &surface,
         const ::at1::vulkan_scene::VisualTarget &output) const {
     const auto *previous=this;
@@ -13281,20 +13307,24 @@ bool OwnedScene::restore_source(At1VkEncoder encoder,Gen &surface,
         previous=fixed_publication.get();
         submitted=previous->paint_owner.submitted_output.lock();
     }
-    if (!submitted || !LV.replay_scratch.planes || tail_trace::includes(picture) ||
+    const bool uses_depth=uses_shared_source_depth();
+    if (!submitted || tail_trace::includes(picture) ||
         output.layout()!=submitted->layout() || output.views().x_scale!=submitted->views().x_scale ||
-        submitted->color()==output.color() || submitted->depth()==output.depth() ||
+        submitted->color()==output.color() ||
         !(at1VkTextureGetUsage(submitted->color())&At1VkTextureUsage_CopySrc) ||
-        !(at1VkTextureGetUsage(submitted->depth())&At1VkTextureUsage_CopySrc)) return false;
+        (uses_depth && (!LV.replay_scratch.planes || submitted->depth()==output.depth() ||
+            !(at1VkTextureGetUsage(submitted->depth())&At1VkTextureUsage_CopySrc)))) return false;
     const auto *paint=previous->paint_for(*submitted);
-    if (!paint || paint->depth_revision!=LV.replay_depth_revision) return false;
+    if (!paint || (uses_depth && paint->depth_revision!=LV.replay_depth_revision)) return false;
     const auto sample=match_paint(*previous,*submitted,source_time_ns,true);
     if (!sample) return false;
 
-    const auto &depth=*LV.replay_scratch.planes->depth_owner;
-    copy_seed_attachments(encoder,{width,height,1},{{{submitted->color(),output.color()},
-        {depth.integer,surface.depth_owner->integer},{submitted->depth(),output.depth()}}});
-    surface.depth_owner->adopt_copied_depth(depth);
+    if (uses_depth) {
+        const auto &depth=*LV.replay_scratch.planes->depth_owner;
+        copy_seed_attachments(encoder,{width,height,1},{{{submitted->color(),output.color()},
+            {depth.integer,surface.depth_owner->integer},{submitted->depth(),output.depth()}}});
+        surface.depth_owner->adopt_copied_depth(depth);
+    } else copy_seed_plane(encoder,submitted->color(),output.color(),{width,height,1});
     // The slot can now be overwritten. Keep just the evidence that describes
     // the copied pixels, independent of its bindings and damage history.
     auto copy=std::make_unique<TargetPaint>();
@@ -13327,6 +13357,7 @@ static void paint_source_bank(At1VkEncoder encoder,Gen &surface,bool observed) {
         if (prior.scene==scene.get()) applied=prior.draws;
         else if (!prior.scene && !scene->seed && scene->clear==std::array<std::uint8_t,4>{}) applied=0;
     }
+    const bool owns_depth=scene->uses_shared_source_depth();
     if (!scene->restore_source(encoder,surface,*output) &&
         !scene->record(scene->source_time_ns,encoder,*output,&surface,applied,nullptr,&surface.source_paint))
         throw std::runtime_error("Native visual surface materialization failed");
@@ -13341,16 +13372,19 @@ static void paint_source_bank(At1VkEncoder encoder,Gen &surface,bool observed) {
         sealed->source_recording=surface.source_paint.recording;
     }
     surface.backdrop_pixels={};
-    surface.depth_owner->backdrop_depth_clear=has_clear_only(surface);
+    if (owns_depth) surface.depth_owner->backdrop_depth_clear=has_clear_only(surface);
     if (observed && raster) LV.applied_raster={encoder,surface,scene.get(),scene->actions.size()};
     surface.discard_deferred();
 }
 
-// A physical Z consumer finishes all preceding producers. A color-only
-// reader stops at its bank, leaving newer compositions deferred. Painting
-// in source order lets every recipe use the game's canonical D32 and R32.
+// A Z-dependent color reader finishes preceding owners through its bank.
+// Independent color recipes leave both shared depth planes untouched.
 void materialize_visual_surface(At1VkEncoder encoder,Gen &surface,bool observed) {
     if (!surface.visual_dirty) return;
+    if (!surface.pending_visual->uses_shared_source_depth()) {
+        paint_source_bank(encoder,surface,observed);
+        return;
+    }
     auto &banks=surface.depth_owner->pending_banks;
     for (;;) {
         if (banks.empty()) throw std::logic_error("Deferred source has no ordered depth owner");
@@ -14238,7 +14272,7 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                 surface.requires_visual_scene=true;
                 if(!surface.motion) {
                     motion_begin_native(surface,op);
-                    if(!motion_snapshot_seed(enc,surface))
+                    if(!motion_snapshot_seed(enc,surface,SeedRole::color_continuation))
                         throw std::runtime_error("cannot retain native canvas surface dependency");
                 }
             }
@@ -14435,6 +14469,7 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                 throw std::runtime_error("World owner lost its ordered resource dependency");
             motion_mark_written(op);
             auto &frame=*g.motion->native;
+            frame.authored_depth_actions=true;
             frame.actions.emplace_back(std::shared_ptr<const WorldInstance>(op.world));frame.actions_changed();
             for (const auto &state:{node.source.object.visual,node.source.object.placement_visual}) {
                 if(!state)continue;
@@ -15069,7 +15104,8 @@ void scene_submitted() {
         if (!retired) continue;
         // The last writer can outlive its color registration while another
         // bank still owns this Z. Its recipe alone can reconstruct that Z.
-        if (retired->visual_dirty && retired->depth_owner.use_count()>1 &&
+        if (retired->visual_dirty && retired->pending_visual->uses_shared_source_depth() &&
+            retired->depth_owner.use_count()>1 &&
             retired->depth_owner->pending_banks.back()==retired.get()) {
             retired->color_retired=true;
             depth_writers.push_back(std::move(retired));
