@@ -10519,8 +10519,8 @@ bool record_model_coverage(At1VkEncoder encoder,SceneRenderPass &pass,const Worl
     return flush() && (ordered==vertices/triangle || record(ordered,vertices/triangle,true));
 }
 
-void mark_world_depth(SceneDepth &depth,const WorldInstance &node,const WorldDrawParameters &state,
-                      const WorldPaint &paint,bool affine,const auto &write_bounds) {
+void mark_world_depth(SceneDepth &depth,const WorldInstance &node,const WorldPaint &paint,
+                      const auto &write_bounds) {
     const auto &sc=paint.scissor;
     scene_snapshot_batch::Rect bounds{sc[0],sc[1],sc[2],sc[3]};
     if (!bounds.area()) return;
@@ -10529,8 +10529,7 @@ void mark_world_depth(SceneDepth &depth,const WorldInstance &node,const WorldDra
     // Visibility may stop at the first covered corner and return the entire
     // scissor. Export needs the conservative write footprint, including
     // every projected corner and the same rounding proof as slot repair.
-    if (affine && sc==node.scissor && depth.needs_depth_bounds(bounds) && node.mesh->unit_w &&
-        !state.parameters[2] && state.xy_kind[3]<2.f) {
+    if (sc==node.scissor && depth.needs_depth_bounds(bounds)) {
         bounds=write_bounds();
         if (!bounds.area()) return;
     }
@@ -10564,7 +10563,7 @@ At1VkDescriptorSet covered_depth_input(At1VkTexture texture,At1VkDescriptorSet &
 std::optional<bool> covered_field(At1VkEncoder encoder,SceneRenderPass &pass,Gen &target,
         const WorldInstance &node,const WorldDrawParameters &state,const pc_material::Material &material,WorldPaint &paint,
         At1VkTexture color,At1VkTexture floating,unsigned vertices,unsigned instances,
-        bool physical,bool affine,const auto &write_bounds) {
+        bool physical,const auto &write_bounds) {
     using Gate=pc_material::Gate;
     auto &depth=*target.depth_owner;
     const auto &a=material.passes[0],&b=material.passes[1];
@@ -10605,7 +10604,7 @@ std::optional<bool> covered_field(At1VkEncoder encoder,SceneRenderPass &pass,Gen
     if (!pipeline)return false;
     pass.audit_object(node,depth,material,&paint,vertices,instances,"ordered_coverage");
     if (!pass.record_covered_field(encoder,target_views,input,pipeline,paint,vertices))return false;
-    if (scratch)mark_world_depth(depth,node,state,paint,affine,write_bounds);
+    if (scratch)mark_world_depth(depth,node,paint,write_bounds);
     return true;
 }
 
@@ -10647,7 +10646,7 @@ bool record_prepared_world(At1VkEncoder encoder,SceneRenderPass &world_pass,
     paint.camera_offset=static_cast<std::uint32_t>(camera->slice.offset);
     if(paint.indirect)paint.camera_page=camera->slice.buffer;
     if (const auto folded=covered_field(encoder,world_pass,target,node,preparation.state,prepared.material,paint,
-            color,depth_view,prepared.vertices,prepared.instances,physical,(unsigned(preparation.state.xy_kind[2])&4u)==0,write_bounds)) {
+            color,depth_view,prepared.vertices,prepared.instances,physical,write_bounds)) {
         if(*folded)own_raster(paint);
         return *folded;
     }
@@ -10659,7 +10658,7 @@ bool record_prepared_world(At1VkEncoder encoder,SceneRenderPass &world_pass,
             if(!world_pass.record(encoder,attachments,paint))return false;
     own_raster(paint);
     if(paint.writes&scene_snapshot_batch::depth)
-        mark_world_depth(*target.depth_owner,node,preparation.state,paint,(unsigned(preparation.state.xy_kind[2])&4u)==0,write_bounds);
+        mark_world_depth(*target.depth_owner,node,paint,write_bounds);
     return true;
 }
 
@@ -10702,24 +10701,32 @@ bool field_rectangle_chart(const WorldDrawParameters &state,const scene_source::
            camera.view[2][3]==0 && camera.view[3][3]==1;
 }
 
-// Reuse the sampled snapshot projection for a small regular triangle mesh.
-// Other World vertex programs can clip, reflect, expand or deform vertices.
+// Reuse the sampled snapshot projection for small triangle meshes, including
+// rigid HiP programs. Deformed or expanded positions need their full scissor.
 // Every admitted primitive uses the same mesh source and evaluated uniforms
 // as the draw below, including a change of resource at the sampled time.
 std::optional<scene_snapshot_batch::Rect> projected_triangle_writes(const WorldInstance &node,
-        const SceneWorldDraw &sample,const scene_source::Camera &camera,const WorldDrawParameters &state) {
+        const SceneWorldDraw &sample,const scene_source::Camera &camera,const WorldDrawParameters &state,
+        const WorldModelUniform &model) {
     using Box=scene_snapshot_batch::Rect;
+    using Topology=scene_source::WorldTopology;
     const auto &mesh=*node.mesh->source;
-    if(sample.object.program || sample.object.space!=scene_source::WorldSpace::world ||
-       !node.mesh->unit_w || mesh.topology!=scene_source::WorldTopology::triangles ||
-       mesh.count>24 || mesh.count!=node.mesh->count || mesh.count%3 ||
-       !WorldSnapshotProjection::supports(state) || !WorldSnapshotProjection::supports_field(state,camera))return {};
-    WorldSnapshotProjection projection(state,camera);
+    if(sample.object.space==scene_source::WorldSpace::particle || node.mesh->count>24 || !WorldSnapshotProjection::supports(state) ||
+       (mesh.topology!=Topology::triangles && mesh.topology!=Topology::strip && mesh.topology!=Topology::fan))return {};
+    std::optional<WorldSnapshotProjection> projection;
+    if (model.info[1]) {
+        if (!WorldSnapshotProjection::supports(state,model))return {};
+        projection.emplace(state,model);
+    } else {
+        if (sample.object.space!=scene_source::WorldSpace::world || !node.mesh->unit_w ||
+            !WorldSnapshotProjection::supports_field(state,camera))return {};
+        projection.emplace(state,camera);
+    }
     const auto &s=node.scissor;
     const Box scissor{s[0],s[1],s[2],s[3]};
     Box area{};
-    for(unsigned i=0;i<mesh.count/3;++i) {
-        const auto part=projection.primitive<true>(scissor,state,mesh,i).footprint.bounds;
+    for(unsigned i=0;i<node.mesh->count/3;++i) {
+        const auto part=projection->primitive<true>(scissor,state,mesh,i).footprint.bounds;
         if(part.area()) area=scene_snapshot_batch::unite(area,part);
     }
     return area;
@@ -10808,22 +10815,37 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
     // In particular, a clipped floor or empty prepared coverage must not
     // evict a reusable Field background before the next sampled output.
     using Box=scene_snapshot_batch::Rect;
+    const bool particle=(unsigned(state.xy_kind[2])&4u)!=0;
+    std::optional<WorldUniform> packed_particle;
+    const auto pose=[&]() -> const WorldUniform & {
+        if (!particle) return state;
+        if (!packed_particle) packed_particle=pack_world_particle_parameters(state);
+        return *packed_particle;
+    };
+    const auto &clip=node.scissor;
+    const Box full{clip[0],clip[1],clip[2],clip[3]};
     std::optional<Box> write_footprint;
     const auto write_bounds=[&] {
-        if(!write_footprint)write_footprint=world_sample_bounds<WorldBoundsUse::restore>(node,state,sample_camera);
+        if (!write_footprint) {
+            if (sampled_program.info[1]) {
+                write_footprint=projected_triangle_writes(node,sample,sample_camera,state,sampled_program).value_or(full);
+            } else if (!state.floor_info[0] && !state.parameters[2] && state.xy_kind[3]<2.f && particle) {
+                write_footprint=particle_sample_bounds(full,pose());
+            } else if (!state.floor_info[0] && !state.parameters[2] && state.xy_kind[3]<2.f && node.mesh->unit_w) {
+                write_footprint=world_sample_bounds<WorldBoundsUse::restore>(node,state,sample_camera);
+            } else write_footprint=full;
+        }
         return *write_footprint;
     };
     const auto own_raster=[&](const WorldPaint &paint) {
         if(!paint.writes || ((!content_bounds || !*content_bounds) && !suffix))return;
         const auto &s=paint.scissor;
         const Box scissor{s[0],s[1],s[2],s[3]};
-        // Only the full regular World triangle chart certifies black
-        // exterior coverage. The repair receipt can conservatively fall back
-        // to the actual raster scissor for other programs and clipped fans.
         const bool content=content_bounds && *content_bounds;
-        const auto footprint=content ? projected_triangle_writes(node,sample,sample_camera,state) : std::nullopt;
-        if(footprint)write_footprint=*footprint;
         if(content && (paint.writes&scene_snapshot_batch::color)) {
+            const auto footprint=particle ? std::optional{write_bounds()} :
+                projected_triangle_writes(node,sample,sample_camera,state,sampled_program);
+            if(footprint)write_footprint=*footprint;
             if (!footprint)content_bounds->reset();
             else if (const auto bounds=scene_snapshot_batch::intersection(*footprint,scissor); bounds.area()) {
                 auto &area=**content_bounds;
@@ -10833,9 +10855,7 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
             }
         }
         if(suffix) {
-            const bool regular=!sample.object.program && sample.object.space!=scene_source::WorldSpace::particle &&
-                node.mesh->unit_w && !state.floor_info[0] && !state.parameters[2] && state.xy_kind[3]<2.f;
-            const auto bounds=regular ? scene_snapshot_batch::intersection(write_bounds(),scissor) : scissor;
+            const auto bounds=scene_snapshot_batch::intersection(write_bounds(),scissor);
             if(bounds.area())*suffix=scene_snapshot_batch::unite(*suffix,bounds);
         }
     };
@@ -10874,7 +10894,6 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         bound.info[3]=0x80000000u|bound.info[2];bound.eye[3]=0;
     }
     const auto &program=bound_program ? *bound_program : sampled_program;
-    const bool particle=(unsigned(state.xy_kind[2])&4u)!=0;
     const auto path=particle ? (program.info[1] ? WorldPath::particle_model : WorldPath::particle) :
                    (program.info[1] ? WorldPath::model : WorldPath::field);
     // The depth owner certifies when D32 gives the same comparison as exact
@@ -10905,12 +10924,6 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
     const bool snapshot_color=destination && !ordered_targets;
     const bool snapshot_depth=exact && !ordered_targets && !look.live_exact_depth;
     const auto &sc=node.scissor;
-    std::optional<WorldUniform> packed_particle;
-    const auto pose=[&]() -> const WorldUniform & {
-        if (!particle) return state;
-        if (!packed_particle) packed_particle=pack_world_particle_parameters(state);
-        return *packed_particle;
-    };
     scene_snapshot_batch::Rect bounds{sc[0],sc[1],sc[2],sc[3]};
     const bool clipped=state.floor_info[0]!=0;
     // Camera projection treats each point as (x,y,z,1). Homogeneous
@@ -11063,7 +11076,7 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
             return true;
         }
         if (path==WorldPath::field && !clipped) {
-            if (const auto folded=covered_field(encoder,world_pass,target,node,state,pc,paint,color,depth_view,draw_count,instances,physical,true,write_bounds)) {
+            if (const auto folded=covered_field(encoder,world_pass,target,node,state,pc,paint,color,depth_view,draw_count,instances,physical,write_bounds)) {
                 if(*folded)own_raster(paint);
 #ifdef _WIN32
                 if (*folded)observe_player(observe_rgb);
@@ -11087,7 +11100,7 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         }
         own_raster(paint);
         if(paint.writes&scene_snapshot_batch::depth)
-            mark_world_depth(depth,node,state,paint,path==WorldPath::field && !clipped,write_bounds);
+            mark_world_depth(depth,node,paint,write_bounds);
 #ifdef _WIN32
         observe_player(observe_rgb);
 #endif
