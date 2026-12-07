@@ -3240,6 +3240,7 @@ struct Scene {
     std::uint64_t last_wide_source = 0;
     bool wide_clear = false;
     bool classic_scanout = false;
+    bool selection_allows_motion = false;
     bool scanning_current = false;
     bool selecting_waiting_bank = false;
     bool wide_scanout = false;
@@ -7485,6 +7486,7 @@ ScenePicture scene_picture(const SceneDisplay &d, bool non_movie_source, bool au
     SC.scanning_current=current;
     SC.selecting_waiting_bank=bank && bank->awaiting_source;
     SC.non_movie_source=non_movie_source;
+    SC.selection_allows_motion=non_movie_source || d.classic_projected_scene;
     SC.boundary=d.source_frame;
     SC.wide_scanout=SC.selection && SC.selection->widescreen;
     SC.classic_scanout=SC.selection && !SC.selection->widescreen;
@@ -7779,7 +7781,7 @@ static void scene_seal_selection() {
         bool depth_owned=SC.scanning_current && SC.depth;
         if (!SC.scanning_current) for (const auto *bank:retained_scenes())
             if (bank->owned() && bank->gen.get()==SC.selection) { depth_owned=bank->depth; break; }
-        if (!SC.non_movie_source || !depth_owned) op.motion_epoch=0;
+        if (!SC.selection_allows_motion || !depth_owned) op.motion_epoch=0;
     }
 }
 
