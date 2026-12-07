@@ -12599,7 +12599,12 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
     if (output.layout().width!=width || output.layout().height!=height || output.views().x_scale!=projection)
         throw std::logic_error("Output chart differs from the scene chart");
     prepare_source();
-    const auto draw_frame=draw_trace::open("visual",picture,0,game_time_ns,0);
+    // A physical bank can be read before its retained scene gets a picture ID.
+    // Charge its raster work to the source consuming it, independently of the
+    // admission counters in the enclosing scope.
+    const auto source_tick=draw_trace::current ? draw_trace::current->id().source : 0;
+    const auto draw_frame=draw_trace::open(physical ? "physical" : "visual",physical ? source_tick : picture,0,game_time_ns,0);
+    const bool trace_visual=draw_frame && !physical;
     const draw_trace::Current draw_scope(draw_frame);
     draw_trace::watch(encoder);
     using Box=scene_snapshot_batch::Rect;
@@ -12613,7 +12618,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         content_bounds=geometry->screen_writes;
     ::at1::VisualContent content;content.add(static_content_key);
     Box damage{};
-    if (prior_paint && prior_paint->submitted && prior_paint->reusable && !trace && !draw_frame && !seed && !prior->seed &&
+    if (prior_paint && prior_paint->submitted && prior_paint->reusable && !trace && !trace_visual && !seed && !prior->seed &&
         prior_paint->screen_depth_revision && prior_paint->screen_depth_revision==LV.replay_depth_revision &&
         device==prior->device && chart()==prior->chart() && clear==prior->clear &&
         geometry->pixel_local_screen && prior->geometry && prior->geometry->pixel_local_screen) {
@@ -12637,7 +12642,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         paint->submitted=false;paint->reusable=false;paint->seed.reset();
         paint->canvases.clear();paint->worlds.clear();paint->programs.clear();
     }
-    bool can_reuse=!trace && !draw_frame;
+    bool can_reuse=!trace && !trace_visual;
 #ifdef _WIN32
     can_reuse &= !at1_input_response::enabled();
 #endif
@@ -12717,7 +12722,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
     };
     // Source banks share their ordered depth owner. Display recordings
     // publish a reusable prefix only after queue submission.
-    const bool cache_prefix=!physical && !applied && !draw_frame && geometry->field_prefix &&
+    const bool cache_prefix=!physical && !applied && !trace_visual && geometry->field_prefix &&
         (at1VkTextureGetUsage(output.depth())&At1VkTextureUsage_CopySrc) &&
         (at1VkTextureGetUsage(output.color())&At1VkTextureUsage_CopySrc);
     auto &prefixes=LV.replay_scratch.prefixes;
@@ -12735,7 +12740,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
     const auto room_outside=[&](const SceneWorldDraw &source,const scene_source::WorldDraw &object,const scene_source::Camera &camera) {
         return room_member(source,object,camera)==RoomMember::outside;
     };
-    const auto world_prefix=!preserve_source_depth && !cache_prefix && !applied && !trace && !draw_frame && waves.empty() &&
+    const auto world_prefix=!preserve_source_depth && !cache_prefix && !applied && !trace && !trace_visual && waves.empty() &&
         (at1VkTextureGetUsage(output.color()) & At1VkTextureUsage_CopySrc) &&
         (at1VkTextureGetUsage(output.depth()) & At1VkTextureUsage_CopySrc) ?
         world_cache.select(*this,target,game_time_ns,room_outside,!physical,physical ? visual_model_prefix : physical_prefix) : PhysicalPrefixCache::Selection{};

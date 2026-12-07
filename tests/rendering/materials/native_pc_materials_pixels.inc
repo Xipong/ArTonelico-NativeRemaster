@@ -521,7 +521,7 @@ struct DrawSceneWitness {
     }
 };
 
-void draw_frame_telemetry(unsigned frame_id) {
+void draw_frame_telemetry(unsigned frame_id,bool physical) {
     initialize(PSMCT24);
     need(g_gpu.world_indirect,"telemetry fixture needs GPU indirect firstInstance");
     g_gpu.world_indirect_count=false;
@@ -567,12 +567,19 @@ void draw_frame_telemetry(unsigned frame_id) {
     std::vector<IndirectCall> calls;
     capture_indirect_calls=&calls;
     world_raster_draws=0;measure_world=true;
-    const auto recorded=visual->scene->record_at(time,encoder,*target);
+    const auto recorded=[&] {
+        if (!physical) return visual->scene->record_at(time,encoder,*target);
+        auto bank=dynamic_cast<const OwnedScene &>(*visual->scene);
+        bank.picture=0;
+        const auto source=draw_trace::open("source",frame_id);
+        const draw_trace::Current draw_scope(source);
+        return bank.record(time,encoder,*target,output.get());
+    }();
     measure_world=false;capture_indirect_calls=nullptr;
-    need(recorded,"record the published original on the visual renderer");
+    need(recorded,"record the authored telemetry scene");
     const auto work=verify_indirect_commands(calls,std::span(&encoder,1),target->color(),target->depth(),scene.layers);
     fence();
-    scene.report("visual",frame_id,0,{time,0},1,work);
+    scene.report(physical ? "physical" : "visual",frame_id,0,{time,0},1,work);
 }
 
 void draw_sample_telemetry(unsigned frame_id) {

@@ -2821,8 +2821,8 @@ int main(int argc,char **argv) try {
         hw::pc_material_test::draw_sample_telemetry(std::stoul(argv[2]));
         return 0;
     }
-    if (argc == 3 && std::string_view(argv[1]) == "native-draw-frame") {
-        hw::pc_material_test::draw_frame_telemetry(std::stoul(argv[2]));
+    if (argc == 3 && (std::string_view(argv[1]) == "native-draw-frame" || std::string_view(argv[1]) == "native-draw-physical")) {
+        hw::pc_material_test::draw_frame_telemetry(std::stoul(argv[2]),std::string_view(argv[1]) == "native-draw-physical");
         return 0;
     }
     if (argc == 2 && std::string_view(argv[1]) == "native-pc-indirect") {
