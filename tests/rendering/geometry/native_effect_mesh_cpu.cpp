@@ -341,9 +341,11 @@ void authored_depth_cases() {
     std::vector<std::pair<unsigned,int>> safe_points;
     std::vector<std::vector<std::uint8_t>> frames;
     std::vector<std::pair<unsigned,unsigned>> cursors;
-    for(unsigned pattern=0;pattern<4;++pattern) for(unsigned mode=0;mode<4;++mode) {
-        // Modes 2/3 load a retail checkpoint half way through insertion or traversal.
-        auto cpu=sorted_setup(mode==1,pattern);
+    for(unsigned pattern=0;pattern<4;++pattern) for(unsigned mode=0;mode<6;++mode) {
+        // Modes 2/3 resume a retail checkpoint during insertion/traversal.
+        // Modes 4/5 resume a native traversal after F8 or a second EE invocation.
+        auto cpu=sorted_setup(mode==1 || mode>=4,pattern);
+        Cpu nested{};
         if(!mode){frames.clear();cursors.clear();}
         unsigned prefix=0,old_cursor=0,old_capacity=0;
         bool switched=false,edited=false;
@@ -383,7 +385,8 @@ void authored_depth_cases() {
             check(cpu.pc&kUnwind,"depth effect lost source continuation");
             cpu.pc&=~kUnwind;
             if(!switched && ((mode==2 && cpu.pc==0x1df818 && cpu.r[16].w[0]>40) ||
-                            (mode==3 && cpu.pc==0x1df8ec && ld32(env)>output))) {
+                            (mode==3 && cpu.pc==0x1df8ec && ld32(env)>output) ||
+                            (mode==4 && cpu.pc==0x1df8ec && !draws.empty()))) {
                 auto saved=std::vector<std::uint8_t>(g_ram,g_ram+kRamSize);
                 auto registers=cpu;
                 cpu={};std::memset(g_ram,0,kRamSize);
@@ -392,6 +395,23 @@ void authored_depth_cases() {
                 old_cursor=ld32(env);old_capacity=ld32(env+48);
                 prefix=unsigned(sorted_expected(old_cursor).size());
                 native_mode=true;switched=true;
+            }
+            if(mode==5 && !switched && cpu.pc==0x1df8ec && !draws.empty()) {
+                constexpr auto other=frame-16384;
+                std::memcpy(g_ram+other,g_ram+frame,2624);
+                std::memset(g_ram+other+2624,0,12688-2624);
+                for(unsigned i=0;i<1024;++i)
+                    st32(other+4496+8*i,i==1023 ? 0 : other+4496+8*(i+1));
+                nested=registers(other,12688);
+                nested.r[6].d[0]=mesh_source::depth_effect::face_table;
+                nested.r[4].d[0]=12;nested.r[5].d[0]=1;nested.r[16].d[0]=0;
+                nested.r[21].d[0]=owner;nested.r[22].d[0]=owner+0x200;
+                nested.pc=0x1df800;nested.budget=80;
+                invoke(nested,2);
+                check(nested.pc==(0x1df818|kUnwind) && !mesh_source::depth_effect::current(cpu),
+                      "nested source failed to displace the suspended invocation");
+                nested.pc&=~kUnwind;
+                switched=true;
             }
             if(pattern==3 && !edited && cpu.pc==0x1df8ec && step>12) {
                 st16(mesh_source::depth_effect::face_table+2,(prior_index+7)%81);
@@ -406,11 +426,40 @@ void authored_depth_cases() {
             check(expected.size()==156 && safe_points==checkpoints,"depth effect scheduler changed");
             if(mode>1)check(switched,"retail save never entered selected depth checkpoint");
             same(std::vector<Triangle>(expected.begin()+prefix,expected.end()));
-            if(mode==1)unchanged_output();
+            if(mode==1 || mode>=4)unchanged_output();
             else check(ld32(env)==old_cursor && ld32(env+48)==old_capacity,"loaded writer cursor changed");
+            if(mode==5) {
+                draws.clear();
+                yield_each=false;nested.budget=1000000;
+                run(nested,2);
+                check(draws.size()==156 && ld16(owner+0x200+24)==1,"interrupted nested source did not finish");
+            }
             ++samples;
         }
     }
+}
+// A binary from the transitional PR used a tagged scratch frame. Continue
+// from the middle of its one equal-depth bucket after replacing the EE image.
+void tagged_depth_checkpoint() {
+    namespace d=mesh_source::depth_effect;
+    auto cpu=sorted_setup(true,1);
+    constexpr unsigned frame=stack-12768,ordinal=77,bucket=12;
+    auto heads=frame+d::bucket_offset,ledger=frame+d::face_offset;
+    cpu.r[23].d[0]=d::face_table;cpu.r[17].d[0]=heads+bucket*8;
+    for(unsigned i=0;i<d::Mesh::faces;++i)st32(ledger+12*i,bucket);
+    st32(ledger+4,d::old_tag);st32(ledger+8,ordinal);st32(ledger+20,ordinal+1);
+    st32(heads+bucket*8+4,d::Mesh::faces);
+    std::vector<Triangle> suffix;
+    for(unsigned i=ordinal;i<d::Mesh::faces;++i) {
+        Triangle triangle;
+        for(unsigned p=0;p<3;++p)triangle[p]=mesh_source::sorted_vertex(cpu,
+            ld16(d::face_table+6*(d::Mesh::faces-1-i)+2*p));
+        suffix.push_back(triangle);
+    }
+    source_memory_revision::replace_ram(g_ram);
+    run(cpu,2);same(suffix);
+    check(cpu.pc==returned && ld16(owner+0x100+24)==2,"tagged depth checkpoint did not finish");
+    ++samples;
 }
 void sorted_cases() {
     for(unsigned v=0;v<16;++v) {
@@ -552,7 +601,7 @@ int main(int argc,char **argv) {
         check(argc==2,"ELF input");std::ifstream input(argv[1],std::ios::binary);
         std::vector<char> elf((std::istreambuf_iterator<char>(input)),{});check(elf.size()==9974324,"retail ELF size");
         std::memcpy(g_ram+0x100000,elf.data()+0x1000,9938616);
-        grid_cases();polygon_cases();sorted_cases();authored_depth_cases();capture_cases();guards();
+        grid_cases();polygon_cases();sorted_cases();authored_depth_cases();tagged_depth_checkpoint();capture_cases();guards();
         std::printf("PASS effect mesh: %u cases, %u checks, %u source suspensions\n",samples,checks,suspensions);return 0;
     } catch(const std::exception &error) {std::fprintf(stderr,"FAIL %s\n",error.what());return 1;}
 }
