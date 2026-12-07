@@ -256,6 +256,8 @@ static_assert(sizeof(Vtx) == 48);
 // How one setup (one state of the chip's registers) is drawn by the card.
 enum Factor { kZero, kOne, kSrcA, kInvSrcA, kConst, kInvConst };
 bool g_native_color_state=true;
+enum class SurfaceSampling { none, level_zero, fixed_point };
+
 struct Look {
     bool ok = false, skip = false, two_pass = false, alpha_out = false, zwrite = false, alpha_two = false;
     const char *why = "";
@@ -268,7 +270,7 @@ struct Look {
     float constant = 0;
     bool scene_rgba8 = false;
     bool stock_level_zero = false; // Screen samples only its ordinary decoded level-zero image
-    bool surface_level_zero = false; // Screen reads an ordered or charted native image at level zero
+    SurfaceSampling surface_sampling = SurfaceSampling::none;
     bool gs_source_over = false;
     bool native_compose = false;
     bool direct_color = false; // byte attachment writes without destination preparation
@@ -285,7 +287,7 @@ struct Look {
     bool reads_fork_alpha = false; // first CT24 draw reads alpha from the preceding generation
     unsigned pabe_pass = 0; // 1: blended alpha-bit7, 2: unblended complement; exact scene only
     bool operator==(const Look &o) const {
-        return ok == o.ok && skip == o.skip && two_pass == o.two_pass && alpha_out == o.alpha_out && alpha_two == o.alpha_two && zwrite == o.zwrite && src == o.src && dst == o.dst && op == o.op && blend == o.blend && premul == o.premul && fix == o.fix && ztest == o.ztest && mask == o.mask && constant == o.constant && scene_rgba8 == o.scene_rgba8 && pabe_pass == o.pabe_pass && gs_source_over == o.gs_source_over && native_compose == o.native_compose && direct_color == o.direct_color && sloped_depth == o.sloped_depth && solid_screen == o.solid_screen && ct24_sprite == o.ct24_sprite && ct24_depth_sprite == o.ct24_depth_sprite && surface_rgb == o.surface_rgb && stock_level_zero == o.stock_level_zero && captured_band == o.captured_band && ct24_pair == o.ct24_pair && surface_level_zero == o.surface_level_zero;
+        return ok == o.ok && skip == o.skip && two_pass == o.two_pass && alpha_out == o.alpha_out && alpha_two == o.alpha_two && zwrite == o.zwrite && src == o.src && dst == o.dst && op == o.op && blend == o.blend && premul == o.premul && fix == o.fix && ztest == o.ztest && mask == o.mask && constant == o.constant && scene_rgba8 == o.scene_rgba8 && pabe_pass == o.pabe_pass && gs_source_over == o.gs_source_over && native_compose == o.native_compose && direct_color == o.direct_color && sloped_depth == o.sloped_depth && solid_screen == o.solid_screen && ct24_sprite == o.ct24_sprite && ct24_depth_sprite == o.ct24_depth_sprite && surface_rgb == o.surface_rgb && stock_level_zero == o.stock_level_zero && captured_band == o.captured_band && ct24_pair == o.ct24_pair && surface_sampling == o.surface_sampling;
     }
 };
 
@@ -699,7 +701,7 @@ struct Gpu {
     bool map_ordered_local{};
     At1VkDescriptorSetLayout world_indirect_input{},world_indirect_output{};
     At1VkPipelineLayout world_indirect_pl{},world_indirect_compute_pl{};
-    At1VkComputePipeline world_indirect_compute{};
+    At1VkComputePipeline world_indirect_compute{},world_indirect_compact{};
     At1VkBuffer world_indirect_commands{};
     At1VkDescriptorSet world_indirect_output_group{};
     bool world_indirect{},world_indirect_count{};
@@ -750,7 +752,7 @@ At1VkBlendFactor factor_of(std::uint32_t f) {
 
 std::uint64_t pipe_key(const Look &l, bool depth_only, bool alpha_only,bool local_color=false) {
     return (l.blend ? 1u : 0u) | (l.src << 1) | (l.dst << 4) | (l.op << 7) | (l.ztest << 9) | ((l.zwrite ? 1u : 0u) << 11) | (l.mask << 12) | ((l.two_pass ? 1u : 0u) << 16) | ((depth_only ? 1u : 0u) << 17) | ((alpha_only ? 1u : 0u) << 18) | (std::uint32_t(l.direct_color)<<19) | (l.premul << 20) | ((l.fix ? 1u : 0u) << 22) | ((l.scene_rgba8 ? 1u : 0u) << 23) | (l.pabe_pass << 24) | ((l.gs_source_over ? 1u : 0u) << 26) | (std::uint32_t(l.sloped_depth) << 28) | (std::uint32_t(l.native_compose)<<29) | (std::uint32_t(l.fused_afail)<<30) | (std::uint32_t(l.hardware_z)<<31) | (std::uint64_t(l.live_exact_depth)<<32) |
-        (std::uint64_t(l.reads_fork_alpha)<<33) | (std::uint64_t(l.solid_screen)<<34) | (std::uint64_t(l.ct24_sprite)<<35) | (std::uint64_t(local_color)<<36) | (std::uint64_t(l.ct24_depth_sprite)<<37) | (std::uint64_t(l.surface_rgb)<<38) | (std::uint64_t(l.stock_level_zero)<<39) | (std::uint64_t(l.captured_band)<<40) | (std::uint64_t(l.ct24_pair)<<41) | (std::uint64_t(l.surface_level_zero)<<42);
+        (std::uint64_t(l.reads_fork_alpha)<<33) | (std::uint64_t(l.solid_screen)<<34) | (std::uint64_t(l.ct24_sprite)<<35) | (std::uint64_t(local_color)<<36) | (std::uint64_t(l.ct24_depth_sprite)<<37) | (std::uint64_t(l.surface_rgb)<<38) | (std::uint64_t(l.stock_level_zero)<<39) | (std::uint64_t(l.captured_band)<<40) | (std::uint64_t(l.ct24_pair)<<41) | (std::uint64_t(l.surface_sampling)<<42);
 }
 
 bool writes_depth(const Look &l, bool depth_only, bool alpha_only) {
@@ -1035,9 +1037,14 @@ At1VkRenderPipeline build_pipeline(const Look &l, bool depth_only, bool alpha_on
     const bool stock=!world && l.stock_level_zero && (fragment==raw_fragment ||
         (local_color && !l.ct24_sprite && !l.ct24_depth_sprite));
     if (stock) fs.entryPoint=sv(stock_fragment(fragment));
-    if (!world && l.surface_level_zero && fragment==raw_fragment) {
-        fs.entryPoint=sv(write_integer_depth ? (fragment_depth ? "fs_depth_surface" : "fs_surface") :
-            (fragment_depth ? "fs_color_depth_surface" : "fs_color_surface"));
+    if (!world && fragment==raw_fragment) {
+        if (l.surface_sampling==SurfaceSampling::fixed_point) {
+            fs.entryPoint=sv(write_integer_depth ? (fragment_depth ? "fs_depth_surface_point" : "fs_surface_point") :
+                (fragment_depth ? "fs_color_depth_surface_point" : "fs_color_surface_point"));
+        } else if (l.surface_sampling==SurfaceSampling::level_zero) {
+            fs.entryPoint=sv(write_integer_depth ? (fragment_depth ? "fs_depth_surface" : "fs_surface") :
+                (fragment_depth ? "fs_color_depth_surface" : "fs_color_surface"));
+        }
     }
     if (l.captured_band && !world && std::string_view(fragment)=="fs_color") {
         fs.entryPoint=sv("fs_color_band");
@@ -1164,11 +1171,11 @@ At1VkRenderPipeline pc_pipeline_for(const pc_material::Material &material,
     desc.vertex.module=g_gpu.raster_utility_module;
     // The material owns the geometry path. Select a finite prepared vertex
     // profile instead of processing shader overrides at runtime.
+    constexpr std::array direct_paths{"vs_world_field","vs_world_model","vs_world_particle","vs_world","vs_world"};
+    constexpr std::array indirect_paths{"vs_world_indirect_field","vs_world_indirect_model","vs_world_indirect_particle",
+        "vs_world_indirect","vs_world_indirect"};
     desc.vertex.entryPoint=sv(covered_field ? "vs_covered_field" :
-        indirect ? (path==WorldPath::field ? "vs_world_indirect_field" :
-                    path==WorldPath::particle ? "vs_world_indirect_particle" : "vs_world_indirect") :
-                   (path==WorldPath::field ? "vs_world_field" :
-                    path==WorldPath::particle ? "vs_world_particle" : "vs_world"));
+        (indirect ? indirect_paths : direct_paths)[static_cast<unsigned>(path)]);
     desc.vertex.bufferCount=indirect ? 2 : 1;desc.vertex.buffers=vertices.data();
     desc.primitive.topology=At1VkPrimitiveTopology_TriangleList;
     desc.primitive.cullMode=At1VkCullMode_None;desc.primitive.frontFace=At1VkFrontFace_CCW;
@@ -4754,8 +4761,10 @@ static void prepare_scene_pipelines() {
             look.stock_level_zero=true;
             build_pipeline(look,depth,alpha,PipelineUse::Collect);
             look.stock_level_zero=false;
-            look.surface_level_zero=true;
-            build_pipeline(look,depth,alpha,PipelineUse::Collect);
+            for(const auto sampling:{SurfaceSampling::level_zero,SurfaceSampling::fixed_point}) {
+                look.surface_sampling=sampling;
+                build_pipeline(look,depth,alpha,PipelineUse::Collect);
+            }
         }
     }
     if (g_native_color_state) for (const bool write:{false,true}) {
@@ -4792,7 +4801,8 @@ static void prepare_scene_pipelines() {
 }
 static void prepare_native_scene_pipelines() {
     if(!g_native_color_state)return;
-    for(const auto path:{WorldPath::field,WorldPath::model,WorldPath::particle})
+    // Particle models use the generic World stages with the PC fragment layout.
+    for(const auto path:{WorldPath::field,WorldPath::model,WorldPath::particle,WorldPath::particle_model})
     for(const bool indirect:{false,true}) {
         if(indirect && !g_gpu.world_indirect)continue;
         for(const bool stock:{false,true}) {
@@ -4844,10 +4854,13 @@ static bool init_scene(Context &ctx) {
         compute.compute.module=g_gpu.raster_utility_module;
         compute.compute.entryPoint=sv("generate_world_indirect");
         g_gpu.world_indirect_compute=at1VkDeviceCreateComputePipeline(ctx.device,&compute);
+        compute.label=sv("native world GPU command compaction");
+        compute.compute.entryPoint=sv("compact_world_indirect");
+        g_gpu.world_indirect_compact=at1VkDeviceCreateComputePipeline(ctx.device,&compute);
         g_gpu.world_indirect_commands=make_buffer(ctx,world_indirect_storage_bytes,
             At1VkBufferUsage_Storage|At1VkBufferUsage_Indirect|At1VkBufferUsage_Vertex|
             At1VkBufferUsage_CopySrc);
-        if (!g_gpu.world_indirect_compute || !g_gpu.world_indirect_commands) return false;
+        if (!g_gpu.world_indirect_compute || !g_gpu.world_indirect_compact || !g_gpu.world_indirect_commands) return false;
         auto entry=AT1_VK_DESCRIPTOR_SET_ENTRY_INIT;
         entry.binding=12;entry.buffer=g_gpu.world_indirect_commands;entry.size=world_indirect_storage_bytes;
         auto group=AT1_VK_DESCRIPTOR_SET_DESCRIPTOR_INIT;
@@ -4929,7 +4942,7 @@ static void prepare_map_ordered_pipeline(Context &ctx) {
         desc.label=label;
         desc.layout=layout;
         desc.vertex.module=g_gpu.raster_utility_module;
-        desc.vertex.entryPoint=sv("vs_world");
+        desc.vertex.entryPoint=sv("vs_world_model");
         desc.vertex.bufferCount=1;
         desc.vertex.buffers=&vertex;
         desc.primitive.topology=At1VkPrimitiveTopology_TriangleList;
@@ -7090,8 +7103,12 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
         l.stock_level_zero=screen_uses_decoded_level_zero(w,l.scene_rgba8,material_af);
         // These charts already select a native framebuffer sample, including
         // the GS addressing for taps outside its physical aperture.
-        l.surface_level_zero=!l.scene_rgba8 && !w[52] &&
-            (w[41]==8u || (w[41]&~kSurfaceOnlySource)==4096u);
+        if (!l.scene_rgba8 && !w[52] && (w[41]==8u || (w[41]&~kSurfaceOnlySource)==4096u)) {
+            // Fixed UV point samples cannot use either projective coordinates
+            // or neighboring taps in the selected native-surface program.
+            l.surface_sampling=(w[0]&(16u|16384u))==16u ?
+                SurfaceSampling::fixed_point : SurfaceSampling::level_zero;
+        }
         if (!pipelines_ok(l)) return fail("pipeline unavailable");
         if (LV.runs.size() == pending || !(LV.runs.back().look == l) ||
             (LV.vertices[LV.runs.back().first_vertex].si&0x3fffffffu)!=si ||
@@ -9755,6 +9772,7 @@ class SceneRenderPass {
     struct PendingBlock {
         At1VkBuffer pose{},camera{};
         unsigned first{},last{},candidates{},buckets{};
+        bool needs_culling{};
         bool accepts(const WorldPaint &paint) const {
             return candidates<world_indirect_limit && pose==paint.pose_page && camera==paint.camera_page;
         }
@@ -9857,7 +9875,7 @@ class SceneRenderPass {
         unsigned candidates{},buckets{};
         At1VkDescriptorSet input{};
         std::uint32_t offset{};
-        bool owns_spill{};
+        bool owns_spill{},needs_culling{};
         ~PreparedIndirect() {
             if (owns_spill) memlog::del_group(input);
             else if (input) at1VkDescriptorSetRelease(input);
@@ -9868,7 +9886,9 @@ class SceneRenderPass {
         const auto &input_page=pending_blocks_[index];
         using Words=std::array<std::uint32_t,4>;
         const auto count=input_page.candidates;
-        const unsigned ranges_begin=identity ? count : 5*count;
+        // An always-admitted block has no bounds or scissor inputs to upload.
+        const unsigned candidate_words=identity ? 1u : input_page.needs_culling ? 5u : 2u;
+        const unsigned ranges_begin=candidate_words*count;
         const Words header{input_page.buckets,index,ranges_begin,count};
         const auto bytes=sizeof(header)+(ranges_begin+(identity ? 0 : input_page.buckets))*sizeof(Words);
         const auto slice=upload_indirect(encoder,bytes,[&](std::byte *out) {
@@ -9883,9 +9903,11 @@ class SceneRenderPass {
                 const Words instance{paint.material_offsets[0]/4,paint.camera_offset/4,paint.setup_words,paint.instance};
                 std::memcpy(instances+i*sizeof(instance),&instance,sizeof(instance));
                 if (!identity) {
-                    const WorldVisibilityInput input{paint.mesh_bounds[0],paint.mesh_bounds[1],paint.scissor,
-                        {paint.count,paint.first,0,unsigned(paint.cull)}};
-                    std::memcpy(visibility+i*sizeof(input),&input,sizeof(input));
+                    const Words geometry{paint.count,paint.first,0,unsigned(paint.cull)};
+                    if (input_page.needs_culling) {
+                        const WorldVisibilityInput input{paint.mesh_bounds[0],paint.mesh_bounds[1],paint.scissor,geometry};
+                        std::memcpy(visibility+i*sizeof(input),&input,sizeof(input));
+                    } else std::memcpy(visibility+i*sizeof(geometry),&geometry,sizeof(geometry));
                     if (item.capacity) {
                         const Words range{i,item.capacity,item.draw_capacity,0};
                         std::memcpy(ranges+item.bucket*sizeof(range),&range,sizeof(range));
@@ -9916,6 +9938,7 @@ class SceneRenderPass {
         if (reusable) at1VkDescriptorSetAddRef(input);
         else prepared.owns_spill=true;
         prepared.candidates=input_page.candidates;prepared.buckets=input_page.buckets;
+        prepared.needs_culling=input_page.needs_culling;
         prepared.input=input;prepared.offset=static_cast<std::uint32_t>(slice.offset);
         return true;
     }
@@ -9958,7 +9981,7 @@ class SceneRenderPass {
             for (unsigned i=0;i<blocks;++i) {
                 const auto &batch=prepared[i];
                 auto &dispatch=dispatches[i];
-                dispatch.pipeline=g_gpu.world_indirect_compute;
+                dispatch.pipeline=batch.needs_culling ? g_gpu.world_indirect_compute : g_gpu.world_indirect_compact;
                 dispatch.sets[0]={g_gpu.world_indirect_output_group,0,nullptr};
                 dispatch.sets[1]={batch.input,1,&batch.offset};
                 dispatch.workgroups[0]=(batch.buckets+63)/64;
@@ -10052,7 +10075,10 @@ class SceneRenderPass {
             else input_page.first=at;
             input_page.last=at;
             item.block=block;
-            if (run.cull) fixed_roster_=false;
+            if (run.cull) {
+                input_page.needs_culling=true;
+                fixed_roster_=false;
+            }
             item.candidate=input_page.candidates++;
             if (at && pending_.back().paint.indirect &&
                 pending_.back().block==block && pending_.back().paint.same_bucket(run)) {
@@ -11764,7 +11790,7 @@ void OwnedScene::prepare_source() const {
                 (std::uint32_t(l.fix)<<7)|(std::uint32_t(l.scene_rgba8)<<8)|(std::uint32_t(l.gs_source_over)<<9)|
                 (std::uint32_t(l.native_compose)<<10)|(std::uint32_t(l.direct_color)<<11)|
                 (std::uint32_t(l.sloped_depth)<<13)|(std::uint32_t(l.fused_afail)<<14)|(std::uint32_t(l.hardware_z)<<15)|
-                (std::uint32_t(l.live_exact_depth)<<16)|(std::uint32_t(l.reads_fork_alpha)<<17)|(std::uint32_t(l.solid_screen)<<18)|(std::uint32_t(l.ct24_sprite)<<19)|(std::uint32_t(l.ct24_depth_sprite)<<20)|(std::uint32_t(l.surface_rgb)<<21)|(std::uint32_t(l.stock_level_zero)<<22)|(std::uint32_t(l.captured_band)<<23)|(std::uint32_t(l.surface_level_zero)<<24),
+                (std::uint32_t(l.live_exact_depth)<<16)|(std::uint32_t(l.reads_fork_alpha)<<17)|(std::uint32_t(l.solid_screen)<<18)|(std::uint32_t(l.ct24_sprite)<<19)|(std::uint32_t(l.ct24_depth_sprite)<<20)|(std::uint32_t(l.surface_rgb)<<21)|(std::uint32_t(l.stock_level_zero)<<22)|(std::uint32_t(l.captured_band)<<23)|(std::uint32_t(l.surface_sampling)<<24),
                 l.src,l.dst,l.op,l.premul,l.ztest,l.mask,std::bit_cast<std::uint32_t>(l.constant),l.pabe_pass,
                 r.scissor[0],r.scissor[1],r.scissor[2],r.scissor[3],static_cast<std::uint32_t>(r.counts.size())});
             for(const auto count:r.counts)topology.push_back(count);
@@ -15307,7 +15333,7 @@ void scene_shutdown(bool descriptor_caches_alive) noexcept {
     release(g_gpu.field_ordered,memlog::del_rpipe);
     release(g_gpu.map_ordered_pipeline,memlog::del_rpipe);
     release(g_gpu.map_ordered_stock,memlog::del_rpipe);
-    for (auto *pipeline:{&g_gpu.world_indirect_compute,&g_gpu.world_uv_pipeline,
+    for (auto *pipeline:{&g_gpu.world_indirect_compute,&g_gpu.world_indirect_compact,&g_gpu.world_uv_pipeline,
                         &g_gpu.scene_canvas,&g_gpu.canvas_capture,&g_gpu.canvas_replay})
         release(*pipeline,at1VkComputePipelineRelease);
     release(g_gpu.world_indirect_output_group,memlog::del_group);

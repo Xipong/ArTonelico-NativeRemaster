@@ -35,7 +35,7 @@ struct IndirectCall {
 std::vector<IndirectCall> *capture_indirect_calls{};
 At1VkEncoder captured_pass_encoder{};
 std::uint64_t world_color_copy_bytes{},world_depth_copy_bytes{},rgba_z_copy_bytes{};
-unsigned world_compute_dispatches{}, visibility_dependencies{};
+unsigned world_compute_dispatches{}, world_compact_dispatches{}, visibility_dependencies{};
 enum class LimitedWorldCaps { none, storage_buffers, dynamic_storage, indirect_feature, indirect_minimum };
 LimitedWorldCaps limited_world_caps{};
 
@@ -388,7 +388,11 @@ unsigned visibility_batches{};
 extern "C" void __real_at1VkEncoderDispatch(At1VkEncoder,const At1VkComputeDispatch *,std::size_t,const At1VkComputeUse *,std::size_t);
 extern "C" void __wrap_at1VkEncoderDispatch(At1VkEncoder encoder,const At1VkComputeDispatch *dispatches,std::size_t count,
                                               const At1VkComputeUse *uses,std::size_t use_count) {
-    if(measure_world)world_compute_dispatches+=count;
+    if(measure_world) {
+        world_compute_dispatches+=count;
+        for (const auto &dispatch:std::span(dispatches,count))
+            world_compact_dispatches+=dispatch.pipeline==ps2::renderer::gpu::hw::g_gpu.world_indirect_compact;
+    }
     if(measure_world && count && dispatches[0].pipeline==ps2::renderer::gpu::hw::g_gpu.world_indirect_compute)
         visibility_dependencies+=use_count;
 #ifdef AT1_BENCH_VISIBILITY

@@ -384,7 +384,7 @@ Layer translated(Layer layer,const scene_source::Vector &translation) {
 }
 
 void indirect_pixels(bool counted) {
-    const auto run=[&](bool cull_one) {
+    const auto run=[&](bool cull_one,bool homogeneous=false) {
         initialize(PSMCT24);
         need(at1VkDeviceHasFeature(g_device,At1VkFeatureName_IndirectFirstInstance),
             "indirect firstInstance capability required by this fixture");
@@ -397,6 +397,20 @@ void indirect_pixels(bool counted) {
         other.image=layer.image+1;other.texels.fill(0x804060b0u);
         auto wide=recipe(layer,PSMCT24,1);
         auto narrow_mesh=recipe(narrow,PSMCT24,2);
+        if(homogeneous) for(auto *item:{&wide,&narrow_mesh}) {
+            // Scaling XYZW equally preserves coverage and disqualifies
+            // bounds projected with a constant homogeneous coordinate.
+            auto mesh=std::make_shared<scene_source::WorldGeometry>(*item->source.geometry);
+            if(item==&narrow_mesh) {
+                // A distinct vertex range in the same material bucket
+                // still requires GPU command generation.
+                mesh->count=3;
+                item->layer.upper_left_triangle=true;
+            }
+            for(auto &vertex:mesh->vertices | std::views::take(mesh->count))
+                for(float &value:vertex.local) value*=2.0f;
+            item->source.geometry=std::move(mesh);
+        }
         auto second_texture=recipe(other,PSMCT24,3);
         second_texture.source.geometry=wide.source.geometry;
         second_texture.source.resource=wide.source.resource;
@@ -419,7 +433,9 @@ void indirect_pixels(bool counted) {
             visible+=input.x<width;
             queue(item);
         }
+        world_compact_dispatches=0;
         const auto work=verify_indirect(expected);
+        need((world_compact_dispatches!=0)==homogeneous,"only a roster without visibility candidates uses command compaction alone");
         need(work.counted_calls==(counted ? work.api_calls : 0u),"fixture used the requested indirect API");
         need(work.instances==visible,"GPU culling keeps every visible instance and omits the offscreen instance");
         // The independent pixel oracle inside verify_indirect checks order,
@@ -427,6 +443,7 @@ void indirect_pixels(bool counted) {
     };
     run(false);
     run(true);
+    run(false,true);
     std::printf("PASS World %s indirect preserves ordered color/depth and the surviving instances.\n",
         counted ? "counted" : "fixed-length");
 }
