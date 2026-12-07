@@ -73,6 +73,7 @@ public:
           camera(view),model(pose),animation(std::move(clip)) {}
     bool uses(const std::shared_ptr<const WorldModelMeshes> &block) const noexcept {return meshes_==block;}
     unsigned size() const noexcept {return meshes_ ? count_ : 0;}
+    const auto &mesh_block() const noexcept {return meshes_;}
     bool has_geometry() const noexcept {return geometry_;}
     bool has_material_only() const noexcept {return material_only_;}
     const std::vector<Span> &spans() const noexcept {return spans_;}
@@ -93,6 +94,10 @@ public:
            spans_.back().first+count_-begin==local) {
             spans_.back().end=count_+1;
         } else {
+            // Some standard libraries grow a 211-slot vector to 316. Pin the
+            // final reservation to the authenticated 256-row block extent.
+            if(spans_.size()==spans_.capacity() && spans_.capacity()>WorldModelMeshes::capacity/2)
+                spans_.reserve(WorldModelMeshes::capacity);
             spans_.push_back({local,count_+1,program,material});
         }
         ++count_;
@@ -130,13 +135,20 @@ class WorldBatchLease {
 public:
     using Draws=std::vector<std::shared_ptr<const scene_source::WorldDraw>>;
     explicit WorldBatchLease(Draws draws) : draws_(std::move(draws)) {
-        if(draws_.empty() || !std::ranges::all_of(draws_,[](const auto &draw) {
-            return draw && scene_source::valid(*draw);
-        }))throw std::invalid_argument("invalid retained World batch");
+        if(draws_.empty())throw std::invalid_argument("empty retained World batch");
+        for(const auto &draw:draws_) {
+            if(!draw || !scene_source::valid(*draw))throw std::invalid_argument("invalid retained World batch");
+            if((draw->program || draw->material) && parameter_rows_<WorldModelMeshes::capacity)++parameter_rows_;
+            if(draw->animation)has_animation_=true;
+        }
     }
     const Draws &draws() const noexcept {return draws_;}
+    unsigned parameter_rows() const noexcept {return parameter_rows_;}
+    bool has_animation() const noexcept {return has_animation_;}
 private:
     Draws draws_;
+    unsigned parameter_rows_{};
+    bool has_animation_{};
 };
 using WorldRetainedSubmit=bool (*)(Cpu &,unsigned,const std::shared_ptr<const WorldBatchLease> &,
                                    const scene_source::Camera &,std::uint64_t frame);

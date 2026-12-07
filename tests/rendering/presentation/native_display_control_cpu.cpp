@@ -802,6 +802,48 @@ void model_batch_contract() {
     assert(gpu::drawn.resource==459 && gpu::drawn.material==material && gpu::drawn.frame==9);
 }
 
+void model_resource_accounting() {
+    using Block=at1_geometry::WorldModelMeshes;
+    using Batch=at1_geometry::WorldModelBatch;
+    auto geometry=std::make_shared<scene_source::WorldGeometry>();
+    geometry->revision=1;geometry->count=3;geometry->topology=scene_source::WorldTopology::triangles;
+    auto meshes=std::make_shared<const Block>(0,37,std::vector<Block::Mesh>{{81,geometry,0}});
+    auto material=std::make_shared<const scene_source::WorldMaterial>();
+    scene_source::Camera camera;
+    camera.identity=7;camera.generation=8;camera.sample=9;
+    const auto submit=at1_geometry::world_batch_submit.load();
+    const auto publish=[&](unsigned rows) {
+        Batch batch{meshes,11,0,0,camera,{},{}};
+        for(unsigned i=0;i<rows;++i)batch.append(0,{},material);
+        return submit(ee,0,std::move(batch));
+    };
+    auto &ring=queue::render();
+    ring.start(2048);
+    queue::role()=queue::Role::Emulation;
+    for(unsigned i=0;i<1024;++i)assert(publish(1));
+    ring.flush();
+    ++scene_source::world_epoch;
+    while(ps2::renderer::render_pending(false,{},0)==Rendered::busy) {}
+
+    queue::role()=queue::Role::Emulation;
+    for(unsigned i=0;i<512;++i)assert(publish(Block::capacity));
+    ring.flush();
+    std::promise<void> started;
+    auto more=std::async(std::launch::async,[&] {
+        queue::role()=queue::Role::Emulation;
+        started.set_value();
+        return publish(1);
+    });
+    started.get_future().wait();
+    // All draws still share their mesh/camera. Only the space for actual
+    // ordered material bindings is exhausted, with 1536 free FIFO slots.
+    assert(more.wait_for(std::chrono::milliseconds(25))==std::future_status::timeout);
+    ++scene_source::world_epoch;
+    while(ps2::renderer::render_pending(false,{},0)==Rendered::busy) {}
+    assert(more.get());
+    while(ps2::renderer::render_pending(false,{},0)==Rendered::busy) {}
+}
+
 void retained_versions(bool replace_camera) {
     using Batch=at1_geometry::WorldBatchLease;
     auto &ring=queue::render();
@@ -971,6 +1013,7 @@ void check_inline_screen_atlas();
 int main(int argc,char **argv) {
     assert(argc==2);
     ps2::renderer::init();
+    if (std::string_view(argv[1])=="model-resources") {model_resource_accounting();return 0;}
     if (std::string_view(argv[1])=="model") {model_batch_contract();return 0;}
     if (std::string_view(argv[1])=="retained") {retained_versions(false);return 0;}
     if (std::string_view(argv[1])=="retained-camera") {retained_versions(true);return 0;}

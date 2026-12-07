@@ -246,23 +246,35 @@ struct WorldBatchSubmission {
     scene_source::VisualTime time;
     std::shared_ptr<const scene_source::VisualWorldState> visual,material_visual;
 };
-// An opaque publication can own both binding domains. Sharing only geometry
-// or only a camera does not consume the other domain's 512 reservations.
+// Each limit describes backing resources retained by outstanding commands.
+// One opaque ticket can own everything. A HiP model shares its immutable
+// mesh, clip and camera across draws, and owns only its binding intervals.
 constexpr unsigned world_version_limit=512;
 class WorldResourceCredit {
-    static constexpr unsigned waiter=1u<<31;
-    inline static std::atomic<std::uint32_t> active_{};
-    unsigned charge_{};
-    static bool available(unsigned active,unsigned charge) noexcept {
-        return (!(charge&geometry) || (active&0xffffu)<world_version_limit) &&
-               (!(charge&camera) || ((active&~waiter)>>16)<world_version_limit);
+    using Count=std::uint64_t;
+    static constexpr Count waiter=Count{1}<<63;
+    inline static std::atomic<Count> active_{};
+    inline static std::atomic<std::uint32_t> wake_{};
+    Count charge_{};
+    static constexpr Count field_mask=1023;
+    static_assert(world_version_limit+1<=field_mask);
+    static bool available(Count active,Count charge) noexcept {
+        // The EE is the only writer that can increase these counts. A
+        // candidate sum cannot carry from one field to the next.
+        const auto next=(active&~waiter)+charge;
+        return (next&field_mask)<=world_version_limit && ((next/camera)&field_mask)<=world_version_limit &&
+            ((next/animation)&field_mask)<=world_version_limit && (next/span)<=parameter_limit;
     }
     void release() noexcept {
-        if(charge_ && (active_.fetch_sub(charge_,std::memory_order_release)&waiter))
-            queue::notify(active_);
+        if(charge_ && (active_.fetch_sub(charge_,std::memory_order_release)&waiter)) {
+            wake_.fetch_add(1,std::memory_order_release);
+            queue::notify(wake_);
+        }
     }
 public:
-    static constexpr unsigned geometry=1, camera=1u<<16, both=geometry|camera;
+    static constexpr Count geometry=1,camera=Count{1}<<16,animation=Count{1}<<30,span=Count{1}<<40;
+    static constexpr Count parameter_limit=world_version_limit*at1_geometry::WorldModelMeshes::capacity;
+    static constexpr Count opaque=geometry+camera+animation+span*at1_geometry::WorldModelMeshes::capacity;
     WorldResourceCredit()=default;
     WorldResourceCredit(WorldResourceCredit &&other) noexcept : charge_(std::exchange(other.charge_,0)) {}
     WorldResourceCredit &operator=(WorldResourceCredit &&other) noexcept {
@@ -271,30 +283,28 @@ public:
         return *this;
     }
     ~WorldResourceCredit(){release();}
-    bool try_acquire(unsigned charge) noexcept {
+    bool try_acquire(Count charge) noexcept {
         if(charge_)return true;
         if(!available(active_.load(std::memory_order_acquire),charge))return false;
-        // Only the EE acquires. The render consumer can only free resources.
         active_.fetch_add(charge,std::memory_order_relaxed);
         charge_=charge;
         return true;
     }
-    void acquire(unsigned charge) {
+    void acquire(Count charge) {
         if(try_acquire(charge))return;
         const hitch_history::Scope pressure("world-resource-limit","ee",frame_count(),charge,world_version_limit);
         const tail_trace::Scope stall("ee-world-lease-wait",frame_count(),charge);
         queue::render().flush();
-        auto seen=active_.fetch_or(waiter,std::memory_order_acq_rel)|waiter;
-        while(!available(seen,charge)) {
-            queue::wait(active_,seen);
-            seen=active_.load(std::memory_order_acquire);
+        active_.fetch_or(waiter,std::memory_order_acq_rel);
+        for(;;) {
+            const auto seen=wake_.load(std::memory_order_acquire);
+            if(try_acquire(charge))break;
+            queue::wait(wake_,seen);
         }
         active_.fetch_and(~waiter,std::memory_order_relaxed);
-        active_.fetch_add(charge,std::memory_order_relaxed);
-        charge_=charge;
     }
 };
-using WorldPayload=std::variant<WorldDrawSubmission,WorldBatchSubmission,
+using WorldPayload=std::variant<WorldDrawSubmission,
     FieldPlacementRun,ActorPlacementRun,RoomPlacementRun,screen_source::Draw,
     screen_source::TriangleRun,scene_source::WorldMaterial,RoomSelection>;
 struct WorldWork : WorldResourceCredit, WorldPayload {
@@ -302,13 +312,13 @@ struct WorldWork : WorldResourceCredit, WorldPayload {
 };
 template<class T>
 struct WorldVersion final : private WorldResourceCredit {
-    explicit WorldVersion(std::shared_ptr<const T> value,unsigned charge) : resource(std::move(value)) {
+    explicit WorldVersion(std::shared_ptr<const T> value,std::uint64_t charge) : resource(std::move(value)) {
         acquire(charge);
     }
     std::shared_ptr<const T> resource; // destroy the asset before returning its credit
 };
 template<class T>
-std::shared_ptr<const WorldVersion<T>> publish_world_version(std::shared_ptr<const T> resource,unsigned charge) {
+std::shared_ptr<const WorldVersion<T>> publish_world_version(std::shared_ptr<const T> resource,std::uint64_t charge) {
     // The source index is weak. The last outstanding ordered draw releases
     // the old version even if no further publications ever arrive.
     static std::unordered_map<const T *,std::weak_ptr<const WorldVersion<T>>> versions;
@@ -439,7 +449,7 @@ bool submit_world_work(authored_scene::transport::WorkStream<Capacity,Work> &str
     if (!deferred && g_field_placements.ring) finish_field_placements();
     // Immutable resource preparations and completed draws share source order.
     const auto stamp=world_stamp(kind);
-    if constexpr(std::is_same_v<Work,WorldWork>)owned.acquire(WorldResourceCredit::both);
+    if constexpr(std::is_same_v<Work,WorldWork>)owned.acquire(WorldResourceCredit::opaque);
     for (;;) {
         const auto status=stream.try_publish(stamp,std::move(owned),[=](const auto &ticket) noexcept {
             try {
@@ -487,22 +497,6 @@ void draw_model_member(const WorldBatchSubmission &work,unsigned i,std::uint64_t
     draw.placement_visual=draw.material_only ? work.material_visual : work.visual;
     g_visual_owners.publish(draw,work.time,scene);
     draw_world(draw,raster);
-}
-
-bool submit_world_batch(Cpu &,unsigned,at1_geometry::WorldModelBatch &&draws) {
-    if(!gpu_on() || !draws.size() ||
-       (draws.has_geometry() && (!scene_source::valid(draws.camera) || !scene_source::finite(draws.model))))return false;
-    auto visual=draws.has_geometry() ? field_camera::visual_snapshot(draws.camera) : nullptr;
-    auto material_visual=draws.has_material_only() ? field_camera::visual_snapshot({}) : nullptr;
-    WorldBatchSubmission work{std::move(draws),visual_time(),std::move(visual),std::move(material_visual)};
-    if(!queue::active()) {
-        if(tail_trace::range().first)draw_trace::begin_source(last_draw_seal+1);
-        const draw_trace::Current trace(draw_trace::source_frame);
-        const auto scene=world_stamp(0).scene;
-        for(unsigned i=0;i<work.draws.size();++i)draw_model_member(work,i,scene,true);
-        return true;
-    }
-    return submit_world_work(g_world_draws,0,WorldWork{std::move(work)});
 }
 
 void draw_member(const FieldPlacementRun &run,std::size_t index,bool raster,
@@ -827,6 +821,17 @@ struct RoomRange {
     std::optional<at1_geometry::WorldRoomRoster::Binding> binding;
     std::size_t next{};
 };
+struct QueuedModelBatch {
+    authored_scene::transport::Stamp stamp;
+    WorldResourceCredit parameters;
+    std::shared_ptr<const WorldVersion<at1_geometry::WorldModelMeshes>> meshes;
+    std::shared_ptr<const WorldVersion<scene_source::WorldAnimation>> animation;
+    std::shared_ptr<const WorldVersion<scene_source::VisualWorldState>> camera;
+    WorldBatchSubmission work; // destroyed before its transport reservations
+    std::size_t next{};
+};
+constexpr unsigned model_batch_marker=0xfffffffdu;
+static_assert(sizeof(QueuedModelBatch)<=sizeof(QueuedSampledPrimitive));
 struct QueuedRetainedBatch {
     authored_scene::transport::Stamp stamp;
     std::shared_ptr<const WorldVersion<at1_geometry::WorldBatchLease>> batch;
@@ -848,7 +853,7 @@ struct WithMaterial {
     bool applied{};
 };
 // Each primitive, material or number operand lives as long as its ordered command.
-using FifoPayload=std::variant<std::monostate,QueuedNumbers,QueuedPrimitive,QueuedSampledPrimitive,QueuedHudPrimitive,QueuedMaterial,RoomRange,QueuedUi,QueuedRetainedBatch,
+using FifoPayload=std::variant<std::monostate,QueuedNumbers,QueuedPrimitive,QueuedSampledPrimitive,QueuedHudPrimitive,QueuedMaterial,RoomRange,QueuedUi,QueuedRetainedBatch,QueuedModelBatch,
     WithMaterial<RoomRange>,WithMaterial<QueuedRetainedBatch>>;
 static_assert(sizeof(FifoPayload)<=sizeof(std::optional<QueuedPicture>));
 std::vector<FifoPayload> g_fifo_payloads;
@@ -897,6 +902,35 @@ void post_world_operand(unsigned marker,T draw) {
     }
 }
 
+bool submit_world_batch(Cpu &,unsigned,at1_geometry::WorldModelBatch &&draws) {
+    if(!gpu_on() || !draws.size() ||
+       (draws.has_geometry() && (!scene_source::valid(draws.camera) || !scene_source::finite(draws.model))))return false;
+    auto visual=draws.has_geometry() ? field_camera::visual_snapshot(draws.camera) : nullptr;
+    // A material-only record has the default, zero-time camera. Its detached
+    // cut has no update channel and is identical for every such record.
+    static const auto material_camera=std::make_shared<const scene_source::VisualWorldState>(
+        scene_source::VisualWorldState{{},{},{},std::make_shared<const visual_state::CameraCurve>(
+            scene_source::Camera{},scene_source::Camera{},true)});
+    auto material_visual=draws.has_material_only() ? material_camera : nullptr;
+    WorldBatchSubmission work{std::move(draws),visual_time(),std::move(visual),std::move(material_visual)};
+    if(!queue::active()) {
+        if(tail_trace::range().first)draw_trace::begin_source(last_draw_seal+1);
+        const draw_trace::Current trace(draw_trace::source_frame);
+        const auto scene=world_stamp(0).scene;
+        for(unsigned i=0;i<work.draws.size();++i)draw_model_member(work,i,scene,true);
+        return true;
+    }
+    if(queue::role()!=queue::Role::Emulation)return false;
+    finish_field_placements();
+    QueuedModelBatch draw{world_stamp(0),{},
+        publish_world_version(work.draws.mesh_block(),WorldResourceCredit::geometry),
+        publish_world_version(work.draws.animation,WorldResourceCredit::animation),
+        publish_world_version(work.visual,WorldResourceCredit::camera),std::move(work)};
+    draw.parameters.acquire(WorldResourceCredit::span*draw.work.draws.spans().capacity());
+    post_fifo_payload({queue::kWorldScene,0,model_batch_marker},std::move(draw));
+    return true;
+}
+
 bool submit_world_retained(Cpu &,unsigned,const std::shared_ptr<const at1_geometry::WorldBatchLease> &lease,
                            const scene_source::Camera &camera,std::uint64_t frame) {
     if(!gpu_on() || !lease || !frame || !scene_source::valid(camera))return false;
@@ -909,7 +943,9 @@ bool submit_world_retained(Cpu &,unsigned,const std::shared_ptr<const at1_geomet
     }
     if(queue::role()!=queue::Role::Emulation)return false;
     finish_field_placements();
-    QueuedRetainedBatch draw{world_stamp(0),publish_world_version(lease,WorldResourceCredit::geometry),
+    const auto charge=WorldResourceCredit::geometry+WorldResourceCredit::span*lease->parameter_rows()+
+        (lease->has_animation() ? WorldResourceCredit::animation : 0);
+    QueuedRetainedBatch draw{world_stamp(0),publish_world_version(lease,charge),
         publish_world_version(std::move(visual),WorldResourceCredit::camera),camera,frame};
     post_world_operand(retained_batch_marker,std::move(draw));
     return true;
@@ -974,7 +1010,7 @@ bool submit_screen_resource(T owned) {
     const auto stamp=world_stamp(0);
     auto &ring=queue::render();
     WorldWork work{std::move(owned)};
-    if(auto *prefix=pending_material(stamp);prefix && work.try_acquire(WorldResourceCredit::both)) {
+    if(auto *prefix=pending_material(stamp);prefix && work.try_acquire(WorldResourceCredit::opaque)) {
         WorldWork *stored{};
         const auto status=g_world_draws.try_publish(stamp,std::move(work),[&](const auto &ticket) noexcept {
             return ring.replace_deferred(pending_material_receipt,{queue::kWorldScene,0,0,ticket});
@@ -1172,6 +1208,27 @@ T &world_operand(FifoPayload &slot,authored_scene::transport::Stamp stamp) {
     return joined.draw;
 }
 
+Delivery consume_model_batch(const queue::Header &header,SourceDeadline deadline) {
+    if(header.bytes || header.arg0)throw std::logic_error("invalid model batch marker");
+    auto &slot=g_fifo_payloads.at(queue::render().front_slot());
+    auto &batch=std::get<QueuedModelBatch>(slot);
+    const auto stamp=world_stamp(0);
+    if(batch.stamp.scene!=stamp.scene) {
+        slot.emplace<std::monostate>();
+        return Delivery::stale;
+    }
+    const auto count=batch.work.draws.size();
+    if(auto *trace=draw_trace::current;trace && !batch.next && count>1) {
+        ++trace->world_batches;trace->world_batch_draws+=count;
+    }
+    const bool raster=batch.stamp.layout==stamp.layout;
+    const auto status=draw_members(count,batch.next,deadline,[&](auto i) {
+        draw_model_member(batch.work,unsigned(i),stamp.scene,raster);
+    });
+    if(status==Delivery::delivered)slot.emplace<std::monostate>();
+    return status;
+}
+
 Delivery consume_retained_batch(const queue::Header &header,SourceDeadline deadline) {
     if(header.bytes || header.arg0)throw std::logic_error("invalid retained batch marker");
     auto &slot=g_fifo_payloads.at(queue::render().front_slot());
@@ -1226,6 +1283,7 @@ Delivery consume_room_range(const queue::Header &header,SourceDeadline deadline)
 Delivery consume_world_geometry(const queue::Header &header,const std::uint8_t *payload,SourceDeadline deadline) {
     using namespace authored_scene::transport;
     if(header.arg1==room_range_marker)return consume_room_range(header,deadline);
+    if(header.arg1==model_batch_marker)return consume_model_batch(header,deadline);
     if(header.arg1==retained_batch_marker)return consume_retained_batch(header,deadline);
     if (header.bytes!=sizeof(Ticket) || header.arg1>std::variant_size_v<WorldPreparation>)
         throw std::logic_error("invalid world scene marker");
@@ -1240,12 +1298,6 @@ Delivery consume_world_geometry(const queue::Header &header,const std::uint8_t *
             if(const auto *world=std::get_if<WorldDrawSubmission>(&work.group)) {
                 g_visual_owners.publish(world->draws,world->time,work.stamp.scene);
                 draw_world(world->draws,raster);
-            } else if(const auto *batch=std::get_if<WorldBatchSubmission>(&work.group)) {
-                const auto count=batch->draws.size();
-                if(trace && !next && count>1){++trace->world_batches;trace->world_batch_draws+=count;}
-                return draw_members(count,next,deadline,[&](auto i) {
-                    draw_model_member(*batch,unsigned(i),work.stamp.scene,raster);
-                });
             } else {
                 const auto placements=[&](const auto &run,bool field) {
                     const auto count=member_count(run);
