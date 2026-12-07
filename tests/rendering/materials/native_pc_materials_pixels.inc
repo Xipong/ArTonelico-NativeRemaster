@@ -936,7 +936,7 @@ void map_ordered_feedback() {
         {0x400082e7u,425,-3,8}, // alpha 64: straddles the three low thresholds
         {0xb4ffff00u,424,7,-2}, // depth reject in shared covered areas
         {0xd304d020u,425,4,0}, // later primitive at equal Z
-        {0x000b91cdu,426,-1,-3}, // CT32 updates alpha, but writes neither RGB nor Z
+        {0x000b91cdu,426,-1,-3}, // zero alpha writes Z at AREF=0 even when CT24 color is a no-op
     };
     const auto ordered_pipeline=g_gpu.map_ordered_pipeline;
     const bool local=g_gpu.map_ordered_local;
@@ -954,7 +954,7 @@ void map_ordered_feedback() {
         const unsigned meshes=series ? 4u : 1u;
         // The equal-depth pair and the FB_ONLY layers straddle different AREFs.
         // Leave the separate fork/resume control at its original threshold.
-        const unsigned aref=series ? 64 : paletted ? 193 : format==PSMCT24 ? 63 : 65;
+        const unsigned aref=series ? 64 : paletted ? 193 : format==PSMCT32 ? 65 : zfmt==PSMZ16 ? 63 : 0;
         const auto render_map=[&](bool ordered,bool pause_device=false,bool fold=false,bool mixed=false,bool unpaired=false) {
             initialize(format,width,height,zfmt);
             g_gpu.map_ordered_pipeline=ordered ? ordered_pipeline : nullptr;
