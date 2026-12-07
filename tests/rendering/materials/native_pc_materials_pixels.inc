@@ -2998,6 +2998,61 @@ void rectangle_feedback_pixels() {
     std::puts("PASS World feedback rectangles: 21 list/strip/fan RGBA/D32 comparisons, including folded, clipped, mirrored, sheared, perspective and near-crossing geometry.");
 }
 
+template<class Render>
+void measure_world_frames(unsigned warmup,unsigned samples,unsigned instances,unsigned materials,
+                          std::string_view scene,Render render_frame) {
+    constexpr unsigned batch=4;
+    for(unsigned i=0;i<warmup;++i) {for(unsigned j=0;j<batch;++j)render_frame();fence();}
+    std::cout<<"WORLD_WORKLOAD width=2560 height=1440 meshes="<<instances<<" materials="<<materials<<" triangles="<<2*instances<<" scene="<<scene<<" batch="<<batch
+        <<" warmup="<<warmup<<" samples="<<samples<<" readback=0\n";
+    world_color_copies=world_depth_copies=world_raster_draws=world_passes=world_field_passes=world_compute_dispatches=0;
+    world_color_copy_bytes=world_depth_copy_bytes=0;pc_material_draws=0;
+    pc_track_materials=measure_world=true;
+    for(unsigned j=0;j<batch;++j)render_frame();
+    fence();
+    pc_track_materials=measure_world=false;
+    std::cout<<"WORLD_COUNTS frames="<<batch<<" color_copies="<<world_color_copies<<" depth_copies="<<world_depth_copies
+        <<" color_bytes="<<world_color_copy_bytes<<" depth_bytes="<<world_depth_copy_bytes
+        <<" raster_draws="<<world_raster_draws<<" passes="<<world_passes
+        <<" field_passes="<<world_field_passes<<" dispatches="<<world_compute_dispatches
+        <<" pc_material_draws="<<pc_material_draws<<'\n';
+    const auto cpu_time=[] {
+        timespec stamp{};
+        need(clock_gettime(CLOCK_THREAD_CPUTIME_ID,&stamp)==0,"World recording thread CPU clock");
+        return stamp.tv_sec*1000.+stamp.tv_nsec/1e6;
+    };
+    using Ms=std::chrono::duration<double,std::milli>;
+    struct FrameTiming {
+        At1VkSubmissionIndex first{},last{};
+        double wall_ms{},cpu_ms{};
+    };
+    for(unsigned i=0;i<samples;++i) {
+        std::array<FrameTiming,batch> frames{};
+        const auto batch_start=std::chrono::steady_clock::now();
+        for(auto &frame:frames) {
+            frame.first=last_submission+1;
+            const auto start_cpu=cpu_time();
+            const auto start=std::chrono::steady_clock::now();
+            render_frame();
+            const auto submitted=std::chrono::steady_clock::now();
+            frame.cpu_ms=cpu_time()-start_cpu;
+            frame.wall_ms=Ms(submitted-start).count();
+            frame.last=last_submission;
+            need(frame.last>=frame.first,"World frame must submit");
+        }
+        const auto fence_start=std::chrono::steady_clock::now();
+        fence();
+        const auto completed=std::chrono::steady_clock::now();
+        // Keep logging outside the measured frame and the four-frame batch.
+        for(const auto &frame:frames)
+            std::cout<<"WORLD_FRAME "<<frame.first<<' '<<frame.last<<' '
+                <<frame.wall_ms<<' '<<frame.cpu_ms<<'\n';
+        std::cout<<"WORLD_BATCH "<<batch<<' '<<Ms(completed-batch_start).count()
+            <<' '<<Ms(completed-fence_start).count()<<'\n';
+    }
+    at1VkFinishQueueTiming(g_device);
+}
+
 void benchmark(unsigned warmup,unsigned samples,unsigned instances,bool check_pixels=false) {
     initialize(PSMCT24,2560,1440);
     need(at1VkTextureGetWidth(SC.gen->color)==2560 && at1VkTextureGetHeight(SC.gen->color)==1440,
@@ -3039,38 +3094,6 @@ void benchmark(unsigned warmup,unsigned samples,unsigned instances,bool check_pi
         std::cout<<"WORLD_PIXELS color="<<color.key()<<" d32="<<depth.key()<<'\n';
         return;
     }
-    constexpr unsigned batch=4;
-    for(unsigned i=0;i<warmup;++i) {for(unsigned j=0;j<batch;++j)render_frame();fence();}
-    std::cout<<"WORLD_WORKLOAD width=2560 height=1440 meshes="<<instances<<" materials="<<std::min(instances,64u)<<" triangles="<<2*instances<<" batch="<<batch
-        <<" warmup="<<warmup<<" samples="<<samples<<" readback=0\n";
-    world_color_copies=world_depth_copies=world_raster_draws=world_passes=world_field_passes=world_compute_dispatches=0;
-    world_color_copy_bytes=world_depth_copy_bytes=0;pc_material_draws=0;
-    pc_track_materials=measure_world=true;
-    for(unsigned j=0;j<batch;++j)render_frame();
-    fence();
-    pc_track_materials=measure_world=false;
-    std::cout<<"WORLD_COUNTS frames="<<batch<<" color_copies="<<world_color_copies<<" depth_copies="<<world_depth_copies
-        <<" color_bytes="<<world_color_copy_bytes<<" depth_bytes="<<world_depth_copy_bytes
-        <<" raster_draws="<<world_raster_draws<<" passes="<<world_passes
-        <<" field_passes="<<world_field_passes<<" dispatches="<<world_compute_dispatches
-        <<" pc_material_draws="<<pc_material_draws<<'\n';
-    for(unsigned i=0;i<samples;++i) {
-        const auto cpu_time=[] {
-            timespec stamp{};
-            need(clock_gettime(CLOCK_THREAD_CPUTIME_ID,&stamp)==0,"World recording thread CPU clock");
-            return stamp.tv_sec*1000.+stamp.tv_nsec/1e6;
-        };
-        const auto before_submission=last_submission;
-        const auto start_cpu=cpu_time();
-        const auto start=std::chrono::steady_clock::now();
-        for(unsigned j=0;j<batch;++j)render_frame();
-        const auto submitted=std::chrono::steady_clock::now();
-        const auto cpu_ms=cpu_time()-start_cpu;fence();
-        const auto completed=std::chrono::steady_clock::now();
-        std::cout<<"WORLD_RANGE "<<(before_submission+1)<<" "<<last_submission<<'\n';
-        using Ms=std::chrono::duration<double,std::milli>;
-        std::cout<<"WORLD_SAMPLE "<<Ms(submitted-start).count()/batch<<' '<<Ms(completed-start).count()/batch
-            <<' '<<cpu_ms/batch<<'\n';
-    }
+    measure_world_frames(warmup,samples,instances,std::min(instances,64u),"dense",render_frame);
 }
 } // namespace pc_material_test

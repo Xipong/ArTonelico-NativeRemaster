@@ -1,3 +1,4 @@
+#include <fstream>
 #include <ctime>
 #include <semaphore>
 #include "../../native_ink_reference.hpp"
@@ -227,7 +228,9 @@ extern "C" At1VkBool __wrap_at1VkDeviceHasFeature(At1VkDevice device,At1VkFeatur
 
 static At1VkTexture measured_sprite_target{};
 static unsigned sprite_color_copies{};
+#include "../materials/battle_gpu_work.inc"
 static void count_world_copy(const At1VkTexelCopyTextureInfo *b,const At1VkExtent3D *n) {
+    battle_copy_image(b,n);
     if (!measure_world)return;
     const auto format=at1VkTextureGetFormat(b->texture);
     const auto bytes=std::uint64_t(n->width)*n->height*n->depthOrArrayLayers*4;
@@ -293,6 +296,8 @@ extern "C" At1VkRenderPass __wrap_at1VkEncoderBeginColorInputsPass(At1VkEncoder 
         const At1VkRenderPassDescriptor *desc,std::uint32_t inputs) {
     const auto pass=__real_at1VkEncoderBeginColorInputsPass(encoder,desc,inputs);
     covered_field_pass=nullptr;
+    if (battle_gpu_work && pass) ++battle_gpu_work->passes;
+    if (capture_indirect_calls) captured_pass_encoder=encoder;
     if (measure_world && pass) {
         ++world_local_feedback_passes;
         ++world_passes;
@@ -303,6 +308,8 @@ extern "C" At1VkRenderPass __wrap_at1VkEncoderBeginColorInputPass(At1VkEncoder e
     observe_sprite_pass(desc);
     const auto pass=__real_at1VkEncoderBeginColorInputPass(encoder,desc);
     covered_field_pass=nullptr;
+    if (battle_gpu_work && pass) ++battle_gpu_work->passes;
+    if (capture_indirect_calls) captured_pass_encoder=encoder;
     if (pass && desc && desc->colorAttachmentCount==2 &&
         at1VkTextureGetFormat(desc->colorAttachments[0].view)==At1VkTextureFormat_R32Uint) {
         covered_field_pass=pass;
@@ -331,12 +338,15 @@ extern "C" At1VkRenderPass __wrap_at1VkEncoderBeginRenderPass(At1VkEncoder encod
         world_feedback_gathers+=name=="native World feedback gather";
     }
     if(capture_indirect_calls)captured_pass_encoder=encoder;
-    return source_field_begin_pass(encoder,desc);
+    const auto pass=source_field_begin_pass(encoder,desc);
+    if (battle_gpu_work && pass) ++battle_gpu_work->passes;
+    return pass;
 }
 extern "C" void __real_at1VkRenderPassDrawWithState(At1VkRenderPass,const At1VkRenderDrawState *,
         std::uint32_t,std::uint32_t,std::uint32_t,std::uint32_t);
 extern "C" void __wrap_at1VkRenderPassDrawWithState(At1VkRenderPass pass,const At1VkRenderDrawState *state,
         std::uint32_t vertices,std::uint32_t instances,std::uint32_t first,std::uint32_t base_instance) {
+    battle_direct_draw(pass,vertices,instances);
     covered_field_draws+=pass && pass==covered_field_pass;
     world_raster_draws+=measure_world;
     witness_map_feedback_draw(state);
@@ -346,6 +356,7 @@ extern "C" void __wrap_at1VkRenderPassDrawWithState(At1VkRenderPass pass,const A
 extern "C" void __real_at1VkRenderPassDrawIndirectWithState(At1VkRenderPass,const At1VkRenderDrawState *,At1VkBuffer,std::uint64_t,std::uint32_t);
 extern "C" void __wrap_at1VkRenderPassDrawIndirectWithState(At1VkRenderPass pass,const At1VkRenderDrawState *state,
         At1VkBuffer arguments,std::uint64_t offset,std::uint32_t count) {
+    if (battle_gpu_work && pass) ++battle_gpu_work->indirect_calls;
     if(capture_indirect_calls)capture_indirect_calls->push_back({captured_pass_encoder,arguments,{},offset,0,count});
     world_raster_draws+=measure_world;
     witness_map_feedback_draw(state);
@@ -356,6 +367,7 @@ extern "C" void __real_at1VkRenderPassDrawIndirectCountWithState(At1VkRenderPass
         At1VkBuffer,std::uint64_t,At1VkBuffer,std::uint64_t,std::uint32_t);
 extern "C" void __wrap_at1VkRenderPassDrawIndirectCountWithState(At1VkRenderPass pass,const At1VkRenderDrawState *state,
         At1VkBuffer arguments,std::uint64_t offset,At1VkBuffer counts,std::uint64_t count_offset,std::uint32_t capacity) {
+    if (battle_gpu_work && pass) ++battle_gpu_work->indirect_calls;
     if(capture_indirect_calls)capture_indirect_calls->push_back({captured_pass_encoder,arguments,counts,offset,count_offset,capacity});
     world_raster_draws+=measure_world;
     witness_map_feedback_draw(state);
@@ -398,6 +410,13 @@ unsigned visibility_batches{};
 extern "C" void __real_at1VkEncoderDispatch(At1VkEncoder,const At1VkComputeDispatch *,std::size_t,const At1VkComputeUse *,std::size_t);
 extern "C" void __wrap_at1VkEncoderDispatch(At1VkEncoder encoder,const At1VkComputeDispatch *dispatches,std::size_t count,
                                               const At1VkComputeUse *uses,std::size_t use_count) {
+    if (battle_gpu_work) for (const auto &dispatch:std::span(dispatches,count)) {
+        ++battle_gpu_work->dispatches;
+        const auto groups=std::uint64_t(dispatch.workgroups[0])*dispatch.workgroups[1]*dispatch.workgroups[2];
+        battle_gpu_work->workgroups+=groups;
+        if (dispatch.pipeline==ps2::renderer::gpu::hw::g_gpu.world_indirect_compute)
+            battle_gpu_work->cull_workgroups+=groups;
+    }
     if(measure_world) {
         world_compute_dispatches+=count;
         for (const auto &dispatch:std::span(dispatches,count))
@@ -2657,6 +2676,7 @@ void scene_fork_recycled_color_fixture() {
 #include "native_surface_capture_pixels.inc"
 #endif // AT1_NATIVE_PC_ONLY
 #include "../materials/native_pc_materials_pixels.inc"
+#include "../materials/battle_effects_bench.inc"
 #ifndef AT1_NATIVE_PC_ONLY
 #include "../materials/native_pc_batching_pixels.inc"
 #include "../materials/native_pc_geometry_pixels.inc"
@@ -2759,6 +2779,19 @@ int main(int argc,char **argv) try {
     }
     if (argc==2 && std::string_view(argv[1])=="native-pc-rectangle-feedback") {
         hw::pc_material_test::rectangle_feedback_pixels();
+        return 0;
+    }
+    if (argc==4 && (std::string_view(argv[1])=="battle-effects-work" ||
+                    std::string_view(argv[1])=="battle-effects-work-control")) {
+        hw::pc_material_test::battle_effects_bench(argv[2],argv[3],0,0,true,
+            std::string_view(argv[1])=="battle-effects-work-control");
+        return 0;
+    }
+    if ((argc==4 || argc==6) && std::string_view(argv[1])=="battle-effects-bench") {
+        const auto warmup=argc==6 ? std::stoul(argv[4]) : 0ul;
+        const auto samples=argc==6 ? std::stoul(argv[5]) : 0ul;
+        need(argc==4 || (warmup && warmup<=20 && samples && samples<=100),"bounded battle benchmark sample counts");
+        hw::pc_material_test::battle_effects_bench(argv[2],argv[3],warmup,samples);
         return 0;
     }
     if (argc==3 && std::string_view(argv[1])=="native-pc-world-pixels") {

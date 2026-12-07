@@ -182,7 +182,8 @@ def main():
     wraps = ('at1VkEncoderBeginRenderPass', 'at1VkEncoderBeginColorInputPass', 'at1VkEncoderBeginColorInputsPass',
              'at1VkSubmit', 'at1VkEncoderCopyTextureToTexture', 'at1VkEncoderCopyTexturePair', 'at1VkEncoderCopyTextureTriple',
              'at1VkDeviceGetLimits', 'at1VkDeviceHasFeature',
-             'at1VkEncoderDispatch', 'at1VkRenderPassDrawWithState',
+             'at1VkEncoderDispatch', 'at1VkRenderPassDraw', 'at1VkRenderPassDrawWithState',
+             'at1VkEncoderClearRenderRectangles', 'at1VkEncoderCopyBufferToBuffer',
              'at1VkRenderPassDrawIndirectWithState', 'at1VkRenderPassDrawIndirectCountWithState',
              'at1VkDeviceCreateRenderPipeline','at1VkCreateRasterMaterial')
     if not args.pc_material_only:
