@@ -951,6 +951,86 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
              "first visual sample takes the submitted physical room");
         reset_physical_prefix();
 
+        // Freeze the actual Qmap as source feedback, then move one World
+        // actor over that input without a Field or World prefix in either tape.
+        {
+            const auto freeze=at1VkBeginEncoding(g_device);
+            auto &z=*LV.replay_scratch.planes->depth_owner;
+            auto background=std::make_shared<OwnedScene::Seed>();
+            need(background->prepare(g_device,{width,height,1},{{},false}),"allocate frozen input planes");
+            z.ensure_integer(freeze,width,height,room_window->depth());
+            copy_seed_attachments(freeze,{width,height,1},{{{room_window->color(),background->color},
+                {z.integer,background->exact},{room_window->depth(),background->depth}}});
+            background->exact_float_view=z.exact_float_view;
+            background->z16_range=z.z16_range;background->z24_range=z.z24_range;
+            background->authority=z.authority;
+            read(freeze,*visual_target,&z);
+
+            auto moved=actor;
+            moved.model[3][0]=6.f;
+            gpu::draw_world_geometry(state,moved);
+            const auto moving_node=LV.ops.back().world;
+            submitted();
+            auto left=make_scene(),right=make_scene();
+            left->seed=right->seed=background;
+            right->actions.back()=OwnedScene::World{moving_node};
+            const auto exact_left=room_paint(*left);
+            const auto draw=[&](const OwnedScene *prior) {
+                const auto begin=rgba_z_copy_bytes;
+                measure_world=true;
+                const auto pixels=room_paint(*right,prior);
+                measure_world=false;
+                return std::pair{pixels,rgba_z_copy_bytes-begin};
+            };
+            const auto [exact_right,full_bytes]=draw(nullptr);
+            need(exact_left!=exact_right && full_bytes>=plane*12,"full seeded pose must move across the background");
+            need(room_paint(*left)==exact_left,"return to the first seeded pose");
+            const auto [patched,patch_bytes]=draw(left.get());
+            const auto changed=right->changed_bounds(*room_window);
+            std::cout<<"[visual-source-seed] pixels="<<plane<<" full_copy_bytes="<<full_bytes
+                     <<" over_copy_bytes="<<patch_bytes<<" exact="<<(patched==exact_right)<<'\n';
+            need(patched==exact_right && patch_bytes<full_bytes && changed,
+                 "repair the vacated actor and draw its new pose with fewer attachment transfers");
+            const auto [x,y,w,h]=*changed;
+            for(unsigned i=0;i<plane;++i)if(i%width<x || i%width>=x+w || i/width<y || i/width>=y+h)
+                for(unsigned p=0;p<3;++p)need(exact_left[i+p*plane]==exact_right[i+p*plane],
+                    "published damage must enclose every changed color and depth sample");
+
+            // Another visual output can overwrite shared R32 while the
+            // first target still owns its color and D32. Give it different Z.
+            const auto other=make_gen(width,height,width,height);
+            const auto other_window=visual::VisualTarget::retain({1,width,height},other->id,
+                other->color,other->depth,0xffffffu);
+            auto foreign=make_scene();
+            foreign->actions.clear();
+            const auto recorder=at1VkBeginEncoding(g_device);
+            need(foreign->record_at(100,recorder,*other_window),"replace shared raw depth on a second output");
+            const auto foreign_pixels=read(recorder,*other,&z);
+            need(!std::equal(foreign_pixels.begin()+plane,foreign_pixels.begin()+2*plane,
+                             exact_left.begin()+plane),"second output replaced the seed's depth");
+            need(room_paint(*left,right.get())==exact_left,
+                 "a second output cannot corrupt pixels beyond the current actor's repair rectangle");
+
+            // A source clear certifies uniform depth without allocating Z
+            // snapshots. Change that input and compare its bounded clear
+            // against the full restore, including the old actor position.
+            auto uniform=std::make_shared<OwnedScene::Seed>();
+            at1VkTextureAddRef(background->color);
+            uniform->color=background->color;
+            uniform->known_depth=SeedDepthValue{13,true};
+            uniform->exact_float_view=uniform->z16_range=uniform->z24_range=true;
+            const auto prior_left=left;
+            left=make_scene();right=make_scene();
+            left->seed=right->seed=uniform;
+            right->actions.back()=OwnedScene::World{moving_node};
+            const auto replaced=room_paint(*left,prior_left.get());
+            need(replaced!=exact_left && !left->changed_bounds(*room_window) && room_paint(*left)==replaced,
+                 "a different frozen Z must replace the entire input even when RGBA aliases");
+            const auto uniform_right=draw(nullptr);
+            need(room_paint(*left)==replaced && draw(left.get()).first==uniform_right.first,
+                 "bounded clears restore both uniform depth planes under a moving actor");
+        }
+
         // A rapid turn changes both local part charts while the background
         // is retained. Compare the actual raster (RGBA, raw and float Z)
         // against independently recorded exact compositions on both sides

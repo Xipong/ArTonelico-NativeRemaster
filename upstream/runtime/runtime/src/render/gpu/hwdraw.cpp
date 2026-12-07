@@ -12116,6 +12116,7 @@ bool record_motion_seed(At1VkEncoder encoder,const OwnedScene::Seed &seed,
 
     // Keep the copied RGBA out of this pass. The Z-only targets are the
     // existing exclusive output and raw replay scratch, never the sources.
+    if (previous_suffix && retain_exact && !area.area()) return true;
     const auto known=*seed.known_depth;
     auto exact=AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT;
     exact.view=scratch.integer;exact.loadOp=At1VkLoadOp_Clear;exact.storeOp=At1VkStoreOp_Store;
@@ -12126,6 +12127,10 @@ bool record_motion_seed(At1VkEncoder encoder,const OwnedScene::Seed &seed,
     auto desc=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;
     desc.colorAttachmentCount=1;desc.colorAttachments=&exact;
     if(known.float_known) desc.depthStencilAttachment=&depth;
+    if(previous_suffix && retain_exact) {
+        desc.renderArea[0]=area.x;desc.renderArea[1]=area.y;
+        desc.renderArea[2]=area.w;desc.renderArea[3]=area.h;
+    }
     const auto pass=at1VkEncoderBeginRenderPass(encoder,&desc);
     if(!pass) return false;
     at1VkRenderPassEnd(pass);
@@ -12641,21 +12646,29 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         // Restored pixels extend beyond the bounds of remaining writers.
         content_bounds.reset();
     }
+    // A source feedback seed is also an immutable background. It occupies the
+    // whole chart, and its foreground begins at the first action.
     // Once this background has been painted into a completed visual slot,
     // only its suffix can have disturbed it. Reconstruct those samples
     // before the current suffix executes, including framebuffer consumers.
     const Box field_patch=use_prefix && !seed ? geometry->prefix_patch : Box{};
-    std::shared_ptr<const Seed> room_background=use_prefix ? cached_prefix->planes : world_prefix.restore;
+    const bool source_background=!physical && !cache_prefix && !world_prefix.key && !applied && seed &&
+        waves.empty() && geometry->bounded_writers && geometry->screen_writes.area()<pixels/2;
+    std::shared_ptr<const Seed> room_background=use_prefix ? cached_prefix->planes :
+        source_background ? seed : world_prefix.restore;
     std::optional<Box> previous_suffix,suffix;
-    const auto suffix_begin=cache_prefix ? geometry->field_prefix : world_prefix.key ? world_prefix.key->end() : actions.size();
-    if (!physical && (cache_prefix || world_prefix.key)) {
-        // Both captured Field and World prefixes establish the same output
-        // ownership contract. A clipped Field prefix can preserve R32 outside
-        // the repair only while the matching replay depth revision is live.
-        if (room_background && prior_room.background.lock()==room_background &&
-            (!field_patch.area() || (prior_room.depth_revision==old_depth_revision &&
-                initial->exact_float_view && initial->z24_range && !raw_depth_pending(initial->authority))))
-            previous_suffix=prior_room.suffix;
+    const auto suffix_begin=cache_prefix ? geometry->field_prefix : world_prefix.key ? world_prefix.key->end() : 0;
+    // A clipped Field prefix can preserve R32 outside the repair only
+    // while the matching replay depth revision is live.
+    if (room_background && prior_room.background.lock()==room_background &&
+        (!field_patch.area() || (prior_room.depth_revision==old_depth_revision &&
+            initial->exact_float_view && initial->z24_range && !raw_depth_pending(initial->authority))))
+        previous_suffix=prior_room.suffix;
+    if (source_background) {
+        // Screen bounds already include every raster draw. The World and
+        // Canvas recorders add their sampled footprints as they execute.
+        suffix=geometry->screen_writes;
+    } else if (!physical && (cache_prefix || world_prefix.key)) {
         suffix=Box{};
         auto n=cache_prefix ? geometry->prefix_draws : world_prefix.key->screen.size();
         for (const auto &action:actions.subspan(suffix_begin)) {
