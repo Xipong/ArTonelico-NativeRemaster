@@ -483,10 +483,11 @@ static void exercise_registered_room_qmap() {
     static scene_source::WorldRoomView room_view;
     static unsigned first_seen,count_seen;
     static std::uint64_t sample_seen;
-    at1_geometry::world_room_submit.store(+[](Cpu &,
+    at1_geometry::world_room_submit.store(+[](Cpu &,const std::shared_ptr<const at1_geometry::WorldRoomDirectory> &directory,unsigned room,
         const std::shared_ptr<const at1_geometry::WorldRoomRoster> &placements,
         const std::shared_ptr<const scene_source::Camera> &camera,unsigned first,unsigned size,
         const scene_source::WorldRoomView &view) {
+        check(directory->at(room)==placements->segments,"field room directory");
         held=placements;room_view=view;first_seen=first;count_seen=size;sample_seen=camera->sample;
         for(unsigned i=first;i<first+size;++i) {
             const auto &item=(*placements)[i];

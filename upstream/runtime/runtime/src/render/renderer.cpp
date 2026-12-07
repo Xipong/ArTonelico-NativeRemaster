@@ -52,6 +52,7 @@
 #include <sstream>
 #include <functional>
 #include <mutex>
+#include <map>
 #include <memory>
 #include <cstdio>
 #include <cstdlib>
@@ -119,31 +120,31 @@ struct RoomPlacementRun {
     scene_source::WorldRoomView view;
     std::shared_ptr<const scene_source::VisualWorldState> visual;
 };
-// A room has one spatial lifetime even when authored material callbacks split
-// it into hundreds of individually ordered segments.
+// A field registration owns all room geometry. Switching a room only indexes
+// this immutable directory. Camera samples and multibinding segment tables
+// keep their own revisions in the original command order.
 struct RoomSelection {
-    std::shared_ptr<const at1_geometry::WorldRoomSegments> room;
+    std::shared_ptr<const at1_geometry::WorldRoomDirectory> directory;
     std::shared_ptr<const scene_source::Camera> camera;
     std::shared_ptr<const scene_source::VisualWorldState> visual;
+    unsigned room{};
     std::shared_ptr<const at1_geometry::WorldRoomRoster> textures;
 };
+using RoomSection=std::pair<unsigned,unsigned>;
 struct SourceRoomSelection {
     std::uint64_t scene{};
-    std::weak_ptr<const at1_geometry::WorldRoomSegments> room;
+    std::weak_ptr<const at1_geometry::WorldRoomDirectory> directory;
     std::weak_ptr<const scene_source::Camera> camera;
     std::weak_ptr<const scene_source::VisualWorldState> visual;
-    std::vector<std::weak_ptr<const at1_geometry::WorldRoomRoster>> textures;
+    std::map<RoomSection,std::weak_ptr<const at1_geometry::WorldRoomRoster>> textures;
 } g_source_room;
 struct RenderRoomSelection {
     RoomSelection selected;
-    std::vector<std::shared_ptr<const at1_geometry::WorldRoomRoster>> textures;
+    std::map<RoomSection,std::shared_ptr<const at1_geometry::WorldRoomRoster>> textures;
     void bind(const RoomSelection &next) {
-        if(selected.room!=next.room)textures.clear();
-        selected={next.room,next.camera,next.visual,{}};
-        if(next.textures) {
-            textures.resize(next.room->size());
-            textures[next.textures->segment]=next.textures;
-        }
+        if(selected.directory!=next.directory)textures.clear();
+        selected={next.directory,next.camera,next.visual,0,{}};
+        if(next.textures)textures[{next.room,next.textures->segment}]=next.textures;
     }
 } g_render_room;
 struct RetainedWorldBatch {
@@ -757,11 +758,11 @@ struct QueuedMaterial {
     authored_scene::transport::Stamp stamp;
     scene_source::WorldMaterial material;
 };
-// Geometry leases change only when the room or camera changes. An ordered
+// Geometry bindings change only when the registry or camera changes. An ordered
 // range carries the values selected by the source at this particular draw.
 struct RoomRange {
     authored_scene::transport::Stamp stamp;
-    unsigned segment,first,count;
+    unsigned room,segment,first,count;
     scene_source::Basis billboard;
     std::uint32_t rgba;
     float fog;
@@ -792,37 +793,39 @@ void post_fifo_payload(queue::Message message,T &&value) {
     queue::render().finish_deferred(receipt);
 }
 
-bool submit_world_room(Cpu &,const std::shared_ptr<const at1_geometry::WorldRoomRoster> &roster,
+bool submit_world_room(Cpu &,const std::shared_ptr<const at1_geometry::WorldRoomDirectory> &directory,
+                       unsigned room,const std::shared_ptr<const at1_geometry::WorldRoomRoster> &roster,
                        const std::shared_ptr<const scene_source::Camera> &camera,unsigned first,
                        unsigned count,const scene_source::WorldRoomView &view) {
     if(!gpu_on() || !roster || !camera || first>roster->size() || !count ||
        count>roster->size()-first || !scene_source::finite(view.billboard))return false;
     const auto visual=field_camera::visual_snapshot(*camera);
-    if(!queue::active() || !roster->segments || view.visibility!=roster->room)
+    if(!queue::active() || !directory || room>=directory->size() || !roster->segments ||
+       (*directory)[room]!=roster->segments || view.visibility!=roster->room)
         return submit_placement_run(RoomPlacementRun{camera,roster,first,count,view,visual});
     if(queue::role()!=queue::Role::Emulation)return false;
     finish_field_placements();
     const auto stamp=world_stamp(0);
-    const bool new_room=g_source_room.scene!=stamp.scene || g_source_room.room.lock()!=roster->segments;
-    if(new_room)g_source_room.textures.clear();
-    RoomRange range{stamp,roster->segment,first,count,view.billboard,view.rgba,view.fog,view.authored_alpha,{}};
+    const bool new_directory=g_source_room.scene!=stamp.scene || g_source_room.directory.lock()!=directory;
+    if(new_directory)g_source_room.textures.clear();
+    const RoomSection section{room,roster->segment};
+    RoomRange range{stamp,room,roster->segment,first,count,view.billboard,view.rgba,view.fog,view.authored_alpha,{}};
     std::shared_ptr<const at1_geometry::WorldRoomRoster> textures;
     if(count==1 || roster->bindings.size()==1) {
         const auto index=roster->room->placement(first).binding;
         range.binding=roster->bindings[index].value();
     } else {
         // Install each immutable multi-texture table once per room version.
-        g_source_room.textures.resize(roster->segments->size());
-        if(g_source_room.textures[roster->segment].lock()!=roster)textures=roster;
+        if(g_source_room.textures[section].lock()!=roster)textures=roster;
     }
-    if(new_room || g_source_room.camera.lock()!=camera || g_source_room.visual.lock()!=visual || textures) {
-        if(!submit_world_work(g_world_draws,0,WorldWork{RoomSelection{roster->segments,camera,visual,textures}}))
+    if(new_directory || g_source_room.camera.lock()!=camera || g_source_room.visual.lock()!=visual || textures) {
+        if(!submit_world_work(g_world_draws,0,WorldWork{RoomSelection{directory,camera,visual,room,textures}}))
             return false;
         g_source_room.scene=stamp.scene;
-        g_source_room.room=roster->segments;
+        g_source_room.directory=directory;
         g_source_room.camera=camera;
         g_source_room.visual=visual;
-        if(textures)g_source_room.textures[roster->segment]=roster;
+        if(textures)g_source_room.textures[section]=roster;
     }
     post_fifo_payload({queue::kWorldScene,0,room_range_marker},std::move(range));
     return true;
@@ -1054,7 +1057,7 @@ Delivery consume_room_range(const queue::Header &header,SourceDeadline deadline)
         return Delivery::stale;
     }
     const auto &binding=g_render_room.selected;
-    const auto &segment=binding.room->at(range.segment);
+    const auto &segment=binding.directory->at(range.room)->at(range.segment);
     scene_source::WorldRoomView view{range.billboard,range.rgba,range.authored_alpha,range.fog,segment};
     if(auto *trace=draw_trace::current;trace && !range.next) {
         ++trace->placement_rosters;trace->placement_roster_draws+=range.count;
@@ -1063,7 +1066,7 @@ Delivery consume_room_range(const queue::Header &header,SourceDeadline deadline)
         view.member=range.first+unsigned(i);
         const auto &member=segment->placement(view.member);
         const auto &texture=range.binding ? *range.binding :
-            g_render_room.textures.at(range.segment)->bindings.at(member.binding).value();
+            g_render_room.textures.at({range.room,range.segment})->bindings.at(member.binding).value();
         draw_field_placement(at1_geometry::WorldRoomRoster::placement(member,texture),*binding.camera,
             binding.camera->sample,stamp.layout==range.stamp.layout,nullptr,&view,binding.visual);
     });

@@ -672,7 +672,7 @@ void room_ranges() {
     auto &ring=queue::render();
     ring.start(2048);
     queue::role()=queue::Role::Emulation;
-    auto segments=std::make_shared<at1_geometry::WorldRoomSegments>();
+    auto directory=std::make_shared<at1_geometry::WorldRoomDirectory>();
     std::vector<std::shared_ptr<const Roster>> rosters;
     for(unsigned i=0;i<3;++i) {
         std::vector<scene_source::RoomPlacement> placements(2);
@@ -681,11 +681,13 @@ void room_ranges() {
         placements[1].binding=unsigned(i!=0);
         auto r=std::make_shared<Roster>();
         r->room=std::make_shared<const scene_source::RoomVisibility>(std::move(placements));
+        auto segments=std::make_shared<at1_geometry::WorldRoomSegments>();
         r->segments=segments;
-        r->segment=i;
+        r->segment=0;
         r->bindings.push_back(Roster::Binding{10+i,{},{}});
         if(i)r->bindings.push_back(Roster::Binding{20+i,{},{}});
         segments->push_back(r->room);
+        directory->push_back(segments);
         rosters.push_back(std::move(r));
     }
     scene_source::Camera camera;
@@ -697,7 +699,7 @@ void room_ranges() {
         scene_source::WorldRoomView view{};
         view.visibility=rosters[section]->room;
         view.fog=float(i);
-        assert(at1_geometry::world_room_submit.load()(ee,rosters[section],lease,0,2,view));
+        assert(at1_geometry::world_room_submit.load()(ee,directory,section,rosters[section],lease,0,2,view));
     };
     for(unsigned i=0;i<900;++i) {
         if(i==150) {

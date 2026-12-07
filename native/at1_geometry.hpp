@@ -69,6 +69,7 @@ inline std::atomic<WorldPlacementBatchSubmit> world_placement_batch_submit{};
 // Geometry and source order belong to the room lifetime. Rebinding one
 // texture publishes only its values; queued draws retain their own version.
 using WorldRoomSegments=std::vector<std::shared_ptr<const scene_source::RoomVisibility>>;
+using WorldRoomDirectory=std::vector<std::shared_ptr<const WorldRoomSegments>>;
 struct WorldRoomRoster {
     struct Binding {
         std::uint64_t tex0;
@@ -103,7 +104,8 @@ struct WorldRoomRoster {
         return placement(p,bindings[p.binding].value());
     }
 };
-using WorldRoomSubmit=bool (*)(Cpu &,const std::shared_ptr<const WorldRoomRoster> &,
+using WorldRoomSubmit=bool (*)(Cpu &,const std::shared_ptr<const WorldRoomDirectory> &,unsigned room,
+    const std::shared_ptr<const WorldRoomRoster> &,
     const std::shared_ptr<const scene_source::Camera> &,unsigned,unsigned,const scene_source::WorldRoomView &);
 inline std::atomic<WorldRoomSubmit> world_room_submit{};
 using WorldActorSubmit=bool (*)(Cpu &,unsigned,const std::shared_ptr<const WorldPlacementRoster> &,
