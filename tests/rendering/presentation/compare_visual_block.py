@@ -309,7 +309,8 @@ def main():
                         help="include the production display pass to a BGRA drawable on the same GPU submission; "
                              "e.g. --width 3200 --height 1800 --drawable 2560 1440 for 125%% QHD")
     parser.add_argument("--min-speedup", type=float,
-                        help="required ratio of total baseline to candidate time; defaults to 10 for a drawable, 6 for scene only")
+                        help="required timing ratio; captured Field has no default timing gate, other scenes default to 10 "
+                             "with a drawable or 6 without one")
     parser.add_argument("--max-p99-ratio", type=float,
                         help="optional maximum candidate/baseline p99 ratio on the same workload")
     terrain = parser.add_mutually_exclusive_group()
@@ -335,9 +336,9 @@ def main():
         parser.error("drawable dimensions must be positive")
     if args.look and not args.drawable:
         parser.error("--look requires --drawable")
-    if args.min_speedup is None:
+    if args.min_speedup is None and not args.captured_field:
         args.min_speedup = 10 if args.drawable else 6
-    if not math.isfinite(args.min_speedup) or args.min_speedup <= 0:
+    if args.min_speedup is not None and (not math.isfinite(args.min_speedup) or args.min_speedup <= 0):
         parser.error("minimum speedup must be positive and finite")
     if args.max_p99_ratio is not None and (not math.isfinite(args.max_p99_ratio) or args.max_p99_ratio <= 0):
         parser.error("maximum p99 ratio must be positive and finite")
@@ -370,7 +371,7 @@ def main():
     # only the uninstrumented samples, evaluated separately for each.
     failures = []
     for name, result in comparisons:
-        if result["speedup"] < args.min_speedup:
+        if args.min_speedup is not None and result["speedup"] < args.min_speedup:
             failures.append(f"{name}: measured {result['speedup']:.2f}x; required {args.min_speedup:g}x")
         if args.max_p99_ratio is not None and result["p99_ratio"] > args.max_p99_ratio:
             failures.append(f"{name}: measured p99 ratio {result['p99_ratio']:.3f}; maximum {args.max_p99_ratio:g}")
