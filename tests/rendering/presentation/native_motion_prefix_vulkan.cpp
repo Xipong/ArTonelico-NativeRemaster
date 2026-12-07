@@ -273,12 +273,15 @@ extern "C" void __wrap_at1VkEncoderCopyTextureTriple(At1VkEncoder e,const At1VkT
 #endif
 static std::array<unsigned,4> sprite_clear_area{};
 static unsigned sprite_passes{};
+static std::optional<bool> sprite_clear_binds_depth;
 static void observe_sprite_pass(const At1VkRenderPassDescriptor *desc) {
     if (!measured_sprite_target || !desc || !desc->colorAttachmentCount ||
         desc->colorAttachments[0].view!=measured_sprite_target) return;
     ++sprite_passes;
-    if (desc->colorAttachments[0].loadOp==At1VkLoadOp_Clear)
+    if (desc->colorAttachments[0].loadOp==At1VkLoadOp_Clear) {
         std::copy_n(desc->renderArea,4,sprite_clear_area.begin());
+        sprite_clear_binds_depth=desc->colorAttachmentCount>1 || desc->depthStencilAttachment;
+    }
 }
 extern "C" At1VkRenderPass __real_at1VkEncoderBeginColorInputPass(At1VkEncoder,const At1VkRenderPassDescriptor *);
 extern "C" At1VkRenderPass __real_at1VkEncoderBeginColorInputsPass(At1VkEncoder,const At1VkRenderPassDescriptor *,std::uint32_t);

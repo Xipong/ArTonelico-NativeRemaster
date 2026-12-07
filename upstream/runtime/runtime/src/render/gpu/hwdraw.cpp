@@ -14684,7 +14684,6 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                 break;
             } else resolve(&g);
             g.backdrop_pixels={};
-            if (g.depth_owner)g.depth_owner->backdrop_depth_clear=false;
             // A physical resource writer replaces the previous publication.
             // Only a newly owned composition may be selected after this write.
             g.published_scene.reset();g.pending_visual.reset();g.discard_deferred();
@@ -14730,6 +14729,10 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                     ++LV.cursor;
                 }
             }
+            // A drawless color clear has no depth consumer. Binding either
+            // depth plane would add a load/store and synchronize unrelated Z.
+            const bool color_only_clear=!run_count && op.clear_color && !op.clear && !op.clear_depth;
+            if (g.depth_owner && !color_only_clear)g.depth_owner->backdrop_depth_clear=false;
             if (g.depth_owner && !g.depth_owner->pending_banks.empty()) {
                 const auto uses_depth=[&](const LOp *draw) {
                     if (draw->clear || draw->clear_depth || draw->surface_layout.depth) return true;
@@ -14896,9 +14899,9 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
             depth.depthClearValue = 0.0f;
             depth.depthStoreOp = At1VkStoreOp_Store;
             At1VkRenderPassDescriptor rd = AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;
-            rd.colorAttachmentCount = live_exact_depth ? 1u : 2u;
+            rd.colorAttachmentCount = live_exact_depth || color_only_clear ? 1u : 2u;
             rd.colorAttachments = colors;
-            rd.depthStencilAttachment = &depth;
+            rd.depthStencilAttachment = color_only_clear ? nullptr : &depth;
             // Self-sampling Screen sprites with a certified footprint read the
             // frozen image. Only their destination rectangles need attachment
             // loads/stores, even when several independent sources were hoisted.
