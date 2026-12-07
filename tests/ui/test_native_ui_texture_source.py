@@ -72,6 +72,7 @@ def run_retail_source_fixture(wide_stage, tmp_path, quad_output=None):
         '-Wno-misleading-indentation', '-Wno-unused-label', '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
         '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-fno-omit-frame-pointer', '-no-pie', '-pthread',
         '-I' + str(ROOT / 'native'), '-I' + str(ROOT / 'upstream/runtime/runtime/include'),
+        '-I' + str(ROOT / 'upstream/runtime/engine/include'),
         '-I' + str(ROOT / 'tests/rendering/resources'), '-I' + str(ROOT / 'upstream/runtime/host'),
         '-I' + str(ROOT / 'tests'),
         str(source), str(ROOT / 'native/at1_widescreen.cpp'),
