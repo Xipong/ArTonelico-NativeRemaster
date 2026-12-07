@@ -10773,14 +10773,15 @@ std::optional<scene_snapshot_batch::Rect> projected_triangle_writes(const WorldI
     using Box=scene_snapshot_batch::Rect;
     using Topology=scene_source::WorldTopology;
     const auto &mesh=*node.mesh->source;
-    if(sample.object.space==scene_source::WorldSpace::particle || !WorldSnapshotProjection::supports(state) ||
+    if(sample.object.space==scene_source::WorldSpace::particle || (node.mesh->count>24 && !model.info[1]) ||
+       !WorldSnapshotProjection::supports(state) ||
        (mesh.topology!=Topology::triangles && mesh.topology!=Topology::strip && mesh.topology!=Topology::fan))return {};
     std::optional<WorldSnapshotProjection> projection;
     if (model.info[1]) {
         if (!WorldSnapshotProjection::supports(state,model))return {};
         projection.emplace(state,model);
     } else {
-        if (node.mesh->count>24 || sample.object.space!=scene_source::WorldSpace::world || !node.mesh->unit_w ||
+        if (sample.object.space!=scene_source::WorldSpace::world || !node.mesh->unit_w ||
             !WorldSnapshotProjection::supports_field(state,camera))return {};
         projection.emplace(state,camera);
     }
