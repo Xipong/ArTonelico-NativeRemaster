@@ -153,12 +153,12 @@ uint world_source_count() {
     return world_view.metadata_words/((uint(world_view.xy_kind.z)&2u)!=0u?23u:18u);
 }
 
-ModelResult world_model_vertex(uint index) {
+ModelResult world_model_vertex(uint index, uint color_index) {
     uint count=world_source_count();
     uint stride=count*4u;
     uint at=index*4u;
     ModelVertex source=ModelVertex(world_local_vec4(at),world_local_vec4(stride+at),
-        world_local_vec4(stride*3u+at),world_local_vec4(stride*2u+at));
+        world_local_vec4(stride*3u+at),world_local_vec4(stride*2u+color_index*4u));
     ModelParameters model=world_model;
     if((model.info.w&0x80000000u)!=0u) {
         uvec2 a=world_uv_left[model.info.z].xy;

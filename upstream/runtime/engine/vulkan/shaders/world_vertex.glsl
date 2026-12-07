@@ -128,17 +128,17 @@ bool world_uniform_rgba() {
     return QMAP_BILLBOARD && (uint(world_view.xy_kind.z)&16u)!=0u;
 }
 
-WorldVertexResult world_vertex(uint index) {
+WorldVertexResult world_vertex(uint index, uint color_index) {
     WorldVertexResult result;
     if(world_has_model()) {
-        ModelResult source=world_model_vertex(index);
+        ModelResult source=world_model_vertex(index,color_index);
         result=WorldVertexResult(source.clip,source.stq,source.color*255.0,source.fog*255.0);
         result.stq=vec3(result.stq.xy*world_view.uv_transform.xy+world_view.uv_transform.zw*result.stq.z,result.stq.z);
     } else {
         uint count=world_source_count();
         result.clip=world_clip(world_local_vec4(index*4u));
         uint color=world_view.floor_info.z;
-        if(!world_uniform_rgba()) {color=world_local_word(count*16u+index);}
+        if(!world_uniform_rgba()) {color=world_local_word(count*16u+color_index);}
         result.color=unpack_source_color(color);
         result.fog=uintBitsToFloat(world_local_word(count*17u+index));
         precise vec4 source=world_local_vec4(count*12u+index*4u);
@@ -336,14 +336,22 @@ RasterVertex world_vertex_output(WorldIndex v, uint instance, uint vertex_index,
     uint second_index=world_local_word(primitive+1u);
     uint third_index=world_local_word(primitive+2u);
     uint source_index=(discrete?first_index:(rectangle?second_index:v.source));
-    bool flat_color=!world_uniform_rgba() && (setups[world_setup_base]&1u)==0u && source_index!=third_index;
-    bool extra=rectangle || discrete || flat_color;
+    bool flat_triangle=!rectangle && !discrete && !world_uniform_rgba() && (setups[world_setup_base]&1u)==0u;
+    // Field and unlit colors use only their own attribute. Fetch the
+    // provoking color with the primary vertex, without running its UV,
+    // pose or fog calculations a second time. Lit HiP still evaluates
+    // the provoking vertex with its own normal and position.
+    bool attribute_color=UNLIT_MODEL || !world_has_model();
+    uint primary_color=flat_triangle && attribute_color ? third_index : source_index;
+    bool lit_provoking=flat_triangle && !attribute_color && source_index!=third_index;
+    bool extra=rectangle || discrete || lit_provoking;
     uint other_index=(discrete?second_index:(rectangle?first_index:third_index));
     WorldVertexResult source,other;
     // Rectangles, lines and flat color share a second source evaluation.
     // Keep the full vertex program at one call site in the generated shader.
     for (uint which=0u; which<(extra?2u:1u); ++which) {
-        WorldVertexResult result=world_vertex(which==0u?source_index:other_index);
+        uint index=which==0u?source_index:other_index;
+        WorldVertexResult result=world_vertex(index,which==0u?primary_color:other_index);
         if (which==0u) source=result;
         else other=result;
     }
@@ -378,10 +386,10 @@ RasterVertex world_vertex_output(WorldIndex v, uint instance, uint vertex_index,
             if((!particle || model_clip) && source_index!=first_index) {first=world_primitive_origin(first_index);}
             if((!modeled && !particle) || model_clip) {
                 if(source_index!=second_index) {second=world_unskinned_clip(second_index);}
-                if(source_index!=third_index) {third=world_unskinned_clip(third_index);}
+                if(source_index!=third_index) {third=lit_provoking ? other.clip : world_unskinned_clip(third_index);}
             }
         }
-        if(flat_color) {source.color=other.color;}
+        if(lit_provoking) {source.color=other.color;}
         // Particles retain their vertex depth origin.
         z_origin=world_depth((particle?source.clip:first));
     }

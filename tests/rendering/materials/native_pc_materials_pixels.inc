@@ -1009,6 +1009,11 @@ void map_ordered_feedback() {
                 ctx.tex0=(1ull<<14)|(std::uint64_t(PSMT4)<<20)|(2ull<<26)|(1ull<<30)|(1ull<<34);
                 ctx.clamp=1u|(1u<<2);
             }
+            // Distinct non-provoking colors exercise flat shading for both
+            // an attribute-only program and one that must evaluate lighting.
+            const bool flat=!paletted && zfmt==PSMZ16;
+            const bool modulated=flat && format==PSMCT32;
+            if (flat) { item.source.prim&=~8u;item.state.prim=item.source.prim; }
             auto geometry=std::make_shared<scene_source::WorldGeometry>(*item.source.geometry);
             const auto corner=geometry->vertices;
             geometry->count=3*std::size(layers);
@@ -1021,12 +1026,15 @@ void map_ordered_feedback() {
                     vertex.local[1]+=layers[primitive].dy;
                 }
                 vertex.local[2]=layers[primitive].z;
-                const auto color=layers[primitive].color;
-                vertex.extra={float(color&255u),float((color>>8)&255u),float((color>>16)&255u),float(color>>24)};
+                const auto color=flat && i!=2 ? 0x034d1239u : layers[primitive].color;
+                const float scale=modulated ? 2.f : 1.f;
+                vertex.extra={float(color&255u)*scale,float((color>>8)&255u)*scale,
+                    float((color>>16)&255u)*scale,float(color>>24)*scale};
             }
             auto model=std::make_shared<scene_source::WorldModelState>();
-            model->program=6;model->camera=model->normal=identity;
-            model->clip={0,0,0,1000000};model->color={1,1,1,1};
+            model->program=modulated ? 9u : flat ? 1u : 6u;model->camera=model->normal=identity;
+            model->clip={0,0,0,1000000};model->color.fill(modulated ? 0.5f : 1.f);
+            if (flat && !modulated) model->light_color[3]={1,1,1,0};
             item.source.program=std::move(model); item.source.geometry=std::move(geometry);
             const auto draw_screen_layers=[&](unsigned x,unsigned depth) {
                 Layer ink;
