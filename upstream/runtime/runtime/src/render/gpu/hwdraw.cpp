@@ -6743,7 +6743,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
         LV.runs.resize(r0); LV.ops.resize(o0);
         refuse(why);
     };
-    std::size_t pending = r0;
+    std::size_t pending = r0, extendible_bank_end=0;
     bool pending_backdrop = false, pending_color_overwrite=false, pending_rgb_overwrite=false;
     std::size_t backdrop_at=~std::size_t(0);
     const auto emit = [&](bool snapshot, Gen *bank = nullptr,
@@ -7024,7 +7024,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
         const bool point_cells=!l.scene_rgba8 && !full_surface &&
             native_sprite_sampling::point_cells(s,r,sprite_bounds,cell_offset,cell_mirror_axes);
         // Integer depth origins and sampling charts are primitive-local.
-        const auto si=static_cast<std::uint32_t>(LV.setups.size()/kHwSetup);
+        auto si=static_cast<std::uint32_t>(LV.setups.size()/kHwSetup);
         LV.setups.resize(LV.setups.size()+kHwSetup,0);
         LV.material_sources.emplace_back();
         if(replacement)LV.material_sources.back()=replacement.image;
@@ -7132,7 +7132,24 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
                 SurfaceSampling::fixed_point : SurfaceSampling::level_zero;
         }
         if (!pipelines_ok(l)) return fail("pipeline unavailable");
-        if (LV.runs.size() == pending || !(LV.runs.back().look == l) ||
+        // A run can own consecutive triangles that sample the same external
+        // capture and use exactly one compiled setup. Extend the published
+        // operation in place: a resolve, restore, or other intervening command
+        // changes its ordinal and must never be reordered across these reads.
+        const bool external_triangles=bank_copy && ordinary && !b.wide_only && triangle &&
+            !snapshot && !band && !split_draws(l) && !l.native_compose &&
+            bank_copy->color && bank_copy->color!=SC.gen->color &&
+            bank_copy->color_resource!=SC.gen->color_resource;
+        const bool extend=external_triangles && extendible_bank_end && extendible_bank_end==LV.ops.size() &&
+            LV.ops.back().after==LV.at && LV.ops.back().src==bank_copy && LV.runs.back().look==l &&
+            std::memcmp(LV.runs.back().scissor,sc,sizeof sc)==0 &&
+            std::memcmp(w,w-kHwSetup,kHwSetup*sizeof(*w))==0;
+        if (extend) {
+            --si;
+            w-=kHwSetup;
+            LV.setups.resize(LV.setups.size()-kHwSetup);
+            LV.material_sources.pop_back();
+        } else if (LV.runs.size() == pending || !(LV.runs.back().look == l) ||
             (LV.vertices[LV.runs.back().first_vertex].si&0x3fffffffu)!=si ||
             std::memcmp(LV.runs.back().scissor, sc, sizeof sc)) {
             Run &run = LV.runs.emplace_back();
@@ -7169,9 +7186,11 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
             // A culled self-read must not materialize the preceding scene.
             if (snapshot) LV.ops.resize(first_snapshot);
             LV.vertices.resize(vertex_begin);
-            LV.runs.pop_back();
-            LV.setups.resize(std::size_t(si)*kHwSetup);
-            LV.material_sources.resize(si);
+            if (!extend) {
+                LV.runs.pop_back();
+                LV.setups.resize(std::size_t(si)*kHwSetup);
+                LV.material_sources.resize(si);
+            }
         };
         if (LV.vertices.size()==vertex_begin) {
             discard_primitive();
@@ -7284,7 +7303,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
             }
         }
         Run &run = LV.runs.back();
-        pending_depth|=LV.vertices.size()>vertex_begin && run.look.zwrite;
+        if (!extend) pending_depth|=LV.vertices.size()>vertex_begin && run.look.zwrite;
         const auto count = triangle ? 3u : 6u;
         const bool split = split_draws(run.look);
         // Split discrete cells into ordered six-vertex shapes. The uint8
@@ -7411,6 +7430,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped) {
         const bool full_exact_depth_write=solid_depth && SC.x_scale==1.f && LV.vertices.size()==vertex_begin+6 &&
             !sc[0] && !sc[1] && sc[2]==SC.width && sc[3]==SC.height;
         emit(feedback,bank_copy,band.raster); // source and destination bindings have independent ownership
+        extendible_bank_end=external_triangles ? LV.ops.size() : 0;
         if (feedback && (w[41]&kSurfaceOnlySource) && !copy_destination && primitive_kind==1)
             scene_sprite_destination(r,full_surface,sc,LV.ops.back().rect,0);
         if (snapshot) {

@@ -194,7 +194,43 @@ void offscreen_surface() {
     rectangle(got,std::vector<U>(side*side,color),x,y,side,side);
     equal(got[(y-1)*width+x],sentinel,"capture fan wrote beyond its edge");
     std::printf("capture fan: 360 triangles in %u render passes\n",passes);
-    need(passes>0 && passes<20,"independent capture triangles opened separate render passes");
+    need(passes>0 && passes<8,"independent capture triangles fragmented the render pass");
+    // Identical sampler bits do not make different capture generations
+    // interchangeable. Overlap the three layers without flushing the target:
+    // reordering A/B/A or extending either binding through its neighbor
+    // changes the resulting rings.
+    auto other=target::create(0x179ba9,1,lease->spec);
+    ps2::renderer::render_surface({other,3,turn.viewport,turn.clear,true,false});
+    constexpr U other_color=0x8038a0d8u;
+    for(auto &v:fill.vertices)v.rgba=other_color;
+    ps2::renderer::render_screen(fill);
+    ps2::renderer::g_state=material;
+    const auto square=[&](const target::Lease &capture,U inset) {
+        triangle.surface_lease=capture;
+        triangle.texture.surface=capture->color.value;
+        const U l=352+inset,t=96+inset,r=400-inset,b=144-inset;
+        const U xs[]{l,r,r,l},ys[]{t,t,b,b};
+        for(auto indices:{std::array{0,1,2},std::array{0,2,3}}) {
+            for(unsigned n=0;n<3;++n) {
+                triangle.vertices[n].x=16*xs[indices[n]];
+                triangle.vertices[n].y=16*ys[indices[n]];
+            }
+            ps2::renderer::render_screen(triangle);
+        }
+    };
+    square(lease,0); square(other,8);
+    auto &ctx=triangle.material.contexts[0];
+    ctx.fields|=source::WorldMaterialContext::scissor;
+    ctx.scissor_value=(std::uint64_t(355)<<16)|(std::uint64_t(height-1)<<48);
+    square(other,0); // Same capture, new clip: only its left strip is replaced.
+    ctx.scissor_value=material.ctx[0].scissor;
+    square(lease,16);
+    got=pixels();
+    for(U py=0;py<48;++py)for(U px=0;px<48;++px) {
+        const auto inset=std::min({px,py,47-px,47-py});
+        equal(got[(96+py)*width+352+px],px<4 || (inset>=8 && inset<16) ? other_color : color,
+              "overlapping capture draws lost their ordered surface");
+    }
     ps2::state::Writer saved;surface_state(saved);
     restore_display(nullptr);
     ps2::state::Reader input(saved.out.data(),saved.out.size());surface_state(input);
