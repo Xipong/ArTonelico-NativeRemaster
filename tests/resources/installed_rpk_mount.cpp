@@ -34,7 +34,14 @@ int main(int argc, char **argv) {
         seen[member->ordinal] = true;
     }
     if (std::ranges::find(seen, false) != seen.end()) return 1;
-#ifdef __linux__
+    expected.close();
+#ifdef _WIN32
+    // All retail parents stay pinned for the mount, including the last one.
+    // A leaf remains replaceable between reads and is checked separately below.
+    std::error_code error;
+    std::filesystem::rename(root / "fpack", root / "moved-fpack", error);
+    if (!error) return 1;
+#elif defined(__linux__)
     // Even if the replacement ancestor points at the *same* inode, a cached
     // read must still authenticate the whole path.
     std::filesystem::rename(root / "Event", root / "saved-events");
@@ -45,7 +52,6 @@ int main(int argc, char **argv) {
     std::filesystem::rename(root / "saved-events", root / "Event");
     if (*layout.archive_resource(*entry) != disk) return 1;
 #endif
-    expected.close();
     const auto leaf = root / "Event/1.evd";
     std::filesystem::rename(leaf, root / "original.evd");
     {
