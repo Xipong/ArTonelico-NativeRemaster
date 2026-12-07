@@ -2755,7 +2755,8 @@ bool logical_source_step(std::span<const LOp> suffix,std::uint32_t upto) noexcep
     case LOp::Draw:
         return op.motion_clear ? !op.overwrite_canvas_bank : retains_raster_draw(op);
     case LOp::VisualResolve:
-        return !op.g->visual_dirty;
+        return !op.g->visual_dirty && (!op.read_shared_depth || !op.g->depth_owner ||
+            op.g->depth_owner->pending_banks.empty());
     default:
         return false;
     }

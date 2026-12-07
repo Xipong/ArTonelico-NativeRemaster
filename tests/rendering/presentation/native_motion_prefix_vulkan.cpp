@@ -558,6 +558,12 @@ void native_depth_owner_fixture() {
     scene_encode(encoder,~0u);
     observe(0,target->color);observe(1,sibling->color);
     queue_visual_read(*target,true);
+    // The target's color is already resident. Its surface read still owes
+    // the newer peer's ordered depth write and cannot run without an encoder.
+    const auto depth_reader=LV.cursor;
+    need(!scene_has_logical_prefix(~0u),"clean color exposed a pending shared-Z reader as CPU-only work");
+    need(!scene_encode(nullptr,~0u) && LV.cursor==depth_reader && !scene_encoded_work() && sibling->visual_dirty,
+         "encoder-free retirement consumed a pending shared-Z producer");
     scene_encode(encoder,~0u);
     observe(2,sibling->color);observe(3,target->depth_owner->integer);observe(4,target->depth,true);
 
