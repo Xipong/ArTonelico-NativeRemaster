@@ -189,6 +189,7 @@ void indexed_atlas_kicks() {
         std::array<U,256> colors{};colors[0]=0x80ff0000;colors[1]=palette==palette_a?0x800000ff:0x8000ff00;
         upload({0x600100u,1,unsigned(palette==palette_b)},PSMCT32,16,16,colors.data(),sizeof colors);
     }
+    ++color_owner;++depth_owner;
     auto s=target();s.ctx[0].frame=10ull<<16;s.ctx[0].zbuf=depth/32u;
     publish_target(s);stock_clear(s,width,height);
     for(unsigned version=0;version<2;++version) {
