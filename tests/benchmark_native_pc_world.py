@@ -59,6 +59,15 @@ def gpu_work_delta(before, after):
             for key, a in sorted(before.items()) for b in (after[key],)}
 
 
+def battle_pixel_receipts(stdout):
+    pattern = r'WORLD_PIXELS phase=([0-3]) color=([1-9]\d*) d32=([1-9]\d*) changed=([1-9]\d*)'
+    receipts = [re.fullmatch(pattern, line) for line in stdout.splitlines()
+                if line.startswith('WORLD_PIXELS ')]
+    if any(receipt is None for receipt in receipts) or [r[1] for r in receipts] != ['1', '2', '3', '0']:
+        raise ValueError('Missing or inconsistent battle pixel phase receipts')
+    return '\n'.join(receipt[0] for receipt in receipts)
+
+
 def digest(data):
     return hashlib.sha256(data).hexdigest()
 
@@ -238,7 +247,8 @@ def main():
             if not identity or (work_adapter is not None and work_adapter != identity):
                 raise RuntimeError('Missing or changed Vulkan adapter identity')
             work_adapter = identity
-            receipt = next((line for line in result.stdout.splitlines() if line.startswith('WORLD_PIXELS ')), None)
+            receipt = (battle_pixel_receipts(result.stdout) if args.battle_effects else
+                       next((line for line in result.stdout.splitlines() if line.startswith('WORLD_PIXELS ')), None))
             prior = next((row for row in report['pixels'] if row['scene'] == scene), None)
             if not receipt or (prior and receipt != prior['qhd_attachments']):
                 raise RuntimeError(f'{scene} color or depth mismatch at {revision}')

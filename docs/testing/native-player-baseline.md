@@ -494,8 +494,9 @@ python3 tests/benchmark_native_pc_world.py \
 Omit `--effect-data` for explicitly procedural textures. Use
 `--software-vulkan` for llvmpipe, including timing comparisons on that
 adapter. Do not extrapolate its device execution time to hardware FPS.
-The script first requires matching RGBA/D32 on the same adapter plus an
-independent foreground/depth check.
+The script first requires matching RGBA/D32 on the same adapter for all
+four phases of each scene, with an independent foreground/depth check per
+phase. Pixel readback runs outside the timing and work-count passes.
 
 The CPU and device timings are collected in separate runs. Each sample
 batch contains four frames and a single completion fence; the default

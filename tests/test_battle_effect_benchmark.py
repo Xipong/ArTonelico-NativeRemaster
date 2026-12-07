@@ -1,7 +1,7 @@
 """Frame statistics preserve spikes and distinguish frame time from throughput."""
 import pytest
 
-from benchmark_native_pc_world import submission_times
+from benchmark_native_pc_world import battle_pixel_receipts, submission_times
 from battle_benchmark_report import batch_rows, frame_rows, summarize, timing_regressions
 
 
@@ -28,6 +28,17 @@ def test_battle_timestamps_do_not_include_warmup_or_readback():
     assert batch_rows(stdout, 4, 1) == [dict(queue_completed_ms=1, completion_fence_wait_ms=.5)]
     with pytest.raises(ValueError, match='Incomplete World submission timestamps'):
         submission_times(stdout, log.replace('submit=5 ', 'submit=9 '), 4, 1)
+
+
+def test_battle_pixel_comparison_requires_every_phase():
+    rows = [f'WORLD_PIXELS phase={phase} color={phase+1} d32=8 changed=100'
+            for phase in (1, 2, 3, 0)]
+    expected = battle_pixel_receipts('\n'.join(rows))
+    changed = [*rows[:2], rows[2].replace('color=4', 'color=5'), rows[3]]
+    assert battle_pixel_receipts('\n'.join(changed)) != expected
+    for invalid in (rows[-1:], [rows[0], rows[1], rows[1], rows[3]], rows[::-1]):
+        with pytest.raises(ValueError, match='pixel phase receipts'):
+            battle_pixel_receipts('\n'.join(invalid))
 
 
 def test_gpu_work_records_delta_without_dividing_by_zero():

@@ -135,7 +135,7 @@ def summary_markdown(report):
         '',
         f"Adapter: {report['measurements'][0]['adapter'].removeprefix('[gpu] Vulkan: ')}",
         f"Full test wall time: {report['test_wall_s']:.1f} s, including building both versions.",
-        f"Matched RGBA/D32: {len(report['scenes'])}/{len(report['scenes'])} scenes.",
+        f"Matched RGBA/D32 across four phases in each of {len(report['scenes'])} scenes.",
         f"Per revision: {a['measured_frames']} timed frames per timing pass; "
         f"{a['counted_frames']} separately counted frames.",
         '',

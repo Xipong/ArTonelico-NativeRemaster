@@ -43,6 +43,7 @@ void read_battle_indirect(At1VkEncoder encoder,std::span<const IndirectCall> cal
 void battle_effects_bench(std::string_view workload,const char *image_file,unsigned warmup,unsigned samples,
                           bool count_work=false,bool copy_control=false) {
     constexpr unsigned w=2560,h=1440,tex=128,sx=w/width,sy=h/height;
+    constexpr unsigned frames=4;
     // Shurelia's Hymnos in the opening Elma-2 battle inspires this synthetic stress scene.
     const bool particles=workload=="hymnos-particles";
     need(particles || workload=="arena-feedback","unknown battle effect workload");
@@ -126,7 +127,7 @@ void battle_effects_bench(std::string_view workload,const char *image_file,unsig
             source.frame=frame;
             auto &camera=source.source.camera;
             camera.sample=frame;
-            camera.view[3][0]=float(frame%4)*.5f;
+            camera.view[3][0]=float(frame%frames)*.5f;
             queue(effect);
         }
         return encode();
@@ -136,7 +137,6 @@ void battle_effects_bench(std::string_view workload,const char *image_file,unsig
         measure_world_frames(warmup,samples,count+1,material_count,workload,render_frame);
         return;
     }
-    constexpr unsigned frames=4;
     for (unsigned i=0;i<frames;++i)render_frame();
     if (count_work) {
         fence();
@@ -182,24 +182,30 @@ void battle_effects_bench(std::string_view workload,const char *image_file,unsig
                  <<" copied_texels="<<total.copied_texels<<" attachment_copy_bytes="<<total.attachment_copy_bytes
                  <<" buffer_copy_bytes="<<total.buffer_copy_bytes<<'\n';
     }
-    const auto pixels=read(at1VkBeginEncoding(g_device),SC.gen->color,SC.gen->depth,w,h);
-    std::size_t changed=0,covered=0;
-    for (unsigned y=0;y<h;++y) for (unsigned x=0;x<w;++x) {
-        const auto k=std::size_t(y)*w+x;
-        const auto c=pixels.color[k];
-        const bool blocked=x>=25*sx && x<31*sx && y>=9*sy && y<36*sy;
-        if (blocked) {
-            need(c==((background&0xff000000u)|(occluder.color&0xffffffu)),
-                 "battle effect changed opaque foreground");
-            ++covered;
-        } else changed+=c!=background;
-        need(pixels.depth[k]==(blocked ? occluder.z*depth_unit : 0.f),
-             "transparent battle effect changed the depth plane");
+    // Sample a full cycle after warmup and work counting. These readbacks
+    // never run in a measured frame or modify the counted command stream.
+    for (unsigned i=0;i<frames;++i) {
+        render_frame();
+        const auto pixels=read(at1VkBeginEncoding(g_device),SC.gen->color,SC.gen->depth,w,h);
+        std::size_t changed=0,covered=0;
+        for (unsigned y=0;y<h;++y) for (unsigned x=0;x<w;++x) {
+            const auto k=std::size_t(y)*w+x;
+            const auto c=pixels.color[k];
+            const bool blocked=x>=25*sx && x<31*sx && y>=9*sy && y<36*sy;
+            if (blocked) {
+                need(c==((background&0xff000000u)|(occluder.color&0xffffffu)),
+                     "battle effect changed opaque foreground");
+                ++covered;
+            } else changed+=c!=background;
+            need(pixels.depth[k]==(blocked ? occluder.z*depth_unit : 0.f),
+                 "transparent battle effect changed the depth plane");
+        }
+        need(covered==6*sx*27*sy && changed>w*h/20,"battle effect failed to cover the target");
+        ::at1::VisualContent color,depth;
+        color.bytes(std::as_bytes(std::span(pixels.color)));
+        depth.bytes(std::as_bytes(std::span(pixels.depth)));
+        std::cout<<"WORLD_PIXELS phase="<<(frame%frames)<<" color="<<color.key()
+                 <<" d32="<<depth.key()<<" changed="<<changed<<'\n';
     }
-    need(covered==6*sx*27*sy && changed>w*h/20,"battle effect failed to cover the target");
-    ::at1::VisualContent color,depth;
-    color.bytes(std::as_bytes(std::span(pixels.color)));
-    depth.bytes(std::as_bytes(std::span(pixels.depth)));
-    std::cout<<"WORLD_PIXELS color="<<color.key()<<" d32="<<depth.key()<<" changed="<<changed<<'\n';
 }
 }
