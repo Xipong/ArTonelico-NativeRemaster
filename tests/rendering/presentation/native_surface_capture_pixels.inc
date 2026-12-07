@@ -254,6 +254,25 @@ void native_surface_capture_pixels() {
             need(gpu::display(band_display,retained,image_w,image_h) && retained==uploaded,
                  "later descriptor reader lost the captured band");
         }
+        // The same image identity can be looked up through the palette
+        // input alone. Poison its old layout so stale CLUT views fail here.
+        const scene_source::PaletteSource band_palette{{band_object,0,0},0,256,0,0,scene_source::PaletteSource::Order::linear};
+        const scene_source::ImageSource indices{band_object+320,0,0};
+        const std::array<std::uint8_t,1> index{5};
+        gpu::publish_image({{indices.object,indices.part,indices.bank},1,1,PSMT8,index});
+        for(bool select:{true,false}) {
+            gpu::publish_image({{band_object,0,0},1,1,PSMT8,index});
+            const auto v=gpu::make_sprite({1728.25,1826.5,639.5,37.25,.5+padding,.5,640.,32.},0x80408072u);
+            gpu::draw_raster_band(band_state,v.data(),{all.raster,source_top,padding,display::RasterGrid::guest,all.storage});
+            if(select)need(gpu::select_palette(band_palette),"palette selection read the retired backdrop image");
+            std::uint32_t state[24]{};
+            state[0]=2;state[14]=PSMT8;state[16]=PSMCT24;
+            const auto texture=gpu::bind_native_image(state,nullptr,indices,band_palette,{});
+            const auto offset=3u*index[0];
+            const unsigned rgb=band_bytes[offset]|(unsigned(band_bytes[offset+1])<<8)|(unsigned(band_bytes[offset+2])<<16);
+            need(texture && (texture->palette->entries[index[0]]&0xffffffu)==rgb,
+                 "indexed texture did not bind colors from its ordered capture band");
+        }
         gpu::publish_display(owner.turn(4,{true,0x806b2517u,0x5678u}));
         const auto tail=gpu::capture_span({resources,resources->colors[0],at1::backdrop::tile_count-1,1});
         need(tail.storage && tail.offset==0 && tail.storage->read().size()==at1::backdrop::tile_bytes,

@@ -755,6 +755,9 @@ struct PendingBandImage {
 };
 PendingBandImage g_band_image;
 void materialize_band_image();
+bool is_band_image(const scene_source::ImageSource &key) {
+    return key==scene_source::ImageSource{::at1::backdrop::descriptor,0,0};
+}
 std::map<owned_image::Texture::Key,std::weak_ptr<const owned_image::Texture>> g_image_bindings;
 using PaletteViewKey=std::array<std::uint64_t,7>;
 struct PaletteView {
@@ -3385,6 +3388,7 @@ void retire_images(std::span<const std::uint64_t> objects) {
 bool select_palette(const scene_source::PaletteSource &source) {
     if(!source)return false;
     const auto &key=source.image;
+    if(g_band_image.tiles && is_band_image(key))materialize_band_image();
     const auto image=g_native_images.find({key.object,key.part,key.bank});
     if(!image)return false;
     return bool(native_palette_view(image,source));

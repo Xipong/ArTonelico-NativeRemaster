@@ -91,8 +91,8 @@ owned_image::TextureLease bind_native_image(const std::uint32_t *s,const std::ui
     const auto extra_levels=selection.levels-1;
     if(extra_levels>selection.mips.size() || extra_levels>mip_sources.size())return refuse();
     std::copy_n(mip_sources.begin(),extra_levels,selection.mips.begin());
-    if(g_band_image.tiles && (selection.image.object==::at1::backdrop::descriptor ||
-       std::ranges::any_of(selection.mips,[](const auto &key){return key.object==::at1::backdrop::descriptor;})))
+    if(g_band_image.tiles && (is_band_image(selection.image) || is_band_image(selection.palette.image) ||
+       std::ranges::any_of(selection.mips,is_band_image)))
         materialize_band_image();
     auto &entry=g_texture_selections.at(selection);
     const auto revision=g_native_images.image_generation();
