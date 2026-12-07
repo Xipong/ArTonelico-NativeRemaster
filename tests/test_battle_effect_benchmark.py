@@ -68,3 +68,29 @@ def test_summary_rejects_missing_frame_receipts():
     assert frame_rows(stdout, 2, 1)[1]['recording_cpu_ms'] == .38
     with pytest.raises(ValueError, match='inconsistent'):
         frame_rows(stdout.replace('WORLD_FRAME 4 4', 'WORLD_FRAME 3 4'), 2, 1)
+
+
+def test_matched_repeats_keep_a_single_spike_but_only_fail_repeated_spikes():
+    from battle_benchmark_report import matched_timing_signals, timing_values
+
+    revisions = ['base', 'head']
+    legs = [dict(revision=rev, repeat=repeat, samples=[], vulkan_frames_ms=[],
+                 frames=[dict(recording_cpu_ms=x, encode_submit_wall_ms=1) for x in values])
+            for rev, repeat, values in [('base', 1, [1]*8), ('head', 1, [1]*7+[4]),
+                                         ('base', 2, [1]*8), ('head', 2, [1]*8)]]
+
+    def classify():
+        pooled = [{key: summarize(values) for key, values in
+                   timing_values([leg for leg in legs if leg['revision'] == rev]).items()}
+                  for rev in revisions]
+        return matched_timing_signals('arena', legs, revisions, pooled, .5)
+
+    confirmed, isolated = classify()
+    assert not confirmed
+    assert {row['statistic'] for row in isolated} == {'p95', 'maximum'}
+    assert all(row['matching_repeats'] == 1 for row in isolated)
+    legs[-1]['frames'][-1]['recording_cpu_ms'] = 4
+    confirmed, isolated = classify()
+    assert not isolated
+    assert {row['statistic'] for row in confirmed} == {'p95', 'maximum'}
+    assert all(row['matching_repeats'] == 2 for row in confirmed)

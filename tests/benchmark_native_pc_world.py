@@ -25,7 +25,7 @@ RUNNER = Path('tests/rendering/presentation/run_native_motion_prefix_vulkan.py')
 sys.path.insert(0, str(ROOT / 'tools'))
 from build_vulkan import fixture_library_digest
 from battle_benchmark_report import (frame_rows, batch_rows, timing_values, summarize,
-                                     summarize_report, summary_markdown, timing_regressions)
+                                     summarize_report, summary_markdown, matched_timing_signals)
 
 BATTLE_SCENES = ('hymnos-particles', 'arena-feedback')
 DEFAULT_REGRESSION = .5
@@ -135,9 +135,9 @@ def main():
     if args.effect_data and not args.battle_effects:
         parser.error('--effect-data requires --battle-effects')
     if args.max_regression is not None and (
-        not args.battle_effects or not math.isfinite(args.max_regression) or args.max_regression <= 0
+        not args.battle_effects or not math.isfinite(args.max_regression) or args.max_regression <= 0 or args.repeats < 2
     ):
-        parser.error('timing gate requires --battle-effects and a positive fraction')
+        parser.error('timing gate requires --battle-effects, a positive fraction, and at least two repeats')
 
     if not 1 <= args.instances <= 2200:
         parser.error('instances must be in 1..2200')
@@ -300,7 +300,7 @@ def main():
                                                    frames=frames, vulkan_frames_ms=vulkan_frames))
                 (out / 'world-comparison.json').write_text(json.dumps(report, indent=2) + '\n')
     report['aggregate'] = []
-    regressions = []
+    regressions, unconfirmed_signals = [], []
     threshold = args.max_regression if args.max_regression is not None else DEFAULT_REGRESSION
     for scene in scenes:
         sides = []
@@ -312,8 +312,12 @@ def main():
             report['aggregate'].append(dict(revision=revision, scene=scene, time=stats))
             sides.append(stats)
         if args.battle_effects:
-            regressions.extend(timing_regressions(scene, *sides, threshold))
+            scene_legs = [leg for leg in report['measurements'] if leg['scene'] == scene]
+            confirmed, unconfirmed = matched_timing_signals(scene, scene_legs, revisions, sides, threshold)
+            regressions.extend(confirmed)
+            unconfirmed_signals.extend(unconfirmed)
     report['regressions'] = regressions
+    report['unconfirmed_timing_signals'] = unconfirmed_signals
     report['regression_fraction'] = threshold if args.battle_effects else None
     report['test_wall_s'] = time.perf_counter()-test_start
     if args.battle_report:
@@ -324,6 +328,8 @@ def main():
     else:
         print(json.dumps(report['aggregate'], indent=2))
     (out / 'world-comparison.json').write_text(json.dumps(report, indent=2) + '\n')
+    if unconfirmed_signals and not args.battle_report:
+        print('Unconfirmed timing spikes: ' + json.dumps(unconfirmed_signals, indent=2))
     if regressions:
         print('Large timing regressions: ' + json.dumps(regressions, indent=2))
         if args.max_regression is not None:

@@ -77,6 +77,25 @@ def timing_regressions(scene, before, after, fraction):
     return regressions
 
 
+def matched_timing_signals(scene, legs, revisions, pooled, fraction):
+    """Report one-off timing spikes without treating them as confirmed regressions."""
+    hits = Counter()
+    for repeat in sorted({leg['repeat'] for leg in legs}):
+        pair = [[leg for leg in legs if leg['repeat'] == repeat and leg['revision'] == rev]
+                for rev in revisions]
+        if any(len(side) != 1 for side in pair):
+            raise ValueError('Timing warning requires matched repeats')
+        stats = [{key: summarize(values) for key, values in timing_values(side).items()}
+                 for side in pair]
+        hits.update((row['metric'], row['statistic'])
+                    for row in timing_regressions(scene, *stats, fraction))
+    confirmed, unconfirmed = [], []
+    for row in timing_regressions(scene, *pooled, fraction):
+        count = hits[row['metric'], row['statistic']]
+        (confirmed if count >= 2 else unconfirmed).append(dict(row, matching_repeats=count))
+    return confirmed, unconfirmed
+
+
 def summarize_report(report):
     """Pool observations rather than averaging scene percentiles."""
     revisions = report['revisions']
@@ -158,6 +177,12 @@ def summary_markdown(report):
             text.append(f"- {row['scene']} / {row['metric']} {row['statistic']}: "
                         f"{row['before_ms']:.3f} → {row['after_ms']:.3f} ms "
                         f"({row['percent_change']:+.1f}%)")
+    if report.get('unconfirmed_timing_signals'):
+        text += ['', '## Unconfirmed timing spikes (do not fail)', '']
+        for row in report['unconfirmed_timing_signals']:
+            text.append(f"- {row['scene']} / {row['metric']} {row['statistic']}: "
+                        f"{row['before_ms']:.3f} → {row['after_ms']:.3f} ms "
+                        f"({row['matching_repeats']} matched repeats)")
     text += ['', 'CPU and Vulkan are separate runs and cannot be added into one frame time.',
              'The fence and completion percentiles are over batch averages, not individual frames.',
              'GPU counters are command/work quantities, not instructions or VRAM traffic.',

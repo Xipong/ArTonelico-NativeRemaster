@@ -516,8 +516,10 @@ sample P95/P99 may be the maximum.
   per-frame latency.
 
 A simple diagnostic flags growth of at least 50% and 0.1 ms in frame
-P50/P95/MAX or the batch throughput median. `--max-regression .5` makes
-such a regression fail the command; other positive fractions are allowed.
+P50/P95/MAX or the batch throughput median. The same metric must cross both
+thresholds in at least two matched repeats before it counts as a regression.
+A one-off spike stays in the report. `--max-regression .5` fails the command
+on a confirmed regression and requires at least two repeats.
 No repeated-leg veto or hardware-only restriction. All comparisons use the
 same adapter and authored inputs. This is a coarse steady-state performance
 guard, not a test of frame presentation, animation/interpolation, or the
