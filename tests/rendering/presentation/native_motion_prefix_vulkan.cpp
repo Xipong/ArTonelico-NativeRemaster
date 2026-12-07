@@ -23,7 +23,7 @@ bool pc_track_materials{};
 unsigned pc_material_draws{};
 std::unordered_set<At1VkRenderPipeline> pc_material_pipelines;
 unsigned world_color_copies{},world_depth_copies{},world_passes{},world_field_passes{};
-unsigned world_feedback_gathers{};
+unsigned world_feedback_gathers{},world_stock_feedback_draws{};
 unsigned world_raster_draws{},covered_field_passes{},covered_clear_passes{},covered_field_draws{};
 At1VkRenderPass covered_field_pass{};
 struct IndirectCall {
@@ -282,11 +282,12 @@ extern "C" At1VkRenderPass __real_at1VkEncoderBeginColorInputsPass(At1VkEncoder,
 static unsigned world_local_feedback_passes{};
 // A specialized-case oracle must not silently compare the portable path
 // against itself. Observe a real draw, without prescribing a draw/pass count.
-static At1VkRenderPipeline witnessed_pipeline{};
-static bool drew_witnessed_pipeline{};
-static void witness_draw(const At1VkRenderDrawState *state) {
-    if (measure_world && witnessed_pipeline && state && state->pipeline==witnessed_pipeline)
-        drew_witnessed_pipeline=true;
+static bool drew_general_map_feedback{};
+static void witness_map_feedback_draw(const At1VkRenderDrawState *state) {
+    if (!measure_world || !state || !state->pipeline) return;
+    const auto &gpu=ps2::renderer::gpu::hw::g_gpu;
+    drew_general_map_feedback|=state->pipeline==gpu.map_ordered_pipeline;
+    world_stock_feedback_draws+=state->pipeline==gpu.map_ordered_stock;
 }
 extern "C" At1VkRenderPass __wrap_at1VkEncoderBeginColorInputsPass(At1VkEncoder encoder,
         const At1VkRenderPassDescriptor *desc,std::uint32_t inputs) {
@@ -333,7 +334,7 @@ extern "C" void __wrap_at1VkRenderPassDrawWithState(At1VkRenderPass pass,const A
         std::uint32_t vertices,std::uint32_t instances,std::uint32_t first,std::uint32_t base_instance) {
     covered_field_draws+=pass && pass==covered_field_pass;
     world_raster_draws+=measure_world;
-    witness_draw(state);
+    witness_map_feedback_draw(state);
     pc_material_draws+=pc_track_materials && state && pc_material_pipelines.contains(state->pipeline);
     __real_at1VkRenderPassDrawWithState(pass,state,vertices,instances,first,base_instance);
 }
@@ -342,7 +343,7 @@ extern "C" void __wrap_at1VkRenderPassDrawIndirectWithState(At1VkRenderPass pass
         At1VkBuffer arguments,std::uint64_t offset,std::uint32_t count) {
     if(capture_indirect_calls)capture_indirect_calls->push_back({captured_pass_encoder,arguments,{},offset,0,count});
     world_raster_draws+=measure_world;
-    witness_draw(state);
+    witness_map_feedback_draw(state);
     pc_material_draws+=pc_track_materials && state && pc_material_pipelines.contains(state->pipeline);
     __real_at1VkRenderPassDrawIndirectWithState(pass,state,arguments,offset,count);
 }
@@ -352,7 +353,7 @@ extern "C" void __wrap_at1VkRenderPassDrawIndirectCountWithState(At1VkRenderPass
         At1VkBuffer arguments,std::uint64_t offset,At1VkBuffer counts,std::uint64_t count_offset,std::uint32_t capacity) {
     if(capture_indirect_calls)capture_indirect_calls->push_back({captured_pass_encoder,arguments,counts,offset,count_offset,capacity});
     world_raster_draws+=measure_world;
-    witness_draw(state);
+    witness_map_feedback_draw(state);
     pc_material_draws+=pc_track_materials && state && pc_material_pipelines.contains(state->pipeline);
     __real_at1VkRenderPassDrawIndirectCountWithState(pass,state,arguments,offset,counts,count_offset,capacity);
 }
@@ -530,7 +531,7 @@ void native_depth_owner_fixture() {
     // color must also publish the newest raw and floating depth.
     scene_reset(true);
     encoder=at1VkBeginEncoding(g_device);
-    const auto recipe=[&](unsigned rgba,unsigned exact,float z) {
+    const auto recipe=[&](unsigned rgba,unsigned exact,float z,SeedRole role=SeedRole::attachment_tuple) {
         color.fill(rgba);raw.fill(exact);floating.fill(std::bit_cast<unsigned>(z));
         surface_resampler.restore(g_device,encoder,{scratch->color,scratch->depth_owner->integer,scratch->depth},
             width,height,color,raw,floating);
@@ -538,7 +539,7 @@ void native_depth_owner_fixture() {
         owner.authority=DepthAuthority::paired;
         owner.z16_range=owner.z24_range=owner.exact_float_view=false;
         motion_begin_native(*scratch,draw);
-        need(motion_snapshot_seed(encoder,*scratch),"capture distinct source color, R32 and D32");
+        need(motion_snapshot_seed(encoder,*scratch,role),"capture distinct source color, R32 and D32");
         return scratch->motion->native;
     };
     constexpr unsigned first_color=0xb12a40ff,second_color=0x7d902b34,poison_color=0xc00c00ff;
@@ -546,13 +547,14 @@ void native_depth_owner_fixture() {
     constexpr float second_float=.375f;
     const auto first=recipe(first_color,0xabcdef12,.125f);
     const auto second=recipe(second_color,second_raw,second_float);
+    const auto color_continuation=recipe(first_color,0xabcdef12,.125f,SeedRole::color_continuation);
     auto sibling=make_gen(width,height,width,height,false);
     sibling->depth_owner=target->depth_owner;sibling->depth=target->depth;
     color.fill(poison_color);
     surface_resampler.restore(g_device,encoder,{sibling->color,nullptr,nullptr},width,height,color,{},{});
     target->defer_visual(first);
     sibling->defer_visual(second);
-    constexpr unsigned observations=7;
+    constexpr unsigned observations=16;
     const auto out=gpu::make_buffer(observations*pixels*4,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
     const auto observe=[&](unsigned slot,At1VkTexture image,bool depth=false) {
         auto src=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;src.texture=image;
@@ -566,6 +568,12 @@ void native_depth_owner_fixture() {
     scene_encode(encoder,~0u);
     observe(0,target->color);observe(1,sibling->color);
     queue_visual_read(*target,true);
+    // The target's color is already resident. Its surface read still owes
+    // the newer peer's ordered depth write and cannot run without an encoder.
+    const auto depth_reader=LV.cursor;
+    need(!scene_has_logical_prefix(~0u),"clean color exposed a pending shared-Z reader as CPU-only work");
+    need(!scene_encode(nullptr,~0u) && LV.cursor==depth_reader && !scene_encoded_work() && sibling->visual_dirty,
+         "encoder-free retirement consumed a pending shared-Z producer");
     scene_encode(encoder,~0u);
     observe(2,sibling->color);observe(3,target->depth_owner->integer);observe(4,target->depth,true);
 
@@ -578,13 +586,51 @@ void native_depth_owner_fixture() {
     scene_prepare({});
     scene_encode(encoder,~0u);
     observe(5,target->color);observe(6,target->depth_owner->integer);
+
+    // The newer peer owns shared Z. Its reader leaves the older color
+    // continuation deferred, and the later color read preserves both Z planes.
+    target->defer_visual(color_continuation);
+    sibling->defer_visual(second);
+    queue_visual_read(*sibling,true);
+    scene_encode(encoder,~0u);
+    need(target->visual_dirty,"shared depth reader painted an independent color continuation");
+    queue_visual_read(*target);
+    scene_encode(encoder,~0u);
+    observe(7,target->color);observe(8,target->depth_owner->integer);observe(9,target->depth,true);
+
+    // A masked Canvas bank's complete physical clear initializes Z once.
+    // Rebuilding that bank's authored color after another writer must not
+    // clear the working depth attachments again.
+    auto &clear=push_op(LOp::Draw,target.get());
+    clear.motion_clear=std::array<std::uint8_t,4>{4,25,66,87};
+    clear.overwrite_canvas_bank=clear.surface_layout.depth=true;
+    clear.picture_layout=77;
+    scene_prepare({});
+    scene_encode(encoder,~0u);
+    sibling->defer_visual(second);
+    queue_visual_read(*sibling,true);
+    scene_encode(encoder,~0u);
+    need(target->visual_dirty,"physical clear left an independent color recipe");
+    queue_visual_read(*target);
+    scene_encode(encoder,~0u);
+    observe(10,target->color);observe(11,target->depth_owner->integer);observe(12,target->depth,true);
+    auto private_bank=make_gen(width,height,width,height);
+    const auto visual=::at1::vulkan_scene::VisualTarget::retain({77,width,height},private_bank->id,
+        private_bank->color,private_bank->depth,0xffffffu);
+    need(target->pending_visual->record_at(0,encoder,*visual),"sample independent output after the peer depth writer");
+    observe(13,visual->color());
+    observe(14,LV.replay_scratch.planes->depth_owner->integer);
+    observe(15,visual->depth(),true);
     submit(encoder);
     scene_submitted();
     std::array<std::array<unsigned,pixels>,observations> results{};
     need(read_replay_buffer(out,sizeof results,results.data()),"read interleaved source bank results");
     at1VkBufferRelease(out);
     const std::array expected{first_color,poison_color,second_color,second_raw,
-        std::bit_cast<unsigned>(second_float),second_color,0u};
+        std::bit_cast<unsigned>(second_float),second_color,0u,
+        first_color,second_raw,std::bit_cast<unsigned>(second_float),
+        0x57421904u,second_raw,std::bit_cast<unsigned>(second_float),
+        0x57421904u,0u,0u};
     for (unsigned i=0;i<observations;++i)
         need(std::ranges::all_of(results[i],[&](unsigned pixel){return pixel==expected[i];}),
              "late color and shared depth must retain their independent ordered pixels");

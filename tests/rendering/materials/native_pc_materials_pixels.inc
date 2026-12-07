@@ -1052,9 +1052,8 @@ void map_ordered_feedback() {
             // by a hardware D32 compare in the ordinary effect path.
             if (!ordered || unpaired) SC.gen->depth_owner->exact_float_view=false;
             world_feedback_gathers=world_color_copies=world_depth_copies=world_passes=world_field_passes=0;
-            world_local_feedback_passes=0;
-            witnessed_pipeline=ordered ? ordered_pipeline : nullptr;
-            drew_witnessed_pipeline=false;
+            world_local_feedback_passes=world_stock_feedback_draws=0;
+            drew_general_map_feedback=false;
             measure_world=true;
             if (pause_device) {
                 using Clock=std::chrono::steady_clock;
@@ -1076,7 +1075,6 @@ void map_ordered_feedback() {
                 need(logical_steps>=meshes-1,"consume retained map meshes while device recording is unavailable");
             } else hw::scene_encode(enc,~0u);
             measure_world=false;
-            witnessed_pipeline=nullptr;
             if (mixed) {
                 const auto &scene=SC.gen->pending_visual;
                 need(scene && scene->geometry->fields.size()==1 && scene->geometry->fields.front().batches.size()==2,
@@ -1150,9 +1148,9 @@ void map_ordered_feedback() {
         }
         if (ordered_pipeline) {
             const auto actual=render_map(true);
-            need(drew_witnessed_pipeline,"expected an actual draw using the selected ordered feedback pipeline");
+            need(drew_general_map_feedback || world_stock_feedback_draws,"expected an actual draw using an ordered feedback pipeline");
             if (local) {
-                need(world_local_feedback_passes,"exercise ordered color-attachment reads");
+                need(world_local_feedback_passes && world_stock_feedback_draws,"exercise stock ordered color-attachment reads");
                 std::cout<<"Map ordered local passes "<<baseline_passes<<" -> "<<world_passes
                     <<", feedback copies "<<baseline_copies<<" -> "<<world_color_copies+world_depth_copies<<'\n';
             }
@@ -1162,8 +1160,14 @@ void map_ordered_feedback() {
                 return std::bit_cast<unsigned>(a)==std::bit_cast<unsigned>(b);
                 }),"ordered feedback preserves every D32 bit");
             if (local && series) {
+                const auto stock=std::exchange(g_gpu.map_ordered_stock,nullptr);
+                const auto general=render_map(true);
+                g_gpu.map_ordered_stock=stock;
+                need(drew_general_map_feedback && !world_stock_feedback_draws && general.color==actual.color &&
+                    general.exact==actual.exact && general.depth==actual.depth,
+                    "general and stock ordered attachments agree at every pixel");
                 const auto independent_depth=render_map(true,false,false,false,true);
-                need(!drew_witnessed_pipeline && independent_depth.color==baseline.color &&
+                need(!drew_general_map_feedback && !world_stock_feedback_draws && independent_depth.color==baseline.color &&
                     independent_depth.exact==baseline.exact && independent_depth.depth==baseline.depth,
                     "ordered attachment feedback keeps the ordinary path for independent D32 and raw depth");
             }
