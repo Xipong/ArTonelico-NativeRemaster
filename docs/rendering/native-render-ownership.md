@@ -461,3 +461,28 @@ instruction budget, callback checkpoints and untouched output/SPR storage.
 Frame-finish owners `106A0C` and `106B6C` keep the original game callbacks, timer rounding, frame counters and nested vblank/sleep continuations. Their SDK polls, transfer cursor reads and DMA submission calls are removed; the frame-finish source test compares both real bodies and the wrapper across timing states and CPU/RAM checkpoint resumes. Retired graphics continuations reject entry.
 
 Effect mesh owners `181418`, `1CC874` and `1DF3AC` publish typed grid, polygon and sorted-triangle geometry. Original animation, projection, clipping, sorting and CPU-retained records continue in their authored order; native vertices live in checkpointed EE frames. Slot 4 selects its explicit captured-surface lease before any descriptor residency call. The final screen stage also removes 26 unreachable graphics authors after binding their complete source bodies and direct/indirect ownership census.
+
+## Сравнение реализаций Vulkan
+
+Семантика цвета, покрытия, порядка прозрачности и глубины принадлежит
+сцене и материалу. Возможность Vulkan меняет способ исполнения, а не
+порядок операций, точность или значение буфера. Ветка с local read или
+interlock должна использовать тот же контракт владения; если нужного
+формата, порядка или доступа нет, выполняется переносимый путь.
+Производитель GPU и модель устройства сами по себе не условия выбора.
+Известное исключение относится к конкретному Windows ICD AMD: interlock
+выключен после воспроизведённого падения драйвера при создании pipeline.
+Этот обход не меняет материал и не отключает независимые возможности
+устройства; не удаляйте его по результатам llvmpipe.
+
+Для сравнения путей используйте одинаковые входы и время выборки.
+Сравнивайте RGBA, сырую и аппаратную глубину и проверяйте конфликты
+синхронизации отдельно. На программном Vulkan
+[сравнение сцены](../../tests/rendering/presentation/compare_visual_block.py)
+проверяет результат и записывает диагностические времена и счётчики,
+но не выводит коэффициент ускорения и не применяет пороги производительности.
+Для замеров с `--hardware` нужны один и тот же физический адаптер, драйвер,
+настройки, режим и нагрузка у baseline и candidate. Результаты разных
+устройств (AMD, NVIDIA, Intel) сравнивайте внутри отдельной пары.
+Таймстампы очереди запускаются отдельным прогоном, а скорость тестовой
+сцены не заменяет измерения в игре.

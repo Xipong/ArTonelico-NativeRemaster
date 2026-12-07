@@ -1,4 +1,4 @@
-name: Mixed-scene tail comparison
+name: Mixed-scene output comparison
 
 # A separate evidence run for PR 326. Manual runs can select any accessible
 # baseline; ordinary PRs do not pay for this paired benchmark.
@@ -55,7 +55,7 @@ jobs:
           rustup toolchain install 1.93.0 --profile minimal
           RUSTUP_TOOLCHAIN=1.93.0 python -B comparison-baseline/tools/build_vulkan.py \
             --sdk "$RUNNER_TEMP/visual-baseline-sdk" --target-dir "$RUNNER_TEMP/visual-baseline-target"
-      - name: Compare exactly the reported changing-roster workload
+      - name: Compare the changing-roster output on software Vulkan
         run: |
           set -euo pipefail
           out="$RUNNER_TEMP/visual-tail"
@@ -68,16 +68,15 @@ jobs:
             cat /proc/self/cgroup
             cat /sys/fs/cgroup/cpu.max || true
           } > "$out/environment.txt"
-          # This evidence job is scoped to PR 326. A noisy runner can fail
-          # the performance criterion, but no failed result is hidden: the
-          # report and raw logs are preserved even when the ratio regresses.
+          # The hosted runner uses software Vulkan. Compare images and depth;
+          # timing and command counters are diagnostic evidence only.
           python -B tests/rendering/presentation/compare_visual_block.py \
             --baseline comparison-baseline --candidate . \
             --baseline-sdk "$RUNNER_TEMP/visual-baseline-sdk" \
             --candidate-sdk "$AT1_LINUX_VULKAN_ROOT" \
             --work "$out/roster" --width 640 --height 448 --drawable 640 448 \
             --changing-roster --threads 2 --warmup 32 --samples 384 --pairs 4 \
-            --min-speedup 1 --max-p99-ratio 1 --trace-queue --compare-incremental
+            --trace-queue --compare-incremental
       - name: Preserve paired measurements and raw logs
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
