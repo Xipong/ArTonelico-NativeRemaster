@@ -1290,12 +1290,12 @@ void overlapping_coverage_pixels() {
 
 void disjoint_model_coverage_pixels() {
     constexpr std::array<float,9> positions{5,5,14,24,34,44,54,24,24};
-    const auto run=[&](unsigned format,bool joined) {
-        initialize(format);
+    const auto run=[&](unsigned format,bool joined,unsigned depth_format) {
+        initialize(format,width,height,depth_format);
         Layer material;
         material.blend=Blend::over;material.alpha_test=true;material.alpha_fail=1;
         material.compare=3;material.w=6;material.h=14;
-        auto item=recipe(material,format,0x514f);
+        auto item=recipe(material,format,0x514f,depth_format);
         auto program=std::make_shared<scene_source::WorldModelState>();
         program->program=6;program->camera=program->normal=identity;
         program->clip={0,0,0,1000000};program->color={1,1,1,1};
@@ -1331,9 +1331,13 @@ void disjoint_model_coverage_pixels() {
         target.depth_owner->ensure_integer(encoder,width,height,target.depth);
         return std::pair{read(encoder,target.color,target.depth,width,height,target.depth_owner->integer),world_raster_draws};
     };
-    for(unsigned format:{PSMCT24,PSMCT32}) {
-        const auto [reference,fragmented_draws]=run(format,false);
-        const auto [joined,draws]=run(format,true);
+    for(unsigned format:{PSMCT24,PSMCT32}) for(unsigned depth_format:{PSMZ24,PSMZ16S}) {
+        const auto [reference,fragmented_draws]=run(format,false,depth_format);
+        const auto prior_covered=covered_field_draws;
+        const auto [joined,draws]=run(format,true,depth_format);
+        if (g_gpu.covered_field_module && format==PSMCT24 && depth_format==PSMZ16S)
+            need(covered_field_draws==prior_covered+1 && draws==1,
+                 "joined model FB_ONLY preserves primitive order in one color-input draw");
         need(draws<positions.size()+1 && fragmented_draws==positions.size()*2,
              "disjoint model coverage reduces draws relative to alternating both outcomes per triangle");
         need(joined.color==reference.color && joined.exact==reference.exact &&
