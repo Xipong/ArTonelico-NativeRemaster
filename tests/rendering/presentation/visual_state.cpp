@@ -643,12 +643,10 @@ int main() {
 
     // Re-evaluate the same immutable room after the sampled camera moves.
     {
-        RoomBounds left{},right{};
-        left.valid=right.valid=true;
-        left.anchor_min=left.anchor_max={320,224,0};
-        right.anchor_min=right.anchor_max={1000,224,0};
-        const std::array bounds{left,right};
-        RoomVisibility room(bounds);
+        const auto point=std::make_shared<WorldGeometry>();
+        point->count=1;
+        const RoomPlacement left{{0,0,point},{320,224,0,1}},right{{0,0,point},{1000,224,0,1}};
+        RoomVisibility room({left,right});
         auto view=camera(0);
         view.view=identity;
         view.projection=identity;
@@ -668,12 +666,11 @@ int main() {
         aperture=RoomAperture::make(view,basis,{640,448,1.f},{0,0});
         assert(aperture);
         auto huge=right,unknown=right,upper=left,edge=left;
-        huge.anchor_min=huge.anchor_max={1e9f,224,0};
-        unknown.valid=false;
-        upper.anchor_min=upper.anchor_max={320,-10,0};
-        edge.anchor_min=edge.anchor_max={640.25f,224,0};
-        const std::array mixed{huge,right,unknown,upper,edge,left,left};
-        assert((RoomVisibility(mixed).visible_mask(*aperture)==
+        huge.anchor={1e9f,224,0,1};
+        unknown.anchor[3]=0;
+        upper.anchor={320,-10,0,1};
+        edge.anchor={640.25f,224,0,1};
+        assert((RoomVisibility({huge,right,unknown,upper,edge,left,left}).visible_mask(*aperture)==
                 std::vector<std::uint8_t>{1,0,1,0,1,1,1}));
     }
 

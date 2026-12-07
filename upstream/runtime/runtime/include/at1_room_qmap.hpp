@@ -12,8 +12,6 @@ namespace ps2::at1_room_qmap {
 // Type 29 owns both the order and the actual placements. The original slot
 // address is only the cursor shared with the remaining ordered source authors.
 struct Tile {
-    scene_source::WorldMeshResource mesh;
-    scene_source::Vector anchor;
     std::optional<std::array<std::int32_t,4>> atlas_cell;
     std::uint64_t instance{};
     unsigned kind{},texture{},primitive{},base_fog{},alternate_fog{};
@@ -21,6 +19,10 @@ struct Tile {
     bool alternate{};
 
     [[nodiscard]] unsigned fog() const noexcept {return alternate ? alternate_fog : base_fog;}
+};
+
+struct PlacedTile : Tile {
+    scene_source::RoomPlacement spatial;
 };
 
 // These flags delimit ordered runs. Source slots are already dense; changing
@@ -55,6 +57,7 @@ public:
 
 struct Segment {
     std::vector<Tile> tiles;
+    std::vector<scene_source::RoomPlacement> placements;
     std::shared_ptr<const scene_source::RoomVisibility> visibility;
     std::vector<unsigned> costs{0};
     using Roster=at1_geometry::WorldRoomRoster;
@@ -74,7 +77,7 @@ struct Segment {
     MemberFlags effects;
     unsigned lighting{};
 
-    void add(Tile tile) {
+    void add(PlacedTile tile) {
         // 1B0218 setup, 15F730 and its admitted writer, then 1B02D8.
         // These charges mark the next remaining EE scheduler boundary.
         constexpr std::array<unsigned,5> ordinary_cost{219,235,188,188,187};
@@ -84,6 +87,7 @@ struct Segment {
         it->members.push_back(unsigned(tiles.size()));
         lighting+=tile.kind<2;
         costs.push_back(costs.back()+ordinary_cost[tile.kind]);
+        placements.push_back(std::move(tile.spatial));
         tiles.push_back(std::move(tile));
     }
 
@@ -94,11 +98,7 @@ struct Segment {
     }
 
     void seal() {
-        std::vector<scene_source::RoomBounds> bounds;
-        bounds.reserve(tiles.size());
-        for(const auto &tile:tiles)
-            bounds.push_back(scene_source::RoomBounds::placement(*tile.mesh.geometry,tile.anchor));
-        visibility=std::make_shared<const scene_source::RoomVisibility>(bounds);
+        visibility=std::make_shared<const scene_source::RoomVisibility>(std::move(placements));
     }
 
     static bool ready(unsigned texture) {
@@ -107,17 +107,18 @@ struct Segment {
                                    at1_texture_manager::palette_ready(texture)));
     }
 
-    static auto placement(const Tile &tile,std::uint64_t tex0,scene_source::ImageSource image,
+    static auto placement(const Tile &tile,const scene_source::RoomPlacement &spatial,
+                          std::uint64_t tex0,scene_source::ImageSource image,
                           scene_source::PaletteSource palette) {
         scene_source::WorldDraw draw;
-        draw.geometry=tile.mesh.geometry;
-        draw.resource=tile.mesh.resource;
-        draw.lifetime=tile.mesh.lifetime;
+        draw.geometry=spatial.mesh.geometry;
+        draw.resource=spatial.mesh.resource;
+        draw.lifetime=spatial.mesh.lifetime;
         draw.instance=tile.instance;
         draw.prim=tile.primitive;
         draw.source.version=scene_source::qmap_version;
         draw.source.kind=at1_qmap_records::rectangle(tile.kind) ? scene_source::qmap_rectangle : scene_source::qmap_quad;
-        draw.source.anchor=tile.anchor;
+        draw.source.anchor=spatial.anchor;
         draw.tint=(draw.tint&0xffffffu)|(unsigned(tile.alpha)<<24);
         draw.atlas_cell=tile.atlas_cell;
         draw.tex0=tex0;
@@ -149,7 +150,7 @@ struct Segment {
         auto group=std::make_shared<Roster::Group>();
         group->reserve(members.size());
         for(const auto member:members) {
-            group->push_back(placement(tiles[member],tex0,image,palette));
+            group->push_back(placement(tiles[member],visibility->placement(member),tex0,image,palette));
             pending_textures.set(member,false);
         }
         next.bindings[binding]=std::move(group);
@@ -214,7 +215,7 @@ struct Plan {
         order.emplace_back();
         contiguous=false;
     }
-    void append(Tile tile) {
+    void append(PlacedTile tile) {
         if(!contiguous)segments.emplace_back();
         auto &segment=segments.back();
         order.push_back({unsigned(segments.size()),unsigned(segment.tiles.size())});
@@ -227,7 +228,7 @@ struct Plan {
     }
 };
 
-inline std::optional<Tile> ordinary(unsigned slot,unsigned kind,unsigned mesh,unsigned type,unsigned row,
+inline std::optional<PlacedTile> ordinary(unsigned slot,unsigned kind,unsigned mesh,unsigned type,unsigned row,
                                    std::uint64_t lifetime) {
     using namespace at1_qmap_records;
     if((type!=50 && type!=51) || kind>=layouts.size() || std::int16_t(ld16(row+14))>=256 ||
@@ -243,7 +244,8 @@ inline std::optional<Tile> ordinary(unsigned slot,unsigned kind,unsigned mesh,un
     decode(*geometry,kind,PS2_RAM+mesh);
     geometry->revision=1;
     if(!scene_source::valid(*geometry))throw std::runtime_error("invalid room Qmap geometry");
-    Tile tile;
+    PlacedTile tile;
+    auto &spatial=tile.spatial;
     tile.kind=kind;
     tile.texture=texture;
     tile.base_fog=ld32(mesh+layout.fog);
@@ -251,14 +253,14 @@ inline std::optional<Tile> ordinary(unsigned slot,unsigned kind,unsigned mesh,un
     // The full-size forms get a fresh light choice; the compact forms have
     // an authored selection bit and do not enter the light callback.
     tile.alternate=kind>=2 && (ld8(mesh+layout.flags)&1u);
-    tile.mesh={scene_source::field_qmap_resource|(std::uint64_t(kind)<<48)|mesh,lifetime,std::move(geometry)};
+    spatial.mesh={scene_source::field_qmap_resource|(std::uint64_t(kind)<<48)|mesh,lifetime,std::move(geometry)};
     tile.instance=scene_source::field_qmap_resource|slot;
-    std::memcpy(tile.anchor.data(),PS2_RAM+slot+16,sizeof tile.anchor);
-    if(!scene_source::finite(tile.anchor))throw std::runtime_error("invalid room Qmap anchor");
+    std::memcpy(spatial.anchor.data(),PS2_RAM+slot+16,sizeof spatial.anchor);
+    if(!scene_source::finite(spatial.anchor))throw std::runtime_error("invalid room Qmap anchor");
     if(kind==4)tile.alpha=ld8(mesh+25);
     tile.primitive=unsigned((ld64(layout.tag+16*context)>>47)&0x7ff);
     if(type==50 && ld32(ld32(slot)+12)==50 && handle==ld16(row))
-        if(const auto c=cell(PS2_RAM+row))tile.atlas_cell=atlas_bounds(*tile.mesh.geometry,*c,rectangle(kind));
+        if(const auto c=cell(PS2_RAM+row))tile.atlas_cell=atlas_bounds(*spatial.mesh.geometry,*c,rectangle(kind));
     return tile;
 }
 

@@ -117,14 +117,39 @@ private:
 
 // The retained renderer has already captured all material writes. A visibility
 // query describes one sampled camera/target, not either material context.
+struct RoomPlacement {
+    WorldMeshResource mesh;
+    Vector anchor;
+};
+
 class RoomVisibility {
 public:
-    explicit RoomVisibility(std::span<const RoomBounds> placements)
-        :count_(placements.size()),capacity_(std::bit_ceil(count_)),nodes_(2*capacity_) {
-        std::ranges::copy(placements,nodes_.begin()+capacity_);
+    explicit RoomVisibility(std::vector<RoomPlacement> placements)
+        :placements_(std::move(placements)),capacity_(std::bit_ceil(placements_.size())) {}
+
+    const RoomPlacement &placement(std::size_t member) const { return placements_[member]; }
+
+    std::vector<std::uint8_t> visible_mask(const RoomAperture &aperture) const {
+        std::vector<std::uint8_t> visible(placements_.size());
+        if(!visible.empty()) {
+            std::call_once(built_,[this] { build_index(); });
+            visit(1,capacity_,visible,aperture);
+        }
+        return visible;
+    }
+
+private:
+    // Only a render-side spatial query builds the index. A texture rebind on
+    // EE reads the immutable placements without touching the render cache.
+    void build_index() const {
+        nodes_.resize(2*capacity_);
+        for(std::size_t i=0;i<placements_.size();++i) {
+            const auto &p=placements_[i];
+            nodes_[capacity_+i]=RoomBounds::placement(*p.mesh.geometry,p.anchor);
+        }
         // The last group may have only a left child. Padding is not an
         // unknown placement and must not pollute a real parent's bounds.
-        auto count=count_;
+        auto count=placements_.size();
         for(auto level=capacity_;level>1;level/=2) {
             for(std::size_t i=0;i<count/2;++i)
                 nodes_[level/2+i]=RoomBounds::combine(nodes_[level+2*i],nodes_[level+2*i+1]);
@@ -133,13 +158,6 @@ public:
         }
     }
 
-    std::vector<std::uint8_t> visible_mask(const RoomAperture &aperture) const {
-        std::vector<std::uint8_t> visible(count_);
-        if(count_)visit(1,capacity_,visible,aperture);
-        return visible;
-    }
-
-private:
     void visit(std::size_t node,std::size_t width,std::span<std::uint8_t> output,
                const RoomAperture &aperture) const {
         // A certified enclosing interval also certifies all descendants.
@@ -156,8 +174,10 @@ private:
         if(output.size()>half)visit(2*node+1,half,output.subspan(half),aperture);
     }
 
-    std::size_t count_,capacity_;
-    std::vector<RoomBounds> nodes_;
+    const std::vector<RoomPlacement> placements_;
+    const std::size_t capacity_;
+    mutable std::once_flag built_;
+    mutable std::vector<RoomBounds> nodes_;
 };
 
 } // namespace ps2::scene_source
