@@ -62,6 +62,8 @@ std::uint64_t sampled_surface{};
 std::vector<scene_source::WorldDraw> actor_draws;
 struct RoomSample {unsigned segment_member;std::uint64_t instance,tex0,camera;float fog;};
 std::vector<RoomSample> room_draws;
+std::vector<std::array<std::uint64_t,3>> retained_draws;
+bool observe_retained{};
 MaterialState raster;
 scene_source::PaletteSource selected;
 DisplaySource scanned{};
@@ -104,6 +106,7 @@ void draw_world_geometry(const MaterialState &state,scene_source::WorldDraw draw
         assert(camera && room->visibility && room->visibility->placement(room->member).instance==draw.instance);
         room_draws.push_back({room->member,draw.instance,draw.tex0.value(),camera->sample,room->fog});
     }
+    if(observe_retained && camera)retained_draws.push_back({draw.instance,camera->sample,frame.value()});
     raster=state;drawn=draw;sampled_surface=texture_surface;
     if(camera) {
         drawn.source.camera=*camera;
@@ -738,6 +741,43 @@ void room_ranges() {
            gpu::room_draws.size()==1802 && gpu::room_draws.back().fog==902.f);
 }
 
+void retained_versions() {
+    using Batch=at1_geometry::WorldBatchLease;
+    auto &ring=queue::render();
+    ring.start(2048);
+    queue::role()=queue::Role::Emulation;
+    gpu::observe_retained=true;
+    auto geometry=std::make_shared<scene_source::WorldGeometry>();
+    geometry->revision=1;geometry->count=3;geometry->topology=scene_source::WorldTopology::triangles;
+    scene_source::Camera camera;
+    camera.identity=1;camera.generation=1;camera.sample=1;
+    scene_source::WorldDraw part;
+    part.resource=1;part.lifetime=1;part.geometry=geometry;
+    part.source.version=scene_source::qmap_version;part.source.kind=scene_source::qmap_quad;
+    part.source.camera=camera;
+    std::vector<std::shared_ptr<const Batch>> batches;
+    for(unsigned i=0;i<512;++i) {
+        part.instance=i+1;
+        batches.push_back(std::make_shared<const Batch>(
+            Batch::Draws{std::make_shared<const scene_source::WorldDraw>(part)}));
+    }
+    const auto submit=at1_geometry::world_retained_submit.load();
+    for(unsigned i=0;i<1024;++i) {
+        camera.sample=1+i/2;
+        assert(submit(ee,0,batches[i%512],camera,i+2000));
+    }
+    std::weak_ptr<const Batch> last=batches.back();
+    batches.clear();
+    assert(!last.expired() && gpu::retained_draws.empty());
+    ring.flush();
+    while(ps2::renderer::render_pending(false,{},0)==Rendered::busy) {}
+    assert(last.expired() && gpu::retained_draws.size()==1024);
+    for(unsigned i=0;i<1024;++i) {
+        const std::array<std::uint64_t,3> expected{i%512+1,i/2+1,i+2000};
+        assert(gpu::retained_draws[i]==expected);
+    }
+}
+
 void actor_placements() {
     auto geometry=std::make_shared<scene_source::WorldGeometry>();
     geometry->revision=1;
@@ -839,6 +879,7 @@ void check_inline_screen_atlas();
 int main(int argc,char **argv) {
     assert(argc==2);
     ps2::renderer::init();
+    if (std::string_view(argv[1])=="retained") {retained_versions();return 0;}
     if (std::string_view(argv[1])=="room") {room_ranges();return 0;}
     if (std::string_view(argv[1])=="ink") {check_shared_ui_ink();return 0;}
     if (std::string_view(argv[1])=="capture") {queued_capture();return 0;}
