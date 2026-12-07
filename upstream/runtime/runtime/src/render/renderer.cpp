@@ -155,27 +155,6 @@ struct RetainedWorldBatch {
 scene_source::VisualTime visual_time() noexcept {
     return {scene_source::visual_epoch,scene_source::source_time_ns(ps2::now(),kEeClock)};
 }
-// Field camera registrations can be overwritten by the next EE instruction.
-// Capture their immutable curve at publication; renderer-owned object/actor
-// histories never read that registration table or the live guest clock.
-struct VisualCameras {
-    std::uint64_t epoch{},world{};
-    std::unordered_map<std::uint64_t,std::shared_ptr<const scene_source::VisualWorldState>> cameras;
-    std::shared_ptr<const scene_source::VisualWorldState> camera(const scene_source::Camera &source) {
-        const auto next=scene_source::world_epoch.load(std::memory_order_relaxed);
-        if(epoch!=scene_source::visual_epoch || world!=next) {
-            epoch=scene_source::visual_epoch;world=next;
-            cameras.clear();
-        }
-        auto &state=cameras[source.identity];
-        if(!state || state->time!=source.time || !state->camera ||
-           state->camera->end_sample()!=source.sample)
-            state=std::make_shared<const scene_source::VisualWorldState>(scene_source::VisualWorldState{
-                source.time,{},{},field_camera::visual_lease(source),field_camera::visual_updates(source)});
-        return state;
-    }
-} g_visual_cameras;
-
 // Only the source-ordered render consumer updates the fallback object and
 // actor curves. Authored animation channels remain separately versioned.
 struct VisualOwners {
@@ -211,7 +190,7 @@ struct VisualOwners {
     }
     static void capture_camera(scene_source::WorldDraw &source) {
         if(source.actor_local_revision || missing_fields(source))
-            source.placement_visual=g_visual_cameras.camera(source.source.camera);
+            source.placement_visual=field_camera::visual_snapshot(source.source.camera);
     }
     void publish(scene_source::WorldDraw &source,scene_source::VisualTime time,std::uint64_t scene) {
         current(time,scene);
@@ -457,7 +436,7 @@ void draw_member(const RetainedWorldBatch &work,std::size_t index,bool raster) {
 bool submit_world_retained(Cpu &,unsigned,const std::shared_ptr<const at1_geometry::WorldBatchLease> &lease,
                            const scene_source::Camera &camera,std::uint64_t frame) {
     if(!gpu_on() || !lease || !frame || !scene_source::valid(camera))return false;
-    RetainedWorldBatch work{lease,camera,frame,g_visual_cameras.camera(camera)};
+    RetainedWorldBatch work{lease,camera,frame,field_camera::visual_snapshot(camera)};
     if(!queue::active()) {
         if(tail_trace::range().first)draw_trace::begin_source(last_draw_seal+1);
         const draw_trace::Current trace(draw_trace::source_frame);
@@ -509,7 +488,7 @@ bool submit_world_placement_batch(Cpu &,unsigned,
                                   const std::shared_ptr<const at1_geometry::WorldPlacementRoster> &roster,
                                   const std::shared_ptr<const scene_source::Camera> &camera,std::uint64_t frame) {
     if (!gpu_on() || !roster || roster->empty() || !camera) return false;
-    return submit_placement_run(FieldPlacementRun{camera,{},roster,roster->size(),frame,0,g_visual_cameras.camera(*camera)});
+    return submit_placement_run(FieldPlacementRun{camera,{},roster,roster->size(),frame,0,field_camera::visual_snapshot(*camera)});
 }
 
 bool submit_world_actor(Cpu &,unsigned,const std::shared_ptr<const at1_geometry::WorldPlacementRoster> &roster,
@@ -517,7 +496,7 @@ bool submit_world_actor(Cpu &,unsigned,const std::shared_ptr<const at1_geometry:
                         const scene_source::WorldActorPose &pose) {
     if (!gpu_on() || !roster || roster->empty() || !camera || !scene_source::valid(pose)) return false;
     return submit_placement_run(ActorPlacementRun{
-        {camera,{},roster,roster->size(),frame,0,g_visual_cameras.camera(*camera)},pose,visual_time(),{}});
+        {camera,{},roster,roster->size(),frame,0,field_camera::visual_snapshot(*camera)},pose,visual_time(),{}});
 }
 
 void finish_field_placements() {
@@ -560,11 +539,11 @@ bool submit_ordered_placement(const std::shared_ptr<const scene_source::WorldDra
     if (!queue::active()) {
         if (tail_trace::range().first) draw_trace::begin_source(last_draw_seal+1);
         const draw_trace::Current trace(draw_trace::source_frame);
-        draw_field_placement(*instance,*camera,frame.value_or(camera->sample),true,nullptr,nullptr,g_visual_cameras.camera(*camera));
+        draw_field_placement(*instance,*camera,frame.value_or(camera->sample),true,nullptr,nullptr,field_camera::visual_snapshot(*camera));
         return true;
     }
     if (!coalesce)
-        return submit_world_work(g_world_draws,0,WorldWork{FieldPlacementRun{camera,instance,{},1,frame,owner,g_visual_cameras.camera(*camera)}});
+        return submit_world_work(g_world_draws,0,WorldWork{FieldPlacementRun{camera,instance,{},1,frame,owner,field_camera::visual_snapshot(*camera)}});
     if (queue::role()!=queue::Role::Emulation) return false;
     auto &ring=queue::render();
     const auto stamp=world_stamp(0);
@@ -578,7 +557,7 @@ bool submit_ordered_placement(const std::shared_ptr<const scene_source::WorldDra
     finish_field_placements();
     g_field_schedules.admit(stamp.scene);
     DeferredWorldWork<WorldWork> deferred;
-    FieldPlacementRun run{camera,instance,{},1,frame,owner,g_visual_cameras.camera(*camera)};
+    FieldPlacementRun run{camera,instance,{},1,frame,owner,field_camera::visual_snapshot(*camera)};
     if (!submit_world_work(g_world_draws,0,WorldWork{std::move(run)},&deferred)) return false;
     g_field_placements={&ring,std::get_if<FieldPlacementRun>(deferred.item),stamp,deferred.receipt,{}};
     return true;
@@ -799,7 +778,7 @@ bool submit_world_room(Cpu &,const std::shared_ptr<const at1_geometry::WorldRoom
                        unsigned count,const scene_source::WorldRoomView &view) {
     if(!gpu_on() || !roster || !camera || first>roster->size() || !count ||
        count>roster->size()-first || !scene_source::finite(view.billboard))return false;
-    const auto visual=g_visual_cameras.camera(*camera);
+    const auto visual=field_camera::visual_snapshot(*camera);
     if(!queue::active() || !roster->segments || view.visibility!=roster->room)
         return submit_placement_run(RoomPlacementRun{camera,roster,first,count,view,visual});
     if(queue::role()!=queue::Role::Emulation)return false;

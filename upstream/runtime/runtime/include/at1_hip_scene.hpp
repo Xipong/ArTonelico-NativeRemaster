@@ -1960,10 +1960,7 @@ public:
             (std::uint64_t(0xc0000000u|mesh.batch)<<32)|mesh.address;
         vertex.frame=camera.sample;vertex.lifetime=part_.lifetime;vertex.instance=instance;
         vertex.geometry=mesh.source_geometry;vertex.model=model;vertex.program=program;vertex.camera=camera;
-        auto visual=std::make_shared<scene_source::VisualWorldState>();
-        visual->time=camera.time;visual->camera=field_camera::visual_lease(camera);
-        visual->camera_updates=field_camera::visual_updates(camera);
-        vertex.visual=std::move(visual);vertex.animation=std::move(animation);vertex.animation_joint=joint;
+        vertex.visual=field_camera::visual_snapshot(camera);vertex.animation=std::move(animation);vertex.animation_joint=joint;
         captures_[plan_.meshes[index].capture]=std::move(output);
     }
     void commit() const {

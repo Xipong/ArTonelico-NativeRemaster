@@ -117,6 +117,7 @@ struct Publication {
     scene_source::Camera camera{};
     std::shared_ptr<const scene_source::Camera> lease{};
     visual_state::CameraOwner visual{};
+    std::shared_ptr<const scene_source::VisualWorldState> draw_state{};
 };
 inline std::array<Publication,visual_state::CameraFrame::capacity> cameras{};
 inline std::uint64_t producer_epoch{}, publication_serial{};
@@ -337,27 +338,45 @@ inline const std::shared_ptr<const scene_source::Camera> *camera_lease(Publicati
         publication.lease=std::make_shared<const scene_source::Camera>(publication.camera);
     return &publication.lease;
 }
-inline std::shared_ptr<const visual_state::CameraCurve> visual_lease(const scene_source::Camera &camera) {
+inline Publication *visual_publication(const scene_source::Camera &camera) noexcept {
     for(auto &publication:cameras) {
-        if(publication.camera.identity!=camera.identity || publication.camera.generation!=camera.generation ||
-           publication.camera.sample!=camera.sample)continue;
+        const auto &source=publication.camera;
         const auto &curve=publication.visual.current();
-        if(curve && curve->end_sample()==camera.sample)return curve;
-        break;
+        if(source.identity==camera.identity && source.generation==camera.generation &&
+           source.sample==camera.sample && curve && curve->end_sample()==camera.sample)
+            return &publication;
     }
-    // An intermediate write or a value retained past the owning table slot
-    // still carries the exact matrices, independently of the timeline.
-    return std::make_shared<const visual_state::CameraCurve>(camera,camera,true);
+    return nullptr;
+}
+// A live camera slot owns one immutable draw snapshot. A detached camera
+// carries its exact matrices without attaching to any later camera channel.
+inline std::shared_ptr<const scene_source::VisualWorldState> visual_snapshot(const scene_source::Camera &camera) {
+    using State=scene_source::VisualWorldState;
+    if(auto *publication=visual_publication(camera)) {
+        auto &state=publication->draw_state;
+        const auto &curve=publication->visual.current();
+        if(!state || state->camera!=curve || state->time!=camera.time)
+            state=std::make_shared<const State>(State{camera.time,{},{},curve,publication->visual.updates()});
+        return state;
+    }
+    struct Detached {
+        scene_source::Camera camera;
+        std::shared_ptr<const State> state;
+    };
+    static Detached last;
+    if(!last.state || last.camera!=camera) {
+        auto curve=std::make_shared<const visual_state::CameraCurve>(camera,camera,true);
+        last={camera,std::make_shared<const State>(State{camera.time,{},{},std::move(curve)})};
+    }
+    return last.state;
+}
+inline std::shared_ptr<const visual_state::CameraCurve> visual_lease(const scene_source::Camera &camera) {
+    return visual_snapshot(camera)->camera;
 }
 inline std::shared_ptr<const visual_state::CoefficientChannel<visual_state::CameraCurve>>
 visual_updates(const scene_source::Camera &camera) noexcept {
-    for(const auto &publication:cameras) {
-        const auto &curve=publication.visual.current();
-        if(publication.camera.identity==camera.identity && publication.camera.generation==camera.generation &&
-           publication.camera.sample==camera.sample && curve && curve->end_sample()==camera.sample)
-            return publication.visual.updates();
-    }
-    return {};
+    const auto *publication=visual_publication(camera);
+    return publication ? publication->visual.updates() : nullptr;
 }
 // Called once at the EE source boundary, before later camera publications
 // can compact the interval needed by this queued source. No draw traversal.
