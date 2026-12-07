@@ -364,8 +364,11 @@ void offscreen_surface() {
     ps2::renderer::render_surface({replacement,3,turn.viewport,{true,0,0},true,false});
     ps2::renderer::g_state=material;
     composite.texture=resumed.texture;composite.surface_lease=std::move(resumed.lease);
+    constexpr U resume_x=80,resume_y=72;
+    composite.vertices[0].x=resume_x*16;composite.vertices[0].y=resume_y*16;
+    composite.vertices[1].x=(resume_x+32)*16;composite.vertices[1].y=(resume_y+16)*16;
     ps2::renderer::render_screen(composite);
-    rectangle(pixels(),std::vector<U>(32*16,second),16,24,32,16);
+    rectangle(pixels(),std::vector<U>(32*16,second),resume_x,resume_y,32,16);
 }
 
 void formats() {
