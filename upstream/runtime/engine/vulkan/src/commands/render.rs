@@ -73,15 +73,21 @@ pub unsafe extern "C" fn at1VkEncoderBeginRenderPass(
     handle: At1VkEncoder,
     desc: *const At1VkRenderPassDescriptor,
 ) -> At1VkRenderPass {
-    begin_render_pass(handle, desc, false)
+    begin_render_pass(handle, desc, 0)
 }
 #[no_mangle]
 pub unsafe extern "C" fn at1VkEncoderBeginColorInputPass(
     handle: At1VkEncoder, desc: *const At1VkRenderPassDescriptor,
 ) -> At1VkRenderPass {
-    begin_render_pass(handle, desc, true)
+    begin_render_pass(handle, desc, 1)
 }
-unsafe fn begin_render_pass(handle: At1VkEncoder, desc: *const At1VkRenderPassDescriptor, local_color: bool) -> At1VkRenderPass {
+#[no_mangle]
+pub unsafe extern "C" fn at1VkEncoderBeginColorInputsPass(
+    handle: At1VkEncoder, desc: *const At1VkRenderPassDescriptor, input_count: u32,
+) -> At1VkRenderPass {
+    begin_render_pass(handle, desc, input_count as usize)
+}
+unsafe fn begin_render_pass(handle: At1VkEncoder, desc: *const At1VkRenderPassDescriptor, local_colors: usize) -> At1VkRenderPass {
     if handle.is_null() {
         return ptr::null_mut();
     }
@@ -92,7 +98,7 @@ unsafe fn begin_render_pass(handle: At1VkEncoder, desc: *const At1VkRenderPassDe
     let Some(locked) = encoder.outside_pass() else {
         return ptr::null_mut();
     };
-    if desc.colorAttachmentCount > COLOR_PLANES {
+    if desc.colorAttachmentCount > COLOR_PLANES || local_colors > desc.colorAttachmentCount {
         render_error(
             &encoder.device,
             locked,
@@ -104,7 +110,7 @@ unsafe fn begin_render_pass(handle: At1VkEncoder, desc: *const At1VkRenderPassDe
     let colors = std::array::from_fn(|i| attachments.get(i).and_then(|a| {
             (!a.view.is_null()).then(|| {
                 let view = ref_handle::<Texture, _>(a.view);
-                let layout = if i == 0 && local_color { vk::ImageLayout::RENDERING_LOCAL_READ_KHR }
+                let layout = if i < local_colors { vk::ImageLayout::RENDERING_LOCAL_READ_KHR }
                 else if desc.snapshotFeedback != 0 && view.boundary().layout == vk::ImageLayout::GENERAL {
                     vk::ImageLayout::GENERAL
                 } else {
@@ -145,7 +151,7 @@ unsafe fn begin_render_pass(handle: At1VkEncoder, desc: *const At1VkRenderPassDe
         // attachment contributes an extent or needs an image dependency.
         let [x, y, width, height] = desc.renderArea;
         let limits = &encoder.device.adapter.properties.limits;
-        if desc.fieldSamples.is_null() || desc.colorAttachmentCount != 0 || local_color
+        if desc.fieldSamples.is_null() || desc.colorAttachmentCount != 0
             || x != 0 || y != 0 || width == 0 || height == 0
             || width > limits.max_framebuffer_width || height > limits.max_framebuffer_height
         {
@@ -202,8 +208,9 @@ unsafe fn begin_render_pass(handle: At1VkEncoder, desc: *const At1VkRenderPassDe
     if let Some(buffer) = field_samples {
         locked.retain_input(buffer);
     }
-    if local_color && (!encoder.device.has_feature(At1VkFeatureName_OrderedColorAttachmentRead)
-        || !colors[0].as_ref().is_some_and(|c| c.view.usage & At1VkTextureUsage_InputAttachment != 0)) {
+    if local_colors != 0 && (!encoder.device.has_feature(At1VkFeatureName_OrderedColorAttachmentRead)
+        || colors[..local_colors].iter().any(|color|
+            !color.as_ref().is_some_and(|c| c.view.usage & At1VkTextureUsage_InputAttachment != 0))) {
         render_error(&encoder.device, locked, "missing local input attachment");
         return ptr::null_mut();
     }
@@ -254,7 +261,7 @@ pub unsafe extern "C" fn at1VkEncoderClearRenderRectangles(
         render_error(&owner.device, encoder, "Invalid attachment clear rectangle list");
         return 0;
     }
-    if begin_render_pass(handle, desc, false).is_null() { return 0; }
+    if begin_render_pass(handle, desc, 0).is_null() { return 0; }
     let pass = (*owner.pass.get()).take().unwrap();
     let encoder = owner.state_mut();
     let targets = &pass.targets;
@@ -737,10 +744,10 @@ impl RenderState {
             render_error(device, encoder, "Missing render pipeline");
             return false;
         };
-        if let Some(binding) = pipeline.color_input {
+        for (index, (binding, _)) in pipeline.color_inputs.iter().enumerate() {
             let source = self.sets.get(binding.group as usize).and_then(Option::as_ref)
                 .and_then(|slot| slot.set.input_attachment(binding.binding));
-            let attachment = self.targets.colors[0].as_ref().filter(|color|
+            let attachment = self.targets.colors[index].as_ref().filter(|color|
                 color.layout == vk::ImageLayout::RENDERING_LOCAL_READ_KHR);
             if !source.zip(attachment).is_some_and(|(image, color)| ptr::eq(image, color.view)) {
                 render_error(device, encoder, "Ordered color input must bind the current attachment");

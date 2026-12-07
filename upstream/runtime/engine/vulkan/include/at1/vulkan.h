@@ -1211,6 +1211,8 @@ void at1VkEncoderInsertDebugMarker(At1VkEncoder encoder, At1VkStringView label);
  * separate draws belong at an explicit scope boundary. */
 /* The pass borrows its encoder until End. Releasing the encoder cancels unfinished recording. */
 At1VkRenderPass at1VkEncoderBeginColorInputPass(At1VkEncoder commandEncoder, At1VkRenderPassDescriptor const * descriptor);
+/* Leading colorAttachments [0, inputCount) are also fragment inputs at the matching indices. */
+At1VkRenderPass at1VkEncoderBeginColorInputsPass(At1VkEncoder commandEncoder, At1VkRenderPassDescriptor const * descriptor, uint32_t inputCount);
 /* Clear the listed rectangles to the descriptor's attachment clear values.
  * Use STORE on every target. An attachment with loadOp Undefined discards the
  * contents inside the rectangles' bounding box; the caller must overwrite

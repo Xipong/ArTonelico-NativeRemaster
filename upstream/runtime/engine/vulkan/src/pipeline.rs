@@ -131,7 +131,7 @@ impl ShaderBinary {
 }
 pub(crate) struct ShaderModule {
     pub device: Arc<Device>,
-    color_input: Option<(BindingSlot, vk::Format)>,
+    color_inputs: &'static [(BindingSlot, vk::Format)],
     entries: Vec<ShaderEntry>,
 }
 #[derive(Default)]
@@ -184,7 +184,7 @@ pub(crate) struct ComputePipeline {
 }
 pub(crate) struct RenderProgram {
     _libraries: Option<[Arc<StageLibrary>; 2]>,
-    pub color_input: Option<BindingSlot>,
+    pub color_inputs: &'static [(BindingSlot, vk::Format)],
     pub device: Arc<Device>,
     pub raw: vk::Pipeline,
     pub layout: Arc<PipelineLayout>,
@@ -370,18 +370,18 @@ pub unsafe extern "C" fn at1VkLoadShaderProgram(
     let Some(prepared) = prepared_program(program) else {
         return created::<ShaderModule, _>(&device, Err("unknown prepared shader program".into()));
     };
-    let color_input = match program {
+    let color_inputs: &'static [(BindingSlot, vk::Format)] = match program {
         At1VkShaderProgram_Ct24Local | At1VkShaderProgram_RasterScreenLocal =>
-            Some((BindingSlot { group: 1, binding: 6 }, vk::Format::R8G8B8A8_UNORM)),
+            &[(BindingSlot { group: 1, binding: 6 }, vk::Format::R8G8B8A8_UNORM)],
         At1VkShaderProgram_RasterCoveredField =>
-            Some((BindingSlot { group: 2, binding: 6 }, vk::Format::R32_UINT)),
+            &[(BindingSlot { group: 2, binding: 6 }, vk::Format::R32_UINT)],
         At1VkShaderProgram_FixtureLocalColor =>
-            Some((BindingSlot { group: 0, binding: 0 }, vk::Format::R8G8B8A8_UNORM)),
+            &[(BindingSlot { group: 0, binding: 0 }, vk::Format::R8G8B8A8_UNORM)],
         At1VkShaderProgram_FixtureLocalInteger =>
-            Some((BindingSlot { group: 0, binding: 0 }, vk::Format::R32_UINT)),
-        _ => None,
+            &[(BindingSlot { group: 0, binding: 0 }, vk::Format::R32_UINT)],
+        _ => &[],
     };
-    if color_input.is_some() && !device.has_feature(At1VkFeatureName_OrderedColorAttachmentRead) {
+    if !color_inputs.is_empty() && !device.has_feature(At1VkFeatureName_OrderedColorAttachmentRead) {
         return created::<ShaderModule, _>(&device, Err("ordered attachment read unavailable".into()));
     }
     if program == At1VkShaderProgram_RasterMapOrdered && !device.ordered_fragment_interlock {
@@ -396,7 +396,7 @@ pub unsafe extern "C" fn at1VkLoadShaderProgram(
     }).collect();
     device.counters.shader_modules.fetch_add(1, Ordering::Relaxed);
     arc_handle(Arc::new(ShaderModule {
-        device, color_input, entries,
+        device, color_inputs, entries,
     }))
 }
 impl DescriptorSetLayout {
@@ -1135,14 +1135,15 @@ pub unsafe extern "C" fn at1VkDeviceCreateRenderPipeline(
                     }
                 }
             }
-            if let Some((_, format)) = fragment.and_then(|(_, shader, _)| shader.color_input) {
-                let color = color_formats.first().copied().unwrap_or(vk::Format::UNDEFINED);
-                let compatible = match format {
+            let color_inputs = fragment.map_or(&[][..], |(_, shader, _)| shader.color_inputs);
+            for (index, (_, format)) in color_inputs.iter().enumerate() {
+                let color = color_formats.get(index).copied().unwrap_or(vk::Format::UNDEFINED);
+                let compatible = match *format {
                     vk::Format::R32_UINT => color == vk::Format::R32_UINT,
                     // SubpassData reads float components from normalized and floating-point views.
                     _ => color != vk::Format::UNDEFINED && !convert::unsigned_color(color),
                 };
-                if !compatible { return Err("local input format differs from color attachment zero".into()); }
+                if !compatible { return Err("local input format differs from its color attachment".into()); }
             }
             if device.vk_features.independent_blend == vk::FALSE
                 && blend_attachments.windows(2).any(|pair| {
@@ -1161,7 +1162,7 @@ pub unsafe extern "C" fn at1VkDeviceCreateRenderPipeline(
             }
             let blend =
                 vk::PipelineColorBlendStateCreateInfo::default().attachments(&blend_attachments)
-                .flags(if fragment.is_some_and(|(_, shader, _)| shader.color_input.is_some()) {
+                .flags(if !color_inputs.is_empty() {
                     vk::PipelineColorBlendStateCreateFlags::RASTERIZATION_ORDER_ATTACHMENT_ACCESS_EXT
                 } else { vk::PipelineColorBlendStateCreateFlags::empty() });
             let mut depth_state = vk::PipelineDepthStencilStateCreateInfo::default();
@@ -1350,7 +1351,7 @@ pub unsafe extern "C" fn at1VkDeviceCreateRenderPipeline(
                 raster: raster_state,
                 program: Arc::new(RenderProgram {
                     _libraries: libraries,
-                    color_input: fragment.and_then(|(_, shader, _)| shader.color_input.map(|(slot, _)| slot)),
+                    color_inputs,
                     device: device.clone(),
                     raw,
                     layout,
