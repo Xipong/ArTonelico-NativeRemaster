@@ -1791,7 +1791,8 @@ struct WorldUniform {
     std::array<float,4> xy_kind{},tint{},uv_transform{};
     std::array<float,3> parameters{};
     std::uint32_t metadata_words{};
-    // Active planes, source corners, clipped polygon vec4 offset,
+    // Active planes, source corners, clipped polygon vec4 offset (or the
+    // constant vertex RGBA of an unmodeled billboard when xy_kind.z bit 4 is set),
     // and the immutable geometry's local word offset in its shared page.
     std::array<std::uint32_t,4> floor_info{};
     bool operator==(const WorldUniform &other) const {return !std::memcmp(this,&other,sizeof(*this));}
@@ -1829,6 +1830,7 @@ struct WorldModelUniform {
     scene_source::Basis lights{};
     std::array<scene_source::Vector,4> light_color{};
     std::array<scene_source::Matrix,4> blend{};
+    bool reads_uv_buffer() const { return (info[3]&0x80000000u)!=0; }
     bool operator==(const WorldModelUniform &other) const {return !std::memcmp(this,&other,sizeof(*this));}
 };
 static_assert(sizeof(WorldModelUniform)==640);
@@ -6046,6 +6048,16 @@ live::WorldDrawParameters world_uniform(const SceneWorldDraw &draw,const live::G
     state.parameters={object.fog/255.f,float(target.w),extend ? float(object.panorama_edge) : 0.f};
     state.metadata_words=mesh.metadata_words;
     state.floor_info[3]=mesh.local_words;
+    if (object.source.version==scene_source::qmap_version && object.space==scene_source::WorldSpace::billboard &&
+        !object.program && !object.floor_plane_count) {
+        constexpr scene_source::Matrix identity{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};
+        if (mesh.unit_w && mesh.finite_depth_positions && std::memcmp(&state.model,&identity,sizeof identity)==0)
+            state.xy_kind[2]+=8.f;
+        if (mesh.uniform_rgba) {
+            state.xy_kind[2]+=16.f;
+            state.floor_info[2]=object.geometry->vertices.front().rgba;
+        }
+    }
     if (object.floor_plane_count) {
         state.floor_info[1]=object.geometry->count;
         for (unsigned i=0;i<object.floor_plane_count;++i) {
@@ -6218,7 +6230,8 @@ const live::WorldCameraLease *world_camera_parameters(const scene_source::Camera
     return &lease;
 }
 
-live::WorldModelUniform world_model_uniform(const scene_source::WorldDraw &source) {
+live::WorldModelUniform world_model_uniform(const scene_source::WorldDraw &source,
+        std::optional<std::int64_t> raster_time={}) {
     if(!source.program)return {};
     const auto &p=*source.program;
     live::WorldModelUniform result{{p.program,1,0,0},p.camera,p.normal,p.eye,p.fog,p.clip,p.color,p.coefficients,p.lights,p.light_color,p.blend};
@@ -6231,9 +6244,27 @@ live::WorldModelUniform world_model_uniform(const scene_source::WorldDraw &sourc
         if (p.program==3 || p.program==4) result.eye=source.source.camera.eye;
     }
     if(p.uv) {
-        std::lock_guard lock(p.uv->mutex);
-        if(const auto value=std::dynamic_pointer_cast<const live::WorldUvResident>(p.uv->resident)) {
-            result.info[2]=unsigned(value->value.slice.offset/16);
+        std::shared_ptr<const live::WorldUvResident> value;
+        std::optional<scene_source::uv_endpoint::Words> endpoint;
+        {
+            std::lock_guard lock(p.uv->mutex);
+            value=std::dynamic_pointer_cast<const live::WorldUvResident>(p.uv->resident);
+            endpoint=p.uv->endpoint;
+        }
+        // A captured number or an authored literal already supplies the two
+        // exact vertex operands. Put them in the sampled model uniform once.
+        // Vertex-produced values can depend on this sample's camera or skin.
+        if (raster_time && value && value->device==live::LV.ctx.device && endpoint &&
+            (!value->sampled_source || value->sampled_source->kind==scene_source::WorldUvExpression::Kind::constant)) {
+            const auto &expression=value->sampled_source;
+            const auto words=expression && expression->literal_animation ?
+                visual_state::sample_uv_literal(expression->literal_animation,*raster_time) : *endpoint;
+            result.eye[0]=scene_source::uv_endpoint::number(words[0]);
+            result.eye[1]=scene_source::uv_endpoint::number(words[1]);
+            result.eye[3]=0;
+        } else if(value || raster_time) {
+            // An unresolved expression is bound by the consuming encoder.
+            result.info[2]=value ? unsigned(value->value.slice.offset/16) : 0;
             result.info[3]=0x80000000u|result.info[2];result.eye[3]=0;
         }
     }
@@ -6613,7 +6644,7 @@ void scene_world_draw(SceneWorldDraw draw) {
             parameters.program_state=instance->program_state;
             parameters.program_uniform=upload_world_model(parameters.program_state);
         }
-        instance->program_uniform=parameters.program_uniform;
+        instance->program_uniform=object.program->uv ? WorldParameters{} : parameters.program_uniform;
     } else {
         if(instance->source.object.program)instance->program_state={};
         if(!field_model_parameters)field_model_parameters=upload_world_model({});
@@ -8979,7 +9010,7 @@ std::shared_ptr<const WorldUvResident> sample_world_uv_value(At1VkEncoder encode
     std::shared_ptr<const WorldUvResident> sampled=source;
     if(expression.kind==scene_source::WorldUvExpression::Kind::constant) {
         if(expression.literal_animation) {
-            const auto literal=expression.literal_animation->sample(time_ns);
+            const auto literal=visual_state::sample_uv_literal(expression.literal_animation,time_ns);
             if(literal!=expression.literal)sampled=resident_world_uv_words(literal);
         }
     } else {
@@ -10834,7 +10865,7 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
     // UV evaluation can record compute and split a World pass. A fully
     // faded HiP part has no color or depth consumer for that sampled value.
     std::optional<WorldModelUniform> bound_program;
-    const auto uv=sample.object.program && sample.object.program->uv ?
+    const auto uv=sampled_program.reads_uv_buffer() ?
         sample_world_uv_value(encoder,sample.object.program->uv,uploads.time_ns,uploads.uv_samples,
             [&] {world_pass.interrupt_for_independent_input();}) : nullptr;
     if(uv) {
@@ -10862,13 +10893,14 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         look.two_pass && !look.alpha_two && !look.pabe_pass && !look.scene_rgba8 &&
         (raster.color_format==0 ? look.mask==15 : raster.color_format==1 && look.mask==7) &&
         raster.depth_test==2 && (raster.flags&512u) && !(raster.flags&(32u|128u)) && !raster.scanline_mask &&
-        raster.alpha==pc_material::AlphaCompare::greater_equal && raster.reference==64 && raster.alpha_fail==1 &&
+        raster.alpha==pc_material::AlphaCompare::greater_equal && raster.alpha_fail==1 &&
         depth_mask==0xffffu && (raster.depth_format==PSMZ16 || raster.depth_format==PSMZ16S) &&
         (setup[41]&~1048576u)==0 && !setup[51] &&
         color && depth.integer && depth_view;
-    // The local path writes both Z views. Re-emitting R32 for FB_ONLY alpha
-    // failure preserves D32 only while both views represent the same Z16.
-    const bool ordered_depth=g_gpu.map_ordered_local ? depth.exact_float_view && depth.z16_range : exact;
+    // Both ordered implementations compare the live raw Z. Interlock leaves D32
+    // untouched on FB_ONLY alpha failure; local read must re-emit that same D32
+    // from R32. Neither depends on whether the snapshot path needs a Z copy.
+    const bool ordered_depth=!g_gpu.map_ordered_local || (depth.exact_float_view && depth.z16_range);
     const auto ordered_targets=g_gpu.map_ordered_pipeline && ordered_depth && map_feedback_material ? target.bind_ordered_feedback(color) : nullptr;
     const bool snapshot_color=destination && !ordered_targets;
     const bool snapshot_depth=exact && !ordered_targets && !look.live_exact_depth;
@@ -10925,7 +10957,7 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
     }
     auto program_uniform=node.program_uniform.slice;
     const bool dirty_state=!clipped && !held;
-    const bool dirty_program=&program!=&node.program_state && program!=node.program_state;
+    const bool dirty_program=!program_uniform.buffer || (&program!=&node.program_state && program!=node.program_state);
     const bool dynamic_parameters=dirty_state || dirty_program;
     if(dynamic_parameters) {
         if(dirty_state)uniform=uploads.poses.append(pose());
@@ -12084,7 +12116,8 @@ static bool replay_held_canvas(At1VkEncoder encoder,At1VkTexture color,
 
 bool record_motion_seed(At1VkEncoder encoder,const OwnedScene::Seed &seed,
         const ::at1::vulkan_scene::VisualTarget &output,SceneDepth &scratch,scene_snapshot_batch::Rect area={},
-        std::optional<scene_snapshot_batch::Rect> previous_suffix={},bool retain_exact=false) {
+        std::optional<scene_snapshot_batch::Rect> previous_suffix={},bool same_depth_revision=false) {
+    const bool retain_exact=same_depth_revision && seed.exact_float_view && seed.z24_range;
     // A clipped Field seed is stored at image origin. A previously painted
     // target needs only the intersection of its disturbed area and that
     // seed; its remaining dirty pixels are restored by the authored clear.
@@ -12115,13 +12148,22 @@ bool record_motion_seed(At1VkEncoder encoder,const OwnedScene::Seed &seed,
     scratch.exact_float_view=seed.exact_float_view;
     scratch.z16_range=seed.z16_range;
     scratch.z24_range=seed.z24_range;
-    // A derivable seed can omit the complete integer plane.
-    scratch.dirty_integer_={};scratch.independent_writes.clear();
-    scratch.authority=seed.authority;
+    // A full-size D32-only seed defines raw depth by conversion. With
+    // the same shared R32 owner, pixels outside both the old pending range
+    // and the restored suffix still contain exactly that conversion.
+    const bool partial_export=previous_suffix && same_depth_revision && !patch.area() &&
+        !seed.exact && !seed.known_depth && seed.authority==DepthAuthority::raster &&
+        (!scratch.integer_pending() || scratch.dirty_integer_.area());
+    const auto export_area=partial_export && scratch.integer_pending() ?
+        scene_snapshot_batch::unite(area,scratch.dirty_integer_) : area;
+    scratch.dirty_integer_=partial_export ? export_area : scene_snapshot_batch::Rect{};
+    scratch.independent_writes.clear();
+    scratch.authority=partial_export && !export_area.area() ? DepthAuthority::paired_from_raster : seed.authority;
     if(!seed.known_depth) return true;
 
     // Keep the copied RGBA out of this pass. The Z-only targets are the
     // existing exclusive output and raw replay scratch, never the sources.
+    if (previous_suffix && retain_exact && !area.area()) return true;
     const auto known=*seed.known_depth;
     auto exact=AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT;
     exact.view=scratch.integer;exact.loadOp=At1VkLoadOp_Clear;exact.storeOp=At1VkStoreOp_Store;
@@ -12132,6 +12174,10 @@ bool record_motion_seed(At1VkEncoder encoder,const OwnedScene::Seed &seed,
     auto desc=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;
     desc.colorAttachmentCount=1;desc.colorAttachments=&exact;
     if(known.float_known) desc.depthStencilAttachment=&depth;
+    if(previous_suffix && retain_exact) {
+        desc.renderArea[0]=area.x;desc.renderArea[1]=area.y;
+        desc.renderArea[2]=area.w;desc.renderArea[3]=area.h;
+    }
     const auto pass=at1VkEncoderBeginRenderPass(encoder,&desc);
     if(!pass) return false;
     at1VkRenderPassEnd(pass);
@@ -12331,9 +12377,11 @@ std::optional<::at1::vulkan_scene::VisualReuse> OwnedScene::match_paint(const Ow
             const auto &node=world->resource_at(time,authored_samples);
             if(!painted.node || (&node!=painted.node && !same_rigid_world_draw(node,*painted.node)))return {};
             const auto &object=sample_world(pose,*world,node,time,physical).object;
-            if(object.program && object.program->uv)return {};
             if(!painted.matches(object,*pose.view))return {};
-            if(object.program && !(world_model_uniform(object)==paint->programs[program_index++]))return {};
+            if(object.program) {
+                const auto program=world_model_uniform(object,time);
+                if(program.reads_uv_buffer() || program!=paint->programs[program_index++])return {};
+            }
             camera.observe(*pose.view,projection);
         } else if(const auto *canvas=std::get_if<Canvas>(&action)) {
             const auto now=canvas->sample(time,authored_samples);
@@ -12575,7 +12623,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             const auto aperture=scene_source::RoomAperture::make(c,object.source.billboard,
                 {logical_w,logical_h,projection},source.xy_offset);
             samples.push_back({c,object.source.billboard,source.xy_offset,
-                aperture ? source.room_visibility->visible_mask({aperture,aperture}) : std::vector<std::uint8_t>{}});
+                aperture ? source.room_visibility->visible_mask(*aperture) : std::vector<std::uint8_t>{}});
             sample=std::prev(samples.end());
         }
         last_room=source.room_visibility.get();last_sample=&*sample;
@@ -12645,21 +12693,29 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
         // Restored pixels extend beyond the bounds of remaining writers.
         content_bounds.reset();
     }
+    // A source feedback seed is also an immutable background. It occupies the
+    // whole chart, and its foreground begins at the first action.
     // Once this background has been painted into a completed visual slot,
     // only its suffix can have disturbed it. Reconstruct those samples
     // before the current suffix executes, including framebuffer consumers.
     const Box field_patch=use_prefix && !seed ? geometry->prefix_patch : Box{};
-    std::shared_ptr<const Seed> room_background=use_prefix ? cached_prefix->planes : world_prefix.restore;
+    const bool source_background=!physical && !cache_prefix && !world_prefix.key && !applied && seed &&
+        waves.empty() && geometry->bounded_writers && geometry->screen_writes.area()<pixels/2;
+    std::shared_ptr<const Seed> room_background=use_prefix ? cached_prefix->planes :
+        source_background ? seed : world_prefix.restore;
     std::optional<Box> previous_suffix,suffix;
-    const auto suffix_begin=cache_prefix ? geometry->field_prefix : world_prefix.key ? world_prefix.key->end() : actions.size();
-    if (!physical && (cache_prefix || world_prefix.key)) {
-        // Both captured Field and World prefixes establish the same output
-        // ownership contract. A clipped Field prefix can preserve R32 outside
-        // the repair only while the matching replay depth revision is live.
-        if (room_background && prior_room.background.lock()==room_background &&
-            (!field_patch.area() || (prior_room.depth_revision==old_depth_revision &&
-                initial->exact_float_view && initial->z24_range && !raw_depth_pending(initial->authority))))
-            previous_suffix=prior_room.suffix;
+    const auto suffix_begin=cache_prefix ? geometry->field_prefix : world_prefix.key ? world_prefix.key->end() : 0;
+    // A clipped Field prefix can preserve R32 outside the repair only
+    // while the matching replay depth revision is live.
+    if (room_background && prior_room.background.lock()==room_background &&
+        (!field_patch.area() || (prior_room.depth_revision==old_depth_revision &&
+            initial->exact_float_view && initial->z24_range && !raw_depth_pending(initial->authority))))
+        previous_suffix=prior_room.suffix;
+    if (source_background) {
+        // Screen bounds already include every raster draw. The World and
+        // Canvas recorders add their sampled footprints as they execute.
+        suffix=geometry->screen_writes;
+    } else if (!physical && (cache_prefix || world_prefix.key)) {
         suffix=Box{};
         auto n=cache_prefix ? geometry->prefix_draws : world_prefix.key->screen.size();
         for (const auto &action:actions.subspan(suffix_begin)) {
@@ -12840,8 +12896,8 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             // which can already belong to a newer bank.
             copy_seed_plane(encoder,initial->color,output.color(),{width,height,1});
         } else if (initial) {
-            const bool retain_exact=prior_room.depth_revision==old_depth_revision && initial->exact_float_view && initial->z24_range;
-            if (!record_motion_seed(encoder,*initial,output,replay_depth,patch,previous_suffix,retain_exact)) throw std::runtime_error("Cannot restore retained motion seed");
+            const bool same_depth_revision=prior_room.depth_revision==old_depth_revision;
+            if (!record_motion_seed(encoder,*initial,output,replay_depth,patch,previous_suffix,same_depth_revision)) throw std::runtime_error("Cannot restore retained motion seed");
         }
     }
     // The replay scratch is reused with a different exclusive float plane
@@ -13110,10 +13166,10 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             const auto &sample=saved ? saved->draw() : sample_world(pose,*world,node,game_time_ns,bool(physical));
             std::optional<WorldModelUniform> computed_program;
             const bool source_program=sample.object.program && !sample.object.program->uv && &sample==&node.source;
-            if(sample.object.program && !source_program)computed_program=world_model_uniform(sample.object);
+            if(sample.object.program && !source_program)computed_program=world_model_uniform(sample.object,game_time_ns);
             const auto &program=source_program ? node.program_state : computed_program ? *computed_program : empty_program;
             const auto &object=sample.object;
-            if(object.program && object.program->uv)can_reuse=false;
+            if(program.reads_uv_buffer())can_reuse=false;
             if(paint && can_reuse) {
                 paint->worlds.emplace_back(node,object,*pose.view);
                 if(object.program)paint->programs.push_back(program);
@@ -13428,10 +13484,10 @@ bool OwnedScene::restore_source(At1VkEncoder encoder,Gen &surface,
 }
 
 static void paint_source_bank(At1VkEncoder encoder,Gen &surface,bool observed) {
-    surface.checkpoint_color={};
-    LV.encoded_work=true;
     const auto scene=surface.pending_visual;
     if (!scene)throw std::runtime_error("Missing visual surface owner");
+    surface.checkpoint_color={};
+    LV.encoded_work=true;
     scene->prepare_source();
     const auto output=::at1::vulkan_scene::VisualTarget::retain(
         {scene->layout_generation,std::uint32_t(surface.w),std::uint32_t(surface.h)},
@@ -14628,7 +14684,6 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                 break;
             } else resolve(&g);
             g.backdrop_pixels={};
-            if (g.depth_owner)g.depth_owner->backdrop_depth_clear=false;
             // A physical resource writer replaces the previous publication.
             // Only a newly owned composition may be selected after this write.
             g.published_scene.reset();g.pending_visual.reset();g.discard_deferred();
@@ -14674,6 +14729,10 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                     ++LV.cursor;
                 }
             }
+            // A drawless color clear has no depth consumer. Binding either
+            // depth plane would add a load/store and synchronize unrelated Z.
+            const bool color_only_clear=!run_count && op.clear_color && !op.clear && !op.clear_depth;
+            if (g.depth_owner && !color_only_clear)g.depth_owner->backdrop_depth_clear=false;
             if (g.depth_owner && !g.depth_owner->pending_banks.empty()) {
                 const auto uses_depth=[&](const LOp *draw) {
                     if (draw->clear || draw->clear_depth || draw->surface_layout.depth) return true;
@@ -14840,9 +14899,9 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
             depth.depthClearValue = 0.0f;
             depth.depthStoreOp = At1VkStoreOp_Store;
             At1VkRenderPassDescriptor rd = AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;
-            rd.colorAttachmentCount = live_exact_depth ? 1u : 2u;
+            rd.colorAttachmentCount = live_exact_depth || color_only_clear ? 1u : 2u;
             rd.colorAttachments = colors;
-            rd.depthStencilAttachment = &depth;
+            rd.depthStencilAttachment = color_only_clear ? nullptr : &depth;
             // Self-sampling Screen sprites with a certified footprint read the
             // frozen image. Only their destination rectangles need attachment
             // loads/stores, even when several independent sources were hoisted.

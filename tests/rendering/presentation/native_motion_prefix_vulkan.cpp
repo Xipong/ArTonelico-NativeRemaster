@@ -1,3 +1,4 @@
+#include <fstream>
 #include <ctime>
 #include <semaphore>
 #include "../../native_ink_reference.hpp"
@@ -227,7 +228,9 @@ extern "C" At1VkBool __wrap_at1VkDeviceHasFeature(At1VkDevice device,At1VkFeatur
 
 static At1VkTexture measured_sprite_target{};
 static unsigned sprite_color_copies{};
+#include "../materials/battle_gpu_work.inc"
 static void count_world_copy(const At1VkTexelCopyTextureInfo *b,const At1VkExtent3D *n) {
+    battle_copy_image(b,n);
     if (!measure_world)return;
     const auto format=at1VkTextureGetFormat(b->texture);
     const auto bytes=std::uint64_t(n->width)*n->height*n->depthOrArrayLayers*4;
@@ -270,20 +273,34 @@ extern "C" void __wrap_at1VkEncoderCopyTextureTriple(At1VkEncoder e,const At1VkT
 #endif
 static std::array<unsigned,4> sprite_clear_area{};
 static unsigned sprite_passes{};
+static std::optional<bool> sprite_clear_binds_depth;
 static void observe_sprite_pass(const At1VkRenderPassDescriptor *desc) {
     if (!measured_sprite_target || !desc || !desc->colorAttachmentCount ||
         desc->colorAttachments[0].view!=measured_sprite_target) return;
     ++sprite_passes;
-    if (desc->colorAttachments[0].loadOp==At1VkLoadOp_Clear)
+    if (desc->colorAttachments[0].loadOp==At1VkLoadOp_Clear) {
         std::copy_n(desc->renderArea,4,sprite_clear_area.begin());
+        sprite_clear_binds_depth=desc->colorAttachmentCount>1 || desc->depthStencilAttachment;
+    }
 }
 extern "C" At1VkRenderPass __real_at1VkEncoderBeginColorInputPass(At1VkEncoder,const At1VkRenderPassDescriptor *);
 extern "C" At1VkRenderPass __real_at1VkEncoderBeginColorInputsPass(At1VkEncoder,const At1VkRenderPassDescriptor *,std::uint32_t);
 static unsigned world_local_feedback_passes{};
+// A specialized-case oracle must not silently compare the portable path
+// against itself. Observe a real draw, without prescribing a draw/pass count.
+static bool drew_general_map_feedback{};
+static void witness_map_feedback_draw(const At1VkRenderDrawState *state) {
+    if (!measure_world || !state || !state->pipeline) return;
+    const auto &gpu=ps2::renderer::gpu::hw::g_gpu;
+    drew_general_map_feedback|=state->pipeline==gpu.map_ordered_pipeline;
+    world_stock_feedback_draws+=state->pipeline==gpu.map_ordered_stock;
+}
 extern "C" At1VkRenderPass __wrap_at1VkEncoderBeginColorInputsPass(At1VkEncoder encoder,
         const At1VkRenderPassDescriptor *desc,std::uint32_t inputs) {
     const auto pass=__real_at1VkEncoderBeginColorInputsPass(encoder,desc,inputs);
     covered_field_pass=nullptr;
+    if (battle_gpu_work && pass) ++battle_gpu_work->passes;
+    if (capture_indirect_calls) captured_pass_encoder=encoder;
     if (measure_world && pass) {
         ++world_local_feedback_passes;
         ++world_passes;
@@ -294,6 +311,8 @@ extern "C" At1VkRenderPass __wrap_at1VkEncoderBeginColorInputPass(At1VkEncoder e
     observe_sprite_pass(desc);
     const auto pass=__real_at1VkEncoderBeginColorInputPass(encoder,desc);
     covered_field_pass=nullptr;
+    if (battle_gpu_work && pass) ++battle_gpu_work->passes;
+    if (capture_indirect_calls) captured_pass_encoder=encoder;
     if (pass && desc && desc->colorAttachmentCount==2 &&
         at1VkTextureGetFormat(desc->colorAttachments[0].view)==At1VkTextureFormat_R32Uint) {
         covered_field_pass=pass;
@@ -306,6 +325,11 @@ extern "C" At1VkRenderPass __wrap_at1VkEncoderBeginColorInputPass(At1VkEncoder e
 }
 extern "C" At1VkRenderPass __wrap_at1VkEncoderBeginRenderPass(At1VkEncoder encoder,
         const At1VkRenderPassDescriptor *desc) {
+#ifndef AT1_NATIVE_PC_ONLY
+    if (retained_drawable && desc && desc->colorAttachmentCount && desc->colorAttachments[0].view==retained_drawable)
+        retained_pass_pixels.push_back(desc->renderArea[2] ? desc->renderArea[2]*desc->renderArea[3] :
+            at1VkTextureGetWidth(retained_drawable)*at1VkTextureGetHeight(retained_drawable));
+#endif
     observe_sprite_pass(desc);
     covered_field_pass=nullptr;
     if (measure_world && desc && desc->label.data) {
@@ -317,24 +341,28 @@ extern "C" At1VkRenderPass __wrap_at1VkEncoderBeginRenderPass(At1VkEncoder encod
         world_feedback_gathers+=name=="native World feedback gather";
     }
     if(capture_indirect_calls)captured_pass_encoder=encoder;
-    return source_field_begin_pass(encoder,desc);
+    const auto pass=source_field_begin_pass(encoder,desc);
+    if (battle_gpu_work && pass) ++battle_gpu_work->passes;
+    return pass;
 }
 extern "C" void __real_at1VkRenderPassDrawWithState(At1VkRenderPass,const At1VkRenderDrawState *,
         std::uint32_t,std::uint32_t,std::uint32_t,std::uint32_t);
 extern "C" void __wrap_at1VkRenderPassDrawWithState(At1VkRenderPass pass,const At1VkRenderDrawState *state,
         std::uint32_t vertices,std::uint32_t instances,std::uint32_t first,std::uint32_t base_instance) {
+    battle_direct_draw(pass,vertices,instances);
     covered_field_draws+=pass && pass==covered_field_pass;
     world_raster_draws+=measure_world;
-    world_stock_feedback_draws+=measure_world && state && state->pipeline &&
-        state->pipeline==ps2::renderer::gpu::hw::g_gpu.map_ordered_stock;
+    witness_map_feedback_draw(state);
     pc_material_draws+=pc_track_materials && state && pc_material_pipelines.contains(state->pipeline);
     __real_at1VkRenderPassDrawWithState(pass,state,vertices,instances,first,base_instance);
 }
 extern "C" void __real_at1VkRenderPassDrawIndirectWithState(At1VkRenderPass,const At1VkRenderDrawState *,At1VkBuffer,std::uint64_t,std::uint32_t);
 extern "C" void __wrap_at1VkRenderPassDrawIndirectWithState(At1VkRenderPass pass,const At1VkRenderDrawState *state,
         At1VkBuffer arguments,std::uint64_t offset,std::uint32_t count) {
+    if (battle_gpu_work && pass) ++battle_gpu_work->indirect_calls;
     if(capture_indirect_calls)capture_indirect_calls->push_back({captured_pass_encoder,arguments,{},offset,0,count});
     world_raster_draws+=measure_world;
+    witness_map_feedback_draw(state);
     pc_material_draws+=pc_track_materials && state && pc_material_pipelines.contains(state->pipeline);
     __real_at1VkRenderPassDrawIndirectWithState(pass,state,arguments,offset,count);
 }
@@ -342,8 +370,10 @@ extern "C" void __real_at1VkRenderPassDrawIndirectCountWithState(At1VkRenderPass
         At1VkBuffer,std::uint64_t,At1VkBuffer,std::uint64_t,std::uint32_t);
 extern "C" void __wrap_at1VkRenderPassDrawIndirectCountWithState(At1VkRenderPass pass,const At1VkRenderDrawState *state,
         At1VkBuffer arguments,std::uint64_t offset,At1VkBuffer counts,std::uint64_t count_offset,std::uint32_t capacity) {
+    if (battle_gpu_work && pass) ++battle_gpu_work->indirect_calls;
     if(capture_indirect_calls)capture_indirect_calls->push_back({captured_pass_encoder,arguments,counts,offset,count_offset,capacity});
     world_raster_draws+=measure_world;
+    witness_map_feedback_draw(state);
     pc_material_draws+=pc_track_materials && state && pc_material_pipelines.contains(state->pipeline);
     __real_at1VkRenderPassDrawIndirectCountWithState(pass,state,arguments,offset,counts,count_offset,capacity);
 }
@@ -383,6 +413,13 @@ unsigned visibility_batches{};
 extern "C" void __real_at1VkEncoderDispatch(At1VkEncoder,const At1VkComputeDispatch *,std::size_t,const At1VkComputeUse *,std::size_t);
 extern "C" void __wrap_at1VkEncoderDispatch(At1VkEncoder encoder,const At1VkComputeDispatch *dispatches,std::size_t count,
                                               const At1VkComputeUse *uses,std::size_t use_count) {
+    if (battle_gpu_work) for (const auto &dispatch:std::span(dispatches,count)) {
+        ++battle_gpu_work->dispatches;
+        const auto groups=std::uint64_t(dispatch.workgroups[0])*dispatch.workgroups[1]*dispatch.workgroups[2];
+        battle_gpu_work->workgroups+=groups;
+        if (dispatch.pipeline==ps2::renderer::gpu::hw::g_gpu.world_indirect_compute)
+            battle_gpu_work->cull_workgroups+=groups;
+    }
     if(measure_world) {
         world_compute_dispatches+=count;
         for (const auto &dispatch:std::span(dispatches,count))
@@ -949,6 +986,112 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
         need(room_paint(*room)==room_planes && visual_model_prefix.restores==1 && visual_model_prefix.captures==0,
              "first visual sample takes the submitted physical room");
         reset_physical_prefix();
+
+        // Freeze the actual Qmap as source feedback, then move one World
+        // actor over that input without a Field or World prefix in either tape.
+        {
+            const auto freeze=at1VkBeginEncoding(g_device);
+            auto &z=*LV.replay_scratch.planes->depth_owner;
+            auto background=std::make_shared<OwnedScene::Seed>();
+            need(background->prepare(g_device,{width,height,1},{{},false}),"allocate frozen input planes");
+            z.ensure_integer(freeze,width,height,room_window->depth());
+            copy_seed_attachments(freeze,{width,height,1},{{{room_window->color(),background->color},
+                {z.integer,background->exact},{room_window->depth(),background->depth}}});
+            background->exact_float_view=z.exact_float_view;
+            background->z16_range=z.z16_range;background->z24_range=z.z24_range;
+            background->authority=z.authority;
+            read(freeze,*visual_target,&z);
+
+            auto moved=actor;
+            moved.model[3][0]=6.f;
+            gpu::draw_world_geometry(state,moved);
+            const auto moving_node=LV.ops.back().world;
+            submitted();
+            auto left=make_scene(),right=make_scene();
+            left->seed=right->seed=background;
+            right->actions.back()=OwnedScene::World{moving_node};
+            const auto exact_left=room_paint(*left);
+            const auto draw=[&](const OwnedScene *prior) {
+                const auto begin=rgba_z_copy_bytes;
+                measure_world=true;
+                const auto pixels=room_paint(*right,prior);
+                measure_world=false;
+                return std::pair{pixels,rgba_z_copy_bytes-begin};
+            };
+            const auto [exact_right,full_bytes]=draw(nullptr);
+            need(exact_left!=exact_right && full_bytes>=plane*12,"full seeded pose must move across the background");
+            need(room_paint(*left)==exact_left,"return to the first seeded pose");
+            const auto [patched,patch_bytes]=draw(left.get());
+            const auto changed=right->changed_bounds(*room_window);
+            std::cout<<"[visual-source-seed] pixels="<<plane<<" full_copy_bytes="<<full_bytes
+                     <<" over_copy_bytes="<<patch_bytes<<" exact="<<(patched==exact_right)<<'\n';
+            need(patched==exact_right && patch_bytes<full_bytes && changed,
+                 "repair the vacated actor and draw its new pose with fewer attachment transfers");
+            const auto [x,y,w,h]=*changed;
+            for(unsigned i=0;i<plane;++i)if(i%width<x || i%width>=x+w || i/width<y || i/width>=y+h)
+                for(unsigned p=0;p<3;++p)need(exact_left[i+p*plane]==exact_right[i+p*plane],
+                    "published damage must enclose every changed color and depth sample");
+
+            // Another visual output can overwrite shared R32 while the
+            // first target still owns its color and D32. Give it different Z.
+            const auto other=make_gen(width,height,width,height);
+            const auto other_window=visual::VisualTarget::retain({1,width,height},other->id,
+                other->color,other->depth,0xffffffu);
+            auto foreign=make_scene();
+            foreign->actions.clear();
+            const auto replace_shared_depth=[&] {
+                const auto recorder=at1VkBeginEncoding(g_device);
+                need(foreign->record_at(100,recorder,*other_window),"replace shared raw depth on a second output");
+                return read(recorder,*other,&z);
+            };
+            const auto foreign_pixels=replace_shared_depth();
+            need(!std::equal(foreign_pixels.begin()+plane,foreign_pixels.begin()+2*plane,
+                             exact_left.begin()+plane),"second output replaced the seed's depth");
+            need(room_paint(*left,right.get())==exact_left,
+                 "a second output cannot corrupt pixels beyond the current actor's repair rectangle");
+
+            // A D32-only seed derives its complete raw plane on first use.
+            // A different slot invalidates that plane even when this output
+            // still owns the same color and D32 outside its moving actor.
+            auto derived=std::make_shared<OwnedScene::Seed>();
+            at1VkTextureAddRef(background->color);
+            at1VkTextureAddRef(background->depth);
+            derived->color=background->color;
+            derived->depth=background->depth;
+            derived->authority=DepthAuthority::raster;
+            auto derived_scene=make_scene();
+            derived_scene->seed=derived;
+            const auto derived_pixels=room_paint(*derived_scene);
+            auto foreign_depth=std::make_shared<OwnedScene::Seed>();
+            at1VkTextureAddRef(background->color);
+            foreign_depth->color=background->color;
+            foreign_depth->known_depth=SeedDepthValue{1234,true};
+            foreign->seed=foreign_depth;
+            const auto foreign_raw=replace_shared_depth();
+            need(foreign_raw[plane]==1234 && derived_pixels[plane]!=1234,
+                 "second output replaces depth outside the actor footprint");
+            need(room_paint(*derived_scene,derived_scene.get())==derived_pixels,
+                 "reconstruct derived R32 outside the actor after another output replaces it");
+
+            // A source clear certifies uniform depth without allocating Z
+            // snapshots. Change that input and compare its bounded clear
+            // against the full restore, including the old actor position.
+            auto uniform=std::make_shared<OwnedScene::Seed>();
+            at1VkTextureAddRef(background->color);
+            uniform->color=background->color;
+            uniform->known_depth=SeedDepthValue{13,true};
+            uniform->exact_float_view=uniform->z16_range=uniform->z24_range=true;
+            const auto prior_left=left;
+            left=make_scene();right=make_scene();
+            left->seed=right->seed=uniform;
+            right->actions.back()=OwnedScene::World{moving_node};
+            const auto replaced=room_paint(*left,prior_left.get());
+            need(replaced!=exact_left && !left->changed_bounds(*room_window) && room_paint(*left)==replaced,
+                 "a different frozen Z must replace the entire input even when RGBA aliases");
+            const auto uniform_right=draw(nullptr);
+            need(room_paint(*left)==replaced && draw(left.get()).first==uniform_right.first,
+                 "bounded clears restore both uniform depth planes under a moving actor");
+        }
 
         // A rapid turn changes both local part charts while the background
         // is retained. Compare the actual raster (RGBA, raw and float Z)
@@ -2428,7 +2571,18 @@ void scene_fork_liveness_fixture() {
         try { publish_visual_scene(seal); }
         catch (const std::runtime_error &) { rejected=true; }
         need(rejected,"reject a dirty surface with no authored composition");
-        bank->discard_deferred();
+
+        rejected=false;
+        try { materialize_visual_surface(encoder,*bank,true); }
+        catch (const std::runtime_error &) { rejected=true; }
+        need(rejected,"reject a physical read when the deferred composition is missing");
+        // The rejected operations must not prevent a later valid read and seal.
+        bank->pending_visual=deferred_owner;
+        materialize_visual_surface(encoder,*bank,true);
+        publish_visual_scene(seal);
+        auto recovered=take_visual_scene(seal.picture,seal.picture_layout,source_ns+34'000'000);
+        need(recovered && !recovered->scene && recovered->source_pixels_current,
+             "publish the recovered bank as exact physical color");
         const auto output=gpu::make_buffer(2*plane*4,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
         copy_plane(encoder,output,presented->color,0);
         copy_plane(encoder,output,bank->color,1);
@@ -2525,6 +2679,7 @@ void scene_fork_recycled_color_fixture() {
 #include "native_surface_capture_pixels.inc"
 #endif // AT1_NATIVE_PC_ONLY
 #include "../materials/native_pc_materials_pixels.inc"
+#include "../materials/battle_effects_bench.inc"
 #ifndef AT1_NATIVE_PC_ONLY
 #include "../materials/native_pc_batching_pixels.inc"
 #include "../materials/native_pc_geometry_pixels.inc"
@@ -2627,6 +2782,19 @@ int main(int argc,char **argv) try {
     }
     if (argc==2 && std::string_view(argv[1])=="native-pc-rectangle-feedback") {
         hw::pc_material_test::rectangle_feedback_pixels();
+        return 0;
+    }
+    if (argc==4 && (std::string_view(argv[1])=="battle-effects-work" ||
+                    std::string_view(argv[1])=="battle-effects-work-control")) {
+        hw::pc_material_test::battle_effects_bench(argv[2],argv[3],0,0,true,
+            std::string_view(argv[1])=="battle-effects-work-control");
+        return 0;
+    }
+    if ((argc==4 || argc==6) && std::string_view(argv[1])=="battle-effects-bench") {
+        const auto warmup=argc==6 ? std::stoul(argv[4]) : 0ul;
+        const auto samples=argc==6 ? std::stoul(argv[5]) : 0ul;
+        need(argc==4 || (warmup && warmup<=20 && samples && samples<=100),"bounded battle benchmark sample counts");
+        hw::pc_material_test::battle_effects_bench(argv[2],argv[3],warmup,samples);
         return 0;
     }
     if (argc==3 && std::string_view(argv[1])=="native-pc-world-pixels") {

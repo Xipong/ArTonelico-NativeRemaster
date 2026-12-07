@@ -40,6 +40,27 @@ fn select_pixel_interlock(
     supported && requested.unwrap_or(!windows || driver_id != vk::DriverId::AMD_PROPRIETARY)
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ColorLocalRead {
+    Core,
+    Khr,
+}
+
+fn color_local_read(api: u32, khr: bool, raster_order: bool) -> Option<ColorLocalRead> {
+    if !raster_order {
+        return None;
+    }
+    // Vulkan 1.4 includes local reads from single-sampled color attachments.
+    // Our raw depth input is R32_UINT color; D32 is never a local input.
+    if api >= vk::API_VERSION_1_4 {
+        Some(ColorLocalRead::Core)
+    } else if khr {
+        Some(ColorLocalRead::Khr)
+    } else {
+        None
+    }
+}
+
 fn optional_feature_override(name: &str) -> Option<bool> {
     match std::env::var(name).as_deref() {
         Ok("0") => Some(false),
@@ -119,6 +140,7 @@ pub(crate) struct Adapter {
     pub features: Vec<u32>,
     pub vk_features: vk::PhysicalDeviceFeatures,
     pub ordered_fragment_interlock: bool,
+    color_local_read: Option<ColorLocalRead>,
     pub dynamic_color_state: bool,
     pub fast_pipeline_libraries: bool,
     pub swapchain_enabled: bool,
@@ -522,7 +544,8 @@ unsafe fn inspect_adapter(
     // maintenance5 is an optimization, available in core 1.4 or as a KHR
     // extension on 1.3. Never query/enable a Vulkan 1.4 feature struct on an
     // adapter that only implements the baseline.
-    let maintenance5_core = properties.api_version.min(instance.api_version) >= vk::API_VERSION_1_4;
+    let api = properties.api_version.min(instance.api_version);
+    let maintenance5_core = api >= vk::API_VERSION_1_4;
     let maintenance5_khr = !maintenance5_core && has(ash::khr::maintenance5::NAME);
     let mut maintenance5 = vk::PhysicalDeviceMaintenance5FeaturesKHR::default();
     let library_ext = has(ash::ext::graphics_pipeline_library::NAME)
@@ -533,8 +556,11 @@ unsafe fn inspect_adapter(
         let mut props = vk::PhysicalDeviceProperties2::default().push(&mut library_properties);
         instance.raw.get_physical_device_properties2(physical, &mut props);
     }
-    let color_input_ext = has(ash::khr::dynamic_rendering_local_read::NAME)
-        && has(ash::ext::rasterization_order_attachment_access::NAME);
+    let color_local_read = color_local_read(
+        api,
+        has(ash::khr::dynamic_rendering_local_read::NAME),
+        has(ash::ext::rasterization_order_attachment_access::NAME),
+    );
     let mut local_read = vk::PhysicalDeviceDynamicRenderingLocalReadFeaturesKHR::default();
     let mut raster_order = vk::PhysicalDeviceRasterizationOrderAttachmentAccessFeaturesEXT::default();
     let mut interlock = vk::PhysicalDeviceFragmentShaderInterlockFeaturesEXT::default();
@@ -560,7 +586,7 @@ unsafe fn inspect_adapter(
     if library_ext {
         features2 = features2.push(&mut library);
     }
-    if color_input_ext {
+    if color_local_read.is_some() {
         features2 = features2.push(&mut local_read).push(&mut raster_order);
     }
     if interlock_ext {
@@ -658,13 +684,15 @@ unsafe fn inspect_adapter(
         })
         .ok_or("no graphics+compute queue can present to this surface")?;
     let timestamp_valid_bits = queues[queue_family as usize].timestamp_valid_bits;
+    let color_local_read = color_local_read.filter(|_| {
+        local_read.dynamic_rendering_local_read != 0
+            && raster_order.rasterization_order_color_attachment_access != 0
+    });
     let mut features = Vec::new();
     for (supported, name) in [
         (dynamic_color_state, At1VkFeatureName_DynamicColorState),
         (base.independent_blend != 0, At1VkFeatureName_IndependentBlend),
-        (color_input_ext && local_read.dynamic_rendering_local_read != 0
-            && raster_order.rasterization_order_color_attachment_access != 0,
-            At1VkFeatureName_OrderedColorAttachmentRead),
+        (color_local_read.is_some(), At1VkFeatureName_OrderedColorAttachmentRead),
         (
             base.texture_compression_bc != 0,
             At1VkFeatureName_TextureCompressionBC,
@@ -702,6 +730,7 @@ unsafe fn inspect_adapter(
         features,
         vk_features: base,
         ordered_fragment_interlock,
+        color_local_read,
         dynamic_color_state,
         fast_pipeline_libraries: library.graphics_pipeline_library != 0
             && library_properties.graphics_pipeline_library_fast_linking != 0
@@ -812,9 +841,11 @@ unsafe fn open_device(
         return Err("AT1_VK_QUEUE_TIMING requires a timestamp-capable queue".into());
     }
     let mut extensions = Vec::new();
-    let ordered_color = adapter.has_feature(At1VkFeatureName_OrderedColorAttachmentRead);
+    let ordered_color = adapter.color_local_read.is_some();
     if ordered_color {
-        extensions.push(ash::khr::dynamic_rendering_local_read::NAME.as_ptr());
+        if adapter.color_local_read == Some(ColorLocalRead::Khr) {
+            extensions.push(ash::khr::dynamic_rendering_local_read::NAME.as_ptr());
+        }
         extensions.push(ash::ext::rasterization_order_attachment_access::NAME.as_ptr());
     }
     if adapter.fast_pipeline_libraries {
@@ -1242,6 +1273,18 @@ mod tests {
             assert!(require_api_version(vk::make_api_version(0, 1, 4, 352), owner).is_ok());
             assert!(require_api_version(vk::make_api_version(0, 1, 5, 0), owner).is_ok());
         }
+    }
+
+    #[test]
+    fn ordered_color_local_read_accepts_core_without_khr_extension() {
+        let v13 = vk::API_VERSION_1_3;
+        let v14 = vk::API_VERSION_1_4;
+        assert_eq!(color_local_read(v14, false, true), Some(ColorLocalRead::Core));
+        assert_eq!(color_local_read(v14, true, true), Some(ColorLocalRead::Core));
+        assert_eq!(color_local_read(v13, true, true), Some(ColorLocalRead::Khr));
+        assert_eq!(color_local_read(v13, false, true), None);
+        assert_eq!(color_local_read(v14, true, false), None);
+        assert_eq!(color_local_read(v13, true, false), None);
     }
 
     #[test]

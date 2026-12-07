@@ -3,7 +3,6 @@
 #include "at1_scene_source.hpp"
 #include <algorithm>
 #include <bit>
-#include <limits>
 #include <span>
 
 namespace ps2::scene_source {
@@ -13,12 +12,10 @@ namespace ps2::scene_source {
 struct RoomBounds {
     std::array<float,3> anchor_min{},anchor_max{};
     std::array<float,2> local_min{},local_max{};
-    unsigned contexts{};
     bool valid{};
 
-    static RoomBounds placement(const WorldGeometry &mesh,const Vector &anchor,unsigned context) noexcept {
+    static RoomBounds placement(const WorldGeometry &mesh,const Vector &anchor) noexcept {
         RoomBounds bounds;
-        bounds.contexts=1u<<context;
         for(unsigned axis=0;axis<3;++axis)bounds.anchor_min[axis]=bounds.anchor_max[axis]=anchor[axis];
         if(anchor[3]!=1.f || !finite(anchor) || !mesh.count || mesh.count>mesh.vertices.size())return bounds;
         for(unsigned axis=0;axis<2;++axis) {
@@ -36,10 +33,7 @@ struct RoomBounds {
     }
 
     static RoomBounds combine(const RoomBounds &left,const RoomBounds &right) noexcept {
-        if(!left.contexts)return right;
-        if(!right.contexts)return left;
         RoomBounds bounds;
-        bounds.contexts=left.contexts|right.contexts;
         bounds.valid=left.valid&&right.valid;
         for(unsigned axis=0;axis<3;++axis) {
             bounds.anchor_min[axis]=std::min(left.anchor_min[axis],right.anchor_min[axis]);
@@ -82,7 +76,10 @@ public:
         return result;
     }
 
-    bool outside(const RoomBounds &bounds) const noexcept {
+    enum class Coverage { outside, intersecting, inside };
+    Coverage classify(const RoomBounds &bounds) const noexcept {
+        if(!bounds.valid)return Coverage::intersecting;
+        bool inside=true;
         for(unsigned axis=0;axis<2;++axis) {
             const auto &p=planes_[axis];
             double least=p.camera_offset,greatest=p.camera_offset;
@@ -100,13 +97,14 @@ public:
             const auto sum_absolute=p.projection*magnitude+std::abs(p.projection_offset);
             // Cover the shader's independent float operations, fixed XY and
             // aperture arithmetic. An uncertain or touching interval draws.
-            if(!(sum_absolute<=0x1p24))continue;
+            if(!(sum_absolute<=0x1p24)) {inside=false;continue;}
             constexpr double margin=.25;
             const auto lo=(p.projection*least+p.projection_offset)/1024.-margin;
             const auto hi=(p.projection*greatest+p.projection_offset)/1024.+margin;
-            if(hi<p.low || lo>p.high)return true;
+            if(hi<p.low || lo>p.high)return Coverage::outside;
+            inside &= lo>=p.low && hi<=p.high;
         }
-        return false;
+        return inside ? Coverage::inside : Coverage::intersecting;
     }
 
 private:
@@ -117,80 +115,49 @@ private:
     std::array<Plane,2> planes_;
 };
 
-// Contiguous bounds intervals preserve the author's order. They can reject a
-// whole group without touching its texture bindings or individual draws.
+// The retained renderer has already captured all material writes. A visibility
+// query describes one sampled camera/target, not either material context.
 class RoomVisibility {
 public:
-    static constexpr unsigned absent=std::numeric_limits<unsigned>::max();
-    using Last=std::array<unsigned,2>;
-    using Apertures=std::array<std::optional<RoomAperture>,2>;
-
     explicit RoomVisibility(std::span<const RoomBounds> placements)
-        :capacity_(std::bit_ceil(unsigned(placements.size()))),nodes_(2*capacity_),
-         last_(placements.size()+1,Last{absent,absent}) {
+        :count_(placements.size()),capacity_(std::bit_ceil(count_)),nodes_(2*capacity_) {
         std::ranges::copy(placements,nodes_.begin()+capacity_);
-        for(unsigned i=capacity_;i>1;) {
-            --i;
-            nodes_[i]=RoomBounds::combine(nodes_[2*i],nodes_[2*i+1]);
-        }
-        for(unsigned i=0;i<placements.size();++i) {
-            last_[i+1]=last_[i];
-            last_[i+1][placements[i].contexts>>1]=i;
+        // The last group may have only a left child. Padding is not an
+        // unknown placement and must not pollute a real parent's bounds.
+        auto count=count_;
+        for(auto level=capacity_;level>1;level/=2) {
+            for(std::size_t i=0;i<count/2;++i)
+                nodes_[level/2+i]=RoomBounds::combine(nodes_[level+2*i],nodes_[level+2*i+1]);
+            if(count%2)nodes_[level/2+count/2]=nodes_[level+count-1];
+            count=(count+1)/2;
         }
     }
 
-    // The retained renderer has already captured all material writes.
-    // Return only raster membership for the current aperture.
-    std::vector<std::uint8_t> visible_mask(const Apertures &apertures) const {
-        std::vector<std::uint8_t> visible(last_.size()-1);
-        auto emit=[&](unsigned member) { visible[member]=1; };
-        visit(1,0,capacity_,0,unsigned(visible.size()),apertures,emit);
+    std::vector<std::uint8_t> visible_mask(const RoomAperture &aperture) const {
+        std::vector<std::uint8_t> visible(count_);
+        if(count_)visit(1,capacity_,visible,aperture);
         return visible;
     }
 
-    Last last(unsigned first,unsigned count) const noexcept {
-        auto result=last_[first+count];
-        for(auto &index:result)if(index<first)index=absent;
-        return result;
-    }
-
-    template<class Draw,class Bind>
-    unsigned consume(unsigned first,unsigned count,const Apertures &apertures,Draw &&draw,Bind &&bind) const {
-        Last visited{absent,absent};
-        unsigned draws=0;
-        auto emit=[&](unsigned index) {
-            draw(index);
-            visited[nodes_[capacity_+index].contexts>>1]=index;
-            ++draws;
-        };
-        visit(1,0,capacity_,first,first+count,apertures,emit);
-        const auto terminal=last(first,count);
-        for(unsigned context=0;context<2;++context)
-            if(terminal[context]!=absent && terminal[context]!=visited[context])bind(terminal[context]);
-        return draws;
-    }
-
 private:
-    template<class Emit>
-    void visit(unsigned node,unsigned begin,unsigned end,unsigned first,unsigned last,
-               const Apertures &apertures,Emit &emit) const {
-        if(end<=first || begin>=last)return;
-        const auto &bounds=nodes_[node];
-        if(bounds.valid &&
-           (!(bounds.contexts&1u) || (apertures[0] && apertures[0]->outside(bounds))) &&
-           (!(bounds.contexts&2u) || (apertures[1] && apertures[1]->outside(bounds))))return;
-        if(end-begin==1) {
-            emit(begin);
+    void visit(std::size_t node,std::size_t width,std::span<std::uint8_t> output,
+               const RoomAperture &aperture) const {
+        // A certified enclosing interval also certifies all descendants.
+        // Partial or numerically uncertain intervals still descend; only an
+        // uncertain leaf must be included without a proof of containment.
+        const auto coverage=aperture.classify(nodes_[node]);
+        if(coverage==RoomAperture::Coverage::outside)return;
+        if(coverage==RoomAperture::Coverage::inside || width==1) {
+            std::ranges::fill(output,std::uint8_t{1});
             return;
         }
-        const auto middle=begin+(end-begin)/2;
-        visit(2*node,begin,middle,first,last,apertures,emit);
-        visit(2*node+1,middle,end,first,last,apertures,emit);
+        const auto half=width/2;
+        visit(2*node,half,output.first(std::min(half,output.size())),aperture);
+        if(output.size()>half)visit(2*node+1,half,output.subspan(half),aperture);
     }
 
-    unsigned capacity_;
+    std::size_t count_,capacity_;
     std::vector<RoomBounds> nodes_;
-    std::vector<Last> last_;
 };
 
 } // namespace ps2::scene_source

@@ -32,6 +32,11 @@ fn overlaps(a: vk::ImageSubresourceRange, b: vk::ImageSubresourceRange) -> bool 
         && b.base_array_layer < a.base_array_layer + a.layer_count
 }
 
+// Includes implicit descriptor/vertex readers, not just explicitly declared
+// writes. Host-private upload staging is not an application buffer operand.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum AccessDomain { Buffers, Images, Both }
+
 impl Encoder {
     pub(super) unsafe fn state_mut(&self) -> &mut EncoderState {
         &mut *self.state.get()
@@ -154,45 +159,41 @@ impl EncoderState {
             native.image_releases.push(image_barrier(texture, range, source, boundary));
         }
     }
-    pub(super) unsafe fn emit_access_barriers(&mut self) {
+    pub(super) unsafe fn emit_access_barriers(&mut self, domain: AccessDomain) {
         let native = self.native.as_mut().unwrap();
-        if native.pending_images.iter().any(|old| native.image_barriers.iter().any(|new|
-            old.image == new.image && overlaps(old.subresource_range, new.subresource_range))) {
-            // A partial overlap cannot transition directly: restore the old
-            // range first, then acquire the new range from the stable layout.
-            native.packet.barriers(&self.raw, native.command, &[], &native.pending_images);
-            native.pending_images.clear();
+        if domain != AccessDomain::Buffers {
+            if native.pending_images.iter().any(|old| native.image_barriers.iter().any(|new|
+                old.image == new.image && overlaps(old.subresource_range, new.subresource_range))) {
+                // A partial overlap cannot transition directly: restore the old
+                // range first, then acquire the new range from the stable layout.
+                native.packet.barriers(&self.raw, native.command, &[], &native.pending_images);
+                native.pending_images.clear();
+            }
+            native.image_barriers.append(&mut native.pending_images);
         }
-        // Unmatched releases must run before this operation: render descriptor
-        // and vertex inputs may consume the declared boundary without tracking.
-        native.image_barriers.append(&mut native.pending_images);
-        self.emit_ready_barriers();
-    }
-    // Image consumers prepare their dependencies first; an operation proven
-    // image-free can leave pending_images untouched for the actual consumer.
-    pub(super) unsafe fn emit_ready_barriers(&mut self) {
-        let native = self.native.as_mut().unwrap();
-        native.buffer_barriers.append(&mut native.pending_buffers);
+        if domain != AccessDomain::Images {
+            native.buffer_barriers.append(&mut native.pending_buffers);
+        }
         if !native.image_barriers.is_empty() || !native.buffer_barriers.is_empty() {
             native.packet.barriers(&self.raw, native.command, &native.buffer_barriers, &native.image_barriers);
             native.buffer_barriers.clear();
             native.image_barriers.clear();
         }
     }
-    pub(super) fn end_buffer_access(&mut self) {
+    pub(super) fn end_access(&mut self, domain: AccessDomain) {
+        // Per kind, retain only the last operation that could actually use it.
+        // Mixed operations and Finish still publish both kinds to implicit readers.
         let native = self.native.as_mut().unwrap();
-        std::mem::swap(&mut native.pending_buffers, &mut native.buffer_releases);
-    }
-    pub(super) fn end_access(&mut self) {
-        // Keep only the last image or buffer operation's releases; the next
-        // consumer may take over exact matching ranges. No access history.
-        self.end_buffer_access();
-        let native = self.native.as_mut().unwrap();
-        std::mem::swap(&mut native.pending_images, &mut native.image_releases);
+        if domain != AccessDomain::Images {
+            std::mem::swap(&mut native.pending_buffers, &mut native.buffer_releases);
+        }
+        if domain != AccessDomain::Buffers {
+            std::mem::swap(&mut native.pending_images, &mut native.image_releases);
+        }
     }
     pub(super) unsafe fn finish(&mut self, device: &Device) -> Result<Recorded, vk::Result> {
         if self.failed { return Err(vk::Result::ERROR_VALIDATION_FAILED_EXT); }
-        self.emit_access_barriers();
+        self.emit_access_barriers(AccessDomain::Both);
         let native = self.native.as_mut().unwrap();
         if native.packet.deferred && !native.packet.is_empty() {
             if let Err(error) = native.begin(device) {

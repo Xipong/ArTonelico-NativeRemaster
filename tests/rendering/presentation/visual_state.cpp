@@ -642,10 +642,9 @@ int main() {
     assert(visual_state::transform(regular,mirror,1.f)==reflected);
 
     // Re-evaluate the same immutable room after the sampled camera moves.
-    // Unknown apertures conservatively retain all room members.
     {
         RoomBounds left{},right{};
-        left.valid=right.valid=true;left.contexts=1;right.contexts=2;
+        left.valid=right.valid=true;
         left.anchor_min=left.anchor_max={320,224,0};
         right.anchor_min=right.anchor_max={1000,224,0};
         const std::array bounds{left,right};
@@ -657,12 +656,25 @@ int main() {
         const Basis basis{identity[0],identity[1],identity[2]};
         auto aperture=RoomAperture::make(view,basis,{640,448,1.f},{0,0});
         assert(aperture);
-        assert((room.visible_mask({aperture,aperture})==std::vector<std::uint8_t>{1,0}));
+        assert((room.visible_mask(*aperture)==std::vector<std::uint8_t>{1,0}));
         view.view[3][0]=-680;
         aperture=RoomAperture::make(view,basis,{640,448,1.f},{0,0});
         assert(aperture);
-        assert((room.visible_mask({aperture,aperture})==std::vector<std::uint8_t>{0,1}));
-        assert((room.visible_mask({})==std::vector<std::uint8_t>{1,1}));
+        assert((room.visible_mask(*aperture)==std::vector<std::uint8_t>{0,1}));
+        assert(RoomVisibility({}).visible_mask(*aperture).empty());
+        // A padded last subtree is wholly inside, while an uncertifiable
+        // sibling must not hide a small child that can still be rejected.
+        view.view=identity;
+        aperture=RoomAperture::make(view,basis,{640,448,1.f},{0,0});
+        assert(aperture);
+        auto huge=right,unknown=right,upper=left,edge=left;
+        huge.anchor_min=huge.anchor_max={1e9f,224,0};
+        unknown.valid=false;
+        upper.anchor_min=upper.anchor_max={320,-10,0};
+        edge.anchor_min=edge.anchor_max={640.25f,224,0};
+        const std::array mixed{huge,right,unknown,upper,edge,left,left};
+        assert((RoomVisibility(mixed).visible_mask(*aperture)==
+                std::vector<std::uint8_t>{1,0,1,0,1,1,1}));
     }
 
     // Parent placement is shared by every part. Different local matrices

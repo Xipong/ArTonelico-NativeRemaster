@@ -281,7 +281,12 @@ void native_surface_feedback_pixels(bool measure_frames=false) {
         at1VkRenderPassEnd(seeded);pc_material_test::submit(encoder);
         SC.gen->depth_owner->native_write(false,expected_z);
         turn(0);
-        need(std::ranges::all_of(read(),[](unsigned rgba) {return rgba==0;}),
+        measured_sprite_target=SC.gen->color;
+        sprite_clear_binds_depth.reset();
+        const auto cleared=read();
+        measured_sprite_target=nullptr;
+        need(sprite_clear_binds_depth==false,"offscreen color clear bound a depth plane");
+        need(std::ranges::all_of(cleared,[](unsigned rgba) {return rgba==0;}),
              "reused offscreen color did not clear to zero");
         need(std::ranges::all_of(read(1),[](unsigned z) {return z==expected_z;}) &&
              std::ranges::all_of(read(2),[expected_raster_z](unsigned z) {return z==std::bit_cast<unsigned>(expected_raster_z);}),

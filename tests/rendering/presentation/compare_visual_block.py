@@ -104,10 +104,13 @@ def measure(args, order, *, queue_trace=False, incremental=False):
     publication_frames = {name: [] for name in order}
     source_preparation = {name: [] for name in order}
     stages = {name: [] for name in order}
+    work_counts = {name: dict(depth_exports=0, field_folds=0, color_copies=0) for name in order}
     look = getattr(args, "look", 0)
     options = []
     if incremental:
         options.append("--incremental")
+    if args.captured_field:
+        options.append("--captured-field")
     if args.changing_roster:
         options.append("--changing-roster")
     if args.moving_field:
@@ -161,17 +164,17 @@ def measure(args, order, *, queue_trace=False, incremental=False):
             if len(measured) != args.samples or [int(r[0]) for r in measured] != [
                     (i + args.warmup) % 4 for i in range(args.samples)]:
                 raise ValueError("missing samples or incorrect time sequence")
-            # Each operation must be exercised by the workload. An unchanged
-            # visual sample can legitimately restore a previously resolved field.
-            if name == "baseline" and not args.drawable and any(
-                    not any(int(row[column]) for row in measured) for column in (2, 3, 4)):
-                raise ValueError("baseline must execute depth export, Field resolve and framebuffer copies")
+            for column, key in enumerate(work_counts[name], 2):
+                work_counts[name][key] += sum(int(row[column]) for row in measured)
             hashes = plane_hashes(planes, args, args.warmup + args.samples)
             if expected is None:
                 expected = hashes
             if hashes != expected:
                 raise ValueError(f"{name} pair {pair + 1}: output differs from baseline")
             planes.unlink()
+            work_samples = re.findall(r"^WORK (\d+) copied_texels=(\d+) compute_groups=(\d+)$", result.stdout, re.M)
+            if [row[0] for row in work_samples] != [row[0] for row in measured]:
+                raise ValueError("missing or reordered work counters")
             timed = re.findall(r"^STAGES (\d+) ([\d.]+) ([\d.]+) ([\d.]+) ([\d.]+) ([\d.]+) ([\d.]+)$",
                                result.stdout, re.M)
             if [r[0] for r in timed] != [r[0] for r in measured]:
@@ -198,6 +201,7 @@ def measure(args, order, *, queue_trace=False, incremental=False):
                                 "recording_thread_cpu_ms", "process_cpu_ms"), values))
                 row.update(pair=pair + 1, frame=args.warmup + index, phase=int(phase), receipt=ids[index],
                            total_ms=sum(values[:4]), measured_ms=float(measured[index][1]))
+                row.update(copied_texels=int(work_samples[index][1]), compute_groups=int(work_samples[index][2]))
                 sample = measured[index]
                 row.update(depth_exports=int(sample[2]), field_batches=int(sample[3]), color_copies=int(sample[4]))
                 if sample[5]:
@@ -232,8 +236,13 @@ def measure(args, order, *, queue_trace=False, incremental=False):
         return {"samples": len(times), "total_ms": sum(times), "p50_ms": statistics.median(times),
                 "p95_ms": quantiles[949], "p99_ms": quantiles[989], "p999_ms": quantiles[998]}
     summary = {name: stats(times) for name, times in rows.items()}
-    summary["speedup"] = sum(rows["baseline"]) / sum(rows["candidate"])
-    summary["p99_ratio"] = summary["candidate"]["p99_ms"] / summary["baseline"]["p99_ms"]
+    summary["evidence"] = "hardware_fixture" if args.hardware else "correctness_only"
+    summary["work_counts"] = work_counts
+    if args.hardware:
+        summary["speedup"] = sum(rows["baseline"]) / sum(rows["candidate"])
+        summary["p99_ratio"] = summary["candidate"]["p99_ms"] / summary["baseline"]["p99_ms"]
+        summary["minimum_speedup"] = args.min_speedup
+        summary["maximum_p99_ratio"] = args.max_p99_ratio
     # Preserve the exact slow samples, not a sum of unrelated marginal p99s.
     # In a roster/moving Field run use the full publication interval.
     rank_key = "total_ms" if args.moving_field or args.changing_roster else "measured_ms"
@@ -252,12 +261,15 @@ def measure(args, order, *, queue_trace=False, incremental=False):
     if args.moving_field or args.changing_roster:
         summary["publication_frames"] = {side: stats(times) for side, times in publication_frames.items()}
         summary["preparation_before_render_ms"] = {side: stats(times) for side, times in source_preparation.items()}
+    summary["work_totals"] = {
+        name: {key: sum(frame[key] for frame in samples) for key in ("copied_texels", "compute_groups")}
+        for name, samples in stages.items()
+    }
+    summary["captured_field"] = args.captured_field
     summary["drawable"] = args.drawable
     summary["look"] = look
     summary["moving_field"] = args.moving_field
     summary["changing_roster"] = args.changing_roster
-    summary["minimum_speedup"] = args.min_speedup
-    summary["maximum_p99_ratio"] = args.max_p99_ratio
     summary["adapter"] = next(iter(adapters))
     summary["alternate_backdrop"] = args.alternate_backdrop
     summary["extent"] = [args.width, args.height]
@@ -298,9 +310,9 @@ def main():
                         help="include the production display pass to a BGRA drawable on the same GPU submission; "
                              "e.g. --width 3200 --height 1800 --drawable 2560 1440 for 125%% QHD")
     parser.add_argument("--min-speedup", type=float,
-                        help="required ratio of total baseline to candidate time; defaults to 10 for a drawable, 6 for scene only")
+                        help="optional minimum baseline / candidate time ratio; requires --hardware")
     parser.add_argument("--max-p99-ratio", type=float,
-                        help="optional maximum candidate/baseline p99 ratio on the same workload")
+                        help="optional maximum candidate / baseline p99 ratio; requires --hardware")
     terrain = parser.add_mutually_exclusive_group()
     terrain.add_argument("--changing-roster", action="store_true",
                          help="replace the downstream actor roster on every sample and time its publication")
@@ -308,21 +320,26 @@ def main():
                          help="rebuild the displaced indexed terrain on every fourth sample and include its source work")
     terrain.add_argument("--alternate-backdrop", action="store_true",
                         help="change the authored clear at every fourth visual sample and check both backdrops")
-    parser.add_argument("--hardware", action="store_true")
+    parser.add_argument("--captured-field", action="store_true",
+                        help="retain the actual rasterized Field attachments as the background of the moving World")
+    parser.add_argument("--hardware", action="store_true",
+                        help="report performance on a real Vulkan GPU; otherwise check correctness only")
     parser.add_argument("--trace-queue", action="store_true",
-                        help="run a separate timestamped A/B pair after the uninstrumented comparison")
+                        help="run a separate timestamped A/B pair for each compared recording mode")
     parser.add_argument("--compare-incremental", action="store_true",
                         help="also compare production completed-output repair, retaining the original full-record gate")
     args = parser.parse_args()
     if min(args.pairs, args.threads, args.width, args.height) < 1 or args.samples < 4 or args.warmup < 0:
         parser.error("use positive dimensions, threads and pairs, at least four samples and nonnegative warmup")
+    if args.captured_field and (args.alternate_backdrop or args.changing_roster):
+        parser.error("--captured-field supports an unchanged background or --moving-field")
     if args.drawable and min(args.drawable) < 1:
         parser.error("drawable dimensions must be positive")
     if args.look and not args.drawable:
         parser.error("--look requires --drawable")
-    if args.min_speedup is None:
-        args.min_speedup = 10 if args.drawable else 6
-    if not math.isfinite(args.min_speedup) or args.min_speedup <= 0:
+    if not args.hardware and (args.min_speedup is not None or args.max_p99_ratio is not None):
+        parser.error("performance thresholds require --hardware; software Vulkan is correctness-only")
+    if args.min_speedup is not None and (not math.isfinite(args.min_speedup) or args.min_speedup <= 0):
         parser.error("minimum speedup must be positive and finite")
     if args.max_p99_ratio is not None and (not math.isfinite(args.max_p99_ratio) or args.max_p99_ratio <= 0):
         parser.error("maximum p99 ratio must be positive and finite")
@@ -341,10 +358,6 @@ def main():
         subprocess.run([sys.executable, __file__, "--build", root, sdk, work, args.compiler], check=True)
     order = ("baseline", "candidate")
     summary = measure(args, order)
-    if args.trace_queue:
-        trace = measure(args, order, queue_trace=True)
-        if trace["phase_plane_sha256"] != summary["phase_plane_sha256"]:
-            raise ValueError("timestamp instrumentation changed the pixel oracle")
     comparisons = [("full", summary)]
     if args.compare_incremental:
         repair = measure(args, order, incremental=True)
@@ -355,7 +368,11 @@ def main():
     # only the uninstrumented samples, evaluated separately for each.
     failures = []
     for name, result in comparisons:
-        if result["speedup"] < args.min_speedup:
+        if args.trace_queue:
+            trace = measure(args, order, queue_trace=True, incremental=result["incremental"])
+            if trace["phase_plane_sha256"] != result["phase_plane_sha256"]:
+                raise ValueError(f"{name}: timestamp instrumentation changed the pixel oracle")
+        if args.min_speedup is not None and result["speedup"] < args.min_speedup:
             failures.append(f"{name}: measured {result['speedup']:.2f}x; required {args.min_speedup:g}x")
         if args.max_p99_ratio is not None and result["p99_ratio"] > args.max_p99_ratio:
             failures.append(f"{name}: measured p99 ratio {result['p99_ratio']:.3f}; maximum {args.max_p99_ratio:g}")

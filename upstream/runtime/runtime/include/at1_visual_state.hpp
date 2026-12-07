@@ -796,6 +796,12 @@ class SceneSampler {
         bool used{};
     };
     std::unordered_map<std::shared_ptr<const Animation>,SampledAnimation> animations_;
+    struct SampledUv {
+        std::array<std::uint32_t,2> words{};
+        std::int64_t time{};
+        bool used{};
+    };
+    std::unordered_map<std::shared_ptr<const scene_source::WorldUvAnimation>,SampledUv> uvs_;
     struct Membership {
         std::int64_t end{};
         bool used{};
@@ -816,10 +822,11 @@ public:
         cameras.begin(source,time,scene_history);
         begin_observations(actors_);
         begin_observations(animations_);
+        begin_observations(uvs_);
         begin_observations(memberships_);
         begin_observations(observations_);
     }
-    void reset() {cameras.reset();observations_.clear();actors_.clear();animations_.clear();memberships_.clear();}
+    void reset() {cameras.reset();observations_.clear();actors_.clear();animations_.clear();uvs_.clear();memberships_.clear();}
 
     std::int64_t retirement(const std::shared_ptr<WorldLifetime> &life) {
         auto &membership=memberships_[life];
@@ -835,6 +842,17 @@ public:
         if(inserted)at->second.reader=publication->make_reader();
         at->second.used=true;
         return at->second.reader.get();
+    }
+
+    auto sample_uv(const std::shared_ptr<const scene_source::WorldUvAnimation> &clip,std::int64_t time) {
+        auto [at,inserted]=uvs_.try_emplace(clip);
+        auto &sample=at->second;
+        if(inserted || sample.time!=time) {
+            sample.words=clip->sample(time);
+            sample.time=time;
+        }
+        sample.used=true;
+        return sample.words;
     }
 
     void sample_actor(WorldDraw &draw,const std::shared_ptr<const ActorCurve> &curve,std::int64_t time) {
@@ -863,6 +881,10 @@ public:
     }
 };
 inline thread_local SceneSampler *active_scene_sampler=nullptr;
+
+inline auto sample_uv_literal(const std::shared_ptr<const scene_source::WorldUvAnimation> &clip,std::int64_t time) {
+    return active_scene_sampler ? active_scene_sampler->sample_uv(clip,time) : clip->sample(time);
+}
 
 inline bool world_visible(const std::shared_ptr<WorldLifetime> &life,std::int64_t time) {
     const auto end=active_scene_sampler ? active_scene_sampler->retirement(life) : life->retirement();

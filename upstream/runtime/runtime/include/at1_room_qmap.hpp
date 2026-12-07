@@ -97,7 +97,7 @@ struct Segment {
         std::vector<scene_source::RoomBounds> bounds;
         bounds.reserve(tiles.size());
         for(const auto &tile:tiles)
-            bounds.push_back(scene_source::RoomBounds::placement(*tile.mesh.geometry,tile.anchor,(tile.primitive>>9)&1u));
+            bounds.push_back(scene_source::RoomBounds::placement(*tile.mesh.geometry,tile.anchor));
         visibility=std::make_shared<const scene_source::RoomVisibility>(bounds);
     }
 

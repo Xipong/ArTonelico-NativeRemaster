@@ -139,6 +139,56 @@ void authored_uv_during_camera_motion() {
         oracle(sample_material_endpoints(a,b,*output,{numerator,4}),expected,
             PSMCT24,"camera motion retains the authored HiP texture-coordinate shift",0);
     }
+    // Texture motion can be the sole difference between two presentations.
+    // The endpoint stays still while the literal changes which texel it reads.
+    using Words=scene_source::uv_endpoint::Words;
+    struct AnimatedUv final : scene_source::WorldUvAnimation {
+        mutable unsigned evaluations{};
+        Words sample(std::int64_t time) const override {
+            ++evaluations;
+            return std::bit_cast<Words>(std::array{time<4*visual_fixture_period ? .75f : .25f,.25f});
+        }
+    };
+    auto expression=std::make_shared<scene_source::WorldUvExpression>();
+    expression->frame=3;
+    const auto clip=std::make_shared<AnimatedUv>();
+    expression->literal_animation=clip;
+    expression->literal=expression->literal_animation->sample(3*visual_fixture_period);
+    auto uv=std::make_shared<scene_source::WorldUvValue>();
+    uv->frame=expression->frame;
+    uv->source=expression;
+    scene_world_uv_prepare(uv);
+    for (auto &draw:draws) {
+        auto program=std::make_shared<scene_source::WorldModelState>(*draw.source.program);
+        program->uv=uv;
+        program->eye={}; // The texture offset comes exclusively from the UV producer.
+        draw.source.program=std::move(program);
+    }
+    const auto still=endpoint(3,0.f);
+    const auto &scene=*still.motion.scene;
+    const auto target=material_sample_target(still);
+    const auto paint_uv=[&](std::int64_t time,unsigned texel) {
+        const auto encoder=at1VkBeginEncoding(g_device);
+        const auto previous=clip->evaluations;
+        need(encoder && scene.record_at(time,encoder,*target),"record sampled UV");
+        need(clip->evaluations==previous+1,"all three materials share the sampled UV operand");
+        const auto pixels=read(encoder,target->color(),target->depth());
+        scene.recording_submitted(*target);
+        std::vector<Layer> expected;
+        for (const auto &draw:draws) {
+            auto layer=draw.layer;
+            layer.texels.fill(layer.texels[texel]);
+            expected.push_back(layer);
+        }
+        oracle(pixels,expected,PSMCT24,"sampled HiP UV color and depth",0);
+    };
+    const auto start=3*visual_fixture_period,change=4*visual_fixture_period;
+    paint_uv(start,1);
+    need(scene.reuse_recording(scene,*target,start+visual_fixture_period/2).has_value(),
+         "held UV sample retains the submitted image at a new presentation time");
+    need(!scene.reuse_recording(scene,*target,change),"an animated texture offset requires a new image");
+    paint_uv(change,0);
+    need(scene.reuse_recording(scene,*target,change+1).has_value(),"the next held texel can reuse its own image");
     std::puts("PASS HiP authored UV: exact texel and depth at five camera poses for all three UV modes.");
 }
 

@@ -305,9 +305,9 @@ pub unsafe extern "C" fn at1VkEncoderClearRenderRectangles(
         offset: vk::Offset2D { x: x as i32, y: y as i32 },
         extent: vk::Extent2D { width: x2 - x, height: y2 - y },
     };
-    targets.begin(encoder, pass.color_count, bounds, false, &clears);
+    targets.begin(encoder, pass.color_count, bounds, false, &clears, AccessDomain::Images);
     encoder.emit(Command::EndRendering);
-    encoder.end_access();
+    encoder.end_access(AccessDomain::Images);
     1
 }
 unsafe fn with_render(
@@ -580,7 +580,7 @@ impl RenderTargets<'_> {
     }
 
     unsafe fn begin(&self, encoder: &mut EncoderState, color_count: usize,
-                    scissor: vk::Rect2D, pad_colorless: bool, clear_rects: &[vk::ClearRect]) {
+                    scissor: vk::Rect2D, pad_colorless: bool, clear_rects: &[vk::ClearRect], domain: AccessDomain) {
         let fragment = vk::PipelineStageFlags2::FRAGMENT_SHADER;
         if let Some(buffer) = &self.field_samples {
             // The gather writes primitive samples. The subsequent field draw
@@ -722,14 +722,19 @@ impl RenderTargets<'_> {
                     }));
             }
         }
-        encoder.emit_access_barriers();
+        encoder.emit_access_barriers(domain);
         encoder.begin_rendering(pass, clear_rects);
     }
 }
 impl RenderState {
-    unsafe fn open(&mut self, device: &Device, encoder: &mut EncoderState, drawing: bool) {
+    unsafe fn open(&mut self, device: &Device, encoder: &mut EncoderState, drawing: bool) -> AccessDomain {
+        // With no draw there are no implicit descriptor/vertex consumers.
+        // Still honor an explicitly declared field buffer, if any.
+        let domain = if drawing || self.targets.field_samples.is_some() {
+            AccessDomain::Both
+        } else { AccessDomain::Images };
         self.targets.begin(encoder, self.color_count, self.render_area,
-            device.adapter.driver_id == vk::DriverId::MESA_LLVMPIPE, &[]);
+            device.adapter.driver_id == vk::DriverId::MESA_LLVMPIPE, &[], domain);
         if drawing {
             encoder.emit(Command::Viewport(self.viewport));
             encoder.emit(Command::Scissor(self.scissor));
@@ -737,6 +742,7 @@ impl RenderState {
             encoder.emit(Command::Stencil(self.stencil_ref));
         }
         self.opened = true;
+        domain
     }
 
     unsafe fn ready(&mut self, device: &Device, encoder: &mut EncoderState) -> bool {
@@ -1034,12 +1040,12 @@ pub unsafe extern "C" fn at1VkRenderPassEnd(h: At1VkRenderPass) {
     let scope = &mut *owner.pass.get();
     if let Some(mut pass) = scope.take() {
         let encoder = owner.state_mut();
-        if !pass.opened && !encoder.failed && pass.targets.has_attachment_side_effects() {
-            pass.open(&owner.device, encoder, false);
-        }
-        if pass.opened {
-            encoder.emit(Command::EndRendering);
-            encoder.end_access();
-        }
+        let domain = if pass.opened {
+            AccessDomain::Both
+        } else if !encoder.failed && pass.targets.has_attachment_side_effects() {
+            pass.open(&owner.device, encoder, false)
+        } else { return };
+        encoder.emit(Command::EndRendering);
+        encoder.end_access(domain);
     }
 }

@@ -6,6 +6,9 @@ struct At1VkSurfaceImpl {
 namespace {
 At1VkTexture scheduled_drawable{};
 unsigned scheduled_surfaces{};
+At1VkTexture retained_drawable{};
+std::uint64_t retained_tag{},pending_tag{};
+std::vector<unsigned> retained_pass_pixels;
 constexpr At1VkTextureFormat scheduled_format=At1VkTextureFormat_RGBA8Unorm;
 }
 extern "C" At1VkSurface at1VkCreateSurface(At1VkInstance,const At1VkSurfaceDescriptor *) {
@@ -36,9 +39,69 @@ extern "C" void at1VkSurfaceGetCurrentTexture(At1VkSurface surface,At1VkBool,At1
     out->texture=texture;
     out->status=At1VkSurfaceGetCurrentTextureStatus_SuccessOptimal;
 }
+// Offscreen images have no WSI content history. Expose the prior paint of the
+// one explicitly retained image; normal scheduled acquisitions remain unknown.
+extern "C" std::uint64_t at1VkTextureSetPresentationContent(At1VkTexture texture,std::uint64_t tag) {
+    if (!retained_drawable || texture!=retained_drawable) return 0;
+    pending_tag=tag;
+    return retained_tag;
+}
 extern "C" At1VkStatus at1VkSurfacePresent(At1VkSurface) { return At1VkStatus_Success; }
 
 namespace ps2::renderer::gpu {
+void sparse_visual_presentation() {
+    constexpr unsigned w=80,h=60;
+    auto desc=AT1_VK_TEXTURE_DESCRIPTOR_INIT;
+    desc.size={w,h,1};
+    desc.format=scheduled_format;
+    desc.usage=At1VkTextureUsage_TextureBinding|At1VkTextureUsage_CopyDst;
+    const auto source=at1VkDeviceCreateTexture(g_device,&desc);
+    const auto group=make_blit_group(source);
+    desc.usage=At1VkTextureUsage_ColorAttachment|At1VkTextureUsage_CopySrc;
+    retained_drawable=at1VkDeviceCreateTexture(g_device,&desc);
+    need(source && group && retained_drawable,"allocate retained compositor inputs");
+    const native_video::BlitParams params{w,h,w,h,native_video::kOutputDriven};
+    post::write_picture_uniform(params);
+    VisualSceneOutput::Slot slot;
+    slot.paint_serial=1ull<<34;
+    const auto paint=[&](unsigned x,unsigned bg,bool bounded) {
+        ++slot.paint_serial; // independent recordings with no shared paint ancestor
+        const std::array box{x,11u,8u,6u};
+        std::vector<unsigned> expected(w*h,bg);
+        for (unsigned y=11;y<17;++y) std::fill_n(expected.begin()+y*w+x,8,0xffcca520u+unsigned(slot.paint_serial%16));
+        auto dest=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;
+        dest.texture=source;
+        const At1VkTexelCopyBufferLayout rows{0,w*4,h};
+        need(at1VkUploadTexture(g_device,&dest,expected.data(),expected.size()*4,&rows,&desc.size),"upload sparse image");
+        auto encoder=at1VkBeginEncoding(g_device);
+        std::uint64_t content=1;
+        encode_picture(encoder,retained_drawable,g_picture,params,group,content,bounded ? std::optional{box} : std::nullopt,&slot);
+        const auto command=at1VkEncoderFinish(encoder);
+        need(command && at1VkSubmit(g_device,1,&command),"submit retained window paint");
+        retained_tag=pending_tag;
+        at1VkCommandBufferRelease(command);
+        at1VkEncoderRelease(encoder);
+        std::vector<unsigned> actual;
+        need(read_native_surface_pixels(retained_drawable,w,h,At1VkTextureAspect_All,actual) && actual==expected,
+            "retained image must match every RGB and alpha lane after independent scene movement");
+    };
+    paint(7,0xff000000u,true);
+    paint(12,0xff000000u,true);
+    paint(12,0xff000000u,true); // same coverage, different texels
+    paint(19,0xff356617u,false);
+    paint(15,0xff000000u,true);
+    need(retained_pass_pixels.size()==5,"one window pass per acquired image");
+    std::printf("Independent scene render area: %u / %u pixels, five outputs compared exactly.\n",
+        retained_pass_pixels[1],w*h);
+    need(retained_pass_pixels[0]==w*h && retained_pass_pixels[1]<w*h &&
+         retained_pass_pixels[2]<w*h && retained_pass_pixels[3]==w*h && retained_pass_pixels[4]==w*h,
+         "only two certified black backgrounds permit a bounded repaint without shared ancestry");
+    retained_pass_pixels.clear();
+    retained_tag=0;
+    at1VkTextureRelease(std::exchange(retained_drawable,nullptr));
+    at1VkDescriptorSetRelease(group);
+    at1VkTextureRelease(source);
+}
 void scheduled_picture_pixels() {
     using namespace ::at1::display_resources;
     SurfaceTarget target{SurfaceTarget::X11,nullptr,1,nullptr,80,60};
@@ -82,6 +145,7 @@ void scheduled_picture_pixels() {
         }
     };
     picture(0x800000ff,0);present();check(80,60,0xff);
+    sparse_visual_presentation();
 
     HeldVisualSubmit held;
     present();

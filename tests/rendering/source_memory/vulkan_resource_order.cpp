@@ -1121,7 +1121,7 @@ static void reader_publication(Context &c) {
     // unrelated buffer-only dispatch, clear and copy. The first actual sampled reader must
     // see its new pixels even when only its *buffer* write is declared.
     const auto upload=c.buffer(4,At1VkBufferUsage_CopySrc,At1VkMemory_Upload);
-    td.usage=At1VkTextureUsage_CopyDst|At1VkTextureUsage_TextureBinding;
+    td.usage=At1VkTextureUsage_CopyDst|At1VkTextureUsage_TextureBinding|At1VkTextureUsage_ColorAttachment;
     const auto copied=at1VkDeviceCreateTexture(c.device,&td);
     texture_entry.textureView=copied;
     auto input=AT1_VK_TEXEL_COPY_BUFFER_INFO_INIT;input.buffer=upload;
@@ -1143,6 +1143,36 @@ static void reader_publication(Context &c) {
         const std::uint32_t expected[]{stamp,0x1234abcdu};
         require(!std::memcmp(bytes.data(),expected,sizeof expected),
                 "unrelated buffer commands preserve the uploaded image for the first implicit sampler");
+    }
+    // Reverse the dependency: an independent image copy or attachment clear
+    // must not hide a buffer write from its next implicit reader or overwrite.
+    auto copy_from=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;copy_from.texture=image;
+    auto clear=AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT;clear.view=copied;
+    clear.loadOp=At1VkLoadOp_Clear;clear.storeOp=At1VkStoreOp_Store;
+    auto clear_pass=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;
+    clear_pass.colorAttachmentCount=1;clear_pass.colorAttachments=&clear;
+    for (bool deferred:{false,true}) for (bool split:{false,true})
+    for (bool overwrite:{false,true}) for (bool attachment:{false,true}) {
+        ++stamp; std::memcpy(at1VkBufferHostPointer(upload),&stamp,4);
+        require(at1VkBufferFlush(upload,0,4),"publish distinct buffer word");
+        const auto make=[&](){return deferred?at1VkBeginDeferredEncoding(c.device):c.encoder();};
+        auto e=make();
+        at1VkEncoderCopyBufferToBuffer(e,upload,0,source,0,4);
+        if (attachment) {
+            clear.clearValue.r=stamp;
+            auto p=at1VkEncoderBeginRenderPass(e,&clear_pass);require(p,"begin independent clear");
+            at1VkRenderPassEnd(p);
+        } else { at1VkEncoderCopyTextureToTexture(e,&copy_from,&dst,&extent); }
+        if(split){c.submit(c.finish(e));e=make();}
+        if(overwrite) at1VkEncoderClearBuffer(e,source,0,4);
+        buffer_reader.dispatch(e,{buffer_entry(0,source),buffer_entry(1,result)},{{.buffer=result,.writable=true}});
+        at1VkEncoderCopyBufferToBuffer(e,result,0,receipt,0,4);
+        image_reader.dispatch(e,{texture_entry,buffer_entry(1,result)},{{.buffer=result,.writable=true}});
+        at1VkEncoderCopyBufferToBuffer(e,result,0,receipt,4,4);
+        const auto bytes=c.read(receipt,8,c.submit(c.finish(e)));
+        const std::uint32_t expected[]{overwrite?0u:stamp,attachment?stamp:0x5678abcdu};
+        require(!std::memcmp(bytes.data(),expected,sizeof expected),
+                "implicit buffer and image readers observe their independent producers");
     }
     at1VkTextureRelease(copied);at1VkBufferRelease(upload);
 

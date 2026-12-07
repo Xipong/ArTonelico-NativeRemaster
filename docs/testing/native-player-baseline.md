@@ -463,3 +463,98 @@ retail baseline, then validate fractional game times through the same render
 path. `PresentMon`/physical display attribution and
 source/app ACK metrics are separate: see
 [presentation timing](../rendering/presentation/presentation-timing.md).
+
+### Battle stress without a save or a window
+
+`tests/benchmark_native_pc_world.py --battle-effects` runs deterministic
+2560×1440 **reconstructions**, not an EE replay. Use `--scene hymnos-particles`
+or `--scene arena-feedback` to benchmark a single effect; default is both:
+
+- **Hymnos particles:** inspired by Shurelia's Hymnos in the opening Elma-2
+  battle; 68 overlapping native World particles in front of and behind an
+  opaque depth blocker. The count is from the matching strips in
+  the retained source census at tick 30525; camera, sizes, placement, order
+  and tags in the stress scene are controlled inputs, not a reconstruction of
+  that exact frame. When supplied, `--effect-data` extracts and checks the
+  hashes of the two retail effect materials from the installed archive. The
+  GPU fixture uses decoded immutable RGBA32, not a CLUT upload benchmark.
+- **Arena feedback:** 12 deliberately overlapping signed blend layers over
+  the arena plus the same blocker. It isolates destination-dependent
+  rendering and is not a named retail monster or arena.
+
+```bash
+python3 tests/benchmark_native_pc_world.py \
+  --battle-report --baseline "$BASE" --candidate "$CANDIDATE" \
+  --sdk /path/to/baseline-vulkan --candidate-sdk /path/to/candidate-vulkan \
+  --effect-data /path/to/installed-data --queue-timestamps \
+  --warmup 1 --samples 3 --repeats 2 \
+  --out /path/to/new-results
+```
+
+Omit `--effect-data` for explicitly procedural textures. Use
+`--software-vulkan` for llvmpipe, including timing comparisons on that
+adapter. Do not extrapolate its device execution time to hardware FPS.
+The script first requires matching RGBA/D32 on the same adapter for all
+four phases of each scene, with an independent foreground/depth check per
+phase. Pixel readback runs outside the timing and work-count passes.
+
+The CPU and device timings are collected in separate runs. Each sample
+batch contains four frames and a single completion fence; the default
+3 batches × 2 repeats give 24 individual frames per scene and revision.
+`--queue-timestamps` is enabled by default for battle timing.
+`--battle-effects --no-queue-timestamps` selects CPU/throughput timing only;
+`--battle-report` includes device timings and work counts. Readback,
+warmup, diagnostic counts, builds and logging are excluded from scored
+intervals. Increase `--samples` for better tail statistics; on a small
+sample P95/P99 may be the maximum.
+
+- `recording_cpu_ms`: CPU time on the recording thread per frame.
+- `encode_submit_wall_ms`: wall time for host recording/submission per frame.
+- `vulkan_submission_ms`: sum of Vulkan timestamp intervals for that frame's
+  submissions (GPU execution on hardware, software execution on llvmpipe).
+- `completion_wall_ms_per_frame_from_batch` and `fence_wait_ms_per_frame_from_batch`:
+  throughput and residual fence wait averaged across four frames, **not**
+  per-frame latency.
+
+A simple diagnostic flags growth of at least 50% and 0.1 ms in frame
+P50/P95/MAX or the batch throughput median. The same metric must cross both
+thresholds in at least two matched repeats before it counts as a regression.
+A one-off spike stays in the report. `--max-regression .5` fails the command
+on a confirmed regression and requires at least two repeats.
+No repeated-leg veto or hardware-only restriction. All comparisons use the
+same adapter and authored inputs. This is a coarse steady-state performance
+guard, not a test of frame presentation, animation/interpolation, or the
+whole game's latency.
+
+For a GPU work comparison without clocks, add `--gpu-work-only` and omit
+`--queue-timestamps`, `--max-regression` and the timing sample options.
+This runs the same scenes through the selected Vulkan adapter and reports
+four steady-state frames per revision. It uses hardware Vulkan by default;
+`--software-vulkan` also works for comparing the command stream, but can
+select a different renderer path if its features differ from the hardware.
+For indirect draws it reads the device-generated active draw records and
+vertex × instance counts, not the maximum argument capacity.
+
+`battle-gpu-work.json` reports before → after separately for render passes,
+draws, vertex inputs, compute workgroups (with World culling labeled), and
+logical copy volume. The observation readbacks are excluded. Copy texels
+count image-to-image commands; copy bytes are logical payload for RGBA8,
+raw Z and D32 attachments, not bandwidth. Vertex inputs are not shader
+invocations, workgroups may run different shaders, and the report does not
+estimate ALU instructions, VRAM traffic, hardware time or FPS. Pixel and
+depth agreement is required; the command counts are diagnostics, not
+assertions about the renderer's architecture.
+
+Use `--battle-report` in place of `--battle-effects --queue-timestamps`
+when checking the entire test. A single invocation produces
+`battle-summary.md` and the detailed `world-comparison.json`: total wall
+time including builds, per-stage wall time, per-frame CPU and Vulkan
+p50/p95/p99/max, completed-batch time, the matched pixels, and GPU work
+before/after. The combined quantiles pool individual samples from selected
+scenes, rather than averaging their percentiles. Per-scene tables show all
+quantiles and work counts with before/after deltas. Only the completion and
+fence metrics are reported as batch averages. CPU and device timings
+come from different paired passes; they are not added into a frame time.
+Both timing modes use the same actual per-frame samples for statistics
+and the timing guard. `--gpu-work-only` remains available for an untimed
+comparison.

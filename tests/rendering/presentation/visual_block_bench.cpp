@@ -16,6 +16,10 @@ struct Counts {
     unsigned resolved_batches() const {return raster_folds+ordered_passes+compute_folds;}
 };
 Counts *counting{};
+struct FrameGpuWork {
+    std::uint64_t copied_texels{},compute_groups{};
+};
+FrameGpuWork *frame_work{};
 enum class Outlier { none, hidden, visible, floor_hidden, floor_visible, feedback_floor_hidden, feedback_floor_visible };
 Outlier outlier{};
 bool feedback_outlier() { return outlier==Outlier::feedback_floor_hidden || outlier==Outlier::feedback_floor_visible; }
@@ -58,6 +62,10 @@ extern "C" void __wrap_at1VkRenderPassDrawWithState(At1VkRenderPass pass,const A
 
 extern "C" void __real_at1VkEncoderDispatch(At1VkEncoder,const At1VkComputeDispatch *,std::size_t,const At1VkComputeUse *,std::size_t);
 extern "C" void __wrap_at1VkEncoderDispatch(At1VkEncoder enc,const At1VkComputeDispatch *work,std::size_t count,const At1VkComputeUse *uses,std::size_t n) {
+    if(frame_work)for(std::size_t i=0;i<count;++i) {
+        const auto &groups=work[i].workgroups;
+        frame_work->compute_groups+=std::uint64_t(groups[0])*groups[1]*groups[2];
+    }
     if(counting)for(std::size_t i=0;i<count;++i) {
         counting->depth+=export_pipelines.contains(work[i].pipeline);
         counting->compute_folds+=legacy_field_resolvers.contains(work[i].pipeline);
@@ -66,7 +74,8 @@ extern "C" void __wrap_at1VkEncoderDispatch(At1VkEncoder enc,const At1VkComputeD
 }
 
 namespace {
-void observe_copy(At1VkTexture target) {
+void observe_copy(At1VkTexture target,const At1VkExtent3D &extent) {
+    if(frame_work)frame_work->copied_texels+=std::uint64_t(extent.width)*extent.height*extent.depthOrArrayLayers;
     if(counting && at1VkTextureGetFormat(target)==At1VkTextureFormat_RGBA8Unorm &&
        at1VkTextureGetUsage(target)==(At1VkTextureUsage_TextureBinding|At1VkTextureUsage_CopyDst))
         ++counting->world_color_copies;
@@ -75,18 +84,18 @@ void observe_copy(At1VkTexture target) {
 
 extern "C" void __real_at1VkEncoderCopyTextureToTexture(At1VkEncoder,const At1VkTexelCopyTextureInfo *,const At1VkTexelCopyTextureInfo *,const At1VkExtent3D *);
 extern "C" void __wrap_at1VkEncoderCopyTextureToTexture(At1VkEncoder enc,const At1VkTexelCopyTextureInfo *src,const At1VkTexelCopyTextureInfo *dst,const At1VkExtent3D *size) {
-    observe_copy(dst->texture);
+    observe_copy(dst->texture,*size);
     __real_at1VkEncoderCopyTextureToTexture(enc,src,dst,size);
 }
 extern "C" void __real_at1VkEncoderCopyTexturePair(At1VkEncoder,const At1VkTexelCopyTextureInfo *,const At1VkTexelCopyTextureInfo *,const At1VkExtent3D *);
 extern "C" void __wrap_at1VkEncoderCopyTexturePair(At1VkEncoder enc,const At1VkTexelCopyTextureInfo *src,const At1VkTexelCopyTextureInfo *dst,const At1VkExtent3D *size) {
-    observe_copy(dst[0].texture);observe_copy(dst[1].texture);
+    observe_copy(dst[0].texture,*size);observe_copy(dst[1].texture,*size);
     __real_at1VkEncoderCopyTexturePair(enc,src,dst,size);
 }
 #ifdef AT1_VK_HAS_TEXTURE_COPY_TRIPLE
 extern "C" void __real_at1VkEncoderCopyTextureTriple(At1VkEncoder,const At1VkTexelCopyTextureInfo *,const At1VkTexelCopyTextureInfo *,const At1VkExtent3D *);
 extern "C" void __wrap_at1VkEncoderCopyTextureTriple(At1VkEncoder enc,const At1VkTexelCopyTextureInfo *src,const At1VkTexelCopyTextureInfo *dst,const At1VkExtent3D *size) {
-    for(unsigned i=0;i<3;++i)observe_copy(dst[i].texture);
+    for(unsigned i=0;i<3;++i)observe_copy(dst[i].texture,*size);
     __real_at1VkEncoderCopyTextureTriple(enc,src,dst,size);
 }
 #endif
@@ -236,7 +245,7 @@ struct SamplerGroup {
     ~SamplerGroup(){at1VkDescriptorSetLayoutRelease(layout);}
 };
 
-std::shared_ptr<OwnedScene> make_scene(unsigned w,unsigned h,unsigned terrain_x_offset=0) {
+std::shared_ptr<OwnedScene> make_scene(unsigned w,unsigned h,unsigned terrain_x_offset,bool captured_field) {
     hw::scene_extent(w,h,logical_w,logical_h);
     initialize_fixture_target(field_state());
     hw::scene_prepare();
@@ -254,7 +263,21 @@ std::shared_ptr<OwnedScene> make_scene(unsigned w,unsigned h,unsigned terrain_x_
     hw::scene_prepare();
     encoder=at1VkBeginEncoding(g_device);hw::scene_encode(encoder,~0u);finish(encoder);
     need(surface.motion && surface.motion->native,"retain Field prefix");
+    if (captured_field) {
+        encoder=at1VkBeginEncoding(g_device);
+        need(motion_snapshot_seed(encoder,surface),"capture the rasterized Field background");
+        const auto receipt=finish(encoder);
+        need(at1VkDevicePoll(g_device,true,&receipt),"retire the Field snapshot");
+    }
     auto scene=std::make_shared<OwnedScene>(*surface.motion->native);
+    if (captured_field) {
+        // The captured color and depth already contain every Field action.
+        // Only the moving World suffix remains to be sampled independently.
+        scene->actions.clear();
+        scene->held_vertices.clear();
+        scene->held_setups.clear();
+        need(scene->seed && scene->seed->color,"retain the captured Field surface");
+    }
     queue_actors();
     for(const auto &op:LV.ops)if(op.world)scene->actions.emplace_back(OwnedScene::World{op.world});
     for(auto &op:LV.ops) {
@@ -268,8 +291,8 @@ std::shared_ptr<OwnedScene> make_scene(unsigned w,unsigned h,unsigned terrain_x_
     need(at1VkDevicePoll(g_device,true,&submitted),"complete mixed publication");
     need(std::ranges::count_if(scene->actions,[](const auto &action) {
         return std::holds_alternative<OwnedScene::World>(action);
-    })==objects && !scene->geometry->fields.empty(),
-         "mixed scene must contain native World objects and ordered Field waves");
+    })==objects && (scene->geometry->fields.empty()==captured_field),
+         "mixed scene must contain the World roster and selected Field representation");
     return scene;
 }
 
@@ -332,11 +355,11 @@ void capture(std::ostream &out,const scene_api::VisualTarget &target,SceneDepth 
 }
 
 int bench(unsigned w,unsigned h,unsigned warmup,unsigned samples,const char *path,bool alternate_backdrop,bool moving_field,bool changing_roster,
-          unsigned drawable_w,unsigned drawable_h,unsigned look,bool incremental) {
+          unsigned drawable_w,unsigned drawable_h,unsigned look,bool incremental,bool captured_field) {
     if (outlier!=Outlier::none && (w!=logical_w || h!=logical_h))
         throw std::runtime_error("outlier requires a 640x448 scene");
     need(init(Mode::primary),"initialize native renderer");
-    const auto scene=make_scene(w,h);
+    const auto scene=make_scene(w,h,0,captured_field);
     // Successive EE publications can hold the same resource-backed field while
     // World samples move between them. Alternate two such owners at each tick.
     const auto next=std::make_shared<OwnedScene>(*scene);
@@ -407,9 +430,11 @@ int bench(unsigned w,unsigned h,unsigned warmup,unsigned samples,const char *pat
         const auto time=std::int64_t(phase)*4'000'000;
         const auto process_start=cpu_ms(CLOCK_PROCESS_CPUTIME_ID);
         const auto cpu_start=cpu_ms(CLOCK_THREAD_CPUTIME_ID);
+        FrameGpuWork whole_frame;
+        frame_work=&whole_frame;
         const auto overall_start=std::chrono::steady_clock::now();
         if (moving_field && !phase) {
-            published=make_scene(w,h,((frame/4)%2)*125);
+            published=make_scene(w,h,((frame/4)%2)*125,captured_field);
             published->picture=frame/4+1;
         }
         if (changing_roster) {
@@ -490,12 +515,16 @@ int bench(unsigned w,unsigned h,unsigned warmup,unsigned samples,const char *pat
         const auto elapsed=wall_ms(start,retired);
         const auto total=wall_ms(overall_start,retired);
         counting=nullptr;
+        frame_work=nullptr;
         if ((moving_field || changing_roster) && frame>=warmup && frame<warmup+samples)
             std::printf("FULL %u %.6f\n",phase,total);
         if(frame>=warmup && frame<warmup+samples) {
             std::printf("SAMPLE %u %.6f exports=%u folds=%u color_copies=%u gathers=%u raster_folds=%u ordered_passes=%u compute_folds=%u depth_commits=%u\n",
                         phase,elapsed,counts.depth,counts.resolved_batches(),counts.world_color_copies,
                         counts.gathers,counts.raster_folds,counts.ordered_passes,counts.compute_folds,counts.depth_commits);
+            std::printf("WORK %u copied_texels=%llu compute_groups=%llu\n",phase,
+                        static_cast<unsigned long long>(whole_frame.copied_texels),
+                        static_cast<unsigned long long>(whole_frame.compute_groups));
             std::printf("RECEIPT %u %llu\n",phase,static_cast<unsigned long long>(completed));
             std::printf("STAGES %u %.6f %.6f %.6f %.6f %.6f %.6f\n",phase,
                 wall_ms(overall_start,start),wall_ms(start,recorded),
@@ -515,14 +544,15 @@ int bench(unsigned w,unsigned h,unsigned warmup,unsigned samples,const char *pat
 }
 
 int main(int argc,char **argv) try {
-    if (argc<6) throw std::runtime_error("usage: visual-block WIDTH HEIGHT WARMUP SAMPLES PLANES_OR_DASH [--moving-field|--alternate-backdrop|--changing-roster] [--drawable WIDTH HEIGHT] [--look BITS] [--incremental] [--outlier hidden|visible|floor-hidden|floor-visible|feedback-floor-hidden|feedback-floor-visible]");
-    bool alternate_backdrop=false,moving_field=false,changing_roster=false,incremental=false;
+    if (argc<6) throw std::runtime_error("usage: visual-block WIDTH HEIGHT WARMUP SAMPLES PLANES_OR_DASH [--moving-field|--alternate-backdrop|--changing-roster] [--drawable WIDTH HEIGHT] [--look BITS] [--incremental] [--captured-field] [--outlier hidden|visible|floor-hidden|floor-visible|feedback-floor-hidden|feedback-floor-visible]");
+    bool alternate_backdrop=false,moving_field=false,changing_roster=false,incremental=false,captured_field=false;
     unsigned drawable_w=0,drawable_h=0,look=0;
     for (int i=6;i<argc;++i) {
         const std::string_view option=argv[i];
         if (option=="--alternate-backdrop") alternate_backdrop=true;
         else if (option=="--moving-field") moving_field=true;
         else if (option=="--changing-roster") changing_roster=true;
+        else if (option=="--captured-field") captured_field=true;
         else if (option=="--incremental") incremental=true;
         else if (option=="--outlier" && i+1<argc) {
             const std::string_view mode=argv[++i];
@@ -542,7 +572,9 @@ int main(int argc,char **argv) try {
             if(look>7)throw std::runtime_error("invalid presentation look");
         } else throw std::runtime_error("unknown or incomplete benchmark option");
     }
+    if (captured_field && (alternate_backdrop || changing_roster))
+        throw std::runtime_error("captured Field requires an unchanged or moving rasterized background");
     if (unsigned(moving_field)+unsigned(alternate_backdrop)+unsigned(changing_roster)>1) throw std::runtime_error("use one terrain workload");
     struct Lifetime {~Lifetime(){ps2::renderer::gpu::shutdown();}} lifetime;
-    return ps2::renderer::gpu::bench(std::stoul(argv[1]),std::stoul(argv[2]),std::stoul(argv[3]),std::stoul(argv[4]),argv[5],alternate_backdrop,moving_field,changing_roster,drawable_w,drawable_h,look,incremental);
+    return ps2::renderer::gpu::bench(std::stoul(argv[1]),std::stoul(argv[2]),std::stoul(argv[3]),std::stoul(argv[4]),argv[5],alternate_backdrop,moving_field,changing_roster,drawable_w,drawable_h,look,incremental,captured_field);
 } catch(const std::exception &e) {std::cerr<<e.what()<<'\n';return 1;}
