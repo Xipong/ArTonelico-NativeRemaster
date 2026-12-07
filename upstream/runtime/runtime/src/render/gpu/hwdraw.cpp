@@ -10769,13 +10769,14 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         look.two_pass && !look.alpha_two && !look.pabe_pass && !look.scene_rgba8 &&
         (raster.color_format==0 ? look.mask==15 : raster.color_format==1 && look.mask==7) &&
         raster.depth_test==2 && (raster.flags&512u) && !(raster.flags&(32u|128u)) && !raster.scanline_mask &&
-        raster.alpha==pc_material::AlphaCompare::greater_equal && raster.reference==64 && raster.alpha_fail==1 &&
+        raster.alpha==pc_material::AlphaCompare::greater_equal && raster.alpha_fail==1 &&
         depth_mask==0xffffu && (raster.depth_format==PSMZ16 || raster.depth_format==PSMZ16S) &&
         (setup[41]&~1048576u)==0 && !setup[51] &&
         color && depth.integer && depth_view;
-    // The local path writes both Z views. Re-emitting R32 for FB_ONLY alpha
-    // failure preserves D32 only while both views represent the same Z16.
-    const bool ordered_depth=g_gpu.map_ordered_local ? depth.exact_float_view && depth.z16_range : exact;
+    // Both ordered implementations compare the live raw Z. Interlock leaves D32
+    // untouched on FB_ONLY alpha failure; local read must re-emit that same D32
+    // from R32. Neither depends on whether the snapshot path needs a Z copy.
+    const bool ordered_depth=!g_gpu.map_ordered_local || (depth.exact_float_view && depth.z16_range);
     const auto ordered_targets=g_gpu.map_ordered_pipeline && ordered_depth && map_feedback_material ? target.bind_ordered_feedback(color) : nullptr;
     const bool snapshot_color=destination && !ordered_targets;
     const bool snapshot_depth=exact && !ordered_targets && !look.live_exact_depth;
