@@ -490,16 +490,16 @@ void draw_model_member(const WorldBatchSubmission &work,unsigned i,std::uint64_t
 }
 
 bool submit_world_batch(Cpu &,unsigned,at1_geometry::WorldModelBatch &&draws) {
-    if(!gpu_on() || !draws.count || !draws.meshes || !draws.meshes->lifetime ||
-       (draws.has_geometry && (!scene_source::valid(draws.camera) || !scene_source::finite(draws.model))))return false;
-    auto visual=draws.has_geometry ? field_camera::visual_snapshot(draws.camera) : nullptr;
-    auto material_visual=draws.has_material_only ? field_camera::visual_snapshot({}) : nullptr;
+    if(!gpu_on() || !draws.size() ||
+       (draws.has_geometry() && (!scene_source::valid(draws.camera) || !scene_source::finite(draws.model))))return false;
+    auto visual=draws.has_geometry() ? field_camera::visual_snapshot(draws.camera) : nullptr;
+    auto material_visual=draws.has_material_only() ? field_camera::visual_snapshot({}) : nullptr;
     WorldBatchSubmission work{std::move(draws),visual_time(),std::move(visual),std::move(material_visual)};
     if(!queue::active()) {
         if(tail_trace::range().first)draw_trace::begin_source(last_draw_seal+1);
         const draw_trace::Current trace(draw_trace::source_frame);
         const auto scene=world_stamp(0).scene;
-        for(unsigned i=0;i<work.draws.count;++i)draw_model_member(work,i,scene,true);
+        for(unsigned i=0;i<work.draws.size();++i)draw_model_member(work,i,scene,true);
         return true;
     }
     return submit_world_work(g_world_draws,0,WorldWork{std::move(work)});
@@ -1238,7 +1238,7 @@ Delivery consume_world_geometry(const queue::Header &header,const std::uint8_t *
                 g_visual_owners.publish(world->draws,world->time,work.stamp.scene);
                 draw_world(world->draws,raster);
             } else if(const auto *batch=std::get_if<WorldBatchSubmission>(&work.group)) {
-                const auto count=batch->draws.count;
+                const auto count=batch->draws.size();
                 if(trace && !next && count>1){++trace->world_batches;trace->world_batch_draws+=count;}
                 return draw_members(count,next,deadline,[&](auto i) {
                     draw_model_member(*batch,unsigned(i),work.stamp.scene,raster);

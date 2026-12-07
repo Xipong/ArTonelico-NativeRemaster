@@ -746,6 +746,58 @@ void room_ranges() {
            gpu::room_draws.size()==1802 && gpu::room_draws.back().fog==902.f);
 }
 
+void model_batch_contract() {
+    using Block=at1_geometry::WorldModelMeshes;
+    using Batch=at1_geometry::WorldModelBatch;
+    const auto rejects=[](auto action) {
+        try {action();} catch(const std::logic_error &) {return true;}
+        return false;
+    };
+    auto geometry=std::make_shared<scene_source::WorldGeometry>();
+    geometry->revision=1;geometry->count=3;geometry->topology=scene_source::WorldTopology::triangles;
+    assert(rejects([&]{Block block(0,0,{{1,geometry,1}});}));
+    assert(rejects([&]{Block block(0,1,{{0,geometry,1}});}));
+    assert(rejects([&]{Block block(std::numeric_limits<unsigned>::max(),1,{{1,geometry,1}});}));
+    auto invalid=std::make_shared<scene_source::WorldGeometry>(*geometry);
+    invalid->count=4;
+    assert(rejects([&]{Block block(0,1,{{1,invalid,1}});}));
+    const auto block=std::make_shared<const Block>(8,123, std::vector<Block::Mesh>{
+        {456,geometry,1},{457,geometry,2},{458,{},0},{459,geometry,4}});
+    const auto material=std::make_shared<const scene_source::WorldMaterial>();
+    scene_source::Camera camera;
+    camera.identity=7;camera.generation=8;camera.sample=9;
+    Batch batch{block,0,16,2,camera,{},{}};
+    assert(rejects([&]{batch.append(7,{},material);}));
+    assert(rejects([&]{batch.append(12,{},material);}));
+    assert(rejects([&]{batch.append(10,{},{});}));
+    assert(rejects([&]{(void)batch[0];}));
+    batch.append(8,{},material);
+    batch.append(9,{},{});
+    batch.append(10,{},material);
+    batch.append(11,{},material);
+    assert(batch.size()==4 && batch.spans().size()==3 && batch.has_material_only() && batch.has_geometry());
+    assert(batch[0].material==material && !batch[1].material && batch[2].material_only && !batch[3].material_only);
+    for(unsigned i=0;i<batch.size();++i) {
+        const auto draw=batch[i];
+        assert(scene_source::valid(draw) && draw.resource==456+i && draw.lifetime==123 &&
+               draw.instance==9+i && draw.frame==9);
+        if(!draw.material_only)assert(draw.source.camera==camera && draw.prim==(16u|block->rows[i].primitive));
+    }
+    const auto submit=at1_geometry::world_batch_submit.load();
+    batch.camera.generation=0;
+    assert(!submit(ee,0,std::move(batch)));
+    batch.camera=camera;
+    batch.model[3][2]=std::numeric_limits<float>::quiet_NaN();
+    assert(!submit(ee,0,std::move(batch)));
+    batch.model[3][2]=0;
+    auto &ring=queue::render();
+    ring.start(8);queue::role()=queue::Role::Emulation;
+    assert(submit(ee,0,std::move(batch)) && batch.size()==0 && rejects([&]{(void)batch[0];}));
+    ring.flush();
+    while(ps2::renderer::render_pending(false,{},0)==Rendered::busy) {}
+    assert(gpu::drawn.resource==459 && gpu::drawn.material==material && gpu::drawn.frame==9);
+}
+
 void retained_versions(bool replace_camera) {
     using Batch=at1_geometry::WorldBatchLease;
     auto &ring=queue::render();
@@ -906,6 +958,7 @@ void check_inline_screen_atlas();
 int main(int argc,char **argv) {
     assert(argc==2);
     ps2::renderer::init();
+    if (std::string_view(argv[1])=="model") {model_batch_contract();return 0;}
     if (std::string_view(argv[1])=="retained") {retained_versions(false);return 0;}
     if (std::string_view(argv[1])=="retained-camera") {retained_versions(true);return 0;}
     if (std::string_view(argv[1])=="room") {room_ranges();return 0;}

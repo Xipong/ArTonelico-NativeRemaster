@@ -234,9 +234,9 @@ bool collect_resident(Cpu&,unsigned,const scene_source::WorldDraw &draw) {
     return true;
 }
 bool collect_model_group(Cpu&,unsigned,at1_geometry::WorldModelBatch &&group) {
-    check(group.count,"empty HiP group reached the renderer");
+    check(group.size(),"empty HiP group reached the renderer");
     ++resident_publications;
-    for(unsigned i=0;i<group.count;++i) {
+    for(unsigned i=0;i<group.size();++i) {
         auto draw=group[i];
         check(scene_source::valid(draw),"invalid grouped source draw reached the renderer");
         resident_draws.push_back(std::move(draw));

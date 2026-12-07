@@ -384,7 +384,7 @@ struct PartMaterials {
         return sections[index].get(state,section,shape_input);
     }
 };
-inline constexpr std::size_t model_batch_limit=256;
+inline constexpr std::size_t model_batch_limit=at1_geometry::WorldModelMeshes::capacity;
 struct Part {
     std::vector<Mesh> meshes;
     // Publish just the mesh block a Shape invocation references. Queued draws
@@ -395,19 +395,17 @@ struct Part {
         if(draw_meshes.empty())draw_meshes.resize((meshes.size()+model_batch_limit-1)/model_batch_limit);
         auto &published=draw_meshes[block];
         if(!published) {
-            auto rows=std::make_shared<at1_geometry::WorldModelMeshes>();
-            rows->first=unsigned(block*model_batch_limit);
-            rows->lifetime=lifetime;
-            const auto past=std::min(rows->first+model_batch_limit,meshes.size());
-            rows->rows.reserve(past-rows->first);
-            for(auto i=rows->first;i<past;++i) {
+            using Block=at1_geometry::WorldModelMeshes;
+            std::vector<Block::Mesh> rows;
+            const auto first=unsigned(block*model_batch_limit);
+            const auto past=std::min(first+model_batch_limit,meshes.size());
+            rows.reserve(past-first);
+            for(auto i=first;i<past;++i) {
                 const auto &m=meshes[i];
-                if(m.geometry && !scene_source::valid_lease(*m.geometry))
-                    throw std::runtime_error("invalid HiP model geometry");
-                rows->rows.push_back({(std::uint64_t(0x80000000u|m.batch)<<32)|m.address,
+                rows.push_back({(std::uint64_t(0x80000000u|m.batch)<<32)|m.address,
                                       m.geometry,m.kind|m.attributes});
             }
-            published=std::move(rows);
+            published=std::make_shared<const Block>(first,lifetime,std::move(rows));
         }
         return published;
     }
@@ -2067,7 +2065,7 @@ inline void draw(Cpu &c,unsigned state) {
             transform.normal,view_projection,appearance,shader_program,common_attributes) : nullptr;
         at1_geometry::WorldModelBatch group{};
         const auto flush_group=[&] {
-            if(!group.count)return;
+            if(!group.size())return;
             if(!submit_group || !submit_group(c,0,std::move(group)))throw std::runtime_error("HiP authored scene group submission failed");
             group={};
         };
@@ -2115,13 +2113,12 @@ inline void draw(Cpu &c,unsigned state) {
                 }
                 if(grouped && !roster) {
                     const auto &block=part->draw_block(unsigned(m));
-                    if(group.meshes!=block) {
+                    if(!group.uses(block)) {
                         flush_group();
-                        group.meshes=block;group.record=record;group.attributes=common_attributes;
-                        group.joint=index;group.camera=camera;group.model=model;group.animation=transforms->animation;
+                        group={block,record,common_attributes,index,camera,model,transforms->animation};
                     }
                     group.append(unsigned(m),program,material);
-                    if(group.count==model_batch_limit)flush_group();
+                    if(group.size()==model_batch_limit)flush_group();
                     continue;
                 }
                 scene_source::WorldDraw item;

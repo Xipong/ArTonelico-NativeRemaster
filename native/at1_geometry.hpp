@@ -14,6 +14,7 @@
 #include <functional>
 #include <initializer_list>
 #include <iterator>
+#include <limits>
 #include <memory>
 #include <span>
 #include <stdexcept>
@@ -37,9 +38,18 @@ struct WorldModelMeshes {
         std::shared_ptr<const scene_source::WorldGeometry> geometry;
         unsigned primitive;
     };
-    unsigned first{};
-    std::uint64_t lifetime{};
-    std::vector<Mesh> rows;
+    static constexpr unsigned capacity=256;
+    const unsigned first;
+    const std::uint64_t lifetime;
+    const std::vector<Mesh> rows;
+    WorldModelMeshes(unsigned start,std::uint64_t version,std::vector<Mesh> input)
+        : first(start),lifetime(version),rows(std::move(input)) {
+        if(!lifetime || rows.empty() || rows.size()>capacity ||
+           first>std::numeric_limits<unsigned>::max()-rows.size() ||
+           !std::ranges::all_of(rows,[](const Mesh &mesh) {
+               return mesh.resource && (!mesh.geometry || scene_source::valid_lease(*mesh.geometry));
+           }))throw std::invalid_argument("invalid HiP mesh block");
+    }
 };
 struct WorldModelBatch {
     struct Span {
@@ -47,40 +57,59 @@ struct WorldModelBatch {
         std::shared_ptr<const scene_source::WorldModelState> program;
         std::shared_ptr<const scene_source::WorldMaterial> material; // first row only
     };
-    std::shared_ptr<const WorldModelMeshes> meshes;
+private:
+    std::shared_ptr<const WorldModelMeshes> meshes_;
+    std::vector<Span> spans_;
+    unsigned count_{};
+    bool geometry_{},material_only_{};
+public:
+    WorldModelBatch()=default;
+    WorldModelBatch(WorldModelBatch &&) noexcept=default;
+    WorldModelBatch &operator=(WorldModelBatch &&) noexcept=default;
+    WorldModelBatch(std::shared_ptr<const WorldModelMeshes> meshes,unsigned owner,unsigned common,unsigned node,
+                   const scene_source::Camera &view,const scene_source::Matrix &pose,
+                   std::shared_ptr<const scene_source::WorldAnimation> clip)
+        : meshes_(std::move(meshes)),record(owner),attributes(common),joint(node),
+          camera(view),model(pose),animation(std::move(clip)) {}
+    bool uses(const std::shared_ptr<const WorldModelMeshes> &block) const noexcept {return meshes_==block;}
+    unsigned size() const noexcept {return meshes_ ? count_ : 0;}
+    bool has_geometry() const noexcept {return geometry_;}
+    bool has_material_only() const noexcept {return material_only_;}
+    const std::vector<Span> &spans() const noexcept {return spans_;}
     unsigned record{},attributes{},joint{};
     scene_source::Camera camera;
     scene_source::Matrix model;
     std::shared_ptr<const scene_source::WorldAnimation> animation;
-    std::vector<Span> spans;
-    unsigned count{};
-    bool has_geometry{},has_material_only{};
 
     void append(unsigned ordinal,const std::shared_ptr<const scene_source::WorldModelState> &program,
                 const std::shared_ptr<const scene_source::WorldMaterial> &material) {
-        const auto local=ordinal-meshes->first;
-        const auto &mesh=meshes->rows.at(local);
-        if(mesh.geometry)has_geometry=true;
-        else if(material)has_material_only=true;
-        else throw std::invalid_argument("empty HiP model row");
-        const auto begin=spans.size()<2 ? 0 : spans[spans.size()-2].end;
-        if(!spans.empty() && !material && spans.back().program==program &&
-           spans.back().first+count-begin==local) {
-            spans.back().end=++count;
+        if(!meshes_ || count_==WorldModelMeshes::capacity || ordinal<meshes_->first)
+            throw std::out_of_range("HiP model batch extent");
+        const auto local=ordinal-meshes_->first;
+        const auto &mesh=meshes_->rows.at(local);
+        if(!mesh.geometry && !material)throw std::invalid_argument("empty HiP model row");
+        const auto begin=spans_.size()<2 ? 0 : spans_[spans_.size()-2].end;
+        if(!spans_.empty() && !material && spans_.back().program==program &&
+           spans_.back().first+count_-begin==local) {
+            spans_.back().end=count_+1;
         } else {
-            spans.push_back({local,++count,program,material});
+            spans_.push_back({local,count_+1,program,material});
         }
+        ++count_;
+        if(mesh.geometry)geometry_=true;
+        else material_only_=true;
     }
     [[nodiscard]] scene_source::WorldDraw operator[](unsigned index) const {
-        const auto span=std::upper_bound(spans.begin(),spans.end(),index,
+        if(index>=size())throw std::out_of_range("HiP model draw index");
+        const auto span=std::upper_bound(spans_.begin(),spans_.end(),index,
             [](unsigned i,const Span &s){return i<s.end;});
-        const auto offset=index-(span==spans.begin() ? 0 : std::prev(span)->end);
+        const auto offset=index-(span==spans_.begin() ? 0 : std::prev(span)->end);
         const auto ordinal=span->first+offset;
-        const auto &mesh=meshes->rows[ordinal];
+        const auto &mesh=meshes_->rows[ordinal];
         scene_source::WorldDraw draw;
         draw.resource=mesh.resource;
-        draw.instance=(std::uint64_t(record)<<32)|(meshes->first+ordinal+1);
-        draw.lifetime=meshes->lifetime;
+        draw.instance=(std::uint64_t(record)<<32)|(meshes_->first+ordinal+1);
+        draw.lifetime=meshes_->lifetime;
         draw.frame=camera.sample;
         if(!offset)draw.material=span->material;
         if(mesh.geometry) {
