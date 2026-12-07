@@ -2272,7 +2272,72 @@ void retained_canvas_backdrop_pixels() {
     check("display",discrete);check("source",unpublished);
 }
 
+// Compare the single ordered shader to the two original material passes.
+void qmap_triangle_depth() {
+    if (!g_gpu.covered_field_module) return;
+    constexpr unsigned z16=0x32u;
+    Layer leaf;
+    leaf.z=400;
+    leaf.blend=Blend::over;leaf.alpha_test=true;leaf.alpha_fail=1;leaf.reference=96;
+    leaf.image=at1_tim2_transfer::kNativeSourceBit|0x514d5a57ull;
+    leaf.texels={0x80684828u,0x20684828u,0x80684828u,0x00684828u};
+    for (const auto [component,bits]:std::array{
+             std::pair{0u,0x7fc00000u},std::pair{1u,0x7f800000u},std::pair{2u,1u}}) {
+        auto mesh=*recipe(leaf,PSMCT24,400,z16).source.geometry;
+        mesh.vertices.back().local[component]=std::bit_cast<float>(bits);
+        WorldMeshPack packed(mesh);
+        std::vector<std::uint32_t> words(packed.size());
+        packed.pack(words);
+        need(!packed.traits.finite_depth_positions,"unrepresentable neighbor uses the full projection");
+    }
+    enum class Chart { planar, sloped, tilted, crossing, behind, colored };
+    for (auto chart:{Chart::planar,Chart::sloped,Chart::tilted,Chart::crossing,Chart::behind,Chart::colored}) {
+        initialize(PSMCT24,width,height,z16);
+        auto geometry=leaf;
+        if (chart==Chart::sloped) geometry.dx=80;
+        auto field=recipe(geometry,PSMCT24,400,z16);
+        field.source.space=scene_source::WorldSpace::billboard;
+        auto &projection=field.source.source.camera.projection;
+        if (chart==Chart::colored) {
+            auto mesh=std::make_shared<scene_source::WorldGeometry>(*field.source.geometry);
+            for (unsigned i=0;i<mesh->count;++i) mesh->vertices[i].rgba=0x40504020u+0x0c030405u*i;
+            field.source.geometry=mesh;
+            field.source.prim&=~8u;field.state.prim=field.source.prim;
+            projection[3][0]=4.f;
+        }
+        if (chart==Chart::planar) projection[1][2]=-0.f;
+        if (chart==Chart::tilted) projection[0][2]=2.f;
+        if (chart==Chart::crossing) {
+            projection[0][3]=.04f;projection[3][3]=-.4f;
+            projection[0][0]=projection[1][1]=.3f;
+        }
+        if (chart==Chart::behind) projection[3][3]=-1.f;
+        Layer blocker;
+        blocker.x=26;blocker.w=10;blocker.z=420;blocker.color=0x80581448u;
+        auto foreground=recipe(blocker,PSMCT24,401,z16);
+        const auto draw=[&] {
+            queue(foreground);queue(field);
+            auto encoder=encode();
+            SC.gen->depth_owner->ensure_integer(encoder,width,height,SC.gen->depth);
+            return read(encoder,SC.gen->color,SC.gen->depth,width,height,SC.gen->depth_owner->integer);
+        };
+        const auto passes=covered_field_passes;
+        const auto candidate=draw();
+        if (chart==Chart::planar)
+            need(covered_field_passes>passes && candidate.depth[12*width+12]==leaf.z*depth_unit &&
+                 candidate.depth[12*width+30]==blocker.z*depth_unit,
+                 "planar field exercises ordered vertex depth and early occlusion");
+        const auto shader=std::exchange(g_gpu.covered_field_module,nullptr);
+        const auto reference=draw();
+        g_gpu.covered_field_module=shader;
+        need(candidate.color==reference.color && candidate.exact==reference.exact &&
+             std::memcmp(candidate.depth.data(),reference.depth.data(),candidate.depth.size()*sizeof(float))==0,
+             "flat, sloped and camera-plane field triangles preserve RGBA, raw Z and D32 bits");
+    }
+}
+
 void qmap_raster_depth() {
+    qmap_triangle_depth();
     qmap_raster_depth_case(PSMCT24,width,height,true);
     qmap_raster_depth_case(PSMCT24,width,height);
     if (g_gpu.pc_dual_source) qmap_raster_depth_case(PSMCT32,width*5/4,height*5/4);

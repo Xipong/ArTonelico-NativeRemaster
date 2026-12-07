@@ -6,6 +6,7 @@
 #include <array>
 #include <bit>
 #include <cassert>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -19,6 +20,8 @@ struct WorldMeshTraits {
     std::uint32_t metadata_words{};
     bool normal_prefix{};
     bool rectangle_pair{};
+    bool uniform_rgba=true;
+    bool finite_depth_positions=true;
     bool byte_fog=true;
     unsigned alpha_min=255,alpha_max=0;
     float model_alpha_min=std::numeric_limits<float>::max();
@@ -121,11 +124,16 @@ public:
         for(unsigned i=0;i<count;++i) {
             const auto &vertex=geometry.vertices[i];
             traits.unit_w &= vertex.local[3]==1.f;
+            const auto z_bits=std::bit_cast<std::uint32_t>(vertex.local[2]) & 0x7fffffffu;
+            // Identity-model Z may flush a denormal while adding zero.
+            traits.finite_depth_positions &= std::isfinite(vertex.local[0]) && std::isfinite(vertex.local[1]) &&
+                z_bits<0x7f800000u && (z_bits==0 || z_bits>=0x00800000u);
             traits.byte_fog &= vertex.fog>=0.f && vertex.fog<=255.f;
             for(unsigned axis=0;axis<3;++axis) {
                 traits.bounds[0][axis]=std::min(traits.bounds[0][axis],vertex.local[axis]);
                 traits.bounds[1][axis]=std::max(traits.bounds[1][axis],vertex.local[axis]);
             }
+            traits.uniform_rgba &= vertex.rgba==geometry.vertices.front().rgba;
             const auto alpha=vertex.rgba>>24;
             traits.alpha_min=std::min(traits.alpha_min,alpha);
             traits.alpha_max=std::max(traits.alpha_max,alpha);

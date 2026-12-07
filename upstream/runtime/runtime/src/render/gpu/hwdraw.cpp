@@ -1791,7 +1791,8 @@ struct WorldUniform {
     std::array<float,4> xy_kind{},tint{},uv_transform{};
     std::array<float,3> parameters{};
     std::uint32_t metadata_words{};
-    // Active planes, source corners, clipped polygon vec4 offset,
+    // Active planes, source corners, clipped polygon vec4 offset (or the
+    // constant vertex RGBA of an unmodeled billboard when xy_kind.z bit 4 is set),
     // and the immutable geometry's local word offset in its shared page.
     std::array<std::uint32_t,4> floor_info{};
     bool operator==(const WorldUniform &other) const {return !std::memcmp(this,&other,sizeof(*this));}
@@ -6047,6 +6048,16 @@ live::WorldDrawParameters world_uniform(const SceneWorldDraw &draw,const live::G
     state.parameters={object.fog/255.f,float(target.w),extend ? float(object.panorama_edge) : 0.f};
     state.metadata_words=mesh.metadata_words;
     state.floor_info[3]=mesh.local_words;
+    if (object.source.version==scene_source::qmap_version && object.space==scene_source::WorldSpace::billboard &&
+        !object.program && !object.floor_plane_count) {
+        constexpr scene_source::Matrix identity{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}};
+        if (mesh.unit_w && mesh.finite_depth_positions && std::memcmp(&state.model,&identity,sizeof identity)==0)
+            state.xy_kind[2]+=8.f;
+        if (mesh.uniform_rgba) {
+            state.xy_kind[2]+=16.f;
+            state.floor_info[2]=object.geometry->vertices.front().rgba;
+        }
+    }
     if (object.floor_plane_count) {
         state.floor_info[1]=object.geometry->count;
         for (unsigned i=0;i<object.floor_plane_count;++i) {

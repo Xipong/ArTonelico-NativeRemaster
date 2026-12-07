@@ -55,14 +55,18 @@ bool world_is_particle() {
 #endif
 }
 
+mat4 world_billboard_chart() {
+    precise vec4 camera_anchor=model_product(world_camera.view,world_view.billboard[3]);
+    precise mat4 basis=mat4(world_view.billboard[0],world_view.billboard[1],world_view.billboard[2],camera_anchor);
+    return model_compose(world_camera.projection,basis);
+}
+mat4 qmap_chart;
+
 vec4 world_clip(vec4 local) {
     if(world_is_particle()) {return particle_clip(local);}
-    if (QMAP_BILLBOARD || (uint(world_view.xy_kind.z)&1u)==0u) {
-        precise vec4 anchor=world_view.billboard[3];
-        precise vec4 camera_anchor=model_product(world_camera.view,anchor);
-        precise mat4 basis=mat4(world_view.billboard[0],world_view.billboard[1],world_view.billboard[2],camera_anchor);
-        precise mat4 chart=model_compose(world_camera.projection,basis);
-        return model_product(chart,model_product(world_view.model,local));
+    if(QMAP_BILLBOARD) {return model_product(qmap_chart,model_product(world_view.model,local));}
+    if((uint(world_view.xy_kind.z)&1u)==0u) {
+        return model_product(world_billboard_chart(),model_product(world_view.model,local));
     }
     precise mat4 model=world_view.model;
     if (world_view.floor_info.y!=0u) {
@@ -80,6 +84,28 @@ vec4 world_unskinned_clip(uint index) {
     return world_clip(local);
 }
 
+// The covered field only consumes the neighbors' Z/W. The identity model
+// and unit local W are certified with the immutable pose and geometry. Test
+// the composed, sampled chart's bits so tilted axes and subnormal cross
+// terms keep their source projection. Positive normal W also preserves the
+// exact native-depth conversion for either sign of a zero Z.
+bool qmap_axial_depth() {
+    if(!QMAP_BILLBOARD || (uint(world_view.xy_kind.z)&8u)==0u) {return false;}
+    uvec4 axes=floatBitsToUint(vec4(qmap_chart[0].zw,qmap_chart[1].zw));
+    uint w=floatBitsToUint(qmap_chart[3].w);
+    return all(equal(axes & uvec4(0x7fffffffu),uvec4(0))) &&
+        (floatBitsToUint(qmap_chart[2].w)&0x7fffffffu)==0u &&
+        w>=0x00800000u && w<0x7f800000u &&
+        !isinf(qmap_chart[2].z) && !isnan(qmap_chart[2].z) &&
+        !isinf(qmap_chart[3].z) && !isnan(qmap_chart[3].z);
+}
+vec4 qmap_neighbor_depth(uint index) {
+    precise float local_z=uintBitsToFloat(world_local_word(index*4u+2u));
+    precise float z=qmap_chart[2].z*local_z;
+    z=z+qmap_chart[3].z;
+    return vec4(0.0,0.0,z,qmap_chart[3].w);
+}
+
 vec4 world_primitive_origin(uint index) {
     if(!world_has_model() || world_model.info.x!=5u) {return world_unskinned_clip(index);}
     uint count=world_source_count();
@@ -94,6 +120,10 @@ vec4 world_primitive_origin(uint index) {
     return model_product(world_model.camera,point);
 }
 
+bool world_uniform_rgba() {
+    return QMAP_BILLBOARD && (uint(world_view.xy_kind.z)&16u)!=0u;
+}
+
 WorldVertexResult world_vertex(uint index) {
     WorldVertexResult result;
     if(world_has_model()) {
@@ -103,7 +133,9 @@ WorldVertexResult world_vertex(uint index) {
     } else {
         uint count=world_source_count();
         result.clip=world_clip(world_local_vec4(index*4u));
-        result.color=unpack_source_color(world_local_word(count*16u+index));
+        uint color=world_view.floor_info.z;
+        if(!world_uniform_rgba()) {color=world_local_word(count*16u+index);}
+        result.color=unpack_source_color(color);
         result.fog=uintBitsToFloat(world_local_word(count*17u+index));
         precise vec4 source=world_local_vec4(count*12u+index*4u);
         precise vec2 uv=source.xy*world_view.uv_transform.xy+world_view.uv_transform.zw;
@@ -296,7 +328,7 @@ RasterVertex world_vertex_output(WorldIndex v, uint instance, uint vertex_index,
     uint second_index=world_local_word(primitive+1u);
     uint third_index=world_local_word(primitive+2u);
     uint source_index=(discrete?first_index:(rectangle?second_index:v.source));
-    bool flat_color=(setups[world_setup_base]&1u)==0u && source_index!=third_index;
+    bool flat_color=!world_uniform_rgba() && (setups[world_setup_base]&1u)==0u && source_index!=third_index;
     bool extra=rectangle || discrete || flat_color;
     uint other_index=(discrete?second_index:(rectangle?first_index:third_index));
     WorldVertexResult source=world_vertex(source_index);
@@ -325,10 +357,16 @@ RasterVertex world_vertex_output(WorldIndex v, uint instance, uint vertex_index,
         }
         source.stq=vec3(mix(a.stq.xy,source.stq.xy,notEqual(corner,uvec2(0u))),source.stq.z);
     } else {
-        if((!particle || model_clip) && source_index!=first_index) {first=world_primitive_origin(first_index);}
-        if((!modeled && !particle) || model_clip) {
-            if(source_index!=second_index) {second=world_unskinned_clip(second_index);}
-            if(source_index!=third_index) {third=world_unskinned_clip(third_index);}
+        if(qmap_axial_depth()) {
+            if(source_index!=first_index) {first=qmap_neighbor_depth(first_index);}
+            if(source_index!=second_index) {second=qmap_neighbor_depth(second_index);}
+            if(source_index!=third_index) {third=qmap_neighbor_depth(third_index);}
+        } else {
+            if((!particle || model_clip) && source_index!=first_index) {first=world_primitive_origin(first_index);}
+            if((!modeled && !particle) || model_clip) {
+                if(source_index!=second_index) {second=world_unskinned_clip(second_index);}
+                if(source_index!=third_index) {third=world_unskinned_clip(third_index);}
+            }
         }
         if(flat_color) {source.color=other.color;}
         // Particles retain their vertex depth origin.
@@ -339,7 +377,7 @@ RasterVertex world_vertex_output(WorldIndex v, uint instance, uint vertex_index,
     pose.z=float(int(vertex_z)-int(z_origin));
     pose.col=source.color;pose.fog=source.fog;pose.st=source.stq;
     pose.si=((setups[world_setup_base+41u]&1048576u)!=0u?MATERIAL_AF:0u);
-    if(!rectangle && (setups[world_setup_base]&(F_ATE|1u))==(F_ATE|1u) && (setups[world_setup_base+7u]&7u)>1u) {
+    if(!rectangle && !world_uniform_rgba() && (setups[world_setup_base]&(F_ATE|1u))==(F_ATE|1u) && (setups[world_setup_base+7u]&7u)>1u) {
         precise float a=world_vertex_alpha(first_index);
         precise float b=world_vertex_alpha(second_index);
         precise float c=world_vertex_alpha(third_index);
