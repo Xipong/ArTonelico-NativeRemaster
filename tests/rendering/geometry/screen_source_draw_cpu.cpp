@@ -411,6 +411,22 @@ void check_inline_screen_and_numbers() {
     scene_source::world_epoch.fetch_add(1);
     assert(ps2::renderer::render_pending(false,{},1000)==ps2::Rendered::idle);
     assert(gpu::rendered.size()==901 && gpu::ui_draws.size()==180 && gpu::cancelled_dialogues==1);
+    // Each draw consumes a distinct scalar value. No resource lifetime is
+    // created by the setter, including when its marker reaches a batch edge.
+    queue::role()=queue::Role::Emulation;
+    scene_source::WorldMaterial alpha;
+    alpha.values.contexts[1].fields=scene_source::WorldMaterialContext::blend;
+    draw.material={};
+    const auto start=gpu::rendered.size();
+    for(unsigned i=0;i<900;++i) {
+        alpha.values.contexts[1].blend_value=0x44u+(std::uint64_t(i)<<32);
+        assert(screen_source::submit_material.load()(cpu,alpha));
+        assert(submit(cpu,draw));
+    }
+    assert(gpu::rendered.size()==start);
+    assert(ps2::renderer::render_pending(false,{},1000)==ps2::Rendered::idle);
+    for(unsigned i=0;i<900;++i)
+        assert(gpu::rendered[start+i].material.ctx[1].alpha==0x44u+(std::uint64_t(i)<<32));
     // The actual FIFO remains bounded. Let the producer reach its full
     // capacity before the consumer resumes, then cross several wraps.
     constexpr unsigned wraps=5000;
@@ -427,8 +443,8 @@ void check_inline_screen_and_numbers() {
     while(accepted.load(std::memory_order_acquire)!=wraps || !ring.empty())
         ps2::renderer::render_pending(false,{},10);
     producer.join();
-    assert(gpu::rendered.size()==901+wraps && ring.empty());
-    for(unsigned i=0;i<wraps;++i)assert(gpu::rendered[901+i].vertices[0].x==i);
+    assert(gpu::rendered.size()==start+900+wraps && ring.empty());
+    for(unsigned i=0;i<wraps;++i)assert(gpu::rendered[start+900+i].vertices[0].x==i);
 }
 
 void check_inline_screen_atlas() {

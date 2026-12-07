@@ -153,6 +153,14 @@ std::uint64_t Ring::defer_post(Message message) {
     return put<true, true>(message) ? write_ : 0;
 }
 
+bool Ring::replace_deferred(std::uint64_t receipt,Message message) noexcept {
+    if(!can_extend(receipt))return false;
+    auto &slot=buffer_[deferred_slot(receipt)];
+    slot.header=message.header;
+    if(message.header.bytes)std::memcpy(slot.payload.data(),message.data,message.header.bytes);
+    return true;
+}
+
 bool Ring::append_image_retirement(std::uint64_t receipt,std::uint64_t object) noexcept {
     if (!can_extend(receipt)) return false;
     auto &slot=buffer_[(receipt-1)&mask_];

@@ -598,23 +598,6 @@ bool valid_screen(const screen_source::Draw &draw) {
         (!draw.canvas || at1::native_ui::valid(*draw.canvas));
 }
 
-// Consecutive scalar setters have a single observable result at the next
-// draw. Keep their existing ordered marker until that observer arrives. A
-// publish, a different bus message or a new source stamp closes the prefix.
-struct PendingMaterial {
-    DeferredWorldWork<WorldWork> work;
-    authored_scene::transport::Stamp stamp;
-
-    scene_source::WorldMaterialValues *values() const {
-        if (!queue::render().can_extend(work.receipt) || stamp!=world_stamp(0)) return nullptr;
-        return &std::get<scene_source::WorldMaterial>(*work.item).values;
-    }
-    void finish() {
-        queue::render().finish_deferred(work.receipt);
-        work={};
-    }
-} g_pending_material;
-
 bool has_material_bindings(const scene_source::WorldMaterial &source) {
     using C=scene_source::WorldMaterialContext;
     return source.image_source || source.palette_source || source.surface_source || source.surface_lease ||
@@ -646,67 +629,137 @@ struct QueuedSampledPrimitive : QueuedPrimitive {
     screen_source::SamplingOverrides sampling;
 };
 static_assert(std::is_trivially_copyable_v<QueuedSampledPrimitive> && sizeof(QueuedSampledPrimitive)<=sizeof(QueuedPicture));
+struct QueuedMaterial {
+    authored_scene::transport::Stamp stamp;
+    scene_source::WorldMaterial material;
+};
 // Each FIFO slot owns at most one operand. A blocked source retains its slot across retries.
-using FifoPayload=std::variant<std::monostate,QueuedPicture,QueuedNumbers,QueuedPrimitive,QueuedSampledPrimitive>;
+using FifoPayload=std::variant<std::monostate,QueuedPicture,QueuedNumbers,QueuedPrimitive,QueuedSampledPrimitive,QueuedMaterial>;
 static_assert(sizeof(FifoPayload)<=sizeof(std::optional<QueuedPicture>));
 std::vector<FifoPayload> g_fifo_payloads;
 
 template<class T>
-void post_fifo_payload(queue::Message message,T &&value,bool boundary) {
+std::uint64_t reserve_fifo_payload(queue::Message message,T &&value) {
     static_assert(std::is_nothrow_constructible_v<std::decay_t<T>,T>);
     auto &ring=queue::render();
     if (g_fifo_payloads.empty()) g_fifo_payloads.resize(ring.capacity());
     const auto receipt=ring.defer_post(message);
     if (!receipt) throw std::logic_error("native render queue has not started");
     g_fifo_payloads[ring.deferred_slot(receipt)].emplace<std::decay_t<T>>(std::forward<T>(value));
-    if (boundary) ring.flush();
-    else ring.finish_deferred(receipt);
+    return receipt;
+}
+
+template<class T>
+void post_fifo_payload(queue::Message message,T &&value,bool boundary) {
+    const auto receipt=reserve_fifo_payload(message,std::forward<T>(value));
+    if (boundary) queue::render().flush();
+    else queue::render().finish_deferred(receipt);
+}
+
+// A scalar setter owns no resource. Until its FIFO slot is published the
+// author may complete that very operand with the next material or primitive.
+std::uint64_t pending_material_receipt;
+QueuedMaterial *pending_material(authored_scene::transport::Stamp stamp) {
+    auto &ring=queue::render();
+    if(!ring.can_extend(pending_material_receipt))return nullptr;
+    auto &slot=g_fifo_payloads[ring.deferred_slot(pending_material_receipt)];
+    auto *pending=std::get_if<QueuedMaterial>(&slot);
+    return pending && pending->stamp==stamp ? pending : nullptr;
+}
+template<class T>
+void submit_screen_operand(T &&value,bool replace_prefix) {
+    auto &ring=queue::render();
+    if(replace_prefix) {
+        g_fifo_payloads[ring.deferred_slot(pending_material_receipt)].emplace<std::decay_t<T>>(
+            std::forward<T>(value));
+        ring.finish_deferred(pending_material_receipt);
+        pending_material_receipt=0;
+    } else {
+        post_fifo_payload({queue::kScreenPrimitive,0,0},std::forward<T>(value),false);
+    }
+}
+
+// The first resource-bearing operand after a scalar prefix acquires a lease
+// at the same position. A failed reservation leaves both operands untouched.
+template<class T>
+bool submit_screen_resource(T owned) {
+    if(queue::role()!=queue::Role::Emulation)return false;
+    const auto stamp=world_stamp(0);
+    auto &ring=queue::render();
+    WorldWork work{std::move(owned)};
+    if(auto *prefix=pending_material(stamp)) {
+        WorldWork *stored{};
+        const auto status=g_world_draws.try_publish(stamp,std::move(work),[&](const auto &ticket) noexcept {
+            return ring.replace_deferred(pending_material_receipt,{queue::kWorldScene,0,0,ticket});
+        },&stored);
+        if(status==authored_scene::transport::Publish::queued) {
+            auto &target=std::get<T>(*stored);
+            auto &values=[&]() -> scene_source::WorldMaterialValues & {
+                if constexpr(std::is_same_v<T,screen_source::TriangleRun>)return target.draw.material;
+                else if constexpr(std::is_same_v<T,screen_source::Draw>)return target.material;
+                else return target.values;
+            }();
+            prefix->material.values.overlay(values);
+            values=prefix->material.values;
+            g_fifo_payloads[ring.deferred_slot(pending_material_receipt)].emplace<std::monostate>();
+            ring.finish_deferred(pending_material_receipt);
+            pending_material_receipt=0;
+            return true;
+        }
+        if(status!=authored_scene::transport::Publish::full)
+            throw std::runtime_error("screen resource publication failed");
+    }
+    return submit_world_work(g_world_draws,0,std::move(work));
 }
 
 bool submit_screen(Cpu &,const screen_source::Draw &source) {
     if(!gpu_on() || !valid_screen(source))return false;
     if(!queue::active()) {draw_screen(source);return true;}
     if (queue::role()!=queue::Role::Emulation) return false;
-    if (auto *prefix=g_pending_material.values()) {
-        auto draw=source;
-        prefix->overlay(draw.material);
-        draw.material=*prefix;
-        *g_pending_material.work.item=std::move(draw);
-        g_pending_material.finish();
-        return true;
-    }
     if (!source.surface_lease && !source.texture.surface && !source.hud && !source.canvas && !source.raster_band) {
         finish_field_placements();
-        const queue::Message marker{queue::kScreenPrimitive,0,0};
         const auto stamp=world_stamp(0);
+        auto *prefix=pending_material(stamp);
+        QueuedPrimitive primitive{stamp,source};
+        if(prefix) {
+            auto &values=prefix->material.values;
+            values.overlay(primitive.primitive.material);
+            primitive.primitive.material=values;
+        }
         if (source.linear_cell || source.paint)
-            post_fifo_payload(marker,QueuedSampledPrimitive{{stamp,source},source},false);
+            submit_screen_operand(QueuedSampledPrimitive{std::move(primitive),source},prefix!=nullptr);
         else
-            post_fifo_payload(marker,QueuedPrimitive{stamp,source},false);
+            submit_screen_operand(std::move(primitive),prefix!=nullptr);
         return true;
     }
-    return submit_world_work(g_world_draws,0,WorldWork{source});
+    return submit_screen_resource(source);
 }
 
 bool submit_screen_material(Cpu &,const scene_source::WorldMaterial &source) {
     if(!gpu_on())return false;
     if(!queue::active()) {apply_world_material(source);return true;}
     if (queue::role()!=queue::Role::Emulation) return false;
+    // A binding holding an offscreen allocation keeps its ordered resource
+    // lease. Image and palette identifiers alone are immutable values.
+    if(source.surface_lease)
+        return submit_screen_resource(source);
+    finish_field_placements();
+    const auto stamp=world_stamp(0);
     const bool binds=has_material_bindings(source);
-    if (auto *prefix=g_pending_material.values()) {
-        prefix->overlay(source.values);
-        if (binds) {
+    if(auto *prefix=pending_material(stamp)) {
+        auto &values=prefix->material.values;
+        values.overlay(source.values);
+        if(binds) {
             auto bound=source;
-            bound.values=*prefix;
-            *g_pending_material.work.item=std::move(bound);
-            g_pending_material.finish();
+            bound.values=values;
+            submit_screen_operand(QueuedMaterial{stamp,std::move(bound)},true);
         }
         return true;
     }
-    if (binds) return submit_world_work(g_world_draws,0,WorldWork{source});
-    finish_field_placements();
-    g_pending_material.stamp=world_stamp(0);
-    return submit_world_work(g_world_draws,0,WorldWork{source},&g_pending_material.work);
+    const auto receipt=reserve_fifo_payload({queue::kScreenPrimitive,0,0},QueuedMaterial{stamp,source});
+    if(binds)queue::render().finish_deferred(receipt);
+    else pending_material_receipt=receipt;
+    return true;
 }
 
 bool submit_preparation(WorldPreparation owned) {
@@ -800,16 +853,7 @@ bool submit_screen_run(Cpu &,screen_source::TriangleRun run) {
     if(!gpu_on())return false;
     if(!queue::active())return render_screen(run);
     if(!valid_screen_run(run))return false;
-    auto &draw=run.draw;
-    if(queue::role()!=queue::Role::Emulation)return false;
-    if(auto *prefix=g_pending_material.values()) {
-        prefix->overlay(draw.material);
-        draw.material=*prefix;
-        *g_pending_material.work.item=std::move(run);
-        g_pending_material.finish();
-        return true;
-    }
-    return submit_world_work(g_world_draws,0,WorldWork{std::move(run)});
+    return submit_screen_resource(std::move(run));
 }
 
 Delivery consume_world_geometry(const queue::Header &header,const std::uint8_t *payload,SourceDeadline deadline) {
@@ -1360,10 +1404,15 @@ void draw_screen_vertices(const screen_source::Draw &draw,std::span<const screen
 void consume_screen_primitive(const queue::Header &header) {
     auto &ring=queue::render();
     auto &slot=g_fifo_payloads.at(ring.front_slot());
-    const auto *sampled=std::get_if<QueuedSampledPrimitive>(&slot);
-    const auto &work=sampled ? static_cast<const QueuedPrimitive &>(*sampled) : std::get<QueuedPrimitive>(slot);
     if (header.bytes || header.arg0) throw std::logic_error("invalid native screen primitive marker");
     const auto stamp=world_stamp(0);
+    if(const auto *setter=std::get_if<QueuedMaterial>(&slot)) {
+        if(setter->stamp.scene==stamp.scene)apply_world_material(setter->material);
+        slot.emplace<std::monostate>();
+        return;
+    }
+    const auto *sampled=std::get_if<QueuedSampledPrimitive>(&slot);
+    const auto &work=sampled ? static_cast<const QueuedPrimitive &>(*sampled) : std::get<QueuedPrimitive>(slot);
     if (work.stamp.scene==stamp.scene) {
         screen_source::Draw draw;
         static_cast<screen_source::Primitive &>(draw)=work.primitive;
