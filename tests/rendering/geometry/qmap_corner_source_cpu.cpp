@@ -567,7 +567,7 @@ static void exercise_registered_room_qmap() {
     publish(texture,false);
     run(0);
     check(held!=stable && (*held)[0].tex0==1ull<<34 && (*stable)[0].tex0==0 &&
-          &(*held)[5]==&(*stable)[5] && (*held)[0].geometry==(*stable)[0].geometry,
+          held->room==stable->room && (*held)[5].image_source==(*stable)[5].image_source && (*held)[0].geometry==(*stable)[0].geometry,
           "texture replacement changes only its own material bindings and retains queued versions");
 
     const auto old_lifetime=(*stable)[0].lifetime;

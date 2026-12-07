@@ -305,7 +305,8 @@ authored_scene::transport::WorkStream<1024,WorldPreparation> g_world_preparation
 void apply_world_material(const scene_source::WorldMaterial &);
 void draw_world(const scene_source::WorldDraw &,bool raster=true,const scene_source::Camera *camera=nullptr,
                 std::optional<std::uint64_t> frame={},std::shared_ptr<const scene_source::VisualWorldState> visual={});
-void draw_field_placement(const scene_source::WorldDraw &,const scene_source::Camera &,
+template<class Draw>
+void draw_field_placement(Draw &&,const scene_source::Camera &,
                           std::uint64_t frame,bool raster=true,const scene_source::WorldActorPose *actor=nullptr,
                           const scene_source::WorldRoomView *room=nullptr,
                           std::shared_ptr<const scene_source::VisualWorldState> visual={});
@@ -1456,12 +1457,13 @@ void bind_field_placement_texture(const scene_source::WorldDraw &instance,bool l
     }
 }
 
-void draw_field_placement(const scene_source::WorldDraw &instance,const scene_source::Camera &camera,
+template<class Draw>
+void draw_field_placement(Draw &&instance,const scene_source::Camera &camera,
                           std::uint64_t frame,bool raster,const scene_source::WorldActorPose *actor,
                           const scene_source::WorldRoomView *room,std::shared_ptr<const scene_source::VisualWorldState> visual) {
     bind_field_placement_texture(instance,!raster);
     if (raster) {
-        auto publication=instance;
+        auto publication=std::forward<Draw>(instance);
         publication.placement_visual=std::move(visual);
         const auto &binding=g_world_material_bindings[(instance.prim>>9)&1u];
         gpu::draw_world_geometry(g_state,std::move(publication),&camera,frame,actor,room,binding.surface);

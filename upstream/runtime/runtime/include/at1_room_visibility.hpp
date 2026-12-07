@@ -120,6 +120,10 @@ private:
 struct RoomPlacement {
     WorldMeshResource mesh;
     Vector anchor;
+    std::optional<std::array<std::int32_t,4>> atlas_cell;
+    std::uint64_t instance{};
+    unsigned binding{},primitive{},kind{};
+    std::uint8_t alpha=128;
 };
 
 class RoomVisibility {
@@ -127,6 +131,7 @@ public:
     explicit RoomVisibility(std::vector<RoomPlacement> placements)
         :placements_(std::move(placements)),capacity_(std::bit_ceil(placements_.size())) {}
 
+    std::size_t size() const noexcept { return placements_.size(); }
     const RoomPlacement &placement(std::size_t member) const { return placements_[member]; }
 
     std::vector<std::uint8_t> visible_mask(const RoomAperture &aperture) const {

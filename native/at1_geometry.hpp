@@ -3,7 +3,7 @@
 #include <array>
 #include <algorithm>
 #include <atomic>
-#include "at1_scene_source.hpp"
+#include "at1_room_visibility.hpp"
 #include "ps2/ram_address.hpp"
 #include "scene_registry_revision.hpp"
 #include <bit>
@@ -66,20 +66,36 @@ using WorldPlacementBatchSubmit=bool (*)(Cpu &,unsigned,
     const std::shared_ptr<const WorldPlacementRoster> &,
     const std::shared_ptr<const scene_source::Camera> &,std::uint64_t frame);
 inline std::atomic<WorldPlacementBatchSubmit> world_placement_batch_submit{};
-// Type-29 room order never changes while its material bindings can. Each
-// texture owns its draws in one immutable allocation; queued versions share
-// the authored order and untouched groups, not a copied pointer per tile.
+// Geometry and source order belong to the room lifetime. Rebinding one
+// texture publishes only its values; queued draws retain their own version.
 struct WorldRoomRoster {
-    struct Slot { unsigned binding, member; };
-    using Order=std::vector<Slot>;
-    using Group=std::vector<scene_source::WorldDraw>;
-    std::shared_ptr<const Order> order;
-    std::vector<std::shared_ptr<const Group>> bindings;
+    struct Binding {
+        std::uint64_t tex0;
+        scene_source::ImageSource image;
+        scene_source::PaletteSource palette;
+    };
+    std::shared_ptr<const scene_source::RoomVisibility> room;
+    std::vector<std::optional<Binding>> bindings;
 
-    [[nodiscard]] std::size_t size() const noexcept {return order->size();}
-    [[nodiscard]] const scene_source::WorldDraw &operator[](std::size_t i) const noexcept {
-        const auto slot=(*order)[i];
-        return (*bindings[slot.binding])[slot.member];
+    [[nodiscard]] std::size_t size() const noexcept {return room->size();}
+    [[nodiscard]] scene_source::WorldDraw operator[](std::size_t i) const {
+        const auto &p=room->placement(i);
+        const auto &binding=bindings[p.binding].value();
+        scene_source::WorldDraw draw;
+        draw.geometry=p.mesh.geometry;
+        draw.resource=p.mesh.resource;
+        draw.lifetime=p.mesh.lifetime;
+        draw.instance=p.instance;
+        draw.prim=p.primitive;
+        draw.source.version=scene_source::qmap_version;
+        draw.source.kind=p.kind;
+        draw.source.anchor=p.anchor;
+        draw.tint=(draw.tint&0xffffffu)|(unsigned(p.alpha)<<24);
+        draw.atlas_cell=p.atlas_cell;
+        draw.tex0=binding.tex0;
+        draw.image_source=binding.image;
+        draw.palette_source=binding.palette;
+        return draw;
     }
 };
 using WorldRoomSubmit=bool (*)(Cpu &,const std::shared_ptr<const WorldRoomRoster> &,

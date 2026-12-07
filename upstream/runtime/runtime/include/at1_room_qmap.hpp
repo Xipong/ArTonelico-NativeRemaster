@@ -12,10 +12,7 @@ namespace ps2::at1_room_qmap {
 // Type 29 owns both the order and the actual placements. The original slot
 // address is only the cursor shared with the remaining ordered source authors.
 struct Tile {
-    std::optional<std::array<std::int32_t,4>> atlas_cell;
-    std::uint64_t instance{};
-    unsigned kind{},texture{},primitive{},base_fog{},alternate_fog{};
-    std::uint8_t alpha=128;
+    unsigned kind{},texture{},base_fog{},alternate_fog{};
     bool alternate{};
 
     [[nodiscard]] unsigned fog() const noexcept {return alternate ? alternate_fog : base_fog;}
@@ -64,7 +61,7 @@ struct Segment {
     struct TextureMembers {
         unsigned texture;
         std::vector<unsigned> members;
-        mutable bool dirty{};
+        mutable bool dirty{},unavailable{};
     };
     // Sorted once as the authored room is registered. Slots in this array
     // are stable from the first bind until room retirement.
@@ -98,6 +95,8 @@ struct Segment {
     }
 
     void seal() {
+        for(unsigned i=0;i<textures.size();++i)
+            for(auto member:textures[i].members)placements[member].binding=i;
         visibility=std::make_shared<const scene_source::RoomVisibility>(std::move(placements));
     }
 
@@ -105,26 +104,6 @@ struct Segment {
         return at1_texture_manager::image_ready(texture) &&
             (!ld16(texture+16) || (ld16(texture+304)==ld16(texture+306) &&
                                    at1_texture_manager::palette_ready(texture)));
-    }
-
-    static auto placement(const Tile &tile,const scene_source::RoomPlacement &spatial,
-                          std::uint64_t tex0,scene_source::ImageSource image,
-                          scene_source::PaletteSource palette) {
-        scene_source::WorldDraw draw;
-        draw.geometry=spatial.mesh.geometry;
-        draw.resource=spatial.mesh.resource;
-        draw.lifetime=spatial.mesh.lifetime;
-        draw.instance=tile.instance;
-        draw.prim=tile.primitive;
-        draw.source.version=scene_source::qmap_version;
-        draw.source.kind=at1_qmap_records::rectangle(tile.kind) ? scene_source::qmap_rectangle : scene_source::qmap_quad;
-        draw.source.anchor=spatial.anchor;
-        draw.tint=(draw.tint&0xffffffu)|(unsigned(tile.alpha)<<24);
-        draw.atlas_cell=tile.atlas_cell;
-        draw.tex0=tex0;
-        draw.image_source=image;
-        draw.palette_source=palette;
-        return draw;
     }
 
     void invalidate_texture(unsigned texture) const {
@@ -138,22 +117,18 @@ struct Segment {
     }
 
     void refresh(Roster &next,unsigned binding,bool available) const {
-        const auto &[texture,members,dirty]=textures[binding];
+        const auto &source=textures[binding];
+        if(source.unavailable==available) {
+            source.unavailable=!available;
+            for(auto member:source.members)pending_textures.set(member,!available);
+        }
         if(!available) {
             next.bindings[binding].reset();
-            for(auto member:members)pending_textures.set(member,true);
             return;
         }
-        const auto tex0=ld64(texture+32);
-        const auto image=at1_texture_manager::image_source(texture);
-        const auto palette=at1_texture_manager::palette_source(texture,tex0);
-        auto group=std::make_shared<Roster::Group>();
-        group->reserve(members.size());
-        for(const auto member:members) {
-            group->push_back(placement(tiles[member],visibility->placement(member),tex0,image,palette));
-            pending_textures.set(member,false);
-        }
-        next.bindings[binding]=std::move(group);
+        const auto tex0=ld64(source.texture+32);
+        next.bindings[binding]=Roster::Binding{tex0,at1_texture_manager::image_source(source.texture),
+                                                at1_texture_manager::palette_source(source.texture,tex0)};
     }
 
     const std::shared_ptr<const Roster> &bind(Cpu &c,unsigned display,unsigned first) const {
@@ -161,14 +136,7 @@ struct Segment {
         std::shared_ptr<Roster> edit;
         if(!draws || reset_bindings || device!=next_device) {
             edit=std::make_shared<Roster>();
-            if(draws)edit->order=draws->order;
-            else {
-                auto order=std::make_shared<Roster::Order>(tiles.size());
-                for(unsigned i=0;i<textures.size();++i)
-                    for(unsigned j=0;j<textures[i].members.size();++j)
-                        (*order)[textures[i].members[j]]={i,j};
-                edit->order=std::move(order);
-            }
+            edit->room=visibility;
             edit->bindings.resize(textures.size());
             reset_bindings=false;
             for(unsigned i=0;i<textures.size();++i) {
@@ -186,7 +154,7 @@ struct Segment {
             changed.clear();
         }
         const auto &current=edit ? *edit : *draws;
-        const auto binding=(*current.order)[first].binding;
+        const auto binding=visibility->placement(first).binding;
         if(!current.bindings[binding]) {
             const auto texture=textures[binding].texture;
             if(!at1_texture_manager::image_ready(texture))
@@ -247,6 +215,7 @@ inline std::optional<PlacedTile> ordinary(unsigned slot,unsigned kind,unsigned m
     PlacedTile tile;
     auto &spatial=tile.spatial;
     tile.kind=kind;
+    spatial.kind=rectangle(kind) ? scene_source::qmap_rectangle : scene_source::qmap_quad;
     tile.texture=texture;
     tile.base_fog=ld32(mesh+layout.fog);
     tile.alternate_fog=ld32(mesh+layout.fog+4);
@@ -254,13 +223,13 @@ inline std::optional<PlacedTile> ordinary(unsigned slot,unsigned kind,unsigned m
     // an authored selection bit and do not enter the light callback.
     tile.alternate=kind>=2 && (ld8(mesh+layout.flags)&1u);
     spatial.mesh={scene_source::field_qmap_resource|(std::uint64_t(kind)<<48)|mesh,lifetime,std::move(geometry)};
-    tile.instance=scene_source::field_qmap_resource|slot;
+    spatial.instance=scene_source::field_qmap_resource|slot;
     std::memcpy(spatial.anchor.data(),PS2_RAM+slot+16,sizeof spatial.anchor);
     if(!scene_source::finite(spatial.anchor))throw std::runtime_error("invalid room Qmap anchor");
-    if(kind==4)tile.alpha=ld8(mesh+25);
-    tile.primitive=unsigned((ld64(layout.tag+16*context)>>47)&0x7ff);
+    if(kind==4)spatial.alpha=ld8(mesh+25);
+    spatial.primitive=unsigned((ld64(layout.tag+16*context)>>47)&0x7ff);
     if(type==50 && ld32(ld32(slot)+12)==50 && handle==ld16(row))
-        if(const auto c=cell(PS2_RAM+row))tile.atlas_cell=atlas_bounds(*spatial.mesh.geometry,*c,rectangle(kind));
+        if(const auto c=cell(PS2_RAM+row))spatial.atlas_cell=atlas_bounds(*spatial.mesh.geometry,*c,rectangle(kind));
     return tile;
 }
 
