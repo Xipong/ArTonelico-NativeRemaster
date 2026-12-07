@@ -166,13 +166,13 @@ SourceProgress capture_span_until(const ::at1::display_resources::CaptureSpan &s
         std::span<const std::uint8_t> read() const override {return data;}
     };
     auto pixels=std::make_shared<Pixels>();
-    pixels->data.resize(::at1::backdrop::rgb_bytes);
+    pixels->data.resize((::at1::backdrop::tile_count-span.first_tile)*::at1::backdrop::tile_bytes);
     ++capture_versions;
-    for(unsigned i=0;i<::at1::backdrop::tile_count;++i)
-        std::fill_n(pixels->data.begin()+i*::at1::backdrop::tile_bytes,::at1::backdrop::tile_bytes,
+    for(unsigned i=span.first_tile;i<::at1::backdrop::tile_count;++i)
+        std::fill_n(pixels->data.begin()+(i-span.first_tile)*::at1::backdrop::tile_bytes,::at1::backdrop::tile_bytes,
                     static_cast<std::uint8_t>(i+capture_versions));
     capture_pixels=pixels;
-    result={pixels,{},span.first_tile*::at1::backdrop::tile_bytes,span.count*::at1::backdrop::tile_bytes};
+    result={pixels,{},0,span.count*::at1::backdrop::tile_bytes};
     return SourceProgress::complete;
 }
 void draw_raster_band(const State &,const Vertex *,const ::at1::display_resources::RasterBand &) {

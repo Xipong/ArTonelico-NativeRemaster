@@ -198,7 +198,12 @@ void native_surface_capture_pixels() {
             need(read_sample(band_color.color,x,y)==expected,"backdrop band changed its authored surround ramp");
         }
         gpu::publish_display(owner.turn(4,{true,0x806b2517u,0x5678u}));
+        const auto tail=gpu::capture_span({resources,resources->colors[0],at1::backdrop::tile_count-1,1});
+        need(tail.storage && tail.offset==0 && tail.storage->read().size()==at1::backdrop::tile_bytes,
+             "a new color at the last guest tile read back an earlier tile");
         check_solid(0,0x6b2517u,320,224);
+        const auto expected_tail=bytes(0x6b2517u);
+        need(std::ranges::equal(tail.rgb().first(3),expected_tail),"broader capture invalidated held suffix");
         gpu::publish_display(owner.turn(5,{true,0x8029a4d3u,0x9abcu}));
         check_solid(1,0x29a4d3u,624,432);
 

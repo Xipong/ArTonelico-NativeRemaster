@@ -756,6 +756,7 @@ unsigned g_image_publications{};
 struct SurfaceReadback {
     ::at1::display_resources::RasterLease image;
     std::shared_ptr<const ::at1::display_resources::CapturePixels> rgb;
+    unsigned first_tile{};
 };
 std::array<SurfaceReadback,2> g_surface_readbacks;
 CaptureReadback g_capture_readback;
@@ -2072,7 +2073,7 @@ SourceProgress submit_until(PresentationClock::time_point deadline,SurfaceReadba
         const auto &image=*capture->image;
         try {
             pixels=g_capture_readback.encode(enc,image.color,image.width,image.height,
-                image.scale,image.x_scale,frame_count());
+                image.scale,image.x_scale,frame_count(),capture->first_tile);
         } catch(...) {
             if(enc)at1VkEncoderRelease(enc);
             throw;

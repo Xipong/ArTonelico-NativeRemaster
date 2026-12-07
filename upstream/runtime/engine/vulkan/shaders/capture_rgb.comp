@@ -14,8 +14,9 @@ uint sample_pixel(uint index) {
 }
 
 void main() {
-    uint first = gl_GlobalInvocationID.x * 4u;
-    if (first >= 640u * 448u) return;
+    // One workgroup writes one 16x16 tile. The dispatch covers exactly
+    // the suffix that this color generation can still contribute.
+    uint first = (1120u - gl_NumWorkGroups.x) * 256u + gl_GlobalInvocationID.x * 4u;
     uint a = sample_pixel(first), b = sample_pixel(first + 1u);
     uint c = sample_pixel(first + 2u), d = sample_pixel(first + 3u);
     // Four RGB pixels occupy three words, without row pitch or alpha padding.

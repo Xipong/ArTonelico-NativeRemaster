@@ -988,6 +988,7 @@ struct CaptureContinuation {
     std::weak_ptr<const ::at1::display_resources::DisplayResources> resources;
     ::at1::display_resources::SurfaceId color;
     unsigned next_tile{};
+    std::size_t next_offset{}; // byte offset within this version's mapped suffix
     std::weak_ptr<const ::at1::display_resources::CapturePixels> pixels;
     std::weak_ptr<const gpu::hw::CapturedSceneColor> raster;
 };
@@ -1005,8 +1006,11 @@ struct CaptureContinuation {
         const auto pixels=last.pixels.lock();
         const auto raster=source.retain_raster ? last.raster.lock() : nullptr;
         if(pixels && (!source.retain_raster || raster)) {
+            const auto bytes=source.count*::at1::backdrop::tile_bytes;
+            const auto offset=last.next_offset;
             last.next_tile=next_tile;
-            return {pixels,raster,source.first_tile*::at1::backdrop::tile_bytes,source.count*::at1::backdrop::tile_bytes};
+            last.next_offset+=bytes;
+            return {pixels,raster,offset,bytes};
         }
     }
     last={};
@@ -1019,7 +1023,7 @@ struct CaptureContinuation {
     if(request->error)std::rethrow_exception(request->error);
     if(next_tile<::at1::backdrop::tile_count && request->result.storage)
         last={ring.producer_position(),request->layout,source.resources,source.color,next_tile,
-              request->result.storage,request->result.raster};
+              request->result.offset+request->result.length,request->result.storage,request->result.raster};
     return std::move(request->result);
 }
 gpu::SourceProgress consume_native_capture(const queue::Header &header,const std::uint8_t *payload,SourceDeadline deadline) {
