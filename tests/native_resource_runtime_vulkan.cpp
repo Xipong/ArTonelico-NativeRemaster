@@ -139,8 +139,29 @@ void offscreen_surface() {
     composite.vertices[1].x=48*16;composite.vertices[1].y=40*16;
     composite.vertices[1].u=32*16;composite.vertices[1].v=16*16;
     ps2::renderer::render_screen(composite);
+    // A Screen image in context 1 can be drawn between selection of the
+    // transition capture and its next inherited use in context 0.
+    const auto ink=colors(32,0x80342567u);
+    publish({object,0,0},PSMCT32,8,4,ink);
+    auto overlay=composite;
+    overlay.context=1;
+    overlay.surface_lease.reset();
+    overlay.texture={tex0(PSMCT32),{object,0,0},{}};
+    overlay.vertices[0].x=64*16;
+    overlay.vertices[1].x=72*16;
+    overlay.vertices[1].y=28*16;
+    overlay.vertices[1].u=8*16;
+    overlay.vertices[1].v=4*16;
+    ps2::renderer::render_screen(overlay);
+    composite.texture=ps2::renderer::source_texture(0);
+    need(composite.texture.surface==lease->color.value,"overlay replaced the other context's capture");
+    composite.vertices[0].y=48*16;
+    composite.vertices[1].y=64*16;
+    ps2::renderer::render_screen(composite);
     auto got=pixels();
     rectangle(got,std::vector<U>(32*16,color),16,24,32,16);
+    rectangle(got,ink,64,24);
+    rectangle(got,std::vector<U>(32*16,color),16,48,32,16);
     equal(got[23*width+16],sentinel,"offscreen composition touched an unrelated display pixel");
     ps2::state::Writer saved;surface_state(saved);
     restore_display(nullptr);

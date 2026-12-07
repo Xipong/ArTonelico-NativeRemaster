@@ -1084,15 +1084,16 @@ void apply_screen_material(const screen_source::Draw &draw) {
     material.image_source=draw.texture.image;
     material.palette_source=draw.texture.palette;
     material.surface_source=draw.texture.surface;material.surface_lease=draw.surface_lease;
-    apply_world_material(material);
     if(draw.textured) {
-        auto &context=g_state.ctx[draw.context];
-        context.tex0=draw.texture.tex0;
-        g_world_material_bindings[draw.context]={draw.texture.image,draw.texture.palette,{},draw.texture.surface,draw.surface_lease};
-        if(draw.texture.palette && !gpu::select_palette(draw.texture.palette))
-            throw std::logic_error("source screen palette is unavailable");
-        ++g_setup_generation;
+        // A completed Screen draw selects TEX0 in its primitive context,
+        // independently of the context previously selected by a material setter.
+        auto &context=material.values.contexts[draw.context];
+        context.fields|=scene_source::WorldMaterialContext::texture;
+        context.texture_mask=~std::uint64_t{};
+        context.texture_value=draw.texture.tex0;
+        context.replaces_image=true;
     }
+    apply_world_material(material);
 }
 
 State screen_draw_state(const screen_source::Draw &draw) {
