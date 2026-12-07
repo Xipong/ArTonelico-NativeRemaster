@@ -2941,14 +2941,30 @@ void measure_world_frames(unsigned warmup,unsigned samples,unsigned instances,un
             return stamp.tv_sec*1000.+stamp.tv_nsec/1e6;
         };
         const auto before_submission=last_submission;
+        using Ms=std::chrono::duration<double,std::milli>;
         const auto start_cpu=cpu_time();
         const auto start=std::chrono::steady_clock::now();
-        for(unsigned j=0;j<batch;++j)render_frame();
+        auto previous=start;
+        auto previous_cpu=start_cpu;
+        std::array<double,batch> frame_wall{},frame_cpu{};
+        for(unsigned j=0;j<batch;++j) {
+            render_frame();
+            if(scene!="dense") {
+                const auto now=std::chrono::steady_clock::now();
+                const auto cpu=cpu_time();
+                frame_wall[j]=Ms(now-previous).count();frame_cpu[j]=cpu-previous_cpu;
+                previous=now;previous_cpu=cpu;
+            }
+        }
         const auto submitted=std::chrono::steady_clock::now();
         const auto cpu_ms=cpu_time()-start_cpu;fence();
         const auto completed=std::chrono::steady_clock::now();
         std::cout<<"WORLD_RANGE "<<(before_submission+1)<<" "<<last_submission<<'\n';
-        using Ms=std::chrono::duration<double,std::milli>;
+        if(scene!="dense") {
+            need(last_submission-before_submission==batch,"one renderer submission per battle benchmark frame");
+            for(unsigned j=0;j<batch;++j)
+                std::cout<<"WORLD_FRAME "<<(before_submission+j+1)<<' '<<frame_wall[j]<<' '<<frame_cpu[j]<<'\n';
+        }
         std::cout<<"WORLD_SAMPLE "<<Ms(submitted-start).count()/batch<<' '<<Ms(completed-start).count()/batch
             <<' '<<cpu_ms/batch<<'\n';
     }

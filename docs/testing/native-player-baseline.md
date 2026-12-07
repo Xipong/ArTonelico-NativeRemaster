@@ -521,3 +521,16 @@ invocations, workgroups may run different shaders, and the report does not
 estimate ALU instructions, VRAM traffic, hardware time or FPS. Pixel and
 depth agreement is required; the command counts are diagnostics, not
 assertions about the renderer's architecture.
+
+Use `--battle-report` in place of `--battle-effects --queue-timestamps`
+when checking the entire test. A single invocation produces
+`battle-summary.md` and the detailed `world-comparison.json`: total wall
+time including builds, per-stage wall time, per-frame CPU and Vulkan
+p50/p95/p99/max, completed-batch time, the matched pixels, and GPU work
+before/after. The combined quantiles pool individual samples from both
+scenes, rather than averaging their percentiles. Only the completion and
+fence metrics are reported as batch averages. CPU and device timings
+come from different paired passes; they are not added into a frame time.
+With `--max-regression`, this report uses the actual per-frame samples
+for the timing gate. `--gpu-work-only` remains available for an untimed
+comparison.

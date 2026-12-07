@@ -34,3 +34,20 @@ def test_gpu_work_records_delta_without_dividing_by_zero():
     assert metrics['attachment_copy_bytes']['percent_change'] is None
     with pytest.raises(ValueError, match='Incomplete'):
         gpu_work_counts(line.replace('indirect_vertices=480', 'unknown=480'), 4)
+
+
+def test_summary_uses_individual_submissions_and_pooled_quantiles():
+    from battle_benchmark_report import summarize
+    stdout = 'WORLD_RANGE 3 6\n'
+    log = ''.join(f'[at1-gpu-queue] submit={t} elapsed_ns={100000*t}\n' for t in range(1, 8))
+    assert submission_times(stdout, log, 4, per_frame=True) == [.3, .4, .5, .6]
+    assert summarize([1, 1, 1]+[9])['p50'] == 1
+    assert summarize([2, 4], multiplier=4)['total_ms'] == 24
+
+
+def test_summary_rejects_missing_frame_receipts():
+    from battle_benchmark_report import frame_rows
+    stdout = 'WORLD_RANGE 3 4\nWORLD_FRAME 3 .54 .42\nWORLD_FRAME 4 .44 .38\n'
+    assert frame_rows(stdout, 2, 1)[1]['recording_cpu_ms'] == .38
+    with pytest.raises(ValueError, match='inconsistent'):
+        frame_rows(stdout.replace('WORLD_FRAME 4', 'WORLD_FRAME 3'), 2, 1)
