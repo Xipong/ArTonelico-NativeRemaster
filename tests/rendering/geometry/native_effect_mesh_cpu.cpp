@@ -339,8 +339,12 @@ void authored_depth_cases() {
     constexpr auto frame=stack-12768;
     std::vector<Triangle> expected;
     std::vector<std::pair<unsigned,int>> safe_points;
-    for(unsigned pattern=0;pattern<3;++pattern) for(bool native:{false,true}) {
-        auto cpu=sorted_setup(native,pattern);
+    for(unsigned pattern=0;pattern<4;++pattern) for(unsigned mode=0;mode<4;++mode) {
+        // Modes 2/3 load a retail checkpoint half way through insertion or traversal.
+        auto cpu=sorted_setup(mode==1,pattern);
+        unsigned prefix=0,old_cursor=0,old_capacity=0;
+        bool switched=false,edited=false;
+        const auto prior_index=ld16(mesh_source::depth_effect::face_table+2);
         for(unsigned i=0;i<81;++i) {
             std::memcpy(g_ram+frame+16+16*i,g_ram+vertices+16*i,16);
             std::memcpy(g_ram+frame+1312+16*i,g_ram+weights+16*i,16);
@@ -359,21 +363,39 @@ void authored_depth_cases() {
         for(unsigned step=0;step<3000;++step) {
             // The original 512-qword emitter may hand completed work off
             // between these slices. Leave its output pointer continuous.
-            if(!native)st32(env+48,0);
+            if(!native_mode)st32(env+48,0);
             cpu.budget=pattern==2 ? int(20+(step*31)%213) : 1100;
             invoke(cpu,2);
             checkpoints.emplace_back(cpu.pc,cpu.budget);
             if(cpu.pc==returned)break;
             check(cpu.pc&kUnwind,"depth effect lost source continuation");
             cpu.pc&=~kUnwind;
+            if(!switched && ((mode==2 && cpu.pc==0x1df818 && cpu.r[16].w[0]>40) ||
+                            (mode==3 && cpu.pc==0x1df8ec && ld32(env)>output))) {
+                auto saved=std::vector<std::uint8_t>(g_ram,g_ram+kRamSize);
+                auto registers=cpu;
+                cpu={};std::memset(g_ram,0,kRamSize);
+                std::memcpy(g_ram,saved.data(),saved.size());cpu=registers;
+                source_memory_revision::replace_ram(g_ram);
+                old_cursor=ld32(env);old_capacity=ld32(env+48);
+                prefix=unsigned(sorted_expected(old_cursor).size());
+                native_mode=true;switched=true;
+            }
+            if(pattern==3 && !edited && cpu.pc==0x1df8ec && step>12) {
+                st16(mesh_source::depth_effect::face_table+2,(prior_index+7)%81);
+                edited=true;
+            }
             if(step%7==4)source_memory_revision::replace_ram(g_ram);
         }
         check(cpu.pc==returned && ld16(owner+0x100+24)==pattern+1,"depth effect did not advance its guest owner");
-        if(!native){expected=sorted_expected(ld32(env));safe_points=std::move(checkpoints);}
+        st16(mesh_source::depth_effect::face_table+2,prior_index);
+        if(!mode){expected=sorted_expected(ld32(env));safe_points=std::move(checkpoints);}
         else {
             check(expected.size()==156 && safe_points==checkpoints,"depth effect scheduler changed");
-            same(expected);
-            unchanged_output();
+            if(mode>1)check(switched,"retail save never entered selected depth checkpoint");
+            same(std::vector<Triangle>(expected.begin()+prefix,expected.end()));
+            if(mode==1)unchanged_output();
+            else check(ld32(env)==old_cursor && ld32(env+48)==old_capacity,"loaded writer cursor changed");
             ++samples;
         }
     }
