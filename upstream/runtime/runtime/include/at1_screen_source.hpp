@@ -72,17 +72,20 @@ struct GridPoint {
 static_assert(sizeof(GridPoint)==28 && offsetof(GridPoint,s)==16 && std::is_trivially_copyable_v<GridPoint>);
 // One immutable, ordered section of source triangles. The provoking
 // vertex and per-triangle ADC suppression belong to the source ordering.
+class DepthMesh;
 struct TriangleRun {
     static constexpr unsigned max_triangles=360;
     Draw draw;
     std::vector<Vertex> vertices;
     using Indices=std::array<std::uint8_t,3>;
     std::vector<Indices> indices;
-    enum class Topology {fan,strip,indexed};
+    enum class Topology {fan,strip,indexed,depth};
     Topology topology{Topology::fan};
     std::bitset<max_triangles> suppressed;
     std::vector<GridPoint> grid;
     std::uint32_t grid_tint{};
+    std::shared_ptr<const DepthMesh> depth_mesh;
+    unsigned first_face{},face_count{};
     bool suppresses(std::size_t triangle) const noexcept {
         return grid.empty() ? suppressed[triangle] : grid[triangle+2].suppresses_triangle();
     }

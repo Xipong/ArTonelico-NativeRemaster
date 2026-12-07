@@ -1,5 +1,6 @@
 #pragma once
 #include "at1_capture_source.hpp"
+#include "at1_effect_depth.hpp"
 #include "at1_projected_source.hpp"
 #include "at1_screen_source.hpp"
 #include "ps2/generated.hpp"
@@ -161,6 +162,104 @@ inline screen_source::Vertex sorted_vertex(const Cpu &c,unsigned index) {
     Reg128 color;ld128(address(c.r[20].w[0]+16*index,16),color);
     return {ld32(xy)&65535u,ld32(xy+4)&65535u,ld32(xy+8),rgba(color)};
 }
+
+// 1DF800 starts a new private EE frame layout. A state restored in the
+// middle of the old depth-list builder or reader retains its original layout.
+namespace depth_effect {
+using Mesh=screen_source::DepthMesh;
+constexpr unsigned face_offset=2624,bucket_offset=4496;
+constexpr unsigned tag=0x44505448u;
+constexpr unsigned face_table=0x890000-7744;
+static_assert(source_memory_revision::covers_data(source_memory_revision::Proof::effect_mesh,face_table,6*Mesh::faces));
+
+inline bool authored(const Cpu &c) {return ld32(c.r[29].w[0]+face_offset+4)==tag;}
+struct Cache {
+    unsigned stack{};
+    std::uint64_t revision{};
+    std::shared_ptr<const Mesh> mesh;
+};
+inline Cache source_cache;
+inline void begin(const Cpu &c) {
+    source_cache={};
+    const auto face=c.r[29].w[0]+face_offset;
+    st32(face+4,tag);
+    st32(face+8,0);  // next draw ordinal
+    st32(face+20,0); // nodes already charged in the current bucket
+}
+// At a source suspension the game clock depends on the number of bucket
+// sentinels and face visits. No face identity is needed to charge that clock.
+inline void admit(const Cpu &c,unsigned face,unsigned bucket) {
+    const auto stack=c.r[29].w[0];
+    st32(stack+face_offset+12*face,bucket);
+    const auto count=stack+bucket_offset+8*bucket+4;
+    st32(count,ld32(count)+1);
+}
+inline std::shared_ptr<const Mesh> snapshot(const Cpu &c) {
+    const auto stack=c.r[29].w[0];
+    const auto revision=source_memory_revision::revision(PS2_RAM,source_memory_revision::Proof::effect_mesh);
+    if(revision && source_cache.stack==stack && source_cache.revision==revision && source_cache.mesh)
+        return source_cache.mesh;
+    Mesh::Vertices vertices;
+    Mesh::Faces faces;
+    for(unsigned i=0;i<vertices.size();++i) {
+        const auto point=sorted_vertex(c,i);
+        vertices[i]={point.x,point.y,point.z,point.rgba};
+    }
+    for(unsigned i=0;i<faces.size();++i) {
+        auto &face=faces[i];
+        const auto bucket=ld32(stack+face_offset+12*i);
+        if(bucket>=Mesh::buckets)throw std::runtime_error("invalid source depth key");
+        face.bucket=std::uint16_t(bucket);
+        for(unsigned j=0;j<3;++j) {
+            const auto index=ld16(c.r[23].w[0]+6*i+2*j);
+            if(index>=Mesh::points)throw std::runtime_error("invalid depth mesh point");
+            face.points[j]=std::uint8_t(index);
+        }
+    }
+    source_cache={stack,revision,std::make_shared<const Mesh>(std::move(vertices),std::move(faces))};
+    return source_cache.mesh;
+}
+
+inline void section(Cpu &c) {
+    const auto stack=c.r[29].w[0],heads=stack+bucket_offset,ledger=stack+face_offset;
+    auto bucket=(c.r[17].w[0]-heads)/8;
+    auto visited=ld32(ledger+20);
+    const auto first=ld32(ledger+8);
+    unsigned drawn=0;
+    do {
+        if(bucket>=Mesh::buckets)throw std::runtime_error("invalid depth mesh continuation");
+        const auto count=ld32(heads+8*bucket+4);
+        if(!visited) { // the sentinel is visited before the faces in this bucket
+            c.budget-=4;
+            ++visited;
+        } else {
+            const auto remaining=count+1-visited;
+            const auto step=std::min(remaining,unsigned(std::max(0,c.budget))/54+1);
+            drawn+=step;
+            visited+=step;
+            c.budget-=int(step*54);
+        }
+        if(visited==count+1) {++bucket;visited=0;}
+    } while(bucket<Mesh::buckets && c.budget>=0);
+    if(drawn) {
+        if(first>Mesh::faces || drawn>Mesh::faces-first)throw std::runtime_error("invalid depth mesh range");
+        screen_source::TriangleRun run;
+        run.draw.topology=scene_source::WorldTopology::triangles;
+        run.draw.count=3;run.draw.smooth=true;run.draw.blend=true;run.draw.fixed_uv=false;
+        run.draw.frame=::at1::hud_source::source_frame();
+        run.topology=screen_source::TriangleRun::Topology::depth;
+        run.depth_mesh=snapshot(c);run.first_face=first;run.face_count=drawn;
+        authenticate();
+        const auto submit=screen_source::submit_run.load(std::memory_order_acquire);
+        if(!submit || !submit(c,std::move(run)))throw std::runtime_error("depth mesh range was not accepted");
+    }
+    st32(ledger+8,first+drawn);
+    st32(ledger+20,visited);
+    set32(c.r[17],bucket==Mesh::buckets ? 0u : heads+8*bucket);
+    if(!c.r[17].w[0])source_cache={};
+    c.budget+=2; // 1DF9CC executes the final loop tail and preemption test.
+}
+} // namespace depth_effect
 
 inline void sorted_section(Cpu &c) {
     // 12EC28 links 1024 eight-byte bucket heads. 1DF818 inserts at

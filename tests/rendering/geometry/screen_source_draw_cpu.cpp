@@ -1,4 +1,5 @@
 #include "at1_screen_source.hpp"
+#include "at1_effect_depth.hpp"
 #include "at1_ui_screen.hpp"
 #include "at1_caption_image.hpp"
 #include "at1_tim2_transfer.hpp"
@@ -253,6 +254,32 @@ void check_queued_screen_fan() {
         for(unsigned j=0;j<3;++j)assert(gpu::rendered[i].vertices[j].x==points[i][j]);
     }
     assert(ps2::renderer::render_pending(false,{},1000)==Rendered::idle && queue::render().empty());
+    queue::role()=queue::Role::Emulation;
+    queue::render().hold();
+    gpu::rendered.clear();
+    using Mesh=screen_source::DepthMesh;
+    Mesh::Vertices vertices{};
+    Mesh::Faces faces{};
+    for(unsigned p=0;p<vertices.size();++p)vertices[p].x=500+p;
+    for(unsigned f=0;f<faces.size();++f)faces[f]={{std::uint8_t(f%81),0,0},std::uint16_t(f%2)};
+    screen_source::TriangleRun range;
+    range.draw=indexed.draw;
+    range.topology=screen_source::TriangleRun::Topology::depth;
+    range.depth_mesh=std::make_shared<const Mesh>(vertices,faces);
+    range.first_face=76;range.face_count=4;
+    assert(submit(cpu,range));
+    range.face_count=156;
+    assert(!submit(cpu,range));
+    range.depth_mesh.reset();
+    queue::render().flush();
+    // Last two zero-depth faces (2, 0), then the first two tied at depth 1.
+    const std::array<unsigned,4> order{2,0,155,153};
+    for(unsigned i=0;i<order.size();++i) {
+        ps2::renderer::render_pending(false,{},0);
+        assert(gpu::rendered.size()==i+1 && gpu::rendered[i].vertices[0].x==500+order[i]%81);
+    }
+    assert(queue::render().empty());
+
 
 }
 

@@ -1,3 +1,4 @@
+#include "at1_effect_depth.hpp"
 #include "at1_dialogue_scene.hpp"
 #include "at1_geometry.hpp"
 #include "at1_scene_source.hpp"
@@ -1003,6 +1004,11 @@ bool valid_screen_run(const screen_source::TriangleRun &run) {
     auto &draw=run.draw;
     if(draw.topology!=scene_source::WorldTopology::triangles || draw.material_only || draw.hud || draw.canvas ||
        draw.paint || draw.linear_cell || draw.raster_band || !valid_screen(draw))return false;
+    if(run.topology==screen_source::TriangleRun::Topology::depth)return run.depth_mesh && !run.suppressed.any() &&
+        run.vertices.empty() && run.grid.empty() && run.indices.empty() &&
+        run.first_face<screen_source::DepthMesh::faces && run.face_count &&
+        run.face_count<=screen_source::DepthMesh::faces-run.first_face;
+    if(run.depth_mesh || run.first_face || run.face_count)return false;
     if(run.topology==screen_source::TriangleRun::Topology::indexed) {
         if(!run.grid.empty())return false;
         if(run.indices.empty() || run.indices.size()>screen_source::TriangleRun::max_triangles ||
@@ -1517,6 +1523,18 @@ Delivery consume_screen_run(const screen_source::TriangleRun &run,std::size_t &n
     if(!raster)return Delivery::delivered;
     const at1::hud_source::Scope hud(nullptr);
     const auto state=screen_draw_state(run.draw);
+    if(run.depth_mesh) {
+        const auto &mesh=*run.depth_mesh;
+        const auto &order=mesh.draw_order();
+        return draw_members(run.face_count,next,deadline,[&](auto i) {
+            const auto &face=mesh.topology()[order[run.first_face+i]];
+            const auto &points=mesh.vertices();
+            const std::array vertices{screen_vertex(points[face.points[0]].vertex()),screen_vertex(points[face.points[1]].vertex()),
+                                      screen_vertex(points[face.points[2]].vertex())};
+            gpu::draw(state,vertices.data(),3,run.draw.texture);
+            ++g_primitives;
+        });
+    }
     if(run.topology==screen_source::TriangleRun::Topology::indexed) {
         return draw_members(run.indices.size(),next,deadline,[&](auto i) {
             const auto &face=run.indices[i];

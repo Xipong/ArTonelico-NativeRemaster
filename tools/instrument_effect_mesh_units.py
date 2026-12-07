@@ -90,8 +90,20 @@ def instrument_unit(name,text,elf):
             '    }\n')
         text=text.replace(old,changed,1)
     else:
+        old=part(text,0x1df3ac,0x1dfa10)
+        changed=once(old,'L_001DF800:\n','L_001DF800:\n    ps2::mesh_source::depth_effect::begin(c);\n')
+        stores=('    st32((c.r[15].w[0] + 4u), c.r[5].w[0]);\n'
+                '    st32((c.r[15].w[0] + 8u), c.r[16].w[0]);\n')
+        changed=once(changed,stores,'    if(!ps2::mesh_source::depth_effect::authored(c)) {\n'+stores+'    }\n')
+        start=changed.index('    mmi::mult',changed.index('L_001DF89C:'))
+        end=changed.index('    set32(c.r[16], c.r[16].w[0] + 1u);',start)
+        changed=changed[:start]+('    if(ps2::mesh_source::depth_effect::authored(c)) {\n'
+            '        ps2::mesh_source::depth_effect::admit(c,c.r[16].w[0],c.r[14].w[0]);\n'
+            '    } else {\n'+changed[start:end]+'    }\n')+changed[end:]
+        text=text.replace(old,changed,1)
         text=replace(text,0x1df8ec,0x1df9cc,
-            'L_001DF8EC:\n    ps2::mesh_source::sorted_section(c);goto L_001DF9CC;\n')
+            'L_001DF8EC:\n    if(ps2::mesh_source::depth_effect::authored(c))ps2::mesh_source::depth_effect::section(c);\n'
+            '    else ps2::mesh_source::sorted_section(c);\n    goto L_001DF9CC;\n')
     for first,_,_ in SPANS[name]:
         text=once(text,f'L_{first:08X}:\n',f'L_{first:08X}:\n    ps2::mesh_source::authenticate();\n')
     return '#include "at1_mesh_source.hpp"\n'+text

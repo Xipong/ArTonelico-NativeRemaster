@@ -20,6 +20,17 @@ void check(bool v,const char *why) {++checks;if(!v)throw std::runtime_error(why)
 bool publish(Cpu&,const screen_source::Draw &draw) {if(!accept)return false;++individual_publications;draws.push_back(draw);return true;}
 bool publish_run(Cpu&,screen_source::TriangleRun run) {
     if(!accept)return false;
+    if(run.depth_mesh) {
+        const auto &mesh=*run.depth_mesh;
+        const auto &order=mesh.draw_order();
+        for(unsigned i=0;i<run.face_count;++i) {
+            auto draw=run.draw;
+            const auto &face=mesh.topology()[order[run.first_face+i]];
+            for(unsigned p=0;p<3;++p)draw.vertices[p]=mesh.vertices()[face.points[p]].vertex();
+            draws.push_back(draw);
+        }
+        return true;
+    }
     if(run.topology==screen_source::TriangleRun::Topology::indexed) {
         ++indexed_publications;
         indexed_vertices+=static_cast<unsigned>(run.vertices.size());
@@ -324,6 +335,49 @@ std::vector<Triangle> sorted_expected(unsigned end) {
     }
     return result;
 }
+void authored_depth_cases() {
+    constexpr auto frame=stack-12768;
+    std::vector<Triangle> expected;
+    std::vector<std::pair<unsigned,int>> safe_points;
+    for(unsigned pattern=0;pattern<3;++pattern) for(bool native:{false,true}) {
+        auto cpu=sorted_setup(native,pattern);
+        for(unsigned i=0;i<81;++i) {
+            std::memcpy(g_ram+frame+16+16*i,g_ram+vertices+16*i,16);
+            std::memcpy(g_ram+frame+1312+16*i,g_ram+weights+16*i,16);
+            // Ties, negative keys, and both endpoints of the clipping range.
+            st32(frame+1320+16*i,pattern==0 ? 40u : (i%4==0 ? 0xfffffff0u : i%4==1 ? 6400u : (i*167u)%5200u));
+        }
+        for(unsigned i=0;i<1024;++i) {
+            st32(frame+4496+8*i,i==1023 ? 0u : frame+4496+8*(i+1));
+            st32(frame+4500+8*i,0);
+        }
+        cpu.r[6].d[0]=mesh_source::depth_effect::face_table;
+        cpu.r[4].d[0]=12;cpu.r[5].d[0]=1;cpu.r[16].d[0]=0;
+        cpu.pc=0x1df800;
+        yield_each=true;
+        std::vector<std::pair<unsigned,int>> checkpoints;
+        for(unsigned step=0;step<3000;++step) {
+            // The original 512-qword emitter may hand completed work off
+            // between these slices. Leave its output pointer continuous.
+            if(!native)st32(env+48,0);
+            cpu.budget=pattern==2 ? int(20+(step*31)%213) : 1100;
+            invoke(cpu,2);
+            checkpoints.emplace_back(cpu.pc,cpu.budget);
+            if(cpu.pc==returned)break;
+            check(cpu.pc&kUnwind,"depth effect lost source continuation");
+            cpu.pc&=~kUnwind;
+            if(step%7==4)source_memory_revision::replace_ram(g_ram);
+        }
+        check(cpu.pc==returned && ld16(owner+0x100+24)==pattern+1,"depth effect did not advance its guest owner");
+        if(!native){expected=sorted_expected(ld32(env));safe_points=std::move(checkpoints);}
+        else {
+            check(expected.size()==156 && safe_points==checkpoints,"depth effect scheduler changed");
+            same(expected);
+            unchanged_output();
+            ++samples;
+        }
+    }
+}
 void sorted_cases() {
     for(unsigned v=0;v<16;++v) {
         auto raw=sorted_setup(false,v);run(raw,2);auto expected=sorted_expected(ld32(env));const auto budget=raw.budget;
@@ -464,7 +518,7 @@ int main(int argc,char **argv) {
         check(argc==2,"ELF input");std::ifstream input(argv[1],std::ios::binary);
         std::vector<char> elf((std::istreambuf_iterator<char>(input)),{});check(elf.size()==9974324,"retail ELF size");
         std::memcpy(g_ram+0x100000,elf.data()+0x1000,9938616);
-        grid_cases();polygon_cases();sorted_cases();capture_cases();guards();
+        grid_cases();polygon_cases();sorted_cases();authored_depth_cases();capture_cases();guards();
         std::printf("PASS effect mesh: %u cases, %u checks, %u source suspensions\n",samples,checks,suspensions);return 0;
     } catch(const std::exception &error) {std::fprintf(stderr,"FAIL %s\n",error.what());return 1;}
 }
