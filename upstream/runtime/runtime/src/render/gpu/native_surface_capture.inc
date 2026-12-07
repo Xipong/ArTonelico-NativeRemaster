@@ -319,11 +319,14 @@ void surface_state(ps2::state::Stream &state) {
         hw::scene_surface_bindings({});
         for(const auto &binding:bindings) {
             hw::scene_surface_binding(binding);
+            std::shared_ptr<const void> owner;
             if(g_display_resources && (binding.color==g_display_resources->colors[0].value ||
                 binding.color==g_display_resources->colors[1].value))
-                hw::scene_surface_owner(binding.color,g_display_resources);
+                owner=g_display_resources;
             else for(const auto &[object,lease] : ::at1::surface_resources::owners)
-                if(binding.color==lease->color.value)hw::scene_surface_owner(binding.color,lease);
+                if(binding.color==lease->color.value)owner=lease;
+            if(auto pinned=projected_strip::restore_surface(binding.color,std::move(owner)))
+                hw::scene_surface_owner(binding.color,pinned);
         }
         hw::scene_restore_surface_values(std::move(values));
     }

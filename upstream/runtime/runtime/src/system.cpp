@@ -9,6 +9,7 @@
 #include "at1_hip_scene.hpp"
 #include "at1_actor_projection.hpp"
 #include "at1_game_cadence.hpp"
+#include "at1_projected_strip.hpp"
 #include "at1_hse_timeline.hpp"
 #include "at1_field_collision.hpp"
 #include "at1_field_rooms.hpp"
@@ -657,6 +658,7 @@ void retire_native_timeline(bool replacing_elf) {
     at1_archive_io::reset();
     at1_movie_file::reset();
     at1_game_cadence::reset();
+    projected_strip::parked.clear();
     ::at1::field_grid::collision_owner().reset();
     at1_field_rooms::rooms.clear();
     at1_room_objects_source::retire_timeline();
@@ -735,6 +737,7 @@ void machine_state(state::Stream &s) {
     at1_display_source::state(s);
     hip_textures::source_state(s);
     ipu::state(s);
+    projected_strip::state(s);
     renderer::state(s,&at1_tim2_transfer::publications(),at1_glyph_cache::matches_saved_image);
     graphics_sync::state(s);
     iop::state(s);

@@ -18,6 +18,7 @@
 #include "at1_tim2_transfer.hpp"
 #include "at1_display_resources.hpp"
 #include "at1_native_capture.hpp"
+#include "at1_projected_strip.hpp"
 #include "native_capture_readback.hpp"
 #include "ps2/state.hpp"
 #include "overlay.hpp"
