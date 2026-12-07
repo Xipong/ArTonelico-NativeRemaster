@@ -1171,11 +1171,11 @@ At1VkRenderPipeline pc_pipeline_for(const pc_material::Material &material,
     desc.vertex.module=g_gpu.raster_utility_module;
     // The material owns the geometry path. Select a finite prepared vertex
     // profile instead of processing shader overrides at runtime.
+    constexpr std::array direct_paths{"vs_world_field","vs_world_model","vs_world_particle","vs_world","vs_world"};
+    constexpr std::array indirect_paths{"vs_world_indirect_field","vs_world_indirect_model","vs_world_indirect_particle",
+        "vs_world_indirect","vs_world_indirect"};
     desc.vertex.entryPoint=sv(covered_field ? "vs_covered_field" :
-        indirect ? (path==WorldPath::field ? "vs_world_indirect_field" :
-                    path==WorldPath::particle ? "vs_world_indirect_particle" : "vs_world_indirect") :
-                   (path==WorldPath::field ? "vs_world_field" :
-                    path==WorldPath::particle ? "vs_world_particle" : "vs_world"));
+        (indirect ? indirect_paths : direct_paths)[static_cast<unsigned>(path)]);
     desc.vertex.bufferCount=indirect ? 2 : 1;desc.vertex.buffers=vertices.data();
     desc.primitive.topology=At1VkPrimitiveTopology_TriangleList;
     desc.primitive.cullMode=At1VkCullMode_None;desc.primitive.frontFace=At1VkFrontFace_CCW;
@@ -4800,7 +4800,8 @@ static void prepare_scene_pipelines() {
 }
 static void prepare_native_scene_pipelines() {
     if(!g_native_color_state)return;
-    for(const auto path:{WorldPath::field,WorldPath::model,WorldPath::particle})
+    // Particle models use the generic World stages with the PC fragment layout.
+    for(const auto path:{WorldPath::field,WorldPath::model,WorldPath::particle,WorldPath::particle_model})
     for(const bool indirect:{false,true}) {
         if(indirect && !g_gpu.world_indirect)continue;
         for(const bool stock:{false,true}) {
@@ -4940,7 +4941,7 @@ static void prepare_map_ordered_pipeline(Context &ctx) {
         desc.label=label;
         desc.layout=layout;
         desc.vertex.module=g_gpu.raster_utility_module;
-        desc.vertex.entryPoint=sv("vs_world");
+        desc.vertex.entryPoint=sv("vs_world_model");
         desc.vertex.bufferCount=1;
         desc.vertex.buffers=&vertex;
         desc.primitive.topology=At1VkPrimitiveTopology_TriangleList;

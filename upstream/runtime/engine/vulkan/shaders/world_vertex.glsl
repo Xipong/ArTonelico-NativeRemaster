@@ -35,16 +35,24 @@ vec4 particle_clip(vec4 local) {
 }
 
 bool world_has_model() {
+#ifdef MODEL_VERTEX
+    return true;
+#else
     if (FIELD_VERTEX || PARTICLE_VERTEX) { return false; }
     if(raster.world_path==4u) {return world_model.info.y!=0u;}
     return (raster.world_path&1u)!=0u;
+#endif
 }
 
 bool world_is_particle() {
+#ifdef MODEL_VERTEX
+    return false;
+#else
     if (PARTICLE_VERTEX) { return true; }
     if (FIELD_VERTEX) { return false; }
     if(raster.world_path==4u) {return (uint(world_view.xy_kind.z)&4u)!=0u;}
     return (raster.world_path&2u)!=0u;
+#endif
 }
 
 vec4 world_clip(vec4 local) {
