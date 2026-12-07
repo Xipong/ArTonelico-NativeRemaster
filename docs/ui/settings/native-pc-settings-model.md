@@ -7,7 +7,7 @@ Open **Options → PC Settings** at the title, or **System → PC Settings** dur
 | Page | Choices |
 | --- | --- |
 | PC settings | Screen, Audio, Controls, Game, and Content packs when applicable. Only available actions are selectable. |
-| Screen | Window resolution (read-only desktop size in borderless fullscreen), fullscreen, internal render scale, output FPS cap and motion interpolation. Scale is 50–200%; 100% draws at output resolution. Interpolation defaults to Off and can also request 120, 144, 165, 200, 240 or 360 Hz where motion data is available. Neither the cap nor interpolation changes game speed. |
+| Screen | Window resolution (desktop size in borderless fullscreen), fullscreen, internal render scale and output FPS cap. Scale ranges from 50% to 200%. At 100% the game draws at output resolution. Each output samples visual motion at its presentation time. The game clock runs at its original cadence. |
 | Game | Aspect ratio (original 4:3 or match window where supported), language and cursor size. |
 | Audio | Playback device, background sound, and Original/Installed soundtrack when available. |
 | Controls | Edit keyboard bindings; Back returns to the PC settings list. |
