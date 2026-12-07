@@ -4,6 +4,8 @@
 #include "at1_native_ui.hpp"
 #include "at1_native_capture.hpp"
 #include <array>
+#include <cstddef>
+#include <type_traits>
 #include <bitset>
 #include <atomic>
 #include <cstdint>
@@ -56,6 +58,18 @@ struct Draw : Primitive, SamplingOverrides {
     std::optional<::at1::native_ui::Canvas> canvas;
     ::at1::display_resources::RasterBand raster_band;
 };
+// A source grid stores two quadwords per point; the final word is padding.
+// Keep the native vertex packing and ADC topology with the render consumer.
+struct GridPoint {
+    std::uint32_t x,y,z,control;
+    float s,t,q;
+
+    bool suppresses_triangle() const noexcept {return (control&0x8000u)!=0;}
+    Vertex vertex(std::uint32_t tint) const noexcept {
+        return {x&65535u,y&65535u,z&0xffffffu,tint,0,0,s,t,q,std::uint8_t((control>>4)&255u)};
+    }
+};
+static_assert(sizeof(GridPoint)==28 && offsetof(GridPoint,s)==16 && std::is_trivially_copyable_v<GridPoint>);
 // One immutable, ordered section of source triangles. The provoking
 // vertex and per-triangle ADC suppression belong to the source ordering.
 struct TriangleRun {
@@ -67,6 +81,11 @@ struct TriangleRun {
     enum class Topology {fan,strip,indexed};
     Topology topology{Topology::fan};
     std::bitset<max_triangles> suppressed;
+    std::vector<GridPoint> grid;
+    std::uint32_t grid_tint{};
+    bool suppresses(std::size_t triangle) const noexcept {
+        return grid.empty() ? suppressed[triangle] : grid[triangle+2].suppresses_triangle();
+    }
 };
 using SubmitRun=bool (*)(Cpu &,TriangleRun);
 inline std::atomic<SubmitRun> submit_run{};

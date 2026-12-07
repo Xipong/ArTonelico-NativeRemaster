@@ -175,20 +175,39 @@ void effect_grid_pixels() {
         ps2::renderer::render_screen(material);
         need(ps2::renderer::source_texture(0).image==run.draw.texture.image,"grid prefix lost image");
     };
-    begin();
-    for(unsigned i=0;i+2<run.vertices.size();++i)if(!run.suppressed[i]) {
-        auto triangle=run.draw;
-        triangle.vertices[0]=run.vertices[i+(i%2)];
-        triangle.vertices[1]=run.vertices[i+1-(i%2)];
-        triangle.vertices[2]=run.vertices[i+2];
-        ps2::renderer::render_screen(triangle);
-    }
-    const auto reference=effect_target_rgba();
+    const auto expanded=[&] {
+        begin();
+        for(unsigned i=0;i+2<run.vertices.size();++i)if(!run.suppressed[i]) {
+            auto triangle=run.draw;
+            triangle.vertices[0]=run.vertices[i+(i%2)];
+            triangle.vertices[1]=run.vertices[i+1-(i%2)];
+            triangle.vertices[2]=run.vertices[i+2];
+            ps2::renderer::render_screen(triangle);
+        }
+        return effect_target_rgba();
+    };
+    const auto reference=expanded();
     begin();
     need(ps2::renderer::render_screen(run),"grid strip was rejected");
     const auto pixels=effect_target_rgba();
     const auto changed=std::count_if(pixels.begin(),pixels.end(),[](U p){return p!=sentinel;});
     need(changed>8000 && pixels==reference,"grid strip changed retail triangle coverage or material");
+
+    // Source grid records carry one tint and the original position/control
+    // lanes. Compare their render against independently expanded triangles.
+    screen::TriangleRun grid;
+    grid.topology=run.topology;grid.draw=run.draw;grid.grid_tint=0x70553340;
+    for(unsigned i=0;i<run.vertices.size();++i) {
+        auto &v=run.vertices[i];
+        v.rgba=grid.grid_tint;
+        const unsigned adc=i>=2 && run.suppressed[i-2] ? 0x8000u : 0u;
+        grid.grid.push_back({v.x|0x10000u,v.y|0x20000u,v.z|0xff000000u,
+                             (unsigned(v.fog)<<4)|adc,v.s,v.t,v.q});
+    }
+    const auto grid_reference=expanded();
+    begin();
+    need(ps2::renderer::render_screen(grid),"authored grid records were rejected");
+    need(effect_target_rgba()==grid_reference,"authored grid changed ADC, fog or color");
 }
 void sorted_effect_pixels() {
     namespace screen=ps2::screen_source;

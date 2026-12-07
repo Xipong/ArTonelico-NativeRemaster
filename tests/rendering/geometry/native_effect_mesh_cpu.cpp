@@ -31,14 +31,14 @@ bool publish_run(Cpu&,screen_source::TriangleRun run) {
         return true;
     }
     check(run.topology==screen_source::TriangleRun::Topology::strip,"grid lost strip topology");
-    check(run.vertices.size()>=4 && run.vertices.size()<=screen_source::TriangleRun::max_triangles+2,
+    check(run.grid.size()>=4 && run.grid.size()<=screen_source::TriangleRun::max_triangles+2,
           "grid exceeded transport section");
     ++strip_publications;
-    for(unsigned i=2;i<run.vertices.size();++i)if(!run.suppressed[i-2]) {
+    for(unsigned i=2;i<run.grid.size();++i)if(!run.grid[i].suppresses_triangle()) {
         auto &d=run.draw;
-        d.vertices[0]=run.vertices[i-((i&1)?1:2)];
-        d.vertices[1]=run.vertices[i-((i&1)?2:1)];
-        d.vertices[2]=run.vertices[i];
+        d.vertices[0]=run.grid[i-((i&1)?1:2)].vertex(run.grid_tint);
+        d.vertices[1]=run.grid[i-((i&1)?2:1)].vertex(run.grid_tint);
+        d.vertices[2]=run.grid[i].vertex(run.grid_tint);
         draws.push_back(d);
     }
     return true;

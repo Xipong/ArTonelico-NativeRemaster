@@ -872,6 +872,7 @@ bool valid_screen_run(const screen_source::TriangleRun &run) {
     if(draw.topology!=scene_source::WorldTopology::triangles || draw.material_only || draw.hud || draw.canvas ||
        draw.paint || draw.linear_cell || draw.raster_band || !valid_screen(draw))return false;
     if(run.topology==screen_source::TriangleRun::Topology::indexed) {
+        if(!run.grid.empty())return false;
         if(run.indices.empty() || run.indices.size()>screen_source::TriangleRun::max_triangles ||
            run.vertices.size()>256 || run.suppressed.any() ||
            !std::ranges::all_of(run.vertices,valid_screen_vertex))return false;
@@ -879,16 +880,21 @@ bool valid_screen_run(const screen_source::TriangleRun &run) {
             return std::ranges::all_of(face,[&](auto i){return i<run.vertices.size();});
         });
     }
-    if(!run.indices.empty() || run.vertices.size()<2 ||
-       run.vertices.size()>screen_source::TriangleRun::max_triangles+2)return false;
-    const auto n=run.vertices.size();
+    const bool grid=!run.grid.empty();
+    if(grid && (run.topology!=screen_source::TriangleRun::Topology::strip ||
+                !run.vertices.empty() || run.suppressed.any()))return false;
+    const auto n=grid ? run.grid.size() : run.vertices.size();
+    if(!run.indices.empty() || n<2 || n>screen_source::TriangleRun::max_triangles+2)return false;
     for(std::size_t i=0;i<n;++i) {
-        if(valid_screen_vertex(run.vertices[i]))continue;
+        if(grid) {
+            const auto &p=run.grid[i];
+            if(std::isfinite(p.s) && std::isfinite(p.t) && std::isfinite(p.q))continue;
+        } else if(valid_screen_vertex(run.vertices[i]))continue;
         // ADC can leave an authored strip vertex unused. Inspect only the
         // three triangles which could have referenced this vertex.
         if(run.topology!=screen_source::TriangleRun::Topology::strip ||
-           (i+2<n && !run.suppressed[i]) || (i && i+1<n && !run.suppressed[i-1]) ||
-           (i>=2 && !run.suppressed[i-2]))return false;
+           (i+2<n && !run.suppresses(i)) || (i && i+1<n && !run.suppresses(i-1)) ||
+           (i>=2 && !run.suppresses(i-2)))return false;
     }
     return true;
 }
@@ -1346,21 +1352,27 @@ Delivery consume_screen_run(const screen_source::TriangleRun &run,std::size_t &n
             ++g_primitives;
         });
     }
-    if(run.vertices.size()==2)return Delivery::delivered;
     const bool strip=run.topology==screen_source::TriangleRun::Topology::strip;
-    auto first=screen_vertex(run.vertices[strip ? next : 0]);
-    auto second=screen_vertex(run.vertices[next+1]);
-    return draw_members(run.vertices.size()-2,next,deadline,[&](auto i) {
-        const auto last=screen_vertex(run.vertices[i+2]);
-        if(!run.suppressed[i]) {
-            const bool swap=strip && (i&1u);
-            const std::array vertices{swap ? second : first,swap ? first : second,last};
-            gpu::draw(state,vertices.data(),3,run.draw.texture);
-            ++g_primitives;
-        }
-        if(strip)first=second;
-        second=last;
+    const auto assemble=[&](std::size_t count,const auto &vertex) {
+        if(count==2)return Delivery::delivered;
+        auto first=vertex(strip ? next : 0);
+        auto second=vertex(next+1);
+        return draw_members(count-2,next,deadline,[&](auto i) {
+            const auto last=vertex(i+2);
+            if(!run.suppresses(i)) {
+                const bool swap=strip && (i&1u);
+                const std::array vertices{swap ? second : first,swap ? first : second,last};
+                gpu::draw(state,vertices.data(),3,run.draw.texture);
+                ++g_primitives;
+            }
+            if(strip)first=second;
+            second=last;
+        });
+    };
+    if(!run.grid.empty())return assemble(run.grid.size(),[&](auto i) {
+        return screen_vertex(run.grid[i].vertex(run.grid_tint));
     });
+    return assemble(run.vertices.size(),[&](auto i){return screen_vertex(run.vertices[i]);});
 }
 
 void draw_screen(const screen_source::Draw &draw, bool raster) {

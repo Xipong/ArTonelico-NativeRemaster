@@ -117,20 +117,19 @@ inline void grid_section(Cpu &c,bool columns) {
         const auto tint=rgba(color);
         screen_source::TriangleRun run;
         run.topology=screen_source::TriangleRun::Topology::strip;
-        run.vertices.reserve(2*(end-first_cell+1));
+        run.grid.reserve(2*(end-first_cell+1));
+        run.grid_tint=tint;
         bool visible=false;
         for(unsigned across=first_cell-1;across<end;++across)for(unsigned side=0;side<2;++side) {
             const std::uint64_t element=columns ? std::uint64_t(across)*width+line+side :
                                                  (std::uint64_t(line)+side)*width+across;
             if(element>(kRamSize-32-base)/32)throw std::runtime_error("Effect grid extent exceeds source RAM");
             const auto at=base+unsigned(element)*32;
-            Reg128 position,stq;ld128(at,position);ld128(at+16,stq);
-            if(run.vertices.size()>=2) {
-                const bool suppressed=(position.w[3]&32768)!=0;
-                run.suppressed[run.vertices.size()-2]=suppressed;
-                visible|=!suppressed;
-            }
-            run.vertices.push_back(projective(stq,tint,position));
+            auto &point=run.grid.emplace_back();
+            std::memcpy(&point,PS2_RAM+at,sizeof point);
+            // A wholly disabled section never looks up a texture or changes
+            // the material latch. The renderer owns individual triangle ADC.
+            if(run.grid.size()>2)visible|=!point.suppresses_triangle();
         }
         if(visible) {
             run.draw=textured(scene_source::WorldTopology::triangles,3,columns ? c.r[23].w[0] : c.r[22].w[0]);
