@@ -27,8 +27,8 @@ def renderer(tmp_path_factory):
     return binary
 
 
-@pytest.mark.parametrize("scenario", ["retained", "room", "ink", "inline", "atlas", "screen", "numbers", "queue", "blank", "images", "masked", "fan", "capture", "edges"],
-                         ids=["retained_batch_versions", "room_range_versions", "shared_ui_ink", "inline_fifo_burst", "inline_atlas_and_caption", "screen_draw_order", "battle_number_materials", "queued_ui", "blank_frame_retirement", "queued_image_revisions", "masked_material_fold", "grouped_transition_fan", "ordered_capture_continuation", "full_fifo_source_clock"])
+@pytest.mark.parametrize("scenario", ["retained", "retained-camera", "room", "ink", "inline", "atlas", "screen", "numbers", "queue", "blank", "images", "masked", "fan", "capture", "edges"],
+                         ids=["retained_batch_versions", "retained_camera_versions", "room_range_versions", "shared_ui_ink", "inline_fifo_burst", "inline_atlas_and_caption", "screen_draw_order", "battle_number_materials", "queued_ui", "blank_frame_retirement", "queued_image_revisions", "masked_material_fold", "grouped_transition_fan", "ordered_capture_continuation", "full_fifo_source_clock"])
 def test_source_draws(renderer, scenario):
     subprocess.run([renderer, scenario], check=True, timeout=30,
                    env=dict(os.environ, ASAN_OPTIONS="detect_leaks=0:halt_on_error=1"))

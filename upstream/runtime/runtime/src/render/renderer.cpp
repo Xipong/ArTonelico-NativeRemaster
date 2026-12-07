@@ -304,18 +304,19 @@ struct WorldVersion final : private WorldResourceCredit {
     std::shared_ptr<const T> resource; // destroy the asset before returning its credit
 };
 template<class T>
-std::shared_ptr<const WorldVersion<T>> publish_world_version(std::shared_ptr<const T> resource,unsigned charge) {
+std::shared_ptr<const T> publish_world_version(std::shared_ptr<const T> resource,unsigned charge) {
     // The source index is weak. The last outstanding ordered draw releases
     // the old version even if no further publications ever arrive.
     static std::unordered_map<const T *,std::weak_ptr<const WorldVersion<T>>> versions;
     const auto *key=resource.get();
+    if(!key)return {};
     if(const auto it=versions.find(key);it!=versions.end())
-        if(auto version=it->second.lock())return version;
+        if(auto version=it->second.lock())return {std::move(version),key};
     auto version=std::make_shared<WorldVersion<T>>(std::move(resource),charge);
     if(versions.size()>=world_version_limit)
         std::erase_if(versions,[](const auto &entry){return entry.second.expired();});
     versions.insert_or_assign(key,version);
-    return version;
+    return {std::move(version),key};
 }
 // Emulation-only cursor. The stream owns the run until the marker is retired.
 // A matching unpublished queue receipt makes it safe to extend in place.
@@ -821,8 +822,8 @@ struct RoomRange {
 };
 struct QueuedRetainedBatch {
     authored_scene::transport::Stamp stamp;
-    std::shared_ptr<const WorldVersion<at1_geometry::WorldBatchLease>> batch;
-    std::shared_ptr<const WorldVersion<scene_source::VisualWorldState>> visual;
+    std::shared_ptr<const at1_geometry::WorldBatchLease> batch;
+    std::shared_ptr<const scene_source::VisualWorldState> visual;
     scene_source::Camera camera;
     std::uint64_t frame;
     std::size_t next{};
@@ -1133,13 +1134,13 @@ Delivery consume_retained_batch(const queue::Header &header,SourceDeadline deadl
         slot.emplace<std::monostate>();
         return Delivery::stale;
     }
-    const auto &draws=batch.batch->resource->draws();
+    const auto &draws=batch.batch->draws();
     if(auto *trace=draw_trace::current;trace && !batch.next) {
         ++trace->world_batches;trace->world_batch_draws+=draws.size();
     }
     const bool raster=batch.stamp.layout==stamp.layout;
     const auto status=draw_members(draws.size(),batch.next,deadline,[&](auto i) {
-        draw_world(*draws[i],raster,&batch.camera,batch.frame,batch.visual->resource);
+        draw_world(*draws[i],raster,&batch.camera,batch.frame,batch.visual);
     });
     if(status==Delivery::delivered)slot.emplace<std::monostate>();
     return status;

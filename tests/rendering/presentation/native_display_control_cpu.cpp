@@ -22,6 +22,7 @@
 #include <memory>
 #include <limits>
 #include <fstream>
+#include <future>
 #include <iterator>
 #include <optional>
 #include <stdexcept>
@@ -741,7 +742,7 @@ void room_ranges() {
            gpu::room_draws.size()==1802 && gpu::room_draws.back().fog==902.f);
 }
 
-void retained_versions() {
+void retained_versions(bool replace_camera) {
     using Batch=at1_geometry::WorldBatchLease;
     auto &ring=queue::render();
     ring.start(2048);
@@ -766,12 +767,28 @@ void retained_versions() {
         camera.sample=1+i/2;
         assert(submit(ee,0,batches[i%512],camera,i+2000));
     }
+    auto next_batch=replace_camera ? batches.front() : std::make_shared<const Batch>(batches.front()->draws());
+    if(replace_camera)++camera.sample;
     std::weak_ptr<const Batch> last=batches.back();
     batches.clear();
     assert(!last.expired() && gpu::retained_draws.empty());
     ring.flush();
+    std::promise<void> started;
+    auto next=std::async(std::launch::async,[&] {
+        queue::role()=queue::Role::Emulation;
+        started.set_value();
+        return submit(ee,0,next_batch,camera,3024);
+    });
+    started.get_future().wait();
+    // Only the 513th distinct version in this domain must wait. The other
+    // domain reuses its live binding, and the FIFO has 1024 free slots.
+    assert(next.wait_for(std::chrono::milliseconds(25))==std::future_status::timeout);
     while(ps2::renderer::render_pending(false,{},0)==Rendered::busy) {}
-    assert(last.expired() && gpu::retained_draws.size()==1024);
+    assert(next.get());
+    while(ps2::renderer::render_pending(false,{},0)==Rendered::busy) {}
+    assert(last.expired() && gpu::retained_draws.size()==1025);
+    const std::array<std::uint64_t,3> final_draw{1,camera.sample,3024};
+    assert(gpu::retained_draws.back()==final_draw);
     for(unsigned i=0;i<1024;++i) {
         const std::array<std::uint64_t,3> expected{i%512+1,i/2+1,i+2000};
         assert(gpu::retained_draws[i]==expected);
@@ -879,7 +896,8 @@ void check_inline_screen_atlas();
 int main(int argc,char **argv) {
     assert(argc==2);
     ps2::renderer::init();
-    if (std::string_view(argv[1])=="retained") {retained_versions();return 0;}
+    if (std::string_view(argv[1])=="retained") {retained_versions(false);return 0;}
+    if (std::string_view(argv[1])=="retained-camera") {retained_versions(true);return 0;}
     if (std::string_view(argv[1])=="room") {room_ranges();return 0;}
     if (std::string_view(argv[1])=="ink") {check_shared_ui_ink();return 0;}
     if (std::string_view(argv[1])=="capture") {queued_capture();return 0;}
