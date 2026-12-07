@@ -84,10 +84,11 @@ public:
     private:
         friend class Ring;
         Clock clock;
+        std::uint64_t after_work{};
     };
     void seal(std::unique_ptr<Picture> picture);
     Picture *front_picture() const noexcept {
-        return serving_picture_ ? serving_picture_ : buffer_[read_ & mask_].picture.get();
+        return serving_picture_;
     }
     void post(Message message);
     // Reserve the ordered marker for a producer-owned run. Its payload can
@@ -130,7 +131,6 @@ public:
 private:
     static constexpr std::uint64_t kBatchMessages = 512;
     struct Slot {
-        std::unique_ptr<Picture> picture;
         Clock clock;
         Header header;
         std::array<std::uint8_t, Message::max_payload> payload;
@@ -142,7 +142,7 @@ private:
         if (!active()) return false;
         const auto revision=clock_.load(std::memory_order_acquire);
         return (!(revision&1) && revision!=clock_seen_) ||
-               gaps_[read_gap_].picture.load(std::memory_order_acquire);
+               pictures_.load(std::memory_order_acquire)!=consumed_pictures_;
     }
     void wait_for_space(std::uint64_t until_tail);
     void wake_producer();
@@ -152,26 +152,24 @@ private:
     std::unique_ptr<DeadlineWait> deadline_wait_;
 #endif
 
-    struct Gap {
-        std::atomic<Picture *> picture{nullptr};
-        ~Gap() { delete picture.load(std::memory_order_relaxed); }
-    };
-    // N occupied commands have N+1 distinct prefix positions, including both
-    // endpoints. Only a published seal allocates its camera and HUD payload.
-    std::unique_ptr<Gap[]> gaps_;
+    // Source receipts own their observations independently of the number of
+    // commands submitted between refreshes. Each receipt points at the ordered
+    // work frontier it observes. N commands have at most N+1 distinct prefixes.
+    std::unique_ptr<std::unique_ptr<Picture>[]> source_history_;
     std::unique_ptr<Slot[]> buffer_;
     std::uint64_t capacity_ = 0, mask_ = 0;
     // the producer's own line: where it writes next, what it last published, the tail it last read
     alignas(64) std::uint64_t write_ = 0, published_ = 0, tail_seen_ = 0;
     Clock producer_clock_;
     std::uint64_t sealed_pictures_ = 0, producer_position_ = 0;
-    std::size_t write_gap_ = 0;
+    std::size_t source_write_ = 0;
     bool holding_ = false;
+    std::uint64_t source_retired_seen_ = 0;
     // the consumer's own line: where it reads next, the head it last read
     alignas(64) std::uint64_t read_ = 0, head_seen_ = 0;
     std::uint64_t clock_seen_ = 0, consumed_pictures_ = 0, consumer_position_ = 0;
     std::optional<Clock> serving_clock_;
-    std::size_t read_gap_ = 0;
+    std::size_t source_read_ = 0;
     Picture *serving_picture_ = nullptr;
     alignas(64) std::atomic<std::uint64_t> head_{0}, clock_{0}, pictures_{0};
     std::atomic<std::uint32_t> clock_frame_{0};

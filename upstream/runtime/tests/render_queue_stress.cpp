@@ -116,6 +116,58 @@ int run(std::size_t capacity, std::uint32_t messages, std::uint32_t seed) {
     return errors.load() || lost.load() ? 1 : 0;
 }
 
+// Source publication must finish while the graphics owner is completely
+// stopped at a full work FIFO. Both exact requested images belong to the
+// same work prefix, with a distinct observable clock before each.
+void check_source_frontier() {
+    Ring ring;
+    ring.start(2);
+    ring.post({kWorldScene,1,0});
+    ring.post({kWorldScene,2,0});
+    std::atomic<bool> published{};
+    std::thread ee([&] {
+        for (auto frame : {1927u,1928u}) {
+            ring.publish_vblank(frame);
+            ring.seal(std::make_unique<Ring::Picture>(frame,frame+1));
+        }
+        published.store(true,std::memory_order_release);
+    });
+    const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(2);
+    while (!published.load(std::memory_order_acquire)) {
+        if (std::chrono::steady_clock::now()>=deadline) std::abort();
+        std::this_thread::yield();
+    }
+    ee.join();
+    Header h;
+    const std::uint8_t *payload;
+    for (auto value : {1u,2u}) {
+        if (!ring.peek(h,payload) || h.type!=kWorldScene || h.arg0!=value) std::abort();
+        ring.pop();
+    }
+    for (auto frame : {1927u,1928u}) {
+        if (!ring.peek(h,payload) || h.type!=kVblank || h.arg0!=frame || ring.vblank_intervals()!=1) std::abort();
+        ring.pop();
+        if (!ring.peek(h,payload) || h.type!=kPresent || h.arg0!=frame) std::abort();
+        auto *receipt=ring.front_picture();
+        if (!ring.peek(h,payload) || ring.front_picture()!=receipt || receipt->header.arg1!=frame+1) std::abort();
+        ring.pop();
+    }
+    if (!ring.empty() || ring.peek(h,payload)) std::abort();
+
+    // Exact captures can fill their own bounded history without a single
+    // draw. Check reuse, wake-up, and wrap on the independent source cursor.
+    std::thread source([&] {
+        for (unsigned n=0;n<10000;++n) ring.seal(std::make_unique<Ring::Picture>(n,n+1));
+    });
+    for (unsigned n=0;n<10000;++n) {
+        while (!ring.peek(h,payload)) ring.wait_for_work(100);
+        if (h.type!=kPresent || h.arg0!=n || ring.front_picture()->header.arg1!=n+1) std::abort();
+        ring.pop();
+    }
+    source.join();
+    if (!ring.empty()) std::abort();
+}
+
 int check_pressure_journal() {
     if (!ps2::tail_trace::defer_slow_steps()) return 0;
     auto &ring=render();
@@ -149,6 +201,7 @@ int check_pressure_journal() {
 }  // namespace
 
 int main() {
+    check_source_frontier();
     int failed = check_pressure_journal();
     failed |= run(64, 2000000, 1);
     failed |= run(256, 2000000, 2);

@@ -113,7 +113,7 @@ void Ring::start(std::size_t slots) {
     if (!std::has_single_bit(slots) || active())
         throw std::logic_error("render queue requires a fresh power-of-two slot allocation");
     buffer_ = std::make_unique_for_overwrite<Slot[]>(slots);
-    gaps_ = std::make_unique<Gap[]>(slots + 1);
+    source_history_ = std::make_unique<std::unique_ptr<Picture>[]>(slots + 1);
     capacity_ = slots;
     mask_ = slots - 1;
 }
@@ -134,7 +134,6 @@ bool Ring::put(Message message) {
     if (message.header.bytes) std::memcpy(slot.payload.data(), message.data, message.header.bytes);
     ++write_;
     ++producer_position_;
-    write_gap_ = write_gap_ == capacity_ ? 0 : write_gap_ + 1;
     if (this == &g_render && qs_on()) {
         g_qs.posts.fetch_add(1, std::memory_order_relaxed);
         g_qs.bytes.fetch_add(sizeof(Header) + message.header.bytes, std::memory_order_relaxed);
@@ -183,22 +182,25 @@ void Ring::publish_vblank(std::uint32_t frame) {
 
 void Ring::seal(std::unique_ptr<Picture> picture) {
     if (!active() || !picture) throw std::logic_error("invalid source seal");
-    auto &gap = gaps_[write_gap_].picture;
-    if (gap.load(std::memory_order_acquire)) {
-        // An earlier seal still owns this same prefix. Distinct source epochs,
-        // HUD actions and camera samples each need their original receipt.
-        const auto receipt = defer_post({kPresent, picture->header.arg0, picture->header.arg1});
-        buffer_[deferred_slot(receipt)].picture = std::move(picture);
-        flush();
-        return;
-    }
-    // Publishing the work first also closes any mutable producer-side run.
-    // The consumer can reach this prefix while the seal is being prepared.
     flush();
+    const auto limit = capacity_ + 1;
+    if (sealed_pictures_ - source_retired_seen_ == limit) {
+        source_retired_seen_ = pictures_done_.load(std::memory_order_acquire);
+        if (sealed_pictures_ - source_retired_seen_ == limit) {
+            // Exact source observations can be required by captures, modal
+            // visibility, input receipts, and the encounter HUD across ticks.
+            const hitch_history::Scope pressure("source-history-full", "ee", picture->header.arg0,
+                                                sealed_pictures_, limit);
+            pictures_done_.wait(source_retired_seen_, std::memory_order_acquire);
+            source_retired_seen_ = pictures_done_.load(std::memory_order_acquire);
+        }
+    }
+    picture->after_work = write_;
     picture->clock = producer_clock_;
+    source_history_[source_write_] = std::move(picture);
+    source_write_ = source_write_ == capacity_ ? 0 : source_write_ + 1;
     ++producer_position_;
     pictures_.store(++sealed_pictures_, std::memory_order_release);
-    gap.store(picture.release(), std::memory_order_release);
     wake();
 }
 
@@ -285,7 +287,13 @@ bool Ring::peek(Header &header, const std::uint8_t *&payload) {
             }
             head_seen_ = head_.load(std::memory_order_acquire);
         }
-        auto *picture = gaps_[read_gap_].picture.load(std::memory_order_acquire);
+        // A head that includes work after a source synchronizes with its
+        // publication as well. Sources at this prefix precede the next slot.
+        Picture *picture = nullptr;
+        if (consumed_pictures_ != pictures_.load(std::memory_order_acquire)) {
+            auto *next = source_history_[source_read_].get();
+            if (next->after_work == read_) picture = next;
+        }
         if (picture) clock = picture->clock;
         else if (read_ != head_seen_) clock = buffer_[read_ & mask_].clock;
         // No renderer command or source could observe a clock between this
@@ -323,15 +331,14 @@ void Ring::pop() {
         return;
     }
     if (serving_picture_) {
-        gaps_[read_gap_].picture.store(nullptr, std::memory_order_release);
-        delete serving_picture_;
+        source_history_[source_read_].reset();
+        source_read_ = source_read_ == capacity_ ? 0 : source_read_ + 1;
         serving_picture_ = nullptr;
         pictures_done_.store(++consumed_pictures_, std::memory_order_release);
+        pictures_done_.notify_one();
         return;
     }
-    if (buffer_[read_ & mask_].header.type == kPresent) buffer_[read_ & mask_].picture.reset();
     ++read_;
-    read_gap_ = read_gap_ == capacity_ ? 0 : read_gap_ + 1;
     tail_.store(read_, std::memory_order_release);
     if (producer_waiting_.load(std::memory_order_relaxed)) [[unlikely]] wake_producer();
 }
