@@ -502,3 +502,22 @@ gate flags a p95 regression only if every fresh matched pair (A/B then
 B/A) exceeds both the selected relative limit and 0.15 ms per frame in
 recording-thread CPU or GPU submission time. It does not fix a specific
 number of Vulkan passes in the correctness oracle.
+
+For a GPU work comparison without clocks, add `--gpu-work-only` and omit
+`--queue-timestamps`, `--max-regression` and the timing sample options.
+This runs the same scenes through the selected Vulkan adapter and reports
+four steady-state frames per revision. It uses hardware Vulkan by default;
+`--software-vulkan` also works for comparing the command stream, but can
+select a different renderer path if its features differ from the hardware.
+For indirect draws it reads the device-generated active draw records and
+vertex × instance counts, not the maximum argument capacity.
+
+`battle-gpu-work.json` reports before → after separately for render passes,
+draws, vertex inputs, compute workgroups (with World culling labeled), and
+logical copy volume. The observation readbacks are excluded. Copy texels
+count image-to-image commands; copy bytes are logical payload for RGBA8,
+raw Z and D32 attachments, not bandwidth. Vertex inputs are not shader
+invocations, workgroups may run different shaders, and the report does not
+estimate ALU instructions, VRAM traffic, hardware time or FPS. Pixel and
+depth agreement is required; the command counts are diagnostics, not
+assertions about the renderer's architecture.

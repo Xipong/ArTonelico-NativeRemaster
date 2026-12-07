@@ -1,7 +1,47 @@
 // Fixed stress reconstructions, not captures of projection or battle state.
 // Render original World particles and an arena-sized ordered feedback stack.
 namespace pc_material_test {
-void battle_effects_bench(std::string_view workload,const char *image_file,unsigned warmup,unsigned samples) {
+// Read the actual non-indexed draw arguments produced by the device.
+// Probe copies are appended after this frame's draws, outside the counters.
+void read_battle_indirect(At1VkEncoder encoder,std::span<const IndirectCall> calls,BattleGpuWork &work) {
+    if (calls.empty()) {submit(encoder);return;}
+    std::uint64_t size=0;
+    for (const auto &call:calls) {
+        need(call.encoder==encoder,"indirect observation crossed an encoder boundary");
+        size+=(4ull*call.capacity+bool(call.counts))*sizeof(std::uint32_t);
+    }
+    const auto output=gpu::make_buffer(size,At1VkBufferUsage_CopyDst|At1VkBufferUsage_CopySrc);
+    std::uint64_t offset=0;
+    for (const auto &call:calls) {
+        const auto bytes=4ull*call.capacity*sizeof(std::uint32_t);
+        at1VkEncoderCopyBufferToBuffer(encoder,call.arguments,call.offset,output,offset,bytes);
+        offset+=bytes;
+        if (call.counts) {
+            at1VkEncoderCopyBufferToBuffer(encoder,call.counts,call.count_offset,output,offset,sizeof(std::uint32_t));
+            offset+=sizeof(std::uint32_t);
+        }
+    }
+    submit(encoder);
+    std::vector<std::uint32_t> words(size/sizeof(std::uint32_t));
+    need(read_replay_buffer(output,size,words.data()),"read battle indirect arguments");
+    at1VkBufferRelease(output);
+    std::size_t first=0;
+    for (const auto &call:calls) {
+        const auto end=first+4ull*call.capacity;
+        const auto draw_count=call.counts ? words[end] : call.capacity;
+        need(draw_count<=call.capacity,"draw count exceeds reserved arguments");
+        for (unsigned i=0;i<draw_count;++i) {
+            const auto arg=first+4ull*i;
+            const auto vertices=std::uint64_t(words[arg])*words[arg+1];
+            work.indirect_records+=vertices!=0;
+            work.indirect_vertices+=vertices;
+        }
+        first=end+bool(call.counts);
+    }
+}
+
+void battle_effects_bench(std::string_view workload,const char *image_file,unsigned warmup,unsigned samples,
+                          bool count_work=false,bool copy_control=false) {
     constexpr unsigned w=2560,h=1440,tex=128,sx=w/width,sy=h/height;
     const bool particles=workload=="hypnos-particles";
     need(particles || workload=="arena-feedback","unknown battle effect workload");
@@ -77,7 +117,7 @@ void battle_effects_bench(std::string_view workload,const char *image_file,unsig
     }
 
     std::uint64_t frame=0;
-    const auto render_frame=[&] {
+    const auto record_frame=[&] {
         blocker.source.frame=++frame;
         queue(blocker);
         for (auto &effect:effects) {
@@ -88,13 +128,59 @@ void battle_effects_bench(std::string_view workload,const char *image_file,unsig
             camera.view[3][0]=float(frame%4)*.5f;
             queue(effect);
         }
-        submit(encode());
+        return encode();
     };
+    const auto render_frame=[&] {submit(record_frame());};
     if (samples) {
         measure_world_frames(warmup,samples,count+1,material_count,workload,render_frame);
         return;
     }
-    for (unsigned i=0;i<4;++i)render_frame();
+    constexpr unsigned frames=4;
+    for (unsigned i=0;i<frames;++i)render_frame();
+    if (count_work) {
+        fence();
+        At1VkTexture scratch{};
+        if (copy_control) {
+            auto d=AT1_VK_TEXTURE_DESCRIPTOR_INIT;
+            d.size={w,h,1};d.format=At1VkTextureFormat_RGBA8Unorm;d.usage=At1VkTextureUsage_CopyDst|At1VkTextureUsage_CopySrc;
+            scratch=at1VkDeviceCreateTexture(g_device,&d);
+            need(scratch,"allocate positive-control copy destination");
+        }
+        BattleGpuWork total;
+        for (unsigned i=0;i<frames;++i) {
+            BattleGpuWork frame_work;
+            std::vector<IndirectCall> calls;
+            capture_indirect_calls=&calls;
+            battle_gpu_work=&frame_work;
+            const auto encoder=record_frame();
+            if (scratch) {
+                auto src=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;src.texture=SC.gen->color;
+                auto dst=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;dst.texture=scratch;
+                const At1VkExtent3D extent{w,h,1};
+                at1VkEncoderCopyTextureToTexture(encoder,&src,&dst,&extent);
+            }
+            capture_indirect_calls=nullptr;
+            battle_gpu_work=nullptr;
+            need(calls.size()==frame_work.indirect_calls,"battle indirect calls must all have recorded arguments");
+            const auto before=last_submission;
+            read_battle_indirect(encoder,calls,frame_work);
+            need(last_submission>before,"battle GPU-work frame did not submit");
+            // Only the renderer submit itself; readback is not workload.
+            frame_work.submits=1;
+            total+=frame_work;
+        }
+        fence();
+        if (scratch) at1VkTextureRelease(scratch);
+        std::cout<<"BATTLE_GPU_WORK frames="<<frames<<" submits="<<total.submits
+                 <<" passes="<<total.passes<<" rectangle_clears="<<total.rectangle_clears
+                 <<" direct_draws="<<total.direct_draws<<" direct_vertices="<<total.direct_vertices
+                 <<" indirect_calls="<<total.indirect_calls<<" indirect_records="<<total.indirect_records
+                 <<" indirect_vertices="<<total.indirect_vertices
+                 <<" dispatches="<<total.dispatches<<" workgroups="<<total.workgroups
+                 <<" cull_workgroups="<<total.cull_workgroups<<" image_copies="<<total.image_copies
+                 <<" copied_texels="<<total.copied_texels<<" attachment_copy_bytes="<<total.attachment_copy_bytes
+                 <<" buffer_copy_bytes="<<total.buffer_copy_bytes<<'\n';
+    }
     const auto pixels=read(at1VkBeginEncoding(g_device),SC.gen->color,SC.gen->depth,w,h);
     std::size_t changed=0,covered=0;
     for (unsigned y=0;y<h;++y) for (unsigned x=0;x<w;++x) {

@@ -25,6 +25,34 @@ sys.path.insert(0, str(ROOT / 'tools'))
 from build_vulkan import fixture_library_digest
 
 BATTLE_SCENES = ('hypnos-particles', 'arena-feedback')
+GPU_WORK_KEYS = frozenset("""
+    submits passes rectangle_clears direct_draws direct_vertices indirect_calls indirect_records
+    indirect_vertices dispatches workgroups cull_workgroups image_copies copied_texels
+    attachment_copy_bytes buffer_copy_bytes
+""".split())
+
+
+def gpu_work_counts(stdout, frames):
+    lines = [line for line in stdout.splitlines() if line.startswith('BATTLE_GPU_WORK ')]
+    if len(lines) != 1:
+        raise ValueError('Expected exactly one GPU work receipt')
+    pairs = [part.split('=', 1) for part in lines[0].split()[1:]]
+    counts = {key: int(count) for key, count in pairs}
+    if (len(pairs) != len(counts) or set(counts) != GPU_WORK_KEYS | {'frames'} or
+        counts.pop('frames') != frames or any(n < 0 for n in counts.values()) or
+        counts['submits'] != frames or not counts['passes'] or
+        not counts['direct_vertices'] + counts['indirect_vertices'] or
+        counts['cull_workgroups'] > counts['workgroups']):
+        raise ValueError('Incomplete or inconsistent GPU work receipt')
+    counts['vertex_inputs'] = counts['direct_vertices'] + counts['indirect_vertices']
+    return counts
+
+
+def gpu_work_delta(before, after):
+    if set(before) != set(after):
+        raise ValueError('GPU work counter sets differ')
+    return {key: dict(before=a, after=b, delta=b-a, percent_change=((b-a)*100/a if a else None))
+            for key, a in sorted(before.items()) for b in (after[key],)}
 
 
 def regression_legs(before, after, *, ratio, floor_ms):
@@ -84,9 +112,13 @@ def main():
     parser.add_argument('--samples', type=int, default=3)
     parser.add_argument('--repeats', type=int, default=2, help='fresh processes; alternate A/B then B/A')
     parser.add_argument('--battle-effects', action='store_true', help='run both QHD battle stress reconstructions')
+    parser.add_argument('--gpu-work-only', action='store_true',
+                        help='compare renderer command sizes and GPU-produced arguments, without timing')
     parser.add_argument('--effect-data', type=Path, help='optional retail install for pinned Hypnos TIM2 materials')
     parser.add_argument('--max-regression', type=float, help='hardware only: fail when paired p95 grows by this fraction')
     args = parser.parse_args()
+    if args.gpu_work_only and (not args.battle_effects or args.queue_timestamps or args.max_regression is not None):
+        parser.error('--gpu-work-only requires --battle-effects, without time-based options')
     if args.effect_data and not args.battle_effects:
         parser.error('--effect-data requires --battle-effects')
     if args.max_regression is not None and (
@@ -141,6 +173,13 @@ def main():
                   scenes=scenes, texture_inputs=texture_inputs,
                   sources={}, pixels=[], measurements=[])
     binaries = {}
+    if args.gpu_work_only:
+        for key in ('metric', 'timing_runs', 'warmup_batches', 'timed_batches', 'iterations_per_batch', 'measurements'):
+            del report[key]
+        report['gpu_work'] = []
+        report['mode'] = 'gpu-work-only'
+        report['counted_frames'] = 4
+    work_adapter = None
     for revision in revisions:
         source = out / revision[:12]
         source.mkdir()
@@ -168,8 +207,8 @@ def main():
         runtime.mkdir(mode=0o700)
         run_env = env | {'XDG_RUNTIME_DIR': str(runtime), 'XDG_CACHE_HOME': str(runtime / 'cache')}
         for scene in scenes:
-            case = ['battle-effects-bench', scene, image] if args.battle_effects else [
-                'native-pc-world-pixels', str(args.instances)]
+            case = ['battle-effects-work' if args.gpu_work_only else 'battle-effects-bench', scene, image] if (
+                args.battle_effects) else ['native-pc-world-pixels', str(args.instances)]
             result = run([str(binary), *case], cwd=source, env=run_env,
                          log=source / f'{scene}-pixels.log', timeout=600)
             receipt = next((line for line in result.stdout.splitlines() if line.startswith('WORLD_PIXELS ')), None)
@@ -178,6 +217,21 @@ def main():
                 raise RuntimeError(f'{scene} color or depth mismatch at {revision}')
             report['pixels'].append(dict(revision=revision, scene=scene, qhd_attachments=receipt,
                                          binary_sha256=digest(binary.read_bytes()), receipt=result.stdout.splitlines()))
+            if args.gpu_work_only:
+                identity = next((line for line in result.stderr.splitlines() if line.startswith('[gpu] Vulkan:')), '')
+                if not identity or (work_adapter is not None and work_adapter != identity):
+                    raise RuntimeError('Missing or changed Vulkan adapter identity')
+                work_adapter = identity
+                report['gpu_work'].append(dict(revision=revision, scene=scene, adapter=identity,
+                                               counts=gpu_work_counts(result.stdout, report['counted_frames'])))
+    if args.gpu_work_only:
+        report['comparison'] = [{
+            'scene': scene,
+            'metrics': gpu_work_delta(*(row['counts'] for row in report['gpu_work'] if row['scene'] == scene))
+        } for scene in scenes]
+        (out / 'battle-gpu-work.json').write_text(json.dumps(report, indent=2) + '\n')
+        print(json.dumps(report['comparison'], indent=2))
+        return
     adapter = None
     workloads = {}
     for repeat in range(args.repeats):
