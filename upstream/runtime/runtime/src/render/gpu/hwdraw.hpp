@@ -356,6 +356,7 @@ struct VisualPublication {
 // Visual evaluation is always active. Reset only at an owner/device boundary.
 void scene_visual_reset() noexcept;
 void scene_visual_audit(std::uint64_t picture) noexcept;
+void scene_close_visual_roster(std::int64_t game_time_ns);
 [[nodiscard]] std::optional<VisualPublication> take_visual_scene(std::uint64_t picture,std::uint64_t layout,std::int64_t game_time_ns);
 // This is the encoder callback width, not the per-submit admission limit.
 // The consumer hands over only a contiguous run with the same callback,

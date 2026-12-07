@@ -1704,7 +1704,8 @@ void publish(std::optional<hw::VisualPublication> publication) {
              publication ? publication->continuity : 0,publication && publication->target ? publication->target->generation() : 0,
              scene_trace::ns(publication ? publication->fixed_sample_ns.value_or(-1) : -1),
              publication && publication->source_pixels_current});
-    if (publication && publication->scene) {
+    const bool physical_only=!publication || !publication->scene;
+    if (!physical_only) {
         if (!output) output=std::make_unique<VisualSceneOutput>(g_device,LiveSubmissions::limit);
         fixed_scene_time=publication->fixed_sample_ns;
         g_scene_texture.content=publication->source_content;
@@ -1739,6 +1740,8 @@ void publish(std::optional<hw::VisualPublication> publication) {
         g_scene_texture.group.reset(make_blit_group(source.color));
         if (!g_scene_texture.group) throw std::runtime_error("cannot sample sealed native surface");
     }
+    if (physical_only && source.owner && source.color && source.generation)
+        hw::scene_close_visual_roster(g_picture.publication.time_ns);
 }
 } // namespace visual
 
