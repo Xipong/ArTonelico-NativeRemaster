@@ -212,6 +212,23 @@ void guards() {
     seed(true);initialize();assert(images.size()==2 && images.front().format==0 && !graphics_calls);
     palette_failed=false;
     seed(true);initialize();clear_events();
+    const auto live=cache::image(true);
+    auto copy=std::vector<std::uint8_t>(live.pixels.begin(),live.pixels.end());
+    at1_tim2_transfer::Upload saved{live.source,live.width,live.height,live.format,copy};
+    assert(cache::matches_saved_image(saved));
+    copy[3]^=0x11;
+    assert(!cache::matches_saved_image(saved));
+    copy[3]^=0x11;
+    auto other=saved;other.source.object=descriptor;
+    assert(!cache::matches_saved_image(other));
+    st32(descriptor+100,palettes+16);
+    assert(!cache::matches_saved_image(saved));st32(descriptor+100,palettes);
+    auto old_font=cache::image(false);
+    std::vector<std::uint8_t> snapshot(old_font.pixels.begin(),old_font.pixels.end());
+    old_font.pixels=snapshot;
+    assert(cache::matches_saved_image(old_font));
+    st8(pixels+33,ld8(pixels+33)^0x7f);
+    assert(!cache::matches_saved_image(old_font) && cache::matches_saved_image(saved));
     for(const auto &source:cache::sources) {
         const auto original=ld8(source.first);st8(source.first,original^1);
         refuses([&]{cache::require_source(static_cast<cache::Author>(&source-cache::sources));});

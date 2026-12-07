@@ -461,12 +461,29 @@ struct MemoryState:ps2::state::Stream {
 void checkpoint() {
     reset();const auto original=colors(32,0x80315273u),changed=colors(32,0x807b29d1u);
     publish({object,0,0},PSMCT32,8,4,original);image({object,0,0},PSMCT32,0);
-    const auto before=pixels();MemoryState saved(true);image_state(saved);surface_state(saved);
+    // One bank is revoked by the producer while the renderer still owns the
+    // preceding version. Other banks of the same object retain admission.
+    using namespace ps2::at1_tim2_transfer;
+    const SourceIdentity main_image{object,0,0},revoked{object+320,0,0},bank{object+320,1,3};
+    publish({revoked.object,0,0},PSMCT32,8,4,changed);
+    publish({bank.object,1,3},PSMCT32,8,4,original);
+    Publications receipts;
+    const auto bytes=payload(original,PSMCT32);
+    receipts.remember({main_image,8,4,PSMCT32,bytes});
+    receipts.remember({revoked,8,4,PSMCT32,bytes});
+    receipts.remember({bank,8,4,PSMCT32,bytes});
+    receipts.objects.at(revoked.object).invalidate(0);
+    const auto before=pixels();MemoryState saved(true);image_state(saved,&receipts);surface_state(saved);
     publish({object,0,0},PSMCT32,8,4,changed);image({object,0,0},PSMCT32,0);wait_idle();
-    MemoryState restored(false);restored.data=saved.data;image_state(restored);surface_state(restored);
+    receipts={};
+    receipts.remember({revoked,8,4,PSMCT32,bytes});
+    MemoryState restored(false);restored.data=saved.data;image_state(restored,&receipts);surface_state(restored);
+    need(receipts.contains(main_image) && !receipts.contains(revoked) && receipts.contains(bank),
+         "checkpoint conflated a resident revision and an admitted source");
     need(restored.at==restored.data.size(),"native state framing mismatch");
     need(pixels()==before,"native checkpoint changed color surface");
     image({object,0,0},PSMCT32,16);const auto got=pixels();rectangle(got,original,16);
+    image({revoked.object,0,0},PSMCT32,32);rectangle(pixels(),changed,32);
     // The native registry round-trip has no physical placement to reconstruct.
     MemoryState again(true);image_state(again);need(again.data.size()<4096,"small native image checkpoint grew a memory arena");
 }
