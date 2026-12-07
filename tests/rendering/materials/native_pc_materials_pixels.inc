@@ -2934,39 +2934,39 @@ void measure_world_frames(unsigned warmup,unsigned samples,unsigned instances,un
         <<" raster_draws="<<world_raster_draws<<" passes="<<world_passes
         <<" field_passes="<<world_field_passes<<" dispatches="<<world_compute_dispatches
         <<" pc_material_draws="<<pc_material_draws<<'\n';
+    const auto cpu_time=[] {
+        timespec stamp{};
+        need(clock_gettime(CLOCK_THREAD_CPUTIME_ID,&stamp)==0,"World recording thread CPU clock");
+        return stamp.tv_sec*1000.+stamp.tv_nsec/1e6;
+    };
+    using Ms=std::chrono::duration<double,std::milli>;
+    struct FrameTiming {
+        At1VkSubmissionIndex first{},last{};
+        double wall_ms{},cpu_ms{};
+    };
     for(unsigned i=0;i<samples;++i) {
-        const auto cpu_time=[] {
-            timespec stamp{};
-            need(clock_gettime(CLOCK_THREAD_CPUTIME_ID,&stamp)==0,"World recording thread CPU clock");
-            return stamp.tv_sec*1000.+stamp.tv_nsec/1e6;
-        };
-        const auto before_submission=last_submission;
-        using Ms=std::chrono::duration<double,std::milli>;
-        const auto start_cpu=cpu_time();
-        const auto start=std::chrono::steady_clock::now();
-        auto previous=start;
-        auto previous_cpu=start_cpu;
-        std::array<double,batch> frame_wall{},frame_cpu{};
-        for(unsigned j=0;j<batch;++j) {
+        std::array<FrameTiming,batch> frames{};
+        const auto batch_start=std::chrono::steady_clock::now();
+        for(auto &frame:frames) {
+            frame.first=last_submission+1;
+            const auto start_cpu=cpu_time();
+            const auto start=std::chrono::steady_clock::now();
             render_frame();
-            if(scene!="dense") {
-                const auto now=std::chrono::steady_clock::now();
-                const auto cpu=cpu_time();
-                frame_wall[j]=Ms(now-previous).count();frame_cpu[j]=cpu-previous_cpu;
-                previous=now;previous_cpu=cpu;
-            }
+            const auto submitted=std::chrono::steady_clock::now();
+            frame.cpu_ms=cpu_time()-start_cpu;
+            frame.wall_ms=Ms(submitted-start).count();
+            frame.last=last_submission;
+            need(frame.last>=frame.first,"World frame must submit");
         }
-        const auto submitted=std::chrono::steady_clock::now();
-        const auto cpu_ms=cpu_time()-start_cpu;fence();
+        const auto fence_start=std::chrono::steady_clock::now();
+        fence();
         const auto completed=std::chrono::steady_clock::now();
-        std::cout<<"WORLD_RANGE "<<(before_submission+1)<<" "<<last_submission<<'\n';
-        if(scene!="dense") {
-            need(last_submission-before_submission==batch,"one renderer submission per battle benchmark frame");
-            for(unsigned j=0;j<batch;++j)
-                std::cout<<"WORLD_FRAME "<<(before_submission+j+1)<<' '<<frame_wall[j]<<' '<<frame_cpu[j]<<'\n';
-        }
-        std::cout<<"WORLD_SAMPLE "<<Ms(submitted-start).count()/batch<<' '<<Ms(completed-start).count()/batch
-            <<' '<<cpu_ms/batch<<'\n';
+        // Keep logging outside the measured frame and the four-frame batch.
+        for(const auto &frame:frames)
+            std::cout<<"WORLD_FRAME "<<frame.first<<' '<<frame.last<<' '
+                <<frame.wall_ms<<' '<<frame.cpu_ms<<'\n';
+        std::cout<<"WORLD_BATCH "<<batch<<' '<<Ms(completed-batch_start).count()
+            <<' '<<Ms(completed-fence_start).count()<<'\n';
     }
     at1VkFinishQueueTiming(g_device);
 }

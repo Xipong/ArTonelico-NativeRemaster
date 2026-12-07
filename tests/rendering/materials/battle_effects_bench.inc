@@ -43,7 +43,8 @@ void read_battle_indirect(At1VkEncoder encoder,std::span<const IndirectCall> cal
 void battle_effects_bench(std::string_view workload,const char *image_file,unsigned warmup,unsigned samples,
                           bool count_work=false,bool copy_control=false) {
     constexpr unsigned w=2560,h=1440,tex=128,sx=w/width,sy=h/height;
-    const bool particles=workload=="hypnos-particles";
+    // Shurelia's Hymnos in the opening Elma-2 battle inspires this synthetic stress scene.
+    const bool particles=workload=="hymnos-particles";
     need(particles || workload=="arena-feedback","unknown battle effect workload");
     initialize(PSMCT24,w,h,PSMZ16S);
     need(at1VkTextureGetWidth(SC.gen->color)==w && at1VkTextureGetHeight(SC.gen->color)==h,

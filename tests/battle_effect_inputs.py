@@ -1,4 +1,4 @@
-"""Extract only the two pinned retail Hypnos materials, locally."""
+"""Extract only the two pinned retail Hymnos materials, locally."""
 from hashlib import sha256
 from pathlib import Path
 import struct

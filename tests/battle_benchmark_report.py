@@ -1,41 +1,80 @@
 """One report for CPU, Vulkan, completed batches and actual renderer work."""
 import math
-import re
 from collections import Counter
+from statistics import median
 
 
 def frame_rows(output, batch, sample_batches):
-    ranges = [(int(a), int(b)) for a, b in re.findall(r'^WORLD_RANGE (\d+) (\d+)$', output, re.M)]
-    wanted = [i for a, b in ranges for i in range(a, b+1)]
-    found = [(int(n), float(w), float(c)) for n, w, c in
-             re.findall(r'^WORLD_FRAME (\d+) (\S+) (\S+)$', output, re.M)]
-    if (len(ranges) != sample_batches or any(b-a+1 != batch for a, b in ranges) or
-        len(wanted) != len(set(wanted)) or [n for n, _, _ in found] != wanted or
-        any(not (math.isfinite(w) and math.isfinite(c) and w > 0 and c >= 0) for _, w, c in found)):
+    rows = []
+    for line in output.splitlines():
+        if not line.startswith('WORLD_FRAME '):
+            continue
+        _, first, last, wall, cpu = line.split()
+        first, last = int(first), int(last)
+        wall, cpu = float(wall), float(cpu)
+        if (first < 1 or last < first or (rows and first != rows[-1]['last_submit']+1)
+                or not math.isfinite(wall) or wall <= 0 or not math.isfinite(cpu) or cpu < 0):
+            raise ValueError('Missing or inconsistent per-frame CPU receipt')
+        rows.append(dict(first_submit=first, last_submit=last,
+                         encode_submit_wall_ms=wall, recording_cpu_ms=cpu))
+    if len(rows) != batch*sample_batches:
         raise ValueError('Missing or inconsistent per-frame CPU receipt')
-    return [dict(ticket=n, encode_submit_wall_ms=w, recording_cpu_ms=c) for n, w, c in found]
+    return rows
+
+
+def batch_rows(output, batch, sample_batches):
+    rows = []
+    for line in output.splitlines():
+        if not line.startswith('WORLD_BATCH '):
+            continue
+        _, count, elapsed, wait = line.split()
+        elapsed, wait = float(elapsed), float(wait)
+        if (int(count) != batch or not math.isfinite(elapsed) or not math.isfinite(wait)
+                or not 0 <= wait <= elapsed or elapsed <= 0):
+            raise ValueError('Malformed World batch timing')
+        rows.append(dict(queue_completed_ms=elapsed/batch, completion_fence_wait_ms=wait/batch))
+    if len(rows) != sample_batches:
+        raise ValueError('Missing World batch timing samples')
+    return rows
 
 
 def timing_values(legs):
     batches = [sample for leg in legs for sample in leg['samples']]
     frames = [frame for leg in legs for frame in leg['frames']]
-    return {
+    values = {
         'recording_cpu_ms': [f['recording_cpu_ms'] for f in frames],
         'encode_submit_wall_ms': [f['encode_submit_wall_ms'] for f in frames],
         'vulkan_submission_ms': [t for leg in legs for t in leg['vulkan_frames_ms']],
         'completion_wall_ms_per_frame_from_batch': [b['queue_completed_ms'] for b in batches],
         'fence_wait_ms_per_frame_from_batch': [b['completion_fence_wait_ms'] for b in batches],
     }
+    return {key: series for key, series in values.items() if series}
 
 
 def summarize(values, multiplier=1):
-    if not values:
-        raise ValueError('Empty timing series')
+    if not values or any(not math.isfinite(v) or v < 0 for v in values):
+        raise ValueError('Empty or invalid timing series')
     sorted_values = sorted(values)
     return dict(samples=len(values), total_ms=math.fsum(values)*multiplier,
-                p50=sorted_values[math.ceil(.50*len(values))-1],
+                mean=math.fsum(values)/len(values), p50=median(sorted_values),
                 p95=sorted_values[math.ceil(.95*len(values))-1],
                 p99=sorted_values[math.ceil(.99*len(values))-1], maximum=sorted_values[-1])
+
+
+def timing_regressions(scene, before, after, fraction):
+    """One coarse threshold for actual frame timings and batch throughput."""
+    regressions = []
+    for metric, old in before.items():
+        new = after[metric]
+        # Residual fence wait alone can grow when CPU and device overlap changes.
+        keys = ('p50',) if metric == 'completion_wall_ms_per_frame_from_batch' else (
+            () if metric.endswith('_from_batch') else ('p50', 'p95', 'maximum'))
+        for key in keys:
+            a, b = old[key], new[key]
+            if a > 0 and b >= a*(1+fraction) and b-a >= .1:
+                regressions.append(dict(scene=scene, metric=metric, statistic=key,
+                                        before_ms=a, after_ms=b, percent_change=(b/a-1)*100))
+    return regressions
 
 
 def summarize_report(report):
@@ -73,7 +112,7 @@ def summary_markdown(report):
     both = report['battle_summary'][-1]
     a, b = both['baseline'], both['candidate']
     text = [
-        '# Battle benchmark: Hypnos and arena',
+        '# Battle effects benchmark',
         '',
         f"Adapter: {report['measurements'][0]['adapter'].removeprefix('[gpu] Vulkan: ')}",
         f"Full test wall time: {report['test_wall_s']:.1f} s, including building both versions.",
@@ -93,7 +132,7 @@ def summary_markdown(report):
     labels = {
         'recording_cpu_ms': 'Recording-thread CPU',
         'encode_submit_wall_ms': 'Encode/submit wall',
-        'vulkan_submission_ms': 'Vulkan timestamp interval',
+        'vulkan_submission_ms': 'Device execution per frame (Vulkan timestamps)',
         'completion_wall_ms_per_frame_from_batch': 'Batch completion / frames',
         'fence_wait_ms_per_frame_from_batch': 'Batch fence wait / frames',
     }
@@ -103,13 +142,22 @@ def summary_markdown(report):
             compare(f'{label} {q} (ms)', a['time'][key][q], b['time'][key][q], 3)
     for key in a['gpu_work']:
         compare(key.replace('_', ' '), a['gpu_work'][key], b['gpu_work'][key], 0)
-    text += ['', '## Per-scene p95', '',
-             '| Scene | Recording CPU (ms) | Vulkan interval (ms) |',
-             '|---|---:|---:|']
     for scene in report['battle_summary'][:-1]:
-        pairs = [' → '.join(f"{scene[side]['time'][metric]['p95']:.3f}" for side in ('baseline', 'candidate'))
-                 for metric in ('recording_cpu_ms', 'vulkan_submission_ms')]
-        text.append(f"| {scene['scene']} | {pairs[0]} | {pairs[1]} |")
+        left, right = scene['baseline'], scene['candidate']
+        text += ['', f"## {scene['scene']}", '',
+                 '| Metric | Baseline | Candidate | Change |',
+                 '|---|---:|---:|---:|']
+        for key, label in labels.items():
+            for q in ('p50', 'p95', 'p99', 'maximum'):
+                compare(f'{label} {q} (ms)', left['time'][key][q], right['time'][key][q], 3)
+        for key in left['gpu_work']:
+            compare(key.replace('_', ' '), left['gpu_work'][key], right['gpu_work'][key], 0)
+    if report['regressions']:
+        text += ['', '## Large timing regressions', '']
+        for row in report['regressions']:
+            text.append(f"- {row['scene']} / {row['metric']} {row['statistic']}: "
+                        f"{row['before_ms']:.3f} → {row['after_ms']:.3f} ms "
+                        f"({row['percent_change']:+.1f}%)")
     text += ['', 'CPU and Vulkan are separate runs and cannot be added into one frame time.',
              'The fence and completion percentiles are over batch averages, not individual frames.',
              'GPU counters are command/work quantities, not instructions or VRAM traffic.',

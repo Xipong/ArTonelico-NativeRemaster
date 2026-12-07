@@ -3,8 +3,8 @@
 
 Each binary uses the same pixel oracle/test harness and -O2 production sources.
 Pixel and depth checks precede timing. The benchmark measures recording-thread CPU,
-encode/submit wall and completion-fence wait. Optional Vulkan queue timestamps
-cover the same four submissions in each timed batch.
+encode/submit wall and Vulkan execution intervals per frame. Completion and
+fence wait are measured separately as four-frame batch throughput.
 """
 import argparse
 import hashlib
@@ -24,9 +24,11 @@ ROOT = Path(__file__).resolve().parents[1]
 RUNNER = Path('tests/rendering/presentation/run_native_motion_prefix_vulkan.py')
 sys.path.insert(0, str(ROOT / 'tools'))
 from build_vulkan import fixture_library_digest
-from battle_benchmark_report import frame_rows, summarize_report, summary_markdown
+from battle_benchmark_report import (frame_rows, batch_rows, timing_values, summarize,
+                                     summarize_report, summary_markdown, timing_regressions)
 
-BATTLE_SCENES = ('hypnos-particles', 'arena-feedback')
+BATTLE_SCENES = ('hymnos-particles', 'arena-feedback')
+DEFAULT_REGRESSION = .5
 GPU_WORK_KEYS = frozenset("""
     submits passes rectangle_clears direct_draws direct_vertices indirect_calls indirect_records
     indirect_vertices dispatches workgroups cull_workgroups image_copies copied_texels
@@ -57,14 +59,6 @@ def gpu_work_delta(before, after):
             for key, a in sorted(before.items()) for b in (after[key],)}
 
 
-def regression_legs(before, after, *, ratio, floor_ms):
-    """Report a regression only if every fresh, order-balanced pair exceeds both limits."""
-    if len(before) != len(after) or len(before) < 2:
-        raise ValueError('Need at least two matched A/B pairs for a timing gate')
-    return all(b > 0 and a / b >= ratio and a - b >= floor_ms
-               for b, a in zip(before, after, strict=True))
-
-
 def digest(data):
     return hashlib.sha256(data).hexdigest()
 
@@ -82,7 +76,7 @@ def run(command, *, cwd, env, log, timeout=300):
     return result
 
 
-def submission_times(stdout, stderr, batch, *, per_frame=False):
+def submission_times(stdout, stderr, batch, sample_batches):
     durations = {}
     for ticket, elapsed in re.findall(r'^\[at1-gpu-queue\] submit=(\d+) elapsed_ns=(\d+)$', stderr, re.M):
         index = int(ticket)
@@ -90,15 +84,14 @@ def submission_times(stdout, stderr, batch, *, per_frame=False):
             raise ValueError(f'Duplicate GPU timestamp for submission {index}')
         durations[index] = int(elapsed)
     result = []
-    for first, last in re.findall(r'^WORLD_RANGE (\d+) (\d+)$', stdout, re.M):
-        first, last = int(first), int(last)
-        if last - first + 1 != batch or any(i not in durations for i in range(first, last + 1)):
+    for frame in frame_rows(stdout, batch, sample_batches):
+        first, last = frame['first_submit'], frame['last_submit']
+        if any(i not in durations for i in range(first, last+1)):
             raise ValueError(f'Incomplete World submission timestamps for {first}..{last}')
-        values = [durations[i] / 1e6 for i in range(first, last + 1)]
-        if per_frame:
-            result.extend(values)
-        else:
-            result.append(math.fsum(values) / batch)
+        elapsed = sum(durations[i] for i in range(first, last+1))/1e6
+        if elapsed <= 0:
+            raise ValueError('Nonpositive Vulkan execution time')
+        result.append(elapsed)
     return result
 
 
@@ -114,30 +107,37 @@ def main():
     parser.add_argument('--cxx', default='g++')
     parser.add_argument('--vulkan-icd', default=os.environ.get('VK_DRIVER_FILES') or os.environ.get('VK_ICD_FILENAMES'))
     parser.add_argument('--software-vulkan', action='store_true')
-    parser.add_argument('--queue-timestamps', action='store_true', help='measure GPU timestamps on a timestamp-capable queue')
-    parser.add_argument('--warmup', type=int, default=1)
-    parser.add_argument('--samples', type=int, default=3)
+    parser.add_argument('--queue-timestamps', action=argparse.BooleanOptionalAction, default=None,
+                        help='per-frame Vulkan execution timestamps (on by default for battle timing)')
+    parser.add_argument('--warmup', type=int, default=1, help='four-frame warmup batches')
+    parser.add_argument('--samples', type=int, default=3, help='four-frame measured batches per run')
     parser.add_argument('--repeats', type=int, default=2, help='fresh processes; alternate A/B then B/A')
-    parser.add_argument('--battle-effects', action='store_true', help='run both QHD battle stress reconstructions')
+    parser.add_argument('--battle-effects', action='store_true', help='run QHD battle stress reconstructions')
+    parser.add_argument('--scene', choices=BATTLE_SCENES, action='append',
+                        help='select battle scene(s); default: all')
     parser.add_argument('--battle-report', action='store_true',
-                        help='one A/B report across both battle scenes: pixel checks, work and separate CPU/Vulkan timings')
+                        help='one A/B report across selected battle scenes: pixel checks, work and separate CPU/Vulkan timings')
     parser.add_argument('--gpu-work-only', action='store_true',
                         help='compare renderer command sizes and GPU-produced arguments, without timing')
-    parser.add_argument('--effect-data', type=Path, help='optional retail install for pinned Hypnos TIM2 materials')
-    parser.add_argument('--max-regression', type=float, help='hardware only: fail when paired p95 grows by this fraction')
+    parser.add_argument('--effect-data', type=Path, help='optional retail install for pinned Hymnos TIM2 materials')
+    parser.add_argument('--max-regression', type=float,
+                        help='fail on large timing growth by this fraction and at least 0.1 ms; otherwise warn at 50%%')
     args = parser.parse_args()
     if args.battle_report:
         args.battle_effects = args.queue_timestamps = True
+    if args.queue_timestamps is None:
+        args.queue_timestamps = args.battle_effects and not args.gpu_work_only
+    if args.scene and not args.battle_effects:
+        parser.error('--scene requires --battle-effects or --battle-report')
     count_gpu_work = args.gpu_work_only or args.battle_report
     if args.gpu_work_only and (not args.battle_effects or args.queue_timestamps or args.max_regression is not None):
         parser.error('--gpu-work-only requires --battle-effects, without time-based options')
     if args.effect_data and not args.battle_effects:
         parser.error('--effect-data requires --battle-effects')
     if args.max_regression is not None and (
-        not args.battle_effects or args.software_vulkan or not args.queue_timestamps or
-        args.repeats < 2 or args.samples < 20 or not math.isfinite(args.max_regression) or args.max_regression <= 0
+        not args.battle_effects or not math.isfinite(args.max_regression) or args.max_regression <= 0
     ):
-        parser.error('timing gate requires hardware battle effects, timestamps, >=2 pairs, >=20 samples and a positive fraction')
+        parser.error('timing gate requires --battle-effects and a positive fraction')
 
     if not 1 <= args.instances <= 2200:
         parser.error('instances must be in 1..2200')
@@ -153,7 +153,7 @@ def main():
     if out.is_relative_to(ROOT):
         parser.error('--out must be outside the source checkout')
     out.mkdir(parents=True, exist_ok=False)
-    scenes = BATTLE_SCENES if args.battle_effects else ('dense',)
+    scenes = tuple(dict.fromkeys(args.scene or BATTLE_SCENES)) if args.battle_effects else ('dense',)
     image = '-'
     texture_inputs = dict(kind='procedural') if args.battle_effects else None
     if args.effect_data:
@@ -179,7 +179,7 @@ def main():
                                    for p in harness_files))
     report = dict(revisions=revisions, harness_sha256=harness_hash,
                   vulkan_sha256={}, software_requested=args.software_vulkan,
-                  metric='milliseconds per World frame in a four-frame batch', queue_timestamps=args.queue_timestamps,
+                  metric='milliseconds per individual World frame; completion and fence are four-frame batch averages', queue_timestamps=args.queue_timestamps,
                   timing_runs="CPU host and Vulkan timestamp legs are separate", warmup_batches=args.warmup, timed_batches=args.samples, iterations_per_batch=4,
                   compiler=subprocess.check_output([args.cxx, '--version'], text=True),
                   scenes=scenes, texture_inputs=texture_inputs,
@@ -234,6 +234,10 @@ def main():
             result = stage('pixel_and_work' if count_gpu_work else 'pixels', revision, scene,
                            [str(binary), *case], cwd=source, env=run_env,
                            log=source / f'{scene}-pixels.log', timeout=600)
+            identity = next((line for line in result.stderr.splitlines() if line.startswith('[gpu] Vulkan:')), '')
+            if not identity or (work_adapter is not None and work_adapter != identity):
+                raise RuntimeError('Missing or changed Vulkan adapter identity')
+            work_adapter = identity
             receipt = next((line for line in result.stdout.splitlines() if line.startswith('WORLD_PIXELS ')), None)
             prior = next((row for row in report['pixels'] if row['scene'] == scene), None)
             if not receipt or (prior and receipt != prior['qhd_attachments']):
@@ -241,10 +245,6 @@ def main():
             report['pixels'].append(dict(revision=revision, scene=scene, qhd_attachments=receipt,
                                          binary_sha256=digest(binary.read_bytes()), receipt=result.stdout.splitlines()))
             if count_gpu_work:
-                identity = next((line for line in result.stderr.splitlines() if line.startswith('[gpu] Vulkan:')), '')
-                if not identity or (work_adapter is not None and work_adapter != identity):
-                    raise RuntimeError('Missing or changed Vulkan adapter identity')
-                work_adapter = identity
                 report['gpu_work'].append(dict(revision=revision, scene=scene, adapter=identity,
                                                counts=gpu_work_counts(result.stdout, report['counted_frames'])))
     if args.gpu_work_only:
@@ -273,8 +273,6 @@ def main():
                 if not identity or (adapter is not None and adapter != identity):
                     raise RuntimeError('Missing or changed Vulkan adapter identity')
                 adapter = identity
-                if args.max_regression is not None and "(software device)" in adapter:
-                    raise RuntimeError("Software Vulkan cannot qualify a hardware timing gate")
                 workload = next((line for line in result.stdout.splitlines() if line.startswith('WORLD_WORKLOAD ')), '')
                 if not workload or workloads.setdefault(scene, workload) != workload:
                     raise RuntimeError(f'Missing or changed authored workload for {scene}')
@@ -282,21 +280,10 @@ def main():
                 counts = {k: int(v) for k, v in (part.split('=', 1) for part in count_line.split()[1:])}
                 if counts.get('frames') != report['iterations_per_batch']:
                     raise RuntimeError('Missing separate World work counters')
-                rows = []
-                for line in result.stdout.splitlines():
-                    if line.startswith('WORLD_SAMPLE '):
-                        parts = line.split()
-                        rows.append(dict(host_encode_submit_ms=float(parts[1]), queue_completed_ms=float(parts[2]),
-                                         recording_thread_cpu_ms=float(parts[3])))
-                if len(rows) != args.samples or not workload or any(
-                        any(not math.isfinite(value) or value <= 0 for value in row.values()) or
-                        row['host_encode_submit_ms'] > row['queue_completed_ms'] for row in rows):
-                    raise RuntimeError('Missing or malformed World timing samples')
-                for row in rows:
-                    row['completion_fence_wait_ms'] = row['queue_completed_ms'] - row['host_encode_submit_ms']
                 frame_count = report['iterations_per_batch']
-                frames = frame_rows(result.stdout, frame_count, args.samples) if args.battle_report else []
-                durations, vulkan_frames = [], []
+                frames = frame_rows(result.stdout, frame_count, args.samples)
+                rows = batch_rows(result.stdout, frame_count, args.samples)
+                vulkan_frames = []
                 if args.queue_timestamps:
                     timed = stage('vulkan_timing', revision, scene, [str(binaries[revision]), *case], cwd=source,
                                 env=env | {'XDG_RUNTIME_DIR': str(runtime),
@@ -305,48 +292,29 @@ def main():
                                 log=source / f'{scene}-gpu-{repeat + 1}.log')
                     if identity not in timed.stderr.splitlines() or workload not in timed.stdout.splitlines():
                         raise RuntimeError('GPU run did not use the same adapter and workload')
-                    durations = submission_times(timed.stdout, timed.stderr, frame_count)
-                    if args.battle_report:
-                        vulkan_frames = submission_times(timed.stdout, timed.stderr, frame_count, per_frame=True)
-                        if len(vulkan_frames) != len(frames) or not all(v > 0 for v in vulkan_frames):
-                            raise RuntimeError('Missing per-frame Vulkan timestamps')
-                    # Independent runs: keep CPU and GPU samples in separate series,
-                    # not a purported decomposition of the same four frames.
-                    if len(durations) != len(rows) or not all(v > 0 for v in durations):
-                        raise RuntimeError('Missing GPU timing samples')
+                    vulkan_frames = submission_times(timed.stdout, timed.stderr, frame_count, args.samples)
+                    if len(vulkan_frames) != len(frames):
+                        raise RuntimeError('Missing per-frame Vulkan timestamps')
                 report['measurements'].append(dict(revision=revision, repeat=repeat + 1, scene=scene,
-                                                   adapter=identity, workload=workload, counts_per_batch=counts, samples=rows, gpu_submission_ms=durations,
+                                                   adapter=identity, workload=workload, counts_per_batch=counts, samples=rows,
                                                    frames=frames, vulkan_frames_ms=vulkan_frames))
                 (out / 'world-comparison.json').write_text(json.dumps(report, indent=2) + '\n')
-    def percentile(samples, fraction):
-        return sorted(samples)[math.ceil(len(samples)*fraction)-1]
-
     report['aggregate'] = []
     regressions = []
+    threshold = args.max_regression if args.max_regression is not None else DEFAULT_REGRESSION
     for scene in scenes:
-        legs = [[leg for leg in report['measurements'] if leg['scene'] == scene and leg['revision'] == rev]
-                for rev in revisions]
-        for revision, selected in zip(revisions, legs, strict=True):
-            samples = [sample for leg in selected for sample in leg['samples']]
-            series = {key: [sample[key] for sample in samples] for key in samples[0]}
-            if args.queue_timestamps:
-                series['gpu_submission_ms'] = [ms for leg in selected for ms in leg['gpu_submission_ms']]
-            report['aggregate'].append(dict(revision=revision, scene=scene, samples=len(samples), **{
-                key: {f'p{percent}': percentile(values, percent/100) for percent in (50, 95, 99)}
-                for key, values in series.items()}))
-        if args.max_regression is not None:
-            for metric in ('recording_thread_cpu_ms', 'gpu_submission_ms'):
-                def gate_series(leg):
-                    if args.battle_report:
-                        if metric == 'gpu_submission_ms':
-                            return leg['vulkan_frames_ms']
-                        return [row['recording_cpu_ms'] for row in leg['frames']]
-                    return leg['gpu_submission_ms'] if metric == 'gpu_submission_ms' else [
-                        row[metric] for row in leg['samples']]
-                values = [[percentile(gate_series(leg), .95) for leg in group] for group in legs]
-                if regression_legs(*values, ratio=1+args.max_regression, floor_ms=.15):
-                    regressions.append(dict(scene=scene, metric=metric, paired_p95_ms=values))
+        sides = []
+        for revision in revisions:
+            selected = [leg for leg in report['measurements']
+                        if leg['scene'] == scene and leg['revision'] == revision]
+            stats = {key: summarize(values, report['iterations_per_batch'] if key.endswith('_from_batch') else 1)
+                     for key, values in timing_values(selected).items()}
+            report['aggregate'].append(dict(revision=revision, scene=scene, time=stats))
+            sides.append(stats)
+        if args.battle_effects:
+            regressions.extend(timing_regressions(scene, *sides, threshold))
     report['regressions'] = regressions
+    report['regression_fraction'] = threshold if args.battle_effects else None
     report['test_wall_s'] = time.perf_counter()-test_start
     if args.battle_report:
         report['battle_summary'] = summarize_report(report)
@@ -357,7 +325,9 @@ def main():
         print(json.dumps(report['aggregate'], indent=2))
     (out / 'world-comparison.json').write_text(json.dumps(report, indent=2) + '\n')
     if regressions:
-        raise SystemExit('Matched battle-effect timing regression: ' + json.dumps(regressions))
+        print('Large timing regressions: ' + json.dumps(regressions, indent=2))
+        if args.max_regression is not None:
+            raise SystemExit('Battle-effect timing regression')
 
 
 if __name__ == '__main__':
