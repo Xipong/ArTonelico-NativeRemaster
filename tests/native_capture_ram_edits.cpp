@@ -42,4 +42,12 @@ int main() {
     assert(!captured_backdrop(resources,base));
     fill_ram(at+rgb_bytes-2,45,2);
     assert(captured_backdrop(resources,base)==raster);
+
+    prepared_band={{raster,0,0},0x5000,0x6000};
+    const auto queued=prepared_band.source;
+    surface_pixels.read(at);
+    assert(surface_pixels.words);
+    retire_capture();
+    assert(!captured_backdrop(resources,base) && !prepared_band.source && !surface_pixels.words);
+    assert(queued.raster==raster);
 }

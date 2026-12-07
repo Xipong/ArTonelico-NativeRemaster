@@ -219,11 +219,19 @@ struct SurfacePixels {
 };
 inline SurfacePixels surface_pixels;
 
+// Queued draws retain their own immutable operands. A checkpoint replacement
+// can restore the same stack and source addresses with different pixels.
+inline void retire_capture() {
+    backdrop_capture={};
+    prepared_band={};
+    surface_pixels={};
+}
+
 inline void release(Cpu &c) {
     require_source();
     const auto consume=at1_tim2_transfer::retire.load(std::memory_order_acquire);
     if(!consume)throw std::runtime_error("Native backdrop retirement is not installed");
-    backdrop_capture={};prepared_band={};surface_pixels={};
+    retire_capture();
     at1_tim2_transfer::invalidate(descriptor);
     consume(c,descriptor);
 }

@@ -1,5 +1,6 @@
 #include "at1_geometry.hpp"
 #include "at1_display_source.hpp"
+#include "at1_backdrop_source.hpp"
 #include "at1_scene_capture.hpp"
 #include "at1_scene_lists.hpp"
 #include "at1_scene_registry.hpp"
@@ -651,6 +652,7 @@ void preflight_state_load(const std::uint8_t *data, std::size_t size) {
 // Only admitted transitions reach this boundary. A later partial restore and
 // its rollback each retire a host generation; guest time never identifies it.
 void retire_native_timeline(bool replacing_elf) {
+    at1_backdrop_source::retire_capture();
     at1_archive_io::reset();
     at1_movie_file::reset();
     at1_game_cadence::reset();
