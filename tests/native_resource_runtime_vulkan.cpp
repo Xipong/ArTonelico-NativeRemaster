@@ -334,6 +334,38 @@ void offscreen_surface() {
     std::vector<U> restored;
     need(read && read_native_surface_pixels(read.color,read.width,read.height,At1VkTextureAspect_All,restored),"restored offscreen pixels unavailable");
     need(restored==before,"offscreen state changed color samples");
+    // A strip latched this exact surface at 156C94. An interrupt can
+    // repaint its bank and retire the guest object before the last vertex.
+    namespace strip=ps2::projected_strip;
+    strip::Progress partial{};
+    partial.stack=0x4000;partial.record=0x6000;partial.count=1;
+    partial.texture=composite.texture;partial.lease=lease;
+    strip::save(7,std::move(partial));
+    ps2::renderer::render_surface(turn);
+    constexpr U second=0x8030b868u;
+    for(auto &v:fill.vertices)v.rgba=second;
+    ps2::renderer::render_screen(fill);
+    target::retire(lease->object);
+    ps2::state::Writer parked;
+    strip::state(parked);surface_state(parked);
+    // A new PLAYER has only restored the live CPU display/owner tables.
+    // Any higher numbered orphan in the GPU checkpoint must reserve its IDs.
+    strip::parked.clear();
+    const auto display_turn=owner.turn(0,{});
+    restore_display(&display_turn);
+    resources::detail::next_surface.store(surfaces->depth.value+1);
+    ps2::state::Reader loading(parked.out.data(),parked.out.size());
+    strip::state(loading);surface_state(loading);
+    auto resumed=strip::take(7,0x4000,0x6000,1);
+    need(resumed.lease && resumed.lease!=lease && resumed.texture.surface==lease->color.value,
+         "parked strip lost its retired surface on cold restore");
+    const auto replacement=target::create(lease->object,2,lease->spec);
+    need(replacement->color.value>lease->depth.value,"new surface aliases a parked GPU binding");
+    ps2::renderer::render_surface({replacement,3,turn.viewport,{true,0,0},true,false});
+    ps2::renderer::g_state=material;
+    composite.texture=resumed.texture;composite.surface_lease=std::move(resumed.lease);
+    ps2::renderer::render_screen(composite);
+    rectangle(pixels(),std::vector<U>(32*16,second),16,24,32,16);
 }
 
 void formats() {
