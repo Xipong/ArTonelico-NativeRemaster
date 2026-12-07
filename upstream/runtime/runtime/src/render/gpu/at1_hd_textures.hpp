@@ -14,7 +14,7 @@
 #include <vector>
 #include "at1_resource_identity.hpp"
 
-namespace ps2::renderer::gpu::hw::native_image { struct Image; struct Palette; struct Texture; }
+namespace ps2::renderer::gpu::hw::native_image { struct ImagePixels; struct Palette; struct Texture; }
 
 namespace at1::asset_input { class File; }
 namespace at1::hd {
@@ -141,7 +141,8 @@ struct Stats {
     std::uint64_t lookup = 0, hit = 0, load = 0, draw = 0, reject = 0,
                   incoherent = 0, unsupported = 0, bad_dds = 0, evict = 0,
                   cache_pressure = 0, over_budget = 0, dds_read_bytes = 0;
-    std::uint64_t streamed = 0, queue_full = 0;
+    // Completed serializations of an owned pixel region for an external filename.
+    std::uint64_t streamed = 0, queue_full = 0, pixel_digest_scans = 0;
     std::size_t cachebytes = 0; // resident payload bytes, not the sum over logical keys
 };
 std::string normalize_name(const std::string &name); // empty for unsupported/malformed base names
@@ -244,14 +245,59 @@ private:
     };
     struct Intake;
     class Worker;
-    using NativeKey = std::array<std::uint64_t,23>;
+    using NativeKey = std::array<std::uint64_t,7>;
     using NativeSourceKey = std::array<std::uint64_t,4>;
     struct NativeHash {
         std::size_t operator()(const NativeKey &) const noexcept;
         std::size_t operator()(const NativeSourceKey &) const noexcept;
     };
+    // Stable unordered_map nodes also carry the recency links: no second
+    // allocation, key copy, or retained texture lease. Admit before eviction
+    // so an allocation failure cannot discard the current working set.
+    template<class Key,class Value> class MemoTable {
+        struct Node {
+            Value value{};
+            const Key *key{};
+            Node *older{}, *newer{};
+        };
+        std::unordered_map<Key,Node,NativeHash> entries_;
+        Node *oldest_{}, *newest_{};
+        void touch(Node &n) noexcept {
+            if (newest_==&n) return;
+            if (n.older) n.older->newer=n.newer;
+            else if (oldest_==&n) oldest_=n.newer;
+            if (n.newer) n.newer->older=n.older;
+            n.older=newest_; n.newer=nullptr;
+            if (newest_) newest_->newer=&n;
+            else oldest_=&n;
+            newest_=&n;
+        }
+    public:
+        MemoTable()=default;
+        MemoTable(const MemoTable &)=delete;
+        MemoTable &operator=(const MemoTable &)=delete;
+        void clear() noexcept { entries_.clear(); oldest_=newest_=nullptr; }
+        Value *find(const Key &key) {
+            const auto it=entries_.find(key);
+            if (it==entries_.end()) return nullptr;
+            touch(it->second);
+            return &it->second.value;
+        }
+        Value &get(const Key &key) {
+            auto [it,inserted]=entries_.try_emplace(key);
+            Node &n=it->second;
+            if (inserted) n.key=&it->first;
+            touch(n);
+            if (inserted && entries_.size()>2048) {
+                const auto old=entries_.find(*oldest_->key);
+                oldest_=oldest_->newer; oldest_->older=nullptr;
+                entries_.erase(old);
+            }
+            return n.value;
+        }
+    };
     struct NativeMemo {
-        std::weak_ptr<const ps2::renderer::gpu::hw::native_image::Image> image;
+        std::weak_ptr<const ps2::renderer::gpu::hw::native_image::ImagePixels> pixels;
         std::weak_ptr<const ps2::renderer::gpu::hw::native_image::Palette> palette;
         std::string key, source_key;
         SourceMatch match;
@@ -264,7 +310,7 @@ private:
     };
     std::array<SelectedOverride,64> selected_overrides_{};
     struct NativeSourceMemo {
-        std::weak_ptr<const ps2::renderer::gpu::hw::native_image::Image> image;
+        std::weak_ptr<const ps2::renderer::gpu::hw::native_image::ImagePixels> pixels;
         std::uint64_t digest{};
     };
     bool enabled_ = false;
@@ -290,9 +336,10 @@ private:
     // No strong image/CLUT references: queued draws own their lifetimes.
     // Pixel digests survive palette changes; complete selections also cache
     // negative and ambiguous source-catalogue evidence for the same leases.
-    std::unordered_map<NativeKey,NativeMemo,NativeHash> native_memo_;
-    std::unordered_map<NativeSourceKey,NativeSourceMemo,NativeHash> native_sources_;
+    MemoTable<NativeKey,NativeMemo> native_memo_;
+    MemoTable<NativeSourceKey,NativeSourceMemo> native_sources_;
     Stats stats_;
+    static NativeSourceKey native_source_key(const Request &, const ps2::renderer::gpu::hw::native_image::Texture &);
     std::string native_hash(const Request &, const ps2::renderer::gpu::hw::native_image::Texture &);
     SourceMatch native_source_match(const Request &, const ps2::renderer::gpu::hw::native_image::Texture &) const;
     NativeMemo &native_memo(const Request &, const ps2::renderer::gpu::hw::native_image::Texture &);

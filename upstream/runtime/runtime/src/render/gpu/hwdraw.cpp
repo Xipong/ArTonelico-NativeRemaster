@@ -10862,13 +10862,14 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         look.two_pass && !look.alpha_two && !look.pabe_pass && !look.scene_rgba8 &&
         (raster.color_format==0 ? look.mask==15 : raster.color_format==1 && look.mask==7) &&
         raster.depth_test==2 && (raster.flags&512u) && !(raster.flags&(32u|128u)) && !raster.scanline_mask &&
-        raster.alpha==pc_material::AlphaCompare::greater_equal && raster.reference==64 && raster.alpha_fail==1 &&
+        raster.alpha==pc_material::AlphaCompare::greater_equal && raster.alpha_fail==1 &&
         depth_mask==0xffffu && (raster.depth_format==PSMZ16 || raster.depth_format==PSMZ16S) &&
         (setup[41]&~1048576u)==0 && !setup[51] &&
         color && depth.integer && depth_view;
-    // The local path writes both Z views. Re-emitting R32 for FB_ONLY alpha
-    // failure preserves D32 only while both views represent the same Z16.
-    const bool ordered_depth=g_gpu.map_ordered_local ? depth.exact_float_view && depth.z16_range : exact;
+    // Both ordered implementations compare the live raw Z. Interlock leaves D32
+    // untouched on FB_ONLY alpha failure; local read must re-emit that same D32
+    // from R32. Neither depends on whether the snapshot path needs a Z copy.
+    const bool ordered_depth=!g_gpu.map_ordered_local || (depth.exact_float_view && depth.z16_range);
     const auto ordered_targets=g_gpu.map_ordered_pipeline && ordered_depth && map_feedback_material ? target.bind_ordered_feedback(color) : nullptr;
     const bool snapshot_color=destination && !ordered_targets;
     const bool snapshot_depth=exact && !ordered_targets && !look.live_exact_depth;
@@ -12575,7 +12576,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             const auto aperture=scene_source::RoomAperture::make(c,object.source.billboard,
                 {logical_w,logical_h,projection},source.xy_offset);
             samples.push_back({c,object.source.billboard,source.xy_offset,
-                aperture ? source.room_visibility->visible_mask({aperture,aperture}) : std::vector<std::uint8_t>{}});
+                aperture ? source.room_visibility->visible_mask(*aperture) : std::vector<std::uint8_t>{}});
             sample=std::prev(samples.end());
         }
         last_room=source.room_visibility.get();last_sample=&*sample;
@@ -13428,10 +13429,10 @@ bool OwnedScene::restore_source(At1VkEncoder encoder,Gen &surface,
 }
 
 static void paint_source_bank(At1VkEncoder encoder,Gen &surface,bool observed) {
-    surface.checkpoint_color={};
-    LV.encoded_work=true;
     const auto scene=surface.pending_visual;
     if (!scene)throw std::runtime_error("Missing visual surface owner");
+    surface.checkpoint_color={};
+    LV.encoded_work=true;
     scene->prepare_source();
     const auto output=::at1::vulkan_scene::VisualTarget::retain(
         {scene->layout_generation,std::uint32_t(surface.w),std::uint32_t(surface.h)},

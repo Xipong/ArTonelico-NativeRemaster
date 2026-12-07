@@ -68,9 +68,9 @@ pub unsafe extern "C" fn at1VkEncoderClearBuffer(
             vk::PipelineStageFlags2::CLEAR,
             vk::AccessFlags2::TRANSFER_WRITE,
         ));
-    state.emit_ready_barriers();
+    state.emit_access_barriers(AccessDomain::Buffers);
     state.emit(Command::Fill(buffer.raw, offset, size));
-    state.end_buffer_access();
+    state.end_access(AccessDomain::Buffers);
 }
 #[no_mangle]
 pub unsafe extern "C" fn at1VkEncoderCopyBufferToBuffer(
@@ -107,10 +107,10 @@ pub unsafe extern "C" fn at1VkEncoderCopyBufferToBuffer(
     state.use_buffer(
         &destination,
         copy_destination());
-    state.emit_ready_barriers();
+    state.emit_access_barriers(AccessDomain::Buffers);
     state.emit(Command::CopyBuffer(source.raw, destination.raw,
         vk::BufferCopy { src_offset, dst_offset, size: bytes }));
-    state.end_buffer_access();
+    state.end_access(AccessDomain::Buffers);
 }
 struct ImageRegion {
     texture: Arc<Texture>,
@@ -280,9 +280,9 @@ impl ImageRegion {
     unsafe fn copy_from(&self, state: &mut EncoderState, buffer: &Buffer) {
         state.use_buffer(buffer, copy_source());
         state.use_texture(&self.texture, self.range, image_destination());
-        state.emit_access_barriers();
+        state.emit_access_barriers(AccessDomain::Both);
         state.copy_image(packet::ImageCopy::ToImage(buffer.raw, self.texture.raw, self.region));
-        state.end_access();
+        state.end_access(AccessDomain::Both);
     }
 }
 
@@ -347,9 +347,9 @@ pub unsafe extern "C" fn at1VkEncoderCopyTextureToBuffer(
         state.use_buffer(
             &buffer,
             copy_destination());
-        state.emit_access_barriers();
+        state.emit_access_barriers(AccessDomain::Both);
         state.copy_image(packet::ImageCopy::ToBuffer(region.texture.raw, buffer.raw, region.region));
-        state.end_access();
+        state.end_access(AccessDomain::Both);
         Ok(())
     })();
     if let Err(message) = result {
@@ -461,9 +461,9 @@ unsafe fn copy_textures<const N: usize>(
             copies[index] = Some(copy);
         }
         for copy in copies.iter().flatten() { copy.acquire(state); }
-        state.emit_access_barriers();
+        state.emit_access_barriers(AccessDomain::Images);
         for copy in copies.iter().flatten() { copy.record(state); }
-        state.end_access();
+        state.end_access(AccessDomain::Images);
         Ok(())
     })();
     if let Err(message) = result {
@@ -640,7 +640,7 @@ pub(super) unsafe fn record_buffer_upload(
     state.use_buffer(
         buffer,
         copy_destination());
-    state.emit_ready_barriers();
+    state.emit_access_barriers(AccessDomain::Buffers);
     device.raw.cmd_copy_buffer(
         state.command(),
         source_buffer,
@@ -651,7 +651,7 @@ pub(super) unsafe fn record_buffer_upload(
             size: data.len() as u64,
         }],
     );
-    state.end_buffer_access();
+    state.end_access(AccessDomain::Buffers);
     Ok(())
 }
 #[no_mangle]
@@ -718,7 +718,7 @@ unsafe fn record_image_upload(
         &region.texture,
         region.range,
         image_destination());
-    state.emit_access_barriers();
+    state.emit_access_barriers(AccessDomain::Images);
     device.raw.cmd_copy_buffer_to_image(
         state.command(),
         source_buffer,
@@ -726,7 +726,7 @@ unsafe fn record_image_upload(
         vk::ImageLayout::TRANSFER_DST_OPTIMAL,
         &[region.region],
     );
-    state.end_access();
+    state.end_access(AccessDomain::Images);
     Ok(())
 }
 #[no_mangle]
@@ -871,7 +871,7 @@ unsafe fn record_mip_chain(
 
     let state = queue.pending.as_mut().unwrap();
     state.use_texture(texture, texture.range(), image_destination());
-    state.emit_access_barriers();
+    state.emit_access_barriers(AccessDomain::Images);
     let mut first = 0;
     for group in buffers[..mips.len()].chunk_by(|a, b| a == b) {
         let end = first + group.len();
@@ -879,6 +879,6 @@ unsafe fn record_mip_chain(
             vk::ImageLayout::TRANSFER_DST_OPTIMAL, &regions[first..end]);
         first = end;
     }
-    state.end_access();
+    state.end_access(AccessDomain::Images);
     Ok(())
 }
