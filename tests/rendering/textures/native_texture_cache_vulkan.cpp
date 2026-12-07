@@ -103,6 +103,48 @@ struct Fixture {
     }
 };
 
+void deferred_sampling() {
+    Fixture f;
+    constexpr auto color=0x80446688u;
+    const auto uploads=uploaded_bytes,allocations=allocation_calls;
+    auto view=f.native(1,8,8,color);
+    for(unsigned i=2;i<66;++i) {
+        const auto discarded=f.decoder.prepare(f.native(i,8,8,0x80112200u+i));
+        require(discarded->alpha==hw::pc_material::AlphaRange::constant(128),
+            "unpainted source already has its exact opacity");
+        f.images.release({i});
+        f.decoder.prepare_replacement(f.replacement(8,8,0x80654300u+i),false);
+    }
+    require(f.decoder.cache_usage().entries<=2,"a stream of unpainted revisions retires its weak keys");
+    const auto retained=f.decoder.prepare(view);
+    require(f.decoder.prepare(view)==retained,"retained draws share classified source pixels");
+    const auto content=retained->content_id;
+    f.images.release({1});
+    view={};
+    auto replacement=f.replacement(8,8,color);
+    const auto held_replacement=f.decoder.prepare_replacement(replacement,false);
+    replacement.reset();
+    require(uploaded_bytes==uploads && allocation_calls==allocations,
+        "source-only retention cannot allocate or upload a sampled image");
+    expect(f.gpu,f.decoder.image(retained),color);
+    const auto first=f.decoder.image(retained);
+    require(first==retained->texture && retained->content_id==content &&
+            uploaded_bytes==uploads+256 && allocation_calls==allocations+1,
+        "only first paint uploads the original pixels");
+    expect(f.gpu,f.decoder.image(held_replacement),color);
+    require(uploaded_bytes==uploads+512 && allocation_calls==allocations+2,
+        "replacement paint consumes one immutable upload after its author is gone");
+
+    const auto shared=f.replacement(8,8,0x80654321u);
+    const auto planned=f.decoder.prepare_replacement(shared,false);
+    const auto rgb=f.decoder.acquire_rgb_surface(8,8,shared->blocks);
+    require(rgb==planned && rgb->rgb_words && !rgb->texture && allocation_calls==allocations+2,
+        "an RGB consumer reuses pending immutable words without allocating an image");
+    expect(f.gpu,f.decoder.image(planned),0x80654321u);
+    require(!rgb->rgb_words && allocation_calls==allocations+3,
+        "sampling promotes the shared buffer and preserves the retained draw");
+}
+
 void native_leases() {
     Fixture f;
     auto texture=f.native(1,8,8,0x80446688u);
@@ -564,6 +606,7 @@ int main(int argc,char **argv) {
     if(argc!=2)return 2;
     const std::string_view test=argv[1];
     if(test=="native-leases")native_leases();
+    else if(test=="deferred-sampling")deferred_sampling();
     else if(test=="retired-storage"){retired_sampled_storage();same_layout_retirement();
         republished_source_keeps_warm_storage();lower_mip_retirement();}
     else if(test=="replacement-leases")replacement_leases();

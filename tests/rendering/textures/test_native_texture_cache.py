@@ -34,7 +34,7 @@ def texture_cache(tmp_path_factory):
     return binary
 
 
-@pytest.mark.parametrize("case", ["native-leases", "replacement-leases", "retired-storage",
+@pytest.mark.parametrize("case", ["native-leases", "deferred-sampling", "replacement-leases", "retired-storage",
                                  "oversized-native", "oversized-replacement", "alpha-bounds",
                                  "direct-upload", "shared-palette", "decoder-reuse", "decoder-eviction",
                                  "bc-admission", "bc-unavailable"])
