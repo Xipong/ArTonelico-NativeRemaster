@@ -324,7 +324,7 @@ def main():
                         help="retain the actual rasterized Field attachments as the background of the moving World")
     parser.add_argument("--hardware", action="store_true")
     parser.add_argument("--trace-queue", action="store_true",
-                        help="run a separate timestamped A/B pair after the uninstrumented comparison")
+                        help="run a separate timestamped A/B pair for each compared recording mode")
     parser.add_argument("--compare-incremental", action="store_true",
                         help="also compare production completed-output repair, retaining the original full-record gate")
     args = parser.parse_args()
@@ -357,10 +357,6 @@ def main():
         subprocess.run([sys.executable, __file__, "--build", root, sdk, work, args.compiler], check=True)
     order = ("baseline", "candidate")
     summary = measure(args, order)
-    if args.trace_queue:
-        trace = measure(args, order, queue_trace=True)
-        if trace["phase_plane_sha256"] != summary["phase_plane_sha256"]:
-            raise ValueError("timestamp instrumentation changed the pixel oracle")
     comparisons = [("full", summary)]
     if args.compare_incremental:
         repair = measure(args, order, incremental=True)
@@ -371,6 +367,10 @@ def main():
     # only the uninstrumented samples, evaluated separately for each.
     failures = []
     for name, result in comparisons:
+        if args.trace_queue:
+            trace = measure(args, order, queue_trace=True, incremental=result["incremental"])
+            if trace["phase_plane_sha256"] != result["phase_plane_sha256"]:
+                raise ValueError(f"{name}: timestamp instrumentation changed the pixel oracle")
         if args.min_speedup is not None and result["speedup"] < args.min_speedup:
             failures.append(f"{name}: measured {result['speedup']:.2f}x; required {args.min_speedup:g}x")
         if args.max_p99_ratio is not None and result["p99_ratio"] > args.max_p99_ratio:
