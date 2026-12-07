@@ -1,6 +1,7 @@
 // Actual source material owner, completed screen draws and native GPU pixels.
 #include "render/gpu/gpu.cpp"
 #include "render/queue.hpp"
+#include "at1_effect_depth.hpp"
 #include "rendering/resources/retail_screen_draw_wire.hpp"
 #include <array>
 #include <cstdio>
@@ -225,10 +226,29 @@ void sorted_effect_pixels() {
         {.x=156*16,.y=244*16,.z=0x200,.rgba=0x682050e0}
     };
     run.indices={{4,2,0},{6,1,3},{0,5,3},{2,6,4}};
+    const auto planes=[] {
+        flush();wait_idle();
+        const auto surface=hw::scene_read_surface(surfaces->colors[1].value);
+        need(bool(surface),"sorted effect lost its depth plane");
+        const auto w=surface.color.width,h=surface.color.height;
+        std::array<SurfacePlaneReadback,3> reads{};
+        reads[0].texture=surface.color.color;
+        reads[1].texture=surface.integer;
+        reads[2].texture=surface.depth;
+        for(auto &read:reads){read.width=w;read.height=h;read.aspect=At1VkTextureAspect_All;}
+        reads[2].aspect=At1VkTextureAspect_DepthOnly;
+        need(read_surface_planes(reads,[&](At1VkEncoder encoder){surface.export_depth(encoder);}),
+             "sorted effect plane read failed");
+        std::array<std::vector<U>,3> result;
+        for(unsigned i=0;i<reads.size();++i)result[i].assign(reads[i].pixels.begin(),reads[i].pixels.end());
+        return result;
+    };
     const auto begin=[] {
         reset();
         // The sorted effect inherits source-alpha blending from its caller.
         ps2::renderer::g_state.ctx[0].alpha=0x44;
+        ps2::renderer::g_state.ctx[0].test=0x30000; // always write the original triangle depth
+        ps2::renderer::g_state.ctx[0].zbuf&=~(1ull<<32);
         ++g_setup_generation;
     };
     const auto draw_triangle=[&](const auto &indices) {
@@ -238,15 +258,38 @@ void sorted_effect_pixels() {
     };
     begin();
     for(const auto &triangle:run.indices)draw_triangle(triangle);
-    const auto reference=effect_target_rgba();
+    const auto reference=planes();
     begin();
     for(auto it=run.indices.rbegin();it!=run.indices.rend();++it)draw_triangle(*it);
-    const auto reversed=effect_target_rgba();
-    need(std::ranges::count_if(reference,[](U p){return p!=sentinel;})>8000 &&
-         reference!=reversed,"sorted effect fixture must visibly distinguish draw order");
+    const auto reversed=planes();
+    need(std::ranges::count_if(reference[0],[](U p){return p!=sentinel;})>8000 &&
+         reference[0]!=reversed[0] && reference[1]!=reversed[1] && reference[2]!=reversed[2],
+         "sorted effect fixture must distinguish blending and both depth planes");
     begin();
     need(ps2::renderer::render_screen(run),"sorted triangle list rejected");
-    need(effect_target_rgba()==reference,"sorted effect changed retail triangle order, colors or coverage");
+    need(planes()==reference,"sorted effect changed retail triangle order, colors or depth");
+
+    using Mesh=screen::DepthMesh;
+    Mesh::Vertices vertices{};
+    Mesh::Faces faces{};
+    for(unsigned i=0;i<run.vertices.size();++i) {
+        const auto &v=run.vertices[i];
+        vertices[i]={v.x,v.y,v.z,v.rgba};
+    }
+    for(auto &face:faces)face.bucket=1023;
+    // Tie at depth 0: authored face 130 must precede authored face 42.
+    faces[130]={run.indices[0],0};faces[42]={run.indices[1],0};
+    faces[2]={run.indices[2],8};faces[150]={run.indices[3],34};
+    screen::TriangleRun slice;
+    slice.draw=run.draw;
+    slice.topology=screen::TriangleRun::Topology::depth;
+    slice.depth_mesh=std::make_shared<const Mesh>(vertices,faces);
+    begin();
+    for(unsigned i=0;i<4;++i) {
+        slice.first_face=i;slice.face_count=1;
+        need(ps2::renderer::render_screen(slice),"authored depth interval rejected");
+    }
+    need(planes()==reference,"render-owned depth order changed RGBA, raw Z or Vulkan depth");
 }
 void offscreen_surface() {
     reset();
