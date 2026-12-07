@@ -231,6 +231,57 @@ void offscreen_surface() {
         equal(got[(96+py)*width+352+px],px<4 || (inset>=8 && inset<16) ? other_color : color,
               "overlapping capture draws lost their ordered surface");
     }
+    // Keep the triangle's leading raw Z, material and capture unchanged,
+    // but cross the other two depth slopes and vary every vertex tint.
+    // Compare the joined region with the same commands across a forced
+    // batch cut. Both triangles must win somewhere in the overlap.
+    triangle.blend=false;
+    triangle.smooth=true;
+    triangle.texture.tex0&=~(1ull<<35); // modulate instead of decal
+    ctx.fields|=source::WorldMaterialContext::test|source::WorldMaterialContext::depth_policy;
+    ctx.test_value=0x50000; // GEQUAL with depth writes
+    ctx.depth_value=10ull<<24; // Z16, unmasked
+    const auto crossed=[&](U x,bool split) {
+        const U ys[]{168,168,216};
+        const U xs[]{x,x+48,x};
+        const U depths[2][3]{{512,4096,128},{512,128,4096}};
+        const U tints[2][3]{{0x80000080u,0x80000060u,0x80000020u},
+                           {0x80008000u,0x80002000u,0x80006000u}};
+        for(unsigned draw=0;draw<2;++draw) {
+            for(unsigned i=0;i<3;++i) {
+                auto &v=triangle.vertices[i];
+                v.x=16*xs[i];v.y=16*ys[i];v.z=depths[draw][i];v.rgba=tints[draw][i];
+            }
+            ps2::renderer::render_screen(triangle);
+            if(split)emit_all();
+        }
+    };
+    const auto read_crossed_depth=[&] {
+        const auto surface=hw::scene_read_surface(surfaces->colors[1].value);
+        std::vector<U> depth;
+        need(surface && read_native_surface_pixels(surface.depth,surface.color.width,surface.color.height,
+             At1VkTextureAspect_DepthOnly,depth),"capture triangle depth unavailable");
+        return depth;
+    };
+    crossed(416,false);
+    got=pixels();
+    const auto joined_depth=read_crossed_depth();
+    const auto sample=[&](U x,U y) { return got[(168+y)*width+416+x]; };
+    need((sample(24,4)&0xffffu)>0 && (sample(24,4)&0xff00u)==0 &&
+         (sample(4,24)&0xff00u)>0 && (sample(4,24)&255u)==0 &&
+         sample(24,4)!=sample(16,4),"capture triangles did not interpolate two visible tints");
+    // Run the serial oracle at exactly the same coordinates. Translating a
+    // sloped triangle can change raster interpolation rounding at 2x.
+    const auto prior=material;
+    material.ctx[0].test=0x30000; // unconditional zero Z and sentinel RGB
+    material.ctx[0].zbuf=10ull<<24;
+    vertices(sentinel,416,168,48,48,false);
+    material=prior;
+    ps2::renderer::g_state=material;
+    crossed(416,true);
+    const auto serial=pixels();
+    need(got==serial,"capture triangles changed color with batch frontier");
+    need(joined_depth==read_crossed_depth(),"capture triangles changed native depth with batch frontier");
     ps2::state::Writer saved;surface_state(saved);
     restore_display(nullptr);
     ps2::state::Reader input(saved.out.data(),saved.out.size());surface_state(input);
