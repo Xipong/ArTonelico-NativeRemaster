@@ -11634,7 +11634,7 @@ void OwnedScene::prepare_source() const {
                 l.src,l.dst,l.op,l.premul,l.ztest,l.mask,std::bit_cast<std::uint32_t>(l.constant),l.pabe_pass,
                 r.scissor[0],r.scissor[1],r.scissor[2],r.scissor[3],static_cast<std::uint32_t>(r.counts.size())});
             for(const auto count:r.counts)topology.push_back(count);
-            content.add(reinterpret_cast<std::uintptr_t>(draw->texture ? draw->texture->texture : nullptr));
+            content.add(draw->texture ? draw->texture->content_id : 0);
             content.add(draw->self_source);content.add(draw->destination);
         } else if(const auto *copy=std::get_if<Copy>(&action)) {
             const auto &r=copy->source;
@@ -12580,7 +12580,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
     bindings.use(geometry);
     const auto bind_for=[&](const Draw &draw,bool destination,bool exact_depth,At1VkTexture under=nullptr) -> At1VkDescriptorSet {
         const SceneBindingKey key{sb,LV.dummy_buf,view,
-            draw.texture ? draw.texture->texture : LV.dummy_tex,
+            draw.texture ? native_texture_decoder.image(draw.texture) : LV.dummy_tex,
             native_texture_decoder.sampler(draw.texture ? setup_for(draw).data() : nullptr),
             draw.self_source ? frozen_source : LV.dummy_tex,
             under ? under : destination ? color_snapshot : LV.dummy_tex,
@@ -13004,7 +13004,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             const auto *over=std::get_if<Draw>(&actions[i+1]);
             const auto &a=sampled[n],&b=sampled[n+1];
             if (over && over->blends_previous_sprite && a.x==b.x && a.y==b.y && a.w==b.w && a.h==b.h) {
-                under=std::get<Draw>(action).texture->texture;
+                under=native_texture_decoder.image(std::get<Draw>(action).texture);
                 ++i;++n;
             }
         }
@@ -13626,14 +13626,14 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
         ensure_source_raster_upload();source_bindings.begin_source(LV.render_gen);
     };
     FieldBatch field;
-    const auto decode_source=[&](const std::uint32_t *setup) -> std::shared_ptr<DecodedTexture> {
+    const auto image_source=[&](const std::uint32_t *setup) -> const native_image::Texture & {
         const auto address=reinterpret_cast<std::uintptr_t>(setup);
         const auto begin=reinterpret_cast<std::uintptr_t>(LV.setups.data());
         if(address>=begin && address<begin+LV.setups.size()*4) {
             const auto index=(address-begin)/(kHwSetup*4);
             if(index<LV.material_sources.size())
                 if(const auto *image=std::get_if<native_image::TextureLease>(&LV.material_sources[index]))
-                    return native_texture_decoder.acquire(**image);
+                    return **image;
         }
         throw std::runtime_error("Textured native draw has no owned image or surface");
     };
@@ -14188,7 +14188,7 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                             throw std::runtime_error("Frozen native source descriptor is out of range");
                         const auto *setup=LV.setups.data()+std::size_t(si)*kHwSetup;
                         if(!source_needs_decode(setup,run.look.scene_rgba8) || frozen.contains(si)) continue;
-                        frozen.emplace(si,decode_source(setup));
+                        frozen.emplace(si,native_texture_decoder.acquire(image_source(setup)));
                     }
                 }
             }
@@ -14453,11 +14453,13 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                 for (unsigned index=0;index<op.run_count;++index) {
                     const auto &run=LV.runs[op.run_first+index];
                     const auto [si,setup]=texture_setup(run);
+                    // This op publishes a recipe. Only a physical or visual
+                    // recorder that samples it needs the Vulkan image.
                     std::shared_ptr<DecodedTexture> texture;
                     if (run.look.scene_rgba8) {
                         const auto &image=std::get<std::shared_ptr<const ::at1::hd::Image>>(LV.material_sources[si]);
-                        texture=native_texture_decoder.acquire_replacement(image,replacement_requires_exact_alpha(setup));
-                    } else if (source_needs_decode(setup,false)) texture=decode_source(setup);
+                        texture=native_texture_decoder.prepare_replacement(image,replacement_requires_exact_alpha(setup));
+                    } else if (source_needs_decode(setup,false)) texture=native_texture_decoder.prepare(image_source(setup));
                     const auto vertices=std::span(LV.vertices).subspan(run.first_vertex,run.vertices);
                     const bool destination=(run.look.native_compose && !setup[51]) || run.look.gs_source_over;
                     scene.hold_draw({run,0,std::move(texture),op.src!=nullptr,destination},setup,vertices);
@@ -14594,7 +14596,7 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                                 throw std::runtime_error("Native feedback has no frozen decoded source");
                             texture=source->second.at(si);
                         } else {
-                            texture=decode_source(setup);
+                            texture=native_texture_decoder.acquire(image_source(setup));
                         }
                     }
                     const auto source=draw.sampled_color ? draw.sampled_color->color :
