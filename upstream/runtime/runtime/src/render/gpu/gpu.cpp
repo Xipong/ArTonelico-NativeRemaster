@@ -3314,10 +3314,10 @@ void upload_surface_rgb24(std::uint64_t resource,unsigned width,unsigned height,
 
 void upload_surface_pixels(std::uint64_t resource,unsigned width,unsigned height,
                            std::shared_ptr<const std::vector<std::uint32_t>> pixels,bool surround,
-                           ::at1::display_resources::RasterLease raster) {
+                           ::at1::display_resources::RasterLease raster,::at1::display_resources::RasterGrid grid) {
     flush_all();
     hw::scene_position(static_cast<std::uint32_t>(g_commands.size()));
-    hw::scene_surface_rgb24(resource,width,height,std::move(pixels),surround,std::move(raster));
+    hw::scene_surface_rgb24(resource,width,height,std::move(pixels),surround,std::move(raster),grid);
 }
 
 void publish_image(const at1_tim2_transfer::Upload &source) {publish_image(source,nullptr);}

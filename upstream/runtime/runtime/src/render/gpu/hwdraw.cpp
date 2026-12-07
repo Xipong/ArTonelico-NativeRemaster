@@ -2736,6 +2736,7 @@ struct LOp {
     ::at1::display_resources::RasterLease sampled_color;
     ::at1::display_resources::RasterLease rgb24_raster;
     bool rgb24_surround=false;
+    ::at1::display_resources::RasterGrid rgb24_grid{};
 };
 
 bool retains_raster_draw(const LOp &op) {
@@ -7799,7 +7800,7 @@ std::shared_ptr<const void> color_lease(live::Gen &generation) {
 
 void scene_surface_rgb24(std::uint64_t resource,unsigned width,unsigned height,
                          std::shared_ptr<const std::vector<std::uint32_t>> pixels,bool surround,
-                         ::at1::display_resources::RasterLease raster) {
+                         ::at1::display_resources::RasterLease raster,::at1::display_resources::RasterGrid grid) {
     using namespace live;
     auto *generation=surface_generation(resource);
     if(!generation || width!=generation->logical_w || height!=generation->logical_h ||
@@ -7815,6 +7816,7 @@ void scene_surface_rgb24(std::uint64_t resource,unsigned width,unsigned height,
     op.surface_layout.logical_w=width;op.surface_layout.logical_h=height;
     op.rgb24_raster=std::move(raster);
     op.rgb24_surround=surround;
+    op.rgb24_grid=grid;
     op.surface_layout.color=true;op.surface_layout.depth=false;
     generation->motion.reset();generation->motion_refusal="native-rgb24-write";
     generation->published_scene.reset();generation->requires_visual_scene=false;
@@ -14525,8 +14527,15 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
             const SurfaceResampler::Chart target{std::uint32_t(op.g->w),std::uint32_t(op.g->h),op.g->x_scale};
             if(const auto &raster=op.rgb24_raster) {
                 if(raster->color==op.g->color)throw std::logic_error("Captured color aliases the menu target");
-                surface_resampler.copy_rgb(LV.ctx.device,enc,raster->color,
-                    raster->x_scale,raster->rgb_binding,op.g->color,target,color_clear);
+                if(op.rgb24_grid==::at1::display_resources::RasterGrid::guest) {
+                    const ::at1::backdrop::CaptureChart chart{raster->width,raster->height,raster->scale,raster->x_scale};
+                    surface_resampler.rgb24(LV.ctx.device,enc,op.g->color,target,
+                        {raster->logical_w,raster->logical_h,nullptr,raster->color,raster->rgb_binding},
+                        op.rgb24_surround,color_clear,chart);
+                } else {
+                    surface_resampler.copy_rgb(LV.ctx.device,enc,raster->color,
+                        raster->x_scale,raster->rgb_binding,op.g->color,target,color_clear);
+                }
             } else {
                 const auto width=op.surface_layout.logical_w,height=op.surface_layout.logical_h;
                 const auto source=native_texture_decoder.acquire_rgb_surface(width,height,::at1::hd::BlockPayload(words));

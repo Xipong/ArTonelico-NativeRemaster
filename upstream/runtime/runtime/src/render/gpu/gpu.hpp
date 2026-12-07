@@ -88,7 +88,8 @@ void upload_surface_rgb24(std::uint64_t resource,unsigned width,unsigned height,
                           ::at1::display_resources::RasterLease raster={});
 void upload_surface_pixels(std::uint64_t resource,unsigned width,unsigned height,
                            std::shared_ptr<const std::vector<std::uint32_t>> pixels,bool surround,
-                           ::at1::display_resources::RasterLease raster);
+                           ::at1::display_resources::RasterLease raster,
+                           ::at1::display_resources::RasterGrid grid=::at1::display_resources::RasterGrid::physical);
 void retire_images(std::span<const std::uint64_t> objects);
 inline void retire_images(std::uint64_t object) {retire_images({&object,1});}
 void publish_display(const ::at1::display_resources::Turn &);

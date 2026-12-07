@@ -164,7 +164,8 @@ void scene_display_target(const SceneBatch &);
 void scene_clear_offscreen_rgba5551(const SceneBatch &,std::uint32_t rgba);
 void scene_surface_rgb24(std::uint64_t resource,unsigned width,unsigned height,
                          std::shared_ptr<const std::vector<std::uint32_t>> pixels,bool surround=false,
-                         ::at1::display_resources::RasterLease raster={});
+                         ::at1::display_resources::RasterLease raster={},
+                         ::at1::display_resources::RasterGrid grid=::at1::display_resources::RasterGrid::physical);
 
 // Direct source-resource submission. Local geometry belongs to the location,
 // independently of camera samples and presentation targets. Material words are

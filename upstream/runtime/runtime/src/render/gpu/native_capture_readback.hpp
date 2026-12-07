@@ -24,11 +24,7 @@ class CaptureReadback {
     At1VkDevice device_{};
     At1VkComputePipeline pipeline_{};
     At1VkDescriptorSetLayout layout_{};
-    struct Chart {
-        unsigned width,height,scale;
-        float x_scale;
-        bool operator==(const Chart &) const=default;
-    };
+    using Chart=at1::backdrop::CaptureChart;
     Chart chart_{};
     using Buffer=std::shared_ptr<std::remove_pointer_t<At1VkBuffer>>;
     Buffer coordinates_;
@@ -127,22 +123,14 @@ public:
 private:
     void project(Chart next) {
         if(chart_==next)return;
-        const auto [physical_width,physical_height,scale,x_scale]=next;
         constexpr auto coordinate_bytes=(width+height)*sizeof(std::uint32_t);
         auto coordinates=buffer(coordinate_bytes,At1VkBufferUsage_Storage,At1VkMemory_Upload);
         auto *host=static_cast<std::uint32_t *>(at1VkBufferHostPointer(coordinates.get()));
         if(!host)throw std::runtime_error("Native capture coordinates are not host visible");
         // Keep the existing sample-zero arithmetic on the CPU. Integer lookup
         // coordinates make GPU contraction/rounding unable to change a texel.
-        for(unsigned x=0;x<width;++x) {
-            const float px=(float(x*scale)+.5f)/float(scale);
-            const float projected=x_scale*px+.5f*(1.f-x_scale)*float(width);
-            host[x]=std::min(std::uint32_t(projected*float(physical_width)/float(width)),physical_width-1);
-        }
-        for(unsigned y=0;y<height;++y) {
-            const float py=(float(y*scale)+.5f)/float(scale);
-            host[width+y]=std::min(std::uint32_t(py*float(physical_height)/float(height)),physical_height-1);
-        }
+        for(unsigned x=0;x<width;++x)host[x]=next.sample_x(x);
+        for(unsigned y=0;y<height;++y)host[width+y]=next.sample_y(y);
         if(!at1VkBufferFlush(coordinates.get(),0,coordinate_bytes))
             throw std::runtime_error("Cannot publish native capture coordinates");
         coordinates_=std::move(coordinates);

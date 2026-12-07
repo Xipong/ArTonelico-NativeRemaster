@@ -804,7 +804,7 @@ void retire_source_images(Cpu &,std::uint64_t object) {
 bool submit_surface_image(Cpu &,const at1_backdrop_source::SurfaceImage &source) {
     if(!gpu_on() || !source.valid())return false;
     if(!queue::active()) {
-        gpu::upload_surface_pixels(source.target.value,source.width,source.height,source.pixels,source.surround,source.raster);
+        gpu::upload_surface_pixels(source.target.value,source.width,source.height,source.pixels,source.surround,source.raster,source.grid);
         return true;
     }
     return submit_preparation(SurfaceUploadWork{source});
@@ -908,7 +908,7 @@ Delivery consume_world_geometry(const queue::Header &header,const std::uint8_t *
             } else if(const auto *value=std::get_if<::at1::display_resources::Turn>(&work.group))
                 apply_native_display(*value);
             else if(const auto *surface=std::get_if<SurfaceUploadWork>(&work.group))
-                gpu::upload_surface_pixels(surface->target.value,surface->width,surface->height,surface->pixels,surface->surround,surface->raster);
+                gpu::upload_surface_pixels(surface->target.value,surface->width,surface->height,surface->pixels,surface->surround,surface->raster,surface->grid);
             else apply_native_surface(std::get<::at1::surface_resources::Turn>(work.group));
             return Delivery::delivered;
         },StampScope::source);

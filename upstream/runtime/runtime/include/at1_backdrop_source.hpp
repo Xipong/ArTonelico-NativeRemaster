@@ -19,6 +19,7 @@ struct SurfaceImage {
     std::shared_ptr<const std::vector<std::uint32_t>> pixels;
     bool surround{};
     ::at1::display_resources::RasterLease raster{};
+    ::at1::display_resources::RasterGrid grid{::at1::display_resources::RasterGrid::physical};
     bool valid() const noexcept {
         return resources && target && (target==resources->colors[0] || target==resources->colors[1]) &&
             width==resources->spec.width && height==resources->spec.height &&
@@ -30,16 +31,17 @@ inline std::atomic<SurfaceSubmit> surface_submit{};
 
 // A changed bank or a write between capture spans still produces guest tiles,
 // but those mixed versions cannot name a single raster for the menu fade.
-struct MenuCapture {
+struct BackdropCapture {
     ::at1::display_resources::Lease resources;
     ::at1::display_resources::RasterLease raster;
     std::shared_ptr<const ::at1::display_resources::CapturePixels> tiles;
     unsigned base{},next{};
+    bool menu_density{};
     ram_revision::Proof contents{};
 
     void append(const ::at1::display_resources::CaptureSpan &span,unsigned buffer,
-                const ::at1::display_resources::CapturedTiles &capture) {
-        if(!span.first_tile)*this={span.resources,capture.raster,capture.storage,buffer};
+                const ::at1::display_resources::CapturedTiles &capture,bool menu) {
+        if(!span.first_tile)*this={span.resources,capture.raster,capture.storage,buffer,0,menu};
         if(!capture.raster || !tiles || resources!=span.resources || base!=buffer || raster!=capture.raster ||
            tiles!=capture.storage || next!=span.first_tile || capture.offset!=next*tile_bytes ||
            capture.length!=span.count*tile_bytes) {
@@ -49,25 +51,25 @@ struct MenuCapture {
         next+=span.count;
     }
 };
-inline MenuCapture menu_capture;
+inline BackdropCapture backdrop_capture;
 struct PreparedBand {
     ::at1::display_resources::RasterBand source;
     unsigned stack{},record{};
 };
 inline PreparedBand prepared_band;
 
-inline ::at1::display_resources::RasterLease captured_menu(
+inline ::at1::display_resources::RasterLease captured_backdrop(
     const ::at1::display_resources::Lease &resources,unsigned base) {
-    auto &menu=menu_capture;
-    if(!resources || menu.resources!=resources || menu.base!=base || menu.next!=tile_count)return {};
+    auto &capture=backdrop_capture;
+    if(!resources || capture.resources!=resources || capture.base!=base || capture.next!=tile_count)return {};
     const auto address=base+current_offset;
     // A menu may update the guest RGB after a scheduler boundary or after
     // capture completes. Admit the native raster only for those exact bytes.
-    const bool match=menu.contents.check(address,rgb_bytes,[&] {
-        const auto captured=menu.tiles->read();
+    const bool match=capture.contents.check(address,rgb_bytes,[&] {
+        const auto captured=capture.tiles->read();
         return captured.size()==rgb_bytes && !std::memcmp(captured.data(),PS2_RAM+address,rgb_bytes);
     });
-    return match ? menu.raster : nullptr;
+    return match ? capture.raster : nullptr;
 }
 
 inline void require_source() {
@@ -220,7 +222,7 @@ inline void release(Cpu &c) {
     require_source();
     const auto consume=at1_tim2_transfer::retire.load(std::memory_order_acquire);
     if(!consume)throw std::runtime_error("Native backdrop retirement is not installed");
-    menu_capture={};prepared_band={};surface_pixels={};
+    backdrop_capture={};prepared_band={};surface_pixels={};
     at1_tim2_transfer::invalidate(descriptor);
     consume(c,descriptor);
 }
@@ -234,7 +236,7 @@ inline void pack_rgb(Cpu &c) {
     const auto address=pixels(current_offset,count*4);
     if(ram_address::offset(c.r[4].w[0])!=address)
         throw std::runtime_error("Native backdrop decoded image owner changed");
-    menu_capture={};prepared_band={};
+    backdrop_capture={};prepared_band={};
     note_ram_write(address,count*3);
     for(unsigned i=0;i<count;++i) {
         const auto *from=PS2_RAM+address+i*4;
@@ -305,8 +307,8 @@ inline void publish_band(Cpu &c,unsigned band,bool old) {
     const auto sp=c.r[29].w[0];
     const auto side=view_width==band_view_width && surround_band(sp)?band_padding:0;
     prepared_band={};
-    const auto raster=!old && view_width==band_view_width && surrounds_ui(sp) ?
-        captured_menu(at1_display_source::owner.current(),address-current_offset-band*width*band_height*3) : nullptr;
+    const auto raster=!old && backdrop_capture.menu_density && view_width==band_view_width && surrounds_ui(sp) ?
+        captured_backdrop(at1_display_source::owner.current(),address-current_offset-band*width*band_height*3) : nullptr;
     if(raster) {
         constexpr unsigned records=0xc3ee40;
         prepared_band={{raster,band*band_height,side},sp,records+band*96};
@@ -338,9 +340,11 @@ inline void publish_surface(Cpu &c) {
     const auto caller=ui_stack ? ld64(sp+112) : 0;
     const auto address=pixels(current_offset,width*height*3);
     const bool menu_fade=caller==0x2befd8 || caller==0x2cdd34;
-    const auto raster=menu_fade ? captured_menu(resources,address-current_offset) : nullptr;
+    const auto raster=captured_backdrop(resources,address-current_offset);
+    using ::at1::display_resources::RasterGrid;
+    const auto grid=menu_fade && backdrop_capture.menu_density ? RasterGrid::physical : RasterGrid::guest;
     const auto image=raster ? nullptr : surface_pixels.read(address);
-    const SurfaceImage value{resources,resources->colors[bank],width,height,image,surround,raster};
+    const SurfaceImage value{resources,resources->colors[bank],width,height,image,surround,raster,grid};
     const auto submit=surface_submit.load(std::memory_order_acquire);
     if(!value.valid() || !submit || !submit(c,value))
         throw std::runtime_error("Native backdrop surface publication failed");

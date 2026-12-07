@@ -18,9 +18,13 @@ void main() {
     int y = clamp(coordinate(int(gl_FragCoord.y), y_axis), 0, int(source_chart.y) - 1);
     int width = int(source_chart.x);
     int column = clamp(x, 0, width - 1);
-    uint fade = source_chart.z;
+    ivec2 source_pixel = ivec2(column, y);
+    if ((source_chart.z & 0x80000000u) != 0u) {
+        source_pixel = ivec2(projection.table[column], projection.table[width + y]);
+    }
+    uint fade = source_chart.z & 0x7fffffffu;
     if (uint(x) < source_chart.x || fade == 0u) {
-        color = read_rgb(ivec2(column,y), source_chart.x);
+        color = read_rgb(source_pixel, source_chart.x);
     } else {
         uint value = source_chart.w;
         uint weight = min(uint(max(-x-1,x-width)), fade);
@@ -28,7 +32,7 @@ void main() {
             color = unpackUnorm4x8(value);
         } else {
             uvec3 surround = uvec3(value, value >> 8u, value >> 16u) & uvec3(255u);
-            uvec3 rgb = read_rgb8(ivec2(column,y), source_chart.x);
+            uvec3 rgb = read_rgb8(source_pixel, source_chart.x);
             color = vec4(vec3((rgb * (fade - weight) + surround * weight) / fade) / 255.0, 0.0);
         }
     }

@@ -145,7 +145,7 @@ void publish_image(const at1_tim2_transfer::Upload &){std::abort();}
 void publish_image(const at1_tim2_transfer::Upload &,std::vector<std::uint32_t> *){std::abort();}
 void upload_surface_pixels(std::uint64_t,unsigned,unsigned,
                            std::shared_ptr<const std::vector<std::uint32_t>>,bool,
-                           ::at1::display_resources::RasterLease){std::abort();}
+                           ::at1::display_resources::RasterLease,::at1::display_resources::RasterGrid){std::abort();}
 void upload_surface_rgb24(std::uint64_t,unsigned,unsigned,std::span<const std::uint8_t>,bool,::at1::display_resources::RasterLease){std::abort();}
 ::at1::display_resources::CapturedTiles capture_span(const ::at1::display_resources::CaptureSpan &){std::abort();}
 unsigned capture_attempts{},capture_versions{};

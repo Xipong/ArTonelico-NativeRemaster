@@ -112,6 +112,30 @@ void native_surface_capture_pixels() {
                  "a later capture reused a mapping with outstanding tile readers");
         }
         need(read_sample(held.color,held_x,held_y)==old,"later writer changed a held capture lease");
+        // Replaying the guest's captured RGB must sample the same physical
+        // texels as its tiled bytes, even when the retained raster is denser.
+        const auto all=gpu::capture_span({resources,resources->colors[1],0,at1::backdrop::tile_count,true});
+        const auto raw=all.rgb();
+        auto guest=std::make_shared<std::vector<std::uint32_t>>(logical_w*logical_h);
+        for(unsigned y=0;y<logical_h;++y)for(unsigned x=0;x<logical_w;++x) {
+            const unsigned tile=(y/16)*(logical_w/16)+x/16;
+            const auto *rgb=raw.data()+(tile*256+(y%16)*16+x%16)*3;
+            (*guest)[y*logical_w+x]=rgb[0]|(unsigned(rgb[1])<<8)|(unsigned(rgb[2])<<16);
+        }
+        const auto target=resources->colors[0].value;
+        DisplaySource guest_display{};guest_display.native_color=target;
+        std::vector<std::uint32_t> uploaded,retained;
+        unsigned image_w{},image_h{};
+        for(bool surround:{false,true}) {
+            gpu::upload_surface_pixels(target,logical_w,logical_h,guest,surround,{});
+            need(gpu::display(guest_display,uploaded,image_w,image_h),"read guest RGB oracle");
+            // Change the interior so a skipped raster write cannot pass.
+            gpu::upload_surface_pixels(target,logical_w,logical_h,
+                std::make_shared<const std::vector<std::uint32_t>>(guest->size(),0x441120u),surround,{});
+            gpu::upload_surface_pixels(target,logical_w,logical_h,{},surround,all.raster,display::RasterGrid::guest);
+            need(gpu::display(guest_display,retained,image_w,image_h) && uploaded==retained,
+                 "retained capture changed guest RGB sampling, alpha or surround");
+        }
         const auto cleared=hw::scene_read_color(resources->colors[0].value);
         gpu::upload_surface_rgb24(resources->colors[0].value,logical_w,logical_h,{},true,snapshot);
         gpu::wait_idle();

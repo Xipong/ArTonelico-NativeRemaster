@@ -7,6 +7,9 @@
 namespace ps2::renderer::gpu::hw { struct CapturedSceneColor; }
 
 namespace at1::display_resources {
+// A menu fade can retain physical detail. Ordinary RGB24 publications use
+// the exact 640x448 sample-zero grid of the guest capture instead.
+enum class RasterGrid { physical, guest };
 using RasterLease=std::shared_ptr<const ps2::renderer::gpu::hw::CapturedSceneColor>;
 
 // A band draw samples a rectangle of the immutable captured color while

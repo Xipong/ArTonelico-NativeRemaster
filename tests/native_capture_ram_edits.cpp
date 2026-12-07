@@ -23,23 +23,23 @@ int main() {
     constexpr unsigned base=0x1000000,at=base+current_offset,half=tile_count/2;
     const auto write=[&](unsigned first,unsigned count) {
         const CapturedTiles captured{tiles,raster,first*tile_bytes,count*tile_bytes};
-        menu_capture.append({resources,resources->colors[0],first,count,true},base,captured);
+        backdrop_capture.append({resources,resources->colors[0],first,count,true},base,captured,true);
         const auto bytes=captured.rgb();
         copy_to_ram(at+first*tile_bytes,bytes.data(),bytes.size());
     };
     write(0,half);
-    assert(!captured_menu(resources,base));
+    assert(!captured_backdrop(resources,base));
     store_ram(at+17,std::uint8_t(99)); // earlier span changed while the EE yielded
     write(half,half);
-    assert(!captured_menu(resources,base));
+    assert(!captured_backdrop(resources,base));
     store_ram(at+17,std::uint8_t(45));
-    assert(captured_menu(resources,base)==raster);
+    assert(captured_backdrop(resources,base)==raster);
     // A neighbor on the same subscribed page preserves the HD raster.
     fill_ram(at+rgb_bytes,1,4);
-    assert(captured_menu(resources,base)==raster);
+    assert(captured_backdrop(resources,base)==raster);
     // A bulk DMA publication intersects the capture on its last page.
     fill_ram(at+rgb_bytes-2,0,8);
-    assert(!captured_menu(resources,base));
+    assert(!captured_backdrop(resources,base));
     fill_ram(at+rgb_bytes-2,45,2);
-    assert(captured_menu(resources,base)==raster);
+    assert(captured_backdrop(resources,base)==raster);
 }
