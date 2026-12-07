@@ -6247,7 +6247,7 @@ live::WorldModelUniform world_model_uniform(const scene_source::WorldDraw &sourc
             (!value->sampled_source || value->sampled_source->kind==scene_source::WorldUvExpression::Kind::constant)) {
             const auto &expression=value->sampled_source;
             const auto words=expression && expression->literal_animation ?
-                expression->literal_animation->sample(*raster_time) : *endpoint;
+                visual_state::sample_uv_literal(expression->literal_animation,*raster_time) : *endpoint;
             result.eye[0]=scene_source::uv_endpoint::number(words[0]);
             result.eye[1]=scene_source::uv_endpoint::number(words[1]);
             result.eye[3]=0;
@@ -8999,7 +8999,7 @@ std::shared_ptr<const WorldUvResident> sample_world_uv_value(At1VkEncoder encode
     std::shared_ptr<const WorldUvResident> sampled=source;
     if(expression.kind==scene_source::WorldUvExpression::Kind::constant) {
         if(expression.literal_animation) {
-            const auto literal=expression.literal_animation->sample(time_ns);
+            const auto literal=visual_state::sample_uv_literal(expression.literal_animation,time_ns);
             if(literal!=expression.literal)sampled=resident_world_uv_words(literal);
         }
     } else {

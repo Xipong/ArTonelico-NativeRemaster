@@ -143,13 +143,16 @@ void authored_uv_during_camera_motion() {
     // The endpoint stays still while the literal changes which texel it reads.
     using Words=scene_source::uv_endpoint::Words;
     struct AnimatedUv final : scene_source::WorldUvAnimation {
+        mutable unsigned evaluations{};
         Words sample(std::int64_t time) const override {
+            ++evaluations;
             return std::bit_cast<Words>(std::array{time<4*visual_fixture_period ? .75f : .25f,.25f});
         }
     };
     auto expression=std::make_shared<scene_source::WorldUvExpression>();
     expression->frame=3;
-    expression->literal_animation=std::make_shared<AnimatedUv>();
+    const auto clip=std::make_shared<AnimatedUv>();
+    expression->literal_animation=clip;
     expression->literal=expression->literal_animation->sample(3*visual_fixture_period);
     auto uv=std::make_shared<scene_source::WorldUvValue>();
     uv->frame=expression->frame;
@@ -166,7 +169,9 @@ void authored_uv_during_camera_motion() {
     const auto target=material_sample_target(still);
     const auto paint_uv=[&](std::int64_t time,unsigned texel) {
         const auto encoder=at1VkBeginEncoding(g_device);
+        const auto previous=clip->evaluations;
         need(encoder && scene.record_at(time,encoder,*target),"record sampled UV");
+        need(clip->evaluations==previous+1,"all three materials share the sampled UV operand");
         const auto pixels=read(encoder,target->color(),target->depth());
         scene.recording_submitted(*target);
         std::vector<Layer> expected;
