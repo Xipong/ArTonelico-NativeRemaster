@@ -93,6 +93,7 @@ vec4 model_skin_position(vec4 position, mat4 model, mat4 blend, float remaining)
     return vec4(weighted.xyz+original.xyz*remaining,1.0);
 }
 
+mat4 world_rigid_chart;
 ModelResult model_vertex(ModelVertex vertex, mat4 model, ModelParameters p) {
     uint program=p.info.x;
     ModelResult result;
@@ -110,7 +111,7 @@ ModelResult model_vertex(ModelVertex vertex, mat4 model, ModelParameters p) {
         result.clip=model_product(p.camera,position);
         source_stq.z=1.0;
     } else {
-        result.clip=model_product(model_compose(p.camera,model),position);
+        result.clip=model_product(world_rigid_chart,position);
     }
     precise vec4 color=vertex.color;
     if(program==0u || program==1u || program==5u || program==11u) {

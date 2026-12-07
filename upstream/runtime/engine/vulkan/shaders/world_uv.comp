@@ -7,6 +7,7 @@ layout(std430,set=1,binding=0) writeonly buffer UvResult { uvec4 world_uv_result
 layout(std140,set=1,binding=1) uniform UvOperation { uvec4 world_uv_operation; };
 void main() {
     world_view=world_view_uniform;
+    if (world_model.info.x!=5u) world_rigid_chart=model_compose(world_model.camera,world_view.model);
     ModelResult value=world_model_vertex(world_uv_operation.x);
     uvec2 result=uvec2(0u);
     switch (world_uv_operation.y) {

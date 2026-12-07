@@ -62,24 +62,28 @@ mat4 world_billboard_chart() {
 }
 mat4 qmap_chart;
 
+// All corners of a primitive use one sampled pose. Preserve the shader's
+// original matrix grouping when projecting the source and its neighbors.
+mat4 world_field_chart;
+bool separate_field_model;
+void prepare_field_chart() {
+    separate_field_model=(uint(world_view.xy_kind.z)&1u)==0u || world_view.floor_info.y!=0u;
+    if ((uint(world_view.xy_kind.z)&1u)==0u) world_field_chart=world_billboard_chart();
+    else if (world_view.floor_info.y!=0u) world_field_chart=model_compose(world_camera.projection,world_camera.view);
+    else world_field_chart=model_compose(world_camera.projection,model_compose(world_camera.view,world_view.model));
+}
 vec4 world_clip(vec4 local) {
     if(world_is_particle()) {return particle_clip(local);}
     if(QMAP_BILLBOARD) {return model_product(qmap_chart,model_product(world_view.model,local));}
-    if((uint(world_view.xy_kind.z)&1u)==0u) {
-        return model_product(world_billboard_chart(),model_product(world_view.model,local));
-    }
-    precise mat4 model=world_view.model;
-    if (world_view.floor_info.y!=0u) {
-        // The source floor transforms by model before clipping/projecting.
-        return model_product(model_compose(world_camera.projection,world_camera.view),model_product(model,local));
-    }
-    return model_product(model_compose(world_camera.projection,model_compose(world_camera.view,model)),local);
+    precise vec4 source=local;
+    if (separate_field_model) source=model_product(world_view.model,local);
+    return model_product(world_field_chart,source);
 }
 
 vec4 world_unskinned_clip(uint index) {
     precise vec4 local=world_local_vec4(index*4u);
     if(world_has_model()) {
-        return model_product(model_compose(world_model.camera,world_view.model),vec4(local.xyz,1.0));
+        return model_product(world_rigid_chart,vec4(local.xyz,1.0));
     }
     return world_clip(local);
 }
@@ -320,6 +324,10 @@ RasterVertex world_vertex_output(WorldIndex v, uint instance, uint vertex_index,
     // primitives retain their original out-of-volume sentinel.
     precise float default_z=(conservative_depth?1.0:0.5);
     if(!QMAP_BILLBOARD && world_view.floor_info.x!=0u) {return floor_vertex(vertex_index,default_z);}
+    if (world_has_model() && world_model.info.x!=5u)
+        world_rigid_chart=model_compose(world_model.camera,world_view.model);
+    if (!QMAP_BILLBOARD && !world_is_particle() && (!world_has_model() || instance!=0u))
+        prepare_field_chart();
     // Each topology stream starts at local vertex zero for every mesh.
     bool discrete=!QMAP_BILLBOARD && world_view.xy_kind.w>=2.0;
     bool rectangle=world_view.xy_kind.w==1.0;
@@ -331,9 +339,14 @@ RasterVertex world_vertex_output(WorldIndex v, uint instance, uint vertex_index,
     bool flat_color=!world_uniform_rgba() && (setups[world_setup_base]&1u)==0u && source_index!=third_index;
     bool extra=rectangle || discrete || flat_color;
     uint other_index=(discrete?second_index:(rectangle?first_index:third_index));
-    WorldVertexResult source=world_vertex(source_index);
-    WorldVertexResult other;
-    if(extra) {other=world_vertex(other_index);}
+    WorldVertexResult source,other;
+    // Rectangles, lines and flat color share a second source evaluation.
+    // Keep the full vertex program at one call site in the generated shader.
+    for (uint which=0u; which<(extra?2u:1u); ++which) {
+        WorldVertexResult result=world_vertex(which==0u?source_index:other_index);
+        if (which==0u) source=result;
+        else other=result;
+    }
     if(discrete) {return world_discrete_vertex(v.source,primitive,default_z,source,other);}
     precise vec4 first=source.clip;precise vec4 second=source.clip;precise vec4 third=source.clip;
     bool modeled=world_has_model();
