@@ -695,6 +695,7 @@ struct Gpu {
     At1VkPipelineLayout world_pl = nullptr;
     At1VkDescriptorSetLayout map_ordered_target_layout{};
     At1VkRenderPipeline map_ordered_pipeline{};
+    bool map_ordered_local{};
     At1VkDescriptorSetLayout world_indirect_input{},world_indirect_output{};
     At1VkPipelineLayout world_indirect_pl{},world_indirect_compute_pl{};
     At1VkComputePipeline world_indirect_compute{};
@@ -2614,10 +2615,10 @@ struct Gen {
         const std::array views{output,z.integer};
         if (ordered_feedback && ordered_feedback_views==views) return ordered_feedback;
         if (ordered_feedback) memlog::del_group(std::exchange(ordered_feedback,nullptr));
+        const auto usage=g_gpu.map_ordered_local ? At1VkTextureUsage_InputAttachment : At1VkTextureUsage_StorageBinding;
         if (at1VkTextureGetFormat(output)!=At1VkTextureFormat_RGBA8Unorm ||
             at1VkTextureGetFormat(z.integer)!=At1VkTextureFormat_R32Uint ||
-            !(at1VkTextureGetUsage(output)&At1VkTextureUsage_StorageBinding) ||
-            !(at1VkTextureGetUsage(z.integer)&At1VkTextureUsage_StorageBinding)) return nullptr;
+            !(at1VkTextureGetUsage(output)&usage) || !(at1VkTextureGetUsage(z.integer)&usage)) return nullptr;
         At1VkDescriptorSetEntry entries[]{AT1_VK_DESCRIPTOR_SET_ENTRY_INIT,AT1_VK_DESCRIPTOR_SET_ENTRY_INIT};
         entries[0].textureView=views[0];
         entries[1].binding=1; entries[1].textureView=views[1];
@@ -4843,10 +4844,11 @@ static bool init_scene(Context &ctx) {
 
 
 static void prepare_map_ordered_pipeline(Context &ctx) {
-    if (!at1VkDeviceHasOrderedFragmentInterlock(ctx.device)) return;
+    const bool local=!at1VkDeviceHasOrderedFragmentInterlock(ctx.device);
+    if (local && !g_gpu.covered_field_pl) return;
     auto color=AT1_VK_DESCRIPTOR_SET_LAYOUT_ENTRY_INIT;
     color.visibility=At1VkShaderStage_Fragment;
-    color.type=At1VkDescriptor_StorageImage;
+    color.type=local ? At1VkDescriptor_InputAttachment : At1VkDescriptor_StorageImage;
     auto depth=color;
     depth.binding=1;
     const auto target=make_layout(ctx,{color,depth});
@@ -4858,8 +4860,9 @@ static void prepare_map_ordered_pipeline(Context &ctx) {
     layout_desc.descriptorSetLayouts=groups;
     const auto layout=at1VkDeviceCreatePipelineLayout(ctx.device,&layout_desc);
     const auto label=sv("native HiP ordered feedback");
-    const auto entry=sv("fs_map_ordered");
-    const auto module=layout ? at1VkLoadShaderProgram(ctx.device,At1VkShaderProgram_RasterMapOrdered) : nullptr;
+    const auto entry=sv(local ? "fs_map_local" : "fs_map_ordered");
+    const auto program=local ? At1VkShaderProgram_RasterMapLocal : At1VkShaderProgram_RasterMapOrdered;
+    const auto module=layout ? at1VkLoadShaderProgram(ctx.device,program) : nullptr;
     if (module) {
         auto attribute=AT1_VK_VERTEX_ATTRIBUTE_INIT;
         attribute.format=At1VkTextureFormat_R32Uint;
@@ -4871,6 +4874,14 @@ static void prepare_map_ordered_pipeline(Context &ctx) {
         auto fragment=AT1_VK_FRAGMENT_STATE_INIT;
         fragment.module=module;
         fragment.entryPoint=entry;
+        std::array colors{AT1_VK_COLOR_TARGET_STATE_INIT,AT1_VK_COLOR_TARGET_STATE_INIT};
+        if (local) {
+            colors[0].format=At1VkTextureFormat_RGBA8Unorm;
+            colors[0].writeMask=15;
+            colors[1].format=At1VkTextureFormat_R32Uint;
+            colors[1].writeMask=1;
+            fragment.targetCount=colors.size();fragment.targets=colors.data();
+        }
         auto z=AT1_VK_DEPTH_STENCIL_STATE_INIT;
         z.format=At1VkTextureFormat_Depth32Float;
         z.depthWriteEnabled=AT1_VK_TRUE;
@@ -4897,6 +4908,7 @@ static void prepare_map_ordered_pipeline(Context &ctx) {
         return;
     }
     g_gpu.map_ordered_target_layout=target;
+    g_gpu.map_ordered_local=local;
 }
 
 bool scene_init(Context &ctx) {
@@ -10074,20 +10086,26 @@ public:
                             const WorldPaint &run) {
         if (ordered_targets_!=targets || pass_encoder_!=encoder || views_[2]!=depth_view ||
             !pending_.empty()) {
-            // The adjacent ordered draws share the same two storage images.
-            // Close before a native attachment user or a different owner;
-            // the Vulkan then supplies the required storage/attachment barriers.
+            // Adjacent feedback draws share both live images. Close before
+            // an ordinary attachment user or a different owner so the
+            // Vulkan recorder can publish the required access transitions.
             if (!close(world_split_order | world_split_depth)) return false;
             auto depth=AT1_VK_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
-            depth.view=depth_view;
-            depth.depthLoadOp=At1VkLoadOp_Load;
-            depth.depthStoreOp=At1VkStoreOp_Store;
-            auto desc=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;
-            desc.label=sv("native HiP ordered feedback");
-            desc.orderedColor=color;
-            desc.orderedDepth=exact;
-            desc.depthStencilAttachment=&depth;
-            pass_=memlog::begin_render(encoder,&desc);
+            if (g_gpu.map_ordered_local) {
+                std::array colors{AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT,AT1_VK_RENDER_PASS_COLOR_ATTACHMENT_INIT};
+                const auto desc=WorldAttachments{color,exact,depth_view}.pass(colors,depth);
+                pass_=at1VkEncoderBeginColorInputsPass(encoder,&desc,colors.size());
+            } else {
+                depth.view=depth_view;
+                depth.depthLoadOp=At1VkLoadOp_Load;
+                depth.depthStoreOp=At1VkStoreOp_Store;
+                auto desc=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;
+                desc.label=sv("native HiP ordered feedback");
+                desc.orderedColor=color;
+                desc.orderedDepth=exact;
+                desc.depthStencilAttachment=&depth;
+                pass_=memlog::begin_render(encoder,&desc);
+            }
             if (!pass_) return false;
             pass_encoder_=encoder;
             views_={nullptr,nullptr,depth_view};
@@ -10743,7 +10761,10 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         depth_mask==0xffffu && (raster.depth_format==PSMZ16 || raster.depth_format==PSMZ16S) &&
         (setup[41]&~1048576u)==0 && !setup[51] &&
         color && depth.integer && depth_view;
-    const auto ordered_targets=g_gpu.map_ordered_pipeline && exact && map_feedback_material ? target.bind_ordered_feedback(color) : nullptr;
+    // The local path writes both Z views. Re-emitting R32 for FB_ONLY alpha
+    // failure preserves D32 only while both views represent the same Z16.
+    const bool ordered_depth=g_gpu.map_ordered_local ? depth.exact_float_view && depth.z16_range : exact;
+    const auto ordered_targets=g_gpu.map_ordered_pipeline && ordered_depth && map_feedback_material ? target.bind_ordered_feedback(color) : nullptr;
     const bool snapshot_color=destination && !ordered_targets;
     const bool snapshot_depth=exact && !ordered_targets && !look.live_exact_depth;
     const auto &sc=node.scissor;
@@ -10945,7 +10966,8 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
         paint.count=draw_count;
         paint.pipelines[0]=g_gpu.map_ordered_pipeline;
         paint.writes=scene_snapshot_batch::color | scene_snapshot_batch::depth;
-        world_pass.audit_object(node,depth,pc,&paint,draw_count,1,"map_ordered_interlock");
+        world_pass.audit_object(node,depth,pc,&paint,draw_count,1,
+            g_gpu.map_ordered_local ? "map_ordered_local" : "map_ordered_interlock");
         acquire_raw_depth();
         if (!world_pass.record_map_ordered(encoder,depth_view,color,depth.integer,ordered_targets,paint)) throw std::runtime_error("Cannot record World ordered map attachment pass");
         own_raster(paint);

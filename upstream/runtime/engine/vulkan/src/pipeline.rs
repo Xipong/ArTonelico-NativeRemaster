@@ -375,6 +375,9 @@ pub unsafe extern "C" fn at1VkLoadShaderProgram(
             &[(BindingSlot { group: 1, binding: 6 }, vk::Format::R8G8B8A8_UNORM)],
         At1VkShaderProgram_RasterCoveredField =>
             &[(BindingSlot { group: 2, binding: 6 }, vk::Format::R32_UINT)],
+        At1VkShaderProgram_RasterMapLocal =>
+            &[(BindingSlot { group: 2, binding: 0 }, vk::Format::R8G8B8A8_UNORM),
+              (BindingSlot { group: 2, binding: 1 }, vk::Format::R32_UINT)],
         At1VkShaderProgram_FixtureLocalColor =>
             &[(BindingSlot { group: 0, binding: 0 }, vk::Format::R8G8B8A8_UNORM)],
         At1VkShaderProgram_FixtureLocalInteger =>

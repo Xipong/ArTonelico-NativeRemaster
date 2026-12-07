@@ -938,17 +938,20 @@ void map_ordered_feedback() {
         {0xd304d020u,425}, // later primitive at equal Z
         {0x000b91cdu,426}, // CT32 updates alpha, but writes neither RGB nor Z
     };
-    const auto interlock=g_gpu.map_ordered_pipeline;
+    const auto ordered_pipeline=g_gpu.map_ordered_pipeline;
+    const bool local=g_gpu.map_ordered_local;
     const auto gather=g_gpu.world_feedback_gather;
-    need(!at1VkDeviceHasOrderedFragmentInterlock(g_device) || interlock,
-         "a device advertising ordered fragment support must compile the map pipeline");
+    const bool supported=at1VkDeviceHasOrderedFragmentInterlock(g_device) ||
+        (at1VkDeviceHasFeature(g_device,At1VkFeatureName_OrderedColorAttachmentRead) &&
+         at1VkDeviceHasFeature(g_device,At1VkFeatureName_IndependentBlend));
+    need(!supported || ordered_pipeline,"a device advertising ordered support must compile the map pipeline");
     for (const bool paletted:{false,true})
     for (const unsigned format:{PSMCT24,PSMCT32}) for (const unsigned zfmt:{PSMZ16,PSMZ16S}) {
         const bool series=paletted && format==PSMCT32 && zfmt==PSMZ16S;
         const unsigned meshes=series ? 4u : 1u;
-        const auto render_map=[&](bool ordered,bool pause_device=false,bool fold=false,bool mixed=false) {
+        const auto render_map=[&](bool ordered,bool pause_device=false,bool fold=false,bool mixed=false,bool unpaired=false) {
             initialize(format,width,height,zfmt);
-            g_gpu.map_ordered_pipeline=ordered ? interlock : nullptr;
+            g_gpu.map_ordered_pipeline=ordered ? ordered_pipeline : nullptr;
             g_gpu.world_feedback_gather=fold ? gather : nullptr;
             Layer material;material.blend=Blend::over;
             material.alpha_test=true;material.alpha_fail=1;material.reference=64;
@@ -1037,8 +1040,9 @@ void map_ordered_feedback() {
             clear(enc,*SC.gen);
             // Model a target whose current integer plane cannot be replaced
             // by a hardware D32 compare in the ordinary effect path.
-            SC.gen->depth_owner->exact_float_view=false;
+            if (!ordered || !local || unpaired) SC.gen->depth_owner->exact_float_view=false;
             world_feedback_gathers=world_color_copies=world_depth_copies=world_passes=world_field_passes=0;
+            world_local_feedback_passes=0;
             measure_world=true;
             if (pause_device) {
                 using Clock=std::chrono::steady_clock;
@@ -1066,7 +1070,7 @@ void map_ordered_feedback() {
                     "two Screen batches share one outstanding field gather across the map mesh");
             }
             auto pixels=read(enc,SC.gen->color,SC.gen->depth,width,height,SC.gen->depth_owner->integer);
-            if (!pause_device && !fold && (ordered || !interlock) && series)
+            if (!pause_device && !fold && (ordered || !ordered_pipeline) && series)
                 check_map_feedback_target_changes(item,pixels);
             return pixels;
         };
@@ -1116,18 +1120,31 @@ void map_ordered_feedback() {
                     return std::bit_cast<unsigned>(a)==std::bit_cast<unsigned>(b);
                 }),"interleaved World fold preserves every pending Screen sample and final plane");
         }
-        if (interlock) {
+        if (ordered_pipeline) {
             const auto actual=render_map(true);
+            if (local) {
+                need(world_local_feedback_passes && world_passes<baseline_passes &&
+                    world_color_copies+world_depth_copies==0,
+                    "ordered attachment feedback removes the per-primitive snapshots and passes");
+                std::cout<<"Map ordered local passes "<<baseline_passes<<" -> "<<world_passes
+                    <<", feedback copies "<<baseline_copies<<" -> 0\n";
+            }
             need(actual.color==baseline.color && actual.exact==baseline.exact,
-                 "map interlock preserves every RGBA8 and raw integer depth bit");
+                 "ordered feedback preserves every RGBA8 and raw integer depth bit");
             need(std::ranges::equal(actual.depth,baseline.depth,[](float a,float b) {
                 return std::bit_cast<unsigned>(a)==std::bit_cast<unsigned>(b);
-            }),"map interlock preserves every D32 bit");
+                }),"ordered feedback preserves every D32 bit");
+            if (local && series) {
+                const auto independent_depth=render_map(true,false,false,false,true);
+                need(!world_local_feedback_passes && independent_depth.color==baseline.color &&
+                    independent_depth.exact==baseline.exact && independent_depth.depth==baseline.depth,
+                    "ordered attachment feedback keeps the ordinary path for independent D32 and raw depth");
+            }
         }
         std::cout<<"PASS modeled map signed overlap/FB_ONLY RGBA8 D32 R32, format="<<format
-            <<" z="<<zfmt<<" psmt4="<<paletted<<" meshes="<<meshes<<" interlock="<<bool(interlock)<<'\n';
+            <<" z="<<zfmt<<" psmt4="<<paletted<<" meshes="<<meshes<<" ordered="<<bool(ordered_pipeline)<<'\n';
     }
-    g_gpu.map_ordered_pipeline=interlock;
+    g_gpu.map_ordered_pipeline=ordered_pipeline;
     g_gpu.world_feedback_gather=gather;
 }
 

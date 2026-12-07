@@ -278,6 +278,18 @@ static void observe_sprite_pass(const At1VkRenderPassDescriptor *desc) {
         std::copy_n(desc->renderArea,4,sprite_clear_area.begin());
 }
 extern "C" At1VkRenderPass __real_at1VkEncoderBeginColorInputPass(At1VkEncoder,const At1VkRenderPassDescriptor *);
+extern "C" At1VkRenderPass __real_at1VkEncoderBeginColorInputsPass(At1VkEncoder,const At1VkRenderPassDescriptor *,std::uint32_t);
+static unsigned world_local_feedback_passes{};
+extern "C" At1VkRenderPass __wrap_at1VkEncoderBeginColorInputsPass(At1VkEncoder encoder,
+        const At1VkRenderPassDescriptor *desc,std::uint32_t inputs) {
+    const auto pass=__real_at1VkEncoderBeginColorInputsPass(encoder,desc,inputs);
+    covered_field_pass=nullptr;
+    if (measure_world && pass) {
+        ++world_local_feedback_passes;
+        ++world_passes;
+    }
+    return pass;
+}
 extern "C" At1VkRenderPass __wrap_at1VkEncoderBeginColorInputPass(At1VkEncoder encoder,const At1VkRenderPassDescriptor *desc) {
     observe_sprite_pass(desc);
     const auto pass=__real_at1VkEncoderBeginColorInputPass(encoder,desc);

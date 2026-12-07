@@ -854,6 +854,7 @@ typedef enum At1VkShaderProgram {
     At1VkShaderProgram_RasterScreenLocal = 15,
     At1VkShaderProgram_RasterCoveredField = 16,
     At1VkShaderProgram_RasterMapOrdered = 17,
+    At1VkShaderProgram_RasterMapLocal = 18,
     /* SDK-only conformance programs; not present in the shipped registry. */
     At1VkShaderProgram_FixtureComputeStep = 1000,
     At1VkShaderProgram_FixtureComputeGrouped = 1001,
