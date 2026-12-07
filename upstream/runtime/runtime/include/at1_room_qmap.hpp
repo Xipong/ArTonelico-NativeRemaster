@@ -58,6 +58,8 @@ struct Segment {
     std::shared_ptr<const scene_source::RoomVisibility> visibility;
     std::vector<unsigned> costs{0};
     using Roster=at1_geometry::WorldRoomRoster;
+    std::shared_ptr<const at1_geometry::WorldRoomSegments> room;
+    unsigned segment{};
     struct TextureMembers {
         unsigned texture;
         std::vector<unsigned> members;
@@ -138,6 +140,8 @@ struct Segment {
         if(!draws || reset_bindings || device!=next_device) {
             edit=std::make_shared<Roster>();
             edit->room=visibility;
+            edit->segments=room;
+            edit->segment=segment;
             edit->bindings.resize(textures.size());
             reset_bindings=false;
             for(unsigned i=0;i<textures.size();++i) {
@@ -193,7 +197,14 @@ struct Plan {
     }
 
     void seal() {
-        for(auto &segment:segments)segment.seal();
+        auto geometry=std::make_shared<at1_geometry::WorldRoomSegments>();
+        geometry->reserve(segments.size());
+        for(auto &segment:segments) {
+            segment.seal();
+            segment.segment=unsigned(geometry->size());
+            geometry->push_back(segment.visibility);
+        }
+        for(auto &segment:segments)segment.room=geometry;
     }
 };
 

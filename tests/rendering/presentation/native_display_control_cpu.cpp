@@ -60,6 +60,8 @@ std::optional<::at1::surface_resources::Turn> surface;
 scene_source::WorldDraw drawn;
 std::uint64_t sampled_surface{};
 std::vector<scene_source::WorldDraw> actor_draws;
+struct RoomSample {unsigned segment_member;std::uint64_t instance,tex0,camera;float fog;};
+std::vector<RoomSample> room_draws;
 MaterialState raster;
 scene_source::PaletteSource selected;
 DisplaySource scanned{};
@@ -96,7 +98,10 @@ void retire_images(std::span<const std::uint64_t> objects){retirements.insert(re
 void draw_world_geometry(const MaterialState &state,scene_source::WorldDraw draw,const scene_source::Camera *camera,
                          std::optional<std::uint64_t> frame,const scene_source::WorldActorPose *actor,
                          const scene_source::WorldRoomView *room,std::uint64_t texture_surface) {
-    if(room) std::abort();
+    if(room) {
+        assert(camera && room->visibility && room->visibility->placement(room->member).instance==draw.instance);
+        room_draws.push_back({room->member,draw.instance,draw.tex0.value(),camera->sample,room->fog});
+    }
     raster=state;drawn=draw;sampled_surface=texture_surface;
     if(camera) {
         drawn.source.camera=*camera;
@@ -662,6 +667,72 @@ void materials() {
     assert(!gpu::drawn.mip_sources[4] && gpu::drawn.mip_sources[3]==mips[3]);
 }
 
+void room_ranges() {
+    using Roster=at1_geometry::WorldRoomRoster;
+    auto &ring=queue::render();
+    ring.start(2048);
+    queue::role()=queue::Role::Emulation;
+    auto segments=std::make_shared<at1_geometry::WorldRoomSegments>();
+    std::vector<std::shared_ptr<const Roster>> rosters;
+    for(unsigned i=0;i<3;++i) {
+        std::vector<scene_source::RoomPlacement> placements(2);
+        placements[0].instance=100*i;
+        placements[1].instance=100*i+1;
+        placements[1].binding=unsigned(i!=0);
+        auto r=std::make_shared<Roster>();
+        r->room=std::make_shared<const scene_source::RoomVisibility>(std::move(placements));
+        r->segments=segments;
+        r->segment=i;
+        r->bindings.push_back(Roster::Binding{10+i,{},{}});
+        if(i)r->bindings.push_back(Roster::Binding{20+i,{},{}});
+        segments->push_back(r->room);
+        rosters.push_back(std::move(r));
+    }
+    scene_source::Camera camera;
+    camera.identity=7;camera.sample=11;
+    auto lease=std::make_shared<const scene_source::Camera>(camera);
+    std::weak_ptr<const Roster> old_multi=rosters[1];
+    auto submit=[&](unsigned i) {
+        const unsigned section=i%3;
+        scene_source::WorldRoomView view{};
+        view.visibility=rosters[section]->room;
+        view.fog=float(i);
+        assert(at1_geometry::world_room_submit.load()(ee,rosters[section],lease,0,2,view));
+    };
+    for(unsigned i=0;i<900;++i) {
+        if(i==150) {
+            auto edit=std::make_shared<Roster>(*rosters[1]);
+            edit->bindings[1]->tex0=99;
+            rosters[1]=std::move(edit);
+        }
+        if(i==450) {
+            camera.sample=12;
+            lease=std::make_shared<const scene_source::Camera>(camera);
+        }
+        submit(i);
+    }
+    ring.flush();
+    assert(!old_multi.expired() && gpu::room_draws.empty());
+    while(ps2::renderer::render_pending(false,{},0)==Rendered::busy) {}
+    assert(gpu::room_draws.size()==1800 && old_multi.expired());
+    for(unsigned i=0;i<900;++i) for(unsigned j=0;j<2;++j) {
+        const auto &sample=gpu::room_draws[2*i+j];
+        const unsigned section=i%3;
+        auto texture=!j || !section ? 10+section : 20+section;
+        if(i>=150 && j && section==1)texture=99;
+        assert(sample.segment_member==j && sample.instance==100*section+j && sample.tex0==texture &&
+               sample.camera==(i<450 ? 11u : 12u) && sample.fog==float(i));
+    }
+    queue::role()=queue::Role::Emulation;
+    // The source can reload while the renderer still holds the previous view.
+    submit(901);
+    scene_source::world_epoch.fetch_add(1);
+    submit(902);
+    ring.flush();
+    assert(ps2::renderer::render_pending(false,{},1000)==Rendered::idle &&
+           gpu::room_draws.size()==1802 && gpu::room_draws.back().fog==902.f);
+}
+
 void actor_placements() {
     auto geometry=std::make_shared<scene_source::WorldGeometry>();
     geometry->revision=1;
@@ -763,6 +834,7 @@ void check_inline_screen_atlas();
 int main(int argc,char **argv) {
     assert(argc==2);
     ps2::renderer::init();
+    if (std::string_view(argv[1])=="room") {room_ranges();return 0;}
     if (std::string_view(argv[1])=="ink") {check_shared_ui_ink();return 0;}
     if (std::string_view(argv[1])=="capture") {queued_capture();return 0;}
     if (std::string_view(argv[1])=="masked") {masked_material(false);masked_material(true);return 0;}
