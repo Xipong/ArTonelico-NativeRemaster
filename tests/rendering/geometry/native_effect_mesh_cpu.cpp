@@ -339,9 +339,12 @@ void authored_depth_cases() {
     constexpr auto frame=stack-12768;
     std::vector<Triangle> expected;
     std::vector<std::pair<unsigned,int>> safe_points;
+    std::vector<std::vector<std::uint8_t>> frames;
+    std::vector<std::pair<unsigned,unsigned>> cursors;
     for(unsigned pattern=0;pattern<4;++pattern) for(unsigned mode=0;mode<4;++mode) {
         // Modes 2/3 load a retail checkpoint half way through insertion or traversal.
         auto cpu=sorted_setup(mode==1,pattern);
+        if(!mode){frames.clear();cursors.clear();}
         unsigned prefix=0,old_cursor=0,old_capacity=0;
         bool switched=false,edited=false;
         const auto prior_index=ld16(mesh_source::depth_effect::face_table+2);
@@ -367,6 +370,15 @@ void authored_depth_cases() {
             cpu.budget=pattern==2 ? int(20+(step*31)%213) : 1100;
             invoke(cpu,2);
             checkpoints.emplace_back(cpu.pc,cpu.budget);
+            const auto memory=std::span(g_ram+frame+2624,12688u-2624);
+            if(!mode) {
+                frames.emplace_back(memory.begin(),memory.end());
+                cursors.emplace_back(cpu.r[17].w[0],cpu.r[15].w[0]);
+            } else {
+                check(std::ranges::equal(memory,frames.at(step)),"depth effect changed checkpoint RAM");
+                if((cpu.pc&~kUnwind)==0x1df8ec)
+                    check(cursors.at(step)==std::pair(cpu.r[17].w[0],cpu.r[15].w[0]),"depth effect changed guest scheduling cursor");
+            }
             if(cpu.pc==returned)break;
             check(cpu.pc&kUnwind,"depth effect lost source continuation");
             cpu.pc&=~kUnwind;
@@ -385,7 +397,7 @@ void authored_depth_cases() {
                 st16(mesh_source::depth_effect::face_table+2,(prior_index+7)%81);
                 edited=true;
             }
-            if(step%7==4)source_memory_revision::replace_ram(g_ram);
+            if(pattern==2 && step%7==4)source_memory_revision::replace_ram(g_ram);
         }
         check(cpu.pc==returned && ld16(owner+0x100+24)==pattern+1,"depth effect did not advance its guest owner");
         st16(mesh_source::depth_effect::face_table+2,prior_index);
