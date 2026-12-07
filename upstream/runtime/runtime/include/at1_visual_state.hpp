@@ -7,6 +7,7 @@
 #include <atomic>
 #include <cmath>
 #include <memory>
+#include <mutex>
 #include <iterator>
 #include <optional>
 #include <stdexcept>
@@ -172,38 +173,53 @@ inline float continuous_phase(VisualTime begin,VisualTime end,std::int64_t time_
 
 class CameraSegment {
     Camera from_,to_;
-    Vector from_rotation_{},to_rotation_{};
     std::shared_ptr<const CameraSegment> sealed_arrival_;
-    bool continuous_{};
-    bool stationary_{};
+    bool requested_{};
+    enum class Motion { cut, stationary, moving };
+    struct Coefficients {
+        Motion motion{Motion::cut};
+        Vector from_rotation{},to_rotation{};
+    };
+    mutable std::once_flag prepared_;
+    mutable Coefficients coefficients_;
+    const Coefficients &coefficients() const noexcept {
+        std::call_once(prepared_,[this] {
+            if(!scene_camera::compatible(from_,to_))return;
+            if(from_.view==to_.view && from_.projection==to_.projection && from_.axes==to_.axes &&
+               from_.eye==to_.eye && from_.bias_zoom==to_.bias_zoom) {
+                coefficients_.motion=Motion::stationary;
+                return;
+            }
+            coefficients_={Motion::moving,scene_camera::detail::quaternion(from_.axes),
+                                          scene_camera::detail::quaternion(to_.axes)};
+        });
+        return coefficients_;
+    }
 public:
     VisualTime begin,end;
     CameraSegment(const Camera &from,const Camera &to,bool cut,
                   std::shared_ptr<const CameraSegment> sealed_arrival={}) noexcept
-        :from_(from),to_(to),sealed_arrival_(std::move(sealed_arrival)),begin(from.time),end(to.time) {
-        continuous_=!cut && ordered(from.time,to.time) && scene_camera::compatible(from,to);
-        stationary_=from.view==to.view && from.projection==to.projection &&
-            from.axes==to.axes && from.eye==to.eye && from.bias_zoom==to.bias_zoom;
-        if(continuous_) {
-            from_rotation_=scene_camera::detail::quaternion(from.axes);
-            to_rotation_=scene_camera::detail::quaternion(to.axes);
-        }
-    }
-    bool continuous() const noexcept {return continuous_;}
+        :from_(from),to_(to),sealed_arrival_(std::move(sealed_arrival)),
+         requested_(!cut && ordered(from.time,to.time)),begin(from.time),end(to.time) {}
+    // Diagnostic observation on either thread never joins a render-owned computation.
+    bool continuous() const noexcept {return requested_ && scene_camera::compatible(from_,to_);}
     std::uint64_t begin_sample() const noexcept {return from_.sample;}
     Camera sample(std::int64_t time_ns) const noexcept {
         if(scene_trace::observing())
             scene_trace::graphics(scene_trace::Stage::segment,{scene_trace::ns(time_ns),scene_trace::ns(begin.time_ns),
-                scene_trace::ns(end.time_ns),continuous_,from_.sample,to_.sample},&to_);
+                scene_trace::ns(end.time_ns),continuous(),from_.sample,to_.sample},&to_);
         if(time_ns>=end.time_ns)return to_;
         if(sealed_arrival_)return sealed_arrival_->sample(time_ns);
-        if(!continuous_)return ordered(begin,end) ? from_ : to_;
+        if(!requested_)return ordered(begin,end) ? from_ : to_;
         if(time_ns<=begin.time_ns)return from_;
-        if(stationary_)return to_;
+        // Exact source samples and cuts need no interpolation coefficients.
+        const auto &segment=coefficients();
+        if(segment.motion==Motion::cut)return from_;
+        if(segment.motion==Motion::stationary)return to_;
         const auto t=phase(from_.time,to_.time,time_ns);
         auto sampled=to_;
         sampled.time.time_ns=time_ns;
-        sampled.axes=scene_camera::detail::basis(rotation(from_rotation_,to_rotation_,t));
+        sampled.axes=scene_camera::detail::basis(rotation(segment.from_rotation,segment.to_rotation,t));
         sampled.eye=mix(from_.eye,to_.eye,t);
         sampled.bias_zoom=mix(from_.bias_zoom,to_.bias_zoom,t);
         sampled.view=scene_camera::view_from_pose(sampled.axes,sampled.eye,sampled.bias_zoom);
