@@ -3369,8 +3369,12 @@ bool select_palette(const scene_source::PaletteSource &source) {
     return bool(native_palette_view(image,source));
 }
 
-void image_state(ps2::state::Stream &state) {
+void image_state(ps2::state::Stream &state,at1_tim2_transfer::Publications *receipts,
+                 bool (*legacy)(const at1_tim2_transfer::Upload &)) {
     auto images=state.saving() ? g_native_images.snapshot() : std::vector<owned_image::SavedImage>{};
+    // renderer::state transfers checkpoint ownership while the EE is stopped.
+    // A resident image may already have been invalidated for later guest draws.
+    at1_tim2_transfer::Publications restored;
     state.tag("images");
     state.vec(images,[&](auto &image) {
         state.pod(image.source);state.pod(image.layout);state.vec(image.pixels);
@@ -3380,9 +3384,18 @@ void image_state(ps2::state::Stream &state) {
            image.layout.width>2048 || image.layout.height>2048 ||
            (std::uint64_t(image.layout.width)*image.layout.height*bits+7)/8!=image.pixels.size())
             throw std::runtime_error("invalid native image snapshot");
+        const at1_tim2_transfer::Upload value{key,image.layout.width,image.layout.height,image.layout.format,image.pixels};
+        std::uint8_t ready{};
+        if(state.format_version>=ps2::state::image_receipt_version) {
+            if(state.saving() && receipts)ready=receipts->contains(key);
+            state.pod(ready);
+            if(ready>1)throw std::runtime_error("invalid native image receipt");
+        } else if(state.loading() && legacy)ready=legacy(value);
+        if(state.loading() && receipts && ready)restored.remember(value);
     });
     if(state.loading()) {
         g_native_images.restore(images);g_image_bindings.clear();g_palette_views.clear();
+        if(receipts)*receipts=std::move(restored);
     }
 }
 

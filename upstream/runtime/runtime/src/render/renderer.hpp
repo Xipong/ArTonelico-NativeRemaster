@@ -11,6 +11,7 @@
 namespace ps2::state {
 class Stream;
 }
+namespace ps2::at1_tim2_transfer { struct Publications; struct Upload; }
 namespace ps2::at1_geometry { struct Draw; }
 namespace ps2::screen_source { struct Draw; struct TriangleRun; }
 namespace at1::surface_resources { struct Turn; }
@@ -52,7 +53,8 @@ extern std::uint32_t g_setup_generation;
 
 void init();
 // Render-owner admission for ordered, GIF-free field side metadata.
-void state(ps2::state::Stream &s);
+void state(ps2::state::Stream &s,at1_tim2_transfer::Publications *receipts=nullptr,
+           bool (*legacy)(const at1_tim2_transfer::Upload &)=nullptr);
 void reset();
 at1::hud_source::TextureSource source_texture(unsigned context);
 std::array<scene_source::ImageSource,6> source_texture_mips(unsigned context);

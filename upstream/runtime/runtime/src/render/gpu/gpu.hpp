@@ -17,7 +17,7 @@
 #include "at1_window_ui.hpp"
 
 namespace at1::hd { struct Image; }
-namespace ps2::at1_tim2_transfer { struct SourceIdentity; struct Upload; }
+namespace ps2::at1_tim2_transfer { struct Publications; struct SourceIdentity; struct Upload; }
 namespace at1::surface_resources { struct Turn; }
 namespace at1::display_resources { struct Turn; struct CaptureSpan; }
 namespace ps2::state { class Stream; }
@@ -97,7 +97,8 @@ void publish_surface(const ::at1::surface_resources::Turn &);
 void restore_display(const ::at1::display_resources::Turn *);
 ::at1::display_resources::CapturedTiles capture_span(const ::at1::display_resources::CaptureSpan &);
 bool select_palette(const scene_source::PaletteSource &);
-void image_state(ps2::state::Stream &);
+void image_state(ps2::state::Stream &,at1_tim2_transfer::Publications *receipts=nullptr,
+                 bool (*legacy)(const at1_tim2_transfer::Upload &)=nullptr);
 void surface_state(ps2::state::Stream &);
 enum class SourceProgress { complete, more, waiting_worker, waiting_gpu };
 // The FIFO head retains its selected source across visual deadlines and credit waits.

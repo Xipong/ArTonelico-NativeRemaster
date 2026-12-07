@@ -156,6 +156,17 @@ struct Publications {
     };
     std::unordered_map<std::uint64_t,Object> objects;
     BattleAtlasProof battle_atlas;
+    bool contains(SourceIdentity source) const {
+        const auto found=objects.find(source.object);
+        return found!=objects.end() && (source.part==0 ? !source.bank && found->second.image :
+            source.part==1 && found->second.palettes.contains(source.bank));
+    }
+    void remember(const Upload &value) {
+        auto &entry=objects[value.source.object];
+        if(value.source.part)entry.palettes.insert(value.source.bank);
+        else entry.image=true;
+        if(value.source.object==battle_atlas_descriptor)battle_atlas.publish(value);
+    }
 };
 inline auto &publications() {
     static Publications values;
@@ -170,11 +181,7 @@ inline auto &publications() {
 }
 inline bool published(SourceIdentity source) {
     if (!source_memory_revision::ram_generation || !publication_epoch.load(std::memory_order_acquire)) return false;
-    auto &objects=publications().objects;
-    auto found=objects.find(source.object);
-    if (found==objects.end()) return false;
-    return source.part==0 ? !source.bank && found->second.image :
-        source.part==1 && found->second.palettes.contains(source.bank);
+    return publications().contains(source);
 }
 inline bool battle_atlas_ready(SourceIdentity image,SourceIdentity palette) {
     if (image!=SourceIdentity{battle_atlas_descriptor,0,0} ||
@@ -189,12 +196,8 @@ inline bool publish_with(Cpu &c,unsigned display,const Upload &value,Sink consum
     const auto epoch=publication_epoch.load(std::memory_order_acquire);
     if(!value.valid() || !consume(c,display,value))return false;
     auto &values=publications();
-    if(source_memory_revision::ram_generation && epoch && epoch==publication_epoch.load(std::memory_order_acquire)) {
-        auto &object=values.objects[value.source.object];
-        if (value.source.part) object.palettes.insert(value.source.bank);
-        else object.image=true;
-        if(value.source.object==battle_atlas_descriptor) values.battle_atlas.publish(value);
-    }
+    if(source_memory_revision::ram_generation && epoch && epoch==publication_epoch.load(std::memory_order_acquire))
+        values.remember(value);
     return true;
 }
 inline bool publish(Cpu &c,unsigned display,const Upload &value) {

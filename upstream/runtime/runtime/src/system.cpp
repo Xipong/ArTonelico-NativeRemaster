@@ -1,4 +1,5 @@
 #include "at1_geometry.hpp"
+#include "at1_glyph_cache.hpp"
 #include "at1_display_source.hpp"
 #include "at1_backdrop_source.hpp"
 #include "at1_scene_capture.hpp"
@@ -734,7 +735,7 @@ void machine_state(state::Stream &s) {
     at1_display_source::state(s);
     hip_textures::source_state(s);
     ipu::state(s);
-    renderer::state(s);
+    renderer::state(s,&at1_tim2_transfer::publications(),at1_glyph_cache::matches_saved_image);
     graphics_sync::state(s);
     iop::state(s);
     at1_mono_audio::source_state(s);

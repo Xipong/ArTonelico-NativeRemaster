@@ -2504,7 +2504,13 @@ void native_surface_state(ps2::state::Stream &s) {
     }
 }
 
-void render_state(ps2::state::Stream &s) {
+struct CheckpointRequest {
+    ps2::state::Stream &stream;
+    at1_tim2_transfer::Publications *receipts;
+    bool (*legacy)(const at1_tim2_transfer::Upload &);
+};
+void render_state(const CheckpointRequest &request) {
+    auto &s=request.stream;
     // Saving reads ordered host state and surface_state joins the producing
     // submission for missing planes. A restore also replaces live owners.
     if (s.loading()) {
@@ -2523,7 +2529,7 @@ void render_state(ps2::state::Stream &s) {
     native_surface_state(s);
     ++g_setup_generation;
     s.pod(g_primitives);
-    gpu::image_state(s);
+    gpu::image_state(s,request.receipts,request.legacy);
     if(s.loading() && gpu_on()) {
         gpu::restore_display(g_native_display_control ? &*g_native_display_control : nullptr);
     }
@@ -2536,7 +2542,7 @@ void serve_state(const void *payload) {
     std::uintptr_t target;
     std::memcpy(&target, payload, sizeof target);
     try {
-        render_state(*reinterpret_cast<ps2::state::Stream *>(target));
+        render_state(*reinterpret_cast<const CheckpointRequest *>(target));
     } catch (...) {
         g_state_error = std::current_exception();
     }
@@ -2544,15 +2550,17 @@ void serve_state(const void *payload) {
     queue::notify(g_state_done);
 }
 
-void state(ps2::state::Stream &s) {
+void state(ps2::state::Stream &s,at1_tim2_transfer::Publications *receipts,
+           bool (*legacy)(const at1_tim2_transfer::Upload &)) {
     s.tag("native-scene");
+    const CheckpointRequest request{s,receipts,legacy};
     if (!queue::active()) {
-        render_state(s);
+        render_state(request);
         return;
     }
     g_state_error = {};
     const auto seen = g_state_done.load(std::memory_order_acquire);
-    const std::uintptr_t target = reinterpret_cast<std::uintptr_t>(&s);
+    const std::uintptr_t target = reinterpret_cast<std::uintptr_t>(&request);
     const hitch_history::Scope wait("render-state-transfer","ee",frame_count(),seen);
     queue::render().post_boundary({queue::kState, 0, 0, target});
     while (g_state_done.load(std::memory_order_acquire) == seen) queue::wait(g_state_done, seen);
