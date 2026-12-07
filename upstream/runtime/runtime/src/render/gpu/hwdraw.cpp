@@ -1179,7 +1179,7 @@ At1VkRenderPipeline pc_pipeline_for(const pc_material::Material &material,
     constexpr std::array direct_paths{"vs_world_field","vs_world_model","vs_world_particle","vs_world","vs_world_unlit_model","vs_world"};
     constexpr std::array indirect_paths{"vs_world_indirect_field","vs_world_indirect_model","vs_world_indirect_particle",
         "vs_world_indirect","vs_world_indirect_unlit_model","vs_world_indirect"};
-    desc.vertex.entryPoint=sv(covered_field ? "vs_covered_field" :
+    desc.vertex.entryPoint=sv(covered_field && path==WorldPath::field ? "vs_covered_field" :
         (indirect ? indirect_paths : direct_paths)[static_cast<unsigned>(path)]);
     desc.vertex.bufferCount=indirect ? 2 : 1;desc.vertex.buffers=vertices.data();
     desc.primitive.topology=At1VkPrimitiveTopology_TriangleList;
@@ -4820,7 +4820,7 @@ static void prepare_native_scene_pipelines() {
             pc_pipeline_for(material,pass,path,false,PipelineUse::Collect,indirect,false,stock);
             pass.depth_write=true;
             pc_pipeline_for(material,pass,path,false,PipelineUse::Collect,indirect,false,stock);
-            if (path==WorldPath::field && !indirect && g_gpu.covered_field_module)
+            if ((path==WorldPath::field || path==WorldPath::model || path==WorldPath::unlit_model) && !indirect && g_gpu.covered_field_module)
                 pc_pipeline_for(material,pass,path,false,PipelineUse::Collect,false,true,stock);
         }
     }
@@ -10207,7 +10207,7 @@ public:
             z.depthClearValue=0.f;
         }
         std::swap(colors[0],colors[1]);
-        desc.label=sv("Qmap framebuffer-only coverage");
+        desc.label=sv("World framebuffer-only coverage");
         pass_=at1VkEncoderBeginColorInputPass(encoder,&desc);
         if (!pass_)return false;
         pass_encoder_=encoder;views_=views;ordered_targets_=input;commands_.reset(pass_);
@@ -10570,19 +10570,23 @@ At1VkDescriptorSet covered_depth_input(At1VkTexture texture,At1VkDescriptorSet &
     return input;
 }
 
-// Evaluate both outcomes of a stock field material in raster order. The
-// failed opacity gate preserves the original D32, including fractional values.
-std::optional<bool> covered_field(At1VkEncoder encoder,SceneRenderPass &pass,Gen &target,
+// Evaluate both opacity outcomes in primitive order. A failed gate preserves
+// the previous D32, including fractional values imported by a render surface.
+std::optional<bool> record_ordered_coverage(WorldPath path,At1VkEncoder encoder,SceneRenderPass &pass,Gen &target,
         const WorldInstance &node,const WorldDrawParameters &state,const pc_material::Material &material,WorldPaint &paint,
         At1VkTexture color,At1VkTexture floating,unsigned vertices,unsigned instances,
         bool physical,const auto &write_bounds) {
     using Gate=pc_material::Gate;
     auto &depth=*target.depth_owner;
     const auto &a=material.passes[0],&b=material.passes[1];
-    if (!g_gpu.covered_field_module || node.source.object.source.version!=scene_source::qmap_version ||
-        node.source.object.program || node.source.object.space!=scene_source::WorldSpace::billboard ||
-        node.material->replacement || node.sampled_surface || !node.mesh->unit_w || state.xy_kind[3]>=2.f ||
-        vertices!=6 || instances!=1 ||
+    const auto &object=node.source.object;
+    const bool billboard=path==WorldPath::field && object.source.version==scene_source::qmap_version &&
+        !object.program && object.space==scene_source::WorldSpace::billboard && node.mesh->unit_w &&
+        state.xy_kind[3]<2.f && vertices==6;
+    const bool triangles=(path==WorldPath::model || path==WorldPath::unlit_model) &&
+        paint.paired_coverage && node.mesh->arity==3 && state.xy_kind[3]==0.f;
+    if (!g_gpu.covered_field_module || (!billboard && !triangles) || instances!=1 ||
+        node.material->replacement || node.sampled_surface ||
         !depth.z16_range ||
         !(at1VkTextureGetUsage(depth.integer)&At1VkTextureUsage_InputAttachment) ||
         node.material->setup[23]!=0xffffu || material.pass_count!=2 || paint.indirect ||
@@ -10611,7 +10615,7 @@ std::optional<bool> covered_field(At1VkEncoder encoder,SceneRenderPass &pass,Gen
         if (!pass.close(world_split_depth))return false;
         depth.ensure_integer(encoder,target.w,target.h,floating);
     }
-    const auto pipeline=pc_pipeline_for(material,a,WorldPath::field,false,PipelineUse::Draw,false,true,
+    const auto pipeline=pc_pipeline_for(material,a,path,false,PipelineUse::Draw,false,true,
         can_use_stock_level_zero(*node.material),!depth.exact_float_view);
     if (!pipeline)return false;
     pass.audit_object(node,depth,material,&paint,vertices,instances,"ordered_coverage");
@@ -10657,7 +10661,7 @@ bool record_prepared_world(At1VkEncoder encoder,SceneRenderPass &world_pass,
     paint.camera=camera->group.get();
     paint.camera_offset=static_cast<std::uint32_t>(camera->slice.offset);
     if(paint.indirect)paint.camera_page=camera->slice.buffer;
-    if (const auto folded=covered_field(encoder,world_pass,target,node,preparation.state,prepared.material,paint,
+    if (const auto folded=record_ordered_coverage(WorldPath::field,encoder,world_pass,target,node,preparation.state,prepared.material,paint,
             color,depth_view,prepared.vertices,prepared.instances,physical,write_bounds)) {
         if(*folded)own_raster(paint);
         return *folded;
@@ -11092,8 +11096,10 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
             world_pass.audit_object(node,depth,pc,nullptr,0,0,"empty_bounds");
             return true;
         }
-        if (path==WorldPath::field && !clipped) {
-            if (const auto folded=covered_field(encoder,world_pass,target,node,state,pc,paint,color,depth_view,draw_count,instances,physical,write_bounds)) {
+        if ((path==WorldPath::field || path==WorldPath::model) && !clipped) {
+            const auto coverage_path=unlit_model ? WorldPath::unlit_model : path;
+            if (const auto folded=record_ordered_coverage(coverage_path,encoder,world_pass,target,node,state,pc,paint,
+                    color,depth_view,draw_count,instances,physical,write_bounds)) {
                 if(*folded)own_raster(paint);
 #ifdef _WIN32
                 if (*folded)observe_player(observe_rgb);
