@@ -756,12 +756,14 @@ void saved_state() {
 void check_screen_source();
 void check_battle_number_materials();
 void check_queued_battle_draws();
+void check_shared_ui_ink();
 void check_queued_screen_fan();
 void check_inline_screen_and_numbers();
 void check_inline_screen_atlas();
 int main(int argc,char **argv) {
     assert(argc==2);
     ps2::renderer::init();
+    if (std::string_view(argv[1])=="ink") {check_shared_ui_ink();return 0;}
     if (std::string_view(argv[1])=="capture") {queued_capture();return 0;}
     if (std::string_view(argv[1])=="masked") {masked_material(false);masked_material(true);return 0;}
     if (std::string_view(argv[1])=="images") {queued_images();return 0;}

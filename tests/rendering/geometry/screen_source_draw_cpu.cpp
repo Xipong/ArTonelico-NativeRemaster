@@ -32,6 +32,7 @@ extern std::vector<std::string> ui_draws;
 extern unsigned cancelled_dialogues;
 extern std::vector<std::uint64_t> retirements;
 std::vector<std::uint32_t> canvas_pixels;
+std::vector<std::pair<int,unsigned>> outline_draws;
 bool allow_canvas=true;
 bool fail_draw=false;
 void draw(const State &material,const Vertex *vertices,int count,const at1::hud_source::TextureSource &image,std::uint32_t) {
@@ -42,6 +43,7 @@ bool draw_native_ui(const at1::native_ui::CanvasTarget &,const at1::native_ui::C
     if(!allow_canvas){if(reason)*reason="missing native target";return false;}
     ui_draws.emplace_back("canvas");
     canvas_pixels=canvas.rgba;
+    if(canvas.ink)outline_draws.emplace_back(canvas.x,canvas.ink_opacity);
     rendered.push_back({{}, {},true,{}});return true;
 }
 }
@@ -495,4 +497,35 @@ void check_inline_screen_atlas() {
         if(i) assert(gpu::rendered[3*i-1].setup_generation!=cell.setup_generation);
     }
     assert(source_texture(1)==source.texture);
+}
+
+void check_shared_ui_ink() {
+    using namespace ps2::renderer;
+    namespace ui=at1::native_ui;
+    auto &ring=queue::render();
+    ring.start(2048);
+    std::array<std::shared_ptr<const ui::InkGeometry>,128> sources;
+    auto tile=std::make_shared<ui::HighGlyph>();
+    for(auto &source:sources) {
+        auto geometry=std::make_shared<ui::InkGeometry>();
+        geometry->glyphs.push_back({tile,0,0,384,384,0,0,1,1,0x80123456});
+        source=std::move(geometry);
+    }
+    const std::weak_ptr<const ui::InkGeometry> first=sources.front();
+    for(unsigned i=0;i<900;++i) {
+        ui::Canvas canvas;
+        canvas.ink=sources[i%sources.size()];
+        canvas.width=canvas.height=8;
+        canvas.raster_scale=4;
+        canvas.x=i%700;
+        canvas.ink_opacity=i%129;
+        assert(ui::submitter.load()(std::move(canvas)));
+    }
+    sources={};
+    assert(!first.expired());
+    ring.flush();
+    assert(ps2::renderer::render_pending(false,{},1000)==ps2::Rendered::idle);
+    assert(first.expired() && gpu::outline_draws.size()==900);
+    for(unsigned i=0;i<900;++i)
+        assert((gpu::outline_draws[i]==std::pair{int(i%700),i%129}));
 }

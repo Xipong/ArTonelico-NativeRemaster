@@ -661,6 +661,41 @@ struct SealedPicture final : queue::Ring::Picture {
         : Picture(picture.source.token, flags), value(std::move(picture)) {}
     QueuedPicture value;
 };
+using OutlineLease=std::shared_ptr<const at1::native_ui::InkGeometry>;
+using NativeUiWork=std::variant<at1::native_ui::Canvas,at1::window_ui::Canvas,OutlineLease>;
+
+// Budget the allocations held between the author and the renderer. A run of
+// draws with the same immutable glyph geometry retains one version. Paint,
+// placement and draw order still belong to each individual FIFO operation.
+constexpr unsigned native_ui_version_limit=128;
+std::atomic<std::uint32_t> g_native_ui_versions{};
+struct UiResourceCredit {
+    UiResourceCredit() {
+        if(g_native_ui_versions.load(std::memory_order_acquire)==native_ui_version_limit) {
+            const hitch_history::Scope pressure("ui-resource-limit","ee",frame_count(),native_ui_version_limit);
+            const tail_trace::Scope stall("ee-ui-resource-wait",frame_count());
+            queue::render().flush();
+            while(g_native_ui_versions.load(std::memory_order_acquire)==native_ui_version_limit)
+                queue::wait(g_native_ui_versions,native_ui_version_limit);
+        }
+        // The emulation thread is the only writer which acquires a version.
+        g_native_ui_versions.fetch_add(1,std::memory_order_relaxed);
+    }
+    ~UiResourceCredit() {
+        if(g_native_ui_versions.fetch_sub(1,std::memory_order_release)==native_ui_version_limit)
+            queue::notify(g_native_ui_versions);
+    }
+    UiResourceCredit(const UiResourceCredit &)=delete;
+};
+struct UiVersion final : private UiResourceCredit {
+    explicit UiVersion(NativeUiWork value) : resource(std::move(value)) {}
+    NativeUiWork resource; // destroyed before returning the resource credit
+};
+struct QueuedUi {
+    authored_scene::transport::Stamp stamp;
+    std::shared_ptr<const UiVersion> version;
+    at1::native_ui::Canvas paint; // draw operands only for a shared outline
+};
 struct QueuedNumbers {
     authored_scene::transport::Stamp stamp;
     at1::battle_numbers::Draw draw;
@@ -679,7 +714,7 @@ struct QueuedMaterial {
     scene_source::WorldMaterial material;
 };
 // Each primitive, material or number operand lives as long as its ordered command.
-using FifoPayload=std::variant<std::monostate,QueuedNumbers,QueuedPrimitive,QueuedSampledPrimitive,QueuedMaterial>;
+using FifoPayload=std::variant<std::monostate,QueuedNumbers,QueuedPrimitive,QueuedSampledPrimitive,QueuedMaterial,QueuedUi>;
 static_assert(sizeof(FifoPayload)<=sizeof(std::optional<QueuedPicture>));
 std::vector<FifoPayload> g_fifo_payloads;
 
@@ -1177,35 +1212,42 @@ void retire_world_geometry(std::uint32_t begin,unsigned bytes) {
     }
 }
 
-// Canvas operands may retain large pixel/glyph allocations. Keep their
-// independent ownership bound even with space left on the FIFO.
-using NativeUiWork=std::variant<at1::native_ui::Canvas,at1::window_ui::Canvas>;
-authored_scene::transport::WorkStream<128,NativeUiWork> g_native_ui{queue::notify};
-
 authored_scene::transport::Stamp native_ui_stamp() {
     // Surface selection and source material state are ordered with the draw.
     // The window canvas additionally binds its own drawable revision.
     return {scene_source::world_epoch.load(std::memory_order_acquire),1};
 }
 
+std::shared_ptr<const UiVersion> publish_outline(OutlineLease geometry) {
+    // The author alone indexes the live outlines. A weak reference cannot
+    // retain font atlases or a renderer resource after its last draw.
+    using Outline=at1::native_ui::InkGeometry;
+    static std::unordered_map<const Outline *,std::weak_ptr<const UiVersion>> outlines;
+    const auto *key=geometry.get();
+    if(const auto found=outlines.find(key);found!=outlines.end())
+        if(auto version=found->second.lock())return version;
+    auto version=std::make_shared<UiVersion>(std::move(geometry));
+    if(outlines.size()>=native_ui_version_limit)
+        std::erase_if(outlines,[](const auto &entry){return entry.second.expired();});
+    outlines.insert_or_assign(key,version);
+    return version;
+}
+
 bool publish_native_ui(NativeUiWork &&work) {
     if(queue::role()!=queue::Role::Emulation)return false;
-    const auto stamp=native_ui_stamp();
-    for (;;) {
-        const auto status=g_native_ui.try_publish(stamp,std::move(work),[](const auto &ticket) noexcept {
-            try {
-                queue::render().post({queue::kNativeUi, 0, 0, ticket});
-                return true;
-            } catch (...) {return false;}
-        });
-        using authored_scene::transport::Publish;
-        if(status==Publish::queued)return true;
-        if(status!=Publish::full)return false;
-        const hitch_history::Scope pressure("ui-stream-full","ee",frame_count());
-        const tail_trace::Scope stall("ee-native-ui-lease-wait",frame_count());
-        queue::render().flush();
-        g_native_ui.wait_for_space(queue::wait);
+    QueuedUi item{native_ui_stamp(),{},{}};
+    auto *canvas=std::get_if<at1::native_ui::Canvas>(&work);
+    // Outline canvases have only one allocation-bearing operand. Explicitly
+    // exclude reserved vector storage before transferring just the paint.
+    if(canvas && canvas->ink && !canvas->rgba.capacity() && !canvas->glyphs.capacity() &&
+       !canvas->ink_layers.capacity() && !canvas->chrome.capacity()) {
+        item.version=publish_outline(std::move(canvas->ink));
+        item.paint=std::move(*canvas);
+    } else {
+        item.version=std::make_shared<UiVersion>(std::move(work));
     }
+    post_fifo_payload({queue::kNativeUi,0,0},std::move(item));
+    return true;
 }
 std::uint64_t g_native_ui_accepted = 0, g_native_ui_refused = 0;
 void retire_battle_numbers(const at1::battle_numbers::Draw &draw);
@@ -1272,8 +1314,7 @@ bool submit_window_ui(at1::window_ui::Canvas canvas) {
     return publish_native_ui(std::move(canvas));
 }
 
-void consume_native_ui(const queue::Header &header,const std::uint8_t *payload) {
-    using namespace authored_scene::transport;
+void consume_native_ui(const queue::Header &header) {
     if (header.arg1==1) {
         auto &slot=g_fifo_payloads.at(queue::render().front_slot());
         const auto &numbers=std::get<QueuedNumbers>(slot);
@@ -1283,22 +1324,22 @@ void consume_native_ui(const queue::Header &header,const std::uint8_t *payload) 
         slot.emplace<std::monostate>();
         return;
     }
-    if(header.bytes!=sizeof(Ticket))throw std::logic_error("invalid native UI marker");
-    Ticket ticket;
-    std::memcpy(&ticket,payload,sizeof ticket);
-    const auto status=g_native_ui.consume(ticket,header.arg0 ? Stamp{} : native_ui_stamp(),[](const auto &work) {
-        if(const auto *window=std::get_if<at1::window_ui::Canvas>(&work.group)) {
-            if(render_window_ui(*window)==WindowUiResult::refused)
-                throw std::runtime_error("owned native window canvas draw refused");
-        } else if(!render_native_ui(std::get<at1::native_ui::Canvas>(work.group))) {
-            throw std::runtime_error("owned native canvas draw refused");
-        }
-    });
-    if(status==Delivery::unknown_ticket)throw std::logic_error("expired native UI marker");
+    if(header.bytes || header.arg1)throw std::logic_error("invalid native UI marker");
+    auto &slot=g_fifo_payloads.at(queue::render().front_slot());
+    auto item=std::move(std::get<QueuedUi>(slot));
+    slot.emplace<std::monostate>();
     if(header.arg0)throw std::logic_error("native UI overtook an unfinished material transfer");
-    // Dropping a queued canvas can leave an open dialogue group incomplete
-    // even when its native body legitimately has no visible ink.
-    if(status==Delivery::stale)gpu::dialogue_scope(at1::dialogue_scene::Edge::cancel,{});
+    if(item.stamp!=native_ui_stamp()) {
+        gpu::dialogue_scope(at1::dialogue_scene::Edge::cancel,{});
+    } else if(const auto *outline=std::get_if<OutlineLease>(&item.version->resource)) {
+        item.paint.ink=*outline;
+        if(!render_native_ui(item.paint))throw std::runtime_error("owned native outline draw refused");
+    } else if(const auto *window=std::get_if<at1::window_ui::Canvas>(&item.version->resource)) {
+        if(render_window_ui(*window)==WindowUiResult::refused)
+            throw std::runtime_error("owned native window canvas draw refused");
+    } else if(!render_native_ui(std::get<at1::native_ui::Canvas>(item.version->resource))) {
+        throw std::runtime_error("owned native canvas draw refused");
+    }
 }
 
 void load_world_palette(const scene_source::PaletteSource &source) {
@@ -2119,7 +2160,7 @@ Rendered render_pending(bool surface,const std::function<void(const DisplayPictu
             }
             break;
         case queue::kNativeUi:
-            consume_native_ui(h,payload);
+            consume_native_ui(h);
             break;
         default: break;
         }
