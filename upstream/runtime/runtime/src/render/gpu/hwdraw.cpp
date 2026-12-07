@@ -2711,6 +2711,7 @@ struct LOp {
     bool copy_color = true, copy_exact_depth = false; // Copy only; independent destination planes
     bool snapshot_shape = false; // Copy for one ordinary, unrelocated composition shape
     bool backdrop = false, clear_color = false, clear_depth = false;
+    std::uint32_t clear_rgba{}; // RGBA bytes as stored by the color attachment
     std::uint16_t snapshot_probe = 0;
     At1VkDescriptorSet canvas_group = nullptr;
     At1VkBuffer canvas_atlas{};
@@ -5800,7 +5801,7 @@ Gen *demand_chart(Gen &old) {
 }
 }
 
-static void scene_bind_target(const SceneBatch &b) {
+static void scene_bind_target(const SceneBatch &b,live::LOp **color_init=nullptr) {
     using namespace live;
     const auto refuse=[](const char *reason) { throw std::runtime_error(std::string("Native target: ")+reason); };
     const auto [logical_w,logical_h]=scene_target_extent(b);
@@ -5890,6 +5891,7 @@ static void scene_bind_target(const SceneBatch &b) {
                 initialize.surface_layout.color=!color_source;
                 initialize.surface_layout.depth=!depth_source;
                 initialize.picture_layout=authored_scene::layout.load(std::memory_order_acquire);
+                if(color_init && initialize.clear_color)*color_init=&initialize;
             } else {
                 throw std::runtime_error("Native target: surface was not initialized by its owner (color=" +
                     std::to_string(color_resource) + ", depth=" + std::to_string(depth_resource) +
@@ -5905,6 +5907,25 @@ static void scene_bind_target(const SceneBatch &b) {
 }
 
 void scene_display_target(const SceneBatch &target) {scene_bind_target(target);}
+
+void scene_clear_offscreen_rgba5551(const SceneBatch &target,std::uint32_t rgba) {
+    using namespace live;
+    if(!SC.on)throw std::runtime_error("Offscreen clear requires the native renderer");
+    LOp *initialize=nullptr;
+    scene_bind_target(target,&initialize);
+    if(!initialize && !writable_scene(SC.gen.get(),SceneForkReason::raster_color))
+        throw std::runtime_error("Cannot clear sealed offscreen color");
+    auto &g=*SC.gen;
+    pointer_color_write(g,target.input_source);
+    g.surface_layout.color=true;
+    g.surface_layout.depth=false;
+    auto &clear=initialize ? *initialize : push_op(LOp::Draw,&g);
+    // CT16 stores the high five RGB bits and the GS alpha bit in RGBA8.
+    // The full offscreen viewport covers the native attachment at any density.
+    clear.clear_rgba=rgba&0x80f8f8f8u;
+    clear.clear_color=true;
+    invalidate_surface_versions(true,false);
+}
 
 namespace {
 // These Upload allocations are immutable after publication. Queue order cannot change a
@@ -13579,7 +13600,7 @@ static void resolve_uniform_clears(std::span<live::LOp> ops,std::uint32_t upto,
         }
         case LOp::Draw: {
             if(op.motion_clear) { alpha=(*op.motion_clear)[3];ink=false;break; }
-            if(op.clear || op.clear_color) { alpha=0;ink=false; }
+            if(op.clear || op.clear_color) { alpha=std::uint8_t(op.clear_rgba>>24);ink=false; }
             if(op.motion_seed && op.full_rgb_overwrite && op.motion_epoch==LV.motion_epoch &&
                op.picture_layout && op.run_count==1 && alpha) {
                 const auto &run=LV.runs[op.run_first];
@@ -14746,6 +14767,10 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                 attachment.storeOp = At1VkStoreOp_Store;
             }
             if (op.clear_color || op.initialize_replaced_color) colors[0].loadOp=At1VkLoadOp_Clear;
+            if (const auto rgba=op.clear_rgba) {
+                colors[0].clearValue={double(rgba&255u)/255.,double((rgba>>8)&255u)/255.,
+                    double((rgba>>16)&255u)/255.,double(rgba>>24)/255.};
+            }
             if (op.clear_depth) colors[1].loadOp=At1VkLoadOp_Clear;
             At1VkRenderPassDepthStencilAttachment depth = AT1_VK_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
             depth.view = g.depth;

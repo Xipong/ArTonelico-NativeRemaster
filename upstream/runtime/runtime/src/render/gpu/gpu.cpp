@@ -3402,6 +3402,11 @@ static void publish_target(const hw::SceneSurfaceBinding &target,
     clear.initialize_surfaces=initializing;
     clear.trace_display_bank=trace_bank;
     hw::scene_position(static_cast<std::uint32_t>(g_commands.size()));
+    if(value.enabled && !target.display_chart && !depth_write && target.color_format==PSMCT16 &&
+       viewport==::at1::display_resources::Viewport{0,0,target.width,target.height}) {
+        hw::scene_clear_offscreen_rgba5551(clear,value.rgba);
+        return;
+    }
     {
         const hitch_history::Scope bind(trace_bank ? "display-bank-bind-target" : nullptr,"graphics",source,
                                        target.color,target.depth,std::chrono::microseconds(250));
