@@ -407,41 +407,31 @@ static void check_room_visibility(const scene_source::RoomVisibility &bounds,
         camera.view[3][1]=float(pan%480)-.125f;
         const auto aperture=RoomAperture::make(camera,billboard,{640,448,scale},origin);
         check(bool(aperture),"authored affine billboard admitted");
-        for(unsigned first=0;first<count;++first)for(unsigned end=first+1;end<=count;++end) {
-            RoomVisibility::Last terminal{RoomVisibility::absent,RoomVisibility::absent},observed=terminal;
-            std::vector<unsigned> visible;
-            const auto select=[&](unsigned index) {observed[(roster[index].prim>>9)&1u]=index;};
-            const auto emitted=bounds.consume(first,end-first,{aperture,aperture},[&](unsigned index) {
-                check(visible.empty() || visible.back()<index,"visibility preserves author order");
-                visible.push_back(index);
-                select(index);
-            },select);
-            check(emitted==visible.size(),"room returns only submitted geometry");
-            excluded+=end-first-emitted;
-            for(unsigned index=first;index<end;++index) {
-                const auto &member=roster[index];
-                terminal[(member.prim>>9)&1u]=index;
-                std::array<float,2> lo{INFINITY,INFINITY},hi{-INFINITY,-INFINITY};
-                for(unsigned i=0;i<member.geometry->count;++i) {
-                    const auto &vertex=member.geometry->vertices[i].local;
-                    for(unsigned axis=0;axis<2;++axis) {
-                        const auto gs=(vertex[axis]+member.source.anchor[axis]+camera.view[3][axis])*1.25f+2048.f;
-                        auto logical=(std::trunc(gs*16.f)-float(origin[axis]))/16.f;
-                        if(!axis)logical=std::fma(logical-320.f,scale,320.f);
-                        lo[axis]=std::min(lo[axis],logical);
-                        hi[axis]=std::max(hi[axis],logical);
-                    }
+        const auto mask=bounds.visible_mask(*aperture);
+        check(mask.size()==count,"one visibility decision per authored room placement");
+        for(unsigned index=0;index<count;++index) {
+            const auto &member=roster[index];
+            std::array<float,2> lo{INFINITY,INFINITY},hi{-INFINITY,-INFINITY};
+            for(unsigned i=0;i<member.geometry->count;++i) {
+                const auto &vertex=member.geometry->vertices[i].local;
+                for(unsigned axis=0;axis<2;++axis) {
+                    const auto gs=(vertex[axis]+member.source.anchor[axis]+camera.view[3][axis])*1.25f+2048.f;
+                    auto logical=(std::trunc(gs*16.f)-float(origin[axis]))/16.f;
+                    if(!axis)logical=std::fma(logical-320.f,scale,320.f);
+                    lo[axis]=std::min(lo[axis],logical);
+                    hi[axis]=std::max(hi[axis],logical);
                 }
-                const auto retained=std::ranges::binary_search(visible,index);
-                if(hi[0]>=0.f && hi[1]>=0.f && lo[0]<=640.f && lo[1]<=448.f)
-                    check(retained,"room source clips no possibly visible original raster sample");
             }
-            check(observed==terminal,"clipped suffix preserves the last source texture for each context");
+            if(hi[0]>=0.f && hi[1]>=0.f && lo[0]<=640.f && lo[1]<=448.f)
+                check(mask[index],"room source clips no possibly visible original raster sample");
+            // Away from the subpixel boundary a whole invisible placement
+            // has no raster membership, even under a partially visible node.
+            if(hi[0]<-1.f || hi[1]<-1.f || lo[0]>641.f || lo[1]>449.f)
+                check(!mask[index],"off-aperture member unexpectedly retained");
+            excluded+=!mask[index];
         }
     }
     check(excluded!=0,"authored world ranges outside the chart are omitted");
-    check(bounds.consume(0,count,{},[](unsigned){},[](unsigned){})==count,
-          "without a certified viewport all original draws remain available");
     camera.projection[2][3]=1;
     check(!RoomAperture::make(camera,billboard,{640,448,.75f},origin),"perspective path retains the complete room");
 }

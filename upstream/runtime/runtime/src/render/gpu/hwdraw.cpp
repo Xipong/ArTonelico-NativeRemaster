@@ -12466,7 +12466,7 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             const auto aperture=scene_source::RoomAperture::make(c,object.source.billboard,
                 {logical_w,logical_h,projection},source.xy_offset);
             samples.push_back({c,object.source.billboard,source.xy_offset,
-                aperture ? source.room_visibility->visible_mask({aperture,aperture}) : std::vector<std::uint8_t>{}});
+                aperture ? source.room_visibility->visible_mask(*aperture) : std::vector<std::uint8_t>{}});
             sample=std::prev(samples.end());
         }
         last_room=source.room_visibility.get();last_sample=&*sample;
