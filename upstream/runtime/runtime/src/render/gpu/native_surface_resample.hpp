@@ -332,7 +332,8 @@ public:
            !(target.x_scale>0.f && target.x_scale<=1.f))
             throw std::invalid_argument("Invalid native RGB surface");
         if(capture.scale && (!source.image || source.width!=::at1::backdrop::width || source.height!=::at1::backdrop::height ||
-           !capture.physical_width || !capture.physical_height || !(capture.x_scale>0.f && capture.x_scale<=1.f)))
+           capture.physical_width!=at1VkTextureGetWidth(source.image) || capture.physical_height!=at1VkTextureGetHeight(source.image) ||
+           !std::isfinite(capture.x_scale) || capture.x_scale<=0.f))
             throw std::invalid_argument("Invalid RGB24 capture chart");
         require_ready(device);
         const auto &map=projection(device,{target.width,target.height,source.width,source.height,

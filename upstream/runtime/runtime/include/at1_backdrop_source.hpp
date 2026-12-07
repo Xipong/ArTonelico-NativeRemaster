@@ -48,6 +48,7 @@ struct BackdropCapture {
             *this={};
             return;
         }
+        menu_density=menu_density && menu;
         next+=span.count;
     }
 };
