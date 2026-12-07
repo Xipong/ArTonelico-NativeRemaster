@@ -87,7 +87,7 @@ public:
     bool can_extend(std::uint64_t receipt) const noexcept {
         return receipt && receipt==write_ && receipt!=published_;
     }
-    // Only the newest unpublished marker may acquire a different ordered operand.
+    // Attach a payload to the newest empty, unpublished marker.
     [[nodiscard]] bool replace_deferred(std::uint64_t receipt,Message message) noexcept;
     // Append an object ID to the newest producer-owned retirement marker.
     bool append_image_retirement(std::uint64_t receipt,std::uint64_t object) noexcept;
