@@ -1822,6 +1822,7 @@ struct WorldModelUniform {
     scene_source::Basis lights{};
     std::array<scene_source::Vector,4> light_color{};
     std::array<scene_source::Matrix,4> blend{};
+    bool reads_uv_buffer() const { return (info[3]&0x80000000u)!=0; }
     bool operator==(const WorldModelUniform &other) const {return !std::memcmp(this,&other,sizeof(*this));}
 };
 static_assert(sizeof(WorldModelUniform)==640);
@@ -6205,7 +6206,8 @@ const live::WorldCameraLease *world_camera_parameters(const scene_source::Camera
     return &lease;
 }
 
-live::WorldModelUniform world_model_uniform(const scene_source::WorldDraw &source) {
+live::WorldModelUniform world_model_uniform(const scene_source::WorldDraw &source,
+        std::optional<std::int64_t> raster_time={}) {
     if(!source.program)return {};
     const auto &p=*source.program;
     live::WorldModelUniform result{{p.program,1,0,0},p.camera,p.normal,p.eye,p.fog,p.clip,p.color,p.coefficients,p.lights,p.light_color,p.blend};
@@ -6218,9 +6220,27 @@ live::WorldModelUniform world_model_uniform(const scene_source::WorldDraw &sourc
         if (p.program==3 || p.program==4) result.eye=source.source.camera.eye;
     }
     if(p.uv) {
-        std::lock_guard lock(p.uv->mutex);
-        if(const auto value=std::dynamic_pointer_cast<const live::WorldUvResident>(p.uv->resident)) {
-            result.info[2]=unsigned(value->value.slice.offset/16);
+        std::shared_ptr<const live::WorldUvResident> value;
+        std::optional<scene_source::uv_endpoint::Words> endpoint;
+        {
+            std::lock_guard lock(p.uv->mutex);
+            value=std::dynamic_pointer_cast<const live::WorldUvResident>(p.uv->resident);
+            endpoint=p.uv->endpoint;
+        }
+        // A captured number or an authored literal already supplies the two
+        // exact vertex operands. Put them in the sampled model uniform once.
+        // Vertex-produced values can depend on this sample's camera or skin.
+        if (raster_time && value && value->device==live::LV.ctx.device && endpoint &&
+            (!value->sampled_source || value->sampled_source->kind==scene_source::WorldUvExpression::Kind::constant)) {
+            const auto &expression=value->sampled_source;
+            const auto words=expression && expression->literal_animation ?
+                expression->literal_animation->sample(*raster_time) : *endpoint;
+            result.eye[0]=scene_source::uv_endpoint::number(words[0]);
+            result.eye[1]=scene_source::uv_endpoint::number(words[1]);
+            result.eye[3]=0;
+        } else if(value || raster_time) {
+            // An unresolved expression is bound by the consuming encoder.
+            result.info[2]=value ? unsigned(value->value.slice.offset/16) : 0;
             result.info[3]=0x80000000u|result.info[2];result.eye[3]=0;
         }
     }
@@ -6600,7 +6620,7 @@ void scene_world_draw(SceneWorldDraw draw) {
             parameters.program_state=instance->program_state;
             parameters.program_uniform=upload_world_model(parameters.program_state);
         }
-        instance->program_uniform=parameters.program_uniform;
+        instance->program_uniform=object.program->uv ? WorldParameters{} : parameters.program_uniform;
     } else {
         if(instance->source.object.program)instance->program_state={};
         if(!field_model_parameters)field_model_parameters=upload_world_model({});
@@ -10808,7 +10828,7 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
     // UV evaluation can record compute and split a World pass. A fully
     // faded HiP part has no color or depth consumer for that sampled value.
     std::optional<WorldModelUniform> bound_program;
-    const auto uv=sample.object.program && sample.object.program->uv ?
+    const auto uv=sampled_program.reads_uv_buffer() ?
         sample_world_uv_value(encoder,sample.object.program->uv,uploads.time_ns,uploads.uv_samples,
             [&] {world_pass.interrupt_for_independent_input();}) : nullptr;
     if(uv) {
@@ -10899,7 +10919,7 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
     }
     auto program_uniform=node.program_uniform.slice;
     const bool dirty_state=!clipped && !held;
-    const bool dirty_program=&program!=&node.program_state && program!=node.program_state;
+    const bool dirty_program=!program_uniform.buffer || (&program!=&node.program_state && program!=node.program_state);
     const bool dynamic_parameters=dirty_state || dirty_program;
     if(dynamic_parameters) {
         if(dirty_state)uniform=uploads.poses.append(pose());
@@ -12305,9 +12325,11 @@ std::optional<::at1::vulkan_scene::VisualReuse> OwnedScene::match_paint(const Ow
             const auto &node=world->resource_at(time,authored_samples);
             if(!painted.node || (&node!=painted.node && !same_rigid_world_draw(node,*painted.node)))return {};
             const auto &object=sample_world(pose,*world,node,time,physical).object;
-            if(object.program && object.program->uv)return {};
             if(!painted.matches(object,*pose.view))return {};
-            if(object.program && !(world_model_uniform(object)==paint->programs[program_index++]))return {};
+            if(object.program) {
+                const auto program=world_model_uniform(object,time);
+                if(program.reads_uv_buffer() || program!=paint->programs[program_index++])return {};
+            }
             camera.observe(*pose.view,projection);
         } else if(const auto *canvas=std::get_if<Canvas>(&action)) {
             const auto now=canvas->sample(time,authored_samples);
@@ -13084,10 +13106,10 @@ bool OwnedScene::record(std::int64_t game_time_ns,At1VkEncoder encoder,
             const auto &sample=saved ? saved->draw() : sample_world(pose,*world,node,game_time_ns,bool(physical));
             std::optional<WorldModelUniform> computed_program;
             const bool source_program=sample.object.program && !sample.object.program->uv && &sample==&node.source;
-            if(sample.object.program && !source_program)computed_program=world_model_uniform(sample.object);
+            if(sample.object.program && !source_program)computed_program=world_model_uniform(sample.object,game_time_ns);
             const auto &program=source_program ? node.program_state : computed_program ? *computed_program : empty_program;
             const auto &object=sample.object;
-            if(object.program && object.program->uv)can_reuse=false;
+            if(program.reads_uv_buffer())can_reuse=false;
             if(paint && can_reuse) {
                 paint->worlds.emplace_back(node,object,*pose.view);
                 if(object.program)paint->programs.push_back(program);
