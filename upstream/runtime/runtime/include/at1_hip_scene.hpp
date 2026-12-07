@@ -384,8 +384,33 @@ struct PartMaterials {
         return sections[index].get(state,section,shape_input);
     }
 };
+inline constexpr std::size_t model_batch_limit=256;
 struct Part {
     std::vector<Mesh> meshes;
+    // Publish just the mesh block a Shape invocation references. Queued draws
+    // never retain the source UV plans, mutable bindings or undrawn parts.
+    mutable std::vector<std::shared_ptr<const at1_geometry::WorldModelMeshes>> draw_meshes;
+    const std::shared_ptr<const at1_geometry::WorldModelMeshes> &draw_block(unsigned ordinal) const {
+        const auto block=ordinal/model_batch_limit;
+        if(draw_meshes.empty())draw_meshes.resize((meshes.size()+model_batch_limit-1)/model_batch_limit);
+        auto &published=draw_meshes[block];
+        if(!published) {
+            auto rows=std::make_shared<at1_geometry::WorldModelMeshes>();
+            rows->first=unsigned(block*model_batch_limit);
+            rows->lifetime=lifetime;
+            const auto past=std::min(rows->first+model_batch_limit,meshes.size());
+            rows->rows.reserve(past-rows->first);
+            for(auto i=rows->first;i<past;++i) {
+                const auto &m=meshes[i];
+                if(m.geometry && !scene_source::valid_lease(*m.geometry))
+                    throw std::runtime_error("invalid HiP model geometry");
+                rows->rows.push_back({(std::uint64_t(0x80000000u|m.batch)<<32)|m.address,
+                                      m.geometry,m.kind|m.attributes});
+            }
+            published=std::move(rows);
+        }
+        return published;
+    }
     std::vector<Section> sections;
     // Different Shape instances may use the same local geometry with their
     // own texture chunks. These resource bindings belong to the pair.
@@ -1321,7 +1346,6 @@ inline void prepare(unsigned state) {
 }
 
 using ModelStateLease=std::shared_ptr<const scene_source::WorldModelState>;
-inline constexpr std::size_t model_batch_limit=256;
 class ModelRoster {
     using Draw=std::shared_ptr<const scene_source::WorldDraw>;
     struct Group {
@@ -2041,13 +2065,11 @@ inline void draw(Cpu &c,unsigned state) {
         // repeated source invocations attest a stable transform and camera.
         auto *roster=retained && grouped ? retained->settled_roster(part->meshes.size(),model,
             transform.normal,view_projection,appearance,shader_program,common_attributes) : nullptr;
-        std::vector<scene_source::WorldDraw> group;
-        if(!roster && grouped && mode!=UvMode::animated)
-            group.reserve(std::min(model_batch_limit,part->meshes.size()));
+        at1_geometry::WorldModelBatch group{};
         const auto flush_group=[&] {
-            if(group.empty())return;
+            if(!group.count)return;
             if(!submit_group || !submit_group(c,0,std::move(group)))throw std::runtime_error("HiP authored scene group submission failed");
-            group.clear();
+            group={};
         };
         // A section only replaces its authored coefficients. Remaining slots
         // still inherit their actual producers from the previous section.
@@ -2091,6 +2113,17 @@ inline void draw(Cpu &c,unsigned state) {
                         prior->animation==transforms->animation && prior->animation_joint==index &&
                         !std::memcmp(&prior->model,&model,sizeof(model)))))continue;
                 }
+                if(grouped && !roster) {
+                    const auto &block=part->draw_block(unsigned(m));
+                    if(group.meshes!=block) {
+                        flush_group();
+                        group.meshes=block;group.record=record;group.attributes=common_attributes;
+                        group.joint=index;group.camera=camera;group.model=model;group.animation=transforms->animation;
+                    }
+                    group.append(unsigned(m),program,material);
+                    if(group.count==model_batch_limit)flush_group();
+                    continue;
+                }
                 scene_source::WorldDraw item;
                 item.resource=resource;item.instance=instance;item.lifetime=part->lifetime;
                 item.frame=camera.sample;item.material=material;
@@ -2103,12 +2136,6 @@ inline void draw(Cpu &c,unsigned state) {
                 } else item.material_only=true;
                 if(roster) {
                     roster->replace(m,std::make_shared<const scene_source::WorldDraw>(std::move(item)));
-                } else if(grouped) {
-                    group.push_back(std::move(item));
-                    if(group.size()==model_batch_limit) {
-                        flush_group();
-                        if(mode!=UvMode::animated)group.reserve(std::min(model_batch_limit,part->meshes.size()-m-1));
-                    }
                 } else if(!submit(c,0,item))throw std::runtime_error("HiP authored source submission failed");
             }
         }

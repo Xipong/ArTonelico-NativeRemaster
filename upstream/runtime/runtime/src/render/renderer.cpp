@@ -241,7 +241,11 @@ struct WorldPublication {
     scene_source::VisualTime time;
 };
 using WorldDrawSubmission=WorldPublication<scene_source::WorldDraw>;
-using WorldBatchSubmission=WorldPublication<std::vector<scene_source::WorldDraw>>;
+struct WorldBatchSubmission {
+    at1_geometry::WorldModelBatch draws;
+    scene_source::VisualTime time;
+    std::shared_ptr<const scene_source::VisualWorldState> visual,material_visual;
+};
 // An opaque publication can own both binding domains. Sharing only geometry
 // or only a camera does not consume the other domain's 512 reservations.
 constexpr unsigned world_version_limit=512;
@@ -478,24 +482,27 @@ bool submit_world_geometry(Cpu &,unsigned,const scene_source::WorldDraw &source)
     return submit_world_work(g_world_draws,0,WorldWork{WorldDrawSubmission{std::move(publication),time}});
 }
 
-bool submit_world_batch(Cpu &cpu,unsigned writer,std::vector<scene_source::WorldDraw> &&draws) {
-    if (draws.size()==1) return submit_world_geometry(cpu,writer,draws.front());
-    if (!gpu_on() || draws.empty() || !std::ranges::all_of(draws,[](const auto &draw) {
-        return scene_source::valid(draw);
-    })) return false;
-    const auto time=visual_time();
-    for(auto &draw:draws)VisualOwners::capture_camera(draw);
-    if (!queue::active()) {
-        if (tail_trace::range().first) draw_trace::begin_source(last_draw_seal+1);
+void draw_model_member(const WorldBatchSubmission &work,unsigned i,std::uint64_t scene,bool raster) {
+    auto draw=work.draws[i];
+    draw.placement_visual=draw.material_only ? work.material_visual : work.visual;
+    g_visual_owners.publish(draw,work.time,scene);
+    draw_world(draw,raster);
+}
+
+bool submit_world_batch(Cpu &,unsigned,at1_geometry::WorldModelBatch &&draws) {
+    if(!gpu_on() || !draws.count || !draws.meshes || !draws.meshes->lifetime ||
+       (draws.has_geometry && (!scene_source::valid(draws.camera) || !scene_source::finite(draws.model))))return false;
+    auto visual=draws.has_geometry ? field_camera::visual_snapshot(draws.camera) : nullptr;
+    auto material_visual=draws.has_material_only ? field_camera::visual_snapshot({}) : nullptr;
+    WorldBatchSubmission work{std::move(draws),visual_time(),std::move(visual),std::move(material_visual)};
+    if(!queue::active()) {
+        if(tail_trace::range().first)draw_trace::begin_source(last_draw_seal+1);
         const draw_trace::Current trace(draw_trace::source_frame);
         const auto scene=world_stamp(0).scene;
-        for(auto &draw:draws) {
-            g_visual_owners.publish(draw,time,scene);
-            draw_world(draw);
-        }
+        for(unsigned i=0;i<work.draws.count;++i)draw_model_member(work,i,scene,true);
         return true;
     }
-    return submit_world_work(g_world_draws,0,WorldWork{WorldBatchSubmission{std::move(draws),time}});
+    return submit_world_work(g_world_draws,0,WorldWork{std::move(work)});
 }
 
 void draw_member(const FieldPlacementRun &run,std::size_t index,bool raster,
@@ -1191,11 +1198,10 @@ Delivery consume_world_geometry(const queue::Header &header,const std::uint8_t *
                 g_visual_owners.publish(world->draws,world->time,work.stamp.scene);
                 draw_world(world->draws,raster);
             } else if(const auto *batch=std::get_if<WorldBatchSubmission>(&work.group)) {
-                auto &draws=batch->draws;
-                if(trace && !next){++trace->world_batches;trace->world_batch_draws+=draws.size();}
-                return draw_members(draws.size(),next,deadline,[&](auto i) {
-                    g_visual_owners.publish(draws[i],batch->time,work.stamp.scene);
-                    draw_world(draws[i],raster);
+                const auto count=batch->draws.count;
+                if(trace && !next && count>1){++trace->world_batches;trace->world_batch_draws+=count;}
+                return draw_members(count,next,deadline,[&](auto i) {
+                    draw_model_member(*batch,unsigned(i),work.stamp.scene,raster);
                 });
             } else {
                 const auto placements=[&](const auto &run,bool field) {
