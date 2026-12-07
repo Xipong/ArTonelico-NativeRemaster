@@ -3,6 +3,7 @@
 #include <array>
 #include <cstdio>
 #include <fstream>
+#include <random>
 #include <string>
 #include <vector>
 
@@ -259,7 +260,15 @@ void stq_continuation() {
             st32(sp+16,0x1234);st32(record+16,std::bit_cast<unsigned>(.999f));
             st32(record,0x7b);
             st32(sp+16+pause*16,0x4321);
-            st32(record+16+pause*16,std::bit_cast<unsigned>(.625f));
+            std::mt19937 operands(19*variation+pause);
+            for(unsigned i=pause;i<4;++i) {
+                const int w=int(operands()%65535)-32767;
+                st32(sp+28+16*i,unsigned(w ? w : 1));
+                for(unsigned lane=0;lane<3;++lane) {
+                    const float coordinate=float(int(operands()%65536)-32768)/256.f;
+                    st32(record+16+16*i+lane*4,std::bit_cast<unsigned>(coordinate));
+                }
+            }
             // Descriptor selection finished before the first vertex.
             st32(record+144,UINT32_MAX);
             edited={0x4321,0x7b};
