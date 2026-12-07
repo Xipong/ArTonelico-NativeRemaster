@@ -1007,13 +1007,39 @@ void persistent_world_source_fixture(bool native_images=false,unsigned depth_for
                 other->color,other->depth,0xffffffu);
             auto foreign=make_scene();
             foreign->actions.clear();
-            const auto recorder=at1VkBeginEncoding(g_device);
-            need(foreign->record_at(100,recorder,*other_window),"replace shared raw depth on a second output");
-            const auto foreign_pixels=read(recorder,*other,&z);
+            const auto replace_shared_depth=[&] {
+                const auto recorder=at1VkBeginEncoding(g_device);
+                need(foreign->record_at(100,recorder,*other_window),"replace shared raw depth on a second output");
+                return read(recorder,*other,&z);
+            };
+            const auto foreign_pixels=replace_shared_depth();
             need(!std::equal(foreign_pixels.begin()+plane,foreign_pixels.begin()+2*plane,
                              exact_left.begin()+plane),"second output replaced the seed's depth");
             need(room_paint(*left,right.get())==exact_left,
                  "a second output cannot corrupt pixels beyond the current actor's repair rectangle");
+
+            // A D32-only seed derives its complete raw plane on first use.
+            // A different slot invalidates that plane even when this output
+            // still owns the same color and D32 outside its moving actor.
+            auto derived=std::make_shared<OwnedScene::Seed>();
+            at1VkTextureAddRef(background->color);
+            at1VkTextureAddRef(background->depth);
+            derived->color=background->color;
+            derived->depth=background->depth;
+            derived->authority=DepthAuthority::raster;
+            auto derived_scene=make_scene();
+            derived_scene->seed=derived;
+            const auto derived_pixels=room_paint(*derived_scene);
+            auto foreign_depth=std::make_shared<OwnedScene::Seed>();
+            at1VkTextureAddRef(background->color);
+            foreign_depth->color=background->color;
+            foreign_depth->known_depth=SeedDepthValue{1234,true};
+            foreign->seed=foreign_depth;
+            const auto foreign_raw=replace_shared_depth();
+            need(foreign_raw[plane]==1234 && derived_pixels[plane]!=1234,
+                 "second output replaces depth outside the actor footprint");
+            need(room_paint(*derived_scene,derived_scene.get())==derived_pixels,
+                 "reconstruct derived R32 outside the actor after another output replaces it");
 
             // A source clear certifies uniform depth without allocating Z
             // snapshots. Change that input and compare its bounded clear
