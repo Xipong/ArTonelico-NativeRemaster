@@ -2398,6 +2398,7 @@ void scene_fork_liveness_fixture() {
         materialize_visual_surface(encoder,*bank,true);
         // The physical writer has consumed the recipe; the old requirement
         // survives the bank turn, but presentation now owns exact color.
+        const auto deferred_owner=bank->pending_visual;
         bank->pending_visual.reset();bank->published_scene.reset();
         for(const bool continuous:{true,false}) {
             ++seal.picture;
@@ -2409,10 +2410,17 @@ void scene_fork_liveness_fixture() {
                  physical->target->generation()==bank->id && !physical->fixed_sample_ns,
                  "publish exact physical color without motion in either scanout mode");
         }
-        // A genuinely lost deferred owner must still fail closed.
-        ++seal.picture;
-        bank->defer_visual({});
+        // A missing producer cannot mark a physical bank dirty.
         bool rejected=false;
+        try { bank->defer_visual({}); }
+        catch (const std::runtime_error &) { rejected=true; }
+        need(rejected && !bank->visual_dirty && !bank->pending_visual,"reject a missing producer without changing ownership");
+
+        // Inject a lost owner to exercise the scanout boundary independently.
+        ++seal.picture;
+        bank->defer_visual(deferred_owner);
+        bank->pending_visual.reset();
+        rejected=false;
         try { publish_visual_scene(seal); }
         catch (const std::runtime_error &) { rejected=true; }
         need(rejected,"reject a dirty surface with no authored composition");

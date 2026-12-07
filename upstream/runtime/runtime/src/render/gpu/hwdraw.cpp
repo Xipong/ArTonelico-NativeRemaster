@@ -2559,6 +2559,7 @@ struct Gen {
         visual_dirty=false;
     }
     void defer_visual(std::shared_ptr<const OwnedScene> scene) {
+        if (!scene) throw std::runtime_error("Native deferred surface has no scene owner");
         auto &banks=depth_owner->pending_banks;
         const bool uses_depth=scene->uses_shared_source_depth();
         if (!uses_depth && visual_dirty && pending_visual->uses_shared_source_depth())
@@ -13436,6 +13437,7 @@ static void paint_source_bank(At1VkEncoder encoder,Gen &surface,bool observed) {
 // Independent color recipes leave both shared depth planes untouched.
 void materialize_visual_surface(At1VkEncoder encoder,Gen &surface,bool observed) {
     if (!surface.visual_dirty) return;
+    if (!surface.pending_visual) throw std::runtime_error("Missing visual surface owner");
     if (!surface.pending_visual->uses_shared_source_depth()) {
         paint_source_bank(encoder,surface,observed);
         return;
