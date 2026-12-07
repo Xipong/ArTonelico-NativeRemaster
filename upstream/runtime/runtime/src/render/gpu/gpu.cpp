@@ -1558,6 +1558,7 @@ struct WindowPaint {
     BlitIdentity identity;
     std::uint64_t tag{}, scene_parent{};
     PaintRect scene_delta{};
+    std::optional<PaintRect> nonblack;
     bool fitted_only{};
     std::array<WindowLayerPaint,3> layers{};
 };
@@ -1573,10 +1574,8 @@ bool same_scene_chart(const BlitIdentity &a,const BlitIdentity &b) {
 }
 // Recover only the scene damage; HUD differences are computed independently
 // from the actual old and new window paints, even across intervening HUDs.
-std::optional<PaintRect> damage_since(std::uint64_t current,std::uint64_t acquired) {
-    const auto *old=window_paint(acquired),*next=window_paint(current);
-    if (!old || !next || !same_scene_chart(old->identity,next->identity) ||
-        old->identity.paint>=next->identity.paint) return {};
+std::optional<PaintRect> damage_from_parent(const WindowPaint *next,const WindowPaint *old) {
+    if (old->identity.paint>=next->identity.paint) return {};
     WindowRect combined{};
     for (std::size_t hops=0;hops<recent_paints.size();++hops) {
         const auto parent=next->scene_parent;
@@ -1593,6 +1592,18 @@ std::optional<PaintRect> damage_since(std::uint64_t current,std::uint64_t acquir
         next=&*found;
     }
     return {};
+}
+std::optional<PaintRect> damage_since(std::uint64_t current,std::uint64_t acquired) {
+    const auto *old=window_paint(acquired),*next=window_paint(current);
+    if (!old || !next || !same_scene_chart(old->identity,next->identity)) return {};
+    if (auto delta=damage_from_parent(next,old)) return delta;
+    // Independent visual targets can cover different pixels. The source
+    // proves both backgrounds black outside the union, even without ancestry.
+    if (!old->nonblack || !next->nonblack) return {};
+    const auto &[ax,ay,aw,ah]=*old->nonblack;
+    const auto &[bx,by,bw,bh]=*next->nonblack;
+    const auto combined=unite_window({int(ax),int(ay),int(aw),int(ah)},{int(bx),int(by),int(bw),int(bh)});
+    return PaintRect{unsigned(combined.x),unsigned(combined.y),unsigned(combined.width),unsigned(combined.height)};
 }
 std::optional<PaintRect> changed_window_layers(std::uint64_t previous,std::uint64_t current,
         WindowRect viewport,std::uint64_t scene_base=0,
@@ -1631,7 +1642,8 @@ std::optional<PaintRect> changed_window_layers(std::uint64_t previous,std::uint6
         (changed.width==viewport.width && changed.height==viewport.height)) return {};
     return PaintRect{unsigned(changed.x),unsigned(changed.y),unsigned(changed.width),unsigned(changed.height)};
 }
-std::uint64_t blit_tag(const VisualSceneOutput::Slot *slot,const native_video::BlitParams &params,const WindowPlan &window) {
+std::uint64_t blit_tag(const VisualSceneOutput::Slot *slot,const native_video::BlitParams &params,const WindowPlan &window,
+                       std::optional<std::array<unsigned,4>> black_bounds={}) {
     if(g_overlay.on || !window.content || (!slot && !g_scene_texture.texture.color_serial))return 0;
     // Remember a few completed paints: alternating native display banks can
     // return while the matching pixels still occupy an acquired image.
@@ -1656,6 +1668,10 @@ std::uint64_t blit_tag(const VisualSceneOutput::Slot *slot,const native_video::B
         tag=issued+1;
         auto &paint=recent[issued%recent.size()];
         paint={current,tag};
+        if (black_bounds) {
+            const auto box=PaintRect::from_array(*black_bounds);
+            if (box.inside(params.source_width,params.source_height)) paint.nonblack=box;
+        }
         if (slot && slot->changed_pixels && slot->base_paint_serial && slot->target &&
             slot->target->layout().width==params.source_width && slot->target->layout().height==params.source_height) {
             const auto box=PaintRect::from_array(*slot->changed_pixels);
@@ -1773,7 +1789,7 @@ WindowReceipts encode_picture(At1VkEncoder enc,At1VkTexture present_texture,cons
     const native_video::SceneExtent drawable{at1VkTextureGetWidth(present_texture),at1VkTextureGetHeight(present_texture)};
     const auto rect=picture_viewport(params,drawable);
     const auto window=plan_window_ui(picture.window,rect,drawable);
-    const auto tag=(&picture==&g_picture) ? visual::blit_tag(slot,params,window) : 0;
+    const auto tag=(&picture==&g_picture) ? visual::blit_tag(slot,params,window,black_bounds) : 0;
     const bool preserved=tag && at1VkEncoderReusePresentation(enc,present_texture,tag);
     std::uint64_t previous_tag=preserved ? tag : 0;
     At1VkRenderPass rp=nullptr;
@@ -1791,14 +1807,22 @@ WindowReceipts encode_picture(At1VkEncoder enc,At1VkTexture present_texture,cons
             scene_damage=native_video::project_affected_region(params,*box,viewport);
         const auto *old=scene_damage.bounded() ? visual::window_paint(previous) : nullptr;
         const auto damage=visual::changed_window_layers(previous,tag,rect,old ? old->identity.paint : 0,scene_damage);
-        const auto crop=damage ? native_video::RepaintRegion::clipped(*damage) :
-            black_bounds ? native_video::project_affected_region(params,native_video::PixelRect::from_array(*black_bounds),viewport) :
+        auto crop=black_bounds ? native_video::project_affected_region(params,native_video::PixelRect::from_array(*black_bounds),viewport) :
             native_video::RepaintRegion{};
+        if (damage) {
+            if (crop.bounded()) {
+                const auto &[x,y,w,h]=crop.rect;
+                const auto clip=intersect_window({int(x),int(y),int(w),int(h)},
+                    {int(damage->x),int(damage->y),int(damage->width),int(damage->height)});
+                crop=native_video::RepaintRegion::clipped({unsigned(clip.x),unsigned(clip.y),unsigned(clip.width),unsigned(clip.height)});
+            } else crop=native_video::RepaintRegion::clipped(*damage);
+        }
         const bool full_aperture=rect.width==int(drawable.width) && rect.height==int(drawable.height);
         const bool keep_bars=!damage && !crop.bounded() && !full_aperture && visual::retained_black_bars(tag,previous);
         color.view=present_texture;
         // The opaque full-screen triangle defines every color and alpha lane.
-        color.loadOp=damage ? At1VkLoadOp_Load : !crop.bounded() && (full_aperture || keep_bars) ? At1VkLoadOp_Undefined : At1VkLoadOp_Clear;
+        const bool opaque_overwrite=damage ? crop.rect==*damage : !crop.bounded() && (full_aperture || keep_bars);
+        color.loadOp=opaque_overwrite ? At1VkLoadOp_Undefined : At1VkLoadOp_Clear;
         color.storeOp=At1VkStoreOp_Store;
         color.clearValue={0.0,0.0,0.0,1.0};
         auto rd=AT1_VK_RENDER_PASS_DESCRIPTOR_INIT;

@@ -306,6 +306,11 @@ extern "C" At1VkRenderPass __wrap_at1VkEncoderBeginColorInputPass(At1VkEncoder e
 }
 extern "C" At1VkRenderPass __wrap_at1VkEncoderBeginRenderPass(At1VkEncoder encoder,
         const At1VkRenderPassDescriptor *desc) {
+#ifndef AT1_NATIVE_PC_ONLY
+    if (retained_drawable && desc && desc->colorAttachmentCount && desc->colorAttachments[0].view==retained_drawable)
+        retained_pass_pixels.push_back(desc->renderArea[2] ? desc->renderArea[2]*desc->renderArea[3] :
+            at1VkTextureGetWidth(retained_drawable)*at1VkTextureGetHeight(retained_drawable));
+#endif
     observe_sprite_pass(desc);
     covered_field_pass=nullptr;
     if (measure_world && desc && desc->label.data) {
