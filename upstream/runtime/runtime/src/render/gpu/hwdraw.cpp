@@ -14735,8 +14735,9 @@ bool scene_encode(At1VkEncoder enc,std::uint32_t upto,const SceneCanvasData &sce
                 if (draw.destination_snapshot || draw.src!=op.src) return false;
                 // The first draw resolved this external color before opening the
                 // pass. Consecutive readers leave it untouched while writing g.
-                return !draw.src || (!draw.src_frozen && draw.src->color!=g.color &&
-                    draw.src->color_resource!=g.color_resource);
+                return !draw.src || (!draw.src_frozen && !draw.reads_fork_alpha && !draw.initialize_replaced_color &&
+                    !draw.sampled_color && !draw.src->visual_dirty && draw.src->color &&
+                    draw.src->color!=g.color && draw.src->color_resource!=g.color_resource);
             };
             if (LV.cursor<snapshot_group_end) {
                 // The Copy case already hoisted these proven snapshots.
