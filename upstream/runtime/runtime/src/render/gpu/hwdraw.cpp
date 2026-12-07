@@ -10967,10 +10967,17 @@ bool record_world_instance(At1VkEncoder encoder,SceneRenderPass &world_pass,Scen
             paint.setup_words=node.material->setup_words;
             paint.pose_page=uniform.buffer;paint.camera_page=camera->slice.buffer;
             paint.indirect_key=key;paint.mesh_bounds=node.mesh->bounds;
+            // Standalone Qmap quads supply two triangles and a scissor.
+            // Keep their fixed instance ranges and let the rasterizer clip
+            // them. Registered room quads keep the hierarchy's GPU fallback.
+            const auto &object=sample.object;
+            const bool raster_clips_quad=!sample.room_visibility && object.space==scene_source::WorldSpace::billboard &&
+                object.source.version==scene_source::qmap_version && object.source.kind==scene_source::qmap_quad &&
+                node.mesh->arity==3 && draw_count==6;
             // Rejecting a whole projected AABB is proven only for the
             // ordinary affine field chart. All other candidates remain
             // GPU-generated but conservatively visible.
-            paint.cull=node.mesh->unit_w && !clipped && !state.parameters[2] &&
+            paint.cull=!raster_clips_quad && node.mesh->unit_w && !clipped && !state.parameters[2] &&
                 state.xy_kind[3]<2.f && path==WorldPath::field;
         }
         bool hit=false;
