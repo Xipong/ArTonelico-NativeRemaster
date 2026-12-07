@@ -972,8 +972,9 @@ void map_ordered_feedback() {
         // The equal-depth pair and the FB_ONLY layers straddle different AREFs.
         // Leave the separate fork/resume control at its original threshold.
         const unsigned aref=series ? 64 : paletted ? 193 : format==PSMCT32 ? 65 : zfmt==PSMZ16 ? 63 : 0;
-        const auto render_map=[&](bool ordered,bool pause_device=false,bool fold=false,bool mixed=false,bool unpaired=false) {
-            initialize(format,width,height,zfmt);
+        const auto render_map=[&](bool ordered,bool pause_device=false,bool fold=false,bool mixed=false,bool unpaired=false,
+                                  std::array<unsigned,2> extent={width,height}) {
+            initialize(format,extent[0],extent[1],zfmt);
             g_gpu.map_ordered_pipeline=ordered ? ordered_pipeline : nullptr;
             g_gpu.world_feedback_gather=fold ? gather : nullptr;
             Layer material;material.blend=Blend::over;
@@ -1097,7 +1098,7 @@ void map_ordered_feedback() {
                 need(scene && scene->geometry->fields.size()==1 && scene->geometry->fields.front().batches.size()==2,
                     "two Screen batches share one outstanding field gather across the map mesh");
             }
-            auto pixels=read(enc,SC.gen->color,SC.gen->depth,width,height,SC.gen->depth_owner->integer);
+            auto pixels=read(enc,SC.gen->color,SC.gen->depth,extent[0],extent[1],SC.gen->depth_owner->integer);
             if (!pause_device && !fold && (ordered || !ordered_pipeline) && series)
                 check_map_feedback_target_changes(item,pixels);
             return pixels;
@@ -1145,6 +1146,19 @@ void map_ordered_feedback() {
                 }),"folded map feedback preserves RGBA, R32 and D32 at every pixel");
             std::cout<<"Map World passes "<<baseline_passes<<" -> "<<world_passes+2*world_feedback_gathers
                 <<" ("<<world_feedback_gathers<<" gather/fold pairs), feedback copies "<<baseline_copies<<" -> "
+                <<world_color_copies+world_depth_copies<<'\n';
+        }
+        if (gather && paletted && format==PSMCT24 && zfmt==PSMZ16) {
+            // Six projected footprints exceed the shared 32 MiB page at
+            // this scale. Exercise both sides of each interior tile seam.
+            const auto reference=render_map(false,false,false,false,false,{3200,1800});
+            const auto copies=world_color_copies+world_depth_copies;
+            const auto tiled=render_map(false,false,true,false,false,{3200,1800});
+            need(world_feedback_gathers>=2 && world_color_copies+world_depth_copies<copies,
+                "oversized map overlap consumes tiled scratch and removes feedback copies");
+            need(tiled.color==reference.color && tiled.exact==reference.exact && tiled.depth==reference.depth,
+                "tiled map feedback preserves every RGBA8, R32 and D32 sample");
+            std::cout<<"3200x1800 map feedback: "<<world_feedback_gathers<<" tile gathers, copies "<<copies<<" -> "
                 <<world_color_copies+world_depth_copies<<'\n';
         }
         if (series) {
