@@ -87,8 +87,10 @@ jobs:
             ${{ runner.temp }}/visual-tail/roster/result.json
             ${{ runner.temp }}/visual-tail/roster/queue-result.json
             ${{ runner.temp }}/visual-tail/roster/incremental-result.json
+            ${{ runner.temp }}/visual-tail/roster/incremental-queue-result.json
             ${{ runner.temp }}/visual-tail/roster/*/pair-*.log
             ${{ runner.temp }}/visual-tail/roster/*/queue-pair-*.log
             ${{ runner.temp }}/visual-tail/roster/*/incremental-pair-*.log
+            ${{ runner.temp }}/visual-tail/roster/*/incremental-queue-pair-*.log
           if-no-files-found: warn
           retention-days: 7
