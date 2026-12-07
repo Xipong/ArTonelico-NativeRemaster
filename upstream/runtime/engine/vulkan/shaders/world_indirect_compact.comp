@@ -1,0 +1,4 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#define AT1_WORLD_INDIRECT_CULL 0
+#include "world_indirect.glsl"

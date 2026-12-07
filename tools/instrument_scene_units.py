@@ -34,10 +34,10 @@ FIELD_CAMERA_SPANS = (
      '426a0c1a0e8d1e885d362284a7151b1a8452eeaacd0a165b01bfc509fea44413'),
 )
 FIELD_CAMERA_HOOKS = (
-    (0x1a1fa8,250,'publish(c,c.r[18].w[0]-80u,c.r[30].w[0],c.r[29].w[0]+32u,true)'),
+    (0x1a1fa8,250,'publish(c,c.r[18].w[0]-80u,c.r[30].w[0],c.r[29].w[0]+32u,ps2::field_camera::CameraWrite::cut)'),
     (0x1a271c,269,'publish(c,c.r[18].w[0]-80u,c.r[21].w[0],c.r[29].w[0]+48u)'),
-    (0x1a2c98,284,'publish(c,c.r[18].w[0]-80u,c.r[21].w[0],c.r[29].w[0]+32u,true)'),
-    (0x1a3024,293,'publish(c,c.r[18].w[0]-80u,c.r[21].w[0],c.r[29].w[0]+32u)'),
+    (0x1a2c98,284,'publish(c,c.r[18].w[0]-80u,c.r[21].w[0],c.r[29].w[0]+32u,ps2::field_camera::CameraWrite::cut)'),
+    (0x1a3024,293,'publish_target_camera(c,c.r[18].w[0]-80u,c.r[21].w[0],c.r[29].w[0]+32u)'),
     (0x1a350c,318,'publish(c,c.r[17].w[0]-80u,c.r[21].w[0],c.r[29].w[0]+16u)'),
     # 1A2980 is the separate incremental yaw author, used for continuous
     # turns; a direct absolute yaw and an immediate zoom request are cuts.

@@ -23,6 +23,7 @@ struct Rendered {
 };
 std::vector<Rendered> rendered;
 extern scene_source::PaletteSource selected;
+extern unsigned source_palettes;
 extern std::vector<std::string> ui_draws;
 extern unsigned cancelled_dialogues;
 extern std::vector<std::uint64_t> retirements;
@@ -142,6 +143,55 @@ void check_screen_source() {
     gpu::g_current_mode=gpu::Mode::off;
     assert(!submit(corner) && !screen_source::submit_material.load()(cpu,update));
     assert(gpu::rendered.size()==4);
+}
+
+void check_queued_screen_fan() {
+    using namespace ps2;
+    using namespace ps2::renderer;
+    using C=scene_source::WorldMaterialContext;
+    Cpu cpu{};
+    queue::render().start(64);
+    queue::role()=queue::Role::Emulation;
+    queue::render().hold();
+    const auto submit=screen_source::submit_fan.load();
+    scene_source::WorldMaterial prefix;
+    prefix.values.contexts[1].fields=C::blend;
+    prefix.values.contexts[1].blend_value=0x44;
+    assert(screen_source::submit_material.load()(cpu,prefix));
+
+    screen_source::TriangleFan fan;
+    fan.draw.topology=scene_source::WorldTopology::triangles;
+    fan.draw.context=1;
+    fan.draw.count=3;
+    fan.draw.textured=true;
+    fan.draw.blend=true;
+    fan.draw.texture={0x91400000,{0x10000,0,0},{{0x10000,1,3},0,16}};
+    constexpr auto count=screen_source::TriangleFan::max_triangles;
+    for(unsigned i=0;i<count+2;++i)fan.vertices.push_back({i+30,i+70,41,0x80665544,i+8,i+24});
+    assert(submit(cpu,fan));
+    for(auto &vertex:fan.vertices)vertex.x+=500;
+    assert(submit(cpu,fan));
+    fan.vertices.resize(2);
+    fan.draw.material.contexts[1].fields=C::blend;
+    fan.draw.material.contexts[1].blend_value=0x88;
+    assert(submit(cpu,std::move(fan)));
+    assert(gpu::rendered.empty() && gpu::source_palettes==0);
+
+    queue::render().flush();
+    assert(ps2::renderer::render_pending(false,{},0)==Rendered::busy);
+    assert(gpu::rendered.size()==1 && gpu::source_palettes==1 && g_state.ctx[1].alpha==0x44);
+    assert(ps2::renderer::render_pending(false,{},0)==Rendered::busy);
+    assert(gpu::rendered.size()==2 && gpu::source_palettes==1 && g_state.ctx[1].alpha==0x44);
+    assert(ps2::renderer::render_pending(false,{},1000)==Rendered::idle);
+    assert(queue::render().empty() && gpu::rendered.size()==2*count && gpu::source_palettes==3);
+    for(unsigned i=0;i<2*count;++i) {
+        const auto &triangle=gpu::rendered[i];
+        const auto x=30+(i/count)*500;
+        assert(triangle.material.ctx[1].alpha==0x44 && triangle.material.prim==(3|16|64|256|512));
+        assert(triangle.vertices.size()==3 && triangle.vertices[0].x==x &&
+               triangle.vertices[1].x==x+i%count+1 && triangle.vertices[2].x==x+i%count+2);
+    }
+    assert(g_state.ctx[1].alpha==0x88);
 }
 
 void check_queued_battle_draws() {

@@ -91,7 +91,7 @@ bool read_native_surface_pixels(At1VkTexture texture,unsigned width,unsigned hei
             std::uint64_t(image.width)*image.height*4,rgb_bytes);
         // The pack dispatch is the last operation on the source encoder. Its
         // receipt becomes available when the submit worker accepts that encoder.
-        submit_until(PresentationClock::time_point::max(),&next);
+        while(submit_until(PresentationClock::time_point::max(),&next)!=SourceProgress::complete) {}
         if(!next.rgb)throw std::runtime_error("Cannot submit native capture");
         cache=std::move(next);
     }

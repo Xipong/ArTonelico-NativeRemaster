@@ -117,6 +117,26 @@ def test_first_success_per_visible_token_and_epoch():
     assert timing.distribution(list(range(1000)))['p999_ms'] == 998
 
 
+def test_transition_counts_its_first_visible_tick_and_intervening_gpu_work():
+    def row(source, submit, tick, success=1):
+        return dict(source=source, shown_source_epoch=1 if success else -1, submit=submit, success=success,
+                    game_ns=tick * 1_000_000, returned_ns=(tick + 2) * 1_000_000,
+                    submitted_ns=(tick + 1) * 1_000_000, source_ready_ns=3_000_000)
+
+    rows = [row(3096, 10, 4), row(3097, 11, 6, 0), row(3097, 13, 14), row(3098, 15, 19)]
+    gpu = {11: 2_000_000, 12: 7_000_000, 13: 1_000_000, 14: 3_000_000}
+    report = timing.summarize_transition(rows, gpu, 3097)
+    assert (report['last_before_source'], report['first_after_source']) == (3096, 3097)
+    assert report['present_gap_ms'] == 10
+    assert report['source_ready_to_present_return_ms'] == 13
+    assert report['first_after_gpu_ms'] == 1
+    assert report['intervening_gpu_submissions'] == [{'submission': 11, 'elapsed_ms': 2},
+                                                      {'submission': 12, 'elapsed_ms': 7}]
+    assert timing.summarize_transition(rows[:2] + rows[3:], gpu, 3097)['first_after_source'] == 3098
+    with pytest.raises(ValueError, match='single epoch'):
+        timing.summarize_transition([rows[0], dict(rows[2], shown_source_epoch=2)], gpu, 3097)
+
+
 @pytest.mark.parametrize('version,extra', [
     (1, ''), (2, ' thread_cpu_ns=4'), (3, ' thread_cpu_ns=4 native_record_cpu_ns=6')])
 def test_older_journals_leave_source_evidence_absent(tmp_path, version, extra):

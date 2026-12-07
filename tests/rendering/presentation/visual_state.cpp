@@ -69,6 +69,30 @@ static void coalesced_discontinuities() {
         close(owner.current()->sample(after).eye[0],130);
         close(owner.current()->sample(tick).eye[0],120);
     }
+    for(bool forward:{false,true}) {
+        visual_state::CameraOwner owner;
+        owner.publish(camera(0,1));
+        if(forward) {
+            const auto sealed=owner.seal(middle);
+            owner.publish(camera(tick,2));
+            const auto arrival=sealed.curve->forward();
+            assert(arrival);
+            close(arrival->sample(middle).eye[0],.5);
+        } else {
+            owner.publish(camera(tick,2));
+            close(owner.seal(tick).curve->sample(middle).eye[0],.5);
+        }
+        auto edit=camera(tick,3);
+        edit.eye[0]=.25f;
+        edit.view=scene_camera::view_from_pose(edit.axes,edit.eye,edit.bias_zoom);
+        owner.publish(edit);
+        // The following output samples farther along the issued trajectory.
+        // The revision is visible at its exact EE timestamp.
+        close(owner.current()->sample(tick*3/4).eye[0],.75);
+        assert(owner.current()->sample(tick).view==edit.view);
+        owner.publish(camera(2*tick,4));
+        close(owner.current()->sample(after).eye[0],1.125);
+    }
     for(unsigned fields:{visual_state::ObjectCurve::all,visual_state::ObjectCurve::model,
                          visual_state::ObjectCurve::fog}) {
         visual_state::ObjectOwner owner;
@@ -162,6 +186,43 @@ static void independent_scene_readers() {
     source.join();
 }
 
+static void authored_camera_reads() {
+    constexpr auto time=16'000'000;
+    visual_state::CameraOwner owner;
+    owner.publish(camera(0,1));
+    auto draw=object(time);
+    draw.source.camera=camera(time,2);
+    const auto captured=owner.publish(draw.source.camera);
+    const visual_state::CameraBinding binding{owner.updates(),captured};
+    draw.visual=std::make_shared<const VisualWorldState>(VisualWorldState{
+        {1,time},{},{},captured,binding.channel});
+    auto edit=draw.source.camera;
+    edit.sample=3;
+    edit.view[3][0]-=4;
+    edit.eye[0]+=4;
+    owner.publish(edit);
+    const auto check=[&](auto &expected) {
+        const auto evaluated=visual_state::evaluate(draw,time);
+        assert(evaluated.source.camera==expected);
+    };
+    for(auto recording:{std::span<const visual_state::CameraBinding>{&binding,1},
+                        std::span<const visual_state::CameraBinding>{}}) {
+        visual_state::SceneSampleScope output(nullptr,false,{},recording,time);
+        check(edit);
+        {
+            visual_state::SceneSampleScope physical(nullptr,false,{},recording,time,visual_state::SceneHistory::authored);
+            check(draw.source.camera);
+        }
+        check(edit);
+    }
+
+    // A draw whose owner is missing from both tables still has a camera
+    // lease that covers its time after the producer compacts live history.
+    for(unsigned i=2;i<=10;++i)owner.publish(camera(std::int64_t(i)*time,i+2));
+    visual_state::SceneSampleScope delayed(nullptr,false,{}, {},time);
+    check(draw.source.camera);
+}
+
 static void membership_during_retirement() {
     auto life=std::make_shared<visual_state::WorldLifetime>(1,10);
     const auto same_life=life;
@@ -190,6 +251,7 @@ static void membership_during_retirement() {
 }
 
 int main() {
+    authored_camera_reads();
     independent_scene_readers();
     membership_during_retirement();
     coalesced_discontinuities();

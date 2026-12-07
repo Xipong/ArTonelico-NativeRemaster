@@ -27,9 +27,10 @@ struct PrefixWorldSample {
 
 std::optional<PhysicalWorldOperand> physical_world_operand(
         OwnedScene::WorldPose &pose,const OwnedScene::World &world,const Gen &target,std::int64_t time,const auto &room_outside,
-        const PhysicalWorldOperand *prior=nullptr,std::vector<PrefixWorldSample> *samples=nullptr,bool physical=false) {
-    if (time<0 || !world.object || !world.visible(time)) return {};
-    const auto &node=world.resource_at(time);
+        const PhysicalWorldOperand *prior=nullptr,std::vector<PrefixWorldSample> *samples=nullptr,
+        bool physical=false,bool authored_samples=false) {
+    if (time<0 || !world.object || !world.visible(time,authored_samples)) return {};
+    const auto &node=world.resource_at(time,authored_samples);
     if (!node.mesh || !node.mesh->source || !node.material || node.sampled_surface ||
         !node.source.object.geometry) return {};
 #ifdef _WIN32

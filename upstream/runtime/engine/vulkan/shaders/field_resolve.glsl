@@ -9,7 +9,8 @@ uint field_address(uint shape,uvec2 at) {
     return field_meta[3u+2u*shape].x+p.y*r.z+p.x;
 }
 #include "field_blend.glsl"
-// Each invocation owns a CT24 pixel for the entire ordered fold.
+// Each invocation owns one pixel for the entire ordered fold. The frame
+// format decides whether its high byte is preserved or written by each hit.
 uint fold_field(uvec2 at,uint initial_z) {
     ivec3 rgb=ivec3(0);
     float dst_alpha=0.0;
@@ -30,6 +31,7 @@ uint fold_field(uvec2 at,uint initial_z) {
                 dst_alpha=previous.a;
             }
             rgb=field_blend(rgb,packed_value);
+            if(field_meta[0].z!=0u) dst_alpha=float(packed_value>>24u)/255.0;
         }
         // Zero alpha at reference zero still owns its passing depth write.
         if((depth_and_gate&131072u)!=0u) { z=source_z; depth_written=true; }

@@ -216,7 +216,8 @@ struct VisualOwners {
     }
 } g_visual_owners;
 using WorldWork=std::variant<scene_source::WorldDraw,std::vector<scene_source::WorldDraw>,
-    FieldPlacementRun,ActorPlacementRun,RoomPlacementRun,RetainedWorldBatch,screen_source::Draw,scene_source::WorldMaterial>;
+    FieldPlacementRun,ActorPlacementRun,RoomPlacementRun,RetainedWorldBatch,screen_source::Draw,
+    screen_source::TriangleFan,scene_source::WorldMaterial>;
 // Emulation-only cursor. The stream owns the run until the marker is retired.
 // A matching unpublished queue receipt makes it safe to extend in place.
 struct PendingFieldPlacements {
@@ -533,6 +534,9 @@ bool submit_world_ordered_part(Cpu &,unsigned actor,const std::shared_ptr<const 
     return submit_ordered_placement(instance,camera,true,frame,actor);
 }
 
+bool valid_screen_vertex(const screen_source::Vertex &v) {
+    return std::isfinite(v.s) && std::isfinite(v.t) && std::isfinite(v.q);
+}
 bool valid_screen(const screen_source::Draw &draw) {
     using T=scene_source::WorldTopology;
     if(draw.context>=2 || draw.count>draw.vertices.size())return false;
@@ -585,11 +589,8 @@ bool valid_screen(const screen_source::Draw &draw) {
             if(xy[0]>=xy[2] || xy[2]>0xffff || xy[1]>=xy[3] || xy[3]>0xffff)return false;
         }
     }
-    for(unsigned i=0;i<draw.count;++i) {
-        const auto &v=draw.vertices[i];
-        if(!std::isfinite(v.s) || !std::isfinite(v.t) || !std::isfinite(v.q))return false;
-    }
-    return !draw.canvas || at1::native_ui::valid(*draw.canvas);
+    return std::ranges::all_of(std::span(draw.vertices).first(draw.count),valid_screen_vertex) &&
+        (!draw.canvas || at1::native_ui::valid(*draw.canvas));
 }
 
 // Consecutive scalar setters have a single observable result at the next
@@ -713,6 +714,29 @@ Delivery draw_members(std::size_t count,std::size_t &next,SourceDeadline deadlin
     return next==count ? Delivery::delivered : Delivery::partial;
 }
 
+Delivery consume_screen_fan(const screen_source::TriangleFan &,std::size_t &next,SourceDeadline,bool raster);
+
+bool submit_screen_fan(Cpu &,screen_source::TriangleFan fan) {
+    auto &draw=fan.draw;
+    if(!gpu_on() || fan.vertices.size()<2 || fan.vertices.size()>screen_source::TriangleFan::max_triangles+2 ||
+       draw.topology!=scene_source::WorldTopology::triangles || draw.material_only || draw.hud || draw.canvas ||
+       draw.paint || draw.linear_cell || draw.raster_band || !valid_screen(draw) ||
+       !std::ranges::all_of(fan.vertices,valid_screen_vertex))return false;
+    if(!queue::active()) {
+        std::size_t next=0;
+        return consume_screen_fan(fan,next,SourceDeadline::max(),true)==Delivery::delivered;
+    }
+    if(queue::role()!=queue::Role::Emulation)return false;
+    if(auto *prefix=g_pending_material.values()) {
+        prefix->overlay(draw.material);
+        draw.material=*prefix;
+        *g_pending_material.work.item=std::move(fan);
+        g_pending_material.finish();
+        return true;
+    }
+    return submit_world_work(g_world_draws,0,WorldWork{std::move(fan)});
+}
+
 Delivery consume_world_geometry(const queue::Header &header,const std::uint8_t *payload,SourceDeadline deadline) {
     using namespace authored_scene::transport;
     if (header.bytes!=sizeof(Ticket) || header.arg1>std::variant_size_v<WorldPreparation>)
@@ -746,6 +770,8 @@ Delivery consume_world_geometry(const queue::Header &header,const std::uint8_t *
                 if(const auto *actor=std::get_if<ActorPlacementRun>(&work.group))return placements(*actor,false);
                 if(const auto *room=std::get_if<RoomPlacementRun>(&work.group))return placements(*room,false);
                 if(const auto *screen=std::get_if<screen_source::Draw>(&work.group))draw_screen(*screen,raster);
+                else if(const auto *fan=std::get_if<screen_source::TriangleFan>(&work.group))
+                    return consume_screen_fan(*fan,next,deadline,raster);
                 else apply_world_material(std::get<scene_source::WorldMaterial>(work.group));
             }
             return Delivery::delivered;
@@ -1052,9 +1078,7 @@ void load_world_palette(const scene_source::PaletteSource &source) {
         throw std::logic_error("native palette source is unavailable");
 }
 
-void draw_screen(const screen_source::Draw &draw, bool raster) {
-    // The source author already completed each shape. No GS vertex queue or
-    // command parser participates in this path, including diagnostic draws.
+void apply_screen_material(const screen_source::Draw &draw) {
     scene_source::WorldMaterial material;
     material.values=draw.material;
     material.image_source=draw.texture.image;
@@ -1069,6 +1093,42 @@ void draw_screen(const screen_source::Draw &draw, bool raster) {
             throw std::logic_error("source screen palette is unavailable");
         ++g_setup_generation;
     }
+}
+
+State screen_draw_state(const screen_source::Draw &draw) {
+    State state{g_state};
+    state.prim=std::uint64_t(draw.topology) | (draw.smooth?8u:0u) | (draw.textured?16u:0u) |
+        (draw.fog?32u:0u) | (draw.blend?64u:0u) | (draw.antialias?128u:0u) |
+        (draw.fixed_uv?256u:0u) | (draw.context<<9);
+    return state;
+}
+
+Vertex screen_vertex(const screen_source::Vertex &v) {
+    return {v.x,v.y,v.z,std::uint8_t(v.rgba),std::uint8_t(v.rgba>>8),
+        std::uint8_t(v.rgba>>16),std::uint8_t(v.rgba>>24),v.q,v.s,v.t,v.u,v.v,v.fog};
+}
+
+Delivery consume_screen_fan(const screen_source::TriangleFan &fan,std::size_t &next,
+                            SourceDeadline deadline,bool raster) {
+    if(!next)apply_screen_material(fan.draw);
+    if(!raster || fan.vertices.size()==2)return Delivery::delivered;
+    const at1::hud_source::Scope hud(nullptr);
+    const auto state=screen_draw_state(fan.draw);
+    const auto center=screen_vertex(fan.vertices.front());
+    auto left=screen_vertex(fan.vertices[next+1]);
+    return draw_members(fan.vertices.size()-2,next,deadline,[&](auto i) {
+        const auto right=screen_vertex(fan.vertices[i+2]);
+        const std::array vertices{center,left,right};
+        gpu::draw(state,vertices.data(),3,fan.draw.texture);
+        ++g_primitives;
+        left=right;
+    });
+}
+
+void draw_screen(const screen_source::Draw &draw, bool raster) {
+    // The source author already completed each shape. No GS vertex queue or
+    // command parser participates in this path, including diagnostic draws.
+    apply_screen_material(draw);
     if(!raster || draw.material_only)return;
     const at1::hud_source::Scope hud(draw.hud ? &*draw.hud : nullptr);
     if(draw.canvas) {
@@ -1081,10 +1141,7 @@ void draw_screen(const screen_source::Draw &draw, bool raster) {
         ++g_primitives;
         return;
     }
-    State state{g_state};
-    state.prim=std::uint64_t(draw.topology) | (draw.smooth?8u:0u) | (draw.textured?16u:0u) |
-        (draw.fog?32u:0u) | (draw.blend?64u:0u) | (draw.antialias?128u:0u) |
-        (draw.fixed_uv?256u:0u) | (draw.context<<9);
+    auto state=screen_draw_state(draw);
     if(draw.linear_cell) {
         const auto [left,top,right,bottom]=*draw.linear_cell;
         auto &c=state.ctx[draw.context];
@@ -1094,9 +1151,7 @@ void draw_screen(const screen_source::Draw &draw, bool raster) {
     }
     std::array<Vertex,4> vertices;
     for(unsigned i=0;i<draw.count;++i) {
-        const auto &v=draw.vertices[i];
-        vertices[i]={v.x,v.y,v.z,std::uint8_t(v.rgba),std::uint8_t(v.rgba>>8),
-            std::uint8_t(v.rgba>>16),std::uint8_t(v.rgba>>24),v.q,v.s,v.t,v.u,v.v,v.fog};
+        vertices[i]=screen_vertex(draw.vertices[i]);
         if (draw.linear_cell) {
             // Fixed UVs name integer GS samples. Use the cell edges with
             // centered drawable samples, then clamp every linear tap to the cell.
@@ -1309,6 +1364,7 @@ static void init_for_window([[maybe_unused]] const WindowTarget *target) {
     at1_geometry::world_actor_submit.store(submit_world_actor,std::memory_order_release);
     at1_geometry::finish_world_placements.store(finish_field_placements,std::memory_order_release);
     screen_source::submit.store(submit_screen,std::memory_order_release);
+    screen_source::submit_fan.store(submit_screen_fan,std::memory_order_release);
     screen_source::submit_material.store(submit_screen_material,std::memory_order_release);
     at1_geometry::world_material.store(submit_world_material,std::memory_order_release);
     at1_geometry::world_retire.store(retire_world_geometry,std::memory_order_release);
@@ -1601,6 +1657,14 @@ void post_present() {
         std::chrono::duration_cast<std::chrono::nanoseconds>(period).count()};
     QueuedPicture picture{source,display_picture(),::at1::camera::latch_aspect(),field_camera::seal_visual_cameras(source.time_ns),
                           at1::hud_source::seal_roster(frame),session_timing::session.ready(source.token, source.epoch)};
+    if(scene_trace::journal && scene_trace::journal->includes(source.token)) {
+        scene_trace::ee(source.epoch,source.token,scene_trace::Stage::sealed,
+            {scene_trace::ns(source.time_ns),scene_trace::ns(source.host_time_ns),scene_trace::ns(source.period_ns),
+             picture.scanout.native_color,picture.cameras.count});
+        for(const auto &binding:picture.cameras.view())
+            scene_trace::ee(source.epoch,source.token,scene_trace::Stage::sealed_camera,
+                {scene_trace::ns(binding.curve->end_time_ns())},&binding.curve->endpoint());
+    }
     {
         const tail_trace::Scope enqueue("ee-present-enqueue", frame);
         const hitch_history::Scope publish("source-enqueue", "ee", frame, source.token, queued_aspect);
@@ -1664,6 +1728,7 @@ Rendered render_pending(bool surface,const std::function<void(const DisplayPictu
         // The ID here is a queue-side hint, not a claim about the item author.
         const auto next_seal = h.type == queue::kPresent ? h.arg0 : tail_trace::source_frame + 1;
         const auto message_begin = tail_trace::includes(next_seal) ? tail_trace::Clock::now() : tail_trace::Clock::time_point{};
+        const scene_trace::Scope scene_trace_scope(next_seal);
         const auto draw_frame=h.type==queue::kPresent ? h.arg0 : last_draw_seal+1;
         if (tail_trace::range().first) draw_trace::begin_source(draw_frame);
         const auto draw_capture=draw_trace::source_frame;
@@ -1734,7 +1799,10 @@ Rendered render_pending(bool surface,const std::function<void(const DisplayPictu
             const auto consumed=g_queued_pictures.resume(ticket,{1,1},[&](const auto &work,std::size_t &received) {
                 const auto &picture=work.group;
                 if(picture.source.token!=h.arg0)throw std::runtime_error("native source marker lost its owner");
+                const scene_trace::Scope source_scope(picture.source.token,picture.source.epoch);
                 if(!received) {
+                    scene_trace::graphics(scene_trace::Stage::source_received,
+                        {scene_trace::ns(picture.source.time_ns),picture.scanout.native_color,picture.cameras.count});
                     const tail_trace::Scope prepare("render-seal-prepare",h.arg0);
                     session_timing::session.received(picture.timing);
                     motion_ingress::render.seal(picture.source.token);

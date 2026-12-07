@@ -111,6 +111,7 @@ struct RetainedPicture {
     at1::dialogue_scene::Receipt side_balloon;
     desktop_input::GeometryReceipt pointer_geometry;
     std::uint64_t frame = 0;
+    std::uint64_t scanout_color = 0;
     std::uint64_t pointer_source = 0;
     std::uint64_t capture_frame = 0;
     host_presentation::Clock::time_point capture_deadline{};
@@ -1696,14 +1697,25 @@ void reset() {
 }
 void publish(std::optional<hw::VisualPublication> publication) {
     auto &source=g_scene_texture.texture;
-    if (publication && publication->scene) {
+    if(scene_trace::observing())
+        scene_trace::graphics(scene_trace::Stage::source_scene,
+            {scene_trace::ns(g_picture.publication.time_ns),g_picture.scanout_color,
+             publication ? publication->picture : 0,publication ? publication->layout : 0,
+             publication ? publication->continuity : 0,publication && publication->target ? publication->target->generation() : 0,
+             scene_trace::ns(publication ? publication->fixed_sample_ns.value_or(-1) : -1),
+             publication && publication->source_pixels_current});
+    const bool physical_only=!publication || !publication->scene;
+    if (!physical_only) {
         if (!output) output=std::make_unique<VisualSceneOutput>(g_device,LiveSubmissions::limit);
         fixed_scene_time=publication->fixed_sample_ns;
         g_scene_texture.content=publication->source_content;
+        const bool present_source=publication->can_present_source();
         output->publish(std::move(publication->scene),publication->target);
-        if (!publication->source_pixels_current)
+        // Continuous output may borrow physical pixels only if the retained
+        // recording matches the same requested visual sample.
+        if (!present_source)
             g_scene_texture.source_recording=std::move(publication->source_recording);
-        if ((!publication->source_pixels_current && !g_scene_texture.source_recording) ||
+        if ((!present_source && !g_scene_texture.source_recording) ||
             publication->target->color()!=source.color || publication->target->generation()!=source.generation) {
             g_scene_texture.source_recording.reset();
             source.owner.reset();
@@ -1728,6 +1740,8 @@ void publish(std::optional<hw::VisualPublication> publication) {
         g_scene_texture.group.reset(make_blit_group(source.color));
         if (!g_scene_texture.group) throw std::runtime_error("cannot sample sealed native surface");
     }
+    if (physical_only && source.owner && source.color && source.generation)
+        hw::scene_close_visual_roster(g_picture.publication.time_ns);
 }
 } // namespace visual
 
@@ -1761,6 +1775,7 @@ WindowReceipts encode_picture(At1VkEncoder enc,At1VkTexture present_texture,cons
     const auto window=plan_window_ui(picture.window,rect,drawable);
     const auto tag=(&picture==&g_picture) ? visual::blit_tag(slot,params,window) : 0;
     const bool preserved=tag && at1VkEncoderReusePresentation(enc,present_texture,tag);
+    std::uint64_t previous_tag=preserved ? tag : 0;
     At1VkRenderPass rp=nullptr;
     std::optional<WindowRect> window_clip;
     if(!preserved) {
@@ -1768,7 +1783,8 @@ WindowReceipts encode_picture(At1VkEncoder enc,At1VkTexture present_texture,cons
         // A complete previous paint can also serve as a base for a changed
         // Screen rectangle. Both the unclipped image and the sampling chart
         // must match; source bounds alone say nothing about an acquired image.
-        const auto previous=tag ? at1VkTextureSetPresentationContent(present_texture,tag) : 0;
+        previous_tag=tag ? at1VkTextureSetPresentationContent(present_texture,tag) : 0;
+        const auto previous=previous_tag;
         const native_video::PixelRect viewport{unsigned(rect.x),unsigned(rect.y),unsigned(rect.width),unsigned(rect.height)};
         native_video::RepaintRegion scene_damage;
         if (const auto box=visual::damage_since(tag,previous))
@@ -1835,6 +1851,12 @@ WindowReceipts encode_picture(At1VkEncoder enc,At1VkTexture present_texture,cons
         at1VkRenderPassDraw(rp, 3, 1, 0, 0);
     }
     if(rp)at1VkRenderPassEnd(rp);
+    if(scene_trace::observing()) {
+        std::uint64_t swapchain{};
+        const auto image=at1VkTextureGetSurfaceImageIndex(present_texture,&swapchain);
+        scene_trace::graphics(scene_trace::Stage::blit,
+            {swapchain,image,tag,previous_tag,preserved,window_clip ? 1u : preserved ? 0u : 2u,window_content,overlay_drawn});
+    }
     content_key=content_key && window_content && (!overlay_drawn || g_overlay.content_key) ? content.key() : 0;
     if (&picture==&g_picture && g_present_capture.armed())
         g_present_capture.encode(g_device,enc,present_texture,picture.capture_frame,params,g_video_limits.maxBufferSize);
@@ -1948,16 +1970,23 @@ SourceProgress submit_until(PresentationClock::time_point deadline,SurfaceReadba
         }
         if(!hw::scene_plan_until(~0u,g_param_records,deadline))return SourceProgress::more;
     }
-    const bool device_work=capture || (card_work && hw::scene_needs_encoder());
+    bool device_work=capture || (card_work && hw::scene_needs_encoder());
     if (!device_work) {
         submission_turns.cancel(SubmissionTurns::Work::source);
     } else if (bounded) {
-        if (!can_record(SubmissionTurns::Work::source))
-            return post::try_idle() ? SourceProgress::waiting_gpu : SourceProgress::waiting_worker;
+        if (!can_record(SubmissionTurns::Work::source)) {
+            if (capture || !hw::scene_has_logical_prefix())
+                return post::try_idle() ? SourceProgress::waiting_gpu : SourceProgress::waiting_worker;
+            // A retained World/Screen prefix mutates the owned composition,
+            // not the Vulkan queue. Continue consuming the same ordered head
+            // while prior work holds the recording credits.
+            submission_turns.cancel(SubmissionTurns::Work::source);
+            device_work=false;
+        }
     } else {
         submission_turns.cancel(SubmissionTurns::Work::source);
         post::drain();
-        g_live_submissions.admit("resource",trace_frame);
+        g_live_submissions.admit(capture ? "capture-readback" : "resource",trace_frame);
     }
     if(source_work && source_stage!=SourceStage::uploaded) {
         const auto last=post::try_idle() ? g_live_submissions.last : post::g_state->previous_fence.load(std::memory_order_relaxed);
@@ -1987,6 +2016,7 @@ SourceProgress submit_until(PresentationClock::time_point deadline,SurfaceReadba
     if (device_work) {
         wt::Scope s(wt::kEncoder);
         enc = at1VkBeginEncoding(g_device);
+        if (!enc) throw std::runtime_error("cannot begin source scene encoding");
     }
     const auto tail_encode_from = tail_trace::includes(trace_frame) ? tail_trace::Clock::now() : tail_trace::Clock::time_point{};
     if (trace) { trace->async=true; trace->begin=EncodeFrontierTrace::Clock::now(); }
@@ -3375,6 +3405,11 @@ static void publish_target(const hw::SceneSurfaceBinding &target,
     clear.initialize_surfaces=initializing;
     clear.trace_display_bank=trace_bank;
     hw::scene_position(static_cast<std::uint32_t>(g_commands.size()));
+    if(value.enabled && !target.display_chart && !depth_write && target.color_format==PSMCT16 &&
+       viewport==::at1::display_resources::Viewport{0,0,target.width,target.height}) {
+        hw::scene_clear_offscreen_rgba5551(clear,value.rgba);
+        return;
+    }
     {
         const hitch_history::Scope bind(trace_bank ? "display-bank-bind-target" : nullptr,"graphics",source,
                                        target.color,target.depth,std::chrono::microseconds(250));
@@ -3525,6 +3560,14 @@ void collect_display() {
     image.submitted=result->submitted;
     const auto frame=native_pointer_source_frame(image.visible);
     const bool shown=require_presented(result->status,"visual",frame);
+    const scene_trace::Scope trace_scope(frame,image.epoch,image.output);
+    if(scene_trace::observing()) {
+        const auto ns=[](auto value) {
+            return scene_trace::ns(std::chrono::duration_cast<std::chrono::nanoseconds>(value.time_since_epoch()).count());
+        };
+        scene_trace::graphics(scene_trace::Stage::present,
+            {image.index,ns(image.submitted),ns(result->returned),unsigned(result->status),shown,result->retired});
+    }
     if(auto *journal=host_presentation::visual_journal()) {
         const auto ns=[](auto value) {return std::chrono::duration_cast<std::chrono::nanoseconds>(value.time_since_epoch()).count();};
         host_presentation::VisualSample sample{image.output,frame,image.epoch,image.content,image.index,image.game_ns,
@@ -3972,6 +4015,7 @@ void prepare_source(PreparedSource &next,const DisplaySource &src,scene_source::
     picture.source_viewport_matches=!widescreen || picture.aspect==::at1::camera::requested_aspect();
     picture.available=true;
     picture.frame=frame;
+    picture.scanout_color=src.native_color;
     picture.pointer_source=source;
     picture.publication=publication;
     picture.cameras=cameras;
@@ -4038,6 +4082,13 @@ SourceProgress publish_source_until(const DisplaySource &src,scene_source::Frame
     if (g_present_capture.requested(g_picture.capture_frame))
         g_picture.capture_deadline=host_presentation::Clock::now()+std::chrono::seconds(2);
     visual::clock.publish(publication.epoch,publication.time_ns,publication.host_time_ns,publication.period_ns);
+    if(scene_trace::observing()) {
+        const auto &color=g_scene_texture.texture;
+        scene_trace::graphics(scene_trace::Stage::published,
+            {scene_trace::ns(publication.time_ns),src.native_color,color.generation,color.color_serial,
+             scene_trace::ns(visual::fixed_scene_time.value_or(-1)),bool(color.owner),
+             visual::output && bool(visual::output->scene())});
+    }
     if (!same_picture) g_pending_present_source.store(source);
     return SourceProgress::complete;
 }
@@ -4316,13 +4367,22 @@ PictureAdmission present_scheduled_picture() {
     // Sample after drawable acquisition so a blocking FIFO wait never makes
     // the camera/pose older before recording starts. There is one sampled
     // game time for the complete image, including all skeleton joints.
-    const auto sample=visual::clock.sample(PresentationClock::now(),!exact_time);
+    const scene_trace::Scope trace_scope(g_picture.frame,g_picture.publication.epoch,visual::rendered+1);
+    const auto previous_sample=visual::clock.last_sample_ns();
+    const auto sample_host=PresentationClock::now();
+    const auto sample=visual::clock.sample(sample_host,!exact_time);
     const auto scene_time=visual::fixed_scene_time.value_or(sample.time_ns);
+    if(scene_trace::observing())
+        scene_trace::graphics(scene_trace::Stage::clock,{scene_trace::ns(previous_sample),scene_trace::ns(sample.time_ns),
+            scene_trace::ns(scene_time),scene_trace::ns(g_picture.publication.time_ns),
+            scene_trace::ns(std::chrono::duration_cast<std::chrono::nanoseconds>(sample_host.time_since_epoch()).count()),
+            bool(visual::fixed_scene_time),exact_time});
     // The reuse check and final recording observe the same sealed owners.
     // A fixed physical surface supplies its own authored camera bindings.
     ps2::visual_state::SceneSampleScope sample_scope(&visual::scene_sampler,true,
         visual::fixed_scene_time ? std::span<const visual_state::CameraBinding>{} : g_picture.cameras.view(),
-        {},scene_time);
+        {},scene_time,visual::fixed_scene_time ? visual_state::SceneHistory::authored :
+                                              visual_state::SceneHistory::visual);
     const auto encode_begin=PresentationClock::now();
     const double cpu_begin_ms=host_presentation::visual_journal() ? hitch::thread_cpu_ms() : 0.;
     const bool allow_reuse=!exact_time && !g_present_capture.armed() && !tail_trace::range().first;
@@ -4353,6 +4413,12 @@ PictureAdmission present_scheduled_picture() {
         slot->changed_pixels=scene->changed_bounds(*slot->target);
     }
     const auto receipts=encode_picture(image_encoder.get(),drawable.texture,g_picture,params,group,content,bounds,slot);
+    if(scene_trace::observing())
+        scene_trace::graphics(scene_trace::Stage::output,
+            {scene_trace::ns(slot || source_sample || visual::fixed_scene_time ? scene_time : -1),g_picture.scanout_color,
+             slot ? slot->target->generation() : g_scene_texture.texture.generation,slot ? slot->paint_serial : 0,
+             slot ? slot->base_paint_serial : 0,painted.content,content,bool(reused || source_sample),bool(source_sample),
+             g_scene_texture.texture.color_serial});
     uploads.seal();
     const auto pending=g_pending_present_source.exchange(0);
     desktop_input::VisualCamera camera;
@@ -4384,6 +4450,7 @@ void save_vulkan_pipeline_cache() {
 
 void finish_visual_output() {
     host_presentation::finish_visual_journal();
+    scene_trace::finish(stderr);
     std::fprintf(stderr,"[visual-output] evaluated=%llu presented=%llu owner_history_ns=%lld scene_reused=%llu\n",
         static_cast<unsigned long long>(visual::rendered),static_cast<unsigned long long>(visual::shown),
         static_cast<long long>(visual::clock.history_ns()),static_cast<unsigned long long>(visual::reused_scene));

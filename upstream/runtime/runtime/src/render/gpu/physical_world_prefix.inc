@@ -100,11 +100,12 @@ struct PhysicalPrefixCache {
         std::vector<PrefixWorldSample> samples;
         auto key=std::make_shared<PhysicalPrefixKey>();
         key->base=physical_paint_base(scene);
+        const auto raster=std::span(scene.raster_vertices());
         for (auto action=scene.actions.begin();action!=first_world;++action) {
             const auto &draw=std::get<OwnedScene::Draw>(*action);
             const auto &setup=scene.setup_for(draw);
             if (draw.self_source || draw.run.look.reads_fork_alpha || ((setup[0]&2u) && !draw.texture))return {};
-            const auto vertices=std::span(scene.held_vertices).subspan(draw.run.first_vertex,draw.run.vertices);
+            const auto vertices=raster.subspan(draw.run.first_vertex,draw.run.vertices);
             key->screen.push_back({draw,setup,{vertices.begin(),vertices.end()}});
         }
         const auto same_start=[&](const Key &old) {
@@ -124,6 +125,7 @@ struct PhysicalPrefixCache {
         const auto full_size=std::size_t(it-first_world);
         const bool comparable=same_start(previous);
         const auto opening_size=comparable ? minimum_worlds : full_size;
+        const bool authored_samples=!visual || scene.authored_only();
         // Observation-only probes cannot yield a replay plan. Only retain a
         // sampled pose when this draw could supply a restored or new capture.
         auto *capture_samples=room && (cached || (comparable && !previous_probe)) ? &samples : nullptr;
@@ -134,7 +136,8 @@ struct PhysicalPrefixCache {
             const auto index=std::size_t(action-first_world);
             const auto &prior=cached ? cached->key : previous;
             const auto *value=prior && index<prior->world.size() ? &prior->world[index] : nullptr;
-            auto operand=physical_world_operand(pose,std::get<OwnedScene::World>(*action),target,time,room_outside,value,capture_samples,!visual);
+            auto operand=physical_world_operand(pose,std::get<OwnedScene::World>(*action),target,time,
+                room_outside,value,capture_samples,!visual,authored_samples);
             if (!operand)break;
             if(cached && cached->key->world[index]==*operand) {
                 if(++restored==cached->key->world.size()) {

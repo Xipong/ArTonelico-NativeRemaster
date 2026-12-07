@@ -4,6 +4,7 @@
 #include <at1/vulkan.h>
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <bit>
 #include <cstdint>
 #include <cstring>
@@ -13,6 +14,7 @@
 #include <span>
 #include <stdexcept>
 #include <utility>
+#include <variant>
 #include <vector>
 #include "at1_hd_textures.hpp"
 #include "at1_dds.hpp"
@@ -101,8 +103,47 @@ public:
     }
 };
 
+struct SampledStorageLayout {
+    At1VkTextureFormat format{};
+    unsigned width{},height{},levels{};
+    auto operator<=>(const SampledStorageLayout &) const = default;
+};
+
+struct TextureReplacementKey {
+    std::weak_ptr<const void> payload;
+    // An immutable owner can supply several nonoverlapping views.
+    const void *origin{};
+    std::array<unsigned,4> layout;
+    bool operator<(const TextureReplacementKey &other) const {
+        if(payload.owner_before(other.payload))return true;
+        if(other.payload.owner_before(payload))return false;
+        if(origin!=other.origin)return std::less<const void *>{}(origin,other.origin);
+        return layout<other.layout;
+    }
+};
+
+struct SampledUpload {
+    struct Level {
+        std::shared_ptr<const void> borrowed;
+        std::vector<std::uint32_t> decoded;
+        std::span<const std::uint32_t> words;
+    };
+    using Key=std::variant<native_image::Texture::Key,TextureReplacementKey>;
+    SampledStorageLayout layout;
+    Key key;
+    std::array<Level,7> levels;
+    std::uint64_t revision{};
+};
+
 struct DecodedTexture {
+    const std::uint64_t content_id=[] {
+        static std::atomic_uint64_t next{1};
+        return next.fetch_add(1,std::memory_order_relaxed);
+    }();
     At1VkTexture texture{};
+    // Texture identity and opacity belong to the immutable pixels. A retained
+    // command can classify or discard them before a recorder needs an image.
+    std::unique_ptr<SampledUpload> upload;
     // RGB-only draws can sample these immutable host-visible words directly.
     // A material requiring an image promotes the same publication once.
     At1VkBuffer rgb_words{};
@@ -158,11 +199,8 @@ class TextureDecoder {
     At1VkDevice device_{};
     std::array<At1VkSampler,4> linear_samplers_{};
     bool supports_bc_{};
-    struct StorageLayout {
-        At1VkTextureFormat format{};
-        unsigned width{},height{},levels{};
-        auto operator<=>(const StorageLayout &) const = default;
-    };
+    using StorageLayout=SampledStorageLayout;
+    using ReplacementKey=TextureReplacementKey;
     struct OwnedEntry;
     using StorageIndex=std::multimap<StorageLayout,OwnedEntry *>;
     StorageIndex storage_;
@@ -202,18 +240,6 @@ class TextureDecoder {
     std::map<native_image::Texture::Key,OwnedEntry> owned_;
     native_image::Texture::Key owned_cursor_{};
     using HdImage=std::shared_ptr<const ::at1::hd::Image>;
-    struct ReplacementKey {
-        std::weak_ptr<const void> payload;
-        // An immutable owner can supply several nonoverlapping views.
-        const void *origin{};
-        std::array<unsigned,4> layout;
-        bool operator<(const ReplacementKey &other) const {
-            if(payload.owner_before(other.payload))return true;
-            if(other.payload.owner_before(payload))return false;
-            if(origin!=other.origin)return std::less<const void *>{}(origin,other.origin);
-            return layout<other.layout;
-        }
-    };
     std::map<ReplacementKey,OwnedEntry> replacements_;
     ReplacementKey replacement_cursor_{};
     OwnedEntry *oldest_{},*newest_{};
@@ -259,14 +285,17 @@ class TextureDecoder {
     }
     template<class Map,class SourceOwner>
     std::shared_ptr<DecodedTexture> reuse(Map &entries,const typename Map::key_type &key,
-                                          const SourceOwner &source) {
+                                          const SourceOwner &source,bool sample) {
         const auto found=entries.find(key);
         if(found==entries.end())return {};
         if(auto value=found->second.resident.lock()) {
             // A history hit can republish identical bytes after their previous
             // logical lifetime ended, while the decoded allocation is still warm.
             found->second.observe(source);
-            retain(found->second,value);
+            // A source recipe can touch an existing retention entry. Adding
+            // a new entry can evict images and therefore belongs to sampling.
+            if(found->second.retained || (sample && (value->texture || value->rgb_words)))
+                retain(found->second,value);
             return value;
         }
         entries.erase(found);
@@ -278,10 +307,10 @@ class TextureDecoder {
         auto &entry=entries.try_emplace(key).first->second;
         entry.layout=layout;entry.observe(source);
         entry.resident=value;entry.bytes=value->bytes;
-        retain(entry,value);
+        if(value->texture || value->rgb_words)retain(entry,value);
     }
     template<class Map>
-    void prune(Map &entries,typename Map::key_type &cursor) {
+    void prune(Map &entries,typename Map::key_type &cursor,bool retire_unused_rgb=true) {
         // Bounded cold-admission cleanup also retires weak oversized entries.
         const auto count=std::min<std::size_t>(8,entries.size());
         for(std::size_t i=0;i<count && !entries.empty();++i) {
@@ -289,7 +318,7 @@ class TextureDecoder {
             if(old==entries.end())old=entries.begin();
             cursor=old->first;
             auto &entry=old->second;
-            if(entry.retained && entry.retained->rgb_words && !entry.has_live_source())
+            if(retire_unused_rgb && entry.retained && entry.retained->rgb_words && !entry.has_live_source())
                 unretain(entry);
             if(entry.resident.expired())entries.erase(old);
         }
@@ -317,23 +346,14 @@ class TextureDecoder {
         }
         return {};
     }
-    std::shared_ptr<DecodedTexture> sampled(const StorageLayout &layout,std::uint64_t bytes) {
-        auto result=std::make_shared<DecodedTexture>();
-        result->texture=take_retired(layout);
-        make_room(bytes);
-        if(!result->texture)
-            result->texture=allocate_sampled_texture(device_,layout.format,layout.width,layout.height,layout.levels);
-        return result;
-    }
-
 public:
-    struct CacheUsage { std::uint64_t bytes,budget_evictions; };
+    struct CacheUsage { std::uint64_t bytes,budget_evictions;std::size_t entries; };
     CacheUsage cache_usage() const noexcept {
         // Evicting cache retention does not free an in-flight scene's lease.
         std::uint64_t live=0;
         for(const auto &[key,entry]:owned_)if(!entry.resident.expired())live+=entry.bytes;
         for(const auto &[key,entry]:replacements_)if(!entry.resident.expired())live+=entry.bytes;
-        return {live,budget_evictions_};
+        return {live,budget_evictions_,owned_.size()+replacements_.size()};
     }
     explicit TextureDecoder(ReleaseBindings release_cached_bindings=nullptr)
         :release_cached_bindings_(release_cached_bindings) {}
@@ -374,9 +394,10 @@ public:
     // admission. Region address modes can extend the physical source beyond
     // TEX0. Pad irregular mip chains and extend their edge texels so a native
     // mip can store every authored ceil-halved source level.
-    std::shared_ptr<DecodedTexture> acquire(const native_image::Texture &source) {
+    std::shared_ptr<DecodedTexture> prepare(const native_image::Texture &source,bool sample=false) {
         const auto key=source.decoded_key();
-        if(auto value=reuse(owned_,key,source))return value;
+        if(auto value=reuse(owned_,key,source,sample))return value;
+        if(!sample)prune(owned_,owned_cursor_,false);
         const hitch_history::Scope prepare("texture-prepare","graphics",tail_trace::source_frame,
             source.images[0] ? source.images[0]->id : 0,std::uint64_t(source.width)*source.height);
         const auto mip_extent=1u<<(source.levels-1);
@@ -386,8 +407,11 @@ public:
             height=std::bit_ceil(height);
             if(std::max(width,height)<mip_extent)width=mip_extent;
         }
-        std::array<std::vector<std::uint32_t>,7> pixels;
-        std::array<At1VkRgba8MipData,7> mips{};
+        auto value=std::make_shared<DecodedTexture>();
+        auto &upload=*(value->upload=std::make_unique<SampledUpload>());
+        upload.layout={At1VkTextureFormat_RGBA8Unorm,width,height,source.levels};
+        upload.key=key;
+        upload.revision=source.images[0]->pixels->revision;
         pc_material::AlphaRange alpha;
         AtlasOpacity atlas_opacity;
         const bool atlas=source.levels==1 && source.palette;
@@ -399,11 +423,12 @@ public:
             const auto physical_w=std::max(1u,width>>i);
             const auto physical_h=std::max(1u,height>>i);
             const auto &image=*source.images[i];
-            std::span<const std::uint32_t> words;
+            auto &level=upload.levels[i];
+            auto &words=level.words;
             if(image.raw_rgba() && w==physical_w && h==physical_h && w==image.width &&
                h<=image.height && std::uint64_t(image.width)*image.height==image.pixels->samples.size()) {
-                // Source leases outlive the synchronous Vulkan copy into queue staging.
                 // A vertical crop is a prefix; a narrower row or padded mip is not.
+                level.borrowed=image.pixels;
                 words=std::span(image.pixels->samples).first(std::size_t(w)*h);
             } else {
                 const hitch_history::Scope decode("texture-decode","graphics",tail_trace::source_frame,
@@ -412,8 +437,8 @@ public:
                     std::uint64_t(source.texa&255u)|(std::uint64_t((source.texa>>8)&255u)<<32),
                     source.aem,w,h,source.palette_format,source.palette_first);
                 if(!decoded)throw std::runtime_error("Incomplete native image resource");
-                pixels[i]=std::move(*decoded);
-                words=pixels[i];
+                level.decoded=std::move(*decoded);
+                words=level.decoded;
             }
             auto *binary=i==0 ? &binary_level_zero : nullptr;
             {
@@ -426,27 +451,18 @@ public:
             if(w!=physical_w || h!=physical_h) {
                 // Expand from the last row so later destinations cannot
                 // overwrite the original rows that are still needed.
-                auto &level=pixels[i];
-                level.resize(std::size_t(physical_w)*physical_h);
+                auto &expanded=level.decoded;
+                expanded.resize(std::size_t(physical_w)*physical_h);
                 for(unsigned y=physical_h;y--;) {
-                    auto *row=level.data()+std::size_t(std::min(y,h-1))*w;
-                    auto *target=level.data()+std::size_t(y)*physical_w;
+                    auto *row=expanded.data()+std::size_t(std::min(y,h-1))*w;
+                    auto *target=expanded.data()+std::size_t(y)*physical_w;
                     const auto edge=row[w-1];
                     if(target!=row)std::move_backward(row,row+w,target+w);
                     std::fill(target+w,target+physical_w,edge);
                 }
-                words=level;
+                words=expanded;
             }
-            mips[i]={words.data(),words.size()};
             bytes+=words.size_bytes();
-        }
-        const StorageLayout layout{At1VkTextureFormat_RGBA8Unorm,width,height,source.levels};
-        auto value=sampled(layout,bytes);
-        {
-            const hitch_history::Scope upload("texture-mip-upload","graphics",tail_trace::source_frame,
-                source.images[0]->pixels->revision,bytes);
-            if(!at1VkUploadRgba8MipChain(device_,value->texture,source.levels,mips.data()))
-                throw std::runtime_error("Cannot upload native sampled texture");
         }
         value->bytes=bytes;
         value->alpha=alpha;
@@ -455,7 +471,13 @@ public:
         // The interner only holds weak palette identities. Keep the identity
         // reusable as long as the corresponding sampled result can be reused.
         if(source.palette)value->palette_contents=source.palette->contents.lock();
-        remember(owned_,key,value,source,layout);
+        remember(owned_,key,value,source,upload.layout);
+        return value;
+    }
+
+    std::shared_ptr<DecodedTexture> acquire(const native_image::Texture &source) {
+        auto value=prepare(source,true);
+        image(value);
         return value;
     }
 
@@ -463,59 +485,102 @@ public:
         if(!width || !height || std::uint64_t(width)*height!=pixels.size())
             throw std::invalid_argument("Invalid native RGB dimensions");
         const ReplacementKey key{pixels.storage_identity(),pixels.data(),{width,height,4,false}};
-        if(auto value=reuse(replacements_,key,key.payload))return value;
+        auto value=reuse(replacements_,key,key.payload,true);
+        if(value && (value->rgb_words || value->texture))return value;
         prune(replacements_,replacement_cursor_);
         const auto bytes=std::uint64_t(pixels.size())*sizeof(std::uint32_t);
         make_room(bytes);
-        auto value=std::make_shared<DecodedTexture>();
+        if(!value) {
+            value=std::make_shared<DecodedTexture>();
+            value->alpha={};
+        }
         auto desc=AT1_VK_BUFFER_DESCRIPTOR_INIT;
         desc.label={"native RGB surface image",24};desc.size=bytes;
         desc.usage=At1VkBufferUsage_Storage|At1VkBufferUsage_CopySrc;
         desc.memory=At1VkMemory_Upload;
-        value->rgb_words=at1VkDeviceCreateBuffer(device_,&desc);
-        auto *mapped=value->rgb_words ? at1VkBufferHostPointer(value->rgb_words) : nullptr;
+        using Buffer=std::unique_ptr<std::remove_pointer_t<At1VkBuffer>,decltype(&at1VkBufferRelease)>;
+        Buffer buffer(at1VkDeviceCreateBuffer(device_,&desc),at1VkBufferRelease);
+        auto *mapped=buffer ? at1VkBufferHostPointer(buffer.get()) : nullptr;
         if(!mapped)throw std::runtime_error("Cannot map immutable RGB pixels");
         std::memcpy(mapped,pixels.data(),bytes);
-        if(!at1VkBufferFlush(value->rgb_words,0,bytes))
+        if(!at1VkBufferFlush(buffer.get(),0,bytes))
             throw std::runtime_error("Cannot publish immutable RGB pixels");
+        value->rgb_words=buffer.release();
+        if(value->upload)value->upload->levels[0]={};
         value->bytes=bytes;
-        value->alpha={};
         remember(replacements_,key,value,key.payload,{At1VkTextureFormat_RGBA8Unorm,width,height,1});
         return value;
     }
 
-    std::shared_ptr<DecodedTexture> acquire_replacement(const HdImage &source,bool exact_alpha) {
-        auto value=materialize_replacement(source->width,source->height,source->format,source->blocks,exact_alpha);
-        if(value->rgb_words) {
-            auto to=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;
-            const StorageLayout storage{At1VkTextureFormat_RGBA8Unorm,source->width,source->height,1};
-            to.texture=take_retired(storage);
-            if(!to.texture)to.texture=allocate_sampled_texture(device_,storage.format,storage.width,storage.height,1);
-            const auto layout=AT1_VK_TEXEL_COPY_BUFFER_LAYOUT_INIT;
-            const At1VkExtent3D extent{source->width,source->height,1};
-            if(!at1VkUploadTextureFromBuffer(device_,&to,value->rgb_words,&layout,&extent)) {
-                at1VkTextureRelease(to.texture);
-                throw std::runtime_error("Cannot promote immutable RGB pixels to a sampled texture");
-            }
-            value->texture=to.texture;
-            value->rgb_binding.reset();
-            at1VkBufferRelease(std::exchange(value->rgb_words,nullptr));
-        }
+    std::shared_ptr<DecodedTexture> prepare_replacement(const HdImage &source,bool exact_alpha,bool sample=false) {
+        auto value=prepare_replacement(source->width,source->height,source->format,source->blocks,exact_alpha,sample);
         if(!value->alpha.known)
             value->alpha=pc_material::alpha_range({source->blocks.data(),source->blocks.size()});
         return value;
     }
 
+    std::shared_ptr<DecodedTexture> acquire_replacement(const HdImage &source,bool exact_alpha) {
+        auto value=prepare_replacement(source,exact_alpha,true);
+        image(value);
+        return value;
+    }
+
+    At1VkTexture image(const std::shared_ptr<DecodedTexture> &value) {
+        if(value->texture)return value->texture;
+        if(!value->upload)throw std::logic_error("Sampled image has no prepared upload");
+        const auto &upload=*value->upload;
+        const auto [format,width,height,levels]=upload.layout;
+        using Image=std::unique_ptr<std::remove_pointer_t<At1VkTexture>,decltype(&at1VkTextureRelease)>;
+        Image texture(take_retired(upload.layout),at1VkTextureRelease);
+        if(!value->rgb_words)make_room(value->bytes);
+        if(!texture)texture.reset(allocate_sampled_texture(device_,format,width,height,levels));
+        if(value->rgb_words) {
+            auto to=AT1_VK_TEXEL_COPY_TEXTURE_INFO_INIT;
+            to.texture=texture.get();
+            const auto layout=AT1_VK_TEXEL_COPY_BUFFER_LAYOUT_INIT;
+            const At1VkExtent3D extent{width,height,1};
+            if(!at1VkUploadTextureFromBuffer(device_,&to,value->rgb_words,&layout,&extent))
+                throw std::runtime_error("Cannot promote immutable RGB pixels to a sampled texture");
+            value->rgb_binding.reset();
+            at1VkBufferRelease(std::exchange(value->rgb_words,nullptr));
+        } else if(std::holds_alternative<native_image::Texture::Key>(upload.key)) {
+            std::array<At1VkRgba8MipData,7> mips{};
+            for(unsigned i=0;i<levels;++i) {
+                const auto words=upload.levels[i].words;
+                mips[i]={words.data(),words.size()};
+            }
+            const hitch_history::Scope copy("texture-mip-upload","graphics",tail_trace::source_frame,
+                upload.revision,value->bytes);
+            if(!at1VkUploadRgba8MipChain(device_,texture.get(),levels,mips.data()))
+                throw std::runtime_error("Cannot upload native sampled texture");
+        } else upload_sampled_texture(device_,texture.get(),0,width,height,upload.levels[0].words);
+        const auto key=std::move(value->upload->key);
+        value->texture=texture.release();
+        value->upload.reset();
+        if(const auto *original=std::get_if<native_image::Texture::Key>(&key))
+            retain(owned_.at(*original),value);
+        else retain(replacements_.at(std::get<ReplacementKey>(key)),value);
+        return value->texture;
+    }
+
 private:
-    std::shared_ptr<DecodedTexture> materialize_replacement(unsigned width,unsigned height,unsigned source_format,
-                                                          const ::at1::hd::BlockPayload &pixels,bool exact_alpha) {
+    std::shared_ptr<DecodedTexture> prepare_replacement(unsigned width,unsigned height,unsigned source_format,
+            const ::at1::hd::BlockPayload &pixels,bool exact_alpha,bool sample) {
         const bool compressed=source_format<=3;
         // BC3 hardware interpolation can move an integer alpha across a
         // coverage/PABE boundary. Decode that material once during admission.
         const bool transcode=compressed && (!supports_bc_ || (source_format==3 && exact_alpha));
         const ReplacementKey key{pixels.storage_identity(),pixels.data(),
             {width,height,source_format,transcode}};
-        if(auto value=reuse(replacements_,key,key.payload))return value;
+        if(auto value=reuse(replacements_,key,key.payload,sample)) {
+            if(value->rgb_words && !value->upload) {
+                value->upload=std::make_unique<SampledUpload>();
+                value->upload->layout={At1VkTextureFormat_RGBA8Unorm,width,height,1};
+                value->upload->key=key;
+            }
+            return value;
+        }
+        if(!sample)prune(replacements_,replacement_cursor_,false);
         const hitch_history::Scope prepare("texture-replacement-prepare","graphics",tail_trace::source_frame,
             pixels.size()*sizeof(std::uint32_t),std::uint64_t(width)*height);
         const At1VkTextureFormat formats[]{At1VkTextureFormat_BC1RGBAUnorm,At1VkTextureFormat_BC2RGBAUnorm,
@@ -523,13 +588,14 @@ private:
         if(source_format<1 || source_format>std::size(formats))
             throw std::runtime_error("Invalid native replacement texture format");
         auto format=formats[source_format-1];
-        std::span<const std::uint32_t> words{pixels.data(),pixels.size()};
-        std::unique_ptr<std::uint32_t[]> rgba;
+        auto value=std::make_shared<DecodedTexture>();
+        auto &upload=*(value->upload=std::make_unique<SampledUpload>());
+        auto &level=upload.levels[0];
         pc_material::AlphaRange alpha{255,0,true};
         if(transcode) {
             format=At1VkTextureFormat_RGBA8Unorm;
             const auto count=std::size_t(width)*height;
-            rgba=std::make_unique_for_overwrite<std::uint32_t[]>(count);
+            auto rgba=std::make_shared_for_overwrite<std::uint32_t[]>(count);
             const std::span decoded{rgba.get(),count};
             const ::at1::dds::View image{width,height,source_format,pixels};
             // Measure the completed block rows while they're hot. Once both byte
@@ -542,23 +608,27 @@ private:
                 if(need_bounds)alpha=pc_material::unite(alpha,pc_material::alpha_range(band));
                 y+=rows;
             }
-            words=decoded;
-        } else if(compressed) {
-            // The final DDS block already owns the padded texels. Keep the
-            // authored extent in its sampling chart, including odd edges.
-            width=(width+3u)&~3u;
-            height=(height+3u)&~3u;
+            level.borrowed=std::move(rgba);
+            level.words=decoded;
+        } else {
+            level.borrowed=key.payload.lock();
+            level.words={pixels.data(),pixels.size()};
+            if(compressed) {
+                // The final DDS block already owns the padded texels. Keep the
+                // authored extent in its sampling chart, including odd edges.
+                width=(width+3u)&~3u;
+                height=(height+3u)&~3u;
+            }
         }
-        const StorageLayout layout{format,width,height,1};
-        auto value=sampled(layout,words.size_bytes());
-        upload_sampled_texture(device_,value->texture,0,width,height,words);
-        value->bytes=words.size_bytes();
+        upload.layout={format,width,height,1};
+        upload.key=key;
+        value->bytes=level.words.size_bytes();
         // An RGB-only consumer never examines alpha. Original uncompressed
         // words are still available when a material first needs their bounds.
         // Transcoded words are temporary and must be classified here.
         if(transcode)value->alpha=alpha;
         else if(!compressed)value->alpha={};
-        remember(replacements_,key,value,key.payload,layout);
+        remember(replacements_,key,value,key.payload,upload.layout);
         return value;
     }
 

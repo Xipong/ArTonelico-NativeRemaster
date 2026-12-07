@@ -1,6 +1,7 @@
 #pragma once
 
 #include "at1_scene_camera.hpp"
+#include "ps2/at1_scene_trace.hpp"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -172,11 +173,14 @@ inline float continuous_phase(VisualTime begin,VisualTime end,std::int64_t time_
 class CameraSegment {
     Camera from_,to_;
     Vector from_rotation_{},to_rotation_{};
+    std::shared_ptr<const CameraSegment> sealed_arrival_;
     bool continuous_{};
     bool stationary_{};
 public:
     VisualTime begin,end;
-    CameraSegment(const Camera &from,const Camera &to,bool cut) noexcept :from_(from),to_(to),begin(from.time),end(to.time) {
+    CameraSegment(const Camera &from,const Camera &to,bool cut,
+                  std::shared_ptr<const CameraSegment> sealed_arrival={}) noexcept
+        :from_(from),to_(to),sealed_arrival_(std::move(sealed_arrival)),begin(from.time),end(to.time) {
         continuous_=!cut && ordered(from.time,to.time) && scene_camera::compatible(from,to);
         stationary_=from.view==to.view && from.projection==to.projection &&
             from.axes==to.axes && from.eye==to.eye && from.bias_zoom==to.bias_zoom;
@@ -185,9 +189,15 @@ public:
             to_rotation_=scene_camera::detail::quaternion(to.axes);
         }
     }
+    bool continuous() const noexcept {return continuous_;}
+    std::uint64_t begin_sample() const noexcept {return from_.sample;}
     Camera sample(std::int64_t time_ns) const noexcept {
-        if(!continuous_)return ordered(begin,end) && time_ns<end.time_ns ? from_ : to_;
+        if(scene_trace::observing())
+            scene_trace::graphics(scene_trace::Stage::segment,{scene_trace::ns(time_ns),scene_trace::ns(begin.time_ns),
+                scene_trace::ns(end.time_ns),continuous_,from_.sample,to_.sample},&to_);
         if(time_ns>=end.time_ns)return to_;
+        if(sealed_arrival_)return sealed_arrival_->sample(time_ns);
+        if(!continuous_)return ordered(begin,end) ? from_ : to_;
         if(time_ns<=begin.time_ns)return from_;
         if(stationary_)return to_;
         const auto t=phase(from_.time,to_.time,time_ns);
@@ -211,6 +221,7 @@ class CameraCurve {
     // curve allocation carries the closing leaf; no successor curve chain.
     mutable CoefficientChannel<CameraSegment> forward_;
     friend class CameraOwner;
+    const auto &last_segment() const noexcept {return segments_.view().back();}
 public:
     CameraCurve(const Camera &from,const Camera &to,bool cut)
         :CameraCurve(std::make_shared<const CameraSegment>(from,to,cut),nullptr) {}
@@ -237,37 +248,46 @@ struct CameraBinding {
 class CameraOwner {
     Camera last_{},previous_{};
     std::shared_ptr<const CameraCurve> curve_;
+    std::shared_ptr<const CameraSegment> sealed_arrival_;
     std::shared_ptr<CameraChannel> updates_;
     bool forward_pending_{},cut_at_time_{};
     // Same-timestamp edits can supersede an endpoint already sealed for a
     // consumer. Keep only weak references to those distinct sealed curves.
     std::vector<std::weak_ptr<const CameraCurve>> pending_;
 public:
-    const std::shared_ptr<const CameraCurve> &publish(Camera camera,bool cut=false) {
+    const std::shared_ptr<const CameraCurve> &publish(Camera camera,bool cut=false,std::uint64_t source_token=0) {
         // A retained owner channel belongs to exactly one visual timeline.
         // Old surfaces and source markers must not see the new epoch.
         if(curve_ && (camera.time.epoch!=curve_->epoch() || camera.time.time_ns<last_.time.time_ns))reset();
         if(curve_ && camera==last_ && !cut)return curve_;
         const bool advanced=camera.time!=last_.time;
-        if(advanced)previous_=last_;
+        if(advanced) {
+            previous_=last_;
+            sealed_arrival_.reset();
+        }
         // Coalescing an endpoint must not erase the discontinuity that
         // admitted it. Only a distinct source timestamp starts a new event.
         cut_at_time_=cut || (!advanced && cut_at_time_);
-        auto leaf=std::make_shared<const CameraSegment>(previous_,camera,cut_at_time_);
+        auto leaf=std::make_shared<const CameraSegment>(previous_,camera,cut_at_time_,sealed_arrival_);
+        if(source_token)
+            scene_trace::ee(camera.time.epoch,source_token,scene_trace::Stage::authored,
+                {scene_trace::ns(leaf->begin.time_ns),scene_trace::ns(leaf->end.time_ns),
+                 leaf->continuous(),leaf->begin_sample()},&camera);
         if(advanced) {
             for(const auto &weak:pending_)if(auto closing=weak.lock()) {
                 // Use the ordinary owner coefficient whenever possible. A
                 // same-time revision must not alter an older sealed endpoint.
                 if(closing->endpoint()==previous_)closing->forward_.publish(leaf);
                 else closing->forward_.publish(std::make_shared<const CameraSegment>(closing->endpoint(),camera,cut_at_time_));
+                sealed_arrival_=leaf;
             }
             pending_.clear();
         }
         forward_pending_=false;
         // Two source periods at the slowest supported cadence (PAL, 50 Hz).
         // This is coefficient retention, not additional display delay.
-        constexpr std::int64_t camera_history_ns=2*1'000'000'000/50;
-        curve_=std::make_shared<const CameraCurve>(std::move(leaf),curve_.get(),camera_history_ns);
+        constexpr std::int64_t scene_history_ns=2*1'000'000'000/50;
+        curve_=std::make_shared<const CameraCurve>(std::move(leaf),curve_.get(),scene_history_ns);
         if(!updates_)updates_=std::make_shared<CameraChannel>();
         updates_->publish(curve_);
         last_=std::move(camera);
@@ -275,6 +295,9 @@ public:
     }
     CameraBinding seal(std::int64_t time_ns) {
         if(!curve_)return {};
+        // A later same-time revision can change the endpoint, but an
+        // admitted output may already have sampled its incoming interval.
+        if(!sealed_arrival_)sealed_arrival_=curve_->last_segment();
         // A later key is only needed when the source seal lies beyond this
         // endpoint. Register once per curve; the next distinct key closes it.
         if(time_ns>curve_->end_time_ns() && !forward_pending_) {
@@ -285,7 +308,7 @@ public:
         return {updates_,curve_};
     }
     void reset() noexcept {
-        last_={};previous_={};curve_.reset();updates_.reset();
+        last_={};previous_={};curve_.reset();updates_.reset();sealed_arrival_.reset();
         forward_pending_=false;cut_at_time_=false;pending_.clear();
     }
     const std::shared_ptr<const CameraCurve> &current() const noexcept {return curve_;}
@@ -624,6 +647,7 @@ inline void remember_camera(std::vector<CameraBinding> &bindings,const scene_sou
 // the admitted source seal, plus the first known closing segment. Pin these
 // before walking any draws. A source may be delayed without requiring either
 // the original draw's birth pose or a lucky preceding rendered output.
+enum class SceneHistory { visual, authored };
 class CameraSampler {
     struct Entry {
         std::shared_ptr<const CameraChannel> channel;
@@ -633,8 +657,10 @@ class CameraSampler {
         Camera value{};
         std::int64_t time{};
         bool sampled{};
+        enum class Origin : unsigned { sealed, recording, live, draw } origin{};
     };
     std::vector<Entry> entries_;
+    SceneHistory history_{SceneHistory::visual};
     auto find(const CameraChannel *channel,std::uint64_t epoch,const CameraCurve *captured=nullptr) {
         return std::find_if(entries_.begin(),entries_.end(),[&](const Entry &entry) {
             return entry.channel.get()==channel && entry.epoch==epoch && (channel || entry.selected.get()==captured);
@@ -647,8 +673,10 @@ class CameraSampler {
     }
 public:
     void reset() noexcept {entries_.clear();}
-    void begin(std::span<const CameraBinding> source={},std::int64_t time=-1) {
+    void begin(std::span<const CameraBinding> source={},std::int64_t time=-1,
+               SceneHistory history=SceneHistory::visual) {
         reset();
+        history_=history;
         entries_.reserve(source.size());
         for(const auto &binding:source) {
             if(!binding.channel || !binding.curve)continue;
@@ -656,7 +684,7 @@ public:
             entry.channel=binding.channel;
             entry.epoch=binding.curve->epoch();
             entry.selected=binding.curve;
-            if(time<0 || time>entry.selected->end_time_ns())
+            if(history_==SceneHistory::visual && (time<0 || time>entry.selected->end_time_ns()))
                 entry.forward=binding.curve->forward();
         }
     }
@@ -670,41 +698,56 @@ public:
                 if(!at->sampled && (!at->selected || !at->selected->covers(time)) &&
                    binding.curve->covers(time)) {
                     at->selected=binding.curve;
+                    at->origin=Entry::Origin::recording;
                     at->forward.reset();
                 }
                 continue;
             }
-            // Exact source materialization may not have a display seal, or
-            // this camera may have retired from the active owner table.
-            // Preserve the usual live interval when available, otherwise
-            // use the scene's canonical captured owner history.
-            auto current=live(*binding.channel,epoch);
+            // Exact source materialization owns the history it captured
+            // when admitting the tape. A visual sample may use a covering
+            // live interval if the camera is absent from the source seal.
+            auto current=history_==SceneHistory::visual ? live(*binding.channel,epoch) : nullptr;
             auto &entry=entries_.emplace_back();
             entry.channel=binding.channel;
             entry.epoch=epoch;
-            entry.selected=current && current->covers(time) ? std::move(current) : binding.curve;
+            if(current && current->covers(time)) {
+                entry.selected=std::move(current);
+                entry.origin=Entry::Origin::live;
+            } else {
+                entry.selected=binding.curve;
+                entry.origin=Entry::Origin::recording;
+            }
         }
     }
     bool sample(Camera &out,const scene_source::VisualWorldState &state,std::int64_t time) {
         if(!state.camera_updates && !state.camera)return false;
         auto at=find(state.camera_updates.get(),state.time.epoch,state.camera.get());
         if(at==entries_.end()) {
-            // An owner absent from both source tables may have retired with
-            // a retained resource. Its own channel is still authoritative;
-            // the first draw's captured curve cannot select the camera.
+            // A compacted live channel must not clamp an older sample to
+            // its first (future) key while the draw still owns its history.
             auto &entry=entries_.emplace_back();
             entry.channel=state.camera_updates;
             entry.epoch=state.time.epoch;
-            entry.selected=entry.channel ? live(*entry.channel,entry.epoch) : state.camera;
+            auto current=entry.channel && history_==SceneHistory::visual ? live(*entry.channel,entry.epoch) : nullptr;
+            if(current && current->covers(time)) {
+                entry.selected=std::move(current);
+                entry.origin=Entry::Origin::live;
+            } else {
+                entry.selected=state.camera;
+                entry.origin=Entry::Origin::draw;
+            }
             at=std::prev(entries_.end());
         }
         auto &entry=*at;
         if(!entry.selected)return false;
         if(!entry.sampled || entry.time!=time) {
-            if(entry.forward && time>entry.selected->end_time_ns() &&
-               entry.forward->end.epoch==entry.epoch && entry.forward->begin.time_ns<=time)
-                entry.value=entry.forward->sample(time);
-            else entry.value=entry.selected->sample(time);
+            const bool forward=entry.forward && time>entry.selected->end_time_ns() &&
+                entry.forward->end.epoch==entry.epoch && entry.forward->begin.time_ns<=time;
+            entry.value=forward ? entry.forward->sample(time) : entry.selected->sample(time);
+            if(scene_trace::observing())
+                scene_trace::graphics(scene_trace::Stage::sampled,{scene_trace::ns(time),
+                    scene_trace::ns(entry.selected->end_time_ns()),entry.selected->end_sample(),
+                    forward,static_cast<unsigned>(entry.origin)},&entry.value);
             entry.time=time;entry.sampled=true;
         }
         out=entry.value;
@@ -758,6 +801,7 @@ class SceneSampler {
         bool used{};
     };
     std::unordered_map<std::shared_ptr<WorldLifetime>,Membership> memberships_;
+    SceneHistory history_{SceneHistory::visual};
     static void begin_observations(auto &entries) {
         for(auto at=entries.begin();at!=entries.end();) {
             if(std::exchange(at->second.used,false))++at;
@@ -767,8 +811,9 @@ class SceneSampler {
 public:
     CameraSampler cameras;
 
-    void begin(std::span<const CameraBinding> source,std::int64_t time) {
-        cameras.begin(source,time);
+    void begin(std::span<const CameraBinding> source,std::int64_t time,SceneHistory scene_history) {
+        history_=scene_history;
+        cameras.begin(source,time,scene_history);
         begin_observations(actors_);
         begin_observations(animations_);
         begin_observations(memberships_);
@@ -806,6 +851,7 @@ public:
     template<class Channel>
     auto observe(const std::shared_ptr<const Channel> &channel) {
         using Value=typename decltype(channel->lease())::element_type;
+        if(history_==SceneHistory::authored)return std::shared_ptr<Value>{};
         auto [at,inserted]=observations_.try_emplace(channel.get());
         auto &entry=at->second;
         if(inserted)entry.owner=channel;
@@ -831,10 +877,11 @@ class SceneSampleScope {
 public:
     explicit SceneSampleScope(SceneSampler *persistent=nullptr,bool inherit=true,
                               std::span<const CameraBinding> source={},
-                              std::span<const CameraBinding> recording={},std::int64_t time=-1) {
+                              std::span<const CameraBinding> recording={},std::int64_t time=-1,
+                              SceneHistory scene_history=SceneHistory::visual) {
         if(!previous_ || !inherit) {
             auto *sampler=persistent ? persistent : &local_.emplace();
-            sampler->begin(source,time);
+            sampler->begin(source,time,scene_history);
             active_scene_sampler=sampler;
         }
         active_scene_sampler->cameras.bind_recording(recording,time);

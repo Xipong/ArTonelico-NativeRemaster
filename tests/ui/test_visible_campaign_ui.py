@@ -92,6 +92,21 @@ def test_visible_source_copies_have_their_own_translations(authored):
         assert authored['targets'][key(offset)]['parts'] == [short]
 
 
+def test_rest_message_uses_the_embedded_dialogue_source(authored, retail):
+    data, segments, read = retail
+    offset = 0x93a438
+    original = '『ＨＰ、ＭＰが全快した！』'.encode('cp932') + b'\0'
+    source = ui.guest_address(segments, offset, len(original))
+    # The message operand belongs to this retail rest script. An identical
+    # spelling elsewhere in the image would be a different dialogue source.
+    assert read(0x8949d0, '<3I') == (0x0001ffff, source, 0x7ffff02b)
+    selected = {**authored, 'targets': {key(offset): authored['targets'][key(offset)]}}
+    payload, report = ui.compile_package(data, campaign.ui_catalog(data, selected))
+    target = ui.lower('«HP и MP полностью восстановлены!»', ui.font_pairs(data))
+    assert report['count'] == 1
+    assert payload[44:] == ui.ROW.pack(offset, len(original), len(target), 0) + original + target
+
+
 def test_recorded_items_have_complete_source_bound_russian_bodies(authored):
     # 00:28 / 00:29: these Japanese bodies were visible despite the matching
     # target rows being present. Keep the exact source and compact, complete

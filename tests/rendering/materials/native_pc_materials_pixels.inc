@@ -384,7 +384,7 @@ Layer translated(Layer layer,const scene_source::Vector &translation) {
 }
 
 void indirect_pixels(bool counted) {
-    const auto run=[&](bool cull_one) {
+    const auto run=[&](bool cull_one,bool homogeneous=false) {
         initialize(PSMCT24);
         need(at1VkDeviceHasFeature(g_device,At1VkFeatureName_IndirectFirstInstance),
             "indirect firstInstance capability required by this fixture");
@@ -397,6 +397,20 @@ void indirect_pixels(bool counted) {
         other.image=layer.image+1;other.texels.fill(0x804060b0u);
         auto wide=recipe(layer,PSMCT24,1);
         auto narrow_mesh=recipe(narrow,PSMCT24,2);
+        if(homogeneous) for(auto *item:{&wide,&narrow_mesh}) {
+            // Scaling XYZW equally preserves coverage and disqualifies
+            // bounds projected with a constant homogeneous coordinate.
+            auto mesh=std::make_shared<scene_source::WorldGeometry>(*item->source.geometry);
+            if(item==&narrow_mesh) {
+                // A distinct vertex range in the same material bucket
+                // still requires GPU command generation.
+                mesh->count=3;
+                item->layer.upper_left_triangle=true;
+            }
+            for(auto &vertex:mesh->vertices | std::views::take(mesh->count))
+                for(float &value:vertex.local) value*=2.0f;
+            item->source.geometry=std::move(mesh);
+        }
         auto second_texture=recipe(other,PSMCT24,3);
         second_texture.source.geometry=wide.source.geometry;
         second_texture.source.resource=wide.source.resource;
@@ -419,7 +433,9 @@ void indirect_pixels(bool counted) {
             visible+=input.x<width;
             queue(item);
         }
+        world_compact_dispatches=0;
         const auto work=verify_indirect(expected);
+        need((world_compact_dispatches!=0)==homogeneous,"only a roster without visibility candidates uses command compaction alone");
         need(work.counted_calls==(counted ? work.api_calls : 0u),"fixture used the requested indirect API");
         need(work.instances==visible,"GPU culling keeps every visible instance and omits the offscreen instance");
         // The independent pixel oracle inside verify_indirect checks order,
@@ -427,6 +443,7 @@ void indirect_pixels(bool counted) {
     };
     run(false);
     run(true);
+    run(false,true);
     std::printf("PASS World %s indirect preserves ordered color/depth and the surviving instances.\n",
         counted ? "counted" : "fixed-length");
 }
@@ -936,17 +953,23 @@ void map_ordered_feedback() {
         {0x400082e7u,425}, // alpha exactly AREF
         {0xb4ffff00u,424}, // occluded in GEQUAL
         {0xd304d020u,425}, // later primitive at equal Z
+        {0x000b91cdu,426}, // CT32 updates alpha, but writes neither RGB nor Z
     };
-    const auto interlock=g_gpu.map_ordered_pipeline;
-    need(!at1VkDeviceHasOrderedFragmentInterlock(g_device) || interlock,
-         "a device advertising ordered fragment support must compile the map pipeline");
+    const auto ordered_pipeline=g_gpu.map_ordered_pipeline;
+    const bool local=g_gpu.map_ordered_local;
+    const auto gather=g_gpu.world_feedback_gather;
+    const bool supported=at1VkDeviceHasOrderedFragmentInterlock(g_device) ||
+        (at1VkDeviceHasFeature(g_device,At1VkFeatureName_OrderedColorAttachmentRead) &&
+         at1VkDeviceHasFeature(g_device,At1VkFeatureName_IndependentBlend));
+    need(!supported || ordered_pipeline,"a device advertising ordered support must compile the map pipeline");
     for (const bool paletted:{false,true})
     for (const unsigned format:{PSMCT24,PSMCT32}) for (const unsigned zfmt:{PSMZ16,PSMZ16S}) {
         const bool series=paletted && format==PSMCT32 && zfmt==PSMZ16S;
         const unsigned meshes=series ? 4u : 1u;
-        const auto render_map=[&](bool ordered) {
+        const auto render_map=[&](bool ordered,bool pause_device=false,bool fold=false,bool mixed=false,bool unpaired=false) {
             initialize(format,width,height,zfmt);
-            g_gpu.map_ordered_pipeline=ordered ? interlock : nullptr;
+            g_gpu.map_ordered_pipeline=ordered ? ordered_pipeline : nullptr;
+            g_gpu.world_feedback_gather=fold ? gather : nullptr;
             Layer material;material.blend=Blend::over;
             material.alpha_test=true;material.alpha_fail=1;material.reference=64;
             auto item=recipe(material,format,0x514d,zfmt);
@@ -987,6 +1010,36 @@ void map_ordered_feedback() {
             model->program=6;model->camera=model->normal=identity;
             model->clip={0,0,0,1000000};model->color={1,1,1,1};
             item.source.program=std::move(model); item.source.geometry=std::move(geometry);
+            const auto draw_screen_layers=[&](unsigned x,unsigned depth) {
+                Layer ink;
+                ink.image=at1_tim2_transfer::kNativeSourceBit|0x50434d415bull;
+                ink.texels={0x20403090u,0xa0ae5040u,0x904040b0u,0x60909090u};
+                publish(ink);
+                auto state=item.state;state.prim=0x153;
+                auto &context=state.ctx[0];
+                context.tex0=(1ull<<14)|(1ull<<26)|(1ull<<30)|(1ull<<34);
+                context.clamp=1u|(1u<<2);
+                const ::at1::hud_source::TextureSource texture{context.tex0,{ink.image,0,0}};
+                for (unsigned i=0;i<4;++i) {
+                    std::array<Vertex,3> vertices{};
+                    for (unsigned j=0;j<vertices.size();++j) {
+                        auto &v=vertices[j];
+                        v.x=(x+(j==1 ? 17u : 0u))*16;v.y=(3u+(j==2 ? 19u : 0u))*16;
+                        v.z=depth+i*5+unsigned(j==1)*3u;v.q=1.f;
+                        v.u=j==1 ? 32u : 0u;v.v=j==2 ? 32u : 0u;
+                        v.r=96+i*10;v.g=151-i*11;v.b=94;v.a=128;
+                    }
+                    ++ps2::renderer::g_setup_generation;
+                    gpu::draw(state,vertices.data(),vertices.size(),texture);
+                }
+                gpu::flush_all();
+            };
+            if (mixed) {
+                queue(item); // open a retained tape before the first Screen batch
+                ++item.source.resource;
+                ++item.source.instance;
+                draw_screen_layers(4,225);
+            }
             for (unsigned mesh=0;mesh<meshes;++mesh) {
                 if (series && mesh==2) {
                     Layer middle;middle.x=55;middle.y=37;middle.w=5;middle.h=5;middle.z=900;
@@ -997,20 +1050,49 @@ void map_ordered_feedback() {
                 ++item.source.resource;
                 ++item.source.instance;
             }
+            if (mixed) draw_screen_layers(10,419);
             request_pc_readback();
             hw::scene_prepare();
             const auto enc=at1VkBeginEncoding(g_device);
             clear(enc,*SC.gen);
             // Model a target whose current integer plane cannot be replaced
             // by a hardware D32 compare in the ordinary effect path.
-            SC.gen->depth_owner->exact_float_view=false;
-            hw::scene_encode(enc,~0u);
+            if (!ordered || !local || unpaired) SC.gen->depth_owner->exact_float_view=false;
+            world_feedback_gathers=world_color_copies=world_depth_copies=world_passes=world_field_passes=0;
+            world_local_feedback_passes=world_stock_feedback_draws=0;
+            measure_world=true;
+            if (pause_device) {
+                using Clock=std::chrono::steady_clock;
+                need(hw::scene_plan_until(~0u,{},Clock::time_point::max()),"plan map source tape");
+                unsigned logical_steps=0;
+                while (hw::scene_pending()) {
+                    const auto before=LV.cursor;
+                    if (hw::scene_has_logical_prefix()) {
+                        hw::scene_encode(nullptr,~0u);
+                        need(!hw::scene_encoded_work(),"retained map prefix does not record device work");
+                        logical_steps+=LV.cursor-before;
+                    } else {
+                        need(!hw::scene_encode(nullptr,~0u) && LV.cursor==before,
+                            "physical map readers wait at the ordered frontier");
+                        hw::scene_encode(enc,~0u,{},Clock::time_point::min());
+                    }
+                    need(LV.cursor>before,"advance map FIFO without reapplying any operation");
+                }
+                need(logical_steps>=meshes-1,"consume retained map meshes while device recording is unavailable");
+            } else hw::scene_encode(enc,~0u);
+            measure_world=false;
+            if (mixed) {
+                const auto &scene=SC.gen->pending_visual;
+                need(scene && scene->geometry->fields.size()==1 && scene->geometry->fields.front().batches.size()==2,
+                    "two Screen batches share one outstanding field gather across the map mesh");
+            }
             auto pixels=read(enc,SC.gen->color,SC.gen->depth,width,height,SC.gen->depth_owner->integer);
-            if ((ordered || !interlock) && paletted && format==PSMCT32 && zfmt==PSMZ16S)
+            if (!pause_device && !fold && (ordered || !ordered_pipeline) && series)
                 check_map_feedback_target_changes(item,pixels);
             return pixels;
         };
         const auto baseline=render_map(false);
+        const auto baseline_passes=world_passes,baseline_copies=world_color_copies+world_depth_copies;
         unsigned value=background,z=0;
         for (unsigned mesh=0;mesh<meshes;++mesh) for (const auto layer:layers) {
             if (layer.z<z) continue;
@@ -1027,18 +1109,66 @@ void map_ordered_feedback() {
         constexpr unsigned at=12+8*width;
         need(baseline.exact[at]==z && baseline.depth[at]==float(z)*depth_unit && baseline.color[at]==value,
              "independent map oracle for signed RGB, FB_ONLY and masked GEQUAL");
-        if (interlock) {
+        if (gather) {
+            const auto folded=render_map(false,false,true);
+            need(world_feedback_gathers && world_passes<baseline_passes && world_color_copies+world_depth_copies<baseline_copies,
+                 "gather removes per-triangle feedback snapshots and passes on ordinary Vulkan");
+            need(folded.color==baseline.color && folded.exact==baseline.exact &&
+                std::ranges::equal(folded.depth,baseline.depth,[](float a,float b) {
+                    return std::bit_cast<unsigned>(a)==std::bit_cast<unsigned>(b);
+                }),"folded map feedback preserves RGBA, R32 and D32 at every pixel");
+            std::cout<<"Map World passes "<<baseline_passes<<" -> "<<world_passes+2*world_feedback_gathers
+                <<" ("<<world_feedback_gathers<<" gather/fold pairs), feedback copies "<<baseline_copies<<" -> "
+                <<world_color_copies+world_depth_copies<<'\n';
+        }
+        if (series) {
+            const auto resumed=render_map(false,true);
+            need(resumed.color==baseline.color && resumed.exact==baseline.exact &&
+                std::ranges::equal(resumed.depth,baseline.depth,[](float a,float b) {
+                    return std::bit_cast<unsigned>(a)==std::bit_cast<unsigned>(b);
+                }),"map metadata ahead of device admission preserves RGBA, R32 and D32");
+        }
+        if (gather && paletted && format==PSMCT24 && zfmt==PSMZ16S) {
+            const auto mixed=render_map(false,false,false,true);
+            const auto interleaved=render_map(false,false,true,true);
+            need(world_field_passes && world_feedback_gathers,"interleave resident World folds with gathered Screen samples");
+            need(interleaved.color==mixed.color && interleaved.exact==mixed.exact &&
+                std::ranges::equal(interleaved.depth,mixed.depth,[](float a,float b) {
+                    return std::bit_cast<unsigned>(a)==std::bit_cast<unsigned>(b);
+                }),"interleaved World fold preserves every pending Screen sample and final plane");
+        }
+        if (ordered_pipeline) {
             const auto actual=render_map(true);
+            if (local) {
+                need(world_local_feedback_passes && world_stock_feedback_draws && world_passes<baseline_passes &&
+                    world_color_copies+world_depth_copies==0,
+                    "ordered attachment feedback removes the per-primitive snapshots and passes");
+                std::cout<<"Map ordered local passes "<<baseline_passes<<" -> "<<world_passes
+                    <<", feedback copies "<<baseline_copies<<" -> 0\n";
+            }
             need(actual.color==baseline.color && actual.exact==baseline.exact,
-                 "map interlock preserves every RGBA8 and raw integer depth bit");
+                 "ordered feedback preserves every RGBA8 and raw integer depth bit");
             need(std::ranges::equal(actual.depth,baseline.depth,[](float a,float b) {
                 return std::bit_cast<unsigned>(a)==std::bit_cast<unsigned>(b);
-            }),"map interlock preserves every D32 bit");
+                }),"ordered feedback preserves every D32 bit");
+            if (local && series) {
+                const auto stock=std::exchange(g_gpu.map_ordered_stock,nullptr);
+                const auto general=render_map(true);
+                g_gpu.map_ordered_stock=stock;
+                need(world_local_feedback_passes && !world_stock_feedback_draws && general.color==actual.color &&
+                    general.exact==actual.exact && general.depth==actual.depth,
+                    "general and stock ordered attachments agree at every pixel");
+                const auto independent_depth=render_map(true,false,false,false,true);
+                need(!world_local_feedback_passes && independent_depth.color==baseline.color &&
+                    independent_depth.exact==baseline.exact && independent_depth.depth==baseline.depth,
+                    "ordered attachment feedback keeps the ordinary path for independent D32 and raw depth");
+            }
         }
         std::cout<<"PASS modeled map signed overlap/FB_ONLY RGBA8 D32 R32, format="<<format
-            <<" z="<<zfmt<<" psmt4="<<paletted<<" meshes="<<meshes<<" interlock="<<bool(interlock)<<'\n';
+            <<" z="<<zfmt<<" psmt4="<<paletted<<" meshes="<<meshes<<" ordered="<<bool(ordered_pipeline)<<'\n';
     }
-    g_gpu.map_ordered_pipeline=interlock;
+    g_gpu.map_ordered_pipeline=ordered_pipeline;
+    g_gpu.world_feedback_gather=gather;
 }
 
 void overlapping_coverage_pixels() {
@@ -1109,6 +1239,62 @@ void overlapping_coverage_pixels() {
         g_gpu.pc_dual_source=dual_source;
     }
     std::puts("PASS PC coverage: fragmented and joined FB_ONLY/ZB_ONLY/RGB_ONLY geometry preserve ordered RGBA and strict D32.");
+}
+
+void disjoint_model_coverage_pixels() {
+    constexpr std::array<float,9> positions{5,5,14,24,34,44,54,24,24};
+    const auto run=[&](unsigned format,bool joined) {
+        initialize(format);
+        Layer material;
+        material.blend=Blend::over;material.alpha_test=true;material.alpha_fail=1;
+        material.compare=3;material.w=6;material.h=14;
+        auto item=recipe(material,format,0x514f);
+        auto program=std::make_shared<scene_source::WorldModelState>();
+        program->program=6;program->camera=program->normal=identity;
+        program->clip={0,0,0,1000000};program->color={1,1,1,1};
+        item.source.program=program;
+        const auto corner=item.source.geometry->vertices;
+        auto mesh=std::make_shared<scene_source::WorldGeometry>(*item.source.geometry);
+        mesh->vertices.clear();
+        for(unsigned t=0;t<positions.size();++t) {
+            for(unsigned i=0;i<3;++i) {
+                auto vertex=corner[i];
+                vertex.local[0]+=positions[t]-material.x;
+                vertex.local[2]=130+(t%4)*20;
+                vertex.extra={float(80+8*t),70,25,i==0 ? 32.f : 96.f};
+                mesh->vertices.push_back(vertex);
+            }
+            if(!joined) {
+                mesh->count=3;item.source.geometry=mesh;
+                queue(item);
+                ++item.source.resource;++item.source.instance;
+                mesh=std::make_shared<scene_source::WorldGeometry>(*mesh);
+                mesh->vertices.clear();
+            }
+        }
+        if(joined) {
+            mesh->count=mesh->vertices.size();item.source.geometry=mesh;
+            queue(item);
+        }
+        world_raster_draws=0;
+        measure_world=true;
+        const auto encoder=encode();
+        measure_world=false;
+        auto &target=*SC.gen;
+        target.depth_owner->ensure_integer(encoder,width,height,target.depth);
+        return std::pair{read(encoder,target.color,target.depth,width,height,target.depth_owner->integer),world_raster_draws};
+    };
+    for(unsigned format:{PSMCT24,PSMCT32}) {
+        const auto [reference,fragmented_draws]=run(format,false);
+        const auto [joined,draws]=run(format,true);
+        need(draws<positions.size()+1 && fragmented_draws==positions.size()*2,
+             "disjoint model coverage reduces draws relative to alternating both outcomes per triangle");
+        need(joined.color==reference.color && joined.exact==reference.exact &&
+            std::ranges::equal(joined.depth,reference.depth,[](float a,float b) {
+                return std::bit_cast<unsigned>(a)==std::bit_cast<unsigned>(b);
+            }),"disjoint model spans and overlapping tails keep ordered RGBA, R32, and D32");
+    }
+    std::puts("PASS disjoint model coverage keeps ordered RGBA8/R32/D32 and reduces draw calls.");
 }
 
 void additive_depth_only_rejection() {
@@ -2204,6 +2390,7 @@ void pixels() {
     }
     point_mask_pixels();
     overlapping_coverage_pixels();
+    disjoint_model_coverage_pixels();
     additive_depth_only_rejection();
     atlas_framebuffer_only_coverage();
     textured_alpha_comparisons();

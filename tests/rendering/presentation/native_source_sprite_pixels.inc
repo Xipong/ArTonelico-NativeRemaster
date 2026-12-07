@@ -85,6 +85,8 @@ static void hse_chart_events() {
     auto saved_canvas=std::move(LV.canvas_roster);
     const auto saved_chart=LV.visual_roster_chart;
     const auto saved_revision=LV.visual_roster_revision;
+    const auto saved_closed=std::exchange(LV.closed_roster_revision,0);
+    const auto saved_end=std::exchange(LV.visual_roster_end,std::nullopt);
     LV.visual_roster.clear();LV.canvas_roster.clear();LV.visual_roster_chart={};LV.visual_roster_revision=0;
     const auto part=[](std::uint64_t instance,std::uint64_t revision,float x,float u,std::uint8_t alpha) {
         auto value=std::make_shared<WorldInstance>();
@@ -151,8 +153,39 @@ static void hse_chart_events() {
         need(sample.model==expected.model && sample.uv_transform==expected.uv_transform &&
              sample.actor_opacity==expected.actor_opacity,"reappeared part must use the chart of its visible interval");
     }
+
+    LV.visual_roster.clear();LV.canvas_roster.clear();LV.visual_roster_chart={};LV.visual_roster_revision=0;
+    auto guest=std::make_shared<WorldInstance>(*new_head);
+    guest->source.object.actor_local_revision=0;
+    auto label=std::make_shared<HeldCanvasInk>();
+    label->content_key=17;
+    const auto field=[&](std::int64_t time) {
+        OwnedScene scene;scene.continuity=1;
+        scene.actions.emplace_back(OwnedScene::World(guest));
+        scene.actions.emplace_back(OwnedScene::Canvas{label,{0,0,1,1},{at1::native_ui::VisualProducer::menu_label,9,1},{}});
+        scene.publish_events(time);
+        return scene;
+    };
+    const auto before=field(500);
+    scene_close_visual_roster(550);
+    scene_close_visual_roster(575);
+    const auto after=field(600);
+    const auto &old_world=std::get<OwnedScene::World>(before.actions[0]);
+    const auto &returning=std::get<OwnedScene::World>(after.actions[0]);
+    need(old_world.visible(549) && !old_world.visible(550) && returning.visible(549) &&
+         !returning.visible(550) && !returning.visible(599) && returning.visible(600),
+         "a complete physical source ends the roster and a returning guest owner starts at the new publication");
+    need(before.roster_revision==LV.closed_roster_revision && after.roster_revision>LV.closed_roster_revision,
+         "resuming the roster does not make an older sealed bank continuous");
+    const auto &old_canvas=std::get<OwnedScene::Canvas>(before.actions[1]);
+    const auto &new_canvas=std::get<OwnedScene::Canvas>(after.actions[1]);
+    need(old_canvas.sample(549) && new_canvas.sample(549) && !new_canvas.sample(550) &&
+         !new_canvas.sample(599) && new_canvas.sample(600),
+         "Canvas history retains its earlier sample and the physical gap");
     LV.visual_roster=std::move(saved_roster);LV.canvas_roster=std::move(saved_canvas);
     LV.visual_roster_chart=saved_chart;LV.visual_roster_revision=saved_revision;
+    LV.closed_roster_revision=saved_closed;
+    LV.visual_roster_end=saved_end;
 }
 
 // Check the immutable inputs retained by two adjacent Screen paints. In this
@@ -386,6 +419,50 @@ static void retained_sprite_damage_pixels() {
              std::equal(physical.begin(),physical.end(),reference.begin()),
              "observed Screen source matches independent color and alpha across the whole image");
         at1VkBufferRelease(buffer);
+
+        need(gpu::prepare_surface_resources(),"prepare the production source sampling descriptor layout");
+        auto saved_texture=std::move(gpu::g_scene_texture);
+        auto saved_output=std::move(gpu::visual::output);
+        const auto saved_time=gpu::visual::fixed_scene_time;
+        const auto check_present_route=[&](const VisualPublication &source,bool direct,bool same_bank=true) {
+            const auto generation=source.target->generation()+!same_bank;
+            gpu::g_scene_texture.texture={source.target->color(),source.target,generation,width,height};
+            gpu::visual::publish(source);
+            const auto candidate=!direct && same_bank ? source.source_recording : nullptr;
+            const bool bound=same_bank && (direct || candidate);
+            need(bool(gpu::g_scene_texture.texture.owner)==bound && bool(gpu::g_scene_texture.group)==bound &&
+                 gpu::g_scene_texture.source_recording==candidate,
+                 "present binds only matching source pixels and retains timed source paint as a reuse candidate");
+        };
+        check_present_route(*painted,true);
+        auto seeded=make_scene(15);
+        seeded->continuity=LV.motion_epoch;
+        seeded->seed=std::make_shared<OwnedScene::Seed>();
+        seeded->seed->color=at1VkTextureAddRef(target->color());
+        seeded->seed->known_depth=SeedDepthValue{0,true};
+        bank->published_scene=seeded;
+        bank->defer_visual(seeded);
+        ++seal.picture;
+        const auto seeded_encoder=at1VkBeginEncoding(g_device);
+        materialize_visual_surface(seeded_encoder,*bank,true);
+        const auto seeded_picture=publication();
+        need(seeded_picture && seeded_picture->source_pixels_current && !seeded_picture->fixed_sample_ns &&
+             seeded_picture->source_recording,
+             "a real source read painted the continuous tape with a frozen seed");
+        check_present_route(*seeded_picture,false);
+        const auto &receipt=gpu::g_scene_texture.source_recording;
+        const auto &sampled=*gpu::visual::output->scene();
+        const auto first=sampled.reuse_recording(sampled,*receipt,1);
+        const auto second=sampled.reuse_recording(sampled,*receipt,2);
+        need(first && second && first->content==second->content,
+             "the verified seed and frozen Screen operands produce the same pixels at both sample times");
+        check_present_route(*seeded_picture,false,false);
+        const auto seeded_commands=at1VkEncoderFinish(seeded_encoder);
+        need(seeded_commands && at1VkSubmit(g_device,1,&seeded_commands),"submit the seeded source read");
+        at1VkCommandBufferRelease(seeded_commands);at1VkEncoderRelease(seeded_encoder);hw::scene_submitted();
+        gpu::g_scene_texture=std::move(saved_texture);
+        gpu::visual::output=std::move(saved_output);
+        gpu::visual::fixed_scene_time=saved_time;
     }
     {
         auto first=make_scene(8);
@@ -514,6 +591,7 @@ static void retained_sprite_damage_pixels() {
     };
     {
         auto source=with_canvas(15,near);
+        source->continuity=LV.motion_epoch;
         // The physical tape has an authored canvas, before the live roster
         // installs its visibility event. Hold the first publication across promotion.
         for (auto &action:source->actions)
@@ -557,6 +635,34 @@ static void retained_sprite_damage_pixels() {
         need(paint(live_scene,nullptr,false,1)!=full,"new roster observes canvas activation at time two");
         need(paint(fixed_scene,nullptr,false,1)==full,"previous fixed publication retains all canvas pixels");
         need(paint(live_scene,nullptr,false,2)==full,"live canvas paints the same RGBA and depth at activation");
+        seal.motion_epoch=0;
+        ++seal.picture;
+        publish_visual_scene(seal);
+        const auto unselected=take_visual_scene(seal.picture,layout,3);
+        need(unselected && unselected->fixed_sample_ns==1,"reselected bank keeps its authored timestamp after live display");
+        const auto &reselected=static_cast<const OwnedScene &>(*unselected->scene);
+        need(paint(reselected,nullptr,false,*unselected->fixed_sample_ns)==full,
+             "reselected fixed bank paints authored ink and depth before its live Canvas activation");
+
+        auto following=feedback(15);
+        following->continuity=LV.motion_epoch;
+        following->source_time_ns=2;
+        bank->published_scene=following;
+        bank->defer_visual(following);
+        const auto clean=paint(*following,nullptr,false,2);
+        ++seal.picture;
+        seal.motion_epoch=LV.motion_epoch;
+        publish_visual_scene(seal);
+        const auto fading=take_visual_scene(seal.picture,layout,3);
+        need(fading && paint(*following,nullptr,false,2)!=clean,"live output keeps the old visible ink until retirement");
+        ++seal.picture;
+        seal.motion_epoch=0;
+        publish_visual_scene(seal);
+        const auto physical=take_visual_scene(seal.picture,layout,4);
+        need(physical && physical->fixed_sample_ns==2,"reselected replacement keeps its authored time");
+        const auto &replacement=static_cast<const OwnedScene &>(*physical->scene);
+        need(paint(replacement,nullptr,false,*physical->fixed_sample_ns)==clean,
+             "a fixed bank with no authored Canvas never imports live roster ink");
     }
     auto a=with_canvas(8,near), b=with_canvas(15,near), c=with_canvas(15,moved);
     auto toggle=moved;
@@ -588,21 +694,28 @@ static void retained_sprite_damage_pixels() {
         at1VkBufferRelease(buffer);
         hw::scene_submitted();
 
-        // The active visual slot still holds time one. Source time two hides
-        // the ink, so the physical reader must execute the new scene itself.
-        timed->source_time_ns=2;
-        bank->defer_visual(timed);
+        // The visual slot still holds time one. The second source tape
+        // authors no ink for this Canvas, so its physical pixels need a
+        // separate recording even though the same live events describe both.
+        auto next_source=std::make_shared<OwnedScene>(*timed);
+        next_source->source_time_ns=2;
+        std::get<OwnedScene::Canvas>(next_source->actions[2]).ink.reset();
+        bank->defer_visual(next_source);
         const auto changed=at1VkBeginEncoding(g_device);
         measure_world=true;
         materialize_visual_surface(changed,*bank,true);
         measure_world=false;
         const auto new_receipt=bank->source_paint.recording;
         need(world_raster_draws>before && new_receipt &&
-             timed->reuse_recording(*timed,*new_receipt,2) && !timed->reuse_recording(*timed,*new_receipt,3),
+             timed->reuse_recording(*next_source,*new_receipt,2) && !timed->reuse_recording(*next_source,*new_receipt,3),
              "the independently painted physical sample presents only its actual operands");
+        const auto changed_pixels=read_planes(changed,bank->color,bank->depth_owner->integer,bank->depth);
         const auto updated=at1VkEncoderFinish(changed);
         need(updated && at1VkSubmit(g_device,1,&updated),"submit the changed physical operands");
         at1VkCommandBufferRelease(updated);at1VkEncoderRelease(changed);hw::scene_submitted();
+        need(read_replay_buffer(changed_pixels,sizeof actual,actual.data()) && actual==paint(*timed,nullptr,false,2),
+             "the changed physical bank matches all color and depth samples of its live equivalent");
+        at1VkBufferRelease(changed_pixels);
     }
     const auto check_change=[&](OwnedScene &from,OwnedScene &to,std::int64_t old_time,std::int64_t time,
                                 std::array<unsigned,4> expected_area) {

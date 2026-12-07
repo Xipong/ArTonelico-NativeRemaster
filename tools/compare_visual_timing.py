@@ -163,6 +163,31 @@ def summarize(rows: list[dict], gpu: dict[int, int]) -> dict:
     }
 
 
+def summarize_transition(rows: list[dict], gpu: dict[int, int], source: int) -> dict:
+    shown = [r for r in rows if r['success'] and r.get('shown_source_epoch', -1) >= 0]
+    crossings = [(a, b) for a, b in pairwise(shown)
+                 if a['shown_source_epoch'] == b['shown_source_epoch'] and a['source'] < source <= b['source']]
+    if len(crossings) != 1:
+        raise ValueError(f'expected one visible crossing of source {source} in a single epoch')
+    previous, first = crossings[0]
+    ready = first['source_ready_ns']
+    return {
+        'authored_boundary_source': source,
+        'last_before_source': previous['source'],
+        'first_after_source': first['source'],
+        'first_after_game_ns': first['game_ns'],
+        'first_after_submission': first['submit'],
+        'present_gap_ms': (first['returned_ns'] - previous['returned_ns']) / 1e6,
+        'source_ready_to_present_return_ms': (first['returned_ns'] - ready) / 1e6 if ready >= 0 else None,
+        'submit_to_present_return_ms': (first['returned_ns'] - first['submitted_ns']) / 1e6,
+        'first_after_gpu_ms': gpu[first['submit']] / 1e6 if first['submit'] in gpu else None,
+        'intervening_gpu_submissions': [
+            {'submission': submit, 'elapsed_ms': duration / 1e6}
+            for submit, duration in sorted(gpu.items()) if previous['submit'] < submit < first['submit']
+        ],
+    }
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--before', type=Path, required=True)
@@ -170,7 +195,11 @@ def main() -> int:
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--range', dest='source_range', metavar='FIRST:LAST',
                         help='select outputs whose latest EE source token is in the inclusive range')
+    parser.add_argument('--transition-source', type=int, metavar='SOURCE',
+                        help='measure the successful Presents that straddle this authored source boundary')
     args = parser.parse_args()
+    if args.transition_source is not None and args.transition_source < 1:
+        parser.error('--transition-source must be positive')
     bounds = None
     if args.source_range:
         if not re.fullmatch(r'[0-9]+:[0-9]+', args.source_range):
@@ -187,6 +216,8 @@ def main() -> int:
         if not rows:
             raise ValueError('no visual outputs in requested range: ' + name)
         report[name] = summarize(rows, gpu)
+        if args.transition_source is not None:
+            report[name]['transition'] = summarize_transition(rows, gpu, args.transition_source)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     text = json.dumps(report, ensure_ascii=False, indent=2)+'\n'
     args.output.write_text(text, encoding='utf-8')

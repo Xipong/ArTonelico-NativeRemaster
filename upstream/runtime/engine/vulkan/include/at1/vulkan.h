@@ -854,6 +854,7 @@ typedef enum At1VkShaderProgram {
     At1VkShaderProgram_RasterScreenLocal = 15,
     At1VkShaderProgram_RasterCoveredField = 16,
     At1VkShaderProgram_RasterMapOrdered = 17,
+    At1VkShaderProgram_RasterMapLocal = 18,
     /* SDK-only conformance programs; not present in the shipped registry. */
     At1VkShaderProgram_FixtureComputeStep = 1000,
     At1VkShaderProgram_FixtureComputeGrouped = 1001,
@@ -1211,6 +1212,8 @@ void at1VkEncoderInsertDebugMarker(At1VkEncoder encoder, At1VkStringView label);
  * separate draws belong at an explicit scope boundary. */
 /* The pass borrows its encoder until End. Releasing the encoder cancels unfinished recording. */
 At1VkRenderPass at1VkEncoderBeginColorInputPass(At1VkEncoder commandEncoder, At1VkRenderPassDescriptor const * descriptor);
+/* Leading colorAttachments [0, inputCount) are also fragment inputs at the matching indices. */
+At1VkRenderPass at1VkEncoderBeginColorInputsPass(At1VkEncoder commandEncoder, At1VkRenderPassDescriptor const * descriptor, uint32_t inputCount);
 /* Clear the listed rectangles to the descriptor's attachment clear values.
  * Use STORE on every target. An attachment with loadOp Undefined discards the
  * contents inside the rectangles' bounding box; the caller must overwrite
@@ -1338,6 +1341,8 @@ At1VkTextureUsage at1VkTextureGetUsage(At1VkTexture texture);
 // Identity of the last submitted paint. Zero while an unsubmitted writer
 // owns this image. Compare under the renderer's ordinary queue ownership.
 uint64_t at1VkTextureDisplayPaint(At1VkTexture texture);
+// Inspect the immutable WSI lease, without touching swapchain state.
+uint32_t at1VkTextureGetSurfaceImageIndex(At1VkTexture texture, uint64_t *swapchain);
 uint32_t at1VkTextureGetWidth(At1VkTexture texture);
 At1VkTexture at1VkTextureAddRef(At1VkTexture texture);
 void at1VkTextureRelease(At1VkTexture texture);

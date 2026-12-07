@@ -161,6 +161,7 @@ std::array<std::uint32_t,2> scene_target_extent(const SceneBatch &);
 std::optional<scene_source::RoomViewport> scene_room_viewport(std::uint64_t color,std::uint64_t depth,
                                                               unsigned width,unsigned height) noexcept;
 void scene_display_target(const SceneBatch &);
+void scene_clear_offscreen_rgba5551(const SceneBatch &,std::uint32_t rgba);
 void scene_surface_rgb24(std::uint64_t resource,unsigned width,unsigned height,
                          std::shared_ptr<const std::vector<std::uint32_t>> pixels,bool surround=false,
                          ::at1::display_resources::RasterLease raster={});
@@ -347,10 +348,15 @@ struct VisualPublication {
     std::optional<std::int64_t> fixed_sample_ns;
     std::uint64_t source_content{}; // exact fingerprint captured by the physical recorder
     ::at1::vulkan_scene::VisualTarget::Lease source_recording;
+    bool source_pixels_sample_invariant{};
+    bool can_present_source() const noexcept {
+        return source_pixels_current && (!scene || fixed_sample_ns || source_pixels_sample_invariant);
+    }
 };
 // Visual evaluation is always active. Reset only at an owner/device boundary.
 void scene_visual_reset() noexcept;
 void scene_visual_audit(std::uint64_t picture) noexcept;
+void scene_close_visual_roster(std::int64_t game_time_ns);
 [[nodiscard]] std::optional<VisualPublication> take_visual_scene(std::uint64_t picture,std::uint64_t layout,std::int64_t game_time_ns);
 // This is the encoder callback width, not the per-submit admission limit.
 // The consumer hands over only a contiguous run with the same callback,
@@ -368,6 +374,8 @@ bool scene_append(std::uint64_t generation, std::shared_ptr<const void> owned, R
 bool scene_pending();
 // After planning, the remaining tape may consist entirely of publication metadata.
 bool scene_needs_encoder() noexcept;
+// Test the next operation against the current ordered attachment owners.
+bool scene_has_logical_prefix(std::uint32_t upto=~0u) noexcept;
 // True only if this prepared source update encoded resource work. CPU-only
 // scene publication requires no GPU submission. Query before scene_submitted.
 bool scene_encoded_work() noexcept;
@@ -380,6 +388,8 @@ bool scene_plan_until(std::uint32_t upto,std::span<const ScenePartyParam> params
                       std::chrono::steady_clock::time_point deadline);
 
 // Encode scene work directly into the caller's ordered native command list.
+// With no encoder, advance the logical prefix up to the first physical read
+// or write. False leaves the next operation at the ordered cursor.
 struct SceneCanvasData {
     At1VkDescriptorSet descriptors{};
     At1VkBuffer params{},data{},cache{};

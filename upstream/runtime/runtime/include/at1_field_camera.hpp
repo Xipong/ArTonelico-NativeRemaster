@@ -167,7 +167,10 @@ inline bool source_view(const Cpu &cpu,const scene_source::Camera &camera) noexc
     return !std::memcmp(expected.data(),camera.view.data(),sizeof expected);
 }
 
-inline void publish(const Cpu &cpu,unsigned context,unsigned source,unsigned world,bool cut=false) noexcept {
+enum class CameraWrite { endpoint, cut, focus_probe };
+
+inline void publish(const Cpu &cpu,unsigned context,unsigned source,unsigned world,
+                    CameraWrite write=CameraWrite::endpoint) noexcept {
     if((context&15u) || (source&15u) || (world&15u) ||
        !span(context,1184) || !span(source,264) || !span(world,64) || !current_epoch())return;
     const auto overlaps=[](unsigned a,unsigned n,unsigned b,unsigned m){return a<b+m && b<a+n;};
@@ -189,7 +192,8 @@ inline void publish(const Cpu &cpu,unsigned context,unsigned source,unsigned wor
     for(auto &p:cameras) if(p.context==context){slot=&p;break;}
     if(!slot) for(auto &p:cameras) if(!p.context){slot=&p;break;}
     if(!slot)slot=&cameras[next++%cameras.size()];
-    value.generation=slot->context==context && slot->source==source && !cut ? slot->camera.generation : 0;
+    value.generation=slot->context==context && slot->source==source && write!=CameraWrite::cut
+        ? slot->camera.generation : 0;
     if(!value.generation) {
         if(generation_serial==UINT32_MAX)return;
         value.generation=(producer_epoch<<32)|++generation_serial;
@@ -201,7 +205,22 @@ inline void publish(const Cpu &cpu,unsigned context,unsigned source,unsigned wor
     // event. Keep its preceding coefficients until the new source activates.
     if(slot->context!=context)slot->visual.reset();
     slot->context=context;slot->source=source;slot->camera=value;slot->lease.reset();
-    slot->visual.publish(value);
+    const auto trace_source=scene_trace::authored_source();
+    if(write==CameraWrite::focus_probe) {
+        if(trace_source)scene_trace::ee(value.time.epoch,trace_source,scene_trace::Stage::camera_focus_probe,{},&value);
+    } else {
+        slot->visual.publish(value,false,trace_source);
+    }
+}
+
+// At 1A3024 the target setter has finished writing the original matrices.
+// Its caller at 1A22F4 uses the adjusted eye to update the field focus, then
+// writes the drawable camera at 1A271C. Keep the intermediate matrices
+// available to immediate consumers without letting them close a scene curve.
+inline void publish_target_camera(const Cpu &cpu,unsigned context,unsigned source,unsigned world) noexcept {
+    const auto sp=cpu.r[29].w[0];
+    const bool focus_probe=span(sp,192) && ld64(sp+184)==0x1a22f4u;
+    publish(cpu,context,source,world,focus_probe ? CameraWrite::focus_probe : CameraWrite::endpoint);
 }
 
 inline Publication *find_publication(unsigned context) noexcept {
@@ -263,7 +282,7 @@ inline void publish_look_at(const Cpu &cpu) noexcept {
     value.time={scene_source::visual_epoch,scene_source::source_time_ns(ps2::now(),kEeClock)};
     if(slot->context!=context)slot->visual.reset();
     slot->context=context;slot->source=source;slot->camera=value;slot->lease.reset();
-    slot->visual.publish(value);
+    slot->visual.publish(value,false,scene_trace::authored_source());
 }
 // Other authored contexts (battle, orthographic background and interface
 // scenes) already publish an exact view/projection pair in the same source
@@ -292,7 +311,7 @@ inline Publication *hold_matrix_publication(unsigned context,const scene_source:
     value.time={scene_source::visual_epoch,scene_source::source_time_ns(ps2::now(),kEeClock)};
     if(slot->context!=context)slot->visual.reset();
     slot->context=context;slot->source=0;slot->camera=value;slot->lease.reset();
-    slot->visual.publish(value,true);return slot;
+    slot->visual.publish(value,true,scene_trace::authored_source());return slot;
 }
 inline const scene_source::Camera *hold_matrices(unsigned context,const scene_source::Matrix &view,
                                                const scene_source::Matrix &projection) noexcept {
@@ -322,17 +341,22 @@ inline std::shared_ptr<const visual_state::CameraCurve> visual_lease(const scene
     for(auto &publication:cameras) {
         if(publication.camera.identity!=camera.identity || publication.camera.generation!=camera.generation ||
            publication.camera.sample!=camera.sample)continue;
-        return publication.visual.current();
+        const auto &curve=publication.visual.current();
+        if(curve && curve->end_sample()==camera.sample)return curve;
+        break;
     }
-    // An explicitly retained publication can outlive its owner's fixed table
-    // slot. Its value remains a valid constant camera, with no newer curve.
+    // An intermediate write or a value retained past the owning table slot
+    // still carries the exact matrices, independently of the timeline.
     return std::make_shared<const visual_state::CameraCurve>(camera,camera,true);
 }
 inline std::shared_ptr<const visual_state::CoefficientChannel<visual_state::CameraCurve>>
 visual_updates(const scene_source::Camera &camera) noexcept {
-    for(const auto &publication:cameras)
+    for(const auto &publication:cameras) {
+        const auto &curve=publication.visual.current();
         if(publication.camera.identity==camera.identity && publication.camera.generation==camera.generation &&
-           publication.camera.sample==camera.sample)return publication.visual.updates();
+           publication.camera.sample==camera.sample && curve && curve->end_sample()==camera.sample)
+            return publication.visual.updates();
+    }
     return {};
 }
 // Called once at the EE source boundary, before later camera publications

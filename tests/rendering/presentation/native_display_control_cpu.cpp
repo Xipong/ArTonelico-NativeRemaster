@@ -647,11 +647,13 @@ void saved_state() {
 void check_screen_source();
 void check_battle_number_materials();
 void check_queued_battle_draws();
+void check_queued_screen_fan();
 int main(int argc,char **argv) {
     assert(argc==2);
     ps2::renderer::init();
     if (std::string_view(argv[1])=="masked") {masked_material(false);masked_material(true);return 0;}
     if (std::string_view(argv[1])=="images") {queued_images();return 0;}
+    if (std::string_view(argv[1])=="fan") {check_queued_screen_fan();return 0;}
     if (std::string_view(argv[1])=="queue") {check_queued_battle_draws();return 0;}
     if (std::string_view(argv[1])=="numbers") {check_battle_number_materials();return 0;}
     if (std::string_view(argv[1])=="screen") {check_screen_source();return 0;}

@@ -12,6 +12,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[3]
 PINS = {
     'unit_0028.cpp': 'abb3d488bd063d72309291d8f13f09873ae90608afe2aa00d7a0e539df4c12c4',
+    'unit_0026.cpp': '53106ecfb500faed7449154091949ea020188ee4150cb0fd4e0172d0f8a44651',
     'unit_0090.cpp': 'e8b4bb0aba3a9eb45fb597e37ed6b7d7a4d648de078ca522cb6974a094a3416f',
     'unit_000B.cpp': 'b0e6a28749830c236883a1c58ee27d0d05a161338bd8b0cb74bc99532aba1aa6',
 }
@@ -93,10 +94,11 @@ def test_field_camera_pose_matches_raw_constructor(tmp_path):
         assert hashlib.sha256(data).hexdigest() == digest, name
         units[name] = data.decode()
 
-    def span(name, lo, hi):
+    def span(name, lo, hi, *, instrumented=None):
         first, last = f'L_{lo:08X}:\n', f'L_{hi:08X}:\n'
-        assert units[name].count(first) == units[name].count(last) == 1
-        return first + units[name].split(first, 1)[1].split(last, 1)[0]
+        unit = units[name] if instrumented is None else instrumented
+        assert unit.count(first) == unit.count(last) == 1
+        return first + unit.split(first, 1)[1].split(last, 1)[0]
 
     # The real field refresh calls the real cross, normalize, inverse,
     # identity and downstream matrix publication. Only the C++ unit names
@@ -120,6 +122,36 @@ def test_field_camera_pose_matches_raw_constructor(tmp_path):
     refresh = span('unit_0028.cpp', 0x1a32b0, 0x1a35b0)
     refresh = refresh.replace('unit_0090(', 'retail_math(').replace('unit_000B(', 'retail_matrix(')
     oracle += 'void retail_refresh(Cpu &c,unsigned depth=0) {\n' + refresh + '}\n'
+
+    # Keep both real writers and their target setter, with the production
+    # hooks in place at the two continuations seen in the Viola trace.
+    sys.path.insert(0, str(ROOT / 'tools'))
+    from instrument_scene_units import instrument_field_camera, inverse_field_camera
+    field = instrument_field_camera(units['unit_0028.cpp'])
+    assert inverse_field_camera(field) == units['unit_0028.cpp']
+    for pc in (0x1a271c, 0x1a3024):
+        label = f'L_{pc:08X}:\n'
+        prefix, body = field.split(label, 1)
+        hook, tail = body.split('\n', 1)
+        assert hook.startswith('    ps2::field_camera::publish')
+        field = (prefix + label + '    observe_field_camera(c, false);\n' + hook +
+                 '\n    observe_field_camera(c, true);\n' + tail)
+    camera = ''.join(span('unit_0028.cpp', lo, hi, instrumented=field) for lo, hi in (
+        (0x1a2060, 0x1a27c4), (0x1a2d40, 0x1a30d0), (0x1a31a4, 0x1a3264),
+    ))
+    dispatch = ''.join(f'case {entry}:goto L_{pc:08X};\n' for entry, pc in (
+        (252, 0x1a2060), (285, 0x1a2d40), (304, 0x1a31a4), (307, 0x1a3228),
+    ))
+    camera = camera.replace('unit_0028(', 'retail_field_camera(').replace(
+        'unit_0090(', 'retail_math(').replace('unit_000B(', 'retail_matrix(').replace(
+        'unit_0026(', 'retail_camera_tables(')
+    tables = span('unit_0026.cpp', 0x19a100, 0x19a118)
+    oracle += ('void retail_camera_tables(Cpu &c,unsigned entry,unsigned) {switch(entry){'
+               'case 259:goto L_0019A100;case 260:goto L_0019A10C;default:std::abort();}\n' + tables + '}\n')
+    oracle += ('void unit_0027(Cpu &,unsigned,unsigned) {std::abort();}\n'
+               'void unit_00B5(Cpu &,unsigned,unsigned) {std::abort();}\n'
+               'void retail_field_camera(Cpu &c,unsigned entry,unsigned depth=0) {switch(entry){' +
+               dispatch + 'default:std::abort();}\n' + camera + '}\n')
     (tmp_path / 'retail_camera.inc').write_text(oracle)
     target = tmp_path / 'field-camera'
     command = [*shlex.split(os.environ.get('CXX', 'g++')), '-std=c++20', '-O2',
@@ -131,3 +163,4 @@ def test_field_camera_pose_matches_raw_constructor(tmp_path):
     result = subprocess.run([str(target), elf], text=True, capture_output=True, timeout=30)
     assert result.returncode == 0, result.stdout + result.stderr
     assert 'raw field camera: 2048 field and 128 battle source poses, exact publication and lifetime guards PASS' in result.stdout
+    assert 'raw field focus probe: exact guest matrices, finalized visual endpoints PASS' in result.stdout
