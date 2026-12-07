@@ -69,6 +69,10 @@ def test_retail_backdrop_source(raw_aot,tmp_path):
         runs=[subprocess.run([str(binary),str(elf),str(alpha),str(tint),str(bank),'normal'],env=env,capture_output=True,text=True,timeout=10) for binary in bins]
         assert all(r.returncode==0 for r in runs),'\n'.join(r.stdout+r.stderr for r in runs)
         assert runs[0].stdout==runs[1].stdout,'\n'.join(r.stdout for r in runs)
+    routes=[subprocess.run([str(binary),str(elf),'64','1','1','retained','18b950','0'],
+        env=env,capture_output=True,text=True,timeout=10) for binary in bins]
+    assert all(run.returncode==0 for run in routes),''.join(run.stdout+run.stderr for run in routes)
+    assert routes[0].stdout==routes[1].stdout
     drift=subprocess.run([str(bins[1]),str(elf),'64','1','1','drift'],env=env,capture_output=True,text=True,timeout=10)
     assert drift.returncode==0 and 'PASS drift' in drift.stdout,drift.stdout+drift.stderr
     ui_callers=(

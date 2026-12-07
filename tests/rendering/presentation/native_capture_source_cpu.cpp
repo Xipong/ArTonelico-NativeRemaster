@@ -25,7 +25,7 @@ unsigned checks{},cases{};bool native_execution{};
 void check(bool value,const char *why){++checks;if(!value)throw std::runtime_error(why);}
 std::vector<std::uint8_t> source_elf,packets;
 std::vector<screen_source::Draw> draws;
-std::vector<screen_source::TriangleFan> fans;
+std::vector<screen_source::TriangleRun> fans;
 std::vector<at1::surface_resources::Turn> turns;
 std::vector<scene_source::WorldMaterial> materials;
 std::string events;
@@ -40,7 +40,7 @@ void collect_packet(){
  packets.insert(packets.end(),g_spr+first,g_spr+first+bytes);
 }
 bool submit(Cpu&,const screen_source::Draw &draw){draws.push_back(draw);events+='D';return true;}
-bool submit_fan(Cpu&,screen_source::TriangleFan fan){fans.push_back(std::move(fan));events+='F';return true;}
+bool submit_run(Cpu&,screen_source::TriangleRun fan){fans.push_back(std::move(fan));events+='F';return true;}
 bool target(const at1::surface_resources::Turn &turn){turns.push_back(turn);events+='T';return true;}
 bool material(Cpu&,const scene_source::WorldMaterial &value){materials.push_back(value);events+='M';return true;}
 void unit_0000(Cpu &c,unsigned entry,unsigned){
@@ -94,7 +94,7 @@ void load_source(){
  source_memory_revision::replace_ram(g_ram);scene_source::world_epoch.fetch_add(1);
  at1::surface_resources::reset();at1_surface_source::clear();at1_display_source::owner.reset();
  packets.clear();draws.clear();fans.clear();calls.clear();turns.clear();materials.clear();events.clear();
- screen_source::submit=submit;screen_source::submit_fan=submit_fan;screen_source::submit_material=material;at1::surface_resources::consumer=target;
+ screen_source::submit=submit;screen_source::submit_run=submit_run;screen_source::submit_material=material;at1::surface_resources::consumer=target;
  yields=0;should_yield=false;
 }
 Cpu seed(unsigned count,bool projected,int opacity,unsigned texture_index,bool pause){

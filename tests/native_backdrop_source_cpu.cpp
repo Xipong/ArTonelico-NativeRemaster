@@ -8,13 +8,15 @@
 #include <stdexcept>
 #include <string_view>
 
+namespace ps2::renderer::gpu::hw {struct CapturedSceneColor {};}
 using namespace ps2;
 namespace source=ps2::at1_backdrop_source;
 namespace layout=at1::backdrop;
 static constexpr unsigned base=0xd00000,sp=0x1e00000,globals=0xc3ee20,kMaxDepth=32;
 static std::uint64_t digest=1469598103934665603ull;
 static unsigned publications,draws,flushes,barriers,yields,original_transfers;
-static bool yield_requested,mutate_source,wide_ui;
+static bool yield_requested,mutate_source,wide_ui,retained_bands;
+static unsigned typed_draws;
 static void check(bool b,const char *reason) {if(!b)throw std::runtime_error(reason);}
 static void bytes(std::span<const std::uint8_t> v) {for(auto b:v)digest=(digest^b)*1099511628211ull;}
 static void word(unsigned n) {bytes({reinterpret_cast<const std::uint8_t *>(&n),sizeof n});}
@@ -110,12 +112,20 @@ void unit_0003(Cpu &c,unsigned entry,unsigned) {
 }
 void unit_0004(Cpu &c,unsigned entry,unsigned) {
     check(entry==119 && c.r[4].w[0]==layout::display,"unexpected sprite author");
-    event(4);bytes({PS2_RAM+c.r[5].w[0],96});++draws;
     if(PATCHED) {
         Cpu writer=c;
         writer.r[29].w[0]-=48;
         st64(writer.r[29].w[0]+32,c.r[31].d[0]);
         const auto record=c.r[5].w[0];
+        if(retained_bands) {
+            if(const auto band=source::take_band(writer,ld32(record+80),record)) {
+                check(band.grid==at1::display_resources::RasterGrid::guest && band.tiles &&
+                      band.top==(draws/2)*32,"old/current band lost its immutable sample grid");
+                const auto rgb=band.tiles->read().subspan(band.top*640u*3u,640u*32u*3u);
+                image(32,2,layout::linear_image(rgb.data(),32,1024,0),1024);
+                ++typed_draws;
+            }
+        }
         const unsigned x0=ld32(record+32),x1=ld32(record+64),u1=ld32(record+48);
         auto left=x0,right=x1,uv=u1;
         source::surround_band_sprite(writer,ld32(record+80),left,right,uv);
@@ -123,6 +133,7 @@ void unit_0004(Cpu &c,unsigned entry,unsigned) {
         check(left==x0-pad && right==x1+pad && uv==u1+2*pad && uv<=16383,
               "native strip keeps the authored horizontal texel rate");
     }
+    event(4);bytes({PS2_RAM+c.r[5].w[0],96});++draws;
     if(draws==4){yield_requested=true;c.budget=-1;}
     c.pc=c.r[31].w[0];
 }
@@ -144,6 +155,7 @@ int main(int argc,char **argv) try {
     const auto alpha=unsigned(std::stoul(argv[2])),tint=unsigned(std::stoul(argv[3])),bank=unsigned(std::stoul(argv[4]));
     const bool native=PATCHED;
     mutate_source=std::string_view(argv[5])=="drift";
+    retained_bands=std::string_view(argv[5])=="retained";
     const auto caller=argc==8?unsigned(std::stoul(argv[6],nullptr,16)):0u;
     wide_ui=argc==8 && std::string_view(argv[7])=="1";
     if(std::string_view(argv[5])=="classic") at1::camera::publish_x_scale(1.f);
@@ -166,6 +178,22 @@ int main(int argc,char **argv) try {
         namespace resources=at1::display_resources;
         at1_display_source::owner.initialize(layout::display,scene_source::world_epoch.load(),
             {640,448,resources::ColorFormat::rgb8,resources::DepthFormat::unsigned16},{640,448,true,false});
+        if(retained_bands)for(bool old:{true,false}) {
+            struct Tiles final : resources::CapturePixels {
+                std::vector<std::uint8_t> rgb;
+                std::span<const std::uint8_t> read() const override {return rgb;}
+            };
+            auto tiles=std::make_shared<Tiles>();
+            const auto at=base+(old ? layout::old_offset : layout::current_offset);
+            tiles->rgb.assign(g_ram+at,g_ram+at+layout::rgb_bytes);
+            // One edited current band must use conventional publication.
+            if(!old)tiles->rgb[3*layout::band_height*layout::width*3]^=1u;
+            auto raster=std::make_shared<renderer::gpu::hw::CapturedSceneColor>();
+            const auto current=at1_display_source::owner.current();
+            source::end_current_capture();
+            source::backdrop_capture.append({current,current->colors[0],0,layout::tile_count,true},
+                base,{tiles,raster,0,layout::rgb_bytes},false);
+        }
         ps2::at1_tim2_transfer::submit.store(publish);source::surface_submit.store(publish_surface);
     }
     Cpu c{};c.r[29].w[0]=sp;c.r[31].w[0]=caller?0x134ca0:0xf00000;
@@ -197,17 +225,35 @@ int main(int argc,char **argv) try {
         const auto repeat=band.read(at,layout::band_view_width,0);
         check(repeat.data()==allocation,"unchanged band was reprojected");
         const auto apron=band.read(at,layout::band_view_width,layout::band_padding);
-        check(std::ranges::equal(apron,source::linear_image(at,layout::band_height,layout::band_view_width,layout::band_padding)),
+        check(std::ranges::equal(apron,layout::linear_image(PS2_RAM+at,layout::band_height,layout::band_view_width,layout::band_padding)),
               "band apron reused a different sampling chart");
         const auto first=source::surface_pixels.read(at);
         check(first==source::surface_pixels.read(at),"unchanged backdrop must retain its immutable pixels");
         const auto prior=first->front();
         st8(at,std::uint8_t(prior^1u));
         const auto changed=band.read(at,layout::band_view_width,layout::band_padding);
-        check(std::ranges::equal(changed,source::linear_image(at,layout::band_height,layout::band_view_width,layout::band_padding)),
+        check(std::ranges::equal(changed,layout::linear_image(PS2_RAM+at,layout::band_height,layout::band_view_width,layout::band_padding)),
               "band publication lost an overlapping guest write");
         const auto next=source::surface_pixels.read(at);
         check(next!=first && next->front()==(prior^1u) && first->front()==prior,"backdrop write or retained pixels");
+    }
+    if(native && retained_bands) {
+        check(typed_draws==27,"an edited or moved backdrop band took the wrong path");
+        static std::vector<at1::display_resources::BandImage> ordered;
+        source::band_submit.store(+[](const at1::display_resources::BandImage &image) {
+            check(image.valid(),"invalid ordered captured IMAGE");
+            ordered.push_back(image);
+            return true;
+        });
+        auto author=c;author.r[18].w[0]=layout::display;
+        source::publish_band(author,0,false,false); // checkpoint before 111844
+        const auto record=globals+32+96;
+        st32(record+80,2);
+        source::publish_band(author,1,true,true); // sprite selects another descriptor
+        st32(record+80,1);
+        check(ordered.size()==2 && ordered[0].band.raster==source::backdrop_capture.raster &&
+              ordered[1].band.raster==source::previous_capture.raster && ordered[1].band.top==32 &&
+              !source::prepared_band.source,"standalone IMAGE depended on an adjacent sprite");
     }
     event(6);bytes({g_ram+globals,32+14*96});word(yields);
     std::printf("PASS backdrop outputs=%u draws=%u hash=%016llx\n",publications,draws,static_cast<unsigned long long>(digest));

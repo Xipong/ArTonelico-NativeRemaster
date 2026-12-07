@@ -5,6 +5,7 @@
 #include "ps2/system.hpp"
 #include "ps2/memory.hpp"
 #include "ps2/state.hpp"
+#include "render/renderer.hpp"
 #include "iop/sif.hpp"
 #include <cstdlib>
 namespace ps2 {
@@ -77,7 +78,9 @@ namespace ps2::dmac {void state(ps2::state::Stream&) {}}
 namespace ps2::vif {void state(ps2::state::Stream&) {}}
 namespace ps2::vu {void state(ps2::state::Stream&) {}}
 namespace ps2::ipu {void state(ps2::state::Stream&) {}}
-namespace ps2::renderer {void state(ps2::state::Stream&) {}}
+namespace ps2::renderer {
+void state(ps2::state::Stream &, at1_tim2_transfer::Publications *, bool (*)(const at1_tim2_transfer::Upload &)) {}
+}
 namespace ps2::iop {
 #ifndef AT1_STATE_FIXTURE_WITH_SPU2
 void state(ps2::state::Stream&) {}

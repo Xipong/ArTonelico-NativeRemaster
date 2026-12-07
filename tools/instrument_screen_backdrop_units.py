@@ -118,9 +118,9 @@ def instrument_unit(name,text,elf):
             '    c.r[16].d[0]=ld64(c.r[29].w[0]);c.r[31].d[0]=ld64(c.r[29].w[0]+8);\n'
             '    set32(c.r[29],c.r[29].w[0]+16u);c.budget-=10;c.pc=c.r[31].w[0];return;\n',(0x134590,))
         for first,last,call in (
-            (0x1346d4,0x1346f4,'publish_band(c,c.r[19].w[0],true)'),
-            (0x134724,0x134754,'publish_band(c,c.r[19].w[0],false)'),
-            (0x134838,0x134854,'publish_band(c,c.r[16].w[0],false)'),
+            (0x1346d4,0x1346f4,'publish_band(c,c.r[19].w[0],true,depth<kMaxDepth)'),
+            (0x134724,0x134754,'publish_band(c,c.r[19].w[0],false,depth<kMaxDepth)'),
+            (0x134838,0x134854,'publish_band(c,c.r[16].w[0],false,depth<kMaxDepth)'),
         ):
             text=replace(text,first,last,
                 f'L_{first:08X}:\n    {NS}::{call};\n    goto L_{last:08X};\n',(first,))

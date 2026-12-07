@@ -135,7 +135,16 @@ def transform(body,first,owner):
         end,restore={'line':(0x15572c,64),'rectangle':(0x155c48,64),'color_strip':(0x155ea8,96)}[owner]
         anchor='    set32(c.r[15], ld32((c.r[16].w[0] + 48u)));\n'
         body=replace_tail(body,anchor,end,owner,restore)
-    elif owner=='projective_strip':body=replace_tail(body,'L_00156C6C:\n',0x156d60,owner)
+    elif owner=='projective_strip':
+        loop=body.index('L_00156CEC:\n')
+        store=body.index('    st128((c.r[13].w[0]) & ~15u, c.vu0.vf[4]);',loop)
+        source_math=body[loop+len('L_00156CEC:\n'):store]
+        start=body.index('L_00156C6C:\n')
+        end=body.index('L_00156D60:\n')
+        body=body[:start]+('L_00156C6C:\n    c.r[12].d[0]=0;\n    c.budget-=27;\n'
+            'L_00156CEC:\n    if(!ps2::projected_source::projective_strip(c,[](ps2::Cpu &c) {\n'+source_math+
+            '    }))return;\n    goto L_00156D60;\nL_00156C88:\nL_00156C94:\n'
+            '    ps2::projected_source::retired_continuation();\n')+body[end:]
     elif owner=='textured_rectangle':body=replace_tail(body,'L_00157298:\n',0x157380,owner)
     elif owner=='surface_rectangle':body=replace_tail(body,'L_00158040:\n',0x158108,owner,80)
     elif owner=='surface_strip':

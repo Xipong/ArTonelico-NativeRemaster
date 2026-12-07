@@ -74,13 +74,14 @@ inline void capture_native_span(Cpu &c,const CaptureBinding &binding) {
 
     const auto caller=ld64(sp+168);
     const bool menu=caller==0x2bef84 || caller==0x2cdcf8;
-    const ::at1::display_resources::CaptureSpan request{resources,resources->colors[bank],first,count,menu};
+    const ::at1::display_resources::CaptureSpan request{resources,resources->colors[bank],first,count,true};
     const auto consumer=capture.load(std::memory_order_acquire);
     if(!request.valid() || !consumer)throw std::runtime_error("native capture was not accepted");
     const auto result=consumer(request);
     const auto bytes=result.rgb();
     if(bytes.size()!=count*tile_bytes)throw std::runtime_error("native capture was not accepted");
-    at1_backdrop_source::menu_capture.append(request,base,result);
+    if(!first)at1_backdrop_source::end_current_capture();
+    at1_backdrop_source::backdrop_capture.append(request,base,result,menu);
     // The entire span completed on the same EE slice. Publish the ordered
     // RAM write once, including every registered page that it intersects.
     copy_to_ram(destination,bytes.data(),bytes.size());

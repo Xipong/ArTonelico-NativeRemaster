@@ -5,6 +5,7 @@ void native_surface_capture_pixels() {
     using namespace live;
     constexpr unsigned logical_w=640,logical_h=448;
     const auto sample=[](unsigned x,unsigned y,unsigned bank) {
+        if(x>100 && x%32<4 && y>150)return 0u;
         return ((x*13u+bank*37u)&255u)|(((y*17u+bank*61u)&255u)<<8)|
             (((x/256u+y/256u+bank*89u+31u)&255u)<<16);
     };
@@ -112,6 +113,30 @@ void native_surface_capture_pixels() {
                  "a later capture reused a mapping with outstanding tile readers");
         }
         need(read_sample(held.color,held_x,held_y)==old,"later writer changed a held capture lease");
+        // Replaying the guest's captured RGB must sample the same physical
+        // texels as its tiled bytes, even when the retained raster is denser.
+        const auto all=gpu::capture_span({resources,resources->colors[1],0,at1::backdrop::tile_count,true});
+        const auto raw=all.rgb();
+        auto guest=std::make_shared<std::vector<std::uint32_t>>(logical_w*logical_h);
+        for(unsigned y=0;y<logical_h;++y)for(unsigned x=0;x<logical_w;++x) {
+            const unsigned tile=(y/16)*(logical_w/16)+x/16;
+            const auto *rgb=raw.data()+(tile*256+(y%16)*16+x%16)*3;
+            (*guest)[y*logical_w+x]=rgb[0]|(unsigned(rgb[1])<<8)|(unsigned(rgb[2])<<16);
+        }
+        const auto target=resources->colors[0].value;
+        DisplaySource guest_display{};guest_display.native_color=target;
+        std::vector<std::uint32_t> uploaded,retained;
+        unsigned image_w{},image_h{};
+        for(bool surround:{false,true}) {
+            gpu::upload_surface_pixels(target,logical_w,logical_h,guest,surround,{});
+            need(gpu::display(guest_display,uploaded,image_w,image_h),"read guest RGB oracle");
+            // Change the interior so a skipped raster write cannot pass.
+            gpu::upload_surface_pixels(target,logical_w,logical_h,
+                std::make_shared<const std::vector<std::uint32_t>>(guest->size(),0x441120u),surround,{});
+            gpu::upload_surface_pixels(target,logical_w,logical_h,{},surround,all.raster,display::RasterGrid::guest);
+            need(gpu::display(guest_display,retained,image_w,image_h) && uploaded==retained,
+                 "retained capture changed guest RGB sampling, alpha or surround");
+        }
         const auto cleared=hw::scene_read_color(resources->colors[0].value);
         gpu::upload_surface_rgb24(resources->colors[0].value,logical_w,logical_h,{},true,snapshot);
         gpu::wait_idle();
@@ -173,8 +198,112 @@ void native_surface_capture_pixels() {
                 expected|=at1::backdrop::surround_sample((edge>>(channel*8))&255u,channel,fade)<<(channel*8);
             need(read_sample(band_color.color,x,y)==expected,"backdrop band changed its authored surround ramp");
         }
+        // The logical capture is the same immutable image as the guest's
+        // ordinary RGB24 TIM2 descriptor. Compare the full target through
+        // ordinary sprite addressing, TEXA, tint and both filtering modes.
+        constexpr auto source_top=192u;
+        const auto padding=wide ? ::at1::backdrop::band_padding : 0u;
+        std::vector<std::uint8_t> band_bytes(1024u*32u*3u);
+        for(unsigned y=0;y<32;++y)for(unsigned x=0;x<1024;++x) {
+            const int column=int(x)-int(padding);
+            const auto pixel=(*guest)[(source_top+y)*logical_w+std::clamp(column,0,int(logical_w-1))];
+            for(unsigned k=0;k<3;++k) {
+                unsigned channel=(pixel>>(8*k))&255u;
+                if(padding && unsigned(column)>=logical_w)channel=::at1::backdrop::surround_sample(
+                    channel,k,column<0 ? unsigned(-column-1) : unsigned(column)-logical_w);
+                band_bytes[(1024*y+x)*3+k]=std::uint8_t(channel);
+            }
+        }
+        constexpr unsigned band_object=0xadec20;
+        DisplaySource band_display{};band_display.native_color=resources->colors[1].value;
+        const auto reset=std::make_shared<const std::vector<std::uint32_t>>(logical_w*logical_h,0x5f3b17u);
+        for(bool linear:{false,true}) {
+            const unsigned view_width=!wide && linear ? 2048u : 1024u;
+            band_context.tex0=(band_context.tex0&~(15ull<<26))|(std::uint64_t(view_width==2048 ? 11 : 10)<<26);
+            std::vector<std::uint8_t> reference(view_width*32*3),poison(reference.size(),241);
+            for(unsigned y=0;y<32;++y)for(unsigned x=0;x<view_width;++x)
+                std::copy_n(band_bytes.data()+(y*1024+std::min(x,1023u))*3,3,reference.data()+(y*view_width+x)*3);
+            gpu::publish_image({{band_object,0,0},view_width,32,PSMCT24,reference});
+            band_state.texa=0x8000000080ull | (linear ? 1ull<<15 : 0);
+            band_context.test=1u|(6u<<1)|(32u<<4);
+            band_context.tex1=linear ? 1u<<5 : 0u;
+            band_context.clamp=1u|(1u<<2);
+            ++renderer::g_setup_generation;
+            for(bool native:{false,true}) {
+                gpu::upload_surface_pixels(band_display.native_color,logical_w,logical_h,reset,true,{});
+                const auto v=gpu::make_sprite({1728.25,1826.5,639.5,37.25,.5+padding,.5,640.,32.},0x80408072u);
+                if(native) {
+                    gpu::publish_image({{band_object,0,0},view_width,32,PSMCT24,poison});
+                    gpu::draw_raster_band(band_state,v.data(),{all.raster,source_top,padding,display::RasterGrid::guest,all.storage});
+                }
+                else gpu::draw(band_state,v.data(),2,{band_context.tex0,{band_object,0,0},{}},0);
+                auto &out=native ? retained : uploaded;
+                need(gpu::display(band_display,out,image_w,image_h),"cannot read tinted backdrop band");
+            }
+            need(uploaded==retained,"guest-grid captured band differs from ordinary GS texture sampling");
+            // A scheduler boundary can separate the IMAGE and its sprite.
+            // A matching descriptor samples the GPU version without asking
+            // the CPU for pixels, even when no draw consumed the publication.
+            struct CountReads final : display::CapturePixels {
+                std::shared_ptr<const display::CapturePixels> original;
+                mutable unsigned reads{};
+                std::span<const std::uint8_t> read() const override {
+                    ++reads;return original->read();
+                }
+            };
+            auto counted=std::make_shared<CountReads>();
+            counted->original=all.storage;
+            gpu::publish_image({{band_object,0,0},view_width,32,PSMCT24,poison});
+            gpu::publish_band_image({{all.raster,source_top,padding,display::RasterGrid::guest,counted},view_width});
+            gpu::upload_surface_pixels(band_display.native_color,logical_w,logical_h,reset,true,{});
+            const auto independent=gpu::make_sprite({1728.25,1826.5,639.5,37.25,.5+padding,.5,640.,32.},0x80408072u);
+            gpu::draw(band_state,independent.data(),2,{band_context.tex0,{band_object,0,0},{}},0);
+            need(gpu::display(band_display,retained,image_w,image_h) && retained==uploaded && !counted->reads,
+                 "standalone band publication lost GPU ownership or its source bytes");
+            if(linear) {
+                // Frame restores discard the producer capture. Saving needs
+                // only the last published band in its original image format.
+                ps2::state::Writer saved;
+                gpu::image_state(saved);
+                need(counted->reads==1,"checkpoint missed the independently published IMAGE");
+                gpu::publish_image({{band_object,0,0},view_width,32,PSMCT24,poison});
+                ps2::state::Reader restored(saved.out.data(),saved.out.size());
+                gpu::image_state(restored);
+            }
+            gpu::upload_surface_pixels(band_display.native_color,logical_w,logical_h,reset,true,{});
+            need(gpu::display(band_display,retained,image_w,image_h) && retained!=uploaded,
+                 "the tinted band did not draw over the control image");
+            const auto v=gpu::make_sprite({1728.25,1826.5,639.5,37.25,.5+padding,.5,640.,32.},0x80408072u);
+            gpu::draw(band_state,v.data(),2,{band_context.tex0,{band_object,0,0},{}},0);
+            need(gpu::display(band_display,retained,image_w,image_h) && retained==uploaded,
+                 "later descriptor reader lost the captured band");
+        }
+        // The same image identity can be looked up through the palette
+        // input alone. Poison its old layout so stale CLUT views fail here.
+        const scene_source::PaletteSource band_palette{{band_object,0,0},0,256,0,0,scene_source::PaletteSource::Order::linear};
+        const scene_source::ImageSource indices{band_object+320,0,0};
+        const std::array<std::uint8_t,1> index{5};
+        gpu::publish_image({{indices.object,indices.part,indices.bank},1,1,PSMT8,index});
+        for(bool select:{true,false}) {
+            gpu::publish_image({{band_object,0,0},1,1,PSMT8,index});
+            const auto v=gpu::make_sprite({1728.25,1826.5,639.5,37.25,.5+padding,.5,640.,32.},0x80408072u);
+            gpu::draw_raster_band(band_state,v.data(),{all.raster,source_top,padding,display::RasterGrid::guest,all.storage});
+            if(select)need(gpu::select_palette(band_palette),"palette selection read the retired backdrop image");
+            std::uint32_t state[24]{};
+            state[0]=2;state[14]=PSMT8;state[16]=PSMCT24;
+            const auto texture=gpu::bind_native_image(state,nullptr,indices,band_palette,{});
+            const auto offset=3u*index[0];
+            const unsigned rgb=band_bytes[offset]|(unsigned(band_bytes[offset+1])<<8)|(unsigned(band_bytes[offset+2])<<16);
+            need(texture && (texture->palette->entries[index[0]]&0xffffffu)==rgb,
+                 "indexed texture did not bind colors from its ordered capture band");
+        }
         gpu::publish_display(owner.turn(4,{true,0x806b2517u,0x5678u}));
+        const auto tail=gpu::capture_span({resources,resources->colors[0],at1::backdrop::tile_count-1,1});
+        need(tail.storage && tail.offset==0 && tail.storage->read().size()==at1::backdrop::tile_bytes,
+             "a new color at the last guest tile read back an earlier tile");
         check_solid(0,0x6b2517u,320,224);
+        const auto expected_tail=bytes(0x6b2517u);
+        need(std::ranges::equal(tail.rgb().first(3),expected_tail),"broader capture invalidated held suffix");
         gpu::publish_display(owner.turn(5,{true,0x8029a4d3u,0x9abcu}));
         check_solid(1,0x29a4d3u,624,432);
 

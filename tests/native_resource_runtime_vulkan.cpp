@@ -1,5 +1,7 @@
 // Actual source material owner, completed screen draws and native GPU pixels.
 #include "render/gpu/gpu.cpp"
+#include "render/queue.hpp"
+#include "at1_effect_depth.hpp"
 #include "rendering/resources/retail_screen_draw_wire.hpp"
 #include <array>
 #include <atomic>
@@ -115,6 +117,188 @@ void rectangle(std::span<const U> actual,std::span<const U> expected,U x,U y=0,U
 }
 #include "rendering/materials/native_pabe_pixels.inc"
 
+std::vector<U> effect_target_rgba() {
+    flush();wait_idle();
+    const auto read=hw::scene_read_color(surfaces->colors[1].value);
+    std::vector<U> rgba;
+    need(read && read_native_surface_pixels(read.color,read.width,read.height,At1VkTextureAspect_All,rgba),
+         "effect target read failed");
+    return rgba;
+}
+
+void queued_ui_sampling() {
+    namespace screen=ps2::screen_source;
+    constexpr auto replacement=ps2::at1_tim2_transfer::kNativeSourceBit | 7;
+    const auto begin=[&] {
+        reset();
+        publish({object,0,0},PSMCT32,32,32,colors(1024,0x80445911));
+        publish({replacement,0,0},PSMCT32,16,16,colors(256,0x80341355));
+    };
+    screen::Draw plain;
+    plain.count=2;plain.textured=true;plain.texture={tex0(PSMCT32,5,5),{object,0,0},{},0};
+    plain.vertices[0]={8*16,8*16,0,0x80808080,8,8};
+    plain.vertices[1]={40*16,40*16,0,0x80808080,17*16+8,17*16+8};
+    auto cell=plain,second=plain,caption=plain;
+    cell.linear_cell=std::array<std::uint16_t,4>{0,1,6,8};
+    second.linear_cell=std::array<std::uint16_t,4>{2,3,12,14};
+    caption.paint=screen::ImagePaint{{tex0(PSMCT32,4,4),{replacement,0,0},{},0},{8,8,120,120}};
+    std::array draws{plain,plain,cell,second,plain,caption,plain,cell,plain};
+    for(unsigned i=0;i<draws.size();++i)
+        for(auto &v:std::span(draws[i].vertices).first(2))v.x+=i*40*16;
+
+    begin();
+    for(const auto &draw:draws)ps2::renderer::render_screen(draw);
+    const auto reference=effect_target_rgba();
+    begin();
+    auto &fifo=ps2::renderer::queue::render();
+    fifo.start(16);
+    ps2::Cpu cpu{};
+    const auto submit=screen::submit.load();
+    for(const auto &draw:draws)need(submit(cpu,draw),"queued UI draw refused");
+    while(!fifo.empty())ps2::renderer::render_pending(false,{},10);
+    const auto actual=effect_target_rgba();
+    const auto changed=std::count_if(actual.begin(),actual.end(),[](U p){return p!=sentinel;});
+    need(changed>=9*32*32 && actual==reference,"queued atlas/caption sampling changed source pixels");
+}
+
+void effect_grid_pixels() {
+    namespace screen=ps2::screen_source;
+    screen::TriangleRun run;
+    run.topology=screen::TriangleRun::Topology::strip;
+    run.draw.topology=source::WorldTopology::triangles;run.draw.count=3;
+    run.draw.smooth=true;run.draw.blend=true;run.draw.fog=true;run.draw.fixed_uv=false;run.draw.textured=true;
+    run.draw.texture={tex0(PSMCT32),{object,0,0},{}};
+    for(unsigned i=0;i<18;++i) {
+        screen::Vertex v;
+        v.x=(20+40*(i/2)-3*(i%2))*16;v.y=(40+100*(i%2)+4*(i/2))*16;
+        v.z=100+i;v.q=1.f+.05f*i;v.s=(i/2)*.1f*v.q;v.t=(i%2)*v.q;
+        v.rgba=0x70443330u+i*0x020303u;v.fog=100+6*i;
+        run.vertices.push_back(v);
+    }
+    for(const auto i:{0,4,9,12})run.suppressed.set(i);
+    const auto begin=[&] {
+        reset();publish({object,0,0},PSMCT32,8,4,colors(32,0x80234566));
+        auto material=run.draw;material.material_only=true;material.count=0;
+        material.material.fields=source::WorldMaterialValues::fog_color;
+        material.material.fog_color_value=0x364421;
+        ps2::renderer::render_screen(material);
+        need(ps2::renderer::source_texture(0).image==run.draw.texture.image,"grid prefix lost image");
+    };
+    const auto expanded=[&] {
+        begin();
+        for(unsigned i=0;i+2<run.vertices.size();++i)if(!run.suppressed[i]) {
+            auto triangle=run.draw;
+            triangle.vertices[0]=run.vertices[i+(i%2)];
+            triangle.vertices[1]=run.vertices[i+1-(i%2)];
+            triangle.vertices[2]=run.vertices[i+2];
+            ps2::renderer::render_screen(triangle);
+        }
+        return effect_target_rgba();
+    };
+    const auto reference=expanded();
+    begin();
+    need(ps2::renderer::render_screen(run),"grid strip was rejected");
+    const auto pixels=effect_target_rgba();
+    const auto changed=std::count_if(pixels.begin(),pixels.end(),[](U p){return p!=sentinel;});
+    need(changed>8000 && pixels==reference,"grid strip changed retail triangle coverage or material");
+
+    // Source grid records carry one tint and the original position/control
+    // lanes. Compare their render against independently expanded triangles.
+    screen::TriangleRun grid;
+    grid.topology=run.topology;grid.draw=run.draw;grid.grid_tint=0x70553340;
+    for(unsigned i=0;i<run.vertices.size();++i) {
+        auto &v=run.vertices[i];
+        v.rgba=grid.grid_tint;
+        const unsigned adc=i>=2 && run.suppressed[i-2] ? 0x8000u : 0u;
+        grid.grid.push_back({v.x|0x10000u,v.y|0x20000u,v.z|0xff000000u,
+                             (unsigned(v.fog)<<4)|adc,v.s,v.t,v.q});
+    }
+    const auto grid_reference=expanded();
+    begin();
+    need(ps2::renderer::render_screen(grid),"authored grid records were rejected");
+    need(effect_target_rgba()==grid_reference,"authored grid changed ADC, fog or color");
+}
+void sorted_effect_pixels() {
+    namespace screen=ps2::screen_source;
+    screen::TriangleRun run;
+    run.topology=screen::TriangleRun::Topology::indexed;
+    run.draw.topology=source::WorldTopology::triangles;
+    run.draw.count=3;run.draw.smooth=true;run.draw.blend=true;run.draw.fixed_uv=false;
+    run.vertices={
+        {.x=100*16,.y=220*16,.z=0x100,.rgba=0x581030e0},
+        {.x= 32*16,.y= 82*16,.z=0x270,.rgba=0x4400e020},
+        {.x=260*16,.y= 68*16,.z=0x180,.rgba=0x384000f0},
+        {.x=252*16,.y=180*16,.z=0x220,.rgba=0x64d03030},
+        {.x= 48*16,.y= 40*16,.z=0x120,.rgba=0x50e04800},
+        {.x=148*16,.y= 28*16,.z=0x240,.rgba=0x40b0e060},
+        {.x=156*16,.y=244*16,.z=0x200,.rgba=0x682050e0}
+    };
+    run.indices={{4,2,0},{6,1,3},{0,5,3},{2,6,4}};
+    const auto planes=[] {
+        flush();wait_idle();
+        const auto surface=hw::scene_read_surface(surfaces->colors[1].value);
+        need(bool(surface),"sorted effect lost its depth plane");
+        const auto w=surface.color.width,h=surface.color.height;
+        std::array<SurfacePlaneReadback,3> reads{};
+        reads[0].texture=surface.color.color;
+        reads[1].texture=surface.integer;
+        reads[2].texture=surface.depth;
+        for(auto &read:reads){read.width=w;read.height=h;read.aspect=At1VkTextureAspect_All;}
+        reads[2].aspect=At1VkTextureAspect_DepthOnly;
+        need(read_surface_planes(reads,[&](At1VkEncoder encoder){surface.export_depth(encoder);}),
+             "sorted effect plane read failed");
+        std::array<std::vector<U>,3> result;
+        for(unsigned i=0;i<reads.size();++i)result[i].assign(reads[i].pixels.begin(),reads[i].pixels.end());
+        return result;
+    };
+    const auto begin=[] {
+        reset();
+        // The sorted effect inherits source-alpha blending from its caller.
+        ps2::renderer::g_state.ctx[0].alpha=0x44;
+        ps2::renderer::g_state.ctx[0].test=0x30000; // always write the original triangle depth
+        ps2::renderer::g_state.ctx[0].zbuf&=~(1ull<<32);
+        ++g_setup_generation;
+    };
+    const auto draw_triangle=[&](const auto &indices) {
+        auto triangle=run.draw;
+        for(unsigned i=0;i<3;++i)triangle.vertices[i]=run.vertices[indices[i]];
+        ps2::renderer::render_screen(triangle);
+    };
+    begin();
+    for(const auto &triangle:run.indices)draw_triangle(triangle);
+    const auto reference=planes();
+    begin();
+    for(auto it=run.indices.rbegin();it!=run.indices.rend();++it)draw_triangle(*it);
+    const auto reversed=planes();
+    need(std::ranges::count_if(reference[0],[](U p){return p!=sentinel;})>8000 &&
+         reference[0]!=reversed[0] && reference[1]!=reversed[1] && reference[2]!=reversed[2],
+         "sorted effect fixture must distinguish blending and both depth planes");
+    begin();
+    need(ps2::renderer::render_screen(run),"sorted triangle list rejected");
+    need(planes()==reference,"sorted effect changed retail triangle order, colors or depth");
+
+    using Mesh=screen::DepthMesh;
+    Mesh::Vertices vertices{};
+    Mesh::Faces faces{};
+    for(unsigned i=0;i<run.vertices.size();++i) {
+        const auto &v=run.vertices[i];
+        vertices[i]={v.x,v.y,v.z,v.rgba};
+    }
+    for(auto &face:faces)face.bucket=1023;
+    // Tie at depth 0: authored face 130 must precede authored face 42.
+    faces[130]={run.indices[0],0};faces[42]={run.indices[1],0};
+    faces[2]={run.indices[2],8};faces[150]={run.indices[3],34};
+    screen::TriangleRun slice;
+    slice.draw=run.draw;
+    slice.topology=screen::TriangleRun::Topology::depth;
+    slice.depth_mesh=std::make_shared<const Mesh>(vertices,faces);
+    begin();
+    for(unsigned i=0;i<4;++i) {
+        slice.first_face=i;slice.face_count=1;
+        need(ps2::renderer::render_screen(slice),"authored depth interval rejected");
+    }
+    need(planes()==reference,"render-owned depth order changed RGBA, raw Z or Vulkan depth");
+}
 void offscreen_surface() {
     reset();
     namespace target=at1::surface_resources;
@@ -290,6 +474,41 @@ void offscreen_surface() {
     std::vector<U> restored;
     need(read && read_native_surface_pixels(read.color,read.width,read.height,At1VkTextureAspect_All,restored),"restored offscreen pixels unavailable");
     need(restored==before,"offscreen state changed color samples");
+    // A strip latched this exact surface at 156C94. An interrupt can
+    // repaint its bank and retire the guest object before the last vertex.
+    namespace strip=ps2::projected_strip;
+    strip::Progress partial{};
+    partial.stack=0x4000;partial.record=0x6000;partial.count=1;
+    partial.texture=composite.texture;partial.lease=lease;
+    strip::save(7,std::move(partial));
+    ps2::renderer::render_surface(turn);
+    constexpr U second=0x8030b868u;
+    for(auto &v:fill.vertices)v.rgba=second;
+    ps2::renderer::render_screen(fill);
+    target::retire(lease->object);
+    ps2::state::Writer parked;
+    strip::state(parked);surface_state(parked);
+    // A new PLAYER has only restored the live CPU display/owner tables.
+    // Any higher numbered orphan in the GPU checkpoint must reserve its IDs.
+    strip::parked.clear();
+    const auto display_turn=owner.turn(0,{});
+    restore_display(&display_turn);
+    resources::detail::next_surface.store(surfaces->depth.value+1);
+    ps2::state::Reader loading(parked.out.data(),parked.out.size());
+    strip::state(loading);surface_state(loading);
+    auto resumed=strip::take(7,0x4000,0x6000,1);
+    need(resumed.lease && resumed.lease!=lease && resumed.texture.surface==lease->color.value,
+         "parked strip lost its retired surface on cold restore");
+    const auto replacement=target::create(lease->object,2,lease->spec);
+    need(replacement->color.value>lease->depth.value,"new surface aliases a parked GPU binding");
+    ps2::renderer::render_surface({replacement,3,turn.viewport,{true,0,0},true,false});
+    ps2::renderer::g_state=material;
+    composite.texture=resumed.texture;composite.surface_lease=std::move(resumed.lease);
+    constexpr U resume_x=80,resume_y=72;
+    composite.vertices[0].x=resume_x*16;composite.vertices[0].y=resume_y*16;
+    composite.vertices[1].x=(resume_x+32)*16;composite.vertices[1].y=(resume_y+16)*16;
+    ps2::renderer::render_screen(composite);
+    rectangle(pixels(),std::vector<U>(32*16,second),resume_x,resume_y,32,16);
 }
 
 void formats() {
@@ -417,12 +636,29 @@ struct MemoryState:ps2::state::Stream {
 void checkpoint() {
     reset();const auto original=colors(32,0x80315273u),changed=colors(32,0x807b29d1u);
     publish({object,0,0},PSMCT32,8,4,original);image({object,0,0},PSMCT32,0);
-    const auto before=pixels();MemoryState saved(true);image_state(saved);surface_state(saved);
+    // One bank is revoked by the producer while the renderer still owns the
+    // preceding version. Other banks of the same object retain admission.
+    using namespace ps2::at1_tim2_transfer;
+    const SourceIdentity main_image{object,0,0},revoked{object+320,0,0},bank{object+320,1,3};
+    publish({revoked.object,0,0},PSMCT32,8,4,changed);
+    publish({bank.object,1,3},PSMCT32,8,4,original);
+    Publications receipts;
+    const auto bytes=payload(original,PSMCT32);
+    receipts.remember({main_image,8,4,PSMCT32,bytes});
+    receipts.remember({revoked,8,4,PSMCT32,bytes});
+    receipts.remember({bank,8,4,PSMCT32,bytes});
+    receipts.objects.at(revoked.object).invalidate(0);
+    const auto before=pixels();MemoryState saved(true);image_state(saved,&receipts);surface_state(saved);
     publish({object,0,0},PSMCT32,8,4,changed);image({object,0,0},PSMCT32,0);wait_idle();
-    MemoryState restored(false);restored.data=saved.data;image_state(restored);surface_state(restored);
+    receipts={};
+    receipts.remember({revoked,8,4,PSMCT32,bytes});
+    MemoryState restored(false);restored.data=saved.data;image_state(restored,&receipts);surface_state(restored);
+    need(receipts.contains(main_image) && !receipts.contains(revoked) && receipts.contains(bank),
+         "checkpoint conflated a resident revision and an admitted source");
     need(restored.at==restored.data.size(),"native state framing mismatch");
     need(pixels()==before,"native checkpoint changed color surface");
     image({object,0,0},PSMCT32,16);const auto got=pixels();rectangle(got,original,16);
+    image({revoked.object,0,0},PSMCT32,32);rectangle(pixels(),changed,32);
     // The native registry round-trip has no physical placement to reconstruct.
     MemoryState again(true);image_state(again);need(again.data.size()<4096,"small native image checkpoint grew a memory arena");
 }
@@ -516,9 +752,13 @@ int main(int argc,char **argv) {
         ~RendererLifetime() { shutdown(); }
     } renderer_lifetime;
     try {
-        need(argc>=2,"missing test case");need(init(Mode::primary),"headless native GPU initialization failed");
+        need(argc>=2,"missing test case");
         const std::string_view name=argv[1];
-        if(name=="offscreen")offscreen_surface();else if(name=="formats")formats();else if(name=="palettes")palettes();
+        if(name=="queued-ui")ps2::renderer::init();
+        else need(init(Mode::primary),"headless native GPU initialization failed");
+        if(name=="queued-ui")queued_ui_sampling();
+        else if(name=="sorted-effect")sorted_effect_pixels();
+        else if(name=="effect-grid")effect_grid_pixels();else if(name=="offscreen")offscreen_surface();else if(name=="formats")formats();else if(name=="palettes")palettes();
         else if(name=="lifetime")lifetime();else if(name=="palette-lifetime")palette_lifetime();
         else if(name=="surfaces")surface_materials();
         else if(name=="pabe")pabe_material_pixels();

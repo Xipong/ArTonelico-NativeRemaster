@@ -165,7 +165,8 @@ void scene_display_target(const SceneBatch &);
 void scene_clear_offscreen_rgba5551(const SceneBatch &,std::uint32_t rgba);
 void scene_surface_rgb24(std::uint64_t resource,unsigned width,unsigned height,
                          std::shared_ptr<const std::vector<std::uint32_t>> pixels,bool surround=false,
-                         ::at1::display_resources::RasterLease raster={});
+                         ::at1::display_resources::RasterLease raster={},
+                         ::at1::display_resources::RasterGrid grid=::at1::display_resources::RasterGrid::physical);
 
 // Direct source-resource submission. Local geometry belongs to the location,
 // independently of camera samples and presentation targets. Material words are
@@ -268,8 +269,17 @@ struct SceneColorRead {
 };
 // The backdrop capture, rather than a reusable surface or the recorder,
 // owns the sampling binding for this exact retained color version.
+struct DecodedTexture;
 struct CapturedSceneColor final : SceneColorRead {
     mutable NativeRgbBinding rgb_binding;
+    struct Band {
+        std::uint32_t width{},padding{},texa{};
+        std::shared_ptr<std::atomic_bool> receipt;
+        std::shared_ptr<DecodedTexture> image;
+    };
+    // One decoded version per physical strip. TEXA, chart or width changes
+    // replace that slot; previously submitted descriptors own their images.
+    mutable std::array<Band,::at1::backdrop::height/::at1::backdrop::band_height> bands;
     explicit CapturedSceneColor(const SceneColorRead &image) : SceneColorRead(image) {}
 };
 SceneColorRead scene_read_color(std::uint64_t resource);

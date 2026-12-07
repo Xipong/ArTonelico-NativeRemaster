@@ -47,6 +47,7 @@ MODULES=(
  'tools/instrument_screen_ribbon_units.py','upstream/runtime/runtime/include/at1_ribbon_source.hpp',
  'tools/instrument_graphics_sdk_units.py','upstream/runtime/runtime/include/at1_graphics_sdk_source.hpp',
  'tools/instrument_effect_mesh_units.py','upstream/runtime/runtime/include/at1_mesh_source.hpp',
+ 'upstream/runtime/runtime/include/at1_effect_depth.hpp',
  'tools/instrument_retired_graphics_units.py',
  'tools/instrument_capture_surface_units.py','upstream/runtime/runtime/include/at1_capture_source.hpp',
  'tools/instrument_screen_backdrop_units.py','upstream/runtime/runtime/include/at1_backdrop_source.hpp',

@@ -3,6 +3,7 @@
 #include "at1_tim2_transfer.hpp"
 #include "at1_scene_source.hpp"
 #include "source_memory_revision.hpp"
+#include <algorithm>
 #include <stdexcept>
 
 namespace ps2::at1_glyph_cache {
@@ -56,6 +57,18 @@ inline at1_tim2_transfer::Upload image(bool palette,unsigned address=0) {
         throw std::runtime_error("Native glyph image exceeds RAM");
     return {{object,unsigned(palette),0},palette?16u:512u,palette?4u:512u,
         palette?0u:20u,{PS2_RAM+address,bytes}};
+}
+// Checkpoints through v56 stored native images without the producer receipt.
+inline bool matches_saved_image(const at1_tim2_transfer::Upload &saved) {
+    if(saved.source.object!=object || saved.source.bank || saved.source.part>1 ||
+       ld32(descriptor+96)!=pixels || ld16(descriptor+8)!=20 || ld16(descriptor+14)!=8 ||
+       ld16(descriptor+22)!=512 || ld16(descriptor+24)!=512 || !source_matches(Author::upload))return false;
+    const bool palette=saved.source.part==1;
+    if(palette && (ld16(descriptor+10)!=0 || ld16(descriptor+16)!=1 ||
+                   ld32(descriptor+100)!=0x58de00))return false;
+    const auto live=image(palette);
+    return live.width==saved.width && live.height==saved.height && live.format==saved.format &&
+           std::ranges::equal(live.pixels,saved.pixels);
 }
 inline void publish(Cpu &c,unsigned display,bool palette,unsigned address) {
     const auto value=image(palette,address);

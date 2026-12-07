@@ -20,11 +20,11 @@ def native_runtime(tmp_path_factory):
     return build_native_renderer(Path(__file__).resolve().parents[3],
                                  tmp_path_factory.mktemp('native-resource-runtime'),
                                  'native_resource_runtime_vulkan.cpp', Path(sdk),
-                                 ['-Wl,--wrap=at1VkEncoderBeginRenderPass'])
+                                 ['-Wl,--wrap=at1VkEncoderBeginRenderPass'], with_queue=True)
 
 
 @pytest.mark.parametrize('scale', (1, 2))
-@pytest.mark.parametrize('case', ('formats', 'palettes', 'lifetime', 'palette-lifetime', 'surfaces', 'checkpoint', 'required-owner', 'pabe', 'offscreen'))
+@pytest.mark.parametrize('case', ('formats', 'palettes', 'lifetime', 'palette-lifetime', 'surfaces', 'checkpoint', 'required-owner', 'pabe', 'offscreen', 'effect-grid', 'sorted-effect', 'queued-ui'))
 def test_native_resource_pixels(native_runtime, tmp_path, scale, case):
     runtime = tmp_path / 'runtime'
     runtime.mkdir(mode=0o700)

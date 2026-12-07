@@ -781,6 +781,7 @@ void background(const Path &root) {
     // Completion by the worker cannot change a draw until the owner publishes.
     for (unsigned poll=0;poll<8;++poll) {
         std::this_thread::sleep_for(1ms);
+        c.publish_ready(0);
         for (const auto *source:{&f.b,&f.c})
             check(!selected(c,*source),"replacement appeared in the middle of a source frame");
     }
@@ -789,6 +790,9 @@ void background(const Path &root) {
     verify(c,f.a,0x31,OverrideLayer::localization);
     const auto b=await_image(c,f.b),other=await_image(c,f.c);
     check(b->width==2048 && b->blocks[0]==0x51 && other->blocks[0]==0x53,"background load delivered wrong bytes");
+    // An idle prefix can span any number of refreshes. Once the worker's
+    // queue is drained it must finish independently of that span's length.
+    c.publish_ready(std::uint64_t{1}<<32);
     bounded(c,Consumer::default_budget);
 
     // A queue of unlike images progresses without a fixed job/pass schedule.

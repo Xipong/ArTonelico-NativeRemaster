@@ -280,13 +280,13 @@ inline bool fan(Cpu &c,bool projected) {
     require(!(frame&15u) && span(frame,144) && span(owner,60) && span(settings,48),
         "Native capture fan source frame exceeds RAM");
     const auto first=c.r[18].w[0],end=c.r[20].w[0],count=ld32(settings),data=ld32(owner+56);
-    require(first<=end && end<=count && end-first<=screen_source::TriangleFan::max_triangles && count<(kRamSize/24)-1 &&
+    require(first<=end && end<=count && end-first<=screen_source::TriangleRun::max_triangles && count<(kRamSize/24)-1 &&
         span(data,(count+1)*24),"Native capture fan source range is invalid");
     const auto group=ld32(frame+40),last=ld32(frame+52);
     require(group<=last && group*360==first,"Native capture fan source grouping changed");
     const int alpha=std::int32_t(ld32(owner+20));
     const unsigned rgba=0x808080u|(alpha<0?0u:std::min(unsigned(alpha),128u)<<24);
-    screen_source::TriangleFan fan;
+    screen_source::TriangleRun fan;
     auto &draw=fan.draw;
     draw.topology=scene_source::WorldTopology::triangles;
     draw.textured=true;draw.blend=true;draw.count=3;
@@ -302,7 +302,7 @@ inline bool fan(Cpu &c,bool projected) {
         fan.vertices.push_back(curve_point(c,data+i*24,settings,owner,projected,rgba));
     const unsigned closing=projected || group==last?0:end;
     fan.vertices.push_back(curve_point(c,data+closing*24,settings,owner,projected,rgba));
-    const auto consume=screen_source::submit_fan.load(std::memory_order_acquire);
+    const auto consume=screen_source::submit_run.load(std::memory_order_acquire);
     require(consume && consume(c,std::move(fan)),"Native capture fan publication failed");
     // Keep source arithmetic cost and the original group safe point. All
     // command lifetimes have transferred before the caller may yield.

@@ -46,8 +46,7 @@ def instrument_unit(name,text,elf):
             '    c.r[11].d[0]=0;if(c.r[20].sd[0]<=0)goto L_00181DA8;\n'
             '    c.budget-=6;goto L_00181D30;\n')
         text=replace(text,0x181d30,0x181da8,
-            'L_00181D30:\n    ps2::mesh_source::grid_pair(c,false);\n'
-            '    set32(c.r[11],c.r[11].w[0]+1u);c.budget-=30;\n'
+            'L_00181D30:\n    ps2::mesh_source::grid_section(c,false);\n'
             '    if(c.r[11].sd[0]<c.r[20].sd[0]) {\n'
             '        if(c.budget<0 && preempt(c)){c.pc=0x00181D30u|kUnwind;return;}goto L_00181D30;\n'
             '    }goto L_00181DA8;\n')
@@ -56,8 +55,7 @@ def instrument_unit(name,text,elf):
             '    c.r[11].d[0]=0;if(c.r[22].sd[0]<=0)goto L_001820DC;\n'
             '    c.budget-=4;goto L_00182060;\n')
         text=replace(text,0x182060,0x1820dc,
-            'L_00182060:\n    ps2::mesh_source::grid_pair(c,true);\n'
-            '    set32(c.r[11],c.r[11].w[0]+1u);c.budget-=31;\n'
+            'L_00182060:\n    ps2::mesh_source::grid_section(c,true);\n'
             '    if(c.r[11].sd[0]<c.r[22].sd[0]) {\n'
             '        if(c.budget<0 && preempt(c)){c.pc=0x00182060u|kUnwind;return;}goto L_00182060;\n'
             '    }goto L_001820DC;\n')
@@ -92,11 +90,20 @@ def instrument_unit(name,text,elf):
             '    }\n')
         text=text.replace(old,changed,1)
     else:
+        old=part(text,0x1df3ac,0x1dfa10)
+        changed=once(old,'L_001DF800:\n','L_001DF800:\n    ps2::mesh_source::depth_effect::begin(c);\n')
+        stores=('    st32((c.r[15].w[0] + 4u), c.r[5].w[0]);\n'
+                '    st32((c.r[15].w[0] + 8u), c.r[16].w[0]);\n')
+        changed=once(changed,stores,'    if(!ps2::mesh_source::depth_effect::tagged(c)) {\n'+stores+'    }\n')
+        start=changed.index('    mmi::mult',changed.index('L_001DF89C:'))
+        end=changed.index('    set32(c.r[16], c.r[16].w[0] + 1u);',start)
+        changed=changed[:start]+('    if(ps2::mesh_source::depth_effect::tagged(c)) {\n'
+            '        ps2::mesh_source::depth_effect::admit_tagged(c,c.r[16].w[0],c.r[14].w[0]);\n'
+            '    } else {\n        ps2::mesh_source::depth_effect::note(c,c.r[16].w[0],c.r[14].w[0]);\n'+changed[start:end]+'    }\n')+changed[end:]
+        text=text.replace(old,changed,1)
         text=replace(text,0x1df8ec,0x1df9cc,
-            'L_001DF8EC:\n    c.budget-=2;\n'
-            '    if(c.r[15].d[0]==0){set32(c.r[17],ld32(c.r[17].w[0]));goto L_001DF9CC;}\n'
-            '    ps2::mesh_source::sorted_triangle(c);c.budget-=50;\n'
-            '    set32(c.r[17],ld32(c.r[17].w[0]));goto L_001DF9CC;\n')
+            'L_001DF8EC:\n    if(ps2::mesh_source::depth_effect::current(c) || ps2::mesh_source::depth_effect::tagged(c))ps2::mesh_source::depth_effect::section(c);\n'
+            '    else ps2::mesh_source::sorted_section(c);\n    goto L_001DF9CC;\n')
     for first,_,_ in SPANS[name]:
         text=once(text,f'L_{first:08X}:\n',f'L_{first:08X}:\n    ps2::mesh_source::authenticate();\n')
     return '#include "at1_mesh_source.hpp"\n'+text

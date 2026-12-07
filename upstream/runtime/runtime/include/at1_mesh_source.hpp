@@ -1,5 +1,6 @@
 #pragma once
 #include "at1_capture_source.hpp"
+#include "at1_effect_depth.hpp"
 #include "at1_projected_source.hpp"
 #include "at1_screen_source.hpp"
 #include "ps2/generated.hpp"
@@ -48,9 +49,9 @@ inline unsigned rgba(const Reg128 &color) {
     for(unsigned i=0;i<4;++i)result|=(color.w[i]&255)<<(8*i);
     return result;
 }
-inline screen_source::Vertex projective(const Reg128 &stq,const Reg128 &color,const Reg128 &position) {
+inline screen_source::Vertex projective(const Reg128 &stq,unsigned tint,const Reg128 &position) {
     screen_source::Vertex out;out.x=position.w[0]&65535;out.y=position.w[1]&65535;
-    out.z=position.w[2]&0xffffff;out.fog=position.w[3]>>4&255;out.rgba=rgba(color);
+    out.z=position.w[2]&0xffffff;out.fog=position.w[3]>>4&255;out.rgba=tint;
     out.s=std::bit_cast<float>(stq.w[0]);out.t=std::bit_cast<float>(stq.w[1]);out.q=std::bit_cast<float>(stq.w[2]);
     return out;
 }
@@ -86,7 +87,7 @@ inline screen_source::Vertex load_vertex(unsigned at) {
 }
 inline void polygon_vertex(Cpu &c) {
     if(c.r[11].w[0]>=4)throw std::runtime_error("Effect polygon exceeds source extent");
-    store_vertex(c.r[29].w[0]+176+40*c.r[11].w[0],projective(c.vu0.vf[4],c.vu0.vf[6],c.vu0.vf[7]));
+    store_vertex(c.r[29].w[0]+176+40*c.r[11].w[0],projective(c.vu0.vf[4],rgba(c.vu0.vf[6]),c.vu0.vf[7]));
 }
 inline void polygon(Cpu &c) {
     const auto count=c.r[17].w[0];
@@ -100,43 +101,244 @@ inline void grid_material(Cpu &c,bool columns) {
     auto draw=textured(scene_source::WorldTopology::strip,0,columns?c.r[23].w[0]:c.r[22].w[0]);
     draw.material_only=true;publish(c,draw);
 }
-inline void grid_pair(Cpu &c,bool columns) {
-    const auto pair=c.r[11].w[0];
-    if(!pair)return;
-    const auto width=c.r[20].w[0],line=c.r[17].w[0];
-    const auto base=address(ld32(address(c.r[30].w[0]+152,4)),32);
-    const auto index=columns?c.r[23].w[0]:c.r[22].w[0];
-    auto draw=textured(scene_source::WorldTopology::triangles,3,index);
-    Reg128 color;ld128(address(c.r[30].w[0]+48,16),color);
-    std::array<screen_source::Vertex,4> points;
-    std::array<bool,4> suppressed{};
-    for(unsigned j=0;j<4;++j) {
-        const auto across=pair-1+j/2,side=j&1;
-        const std::uint64_t element=columns?std::uint64_t(across)*width+line+side:
-                                               std::uint64_t(line+side)*width+across;
-        if(element>(kRamSize-32-base)/32)throw std::runtime_error("Effect grid extent exceeds source RAM");
-        const auto at=base+unsigned(element)*32;
-        Reg128 position,stq;ld128(at,position);ld128(at+16,stq);
-        points[j]=projective(stq,color,position);suppressed[j]=(position.w[3]&32768)!=0;
+// Publish only the pairs reached before the next EE preemption check.
+inline void grid_section(Cpu &c,bool columns) {
+    const unsigned first=c.r[11].w[0];
+    const unsigned width=c.r[20].w[0],line=c.r[17].w[0];
+    const unsigned limit=columns ? c.r[22].w[0] : width;
+    const unsigned cost=columns ? 31u : 30u;
+    if(first>=limit)throw std::runtime_error("Invalid effect grid continuation");
+    const unsigned until_event=unsigned(std::max(c.budget,0))/cost+1;
+    constexpr unsigned max_pairs=screen_source::TriangleRun::max_triangles/2;
+    const unsigned end=first+std::min({limit-first,until_event,max_pairs});
+    const unsigned first_cell=std::max(first,1u);
+    if(first_cell<end) {
+        const auto base=address(ld32(address(c.r[30].w[0]+152,4)),32);
+        Reg128 color;ld128(address(c.r[30].w[0]+48,16),color);
+        const auto tint=rgba(color);
+        screen_source::TriangleRun run;
+        run.topology=screen_source::TriangleRun::Topology::strip;
+        run.grid.reserve(2*(end-first_cell+1));
+        run.grid_tint=tint;
+        bool visible=false;
+        for(unsigned across=first_cell-1;across<end;++across)for(unsigned side=0;side<2;++side) {
+            const std::uint64_t element=columns ? std::uint64_t(across)*width+line+side :
+                                                 (std::uint64_t(line)+side)*width+across;
+            if(element>(kRamSize-32-base)/32)throw std::runtime_error("Effect grid extent exceeds source RAM");
+            const auto at=base+unsigned(element)*32;
+            auto &point=run.grid.emplace_back();
+            std::memcpy(&point,PS2_RAM+at,sizeof point);
+            // A wholly disabled section never looks up a texture or changes
+            // the material latch. The renderer owns individual triangle ADC.
+            if(run.grid.size()>2)visible|=!point.suppresses_triangle();
+        }
+        if(visible) {
+            run.draw=textured(scene_source::WorldTopology::triangles,3,columns ? c.r[23].w[0] : c.r[22].w[0]);
+            authenticate();run.draw.frame=::at1::hud_source::source_frame();
+            const auto submit=screen_source::submit_run.load(std::memory_order_acquire);
+            if(!submit || !submit(c,std::move(run)))throw std::runtime_error("Effect grid strip was not accepted");
+        }
     }
-    // Each completed source pair extends the same strip. These two triangles
-    // preserve its alternating winding and the final/provoking source vertex.
-    if(!suppressed[2]) {draw.vertices[0]=points[0];draw.vertices[1]=points[1];draw.vertices[2]=points[2];publish(c,draw);}
-    if(!suppressed[3]) {draw.vertices[0]=points[2];draw.vertices[1]=points[1];draw.vertices[2]=points[3];publish(c,draw);}
+    set32(c.r[11],end);
+    c.budget-=int((end-first)*cost);
 }
-inline void sorted_triangle(Cpu &c) {
+// The source sorts 156 face records over 81 projected points. Bucket
+// sentinels cost guest time and have no geometry.
+inline screen_source::TriangleRun::Indices sorted_indices(const Cpu &c) {
     const auto node=address(c.r[17].w[0],12),number=ld32(node+8);
     if(number>=156)throw std::runtime_error("Invalid sorted effect triangle");
     const auto source=address(c.r[23].w[0]+number*6,6);
+    screen_source::TriangleRun::Indices indices;
+    for(unsigned i=0;i<indices.size();++i) {
+        const auto index=ld16(source+2*i);
+        if(index>=81)throw std::runtime_error("Invalid effect triangle point");
+        indices[i]=static_cast<std::uint8_t>(index);
+    }
+    return indices;
+}
+
+inline screen_source::Vertex sorted_vertex(const Cpu &c,unsigned index) {
+    const auto xy=address(c.r[19].w[0]+16*index,16);
+    Reg128 color;ld128(address(c.r[20].w[0]+16*index,16),color);
+    return {ld32(xy)&65535u,ld32(xy+4)&65535u,ld32(xy+8),rgba(color)};
+}
+
+// The original frame is observable after the call through both checkpoint
+// RAM and replay. Publish authored face keys independently of its exact stores.
+namespace depth_effect {
+using Mesh=screen_source::DepthMesh;
+constexpr unsigned face_offset=2624,bucket_offset=4496;
+constexpr unsigned old_tag=0x44505448u;
+constexpr unsigned face_table=0x890000-7744;
+static_assert(source_memory_revision::covers_data(source_memory_revision::Proof::effect_mesh,face_table,6*Mesh::faces));
+
+struct Source {
+    std::uint64_t generation{};
+    unsigned stack{},bucket{},visited{},ordinal{};
+    std::array<std::uint16_t,Mesh::faces> keys{};
+    std::array<std::uint8_t,Mesh::buckets> counts{};
+};
+inline Source source;
+inline bool current(const Cpu &c) {
+    return source.generation && source.generation==source_memory_revision::ram_generation && source.stack==c.r[29].w[0];
+}
+// A checkpoint from the earlier private tagged layout can finish that one
+// invocation. Retail and new checkpoints keep the original nodes and links.
+inline bool tagged(const Cpu &c) {return !current(c) && ld32(c.r[29].w[0]+face_offset+4)==old_tag;}
+struct Cache {
+    unsigned stack{};
+    std::uint64_t revision{};
+    std::shared_ptr<const Mesh> mesh;
+};
+inline Cache source_cache;
+inline void begin(const Cpu &c) {
+    source_cache={};
+    source={};
+    source.generation=source_memory_revision::ram_generation;
+    source.stack=c.r[29].w[0];
+}
+inline void note(const Cpu &c,unsigned face,unsigned bucket) {
+    if(current(c)) {
+        source.keys[face]=std::uint16_t(bucket);
+        ++source.counts[bucket];
+    }
+}
+inline void admit_tagged(const Cpu &c,unsigned face,unsigned bucket) {
+    const auto stack=c.r[29].w[0];
+    st32(stack+face_offset+12*face,bucket);
+    const auto count=stack+bucket_offset+8*bucket+4;
+    st32(count,ld32(count)+1);
+}
+inline std::shared_ptr<const Mesh> snapshot(const Cpu &c) {
+    const auto stack=c.r[29].w[0];
+    const auto revision=source_memory_revision::revision(PS2_RAM,source_memory_revision::Proof::effect_mesh);
+    if(revision && source_cache.stack==stack && source_cache.revision==revision && source_cache.mesh)
+        return source_cache.mesh;
+    Mesh::Vertices vertices;
+    Mesh::Faces faces;
+    for(unsigned i=0;i<vertices.size();++i) {
+        const auto point=sorted_vertex(c,i);
+        vertices[i]={point.x,point.y,point.z,point.rgba};
+    }
+    for(unsigned i=0;i<faces.size();++i) {
+        auto &face=faces[i];
+        const auto bucket=current(c) ? source.keys[i] : ld32(stack+face_offset+12*i);
+        if(bucket>=Mesh::buckets)throw std::runtime_error("invalid source depth key");
+        face.bucket=std::uint16_t(bucket);
+        for(unsigned j=0;j<3;++j) {
+            const auto index=ld16(c.r[23].w[0]+6*i+2*j);
+            if(index>=Mesh::points)throw std::runtime_error("invalid depth mesh point");
+            face.points[j]=std::uint8_t(index);
+        }
+    }
+    source_cache={stack,revision,std::make_shared<const Mesh>(std::move(vertices),std::move(faces))};
+    return source_cache.mesh;
+}
+
+inline void section(Cpu &c) {
+    const auto stack=c.r[29].w[0],heads=stack+bucket_offset,ledger=stack+face_offset;
+    const bool canonical=current(c);
+    const auto start_bucket=canonical ? source.bucket : (c.r[17].w[0]-heads)/8;
+    const auto start_visited=canonical ? source.visited : ld32(ledger+20);
+    auto bucket=start_bucket,visited=start_visited;
+    const auto first=canonical ? source.ordinal : ld32(ledger+8);
+    unsigned drawn=0;
+    do {
+        if(bucket>=Mesh::buckets)throw std::runtime_error("invalid depth mesh continuation");
+        const auto count=canonical ? source.counts[bucket] : ld32(heads+8*bucket+4);
+        if(!visited) { // the sentinel is visited before the faces in this bucket
+            c.budget-=4;
+            ++visited;
+        } else {
+            const auto remaining=count+1-visited;
+            const auto step=std::min(remaining,unsigned(std::max(0,c.budget))/54+1);
+            drawn+=step;
+            visited+=step;
+            c.budget-=int(step*54);
+        }
+        if(visited==count+1) {++bucket;visited=0;}
+    } while(bucket<Mesh::buckets && c.budget>=0);
+    if(drawn) {
+        if(first>Mesh::faces || drawn>Mesh::faces-first)throw std::runtime_error("invalid depth mesh range");
+        screen_source::TriangleRun run;
+        run.draw.topology=scene_source::WorldTopology::triangles;
+        run.draw.count=3;run.draw.smooth=true;run.draw.blend=true;run.draw.fixed_uv=false;
+        run.draw.frame=::at1::hud_source::source_frame();
+        run.topology=screen_source::TriangleRun::Topology::depth;
+        run.depth_mesh=snapshot(c);run.first_face=first;run.face_count=drawn;
+        authenticate();
+        const auto submit=screen_source::submit_run.load(std::memory_order_acquire);
+        if(!submit || !submit(c,std::move(run)))throw std::runtime_error("depth mesh range was not accepted");
+    }
+    auto node=bucket==Mesh::buckets ? 0u : heads+8*bucket;
+    if(canonical) {
+        source.bucket=bucket;source.visited=visited;source.ordinal=first+drawn;
+        // Only the exact next-node address is observable at the suspension.
+        // Completed buckets need no face traversal. Resume within the current
+        // bucket from the previously exposed guest cursor.
+        if(node && visited) {
+            auto links=visited;
+            if(start_bucket==bucket) {node=c.r[17].w[0];links-=start_visited;}
+            while(links--)node=ld32(node);
+        }
+    } else {
+        st32(ledger+8,first+drawn);
+        st32(ledger+20,visited);
+    }
+    set32(c.r[17],node);
+    if(!node){source_cache={};source.generation=0;}
+    c.budget+=2; // 1DF9CC executes the final loop tail and preemption test.
+}
+} // namespace depth_effect
+
+inline void sorted_section(Cpu &c) {
+    // 12EC28 links 1024 eight-byte bucket heads. 1DF818 inserts at
+    // most 156 twelve-byte faces into that chain.
+    constexpr unsigned buckets=1024,max_faces=156;
+    std::array<screen_source::TriangleRun::Indices,max_faces> faces;
+    unsigned count=0;
+    for(unsigned nodes=1;;++nodes) {
+        c.budget-=2;
+        if(c.r[15].d[0]) {
+            faces[count++]=sorted_indices(c);
+            c.budget-=50;
+        }
+        set32(c.r[17],ld32(c.r[17].w[0]));
+        // The original loop tail charges two cycles, reads the next flag,
+        // then checks for preemption. Leave this last tail to the AOT body.
+        if(!c.r[17].d[0] || c.budget<2 || count==max_faces || nodes==buckets+max_faces)break;
+        c.budget-=2;
+        set32(c.r[15],ld32(c.r[17].w[0]+4));
+    }
+    if(!count)return;
     screen_source::Draw draw;draw.topology=scene_source::WorldTopology::triangles;
     draw.count=3;draw.smooth=true;draw.blend=true;draw.fixed_uv=false;
-    for(unsigned i=0;i<3;++i) {
-        const auto index=std::int16_t(ld16(source+2*i));
-        if(index<0 || index>=81)throw std::runtime_error("Invalid effect triangle point");
-        const auto xy=address(c.r[19].w[0]+16*unsigned(index),16);
-        Reg128 color;ld128(address(c.r[20].w[0]+16*unsigned(index),16),color);
-        auto &v=draw.vertices[i];v.x=ld32(xy)&65535;v.y=ld32(xy+4)&65535;v.z=ld32(xy+8);v.rgba=rgba(color);
+    if(count==1) {
+        for(unsigned i=0;i<3;++i)draw.vertices[i]=sorted_vertex(c,faces[0][i]);
+        publish(c,draw);
+        return;
     }
-    publish(c,draw);
+    screen_source::TriangleRun run;
+    run.topology=screen_source::TriangleRun::Topology::indexed;
+    run.draw=std::move(draw);
+    run.vertices.reserve(std::min(81u,3*count));
+    run.indices.reserve(count);
+    std::array<std::uint8_t,81> remap;
+    remap.fill(0xff);
+    for(unsigned i=0;i<count;++i) {
+        auto face=faces[i];
+        for(auto &source:face) {
+            auto &slot=remap[source];
+            if(slot==0xff) {
+                slot=static_cast<std::uint8_t>(run.vertices.size());
+                run.vertices.push_back(sorted_vertex(c,source));
+            }
+            source=slot;
+        }
+        run.indices.push_back(face);
+    }
+    authenticate();run.draw.frame=::at1::hud_source::source_frame();
+    const auto submit=screen_source::submit_run.load(std::memory_order_acquire);
+    if(!submit || !submit(c,std::move(run)))throw std::runtime_error("Sorted effect triangles were not accepted");
 }
 } // namespace ps2::mesh_source

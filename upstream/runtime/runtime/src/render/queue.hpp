@@ -6,11 +6,12 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <type_traits>
 
 namespace ps2::renderer::queue {
 
-enum Type : std::uint32_t { kReset, kSoftReset, kVblank, kPresent, kState, kFlush, kNativeUi, kAuthoredScene, kWorldScene, kWorldRetire, kNativeDialogue, kNativeCapture, kImageRetire, kRestoreDisplay };
+enum Type : std::uint32_t { kReset, kSoftReset, kVblank, kPresent, kState, kFlush, kNativeUi, kAuthoredScene, kWorldScene, kWorldRetire, kNativeDialogue, kNativeCapture, kImageRetire, kRestoreDisplay, kScreenPrimitive, kTypeCount };
 
 enum class Role { Emulation, Render };
 
@@ -41,6 +42,10 @@ struct Message {
 // (or a producer waiting for space) is woken through a flag the other side checks after each publish (a Dekker pair of seq_cst
 // operations: one locked instruction per publish, none per pop).
 class Ring {
+    struct Clock {
+        std::uint64_t revision{};
+        std::uint32_t frame{};
+    };
 public:
 #ifdef _WIN32
     Ring();
@@ -48,7 +53,43 @@ public:
 #endif
     void start(std::size_t slots = 4096);
     bool active() const { return capacity_ != 0; }
-    bool empty() const { return head_.load(std::memory_order_acquire) == tail_.load(std::memory_order_acquire); }  // everything published is done (a message is popped after its work)
+    std::size_t capacity() const noexcept { return capacity_; }
+    // Side storage indexed by the FIFO shares its publication and retirement.
+    // The producer must fill the reserved slot before publishing the marker.
+    std::size_t deferred_slot(std::uint64_t receipt) const noexcept { return (receipt-1)&mask_; }
+    std::size_t front_slot() const noexcept { return read_&mask_; }
+    std::uint64_t front_sequence() const noexcept { return consumer_position_; }
+    bool empty() const {
+        return head_.load(std::memory_order_acquire) == tail_.load(std::memory_order_acquire) &&
+               clock_.load(std::memory_order_acquire) == clock_done_.load(std::memory_order_acquire) &&
+               pictures_.load(std::memory_order_acquire) == pictures_done_.load(std::memory_order_acquire);
+    }
+    // Producer only. Includes held messages that the consumer cannot see yet.
+    std::uint64_t producer_position() const noexcept { return producer_position_; }
+    // The game clock closes the current work prefix. Every subsequent operation
+    // inherits the clock, even if all command slots were occupied at the edge.
+    void publish_vblank(std::uint32_t frame);
+    // The render owner applies one frontier flush and preserves each elapsed
+    // interval for consumers with per-refresh budgets.
+    std::uint64_t vblank_intervals() const noexcept {
+        return serving_clock_ ? (serving_clock_->revision-clock_seen_)/2 : 1;
+    }
+
+    // A source seal observes the ordered work prefix at the current write
+    // position. It has its own lifetime until the renderer finishes that source.
+    struct Picture {
+        Picture(std::uint32_t frame, std::uint32_t flags) : header{kPresent, 0, frame, flags} {}
+        virtual ~Picture() = default;
+        const Header header;
+    private:
+        friend class Ring;
+        Clock clock;
+        std::uint64_t after_work{};
+    };
+    void seal(std::unique_ptr<Picture> picture);
+    Picture *front_picture() const noexcept {
+        return serving_picture_;
+    }
     void post(Message message);
     // Reserve the ordered marker for a producer-owned run. Its payload can
     // be extended only while the marker remains the newest unpublished write.
@@ -56,6 +97,8 @@ public:
     bool can_extend(std::uint64_t receipt) const noexcept {
         return receipt && receipt==write_ && receipt!=published_;
     }
+    // Relabel the newest empty, unpublished marker and optionally attach a payload.
+    [[nodiscard]] bool replace_deferred(std::uint64_t receipt,Message message) noexcept;
     // Append an object ID to the newest producer-owned retirement marker.
     bool append_image_retirement(std::uint64_t receipt,std::uint64_t object) noexcept;
     void finish_deferred(std::uint64_t receipt) {
@@ -88,12 +131,19 @@ public:
 private:
     static constexpr std::uint64_t kBatchMessages = 512;
     struct Slot {
+        Clock clock;
         Header header;
         std::array<std::uint8_t, Message::max_payload> payload;
     };
     template<bool WaitForSpace, bool Defer = false>
     bool put(Message message);
     void publish();
+    bool boundary_pending() const noexcept {
+        if (!active()) return false;
+        const auto revision=clock_.load(std::memory_order_acquire);
+        return (!(revision&1) && revision!=clock_seen_) ||
+               pictures_.load(std::memory_order_acquire)!=consumed_pictures_;
+    }
     void wait_for_space(std::uint64_t until_tail);
     void wake_producer();
     void notify_consumer(std::uint32_t waiting);
@@ -102,15 +152,28 @@ private:
     std::unique_ptr<DeadlineWait> deadline_wait_;
 #endif
 
+    // Source receipts own their observations independently of the number of
+    // commands submitted between refreshes. Each receipt points at the ordered
+    // work frontier it observes. N commands have at most N+1 distinct prefixes.
+    std::unique_ptr<std::unique_ptr<Picture>[]> source_history_;
     std::unique_ptr<Slot[]> buffer_;
     std::uint64_t capacity_ = 0, mask_ = 0;
     // the producer's own line: where it writes next, what it last published, the tail it last read
     alignas(64) std::uint64_t write_ = 0, published_ = 0, tail_seen_ = 0;
+    Clock producer_clock_;
+    std::uint64_t sealed_pictures_ = 0, producer_position_ = 0;
+    std::size_t source_write_ = 0;
     bool holding_ = false;
+    std::uint64_t source_retired_seen_ = 0;
     // the consumer's own line: where it reads next, the head it last read
     alignas(64) std::uint64_t read_ = 0, head_seen_ = 0;
-    alignas(64) std::atomic<std::uint64_t> head_{0};
-    alignas(64) std::atomic<std::uint64_t> tail_{0};
+    std::uint64_t clock_seen_ = 0, consumed_pictures_ = 0, consumer_position_ = 0;
+    std::optional<Clock> serving_clock_;
+    std::size_t source_read_ = 0;
+    Picture *serving_picture_ = nullptr;
+    alignas(64) std::atomic<std::uint64_t> head_{0}, clock_{0}, pictures_{0};
+    std::atomic<std::uint32_t> clock_frame_{0};
+    alignas(64) std::atomic<std::uint64_t> tail_{0}, clock_done_{0}, pictures_done_{0};
     // The consumer's sleep: 1 selects the ordinary ticket wait, 2 a precise
     // deadline/event wait. Both use the same posted_ ticket and wake protocol.
     alignas(64) std::atomic<std::uint32_t> posted_{0}, consumer_waiting_{0};

@@ -17,7 +17,7 @@
 #include "at1_window_ui.hpp"
 
 namespace at1::hd { struct Image; }
-namespace ps2::at1_tim2_transfer { struct SourceIdentity; struct Upload; }
+namespace ps2::at1_tim2_transfer { struct Publications; struct SourceIdentity; struct Upload; }
 namespace at1::surface_resources { struct Turn; }
 namespace at1::display_resources { struct Turn; struct CaptureSpan; }
 namespace ps2::state { class Stream; }
@@ -60,6 +60,7 @@ bool init(Mode m, const SurfaceTarget *target = nullptr);
 // Render owner after producers stop; also registered after Vulkan startup.
 void shutdown() noexcept;
 void draw(const State &s, const Vertex *v, int count, const at1::hud_source::TextureSource &image, std::uint32_t sample_u=0);
+void publish_band_image(const ::at1::display_resources::BandImage &);
 void draw_raster_band(const State &,const Vertex *,const ::at1::display_resources::RasterBand &);
 std::optional<scene_source::RoomViewport> room_viewport(const Context &);
 // Direct, ordered source object: transforms/camera never rebuild local vertices.
@@ -89,7 +90,8 @@ void upload_surface_rgb24(std::uint64_t resource,unsigned width,unsigned height,
                           ::at1::display_resources::RasterLease raster={});
 void upload_surface_pixels(std::uint64_t resource,unsigned width,unsigned height,
                            std::shared_ptr<const std::vector<std::uint32_t>> pixels,bool surround,
-                           ::at1::display_resources::RasterLease raster);
+                           ::at1::display_resources::RasterLease raster,
+                           ::at1::display_resources::RasterGrid grid=::at1::display_resources::RasterGrid::physical);
 void retire_images(std::span<const std::uint64_t> objects);
 inline void retire_images(std::uint64_t object) {retire_images({&object,1});}
 void publish_display(const ::at1::display_resources::Turn &);
@@ -97,10 +99,16 @@ void publish_surface(const ::at1::surface_resources::Turn &);
 void restore_display(const ::at1::display_resources::Turn *);
 ::at1::display_resources::CapturedTiles capture_span(const ::at1::display_resources::CaptureSpan &);
 bool select_palette(const scene_source::PaletteSource &);
-void image_state(ps2::state::Stream &);
+void image_state(ps2::state::Stream &,at1_tim2_transfer::Publications *receipts=nullptr,
+                 bool (*legacy)(const at1_tim2_transfer::Upload &)=nullptr);
 void surface_state(ps2::state::Stream &);
 enum class SourceProgress { complete, more, waiting_worker, waiting_gpu };
-SourceProgress flush_until(std::chrono::steady_clock::time_point deadline);
+// The FIFO head retains its selected source across visual deadlines and credit waits.
+SourceProgress capture_span_until(const ::at1::display_resources::CaptureSpan &,
+                                  ::at1::display_resources::RasterLease &selected,
+                                  ::at1::display_resources::CapturedTiles &,
+                                  std::chrono::steady_clock::time_point deadline);
+SourceProgress flush_until(std::chrono::steady_clock::time_point deadline,std::uint64_t intervals=1);
 void flush();
 void wait_idle();
 bool display(const DisplaySource &src, std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height);

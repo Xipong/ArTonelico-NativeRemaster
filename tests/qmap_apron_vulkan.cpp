@@ -1225,7 +1225,7 @@ void world_qmap_motion_regression(float x_scale,std::uint64_t first,bool world_f
     ApronWorldOwner owner;
     const auto layout=authored_scene::layout.load();
     const auto room=affine ? std::make_shared<RoomVisibility>(
-        std::array{RoomBounds::placement(*geometry,source(0).anchor)}) : nullptr;
+        std::vector<RoomPlacement>{{{0,0,geometry},source(0).anchor}}) : nullptr;
     const auto frame=[&](std::uint64_t token,const Qmap &q,bool claimed,double time=0,ApronWorldOwner *control_owner=nullptr) {
         auto &author=control_owner ? *control_owner : owner;
         hw::scene_visual_audit(token);

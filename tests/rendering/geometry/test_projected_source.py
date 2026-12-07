@@ -66,7 +66,7 @@ def projected(tmp_path_factory):
     return binary,elf
 
 
-@pytest.mark.parametrize('case',['shapes','resources','suspend','guards'])
+@pytest.mark.parametrize('case',['shapes','resources','suspend','stq','guards'])
 def test_projected_source(projected,case):
     binary,elf=projected
     result=subprocess.run([binary,elf,case],capture_output=True,text=True,timeout=30)

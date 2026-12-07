@@ -67,7 +67,22 @@ public:
         return it==addresses_.end() ? nullptr : at(it->second);
     }
 
+    // The registry owns geometry across all camera samples and all traversals.
+    // Only membership changes publish a new directory. An in-flight traversal
+    // can keep the previous directory through retire, checkpoint or replacement.
+    [[nodiscard]] const std::shared_ptr<const at1_geometry::WorldRoomDirectory> &visual_directory() const {
+        if(!visual_directory_) {
+            auto directory=std::make_shared<at1_geometry::WorldRoomDirectory>(size());
+            for(unsigned i=0;i<size();++i)
+                if(!rooms_[i].qmap.segments.empty())
+                    (*directory)[i]=rooms_[i].qmap.segments.front().room;
+            visual_directory_=std::move(directory);
+        }
+        return visual_directory_;
+    }
+
     void clear() {
+        visual_directory_.reset();
         rooms_.clear();
         groups_.clear();
         addresses_.clear();
@@ -105,6 +120,7 @@ public:
                 std::erase(group->second,index);
                 if(group->second.empty())groups_.erase(group);
             }
+            visual_directory_.reset();
             rooms_[index]={};
             indexed_=false;
         }
@@ -333,6 +349,7 @@ private:
         for(unsigned section=0;section<room.qmap.segments.size();++section)
             for(const auto &binding:room.qmap.segments[section].textures)
                 qmap_textures_[binding.texture].emplace_back(index,section);
+        visual_directory_.reset();
         rooms_.push_back(std::move(room));
         indexed_=false;
     }
@@ -360,6 +377,7 @@ private:
         indexed_=true;
     }
 
+    mutable std::shared_ptr<const at1_geometry::WorldRoomDirectory> visual_directory_;
     std::vector<Room> rooms_;
     std::unordered_map<unsigned,unsigned> addresses_;
     std::map<std::int16_t,std::vector<unsigned>> groups_;

@@ -3,7 +3,7 @@
 #include <array>
 #include <algorithm>
 #include <atomic>
-#include "at1_scene_source.hpp"
+#include "at1_room_visibility.hpp"
 #include "ps2/ram_address.hpp"
 #include "scene_registry_revision.hpp"
 #include <bit>
@@ -13,6 +13,8 @@
 #include <cstring>
 #include <functional>
 #include <initializer_list>
+#include <iterator>
+#include <limits>
 #include <memory>
 #include <span>
 #include <stdexcept>
@@ -28,23 +30,134 @@ namespace ps2::at1_geometry {
 // returning; immutable geometry remains shared across source frames.
 using WorldSubmit=bool (*)(Cpu &,unsigned,const scene_source::WorldDraw &);
 inline std::atomic<WorldSubmit> world_submit{};
-// A batch contains consecutive draws with no ordered source operation
-// between them. The renderer takes ownership of that ordered interval.
-using WorldBatchSubmit=bool (*)(Cpu &,unsigned,std::vector<scene_source::WorldDraw> &&);
+// The decoded Shape owns mesh topology. One live node contributes its pose,
+// camera, animation and the material/program changes at exact mesh ordinals.
+inline constexpr unsigned world_model_block_rows=256;
+// ModelRoster and the dynamic Shape writer both split large parts at this
+// boundary. Keep only the block's actual storage when a builder overreserved.
+template<class Row>
+std::vector<Row> seal_model_block(std::vector<Row> rows) {
+    if(rows.empty() || rows.size()>world_model_block_rows)throw std::invalid_argument("invalid HiP block extent");
+    if(rows.capacity()>world_model_block_rows)
+        return {std::make_move_iterator(rows.begin()),std::make_move_iterator(rows.end())};
+    return rows;
+}
+struct WorldModelMeshes {
+    struct Mesh {
+        std::uint64_t resource;
+        std::shared_ptr<const scene_source::WorldGeometry> geometry;
+        unsigned primitive;
+    };
+    static constexpr unsigned capacity=world_model_block_rows;
+    const unsigned first;
+    const std::uint64_t lifetime;
+    const std::vector<Mesh> rows;
+    WorldModelMeshes(unsigned start,std::uint64_t version,std::vector<Mesh> input)
+        : first(start),lifetime(version),rows(seal_model_block(std::move(input))) {
+        if(!lifetime ||
+           first>std::numeric_limits<unsigned>::max()-rows.size() ||
+           !std::ranges::all_of(rows,[](const Mesh &mesh) {
+               return mesh.resource && (!mesh.geometry || scene_source::valid_lease(*mesh.geometry));
+           }))throw std::invalid_argument("invalid HiP mesh block");
+    }
+};
+struct WorldModelBatch {
+    struct Span {
+        unsigned first,end; // first local mesh, exclusive cumulative number of submitted rows
+        std::shared_ptr<const scene_source::WorldModelState> program;
+        std::shared_ptr<const scene_source::WorldMaterial> material; // first row only
+    };
+private:
+    std::shared_ptr<const WorldModelMeshes> meshes_;
+    std::vector<Span> spans_;
+    unsigned count_{};
+    bool geometry_{},material_only_{};
+public:
+    WorldModelBatch()=default;
+    WorldModelBatch(WorldModelBatch &&) noexcept=default;
+    WorldModelBatch &operator=(WorldModelBatch &&) noexcept=default;
+    WorldModelBatch(std::shared_ptr<const WorldModelMeshes> meshes,unsigned owner,unsigned common,unsigned node,
+                   const scene_source::Camera &view,const scene_source::Matrix &pose,
+                   std::shared_ptr<const scene_source::WorldAnimation> clip)
+        : meshes_(std::move(meshes)),record(owner),attributes(common),joint(node),
+          camera(view),model(pose),animation(std::move(clip)) {}
+    bool uses(const std::shared_ptr<const WorldModelMeshes> &block) const noexcept {return meshes_==block;}
+    unsigned size() const noexcept {return meshes_ ? count_ : 0;}
+    const auto &mesh_block() const noexcept {return meshes_;}
+    bool has_geometry() const noexcept {return geometry_;}
+    bool has_material_only() const noexcept {return material_only_;}
+    const std::vector<Span> &spans() const noexcept {return spans_;}
+    unsigned record{},attributes{},joint{};
+    scene_source::Camera camera;
+    scene_source::Matrix model;
+    std::shared_ptr<const scene_source::WorldAnimation> animation;
+
+    void append(unsigned ordinal,const std::shared_ptr<const scene_source::WorldModelState> &program,
+                const std::shared_ptr<const scene_source::WorldMaterial> &material) {
+        if(!meshes_ || count_==WorldModelMeshes::capacity || ordinal<meshes_->first)
+            throw std::out_of_range("HiP model batch extent");
+        const auto local=ordinal-meshes_->first;
+        const auto &mesh=meshes_->rows.at(local);
+        if(!mesh.geometry && !material)throw std::invalid_argument("empty HiP model row");
+        const auto begin=spans_.size()<2 ? 0 : spans_[spans_.size()-2].end;
+        if(!spans_.empty() && !material && spans_.back().program==program &&
+           spans_.back().first+count_-begin==local) {
+            spans_.back().end=count_+1;
+        } else {
+            // Some standard libraries grow a 211-slot vector to 316. Pin the
+            // final reservation to the authenticated 256-row block extent.
+            if(spans_.size()==spans_.capacity() && spans_.capacity()>WorldModelMeshes::capacity/2)
+                spans_.reserve(WorldModelMeshes::capacity);
+            spans_.push_back({local,count_+1,mesh.geometry ? program : nullptr,material});
+        }
+        ++count_;
+        if(mesh.geometry)geometry_=true;
+        else material_only_=true;
+    }
+    [[nodiscard]] scene_source::WorldDraw operator[](unsigned index) const {
+        if(index>=size())throw std::out_of_range("HiP model draw index");
+        const auto span=std::upper_bound(spans_.begin(),spans_.end(),index,
+            [](unsigned i,const Span &s){return i<s.end;});
+        const auto offset=index-(span==spans_.begin() ? 0 : std::prev(span)->end);
+        const auto ordinal=span->first+offset;
+        const auto &mesh=meshes_->rows[ordinal];
+        scene_source::WorldDraw draw;
+        draw.resource=mesh.resource;
+        draw.instance=(std::uint64_t(record)<<32)|(meshes_->first+ordinal+1);
+        draw.lifetime=meshes_->lifetime;
+        draw.frame=camera.sample;
+        if(!offset)draw.material=span->material;
+        if(mesh.geometry) {
+            draw.geometry=mesh.geometry;draw.space=scene_source::WorldSpace::world;
+            draw.model=model;draw.animation=animation;draw.animation_joint=joint;
+            draw.source.version=scene_source::qmap_version;draw.source.kind=scene_source::qmap_quad;
+            draw.source.camera=camera;draw.prim=mesh.primitive|attributes;
+            draw.program=span->program;
+        } else draw.material_only=true;
+        return draw;
+    }
+};
+using WorldBatchSubmit=bool (*)(Cpu &,unsigned,WorldModelBatch &&);
 inline std::atomic<WorldBatchSubmit> world_batch_submit{};
 // Unlike a field roster, an ordered World batch can inherit the previous
 // material binding or contain material-only rows.
 class WorldBatchLease {
 public:
     using Draws=std::vector<std::shared_ptr<const scene_source::WorldDraw>>;
-    explicit WorldBatchLease(Draws draws) : draws_(std::move(draws)) {
-        if(draws_.empty() || !std::ranges::all_of(draws_,[](const auto &draw) {
-            return draw && scene_source::valid(*draw);
-        }))throw std::invalid_argument("invalid retained World batch");
+    explicit WorldBatchLease(Draws draws) : draws_(seal_model_block(std::move(draws))) {
+        for(const auto &draw:draws_) {
+            if(!draw || !scene_source::valid(*draw))throw std::invalid_argument("invalid retained World batch");
+            if(draw->program || draw->material)++parameter_rows_;
+            if(draw->animation)has_animation_=true;
+        }
     }
     const Draws &draws() const noexcept {return draws_;}
+    unsigned parameter_rows() const noexcept {return parameter_rows_;}
+    bool has_animation() const noexcept {return has_animation_;}
 private:
     Draws draws_;
+    unsigned parameter_rows_{};
+    bool has_animation_{};
 };
 using WorldRetainedSubmit=bool (*)(Cpu &,unsigned,const std::shared_ptr<const WorldBatchLease> &,
                                    const scene_source::Camera &,std::uint64_t frame);
@@ -66,23 +179,46 @@ using WorldPlacementBatchSubmit=bool (*)(Cpu &,unsigned,
     const std::shared_ptr<const WorldPlacementRoster> &,
     const std::shared_ptr<const scene_source::Camera> &,std::uint64_t frame);
 inline std::atomic<WorldPlacementBatchSubmit> world_placement_batch_submit{};
-// Type-29 room order never changes while its material bindings can. Each
-// texture owns its draws in one immutable allocation; queued versions share
-// the authored order and untouched groups, not a copied pointer per tile.
+// Geometry and source order belong to the room lifetime. Rebinding one
+// texture publishes only its values; queued draws retain their own version.
+using WorldRoomSegments=std::vector<std::shared_ptr<const scene_source::RoomVisibility>>;
+using WorldRoomDirectory=std::vector<std::shared_ptr<const WorldRoomSegments>>;
 struct WorldRoomRoster {
-    struct Slot { unsigned binding, member; };
-    using Order=std::vector<Slot>;
-    using Group=std::vector<scene_source::WorldDraw>;
-    std::shared_ptr<const Order> order;
-    std::vector<std::shared_ptr<const Group>> bindings;
+    struct Binding {
+        std::uint64_t tex0;
+        scene_source::ImageSource image;
+        scene_source::PaletteSource palette;
+    };
+    std::shared_ptr<const scene_source::RoomVisibility> room;
+    std::vector<std::optional<Binding>> bindings;
+    std::shared_ptr<const WorldRoomSegments> segments;
+    unsigned segment{};
 
-    [[nodiscard]] std::size_t size() const noexcept {return order->size();}
-    [[nodiscard]] const scene_source::WorldDraw &operator[](std::size_t i) const noexcept {
-        const auto slot=(*order)[i];
-        return (*bindings[slot.binding])[slot.member];
+    [[nodiscard]] std::size_t size() const noexcept {return room->size();}
+    static scene_source::WorldDraw placement(const scene_source::RoomPlacement &p,const Binding &binding) {
+        scene_source::WorldDraw draw;
+        draw.geometry=p.mesh.geometry;
+        draw.resource=p.mesh.resource;
+        draw.lifetime=p.mesh.lifetime;
+        draw.instance=p.instance;
+        draw.prim=p.primitive;
+        draw.source.version=scene_source::qmap_version;
+        draw.source.kind=p.kind;
+        draw.source.anchor=p.anchor;
+        draw.tint=(draw.tint&0xffffffu)|(unsigned(p.alpha)<<24);
+        draw.atlas_cell=p.atlas_cell;
+        draw.tex0=binding.tex0;
+        draw.image_source=binding.image;
+        draw.palette_source=binding.palette;
+        return draw;
+    }
+    [[nodiscard]] scene_source::WorldDraw operator[](std::size_t i) const {
+        const auto &p=room->placement(i);
+        return placement(p,bindings[p.binding].value());
     }
 };
-using WorldRoomSubmit=bool (*)(Cpu &,const std::shared_ptr<const WorldRoomRoster> &,
+using WorldRoomSubmit=bool (*)(Cpu &,const std::shared_ptr<const WorldRoomDirectory> &,unsigned room,
+    const std::shared_ptr<const WorldRoomRoster> &,
     const std::shared_ptr<const scene_source::Camera> &,unsigned,unsigned,const scene_source::WorldRoomView &);
 inline std::atomic<WorldRoomSubmit> world_room_submit{};
 using WorldActorSubmit=bool (*)(Cpu &,unsigned,const std::shared_ptr<const WorldPlacementRoster> &,

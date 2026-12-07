@@ -33,6 +33,7 @@ int run(std::size_t capacity, std::uint32_t messages, std::uint32_t seed) {
     std::thread consumer([&] {
         std::mt19937 rng(seed * 7 + 1);
         std::uint32_t expect = 0;
+        bool expect_seal = true, expect_clock = true;
         while (expect < messages) {
             Header h;
             const std::uint8_t *payload = nullptr;
@@ -47,6 +48,21 @@ int run(std::size_t capacity, std::uint32_t messages, std::uint32_t seed) {
                 }
                 continue;
             }
+            // Each clock and picture belongs to the exact preceding work
+            // prefix, including when either thread has lapped the storage.
+            if (expect % 137 == 0 && expect_seal) {
+                if (h.type != kPresent || h.arg0 != expect || !ring.front_picture()) std::abort();
+                ring.pop();
+                expect_seal = false;
+                continue;
+            }
+            if (expect % 137 == 0 && expect_clock) {
+                if (h.type != kVblank || h.arg0 != expect) std::abort();
+                ring.pop();
+                expect_clock = false;
+                continue;
+            }
+            expect_clock = expect_seal = true;
             const std::uint32_t n = h.arg0, bytes = h.bytes;
             const unsigned expected_bytes = n % 3 == 2 ? Message::max_payload : n % 3 == 1 ? 16 : 0;
             bool ok = bytes == expected_bytes && n == expect && h.type == static_cast<std::uint32_t>(kWorldScene) + (n % 3) && h.arg1 == (n ^ 0x5A5A5A5Au);
@@ -70,6 +86,10 @@ int run(std::size_t capacity, std::uint32_t messages, std::uint32_t seed) {
     std::array<std::uint8_t, 16> ticket;
     std::array<std::uint8_t, Message::max_payload> picture;
     for (std::uint32_t n = 0; n < messages; ++n) {
+        if (n % 137 == 0) {
+            ring.seal(std::make_unique<Ring::Picture>(n, 0));
+            ring.publish_vblank(n);
+        }
         if (rng() % 64 == 0) ring.hold();
         const auto type = static_cast<Type>(kWorldScene + n % 3);
         const auto stamp = n ^ 0x5A5A5A5Au;
@@ -94,6 +114,58 @@ int run(std::size_t capacity, std::uint32_t messages, std::uint32_t seed) {
     std::printf("ring %zu slots, %u messages: %u wrong, %llu consumer sleeps, %llu lost wake-ups\n", capacity, messages, errors.load(),
                 static_cast<unsigned long long>(sleeps.load()), static_cast<unsigned long long>(lost.load()));
     return errors.load() || lost.load() ? 1 : 0;
+}
+
+// Source publication must finish while the graphics owner is completely
+// stopped at a full work FIFO. Both exact requested images belong to the
+// same work prefix, with a distinct observable clock before each.
+void check_source_frontier() {
+    Ring ring;
+    ring.start(2);
+    ring.post({kWorldScene,1,0});
+    ring.post({kWorldScene,2,0});
+    std::atomic<bool> published{};
+    std::thread ee([&] {
+        for (auto frame : {1927u,1928u}) {
+            ring.publish_vblank(frame);
+            ring.seal(std::make_unique<Ring::Picture>(frame,frame+1));
+        }
+        published.store(true,std::memory_order_release);
+    });
+    const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(2);
+    while (!published.load(std::memory_order_acquire)) {
+        if (std::chrono::steady_clock::now()>=deadline) std::abort();
+        std::this_thread::yield();
+    }
+    ee.join();
+    Header h;
+    const std::uint8_t *payload;
+    for (auto value : {1u,2u}) {
+        if (!ring.peek(h,payload) || h.type!=kWorldScene || h.arg0!=value) std::abort();
+        ring.pop();
+    }
+    for (auto frame : {1927u,1928u}) {
+        if (!ring.peek(h,payload) || h.type!=kVblank || h.arg0!=frame || ring.vblank_intervals()!=1) std::abort();
+        ring.pop();
+        if (!ring.peek(h,payload) || h.type!=kPresent || h.arg0!=frame) std::abort();
+        auto *receipt=ring.front_picture();
+        if (!ring.peek(h,payload) || ring.front_picture()!=receipt || receipt->header.arg1!=frame+1) std::abort();
+        ring.pop();
+    }
+    if (!ring.empty() || ring.peek(h,payload)) std::abort();
+
+    // Exact captures can fill their own bounded history without a single
+    // draw. Check reuse, wake-up, and wrap on the independent source cursor.
+    std::thread source([&] {
+        for (unsigned n=0;n<10000;++n) ring.seal(std::make_unique<Ring::Picture>(n,n+1));
+    });
+    for (unsigned n=0;n<10000;++n) {
+        while (!ring.peek(h,payload)) ring.wait_for_work(100);
+        if (h.type!=kPresent || h.arg0!=n || ring.front_picture()->header.arg1!=n+1) std::abort();
+        ring.pop();
+    }
+    source.join();
+    if (!ring.empty()) std::abort();
 }
 
 int check_pressure_journal() {
@@ -129,6 +201,7 @@ int check_pressure_journal() {
 }  // namespace
 
 int main() {
+    check_source_frontier();
     int failed = check_pressure_journal();
     failed |= run(64, 2000000, 1);
     failed |= run(256, 2000000, 2);

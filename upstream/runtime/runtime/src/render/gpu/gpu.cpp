@@ -18,6 +18,7 @@
 #include "at1_tim2_transfer.hpp"
 #include "at1_display_resources.hpp"
 #include "at1_native_capture.hpp"
+#include "at1_projected_strip.hpp"
 #include "native_capture_readback.hpp"
 #include "ps2/state.hpp"
 #include "overlay.hpp"
@@ -560,23 +561,27 @@ void restart() {
 }
 // One line per block: wall ms a vblank, the thread's processor ms a vblank (GetThreadTimes / CLOCK_THREAD_CPUTIME_ID), and per kind of call
 // "wall/processor ms (calls)" a vblank; the processor part only for the calls that may wait. Own work = thread processor ms - the calls' processor ms.
-void frame() {
+void frame(std::uint64_t intervals) {
     if (!g_on) return;
-    ++g_frames;
-    if (g_frames <= g_every) {  // the first block only starts the clock: start-up and warm-up are left out
-        if (g_frames == g_every) ticks_per_ns(), restart();
+    static bool warmed=false;
+    g_frames+=intervals;
+    if (g_frames < g_every) return;
+    const auto count=std::exchange(g_frames,0);
+    if (!warmed) {
+        warmed=true;
+        ticks_per_ns();
+        restart();
         return;
     }
-    if (g_frames % g_every) return;
-    const double f = g_every, wall = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - g_since).count() / f;
+    const double f = static_cast<double>(count), wall = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - g_since).count() / f;
     const double thread = (ps2::hitch::thread_cpu_ms() - g_cpu_since) / f, rate = ticks_per_ns();
     double sum = 0, sum_cpu = 0;
     for (int k = 0; k < kKinds; ++k) {
         sum += static_cast<double>(g_ns[k]) / 1e6 / f;
         sum_cpu += kClocked[k] ? static_cast<double>(g_cpu[k]) / rate / 1e6 / f : static_cast<double>(g_ns[k]) / 1e6 / f;
     }
-    std::fprintf(stderr, "[vulkan-time] %u vblanks: %.2f ms a vblank, thread processor %.2f ms, in vulkan %.3f ms (processor %.3f), own work %.2f ms, %.1f submits, %.0f KiB written;",
-                 g_every, wall, thread, sum, sum_cpu, thread - sum_cpu, static_cast<double>(g_submits) / f, static_cast<double>(g_bytes) / 1024.0 / f);
+    std::fprintf(stderr, "[vulkan-time] %llu vblanks: %.2f ms a vblank, thread processor %.2f ms, in vulkan %.3f ms (processor %.3f), own work %.2f ms, %.1f submits, %.0f KiB written;",
+                 static_cast<unsigned long long>(count), wall, thread, sum, sum_cpu, thread - sum_cpu, static_cast<double>(g_submits) / f, static_cast<double>(g_bytes) / 1024.0 / f);
     for (int k = 0; k < kKinds; ++k) {
         if (!g_calls[k]) continue;
         if (kClocked[k]) std::fprintf(stderr, " %s %.3f/%.3f ms (%.1f),", kName[k], static_cast<double>(g_ns[k]) / 1e6 / f, static_cast<double>(g_cpu[k]) / rate / 1e6 / f, static_cast<double>(g_calls[k]) / f);
@@ -742,6 +747,13 @@ struct Range {
 
 namespace owned_image=hw::native_image;
 owned_image::Registry g_native_images;
+// One ordered descriptor version. Submitted draws retain the sampled GPU
+// generation independently of subsequent IMAGE and retirement operations.
+::at1::display_resources::BandImage g_band_image;
+void materialize_band_image();
+bool is_band_image(const scene_source::ImageSource &key) {
+    return key==scene_source::ImageSource{::at1::backdrop::descriptor,0,0};
+}
 std::map<owned_image::Texture::Key,std::weak_ptr<const owned_image::Texture>> g_image_bindings;
 using PaletteViewKey=std::array<std::uint64_t,7>;
 struct PaletteView {
@@ -754,9 +766,9 @@ std::map<PaletteViewKey,PaletteView> g_palette_views;
 unsigned g_image_publications{};
 ::at1::display_resources::Lease g_display_resources;
 struct SurfaceReadback {
-    hw::SceneColorRead image;
+    ::at1::display_resources::RasterLease image;
     std::shared_ptr<const ::at1::display_resources::CapturePixels> rgb;
-    ::at1::display_resources::RasterLease raster;
+    unsigned first_tile{};
 };
 std::array<SurfaceReadback,2> g_surface_readbacks;
 CaptureReadback g_capture_readback;
@@ -1999,7 +2011,7 @@ SourceProgress submit_until(PresentationClock::time_point deadline,SurfaceReadba
         submission_turns.cancel(SubmissionTurns::Work::source);
     } else if (bounded) {
         if (!can_record(SubmissionTurns::Work::source)) {
-            if (capture || !hw::scene_has_logical_prefix())
+            if (!hw::scene_has_logical_prefix())
                 return post::try_idle() ? SourceProgress::waiting_gpu : SourceProgress::waiting_worker;
             // A retained World/Screen prefix mutates the owned composition,
             // not the Vulkan queue. Continue consuming the same ordered head
@@ -2069,16 +2081,15 @@ SourceProgress submit_until(PresentationClock::time_point deadline,SurfaceReadba
     // QueueWriteBuffer stages immutable copies for the next real submission;
     // no empty command buffer, GPU credit or fence is needed for an EE tick.
     std::shared_ptr<CaptureReadback::Result> pixels;
-    if(finished && capture) {
-        const auto &image=capture->image;
+    if(finished && capture && enc) {
+        const auto &image=*capture->image;
         try {
             pixels=g_capture_readback.encode(enc,image.color,image.width,image.height,
-                image.scale,image.x_scale,frame_count());
+                image.scale,image.x_scale,frame_count(),capture->first_tile);
         } catch(...) {
             if(enc)at1VkEncoderRelease(enc);
             throw;
         }
-        capture->rgb=pixels;
     }
     const bool gpu_work=pixels || (card_work && hw::scene_encoded_work());
     if (gpu_work) {
@@ -2087,7 +2098,7 @@ SourceProgress submit_until(PresentationClock::time_point deadline,SurfaceReadba
         if(ps2::hitch::on())++g_hitch_now.submits;
         auto &j=post::slot();
         j.scene_prefix=card_work ? hw::take_scene_prefix_receipt() : nullptr;
-        j.capture=std::move(pixels);
+        j.capture=pixels;
         j.enc=enc;
         j.trace_route=capture ? "capture" : "source-scene-post";
         j.trace_frame=trace_frame;
@@ -2104,6 +2115,11 @@ SourceProgress submit_until(PresentationClock::time_point deadline,SurfaceReadba
         source_stage=SourceStage::unprepared;
     }
     if(gpu_work)post::go();
+    // Publish the mapping only after its promise has a submission owner.
+    if(pixels)capture->rgb=std::move(pixels);
+    // A logical-only prefix can finish while recording credits are occupied.
+    // Keep the capture at the head until its pack has an encoder and receipt.
+    if(capture && !capture->rgb)return SourceProgress::more;
     return finished ? SourceProgress::complete : SourceProgress::more;
 }
 
@@ -3008,8 +3024,20 @@ static bool draw_impl(const State &st, const Vertex *v, int count, const at1::hu
     }
     const std::uint32_t *setup = cache.setup;
     const std::uint32_t flags = cache.flags;
-    auto source_image=band ? SpriteImageMaterial{} : scene_sprite_image(image,setup,cache.mip);
-    source_image.sample_u=sample_u;source_image.raster_band=band;
+    auto sampled=band;
+    // The guest chart produces ordinary level-zero PSMCT24 texels. Other
+    // image interpretations and replacement lookups need the exact bytes.
+    if(!sampled && g_band_image.band && is_band_image(image.image) && !image.surface && !image.palette &&
+       prim==6 && count==2 && !sample_u && !cache.mip_top && setup[14]==PSMCT24 &&
+       (flags&(2u|16u))==(2u|16u) && !hd_material_tracking()) {
+        const auto [width,height]=owned_image::source_texture_extent(setup);
+        if(width>=::at1::backdrop::width+2*g_band_image.band.padding && width<=g_band_image.width &&
+           height==::at1::backdrop::band_height)
+            sampled=g_band_image.band;
+    }
+    sampled.tiles.reset();
+    auto source_image=sampled ? SpriteImageMaterial{} : scene_sprite_image(image,setup,cache.mip);
+    source_image.sample_u=sample_u;source_image.raster_band=std::move(sampled);
     const bool fst = flags & 16u, iip = flags & 1u;
     const int ofx = static_cast<int>(c.xyoffset & 0xFFFFu), ofy = static_cast<int>((c.xyoffset >> 32) & 0xFFFFu);
     const int scax0 = static_cast<int>(setup[10] & 0xFFFFu), scax1 = static_cast<int>(setup[10] >> 16);
@@ -3143,7 +3171,8 @@ static bool draw_impl(const State &st, const Vertex *v, int count, const at1::hu
     }
     b.setup_serial = cache.serial;
     if (cache.mip[0]) ++(cache.mip_top ? g_mip_shapes : g_filter_shapes);
-    mark_scene_static_material(setup,rec,count,bool(source_image.texture));
+    mark_scene_static_material(setup,rec,count,bool(source_image.texture) ||
+        (band && band.grid==::at1::display_resources::RasterGrid::guest));
     rec[0] = material_index;
     rec[2] = static_cast<std::uint32_t>(minx) | (static_cast<std::uint32_t>(miny) << 16);
     rec[3] = static_cast<std::uint32_t>(maxx) | (static_cast<std::uint32_t>(maxy) << 16);
@@ -3188,8 +3217,18 @@ static bool draw_impl(const State &st, const Vertex *v, int count, const at1::hu
 void draw(const State &st, const Vertex *v, int count, const at1::hud_source::TextureSource &image, std::uint32_t sample_u) {
     draw_impl(st,v,count,image,sample_u);
 }
+void publish_band_image(const ::at1::display_resources::BandImage &image) {
+    if(!image.valid())throw std::logic_error("Invalid captured backdrop IMAGE");
+    g_band_image=image;
+}
 void draw_raster_band(const State &state,const Vertex *vertices,
                       const ::at1::display_resources::RasterBand &band) {
+    if(band.tiles) {
+        auto logical=band;
+        logical.grid=::at1::display_resources::RasterGrid::guest;
+        const auto tex0=state.ctx[(state.prim>>9)&1u].tex0;
+        publish_band_image({std::move(logical),::at1::backdrop::texture_width(tex0)});
+    }
     draw_impl(state,vertices,2,{},0,band);
 }
 
@@ -3311,10 +3350,10 @@ void upload_surface_rgb24(std::uint64_t resource,unsigned width,unsigned height,
 
 void upload_surface_pixels(std::uint64_t resource,unsigned width,unsigned height,
                            std::shared_ptr<const std::vector<std::uint32_t>> pixels,bool surround,
-                           ::at1::display_resources::RasterLease raster) {
+                           ::at1::display_resources::RasterLease raster,::at1::display_resources::RasterGrid grid) {
     flush_all();
     hw::scene_position(static_cast<std::uint32_t>(g_commands.size()));
-    hw::scene_surface_rgb24(resource,width,height,std::move(pixels),surround,std::move(raster));
+    hw::scene_surface_rgb24(resource,width,height,std::move(pixels),surround,std::move(raster),grid);
 }
 
 void publish_image(const at1_tim2_transfer::Upload &source) {publish_image(source,nullptr);}
@@ -3334,6 +3373,7 @@ bool publish_image_step(const at1_tim2_transfer::Upload &source,std::vector<std:
     }
     if(!cursor.advance())return false;
     if(!cursor.result())throw std::runtime_error("Cannot publish native image resource");
+    if(source.source==at1_tim2_transfer::SourceIdentity{::at1::backdrop::descriptor,0,0})g_band_image={};
     if(++g_image_publications==64) {
         std::erase_if(g_image_bindings,[](const auto &entry){return entry.second.expired();});
         std::erase_if(g_palette_views,[](const auto &entry){return entry.second.source.expired();});
@@ -3347,6 +3387,7 @@ void retire_images(std::span<const std::uint64_t> objects) {
     // removes the revision from future lookups.
     bool changed=false;
     for (auto object:objects) {
+        if(!object || object==::at1::backdrop::descriptor)g_band_image={};
         if (object) changed|=g_native_images.release_object_ordered(object,[] {});
         else changed|=g_native_images.release_if_ordered([](const auto &key) {
             return !(key.object&at1_tim2_transfer::kNativeSourceBit);
@@ -3360,13 +3401,19 @@ void retire_images(std::span<const std::uint64_t> objects) {
 bool select_palette(const scene_source::PaletteSource &source) {
     if(!source)return false;
     const auto &key=source.image;
+    if(g_band_image.band.tiles && is_band_image(key))materialize_band_image();
     const auto image=g_native_images.find({key.object,key.part,key.bank});
     if(!image)return false;
     return bool(native_palette_view(image,source));
 }
 
-void image_state(ps2::state::Stream &state) {
+void image_state(ps2::state::Stream &state,at1_tim2_transfer::Publications *receipts,
+                 bool (*legacy)(const at1_tim2_transfer::Upload &)) {
+    if(state.saving() && g_band_image.band.tiles)materialize_band_image();
     auto images=state.saving() ? g_native_images.snapshot() : std::vector<owned_image::SavedImage>{};
+    // renderer::state transfers checkpoint ownership while the EE is stopped.
+    // A resident image may already have been invalidated for later guest draws.
+    at1_tim2_transfer::Publications restored;
     state.tag("images");
     state.vec(images,[&](auto &image) {
         state.pod(image.source);state.pod(image.layout);state.vec(image.pixels);
@@ -3376,9 +3423,18 @@ void image_state(ps2::state::Stream &state) {
            image.layout.width>2048 || image.layout.height>2048 ||
            (std::uint64_t(image.layout.width)*image.layout.height*bits+7)/8!=image.pixels.size())
             throw std::runtime_error("invalid native image snapshot");
+        const at1_tim2_transfer::Upload value{key,image.layout.width,image.layout.height,image.layout.format,image.pixels};
+        std::uint8_t ready{};
+        if(state.format_version>=ps2::state::image_receipt_version) {
+            if(state.saving() && receipts)ready=receipts->contains(key);
+            state.pod(ready);
+            if(ready>1)throw std::runtime_error("invalid native image receipt");
+        } else if(state.loading() && legacy)ready=legacy(value);
+        if(state.loading() && receipts && ready)restored.remember(value);
     });
     if(state.loading()) {
-        g_native_images.restore(images);g_image_bindings.clear();g_palette_views.clear();
+        g_band_image={};g_native_images.restore(images);g_image_bindings.clear();g_palette_views.clear();
+        if(receipts)*receipts=std::move(restored);
     }
 }
 
@@ -3497,12 +3553,12 @@ bool draw_authored_scene(const ::at1::effect_author::Group &group) {
     return hw::append_authored_scene(hw::scene_attachment(),group);
 }
 
-SourceProgress flush_until(PresentationClock::time_point deadline) {
+SourceProgress flush_until(PresentationClock::time_point deadline,std::uint64_t intervals) {
     if (g_mode == Mode::off) return SourceProgress::complete;
     flush_all();
     if (auto progress=submit_until(deadline); progress!=SourceProgress::complete)return progress;
-    g_hd.publish_ready();
-    wt::frame();
+    g_hd.publish_ready(intervals);
+    wt::frame(intervals);
 
     if (g_hd.enabled() && frame_count() % 300 == 0) g_hd.report();
 
@@ -4508,6 +4564,7 @@ static void shutdown_native(bool process_exit) noexcept {
     g_window_payload_pool.clear();
     g_display_resources.reset();
     g_surface_readbacks={};
+    g_band_image={};
     g_capture_readback.reset();
     g_layered_ink={};
     reset_batch();

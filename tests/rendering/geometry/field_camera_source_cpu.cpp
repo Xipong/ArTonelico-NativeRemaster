@@ -260,8 +260,9 @@ void source_switch_event() {
     const auto updates=field_camera::visual_updates(first.camera);
     scene_source::WorldDraw retained;
     retained.source.camera=first.camera;
-    retained.visual=std::make_shared<const scene_source::VisualWorldState>(scene_source::VisualWorldState{
-        first.camera.time,{},{},lease,updates});
+    retained.visual=field_camera::visual_snapshot(first.camera);
+    check(retained.visual==field_camera::visual_snapshot(first.camera) && retained.visual->camera==lease &&
+          retained.visual->camera_updates==updates,"draws must share the live camera publication");
     cycles+=kEeClock/60;
     const auto second=produce(23);
     // The raw retail constructor has already produced exact matrices. Bind
@@ -278,6 +279,9 @@ void source_switch_event() {
     const auto before=visual_state::evaluate(retained,activation-1).source.camera;
     check(before.identity==first.camera.identity && same_bits(before.view,first.camera.view) &&
           same_bits(before.projection,first.camera.projection),"new camera applied before its source-switch event");
+    const auto detached=field_camera::visual_snapshot(first.camera);
+    check(detached!=retained.visual && !detached->camera_updates && detached==field_camera::visual_snapshot(first.camera),
+          "an old observation attached to the replacement camera");
     const auto after=visual_state::evaluate(retained,activation).source.camera;
     check(after.identity==current->identity && same_bits(after.view,current->view) &&
           same_bits(after.projection,current->projection),"camera source switch missed its exact activation");

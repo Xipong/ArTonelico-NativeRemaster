@@ -433,7 +433,8 @@ inline bool submit_room_segment(Cpu &c,unsigned depth) {
         count=unsigned(end-(segment.costs.begin()+start));
         charge=segment.costs[start+count]-segment.costs[start];
     }
-    if(!submit(c,roster,*camera,start,count,view))throw std::runtime_error("room Qmap submission failed");
+    if(!submit(c,at1_field_rooms::rooms.visual_directory(),c.r[17].w[0],roster,*camera,start,count,view))
+        throw std::runtime_error("room Qmap submission failed");
     c.budget-=int(charge)-4; // 1B02D8 charges the final cursor step.
     set32(c.r[16],slot+48*(count-1));
     c.pc=0x1b02d8;

@@ -16,7 +16,7 @@
 | Qmap и окружение | `at1_qmap_atlas.hpp`, `at1_scene_lists.hpp` | Исходные локальные XYZ/UV, полы, decor, backdrop, panorama и billboard records |
 | HiP | `upstream/runtime/runtime/include/at1_hip_scene.hpp`, `at1_scene_lists.hpp` | Подготовка Shape при загрузке, исходные части/секции/материалы, pose/light/blend state; обычная и cached ветки используют одну сцену |
 | Камеры | `at1_field_camera.hpp`, `at1_scene_camera.hpp` | Исходные P/V и поза полевой и боевой камеры; отдельное сохранение игровых матриц picking |
-| Очередь | `renderer.cpp`, `scene_stream.hpp`, `queue.hpp` | Очередь из 4096 ячеек передаёт билеты сцены, управляющие запросы и описание публикуемого изображения. Типизированные хранилища удерживают данные сцены до обработки билета. При заполнении производитель публикует накопленные сообщения и ждёт свободную ячейку |
+| Очередь | `renderer.cpp`, `scene_stream.hpp`, `queue.hpp` | Очередь из 4096 ячеек упорядочивает команды и владеет описанием исходного изображения, экранными примитивами, границами ячейки атласа, параметрами подменного изображения и числами боя до обработки соответствующей ячейки. Геометрия с внешними ресурсами и холсты со своими массивами занимают билеты в ограниченных типизированных хранилищах. При исчерпании места производитель публикует накопленные сообщения и ждёт освобождения нужного ресурса |
 | GPU-геометрия | `hwdraw.cpp`, `engine/vulkan/shaders/` | Постоянные локальные атрибуты и индексы, GPU-трансформация, проекция, source clipping, аппаратная D32-глубина и материалы |
 | Материалы World | `native_pc_material.hpp` | Нативные blend, coverage и depth intentions; отдельные эффекты с реальной зависимостью от destination |
 | HSE, спрайты и волны | `engine/scene_renderer.cpp`, `vulkan_scene.cpp`, `material_pipeline.cpp` | Общие постоянные quad/strip meshes, исходные параметры позы и эффекта, обновление только изменившихся uniform ranges |
@@ -427,6 +427,51 @@ callback порядок и приостановку, работу source project
 lifetime. Она также проверяет отсутствие output bytes/cursor/capacity changes
 и отказ при потере владельца, изменённом исходнике или старом продолжении.
 
+### Прерывание проекции и выбор текстуры
+
+У всех семи форм проектор `15873C` записывает XYZ/W в стек EE после каждой
+вершины. Остановка на `158758` сохраняет индекс следующей вершины в R12,
+состояние VU0 и уже записанные слова RAM. У `15811C` четыре отдельных
+одноточечных вызова и внешняя точка остановки `158170`. У форм `156B64` и
+`1571B4` результат отсечения определяет вызовы загрузки изображения и палитры.
+Эти вызовы выполняются после записи координат и до их чтения для отрисовки.
+
+У `156B64` инструкция `156CA8` читает номер дескриптора, `156CC0` загружает
+из него TEX0, а `156CC4` записывает TEX0 до первого вычисления STQ.
+На каждом проходе `156CEC` исходная арифметика читает UV из записи эффекта
+и W из стека, обновляет VU0 и FPU. После чтения RGBA и XYZ цикл может передать
+управление планировщику. При таком выходе поток EE владеет идентификатором
+текстуры и одной, двумя или тремя готовыми вершинами. После возобновления
+оставшиеся вершины используют текущие данные RAM. Четвёртая вершина завершает
+один упорядоченный draw. F8 сохраняет этот префикс в формате 58 и проверяет
+его соответствие PC, SP, R17 и R12 конкретного потока. Состояние без такого
+префикса сохраняется в формате 57.
+[Источник и продолжение STQ](../../upstream/runtime/runtime/include/at1_projected_source.hpp),
+[формат префикса](../../upstream/runtime/runtime/include/at1_projected_strip.hpp).
+
+Повторная запись изображения, палитры или цвета поверхности под тем же
+идентификатором до draw видна при выборке. Смена выбранного дескриптора
+после `156CC4` сохраняет ранее выбранный идентификатор. Для поверхности
+префикс удерживает владельца даже после её отзыва и восстанавливает его при
+F8. [Проверка координат и прерываний](../../tests/rendering/geometry/projected_source_cpu.cpp),
+[проверка цвета в Vulkan](../../tests/native_resource_runtime_vulkan.cpp).
+
+Для TIM2 остаётся открытым случай физического перекрытия после отзыва ресурса.
+В японском ELF прямой вызов `1C2408 → 156B64` передаёт запись эффекта для
+дескриптора 253 (`disk_5.tm2`). Исходный TEX0 содержит адреса изображения
+TBP0 и палитры CBP. В проверочной паре исходных размещений TEX0 равен
+`0010340511304120` и `00104405113041A0`. В обоих случаях нативная
+публикация тех же данных даёт policy `0010000511300000` и одинаковые ключи
+изображения и палитры. Если во время остановки другая загрузка перекрывает
+один из старых диапазонов, по этим ключам нельзя установить, какие пиксели
+должен прочесть draw. При явном отзыве без новой публикации нужного ключа
+renderer сообщает об отсутствии ресурса. Чтобы разрешить такое чтение,
+нужны адреса, формат и разметка всех перекрывающих записей, включая CLUT.
+Появление этой последовательности в игровом проходе пока не подтверждено.
+[Регистрация текстуры](../../upstream/runtime/runtime/include/at1_texture_manager.hpp),
+[удалённые участки исходного аллокатора](../../tools/instrument_texture_lifecycle_units.py),
+[привязка эффекта в retail ELF](../../tests/rendering/effects/test_hypnos_quad_source.py).
+
 ### Animated ribbon source
 
 The live `2F2944` ribbon keeps its original animation update, circular history,
@@ -460,7 +505,7 @@ instruction budget, callback checkpoints and untouched output/SPR storage.
 
 Frame-finish owners `106A0C` and `106B6C` keep the original game callbacks, timer rounding, frame counters and nested vblank/sleep continuations. Their SDK polls, transfer cursor reads and DMA submission calls are removed; the frame-finish source test compares both real bodies and the wrapper across timing states and CPU/RAM checkpoint resumes. Retired graphics continuations reject entry.
 
-Effect mesh owners `181418`, `1CC874` and `1DF3AC` publish typed grid, polygon and sorted-triangle geometry. Original animation, projection, clipping, sorting and CPU-retained records continue in their authored order; native vertices live in checkpointed EE frames. Slot 4 selects its explicit captured-surface lease before any descriptor residency call. The final screen stage also removes 26 unreachable graphics authors after binding their complete source bodies and direct/indirect ownership census.
+Effect mesh owners `181418`, `1CC874` and `1DF3AC` publish typed grid, polygon and sorted-triangle geometry. The grid author snapshots two neighboring rows or columns in source order up to its next EE preemption check or transport section boundary. The renderer expands each section into triangles, preserving alternating winding, the last vertex and per-triangle suppression. An empty row still selects the source texture. For effect 1DF3AC the source publishes 81 points and 156 faces in authored order. EE preserves the original face links and sentinel heads in guest RAM because recording and replay hash this stack even after the effect returns. A bounded source table records the original depth keys and bucket counts while those writes execute. It charges 4 cycles per sentinel and 54 cycles per face and preserves the exact next-node register at a guest suspension. Each scheduling slice publishes an ordinal range of the same immutable mesh. The native renderer orders faces by ascending depth bucket and descending authored face number for ties, and can yield between any two faces. Loading an earlier checkpoint in the old linked-list traversal finishes that invocation through its original reader. Source animation, projection and clipping retain their guest scheduling boundaries. Slot 4 selects its explicit captured-surface lease before any descriptor residency call. The final screen stage also removes 26 unreachable graphics authors after binding their complete source bodies and direct/indirect ownership census.
 
 ## Сравнение реализаций Vulkan
 

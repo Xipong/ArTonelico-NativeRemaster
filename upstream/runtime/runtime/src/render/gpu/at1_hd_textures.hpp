@@ -171,7 +171,7 @@ public:
     // mid-frame cannot change later draws of the same image in that frame.
     // Background arrivals retain images used by that source frame even when
     // the GPU has copied their bytes and no longer holds a shared Image.
-    void publish_ready();
+    void publish_ready(std::uint64_t intervals=1);
     bool enabled() const { return enabled_; }
     bool source_keys() const { return overrides_.source_keys(); }
     // A compatible filename must match the source format and dimensions.

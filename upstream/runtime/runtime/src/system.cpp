@@ -1,5 +1,7 @@
 #include "at1_geometry.hpp"
+#include "at1_glyph_cache.hpp"
 #include "at1_display_source.hpp"
+#include "at1_backdrop_source.hpp"
 #include "at1_scene_capture.hpp"
 #include "at1_scene_lists.hpp"
 #include "at1_scene_registry.hpp"
@@ -7,6 +9,7 @@
 #include "at1_hip_scene.hpp"
 #include "at1_actor_projection.hpp"
 #include "at1_game_cadence.hpp"
+#include "at1_projected_strip.hpp"
 #include "at1_hse_timeline.hpp"
 #include "at1_field_collision.hpp"
 #include "at1_field_rooms.hpp"
@@ -651,9 +654,11 @@ void preflight_state_load(const std::uint8_t *data, std::size_t size) {
 // Only admitted transitions reach this boundary. A later partial restore and
 // its rollback each retire a host generation; guest time never identifies it.
 void retire_native_timeline(bool replacing_elf) {
+    at1_backdrop_source::retire_capture();
     at1_archive_io::reset();
     at1_movie_file::reset();
     at1_game_cadence::reset();
+    projected_strip::parked.clear();
     ::at1::field_grid::collision_owner().reset();
     at1_field_rooms::rooms.clear();
     at1_room_objects_source::retire_timeline();
@@ -684,6 +689,10 @@ void retire_native_timeline(bool replacing_elf) {
 
 void machine_state(state::Stream &s) {
     if (const auto *error = timeline_admission_error(TimelineOperation::state)) throw std::runtime_error(error);
+    // A machine without a suspended STQ primitive has the exact v57 layout.
+    // File, quick-state and rollback snapshots share this writer.
+    if(s.saving() && s.format_version==state::projected_strip_version && projected_strip::parked.empty())
+        s.format_version=state::image_receipt_version;
     machine_state_prefix(s, true);
     at1_scene_capture::retire_for_guest_reset(s.loading());
     if (s.loading()) {
@@ -732,7 +741,9 @@ void machine_state(state::Stream &s) {
     at1_display_source::state(s);
     hip_textures::source_state(s);
     ipu::state(s);
-    renderer::state(s);
+    projected_strip::state(s);
+    kernel::validate_projected_strips();
+    renderer::state(s,&at1_tim2_transfer::publications(),at1_glyph_cache::matches_saved_image);
     graphics_sync::state(s);
     iop::state(s);
     at1_mono_audio::source_state(s);

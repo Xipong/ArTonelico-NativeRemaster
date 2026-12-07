@@ -113,6 +113,7 @@ void Ring::start(std::size_t slots) {
     if (!std::has_single_bit(slots) || active())
         throw std::logic_error("render queue requires a fresh power-of-two slot allocation");
     buffer_ = std::make_unique_for_overwrite<Slot[]>(slots);
+    source_history_ = std::make_unique<std::unique_ptr<Picture>[]>(slots + 1);
     capacity_ = slots;
     mask_ = slots - 1;
 }
@@ -128,9 +129,11 @@ bool Ring::put(Message message) {
         }
     }
     auto &slot = buffer_[write_ & mask_];
+    slot.clock = producer_clock_;
     slot.header = message.header;
     if (message.header.bytes) std::memcpy(slot.payload.data(), message.data, message.header.bytes);
     ++write_;
+    ++producer_position_;
     if (this == &g_render && qs_on()) {
         g_qs.posts.fetch_add(1, std::memory_order_relaxed);
         g_qs.bytes.fetch_add(sizeof(Header) + message.header.bytes, std::memory_order_relaxed);
@@ -151,6 +154,54 @@ bool Ring::try_post(Message message) noexcept {
 
 std::uint64_t Ring::defer_post(Message message) {
     return put<true, true>(message) ? write_ : 0;
+}
+
+bool Ring::replace_deferred(std::uint64_t receipt,Message message) noexcept {
+    if(!can_extend(receipt))return false;
+    auto &slot=buffer_[deferred_slot(receipt)];
+    if(slot.header.bytes)return false;
+    slot.header=message.header;
+    if(message.header.bytes)std::memcpy(slot.payload.data(),message.data,message.header.bytes);
+    if(this==&g_render && qs_on())g_qs.bytes.fetch_add(message.header.bytes,std::memory_order_relaxed);
+    return true;
+}
+
+void Ring::publish_vblank(std::uint32_t frame) {
+    if (!active()) throw std::logic_error("render queue has not started");
+    flush();
+    // The frame can jump at restore. Publish its independent refresh count
+    // with it. Odd revisions denote the short interval between field writes.
+    producer_clock_.revision+=2;
+    producer_clock_.frame=frame;
+    ++producer_position_;
+    clock_.store(producer_clock_.revision-1,std::memory_order_seq_cst);
+    clock_frame_.store(frame,std::memory_order_seq_cst);
+    clock_.store(producer_clock_.revision,std::memory_order_seq_cst);
+    wake();
+}
+
+void Ring::seal(std::unique_ptr<Picture> picture) {
+    if (!active() || !picture) throw std::logic_error("invalid source seal");
+    flush();
+    const auto limit = capacity_ + 1;
+    if (sealed_pictures_ - source_retired_seen_ == limit) {
+        source_retired_seen_ = pictures_done_.load(std::memory_order_acquire);
+        if (sealed_pictures_ - source_retired_seen_ == limit) {
+            // Exact source observations can be required by captures, modal
+            // visibility, input receipts, and the encounter HUD across ticks.
+            const hitch_history::Scope pressure("source-history-full", "ee", picture->header.arg0,
+                                                sealed_pictures_, limit);
+            pictures_done_.wait(source_retired_seen_, std::memory_order_acquire);
+            source_retired_seen_ = pictures_done_.load(std::memory_order_acquire);
+        }
+    }
+    picture->after_work = write_;
+    picture->clock = producer_clock_;
+    source_history_[source_write_] = std::move(picture);
+    source_write_ = source_write_ == capacity_ ? 0 : source_write_ + 1;
+    ++producer_position_;
+    pictures_.store(++sealed_pictures_, std::memory_order_release);
+    wake();
 }
 
 bool Ring::append_image_retirement(std::uint64_t receipt,std::uint64_t object) noexcept {
@@ -223,12 +274,47 @@ void Ring::wake_producer() {
 }
 
 bool Ring::peek(Header &header, const std::uint8_t *&payload) {
-    if (read_ == head_seen_) {
-        head_seen_ = head_.load(std::memory_order_acquire);
+    if (!active()) return false;
+    if (!serving_clock_ && !serving_picture_) {
+        Clock clock{clock_seen_,0};
         if (read_ == head_seen_) {
-            if (producer_waiting_.load(std::memory_order_relaxed)) [[unlikely]] wake_producer();
-            return false;
+            // Acquire the trailing clock before looking for ordered work. If the
+            // clock was produced later than a command, that command is visible.
+            const auto revision=clock_.load(std::memory_order_seq_cst);
+            if(revision!=clock_seen_ && !(revision&1)) {
+                const auto frame=clock_frame_.load(std::memory_order_seq_cst);
+                if(clock_.load(std::memory_order_seq_cst)==revision)clock={revision,frame};
+            }
+            head_seen_ = head_.load(std::memory_order_acquire);
         }
+        // A head that includes work after a source synchronizes with its
+        // publication as well. Sources at this prefix precede the next slot.
+        Picture *picture = nullptr;
+        if (consumed_pictures_ != pictures_.load(std::memory_order_acquire)) {
+            auto *next = source_history_[source_read_].get();
+            if (next->after_work == read_) picture = next;
+        }
+        if (picture) clock = picture->clock;
+        else if (read_ != head_seen_) clock = buffer_[read_ & mask_].clock;
+        // No renderer command or source could observe a clock between this
+        // prefix and its predecessor. Only the latest edge needs to flush it.
+        // A flush that already started retains the exact edge across retries.
+        if (clock.revision != clock_seen_) serving_clock_ = clock;
+        else serving_picture_ = picture;
+    }
+    if (serving_clock_) {
+        header = {kVblank, 0, serving_clock_->frame, 0};
+        payload = nullptr;
+        return true;
+    }
+    if (serving_picture_) {
+        header = serving_picture_->header;
+        payload = nullptr;
+        return true;
+    }
+    if (read_ == head_seen_) {
+        if (producer_waiting_.load(std::memory_order_relaxed)) [[unlikely]] wake_producer();
+        return false;
     }
     const auto &slot = buffer_[read_ & mask_];
     header = slot.header;
@@ -237,6 +323,21 @@ bool Ring::peek(Header &header, const std::uint8_t *&payload) {
 }
 
 void Ring::pop() {
+    ++consumer_position_;
+    if (serving_clock_) {
+        clock_seen_ = serving_clock_->revision;
+        serving_clock_.reset();
+        clock_done_.store(clock_seen_, std::memory_order_release);
+        return;
+    }
+    if (serving_picture_) {
+        source_history_[source_read_].reset();
+        source_read_ = source_read_ == capacity_ ? 0 : source_read_ + 1;
+        serving_picture_ = nullptr;
+        pictures_done_.store(++consumed_pictures_, std::memory_order_release);
+        pictures_done_.notify_one();
+        return;
+    }
     ++read_;
     tail_.store(read_, std::memory_order_release);
     if (producer_waiting_.load(std::memory_order_relaxed)) [[unlikely]] wake_producer();
@@ -279,7 +380,7 @@ bool Ring::wait_for_deadline(std::chrono::steady_clock::time_point deadline,
     if (producer_waiting_.load(std::memory_order_seq_cst)) wake_producer();
     head_seen_ = head_.load(std::memory_order_seq_cst);
     const auto interrupted = [&] {
-        return wake_ticket()!=seen || (!held_marker && head_seen_!=read_);
+        return wake_ticket()!=seen || (!held_marker && (head_seen_!=read_ || boundary_pending()));
     };
     bool supported = true;
     if (!interrupted()) {
@@ -336,7 +437,7 @@ void Ring::wait_for_work(int timeout_ms, std::uint32_t seen) {
     if (const int us = spin_us(); us > 0) {
         const auto until = std::chrono::steady_clock::now() + std::chrono::microseconds(us);
         do {
-            if (head_.load(std::memory_order_acquire) != read_) return;
+            if (head_.load(std::memory_order_acquire) != read_ || boundary_pending()) return;
             for (int i = 0; i < 16; ++i) {
 #if defined(__x86_64__) || defined(_M_X64)
                 __builtin_ia32_pause();
@@ -350,7 +451,7 @@ void Ring::wait_for_work(int timeout_ms, std::uint32_t seen) {
     consumer_waiting_.store(1, std::memory_order_seq_cst);
     if (producer_waiting_.load(std::memory_order_seq_cst)) wake_producer();
     head_seen_ = head_.load(std::memory_order_seq_cst);
-    if (head_seen_ != read_ || wake_ticket() != seen) {
+    if (head_seen_ != read_ || boundary_pending() || wake_ticket() != seen) {
         consumer_waiting_.store(0, std::memory_order_relaxed);
         return;
     }

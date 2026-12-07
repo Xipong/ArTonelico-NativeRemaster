@@ -218,6 +218,7 @@ inline constexpr BoundRange data_ranges[] = {
     {{0xa77ff0, 0xa78000}, Proof::animated_strip},
     {{0xa770d8, 0xa77110}, Proof::geometry_record},
     {{0x9927a8, 0x9927c8}, Proof::geometry_record},
+    {{0x88e1c0,0x88e568},Proof::effect_mesh}, // 1DF3AC face table
     {{0xa78c40,0xa78c60},Proof::effect_mesh},
     {{0xa23d80,0xa23d88},Proof::effect_mesh},
     {{0x9680a8,0x9680c8},Proof::ui_leaf},

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "at1_screen_source.hpp"
+#include "at1_projected_strip.hpp"
 #include "at1_surface_source.hpp"
 #include "at1_capture_source.hpp"
 #include "at1_texture_manager.hpp"
@@ -123,27 +124,46 @@ inline void color_strip(Cpu &c) {
     for(unsigned i=0;i<4;++i)draw.vertices[i]=position(vertices+16*i,ld32(record+4*i));
     publish(c,draw);
 }
-inline void projective_strip(Cpu &c) {
-    const auto record=address(c.r[17].w[0],152),vertices=address(c.r[29].w[0]+16,64);
+template<class Project>
+inline bool projective_strip(Cpu &c,Project project) {
+    const auto record=address(c.r[17].w[0],152),sp=address(c.r[29].w[0],112);
+    const auto ordinal=c.r[12].w[0];
+    projected_strip::Progress progress{};
+    if(ordinal)progress=projected_strip::take(projected_strip::context(),sp,record,ordinal);
+    else {
+        screen_source::Draw draw;
+        descriptor_texture(draw,ld32(record+144));
+        progress.stack=sp;progress.record=record;
+        progress.texture=draw.texture;progress.lease=std::move(draw.surface_lease);
+        // Preserve the source cursor register without publishing a GIF packet.
+        set32(c.r[13],ld32(c.r[16].w[0])+32u);
+    }
+    for(;;) {
+        // Execute the authenticated AOT address, conversion and VU arithmetic.
+        project(c);
+        auto &v=progress.vertices[progress.count++];
+        v.rgba=color(record);
+        ld128((c.r[14].w[0]+16u)&~15u,c.r[15]);
+        v.x=c.r[15].w[0]&65535u;v.y=c.r[15].w[1]&65535u;v.z=c.r[15].w[2];
+        v.s=c.vu0.vf[4].f[0];v.t=c.vu0.vf[4].f[1];v.q=c.vu0.vf[4].f[2];
+        set32(c.r[12],c.r[12].w[0]+1u);
+        c.r[15].d[0]=c.r[12].sd[0]<4;
+        c.budget-=29;
+        if(!c.r[15].d[0]){set32(c.r[13],c.r[13].w[0]+16u);break;}
+        set32(c.r[13],c.r[13].w[0]+48u);
+        if(c.budget<0 && preempt(c)) {
+            projected_strip::save(projected_strip::context(),std::move(progress));
+            c.pc=0x156cecu|kUnwind;
+            return false;
+        }
+    }
     auto draw=make(scene_source::WorldTopology::strip,4);
     draw.textured=true;draw.blend=true;draw.fixed_uv=false;
-    descriptor_texture(draw,ld32(record+144));
-    const auto rgba=color(record);
-    for(unsigned i=0;i<4;++i) {
-        auto &out=draw.vertices[i];out=position(vertices+16*i,rgba);
-        // Keep the source's integer W conversion and VU reciprocal/product,
-        // including their rounding and visible VU/FPU side effects.
-        c.f[0]=fp::cvt_s_w(ld32(vertices+16*i+12));
-        ld128(record+16+16*i,c.vu0.vf[4]);
-        set32(c.r[8],c.f[0]);c.vu0.vf[5]=c.r[8];
-        vu::div(c.vu0,c.vu0.vf[0].w[3],c.vu0.vf[5].w[0]);
-        vu::mulbc4<1>(c.vu0,14u,4u,4u,c.vu0.q);
-        out.s=std::bit_cast<float>(c.vu0.vf[4].w[0]);
-        out.t=std::bit_cast<float>(c.vu0.vf[4].w[1]);
-        out.q=std::bit_cast<float>(c.vu0.vf[4].w[2]);
-        c.budget-=12;
-    }
+    draw.texture=progress.texture;draw.surface_lease=std::move(progress.lease);
+    if(draw.texture.surface && !draw.surface_lease)throw std::runtime_error("Saved projected surface was not restored");
+    draw.vertices=progress.vertices;
     publish(c,draw);
+    return true;
 }
 inline void textured_rectangle(Cpu &c) {
     const auto record=address(c.r[17].w[0],83),vertices=address(c.r[29].w[0]+32,32);

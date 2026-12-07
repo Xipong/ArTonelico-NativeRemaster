@@ -3,6 +3,7 @@
 #include <array>
 #include <cstdio>
 #include <fstream>
+#include <random>
 #include <string>
 #include <vector>
 
@@ -13,10 +14,13 @@ constexpr unsigned image_index=12,descriptor=0xadeae0+320*image_index;
 std::vector<screen_source::Draw> draws;
 struct Call {unsigned pc,a,b;bool operator==(const Call&) const=default;};
 std::vector<Call> calls;
+int thread_id=1;
+bool late_event{},stop_stq{};
 bool native_mode{},accept=true,preempt_once{},suspend_once{};
 void check(bool value,const char *why) {if(!value)throw std::runtime_error(why);}
 bool publish(Cpu&,const screen_source::Draw &draw) {if(!accept)return false;draws.push_back(draw);return true;}
 }
+namespace ps2::kernel {int current_thread(){return thread_id;}bool in_handler(){return false;}}
 namespace ps2 {
 alignas(16) std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};
 std::uint64_t slow_ld64(unsigned) {throw std::runtime_error("unexpected source MMIO read");}
@@ -29,7 +33,12 @@ void slow_st16(unsigned a,std::uint16_t v) {slow_st64(a,v);}
 void slow_st8(unsigned a,std::uint8_t v) {slow_st64(a,v);}
 void slow_ld128(unsigned,Reg128&) {throw std::runtime_error("source attempted raw FIFO read");}
 void slow_st128(unsigned,const Reg128&) {throw std::runtime_error("source attempted raw FIFO write");}
-bool preempt(Cpu&) {return std::exchange(preempt_once,false);}
+bool preempt(Cpu &c) {
+    if(stop_stq && c.r[13].w[0]>=output && c.r[13].w[0]<output+224) {
+        stop_stq=false;return true;
+    }
+    return std::exchange(preempt_once,false);
+}
 void breakpoint(Cpu&,unsigned) {throw std::runtime_error("source breakpoint");}
 }
 #include "projected_source_oracle.inc"
@@ -42,6 +51,7 @@ void unit_0003(Cpu &c,unsigned entry,unsigned) {
                   case 92:pc=0x10cbd4;break;case 108:pc=0x10cd80;break;
                   default:throw std::runtime_error("unexpected source resource callback");}
     calls.push_back({pc,c.r[4].w[0],c.r[5].w[0]});
+    if(late_event){preempt_once=true;c.budget=-100;}
     if(native_mode)native_image_fixture::complete(pc,descriptor);
     // The test boundary owns upload completion. Actual source call sites,
     // selection predicates, order and suspension continuations execute above.
@@ -217,6 +227,94 @@ void suspend() {
     for(unsigned n=0;c.pc!=returned && n<20;++n) {c.budget=100000;invoke(c,c.pc&~kUnwind,true);}
     check(c.pc==returned && draws.size()==1,"source projector continuation did not complete");
 }
+void stq_continuation() {
+    constexpr unsigned resume=0x156cec;
+    for(unsigned pause=1;pause<4;++pause)for(unsigned variation=0;variation<8;++variation) {
+        screen_source::Draw expected;
+        Cpu suspended{};
+        std::array<unsigned,2> edited{};
+        for(bool native:{false,true}) {
+            setup(0x156b64,variation);
+            auto c=registers();
+            late_event=true;
+            invoke(c,0x156b64,native);
+            late_event=false;
+            for(unsigned i=1;i<pause;++i) {
+                check(c.pc==(resume|kUnwind) && c.r[12].w[0]==i,"missed vertex yield");
+                c.budget=-1;preempt_once=true;invoke(c,resume,native);
+            }
+            check(c.pc==(resume|kUnwind) && c.r[12].w[0]==pause && draws.empty(),"incorrect STQ suspension");
+            if(!native)suspended=c;
+            else {
+                for(auto reg:{8,12,13,14,15})check(c.r[reg].d[0]==suspended.r[reg].d[0] &&
+                    c.r[reg].d[1]==suspended.r[reg].d[1],"STQ suspended register mismatch");
+                check(!std::memcmp(&c.vu0,&suspended.vu0,sizeof c.vu0) && c.f[0]==suspended.f[0] &&
+                      c.budget==suspended.budget,"STQ VU/FPU or event timing mismatch");
+                state::Writer out;projected_strip::state(out);
+                projected_strip::parked.clear();
+                state::Reader in(out.out.data(),out.out.size());projected_strip::state(in);in.require_end();
+            }
+            // Already emitted XYZ, RGBA and STQ survive later guest stores.
+            // Remaining vertices sample the changed lanes when their turn runs.
+            const auto sp=c.r[29].w[0];
+            st32(sp+16,0x1234);st32(record+16,std::bit_cast<unsigned>(.999f));
+            st32(record,0x7b);
+            st32(sp+16+pause*16,0x4321);
+            std::mt19937 operands(19*variation+pause);
+            for(unsigned i=pause;i<4;++i) {
+                const int w=int(operands()%65535)-32767;
+                st32(sp+28+16*i,unsigned(w ? w : 1));
+                for(unsigned lane=0;lane<3;++lane) {
+                    const float coordinate=float(int(operands()%65536)-32768)/256.f;
+                    st32(record+16+16*i+lane*4,std::bit_cast<unsigned>(coordinate));
+                }
+            }
+            // Descriptor selection finished before the first vertex.
+            st32(record+144,UINT32_MAX);
+            edited={0x4321,0x7b};
+            c.budget=100000;invoke(c,resume,native);
+            check(c.pc==returned,"STQ resume failed");
+            if(!native)expected=emitted(0x156b64);
+            else {
+                check(draws.size()==1 && projected_strip::parked.empty(),"duplicate or incomplete STQ");
+                same(expected,draws.front());
+                check(draws.front().vertices[pause].x==edited[0] &&
+                      (draws.front().vertices[pause].rgba&255)==edited[1] &&
+                      draws.front().texture.image.object==descriptor,"incorrect resumed sampling");
+            }
+        }
+    }
+    for(unsigned index:{2u,3u,4u}) {
+        setup(0x156b64);
+        const auto object=record+0x500;
+        auto original=native_image_fixture::surface(index,object,64,32);
+        const auto old_id=original.id;
+        std::weak_ptr<const void> old_lease=original.lease;
+        original.lease.reset();
+        st32(record+144,index);
+        auto c=registers();c.budget=-1000;stop_stq=true;invoke(c,0x156b64,true);
+        check(c.pc==(resume|kUnwind) && calls.empty(),"surface strip failed to yield");
+        native_image_fixture::retire_surface(object);
+        const auto replacement=native_image_fixture::surface(index,object,64,32);
+        check(old_id!=replacement.id && !old_lease.expired(),"suspended sampler lost the original bank");
+        if(index==4) {
+            state::Writer out;projected_strip::state(out);projected_strip::parked.clear();
+            check(old_lease.expired(),"retired surface survived its last draw");
+            state::Reader in(out.out.data(),out.out.size());projected_strip::state(in);
+            check(!projected_strip::restore_surface(replacement.id,{}),"restored wrong sampler owner");
+            old_lease=projected_strip::restore_surface(old_id,{});
+            check(!old_lease.expired(),"restored physical bank lost its strip owner");
+        }
+        c.budget=100000;invoke(c,resume,true);
+        check(draws.size()==1 && draws.front().texture.surface==old_id &&
+              draws.front().surface_lease==old_lease.lock(),"rebinding redirected the partial strip");
+        draws.clear();check(old_lease.expired(),"completed strip retained the old bank");
+    }
+    state::Writer old;old.format_version=state::image_receipt_version;projected_strip::state(old);
+    check(old.out.empty(),"legacy strip checkpoint offset changed");
+    state::Reader legacy(old.out.data(),old.out.size());legacy.format_version=old.format_version;
+    projected_strip::state(legacy);legacy.require_end();
+}
 template<class F> void rejects(F action) {bool failed{};try{action();}catch(const std::runtime_error&){failed=true;}check(failed,"unowned projected work accepted");}
 void guards() {
     setup(0x157fc8);at1_surface_source::clear();auto c=registers();rejects([&]{invoke(c,0x157fc8,true);});check(draws.empty(),"missing surface submitted");
@@ -236,7 +334,7 @@ int main(int argc,char **argv) {
     try {
         check(argc==3,"arguments");std::ifstream input(argv[1],std::ios::binary);std::vector<char> elf((std::istreambuf_iterator<char>(input)),{});
         check(elf.size()==9974324,"retail ELF input");std::memcpy(ps2::g_ram+0x100000,elf.data()+0x1000,9938616);
-        const std::string action=argv[2];if(action=="shapes")shapes();else if(action=="resources")resources();else if(action=="suspend")suspend();else if(action=="guards")guards();else check(false,"unknown case");
+        const std::string action=argv[2];if(action=="stq")stq_continuation();else if(action=="shapes")shapes();else if(action=="resources")resources();else if(action=="suspend")suspend();else if(action=="guards")guards();else check(false,"unknown case");
         std::printf("PASS %s\n",argv[2]);return 0;
     } catch(const std::exception &error) {std::fprintf(stderr,"FAIL %s\n",error.what());return 1;}
 }

@@ -1,4 +1,7 @@
 #include "at1_screen_source.hpp"
+#include "at1_effect_depth.hpp"
+#include "at1_ui_screen.hpp"
+#include "at1_caption_image.hpp"
 #include "at1_tim2_transfer.hpp"
 #include "at1_surface_resources.hpp"
 #include "at1_qmap_atlas.hpp"
@@ -12,14 +15,18 @@
 #include <cmath>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 
+namespace ps2::renderer::gpu::hw {struct CapturedSceneColor {};}
 namespace ps2::renderer::gpu {
+extern unsigned band_draws;
 struct Rendered {
     State material;
     std::vector<Vertex> vertices;
     bool canvas{};
     scene_source::ImageSource image;
+    std::uint32_t setup_generation{};
 };
 std::vector<Rendered> rendered;
 extern scene_source::PaletteSource selected;
@@ -28,16 +35,22 @@ extern std::vector<std::string> ui_draws;
 extern unsigned cancelled_dialogues;
 extern std::vector<std::uint64_t> retirements;
 std::vector<std::uint32_t> canvas_pixels;
+std::vector<at1::hud_source::Pair> hud_draws;
+std::vector<std::pair<int,unsigned>> outline_draws;
+std::vector<std::uint32_t> one_pixel_draws;
 bool allow_canvas=true;
 bool fail_draw=false;
 void draw(const State &material,const Vertex *vertices,int count,const at1::hud_source::TextureSource &image,std::uint32_t) {
     if(fail_draw)throw std::runtime_error("test refusal");
-    rendered.push_back({material,{vertices,vertices+count},false,image.image});
+    if(at1::hud_source::active)hud_draws.push_back(*at1::hud_source::active);
+    rendered.push_back({material,{vertices,vertices+count},false,image.image,g_setup_generation});
 }
 bool draw_native_ui(const at1::native_ui::CanvasTarget &,const at1::native_ui::Canvas &canvas,const char **reason) {
     if(!allow_canvas){if(reason)*reason="missing native target";return false;}
     ui_draws.emplace_back("canvas");
     canvas_pixels=canvas.rgba;
+    if(canvas.rgba.size()==1)one_pixel_draws.push_back(canvas.rgba.front());
+    if(canvas.ink)outline_draws.emplace_back(canvas.x,canvas.ink_opacity);
     rendered.push_back({{}, {},true,{}});return true;
 }
 }
@@ -132,6 +145,18 @@ void check_screen_source() {
     draw.textured=false;draw.context=2;assert(!submit(draw));
     draw.context=0;draw.vertices[0].q=INFINITY;assert(!submit(draw));
 
+    screen_source::Draw band;
+    band.textured=true;band.count=2;
+    auto &source=band.raster_band;
+    source.raster=std::make_shared<const gpu::hw::CapturedSceneColor>();
+    using Grid=::at1::display_resources::RasterGrid;
+    for(auto grid:{Grid::physical,Grid::guest})for(auto width:{9u,10u,11u,12u}) {
+        source.grid=grid;
+        band.texture.tex0=(1ull<<20)|(std::uint64_t(width)<<26)|(5ull<<30);
+        assert(submit(band)==(width==10 || (grid==Grid::guest && width==11)));
+    }
+    assert(gpu::band_draws==3);
+
     // A material-only update changes subsequent draws without producing vertices.
     scene_source::WorldMaterial update;
     update.values.contexts[0].fields=ContextValues::blend|ContextValues::test;
@@ -153,20 +178,20 @@ void check_queued_screen_fan() {
     queue::render().start(64);
     queue::role()=queue::Role::Emulation;
     queue::render().hold();
-    const auto submit=screen_source::submit_fan.load();
+    const auto submit=screen_source::submit_run.load();
     scene_source::WorldMaterial prefix;
     prefix.values.contexts[1].fields=C::blend;
     prefix.values.contexts[1].blend_value=0x44;
     assert(screen_source::submit_material.load()(cpu,prefix));
 
-    screen_source::TriangleFan fan;
+    screen_source::TriangleRun fan;
     fan.draw.topology=scene_source::WorldTopology::triangles;
     fan.draw.context=1;
     fan.draw.count=3;
     fan.draw.textured=true;
     fan.draw.blend=true;
     fan.draw.texture={0x91400000,{0x10000,0,0},{{0x10000,1,3},0,16}};
-    constexpr auto count=screen_source::TriangleFan::max_triangles;
+    constexpr auto count=screen_source::TriangleRun::max_triangles;
     for(unsigned i=0;i<count+2;++i)fan.vertices.push_back({i+30,i+70,41,0x80665544,i+8,i+24});
     assert(submit(cpu,fan));
     for(auto &vertex:fan.vertices)vertex.x+=500;
@@ -192,6 +217,84 @@ void check_queued_screen_fan() {
                triangle.vertices[1].x==x+i%count+1 && triangle.vertices[2].x==x+i%count+2);
     }
     assert(g_state.ctx[1].alpha==0x88);
+
+    queue::role()=queue::Role::Emulation;
+    queue::render().hold();
+    screen_source::TriangleRun strip;
+    strip.topology=screen_source::TriangleRun::Topology::strip;
+    strip.draw.topology=scene_source::WorldTopology::triangles;
+    strip.draw.count=3;strip.draw.context=1;
+    for(unsigned i=0;i<9;++i)strip.vertices.push_back({i,i*2,42,0x80776655});
+    strip.suppressed.set(0);strip.suppressed.set(1);strip.suppressed.set(4);
+    strip.vertices[0].q=INFINITY; // ADC excludes every use of this point.
+    strip.vertices[4].q=INFINITY;
+    assert(!submit(cpu,strip)); // this point also belongs to visible triangles
+    strip.vertices[4].q=1;
+    // Even a grid with no drawable cells authors its texture at the row boundary.
+    auto material=strip.draw;material.topology=scene_source::WorldTopology::strip;
+    material.material_only=true;material.count=0;
+    material.textured=true;material.texture={0x91400000,{0x20000,0,0},{},0};
+    assert(screen_source::submit.load()(cpu,material));
+    gpu::rendered.clear();
+    assert(submit(cpu,strip));
+    queue::render().flush();
+    for(unsigned i=0;i<8;++i)ps2::renderer::render_pending(false,{},0);
+    assert(queue::render().empty() && source_texture(1).image==material.texture.image);
+    const std::array<std::array<unsigned,3>,4> expected{{{2,3,4},{4,3,5},{6,5,7},{6,7,8}}};
+    assert(gpu::rendered.size()==expected.size());
+    for(unsigned i=0;i<expected.size();++i)for(unsigned j=0;j<3;++j)
+        assert(gpu::rendered[i].vertices[j].x==expected[i][j]);
+
+    queue::role()=queue::Role::Emulation;
+    queue::render().hold();
+    gpu::rendered.clear();
+    screen_source::TriangleRun indexed;
+    indexed.topology=screen_source::TriangleRun::Topology::indexed;
+    indexed.draw=strip.draw;
+    indexed.draw.smooth=true;indexed.draw.blend=true;indexed.draw.fixed_uv=false;
+    indexed.vertices={{11,0,1,0x80776655},{22,0,2,0x40332211},{33,0,3,0x20442211}};
+    indexed.indices={{2,0,1},{1,0,1},{0,2,2}};
+    auto invalid=indexed;
+    invalid.indices.back()[2]=3;
+    assert(!submit(cpu,invalid));
+    assert(submit(cpu,indexed));
+    indexed.vertices[0].x=99;
+    assert(screen_source::submit.load()(cpu,material));
+    queue::render().flush();
+    const std::array<std::array<unsigned,3>,3> points{{{33,11,22},{22,11,22},{11,33,33}}};
+    for(unsigned i=0;i<points.size();++i) {
+        assert(ps2::renderer::render_pending(false,{},0)==Rendered::busy);
+        assert(gpu::rendered.size()==i+1);
+        for(unsigned j=0;j<3;++j)assert(gpu::rendered[i].vertices[j].x==points[i][j]);
+    }
+    assert(ps2::renderer::render_pending(false,{},1000)==Rendered::idle && queue::render().empty());
+    queue::role()=queue::Role::Emulation;
+    queue::render().hold();
+    gpu::rendered.clear();
+    using Mesh=screen_source::DepthMesh;
+    Mesh::Vertices vertices{};
+    Mesh::Faces faces{};
+    for(unsigned p=0;p<vertices.size();++p)vertices[p].x=500+p;
+    for(unsigned f=0;f<faces.size();++f)faces[f]={{std::uint8_t(f%81),0,0},std::uint16_t(f%2)};
+    screen_source::TriangleRun range;
+    range.draw=indexed.draw;
+    range.topology=screen_source::TriangleRun::Topology::depth;
+    range.depth_mesh=std::make_shared<const Mesh>(vertices,faces);
+    range.first_face=76;range.face_count=4;
+    assert(submit(cpu,range));
+    range.face_count=156;
+    assert(!submit(cpu,range));
+    range.depth_mesh.reset();
+    queue::render().flush();
+    // Last two zero-depth faces (2, 0), then the first two tied at depth 1.
+    const std::array<unsigned,4> order{2,0,155,153};
+    for(unsigned i=0;i<order.size();++i) {
+        ps2::renderer::render_pending(false,{},0);
+        assert(gpu::rendered.size()==i+1 && gpu::rendered[i].vertices[0].x==500+order[i]%81);
+    }
+    assert(queue::render().empty());
+
+
 }
 
 void check_queued_battle_draws() {
@@ -312,4 +415,246 @@ void check_queued_battle_draws() {
     drain();
     assert(gpu::rendered.back().material.ctx[1].scissor==987);
 
+}
+
+void check_inline_screen_and_numbers() {
+    using namespace ps2;
+    using namespace ps2::renderer;
+    Cpu cpu{};
+    auto &ring=queue::render();
+    ring.start(2048);
+    screen_source::Draw draw;
+    draw.count=2;draw.textured=true;draw.context=1;
+    draw.texture={0x91400000,{0x10000,0,0},{{0x10000,1,3},0,16}};
+    const auto submit=screen_source::submit.load();
+    at1::battle_numbers::Draw numbers;
+    numbers.texture.tex0=1u<<20;
+    // No consumer runs during this burst. A singleton is immediately visible,
+    // and the immutable geometry and number values outlive source mutations.
+    for(unsigned i=0;i<900;++i) {
+        draw.vertices[0].x=i;
+        if(i==600) draw.texture.image.object=0x20000;
+        assert(submit(cpu,draw));
+        if(!i) assert(!ring.empty());
+    }
+    for(unsigned i=0;i<180;++i) assert(at1::battle_numbers::submitter.load()(numbers));
+    draw.material.contexts[1].fields=scene_source::WorldMaterialContext::blend;
+    draw.material.contexts[1].blend_value=0x6a;
+    assert(submit(cpu,draw));
+    assert(gpu::rendered.empty() && gpu::ui_draws.empty());
+    assert(ps2::renderer::render_pending(false,{},0)==ps2::Rendered::busy);
+    assert(gpu::rendered.size()==1 && gpu::source_palettes==1);
+    assert(ps2::renderer::render_pending(false,{},1000)==ps2::Rendered::idle);
+    assert(gpu::rendered.size()==901 && gpu::ui_draws.size()==180 && gpu::source_palettes==3);
+    for(unsigned i=0;i<900;++i) {
+        const auto &result=gpu::rendered[i];
+        assert(result.vertices[0].x==i && result.image.object==(i<600 ? 0x10000u : 0x20000u));
+    }
+    assert(gpu::rendered.back().material.ctx[1].alpha==0x6a);
+    assert(ring.empty());
+    queue::role()=queue::Role::Emulation;
+    assert(submit(cpu,draw));
+    assert(at1::battle_numbers::submitter.load()(numbers));
+    scene_source::world_epoch.fetch_add(1);
+    assert(ps2::renderer::render_pending(false,{},1000)==ps2::Rendered::idle);
+    assert(gpu::rendered.size()==901 && gpu::ui_draws.size()==180 && gpu::cancelled_dialogues==1);
+    // Each draw consumes a distinct scalar value. No resource lifetime is
+    // created by the setter, including when its marker reaches a batch edge.
+    queue::role()=queue::Role::Emulation;
+    scene_source::WorldMaterial alpha;
+    alpha.values.contexts[1].fields=scene_source::WorldMaterialContext::blend;
+    draw.material={};
+    const auto start=gpu::rendered.size();
+    for(unsigned i=0;i<900;++i) {
+        alpha.values.contexts[1].blend_value=0x44u+(std::uint64_t(i)<<32);
+        assert(screen_source::submit_material.load()(cpu,alpha));
+        assert(submit(cpu,draw));
+    }
+    assert(gpu::rendered.size()==start);
+    assert(ps2::renderer::render_pending(false,{},1000)==ps2::Rendered::idle);
+    for(unsigned i=0;i<900;++i)
+        assert(gpu::rendered[start+i].material.ctx[1].alpha==0x44u+(std::uint64_t(i)<<32));
+    // Independent HUD sprite endpoints and atlas bounds are scalar state
+    // even when the world resource consumer is paused for the whole burst.
+    queue::role()=queue::Role::Emulation;
+    namespace hud=at1::hud_source;
+    hud::enabled=true;
+    draw.vertices[0].u=8;draw.vertices[0].v=184*16+8;
+    draw.vertices[1].u=23*16+8;draw.vertices[1].v=207*16+8;
+    hud::Vertex first{};
+    first.owner=3;first.family=hud::Family::encounter;first.frame=1;
+    first.epoch=hud::epoch.load();first.display={640,448,1280,896,42};
+    for(unsigned i=0;i<900;++i) {
+        first.original=0x200000000ull+i;
+        first.actual=0x300000000ull+i;
+        first.frame=i+1;
+        auto second=first;
+        second.original+=0x200;
+        second.actual+=0x400;
+        draw.hud=hud::Pair{first,second};
+        if(i%2)draw.linear_cell=std::array<std::uint16_t,4>{0,184,23,207};
+        else draw.linear_cell.reset();
+        assert(submit(cpu,draw));
+    }
+    assert(gpu::hud_draws.empty());
+    assert(ps2::renderer::render_pending(false,{},1000)==ps2::Rendered::idle);
+    assert(gpu::hud_draws.size()==900);
+    for(unsigned i=0;i<900;++i) {
+        const auto &pair=gpu::hud_draws[i];
+        assert(hud::same_sprite(pair.first,pair.second) && pair.first.frame==i+1 &&
+               pair.first.owner==3 && pair.first.display==first.display &&
+               pair.first.original==0x200000000ull+i && pair.first.actual==0x300000000ull+i &&
+               pair.second.original==0x200000200ull+i && pair.second.actual==0x300000400ull+i);
+        if(i%2)assert(gpu::rendered[start+900+i].material.ctx[1].tex1==0x60);
+    }
+    draw.hud.reset();
+    draw.linear_cell.reset();
+    const auto wrap_start=gpu::rendered.size();
+    // The actual FIFO remains bounded. Let the producer reach its full
+    // capacity before the consumer resumes, then cross several wraps.
+    constexpr unsigned wraps=5000;
+    std::atomic<unsigned> accepted{};
+    std::thread producer([&] {
+        for(unsigned i=0;i<wraps;++i) {
+            draw.vertices[0].x=i;
+            assert(submit(cpu,draw));
+            accepted.store(i+1,std::memory_order_release);
+        }
+    });
+    while(accepted.load(std::memory_order_acquire)<ring.capacity())std::this_thread::yield();
+    assert(accepted.load()==ring.capacity());
+    while(accepted.load(std::memory_order_acquire)!=wraps || !ring.empty())
+        ps2::renderer::render_pending(false,{},10);
+    producer.join();
+    assert(gpu::rendered.size()==wrap_start+wraps && ring.empty());
+    for(unsigned i=0;i<wraps;++i)assert(gpu::rendered[wrap_start+i].vertices[0].x==i);
+}
+
+void check_inline_screen_atlas() {
+    using namespace ps2;
+    using namespace ps2::renderer;
+    Cpu cpu{};
+    queue::render().start(2048);
+    screen_source::Draw source;
+    source.count=2;source.textured=true;source.context=1;
+    source.texture={0x91400000,{0xadeae0+43*320,0,0},{},0};
+    source.vertices[0]={0,0,17,0x80808080,8,184*16+8};
+    source.vertices[1]={24*16,24*16,17,0x80808080,23*16+24,207*16+24};
+    g_state.ctx[1].tex1=0x200;g_state.ctx[1].clamp=0x15;
+    auto corner=source;
+    constexpr unsigned sprite=0x410dd0;
+    store_ram(sprite,std::uint16_t{43});
+    at1_ui_screen::dialogue_frame_corner(sprite,corner);
+    assert(corner.linear_cell);
+    auto caption=source;
+    const at1_caption_image::Image image{16,16,1,std::vector<std::uint8_t>(16*16*4,0x80)};
+    assert(at1_caption_image::paint(cpu,image,{at1_tim2_transfer::kNativeSourceBit|3,0,0},{8,8,136,136},caption));
+    const auto replacement=caption.paint->texture;
+    const auto submit=screen_source::submit.load();
+    for(unsigned i=0;i<900;++i) {
+        auto &draw=i%2 ? caption : corner;
+        draw.vertices[0].x=i;
+        assert(submit(cpu,draw));
+        if(i%2) assert(submit(cpu,source));
+    }
+    assert(gpu::rendered.empty());
+    while(!queue::render().empty())ps2::renderer::render_pending(false,{},10);
+    assert(gpu::rendered.size()==1350);
+    for(unsigned i=0;i<450;++i) {
+        const auto &cell=gpu::rendered[3*i];
+        const auto &paint=gpu::rendered[3*i+1];
+        const auto &plain=gpu::rendered[3*i+2];
+        assert(cell.vertices[0].x==2*i && cell.vertices[0].u==0 && cell.vertices[0].v==184*16);
+        assert(cell.vertices[1].u==24*16 && cell.vertices[1].v==208*16);
+        assert(cell.material.ctx[1].tex1==0x60 && cell.material.ctx[1].clamp==
+               (0xaull | (23ull<<14) | (184ull<<24) | (207ull<<34)));
+        assert(cell.image==source.texture.image && paint.vertices[0].x==2*i+1);
+        assert(paint.vertices[0].v==8 && paint.vertices[1].v==136 && paint.image==replacement.image &&
+               paint.material.ctx[1].tex0==replacement.tex0 && paint.material.ctx[1].clamp==5);
+        assert(plain.image==source.texture.image && plain.vertices[0].v==source.vertices[0].v);
+        assert(plain.material.ctx[1].tex1==0x200 && plain.material.ctx[1].clamp==0x15 &&
+               plain.material.ctx[1].tex0==source.texture.tex0);
+        assert(cell.setup_generation!=paint.setup_generation && paint.setup_generation!=plain.setup_generation);
+        if(i) assert(gpu::rendered[3*i-1].setup_generation!=cell.setup_generation);
+    }
+    assert(source_texture(1)==source.texture);
+}
+
+void check_shared_ui_ink() {
+    using namespace ps2::renderer;
+    namespace ui=at1::native_ui;
+    auto &ring=queue::render();
+    ring.start(2048);
+    std::array<std::shared_ptr<const ui::InkGeometry>,128> sources;
+    auto tile=std::make_shared<ui::HighGlyph>();
+    const auto make_outline=[&]() {
+        auto geometry=std::make_shared<ui::InkGeometry>();
+        geometry->glyphs.push_back({tile,0,0,384,384,0,0,1,1,0x80123456});
+        return geometry;
+    };
+    for(auto &source:sources)source=make_outline();
+    const std::weak_ptr<const ui::InkGeometry> first=sources.front();
+    for(unsigned i=0;i<900;++i) {
+        ui::Canvas canvas;
+        canvas.ink=sources[i%sources.size()];
+        canvas.width=canvas.height=8;
+        canvas.raster_scale=4;
+        canvas.x=i%700;
+        canvas.ink_opacity=i%129;
+        assert(ui::submitter.load()(std::move(canvas)));
+    }
+    sources={};
+    assert(!first.expired());
+    ring.flush();
+    assert(ps2::renderer::render_pending(false,{},1000)==ps2::Rendered::idle);
+    assert(first.expired() && gpu::outline_draws.size()==900);
+    for(unsigned i=0;i<900;++i)
+        assert((gpu::outline_draws[i]==std::pair{int(i%700),i%129}));
+
+    // One draw for each distinct RGBA allocation; a paused renderer holds
+    // their exact bytes without charging a complete version for every pixel.
+    queue::role()=queue::Role::Emulation;
+    for(unsigned i=0;i<900;++i) {
+        ui::Canvas canvas;
+        canvas.width=canvas.height=1;
+        canvas.rgba.push_back(0x80000000u+i);
+        assert(ui::submitter.load()(std::move(canvas)));
+    }
+    ring.flush();
+    assert(ps2::renderer::render_pending(false,{},1000)==ps2::Rendered::idle);
+    assert(gpu::one_pixel_draws.size()==900);
+    for(unsigned i=0;i<900;++i)assert(gpu::one_pixel_draws[i]==0x80000000u+i);
+
+    // Hold a batch so only an actual resource wait can publish it. A one
+    // pixel canvas retaining a full page consumes the last reservation.
+    queue::role()=queue::Role::Emulation;
+    ring.hold();
+    for(unsigned i=0;i<127;++i) {
+        ui::Canvas canvas;
+        canvas.width=canvas.height=8;
+        canvas.ink=make_outline();
+        canvas.raster_scale=4;
+        assert(ui::submitter.load()(std::move(canvas)));
+    }
+    ui::Canvas reserved;
+    reserved.width=reserved.height=1;
+    reserved.rgba.reserve(std::size_t(ui::max_canvas_width)*ui::max_canvas_height*16);
+    reserved.rgba.push_back(0x80000001u);
+    assert(ui::submitter.load()(std::move(reserved)));
+    assert(ring.empty());
+    std::thread consumer([&] {
+        const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(5);
+        while(ring.empty() && std::chrono::steady_clock::now()<deadline)std::this_thread::yield();
+        assert(!ring.empty());
+        ps2::renderer::render_pending(false,{},1000);
+    });
+    ui::Canvas pixel;
+    pixel.width=pixel.height=1;
+    pixel.rgba.push_back(0x80000002u);
+    assert(ui::submitter.load()(std::move(pixel)));
+    consumer.join();
+    ring.flush();
+    assert(ps2::renderer::render_pending(false,{},1000)==ps2::Rendered::idle);
+    assert(gpu::one_pixel_draws.size()==902 && gpu::one_pixel_draws[900]==0x80000001u &&
+           gpu::one_pixel_draws[901]==0x80000002u);
 }

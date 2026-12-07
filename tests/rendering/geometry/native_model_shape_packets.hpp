@@ -233,10 +233,11 @@ bool collect_resident(Cpu&,unsigned,const scene_source::WorldDraw &draw) {
     resident_draws.push_back(draw);
     return true;
 }
-bool collect_model_group(Cpu&,unsigned,std::vector<scene_source::WorldDraw> &&group) {
-    check(!group.empty(),"empty HiP group reached the renderer");
+bool collect_model_group(Cpu&,unsigned,at1_geometry::WorldModelBatch &&group) {
+    check(group.size(),"empty HiP group reached the renderer");
     ++resident_publications;
-    for(auto &draw:group) {
+    for(unsigned i=0;i<group.size();++i) {
+        auto draw=group[i];
         check(scene_source::valid(draw),"invalid grouped source draw reached the renderer");
         resident_draws.push_back(std::move(draw));
     }
@@ -266,7 +267,7 @@ void retained_parameters() {
     const auto sample=[](unsigned phase) {
         const auto value=hip_scene::binding.uv.sample(28+phase,1);
         check(value->source->kind==scene_source::WorldUvExpression::Kind::constant,"literal UV parameter became a vertex dependency");
-        return value->source->literal;
+        return scene_source::world_uv_words(value).value();
     };
     select(8);
     const auto literal=hip_scene::binding.uv.sample(28,1);
@@ -291,13 +292,13 @@ void retained_parameters() {
     Cpu c{};c.budget=10000000;c.r[29].w[0]=sp;c.r[31].w[0]=0x14f410;
     for(const auto program:{3u,4u}) {
         select(program);c.r[4].w[0]=shape_node;c.r[5].w[0]=3;resident_callback::run(c);
-        check(hip_scene::binding.transformed_lights==transformed,"source light and normal parameters");
+        check(hip_scene::binding.uv.saved_lights()==transformed,"source light and normal parameters");
     }
     at1_geometry::world_resources.release(blend_source,sizeof blends);
     std::memset(g_ram+blend_source,0x7f,sizeof blends);st32(shape_indices,~0u);
     std::memset(g_ram+common_source+256,0,sizeof lights);
     select(8);c.r[4].w[0]=shape_node;c.r[5].w[0]=3;resident_callback::run(c);
-    check(hip_scene::binding.blend_values==blends&&hip_scene::binding.transformed_lights==transformed,
+    check(hip_scene::binding.blend_values==blends&&hip_scene::binding.uv.saved_lights()==transformed,
           "inherited parameters reread a changed or released source");
     const auto verify=[&] {
         for(unsigned phase=0;phase<90;++phase) {
@@ -317,7 +318,16 @@ void retained_parameters() {
     state::Reader restored(saved.out.data(),saved.out.size());hip_scene::source_state(restored);
     check(hip_scene::binding.epoch==scene_source::world_epoch.load(),"source state retained an old epoch");
     verify();
-
+    // Split the live basis, retain the right column, then publish another
+    // light owner before a delayed renderer resolves the first observation.
+    hip_scene::binding.uv.bind_lights(lights,normal);
+    hip_scene::binding.uv.literal(104,{0x80000000u,0x7fc01234u});
+    const auto last=hip_scene::binding.uv.sample(105,1);
+    check(hip_scene::binding.uv.sample(105,2)==last,"one light column lost its immutable lease");
+    hip_scene::binding.uv.bind_lights({},normal);
+    check(scene_source::world_uv_words(last)==hip_scene::uv_word(transformed[2].data()) &&
+          scene_source::world_uv_words(hip_scene::binding.uv.sample(105,1))==hip_scene::UvWord{},
+          "delayed UV read observed another light binding");
 }
 void conditional_uv_history() {
     const auto descriptors=model_source(5,{4,3});
@@ -574,6 +584,12 @@ void resident_models() {
     check(resident_draws.size()==1&&resident_draws[0].material_only&&
           !resident_draws[0].geometry&&!resident_draws[0].program&&
           scene_source::valid(resident_draws[0]),"empty section lost its source material");
+    // A singleton Shape owns the same typed mesh, clip and parameter
+    // bindings as a larger ModelBatch, including a material-only section.
+    at1_geometry::world_submit.store(nullptr);
+    resident_draws.clear();
+    c.r[4].w[0]=shape_node;c.r[5].w[0]=3;resident_callback::run(c);
+    check(resident_draws.size()==1 && resident_draws[0].material_only,"singleton required a generic World ticket");
     retained_parameters();
     conditional_uv_history();
     retained_model_hierarchy();
