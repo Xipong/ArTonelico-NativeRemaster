@@ -267,7 +267,7 @@ void source_frames(const char *path) {
     const auto epoch=reset_source_timeline(fixture_frame);
     wide.movie_packet();
     assert(present_source());
-    assert(gpu::scanned.movie_observed && gpu::scanned_aspect==0);
+    assert(gpu::scanned.movie_observed && !gpu::scanned.projected_scene && gpu::scanned_aspect==0);
     assert(gpu::scanned.native_color==second.present_color().value);
     const auto stamped=gpu::presented_source;
     std::vector<unsigned> pixels;unsigned width{},height{};
@@ -291,11 +291,11 @@ void source_frames(const char *path) {
     assert(render_pending(true,capture,0)==ps2::Rendered::presented);
     assert(queue::render().empty() && captures==1 && gpu::presented_source.token==fixture_frame);
     queue::role()=queue::Role::Emulation;
-    assert(!gpu::scanned.movie_observed && gpu::scanned_aspect==0);
+    assert(!gpu::scanned.movie_observed && !gpu::scanned.projected_scene && gpu::scanned_aspect==0);
     ++fixture_frame;
     wide.observe_projection_3d(ee);
     assert(present_source());
-    assert(!gpu::scanned.movie_observed && gpu::scanned_aspect==1);
+    assert(!gpu::scanned.movie_observed && gpu::scanned.projected_scene && gpu::scanned_aspect==1);
     // A source can restart its epoch and reuse a token while the previous
     // ticket is still blocked at that exact frame. Both sources keep their
     // authored scanout and are delivered exactly once in FIFO order.

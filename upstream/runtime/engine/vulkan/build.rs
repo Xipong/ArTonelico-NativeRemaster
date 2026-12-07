@@ -166,6 +166,9 @@ const PROGRAMS: &[(&str, &[Entry])] = &[
         Entry { name: "vs_world_model", stage: "Vertex", file: "world_model.vert",
             bindings: &[(0,0,"STORAGE_BUFFER"), (0,1,"STORAGE_BUFFER"), (0,2,"UNIFORM_BUFFER"), (0,9,"UNIFORM_BUFFER"),
                         (0,10,"STORAGE_BUFFER"), (0,11,"STORAGE_BUFFER"), (1,2,"UNIFORM_BUFFER")] },
+        Entry { name: "vs_world_unlit_model", stage: "Vertex", file: "world_unlit_model.vert",
+            bindings: &[(0,0,"STORAGE_BUFFER"), (0,1,"STORAGE_BUFFER"), (0,2,"UNIFORM_BUFFER"), (0,9,"UNIFORM_BUFFER"),
+                        (0,10,"STORAGE_BUFFER"), (0,11,"STORAGE_BUFFER"), (1,2,"UNIFORM_BUFFER")] },
         Entry { name: "vs_world_feedback_capture", stage: "Vertex", file: "world_feedback_capture.vert",
             bindings: &[(0,0,"STORAGE_BUFFER"), (0,1,"STORAGE_BUFFER"), (0,2,"UNIFORM_BUFFER"), (0,9,"UNIFORM_BUFFER"),
                         (0,10,"STORAGE_BUFFER"), (0,11,"STORAGE_BUFFER"), (1,2,"UNIFORM_BUFFER")] },
@@ -179,6 +182,9 @@ const PROGRAMS: &[(&str, &[Entry])] = &[
             bindings: &[(0,0,"STORAGE_BUFFER"), (0,1,"STORAGE_BUFFER"), (0,9,"UNIFORM_BUFFER"),
                         (0,10,"STORAGE_BUFFER"), (0,11,"STORAGE_BUFFER"), (1,3,"STORAGE_BUFFER"), (1,4,"STORAGE_BUFFER"), (1,5,"STORAGE_BUFFER")] },
         Entry { name: "vs_world_indirect_model", stage: "Vertex", file: "world_indirect_model.vert",
+            bindings: &[(0,0,"STORAGE_BUFFER"), (0,1,"STORAGE_BUFFER"), (0,9,"UNIFORM_BUFFER"),
+                        (0,10,"STORAGE_BUFFER"), (0,11,"STORAGE_BUFFER"), (1,3,"STORAGE_BUFFER"), (1,4,"STORAGE_BUFFER"), (1,5,"STORAGE_BUFFER")] },
+        Entry { name: "vs_world_indirect_unlit_model", stage: "Vertex", file: "world_indirect_unlit_model.vert",
             bindings: &[(0,0,"STORAGE_BUFFER"), (0,1,"STORAGE_BUFFER"), (0,9,"UNIFORM_BUFFER"),
                         (0,10,"STORAGE_BUFFER"), (0,11,"STORAGE_BUFFER"), (1,3,"STORAGE_BUFFER"), (1,4,"STORAGE_BUFFER"), (1,5,"STORAGE_BUFFER")] },
         Entry { name: "vs_world_indirect_field", stage: "Vertex", file: "world_indirect_field.vert",
@@ -344,7 +350,7 @@ fn check_shader_bindings(words: &[u32], entry: &Entry) -> Vec<(u32,u32,&'static 
     let expected: BTreeMap<_, _> = entry.bindings.iter()
         .map(|&(set, binding, kind)| ((set, binding), kind)).collect();
     assert_eq!(expected.len(), entry.bindings.len(), "duplicate registry descriptor");
-    // The seven World vertex profiles share a host layout. Compile-time
+    // The World vertex profiles share a host layout. Compile-time
     // specialization can erase model-only descriptors. Emit the real
     // optimized interface, but never admit a slot outside that layout.
     if entry.stage == "Vertex" && (entry.name.starts_with("vs_world") || entry.name == "vs_covered_field") {
@@ -353,7 +359,12 @@ fn check_shader_bindings(words: &[u32], entry: &Entry) -> Vec<(u32,u32,&'static 
         for slot in [(0,0), (0,1)] {
             assert!(actual.contains_key(&slot), "missing required world vertex descriptor: {}: {:?}", entry.file, slot);
         }
-        let required = if entry.name.starts_with("vs_world_indirect") {
+        // Unlit HiP takes its sampled camera from the model uniform.
+        let required = if entry.name == "vs_world_indirect_unlit_model" {
+            &[(0,9), (1,3), (1,4)][..]
+        } else if entry.name == "vs_world_unlit_model" {
+            &[(0,2), (0,9)][..]
+        } else if entry.name.starts_with("vs_world_indirect") {
             &[(1,3), (1,4), (1,5)][..]
         } else { &[(0,2), (1,2)][..] };
         for slot in required {

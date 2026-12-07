@@ -6,6 +6,9 @@
 #include <fstream>
 #include <iostream>
 #include <stdexcept>
+#ifdef _WIN32
+#include <windows.h>
+#endif
 int main(int argc, char **argv) {
     if (argc != 2) return 2;
     ps2::at1::data::Layout layout;
@@ -34,7 +37,16 @@ int main(int argc, char **argv) {
         seen[member->ordinal] = true;
     }
     if (std::ranges::find(seen, false) != seen.end()) return 1;
-#ifdef __linux__
+    expected.close();
+#ifdef _WIN32
+    // Request delete access directly so the probe only tests the fpack pin.
+    // A cross-directory rename can also depend on the destination directory.
+    HANDLE parent = CreateFileW((root / "fpack").c_str(), DELETE,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+        FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+    if (parent != INVALID_HANDLE_VALUE) { CloseHandle(parent); return 1; }
+    if (GetLastError() != ERROR_SHARING_VIOLATION) return 1;
+#elif defined(__linux__)
     // Even if the replacement ancestor points at the *same* inode, a cached
     // read must still authenticate the whole path.
     std::filesystem::rename(root / "Event", root / "saved-events");
@@ -45,14 +57,19 @@ int main(int argc, char **argv) {
     std::filesystem::rename(root / "saved-events", root / "Event");
     if (*layout.archive_resource(*entry) != disk) return 1;
 #endif
-    expected.close();
     const auto leaf = root / "Event/1.evd";
+#ifdef _WIN32
+    // A live Windows mount allows writing a leaf. Its old lease stays valid
+    // while a subsequent read must reject the changed file.
+    std::filesystem::resize_file(leaf, size - 1);
+#else
     std::filesystem::rename(leaf, root / "original.evd");
     {
         std::ofstream replacement(leaf, std::ios::binary);
         replacement.write(reinterpret_cast<const char *>(disk.data()), disk.size());
         if (!replacement) return 1;
     }
+#endif
     try { layout.named_resource("Event/1.evd", size); return 1; }
     catch (const std::runtime_error &) {}
     return *event == disk ? 0 : 1;

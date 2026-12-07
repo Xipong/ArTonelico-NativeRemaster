@@ -521,7 +521,7 @@ struct DrawSceneWitness {
     }
 };
 
-void draw_frame_telemetry(unsigned frame_id) {
+void draw_frame_telemetry(unsigned frame_id,bool physical) {
     initialize(PSMCT24);
     need(g_gpu.world_indirect,"telemetry fixture needs GPU indirect firstInstance");
     g_gpu.world_indirect_count=false;
@@ -567,12 +567,19 @@ void draw_frame_telemetry(unsigned frame_id) {
     std::vector<IndirectCall> calls;
     capture_indirect_calls=&calls;
     world_raster_draws=0;measure_world=true;
-    const auto recorded=visual->scene->record_at(time,encoder,*target);
+    const auto recorded=[&] {
+        if (!physical) return visual->scene->record_at(time,encoder,*target);
+        auto bank=dynamic_cast<const OwnedScene &>(*visual->scene);
+        bank.picture=0;
+        const auto source=draw_trace::open("source",frame_id);
+        const draw_trace::Current draw_scope(source);
+        return bank.record(time,encoder,*target,output.get());
+    }();
     measure_world=false;capture_indirect_calls=nullptr;
-    need(recorded,"record the published original on the visual renderer");
+    need(recorded,"record the authored telemetry scene");
     const auto work=verify_indirect_commands(calls,std::span(&encoder,1),target->color(),target->depth(),scene.layers);
     fence();
-    scene.report("visual",frame_id,0,{time,0},1,work);
+    scene.report(physical ? "physical" : "visual",frame_id,0,{time,0},1,work);
 }
 
 void draw_sample_telemetry(unsigned frame_id) {
@@ -972,8 +979,9 @@ void map_ordered_feedback() {
         // The equal-depth pair and the FB_ONLY layers straddle different AREFs.
         // Leave the separate fork/resume control at its original threshold.
         const unsigned aref=series ? 64 : paletted ? 193 : format==PSMCT32 ? 65 : zfmt==PSMZ16 ? 63 : 0;
-        const auto render_map=[&](bool ordered,bool pause_device=false,bool fold=false,bool mixed=false,bool unpaired=false) {
-            initialize(format,width,height,zfmt);
+        const auto render_map=[&](bool ordered,bool pause_device=false,bool fold=false,bool mixed=false,bool unpaired=false,
+                                  std::array<unsigned,2> extent={width,height}) {
+            initialize(format,extent[0],extent[1],zfmt);
             g_gpu.map_ordered_pipeline=ordered ? ordered_pipeline : nullptr;
             g_gpu.world_feedback_gather=fold ? gather : nullptr;
             Layer material;material.blend=Blend::over;
@@ -1001,6 +1009,11 @@ void map_ordered_feedback() {
                 ctx.tex0=(1ull<<14)|(std::uint64_t(PSMT4)<<20)|(2ull<<26)|(1ull<<30)|(1ull<<34);
                 ctx.clamp=1u|(1u<<2);
             }
+            // Distinct non-provoking colors exercise flat shading for both
+            // an attribute-only program and one that must evaluate lighting.
+            const bool flat=!paletted && zfmt==PSMZ16;
+            const bool modulated=flat && format==PSMCT32;
+            if (flat) { item.source.prim&=~8u;item.state.prim=item.source.prim; }
             auto geometry=std::make_shared<scene_source::WorldGeometry>(*item.source.geometry);
             const auto corner=geometry->vertices;
             geometry->count=3*std::size(layers);
@@ -1013,12 +1026,15 @@ void map_ordered_feedback() {
                     vertex.local[1]+=layers[primitive].dy;
                 }
                 vertex.local[2]=layers[primitive].z;
-                const auto color=layers[primitive].color;
-                vertex.extra={float(color&255u),float((color>>8)&255u),float((color>>16)&255u),float(color>>24)};
+                const auto color=flat && i!=2 ? 0x034d1239u : layers[primitive].color;
+                const float scale=modulated ? 2.f : 1.f;
+                vertex.extra={float(color&255u)*scale,float((color>>8)&255u)*scale,
+                    float((color>>16)&255u)*scale,float(color>>24)*scale};
             }
             auto model=std::make_shared<scene_source::WorldModelState>();
-            model->program=6;model->camera=model->normal=identity;
-            model->clip={0,0,0,1000000};model->color={1,1,1,1};
+            model->program=modulated ? 9u : flat ? 1u : 6u;model->camera=model->normal=identity;
+            model->clip={0,0,0,1000000};model->color.fill(modulated ? 0.5f : 1.f);
+            if (flat && !modulated) model->light_color[3]={1,1,1,0};
             item.source.program=std::move(model); item.source.geometry=std::move(geometry);
             const auto draw_screen_layers=[&](unsigned x,unsigned depth) {
                 Layer ink;
@@ -1097,7 +1113,7 @@ void map_ordered_feedback() {
                 need(scene && scene->geometry->fields.size()==1 && scene->geometry->fields.front().batches.size()==2,
                     "two Screen batches share one outstanding field gather across the map mesh");
             }
-            auto pixels=read(enc,SC.gen->color,SC.gen->depth,width,height,SC.gen->depth_owner->integer);
+            auto pixels=read(enc,SC.gen->color,SC.gen->depth,extent[0],extent[1],SC.gen->depth_owner->integer);
             if (!pause_device && !fold && (ordered || !ordered_pipeline) && series)
                 check_map_feedback_target_changes(item,pixels);
             return pixels;
@@ -1145,6 +1161,19 @@ void map_ordered_feedback() {
                 }),"folded map feedback preserves RGBA, R32 and D32 at every pixel");
             std::cout<<"Map World passes "<<baseline_passes<<" -> "<<world_passes+2*world_feedback_gathers
                 <<" ("<<world_feedback_gathers<<" gather/fold pairs), feedback copies "<<baseline_copies<<" -> "
+                <<world_color_copies+world_depth_copies<<'\n';
+        }
+        if (gather && paletted && format==PSMCT24 && zfmt==PSMZ16) {
+            // Six projected footprints exceed the shared 32 MiB page at
+            // this scale. Exercise both sides of each interior tile seam.
+            const auto reference=render_map(false,false,false,false,false,{3200,1800});
+            const auto copies=world_color_copies+world_depth_copies;
+            const auto tiled=render_map(false,false,true,false,false,{3200,1800});
+            need(world_feedback_gathers>=2 && world_color_copies+world_depth_copies<copies,
+                "oversized map overlap consumes tiled scratch and removes feedback copies");
+            need(tiled.color==reference.color && tiled.exact==reference.exact && tiled.depth==reference.depth,
+                "tiled map feedback preserves every RGBA8, R32 and D32 sample");
+            std::cout<<"3200x1800 map feedback: "<<world_feedback_gathers<<" tile gathers, copies "<<copies<<" -> "
                 <<world_color_copies+world_depth_copies<<'\n';
         }
         if (series) {
@@ -1269,12 +1298,12 @@ void overlapping_coverage_pixels() {
 
 void disjoint_model_coverage_pixels() {
     constexpr std::array<float,9> positions{5,5,14,24,34,44,54,24,24};
-    const auto run=[&](unsigned format,bool joined) {
-        initialize(format);
+    const auto run=[&](unsigned format,bool joined,unsigned depth_format) {
+        initialize(format,width,height,depth_format);
         Layer material;
         material.blend=Blend::over;material.alpha_test=true;material.alpha_fail=1;
         material.compare=3;material.w=6;material.h=14;
-        auto item=recipe(material,format,0x514f);
+        auto item=recipe(material,format,0x514f,depth_format);
         auto program=std::make_shared<scene_source::WorldModelState>();
         program->program=6;program->camera=program->normal=identity;
         program->clip={0,0,0,1000000};program->color={1,1,1,1};
@@ -1310,9 +1339,13 @@ void disjoint_model_coverage_pixels() {
         target.depth_owner->ensure_integer(encoder,width,height,target.depth);
         return std::pair{read(encoder,target.color,target.depth,width,height,target.depth_owner->integer),world_raster_draws};
     };
-    for(unsigned format:{PSMCT24,PSMCT32}) {
-        const auto [reference,fragmented_draws]=run(format,false);
-        const auto [joined,draws]=run(format,true);
+    for(unsigned format:{PSMCT24,PSMCT32}) for(unsigned depth_format:{PSMZ24,PSMZ16S}) {
+        const auto [reference,fragmented_draws]=run(format,false,depth_format);
+        const auto prior_covered=covered_field_draws;
+        const auto [joined,draws]=run(format,true,depth_format);
+        if (g_gpu.covered_field_module && format==PSMCT24 && depth_format==PSMZ16S)
+            need(covered_field_draws==prior_covered+1 && draws==1,
+                 "joined model FB_ONLY preserves primitive order in one color-input draw");
         need(draws<positions.size()+1 && fragmented_draws==positions.size()*2,
              "disjoint model coverage reduces draws relative to alternating both outcomes per triangle");
         need(joined.color==reference.color && joined.exact==reference.exact &&

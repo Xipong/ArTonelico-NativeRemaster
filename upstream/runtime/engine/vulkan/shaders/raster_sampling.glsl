@@ -8,8 +8,10 @@ layout(set=0,binding=5) uniform sampler decoded_sampler;
 layout(set=0,binding=6) uniform texture2D src_tex;
 layout(set=0,binding=7) uniform texture2D dst_tex;
 layout(set=0,binding=8) uniform utexture2D dst_depth;
-#ifndef AT1_STOCK_LEVEL_ZERO
-#define AT1_STOCK_LEVEL_ZERO false
+#ifdef AT1_STOCK_LEVEL_ZERO
+const bool stock_level_zero=true;
+#else
+const bool stock_level_zero=false;
 #endif
 #ifndef AT1_CAPTURED_BAND_ONLY
 #define AT1_CAPTURED_BAND_ONLY false
@@ -17,7 +19,6 @@ layout(set=0,binding=8) uniform utexture2D dst_depth;
 #ifndef AT1_NATIVE_SURFACE_LEVEL_ZERO
 #define AT1_NATIVE_SURFACE_LEVEL_ZERO 0
 #endif
-const bool stock_level_zero=AT1_STOCK_LEVEL_ZERO;
 const bool captured_band_only=AT1_CAPTURED_BAND_ONLY;
 const uint F_TME = 2u;
 const uint F_FGE = 4u;
@@ -712,8 +713,7 @@ ivec4 source_rgba(RasterVertex frag, uint b, vec3 dsx, vec3 dsy, bool field, boo
             t=ordered_surface_texel(tex,b,frag.pos.xy,linear);
         }
 #else
-        uint source = source_flags & ((stock_level_zero)?(~(4194304u|4096u|8u|16u)):(0xffffffffu));
-        bool replacement = !stock_level_zero && !field && raster.pc_scene_rgba8!=0u;
+        uint source = source_flags;
         if ((source & 32u) != 0u) {
             // Stock 1:1 sprites such as the title's 640x32 upload strips use
             // half-texel endpoints. Native subpixels past the last GS sample
@@ -725,8 +725,18 @@ ivec4 source_rgba(RasterVertex frag, uint b, vec3 dsx, vec3 dsy, bool field, boo
             precise vec2 uv = clamp(vec2(u,vv),lo,hi);
             u=uv.x; vv=uv.y;
         }
+        // A conditional alpha gate is discrete: texture interpolation must
+        // not cross AREF just because a native UNORM sampler rounds differently.
+        // Leave proven all-pass/all-fail PC draws and RGB-only textures on
+        // hardware filtering; retain exact taps for the actual coverage gate.
+        bool exact_texel_filter=field || (source_texture_has_alpha_test(b) &&
+            (!(raster.pc_material!=0u) || ((raster.pc_coverage!=0u || (raster.pc_exact_texel_filter!=0u)) && (flags&F_TCC)!=0u)));
+#ifndef AT1_STOCK_LEVEL_ZERO
+        // The admitted native level-zero program needs only decoded point or
+        // bilinear samples. Exclude alternate resource paths from its SPIR-V.
+        bool replacement = !field && raster.pc_scene_rgba8!=0u;
         bool direct_color = tex.tpsm == 0u || tex.tpsm == 1u || tex.tpsm == 2u || tex.tpsm == 0x0Au;
-        bool material = !stock_level_zero && !field && (frag.si & MATERIAL_AF) != 0u && (source & ~1048576u) == 0u && linear &&
+        bool material = !field && (frag.si & MATERIAL_AF) != 0u && (source & ~1048576u) == 0u && linear &&
                        (flags & F_ZTE) != 0u && ((modes >> 8u) & 2u) != 0u && (replacement || direct_color);
         precise vec2 dx = vec2(0.0);
         precise vec2 dy = vec2(0.0);
@@ -744,18 +754,12 @@ ivec4 source_rgba(RasterVertex frag, uint b, vec3 dsx, vec3 dsy, bool field, boo
                 dy = (dsy.xy - normalized * dsy.z) * scale;
             }
         }
-        // A conditional alpha gate is discrete: texture interpolation must
-        // not cross AREF just because a native UNORM sampler rounds differently.
-        // Leave proven all-pass/all-fail PC draws and RGB-only textures on
-        // hardware filtering; retain exact taps for the actual coverage gate.
-        bool exact_texel_filter=field || (source_texture_has_alpha_test(b) &&
-            (!(raster.pc_material!=0u) || ((raster.pc_coverage!=0u || (raster.pc_exact_texel_filter!=0u)) && (flags&F_TCC)!=0u)));
         NativeMip mip=native_mip_pick(b,(((flags&F_FST)!=0u)?(1.0):(frag.st.z)),linear);
         if (captured_band_only) {
             t=captured_backdrop_band(tex,b,frag.st.xy/16.0,linear);
         } else if ((source & 4194304u) != 0u) {
             t=captured_backdrop_band(tex,b,vec2(u,vv),mip.linear);
-        } else if (!stock_level_zero && !replacement && setups[b+52u]!=0u && (mip.level!=0u || mip.fraction!=0.0 || (source&4096u)==0u)) {
+        } else if (!replacement && setups[b+52u]!=0u && (mip.level!=0u || mip.fraction!=0.0 || (source&4096u)==0u)) {
             precise vec2 uv=vec2(u,vv);
             ivec2 size=ivec2(sw,sh);
             uvec2 mode=uvec2(mu,mv);
@@ -789,7 +793,9 @@ ivec4 source_rgba(RasterVertex frag, uint b, vec3 dsx, vec3 dsy, bool field, boo
             } else {
                 t = pc_hd_sample(b,vec2(u,vv),linear,frag.world_uv_bounds,exact_texel_filter);
             }
-        } else if ((flags & F_BILINEAR) == 0u) {
+        } else
+#endif
+        if ((flags & F_BILINEAR) == 0u) {
             t=decoded_point(b,source,frag.pos.xy,vec2(u,vv),ivec2(sw,sh),uvec2(mu,mv),
                 uvec2(minu,minv),uvec2(maxu,maxv),frag.world_uv_bounds);
         } else {
@@ -798,21 +804,27 @@ ivec4 source_rgba(RasterVertex frag, uint b, vec3 dsx, vec3 dsy, bool field, boo
             uvec2 mode = uvec2(mu, mv);
             uvec2 mn = uvec2(minu, minv);
             uvec2 mx = uvec2(maxu, maxv);
+#ifndef AT1_STOCK_LEVEL_ZERO
             Footprint footprint = Footprint(1u, vec2(0.0));
             if (material) { footprint = pc_material_footprint(dx, dy); }
+#endif
             if (covered && stock_level_zero && exact_texel_filter && uint(textureQueryLevels(decoded_tex))==1u &&
                 (flags&(F_TCC|F_ATE))==(F_TCC|F_ATE) && (modes&0x330007u)==5u && (setups[b+8u]&255u)>0u && raster.pc_premultiply==1u) {
                 // MODULATE/TCC maps zero texture alpha to zero source weight.
                 // GEQUAL with a positive AREF rejects it and retains both Z views.
                 t = pc_round_sample(covered_linear(uv,size,mode,mn,mx));
-            } else if (footprint.count == 1u) {
-                t = pc_round_sample(native_decoded_linear(0u, uv, size, mode, mn, mx,exact_texel_filter));
-            } else {
+            } else
+#ifndef AT1_STOCK_LEVEL_ZERO
+            if (footprint.count!=1u) {
                 precise vec4 sum = vec4(0.0);
                 for (uint i = 0u; i < footprint.count; i++) {
                     sum += native_decoded_linear(0u, uv + pc_material_offset(footprint, i), size, mode, mn, mx,exact_texel_filter);
                 }
                 t = pc_round_sample(sum / float(footprint.count));
+            } else
+#endif
+            {
+                t = pc_round_sample(native_decoded_linear(0u, uv, size, mode, mn, mx,exact_texel_filter));
             }
         }
 #endif

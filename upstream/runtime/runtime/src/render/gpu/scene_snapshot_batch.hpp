@@ -24,6 +24,7 @@ inline bool snapshot_conflict(Rect prior, unsigned writes, Rect next, unsigned r
 
 inline Rect unite(Rect a, Rect b) {
     if (!a.area()) return b;
+    if (!b.area()) return a;
     const auto x=std::min(a.x,b.x), y=std::min(a.y,b.y);
     return {x,y,std::max(a.x+a.w,b.x+b.w)-x,std::max(a.y+a.h,b.y+b.h)-y};
 }

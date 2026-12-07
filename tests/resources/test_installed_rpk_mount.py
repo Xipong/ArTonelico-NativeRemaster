@@ -9,7 +9,7 @@ sys.path.insert(0, str(PROJECT / 'tools'))
 import install_rpk_assets as rpk
 
 
-def test_boot_catalog_selects_installed_resource(tmp_path):
+def check_boot_catalog(tmp_path, compiler):
     boot = tmp_path / 'boot.elf'
     shutil.copyfile(PROJECT / 'game-data/boot.elf', boot)
     for _, size, name in rpk._elf_rows(boot.read_bytes()):
@@ -29,12 +29,16 @@ def test_boot_catalog_selects_installed_resource(tmp_path):
         f'0\t{start}\t{rpk.ELF_SHA256}\tboot.elf\n'
         f'{start}\t{rpk.COMPONENT_OFFSET-start}\t{"0"*64}\tprefix\n'
         f'{rpk.COMPONENT_OFFSET}\t{rpk.ARCHIVE_BYTES}\t{rpk.ARCHIVE_SHA256}\t{rpk.COMPONENT_PATH}\n',
-        encoding='ascii')
-    exe = tmp_path / 'mount'
-    subprocess.run(['g++', '-std=c++20', '-O2', '-I', PROJECT/'native',
+        encoding='ascii', newline='\n')
+    exe = tmp_path / ('mount.exe' if sys.platform == 'win32' else 'mount')
+    subprocess.run([compiler, *(['-static'] if sys.platform == 'win32' else []), '-std=c++20', '-O2', '-I', PROJECT/'native',
                     PROJECT/'tests/resources/installed_rpk_mount.cpp',
                     PROJECT/'native/at1_game_data_layout.cpp', '-o', exe], check=True)
     subprocess.run([exe, layout], check=True)
+
+
+def test_boot_catalog_selects_installed_resource(tmp_path):
+    check_boot_catalog(tmp_path, 'g++')
 
 
 def test_inflight_read_and_reopen_own_separate_layouts(tmp_path):
@@ -54,3 +58,12 @@ def test_inflight_read_and_reopen_own_separate_layouts(tmp_path):
                     PROJECT/'tests/resources/layout_reader_lifetime.cpp',
                     PROJECT/'native/at1_game_data_layout.cpp', '-Wl,--wrap=pread', '-o', exe], check=True)
     subprocess.run([exe, *indices], check=True, timeout=15)
+
+
+if __name__ == '__main__':
+    from tempfile import TemporaryDirectory
+    from check_windows_source import pinned_compiler
+
+    compiler = pinned_compiler(Path(sys.argv[1]))
+    with TemporaryDirectory() as directory:
+        check_boot_catalog(Path(directory), compiler)

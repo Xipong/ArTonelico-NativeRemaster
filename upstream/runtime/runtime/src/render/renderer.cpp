@@ -1084,15 +1084,16 @@ void apply_screen_material(const screen_source::Draw &draw) {
     material.image_source=draw.texture.image;
     material.palette_source=draw.texture.palette;
     material.surface_source=draw.texture.surface;material.surface_lease=draw.surface_lease;
-    apply_world_material(material);
     if(draw.textured) {
-        auto &context=g_state.ctx[draw.context];
-        context.tex0=draw.texture.tex0;
-        g_world_material_bindings[draw.context]={draw.texture.image,draw.texture.palette,{},draw.texture.surface,draw.surface_lease};
-        if(draw.texture.palette && !gpu::select_palette(draw.texture.palette))
-            throw std::logic_error("source screen palette is unavailable");
-        ++g_setup_generation;
+        // A completed Screen draw selects TEX0 in its primitive context,
+        // independently of the context previously selected by a material setter.
+        auto &context=material.values.contexts[draw.context];
+        context.fields|=scene_source::WorldMaterialContext::texture;
+        context.texture_mask=~std::uint64_t{};
+        context.texture_value=draw.texture.tex0;
+        context.replaces_image=true;
     }
+    apply_world_material(material);
 }
 
 State screen_draw_state(const screen_source::Draw &draw) {
@@ -1647,7 +1648,7 @@ static std::uint32_t submit_source_aspect(std::uint64_t frame) {
 void post_present() {
     const auto frame = frame_count();
     const auto queued_aspect = submit_source_aspect(frame);
-    const auto movie = at1_widescreen::session().take_movie_packet();
+    const auto content = at1_widescreen::session().take_source_content();
     const auto &stamp=host_presentation::source_stamp;
     const auto host=stamp.token==frame ? stamp.deadline : host_presentation::Clock::now();
     const auto period=stamp.token==frame ? stamp.period : std::chrono::nanoseconds(1'000'000'000/(g_options.pal ? 50 : 60));
@@ -1676,7 +1677,7 @@ void post_present() {
             const auto status=g_queued_pictures.try_publish({1,1},std::move(picture),
                 [=](const Ticket &ticket) noexcept {
                     try {
-                        queue::render().post_boundary({queue::kPresent,source.token,queued_aspect | (movie ? 4u : 0u),ticket});
+                        queue::render().post_boundary({queue::kPresent,source.token,queued_aspect | (content.movie_packet ? 4u : 0u) | (content.projected_scene ? 8u : 0u),ticket});
                         return true;
                     } catch(...) {return false;}
                 });
@@ -1814,7 +1815,7 @@ Rendered render_pending(bool surface,const std::function<void(const DisplayPictu
                 }
                 if(surface && gpu::has_surface() && picture.scanout) {
                     const auto &scan=picture.scanout;
-                    const gpu::DisplaySource src{scan.native_color,scan.width,scan.height,(h.arg1&4u)!=0};
+                    const gpu::DisplaySource src{scan.native_color,scan.width,scan.height,(h.arg1&4u)!=0,(h.arg1&8u)!=0};
                     const auto aspect=h.arg1&3u;
                     source_progress=gpu::publish_source_until(src,picture.source,aspect==1 ? 0 : aspect==2 ? 1 : -1,
                                                               picture.next_scene_aspect,picture.cameras,picture.timing,deadline);

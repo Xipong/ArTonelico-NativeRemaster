@@ -1,6 +1,9 @@
 #ifndef AT1_WORLD_MODEL_GLSL
 #define AT1_WORLD_MODEL_GLSL
 #include "world_pose.glsl"
+#ifndef UNLIT_MODEL
+#define UNLIT_MODEL false
+#endif
 layout(std430,set=0,binding=1) readonly buffer Geometry { uint world_geometry[]; };
 struct ModelParameters {
     uvec4 info;
@@ -93,13 +96,14 @@ vec4 model_skin_position(vec4 position, mat4 model, mat4 blend, float remaining)
     return vec4(weighted.xyz+original.xyz*remaining,1.0);
 }
 
+mat4 world_rigid_chart;
 ModelResult model_vertex(ModelVertex vertex, mat4 model, ModelParameters p) {
     uint program=p.info.x;
     ModelResult result;
     precise mat4 normal=p.normal;
     precise vec4 position=vec4(vertex.position.xyz,1.0);
     precise vec3 source_stq=vertex.stq.xyz;
-    if(program==5u) {
+    if(!UNLIT_MODEL && program==5u) {
         // The source envelope carries four weights in XYZ.W, normal.W and
         // ST.ZW; its fifth weight is the remaining base-pose contribution.
         precise vec4 weights=vec4(vertex.position.w,vertex.normal.w,vertex.stq.zw);
@@ -110,20 +114,20 @@ ModelResult model_vertex(ModelVertex vertex, mat4 model, ModelParameters p) {
         result.clip=model_product(p.camera,position);
         source_stq.z=1.0;
     } else {
-        result.clip=model_product(model_compose(p.camera,model),position);
+        result.clip=model_product(world_rigid_chart,position);
     }
     precise vec4 color=vertex.color;
-    if(program==0u || program==1u || program==5u || program==11u) {
+    if(!UNLIT_MODEL && (program==0u || program==1u || program==5u || program==11u)) {
         precise vec3 light=max(model_product3(model_light_basis(normal,p),vertex.normal.xyz),vec3(0.0));
         precise vec3 intensity=min(model_light_color(light,p)+p.light_color[3].xyz,vec3(1.0));
         color=vec4(intensity*color.xyz,color.w);
-    } else if(program==3u || program==4u) {
+    } else if(!UNLIT_MODEL && (program==3u || program==4u)) {
         color=model_gloss(vertex,model,p);
     } else if(program==9u || program==10u) {
         color=color*p.color;
     }
     if(program==7u || program==10u) {source_stq=vec3(source_stq.xy+p.eye.xy,source_stq.z);}
-    if(program==8u) {
+    if(!UNLIT_MODEL && program==8u) {
         // Animated UV values can retain raw packed integer bits from an
         // earlier native model. Normalize before arithmetic, never as NaNs.
         source_stq.x=model_normalize(model_normalize(source_stq.x)+model_normalize(p.eye.x));
@@ -131,14 +135,14 @@ ModelResult model_vertex(ModelVertex vertex, mat4 model, ModelParameters p) {
     }
     precise float reciprocal=model_reciprocal(result.clip.w);
     result.stq=source_stq*reciprocal;
-    if(program==8u) {
+    if(!UNLIT_MODEL && program==8u) {
         result.stq.x=model_normalize(model_normalize(source_stq.x)*model_normalize(reciprocal));
         result.stq.y=model_normalize(model_normalize(source_stq.y)*model_normalize(reciprocal));
     }
     result.color=model_color(color);
     result.raw_color=uvec2(model_fixed(color.x,0u),model_fixed(color.y,0u));
     result.fog=((program==0u || program==5u)?0.0:1.0);
-    if(program==2u) {
+    if(!UNLIT_MODEL && program==2u) {
         precise float fog=clamp((result.clip.z*reciprocal-p.fog.y)*p.fog.x,0.0,1.0);
         result.fog=float((uint(trunc(fog*4080.0))>>4u)&255u)/255.0;
     }
@@ -149,12 +153,12 @@ uint world_source_count() {
     return world_view.metadata_words/((uint(world_view.xy_kind.z)&2u)!=0u?23u:18u);
 }
 
-ModelResult world_model_vertex(uint index) {
+ModelResult world_model_vertex(uint index, uint color_index) {
     uint count=world_source_count();
     uint stride=count*4u;
     uint at=index*4u;
     ModelVertex source=ModelVertex(world_local_vec4(at),world_local_vec4(stride+at),
-        world_local_vec4(stride*3u+at),world_local_vec4(stride*2u+at));
+        world_local_vec4(stride*3u+at),world_local_vec4(stride*2u+color_index*4u));
     ModelParameters model=world_model;
     if((model.info.w&0x80000000u)!=0u) {
         uvec2 a=world_uv_left[model.info.z].xy;
@@ -166,7 +170,7 @@ ModelResult world_model_vertex(uint index) {
         else if(model.eye.w>0.0) {offset=left*(1.0-model.eye.w)+right*model.eye.w;}
         model.eye=vec4(offset,model.eye.zw);
     }
-    if(model.info.x==5u && (uint(world_view.xy_kind.z)&2u)!=0u) {
+    if(!UNLIT_MODEL && model.info.x==5u && (uint(world_view.xy_kind.z)&2u)!=0u) {
         precise float residual=uintBitsToFloat(world_local_word(count*18u+index));
         precise vec4 prefix=world_local_vec4(count*19u+index*4u);
         for(uint column=0u;column<3u;column++) {
