@@ -108,6 +108,8 @@ def measure(args, order, *, queue_trace=False, incremental=False):
     options = []
     if incremental:
         options.append("--incremental")
+    if args.captured_field:
+        options.append("--captured-field")
     if args.changing_roster:
         options.append("--changing-roster")
     if args.moving_field:
@@ -163,7 +165,7 @@ def measure(args, order, *, queue_trace=False, incremental=False):
                 raise ValueError("missing samples or incorrect time sequence")
             # Each operation must be exercised by the workload. An unchanged
             # visual sample can legitimately restore a previously resolved field.
-            if name == "baseline" and not args.drawable and any(
+            if name == "baseline" and not args.drawable and not args.captured_field and any(
                     not any(int(row[column]) for row in measured) for column in (2, 3, 4)):
                 raise ValueError("baseline must execute depth export, Field resolve and framebuffer copies")
             hashes = plane_hashes(planes, args, args.warmup + args.samples)
@@ -172,6 +174,9 @@ def measure(args, order, *, queue_trace=False, incremental=False):
             if hashes != expected:
                 raise ValueError(f"{name} pair {pair + 1}: output differs from baseline")
             planes.unlink()
+            work_samples = re.findall(r"^WORK (\d+) copied_texels=(\d+) compute_groups=(\d+)$", result.stdout, re.M)
+            if [row[0] for row in work_samples] != [row[0] for row in measured]:
+                raise ValueError("missing or reordered work counters")
             timed = re.findall(r"^STAGES (\d+) ([\d.]+) ([\d.]+) ([\d.]+) ([\d.]+) ([\d.]+) ([\d.]+)$",
                                result.stdout, re.M)
             if [r[0] for r in timed] != [r[0] for r in measured]:
@@ -198,6 +203,7 @@ def measure(args, order, *, queue_trace=False, incremental=False):
                                 "recording_thread_cpu_ms", "process_cpu_ms"), values))
                 row.update(pair=pair + 1, frame=args.warmup + index, phase=int(phase), receipt=ids[index],
                            total_ms=sum(values[:4]), measured_ms=float(measured[index][1]))
+                row.update(copied_texels=int(work_samples[index][1]), compute_groups=int(work_samples[index][2]))
                 sample = measured[index]
                 row.update(depth_exports=int(sample[2]), field_batches=int(sample[3]), color_copies=int(sample[4]))
                 if sample[5]:
@@ -252,6 +258,11 @@ def measure(args, order, *, queue_trace=False, incremental=False):
     if args.moving_field or args.changing_roster:
         summary["publication_frames"] = {side: stats(times) for side, times in publication_frames.items()}
         summary["preparation_before_render_ms"] = {side: stats(times) for side, times in source_preparation.items()}
+    summary["work_totals"] = {
+        name: {key: sum(frame[key] for frame in samples) for key in ("copied_texels", "compute_groups")}
+        for name, samples in stages.items()
+    }
+    summary["captured_field"] = args.captured_field
     summary["drawable"] = args.drawable
     summary["look"] = look
     summary["moving_field"] = args.moving_field
@@ -308,6 +319,8 @@ def main():
                          help="rebuild the displaced indexed terrain on every fourth sample and include its source work")
     terrain.add_argument("--alternate-backdrop", action="store_true",
                         help="change the authored clear at every fourth visual sample and check both backdrops")
+    parser.add_argument("--captured-field", action="store_true",
+                        help="retain the actual rasterized Field attachments as the background of the moving World")
     parser.add_argument("--hardware", action="store_true")
     parser.add_argument("--trace-queue", action="store_true",
                         help="run a separate timestamped A/B pair after the uninstrumented comparison")
@@ -316,6 +329,8 @@ def main():
     args = parser.parse_args()
     if min(args.pairs, args.threads, args.width, args.height) < 1 or args.samples < 4 or args.warmup < 0:
         parser.error("use positive dimensions, threads and pairs, at least four samples and nonnegative warmup")
+    if args.captured_field and (args.alternate_backdrop or args.changing_roster):
+        parser.error("--captured-field supports an unchanged background or --moving-field")
     if args.drawable and min(args.drawable) < 1:
         parser.error("drawable dimensions must be positive")
     if args.look and not args.drawable:
